@@ -108,7 +108,7 @@ export function stepsForRequest(steps: number | null | undefined): number {
 }
 
 /**
- * The guidance a request carries. `fixed` is the value a native/hybrid route pins (routeLimits.coreFixedSampling:
+ * The guidance a request carries. `fixed` is a value the caller pins; the deck pins none since Z-665 (routeLimits.coreRefusedSampling:
  * 1.0, because the core has no classifier-free guidance); otherwise the user's own scale, or 0 = the family's.
  */
 export function cfgForRequest(

@@ -951,8 +951,10 @@ def run_live(door: Door, src: CoreSource, ui, models, checkpoints, adapters, gro
         if ui:
             core_rows = {(p["mode"], p["family"]): p for p in ui["predicates"] if p["family"] is None}
             claim = core_rows[("hybrid", None)]
-            say(f"the studio claims on a core route: camera refused={claim['refusesCamera']}, sampling={claim['fixedSampling']}")
-            fixed_cfg = (claim["fixedSampling"] or {}).get("cfg")
+            # Z-665 (msg-512): the Studio pins nothing; it names the sentences a run sending cfg 3.0, denoise 0.5 and a styled
+            # negative would be refused with on a core route (the backend routes such a job to the worker, with the reason)
+            refused_claim = claim["refusedSampling"]
+            say(f"the studio claims on a core route: camera refused={claim['refusesCamera']}, sampling refused={refused_claim}")
             probes = {
                 "camera": dict(camera_motion="tilt_up"),
                 "cfg": dict(cfg=3.0),
@@ -970,20 +972,20 @@ def run_live(door: Door, src: CoreSource, ui, models, checkpoints, adapters, gro
                     # the two-stage door takes a negative and (at cfg 1.0, one model call per step) it could not act on it, so the
                     # studio withholding it there is stricter than the door and harmless; the H3 door refuses it, and that is
                     # the refusal the studio's sentence is copied from: the day it stops, the withholding has to be revisited
-                    ok = (claim["fixedSampling"] or {}).get("negative") is False and refuse_here >= src.h3_families
-                    what = "the studio withholds the negative on every core route; the door refuses one on"
+                    ok = any("negative conditioning" in s for s in refused_claim) and refuse_here >= src.h3_families
+                    what = "the studio names a styled negative as refused on a core route (it sends it; the worker takes it); the door refuses one on"
                 elif name == "cfg":
-                    ok = fixed_cfg == 1 and refuse_here == set(fam_all)
-                    what = "the studio pins cfg to 1 on every core route; the door refuses cfg 3.0 on"
+                    ok = any("cfg must be" in s for s in refused_claim) and refuse_here == set(fam_all)
+                    what = "the studio names cfg 3.0 as refused on every core route (it sends it; the worker takes it); the door refuses cfg 3.0 on"
                 else:
-                    ok = (claim["fixedSampling"] or {}).get("denoisingStrength") == 1 and refuse_here == set(fam_all)
-                    what = "the studio pins denoising to 1 on every core route; the door refuses 0.5 on"
+                    ok = any("denoising_strength" in s for s in refused_claim) and refuse_here == set(fam_all)
+                    what = "the studio names a 0.5 denoise as refused on every core route (it sends it; the worker takes it); the door refuses 0.5 on"
                 suffix = {"camera": "a", "cfg": "b", "denoise": "c", "negative": "d"}[name]
                 check(f"L6{suffix} {what} {len(refuse_here)} of {len(fam_all)} core families "
                       f"({', '.join(sorted(refuse_here)) or 'none'})", ok,
                       "; ".join(f"{f}: {v['door']} {v['reason'][:60]}" for f, v in per_family.items() if f not in refuse_here))
             fixed = {f: door.job(f, kind(f), camera_motion="static", cfg=1.0, denoising_strength=1.0) for f in fam_all}
-            check("L6e the values the studio pins (static, cfg 1.0, denoising 1.0) pass the door on every core family, or are refused for a reason that is not one of them",
+            check("L6e the values a core route takes (static, cfg 1.0, denoising 1.0) pass the door on every core family, or are refused for a reason that is not one of them",
                   all(v["door"] == "passed" or (v["door"] == "refused" and not unrelated.search(v["reason"])) for v in fixed.values()),
                   "; ".join(f"{f}: {v['reason'][:80]}" for f, v in fixed.items() if v["door"] == "refused" and unrelated.search(v["reason"])))
 

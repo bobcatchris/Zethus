@@ -80,6 +80,7 @@ INPUT_LABELS = {
     "base_image": "a base image",
     "guide_frames": "guide frames",
     "loras": "LoRAs",
+    "negative": "a negative conditioning (negative_prompt)",
     "cfg": "a cfg",
     "denoising_strength": "a denoising strength",
     "camera_motion": "a camera move",
@@ -95,7 +96,7 @@ INPUT_LABELS = {
 ROUTE_INPUT_ORDER = {
     "two_stage": ("cfg", "denoising_strength", "image_start", "image_end", "mask", "base_image", "guide_frames", "loras",
                   "camera_motion", "format", "teacache", "step_cache", "continue_video", "continue_truncate"),
-    "h3_staged": ("mask", "base_image", "guide_frames", "loras", "cfg", "denoising_strength", "camera_motion", "format",
+    "h3_staged": ("negative", "mask", "base_image", "guide_frames", "loras", "cfg", "denoising_strength", "camera_motion", "format",
                   "teacache", "step_cache", "continue_video", "continue_truncate"),
 }
 # M458 Z-642: step_cache is not in the core's wire message at all (a first-block cache runs on the legacy H3 path only),
@@ -127,6 +128,9 @@ def job_inputs(job: dict | None) -> dict | None:
         "base_image": bool(job.get("base_image_url")),
         "guide_frames": bool(job.get("guide_frames")),
         "loras": bool(job.get("loras")),
+        # Z-665 (msg-512): the H3 validator refuses any non-empty negative (ipc_engine.cpp:541); the pre-stage encodes it
+        # as negative_text_hidden_states whenever negative_prompt is non-empty (engine_bridge.py, the negative_pair path).
+        "negative": bool(job.get("negative_prompt")),
         "cfg": number("cfg") if job.get("cfg") else None,
         "denoising_strength": number("denoising_strength"),
         "camera_motion": str(job.get("camera_motion") or ""),
@@ -160,6 +164,10 @@ def _refused_input(entry: dict, inputs: dict) -> tuple[str, str, str] | None:
                     else "conditioning inputs (images, guides, mask) are not defined by this route" if adapters
                     else "conditioning inputs (images, guides, mask, LoRAs) are not defined by this route")
             return name, INPUT_LABELS[name], core
+        if name == "negative":
+            # the H3 validator's own sentence (ipc_engine.cpp:542); the two-stage order does not carry this name at all
+            if value:
+                return name, INPUT_LABELS[name], "negative conditioning is not defined by this route (its guide is fixed at 1.0: one model call per step)"
         if name == "cfg":
             if value is not None and abs(value - 1.0) > 1e-9:
                 core = ("cfg must be 1.0 for this route" if staged_frames else "cfg must be 1.0 for the distilled route")

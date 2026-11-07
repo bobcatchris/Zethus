@@ -1598,7 +1598,8 @@ check("no catalogue, no line", lib.recipeReadout(null, false).text === null);
 check("the store parses the catalogue's defaults", /const parsed = parseFamilyDefaults\(row\);/.test(modelSrc));
 check(
   "the deck hands the family's guide to the readout",
-  /cfgReadout\(cfgScale, coreSampling \? coreSampling\.cfg : null, familyRecipe\?\.cfg \?\? null\)/.test(
+  // Z-665 (msg-512): the readout is the drawer's own scale (nothing pinned to the core)
+  /cfgReadout\(cfgScale, null, familyRecipe\?\.cfg \?\? null\)/.test(
     readSrc(path.join(frontend, "src", "components", "inspector", "InspectorDeck.tsx"))
   )
 );

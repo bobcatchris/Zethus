@@ -76,7 +76,8 @@ export const LORA_REFUSAL =
   "conditioning inputs (images, guides, mask, LoRAs) are not defined by this route";
 
 /**
- * The sampling values a core route accepts. It has no classifier-free guidance (one model call per step, the
+ * The sampling values the core takes, and the refusals it answers with (Z-665 retired the Studio's pins to them: see
+ * `coreRefusedSampling`). The core has no classifier-free guidance (one model call per step, the
  * guide fixed at 1.0) and it generates from the staged noise, so anything but these three is refused - in the
  * core's words: "cfg must be 1.0 for this route ... 0 takes the route's guide" (`ipc_engine.cpp:555`) and
  * "denoising_strength is not defined by this route" (`:558`).
@@ -86,16 +87,53 @@ export const LORA_REFUSAL =
  * Every shipped style appends an avoidance clause (`composeStyledNegative`), so on an H3 checkpoint *picking any
  * style at all* used to make the job fail - not an edge case, the default path.
  */
-export interface CoreSampling {
-  cfg: number;
-  denoisingStrength: number;
-  /** False when the route has no negative conditioning, i.e. the negative must be sent empty. */
-  negative: boolean;
+/** The sampling values one run sends: the slider's guidance (null or 0 is the family's own), the denoise, the negative. */
+export interface SamplingInRun {
+  cfg: number | null | undefined;
+  denoisingStrength: number | null | undefined;
+  /** The composed negative the run sends (styles included); "" is an empty negative. */
+  negative: string;
 }
 
-export function coreFixedSampling(route: Pick<ModelRoute, "mode"> | null | undefined): CoreSampling | null {
-  if (!routeIsCore(route)) return null;
-  return { cfg: 1, denoisingStrength: 1, negative: false };
+/**
+ * The sampling values this run sends that a core route would refuse, as the core's own sentences (cfg, then the
+ * denoise; the H3 negative first, as `validate_h3_job` checks it at `ipc_engine.cpp:541`).
+ *
+ * Z-665 (msg-512, the same rule as the guide and the frames): the Studio no longer pins these to the core's values
+ * on a core route. The backend reads cfg, denoising_strength and the negative (`routing.py` `job_inputs`), and a job
+ * carrying one the core refuses goes to the Python worker with the reason named. So the Studio sends the owner's
+ * values, and this answers for the note that says where the run goes. Before this, a styled H3 job was sent native
+ * with an empty negative, and the avoidance clause a style adds was dropped without a route reason.
+ *
+ * Returns [] off the core, and for the values the core takes: a guidance of 0 (the family's own) or 1.0, a denoise of
+ * 0 or 1.0, and an empty negative. The negative is the H3 validator's alone (the two-stage validator has no negative
+ * check, `ipc_engine.cpp:472-478`); with no family named it counts as refused, the conservative side.
+ */
+export function coreRefusedSampling(
+  route: Pick<ModelRoute, "mode"> | null | undefined,
+  family: string | null | undefined,
+  run: SamplingInRun
+): string[] {
+  if (!routeIsCore(route)) return [];
+  const out: string[] = [];
+  const negativeRefused = run.negative !== "" && (family === null || family === undefined || family === "" || H3_VALIDATOR_FAMILIES.has(family));
+  if (negativeRefused) out.push(NEGATIVE_REFUSAL);
+  const cfg = run.cfg;
+  if (cfg !== null && cfg !== undefined && cfg !== 0 && Math.abs(cfg - 1) > 1e-9) out.push(CFG_REFUSAL);
+  const denoise = run.denoisingStrength;
+  if (denoise !== null && denoise !== undefined && denoise !== 0 && Math.abs(denoise - 1) > 1e-9) out.push(DENOISE_REFUSAL);
+  return out;
+}
+
+/** The note a run shows when the core would refuse part of its sampling: the core's sentences, and where the run goes. */
+export function workerSamplingNote(
+  route: Pick<ModelRoute, "mode"> | null | undefined,
+  family: string | null | undefined,
+  run: SamplingInRun
+): string | null {
+  const refused = coreRefusedSampling(route, family, run);
+  if (refused.length === 0) return null;
+  return `This run goes to the Python worker, not the native core: ${refused.map((s) => `${s}.`).join(" ")} The worker takes it, so nothing is pinned (Z-411).`;
 }
 
 /** The core's sentence for a guide it will not take. */

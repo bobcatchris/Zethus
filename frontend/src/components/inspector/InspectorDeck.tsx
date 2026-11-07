@@ -78,12 +78,10 @@ import {
 import { attentionChipLabel, attentionHint, attentionRefusalNote, chosenAttention, platformAttention } from "@/lib/engineSettings";
 import { enhanceWaitText, firstUseWarning } from "@/lib/enhanceProgress";
 import {
-  CFG_REFUSAL,
   GUIDES_REFUSAL,
-  DENOISE_REFUSAL,
-  NEGATIVE_REFUSAL,
   cameraMoveRefusal,
-  coreFixedSampling,
+  routeIsCore,
+  workerSamplingNote,
   routeRefusesCameraMove,
   routeRefusesGuides,
   routeRefusesImages,
@@ -528,24 +526,31 @@ export function InspectorDeck({
   // queue wait is worse than no move at all.
   const moveRefused = routeRefusesCameraMove(selectedModel?.route ?? null);
   const moveInEffect = moveRefused ? "static" : cameraMotion;
-  // The same validators refuse a guide other than 1.0, a partial denoise, and any negative conditioning at all
-  // (routeLimits.ts, ipc_engine.cpp:499/:521/:526). A negative is the dangerous one: every shipped style appends
-  // an avoidance clause, so a style on an H3 checkpoint used to send a negative and fail the job.
-  const coreSampling = coreFixedSampling(selectedModel?.route ?? null);
+  // Z-665 (msg-512): the core refuses a cfg other than 1.0, a partial denoise, and a negative on the H3 route
+  // (routeLimits.ts `coreRefusedSampling`). The backend routes such a job to the worker with the reason named, so the
+  // drawer's values are sent as they are; the note under the sliders says which ones go there.
+  // Z-665 (msg-512): nothing is pinned to the core's values any more. The backend reads cfg, the partial denoise and a
+  // non-empty negative (routing.py `job_inputs`), and a job carrying one the core refuses goes to the Python worker with
+  // the reason named. So the owner's values travel on every route, and the note under the sliders says which ones this
+  // run sends that the core would refuse (routeLimits.ts `workerSamplingNote`).
   // 0 = "the family's own recipe" on both routes (samplingChoice.ts), never the old hardcoded 1.0/8
-  const cfgInEffect = cfgForRequest(cfgScale, coreSampling ? coreSampling.cfg : null);
-  const denoiseInEffect = coreSampling ? coreSampling.denoisingStrength : denoisingStrength;
+  const cfgInEffect = cfgForRequest(cfgScale, null);
+  const denoiseInEffect = denoisingStrength;
+  const samplingNote = workerSamplingNote(selectedModel?.route ?? null, family, {
+    cfg: cfgScale,
+    denoisingStrength: denoisingStrength,
+    negative: composeStyledNegative(negativePrompt, styleIds),
+  });
   // M458 Z-644 mirror (msg-475): a partial denoise on the families that act on a first frame needs a picture; the
   // Studio names that before a run, in its own words (denoiseInput.ts), where the gateway would answer 422
   const denoiseNotice = denoiseRefusal(denoiseInEffect, family, !imagesRefused && Boolean(rackStart || conditioning?.url));
-  const negativeInEffect = (composed: string) => (coreSampling && !coreSampling.negative ? "" : composed);
   // What the guidance row prints: the core's pinned 1.0, the user's own scale, or the family's own guidance from
   // the catalogue (Z-184/D5: `family_catalog` publishes `defaults.cfg` beside `steps`, so the row can print the
   // number a "no opinion" run applies instead of a bare "auto").
   const familyRecipe = selectedModel?.engine_family
     ? familyDefaults[selectedModel.engine_family] ?? null
     : null;
-  const cfgShown = cfgReadout(cfgScale, coreSampling ? coreSampling.cfg : null, familyRecipe?.cfg ?? null);
+  const cfgShown = cfgReadout(cfgScale, null, familyRecipe?.cfg ?? null);
   // Steps are the family's when the Studio has no choice of its own; the catalogue publishes each family's recipe
   // (useModelStore.familyDefaults <- GET /api/v1/families), so the progress bar has a denominator before the first
   // telemetry frame instead of waiting for it.
@@ -554,7 +559,7 @@ export function InspectorDeck({
   const runSteps = stepsForRequest(steps) || familyStepCount || 0;
   // The sampler and shift the family runs with, printed only where the legacy route really passes them
   // (`engine_bridge.py:1887`/`:1916`); on a native/hybrid checkpoint the core's own pipeline owns them.
-  const recipeShown = recipeReadout(familyRecipe, coreSampling !== null);
+  const recipeShown = recipeReadout(familyRecipe, routeIsCore(selectedModel?.route ?? null));
   // The modes this family publishes, and the one this run asks for (Z-187/D4). A family with no `fast` recipe gets
   // no control at all rather than a one-choice row, and the choice is re-resolved against the family on every
   // render: a mode picked for Wan 2.2 is not sent for a checkpoint the gateway has no recipe for.
@@ -691,7 +696,7 @@ export function InspectorDeck({
       url: "",
       thumbnailUrl: "",
       prompt: text,
-      negativePrompt: negativeInEffect(styledNegative),
+      negativePrompt: styledNegative,
       seed: runSeed,
       status: "generating" as const,
       step: 0,
@@ -720,7 +725,7 @@ export function InspectorDeck({
       addItem(item);
       dispatchItem(item.id, {
         prompt: text,
-        negativePrompt: negativeInEffect(styledNegative),
+        negativePrompt: styledNegative,
         loras: loraPayload(loraStack),
         preset: modeForRequest,
         resolution: `${resolved.width}x${resolved.height}`,
@@ -758,7 +763,7 @@ export function InspectorDeck({
     addItem(item);
     dispatchItem(item.id, {
       prompt: text,
-      negativePrompt: negativeInEffect(styledNegative),
+      negativePrompt: styledNegative,
       cameraMotion: moveInEffect,
       loras: loraPayload(loraStack),
       preset: modeForRequest,
@@ -796,7 +801,6 @@ export function InspectorDeck({
     // the move and the sampling follow the checkpoint this run really lands on, not the one that was selected
     // when the button was pressed (the same rule Z-163 gave the frame)
     const runMoveRefused = routeRefusesCameraMove(runModel?.route ?? null);
-    const runCoreSampling = coreFixedSampling(runModel?.route ?? null);
     // the rack's refusals follow the checkpoint this run lands on too (Z-275): the deck's own `rackForRun` is
     // decided from the *selected* checkpoint, and an animate run switches the model out from under it (Z-169)
     const runGuidesRefused = routeRefusesGuides(runModel?.route ?? null, runModel?.engine_family ?? null);
@@ -805,8 +809,8 @@ export function InspectorDeck({
     // first frame, so H3 refuses a continuation here unless the route takes no images at all
     const runContinue = useContinuationStore.getState();
     if (continuationRefusal(runContinue, runModel?.engine_family ?? null, !runImagesRefused)) return false;
-    // M458 Z-644 mirror (msg-475): the denoise this run sends (the core's forced 1.0 on a native route, else the drawer's)
-    const runDenoise = runCoreSampling ? runCoreSampling.denoisingStrength : denoisingStrength;
+    // M458 Z-644 mirror (msg-475): the denoise this run sends (the drawer's; the backend routes a partial one to the worker, Z-665)
+    const runDenoise = denoisingStrength;
     if (denoiseRefusal(runDenoise, runModel?.engine_family ?? null, !runImagesRefused)) return false;
     const runRack = rack
       ? {
@@ -816,7 +820,6 @@ export function InspectorDeck({
           imageEndUrl: runImagesRefused ? null : rack.imageEndUrl,
         }
       : rack;
-    const runNegative = (composed: string) => (runCoreSampling && !runCoreSampling.negative ? "" : composed);
     const runResolution = runShape ? `${runShape.width}x${runShape.height}` : null;
     const frames = (runH3 ? rackFrameCount : null) ?? (runClip ? clipChoice(runClip, clipSeconds, runModel?.engine_family ?? null).frames : undefined);
     const runSeed = seedLocked && seed !== null && seed >= 0 ? seed : randomSeed();
@@ -832,7 +835,7 @@ export function InspectorDeck({
       url: "",
       thumbnailUrl: conditioning.url,
       prompt: text,
-      negativePrompt: runNegative(styledNegative),
+      negativePrompt: styledNegative,
       seed: runSeed,
       aspectRatio: runShape?.aspect ?? conditioning.aspectRatio,
       ...(runShape ? { width: runShape.width, height: runShape.height } : {}),
@@ -849,16 +852,15 @@ export function InspectorDeck({
     setConditioning(null);
     dispatchItem(item.id, {
       prompt: text,
-      negativePrompt: runNegative(styledNegative),
+      negativePrompt: styledNegative,
       cameraMotion: runMoveRefused ? "static" : cameraMotion,
       loras: loraPayload(loraStack),
       preset: modeForRequest,
       ...(runResolution ? { resolution: runResolution } : { aspectRatio: item.aspectRatio }),
       seed: item.seed,
-      // the same rule the negative follows two lines up: on a native/hybrid route the core takes a guide of 1.0
-      // and a full denoise and refuses anything else (routeLimits.ts), so the drawer's scale is not sent there
-      cfg: cfgForRequest(cfgScale, runCoreSampling ? runCoreSampling.cfg : null),
-      denoisingStrength: runCoreSampling ? runCoreSampling.denoisingStrength : denoisingStrength,
+      // Z-665 (msg-512): the drawer's values travel on every route; a value the core refuses routes the job to the worker
+      cfg: cfgForRequest(cfgScale, null),
+      denoisingStrength: denoisingStrength,
       ...videoOptions,
       // a picture dropped in the rack's first-frame slot is image_start; the stage's still is the fallback - and
       // Z-411: neither is stripped for a named family; a route that the core would refuse sends the job to the worker
@@ -1282,12 +1284,6 @@ export function InspectorDeck({
               aria-label="Negative prompt"
               className="field"
             />
-            {coreSampling !== null && (
-              <p className="deck-note" role="note">
-                This checkpoint runs on the native core, which has no negative conditioning: this text - and the
-                avoidance clause a style would add - is not sent. {NEGATIVE_REFUSAL}
-              </p>
-            )}
             <div className="deck-row">
               <AddPhotoButton variant="composer" />
               <span className="deck-hint">Add a photo to animate or repaint (or drop one on the stage)</span>
@@ -1545,10 +1541,8 @@ export function InspectorDeck({
                   <span>Guidance Scale (CFG)</span>
                   {/* "auto" is a state, not a number: the family's own guidance (Wan 3.5, Sulphur 4.0, 1.0
                       elsewhere). Clicking the readout gives the choice back once a scale has been picked. */}
-                  {cfgShown.auto || coreSampling !== null ? (
-                    <span className="font-mono text-[var(--text-1)]" title={coreSampling !== null
-                      ? "this route takes a guide of 1.0"
-                      : "the checkpoint family's own guidance"}>
+                  {cfgShown.auto ? (
+                    <span className="font-mono text-[var(--text-1)]" title="the checkpoint family's own guidance">
                       {cfgShown.text}
                     </span>
                   ) : (
@@ -1568,7 +1562,6 @@ export function InspectorDeck({
                   max={12.0}
                   step={0.5}
                   value={cfgInEffect}
-                  disabled={coreSampling !== null}
                   onChange={(e) => setCfgScale(Number(e.target.value))}
                   aria-label="Guidance scale (CFG)"
                   className="h-1 w-full cursor-pointer rounded-full bg-secondary accent-primary"
@@ -1586,7 +1579,6 @@ export function InspectorDeck({
                   max={1.0}
                   step={0.05}
                   value={denoiseInEffect}
-                  disabled={coreSampling !== null}
                   onChange={(e) => setDenoisingStrength(Number(e.target.value))}
                   aria-label="Denoising strength"
                   className="h-1 w-full cursor-pointer rounded-full bg-secondary accent-primary"
@@ -1594,11 +1586,9 @@ export function InspectorDeck({
               </div>
             </div>
 
-            {coreSampling !== null && (
-              <p className="deck-note" role="note">
-                This checkpoint runs on the native core, which has one model call a step and no classifier-free
-                guidance: it takes a guide of 1.0 and a full denoise, and refuses anything else.{" "}
-                {CFG_REFUSAL} {DENOISE_REFUSAL}
+            {samplingNote !== null && (
+              <p className="deck-note" role="note" data-sampling-worker-route>
+                {samplingNote}
               </p>
             )}
 

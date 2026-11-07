@@ -54,7 +54,7 @@ await esbuild.build({
 });
 const m = await import(pathToFileURL(out).href + `?t=${Date.now()}`);
 const {
-  routeIsCore, routeRefusesLoras, routeRefusesCameraMove, routeRefusesGuides, routeRefusesImages, workerRouteNote, coreFixedSampling,
+  routeIsCore, routeRefusesLoras, routeRefusesCameraMove, routeRefusesGuides, routeRefusesImages, workerRouteNote, workerSamplingNote, coreRefusedSampling,
   cameraMoveRefusal, CFG_REFUSAL, DENOISE_REFUSAL, NEGATIVE_REFUSAL, LORA_REFUSAL, GUIDES_REFUSAL, IMAGES_REFUSAL,
   imagesRefusal, H3_VALIDATOR_FAMILIES,
   STYLE_PRESETS, composeStyledNegative,
@@ -99,9 +99,35 @@ check("the LoRA and move predicates agree with it",
   routeRefusesLoras({ mode: "hybrid" }) === true && routeRefusesCameraMove({ mode: "hybrid" }) === true &&
   routeRefusesLoras({ mode: "legacy" }) === false && routeRefusesCameraMove({ mode: "legacy" }) === false);
 
-console.log("\n# the values a core route accepts");
-check("a core route fixes the guide at 1.0 and the denoise at 1.0", show(coreFixedSampling({ mode: "hybrid" })) === show({ cfg: 1, denoisingStrength: 1, negative: false }));
-check("a legacy route fixes nothing", coreFixedSampling({ mode: "legacy" }) === null && coreFixedSampling(null) === null);
+// Z-665 (msg-512, the same rule as the guide and the frames). Was: "a core route fixes the guide at 1.0 and the denoise at
+// 1.0" and "a legacy route fixes nothing" (the Studio pinned the core's values on every core route). Now the Studio sends
+// the owner's values and the backend routes a job the core would refuse to the worker; coreRefusedSampling answers for the note.
+console.log("\n# the sampling a core route refuses (Z-665 msg-512)");
+const OWN_RUN = { cfg: 3, denoisingStrength: 0.5, negative: "blurry, low quality" };
+check("a legacy route refuses no sampling value, and an unpublished route makes no claim",
+  coreRefusedSampling({ mode: "legacy" }, "h3_fl2va", OWN_RUN).length === 0 && coreRefusedSampling(null, "h3_fl2va", OWN_RUN).length === 0);
+check("the family's own guidance (0 or none), a full denoise and an empty negative are taken on a core route",
+  coreRefusedSampling({ mode: "hybrid" }, "ltx25_distilled", { cfg: 0, denoisingStrength: 1, negative: "" }).length === 0 &&
+  coreRefusedSampling({ mode: "hybrid" }, "h3_fl2va", { cfg: null, denoisingStrength: null, negative: "" }).length === 0 &&
+  coreRefusedSampling({ mode: "native" }, "ltx25_distilled", { cfg: 1, denoisingStrength: 1, negative: "" }).length === 0);
+check("a guidance other than 0 or 1.0 is refused on a core route, in the core's words",
+  show(coreRefusedSampling({ mode: "hybrid" }, "ltx25_distilled", { cfg: 3, denoisingStrength: 1, negative: "" })) === show([CFG_REFUSAL]));
+check("a partial denoise is refused on a core route, in the core's words",
+  show(coreRefusedSampling({ mode: "hybrid" }, "ltx25_distilled", { cfg: 1, denoisingStrength: 0.5, negative: "" })) === show([DENOISE_REFUSAL]));
+check("a styled negative is refused on the H3 route, first (the H3 validator checks it first, ipc_engine.cpp:541)",
+  show(coreRefusedSampling({ mode: "hybrid" }, "h3_fl2va", OWN_RUN)) === show([NEGATIVE_REFUSAL, CFG_REFUSAL, DENOISE_REFUSAL]));
+check("the two-stage validator takes a styled negative (it has no negative check)",
+  coreRefusedSampling({ mode: "hybrid" }, "ltx25_distilled", { cfg: 1, denoisingStrength: 1, negative: "blurry" }).length === 0);
+check("with no family named, a styled negative counts as refused (the conservative side)",
+  coreRefusedSampling({ mode: "hybrid" }, null, { cfg: 1, denoisingStrength: 1, negative: "blurry" }).includes(NEGATIVE_REFUSAL));
+check("the note names the core's sentences and says where the run goes",
+  (() => {
+    const n = workerSamplingNote({ mode: "hybrid" }, "h3_fl2va", OWN_RUN);
+    return n !== null && n.includes("Python worker") && n.includes(NEGATIVE_REFUSAL) && n.includes(CFG_REFUSAL);
+  })());
+check("no note when the core takes everything the run sends",
+  workerSamplingNote({ mode: "hybrid" }, "h3_fl2va", { cfg: 1, denoisingStrength: 1, negative: "" }) === null &&
+  workerSamplingNote({ mode: "legacy" }, "h3_fl2va", OWN_RUN) === null);
 
 console.log("\n# why the negative guard is the important one");
 // Every shipped style appends an avoidance clause, so a style alone makes the negative non-empty. Without the
@@ -114,19 +140,22 @@ check("a style with an empty typed negative still composes one",
 
 console.log("\n# the deck sends what the route takes");
 const deck = fs.readFileSync(path.join(frontend, "src", "components", "inspector", "InspectorDeck.tsx"), "utf8");
-// Z-184 (3e8c246) wrapped the same decision in cfgForRequest(slider, pinned): the route's pin still wins when there is one,
-// and "no choice" travels as 0. The pin below follows the real expression; probe_control_image_ui.mjs section 8 executes it.
-check("the guide sent is the route's, not the slider's", /cfg: cfgInEffect/.test(deck) && /const cfgInEffect = cfgForRequest\(cfgScale, coreSampling \? coreSampling\.cfg : null\)/.test(deck));
-check("the denoise sent is the route's", /denoisingStrength: denoiseInEffect/.test(deck) && /const denoiseInEffect = coreSampling \? coreSampling\.denoisingStrength : denoisingStrength/.test(deck));
-const guarded = (deck.match(/negativePrompt: (?:negativeInEffect|runNegative)\(styledNegative\)/g) ?? []).length;
-check("every dispatch sends the guarded negative", guarded === 5, String(guarded));
-check("an animate run guards by the checkpoint it lands on, not the selected one",
-  (deck.match(/negativePrompt: runNegative\(styledNegative\)/g) ?? []).length === 2 &&
-  /const runNegative = \(composed: string\) => \(runCoreSampling && !runCoreSampling\.negative \? "" : composed\)/.test(deck));
-check("no dispatch still sends the raw negative", !/negativePrompt: styledNegative,/.test(deck));
+// Z-665 (msg-512): the deck pins nothing to the core. Was: cfgForRequest(slider, coreSampling.cfg), the denoise forced to
+// the core's 1.0, the negative guarded to "" on a core route, and the sliders locked there. The backend now routes the
+// refused values to the worker, so the deck sends the drawer's own values and the note below says which ones go there.
+check("the guidance sent is the drawer's on every route (0 = the family's own, the route pins nothing)",
+  /cfg: cfgInEffect/.test(deck) && /const cfgInEffect = cfgForRequest\(cfgScale, null\)/.test(deck));
+check("the denoise sent is the drawer's on every route", /denoisingStrength: denoiseInEffect/.test(deck) && /const denoiseInEffect = denoisingStrength;/.test(deck));
+check("the animate run sends the drawer's guidance and denoise too",
+  /cfg: cfgForRequest\(cfgScale, null\)/.test(deck) && /const runDenoise = denoisingStrength;/.test(deck));
+const sentNegative = (deck.match(/negativePrompt: styledNegative,/g) ?? []).length;
+check("every dispatch sends the styled negative (the backend routes a refused one to the worker)", sentNegative === 5, String(sentNegative));
+check("no pin left in the deck: no coreSampling, runCoreSampling, negativeInEffect or runNegative",
+  !/coreSampling|runCoreSampling|negativeInEffect|runNegative|coreFixedSampling/.test(deck));
+check("the sliders are not locked on a core route", !/disabled=\{coreSampling !== null\}/.test(deck));
 check("the sliders show and carry the in-effect values", /value=\{cfgInEffect\}/.test(deck) && /value=\{denoiseInEffect\}/.test(deck));
-check("the sliders are disabled on a core route", (deck.match(/disabled=\{coreSampling !== null\}/g) ?? []).length === 2);
-check("the panel says why, in the core's words", /CFG_REFUSAL/.test(deck) && /DENOISE_REFUSAL/.test(deck) && /NEGATIVE_REFUSAL/.test(deck));
+check("the note under the sliders says which values go to the worker, in the core's words",
+  /workerSamplingNote\(selectedModel\?\.route \?\? null, family, \{/.test(deck) && /data-sampling-worker-route/.test(deck) && /samplingNote !== null && \(/.test(deck));
 
 // Z-665 F1 (msg-511, the judges change to the Z-411 model). Was: "a native route refuses a control clip" (the route
 // alone). Z-411 (957039d2) made the answer depend on the job: route_for sends a job carrying a clip to the Python

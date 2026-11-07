@@ -97,7 +97,10 @@ check("generate refuses the partial denoise before the video item exists",
   `at ${refuseGen}`);
 const refuseAnim = animBody.indexOf("denoiseRefusal(runDenoise, runModel?.engine_family ?? null, !runImagesRefused)");
 check("animate refuses the denoise it sends before the item exists, on the core's forced 1.0 or the drawer's value",
-  refuseAnim > 0 && animBody.indexOf("const runDenoise = runCoreSampling ? runCoreSampling.denoisingStrength : denoisingStrength") < refuseAnim &&
+  // Z-665 (msg-512): nothing is pinned, so the animate run's denoise is the drawer's; the indexOf is checked against >= 0 too,
+  // because -1 (the text missing) is below any index and used to make this pin pass on a deleted line.
+  refuseAnim > 0 && animBody.indexOf("const runDenoise = denoisingStrength;") >= 0 &&
+  animBody.indexOf("const runDenoise = denoisingStrength;") < refuseAnim &&
   refuseAnim < animBody.indexOf("addItem(item);"), `at ${refuseAnim}`);
 check("the deck imports the one helper", /from "@\/lib\/denoiseInput"/.test(deck));
 

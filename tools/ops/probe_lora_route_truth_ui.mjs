@@ -9,7 +9,7 @@
 //
 // Request (every key optional):
 //   models      the catalogue entries the drawer sees (the gateway's `GET /api/v1/models` shape)
-//   predicates  [{ mode, family }]              -> routeRefusesLoras / routeIsCore / routeRefusesCameraMove / coreFixedSampling
+//   predicates  [{ mode, family }]              -> routeRefusesLoras / routeIsCore / routeRefusesCameraMove / coreRefusedSampling
 //   drawers     [{ id, mode, stack: [{id, weight}], verdicts?, tag? }]  -> the drawer rendered with that checkpoint selected
 //               on that route. `verdicts` ({ adapterId: { family: { fit, reason } } }) is what the gateway attaches to the
 //               catalogue's LoRA rows when a core has answered (`core_verdicts`, Z-216); without it the rows carry none.
@@ -104,7 +104,9 @@ for (const q of request.predicates ?? []) {
     refusesLoras: ui.routeRefusesLoras(route, family),
     isCore: ui.routeIsCore(route),
     refusesCamera: ui.routeRefusesCameraMove(route),
-    fixedSampling: ui.coreFixedSampling(route),
+    // Z-665 (msg-512): the Studio no longer pins sampling to the core's values; it reports the values this run would send
+    // that the core refuses (the backend routes such a job to the worker), for a styled-negative H3-shaped run
+    refusedSampling: ui.coreRefusedSampling(route, family, { cfg: 3, denoisingStrength: 0.5, negative: "blurry, low quality" }),
   });
 }
 

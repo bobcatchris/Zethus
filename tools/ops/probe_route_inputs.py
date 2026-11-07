@@ -145,7 +145,8 @@ def order_of(region: str, markers: dict[str, str]) -> list[str]:
     return [name for name, _ in sorted(at.items(), key=lambda item: item[1])]
 
 
-MARK = {"cfg": "spec.cfg != 0.0", "denoising_strength": "spec.denoising_strength != 0.0",
+MARK = {"negative": "spec.negative_text_hidden_states",                 # Z-665 (msg-512): the H3 validator's first check of the text
+        "cfg": "spec.cfg != 0.0", "denoising_strength": "spec.denoising_strength != 0.0",
         "conditioning": "spec.mask ||", "camera_motion": "folded_move_id(spec.camera_motion)", "format": 'spec.format != "mp4"'}
 two_order, h3_order = order_of(two, MARK), order_of(h3, MARK)
 
@@ -349,6 +350,20 @@ for entry in ENTRIES:
 mut_path = manifest_with(ENTRIES, "mut.json")
 over_lora = decide("ltx25_distilled", {"loras": [{"id": "a", "weight": 1}]}, mut_path).mode
 check(over_lora == "legacy", "F: MUTANT: the distilled entry declared without adapters refuses LoRAs the core takes (C's check would go red)")
+
+# H (Z-665, msg-512): a styled negative. Every shipped style appends an avoidance clause, so a styled job on the H3 route carries
+# a non-empty negative; the H3 validator refuses it (ipc_engine.cpp:541), so the gateway must send that job to the worker.
+styled = decide("h3_fl2va", {"negative_prompt": "blurry, low quality, watermark"})
+check(styled.mode == "legacy" and "negative conditioning" in (styled.reason or ""),
+      "H: a styled negative on the H3 route goes to the worker, naming the negative", f"{styled.mode}: {styled.reason}")
+check(decide("h3_fl2va", {"negative_prompt": ""}).mode == "hybrid", "H: an empty negative on the H3 route is decided as before (hybrid)")
+check(decide("ltx25_distilled", {"negative_prompt": "blurry, low quality"}).mode == "hybrid",
+      "H: the two-stage validator refuses no negative, so the distilled route keeps a styled one (hybrid)")
+saved_h3 = routing.ROUTE_INPUT_ORDER["h3_staged"]
+routing.ROUTE_INPUT_ORDER["h3_staged"] = tuple(n for n in saved_h3 if n != "negative")
+neg_over = decide("h3_fl2va", {"negative_prompt": "blurry, low quality"}).mode
+routing.ROUTE_INPUT_ORDER["h3_staged"] = saved_h3
+check(neg_over == "hybrid", "H: MUTANT: the negative left out of the H3 order lets a styled negative reach the core (H goes red)")
 
 import shutil                                                  # noqa: E402
 shutil.rmtree(work, ignore_errors=True)
