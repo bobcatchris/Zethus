@@ -2052,6 +2052,7 @@ class LTX2:
             "audio": audio_np,
             "audio_sampling_rate": output_audio_sampling_rate,
         }
+        result["skip_stage_2"] = bool(skip_stage_2)     # Z-677 (msg-570): the stage route this job took (True = single pass); engine_bridge reads it into the receipt
         if hdr_enabled:
             result["hdr"] = True
             result["hdr_format"] = "linear_srgb"

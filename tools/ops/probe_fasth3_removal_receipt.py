@@ -111,8 +111,13 @@ def main() -> int:
               "F the record is set once, in _h3_reference_inputs")
         check(bridge_src.count('**(job.get("_reference_record") or {})') == 1,
               "F the H3 result spreads the record once")
-        check('"reference_removal_count", "reference_cleaned_sha256"):' in bridge_src,
-              "F the feature_outcome copy list names both keys")
+        # the two keys sit next to each other inside feature_outcome's body; what follows them (Z-677's skip_stage_2)
+        # does not matter, so the pin no longer anchors on the closing "):" of the copy list
+        fo_start = bridge_src.find("def feature_outcome(")
+        fo_end = bridge_src.find("\ndef ", fo_start + 1) if fo_start != -1 else -1
+        fo_body = bridge_src[fo_start:fo_end if fo_end != -1 else None] if fo_start != -1 else ""
+        check(fo_start != -1 and '"reference_removal_count", "reference_cleaned_sha256"' in fo_body,
+              "F the feature_outcome copy list names both keys, adjacent, inside the function")
     finally:
         eb._remove_reference_backgrounds = real_remove
 

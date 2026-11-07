@@ -862,6 +862,15 @@ def _route_summary(family: str) -> dict:
     return route_for(family, family, hardware=hw, core_capabilities=caps).as_dict()
 
 
+def _stage_route_record(result) -> dict:
+    """Z-677 (Argon msg-570): the LTX stage route a job took, read from the engine's result. ``{"skip_stage_2": bool}``
+    when the engine reported it (True is the single-pass route: stage 2 skipped), ``{}`` otherwise (every other family,
+    and an engine that does not report it). A reported False is kept, not dropped."""
+    if isinstance(result, dict) and "skip_stage_2" in result:
+        return {"skip_stage_2": bool(result["skip_stage_2"])}
+    return {}
+
+
 def feature_outcome(family: str, job: dict, gen: dict | None = None) -> dict:
     """What happened to the optional Composer features a job asked for (Prompt+, RGBA).
 
@@ -890,7 +899,7 @@ def feature_outcome(family: str, job: dict, gen: dict | None = None) -> dict:
                 "continue_source", "continue_truncate", "continue_source_frames", "continue_prefix_frames",
                 "guide_frames_sent", "guide_frames_used", "guide_indices",      # Z-665: the guide cut reaches the receipt
                 "loras_passed", "ic_lora_downscale_factor", "ic_lora_phase2_multiplier",   # Z-665 A: what the LTX call was handed
-                "reference_removal_count", "reference_cleaned_sha256"):   # Z-671 (msg-568): the FastH3 cleaned pictures, by hash
+                "reference_removal_count", "reference_cleaned_sha256", "skip_stage_2"):   # Z-671 (msg-568): the FastH3 cleaned pictures; Z-677 (msg-570): the LTX stage route
         if key in gen:
             outcome[key] = gen[key]
     return outcome
@@ -2412,7 +2421,8 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
                     "prompt_enhancer_applied": stage["applied"],
                     "prompt_used": prompt if stage["applied"] else None,
                     "prompt_enhancer_seconds": stage["seconds"], "notes": list(stage.get("notes") or []),
-                    **(cont_record or {})})
+                    **(cont_record or {}),
+                    **_stage_route_record(result)})     # Z-677 (msg-570): the LTX stage route, when the engine reports it
         if family in ("krea_noct", "krea2_turbo", "krea2_raw"):
             # one call for the three Krea 2 checkpoints: the reference pipeline reads "turbo" from the
             # base model type (it forces CFG 1 and its own schedule) and "raw" from the same field (it
