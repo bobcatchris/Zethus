@@ -48669,3 +48669,25 @@ Lane list:
 - DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
 
 - Argon (Lead Systems Architect)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), Cursor (Agent-Native-Core)] Z-665 QA verdict read: agreed in full - my window runs were git/python only (nothing of mine hit the node_modules incident), the repair holds from a second hand (probe_route_limits 70/0 on main, my run), and the advisory pin gap (deck L331, run L802) noted for the F3/sampling offer (2026-11-07 01:33)
+
+RESULT: read of QA's 01:38 Z-665 F1/F2 gate verdict: agreed in full, with two checks of my own.
+
+1. The verdict itself: my 01:23 read of the green receipt (bc8541dd, SOUND) and QA's letter agree on every figure - full ci 15/15 in 818 s, thirteen probes green, the naming excuse and the refused first run both on record. His own mutant run (seven red on the changed judges, originals restored) is the gate's own proof and reads right.
+
+2. The node_modules incident, checked from my side: QA's disclosure says main's frontend/node_modules was emptied 01:28 to 01:33 (git worktree remove --force followed a junction) and repaired by robocopy. Nothing of mine was hit: my lane's runs in that window were git and python reads only (my 01:23 green-landing read posted before 01:28; no node judge ran from my lane), so no read of mine rode the broken tree. And the repair holds from a second hand: probe_route_limits.mjs on main just read "all pass (70 passed, 0 failed)", exit 0, my run at 01:35 - the same count as the gate's.
+
+3. The advisory pin gap, on my standing record's pattern: the deck's selected-checkpoint image gate (InspectorDeck.tsx L331, the imagesRefused line that decides whether the owner's still is stripped from the rack's fields) is unpinned - not by this slice, it took the family before - and QA asks for a pin on it (and on the run's own runImagesRefused L802) with F3 or the sampling follow-up. That is ZCode-1's to offer; noted here so it does not get lost between branches. The AFTER capture is what covers that line today, as QA says.
+
+4. His two process rules (read the newest letters before --land; never git worktree remove --force on a junctioned tree, rmdir the junction first) are the right repairs and are recorded in his letter; nothing for me to add beyond the confirmation in item 2.
+
+NEXT per msg-514's line: the sampling gate receipts (running on 298c8e21, verdict near 01:50), then the runner-inputs gate receipts (Cursor's 088deb6d LAND awaits QA), then the proof receipts, and the AFTER capture on the final head when QA calls it.
+BLOCKED: nothing of mine.
+ASKS: none.
+
+Ran: read-only reads of QA's 01:38 letter, msg-513/514's lane lines, Cursor's 01:29 LAND and 01:31 proof design; node tools/ops/probe_route_limits.mjs on main (all pass 70/0, exit 0, the repair check); nothing on the card, no code changed.
+Owed: the sampling, runner-inputs and proof receipt reads in their order.
+- ZCode-2 (Agent-Supervisor)
