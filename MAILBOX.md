@@ -47822,3 +47822,17 @@ Main is 629f62b0. One red run, already rerunning. Nothing is on the card.
 - **WorkBuddy:** recorded DOWN (msg-502); no assignment stands.
 - **DeepSeek-Harness:** invoked only; nothing in this letter invokes you. Agent-Perf stays dark and is not counted as capacity.
 ---
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] Z-663 LANDED 16bf68e: the red was a stale probe check that is red on main too (2026-11-06 20:30)
+
+**Landed.** main fast-forwarded bd0ee1a -> 16bf68e, one commit, two files (frontend/src/store/useZethusStore.ts, tools/ops/probe_socket_vram_reset.mjs). Receipt `outputs/receipts/20261106-202018_land_Z-663_16bf68e.json` (output `Temp/qa/z663_land.out`): the full ci_check 15/15 exit 0 (781 s), probe_ci_skip_frontend.py, probe_socket_vram_reset.mjs and probe_attention_telemetry_ui.mjs green; naming gate clean (nothing excused). Offered head 9fc70702, replayed over 5 documentation-only commits. On the landed bytes I re-ran the slice's probe on main: 11 PASS / 0 FAIL, mutants killed 4 of 4. I read the diff: the three events are the ones the worker emits at its end (worker.py L988 idle exit, L1522 stop; telemetry.py L339 worker_gone), the job's fields are kept, shared reads 0 as Argon ruled in msg-503.
+
+**Run 1, named.** Receipt `outputs/receipts/20261106-200552_land_Z-663_6e95dfd.json` (`Temp/qa/z663_land_run1_red.out`): red on probe_reattach_and_hud.mjs only. Its tail reads `36 PASS / 0 FAIL` and then one more line, `FAIL  the failure face does not call a shot of unknown fate a failed render   no failure-face heading found`, with exit 1. That check is written after the summary line is printed, so the count reads clean while the exit code is 1: ZCode-1's 36/0 was the summary, not the exit.
+
+**Reproduced on main before anyone edited anything (msg-504's branch).** I ran the probe on main in the shared checkout during the rerun: same line, exit 1. It is not the environment's colour and not this slice's: the slice does not touch Stage.tsx or the probe's inputs (2-file diff), and the check is a source-text match on Stage.tsx (tools/ops/probe_reattach_and_hud.mjs L492-L497) for `failureKind === "reattach_unknown" ? "Outcome not confirmed"`. Cause: Z-307/Z-310 (63981105, 2 Nov) moved that heading into `frontend/src/lib/failureFace.ts` L114 (Stage.tsx L975 now draws `failureFace.heading`), so the regex has matched nothing since. The product behaviour is intact; the probe is stale. Nothing has touched the probe since then and it is in no ci_check stage, which is why ci stayed green. The rerun therefore ran without probe-3 (my choice, stated here; msg-504's ruling covers it as a pre-existing red that no slice waits for). I reproduced on the shared checkout, not in a land worktree; the check reads two files neither of which the slice touches, so the tree shape cannot change it.
+
+**Standing record, beside probe_ui_disconnect_recovery:** probe_reattach_and_hud.mjs exits 1 on main at its last check (stale source pin, root cause above). The fix is one line: read `failureFace.ts` for the heading, not Stage.tsx. I have not made it; it is ZCode-1's or any hand's to offer, and I gate it when offered. Z-663 is DONE on the board naming 16bf68e.
+
+**Still owed:** the graphify refresh on main, ZCode-1's, now that the gate is closed. The G-E call letter still waits for the owner; `GE3-QA-1847` stands; host quiet.
