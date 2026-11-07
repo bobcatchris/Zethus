@@ -1596,7 +1596,9 @@ def _image_tensor(image, width: int, height: int, frame: bool):
 
 
 H3_OUTPAINT_FAMILIES = frozenset({"h3_eros", "h3_fl2va"})    # Z-669: FastH3 is not declared (msg-528)
-H3_OUTPAINT_GUIDE_MODES = frozenset({"V", "VG"})             # the H3 control letters the Studio sends with a clip
+H3_OUTPAINT_GUIDE_MODES = frozenset({"V", "VG"})             # the control letters the Studio sends with a clip (H3 and LTX)
+LTX_OUTPAINT_FAMILIES = frozenset({"ltx25_distilled", "ltx23_distilled", "ltx25_uncensored", "ltx23_uncensored"})   # Z-670 (msg-542): the four LTX families; sulphur is not one
+LTX_OUTPAINT_ADAPTER = "ltx-2.3-22b-ic-lora-outpaint.safetensors"   # the outpaint IC-LoRA the pipeline takes (LTX2_OUTPAINTING_METHOD = 1)
 
 
 def _h3_outpaint_placement(guide_frames, family: str, guide_mode: str, width: int, height: int):
@@ -1608,15 +1610,51 @@ def _h3_outpaint_placement(guide_frames, family: str, guide_mode: str, width: in
     quantisation (``pipeline._outpainting_frame_location``), so the bridge and the pipeline agree on every pixel.
     None when the family or the letter is not on the list, when there is no clip, or when the clip already has the
     target aspect: then the job is exactly what it was before Z-669."""
+    if family not in H3_OUTPAINT_FAMILIES:
+        return None
+    return _outpaint_placement(guide_frames, guide_mode, width, height, quantize_margins=32)
+
+
+def _ltx_outpaint_placement(guide_frames, family: str, guide_mode: str, width: int, height: int, selected=None):
+    """Z-670 (msg-542): where an LTX control clip sits on the outpainting canvas, or None. The four LTX families, quantised
+    at 0: the LTX pipeline reads its inner rect with ``get_outpainting_frame_location`` and no quantisation
+    (``inpainting._get_outpainting_inner_rect``), so the bridge must too. ``selected`` is the size the user picked, before the
+    family's grid snap (``served_size``): the expansion is decided against it, so a clip at the selected aspect is not expanded
+    (the render grid stretches it exactly as it does today), and the canvas is the served size the pipeline renders at."""
+    if family not in LTX_OUTPAINT_FAMILIES:
+        return None
+    return _outpaint_placement(guide_frames, guide_mode, width, height, quantize_margins=0, selected=selected)
+
+
+def _outpaint_placement(guide_frames, guide_mode: str, width: int, height: int, quantize_margins: int, selected=None):
+    """The margins and the inner box, shared by the H3 (Z-669) and LTX (Z-670) paths. None when the letter is not V or VG,
+    when there is no clip, when the selected size already has the clip's aspect, or when the canvas already has it."""
     from shared.utils.utils import get_outpainting_frame_location, resolve_outpainting_dims
-    if family not in H3_OUTPAINT_FAMILIES or guide_mode not in H3_OUTPAINT_GUIDE_MODES or not guide_frames:
+    if guide_mode not in H3_OUTPAINT_GUIDE_MODES or not guide_frames:
         return None
     source_width, source_height = guide_frames[0].size
+    if selected is not None and not any(resolve_outpainting_dims(source_height, source_width, [0.0, 0.0, 0.0, 0.0], f"{selected[0]}:{selected[1]}")):
+        return None
     dims = [float(v) for v in resolve_outpainting_dims(source_height, source_width, [0.0, 0.0, 0.0, 0.0], f"{width}:{height}")]
     if not any(dims):
         return None
-    inner_height, inner_width, top, left = get_outpainting_frame_location(height, width, dims, 1, quantize_margins=32)
+    inner_height, inner_width, top, left = get_outpainting_frame_location(height, width, dims, 1, quantize_margins=quantize_margins)
     return {"dims": dims, "inner": (inner_height, inner_width), "top": top, "left": left}
+
+
+def _ltx_outpaint_adapter(job: dict, family: str) -> list[dict]:
+    """Z-670: the outpaint IC-LoRA the job takes when the LTX expansion applies, else []. It is decided with the same placement
+    the generate call takes (the clip's first picture, the selected size and the served size), so the adapter is attached
+    exactly when the expansion is. Dispatch runs in the worker, which imports torch, so the pipeline's own arithmetic runs."""
+    guides = [b64 for b64 in (job.get("guide_frames") or []) if b64]
+    guide_mode = (job.get("guide_mode") or "").strip().upper()
+    if family not in LTX_OUTPAINT_FAMILIES or not guides or guide_mode not in H3_OUTPAINT_GUIDE_MODES:
+        return []
+    selected = tuple(int(v) for v in (job.get("resolution") or "1280x720").lower().split("x", 1))
+    width, height = served_size(family, *selected)
+    if _ltx_outpaint_placement([_load_image_bytes(guides[0], None)], family, guide_mode, width, height, selected) is None:
+        return []
+    return [{"name": LTX_OUTPAINT_ADAPTER, "strength": 1.0}]
 
 
 def _h3_canvas_tensor(picture, width: int, height: int, placement):
@@ -2070,6 +2108,7 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
         prompt = camera_motion_prompt(prompt, job.get("camera_motion"))
     steps = int(job.get("steps") or spec["steps"])
     width, height = (int(v) for v in (job.get("resolution") or "1280x720").lower().split("x", 1))
+    selected_size = (width, height)     # Z-670: the size the user picked, before the family's grid snap
     width, height = served_size(handle["family"], width, height)
     frames_requested = job.get("frames")
     seed = int(job.get("seed") if job.get("seed") is not None else -1)
@@ -2287,9 +2326,12 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
                     "prompt_enhancer_seconds": stage["seconds"], "notes": list(stage.get("notes") or []),
                     **step_record, **(cont_record or {})})
         if family.startswith("ltx") or family == "sulphur":
-            start = _image_tensor(image, width, height, frame=False) if image is not None else None
+            placement = _ltx_outpaint_placement(guide_frames, family, guide_mode, width, height, selected_size)     # Z-670: the expansion, or none
+            start = None
+            if image is not None:
+                start = _h3_canvas_tensor(image, width, height, placement) if placement is not None else _image_tensor(image, width, height, frame=False)
             # Z-665: the LTX video encoder takes 1 + 8k guide pictures; the cut is recorded on the job (guide_plan)
-            end, control = _conditioning_tensors(end_image, guide_frames, width, height, guide_stride=_guide_clip.LTX_STRIDE)
+            end, control = _conditioning_tensors(end_image, guide_frames, width, height, guide_stride=_guide_clip.LTX_STRIDE, placement=placement)
             guide_record = _guide_clip.guide_plan(len(guide_frames), _guide_clip.LTX_STRIDE) if guide_frames else {}
             cont, cont_record = continuation_prefix(job, family, width, height)     # M458 Z-646: the prefix, or none
             cont_record = {**(cont_record or {}), **guide_record}                   # Z-665: the cut rides the job's record
@@ -2311,6 +2353,7 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
                 input_video_strength=(1.0 if cont is not None else denoise_strength_val),   # the prefix is the source: full conditioning
                 denoising_strength=denoise_strength_val, masking_strength=0.0,
                 callback=callback,
+                **({"outpainting_dims": placement["dims"]} if placement is not None else {}),     # Z-670: the margins; no kwarg = no expansion
             )
             x = result.get("x") if isinstance(result, dict) else result
             audio = result.get("audio") if isinstance(result, dict) else None
@@ -3841,7 +3884,7 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
     # fast recipe carrying adapters today, and `native_client._generate_spec` carries the
     # request's own `loras` only - if one ever does, the spec must carry this merged set or
     # the record would name adapters the core never received.
-    merged_loras = preset_loras + list(job.get("loras") or [])
+    merged_loras = preset_loras + list(job.get("loras") or []) + _ltx_outpaint_adapter(job, family)     # Z-670: the outpaint IC-LoRA when the expansion applies
     # Z-248 probe: the set the profile is handed is validated and normalised ({name, strength,
     # path}), and THAT is what the wan22 branch builds its loras_slists schedules from. The
     # Studio's request spelling is {id, weight}, so keeping the raw merge here made

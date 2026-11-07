@@ -128,9 +128,10 @@ def main() -> int:
     check('H3_OUTPAINT_FAMILIES = frozenset({"h3_eros", "h3_fl2va"})' in src
           and 'H3_OUTPAINT_GUIDE_MODES = frozenset({"V", "VG"})' in src,
           "I the scope is h3_eros and h3_fl2va, letters V and VG")
-    ltx_call = src[src.index("guide_stride=_guide_clip.LTX_STRIDE)"):][:40]
-    check("placement" not in ltx_call, "I the LTX call takes no placement")
-    check(src.count("placement=placement)") == 1, "I only the H3 branch's _conditioning_tensors call takes a placement")
+    # Z-670 (msg-542) gives the four LTX families their own placement (probe_ltx_outpaint.py); the scope pin moves with it
+    check("guide_stride=_guide_clip.LTX_STRIDE, placement=placement)" in src,
+          "I the LTX branch's _conditioning_tensors call takes the LTX placement (Z-670)")
+    check(src.count("placement=placement)") == 2, "I only the H3 and LTX branches' _conditioning_tensors calls take a placement")
     check("def generate(" in pipe and "outpainting_dims=None" in pipe[pipe.index("def generate("):pipe.index("def generate(") + 4000],
           "J the H3 pipeline.generate still takes outpainting_dims (no pipeline change)")
 
