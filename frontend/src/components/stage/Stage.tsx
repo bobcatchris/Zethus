@@ -40,6 +40,7 @@ import { failureFaceOf } from "@/lib/failureFace";
 import { counterLabel, type DevelopSample } from "@/lib/develop";
 import { barFraction, phaseLine, type JobSample } from "@/lib/longJob";
 import { useElapsedClock, useJobProgress, useStallReading } from "@/lib/useLongJob";
+import { formatTook } from "@/lib/jobClock";
 import {
   provenanceDetail,
   provenanceLabel,
@@ -1154,6 +1155,11 @@ export function Stage({ className }: { className?: string }) {
             <span className="dims">
               {media ? `${media.width}×${media.height}` : activeItem.aspectRatio}
             </span>
+            {activeItem.status === "completed" && typeof activeItem.tookS === "number" && (
+              <span className="dims" data-took-s={activeItem.tookS} title="How long this render took, from the click to the finished clip">
+                took {formatTook(activeItem.tookS)}
+              </span>
+            )}
           </div>
           <div className="actions">
             <button

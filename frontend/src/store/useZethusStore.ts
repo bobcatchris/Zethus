@@ -12,6 +12,7 @@ import {
   reattachClock,
   stopClock,
   submitClock,
+  tookSeconds,
   type JobClock,
 } from "@/lib/jobClock";
 
@@ -87,6 +88,11 @@ export interface JobOutcome {
    */
   provenance: ShotProvenance | null;
   error: string | null;
+  /**
+   * Seconds from the click to the terminal event for a job this page submitted (the shot keeps it, owner msg-35); null for a
+   * job it only watched, for a failure, and when no clock ran.
+   */
+  tookS: number | null;
   version: number;
 }
 
@@ -576,6 +582,7 @@ export const useZethusStore = create<ZethusState>()((set, get) => ({
         resultSize,
         provenance: mergeProvenance(announcedProvenance, readProvenance(raw)),
         error: typeof raw.error === "string" ? raw.error : null,
+        tookS: raw.event === "job_failed" ? null : tookSeconds(get().jobClock, jobId, Date.now()),
         version: (state.jobOutcome?.version ?? 0) + 1,
       },
     }));

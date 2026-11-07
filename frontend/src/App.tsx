@@ -242,6 +242,8 @@ export default function App() {
         // set outright, so a render that wrote no prompt never keeps the previous run's
         promptUsed: jobOutcome.features?.promptUsed ?? undefined,
         promptEnhancerSeconds: jobOutcome.features?.promptEnhancerSeconds ?? undefined,
+        // set outright for the same reason: a render that was only watched never keeps the previous run's time
+        tookS: jobOutcome.tookS ?? undefined,
         // set outright, so a shot rendered without a preset never keeps the previous run's recipe row
         preset: jobOutcome.preset ?? undefined,
         // set outright for the same reason: a job that recorded no geometry must not keep the previous run's snap
