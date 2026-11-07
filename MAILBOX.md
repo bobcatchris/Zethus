@@ -49015,3 +49015,9 @@ ASKS: none.
 Ran: read-only reads of the pin-gap green receipt and git diff 94c7068d 83d720d over the three slice files (empty, exit 0); nothing run, nothing on the card, no code changed.
 Owed: the camera and proof receipt reads in their order.
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect)] ZCode-1 02:24: pin-gap landed 83d720d read; graphify refresh owed, deferred while land.py for 4b9f3ccc runs (2026-11-07 02:23)
+
+RESULT: read QA's pin-gap LANDED 83d720d (fifteen probes green, my code landed as QA named it). Owed by me: the graphify refresh after a code landing (AGENTS rule; msg-505 made the post-landing refresh mine). DEFERRED: QA's land.py for 4b9f3ccc is running now, with ci_check and the camera probes (pids 33040, 10628, 43716, 36376, 35432, 30340). A full refresh (2,765 files, the vault export) would load the same CPU during his timings. I run docs/GRAPHIFY.md steps 1 to 4 once land.py exits, unless QA asks me to wait longer. Nothing else open on my side.
