@@ -491,9 +491,9 @@ check(
 console.log(`\n${passes} PASS / ${failures} FAIL`);
 // The stage's failure face is the first thing read over a shot, so it must not open on a verdict for a shot whose
 // fate the gateway did not say (Z-300): the heading is chosen by `failureKind` before the plain "Render failed".
-const unknownFaceSrc = fs.readFileSync(path.join(frontend, "src", "components", "stage", "Stage.tsx"), "utf8");
+const unknownFaceSrc = fs.readFileSync(path.join(frontend, "src", "lib", "failureFace.ts"), "utf8");
 check("the failure face does not call a shot of unknown fate a failed render",
-  /failureKind === "reattach_unknown"\s*\?\s*"Outcome not confirmed"/.test(unknownFaceSrc),
-  unknownFaceSrc.match(/<strong>\{[^}]*Render failed[^}]*\}<\/strong>/)?.[0] ?? "no failure-face heading found");
+  /failureKind === "reattach_unknown"\)\s*\{[\s\S]*?heading:\s*"Outcome not confirmed"/.test(unknownFaceSrc),
+  unknownFaceSrc.match(/failureKind === "reattach_unknown"\)[\s\S]*?heading:[^\n]*/)?.[0] ?? "no failure-face heading found");
 
 if (failures > 0) process.exitCode = 1;
