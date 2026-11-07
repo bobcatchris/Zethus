@@ -1597,7 +1597,7 @@ def _image_tensor(image, width: int, height: int, frame: bool):
 
 H3_OUTPAINT_FAMILIES = frozenset({"h3_eros", "h3_fl2va"})    # Z-669: FastH3 is not declared (msg-528)
 H3_OUTPAINT_GUIDE_MODES = frozenset({"V", "VG"})             # the control letters the Studio sends with a clip (H3 and LTX)
-LTX_OUTPAINT_FAMILIES = frozenset({"ltx25_distilled", "ltx23_distilled", "ltx25_uncensored", "ltx23_uncensored"})   # Z-670 (msg-542): the four LTX families; sulphur is not one
+LTX_OUTPAINT_FAMILIES = frozenset({"ltx25_distilled", "ltx23_distilled", "ltx25_uncensored", "ltx23_uncensored", "sulphur"})   # Z-670 (msg-542, amended msg-546): the four LTX families and sulphur (V on the gateway list)
 LTX_OUTPAINT_ADAPTER = "ltx-2.3-22b-ic-lora-outpaint.safetensors"   # the outpaint IC-LoRA the pipeline takes (LTX2_OUTPAINTING_METHOD = 1)
 
 
@@ -1616,7 +1616,7 @@ def _h3_outpaint_placement(guide_frames, family: str, guide_mode: str, width: in
 
 
 def _ltx_outpaint_placement(guide_frames, family: str, guide_mode: str, width: int, height: int, selected=None):
-    """Z-670 (msg-542): where an LTX control clip sits on the outpainting canvas, or None. The four LTX families, quantised
+    """Z-670 (msg-542): where an LTX control clip sits on the outpainting canvas, or None. The four LTX families and sulphur (msg-546), quantised
     at 0: the LTX pipeline reads its inner rect with ``get_outpainting_frame_location`` and no quantisation
     (``inpainting._get_outpainting_inner_rect``), so the bridge must too. ``selected`` is the size the user picked, before the
     family's grid snap (``served_size``): the expansion is decided against it, so a clip at the selected aspect is not expanded

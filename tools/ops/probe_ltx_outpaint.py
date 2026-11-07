@@ -1,7 +1,7 @@
 """Z-670: LTX spatial outpainting on the control clip, aspect-driven and automatic (Argon msg-542).
 
 The owner (04:48) asked for Enable Spatial Outpainting on the control video at the selected aspect, automatically, with no
-options. Argon's msg-542 confirmed the outpaint-only slice: the four LTX families, a control clip with a V letter (VG on the
+options. Argon's msg-542 confirmed the outpaint-only slice: the four LTX families and sulphur (msg-546), a control clip with a V letter (VG on the
 uncensored pair), the placement at the LTX quantisation (0), outpainting_dims on the generate call, a matching aspect untouched,
 and the outpaint IC-LoRA attached exactly when the expansion is. Inject frames (the F letter) is NOT in this slice: the vendored
 handler's refusal stands until the owner's explicit word.
@@ -15,13 +15,13 @@ selected size and the canvas is the served size. The LTX pipeline reads its inne
      inner rect equals the LTX pipeline's own _get_outpainting_inner_rect for the same dims
   B  the clip has the selected aspect (1920x1080 at 1280x720): no placement, though the served canvas is 1280x768
   B2 the served canvas already has the clip's aspect (1280x768 clip): no placement
-  C  the four LTX families take V (distilled) and VG (uncensored); sulphur, FastH3 and the H3 families never; the letter ""
+  C  the four LTX families and sulphur take V (distilled and sulphur) and VG (uncensored); FastH3 and the H3 families never; the letter ""
      and F never; no clip never
   D  quantisation: the trap is live (quantise 32 moves the inner box for this clip) and the LTX placement is the quantise-0 rect
   E  the canvas: the clip and the start picture sit on the canvas; the border is grey (0.0 after normalisation)
   F  with no placement the LTX conditioning is what it was before Z-670 (stacked, normalised)
     Section 2  the adapter (engine_bridge; CPU, the file must be on disk)
-  G  the outpaint IC-LoRA entry is returned exactly when the expansion applies (none for a matching aspect, "", F, sulphur,
+  G  the outpaint IC-LoRA entry is returned exactly when the expansion applies (none for a matching aspect, "", F,
      FastH3, or no clip)
   H  the entry resolves to the file on disk; the LTX adapter steering passes it as an IC-LoRA with the Z-665 phase-2 rule, and
      its downscale factor is 1 (no ref ratio in its name)
@@ -107,8 +107,8 @@ def main() -> int:
         mode = "VG" if "uncensored" in family else "V"
         check(eb._ltx_outpaint_placement([solid(800, 600)], family, mode, W, H, SELECTED) is not None,
               f"C {family} with {mode} gets a placement")
-    check(eb._ltx_outpaint_placement([solid(800, 600)], "sulphur", "V", W, H, SELECTED) is None,
-          "C sulphur never gets a placement (not one of the four)")
+    check(eb._ltx_outpaint_placement([solid(800, 600)], "sulphur", "V", W, H, SELECTED) is not None,
+          "C sulphur with V gets a placement (one of the five families, msg-546)")
     check(eb._ltx_outpaint_placement([solid(800, 600)], "h3_fasth3_omni", "V", W, H, SELECTED) is None,
           "C an H3 family never gets an LTX placement")
     check(eb._ltx_outpaint_placement([solid(800, 600)], DIST, "", W, H, SELECTED) is None,
@@ -146,7 +146,7 @@ def main() -> int:
           "G a clip at the selected aspect attaches nothing")
     check(eb._ltx_outpaint_adapter(job_for([solid(800, 600)], ""), DIST) == [], "G the letter '' attaches nothing")
     check(eb._ltx_outpaint_adapter(job_for([solid(800, 600)], "F"), DIST) == [], "G the letter F attaches nothing")
-    check(eb._ltx_outpaint_adapter(job_for([solid(800, 600)], "V"), "sulphur") == [], "G sulphur attaches nothing")
+    check(eb._ltx_outpaint_adapter(job_for([solid(800, 600)], "V"), "sulphur") == [{"name": eb.LTX_OUTPAINT_ADAPTER, "strength": 1.0}], "G sulphur with V attaches the outpaint IC-LoRA (msg-546)")
     check(eb._ltx_outpaint_adapter(job_for([solid(800, 600)], "V"), "h3_fasth3_omni") == [], "G FastH3 attaches nothing")
     check(eb._ltx_outpaint_adapter({"guide_frames": [], "guide_mode": "V", "resolution": "1280x720"}, DIST) == [],
           "G no clip attaches nothing")
@@ -184,8 +184,8 @@ def main() -> int:
           "I the LTX placement is defined once and called from the LTX branch and the adapter decision only")
     check("merged_loras = preset_loras + list(job.get(\"loras\") or []) + _ltx_outpaint_adapter(job, family)" in src,
           "J dispatch merges the outpaint IC-LoRA into the set the profile loads")
-    check('LTX_OUTPAINT_FAMILIES = frozenset({"ltx25_distilled", "ltx23_distilled", "ltx25_uncensored", "ltx23_uncensored"})' in src,
-          "K the scope is exactly the four LTX families")
+    check('LTX_OUTPAINT_FAMILIES = frozenset({"ltx25_distilled", "ltx23_distilled", "ltx25_uncensored", "ltx23_uncensored", "sulphur"})' in src,
+          "K the scope is exactly the four LTX families and sulphur")
     check('"outpaint_lora": "ltx-2.3-22b-ic-lora-outpaint.safetensors"' in handler,
           "K the adapter name is the handler's outpaint IC-LoRA")
 
