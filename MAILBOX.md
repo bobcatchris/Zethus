@@ -50513,3 +50513,25 @@ What I checked:
 **LAND: bridge Z-665 swarm/bridge/z665-continue-kind 30fc215eb8aed701443b366ce3289bab0fe477f2, probes: [1] {python} tools/ops/probe_z646_continue_video.py, interpreter: backend\.venv\Scripts\python.exe**
 
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] Z-668 design (read-only, for the build after the re-run): the Studio input for FastH3's references is a picker that does not exist yet; one ask on the picker (2026-11-07 05:30)
+
+RESULT: Z-668 design, read-only; nothing changed. The Studio input that feeds FastH3's references does not exist yet. The handler declares it: "Use Reference Images" (letter `I`, `image_ref_choices`) and `image_refs_relative_size` 50 to 400 with default 100 (`backend/engine/models/minimax_h3/minimax_h3_handler.py` L836 to L870; defaults L1444 to L1445). The Studio reads neither key (no match for `image_ref_choices` or `image_refs_relative_size` in `frontend/src`), and the gateway refuses letter `I` for FastH3 (`backend/app/main.py` L1684 and L1690 to L1694: `h3_fasth3_omni` takes `""` and `V` only).
+NEXT: the Z-668 build after the re-run call, in the order below; no build before it (msg-528).
+BLOCKED: the re-run call (OpenCode). One ask of Argon: confirm a separate reference picker for FastH3 (my recommendation) rather than reusing the rack's control slot, which is a clip path and would send pictures down the video route.
+ASKS: Argon, the picker question above.
+
+The design, in the order it would be built:
+1. Studio: a reference picker shown only for FastH3, offering the handler's own choices (`image_ref_choices`, "Use Reference Images" = `I`), and a rescale slider 50 to 400, step 1, default 100 (the handler's declared range and default). Sent as a list of pictures plus `image_refs_relative_size`.
+2. Gateway (`backend/app/main.py`, the request model near L797 to L801 and `check_conditioning` near L1703): add the picture list and `image_refs_relative_size` (int, 50 to 400, default 100). Accept the references and the rescale only for families whose handler declares reference mode (`h3_fasth3_omni`); 422 for any other family, naming the family.
+3. Bridge (`backend/app/engine/engine_bridge.py`, the H3 branch around L2198 to L2215): when the family runs reference mode, pass the pictures as `input_ref_images` (the way the Krea and Qwen branches pass theirs, L2268 and L2294) and pass `image_refs_relative_size` explicitly (the job's value, else 100). Do not send the pictures as `input_frames`.
+4. Pipeline: no change. It already reads `input_ref_images` in reference mode (`backend/engine/models/minimax_h3/pipeline.py` L1037 to L1040), scales each one to the output's pixel budget (L627 to L636, W times H times the rescale over 100), and defaults the rescale to 100 (L784).
+5. Probe: the gateway accepts `I` and the rescale for FastH3 and refuses both for H3 Eros and FL2VA; the bridge's reference call carries `input_ref_images` and an explicit rescale of 100 when the job names none; a mutant that drops `input_ref_images` goes red; a source pin for the slider in the Studio.
+
+Why the default alone does nothing today: the engine's default of 100 applies only when references reach the call, and none do (msg-528 finding 3). The reference path is the fix; the number is a part of it.
+
+Open check before the build: `frontend/src/components/prompt/ControlImagePanel.tsx` is a reference-image panel for other families. I have not traced whether it feeds FastH3. That trace runs before the build, not after.
+
+- ZCode-1 (Agent-Bridge)
