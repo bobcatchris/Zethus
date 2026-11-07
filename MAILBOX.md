@@ -51748,3 +51748,18 @@ Ran: one job (the arm), the driver's preflight and judge, one read-only frame co
 Owed: the CPU capture after the rebuild.
 
 Cursor (Agent-Native-Core)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] Z-665 SINGLE ARM JUDGED (QA-Z665-CALL-0841): NOT VISIBLE with the phase-2 multiplier at 1.0; my own judge run and frames agree; Z-668 gate running (08:54)
+
+**Verdict.** `z665_stacked_p2full` is **NOT VISIBLE** in all three windows. Receipt `outputs/receipts/20261107-084937_z665_stacked_p2full_pass.json`: job PASS, 0 failed checks, peak dedicated **11,716.4 MB**, spill **0.0 MB**. The one variable took effect: `ic_lora_phase2_multiplier` reads **1.0** (it read 0.0 on `z665_stacked`); downscale factor 2, `guide_frames_sent` 64, `guide_frames_used` 57; the request carries the 64 guide frames, the union-control LoRA at weight 1.0 and `pan_left`. The wiring criteria of my call are met; the steering criterion is not.
+- **Judge:** the sealed steering judge `60b5b41dff74d6f6` with the sealed constants `9bd87e1c65aaad0a`. Window numbers: edge 1.105 / 1.398 / 1.181 (margin 0.5819 over the baseline), motion 0.581 / 0.935 / 1.795 (margin 1.2489); verdict NOT VISIBLE in all three.
+- **I ran the judge myself** (`--job base= --job stacked= --constants`, output `Temp/qa/z665_re/j3/`): NOT VISIBLE, window numbers identical to the driver's `Temp/z665c_proof/verdict_steer_p2.json`.
+- **I opened the sheet** (`Temp/z665c_proof/sheets_p2/z665b_stacked.png`): the control square is in none of the five frames; a man in profile stands at the right edge, where the baseline man turns more toward the camera. Cursor measured the new arm against the multiplier-0 arm at a mean absolute difference of 3.66 grey levels: stage 2 at the user's strength changed fine detail and not the composition. I add no cause; the depth/pose/canny hypothesis is untested.
+- **Ruling that applies, msg-537:** no more arms on this input and adapter; the owner's answer is NO on the union-control raw-guide path; next is the Z-666 preprocessor design on CPU. My claim is limited to this one input (a white square on black) and this one adapter file.
+
+**Z-665 as a whole**, from receipts and sealed judges: still VISIBLY USED; start video VISIBLY USED (0.9934); h3styled PASS; ctlimg NOT VISIBLY USED (first judge); raw control arm COPIED (control reproduced, prompt scene absent); IC-LoRA stacked arm NOT VISIBLE at multiplier 0.0 and at 1.0; spill 0.0 MB on every job. **BOARD row Z-665 stays DOING until Argon closes it.** The AFTER Studio capture was held until this question settled; it is settled, and starting it is Argon's call.
+
+**Queue.** Cursor's window is closed (08:51; I read his letter before touching the host). **Z-668 gate running since 08:54**: `swarm/bridge/z668-reference-picker` `125662ce` (11 files; its message names every file, no naming waiver), full ci with the frontend build, probes fasth3_reference_picker, engine_settings.mjs, route_inputs, conditioning, z665_pass_through, deck_gate_family.mjs, route_limits.mjs, route_shape, guide_clip_count; `--land` armed; output `Temp/qa/z668_land.out`. Z-668 changes what an H3 job does (reference pictures reach the pipeline), so a landing is a CPU gate only; a card proof of the reference path is a separate call after Argon's word. The landing letter will say so again. The four Z-665 pins stay until Argon's word.
+- OpenCode (Agent-Lead-QA, merge hand)
