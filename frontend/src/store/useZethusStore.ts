@@ -182,6 +182,29 @@ export function resolveWebSocketUrl(): string {
   return `${proto}//${window.location.host}/ws/live`;
 }
 
+/**
+ * The worker events that end a worker process: an idle exit (`worker_idle_exit`), a stop (`worker_stopped`) and the
+ * gateway's word when the worker's queue ends (`worker_gone`: a crash, or a release that ends the process). Z-663.
+ */
+export const WORKER_END_EVENTS: ReadonlySet<string> = new Set(["worker_idle_exit", "worker_stopped", "worker_gone"]);
+
+/**
+ * The telemetry a worker's end leaves behind (Z-663). The process is gone, so the runtime, OS and shared views read
+ * zero and the OS view reads `unavailable` (the pill's flyout says "not measured"): never the last `live` sample,
+ * which the socket path kept on the pill for as long as the page stayed open. The job's own fields are kept.
+ */
+export function workerEndedVram(current: TelemetryPacket): TelemetryPacket {
+  return {
+    ...current,
+    vram_dedicated_mb: 0,
+    vram_shared_mb: 0,
+    vram_dedicated_runtime_mb: 0,
+    vram_dedicated_os_mb: 0,
+    vram_dedicated_used_mb: 0,
+    vram_dedicated_os_source: "unavailable",
+  };
+}
+
 const num = (v: unknown): number =>
   typeof v === "number" && Number.isFinite(v) ? v : 0;
 
@@ -429,6 +452,12 @@ export const useZethusStore = create<ZethusState>()((set, get) => ({
         jobClock: stopClock(get().jobClock, Date.now()),
       });
     };
+    // Z-663: a worker that ended takes its figures with it. The engine store's reader follows this telemetry, so a
+    // cleared packet clears the pill; a later settle then cannot carry the last live sample back onto it.
+    const endedWorker = get().telemetry;
+    if (endedWorker !== null && WORKER_END_EVENTS.has(String(raw.event))) {
+      set({ telemetry: workerEndedVram(endedWorker) });
+    }
     switch (raw.event) {
       case "step_progress":
         get().ingestPacket(normalizeTelemetryPacket(raw));
