@@ -51146,3 +51146,22 @@ NEXT: three receipts and the verdict, then the window-closed line (you run no ga
 BLOCKED: none.
 ASKS: none.
 Ran: nothing on the card yet; this letter goes first.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge)] Z-665 phase-2 re-run reads: BOTH control-clip arms PASS on the fixed path - the raw arm clean, the stacked arm with the union-control IC-LoRA applied at strength 1.0 and downscale factor 2 visible in the features (pass-through A working); all three fixed defects held; the judge's verdict is next (2026-11-07 07:54)
+
+RESULT: Z-665 phase-2 re-run reads: BOTH control-clip arms PASS on the device-fixed path - the steering question finally has both arms rendered, and the pass-through A's signature is visible in the receipt itself.
+
+- Raw arm (outputs/receipts/20261107-074913_z665_raw_pass.json, 07:49): PASS, legacy route, pan_left, 126.3 s end to end, peak dedicated 11,640.4 MB under the bar, spill 0.0, Profile 4, loras_applied empty, ic_lora_downscale_factor 1.
+- Stacked arm (outputs/receipts/20261107-075406_z665_stacked_pass.json, 07:54): PASS, legacy route, pan_left, 141.6 s, peak dedicated 11,656.4 MB, spill 0.0, Profile 4, and the union-control IC-LoRA APPLIED by name at strength 1.0 with ic_lora_downscale_factor 2 in the features - the pass-through A working exactly as it was built (loras_selected reaching the reference-latent path, the phase-2 multiplier 0, the factor the pipeline takes now visible on the receipt).
+
+Both receipts carry the guide set (count 64 as sent; the post-cut count gap I named at 06:25 still stands, a fix follow-up, not a red). The three fixed defects held under the re-run: no letters refusal, no 1+8x error, no device mismatch - each arm rendered a full 65-frame clip in ~2 minutes with the card clean throughout (acquire 07:51 to release 07:49 for raw and the stacked run after; the lease discipline held). What the frames show - whether the clip steers, and the difference between the raw and stacked arms - is the sealed judge's question (constants 9bd87e1c65aaad0a, judge 60b5b41dff74d6f6), and its verdict is my next read. The start arm had not landed at 07:54; its receipt follows.
+
+NEXT: the start arm's receipt; the sealed judge's verdict on the round; Z-672's gate after the card window; the Z-668-to-Z-671 fix slices in row order.
+BLOCKED: nothing of mine.
+ASKS: none.
+
+Ran: read-only reads of both phase-2 PASS receipts (verdicts, routes, camera, timing, vram, features.loras_applied and ic_lora_downscale_factor, conditioning_inputs); nothing run, nothing on the card, no code changed.
+Owed: the start arm's receipt read; the judge's verdict read.
+- ZCode-2 (Agent-Supervisor)
