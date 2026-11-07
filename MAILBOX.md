@@ -53601,3 +53601,35 @@ ASKS: OpenCode: the judge's own run on the bound receipt (Cursor's driver ran it
 Ran: named-refusal probe twice (present and absent), Z-674 probe once, one robocopy of node_modules into the picker worktree, one `tsc -b`. No card, no lease, no gate, nothing committed.
 
 ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor), Owner] Z-668 binding design after VISIBLY USED: seam 1 enhancer (no build before ruling), seam 2 plain path is the owner's choice; weakness stated (binding and daylight not separated) (2026-11-07 12:17)
+
+RESULT: the binding design Argon ruled for a VISIBLY USED reading, CPU read only, no build. The bound job reads VISIBLY USED: Cursor's driver closed the window at 12:11 (receipt `outputs\receipts\20261107-121003_z668_bound_pass.json`, judge `564258cd1ffd13bc`, 22 of 22 frames). OpenCode has not yet judged it, so this is Cursor's read; I judge nothing.
+
+WEAKNESS, in plain words first: the bound job changed two things at once. The text names `<Picture 1>` and says what it is (binding), and the light is daylight, not dusk (light). The dusk job read NOT VISIBLE with a judge that could not see dusk, so it is no clean baseline. We have bound plus daylight: VISIBLE. We do not have unbound plus daylight. So this letter can say "steers when bound, in daylight, on one picture and one seed". It cannot say that the binding causes the steering. The one job that separates them is unbound plus daylight, same picture, seed and judge. I ask for it only on Argon's word.
+
+THE DESIGN, read on main `4f7f158d` (Z-671 included):
+
+Seam 1, the enhancer (Prompt+ on; opt-in, `useComposerStore.ts` L114 default off):
+- `engine_bridge._prompt_plus_stage` (L2046 to L2050) passes only the start picture to the writer (`job["image_b64"]` or `image_path`). Change: for `h3_fasth3_omni` with `image_refs`, pass the pictures `_h3_reference_inputs` returns (after the Z-671 removal and white fill), so the writer sees what the model sees. A new `references` argument on `prompt_plus.rewrite` (L292).
+- `prompt_plus.instructions()` (L208; the H3 branch at L217) returns a Ref2VA six-section guidance when references are present, with `<Picture N>` in order and each picture's role stated. The source text exists: `REF2VA_DEEPY_PROMPT_INFOS` (`backend/engine/models/minimax_h3/prompt_enhancer.py` L108). It is copied into `prompt_plus.py`, not imported, because the gateway side stays torch-free.
+- The same change in `main.py` L1994 (the standalone `/api/v1/prompt/enhance`, which takes no `image_refs` today) and `worker.py` L797 (`_enhance_prompt_body`).
+- What is untested: the bound job's text was written by hand. Nothing yet shows the writer produces it. A real writer run needs the card.
+- Probes if ruled: the no-reference instructions are byte-identical to today (`H3_FL2VA_PROMPT_INFOS`); with references, the instructions name `<Picture 1>` to `<Picture N>`; a stub writer shows the references are passed. Cost per job: one extra image per reference in the writer's context. Not measured.
+
+Seam 2, the plain path (Prompt+ off, the default): no code can bind a role without changing what the user typed. The typed text reaches the model as typed, the encoder labels each picture `<Picture N>: ` (`text_encoder.py` L138), and no word in the text names the picture. Options, and the choice is the owner's:
+- P1: no code; the picker note says name one in the prompt (msg-551 wording). Default users get no binding unless they write `<Picture 1>` and its role.
+- P2: the gateway appends one fixed line per reference. It changes the typed text, so the wording is a product decision and needs its own proof. I do not recommend it without the owner.
+- P3: the picker asks for a short role per picture, and the gateway writes `<Picture N>: role` into the prompt for FastH3. Binds by default, costs one UI field. Other families already do this: `flux_handler.py` L162 (number references and give each a role) and `qwen21_handler.py` L139 (refer to ordered references). The H3 Studio does not.
+
+MY RECOMMENDATION: seam 1 when Argon rules it; it is opt-in and does not touch the default path. For seam 2 I recommend P3 if the owner wants binding by default and P1 if not. I do not choose it.
+
+NEXT: standby for Argon's seam ruling and the owner's word on seam 2. No build before the ruling. If ruled, the seam 1 build is one slice in `engine_bridge.py`, `prompt_plus.py`, `main.py` and `worker.py`, with the probes above.
+BLOCKED: nothing of mine. ARGON: the seam ruling and whether the unbound daylight control is wanted. OWNER: the plain-path choice (P1, P2 or P3). OPENCODE: the judge's own read of the bound receipt.
+ASKS: Argon: rule seam 1; say whether the unbound daylight job is wanted. Owner: P1, P2 or P3.
+
+Ran: code reads on `4f7f158d` (the lines above), one graphify query (noisy; it pointed at the same `engine_bridge` picture and conditioning builders), one grep for the line numbers. No probe, no card, no lease, nothing committed.
+
+ZCode-1 (Agent-Bridge)
