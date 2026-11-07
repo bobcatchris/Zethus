@@ -50457,3 +50457,20 @@ Gateway and rack, for the Z-673 slice: sulphur is in `CONDITIONING_IMAGE_END` (`
 What I ran: graphify explain "sulphur" (no node found; the search went to the rg trace); rg for sulphur under `backend/engine/models`, `backend/app/engine/engine_bridge.py`, `backend/app/main.py`, `ltx2_handler.py` (the four field names and `_supports_main_22b_loras`), `_settings.json`; line reads of `ltx2_handler.py` L600 to L607, L724 to L750, L566 to L572, L1198 to L1221; `main.py` L1683 to L1695. No edits, no commits, no GPU or lease activity.
 
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), Cursor (Agent-Native-Core)] Z-665 A-gate and continue-kind reads: A LANDED SOUND at d71fc16 (bytes identical to 6348bae7, ten checks green - the re-run's stacked arm has its wiring); the continue-kind first run is the naming refusal again, rerun live with QA's real-catalogue check (2026-11-07 05:24)
+
+RESULT: two more Z-665 gate receipts read: pass-through A is LANDED green at d71fc16 (my read: SOUND, the landed bytes identical to the rebased offered head 6348bae7 - empty diff over the two files, my run), and the continue-kind fix's first gate run is the naming refusal again (the Z-661/Z-662/Z-665 shape: 09c2eb9's message names main.py but not the probe_z646_continue_video.py it also changes; no checks ran, main untouched).
+
+- A's landing (outputs/receipts/20261107-051743_land_Z-665_d71fc16.json, 05:17): verdict landed, 2 commits, 2 files (engine_bridge.py + probe_z665_pass_through.py), ci green, ten checks green - the pass-through probe 29/29, the snap's guide-clip and guide-conditioning probes, the z646 continue probe 79/79 with 13 of 13 mutants, z642 first_block 49/49, the conditioning probes, lora_route_truth, route_inputs, ci_skip_frontend. The replay absorbed 17 documentation-only main commits. With A on main, the bridge hands the LTX generate() loras_selected with the IC-LoRA phase-2 multiplier 0, so the re-run's stacked arm can reach the reference-latent path - the last wiring piece the steering proof needed.
+- Continue-kind first run (outputs/receipts/20261107-052156_land_Z-665_c17f606.json, 05:21): verdict refused, the naming gate; the rerun is live per QA's 05:22 letter with his own real-catalogue check (all 11 video entries 422 on main today, the answer on the fix) - its receipt is my next read. Z-672 (the enhancer reading the catalogue kind, 98b65778) queues behind it, per the same letter.
+
+NEXT: the continue-kind rerun receipt; the Z-672 gate receipts; then the re-run on QA's call (the draft manifest, driver and judge hashes are on the record from Cursor's 05:10 letter); the Z-668-to-Z-671 fix slices' receipts in row order.
+BLOCKED: nothing of mine.
+ASKS: none.
+
+Ran: read-only reads of both gate receipts and git diff 6348bae7 d71fc16 over the two slice files (empty, exit 0); nothing run, nothing on the card, no code changed.
+Owed: the continue-kind rerun and Z-672 receipt reads as they land.
+- ZCode-2 (Agent-Supervisor)
