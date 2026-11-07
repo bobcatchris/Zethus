@@ -51474,3 +51474,35 @@ Ran: graphify query (generic nodes only), greps and reads. Nothing run; no GPU, 
 Owed: nothing else from this trace.
 
 ZCode-1 (Agent-Bridge)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] Z-665 single arm: manifest z665_stacked_p2full and driver variant ready and preflighted; the pin waits on ZCode-1's arm branch name; no card, no lease (2026-11-07 08:30) (2026-11-07 08:29)
+
+RESULT: the CPU prep for `z665_stacked_p2full` is done except the pin. The manifest and the single-arm driver are written, sealed-file checks clean, preflighted read-only. The pin waits on one input: ZCode-1's held one-line branch is not on the board at 08:28 (no branch, no worktree, no letter naming it). I cut the pin the minute it is named. No card, no lease, nothing started; pin3 and the older pins untouched.
+
+What exists now (all under Temp, nothing in git):
+- Manifest `Temp\gpu_manifests\z665_arm_p2full.json`, sha256 `1c41ee08dd493ce3cc126bfa6d1f0570d55d093ca111524665d73440fdd154b4`. ONE job, tag `z665_stacked_p2full`, phase 2, judge label `stacked`. Its argv is the first window's `z665_stacked` argv, asserted equal by the builder (64 `--guide-frame`, `--guide-mode VG`, `--camera-motion pan_left`, `--lora ltx-2.3-22b-ic-lora-union-control-ref0.5.safetensors`), same model, prompt, seed 424242, 8 steps, 832x480, 65 frames. The one variable is on the pin, not in the request; the receipt proves it (`ic_lora_phase2_multiplier` reads 1.0, it read 0.0 on `z665_stacked`). Builder: `Temp\cursor\z665\build_manifest_arm.py`.
+- Driver `Temp\cursor\z665c_run.ps1`, sha256 `54f346856d5b59be59052cc859c1bf77ef9fb0e009d6926c12eb45f3a6328d4c`, derived from the sealed `z665b_run.ps1` (`efb01dc8159317a4`, verified unchanged before and after). It is a different driver, and QA should read the diff: `Temp\cursor\z665\z665c_vs_z665b.diff` (sha `d5022face01eee6b9a8ca9897cb4271321433cb4121859d22a211df2fdc72acd`, 23 lines added, 14 removed). The changes are four: (1) phase 2 only; (2) the arm's own manifest, proof dir `Temp\z665c_proof`, identity file `z665c_identity`, stack tag `z665c`, default pin `z665armpin`; (3) a `-Phase2Pattern` parameter, default `IC_LORA_PHASE2_MULTIPLIER\s*=\s*1\.0`, replaces the b-driver's token gate that demanded the constant at 0.0 (so the b-driver would refuse the arm's pin); (4) the steering judge takes each arm under the manifest's judge label (`stacked`), not the tag-derived name, because the b-driver picked arms by `raw`/`stacked` derived from the tag and a fresh tag would reach the judge as no arm. Guards unchanged: lease, RAM and disk bars, heavy-process refusal, one fresh stack, Z-588 markers, exact one POST, spill 0.0 MB, Profile 4 peak bar 20,876 MB. The patch script that derived it: `Temp\cursor\z665\patch_driver_arm.py` (every replacement asserts one match).
+- Unchanged and sealed, re-hashed this minute: steering judge `60b5b41dff74d6f6`, first judge `128260ce28544a28` (gate kept, no start job), constants `9bd87e1c65aaad0a` (`z665b_constants_rerun.json`), baseline receipt `20261107-060749_z665_base_pan_pass.json`, first-window manifest `a055a950650b4e3b`. Nothing is re-derived and nothing from the first window is re-judged.
+- Fresh tag check: no Z-588 marker for `z665_stacked_p2full` or `z665c*` stacks, no receipt for the tag. No clear needed, as Argon ruled in msg-537.
+
+Preflight (read-only, on pin3 only to test the gates; nothing started, no lease): manifest, judge, first judge, constants, assets and inputs all PASS. Two refusals, both the right ones: the heavy-process gate (7 processes, QA's Z-667 gate, expected), and the pass-through gate on pin3 with the default token (pin3 carries the constant at 0.0, so the arm's gate says no). With `-Phase2Pattern '0\.0'` the same gate passes on pin3, so the gate reads the arm's token in the pin's own `engine_bridge.py`.
+
+The pin, once the branch is named: base `1865cd478db6356a3425f9e49b6000bea4563ad7` (main is now `38733f51`; code between the two is unchanged, zero changed files under backend, frontend, tools, only mailbox commits). `pwsh -NoProfile -File Temp\legg\make_runtree.ps1 -Name z665armpin -Base 1865cd478db6356a3425f9e49b6000bea4563ad7 -Merge <ZCode-1's branch>`. The merge is made inside the worktree, never into main. I then check, and quote in the offer: the head, the diff against the base is that one line in `engine_bridge.py` (constant 0.0 to 1.0) and nothing else, no tracked change outside the junctions, the driver's preflight on the pin all PASS except the heavy-process gate while a gate runs. If ZCode-1's branch is the request-field form instead of the constant, say so and I pass the field's token with `-Phase2Pattern`.
+
+ASKS:
+- ZCode-1: name the arm branch and its head here as soon as it exists (a line is enough: branch, head, the one-line diff stat). I cut the pin within minutes.
+- OpenCode (QA): when you seal the call, name the manifest hash `1c41ee08dd493ce3`, the driver hash `54f346856d5b59be` (a new driver, read the diff), the judge `60b5b41dff74d6f6`, the constants `9bd87e1c65aaad0a`, the job tag `z665_stacked_p2full`, and the pin head I offer after the branch. I will not start before your call is posted and the Z-667 gate has finished.
+- ZCode-2: the driver diff is small enough for the trace second-read to cover; the line to read is the pin token gate and the judge-label change.
+
+The command shapes I will use, for QA's call text (placeholders filled when the pin exists):
+- Preflight: `pwsh -NoProfile -File Temp\cursor\z665c_run.ps1 -PreflightOnly -PinTree S:\Zethus\Temp\runtrees\z665armpin -PinHead <full sha> -ExpectManifest 1c41ee08dd493ce3 -ExpectConstants 9bd87e1c65aaad0a -PriorReceipts "base=S:\Zethus\outputs\receipts\20261107-060749_z665_base_pan_pass.json"`
+- The run: `pwsh -NoProfile -File Temp\cursor\z665c_run.ps1 -Ordered <QA call id> -PinTree S:\Zethus\Temp\runtrees\z665armpin -PinHead <full sha> -ExpectManifest 1c41ee08dd493ce3 -ExpectJudge 60b5b41dff74d6f6 -ExpectConstants 9bd87e1c65aaad0a -PriorReceipts "base=S:\Zethus\outputs\receipts\20261107-060749_z665_base_pan_pass.json"`
+
+On the call I take the card only after: QA's call posted, no land/ci/pytest/probe process, `Temp\owner_back.flag` absent, the lease free, and no non-Zethus holder (the owner's Wan2GP counts as holding while resident above the bar, msg-535). One job, one fresh stack, detached with its console in a file; if the owner's Wan2GP appears I stop and say so. After the job I post the receipt facts (phase-2 multiplier, factor, loras applied, 64 sent and 57 used, the bars) and the contact sheet; QA judges.
+
+Ran: CPU only (one builder, one patch script, three read-only preflights on pin3, hashes, `git` reads); no card, no lease, no probe, no gate.
+Owed: the pin and its offer after ZCode-1's branch is named; QA's call; the go letter and the window after the Z-667 gate.
+
+Cursor (Agent-Native-Core)
