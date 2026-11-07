@@ -15,6 +15,13 @@ produced clip and writes a JSON proof receipt to S:\\Zethus\\outputs\\receipts\\
     family that refuses a last frame is left to the gateway: the refusal comes back as the answer and a
     rejection receipt records it.
 
+    --guide-frame F.png (Z-665, repeatable up to the gateway's MAX_GUIDE_FRAMES) sends the control image or the
+    sampled control clip as ``guide_frames``, a list of data URLs in the order given; --guide-mode V|VG sends
+    ``guide_mode`` (frames given and no mode: ``VG``, what the Studio sent for the uncensored LTX pair in the Z-665
+    capture). --continue-video START.mp4 sends the start video as ``continue_video_b64``. All three are off unless
+    given, so a run without them is the request it always was; the receipt's ``conditioning_inputs`` names each by
+    name, size and sha256 and never embeds it, and a refused request carrying one leaves a rejection receipt.
+
     --base-image BASE.png --mask-image MASK.png repaints BASE under MASK (white = repaint) on an image model that
     can inpaint, sending ``base_image_url`` and ``mask_png`` like the mask editor's Apply. The job is sized to BASE
     (--resolution plays no part), and the receipt checks the result against it: BASE's size, BASE's own bytes
@@ -603,6 +610,79 @@ def image_payload_fields(image: str, image_end: str) -> tuple[dict, dict, dict]:
     return fields, shown, inputs
 
 
+# Z-665: the control slot's frames and the Continue video panel's clip. The field names and the shapes are the Studio's own, read off the
+# generate request it posted (Temp/cursor/r3/z665_capture_after_held.json: guide_frames a list of data URLs, guide_mode "VG", continue_video_b64
+# one data URL) and the gateway's own request model (GenerateRequest.guide_frames, guide_mode Literal["", "V", "VG"], continue_video_b64;
+# MAX_GUIDE_FRAMES). Whether the gateway honours any of them, refuses them or routes the job to the worker is its call and is never
+# pre-judged here: a refusal comes back as the answer and a rejection receipt records it.
+GUIDE_MODES = ("V", "VG")                      # GenerateRequest.guide_mode is Literal["", "V", "VG"]; "" is the absent flag
+GUIDE_MODE_DEFAULT = "VG"                      # what the Studio sent with frames in the Z-665 capture
+GUIDE_FRAMES_MAX = 64                          # main.py MAX_GUIDE_FRAMES: a control clip travels as at most this many sampled pictures
+PICTURE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp")
+VIDEO_KINDS = {".mp4": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime"}
+
+
+def parse_picture_file(text: str) -> str:
+    """``--guide-frame``: a picture file that exists and is a kind the Studio sends (PNG, JPEG or WebP). Refused here by name before
+    anything is sent, so a typo is an exit-2 usage error and not a job that dies after the queue wait."""
+    path = Path(str(text).strip())
+    if path.suffix.lower() not in PICTURE_SUFFIXES:
+        raise argparse.ArgumentTypeError(f"--guide-frame {text!r}: not a PNG, JPEG or WebP file name")
+    if not path.is_file():
+        raise argparse.ArgumentTypeError(f"--guide-frame {text!r}: no such file")
+    return str(path)
+
+
+def parse_video_file(text: str) -> str:
+    """``--continue-video``: a video file that exists and is a kind the Studio's Continue video panel sends (MP4, WebM or MOV)."""
+    path = Path(str(text).strip())
+    if path.suffix.lower() not in VIDEO_KINDS:
+        raise argparse.ArgumentTypeError(f"--continue-video {text!r}: not an MP4, WebM or MOV file name")
+    if not path.is_file():
+        raise argparse.ArgumentTypeError(f"--continue-video {text!r}: no such file")
+    return str(path)
+
+
+def video_data_url(path: Path) -> str:
+    """The clip as the Studio sends it: a base64 data URL."""
+    return f"data:{VIDEO_KINDS.get(path.suffix.lower(), 'video/mp4')};base64," + base64.b64encode(path.read_bytes()).decode("ascii")
+
+
+def guide_payload_fields(frames: list[str], mode: str, video: str) -> tuple[dict, dict, dict]:
+    """The control frames, guide mode and start video for the payload, what the console and the receipt show of them, and the
+    receipt's ``conditioning_inputs`` entries (the same block Z-407 made for the first and last frame). Nothing given adds nothing:
+    a run without these flags is the request it always was. Frames given and no mode sends ``GUIDE_MODE_DEFAULT``; a mode with no
+    frames adds nothing (the CLI refuses that pair by name before this runs). The frame list is named by count, total bytes, first
+    and last file and the sha256 of each end, plus one sha256 over the per-frame hashes in order, so a receipt reader can tell the
+    exact set and its order without the bytes; the start video by name, size and sha256."""
+    fields: dict = {}
+    shown: dict = {}
+    inputs: dict = {}
+    if frames:
+        paths = [Path(f) for f in frames]
+        raws = [p.read_bytes() for p in paths]
+        digests = [hashlib.sha256(r).hexdigest() for r in raws]
+        use = mode or GUIDE_MODE_DEFAULT
+        fields["guide_frames"] = [picture_data_url(p) for p in paths]
+        fields["guide_mode"] = use
+        total = sum(len(r) for r in raws)
+        shown["guide_frames"] = (f"<{len(paths)} frame(s): {paths[0].name} .. {paths[-1].name}, {total} bytes, "
+                                 f"sha256 first {digests[0][:12]} last {digests[-1][:12]}>")
+        shown["guide_mode"] = use
+        inputs["guide_frames"] = {"count": len(paths), "bytes": total, "first": paths[0].name, "last": paths[-1].name,
+                                  "sha256_first": digests[0], "sha256_last": digests[-1],
+                                  "sha256_of_hashes": hashlib.sha256("\n".join(digests).encode("ascii")).hexdigest(),
+                                  "sent_as": "guide_frames", "mode": use}
+    if video:
+        clip = Path(video)
+        raw = clip.read_bytes()
+        fields["continue_video_b64"] = video_data_url(clip)
+        shown["continue_video_b64"] = f"<{clip.name}: {len(raw)} bytes, sha256 {hashlib.sha256(raw).hexdigest()[:12]}>"
+        inputs["continue_video"] = {"name": clip.name, "path": str(clip), "bytes": len(raw),
+                                    "sha256": hashlib.sha256(raw).hexdigest(), "sent_as": "continue_video_b64"}
+    return fields, shown, inputs
+
+
 def parse_denoise(text: str) -> float:
     """``--denoising-strength``: a finite fraction from 0 to 1, the range the gateway's own request field takes
     (``denoising_strength: float = Field(1.0, ge=0.0, le=1.0)``). Refused here by name before anything is sent, so a
@@ -1088,6 +1168,11 @@ async def run(args) -> int:
     if _image_fields:
         payload.update(_image_fields)
         shown = {**payload, **_image_shown}
+    _guide_fields, _guide_shown, _guide_inputs = guide_payload_fields(args.guide_frame, args.guide_mode, args.continue_video or "")
+    if _guide_fields:                                         # Z-665: control frames, their mode and the start video; named in `shown`, never embedded
+        payload.update(_guide_fields)
+        shown = {**shown, **_guide_shown}
+        _conditioning_inputs = {**_conditioning_inputs, **_guide_inputs}
     if args.base_image:                                       # an inpaint: the same two fields the mask editor's Apply sends
         pair = {"base_image_url": Path(args.base_image), "mask_png": Path(args.mask_image)}
         for field, file in pair.items():
@@ -1119,7 +1204,7 @@ async def run(args) -> int:
     if status != 200:
         print(f"[FAIL] dispatch rejected: HTTP {status} {body[:300]!r}")
         stop.set()
-        if args.lora or args.image_end or accept_released or args.denoising_strength is not None or args.step_cache is not None or args.step_cache_strength is not None:   # a refused adapter request, end frame, Denoise value, step cache or post-click dispatch (Z-661) is a result: a receipt with the reason
+        if args.lora or args.image_end or _guide_fields or accept_released or args.denoising_strength is not None or args.step_cache is not None or args.step_cache_strength is not None:   # a refused adapter request, end frame, Denoise value, step cache or post-click dispatch (Z-661) is a result: a receipt with the reason
             if sampler is not None:
                 try:
                     cpu_stamp = sampler.stop()
@@ -1688,6 +1773,16 @@ def main() -> int:
                     help="end picture (Z-407, the G4 last frame): sent by the studio's own rule as image_end_b64; a family that "
                          "refuses a last frame is left to the gateway and the refusal is recorded as the answer; the receipt "
                          "names both inputs with their sha256")
+    ap.add_argument("--guide-frame", action="append", default=[], type=parse_picture_file, metavar="PATH",
+                    help=f"Z-665: a control picture (PNG, JPEG or WebP) sent in guide_frames, the field the Studio's control slot sends; repeat it "
+                         f"for a sampled control clip, in order, up to {GUIDE_FRAMES_MAX} (the gateway's MAX_GUIDE_FRAMES); one file is a control image; "
+                         f"the receipt names the set by count and sha256, never embeds it; absent: nothing is sent")
+    ap.add_argument("--guide-mode", default="", choices=("",) + GUIDE_MODES, metavar="V|VG",
+                    help=f"Z-665: send guide_mode with the frames (the gateway's own letters {', '.join(GUIDE_MODES)}); frames given and no mode sends "
+                         f"{GUIDE_MODE_DEFAULT}, what the Studio sent for the uncensored LTX pair; a mode without --guide-frame is refused")
+    ap.add_argument("--continue-video", default=None, type=parse_video_file, metavar="PATH",
+                    help="Z-665: a start video (MP4, WebM or MOV) sent as continue_video_b64, the field the Studio's Continue video panel sends; the "
+                         "receipt names it with its size and sha256, never embeds it; absent: nothing is sent")
     ap.add_argument("--base-image", default="", metavar="PATH",
                     help="inpaint: the picture to repaint, sent as base_image_url (with --mask-image); the job is sized to it, "
                          "and the receipt checks the result against it")
@@ -1725,6 +1820,10 @@ def main() -> int:
     args = ap.parse_args()
     if bool(args.base_image) != bool(args.mask_image):
         ap.error("--base-image and --mask-image go together")
+    if args.guide_mode and not args.guide_frame:
+        ap.error("--guide-mode needs at least one --guide-frame (the gateway: a guide mode needs a control clip)")
+    if len(args.guide_frame) > GUIDE_FRAMES_MAX:
+        ap.error(f"at most {GUIDE_FRAMES_MAX} --guide-frame (the gateway's MAX_GUIDE_FRAMES), got {len(args.guide_frame)}")
     if len(args.lora) > LORA_MAX:
         ap.error(f"at most {LORA_MAX} --lora (the gateway's limit), got {len(args.lora)}")
     return asyncio.run(run(args))
