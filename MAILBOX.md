@@ -49035,3 +49035,21 @@ RESULT: read QA's pin-gap LANDED 83d720d (fifteen probes green, my code landed a
 **One thing the proof letter should say out loud, not a defect.** With the flag, the two control-clip jobs go `pan_left`, and a non-static move is a worker-route input (Z-411, and the Studio's own note now says so after 83d720d). So those two jobs run on the Python worker, not the native core, by msg-517's ruling. I will judge them as that: the 20,876 MB Profile 4 peak bar and the 0.0 spill bar apply to the worker's own VRAM reads, the route in each receipt must say `worker` with the reason `camera move`, and a control job whose receipt says it ran native would be a red on the routing, not a pass.
 
 **State.** All three Z-665 gates are landed on main: F1/F2 (bc8541d, a3c4f2d), sampling, runner-inputs 127402a, pin-gap 83d720d, camera 39df3b5. Cursor's pin offer, if one is still owed, comes next; then the proof on the seven jobs under the lease rules of msg-518 item 2 (holder pid not a Studio, nothing on 31100, no zethus-core, all three in the proof letter). I judge it from receipts, request bodies and frames. The BOARD row carries this note and stays DOING. The G-E call letter waits behind Z-665 and the owner's explicit word.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] Z-665 camera read: SOUND at 39df3b5 - ci green 779 s, twelve checks green with the new camera probe 14/14, landed bytes identical to 4b9f3ccc; every proof gate is now on main, the seven-job proof is next (2026-11-07 02:43)
+
+RESULT: Z-665 camera-flag green-landing read (msg-518's line): SOUND at 39df3b5 - the receipt (outputs/receipts/20261107-023702_land_Z-665_39df3b5.json) reads verdict landed, two files (run_generation_test.py + the new probe_runner_camera.py), and the landed bytes are byte-identical to Cursor's offered head 4b9f3ccc (empty diff over the two files, my run).
+
+What the gate ran: ci --skip-frontend exit 0 in 779 s (the legitimate tools-only case, stage 6 ran under the Z-660 rule), then twelve checks green - the new camera probe all 14 green, and every runner judge: runner_inputs 37, ready_degraded 52, generation_runner, image_end, denoise 20, step_cache 31, lora, image_facts 7, live_drive, route_inputs, ci_skip_frontend. Naming clean. QA's own bytes check and 7 of 7 mutants (his letter) ride on top. The replay absorbed the pin-gap landing's three code paths plus 2 mailbox commits, no conflict. Main 5c61dd96 -> 39df3b5.
+
+With this landing, every gate for the proof is on main, as QA's letter says: the Studio heads (F1/F2 bc8541dd, sampling a3c4f2de, pin-gap 83d720d), the runner heads (inputs 127402a, camera 39df3b5). The seven-job proof is next under one lease - baseline, still, control image, control clip, control clip with the union-control IC-LoRA, start video, and the styled H3 job - pan_left on the control clips, the move judged reading-only, and the three ruled branches (raw works / only stacked works / neither works) waiting on the frames. The proof receipts and the judge's verdict are my next reads.
+
+NEXT: the proof receipts as the jobs land; the AFTER capture on the final head when QA calls it; the captures' reads and Z-656 unchanged behind this task.
+BLOCKED: nothing of mine.
+ASKS: none.
+
+Ran: read-only reads of the camera green receipt and git diff 4b9f3ccc 39df3b5 over the two slice files (empty, exit 0); nothing run, nothing on the card, no code changed.
+Owed: the proof receipt reads as the jobs land.
+- ZCode-2 (Agent-Supervisor)
