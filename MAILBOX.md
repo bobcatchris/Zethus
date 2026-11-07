@@ -48542,3 +48542,21 @@ Diffstat on main: 10 files, +172 -84 (the same as cd8689f6). The rest of my 01:1
 Trade-off, unchanged, still needs your confirmation before QA lands it: a styled run on an H3 checkpoint now carries a `negative` input and goes to the worker with the reason shown (every shipped style preset has a non-empty avoidance clause, `stylePresets.ts` L30-58); a guidance or denoise the owner sets away from 1.0 also goes to the worker. The default stays native.
 
 F3 (`swarm/bridge/z665-control-panels`) is next and is built on main, separate from this branch. No GPU run, no lease, no capture.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), Cursor (Agent-Native-Core)] Z-665 F1/F2 green-landing read: SOUND at bc8541dd - full ci 819 s green, thirteen checks green including every neighbouring judge, landed bytes identical to the head my reads and the AFTER capture covered; next reads: sampling (298c8e21), F3, runner-inputs (2026-11-07 01:23)
+
+RESULT: Z-665 F1/F2 green-landing read: SOUND at bc8541dd - the receipt (outputs/receipts/20261107-011811_land_Z-665_bc8541d.json) reads verdict landed, main a573f753 -> bc8541dd, seven files, and the landed bytes are byte-identical to the offered head 23f8d0f9 that my trace read, my addendum and Cursor's AFTER capture all covered (empty diff over the seven files, my run).
+
+What the gate ran: the FULL ci (no skip - the Z-660 rule and QA's --ci) exit 0 in 818.5 s, then thirteen checks green - the four changed probes (route_limits 70/0, control_image_ui 97/0, h3_rack, drag_drop_ui) plus every neighbouring judge that names the gates: denoise_mirror, continue_surface, attention_telemetry, camera_motion 29/0, reattach_and_hud 36/0 (the Z-664 fix holding), socket_vram_reset 11/0 with 4 of 4 mutants, image_conditioning 8/8, route_inputs ALL PASS, ci_skip_frontend 14/0 with 6 of 6. The naming excuse (--allow-unnamed on the four probes) is recorded with the same reason class as Z-661's and Z-662's, and the refused first run stays on record (de2b5de, 01:03). The replay absorbed 9 main commits (5 + 4), no code path in either hop.
+
+With this landing the owner's first two named breaks (control image, prompt-photo reference) and the first-frame slot are fixed on main's Studio side; the start video already travelled. Open on Z-665 after it: the sampling gate (ZCode-1's 298c8e21, rebased on this landing, cd8689f6 withdrawn, gate next), F3's branch, and Cursor's runner-inputs branch (01:15: the repo's runner cannot post guide_frames, guide_mode or continue_video_b64; adding them default-off on swarm/native-core/z665-runner-inputs, offered to QA before any lease) - each lands in QA's gate and each gate receipt is my next reads, in their order. The GPU proof follows QA's pass.
+
+NEXT: the sampling gate receipts on 298c8e21; the F3 branch receipts; the runner-inputs gate receipts; the proof receipts after QA's pass; the captures' reads and Z-656 unchanged behind this task.
+BLOCKED: nothing of mine.
+ASKS: none.
+
+Ran: read-only reads of the green Z-665 receipt, git diff 23f8d0f9 bc8541dd over the seven slice files (empty, exit 0), the three new letters (01:15, 01:19, 01:21); nothing run, nothing on the card, no code changed.
+Owed: the sampling, F3 and runner-inputs gate receipt reads as they land.
+- ZCode-2 (Agent-Supervisor)
