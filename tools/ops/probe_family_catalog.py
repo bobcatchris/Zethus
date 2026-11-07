@@ -281,8 +281,10 @@ def main() -> int:
         # went stale - the invariant held, the constants did not.)
         _table = routing.load_manifest()
         _floor = _table.get("minimum_qualification")
-        n_live = len([e for e in _table.get("routes", [])
-                      if routing._rank(e.get("qualification")) >= routing._rank(_floor)])
+        # A family is live once, however many capability cells carry an entry for it (the table grew a second cell per family
+        # when the Linux 5070 Ti entries landed), because the catalogue serves one verdict per family.
+        n_live = len({e.get("family") for e in _table.get("routes", [])
+                      if routing._rank(e.get("qualification")) >= routing._rank(_floor)})
         m._CORE_VERDICT_BUDGET = 2 * n_live    # the constant still exists; the request path uses it for nothing
         m._CORE_VERDICT_CACHE.clear()
         m._CORE_VERDICT_HASH.clear()

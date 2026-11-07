@@ -168,8 +168,8 @@ def section_contract() -> None:
     wanted = [(1, "memory_profile"), (2, "attention"), (3, "resident_budget_mb")]
     check("the C++ encoder writes SettingsCmd's three fields at the proto's tags", put == wanted, f"found {put}")
     check("the C++ decoder reads SettingsCmd's three fields from the proto's tags", take == wanted, f"found {take}")
-    check("the field is additive: the protocol minor is the one the adapters (1.3) froze, not a new one",
-          (P.PROTOCOL_MAJOR, P.PROTOCOL_MINOR) == (1, 3), f"{P.PROTOCOL_MAJOR}.{P.PROTOCOL_MINOR}")
+    check("the field is additive: the protocol minor is the one the Gemma text encoder (1.4, after the adapters' 1.3) froze, not a new one",
+          (P.PROTOCOL_MAJOR, P.PROTOCOL_MINOR) == (1, 4), f"{P.PROTOCOL_MAJOR}.{P.PROTOCOL_MINOR}")
 
 
 # ------------------------------------------------------------------------------------------------ B. the Python codec
@@ -643,7 +643,7 @@ def section_mock_core() -> None:
     scratch = Path(tempfile.mkdtemp(prefix="resident_budget_", dir=str(ROOT / "Temp")))
     manifest = scratch / "routes.json"
     manifest.write_text(json.dumps({"version": 1, "minimum_qualification": "e2e_verified",
-                                    "routes": [{"family": FAMILY, "capability_cell": "windows+gfx1100", "qualification": "e2e_verified",
+                                    "routes": [{"family": FAMILY, "capability_cell": routing.capability_cell(HARDWARE), "qualification": "e2e_verified",
                                                 "reason": "resident budget probe fixture"}], "diagnostic_routes": []}), encoding="utf-8")
     os.environ["ZETHUS_NATIVE_ROUTES"] = str(manifest)
     legacy_calls: list = []
