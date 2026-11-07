@@ -47,6 +47,42 @@ def record_terminal(record: dict) -> None:
         pass
 
 
+def record_started(record: dict) -> None:
+    """Z-375: a non-terminal marker written when a job starts, so a restart can tell a job that was in flight from an id
+    that never existed. The terminal record replaces it (same file); a gateway that dies mid-job leaves it behind.
+    Never raises."""
+    try:
+        job_id = record.get("job_id")
+        if not job_id or record.get("status") != "running":
+            return
+        STORE_DIR.mkdir(parents=True, exist_ok=True)
+        path = _path(job_id)
+        tmp = path.with_suffix(".tmp")
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"job_id": job_id, "status": "running", "started_ts": record.get("started_ts"),
+                       "family": record.get("family"), "recorded_at": round(time.time(), 3)}, fh)
+        os.replace(tmp, path)
+    except Exception:
+        pass
+
+
+def recall_interrupted(job_id: str) -> dict | None:
+    """A job the durable store holds only as 'running' is one whose gateway is gone: the answer a restarted gateway gives for
+    it. The status reads `interrupted` and the event `job_interrupted` (a word the Studio's `reattach.ts` maps to unknown,
+    never to running), so no client resumes a job nobody is running. None when there is no marker."""
+    if not job_id:
+        return None
+    try:
+        with open(_path(job_id), "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("status") != "running":
+        return None
+    return {**data, "status": "interrupted", "event": "job_interrupted", "interrupted": True,
+            "error": "the gateway restarted while this job was running; its outcome is not known (a receipt, if one was written, is the record)"}
+
+
 def recall(job_id: str) -> dict | None:
     """The recorded terminal job, or None. A read that fails is None, never an exception."""
     if not job_id:

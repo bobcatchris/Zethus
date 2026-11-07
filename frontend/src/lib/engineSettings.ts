@@ -55,6 +55,17 @@ export const DEFAULT_ENGINE_SETTINGS: EngineSettings = {
   pending: null,
 };
 
+/**
+ * The attention backend the owner has CHOSEN: the one waiting for the next job when there is one, else the applied one
+ * (Z-424). `PUT /api/v1/settings` only queues a change, so `settings.attention` (the applied value) stays on Auto until a job
+ * starts; a chip, its checked state and the refusal sentence under it read the choice, or a Veda pick on an LTX checkpoint
+ * could never show its refusal before a job ran. What actually ran is the receipt's `attention_resolved`, never this.
+ */
+export function chosenAttention(settings: EngineSettings): string {
+  const waiting = settings.pending?.attention;
+  return typeof waiting === "string" && waiting !== "" ? waiting : settings.attention;
+}
+
 /** A short name for a memory profile ("Profile 4"). */
 export function profileShortName(id: number): string {
   return `Profile ${id}`;
@@ -182,7 +193,10 @@ export function pendingNote(settings: EngineSettings): string | null {
   if (!pending) return null;
   const parts: string[] = [];
   if (typeof pending.memory_profile === "number" && pending.memory_profile !== settings.memory_profile) {
-    parts.push(profileShortName(pending.memory_profile));
+    // 0 is the clearing value (Z-401): "Profile 0" is no profile. A queued clear returns the engine to its own split.
+    parts.push(
+      pending.memory_profile === 0 ? "the engine's own choice (video Profile 4, stills Profile 1)" : profileShortName(pending.memory_profile)
+    );
   }
   if (typeof pending.attention === "string" && pending.attention !== settings.attention) {
     parts.push(`attention ${pending.attention}`);
@@ -415,8 +429,9 @@ export function attentionRefusalNote(family: string | null | undefined, mode: st
 export function attentionResolutionNote(settings: EngineSettings, family?: string | null): string | null {
   if (settings.hardware === null) return null;
   const platform = platformAttention(settings.hardware);
-  if (settings.attention !== "auto") {
-    const chosen = attentionChipLabel(settings.attention);
+  const pick = chosenAttention(settings);
+  if (pick !== "auto") {
+    const chosen = attentionChipLabel(pick);
     // An explicit chip used to read "on every family", which is false: `_load_h3` overwrites the key from the
     // loaded wiring, so FastH3 Omni runs VSA whatever is picked and the other H3 families run the dense wiring
     // unless the pick is Veda. Name that instead of repeating the setting back.
@@ -425,7 +440,7 @@ export function attentionResolutionNote(settings: EngineSettings, family?: strin
       return `${chosen} is a request: ${family} loads its own sparse wiring and runs ${attentionChipLabel(forced)} whatever is chosen here. The shot's receipt says which ran.`;
     }
     if (family && H3_SPARSE_ONLY_BY_VEDA.includes(family)) {
-      return settings.attention === "veda"
+      return pick === "veda"
         ? `${chosen} loads the Veda wiring on ${family}; the legacy loader takes the sparse path only for Veda. The shot's receipt says which ran.`
         : `${chosen} is a request: the legacy loader takes the sparse wiring only for Veda, so ${family} runs Flash (Dense) there. The shot's receipt says which ran.`;
     }

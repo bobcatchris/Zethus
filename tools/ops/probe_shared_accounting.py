@@ -93,7 +93,7 @@ check("vram_probe reads the pinned figure on both sides of the counter query",
 check("vram_probe takes its spill from shared_accounting", "shared_accounting.spill_mb(" in probe_body)
 check("vram_probe no longer subtracts a fixed allowance itself", "VRAM_SHARED_RUNTIME_ALLOWANCE_MB" not in probe_body)
 worker = (BACKEND / "app" / "engine" / "worker.py").read_text(encoding="utf-8")
-check("the guard still cancels on any spill above config.VRAM_SHARED_LIMIT_MB", "shared_mb > config.VRAM_SHARED_LIMIT_MB" in worker)
+check("the guard still cancels on any spill above config.VRAM_SHARED_LIMIT_MB", "max(shared_mb, child_judged) > config.VRAM_SHARED_LIMIT_MB" in worker)
 check("the vram event carries the pinned figures and the allowance used",
       all(key in worker for key in ("vram_pinned_registered_mb", "vram_pinned_allocator_mb", "vram_shared_allowance_mb")))
 main_py = (BACKEND / "app" / "main.py").read_text(encoding="utf-8")

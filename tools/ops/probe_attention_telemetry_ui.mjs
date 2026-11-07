@@ -504,8 +504,10 @@ check(
 const deckAttnSrc = readSrc(path.join(frontend, "src", "components", "inspector", "InspectorDeck.tsx"));
 check(
   "the deck shows that sentence under the chips the pick was made on",
-  /attentionRefusalNote\(family, engineSettings\.attention\)/.test(deckAttnSrc) &&
-    /data-deck-attention-refused=\{engineSettings\.attention\}/.test(deckAttnSrc)
+  /attentionRefusalNote\(family, chosenAttentionId\)/.test(deckAttnSrc) &&
+    /data-deck-attention-refused=\{chosenAttentionId\}/.test(deckAttnSrc) &&
+    // Z-424: the pick is read from the waiting change first, because the PUT only queues it
+    /const chosenAttentionId = chosenAttention\(engineSettings\)/.test(deckAttnSrc)
 );
 check(
   "no family selected makes no claim, and neither does a family with no manifest",

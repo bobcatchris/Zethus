@@ -51,7 +51,7 @@ if TYPE_CHECKING:   # Z-306: the quoted return annotation below names routing's 
 
 __all__ = [
     "GenerationCancelled", "set_environment_defaults", "prepare_environment",
-    "resolve_family", "family_catalog", "family_features", "describe_model", "clip_spec", "snap_frames",
+    "resolve_family", "family_catalog", "family_features", "describe_model", "clip_spec", "snap_frames", "served_size",
     "feature_outcome",
     "ROLE_CHECKPOINT", "ROLE_RAW",
     "PipelineCache", "generate", "upscale",
@@ -84,6 +84,10 @@ _ROCM_ENV_DEFAULTS = {
     # prints after every VAE decode; whether that also saves time is the card A/B of Z-395. Set the variable to 1 in the
     # worker's environment to get the old behaviour back (the A/B of Z-395).
     "MIOPEN_DEBUG_GROUP_CONV_IMPLICIT_GEMM_HIP_FWD_XDLOPS_AI_HEUR": "0",
+    # Z-395 (the name b4746961 missed): the solver the console lines name is ConvHipImplicitGemm3DGroupFwdXdlops, the 3D
+    # one, and its switch is the 3D variable; the GROUP variable above belongs to the 2D group solver. 1,456 error
+    # lines in 22 of the 44 W4 stack logs (all three-dimensional, one solver) came with the group name set.
+    "MIOPEN_DEBUG_3D_CONV_IMPLICIT_GEMM_HIP_FWD_XDLOPS_AI_HEUR": "0",
     "FLASH_ATTENTION_TRITON_AMD_ENABLE": "TRUE",
     "WGP_SYNC_TRANSFERS": "1",        # WDDM/ROCm flip race: synchronous staging waves
     "WGP_HIP_FLASH": "1",             # the RDNA3 WMMA flash kernel (app/kernels/hip_flash.py)
@@ -109,12 +113,20 @@ _ROCM_ENV_DEFAULTS = {
 _env_done = False
 
 
+def fp8_triton_cache_default() -> str:
+    """Z-420: where the FP8 kernel keeps its autotune JSON when the launcher did not say: under this tree's ``Temp`` (AGENTS.md rule 2),
+    never the kernel's own default under the user's profile on C:. The launchers (backend/run-backend.bat, tools/ops/start_backend.ps1) pin
+    the same path; this is the worker's own floor for any other way of starting it."""
+    return str(Path(__file__).resolve().parents[3] / "Temp" / "triton-autotune" / "fp8_w8a16_cache.json")
+
+
 def set_environment_defaults() -> None:
     global _env_done
     if _env_done:
         return
     for key, value in _ROCM_ENV_DEFAULTS.items():
         os.environ.setdefault(key, value)
+    os.environ.setdefault("WAN2GP_FP8_TRITON_CACHE", fp8_triton_cache_default())  # REFERENCE_ENGINE: the kernel's own variable name
     root = str(config.REFERENCE_ENGINE_ROOT)
     if root not in sys.path:
         sys.path.insert(0, root)
@@ -463,7 +475,9 @@ FAMILY_SPECS: dict[str, dict] = {
         "frame_formula": None,
         "files": {
             "transformer": "NoctQ_V4_int8_convrot.safetensors",
-            "text_encoder": "Qwen3-VL-4B-Instruct/Qwen3-VL-4B-Instruct_text_bf16.safetensors",
+            # the 8B encoder like every Qwen Image 2.1 family: qwen21_handler.load_model reads the 8B config and asks for the 8B vision
+            # file when the encoder file carries no 'visual.' keys, which the text-only 4B file (Krea's encoder) never does (Z-432)
+            "text_encoder": QWEN21_ENCODER,
         },
         "gen_defaults": {"solver": "qwen21_turbo", "guide_scale": 1.0},
         "features": {"prompt_enhancer": "ready", "rgba": "ready", "inpaint": "ready"},
@@ -1501,19 +1515,33 @@ def _snap(value: int, multiple: int, minimum: int) -> int:
     return max(minimum, (int(value) // multiple) * multiple)
 
 
-def served_size(spec: dict, width: int, height: int) -> tuple[int, int]:
-    """The ``(width, height)`` the worker route serves a request of that size.
+# Z-433: the LTX pipelines run stage 1 at half the size (backend/engine/models/ltx2/ltx_pipelines/distilled.py lines 764 and 765)
+# and count latent rows as ``pixels // 32`` (ltx_core/types.py line 74), so the two stages meet only when a side's 32-px cell count
+# is even: 832x480 gives a stage-1 grid of 13x7, doubled 26x14, against a stage-2 grid of 26x15, one row apart, and the first
+# frame's conditioning lands on the wrong grid (first-frame SSIM 0.902 for ltx25_uncensored and sulphur, 0.997 at 640x384). The
+# native core refuses these sizes (multiples of 64, CORE_SIZE_SNAP below) and the gateway serves them rounded UP; the legacy worker
+# now serves the same size, so one request is one picture on both routes.
+LTX_STAGE_GRID = 64
 
-    Floored to the family's ``size_snap`` (never below one step). A family that declares a ``size_grid`` (the three MiniMax H3 families:
-    a 16x-compressed latent packed in 2x2 patches, so the latent grid must be EVEN) is instead ROUNDED UP to multiples of it, the rule the
-    core route applies to the same families (``CORE_SIZE_SNAP``, Z-272): one family, one served size on either route. 1280x720 is served
-    1280x736; left at 720 the latent has 45 rows and the start picture cannot be packed (the Studio showed ``shape '[1, 24, 1, 1, 22, 2, 40, 2]'
-    is invalid for input of size 86400``)."""
+
+def served_size(family: str, width: int, height: int) -> tuple[int, int]:
+    """The (width, height) the legacy worker renders a job at.
+
+    A family that declares a ``size_grid`` (the three MiniMax H3 families: a 16x-compressed latent packed in 2x2 patches, so the latent grid must be
+    EVEN) is ROUNDED UP to multiples of it, the rule the core route applies to the same families (``CORE_SIZE_SNAP``, Z-272): one family, one served
+    size on either route. 1280x720 is served 1280x736; left at 720 the latent has 45 rows and the start picture cannot be packed (the Studio showed
+    ``shape '[1, 24, 1, 1, 22, 2, 40, 2]' is invalid for input of size 86400``). Every other family is floored to its own ``size_snap`` (never below
+    one step) and, for an LTX family, then rounded up to a multiple of 64 (``LTX_STAGE_GRID``, Z-433)."""
+    spec = FAMILY_SPECS[family]
     grid = spec.get("size_grid")
     if grid:
         return max(grid, -(-int(width) // grid) * grid), max(grid, -(-int(height) // grid) * grid)
-    snap = spec["size_snap"]
-    return _snap(width, snap, snap), _snap(height, snap, snap)
+    width = _snap(width, spec["size_snap"], spec["size_snap"])
+    height = _snap(height, spec["size_snap"], spec["size_snap"])
+    if family in _LTX_VARIANTS:
+        width = -(-width // LTX_STAGE_GRID) * LTX_STAGE_GRID
+        height = -(-height // LTX_STAGE_GRID) * LTX_STAGE_GRID
+    return width, height
 
 
 def clip_spec(family: str) -> dict | None:
@@ -1579,7 +1607,9 @@ def _conditioning_tensors(end_image, guide_frames, width: int, height: int):
     (3, T, H, W) - the layout the Wan, H3 and LTX pipelines read (`input_frames`)."""
     import torch
     end = _image_tensor(end_image, width, height, frame=False) if end_image is not None else None
-    guide = (torch.stack([_image_tensor(frame, width, height, frame=True) for frame in guide_frames], dim=1)
+    # Z-438: each picture is (3, H, W); stacking them on dimension 1 gives (3, T, H, W). The old call stacked pictures that were
+    # already (3, 1, H, W) and produced (3, T, 1, H, W), which the pipelines' video reader rejects.
+    guide = (torch.stack([_image_tensor(frame, width, height, frame=False) for frame in guide_frames], dim=1)
              if guide_frames else None)
     return end, guide
 
@@ -1919,7 +1949,7 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
         prompt = camera_motion_prompt(prompt, job.get("camera_motion"))
     steps = int(job.get("steps") or spec["steps"])
     width, height = (int(v) for v in (job.get("resolution") or "1280x720").lower().split("x", 1))
-    width, height = served_size(spec, width, height)
+    width, height = served_size(handle["family"], width, height)
     frames_requested = job.get("frames")
     seed = int(job.get("seed") if job.get("seed") is not None else -1)
     if seed < 0:
@@ -4095,6 +4125,87 @@ def hybrid_component_routes(result, components, *, kept=()) -> dict:
     return routes
 
 
+def engine_attention_state() -> str | None:
+    """What the legacy engine itself holds as its attention backend (``offload.shared_state["_attention"]``), or None.
+
+    Read from the module the worker already prepared; nothing is imported or prepared here, so the gateway stays torch-free and a
+    process that never ran the engine answers None."""
+    offload = _modules.get("offload")
+    state = getattr(offload, "shared_state", None)
+    value = state.get("_attention") if isinstance(state, dict) else None
+    return str(value) if value else None
+
+
+def attention_that_ran(family: str | None, result: dict | None = None, staged: dict | None = None, *,
+                       legacy: bool = False) -> tuple[str | None, str]:
+    """The attention a finished job reports, and where the word came from (Z-426, Z-436 option A).
+
+    The receipt says what ran, never what the Studio picked. In order:
+      core      the core's own report (``result["attention"]["ran"]``), the answer on a promoted H3 job where the wire mode is "auto";
+      wire      the mode the pre-stage put on the wire (a hybrid H3 job without a core report);
+      engine    (``legacy=True``, a job the supervised Python worker ran) the legacy engine's own state after the job,
+                ``offload.shared_state["_attention"]``: the loader sets veda, vsa or flash and nothing else in the legacy engine reads the
+                Studio's pick, so a pick of sdpa or sage is not what ran there;
+      manifest  the family's manifest ``attention_modes`` when the core reported none: the Studio's resolution if the family declares
+                it, else the family's first declared mode (the native LTX manifest declares sdpa only, so a Veda pick there ran sdpa);
+      studio    a family with no report, no engine state and no manifest list: the Studio's resolution, and the source says so.
+    """
+    core = (result or {}).get("attention") if isinstance(result, dict) else None
+    ran = core.get("ran") if isinstance(core, dict) else None
+    if ran:
+        return str(ran), "core"
+    wire = (staged or {}).get("attention_mode")
+    if wire:
+        return str(wire), "wire"
+    if legacy:
+        state = engine_attention_state()
+        if state:
+            return state, "engine"
+    manifest = family_manifest(family) if family else None
+    declared = [str(m) for m in ((manifest or {}).get("attention_modes") or [])]
+    if declared:
+        pick = config.attention_for(family)
+        return (pick if pick in declared else declared[0]), "manifest"
+    return (config.attention_for(family) if family else None), "studio"
+
+
+def job_started_attention(family: str | None, frames: int | None = None) -> dict:
+    """What the ``job_started`` event says about attention (Z-426): the Studio's resolution for the family, marked as exactly that.
+
+    It is the pre-job answer to "what will the Studio's choice mean for this family", not a report of what ran; the report is the finished
+    result's ``attention_resolved`` with its ``attention_source``. The field is kept (the receipts' timeline and the page read it) and
+    the source is named beside it, so the two are never mistaken for each other."""
+    if not family:
+        return {}
+    return {"attention_resolved": config.attention_for(family, frames=frames), "attention_source": "studio"}
+
+
+def stamp_attention_record(result: dict | None, family: str | None, staged: dict | None = None, *, legacy: bool = False) -> dict | None:
+    """Put the attention that ran on a finished result, with its source, unless the result already carries one (Z-426).
+
+    The one seam both routes pass: the native dispatch calls it with the pre-stage's record, the worker calls it with ``legacy=True`` for a
+    job the supervised Python worker ran. ``attention_source`` is core, wire, engine, manifest or studio (see :func:`attention_that_ran`)."""
+    if isinstance(result, dict) and result.get("attention_resolved") in (None, ""):
+        attention, source = attention_that_ran(family, result, staged, legacy=legacy)
+        result["attention_resolved"], result["attention_source"] = attention, source
+    return result
+
+
+def _bank_desktop_mb(family: str):
+    """The desktop's live share of the card (MiB) for a job of `family`'s bank plan (Z-478), or None where the rule does not apply: no demand curve for the family, an
+    explicit budget pinned by the owner, or a host with no WDDM counter (not Windows). On Windows a counter that cannot be read, or answers 0, FAILS CLOSED (Argon msg-279):
+    the plan is made as if the desktop held config.NATIVE_BANK_DESKTOP_FAILCLOSED_MB, never as if it held nothing. The one place the plan's live input is read, so a probe
+    can replace it."""
+    if config.NATIVE_RESIDENT_BUDGET_PINNED or family not in config.NATIVE_BANK_FAMILIES or os.name != "nt":
+        return None
+    from . import rocm_pacing
+    read = rocm_pacing.desktop_dedicated_mb()
+    if read is None:
+        rocm_pacing._note("desktop_failclosed", f"no desktop reading; the bank is planned as if the desktop held {config.NATIVE_BANK_DESKTOP_FAILCLOSED_MB:.0f} MB (fail closed)")
+        return config.NATIVE_BANK_DESKTOP_FAILCLOSED_MB
+    return read
+
+
 def dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | None = None,
                       core_capabilities: dict[str, str] | None = None) -> dict | None:
     """Dispatch one generate request to its executor, and clean up after it (Z-241).
@@ -4237,8 +4348,9 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
         job = {**job, "end_frame_latent_path": last["last_frame_latent_path"]}
         staged = _with_last_frame_stage(staged, last)
     # Z-330: the resident block bank's budget follows the job's geometry (config owns the rule and the flat figure it falls back to)
+    # Z-478: against the desktop's live share of the card at this job's start, for the families that have a demand curve (a reading is one PowerShell round trip)
     bank_plan = config.native_resident_budget_plan(family, frames=job.get("frames"), resolution=job.get("resolution"),
-                                                   adapters=bool(job.get("loras")))
+                                                   adapters=bool(job.get("loras")), desktop_mb=_bank_desktop_mb(family))
     from .ipc import ZethusCoreClient
     connect_started = time.perf_counter()
     client = ZethusCoreClient.connect()
@@ -4306,9 +4418,7 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
         # reports what ran, e.g. "flash"; the field promises the resolution); a hybrid
         # job without a core report falls back to the staged wire mode, and a pure
         # native one to the family resolution.
-        core_attention = (result or {}).get("attention") or {}
-        ran = core_attention.get("ran") if isinstance(core_attention, dict) else None
-        result.setdefault("attention_resolved",
-                          ran or (staged or {}).get("attention_mode")
-                          or config.attention_ran(family))
+        # Z-426 / Z-436 (option A): attention_that_ran names the report it took; the Studio's pick is the last resort and a family whose
+        # manifest declares its modes never gets a mode outside them.
+        stamp_attention_record(result, family, staged)
     return stamp_geometry_record(stamp_preset_record(result, job), job)

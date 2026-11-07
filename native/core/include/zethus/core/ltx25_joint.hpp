@@ -496,10 +496,11 @@ struct RunAheadTotals {
 
 class Ltx25JointModel {
  public:
-  // Reads and uploads the two streams' head layers and the four cross AdaLN heads. `activation` is F32 or BF16. `options` apply to
-  // every block.
+  // Reads and uploads the two streams' head layers and the cross AdaLN heads. `activation` is F32 or BF16. `options` apply to
+  // every block. `cancel` (null: nothing to ask) is asked before each of those layers is read, as "while the joint model's weights load": a yes ends
+  // the create with Errc::Cancelled, and nothing is asked after it. The create was one stretch of the job with no ask in it, 6.8 s on a cold load (Z-351).
   static Result<Ltx25JointModel> create(host::Context& context, const JointDims& dims, DType activation, JointModelWeightSource& weights,
-                                        BlockOptions options = {});
+                                        BlockOptions options = {}, const JointCancelFn* cancel = nullptr);
 
   Ltx25JointModel(Ltx25JointModel&&) noexcept;
   Ltx25JointModel& operator=(Ltx25JointModel&&) noexcept;

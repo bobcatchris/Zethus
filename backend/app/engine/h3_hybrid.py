@@ -793,6 +793,16 @@ def _geometry_of(job: dict, result: dict, spec: dict) -> dict:
                            float(spec.get("fps") or 24.0))
 
 
+def _flush_device_after_poststage() -> None:
+    """Z-444: ``gc.collect()`` THEN ``torch.cuda.empty_cache()``, after the post-stage dropped its own references to the VAEs and the decoded
+    tensors (collecting first is what lets the cache return blocks whose owners were only reachable through a cycle)."""
+    import torch
+
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+
 def h3_poststage(job: dict, result: dict, *, emit=None, load_vaes=None, finalize=None,
                  staging_root=None, native_decode=None) -> dict:
     """The H3 hybrid post-stage (Z-142): decode the core's final latents and mux the clip.
@@ -891,6 +901,11 @@ def h3_poststage(job: dict, result: dict, *, emit=None, load_vaes=None, finalize
     started = time.perf_counter()
     if frames_list is None:
         frames_list = engine_bridge._to_frame_list(decoded_video)
+    # Z-444: the VAEs were released above while this frame still held them and both decoded tensors, so the manager's gc.collect() and
+    # empty_cache() could not return their blocks (the worker held 3,512.9 MB flat for 120 s after the job, Temp/proof/z444_diag_read.md).
+    # The decoded video is now frames_list and the audio is audio_np: drop the device references, then flush once more, gc before empty_cache.
+    decoded_video = decoded_audio = vaes = None
+    _flush_device_after_poststage()
     codec = job.get("format") if job.get("format") in ("h264", "prores") else "h264"
     info = (finalize or exporter.finalize)(job_id, frames_list, float(geometry["fps"]), codec,
                                            audio=audio_np, sample_rate=AUDIO_SAMPLE_RATE)

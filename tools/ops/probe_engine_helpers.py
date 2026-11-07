@@ -387,26 +387,28 @@ SERVED = {("h3_eros", (1280, 720)): (1280, 736), ("h3_fl2va", (1280, 720)): (128
           ("h3_fl2va", (832, 480)): (832, 480), ("h3_fl2va", (1344, 768)): (1344, 768), ("h3_eros", (480, 832)): (480, 832),
           ("h3_fasth3_omni", (1920, 1080)): (1920, 1088), ("h3_eros", (1000, 700)): (1024, 704), ("h3_eros", (100, 100)): (128, 128),
           ("h3_eros", (16, 16)): (32, 32)}
-bad = {k: (eb.served_size(eb.FAMILY_SPECS[k[0]], *k[1]), want) for k, want in SERVED.items() if eb.served_size(eb.FAMILY_SPECS[k[0]], *k[1]) != want}
+bad = {k: (eb.served_size(k[0], *k[1]), want) for k, want in SERVED.items() if eb.served_size(k[0], *k[1]) != want}
 check(not bad, f"served sizes of {len(SERVED)} H3 requests (1280x720 -> 1280x736, a size already on the grid unchanged, up not down)", str(bad))
 
 def old_floor(spec, w, h):
     return max(spec["size_snap"], w // spec["size_snap"] * spec["size_snap"]), max(spec["size_snap"], h // spec["size_snap"] * spec["size_snap"])
 
 SWEEP = [(w, h) for w in (33, 64, 100, 480, 640, 720, 832, 1000, 1080, 1280, 1344, 1920) for h in (33, 64, 100, 480, 704, 720, 768, 1000, 1080, 1280)]
-moved = [(f, size) for f, spec in eb.FAMILY_SPECS.items() if "size_grid" not in spec for size in SWEEP if eb.served_size(spec, *size) != old_floor(spec, *size)]
-check(not moved, f"every non-H3 family serves {len(SWEEP)} sizes exactly as before (the floor to size_snap)", str(moved[:3]))
+# The LTX families are the one other rule (Z-433: rounded UP to a multiple of 64 after the floor, probe_ltx_stage_grid); every other family is unmoved.
+moved = [(f, size) for f, spec in eb.FAMILY_SPECS.items() if "size_grid" not in spec and f not in eb._LTX_VARIANTS
+         for size in SWEEP if eb.served_size(f, *size) != old_floor(spec, *size)]
+check(not moved, f"every family that is neither H3 nor LTX serves {len(SWEEP)} sizes exactly as before (the floor to size_snap)", str(moved[:3]))
 dense = [(w, h) for w in range(33, 2049, 7) for h in range(33, 2049, 11)]
 uneven = [(f, size) for f in H3_FAMILIES for size in dense
-          if (lambda w, h: w < size[0] or h < size[1] or math.ceil(w / 16) % 2 or math.ceil(h / 16) % 2)(*eb.served_size(eb.FAMILY_SPECS[f], *size))]
+          if (lambda w, h: w < size[0] or h < size[1] or math.ceil(w / 16) % 2 or math.ceil(h / 16) % 2)(*eb.served_size(f, *size))]
 check(not uneven, f"every H3 served size ({len(dense)} requests x 3 families) has an even latent grid and is no smaller than asked", str(uneven[:3]))
 differ = [(f, size) for f in ("h3_fl2va", "h3_fasth3_omni") for size in dense
-          if "%dx%d" % eb.served_size(eb.FAMILY_SPECS[f], *size) != eb.core_geometry("%dx%d" % size, eb.CORE_SIZE_SNAP[f])["served"]]
+          if "%dx%d" % eb.served_size(f, *size) != eb.core_geometry("%dx%d" % size, eb.CORE_SIZE_SNAP[f])["served"]]
 check(not differ, "the worker route and the core route serve the same H3 request the same size (core_geometry, Z-272)", str(differ[:3]))
-old_rule_rows = math.ceil(eb.served_size({**eb.FAMILY_SPECS["h3_eros"], "size_grid": 0}, 1280, 720)[1] / 16)
+old_rule_rows = math.ceil(old_floor(eb.FAMILY_SPECS["h3_eros"], 1280, 720)[1] / 16)
 check(old_rule_rows == 45, "the property has teeth: the old rule (no size_grid) serves 1280x720 as 720, which is 45 latent rows")
 source = inspect.getsource(eb._generate_family)
-check("served_size(spec, width, height)" in source and '_snap(width, spec["size_snap"]' not in source,
+check('served_size(handle["family"], width, height)' in source and '_snap(width, spec["size_snap"]' not in source,
       "_generate_family sizes every worker-route job through served_size")
 
 def pack_error(rows: int, cols: int) -> str | None:
@@ -433,7 +435,7 @@ else:
     unserved = pack_error(math.ceil(720 / 16), math.ceil(1280 / 16))
     check(unserved == "ERR shape '[1, 24, 1, 1, 22, 2, 40, 2]' is invalid for input of size 86400",
           "root cause reproduced on CPU: the 1280x720 start picture's 45 x 80 latent cannot be packed, with the owner's exact message", str(unserved))
-    served_w, served_h = eb.served_size(eb.FAMILY_SPECS["h3_eros"], 1280, 720)
+    served_w, served_h = eb.served_size("h3_eros", 1280, 720)
     check(pack_error(math.ceil(served_h / 16), math.ceil(served_w / 16)) is None, f"and the served size {served_w}x{served_h} packs")
 
 # -- 10. the two defects behind the LTX latent upscalers (the Studio's post-process), found on the 9070 XT 2026-11-06 ----------------------

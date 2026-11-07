@@ -167,6 +167,9 @@ class Harness:
         class Ctx:
             def Process(self, target=None, args=(), daemon=False):
                 return FakeProc(harness, 300.0, BOOT_S)
+
+            def Queue(self):                            # Z-425: every spawn after the first gets fresh queues
+                return queue.Queue()
         st.ctx = Ctx()
 
         async def broadcast(evt):

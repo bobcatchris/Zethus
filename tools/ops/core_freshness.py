@@ -70,8 +70,19 @@ class Freshness:
         return {True: "fresh", False: "stale", None: "unknown"}[self.fresh]
 
 
+GIT_TIMEOUT_S = 30
+
+
 def _git(repo: Path, *args: str) -> tuple[int, str]:
-    done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+    """git, with a bound. Z-500: without one, a `git` waiting on the index lock a concurrent git holds (a landing, a CI
+    run, another window's `git status`) blocks this check for as long as the lock is held - the launcher stall read 150 s.
+    A timeout is reported the way `check()` already reports every other failure: as not fresh, with a reason a reader can
+    act on, which `start_zethus.ps1` renders through `Refuse 3` as a named refusal. -1 is a code no real git returns, so a
+    timeout cannot be mistaken for a git answer."""
+    try:
+        done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=GIT_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        return -1, f"git did not answer within {GIT_TIMEOUT_S} s (a lock held by another git?)"
     return done.returncode, done.stdout.strip()
 
 
@@ -93,9 +104,16 @@ def check(exe: Path | str, repo: Path | str) -> Freshness:
         return out
     out.built_from, out.sources = m.groups()
     code, last = _git(repo, "log", "-1", "--format=%H", "--", *COMPILED_INPUTS)
+    if code == -1:
+        # Z-500: git did not answer. Say so, and say nothing about lineage - a timeout is not "no native history".
+        out.fresh = False
+        out.reason = last
+        return out
     if code == 0 and last:
         out.last_native_change = last
-        out.last_native_change_time = _git(repo, "log", "-1", "--format=%cI", last)[1]
+        tcode, when = _git(repo, "log", "-1", "--format=%cI", last)
+        if tcode != -1:
+            out.last_native_change_time = when
     if out.sources != "clean":
         out.fresh = False
         out.reason = (f"it was built from {out.sources} native sources (commit {out.built_from} plus uncommitted edits), "
@@ -104,8 +122,11 @@ def check(exe: Path | str, repo: Path | str) -> Freshness:
     if not out.last_native_change:
         out.fresh = True                         # no native history in this tree to be older than
         return out
-    held = subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", out.last_native_change, out.built_from],
-                          capture_output=True).returncode
+    held, hout = _git(repo, "merge-base", "--is-ancestor", out.last_native_change, out.built_from)
+    if held == -1:
+        out.fresh = False
+        out.reason = hout
+        return out
     if held == 0:
         out.fresh = True
     elif held == 1:

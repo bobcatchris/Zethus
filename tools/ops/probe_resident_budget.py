@@ -296,7 +296,7 @@ def section_gateway() -> None:
     calls = re.findall(r"\.run_generate\(([^)]*)\)", source, re.S)
     sites = [c for c in calls if "job" in c]
     planned = re.search(r"bank_plan\s*=\s*config\.native_resident_budget_plan\(\s*family\s*,\s*frames=job\.get\(\"frames\"\)\s*,\s*"
-                        r"resolution=job\.get\(\"resolution\"\)\s*,\s*adapters=bool\(job\.get\(\"loras\"\)\)\s*\)", source)
+                        r"resolution=job\.get\(\"resolution\"\)\s*,\s*adapters=bool\(job\.get\(\"loras\"\)\)\s*(?:,\s*desktop_mb=_bank_desktop_mb\(family\)\s*)?\)", source)
     check("engine_bridge has one place that sends a native job, and it hands the client the budget config.native_resident_budget_plan worked out "
           "for that job (Z-330: the family, the job's frames, its served size and whether it carries adapters)",
           len(sites) == 1 and re.search(r"resident_budget_mb\s*=\s*bank_plan\[\"budget_mb\"\]", sites[0]) is not None and planned is not None,
@@ -464,6 +464,169 @@ def section_rule() -> None:
               ignored.native_resident_budget_plan(FAMILY, frames=601, resolution="832x512", cap_mb=RULE_CAP_MB)["budget_mb"] != 7777)
 
 
+# ------------------------------------------------------------------------------------------------ D3. the bank follows the desktop (Z-478)
+# The plan sizes the bank against the card's fixed cap; the OS gives a job the card less what the desktop holds. W4 (desktop 3,231.8 MB) and A1 (3,834.1 MB) read the same
+# core total (19,518.9 MB) and the second spilled further, so the plan takes the desktop's live share at job start and plans against min(cap, 21,300 - desktop). 21,300 is
+# Argon's ruling (msg-279): A1d (nine blocks, desktop 3,548 MB, total 19.5 GB, shared at its 93.7 floor) is the one point run quiet, and the rule plans those nine there.
+# Rows are LITERALS, 721 frames at 832x512, the card's cap of 20,876 MB: (desktop MB, blocks held, budget MB the core is sent).
+DESKTOP_ROWS = (
+    (None, 18, 6663),      # no reading: exactly today's plan
+    (0, 18, 6663),
+    (424, 18, 6663),       # 21,300 - 424 = 20,876: the live cap is still the card's cap, so not one block moves
+    (1500, 15, 5553),
+    (2000, 13, 4812),
+    (2500, 12, 4442),
+    (2990, 11, 4072),      # W3's desktop (passed at 18 blocks, core shared peak 389.4 MB)
+    (3232, 10, 3702),      # W4's (cancelled at 18 blocks, 645.4 MB)
+    (3548, 9, 3332),       # A1d's (nine blocks pinned: guard quiet, core shared 93.7 MB): the one point run quiet
+    (3834, 8, 2962),       # A1's (cancelled at 18 blocks, 921.3 MB)
+    (4000, 8, 2962),       # the fail-closed figure
+    (4500, 7, 2592),
+    (50000, 0, 0),         # absurd reading: no bank, not a negative figure
+)
+
+
+def desktop_rows_failures(config_module) -> list[str]:
+    bad: list[str] = []
+    for desktop, blocks, budget in DESKTOP_ROWS:
+        plan = config_module.native_resident_budget_plan(FAMILY, frames=721, resolution="832x512", cap_mb=RULE_CAP_MB, desktop_mb=desktop)
+        if (plan.get("blocks"), plan.get("budget_mb")) != (blocks, budget):
+            bad.append(f"desktop {desktop}: wanted {blocks} blocks / {budget} MB, the rule says {plan.get('blocks')} / {plan.get('budget_mb')}")
+    never_raised = config_module.native_resident_budget_plan(FAMILY, frames=721, resolution="832x512", cap_mb=18000, desktop_mb=0)
+    if never_raised.get("cap_mb") != 18000.0 or never_raised.get("blocks") != 10:
+        bad.append(f"a desktop of 0 on an 18,000 MB cap must leave the cap at 18,000 (blocks 10): the plan says cap {never_raised.get('cap_mb')}, {never_raised.get('blocks')} blocks")
+    counts = [config_module.native_resident_budget_plan(FAMILY, frames=721, resolution="832x512", cap_mb=RULE_CAP_MB, desktop_mb=d)["blocks"] for d in range(0, 6001, 250)]
+    if any(later > earlier for earlier, later in zip(counts, counts[1:])):
+        bad.append(f"a larger desktop gave a bigger bank somewhere between 0 and 6,000 MB: {counts}")
+    return bad
+
+
+def bridge_passes_desktop(source: str) -> bool:
+    return re.search(r"native_resident_budget_plan\(\s*family\s*,\s*frames=job\.get\(\"frames\"\)\s*,\s*resolution=job\.get\(\"resolution\"\)\s*,\s*"
+                     r"adapters=bool\(job\.get\(\"loras\"\)\)\s*,\s*desktop_mb=_bank_desktop_mb\(family\)\s*\)", source) is not None
+
+
+def bank_reader_answer(bridge_source: str, engine_bridge, rocm_pacing, reading):
+    """What `_bank_desktop_mb` (taken from `bridge_source`, so a mutant can be run) answers for the demand-curve family when the counter reads `reading`."""
+    from app import config
+    match = re.search(r"^def _bank_desktop_mb\(family: str\):.*?(?=^\S)", bridge_source, re.S | re.M)
+    if match is None:
+        return "no function"
+    namespace = {"__name__": "app.engine._probe", "__package__": "app.engine", "config": config, "os": os}
+    exec(compile(match.group(0), "_bank_desktop_mb", "exec"), namespace)          # noqa: S102 - the function text is this repo's own, possibly edited by a mutant
+    real_read, real_pinned = rocm_pacing.desktop_dedicated_mb, config.NATIVE_RESIDENT_BUDGET_PINNED
+    try:
+        rocm_pacing.desktop_dedicated_mb = lambda: reading
+        config.NATIVE_RESIDENT_BUDGET_PINNED = False
+        return namespace["_bank_desktop_mb"](FAMILY)
+    finally:
+        rocm_pacing.desktop_dedicated_mb, config.NATIVE_RESIDENT_BUDGET_PINNED = real_read, real_pinned
+
+
+def section_desktop() -> None:
+    from app import config
+    source = read(BACKEND / "app" / "config.py")
+    bad = desktop_rows_failures(config)
+    check(f"the plan answers all {len(DESKTOP_ROWS)} desktop rows as written (721 frames at 832x512, cap {RULE_CAP_MB}: fewer blocks as the desktop grows, today's 18 up to 424 MB "
+          "of desktop), never raises the card's cap and never gives a bigger bank to a bigger desktop", not bad, "; ".join(bad[:3]))
+    plan = config.native_resident_budget_plan(FAMILY, frames=721, resolution="832x512", cap_mb=RULE_CAP_MB, desktop_mb=3834)
+    check("the plan says what it did: the desktop reading, the card's cap, the cap it planned against, and the sentence naming them",
+          plan.get("desktop_mb") == 3834.0 and plan.get("card_cap_mb") == float(RULE_CAP_MB) and plan.get("cap_mb") == 17466.0 and "3834.0" in plan.get("why", ""), json.dumps(plan)[:320])
+    same = config.native_resident_budget_plan(FAMILY, frames=721, resolution="832x512", cap_mb=RULE_CAP_MB)
+    check("with no reading the plan carries desktop_mb null and the card's cap as its cap (what it was before the reading existed)",
+          same.get("desktop_mb") is None and same.get("cap_mb") == float(RULE_CAP_MB) and (same["blocks"], same["budget_mb"]) == (18, 6663), json.dumps(same)[:240])
+    flat = config.native_resident_budget_plan("ltx25_uncensored", frames=721, resolution="832x512", cap_mb=RULE_CAP_MB, desktop_mb=3834)
+    check("a family with no demand curve keeps the flat figure whatever the desktop holds", flat["rule"] == "flat" and flat["budget_mb"] == config.NATIVE_RESIDENT_BUDGET_MB, json.dumps(flat))
+    pinned = load_rule_variant(source, {"ZETHUS_NATIVE_RESIDENT_BUDGET_MB": "7777"})
+    check("an explicit ZETHUS_NATIVE_RESIDENT_BUDGET_MB still wins over the desktop's reading",
+          pinned.native_resident_budget_plan(FAMILY, frames=721, resolution="832x512", cap_mb=RULE_CAP_MB, desktop_mb=3834)["budget_mb"] == 7777)
+    adapters = config.native_resident_budget_plan(FAMILY, frames=17, resolution="832x512", adapters=True, cap_mb=RULE_CAP_MB, desktop_mb=3834)
+    check("a job with adapters is still never given more than the flat figure, with a reading as without", adapters["budget_mb"] <= config.NATIVE_RESIDENT_BUDGET_MB, json.dumps(adapters)[:200])
+    # the reading itself (rocm_pacing.desktop_dedicated_mb): None for anything that is not a reading, adapter total less this process's and the core's own otherwise
+    from app.engine import rocm_pacing
+    import subprocess
+
+    class Answer:
+        def __init__(self, text: str) -> None:
+            self.stdout = text
+
+    real_run, real_core = subprocess.run, rocm_pacing.core_pid
+    gib = 1024 ** 3
+    try:
+        rocm_pacing.core_pid = lambda: None
+        subprocess.run = lambda *a, **k: Answer(f"{8 * gib} {int(4.5 * gib)}")
+        read_ok = rocm_pacing.desktop_dedicated_mb()
+        subprocess.run = lambda *a, **k: Answer(f"0 {gib}")
+        read_zero = rocm_pacing.desktop_dedicated_mb()
+        subprocess.run = lambda *a, **k: Answer("")
+        read_empty = rocm_pacing.desktop_dedicated_mb()
+
+        def boom(*a, **k):
+            raise OSError("no powershell")
+        subprocess.run = boom
+        read_fail = rocm_pacing.desktop_dedicated_mb()
+        subprocess.run = lambda *a, **k: Answer(f"{2 * gib} {3 * gib}")
+        read_neg = rocm_pacing.desktop_dedicated_mb()
+    finally:
+        subprocess.run, rocm_pacing.core_pid = real_run, real_core
+    check("desktop_dedicated_mb is the adapter total less this process's and the core's own (8 GiB less 4.5 GiB reads 3,584.0), never below 0",
+          (read_ok, read_neg) == (3584.0, 0.0) if os.name == "nt" else True, f"{read_ok} {read_neg}")
+    check("...and is None, not a number, when the counter answers nothing, answers 0 for the adapter or fails (the plan then falls back to the card's cap)",
+          (read_zero, read_empty, read_fail) == (None, None, None) if os.name == "nt" else True, f"{read_zero} {read_empty} {read_fail}")
+    bridge = read(BACKEND / "app" / "engine" / "engine_bridge.py")
+    check("engine_bridge hands the plan the reading (desktop_mb=_bank_desktop_mb(family)) and reads it only for a family with a demand curve, unless the owner pinned a figure",
+          bridge_passes_desktop(bridge) and re.search(r"def _bank_desktop_mb\(family[^)]*\):.*?NATIVE_RESIDENT_BUDGET_PINNED or family not in config\.NATIVE_BANK_FAMILIES.*?return None", bridge, re.S) is not None)
+    # the bridge's reader fails closed (Argon msg-279): a failed or zero read on Windows is planned as a desktop of NATIVE_BANK_DESKTOP_FAILCLOSED_MB, never as no desktop
+    from app.engine import engine_bridge
+    check("the fail-closed desktop is a named constant above the 3,834 MB seen (4,000 MB)", config.NATIVE_BANK_DESKTOP_FAILCLOSED_MB == 4000.0)
+    for name, reading, wanted in (("a good reading is passed through", 3548.0, 3548.0), ("a failed or zero reading plans as the fail-closed desktop", None, 4000.0)):
+        got = bank_reader_answer(bridge, engine_bridge, rocm_pacing, reading)
+        check(f"engine_bridge._bank_desktop_mb: {name} (reading {reading} -> {wanted}) on Windows", got == wanted if os.name == "nt" else True, f"{got}")
+    fc_plan = config.native_resident_budget_plan(FAMILY, frames=721, resolution="832x512", cap_mb=RULE_CAP_MB, desktop_mb=config.NATIVE_BANK_DESKTOP_FAILCLOSED_MB)
+    check("...and a plan made on the fail-closed desktop is never bigger than the plan at A1d's desktop (8 blocks against nine)", fc_plan["blocks"] == 8, json.dumps(fc_plan)[:200])
+    real_pinned, real_pacing_read = config.NATIVE_RESIDENT_BUDGET_PINNED, rocm_pacing.desktop_dedicated_mb
+    try:
+        rocm_pacing.desktop_dedicated_mb = lambda: None
+        config.NATIVE_RESIDENT_BUDGET_PINNED = True
+        pinned_read = engine_bridge._bank_desktop_mb(FAMILY)
+        config.NATIVE_RESIDENT_BUDGET_PINNED = False
+        flat_read = engine_bridge._bank_desktop_mb("ltx25_uncensored")
+    finally:
+        config.NATIVE_RESIDENT_BUDGET_PINNED, rocm_pacing.desktop_dedicated_mb = real_pinned, real_pacing_read
+    check("a pinned budget and a family with no demand curve read no desktop at all (None: the rule does not apply to them, so a failed read does not close anything)",
+          pinned_read is None and flat_read is None, f"{pinned_read} {flat_read}")
+    open_read = bank_reader_answer(bridge.replace("return config.NATIVE_BANK_DESKTOP_FAILCLOSED_MB", "return None"), engine_bridge, rocm_pacing, None)
+    check("a bridge that restored the open read (a failed counter plans as no desktop) is caught (mutant: the fail-closed return made None)",
+          open_read is None if os.name == "nt" else True, f"{open_read}")
+    zero_closed = bank_reader_answer(bridge.replace("if read is None:", "if read is None and False:"), engine_bridge, rocm_pacing, None)
+    check("a bridge that let the failed read through unchanged is caught (mutant: the None test disabled)", zero_closed is None if os.name == "nt" else True, f"{zero_closed}")
+    # the pins have to notice a wrong rule
+    survivors, missing = [], []
+    for name, old, new in DESKTOP_MUTANTS:
+        if source.count(old) != 1:
+            missing.append(name)
+            continue
+        try:
+            failures = desktop_rows_failures(load_rule_variant(source.replace(old, new)))
+        except Exception as exc:                                            # noqa: BLE001
+            failures = [f"{type(exc).__name__}: {exc}"]
+        if not failures:
+            survivors.append(name)
+    check(f"each of the {len(DESKTOP_MUTANTS)} mutants of the desktop rule turns the desktop rows red", not survivors and not missing,
+          ("survived: " + "; ".join(survivors) if survivors else "") + (" | text not found: " + "; ".join(missing) if missing else ""))
+    check("a bridge that did not hand the plan the reading is caught (mutant: the call without desktop_mb)",
+          not bridge_passes_desktop(bridge.replace(", desktop_mb=_bank_desktop_mb(family))", ")")))
+
+
+DESKTOP_MUTANTS = (
+    ("the desktop is ignored (the plan uses the card's cap)", "cap = native_bank_live_cap_mb(card_cap, desktop_mb)", "cap = card_cap"),
+    ("the live cap can raise the card's cap", "return max(0.0, min(cap, NATIVE_BANK_LOCAL_TOTAL_MB - max(0.0, float(desktop_mb))))", "return max(0.0, NATIVE_BANK_LOCAL_TOTAL_MB - max(0.0, float(desktop_mb)))"),
+    ("the local total is the retired 22,100 instead of 21,300", "NATIVE_BANK_LOCAL_TOTAL_MB = 21300.0", "NATIVE_BANK_LOCAL_TOTAL_MB = 22100.0"),
+    ("the local total is 23,333 instead of 21,300", "NATIVE_BANK_LOCAL_TOTAL_MB = 21300.0", "NATIVE_BANK_LOCAL_TOTAL_MB = 23333.0"),
+    ("the desktop is added to the cap instead of taken off", "NATIVE_BANK_LOCAL_TOTAL_MB - max(0.0, float(desktop_mb))", "NATIVE_BANK_LOCAL_TOTAL_MB + max(0.0, float(desktop_mb))"),
+)
+
+
 # ------------------------------------------------------------------------------------------------ E. the Python mock core
 def endpoints(base: str) -> tuple[str, str]:
     if os.name == "nt":
@@ -485,6 +648,7 @@ def section_mock_core() -> None:
     os.environ["ZETHUS_NATIVE_ROUTES"] = str(manifest)
     legacy_calls: list = []
     original_generate = engine_bridge.generate
+    original_desktop_reader = engine_bridge._bank_desktop_mb
     engine_bridge.generate = lambda *a, **k: legacy_calls.append(1) or {"legacy": True}
     original_budget = config.NATIVE_RESIDENT_BUDGET_MB
     original_pinned, original_cap = config.NATIVE_RESIDENT_BUDGET_PINNED, config.VRAM_DEDICATED_CAP_MB
@@ -541,6 +705,7 @@ def section_mock_core() -> None:
         # Z-330: not pinned, the budget is the rule's, worked out per job from what the job names (frames and the size the core serves)
         config.NATIVE_RESIDENT_BUDGET_PINNED = False
         config.VRAM_DEDICATED_CAP_MB = RULE_CAP_MB
+        engine_bridge._bank_desktop_mb = lambda family: None          # Z-478: the live desktop reading is injected, never read from this machine's counters
         for job_id, frames, wanted_blocks, wanted_budget in (("e_rule_short", 17, 41, 15273), ("e_rule_long", 601, 23, 8513)):
             heard_before = len(mock.received_settings)
             result_r, events_r, sent_r = dispatch(job_id, frames=frames, resolution="832x512")
@@ -551,6 +716,17 @@ def section_mock_core() -> None:
                   and started_r.get("settings_applied") == {"resident_budget_mb": wanted_budget} and result_r.get("resident_budget_mb") == wanted_budget
                   and plan.get("budget_mb") == wanted_budget and plan.get("blocks") == wanted_blocks and plan.get("rule") == "geometry",
                   f"{sent_r}; heard {mock.received_settings[heard_before:]}; plan {json.dumps(plan)[:200]}")
+        # Z-478: with a desktop reading the bridge hands the plan, the core hears the smaller bank, and the plan on the result names the reading
+        for job_id, desktop, wanted_blocks, wanted_budget in (("e_desk_3834", 3834.0, 8, 2962), ("e_desk_2990", 2990.0, 11, 4072), ("e_desk_none", None, 18, 6663)):
+            engine_bridge._bank_desktop_mb = lambda family, _d=desktop: _d
+            heard_before = len(mock.received_settings)
+            result_d, _, sent_d = dispatch(job_id, frames=721, resolution="832x512")
+            plan_d = (result_d or {}).get("bank_plan") or {}
+            check(f"the desktop's reading reaches the core through dispatch_generate: 721 frames at 832x512 with the desktop at {desktop} MB: the core hears {wanted_budget} MB "
+                  f"({wanted_blocks} blocks) and result.bank_plan names the reading",
+                  mock.received_settings[heard_before:] == [{"resident_budget_mb": wanted_budget}] and plan_d.get("blocks") == wanted_blocks
+                  and plan_d.get("desktop_mb") == desktop, f"{sent_d}; heard {mock.received_settings[heard_before:]}; plan {json.dumps(plan_d)[:200]}")
+        engine_bridge._bank_desktop_mb = lambda family: None
         config.NATIVE_RESIDENT_BUDGET_PINNED = True
         pinned_result, _, _ = dispatch("e_pinned", frames=601, resolution="832x512")
         check("a pinned figure keeps its job's budget whatever the geometry (601 frames with the figure pinned: the flat figure, rule 'flat')",
@@ -579,6 +755,7 @@ def section_mock_core() -> None:
         config.NATIVE_RESIDENT_BUDGET_MB = original_budget
         config.NATIVE_RESIDENT_BUDGET_PINNED, config.VRAM_DEDICATED_CAP_MB = original_pinned, original_cap
         engine_bridge.generate = original_generate
+        engine_bridge._bank_desktop_mb = original_desktop_reader
         os.environ.pop("ZETHUS_NATIVE_ROUTES", None)
         mock.stop()
         shutil.rmtree(scratch, ignore_errors=True)
@@ -935,6 +1112,7 @@ def main() -> int:
     print(f"== Z-188 resident budget probe, Python half (protocol {P.PROTOCOL_MAJOR}.{P.PROTOCOL_MINOR}) ==")
     for name, section in (("A. contract", section_contract), ("B. codec", section_codec), ("C. client", section_client),
                           ("D. the gateway's side", section_gateway), ("D2. the bank follows the job's geometry (Z-330)", section_rule),
+                          ("D3. the bank follows the desktop (Z-478)", section_desktop),
                           ("E. mock core", section_mock_core),
                           ("F. the mock core's pipes", section_mock_pipes)):
         print(f"-- {name}")

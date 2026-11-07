@@ -86,6 +86,20 @@ check("a card without veda does not offer it",
 check("a waiting change is named and says when it lands",
   (lib.pendingNote({ ...base, pending: { memory_profile: 2 } }) ?? "").includes("Profile 2")
     && (lib.pendingNote(base) === null));
+// Z-424 (1): the chip, its checked state and the refusal note read the CHOICE (queued until the next job), not the applied value
+check("the attention choice is the waiting one when there is one, else the applied one",
+  lib.chosenAttention({ ...base, attention: "auto", pending: { attention: "veda" } }) === "veda"
+    && lib.chosenAttention({ ...base, attention: "flash", pending: null }) === "flash"
+    && lib.chosenAttention({ ...base, attention: "flash", pending: { memory_profile: 2 } }) === "flash");
+check("a Veda pick on an LTX checkpoint shows its refusal by name before any job applies it",
+  (lib.attentionRefusalNote("ltx25_distilled", lib.chosenAttention({ ...base, attention: "auto", pending: { attention: "veda" } })) ?? "").includes("ltx25_distilled")
+    && lib.attentionRefusalNote("ltx25_distilled", lib.chosenAttention({ ...base, attention: "auto", pending: null })) === null);
+// Z-424 (2): a queued clear (PUT {memory_profile: 0}) is not announced as a profile
+check("a queued clear reads as the engine's own choice, never as 'Profile 0'",
+  (() => {
+    const note = lib.pendingNote({ ...base, pending: { memory_profile: 0 } }) ?? "";
+    return note.includes("own choice") && !note.includes("Profile 0") && note.includes("next job");
+  })());
 
 // ---- conditioning rack (Z-051) -----------------------------------------------------------------------
 check("there are three guide modes, the plain one first", lib.GUIDE_MODES.length === 3 && lib.GUIDE_MODES[0].id === "");

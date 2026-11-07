@@ -42,9 +42,11 @@ from __future__ import annotations
 
 from . import bridge_fixtures as bf
 from .bridge_support import (GREEN, NR, RED, SPEED_FACTOR_RECEIPT, anchor_floor, baselines, converged_step_s, crit, dispatch_s, earlier_measurements,
-                             fmt, generation_receipts, job_s, missing, num, override_job_ids, receipt_conditioning, recycled_prejob, result, rget, wall_s, warmth)
+                             fmt, generation_receipts, job_s, missing, num, override_job_ids, receipt_conditioning, recovery_job_ids, recycled_prejob, result, rget, served_shape, wall_s, warmth)
+from .context import GateContext
 
 GATE = "G10"
+BASELINE_ALL_FIRSTS = False   # True: every first measurement of a shape is a baseline for the owner, not a pass (the wide reading of Argon's 18:24 rule)
 NAME = "Speed against the anchors"
 PRIORITY = "P1"
 
@@ -65,6 +67,9 @@ def _family(d: dict) -> str:
 
 
 def _shape(d: dict) -> str:
+    s = served_shape(d)
+    if s:
+        return s
     rq = d.get("request") or {}
     return f"{rq.get('resolution')}x{rq.get('frames')}"
 
@@ -99,8 +104,11 @@ def judge(ctx):
     # Argon 08:25: a generation that followed a settings PUT (a settings-put receipt's followed_by_job_id) ran under the owner's override
     # (G9's override still, memory_profile 2). It is listed, never counted: it is no measurement of the default path and no bar or anchor.
     overrides = override_job_ids(ctx)
-    pool = [r for r in passed if r.data.get("job_id") not in overrides]
+    # Argon B19q(65): a job that follows a cancel is a recovery proof (G8 reads it), not a speed leg: listed, never counted, no anchor.
+    recovery = recovery_job_ids(ctx)
+    pool = [r for r in passed if r.data.get("job_id") not in overrides and r.data.get("job_id") not in recovery]
     override_legs = [r for r in passed if r.data.get("job_id") in overrides]
+    recovery_legs = [r for r in passed if r.data.get("job_id") in recovery and r.data.get("job_id") not in overrides]
     covered = set()
     floor, floor_why = anchor_floor(ctx)
 
@@ -129,6 +137,7 @@ def judge(ctx):
 
     # --- receipt anchors -------------------------------------------------------------------------------------------
     unreadable: list[str] = []
+    baselines_recorded: list[tuple] = []
     for r in sorted(pool, key=lambda x: x.timestamp):
         if r.filename in covered:
             continue
@@ -155,13 +164,26 @@ def judge(ctx):
             if klass == "warm" and cold_e:
                 bars.append((" cold anchor of a warm leg", cold_e))
         if not bars:
-            # no earlier receipt, or none of the leg's own class (a cold leg with only warm ones): the FIRST MEASUREMENT of its class, GREEN
+            # no earlier receipt, or none of the leg's own class (a cold leg with only warm ones): the FIRST MEASUREMENT of its class.
             of = "" if klass is None else f" {klass}"
-            why = "no earlier receipt" if not earlier else f"the {len(earlier)} earlier receipt(s) of this shape are all of the other class"
-            criteria.append(crit(f"{label}: job wall", f"the first measurement of this model, shape, route, conditioning{' and warmth class' if klass else ''} becomes its anchor",
-                                 f"{w:.1f} s from job_started, end-to-end {wall_s(d):.1f} s ({why}); first measurement of class {klass}; {cls_txt}" if klass else f"{w:.1f} s from job_started, end-to-end {wall_s(d):.1f} s ({why}); {cls_txt}",
-                                 True, r.filename))
-            table.append(_line(fam, shape, mode, _wall_cell(d), "n/a" if step is None else f"{step:.2f} s", f"first measurement{of}", "1.00", cls_txt))
+            s_curr = served_shape(d)
+            req_shape = f"{(d.get('request') or {}).get('resolution')}x{(d.get('request') or {}).get('frames')}"
+            # Z-483 (second hand, Argon 18:24): a leg served a shape the request did not name has no anchor of that shape. It is a baseline
+            # recorded for the owner, never a pass: NO RECEIPT with the number in the text, listed in one block of the gate report.
+            if BASELINE_ALL_FIRSTS or (s_curr and s_curr.rsplit('x', 1)[0] != str((d.get('request') or {}).get('resolution'))):
+                shape_desc = f"served shape {s_curr}" if s_curr else f"shape {req_shape}"
+                why = f"no earlier receipt of {shape_desc}" if not earlier else f"the {len(earlier)} earlier receipt(s) of {shape_desc} are all of the other class"
+                criteria.append(crit(f"{label}: job wall", f"an earlier receipt of {shape_desc}, route, conditioning{' and warmth class' if klass else ''} to hold it to a ratio",
+                                     f"baseline recorded, owner decides: {w:.1f} s from job_started, end-to-end {wall_s(d):.1f} s ({why}); requested {req_shape}, served {s_curr or 'not reported'}; {cls_txt}",
+                                     None, r.filename, detail="baseline recorded, owner decides; this leg is not a pass"))
+                baselines_recorded.append((fam, mode, req_shape, s_curr or "n/a", w, of.strip() or "n/a", r.filename))
+                table.append(_line(fam, shape, mode, _wall_cell(d), "n/a" if step is None else f"{step:.2f} s", f"baseline recorded{of}", "n/a", cls_txt))
+            else:
+                why = "no earlier receipt" if not earlier else f"the {len(earlier)} earlier receipt(s) of this shape are all of the other class"
+                criteria.append(crit(f"{label}: job wall", f"the first measurement of this model, shape, route, conditioning{' and warmth class' if klass else ''} becomes its anchor",
+                                     f"{w:.1f} s from job_started, end-to-end {wall_s(d):.1f} s ({why}); first measurement of class {klass}; {cls_txt}" if klass else f"{w:.1f} s from job_started, end-to-end {wall_s(d):.1f} s ({why}); {cls_txt}",
+                                     True, r.filename))
+                table.append(_line(fam, shape, mode, _wall_cell(d), "n/a" if step is None else f"{step:.2f} s", f"first measurement{of}", "1.00", cls_txt))
         for of_class, pool_e in bars:
             walls = [(job_s(e.data), e) for e in pool_e]
             low = fam in LOWEST_OF_CLEAN or of_class.endswith("warm leg")
@@ -212,6 +234,14 @@ def judge(ctx):
                              True, r.filename))
         table.append(_line(_family(r.data), _shape(r.data), _mode(r.data), _wall_cell(r.data), "n/a", "override leg, not counted", "n/a", _cls(r.data)))
 
+    # --- recovery jobs after a cancel: listed, not counted ----------------------------------------------------------------------
+    for r in sorted(recovery_legs, key=lambda x: x.timestamp):
+        criteria.append(crit(f"{_family(r.data)} ({_shape(r.data)}, {_mode(r.data)}): recovery job after a cancel, not a speed leg",
+                             "a job that follows a cancel proves recovery (G8) and is no speed bar and no anchor (it is listed)",
+                             f"job {r.data.get('job_id')} followed {recovery[r.data.get('job_id')]}; job wall {fmt(job_s(r.data))} s, end-to-end {fmt(wall_s(r.data))} s",
+                             True, r.filename))
+        table.append(_line(_family(r.data), _shape(r.data), _mode(r.data), _wall_cell(r.data), "n/a", "recovery job, not counted", "n/a", _cls(r.data)))
+
     # --- the pre-job recycle: a designed cost, reported beside the job it sat in front of, no bar (B19g) ---------------------------
     for r in sorted(pool, key=lambda x: x.timestamp):
         if recycled_prejob(r.data):
@@ -242,6 +272,10 @@ def judge(ctx):
     head = f"anchor pool: {pool_n} PASS generation receipts since {floor_txt} ({floor_why}); {len(pool)} counted PASS receipts in the table, {pairs} native-against-legacy pair(s), {len(abs_)} Z-395 pair(s)"
     if unreadable:
         head += f"; warmth unreadable (no usable step times, the old rule kept): {', '.join(unreadable)}"
+    if baselines_recorded:
+        head += "\nBASELINES RECORDED, OWNER DECIDES (no anchor of the served shape; none of these is a pass):"
+        for fam_, mode_, req_, srv_, w_, cls_, fn_ in baselines_recorded:
+            head += f"\n  {fam_} {mode_} requested {req_} served {srv_} {cls_}: {w_:.1f} s job wall ({fn_})"
     if table:
         head += "\n" + _line("family", "shape", "route", "wall", "per-step", "anchor", "ratio", "class (first denoise step)") + "\n" + "\n".join(table)
     return result(GATE, NAME, PRIORITY, criteria or [missing("G10", "receipts", "no counted PASS receipt to put in the table")], head)
@@ -378,6 +412,27 @@ def _build():
         override_leg(rc, c)
         rc["put"] = None
 
+    def recovery_job(rc, c):
+        # a 95 s qwen still written two minutes after a cancel leg: it proves the worker recovered (G8), it is no speed leg (B19q(65))
+        rc["qwen_recovery"] = _gen("qwen21_turbo", "1024x1024", 1, 8, 95.0, 2.0, mode="legacy", stamp="2026-11-03T07:58:00Z",
+                                   name="20261103-075800_w4_cancel_cold_followup_pass.json", clips=c, job_id="zethus_job_cancel_followup")
+        rc["cancel_leg"] = {"filename": "20261103-075600_w4_cancel_cold_load_leg.json", "schema": "zethus.cancel-leg/1", "created": "2026-11-03T07:56:00Z",
+                            "leg": "cold_load"}
+
+    def recovery_job_without_the_cancel(rc, c):
+        recovery_job(rc, c)
+        rc["cancel_leg"] = None
+
+    def recovery_job_after_a_guard_cancel(rc, c):
+        recovery_job(rc, c)
+        rc["cancel_leg"] = _gen("qwen21_turbo", "1024x1024", 1, 8, 20.0, 2.0, mode="legacy", stamp="2026-11-03T07:56:00Z",
+                                name="20261103-075600_w4_ltx25d_721_fail.json", clips=c, outcome="job_cancelled", verdict="FAIL",
+                                event_counts__vram_violation=1, event_counts__job_cancelled=1)
+
+    def recovery_job_too_late(rc, c):
+        recovery_job(rc, c)
+        rc["cancel_leg"]["created"] = "2026-11-03T07:20:00Z"
+
     def no_session(rc, c):
         rc["session"] = None
 
@@ -393,6 +448,16 @@ def _build():
                 v["data"]["created"] = bf.BEFORE
             elif isinstance(v, dict):
                 v["created"] = bf.BEFORE
+
+    def z483_served_shape_differs(rc, c):
+        # Earlier receipt asked 832x480 and was served 832x480 at 72.27 s (warm)
+        rc["unc_earlier_480"] = _gen("ltx25_uncensored", "832x480", 17, 8, 72.27, 3.6, mode="legacy",
+                                     stamp="2026-11-03T09:33:02Z", name="20261103-093302_unc_first_pass.json", clips=c,
+                                     result__width=832, result__height=480)
+        # Later receipt asked 832x480 and was served 832x512 (Z-433) at 95.98 s (1.33x ratio over 72.27 s if compared)
+        rc["unc_later_512"] = _gen("ltx25_uncensored", "832x480", 17, 8, 95.98, 3.6, mode="legacy",
+                                   stamp="2026-11-03T10:42:16Z", name="20261103-104216_unc_second_pass.json", clips=c,
+                                   result__width=832, result__height=512)
 
     def failed(rc, c):
         d = rc["h3"]["data"]
@@ -447,6 +512,15 @@ def _build():
              description="a 95 s qwen still that followed a settings PUT (followed_by_job_id): not a speed bar, listed by name"),
         base(name="red_the_same_leg_without_a_settings_put_is_a_measurement_and_is_slow", receipts=_world(clips, override_leg_without_the_put), expected_verdict="RED",
              forbidden_text=["override leg, not counted"], description="no settings-put receipt names that job, so its 95 s is read against the 30 s anchor"),
+        base(name="green_a_recovery_job_after_a_cancel_leg_is_listed_and_not_counted", receipts=_world(clips, recovery_job), expected_verdict="GREEN",
+             expected_text=["recovery job after a cancel, not a speed leg", "zethus_job_cancel_followup"],
+             description="a 95 s qwen still two minutes after a cancel leg: listed by name, no bar, no anchor (Argon B19q(65))"),
+        base(name="red_the_same_job_without_a_cancel_before_it_is_a_measurement_and_is_slow", receipts=_world(clips, recovery_job_without_the_cancel), expected_verdict="RED",
+             forbidden_text=["recovery job after a cancel"], description="no cancel receipt precedes it: 95 s against the 30 s anchor"),
+        base(name="red_a_job_after_a_guard_cancel_is_not_a_recovery_job", receipts=_world(clips, recovery_job_after_a_guard_cancel), expected_verdict="RED",
+             forbidden_text=["recovery job after a cancel"], description="the cancelled job carries a vram_violation: a guard cancel is not one the operator asked for"),
+        base(name="red_a_job_long_after_the_cancel_is_not_a_recovery_job", receipts=_world(clips, recovery_job_too_late), expected_verdict="RED",
+             forbidden_text=["recovery job after a cancel"], description="the cancel leg is 38 minutes before the job: beyond the 15 minute recovery window"),
         base(name="red_without_a_window_session_the_dev_era_receipt_is_the_anchor", receipts=_world(clips, no_session), expected_verdict="RED",
              description="no session receipt names the proof windows' runs, so the 10 s dev-era qwen is the earliest anchor and 31 s is 3.1x it"),
         base(name="no_receipt_z395_pair_absent", receipts=_world(clips, no_pair), expected_verdict="NO RECEIPT",
@@ -457,7 +531,48 @@ def _build():
              description="every receipt predates the freeze"),
         base(name="no_receipt_fail_receipt_is_not_a_measurement", receipts=_world(clips, failed), expected_verdict="NO RECEIPT",
              description="the h3 receipt is a FAIL: it is no measurement, so the baseline bound has no counted receipt"),
+        base(name="no_receipt_served_shape_differs_baseline_recorded", receipts=_world(clips, z483_served_shape_differs),
+             expected_verdict="NO RECEIPT", expected_text=["baseline recorded, owner decides: ", "BASELINES RECORDED, OWNER DECIDES"],
+             description="Z-483: 832x480 request served 832x512 at 95.98 s is not held against earlier 72.27 s served at 832x480; baseline recorded for the owner, NO RECEIPT, never a pass"),
     ]
+
+
+def mutant_z483_ignore_served_shape(ctx: GateContext) -> dict:
+    """Mutant for Z-483: Ignores served_shape and compares only requested resolution.
+
+    Under this mutant, the 95.98 s leg (served 832x512) is compared against earlier legs
+    served at 832x480, yielding a failing ratio (> 1.1x bar) and turning RED.
+    """
+    global earlier_measurements
+    orig = earlier_measurements
+
+    def bad_earlier(c, data, before_ts, floor_ts=0.0):
+        rq = data.get("request") or {}
+        mode = rget(data, "result.execution_mode") or data.get("execution_mode")
+        overrides = override_job_ids(c)
+        recovery = recovery_job_ids(c)
+        cands = []
+        for r in generation_receipts(c, counted=False):
+            q = r.data.get("request") or {}
+            if r.timestamp >= before_ts or r.timestamp < floor_ts or str(r.data.get("verdict")).upper() != "PASS" or "cancel" in r.data:
+                continue
+            if r.data.get("job_id") in overrides or r.data.get("job_id") in recovery:
+                continue
+            if (q.get("model_id"), q.get("frames"), q.get("resolution")) != (rq.get("model_id"), rq.get("frames"), rq.get("resolution")):
+                continue
+            if (rget(r.data, "result.execution_mode") or r.data.get("execution_mode")) != mode:
+                continue
+            if receipt_conditioning(r.data) != receipt_conditioning(data) or job_s(r.data) is None:
+                continue
+            cands.append(r)
+        cands.sort(key=lambda r: r.timestamp)
+        return cands
+
+    earlier_measurements = bad_earlier
+    try:
+        return judge(ctx)
+    finally:
+        earlier_measurements = orig
 
 
 try:

@@ -9,6 +9,8 @@
 #include <string>
 #include <vector>
 
+#include "../../core/src/ltx25_weight_load.hpp"
+#include "ltx25_vae_test_util.hpp"
 #include "zethus/core/ltx25_joint.hpp"
 #include "zethus/core/ltx25_model.hpp"
 #include "zethus/core/ltx25_weights.hpp"
@@ -302,4 +304,76 @@ ZT_TEST(gguf_weights, refusals_name_the_tensor) {
   ZT_CHECK_ERR_MSG(missing.vector(VectorSlot::ScaleShiftTable), Errc::NotFound, "scale_shift_table");
   GgufBlockSource source(file, 0);
   ZT_CHECK_ERR(source.linear_encoded(LinearSlot::Attn1Q, DType::I8), Errc::Unsupported);
+}
+
+// Z-351b: a layer's decode asks the cancel named to the thread (ltx25_weight_load.hpp's ScopedDecodeCancel) between slices of `weight_block_elements()` weights, in all three
+// forms of a Q6_K layer, and the bytes out are those of the one call. [8, 1024] is 32 blocks; at a slice of 512 weights that is 16 slices and 15 asks (none before the first).
+ZT_TEST(gguf_weights, a_q6_k_layers_decode_asks_the_cancel_between_slices_and_gives_the_bytes_of_the_one_call) {
+  using zethus::ltx25::vae_test::ScopedEnv;
+  const auto path = zt::scratch_dir() / "z351b_layer.gguf";
+  zt::write_file(path, build_gguf({{"layer.weight", 14, {1024, 8}, q6k_data(8, 1024, 5)}}));
+  auto opened = GgufFile::open(path);
+  ZT_REQUIRE_OK(opened);
+  GgufFile file = std::move(opened).value();
+  const ScopedEnv slice("ZETHUS_LTX_WEIGHT_BLOCK_ELEMENTS", "512");
+
+  // nothing in scope: the one call, no ask
+  auto whole_plain = read_linear_gguf(file, "layer");
+  auto whole_bf16 = read_linear_encoded_gguf(file, "layer", DType::BF16);
+  auto whole_f16 = read_linear_encoded_gguf(file, "layer", DType::F16);
+  auto whole_f32 = read_linear_encoded_gguf(file, "layer", DType::F32);
+  ZT_REQUIRE_OK(whole_plain);
+  ZT_REQUIRE_OK(whole_bf16);
+  ZT_REQUIRE_OK(whole_f16);
+  ZT_REQUIRE_OK(whole_f32);
+
+  int asks = 0;
+  std::string site_seen;
+  int yes_at = 0;  // the ask that says yes (0: never)
+  const std::function<bool()> cancel = [&] {
+    ++asks;
+    site_seen = host::current_poll_site;
+    return yes_at > 0 && asks >= yes_at;
+  };
+  {
+    const detail::ScopedDecodeCancel scope(&cancel, "while the test's layer decodes");
+    auto plain = read_linear_gguf(file, "layer");
+    ZT_REQUIRE_OK(plain);
+    ZT_CHECK(plain.value().weight == whole_plain.value().weight);
+    ZT_CHECK_EQ(asks, 15);
+    ZT_CHECK_EQ(site_seen, std::string("while the test's layer decodes"));
+
+    asks = 0;
+    auto bf16 = read_linear_encoded_gguf(file, "layer", DType::BF16);
+    ZT_REQUIRE_OK(bf16);
+    ZT_CHECK_EQ(bf16.value().weight_bytes, whole_bf16.value().weight_bytes);
+    ZT_CHECK(std::memcmp(bf16.value().weight.get(), whole_bf16.value().weight.get(), static_cast<std::size_t>(bf16.value().weight_bytes)) == 0);
+    ZT_CHECK_EQ(asks, 15);
+
+    asks = 0;
+    auto f16 = read_linear_encoded_gguf(file, "layer", DType::F16);
+    ZT_REQUIRE_OK(f16);
+    ZT_CHECK(std::memcmp(f16.value().weight.get(), whole_f16.value().weight.get(), static_cast<std::size_t>(f16.value().weight_bytes)) == 0);
+    ZT_CHECK_EQ(asks, 15);
+
+    asks = 0;
+    auto f32 = read_linear_encoded_gguf(file, "layer", DType::F32);
+    ZT_REQUIRE_OK(f32);
+    ZT_CHECK(std::memcmp(f32.value().weight.get(), whole_f32.value().weight.get(), static_cast<std::size_t>(f32.value().weight_bytes)) == 0);
+    ZT_CHECK_EQ(asks, 15);
+
+    // a yes at the third ask ends the read there, as the job's cancel, with nothing returned
+    asks = 0;
+    yes_at = 3;
+    auto stopped = read_linear_gguf(file, "layer");
+    ZT_REQUIRE(!stopped.ok());
+    ZT_CHECK(stopped.error().code == Errc::Cancelled);
+    ZT_CHECK_EQ(asks, 3);
+  }
+  // the scope is given back: nothing in scope again, no ask
+  asks = 0;
+  auto again = read_linear_gguf(file, "layer");
+  ZT_REQUIRE_OK(again);
+  ZT_CHECK(again.value().weight == whole_plain.value().weight);
+  ZT_CHECK_EQ(asks, 0);
 }

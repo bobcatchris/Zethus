@@ -6,6 +6,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <functional>
 #include <cstring>
 #include <map>
 #include <string>
@@ -14,6 +16,7 @@
 #include "zethus/core/backend_host.hpp"
 #include "zethus/core/ltx25_block.hpp"
 #include "zethus/core/ltx25_weights.hpp"
+#include "../../core/src/ltx25_weight_load.hpp"
 #include "zethus/formats/safetensors.hpp"
 #include "zethus/runtime/float_convert.hpp"
 #include "zethus/runtime/strutil.hpp"
@@ -1455,4 +1458,142 @@ ZT_TEST(ltx25_block, a_block_that_cannot_be_built_or_run_says_why) {
   Result<BlockResult> after = block.value().run(good.view(), false);
   ZT_REQUIRE_OK(after);
   ZT_CHECK_EQ(after.value().x.size(), good.x.size());
+}
+
+// Z-351b: the int8 ConvRot layer (the distilled model's form, B2c's) is decoded in row slices that ask the cancel named to the thread (ltx25_weight_load.hpp's
+// ScopedDecodeCancel), in the plain float32 form and the encoded forms, and the bytes out are those of the one call. [64, 16] at a slice of 64 weights is 4 rows a
+// slice: 16 slices, 15 asks (none before the first).
+ZT_TEST(ltx25_weights, an_int8_layers_decode_asks_the_cancel_between_row_slices_and_gives_the_bytes_of_the_one_call) {
+  struct EnvPin {
+    EnvPin() { set("64"); }
+    ~EnvPin() { set(nullptr); }
+    static void set(const char* value) {
+#ifdef _WIN32
+      _putenv_s("ZETHUS_LTX_WEIGHT_BLOCK_ELEMENTS", value != nullptr ? value : "");
+#else
+      if (value != nullptr) setenv("ZETHUS_LTX_WEIGHT_BLOCK_ELEMENTS", value, 1); else unsetenv("ZETHUS_LTX_WEIGHT_BLOCK_ELEMENTS");
+#endif
+    }
+  };
+  std::vector<int> q(64 * 16);
+  for (std::size_t i = 0; i < q.size(); ++i) q[i] = static_cast<int>((i * 7) % 23) - 11;
+  std::vector<float> scales(64);
+  for (std::size_t r = 0; r < scales.size(); ++r) scales[r] = 0.0625F * static_cast<float>(r + 1);
+  const std::vector<TensorSpec> tensors = {
+      {std::string(kPrefix) + "attn1.to_q.weight", "I8", {64, 16}, i8_bytes(q)},
+      {std::string(kPrefix) + "attn1.to_q.weight_scale", "F32", {64, 1}, f32_bytes(scales)},
+      {std::string(kPrefix) + "attn1.to_q.comfy_quant", "U8", {strlen(kRecord16)}, text_bytes(kRecord16)},
+  };
+  const std::filesystem::path path = write_safetensors("z351b_int8_layer.safetensors", tensors);
+  Result<SafetensorsFile> file = SafetensorsFile::open(path);
+  ZT_REQUIRE_OK(file);
+  CheckpointBlockSource source(file.value(), 3);
+  const EnvPin pin;
+
+  // nothing in scope: the one call, no ask
+  Result<LinearWeights> whole_plain = source.linear(LinearSlot::Attn1Q);
+  Result<EncodedLinear> whole_bf16 = source.linear_encoded(LinearSlot::Attn1Q, DType::BF16);
+  Result<EncodedLinear> whole_f16 = source.linear_encoded(LinearSlot::Attn1Q, DType::F16);
+  ZT_REQUIRE_OK(whole_plain);
+  ZT_REQUIRE_OK(whole_bf16);
+  ZT_REQUIRE_OK(whole_f16);
+
+  int asks = 0;
+  int yes_at = 0;
+  std::string site_seen;
+  const std::function<bool()> cancel = [&] {
+    ++asks;
+    site_seen = host::current_poll_site;
+    return yes_at > 0 && asks >= yes_at;
+  };
+  {
+    const detail::ScopedDecodeCancel scope(&cancel, "while the test's int8 layer decodes");
+    Result<LinearWeights> plain = source.linear(LinearSlot::Attn1Q);
+    ZT_REQUIRE_OK(plain);
+    ZT_CHECK(plain.value().weight == whole_plain.value().weight);
+    ZT_CHECK_EQ(asks, 15);
+    ZT_CHECK_EQ(site_seen, std::string("while the test's int8 layer decodes"));
+
+    asks = 0;
+    Result<EncodedLinear> bf16 = source.linear_encoded(LinearSlot::Attn1Q, DType::BF16);
+    ZT_REQUIRE_OK(bf16);
+    ZT_CHECK_EQ(bf16.value().weight_bytes, whole_bf16.value().weight_bytes);
+    ZT_CHECK(std::memcmp(bf16.value().weight.get(), whole_bf16.value().weight.get(), static_cast<std::size_t>(bf16.value().weight_bytes)) == 0);
+    ZT_CHECK_EQ(asks, 15);
+
+    asks = 0;
+    Result<EncodedLinear> f16 = source.linear_encoded(LinearSlot::Attn1Q, DType::F16);
+    ZT_REQUIRE_OK(f16);
+    ZT_CHECK(std::memcmp(f16.value().weight.get(), whole_f16.value().weight.get(), static_cast<std::size_t>(f16.value().weight_bytes)) == 0);
+    ZT_CHECK_EQ(asks, 15);
+
+    asks = 0;
+    yes_at = 4;
+    Result<LinearWeights> stopped = source.linear(LinearSlot::Attn1Q);
+    ZT_REQUIRE(!stopped.ok());
+    ZT_CHECK(stopped.error().code == Errc::Cancelled);
+    ZT_CHECK_EQ(asks, 4);
+  }
+  asks = 0;
+  Result<LinearWeights> again = source.linear(LinearSlot::Attn1Q);
+  ZT_REQUIRE_OK(again);
+  ZT_CHECK(again.value().weight == whole_plain.value().weight);
+  ZT_CHECK_EQ(asks, 0);
+}
+
+// Z-351b: the BF16 (and F16, F32) layer, which is what the distilled model's head layers are, is read to float32 in slices that ask the cancel in scope, the values the
+// ones of the one call. [64, 16] at a slice of 64 values is 16 slices, 15 asks.
+ZT_TEST(ltx25_weights, a_bf16_layers_read_asks_the_cancel_between_slices_and_gives_the_values_of_the_one_call) {
+  struct EnvPin {
+    EnvPin() {
+#ifdef _WIN32
+      _putenv_s("ZETHUS_LTX_WEIGHT_BLOCK_ELEMENTS", "64");
+#else
+      setenv("ZETHUS_LTX_WEIGHT_BLOCK_ELEMENTS", "64", 1);
+#endif
+    }
+    ~EnvPin() {
+#ifdef _WIN32
+      _putenv_s("ZETHUS_LTX_WEIGHT_BLOCK_ELEMENTS", "");
+#else
+      unsetenv("ZETHUS_LTX_WEIGHT_BLOCK_ELEMENTS");
+#endif
+    }
+  };
+  std::vector<float> values(64 * 16);
+  for (std::size_t i = 0; i < values.size(); ++i) values[i] = 0.015625F * static_cast<float>(static_cast<int>((i * 5) % 37) - 18);
+  const std::filesystem::path path =
+      write_safetensors("z351b_bf16_layer.safetensors", {{std::string(kPrefix) + "attn1.to_q.weight", "BF16", {64, 16}, bf16_bytes(values)}});
+  Result<SafetensorsFile> file = SafetensorsFile::open(path);
+  ZT_REQUIRE_OK(file);
+  CheckpointBlockSource source(file.value(), 3);
+  const EnvPin pin;
+  Result<LinearWeights> whole = source.linear(LinearSlot::Attn1Q);
+  ZT_REQUIRE_OK(whole);
+  ZT_REQUIRE_EQ(whole.value().weight.size(), values.size());
+
+  int asks = 0;
+  int yes_at = 0;
+  const std::function<bool()> cancel = [&] {
+    ++asks;
+    return yes_at > 0 && asks >= yes_at;
+  };
+  {
+    const detail::ScopedDecodeCancel scope(&cancel, "while the test's bf16 layer reads");
+    Result<LinearWeights> sliced = source.linear(LinearSlot::Attn1Q);
+    ZT_REQUIRE_OK(sliced);
+    ZT_CHECK(sliced.value().weight == whole.value().weight);
+    ZT_CHECK_EQ(asks, 15);
+    asks = 0;
+    yes_at = 6;
+    Result<LinearWeights> stopped = source.linear(LinearSlot::Attn1Q);
+    ZT_REQUIRE(!stopped.ok());
+    ZT_CHECK(stopped.error().code == Errc::Cancelled);
+    ZT_CHECK_EQ(asks, 6);
+  }
+  asks = 0;
+  Result<LinearWeights> again = source.linear(LinearSlot::Attn1Q);
+  ZT_REQUIRE_OK(again);
+  ZT_CHECK(again.value().weight == whole.value().weight);
+  ZT_CHECK_EQ(asks, 0);
 }

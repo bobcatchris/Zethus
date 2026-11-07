@@ -130,9 +130,10 @@ def main() -> int:
 
     receipt = R.run(json.loads(json.dumps(MANIFEST)), start_stack=explode, take_lease=explode,
                     submit=explode, poll=lambda _id: True, state_of=lambda s: s, dry_run=True)
-    check("H. --dry-run starts nothing and still walks the manifest",
-          receipt["jobs_done"] == 2 and receipt["stop_reason"] == "every job finished",
-          str(receipt["jobs_done"]))
+    check("H. --dry-run starts nothing, walks the manifest and says it was a dry run (Z-460: jobs_walked, never jobs_done)",
+          receipt["jobs_walked"] == 2 and receipt["jobs_done"] == 0 and receipt["dry_run"] is True
+          and receipt["stop_reason"] == R.DRY_RUN_STOP_REASON,
+          f"walked {receipt['jobs_walked']}, done {receipt['jobs_done']}")
 
     # I. the manifest this tree's writer produces is accepted by the runner's loader
     tree_manifest = ROOT / "Temp" / "gpu_manifests" / "train1.json"

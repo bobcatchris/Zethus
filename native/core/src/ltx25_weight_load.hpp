@@ -57,6 +57,34 @@ inline Status ask_weights(const std::function<bool()>* cancel, const char* site)
   return {};
 }
 
+// Z-351b: the cancel a layer's decode asks between its slices. A create asks before each layer it reads (the Z-351 asks), and the layer's own read and decode used to be
+// one stretch: the B2c gauge's 1,969.3 ms between two asks is the video head's TimeModulation layer ([9 * dim, dim], about 604 MB as float32), a cold decode of the
+// mapped file. The weight source's virtuals take no cancel, so the create names one for the thread, for the span of its layer loop, and the decoders (ltx25_weights.cpp)
+// read it here. Nothing in scope (the block streaming of a run, a test) means no ask, and the decode is the one call it always was.
+struct DecodeCancel {
+  const std::function<bool()>* cancel{nullptr};
+  const char* site{""};
+};
+inline thread_local DecodeCancel current_decode_cancel{};
+
+class ScopedDecodeCancel {
+ public:
+  ScopedDecodeCancel(const std::function<bool()>* cancel, const char* site) : previous_(current_decode_cancel) { current_decode_cancel = DecodeCancel{cancel, site}; }
+  ~ScopedDecodeCancel() { current_decode_cancel = previous_; }
+  ScopedDecodeCancel(const ScopedDecodeCancel&) = delete;
+  ScopedDecodeCancel& operator=(const ScopedDecodeCancel&) = delete;
+
+ private:
+  DecodeCancel previous_;
+};
+
+// The ask a decoder makes between two slices: the cancel in scope as the site in scope, or no ask.
+inline Status ask_decode() {
+  const DecodeCancel& scope = current_decode_cancel;
+  if (scope.cancel == nullptr) return {};
+  return ask_weights(scope.cancel, scope.site);
+}
+
 // `error` with `context` before its message, unless it is a cancel: the job was cancelled, and which tensor it was loading is not what it says.
 inline Error with_context(Error error, const std::string& context) {
   if (error.code != Errc::Cancelled) error.message = context + error.message;

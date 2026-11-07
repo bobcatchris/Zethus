@@ -45,6 +45,13 @@ def _is_settings_put(r) -> bool:
     return "settings-put" in (r.schema or "") or isinstance(r.data.get("put"), dict)
 
 
+def _family_kind(r):
+    """Z-486 audit: the real page probe (tools/ops/probe_attention_page.mjs, receipt 20261103-090523_g9_attention_page.json) writes `family_kind`
+    at the top of the receipt and `selected` holds only model_id and family_label; the judge read `selected.family_kind` only, so both page
+    rows read NO RECEIPT on every real receipt."""
+    return r.data.get("family_kind") or (r.data.get("selected") or {}).get("family_kind")
+
+
 def _checks_score(r) -> tuple[int, int] | None:
     checks = r.data.get("checks")
     if not isinstance(checks, list) or not checks:
@@ -53,54 +60,161 @@ def _checks_score(r) -> tuple[int, int] | None:
     return ok, len(checks)
 
 
+def _core_memory_profile(data: dict) -> int | None:
+    res = data.get("result") or {}
+    for d in (data, res):
+        for k in ("core_memory_profile", "core_profile"):
+            v = d.get(k)
+            if isinstance(v, int):
+                return v
+        v = d.get("core_reading")
+        if isinstance(v, int):
+            return v
+        if isinstance(v, dict):
+            if "memory_profile" in v and isinstance(v["memory_profile"], int):
+                return v["memory_profile"]
+            if "profile" in v and isinstance(v["profile"], int):
+                return v["profile"]
+    return None
+
+
+_MUTANT_ANY_NATIVE_IS_GREEN = False
+
+
 def _override_criterion(w4, gens, put_key, result_key, name, missing_detail,
-                        auto_resolves=False):
+                        auto_resolves=False, route_aware=False, newest_per_model=False):
     """One override criterion, tied PUT -> followed_by_job_id -> result.
 
     With auto_resolves, a PUT of "auto" is satisfied by any concrete
     mode the receipt names (Auto means the engine picks; the row asks
     that the receipt say what ran, so a resolved "auto" fails it).
+    With route_aware (Z-436), legacy routes honor the PUT (matching is GREEN,
+    differing is RED). Native and hybrid routes do not honor memory_profile:
+    running 4 is listed and not counted; reporting the PUT value without
+    core reading is uncounted; reporting a value the core cannot run (when
+    core reading says 4) is RED. If only uncounted native legs exist after
+    PUT, the criterion reads NO RECEIPT ("no leg on a route that honors the setting").
+    With newest_per_model (Z-436 row (a), Argon msg-296 7b), only the newest PUT per
+    model is read: an older PUT of the same field for the same model is superseded
+    (an older tree's RED stops winning over the fixed tree's reading), a later model
+    never hides another model's PUT, and a clearing PUT (0) is not an override and
+    supersedes nothing.
     """
-    bar = f"result.{result_key} == the settings PUT's {put_key}"
-    puts = [r for r in w4 if _is_settings_put(r)
-            and isinstance((r.data.get("put") or {}).get(put_key), (int, float, str))]
+    bar = (f"result.{result_key} == the settings PUT's {put_key} on routes that honor it; native routes require core reading"
+           if route_aware else f"result.{result_key} == the settings PUT's {put_key}")
+    puts = sorted((r for r in w4 if _is_settings_put(r)
+                   and isinstance((r.data.get("put") or {}).get(put_key),
+                                  (int, float, str))),
+                  key=lambda r: r.timestamp)
+    by_id = {r.data.get("job_id"): r for r in gens}
+    parts: list[str] = []
+    if newest_per_model:
+        keep: dict[Any, Any] = {}
+        for r in puts:
+            if r.data["put"][put_key] == 0:
+                continue
+            j = by_id.get(r.data.get("followed_by_job_id"))
+            model = ((j.data.get("request") or {}).get("model_id") if j is not None else None) or ("unmatched", r.filename)
+            if model in keep:
+                parts.append(f"{keep[model].filename} superseded by the newer {r.filename} (same model)")
+            keep[model] = r
+        puts = sorted(keep.values(), key=lambda r: r.timestamp)
     if not puts:
         return Criterion(name, bar, None, "NO RECEIPT", None,
                          f"No W4 settings-put receipt carries a {put_key} PUT")
-    put_r = puts[-1]
-    want = put_r.data["put"][put_key]
-    job_id = put_r.data.get("followed_by_job_id")
-    job = None
-    for r in gens:
-        if job_id is not None and r.data.get("job_id") == job_id:
-            job = r
-    if job is None:
-        return Criterion(name, bar,
-                         f"put {put_key}={want}, followed_by_job_id={job_id!r} matches no W4 generation receipt",
-                         "NO RECEIPT", put_r.filename,
-                         "The job the PUT was followed by has no receipt")
-    if job.is_failed or job.data.get("outcome") not in (None, "job_completed"):
-        return Criterion(name, bar,
-                         f"put {put_key}={want}, job outcome={job.data.get('outcome')!r}",
-                         "RED", job.filename,
-                         "The job after the PUT failed; it never supports GREEN")
-    got = (job.data.get("result") or {}).get(result_key)
-    if got is None:
-        return Criterion(name, bar,
-                         f"put {put_key}={want}, result carries no {result_key}",
-                         "NO RECEIPT", job.filename, missing_detail)
-    if auto_resolves and want == "auto":
-        if got != "auto":
-            ok, note = True, f"Auto resolved to {got}; the receipt names what ran"
+    worst = None  # None yet, then NO RECEIPT < GREEN < RED
+    first_bad = None
+    counted_pass = 0
+
+    for put_r in puts:
+        want = put_r.data["put"][put_key]
+        job_id = put_r.data.get("followed_by_job_id")
+        job = by_id.get(job_id) if job_id is not None else None
+        if job is None:
+            parts.append(f"put {put_key}={want} -> followed_by_job_id="
+                         f"{job_id!r} matches no W4 generation receipt")
+            if worst is None:
+                worst = "NO RECEIPT"
+            continue
+        if job.is_failed or job.data.get("outcome") not in (None, "job_completed"):
+            parts.append(f"put {put_key}={want} -> job outcome="
+                         f"{job.data.get('outcome')!r}")
+            worst, first_bad = "RED", first_bad or job.filename
+            continue
+        got = (job.data.get("result") or {}).get(result_key)
+        if got is None:
+            parts.append(f"put {put_key}={want} -> result carries no "
+                         f"{result_key}")
+            if worst in (None, "GREEN"):
+                worst = "NO RECEIPT"
+            continue
+
+        mode = str((job.data.get("result") or {}).get("execution_mode")
+                   or job.data.get("execution_mode") or "legacy")
+        comp = ((job.data.get("result") or {}).get("component_routes")
+                or job.data.get("component_routes") or {})
+        transformer_route = comp.get("transformer")
+        is_native_or_hybrid = (mode in ("native", "hybrid") or transformer_route == "native")
+
+        if route_aware and _MUTANT_ANY_NATIVE_IS_GREEN and is_native_or_hybrid:
+            parts.append(f"put {put_key}={want} -> native route ({mode}) reports what ran: "
+                         f"{result_key}={got}")
+            counted_pass += 1
+            if worst is None:
+                worst = "GREEN"
+            continue
+
+        if route_aware and is_native_or_hybrid:
+            core_prof = _core_memory_profile(job.data)
+            if got != want:
+                parts.append(f"put {put_key}={want} -> route does not honor the setting, ran {got}")
+                # Listed, counted neither as pass nor as RED
+            elif core_prof is None:
+                parts.append(f"put {put_key}={want} -> native route ({mode}) reports {result_key}={got} without core reading")
+                # Unverified, cannot count as pass; does not fail as RED
+            elif core_prof != want:
+                worst, first_bad = "RED", first_bad or job.filename
+                parts.append(f"put {put_key}={want} -> native reports value the core cannot run (reported {got}, core reading {core_prof})")
+            else:
+                counted_pass += 1
+                parts.append(f"put {put_key}={want} -> native route verified by core: {result_key}={got}")
+                if worst is None:
+                    worst = "GREEN"
+        elif auto_resolves and want == "auto":
+            ok = got != "auto"
+            parts.append(f"put {put_key}={want} -> result.{result_key}={got}"
+                         + ("" if ok else " (not what was set)"))
+            if ok:
+                counted_pass += 1
+                if worst is None:
+                    worst = "GREEN"
+            else:
+                worst, first_bad = "RED", first_bad or job.filename
         else:
-            ok, note = False, "The receipt still says auto: it does not say what ran"
-    elif got == want:
-        ok, note = True, "The receipt shows the effective value, not the default"
-    else:
-        ok, note = False, "The value that ran is not the value that was set"
-    return Criterion(name, bar,
-                     f"put {put_key}={want}, result.{result_key}={got}",
-                     "GREEN" if ok else "RED", job.filename, note)
+            ok = got == want
+            route_label = f"{mode} route honors setting: " if (ok and mode == "legacy") else ""
+            parts.append(f"put {put_key}={want} -> {route_label}result.{result_key}={got}"
+                         + ("" if ok else " (not what was set)"))
+            if ok:
+                counted_pass += 1
+                if worst is None:
+                    worst = "GREEN"
+            else:
+                worst, first_bad = "RED", first_bad or job.filename
+
+    if worst != "RED":
+        if counted_pass == 0:
+            worst = "NO RECEIPT"
+            if route_aware and not any("no leg on a route that honors the setting" in p for p in parts):
+                parts.append("no leg on a route that honors the setting")
+
+    note = ("Every PUT of this field was followed by the value that ran"
+            if worst == "GREEN" else
+            "The value that ran is not the value that was set (Z-436)"
+            if worst == "RED" else
+            ("no leg on a route that honors the setting" if route_aware and counted_pass == 0 else missing_detail))
+    return Criterion(name, bar, "; ".join(parts), worst or "NO RECEIPT",
+                     first_bad or puts[-1].filename, note)
 
 
 def judge(ctx: GateContext) -> dict:
@@ -109,8 +223,8 @@ def judge(ctx: GateContext) -> dict:
 
     page = [r for r in w4 if _is_page_receipt(r)]
     gens = [r for r in w4 if _is_generation_receipt(r)]
-    ltx = [r for r in page if (r.data.get("selected") or {}).get("family_kind") == "ltx"]
-    h3 = [r for r in page if (r.data.get("selected") or {}).get("family_kind") not in (None, "ltx")]
+    ltx = [r for r in page if _family_kind(r) == "ltx"]
+    h3 = [r for r in page if _family_kind(r) not in (None, "ltx")]
 
     # -- the page side: verdict from the probe's own checks, with a floor -
     for group, group_name in ((ltx, "LTX"), (h3, "Veda-declaring")):
@@ -139,7 +253,8 @@ def judge(ctx: GateContext) -> dict:
     criteria.append(_override_criterion(
         w4, gens, "memory_profile", "memory_profile",
         "Memory-profile override takes effect at the next job",
-        "The result names no memory_profile"))
+        "The result names no memory_profile",
+        route_aware=True, newest_per_model=True))
     criteria.append(_override_criterion(
         w4, gens, "attention", "attention_resolved",
         "Attention override takes effect and the receipt says what ran",
@@ -190,8 +305,20 @@ def _put(filename, created, put, job_id, status=200):
     }
 
 
-def _gen(filename, created, job_id, outcome="job_completed", profile=2, att="sage"):
-    return {
+def _gen(filename, created, job_id, outcome="job_completed", profile=2, att="sage", mode="legacy",
+         transformer=None, core_profile=None):
+    if transformer is None:
+        transformer = "native" if mode in ("native", "hybrid") else "legacy"
+    comp = {"transformer": transformer}
+    res = {
+        "memory_profile": profile,
+        "attention_resolved": att,
+        "execution_mode": mode,
+        "component_routes": comp,
+    }
+    if core_profile is not None:
+        res["core_memory_profile"] = core_profile
+    d = {
         "filename": filename,
         "created": created,
         "receipt": "zethus.generation-proof/v1",
@@ -199,9 +326,14 @@ def _gen(filename, created, job_id, outcome="job_completed", profile=2, att="sag
         "outcome": outcome,
         "event_counts": {"job_completed": 1},
         "request": {"model_id": "fixture"},
-        "result": {"memory_profile": profile, "attention_resolved": att},
+        "result": res,
+        "execution_mode": mode,
+        "component_routes": comp,
         "vram": {"peak_shared_spill_mb": 0.0},
     }
+    if core_profile is not None:
+        d["core_memory_profile"] = core_profile
+    return d
 
 
 LTX = _page("20261103-080000_w4_g9_attention_ltx.json", "2026-11-03T08:00:00Z", "ltx")
@@ -279,6 +411,20 @@ FIXTURES: list[dict[str, Any]] = [
         "description": "A page probe that wrote one check cannot read GREEN",
     },
     {
+        "name": "green_first_put_contradicted_second_agrees_the_newest_speaks",
+        "since": FREEZE_STAMP,
+        "receipts": [LTX, H3,
+                     _put("20261103-080200_w4_settings_put.json", "2026-11-03T08:02:00Z",
+                          {"memory_profile": 2}, "job_p0"),
+                     PUT_P, PUT_A,
+                     _gen("20261103-080230_w4_g9_profile2_ltx.json", "2026-11-03T08:02:30Z",
+                          "job_p0", profile=4),
+                     GEN_P, GEN_A],
+        "expected_verdict": "GREEN",
+        "expected_text": ["superseded by the newer"],
+        "description": "Z-436's shape, reversed by Argon msg-296 7b: the first profile PUT's job ran the kind default 4 (the older tree), the newer PUT for the same model ran 2; the row reads the newest PUT and does not pool the worst of old and new (this fixture read RED while the row pooled)",
+    },
+    {
         "name": "green_put_auto_resolves",
         "since": FREEZE_STAMP,
         "receipts": [LTX, H3, PUT_P,
@@ -314,4 +460,188 @@ FIXTURES: list[dict[str, Any]] = [
         "expected_verdict": "RED",
         "description": "The receipt still says auto: it does not say what ran",
     },
+    # -----------------------------------------------------------------------
+    # ZCode-1's six fixtures for row (a) memory_profile route-honoring (MAILBOX 14578)
+    # -----------------------------------------------------------------------
+    {
+        "name": "red_legacy_ignores_put",
+        "since": FREEZE_STAMP,
+        "receipts": [
+            LTX, H3,
+            PUT_P, PUT_A,
+            _gen("20261103-080400_w4_g9_override_still.json", "2026-11-03T08:04:00Z",
+                 "job_p1", profile=4, mode="legacy"),
+            GEN_A,
+        ],
+        "expected_verdict": "RED",
+        "description": "1. red_legacy_ignores_put: legacy leg, PUT 2, result.memory_profile 4 -> RED",
+    },
+    {
+        "name": "green_legacy_honors_put",
+        "since": FREEZE_STAMP,
+        "receipts": [
+            LTX, H3,
+            PUT_P, PUT_A,
+            _gen("20261103-080400_w4_g9_override_still.json", "2026-11-03T08:04:00Z",
+                 "job_p1", profile=2, mode="legacy"),
+            GEN_A,
+        ],
+        "expected_verdict": "GREEN",
+        "expected_text": ["legacy"],
+        "description": "2. green_legacy_honors_put: legacy leg, PUT 2, result 2, text names legacy -> GREEN",
+    },
+    {
+        "name": "no_receipt_only_native_legs_after_put",
+        "since": FREEZE_STAMP,
+        "receipts": [
+            LTX, H3,
+            _put("20261103-080200_w4_settings_put_1.json", "2026-11-03T08:02:00Z",
+                 {"memory_profile": 2}, "job_p_ltx1"),
+            _gen("20261103-080230_w4_g9_profile2_ltx.json", "2026-11-03T08:02:30Z",
+                 "job_p_ltx1", profile=4, mode="hybrid"),
+            _put("20261103-080300_w4_settings_put_2.json", "2026-11-03T08:03:00Z",
+                 {"memory_profile": 2}, "job_p_h3"),
+            _gen("20261103-080330_w4_g9_profile2_h3.json", "2026-11-03T08:03:30Z",
+                 "job_p_h3", profile=2, mode="hybrid"),
+            _put("20261103-080400_w4_settings_put_3.json", "2026-11-03T08:04:00Z",
+                 {"memory_profile": 2}, "job_p_ltx2"),
+            _gen("20261103-080430_w4_g9_clear_then_default.json", "2026-11-03T08:04:30Z",
+                 "job_p_ltx2", profile=4, mode="hybrid"),
+            PUT_A, GEN_A,
+        ],
+        "expected_verdict": "NO RECEIPT",
+        "expected_text": ["no leg on a route that honors the setting"],
+        "description": "3. no_receipt_only_native_legs_after_put: three real hybrid receipts (2 to 4, 2 to 2, 2 to 4) and no legacy leg -> NO RECEIPT",
+    },
+    {
+        "name": "native_leg_listed_not_counted",
+        "since": FREEZE_STAMP,
+        "receipts": [
+            LTX, H3,
+            _put("20261103-080200_w4_settings_put.json", "2026-11-03T08:02:00Z",
+                 {"memory_profile": 2}, "job_p_native"),
+            _gen("20261103-080400_w4_g9_native_ltx.json", "2026-11-03T08:04:00Z",
+                 "job_p_native", profile=4, mode="hybrid"),
+            PUT_A, GEN_A,
+        ],
+        "expected_verdict": "NO RECEIPT",
+        "expected_text": ["route does not honor the setting, ran 4"],
+        "description": "4. native_leg_listed_not_counted: row text on an ltx hybrid leg 'route does not honor the setting, ran 4', counted neither as pass nor as RED",
+    },
+    {
+        "name": "no_receipt_native_reports_value_without_core_reading",
+        "since": FREEZE_STAMP,
+        "receipts": [
+            LTX, H3,
+            _put("20261103-080200_w4_settings_put.json", "2026-11-03T08:02:00Z",
+                 {"memory_profile": 2}, "job_p_h3"),
+            _gen("20261103-080400_w4_g9_profile2_h3.json", "2026-11-03T08:04:00Z",
+                 "job_p_h3", profile=2, mode="hybrid"),
+            PUT_A, GEN_A,
+        ],
+        "expected_verdict": "NO RECEIPT",
+        "expected_text": ["without core reading"],
+        "description": "5. no_receipt_native_reports_value_without_core_reading: hybrid leg with transformer native reporting PUT value without core reading -> NO RECEIPT",
+    },
+    {
+        "name": "red_native_reports_value_the_core_cannot_run",
+        "since": FREEZE_STAMP,
+        "receipts": [
+            LTX, H3,
+            _put("20261103-080200_w4_settings_put.json", "2026-11-03T08:02:00Z",
+                 {"memory_profile": 2}, "job_p_ltx"),
+            _gen("20261103-080400_w4_g9_profile2_ltx.json", "2026-11-03T08:04:00Z",
+                 "job_p_ltx", profile=2, mode="hybrid", core_profile=4),
+            PUT_A, GEN_A,
+        ],
+        "expected_verdict": "RED",
+        "expected_text": ["native reports value the core cannot run"],
+        "description": "6. red_native_reports_value_the_core_cannot_run: ltx25 hybrid reports 2 when core reading says 4 (core runs Profile 4 only) -> RED",
+    },
 ]
+
+
+# Z-486 audit: the page receipts in the real probe's shape (family_kind at the top, `selected` with model_id and family_label only).
+def _real_page(filename, created, kind, model, label):
+    d = _page(filename, created, kind)
+    d["selected"] = {"model_id": model, "family_label": label}
+    d["family_kind"] = kind
+    return d
+
+
+FIXTURES.append({
+    "name": "green_the_real_probe_shape_family_kind_at_the_top",
+    "since": FREEZE_STAMP,
+    "receipts": [_real_page("20261103-210000_w6_page_ltx.json", "2026-11-03T21:00:00Z", "ltx", "ltx-2.5-22b-distilled_diffusion_model_int8_convrot", "LTX-Video 2.5"),
+                 _real_page("20261103-210100_w6_page_h3.json", "2026-11-03T21:01:00Z", "h3", "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot", "MiniMax H3"),
+                 PUT_P, PUT_A, GEN_P, GEN_A],
+    "expected_verdict": "GREEN",
+    "expected_text": ["Attention page probe on an LTX family: its own checks all pass", "Attention page probe on an Veda-declaring family: its own checks all pass"],
+    "description": "Z-486 audit: both page rows read the real probe's receipt shape (family_kind at the top of the receipt, 13 of 13 checks)",
+})
+
+
+def _gen_model(d, model):
+    d["request"] = {"model_id": model}
+    return d
+
+
+_PUT_OLD = _put("20261103-080200_w4_settings_put.json", "2026-11-03T08:02:00Z", {"memory_profile": 2}, "job_p_old")
+_GEN_OLD_BAD = _gen_model(_gen("20261103-080400_w4_g9_profile2_ltx.json", "2026-11-03T08:04:00Z", "job_p_old", profile=1), "ltx-m")
+_PUT_NEW = _put("20261103-210200_w6_settings_put.json", "2026-11-03T21:02:00Z", {"memory_profile": 2}, "job_p_new")
+_GEN_NEW_OK = _gen_model(_gen("20261103-210400_w6_g9_profile2_ltx.json", "2026-11-03T21:04:00Z", "job_p_new", profile=2), "ltx-m")
+_GEN_NEW_BAD = _gen_model(_gen("20261103-210400_w6_g9_profile2_ltx.json", "2026-11-03T21:04:00Z", "job_p_new", profile=1), "ltx-m")
+_GEN_OLD_OK = _gen_model(_gen("20261103-080400_w4_g9_profile2_ltx.json", "2026-11-03T08:04:00Z", "job_p_old", profile=2), "ltx-m")
+
+FIXTURES += [
+    {
+        "name": "green_newest_memory_profile_put_supersedes_an_older_red",
+        "since": FREEZE_STAMP,
+        "receipts": [LTX, H3, _PUT_OLD, _GEN_OLD_BAD, _PUT_NEW, _GEN_NEW_OK, PUT_A, GEN_A],
+        "expected_verdict": "GREEN",
+        "expected_text": ["superseded by the newer"],
+        "description": "Z-436 (a): W4's PUT ran profile 1 (RED then); the newer PUT for the same model ran 2: the row reads the newest PUT, not the worst of old and new",
+    },
+    {
+        "name": "red_the_newest_memory_profile_put_is_the_bad_one",
+        "since": FREEZE_STAMP,
+        "receipts": [LTX, H3, _PUT_OLD, _GEN_OLD_OK, _PUT_NEW, _GEN_NEW_BAD, PUT_A, GEN_A],
+        "expected_verdict": "RED",
+        "description": "Z-436 (a): the older PUT was fine and the newest ran the wrong profile: newest wins, RED",
+    },
+    {
+        "name": "red_a_newer_put_for_another_model_does_not_hide_this_models_red",
+        "since": FREEZE_STAMP,
+        "receipts": [LTX, H3, _PUT_OLD, _GEN_OLD_BAD, _PUT_NEW,
+                     _gen_model(_gen("20261103-210400_w6_g9_profile2_h3.json", "2026-11-03T21:04:00Z", "job_p_new", profile=2), "h3-m"),
+                     PUT_A, GEN_A],
+        "expected_verdict": "RED",
+        "description": "Z-436 (a): the newest PUT is for another model; this model's own newest PUT still reads RED",
+    },
+    {
+        "name": "green_a_clearing_put_supersedes_nothing",
+        "since": FREEZE_STAMP,
+        "receipts": [LTX, H3, _PUT_OLD, _GEN_OLD_OK,
+                     _put("20261103-210200_w6_settings_put.json", "2026-11-03T21:02:00Z", {"memory_profile": 0}, "job_clear"),
+                     _gen_model(_gen("20261103-210400_w6_g9_clear.json", "2026-11-03T21:04:00Z", "job_clear", profile=4), "ltx-m"),
+                     PUT_A, GEN_A],
+        "expected_verdict": "GREEN",
+        "description": "Z-436 (a): PUT memory_profile 0 clears the override (Z-401); it is not an override, so it does not displace the earlier override's reading",
+    },
+]
+
+
+def mutant_z436_any_native_value_is_green(ctx: GateContext) -> dict:
+    """Mutant for Z-436: Naive route check where any native/hybrid value is GREEN.
+
+    Flips to the naive draft rule: any native/hybrid route is marked GREEN unconditionally.
+    This turns fixtures 3 and 5 into GREEN.
+    """
+    global _MUTANT_ANY_NATIVE_IS_GREEN
+    orig = _MUTANT_ANY_NATIVE_IS_GREEN
+    _MUTANT_ANY_NATIVE_IS_GREEN = True
+    try:
+        return judge(ctx)
+    finally:
+        _MUTANT_ANY_NATIVE_IS_GREEN = orig
+

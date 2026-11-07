@@ -207,6 +207,28 @@ def _limits(ctx, jobs):
                 yield r, resp["body"]
 
 
+BANK_FAMILIES = ("ltx25_distilled",)      # config.NATIVE_BANK_FAMILIES (a judge imports nothing from backend/)
+
+
+def _bank_row(r, label, family):
+    """Z-486 B: a long leg of a bank family counts only with the bank the engine planned itself (`result.bank_plan.rule == "geometry"`). A bank pinned by
+    ZETHUS_NATIVE_RESIDENT_BUDGET_MB (`rule "flat"`, why "... is set": A1g, 9 blocks at 3,332 MB) is a diagnostic reading, not the G6 proof (owner, Z-478)."""
+    name = f"{label}: the bank is the engine's own plan, not pinned by the environment"
+    bar = "result.bank_plan.rule == 'geometry' (Z-478 live-desktop rule); a pinned bank is a diagnostic"
+    if family not in BANK_FAMILIES:
+        return crit(name, "not a bank family: no bank plan to read", f"{family} carries no bank", True, r.filename)
+    plan = rget(r.data, "result.bank_plan")
+    if not isinstance(plan, dict):
+        return crit(name, bar, None, None, r.filename, detail="result.bank_plan is absent: a core older than Z-478, or a receipt that did not keep it")
+    if plan.get("rule") == "flat" and "is set" in str(plan.get("why", "")):
+        return crit(name, bar, f"pinned: rule flat, {plan.get('budget_mb')} MB, {plan.get('why')}", False, r.filename,
+                    detail="the bank was pinned by the environment: a diagnostic reading, G6 needs the unpinned re-proof")
+    if plan.get("rule") == "geometry":
+        return crit(name, bar, f"geometry: {plan.get('blocks')} blocks, budget {plan.get('budget_mb')} MB, cap {plan.get('cap_mb')} MB, desktop {plan.get('desktop_mb')} MB",
+                    True, r.filename)
+    return crit(name, bar, None, None, r.filename, detail=f"result.bank_plan.rule is {plan.get('rule')!r}: not a rule this judge knows")
+
+
 def judge(ctx):
     criteria = []
     manifest = load_manifest(ctx)
@@ -227,6 +249,7 @@ def judge(ctx):
         r = rs[-1]
         got += 1
         criteria.extend(check_generation(ctx, r, label, receipt_family(r.data, j)))
+        criteria.append(_bank_row(r, label, receipt_family(r.data, j)))
         cg = r.data.get("core_guard") or {}
         over_ticks += int(rget(cg, "states.over", 0) or 0)
         worst = max(worst, num(cg.get("max_judged_excess_mb")) or 0.0)
@@ -319,6 +342,8 @@ def _world(clips, mutate=None, tiled=True, clip="seam_green", loc=(SEAM_AT,), ha
           "limits": {"filename": "20261103-081500_w4_limits_census.json", "schema": CENSUS_SCHEMA, "name": "limits", "taken": "2026-11-03T08:15:00Z",
                      "responses": {"/api/v1/limits?model_id=ltx25_distilled&width=64&height=48": {"status": 200, "body": {
                          "family": "ltx25_distilled", "width": 64, "height": 48, "max_frames": 721, "source": "measured"}}}}}
+    rc["long"]["data"].setdefault("result", {})["bank_plan"] = {"rule": "geometry", "family": "ltx25_distilled", "blocks": 9, "budget_mb": 3332, "cap_mb": 17800.0,
+                                                               "card_cap_mb": 20876.0, "desktop_mb": 3500.0, "why": "the job's own demand against the card's cap"}
     entry = ({"family": "ltx25_distilled", "frames": frames, "tiling": "tiled",
               "tiles": {"axis": "frames", "split": 2, "count": 2, "tile_size": 46, "overlap": 2},
               "seams": f"frames {list(loc)}", "seam_locations": list(loc)} if tiled else
@@ -376,6 +401,18 @@ def _build():
     def no_plan_entry(jobs, rc, c, plan):
         plan["legs"].pop("w4_h3_long")
 
+    def pinned_bank(jobs, rc, c, plan):
+        rc["long"]["data"]["result"]["bank_plan"] = {"rule": "flat", "budget_mb": 3332, "why": "ZETHUS_NATIVE_RESIDENT_BUDGET_MB is set"}
+
+    def no_bank_plan(jobs, rc, c, plan):
+        rc["long"]["data"]["result"].pop("bank_plan")
+
+    def later_diag_fail(jobs, rc, c, plan):
+        rc["later"] = bf.gen(jobs[0], c, stamp="2026-11-03T17:00:00Z", name="20261103-170000_d1_z350_diag_cancelled.json", wall=40.0, verdict="FAIL", outcome="job_cancelled")
+
+    def later_real_fail(jobs, rc, c, plan):
+        rc["later"] = bf.gen(jobs[0], c, stamp="2026-11-03T17:00:00Z", name="20261103-170000_w4_w4_long_later_fail.json", wall=40.0, verdict="FAIL", outcome="job_cancelled")
+
     base = lambda **kw: dict(since=bf.FREEZE, **kw)
     return [
         base(name="green_long_legs_limits_seam_and_prior_halo", receipts=_world(clips), expected_verdict="GREEN",
@@ -394,6 +431,15 @@ def _build():
              description="the step is at frame 20 and the plan says 30: the seam row reads GREEN and the pop check catches the step (the wrong-location mutant of B19a 9)"),
         base(name="red_counted_halo_probe_over_its_rule", receipts=_world(clips, halo="counted_red"), expected_verdict="RED",
              description="a counted halo probe whose tiled-vs-whole rel_l2 is 4.2e-05 against a rule of 1.0e-06"),
+        base(name="red_pinned_bank_is_a_diagnostic_not_the_proof", receipts=_world(clips, pinned_bank), expected_verdict="RED",
+             expected_text=["pinned: rule flat, 3332 MB"],
+             description="Z-486 B: the 721-frame leg ran with the bank pinned by ZETHUS_NATIVE_RESIDENT_BUDGET_MB (A1g): every other row is green and the leg is still not the G6 proof"),
+        base(name="no_receipt_bank_plan_absent_on_a_bank_family", receipts=_world(clips, no_bank_plan), expected_verdict="NO RECEIPT",
+             description="Z-486 B: a core older than Z-478 keeps no result.bank_plan: the bank row reads NO RECEIPT"),
+        base(name="green_a_later_diagnostic_leg_does_not_displace_the_counted_one", receipts=_world(clips, later_diag_fail), expected_verdict="GREEN",
+             description="Z-486 A: a newer d1_ receipt of the same shape (cancelled, FAIL) is not counted: the 640 s PASS leg stays the leg"),
+        base(name="red_a_later_counted_fail_still_wins", receipts=_world(clips, later_real_fail), expected_verdict="RED",
+             description="Z-486 A, the control: the same newer receipt without a d1_ name is counted, so a real regression after a pass stays visible"),
         base(name="red_wall_over_the_manifest_bar", receipts=_world(clips, slow), expected_verdict="RED",
              description="760 s against the manifest's 700 s"),
         base(name="red_ceiling_below_the_longest_clip", receipts=_world(clips, low_ceiling), expected_verdict="RED",

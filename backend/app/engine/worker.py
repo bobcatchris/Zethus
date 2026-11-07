@@ -161,6 +161,16 @@ def _register_worker_pid(pid: int):
         pass
 
 
+def registered_worker_pids() -> set:
+    """The PIDs every `EngineWorker.serve` has registered (Z-375: the gateway's door check leaves a registered worker to the
+    worker's own orphan cleanup instead of refusing for it)."""
+    try:
+        with open(_worker_registry_path(), "r") as fh:
+            return {int(line.strip()) for line in fh if line.strip().isdigit()}
+    except OSError:
+        return set()
+
+
 def _unregister_worker_pid(pid: int):
     try:
         with open(_worker_registry_path(), "r") as fh:
@@ -312,6 +322,9 @@ def _resolve_outputs_path(source: str) -> str:
     if source.startswith("/outputs/"):
         return str(config.OUTPUTS_ROOT / source[len("/outputs/"):])
     return source
+
+
+COMMAND_LISTENER_JOIN_S = 1.0     # Z-425: how long serve() waits for the command listener to leave cmd_q.get() (one get is 0.25 s)
 
 
 class EngineWorker:
@@ -969,7 +982,7 @@ class EngineWorker:
             self.emit({"event": "worker_idle_exit", "idle_s": round(idle_s, 1),
                        "note": "worker exits so the OS reclaims the HIP-retained segments; the gateway respawns on demand"})
             if stop is not None:
-                stop.set()                              # serve() unwinds: lock released, pid unregistered
+                stop.set()                              # serve() unwinds: the listener is joined (the queue's read lock is free), the hardware lock released, the pid unregistered
             return
         # Z-199/E4 + plan v4 §5.5: the hybrid-only worker has no PipelineCache to demote (X4) -
         # its standalone encoder slot (Z-198/C2) evicts on the same 600 s clock, and that check
@@ -1216,10 +1229,7 @@ class EngineWorker:
                        "kind": job.get("kind", "generate"), **({"settings_applied": applied} if applied else {}),
                        # Z-189/D3: the resolution carries the job's own frame count, so auto honors
                        # the >=100f sparse gate at the job-time resolution site
-                       # attention_ran, not attention_for: the pick of a chip nothing honours (Sage, or Veda on an LTX
-                       # job) is not what ran, and the badge and the receipt read this field
-                       **({"attention_resolved": config.attention_ran(job_family, frames=job.get("frames"))}
-                          if job_family else {}),
+                       **engine_bridge.job_started_attention(job_family, job.get("frames")),
                        # Z-183/P0-5: the memory manager's state as the job starts (warm: the
                        # previous load's manager and budgets; cold: loaded false)
                        "memory_manager": engine_bridge.memory_manager_stamp(),
@@ -1261,6 +1271,9 @@ class EngineWorker:
                     # Z-272: the core's geometry record on a core-served job; None on the
                     # worker route, where the legacy engine's own size_snap applies
                     engine_bridge.stamp_geometry_record(result, job)
+                    # Z-426: a legacy-engine job carried no attention at all; the engine's own state after the job goes on the result (a
+                    # native or hybrid result already carries what the core or the pre-stage said, and setdefault leaves it)
+                    engine_bridge.stamp_attention_record(result, family, legacy=True)
                     # Z-352: the memory profile this job ran under, at the seam BOTH routes pass -
                     # `set_profile_for_kind` writes the global at the job's start (engine_bridge.py
                     # :1413 for a family job, :2913 for the text-only encode) and the worker runs one
@@ -1318,6 +1331,7 @@ class EngineWorker:
         try:
             torch = self.torch()
             if torch.cuda.is_available():
+                gc.collect()                                    # Z-444: collect first, so empty_cache() sees what a finished route left behind
                 torch.cuda.synchronize()
                 torch.cuda.empty_cache()                        # scratchpad back to the driver, now
         except Exception:
@@ -1446,9 +1460,15 @@ class EngineWorker:
                 self.run_job(job)
         finally:
             stop.set()
+            # Z-425: the listener sits in cmd_q.get(timeout=0.25) holding the queue's cross-process read lock for almost all of its
+            # life. A process that ends while it is inside get() takes that lock with it (a Windows semaphore has no owner), and
+            # the next worker's listener can then never read a command. Join it, so every exit this loop makes (post-unload, idle,
+            # shutdown, an error) leaves the lock free; the gateway also gives each spawn fresh queues, which covers the exits
+            # that never reach this line (terminate, kill, a crash).
+            listener.join(timeout=COMMAND_LISTENER_JOIN_S)
             self.lock.release()
             _unregister_worker_pid(os.getpid())
-            self.emit({"event": "worker_stopped", "pid": os.getpid()})
+            self.emit({"event": "worker_stopped", "pid": os.getpid(), "listener_joined": not listener.is_alive()})
 
 
 def entry(cmd_q, evt_q):

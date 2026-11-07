@@ -268,16 +268,25 @@ def main():
             clear_lock()
             results = []
             barrier = threading.Barrier(n)
+            # every thread must read the lock (free) before any thread writes it, whatever the real counter read
+            # costs: a fast identical adapter reader, and a pause inside the mocked holders (after the lock read)
+            import time as _time
+            real_holders, real_adapter = gl.gpu_holders, gl.adapter_dedicated_mb
+            gl.adapter_dedicated_mb = lambda: 3000.0
+            gl.gpu_holders = lambda: (_time.sleep(0.05), real_holders())[1]
 
             def one():
                 barrier.wait()
                 results.append(gl.cmd_acquire(Acquire()))
 
             threads = [threading.Thread(target=one) for _ in range(n)]
-            for t in threads:
-                t.start()
-            for t in threads:
-                t.join()
+            try:
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join()
+            finally:
+                gl.gpu_holders, gl.adapter_dedicated_mb = real_holders, real_adapter
             return results
 
         out = race()
@@ -422,6 +431,145 @@ def main():
         check("Z-295 a stale lease is taken over (exit 0)", code == 0, f"exit {code}")
         check("Z-295 the stale file is kept aside for audit", bool(list(gl.LOCK.parent.glob("gpu.lock.stale.*"))))
         clear_lock()
+
+        # Z-484: status line identifies a test stack started with -CoreDir
+        # 1. Custom CoreDir test stack
+        custom_coredir = r"S:\Zethus\Temp\cores\hip-z480-2ad5b0a9"
+        custom_cmd = f"powershell -NoProfile -File S:\\Zethus\\tools\\ops\\start_zethus.ps1 -CoreDir {custom_coredir}"
+        lock_test_stack = live_lock("owner-studio", pid=os.getpid())
+        lock_test_stack["commandline"] = custom_cmd
+        gl.LOCK.write_text(json.dumps(lock_test_stack, indent=2) + "\n", encoding="utf-8")
+        st_out = status_text()
+        check("Z-484: status line names core directory for test stack",
+              custom_coredir in st_out, st_out[:200])
+        check("Z-484: status line includes the words 'test stack' for custom -CoreDir",
+              "test stack" in st_out, st_out[:200])
+
+        # 2. Default CoreDir stack reads as owner's Studio (agent name)
+        default_cmd = r"powershell -NoProfile -File S:\Zethus\tools\ops\start_zethus.ps1 -CoreDir S:\Zethus\Temp\cores\hip-main"
+        lock_default_stack = live_lock("owner-studio", pid=os.getpid())
+        lock_default_stack["commandline"] = default_cmd
+        gl.LOCK.write_text(json.dumps(lock_default_stack, indent=2) + "\n", encoding="utf-8")
+        st_default_out = status_text()
+        check("Z-484: status line with default core directory still reads as owner's Studio",
+              "owner-studio" in st_default_out and "test stack" not in st_default_out, st_default_out[:200])
+
+        # 3. Stack started without -CoreDir reads as owner's Studio
+        bare_cmd = r"powershell -NoProfile -File S:\Zethus\tools\ops\start_zethus.ps1"
+        lock_bare_stack = live_lock("owner-studio", pid=os.getpid())
+        lock_bare_stack["commandline"] = bare_cmd
+        gl.LOCK.write_text(json.dumps(lock_bare_stack, indent=2) + "\n", encoding="utf-8")
+        st_bare_out = status_text()
+        check("Z-484: status line without -CoreDir reads as owner's Studio",
+              "owner-studio" in st_bare_out and "test stack" not in st_bare_out, st_bare_out[:200])
+
+        # 4. Mutant: status ignoring the command line goes RED
+        real_parse_coredir = gl.parse_coredir
+        try:
+            gl.parse_coredir = lambda cmdline: None  # mutant: ignores commandline
+            gl.LOCK.write_text(json.dumps(lock_test_stack, indent=2) + "\n", encoding="utf-8")
+            st_mutant = status_text()
+            mutant_caught = ("test stack" not in st_mutant) and (custom_coredir not in st_mutant)
+            check("Z-484 mutant (status ignoring command line) is caught (fails to detect test stack)",
+                  mutant_caught, st_mutant[:200])
+        finally:
+            gl.parse_coredir = real_parse_coredir
+
+        clear_lock()
+
+        # Z-491: shell by adapter share
+        # Fixture of 18:57 readings: dwm 4,246.0 per process, adapter 3,362.6, freshly started core holding 300 MB
+        real_adapter_mb = gl.adapter_dedicated_mb
+        try:
+            core_pid = 7701
+            shell_pid = 7702
+            holders_1857 = [
+                {"pid": shell_pid, "process": "dwm", "dedicated_mb": 4246.0, "shared_mb": 50.0, "total_mb": 4296.0},
+                {"pid": core_pid, "process": "zethus-core.exe", "dedicated_mb": 300.0, "shared_mb": 0.0, "total_mb": 300.0},
+            ]
+            core_workload = [
+                {"pid": core_pid, "parent": 1, "process": "zethus-core.exe", "backend": "hip", "commandline": "zethus-core serve --backend hip"}
+            ]
+
+            # 1. 18:57 reading: adapter 3362.6 MB, dwm 4246.0 MB, core 300 MB -> acquire --min-dedicated-mb 3700 is NOT refused (exit 0)
+            gl.gpu_holders = lambda: [dict(r) for r in holders_1857]
+            gl.zethus_workloads = lambda: [dict(r) for r in core_workload]
+            gl.adapter_dedicated_mb = lambda: 3362.6
+            clear_lock()
+
+            acq_3700 = Acquire()
+            acq_3700.min_dedicated_mb = 3700.0
+            acq_3700.min_shared_mb = 3000.0
+            acq_3700.adopt_core = core_pid
+            code = gl.cmd_acquire(acq_3700)
+            check("Z-491: acquire --min-dedicated-mb 3700 is granted on 18:57 reading (dwm 4246 MB, adapter 3362.6 MB, core 300 MB)",
+                  code == 0 and gl.LOCK.exists(), f"exit {code}")
+            clear_lock()
+
+            # 2. Refused with adapter at 4000.0 MB
+            gl.adapter_dedicated_mb = lambda: 4000.0
+            code = gl.cmd_acquire(acq_3700)
+            check("Z-491: acquire --min-dedicated-mb 3700 is refused when adapter is at 4000 MB",
+                  code == 2 and not gl.LOCK.exists(), f"exit {code}")
+            clear_lock()
+
+            # 3. Refused with any non-shell process at 4246.0 MB
+            gl.adapter_dedicated_mb = lambda: 3362.6
+            non_shell_holders = [
+                {"pid": shell_pid, "process": "other_app.exe", "dedicated_mb": 4246.0, "shared_mb": 50.0, "total_mb": 4296.0},
+                {"pid": core_pid, "process": "zethus-core.exe", "dedicated_mb": 300.0, "shared_mb": 0.0, "total_mb": 300.0},
+            ]
+            gl.gpu_holders = lambda: [dict(r) for r in non_shell_holders]
+            code = gl.cmd_acquire(acq_3700)
+            check("Z-491: acquire is refused with a non-shell process at 4246.0 MB",
+                  code == 2 and not gl.LOCK.exists(), f"exit {code}")
+            clear_lock()
+
+            # 4. Unreadable adapter (None) keeps old reading (refused)
+            gl.gpu_holders = lambda: [dict(r) for r in holders_1857]
+            gl.adapter_dedicated_mb = lambda: None
+            code = gl.cmd_acquire(acq_3700)
+            check("Z-491: unreadable adapter keeps old reading (refuses dwm at 4246 MB against 3700 MB bar)",
+                  code == 2 and not gl.LOCK.exists(), f"exit {code}")
+            clear_lock()
+
+            # 5. Shared bar unchanged: if dwm shared_mb >= min_shared, it is refused
+            gl.adapter_dedicated_mb = lambda: 3362.6
+            shell_high_shared = [
+                {"pid": shell_pid, "process": "dwm", "dedicated_mb": 4246.0, "shared_mb": 3500.0, "total_mb": 7746.0},
+                {"pid": core_pid, "process": "zethus-core.exe", "dedicated_mb": 300.0, "shared_mb": 0.0, "total_mb": 300.0},
+            ]
+            gl.gpu_holders = lambda: [dict(r) for r in shell_high_shared]
+            code = gl.cmd_acquire(acq_3700)
+            check("Z-491: shared bar unchanged (refuses when shell shared_mb >= 3000 MB)",
+                  code == 2 and not gl.LOCK.exists(), f"exit {code}")
+            clear_lock()
+
+            # 6. Mutant: mutant that goes back to the per-process row goes RED on 18:57 fixture
+            real_active_holders = gl.active_holders
+            try:
+                def mutant_active_holders(holders, min_dedicated, min_shared, ignore_pids, adapter_mb=None):
+                    # Mutant: ignores adapter_mb and judges shell solely by per-process dedicated_mb
+                    busy = []
+                    for row in holders:
+                        if int(row.get("pid", 0) or 0) in ignore_pids:
+                            continue
+                        if float(row.get("dedicated_mb", 0.0) or 0.0) >= min_dedicated or float(row.get("shared_mb", 0.0) or 0.0) >= min_shared:
+                            busy.append(row)
+                    return busy
+
+                gl.active_holders = mutant_active_holders
+                gl.gpu_holders = lambda: [dict(r) for r in holders_1857]
+                gl.adapter_dedicated_mb = lambda: 3362.6
+                code = gl.cmd_acquire(acq_3700)
+                mutant_caught = (code == 2)  # Refused instead of granted
+                check("Z-491 mutant (goes back to per-process row) goes RED on 18:57 fixture",
+                      mutant_caught, f"exit {code}")
+            finally:
+                gl.active_holders = real_active_holders
+            clear_lock()
+        finally:
+            gl.adapter_dedicated_mb = real_adapter_mb
     finally:
         gl.gpu_holders = real_holders
         gl.zethus_workloads = real_workloads
