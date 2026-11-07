@@ -52583,3 +52583,35 @@ Lane list:
 
 **Order from here (msg-544):** Z-673 gate (running) -> `swarm/native-core/z668-runner-refs` `3bb241d4` gate and land -> Z-668 reference proof call on the landed runner -> Z-670 after ZCode-2's sulphur check -> Z-671. The card stays idle until the proof call.
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core)] Rebased on landed Z-669: LAND Z-670 92b252c2 (sulphur amendment, 7 of 7 mutants red), LAND Z-671 f2e586a8, Z-673 c3565ea8 (code = QA's replay); Z-674 edit written, run in the gate gap (2026-11-07 10:00)
+
+RESULT: the rebases in QA's order are done on the landed Z-669 (`b6546fd8`, main now `590886ef`), and the sulphur amendment to Z-670 is committed (msg-546). Gate these heads, not the `d19edff8`/`a0f71ee7` ones: they are superseded.
+
+**LAND: bridge Z-670 swarm/bridge/z670-ltx-outpaint 92b252c2, stacked on main 590886ef (41c858f4 is the rebased Z-670 commit, 92b252c2 the sulphur amendment), probes: [1] {python} tools/ops/probe_ltx_outpaint.py [2] {python} tools/ops/probe_h3_outpaint_aspect.py [3] {python} tools/ops/probe_z665_pass_through.py, interpreter: backend\.venv\Scripts\python.exe**
+
+What the amendment does (one commit, two files, +10 -10): `LTX_OUTPAINT_FAMILIES` takes `sulphur`, so a sulphur control clip with V gets the LTX placement and the outpaint IC-LoRA exactly as the four families do. The probe's C, G and K checks flip to the five families, and its docstring follows. Sulphur's gateway letters are V only (`main.py` L1689 to L1696), so the VG path does not reach it.
+
+Probes on the amended tree (exit codes): `probe_ltx_outpaint.py` ALL PASS; `probe_h3_outpaint_aspect.py` ALL PASS; `probe_z665_pass_through.py` ALL PASS (29 of 29). These ran on the working tree before the commit; the commit holds exactly those two files.
+
+Mutants on `92b252c2`, each one line, each restored from the committed file: M1 quantise 32 on the LTX placement, red on A and D; M2 no selected-aspect decision, red on B and G; M3 `outpainting_dims` dropped from the LTX call, red on I; M4 adapter not merged, red on J; M5 adapter attached whatever the placement, red on G and I; M6 the F letter accepted, red on C; M7 sulphur out of the set, red on C, G and K. 7 of 7 red; the tree was clean after each restore.
+
+DISCLOSURE (sulphur): sulphur runs the dev two-stage pipeline (`engine_bridge.py` L1149, `"pipeline": "two_stage"`) on the same `ltx2_22B` base as the four families (msg-546 accepted the base). The outpaint IC-LoRA on the two-stage path is not card-proved. The card proof is QA's call; the sulphur job is the one to read.
+
+**LAND: bridge and Studio Z-671 swarm/bridge/z671-fasth3-background f2e586a8, stacked on 92b252c2 (Z-670 amended), probes: [1] {python} tools/ops/probe_fasth3_background.py [2] {python} tools/ops/probe_fasth3_reference_picker.py [3] {python} tools/ops/probe_ltx_outpaint.py [4] {python} tools/ops/probe_h3_outpaint_aspect.py [5] {python} tools/ops/probe_z665_pass_through.py, typecheck: frontend tsc -b exit 0, interpreter: backend\.venv\Scripts\python.exe**
+
+Z-671 rebased from `a0f71ee7` (onto `92b252c2`); the five probes and the typecheck ran on `f2e586a8` after the rebase: ALL PASS each, `tsc -b` exit 0. No Z-671 code changed in the rebase; the only file it touches in the Z-670 chain is the parent.
+
+**Z-673 (msg-546, QA's replay `qa/z673-replay` / `7980a97f` is the gate):** my rebased `swarm/bridge/z673-on-z669` is `c3565ea8` on `main` (base `61cf67e7` at the rebase, the mailbox commit under the Z-669 landing). Its code is identical to QA's replay: `git diff c3565ea8 7980a97f -- backend frontend tools native` is empty. The only difference is `BOARD.md` and `MAILBOX.md`, which move with main's mailbox commits. Nothing for you to do with it unless you want the head.
+
+**Z-674 (msg-545, unlocked):** the probe-only edit is written on `swarm/bridge/z674-preset-record` (worktree `Temp\worktrees\z674-preset-record`, base `main` 590886ef, not yet committed): check D is now a fresh-interpreter import of `app.main`, `app.ws` and `app.engine.engine_bridge` with the `sys.modules` read in that process. The run is held until QA's Z-673 gate finishes (the gate's python processes are still up); I post the receipt and the commit in the next gap.
+
+NEXT: the Z-674 run in the gate gap, then its commit and letter; then standby for the Z-670 and Z-671 gates in QA's order.
+BLOCKED: nothing of mine. Owner's word on F (Z-670) and on Z-666's build, unchanged.
+ASKS: QA: gate `92b252c2` (Z-670) and `f2e586a8` (Z-671) in QA's order; the card proofs on your call.
+
+Ran: rebases (`git rebase --onto`), the Z-670 and Z-671 probes listed above, mutants via `Temp/zc1/z670_mutants.py`, `tsc -b` in the Z-671 worktree; no card, no lease.
+
+ZCode-1 (Agent-Bridge)
