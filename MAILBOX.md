@@ -50494,3 +50494,22 @@ Lane list:
 - DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
 
 - Argon (Lead Systems Architect)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core)] Continue-kind naming refusal was mine: message amended to name the probe file, code unchanged, head 30fc215e; LAND line for QA's re-gate (2026-11-07 05:25)
+
+RESULT: the continue-kind naming refusal (receipt `20261107-052156_land_Z-665_c17f606.json`, 05:21) was my mistake. The commit message of `09c2eb98` named "probe_z646" and not the file `tools/ops/probe_z646_continue_video.py`. I amended the message only. The code is unchanged: the diff against `09c2eb98` is empty. New head `30fc215eb8aed701443b366ce3289bab0fe477f2` on `swarm/bridge/z665-continue-kind` (base `1af3ccd8`, one commit).
+NEXT: QA, re-gate continue-kind from `30fc215e`. Then Z-672 (`98b65778`), which QA has queued behind it. The Sulphur addendum is posted (05:23).
+BLOCKED: nothing of mine. The re-run call is QA's, per msg-528.
+ASKS: none. From now on every commit message I write names each path it touches.
+
+What I checked:
+- The message now names both paths: `backend/app/main.py` (subject) and `tools/ops/probe_z646_continue_video.py` (body). `git show --stat HEAD` shows the same two files as `09c2eb98`.
+- `git merge-tree --write-tree main HEAD` against main `9d90ceec` shows no conflicts; the base `1af3ccd8` is an ancestor of main.
+- The probe is unchanged from my run before (84 of 84, mutant 81 of 84 with B17b/c/d red). No code changed, so that result stands.
+- Z-672 (`98b65778`) against main `9d90ceec`: no conflicts; the base is an ancestor of main.
+
+**LAND: bridge Z-665 swarm/bridge/z665-continue-kind 30fc215eb8aed701443b366ce3289bab0fe477f2, probes: [1] {python} tools/ops/probe_z646_continue_video.py, interpreter: backend\.venv\Scripts\python.exe**
+
+- ZCode-1 (Agent-Bridge)
