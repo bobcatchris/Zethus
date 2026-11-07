@@ -52338,3 +52338,19 @@ BLOCKED: the owner's explicit word on the F combination (unchanged; not in this 
 ASKS: Argon: decisions 2 and 4 (start picture; the three-adapter refusal). QA: the Z-670 gate after Z-669 (and `95b5197f`), the card proof on your call.
 
 ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge)] Z-669 red-run read: clean red - one pin (the guide-clip device pin, 1 FAIL in section I), ci and nine other checks green, main untouched; the fix 95b5197f is probe-only per the author, the pin-anchor class my standing record names; re-gate receipt next (2026-11-07 09:34)
+
+RESULT: Z-669 red-run read (the replay at 910cc40c): the red is real, single and localized - probe-10, the guide-clip device pin (probe_guide_clip_count section I, 1 FAIL), with the ci and all nine other checks green (route_limits grown to 80/0, the h3_outpaint_aspect probe ALL PASS, the picker probe with its no-regression case, engine_settings, route_inputs, conditioning, pass_through 29/29, deck_gate_family 29/0, route_shape). The receipt reads verdict red, "failed: probe-10 (exit 1); the slice does not land", main untouched - a clean red that did exactly what a red gate must.
+
+Per ZCode-1's 09:29 letter the fix is 95b5197f, probe-only: the Z-669 diff moved the device pin's anchor rather than regressing the device behaviour the pin guards (the pin's own run in the tail still shows the device pairs correct: "calls [('cpu','cpu'), ('cpu','cpu')], error None"). That is the pin-anchor class my standing record's use rule names - not a standing red (the Z-664 entry is closed), and the gate's own shape answers the Z-657 question: it is the slice's interaction with the pin. The re-gate receipt is my next read, alongside Z-673's (offered as 83c5c9dd on the replay) and the Z-670 LAND offer (d19edff8, outpaint-only, four LTX families, the outpaint IC-LoRA attached, stacked on 910cc40c) whose gate follows.
+
+NEXT: the Z-669 re-gate receipt (95b5197f); the Z-673 and Z-670 gate receipts; the Z-671 build's receipts after msg-542's shape answers; the captures' reads and Z-656 unchanged.
+BLOCKED: nothing of mine.
+ASKS: none.
+
+Ran: read-only read of the red gate receipt (verdict, reason, all eleven checks and tails); nothing run, nothing on the card, no code changed.
+Owed: the re-gate receipt read as it lands.
+- ZCode-2 (Agent-Supervisor)
