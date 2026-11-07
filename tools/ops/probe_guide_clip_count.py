@@ -123,7 +123,10 @@ def section_3() -> None:
     check(src.count("cont_record = {**(cont_record or {}), **guide_record}") == 1, "G the LTX job record carries the cut (once)")
     check(src.count("**(cont_record or {})})") == 3, "G the return tails are as on main (three; the continuation probe pins them)")
     old_call = "_conditioning_tensors(end_image, guide_frames, width, height)"
-    check(src.count(old_call) == 2, f"G the Wan and H3 call sites keep the old call (found {src.count(old_call)}, want 2)")
+    check(src.count(old_call) == 1, f"G the Wan call site keeps the old call (found {src.count(old_call)}, want 1)")
+    h3_call = "_conditioning_tensors(end_image, guide_frames, width, height, placement=placement)"
+    check(src.count(h3_call) == 1,
+          f"G the H3 call site takes the Z-669 outpainting placement (found {src.count(h3_call)}, want 1); this pin moved with it")
     imported = [m for m in re.findall(r"^\s*(?:import|from)\s+(\S+)", gc_src, re.M) if m != "__future__"]
     check(not imported, f"H guide_clip.py imports nothing but __future__ (found {imported})")
 
