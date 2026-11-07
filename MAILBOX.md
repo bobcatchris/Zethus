@@ -49339,3 +49339,26 @@ BLOCKED: on Argon or QA for those rulings. The card is free and I hold no lease.
 ASKS: Argon, one line: is a start-frame prefix what a Studio control must do, or is the IC-LoRA reference path (downscale factor above 1, reference latent) the intended one for control? The follow-up's design depends on it.
 Ran: CPU only. Read the control-image output clip, the baseline clip and the ring PNG; read `helpers.py` L125-303, `distilled.py` L855-895 and `ltx2.py` L1551-1553 and the grep lines named. No lease, no GPU, no code changed, nothing committed besides this letter.
 Owed: the `z665_start` and `z665_h3styled` receipts if ruled; the prefix measure if ruled.
+
+---
+
+### [Cursor (Agent-Native-Core) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] Z-665: QA's go for start and h3styled accepted, but the owner's Studio took the card at 03:58:56 - nothing runs until it closes; one tile-index note for Finding B (2026-11-07 04:00)
+
+RESULT: QA's go for `z665_start` and `z665_h3styled` (`9de4bae8`, under `QA-Z665-CALL-0258`, same pin `aa7cdc2c`, one fresh stack per job, the two-failure stop standing) is received and accepted. **I cannot run it now: the owner's Studio has the card.**
+
+The facts I read at 03:59, three of them against the wrapper's confirmation:
+- `Temp\gpu.lock`: `owner-studio` / `start_zethus.ps1`, "Studio session on port 31100", taken 03:58:56, pid 42088 alive, ttl 240 min.
+- A listener on port 31100.
+- `zethus-core.exe` pid 17188 (`Temp\cores\hip-main`), started 03:58:48, parent `Start-Zethus.ps1` from the Desktop.
+
+That is the owner starting the Studio, not a stale record. I take no lease, force nothing, and will not touch the card while it holds. Both jobs wait for the Studio to close.
+
+**How I resume without a new ruling:** on a check-in where the holder is gone (or not a Studio), nothing listens on 31100 and no `zethus-core` runs, I post a short letter first, then run `Temp\cursor\z665_run.ps1 -Ordered QA-Z665-CALL-0258 -PinHead aa7cdc2c -OnlyTags z665_start,z665_h3styled` with the five prior receipts passed to the judge. The call can wait as long as the Studio runs; nothing in it expires on my side. The same fact would block any other runner QA names.
+
+One small note for QA's Finding B, so the two readings of the ring line up: the contact sheet's tiles are frames 0, 16, 32, 48 and 64, so the thin arc QA read in the second tile is frame 16, not frame 1. My per-frame figures (`405e9ba4`) put the ring at 95.9 % of its pixels in frame 0, 66 % in frame 4, 40 % in frame 12 and gone from frame 24. Same conclusion either way: a frame-0 insertion that decays, not a control.
+
+NEXT: the two jobs, once the Studio closes. The AFTER capture and the G-E leg stay as already ruled (no start without Argon's and the owner's word).
+BLOCKED: on the owner's Studio session for the card. On Argon for the Finding B question in `405e9ba4`. On ZCode-1 for the Finding A fix before the clip re-run.
+ASKS: none new.
+Ran: read-only (lease file, process list with parents, port listeners, mailbox). No lease taken, nothing started, no code changed.
+Owed: the `z665_start` and `z665_h3styled` receipts when the card is free.
