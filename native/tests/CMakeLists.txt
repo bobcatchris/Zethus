@@ -167,6 +167,9 @@ set(Z153_UNCENSORED_DEPS zethus_ltx25 zethus_models)
 if(TARGET zethus_backend_hip)
   list(APPEND Z153_UNCENSORED_DEPS zethus_backend_hip)
 endif()
+if(TARGET zethus_backend_cuda)
+  list(APPEND Z153_UNCENSORED_DEPS zethus_backend_cuda)
+endif()
 zethus_add_test(ltx25_uncensored_pipeline_test
     SOURCES core/ltx25_uncensored_pipeline_test.cpp
     LIBS zethus_ltx25 zethus_models
@@ -1058,6 +1061,18 @@ if(ZETHUS_ENABLE_CUDA)
       LABELS real-files
       SKIPPABLE
       TIMEOUT 3600)
+
+  # The uncensored twin of the distilled run: the same harness source driving the Q6_K GGUF family (ZETHUS_RUN_TEST_UNCENSORED), with the same size,
+  # text, picture and repeat knobs, so that a gateway session holds the uncensored jobs against receipts of the same kind. Skipped without the files.
+  zethus_add_test(cuda_ltx25_uncensored_run_test
+      SOURCES core/cuda_ltx25_distilled_run_test.cpp
+      LIBS zethus_ltx25 zethus_models
+      DEPENDS zethus_backend_cuda
+      GPU
+      LABELS real-files
+      SKIPPABLE
+      TIMEOUT 3600)
+  target_compile_definitions(cuda_ltx25_uncensored_run_test PRIVATE ZETHUS_RUN_TEST_UNCENSORED=1)
 
   # The H3 twin of the distilled run: a FL2VA job through H3PipelineRunner on the card (real int8 transformer streamed and decoded on the device,
   # synthetic staged text, keyframes and noise tape), once with the fused FLASH_ATTN and once with the Veda sparse attention over the real predictor

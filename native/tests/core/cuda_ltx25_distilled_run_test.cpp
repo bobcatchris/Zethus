@@ -47,6 +47,7 @@
 #include <fstream>
 #include <numeric>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -66,11 +67,26 @@ namespace {
 
 std::filesystem::path ckpts_root() { return models::checkpoint_root(ZETHUS_REPO_ROOT_DIR); }
 
+// The family this build of the harness drives. The distilled route is the default; the same source built with ZETHUS_RUN_TEST_UNCENSORED=1 is
+// cuda_ltx25_uncensored_run_test, the Q6_K GGUF family through the same pipeline runner and the same knobs (same text, same sizes, same repeat), so
+// that its runs leave the receipts and logs a gateway session holds its jobs against, as the distilled harness's do.
+#if defined(ZETHUS_RUN_TEST_UNCENSORED)
+std::span<const models::ltx25::FileSpec> family_files() { return models::ltx25::uncensored_files(); }
+models::ManifestFamilyFields family_fields() { return models::ltx25_uncensored_family_fields(); }
+constexpr const char* kWorkDirStem = "cuda_uncensored_run";
+constexpr const char* kClipStem = "ltx25_uncensored";
+#else
+std::span<const models::ltx25::FileSpec> family_files() { return models::ltx25::distilled_files(); }
+models::ManifestFamilyFields family_fields() { return models::ltx25_distilled_family_fields(); }
+constexpr const char* kWorkDirStem = "cuda_distilled_run";
+constexpr const char* kClipStem = "ltx25_distilled";
+#endif
+
 constexpr const char* kNeeded[] = {"transformer", "text_embedding_projection", "video_connector", "audio_connector",
                                    "spatial_upscaler", "video_vae", "audio_vae", "vocoder"};
 
 void need_distilled_files() {
-  for (const models::ltx25::FileSpec& f : models::ltx25::distilled_files()) {
+  for (const models::ltx25::FileSpec& f : family_files()) {
     bool needed = false;
     for (const char* id : kNeeded) needed = needed || f.id == id;
     if (needed && !models::locate_checkpoint(ckpts_root(), f.path)) {
@@ -82,7 +98,7 @@ void need_distilled_files() {
 ltx25::PipelineFiles pipeline_files() {
   ltx25::PipelineFiles files;
   const auto of = [&](std::string_view id) {
-    for (const models::ltx25::FileSpec& f : models::ltx25::distilled_files()) {
+    for (const models::ltx25::FileSpec& f : family_files()) {
       if (f.id == id) return models::locate_checkpoint(ckpts_root(), f.path).value();
     }
     zt::fatal(__FILE__, __LINE__, "unknown component " + std::string(id));
@@ -147,7 +163,7 @@ std::optional<std::vector<std::int32_t>> gemma_ids_from_environment() {
 // The core's own text stage over `ids` with the family's text_encoder component (a skip when the checkpoint is not there).
 Result<StagedText> gemma_conditioning(host::Context& ctx, const std::vector<std::int32_t>& ids) {
   std::filesystem::path encoder;
-  for (const models::ltx25::FileSpec& f : models::ltx25::distilled_files()) {
+  for (const models::ltx25::FileSpec& f : family_files()) {
     if (f.id != "text_encoder") continue;
     const auto found = models::locate_checkpoint(ckpts_root(), f.path);
     if (!found) ZT_SKIP("'" + std::string(f.path) + "' is not under " + path_to_utf8(ckpts_root()) + " (set ZETHUS_CKPTS_DIR)");
@@ -189,7 +205,11 @@ bool file_digest(const std::filesystem::path& path, std::uint64_t& bytes, std::s
 
 }  // namespace
 
+#if defined(ZETHUS_RUN_TEST_UNCENSORED)
+ZT_TEST(cuda_ltx25_uncensored, the_uncensored_route_runs_on_the_card_and_repeats_bit_for_bit) {
+#else
 ZT_TEST(cuda_ltx25_distilled, the_distilled_route_runs_on_the_card_and_repeats_bit_for_bit) {
+#endif
   if (!zt::gpu_lease_held()) ZT_SKIP("no GPU lease is held (ZETHUS_GPU_LEASE_HELD != 1)");
   need_distilled_files();
 
@@ -223,7 +243,7 @@ ZT_TEST(cuda_ltx25_distilled, the_distilled_route_runs_on_the_card_and_repeats_b
   std::printf("  the runner was built in %.1f s\n",
               std::chrono::duration<double>(std::chrono::steady_clock::now() - load_began).count());
 
-  const models::ManifestFamilyFields fields = models::ltx25_distilled_family_fields();
+  const models::ManifestFamilyFields fields = family_fields();
   const std::vector<float> stage_1 = as_floats(fields.stage_1_sigmas);
   const std::vector<float> stage_2 = as_floats(fields.stage_2_sigmas);
 
@@ -280,7 +300,7 @@ ZT_TEST(cuda_ltx25_distilled, the_distilled_route_runs_on_the_card_and_repeats_b
     job.stage_2_sigmas = stage_2;
     job.text = &text.value();
     job.activation = DType::BF16;
-    job.work_dir = zt::scratch_dir() / ("cuda_distilled_run" + std::to_string(run_no + 1));
+    job.work_dir = zt::scratch_dir() / (kWorkDirStem + std::to_string(run_no + 1));
     job.output_file = job.work_dir / "clip.mp4";
     job.ffmpeg = "ffmpeg";
     job.resident_budget_mb = resident_mb;
@@ -367,7 +387,7 @@ ZT_TEST(cuda_ltx25_distilled, the_distilled_route_runs_on_the_card_and_repeats_b
       const char* keep = std::getenv("ZETHUS_TEST_LTX_KEEP");
       if (keep != nullptr && *keep != '\0') {
         const char* stem_env = std::getenv("ZETHUS_TEST_LTX_NAME");
-        const std::string stem = (stem_env != nullptr && *stem_env != '\0') ? stem_env : "ltx25_distilled";
+        const std::string stem = (stem_env != nullptr && *stem_env != '\0') ? stem_env : kClipStem;
         std::error_code ec;
         std::filesystem::create_directories(keep, ec);
         const std::filesystem::path target = std::filesystem::path(keep) / (stem + ".mp4");

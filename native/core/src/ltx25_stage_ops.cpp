@@ -555,11 +555,22 @@ Result<std::pair<std::size_t, std::uint64_t>> StageOps::q6k_cache_place(std::uin
   }
   if (const std::optional<Q6kPacker::Spot> spot = q6k_packer.place_open(bytes)) return std::pair{spot->arena, spot->offset};
 
-  // No open arena has room: a new one, as large as the packer says but no larger than the budget has left to reserve. A card too full (or too
-  // broken up) for an arena this large gives a smaller one, halved down to the entry's own size; any other refusal is the caller's.
+  // No open arena has room: a new one, as large as the packer says but no larger than the budget has left to reserve, nor than the card's own ceiling
+  // leaves (a card too small for the whole model: q6k_device_ceiling_bytes). A card with no room under that ceiling for the entry gives none, and the
+  // entry is staged through the scratch. A card too full (or too broken up) for an arena this large gives a smaller one, halved down to the entry's own
+  // size; any other refusal is the caller's.
   const std::uint64_t budget = q6k_cache_budget_bytes();
   const std::uint64_t reserved = q6k_packer.reserved_bytes();
-  const std::uint64_t asked = q6k_packer.next_arena_bytes(bytes, budget > reserved ? budget - reserved : 0);
+  std::uint64_t room = budget > reserved ? budget - reserved : 0;
+  if (Result<host::DeviceInfo> info = ctx->info(); info && info.value().total_memory_bytes > 0) {
+    if (const std::optional<std::uint64_t> ceiling = q6k_device_ceiling_bytes(info.value().total_memory_bytes)) {
+      const std::uint64_t in_use = info.value().total_memory_bytes > info.value().free_memory_bytes ? info.value().total_memory_bytes - info.value().free_memory_bytes : 0;
+      const std::uint64_t device_room = *ceiling > in_use ? *ceiling - in_use : 0;
+      if (device_room < bytes) return std::pair{kQ6kNoRoom, std::uint64_t{0}};
+      room = std::min(room, device_room);
+    }
+  }
+  const std::uint64_t asked = q6k_packer.next_arena_bytes(bytes, room);
   std::uint64_t size = asked;
   std::uint32_t halved = 0;    // the refusals on the way to this arena, each of which halved the ask (Z-299: what the window reads)
   std::uint64_t spent_ns = 0;  // the time this arena's asks took, the refused ones included
@@ -598,6 +609,18 @@ Result<std::pair<std::size_t, std::uint64_t>> StageOps::q6k_cache_place(std::uin
   }
 }
 
+std::optional<std::uint64_t> StageOps::q6k_device_ceiling_bytes(std::uint64_t total_bytes) const {
+  constexpr std::uint64_t kGiB = 1ull << 30;
+  if (total_bytes == 0 || total_bytes >= 20 * kGiB) return std::nullopt;
+  // What the job's working set grows by after the cache has filled. The working set alone (no cache at all) peaked on the RTX 5070 Ti at 2.9 GB at 17 frames, 4.6 GB at
+  // 65, 5.0 GB at 121; with this reserve the job peaked at 8.7 GB at 17 frames and 11.6 GB at 361 (19,136 stage-2 tokens; the board read 12.2 GB), under the card's
+  // 13.4 GB cap.
+  std::uint64_t growth = 5 * kGiB;  // kQ6kJobGrowth
+  if (const char* text = std::getenv("ZETHUS_Q6K_JOB_GROWTH_MB"); text != nullptr && *text != '\0') growth = std::strtoull(text, nullptr, 10) << 20;
+  const std::uint64_t cap = std::min(total_bytes > 2 * kGiB ? total_bytes - 2 * kGiB : 0, static_cast<std::uint64_t>(0.85 * static_cast<double>(total_bytes)));
+  return cap > growth ? cap - growth : 0;
+}
+
 void StageOps::q6k_cache_project(std::uint32_t blocks) { q6k_packer.project(blocks); }
 
 void StageOps::q6k_cache_report(const char* stage) {
@@ -630,6 +653,7 @@ Result<BufferRef> StageOps::q6k_cache_stage(std::span<const std::byte> blocks) {
   Result<std::pair<std::size_t, std::uint64_t>> place = q6k_cache_place(blocks.size());
   if (!place) return std::move(place).take_error();
   const auto [slab, offset] = place.value();
+  if (slab == kQ6kNoRoom) return BufferRef{};  // the card's own ceiling: staged through the scratch
   if (Status s = ctx->upload(q6k_slabs[slab], offset, blocks); !s.ok()) return std::move(s).take_error();
   q6k_cache.push_back(Q6kCacheEntry{blocks.data(), blocks.size(), slab, offset});
   q6k_cache_used += blocks.size();
@@ -643,6 +667,7 @@ Result<std::optional<std::size_t>> StageOps::q6k_cache_stage_async(std::span<con
   Result<std::pair<std::size_t, std::uint64_t>> place = q6k_cache_place(blocks.size());
   if (!place) return std::move(place).take_error();
   const auto [slab, offset] = place.value();
+  if (slab == kQ6kNoRoom) return std::optional<std::size_t>{};  // the card's own ceiling: staged through the scratch
   if (Status s = ctx->upload_async(q6k_slabs[slab], offset, blocks, after_mark); !s.ok()) return std::move(s).take_error();
   q6k_cache.push_back(Q6kCacheEntry{blocks.data(), blocks.size(), slab, offset});
   q6k_cache_used += blocks.size();

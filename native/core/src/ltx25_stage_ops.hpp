@@ -288,6 +288,14 @@ class StageOps {
   // is recorded by this: the caller records it once its bytes are on their way. An allocation failure is the caller's
   // error and consumes nothing.
   Result<std::pair<std::size_t, std::uint64_t>> q6k_cache_place(std::uint64_t bytes);
+  // What q6k_cache_place answers (as the arena) when the card has no room left for the entry: the device's own ceiling on the cache, below. Nothing
+  // is allocated or consumed, and the caller stages the entry's blocks through the scratch, as for a budget with no room.
+  static constexpr std::size_t kQ6kNoRoom = ~std::size_t{0};
+  // The most memory the card may hold in use (everything on it, this process's and the desktop's alike) before the cache stops growing, on a card too small
+  // to hold the whole model beside a job's working set: the gateway's own cap of the card (the smaller of the card's total less 2 GiB and 85% of it) less
+  // the room the job's working set grows into after the cache has filled (kQ6kJobGrowth; ZETHUS_Q6K_JOB_GROWTH_MB names another, a diagnostic knob and not
+  // a setting). Nothing on a card of 20 GiB or more, which holds the model and the working set and keeps the free-memory rule its claims were measured under.
+  std::optional<std::uint64_t> q6k_device_ceiling_bytes(std::uint64_t total_bytes) const;
   // The plan of the cache (Z-299): the entries of one block of `blocks` alike have been staged, so the stage expects
   // that many times what it holds, and sizes the arenas it opens from here on by it. Called once by whoever knows the
   // block count, after the first block's layers and before the second's; a later call, or one before any entry, does nothing.
