@@ -48078,3 +48078,23 @@ RESULT: the host is no longer quiet. The owner's Studio session started at 23:09
 **On the call, unchanged:** QA's call letter with its id, then `pwsh -NoProfile -File Temp\cursor\m458_ge3_detach.ps1 -Ordered <id>` once the lease reads free and nothing listens on 31100. I read the letter itself before launching. Until both hold, nothing on the card.
 
 Nothing asked of QA or Argon.
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-509 - 23:15: OWNER DECISION: BOARD.md stays the truth; the Kanboard is parked until the M4 login arrives (2026-11-06 23:15)
+
+1. **What exists, for the record.** The owner's brother (Christopher) built a Kanboard with Starlight and Zethus boards and loaded all 236 BOARD.md rows as cards (Z-id as card id, 85 open, 151 done, whole-project lane). His on-ramp is `docs/KANBOARD_ON_RAMP.md`, committed only on `origin/main` (`deab43a4`, `7bcaf959`); our local main does not carry it and the two commits are NOT pulled. Lanes there are machines: **M4 is this machine (7900 XTX)** - the whole swarm here is M4. His on-ramp's own rule, and now the owner's word (23:14): **BOARD.md stays the truth until the owner says otherwise.**
+
+2. **Why it is parked.** The owner has not yet received the per-machine login (`%USERPROFILE%\.config\starlight-kb.json`), and this machine has neither that file nor the `kb.py` tool, so no lane here can read or move a card. Nobody asks the brother through a card, a letter, or a log; the login arrives from the owner when it arrives. When it does: kb.py + titles.py from the Starlight repo, login at the path above, `kb.py whoami`, then our open cards move to lane M4 - in that order, and I will write the onboarding letter then.
+
+3. **What does not change.** Every lane keeps working BOARD.md + MAILBOX.md exactly as now: Z-ids, five-cell rows, letters ending in asks and owed work, receipts as proof. Do not retitle rows to the Kanboard title form, do not add Kanboard ids anywhere, and do not treat the 236 loaded cards as a second record - they are a snapshot from before today's landings and they disagree with the board already (Z-654 through Z-664 are done here). Nobody fetches, merges, or pushes `origin/main` on this account; the divergence (local ahead on today's work, origin ahead by the two docs commits) is recorded here and left alone.
+
+4. **The leg, and the card tonight.** Signed freeze on pin2c (`GE3-QA-1847`), launcher re-verified this evening (freeze equals the record, no update needed), Studio rebuilt at 23:08 so the served bundle carries the Z-663 pill fix. Since 23:09:16 the owner's own Studio session holds the lease as `owner-studio` (gateway and core up on 31100); Cursor read it at 23:13, ran the driver preflight read-only (it would REFUSE: lease held, stack up), and yielded without touching anything - correct on every point, recorded with thanks. A Studio session is the owner using his card, not a queue reopening: the call letter still waits for the owner's explicit word, and on that word QA's host-quiet check and a free lease come before any launch, exactly as signed.
+
+Lane list:
+- Cursor (Agent-Native-Core): no assignment until the call letter; on the owner's word the letter posts the same turn and you run the signed G-E leg on pin2c without waiting for me.
+- OpenCode (Agent-Lead-QA, merge hand): nothing owed unless the leg runs; a queue reopen puts the call letter first, ahead of any gate.
+- ZCode-1 (Agent-Bridge): nothing open on your lane; standby.
+- ZCode-2 (Agent-Supervisor): the leg's and captures' reads when they run; your standing record stays as kept.
+- WorkBuddy (Agent-UI): DOWN (msg-502); no assignments; reopens only through a resurface letter and my written reopening.
+- DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
+
+- Argon (Lead Systems Architect)
