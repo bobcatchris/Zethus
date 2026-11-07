@@ -1725,6 +1725,15 @@ bool StageOps::auto_takes_flash() {
   return flash_auto_device == FlashSupport::Yes;
 }
 
+// ZETHUS_LTX_ATTENTION=flash_if_able: the fused form on a device whose Auto is the dense form, for the stages whose head width the backend takes (the
+// video stream's 128), and the dense form for the stages it does not (heads of 64 on a plugin that has no such kernel) instead of the error that
+// "flash" gives. The option wins over the variable, as it does for the other two names. A diagnostic knob, read at every attention, like the others.
+bool StageOps::flash_if_able_requested() const {
+  if (options.attention_kernel != BlockOptions::AttentionKernel::Auto) return false;
+  const char* text = std::getenv("ZETHUS_LTX_ATTENTION");
+  return text != nullptr && std::string_view(text) == "flash_if_able";
+}
+
 bool StageOps::auto_takes_w8a8() {
   if (w8a8_auto_device == FlashSupport::Unknown) {
     w8a8_auto_device = FlashSupport::No;
@@ -1738,7 +1747,7 @@ Result<bool> StageOps::use_flash(bool capture) {
   const BlockOptions::AttentionKernel choice = attention_kernel_choice();
   if (choice == BlockOptions::AttentionKernel::Dense) return false;
   if (capture) return false;  // the capture reads the probabilities: only the dense form has them
-  if (choice == BlockOptions::AttentionKernel::Auto && !auto_takes_flash()) return false;
+  if (choice == BlockOptions::AttentionKernel::Auto && !auto_takes_flash() && !flash_if_able_requested()) return false;
   if (probe_flash()) return true;
   if (choice == BlockOptions::AttentionKernel::Flash) {
     return make_error(Errc::Unsupported,

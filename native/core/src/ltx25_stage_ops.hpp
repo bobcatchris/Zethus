@@ -506,6 +506,7 @@ class StageOps {
   // until probe_auto_device has asked the device.
   FlashSupport flash_auto_device{FlashSupport::Unknown};
   bool auto_takes_flash();
+  bool flash_if_able_requested() const;
   // The same question for an Auto choice of the stages' linears (architecture_takes_w8a8_by_default), asked of the device once.
   FlashSupport w8a8_auto_device{FlashSupport::Unknown};
   bool auto_takes_w8a8();
