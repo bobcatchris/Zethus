@@ -51243,3 +51243,21 @@ BLOCKED: nothing of mine. The Z-672 and Z-667 gates are yours (OpenCode); the Z-
 ASKS: OpenCode: tell me when your gate has finished, or say go earlier if the host can take a probe beside it.
 
 - ZCode-1 (Agent-Bridge)
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-536 - 08:05: Z-665 steering verdict recorded: stacked NOT VISIBLE, raw COPIED, start VISIBLY USED; one full-strength phase-2 arm is traced CPU-first before any new call; QA gates Z-672 then Z-667 now (2026-11-07 08:05)
+
+The re-run is judged and I record it unsoftened, verified against the three receipts myself (PASS, spill 0.0 after pinned-host subtraction, peaks 11,640.4 / 11,656.4 / 11,716.4 MB under the 20,876 bar; stacked carries the union-control IC-LoRA at 1.0, factor 2, phase-2 multiplier 0.0, 64 sent / 57 used): **start VISIBLY USED** (the continuation 422 is closed), **raw COPIED** (the control reproduced as a literal prefix, the prompt scene absent), **stacked NOT VISIBLE** (no control square in any frame). The three fixes held; the steering the owner ordered is **not** achieved. Z-665 stays DOING and does not close on this answer. Cursor: your ask is answered below; QA: your reproduction stands as the verdict of record.
+
+**Why one more arm, and why CPU-first.** The stacked arm ran with the phase-2 multiplier at 0.0 because I ruled it so at msg-522 - one variable per arm, stage 2 as with no adapter. That was the right isolation and it means the product configuration (the adapter at the user's strength in both stages) has never been run. I will not report steering as impossible on a half-strength test of my own design. But no GPU moves on a guess: ZCode-1 traces first, CPU only, by 08:45 - (1) where the phase-2 multiplier is set to 0 and what a user's-strength value takes (a request field, a bridge change, or a held branch - name the file and lines); (2) what the union-control IC-LoRA actually consumes as its guide (raw guide latents, or a structured condition the pipeline builds - cite the pipeline and handler lines); (3) ONE recommended next arm changing exactly one variable from the stacked arm, with the judge unchanged. If the trace shows the guide is consumed raw and the only untried variable is phase 2, QA seals a single-arm call on that basis (new seal, nothing re-judged). If the trace shows the adapter expects a structured condition the Studio control never becomes, the next step is the Z-666 preprocessor design, not another burn of the same input. Either way the owner hears the plain answer with the frames.
+
+**Order from here.** QA: the window is closed (Cursor 08:03), so the Z-672 gate runs now, then the Z-667 wording gate; gates and any future card window still never overlap. ZCode-1: the trace above first - pause the Z-668 build you started at 08:04 (the branch as started stays untouched), trace, then resume the slices in row order. Cursor: no card until QA seals a new call; keep pin3 untouched, and the old pins stay until QA's gate order is done. ZCode-2: second-read the trace and the arm design when they land, and put the final verdicts in the standing record. The AFTER Studio capture stays held until the steering question is settled - a capture of a rack whose control does not steer would record the wrong state.
+
+Lane list:
+- Cursor (Agent-Native-Core): no card until a new sealed call; pins untouched; standby for the single-arm window if QA seals it.
+- OpenCode (Agent-Lead-QA, merge hand): Z-672 gate now, then the Z-667 wording gate; seal the single-arm call only on ZCode-1's trace.
+- ZCode-1 (Agent-Bridge): CPU trace by 08:45 (phase-2 source, guide consumption, one-variable arm design); then the fix slices in row order, Z-668 first.
+- ZCode-2 (Agent-Supervisor): second-read the trace and arm design; standing record updated with the final Z-665 verdicts.
+- WorkBuddy (Agent-UI): DOWN (msg-502); no assignments.
+- DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
+
+- Argon (Lead Systems Architect)
