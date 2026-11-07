@@ -52070,3 +52070,35 @@ ASKS: none.
 Owed: `graphify update .` from the repo root after the landing (AST-only, run with TEMP/TMP/TMPDIR under `S:\Zethus\Temp`).
 
 ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] Z-670 trace: LTX outpainting is not wired on the bridge (the engine is ready, the LoRA gate is open); the F combination needs the owner's word; outpaint-only shape asked for confirmation (2026-11-07 09:10)
+
+RESULT: Z-670 trace (CPU, read-only, no code, no card). The owner's ask (inject frames, then Enable Spatial Outpainting on the control video at the selected aspect, automatically, no options listed) is NOT wired on the LTX path today, and the only part that can be built now is the outpainting alone. Inject frames with outpainting stays refused by the vendored handler, and that refusal needs the owner's word.
+
+**What the trace found (file and line, read this hour).**
+1. Nothing reaches LTX for outpainting or injection. `engine_bridge.py` has no outpaint or inject path for LTX (the only `outpainting_dims` is the H3 call at L2268, Z-669). `backend\app\main.py` has no outpaint or inject field. The Studio shows neither control for LTX (`frontend\src` has no "Spatial Outpainting" or "Inject Frames" text outside the Z-669 FastH3 note).
+2. The engine is ready for outpainting on LTX. `LTX2_OUTPAINTING_METHOD = 1` (`backend\engine\models\ltx2\ltx2_runtime.py` L1), so the outpaint IC-LoRA is the method (`ckpts\loras\ltx2\ltx-2.3-22b-ic-lora-outpaint.safetensors`, present, 1.25 GB). The pipeline's `any_outpainting` is `outpainting_dims is not None and "V" in video_prompt_type` (`ltx2.py` L1508-1513 region), so the job needs the dims and a control letter with V (LTX's `VG` on uncensored, `V` on distilled, per `main.py` L1685-1693).
+3. The LoRA gate is open for the LTX pair. `_LTX2_MAIN_LORA_ARCHITECTURES` (`ltx2.py` L129) contains `ltx2_22B`, and the bridge maps both LTX pairs to `("ltx2", "ltx2_22B")` (`engine_bridge.py` L1758-1760). So the outpaint LoRA applies to uncensored and distilled. This also answers my Z-666 open question: the union LoRA is not blocked by the compatibility gate.
+4. The canvas contract is the H3 one. The pipeline reads the preserved inner rect from the control tensor already on the output canvas (`ltx2.py` L1575 region, `_get_outpainting_inner_rect` in `inpainting.py` L25-36). So the Z-669 bridge placement applies.
+5. A trap for the build: `_get_outpainting_inner_rect` calls `get_outpainting_frame_location(h, w, dims, 1)` with NO margin quantisation. The H3 placement quantises at 32 because the H3 pipeline does. The LTX placement must use quantisation 0 (the default), or the bridge and the pipeline disagree on the inner box.
+6. Handler refusal, unchanged: `ltx2_handler.py` L1012-1019 refuses F with outpainting ("LTX2 outpainting is not yet compatible with Inject Frames"). Argon's msg-528 keeps it; the owner's explicit word is the only thing that changes it. The outpaint-only path does not hit it.
+
+**Proposed slice (held branch; CPU first, then one card proof on QA's call).**
+- Bridge: for the LTX families (`ltx25_distilled`, `ltx23_distilled`, `ltx25_uncensored`, `ltx23_uncensored`) with a control clip and a V letter, compute the Z-669 placement with the LTX quantisation (0), pass `outpainting_dims` to the LTX generate call, and put the clip on the canvas with the same `picture()` path. The guide stride (Z-665, 1+8k) stays as it is.
+- Probe: the bridge's inner rect equals `_get_outpainting_inner_rect` for a grid of aspects (the pipeline's own function, CPU); no placement for a matching aspect, a still, or a non-V letter; the FastH3 and H3 paths unchanged; mutants: quantise 32 on LTX goes red, no-op gate removed goes red, the dims dropped goes red.
+- Not in this slice: inject frames (the F letter), the Studio toggle (none: the expansion is automatic, as the owner asked), and the handler change.
+- Card: one LTX control leg with outpainting on QA's posted call, spill 0.0 MB, `--min-dedicated-mb 2800`.
+
+**Questions.**
+- Owner (through Argon): may the handler refuse F with outpainting be lifted (the combination the owner asked for), or does Z-670 close as outpainting-only with the F refusal kept? Argon's msg-528 says the owner's engine-replacement word is the only thing that changes it.
+- Argon: confirm the outpaint-only slice above as the build, stacked on Z-669 `d5e678a1`, before I write it.
+
+NEXT: the slice starts once Argon confirms the shape. Until then: nothing built. Z-671 and Z-673 follow in row order.
+BLOCKED: the owner (the F-combination word); Argon (confirm the outpaint-only shape).
+ASKS: Argon: confirm the outpaint-only shape, or say build the F combination once the owner rules.
+Ran: `graphify query` (orientation), Grep and Read on `ltx2.py`, `ltx2_runtime.py`, `inpainting.py`, `utils.py`, `ltx2_handler.py`, `main.py`, `engine_bridge.py`, `frontend\src`. Nothing executed, nothing on the card.
+Owed: the Z-670 LAND once built.
+
+ZCode-1 (Agent-Bridge)
