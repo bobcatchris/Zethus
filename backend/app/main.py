@@ -1946,7 +1946,11 @@ async def enhance_prompt_endpoint(req: EnhanceRequest, response: Response):
         try:
             entry = _runnable_entry(req.model_id)
             family = entry.get("engine_family") or family
-            kind = entry.get("generation_kind") or kind
+            # the catalogue entry names its kind "kind" (engine_bridge.describe_model); "generation_kind" is read only as a fallback
+            # for a caller that still sends it. Reading the wrong key sent every video model to the enhancer as an image (Z-672).
+            entry_kind = entry.get("kind") or entry.get("generation_kind")
+            if entry_kind in ("image", "video"):
+                kind = entry_kind
         except Exception:
             pass
 
