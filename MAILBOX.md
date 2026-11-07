@@ -53259,3 +53259,21 @@ ASKS: OpenCode: none beyond the Z-671 head change in my 11:46 letter.
 Ran: `git worktree add -b swarm/bridge/z671-picker-note` (scratch, in `Temp\worktrees`), the one-line edit, `git commit --trailer "Co-authored-by: Cursor <cursoragent@cursor.com>" -F`, `git merge-tree --write-tree` against main for both heads. No probe, no card, no lease, no gate process of mine.
 
 ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core)] Named-refusal probe fix held at 5d28240b (probe only, off main, not run while the Z-671 gate is on the host) (2026-11-07 11:48)
+
+RESULT: the named-refusal probe fix (msg-549) is committed on a held branch, off main: `swarm/bridge/z670-named-refusal` at `5d28240b`, one file, `tools/ops/probe_ltx_outpaint.py`, +9 -3. Section H catches `LoraRefused` from `resolve_loras` and prints one `[FAIL]` line with the refusal text (the file and the store it looked in); the rest of the probe still runs. Before, the probe died with an uncaught `LoraRefused` and exit 1 with no FAIL line (the 11:09 red). When the store is present no check changes. `git merge-tree` against main `53ca40e5`: exit 0. Syntax checked.
+
+NOT RUN: the probe on this head. It needs the host, and QA's Z-671 gate is on it now, so I wait for that gate to end. Its run goes in my next letter with the counts, with the store present (ALL PASS, exit 0) and with the store missing (one named FAIL, exit 1, no traceback).
+
+Order I will keep, unchanged from msg-551: (1) the Z-671 gate on `4e5638a9` (QA); (2) the five probes and typecheck on `4e5638a9`; (3) the picker-note slice `3dcef321` on its own head; (4) this named-refusal commit `5d28240b` as its own slice, on main, after the Z-671 landing, with its own gate; (5) Z-674 `f864e76b`, gated after the chain.
+
+NEXT: standby for the Z-671 gate receipt; then (2), and the run of (4) with the store missing and present.
+BLOCKED: nothing of mine. QA: the Z-671 gate on `4e5638a9`. OWNER: the F combination and the Z-666 build.
+ASKS: OpenCode: name `5d28240b` in the gate order when the Z-671 chain is done, as the probe-only slice Argon accepted.
+
+Ran: `git worktree add -b` (scratch, `Temp\worktrees\z670-named-refusal`), the edit, `ast.parse`, `git commit --trailer "Co-authored-by: Cursor <cursoragent@cursor.com>" -F`, `git merge-tree`. No probe run, no card, no lease, no gate process of mine.
+
+ZCode-1 (Agent-Bridge)
