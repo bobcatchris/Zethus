@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CPU-only: the record of the first gateway session of MiniMax H3 (FastH3 Omni) on a Linux / NVIDIA cell, held to what the claim for that cell has to say.
+"""CPU-only: the record of the first gateway session of MiniMax H3 (FastH3 Omni, FL2VA) on a Linux / NVIDIA cell, held to what the claim for that cell has to say.
 
 linux_cell_session.py ran the plan of tools/baselines/h3_fasth3_omni_sm120.json through the product's own gateway, its Python worker's text pre-stage and
 post-stage (the Qwen3-VL encoder, the two VAEs, the mux) and the CUDA core (the token refiner, the 50-block transformer, the Euler sampler, the sparse
@@ -29,7 +29,8 @@ Judged (a red makes the session FAIL; each is a way the claim would not be what 
        encoder makes, finite, and the same bytes in every completion, as is the noise tape the worker drew with the job's seed
     6. the results: c1 and c3 left byte-identical output latents (the files the gateway kept are on disk, the digest the result names, F32, finite, not
        all zero, the baseline's shapes) and a byte-identical clip, and each completion's latents sit inside the baseline's latent envelope against the
-       legacy engine's own latents for the job on this card (the anchor): the video and audio cosine, and the statistical deviation
+       legacy engine's own latents for the job on this card (the anchor): the video and audio cosine, and the statistical deviation. The envelope must be
+       ratified (status 'ratified' in the baseline): a proposed one is measured and reported but a session under it can not PASS
     7. the memory bar: every job's own peak (the core's counted peak) under the card's cap, the board's rise inside the cap, no violation event and no
        failed job, the worker's shared limit 0.0, the plugin free of calls that put a device buffer in host memory, and the card back at its starting
        level, with the same contexts, after the session. (Shared GPU memory is a Windows notion: this platform has no counter for it and a pass here
@@ -76,6 +77,7 @@ SCHEMA = "zethus.linux_h3_check/1"
 MINIMUM = "e2e_verified"
 VSA_STARTUP = "H3 sparse attention ({family}): VSA"      # native/core/src/cli.cpp: printed once at the core's start when it carries the family's VSA factory
 ROUTES_REL = Path("backend") / "app" / "engine" / "ipc" / "native_routes.json"
+BASELINES = ("h3_fasth3_omni_sm120.json", "h3_fl2va_sm120.json")   # the baselines this judge reads; --self-test runs its whole fault list against each
 
 
 # ------------------------------------------------------------------------------------------------ small readers
@@ -269,12 +271,13 @@ def judge(legs: dict, session_dir: Path, repo: Path = REPO) -> tuple[Verdict, di
         v.add(4, f"{jid}: the transformer native, the text encoder and the two VAEs in the worker, the Veda route unused (the baseline's split)",
               res.get("hybrid_components") == components and res.get("component_routes") == route.get("component_routes"), json.dumps(res.get("component_routes"))[:260])
         v.add(4, f"{jid}: stamped at or above the minimum", rank(res.get("qualification")) >= rank(MINIMUM), str(res.get("qualification")))
-        v.add(4, f"{jid}: the kernels and the attention mode the baseline froze (and the attention that ran is the sparse one)",
+        v.add(4, f"{jid}: the kernels and the attention mode the baseline froze (and the attention that ran is the one it froze)",
               sorted(res.get("kernel_ids") or []) == sorted(route.get("kernel_ids") or []) and dig(res, "attention.ran") == route.get("attention")
               and dig(res, "attention.kernel") == route.get("attention") and res.get("attention_resolved") == route.get("attention"),
               f"{res.get('kernel_ids')}, ran {dig(res, 'attention.ran')}, resolved {res.get('attention_resolved')}")
         v.add(4, f"{jid}: the core's own steps, schedule and geometry as frozen",
-              res.get("steps") == route.get("steps") == res.get("steps_requested") == res.get("pdd_plans") and res.get("workload") == route.get("workload")
+              res.get("steps") == route.get("steps") == res.get("steps_requested") and res.get("pdd_plans") == route.get("pdd_plans", route.get("steps"))
+              and res.get("workload") == route.get("workload")
               and res.get("grid_max_t") == route.get("grid_max_t") and res.get("memory_profile") == route.get("memory_profile") and res.get("seed") == work.get("seed")
               and res.get("width") == served.get("width") and res.get("height") == served.get("height") and res.get("frames") == work.get("frames"),
               f"steps {res.get('steps')}/{res.get('steps_requested')}/{res.get('pdd_plans')}, {res.get('workload')}, grid_max_t {res.get('grid_max_t')}, profile {res.get('memory_profile')}, "
@@ -380,6 +383,8 @@ def judge(legs: dict, session_dir: Path, repo: Path = REPO) -> tuple[Verdict, di
         same = {k: dig(r1, f"latents.{k}.sha256") == dig(r3, f"latents.{k}.sha256") and dig(r1, f"latents.{k}.sha256") is not None for k in ("video", "audio")}
         v.add(6, "c1 and c3 (after the cancel, on a cache hit) left byte-identical output latents and a byte-identical clip",
               all(same.values()) and dig(c1, "clip.sha256") == dig(c3, "clip.sha256") and dig(c1, "clip.sha256") is not None, f"latents {same}, clip {str(dig(c1, 'clip.sha256'))[:12]} / {str(dig(c3, 'clip.sha256'))[:12]}")
+    v.add(6, "the latent envelope the baseline holds the latents to is ratified (an envelope that is only proposed can not make a PASS)",
+          envelope.get("status") == "ratified", f"status {envelope.get('status')!r}")
     for job in completions:
         got = arrays.get(job["id"]) or {}
         measurement = None
@@ -468,7 +473,10 @@ def judge(legs: dict, session_dir: Path, repo: Path = REPO) -> tuple[Verdict, di
 
     # ---- 9. the core's own log
     v.add(9, "the core's own log is beside the record", core["lines"] > 0, str(session_dir / "core_stderr.log"))
-    v.add(9, "the core started with this family's one attention mode (its startup line)", VSA_STARTUP.format(family=family) in core_text, VSA_STARTUP.format(family=family))
+    # the startup text the core prints for this family's attention: a sparse-only family (FastH3 Omni's VSA) has the one line the constant names; a family with a
+    # dense default names its own lines in the baseline's route ("core_startup", every one must be there)
+    startup = [str(s) for s in route.get("core_startup") or []] or [VSA_STARTUP.format(family=family)]
+    v.add(9, "the core started with this family's attention mode (its startup line)", all(s in core_text for s in startup), " + ".join(startup))
     v.add(9, "the core never held more than 4 control sessions at once, refused none, and none was open at the end",
           core["max_open_control"] <= 4 and core["refused"] == 0 and core["open_control_at_end"] == 0,
           f"max open {core['max_open_control']}, refused {core['refused']}, open at end {core['open_control_at_end']}")
@@ -582,7 +590,7 @@ def write_tensor(path: Path, tensors: dict) -> None:
     path.write_bytes(struct.pack("<Q", len(head)) + head + b"".join(blobs))
 
 
-def synthetic(tmp: Path) -> tuple[dict, Path, Path]:
+def synthetic(tmp: Path, baseline_name: str = BASELINES[0]) -> tuple[dict, Path, Path]:
     """A clean synthetic session, built inside tmp: a fake repository root (the baseline, the route table, the anchor), the files the jobs left, the core's log."""
     repo = tmp / "repo"
     (repo / "tools" / "baselines").mkdir(parents=True)
@@ -590,8 +598,10 @@ def synthetic(tmp: Path) -> tuple[dict, Path, Path]:
     (repo / "Temp" / "golden").mkdir(parents=True)
     session = tmp / "session"
     session.mkdir()
-    base = json.loads((REPO / "tools" / "baselines" / "h3_fasth3_omni_sm120.json").read_text(encoding="utf-8"))
-    family = base["family"]
+    base = json.loads((REPO / "tools" / "baselines" / baseline_name).read_text(encoding="utf-8"))
+    base["bounds"]["latent_envelope"]["status"] = "ratified"   # a clean session is one under a ratified envelope (a mutant puts 'proposed' back)
+    family, route_ = base["family"], base["frozen_route"]
+    work_ = base["workloads"]["frozen"]
     vshape, ashape = [1, 4, 5, 8, 8], [1, 4, 2, 11]
     rng = np.random.default_rng(20261103)
 
@@ -607,7 +617,8 @@ def synthetic(tmp: Path) -> tuple[dict, Path, Path]:
         return (cosine * anchor + math.sqrt(1 - cosine ** 2) * other).astype(np.float32)
 
     anchor_v, anchor_a = unit(vshape).astype(np.float32), unit(ashape).astype(np.float32)
-    cand_v, cand_a = rotate(anchor_v, 0.9), rotate(anchor_a, 0.998)
+    vmin = float(base["bounds"]["latent_envelope"]["video_cosine_min"])
+    cand_v, cand_a = rotate(anchor_v, (1.0 + vmin) / 2.0), rotate(anchor_a, 0.998)      # a video latent halfway between the bound and the anchor
     anchor_path = repo / "Temp" / "golden" / "anchor.safetensors"
     write_tensor(anchor_path, {"video_latent": anchor_v, "audio_latent": anchor_a})
     dv, da = hc.sha256_of(anchor_v), hc.sha256_of(anchor_a)
@@ -615,7 +626,7 @@ def synthetic(tmp: Path) -> tuple[dict, Path, Path]:
     served.update({"video_latent_shape": vshape, "audio_latent_shape": ashape, "packed_tokens": 4 * 8 * 8 + 7})   # the synthetic job's staged grid reports the same number
     base["bounds"]["h3_tokens_ceiling"] = served["packed_tokens"] - 30                                              # its video and audio tokens: 30 are the prompt's
     base["anchor"]["files"] = [{"id": "a1", "path": "Temp/golden/anchor.safetensors", "video_sha256": dv, "audio_sha256": da}]
-    base_path = repo / "tools" / "baselines" / "h3_fasth3_omni_sm120.json"
+    base_path = repo / "tools" / "baselines" / baseline_name
     base_path.write_text(json.dumps(base, indent=2), encoding="utf-8")
     table = {"version": 1, "minimum_qualification": "e2e_verified",
              "routes": [{"family": family, "capability_cell": "windows+gfx1100", "mode": "hybrid", "hybrid_components": ["text_encoder", "video_vae", "audio_vae"],
@@ -654,7 +665,7 @@ def synthetic(tmp: Path) -> tuple[dict, Path, Path]:
               "hardware": {"vendor": "NVIDIA", "backend": "cuda", "device": "NVIDIA GeForce RTX 5070 Ti", "vram_cap_mb": 13458},
               "limits": {"vram_cap_source": "card", "vram_shared_limit_mb": 0.0, "vram_dedicated_cap_mb": 13458}}
     core_lines = [json.dumps({"event": "core_ready", "pid": 4242, "commit": commit[:12], "backend": "cuda", "qualifications": {family: "e2e_verified"}}),
-                  "[core] " + VSA_STARTUP.format(family=family) + ", no file; the family's one mode, so 'auto' runs it"]
+                  "[core] " + (", ".join(route_["core_startup"]) if route_.get("core_startup") else VSA_STARTUP.format(family=family) + ", no file; the family's one mode, so 'auto' runs it")]
     for n in (1, 3):
         core_lines += [f"[core] control session {n} opened (peer process 4343)", f"[core] events session {n + 1} opened (peer process 4343)",
                        f"[core] control session {n} closed", f"[core] events session {n + 1} closed"]
@@ -664,12 +675,14 @@ def synthetic(tmp: Path) -> tuple[dict, Path, Path]:
         return {"family": family, "execution_mode": "hybrid", "engine": "zethus-core", "qualification": "e2e_verified", "produced_media": False,
                 "backend": {"name": "cuda", "vendor": "nvidia", "version": "0.1.0", "device": True}, "component_routes": copy.deepcopy(base["frozen_route"]["component_routes"]),
                 "hybrid_components": list(base["frozen_route"]["hybrid_components"]), "kernel_ids": list(base["frozen_route"]["kernel_ids"]),
-                "attention": {"requested": "auto", "ran": "vsa", "kernel": "vsa"}, "attention_resolved": "vsa", "steps": 8, "steps_requested": 8, "pdd_plans": 8,
-                "workload": base["frozen_route"]["workload"], "grid_max_t": 0.999, "memory_profile": 4, "seed": 1234, "width": served["width"], "height": served["height"],
-                "frames": 175, "duration_s": served["duration_s"], "file_size_bytes": len(clip_bytes), "codec": "h264", "geometry": {"requested": "832x480", "served": "832x480", "snapped": False},
+                "attention": {"requested": "auto", "ran": route_["attention"], "kernel": route_["attention"]}, "attention_resolved": route_["attention"],
+                "steps": route_["steps"], "steps_requested": route_["steps"], "pdd_plans": route_.get("pdd_plans", route_["steps"]),
+                "workload": base["frozen_route"]["workload"], "grid_max_t": route_["grid_max_t"], "memory_profile": route_["memory_profile"], "seed": work_["seed"],
+                "width": served["width"], "height": served["height"],
+                "frames": work_["frames"], "duration_s": served["duration_s"], "file_size_bytes": len(clip_bytes), "codec": "h264", "geometry": {"requested": "832x480", "served": "832x480", "snapped": False},
                 "staged": {"text_tokens": tokens, "packed_tokens": served["packed_tokens"], "keyframes": 0, "latent_frames": vshape[2], "latent_height": vshape[3], "latent_width": vshape[4],
                            "audio_latents": ashape[3]},
-                "poststage": {"frames_decoded": 175, "audio_samples": 237333, "audio_sample_rate": 32000},
+                "poststage": {"frames_decoded": served["frames_out"], "audio_samples": 237333, "audio_sample_rate": served["audio_sample_rate"]},
                 "latents": {"video": {"sha256": hc.sha256_of(cand_v), "shape": vshape, "dtype": "F32", "source": str(d / "video_latent.safetensors"), "finite": True},
                             "audio": {"sha256": hc.sha256_of(cand_a), "shape": ashape, "dtype": "F32", "source": str(d / "audio_latent.safetensors"), "finite": True}},
                 "staging": {"text_cache": {"hit": hit, "key": "k1"}, "text_hidden_states": {"shape": [1, tokens, hidden], "sha256": text_sha, "bytes": 1},
@@ -696,8 +709,8 @@ def synthetic(tmp: Path) -> tuple[dict, Path, Path]:
             job["final_event"] = {"event": "job_completed", "job_id": job_id, "result": result(job_id, item["id"] != "c1", d)}
             job["clip"] = {"path": str(clip_path), "bytes": len(clip_bytes), "sha256": sha256_file(clip_path),
                            "probe": {"streams": [{"codec_type": "video", "codec_name": "h264", "width": served["width"], "height": served["height"], "nb_frames": str(served["frames_out"]),
-                                                  "duration": "7.291667"},
-                                                 {"codec_type": "audio", "codec_name": "aac", "sample_rate": str(served["audio_sample_rate"]), "channels": 2, "duration": "7.264"}],
+                                                  "duration": str(served["duration_s"])},
+                                                 {"codec_type": "audio", "codec_name": "aac", "sample_rate": str(served["audio_sample_rate"]), "channels": 2, "duration": f"{served['duration_s'] - 0.02:.3f}"}],
                                      "decode_exit": 0, "decode_stderr": ""}}
         else:
             stage_dir(job_id, False)
@@ -707,7 +720,7 @@ def synthetic(tmp: Path) -> tuple[dict, Path, Path]:
         clock += 60
     (session / "core_stderr.log").write_text("\n".join(core_lines) + "\n", encoding="utf-8")
     legs = {"schema": lc.LEGS_SCHEMA, "platform": "linux", "started": "2026-11-03T16:30:00+00:00", "ended": "2026-11-03T16:36:00+00:00", "keep_staging": True,
-            "baseline": {"path": "tools/baselines/h3_fasth3_omni_sm120.json", "sha256": sha256_file(base_path), "family": family, "cell": "linux+sm120+single", "backend": "cuda",
+            "baseline": {"path": f"tools/baselines/{baseline_name}", "sha256": sha256_file(base_path), "family": family, "cell": "linux+sm120+single", "backend": "cuda",
                          "bounds": base["bounds"]},
             "plan": base["plan"], "jobs": jobs, "errors": [],
             "code": {"commit": commit, "branch": "x", "tracked_dirty_before": [], "tracked_dirty_after": [], "commit_after": commit, "untracked_before": [],
@@ -746,12 +759,13 @@ def repo_mode(legs: dict, session: Path) -> None:
     legs["health_before"]["native_routes"]["manifest"] = ROUTES_REL.as_posix()
 
 
-def self_test() -> int:
+def self_test(baseline_name: str = BASELINES[0]) -> int:
     failures = 0
+    print(f"== self-test against tools/baselines/{baseline_name}")
     scratch = REPO / "Temp"
     scratch.mkdir(exist_ok=True)   # AGENTS.md rule 2: scratch lives under the tree's own Temp, never the system temp
     with tempfile.TemporaryDirectory(prefix="linux_h3_check_", dir=scratch) as tmp_name:
-        legs, session, repo = synthetic(Path(tmp_name))
+        legs, session, repo = synthetic(Path(tmp_name), baseline_name)
         verdict, _ = judge(legs, session, repo)
         if verdict.failed:
             print("SELF-TEST FAIL: the clean synthetic session does not pass:")
@@ -760,7 +774,7 @@ def self_test() -> int:
             return 1
         print(f"clean session: PASS ({len(verdict.checks)} checks)")
     with tempfile.TemporaryDirectory(prefix="linux_h3_repo_", dir=scratch) as tmp_name:
-        legs_r, session_r, repo_r = synthetic(Path(tmp_name))
+        legs_r, session_r, repo_r = synthetic(Path(tmp_name), baseline_name)
         repo_mode(legs_r, session_r)
         verdict_r, _ = judge(legs_r, session_r, repo_r)
         if verdict_r.failed:
@@ -822,10 +836,10 @@ def self_test() -> int:
     @mutant("a stamp below the minimum", "stamped at or above")
     def _(l, s, r): res(l, "c3")["qualification"] = "graph_verified"
 
-    @mutant("an attention that was not the sparse one", "kernels and the attention mode")
-    def _(l, s, r): res(l, "c1")["attention"]["ran"] = "flash"
+    @mutant("an attention that was not the one the baseline froze", "kernels and the attention mode")
+    def _(l, s, r): res(l, "c1")["attention"]["ran"] = "sdpa"
 
-    @mutant("a kernel list that lacks the sparse kernel", "kernels and the attention mode")
+    @mutant("a kernel list that lacks the attention kernel", "kernels and the attention mode")
     def _(l, s, r): res(l, "c3")["kernel_ids"] = ["cuda.gemm", "cuda.ops"]
 
     @mutant("a run of other than eight steps", "steps, schedule and geometry")
@@ -912,6 +926,12 @@ def self_test() -> int:
         for jid in ("c1", "c3"):
             p = Path(res(l, jid)["latents"]["audio"]["source"]); arr = read_latent_array(p, "audio").copy(); arr.flat[3] = np.nan
             write_tensor(p, {"audio_latent": arr}); res(l, jid)["latents"]["audio"]["sha256"] = hc.sha256_of(arr)
+
+    @mutant("a latent envelope that is only proposed", "envelope the baseline holds the latents to is ratified")
+    def _(l, s, r):
+        bp = s.parent / "repo" / "tools" / "baselines" / baseline_name
+        doc = json.loads(bp.read_text(encoding="utf-8")); doc["bounds"]["latent_envelope"]["status"] = "proposed"
+        bp.write_text(json.dumps(doc, indent=2), encoding="utf-8"); l["baseline"]["sha256"] = sha256_file(bp)
 
     @mutant("an anchor file that changed", "anchor files are present")
     def _(l, s, r): write_tensor(Path(l["_anchor"]), {"video_latent": np.zeros([1, 4, 5, 8, 8], dtype=np.float32) + 1.0, "audio_latent": np.zeros([1, 4, 2, 11], dtype=np.float32) + 1.0})
@@ -1064,7 +1084,7 @@ def self_test() -> int:
 
     for name, mutate, needle, on_repo_tables in [(*m, False) for m in mutants] + [(*m, True) for m in repo_mutants]:
         with tempfile.TemporaryDirectory(prefix="linux_h3_mut_", dir=scratch) as mut_tmp:
-            legs2, session2, repo2 = synthetic(Path(mut_tmp))
+            legs2, session2, repo2 = synthetic(Path(mut_tmp), baseline_name)
             legs2["_anchor"] = str(repo2 / "Temp" / "golden" / "anchor.safetensors")
             if on_repo_tables:
                 repo_mode(legs2, session2)
@@ -1076,7 +1096,7 @@ def self_test() -> int:
                 print(f"  NOT CAUGHT: {name} (wanted a failed check naming '{needle}'; failed: {[c['name'][:50] for c in verdict2.failed][:4]})")
             else:
                 print(f"  caught: {name}")
-    print(f"SELF-TEST {'PASS' if failures == 0 else 'FAIL'}: {len(mutants) + len(repo_mutants)} faults, {failures} not caught")
+    print(f"SELF-TEST {'PASS' if failures == 0 else 'FAIL'} ({baseline_name}): {len(mutants) + len(repo_mutants)} faults, {failures} not caught")
     return 0 if failures == 0 else 1
 
 
@@ -1087,7 +1107,7 @@ def main() -> int:
     ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args()
     if args.self_test:
-        return self_test()
+        return max(self_test(name) for name in BASELINES)
     if not args.legs:
         ap.error("--legs is required (or --self-test)")
     legs_path = Path(args.legs).resolve()

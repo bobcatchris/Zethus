@@ -1,0 +1,91 @@
+{
+  "schema": "zethus.linux_cell_baseline/1",
+  "family": "h3_fl2va",
+  "cell": "linux+sm120+single",
+  "backend": "cuda",
+  "judge": "linux_h3_check.py",
+  "what": "The frozen workload of the first gateway session of MiniMax H3 FL2VA on the Linux / NVIDIA Blackwell cell (RTX 5070 Ti, GB203, compute capability 12.0): the product's own gateway, its Python worker's text pre-stage (the Qwen3-VL-32B NVFP4 AWQ encoder and the CPU noise tape) and post-stage (the video and audio VAEs and the mux), and the CUDA core, which runs the token refiner, the 50-block transformer and the Euler sampler with dense flash attention. The workload is the AMD cell's FL2VA proof (832x480, 22 frames, seed 1234, 8 steps, Profile 4: tools/baselines/h3_short.json), so the two cells' receipts speak about the same job. Three jobs through one gateway and one core: c1 to completion on a cold gateway (the pre-stage encodes), c2 cancelled at denoise step 3, c3 to completion again (the text cache hits and the core still serves after a cancel). The core's output latents are held to the legacy engine's own latents for this job on this card running DENSE attention (the anchor below) inside the per-cell latent envelope proposed below.",
+  "workloads": {
+    "frozen": {
+      "model_id": "MiniMax-H3-FL2VA_int8_convrot",
+      "prompt": "a red bicycle rolling down a cobbled street at sunset, brass bell ringing twice, camera tracking alongside, warm rim light, fine dust in the air",
+      "negative_prompt": "",
+      "resolution": "832x480",
+      "frames": 22,
+      "seed": 1234,
+      "steps": 8,
+      "served": {
+        "width": 832,
+        "height": 480,
+        "frames_out": 22,
+        "fps": 24.0,
+        "duration_s": 0.917,
+        "audio_sample_rate": 32000,
+        "codec": "h264+aac",
+        "video_latent_shape": [1, 24, 7, 30, 52],
+        "audio_latent_shape": [1, 32, 2, 42],
+        "text_hidden_size": 5120,
+        "text_tokens": 30,
+        "packed_tokens": 2844
+      }
+    }
+  },
+  "plan": [
+    {"id": "c1", "kind": "complete", "workload": "frozen", "note": "the first job of a cold gateway: the worker's own text pre-stage encodes (a text-cache miss) and the core runs the eight steps"},
+    {"id": "c2", "kind": "cancel", "workload": "frozen", "cancel_at_step": 3, "note": "the sub-250 ms cancel, on the core, at denoise step 3 of 8"},
+    {"id": "c3", "kind": "complete", "workload": "frozen", "note": "the text-cache hit stages the bytes an encode made, and the core still serves after a cancel: identical to c1"}
+  ],
+  "frozen_route": {
+    "execution_mode": "hybrid",
+    "engine": "zethus-core",
+    "hybrid_components": ["text_encoder", "video_vae", "audio_vae"],
+    "component_routes": {"transformer": "native", "veda_predictor": "not_used", "text_encoder": "python_compatibility", "video_vae": "python_compatibility", "audio_vae": "python_compatibility"},
+    "kernel_ids": ["cuda.gemm", "cuda.ops", "cuda.flash"],
+    "attention": "flash",
+    "steps": 8,
+    "pdd_plans": null,
+    "workload": "shifted_flow_20_steps_euler",
+    "grid_max_t": 1,
+    "memory_profile": 4,
+    "core_startup": [
+      "H3 sparse attention: the Veda predictor",
+      "'auto' runs dense flash and only a job that asks for 'veda' by name runs it"
+    ],
+    "note": "the route entry's split is the AMD cell's (native_routes.json, windows+gfx1100). The family ships a Veda predictor and the core carries the Veda module, but at this length 'auto' runs dense flash (the core's own gate: 1.7 key tiles per query tile on a clip of 28 video tiles) and the gateway sends a Studio 'veda' pick as 'auto' (backend/app/engine/h3_hybrid.py wire_attention_mode); so the one attention this session judges is dense flash, which is also what the job-time policy resolves below 100 frames (config.SPARSE_MIN_FRAMES)."
+  },
+  "bounds": {
+    "cancel_ms": 250,
+    "h3_tokens_ceiling": 2814,
+    "h3_tokens_ceiling_source": "the frozen workload's own video and audio tokens (routing.h3_tokens(832, 480, 22): 7 latent frames x 15 x 26 patched cells + 2 x 42 audio latents; the core's staged packed_tokens, 2,844, is that plus the prompt's 30). It is the one clip this baseline qualifies, so the route entry's max_h3_tokens is exactly it and a longer or larger clip runs on the Python worker until a baseline leg qualifies it",
+    "duration_tolerance_s": 0.05,
+    "cap_source": "the worker's probe of the card: min(total - 2048 MB, 0.85 * total)",
+    "shared_gpu_memory": "not measured: this platform has no counter for it; a pass here is not memory_verified",
+    "latent_envelope": {
+      "status": "proposed",
+      "applies_to": "the dense pair: the core's FL2VA run (attention auto, which resolves to dense flash at this length) against the legacy engine's own run of the same job on the same card with dense attention (the anchor). It does not apply to a sparse pair and it does not promote anything. The judge refuses a PASS while the status is not 'ratified'.",
+      "provenance": "measured on this card on 2026-11-07, native bf16 W8A8 (the core's default), W8A16 and float32 activations against the dense anchor (population 1: correct numerics, video cosine 0.9431 to 0.9751, audio cosine 0.9955 to 0.9976, std deviation 0.47% to 1.49%) and the same job on the wrong attention path, the worker's own Veda sparse run of it and the core against that run (population 2: video cosine 0.5956 to 0.6091, audio cosine 0.9054 to 0.9282, std deviation 4.28% to 5.67%). The bounds sit between the two populations. Both engines are bit-reproducible on this card (two dense runs and two Veda runs of the worker are byte-identical), so neither population has same-job noise. The AMD cell's bounds (tools/baselines/h3_short.json: cosine 0.95, std deviation 0.4%, abs_max 7.4%) are missed by pure precision differences of the core on this card: its own float32 run against its own bf16 W8A8 run is std 0.57%, and the audio abs_max deviation of the correct runs is 7.6% to 10.8%.",
+      "video_cosine_min": 0.90,
+      "audio_cosine_min": 0.99,
+      "std_rel_dev_max": 0.025,
+      "abs_max_rel_dev_max": null,
+      "abs_max_note": "deliberately absent: the correct runs' audio abs_max deviation (7.6% to 10.8%) reaches above the wrong-attention-path draws' video figure (7.1% to 10.9%), so a bound on it could not separate the two. It stays in the receipt as evidence and is not judged."
+    }
+  },
+  "anchor": {
+    "kind": "the legacy engine's own final latents for the frozen job on this card, with dense attention",
+    "recipe": "ZETHUS_GPU_LEASE_HELD=1 under the lease, the product's gateway with no route entry for the family on this cell (so the Python worker runs it), Studio attention set to flash (the worker then loads the dense transformer and runs sdpa; the default loads the Veda wiring), WGP_H3_DUMP_LATENTS=<file> in the gateway's environment, the frozen request above; run twice (a1, a2). The dump is the final denoised video and audio latents exactly as the two VAEs receive them (backend/engine/models/minimax_h3/pipeline.py).",
+    "files": [
+      {"id": "a1", "path": "Temp/golden/h3_fl2va_sm120_dense_a1.pt", "video_sha256": "26329aaef2c7f2077c824d1bc916289c5f6a0c312b4147d564320d6a6fe84404", "audio_sha256": "7ba6817f7da708d9a0bc55146c528a7f1aa331da8b5f25b3d6dbe5c9d1d1a08b"},
+      {"id": "a2", "path": "Temp/golden/h3_fl2va_sm120_dense_a2.pt", "video_sha256": "26329aaef2c7f2077c824d1bc916289c5f6a0c312b4147d564320d6a6fe84404", "audio_sha256": "7ba6817f7da708d9a0bc55146c528a7f1aa331da8b5f25b3d6dbe5c9d1d1a08b"}
+    ],
+    "digest_note": "sha256 over the C-order float32 bytes of each latent (native/tools/h3_latent_compare.py sha256_of), not over the torch file. The two runs are bit-identical on this card (their mp4 files are byte-identical too, 348,052 bytes), so the legacy engine has no run-to-run noise here and a1 alone is the anchor.",
+    "shapes": {"video": [1, 24, 7, 30, 52], "audio": [1, 32, 2, 42]},
+    "legacy_reading": {
+      "denoise_step_s": [2.7604, 2.7654, 2.7565, 2.7561, 2.757],
+      "wall_s": 61,
+      "peak_dedicated_mb": 4173,
+      "note": "a reading beside the claim, not a bound: the last five of the eight steps of the worker's dense run (the first three include the cold weight load); the same steps on the core run at about 2.05 s each"
+    }
+  },
+  "note": "Written before the first judged session of this cell, after unjudged measurements of the core's latents against the anchors (pair table in the 'provenance' above). The numbers the owner has to ratify are latent_envelope's four: they are proposed from the noise-floor study, not copied from the AMD cell, because pure precision pairs on this card already span the AMD cell's bars. A finding the owner may want to act on, separately: the worker loads the Veda wiring for this family at any frame count (engine_bridge._load_h3 asks config.attention_for(family) without the job's frames) while its job-start line resolves the same job to sdpa below 100 frames, and its Veda output at this length is visibly a different, blockier scene than its dense output (cosine 0.61 against it)."
+}
