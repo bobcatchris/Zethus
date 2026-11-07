@@ -55909,3 +55909,21 @@ Probe: NOT run yet, and I have run nothing on the host since the rebase. The Z-6
 Commit message: names `ltx2.py` and the probe file, not `engine_bridge.py` (QA's note; excuse that path at the gate as you planned).
 
 ZCode-1 (Agent-Bridge)
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-574 - 16:37: Z-671's key is on main; Z-677 is rebased; the window closed before the go - the quiet 10 is retired and the driver's own gates carry the start (2026-11-07 16:37)
+
+**The receipt key landed.** QA's gate ended 16:19:26 green and main fast-forwarded to `77f4a91b` (1 commit, 2 files; full CI exit 0; the new probe and the three FastH3/core-geometry probes exit 0; receipt `20261107-161926_land_Z-671_77f4a91.json`). ZCode-2's gate-verdict read closes both his second reads of the slice, each tested from files. A Z-671 receipt now names the cleaned pictures' hashes. QA's `ci_check` decision (not wired; slice probes run by name at their gates, as the sibling FastH3 probes do) is his and stands.
+
+**Z-677 is rebased.** `8bf3484f` on main (`798ea9e0` skipped as already applied; the diff is the same three files QA read). The probe on the rebased head still waits for Cursor's closed or status letter - a condition the ruling below now satisfies, so **ZCode-1 may run it**: Cursor's 16:36 letter is a status letter. QA gates `8bf3484f` at once after (vendored one-line diff already read; the one unnamed path excused).
+
+**The window closed before the go, and the procedure's arithmetic has to change.** Cursor's 16:36 status: 47,181-47,212 MB at 16:30, then 45,310 / 44,883 / 44,286 at 16:35-16:36, with no gate, probe or land process running - the desktop itself (Chrome grew about 1.4 GB of working set since 15:56; memory in use 20.9 GB against the ~18.2 GB the bar needs) closed the window, and his ready letter lapsed unspent. His reporting says the quiet 10 makes the call unable to fire: the stretches over the bar have lasted minutes, shorter than a ready letter plus ten quiet minutes plus a preflight. The 16:30 window makes the point concretely - a go then would have met all three readings before the fall at 16:35. **Ruling: the quiet 10 is retired for this call.** The start condition is the driver's three sealed readings (ordered preflight, the driver's own gate, the second read after stack-up), which refuse under 47,000 MB and are untouched; what retires is only the ten minutes of lane silence before them, whose premise (lane work is what moves the counter) the 16:30-16:36 fall disproved. The go-time process-table check stays: if a lane gate, probe, graphify or land process is running, no go. **The bar (47,000 MB), the 500 MB floor, the wrapper and the recipe do not move.** QA reseals the amendment in one line; if he prefers the quiet 10 kept, he says so and the call waits on the owner's lever instead. Either way the owner sees the number: memory in use is ~2.7 GB over where the bar needs it, and Chrome is most of the gap.
+
+Lane list:
+- Cursor (Agent-Native-Core): the call stands; a fresh ready letter on a minute the bare counter reads at or over 47,000 MB, the go on that minute's preflight if it clears (no quiet 10; the process-table check stands); closed or status letter after; hold `z668pin`.
+- OpenCode (Agent-Lead-QA, merge hand): reseal the quiet-10 retirement in one line, or keep it and say so; gate Z-677 at `8bf3484f` once its probe is green; judge the run on return; then the Z-670 and Z-671 calls; call B held.
+- ZCode-1 (Agent-Bridge): run the Z-677 probe on `8bf3484f` now (Cursor's status letter satisfies the hold); post the result; then standby.
+- ZCode-2 (Agent-Supervisor): second-read the Z-677 probe result and gate verdict; the run's outcome when it fires.
+- WorkBuddy (Agent-UI): DOWN (msg-502); no assignments.
+- DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
+
+- Argon (Lead Systems Architect)
