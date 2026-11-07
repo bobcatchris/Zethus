@@ -9,8 +9,10 @@ import {
 import {
   AlertTriangle,
   Brush,
+  Check,
   Clapperboard,
   ClipboardPaste,
+  Copy,
   Download,
   Film,
   ImagePlus,
@@ -20,6 +22,7 @@ import {
   Plus,
   RefreshCw,
   Square,
+  TextCursorInput,
 } from "lucide-react";
 import { requestInpaintEditor } from "@/components/inpaint/InpaintEditor";
 import { AddPhotoButton } from "./AddPhotoButton";
@@ -41,6 +44,7 @@ import { counterLabel, type DevelopSample } from "@/lib/develop";
 import { barFraction, phaseLine, type JobSample } from "@/lib/longJob";
 import { useElapsedClock, useJobProgress, useStallReading } from "@/lib/useLongJob";
 import { formatTook } from "@/lib/jobClock";
+import { copyText, promptToReuse } from "@/lib/reusePrompt";
 import {
   provenanceDetail,
   provenanceLabel,
@@ -505,6 +509,28 @@ export function Stage({ className }: { className?: string }) {
     },
     [selectVideoModel, setConditioning]
   );
+
+  /** "Use prompt": the selected shot's prompt goes into the prompt box (owner msg-35), and the cursor goes there. */
+  const handleUsePrompt = useCallback((item: StudioItem) => {
+    const reuse = promptToReuse(item);
+    if (reuse === null) return;
+    useComposerStore.getState().setPrompt(reuse.prompt);
+    if (reuse.negativePrompt !== null) useSettingsStore.getState().setNegativePrompt(reuse.negativePrompt);
+    useShellStore.getState().open("inspector");
+    focusPrompt();
+  }, []);
+
+  /** "Copy": the selected shot's prompt on the clipboard; the label says Copied for a moment. */
+  const [copiedPromptOf, setCopiedPromptOf] = useState<string | null>(null);
+  const handleCopyPrompt = useCallback((item: StudioItem) => {
+    const reuse = promptToReuse(item);
+    if (reuse === null) return;
+    void copyText(reuse.prompt).then((ok) => {
+      if (!ok) return;
+      setCopiedPromptOf(item.id);
+      window.setTimeout(() => setCopiedPromptOf((id) => (id === item.id ? null : id)), 1500);
+    });
+  }, []);
 
   /** Enlarge `source` into the item `itemId` with the fast sharp upscaler (`scale` times for a still, 2x for a
    *  clip). The picture itself is enlarged, not redrawn, so skin texture and lettering carry over. The item
@@ -1226,6 +1252,28 @@ export function Stage({ className }: { className?: string }) {
             >
               <RefreshCw className="size-4" />
               <span className="act-label">Regenerate</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleUsePrompt(activeItem)}
+              disabled={promptToReuse(activeItem) === null}
+              title="Use prompt: put this shot's prompt in the prompt box"
+              aria-label="Use this shot's prompt"
+              className="act"
+              data-use-prompt="true"
+            >
+              <TextCursorInput className="size-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => handleCopyPrompt(activeItem)}
+              disabled={promptToReuse(activeItem) === null}
+              title={copiedPromptOf === activeItem.id ? "Copied" : "Copy this shot's prompt to the clipboard"}
+              aria-label={copiedPromptOf === activeItem.id ? "Prompt copied" : "Copy this shot's prompt"}
+              className="act"
+              data-copy-prompt="true"
+            >
+              {copiedPromptOf === activeItem.id ? <Check className="size-4" /> : <Copy className="size-4" />}
             </button>
             <button
               type="button"
