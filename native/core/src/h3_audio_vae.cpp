@@ -244,11 +244,11 @@ Result<AudioResult> H3AudioDecoder::decode(std::span<const float> latent, std::u
 }
 
 Result<AudioResult> decode_audio_latent(host::Context& context, const std::filesystem::path& checkpoint, std::span<const float> latent, std::uint32_t frames,
-                                        std::uint32_t keep_samples, const std::function<bool()>* cancel, DType activation) {
+                                        std::uint32_t keep_samples, const std::function<bool()>* cancel, DType activation, const AudioVaeDims* dims) {
   Result<SafetensorsFile> file = SafetensorsFile::open(checkpoint);
   if (!file) return std::move(file).take_error();
   CheckpointAudioVaeSource source(file.value());
-  Result<H3AudioDecoder> decoder = H3AudioDecoder::create(context, h3_audio_vae_dims(), activation, source, cancel);
+  Result<H3AudioDecoder> decoder = H3AudioDecoder::create(context, dims != nullptr ? *dims : h3_audio_vae_dims(), activation, source, cancel);
   if (!decoder) return std::move(decoder).take_error();
   return decoder.value().decode(latent, frames, keep_samples, cancel);
 }

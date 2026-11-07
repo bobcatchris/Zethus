@@ -239,7 +239,7 @@ Result<LatentGrid> read_latent(const SafetensorsFile& file, std::string_view ten
 
 // --------------------------------------------------------------------------------------------------------------------------------- the decode
 
-Result<Report> decode_with(host::Context& context, const Options& options, const VaeDims& dims) {
+Result<Report> decode_with(host::Context& context, const Options& options, const VaeDims& dims, const std::function<bool()>* cancel) {
   const Clock::time_point started = Clock::now();
   Report report;
   report.backend = options.backend;
@@ -302,7 +302,7 @@ Result<Report> decode_with(host::Context& context, const Options& options, const
 
   const Clock::time_point decoding = Clock::now();
   decoder.value().reset_timings();
-  const Status decoded = decoder.value().decode(grid.value().cells, grid.value().frames, grid.value().rows, grid.value().cols, sink);
+  const Status decoded = decoder.value().decode(grid.value().cells, grid.value().frames, grid.value().rows, grid.value().cols, sink, cancel);
   report.decode_ms = ms_since(decoding);
   report.timings = decoder.value().timings();
   if (!decoded.ok()) {

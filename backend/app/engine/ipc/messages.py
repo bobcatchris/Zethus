@@ -107,6 +107,8 @@ REGISTRY: dict[str, dict[int, tuple[str, str]]] = {
         31: ("end_frame_latent", "m:PayloadRef"),
         # v1.4: the core's own text stage: <bos> and the prompt's token ids as inline int32 little endian (inline_bytes)
         33: ("text_token_ids", "m:PayloadRef"),
+        # v1.5: the core decodes the clip itself (H3 families, capability decode.h3): frames and waveform files beside the latents
+        34: ("decode_outputs", "B"),
     },
     "LoraSpec": {
         1: ("name", "s"),

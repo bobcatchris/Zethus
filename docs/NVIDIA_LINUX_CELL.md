@@ -358,6 +358,24 @@ a benchmark run or a prompt over 2048 tokens; the noise tape is still drawn by t
 engine's when the weights are decoded to bf16 (the default; the whole array, worst row 5.9e-2 against the engine's own float32 run), 1.5e-2 with the 4-bit product (opt-in with
 `ZETHUS_H3_TEXT_COMPUTE`), 1.15 s warm and 1.6 to 6.6 s cold, board peak +2.2 GB. `tools/ops/probe_h3_core_text.py` checks the gateway's side (who gets ids, what is staged).
 
+### 2.4.2 The H3 clip decode on the core (`decode.h3`): an opt-in, measured, not claimed
+
+With the text stage above and the transformer, the last piece of the H3 job that still ran in the worker was its post-stage: two standalone VAEs loaded under the memory manager (3.4 GB of
+decoders, about 4 s of start and flush), the decode, the mux. IPC 1.5 moves the decode to the core: `GenerateSpec.decode_outputs` (tag 34) asks the core, once the denoise is done and the
+transformer's weights are given back, to run the video VAE (`h3_vae_cli.hpp: decode_with`, the same code as `zethus-h3-vae-decode`: W8A16, flash attention, truncating 8-bit conversion) and
+the audio VAE (`h3_audio_vae.hpp`, float32) on the job's own context, and to write the clip's frames (raw RGB24) and its waveform (float32, interleaved stereo, the clip's span plus five latent
+frames) beside the latents, in the job's staging directory (`h3_clip_decode.hpp`, one unit: both files appear whole or not at all, a cancel leaves none). The receipt names them
+(`output_video_frames`, `output_audio_wave`) and the decode's own times (`core_decode`); `component_routes` says `native` for both VAEs. The gateway's post-stage for such a job
+(`h3_hybrid.h3_poststage_core`) loads no model: it checks both files against the job's geometry, keeps the latents' digests and muxes. The core advertises the capability `decode.h3` when it
+carries an H3 family, and a core that does not (a 1.4 core skips the tag) answers with the latents alone, which the gateway never asks of it.
+
+In the gateway it is an opt-in: `ZETHUS_H3_CORE_DECODE=1` (`0` keeps the worker's VAEs; unset uses the stage only when the core's own claim for it reaches the route table's minimum, and there
+is no such claim yet). Measured on this card, the Eros beach clip (832x480, 22 frames, 20 steps, seed 1234; the engine's text stage on as well, `ZETHUS_QWEN_CORE=1`): the job takes 26.4 s from
+start to the served mp4 (30.3 s with the worker's VAEs, 33.2 to 34.7 s with the worker's text encoder too); the core decodes the video in 2.84 s and the audio in 0.35 s (the worker's
+own decode took 2.6 to 2.8 s and 0.35 s: the saving is the worker's load and flush, not the decode), the mux takes 0.22 s, and every component of the receipt is `native`. The latents are the
+same bytes in all three runs (the receipts' digests); the two mp4s are 40.2 dB from each other, the codec's cost of the small pixel difference between the core's VAE and the worker's (§2.4: 55.8 dB on the
+raw pixels, and 39.5 dB between two such mp4s there too). `tools/ops/probe_h3_core_decode.py` checks the gateway's side, `h3_clip_decode_test` and `ipc_engine_test` the core's.
+
 ### 2.5 Where a 121-frame LTX job's time goes, and what shortened it
 
 One 121-frame clip at 832x512 (the studio's default length) on the core route (hybrid: the text pre-stage in the worker, everything after it in the core), 48 GiB session cap, the

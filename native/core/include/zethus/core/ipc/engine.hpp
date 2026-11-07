@@ -50,6 +50,7 @@
 
 #include "zethus/core/backend_host.hpp"
 #include "zethus/core/h3_pipeline.hpp"
+#include "zethus/core/h3_clip_decode.hpp"
 #include "zethus/core/h3_text.hpp"
 #include "zethus/core/ipc/messages.hpp"
 #include "zethus/core/ipc/os_gpu_memory.hpp"
@@ -138,6 +139,10 @@ struct EngineConfig {
   std::function<Result<h3::EncodedPrompt>(host::Context& context, const std::filesystem::path& checkpoint, std::span<const std::int32_t> ids,
                                           const std::function<bool()>& cancelled)>
       h3_text;
+  // Decodes an H3 job's two final latents into the clip's frames and waveform (h3::decode_clip: the video VAE and the audio VAE) when the job asked for it
+  // (`decode_outputs`). A seam for tests (the mock backend has no real decoder checkpoints); empty in production. It is called with the two checkpoints' paths
+  // in the job it is given (found in the manifest), so the files must exist whatever the function does with them; `cancelled` is asked between units.
+  std::function<Result<h3::DecodedClip>(host::Context& context, const h3::ClipDecodeJob& job, const std::function<bool()>& cancelled)> h3_decode;
   std::uint32_t default_steps{8};  // when the request names none
   std::uint32_t max_steps{2048};
   std::uint32_t max_frames{4096};
@@ -178,6 +183,16 @@ inline constexpr std::string_view kH3TextStageName = "text.qwen3vl";
 
 // Whether the core runs the text encoder of `family` itself from the prompt's token ids (the H3 families: FL2VA, Eros and FastH3 Omni share one encoder).
 bool has_core_h3_text_stage(std::string_view family);
+
+// IPC 1.5, for the MiniMax H3 families: the name of the core's own clip decode (h3_clip_decode.hpp: the video VAE and the audio VAE), as the capability it advertises
+// and as the name a claim for it carries (a file of the claims directory's `stages` directory, like the text stages'). A job of a family that has it may set
+// `decode_outputs`: once the denoise is done the core decodes the two latents on the job's own context and the receipt names the clip's frames (raw RGB24) and its
+// waveform (float32, interleaved stereo) in place of leaving that to the gateway's worker. A core that does not advertise it ignores the flag (1.4) or refuses it
+// by name, which is why the gateway asks only a core that advertised the capability, and by default only one whose claim reaches the route's minimum.
+inline constexpr std::string_view kH3DecodeStageName = "decode.h3";
+
+// Whether the core decodes the clip of `family` itself (the H3 families whose manifests name a video_vae and an audio_vae).
+bool has_core_h3_decode_stage(std::string_view family);
 
 // The name of the core's own image conditioning for a first frame, as the capability it advertises and as the name a claim for it carries (a file
 // of the claims directory's `stages` directory, as the text stage's is). A job of a family that has it may carry `image_start` together with its staged latent

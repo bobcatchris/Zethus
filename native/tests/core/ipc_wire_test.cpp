@@ -733,11 +733,40 @@ ZT_TEST(ipc_messages, the_adapter_descriptor_skips_unknown_fields_and_refuses_a_
   ZT_CHECK_ERR_MSG(decode_command(command_with(path_not_text).bytes()), Errc::Corrupt, "UTF-8");
 }
 
-// ------------------------------------------------------------------------------------- protocol 1.4
+// ------------------------------------------------------------------------------------- protocol 1.4 and 1.5
 
-ZT_TEST(ipc_messages, the_core_speaks_protocol_1_4) {
+ZT_TEST(ipc_messages, the_core_speaks_protocol_1_5) {
   ZT_CHECK_EQ(kProtocolMajor, 1u);
-  ZT_CHECK_EQ(kProtocolMinor, 4u);
+  ZT_CHECK_EQ(kProtocolMinor, 5u);
+}
+
+// 1.5: GenerateSpec.decode_outputs (tag 34, a bool) asks the core to decode an H3 clip itself. Absent reads false, and a 1.4 frame decodes with it unset.
+ZT_TEST(ipc_messages, the_decode_request_of_protocol_1_5_rides_tag_34) {
+  GenerateSpec spec;
+  spec.model_id = "minimax_h3_eros";
+  spec.decode_outputs = true;
+  const Result<Command> back = decode_command(encode_command(Command{spec}));
+  ZT_REQUIRE_OK(back);
+  const auto* g = std::get_if<GenerateSpec>(&back->body);
+  ZT_REQUIRE(g != nullptr);
+  ZT_CHECK(g->decode_outputs);
+  GenerateSpec plain;
+  plain.model_id = "minimax_h3_eros";
+  const Result<Command> unset = decode_command(encode_command(Command{plain}));
+  ZT_REQUIRE_OK(unset);
+  const auto* u = std::get_if<GenerateSpec>(&unset->body);
+  ZT_REQUIRE(u != nullptr);
+  ZT_CHECK(!u->decode_outputs);
+  wire::Writer old_frame;  // a 1.4 sender never wrote the field
+  old_frame.put_string(1, "minimax_h3_eros").put_uint(4, 20);
+  wire::Writer cmd;
+  cmd.put_message(1, old_frame);
+  const Result<Command> from_old = decode_command(cmd.bytes());
+  ZT_REQUIRE_OK(from_old);
+  const auto* o = std::get_if<GenerateSpec>(&from_old->body);
+  ZT_REQUIRE(o != nullptr);
+  ZT_CHECK(!o->decode_outputs);
+  ZT_CHECK_EQ(o->steps, 20u);
 }
 
 // 1.4: GenerateSpec.text_token_ids (tag 33, a PayloadRef carrying int32 little endian ids inline) in place of the staged text states; tag 32
@@ -1241,6 +1270,18 @@ ZT_TEST(ipc_golden, the_decoded_fields_are_the_ones_the_gateway_meant) {
   std::memcpy(expected_ids.data(), token_ids, sizeof(token_ids));
   ZT_CHECK(*text_spec->text_token_ids->inline_bytes == expected_ids);
   ZT_CHECK(!text_spec->text_hidden_states.has_value() && !text_spec->negative_text_hidden_states.has_value());
+  ZT_CHECK(!text_spec->decode_outputs);  // a 1.4 frame: absent reads false
+
+  // The 1.5 clip decode: the request is one varint beside the staged noise tape and the ids, and the core reads it back.
+  const Result<Command> core_decode = decode_command(golden(entries, "command_generate_core_decode").payload);
+  ZT_REQUIRE_OK(core_decode);
+  const auto* decode_spec = std::get_if<GenerateSpec>(&core_decode->body);
+  ZT_REQUIRE(decode_spec != nullptr);
+  ZT_CHECK_EQ(decode_spec->model_id, std::string("h3_eros"));
+  ZT_CHECK_EQ(decode_spec->steps, 20u);
+  ZT_CHECK_EQ(decode_spec->frames, 22u);
+  ZT_CHECK(decode_spec->decode_outputs);
+  ZT_CHECK(decode_spec->text_token_ids.has_value() && decode_spec->initial_video_noise.has_value() && decode_spec->initial_audio_noise.has_value());
 }
 
 ZT_TEST(ipc_golden, messages_built_from_fields_encode_to_the_gateways_bytes) {
@@ -1349,6 +1390,27 @@ ZT_TEST(ipc_golden, messages_built_from_fields_encode_to_the_gateways_bytes) {
   Command core_text;
   core_text.body = text_spec;
   ZT_CHECK(encode_command(core_text) == golden(entries, "command_generate_core_text").payload);
+
+  GenerateSpec decode_spec;
+  decode_spec.model_id = "h3_eros";
+  decode_spec.prompt = "a calm beach at sunrise";
+  decode_spec.steps = 20;
+  decode_spec.width = 832;
+  decode_spec.height = 480;
+  decode_spec.seed = 1234;
+  decode_spec.frames = 22;
+  const char* const noise_dir = "S:/Temp/ipc_staging/zethus_job_core_decode_example/";
+  decode_spec.initial_video_noise = PayloadRef{std::nullopt, std::nullopt, std::string(noise_dir) + "video_noise.safetensors"};
+  decode_spec.initial_audio_noise = PayloadRef{std::nullopt, std::nullopt, std::string(noise_dir) + "audio_noise.safetensors"};
+  const std::int32_t decode_ids[4] = {32, 19300, 11321, 518};
+  PayloadRef decode_ids_ref;
+  decode_ids_ref.inline_bytes = Bytes(sizeof(decode_ids));
+  std::memcpy(decode_ids_ref.inline_bytes->data(), decode_ids, sizeof(decode_ids));
+  decode_spec.text_token_ids = decode_ids_ref;
+  decode_spec.decode_outputs = true;
+  Command core_decode;
+  core_decode.body = decode_spec;
+  ZT_CHECK(encode_command(core_decode) == golden(entries, "command_generate_core_decode").payload);
 }
 
 // ============================================================================================ hostility

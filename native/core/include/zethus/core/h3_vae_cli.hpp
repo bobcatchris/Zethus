@@ -16,6 +16,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <iosfwd>
 #include <optional>
 #include <string>
@@ -84,8 +85,9 @@ struct Report {
 };
 
 // The whole job on a context that already exists (a test hands it the mock plugin's, a program its own after the lease check). `dims` are the decoder's: the
-// real checkpoint's are the defaults. Nothing is left at options.out when it fails.
-Result<Report> decode_with(host::Context& context, const Options& options, const VaeDims& dims = {});
+// real checkpoint's are the defaults. Nothing is left at options.out when it fails. `cancel` (null: nothing to ask) is asked between the units of the decode
+// (VideoVaeDecoder::decode): a yes ends it with Errc::Cancelled and leaves no file.
+Result<Report> decode_with(host::Context& context, const Options& options, const VaeDims& dims = {}, const std::function<bool()>* cancel = nullptr);
 
 // Loads options.backend from options.plugin_dir (default: beside this program), refuses a device backend without the lease, makes a context, and decodes.
 Result<Report> decode_file(const Options& options, const VaeDims& dims = {});

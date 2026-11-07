@@ -156,6 +156,15 @@ def main() -> int:
                          "steps": 8, "width": 640, "height": 384, "seed": 1234,
                          "text_token_ids": {"inline_bytes": struct.pack("<4i", 2, 1000, 258884, 7)}},
         }, sequence=2, job_id="zethus_job_core_text_example"),
+        # --- v1.5: the core decodes an H3 clip itself: GenerateSpec.decode_outputs (tag 34), beside the staged noise tape ---
+        "command_generate_core_decode": frame(P.MESSAGE_KIND_COMMAND, "Command", {
+            "generate": {"model_id": "h3_eros", "prompt": "a calm beach at sunrise",
+                         "steps": 20, "width": 832, "height": 480, "seed": 1234, "frames": 22,
+                         "initial_video_noise": {"path": "S:/Temp/ipc_staging/zethus_job_core_decode_example/video_noise.safetensors"},
+                         "initial_audio_noise": {"path": "S:/Temp/ipc_staging/zethus_job_core_decode_example/audio_noise.safetensors"},
+                         "text_token_ids": {"inline_bytes": struct.pack("<4i", 32, 19300, 11321, 518)},
+                         "decode_outputs": True},
+        }, sequence=2, job_id="zethus_job_core_decode_example"),
         # --- either side: REJECT of a replayed sequence --------------------------
         "reject_sequence_replayed": frame(P.MESSAGE_KIND_REJECT, "Reject", {
             "code": P.REJECT_CODE_SEQUENCE_REPLAYED,

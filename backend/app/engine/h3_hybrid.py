@@ -343,7 +343,7 @@ def encode_conditioning_latents(job: dict, *, height: int, width: int, note=None
 def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
                 conditions=None, staging_root=None, hybrid_components=None,
                 flush_policy: str = "full", core_text: bool = False,
-                encoder_file=None) -> dict:
+                encoder_file=None, core_decode: bool = False) -> dict:
     """The explicit H3 hybrid pre-stage (Z-141 + Z-128).
 
     1. encode the first/last frame conditioning latents when the job carries them
@@ -364,6 +364,11 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
     shown to the encoder and needs the vision tower, which the core does not have) and one
     the core's window takes (``qwen_tokens.MAX_TOKENS``); either way the staged route runs
     instead, with a note. ``encoder_file`` is injectable so a probe needs no checkpoint.
+
+    ``core_decode`` (IPC 1.5, the capability ``decode.h3``): the core decodes the clip itself
+    once the denoise is done (the video VAE and the audio VAE on the job's own context), so the
+    job asks for it (``decode_outputs``) and ``video_vae`` and ``audio_vae`` leave the components
+    this side keeps; the post-stage is then :func:`h3_poststage_core`, which only muxes.
 
     ``hybrid_components`` is the route decision's own split (Cursor 17:50 item A):
     the staged list must be the manifest entry's - the dispatch runs the post-stage
@@ -591,6 +596,11 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
     if core_ids is not None:
         # the core's encoder replaces the worker's: this side keeps only what the route leaves it besides the text
         staged["hybrid_components"] = [c for c in staged["hybrid_components"] if c != "text_encoder"]
+    if core_decode:
+        # IPC 1.5: the core's VAEs replace the worker's: nothing of the decode is left on this side but the mux
+        staged["decode_outputs"] = True
+        staged["staging"]["decode_stage"] = "core"
+        staged["hybrid_components"] = [c for c in staged["hybrid_components"] if c not in ("video_vae", "audio_vae")]
     staged["geometry"] = geometry
     # stage first, then free: the core is handed the job only after the VRAM is back.
     # policy comes from the dispatch's decision (Z-185 commit 1); an injected flush
@@ -883,14 +893,10 @@ def h3_poststage(job: dict, result: dict, *, emit=None, load_vaes=None, finalize
     video VAE's route ``native_opt_in`` and carries a ``native_vae`` block.
     ZETHUS_KEEP_H3_STAGING (diagnostic, opt-in) retains it instead so the offline
     latent comparison against the Z-143 anchor can run after the job."""
-    from pathlib import Path
-
     import numpy as np
     import torch
 
-    from .. import config
     from . import engine_bridge, exporter
-    from .ipc import staging
 
     job_id = job.get("job_id") or result.get("job_id") or "unnamed"
     video_ref = result.get("output_video_latent") or {}
@@ -990,19 +996,112 @@ def h3_poststage(job: dict, result: dict, *, emit=None, load_vaes=None, finalize
                 "poststage": {"frames_decoded": info["frames"],
                               "audio_samples": int(audio_np.shape[0]),
                               "audio_sample_rate": AUDIO_SAMPLE_RATE}})
+    _clean_job_staging(out, job_id, video_path, staging_root)
+    return out
+
+
+def _clean_job_staging(out: dict, job_id: str, video_path, staging_root) -> None:
+    """Default: clean the job staging once the artifact exists (the Z-142 row's
+    acceptance). ZETHUS_KEEP_H3_STAGING is a diagnostic override, not a setting:
+    it retains the core's staged output latents so an offline comparison
+    (native/tools/h3_latent_compare.py vs the Z-143 dump, proposed 2026-10-29
+    12:10) can measure the cosine after the run. The retention is named in the
+    receipt and the paths stay on latents.video.source / latents.audio.source."""
+    from pathlib import Path
+
+    from .. import config
+    from .ipc import staging
+
     root = staging_root if staging_root is not None else config.WORKSPACE_ROOT
     directory = staging.stage_dir(root, job_id)
     if Path(str(video_path)).resolve().parent == directory.resolve():
-        # Default: clean the job staging once the artifact exists (the Z-142 row's
-        # acceptance). ZETHUS_KEEP_H3_STAGING is a diagnostic override, not a setting:
-        # it retains the core's staged output latents so an offline comparison
-        # (native/tools/h3_latent_compare.py vs the Z-143 dump, proposed 2026-10-29
-        # 12:10) can measure the cosine after the run. The retention is named in the
-        # receipt and the paths stay on latents.video.source / latents.audio.source.
         if staging.keep_requested():
             out["staging_retained"] = {"reason": "ZETHUS_KEEP_H3_STAGING",
                                        "dir": str(directory)}
         else:
             shutil.rmtree(directory, ignore_errors=True)
             out["staging_cleaned"] = True
+
+
+def h3_poststage_core(job: dict, result: dict, *, emit=None, finalize=None, staging_root=None) -> dict:
+    """The H3 post-stage of a job whose clip the core decoded itself (IPC 1.5, ``decode.h3``): read the
+    two files the core wrote and mux the clip. Nothing is decoded here and no torch model is loaded.
+
+    The receipt names ``output_video_frames`` (raw RGB24, ``frames`` x ``height`` x ``width`` x 3 bytes) and
+    ``output_audio_wave`` (float32 little endian, interleaved stereo, ``samples`` per channel at ``sample_rate``);
+    each is checked against the file on disk and against the geometry the job staged, so a short or foreign
+    file fails the job here instead of reaching the mux. The two latents stay in the staging directory for the
+    receipt's digests, as :func:`h3_poststage` leaves them. ``finalize`` is injectable for the probe."""
+    from pathlib import Path
+
+    import numpy as np
+
+    from . import engine_bridge, exporter
+
+    job_id = job.get("job_id") or result.get("job_id") or "unnamed"
+    frames_ref = result.get("output_video_frames") or {}
+    wave_ref = result.get("output_audio_wave") or {}
+    video_ref = result.get("output_video_latent") or {}
+    audio_ref = result.get("output_audio_latent") or {}
+    if not (frames_ref.get("path") and wave_ref.get("path")):
+        raise RuntimeError(f"{H3_FAMILY}: the job asked the core to decode the clip but the core returned "
+                           f"output_video_frames={frames_ref} output_audio_wave={wave_ref}")
+    spec = engine_bridge.FAMILY_SPECS[H3_FAMILY]
+    geometry = _geometry_of(job, result, spec)
+    frames = int(geometry["frames"])
+    fps = float(geometry["fps"])
+    count, height, width = (int(frames_ref.get(key) or 0) for key in ("frames", "height", "width"))
+    if count != frames or height <= 0 or width <= 0:
+        raise RuntimeError(f"{H3_FAMILY}: the core decoded {count} frames of {width}x{height}; the job asked for {frames}")
+    frames_path = Path(str(frames_ref["path"]))
+    try:
+        size = frames_path.stat().st_size
+    except OSError:
+        size = -1
+    if size != count * height * width * 3:
+        raise RuntimeError(f"{H3_FAMILY}: the core's frame file is {size} bytes; {count} frames of {width}x{height} are "
+                           f"{count * height * width * 3}")
+    samples = int(wave_ref.get("samples") or 0)
+    rate = int(wave_ref.get("sample_rate") or 0)
+    wave_path = Path(str(wave_ref["path"]))
+    try:
+        wave_size = wave_path.stat().st_size
+    except OSError:
+        wave_size = -1
+    if samples <= 0 or rate != AUDIO_SAMPLE_RATE or int(wave_ref.get("channels") or 0) != 2 or wave_size != samples * 2 * 4:
+        raise RuntimeError(f"{H3_FAMILY}: the core's waveform file is {wave_size} bytes for {samples} samples of "
+                           f"{wave_ref.get('channels')} channels at {rate} Hz; expected {samples * 8} bytes of stereo at {AUDIO_SAMPLE_RATE}")
+    started = time.perf_counter()
+    array = np.fromfile(frames_path, dtype=np.uint8).reshape(count, height, width, 3)
+    frames_list = [array[index] for index in range(count)]
+    audio_np = np.fromfile(wave_path, dtype="<f4").reshape(samples, 2)
+    read_ms = round((time.perf_counter() - started) * 1000.0, 1)
+
+    started = time.perf_counter()
+    codec = job.get("format") if job.get("format") in ("h264", "prores") else "h264"
+    info = (finalize or exporter.finalize)(job_id, frames_list, fps, codec, audio=audio_np, sample_rate=AUDIO_SAMPLE_RATE)
+    mux_ms = round((time.perf_counter() - started) * 1000.0, 1)
+
+    out = {**result}
+    video_path, audio_path = video_ref.get("path"), audio_ref.get("path")
+    if video_path and audio_path:
+        out["latents"] = {"video": _latent_digest_block(_read_latent(video_path, ("video_latent", "latent", "video")), video_path),
+                          "audio": _latent_digest_block(_read_latent(audio_path, ("audio_latent", "latent", "audio")), audio_path)}
+    for key in ("output_video_latent", "output_audio_latent", "output_video_frames", "output_audio_wave"):
+        out.pop(key, None)
+    decode = result.get("core_decode") or {}
+    routes = dict(out.get("component_routes") or {})
+    routes["video_vae"] = "native"
+    routes["audio_vae"] = "native"
+    out.update({"video_url": info["url"], "output_file": info["file"],
+                "file_size_bytes": info["bytes"], "frames": info["frames"],
+                "duration_s": info["duration_s"], "codec": info.get("codec", codec),
+                "vae_decode_ms": decode.get("video_decode_ms"), "audio_vae_ms": decode.get("audio_decode_ms"),
+                "mux_ms": mux_ms, "component_routes": routes,
+                "poststage": {"source": "core", "frames_decoded": info["frames"], "audio_samples": samples,
+                              "audio_sample_rate": rate, "read_ms": read_ms}})
+    if emit is not None:
+        emit({"event": "model_load", "job_id": job_id,
+              "phase": f"{H3_FAMILY}: the core decoded the clip; muxed in {mux_ms / 1000.0:.1f} s"})
+    _clean_job_staging(out, job_id, video_path or frames_path, staging_root)
     return out

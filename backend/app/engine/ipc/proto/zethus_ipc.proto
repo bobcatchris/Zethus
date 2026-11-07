@@ -1,5 +1,5 @@
 // =============================================================================
-// zethus_ipc.proto — the gateway <-> native-core wire contract, version 1.4
+// zethus_ipc.proto — the gateway <-> native-core wire contract, version 1.5
 // =============================================================================
 // Owner: Agent-Bridge (backend/app/engine/ipc/). The Python gateway encodes
 // these messages through the dependency-free codec in ipc/wire.py +
@@ -36,6 +36,9 @@ package zethus.ipc.v1;
 // Protocol 1.4: minor-additive over 1.3. The core can run the Gemma 4 text encoder itself: GenerateSpec 33
 // (text_token_ids) carries the prompt's token ids and the core encodes them, where 1.1 to 1.3 staged the
 // encoder's hidden states (tag 21). A new tag, so a 1.3 peer skips it. Tag 32 is still unassigned.
+// Protocol 1.5: minor-additive over 1.4. The core can decode an H3 clip itself: GenerateSpec 34 (decode_outputs) asks it to run the video VAE and the audio VAE
+// on the two final latents and to answer with the clip's raw frames and its waveform as files (the receipt's output_video_frames and output_audio_wave). A new
+// tag, so a 1.4 peer skips it and answers with the latents alone.
 // Framing, handshake and Envelope are unchanged.
 
 message Envelope {
@@ -161,6 +164,9 @@ message GenerateSpec {
   // The H3 families have their own stage (capability text.qwen3vl): the same field, the Qwen3-VL tokenizer's ids (backend/app/engine/qwen_tokens.py),
   // 1 <= n <= 2048, no bos and no padding (an empty prompt is the one pad token); the core encodes before it reads the transformer.
   PayloadRef text_token_ids       = 33;  // inline int32 little endian [n], 1 <= n <= 1024 (Gemma 4): <bos> and the prompt's tokens, no padding
+  // v1.5: the core decodes the clip (H3 families; a gateway sends it only to a core that advertises the capability decode.h3). The receipt then names the
+  // clip's frames (raw RGB24) and waveform (float32, interleaved stereo); the two latents stay where they were. A 1.4 core ignores the tag.
+  bool       decode_outputs       = 34;
 }
 
 message LoraSpec {

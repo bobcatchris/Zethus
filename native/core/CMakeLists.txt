@@ -90,10 +90,11 @@ target_link_libraries(zethus_h3_vae PUBLIC zethus_h3 zethus_h3_vae_plan zethus_f
 zethus_target_defaults(zethus_h3_vae)
 
 # zethus_h3_vae_cli, zethus-h3-vae-decode: the video VAE's decode as a command (a staged video latent in, the clip's frames out as raw RGB24, a JSON report).
-# A hybrid H3 job that opts in runs it in place of the worker's video VAE; the library is static so the tests can drive the same code.
-add_library(zethus_h3_vae_cli STATIC src/h3_vae_cli.cpp)
+# A hybrid H3 job that opts in runs it in place of the worker's video VAE; the library is static so the tests can drive the same code. It also holds the whole
+# clip decode of a job on the core (h3_clip_decode.hpp: the video VAE and the audio VAE over the two latents the denoise leaves, to a frames file and a waveform file).
+add_library(zethus_h3_vae_cli STATIC src/h3_vae_cli.cpp src/h3_clip_decode.cpp)
 target_include_directories(zethus_h3_vae_cli PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(zethus_h3_vae_cli PUBLIC zethus_h3_vae zethus_backend_host zethus_formats zethus_runtime)
+target_link_libraries(zethus_h3_vae_cli PUBLIC zethus_h3_vae zethus_h3 zethus_backend_host zethus_formats zethus_runtime)
 zethus_target_defaults(zethus_h3_vae_cli)
 
 add_executable(zethus-h3-vae-decode src/h3_vae_main.cpp)
@@ -139,7 +140,7 @@ else()
   target_sources(zethus_ipc PRIVATE src/ipc_pipe_stub.cpp src/os_gpu_memory_stub.cpp)
 endif()
 target_include_directories(zethus_ipc PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(zethus_ipc PUBLIC zethus_backend_host zethus_ltx25 zethus_h3 zethus_h3_veda zethus_h3_vsa zethus_models zethus_formats
+target_link_libraries(zethus_ipc PUBLIC zethus_backend_host zethus_ltx25 zethus_h3 zethus_h3_vae_cli zethus_h3_veda zethus_h3_vsa zethus_models zethus_formats
                                         zethus_runtime zethus_build_info Threads::Threads)
 zethus_target_defaults(zethus_ipc)
 

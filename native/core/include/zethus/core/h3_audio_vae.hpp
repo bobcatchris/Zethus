@@ -98,8 +98,10 @@ class H3AudioDecoder {
   std::unique_ptr<Impl> impl_;
 };
 
-// The whole stage on a context that already exists: opens the checkpoint, makes the decoder, decodes, gives the device memory back on every way out.
+// The whole stage on a context that already exists: opens the checkpoint, makes the decoder, decodes, gives the device memory back on every way out. `dims` (null: the
+// shipped decoder's, h3_audio_vae_dims) is for a test's small decoder.
 Result<AudioResult> decode_audio_latent(host::Context& context, const std::filesystem::path& checkpoint, std::span<const float> latent, std::uint32_t frames,
-                                        std::uint32_t keep_samples = 0, const std::function<bool()>* cancel = nullptr, DType activation = DType::F32);
+                                        std::uint32_t keep_samples = 0, const std::function<bool()>* cancel = nullptr, DType activation = DType::F32,
+                                        const AudioVaeDims* dims = nullptr);
 
 }  // namespace zethus::h3::audio

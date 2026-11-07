@@ -1417,6 +1417,13 @@ zethus_add_test(h3_audio_vae_test
     LIBS zethus_h3
     DEPENDS zethus_backend_mock)
 
+# The H3 clip decode (the two VAEs over the two latents a job leaves, to a frames file and a waveform file) on the mock plugin with two small synthetic decoders:
+# the files against the video and the audio decode of the same latents, the trim, the refusals, the audio latent's names and shapes, the cancel. No checkpoint, no GPU.
+zethus_add_test(h3_clip_decode_test
+    SOURCES models/h3_clip_decode_test.cpp
+    LIBS zethus_h3_vae_cli
+    DEPENDS zethus_backend_mock)
+
 # The whole H3 model call with synthetic weights on the mock plugin, against a float64 definition of it written in the test: the time
 # embedder, the patch projections, the condition projection and token refiner, the packed sequence, a streamed chain of blocks and the
 # final layer, tensor by tensor in float32 and bfloat16; job and step lifecycle, the attention seam, the cancel hook and the refusals.

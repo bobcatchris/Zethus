@@ -3364,7 +3364,7 @@ def _encode_text_hidden_states_worker(job: dict, note=None) -> dict:
 
 def hybrid_prestage(job: dict, *, emit, encode=None, flush=None, staging_root=None,
                     conditions=None, hybrid_components=None, flush_policy: str = "full",
-                    core_text: bool = False) -> dict:
+                    core_text: bool = False, core_decode: bool = False) -> dict:
     """The explicit hybrid pre-stage (Z-110; the H3 family has its own, Z-141).
 
     1. encode the prompt (and the negative prompt) with the Python-resident text encoder;
@@ -3392,7 +3392,8 @@ def hybrid_prestage(job: dict, *, emit, encode=None, flush=None, staging_root=No
         return h3_hybrid.h3_prestage(job, emit=emit, encode=encode, flush=flush,
                                      conditions=conditions, staging_root=staging_root,
                                      hybrid_components=hybrid_components,
-                                     flush_policy=flush_policy, core_text=core_text)
+                                     flush_policy=flush_policy, core_text=core_text,
+                                     core_decode=core_decode)
     job_id = job.get("job_id") or "unnamed"
     if job.get("benchmark") or job.get("strict_backend"):
         raise HybridStagingRefused(
@@ -3594,6 +3595,45 @@ def core_h3_text_wanted(family: str, job: dict | None = None, core_capabilities:
         from .ipc import connected_core_capabilities
         capabilities = connected_core_capabilities()
     state = (capabilities or {}).get(CORE_H3_TEXT_CAPABILITY)
+    if not state:
+        return False
+    if setting == "on":
+        return True
+    from .ipc import routing
+    return routing.qualification_at_least(state)
+
+
+CORE_H3_DECODE_CAPABILITY = "decode.h3"    # IPC 1.5: the core advertises it when it can decode an H3 clip itself (the two VAEs on the job's own context)
+
+
+def core_h3_decode_setting() -> str | None:
+    """The owner's word in ``ZETHUS_H3_CORE_DECODE``: ``"on"`` (1, true, yes, on), ``"off"`` (0, false, no, off), or None when it says nothing and the
+    product's default decides (see ``core_h3_decode_wanted``)."""
+    raw = os.environ.get("ZETHUS_H3_CORE_DECODE", "").strip().lower()
+    if raw in ("1", "true", "yes", "on"):
+        return "on"
+    if raw in ("0", "false", "no", "off"):
+        return "off"
+    return None
+
+
+def core_h3_decode_wanted(family: str, job: dict | None = None, core_capabilities: dict | None = None) -> bool:
+    """Whether the core decodes this H3 job's clip itself (IPC 1.5, the capability ``decode.h3``) in place of the worker's two VAEs: an H3 family and a
+    connected core that advertised the capability (a core that did not would answer with the latents alone, and the job would be left with nothing to
+    mux). Then ``ZETHUS_H3_CORE_DECODE`` decides: ``0`` keeps the worker's VAEs, ``1`` uses the core's whatever it claims, and when it says nothing the
+    core's are used only if the core's own claim for ``decode.h3`` reaches the route table's minimum (``e2e_verified``): a judged stage is the default,
+    an unjudged one stays opt-in. The opt-in native video decode of the worker's post-stage (``ZETHUS_NATIVE_VAE``) is superseded when this is on."""
+    setting = core_h3_decode_setting()
+    if setting == "off" or family not in H3_CORE_TEXT_FAMILIES:
+        return False
+    job = job or {}
+    if job.get("benchmark") or job.get("strict_backend"):
+        return False
+    capabilities = core_capabilities
+    if capabilities is None:
+        from .ipc import connected_core_capabilities
+        capabilities = connected_core_capabilities()
+    state = (capabilities or {}).get(CORE_H3_DECODE_CAPABILITY)
     if not state:
         return False
     if setting == "on":
@@ -4379,7 +4419,8 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
             staged = hybrid_prestage(job, emit=emit,
                                      hybrid_components=tuple(decision.hybrid_components) or None,
                                      flush_policy=policy,
-                                     core_text=core_h3_text_wanted(family, job, core_capabilities))
+                                     core_text=core_h3_text_wanted(family, job, core_capabilities),
+                                     core_decode=core_h3_decode_wanted(family, job, core_capabilities))
         job = {**job, **staged}
     # The first frame: when the core advertises the stage and the route kept the picture native, the worker's video VAE encoder stages the picture's latents
     # (a child that loads the encoder and nothing else) and the core is sent them beside the picture. After the text stage, so the card is free when the
@@ -4429,6 +4470,16 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
                 # the core's output latents are in the job's staging directory by now and
                 # h3_poststage's rule (Z-142) is that a failed decode leaves them for the
                 # receipt: tell dispatch_generate's release to spare the directory
+                exc.keep_job_staging = True
+                raise
+        elif staged.get("decode_outputs"):
+            # IPC 1.5: the core decoded the clip itself (it ran the two VAEs on its own context): this side reads the two files it wrote and muxes them.
+            # A core that answered with latents alone was not the one that advertised the capability, and the job fails by name instead of returning
+            # a latent as if it were a video.
+            from . import h3_hybrid
+            try:
+                result = h3_hybrid.h3_poststage_core(job, result or {}, emit=emit)
+            except BaseException as exc:
                 exc.keep_job_staging = True
                 raise
         routes = hybrid_component_routes(result, components, kept=post_stage_routes)

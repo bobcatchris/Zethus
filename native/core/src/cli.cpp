@@ -1140,19 +1140,23 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
       if (!staged) return fail(err, staged.error());
       bool carries_text_stage = false;
       bool carries_h3_text_stage = false;
+      bool carries_h3_decode_stage = false;
       bool carries_first_frame_stage = false;
       bool carries_last_frame_stage = false;
       for (const std::string& family : families) {
         carries_text_stage = carries_text_stage || ipc::has_core_text_stage(family);
         carries_h3_text_stage = carries_h3_text_stage || ipc::has_core_h3_text_stage(family);
+        carries_h3_decode_stage = carries_h3_decode_stage || ipc::has_core_h3_decode_stage(family);
         carries_first_frame_stage = carries_first_frame_stage || ipc::has_core_first_frame_stage(family);
         carries_last_frame_stage = carries_last_frame_stage || ipc::has_core_last_frame_stage(family);
       }
       for (models::Qualification& q : staged.value()) {
-        if (q.family != ipc::kTextStageName && q.family != ipc::kH3TextStageName && q.family != ipc::kFirstFrameStageName && q.family != ipc::kLastFrameStageName) {
+        if (q.family != ipc::kTextStageName && q.family != ipc::kH3TextStageName && q.family != ipc::kH3DecodeStageName && q.family != ipc::kFirstFrameStageName &&
+            q.family != ipc::kLastFrameStageName) {
           return fail(err, make_error(Errc::InvalidArgument, "the stage claim '" + q.family + "' in '" + path_to_utf8(stages_dir) +
                                                                  "' names a stage this core does not have (it has '" + std::string(ipc::kTextStageName) + "', '" +
-                                                                 std::string(ipc::kH3TextStageName) + "', '" + std::string(ipc::kFirstFrameStageName) + "' and '" +
+                                                                 std::string(ipc::kH3TextStageName) + "', '" + std::string(ipc::kH3DecodeStageName) + "', '" +
+                                                                 std::string(ipc::kFirstFrameStageName) + "' and '" +
                                                                  std::string(ipc::kLastFrameStageName) + "')"));
         }
         if (q.family == ipc::kTextStageName && !carries_text_stage) {
@@ -1162,6 +1166,10 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
         if (q.family == ipc::kH3TextStageName && !carries_h3_text_stage) {
           return fail(err, make_error(Errc::InvalidArgument, "the claim for the stage '" + q.family + "' in '" + path_to_utf8(stages_dir) +
                                                                  "' names an H3 text stage that no family carried here has"));
+        }
+        if (q.family == ipc::kH3DecodeStageName && !carries_h3_decode_stage) {
+          return fail(err, make_error(Errc::InvalidArgument, "the claim for the stage '" + q.family + "' in '" + path_to_utf8(stages_dir) +
+                                                                 "' names an H3 clip decode stage that no family carried here has"));
         }
         if (q.family == ipc::kFirstFrameStageName && !carries_first_frame_stage) {
           return fail(err, make_error(Errc::InvalidArgument, "the claim for the stage '" + q.family + "' in '" + path_to_utf8(stages_dir) +
@@ -1413,12 +1421,14 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
   ready.key("qualifications").begin_object();
   bool carries_core_text = false;
   bool carries_core_h3_text = false;
+  bool carries_core_h3_decode = false;
   bool carries_core_first_frame = false;
   bool carries_core_last_frame = false;
   for (const std::string& family : families) {
     ready.key(family).value(std::string(models::claimed_state(qualifications, family, backend)));
     carries_core_text = carries_core_text || ipc::has_core_text_stage(family);
     carries_core_h3_text = carries_core_h3_text || ipc::has_core_h3_text_stage(family);
+    carries_core_h3_decode = carries_core_h3_decode || ipc::has_core_h3_decode_stage(family);
     carries_core_first_frame = carries_core_first_frame || ipc::has_core_first_frame_stage(family);
     carries_core_last_frame = carries_core_last_frame || ipc::has_core_last_frame_stage(family);
   }
@@ -1426,6 +1436,8 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
   if (carries_core_text) ready.key(std::string(ipc::kTextStageName)).value(std::string(models::claimed_state(qualifications, ipc::kTextStageName, backend)));
   // And of the H3 families' own text stage (text.qwen3vl, the Qwen3-VL encoder).
   if (carries_core_h3_text) ready.key(std::string(ipc::kH3TextStageName)).value(std::string(models::claimed_state(qualifications, ipc::kH3TextStageName, backend)));
+  // And of the H3 families' own clip decode (decode.h3, the two VAEs).
+  if (carries_core_h3_decode) ready.key(std::string(ipc::kH3DecodeStageName)).value(std::string(models::claimed_state(qualifications, ipc::kH3DecodeStageName, backend)));
   // And of its first-frame conditioning (ltx.first_frame).
   if (carries_core_first_frame) ready.key(std::string(ipc::kFirstFrameStageName)).value(std::string(models::claimed_state(qualifications, ipc::kFirstFrameStageName, backend)));
   // And of its last-frame conditioning (ltx.last_frame).

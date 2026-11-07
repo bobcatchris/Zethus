@@ -241,6 +241,9 @@ bool has_core_text_stage(std::string_view family) {
 // the one encoder (the same checkpoint file under every manifest).
 bool has_core_h3_text_stage(std::string_view family) { return is_h3_family(family); }
 
+// The families whose clip the core decodes itself when a job asks (IPC 1.5): the H3 families, which share the two VAE checkpoints (the manifests' video_vae and audio_vae).
+bool has_core_h3_decode_stage(std::string_view family) { return is_h3_family(family); }
+
 // The families whose first frame the core holds at a staged picture: the LTX families, whose joint pass takes tokens held at a clean latent.
 bool has_core_first_frame_stage(std::string_view family) {
   const std::string_view canonical = models::canonical_family(family);
@@ -394,6 +397,7 @@ Capabilities JobEngine::capabilities() const {
   add("conformance_model_ids", "mock,conformance");
   bool core_text_advertised = false;
   bool core_h3_text_advertised = false;
+  bool core_h3_decode_advertised = false;
   bool core_first_frame_advertised = false;
   bool core_last_frame_advertised = false;
   for (const models::Manifest& manifest : config_.manifests) {
@@ -415,6 +419,12 @@ Capabilities JobEngine::capabilities() const {
       // ("text.qwen3vl", a file of the claims directory's `stages` directory) on this backend, else build_verified.
       add(std::string(kH3TextStageName), qualification_for(kH3TextStageName));
       core_h3_text_advertised = true;
+    }
+    if (has_core_h3_decode_stage(family) && !core_h3_decode_advertised) {
+      // This core can decode an H3 clip itself (h3_clip_decode.hpp: the video VAE and the audio VAE over the job's two latents): the same rule, the claim named
+      // kH3DecodeStageName ("decode.h3", a file of the claims directory's `stages` directory) on this backend, else build_verified.
+      add(std::string(kH3DecodeStageName), qualification_for(kH3DecodeStageName));
+      core_h3_decode_advertised = true;
     }
     if (has_core_first_frame_stage(family) && !core_first_frame_advertised) {
       // This core holds a clip's first frame at a staged picture (ltx25::PipelineJob::conditions). The gateway stages the picture's latents and
@@ -636,6 +646,13 @@ std::string validate_h3_job(const GenerateSpec& spec, const models::Manifest* ma
     if (spec.image_start || spec.image_end) {
       return "a job with a first or last frame shows its pictures to the text encoder, which needs the vision tower this core does not have: stage its text "
              "(text_hidden_states and text_token_tags) instead of sending text_token_ids";
+    }
+  }
+  // IPC 1.5: the core decodes the clip itself. The two decoders are the manifest's video_vae and audio_vae components.
+  if (spec.decode_outputs) {
+    if (!has_core_h3_decode_stage(family)) return "the family '" + std::string(family) + "' has no clip decode in this core: decode_outputs is not defined for it";
+    if (manifest != nullptr && (manifest->find("video_vae") == nullptr || manifest->find("audio_vae") == nullptr)) {
+      return "the manifest of family '" + std::string(family) + "' names no video_vae and audio_vae components to run";
     }
   }
   for (const Required& need : {Required{&spec.text_hidden_states, "text_hidden_states"}, Required{&spec.text_token_tags, "text_token_tags"},
@@ -1756,6 +1773,21 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
     text_encoder_file = *encoder;
   }
 
+  // IPC 1.5: the clip's two decoders, found before anything is loaded so that a missing file fails the job at its start and not after the denoise.
+  std::filesystem::path video_vae_file, audio_vae_file;
+  if (spec.decode_outputs) {
+    for (const char* id : {"video_vae", "audio_vae"}) {
+      const models::ManifestComponent* vae_component = manifest->find(id);
+      std::optional<std::filesystem::path> vae;
+      if (vae_component != nullptr) vae = models::locate_checkpoint(config_.checkpoint_root, vae_component->path);
+      if (!vae) {
+        fail(std::string("the checkpoint of component '") + id + "' was not found under '" + config_.checkpoint_root.string() + "'");
+        return;
+      }
+      (std::string_view(id) == "video_vae" ? video_vae_file : audio_vae_file) = *vae;
+    }
+  }
+
   const models::ManifestComponent* component = manifest->find("transformer");
   std::optional<std::filesystem::path> transformer;
   if (component != nullptr) transformer = models::locate_checkpoint(config_.checkpoint_root, component->path);
@@ -1967,6 +1999,39 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
     return;
   }
 
+  // IPC 1.5: the clip's decode, on the job's own context. The transformer's weights, its resident bank and its buffers are given back first (the runner dies
+  // here: the decoders want the card to themselves), then the video VAE and the audio VAE run over the two latents the denoise just wrote, and the frames and the
+  // waveform are two files beside them. A cancel raised while it runs stops it between windows and layers and leaves no file.
+  std::optional<h3::DecodedClip> decoded_clip;
+  if (spec.decode_outputs) {
+    callbacks.phase("decode");
+    { Result<h3::H3PipelineRunner> released = std::move(runner); }
+    h3::ClipDecodeJob decode_job;
+    decode_job.video_latent = done->video.path;
+    decode_job.audio_latent = done->audio.path;
+    decode_job.video_vae = video_vae_file;
+    decode_job.audio_vae = audio_vae_file;
+    decode_job.out_dir = done->video.path.parent_path();
+    decode_job.frames = pjob.frames;
+    decode_job.fps = pjob.fps;
+    const std::function<bool()> asked = callbacks.cancelled;
+    Result<h3::DecodedClip> clip = config_.h3_decode ? config_.h3_decode(*context, decode_job, asked) : h3::decode_clip(*context, decode_job, &asked);
+    if (!clip) {
+      if (clip.error().code == Errc::Cancelled) {
+        finish_cancelled(cancelled_at().value_or(Clock::now()));
+        return;
+      }
+      fail("the clip decode (the core's own) failed: " + clip.error().message);
+      return;
+    }
+    decoded_clip = std::move(clip).value();
+    done->timings.total_ms += decoded_clip->total_ms;
+    if (config_.log) {
+      config_.log(strf("job %s core_decode frames=%u %ux%u audio_samples=%u video_s=%.3f audio_s=%.3f", job->id.c_str(), decoded_clip->frames, decoded_clip->width,
+                       decoded_clip->height, decoded_clip->audio_samples, decoded_clip->video_ms / 1000.0, decoded_clip->audio_ms / 1000.0));
+    }
+  }
+
   const double wall_s = wall();
   // The core's own text stage is part of the job's set-up and of its pipeline clock's span though the runner's clock began after it.
   if (core_text) {
@@ -1995,8 +2060,8 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
   w.key("grid_max_t").raw(json_number(done->grid_max_t));
   if (done->pdd_plans != 0) w.key("pdd_plans").value(done->pdd_plans);
   w.key("qualification").value(qualification_for(job->model.family));
-  // The core's product is the two latents; the gateway's post-stage decodes and muxes them into the media that job_completed finally
-  // reports, so this half of the route produced none.
+  // The core's product is the two latents (and, when the job asked, the clip's frames and waveform decoded from them, IPC 1.5); the gateway's post-stage
+  // muxes them into the media that job_completed finally reports, so this half of the route produced none.
   w.key("produced_media").value(false);
   w.key("backend").begin_object();
   w.key("name").value(config_.backend);
@@ -2009,6 +2074,10 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
   w.key("transformer").value("native");
   w.key("veda_predictor").value(veda ? "native" : "not_used");
   if (core_text) w.key("text_encoder").value("native");  // IPC 1.4: the core encoded the prompt itself; a staged job has no such entry
+  if (decoded_clip) {  // IPC 1.5: the core decoded the clip itself; a job that left that to the gateway has no such entries
+    w.key("video_vae").value("native");
+    w.key("audio_vae").value("native");
+  }
   w.end_object();
   w.key("activation").value(pjob.activation == DType::F32 ? "f32" : "bf16");
   w.key("engine_call_casts").value(pjob.engine_call_casts && pjob.activation == DType::BF16);
@@ -2042,6 +2111,11 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
   w.key("step_times_s").begin_array();
   for (const double seconds : done->step_seconds) w.raw(json_number(rounded(seconds, 1e6)));
   w.end_array();
+  if (decoded_clip) {
+    w.key("decode_ms").raw(json_number(rounded(decoded_clip->total_ms, 1000.0)));
+    w.key("video_decode_ms").raw(json_number(rounded(decoded_clip->video_ms, 1000.0)));
+    w.key("audio_decode_ms").raw(json_number(rounded(decoded_clip->audio_ms, 1000.0)));
+  }
   w.key("embed_s").raw(json_number(rounded(t.embed_s, 1e6)));
   w.key("decode_s").raw(json_number(rounded(t.decode_s, 1e6)));
   w.key("compute_s").raw(json_number(rounded(t.compute_s, 1e6)));
@@ -2056,12 +2130,14 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
   w.end_object();
   w.key("phases").begin_array();
   for (const char* name : {"cold_load", "text_encode", "denoise", "export", "end_to_end"}) w.value(name);
+  if (decoded_clip) w.value("decode");
   w.end_array();
   w.key("phase_ms").begin_object();
   w.key("cold_load").raw(json_number(rounded(t.cold_load_ms, 1000.0)));
   w.key("text_encode").raw(json_number(rounded(t.text_encode_ms, 1000.0)));
   w.key("denoise").raw(json_number(rounded(t.denoise_ms, 1000.0)));
   w.key("export").raw(json_number(rounded(t.export_ms, 1000.0)));
+  if (decoded_clip) w.key("decode").raw(json_number(rounded(decoded_clip->total_ms, 1000.0)));
   w.key("end_to_end").raw(json_number(rounded(t.total_ms, 1000.0)));
   w.end_object();
   w.key("vram_dedicated_peak_mb").raw(json_number(rounded(done->vram_dedicated_peak_mb, 10.0)));
@@ -2072,6 +2148,35 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
   write_latent_ref(w, done->video);
   w.key("output_audio_latent");
   write_latent_ref(w, done->audio);
+  if (decoded_clip) {
+    // IPC 1.5: the clip the core decoded. The gateway's post-stage reads the two files and muxes them (nothing of the decode is left to do there).
+    w.key("output_video_frames").begin_object();
+    w.key("path").value(path_to_utf8(decoded_clip->frames_file));
+    w.key("format").value("rgb24");
+    w.key("frames").value(decoded_clip->frames);
+    w.key("width").value(decoded_clip->width);
+    w.key("height").value(decoded_clip->height);
+    w.key("bytes").value(decoded_clip->frames_bytes);
+    w.end_object();
+    w.key("output_audio_wave").begin_object();
+    w.key("path").value(path_to_utf8(decoded_clip->audio_file));
+    w.key("format").value("f32le");
+    w.key("channels").value(2);
+    w.key("samples").value(decoded_clip->audio_samples);
+    w.key("sample_rate").value(decoded_clip->audio_sample_rate);
+    w.key("bytes").value(static_cast<std::uint64_t>(decoded_clip->audio_samples) * 2u * sizeof(float));
+    w.end_object();
+    w.key("core_decode").begin_object();
+    w.key("video_decode_ms").raw(json_number(rounded(decoded_clip->video_ms, 1000.0)));
+    w.key("audio_decode_ms").raw(json_number(rounded(decoded_clip->audio_ms, 1000.0)));
+    w.key("video_read_ms").raw(json_number(rounded(decoded_clip->video_report.read_ms, 1000.0)));
+    w.key("video_create_ms").raw(json_number(rounded(decoded_clip->video_report.create_ms, 1000.0)));
+    w.key("video_blocks_ms").raw(json_number(rounded(decoded_clip->video_report.decode_ms, 1000.0)));
+    w.key("latent_frames").value(decoded_clip->video_report.latent_frames);
+    w.key("video_linear").value(decoded_clip->video_linear);
+    w.key("video_attention").value(decoded_clip->video_attention);
+    w.end_object();
+  }
   w.key("latents").begin_object();
   w.key("video");
   write_latent_ref(w, done->video);

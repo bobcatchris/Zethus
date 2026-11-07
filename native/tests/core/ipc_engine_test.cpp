@@ -1313,6 +1313,16 @@ H3Rig h3_rig(const std::string& name) {
   zt::write_file(rig.root / "checkpoints" / transformer.path, std::vector<std::uint8_t>(16, 0));
   std::filesystem::create_directories((rig.root / "checkpoints" / encoder.path).parent_path());
   zt::write_file(rig.root / "checkpoints" / encoder.path, std::vector<std::uint8_t>(16, 0));
+  // the clip's two decoders (placeholders: EngineConfig::h3_decode never opens them, and a job that asks for the decode finds them where the manifest says)
+  for (const auto& [vae_id, vae_file] : {std::pair<const char*, const char*>{"video_vae", "minimax_h3/minimax_h3_video_vae_int8_convrot.safetensors"},
+                                         std::pair<const char*, const char*>{"audio_vae", "MiniMax-H3-audio_vae_fp32.safetensors"}}) {
+    models::ManifestComponent vae;
+    vae.id = vae_id;
+    vae.path = vae_file;
+    rig.config.manifests.back().components.push_back(vae);
+    std::filesystem::create_directories((rig.root / "checkpoints" / vae_file).parent_path());
+    zt::write_file(rig.root / "checkpoints" / vae_file, std::vector<std::uint8_t>(16, 0));
+  }
   rig.config.checkpoint_root = rig.root / "checkpoints";
 
   rig.model = std::make_shared<h3::ref::SyntheticModel>(h3::ref::small_model());
@@ -1966,6 +1976,249 @@ ZT_TEST(ipc_engine, an_h3_job_is_cancelled_while_the_core_encodes_its_text_and_l
     if (const auto* progress = std::get_if<StepProgress>(&item.event.body)) denoised = denoised || progress->step_time_s.has_value();
   }
   ZT_CHECK(!denoised);
+}
+
+// ------------------------------------------------------------------------------------------ the core's own clip decode (IPC 1.5)
+
+namespace {
+
+// The seam of EngineConfig::h3_decode: stands for the two VAEs by writing a frames file and a waveform file of the shapes the job's geometry gives, and records
+// what it was asked.
+struct H3DecodeSeam {
+  std::mutex mutex;
+  h3::ClipDecodeJob seen;
+  int calls{0};
+  bool fail{false};
+  bool wait_for_cancel{false};
+  std::uint32_t width{32};
+  std::uint32_t height{32};
+  std::uint32_t samples{1000};
+};
+
+void use_decode_seam(H3Rig& rig, const std::shared_ptr<H3DecodeSeam>& seam) {
+  rig.config.h3_decode = [seam](host::Context&, const h3::ClipDecodeJob& job, const std::function<bool()>& cancelled) -> Result<h3::DecodedClip> {
+    {
+      std::lock_guard<std::mutex> lock(seam->mutex);
+      ++seam->calls;
+      seam->seen = job;
+    }
+    if (seam->fail) return make_error(Errc::Corrupt, "the video VAE's block 7 is not what the decoder needs");
+    if (seam->wait_for_cancel) {
+      const auto limit = std::chrono::steady_clock::now() + kLong;
+      while (cancelled && !cancelled() && std::chrono::steady_clock::now() < limit) std::this_thread::sleep_for(2ms);
+      if (cancelled && cancelled()) return make_error(Errc::Cancelled, "cancelled in window 1 of 3");
+    }
+    h3::DecodedClip clip;
+    clip.frames_file = job.out_dir / "frames.rgb";
+    clip.audio_file = job.out_dir / "audio.f32";
+    clip.frames = job.frames;
+    clip.width = seam->width;
+    clip.height = seam->height;
+    clip.frames_bytes = static_cast<std::uint64_t>(job.frames) * seam->width * seam->height * 3u;
+    clip.audio_samples = seam->samples;
+    zt::write_file(clip.frames_file, std::vector<std::uint8_t>(static_cast<std::size_t>(clip.frames_bytes), 7));
+    zt::write_file(clip.audio_file, std::vector<std::uint8_t>(static_cast<std::size_t>(seam->samples) * 8u, 1));
+    clip.video_ms = 12.0;
+    clip.audio_ms = 3.0;
+    clip.total_ms = 15.0;
+    clip.video_linear = "w8a16";
+    clip.video_attention = "flash";
+    clip.video_report.latent_frames = 6;
+    return clip;
+  };
+}
+
+}  // namespace
+
+ZT_TEST(ipc_engine, the_h3_decode_stage_is_advertised_by_a_core_that_carries_an_h3_family_at_the_state_its_claim_gives) {
+  H3Rig rig = h3_rig("h3_decode_caps");
+  EngineConfig config = rig.config;
+  {
+    Fixture f(config);
+    ZT_REQUIRE(find_capability(f.engine.capabilities(), "decode.h3").has_value());
+    ZT_CHECK_EQ(std::string(*find_capability(f.engine.capabilities(), "decode.h3")), std::string("build_verified"));  // no claim: unjudged, opt in
+  }
+  models::Qualification claim;
+  claim.family = "decode.h3";
+  claim.state = "e2e_verified";
+  claim.backend = "mock";
+  claim.cell = "test+cell";
+  claim.receipts = {"outputs/receipts/example.json"};
+  config.qualifications.push_back(claim);
+  {
+    Fixture f(config);
+    ZT_CHECK_EQ(std::string(*find_capability(f.engine.capabilities(), "decode.h3")), std::string("e2e_verified"));
+    ZT_CHECK_EQ(std::string(*find_capability(f.engine.capabilities(), "text.qwen3vl")), std::string("build_verified"));  // another stage, its own claim
+  }
+  {
+    Fixture f(zt::rig::engine_config());  // a core with no H3 family has no such stage
+    ZT_CHECK(!find_capability(f.engine.capabilities(), "decode.h3").has_value());
+  }
+  ZT_CHECK(has_core_h3_decode_stage("h3_fl2va"));
+  ZT_CHECK(has_core_h3_decode_stage("h3_eros"));
+  ZT_CHECK(has_core_h3_decode_stage("h3_fasth3_omni"));
+  ZT_CHECK(!has_core_h3_decode_stage("ltx25_distilled"));
+  ZT_CHECK(!has_core_h3_decode_stage("conformance"));
+  ZT_CHECK(!has_core_h3_decode_stage(""));
+}
+
+ZT_TEST(ipc_engine, an_h3_job_that_asks_for_the_decode_is_answered_with_the_clip_and_the_job_that_does_not_is_not) {
+  H3Rig rig = h3_rig("h3_decode_run");
+  const h3::StagedFiles files = h3_stage(rig, 31);
+  auto seam = std::make_shared<H3DecodeSeam>();
+  use_decode_seam(rig, seam);
+  Fixture f(rig.config);
+
+  // without the flag the product is the latents alone, and the seam is never asked
+  (void)run_to_release(f, "job-plain", h3_spec(files, 3));
+  ZT_REQUIRE_EQ(f.sink.count("job_completed", "job-plain"), 1u);
+  const json::Value plain = outcome_of(f.sink, "job_completed", "job-plain");
+  ZT_CHECK(zt::rig::at_path(plain, {"result", "output_video_frames"}) == nullptr);
+  ZT_CHECK(zt::rig::at_path(plain, {"result", "output_audio_wave"}) == nullptr);
+  ZT_CHECK(zt::rig::at_path(plain, {"result", "component_routes", "video_vae"}) == nullptr);
+  ZT_CHECK_EQ(seam->calls, 0);
+
+  GenerateSpec spec = h3_spec(files, 3);
+  spec.decode_outputs = true;
+  const std::vector<std::string> names = run_to_release(f, "job-d", spec);
+  ZT_CHECK_EQ(f.sink.count("job_failed", "job-d"), 0u);
+  ZT_REQUIRE_EQ(f.sink.count("job_completed", "job-d"), 1u);
+  ZT_CHECK_EQ(names.back(), std::string("job_released"));
+  ZT_REQUIRE_EQ(seam->calls, 1);
+
+  const json::Value done = outcome_of(f.sink, "job_completed", "job-d");
+  const auto text = [&](std::initializer_list<std::string_view> keys) { return zt::rig::string_at(done, keys); };
+  // what the seam was asked: the two latents this very job left, the two checkpoints the manifest names, the clip's own frame count and rate
+  ZT_CHECK(seam->seen.video_latent == rig.root / "staging" / "video_latent.safetensors");
+  ZT_CHECK(seam->seen.audio_latent == rig.root / "staging" / "audio_latent.safetensors");
+  ZT_CHECK(seam->seen.video_vae == rig.root / "checkpoints" / "minimax_h3" / "minimax_h3_video_vae_int8_convrot.safetensors");
+  ZT_CHECK(seam->seen.audio_vae == rig.root / "checkpoints" / "MiniMax-H3-audio_vae_fp32.safetensors");
+  ZT_CHECK(seam->seen.out_dir == rig.root / "staging");
+  ZT_CHECK_EQ(seam->seen.frames, 22u);
+  ZT_CHECK(seam->seen.fps > 0.0);
+  // what the receipt says: the two files, their shapes, the routes, the time
+  ZT_CHECK_EQ(whole_number(done, {"result", "output_video_frames", "frames"}), 22u);
+  ZT_CHECK_EQ(whole_number(done, {"result", "output_video_frames", "width"}), 32u);
+  ZT_CHECK_EQ(whole_number(done, {"result", "output_video_frames", "height"}), 32u);
+  ZT_CHECK_EQ(whole_number(done, {"result", "output_video_frames", "bytes"}), 22u * 32u * 32u * 3u);
+  ZT_CHECK_EQ(text({"result", "output_video_frames", "format"}), std::string("rgb24"));
+  ZT_CHECK_EQ(text({"result", "output_video_frames", "path"}), (rig.root / "staging" / "frames.rgb").string());
+  ZT_CHECK_EQ(whole_number(done, {"result", "output_audio_wave", "samples"}), 1000u);
+  ZT_CHECK_EQ(whole_number(done, {"result", "output_audio_wave", "sample_rate"}), 32000u);
+  ZT_CHECK_EQ(whole_number(done, {"result", "output_audio_wave", "channels"}), 2u);
+  ZT_CHECK_EQ(whole_number(done, {"result", "output_audio_wave", "bytes"}), 8000u);
+  ZT_CHECK_EQ(text({"result", "output_audio_wave", "format"}), std::string("f32le"));
+  ZT_CHECK_EQ(text({"result", "component_routes", "video_vae"}), std::string("native"));
+  ZT_CHECK_EQ(text({"result", "component_routes", "audio_vae"}), std::string("native"));
+  ZT_CHECK_EQ(text({"result", "core_decode", "video_linear"}), std::string("w8a16"));
+  ZT_CHECK_EQ(whole_number(done, {"result", "core_decode", "latent_frames"}), 6u);
+  ZT_CHECK(zt::rig::at_path(done, {"result", "timing", "decode_ms"}) != nullptr);
+  ZT_CHECK(zt::rig::at_path(done, {"result", "phase_ms", "decode"}) != nullptr);
+  // the latents are still where they were (the receipt's digests are made from them), and the decode is part of the job's clock
+  ZT_CHECK(std::filesystem::exists(rig.root / "staging" / "video_latent.safetensors"));
+  ZT_CHECK(std::filesystem::exists(rig.root / "staging" / "audio_latent.safetensors"));
+  ZT_CHECK(zt::rig::at_path(done, {"result", "output_video_latent", "path"}) != nullptr);
+  ZT_CHECK(zt::rig::at_path(done, {"result", "output_audio_latent", "path"}) != nullptr);
+  const json::Value* end_to_end = zt::rig::at_path(done, {"result", "phase_ms", "end_to_end"});
+  ZT_REQUIRE(end_to_end != nullptr && end_to_end->is_number());
+  ZT_CHECK(end_to_end->as_number().f64 >= 15.0);
+  // the phase the gateway shows comes after the last denoise step
+  std::vector<std::string> phases;
+  for (const Collector::Item& item : f.sink.snapshot()) {
+    if (item.event.job_id != "job-d") continue;
+    if (const auto* progress = std::get_if<StepProgress>(&item.event.body)) {
+      if (phases.empty() || phases.back() != progress->phase) phases.push_back(progress->phase);
+    }
+  }
+  ZT_REQUIRE(!phases.empty());
+  ZT_CHECK_EQ(phases.back(), std::string("decode"));
+  ZT_CHECK(std::find(phases.begin(), phases.end(), "denoise") != phases.end());
+  // the latents are the same either way: asking for the decode changes nothing the denoise made
+  ZT_CHECK(read_all(rig.root / "staging" / "video_latent.safetensors").size() > 0);
+}
+
+ZT_TEST(ipc_engine, an_h3_job_that_asks_for_the_decode_is_refused_for_what_the_core_does_not_have) {
+  H3Rig rig = h3_rig("h3_decode_refusals");
+  const h3::StagedFiles files = h3_stage(rig, 32);
+  auto seam = std::make_shared<H3DecodeSeam>();
+  use_decode_seam(rig, seam);
+  {
+    // a manifest that names no decoders: refused at the door, by name
+    EngineConfig config = rig.config;
+    auto& components = config.manifests.back().components;
+    components.erase(std::remove_if(components.begin(), components.end(), [](const models::ManifestComponent& c) { return c.id == "audio_vae"; }), components.end());
+    Fixture f(config);
+    GenerateSpec spec = h3_spec(files, 2);
+    spec.decode_outputs = true;
+    const std::vector<std::string> names = run_to_release(f, "job-nm", std::move(spec));
+    ZT_CHECK_EQ(names, (std::vector<std::string>{"job_rejected", "job_released"}));
+    const std::optional<Event> rejected = f.sink.find("job_rejected", "job-nm");
+    ZT_REQUIRE(rejected.has_value());
+    ZT_CHECK(contains(rejected->reason, "names no video_vae and audio_vae components"));
+  }
+  {
+    // a decoder's file that is not there fails the job at its start (before the card is touched), and the seam is never asked
+    Fixture f(rig.config);
+    std::error_code ignored;
+    std::filesystem::remove(rig.root / "checkpoints" / "MiniMax-H3-audio_vae_fp32.safetensors", ignored);
+    GenerateSpec spec = h3_spec(files, 2);
+    spec.decode_outputs = true;
+    (void)run_to_release(f, "job-nf", std::move(spec));
+    ZT_CHECK_EQ(f.sink.count("job_completed", "job-nf"), 0u);
+    const std::optional<Event> failed = f.sink.find("job_failed", "job-nf");
+    ZT_REQUIRE(failed.has_value());
+    ZT_CHECK(contains(outcome_body(*failed)->error, "audio_vae"));
+    ZT_CHECK_EQ(seam->calls, 0);
+    bool denoised = false;
+    for (const Collector::Item& item : f.sink.snapshot()) {
+      if (item.event.job_id != "job-nf") continue;
+      if (const auto* progress = std::get_if<StepProgress>(&item.event.body)) denoised = denoised || progress->step_time_s.has_value();
+    }
+    ZT_CHECK(!denoised);
+  }
+}
+
+ZT_TEST(ipc_engine, an_h3_job_fails_by_name_when_the_decode_does_and_is_cancelled_while_it_runs) {
+  H3Rig rig = h3_rig("h3_decode_fail");
+  const h3::StagedFiles files = h3_stage(rig, 33);
+  auto seam = std::make_shared<H3DecodeSeam>();
+  use_decode_seam(rig, seam);
+  Fixture f(rig.config);
+  seam->fail = true;
+  GenerateSpec failing = h3_spec(files, 2);
+  failing.decode_outputs = true;
+  (void)run_to_release(f, "job-f", failing);
+  ZT_CHECK_EQ(f.sink.count("job_completed", "job-f"), 0u);
+  const std::optional<Event> failed = f.sink.find("job_failed", "job-f");
+  ZT_REQUIRE(failed.has_value());
+  ZT_CHECK(contains(outcome_body(*failed)->error, "the clip decode (the core's own) failed"));
+  ZT_CHECK(contains(outcome_body(*failed)->error, "block 7"));  // the layer is named, as the decoder names it
+  // the engine is as good as new
+  seam->fail = false;
+  GenerateSpec again = h3_spec(files, 2);
+  again.decode_outputs = true;
+  (void)run_to_release(f, "job-after", again);
+  ZT_CHECK_EQ(f.sink.count("job_completed", "job-after"), 1u);
+  // a cancel raised while the decoders run ends the job as cancelled: no outcome latents, nothing completed
+  seam->wait_for_cancel = true;
+  const int calls_before = seam->calls;
+  GenerateSpec cancelled = h3_spec(files, 2);
+  cancelled.decode_outputs = true;
+  f.engine.submit(1, "job-c", cancelled);
+  const auto limit = std::chrono::steady_clock::now() + kLong;
+  while (std::chrono::steady_clock::now() < limit) {
+    {
+      std::lock_guard<std::mutex> lock(seam->mutex);
+      if (seam->calls > calls_before) break;
+    }
+    std::this_thread::sleep_for(2ms);
+  }
+  f.engine.cancel(1, "job-c", "operator");
+  ZT_REQUIRE(f.sink.wait_for("job_released", "job-c", kLong));
+  ZT_CHECK_EQ(f.sink.count("job_cancelled", "job-c"), 1u);
+  ZT_CHECK_EQ(f.sink.count("job_completed", "job-c"), 0u);
+  ZT_CHECK_EQ(f.sink.count("job_failed", "job-c"), 0u);
+  ZT_CHECK(f.engine.wait_idle(kLong));
 }
 
 // ------------------------------------------------------------------------------------------ FastH3 Omni on the H3 route
