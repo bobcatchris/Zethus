@@ -757,27 +757,31 @@ Status StageOps::refill_nvfp4_layer(LinearDevice& device, const std::string& wha
     return e;
   };
 
-  // The two scratches hold the largest layer so far (the int8 path's, shared: a byte is a byte): a bigger layer replaces them.
-  const std::uint64_t packed_bytes = w.packed.size();
-  const std::uint64_t scale_bytes = w.scales.size();
-  if (!dequant_q || dequant_q_bytes < packed_bytes) {
-    Result<host::Buffer> grown = ctx->allocate(std::max<std::uint64_t>(packed_bytes, 16));
-    if (!grown) return fail(Status(std::move(grown).take_error()));
-    dequant_q.emplace(std::move(grown).value());
-    dequant_q_bytes = packed_bytes;
-  }
-  if (!dequant_scale || dequant_scale_bytes < scale_bytes) {
-    Result<host::Buffer> grown = ctx->allocate(std::max<std::uint64_t>(scale_bytes, 16));
-    if (!grown) return fail(Status(std::move(grown).take_error()));
-    dequant_scale.emplace(std::move(grown).value());
-    dequant_scale_bytes = scale_bytes;
-  }
-  if (Status s = ctx->upload(*dequant_q, 0, std::as_bytes(w.packed)); !s.ok()) return fail(std::move(s));
-  if (Status s = ctx->upload(*dequant_scale, 0, std::as_bytes(w.scales)); !s.ok()) return fail(std::move(s));
+  // The codes and the block scales decode from the resident cache where they sit in it (or fit into it now: the cache is the one the Q6_K path
+  // introduced, with the same budget, the same ceiling for a card too small to hold the model beside a job's working set, and the same
+  // ZETHUS_Q6K_CACHE_MB=0 to turn it off), so a layer that stays resident is not copied over the bus again at the next step. What does not fit goes
+  // through the two scratches, which hold the largest layer so far (the int8 path's, shared: a byte is a byte): a bigger layer replaces them.
+  const auto stage = [&](std::span<const std::byte> bytes, std::optional<host::Buffer>& scratch, std::uint64_t& scratch_bytes) -> Result<BufferRef> {
+    Result<BufferRef> resident = q6k_cache_stage(bytes);
+    if (!resident) return std::move(resident).take_error();
+    if (resident.value().buffer != nullptr) return resident.value();
+    if (!scratch || scratch_bytes < bytes.size()) {
+      Result<host::Buffer> grown = ctx->allocate(std::max<std::uint64_t>(bytes.size(), 16));
+      if (!grown) return std::move(grown).take_error();
+      scratch.emplace(std::move(grown).value());
+      scratch_bytes = bytes.size();
+    }
+    if (Status s = ctx->upload(*scratch, 0, bytes); !s.ok()) return std::move(s).take_error();
+    return BufferRef{&*scratch, 0};
+  };
+  Result<BufferRef> codes = stage(std::as_bytes(w.packed), dequant_q, dequant_q_bytes);
+  if (!codes) return fail(Status(std::move(codes).take_error()));
+  Result<BufferRef> block_scales = stage(std::as_bytes(w.scales), dequant_scale, dequant_scale_bytes);
+  if (!block_scales) return fail(Status(std::move(block_scales).take_error()));
 
   zethus_op_desc d = op_desc(ZETHUS_OP_DEQUANT_NVFP4, act, w.out_features, w.in_features);
   d.scalar = static_cast<double>(w.tensor_scale);
-  if (Status ran = run_op(d, {{&*dequant_q, 0}, {&*dequant_scale, 0}, {&device.weight, 0}}); !ran.ok()) {
+  if (Status ran = run_op(d, {codes.value(), block_scales.value(), {&device.weight, 0}}); !ran.ok()) {
     if (nvfp4_decode == DeviceDecode::Unknown && ran.error().code == Errc::Unsupported) nvfp4_decode = DeviceDecode::No;
     return fail(std::move(ran));
   }
