@@ -1559,8 +1559,45 @@ def _h3_reference_inputs(job: dict, family: str):
         return None, 100
     pictures = [picture for picture in (_load_image_bytes(payload, None) for payload in (job.get("image_refs") or []))
                 if picture is not None]
+    if pictures:     # Z-671 (msg-542): automatic whenever a reference is used; no toggle
+        pictures = _remove_reference_backgrounds(pictures)
     size = job.get("image_refs_relative_size")
     return (pictures or None), (int(size) if size is not None else 100)
+
+
+H3_REFERENCE_BACKGROUND_FILL = (255, 255, 255)     # Z-671: white, the vendored default background_removal_color (msg-524, msg-542)
+REFERENCE_REMBG_MODEL = "u2net"
+
+
+def _reference_rembg_session():
+    """Z-671: the rembg u2net session on the CPU, built from the asset on disk (``ckpts/support/rembg/u2net.onnx``, 176 MB).
+
+    The vendored ``new_rembg_session`` imports a ``preprocessing`` module this tree does not carry and fetches the asset when
+    it is missing. This builds the same session (the vendored one's own construction, with the CPU provider) from the file that
+    is there, and a missing file is a named refusal: nothing is fetched silently (owner rule, Z-671)."""
+    import onnxruntime as ort
+    from rembg.sessions import sessions_class
+    home = Path(config.CKPTS_DIR) / "support" / "rembg"
+    model = home / "u2net.onnx"
+    if not model.is_file():
+        raise RuntimeError(f"background removal: the u2net asset is not on disk at {model}; it is not fetched silently")
+    os.environ["U2NET_HOME"] = str(home)
+    session_class = next(cls for cls in sessions_class if cls.name() == REFERENCE_REMBG_MODEL)
+    session = session_class.__new__(session_class)
+    session.model_name = REFERENCE_REMBG_MODEL
+    session.inner_session = ort.InferenceSession(str(model), sess_options=ort.SessionOptions(), providers=["CPUExecutionProvider"])
+    return session
+
+
+def _remove_reference_backgrounds(pictures):
+    """Z-671 (Argon msg-542): every FastH3 reference with the background behind people or objects removed on the CPU and the
+    background filled white. The call is the vendored one (``resize_and_remove_background``): alpha matting, erode 1, the fill
+    with alpha 0, then RGB. The picture keeps its size. One session per job, so the model loads once."""
+    from shared.utils.utils import remove     # the deferred rembg shim in utils.py: the entry point the vendored helper uses
+    session = _reference_rembg_session()
+    fill = list(H3_REFERENCE_BACKGROUND_FILL) + [0]
+    return [remove(picture, session=session, alpha_matting_erode_size=1, alpha_matting=True, bgcolor=fill).convert("RGB")
+            for picture in pictures]
 
 
 def _load_image_bytes(image_b64: str | None, image_path: str | None, keep_alpha: bool = False):

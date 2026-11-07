@@ -122,6 +122,7 @@ export function ReferencePicker({ family, disabled = false }: ReferencePickerPro
       </label>
       <p className="deck-note">
         {refs.length} of {MAX_IMAGE_REFS} pictures. Each is a reference the model follows; 100% is the handler's own size.
+        The background behind people or objects is removed from each one, filled white, before the render.
       </p>
     </section>
   );
