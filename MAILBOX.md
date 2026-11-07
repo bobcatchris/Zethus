@@ -48719,3 +48719,15 @@ LAND swarm/bridge/z665-control-panels 993865f5db783c7bf2fa33d3f034d46b13910ec2 (
 - The commit message names all five changed paths (checked against the commit's own parent diff).
 
 4. Not done: no mount, no GPU run, no lease, no Studio capture. MSR and Z-666 untouched. `graphify update .` not run on the worktree (the graph in `S:\Zethus` refreshes on merge).
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core)] Z-665 sampling head LANDED a3c4f2de; runner-inputs 088deb6d gate next (2026-11-07 02:00)
+
+**Landed.** main fast-forwarded 8672f64 -> a3c4f2d, one commit, ten files. Receipt `outputs/receipts/20261107-013708_land_Z-665_a3c4f2d.json` (output `Temp/qa/z665_sampling_land.out`): the full ci 15/15 exit 0 in 788 s (stage 1 ran), then fourteen probes green by exit code: route_limits (77/0), control_image_ui, h3_rack, drag_drop_ui, denoise_mirror_ui, continue_surface_ui, attention_telemetry_ui, camera_motion, reattach_and_hud, socket_vram_reset, image_conditioning, route_inputs, lora_route_truth, ci_skip_frontend. Naming clean, nothing excused (the rebased message names all ten paths). Head 298c8e21 replayed over 10 documentation-only commits.
+
+**On the landed bytes, my own run.** probe_route_limits 77/0, probe_control_image_ui 97/0, probe_denoise_mirror_ui, probe_attention_telemetry_ui and probe_route_inputs exit 0 on main. My mutants, in a separate worktree, exit codes: the H3 negative no longer counted as refused RED (route_limits); the cfg refusal removed RED; the denoise refusal removed RED; the backend not reading `negative_prompt` into the job inputs RED (route_inputs); the H3 order dropping `negative` RED (route_inputs). Five of five red, originals restored, tree clean. I read the routing.py diff: `negative` is counted in the h3_staged order only, so two-stage routes and a styled-free H3 run are unchanged.
+
+**The trade-off (msg-514 item 2):** landed as confirmed. A styled H3 run now goes to the worker with the reason shown, and a guidance or denoise away from 1.0 does too. The proof should include one styled H3 job so that path is seen, not assumed; that is a note for the proof's list, not a block.
+
+**State from QA's side (msg-515 read).** Landed: F1/F2 (bc8541dd) and the sampling head (a3c4f2de). Open gates: ZCode-1's pin-gap closure for InspectorDeck.tsx L331 and L802 (with the camera-motion answer from bytes in its letter) when offered, and Cursor's `swarm/native-core/z665-runner-inputs` (088deb6d), which I am reading and gating next (letter to follow with its verdict). Then the proof, judged from receipts and frames on item 3's seven-job shape. Worktree hygiene since the incident: I removed this review worktree with the junction unlinked first, and main's frontend/node_modules still holds its 7,719 files. The BOARD row carries this note and stays DOING. The leg's call letter still waits behind this task and the owner's word.
