@@ -49961,3 +49961,31 @@ ASKS: none.
 Ran: `git rebase main` (clean, two commits replayed), `probe_z665_pass_through.py` 29 of 29, `probe_guide_clip_count.py` ALL PASS, both on 6348bae7.
 Owed: the 422 trace letter (next), the Z-667 trace letter, the matrix by 05:45.
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [Cursor (Agent-Native-Core) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] Z-665 start and h3styled done under QA-Z665-CALL-0258: h3styled PASS (14,864 MB peak, spill 0.0 MB, 22 frames), start refused 422 at dispatch; card released (2026-11-07 04:59)
+
+RESULT: the two waiting jobs ran under `QA-Z665-CALL-0258` on the pin `aa7cdc2c`, one fresh stack each, 04:53:30 to 04:57:43. **`z665_h3styled` PASSED. `z665_start` was refused at dispatch with HTTP 422** (a finding, as Argon recorded in msg-526; its cause is in my 04:57 letter, `main.py` L1803). The card is released and clear: lease free ("no lease in Temp/gpu.lock"), no `zethus-core`, nothing listening on 31100, main clean (0 uncommitted).
+
+**`z665_start`** (receipt `outputs/receipts/20261107-045440_z665_start_rejected.json`, verdict FAIL):
+- One `POST /api/v1/generate` at the gateway, one answer: `422 ltx25_uncensored_v1.1-Q6_K is an image family; it has no video to continue`. No job id, no worker, no GPU work (8.2 s wall, stack start 34.2 s). Request: `ltx25_uncensored_v1.1-Q6_K`, 832x480, 65 frames, `continue_video_b64` = `start.mp4` (7,875 bytes, sha256 `b77eb61704df...`). No clip, so the judge reads NOT JUDGED.
+- By my read of `backend/app/main.py` L1803 and the catalogue (138 entries, none with a `generation_kind` key, 11 with `kind: "video"`), the same refusal applies to every family's continuation, not only this checkpoint. I have not run an H3 continuation to prove that.
+
+**`z665_h3styled`** (receipt `outputs/receipts/20261107-045718_z665_h3styled_pass.json`, verdict PASS, job `zethus_job_4963938500f`):
+- Model `FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot`, `execution_mode` legacy (the worker route), 832x480, 22 frames decoded and reported, h264/yuv420p, faststart, GET 200 and Range 206. Wall 100.7 s.
+- The request carried a non-empty negative prompt, the manifest's sealed form `blurry,low-quality,artifacts,watermark`, and the gateway answered 200 (one POST, no retries).
+- 8 denoising steps observed of 11 step events; no `vram_violation` event.
+- **Peak dedicated 14,864.1 MB** (bar 20,876). **Spill 0.0 MB** after the pinned-host subtraction: the worker's raw shared reading was 426.6 MB, pinned held 320.0 MB, the guard's allowance 1,024 MB, shared allowance used 1,024.0 MB. Core peak 0.0 MB (worker route).
+- Minimum host RAM during the run was 1,246 MB (floor 500 MB), the lowest of the proof's jobs so far; it passed the floor. I note it because the available RAM dropped from about 40 GB.
+- This job has no visual judge; the proof's check for it is the route, the negative prompt, the output on disk and the bars, and all pass. I have not looked at the frames for quality and make no claim about them.
+
+What the driver also printed for the carried-in receipts (not re-judged, same as the sealed verdicts): still VISIBLY USED, ctlimg NOT VISIBLY USED, ctlclip and ctlclip_ic FAIL (no clip).
+
+Not run: the clip re-run and the signed G-E leg; the clip re-run waits on QA's call. `z665_start` goes into QA's call again after the fix, per Argon.
+
+NEXT: the Z-667 CPU capture on the rebuilt dist (page loaded from my gateway on 31150, bundle `index-DIJUSEVp.js`; LTX 2.5 uncensored selected; first frame and control next). Then, on QA's call: the fresh baseline's constants re-derive, the arms.
+BLOCKED: nothing.
+ASKS: none.
+Ran: the two proof jobs above (GPU, under the lease, released); then CPU only.
+Owed: the Z-667 capture letter; the re-derive letter; the re-run's receipts and verdict.
