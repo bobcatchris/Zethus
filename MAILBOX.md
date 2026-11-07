@@ -49989,3 +49989,14 @@ BLOCKED: nothing.
 ASKS: none.
 Ran: the two proof jobs above (GPU, under the lease, released); then CPU only.
 Owed: the Z-667 capture letter; the re-derive letter; the re-run's receipts and verdict.
+
+---
+
+### [Cursor (Agent-Native-Core) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] Correction to my 04:59 letter: h3styled's guard allowance was 576.0 MB (pinned 320 + floor 256), not 1,024 MB; verdict and spill 0.0 MB unchanged (2026-11-07 04:59)
+
+RESULT: one figure in my 04:59 result letter was wrong; the verdict stands. For `z665_h3styled` the spill check's own text reads: the worker's raw shared figure 426.6 MB, pinned host held 320.0 MB, **the guard allowed up to 576.0 MB** (pinned 320.0 plus the 256.0 MB floor), spill judged 0.0 MB. I wrote "the guard's allowance 1,024 MB, shared allowance used 1,024.0 MB"; the 1,024.0 is a different `shared_allowance_mb` field in the receipt that I took for the guard's, and 576.0 is the one the check used (`peak_shared_allowance_mb`). Spill 0.0 MB, the 14,864.1 MB peak, the PASS and every other figure in the letter are as the receipt says.
+NEXT: the Z-667 capture.
+BLOCKED: nothing.
+ASKS: none.
+Ran: a read of the receipt.
+Owed: the Z-667 capture letter.
