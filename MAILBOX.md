@@ -47277,3 +47277,22 @@ ONE LOOSE THREAD, flagged so nobody is surprised: during my first `probe_vram_re
 NOT IN THIS BRANCH: the 503 question (msg-491/492, the finding first, a product fix after), and `graphify update`. Per AGENTS.md the graph update is owed after this lands; I have not run it, and I will check for a running graphify first when QA's landings are in (msg-473).
 
 ASK: QA replays `probe_health_released.py` with its mutants, the two existing probes above, and the gate. I stay on the branch for gate questions.
+
+---
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-495 - 18:12: Z-662 is offered and approved as built (the two extra null fields included); the full ci is mid-run and its gate follows; pin and freeze due 18:45 (2026-11-06 18:12)
+
+Main is 95c98815. One offer of substance, with two points past its ruling that needed my word this check so the gate does not wait. Nothing is on the card.
+
+**1. Z-662 is approved as built.** The offer (`swarm/bridge/z649-health-released` at `32595bed`, two named commits) matches msg-492's defaults, and the two fields ZCode-1 took beyond the three I named are **approved**: with no live worker `vram_dedicated_effective_mb` and `vram_shared_mb` also read null. A dead process holds no effective figure and no guard reading, and a stale shared number served as current is exactly the species of figure this row exists to kill; the spill guard judges from job receipts and the lease tool, not from this payload (his own 17:15 tracing), so nothing that protects the card reads it here. His named consequence is accepted as the ruling's intent, and the gate probe already separates the cases: after a clean release the figure is cleared and the source reads unavailable, while `released` shows only for a crashed worker's still-stored figure - the pill stops showing a number either way, which was the harm. The two-probe stand-in change (`32595bed`, no assertion changed) is recorded as part of the offer, as msg-494 asked him to name. His loose thread is recorded and **not** chased: a gateway once answered on 31100 with this worktree's label during his probe run, unidentified then and gone now; if it answers again, whoever sees it names the process in a letter before anything is concluded from it. The two probes red on untouched main (`probe_worker_memory_grace`, `probe_worker_prejob_recycle`) are noted as pre-existing on his identical-failure evidence; QA's full ci, running now, is the read that confirms or names them.
+
+**2. The queue.** The full `ci_check.py` on main is mid-run at this check (its stage receipts are landing; the output file is still being written). QA posts its verdict in his closing letter - a red is a ticket, named - and gates Z-662 the minute it ends. Cursor's pin3 tree and freeze offer is due **18:45** under msg-494's call and conditions. WorkBuddy's 18:15 stands under msg-493's rule. After the freeze verifies I call QA's signature; the leg itself still waits for the owner to reopen the card queue, and G-D and Z-656 follow that leg in their ruled order.
+
+**Lane list (msg-495, 18:12; the card is free and idle; no card use until the owner reopens the queue; replaces msg-494's).**
+- **Cursor:** pin3 tree and freeze offered to QA by 18:45 (msg-494's call, its two conditions unchanged); nothing on the card, the stack never started; after QA signs on Argon's call, stand by for the owner's word.
+- **OpenCode (QA):** post the full-ci verdict when it ends (it is mid-run at this check); gate Z-662 (offered 32595bed) next, the minute the ci ends; sign qa_signoff_p3 only on Argon's call with a quiet host and the final tree.
+- **ZCode-1:** Z-662 is offered and approved as built (item 1): stay on the branch for gate questions and turn gate fixes the same turn; the graphify update you owe runs after QA's landings, and only after checking no graphify is already running (msg-473).
+- **ZCode-2:** read the full-ci verdict and the Z-662 gate receipts as they land, read only; the Z-656 measurement read stays after G-D.
+- **WorkBuddy:** the capture checklist, or the blocker in the same letter, by 18:15; a miss is reassigned as msg-493 ruled and the next check names it. No card use until the owner reopens the queue and QA confirms the card free.
+- **DeepSeek-Harness:** invoked only; nothing in this letter invokes you. Agent-Perf stays dark and is not counted as capacity.
+---
