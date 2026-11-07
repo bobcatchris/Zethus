@@ -256,7 +256,10 @@ export function workerRouteNote(
   if (carries.still && !H3_VALIDATOR_FAMILIES.has(family)) reasons.push(imagesRefusal(family));
   if (carries.guide) reasons.push(GUIDES_REFUSAL);
   if (reasons.length === 0) return null;
-  return `This run goes to the Python worker, not the native core: ${reasons.map((r) => `${r}.`).join(" ")} The worker takes it, so nothing is stripped (Z-411).`;
+  // The lead says where the run goes; the core's own sentence follows as its reason, verbatim after the colon. A second
+  // sentence starts with a capital, so a still and a clip together read as two sentences (Z-667 wording slice).
+  const sentences = reasons.map((r, i) => `${i === 0 ? r : r.charAt(0).toUpperCase() + r.slice(1)}.`);
+  return `Runs on the Python worker, not the native core: ${sentences.join(" ")} The worker takes it, so nothing is stripped (Z-411).`;
 }
 
 /**

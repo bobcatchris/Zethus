@@ -271,8 +271,19 @@ const noteGuide = workerRouteNote({ mode: "native" }, "h3_fl2va", { still: false
 check("a control clip on a core route says it goes to the worker, in the core's words",
   noteGuide !== null && noteGuide.includes("Python worker") && noteGuide.includes(GUIDES_REFUSAL), show(noteGuide));
 const noteBoth = workerRouteNote({ mode: "hybrid" }, "ltx25_uncensored", { still: true, guide: true });
-check("a still and a clip together name both sentences",
-  noteBoth !== null && noteBoth.includes(imagesRefusal("ltx25_uncensored")) && noteBoth.includes(GUIDES_REFUSAL), show(noteBoth));
+// Z-667 wording: the second sentence of a joined note starts with a capital (the core's words, first letter raised).
+const capital = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+check("a still and a clip together name both sentences, the second capitalised",
+  noteBoth !== null && noteBoth.includes(imagesRefusal("ltx25_uncensored")) && noteBoth.includes(capital(GUIDES_REFUSAL)) &&
+  !noteBoth.includes(". conditioning inputs"), show(noteBoth));
+check("the worker note leads with where the run goes, then the core's reason (Z-667)",
+  noteStill !== null && noteStill.startsWith("Runs on the Python worker, not the native core: " + imagesRefusal("ltx25_uncensored")), show(noteStill));
+
+console.log("\n# the uncensored pair's last-frame title (Z-667 wording)");
+const rackSrc = readSrc(path.join("frontend", "src", "components", "inspector", "ConditioningRack.tsx"));
+check("the pair's shut last-frame title names the pair's own reason, not a family to pick",
+  /startOnly\s*\?\s*"The uncensored LTX pair takes a first frame only; a last frame is not wired for it yet"/.test(rackSrc) &&
+  /const startOnly = family !== null && START_ONLY_FAMILIES\.has\(family\)/.test(rackSrc));
 check("an H3 first frame is taken natively, so it gets no note", workerRouteNote({ mode: "hybrid" }, "h3_fl2va", { still: true, guide: false }) === null);
 check("a legacy route carries no note", workerRouteNote({ mode: "legacy" }, "ltx25_uncensored", { still: true, guide: true }) === null);
 check("no family named, no note", workerRouteNote({ mode: "hybrid" }, null, { still: true, guide: true }) === null);

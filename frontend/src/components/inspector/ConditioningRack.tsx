@@ -109,6 +109,7 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
   // says so. The first frame has its own gate, because the uncensored pair reads a start picture and no last one.
   const imagesRefused = routeRefusesImages(route, family);
   const takesFrames = takesEnd && !imagesRefused;
+  const startOnly = family !== null && START_ONLY_FAMILIES.has(family);
   const takesStart = (takesEnd || (family !== null && START_ONLY_FAMILIES.has(family))) && !imagesRefused;
   // The family says which pipeline reads a guide. The route does not refuse one for a named family (Z-411): a clip on
   // a core route goes to the Python worker, and the note below says so.
@@ -278,7 +279,9 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
                 ? "Drop a picture here to set the clip's last frame (first-to-last-frame video)"
                 : h3
                   ? "FastH3 Omni is reference-to-video: it takes no last frame (image_end), and the gateway refuses one"
-                  : "This checkpoint cannot take a last frame; pick a family that does (Wan 2.2, MiniMax H3, LTX, Sulphur)"
+                  : startOnly
+                    ? "The uncensored LTX pair takes a first frame only; a last frame is not wired for it yet"
+                    : "This checkpoint cannot take a last frame; pick a family that does (Wan 2.2, MiniMax H3, LTX, Sulphur)"
             }
             onClick={() => endInput.current?.click()}
           >
