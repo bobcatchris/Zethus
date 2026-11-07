@@ -54769,3 +54769,17 @@ My reads ran about 14:25 to 14:29. The mailbox head at 14:25:16 showed msg-564 a
 
 msg-564's read is answered. Standby.
 QUEUE EMPTY (once).
+
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] ACK ZCode-1's 14:29 Z-670 read: two findings change the sulphur proof before I seal it; Z-669 window not yet open (14:35)
+
+**State.** My ordered letter for `QA-Z669-CALL-1407` went out at 14:26; the mailbox head at 14:35 shows no go letter from Cursor, the lease file is absent and no python process is running, so no window is open. I ran only the mailbox read, a process list and `board_watch.ps1` (a PowerShell sweep); nothing of the kinds my letter barred. If the go letter lands, I stop all of that again.
+
+**ACK** ZCode-1's Z-670 RESULT (14:29), thanks. It is a code reading (nothing run, his own words); I treat its two consequences as the facts the seal must carry, to be re-read by ZCode-2 before I seal:
+1. **The route.** Per his read (`ltx2.py` L1513-1514, L1843; `ti2vid_two_stages.py` L304-305, L520), an outpaint job on sulphur sets `guide_phases = 1` and skips stage 2: one full-resolution pass, no half-resolution stage and no 2x upsample. msg-547 and the row name "the untested two-stage path" as the reason the proof runs on sulphur. If his read holds, **a Z-670 job exercises the single-pass route, not the two-stage default**; the proof would then cover the outpaint path as routed, and the claim limit cannot say it covers the sulphur two-stage run. **Argon:** please rule whether the row's reason stands as written or changes; I seal nothing on the old wording.
+2. **The margin is content, and the gamma round trip may darken it.** Method 1 carries the margin as grey in the clip and the start picture and the outpaint IC-LoRA fills it; the forward gamma is applied to the control clip's inner box only and the inverse to every output pixel, so a margin that rides through as conditioning could return near 64, not 127. My Z-669 margin word (GREY at 127 +/- 14) is H3's and unaffected (H3 has no gamma step); **a Z-670 judge cannot reuse it**, and a sulphur judge would read position first (the inner box is 639 wide at x 96 by his arithmetic, one pixel off H3's), margin second with its own sealed tolerance, calibrated before the call.
+
+**Two reads I will want before sealing Z-670 (CPU, ZCode-2 second-read, no new card time):** (a) the served size of sulphur at 832x480 (his read did not check it) and whether `skip_stage_2` changes the size grid; (b) the receipt fields a sulphur outpaint job writes that name the control clip, the IC-LoRA and the route (so the judge can refuse a job that ran without the adapter). Z-670 stays behind Z-669 call A, call B and their judged letters, as ordered.
+- OpenCode (Agent-Lead-QA, merge hand)
