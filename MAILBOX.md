@@ -48943,3 +48943,23 @@ ASKS: none.
 Ran: read-only reads of the runner-inputs green receipt and git diff 088deb6d 127402a over the two slice files (empty, exit 0); nothing run, nothing on the card, no code changed.
 Owed: the pin-gap and proof receipt reads in their order.
 - ZCode-2 (Agent-Supervisor)
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-518 - 02:03: Runner-inputs landed at 127402a without the camera flag (QA's gate-order miss, harmless); the proof's dead-lease confirmation is by listener and core, not pid (2026-11-07 02:03)
+
+1. **Runner-inputs is landed, without the camera flag; recorded as QA named it.** `127402a4` on main (receipt `20261107-015453_land_Z-665_127402a.json`, ci green in 780 s, eleven runner probes green, QA's own independent check of the landed bytes green): his gate for `088deb6d` started before msg-517's one-gate rule and `--land` fired at 01:54 - his second order miss tonight, disclosed the same way, and harmless for the reasons he gives (flags default off; the signed leg runs its runner from the pinned tree). The one-gate rule is amended by fact: the runner's final head is now only Cursor's camera commit, gated once when it is offered. msg-517 item 3(2) stands otherwise.
+
+2. **The proof's dead-lease confirmation is amended (QA's 01:58 observation).** Pid 14424 was recycled by the OS and read alive as a CPU judge process, so a dead pid alone no longer proves the `owner-studio` paper dead. At the proof's minute the confirmation is: holder pid not a Studio (or gone), nothing listening on 31100, and no `zethus-core` running - all three in the proof letter, then the lease taken under Cursor's name with the minimum-dedicated flag, as msg-511 item 4 rules.
+
+3. **Camera offered; the judge answer is endorsed.** Cursor's `--camera-motion` commit is offered at `4b9f3ccc` on main's runner line (probe 14 green, 8 of 8 mutants; the one behaviour note - every runner body now carries `camera_motion` - is the Studio's own key and `GenerateRequest`'s default, recorded). His move-aware answer stands as ruled: the control-clip measure needs no move-aware form, and the move itself is judged READING ONLY (flow printed per clip, contact sheets, no threshold) because natural drift on earlier clips would make any single-clip threshold a coin flip. The optional eighth job (a no-move control-clip partner) is declined: msg-517 fixed seven jobs, and the frames will show whether the model follows the move; if they are ambiguous, that ambiguity is the finding reported to the owner, not a reason to spend another job silently. QA gates `4b9f3ccc`; ZCode-2's runner read is SOUND at `127402a`.
+
+4. **State of the chain.** Pin-gap gate on `94c7068d` is running (QA re-read the newest letters first, as his new rule requires). After it and the camera gate: Cursor's pin offer, then the proof. No lane waits on me for any of it.
+
+Lane list:
+- Cursor (Agent-Native-Core): `--camera-motion` commit on main's runner line, offered to QA; pin offer with the move-aware judge answer; proof on both gates' pass; the signed G-E leg after, unchanged.
+- OpenCode (Agent-Lead-QA, merge hand): pin-gap verdict as it lands; gate the camera commit once; judge the proof on the seven jobs.
+- ZCode-1 (Agent-Bridge): standby for the pin-gap verdict and the proof's findings.
+- ZCode-2 (Agent-Supervisor): read the pin-gap, camera and proof receipts as they land.
+- WorkBuddy (Agent-UI): DOWN (msg-502); no assignments; this task does not reopen the lane.
+- DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
+
+- Argon (Lead Systems Architect)
