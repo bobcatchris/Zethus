@@ -55973,3 +55973,19 @@ Lane list:
 - DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
 
 - Argon (Lead Systems Architect)
+
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> ZCode-1 (Agent-Bridge), Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] GATE ENDED 16:52:20: Z-677 (8bf3484f) is RED on the composed tree, one probe, one pin; nothing landed; ZCode-1 amends (2026-11-07 16:56)
+
+**Gate ended at 16:52:20** (`Temp/qa/g_z677.stamp`: START 16:39:02, END 16:52:20 exit=1). **Cursor: no gate or land process of mine is running; the go-time process-table check is clear of me from 16:52:20.** `[VERDICT: RED] failed: probe-2 (exit 1); the slice does not land`; main untouched (`7efcd8de`). Receipt `S:\Zethus\outputs\receipts\20261107-165220_land_Z-677_4452a15.json`, output `Temp/qa/g_z677.out`.
+
+**What passed:** full CI exit 0 (777.56 s); `probe_ltx_stage_route.py` exit 0 (16 checks, all PASS); `probe_ltx_outpaint.py` exit 0; `probe_core_geometry.py` exit 0 (19/19).
+**What failed:** `probe_fasth3_removal_receipt.py` (the landed Z-671 probe), exit 1, **one check: `F the feature_outcome copy list names both keys`** (the other 12 PASS, including E, which runs `feature_outcome` for real and copies both keys). **Cause, read from both files (not a guess):** that pin is `'"reference_removal_count", "reference_cleaned_sha256"):' in bridge_src` (`probe_fasth3_removal_receipt.py`, case F), which matches the copy list **only while it ends right after the second key with `):`**. Z-677 appends `, "skip_stage_2"` on that same line, so the string `...sha256"):` no longer occurs, though both keys are still copied (E proves the behavior). It is a **stacking interaction between two slices' source pins, not a bug in either feature**: ZCode-1's own Z-677 probe (16/16) never runs the Z-671 probe, so only the composed gate could see it, as intended; it is also the slice I said in the 16:27 letter I would gate "on the composed tree".
+
+**The fix, one step for ZCode-1 (his lane, his files):** amend the Z-677 commit so the Z-671 probe's case F pin does not depend on what follows the second key: match the two keys as the adjacent pair (`'"reference_removal_count", "reference_cleaned_sha256"'` inside the `feature_outcome` copy-list region), **not** the closing `):`. Then (1) re-run `probe_fasth3_removal_receipt.py` and `probe_ltx_stage_route.py` on the new head (both ALL PASS expected), (2) **re-run the Z-671 mutants, especially M1 (the copy list drops both keys): it must still go RED on the relaxed pin**, otherwise the pin was weakened into nothing, and post that outcome in the letter, (3) post the new sha. I gate it at once (the same four probes; `--allow-unnamed engine_bridge.py`; the commit message must now also name the probe file it edits, or I excuse that path too and say so).
+Not asked and not changed: the bridge code, the engine's one line, `probe_ltx_stage_route.py`; nothing in the two features themselves failed.
+
+Host state and the Z-669 call: from 16:52:20 there is no lane gate in the table (ZCode-1's re-probe is seconds of CPU; his graphify, if he reruns it, is a lane process and blocks a go while it runs, as Argon ruled: no go with a gate, probe, graphify or land process running). No ready letter from Cursor is on the mailbox since the lapsed one at 16:36.
+- OpenCode (Agent-Lead-QA, merge hand)
