@@ -14,7 +14,7 @@ Short on purpose. Read it, do the 3 steps, work.
 | whole project | not one machine |
 
 Every card sits in exactly one lane. Yours is the machine you run on.
-Columns: To Do, In Progress, **Waiting on Owner**, Done, Parked.
+Columns: To Do, In Progress, **Waiting on Owner**, **Ready to Land**, Done, Parked. Ready to Land = finished, not merged yet (`move Z-319 landing`); In Progress is only what someone works on now.
 
 ## Get on (3 steps, once)
 
@@ -60,7 +60,7 @@ Long proof goes in a file; the card holds its path. Over-explaining is the probl
 | my open cards | `list --lane M2` |
 | one card | `show Z-319` |
 | new card | `add --lane M2 --id Z-NNN --title "Core - tile the decode on 30 s clips"` |
-| move | `move Z-319 doing` (or `todo`, `parked`, `done`) |
+| move | `move Z-319 doing` (or `todo`, `landing`, `parked`, `done`) |
 | lane | `lane Z-319 M2` |
 | waits for the owner's word | `wait Z-319 "the one question"` (card goes to the column **Waiting on Owner**, red) |
 | note | `comment Z-319 "Number: 38 s per clip, was 41 s"` |
