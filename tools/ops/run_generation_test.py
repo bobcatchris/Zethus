@@ -22,6 +22,12 @@ produced clip and writes a JSON proof receipt to S:\\Zethus\\outputs\\receipts\\
     given, so a run without them is the request it always was; the receipt's ``conditioning_inputs`` names each by
     name, size and sha256 and never embeds it, and a refused request carrying one leaves a rejection receipt.
 
+    --camera-motion NAME (Z-665) sends ``camera_motion`` with that move, the field the Studio's Director sends. Every
+    run now carries one, ``static`` by default, as the Studio's request always does (the gateway's own default is
+    static too, so a run without the flag behaves as it did; its body gains the key the Studio always sent). A named
+    move is read by the gateway as prompt tokens on the worker route, and a native route takes static only, so any other
+    move sends the job to the worker. Whether the model follows the move is read from the frames, not from this flag.
+
     --base-image BASE.png --mask-image MASK.png repaints BASE under MASK (white = repaint) on an image model that
     can inpaint, sending ``base_image_url`` and ``mask_png`` like the mask editor's Apply. The job is sized to BASE
     (--resolution plays no part), and the receipt checks the result against it: BASE's size, BASE's own bytes
@@ -618,6 +624,9 @@ def image_payload_fields(image: str, image_end: str) -> tuple[dict, dict, dict]:
 GUIDE_MODES = ("V", "VG")                      # GenerateRequest.guide_mode is Literal["", "V", "VG"]; "" is the absent flag
 GUIDE_MODE_DEFAULT = "VG"                      # what the Studio sent with frames in the Z-665 capture
 GUIDE_FRAMES_MAX = 64                          # main.py MAX_GUIDE_FRAMES: a control clip travels as at most this many sampled pictures
+CAMERA_MOTIONS = ("static", "pan_left", "pan_right", "tilt_up", "tilt_down", "zoom_in", "zoom_out", "roll_cw", "roll_ccw",
+                  "orbit_left", "orbit_right")   # GenerateRequest.camera_motion's own list (main.py, the Director's moves)
+CAMERA_MOTION_DEFAULT = "static"                 # GenerateRequest.camera_motion's own default, and what the Studio sends when no move is chosen
 PICTURE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp")
 VIDEO_KINDS = {".mp4": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime"}
 
@@ -1152,6 +1161,7 @@ async def run(args) -> int:
         payload["frames"] = args.frames
     if args.cfg is not None:
         payload["cfg"] = args.cfg
+    payload["camera_motion"] = args.camera_motion             # Z-665: the Director's move on every run, static unless named, as the Studio sends it
     payload.update(denoise_payload_fields(args.denoising_strength))
     payload.update(step_cache_payload_fields(args.step_cache, args.step_cache_strength))
     if args.rgba:
@@ -1783,6 +1793,10 @@ def main() -> int:
     ap.add_argument("--continue-video", default=None, type=parse_video_file, metavar="PATH",
                     help="Z-665: a start video (MP4, WebM or MOV) sent as continue_video_b64, the field the Studio's Continue video panel sends; the "
                          "receipt names it with its size and sha256, never embeds it; absent: nothing is sent")
+    ap.add_argument("--camera-motion", default=CAMERA_MOTION_DEFAULT, choices=CAMERA_MOTIONS, metavar="NAME",
+                    help=f"Z-665: the camera_motion the request carries, the field the Studio's Director sends on every run ({', '.join(CAMERA_MOTIONS)}); "
+                         f"default {CAMERA_MOTION_DEFAULT}; the gateway reads a move as prompt tokens on the worker route and a native route takes "
+                         f"{CAMERA_MOTION_DEFAULT} only, so any other move sends the job to the worker")
     ap.add_argument("--base-image", default="", metavar="PATH",
                     help="inpaint: the picture to repaint, sent as base_image_url (with --mask-image); the job is sized to it, "
                          "and the receipt checks the result against it")
