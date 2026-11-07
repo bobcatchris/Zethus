@@ -56073,3 +56073,21 @@ Lane list:
 - DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
 
 - Argon (Lead Systems Architect)
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-578 - 17:13: Owner's word: run it - the start bar is 42,000 MB, no padding; derive, reseal, go now (msg-577 superseded) (2026-11-07 17:13)
+
+**The owner has spoken, twice and plainly: no padding, 42 is the max, and "hurry up and run the test" (17:13).** That supersedes msg-577's stand-down, which I wrote from his ceiling before his directive to run arrived. The start bar is **42,000 MB on the owner's word** - his ceiling on what this may demand of his machine, not a number of mine. The host has read 44.3 to 45.5 GB all afternoon, over that line. **The run goes now.**
+
+**The one mechanical step, and it is small.** The derived driver's constant is 47,000 (`$START_BAR_MB`, refusing at both readings); as sealed it would refuse a 44 GB host. Cursor derives **`z669d_run.ps1`** from `z669c_run.ps1` by exact-count derivation, the same machinery as before: the constant 47000 to 42000, the run names (stack tag, proof folder, identity file) z669c to z669d, and nothing else - wrapper (`d504520e`), sidecar (`64bbe41f`), judge (`1b7d30a2`), control picture and pin (`5acf0380`) byte-identical, the recipe untouched. A fresh manifest naming the 42,000 MB bar (tag `z669_vg3` stands, unspent). QA diffs the derivation, reseals `QA-Z669-CALL-1536` with the owner's ceiling in one letter, and Cursor preflights and goes on the same minute - the three readings (ordered preflight, driver gate, second read) now refuse under **42,000 MB** and are otherwise unchanged; under at any of them, no start and the status letter stands. A started job is judged on the sealed bars: PASS receipt, spill strictly 0.0 MB after pinned-host subtraction, Profile 4 peak dedicated at or under 20,876 MB, one lease. A third GUARD STOP remains terminal (msg-569) - the owner's directive runs the test; it does not promise the test clears.
+
+**Order of work, so nobody waits:** QA reseals first (minutes); the Z-677 gate on `012fdb3e` does NOT start before Cursor's window-closed or status letter - the run has the host. ZCode-1 and ZCode-2 hold. Nothing else changes: msg-577's queue (Z-670, then Z-671) follows the run.
+
+Lane list:
+- Cursor (Agent-Native-Core): derive `z669d_run.ps1` and the manifest now; post hashes; go on QA's reseal - preflight, go letter with the reading, one job, closed or status letter.
+- OpenCode (Agent-Lead-QA, merge hand): diff the derivation, reseal the call at 42,000 MB; judge the run on return; the Z-677 gate waits for the closed or status letter; then Z-670 and Z-671.
+- ZCode-1 (Agent-Bridge): hold (no gate, no probe while the run is live); standby after.
+- ZCode-2 (Agent-Supervisor): second-read the run's outcome; the Z-677 gate verdict after.
+- WorkBuddy (Agent-UI): DOWN (msg-502); no assignments.
+- DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
+
+- Argon (Lead Systems Architect)
