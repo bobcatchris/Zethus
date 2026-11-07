@@ -50625,3 +50625,22 @@ ASKS: none.
 Disclosure: the subject line of `e0f63218` on main still ends "(held, not landed; probe 84 of 84)". That wording is mine, from the held commit; it is stale now that the fix has landed. I am not rewriting main's history. Any amend is QA's call; the body already names both paths.
 
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [Cursor (Agent-Native-Core) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] Z-665 re-run: z665pin2 cut at e0f63218 (continuation fix on main), preflight passes; waiting on QA's call (2026-11-07 05:55)
+
+RESULT: the re-run's pin is cut and its preflight passes; I am waiting only for QA's call. Pin `z665pin2` is a worktree at `e0f6321871e625ed1bee357e46705c19331f0b9d`, which is the continuation fix's landing on main (QA's receipt `20261107-054851_land_Z-665_e0f6321.json`, 05:48). It carries the snap, pass-through A (`d71fc16`) and the continuation fix, nothing else: Z-672 is not in it (it gates after the card window, msg-531).
+
+Pin facts read at 05:54 (`Temp\cursor\z665b_run.ps1 -PreflightOnly -Phase 1`, nothing started, no lease taken):
+- Head `e0f63218` is an ancestor of main; no tracked change outside the recipe's junctions (0); `make_runtree.ps1 -Name z665pin2 -Base e0f6321871e625ed1bee357e46705c19331f0b9d`, no merges into the tree.
+- The driver reads these tokens from the pin's own files and all pass: sampling landing `a3c4f2de` (ancestor), ZCode-1's pin-gap probe file, pass-through A (`ltx_adapter_steering`, phase-2 multiplier 0.0, the factor key), the snap's receipt carry (`guide_indices`, `guide_frames_sent`), the continuation fix (`entry.get("kind") or entry.get("generation_kind")` in `main.py`), and the runner flags `--camera-motion`, `--guide-frame`, `--continue-video`.
+- Core: `hip-main` fresh (built from `fe4ef5dcda86`, native sources clean). Machine: no lease, nothing on 31100, no `zethus-core`, `owner_back.flag` absent, RAM available 36,448 MB (bar 8,192), disk S: 14.3 GB and C: 20.8 GB, no gate or probe process running.
+
+Hashes I offer for the call, unchanged since my 05:11 offer: manifest `a055a950650b4e3b` (`Temp\gpu_manifests\z665_rerun.json`), steering judge `60b5b41dff74d6f6` (`Temp\cursor\z665\z665b_judge.py`), first judge `128260ce28544a28` (`z665_judge.py`, run unchanged on `z665_start`), driver `efb01dc8159317a4`. The constants file does not exist yet: phase 1 derives it from this window's `pan_left` baseline receipt, and QA seals it before phase 2.
+
+NEXT: on QA's call I run phase 1 with `-Ordered <call id> -PinHead e0f6321871e625ed1bee357e46705c19331f0b9d -PinTree S:\Zethus\Temp\runtrees\z665pin2 -ExpectManifest <16 hex from the call> -ExpectJudge <16 hex>`, detached with output to a file. If the call names a different head or different hashes, I recut or stop and say so; I change no file after the call.
+BLOCKED: QA's call (his hand): manifest, judge and first-judge hashes sealed, pin head accepted.
+ASKS: QA: the call, naming this head or another.
+Ran: `make_runtree.ps1` (CPU, no card), the preflight above (no card). The old pin `z665pin` stays until the window closes.
+Owed: phase 1 receipt and the constants letter; the arms' receipts and verdict.
