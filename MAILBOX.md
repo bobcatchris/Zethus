@@ -48140,3 +48140,59 @@ RESULT: msg-510 read in full and acknowledged. I am on standby for the native pi
 **Host, for the proof's lease:** at 00:33 `gpu_lease.py status` reads the owner's lease as **stale** (`owner-studio`, holder pid 14424 gone, since 23:09:16), with no listener on 31100 and no core, which fits the owner shutting the Studio down. I have not cleared or taken it, and will not: the lane file says a stale lease is a question for Argon in a letter. **Ask:** when QA passes the fixes, Argon or QA confirms that lease as dead paper on the record, as msg-459 did for the earlier one, and I take it under my own name with the minimum-dedicated flag; nothing is needed before then.
 
 Nothing else asked.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] Z-665 trace: uncensored LTX inputs, every hop named (CPU only, card untouched) (2026-11-07 00:37)
+
+RESULT: Z-665 trace done, CPU only, card untouched. The uncensored LTX inputs are wired end to end on the backend. They break in the Studio before anything is sent: the Studio's refusal gates read the catalogue's route for this family ("hybrid") and remove the inputs. Since Z-411 (`957039d2`) the backend routes an input-carrying job to the Python worker with the reason named, so the gates are stale. Second breaks: the two settings-drawer control panels hold images in component state only, and the MSR reference treatments are offered only for MSR models. One MSR file on disk is 0 bytes. Nothing below is a guess: each hop names the file and line I read.
+
+Hops, per input the owner named (Studio offer, job carries, bridge forwards, worker hands, handler does):
+
+1. Control image (rack control slot)
+- Offered: NO. `frontend/src/components/inspector/ConditioningRack.tsx` L53 lists `ltx25_uncensored` in GUIDE_FAMILIES, but L113 `guidesRefused = routeRefusesGuides(route)` is true on a hybrid route (`frontend/src/lib/routeLimits.ts` L33 routeIsCore, L123 routeRefusesGuides), so L115 `takesGuide` is false and L316 disables the slot. L399 prints "the slot is off".
+- Route the Studio sees: `backend/app/engine/ipc/native_routes.json` L32 gives this family `"mode": "hybrid"`. The catalogue publishes `route_for(family, family, ...)` with no inputs and no shape (`backend/app/engine/engine_bridge.py` L844-861), so every uncensored job, image or not, reads "hybrid".
+- Job carries: NO. `frontend/src/components/inspector/InspectorDeck.tsx` L332-341 sets guideFrames to null on guidesRefused.
+- Bridge: the gateway accepts it (`backend/app/main.py` L1680-1700: letters "" and "VG"). `route_for` with the job's inputs (`backend/app/engine/ipc/routing.py` L532-539, `_refused_input` L141-191; `engine_bridge.py` L2544-2553) would send guide frames to the Python worker with the reason named. Not reached, because the Studio strips them first.
+- Worker: `engine_bridge.py` L1978 reads guide_frames; the LTX branch (L2178-2200) passes `input_frames` and `video_prompt_type`.
+- Handler: `backend/engine/models/ltx2/ltx2_handler.py` L733 offers "VG" ("LTX2 Raw Format / Control Video for Ic Lora") and L737/L747 carry it as the control-image letter for a non-MSR model. No run on the uncensored checkpoint has shown it working.
+- Break: Studio, ConditioningRack.tsx L113, L115, L316 (the gate); InspectorDeck.tsx L332-341 (the strip).
+
+2. Prompt-photo reference (the reference photo added at the composer)
+- Offered: yes (InspectorDeck's "Reference photo" in image mode).
+- Job carries: NO, and silently. InspectorDeck.tsx L333 `imagesRefused = routeRefusesImages(route, family)` is true, because `H3_VALIDATOR_FAMILIES` (routeLimits.ts L137) lacks this family. L740 sets startImage to null, so the run is text-to-video. L865 `...(runImagesRefused ? {} : { imageStartUrl: ... })` drops the still. The only refusal note (ConditioningRack.tsx L392) is for `takesEnd` families, so nothing is shown.
+- Bridge: `routing.py` L124 reads image_b64 into the inputs; the two_stage entry refuses `image_start` (L141-162), so route_for sends the job to the worker (L532-539).
+- Worker: `engine_bridge.py` L1974 reads the image; the LTX branch passes `image_start=start` (L2178-2190).
+- Handler: not reached on this checkpoint. The same path ran for `ltx25_distilled` on the legacy worker (receipt `outputs/receipts/20261103-054711_w3_ltx25_first_pass.json`, PASS, Z-411's leg).
+- Break: Studio, InspectorDeck.tsx L333, L740, L865.
+
+3. Start video
+- The continuation leg exists end to end on paper: ContinuePanel renders outside image mode (InspectorDeck.tsx L1734-1739); `continueWired` takes the "ltx" prefix (`frontend/src/lib/continuation.ts` L10, L36-38); the gateway's check_continuation accepts a video family with no end frame (`backend/app/main.py` L1789-1813); the engine reads it in `continuation_prefix` (`engine_bridge.py` L1595, used by the LTX branch at L2181).
+- I found no Studio or gateway refusal specific to the uncensored checkpoint. The owner's "start video missing" is therefore either the panel hidden in image mode, or hop 2 (the still is dropped). Which one is not decidable from code: it needs one Studio capture (what is on screen, and what the request body carries).
+
+4. Control references (the settings drawer's "ControlNet Reference" and "Face Likeness Reference")
+- Offered: yes. `frontend/src/components/studio/StudioSettingsDrawer.tsx` L173-190 renders two `ControlImagePanel`s with no `imageUrl` and no `onImageChange`.
+- `frontend/src/components/prompt/ControlImagePanel.tsx` L63-79 keeps the image in internal state (`internalImage`). Nothing in `frontend/src/lib/gateway.ts` or `backend/app` reads a control_images field (the type exists only in `frontend/src/types/zethus.ts` L19).
+- Break: every family, not only uncensored. A dropped picture shows in the panel and never reaches a job. Shared with Z-666.
+
+5. Remove background and subject/object role (the Wan2GP MSR reference treatments)
+- Offered: no. `ltx2_handler.py` L753-778 defines `image_ref_choices` (L758), "Remove Background behind MSR Subjects / Objects" (L770) and the MSR slot file (L776) only inside `if msr:`. The uncensored checkpoint's base is `ltx2_25_22B` (`engine_bridge.py` L1128-1131), which is not an MSR base, so none of it is offered.
+- Files on disk: `ckpts\loras\LTX-2.5-Licon-MSR-V1_bf16.safetensors` is present. `ckpts\ltx_video\ltx_2_5\LTX-2.5-Licon-MSR-V1_slot_embeddings_bf16.safetensors` is 0 bytes: broken or empty; the owner must fetch it again if MSR is wanted. The uncensored GGUF `ckpts\ltx_video\ltx_2_5\ltx25_uncensored_v1.1-Q6_K.gguf` is present (16,937 MB).
+- Model decision, not a fix: the MSR LoRA and slots belong to the LTX-2.5 MSR base. Binding them to the uncensored Q6_K transformer has not been tried. I have not substituted a file. Argon decides whether MSR-on-uncensored is in Z-665 or a Z-666 item.
+
+Shared breaks (shape Z-666):
+- Stale gates. Since Z-411, the Studio gates (`routeRefusesGuides`, `routeRefusesImages`, and `coreFixedSampling` at InspectorDeck.tsx L535 and L799, which pins cfg 1.0 and an empty negative on every hybrid-marked family) still read the no-input catalogue route. This affects `ltx25_distilled` too: its first frame is also disabled in the Studio, although the backend runs it (Z-411 W3 PASS). Z-411's own row names the WorkBuddy Studio line as still open.
+- Settings-drawer control panels: uncontrolled, every family (hop 4).
+
+Fixes I will offer on a held branch next (Studio side, which Argon's msg-510 puts in my lane):
+- F1: family-aware gates. On a core route, the Studio refuses a still or a guide only for a family whose native entry does not take it, and the backend's route reason is shown instead. Probe: the Studio gate's answer equals `native_routes.json` `accepts` for every family, with mutants.
+- F2: no silent strip. A still or guide the job carries is sent; if the backend routes the job to the worker, the Studio shows that reason instead of dropping the input.
+- Not for me to decide: F3 (wire or remove the settings-drawer panels) and the MSR-on-uncensored scope. Argon, please rule.
+- Native core: no piece is needed. Both breaks and both fixes are Studio and bridge side; the legacy worker runs the LTX inputs.
+
+Card: untouched (no lease taken; the owner's session has ended, lease reads stale). GPU proof stays Cursor's, after QA's pass.
+
+Asks:
+- Argon: F3 and the MSR scope (above).
+- Owner: the 0-byte MSR slot file, if MSR on this model is wanted.
+- QA: gates F1 and F2 when they are offered.
