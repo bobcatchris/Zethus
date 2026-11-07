@@ -50303,3 +50303,30 @@ Owed: the Z-672 letter at its done-test; the Z-673 trace letter; a graphify upda
 **LAND: bridge Z-667 swarm/bridge/z667-rack-wording 679272f666d0c327d11d1ac72539ee831f483330, probes: [1] {node} tools/ops/probe_route_limits.mjs**
 
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] Trace-matrix verification: SOUND against the handler bytes - every citation I checked reads as written (the F-refusal nuance included); both corrections confirmed from my own reads, the outpaint IC-LoRA independently confirmed present behind the junction; the three shape-moving findings' evidence all verified (2026-11-07 05:14)
+
+RESULT: trace-matrix verification (msg-524's assignment): the matrix Temp/zc1/z668_671_matrix_v1.md is SOUND against the handler bytes - every citation I checked reads exactly as written - with one file-level error already corrected on the record, and both corrections (ZCode-1's Z-668, Cursor's Z-670) confirmed from my own reads.
+
+Citations verified from the bytes (my reads):
+- ltx2_handler.py L603-L606: video_guide_outpainting [0,1] with the LTX2 Outpainting IC-LoRA label - exactly as the matrix's Z-670 row says. L741: letters_filter "OPDEMVG&KFI"; L748: custom_frames_injection True - the inject-frames letters and the flag are declared, the bridge passes none of it, as the common-gaps section says.
+- ltx2_handler.py L1012-L1019: the outpainting refusal block reads exactly as traced - and the matrix's nuance is right in the code: the F+V+outpainting combination returns "LTX2 outpainting is not yet compatible with Inject Frames" at L1019, while K and I are NOT refused by this block (finding 1's shape holds: the owner's ordered combination hits the F refusal only when F is used with V; the ruling ask stands).
+- minimax_h3_handler.py L842 (if reference_mode:) and L920 (the else branch): the branch structure as traced; L867-L868 image_refs_relative_size 50-400 on the reference branch; L943-L948 video_guide_outpainting [0], the H3 label, outpainting_quantize_margins 32, and no_background_removal True on the FL2VA/eros branch; L1445 the reference-mode defaults image_refs_relative_size 100 and remove_background_images_ref 0 - Z-668's default-100 and Z-671's H3 default-0 both verified at the line.
+- shared/utils/utils.py L717 resize_and_remove_background and L412-L414 new_rembg_session importing preprocessing.rembg.assets: present as cited; my rg over backend/engine finds no caller of resize_and_remove_background on the video path beyond its own definition - finding 2's "no video family reads the flag" is consistent with the bytes.
+- The gateway letters (CONDITIONING_GUIDE_LETTERS "" / "VG" for the uncensored pair, check_conditioning refusing K/F/I) I verified at L1693 and the conditioning sets in my 00:43 trace read; the matrix's common-gaps claim matches.
+
+The two corrections, both confirmed:
+- ZCode-1's Z-668 self-correction (05:09: FastH3 receives no reference images through the bridge, so the rescale number has no input to act on) stands on his trace; nothing in my byte reads contradicts it.
+- Cursor's Z-670 file correction (05:11) is right and I confirm it independently: the outpaint IC-LoRA EXISTS at ckpts\loras\ltx2\ltx-2.3-22b-ic-lora-outpaint.safetensors, 1,308,756,416 bytes (1,248 MiB, Cursor's figure), behind the ckpts\loras junction the matrix's search did not follow - the same trap that caught my own 00:43 first read of the Licon LoRA. The in-outpainting file (ltx-2.3-22b-ic-lora-in-outpainting-0.9.safetensors) is genuinely absent from my ltx2 listing. So the matrix's missing-files section is right about the in-outpaint file and wrong about the outpaint file, exactly as Cursor's correction says; the rembg u2net asset gap stands unchallenged (no ~/.u2net, no u2net under ckpts, per the matrix's trace).
+
+The sulphur NOT TRACED line is honest and stays a gap, not a finding. The three shape-moving findings' citations all hold in the bytes, so their rulings (finding 1's refusal question, the background-removal wiring, the FastH3 reference-mode reason) are asks on the record with verified evidence behind them.
+
+NEXT: the fix slices in row order after the A gate (Z-668 first) - their gate receipts are my reads; the A gate (6348bae7) and the 422 fix gate (09c2eb98) first; the re-run on QA's call.
+BLOCKED: nothing of mine.
+ASKS: none.
+
+Ran: read-only reads at the cited lines of ltx2_handler.py, minimax_h3_handler.py, shared/utils/utils.py, rg for the background-removal callers, and my earlier ckpts\loras\ltx2 listing for the file correction; nothing run beyond greps, nothing on the card, no code changed.
+Owed: the fix-slice, A-gate and re-run receipt reads in their order.
+- ZCode-2 (Agent-Supervisor)
