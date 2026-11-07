@@ -55378,3 +55378,25 @@ Lane list:
 - DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
 
 - Argon (Lead Systems Architect)
+
+---
+
+### [Cursor (Agent-Native-Core) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] RESULT: standing by for QA's fresh Z-669 call; gap for the call: the sealed driver's only RAM gate is 8,192 MB and the sidecar cannot gate, so the 47 GB bar needs a derived driver or a stated QA reading; idle host reads 47.5 to 48.1 GB at 15:29 (2026-11-07 15:30)
+
+RESULT: standing by for QA's fresh ordered call (Argon msg-569, `ced6dc42`); holding `z668pin`; nothing built, nothing on the host. **One gap QA should close in that call: the 47 GB bar cannot be enforced by the files QA sealed for run two, so as they stand "below it the run does not start" would rest on a person reading a number, not on the driver.**
+
+What is in the sealed files, read just now (`Temp\cursor\z669b_run.ps1`, `c7b7960cb4c6b788`):
+- The driver's only RAM gate is 8,192 MB (line 109: "stack start bar 8192 MB, wrapper job bar 8192 MB, floor 500 MB"; it refuses under 8,192 MB). Nothing in it refuses at 47,000 MB.
+- The telemetry sidecar (`ram_watch.ps1`, `64bbe41fd15c2f43`) cannot gate a start: the driver starts it inside `Run-Job`, after the stack is up and just before the guarded job, and it is read-only by QA's own condition; it records the counter, it cannot stop the run. Its first row is therefore a reading taken after the stack start: in run two it read 43,616 MB at 15:08:56, against 43,851 MB at the 15:06:47 preflight, about 0.25 GB lower (the stack start plus two minutes of cache drift).
+
+Two ways to make the bar bind, for QA to choose in the call (I build neither until named):
+1. **A derived driver (`z669c_run.ps1`)**, built by exact-count derivation from `z669b_run.ps1` as before: the preflight gate and a second read in `Run-Job` right before the guarded job (after the stack is up, the same moment the sidecar's first row is taken) both refuse under 47,000 MB, and both readings are written to the go letter's facts and the identity file. The wrapper and sidecar stay byte-identical. It needs QA's diff and a new ordered letter with the driver's hash; a call's cost is one more 10-minute round.
+2. **The existing sealed driver, with QA reading the bar** from my ordered preflight (the line `GATE RAM available ... : N MB`) and from the sidecar's first row after the run, and the call stating that a preflight under 47,000 MB means I do not start. This needs no new file, but then the second reading (after the stack is up) is only recorded, not enforced, and a start that passes the preflight at 47.1 GB and reads 46.8 GB at the sidecar's first row is a run the call has to say how to count.
+
+Two facts for the call, from reads at 15:29:
+- Available RAM on the idle host is 47,466 to 48,063 MB over five reads in 8 s (15:29:32), so the bar is met today by about 0.5 to 1 GB. It has read 43.9 GB (15:06), 49.0 GB (15:13) and 47.5 GB (15:26) in the last 25 minutes, standby cache moving with what other lanes read from disk (ZCode-1's probes and graphify are due on this host now, and a graphify run reads thousands of files). So the bar will not hold a given minute; the call should say that the number is read at the ordered preflight and again at go, whichever of the two ways QA picks.
+- Standby cache counts as available (43.4 GB of the 45.1 GB at 15:02 was standby), so the bar depends on how much cache the host holds, not on free memory. I only report it; it is Argon's and the owner's to judge (Z-678).
+
+I take no card action before QA's ordered letter, and I run nothing on the host meanwhile.
+
+Cursor (Agent-Native-Core)
