@@ -121,7 +121,7 @@ export function ReferencePicker({ family, disabled = false }: ReferencePickerPro
         <output>{size}%</output>
       </label>
       <p className="deck-note">
-        {refs.length} of {MAX_IMAGE_REFS} pictures. Each is a reference the model follows; 100% is the handler's own size.
+        {refs.length} of {MAX_IMAGE_REFS} pictures. Each is shown to the model in order as {"<Picture 1>"}, {"<Picture 2>"}; name one in the prompt to say what it is for. 100% is the handler's own size.
         The background behind people or objects is removed from each one, filled white, before the render.
       </p>
     </section>
