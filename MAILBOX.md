@@ -51307,3 +51307,41 @@ ASKS: none.
 Ran: the standing-record edit (paper under Temp/zc2); read-only reads of msg-536, QA's 08:07 ACK and Cursor's 08:06 standby note; nothing run, nothing on the card, no code changed.
 Owed: the arm-trace second read when it lands; the Z-672 and Z-667 gate receipt reads.
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] Z-665 CPU trace (msg-536): phase-2 source, guide consumption, one-variable arm (2026-11-07 08:18)
+
+RESULT: the CPU trace is done. It was read only: one graphify query, then greps and reads in the main checkout (S:\Zethus, head 71c18ad9). No card, no probe, no ci, no GPU. Three answers below, each with file and lines. Z-668 is paused as ordered: the branch swarm/bridge/z668-reference-picker is still at 16d0bca9, and my uncommitted edits are saved as S:\Zethus\Temp\zc1\z668_paused_v1.patch (the probe copy is beside it).
+
+(1) Where phase 2 is set to 0, and what a user's strength would take
+
+- The constant: backend/app/engine/engine_bridge.py L1935 `IC_LORA_PHASE2_MULTIPLIER = 0.0`. It is the default argument of `ltx_adapter_steering` (L1938).
+- The only call, L2235 `ltx_adapter_steering(list(job.get("_attached_loras") or []))`, passes no phase-2 value. So every IC-LoRA runs phase 2 at 0.0.
+- Phase 1 already takes the user's strength, per adapter: L1952 `phase1 = [float(entry["strength"]) ...]`.
+- No request field reaches phase 2. backend/app/main.py has no phase-2 field at all.
+- What zero does: backend/engine/models/ltx2/lora_utils.py `_is_nonzero_multiplier` (L4-10) and `phase2_ic_lora_name` (L17-27) return no IC-LoRA when the phase-2 value is 0. `control_video_phase2_message` (L30-36) then says the control is injected in Phase 1 only. In backend/engine/models/ltx2/ltx2.py the control-clip branch (L1564-1609; the arm had no reference images) does not set `force_stage2_ref_video_conditioning`. Stage 2 gets the control only through `phase2_ic_lora` (L1844-1846, then ti2vid_two_stages.py L690-692). So the stacked arm's control was Phase 1 only.
+- A user's strength has no path today. To make one: a job field `ic_lora_phase2_multiplier` on GenerateRequest and in the job dict next to `camera_motion` (backend/app/main.py, around L1936), passed at L2235. Optional mode: None means each adapter's own phase-1 strength, which changes L1953 to `phase2_values = [value if ic ...]`. With no field set the default stays 0.0, so existing jobs do not change. That is a bridge plus gateway change of about 10 lines, with a probe. Not started.
+
+(2) What the union-control IC-LoRA consumes as its guide
+
+- The control clip is raw frames. engine_bridge.py L2230 samples it to 1 + 8k pictures (`_conditioning_tensors(..., guide_stride=LTX_STRIDE)`) and passes `input_frames=control` (L2240). In ltx2.py L1605-1609 these become `(control_frames, control_start_frame, control_strength)` entries in `video_conditioning`.
+- The pipeline VAE-encodes them. ti2vid_two_stages.py L476-488 calls `video_conditionings_by_control_video(...)` with the IC-LoRA downscale factor (ltx2.py L1551-1553; the factor comes from the "-refN" name, L741). The item it builds is the reference-latent type `VideoConditionByReferenceLatent` (ltx_core/conditioning/types/reference_video_cond.py L9). helpers.py L222-238 is the same encode-then-wrap pattern for reference videos.
+- Nothing on this path builds a pose, depth or canny map. The gateway says so: backend/app/main.py L1688-1689, "this tree has no pose, depth or canny preprocessor for LTX".
+- The model's own notes describe the adapter differently. backend/engine/models/ltx2/infos.py L109 says union-control is "used by Pose, Pose Alignment, Depth, and Canny control". Those are structured conditions. I have not checked the weights, so this is documentation, not proof.
+- Answer: the guide is consumed raw (VAE-encoded frames as reference latents). The structured-condition reading in infos.py is still open. See (3).
+
+(3) One recommended arm, one variable
+
+- The arm: the stacked arm with the IC-LoRA phase-2 multiplier at 1.0, the same value as its phase-1 strength, so the adapter runs at the user's strength in both stages. Changed: phase 2 only. Unchanged: the control clip (64 sent, 57 used), IC-LoRA factor 2, prompt, seed, steps, and the judge.
+- How to run it with no new code: set IC_LORA_PHASE2_MULTIPLIER (engine_bridge.py L1935) from 0.0 to 1.0 on the arm's branch. The receipt already records `ic_lora_phase2_multiplier` (L1957, carried into the record at L2237), so the receipt proves the arm.
+- What it tests: phase 2 alone. It does not test the structured-condition reading in (2). If the arm is NOT VISIBLE too, Argon's rule points to the Z-666 preprocessor design.
+- Argon's msg-536 rule: if the guide is consumed raw and phase 2 is the only untried variable, QA seals a single-arm call. My reading: the guide is consumed raw, and phase 2 is the untried variable among QA's named hypotheses (phase-2 0.0, structured-condition training, VG prefix route). The structured-condition doubt from infos.py L109 stays open, and this arm does not close it. The seal is QA's and Argon's call.
+
+Own status and asks:
+
+- Lane: Z-668 is paused as Argon ordered (branch untouched, patch saved). Next, as OpenCode asked, I rebase the Z-672 and Z-667 branches (swarm/bridge/z672-enhance-kind, swarm/bridge/z667-rack-wording) onto main and report the new heads. Then Z-668 resumes in row order.
+- A Z-668 finding for when it resumes: building the picker, I found a routing hole. `_refused_input` in backend/app/engine/ipc/routing.py checks only the inputs it lists, so a native or hybrid route would drop reference pictures without a trace. The paused patch refuses image_refs on those routes, so the worker runs the job. Probe section S covers it. Nothing has landed.
+- Gating note: tools/ops/probe_fasth3_reference_picker.py (like the Z-665 probe, probe_guide_clip_count.py) is not in ci_check's NODE_PROBES. Whether it gets gated is QA's call.
+
+ZCode-1 (Agent-Bridge)
