@@ -95,6 +95,19 @@ def dig(obj, path: str, default=None):
     return cur
 
 
+def stage2_tokens_of(res) -> int | None:
+    """The stage-2 video token count a completion ran with. The gateway's bank plan carries it for a family with a demand curve (the distilled one);
+    a family without one (the uncensored one) gets a flat plan with no count, so the core's own reading stands in: the latent it decoded
+    (decode_tiling.latent: frames x height x width, the stage-2 latent in the pipeline's own units)."""
+    planned = dig(res, "bank_plan.tokens")
+    if planned is not None:
+        return planned
+    latent = dig(res, "decode_tiling.latent")
+    if isinstance(latent, dict) and all(isinstance(latent.get(k), int) for k in ("frames", "height", "width")):
+        return latent["frames"] * latent["height"] * latent["width"]
+    return None
+
+
 def sha256_file(path: Path) -> str | None:
     if not path.is_file():
         return None
@@ -530,8 +543,8 @@ def judge(legs: dict, session_dir: Path, references: dict[str, dict], reference_
               and int(res.get("audio_samples") or 0) > 0 and res.get("produced_media") is True,
               f"{res.get('width_out')}x{res.get('height_out')} {res.get('frames_out')}f {res.get('codec')} {res.get('audio_samples')} samples")
         v.add(4, f"{job['id']}: the stage-2 token count is the workload's and inside the ceiling",
-              dig(res, "bank_plan.tokens") == served.get("stage2_tokens") and (dig(res, "bank_plan.tokens") or 10 ** 9) <= bounds.get("stage2_tokens_ceiling", 0),
-              f"{dig(res, 'bank_plan.tokens')} tokens")
+              stage2_tokens_of(res) == served.get("stage2_tokens") and (stage2_tokens_of(res) or 10 ** 9) <= bounds.get("stage2_tokens_ceiling", 0),
+              f"{stage2_tokens_of(res)} tokens")
         clip = job.get("clip") or {}
         on_disk = Path(str(clip.get("path") or ""))
         v.add(4, f"{job['id']}: the clip is on disk, whole, the size the result says and the digest the record says",
@@ -2283,6 +2296,16 @@ def self_test() -> int:
             helper_fail("encode_total_ms: a mapping of the two stages' milliseconds is summed, a number is itself, anything else is nothing")
         else:
             print("  helper ok: encode_total_ms sums the two stages' milliseconds of a mapping, reads a number as itself and anything else as nothing")
+        # the stage-2 token count: the bank plan's when it has one, else the latent the core decoded (a family with no demand curve), else nothing
+        extra_faults += 1
+        if (stage2_tokens_of({"bank_plan": {"tokens": 3744}}) != 3744
+                or stage2_tokens_of({"bank_plan": {"rule": "flat"}, "decode_tiling": {"latent": {"frames": 9, "height": 16, "width": 26}}}) != 3744
+                or stage2_tokens_of({"bank_plan": {"rule": "flat"}}) is not None
+                or stage2_tokens_of({"decode_tiling": {"latent": {"frames": 9, "height": 16}}}) is not None
+                or stage2_tokens_of({"decode_tiling": {"latent": {"frames": 9.0, "height": 16, "width": 26}}}) is not None):
+            helper_fail("stage2_tokens_of: the plan's count, the decoded latent's product when the plan has none, nothing when neither is readable")
+        else:
+            print("  helper ok: stage2_tokens_of reads the plan's token count, else the decoded latent's frames x height x width, else nothing")
         # the text baseline of version 4 is version 3 with its numerics named, and nothing else changed (the plan, the workloads, the bounds, the route)
         extra_faults += 1
         v3_doc = json.loads((REPO / "tools" / "baselines" / "ltx25_distilled_sm120_v3_coretext.json").read_text(encoding="utf-8"))
