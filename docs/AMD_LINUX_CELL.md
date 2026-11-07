@@ -326,6 +326,31 @@ changes and has not been run through to a clip. The fast sharp 4x upscaler needs
 What this does not show: that any H3 clip is good (22 frames, nothing compared with anything), the 175-frame clip of the NVIDIA cell's FastH3 claim, a cancel on the worker route, Veda attention against anything, FL2VA at its product size, the `ltx25_uncensored` family (its Q6_K checkpoint is not on this machine),
 Wan or the image families, and any speed. It does show that nothing the page offers for the families whose files are here is stopped by the card, except through the upscalers' two engine defects.
 
+**The same tool again, the evening of 2026-11-06 (tree `0052f2ca`, clean, four stacks: the cell now claims FastH3 and the two upscaler defects are fixed).** A smoke again (a PASS is a clip of the size asked for, not a good clip, not a claim); the rows
+that moved against the table above:
+
+| request | where it ran | result |
+|---|---|---|
+| LTX spatial x2 upscaler, 25 frames 512x320 to 1024x640 | the worker | **PASS**, 9.0 s, board peak 13,474 MiB (the desktop's 519 included; the guard's bar is 13,986) |
+| LTX temporal x2 upscaler, 25 frames to 49 at 512x320 | the worker | **PASS**, 3.0 s, 5,983 MiB |
+| FastH3 8 steps, 832x480, 22 frames | **the core** (hybrid; before the claim: the worker) | 56.1 s, h264 and AAC, 5,137 MiB (6,980 on the worker) |
+| FastH3 with a first picture | the core | 50.1 s, first frame 31.8 dB against the picture (31.8 on the worker), 5,360 MiB |
+| FastH3, 480x832 | the core | 44.1 s, 5,331 MiB |
+| FL2VA text only, and with a first and a last picture | the worker | PASS both, 391.7 s and 379.7 s (85.1 s and 82.1 s in the morning); the frames resemble the pictures at 16.6, and 14.5 dB, the same figures as the morning's |
+| LTX 2.5 with a first picture, 832x512, 65 frames | the core | 55.2 s (37.1 s in the morning), first frame 35.0 dB as before |
+| LTX 2.5 text to video 832x512 65 frames, and 512x832 121 frames | the core | 40.1 s and 57.1 s, 9,535 and 9,750 MiB (the first stack's first job) |
+| Prompt+ text, and with the picture | the worker | 97 words in 24 s and 110 words in 45 s, the picture's rewrite names the bicycle |
+
+Three things in it. **The upscaler repair is proven live**: `dd8b2202` (the loader's keyword and the clip's dtype) turns the two upscalers from a failure into clips of the size asked for, on this card, through the page's own route; nothing was judged about the clips' content (not looked at, no reference), and the NVIDIA branch took the same commit (`32e02ce1`) but has not run it on its card.
+**The smaller FastH3 clips run on the core.** The cell's route entry sends every FastH3 job under its token ceiling to the core, and only the 175-frame clip had been judged there: the entry says that no smaller clip had run on the core. Three smaller shapes have now, to a clip with sound each, with the board peaking at 5.1 to 5.4 GiB; that is a smoke, not a claim, and it
+does not make them judged (the claim is the one clip, §2.11; there is no memory model for the cell). **The FL2VA jobs took 4.6 times as long as in the morning for a reason that is the host's.** The worker reads the model from the disk every step when the page cache no longer holds it: during the job the worker read 11.4 GB in 10 s (1.1 GB/s) with the host's I/O pressure at about 21 %, the card was 16 to 25 % busy at its lowest clock, and the steps took 17 s each (the whole job took 85 s in the morning). The morning's stack had run the FL2VA jobs early, with the cache warm from them; this one ran
+them after the LTX and FastH3 jobs had filled the cache with their own files (38 GB of cache on a 62 GB host). The clips are the same (the picture figures are equal). The LTX job after them (55.2 s against 37.1 s) paid the same price once for its weights.
+
+**Two experiments on the LTX linears and the attention, one job each, so a direction and not a measurement.** (1) `ZETHUS_LTX_LINEAR=w8a8` (the opt-in; a serving stack passes the variable to the core, a plan session removes it; the stack's record `Temp/linux_cell/20261106-184655/legs.json` names it in `stack_env`, the default stack's `20261106-184322` has none) gave different bytes (video and audio md5 differ from the W8A16 run) and 36.1 s against 40.1 s (65 frames) and 53.1 s against 57.1 s (121 frames): about 4 s, 7 to 10 %.
+That is what the GEMM bench says it should be: at FastH3's shapes (20,904 rows) rocBLAS runs bf16 at 92 to 95 TFLOPS and int8 at 169 to 177 TOPS on this card (`20261106-184154_amdtp1_hip_gemm_bench_test_pass.json`, 1.85 times; the 5070 Ti's int8 is 3.5 times its bf16 with the same bf16 rate), which is 9.5 s a FastH3 step of GEMM in bf16 against 5.2 s in int8, and an LTX clip's GEMMs are a part of the job, not all of it. W8A8 stays opt-in on this cell: a 4 s gain does not pay for
+changing every clip's bytes and judging the six-job plan again (the NVIDIA cell took 20 %). Say so if you want it as the default. (2) `ZETHUS_LTX_ATTENTION=flash` (stack `20261106-184944`) **fails**: the connector (heads of 64 channels) is the first stage to ask the backend for FLASH_ATTN and the HIP plugin has none for 64-channel heads, so an explicit request is an error that says so (`the fused attention was asked for, and the backend has no FLASH_ATTN for BF16 activations and heads of 64 channels`).
+The video stream's heads are 128 wide, which the plugin does take (FastH3 uses it), so the fused kernel for the transformer is a matter of letting `Auto` take it on gfx1201 and fall back stage by stage as it does on NVIDIA; that is not done and not measured.
+
 ### 2.11 FastH3 Omni on the core: the cell's second claim (2026-11-06)
 
 The owner asked for parity with the 5070 Ti (AMD mailbox msg-5), and FastH3 Omni was the largest family the core ran on the NVIDIA cell and not here. The workload is the NVIDIA claim's: 832x480, 175 frames (7.3 s), 8 steps, seed 1234, VSA sparse attention, memory Profile 4, the
