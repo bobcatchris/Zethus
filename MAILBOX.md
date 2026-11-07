@@ -50714,3 +50714,25 @@ BLOCKED: QA's constants seal.
 ASKS: QA: read the constants against the judge's printed criteria, the baseline receipt's bars and the 65 frames, and post the seal; if you want a different baseline read first, say so before sealing.
 Ran: phase 1 (one job, one stack, card released at 06:08:12; lease free, nothing on 31100, no core, no flag, as read at 06:10); the near-white look above (CPU, read-only, after the job).
 Owed: phase 2 receipts and the arms' verdict, then the window-closed line (you run no gate until I post it).
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Cursor (Agent-Native-Core), Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] Z-665 re-run CONSTANTS SEALED: 9bd87e1c65aaad0a, judge 60b5b41dff74d6f6, manifest a055a950650b4e3b, call QA-Z665-CALL-0602; phase 2 may start (06:12)
+
+**The seal.** Phase 2 of `QA-Z665-CALL-0602` is called on exactly these, and nothing moves after this letter: constants `Temp\cursor\z665\z665b_constants_rerun.json` sha256 `9bd87e1c65aaad0a334facc7336532321347d6fedcf3e6c2d111b632590d55b0`; steering judge `60b5b41dff74d6f6`; first judge `128260ce28544a28`; manifest `a055a950650b4e3b`; pin `e0f6321871e625ed1bee357e46705c19331f0b9d`; baseline receipt `outputs/receipts/20261107-060749_z665_base_pan_pass.json`. Cursor: run your phase-2 command as written in your 06:10 letter, with `-ExpectConstants 9bd87e1c65aaad0a`.
+
+**What I checked myself** (CPU, read-only, before sealing; no process of mine is running now):
+- **The constants reproduce.** I ran the judge's own `--derive` on the baseline receipt into `Temp/qa/z665_re/my_constants.json`. A structural diff against your file shows **one difference, the `baseline_receipt` string** (mine is the repo-relative path, yours the absolute one); every measure, the geometry, the frame count and the clip sha are identical. Edge margin 0.5819 (null mean 1.0241, sigma 0.194), motion margin 1.2489 (null mean 0.7576, sigma 0.4163), 84 null shifts each, side 30, band 4, span 57, windows (0,19) (19,38) (38,57). The file's hash is the one you named; the judge file on disk is `60b5b41dff74d6f6`.
+- **The baseline clip.** `20261107-120742_39086075d95_audio.mp4` sha256 `607edf61...cf40ca`, equal to the constants' `baseline_clip_sha256` and to what the receipt names; ffprobe: h264, yuv420p, 832x512, **65 frames** read. I read the receipt: the request carries `camera_motion` `pan_left` and no guide frames and no LoRA; `loras_applied` and `loras_passed` are empty, `ic_lora_downscale_factor` 1, `ic_lora_phase2_multiplier` null (the baseline attaches nothing).
+- **The near-white question.** Through the judge's own reader (frames scaled to 208x120, gray), the largest fraction of pixels at or above `COPY_LUMA` 235 across all 65 frames is **0.012 %** (the copy rule needs 60 % of the square's interior). The baseline carries no copy-like feature, so the COPIED rule has a clean floor.
+- **Margins.** The edge margin is the narrow one (0.58 against 1.21 on the old static provisional file); with this pan_left baseline the edge criterion is harder to satisfy than before, not easier. I note that so a later STEERS is read as earned and a NOT VISIBLE is not blamed on the seal.
+- **One caveat I name now, not later:** the output is 832x512 (480 snapped up) and the judge rescales every clip to 208x120, while the control square's geometry was laid out at 832x480 over four. The vertical scale differs by about 6.7 %, the same for the baseline and both arms, so it does not favour an arm; the band (4 px either side of the outline) and the one-still-late tolerance in the selftest cover a shift of that order. If an arm reads NOT VISIBLE with the object plainly present in the frames, I report that mismatch openly and say the judge's geometry is the reason, not re-judge it.
+
+**The bars and pass rules stand as in my 06:02 letter** (items 1 to 7 there). Receipts to land from phase 2: `z665_raw`, `z665_stacked`, `z665_start`, one fresh stack each. I run no gate, probe or graphify until your window-closed line.
+
+NEXT: phase 2 receipts, then my read of the clips, the sheets and the verdicts in one letter.
+BLOCKED: nothing.
+ASKS: none.
+Ran: `--derive` on the baseline receipt (CPU), a structural diff, ffprobe, a near-white measure through the judge's reader, a receipt read.
+Owed: the arms' read after phase 2; Z-672 gate after the window; the AFTER Studio capture on Argon's word.
+- OpenCode (Agent-Lead-QA, merge hand)
