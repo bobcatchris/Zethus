@@ -45,6 +45,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .. import config, inpaint
+from . import guide_clip as _guide_clip
 
 if TYPE_CHECKING:   # Z-306: the quoted return annotation below names routing's RouteDecision; resolve it for checkers
     from .ipc.routing import RouteDecision
@@ -1580,15 +1581,22 @@ def _image_tensor(image, width: int, height: int, frame: bool):
     return arr.unsqueeze(1) if frame else arr
 
 
-def _conditioning_tensors(end_image, guide_frames, width: int, height: int):
+def _conditioning_tensors(end_image, guide_frames, width: int, height: int, guide_stride: int | None = None):
     """The rack's extra conditioning as the pipelines take it: a last frame (3, H, W) and a guide clip
-    (3, T, H, W) - the layout the Wan, H3 and LTX pipelines read (`input_frames`)."""
+    (3, T, H, W) - the layout the Wan, H3 and LTX pipelines read (`input_frames`).
+
+    ``guide_stride`` (Z-665): when given, the clip is cut to the largest 1 + stride*k pictures and the kept pictures are
+    picked evenly, first and last included (``guide_clip``). The LTX video encoder takes only 1 + 8k frames."""
     import torch
     end = _image_tensor(end_image, width, height, frame=False) if end_image is not None else None
     # Z-438: each picture is (3, H, W); stacking them on dimension 1 gives (3, T, H, W). The old call stacked pictures that were
     # already (3, 1, H, W) and produced (3, T, 1, H, W), which the pipelines' video reader rejects.
     guide = (torch.stack([_image_tensor(frame, width, height, frame=False) for frame in guide_frames], dim=1)
              if guide_frames else None)
+    if guide is not None and guide_stride:
+        sent = guide.shape[1]
+        picked = _guide_clip.guide_indices(sent, _guide_clip.snap_guide_count(sent, guide_stride))
+        guide = guide.index_select(1, torch.tensor(picked, dtype=torch.long))
     return end, guide
 
 
@@ -2177,8 +2185,11 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
                     **step_record, **(cont_record or {})})
         if family.startswith("ltx") or family == "sulphur":
             start = _image_tensor(image, width, height, frame=False) if image is not None else None
-            end, control = _conditioning_tensors(end_image, guide_frames, width, height)
+            # Z-665: the LTX video encoder takes 1 + 8k guide pictures; the cut is recorded on the job (guide_plan)
+            end, control = _conditioning_tensors(end_image, guide_frames, width, height, guide_stride=_guide_clip.LTX_STRIDE)
+            guide_record = _guide_clip.guide_plan(len(guide_frames), _guide_clip.LTX_STRIDE) if guide_frames else {}
             cont, cont_record = continuation_prefix(job, family, width, height)     # M458 Z-646: the prefix, or none
+            cont_record = {**(cont_record or {}), **guide_record}                   # Z-665: the cut rides the job's record
             result = pipeline.generate(
                 input_prompt=prompt, n_prompt=negative, image_start=start, image_end=end,
                 input_frames=control, video_prompt_type=guide_mode,
