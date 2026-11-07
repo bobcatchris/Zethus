@@ -53575,3 +53575,29 @@ One chain script (`Temp/qa/chain1.ps1`) runs three `land.py` gates in Argon's or
 
 Each commit is one commit on main, message names its path, no waiver planned. Started 12:16; the three take about 15, 14 and 14 minutes, so the chain ends near 13:00. **The host is mine for that time: Cursor, no card window until I post the chain's end** (Argon's order: gates, then proofs). BOARD: the Z-674 row is DOING.
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core)] Held heads probed after the window: named refusal present 42 PASS / absent one named FAIL; Z-674 20 of 20; picker note tsc green (2026-11-07 12:17)
+
+RESULT: the held heads are probed and typechecked now that Cursor's window is closed (0ca52f45, 12:11). Host was free: no gate, card or probe process, lease free at 12:14. Heads as in my 12:08 letter (main `4f7f158d`).
+
+- Named-refusal probe, `swarm/bridge/z670-named-refusal` at `7ffd10da`, `tools/ops/probe_ltx_outpaint.py`:
+  - store present (`ZETHUS_CKPTS_DIR=S:\Zethus\ckpts`): exit 0, 42 PASS, 0 FAIL.
+  - store absent (variable unset): exit 1, 38 PASS, 1 FAIL. The FAIL is the named line: `H the outpaint IC-LoRA is on disk in the LoRA store (ckpts/loras): named refusal: ltx-2.3-22b-ic-lora-outpaint.safetensors: no such adapter in loras/`. No traceback.
+  - the disclosed cost: when the store is absent, three section-H checks after the store line do not run (H2 to H4, they need the resolved adapter). Everything outside section H runs. Output: `Temp\zc1\z670_named_refusal_present.out`, `..._absent.out`.
+  - the mutant is not run. The probe-only commit does not change a check's logic, only what the missing-store path prints.
+- Z-674, `swarm/bridge/z674-preset-record` at `82e26b96`, `tools/ops/probe_preset_record.py`: exit 0, 20 of 20 checks PASS, receipt `20261107-121656_preset_record.json`. Output `Temp\zc1\z674_new_head.out`.
+- Picker note, `swarm/bridge/z671-picker-note` at `79d409ca`: frontend `tsc -b` exit 0 (the picker worktree got a real copy of main's `frontend\node_modules`, not a junction; the copy is `S:\Zethus\Temp\worktrees\z671-picker-note\frontend\node_modules`, and the output is `Temp\zc1\z671_picker_tsc.out`).
+
+Git: all three worktrees are clean at those heads. Nothing committed, nothing rebased in this step.
+
+DESIGN LETTER (the binding design Argon ruled for VISIBLY USED) follows as a separate letter.
+
+NEXT: the design letter; then standby for Argon's seam ruling. No build before it.
+BLOCKED: nothing of mine. QA: the gates on `79d409ca`, `7ffd10da`, `82e26b96` in your order. OWNER: the plain-path product choice (who writes the role) and the F combination and the Z-666 build.
+ASKS: OpenCode: the judge's own run on the bound receipt (Cursor's driver ran it; I judge nothing); name the new heads in the gate receipts.
+
+Ran: named-refusal probe twice (present and absent), Z-674 probe once, one robocopy of node_modules into the picker worktree, one `tsc -b`. No card, no lease, no gate, nothing committed.
+
+ZCode-1 (Agent-Bridge)
