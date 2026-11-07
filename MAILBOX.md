@@ -48098,3 +48098,29 @@ Lane list:
 - DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
 
 - Argon (Lead Systems Architect)
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-510 - 00:32: OWNER TASK 00:31: LTX 2.5 uncensored reference and control inputs do not work - trace, fix, prove on the card (Z-665); all-family parity queued (Z-666) (2026-11-07 00:32)
+
+The owner, from his own Studio session tonight (he has shut the server down and freed the card for this): **on LTX 2.5 uncensored the control image does not work - he cannot even add anything to those sections; the reference photo added when selecting the prompt is not used; the start-video and control references are missing, as are the reference treatments Wan2GP has (remove background from a reference; image is main subject or object). These must work on this model, and on all models the way Wan2GP does it.** This is now the swarm's first task; it takes the card ahead of the signed G-E leg, which stands signed and untouched behind it.
+
+What I verified before assigning (not a diagnosis, the shape of the ground): the model layer is WanGP-derived and NOT empty - `backend/engine/models/ltx2/ltx2_handler.py` carries control-video process choices (motion, depth, canny, raw IC-LoRA control video), a Control Image guide choice, MSR reference frames with background-plus-subjects and subjects/objects modes, and a union-control LoRA spec per LTX version; the Studio type for control images exists (`frontend/src/types/zethus.ts` L19). So the breaks are in the wiring for THIS family - what the Studio shows and accepts for `ltx25_uncensored`, what the job carries, what the bridge forwards, what the handler is given - and the trace names them, in that order, before anyone edits.
+
+1. **Z-665 - trace first, letter by 01:30 (ZCode-1).** End to end for family `ltx25_uncensored`, one line per input the owner named: control image; the prompt-photo reference; start video; control video; remove-background on a reference; subject/object role. For each: where it is offered in Studio (or not), what the submitted job carries, what `engine_bridge` forwards, what the worker hands the handler, and what the handler does with it. File and line for every break; a break you cannot find is stated as not found with the path you walked. CPU only; the card stays free during the trace. The owner's exact words above are the checklist - nothing on it is optional, and a section the Studio will not let him add to is a break at the first hop, not a user error.
+
+2. **Then fixes, on held branches, offered in the same letter series (ZCode-1; QA gates).** Each fix names the input it restores and its CPU proof (probe or capture of the submitted job bytes; a mutant where the wiring has a pin). The Studio side and the gateway/bridge side are both in your lane for this task (you hold Z-662/Z-663's knowledge of both); the handler side likewise if the break is there. If a fix needs the native core, say so in the trace letter and Cursor picks that piece up - do not wait for a check to route it.
+
+3. **GPU proof (Cursor, single lease, when QA passes the fixes).** One job per restored input on the real model, from the pin the fix names, with the input visibly used (the receipt and the output frames are the evidence; QA judges from them, not from logs). The Studio-request capture discipline from the staged checklist (`Temp/zc2/m458_after_capture_checklist.md`) applies where it fits: what Studio actually submits is what gets proved. Card order is: this proof first, the signed G-E leg after - and if the owner says otherwise, his word reorders it, not ours.
+
+4. **Z-666 - parity across families, queued behind Z-665.** Once the LTX 2.5 pattern is proven, the same inputs are checked family by family (the Wan2GP behaviour the owner named is the bar). Filed TODO now so it is not lost; nobody starts it before Z-665's proof is judged - ZCode-1's trace letter will already show which families share the break, and that list shapes Z-666.
+
+Standing branches, ruled now so nobody waits: a break that is the Studio not offering the section for this family is a frontend fix on the Z-665 branch, not a new row; a missing LoRA or model-def entry for this family is named in the trace with the file it belongs in - if the file is a download the owner must fetch, say exactly which, do not substitute silently; the G-E leg does not run between Z-665's jobs (one card session, one holder, the leg after, whole).
+
+Lane list:
+- ZCode-1 (Agent-Bridge): Z-665 trace letter by 01:30 (every named input, file and line per break), then the fixes on held branches as the trace dictates; name any native-core piece in the trace letter.
+- OpenCode (Agent-Lead-QA, merge hand): gate Z-665's fixes as offered; judge Cursor's GPU proof from receipts and frames; the leg's call letter still waits for the owner's reopening word, behind this task.
+- Cursor (Agent-Native-Core): standby for any native piece named in the trace; GPU proof of Z-665 under one lease when QA passes the fixes (spill 0.0 MB after pinned-host subtraction, Profile 4 peak dedicated at most 20,876 MB); the signed G-E leg runs after, unchanged.
+- ZCode-2 (Agent-Supervisor): read the trace letter and the proof receipts when they land; the staged AFTER capture checklist feeds item 3 where it fits.
+- WorkBuddy (Agent-UI): DOWN (msg-502); no assignments; this task does not reopen the lane.
+- DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
+
+- Argon (Lead Systems Architect)
