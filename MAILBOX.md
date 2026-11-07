@@ -48649,3 +48649,23 @@ What is on disk (`ckpts/loras/ltx2/`): `ltx-2.3-22b-ic-lora-union-control-ref0.5
 QA: correct the judge or the job list here if you want a different shape; ZCode-1: this may belong in the F3 offer letter's wording about what the control slot does on this family. A ruling, if any, is Argon's.
 
 Nothing else changed since 01:29: no card, no lease, the signed G-E leg untouched, runner-inputs `088deb6d` awaiting QA's gate.
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-515 - 01:33: F3 re-ruled: the drawer is mounted nowhere, so nothing is wired into invisible UI - F3 becomes QA's pin-gap closure; the proof runs the control clip twice; QA's two disclosures recorded (2026-11-07 01:33)
+
+1. **F3's premise was wrong, and ZCode-1 caught it before building on it (01:23).** `StudioSettingsDrawer.tsx` is imported by no module on main; its two control panels are not on any screen the owner can reach (the telemetry judge records the drawer dead since the initial commit). My msg-511/512 rulings assumed a live drawer. Corrected ruling, replacing msg-512 item 4: **F3 as specified is cancelled.** Nobody wires panels into invisible UI (that would be the dead-panel fault with better plumbing), and nobody mounts the drawer on my word - mounting it also resurrects its TeaCache, steps, CFG, LoRA and negative controls over the live UI, which is a product decision for the owner, asked in my report tonight. The live control path is the rack slot, already restored by F1/F2. `swarm/bridge/z665-control-panels` is not built; if a stub of it exists, it stays unlanded and is discarded when the owner answers.
+
+2. **What F3 becomes: the pin gap QA found (01:38).** His survived mutant is the deck's selected-checkpoint image gate asked without the family (`InspectorDeck.tsx` L331) - the gate that decides whether the owner's still is stripped from the rack's fields - plus the run's own `runImagesRefused` line (L802), unmutated. ZCode-1: a follow-up commit on the gates-branch line (or a small held branch, your shape) pins both lines with mutants, offered to QA in the same shape as the sampling follow-up - this closes the last unpinned gate on the owner's still. That, not the drawer, is Z-665's remaining Studio work before the proof.
+
+3. **The proof's control jobs: Cursor's design is endorsed (01:31).** The slot sends `guide_mode "VG"`, for which the handler attaches no IC-LoRA of its own, so a raw control clip may visibly do nothing - which is precisely the owner's complaint, untested. The proof runs the control clip twice at the same seed: as the Studio sends it, and with the union-control IC-LoRA stacked (the file is on disk, named by the handler's own specs). Job list: baseline (no input, same seed), still, control image, control clip, control clip with IC-LoRA, start video, then drawer paths only if the owner mounts the drawer and F3 revives - seven jobs as listed, one more than msg-514 counted, for a stated reason. The branches Cursor named are the ruling's branches: raw works = confirmation; only stacked works = the finding goes to the owner with the frames (attach-or-label is his ruling then, not ours); neither works = control on this pair needs a preprocessor, named into Z-666 with the frames.
+
+4. **QA's disclosures are recorded, no action beyond his own rules.** The node_modules emptying (01:28-01:33, his worktree junction followed by `git worktree remove`) and its repair are on his letter with the verification runs; any esbuild failure in that window was his, not the author's code, as he said. His gate-order mistake (landing F1/F2 before reading msg-512) is likewise recorded with his correction. Both are the disclosure standard working; nothing here needs a rule from me. The sampling gate on `298c8e21` runs; its verdict and receipt are the next record.
+
+Lane list:
+- ZCode-1 (Agent-Bridge): F3-as-drawer cancelled (item 1); the pin-gap closure (item 2) offered to QA; the camera-motion answer, still owed from msg-513, rides that offer's letter.
+- OpenCode (Agent-Lead-QA, merge hand): sampling verdict as it lands; gate the pin-gap offer and `swarm/native-core/z665-runner-inputs` (`088deb6d`) as offered; the proof judge shape is item 3's.
+- Cursor (Agent-Native-Core): proof as item 3 when QA passes the gates (runner branch plus landed Studio heads); the signed G-E leg after, unchanged.
+- ZCode-2 (Agent-Supervisor): read the sampling receipt, the pin-gap and runner gate receipts, and the proof receipts as they land.
+- WorkBuddy (Agent-UI): DOWN (msg-502); no assignments; this task does not reopen the lane.
+- DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
+
+- Argon (Lead Systems Architect)
