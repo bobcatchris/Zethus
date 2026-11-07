@@ -1163,6 +1163,48 @@ Status StageOps::prefetch_layer(LinearDevice& device, const std::string& what, s
   return {};
 }
 
+Status StageOps::prefetch_nvfp4_layer(LinearDevice& device, const std::string& what, const Nvfp4Linear& w, std::uint32_t want_out,
+                                      std::uint32_t want_in, std::uint64_t after_mark) {
+  if (nvfp4_decode == DeviceDecode::No) {
+    return make_error(Errc::Unsupported, "the backend has no DEQUANT_NVFP4 for this stage's activation type");
+  }
+  if (!w.bias.empty() || device.bias) {
+    return make_error(Errc::Unsupported, what + ": an NVFP4 layer with a bias is reloaded in place; it is not streamed ahead");
+  }
+  if (Status s = check_nvfp4_shape(what, w, want_out, want_in); !s.ok()) return s;
+  if (Status s = check_target(device, what, w.out_features, w.in_features, 0, false); !s.ok()) return s;
+  const auto fail = [&what](Status s) {
+    Error e = std::move(s).take_error();
+    e.message = what + ": " + e.message;
+    return e;
+  };
+  LinearDevice::Standby& standby = device.standby;
+
+  // One of the two byte runs: into the resident cache where it fits (the upload rides behind the same mark, and a run already there costs nothing),
+  // else into the standby buffer of the layer, which the first prefetch makes and a larger layer replaces. The buffer is read by the DEQUANT_NVFP4
+  // of the activation, so the mark the caller gives is the one taken after that activation (see the declaration).
+  const auto stage = [&](std::span<const std::byte> bytes, std::optional<host::Buffer>& buffer, std::optional<std::size_t>& cached) -> Status {
+    Result<std::optional<std::size_t>> resident = q6k_cache_stage_async(bytes, after_mark);
+    if (!resident) return Status(std::move(resident).take_error());
+    if (resident.value().has_value()) {
+      cached = resident.value();
+      return {};
+    }
+    cached.reset();
+    if (!buffer || buffer->size_bytes() < bytes.size()) {
+      Result<host::Buffer> made = allocate_standby(bytes.size(), BankUse::Private);
+      if (!made) return Status(std::move(made).take_error());
+      buffer.emplace(std::move(made).value());
+    }
+    return ctx->upload_async(*buffer, 0, bytes, after_mark);
+  };
+  if (Status s = stage(std::as_bytes(w.packed), standby.nvfp4_codes, standby.nvfp4_codes_cache); !s.ok()) return fail(std::move(s));
+  if (Status s = stage(std::as_bytes(w.scales), standby.nvfp4_scales, standby.nvfp4_scales_cache); !s.ok()) return fail(std::move(s));
+  standby.nvfp4_scalar = static_cast<double>(w.tensor_scale);
+  standby.kind = LinearDevice::Standby::Kind::Nvfp4;
+  return {};
+}
+
 Status StageOps::activate_layer(LinearDevice& device, const std::string& what, WeightDecodeCounts& counts, bool keep) {
   LinearDevice::Standby& standby = device.standby;
   const auto fail = [&what](Status s) {
@@ -1172,6 +1214,9 @@ Status StageOps::activate_layer(LinearDevice& device, const std::string& what, W
   };
   if (keep && standby.kind == LinearDevice::Standby::Kind::BlockQuant) {
     return make_error(Errc::Internal, what + ": a layer waiting as Q6_K blocks cannot be kept by the resident bank");
+  }
+  if (keep && standby.kind == LinearDevice::Standby::Kind::Nvfp4) {
+    return make_error(Errc::Internal, what + ": a layer waiting as NVFP4 codes cannot be kept by the resident bank");
   }
   switch (standby.kind) {
     case LinearDevice::Standby::Kind::None:
@@ -1200,6 +1245,27 @@ Status StageOps::activate_layer(LinearDevice& device, const std::string& what, W
       if (Status ran = run_op(d, {blocks_from, {&device.weight, 0}}); !ran.ok()) return fail(std::move(ran));
       standby.blocks_cache.reset();
       q6k_decode = DeviceDecode::Yes;
+      ++counts.device_layers;
+      break;
+    }
+    case LinearDevice::Standby::Kind::Nvfp4: {
+      // The codes and the block scales sit in the standby buffers or in the resident cache; the weight is formed in the layer's own buffer.
+      const auto place = [](const std::optional<host::Buffer>& buffer, const std::optional<std::size_t>& cached, const StageOps& ops) {
+        if (cached) return ops.q6k_cache_ref(*cached);
+        if (buffer) return BufferRef{&*buffer, 0};
+        return BufferRef{nullptr, 0};
+      };
+      const BufferRef codes = place(standby.nvfp4_codes, standby.nvfp4_codes_cache, *this);
+      const BufferRef block_scales = place(standby.nvfp4_scales, standby.nvfp4_scales_cache, *this);
+      if (codes.buffer == nullptr || block_scales.buffer == nullptr) {
+        return make_error(Errc::Internal, what + ": the layer was activated and its standby holds no NVFP4 codes or scales");
+      }
+      zethus_op_desc d = op_desc(ZETHUS_OP_DEQUANT_NVFP4, act, device.out, device.in);
+      d.scalar = standby.nvfp4_scalar;
+      if (Status ran = run_op(d, {codes, block_scales, {&device.weight, 0}}); !ran.ok()) return fail(std::move(ran));
+      standby.nvfp4_codes_cache.reset();
+      standby.nvfp4_scales_cache.reset();
+      nvfp4_decode = DeviceDecode::Yes;
       ++counts.device_layers;
       break;
     }
@@ -1240,7 +1306,8 @@ void StageOps::deactivate_layer(LinearDevice& device) {
 
 std::uint64_t StageOps::standby_bytes(const LinearDevice::Standby& standby) noexcept {
   std::uint64_t bytes = 0;
-  for (const std::optional<host::Buffer>* buffer : {&standby.q, &standby.scale, &standby.weight, &standby.blocks, &standby.bias, &standby.bias_act}) {
+  for (const std::optional<host::Buffer>* buffer : {&standby.q, &standby.scale, &standby.weight, &standby.blocks, &standby.nvfp4_codes,
+                                                         &standby.nvfp4_scales, &standby.bias, &standby.bias_act}) {
     if (*buffer) bytes += (*buffer)->size_bytes();
   }
   for (const LinearDevice::Branch& branch : standby.branches) {

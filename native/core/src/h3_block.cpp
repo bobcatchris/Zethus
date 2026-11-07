@@ -313,6 +313,13 @@ struct H3Block::Impl : StageOps {
   std::vector<std::optional<LinearDevice>> standby_linears;  // by LinearSlot, like `linears`; empty until the first prefetch
   std::vector<host::Buffer> standby_vectors;                  // by VectorSlot
   bool standby_ready{false};                                  // a prefetch's uploads are queued and the set has not been activated
+  // An NVFP4 model (some layer of the block was decoded from NVFP4 codes by the device): its layers that are not W8A8 layers stream ahead too, through
+  // the layer's own standby (StageOps::prefetch_nvfp4_layer for the 4-bit layers, prefetch_layer for the 16-bit ones that sit beside them), and the
+  // activation decodes them on the compute stream. The raw codes wait in standby buffers that the decode reads, so the copies that refill them wait
+  // for `activation_mark`, the mark taken after the last activation's decodes were queued (and not only for the one the caller gives, which is the
+  // mark after the run before).
+  bool nvfp4_model{false};
+  std::uint64_t activation_mark{0};
   Status prefetch(BlockWeightSource& weights, std::uint64_t after_mark);
   Status activate_prefetched();
   // The first layer a prefetch would have to refuse: one that is not a W8A8 layer (the AdaLN layer is passed over while it is skipped).
@@ -1153,6 +1160,7 @@ Status H3Block::Impl::reload(BlockWeightSource& weights) {
           Status placed = refill_nvfp4_layer(*linears[i], what, nvfp4.value(), shape.out, shape.in);
           if (placed.ok()) {
             ++decoded.device_layers;
+            nvfp4_model = true;
             continue;
           }
           Error why = std::move(placed).take_error();
@@ -1224,12 +1232,19 @@ Status H3Block::Impl::reload(BlockWeightSource& weights) {
     }
   }
   if (!adaln_skipped) adaln_stale = false;  // every layer, the AdaLN one included, is this block's
+  if (nvfp4_model) {
+    // the decodes this reload queued read the resident cache's arenas and its scratch: what a prefetch's copies into those wait for (see activation_mark)
+    Result<std::uint64_t> mark = ctx->mark();
+    if (!mark) return stage_error("reload", std::move(mark).take_error());
+    activation_mark = mark.value();
+  }
   return {};
 }
 
 std::optional<LinearSlot> H3Block::Impl::unstreamable_layer() const {
   for (std::size_t i = 0; i < kLinearSlotCount; ++i) {
     if (!linears[i] || linears[i]->int8) continue;
+    if (nvfp4_model) continue;  // streams through the layer's standby, 4-bit or not
     if (adaln_skipped && i == index_of(LinearSlot::Adaln)) continue;  // not read, so not asked to stream
     return static_cast<LinearSlot>(i);
   }
@@ -1279,6 +1294,24 @@ Status H3Block::Impl::prefetch(BlockWeightSource& weights, std::uint64_t after_m
     const auto slot = static_cast<LinearSlot>(i);
     const std::string what = strf("layer '%s'", linear_slot_name(slot));
     const LayerShape shape = expected_shape(slot, dims);
+    if (!linears[i]->int8) {
+      // A layer of an NVFP4 model (unstreamable_layer let it through): its codes go up as they are, behind the later of the two marks (the decodes
+      // of the activation read the standby buffers), or the 16-bit weight goes up into the layer's standby, to be swapped in.
+      Result<Nvfp4Linear> nvfp4 = weights.linear_nvfp4(slot);
+      if (nvfp4.ok()) {
+        if (Status s = prefetch_nvfp4_layer(*linears[i], what, nvfp4.value(), shape.out, shape.in, std::max(after_mark, activation_mark)); !s.ok()) return s;
+        continue;
+      }
+      if (nvfp4.error().code != Errc::Unsupported) {
+        Error e = std::move(nvfp4).take_error();
+        e.message = what + ": " + e.message;
+        return e;
+      }
+      const auto rows = [&]() { return weights.linear_quantized(slot); };
+      const auto encoded = [&]() { return weights.linear_encoded(slot, act); };
+      if (Status s = prefetch_layer(*linears[i], what, shape.out, shape.in, rows, encoded, after_mark); !s.ok()) return s;
+      continue;
+    }
     Result<QuantizedLinear> quantized = weights.linear_quantized(slot);
     if (!quantized) {
       Error e = std::move(quantized).take_error();
@@ -1315,8 +1348,21 @@ Status H3Block::Impl::activate_prefetched() {
   if (Status s = ctx->fence_uploads(); !s.ok()) return stage_error("activate_prefetched", std::move(s).take_error());
   // every layer changes places but the AdaLN one while it is skipped: that one stays where it is, holding what an earlier block left (a reload that
   // reads it, or a prefetch of a block that is not skipped, brings it back)
+  ltx25::WeightDecodeCounts plain;  // the layers that are not W8A8 layers, activated one by one through their own standby
   for (std::size_t i = 0; i < kLinearSlotCount; ++i) {
-    if (!adaln_left_alone(i)) std::swap(linears[i], standby_linears[i]);
+    if (!linears[i] || adaln_left_alone(i)) continue;
+    if (linears[i]->int8) {
+      std::swap(linears[i], standby_linears[i]);
+      continue;
+    }
+    const std::string what = strf("layer '%s'", linear_slot_name(static_cast<LinearSlot>(i)));
+    if (Status s = activate_layer(*linears[i], what, plain); !s.ok()) return stage_error("activate_prefetched", std::move(s).take_error());
+  }
+  if (plain.device_layers != 0) {
+    // the decodes are queued: this mark is what the next prefetch's copies into the codes' buffers wait for
+    Result<std::uint64_t> mark = ctx->mark();
+    if (!mark) return stage_error("activate_prefetched", std::move(mark).take_error());
+    activation_mark = mark.value();
   }
   if (adaln_skipped && linears[index_of(LinearSlot::Adaln)]) adaln_stale = true;
   if (!adaln_skipped) adaln_stale = false;  // every layer, the AdaLN one included, is the prefetched block's
@@ -1325,10 +1371,11 @@ Status H3Block::Impl::activate_prefetched() {
   rotation.valid = false;
   std::uint64_t layers = 0;
   for (std::size_t i = 0; i < kLinearSlotCount; ++i) {
-    if (linears[i] && !adaln_left_alone(i)) ++layers;
+    if (linears[i] && linears[i]->int8 && !adaln_left_alone(i)) ++layers;
   }
-  decoded.device_layers += layers;  // the same count a reload gives a block of W8A8 layers
+  decoded.device_layers += layers + plain.device_layers;  // the same count a reload gives a block of W8A8 layers
   decoded.int8_layers += layers;
+  decoded.host_layers += plain.host_layers;
   return {};
 }
 

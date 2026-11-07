@@ -58,8 +58,14 @@ struct LinearDevice {
   // layer's product reads, so nothing is decoded: `weight` (the rows) and `wscale` are swapped with the standby's `weight` and `scale` (Int8).
   // Either way the biases are swapped with the layer's.
   struct Standby {
-    enum class Kind : std::uint8_t { None, Quantized, Encoded, BlockQuant, Int8 };
+    // Nvfp4 (ABI 1.18): the layer's packed codes and swizzled block scales wait (in these buffers, or named in the resident cache), and
+    // DEQUANT_NVFP4 forms the weight in `weight` from them when the layer is activated.
+    enum class Kind : std::uint8_t { None, Quantized, Encoded, BlockQuant, Int8, Nvfp4 };
     Kind kind{Kind::None};
+    std::optional<host::Buffer> nvfp4_codes;   // Nvfp4: the packed E2M1 codes, [out, in / 2] bytes
+    std::optional<host::Buffer> nvfp4_scales;  // Nvfp4: the swizzled E4M3 block scales, scale_storage_bytes(out, in)
+    std::optional<std::size_t> nvfp4_codes_cache, nvfp4_scales_cache;  // Nvfp4: the cache entries, for the part that already sits in the resident cache
+    double nvfp4_scalar{0.0};                  // Nvfp4: the tensor scale
     std::optional<host::Buffer> q;       // Quantized: the int8 rows, [out, in]
     std::optional<host::Buffer> scale;   // Quantized and Int8: the rows' float32 scales, [out]
     std::optional<host::Buffer> weight;  // Encoded: the weight in the activation type, as `weight` holds it; Int8: the int8 rows, as `weight` holds them
@@ -361,6 +367,13 @@ class StageOps {
                         const std::function<Result<BlockQuantLinear>()>& blockquant,
                         const std::function<Result<QuantizedLinear>()>& quantized, const std::function<Result<EncodedLinear>()>& encoded,
                         std::uint64_t after_mark);
+  // The NVFP4 way of prefetch_layer (ABI 1.18): the packed codes and the block scales go up as the checkpoint stores them (the resident cache takes
+  // them where it has room, as for refill_nvfp4_layer), and DEQUANT_NVFP4 forms the weight at the activation, on the compute stream, after the block
+  // before and before the block that follows. The standby buffers are read by that operation, so the caller's `after_mark` for them must be a mark
+  // taken after the activation was queued (H3Block::prefetch takes the later of its caller's and its own). Unsupported where the backend has no
+  // DEQUANT_NVFP4 for this stage's activation type, or for a layer with a bias.
+  Status prefetch_nvfp4_layer(LinearDevice& device, const std::string& what, const Nvfp4Linear& w, std::uint32_t want_out, std::uint32_t want_in,
+                              std::uint64_t after_mark);
   // `keep`: the activation of a set the resident bank holds (Z-188). The set stays what it is, ready to be activated again: the DEQUANT_INT8 reads
   // its rows and scales and leaves them (the weight is formed in the layer's own buffer, as always), the buffers that are swapped in (an encoded
   // weight, the biases, the adapters' factors) are swapped, not consumed, and `deactivate_layer` swaps them back. A layer waiting as Q6_K blocks

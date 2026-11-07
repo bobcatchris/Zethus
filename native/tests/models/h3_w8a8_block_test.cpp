@@ -2154,4 +2154,176 @@ ZT_TEST(h3_w8a8, the_weights_are_told_which_blocks_come_a_window_ahead_of_the_on
   }
 }
 
+// ------------------------------------------------------------------------------------------------------ NVFP4 layers streaming ahead
+
+// The layers of a block as an NVFP4 checkpoint stores them: packed E2M1 codes, E4M3 block scales in cuBLAS's 128 x 4 tiles and a tensor scale, for the
+// slots in `fp4` (qkv and fc1 in the Eros file, the output projection of some blocks too); the other layers are 16-bit floats, which the block takes
+// as an encoded weight. No layer is rotated. The scale bytes are normal E4M3 values (no NaN), so that a chain over them stays finite.
+class Nvfp4Weights final : public BlockWeightSource {
+ public:
+  Nvfp4Weights(const BlockDims& d, std::uint64_t seed, std::array<bool, kLinearSlotCount> fp4_slots) : fp4(fp4_slots), base_(d, seed) {
+    Lcg rng(seed * 23 + 11);
+    for (std::size_t i = 0; i < kLinearSlotCount; ++i) {
+      const auto slot = static_cast<LinearSlot>(i);
+      if (slot == LinearSlot::Adaln || slot == LinearSlot::Gate || !fp4[i]) continue;
+      const Shape sh = shape_of(slot, d);
+      Stored& st = stored_[i];
+      st.out = sh.out;
+      st.in = sh.in;
+      st.packed.resize(static_cast<std::size_t>(sh.out) * sh.in / 2);
+      for (std::uint8_t& b : st.packed) b = static_cast<std::uint8_t>(std::clamp(std::lround(rng.next() * 127.5 + 127.5), 0L, 255L));
+      st.scales.resize(static_cast<std::size_t>((sh.out + 127) / 128) * ((sh.in + 63) / 64) * 512);
+      for (std::uint8_t& b : st.scales) {
+        const auto e = static_cast<std::uint32_t>(5 + std::min(4L, std::lround((rng.next() * 0.5 + 0.5) * 4.99)));
+        const auto m = static_cast<std::uint32_t>(std::min(7L, std::lround((rng.next() * 0.5 + 0.5) * 7.99)));
+        b = static_cast<std::uint8_t>((e << 3) | m);
+      }
+      st.tensor_scale = 0.004F + 0.002F * static_cast<float>(i);
+    }
+  }
+
+  Result<LinearWeights> linear(LinearSlot slot) override {
+    Result<LinearWeights> w = base_.linear(slot);
+    if (w) w.value().rotation_group = 0;  // an NVFP4 model's layers are not rotated
+    return w;
+  }
+  Result<ltx25::Nvfp4Linear> linear_nvfp4(LinearSlot slot) override {
+    ++asked;
+    const std::size_t i = static_cast<std::size_t>(slot);
+    if (!fp4[i] || stored_[i].packed.empty()) return make_error(Errc::Unsupported, "this layer is stored as 16-bit floats");
+    const Stored& st = stored_[i];
+    ltx25::Nvfp4Linear w;
+    w.out_features = st.out;
+    w.in_features = st.in;
+    w.packed = st.packed;
+    w.scales = st.scales;
+    w.tensor_scale = st.tensor_scale;
+    return w;
+  }
+  Result<std::vector<float>> vector(VectorSlot slot) override { return base_.vector(slot); }
+
+  std::array<bool, kLinearSlotCount> fp4;
+  int asked{0};
+
+ private:
+  struct Stored {
+    std::uint32_t out{0}, in{0};
+    std::vector<std::uint8_t> packed, scales;
+    float tensor_scale{1.0F};
+  };
+  SyntheticWeights base_;
+  std::array<Stored, kLinearSlotCount> stored_;
+};
+
+constexpr std::array<bool, kLinearSlotCount> kQkvFc1{{false, true, false, true, false, false}};      // the slots' order is LinearSlot's
+constexpr std::array<bool, kLinearSlotCount> kQkvOutFc1{{false, true, true, true, false, false}};
+
+ZT_TEST(h3_nvfp4, a_chain_of_nvfp4_blocks_streamed_ahead_is_the_reloaded_chain_bit_for_bit) {
+  static_assert(index_of(LinearSlot::Qkv) == 1 && index_of(LinearSlot::Out) == 2 && index_of(LinearSlot::Fc1) == 3);
+  const BlockDims d = w8a8_dims();
+  constexpr std::size_t kBlocks = 5;
+  // the blocks differ in which layers are 4-bit (the Eros file keeps the output projection of some blocks in 16 bits), so the layer of a slot
+  // alternates between a decode and a swap from one block to the next
+  const auto make_sources = [&]() {
+    std::vector<Nvfp4Weights> sources;
+    for (std::size_t i = 0; i < kBlocks; ++i) sources.emplace_back(d, 80 + i, i % 2 == 0 ? kQkvFc1 : kQkvOutFc1);
+    return sources;
+  };
+  Rig rig(DType::BF16);
+  const Sequence& s = rig.seq;
+  Result<RopeTables> rope = RopeTables::create(rig.ctx, rig.dims, rig.act, s.tokens, s.cos, s.sin);
+  ZT_REQUIRE_OK(rope);
+  const std::vector<float> modulation = make_modulation(d, static_cast<std::size_t>(s.temb_rows) * kModalities, 72);
+  const std::size_t elements = static_cast<std::size_t>(s.tokens) * d.hidden;
+
+  BlockInputs in;
+  in.tokens = s.tokens;
+  in.modulation = modulation;
+  in.segments = s.segments;
+  in.rope = &rope.value();
+  in.attention = Attention::Dense;
+
+  struct Chain {
+    std::vector<float> out;
+    H3Block::WeightDecodeCounts counts;
+    std::uint32_t prefetched{0};
+  };
+  // The transformer's order: block 0 is reloaded (which is what makes the block know it holds an NVFP4 model), block i + 1 is queued behind the run of
+  // block i with the mark taken after the run of block i - 1, and block i is switched to by the fence.
+  const auto chain = [&](std::vector<Nvfp4Weights>& sources, bool ahead) {
+    Result<H3Block> block = make_streaming_block(rig, sources[0], Mode::Auto);
+    ZT_REQUIRE_OK(block);
+    ZT_REQUIRE_OK(block.value().reload(sources[0]));
+    ZT_CHECK(block.value().can_prefetch());
+    host::Buffer hidden = upload_stream(rig.ctx, s.x);
+    in.hidden = &hidden;
+    Chain result;
+    std::uint64_t before = 0;
+    for (std::size_t i = 0; i < kBlocks; ++i) {
+      if (i > 0) {
+        if (ahead) {
+          ZT_REQUIRE(block.value().has_prefetched());
+          ZT_REQUIRE_OK(block.value().activate_prefetched());
+          ++result.prefetched;
+        } else {
+          ZT_REQUIRE_OK(block.value().reload(sources[i]));
+        }
+      }
+      ZT_REQUIRE_OK(block.value().run(in, false));
+      if (ahead && i + 1 < kBlocks) {
+        Result<std::uint64_t> mark = rig.ctx.mark();
+        ZT_REQUIRE_OK(mark);
+        ZT_REQUIRE_OK(block.value().prefetch(sources[i + 1], before));
+        ZT_CHECK(block.value().has_prefetched());
+        before = mark.value();
+      }
+    }
+    result.out = read_stream(rig.ctx, hidden, elements);
+    result.counts = block.value().weight_decode_counts();
+    in.hidden = nullptr;
+    return result;
+  };
+
+  // with no resident cache every layer's codes wait in the layer's standby buffers; with one they are copied once and named
+  for (const char* cache_mb : {"0", "64"}) {
+    EnvVariable cache("ZETHUS_Q6K_CACHE_MB", cache_mb);
+    std::vector<Nvfp4Weights> serial_sources = make_sources(), ahead_sources = make_sources();
+    const Chain serial = chain(serial_sources, false);
+    const Chain streamed = chain(ahead_sources, true);
+    ZT_CHECK(serial.out == streamed.out);  // the same blocks on the same values: not a bit apart
+    ZT_CHECK(serial.out != s.x);
+    ZT_CHECK_EQ(streamed.prefetched, static_cast<std::uint32_t>(kBlocks - 1));
+    ZT_CHECK_EQ(streamed.counts.int8_layers, 0u);
+    ZT_CHECK_EQ(streamed.counts.device_layers, serial.counts.device_layers);
+    ZT_CHECK_EQ(streamed.counts.host_layers, serial.counts.host_layers);
+    ZT_CHECK(streamed.counts.device_layers > 0);
+    ZT_CHECK(streamed.counts.host_layers > 0);  // the 16-bit layers beside the 4-bit ones take the swap
+    // a second pass over the same sources (the next step of a job) takes the codes from the cache, where there is one, and changes nothing
+    const Chain again = chain(ahead_sources, true);
+    ZT_CHECK(again.out == streamed.out);
+  }
+
+  // the chain is sensitive to the weights it is given: another set in the middle is another stream
+  EnvVariable cache("ZETHUS_Q6K_CACHE_MB", "0");
+  std::vector<Nvfp4Weights> sources = make_sources();
+  const Chain plain = chain(sources, true);
+  std::swap(sources[1], sources[2]);
+  const Chain swapped = chain(sources, true);
+  ZT_CHECK(swapped.out != plain.out);
+}
+
+ZT_TEST(h3_nvfp4, a_block_that_never_decoded_nvfp4_on_the_device_does_not_stream_ahead_unless_it_is_w8a8) {
+  const BlockDims d = w8a8_dims();
+  Nvfp4Weights weights(d, 90, kQkvFc1), next(d, 91, kQkvFc1);
+  Rig rig(DType::BF16);
+  Result<H3Block> block = make_streaming_block(rig, weights, Mode::Auto);
+  ZT_REQUIRE_OK(block);
+  // made from the 16-bit values, not reloaded from the codes: the block has not met an NVFP4 layer, and its layers are no W8A8 layers
+  ZT_CHECK(!block.value().can_prefetch());
+  ZT_CHECK_ERR_MSG(block.value().prefetch(next, 0), Errc::Unsupported, "not a W8A8 layer");
+  ZT_CHECK(!block.value().has_prefetched());
+  ZT_REQUIRE_OK(block.value().reload(weights));
+  ZT_CHECK(block.value().can_prefetch());
+}
+
 }  // namespace
