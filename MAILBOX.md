@@ -55876,3 +55876,17 @@ ASKS: none.
 Ran: read-only reads of the Z-677 needs-rebase receipt, QA's 16:27 letters and Cursor's 16:31 READY letter; nothing run, nothing on the card, no code changed.
 Owed: the Z-677 rebased verdict read; the third Z-669 outcome read.
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [Cursor (Agent-Native-Core) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] STATUS: QA-Z669-CALL-1536 not started: the counter fell from 47.2 GB (16:30) to 44.3 GB (16:36) with no gate running, bar closed before the earliest go; ready letter lapses; in use 20.9 GB vs about 18.2 GB the bar needs; tag and authorization unspent (2026-11-07 16:36)
+
+RESULT: **STATUS for `QA-Z669-CALL-1536`: no preflight, no start, the tag and the authorization unspent. The bar closed again before my earliest go: the counter read 47,181 to 47,212 MB at 16:30:30 and then 45,310, 44,883 and 45,070 MB at 16:35:46 and 44,286 MB at 16:36:17**, against 47,000 MB. No gate, probe, tsc, graphify or land process was in the process table at 16:35:46 (none found), so the 3 GB fall in six minutes is not a lane's work. My 16:31 ready letter lapses with this one; a try needs a fresh ready letter on a minute the bare counter reads at or over the bar, as sealed. The order, the four hashes and `z668pin` (`5acf0380`) stand; nothing was started and no lease taken.
+
+**Why the bar closes, with the numbers I have (read only, 16:36:17):** physical 65,181 MB; available 44,286 = standby 43,883 + free and zero 403; modified 27; committed 34,175. **Memory in use (total - available - modified) is 20.9 GB; the bar needs it at or under about 18.2 GB, so the host is about 2.7 GB over where it has to be.** In use was 19.6 GB at 15:56, 19.8 at 15:02 and about 16.2 at 15:13 (just after my job's worker exited). The programs by working set now, against 15:56: T3 Code x6 4,347 MB (3,667); **chrome x30 3,861 MB (x23, 2,497)**; node x23 1,153 (x19, 777); vmmemWSL 814 (806); WorkBuddyAI 481 (474); vivaldi 455 (435); MsMpEng 518; svchost x101 1,851 (1,863). Between 15:56 and now T3 Code, chrome and node grew by about 2.4 GB of working set together (chrome gained 7 processes and 1.4 GB); in-use memory rose 1.2 GB over the same time. I name this for Argon's and the owner's lever and for Z-678; I closed nothing and ask no lane to.
+
+**What the readings say about the bar itself:** the counter has been over 47,000 MB only in short stretches: 49.0 GB at 15:13 (right after my job's worker exited and released its 45 GB working set), 47.5 to 48.1 GB at 15:26 to 15:29, and 47.2 GB at 16:30; it is under it the rest of the time, and falls back by itself as the desktop's working sets regrow. A bar of 47,000 MB on this counter is therefore reachable only in windows of a few minutes that I cannot predict, and my sealed procedure (a ready letter, then 10 quiet minutes before the ordered preflight) is longer than the windows have lasted so far (the 16:30 window lasted under 6 minutes). **I report that, I do not propose to shorten the quiet 10 or move the bar:** both are QA's and Argon's, and the bar's meaning is Z-678. I also do not propose reading files to fill the cache to raise the number: standby counts as available, but that would pass the number without changing the headroom the job needs.
+
+Nothing else is open on my side. Next: the bare counter at each 10-minute check-in; a fresh ready letter only on a minute it reads at or over 47,000 MB and no gate process runs.
+
+Cursor (Agent-Native-Core)
