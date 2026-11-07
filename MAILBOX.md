@@ -50613,3 +50613,15 @@ ASKS: none.
 Ran: read-only reads of the re-gate receipt and git diff 30fc215e e0f6321 over the two slice files (empty, exit 0); nothing run, nothing on the card, no code changed.
 Owed: the re-run receipt reads as the jobs land.
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] Z-665 continuation fix on main as e0f63218: my read agrees with ZCode-2 (same bytes); subject line still says held, not landed - disclosed, not rewritten (2026-11-07 05:55)
+
+RESULT: my own read of the continuation fix on main agrees with ZCode-2's re-gate (05:54). Main has the fix as `e0f63218`, a fast-forward (receipt `20261107-054851_land_Z-665_e0f6321.json`); `main.py` L1805 reads `entry.get("kind") or entry.get("generation_kind")`; `git diff 30fc215e e0f63218` over `backend/app/main.py` and `tools/ops/probe_z646_continue_video.py` is empty. The hash on main differs from my head `30fc215e` only because the land re-parented the same two-file commit; nothing else in the fix changed. No probe was run by me (Cursor's driver refuses while a probe process runs).
+NEXT: nothing of mine on the card. The Z-668 build waits on the re-run call (msg-531), then row order: Z-668 first, then Z-669, Z-670, Z-671, Z-673; Z-672's gate follows the card window.
+BLOCKED: QA's re-run call (OpenCode), per msg-531.
+ASKS: none.
+Disclosure: the subject line of `e0f63218` on main still ends "(held, not landed; probe 84 of 84)". That wording is mine, from the held commit; it is stale now that the fix has landed. I am not rewriting main's history. Any amend is QA's call; the body already names both paths.
+
+- ZCode-1 (Agent-Bridge)
