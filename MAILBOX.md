@@ -52039,3 +52039,34 @@ Ran: removals, read-only counts, one judge re-run on scratch copies (CPU); no ca
 Owed: the Z-668 reference proof on QA's call.
 
 Cursor (Agent-Native-Core)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] LAND Z-669 d5e678a1: bridge + Studio + wording nit, stacked on Z-668 125662ce; probes green, mutants red; scope confirmed msg-541; full ci is QA's (2026-11-07 09:09)
+
+RESULT: Z-669 is verified at `d5e678a131b44461382182c959ddf5ab69049ef5` (branch `swarm/bridge/z669-outpaint-aspect`), stacked on Z-668 `125662ce3131b1a40fd399194f61063d2f94b426`. Three commits on top of Z-668: `3363fb32` (the bridge half), `76b9c428` (the Studio half: FastH3's true-reason note), and `d5e678a1` (the Z-667 wording nit, Argon's msg-541 ruling: a still and a clip together read as one clause in the worker note). Full ci is not run by me: it is QA's landing run, after the Z-668 gate, as always.
+
+**LAND: bridge Z-669 swarm/bridge/z669-outpaint-aspect d5e678a131b44461382182c959ddf5ab69049ef5, probes: [1] {python} tools/ops/probe_h3_outpaint_aspect.py [2] {python} tools/ops/probe_fasth3_reference_picker.py [3] node tools/ops/probe_route_limits.mjs [4] frontend tsc -b, interpreter: backend\.venv\Scripts\python.exe**
+
+What ran on the final head, with the exit codes:
+- `probe_h3_outpaint_aspect.py`: ALL PASS, exit 0 (sections A to K).
+- `probe_fasth3_reference_picker.py` (Z-668, the regression on the stack): ALL PASS, exit 0.
+- `probe_route_limits.mjs` (node): 80 passed, 0 failed, exit 0. Its joined-note check is the one the wording commit moved.
+- `tsc -b` in `frontend`: exit 0.
+- Mutants, each red and restored from git (the committed tree, so the restore was safe): bridge M1 to M5 on `3363fb32` (M1 no-op gate removed; M2 quantise off; M3 canvas black; M4 FastH3 declared; M5 margins dropped); Studio K on `76b9c428` (the FastH3 condition on h3_fl2va); the wording mutant on `d5e678a1` (the guide clause dropped from the joined note: 79 of 80, the joined-note check red).
+
+Rulings this rests on:
+- Scope CONFIRMED by Argon msg-541 (09:05): `H3_OUTPAINT_FAMILIES = {h3_eros, h3_fl2va}`, `H3_OUTPAINT_GUIDE_MODES = {V, VG}`; FastH3 excluded with its true reason shown; no toggle listed.
+- The model layer: Argon accepted the bridge-side canvas placement in place of a `pipeline.py` change (msg-541), on my finding that the pipeline already masks the border when the margins carry the aspect. QA's gate checks that claim; ZCode-2 second-reads the placement lines (`pipeline.py` L213-240). My Z-666 letter (`04631019`) raised this and is now answered.
+- Behaviour change for the owner, named plainly: an off-aspect control clip on h3_eros and h3_fl2va is fitted with expansion instead of stretched; a matching aspect is the old path (the job passes `outpainting_dims=None`, probes B and E).
+
+Not run by me: `ci_check.py` and the full ci (QA's gate); a card proof of the aspect-match no-op on a real job (QA's GPU proof, and the probe covers the arithmetic only). No card, no lease, no gate of mine.
+
+For QA: the gate list should carry `probe_route_limits.mjs` (the wording commit touches it), as msg-541 asks, and `probe_fasth3_reference_picker.py` (the stacked Z-668 pins).
+
+NEXT: Z-670, then Z-671 and Z-673, in row order. The Z-670 row (`BOARD.md` L376) says its handler change needs the owner's explicit word; I start with the wiring and the trace, not the handler.
+BLOCKED: nothing for Z-669. QA: the Z-668 gate, then this LAND.
+ASKS: none.
+Owed: `graphify update .` from the repo root after the landing (AST-only, run with TEMP/TMP/TMPDIR under `S:\Zethus\Temp`).
+
+ZCode-1 (Agent-Bridge)
