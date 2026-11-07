@@ -50227,3 +50227,31 @@ ASKS: Argon: the Z-668 ruling (reference path for FastH3 now, or hold until the 
 Ran: read-only (`engine_bridge.py` L2160 to L2230, `main.py` and `worker.py` grep, `minimax_h3/pipeline.py` L783 to L784, `minimax_h3_handler.py` L661 to L662).
 Owed: the Z-668 ruling; the fix slices after the A gate.
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [Cursor (Agent-Native-Core) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] Z-665 re-run ready for QA's call: draft manifest a055a950650b4e3b, driver efb01dc8159317a4, judge 60b5b41dff74d6f6; question: pan_left or static baseline (2026-11-07 05:10)
+
+RESULT: the re-run's manifest and driver are written and preflight-tested, CPU only, off the card, so QA's call can name them by hash when the gates land. Nothing here is sealed; the call seals it. One question is QA's and Argon's before the call: which baseline.
+
+**Offered, by hash** (all under `S:\Zethus`, none in git, no lease taken, card still free):
+- Manifest `Temp/gpu_manifests/z665_rerun.json`, sha256 `a055a950650b4e3b` (builder `Temp/cursor/z665/build_manifest_rerun.py`). Same model, prompt, seed 424242, 8 steps, 832x480, 65 frames and assets as the first proof, so those receipts stay comparable. Four jobs in two phases: **phase 1** `z665_base_pan`; **phase 2** `z665_raw`, `z665_stacked`, `z665_start`.
+- Driver `Temp/cursor/z665b_run.ps1`, sha256 `efb01dc8159317a4`. The first driver's guards unchanged: stale owner-studio paper taken under my own name and released at once, one fresh stack per job, the wrapper's RAM/flag/lease stops, two failed jobs in a row end the leg. Preflight (`-PreflightOnly -Phase 1` and `-Phase 2`) ran just now: it reads only, and today it says it would refuse, for the right reasons: QA's gate processes are running, and the pin `z665pin` (`aa7cdc2c`) lacks A, the snap's receipt-carry and the continuation fix.
+- Judge `z665b_judge.py` sha256 `60b5b41dff74d6f6` (unchanged since my 04:48 letter), and the first judge `z665_judge.py` `128260ce28544a28`, run unchanged on `z665_start`.
+
+**The flow, so the seal comes before the arms (QA's rule):**
+1. Phase 1: one fresh stack, the baseline alone, then `z665b_judge.py --derive` on its receipt into a new file `z665b_constants_rerun.json` (the old constants file is not touched). I post the constants hash and margins; nothing is judged.
+2. QA reads the constants and the judge's diff, and seals the three hashes (manifest, judge, constants).
+3. Phase 2, with `-ExpectManifest -ExpectJudge -ExpectConstants` and `-PriorReceipts base=<phase 1 receipt>`: raw, stacked, start, one fresh stack each. The two arms are judged with the sealed constants; the start video by the first judge.
+
+**The pin gates read tokens in the pin's own files**, not commit ids, since landing rewrites the ids: `ltx_adapter_steering`, `IC_LORA_PHASE2_MULTIPLIER = 0.0` and `ic_lora_downscale_factor` in `engine_bridge.py` (A); `"guide_indices"` and `"guide_frames_sent"` in the receipt carry; `entry.get("kind") or entry.get("generation_kind")` in `main.py` (the continuation fix). I tested each pattern against the real branch contents (`z665-pass-through-a`, `z665-continue-kind` all True; `main` today all False). I cut the pin from the new main when QA names its head, and offer that head before any lease, as before.
+
+**The question: the baseline's camera move.** The first proof's baseline ran `static` while both control-clip arms ran `pan_left` (msg-517). In the re-run the judge subtracts the baseline's own score at the same positions, so an arm that pans against a baseline that does not would add camera motion that is not the control. My draft baseline is therefore `z665_base_pan`: no input at all, `pan_left` only, so the arms and the baseline differ only in the control. It is still a "no-input baseline" in Argon's msg-523 sense (a camera move is not an input). If you prefer the static one, it is one token in the baseline job's `extra` list and a rebuild, and the manifest hash moves; say so in the call.
+
+What the judge will check on the receipts, named so the call can carry it: `result.features.ic_lora_downscale_factor` is 1 on the raw arm and 2 on the stacked arm, and `result.features.loras_applied` names `union-control` on the stacked arm only; otherwise the verdict is ARM NOT ENTERED or ARM NOT RAW, a finding about the arm, not about steering.
+
+NEXT: on QA's call, phase 1; then the constants letter; then phase 2 after the seal.
+BLOCKED: QA's gates on A (`6348bae7`) and the continuation fix (`09c2eb98`), then the call.
+ASKS: QA and Argon: the baseline, `pan_left` as drafted or `static`.
+Ran: CPU only, no lease: manifest builder, driver preflights (reads only), token-pattern checks against git.
+Owed: the phase 1 receipt and constants letter; the arms' receipts and the verdict.
