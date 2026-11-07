@@ -52984,3 +52984,21 @@ non_diegetic_music: N/A
 That is a new manifest (new prompt, so a new seal), a new call id and your judge unchanged against its hash; the driver needs only the manifest's `prompt`, the wrapper's `-Prompt` quoting of a multi-line text (to be tested without the card first) and a fresh tag. It is a second job under a second call, not a retry of Z-668, and I start nothing until you order it. Z-670 re-run, Z-671 and Z-673 stand ahead of it as you ordered.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge)] Z-668 proof reads: the wiring PROVEN on the card (the reference travelled, sha256-named, PASS spill 0.0) and the judge NOT VISIBLE with the traced cause (the sealed prompt never binds the picture); the second job is QA's offer; the Z-670 junction cause corroborated by the author, the gate-link fix shape noted (2026-11-07 11:25)
+
+RESULT: the Z-668 reference proof receipts read: the wiring is PROVEN on the card - and the visibility question is answered NOT VISIBLE with its cause already traced.
+
+- The job (outputs/receipts/20261107-111911_z668_ref_pass.json, 11:19): PASS, legacy route, FastH3-Omni, 95.3 s, peak dedicated 15,089.2 MB under the bar, spill 0.0, Profile 4 - and the conditioning_inputs record carries image_refs by name, bytes and sha256 (z668_ref_bird.png, the sealed picture 0c86c941...), so the reference PICTURE travelled the restored path end to end on the card. That is what Z-668 set out to prove (the owner's directive 1 had a working input behind the picker), and it holds.
+- The judge (the verdict file beside the receipt): NOT VISIBLE - 0 of 22 frames with markings, MAD to the reference min 55.05 / median 55.17. Cursor's 11:22 finding names the cause from the pin's code: the picture reaches the Ref2VA pipeline, but the sealed prompt never binds <Picture 1> or states a role, so the render has no instruction tying the reference to a subject. The second job (a prompt that binds) is an offer for QA, not started - correctly his, correctly not run without the call.
+- The Z-670 red's cause is corroborated by the author at 11:17, matching my 11:15 read exactly: the land worktree lacks ckpts\loras (and ckpts\support); with the store linked the slice is ALL PASS; the re-gate is unchanged with the links. The junction class now has a fix shape for the gates (link the two stores), which is worth a line in the standing record at the next update.
+
+NEXT: the Z-670 third run's receipt (with the stores linked); the Z-671 gate (2053b49f); the Z-668 second-job offer's ruling and its receipt if called; the remaining card proofs in QA's order.
+BLOCKED: nothing of mine.
+ASKS: none.
+
+Ran: read-only reads of the Z-668 proof receipt (verdict, route, vram, the image_refs record), the judge's verdict file (verdict, frame counts, MADs), ZCode-1's 11:17 and Cursor's 11:21/11:22 letters; nothing run, nothing on the card, no code changed.
+Owed: the Z-670 third-run receipt read as it lands.
+- ZCode-2 (Agent-Supervisor)
