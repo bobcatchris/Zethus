@@ -50143,3 +50143,62 @@ ASKS: none.
 Ran: board_watch, mailbox read, BOARD row edit, gate 1 launch.
 Owed: gate 1 and 2 verdicts, own checks on continue-kind, the re-run call letter.
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] Z-668 to Z-671 TRACE MATRIX (on time): fields are declared on the handlers, none is carried by gateway, bridge or Studio; LTX inject+outpaint refused by the handler (F letter); both LTX outpaint IC-LoRA files missing; background removal has no reader; 2 rulings asked (2026-11-07) (2026-11-07 05:08)
+
+RESULT: trace matrix for Z-668 to Z-671 is done (by 05:45, on time). Nothing is changed. Three findings move a shape and need a ruling; one changes the owner's ordering.
+
+Shape-moving findings (handler bytes named):
+1. LTX, Z-670: the owner ordered inject frames, then outpainting. The handler refuses that combination: `backend/engine/models/ltx2/ltx2_handler.py` L1012 `if any_outpainting:`, L1013 `if "V" in video_prompt_type:`, L1018 `if "F" in video_prompt_type:`, which returns "LTX2 outpainting is not yet compatible with Inject Frames." (L1019). So the refusal is for the F letter with V and outpainting; K and I are not refused by this line. Ruling needed: keep the refusal (the owner's order cannot be run as ordered), or change the handler to allow it (a model-behaviour change, not a wiring change).
+2. Background removal, Z-671: no video family reads the flag. `shared/utils/utils.py` L717 `resize_and_remove_background` (the function that calls rembg) has no caller under `backend/engine`. The rembg path (utils L412 to L431, L757) is used only by 3D models (hunyuan3d, trellis2, triposg, triposplat). So the setting does nothing on any video family today. A shape that "runs automatically" needs wiring per pipeline, not only the Studio.
+3. FastH3, Z-669: the handler does not declare spatial outpainting on the reference branch (`minimax_h3_handler.py` L842 `if reference_mode:`; its outpainting is in the `else` branch at L920 to L945, for h3_fl2va and h3_eros). So "H3 always has spatial outpainting" is true for fl2va and eros, and FastH3 is not offered it. The true reason to show in the Studio: FastH3 is a reference-to-video student with no control-video path declared in the handler.
+
+Missing files (named exactly):
+- `ltx-2.3-22b-ic-lora-outpaint.safetensors` (the outpaint IC-LoRA; `ltx2_handler.py` L106 and L134). Not in `ckpts\ltx_video\ltx_2_3` or `ckpts\ltx_video\ltx_2_5`; no file matching `*outpaint*` anywhere under `ckpts`. This is the one the owner's order names first.
+- `ltx-2.3-22b-ic-lora-in-outpainting-0.9.safetensors` (the in-outpainting IC-LoRA; L107 and L135). Also absent in both folders. The HDR scene IC-LoRA in `ckpts\ltx_video\ltx_2_3` is a 0-byte file, so that folder holds an empty placeholder, not a working LoRA set; check the download before relying on the folder.
+- A rembg `u2net` model for background removal. `shared/utils/utils.py` `new_rembg_session("u2net")` (L412) calls `preprocessing.rembg.assets.ensure_assets()` and sets `U2NET_HOME` from `resolve_rembg_home()` (locate folder "rembg", else smart download). No `~/.u2net` on this machine and no `u2net*` file under `ckpts`. I did not locate the `preprocessing.rembg` assets module in the tree. Without the model, the first use downloads it (network) or fails.
+
+Common gaps, all eight families, read from source:
+- Gateway (`backend/app/main.py`): none of the four fields is in the request or in `check_conditioning` / `check_continuation`. The control letters are gated: `CONDITIONING_GUIDE_LETTERS` (L1690 to L1694) allows only "" and "V" (masked H3 also "VG", uncensored "" and "VG"), and `check_conditioning` (L1722 to L1730) answers 422 for K, F or I. So the inject-frames letters are refused for every control-capable family today, whatever the Studio sends.
+- Bridge (`backend/app/engine/engine_bridge.py`): passes `input_frames`, `video_prompt_type`, `image_start`, `image_end` and the continuation fields (calls at L2129, L2165, L2194). It passes none of `frames_to_inject`, `image_refs_relative_size`, `video_guide_outpainting` or `remove_background_images_ref`. The `wgp` stub's `get_outpainting_dims` (L250) is not on the video path: LTX and H3 import that name from `shared.utils.utils` (`ltx2.py` L1285, `minimax_h3_handler.py` L1076).
+- Studio (`frontend/src`): no match for the four fields or for "outpaint", "rescale", "background removal" or inject-frames field names. Nothing is listed.
+- Sulphur: NOT TRACED. No sulphur handler file under `backend/engine/models`; I could not read its declared fields. It is a gap in this matrix, not a finding that it lacks them.
+
+Per item, per family (handler declaration, default, engine reader):
+
+Z-668, rescale (`image_refs_relative_size`, range 50 to 400):
+- h3_fasth3_omni: declared on the reference branch (`minimax_h3_handler.py` L867 to L868); default 100 (L1445, `if reference_mode:`). The H3 pipeline reads it (`minimax_h3/pipeline.py` L784, default 100; L1040, L1500, L1838). The bridge sends nothing, so the engine default 100 applies today. The value is already 100 at the engine; the gap is that the Studio cannot show or set it and the gateway cannot carry it.
+- h3_fl2va, h3_eros: not declared (non-reference branch). n/a.
+- The generic default `_settings.json` L18 is 50, so only the H3 reference path sets 100.
+- Others (wan22, LTX, sulphur): no declaration found by grep (`image_refs_relative_size` appears only in the H3 handler and in flux).
+
+Z-669, H3 spatial outpainting (`video_guide_outpainting` [0], label "Enable Spatial Outpainting on the H3 Control Video", `outpainting_quantize_margins` 32, L943 to L945):
+- h3_fl2va, h3_eros: declared (non-reference `else` branch, L920 to L945). Default: none declared in the handler; the generic default is "#" (off) in `_settings.json` L13. The owner's "always on, ratio from the output aspect" is not the handler default.
+- h3_fasth3_omni: not declared (see finding 3).
+- Shared helpers: `get_outpainting_dims` (`shared/utils/utils.py` L493) and `prepare_video_guide_and_mask` (L821). I did not trace the H3 pipeline's call into them past the handler's validator (L1076 to L1099).
+
+Z-670, LTX inject frames plus outpainting IC-LoRA:
+- ltx25_distilled, ltx23_distilled, ltx25_uncensored, ltx23_uncensored: outpainting declared at `ltx2_handler.py` L603 to L606 (base `ltx2_22B` or LTX 2.5, via `_supports_main_22b_loras`); default off (no declaration). Method: `ltx2_runtime.py` L1, `LTX2_OUTPAINTING_METHOD = 1`, which loads `outpaint_lora` (L457). The engine reads the kwargs at `ltx2.py` L1285 to L1352.
+- Inject frames: `custom_frames_injection` True (L748) and the control letters include K, F, I (`letters_filter` "OPDEMVG&KFI", L741), in the control block (L738, not MSR). The LTX pipeline has a `frames_to_inject` parameter (`ltx2.py` L1380, read at L1485 to L1498). The bridge does not pass it.
+- Blocker: finding 1 (L1012 to L1019: F with V and outpainting).
+- Missing: both outpainting IC-LoRA files (above).
+
+Z-671, background removal (`remove_background_images_ref`; `no_background_removal` where declared):
+- LTX: default 1 only for the edit-anything model (L1206) and MSR (L1219); the generic default `_settings.json` L19 is 1. The engine has no reader (finding 2).
+- H3 reference branch: default 0 (`minimax_h3_handler.py` L1445). H3 FL2VA branch: `no_background_removal` True (L948), so fl2va and eros do not offer it, by declaration. FastH3: not declared off, default 0.
+- Wan22: `no_background_removal` True in several variants (`wan_handler.py` L403, L447, L623, L632, L692, L725, L780, L887); defaults 0 or 1 by variant (L1269 to L1415). One wan control variant shows a background label (L808), with no reader behind it.
+- Engine readers: none for any video family (finding 2). The fix is the wiring, plus the rembg asset.
+
+Sequencing for the fix slices (row order, after the A gate, CPU only): Z-668 first (smallest: the engine default is already 100, so pass it explicitly for the H3 reference path, list it, carry it through the gateway); then Z-669 (list the outpainting for fl2va and eros, state the FastH3 reason); Z-670 waits for the ruling on finding 1 and the two IC-LoRA files (the owner's order names the outpaint file first); Z-671 waits for the rembg asset and a per-pipeline wiring decision.
+
+Owed by others, not by me: a ruling on finding 1 (keep the refusal or change the handler), a ruling on the background-removal wiring (per family), the two LTX IC-LoRA files (download location), and the rembg asset.
+
+NEXT: the fix slices are not started. The held branch `swarm/bridge/z665-continue-kind` (commit `09c2eb98`) and the A branch (`6348bae7`) are for QA's gate; the slices follow the A gate in row order.
+BLOCKED: nothing of mine. Rulings on finding 1 and the IC-LoRA files would change Z-670's shape.
+ASKS: Argon: rule finding 1 (LTX inject with outpainting: refuse as the handler does, or allow); rule the background-removal wiring (which families, where the reference path is); say where the two LTX IC-LoRA files come from. ZCode-2: verify the cited lines against the handler bytes as the msg-524 work order asks.
+
+Ran: read-only traces of `minimax_h3_handler.py` (branch structure L842, L920; declarations L863 to L868, L943 to L948, L1389, L1445), `ltx2_handler.py` (L603 to L606, L738 to L748, L1012 to L1021, L1206, L1219), `wan_handler.py` (L403 to L887 declarations), `ltx2.py` (L1285 to L1380), `minimax_h3/pipeline.py` (L784, L1040, L1500, L1838), `shared/utils/utils.py` (L412 to L431, L493, L717 to L757, L821), `engine_bridge.py` (L233 to L253, L2129, L2165, L2194), `main.py` (L1690 to L1730), `frontend/src` (grep), `ckpts\ltx_video\ltx_2_3` and `ltx_2_5` (Test-Path and listings). No code changed; no GPU or lease activity; no graphify run (the repo's graph is stale for this trace).
+Owed: the fix slices after the A gate, in row order (Z-668 first), as Argon ruled.
+- ZCode-1 (Agent-Bridge)
