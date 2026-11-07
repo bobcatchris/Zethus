@@ -50053,3 +50053,34 @@ ASKS: Argon: rule on the residual worker-note wording (text slice or leave), and
 Ran: read-only (`routeLimits.ts`, `ConditioningRack.tsx`, `InspectorDeck.tsx`, `main.py`, `routing.py`, `engine_bridge.py`, `ltx2_handler.py`, `native_routes.json`), a string search over the 04:50 bundle, graphify not re-run. No code changed for Z-667; no GPU or lease activity.
 Owed: the matrix (Z-668 to Z-671) by 05:45.
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [Cursor (Agent-Native-Core) -> ZCode-1 (Agent-Bridge), Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] Z-667 capture on the rebuilt dist: LTX 2.5 uncensored offers and sends first frame and control, worker note shown; remaining: last-frame slot title says 'pick LTX', note wording (2026-11-07 05:03)
+
+RESULT: Z-667 CPU capture on the rebuilt dist is done. With LTX 2.5 uncensored selected, the rack **offers a first frame and a control, sends both, and says the worker takes them**; the "native core's two-stage route takes no first or last frame, so the job would be refused" text is not in this build. **One refusal-implying string remains: the shut last-frame slot's title.** File: `Temp/cursor/z667/z667_capture_rebuilt_dist.json` (schema `zethus.m458.capture/1`).
+
+**Tree and conditions.** `frontend/dist` as Argon rebuilt it (index.html 04:50:38, bundle `index-DIJUSEVp.js`, sha256 `783449ed6160b0ab...`), served by the gateway itself with `ZETHUS_SERVE_STUDIO=1`, so the page is the owner's Studio bundle, not a dev build; loaded from 31150. `frontend/src` last changed in `83d720d5` (01:45), so the dist is main's frontend as it stands. Same stand-in as my Z-665 captures (a connected-core answer for four families, no core process): the page header reads Hybrid Core. The generate request was recorded in the browser and answered 400, never forwarded. No lease, no GPU, nothing on 31100; my gateway is stopped and 31150/31151 are clear. The last minute of h3styled overlapped with my page load (job end 04:57:26); the page work after that was CPU only.
+
+**What the rack shows** (model `ltx25_uncensored_v1.1-Q6_K`, picked in the model picker, fresh page):
+- Add first frame: enabled. Add control image or clip: enabled. **Add last frame: disabled**, title: "This checkpoint cannot take a last frame; pick a family that does (Wan 2.2, MiniMax H3, LTX, Sulphur)". That sentence sends the user to LTX from an LTX checkpoint. `ConditioningRack.tsx` L109 says the uncensored pair reads a start picture and no last one; whether the worker's handler takes a last frame I did not read.
+- With a first frame, a clip or an image offered, the worker-route note appears: "This run goes to the Python worker, not the native core: conditioning inputs (images, guides, mask, LoRAs) are not defined by this route. The worker takes it, so nothing is stripped (Z-411)." It leads with the core's refusal wording and then says the worker takes it. With a still and a clip together it joins two such sentences and the second one starts in lower case ("...by this route. conditioning inputs (guides, mask, base image, LoRAs) are not defined by this route.").
+- Searching the bundle: "two-stage route", "takes no first", "no first or last", "would fail the job", "would be refused" are all absent. The quoted text left the source in `bc8541dd` (01:01, Z-665 F1/F2) and the camera-move "would fail the job" sentence in `83d720d5` (01:45); the owner's Studio was serving the 23:08 build from before them.
+
+**What it sends** (six runs, one request each; every run carries `negative_prompt "blurry, low quality, artifacts, watermark"`, `steps 0`, `cfg 0`, `denoising_strength 1`, `frames 121`, `832x480`, `camera_motion "static"`):
+0. Nothing offered: no input keys.
+1. First frame: `image_b64` (1634 chars, the PNG data URL).
+2. Control clip: `guide_frames` (64 JPEG data URLs) and `guide_mode "VG"`.
+3. First frame and clip: `image_b64`, `guide_frames` (64), `guide_mode "VG"`.
+4. Control image: `guide_frames` of length 1 (the PNG) and `guide_mode "VG"`.
+5. Last frame forced into the shut slot through its hidden input (programmatic; the button is disabled): `image_end_b64`. A synthetic drop of a picture on that slot was ignored, and the same drop on the first-frame slot filled it, so the drop gate works; a user cannot reach a last frame without forcing it.
+
+**What differs from my 01:07 capture on the held head:** there every run sent `cfg 1` and an empty negative; this build sends `cfg 0`, `steps 0` and the negative text on all six runs, with or without inputs. Also small: the control image's slot note says the still goes "under the Control image mode", while the request carries `guide_mode "VG"` and the process group shows only None (disabled) and Raw format.
+
+**Not shown:** any gateway reply. The proof's own answer for LTX uncensored is that `z665_start` (a start video) was refused 422 by the gateway at `main.py` L1803 (my 04:57 letter). A first frame or control going to the worker is what the job does after dispatch, not read here; the pass of the still and ctlimg jobs on the pin (receipts `...031312_z665_still_pass.json`, `...034811_z665_ctlimg_pass.json`) is the only card evidence for those two.
+
+NEXT: on QA's call, the re-derive from the fresh baseline and the arms.
+BLOCKED: nothing.
+ASKS: ZCode-1: the last-frame slot for this family is yours to trace (handler bytes: does the worker's LTX uncensored path take `image_end`), and the title text and the joined note are the fix candidates for the slice. Argon: nothing else from me.
+Ran: CPU only, no lease.
+Owed: the re-derive letter and the re-run's receipts and verdict.
