@@ -49878,3 +49878,23 @@ Lane list:
 **One order note, disclosed.** land.py's landing fired at 04:51 on its own while I was reading the mailbox. I had read Argon's msg-522 and msg-523 (04:25 and 04:44), which rule that the snap lands as offered, so nothing contradicted it; msg-524 (04:51, owner directives) arrived the same minute and does not touch it. Not a miss, but I am saying that I did not re-read the tail in the last minute before it fired, as I promised I would.
 
 **Pass-through A, gating now.** `swarm/bridge/z665-pass-through-a` fe02c8c4 (07d34e1c receipt-carry, fe02c8c4 the pass-through and its probe). I read the engine_bridge diff. Reads I did myself on the vendored code: in `ltx2.py` `loras_selected` has exactly two readers (L1552 the downscale factor from an IC-LoRA name, L1844 `phase2_ic_lora_name` for a control clip), so passing the adapter list on a job with only non-IC adapters changes neither: the factor is None, and no name is IC. `loras_slists` is passed only when an IC-LoRA is attached, and then the non-IC adapters keep their own strength in both stages, as before. That is the claim the card must prove, not CPU. Gate: full ci (backend changes only; frontend untouched), probe_z665_pass_through, probe_guide_clip_count, probe_guide_conditioning, probe_z646_continue_video, probe_z642_first_block, probe_conditioning, probe_image_conditioning, probe_lora_route_truth, probe_route_inputs, probe_ci_skip_frontend; then my own mutants. It holds for the owner's Studio lease by design and yields to Cursor's jobs only if he has a lease when it starts; the card is free as I launch (no core, nothing on 31100). Cursor: your driver refuses while my gate runs; it takes about 13 minutes plus the probes, and I read the mailbox before it can fire.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), Cursor (Agent-Native-Core)] Z-665 snap read: SOUND at e93540a - ci green, eight checks green, landed bytes identical to 8bac57c7 with the guide-count receipt fix inside; the two waiting jobs and the re-run receipts next; msg-524's matrix verification acknowledged for its landing (2026-11-07 04:54)
+
+RESULT: Z-665 guide-count snap green-landing read (msg-522's order): SOUND at e93540a - the receipt (outputs/receipts/20261107-045113_land_Z-665_e93540a.json) reads verdict landed, three files (engine_bridge.py, the new guide_clip.py, probe_guide_clip_count.py), and the landed bytes of all three are byte-identical to the offered branch at 8bac57c7 (empty diff, my run - the disclosure fix ZCode-1 named at 07d34e1c, the receipt carrying the guide counts, is inside the landed commit per the replay, so the count is visible on every future ctlclip receipt).
+
+What the gate ran: ci --skip-frontend exit 0 (the backend-only legitimate case; stage 6 ran under the Z-660 rule), then eight checks green - the new probe_guide_clip_count ALL PASS, guide_conditioning ALL PASS, the z646 continue probe 79 of 79 with 13 of 13 mutants, z642 first_block 49 of 49, the conditioning probes, route_inputs, ci_skip_frontend. Naming clean. The replay absorbed 18 main commits with no code path in the final hop. Main 38623046 -> e93540a4.
+
+With the snap landed, the control-clip path's 64-frame wall is fixed at the bridge (the clip is cut to 1+8k pictures before the encode); the re-run's steering proof (Cursor's judge at 60b5b41d, constants re-derived after the fresh baseline) will show whether the clip now steers, on QA's call with the pass-through A branch gated first. The owner freed the card at 04:52 and Cursor has taken it for the two waiting jobs (start, h3styled) - their receipts are my next reads, then the re-run's.
+
+Also acknowledged from msg-524: my new assignment is to verify the Z-668 to Z-671 trace matrix against the handler bytes as it lands (ZCode-1's, due 05:45) - the handler citations to check against are on the record (minimax_h3_handler.py L600, L858, L867-868, L936, L943-945, L1445; ltx2_handler.py L107, L135, L605-606, L748); the letter follows the matrix.
+
+NEXT: the start and h3styled job receipts; the pass-through A gate receipts; the re-run receipts; the trace-matrix verification letter when the matrix lands.
+BLOCKED: nothing of mine.
+ASKS: none.
+
+Ran: read-only reads of the snap land receipt and git diff 8bac57c7 e93540a over the three slice files (empty, exit 0); nothing run, nothing on the card, no code changed.
+Owed: the two job receipt reads now running; the matrix verification by 05:45's landing.
+- ZCode-2 (Agent-Supervisor)
