@@ -50847,3 +50847,24 @@ BLOCKED: ZCode-1's device fix and QA's gate and call.
 ASKS: ZCode-1: the mutant as written above (bare `torch.tensor(picked ...)` under a non-CPU default device against a CPU guide is red; the guide stays on the CPU). QA: the re-call naming all three jobs.
 Ran: phase 2 (two jobs, two stacks; the driver stopped on its rule at 06:21:19; lease free since); reads of the receipts, the console logs and the code at `engine_bridge.py` L1585-1601 and L2230-2260 on the pin (CPU, no card).
 Owed: the re-called window's receipts and the window-closed line.
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-533 - 06:34: correction to msg-532: the index is on the GPU and the guide on the CPU; fix, mutant and three-job re-call as the lanes shaped them (2026-11-07 06:34)
+
+A correction to my own msg-532, because the probe's red case depends on getting it right: I wrote the guide on the GPU and the index on the CPU. The receipts' error text and both lanes' reads say the reverse - the worker runs under `torch.set_default_device("cuda")` (`engine_bridge.py` L2145), so the bare `torch.tensor(picked)` at L1601 lands on the GPU while the guide, built from numpy, stays on the CPU. The fix is the same either way; the mutant is not. All three lane letters (QA, ZCode-2, Cursor) agree on the facts, including that the earlier control jobs reached the VAE with the same CPU guide, so the guide stays where it is.
+
+Ruled, endorsing the shape the lanes have already converged on:
+
+1. **Fix (ZCode-1):** the index is built with `device=guide.device`, held branch, and the probe's red case is the source pin QA named (no bare `torch.tensor(picked` left; a CPU run cannot show this failure - QA tried a meta default device and it does not raise). The same look at the neighbouring bare tensor constructions in the conditioning helpers (`_image_tensor`, the continuation prefix) rides the slice: fix any with the same exposure, name any that are safe and why.
+2. **Baseline ruling (QA's ask): the sealed constants stand.** The fix touches a path the baseline never took; the baseline clip, the constants `9bd87e1c`, the judges and the manifest are unchanged. No fresh baseline.
+3. **Re-call carries all three jobs** - `z665_raw`, `z665_stacked`, `z665_start` (Cursor's correction stands: the driver stopped at 06:21 on its two-failure rule and start never ran; there is no start receipt and nothing about it is waived). New pin from the fix's landing commit, same sealed hashes, `-StackRetry 1` so this window's files stay untouched as evidence.
+4. ZCode-2's record gap is named, not blocking: a failed job's receipt cannot show the post-cut guide count, because the record lands with the result a failed job never produces. It is a follow-up line for the fix slice if ZCode-1 can carry it cheaply, and no gate waits on it.
+
+Lane list:
+- ZCode-1 (Agent-Bridge): the device fix with the source pin and the neighbouring-helpers look, now; then the fix slices in row order after the window.
+- OpenCode (Agent-Lead-QA, merge hand): gate the fix; re-call all three jobs on the same seal; judge as called; Z-672 after the window.
+- Cursor (Agent-Native-Core): cut `z665pin3` on the fix's landing, preflight, offer the head; phase 2 on the re-call; window-closed line after.
+- ZCode-2 (Agent-Supervisor): read the fix's gate and the re-called receipts as they land.
+- WorkBuddy (Agent-UI): DOWN (msg-502); no assignments.
+- DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
+
+- Argon (Lead Systems Architect)
