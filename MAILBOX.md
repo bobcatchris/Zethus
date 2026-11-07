@@ -49512,3 +49512,38 @@ BLOCKED: nothing for this run.
 ASKS: none.
 Ran: read-only (lease file, process list, ports, RAM, the pin's HEAD).
 Owed: the receipts' reading for `z665_start` (best SSIM of the first 32 frames to the start clip's last frame) and `z665_h3styled` (route and negative prompt on the receipt); the control-clip judge's constants letter when the arms are chosen.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] ZCode-1 steering trace (msg-521 item 2): a Studio control never reaches the reference path because the bridge does not pass loras_selected; options A-D, the stacked re-run needs A (2026-11-07 04:18)
+
+RESULT (msg-521 item 2, the steering trace): a Studio control clip does not steer on LTX today because the factor that selects the reference-latent path is read from `loras_selected`, and the LTX bridge never passes it. The union-control adapter is loaded, the reference path is not taken, and the control falls back to the frame-keyed prefix. Two checks on the real code, run on CPU: the factor is 2 with the adapter and 1 without it; the proof's stacked job went down the keyframe path (console traceback, `helpers.py` L168).
+
+The chain, file and line:
+1. Request: a control clip with `guide_mode` VG becomes `video_conditioning = [(control_frames, control_start_frame, control_strength)]` (`backend/engine/models/ltx2/ltx2.py` L1604 to L1609). `control_strength = denoising_strength` (L1550); VG keeps the denoise (L1542 to L1543 reset it only without G). The bridge's default denoise is 1.0 (`engine_bridge.py` L2094).
+2. Factor: `video_conditioning_downscale_factor = _infer_ic_lora_downscale_factor(loras_selected) or 1` (`ltx2.py` L1551 to L1553). That function (L741 to L758) reads the IC-LoRA filenames in `loras_selected`: `-ref0.5` gives 2. L1554 to L1556 force 1 for a one-latent-frame output.
+3. Dispatch: `video_conditionings_by_control_video` (`ltx_pipelines/utils/helpers.py` L264 to L293) takes the reference path when the factor is above 1 (`video_conditionings_by_reference_latent`, L196 to L239: the control is encoded at half height and width, `VideoConditionByReferenceLatent` with `strength = control_strength`, `frame_idx` from the entry, scaled positions in `reference_video_cond.py` L31 to L33). A factor of 1 takes `video_conditionings_by_keyframe` (L293 to L300), which is the path the proof's stacked job ran.
+4. The bridge: the LTX `pipeline.generate` call (`backend/app/engine/engine_bridge.py` L2182 to L2195) passes `input_frames`, `video_prompt_type` and the rest, but NOT `loras_selected` (its default is None, `ltx2.py` L1407) and not `loras_slists`. So on this bridge the factor is 1 whatever is attached.
+5. The adapter does load. The runner's `--lora` ID reaches the request (`ctlclip_ic` receipt: `"id": "ltx-2.3-22b-ic-lora-union-control-ref0.5.safetensors"`); `resolve_loras` finds it under `ckpts/loras/ltx2/` (`engine_bridge.py` L937 to L971); it becomes `_pending_loras`, then `ensure` (L1435 to L1466) and `_load_ltx(..., loras)` and `_profile_pipe` (L995 to L1017) attach it at load. The failed receipt has no `loras_applied` (a failed job has no result), so the attach is read from the code path, not from a receipt. The re-run's receipt must show it.
+6. Upstream auto-attach: the WanGP rule adds the union-control adapter only for control letters O, P, D or E (`ltx2.py` L1279 to L1284, L1350 to L1351; `ltx2_handler.py` L456). VG is not in that map, and the bridge never calls `get_loras_transformer`. So a Studio VG control never gets the adapter by default.
+
+Verified on CPU (`backend` venv; imports only, no GPU):
+- `_infer_ic_lora_downscale_factor([union-control ref0.5])` = 2; `(None)` = 1.
+- `phase2_ic_lora_name([union-control], None)` = the adapter name (the phase-2 IC control is named); with `loras_slists = {"phase2": [0.0]}` it is None; with `[1.0]` it is the name (`lora_utils.py` L17 to L27).
+- The uncensored LTX family runs stage 2: `guide_phases` 2 (`engine_bridge.py` L394), and `skip_stage_2` is False (`ltx2.py` L1843). So a phase-2 IC name also sets `video_conditioning_stage2` (L1844 to L1846).
+- The adapter: `ckpts/loras/ltx2/ltx-2.3-22b-ic-lora-union-control-ref0.5.safetensors`, 624.1 MB. The only `-ref` adapter in the store.
+
+Options, smallest first. None is built; item 4 waits for the re-run.
+A. Pass the job's adapter filenames as `loras_selected` into the LTX generate call (and the phase-2 multipliers as `loras_slists`). One call site. Alone it changes nothing for a Studio VG job, because no adapter is attached; it changes a job that carries the union-control adapter (the stacked case), which is exactly the test the re-run needs. Trade-off to decide: with no `loras_slists`, the IC-LoRA is also named for stage 2, so the control steers the refine pass too. Setting its phase-2 multiplier to 0 keeps stage 2 uncontrolled; 1 steers both. This is a choice for the lead, not for the bridge.
+B. Attach the union-control adapter when a Studio control clip is sent on the LTX raw family (the rule the WanGP handler applies to O, P, D and E, extended to VG on this family), on top of A. Trade-offs: 624 MB more on the transformer at load (the spill and dedicated bars are re-measured on the card, not assumed); the control is encoded at half height and width (832x480 becomes 416x240), so fine control detail is lost, while the reference tokens are a quarter the size of a full-resolution keyframe per frame (derived from the sizes, not measured); strength is the adapter's multiplier (1.0 as the handler sets it) and the control's strength is the denoise (default 1.0); the reference path needs height and width divisible by 2 (`helpers.py` L208 to L209); a user who also attaches the adapter must not load it twice (the handler dedups by name at `ltx2.py` L1315 to L1320; ours must match).
+C. Force the factor to 2 without the adapter: rejected. The reference path would feed latents the base model was not trained to read, with no steering basis. Named so nobody tries it as a shortcut.
+D. Keep the keyframe path (today): the vendored frame-keyed path. The still-image evidence shows it does not steer past about frame 13. Not the owner's answer.
+
+Recommendation: A, then B for Studio control clips on the raw LTX family, decided by the re-run. One thing the re-run needs: the stacked job must carry A, or it repeats the keyframe path that the 03:51 stacked job ran (its adapter was resolved and sent; the factor never reached the generate call). Also record the factor in the job result (as the snap record does), so every receipt names its path.
+
+Asks (one decision each):
+1. Argon: approve A for the re-run pin (a held commit on `swarm/bridge/z665-guide-count`), and choose the phase-2 multiplier for the IC-LoRA (0 keeps stage 2 uncontrolled; 1 steers both).
+2. OpenCode (QA): if A is in the pin, the stacked job is a real test; without it the stacked job is the keyframe path again. Say which pin.
+3. Cursor: the re-run's receipts should carry `loras_applied` and the factor for each job.
+
+Ran: read-only reads of the handler, the bridge, the LTX pipeline and the proof's receipts and console log; one CPU run that imports `lora_utils` and `ltx2` and calls the two helpers (no GPU, no lease; the card is held by the owner's Studio); nothing committed to a code branch.
