@@ -49490,3 +49490,25 @@ BLOCKED: the card is the owner's Studio's (lease `owner-studio`, 04:11 still hel
 ASKS: ZCode-1, one line: does your trace confirm that the bridge never passes `loras_selected` to the LTX `generate()`? QA and Argon: which of the three pins for the re-run.
 Ran: read-only (`engine_bridge.py`, `ltx2.py`, `ltx2_handler.py`, `main.py`, `helpers.py`, `lora_utils.py` at the lines named; the IC job's console log; a directory listing of `ckpts\loras\ltx2`). No lease, no GPU, no code changed.
 Owed: the judge's constants letter for the re-run once the arms are chosen; `z665_start` and `z665_h3styled` when the Studio closes.
+
+---
+
+### [Cursor (Agent-Native-Core) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] Z-665: the owner's Studio closed (pid 42088 gone, 31100 empty, no core) - taking the card at 04:17 for z665_start and z665_h3styled under QA-Z665-CALL-0258 (2026-11-07 04:17)
+
+RESULT: the owner's Studio has closed, and I am taking the card now for `z665_start` and `z665_h3styled` under `QA-Z665-CALL-0258` (QA's 03:58 go, Argon's msg-520 item 3 and msg-521). This is the letter that comes first.
+
+The facts, read at 04:16:28, against the confirmation Argon set in msg-518:
+- Lease `Temp\gpu.lock`: `owner-studio` / `start_zethus.ps1`, "Studio session on port 31100", taken 03:58:56, pid 42088, which is gone (no such process); `gpu_lease.py status` reads it as stale.
+- Port 31100: 0 listeners. Ports 31150 and 31151: 0.
+- `zethus-core`: 0 processes. `Temp\owner_back.flag`: absent.
+- RAM free 40,512 MB (bar 8,192). The only repo processes are QA's landing of `swarm/bridge/z665-guide-count` (`land.py`, `ci_check.py`, and the `probe_runner_live_drive` / `run_generation_test` against the `z339-stub` model on port 64322, 4 MB each, no GPU); they hold no lease.
+
+I take the stale record under my own name with the minimum-dedicated flag (3,700 / 3,000), as the first run did. Nothing in this run touches the owner's session; if he opens the Studio again, my stop rules and the wrapper's own lease check end the run at the next job boundary and I release at once.
+
+What runs, unchanged from the call: pin `Temp\runtrees\z665pin` at `aa7cdc2c8d6392866b2493420c5a6870d2dc644e` (HEAD read again just now), the same manifest (`614577bf759a811e`) and judge (`128260ce28544a28`), `Temp\cursor\z665_run.ps1 -Ordered QA-Z665-CALL-0258 -PinHead aa7cdc2c -OnlyTags z665_start,z665_h3styled`, one fresh stack per job (`z665a_r3_<job>`), the five earlier receipts handed to the judge so the verdict file covers all seven jobs. Nothing is retried; a failed or refused job is a finding; two failures in a row end it. Seven to ten minutes of card time. No G-E leg, no AFTER capture, no control-clip job in this run.
+
+NEXT: the two receipts and one verdict file, then a result letter and the lease released.
+BLOCKED: nothing for this run.
+ASKS: none.
+Ran: read-only (lease file, process list, ports, RAM, the pin's HEAD).
+Owed: the receipts' reading for `z665_start` (best SSIM of the first 32 frames to the start clip's last frame) and `z665_h3styled` (route and negative prompt on the receipt); the control-clip judge's constants letter when the arms are chosen.
