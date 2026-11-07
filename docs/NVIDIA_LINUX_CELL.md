@@ -23,7 +23,7 @@ Not claimed, and why:
 
 - `memory_verified`: the ladder defines it as "Profile 4 trace and zero-spill gates passed". Shared GPU memory is a Windows notion; this platform has
   no counter for it and the events say `core_guard: unmeasured`. See §6 for a proposal that needs the owner.
-- `performance_qualified` (no statistical benchmark gate was run), `production_enabled` (routing default and a tested rollback), adapters, anything above
+- `performance_qualified` (no statistical benchmark gate was run), `production_enabled` (routing default and a tested rollback), adapters beyond §1.5's, anything above
   the ceiling, `linux+sm120+tp2` (Packet H, deferred), and **any card other than the one that ran** (§4).
 
 ### 1.1 The second claim: `h3_fasth3_omni` (MiniMax H3, FastH3 Omni 8-step)
@@ -90,6 +90,19 @@ streams the layers that do not fit from host memory through a scratch buffer. Fo
 (everything streamed), the job's own working set is 3.1 GB at 17 frames, 4.6 GB at 65 and 5.0 GB at 121, and the 17-frame denoise takes 14 s against 11.1 s with the
 cache. A card of 20 GiB or more keeps every layer resident and never reaches the rule; a smaller card keeps fewer layers resident and runs slower, which this lane
 did not measure.
+
+### 1.5 Adapters on the distilled entry (a LoRA runs on the core)
+
+| | |
+|---|---|
+| What | a job that names a LoRA runs on the core, as it has on the Windows 7900 XTX cell since Z-205: the gateway's `loras: [{"id": <file in the checkpoints' loras folder>, "weight": w}]` reaches the core, which opens the file, applies every layer of it as a low-rank branch beside the transformer's own layer (the checkpoint's weights are not changed) and runs the clip natively, text stage included. The entry says `accepts.adapters: true` |
+| State | `e2e_verified`, the family's claim (`native/qualification/ltx25_distilled_cuda.json`) with an ADAPTERS paragraph and the receipt cited first |
+| Proof | `linux_cell_session.py --baseline tools/baselines/ltx25_distilled_sm120_v5_adapters.json --use-repo-tables` (version 4's six jobs unchanged, then eight jobs that name the official distilled LoRA, `ltx-2.3-22b-distilled-lora-384`, 7.6 GB, 1,660 layers, rank 32 to 384, pinned by size and digest), judged by `linux_cell_check.py` group 13: 427 checks, 0 failed (receipt `20261107-080123_nvtp1_linux_cell_check_pass.json`, clean tree at `a6b18f07`); the checker's self-test plants 21 faults in the adapter checks and 178 in all |
+| What the judge holds | the control (the adapter named at weight 0) leaves the adapter-less job's bytes (both stage latents, the clip) and the engine's account says the file was opened and applied to no layer; the adapter at weight 1 reaches all 1,660 layers and none is skipped, leaves other bytes in both stages and in the clip, the same bytes on a repeat and after a cancel of an adapter job; an adapter-less job after all of them is still the direct-drive reference's bytes; the account (`result.adapters`, `features.loras_applied`) names the file, its weight and the layers; the file the engine opened is the pinned one; the plan holds a control, a repeat, a cancel and a job at the route's ceiling (361 frames) |
+| Cost | the low-rank branches add compute to every layer: 65 frames 27.5 s against 21.0 s without an adapter (denoising 20.5 s against 14.0 s), 121 frames 31.3 s against 25.1 s, 361 frames 61.6 s against 54.7 s; dedicated peaks 8,635, 9,269 and 11,089 MB under the cap of 13,458 MB; a cancel of an adapter job returned in 60.7 ms from the flag |
+| Router | a LoRA beside a first or a last picture goes to the worker (`routing._refused_input`, checked by `probe_first_frame.py`): each is qualified alone and the combination is in no receipt |
+| Not claimed | a LoRA together with a first or last picture, more than one adapter in a job, an adapter other than the pinned one (the engine's merge is generic, the proof is for this file), a weight other than 0 and 1, the quality of what an adapter makes, the uncensored family (its entry still takes none), `memory_verified`, and any card but this one. The official distilled LoRA applied to an already distilled checkpoint changes the clip strongly (a different scene for the same prompt and seed: the relative distance of the final latent is about 1.0), which is what the file does, not a fault |
+| Withdraw | set `accepts.adapters` back to `false` in the route entry (a LoRA job then runs on the worker); the judge's group 13 then turns red for version 5 and version 4 is the plan to run |
 
 ## 2. Reproduce the proof
 
@@ -208,7 +221,7 @@ MiniMax H3: a FastH3 Omni clip of up to 7.3 s at 832x480 (or any clip of at most
 Python worker.
 
 Beyond the core's ceiling: the clip-length chips run up to 30 s, but the route's ceiling is 361 frames (15 s). A longer request, or one the core does not take
-(an adapter, an image, a negative prompt), runs on the Python worker, the legacy engine on memory profile 4. It works on this cell once the venv's `diffusers`
+(a LoRA beside a picture, a mask, a negative prompt), runs on the Python worker, the legacy engine on memory profile 4. It works on this cell once the venv's `diffusers`
 (0.36.0), `huggingface_hub` (0.36.2) and `soundfile` agree with `transformers` 4.56.2, and once the engine bridge stops asking for the ROCm attention kernel when
 `flash_attn` is absent (`engine_bridge._dense_attention_mode`: `sdpa` on CUDA, the ROCm path unchanged). An LTX 65-frame clip took 50.2 s there against 30.5 s on the
 core; `linux_generate.py --worker` runs one on purpose (the session's route table is then a copy without this cell's entry). Not qualified, and the studio does not know
