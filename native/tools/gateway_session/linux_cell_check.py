@@ -16,7 +16,7 @@ Judged (a red makes the session FAIL; each is a way the claim would not be what 
     2. the route and the claim: the gateway read either the repository's own table and claims (--use-repo-tables) or a session copy that differs
        from them in the one entry and the one claim under test and in nothing else; the repository's table did not change while the session ran
        (and, for a session on the repository's own tables, is still the file the session ran under, and its entry for the cell sets the baseline's
-       stage-2 ceiling and takes no adapters); the core loaded a claim for this family at or above the route's minimum for the CUDA backend
+       stage-2 ceiling and takes adapters or not as the baseline says: bounds.adapters); the core loaded a claim for this family at or above the route's minimum for the CUDA backend
     3. the plan ran: exactly the baseline's plan (the whole of it), each job the baseline's frozen request for its workload, accepted, ended as
        planned, one core process for all of them, the core and the gateway both alive at the end, no recorded error, no process of the session left
        after the teardown
@@ -46,6 +46,13 @@ Judged (a red makes the session FAIL; each is a way the claim would not be what 
    12. the numerics (a baseline that declares "numerics": {"ltx_linear": "w8a8"}): the stack's environment did not name a form (ZETHUS_LTX_LINEAR,
        ZETHUS_LTX_ATTENTION unset), every completion says in its result (ltx_layers) that the stages held their linears as the checkpoint's int8 rows (or, for
        "w8a16", none of them), and so does the direct-drive reference's log, from a clean tree
+
+   13. the adapters (a baseline whose workloads declare "loras", each with an "adapter_role" and the adapter-less workload it is "against"): the baseline pins each
+       adapter file by size and digest and the file the engine named is that file; the control (every weight 0) leaves the adapter-less job's bytes (stage latents
+       and clip) and the engine's account says the adapter was opened and applied to no layer; an adapter at weight 1 leaves other bytes in both stages and its own clip, finite
+       and not all zero, and the same bytes every time (and after a cancel of an adapter job); the engine's account (result.adapters, features.loras_applied) names
+       the file, its weight and every one of its layers, none skipped; an adapter-less job after the adapter jobs is still the direct-drive reference's bytes;
+       the plan holds a control, an adapter job twice, a cancel of one and an adapter job at the route's ceiling
 
 Read, not judged: per job the wall, cold load, pre-stage and its encode, denoise, steady step, the core's and the board's peaks, the bank plan;
 the versions of the gateway's interpreter and its libraries; the card and its link.
@@ -329,6 +336,30 @@ def encode_total_ms(value) -> float:
     return float(value) if number(value) else 0.0
 
 
+def latent_distance(a: Path, b: Path) -> dict:
+    """How far one stage latent is from another (never judged): relative L2 to b, cosine, the share of equal values. Both files hold one F32 'latent'."""
+    try:
+        ta, tb = read_tensors(a).get("latent"), read_tensors(b).get("latent")
+        if not ta or not tb or ta["dtype"] != "F32" or tb["dtype"] != "F32" or ta["shape"] != tb["shape"]:
+            return {"error": "not two F32 latents of one shape"}
+        va, vb = array("f"), array("f")
+        va.frombytes(ta["raw"])
+        vb.frombytes(tb["raw"])
+        dd = na = nb = ab = 0.0
+        same = 0
+        for x, y in zip(va, vb):
+            d = x - y
+            dd += d * d
+            na += x * x
+            nb += y * y
+            ab += x * y
+            same += x == y
+        return {"rel_l2": round(math.sqrt(dd / nb), 5) if nb else None, "cosine": round(ab / math.sqrt(na * nb), 5) if na and nb else None,
+                "equal_fraction": round(same / len(va), 5) if len(va) else None}
+    except Exception as exc:  # noqa: BLE001 - a reading, never a verdict
+        return {"error": f"{type(exc).__name__}: {exc}"}
+
+
 # ------------------------------------------------------------------------------------------------ the judgement
 
 class Verdict:
@@ -411,8 +442,9 @@ def judge(legs: dict, session_dir: Path, references: dict[str, dict], reference_
         v.add(2, "the repository's own table carries this family's entry for this cell at the minimum or above",
               bool(entry) and rank(entry.get("qualification")) >= rank(repo_table.get("minimum_qualification")) and entry.get("mode") == "hybrid"
               and entry.get("hybrid_components") == ["text_encoder"], json.dumps(entry)[:200])
-        v.add(2, "the repository's entry sets the baseline's stage-2 ceiling and takes no adapters",
-              bool(entry) and entry.get("max_stage2_tokens") == bounds.get("stage2_tokens_ceiling") and dig(entry, "accepts.adapters") is False,
+        v.add(2, "the repository's entry sets the baseline's stage-2 ceiling and takes adapters exactly when the baseline says so (bounds.adapters; a baseline that does not say sends none and judges none)",
+              bool(entry) and entry.get("max_stage2_tokens") == bounds.get("stage2_tokens_ceiling")
+              and (bounds.get("adapters") is None or dig(entry, "accepts.adapters") is bounds.get("adapters")),
               f"{(entry or {}).get('max_stage2_tokens')} vs {bounds.get('stage2_tokens_ceiling')}, adapters {dig(entry or {}, 'accepts.adapters')}")
         v.add(2, "the repository's route table is still the file the session ran under",
               bool(tables.get("repo_routes_sha256")) and sha256_file(repo_table_path) == tables.get("repo_routes_sha256"), "")
@@ -447,10 +479,10 @@ def judge(legs: dict, session_dir: Path, references: dict[str, dict], reference_
         # stage's claim is what is under test): the entry and the claim it ran under are then the repository's own, and are judged here as the added ones would be.
         repo_entry = next((r for r in repo_table.get("routes", []) if r.get("family") == family and r.get("capability_cell") == cell), None)
         added = tables.get("added_route") or repo_entry or {}
-        v.add(2, "the entry the session ran under (the one it added, or the repository's own when it added none) is this family on this cell, hybrid with the text encoder in the worker, at the minimum, no adapters",
+        v.add(2, "the entry the session ran under (the one it added, or the repository's own when it added none) is this family on this cell, hybrid with the text encoder in the worker, at the minimum, adapters as the baseline says (when it says)",
               added.get("family") == family and added.get("capability_cell") == cell and added.get("mode") == "hybrid"
               and added.get("hybrid_components") == ["text_encoder"] and rank(added.get("qualification")) >= rank(minimum)
-              and dig(added, "accepts.adapters") is False, json.dumps(added)[:200])
+              and (bounds.get("adapters") is None or dig(added, "accepts.adapters") is bounds.get("adapters")), json.dumps(added)[:200])
         v.add(2, "the ceiling the entry sets is the baseline's", added.get("max_stage2_tokens") == bounds.get("stage2_tokens_ceiling"),
               f"{added.get('max_stage2_tokens')} vs {bounds.get('stage2_tokens_ceiling')}")
         repo_claim_path = repo / "native" / "qualification" / f"{family}_{backend}.json"
@@ -494,6 +526,8 @@ def judge(legs: dict, session_dir: Path, references: dict[str, dict], reference_
         job = by_id.get(item["id"])
         work = (baseline.get("workloads") or {}).get(item["workload"], {})
         frozen = {k: work.get(k) for k in ("model_id", "prompt", "negative_prompt", "resolution", "frames", "seed", "steps")}
+        if work.get("loras"):     # an adapter workload: the request names the adapters (the gateway's field: a file name and a weight each)
+            frozen["loras"] = work["loras"]
         got = (job or {}).get("request")
         v.add(3, f"{item['id']}: the request is the baseline's frozen '{item['workload']}' request", job is not None and got == frozen, "")
         final = (job or {}).get("final_event") or {}
@@ -659,9 +693,15 @@ def judge(legs: dict, session_dir: Path, references: dict[str, dict], reference_
             digests["clip"].add(dig(job, "clip.sha256"))
         v.add(6, f"'{wl}': every completion left byte-identical stage latents and a byte-identical clip",
               all(len(s) == 1 and None not in s for s in digests.values()), f"{ {k: len(s) for k, s in digests.items()} } over {[j['id'] for j in group]}")
-        v.add(6, f"'{wl}': the stage latents are the direct-drive reference's bytes",
-              digests["stage1"] == set(ref.get("stage1") or [None]) and digests["stage2"] == set(ref.get("stage2") or [None]),
-              f"{sorted(map(str, digests['stage1']))[0][:12]}/{sorted(map(str, digests['stage2']))[0][:12]} vs {[d[:12] for d in ref.get('stage1', [])]}/{[d[:12] for d in ref.get('stage2', [])]}")
+        if (workloads.get(wl) or {}).get("adapter_role") == "effect":
+            # an adapter at weight: its bytes are not the adapter-less drive's (the reference is given for the prompt's ids): both stages differ from it
+            v.add(6, f"'{wl}': the stage latents are not the direct-drive reference's bytes (the adapter changed both stages)",
+                  bool(ref.get("stage1")) and bool(ref.get("stage2")) and digests["stage1"].isdisjoint(ref["stage1"]) and digests["stage2"].isdisjoint(ref["stage2"]),
+                  f"{sorted(map(str, digests['stage1']))[0][:12]}/{sorted(map(str, digests['stage2']))[0][:12]} vs {[d[:12] for d in ref.get('stage1', [])]}/{[d[:12] for d in ref.get('stage2', [])]}")
+        else:
+            v.add(6, f"'{wl}': the stage latents are the direct-drive reference's bytes",
+                  digests["stage1"] == set(ref.get("stage1") or [None]) and digests["stage2"] == set(ref.get("stage2") or [None]),
+                  f"{sorted(map(str, digests['stage1']))[0][:12]}/{sorted(map(str, digests['stage2']))[0][:12]} vs {[d[:12] for d in ref.get('stage1', [])]}/{[d[:12] for d in ref.get('stage2', [])]}")
         clip_ref = reference_clips.get(wl)
         if clip_ref:
             v.add(6, f"'{wl}': the clip is the direct-drive reference's bytes", digests["clip"] == {sha256_file(Path(clip_ref))}, str(clip_ref))
@@ -920,6 +960,103 @@ def judge(legs: dict, session_dir: Path, references: dict[str, dict], reference_
     if picture_readings:
         readings["pictures"] = picture_readings
 
+    # ---- 13. the adapters: a LoRA named in the request (a baseline whose workloads declare "loras")
+    adapter_wls = {wl: w for wl, w in workloads.items() if w.get("loras")}
+    if adapter_wls or bounds.get("adapters") is not None:
+        pinned = bounds.get("adapter_files") or {}
+        named = {lora.get("id") for w in adapter_wls.values() for lora in w["loras"]}
+        roles = {w.get("adapter_role") for w in adapter_wls.values()}
+        v.add(13, "the baseline declares adapters (bounds.adapters), workloads of both roles (control, effect), and pins every adapter file it names by size, digest and layer count",
+              bounds.get("adapters") is True and roles == {"control", "effect"} and bool(named) and named <= set(pinned)
+              and all(re.fullmatch(r"[0-9a-f]{64}", str((pinned.get(n) or {}).get("sha256") or "")) and int((pinned.get(n) or {}).get("bytes") or 0) > 0 for n in named)
+              and int(bounds.get("adapter_layers") or 0) > 0, f"roles {sorted(map(str, roles))}, named {sorted(map(str, named))}, pinned {sorted(pinned)}")
+        for wl, w in sorted(adapter_wls.items()):
+            plain = workloads.get(w.get("against")) or {}
+            weights = [float(lora.get("weight")) for lora in w["loras"]]
+            same_job = bool(plain) and not plain.get("loras") and all(plain.get(k) == w.get(k) for k in
+                                                                         ("model_id", "prompt", "negative_prompt", "resolution", "frames", "seed", "steps", "served"))
+            role_ok = all(x == 0.0 for x in weights) if w.get("adapter_role") == "control" else any(x != 0.0 for x in weights) and w.get("adapter_role") == "effect"
+            v.add(13, f"'{wl}': the {w.get('adapter_role')} workload is the adapter-less '{w.get('against')}' workload with the adapter named, nothing else changed, and its weights say its role",
+                  same_job and role_ok, f"against {w.get('against')}, weights {weights}")
+        first_effect = next((i for i, item in enumerate(plan) if (workloads.get(item["workload"]) or {}).get("adapter_role") == "effect"), None)
+        effect_done = [j for j in completions if (workloads.get(j["workload"]) or {}).get("adapter_role") == "effect"]
+        v.add(13, "the plan holds a control (weight 0) completion, an effect workload completed at least twice, a cancel of an effect job, an adapter-less completion after the "
+                  "first adapter job and an effect job at the route's ceiling",
+              any((workloads.get(j["workload"]) or {}).get("adapter_role") == "control" for j in completions)
+              and any(sum(1 for j in effect_done if j["workload"] == wl) >= 2 for wl in adapter_wls)
+              and any(j.get("kind") == "cancel" and (workloads.get(j["workload"]) or {}).get("adapter_role") == "effect" for j in jobs)
+              and first_effect is not None and any(not (workloads.get(item["workload"]) or {}).get("loras") and item["kind"] == "complete" and i > first_effect
+                                                   for i, item in enumerate(plan))
+              and any((workloads.get(j["workload"]) or {}).get("adapter_role") == "effect"
+                      and ((workloads.get(j["workload"]) or {}).get("served") or {}).get("stage2_tokens") == bounds.get("stage2_tokens_ceiling") for j in effect_done),
+              f"ran {[(j['id'], j['workload'], j.get('kind')) for j in jobs]}")
+        digest_cache: dict[str, str | None] = {}
+
+        def file_sha(path_text: str) -> str | None:
+            if path_text not in digest_cache:
+                digest_cache[path_text] = sha256_file(Path(path_text))
+            return digest_cache[path_text]
+
+        for job in completions:
+            res = dig(job, "final_event.result", {}) or {}
+            work = workloads.get(job["workload"]) or {}
+            account = res.get("adapters")
+            applied = dig(res, "features.loras_applied")
+            if not work.get("loras"):
+                v.add(13, f"{job['id']}: an adapter-less job: the engine names no adapter (result.adapters empty, features.loras_applied empty)",
+                      not account and not applied, f"{json.dumps(account)[:120]} / {json.dumps(applied)[:120]}")
+                continue
+            wanted = work["loras"]
+            rows_ok = isinstance(account, list) and len(account) == len(wanted)
+            file_ok = rows_ok
+            layers_ok = rows_ok
+            for lora, row in zip(wanted, account if rows_ok else []):
+                weight = float(lora["weight"])
+                row_layers = int(row.get("modules") or 0)
+                rows_ok = rows_ok and row.get("name") == lora["id"] and float(row.get("strength", -1.0)) == weight
+                layers_ok = layers_ok and row_layers == int(bounds.get("adapter_layers") or -1) and int(row.get("skipped_modules", -1)) == 0 and (
+                    (row.get("applied") is True and int(row.get("applied_modules", -1)) == row_layers) if weight != 0.0
+                    else (row.get("applied") is False and int(row.get("applied_modules", -1)) == 0))
+                pin = pinned.get(lora["id"]) or {}
+                on_disk = Path(str(row.get("path") or ""))
+                file_ok = file_ok and on_disk.name == lora["id"] and on_disk.is_file() and on_disk.stat().st_size == pin.get("bytes") and file_sha(str(on_disk)) == pin.get("sha256")
+            v.add(13, f"{job['id']}: the engine's account names each adapter as requested (file and weight)", rows_ok, json.dumps(account)[:240])
+            v.add(13, f"{job['id']}: the engine's account says every one of the file's layers was reached ({bounds.get('adapter_layers')}, none skipped) at a weight, and none at weight 0",
+                  layers_ok, json.dumps(account)[:240])
+            v.add(13, f"{job['id']}: the file the engine opened is the pinned one (name, size, digest)", file_ok, json.dumps([(r_.get("path"), r_.get("modules")) for r_ in account or []])[:200])
+            expected_applied = [{"name": lora["id"], "strength": float(lora["weight"])} for lora in wanted if float(lora["weight"]) != 0.0]
+            v.add(13, f"{job['id']}: features.loras_applied lists the adapters that had a weight and no other",
+                  isinstance(applied, list) and [{"name": a.get("name"), "strength": float(a.get("strength", -1.0))} for a in applied] == expected_applied, json.dumps(applied)[:200])
+            v.add(13, f"{job['id']}: the job ran natively as a whole, on the core, with the adapters' branches beside the transformer's layers (the notes say so)",
+                  res.get("execution_mode") == "native" and res.get("hybrid_components") == []
+                  and any("low-rank branches beside the transformer" in str(n) for n in dig(res, "features.notes", []) or []), json.dumps(dig(res, "features.notes"))[:200])
+
+        def group_digests(wl: str) -> dict:
+            group = [j for j in completions if j["workload"] == wl]
+            return {"stage1": {dig(j, "final_event.result.latents.stage1.sha256") for j in group}, "stage2": {dig(j, "final_event.result.latents.stage2.sha256") for j in group},
+                    "clip": {dig(j, "clip.sha256") for j in group}, "jobs": [j["id"] for j in group]}
+
+        adapter_readings: list[dict] = []
+        for wl, w in sorted(adapter_wls.items()):
+            mine, plain = group_digests(wl), group_digests(str(w.get("against")))
+            whole = all(len(mine[k]) == 1 and None not in mine[k] for k in ("stage1", "stage2", "clip")) and all(len(plain[k]) == 1 and None not in plain[k] for k in ("stage1", "stage2", "clip"))
+            if w.get("adapter_role") == "control":
+                v.add(13, f"'{wl}' (the control, weight 0) left the adapter-less '{w.get('against')}' job's bytes: both stage latents and the clip",
+                      whole and mine["stage1"] == plain["stage1"] and mine["stage2"] == plain["stage2"] and mine["clip"] == plain["clip"], f"{mine['jobs']} against {plain['jobs']}")
+            else:
+                v.add(13, f"'{wl}' (the adapter at weight) left other bytes than the adapter-less '{w.get('against')}' job in both stage latents and in the clip",
+                      whole and mine["stage1"].isdisjoint(plain["stage1"]) and mine["stage2"].isdisjoint(plain["stage2"]) and mine["clip"].isdisjoint(plain["clip"]),
+                      f"{mine['jobs']} against {plain['jobs']}")
+                mine_job = next((j for j in completions if j["workload"] == wl), None)
+                plain_job = next((j for j in completions if j["workload"] == w.get("against")), None)
+                if mine_job and plain_job:
+                    reading = {"workload": wl, "job": mine_job["id"], "against_job": plain_job["id"]}
+                    for stage in ("stage1", "stage2"):
+                        reading[stage] = latent_distance(Path(str(dig(mine_job, f"final_event.result.latents.{stage}.file") or "")),
+                                                         Path(str(dig(plain_job, f"final_event.result.latents.{stage}.file") or "")))
+                    adapter_readings.append(reading)
+        readings["adapters"] = adapter_readings
+
     # ---- readings (never judged)
     for job in jobs:
         res = dig(job, "final_event.result", {}) or {}
@@ -1004,6 +1141,8 @@ def print_report(verdict: Verdict, readings: dict) -> None:
         print(f"  {row['id']} {row['kind']:8s} {row['workload']:5s} wall {row['wall_s']} s, prestage {row['prestage_ms']} ms (encode {row['encode_ms']}), cold load {row['cold_load_ms']} ms, "
               f"denoise {row['denoise_ms']} ms (median step {row['median_step_s']} s), core peak {row['core_peak_mb']} MB, board peak {row['board_peak_mib']} MiB, "
               f"bank {row['bank_budget_mb']} MB / {row['blocks_resident']} blocks, cancel/exit {row['core_exit']}")
+    for row in readings.get("adapters") or []:
+        print(f"  adapter {row['workload']} ({row['job']}) against {row['against_job']}: stage 1 {row.get('stage1')}, stage 2 {row.get('stage2')}")
     print(f"  cap {readings['cap_mb']} MB; {readings['shared_gpu_memory']}")
     print(f"  the runner's host-call list found: {readings['runner_host_scan']}")
     print(f"  gateway python: {readings['gateway_python']}")
@@ -1028,14 +1167,18 @@ def fake_pixels(tag: str, mask: int = 0, size: int = 4096) -> bytes:
 
 
 def synthetic(tmp: Path, text_route: str = "worker", text_env: str | None = None, text_state: str = "e2e_verified", pictures: bool = False,
-              numerics: str | None = None) -> tuple[dict, dict, dict, Path, Path]:
+              numerics: str | None = None, adapters: bool = False) -> tuple[dict, dict, dict, Path, Path]:
     """A clean synthetic session, built inside tmp: a fake repository root (the baseline, the route table), the files the jobs left, the core's log.
     text_route "core" is the session of a baseline that declares the core's own Gemma 4 stage (the receipts then say where the text came from): text_env is
     the ZETHUS_GEMMA_CORE the stack ran with (None: unset, the product's default) and text_state the claim the core's ready line says for text.gemma4.
     pictures=True is the image-to-video session (the baseline declares pictures, the core's two picture stages and its numerics; the repository already carries the
     route entry and the family's claim, so the session adds only the two stage claims) and numerics ("w8a8", "w8a16") a session whose baseline names the form of
-    the transformer's linears it was judged under."""
+    the transformer's linears it was judged under. adapters=True is the session of the adapters baseline (version 5: the adapter-less plan of version 4 and the jobs
+    that name the official LoRA; the core's text stage and W8A8 numerics; the repository's entry takes adapters; the pinned file is a small stand-in made in tmp)."""
     if pictures:
+        text_route = "core"
+        numerics = numerics or "w8a8"
+    if adapters:
         text_route = "core"
         numerics = numerics or "w8a8"
     core_text = text_route == "core"
@@ -1056,7 +1199,23 @@ def synthetic(tmp: Path, text_route: str = "worker", text_env: str | None = None
             for decl in (work.get("pictures") or {}).values():
                 (repo / decl["file"]).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(REPO / decl["file"], repo / decl["file"])
+    adapter_file = None
+    if adapters:
+        # the shipped adapters baseline itself (its workloads, plan, roles and bars), with the pin of its 7.6 GB adapter file made over a stand-in file of this tmp
+        base = json.loads((REPO / "tools" / "baselines" / "ltx25_distilled_sm120_v5_adapters.json").read_text(encoding="utf-8"))
+        base["text_route"] = "core"
+        adapter_dir = tmp / "adapters"
+        adapter_dir.mkdir()
+        adapter_name = next(iter(base["bounds"]["adapter_files"]))
+        adapter_file = adapter_dir / adapter_name
+        adapter_file.write_bytes(b"a made-up adapter file " * 4)
+        base["bounds"]["adapter_files"][adapter_name] = {**base["bounds"]["adapter_files"][adapter_name], "bytes": adapter_file.stat().st_size, "sha256": sha256_file(adapter_file)}
     names = tuple(base["workloads"])
+
+    def source_of(wl: str) -> str:
+        """The workload whose bytes this workload leaves when the adapter does nothing: itself, or (a control) the adapter-less workload it is against."""
+        work_ = base["workloads"][wl]
+        return str(work_.get("against")) if work_.get("adapter_role") == "control" else wl
     ids_sha = "5a" * 32          # the prompt's token ids' digest, as the gateway, the core and the direct drive each say it
     base_path = repo / "tools" / "baselines" / "ltx25_distilled_sm120.json"
     base_path.write_text(json.dumps(base, indent=2), encoding="utf-8")
@@ -1065,8 +1224,8 @@ def synthetic(tmp: Path, text_route: str = "worker", text_env: str | None = None
                          "accepts": {"kind": "two_stage", "adapters": True}, "qualification": "e2e_verified", "reason": "x"}]}
     table_path = repo / "backend" / "app" / "engine" / "ipc" / "native_routes.json"
     added = {"family": "ltx25_distilled", "capability_cell": "linux+sm120+single", "mode": "hybrid", "hybrid_components": ["text_encoder"],
-             "accepts": {"kind": "two_stage", "adapters": False, **({"first_frame": True, "last_frame": True} if pictures else {})}, "qualification": "e2e_verified",
-             "max_stage2_tokens": base["bounds"]["stage2_tokens_ceiling"] if pictures else 6656, "reason": "COMMITTED" if pictures else "SESSION-LOCAL"}
+             "accepts": {"kind": "two_stage", "adapters": bool(adapters), **({"first_frame": True, "last_frame": True} if pictures else {})}, "qualification": "e2e_verified",
+             "max_stage2_tokens": base["bounds"]["stage2_tokens_ceiling"] if (pictures or adapters) else 6656, "reason": "COMMITTED" if pictures else "SESSION-LOCAL"}
     if pictures:     # the route and the family's claim are committed; the session under test earns the two stage claims
         table["routes"].append(copy.deepcopy(added))
     table_path.write_text(json.dumps(table, indent=2), encoding="utf-8")
@@ -1142,6 +1301,10 @@ def synthetic(tmp: Path, text_route: str = "worker", text_env: str | None = None
             first_staged = staged_info["first"]["tensors"] if "first" in base["workloads"][wl]["pictures"] else None
             stage[wl] = {"stage1": latent4(f"p{n}a", 10 + n, pic_cells["stage_1"], first_staged["stage_1"] if first_staged else None),
                          "stage2": latent4(f"p{n}b", 20 + n, pic_cells["stage_2"], first_staged["stage_2"] if first_staged else None)}
+    elif adapters:
+        # one pair of files per adapter-less workload; a control is that workload's bytes, an adapter at weight is another pair
+        stage = {wl: {"stage1": latent(f"s1_{source_of(wl)}", 1 + 10 * names.index(source_of(wl)), 240), "stage2": latent(f"s2_{source_of(wl)}", 2 + 10 * names.index(source_of(wl)), 960)}
+                 for wl in names}
     else:
         stage = {"short": {"stage1": latent("s1", 1, 240), "stage2": latent("s2", 2, 960)},
                  "long": {"stage1": latent("l1", 3, 400), "stage2": latent("l2", 4, 1600)}}
@@ -1149,7 +1312,7 @@ def synthetic(tmp: Path, text_route: str = "worker", text_env: str | None = None
     FAKE_PIXELS.clear()
     for wl in names:
         cp = session / f"clip_{wl}.mp4"
-        cp.write_bytes((wl * 100).encode())
+        cp.write_bytes((source_of(wl) * 100).encode())
         sv = base["workloads"][wl]["served"]
         if pictures:
             declared_here = base["workloads"][wl]["pictures"]
@@ -1187,6 +1350,16 @@ def synthetic(tmp: Path, text_route: str = "worker", text_env: str | None = None
                                   else {"guided_at_pixel_frame": served["frames_out"] - 1, "strength": 1.0})
         if conditioning:
             out["conditioning"] = conditioning
+        work_ = base["workloads"][wl]
+        if work_.get("loras"):
+            layers = base["bounds"]["adapter_layers"]
+            out["adapters"] = [{"name": lora["id"], "strength": lora["weight"], "path": str(adapter_file), "rank": 0, "alpha": 0, "applied": lora["weight"] != 0.0, "modules": layers,
+                                "applied_modules": layers if lora["weight"] != 0.0 else 0, "skipped_modules": 0, "rank_min": 32, "rank_max": 384} for lora in work_["loras"]]
+            out["features"] = {"loras_applied": [{"name": lora["id"], "strength": lora["weight"]} for lora in work_["loras"] if lora["weight"] != 0.0],
+                               "notes": ["the text encoder ran in the core from the prompt's token ids; every downstream component ran natively",
+                                         "1 of 1 adapter applied as low-rank branches beside the transformer's layers (the checkpoint's weights are unchanged)"]}
+        elif adapters:
+            out["features"] = {"loras_applied": [], "notes": ["the text encoder ran in the core from the prompt's token ids; every downstream component ran natively"]}
         return out
 
     def result_base(wl: str, job_id: str, hit: bool) -> dict:
@@ -1231,6 +1404,8 @@ def synthetic(tmp: Path, text_route: str = "worker", text_env: str | None = None
         job_id = f"zethus_job_{i}"
         work = base["workloads"][wl]
         request = {k: work.get(k) for k in ("model_id", "prompt", "negative_prompt", "resolution", "frames", "seed", "steps")}
+        if work.get("loras"):
+            request["loras"] = copy.deepcopy(work["loras"])
         uses = {role: ((role, decl["sha256"]) in seen_pics) for role, decl in (work.get("pictures") or {}).items()}
         seen_pics.update((role, decl["sha256"]) for role, decl in (work.get("pictures") or {}).items())
         job = {"id": item["id"], "kind": item["kind"], "workload": wl, "request": request, "post_status": 200, "job_id": job_id, "t_post": clock, "t_end": clock + 40,
@@ -1282,7 +1457,8 @@ def synthetic(tmp: Path, text_route: str = "worker", text_env: str | None = None
             "gateway_python": {"torch": "2.15.0"}}
     refs = {wl: {"receipt": f"ref_{wl}.json", "ok": True, "verdict": "PASS", "runs": 2, "text_sha256": None if core_text else text_sha[wl],
                  "ids_count": 30 if core_text else None, "ids_sha256": ids_sha if core_text else None,
-                 "stage1": [stage[wl]["stage1"]["sha256"]], "stage2": [stage[wl]["stage2"]["sha256"]]} for wl in names}
+                 "stage1": [stage[source_of(wl) if not adapters else str(base["workloads"][wl].get("against") or wl)]["stage1"]["sha256"]],
+                 "stage2": [stage[source_of(wl) if not adapters else str(base["workloads"][wl].get("against") or wl)]["stage2"]["sha256"]]} for wl in names}
     if numerics:
         legs["stack_env"] = {"ZETHUS_LTX_LINEAR": None, "ZETHUS_LTX_ATTENTION": None, "ZETHUS_FIRST_FRAME_CORE": None, "ZETHUS_LAST_FRAME_CORE": None}
         for ref in refs.values():
@@ -1643,9 +1819,6 @@ def self_test() -> int:
         def mut_repo_ceiling_gone(l, r, s):
             edit_table(l, s, lambda e, d: e.pop("max_stage2_tokens"))
 
-        def mut_repo_adapters(l, r, s):
-            edit_table(l, s, lambda e, d: e["accepts"].__setitem__("adapters", True))
-
         def mut_repo_entry_gone(l, r, s):
             edit_table(l, s, lambda e, d: d["routes"].remove(e))
 
@@ -1667,7 +1840,6 @@ def self_test() -> int:
         repo_mutants = [
             ("a repository entry whose ceiling is above the baseline's", mut_repo_ceiling_raised, "stage-2 ceiling"),
             ("a repository entry with no ceiling", mut_repo_ceiling_gone, "stage-2 ceiling"),
-            ("a repository entry that takes adapters", mut_repo_adapters, "stage-2 ceiling"),
             ("a repository table with no entry for the cell", mut_repo_entry_gone, "carries this family's entry"),
             ("a repository entry stamped below the minimum", mut_repo_entry_low, "carries this family's entry"),
             ("a repository table edited after the session ran", mut_repo_table_edited_later, "still the file the session ran under"),
@@ -1881,12 +2053,19 @@ def self_test() -> int:
             repo_mode(legs_x, session_x)
             return legs_x, refs_x, clips_x, session_x, repo_x
 
+        def adapters_repo(d):
+            legs_x, refs_x, clips_x, session_x, repo_x = synthetic(d, adapters=True)
+            repo_mode(legs_x, session_x)
+            return legs_x, refs_x, clips_x, session_x, repo_x
+
         globals()["decode_rgb"] = fake_decode
         try:
             if not (check_clean("of image to video (the route and the family's claim committed, the two stage claims the session's own)", lambda d: synthetic(d, pictures=True))
                     and check_clean("of image to video on the repository's own tables (the stage claims committed)", picture_repo)
                     and check_clean("of the core's text stage under a baseline that names its numerics (w8a8)", lambda d: synthetic(d, "core", numerics="w8a8"))
-                    and check_clean("of the worker's text stage under a baseline that names its numerics (w8a16)", lambda d: synthetic(d, numerics="w8a16"))):
+                    and check_clean("of the worker's text stage under a baseline that names its numerics (w8a16)", lambda d: synthetic(d, numerics="w8a16"))
+                    and check_clean("of the adapters baseline (version 5: the adapter-less jobs, a control, adapter jobs, a cancel, the ceiling)", lambda d: synthetic(d, adapters=True))
+                    and check_clean("of the adapters baseline on the repository's own tables (the entry takes adapters)", adapters_repo)):
                 return 1
 
             def pic_job_res(l, jid):
@@ -2223,6 +2402,126 @@ def self_test() -> int:
                         print(f"  NOT CAUGHT: {name} (wanted a failed check naming '{needle}'; failed: {[c['name'][:50] for c in verdict2.failed][:4]})")
                     else:
                         print(f"  caught: {name}")
+
+            # ---- the adapters: each way the record would not prove that a LoRA was applied, and only when it had a weight
+            def ad_same_as_plain(l, r, s):
+                plain = job(l, "c1")
+                for jid in ("c8", "c9", "c11"):
+                    job(l, jid)["final_event"]["result"]["latents"] = copy.deepcopy(plain["final_event"]["result"]["latents"])
+                    job(l, jid)["clip"] = copy.deepcopy(plain["clip"])
+
+            def ad_stage1_same(l, r, s):
+                plain = job(l, "c1")["final_event"]["result"]["latents"]["stage1"]
+                for jid in ("c8", "c9", "c11"):
+                    job(l, jid)["final_event"]["result"]["latents"]["stage1"] = copy.deepcopy(plain)
+
+            def ad_control_moved(l, r, s):
+                job(l, "c7")["final_event"]["result"]["latents"] = copy.deepcopy(job(l, "c8")["final_event"]["result"]["latents"])
+                job(l, "c7")["clip"] = copy.deepcopy(job(l, "c8")["clip"])
+
+            def ad_plain_after_moved(l, r, s):
+                job(l, "c12")["final_event"]["result"]["latents"] = copy.deepcopy(job(l, "c8")["final_event"]["result"]["latents"])
+                job(l, "c12")["clip"] = copy.deepcopy(job(l, "c8")["clip"])
+
+            def ad_not_applied(l, r, s):
+                res_of(l, "c8")["adapters"][0].update(applied=False, applied_modules=0)
+
+            def ad_layers_short(l, r, s):
+                res_of(l, "c13")["adapters"][0]["applied_modules"] = 1500
+
+            def ad_layer_skipped(l, r, s):
+                res_of(l, "c14")["adapters"][0]["skipped_modules"] = 3
+
+            def ad_wrong_strength(l, r, s):
+                res_of(l, "c9")["adapters"][0]["strength"] = 0.5
+
+            def ad_wrong_name(l, r, s):
+                res_of(l, "c8")["adapters"][0]["name"] = "another-lora.safetensors"
+
+            def ad_applied_list_empty(l, r, s):
+                res_of(l, "c8")["features"]["loras_applied"] = []
+
+            def ad_control_applied(l, r, s):
+                res_of(l, "c7")["adapters"][0].update(applied=True, applied_modules=1660)
+
+            def ad_control_listed(l, r, s):
+                res_of(l, "c7")["features"]["loras_applied"] = [{"name": res_of(l, "c7")["adapters"][0]["name"], "strength": 0.0}]
+
+            def ad_plain_names_adapter(l, r, s):
+                res_of(l, "c12")["adapters"] = copy.deepcopy(res_of(l, "c8")["adapters"])
+
+            def ad_file_changed(l, r, s):
+                Path(res_of(l, "c8")["adapters"][0]["path"]).write_bytes(b"another file")
+
+            def ad_request_lacks_loras(l, r, s):
+                job(l, "c8")["request"].pop("loras")
+
+            def ad_request_other_weight(l, r, s):
+                job(l, "c8")["request"]["loras"][0]["weight"] = 0.5
+
+            def ad_notes_gone(l, r, s):
+                res_of(l, "c8")["features"]["notes"] = ["the job ran"]
+
+            def ad_hybrid(l, r, s):
+                res_of(l, "c13")["execution_mode"] = "hybrid"
+                res_of(l, "c13")["hybrid_components"] = ["text_encoder"]
+
+            def ad_entry_refuses(l, r, s):
+                edit_table(l, s, lambda e, d: e["accepts"].__setitem__("adapters", False))
+
+            def ad_plan_no_plain_after(l, r, s):
+                base_file = s.parent / "repo" / "tools" / "baselines" / "ltx25_distilled_sm120.json"
+                doc = json.loads(base_file.read_text(encoding="utf-8"))
+                doc["plan"] = [item for item in doc["plan"] if item["id"] != "c12"]
+                base_file.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+                l["baseline"]["sha256"] = sha256_file(base_file)
+                l["plan"] = doc["plan"]
+                l["jobs"] = [j for j in l["jobs"] if j["id"] != "c12"]
+
+            def ad_baseline_unpinned(l, r, s):
+                base_file = s.parent / "repo" / "tools" / "baselines" / "ltx25_distilled_sm120.json"
+                doc = json.loads(base_file.read_text(encoding="utf-8"))
+                doc["bounds"]["adapter_files"] = {}
+                base_file.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+                l["baseline"]["sha256"] = sha256_file(base_file)
+
+            adapter_mutants = [
+                ("adapter jobs that left the adapter-less job's bytes (the adapter had no effect)", False, ad_same_as_plain, "left other bytes than the adapter-less"),
+                ("adapter jobs whose first stage is the adapter-less job's", False, ad_stage1_same, "left other bytes than the adapter-less"),
+                ("a control (weight 0) that left other bytes than the adapter-less job", False, ad_control_moved, "left the adapter-less 'short' job's bytes"),
+                ("an adapter-less job after the adapter jobs that is not the reference's bytes", False, ad_plain_after_moved, "the stage latents are the direct-drive reference's bytes"),
+                ("an adapter of weight 1 that the engine says it did not apply", False, ad_not_applied, "every one of the file's layers was reached"),
+                ("an adapter that reached fewer layers than the file has", False, ad_layers_short, "every one of the file's layers was reached"),
+                ("an adapter job that skipped layers", False, ad_layer_skipped, "every one of the file's layers was reached"),
+                ("an account whose strength is not the request's", False, ad_wrong_strength, "names each adapter as requested"),
+                ("an account that names another file", False, ad_wrong_name, "names each adapter as requested"),
+                ("a job at weight 1 whose features.loras_applied is empty", False, ad_applied_list_empty, "features.loras_applied lists the adapters that had a weight"),
+                ("a control that the engine says it applied", False, ad_control_applied, "every one of the file's layers was reached"),
+                ("a control that features.loras_applied lists", False, ad_control_listed, "features.loras_applied lists the adapters that had a weight"),
+                ("an adapter-less job whose result names an adapter", False, ad_plain_names_adapter, "an adapter-less job: the engine names no adapter"),
+                ("an adapter file that is not the pinned one", False, ad_file_changed, "is the pinned one"),
+                ("an adapter job whose request left the adapters out", False, ad_request_lacks_loras, "the request is the baseline's frozen"),
+                ("an adapter job whose request carried another weight", False, ad_request_other_weight, "the request is the baseline's frozen"),
+                ("an adapter job with no note of the low-rank branches", False, ad_notes_gone, "ran natively as a whole"),
+                ("an adapter job that ran as a hybrid with the text encoder in the worker", False, ad_hybrid, "ran natively as a whole"),
+                ("a repository entry that refuses adapters under the adapters baseline", True, ad_entry_refuses, "takes adapters exactly when the baseline says so"),
+                ("a plan with no adapter-less job after the adapter jobs", False, ad_plan_no_plain_after, "the plan holds a control"),
+                ("a baseline that pins no adapter file", False, ad_baseline_unpinned, "pins every adapter file it names"),
+            ]
+            for name, on_repo_tables, mutate, needle in adapter_mutants:
+                with tempfile.TemporaryDirectory(prefix="linux_cell_admut_", dir=scratch) as mut_tmp:
+                    legs2, refs2, clips2, session2, repo2 = synthetic(Path(mut_tmp), adapters=True)
+                    if on_repo_tables:
+                        repo_mode(legs2, session2)
+                    mutate(legs2, refs2, session2)
+                    verdict2, _ = judge(legs2, session2, refs2, clips2, repo2)
+                    hit = [c for c in verdict2.failed if needle.lower() in c["name"].lower()]
+                    extra_faults += 1
+                    if not verdict2.failed or not hit:
+                        failures += 1
+                        print(f"  NOT CAUGHT: {name} (wanted a failed check naming '{needle}'; failed: {[c['name'][:50] for c in verdict2.failed][:4]})")
+                    else:
+                        print(f"  caught: {name}")
         finally:
             globals()["decode_rgb"] = real_decode
 
@@ -2317,6 +2616,16 @@ def self_test() -> int:
             helper_fail("baseline version 4 is not version 3 with its numerics named: it changed the plan, the workloads, the bounds or the route, or names another form")
         else:
             print("  helper ok: the text baseline of version 4 is version 3's plan, workloads, bounds and route with its numerics named (w8a8)")
+    # the adapters baseline of version 5 is version 4's whole plan and workloads, unchanged, and the adapter jobs after them
+    extra_faults += 1
+    v5_doc = json.loads((REPO / "tools" / "baselines" / "ltx25_distilled_sm120_v5_adapters.json").read_text(encoding="utf-8"))
+    v4_plain = {k: val for k, val in v4_doc.items() if k in ("family", "cell", "backend", "text_route", "numerics")}
+    if (v5_doc.get("version") != 5 or any(v5_doc.get(k) != val for k, val in v4_plain.items()) or v5_doc["plan"][:len(v4_doc["plan"])] != v4_doc["plan"]
+            or any(v5_doc["workloads"].get(wl) != work for wl, work in v4_doc["workloads"].items())
+            or {k: val for k, val in v5_doc["bounds"].items() if k in v4_doc["bounds"]} != v4_doc["bounds"]):
+        helper_fail("baseline version 5 is not version 4's plan, workloads and bounds with the adapter jobs added after them")
+    else:
+        print("  helper ok: the adapters baseline of version 5 holds version 4's plan, workloads and bounds unchanged and adds the adapter jobs after them")
     print(f"SELF-TEST {'PASS' if failures == 0 else 'FAIL'}: {len(mutants) + len(repo_mutants) + len(core_mutants) + len(stage_mutants) + extra_faults} faults, {failures} not caught")
     return 0 if failures == 0 else 1
 

@@ -672,6 +672,8 @@ def inner(args: argparse.Namespace) -> int:
             work = baseline["workloads"][item["workload"]]
             request = {"model_id": work["model_id"], "prompt": work["prompt"], "negative_prompt": work.get("negative_prompt", ""),
                        "resolution": work["resolution"], "frames": work["frames"], "seed": work["seed"], "steps": work.get("steps")}
+            if work.get("loras"):     # an adapter workload: the gateway's own field, [{"id": a file name in the checkpoints' loras folder, "weight": w}]
+                request["loras"] = json.loads(json.dumps(work["loras"]))
             record = run_job(base, args.port, item, request, deadline, board, session_dir, load_pictures(work))
             status, health = http("GET", base + "/api/v1/system/health", timeout=10)
             record["health_after"] = health

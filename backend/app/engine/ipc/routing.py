@@ -290,6 +290,9 @@ def _refused_input(entry: dict, inputs: dict, first_frame: bool = False, last_fr
         if name == "image_end" and held_last_frame:
             continue
         if name == "loras" and adapters:
+            if inputs.get("loras") and (held_first_frame or held_last_frame):
+                # each is proven alone: a LoRA with a held picture is not part of any receipt of this route, so it goes where it works (the worker)
+                return name, INPUT_LABELS[name], "a LoRA together with a first or last picture is not defined by this route (each is qualified alone)"
             continue
         value = inputs.get(name)
         if name in _CONDITIONING:

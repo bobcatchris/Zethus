@@ -145,6 +145,13 @@ def section_route() -> None:
               and decide(picture, {**family_caps, routing.FIRST_FRAME_CAPABILITY: "verified-ish"}).mode == "legacy")
         check("an empty advertisement is not one", decide(picture, {**family_caps, routing.FIRST_FRAME_CAPABILITY: ""}).mode == "legacy")
 
+        # the NVIDIA entry takes adapters (the adapters baseline's session): a LoRA alone is the core's, a LoRA beside a held picture is not (each is qualified alone)
+        lora = {"loras": [{"id": "a", "weight": 1}]}
+        lora_alone, lora_with_picture = decide(lora, claimed), decide({**picture, **lora}, claimed)
+        check("a LoRA alone stays native on the NVIDIA cell, and beside a first frame it goes to the worker naming the LoRAs and that each is qualified alone",
+              lora_alone.mode == "hybrid" and lora_with_picture.mode == "legacy" and "LoRAs" in lora_with_picture.reason and "qualified alone" in lora_with_picture.reason,
+              f"{lora_alone.mode} / {lora_with_picture.reason}")
+
         # what is still the worker's, picture or not
         for label, extra, word in [("a last frame", {"image_end_b64": B64}, "last frame"), ("the stored last frame", {"image_end_path": "/outputs/b.png"}, "last frame"),
                                    ("a mask", {"mask_png": B64}, "mask"), ("a base image", {"base_image_url": "/outputs/x.png"}, "base image"),

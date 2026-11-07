@@ -35,7 +35,7 @@
       "hybrid_components": [
         "text_encoder"
       ],
-      "accepts": {"kind": "two_stage", "adapters": false, "first_frame": true, "last_frame": true},
+      "accepts": {"kind": "two_stage", "adapters": true, "first_frame": true, "last_frame": true},
       "qualification": "e2e_verified",
       "max_stage2_tokens": 19136,
       "ceiling_reason": "the longest clip the cell's gateway session qualifies (baseline v2, c6): 361 frames (15 s) at 832x512 is 19,136 stage-2 tokens (121 frames is 6,656, 65 frames 3,744), judged PASS with a 11,504 MB dedicated peak under the 13,458 MB cap (receipt 20261104-042733_nvtp1_linux_cell_check_pass.json, raised from 6,656 at the proof of 65 and 121 frames). Nothing above it is claimed, so a longer clip runs on the Python worker until it is qualified; this is an unqualified range, not a measured failure (an unproven 481 frame run, on the dense attention kernel, held a 12,441 MB core peak under the same cap on a 16 GB card; a smaller card has a smaller cap). Judged again under the W8A8 default (baseline v4, receipt 20261105-170755_nvtp1_linux_cell_check_pass.json: 11,029 MB at 361 frames), and with a first picture (the picture plan's c8, receipts 20261105-172414_nvtp1_linux_cell_check_pass.json and 20261105-173550_nvtp1_linux_cell_check_pass.json: 11,031 and 11,032 MB). A last picture appends a guide of one latent frame (routing.stage2_tokens counts it): 361 frames with one is 19,552 tokens, over this ceiling, and runs on the Python worker (a direct-drive run of that clip held an 11,164 MB core peak, receipt 20261105-171110_nvtp1_cuda_ltx25_distilled_run_test_pass.json, outside the proof: raising the ceiling is a decision with its own proof)",
