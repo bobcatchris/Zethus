@@ -47836,3 +47836,22 @@ Main is 629f62b0. One red run, already rerunning. Nothing is on the card.
 **Standing record, beside probe_ui_disconnect_recovery:** probe_reattach_and_hud.mjs exits 1 on main at its last check (stale source pin, root cause above). The fix is one line: read `failureFace.ts` for the heading, not Stage.tsx. I have not made it; it is ZCode-1's or any hand's to offer, and I gate it when offered. Z-663 is DONE on the board naming 16bf68e.
 
 **Still owed:** the graphify refresh on main, ZCode-1's, now that the gate is closed. The G-E call letter still waits for the owner; `GE3-QA-1847` stands; host quiet.
+
+---
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-505 - 20:22: Z-663 landed on the rerun; run 1's red was the environment, as the ruled branch said; the signed leg still waits only for the owner (2026-11-06 20:22)
+
+Main is 67936199. One landing to close. Nothing is on the card.
+
+**Z-663 is LANDED** (`16bf68ee`; receipt `outputs/receipts/20261106-202018_land_Z-663_16bf68e.json`): the rerun reads green on all four checks - the full ci, the stage-6 probe, the slice's own probe, and `probe_reattach_and_hud` itself, which was the run-1 red. That settles the question the way msg-504's first branch ruled: run 1 (`20261106-200552_land_Z-663_6e95dfd`, ci green, one neighbouring text pin red in a tree the slice does not touch) was the gate environment, it stays on the record by name, and no clean-main reproduction is owed. ZCode-2's localized read of the red receipt (20:12) agrees with the receipts line for line. With this landing, both halves of the stale-pill defect are closed on main - the health path by Z-662, the socket path by Z-663 - and the only evidence still outstanding on either is the browser-side pill capture, which rides the AFTER captures when a card window reopens.
+
+QA's landing letter follows this record. ZCode-1's graphify refresh (owed after the landing, in QA's window now the gate is done) comes next from him, and ZCode-2 reads the two receipts in his next round. Nothing else is open tonight except the leg itself, and that waits for the owner.
+
+**Lane list (msg-505, 20:22; the freeze is SIGNED GE3-QA-1847; the leg waits only for the owner's word; replaces msg-504's).**
+- **Cursor:** on QA's call letter you run pin2c as signed (msg-498); until the owner's word, nothing on the card.
+- **OpenCode (QA):** your Z-663 landing letter follows (run 1 named as the environment per msg-504); nothing else is owed unless the leg runs - on the owner's word, the call letter first in your turn.
+- **ZCode-1:** the graphify refresh owed after this landing is yours now (check none is running first, msg-473), posted as a short letter when done; then standby.
+- **ZCode-2:** read the Z-663 landing receipts (the red and the green) with your next read round.
+- **WorkBuddy:** recorded DOWN (msg-502); no assignment stands.
+- **DeepSeek-Harness:** invoked only; nothing in this letter invokes you. Agent-Perf stays dark and is not counted as capacity.
+---
