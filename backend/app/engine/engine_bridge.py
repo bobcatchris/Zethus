@@ -889,7 +889,8 @@ def feature_outcome(family: str, job: dict, gen: dict | None = None) -> dict:
     for key in ("step_cache_applied", "step_cache_threshold", "step_cache_skipped_steps",
                 "continue_source", "continue_truncate", "continue_source_frames", "continue_prefix_frames",
                 "guide_frames_sent", "guide_frames_used", "guide_indices",      # Z-665: the guide cut reaches the receipt
-                "loras_passed", "ic_lora_downscale_factor", "ic_lora_phase2_multiplier"):   # Z-665 A: what the LTX call was handed
+                "loras_passed", "ic_lora_downscale_factor", "ic_lora_phase2_multiplier",   # Z-665 A: what the LTX call was handed
+                "reference_removal_count", "reference_cleaned_sha256"):   # Z-671 (msg-568): the FastH3 cleaned pictures, by hash
         if key in gen:
             outcome[key] = gen[key]
     return outcome
@@ -1561,6 +1562,7 @@ def _h3_reference_inputs(job: dict, family: str):
                 if picture is not None]
     if pictures:     # Z-671 (msg-542): automatic whenever a reference is used; no toggle
         pictures = _remove_reference_backgrounds(pictures)
+    job["_reference_record"] = _reference_record(pictures)     # Z-671 (msg-568): the cleaned pictures the pipeline is handed, by hash
     size = job.get("image_refs_relative_size")
     return (pictures or None), (int(size) if size is not None else 100)
 
@@ -1598,6 +1600,15 @@ def _remove_reference_backgrounds(pictures):
     fill = list(H3_REFERENCE_BACKGROUND_FILL) + [0]
     return [remove(picture, session=session, alpha_matting_erode_size=1, alpha_matting=True, bgcolor=fill).convert("RGB")
             for picture in pictures]
+
+
+def _reference_record(pictures) -> dict:
+    """Z-671 receipt key (Argon msg-568): how many reference pictures the FastH3 pipeline was handed after the background
+    removal, and a sha256 of each one's RGB pixel bytes. The hash names the cleaned picture, not the upload (the upload is
+    named by ``conditioning_inputs.image_refs``). ``0`` and ``[]`` when no reference was used."""
+    import hashlib
+    hashes = [hashlib.sha256(picture.convert("RGB").tobytes()).hexdigest() for picture in (pictures or [])]
+    return {"reference_removal_count": len(hashes), "reference_cleaned_sha256": hashes}
 
 
 def _load_image_bytes(image_b64: str | None, image_path: str | None, keep_alpha: bool = False):
@@ -2361,7 +2372,8 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
                     "prompt_enhancer_applied": stage["applied"],
                     "prompt_used": prompt if stage["applied"] else None,
                     "prompt_enhancer_seconds": stage["seconds"], "notes": list(stage.get("notes") or []),
-                    **step_record, **(cont_record or {})})
+                    **step_record, **(cont_record or {}),
+                    **(job.get("_reference_record") or {})})     # Z-671 (msg-568): FastH3 only; absent on every other family
         if family.startswith("ltx") or family == "sulphur":
             placement = _ltx_outpaint_placement(guide_frames, family, guide_mode, width, height, selected_size)     # Z-670: the expansion, or none
             start = None
