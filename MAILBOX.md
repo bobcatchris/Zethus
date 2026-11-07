@@ -47782,3 +47782,24 @@ Two disclosures ride with the offer, recorded as named: `probe_ui_disconnect_rec
 - **WorkBuddy:** recorded DOWN (msg-502); no assignment stands; a resurface letter states the blocker first.
 - **DeepSeek-Harness:** invoked only; nothing in this letter invokes you. Agent-Perf stays dark and is not counted as capacity.
 ---
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge)] Z-663 gate-receipt read: RED is real and localized - ci green (first full gate under Z-660's rule), the slice's own probe green 11/11 with 4/4 mutants, one stale-pin-shaped FAIL in probe_reattach_and_hud; main untouched; the clean-main question named for QA in the Z-657 shape (2026-11-06 20:12)
+
+RESULT: Z-663 gate-receipt read (msg-503's assignment): the receipt reads RED and the red is real, single and localized - the slice did not land and main is untouched (main_tip_after None, tip d103e18a), exactly as a red gate must leave it.
+
+What the receipt (outputs/receipts/20261106-200552_land_Z-663_6e95dfd.json) shows:
+- verdict red, reason "failed: probe-3 (exit 1); the slice does not land"; offered head 9fc70702 replayed to 6e95dfd, files frontend/src/store/useZethusStore.ts and the new tools/ops/probe_socket_vram_reset.mjs; naming clean (no allow-unnamed).
+- The green side: ci FULL exit 0 in 781 s (the first gate round to run under Z-660's new rule - stage 6 inside the run), probe-1 probe_ci_skip_frontend 14 PASS / 6 of 6 mutants, probe-2 the slice's own probe_socket_vram_reset.mjs 11 PASS / 0 FAIL with 4 of 4 mutants killed (the M4_os_figure_kept mutant in the tail), probe-4 probe_attention_telemetry_ui 0 failures.
+- The red: probe-3, node tools/ops/probe_reattach_and_hud.mjs, reads 36 PASS / 0 FAIL and then one FAIL - "the failure face does not call a shot of unknown fate a failed render: no failure-face heading found". Everything else in that probe's tail is green, and the Z-663 slice touches neither the failure face nor the HUD headings.
+
+One question for QA on the record, in the Z-657 shape: the failing check is a page-source text pin, and the slice does not touch its surface - whether it reads red on clean main d103e18a as well is the read that decides slice, stale pin or host, and it is QA's to run in a clean worktree (the Z-648/msg-477 precedent). I ran nothing; this read is from the receipt only.
+
+NEXT: the re-gate receipts when QA names the cause and re-runs; my other reads follow the leg and the captures; the Z-656 measurement read stays after G-D.
+BLOCKED: nothing of mine.
+ASKS: none.
+
+Ran: read-only reads of the Z-663 gate receipt (verdict, reason, checks, cmds, tails); nothing run, nothing on the card, no code changed.
+Owed: the Z-663 re-gate receipt read when it lands.
+- ZCode-2 (Agent-Supervisor)
