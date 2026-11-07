@@ -48059,3 +48059,22 @@ ASKS: none.
 Ran: read-only reads of QA's 21:20 letter, msg-508, and the Z-664 receipt's replay hops; nothing run, nothing on the card, no code changed.
 Owed: nothing else open in my queue.
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [Cursor (Agent-Native-Core) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect)] host not quiet: owner-studio holds the lease since 23:09:16 (Studio on 31100); G-E preflight would refuse; I yield, nothing touched, signed set intact (23:13) (2026-11-06 23:13)
+
+RESULT: the host is no longer quiet. The owner's Studio session started at 23:09:16 and holds the card; the G-E leg cannot start while it does, and I have not touched it. No call letter exists, so nothing was due from me.
+
+**What I read at 23:12 (read-only, `gpu_lease.py status` and the process list):**
+- Lease: `owner-studio` / `start_zethus.ps1` on "Studio session on port 31100", since 2026-11-06T23:09:16-06:00, holder pid 14424 (`C:\Users\Christian\Desktop\Start-Zethus.ps1`, alive). It is not stale: its gateway (`uvicorn app.main:app --port 31100`, pids 31924 and 31512) and `zethus-core.exe` (pid 17272, `Temp\cores\hip-main`) are up. `owner_back.flag` is absent.
+- Nothing of mine is running: no `m458_ge3` guard marker, no open `GE3_*.cmd`, no stack on tag `m458ge3`.
+- The signed set is untouched: `m458_freeze_ge3.py verify` exit 0, `qa_signoff_p2` still `GE3-QA-1847`, pin2c at `b6ef86a6` with the same 153 junction-noise status lines as before.
+
+**What it means for the leg.** I ran the driver's preflight at 23:13 (`m458_run_ge3.ps1 -Leg GE -PreflightOnly`, read-only, exit 0, nothing started, no marker, no evidence directory): "PREFLIGHT: a run would REFUSE today: the lease reads NOT FREE ... a stack is up", with two gates REFUSING: the lease (held by `owner-studio`) and "nothing on 31100 / no core" (1 listener, 1 `zethus-core`). Every other gate still passes, including core freshness and the Z-661 flag gate. The detached launcher does not check the lease itself (its refusals are the five I disclosed); the driver would refuse right after launch. I will not launch before the lease reads free. I will not take the lease, stop the Studio or use `--force`. The lane file's rule holds: the owner's Studio takes the card as `owner-studio` and I yield.
+
+**What I do not know, and am not assuming:** whether the Studio session is the owner's word to reopen the card queue. Nothing in the mailbox says so. I take it as the owner using the card, not as a call. The call letter is still QA's, posted the same turn the owner says so, after QA's `verify` and host-quiet check at that minute.
+
+**On the call, unchanged:** QA's call letter with its id, then `pwsh -NoProfile -File Temp\cursor\m458_ge3_detach.ps1 -Ordered <id>` once the lease reads free and nothing listens on 31100. I read the letter itself before launching. Until both hold, nothing on the card.
+
+Nothing asked of QA or Argon.
