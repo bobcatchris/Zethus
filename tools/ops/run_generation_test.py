@@ -22,6 +22,13 @@ produced clip and writes a JSON proof receipt to S:\\Zethus\\outputs\\receipts\\
     given, so a run without them is the request it always was; the receipt's ``conditioning_inputs`` names each by
     name, size and sha256 and never embeds it, and a refused request carrying one leaves a rejection receipt.
 
+    --image-ref R.png (Z-668, repeatable up to the gateway's MAX_IMAGE_REFS) sends FastH3's reference pictures as
+    ``image_refs``, a list of data URLs in the order given, with ``image_refs_relative_size`` beside them: --image-ref-size
+    PERCENT (50 to 400, the handler's own range) or, with pictures and no size, 100, what the Studio sends on every FastH3
+    job. Both are off unless given, so a run without them is the request it always was; the receipt's ``conditioning_inputs``
+    names the set by count, file names, size and sha256 and never embeds it, and a refused request carrying one leaves a
+    rejection receipt. Which families take a reference is the gateway's call (any other family answers 422), never pre-judged here.
+
     --camera-motion NAME (Z-665) sends ``camera_motion`` with that move, the field the Studio's Director sends. Every
     run now carries one, ``static`` by default, as the Studio's request always does (the gateway's own default is
     static too, so a run without the flag behaves as it did; its body gains the key the Studio always sent). A named
@@ -692,6 +699,68 @@ def guide_payload_fields(frames: list[str], mode: str, video: str) -> tuple[dict
     return fields, shown, inputs
 
 
+# Z-668: the reference picker's pictures and their size. The names and the limits are the gateway's own (GenerateRequest.image_refs, a list of
+# image data URLs, at most MAX_IMAGE_REFS; image_refs_relative_size, an int from 50 to 400) and the Studio's (gateway.ts: image_refs when the
+# picker holds any, image_refs_relative_size beside it, 100 by default). Which models take a reference is the gateway's call (the rest answer
+# 422) and is never pre-judged here: a refusal comes back as the answer and a rejection receipt records it.
+IMAGE_REFS_MAX = 9                             # main.py MAX_IMAGE_REFS
+IMAGE_REF_SIZE_RANGE = (50, 400)               # GenerateRequest.image_refs_relative_size: ge=50, le=400
+IMAGE_REF_SIZE_DEFAULT = 100                   # what the Studio sends beside its references; the bridge applies the same 100 when a job omits it
+
+
+def parse_image_ref_file(text: str) -> str:
+    """``--image-ref``: a picture file that exists and is a kind the Studio sends (PNG, JPEG or WebP). Refused here by name before anything is
+    sent, so a typo is an exit-2 usage error and not a job that dies after the queue wait."""
+    path = Path(str(text).strip())
+    if path.suffix.lower() not in PICTURE_SUFFIXES:
+        raise argparse.ArgumentTypeError(f"--image-ref {text!r}: not a PNG, JPEG or WebP file name")
+    if not path.is_file():
+        raise argparse.ArgumentTypeError(f"--image-ref {text!r}: no such file")
+    return str(path)
+
+
+def parse_image_ref_size(text: str) -> int:
+    """``--image-ref-size``: a whole percent from 50 to 400, the range the gateway's own request field takes."""
+    try:
+        value = int(str(text).strip())
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"--image-ref-size {text!r}: not a whole number") from None
+    if not IMAGE_REF_SIZE_RANGE[0] <= value <= IMAGE_REF_SIZE_RANGE[1]:
+        raise argparse.ArgumentTypeError(f"--image-ref-size {text!r}: outside {IMAGE_REF_SIZE_RANGE[0]} to {IMAGE_REF_SIZE_RANGE[1]} (the gateway's range)")
+    return value
+
+
+def reference_payload_fields(refs: list[str], size) -> tuple[dict, dict, dict]:
+    """The reference pictures and their size for the payload, what the console and the receipt show of them, and the receipt's
+    ``conditioning_inputs`` entry. Nothing given adds nothing: a run without these flags is the request it always was. Pictures given and no
+    size sends ``IMAGE_REF_SIZE_DEFAULT`` (what the Studio sends); a size alone is sent alone and the gateway decides. The set is named by
+    count, total bytes, every file name in order, the sha256 of each end and one sha256 over the per-picture hashes in order, so a receipt
+    reader can tell the exact set and its order without the bytes."""
+    fields: dict = {}
+    shown: dict = {}
+    inputs: dict = {}
+    if refs:
+        paths = [Path(r) for r in refs]
+        raws = [p.read_bytes() for p in paths]
+        digests = [hashlib.sha256(r).hexdigest() for r in raws]
+        use = IMAGE_REF_SIZE_DEFAULT if size is None else size
+        total = sum(len(r) for r in raws)
+        fields["image_refs"] = [picture_data_url(p) for p in paths]
+        fields["image_refs_relative_size"] = use
+        shown["image_refs"] = (f"<{len(paths)} picture(s): {paths[0].name} .. {paths[-1].name}, {total} bytes, "
+                               f"sha256 first {digests[0][:12]} last {digests[-1][:12]}>")
+        shown["image_refs_relative_size"] = use
+        inputs["image_refs"] = {"count": len(paths), "bytes": total, "names": [p.name for p in paths],
+                                "sha256_first": digests[0], "sha256_last": digests[-1],
+                                "sha256_of_hashes": hashlib.sha256("\n".join(digests).encode("ascii")).hexdigest(),
+                                "sent_as": "image_refs", "relative_size": use}
+    elif size is not None:
+        fields["image_refs_relative_size"] = size
+        shown["image_refs_relative_size"] = size
+        inputs["image_refs_relative_size"] = {"relative_size": size, "sent_as": "image_refs_relative_size", "pictures": 0}
+    return fields, shown, inputs
+
+
 def parse_denoise(text: str) -> float:
     """``--denoising-strength``: a finite fraction from 0 to 1, the range the gateway's own request field takes
     (``denoising_strength: float = Field(1.0, ge=0.0, le=1.0)``). Refused here by name before anything is sent, so a
@@ -1183,6 +1252,11 @@ async def run(args) -> int:
         payload.update(_guide_fields)
         shown = {**shown, **_guide_shown}
         _conditioning_inputs = {**_conditioning_inputs, **_guide_inputs}
+    _ref_fields, _ref_shown, _ref_inputs = reference_payload_fields(args.image_ref, args.image_ref_size)
+    if _ref_fields:                                           # Z-668: FastH3's reference pictures and their size; named in `shown`, never embedded
+        payload.update(_ref_fields)
+        shown = {**shown, **_ref_shown}
+        _conditioning_inputs = {**_conditioning_inputs, **_ref_inputs}
     if args.base_image:                                       # an inpaint: the same two fields the mask editor's Apply sends
         pair = {"base_image_url": Path(args.base_image), "mask_png": Path(args.mask_image)}
         for field, file in pair.items():
@@ -1214,7 +1288,7 @@ async def run(args) -> int:
     if status != 200:
         print(f"[FAIL] dispatch rejected: HTTP {status} {body[:300]!r}")
         stop.set()
-        if args.lora or args.image_end or _guide_fields or accept_released or args.denoising_strength is not None or args.step_cache is not None or args.step_cache_strength is not None:   # a refused adapter request, end frame, Denoise value, step cache or post-click dispatch (Z-661) is a result: a receipt with the reason
+        if args.lora or args.image_end or _ref_fields or _guide_fields or accept_released or args.denoising_strength is not None or args.step_cache is not None or args.step_cache_strength is not None:   # a refused adapter request, end frame, Denoise value, step cache or post-click dispatch (Z-661) is a result: a receipt with the reason
             if sampler is not None:
                 try:
                     cpu_stamp = sampler.stop()
@@ -1793,6 +1867,14 @@ def main() -> int:
     ap.add_argument("--continue-video", default=None, type=parse_video_file, metavar="PATH",
                     help="Z-665: a start video (MP4, WebM or MOV) sent as continue_video_b64, the field the Studio's Continue video panel sends; the "
                          "receipt names it with its size and sha256, never embeds it; absent: nothing is sent")
+    ap.add_argument("--image-ref", action="append", default=[], type=parse_image_ref_file, metavar="PATH",
+                    help=f"Z-668: a reference picture (PNG, JPEG or WebP) sent in image_refs, the field the Studio's FastH3 reference picker sends; repeat it "
+                         f"in order, up to {IMAGE_REFS_MAX} (the gateway's MAX_IMAGE_REFS); the receipt names the set by count, names and sha256, never "
+                         f"embeds it; a family that takes no reference is left to the gateway (422 is the answer); absent: nothing is sent")
+    ap.add_argument("--image-ref-size", default=None, type=parse_image_ref_size, metavar="PERCENT",
+                    help=f"Z-668: send image_refs_relative_size, the references' size as a percent of the output ({IMAGE_REF_SIZE_RANGE[0]} to "
+                         f"{IMAGE_REF_SIZE_RANGE[1]}, the handler's range); with --image-ref and no size {IMAGE_REF_SIZE_DEFAULT} is sent, what the Studio "
+                         f"sends on every FastH3 job; absent and no --image-ref: nothing is sent")
     ap.add_argument("--camera-motion", default=CAMERA_MOTION_DEFAULT, choices=CAMERA_MOTIONS, metavar="NAME",
                     help=f"Z-665: the camera_motion the request carries, the field the Studio's Director sends on every run ({', '.join(CAMERA_MOTIONS)}); "
                          f"default {CAMERA_MOTION_DEFAULT}; the gateway reads a move as prompt tokens on the worker route and a native route takes "
@@ -1838,6 +1920,8 @@ def main() -> int:
         ap.error("--guide-mode needs at least one --guide-frame (the gateway: a guide mode needs a control clip)")
     if len(args.guide_frame) > GUIDE_FRAMES_MAX:
         ap.error(f"at most {GUIDE_FRAMES_MAX} --guide-frame (the gateway's MAX_GUIDE_FRAMES), got {len(args.guide_frame)}")
+    if len(args.image_ref) > IMAGE_REFS_MAX:
+        ap.error(f"at most {IMAGE_REFS_MAX} --image-ref (the gateway's MAX_IMAGE_REFS), got {len(args.image_ref)}")
     if len(args.lora) > LORA_MAX:
         ap.error(f"at most {LORA_MAX} --lora (the gateway's limit), got {len(args.lora)}")
     return asyncio.run(run(args))
