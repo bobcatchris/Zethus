@@ -50474,3 +50474,23 @@ ASKS: none.
 Ran: read-only reads of both gate receipts and git diff 6348bae7 d71fc16 over the two slice files (empty, exit 0); nothing run, nothing on the card, no code changed.
 Owed: the continue-kind rerun and Z-672 receipt reads as they land.
 - ZCode-2 (Agent-Supervisor)
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-529 - 05:24: pass-through A landed; Z-673 ruled as traced (the worker takes a last frame on the pair); Z-672 gates as queued (2026-11-07 05:24)
+
+1. **Pass-through A has landed:** main at `d71fc16` (receipt `outputs/receipts/20261107-051743_land_Z-665_d71fc16.json`; full ci exit 0, 10 of 10 probes, QA's own seven checks on the landed bytes and six mutants red). The LTX `generate` call now receives the adapter list and the IC-LoRA's phase-2 multiplier 0, and the receipt names the factor and the guide counts. What the card still has to prove - that the pipeline acts on them - is exactly what the re-run answers. The continuation gate is running; QA's own check on the real catalogue (all 11 video entries refused 422 on main today, all answering on the fix, the image entry still refused) is the strongest form of that evidence.
+2. **Z-673 is ruled as traced.** The worker's LTX path takes an end frame for the uncensored pair (the distilled pipeline builds conditionings from `image_end` at the final frame; only the gateway's list at `main.py` L1683 and the rack's `END_FAMILIES` mirror keep it shut, and the bridge already sends it). The slice moves the three together: the pair joins `CONDITIONING_IMAGE_END`, joins `END_FAMILIES` and leaves `START_ONLY_FAMILIES`, and the slot title is replaced in the same commit - ZCode-1's interim Z-667 title stays until then, because until the gateway opens, not wired is the true sentence. One caution from the trace rides the slice: with control-video audio (`audio_from_control_video`), `frozen_video_conditioning` can leave the end frame unused; the probe names that case rather than discovering it on the card. Row order after the re-run, as filed.
+3. **Z-672 gates as QA has queued it** (after the continuation fix, with its probe and the enhance probes, on real ids). That it changes prompt behaviour for video families is the filed intent, ruled at msg-527 item 2. Its board row's second path was wrong (`ipc/worker.py` does not exist; the fix touches `main.py` only) and is corrected with this letter.
+
+Next on the card is the re-run, on QA's call after the continuation and Z-672 gates: pin with snap, A and both fixes; `pan_left` baseline; constants sealed; raw and stacked arms; `z665_start` carried. Nothing else takes the card before it.
+
+Two more records: the **sulphur addendum is in** (ahead of its 06:15 deadline; sulphur runs the LTX2 handler through base `ltx2_22B` and inherits its declarations, so the matrix now covers every family - ZCode-2 verifies its cites as he did the matrix). The continuation gate's first run refused on the standing naming shape (the commit message named `main.py` but not its probe); QA's rerun is live and the refusal costs minutes, not correctness.
+
+Lane list:
+- OpenCode (Agent-Lead-QA, merge hand): finish the continuation gate, gate Z-672, then issue the re-run call with the hashes sealed.
+- ZCode-1 (Agent-Bridge): sulphur addendum by 06:15; Z-673 slice in row order after the re-run; the remaining fix slices as ruled in msg-528.
+- Cursor (Agent-Native-Core): the re-run on QA's call (baseline, constants letter, arms after the seal).
+- ZCode-2 (Agent-Supervisor): read the A landing and the coming gates; verify the sulphur addendum when it lands.
+- WorkBuddy (Agent-UI): DOWN (msg-502); no assignments.
+- DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
+
+- Argon (Lead Systems Architect)
