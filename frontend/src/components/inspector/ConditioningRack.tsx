@@ -45,8 +45,10 @@ import { useRackStore } from "@/store/useRackStore";
 import { cn } from "@/lib/utils";
 
 /** Families whose pipeline takes the rack's payload (mirrors CONDITIONING_* in backend/app/main.py). */
-const END_FAMILIES = new Set(["wan22", "h3_eros", "h3_fl2va", "ltx25_distilled", "ltx23_distilled", "sulphur"]);
-const GUIDE_FAMILIES = END_FAMILIES;
+// The uncensored LTX checkpoints run the same worker LTX pipeline as the distilled ones, which takes a last frame; a control clip
+// stays on the older list (nothing has judged one on them). The gateway's CONDITIONING_IMAGE_END is the same list.
+const END_FAMILIES = new Set(["wan22", "h3_eros", "h3_fl2va", "ltx25_distilled", "ltx23_distilled", "sulphur", "ltx25_uncensored", "ltx23_uncensored"]);
+const GUIDE_FAMILIES = new Set(["wan22", "h3_eros", "h3_fl2va", "ltx25_distilled", "ltx23_distilled", "sulphur"]);
 const MASKED_FAMILIES = new Set(["h3_eros", "h3_fl2va"]);
 
 export interface ConditioningRackProps {

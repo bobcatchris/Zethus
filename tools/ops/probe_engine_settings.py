@@ -128,12 +128,20 @@ gateway.check_conditioning(req(image_end_b64="data:image/png;base64,AA"), ltx)
 check(True, "a last frame on LTX is accepted (its pipeline takes image_end)")
 gateway.check_conditioning(req(guide_frames=frames, guide_mode="VG"), h3)
 check(True, "control with masked denoising is accepted on H3 (it draws its own masks)")
+# owner msg-35: the uncensored LTX checkpoints run the same worker pipeline and take a last frame; a control clip stays refused on them
+for family in ("ltx25_uncensored", "ltx23_uncensored"):
+    gateway.check_conditioning(req(image_end_b64="data:image/png;base64,AA"), {"engine_family": family})
+    check(True, f"a last frame on {family} is accepted (the worker's LTX pipeline takes image_end)")
 for entry, what, label in ((qwen, {"image_end_b64": "data:image/png;base64,AA"}, "a last frame on a still model"),
                            (qwen, {"guide_frames": frames, "guide_mode": "V"}, "a control clip on a still model"),
                            (wan, {"guide_frames": ["data:image/jpeg;base64,AA"] * 65, "guide_mode": "V"},
                             "65 control frames"),
                            (wan, {"guide_mode": "V"}, "a guide mode with no clip"),
-                           (ltx, {"guide_frames": frames, "guide_mode": "VG"}, "masked denoising on LTX")):
+                           (ltx, {"guide_frames": frames, "guide_mode": "VG"}, "masked denoising on LTX"),
+                           ({"engine_family": "ltx25_uncensored"}, {"guide_frames": frames, "guide_mode": "V"},
+                            "a control clip on uncensored LTX (none judged there)"),
+                           ({"engine_family": "h3_fasth3_omni"}, {"image_end_b64": "data:image/png;base64,AA"},
+                            "a last frame on FastH3 Omni (reference-to-video)")):
     try:
         gateway.check_conditioning(req(**what), entry)
         check(False, f"{label} is refused")
