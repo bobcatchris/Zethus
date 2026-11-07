@@ -1598,7 +1598,7 @@ def _conditioning_tensors(end_image, guide_frames, width: int, height: int, guid
     if guide is not None and guide_stride:
         sent = guide.shape[1]
         picked = _guide_clip.guide_indices(sent, _guide_clip.snap_guide_count(sent, guide_stride))
-        guide = guide.index_select(1, torch.tensor(picked, dtype=torch.long))
+        guide = guide.index_select(1, torch.tensor(picked, dtype=torch.long, device=guide.device))
     return end, guide
 
 

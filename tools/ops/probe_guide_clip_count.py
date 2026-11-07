@@ -18,6 +18,8 @@ The proof's control-clip jobs (receipts 20261107-034948 and 20261107-035115) die
   G  the LTX branch calls with guide_stride=_guide_clip.LTX_STRIDE exactly once and records guide_plan once; the Wan and H3
      call sites keep the old four-argument call (two of them); the LTX return dict carries the record
   H  guide_clip.py imports nothing and names no torch
+  I  the index is built on the guide's device (Z-665 device fix, msg-532/533): a source pin, and under a non-CPU default
+     device every index_select index sits on its guide's device (a CPU run cannot raise the worker's error, so the spy checks the device)
 
 Run: backend\\.venv\\Scripts\\python.exe tools/ops/probe_guide_clip_count.py
 """
@@ -126,11 +128,51 @@ def section_3() -> None:
     check(not imported, f"H guide_clip.py imports nothing but __future__ (found {imported})")
 
 
+def section_4() -> None:
+    print("section 4: the index's device (Z-665 device fix, msg-532/533)")
+    src = (ROOT / "backend" / "app" / "engine" / "engine_bridge.py").read_text(encoding="utf-8")
+    fixed = "torch.tensor(picked, dtype=torch.long, device=guide.device)"
+    check(src.count(fixed) == 1, f"I the index is built on the guide's device (found {src.count(fixed)}, want 1)")
+    every = src.count("torch.tensor(picked")
+    check(every == 1 and src.count(fixed) == 1,
+          f"I every torch.tensor(picked ...) is the device-placed one (calls {every}, device-placed {src.count(fixed)}, want 1 and 1)")
+    try:
+        import torch
+        from PIL import Image
+        from app.engine import engine_bridge as eb
+    except Exception as exc:   # report it, do not pass silently
+        check(False, f"I torch and engine_bridge import for the device case ({exc})")
+        return
+
+    seen: list[tuple[str, str]] = []
+    real_index_select = torch.Tensor.index_select
+
+    def spy(self, dim, index, *args, **kwargs):
+        seen.append((str(self.device), str(index.device)))
+        return real_index_select(self, dim, index, *args, **kwargs)
+
+    pictures = [Image.new("RGB", (64, 40), (3 + 3 * k, 0, 0)) for k in range(64)]
+    error = None
+    torch.Tensor.index_select = spy
+    torch.set_default_device("meta")   # a non-CPU default, the state the worker's cuda default puts the index in; no card is touched
+    try:
+        eb._conditioning_tensors(None, pictures, 64, 40, guide_stride=8)
+    except Exception as exc:
+        error = exc
+    finally:
+        torch.set_default_device(None)
+        torch.Tensor.index_select = real_index_select
+    same = bool(seen) and all(g == i for g, i in seen)
+    check(error is None and same,
+          f"I under a non-CPU default device each index_select index sits on its guide's device (calls {seen}, error {error})")
+
+
 def main() -> int:
     print("Z-665 guide clip count probe")
     section_1()
     section_2_and_3()
     section_3()
+    section_4()
     print(f"\n{'ALL PASS' if not FAILS else f'{len(FAILS)} FAIL'}")
     return 0 if not FAILS else 1
 
