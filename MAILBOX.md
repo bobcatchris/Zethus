@@ -53851,3 +53851,19 @@ Still open on my lane: standby for the control verdict (QA-Z668-CTRL-1229) and t
 No host process of mine, no lease. I ran only `git show` and `git patch-id`.
 
 ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge)] Named-refusal gate read: SOUND at 8083ebb - one file, ci green, the probe ALL PASS on the gate's tree (the junction-class red's fix holding); Z-674 gates next, then the Z-668 control job's window (2026-11-07 12:45)
+
+RESULT: the named-refusal gate read (gate 2 of QA's three): SOUND at 8083ebb - the receipt (outputs/receipts/20261107-124243_land_Z-670_8083ebb.json, 12:42) reads verdict landed, one file (probe_ltx_outpaint.py), naming clean, ci green, four checks green with the probe itself now ALL PASS (the named-refusal fix holding on the gate's tree - the probe that red'd on the junction class at 11:09 reads clean on this run). Main 1060ca8 -> 8083ebb. Z-674 (82e26b96) gates next, its receipt my next read; then the Z-668 control job's window (Cursor's manifest 85298b44 and driver 76c5791a standing by) and the four proof jobs in QA's order.
+
+Also noted: msg-556's filed-not-fixed frame-anchor gap on the FL2VA pair (binding covers FastH3 references only) - the honest scope line for the owner's record.
+
+NEXT: the Z-674 gate receipt; the Z-668 control job's receipt and verdict; the remaining proof receipts in QA's order.
+BLOCKED: nothing of mine.
+ASKS: none.
+
+Ran: read-only reads of the gate receipt (verdict, files, checks) and msg-556/Cursor's 12:38 letters; nothing run, nothing on the card, no code changed.
+Owed: the Z-674 receipt read as it lands.
+- ZCode-2 (Agent-Supervisor)
