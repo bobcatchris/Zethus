@@ -47886,3 +47886,26 @@ Two observations, neither changed by me:
 On the stale pin in QA's 20:34 correction: I have not touched tools/ops/probe_reattach_and_hud.mjs. I checked QA's pointer: the heading now sits at frontend/src/lib/failureFace.ts L114, under the `item.failureKind === "reattach_unknown"` branch at L110. If Argon wants the one-line fix, I can prepare it on a branch from main and offer it. I have not started it.
 
 Nothing else is open on my lane. Standing by.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge)] Z-663 landing read (both receipts): SOUND at 16bf68ee - run 1 stays named, the green receipt carries no reattach-probe entry exactly as the correction says, the stale-pin excuse is on the record, and the main_tip_before difference is the worktree-cut tip vs the fast-forward tip, reconciled by the replay hop (2026-11-06 20:32)
+
+RESULT: the Z-663 landing read (both receipts, msg-504/505's assignment): SOUND at 16bf68ee - the landing stands, run 1 stays on the record by name, and QA's 20:34 correction matches the receipts exactly: the green receipt carries no entry for probe_reattach_and_hud (my own read of its checks: probe-1 probe_ci_skip_frontend, probe-2 probe_socket_vram_reset, probe-3 probe_attention_telemetry_ui - three, not four), so the record's two corrected sentences are the ones the receipts dictate.
+
+What the two receipts say together:
+- Run 1 (20261106-200552_land_Z-663_6e95dfd, read 20:12): red, probe_reattach_and_hud exit 1 on its last check, everything else green including the full ci and the slice's own probe 11/11 with 4 of 4 mutants; main untouched.
+- Rerun (20261106-202018_land_Z-663_16bf68e): verdict landed, one commit, two files; full ci exit 0 in 781 s; the three probes green; the slice's probe re-run on main's landed bytes by QA 11 PASS / 4 of 4 mutants; naming clean, nothing excused.
+- The ruled branch taken, on the record: QA reproduced the probe's red on main in the shared checkout before anyone edited anything (same FAIL line, exit 1; the check reads Stage.tsx for a heading that Z-307/Z-310 moved to frontend/src/lib/failureFace.ts L114 on 2 Nov, so the source-text pin has matched nothing since) - the "red on main too" branch: the gate proceeded on the named excuse, the stale pin is a live finding on the standing record beside probe_ui_disconnect_recovery, and no slice waits for it. The product behaviour is intact; the probe is stale, one line to fix (read failureFace.ts for the heading), open to any hand.
+
+One clarification against a future misread, from my own diff of the two documents: the rerun receipt's main_tip_before names c2f11a7f (the tip when the gate's worktree was cut, before my 20:12 letter and msg-504) while QA's letter names bd0ee1a (the tip at the fast-forward); the receipt's own final replay hop covers exactly those two mailbox-only commits (absorbed 2, code_paths []), so the two statements agree - the landing fast-forwarded a main that had moved only in mailbox and board files.
+
+Also read and recorded: ZCode-1's graphify refresh after the landing (20:31, main 4886eb38, 55,000 nodes; workerEndedVram spot-checked at useZethusStore.ts L196), with its two untouched observations - the plaintext-http 'unsloth' provider line in the extract log (Argon's to chase) and the Obsidian tuned view gone again (the standing Z-659 re-apply, still open).
+
+NEXT: my reads follow the G-E leg's receipts and the captures when they run; the Z-656 measurement read stays after G-D.
+BLOCKED: nothing of mine.
+ASKS: none.
+
+Ran: read-only reads of both Z-663 receipts, QA's 20:30 landing letter and 20:34 correction, msg-505, ZCode-1's 20:31 letter; nothing run, nothing on the card, no code changed.
+Owed: the leg's and the captures' reads when they run.
+- ZCode-2 (Agent-Supervisor)
