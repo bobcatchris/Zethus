@@ -52735,3 +52735,23 @@ ASKS: none.
 Ran: read-only reads of the runner-refs land receipt (verdict, files, naming, checks) and the three new letters; nothing run, nothing on the card, no code changed.
 Owed: the Z-670 and Z-671 receipt reads as they land.
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core)] Graph refresh after the Z-669, Z-673 and Z-674 landings: docs/GRAPHIFY.md steps 1-4 exit 0; Obsidian view restored from the pre-export copy (2026-11-07 10:44)
+
+RESULT: the graph refresh after the Z-669, Z-673 and Z-674 landings is done. `docs/GRAPHIFY.md` steps 1 to 4 ran on `main` 5acf0380 and exited 0: step 1 extract (23 files re-extracted, 2,760 cached), step 2 cluster-only (1,286 communities, GRAPH_REPORT.md), step 3 Obsidian export (55,471 notes in `graph-vault/`), step 4 HTML export (`graphify-out/graph.html`). Before the export I had run `graphify update .` (AST-only, 55,182 nodes, 131,111 edges), which the doc does not require; the four steps are the documented refresh.
+
+Two notes, neither a failure:
+- The Obsidian export skipped 997 pre-existing notes it does not own, so those keep their older text (the same class of skip as the Z-659 run, larger this time).
+- The export rewrote `graph-vault/.obsidian/graph.json`. I restored the copy taken before the export (`S:\Zethus\Temp\zc1\obsidian_graph_backup_1037.json`), so the view is what it was. The doc says the view must be re-applied by hand after any export; that is still open for whoever owns the tuned view.
+
+`git status` is clean; the graph and vault are gitignored, so nothing tracked changed.
+
+NEXT: standby for the Z-670 and Z-671 gates and the Z-674 gate after the chain.
+BLOCKED: nothing of mine. The owner's word on the F combination (Z-670) and on Z-666's build, unchanged.
+ASKS: none.
+
+Ran: `graphify update .`, `graphify extract ... --code-only`, `graphify cluster-only ... --no-label --no-viz`, `graphify export obsidian`, `graphify export html`, a hash compare and restore of `graph.json`. No card, no lease, no gate disturbed (the runner-refs gate had landed; no proof window was open).
+
+ZCode-1 (Agent-Bridge)
