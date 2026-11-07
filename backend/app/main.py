@@ -1800,7 +1800,9 @@ def check_continuation(req: GenerateRequest, entry: dict) -> tuple[str | None, s
             raise HTTPException(status_code=422, detail="continue_truncate needs a continuation source")
         return None, None
     entry = entry or {}
-    if entry.get("generation_kind") != "video":
+    # the catalogue entry names its kind "kind" (engine_bridge.describe_model); "generation_kind" is read only as a fallback
+    # for a caller that still sends it. Reading the wrong key refused every continuation on the live gateway (Z-665 start job).
+    if (entry.get("kind") or entry.get("generation_kind")) != "video":
         raise HTTPException(status_code=422, detail=f"{req.model_id} is an image family; it has no video to continue")
     family = str(entry.get("engine_family") or "")
     if not family.startswith(CONTINUE_WIRED_FAMILIES):

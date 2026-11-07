@@ -180,6 +180,12 @@ def b_checks(check, gw) -> list[tuple[str, bool, str]]:
     SUL = {"generation_kind": "video", "engine_family": "sulphur"}
     UNW = {"generation_kind": "video", "engine_family": "unwired_video"}
     IMG = {"generation_kind": "image", "engine_family": "krea2_turbo"}
+    # Z-665 (the start job's 422): the entry the gateway really reads is engine_bridge.describe_model's return, which
+    # carries "kind" and no "generation_kind". These fixtures carry that real shape, so the gate is judged on it.
+    REAL_LTX = {"kind": "video", "engine_family": "ltx25_distilled", "runnable": True}
+    REAL_UNC = {"kind": "video", "engine_family": "ltx25_uncensored", "runnable": True}
+    REAL_H3 = {"kind": "video", "engine_family": "h3_fl2va", "runnable": True}
+    REAL_IMG = {"kind": "image", "engine_family": "krea2_turbo", "runnable": True}
 
     def req(**kw):
         return gw.GenerateRequest(model_id="probe_model", **kw)
@@ -195,6 +201,7 @@ def b_checks(check, gw) -> list[tuple[str, bool, str]]:
             ("B1 two continuation sources at once: 422", req(continue_video_b64="AAAA", continue_last_video=True), H3),
             ("B2 a truncation with no source: 422", req(continue_truncate=-5), H3),
             ("B3 an image family has no video to continue: 422", req(continue_video_b64="AAAA"), IMG),
+            ("B17a the real catalogue shape of an image family (kind image): 422", req(continue_video_b64="AAAA"), REAL_IMG),
             ("B4 a video family with no continuation leg (unwired_video): 422", req(continue_video_b64="AAAA"), UNW),
             ("B4f wan22 with a start picture by upload: 422 (picture and continuation share input_video)",
              req(continue_video_b64="AAAA", image_b64="AAAA"), WAN),
@@ -222,6 +229,10 @@ def b_checks(check, gw) -> list[tuple[str, bool, str]]:
             end_detail = str(exc.detail)
         end_named = end_detail is not None and all(f in end_detail for f in ("image_end_b64", "image_end_path", "continue_video_b64", "continue_last_video"))
         out.append(("B16e the end-picture 422 names the end and the continuation fields", end_named, str(end_detail)[:160]))
+        # B17e: the key the gate reads is the key the catalogue writes (a source pin, so a rename on either side is red)
+        bridge_src = (BACKEND / "app" / "engine" / "engine_bridge.py").read_text(encoding="utf-8")
+        out.append(("B17e describe_model writes 'kind' (the key check_continuation reads)",
+                    '{"kind": spec["kind"], "engine_family": key' in bridge_src, "describe_model return shape"))
         for label, r, entry in refused:
             got = run(r, entry)
             out.append((label, got == ("422", 422), str(got)))
@@ -234,6 +245,9 @@ def b_checks(check, gw) -> list[tuple[str, bool, str]]:
             ("B12 a /outputs URL answers ('path', that file)", req(continue_video_path="/outputs/videos/clip.mp4"), H3, ("path", clip)),
             ("B13 Continue Last answers ('last', the newest video; the .txt is ignored)", req(continue_last_video=True), H3,
              ("last", clip)),
+            ("B17b the real catalogue shape: an LTX continuation answers ('upload', None)", req(continue_video_b64="AAAA"), REAL_LTX, ("upload", None)),
+            ("B17c the real catalogue shape: the uncensored LTX continuation answers ('upload', None)", req(continue_video_b64="AAAA"), REAL_UNC, ("upload", None)),
+            ("B17d the real catalogue shape: an H3 continuation by path answers ('path', that file)", req(continue_video_path=str(clip)), REAL_H3, ("path", clip)),
             ("B4a wan22 with a continuation and no picture: wired, answers ('upload', None)", req(continue_video_b64="AAAA"), WAN, ("upload", None)),
             ("B4b wan22 with a path continuation: wired, answers ('path', that file)", req(continue_video_path=str(clip)), WAN, ("path", clip)),
             ("B4c sulphur with a continuation: wired, answers ('upload', None)", req(continue_video_b64="AAAA"), SUL, ("upload", None)),
