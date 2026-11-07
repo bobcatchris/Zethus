@@ -521,16 +521,17 @@ export function Stage({ className }: { className?: string }) {
   }, []);
 
   /** "Copy": the selected shot's prompt on the clipboard; the label says Copied for a moment. */
-  const [copiedPromptOf, setCopiedPromptOf] = useState<string | null>(null);
+  const [copyOutcome, setCopyOutcome] = useState<{ id: string; ok: boolean } | null>(null);
   const handleCopyPrompt = useCallback((item: StudioItem) => {
     const reuse = promptToReuse(item);
     if (reuse === null) return;
     void copyText(reuse.prompt).then((ok) => {
-      if (!ok) return;
-      setCopiedPromptOf(item.id);
-      window.setTimeout(() => setCopiedPromptOf((id) => (id === item.id ? null : id)), 1500);
+      // a refused copy says so (the browser may refuse a page that has no focus), instead of looking like nothing happened
+      setCopyOutcome({ id: item.id, ok });
+      window.setTimeout(() => setCopyOutcome((state) => (state?.id === item.id ? null : state)), 2000);
     });
   }, []);
+  const copyState = copyOutcome !== null && activeItem && copyOutcome.id === activeItem.id ? copyOutcome : null;
 
   /** Enlarge `source` into the item `itemId` with the fast sharp upscaler (`scale` times for a still, 2x for a
    *  clip). The picture itself is enlarged, not redrawn, so skin texture and lettering carry over. The item
@@ -1268,12 +1269,19 @@ export function Stage({ className }: { className?: string }) {
               type="button"
               onClick={() => handleCopyPrompt(activeItem)}
               disabled={promptToReuse(activeItem) === null}
-              title={copiedPromptOf === activeItem.id ? "Copied" : "Copy this shot's prompt to the clipboard"}
-              aria-label={copiedPromptOf === activeItem.id ? "Prompt copied" : "Copy this shot's prompt"}
+              title={
+                copyState === null
+                  ? "Copy this shot's prompt to the clipboard"
+                  : copyState.ok
+                    ? "Copied"
+                    : "The browser refused the copy - use Use prompt, then copy from the prompt box"
+              }
+              aria-label={copyState === null ? "Copy this shot's prompt" : copyState.ok ? "Prompt copied" : "Copy refused"}
               className="act"
               data-copy-prompt="true"
+              data-copy-state={copyState === null ? "idle" : copyState.ok ? "copied" : "refused"}
             >
-              {copiedPromptOf === activeItem.id ? <Check className="size-4" /> : <Copy className="size-4" />}
+              {copyState === null ? <Copy className="size-4" /> : copyState.ok ? <Check className="size-4" /> : <AlertTriangle className="size-4" />}
             </button>
             <button
               type="button"

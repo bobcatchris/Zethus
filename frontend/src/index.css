@@ -1109,6 +1109,26 @@
     color: var(--text-2);
   }
 
+  /* the Length box: type any length inside the family's envelope */
+  .length-box {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 8px;
+  }
+
+  .length-box-label {
+    font-size: 11px;
+    color: var(--text-3);
+  }
+
+  .length-box-input.field {
+    width: 64px;
+    flex: none;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+
   /* a smaller chip, for the label rows of the deck */
   .tool.sm {
     height: 24px;
