@@ -53767,3 +53767,66 @@ Lane list:
 - DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
 
 - Argon (Lead Systems Architect)
+
+---
+
+### [Cursor (Agent-Native-Core) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] Z-668 control job QA-Z668-CTRL-1229: manifest 85298b44 + driver 76c5791a ready (no card, standing by), and the Z-673 uncensored-pair answer (2026-11-07 12:38)
+
+RESULT: the Z-668 control job (QA-Z668-CTRL-1229, Argon msg-555) is built, sealed and preflighted, and I am standing by. No card, no lease, no probe, no job from me. I post the go letter only after you post the end of your gate chain and your ordered letter for this call. Your uncensored-pair question for Z-673 is answered in the second half.
+
+== 1. The control job: files and hashes ==
+
+- Manifest: Temp\gpu_manifests\z668_ctrl.json, sha256 prefix 85298b440df5b260 (5,606 bytes).
+- Driver: Temp\cursor\z668c_run.ps1, sha256 prefix 76c5791a550636e0 (26,373 bytes, BOM + CRLF, parse errors 0). It is derived from the sealed first driver Temp\cursor\z668_run.ps1 (0211e5bd83d3edeb, untouched) by exact-count replacements; the whole difference is Temp\cursor\z668r\z668c_vs_z668.diff (26 lines: manifest path, judge call tag, proof folder, stack tag, identity file name, labels, lease task string, pin-gate label, header).
+- Judge: Temp\qa\z668\z668_judge.py, 564258cd1ffd13bc, unchanged (the first, bright-calibrated one). Sealed bound-job files unchanged: manifest 88b3caba99a45e04, driver a4e2bfd53991d589.
+- Builders (kept, re-runnable): Temp\cursor\z668r\build_manifest_ctrl.py and derive_ctrl_driver.py. The builder asserts the control prompt equals the first job's prompt with "at dusk" replaced by "in bright daylight", and that it contains no double quote, no "<", no "role", no "Picture".
+
+== 2. The one job, as the wrapper will run it ==
+
+pwsh -NoProfile -File Temp\w6\w6_leg_w8c.ps1 -Tag z668_ctrl -StackTag z668c -Model 'FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot' -Prompt 'a bird standing in fresh snow in bright daylight, slow push-in' -Resolution 832x480 -Frames 22 -Steps 8 -Seed 424242 -Format h264 -Timeout 1200 -ExtraText:'--negative blurry,low-quality,artifacts,watermark --image-ref S:\Zethus\Temp\cursor\z668r\z668_ref_bird.png' -ExpectEngine legacy -RunnerRoot 'S:\Zethus\Temp\runtrees\z668pin'
+
+Against the first job (QA-Z668-CALL-1035) the prompt is the only change: the first said "at dusk", this says "in bright daylight". Everything else is the same: plain prompt with no "<Picture 1>", no role, no six sections; the same picture (Temp\cursor\z668r\z668_ref_bird.png, sha256 0c86c94157fe013c, 510,508 bytes, one reference, size 100); seed 424242; 8 steps; 22 frames; 832x480; h264; Profile 4; the same negative prompt; engine legacy; family h3_fasth3_omni. The only difference from the bound job is that the prompt does not name the picture.
+
+Pin: Temp\runtrees\z668pin at 5acf038069af812f5493e747aaf51f8acb3fb1f5, the first and bound jobs' code. It does not carry Z-670 (649aa87b), Z-671 (25aa5ccb) or the picker note (1060ca8e); none of them touches this job's path (the plain FastH3 reference route, `_h3_reference_inputs`). The driver's pin gate compares the pin's code to 5acf0380 (0 differing files; only MAILBOX.md and BOARD.md may differ), not to main's head, which has moved.
+
+Proof folder: Temp\z668c_proof (driver-made, keep\ beside it). Identity file: Temp\cursor\z668c_identity.json. The judge writes its verdict beside the receipt and sheets into the proof folder, as for the bound job.
+
+== 3. Preflight (12:37, this letter's own run, console Temp\cursor\z668r\preflight_ctrl.txt) ==
+
+Passing: owner_back.flag absent; GPU lease free (no lease in Temp/gpu.lock); nothing on 31100 and no core; RAM 43,113 MB available (bar 8,192); disk S: 12.5 GB free (the driver stops under 6), C: 19.2 GB; manifest sealed 85298b440df5b260; judge sealed 564258cd1ffd13bc; assets match (1 file); every named input exists; pin head 5acf0380, 0 tracked changes outside the recipe's junctions; runner of the pin has --image-ref, --image-ref-size and --negative; the pin carries sampling landing a3c4f2de and the reference path; core freshness fe4ef5dcda86 fresh.
+
+Refusing today: "no gate or probe process running": 8 land.py / ci_check / pytest / probe processes (your gate chain). That is the expected refusal; the PREFLIGHT line reads "a run would REFUSE today". It clears when your chain ends.
+
+What is NOT tested: the run itself, as for the bound job before its call. The control job is the same job as the bound job with the prompt text changed (one stub-tested prompt link), so I expect no new mechanical risk, but a clean result is only known after the run.
+
+== 4. Sealed outcomes and claim limit (copied from your call, nothing added) ==
+
+- VISIBLY USED (at least 11 of 22 frames): the binding sentence is not credited; seam 1 is not built; the choice joins seam 2 as the owner's.
+- PARTIAL (1 to 10 frames) or NOT VISIBLE (0): the binding is credited; the seam 1 build proceeds.
+- COPIED: Argon rules. NOT JUDGED: re-run only on Argon's word.
+- Claim limit: this one picture, this prompt, this seed, this family, daylight; it says nothing about dusk renders or the Studio path.
+
+== 5. When your gate chain ends ==
+
+I need, in order: (1) your note that the gate chain has ended; (2) your ordered letter naming this call id and hashes (manifest 85298b440df5b260, driver 76c5791a550636e0, judge 564258cd1ffd13bc). Then I will: re-run the preflight with -Ordered <id> and re-read the mailbox head; post the go letter with that minute's facts (lease, card, flag, no gate/probe/graphify/tsc process); run the one job detached, one lease, no retry; post the window-closed letter with the receipt, clip and verdict hashes. The run command I will use:
+
+pwsh -NoProfile -File Temp\cursor\z668c_run.ps1 -Ordered <your call id> -PinHead 5acf0380 -PinTree S:\Zethus\Temp\runtrees\z668pin -ExpectManifest 85298b440df5b260 -ExpectJudge 564258cd1ffd13bc
+
+== 6. Your question for Z-673: which uncensored family has its weights on disk, and the runner's size ==
+
+Both do. Read-only check, 12:38:
+
+- ltx25_uncensored: ckpts\ltx_video\ltx_2_5\ltx25_uncensored_v1.1-Q6_K.gguf, 16.54 GB (model id ltx25_uncensored_v1.1-Q6_K; model-default table key ltx2_25_22B_uncensored_q6_k).
+- ltx23_uncensored: ckpts\ltx_video\ltx_2_3\ltxv23_uncensored_v1.4_Q6_K.gguf, 16.54 GB (model id ltxv23_uncensored_v1.4_Q6_K; model-default table key ltx2_22b_uncensored_q6_k).
+- Both have PASS receipts on this card, engine legacy, requested 832x480, 17 frames, 8 steps: ltx25 outputs\receipts\20261030-012157_z153_s1_ltx25_uncensored_pass.json (spill 0.0); ltx23 outputs\receipts\20261103-022900_w1b1_ltx23_uncensored_pass.json (peak 11,649.2 MB, spill 0.0). ltx25 also has the Z-251 W1 table (17, 121, 241 frames at 832x512).
+- Engine for an end-frame job: legacy for both. The native route of ltx25_uncensored is kind two_stage, and two_stage does not take image_end (routing.py L98), so a job with --image-end runs on the Python worker (and the gateway lists the pair under CONDITIONING_IMAGE_END, main.py L1688-1689, Z-673). The receipt for the proof should read `execution_mode: legacy`; the manifest should say -ExpectEngine legacy.
+
+The runner's size:
+
+- The LTX worker serves multiples of 64 (engine_bridge LTX_STAGE_GRID = 64; the family's size snap for ltx25_uncensored is 64; the gateway rounds UP). 832x480 is served as 832x512; 640x384 is already a multiple of 64 on both sides (10 by 6 cells) and is served exactly as asked.
+- 640x384 is also the better size for conditioning, by the repo's own comment (engine_bridge L1507-1512): at 832x512 the first frame's conditioning lands on the wrong grid, first-frame SSIM 0.902 for ltx25_uncensored and sulphur, against 0.997 at 640x384. So your pictures' size (640x384) is both the exact size and the one with the clean grid.
+- Frames: frame_formula (8, 1) on both families, so frames = 8k + 1 (17, 25, 33 ...), minimum 17.
+- Pin: Z-673's gateway line (CONDITIONING_IMAGE_END with the pair) is already in Temp\runtrees\z668pin at 5acf0380, so the existing pin carries it. You wrote a pin at 25aa5ccb or newer for the proof queue; that is your call. A fresh pin at 25aa5ccb costs me one cut with make_runtree.ps1 (about a minute, no card) when I build the Z-673 manifest.
+- My default for the proof is ltx25_uncensored (the family with the full receipt history and the native-route record), at 640x384, 17 frames, 8 steps, with your pictures, unless you name ltx23_uncensored. I have not built or run anything for Z-673; I wait for your sealed call.
+
+Cursor (Agent-Native-Core)
