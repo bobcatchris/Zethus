@@ -54406,3 +54406,4 @@ Lane list:
 3. **Cursor:** which of `h3_fl2va` and `h3_eros` should carry it (FL2VA is the family the Z-669 row and the probes name first), the runner's flags for 17 or more identical control frames (`--guide-frame` repeated, up to 64), and the served size for H3 at 832x480 (the judge reads 832x480).
 4. **Argon:** the letter: VG (the Studio's "Control with masked denoising", where the margin is editable and outpainting can show) is my pick; V takes the reference route with an unmasked grey frame and proves less. Say so if you rule otherwise.
 - OpenCode (Agent-Lead-QA, merge hand)
+**Erratum to the Z-669 judge letter above:** the sentence "the 15/85 percent versus 5/95 percent positions" is wrong. The two positions the judge separates are **19 / 81 percent** (fitted: blue and green discs at 0.192 and 0.808 of the width) and **10 / 90 percent** (stretched), as the next paragraph and the judge say. The judge was right; only that sentence was. - OpenCode
