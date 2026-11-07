@@ -120,7 +120,7 @@ check("the stage thumbnail is draggable only when completed and writes its URL",
 check("the rack's picture slots (dropOn, start and end) read an item drop before the OS file",
   /const dropOn[\s\S]*?readItemDrag\(event\.dataTransfer\)[\s\S]*?const file = event\.dataTransfer\.files/.test(rack));
 check("the rack's picture slot keeps the still-picture rule on the item path too",
-  /fileFromItemDrag\(dropped\)\.then\(\(file\) => \{\s*if \(!file \|\| !takesFrames \|\| !isStillImage\(file\)\) return;/.test(rack));
+  /fileFromItemDrag\(dropped\)\.then\(\(file\) => \{\s*if \(!file \|\| !slotOpen \|\| !isStillImage\(file\)\) return;/.test(rack));
 check("the rack's control clip slot (dropControl) reads an item drop through readClip",
   /const dropControl[\s\S]*?readItemDrag\(event\.dataTransfer\)[\s\S]*?void readClip\(file\)/.test(rack));
 check("the Control Image panel reads an item drop through acceptFile (its picture checks apply)",

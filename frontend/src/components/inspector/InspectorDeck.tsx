@@ -325,11 +325,10 @@ export function InspectorDeck({
   // --- Mode: the selected checkpoint decides still-image vs video ---
   const selectedModel = models.find((m) => m.model_id === selectedModelId) ?? null;
 
-  // A control clip is refused by the core on every native or hybrid route (routeLimits.ts, ipc_engine.cpp:479/:538),
-  // so the run drops the guide fields there - the same rule Z-177/178/180 applied to LoRAs, the camera move and the
-  // sampling. A first or last frame is refused by the two-stage validator only (:476): the H3 validator conditions
-  // from both through their staged latents (:528/:531), so the end frame still travels on an H3 route (Z-275).
-  const guidesRefused = routeRefusesGuides(selectedModel?.route ?? null);
+  // Z-411: the route answers for a named family, and the backend sends a job carrying a control clip or a frame to
+  // the Python worker (routing.py `_refused_input`) with the reason named. So the fields are not stripped here for a
+  // loaded checkpoint; the rack shows the route note instead. The strips below stay for a run with no family named.
+  const guidesRefused = routeRefusesGuides(selectedModel?.route ?? null, selectedModel?.engine_family ?? null);
   const imagesRefused = routeRefusesImages(selectedModel?.route ?? null, selectedModel?.engine_family ?? null);
   const rackForRun = rack
     ? {
@@ -736,7 +735,8 @@ export function InspectorDeck({
     // the length travels as the frame count the chips name, already on the checkpoint's own grid
     const frames = rackFrameCount ?? (clip ? clipChoice(clip, clipSeconds, family).frames : undefined);
     // the rack's first frame, else the slot: a cleared slot means text-to-video (Z-169). On a route whose core
-    // validator refuses images there is no first frame to send either, so the run is text-to-video (Z-275).
+    // validator refuses images there is no first frame to send, so the run would be text-to-video. Z-411: a named family
+    // is not refused here; the frame goes to the Python worker and the rack's note says so (routeLimits.ts).
     const startImage = imagesRefused ? null : startFrameFor(rackStart, conditioning?.url);
     // Z-646: the continue choice is refused here, before a clip exists, when the gateway would refuse it
     const continueChoice = useContinuationStore.getState();
@@ -799,7 +799,7 @@ export function InspectorDeck({
     const runCoreSampling = coreFixedSampling(runModel?.route ?? null);
     // the rack's refusals follow the checkpoint this run lands on too (Z-275): the deck's own `rackForRun` is
     // decided from the *selected* checkpoint, and an animate run switches the model out from under it (Z-169)
-    const runGuidesRefused = routeRefusesGuides(runModel?.route ?? null);
+    const runGuidesRefused = routeRefusesGuides(runModel?.route ?? null, runModel?.engine_family ?? null);
     const runImagesRefused = routeRefusesImages(runModel?.route ?? null, runModel?.engine_family ?? null);
     // Z-646: refused before the item exists when the gateway would refuse it; an animate run sends the still as its
     // first frame, so H3 refuses a continuation here unless the route takes no images at all
@@ -861,7 +861,7 @@ export function InspectorDeck({
       denoisingStrength: runCoreSampling ? runCoreSampling.denoisingStrength : denoisingStrength,
       ...videoOptions,
       // a picture dropped in the rack's first-frame slot is image_start; the stage's still is the fallback - and
-      // neither travels to a route whose validator refuses images (Z-275)
+      // Z-411: neither is stripped for a named family; a route that the core would refuse sends the job to the worker
       ...(runImagesRefused ? {} : { imageStartUrl: rackStart ?? conditioning.url }),
       ...(modelId ? { modelId } : {}),
       ...(frames ? { frames } : {}),

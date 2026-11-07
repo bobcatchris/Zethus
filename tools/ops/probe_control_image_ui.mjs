@@ -210,13 +210,18 @@ check("the guide list is the gateway's CONDITIONING_GUIDE, not END_FAMILIES (Z-6
 
 // -- 5. the component's drops obey the same permission as its buttons ------------------------------------------------
 console.log("\n# drops obey the buttons");
-check("the first/last pickers are disabled without takesFrames (family AND route, Z-275)",
-  (rackSrc.match(/disabled=\{!takesFrames\}/g) ?? []).length >= 2);
+// Z-665 F1: the first frame has its own gate (takesStart), because the uncensored pair takes a start picture and no
+// last one. Was one shared takesFrames for both slots, which kept the first frame shut for that pair.
+check("the last-frame picker is disabled without takesFrames (family AND route, Z-275)",
+  (rackSrc.match(/disabled=\{!takesFrames\}/g) ?? []).length === 1);
+check("the first-frame picker is disabled without takesStart (Z-665 F1)",
+  (rackSrc.match(/disabled=\{!takesStart\}/g) ?? []).length === 1);
 check("the control picker is disabled without takesGuide (or while sampling)", /disabled=\{!takesGuide \|\| sampling\}/.test(rackSrc));
-check("a first/last drop is refused without takesFrames, even though the button is the narrower gesture",
-  /if \(!file \|\| !takesFrames \|\| !isStillImage\(file\)\) return;/.test(rackSrc));
-check("a first/last drop takes pictures only (a clip there has no meaning)",
-  /if \(!file \|\| !takesFrames \|\| !isStillImage\(file\)\) return;\s*\n\s*readPicture/.test(rackSrc));
+check("a frame drop is refused without its own slot's gate, even though the button is the narrower gesture",
+  /const slotOpen = slot === "start" \? takesStart : takesFrames;/.test(rackSrc) &&
+  /if \(!file \|\| !slotOpen \|\| !isStillImage\(file\)\) return;/.test(rackSrc));
+check("a frame drop takes pictures only (a clip there has no meaning)",
+  /if \(!file \|\| !slotOpen \|\| !isStillImage\(file\)\) return;\s*\n\s*readPicture/.test(rackSrc));
 check("both end slots accept a dropped picture", (rackSrc.match(/onDrop=\{dropOn\(/g) ?? []).length === 2);
 check("the control drop goes through the same readClip as the picker", /onDrop=\{dropControl\}/.test(rackSrc) && /void readClip\(e\.target\.files\?\.\[0\]\)/.test(rackSrc));
 check("readClip refuses a drop on a family that takes no guide (the button's rule is the drop's rule)",

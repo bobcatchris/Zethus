@@ -515,8 +515,10 @@ check(
   /if \(!file \|\| !takesGuide\) return;/.test(rackSrc)
 );
 check(
-  "no last/first frame on a family that refuses one, by drop as well as by picker",
-  /if \(!file \|\| !takesFrames \|\| !isStillImage\(file\)\) return;/.test(rackSrc)
+  // Z-665 F1: a frame drop is refused by its own slot's gate (takesStart for the first, takesFrames for the last).
+  "no first or last frame on a family whose slot is shut, by drop as well as by picker",
+  /const slotOpen = slot === "start" \? takesStart : takesFrames;/.test(rackSrc) &&
+    /if \(!file \|\| !slotOpen \|\| !isStillImage\(file\)\) return;/.test(rackSrc)
 );
 check("one still is marked with an IMG chip", /guideFrames\.length === 1 && <span className="rack-chip">IMG<\/span>/.test(rackSrc));
 

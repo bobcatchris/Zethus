@@ -54,7 +54,7 @@ await esbuild.build({
 });
 const m = await import(pathToFileURL(out).href + `?t=${Date.now()}`);
 const {
-  routeIsCore, routeRefusesLoras, routeRefusesCameraMove, routeRefusesGuides, routeRefusesImages, coreFixedSampling,
+  routeIsCore, routeRefusesLoras, routeRefusesCameraMove, routeRefusesGuides, routeRefusesImages, workerRouteNote, coreFixedSampling,
   cameraMoveRefusal, CFG_REFUSAL, DENOISE_REFUSAL, NEGATIVE_REFUSAL, LORA_REFUSAL, GUIDES_REFUSAL, IMAGES_REFUSAL,
   imagesRefusal, H3_VALIDATOR_FAMILIES,
   STYLE_PRESETS, composeStyledNegative,
@@ -128,15 +128,26 @@ check("the sliders show and carry the in-effect values", /value=\{cfgInEffect\}/
 check("the sliders are disabled on a core route", (deck.match(/disabled=\{coreSampling !== null\}/g) ?? []).length === 2);
 check("the panel says why, in the core's words", /CFG_REFUSAL/.test(deck) && /DENOISE_REFUSAL/.test(deck) && /NEGATIVE_REFUSAL/.test(deck));
 
-console.log("\n# guide frames (Z-273)");
-check("a native route refuses a control clip", routeRefusesGuides({ mode: "native" }) === true);
-check("a hybrid route refuses a control clip", routeRefusesGuides({ mode: "hybrid" }) === true);
+// Z-665 F1 (msg-511, the judges change to the Z-411 model). Was: "a native route refuses a control clip" (the route
+// alone). Z-411 (957039d2) made the answer depend on the job: route_for sends a job carrying a clip to the Python
+// worker, so on a core route with a family named the clip is not refused. With no family named the answer stays
+// "refused", the conservative side.
+console.log("\n# guide frames (Z-273, decided by the family since Z-411)");
+check("with no family named, a native route refuses a control clip (the conservative side)", routeRefusesGuides({ mode: "native" }) === true);
+check("with no family named, a hybrid route refuses a control clip", routeRefusesGuides({ mode: "hybrid" }) === true);
+check("a named family on a core route takes the clip: the worker takes it (Z-411)",
+  routeRefusesGuides({ mode: "hybrid" }, "ltx25_uncensored") === false &&
+  routeRefusesGuides({ mode: "native" }, "ltx25_distilled") === false &&
+  routeRefusesGuides({ mode: "hybrid" }, "h3_fl2va") === false);
 check("a legacy route takes one", routeRefusesGuides({ mode: "legacy" }) === false);
 check("an unpublished route makes no claim", routeRefusesGuides(null) === false && routeRefusesGuides(undefined) === false);
 
 const rack = readSrc(path.join("frontend", "src", "components", "inspector", "ConditioningRack.tsx"));
 check("the rack's control clip is gated on the family AND the route", /const takesGuide = familyTakesGuide && !guidesRefused/.test(rack));
-check("the rack says why the slot is off", /data-rack-guides-refused/.test(rack) && /GUIDES_REFUSAL/.test(rack));
+check("the rack asks the route with the family named (Z-411)",
+  /routeRefusesGuides\(route, family\)/.test(rack) && /routeRefusesImages\(route, family\)/.test(rack));
+check("the rack shows the worker note where it used to strip silently (Z-665 F2)",
+  /data-rack-worker-route/.test(rack) && /workerRouteNote\(route, family, \{/.test(rack) && /guide: guideFrames\.length > 0/.test(rack));
 check("a drop obeys the same gate as the button", /if \(!file \|\| !takesGuide\) return/.test(rack));
 
 const deckForGuides = readSrc(path.join("frontend", "src", "components", "inspector", "InspectorDeck.tsx"));
@@ -170,8 +181,11 @@ check("the module's H3 set is the core's is_h3_family",
   h3Names.length > 0 && show([...H3_VALIDATOR_FAMILIES].sort()) === show(h3Names),
   `${show([...H3_VALIDATOR_FAMILIES].sort())} vs ${show(h3Names)}`);
 
-check("a native two-stage family refuses both frames", routeRefusesImages({ mode: "native" }, "ltx25_distilled") === true);
-check("the hybrid LTX route refuses them too (same validator)", routeRefusesImages({ mode: "hybrid" }, "ltx25_uncensored") === true);
+// Z-665 F1: was "a native two-stage family refuses both frames" and "the hybrid LTX route refuses them too" (the core's
+// answer alone). Z-411 made it the job's: a two-stage entry declares no frame as taken, so route_for sends a first or
+// last frame to the Python worker (Z-411 receipt 20261103-054711_w3_ltx25_first_pass.json: the legacy first-frame PASS).
+check("a native two-stage family takes both frames: the worker takes them (Z-411)", routeRefusesImages({ mode: "native" }, "ltx25_distilled") === false);
+check("the hybrid LTX route takes them too: the worker takes them (Z-411)", routeRefusesImages({ mode: "hybrid" }, "ltx25_uncensored") === false);
 check("the H3 route takes them", routeRefusesImages({ mode: "hybrid" }, "h3_fl2va") === false);
 check("a legacy route takes them", routeRefusesImages({ mode: "legacy" }, "ltx25_distilled") === false);
 check("an unpublished route makes no claim", routeRefusesImages(null, "ltx25_distilled") === false && routeRefusesImages(undefined, "h3_fl2va") === false);
@@ -184,12 +198,20 @@ check("the spelling follows the family's adapters, as the core's ternary does",
   imagesRefusal("h3_fl2va") === "conditioning inputs (images, guides, mask, LoRAs) are not defined by this route" &&
   imagesRefusal(null) === IMAGES_REFUSAL);
 
-check("the rack gates both frame slots on the family AND the route", /const takesFrames = takesEnd && !imagesRefused/.test(rack));
-check("both pick buttons carry the gate", (rack.match(/disabled=\{!takesFrames\}/g) ?? []).length === 2,
+check("the last-frame gate is the family AND the route", /const takesFrames = takesEnd && !imagesRefused/.test(rack));
+// Z-665 F1: the first frame has its own gate. The uncensored pair reads a start picture and no last one (the handler
+// offers "S" in image_prompt_types_allowed "TSEVL"; CONDITIONING_IMAGE_END leaves the pair out), so the first-frame
+// slot opens for it while takesEnd stays false. Was one shared gate, which kept the first frame shut for that pair.
+check("the first-frame gate opens for the uncensored LTX pair only, on top of the end list (Z-665 F1)",
+  /const takesStart = \(takesEnd \|\| \(family !== null && START_ONLY_FAMILIES\.has\(family\)\)\) && !imagesRefused/.test(rack) &&
+  /const START_ONLY_FAMILIES = new Set\(\["ltx25_uncensored", "ltx23_uncensored"\]\)/.test(rack));
+check("the last-frame picker carries the last-frame gate", (rack.match(/disabled=\{!takesFrames\}/g) ?? []).length === 1,
   String((rack.match(/disabled=\{!takesFrames\}/g) ?? []).length));
-check("a drop on a frame slot obeys the same gate", /if \(!file \|\| !takesFrames \|\| !isStillImage\(file\)\) return/.test(rack));
+check("the first-frame picker carries the first-frame gate", (rack.match(/disabled=\{!takesStart\}/g) ?? []).length === 1,
+  String((rack.match(/disabled=\{!takesStart\}/g) ?? []).length));
+check("a drop on a frame slot obeys that slot's own gate", /const slotOpen = slot === "start" \? takesStart : takesFrames;/.test(rack) &&
+  (rack.match(/if \(!file \|\| !slotOpen \|\| !isStillImage\(file\)\) return/g) ?? []).length === 2);
 check("the swap hides with the slots", /\{takesFrames && \(effectiveStart !== null \|\| endUrl !== null\) && \(/.test(rack));
-check("the rack says why the slots are off, in the core's words", /data-rack-images-refused/.test(rack) && /imagesRefusal\(family\)/.test(rack));
 
 check("the run drops the end frame on a route that refuses images",
   /imageEndUrl: imagesRefused \? null : rack\.imageEndUrl/.test(deckForGuides) &&
@@ -204,6 +226,28 @@ check("the animate run follows the checkpoint it lands on, not the selected one"
   /const runImagesRefused = routeRefusesImages\(runModel\?\.route \?\? null, runModel\?\.engine_family \?\? null\)/.test(deckForGuides) &&
   /guideFrames: runGuidesRefused \? null : rack\.guideFrames/.test(deckForGuides) &&
   /guideFrames: runRack\.guideFrames/.test(deckForGuides));
+
+// Z-665 F1: the deck asks the guide gate with the family named, on the selected checkpoint and on the one an animate run lands on.
+check("the deck asks the guide gate with the family, both for the selected and the landing checkpoint (Z-411)",
+  /routeRefusesGuides\(selectedModel\?\.route \?\? null, selectedModel\?\.engine_family \?\? null\)/.test(deckForGuides) &&
+  /routeRefusesGuides\(runModel\?\.route \?\? null, runModel\?\.engine_family \?\? null\)/.test(deckForGuides));
+
+// Z-665 F2 (msg-511): a run whose input the core would not take says where it goes, in the core's words, instead of
+// stripping the input silently. The note is pinned here by value, so the wording cannot drift from the predicate.
+console.log("\n# the worker note (Z-411, Z-665 F2)");
+const noteStill = workerRouteNote({ mode: "hybrid" }, "ltx25_uncensored", { still: true, guide: false });
+check("a first frame on the uncensored hybrid route says it goes to the Python worker, in the core's words",
+  noteStill !== null && noteStill.includes("Python worker") && noteStill.includes(imagesRefusal("ltx25_uncensored")), show(noteStill));
+const noteGuide = workerRouteNote({ mode: "native" }, "h3_fl2va", { still: false, guide: true });
+check("a control clip on a core route says it goes to the worker, in the core's words",
+  noteGuide !== null && noteGuide.includes("Python worker") && noteGuide.includes(GUIDES_REFUSAL), show(noteGuide));
+const noteBoth = workerRouteNote({ mode: "hybrid" }, "ltx25_uncensored", { still: true, guide: true });
+check("a still and a clip together name both sentences",
+  noteBoth !== null && noteBoth.includes(imagesRefusal("ltx25_uncensored")) && noteBoth.includes(GUIDES_REFUSAL), show(noteBoth));
+check("an H3 first frame is taken natively, so it gets no note", workerRouteNote({ mode: "hybrid" }, "h3_fl2va", { still: true, guide: false }) === null);
+check("a legacy route carries no note", workerRouteNote({ mode: "legacy" }, "ltx25_uncensored", { still: true, guide: true }) === null);
+check("no family named, no note", workerRouteNote({ mode: "hybrid" }, null, { still: true, guide: true }) === null);
+check("a run with nothing carried has no note", workerRouteNote({ mode: "hybrid" }, "ltx25_uncensored", { still: false, guide: false }) === null);
 
 console.log();
 console.log(failures === 0 ? "node probe: all pass" : `node probe: ${failures} FAILED`);

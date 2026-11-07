@@ -117,11 +117,21 @@ export const NEGATIVE_REFUSAL =
  * LoRAs: "conditioning inputs (guides, mask, base image, LoRAs) are not defined by this route"
  * (`native/core/src/ipc_engine.cpp:538`) and "conditioning inputs (images, guides, mask, LoRAs) are not defined by
  * this route" (`:479`). The rack's `GUIDE_FAMILIES` list is about which *family* reads a guide, which is a
- * different question from which *route* carries one - `h3_fl2va` and `ltx25_distilled` are on the list and both
- * run on the core, so a control clip on either was a job that died at the core after the queue wait (Z-273).
+ * different question from which *route* carries one. Z-411 (957039d2) made the route answer depend on the job:
+ * `route_for` reads the request's inputs (`backend/app/engine/ipc/routing.py`, `_refused_input`), and no native entry
+ * declares `guide_frames` as taken, so a job that carries a clip goes to the Python worker with the reason named.
+ * The core's refusal is not reached, so the Studio sends the clip and shows `workerRouteNote` rather than stripping
+ * it (the Z-273 strip is retired for every named family).
+ *
+ * Omit `family` and the answer is "refused", the conservative side: a caller that has not named the family cannot
+ * tell which checkpoint it is looking at.
  */
-export function routeRefusesGuides(route: Pick<ModelRoute, "mode"> | null | undefined): boolean {
-  return routeIsCore(route);
+export function routeRefusesGuides(
+  route: Pick<ModelRoute, "mode"> | null | undefined,
+  family?: string | null
+): boolean {
+  if (!routeIsCore(route)) return false;
+  return family === null || family === undefined || family === "";
 }
 
 /** The core's sentence for guide frames (the H3 validator's spelling, guides listed first). */
@@ -147,8 +157,10 @@ export const H3_VALIDATOR_FAMILIES: ReadonlySet<string> = new Set(["h3_fl2va", "
  * (`:637-640`), so `ltx25_distilled` / `ltx25_uncensored` on the core refuse a frame and `h3_fl2va` takes one.
  *
  * The rack's `END_FAMILIES` is about which pipeline reads a frame, which is a different question from which
- * route carries one: `ltx25_distilled` is on both lists and runs on the core, so a first or last frame there
- * was a job that died at the core after the queue wait (Z-275).
+ * route carries one. Z-411 (957039d2) made the answer depend on the job, as it does for guides: a two-stage entry
+ * declares no frame as taken (`accepts.kind: "two_stage"`, `native_routes.json`), so `route_for` sends a first or
+ * last frame to the Python worker with the reason named, and the H3 entries (`h3_staged`) take both natively. A
+ * frame therefore never fails a job for a named family; the Studio sends it and shows `workerRouteNote`.
  *
  * Omit `family` and the answer is "refused", the conservative side: a caller that has not named the family
  * cannot know which validator the core will pick.
@@ -158,8 +170,27 @@ export function routeRefusesImages(
   family?: string | null
 ): boolean {
   if (!routeIsCore(route)) return false;
-  if (family === null || family === undefined || family === "") return true;
-  return !H3_VALIDATOR_FAMILIES.has(family);
+  return family === null || family === undefined || family === "";
+}
+
+/**
+ * What a run that carries a still or a control clip shows on a core route (Z-411): the sentence that says where the
+ * job really goes, in the core's own words, or null when the core takes everything the run carries.
+ *
+ * A first or last frame stays on the core only for the H3 families (`H3_VALIDATOR_FAMILIES`). A control clip stays
+ * nowhere on a core route. Both are sent to the worker, not stripped, so the note says so.
+ */
+export function workerRouteNote(
+  route: Pick<ModelRoute, "mode"> | null | undefined,
+  family: string | null | undefined,
+  carries: { still: boolean; guide: boolean }
+): string | null {
+  if (!routeIsCore(route) || family === null || family === undefined || family === "") return null;
+  const reasons: string[] = [];
+  if (carries.still && !H3_VALIDATOR_FAMILIES.has(family)) reasons.push(imagesRefusal(family));
+  if (carries.guide) reasons.push(GUIDES_REFUSAL);
+  if (reasons.length === 0) return null;
+  return `This run goes to the Python worker, not the native core: ${reasons.map((r) => `${r}.`).join(" ")} The worker takes it, so nothing is stripped (Z-411).`;
 }
 
 /**

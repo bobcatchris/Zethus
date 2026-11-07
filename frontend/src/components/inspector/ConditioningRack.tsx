@@ -31,7 +31,7 @@ import {
   type GuideMode,
 } from "@/lib/conditioning";
 import { isH3Family } from "@/lib/clipLength";
-import { GUIDES_REFUSAL, imagesRefusal, routeRefusesGuides, routeRefusesImages } from "@/lib/routeLimits";
+import { routeRefusesGuides, routeRefusesImages, workerRouteNote } from "@/lib/routeLimits";
 import type { ModelRoute } from "@/types/zethus";
 import type { ClipSpec } from "@/types/zethus";
 import { useRackStore } from "@/store/useRackStore";
@@ -55,6 +55,10 @@ const GUIDE_FAMILIES = new Set([
   "sulphur",
 ]);
 const MASKED_FAMILIES = new Set(["h3_eros", "h3_fl2va"]);
+// Families whose pipeline reads a first frame but no last one: the uncensored LTX pair. The handler offers a start
+// picture ("S" in image_prompt_types_allowed "TSEVL", backend/engine/models/ltx2/ltx2_handler.py) and CONDITIONING_IMAGE_END
+// leaves the pair out, so the first-frame slot opens here while the last-frame slot stays shut (Z-665 F1, msg-511).
+const START_ONLY_FAMILIES = new Set(["ltx25_uncensored", "ltx23_uncensored"]);
 
 export interface ConditioningRackProps {
   /** The engine family of the selected checkpoint, or null while the catalogue has not loaded. */
@@ -66,8 +70,8 @@ export interface ConditioningRackProps {
   clip: ClipSpec | null;
   /** The composer's own first frame (the conditioning still), when the stage has one. */
   firstFrameUrl?: string | null;
-  /** The checkpoint's route: the core refuses a control clip on every native or hybrid route (Z-273), and a
-   *  first or last frame on the two-stage one (Z-275). */
+  /** The checkpoint's route. The core takes neither a control clip nor a first or last frame on a two-stage route, so
+   *  the backend sends those jobs to the Python worker with the reason named (Z-411); the rack shows that note. */
   route?: ModelRoute | null;
 }
 
@@ -100,17 +104,15 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
   const guideInput = useRef<HTMLInputElement>(null);
 
   const takesEnd = family !== null && END_FAMILIES.has(family);
-  // The family list says which pipelines condition on a first or last frame; the route says whether the job can
-  // carry one at all. The core dispatches on the family (`ipc_engine.cpp:637-640`): the two-stage validator
-  // refuses `image_start`/`image_end` outright (`:476`), the H3 validator takes both through their staged latents
-  // (`:528`/`:531`). So `ltx25_distilled` on the core is the case this gate exists for - a frame there is a job
-  // that dies after the queue wait (Z-275).
+  // The family list says which pipelines condition on a first or last frame. The route no longer refuses one for a
+  // named family (Z-411, routeLimits.ts): a frame on a two-stage route goes to the Python worker, and the note below
+  // says so. The first frame has its own gate, because the uncensored pair reads a start picture and no last one.
   const imagesRefused = routeRefusesImages(route, family);
   const takesFrames = takesEnd && !imagesRefused;
-  // The family says which pipeline reads a guide; the route says whether the job can carry one. `h3_fl2va` and
-  // `ltx25_distilled` are both on the family list and both run on the core, which refuses guide frames outright
-  // (routeLimits.ts, ipc_engine.cpp:479/:538) - so a control clip there is a job that fails after the queue wait.
-  const guidesRefused = routeRefusesGuides(route);
+  const takesStart = (takesEnd || (family !== null && START_ONLY_FAMILIES.has(family))) && !imagesRefused;
+  // The family says which pipeline reads a guide. The route does not refuse one for a named family (Z-411): a clip on
+  // a core route goes to the Python worker, and the note below says so.
+  const guidesRefused = routeRefusesGuides(route, family);
   const familyTakesGuide = family !== null && GUIDE_FAMILIES.has(family);
   const takesGuide = familyTakesGuide && !guidesRefused;
   const takesMasked = family !== null && MASKED_FAMILIES.has(family);
@@ -119,6 +121,11 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
   // The first frame the run will really use: the rack's own drop, else the composer's conditioning still.
   const effectiveStart = startUrl ?? firstFrameUrl;
   const startOverridden = startUrl !== null;
+  // What a run carrying this rack lands on: a note when the core would not take it and the worker does (Z-411).
+  const workerNote = workerRouteNote(route, family, {
+    still: effectiveStart !== null || endUrl !== null,
+    guide: guideFrames.length > 0,
+  });
 
   const readClip = async (file: File | undefined) => {
     // The button is disabled when the family cannot take a guide, and a drop has to obey the same rule: the
@@ -152,19 +159,20 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
   const dropOn = (slot: "start" | "end") => (event: ReactDragEvent<HTMLDivElement>) => {
     event.preventDefault();
     event.stopPropagation();
+    // Each slot's own permission: the button beside it reads the same gate (takesStart or takesFrames), so a drop is
+    // not a way around it.
+    const slotOpen = slot === "start" ? takesStart : takesFrames;
     // Z-651: a gallery or stage thumbnail is read the same way as an OS file (the same picture rule below)
     const dropped = readItemDrag(event.dataTransfer);
     if (dropped) {
       void fileFromItemDrag(dropped).then((file) => {
-        if (!file || !takesFrames || !isStillImage(file)) return;
+        if (!file || !slotOpen || !isStillImage(file)) return;
         readPicture(file, slot === "start" ? setStart : setEnd);
       });
       return;
     }
     const file = event.dataTransfer.files?.[0];
-    // Same permission the button beside it carries (its disabled prop reads takesFrames): a drop is not a way
-    // around it.
-    if (!file || !takesFrames || !isStillImage(file)) return;
+    if (!file || !slotOpen || !isStillImage(file)) return;
     readPicture(file, slot === "start" ? setStart : setEnd);
   };
 
@@ -215,17 +223,15 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
           <button
             type="button"
             className="rack-pick"
-            disabled={!takesFrames}
+            disabled={!takesStart}
             title={
-              takesFrames
+              takesStart
                 ? startOverridden
                   ? "Drop a picture here to replace the first frame (image_start)"
                   : firstFrameUrl
                     ? "The first frame comes from the stage's conditioning still; drop a picture here to use another"
                     : "Drop a picture here to set the clip's first frame (image_start)"
-                : imagesRefused
-                  ? "This checkpoint runs on the native core's two-stage route, which takes no first or last frame: the job would be refused"
-                  : h3
+                : h3
                     ? "This H3 model is reference-to-video: the gateway refuses a first frame, so none is offered"
                     : "This checkpoint cannot take a first frame"
             }
@@ -270,11 +276,9 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
             title={
               takesFrames
                 ? "Drop a picture here to set the clip's last frame (first-to-last-frame video)"
-                : imagesRefused
-                  ? "This checkpoint runs on the native core's two-stage route, which takes no first or last frame: the job would be refused"
-                  : h3
-                    ? "FastH3 Omni is reference-to-video: it takes no last frame (image_end), and the gateway refuses one"
-                    : "This checkpoint cannot take a last frame; pick a family that does (Wan 2.2, MiniMax H3, LTX, Sulphur)"
+                : h3
+                  ? "FastH3 Omni is reference-to-video: it takes no last frame (image_end), and the gateway refuses one"
+                  : "This checkpoint cannot take a last frame; pick a family that does (Wan 2.2, MiniMax H3, LTX, Sulphur)"
             }
             onClick={() => endInput.current?.click()}
           >
@@ -388,17 +392,9 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
         })}
       </div>
 
-      {imagesRefused && takesEnd && (
-        <p className="deck-note" role="note" data-rack-images-refused>
-          This checkpoint runs on the native core's two-stage route, which takes no first or last frame: a frame
-          here would fail the job after the queue wait, so both slots are off. {imagesRefusal(family)}
-        </p>
-      )}
-
-      {guidesRefused && familyTakesGuide && (
-        <p className="deck-note" role="note" data-rack-guides-refused>
-          This checkpoint runs on the native core, which has no guide frames: a control clip would fail the job
-          after the queue wait, so the slot is off. {GUIDES_REFUSAL}
+      {workerNote !== null && (
+        <p className="deck-note" role="note" data-rack-worker-route>
+          {workerNote}
         </p>
       )}
 
