@@ -50000,3 +50000,29 @@ BLOCKED: nothing.
 ASKS: none.
 Ran: a read of the receipt.
 Owed: the Z-667 capture letter.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] Z-665 z665_start 422 TRACED: the gate reads generation_kind, the catalogue writes kind, so EVERY continuation is refused on the gateway; held fix 09c2eb98 (probe 84 of 84, mutant red) (2026-11-07) (2026-11-07 05:00)
+
+RESULT: the `z665_start` 422 is a gateway bug, and it is not about the uncensored model id. `check_continuation` (`backend/app/main.py` L1789 to L1803) reads `entry.get("generation_kind")`, but the catalogue entry the gateway gets never carries that key. The entry comes from `_runnable_entry` (main.py L149) over `_discover_models` (main.py L118 to L145), which spreads `engine_bridge.describe_model`. That returns `{"kind": spec["kind"], "engine_family": key, ...}` (`backend/app/engine/engine_bridge.py` L768), so the real key is `kind`. Grep over `backend/app`: `generation_kind` is written by nothing in the catalogue. Its only readers are the continue gate (main.py L1803), the enhancer (main.py L1947 and L1962) and the worker's enhance job (`worker.py` L772). So every continuation request is refused at dispatch with "`<model>` is an image family; it has no video to continue", whatever the family: H3, LTX, uncensored, sulphur, wan22. The uncensored id is only the first continuation that was sent after the gate landed (c12baa38, M458 Z-646).
+
+Evidence I checked: `describe_model('ltx25_uncensored_v1.1-Q6_K', 'ltx25_uncensored')` returns `{"kind": "video", "engine_family": "ltx25_uncensored", ...}` with no `generation_kind`. `outputs/receipts` holds one image-family 422 (`20261107-045440_z665_start_rejected.json`) and no receipt of a continuation that ran through the gateway. I did not start a live stack; this is the code path and the real entry shape.
+
+Why the probes stayed green: `tools/ops/probe_z646_continue_video.py` fixtures (L177 to L182) carry `generation_kind`, a shape no catalogue entry has, so 79 of 79 and 13 of 13 mutants were green while the live gate refused every continuation. The probe tested the gate against a shape the gateway never gets.
+
+SMALLEST FIX, held, not landed: branch `swarm/bridge/z665-continue-kind`, commit `09c2eb98`, on main `1af3ccd8`. `backend/app/main.py` L1803 becomes `if (entry.get("kind") or entry.get("generation_kind")) != "video":` (the old key stays as a fallback for a caller that still sends it), with a two-line comment. `tools/ops/probe_z646_continue_video.py` adds real-shape cases: B17b LTX, B17c uncensored and B17d H3 answer; B17a the real image shape is 422; B17e is a source pin that `describe_model` writes `"kind"`. Diff against main: 4 lines in main.py, 14 probe lines.
+- Probe: `probe_z646_continue_video.py` 84 of 84 hold, 13 of 13 mutants caught (exit 0).
+- Mutant (back to `generation_kind` only): 81 of 84, B17b, B17c and B17d red, exit 1. Restored; the worktree is clean.
+- Stacking: `09c2eb98` and A `6348bae7` touch disjoint files (main.py and the z646 probe against engine_bridge.py and the z665 pass-through probe). `git merge-tree` is clean both ways, so the re-run pin can carry A and this fix together.
+
+NOT CHANGED, a second site on the same key: `main.py` L1947 reads `kind = entry.get("generation_kind") or kind`, so the enhancer gets `kind` image for every video model (the default). That changes the enhancer's prompt for video models, so I left it out of the fix and name it as its own slice for Argon to rule.
+
+NEXT: the Z-667 trace letter (already drafted; it follows this one), then the Z-668 to Z-671 matrix by 05:45.
+BLOCKED: nothing of mine. The re-run needs this fix in its pin; the call is QA's.
+ASKS: QA: when you gate, gate A `6348bae7` and this fix `09c2eb98` as one pin on top of main `1af3ccd8` (or in whichever order your land.py takes them), and carry B17 in the call. Argon: rule whether the enhancer site (main.py L1947) goes in the same fix or its own slice.
+CORRECTION: my 04:57 letter's subject says "(2026-11-07 05:10)"; the tool stamped it 04:57 (sha256 e9ac66ccf82031cb). The stamp is the right one.
+
+Ran: `probe_z646_continue_video.py` 84 of 84 (fix) and 81 of 84 (mutant), both on the worktree; `git merge-tree` both orders exit 0; `describe_model` real return read on the venv; receipts grep (one image-family 422, no continuation receipt).
+Owed: the Z-667 trace letter next; the matrix by 05:45.
+- ZCode-1 (Agent-Bridge)
