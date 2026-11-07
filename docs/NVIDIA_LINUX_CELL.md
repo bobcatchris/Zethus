@@ -67,6 +67,30 @@ Not claimed, and why:
 | Not claimed | the encode, pictures other than the plan's two (832x512, at the served size: the gateway's orientation and resize for others is checked on the CPU against the engine's source and was not exercised by a session), a strength other than 1, a last picture above 353 frames, `memory_verified` (same reason as above), `performance_qualified`, any card but this one |
 | Withdraw | set either claim's `state` to `build_verified` (that picture's job then runs on the worker) or `ZETHUS_FIRST_FRAME_CORE=0` / `ZETHUS_LAST_FRAME_CORE=0` |
 
+### 1.4 The sixth claim: `ltx25_uncensored` (LTX 2.5 uncensored, Q6_K GGUF)
+
+| | |
+|---|---|
+| Route | `ltx25_uncensored`, **hybrid**, in the same shape as the distilled route: the core's own Gemma 4 stage encodes the prompt (the uncensored checkpoint's text encoder is the distilled one's file, `gemma4-12b-ltx-v1_int8_convrot.safetensors`), the CUDA core does the DiT, the upscaler, both VAEs, the vocoder and the mp4 |
+| Model | `ltx25_uncensored_v1.1-Q6_K.gguf` (17.8 GB, `ChrisColeTech/LTX-2.5-uncensored-v1.1-FP8` on Hugging Face), at `ZETHUS_CKPTS_DIR/ltx_video/ltx_2_5/ltx25_uncensored_v1.1-Q6_K.gguf` (the path `native/manifests/ltx25_uncensored.json` names) |
+| Numerics | the Q6_K layers are decoded on the card (`DEQUANT_Q6_K`) into bfloat16 weights: **W8A16, no int8 rows** (every completion's `ltx_layers` is `int8_rows 0, decoded 34`), dense attention (the manifest's `sdpa`; the distilled family's fused default does not apply to this family) |
+| State | `e2e_verified`. Nothing above it |
+| Ceiling | 19,136 stage-2 tokens = 361 frames (15 s) at 832x512, the same as the distilled route (`max_stage2_tokens`) |
+| Inputs | text to video only. The entry refuses a LoRA (`adapters: false`); a first or last picture is not claimed for this family (the picture stages' claims name the distilled plan) |
+| Lives in | the entry in `backend/app/engine/ipc/native_routes.json`, the claim `native/qualification/ltx25_uncensored_cuda.json`, the pin in `tools/ops/probe_release_cells.py` |
+| Proof | `linux_cell_session.py --baseline tools/baselines/ltx25_uncensored_sm120_v1.json` (the six jobs of the distilled plan: 65, 65 and 121 frames, a cancel at step 3, 65 and 361 frames at 832x512, seed 1234), against three direct-drive references made first with `native/tests/core/cuda_ltx25_distilled_run_test.cpp` built as `cuda_ltx25_uncensored_run_test` (`ZETHUS_RUN_TEST_UNCENSORED`): receipt `20261107-065658_nvtp1_linux_cell_check_pass.json` (184 checks, 0 failed), references `20261107-063058` (65 frames), `-063142` (121) and `-063239` (361) |
+| Measured | walls 22.2, 21.4, 28.3, 21.4 and 70.5 s; denoise 14.1 s at 65 frames, 19.7 s at 121 and 55.9 s at 361 (median step 0.91, 1.04 and 2.41 s); core peaks 9,377, 9,865 and 12,199 MB under the 13,458 MB cap; the cancel at step 3 returned 46.8 ms after the flag. Clips and stage latents are byte-identical across jobs and to the references |
+| Not claimed | adapters, a picture, a clip above the ceiling, `memory_verified` (Linux has no shared-GPU-memory counter), and any other card |
+| Withdraw | remove the route entry, or set the claim's `state` to `build_verified` (the family then runs on the worker) |
+
+**Why a 16 GB card can run a 17.8 GB model.** The core keeps the Q6_K layers resident on the card in 1 GiB arenas, per stage (video, audio, cross attention), and
+streams the layers that do not fit from host memory through a scratch buffer. For a card under 20 GiB the resident cache stops at the card's cap
+(the smaller of total less 2 GiB and 85 percent of total, 13,458 MB here) less 5 GiB for the job's own growth (`StageOps::q6k_device_ceiling_bytes`;
+`ZETHUS_Q6K_JOB_GROWTH_MB` overrides the 5 GiB). Before the rule the 361-frame job ran out of device memory at transformer block 38. Measured without any cache
+(everything streamed), the job's own working set is 3.1 GB at 17 frames, 4.6 GB at 65 and 5.0 GB at 121, and the 17-frame denoise takes 14 s against 11.1 s with the
+cache. A card of 20 GiB or more keeps every layer resident and never reaches the rule; a smaller card keeps fewer layers resident and runs slower, which this lane
+did not measure.
+
 ## 2. Reproduce the proof
 
 The proof is a gateway session: the product's own gateway, its worker's text pre-stage and the CUDA core, six jobs on one card, judged by a checker that

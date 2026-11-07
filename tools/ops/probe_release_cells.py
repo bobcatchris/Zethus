@@ -87,6 +87,10 @@ ADDED_CLAIMS: dict[str, dict[str, str]] = {
         "ltx25_distilled": "int8_convrot transformer, W8A8 linears (the default on sm_* parts since 2026-11-05; ZETHUS_LTX_LINEAR=w8a16 selects the earlier ones), fused attention (the default on sm_* parts; ZETHUS_LTX_ATTENTION=dense selects the dense one), hybrid (text encoder in the worker, kept warm; the core's own Gemma 4 stage replaces it by default under the stage claim below; a first and a last picture are held by the core under the two picture stage claims below), e2e_verified only: "
                            "clips up to 19,136 stage-2 tokens (361 frames, 15 s, at 832x512; a last picture counts one more latent frame), no adapters, no memory_verified (Linux "
                            "has no shared-GPU-memory counter); NVIDIA TP1 lane, RTX 5070 Ti, receipts 20261105-170755_nvtp1_linux_cell_check_pass.json and 20261105-173852_nvtp1_linux_cell_check_pass.json (W8A8 default; 20261104-042733_nvtp1_linux_cell_check_pass.json is the W8A16 build's)",
+        "ltx25_uncensored": "q6_k_gguf transformer decoded on the card (W8A16, no int8 rows), dense attention (the manifest's sdpa), hybrid (the core's own Gemma 4 text stage), "
+                            "e2e_verified only: clips up to 19,136 stage-2 tokens (361 frames, 15 s, at 832x512), text to video only (no adapters, no first or last picture), "
+                            "the Q6_K layers resident under the card's cap less a 5 GiB growth room and the rest streamed from host memory, no memory_verified (Linux has no "
+                            "shared-GPU-memory counter); NVIDIA TP1 lane, RTX 5070 Ti, receipt 20261107-065658_nvtp1_linux_cell_check_pass.json",
         "h3_fasth3_omni": "int8_convrot transformer, VSA sparse attention, hybrid (text encoder and both VAEs in the worker), e2e_verified only: "
                           "the one qualified clip, 175 frames (7.3 s) at 832x480 = 20,874 video and audio tokens (a longer or larger clip runs on the "
                           "worker), latents inside the ratified VSA envelope against the legacy worker's own run on this card, no memory_verified (Linux "

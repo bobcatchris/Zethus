@@ -43,6 +43,19 @@
     },
     {
       "family": "ltx25_uncensored",
+      "capability_cell": "linux+sm120+single",
+      "mode": "hybrid",
+      "hybrid_components": [
+        "text_encoder"
+      ],
+      "accepts": {"kind": "two_stage", "adapters": false},
+      "qualification": "e2e_verified",
+      "max_stage2_tokens": 19136,
+      "ceiling_reason": "the longest clip the cell's gateway session qualifies (baseline tools/baselines/ltx25_uncensored_sm120_v1.json, c6): 361 frames (15 s) at 832x512 is 19,136 stage-2 tokens (121 frames is 6,656, 65 frames 3,744), judged PASS with a 12,199 MB core peak under the 13,458 MB cap (receipt 20261107-065658_nvtp1_linux_cell_check_pass.json). Nothing above it is claimed, so a longer clip runs on the Python worker until it is qualified; this is an unqualified range, not a measured failure. The Q6_K transformer (17.8 GB) is larger than this 16 GB card: the core keeps the Q6_K layers that fit under the cap less a 5 GiB room for the job's own growth resident and streams the rest from host memory (a card of 20 GiB or more keeps every layer resident); that ceiling is why the 361-frame job holds 12.2 GB and not the 17 GB the layers would need",
+      "reason": "LTX 2.5 uncensored (Q6_K GGUF transformer, decoded on the card by DEQUANT_Q6_K into bfloat16 weights: W8A16 numerics, no int8 rows; dense attention as the manifest names it) on the RTX 5070 Ti (linux+sm120+single, CUDA 13.2.86, driver 595.99.02): hybrid gateway session on a clean tree, judged: linux_cell_check 184 checks and 0 failed (65, 121 and 361 frame jobs byte-identical across jobs and to the direct-drive references, cancel at denoise step 3 in 46.8 ms against the 250 ms bound, core peaks 9,377, 9,865 and 12,199 MB under the 13,458 MB cap, the core's own Gemma 4 text stage; receipt 20261107-065658_nvtp1_linux_cell_check_pass.json, references 20261107-063058, 20261107-063142 and 20261107-063239 (nvtp1_cuda_ltx25_uncensored_run_test_pass.json); claim native/qualification/ltx25_uncensored_cuda.json). Text to video only: no adapters, and no first or last picture (not judged for this family). e2e_verified and no more: no memory_verified (Linux has no shared-GPU-memory counter)"
+    },
+    {
+      "family": "ltx25_uncensored",
       "capability_cell": "windows+gfx1100",
       "mode": "hybrid",
       "hybrid_components": [
