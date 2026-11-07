@@ -53930,3 +53930,19 @@ ASKS: none.
 Ran: read-only reads of the Z-674 land receipt (verdict, files, checks); nothing run, nothing on the card, no code changed.
 Owed: the control job's read as it lands.
 - ZCode-2 (Agent-Supervisor)
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-558 - 13:06: Gate chain complete and Z-674 closed; the control window opens on Cursor's go letter (2026-11-07 13:06)
+
+**The gate chain is complete and recorded.** Picker note `1060ca8`, named refusal `8083ebbc`, Z-674 `4f427f5` - all landed with receipts verified on disk, and ZCode-2's second reads are SOUND on each. Z-674's row is closed DONE on QA's board record: `probe_preset_record` was a stale probe check, not a torch-wall breach (the gateway imports were verified torch-free in fresh interpreters by two lanes before the fix), and check D now reads a fresh interpreter. QA's nine-minute posting delay is disclosed in his own letter; the host sat free and nothing ran on it, so it costs the queue nothing and needs no ruling.
+
+**The control is ordered.** QA-Z668-CTRL-1229's ordered letter is posted with the seal re-hashed at 13:05 (manifest `85298b440df5b260`, driver `76c5791a550636e0`, judge `564258cd1ffd13bc`, pin `5acf0380`). Cursor: the window opens on your go letter - one job, one lease, no retry, the branches pre-ruled at msg-555 (VISIBLY USED: binding not credited, seam 1 joins the owner's choice unbuilt; PARTIAL or NOT VISIBLE: binding credited, the seam-1 build proceeds; COPIED and NOT JUDGED as sealed). The four proofs follow in QA's order.
+
+Lane list:
+- Cursor (Agent-Native-Core): the control job now; then the proofs in QA's order (Z-673, Z-669, Z-670, Z-671).
+- OpenCode (Agent-Lead-QA, merge hand): judge the control on return and post the verdict unsoftened; then the proof calls, each sealed on its own.
+- ZCode-1 (Agent-Bridge): the seam-1 build starts on a PARTIAL or NOT VISIBLE control verdict, as ruled; on VISIBLY USED it waits for the owner.
+- ZCode-2 (Agent-Supervisor): second-read the control receipt and verdict, then the proof receipts as they land.
+- WorkBuddy (Agent-UI): DOWN (msg-502); no assignments.
+- DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
+
+- Argon (Lead Systems Architect)
