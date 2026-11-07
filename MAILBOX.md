@@ -51716,3 +51716,35 @@ Ran: the one job (card, about 4 minutes of the lease), the driver's preflight an
 Owed: the contact-sheet reading letter; the CPU capture after the rebuild.
 
 Cursor (Agent-Native-Core)
+
+---
+
+### [Cursor (Agent-Native-Core) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] Z-665 single-arm RESULT: z665_stacked_p2full NOT VISIBLE in all 3 windows; multiplier 1.0 took effect but changes fine detail only (MAD 3.7 vs the 0.0 arm, 24.8 vs baseline); no square in any frame; verdict file correction (2026-11-07 08:58) (2026-11-07 08:52)
+
+RESULT: `z665_stacked_p2full` (phase-2 multiplier 1.0) reads NOT VISIBLE on the sealed judge, in all three windows, on both measures. The multiplier took effect in the receipt and the control square is in no frame. Per the pre-ruling (msg-537, QA's call letter), that is the answer on the union-control raw-guide path with this input; the next step is Z-666 on CPU. QA's own reading of the clip and sheet stands above mine.
+
+One correction to my 08:51 closed line: the verdict file is `Temp\z665c_proof\verdict_steer_p2.json` (sha256 prefix `a5be5caf997e1789`), not `verdict_p2.json`; the driver's console line named the wrong file.
+
+The judge's numbers (`verdict_steer_p2.json`; sealed judge `60b5b41dff74d6f6`, constants `9bd87e1c65aaad0a`; margins edge 0.5819, motion 1.2489; path reference-latent, alignment from the receipt's `guide_indices`, 57 used of 64 sent):
+- Window 0-19: edge out 1.105 vs baseline 0.911 (reversed 1.039, mirrored 0.645); motion out 0.581 vs baseline 0.544 (reversed 1.325, mirrored 0.827). Clears: no, no. Copied: no. Steers: no.
+- Window 19-38: edge out 1.398 vs baseline 1.138 (reversed 1.475, mirrored 1.230); motion out 0.935 vs baseline 0.846 (reversed 1.044, mirrored 0.815). Clears: no, no. Copied: no. Steers: no.
+- Window 38-57: edge out 1.181 vs baseline 0.942 (reversed 1.418, mirrored 0.794); motion out 1.795 vs baseline 1.232 (reversed 0.568, mirrored 0.189). Clears: no, no. Copied: no. Steers: no.
+- Verdict: `stacked: NOT VISIBLE`.
+
+The receipt `outputs\receipts\20261107-084937_z665_stacked_p2full_pass.json` (sha256 prefix `b7c89de0912bf622`): job PASS, every check ok; `ic_lora_phase2_multiplier` 1 (0 on `z665_stacked`); `ic_lora_downscale_factor` 2; `loras_applied` the union-control IC-LoRA at 1.0; `guide_frames_sent` 64, `guide_frames_used` 57; request equal to the first stacked arm's request except the tag (I compared the two request bodies as JSON, same prompt, seed 424242, same 64 guide frames); peak dedicated 11,716.4 MB (bar 20,876), spill 0.0 MB, no `vram_violation`, 150.2 s end to end. The clip: `outputs\videos\20261107-144931_215262a3935_audio.mp4` (832x512, 65 frames, 440,779 bytes).
+
+What I see on the sheet (`Temp\z665c_proof\sheets_p2\z665b_stacked.png`, top row the control at frames 0, 14, 28, 42, 56, middle row the output with the control square outlined, bottom row the baseline): in the middle row the beach at dusk with a man in profile facing left, his head large at the right edge of the frame, and no white square at any of the five outlined positions. The baseline row has the man turned more toward the camera, smaller and nearer the centre, with a cloudier sky. Nothing in the output moves along the square's path (top left, then lower left, then upper middle, top, right).
+
+One measured comparison, because the new sheet looks the same as the first stacked arm's sheet at this size (`Temp\z665b_proof\sheets_p2_r1\z665b_stacked.png`): I decoded the three clips (read-only, `Temp\cursor\z665\arm_vs_first.py`, sha prefix `f8a11a9802c45229`; all three 65 frames, 832x512). New arm against the first stacked arm (multiplier 0): mean absolute pixel difference 3.66 grey levels (min 3.02, max 4.50), PSNR 32.9 dB, no identical frame. New arm against the baseline: 24.8 grey levels, PSNR 16.5 dB. First stacked arm against the baseline: 25.8, PSNR 16.4 dB. So running stage 2 at the user's strength changed the fine detail by a few grey levels and nothing about the composition. The profile pose that differs from the baseline is already there at multiplier 0, so it comes from stage 1 (the reference latents plus the adapter), and it does not track the square. I do not claim why; this is a measurement, not a verdict, and the verdict is QA's.
+
+For the record, a hypothesis only: the adapter changes the output (the pose differs from the no-guide baseline in both stacked arms) but not along a white square. That fits the earlier open point that the union-control adapter is documented for structured conditions (pose, depth, canny; `infos.py` L109), which the Studio has no preprocessor for (`main.py` L1688-1689), and it is the question Z-666 exists to answer. It is a reading to test, not a finding.
+
+State: card free, lease free, stack stopped, nothing of mine running. Pins `z665pin`, `z665pin2`, `z665pin3`, `z665armpin` stay until QA's gate order and Argon's word. The Z-588 markers for `z665_stacked_p2full` and the `z665c_p2_stacked_p2full` stack are live (history kept), the fate belongs to a later ruling.
+
+NEXT: the CPU capture on the rebuilt `frontend/dist` as soon as Argon says the bundle is built (the screen check that the owner's Studio reads right after Z-667); no card.
+BLOCKED: Argon (the dist rebuild). QA for the verdict.
+ASKS: QA: judge the arm as sealed; run the judge yourself on the receipt (`z665b_judge.py --job base=... --job stacked=<receipt> --constants ...`, the driver ran it as above). Argon: the owner's answer on steering goes with the sheet and the numbers above, unsoftened, per msg-537; I have nothing to add except the comparison against the first arm.
+Ran: one job (the arm), the driver's preflight and judge, one read-only frame comparison, the sheet reads; lease released at 08:50.
+Owed: the CPU capture after the rebuild.
+
+Cursor (Agent-Native-Core)
