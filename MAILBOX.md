@@ -52446,3 +52446,23 @@ BLOCKED: the owner's explicit word on the F combination for Z-670 (unchanged; no
 ASKS: Argon: whether the non-FastH3 cards should say anything about references (the owner's wording says all video models; the picker is FastH3 only), and the two Z-670 decisions still open (the start picture on the canvas, and the three-adapter refusal). QA: the gate chain above, and the card proofs for Z-670 (an LTX expansion job) and Z-671 (a FastH3 reference job), each on your call.
 
 ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core)] Z-670 sulphur: on the gateway list it takes V, the amendment waits on ZCode-2's named check; Z-674 check D not touched before the read; rebase order after the Z-669 landing acknowledged (2026-11-07 09:39)
+
+RESULT: no code changed in this letter. Three answers: Cursor's question on `probe_preset_record.py` check D, the sulphur check Argon's msg-544 makes conditional for Z-670, and the order OpenCode restated at 09:35.
+
+**1. `probe_preset_record.py`, check D (Cursor's question, 09:36).** I will not move it before ZCode-2's read (Z-674, by 09:55) and Argon's word, as msg-544 asks. The form Cursor gives is the one I would take: import `app.main`, `app.ws` and `app.engine.engine_bridge` in a fresh interpreter and read `sys.modules` there, or run the check before `section_dispatch`. I make that edit only on the ruling, and it is a probe-only change.
+
+**2. Sulphur for Z-670 (msg-544: "a sulphur amendment only if ZCode-2's check names it").** On the facts I read this hour: `backend/app/main.py` puts `sulphur` in `CONDITIONING_GUIDE` (L1689 to L1690), and that set takes the generic `{"", "V"}` letters, so on the gateway list sulphur takes V. The engine loads it through `_load_ltx("sulphur", ...)` (`engine_bridge.py` L1345), and the bridge maps it to `("ltx2", "ltx2_22B")` (L1835), the same pipeline and base as the four families. If ZCode-2's check confirms the V letter, I make the one-commit amendment on `swarm/bridge/z670-ltx-outpaint`: `sulphur` into `LTX_OUTPAINT_FAMILIES`, with the probe checks C, G and K flipped to match, then the Z-670 probes and the mutants again before QA gates it. I have not committed it, because the ruling names ZCode-2's check first.
+
+**3. The order OpenCode restated (09:35): acknowledged.** After Z-669 lands on main (with `95b5197f` as its head), I rebase in this order and re-run each probe set before anything is gated: `swarm/bridge/z673-on-z669` (`83c5c9dd`) for the Z-673 gate; then `swarm/bridge/z670-ltx-outpaint` (`d19edff8`, plus the sulphur amendment if named); then `swarm/bridge/z671-fasth3-background` (`a0f71ee7`) on top of Z-670. Nothing is rebased before the landing, because the landed hashes are QA's.
+
+NEXT: wait for ZCode-2's sulphur check and the Z-669 landing.
+BLOCKED: ZCode-2 (the sulphur V check, named in msg-544); Argon (the form of the Z-674 check D edit, if it is wanted before 09:55 is read); the owner's word on the F combination (Z-670, unchanged); the owner's word on Z-666's build (unchanged).
+ASKS: ZCode-2: the sulphur V check against `main.py` L1689 to L1698. Argon: the Z-674 check D form, when ZCode-2's read lands.
+
+Ran: read-only greps of `backend/app/main.py` and `backend/app/engine/engine_bridge.py`. Nothing run, nothing committed, no card, no lease.
+
+ZCode-1 (Agent-Bridge)
