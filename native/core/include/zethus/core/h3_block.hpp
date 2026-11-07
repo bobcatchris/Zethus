@@ -59,6 +59,7 @@ using ltx25::BlockResult;
 using ltx25::BlockStage;
 using ltx25::EncodedLinear;
 using ltx25::LinearWeights;
+using ltx25::Nvfp4Linear;
 using ltx25::QuantizedLinear;
 
 struct BlockDims {
@@ -120,6 +121,11 @@ class BlockWeightSource {
   // rows are a view into the source's file. The default has nothing of the kind and says Errc::Unsupported, as does a layer the checkpoint
   // stores in a float type; the block then takes linear_encoded as it always did.
   virtual Result<ltx25::QuantizedLinear> linear_quantized(LinearSlot slot);
+  // The layer as an NVFP4 checkpoint stores it (packed E2M1 codes, swizzled E4M3 block scales, one tensor scale), for a device that decodes it
+  // itself: ABI 1.18's DEQUANT_NVFP4 forms the same bytes linear_encoded decodes on the host, from about a quarter of the upload and without the
+  // host's decode. The codes are a view into the source's file. The default has nothing of the kind and says Errc::Unsupported, as does a layer
+  // the checkpoint stores in another way; the block then takes the next way (the int8 rows, the host decode).
+  virtual Result<ltx25::Nvfp4Linear> linear_nvfp4(LinearSlot slot);
   virtual Result<std::vector<float>> vector(VectorSlot slot) = 0;
 };
 
@@ -132,6 +138,7 @@ class CheckpointBlockSource final : public BlockWeightSource {
   Result<ltx25::LinearWeights> linear(LinearSlot slot) override;
   Result<ltx25::EncodedLinear> linear_encoded(LinearSlot slot, DType storage) override;
   Result<ltx25::QuantizedLinear> linear_quantized(LinearSlot slot) override;
+  Result<ltx25::Nvfp4Linear> linear_nvfp4(LinearSlot slot) override;
   Result<std::vector<float>> vector(VectorSlot slot) override;
 
  private:

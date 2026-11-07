@@ -1,4 +1,4 @@
-#include "zethus/core/nvfp4.hpp"
+#include "zethus/formats/nvfp4.hpp"
 
 #include <array>
 #include <cmath>

@@ -1,5 +1,5 @@
 /*
- * Zethus backend plugin ABI, version 1.17.
+ * Zethus backend plugin ABI, version 1.18.
  *
  * A backend plugin is a shared library (zethus_backend_<name>.dll or libzethus_backend_<name>.so)
  * that exports exactly one symbol, zethus_backend_get_api. The host calls it with the ABI revision it
@@ -130,6 +130,14 @@
  *        fields it always did, so the descriptor and the function table did not change. A backend that predates 1.17, or one whose
  *        kernels are written for 128 only, answers UNSUPPORTED to head_dim 64 as it always has (the descriptor is well formed), which a
  *        host reads as "run the unfused attention", never as a wrong result.
+ *   1.18 DEQUANT_NVFP4 (kind 32), the decode of an NVFP4 weight on the device (ComfyUI's `comfy_quant` {"format": "nvfp4"}): two 4-bit E2M1
+ *        codes to a byte, one E4M3 scale to every 16 values of a row stored in cuBLAS's swizzled 128 x 4 tiles, and the tensor's own scale
+ *        in the descriptor's scalar, become the dense weight the GEMMs read, without the weight ever being expanded on the host and
+ *        uploaded (a quarter of the bytes cross the bus). It is DEQUANT_Q6_K's sibling for the NVFP4 format: every product is formed in
+ *        float32 in the order the specification gives and rounded once to the output type, so every backend returns the same bits and a
+ *        layer decoded on a device is the layer a host decode would have uploaded. It uses the 1.1 fields of zethus_op_desc (rows, cols,
+ *        dtype and scalar), so the descriptor and the function table did not change. A host that finds the kind Unsupported decodes on
+ *        its own (zethus/formats/nvfp4.hpp is that computation).
  */
 #ifndef ZETHUS_ABI_BACKEND_H
 #define ZETHUS_ABI_BACKEND_H
@@ -142,7 +150,7 @@ extern "C" {
 #endif
 
 #define ZETHUS_ABI_VERSION_MAJOR 1u
-#define ZETHUS_ABI_VERSION_MINOR 17u
+#define ZETHUS_ABI_VERSION_MINOR 18u
 
 #if defined(_WIN32)
 #define ZETHUS_EXPORT __declspec(dllexport)
@@ -912,6 +920,35 @@ typedef struct zethus_gemm_report {
  *                some of the rows of a weight (blocks and out offset by whole rows, rows the number of them) gives
  *                exactly the rows a call over all of them gives. For a scale that is not finite the bits of the result
  *                are the backend's. out may overlap no other buffer; blocks is not written.
+ *
+ * ABI 1.18. DEQUANT_NVFP4 uses rows, cols, dtype and scalar of the 1.1 layout; aux_dtype, heads, head_dim, eps and flags are 0, and so is
+ * every 1.2, 1.4 and 1.5 field. A backend that predates 1.18 answers Unsupported ("not an operation this backend knows"), which a host
+ * reads as "decode the weight on the host": the result is the product below and a rounding to the output type, the same bits on every
+ * backend, so it does not matter where it is formed.
+ *
+ * DEQUANT_NVFP4 rows x cols, cols a multiple of 16. dtype is the type of the result: F32, BF16 or F16 (any other type is Unsupported: well
+ *                formed, but not what the kernels are written for). scalar is the tensor scale (the checkpoint's weight_scale_2), a float32.
+ *                Buffers: packed, scales, out.
+ *                  packed U8 [rows, cols / 2], row-major: the weight's E2M1 codes as the checkpoint stores them, two to a byte, the FIRST
+ *                         value of a byte in its HIGH nibble. A code is a sign bit (bit 3) and three bits of magnitude indexing
+ *                         {0, 0.5, 1, 1.5, 2, 3, 4, 6}; the code 8 (a negative zero in the format) is +0.
+ *                  scales U8 [ceil(rows / 128) * ceil(cols / 64) * 512]: the E4M3 block scales (bias 7, subnormals below the first
+ *                         exponent, a NaN at S.1111.111, no infinity) in cuBLAS's tiles, one tile per 128 rows by 4 groups (64 values),
+ *                         512 bytes, the tiles in row-tile-major order. The scale of (row r, group g = c / 16) is the byte at
+ *                           ((r / 128 * k_tiles + g / 4) * 32 + r % 32) * 16 + (r % 128 / 32) * 4 + g % 4,   k_tiles = ceil(cols / 64).
+ *                  out    dtype [rows, cols]
+ *                For a weight at (r, c), with code the 4-bit code of its nibble, s the E4M3 byte of its group widened to float32 and t the
+ *                scalar:
+ *                  out[r, c] = rnd(float32(float32(value(code) * s) * t))
+ *                The first product is exact in float32 (a 3-bit magnitude over a 4-bit mantissa); the second is one float32 multiplication
+ *                (to nearest even, nothing fused), and rnd stores it as dtype (rounded again, to nearest even, when dtype is BF16 or
+ *                F16). This is held to the bit, like DEQUANT_INT8 and DEQUANT_Q6_K: every backend returns the same bytes for finite scales,
+ *                so a layer decoded on a device is the layer a host decode would have uploaded. A call over some of the rows of a weight
+ *                (packed and out offset by whole rows, rows the number of them) gives exactly the rows a call over all of them gives
+ *                when the first row is a multiple of 128 and scales is offset by that many whole tile rows (ceil(cols / 64) * 512 bytes
+ *                each); the scales of a call are always counted from its own first row, which then sits at the start of a tile row. For a
+ *                scale that is not finite the bits of the result are the backend's. out may overlap no other buffer; packed and scales
+ *                are not written.
  */
 typedef int32_t zethus_op_kind;
 
@@ -960,7 +997,9 @@ enum {
   /* ABI 1.14 */
   ZETHUS_OP_CONVERT_ROWS = 30,
   /* ABI 1.15 */
-  ZETHUS_OP_DEQUANT_Q6_K = 31
+  ZETHUS_OP_DEQUANT_Q6_K = 31,
+  /* ABI 1.18 */
+  ZETHUS_OP_DEQUANT_NVFP4 = 32
 };
 
 /* VSA_SELECT's limits: the regions its table holds and the tiles of one call (the sparse attention runs at most 512, so this is not the

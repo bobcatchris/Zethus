@@ -230,11 +230,19 @@ class StageOps {
                       const std::function<Result<BlockQuantLinear>()>& blockquant,
                       const std::function<Result<QuantizedLinear>()>& quantized, const std::function<Result<EncodedLinear>()>& encoded,
                       WeightDecodeCounts& counts);
+  // The twin of refill_quantized_layer for a layer left as an NVFP4 checkpoint stores it (Nvfp4Linear): the packed E2M1 codes and the swizzled
+  // E4M3 block scales go to the device as they are (about 0.53 bytes per weight against 2 for bfloat16, no host decode) and one DEQUANT_NVFP4
+  // (ABI 1.18) forms the weight in the activation type, in the weight buffer of the layer it replaces: the same bytes the host decode would have
+  // uploaded. The checks are refill_quantized_layer's. Errc::Unsupported, with nothing written, means the backend has no such operation for this
+  // activation type (it is remembered: the next calls answer at once); the caller decodes that layer on the host.
+  Status refill_nvfp4_layer(LinearDevice& device, const std::string& what, const Nvfp4Linear& w, std::uint32_t want_out, std::uint32_t want_in);
   // Whether refill_quantized_layer has found the backend able to decode on the device: unknown until the first layer has tried.
   enum class DeviceDecode : std::uint8_t { Unknown, Yes, No };
   DeviceDecode device_decode{DeviceDecode::Unknown};
   // The same question for DEQUANT_Q6_K (refill_blockquant_layer, probe_q6k_decode).
   DeviceDecode q6k_decode{DeviceDecode::Unknown};
+  // And for DEQUANT_NVFP4 (refill_nvfp4_layer).
+  DeviceDecode nvfp4_decode{DeviceDecode::Unknown};
 
   // The resident Q6_K cache: the blocks of the layers this stage has decoded, kept on the device as they are (210 bytes
   // per 256 weights) so a later forward of the same checkpoint decodes them again without the upload. An entry is

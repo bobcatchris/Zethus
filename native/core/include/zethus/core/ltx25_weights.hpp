@@ -130,6 +130,22 @@ struct BlockQuantLinear {
   std::vector<float> bias;            // float32; empty when the layer has none
 };
 
+// One NVFP4 layer as the checkpoint stores it, for a device that forms the weights itself (ABI 1.18's DEQUANT_NVFP4): the packed E2M1 codes
+// ([out_features, in_features / 2]) and the swizzled E4M3 block scales (scale_storage_bytes(out_features, in_features)) are views into the
+// memory-mapped file, the tensor scale is the file's weight_scale_2, and the bias is float32, so reading a layer costs nothing for the weights
+// (a quarter of the bytes of a bf16 layer cross the bus). The weight is (value(code) * block scale) * tensor scale in float32, rounded once to
+// the stage's type, which is what the host decode (zethus/formats/nvfp4.hpp) forms: a device decode and a host decode are the same bytes.
+// There is no rotation. `packed` and `scales` must not outlive the file they were read from.
+struct Nvfp4Linear {
+  std::uint32_t out_features{0};
+  std::uint32_t in_features{0};
+  std::uint32_t rotation_group{0};         // always 0: an NVFP4 layer is not rotated
+  std::span<const std::uint8_t> packed;    // [out_features, in_features / 2], row-major, the first value in the high nibble
+  std::span<const std::uint8_t> scales;    // the E4M3 bytes in cuBLAS's 128 x 4 tiles
+  float tensor_scale{1.0f};
+  std::vector<float> bias;                 // float32; empty when the layer has none
+};
+
 // One low-rank adapter's factors for one linear layer (Z-179): the layer's output gets `factor * B (A x)` added, A being [rank, in_features] and B
 // [out_features, rank], both row-major, stored as `storage` (F32, F16 or BF16: what the adapter file holds). The layer's own weight is never
 // touched: a quantized layer stays quantized, and the adapter is a parallel branch computed from the layer's input in the activation type (an
@@ -197,6 +213,10 @@ class BlockWeightSource {
   // Errc::Unsupported, because a source of safetensors or decoded values has no Q6_K blocks; so is a layer that is not
   // a Q6_K one. The caller then reads linear_encoded, as it always did.
   virtual Result<BlockQuantLinear> linear_blockquant(LinearSlot slot);
+  // The layer as an NVFP4 checkpoint stores it (Nvfp4Linear), for a device that forms the weights itself (ABI 1.18's DEQUANT_NVFP4): the packed
+  // codes and block scales as views into the mapped file, the tensor scale, the bias. The default is Errc::Unsupported, because a source of
+  // decoded values has no NVFP4 codes; so is a layer that is not an NVFP4 one. The caller then reads linear_encoded, which decodes on the host.
+  virtual Result<Nvfp4Linear> linear_nvfp4(LinearSlot slot);
   virtual Result<std::vector<float>> vector(VectorSlot slot) = 0;
   // The low-rank adapters that ride beside the layer, in stack order (empty: none, which is what a source that knows nothing of adapters
   // answers). Each is added to the layer's output as a parallel branch; see LowRankFactors. A source that wraps another (ltx25_adapters.hpp)
@@ -236,6 +256,9 @@ Result<EncodedLinear> read_linear_encoded(const SafetensorsFile& file, const std
 // The same layer left as the checkpoint stores it (QuantizedLinear), under the same checks. A layer that is not an int8 ConvRot one has
 // nothing to decode on a device: that is Errc::Unsupported, and the caller reads it with read_linear_encoded as before.
 Result<QuantizedLinear> read_linear_quantized(const SafetensorsFile& file, const std::string& stem);
+// The same layer left as an NVFP4 checkpoint stores it (Nvfp4Linear), under the same checks. A layer that is not an NVFP4 one has nothing to
+// decode with DEQUANT_NVFP4: that is Errc::Unsupported, and the caller reads it with read_linear_encoded as before.
+Result<Nvfp4Linear> read_linear_nvfp4(const SafetensorsFile& file, const std::string& stem);
 Result<std::vector<float>> read_vector(const SafetensorsFile& file, const std::string& key);
 // The GGUF forms of the same reads, by the same stem rules (a Q6_K layer decoded ggml-exactly, a float layer read as it
 // is, anything else refused by name).
@@ -258,6 +281,7 @@ class CheckpointBlockSource final : public BlockWeightSource {
   Result<LinearWeights> linear(LinearSlot slot) override;
   Result<EncodedLinear> linear_encoded(LinearSlot slot, DType storage) override;
   Result<QuantizedLinear> linear_quantized(LinearSlot slot) override;
+  Result<Nvfp4Linear> linear_nvfp4(LinearSlot slot) override;
   Result<std::vector<float>> vector(VectorSlot slot) override;
 
  private:

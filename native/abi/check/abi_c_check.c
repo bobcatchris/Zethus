@@ -10,7 +10,7 @@
 #define ZT_ABI_ASSERT(cond) _Static_assert(cond, #cond)
 
 ZT_ABI_ASSERT(sizeof(void*) == 8);
-ZT_ABI_ASSERT(ZETHUS_ABI_VERSION_MAJOR == 1u && ZETHUS_ABI_VERSION_MINOR == 17u);
+ZT_ABI_ASSERT(ZETHUS_ABI_VERSION_MAJOR == 1u && ZETHUS_ABI_VERSION_MINOR == 18u);
 
 ZT_ABI_ASSERT(sizeof(zethus_error) == 320);
 ZT_ABI_ASSERT(offsetof(zethus_error, status) == 4);
@@ -203,6 +203,11 @@ ZT_ABI_ASSERT(offsetof(zethus_context_memory, peak_bytes) == 16);
 ZT_ABI_ASSERT(offsetof(zethus_context_memory, allocations) == 24);
 ZT_ABI_ASSERT(offsetof(zethus_context_memory, frees) == 32);
 ZT_ABI_ASSERT(sizeof(zethus_backend_description) == 280); /* describe did not grow: the flag lives in the bits it already had */
+
+/* ---- 1.18 additions: DEQUANT_NVFP4 takes the kind after DEQUANT_Q6_K and no flag; it reads the 1.1 fields (rows, cols, dtype, scalar), so no
+   field, no layout and no table entry moved ---- */
+ZT_ABI_ASSERT(ZETHUS_OP_DEQUANT_NVFP4 == 32 && ZETHUS_OP_DEQUANT_NVFP4 == ZETHUS_OP_DEQUANT_Q6_K + 1);
+ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 19 * 8); /* the table did not grow */
 
 /* A C translation unit can also drive the error helper. */
 int zethus_abi_c_check_error_init(void) {

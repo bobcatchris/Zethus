@@ -3,6 +3,7 @@ add_library(zethus_formats STATIC
     src/base64.cpp
     src/gguf.cpp
     src/json.cpp
+    src/nvfp4.cpp
     src/safetensors.cpp
     src/utf8.cpp)
 target_include_directories(zethus_formats PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")

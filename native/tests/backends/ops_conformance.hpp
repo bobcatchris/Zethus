@@ -2352,11 +2352,11 @@ inline void op_check_rules(Fixture& f) {
     d.kind = 99;
     expect_check(f, d, kUnsupportedStatus, "an unknown kind", "kind");
     // 1.4 assigned 17 and 18 (the attention operations) and left 19, which 1.8 gave to SCATTER_GATED; 1.5 assigned 20 to 22, 1.6 took 24
-    // and left 23, which 1.7 gave to TILE_SCORES; 1.9 took 25 and 26, 1.11 took 27, 1.12 took 28, 1.13 took 29, 1.14 took 30 and 1.15 took 31.
-    // Nothing above 31 is assigned, so the first kind nothing owns is 32.
-    d.kind = ZETHUS_OP_DEQUANT_Q6_K + 1;
+    // and left 23, which 1.7 gave to TILE_SCORES; 1.9 took 25 and 26, 1.11 took 27, 1.12 took 28, 1.13 took 29, 1.14 took 30, 1.15 took 31 and 1.18 took 32.
+    // Nothing above 32 is assigned, so the first kind nothing owns is 33.
+    d.kind = ZETHUS_OP_DEQUANT_NVFP4 + 1;
     expect_check(f, d, kUnsupportedStatus, "the kind past the last assigned one", "kind");
-    d.kind = ZETHUS_OP_DEQUANT_Q6_K + 1000;
+    d.kind = ZETHUS_OP_DEQUANT_NVFP4 + 1000;
     expect_check(f, d, kUnsupportedStatus, "a kind far past the last assigned one", "kind");
     // VSA_SELECT reads F32 scores and I32 tables, among at most ZETHUS_VSA_SELECT_MAX_TILES tiles: a well formed descriptor with another type
     // or more tiles is not malformed, only not done.

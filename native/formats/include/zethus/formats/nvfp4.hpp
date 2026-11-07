@@ -10,13 +10,14 @@
 // and the weight is  value(code) * e4m3(block scale) * tensor scale,  where value() is the E2M1 table {0, .5, 1, 1.5, 2, 3, 4, 6} with the
 // sign in bit 3 of the code. The product of an E2M1 value and an E4M3 scale is exact in float32; the tensor scale then rounds it once to
 // float32, and the narrow output types round once more (to nearest even). That is what the repository's Python reference computes
-// (backend/app/quant/nvfp4_qtypes.py, _dequantize_nvfp4_weight_torch, layout "tensorcore"), and native/tests/core/nvfp4_test.cpp holds
+// (backend/app/quant/nvfp4_qtypes.py, _dequantize_nvfp4_weight_torch, layout "tensorcore"), and native/tests/formats/nvfp4_test.cpp holds
 // this code to its bytes on layers cut from a real file (native/tests/data/nvfp4_golden.json, made by native/tools/nvfp4_golden.py).
 //
 // The scale swizzle (one tile = 128 rows x 4 groups = 512 bytes, tiles in row-tile-major order):
 //   offset(row, group) = ((row / 128 * k_tiles + group / 4) * 32 + row % 32) * 16 + (row % 128 / 32) * 4 + group % 4,  k_tiles = ceil(in / 64).
 //
-// Host only: no device, no plugin.
+// Host only: no device, no plugin. It sits in the formats library because the backends' host reference of DEQUANT_NVFP4 is this code and so
+// is the layer reader's decode: one implementation, one set of bits.
 #pragma once
 
 #include <cstddef>

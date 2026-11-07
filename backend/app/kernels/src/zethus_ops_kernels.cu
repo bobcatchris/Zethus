@@ -542,6 +542,77 @@ __device__ __forceinline__ void dequant_q6_k(const void* blocks, void* out, uint
   }
 }
 
+// ABI 1.18, DEQUANT_NVFP4: out[r, c] = rnd((value(code) * e4m3(scale)) * tensor_scale), the product in the header (formats/nvfp4 on the host). The codes are
+// two to a byte, the first value in the high nibble; the scale of a group of 16 values is a byte in cuBLAS's 128 x 4 swizzled tiles. Every step is one float32
+// operation in the header's order (the first product is exact, the second is one rounding, and there is no addition for a multiplication to be fused into),
+// the E4M3 byte is formed from its bits (a normal number is an exponent field and a mantissa, a subnormal is mantissa * 2^-9), and the store rounds once
+// to the result's type: the bytes are the host's. A thread takes four outputs (one group is a multiple of 4 columns, so the four share a scale) when the
+// result's address allows a quad store, one otherwise.
+__device__ __forceinline__ float nvfp4_magnitude(uint32_t m) {  // {0, 0.5, 1, 1.5, 2, 3, 4, 6}
+  if (m < 4u) return static_cast<float>(m) * 0.5f;
+  if (m < 6u) return static_cast<float>(m - 2u);
+  return m == 6u ? 4.0f : 6.0f;
+}
+
+__device__ __forceinline__ float nvfp4_e4m3(uint32_t byte) {
+  const uint32_t exponent = (byte >> 3) & 15u;
+  const uint32_t mantissa = byte & 7u;
+  float magnitude;
+  if (exponent == 15u && mantissa == 7u) {
+    magnitude = __uint_as_float(0x7fc00000u);  // the one NaN of the format
+  } else if (exponent == 0u) {
+    magnitude = static_cast<float>(mantissa) * 0.001953125f;  // m * 2^-9, exact
+  } else {
+    magnitude = __uint_as_float(((exponent + 120u) << 23) | (mantissa << 20));  // 2^(e - 7) * (1 + m / 8), exact
+  }
+  return (byte & 0x80u) != 0u ? -magnitude : magnitude;
+}
+
+template <class A>
+__device__ __forceinline__ float nvfp4_value(uint32_t code, float scale, float tensor_scale) {
+  const uint32_t m = code & 7u;
+  float v = nvfp4_magnitude(m);
+  if ((code & 8u) != 0u && m != 0u) v = -v;  // the code 8 is +0, as the checkpoint's reference reads it
+  return A::round((v * scale) * tensor_scale);
+}
+
+__device__ __forceinline__ uint32_t nvfp4_scale_offset(uint32_t row, uint32_t group, uint32_t k_tiles) {
+  const uint32_t in_tile = row & 127u;
+  return ((((row >> 7) * k_tiles + (group >> 2)) * 32u + (in_tile & 31u)) * 16u) + (in_tile >> 5) * 4u + (group & 3u);
+}
+
+template <class A>
+__device__ __forceinline__ void dequant_nvfp4(const void* packed, const void* scales, void* out, uint32_t rows, uint32_t cols, float tensor_scale) {
+  const uint8_t* codes = static_cast<const uint8_t*>(packed);
+  const uint8_t* block_scales = static_cast<const uint8_t*>(scales);
+  const uint32_t k_tiles = (cols + 63u) / 64u;
+  const uint32_t row_bytes = cols / 2u;
+  const uint32_t stride = gridDim.x * kThreads;
+  if ((reinterpret_cast<uintptr_t>(out) & 15u) == 0u) {
+    const uint32_t quads_per_row = cols / 4u;
+    const uint32_t quads = rows * quads_per_row;  // fits: the runner refused a tensor of more than 2^31 - 1 elements
+    for (uint32_t quad = blockIdx.x * kThreads + threadIdx.x; quad < quads; quad += stride) {
+      const uint32_t row = quad / quads_per_row;
+      const uint32_t col = (quad - row * quads_per_row) * 4u;
+      const uint32_t first = codes[row * row_bytes + (col >> 1)];
+      const uint32_t second = codes[row * row_bytes + (col >> 1) + 1u];
+      const float s = nvfp4_e4m3(block_scales[nvfp4_scale_offset(row, col >> 4, k_tiles)]);
+      A::store_quad(out, row * cols + col, nvfp4_value<A>(first >> 4, s, tensor_scale), nvfp4_value<A>(first & 15u, s, tensor_scale),
+                    nvfp4_value<A>(second >> 4, s, tensor_scale), nvfp4_value<A>(second & 15u, s, tensor_scale));
+    }
+    return;
+  }
+  const uint32_t count = rows * cols;
+  for (uint32_t i = blockIdx.x * kThreads + threadIdx.x; i < count; i += stride) {
+    const uint32_t row = i / cols;
+    const uint32_t col = i - row * cols;
+    const uint32_t byte = codes[row * row_bytes + (col >> 1)];
+    const uint32_t code = (col & 1u) == 0u ? (byte >> 4) : (byte & 15u);
+    const float s = nvfp4_e4m3(block_scales[nvfp4_scale_offset(row, col >> 4, k_tiles)]);
+    A::store(out, i, nvfp4_value<A>(code, s, tensor_scale));
+  }
+}
+
 // ABI 1.9, DEQUANT_ACC: out[r, c] = (float(acc[r, c]) * row_scale[r]) * col_scale[c]. One block per row, as DEQUANT_INT8 (the row's scale
 // is one load, the column scales are read by every row and stay in the cache). Two float32 multiplications in the order the header gives and
 // nothing to be fused into; the store rounds to the output type. The integer-to-float conversion is to nearest even, as the host's.
@@ -981,6 +1052,16 @@ ZETHUS_DEQUANT_INT8(BF16, bf16)
 
 ZETHUS_DEQUANT_Q6_K(F32, f32)
 ZETHUS_DEQUANT_Q6_K(BF16, bf16)
+
+// ABI 1.18: DEQUANT_NVFP4. The codes and the block scales are bytes, the tensor scale is a float, the result is F32 or BF16.
+#define ZETHUS_DEQUANT_NVFP4(A, an)                                                                                        \
+  ZETHUS_KERNEL void zethus_dequant_nvfp4_##an##_f32(const void* packed, const void* scales, void* out, uint32_t rows,     \
+                                                     uint32_t cols, float tensor_scale) {                                  \
+    dequant_nvfp4<A>(packed, scales, out, rows, cols, tensor_scale);                                                       \
+  }
+
+ZETHUS_DEQUANT_NVFP4(F32, f32)
+ZETHUS_DEQUANT_NVFP4(BF16, bf16)
 
 // ABI 1.9: DEQUANT_ACC (float32 scales, the result F32 or BF16).
 #define ZETHUS_DEQUANT_ACC(A, an)                                                                                          \

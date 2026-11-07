@@ -129,6 +129,14 @@ Result<ltx25::QuantizedLinear> CheckpointBlockSource::linear_quantized(LinearSlo
   return ltx25::read_linear_quantized(file_, prefix_ + linear_slot_name(slot));
 }
 
+Result<ltx25::Nvfp4Linear> BlockWeightSource::linear_nvfp4(LinearSlot) {
+  return make_error(Errc::Unsupported, "this weight source supplies decoded values only");
+}
+
+Result<ltx25::Nvfp4Linear> CheckpointBlockSource::linear_nvfp4(LinearSlot slot) {
+  return ltx25::read_linear_nvfp4(file_, prefix_ + linear_slot_name(slot));
+}
+
 Result<std::vector<float>> CheckpointBlockSource::vector(VectorSlot slot) {
   return ltx25::read_vector(file_, prefix_ + vector_slot_name(slot));
 }
@@ -1134,26 +1142,56 @@ Status H3Block::Impl::reload(BlockWeightSource& weights) {
     }
 
     if (choice != Choice::Host) {
+      // An NVFP4 layer: the packed codes and the swizzled block scales as the checkpoint stores them go up (about a quarter of the bytes of the
+      // bfloat16 weight) and DEQUANT_NVFP4 forms the weight on the device. A layer stored another way (the source says Unsupported) goes on to
+      // the int8 rows below; a backend without the operation sends this layer, and every layer after it, to the host decode.
+      bool nvfp4_layer = false;
+      {
+        Result<Nvfp4Linear> nvfp4 = weights.linear_nvfp4(slot);
+        if (nvfp4.ok()) {
+          nvfp4_layer = true;
+          Status placed = refill_nvfp4_layer(*linears[i], what, nvfp4.value(), shape.out, shape.in);
+          if (placed.ok()) {
+            ++decoded.device_layers;
+            continue;
+          }
+          Error why = std::move(placed).take_error();
+          if (why.code != Errc::Unsupported) return why;  // refill_nvfp4_layer names the layer itself
+          if (choice == Choice::Device) {
+            why.message = strf("%s cannot be decoded on the device, and the weight decode is set to the device (ZETHUS_WEIGHT_DECODE=device or "
+                               "BlockOptions::weight_decode): %s",
+                               what.c_str(), why.message.c_str());
+            return why;
+          }
+        } else if (nvfp4.error().code != Errc::Unsupported) {
+          Error e = std::move(nvfp4).take_error();
+          e.message = what + ": " + e.message;
+          return e;
+        }
+      }
+
       // The int8 rows as the checkpoint stores them go up and DEQUANT_INT8 forms the weight on the device. Unsupported (a layer that is not
       // int8, a source with nothing but decoded values, a backend without the operation) falls through to the host decode below.
-      Result<QuantizedLinear> quantized = weights.linear_quantized(slot);
-      const bool rows_read = quantized.ok();
-      Status placed = rows_read ? refill_quantized_layer(*linears[i], what, quantized.value(), shape.out, shape.in)
-                                : Status(std::move(quantized).take_error());
-      if (placed.ok()) {
-        ++decoded.device_layers;
-        continue;
-      }
-      Error why = std::move(placed).take_error();
-      if (why.code != Errc::Unsupported) {
-        if (!rows_read) why.message = what + ": " + why.message;  // refill_quantized_layer names the layer itself
-        return why;
-      }
-      if (choice == Choice::Device) {
-        why.message = strf("%s cannot be decoded on the device, and the weight decode is set to the device (ZETHUS_WEIGHT_DECODE=device or "
-                           "BlockOptions::weight_decode): %s",
-                           what.c_str(), why.message.c_str());
-        return why;
+      if (!nvfp4_layer) {
+        Result<QuantizedLinear> quantized = weights.linear_quantized(slot);
+        const bool rows_read = quantized.ok();
+        Status placed = rows_read ? refill_quantized_layer(*linears[i], what, quantized.value(), shape.out, shape.in)
+                                  : Status(std::move(quantized).take_error());
+        if (placed.ok()) {
+          ++decoded.device_layers;
+          continue;
+        }
+        Error why = std::move(placed).take_error();
+        if (why.code != Errc::Unsupported) {
+          if (!rows_read) why.message = what + ": " + why.message;  // refill_quantized_layer names the layer itself
+          return why;
+        }
+        if (choice == Choice::Device) {
+          why.message = strf("%s cannot be decoded on the device, and the weight decode is set to the device (ZETHUS_WEIGHT_DECODE=device or "
+                             "BlockOptions::weight_decode): %s",
+                             what.c_str(), why.message.c_str());
+          return why;
+        }
       }
     }
 

@@ -151,9 +151,15 @@ class PollingSource final : public BlockWeightSource {
   // The block asks for the rows first and, where the source or the backend cannot take them, for the decoded layer after: one layer is
   // one poll either way (the cancel callback is the host's and it is asked once per layer, not once per attempt).
   Result<ltx25::QuantizedLinear> linear_quantized(LinearSlot slot) override {
-    if (Status s = poll(); !s.ok()) return std::move(s).take_error();
+    if (Status s = poll_layer(slot); !s.ok()) return std::move(s).take_error();
     polled_ = slot;
     return inner_.linear_quantized(slot);
+  }
+  // The block asks for the NVFP4 codes before the int8 rows: that poll stands for the layer's whole round of asks.
+  Result<ltx25::Nvfp4Linear> linear_nvfp4(LinearSlot slot) override {
+    if (Status s = poll_layer(slot); !s.ok()) return std::move(s).take_error();
+    polled_ = slot;
+    return inner_.linear_nvfp4(slot);
   }
   Result<std::vector<float>> vector(VectorSlot slot) override {
     polled_.reset();

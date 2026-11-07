@@ -13,9 +13,9 @@
 #include <string>
 #include <vector>
 
-#include "zethus/core/nvfp4.hpp"
 #include "zethus/formats/base64.hpp"
 #include "zethus/formats/json.hpp"
+#include "zethus/formats/nvfp4.hpp"
 #include "zethus/runtime/float_convert.hpp"
 #include "zt_test.hpp"
 

@@ -199,6 +199,7 @@ std::string kernel_name(const OpProblem& p, bool matrix_cores = false, bool dept
     case OpKind::Log: return strf("zethus_log_%s_f32", activation);
     case OpKind::DequantInt8: return strf("zethus_dequant_int8_%s_f32", activation);  // the scales are F32, the result `activation`
     case OpKind::DequantQ6K: return strf("zethus_dequant_q6_k_%s_f32", activation);    // ABI 1.15: the scales are inside the blocks, the result `activation`
+    case OpKind::DequantNvfp4: return strf("zethus_dequant_nvfp4_%s_f32", activation);  // ABI 1.18: bytes in, the result `activation`
     case OpKind::DequantAcc: return strf("zethus_dequant_acc_%s_f32", activation);    // ABI 1.9: the scales are F32, the result `activation`
     case OpKind::SwigluAcc: return strf("zethus_swiglu_acc_%s_f32", activation);      // ABI 1.12: the same
     case OpKind::VsaSelect: return "zethus_vsa_select_f32";                            // ABI 1.13: F32 scores and I32 tables, one kernel
@@ -419,6 +420,11 @@ class CudaOpRunner final : public backend::OpRunner {
         // kernel's grid-stride loop covers the rest either way)
         return enqueue(ctx, function.value(), blocks_for(ceil_div(elements, 4)), static_cast<const void*>(o.ptr[0]), o.ptr[1], rows,
                        cols);
+      case OpKind::DequantNvfp4:
+        // packed, scales, out, and the tensor scale: a thread takes four outputs when the result's address allows a quad store, one otherwise (the
+        // kernel's grid-stride loop covers the rest either way)
+        return enqueue(ctx, function.value(), blocks_for(ceil_div(elements, 4)), static_cast<const void*>(o.ptr[0]),
+                       static_cast<const void*>(o.ptr[1]), o.ptr[2], rows, cols, p.scalar);
       case OpKind::DequantAcc:
         // acc, row_scale, col_scale, out: one block per row, as DEQUANT_INT8
         return enqueue(ctx, function.value(), static_cast<std::uint32_t>(std::min<std::uint64_t>(rows, kMaxBlocks)),

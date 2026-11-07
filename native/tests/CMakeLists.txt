@@ -39,15 +39,15 @@ zethus_add_test(h3_test
 # NVFP4 host decode: the E2M1/E4M3 tables, the scale swizzle, and the decode against layers cut from a real ComfyUI-format file and decoded by
 # the repository's Python reference (data/nvfp4_golden.json).
 zethus_add_test(nvfp4_test
-    SOURCES core/nvfp4_test.cpp
-    LIBS zethus_nvfp4 zethus_formats)
+    SOURCES formats/nvfp4_test.cpp
+    LIBS zethus_formats)
 
 # NVFP4 layers through the shared safetensors layer reader: a file built from the real-file layers reads back as the reference's bytes in each
 # stored type, the forms not handled yet (AWQ pre_quant_scale, other formats, missing scales, a device view) are refused by name, and whole
 # layers of the real Eros checkpoint decode to sane weights when it is present.
 zethus_add_test(nvfp4_reader_test
     SOURCES core/nvfp4_reader_test.cpp
-    LIBS zethus_nvfp4 zethus_formats zethus_ltx25
+    LIBS zethus_formats zethus_ltx25
     LABELS real-files
     SKIPPABLE
     TIMEOUT 900)
@@ -288,6 +288,12 @@ zethus_add_test(convert_rows_test
 # plugin, no lease.
 zethus_add_test(dequant_q6_k_test
     SOURCES backends/dequant_q6_k_test.cpp
+    LIBS zethus_backend_kit)
+
+# DEQUANT_NVFP4 (ABI 1.18), the decode of an NVFP4 weight: the descriptor rules, the buffer list, and the host reference held to the
+# definition written again per element, to layers cut from a real ComfyUI file and to a run of rows. CPU only, no plugin, no lease.
+zethus_add_test(dequant_nvfp4_test
+    SOURCES backends/dequant_nvfp4_test.cpp
     LIBS zethus_backend_kit)
 
 # The conformance suite against the host-only mock plugin, on every build and every machine.
@@ -829,6 +835,15 @@ if(ZETHUS_ENABLE_CUDA)
   zethus_add_test(cuda_dequant_q6_k_test
       SOURCES backends/cuda_dequant_q6_k_test.cpp
       LIBS zethus_backend_host zethus_formats
+      DEPENDS zethus_backend_cuda
+      GPU
+      TIMEOUT 900)
+
+  # DEQUANT_NVFP4 (ABI 1.18) on the card: the NVFP4 decode held to the host reference bit for bit, to the golden layers' Python bytes and to three
+  # whole real Eros layers read by the core's own reader. Skipped (exit 77) unless the lease-gated runner holds the lease.
+  zethus_add_test(cuda_dequant_nvfp4_test
+      SOURCES backends/cuda_dequant_nvfp4_test.cpp
+      LIBS zethus_backend_host zethus_formats zethus_ltx25
       DEPENDS zethus_backend_cuda
       GPU
       TIMEOUT 900)

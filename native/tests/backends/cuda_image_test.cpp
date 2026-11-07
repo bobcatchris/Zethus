@@ -145,7 +145,7 @@ std::vector<std::string> expected_kernels() {
       names.push_back(std::string("zethus_convert_rows_") + activation + "_to_" + output);
     }
     // The operations that take no vector name f32 in the last position (a vector of scales is float32 in the ones that have them).
-    for (const char* operation : {"gelu_tanh", "softmax_rows", "add", "depth_to_space", "clamp", "mul", "sqrt", "log", "dequant_int8", "dequant_q6_k",
+    for (const char* operation : {"gelu_tanh", "softmax_rows", "add", "depth_to_space", "clamp", "mul", "sqrt", "log", "dequant_int8", "dequant_q6_k", "dequant_nvfp4",
                                   "dequant_acc", "swiglu_acc"}) {
       names.push_back(std::string("zethus_") + operation + "_" + activation + "_f32");
     }

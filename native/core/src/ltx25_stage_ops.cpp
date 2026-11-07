@@ -12,6 +12,7 @@
 #include <string_view>
 #include <utility>
 
+#include "zethus/formats/nvfp4.hpp"
 #include "zethus/runtime/strutil.hpp"
 
 namespace zethus::ltx25::detail {
@@ -711,6 +712,76 @@ Status StageOps::refill_blockquant_layer(LinearDevice& device, const std::string
     return fail(std::move(ran));
   }
   q6k_decode = DeviceDecode::Yes;
+
+  if (device.bias) {
+    if (Status s = upload_into(*device.bias, kAux, w.bias); !s.ok()) return fail(std::move(s));
+    if (device.bias_act) {
+      if (Status s = upload_into(*device.bias_act, act, w.bias); !s.ok()) return fail(std::move(s));
+    }
+  }
+  return {};
+}
+
+// The checks an NVFP4 layer passes before it goes to the device: the shape the stage needs, the byte counts of the codes and the block scales, the
+// bias. An NVFP4 layer has no rotation, so the group is 0.
+static Status check_nvfp4_shape(const std::string& what, const Nvfp4Linear& w, std::uint32_t want_out, std::uint32_t want_in) {
+  if (w.out_features != want_out || w.in_features != want_in) {
+    return make_error(Errc::InvalidArgument, strf("%s is [%u, %u], the block's dimensions need [%u, %u]", what.c_str(), w.out_features,
+                                                  w.in_features, want_out, want_in));
+  }
+  const std::uint64_t packed_bytes = static_cast<std::uint64_t>(w.out_features) * (w.in_features / 2);
+  const std::uint64_t scale_bytes = nvfp4::scale_storage_bytes(w.out_features, w.in_features);
+  if (w.in_features % nvfp4::kGroup != 0 || w.packed.size() != packed_bytes || w.scales.size() != scale_bytes) {
+    return make_error(Errc::InvalidArgument, strf("%s holds %llu packed bytes and %llu block-scale bytes for [%u, %u], expected %llu and %llu",
+                                                  what.c_str(), static_cast<unsigned long long>(w.packed.size()),
+                                                  static_cast<unsigned long long>(w.scales.size()), w.out_features, w.in_features,
+                                                  static_cast<unsigned long long>(packed_bytes), static_cast<unsigned long long>(scale_bytes)));
+  }
+  if (!w.bias.empty() && w.bias.size() != w.out_features) {
+    return make_error(Errc::InvalidArgument, strf("%s has %llu bias values, expected %u", what.c_str(),
+                                                  static_cast<unsigned long long>(w.bias.size()), w.out_features));
+  }
+  return {};
+}
+
+Status StageOps::refill_nvfp4_layer(LinearDevice& device, const std::string& what, const Nvfp4Linear& w, std::uint32_t want_out,
+                                    std::uint32_t want_in) {
+  if (nvfp4_decode == DeviceDecode::No) {
+    return make_error(Errc::Unsupported, "the backend has no DEQUANT_NVFP4 for this stage's activation type");
+  }
+  if (Status s = check_nvfp4_shape(what, w, want_out, want_in); !s.ok()) return s;
+  if (Status s = check_target(device, what, w.out_features, w.in_features, 0, !w.bias.empty()); !s.ok()) return s;
+  const auto fail = [&what](Status s) {
+    Error e = std::move(s).take_error();
+    e.message = what + ": " + e.message;
+    return e;
+  };
+
+  // The two scratches hold the largest layer so far (the int8 path's, shared: a byte is a byte): a bigger layer replaces them.
+  const std::uint64_t packed_bytes = w.packed.size();
+  const std::uint64_t scale_bytes = w.scales.size();
+  if (!dequant_q || dequant_q_bytes < packed_bytes) {
+    Result<host::Buffer> grown = ctx->allocate(std::max<std::uint64_t>(packed_bytes, 16));
+    if (!grown) return fail(Status(std::move(grown).take_error()));
+    dequant_q.emplace(std::move(grown).value());
+    dequant_q_bytes = packed_bytes;
+  }
+  if (!dequant_scale || dequant_scale_bytes < scale_bytes) {
+    Result<host::Buffer> grown = ctx->allocate(std::max<std::uint64_t>(scale_bytes, 16));
+    if (!grown) return fail(Status(std::move(grown).take_error()));
+    dequant_scale.emplace(std::move(grown).value());
+    dequant_scale_bytes = scale_bytes;
+  }
+  if (Status s = ctx->upload(*dequant_q, 0, std::as_bytes(w.packed)); !s.ok()) return fail(std::move(s));
+  if (Status s = ctx->upload(*dequant_scale, 0, std::as_bytes(w.scales)); !s.ok()) return fail(std::move(s));
+
+  zethus_op_desc d = op_desc(ZETHUS_OP_DEQUANT_NVFP4, act, w.out_features, w.in_features);
+  d.scalar = static_cast<double>(w.tensor_scale);
+  if (Status ran = run_op(d, {{&*dequant_q, 0}, {&*dequant_scale, 0}, {&device.weight, 0}}); !ran.ok()) {
+    if (nvfp4_decode == DeviceDecode::Unknown && ran.error().code == Errc::Unsupported) nvfp4_decode = DeviceDecode::No;
+    return fail(std::move(ran));
+  }
+  nvfp4_decode = DeviceDecode::Yes;
 
   if (device.bias) {
     if (Status s = upload_into(*device.bias, kAux, w.bias); !s.ok()) return fail(std::move(s));

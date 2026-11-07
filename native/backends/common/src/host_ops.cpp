@@ -3,6 +3,7 @@
 #include "zethus/backend/attn_bind.hpp"
 #include "zethus/backend/host_attn.hpp"
 #include "zethus/formats/gguf.hpp"
+#include "zethus/formats/nvfp4.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -532,6 +533,9 @@ Status host_ops_supports(const OpProblem& p) {
   if (p.kind == OpKind::DequantQ6K) {  // Q6_K blocks in, the result in any of the three float types (validate_op_desc checked)
     return {};
   }
+  if (p.kind == OpKind::DequantNvfp4) {  // NVFP4 codes and swizzled block scales in, the result in any of the three float types (validate_op_desc checked)
+    return {};
+  }
   if (p.kind == OpKind::RotateQuantInt8 || p.kind == OpKind::DequantAcc) {  // ABI 1.9: bf16 and int8 over float32 scales; int32 accumulators
     return {};
   }
@@ -709,6 +713,27 @@ Status run_dequant_q6_k(const OpProblem& p, const OpOperands& o) {
     default:
       return make_error(Errc::Unsupported, "DEQUANT_Q6_K writes F32, BF16 or F16");
   }
+}
+
+// DEQUANT_NVFP4 (ABI 1.18): value(code) * block scale * tensor scale in float32, rounded once to the result's type. The definition lives in
+// formats/nvfp4 (it is the layer reader's own decoder), so the host reference, the checkpoint reader and a device kernel are all held to the one
+// implementation's bits.
+Status run_dequant_nvfp4(const OpProblem& p, const OpOperands& o) {
+  nvfp4::Layer layer;
+  layer.out_features = static_cast<std::uint32_t>(p.rows);
+  layer.in_features = static_cast<std::uint32_t>(p.cols);
+  layer.packed = std::span<const std::uint8_t>(static_cast<const std::uint8_t*>(o.ptr[0]), static_cast<std::size_t>(p.rows * (p.cols / 2)));
+  layer.scales = std::span<const std::uint8_t>(static_cast<const std::uint8_t*>(o.ptr[1]),
+                                               static_cast<std::size_t>(nvfp4::scale_storage_bytes(layer.out_features, layer.in_features)));
+  layer.tensor_scale = p.scalar;
+  nvfp4::Output output;
+  switch (p.dtype) {
+    case DType::F32: output = nvfp4::Output::F32; break;
+    case DType::BF16: output = nvfp4::Output::BF16; break;
+    case DType::F16: output = nvfp4::Output::F16; break;
+    default: return make_error(Errc::Unsupported, "DEQUANT_NVFP4 writes F32, BF16 or F16");
+  }
+  return nvfp4::decode_rows(layer, 0, layer.out_features, output, static_cast<std::byte*>(o.ptr[2]));
 }
 
 // The ConvRot rotation of one group of 256 values (ABI 1.9, ROTATE_QUANT_INT8), in place: four radix-4 stages over the digits of the
@@ -1004,6 +1029,7 @@ Status host_op_run(const OpProblem& p, const OpOperands& o) {
     case OpKind::TripPool: return run_trip_pool(p, o);
     case OpKind::DequantInt8: return run_dequant_int8(p, o);
     case OpKind::DequantQ6K: return run_dequant_q6_k(p, o);
+    case OpKind::DequantNvfp4: return run_dequant_nvfp4(p, o);
     case OpKind::TileScores: return run_tile_scores(p, o);
     case OpKind::RotateQuantInt8: return run_rotate_quant_int8(p, o);
     case OpKind::DequantAcc: return run_dequant_acc(p, o);

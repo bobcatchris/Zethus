@@ -15,8 +15,8 @@
 
 #include "ltx25_device.hpp"
 #include "ltx25_weight_load.hpp"
-#include "zethus/core/nvfp4.hpp"
 #include "zethus/formats/json.hpp"
+#include "zethus/formats/nvfp4.hpp"
 #include "zethus/runtime/float_convert.hpp"
 #include "zethus/runtime/strutil.hpp"
 
@@ -233,6 +233,10 @@ Result<QuantizedLinear> CheckpointBlockSource::linear_quantized(LinearSlot slot)
   return read_linear_quantized(file_, prefix_ + stream_prefix(stream_) + linear_slot_name(slot));
 }
 
+Result<Nvfp4Linear> CheckpointBlockSource::linear_nvfp4(LinearSlot slot) {
+  return read_linear_nvfp4(file_, prefix_ + stream_prefix(stream_) + linear_slot_name(slot));
+}
+
 Result<EncodedLinear> BlockWeightSource::linear_encoded(LinearSlot slot, DType storage) {
   Result<LinearWeights> layer = linear(slot);
   if (!layer) return std::move(layer).take_error();
@@ -244,6 +248,10 @@ Result<QuantizedLinear> BlockWeightSource::linear_quantized(LinearSlot) {
 }
 
 Result<BlockQuantLinear> BlockWeightSource::linear_blockquant(LinearSlot) {
+  return make_error(Errc::Unsupported, "this weight source supplies decoded values only");
+}
+
+Result<Nvfp4Linear> BlockWeightSource::linear_nvfp4(LinearSlot) {
   return make_error(Errc::Unsupported, "this weight source supplies decoded values only");
 }
 
@@ -395,7 +403,7 @@ Status decode_nvfp4_layer(const nvfp4::Layer& layer, nvfp4::Output output, std::
 // in `encoded`, or, when `view` is set, the quantized rows left as the checkpoint stores them (an int8 layer only). The checks are the
 // same whichever, so the forms cannot disagree about what a valid layer is.
 Status read_layer(const SafetensorsFile& file, const std::string& stem, std::optional<DType> storage, LinearWeights& plain,
-                  EncodedLinear& encoded, QuantizedLinear* view = nullptr) {
+                  EncodedLinear& encoded, QuantizedLinear* view = nullptr, Nvfp4Linear* nvfp4_view = nullptr) {
   const Reader reader(file);
   const std::string weight_key = stem + ".weight";
   const std::string scale_key = stem + ".weight_scale";
@@ -411,6 +419,11 @@ Status read_layer(const SafetensorsFile& file, const std::string& stem, std::opt
   if (winfo.dims[0] == 0 || winfo.dims[1] == 0 || winfo.dims[0] > std::numeric_limits<std::uint32_t>::max() ||
       winfo.dims[1] > std::numeric_limits<std::uint32_t>::max() || winfo.element_count > kMaxLayerElements) {
     return make_error(Errc::LimitExceeded, strf("tensor %s has an extent outside what a block layer may have", quoted(weight_key).c_str()));
+  }
+
+  if (nvfp4_view != nullptr && winfo.dtype != DType::U8) {
+    return make_error(Errc::Unsupported, strf("the weight %s is stored as %s, not packed nvfp4: there is nothing to decode with DEQUANT_NVFP4",
+                                              quoted(weight_key).c_str(), dtype_name(winfo.dtype)));
   }
 
   LinearWeights out;
@@ -560,7 +573,12 @@ Status read_layer(const SafetensorsFile& file, const std::string& stem, std::opt
     if (Status s = nvfp4::check(layer); !s.ok()) return std::move(s).take_error();
     out.rotation_group = 0;  // NVFP4 weights are not rotated
 
-    if (storage) {
+    if (nvfp4_view != nullptr) {
+      // A device that decodes for itself (DEQUANT_NVFP4): the codes and the block scales stay where they are, in the mapped file.
+      nvfp4_view->packed = layer.packed;
+      nvfp4_view->scales = layer.scales.first(static_cast<std::size_t>(nvfp4::scale_storage_bytes(out.out_features, out.in_features)));
+      nvfp4_view->tensor_scale = layer.tensor_scale;
+    } else if (storage) {
       encoded.weight_bytes = static_cast<std::uint64_t>(out.out_features) * out.in_features * dtype_size(*storage);
       encoded.weight.reset(new std::byte[static_cast<std::size_t>(encoded.weight_bytes)]);
       const nvfp4::Output form = *storage == DType::F32 ? nvfp4::Output::F32 : *storage == DType::BF16 ? nvfp4::Output::BF16 : nvfp4::Output::F16;
@@ -618,6 +636,13 @@ Status read_layer(const SafetensorsFile& file, const std::string& stem, std::opt
     view->bias = std::move(out.bias);
     return {};
   }
+  if (nvfp4_view != nullptr) {
+    nvfp4_view->out_features = out.out_features;
+    nvfp4_view->in_features = out.in_features;
+    nvfp4_view->rotation_group = 0;
+    nvfp4_view->bias = std::move(out.bias);
+    return {};
+  }
   if (!storage) {
     plain = std::move(out);
     return {};
@@ -654,6 +679,14 @@ Result<QuantizedLinear> read_linear_quantized(const SafetensorsFile& file, const
   EncodedLinear unused_encoded;
   QuantizedLinear view;
   if (Status s = read_layer(file, stem, std::nullopt, unused_plain, unused_encoded, &view); !s.ok()) return std::move(s).take_error();
+  return view;
+}
+
+Result<Nvfp4Linear> read_linear_nvfp4(const SafetensorsFile& file, const std::string& stem) {
+  LinearWeights unused_plain;
+  EncodedLinear unused_encoded;
+  Nvfp4Linear view;
+  if (Status s = read_layer(file, stem, std::nullopt, unused_plain, unused_encoded, nullptr, &view); !s.ok()) return std::move(s).take_error();
   return view;
 }
 

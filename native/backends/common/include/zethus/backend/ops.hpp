@@ -1,4 +1,4 @@
-// Host-side model of an operation request (ABI 1.1 to 1.15, zethus_op_desc): validation of the C descriptor, the
+// Host-side model of an operation request (ABI 1.1 to 1.18, zethus_op_desc): validation of the C descriptor, the
 // list of buffers the operation takes with their byte extents, and the aliasing rule.
 //
 // The operations are the element-wise and row-wise steps between the GEMMs of a transformer block; their
@@ -48,6 +48,7 @@ enum class OpKind : std::int32_t {
   VsaSelect = ZETHUS_OP_VSA_SELECT,
   ConvertRows = ZETHUS_OP_CONVERT_ROWS,
   DequantQ6K = ZETHUS_OP_DEQUANT_Q6_K,
+  DequantNvfp4 = ZETHUS_OP_DEQUANT_NVFP4,
 };
 
 // The tile-order operations of ABI 1.5 (the Veda module's movement and pooling of the packed sequence), and SCATTER_GATED
