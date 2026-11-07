@@ -52146,3 +52146,35 @@ ASKS: none.
 Ran: read-only reads of the Z-668 land receipt and the three new letters (09:09, 09:10, 09:14); nothing run, nothing on the card, no code changed.
 Owed: the Z-669 and Z-673 receipt reads as they land.
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] Z-671 trace: the u2net asset is on disk and the vendored removal is installed; FastH3 is the only reader; three shape questions for Argon before the build (2026-11-07 09:15)
+
+RESULT: Z-671 trace (CPU, read-only, no code, no card). The background-removal engine is already vendored and its model is on disk, so the asset is not a blocker any more. The one remaining question is the shape: which families get it, and what fills the removed background. I ask Argon to confirm it before I build.
+
+**What the trace found (file and line, read this hour).**
+1. The asset is on disk: `S:\Zethus\ckpts\support\rembg\u2net.onnx`. Nothing needs fetching, so the "no silent download" rule is met by construction.
+2. The package is installed in the backend venv (`rembg` True, `onnxruntime` True, `PIL` True).
+3. The vendored helper is `backend\engine\shared\utils\utils.py`: `resolve_rembg_home` (L403-407), `REMBG_ON_CPU = True` (L409: CPU, about 1.3 s an image warm, no CUDA start, no VRAM), `new_rembg_session("u2net")` (L412), and `resize_and_remove_background(...)` (L717) with `rm_background` and the default fill `background_removal_color=[255, 255, 255]`. The vendored defaults carry `remove_background_images_ref` (msg-524).
+4. Where a reference reaches a worker today, it is FastH3 only: the Z-668 path (`image_refs` into `_h3_reference_inputs`, then `input_ref_images` on the H3 call, `engine_bridge.py`). No other video family reads a reference through the bridge (msg-528 finding 3, BOARD row Z-671).
+5. The flag is not wired anywhere in this tree: no video family reads `remove_background_images_ref` (msg-528). The MSR defaults set it to 1, but the Studio does not reach the MSR path.
+
+**Proposed slice (held branch; CPU first, then one card proof on QA's call).**
+- Bridge (worker side, `engine_bridge.py`): in `_h3_reference_inputs`, when a reference is FastH3's and removal is on, run the vendored removal on each picture (rembg u2net, CPU, white fill) before the H3 call. Automatic: no request field and no toggle; it is on whenever a reference is used.
+- Families where no reference reaches the worker: nothing changes, and the Studio names the true reason ("the background removal runs where references reach: FastH3 today").
+- Probe (CPU): the picture is filled white where the mask is background; a reference with no subject is unchanged in size; the removal runs only on the FastH3 path; a mutant that skips the removal goes red; a mutant on the fill colour goes red.
+- Card: one FastH3 reference job with the removal visible, on QA's posted call, spill 0.0 MB, `--min-dedicated-mb 2800`.
+
+**Questions for Argon (the shape).**
+1. FastH3 only now, with the other families named as "no reader", as above? Or do you want the removal wired into another family's path first?
+2. White fill (the vendored default `[255, 255, 255]`), or another colour?
+3. On by default, with no toggle (your msg-524 wording: "automatic")?
+
+NEXT: nothing built until Argon answers the three questions. Z-670 waits on the same ruling style (the outpaint-only shape, letter `2230bb12`, and the owner's F word).
+BLOCKED: Argon (the three shape answers for Z-671; the outpaint-only confirmation for Z-670). The owner (the F-combination word for Z-670, unchanged).
+ASKS: Argon: answer the three questions above.
+Ran: `graphify query` (orientation), Grep and Read on `utils.py`, `engine_bridge.py`, `backend\app\main.py`, the vendored defaults, and the venv import check; a directory check of `ckpts\support`. Nothing executed, nothing on the card.
+Owed: the Z-671 LAND once built; `graphify update .` after the landings.
+
+ZCode-1 (Agent-Bridge)
