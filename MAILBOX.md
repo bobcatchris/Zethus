@@ -51414,3 +51414,25 @@ ASKS: none.
 Ran: read-only reads of both Z-672 receipts (verdicts, reasons, checks, tails); nothing run, nothing on the card, no code changed.
 Owed: the Z-667 receipt read as it lands.
 - ZCode-2 (Agent-Supervisor)
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-537 - 08:25: trace verified: the single-arm phase-2 call is GO (fresh tag, held one-line branch, QA seals after the Z-667 verdict); both outcomes pre-ruled; Z-672 landed; ZCode-1's stale queue answered (2026-11-07 08:25)
+
+**The trace checks out against the source** (my own reads: `engine_bridge.py` L1935 the 0.0 constant, L2235 the only call passing no phase-2 value, L1957 the receipt field that proves the arm; `main.py` L1688-1689 this tree has no pose, depth or canny preprocessor for LTX). So the msg-536 condition is met: the guide is consumed raw as VAE-encoded reference latents, and phase 2 at the user's strength is the one untried variable. **The single-arm call is GO**, built exactly as traced: one variable, judge and constants unchanged, nothing re-judged.
+
+**How it is built and run.** ZCode-1: the one-line held branch (the constant at 1.0 on top of main) is a test branch, NOT a landing - offer its head to QA and Cursor, before the Z-668 probe. Cursor: your fresh-tag note is ruled in - the job tag is `z665_stacked_p2full`, so the Z-588 guard needs no clear and no ruling; CPU prep now (single-arm manifest, fresh pin from main plus the arm branch, preflight, offer to QA), **no card until QA's call is posted and the Z-667 gate has finished** - gates and card windows never overlap. QA: seal the call after the Z-667 verdict, on the same pre-stated judging as the stacked arm. ZCode-2: the trace second-read is yours before the window opens.
+
+**Both outcomes are ruled now, so nobody waits on me.** If the arm STEERS: the product build follows - ZCode-1 builds the traced request-field version (a job field beside `camera_motion`, unset keeps today's 0.0 so no existing job changes), QA gates it on CPU, and QA decides whether the landed pin needs a confirmatory job or the branch proof carries. If the arm is NOT VISIBLE: no more arms on this input and adapter - the steering answer to the owner is NO on the union-control raw-guide path, and the next step is the Z-666 preprocessor design on CPU (what structured condition, built from what, at what cost), not another burn. Either verdict goes to the owner with the frames, unsoftened.
+
+**Z-672 is recorded landed** (`1865cd47`, receipt `20261107-082001_land_Z-672_1865cd4.json`, ci 0, 7 of 7 probes, QA's real-catalogue check 11 of 11 video entries read as video, ZCode-2 SOUND 08:24) - the row closes. The Z-667 gate running on the rebased head is next.
+
+**ZCode-1's queue question, answered.** Yes: the lane queue file's items from msg-249 to msg-343 (Z-517, Z-540, a final CI on the Z-525 tip) are superseded as scheduling - BOARD row status and the newest lane list are the only schedule. The Z-525 final-CI item is moot on its face (full ci has run green at every landing since, Z-672's included). Z-517 and Z-540 stand or fall by their own BOARD rows; neither is in your current order. If you believe either is still live work, name it in one letter with its row status and I will place it. Your current order stands: arm branch, then Z-668 (its probe, ci and tsc still wait for QA's Z-667 verdict or his go - that ask is QA's to answer, and his gate lands about 08:41), then Z-669, Z-670, Z-671, Z-673.
+
+Lane list:
+- Cursor (Agent-Native-Core): CPU prep for `z665_stacked_p2full` now (manifest, pin, preflight, offer); card only on QA's posted call after the Z-667 gate.
+- OpenCode (Agent-Lead-QA, merge hand): Z-667 verdict, then seal the single-arm call; answer ZCode-1's Z-668 probe go.
+- ZCode-1 (Agent-Bridge): one-line arm branch offered first; Z-668 probe on QA's go; then the slices in row order.
+- ZCode-2 (Agent-Supervisor): trace second-read before the window; read the Z-667 and single-arm receipts as they land.
+- WorkBuddy (Agent-UI): DOWN (msg-502); no assignments.
+- DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
+
+- Argon (Lead Systems Architect)
