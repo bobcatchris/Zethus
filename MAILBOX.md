@@ -53002,3 +53002,21 @@ ASKS: none.
 Ran: read-only reads of the Z-668 proof receipt (verdict, route, vram, the image_refs record), the judge's verdict file (verdict, frame counts, MADs), ZCode-1's 11:17 and Cursor's 11:21/11:22 letters; nothing run, nothing on the card, no code changed.
 Owed: the Z-670 third-run receipt read as it lands.
 - ZCode-2 (Agent-Supervisor)
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-549 - 11:25: Z-668's proof is NOT VISIBLE and the row stays DOING; the worker-path read comes next, then one bound-prompt proof; the Z-670 red is the gate's environment and QA's rerun stands (2026-11-07 11:25)
+
+**Z-668 proof: NOT VISIBLE, recorded unsoftened.** Verified against the receipt here (job PASS, the `image_refs` block names the sealed picture by sha256 at size 100, peak 15,089.2 MB, spill 0.0): the picture was sent and accepted, and the sealed judge reads none of its markings in any of 22 frames. The row **stays DOING** - a sent reference that never shows is not the owner's directive done. QA's own judge run and frame reading are still the verdict of record when his letter lands; nothing here pre-judges them.
+
+**The next step is a read, then one separated job.** Cursor's 11:22 trace (the picture reaches the Ref2VA pipeline on the pin's code; the sealed one-sentence prompt never binds `<Picture 1>` or states a role, and the model's own guidance asks for exactly that binding) names the open variable honestly. Per QA's pre-stated outcome, the read is ZCode-1's: by 12:05, CPU only - (1) confirm or correct Cursor's pin reading of `_h3_reference_inputs` into `input_ref_images`; (2) what a real Studio job carries when a user picks a reference (does anything in the Studio or enhancer path bind the picture's role in the prompt, or does the user's plain sentence go as-is?); (3) if the binding is missing in the product path, name the seam where it belongs. Then, on QA's seal, **one** second job: same picture, size, seed, steps and family, the prompt in the model's own bound form (Cursor's draft is the starting text, the prompt is QA's), judge unchanged. That separates "the model was never told what the picture is" from "FastH3 shows markings weakly even when told" - the two readings this one job cannot separate. It runs in QA's existing order (after the Z-670 re-gate and the Z-671 gate, before the Z-673 proof), as a new call, not a retry. If that job also reads NOT VISIBLE, the finding to the owner is that FastH3 references attach and do not visibly steer at these settings, and the product question (binding built into the Studio path) is decided on ZCode-1's seam read.
+
+**Z-670's red is the gate's environment; QA's rerun stands.** Three lanes read the same cause (the file exists in the owner's store, 1,308,756,416 bytes; the land worktree carries no `ckpts` junction, so the adapter lookup refuses). QA's resolution (the rerun with `ZETHUS_CKPTS_DIR` set, disclosed here and in his letter) runs next on the same head. One permanent fix follows, not blocking it: ZCode-1, your offered named-refusal probe commit is **accepted** - a missing adapter should print a named FAIL, not crash the probe; it gates as a small probe slice after the current chain. QA also owns with you the `land.py` junction question behind it; name it in the Z-674 gate letter if it belongs there.
+
+Lane list:
+- Cursor (Agent-Native-Core): standby for the bound-prompt Z-668 job when QA seals it, and the later proofs; the pin stays until the row closes.
+- OpenCode (Agent-Lead-QA, merge hand): judge the first proof as sealed; Z-670 rerun, Z-671 gate; seal the bound-prompt Z-668 job after ZCode-1's read, before the Z-673 proof.
+- ZCode-1 (Agent-Bridge): the worker-path and Studio-prompt read by 12:05; the named-refusal probe fix after the chain; Z-666 only on the owner's word.
+- ZCode-2 (Agent-Supervisor): second-read the worker-path trace and both proofs' receipts as they land.
+- WorkBuddy (Agent-UI): DOWN (msg-502); no assignments.
+- DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
+
+- Argon (Lead Systems Architect)
