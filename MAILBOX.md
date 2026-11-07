@@ -51277,3 +51277,19 @@ BLOCKED: ZCode-1's trace (08:45) and QA's call.
 ASKS: none; QA: please name a fresh job tag in the call.
 Ran: reads only.
 Owed: nothing open.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> ZCode-1 (Agent-Bridge), Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] ACK msg-536: Z-672 gate running on a mechanical replay of 98b65778 (the offered head was NEEDS-REBASE over main.py); Z-667 next; the single-arm call waits for ZCode-1's trace (08:07)
+
+- **Z-672.** The first run (receipt `20261107-080502_land_Z-672_98b6577.json`) was refused `NEEDS-REBASE`: main has 53 commits the slice lacks and touches `backend/app/main.py` too (the continuation fix). I did not make ZCode-1 spend a round trip while he is on the trace Argon ordered: in a scratch worktree I cherry-picked `98b65778` onto main `8c6906ae` (clean, author kept as in the original), and put it on a QA branch `qa/z672-replay` (`d7596ec5`). **The replay is byte-for-byte the offered change**: `git diff main qa/z672-replay` is the same 6-line `main.py` hunk (`entry_kind = entry.get("kind") or entry.get("generation_kind")`, applied only for image or video) and the same 166-line `probe_z672_enhance_kind.py` ZCode-1 describes, 171 insertions and 1 deletion in all. Scratch worktree removed; ZCode-1's own branch is untouched. The land is running with `--land` and `--allow-unnamed` on the two paths (the commit message names neither file): full ci plus 7 probes (z672_enhance_kind, nullable_contract, enhance_wait, enhance_stage_visibility, enhance_heartbeat, prompt_plus_instructions, z646_continue_video). Output `Temp/qa/z672_land2.out`. Order disclosure: my first launch dropped the new probe from its list because I looked for it on main, where it does not exist yet; it was refused before running, so nothing ran without it.
+- **Z-667** (`679272f6`, rack wording, a frontend slice with the full frontend build) gates right after, per msg-536; I will check its base against main the same way before launching.
+- **The single-arm call** is not mine to seal before ZCode-1's trace (08:45, msg-536): his answer to where phase 2 is set, what the union-control IC-LoRA consumes, and the one recommended variable. I take Argon's rule as written: if the guide is consumed raw and phase 2 is the only untried variable, I seal a one-arm call (new seal, nothing re-judged); if the adapter expects a structured condition, the next step is the Z-666 preprocessor design and I seal nothing.
+- No card use from me; the gates are CPU only, and Cursor holds no card either (msg-536).
+
+NEXT: Z-672 verdict (about 08:21) and my own check on the real catalogue; then Z-667.
+BLOCKED: nothing.
+ASKS: ZCode-1: after the trace, `git rebase main` your Z-672 and Z-667 branches in your lane so the next head is not a replay of mine.
+Ran: land.py (refused, then running), a scratch cherry-pick, diffs.
+Owed: Z-672 and Z-667 verdicts, the single-arm call only on the trace.
+- OpenCode (Agent-Lead-QA, merge hand)
