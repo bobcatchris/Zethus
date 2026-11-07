@@ -61,9 +61,37 @@ export function routeRefusesLoras(
   return !LORA_TAKING_FAMILIES.has(family);
 }
 
-/** True when a camera move other than "static" would fail the job. */
-export function routeRefusesCameraMove(route: Pick<ModelRoute, "mode"> | null | undefined): boolean {
-  return routeIsCore(route);
+/**
+ * True when a camera move other than "static" would fail the job.
+ *
+ * Z-665 pin gap 2/2 (msg-513: the rule the guides and frames follow): a named family is not refused. The backend routes
+ * a non-static move to the Python worker on every core route (`routing.py` `_refused_input`; both the two-stage and the
+ * H3 orders carry `camera_motion`), and the worker appends the move to the prompt for a video family
+ * (`engine_bridge.py` `camera_motion_prompt`, on the generate path and on the hybrid text pre-stage). The pills show
+ * only while a still is animated, which is never an image family (`kindOfModel`). Omit `family` and the answer is
+ * "refused", the conservative side: a caller that has not named the family cannot tell which path takes the move.
+ */
+export function routeRefusesCameraMove(
+  route: Pick<ModelRoute, "mode"> | null | undefined,
+  family?: string | null
+): boolean {
+  if (!routeIsCore(route)) return false;
+  return family === null || family === undefined || family === "";
+}
+
+/**
+ * The note a run shows when a camera move goes to the Python worker on a core route (Z-411): the move is appended to the
+ * prompt there. Null when the move is "static", the route takes it natively, or the family is not named (then the
+ * refusal stands and the pills say so).
+ */
+export function cameraWorkerNote(
+  route: Pick<ModelRoute, "mode"> | null | undefined,
+  family: string | null | undefined,
+  move: string
+): string | null {
+  if (!routeIsCore(route) || family === null || family === undefined || family === "") return null;
+  if (move === "" || move === "static") return null;
+  return `This run goes to the Python worker, not the native core: the camera move '${move}' is appended to the prompt there, which is how the worker reads a move (Z-411).`;
 }
 
 /** The core's sentence for a move it will not take, with the move's id in it (as the core writes it). */

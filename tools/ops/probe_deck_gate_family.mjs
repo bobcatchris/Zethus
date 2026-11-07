@@ -60,7 +60,9 @@ await esbuild.build({
   logLevel: "silent",
 });
 
-const { routeRefusesImages } = await import(pathToFileURL(out).href + `?t=${Date.now()}`);
+const { routeRefusesImages, routeRefusesCameraMove, cameraWorkerNote, cameraMoveRefusal } = await import(
+  pathToFileURL(out).href + `?t=${Date.now()}`
+);
 
 // -- 1. the predicate: a named family is not refused on a core route, an unnamed one is ---------------------------
 console.log("\n# the image gate answers for the family it is given");
@@ -84,6 +86,49 @@ check(
 );
 const imageCalls = deckSrc.match(/routeRefusesImages\(/g) ?? [];
 check("the deck makes exactly the two image gate calls (no ungated third)", imageCalls.length === 2, `${imageCalls.length} call(s)`);
+
+// -- 3. the camera move: a named family keeps it (msg-513, the rule the guides and frames follow) --------------------
+console.log("\n# the camera move answers for the family it is given");
+check("a core route with no family named refuses the move (the conservative side)", routeRefusesCameraMove({ mode: "native" }) === true);
+check("...and so does an explicit null family", routeRefusesCameraMove({ mode: "hybrid" }, null) === true);
+check("a named video family on a native route keeps the move (the worker appends it)", routeRefusesCameraMove({ mode: "native" }, "ltx25_uncensored") === false);
+check("a named family on a hybrid route keeps the move", routeRefusesCameraMove({ mode: "hybrid" }, "ltx25_distilled") === false);
+check("a legacy route takes a move, named or not", routeRefusesCameraMove({ mode: "legacy" }) === false && routeRefusesCameraMove({ mode: "legacy" }, "x") === false);
+check("a route the gateway did not publish makes no claim", routeRefusesCameraMove(null, "ltx25_uncensored") === false);
+check("the refusal sentence is unchanged (the core's own words)", /camera move 'pan_left' is not defined by this route/.test(cameraMoveRefusal("pan_left")));
+
+check("the worker note names the move and the worker on a named family", (() => {
+  const note = cameraWorkerNote({ mode: "native" }, "ltx25_uncensored", "pan_left");
+  return note !== null && note.includes("'pan_left'") && note.includes("Python worker");
+})());
+check("no worker note for static (nothing is sent)", cameraWorkerNote({ mode: "native" }, "ltx25_uncensored", "static") === null);
+check("no worker note for an empty move", cameraWorkerNote({ mode: "native" }, "ltx25_uncensored", "") === null);
+check("no worker note without a family (the refusal stands instead)", cameraWorkerNote({ mode: "native" }, null, "pan_left") === null);
+check("no worker note on a legacy route (it takes the move natively)", cameraWorkerNote({ mode: "legacy" }, "ltx25_uncensored", "pan_left") === null);
+check("no worker note on a route the gateway did not publish", cameraWorkerNote(null, "ltx25_uncensored", "pan_left") === null);
+
+const cameraCalls = deckSrc.match(/routeRefusesCameraMove\(/g) ?? [];
+check("the deck makes exactly the two camera gate calls", cameraCalls.length === 2, `${cameraCalls.length} call(s)`);
+check(
+  "the selected checkpoint's move gate is asked with its engine family",
+  /const moveRefused = routeRefusesCameraMove\(selectedModel\?\.route \?\? null, selectedModel\?\.engine_family \?\? null\);/.test(deckSrc),
+);
+check(
+  "the run's move gate is asked with the family of the checkpoint the run lands on",
+  /const runMoveRefused = routeRefusesCameraMove\(runModel\?\.route \?\? null, runModel\?\.engine_family \?\? null\);/.test(deckSrc),
+);
+check(
+  "the worker note is the one the deck shows, and only when the move is not refused",
+  /const moveWorkerNote = cameraWorkerNote\(selectedModel\?\.route \?\? null, selectedModel\?\.engine_family \?\? null, moveInEffect\);/.test(deckSrc) &&
+    /!moveRefused && moveWorkerNote !== null && \(/.test(deckSrc),
+);
+check(
+  "the run's dispatch sends the move its own gate decides (the Z-169 site, not the selected checkpoint's)",
+  /negativePrompt: styledNegative,\s+cameraMotion: runMoveRefused \? "static" : cameraMotion,/.test(deckSrc),
+);
+const runSends = deckSrc.match(/cameraMotion: runMoveRefused \? "static" : cameraMotion,/g) ?? [];
+check("both run sites (the item record and the dispatch) read the run's gate", runSends.length === 2, `${runSends.length} site(s)`);
+check("the chosen move is sent as the stored one when the gate is open (moveInEffect)", /cameraMotion: moveInEffect/.test(deckSrc));
 
 console.log();
 console.log(failures === 0 ? "node probe: all pass" : `node probe: ${failures} FAILED`);

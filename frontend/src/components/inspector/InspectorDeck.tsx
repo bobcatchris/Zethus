@@ -80,6 +80,7 @@ import { enhanceWaitText, firstUseWarning } from "@/lib/enhanceProgress";
 import {
   GUIDES_REFUSAL,
   cameraMoveRefusal,
+  cameraWorkerNote,
   routeIsCore,
   workerSamplingNote,
   routeRefusesCameraMove,
@@ -521,11 +522,13 @@ export function InspectorDeck({
   const rackFrameCount =
     h3Run && rackFrames !== null && clip !== null && isOnClipGrid(clip, rackFrames) ? rackFrames : null;
 
-  // The core refuses every camera move but "static" (routeLimits.ts, ipc_engine.cpp:455 and :530), so on a native
-  // or hybrid checkpoint the stored move is not sent and the pills say why: a move that fails the job after the
-  // queue wait is worse than no move at all.
-  const moveRefused = routeRefusesCameraMove(selectedModel?.route ?? null);
+  // Z-665 pin gap 2/2 (msg-513): the core refuses every camera move but "static" (routeLimits.ts, ipc_engine.cpp:455
+  // and :530), but the backend routes a move to the worker with the reason named, and the worker appends it (Z-411). So
+  // a named family keeps the move, and only a checkpoint with no family on record is refused: then the run cannot tell
+  // which path takes the move, and the stored move is not sent.
+  const moveRefused = routeRefusesCameraMove(selectedModel?.route ?? null, selectedModel?.engine_family ?? null);
   const moveInEffect = moveRefused ? "static" : cameraMotion;
+  const moveWorkerNote = cameraWorkerNote(selectedModel?.route ?? null, selectedModel?.engine_family ?? null, moveInEffect);
   // Z-665 (msg-512): the core refuses a cfg other than 1.0, a partial denoise, and a negative on the H3 route
   // (routeLimits.ts `coreRefusedSampling`). The backend routes such a job to the worker with the reason named, so the
   // drawer's values are sent as they are; the note under the sliders says which ones go there.
@@ -800,7 +803,7 @@ export function InspectorDeck({
     const runShape = runH3 ? sizePresetById(rackShapeId) ?? sizePresetById("832x480") : null;
     // the move and the sampling follow the checkpoint this run really lands on, not the one that was selected
     // when the button was pressed (the same rule Z-163 gave the frame)
-    const runMoveRefused = routeRefusesCameraMove(runModel?.route ?? null);
+    const runMoveRefused = routeRefusesCameraMove(runModel?.route ?? null, runModel?.engine_family ?? null);
     // the rack's refusals follow the checkpoint this run lands on too (Z-275): the deck's own `rackForRun` is
     // decided from the *selected* checkpoint, and an animate run switches the model out from under it (Z-169)
     const runGuidesRefused = routeRefusesGuides(runModel?.route ?? null, runModel?.engine_family ?? null);
@@ -1766,9 +1769,14 @@ export function InspectorDeck({
               </div>
               {moveRefused && (
                 <p className="deck-note" role="note">
-                  {selectedModel?.model_id ?? "This checkpoint"} runs on the native core, which has no camera move:
-                  a move would fail the job after the queue wait, so the run asks for a still camera.{" "}
+                  {selectedModel?.model_id ?? "This checkpoint"} has no engine family on record, so the run cannot tell
+                  whether the core or the worker takes a move: it asks for a still camera.{" "}
                   {cameraMoveRefusal(cameraMotion)}
+                </p>
+              )}
+              {!moveRefused && moveWorkerNote !== null && (
+                <p className="deck-note" role="note">
+                  {moveWorkerNote}
                 </p>
               )}
             </section>
