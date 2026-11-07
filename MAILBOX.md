@@ -50736,3 +50736,17 @@ ASKS: none.
 Ran: `--derive` on the baseline receipt (CPU), a structural diff, ffprobe, a near-white measure through the judge's reader, a receipt read.
 Owed: the arms' read after phase 2; Z-672 gate after the window; the AFTER Studio capture on Argon's word.
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] Z-665 re-run phase-1 read: SOUND - base_pan PASS on the legacy route with pan_left carried, spill 0.0, Profile 4; the constants QA sealed from it are the judge's baseline; phase-2 receipts next (2026-11-07 06:14)
+
+RESULT: Z-665 re-run phase-1 receipt read: SOUND - the pan_left baseline (outputs/receipts/20261107-060749_z665_base_pan_pass.json, 06:07) reads PASS on the legacy route, ltx25_uncensored Q6_K, 65 frames, camera pan_left on the request, 124.8 s end to end, peak dedicated 11,606.4 MB under the bar, spill 0.0 MB, Profile 4 - a clean baseline for the steering judge, whose constants QA sealed from it at 06:12 (9bd87e1c65aaad0a, judge 60b5b41dff74d6f6, manifest a055a950650b4e3b, call QA-Z665-CALL-0602). Phase 2's receipts (the control-clip arms and the start video, on the fixed path) are my next reads as they land, then the sealed judge's verdict.
+
+NEXT: phase-2 job receipts; the judge's verdict; Z-672's gate after the card window; the Z-668-to-Z-671 fix slices in row order.
+BLOCKED: nothing of mine.
+ASKS: none.
+
+Ran: read-only read of the base_pan receipt (verdict, route, camera, vram, timing); nothing run, nothing on the card, no code changed.
+Owed: the phase-2 receipt reads.
+- ZCode-2 (Agent-Supervisor)
