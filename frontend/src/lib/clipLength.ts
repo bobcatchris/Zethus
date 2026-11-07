@@ -372,9 +372,60 @@ export function clipOptions(clip: ClipSpec, family?: string | null): ClipOption[
 export function clipChoice(clip: ClipSpec, seconds: number, family?: string | null): ClipOption {
   const rows = clipOptions(clip, family);
   const wanted = Number.isFinite(seconds) ? seconds : DEFAULT_CLIP_SECONDS;
+  // A length inside the family's envelope is honoured as asked, on the family's own grid: the chips are only the common
+  // lengths, and the Length box (owner msg-35) asks for any other. Outside the envelope (a stale value from another
+  // family) it falls to the nearest row, as it always did.
+  const custom = customChoice(clip, wanted, family);
+  if (custom !== null) return custom;
   let best = rows[0];
   for (const row of rows) {
     if (Math.abs(row.seconds - wanted) < Math.abs(best.seconds - wanted)) best = row;
   }
   return best;
+}
+
+// -----------------------------------------------------------------------------------------------------------
+// The Length box (owner msg-35: "only presets available in 5 second increments")
+//
+// The chips name the common lengths of a family's envelope (LTX: 5, 10, 15 ... 30 s). The box takes any length inside the same
+// envelope, from the shortest chip to the rated ceiling, and runs the count nearest to it on the checkpoint's own grid - the same
+// rule the chips use, so a typed 7 s on LTX is 169 frames (7.04 s) and the page says so before the run.
+// -----------------------------------------------------------------------------------------------------------
+
+/** The span the Length box accepts for a family: its envelope, from the shortest chip to the rated ceiling. */
+export function lengthRange(family?: string | null): { min: number; max: number } {
+  const envelope = lengthEnvelopeFor(family);
+  return { min: envelope.targets[0], max: envelope.maxSeconds };
+}
+
+/**
+ * The length `seconds` asks for when it lies inside the family's envelope, else null. The count is the grid's nearest to the
+ * duration (never past the one the ceiling itself names), and `preset` is the duration as asked so it survives a round trip
+ * through the composer.
+ */
+export function customChoice(clip: ClipSpec, seconds: number, family?: string | null): ClipOption | null {
+  if (!Number.isFinite(seconds)) return null;
+  const range = lengthRange(family);
+  if (seconds < range.min - 1e-9 || seconds > range.max + 1e-9) return null;
+  const frames = framesForSeconds(clip, seconds);
+  return { frames, preset: storedSeconds(seconds), seconds: clipSeconds(clip, frames) };
+}
+
+/** Seconds from what the box holds: "7", "7.5", "7,5" and "7 s" all read; anything else is null. */
+export function parseTypedSeconds(text: string): number | null {
+  const cleaned = text.trim().toLowerCase().replace(/\s*s(ec(onds?)?)?$/, "").replace(",", ".");
+  if (!/^\d+(\.\d+)?$/.test(cleaned) && !/^\.\d+$/.test(cleaned)) return null;
+  const value = Number(cleaned);
+  return Number.isFinite(value) ? value : null;
+}
+
+/**
+ * What the box commits: the typed length held inside the family's envelope (a 40 s ask on LTX is the 30 s ceiling, a 1 s ask the
+ * 5 s floor), as a count on the grid. Null for text that is not a number, so the box can put the old value back.
+ */
+export function typedChoice(clip: ClipSpec, text: string, family?: string | null): ClipOption | null {
+  const typed = parseTypedSeconds(text);
+  if (typed === null) return null;
+  const range = lengthRange(family);
+  return customChoice(clip, Math.min(range.max, Math.max(range.min, typed)), family);
 }

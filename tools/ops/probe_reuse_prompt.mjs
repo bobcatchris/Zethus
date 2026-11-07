@@ -87,5 +87,8 @@ check("Use prompt writes the composer's prompt, the negative only when recorded,
     && /if \(reuse\.negativePrompt !== null\) useSettingsStore\.getState\(\)\.setNegativePrompt\(reuse\.negativePrompt\)/.test(stage)
     && /useShellStore\.getState\(\)\.open\("inspector"\);\s+focusPrompt\(\);/.test(stage));
 
+check("a refused copy is shown as refused rather than looking like nothing happened",
+  /setCopyOutcome\(\{ id: item\.id, ok \}\)/.test(stage) && /data-copy-state=/.test(stage) && /"refused"/.test(stage));
+
 console.log(failures === 0 ? "ALL PASS  probe_reuse_prompt" : `${failures} FAILED  probe_reuse_prompt`);
 process.exit(failures === 0 ? 0 : 1);

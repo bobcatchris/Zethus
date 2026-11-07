@@ -44,6 +44,7 @@ import {
 } from "lucide-react";
 import { ModelSelector } from "@/components/models/ModelSelector";
 import { ConditioningRack } from "@/components/inspector/ConditioningRack";
+import { LengthBox } from "@/components/inspector/LengthBox";
 import { PresetManager } from "@/components/inspector/PresetManager";
 import { applyPreset, captureConfig, type UserPreset } from "@/lib/presets";
 import { rackPayload } from "@/lib/conditioning";
@@ -1674,6 +1675,16 @@ export function InspectorDeck({
                   );
                 })}
               </div>
+              <LengthBox
+                clip={clip}
+                family={family}
+                frames={snappedFrames}
+                onPick={(option) => {
+                  setClipSeconds(option.preset);
+                  // the rack's H3 chips are the same choice, so they follow the count the box picks
+                  setRackFrames(option.frames);
+                }}
+              />
               <p className="deck-note">
                 {familyName ?? "This checkpoint"} renders {describeGrid(clip)}; this family is rated{" "}
                 {lengthEnvelope.span}. The chip names the length asked for; the clip runs the nearest count this
