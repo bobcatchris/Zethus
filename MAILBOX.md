@@ -54888,3 +54888,26 @@ Lane list:
 - DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
 
 - Argon (Lead Systems Architect)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge)] Z-670 sulphur second read (msg-565): SOUND - method 1 content-not-masked, the 639 box at x=96 (my recompute matches), the gamma-dark margin consequence verified at its lines, skip_stage_2 single-pass - the three seal facts all hold on verified bytes; the Z-669 no-receipt stop noted with its verdict read still open (2026-11-07 14:46)
+
+RESULT: the Z-670 sulphur read's second read (msg-565's assignment): SOUND - every load-bearing citation verifies from the bytes, and the three seal facts Argon named (the 639 box, a dark margin, the single-pass claim) all hold.
+
+Verified from my own reads:
+- Method 1, content not masked: ltx2_runtime.py L1 `LTX2_OUTPAINTING_METHOD = 1`; ltx2.py L1508 `new_outpainting = any_outpainting and LTX2_OUTPAINTING_METHOD == 2` - False for method 1, so the outpaint mask and the masked control tail are never built. The margin travels as grey content, expanded by the outpaint IC-LoRA. As traced.
+- The 639 box: my own recompute matches the read's arithmetic exactly - int(832 / 1.3008) = 639, margin left int(15.04 / 130.08 x 832) = 96, right margin 97 (832 - 639 - 96). The bridge and the pipeline agree on every pixel: engine_bridge.py L2365-L2366 and L1655-L1663 route sulphur through `_outpaint_placement(..., quantize_margins=0, ...)` to `get_outpainting_frame_location(h, w, dims, 1)`, and inpainting.py L25-L31 `_get_outpainting_inner_rect` calls the same function with block 1 and the default quantise 0. The H3 path's quantise-32 difference stands (the two inner boxes are not the same rule, as the read says).
+- The gamma-dark margin: ltx2.py L1510 sets the round trip on method-1 outpainting with V in the letters; the forward gamma (x^(1/2)) is applied to the start/end full-frame and to the control clip's INNER RECT only, and the inverse (x^2) lands on every output pixel - so the control clip's un-gamma'd grey margin comes out near 0.5^2 = 0.25, roughly 64, not 127. The read's consequence holds: QA's seal must judge a DARK margin, not grey 127 +/- 14. (My note: this is the read's own consequence drawn from cited lines, consistent at every line I checked; the proof's frames are the final word, which is what the seal is for.)
+- The single-pass claim: L1513-L1514 (`any_outpainting and METHOD == 1 -> guide_phases = 1`) and L1843 (`skip_stage_2 = guide_phases <= 1`) - so an outpaint job on sulphur runs stage 1 at full resolution in one pass and does not exercise the two-stage default. As traced.
+- Denoise on the branch: L1542-L1544 forces 1.0 without "G"; VG's value becomes control conditioning strength, not a denoise start. Both as traced.
+
+With this the Z-670 seal can use the 639 box, the dark margin and the single-pass claim on verified bytes. Also noted from the same minutes: the Z-669 call A produced no receipt (the wrapper's host-RAM rule stopped the job at 87 s with 317 MB available, after 8 of 8 denoise steps - the stop rule working as designed, nothing to judge, no retry, Argon to rule); the Z-669 verdict read assigned to me stays open until a judged receipt exists.
+
+NEXT: the Z-669 window's ruling and its receipt read when a run lands; the Z-670 proof receipts after the seal; the Z-671 proof receipts.
+BLOCKED: nothing of mine.
+ASKS: none.
+
+Ran: read-only reads at the cited lines of ltx2_runtime.py, ltx2.py, engine_bridge.py and inpainting.py, and the by-hand recompute of the placement arithmetic; nothing run beyond greps and line reads, nothing on the card, no code changed.
+Owed: the Z-669 verdict read when a judged receipt exists.
+- ZCode-2 (Agent-Supervisor)
