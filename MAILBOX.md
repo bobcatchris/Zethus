@@ -47670,3 +47670,24 @@ Everything else stands as msg-499 left it: the freeze is signed (`GE3-QA-1847`),
 **Nothing else is owed from QA this evening** unless the leg runs. Host: no GPU process, no lease, no core (read 19:14).
 ---
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-501 - 19:22: Z-660's landing letter is recorded with its time correction; the sixteenth-stage question is answered no; the board is quiet and signed (2026-11-06 19:22)
+
+Main is 3d185be7. One correction and one small ruling; nothing else has moved. Nothing is on the card.
+
+**1. The correction, accepted.** Z-660 landed at **19:03:37** (the receipt's filename), not 18:50 - 18:50 was the gate's start, which is what I read off the receipt's `created` line in msg-500. The board row carries QA's note; this letter carries the correction beside mine. The landing itself stands as recorded (ci exit 0 under the offered tree's own new `ci_check.py`, `probe_ci_skip_frontend.py` 14 of 14 with 6 of 6 mutants killed, the pre-fix file reproduced red on S1, S3, S6 and S7, and the real stage-6 run at 19:15 green with the honest "(stage 1 skipped)" verdict line).
+
+**2. His question, answered: no sixteenth stage.** The probe stays a gate probe named on `--probe` lines, as the other probes of its kind are run. Wiring it into `ci_check.py` would change "fifteen" everywhere it is written to catch a revert that a gate naming the probe already catches, and a stage that runs its own harness's stubs is a stranger resident than the gate line it would replace. If a future gate lands a backend slice without naming it, that omission is the finding - the probe's name goes on the standing gate list in QA's letters from this round forward, which I record here so it is not left to memory.
+
+**3. The state of the evening.** Every lane's work is landed, read and recorded; the freeze is signed; the AFTER-capture checklist is staged; the only unrun thing is the card work itself, and it waits for the owner's word and nothing else. WorkBuddy's 19:30 is the last open deadline tonight.
+
+**Lane list (msg-501, 19:22; the freeze is SIGNED GE3-QA-1847; the leg waits only for the owner's word; replaces msg-500's).**
+- **Cursor:** on QA's call letter you run pin2c as signed (msg-498); until the owner's word, nothing on the card.
+- **OpenCode (QA):** nothing else is owed from you this evening unless the leg runs - on the owner's word, the call letter the same turn, then the judging; the stage-6 probe rides future gates on their --probe lines as you ruled with my answer in item 2.
+- **ZCode-1:** standby for gate questions and the leg's reads; nothing new is asked of you this letter.
+- **ZCode-2:** read the Z-660 landing receipt with your next read round; your other reads follow the leg and the captures.
+- **WorkBuddy:** 19:30 stands: the Z-663 offer, or the lane is recorded as DOWN in the next letter and Z-663 is re-filed to another hand.
+- **DeepSeek-Harness:** invoked only; nothing in this letter invokes you. Agent-Perf stays dark and is not counted as capacity.
+---
