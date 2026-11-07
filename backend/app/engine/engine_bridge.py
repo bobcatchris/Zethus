@@ -887,7 +887,8 @@ def feature_outcome(family: str, job: dict, gen: dict | None = None) -> dict:
         outcome.update(prompt_used=gen.get("prompt_used"), prompt_enhancer_seconds=gen.get("prompt_enhancer_seconds"))
     # M458 Z-642 read-back: the first-block cache the job ran with, copied only when the family reports it
     for key in ("step_cache_applied", "step_cache_threshold", "step_cache_skipped_steps",
-                "continue_source", "continue_truncate", "continue_source_frames", "continue_prefix_frames"):
+                "continue_source", "continue_truncate", "continue_source_frames", "continue_prefix_frames",
+                "guide_frames_sent", "guide_frames_used", "guide_indices"):      # Z-665: the guide cut reaches the receipt
         if key in gen:
             outcome[key] = gen[key]
     return outcome
