@@ -228,12 +228,11 @@ check("the spelling follows the family's adapters, as the core's ternary does",
   imagesRefusal(null) === IMAGES_REFUSAL);
 
 check("the last-frame gate is the family AND the route", /const takesFrames = takesEnd && !imagesRefused/.test(rack));
-// Z-665 F1: the first frame has its own gate. The uncensored pair reads a start picture and no last one (the handler
-// offers "S" in image_prompt_types_allowed "TSEVL"; CONDITIONING_IMAGE_END leaves the pair out), so the first-frame
-// slot opens for it while takesEnd stays false. Was one shared gate, which kept the first frame shut for that pair.
-check("the first-frame gate opens for the uncensored LTX pair only, on top of the end list (Z-665 F1)",
-  /const takesStart = \(takesEnd \|\| \(family !== null && START_ONLY_FAMILIES\.has\(family\)\)\) && !imagesRefused/.test(rack) &&
-  /const START_ONLY_FAMILIES = new Set\(\["ltx25_uncensored", "ltx23_uncensored"\]\)/.test(rack));
+// Z-673: the uncensored pair is in END_FAMILIES, so its first- and last-frame gates are both the end list's (the pair's
+// worker takes both pictures, msg-529). START_ONLY_FAMILIES is gone; the pair is not a special case any more.
+check("the first-frame gate is the end list's gate, and START_ONLY_FAMILIES is gone (Z-673)",
+  /const takesStart = takesEnd && !imagesRefused/.test(rack) && !/START_ONLY_FAMILIES/.test(rack) &&
+  /"ltx25_uncensored", "ltx23_uncensored"\]\);?\s*$|"sulphur", "ltx25_uncensored", "ltx23_uncensored"\]\)/m.test(rack));
 check("the last-frame picker carries the last-frame gate", (rack.match(/disabled=\{!takesFrames\}/g) ?? []).length === 1,
   String((rack.match(/disabled=\{!takesFrames\}/g) ?? []).length));
 check("the first-frame picker carries the first-frame gate", (rack.match(/disabled=\{!takesStart\}/g) ?? []).length === 1,
@@ -280,11 +279,10 @@ check("the joined note repeats 'are not defined by this route' once, not once pe
 check("the worker note leads with where the run goes, then the core's reason (Z-667)",
   noteStill !== null && noteStill.startsWith("Runs on the Python worker, not the native core: " + imagesRefusal("ltx25_uncensored")), show(noteStill));
 
-console.log("\n# the uncensored pair's last-frame title (Z-667 wording)");
+console.log("\n# the uncensored pair's last-frame title (Z-667 wording, retired by Z-673)");
 const rackSrc = readSrc(path.join("frontend", "src", "components", "inspector", "ConditioningRack.tsx"));
-check("the pair's shut last-frame title names the pair's own reason, not a family to pick",
-  /startOnly\s*\?\s*"The uncensored LTX pair takes a first frame only; a last frame is not wired for it yet"/.test(rackSrc) &&
-  /const startOnly = family !== null && START_ONLY_FAMILIES\.has\(family\)/.test(rackSrc));
+check("the Z-667 'a last frame is not wired' title is replaced in the same commit as the gate opens (Z-673)",
+  !rackSrc.includes("a last frame is not wired for it yet") && !/startOnly/.test(rackSrc));
 check("an H3 first frame is taken natively, so it gets no note", workerRouteNote({ mode: "hybrid" }, "h3_fl2va", { still: true, guide: false }) === null);
 check("a legacy route carries no note", workerRouteNote({ mode: "legacy" }, "ltx25_uncensored", { still: true, guide: true }) === null);
 check("no family named, no note", workerRouteNote({ mode: "hybrid" }, null, { still: true, guide: true }) === null);

@@ -202,8 +202,8 @@ check("an H3 FL2VA checkpoint takes both, and the masked mode", takesEnd("h3_fl2
 check("a non-H3 guide family does not get the masked mode", takesGuide("wan22") === true && takesMasked("wan22") === false);
 check("FastH3 Omni (reference-to-video) takes the control slot and no end frame (M458 Z-641)",
   takesEnd("h3_fasth3_omni") === false && takesGuide("h3_fasth3_omni") === true && takesMasked("h3_fasth3_omni") === false);
-check("the uncensored LTX pair takes the control slot and no end frame (M458 Z-643)",
-  ["ltx25_uncensored", "ltx23_uncensored"].every((f) => takesEnd(f) === false && takesGuide(f) === true));
+check("the uncensored LTX pair takes the control slot and the last frame (M458 Z-643, retired by Z-673: the worker takes an end frame)",
+  ["ltx25_uncensored", "ltx23_uncensored"].every((f) => takesEnd(f) === true && takesGuide(f) === true));
 check("an image family takes neither slot", takesEnd("qwen21_turbo") === false && takesGuide("qwen21_turbo") === false);
 check("the guide list is the gateway's CONDITIONING_GUIDE, not END_FAMILIES (Z-641, Z-643)",
   rackSrc.includes("const GUIDE_FAMILIES = new Set([") && !rackSrc.includes("const GUIDE_FAMILIES = END_FAMILIES;"));

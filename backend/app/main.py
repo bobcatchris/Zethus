@@ -1685,7 +1685,8 @@ def check_inpaint(req: GenerateRequest, entry: dict | None) -> None:
 # Conditioning the rack may send (Z-051), and the families whose pipeline actually takes it. A family that
 # would silently ignore a last frame or a control clip refuses the request instead: a control that looks
 # accepted and does nothing is worse than one that says which checkpoints can use it.
-CONDITIONING_IMAGE_END = {"wan22", "h3_eros", "h3_fl2va", "ltx25_distilled", "ltx23_distilled", "sulphur"}
+CONDITIONING_IMAGE_END = {"wan22", "h3_eros", "h3_fl2va", "ltx25_distilled", "ltx23_distilled", "sulphur",
+                          "ltx25_uncensored", "ltx23_uncensored"}     # Z-673: the uncensored pair's worker takes an end frame (msg-529)
 CONDITIONING_GUIDE = {"wan22", "h3_eros", "h3_fl2va", "h3_fasth3_omni", "ltx25_distilled", "ltx23_distilled",
                       "ltx25_uncensored", "ltx23_uncensored", "sulphur"}
 CONDITIONING_GUIDE_MASKED = {"h3_eros", "h3_fl2va"}      # builds its own masks; the others need a mask path

@@ -40,10 +40,10 @@ import { fileFromItemDrag, readItemDrag } from "@/lib/itemDrag";
 import { cn } from "@/lib/utils";
 
 /** Families whose pipeline takes the rack's payload (mirrors CONDITIONING_* in backend/app/main.py). */
-const END_FAMILIES = new Set(["wan22", "h3_eros", "h3_fl2va", "ltx25_distilled", "ltx23_distilled", "sulphur"]);
+const END_FAMILIES = new Set(["wan22", "h3_eros", "h3_fl2va", "ltx25_distilled", "ltx23_distilled", "sulphur", "ltx25_uncensored", "ltx23_uncensored"]);
 // Families whose pipeline reads a control clip or image (mirrors CONDITIONING_GUIDE in backend/app/main.py). Its own
-// list, not END_FAMILIES: FastH3 Omni (reference-to-video, no end frame) and the uncensored LTX pair take a control
-// clip without a last frame (M458 Z-641, Z-643).
+// list, not END_FAMILIES: FastH3 Omni (reference-to-video, no end frame) takes a control clip without a last frame
+// (M458 Z-641, Z-643). The uncensored LTX pair takes both kinds of frame (Z-673), so it is in END_FAMILIES.
 const GUIDE_FAMILIES = new Set([
   "wan22",
   "h3_eros",
@@ -56,11 +56,6 @@ const GUIDE_FAMILIES = new Set([
   "sulphur",
 ]);
 const MASKED_FAMILIES = new Set(["h3_eros", "h3_fl2va"]);
-// Families whose pipeline reads a first frame but no last one: the uncensored LTX pair. The handler offers a start
-// picture ("S" in image_prompt_types_allowed "TSEVL", backend/engine/models/ltx2/ltx2_handler.py) and CONDITIONING_IMAGE_END
-// leaves the pair out, so the first-frame slot opens here while the last-frame slot stays shut (Z-665 F1, msg-511).
-const START_ONLY_FAMILIES = new Set(["ltx25_uncensored", "ltx23_uncensored"]);
-
 export interface ConditioningRackProps {
   /** The engine family of the selected checkpoint, or null while the catalogue has not loaded. */
   family: string | null;
@@ -107,11 +102,10 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
   const takesEnd = family !== null && END_FAMILIES.has(family);
   // The family list says which pipelines condition on a first or last frame. The route no longer refuses one for a
   // named family (Z-411, routeLimits.ts): a frame on a two-stage route goes to the Python worker, and the note below
-  // says so. The first frame has its own gate, because the uncensored pair reads a start picture and no last one.
+  // says so. The uncensored pair is in END_FAMILIES too (Z-673): its worker takes a first and a last frame.
   const imagesRefused = routeRefusesImages(route, family);
   const takesFrames = takesEnd && !imagesRefused;
-  const startOnly = family !== null && START_ONLY_FAMILIES.has(family);
-  const takesStart = (takesEnd || (family !== null && START_ONLY_FAMILIES.has(family))) && !imagesRefused;
+  const takesStart = takesEnd && !imagesRefused;
   // The family says which pipeline reads a guide. The route does not refuse one for a named family (Z-411): a clip on
   // a core route goes to the Python worker, and the note below says so.
   const guidesRefused = routeRefusesGuides(route, family);
@@ -280,9 +274,7 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
                 ? "Drop a picture here to set the clip's last frame (first-to-last-frame video)"
                 : h3
                   ? "FastH3 Omni is reference-to-video: it takes no last frame (image_end), and the gateway refuses one"
-                  : startOnly
-                    ? "The uncensored LTX pair takes a first frame only; a last frame is not wired for it yet"
-                    : "This checkpoint cannot take a last frame; pick a family that does (Wan 2.2, MiniMax H3, LTX, Sulphur)"
+                  : "This checkpoint cannot take a last frame; pick a family that does (Wan 2.2, MiniMax H3, LTX, Sulphur)"
             }
             onClick={() => endInput.current?.click()}
           >
