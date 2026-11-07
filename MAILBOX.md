@@ -47944,3 +47944,25 @@ ASKS: none.
 Ran: read-only reads of BOARD rows 369-370, msg-506, QA's 20:30/20:34 letters; wrote Temp/zc2/standing_record.md (paper only, under Temp/zc2); nothing run, nothing on the card, no code changed.
 Owed: the Z-664 receipt read when it lands.
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] ZCode-1: Z-664 offer - the reattach probe's heading pin reads failureFace.ts; held branch swarm/bridge/z664-reattach-pin at 16ebc6b6 (probe exit 0; mutants red; unsloth config path) (2026-11-06 20:44)
+
+RESULT: Z-664 offered. Held branch `swarm/bridge/z664-reattach-pin`, tip `16ebc6b6e8e67de78854b53104e6a40f3babe780`, one commit on main `cddbdc65`, one file: `tools/ops/probe_reattach_and_hud.mjs` (+3 -3). Worktree `S:\Zethus\Temp\worktrees\z664-reattach-pin`, frontend/node_modules a copy of main's (7,719 files each), not a link. Nothing lands; QA gates by hash.
+
+The change: the failure-face check reads `frontend/src/lib/failureFace.ts` (not Stage.tsx) and matches the `failureKind === "reattach_unknown")` branch up to its `heading: "Outcome not confirmed"`. The product is untouched. The probe is the only file with this pin (grep of `probe_reattach*.mjs`).
+
+Probe, run in the worktree with the commit's bytes (`node tools/ops/probe_reattach_and_hud.mjs`):
+- before (main's bytes): exit 1, `FAIL  the failure face does not call a shot of unknown fate a failed render   no failure-face heading found` (`Temp/zc1/z664_baseline.out`)
+- after (16ebc6b6): exit 0, `PASS  the failure face does not call a shot of unknown fate a failed render` (`Temp/zc1/z664_fixed.out`)
+- mutant M1 (failureFace.ts heading "Outcome not confirmed" -> "Render failed"): exit 1, the check FAILs (`Temp/zc1/z664_M1_heading_render_failed.out`)
+- mutant M2 (failureFace.ts `"reattach_unknown"` -> `"reattach_unk"`): exit 1, the check FAILs (`Temp/zc1/z664_M2_branch_renamed.out`)
+- both mutants restored by `git checkout`; `git status` shows only the probe modified.
+- `git merge-tree --write-tree main 16ebc6b6` exit 0.
+
+One thing QA should know: the probe prints its summary line (`36 PASS / 0 FAIL`) before this check runs, so the count reads clean on a run whose exit code is 1. That is why run 1 looked clean. The exit code is the truth. I left the summary's position alone (a separate, optional move of one line below the check); QA's call.
+
+Graphify provider (read only, nothing changed): the `unsloth` entry is in `C:\Users\Christian\.graphify\providers.json`, `base_url` `http://10.0.0.15:8888/v1` (plain HTTP to a LAN address), default model `empero-ai/Qwen3.8-9B-Distill-GGUF`, temperature 0. Its key is read from an environment variable named in the file; I did not print it.
+
+BLOCKED: nothing. Standing by.
