@@ -65,6 +65,7 @@ add_library(zethus_h3 STATIC
     src/vsa_layout.cpp
     src/h3_pdd.cpp
     src/h3_block.cpp
+    src/h3_text.cpp
     src/h3_transformer.cpp
     src/h3_pipeline.cpp)
 target_include_directories(zethus_h3 PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include" PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")

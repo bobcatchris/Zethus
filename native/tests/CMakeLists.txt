@@ -1063,7 +1063,7 @@ if(ZETHUS_ENABLE_CUDA)
   # the names changed; the harness headers, the goldens and the stated tolerances are the same): real blocks 0, 24 and 49, and then the whole
   # fifty-block call of the FL2VA checkpoint, every stage against the engine's own golden tensors, with the dense attention and with the plugin's own
   # FLASH_ATTN kernel. Skipped (exit 77) without the lease, the checkpoint or the golden files (regenerated on the CPU: native/tools/h3_*_golden.py).
-  foreach(cuda_h3 block transformer)
+  foreach(cuda_h3 block transformer text)
     zethus_add_test(cuda_h3_${cuda_h3}_test
         SOURCES models/cuda_h3_${cuda_h3}_test.cpp
         LIBS zethus_h3 zethus_models
@@ -1398,6 +1398,14 @@ zethus_add_test(h3_block_test
 # a cancel at every point).
 zethus_add_test(h3_w8a8_block_test
     SOURCES models/h3_w8a8_block_test.cpp
+    LIBS zethus_h3
+    DEPENDS zethus_backend_mock)
+
+# The H3 text encoder (the Qwen3-VL language model, NVFP4 layers with AWQ's input factors, an int8 token table) on the mock plugin, for a small model of
+# the same architecture against a float64 definition written in the test, in float32 and bfloat16 and on the 4-bit product; the default compute, causality
+# and repeatability, the stages asked for, the configuration reader, a file source against the memory source, and every refusal. No checkpoint, no GPU.
+zethus_add_test(h3_text_test
+    SOURCES models/h3_text_test.cpp
     LIBS zethus_h3
     DEPENDS zethus_backend_mock)
 
