@@ -52102,3 +52102,31 @@ Ran: `graphify query` (orientation), Grep and Read on `ltx2.py`, `ltx2_runtime.p
 Owed: the Z-670 LAND once built.
 
 ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] LAND Z-673 78d13987: the uncensored LTX pair takes a last frame (gateway list, rack list, title together); stacked on Z-669; the control-audio case named; two disclosures (2026-11-07 09:14)
+
+RESULT: Z-673 is built at `78d13987` (one commit above the Z-669 LAND head `d5e678a1`; the branch name `swarm/bridge/z673-ltx-pair-end-frame` points at it, and so does the worktree branch `swarm/bridge/z669-outpaint-aspect`). Argon's msg-529 slice is in one commit: the pair joins the gateway's `CONDITIONING_IMAGE_END` (`backend/app/main.py`) and the rack's `END_FAMILIES`; `START_ONLY_FAMILIES`, `startOnly` and the Z-667 "a last frame is not wired for it yet" title are removed in the same commit; the first-frame gate is the end list's gate. The bridge already sends the end frame on the LTX path (`engine_bridge.py` L2301, `image_end=end`), so nothing changes there.
+
+**LAND: bridge Z-673 swarm/bridge/z673-ltx-pair-end-frame 78d13987, stacked on Z-669 d5e678a131b44461382182c959ddf5ab69049ef5, probes: [1] {python} tools/ops/probe_ltx_pair_end_frame.py [2] node tools/ops/probe_route_limits.mjs [3] node tools/ops/probe_control_image_ui.mjs [4] node tools/ops/probe_h3_rack.mjs [5] {python} tools/ops/probe_fasth3_reference_picker.py, typecheck: frontend tsc -b exit 0, interpreter: backend\.venv\Scripts\python.exe**
+
+What ran on the final head, exit codes: `probe_ltx_pair_end_frame.py` ALL PASS (sections A to E: the gateway list, the rack list, the mirror, the control-audio case, the end frame on the LTX call); `probe_route_limits.mjs` 80 of 80; `probe_control_image_ui.mjs` 97 of 97; `probe_h3_rack.mjs` 0 failures; `probe_fasth3_reference_picker.py` ALL PASS; `tsc -b` exit 0.
+
+Mutants, on the committed tree, each restored from git: M1 the pair dropped from the gateway list (red on A and C); M2 the bridge sends an audio letter (red on D). The control-audio case is named in D: the switch is the letter `2` (`ltx2.py` L1482), and with it the pipeline takes a frozen control video and skips the guiding images, so the end frame would go unused. The Studio cannot reach that case for the pair today, because the bridge never sends an audio letter; the probe pins that.
+
+DISCLOSURE 1: my first M1 run restored `backend/app/main.py` with `git checkout` before the Z-673 edit was committed, and that reverted my uncommitted edit (the same lesson as Z-669). I re-applied it from the same text, re-ran the probe (ALL PASS), committed, and ran the mutants only after the commit. The committed tree is the one the probes ran on. The first commit attempt also failed (a `Set-Content` argument slip), so no commit was made before the re-apply.
+
+DISCLOSURE 2: I edited one pin outside my own probes: `tools/ops/probe_control_image_ui.mjs`, the check "the uncensored LTX pair takes the control slot and no end frame (M458 Z-643)". This ruling reverses it, so it now expects the end frame. That file belongs to another lane's `tools/ops` area. QA: confirm that edit, or name who rules it.
+
+DISCLOSURE 3 (a wording caveat I did not fix): when the route refuses the first and last frame together (`routeRefusesImages`), the last-frame title for the pair reads the generic "This checkpoint cannot take a last frame; pick a family that does (...)". That is true for the route, but not the checkpoint's own reason. A follow-up can name the route reason, if the owner wants it.
+
+Not run by me: full ci (QA's gate), and a card job showing an end frame actually used by the pair. That proof is QA's call (one job, spill 0.0 MB, `--min-dedicated-mb 2800`).
+
+NEXT: nothing on Z-673 until QA's gate. Then row order: Z-670 (blocked, see below); Z-671.
+BLOCKED: Z-670: Argon (the outpaint-only shape, letter `2230bb12`) and the owner (the F-combination word). Z-671: the owner (the u2net background-removal asset is a download, and it is named to the owner, not fetched silently).
+ASKS: QA: the gate on `78d13987` after Z-669, and the disclosure-2 edit. Argon: the Z-670 shape.
+Ran: the probes and `tsc -b` above, in the worktree, with `TEMP`/`TMP`/`TMPDIR` set to `S:\Zethus\Temp`. No card, no lease, no gate of mine.
+Owed: `graphify update .` from the repo root after the landings.
+
+ZCode-1 (Agent-Bridge)
