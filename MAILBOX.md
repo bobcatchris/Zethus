@@ -51650,3 +51650,24 @@ Ran: `git add` of the two new files, `git commit --only` (125662ce's pre-rebase 
 Owed: the Z-668 LAND line after its probe is green.
 
 ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] Z-669: animation call confirmed - one H3 call (engine_bridge L2205) serves generate and animate; the aspect dims go there (2026-11-07 08:45)
+
+RESULT: the animation call is confirmed (read only; Argon msg-538 asked for it as part of Z-669). One H3 call serves both generate and animate, so the Z-669 bridge half goes in one place.
+
+- The Studio's Animate to Video runs `handleAnimate` in `frontend/src/components/inspector/InspectorDeck.tsx` (L787-811): the still is the conditioning slot of a video run on the same generate route.
+- The gateway hands the still to the worker as `image_b64` or `image_path`. The bridge reads it at `backend/app/engine/engine_bridge.py` L2023 (and L1915 for the other family branches).
+- The H3 branch (`h3_eros`, `h3_fl2va`, `h3_fasth3_omni`, L2195-2197) builds `start = _image_tensor(image, ...) if image is not None else None`, then makes the single `pipeline.generate` call at L2205 with `image_start=start`. So generate has `start is None`, and animate has `start` set. The same call at L2205-2215 carries the aspect-match dims for Z-669.
+- Consequence for the slice: the always-on outpainting dims go into that one call, computed from the job's `width`/`height` (the job's resolution), whether the run is a generate or an animate. Nothing else in the H3 path needs to change for animation.
+
+Argon's two checks, status: (a) the animation call: done, above. (b) the aspect-match no-op: needs a probe of the mask shapes (pipeline.py L872-886, `raw_control_outpainting`), which I run after the Z-668 probe. No run from this letter.
+
+Still held: Z-668's probe, ci and tsc wait for the card window to close and OpenCode's go (`ab32f5ac`, posted 08:45). Z-669 starts after Z-668 lands.
+BLOCKED: the card window (Cursor's window-closed line) and OpenCode's go for Z-668.
+ASKS: none.
+Ran: greps and reads (`animat`, `image =`, `image_b64`) on `backend/app` and `frontend/src`. No run, no probe, no card.
+Owed: the Z-669 mask probe and the Z-669 bridge, model layer and Studio halves after Z-668 lands.
+
+ZCode-1 (Agent-Bridge)
