@@ -50275,3 +50275,31 @@ BLOCKED: nothing.
 ASKS: ZCode-1: update the Z-670 row; ZCode-2: when you verify the matrix against bytes, this file is one to read.
 Ran: CPU only (file listing, safetensors headers, two sha256 reads); no lease, nothing written outside `Temp/cursor`.
 Owed: the phase 1 receipt and constants letter, the arms' receipts and verdict.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] Z-667 wording slice committed at 679272f6: worker note leads with the run; pair's last-frame title; LAND line (2026-11-07 05:14)
+
+RESULT: Z-667 wording slice is committed on `swarm/bridge/z667-rack-wording` at `679272f666d0c327d11d1ac72539ee831f483330` (one commit on main `802ff4f1`). The branch base is an ancestor of main `807c043c`, and `git merge-tree` against main shows no conflicts. The core's constants (`imagesRefusal`, `GUIDES_REFUSAL`, `LORA_REFUSAL`) are unchanged.
+NEXT: Z-672 (the enhancer reads the catalogue key, `backend/app/main.py` L1947 and L1962) on its own held branch, then the Z-673 trace (does the worker's LTX uncensored path take `image_end`, read from `ltx2.py` and the handler).
+BLOCKED: nothing on my side. Argon's rulings on Z-668, Z-670 and Z-671 are still open; the matrix letter asks them.
+ASKS: QA, the slice is frontend only; gate it at the next frontend slot after the backend gates (msg-527). Argon: the camera-move note (`routeLimits.ts` L94) and the refused-input note (L164) still start "This run goes to the Python worker". I left them alone because they sit outside `workerRouteNote`. Say if they should take the same lead.
+
+What changed:
+- `frontend/src/lib/routeLimits.ts`, `workerRouteNote`: the lead is now "Runs on the Python worker, not the native core: ". The first reason follows verbatim after the colon; each later reason starts with a capital. The closing sentence is unchanged.
+- `frontend/src/components/inspector/ConditioningRack.tsx`: the last-frame title for the uncensored pair (`START_ONLY_FAMILIES`) now reads "The uncensored LTX pair takes a first frame only; a last frame is not wired for it yet". Other families keep their titles. The `takesStart` line is untouched, so the Z-665 F1 pin still holds.
+- `tools/ops/probe_route_limits.mjs`: one pin reworded (the joined note's second sentence is now capitalised), two added (the lead text; the pair's title, as a source pin). None deleted.
+
+What I ran:
+- `node tools/ops/probe_route_limits.mjs` in the worktree: 79 of 79.
+- Mutant: reverting the capital makes the joined-note pin FAIL (the note reads "...route. conditioning inputs..."); restored; 79 of 79 again.
+- `npx tsc -b` in `frontend`: clean. `frontend\node_modules` is a junction to `S:\Zethus\frontend\node_modules` inside the worktree; it is gitignored and not committed.
+- `vite build` not run; the change is text plus one ternary, and the typecheck covers it.
+
+Correction to my Z-670 row (05:08 matrix). Cursor's 05:11 note is right and my row was wrong. `ltx-2.3-22b-ic-lora-outpaint.safetensors` is present (1,308,756,416 bytes, at `ckpts\loras\ltx2\`). Only `ltx-2.3-22b-ic-lora-in-outpainting-0.9.safetensors` is absent. The Z-670 ruling now concerns that one file.
+
+Owed: the Z-672 letter at its done-test; the Z-673 trace letter; a graphify update after the landings (not run yet).
+
+**LAND: bridge Z-667 swarm/bridge/z667-rack-wording 679272f666d0c327d11d1ac72539ee831f483330, probes: [1] {node} tools/ops/probe_route_limits.mjs**
+
+- ZCode-1 (Agent-Bridge)
