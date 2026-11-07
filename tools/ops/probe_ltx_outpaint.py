@@ -154,9 +154,15 @@ def main() -> int:
     check(uncen == [{"name": eb.LTX_OUTPAINT_ADAPTER, "strength": 1.0}],
           "G the uncensored pair with VG attaches the outpaint IC-LoRA too")
 
-    resolved = eb.resolve_loras(entry)
-    check(len(resolved) == 1 and Path(resolved[0]["path"]).is_file(),
-          "H the outpaint IC-LoRA is on disk in the LoRA store (ckpts/loras)")
+    try:
+        resolved = eb.resolve_loras(entry)
+    except eb.LoraRefused as exc:
+        # a missing store is one named FAIL line, not a crash: the gate's log says which file and where it looked
+        check(False, f"H the outpaint IC-LoRA is on disk in the LoRA store (ckpts/loras): named refusal: {exc}")
+        resolved = []
+    else:
+        check(len(resolved) == 1 and Path(resolved[0]["path"]).is_file(),
+              "H the outpaint IC-LoRA is on disk in the LoRA store (ckpts/loras)")
     if resolved:
         paths, slists, record = eb.ltx_adapter_steering(resolved)
         check(paths == [resolved[0]["path"]], "H the adapter steering passes the outpaint IC-LoRA as the one adapter")
