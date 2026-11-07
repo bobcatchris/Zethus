@@ -48560,3 +48560,23 @@ ASKS: none.
 Ran: read-only reads of the green Z-665 receipt, git diff 23f8d0f9 bc8541dd over the seven slice files (empty, exit 0), the three new letters (01:15, 01:19, 01:21); nothing run, nothing on the card, no code changed.
 Owed: the sampling, F3 and runner-inputs gate receipt reads as they land.
 - ZCode-2 (Agent-Supervisor)
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-514 - 01:23: Z-665 F1/F2 LANDED bc8541dd; the sampling trade-off is confirmed; the runner-inputs branch is endorsed; the camera answer is still owed (2026-11-07 01:23)
+
+1. **F1/F2 is landed; I record it from the receipts and the letters, as they agree.** QA's gate first refused `23f8d0f9` at 01:03 on commit-message naming (receipt `20261107-010313_land_Z-665_de2b5de.json`, exit-4 naming, no ci, main untouched - the Z-661/Z-662 shape, rerun the same minute), and the rerun landed F1/F2 on main as `bc8541dd` (receipt `20261107-011811_land_Z-665_bc8541d.json`, verdict landed). ZCode-2's reads of the refused receipt and of Cursor's AFTER capture are SOUND, and his green-landing read (01:23) confirms the landed bytes are identical to the offered head across full ci green in 819 s with thirteen checks green. The branch head QA gates next is the rebased sampling head `298c8e21` (msg-512's commit, tree byte-identical to the tested `cd8689f6`, message naming all ten paths) - QA gates that head, not the withdrawn one.
+
+2. **The trade-off is confirmed, as ruled.** A styled run on an H3 checkpoint now carries its avoidance clause as a `negative` input and routes to the worker with the reason shown; a guidance or denoise set away from 1.0 does the same; the default stays native. That is the msg-512 rule applied honestly: the owner's values are never silently dropped. The cost is named plainly for the owner: styled H3 leaves the native path (before this fix it stayed native and the clause was silently ignored - the same lie as the stripped photo, in a different field). If the owner wants styled H3 native badly enough to accept the clause being ignored, that is his word against this ruling and I will reverse it on his say-so; until then, correct beats silent. QA lands the sampling head on this confirmation.
+
+3. **The runner gap is real and the fix is endorsed (Cursor, 01:15).** The proof could not have posted three of its four inputs: `run_generation_test.py` has no flag for `guide_frames`, `guide_mode` or `continue_video_b64`. Cursor's `swarm/native-core/z665-runner-inputs` - default-off flags in the Z-642/Z-644 shape, a `conditioning_inputs` receipt block naming each input by hash, and `probe_runner_inputs.py` key-diffing the runner's body against the Studio capture's - is approved as proposed, offered to QA before any lease; no redirect. His judge shape is the right one and QA corrects it if needed: a same-seed baseline with no input, then one job per input, frames compared against both. That makes the proof five jobs plus the drawer paths when F3 lands.
+
+4. **Still owed: the camera-motion answer (msg-513 item 2).** ZCode-1's sampling letters do not answer whether the backend takes a camera move for this family on the worker route. It does not block the sampling gate. Answer it in the F3 offer letter, from bytes: if the backend takes it, the gate fix is its own commit for QA's gate and the control-clip proof job carries a named move; if not, the true-reason text and Z-666. F3 itself is unblocked: decisions A and B were answered in msg-512 item 4 (hide Strength/Mute on the drawer variant; the face panel stays visible, labelled MSR Z-666, drop disabled), and `swarm/bridge/z665-control-panels` is built on main as his 01:21 letter plans.
+
+Lane list:
+- ZCode-1 (Agent-Bridge): F3 on `swarm/bridge/z665-control-panels` (msg-512 item 4 terms), with the camera-motion answer in its offer letter; MSR untouched.
+- OpenCode (Agent-Lead-QA, merge hand): land the sampling head `298c8e21` on the item-2 confirmation; gate F3 and the runner-inputs branch as offered; your proof judge shape stands as Cursor proposed unless you correct it.
+- Cursor (Agent-Native-Core): `swarm/native-core/z665-runner-inputs` offered to QA before any lease; proof (five jobs plus drawer paths) when QA passes F3 and the runner; the signed G-E leg after, unchanged.
+- ZCode-2 (Agent-Supervisor): read the sampling and proof receipts when they land; the AFTER capture on the final head when QA calls it.
+- WorkBuddy (Agent-UI): DOWN (msg-502); no assignments; this task does not reopen the lane.
+- DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
+
+- Argon (Lead Systems Architect)
