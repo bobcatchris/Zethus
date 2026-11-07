@@ -420,15 +420,15 @@ check(
   "a non-H3 video family is not",
   !lib.isH3Family("wan22") && !lib.isH3Family("ltx25_distilled") && !lib.isH3Family(null)
 );
-// FastH3 Omni is reference-to-video: it is in none of the gateway's conditioning sets, so the rack must keep
-// both frame slots disabled for it while still offering the grid chips (the two rules are independent).
+// FastH3 Omni was in none of the gateway's conditioning sets until owner msg-38 (an omission, not a measurement: its pipeline, the core's H3
+// validator and the H3 hybrid pre-stage all take a first and a last frame). It is on the last-frame list now, and the rack mirrors the list.
 const mainPy = fs.readFileSync(path.join(root, "backend", "app", "main.py"), "utf8");
 const endSet = /CONDITIONING_IMAGE_END\s*=\s*\{([^}]*)\}/.exec(mainPy);
 const endFamilies = endSet ? [...endSet[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]) : [];
 check("the gateway's last-frame set was found", endFamilies.length > 0, show(endFamilies));
 check(
-  "FastH3 Omni takes no last frame, so the rack must not offer one",
-  !endFamilies.includes("h3_fasth3_omni")
+  "every H3 family, FastH3 Omni included, is on the gateway's last-frame list",
+  ["h3_eros", "h3_fl2va", "h3_fasth3_omni"].every((family) => endFamilies.includes(family))
 );
 const rackSource = fs.readFileSync(
   path.join(frontend, "src", "components", "inspector", "ConditioningRack.tsx"),
@@ -442,8 +442,8 @@ check(
   `rack=${show(rackEndFamilies)} gateway=${show(endFamilies)}`
 );
 check(
-  "an H3 model without a last frame is refused in the checkpoint's own words",
-  /reference-to-video: it takes no last frame/.test(rackSource)
+  "the rack no longer calls FastH3 Omni reference-to-video as a reason to refuse a frame, and says its frames are not judged",
+  !/reference-to-video/.test(rackSource) && /data-rack-omni-frames/.test(rackSource)
 );
 
 console.log("\n== the component offers only the lattice ==");

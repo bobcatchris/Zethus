@@ -132,6 +132,10 @@ check(True, "control with masked denoising is accepted on H3 (it draws its own m
 for family in ("ltx25_uncensored", "ltx23_uncensored"):
     gateway.check_conditioning(req(image_end_b64="data:image/png;base64,AA"), {"engine_family": family})
     check(True, f"a last frame on {family} is accepted (the worker's LTX pipeline takes image_end)")
+# owner msg-38: FastH3 Omni was off the list by omission; every H3 model takes a last frame (pipeline.generate, the core's H3 validator, the H3 hybrid pre-stage)
+for family in ("h3_eros", "h3_fl2va", "h3_fasth3_omni"):
+    gateway.check_conditioning(req(image_end_b64="data:image/png;base64,AA"), {"engine_family": family})
+    check(True, f"a last frame on {family} is accepted")
 for entry, what, label in ((qwen, {"image_end_b64": "data:image/png;base64,AA"}, "a last frame on a still model"),
                            (qwen, {"guide_frames": frames, "guide_mode": "V"}, "a control clip on a still model"),
                            (wan, {"guide_frames": ["data:image/jpeg;base64,AA"] * 65, "guide_mode": "V"},
@@ -140,8 +144,8 @@ for entry, what, label in ((qwen, {"image_end_b64": "data:image/png;base64,AA"},
                            (ltx, {"guide_frames": frames, "guide_mode": "VG"}, "masked denoising on LTX"),
                            ({"engine_family": "ltx25_uncensored"}, {"guide_frames": frames, "guide_mode": "V"},
                             "a control clip on uncensored LTX (none judged there)"),
-                           ({"engine_family": "h3_fasth3_omni"}, {"image_end_b64": "data:image/png;base64,AA"},
-                            "a last frame on FastH3 Omni (reference-to-video)")):
+                           ({"engine_family": "h3_fasth3_omni"}, {"guide_frames": frames, "guide_mode": "V"},
+                            "a control clip on FastH3 Omni (none judged there)")):
     try:
         gateway.check_conditioning(req(**what), entry)
         check(False, f"{label} is refused")

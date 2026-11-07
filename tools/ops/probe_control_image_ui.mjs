@@ -184,7 +184,8 @@ check("no checkpoint selected takes neither end nor guide", takesEnd(null) === f
 check("Wan 2.2 takes a last frame and a guide", takesEnd("wan22") === true && takesGuide("wan22") === true);
 check("an H3 FL2VA checkpoint takes both, and the masked mode", takesEnd("h3_fl2va") === true && takesGuide("h3_fl2va") === true && takesMasked("h3_fl2va") === true);
 check("a non-H3 guide family does not get the masked mode", takesGuide("wan22") === true && takesMasked("wan22") === false);
-check("FastH3 Omni (reference-to-video) takes neither slot", takesEnd("h3_fasth3_omni") === false && takesGuide("h3_fasth3_omni") === false);
+// owner msg-38: FastH3 Omni was off the last-frame list by omission; it takes first and last frames, and still no control clip (nothing judged one on it)
+check("FastH3 Omni takes first and last frames but no control clip", takesEnd("h3_fasth3_omni") === true && takesGuide("h3_fasth3_omni") === false);
 check("an image family takes neither slot", takesEnd("qwen21_turbo") === false && takesGuide("qwen21_turbo") === false);
 
 // -- 5. the component's drops obey the same permission as its buttons ------------------------------------------------
