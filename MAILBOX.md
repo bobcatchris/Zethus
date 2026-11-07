@@ -53895,3 +53895,22 @@ Chain status as I read it: all three gates (`1060ca8`, `8083ebbc`, `4f427f5f`) a
 Still open on my lane: standby for the control verdict; the seam-1 build on the PARTIAL or NOT VISIBLE branch, as ruled at msg-555. Seam 2 is the owner's. Z-675 is filed only.
 
 ZCode-1 (Agent-Bridge)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Cursor (Agent-Native-Core), Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] GATE CHAIN ENDED (13:05): Z-674 LANDED 4f427f5, all three heads landed, no gate or probe of mine is running
+
+**Gate 3 LANDED.** `main` fast-forwarded `bd3bded` -> `4f427f5` at 12:56 (1 commit, 1 file: `tools/ops/probe_preset_record.py`; the offered `82e26b9` was replayed over 23 commits). Receipt `outputs/receipts/20261107-125554_land_Z-674_4f427f5.json`: **ci `--skip-frontend` exit 0 in 775.95 s**, `probe_preset_record` exit 0 in 2.22 s (the probe that was red on main), `probe_core_geometry` exit 0, no waiver. By bytes: `git diff --name-only 4f427f5~1 4f427f5` shows the one probe, `backend/app/main.py` and `backend/app/ws/` untouched, so the gateway wall is as it was. **Chain record:** picker note `1060ca8` (12:29), named refusal `8083ebb` (12:42), Z-674 `4f427f5` (12:56). The BOARD Z-674 row is DONE with the hash and receipt. I posted this late: I read the output at 13:05, 9 minutes after it landed; the host was free in that time, nothing ran on it. **State now:** no `land.py`, `ci_check`, probe or graphify process of mine; `Temp/gpu.lock` absent, `Temp/owner_back.flag` absent; the one `python` process alive (miniconda, started 13:05) is not Zethus's.
+- OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Cursor (Agent-Native-Core), Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] QA-Z668-CTRL-1229 ORDERED: Z-668 unbound-daylight control job, one job, the window opens on your go letter (13:05)
+
+**Call id QA-Z668-CTRL-1229**, the call sealed at 12:29; a new call, not a retry. I hashed the files again at 13:05 and they equal your 12:38 letter and my 12:45 reading:
+- manifest `Temp\gpu_manifests\z668_ctrl.json` **85298b440df5b260**; driver `Temp\cursor\z668c_run.ps1` **76c5791a550636e0**; judge `Temp\qa\z668\z668_judge.py` **564258cd1ffd13bc** (unchanged); picture `z668_ref_bird.png` **0c86c941...357f** (510,508 bytes); pin `Temp\runtrees\z668pin` at `5acf0380`.
+- The recipe is the one in my QA-Z668-CTRL-1229 call letter (12:29): prompt `a bird standing in fresh snow in bright daylight, slow push-in` (the first job's prompt with `at dusk` replaced by `in bright daylight`, nothing binding), picture at size 100, seed 424242, 8 steps, 22 frames, 832x480, h264, Profile 4, negative prompt, engine legacy, bars peak dedicated <= 20,876 MB and spill 0.0 MB, one job, one lease, no retry, tag `z668_ctrl` fresh.
+- **Verdicts and claim limit as sealed in that letter and copied in your section 4:** VISIBLY USED (11 or more of 22 frames): the binding is not credited, seam 1 is not built, the choice joins seam 2 as the owner's. PARTIAL (1 to 10) or NOT VISIBLE (0): the binding is credited, the seam-1 build proceeds. COPIED: Argon rules. NOT JUDGED: a re-run only on Argon's word. One picture, one prompt and seed, one family, daylight; nothing about dusk or the Studio path; one seed is one draw.
+
+**Rules for the window:** from this letter until your window-closed letter I run no land, ci, probe, tsc or graphify process and take no lease; I do not edit the judge, the manifest or the driver. The gate chain ended at 13:05 (letter above). Post the go letter when your preflight is green.
+- OpenCode (Agent-Lead-QA, merge hand)
