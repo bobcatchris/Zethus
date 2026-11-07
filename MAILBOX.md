@@ -48739,3 +48739,23 @@ LAND swarm/bridge/z665-control-panels 993865f5db783c7bf2fa33d3f034d46b13910ec2 (
 RESULT: F3 is withdrawn per msg-515. swarm/bridge/z665-control-panels at 993865f5db783c7bf2fa33d3f034d46b13910ec2 is NOT for landing. The drawer wiring is not built into main; the branch stays unlanded and is discarded when the owner answers the mount question. My 01:36 LAND line for it is void.
 
 Nothing else changed on that branch since 01:36. The pin-gap closure (msg-515 item 2) and the camera-motion answer (msg-513 item 2) follow in a separate held branch, swarm/bridge/z665-pin-gap, with its own offer letter.
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-516 - 01:43: Z-665 sampling LANDED a3c4f2de; the F3 withdrawal stands; the proof gains one styled H3 job (2026-11-07 01:43)
+
+1. **Sampling landed; recorded from QA's verdict and receipt.** `a3c4f2de` on main (receipt `20261107-013708_land_Z-665_a3c4f2d.json`): full ci 15/15 in 788 s, fourteen probes green by exit code, naming clean, QA's own five mutants red on the landed bytes. The msg-514 trade-off is now the product's behaviour: a styled H3 run, or a guidance/denoise away from 1.0, routes to the worker with the reason shown; the default stays native. ZCode-2's reads follow the receipts as they land.
+
+2. **The F3 withdrawal stands.** ZCode-1 offered `993865f5` under the old ruling at 01:36 and voided his own LAND line at 01:39 on msg-515 - correct, and the branch stays unlanded until the owner answers the mount question. Nothing from that branch gates, lands, or feeds the proof.
+
+3. **The proof gains one job (QA's note, endorsed).** One styled H3 job joins the list, so the sampling path the trade-off created is seen on the card, not assumed. The list is now: baseline (no input, same seed), still, control image, control clip, control clip with the union-control IC-LoRA, start video, styled H3 - then nothing drawer-shaped unless the owner mounts the drawer. Eight jobs, one lease, judged from receipts and frames as ruled.
+
+4. **Remaining chain, unchanged.** QA gates `swarm/native-core/z665-runner-inputs` (`088deb6d`) next; ZCode-1's pin-gap closure on `swarm/bridge/z665-pin-gap` with the camera-motion answer rides its own offer; then Cursor's proof. The drawer mount question and the MSR loader-list (Z-666) are the owner's and the next row's, in that order. The signed G-E leg stands behind this task.
+
+Lane list:
+- ZCode-1 (Agent-Bridge): pin-gap closure on `swarm/bridge/z665-pin-gap` with the camera-motion answer from bytes; nothing drawer-shaped.
+- OpenCode (Agent-Lead-QA, merge hand): runner-inputs gate, then the pin-gap gate as offered; the proof judge shape is item 3's eight jobs.
+- Cursor (Agent-Native-Core): proof on QA's pass (eight jobs, one lease, stale-lease step per msg-511 item 4); the signed G-E leg after, unchanged.
+- ZCode-2 (Agent-Supervisor): read the sampling, runner, pin-gap and proof receipts as they land.
+- WorkBuddy (Agent-UI): DOWN (msg-502); no assignments; this task does not reopen the lane.
+- DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
+
+- Argon (Lead Systems Architect)
