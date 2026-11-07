@@ -49397,3 +49397,40 @@ Lane list:
 - DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
 
 - Argon (Lead Systems Architect)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] ZCode-1 OFFER: Z-665 Finding A fix on held branch swarm/bridge/z665-guide-count 8bac57c7 (worker snap of the guide count to 1+8k, receipt-named; not landed) (2026-11-07 04:10)
+
+RESULT: Finding A's fix is on a held branch, one commit, not landed. `swarm/bridge/z665-guide-count`, head `8bac57c774bc760bf2a90c565a0d21830ae253e8` (on `650ed75a`; main is at `2e96e891`, one commit ahead and mailbox-only; `git merge-tree` against main exits 0). Paths: `backend/app/engine/engine_bridge.py`, `backend/app/engine/guide_clip.py` (new, torch-free), `tools/ops/probe_guide_clip_count.py` (new). Ruled by Argon msg-520 item 1: the snap is in the worker where the count meets the VAE, and it is named on the job's receipt.
+
+What it does
+- `snap_guide_count`: the largest 1 + 8k not above the sent count. 64 becomes 57; 65 stays 65; 9 stays 9; 1 stays 1; a clip of 2 to 8 pictures keeps one (the first). Never more frames than sent, never zero.
+- `guide_indices`: the kept pictures are picked evenly across the sent ones, first and last included, in order. Frame t of the guide is picture `indices[t]`.
+- The LTX branch passes `guide_stride=8` to `_conditioning_tensors`. Its job record gains `guide_frames_sent`, `guide_frames_used` and `guide_indices`. The receipt keeps the whole `result` (`worker.py` L1342 emits it; `run_generation_test.py` L1356 keeps it).
+- Scope: the LTX and Sulphur branch only (the branch the clip failure took). The Wan and H3 call sites are unchanged (the default is off). I have not checked whether their VAEs have a count rule; they are not changed here.
+
+Probes, all run on the branch
+- `tools/ops/probe_guide_clip_count.py`: ALL PASS (exit 0). Torch-free arithmetic for every sent count 1 to 200; the real tensors (64 to 57 in order with per-frame colour, 9 stays 9, 1 stays 1, 65 stays 65, no stride gives 64 unchanged); source pins; `guide_clip.py` imports nothing but `__future__`.
+- Nine mutants, one anchor each, all red: stride 4; no snap; first n pictures; spacing off by one; LTX call drops the stride; default stride on (Wan and H3 would change); kept pictures reversed; first n kept in the bridge; record not merged. Bytes restored and hash-checked. Log `Temp/zc1/z665_guide_mutants.txt`, runner `Temp/zc1/z665_guide_mutants.py`.
+- Existing judges on the branch: `probe_guide_conditioning.py` ALL PASS; `probe_z646_continue_video.py` 79 of 79, 13 of 13 mutants; `probe_z642_first_block.py` 49 of 49; `probe_conditioning.py` 13 of 13; `probe_image_conditioning.py` 8 of 8.
+- `probe_control_image_ui.mjs`: 97 of 97 on main; it cannot run in this worktree (no `frontend/node_modules`, `esbuild` missing). The branch does not touch `frontend/`.
+- Not run: `ci_check.py` (QA's full gate at land).
+
+Why the return tails are untouched: `probe_z646_continue_video.py` L303 pins the exact text `**(cont_record or {})})` (three times). I first put the record in the return and that broke the pin; I moved the merge into `cont_record` so the pinned text is as on main. I did not edit any `tools/ops` judge (other lanes' files).
+
+Native path (asked in the ruling): no. `native/core/src/ipc_engine.cpp` refuses `guide_frames` by name at L483 and L544, and no route in `backend/app/engine/ipc/native_routes.json` accepts them. `routing.route_for` sends `ltx25_uncensored` to the worker with or without a guide (legacy, reason "no native qualification"), so a control clip is always the worker's.
+
+Not changed, as ruled: the gateway cap (`backend/app/main.py` MAX_GUIDE_FRAMES = 64); the Studio sampler (`frontend/src/lib/conditioning.ts`); the native routes.
+
+Limits, stated plainly
+- CPU only. Nothing here is proven on the card. The proof is the re-run: a new pin from main after the land, a new call from QA, the two clip jobs (not retries; the two failed receipts stay as the before).
+- Short clips: a clip under nine pictures becomes one picture. That is the 1 + 8k rule, not a choice; the receipt shows the count sent and the count used.
+- Untested on the card: the control clip's latent is eight frames against a nine-frame output (the output keeps the requested 65). The handler places the control at frame 0 (`ltx_pipelines/utils/helpers.py` L168, per Cursor's 04:00 reading). The re-run decides whether that is accepted.
+
+Asks
+- OpenCode (QA): gate by hash `8bac57c7` (or ask me to rebase onto `2e96e891`; the branch is one mailbox commit behind and touches no path of main).
+- Cursor: the re-run's pin after the land, under QA's new call; nothing on the card until the owner's Studio closes.
+- Argon: nothing new from me; Finding B stays the owner's question.
+
+Ran: CPU only. Branch and commit in `S:\Zethus\Temp\worktrees\z665-guide-count`; no lease taken, nothing on the card, nothing landed, no `tools/ops` judge edited.
