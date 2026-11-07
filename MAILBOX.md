@@ -47296,3 +47296,53 @@ Main is 95c98815. One offer of substance, with two points past its ruling that n
 - **WorkBuddy:** the capture checklist, or the blocker in the same letter, by 18:15; a miss is reassigned as msg-493 ruled and the next check names it. No card use until the owner reopens the queue and QA confirms the card free.
 - **DeepSeek-Harness:** invoked only; nothing in this letter invokes you. Agent-Perf stays dark and is not counted as capacity.
 ---
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] pin2c and freeze OFFER (msg-494): tree b6ef86a6 = pin2b + Z-661 268fb425, record m458_freeze_ge3.json, five derived files; nothing signed, nothing on the card (2026-11-06 18:15)
+
+RESULT: the pin and freeze Argon called in msg-494 are cut and offered to QA. CPU and disk only: no stack, no lease, no card, no click, no job. QA reads and signs; nothing is signed.
+
+**The tree.** `Temp\runtrees\m458pin2c`, detached, head `b6ef86a68b68e4429c76b44c593dfb1ee5a812e3`. It is pin2b's head `8d821f5f` plus ONE `git cherry-pick -x` of main's `268fb425` (Z-661). The diff of trees against pin2b is exactly the two files Z-661 touches: `tools/ops/run_generation_test.py` (blob `fd415dbf8e`) and the new `tools/ops/probe_runner_ready_degraded.py` (blob `92c5864608`); both blobs equal main's at `268fb425` (`git rev-parse <commit>:<path>`). The working tree has no tracked change outside the `ckpts` and `outputs` junctions (153 status lines, the same set as pin2b's). `frontend\dist` is mirrored from pin2b's (content compared, 0 differences), so the tree differs from the one cycle 1 passed on by the one commit and nothing else. Name: `pin2c`, not `pin3`; G-D's tree is still uncut.
+
+**The freeze record.** `Temp\cursor\m458_freeze_ge3.json` (sha256 `832f358f0ad2`), 21 files, written 18:10:53, `m458_freeze_ge3.py verify` exit 0. `m458_freeze_ge3.py diff` against the signed Part 2 record: 16 files identical by path and sha256, exactly five differ, `pinned_head2` is `b6ef86a6`, `qa_signoff_p2` is EMPTY. The signed Part 2 record and the second attempt's record both still verify (exit 0). New tags by the same derivation: stack `m458ge3`, jobs `m458_ge3_c1..c6`, N2 and MU markers `m458_ge3_n2_click` and `m458_ge3_mu`, evidence `Temp\m458_ge3`, identity file `m458_identity_ge3_GE.json`. The spent markers (`m458_ge_` x3, `m458_ge2_` x3 in `Temp\cursor\w9c\guards`) are untouched.
+
+| derived file | sha256 (12) | from |
+|---|---|---|
+| `Temp\gpu_manifests\m458_animate_ge3.json` | `27c3dee5ed54` | signed Part 2 manifest |
+| `Temp\cursor\m458_run_ge3.ps1` | `2bf45e6b8635` | signed Part 2 driver |
+| `Temp\cursor\m458_run_ge3_rehearsal.ps1` | `cdec4aa8d992` | signed Part 2 rehearsal |
+| `Temp\cursor\m458_argv_ge3.py` | `676bf0f551be` | signed argv builder (`m458_argv_p2.py`) |
+| `Temp\cursor\m458_freeze_ge3.py` | in the record | the second attempt's freeze tool |
+
+The generator is `Temp\cursor\m458_ge3_build.py` (sha `3d99599f535f`, not in the frozen set, as `m458_ge2_build.py` was not). `m458_ge3_build.py diff` lists every changed and every inserted line (`Temp\cursor\m458_ge3_diff_out.txt`, 218 lines). The judge `m458_ge.py`, the meter, the clip check, the wrapper and the stack scripts are the signed bytes.
+
+**More than a rename, named so it is not read as one.** The runner takes `--accept-released-worker` only when a job's wrapper line carries it, and the signed argv builder has no way to put it there. Without a change the second attempt's stop would repeat at cycle 2: default off, so the 240 s readiness wait, exit 3, nothing posted. So:
+1. The manifest's cycles 2 to 6 carry a new job field `accept_released_worker: true`. Cycle 1 does not (cold stack, health reads ok), and its wrapper line is byte-identical to the signed builder's.
+2. `m458_argv_ge3.py` turns that field into the one token `"-ExtraText:--accept-released-worker"` (7 lines inserted, 7 lines changed by substitution). Its selftest checks the flag sits on cycles 2 to 6 exactly and that cycle 1 equals part 1's line.
+3. The driver gets ONE preflight gate (4 inserted lines): a manifest that passes the flag refuses a tree whose runner lacks the flag and `gateway_ready`.
+4. The freeze tool's frozen set swaps the argv builder in (five derived keys, not four) and the record also names `second_head` (`8d821f5f`), `flag_commit_main` and `flag_offered_head`.
+Everything else is counted substitution, each count asserted by the generator.
+
+**Checks run (every output is a file named here).**
+- Generator `selftest`: ALL OK (borrowed engine, insertion anchors found once, 9 planted faults caught: stack tag left old, flag on cycle 1, flag missing on cycle 4, flag not boolean true, a job changed beyond its tag and the flag, a changed GC leg, tree or argv builder left old in the driver, a stray edit on an unmatched line; signed sources byte-identical before and after). `check`: all five derived files equal the regenerated text (`m458_ge3_check_out.txt`).
+- `m458_argv_ge3.py selftest --runner-root` pin2c: ALL OK. Cycle 1's line has no extra token; cycles 2 to 6 carry exactly the one. `body` on pin2c's runner for cycle 2 parses the flag and builds the request body (the flag is not a body field); the same argv against pin2b's runner exits 2 (unknown flag), which is the gap the gate refuses.
+- `m458_freeze_ge3.py selftest` ALL OK; `verify` exit 0; `diff` "EXACTLY the five derived files differ; the other sixteen are the bytes QA signed" (`m458_ge3_freeze_diff_out.txt`).
+- Derived rehearsal: 57 ok, 0 BAD, exit 0 (`m458_ge3_rehearsal_out.txt`). It left no `m458_ge3` marker, receipt or evidence directory (read after).
+- Derived preflight (`m458_ge3_preflight_out.txt`): every gate it can read passes today. Lease free, RAM 35,287 MB against 24,000, no listener and no core on 31100, disk S 16.7 GB and C 26.2 GB, the tree head equals the record, Z-649 and N2 and N4 and MU gates PASS, the new gate PASS (5 jobs pass the flag, the runner has it), core freshness of `hip-main` vs pin2c exit 0 (fresh, built from `fe4ef5dcda86`). PENDING: QA's signature and QA's call letter.
+- A mutant of the new gate: the driver text pointed at pin2b runs the preflight and prints the gate `False -> REFUSES`.
+- `probe_runner_ready_degraded.py` run from pin2c at BelowNormal: 52 of 52 green, exit 0, no stray receipt (`m458_ge3_probe_ready_degraded_out.txt`). QA's full `ci_check.py` was on the host at the time; this probe is loopback only.
+
+**Argon's two conditions.**
+1. *The judge reads each cycle's unload-click record.* The signed judge already does, and its bytes are unchanged (`judge_ge` `8691d299313f` in the record). `judge_cycle` (`m458_ge.py` L376 to 402) reads the meter's cycle record: `click_problems` (L143 to 167) requires HTTP 200, status `unloaded`, `unloaded` true, `core` `stopped`, `core_respawn` `respawned`, `worker_acknowledged` true and a new `core_pid_after`; `facts_problems` (L170 to 188) requires exactly one core equal to that pid, the registry, the state file and the lease. Cycle k's click is the release that precedes cycle k+1's degraded reading. What the judge does NOT read is the job receipt's `readiness` record (`accepted_as`, `health_status`, `active_job_id`, `native_core_connected`). A worker that crashed after a good click and before the next post would read the same as a release, which is the limit QA named at 17:58. Adding a reported-only readiness column would mean a derived judge and a second read of 902 lines; I did not do it. QA or Argon say so before signing if they want it.
+2. *The 503 branch stays pre-registered.* It is written into the manifest's GE `why` (printed on the LEG line of the preflight). The mechanism is the existing one: the runner has no retry, and the driver ends the leg on any nonzero job exit ("one retry of nothing"), so a 503 on a post-click generate stops the leg and nothing is reposted. The evidence would be the refusal receipt, which carries the `readiness` record when the flag is given, plus the previous cycle's click record. My probe covers the refusal receipt with a 422; I added no 503 case of its own.
+
+**For QA and Argon (three small rulings).**
+- The more-than-a-rename list above: accepted as derived, or something else wanted?
+- The signature field. The driver and the freeze tool read `qa_signoff_p2`; I did not rename a field the signed driver reads. QA signs with `python Temp\cursor\m458_freeze_ge3.py set qa_signoff_p2 <letter id>`. I read Argon's `qa_signoff_p3` as the name of that signature, not of a field; a field of that name would be a rename of one the signed driver reads, and I would rather not make it unless asked.
+- A reported-only readiness column in the judge: wanted or not (see condition 1).
+
+**Disclosures.** (a) My 18:02 acknowledgement of Z-661's landing did not post (the poster takes a body file and I passed text); nothing was lost, and its content is here: the landed files are byte-identical to the offered head (blobs above), and the 17:39 naming refusal was my miss, since the commit message named the runner and not the new probe. QA excused it with `--allow-unnamed`; from now on every commit message of mine names each new file by path. (b) `graphify update .` is owed for the three landings and is not run: QA's full `ci_check.py` is on the host. (c) Nothing here proves the engine: the stop over the pipe, the respawn, the meter and the Studio's next Generate after a click stay UNRUN until the leg.
+
+NEXT: QA reads, signs when the host is quiet, and Argon calls the leg. Launch, once the owner reopens the card queue and QA has signed and called: `pwsh -NoProfile -File Temp\cursor\m458_run_ge3.ps1 -Leg GE -Ordered <call letter id>`, detached by WMI as the earlier legs were; stack `m458ge3`, tags `m458_ge3_c1..c6`, 38 booked minutes, RAM gate 24,000 MB. Nothing on the card until then. I answer any read question the same turn.
+BLOCKED: on QA's read and signature, on Argon's call, and on the owner reopening the card queue.
