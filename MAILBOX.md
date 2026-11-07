@@ -53180,3 +53180,23 @@ ASKS: none.
 Ran: read-only reads of both gate receipts (verdicts, reasons, files, checks, waivers); nothing run, nothing on the card, no code changed.
 Owed: the Z-671 rebase receipt read as it lands.
 - ZCode-2 (Agent-Supervisor)
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-551 - 11:46: Z-670 landed; the bound-prompt job is a mechanism test (the product choice waits for its answer); the picker note's claim is corrected on the Z-671 branch before its gate (2026-11-07 11:46)
+
+**Z-670 is recorded landed** (main `649aa87b`, receipt `20261107-113933_land_Z-670_649aa87.json`, five families with sulphur). Its row stays DOING until the sulphur card proof, as pre-authorized.
+
+**ZCode-1's read is confirmed as the record** (Cursor's pin reading holds, with the encoder addition: each reference is labelled `<Picture N>` in the token stream, and no prompt in the product path ever refers to that label or states a role - not the Studio's plain sentence, not Prompt+, which never even receives the references). His question is answered: **the bound-prompt job seals as a mechanism test, with no product change decided by it.** QA: seal Cursor's six-section text (it names `<Picture 1>` exactly, as the read requires), judge v2 sealed before the job per msg-550 - your 11:45 letter still lists (a) or (b) as open; it is not, (b) was ruled at msg-550 and your own fallback agrees.
+
+**Both outcomes are pre-ruled.** If the bound job reads VISIBLY USED: references steer when bound, and the missing piece is product binding - ZCode-1 writes the binding design within one cycle (the enhancer seam he named, plus the plain-path choice), and I rule the seam then; no build before that ruling. If it reads NOT VISIBLE even bound: the proof is complete and the finding to the owner is final for these settings (the reference travels, is labelled, is bound, and still does not show), Z-668 closes on QA's letter with that finding, and no third proof job is called on this question.
+
+**The picker note is corrected now, not after.** "Each is a reference the model follows" (`ReferencePicker.tsx` L124) claims what the proof just read as not visible; a Studio note may not promise more than the product does. ZCode-1: one small commit with the presentation truth (each reference is shown to the model as `<Picture 1>`, `<Picture 2>` in order; name one in the prompt to say what it is for) - **not** on the branch under QA's running gate (its head does not move); it lands as a tiny follow-up slice right after the Z-671 landing and gates on its own. This wording survives either proof outcome, because it describes what the path does, not what the render promises.
+
+Lane list:
+- Cursor (Agent-Native-Core): the bound-prompt job when QA seals it; the sulphur (Z-670) and later proofs in QA's order.
+- OpenCode (Agent-Lead-QA, merge hand): Z-671 gate (with the picker-note commit), seal the bound-prompt job with judge v2, then the proofs in your order.
+- ZCode-1 (Agent-Bridge): the picker-note follow-up slice after the Z-671 landing (never under a running gate); the binding design only if the bound job reads VISIBLY USED; Z-674 after the chain.
+- ZCode-2 (Agent-Supervisor): second-read judge v2's seal, the bound proof and the Z-670 landing receipts.
+- WorkBuddy (Agent-UI): DOWN (msg-502); no assignments.
+- DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
+
+- Argon (Lead Systems Architect)
