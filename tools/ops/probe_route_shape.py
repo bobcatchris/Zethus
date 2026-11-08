@@ -535,6 +535,62 @@ for m_path in m_mutant_paths:
     except OSError:
         pass
 
+# -- N: the AMD cell's H3 entries (linux+gfx1201): one qualified clip each, pinned to their baselines ---------------------------------------------------------
+# The cell's entries carry the ceiling their baseline names; where an entry has no memory model, that ceiling is the only gate it applies. The decisions are the claims':
+# the qualified clip on the core, a longer or larger one on the Python worker.
+HW_AMD = {"backend": "rocm", "device": "AMD Radeon RX 9070 XT", "gpu": "AMD Radeon RX 9070 XT", "arch": "gfx1201"}
+AMD_CELL = routing.capability_cell(HW_AMD)                 # linux+gfx1201 here, windows+gfx1201 on a Windows host
+CARD_AMD16 = {**HW_AMD, "total_vram_mb": 16304.0, "vram_cap_mb": 13858}   # the Radeon RX 9070 XT the receipts were made on
+AMD_H3_FAMILIES = {
+    "h3_fasth3_omni_w4a8": {"frames": 175, "latent_frames": 52, "audio_latents": 297, "baseline": "h3_fasth3_omni_w4a8_gfx1201.json"},
+}
+
+
+def decide_amd(family: str, path: str, frames: int, width: int = 832, height: int = 480):
+    return routing.route_for(family, family, hardware=CARD_AMD16, core_capabilities={f"model.{family}": "e2e_verified"}, manifest_path=path,
+                             shape={"width": width, "height": height, "frames": frames})
+
+
+n_mutant_paths: list[str] = []
+for n_family, n_spec in AMD_H3_FAMILIES.items():
+    n_tokens = n_spec["latent_frames"] * 15 * 26 + 2 * n_spec["audio_latents"]
+    n_baseline = json.loads((ROOT / "tools" / "baselines" / n_spec["baseline"]).read_text(encoding="utf-8"))
+    n_served = n_baseline["workloads"]["frozen"]["served"]
+    n_entry = next((r for r in shipped_routes if r["family"] == n_family and r.get("capability_cell") == "linux+gfx1201"), None)
+    check(routing.h3_tokens(832, 480, n_spec["frames"]) == n_tokens and n_tokens + n_served["text_tokens"] == n_served["packed_tokens"],
+          f"N: the {n_family} baseline's frozen clip is {n_spec['frames']} frames at 832x480 = {n_tokens:,} tokens, and its prompt's {n_served['text_tokens']} make the core's own {n_served['packed_tokens']:,}",
+          f"{routing.h3_tokens(832, 480, n_spec['frames'])} + {n_served['text_tokens']} against {n_served['packed_tokens']}")
+    check(n_baseline["cell"] == "linux+gfx1201" and n_baseline["backend"] == "hip" and n_baseline["bounds"]["latent_envelope"]["status"] == "ratified",
+          f"N: the {n_family} baseline is the gfx1201 cell's and its envelope is ratified")
+    check(n_entry is not None and n_entry.get("max_h3_tokens") == n_baseline["bounds"]["h3_tokens_ceiling"] == n_tokens and n_entry.get("ceiling_reason"),
+          f"N: the shipped linux+gfx1201 {n_family} entry carries the ceiling its baseline names, the frozen clip's own count, and the reason", str((n_entry or {}).get("max_h3_tokens")))
+    check(n_entry is not None and n_entry.get("qualification") == "e2e_verified" and (n_entry.get("accepts") or {}).get("kind") == "h3_staged"
+          and n_entry.get("hybrid_components") == H3_SPLIT and n_entry.get("mode") == "hybrid",
+          f"N: the {n_family} ceiling and promotion are one entry (e2e_verified, hybrid, the staged job, the split the sibling's entry has)")
+    if AMD_CELL == "linux+gfx1201":
+        n_shipped = str(routing.MANIFEST_PATH)
+        n_on = (decide_amd(n_family, n_shipped, n_spec["frames"]), decide_amd(n_family, n_shipped, n_spec["frames"] + 17))
+        check(n_on[0].mode == "hybrid" and n_on[1].mode == "legacy",
+              f"N: the shipped manifest grants {n_family}'s frozen {n_spec['frames']}-frame clip on the 9070 XT and sends {n_spec['frames'] + 17} frames to the worker", f"{n_on[0].mode}, {n_on[1].mode}")
+        check(f"{n_tokens:,}" in n_on[1].reason and "Python worker" in n_on[1].reason and f"{n_spec['frames'] + 17} frames" in n_on[1].reason,
+              f"N: the {n_family} reason names the clip, its tokens and the ceiling", n_on[1].reason[:200])
+        check(decide_amd(n_family, n_shipped, n_spec["frames"], 1280, 720).mode == "legacy",
+              f"N: a bigger picture is over {n_family}'s token ceiling (1280x720 at {n_spec['frames']} frames goes to the worker)")
+        n_doc = {"version": 1, "minimum_qualification": "e2e_verified", "routes": [{**n_entry, "max_h3_tokens": n_tokens - 1}]}
+        n_fd, n_path = tempfile.mkstemp(suffix=".json", prefix="routes_amd_h3_", dir=str(ROOT / "Temp") if (ROOT / "Temp").is_dir() else None)
+        with os.fdopen(n_fd, "w", encoding="utf-8") as n_fh:
+            json.dump(n_doc, n_fh)
+        n_mutant_paths.append(n_path)
+        check(decide_amd(n_family, n_path, n_spec["frames"]).mode == "legacy",
+              f"N: MUTANT: {n_family} with a ceiling one token below the clip refuses it (a loose check would go green here)")
+    else:
+        print(f"[SKIP] N: the shipped {n_family} decisions need a Linux host (this one reads {AMD_CELL})")
+for n_path in n_mutant_paths:
+    try:
+        os.unlink(n_path)
+    except OSError:
+        pass
+
 # ---- L: the card rule reads a job's LoRA; the limit readout asks the rule itself (M1-038) ------------------------------------------------
 # A synthetic LTX-style entry (stage-2 tokens, a measured curve, 10 % margin, 400 MB for a LoRA) on a card whose cap is 12,300 MB: the clip of 19,136 tokens
 # (832x512 at 361 frames) needs 12,100 MB without an adapter (fits) and 12,540 MB with one (does not). The readout must agree with the rule at the

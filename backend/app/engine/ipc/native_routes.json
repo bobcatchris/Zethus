@@ -138,6 +138,21 @@
       "reason": "FastH3 Omni 8-step on the Radeon RX 9070 XT (linux+gfx1201, ROCm 7.2.4, HIP core): hybrid gateway session on a clean tree, linux_h3_check 113 checks and 0 failed on the frozen 175 frame workload at 832x480; c1 and c3 byte-identical, the output latents inside the ratified VSA envelope against the legacy worker's own run of the job on this card (video cosine 0.7663, audio cosine 0.9943, std deviation 0.77% and 0.99%), cancel at denoise step 3 in 35.3 ms against the 250 ms bound, core peak 11,756 MB under the 13,858 MB cap, evicted VRAM 0.0 (receipts 20261106-164221_amdtp1_linux_h3_check_pass.json, on the committed tables 20261106-165408_amdtp1_linux_h3_check_pass.json, and after the block-scratch fix of 95093e7e (the board's 50 Hz peak 11,873 MiB, the 3.5 GB step-1 transient gone, results byte-identical) 20261106-182100_amdtp1_linux_h3_check_pass.json; claim native/qualification/h3_fasth3_omni_hip_linux_gfx1201.json). e2e_verified only: no memory_verified (Linux has no shared-GPU-memory counter; this cell's spill rule is amdgpu's evicted-VRAM figure and the rung is the owner's to ratify), no performance gate, one clip qualified"
     },
     {
+      "family": "h3_fasth3_omni_w4a8",
+      "capability_cell": "linux+gfx1201",
+      "mode": "hybrid",
+      "hybrid_components": [
+        "text_encoder",
+        "video_vae",
+        "audio_vae"
+      ],
+      "accepts": {"kind": "h3_staged"},
+      "qualification": "e2e_verified",
+      "max_h3_tokens": 20874,
+      "ceiling_reason": "the one clip the cell's gateway session qualifies (baseline h3_fasth3_omni_w4a8_gfx1201.json): 175 frames (7.3 s) at 832x480 is 20,874 video and audio tokens (52 latent frames x 15 x 26 patched cells + 2 x 297 audio latents; the core's packed_tokens, 20,904, is that plus the prompt's 30), judged PASS with an 11,184 MB core peak under the 13,858 MB cap. Nothing above it is claimed, so a longer or larger clip runs on the Python worker until a baseline leg qualifies it; this is an unqualified range, not a measured failure. The entry carries no memory_model for the cell, so this ceiling is the only gate it applies",
+      "reason": "FastH3 Omni 8-step W4A8 (4-bit weights, 8-bit activations, the mixed export) on the Radeon RX 9070 XT (linux+gfx1201, ROCm 7.2.4, HIP core): gateway session on a clean tree with the core's own text stage and decode (this entry's three components stay on the worker only as the fallback for a core without those stages), linux_h3_check 113 checks and 0 failed on the frozen 175 frame workload at 832x480 (a session-local grant, a clean tree at e2649ff1); c1 and c3 byte-identical, the output latents inside the ratified envelope against the legacy worker's run of the int8 sibling file on this card (the legacy worker cannot read the W4A8 file, so the envelope is how far the 4-bit weights move the picture: video cosine 0.7209, audio cosine 0.9711, std deviation 1.06% and 1.31%), cancel at denoise step 3 in 26.8 ms against the 250 ms bound, core peak 11,184 MB under the 13,858 MB cap, evicted VRAM 0.0 (receipt 20261108-172227_amdtp1_linux_h3_check_pass.json; claim native/qualification/h3_fasth3_omni_w4a8_hip_linux_gfx1201.json). e2e_verified only: no memory_verified (Linux has no shared-GPU-memory counter; this cell's spill rule is amdgpu's evicted-VRAM figure and the rung is the owner's to ratify), no performance gate, one clip qualified"
+    },
+    {
       "family": "h3_fl2va",
       "capability_cell": "linux+sm120+single",
       "mode": "hybrid",
