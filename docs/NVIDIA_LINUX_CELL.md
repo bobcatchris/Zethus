@@ -343,7 +343,7 @@ After x264 the two served clips each sit at 38.5 dB against the raw torch frames
 not the mp4s. The route stays on the worker's VAE because the opt-in's best case is 3 s of 72 and is one clip: it needs a perceptual check on more latents and the owner's
 word before it is a default, and a route entry and a claim would need a judged session of their own. Everything above is exploratory (no receipt).
 
-### 2.4.1 The H3 text encoder on the core (`text.qwen3vl`): an opt-in, measured, not claimed
+### 2.4.1 The H3 text encoder on the core (`text.qwen3vl`): the default for Eros, an opt-in for the other H3 families, measured, not claimed
 
 The H3 families' text encoder is the first 51 layers of the Qwen3-VL-32B language model (no final norm; hidden 5120, 64 heads over 8 kv heads of 128, SwiGLU 25600, rope theta
 5e6, a per-head RMSNorm on q and k). It is written in C++ on the core (`h3_text.hpp`; the checkpoint is the NVFP4 AWQ file `qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors`, read by
@@ -352,13 +352,14 @@ carries it: the gateway tokenizes the prompt against the tokenizer beside the ch
 sends the ids in `text_token_ids` (1 to 2048, no bos, no padding; an empty prompt is the one pad token) and the core encodes them in `run_h3` before it reads the transformer, so a
 job on it stages no text file and the worker never loads its encoder. The core advertises the capability `text.qwen3vl` when it carries an H3 family.
 
-In the gateway it is an opt-in: `ZETHUS_QWEN_CORE=1` (`0` keeps the worker's encoder; unset uses the stage only when the core's own claim for it reaches the route table's minimum, and
-there is no such claim yet). A job with a first or last picture keeps staging its text (the picture is shown to the encoder, which needs the vision tower, not on the core), as does
+In the gateway it is the default for Eros jobs since the owner's word of 2026-11-07 (msg-46, `engine_bridge.H3_CORE_STAGE_DEFAULT_FAMILIES`): unset, a job of that family that goes to a core which
+advertises the stage uses it, claimed or not; `ZETHUS_QWEN_CORE=0` keeps the worker's encoder. For the other H3 families it is an opt-in (`ZETHUS_QWEN_CORE=1`; unset uses the stage only when the
+core's own claim for it reaches the route table's minimum, and there is no such claim yet). The word covers the stage, not the route: an Eros job reaches the core only through a route entry. A job with a first or last picture keeps staging its text (the picture is shown to the encoder, which needs the vision tower, not on the core), as does
 a benchmark run or a prompt over 2048 tokens; the noise tape is still drawn by torch in the gateway. Measured on this card (beach prompt, 20 tokens): the states are 2.5e-3 from the
 engine's when the weights are decoded to bf16 (the default; the whole array, worst row 5.9e-2 against the engine's own float32 run), 1.5e-2 with the 4-bit product (opt-in with
 `ZETHUS_H3_TEXT_COMPUTE`), 1.15 s warm and 1.6 to 6.6 s cold, board peak +2.2 GB. `tools/ops/probe_h3_core_text.py` checks the gateway's side (who gets ids, what is staged).
 
-### 2.4.2 The H3 clip decode on the core (`decode.h3`): an opt-in, measured, not claimed
+### 2.4.2 The H3 clip decode on the core (`decode.h3`): the default for Eros, an opt-in for the other H3 families, measured, not claimed
 
 With the text stage above and the transformer, the last piece of the H3 job that still ran in the worker was its post-stage: two standalone VAEs loaded under the memory manager (3.4 GB of
 decoders, about 4 s of start and flush), the decode, the mux. IPC 1.5 moves the decode to the core: `GenerateSpec.decode_outputs` (tag 34) asks the core, once the denoise is done and the
@@ -369,8 +370,9 @@ frames) beside the latents, in the job's staging directory (`h3_clip_decode.hpp`
 (`h3_hybrid.h3_poststage_core`) loads no model: it checks both files against the job's geometry, keeps the latents' digests and muxes. The core advertises the capability `decode.h3` when it
 carries an H3 family, and a core that does not (a 1.4 core skips the tag) answers with the latents alone, which the gateway never asks of it.
 
-In the gateway it is an opt-in: `ZETHUS_H3_CORE_DECODE=1` (`0` keeps the worker's VAEs; unset uses the stage only when the core's own claim for it reaches the route table's minimum, and there
-is no such claim yet). Measured on this card, the Eros beach clip (832x480, 22 frames, 20 steps, seed 1234; the engine's text stage on as well, `ZETHUS_QWEN_CORE=1`): the job takes 26.4 s from
+In the gateway it is the default for Eros jobs since the owner's word of 2026-11-07 (msg-46, `engine_bridge.H3_CORE_STAGE_DEFAULT_FAMILIES`): unset, a job of that family that goes to a core which
+advertises the stage uses it, claimed or not; `ZETHUS_H3_CORE_DECODE=0` keeps the worker's VAEs. For the other H3 families it is an opt-in (`ZETHUS_H3_CORE_DECODE=1`; unset uses the stage only when
+the core's own claim for it reaches the route table's minimum, and there is no such claim yet). The word covers the stage, not the route: an Eros job reaches the core only through a route entry. Measured on this card, the Eros beach clip (832x480, 22 frames, 20 steps, seed 1234; the engine's text stage on as well, `ZETHUS_QWEN_CORE=1`): the job takes 26.4 s from
 start to the served mp4 (30.3 s with the worker's VAEs, 33.2 to 34.7 s with the worker's text encoder too); the core decodes the video in 2.84 s and the audio in 0.35 s (the worker's
 own decode took 2.6 to 2.8 s and 0.35 s: the saving is the worker's load and flush, not the decode), the mux takes 0.22 s, and every component of the receipt is `native`. The latents are the
 same bytes in all three runs (the receipts' digests); the two mp4s are 40.2 dB from each other, the codec's cost of the small pixel difference between the core's VAE and the worker's (§2.4: 55.8 dB on the

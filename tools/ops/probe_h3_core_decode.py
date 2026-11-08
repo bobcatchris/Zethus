@@ -116,10 +116,12 @@ def section_who() -> None:
     plain = {"prompt": BEACH}
     check("the capability is the one the core advertises", bridge.CORE_H3_DECODE_CAPABILITY == "decode.h3")
     with _Env(None):
-        check("no word, no claim: the worker's VAEs (the stage stays opt-in until it is claimed)", not bridge.core_h3_decode_wanted("h3_eros", plain, caps))
+        check("no word, no claim: the worker's VAEs for a family the owner has not made the default of (the stage stays opt-in until it is claimed)", not bridge.core_h3_decode_wanted("h3_fl2va", plain, caps) and not bridge.core_h3_decode_wanted("h3_fasth3_omni", plain, caps))
+        check("no word, no claim: Eros uses the core's own stage all the same (the owner's word of 2026-11-07, msg-46)", bridge.core_h3_decode_wanted("h3_eros", plain, caps) and bridge.H3_CORE_STAGE_DEFAULT_FAMILIES == ("h3_eros",))
+        check("no word, Eros: a job whose core did not advertise the stage still goes without it", not bridge.core_h3_decode_wanted("h3_eros", plain, {"model.h3_eros": "build_verified"}))
         check("no word, a claim at the minimum: the core's own decode is the default", bridge.core_h3_decode_wanted("h3_eros", plain, claimed))
         check("no word, a claim above the minimum: the default too", bridge.core_h3_decode_wanted("h3_eros", plain, higher))
-        check("no word, a claim one rung short (graph_verified) is not enough", not bridge.core_h3_decode_wanted("h3_eros", plain, {bridge.CORE_H3_DECODE_CAPABILITY: "graph_verified"}))
+        check("no word, a claim one rung short (graph_verified) is not enough (outside the families the owner made the default of)", not bridge.core_h3_decode_wanted("h3_fl2va", plain, {bridge.CORE_H3_DECODE_CAPABILITY: "graph_verified"}))
         check("the default is for every H3 family", all(bridge.core_h3_decode_wanted(f, plain, claimed) for f in ("h3_fl2va", "h3_eros", "h3_fasth3_omni")))
         check("a family that is not H3 never gets it", not bridge.core_h3_decode_wanted("ltx25_distilled", plain, claimed) and not bridge.core_h3_decode_wanted("wan22", plain, claimed))
         check("a core that did not advertise the stage is not asked", not bridge.core_h3_decode_wanted("h3_eros", plain, {"model.h3_eros": "e2e_verified"}))
@@ -134,8 +136,8 @@ def section_who() -> None:
         with _Env(word):
             check(f"ZETHUS_H3_CORE_DECODE={word!r} is on", bridge.core_h3_decode_wanted("h3_eros", plain, caps) and bridge.core_h3_decode_setting() == "on")
     with _Env("maybe"):
-        check("a word that is neither says nothing: the default decides", bridge.core_h3_decode_setting() is None and not bridge.core_h3_decode_wanted("h3_eros", plain, caps)
-              and bridge.core_h3_decode_wanted("h3_eros", plain, claimed))
+        check("a word that is neither says nothing: the default decides", bridge.core_h3_decode_setting() is None and not bridge.core_h3_decode_wanted("h3_fl2va", plain, caps)
+              and bridge.core_h3_decode_wanted("h3_fl2va", plain, claimed) and bridge.core_h3_decode_wanted("h3_eros", plain, caps))
     with _Env("1"):
         check("on: a core that advertised the capability is asked, claimed or not", bridge.core_h3_decode_wanted("h3_fl2va", plain, caps) and bridge.core_h3_decode_wanted("h3_fl2va", plain, claimed))
         check("on: a core that did not advertise it is not asked", not bridge.core_h3_decode_wanted("h3_eros", plain, {"model.h3_eros": "e2e_verified"}))
@@ -152,7 +154,8 @@ def section_who() -> None:
             ipc_package.connected_core_capabilities = lambda *a, **k: dict(claimed)
             check("no capabilities given: the connected core is asked and a claimed stage is the default", bridge.core_h3_decode_wanted("h3_eros", plain))
             ipc_package.connected_core_capabilities = lambda *a, **k: dict(caps)
-            check("... and an unclaimed stage is not used by default", not bridge.core_h3_decode_wanted("h3_eros", plain))
+            check("... and an unclaimed stage is not used by default for a family the owner has not made it the default of", not bridge.core_h3_decode_wanted("h3_fl2va", plain))
+            check("... but it is for Eros, claimed or not", bridge.core_h3_decode_wanted("h3_eros", plain))
         finally:
             ipc_package.connected_core_capabilities = real
 

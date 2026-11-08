@@ -3562,6 +3562,11 @@ def core_text_wanted(family: str, hybrid_components, core_capabilities: dict | N
 
 CORE_H3_TEXT_CAPABILITY = "text.qwen3vl"    # IPC 1.4: the core advertises it when it can encode an H3 prompt itself (the Qwen3-VL layers)
 H3_CORE_TEXT_FAMILIES = ("h3_fl2va", "h3_eros", "h3_fasth3_omni")
+# The owner's word of 2026-11-07 (msg-46, "default now"): for these families the core's own text encoder and clip decode are the default of a job that goes
+# to the core at all, whatever state the core's claim for the two stages is at (neither has a claim yet: both are measured, 26.4 s a clip, not judged). The
+# word covers the two stages; it does not promote a family to the core (that is the route table's entry and the judged run behind it), and ``=0`` still
+# keeps the worker's. Every other H3 family keeps the rule that an unjudged stage is an opt-in.
+H3_CORE_STAGE_DEFAULT_FAMILIES = ("h3_eros",)
 
 
 def core_h3_text_setting() -> str | None:
@@ -3580,8 +3585,8 @@ def core_h3_text_wanted(family: str, job: dict | None = None, core_capabilities:
     prompt with no first/last picture (a picture is shown to the encoder, which needs the vision tower the core does not have: those jobs keep staging
     their text), and a connected core that advertised the capability (a core that did not would refuse the ids by name, so none are sent to it). Then
     ``ZETHUS_QWEN_CORE`` decides: ``0`` keeps the worker's encoder, ``1`` uses the core's whatever it claims, and when it says nothing the core's is used
-    only if the core's own claim for ``text.qwen3vl`` reaches the route table's minimum (``e2e_verified``): a judged stage is the default, an unjudged
-    one stays opt-in."""
+    for the families the owner made the stage's default (``H3_CORE_STAGE_DEFAULT_FAMILIES``, Eros) and, for the others, only if the core's own claim for
+    ``text.qwen3vl`` reaches the route table's minimum (``e2e_verified``): a judged stage is the default, an unjudged one stays opt-in."""
     setting = core_h3_text_setting()
     if setting == "off" or family not in H3_CORE_TEXT_FAMILIES:
         return False
@@ -3597,7 +3602,7 @@ def core_h3_text_wanted(family: str, job: dict | None = None, core_capabilities:
     state = (capabilities or {}).get(CORE_H3_TEXT_CAPABILITY)
     if not state:
         return False
-    if setting == "on":
+    if setting == "on" or family in H3_CORE_STAGE_DEFAULT_FAMILIES:
         return True
     from .ipc import routing
     return routing.qualification_at_least(state)
@@ -3621,8 +3626,8 @@ def core_h3_decode_wanted(family: str, job: dict | None = None, core_capabilitie
     """Whether the core decodes this H3 job's clip itself (IPC 1.5, the capability ``decode.h3``) in place of the worker's two VAEs: an H3 family and a
     connected core that advertised the capability (a core that did not would answer with the latents alone, and the job would be left with nothing to
     mux). Then ``ZETHUS_H3_CORE_DECODE`` decides: ``0`` keeps the worker's VAEs, ``1`` uses the core's whatever it claims, and when it says nothing the
-    core's are used only if the core's own claim for ``decode.h3`` reaches the route table's minimum (``e2e_verified``): a judged stage is the default,
-    an unjudged one stays opt-in. The opt-in native video decode of the worker's post-stage (``ZETHUS_NATIVE_VAE``) is superseded when this is on."""
+    core's are used for the families the owner made the stage's default (``H3_CORE_STAGE_DEFAULT_FAMILIES``, Eros) and, for the others, only if the core's own
+    claim for ``decode.h3`` reaches the route table's minimum (``e2e_verified``): a judged stage is the default, an unjudged one stays opt-in. The opt-in native video decode of the worker's post-stage (``ZETHUS_NATIVE_VAE``) is superseded when this is on."""
     setting = core_h3_decode_setting()
     if setting == "off" or family not in H3_CORE_TEXT_FAMILIES:
         return False
@@ -3636,7 +3641,7 @@ def core_h3_decode_wanted(family: str, job: dict | None = None, core_capabilitie
     state = (capabilities or {}).get(CORE_H3_DECODE_CAPABILITY)
     if not state:
         return False
-    if setting == "on":
+    if setting == "on" or family in H3_CORE_STAGE_DEFAULT_FAMILIES:
         return True
     from .ipc import routing
     return routing.qualification_at_least(state)
