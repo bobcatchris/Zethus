@@ -338,6 +338,15 @@ zethus_add_test(veda_chain_memory_test
     TIMEOUT 300)
 
 if(ZETHUS_ENABLE_HIP)
+  # What one linear layer costs in NVFP4 and in W4A8 on this card, at the Ref2VA layers' sizes: the table that says which 4-bit format a card without
+  # FP4 units multiplies faster. A benchmark: asserts nothing about speed, skipped without the lease.
+  zethus_add_test(hip_quant_layer_bench_test
+      SOURCES backends/quant_layer_bench_test.cpp
+      LIBS zethus_backend_host zethus_formats
+      DEPENDS zethus_backend_hip
+      GPU
+      TIMEOUT 900)
+
   # Z-279 (plan A.3 H-3): what a bank block's decode costs on this card with nothing else running - the traffic-only
   # component of H-1's `d`, so a larger measured figure names contention rather than the kernel. A benchmark: skipped
   # unless ZETHUS_DECODE_BENCH=1, like the flash and VSA benches.
@@ -864,6 +873,15 @@ if(ZETHUS_ENABLE_CUDA)
   zethus_add_test(cuda_dequant_nvfp4_test
       SOURCES backends/cuda_dequant_nvfp4_test.cpp
       LIBS zethus_backend_host zethus_formats zethus_ltx25
+      DEPENDS zethus_backend_cuda
+      GPU
+      TIMEOUT 900)
+
+  # What one linear layer costs in NVFP4 (decoded, and the FP4 matrix unit's own product) and in W4A8, on this card, at the Ref2VA layers' sizes. A
+  # benchmark: asserts nothing about speed, skipped without the lease.
+  zethus_add_test(cuda_quant_layer_bench_test
+      SOURCES backends/quant_layer_bench_test.cpp
+      LIBS zethus_backend_host zethus_formats
       DEPENDS zethus_backend_cuda
       GPU
       TIMEOUT 900)
