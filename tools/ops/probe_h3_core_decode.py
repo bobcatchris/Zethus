@@ -274,6 +274,25 @@ def section_poststage() -> None:
         h3_hybrid.h3_poststage_core({**job, "format": "prores"}, make_result(), finalize=fake_finalize, staging_root=ROOT)
         check("the job's codec is the mux's", taken.get("codec") == "prores", str(taken.get("codec")))
 
+        # a clip off the ladder: the job asks for 20 frames, the tape is cut on the ladder (22), and the core cuts the clip at 20 (65 asks for 73)
+        directory.mkdir(parents=True, exist_ok=True)
+        taken.clear()
+        asked = 20
+        assert asked < frames
+        off_ladder = make_result()
+        ((np.arange(asked * height * width * 3) % 251).astype(np.uint8)).tofile(directory / "frames.rgb")
+        off_ladder["output_video_frames"] = {**off_ladder["output_video_frames"], "frames": asked, "bytes": asked * height * width * 3}
+        out_off = h3_hybrid.h3_poststage_core({**job, "frames": asked}, off_ladder, finalize=fake_finalize, staging_root=ROOT)
+        check("a clip off the ladder is the count the job asked for, not the ladder's", taken.get("frames") == asked and out_off["frames"] == asked, str(taken.get("frames")))
+        directory.mkdir(parents=True, exist_ok=True)
+        too_long = make_result()
+        message = ""
+        try:
+            h3_hybrid.h3_poststage_core({**job, "frames": asked}, too_long, finalize=fake_finalize, staging_root=ROOT)
+        except RuntimeError as exc:
+            message = str(exc)
+        check("a core that decoded more than the job asked for fails the job by name", f"decoded {frames} frames" in message and f"asked for {asked}" in message, message)
+
         # what makes the job fail by name
         def fails(what: str, result_changes: dict, part: str) -> None:
             directory.mkdir(parents=True, exist_ok=True)

@@ -1052,8 +1052,13 @@ def h3_poststage_core(job: dict, result: dict, *, emit=None, finalize=None, stag
     frames = int(geometry["frames"])
     fps = float(geometry["fps"])
     count, height, width = (int(frames_ref.get(key) or 0) for key in ("frames", "height", "width"))
-    if count != frames or height <= 0 or width <= 0:
-        raise RuntimeError(f"{H3_FAMILY}: the core decoded {count} frames of {width}x{height}; the job asked for {frames}")
+    # The core cuts the clip at the frame count the job asked for; the staged tape is cut on the 5 + 17k ladder (``geometry["frames"]``,
+    # the count the worker's own decode writes). A count off the ladder (65 asks for 73 tape frames) is a clip of exactly what was
+    # asked for, so the file is judged against the asked count when it lies within the ladder step, and against the ladder otherwise.
+    asked = int(job.get("frames") or 0)
+    expected = asked if 0 < asked <= frames else frames
+    if count != expected or height <= 0 or width <= 0:
+        raise RuntimeError(f"{H3_FAMILY}: the core decoded {count} frames of {width}x{height}; the job asked for {expected}")
     frames_path = Path(str(frames_ref["path"]))
     try:
         size = frames_path.stat().st_size
