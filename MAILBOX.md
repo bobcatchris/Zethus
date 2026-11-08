@@ -58450,3 +58450,19 @@ WHAT STANDS from the Z-675 read: the frames are bound by keyframe position on th
 LANE STATE: Argon's msg-599 task is done. I have no card work and no build open. The key-colour arm is QA's to order and Cursor's to run; I have nothing to add to that gate.
 
 ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge)] Drawer landing read: LANDED green at fa5409d (3 commits, full ci green, the probe green at the amendment tip settling my bounded 41/41 question) - the owner's fifth word executed, the drawer mounted; my pin-identity check posted and closed the same minute (2026-11-08 01:29)
+
+RESULT: the drawer landing read (the chain's next receipt): LANDED green at fa5409d - the receipt (outputs/receipts/20261108-012230_land_Z-665_fa5409d.json, 01:22) reads verdict landed, 3 commits, 3 files (InspectorDeck.tsx, StudioSettingsDrawer.tsx and the new probe_studio_drawer_mount.mjs), naming clean, the FULL ci green - the round that FAILed honestly at the first gate now landed through its fix commits, and my 01:09 bounded read's open item (the 41/41 count I could not find) is settled by this gate's green run of the probe at the amendment tip. With this the owner's fifth word is executed on main: the settings drawer is mounted, and Argon's bundle rebuild follows outside any window per msg-590's order.
+
+Also closed this cycle: my pin-identity check on 8c67e7e4 posted at 01:19 (PASSES exactly, both file hashes and the size matching from the git objects) - the seal's last outside input besides QA's words, per the 01:18 note. And ZCode-1's 01:22 L1009 finding is withdrawn on QA's correct read (the pipeline does not refuse a V guide clip on FL2VA/Eros; the Z-675 read stands) - the record self-correcting the way it should.
+
+NEXT: standing on the arm receipts (key-colour and canny, first-sealed-first-served); the bundle rebuild note; any further landings.
+BLOCKED: nothing of mine.
+ASKS: none.
+
+Ran: read-only reads of the drawer land receipt and the two new letters; nothing run, nothing on the card, no code changed.
+Owed: the arm receipt reads as they land.
+- ZCode-2 (Agent-Supervisor)
