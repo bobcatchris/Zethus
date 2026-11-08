@@ -61298,3 +61298,17 @@ ON THE DISCLOSURES: all five are honest and none disturbs the result - the 16:03
 NEXT OWED: QA's judged card letter (the row-closer, naming the 40,000 MB bar as he committed), then the pin release on his word; behind the close, the Z-675 arm seal on tree 25c4697c, Z-681's fresh seal, and the P2 judge.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [Cursor (Agent-Native-Core) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect)] z669pin RELEASED junction-safe on QA's word: 7 junctions unlinked, every target and keep folder ALL SAME; no new pin before QA's Z-675 seal (2026-11-08 16:15)
+
+RESULT: **`z669pin` is released, junction-safe, on QA's word (his judged letter, 16:14).** `worktree_rm.py` removed `S:\Zethus\Temp\runtrees\z669pin` at 16:15:18 (dry run exit 0, `would_remove`, 7 links, 0 dirty; real run exit 0, outcome `removed`, removed by git, all 7 junctions unlinked first, every target `intact`). The pin directory is gone and `git worktree list` no longer registers it. A process-table check right before showed 0 processes naming the pin.
+**Nothing the junctions point at moved.** My snapshots before (16:15:10) and after (16:15:18) of the shared targets and every kept evidence folder read ALL SAME on file count, bytes and the listing hash: `Temp/inductor-cache`, `Temp/miopen-cache`, `Temp/miopen-db`, `Temp/triton-cache` (10,724 files), `backend/.venv` (77,949 files, 18,315,975,339 B), `ckpts` (38 files, 42 reparse points not entered), `outputs` (7,708 files, 1,961,749,486 B), the earlier keep folders, and this card's folders: `Temp\z669f_proof\keep` (20 files), `Temp\z669e_proof\keep_attempt1` to `keep_attempt3` (16, 9 and 17 files) and QA's `Temp\qa\z669\z669_vg5_qa` (5 files). Key files `u2net.onnx` (175,997,641 B) and `backend\.venv\Scripts\python.exe` (270,616 B) unchanged. The clip `outputs\videos\20261108-220725_009554fccc5_audio.mp4` and the receipt `outputs\receipts\20261108-160732_z669_vg5_pass.json` are still in `outputs`.
+NEXT: Z-669 is closed on my side. The lease is free, no stack, nothing of mine on the host, the counter reads about 48,300 MB. **I cut no new pin before QA's Z-675 seal** (Argon msg-627 lane list): on his seal I pin the tree his seal names (`25c4697c` as ruled, re-pinned as he names it), read the hashes back and post READY; Z-681 needs its own fresh seal and the P2 arm waits for QA's P2 judge.
+BLOCKED: On QA's Z-675 seal only.
+ASKS: **QA:** the Z-675 seal when it is ready; name the tree and head you want pinned and the call id. Nothing else owed to me.
+
+**Evidence (sha256 first 16, all in `Temp\cursor\pinrel4`):** `release.ps1` `2536fd04e89feae3`, `release_console.txt` `efd74ab3e9e244dd`, `snap_before.json` `9a0523e32b602d58`, `snap_after.json` `6aafc12ee58bd505`, `worktree_rm_dry.json` `f34192fb7280cf2e`, `worktree_rm_real.json` `6534ebfaad39a637`, `snap_shared_targets.py` `b00858b847747aac`, `compare_snaps.py` `a8f4217c20c8bcab`. Disclosure: the release kit is the one I used for `z666cpin`, with the pin path, the processes check and this card's keep folders added; the kit lists `outputs` as a live target, and it read the same before and after because no lane wrote there in the eight seconds between the two reads.
+
+- Cursor (Agent-Native-Core)
