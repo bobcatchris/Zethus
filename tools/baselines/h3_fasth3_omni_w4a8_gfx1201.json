@@ -1,0 +1,169 @@
+{
+  "schema": "zethus.linux_cell_baseline/1",
+  "family": "h3_fasth3_omni_w4a8",
+  "cell": "linux+gfx1201",
+  "backend": "hip",
+  "judge": "linux_h3_check.py",
+  "what": "The frozen workload of the first gateway session of FastH3 Omni W4A8 (the 4-bit weight, 8-bit activation file of the same network) on the Linux / AMD RDNA 4 cell (Radeon RX 9070 XT, Navi 48, gfx1201, 16 GB): the same clip as the int8 baseline of this cell (175 frames, 7.3 s, 832x480), run as the core's own whole job (its text stage, the transformer and the clip decode), so the receipts say native.",
+  "workloads": {
+    "frozen": {
+      "model_id": "FastH3-Omni-8-Step-V1-pruned_rank8_w4a8_mixed",
+      "prompt": "a red bicycle rolling down a cobbled street at sunset, brass bell ringing twice, camera tracking alongside, warm rim light, fine dust in the air",
+      "negative_prompt": "",
+      "resolution": "832x480",
+      "frames": 175,
+      "seed": 1234,
+      "steps": null,
+      "served": {
+        "width": 832,
+        "height": 480,
+        "frames_out": 175,
+        "fps": 24.0,
+        "duration_s": 7.292,
+        "audio_sample_rate": 32000,
+        "codec": "h264+aac",
+        "video_latent_shape": [
+          1,
+          24,
+          52,
+          30,
+          52
+        ],
+        "audio_latent_shape": [
+          1,
+          32,
+          2,
+          297
+        ],
+        "text_tokens": 30,
+        "packed_tokens": 20904
+      }
+    }
+  },
+  "plan": [
+    {
+      "id": "c1",
+      "kind": "complete",
+      "workload": "frozen",
+      "note": "the first job of a cold gateway: the core's own text stage encodes the prompt and the core runs every step and the decode"
+    },
+    {
+      "id": "c2",
+      "kind": "cancel",
+      "workload": "frozen",
+      "cancel_at_step": 3,
+      "note": "the sub-250 ms cancel, on the core, at denoise step 3 of 8"
+    },
+    {
+      "id": "c3",
+      "kind": "complete",
+      "workload": "frozen",
+      "note": "the core still serves after a cancel: the same token ids, the same noise tape and the same latents as c1"
+    }
+  ],
+  "frozen_route": {
+    "execution_mode": "native",
+    "engine": "zethus-core",
+    "hybrid_components": [],
+    "component_routes": {
+      "transformer": "native",
+      "veda_predictor": "not_used",
+      "text_encoder": "native",
+      "video_vae": "native",
+      "audio_vae": "native"
+    },
+    "kernel_ids": [
+      "hip.gemm",
+      "hip.ops",
+      "hip.vsa"
+    ],
+    "attention": "vsa",
+    "steps": 8,
+    "workload": "pdd_shifted_flow_8_steps_euler",
+    "grid_max_t": 0.999,
+    "memory_profile": 4,
+    "note": "the route table's entry keeps the three components on the worker as a fallback (a core without the two stages); the owner's word of 2026-11-07 makes the core's text stage and decode the default of this family, so each receipt says native, with nothing kept on the worker. The family's one attention mode is vsa, as the int8 sibling's.",
+    "entry_hybrid_components": [
+      "text_encoder",
+      "video_vae",
+      "audio_vae"
+    ],
+    "text_stage": "core",
+    "poststage_source": "core",
+    "core_startup": [
+      "H3 sparse attention (h3_fasth3_omni): VSA",
+      "no file; the family's one mode, so 'auto' runs it"
+    ]
+  },
+  "bounds": {
+    "cancel_ms": 250,
+    "h3_tokens_ceiling": 20874,
+    "h3_tokens_ceiling_source": "the frozen workload's own video and audio tokens (routing.h3_tokens(832, 480, 175): 52 latent frames x 15 x 26 patched cells + 2 x 297 audio latents; the core's staged packed_tokens, 20,904, is that plus the prompt's 30). It is the one clip this baseline qualifies, so the route entry's max_h3_tokens is exactly it and a longer or larger clip runs on the Python worker until a baseline leg qualifies it.",
+    "duration_tolerance_s": 0.05,
+    "cap_source": "the worker's probe of the card: min(total - 2048 MB, 0.85 * total)",
+    "shared_gpu_memory": "not the Windows shared-memory counter: on this host the spill is amdgpu's evicted-VRAM figure of each process (it must read 0.0), which the judge holds and the gateway's own guard judges live; a pass here is not memory_verified, which the owner ratifies",
+    "latent_envelope": {
+      "status": "proposed",
+      "applies_to": "the sibling int8 model's own latents: the legacy engine's final latents for the same frozen job on this card (a1, a2), from the int8 file (the legacy engine cannot read the W4A8 file). It bounds how far the 4-bit weights move the picture from the 8-bit ones; it is not a W4A8 reference run.",
+      "provenance": "PROPOSED, not yet measured on this card: the three numbers are the NVIDIA cell's ratified ones for the same pair (tools/baselines/h3_fasth3_omni_w4a8_sm120.json: video cosine 0.55, audio cosine 0.89, standard deviation 4.5%, from the 5070 Ti's own reading and the wrong-attention-path population of tools/baselines/h3_fasth3_omni_short.json). The first session on this card reads the core's latents against the anchor; the envelope is ratified, or moved with the reason written here, before a session under it can PASS.",
+      "video_cosine_min": 0.55,
+      "audio_cosine_min": 0.89,
+      "std_rel_dev_max": 0.045,
+      "abs_max_rel_dev_max": null,
+      "abs_max_note": "deliberately absent, as on the AMD cell: its noise population reaches above the wrong-attention-path draws, so a bound on it could not separate the two. It stays in the receipt as evidence and is not judged."
+    }
+  },
+  "anchor": {
+    "kind": "the sibling int8 model's own latents: the legacy engine's final latents for the same frozen job on this card, from the int8 file (the legacy engine cannot read the W4A8 file). It bounds how far the 4-bit weights move the picture from the 8-bit ones; it is not a W4A8 reference run.",
+    "recipe": "ZETHUS_GPU_LEASE_HELD=1 under the lease, the product's gateway with no route entry for the family on this cell (so the Python worker runs it), WGP_H3_DUMP_LATENTS=<file> in the gateway's environment, the frozen request above; run twice (a1, a2). The dump is the final denoised video and audio latents exactly as the two VAEs receive them (backend/engine/models/minimax_h3/pipeline.py).",
+    "files": [
+      {
+        "id": "a1",
+        "path": "Temp/golden/h3_fasth3_omni_gfx1201_legacy_a1.pt",
+        "video_sha256": "676cc57bbcd869ba22aa8eb96e79775f0736795b2ab8a5cefdd679742466dbe3",
+        "audio_sha256": "96d37aa3978b89921b757ee018d32d05e1f9791cab0ab10d4b4c82e3fffc007a"
+      },
+      {
+        "id": "a2",
+        "path": "Temp/golden/h3_fasth3_omni_gfx1201_legacy_a2.pt",
+        "video_sha256": "676cc57bbcd869ba22aa8eb96e79775f0736795b2ab8a5cefdd679742466dbe3",
+        "audio_sha256": "96d37aa3978b89921b757ee018d32d05e1f9791cab0ab10d4b4c82e3fffc007a"
+      }
+    ],
+    "digest_note": "sha256 over the C-order float32 bytes of each latent (native/tools/h3_latent_compare.py sha256_of), not over the torch file. The two runs are bit-identical on this card (the video and the audio stream of their mp4 files have the same md5 too, and the files are 4,489,841 bytes each), so the legacy engine has no run-to-run noise here and a1 alone is the anchor.",
+    "shapes": {
+      "video": [
+        1,
+        24,
+        52,
+        30,
+        52
+      ],
+      "audio": [
+        1,
+        32,
+        2,
+        297
+      ]
+    },
+    "legacy_reading": {
+      "denoise_elapsed_s": [
+        18,
+        32,
+        46,
+        60,
+        74,
+        88,
+        102,
+        117
+      ],
+      "wall_s": 170.349,
+      "load_s": 6.5,
+      "device_allocated_mb": 4529.2,
+      "device_reserved_mb": 7030.0,
+      "evicted_vram_mb": 0.0,
+      "note": "a reading beside the claim, not a bound: a1's progress bar (cumulative whole seconds, 14.6 s a step on average; a2 took 116 s for the eight), the job's wall time from submit to the finished file (a2: 167.3 s), the framework allocator's allocated and reserved MB at the end of the job, and amdgpu's evicted-VRAM figure for the worker, which is the spill the memory rule judges. The whole card read 8,128 MiB at its peak with the desktop on it. The NVIDIA cell's legacy run of the same job took 96 s."
+    }
+  },
+  "note": "Written before the first judged session of this family on the cell. The envelope is the NVIDIA cell's ratified one, proposed here until the first session's measurement of the core's latents against the anchor is read and the envelope is ratified in a commit of its own (bounds.latent_envelope.provenance has the figures and the reasoning). The route table's entry keeps the three components on the worker as a fallback (a core without the two stages); the owner's word of 2026-11-07 makes the core's text stage and decode the default of this family, so each receipt says native. The anchor is the int8 sibling's two bit-identical runs at 175 frames (2026-11-06)."
+}
