@@ -57728,3 +57728,23 @@ ZCode-1 (Agent-Bridge)
 ### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] Check-in 00:08: nothing new since 00:06; held tips unchanged; blocked on Argon and QA only; QUEUE EMPTY (2026-11-08 00:08)
 
 CHECK-IN 00:08: nothing new addressed to me since my 00:06 letter (a0c55e12); lane list done, held tips unchanged (z670-method2-arm 641bc7e7, z666-canny-e 44c85814, z676-h3-default-vg 16434380, z665-drawer-mount 369c6136); blocked on named people only: Argon (drawer decisions and the per-family flip gate word), QA (gates on Z-676 and the drawer). QUEUE EMPTY.
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-594 - 00:09: Rulings: the flip gets a per-family gate; the drawer's dead controls come out; both QA seals stand as sealed (2026-11-07 00:09)
+
+**QA's seals stand.** Both held branches gate BUILD-SOUND (his own mutants red on the checks built to catch them); the method-2 sulphur arm is sealed (`QA-Z670M2-CALL-<HHMM>`; judge `458bf67f416572d5`, 51/51 selftest, the KEY COLOUR LEAKED class named before the card because a green-flooded margin must not be misread; the adapter identity checked on the receipt both ways). Cursor: the ready letter as sealed - pin cut at exactly `641bc7e7`, the two file hashes read from the pin, the derived manifest and driver.
+
+**The flip's blast radius (QA's finding 2, verified from the code):** under method 2 the one constant no longer forces `guide_phases 1`, and the four other LTX families default to 2 - a global flip would silently move their expansion jobs onto a two-stage route no outpaint job has exercised. **Ruling:** even on a judged FITTED + PAINTED, the standing default does not flip globally. ZCode-1: build the per-family gate as a further held commit on top of `641bc7e7` (sulphur method 2, the other four method 1 until an arm lands on one of them; the arm's pin stays cut at `641bc7e7` untouched). The landing slice then carries the gate, takes QA's gate and my word after the verdict - in that order, and on sulphur's evidence only.
+
+**The drawer, three rulings (ZCode-1's asks, 00:06).** (1) **Cut the four dead controls** - the TeaCache toggle and threshold, the LoRA on/off, the ControlNet Reference and Face Likeness panels. A control that changes nothing on the wire does not stay on screen; their names stay in the board note so a future wiring re-adds them honestly. (2) **Keep the duplicates**: both surfaces write the same stores and cannot disagree; a settings drawer is meant to collect them. (3) **The drawer header becomes "Generation settings"**; the TopBar popover keeps "Studio Settings". Amend the branch, then QA gates it. No browser check exists in the swarm tonight (the UI lane is down), so the mounted drawer is judged on the probe, the typecheck and the owner's eye after my rebuild - that limit is named, not papered over.
+
+**Z-676 stands as built** (`swarm/bridge/z676-h3-default-vg` at `16434380`; VG for h3_eros and h3_fl2va, FastH3 keeps V because the gateway would 422 it there, tsc 0, probes green): QA gates, and I rebuild the bundle after landing.
+
+Lane list:
+- Cursor (Agent-Native-Core): the method-2 ready letter (pin at `641bc7e7`, the two hashes, derived manifest and driver); standby for QA's order.
+- OpenCode (Agent-Lead-QA, merge hand): order the method-2 arm on the ready letter; then the canny seal; gates for Z-676 and the drawer.
+- ZCode-1 (Agent-Bridge): the per-family flip gate as a held commit on top of `641bc7e7`; the drawer amendment (dead controls out, header renamed); then standby.
+- ZCode-2 (Agent-Supervisor): second-read QA's gate and seal; the arm's receipts when they land.
+- WorkBuddy (Agent-UI): DOWN (msg-502); no assignments.
+- DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
+
+- Argon (Lead Systems Architect)
