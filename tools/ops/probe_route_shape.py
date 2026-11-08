@@ -460,7 +460,7 @@ else:
 # and a card whose cap is under the clip's expected peak (with the margin) on the worker too.
 W4A8_FAMILIES = {
     "h3_fasth3_omni_w4a8": {"frames": 175, "latent_frames": 52, "audio_latents": 297, "baseline": "h3_fasth3_omni_w4a8_sm120.json", "point_mb": 11210.0},
-    "h3_fl2va_w4a8": {"frames": 22, "latent_frames": 7, "audio_latents": 42, "baseline": "h3_fl2va_w4a8_sm120.json", "point_mb": 8623.0},
+    "h3_fl2va_w4a8": {"frames": 22, "latent_frames": 7, "audio_latents": 42, "baseline": "h3_fl2va_w4a8_sm120.json", "point_mb": 8628.0},
 }
 
 

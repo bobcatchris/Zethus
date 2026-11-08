@@ -105,13 +105,13 @@ ADDED_CLAIMS: dict[str, dict[str, str]] = {
         "h3_fasth3_omni_w4a8": "W4A8 mixed export (4-bit weights, 8-bit activations), VSA attention, the core's own text stage and decode (the entry's three components "
                                "stay on the worker only as the fallback), e2e_verified only: the one qualified clip, 175 frames (7.3 s) at 832x480 = 20,874 video "
                                "and audio tokens (a longer or larger clip runs on the worker), latents inside the ratified envelope against the int8 sibling's own run "
-                               "on this card, no memory_verified (Linux has no shared-GPU-memory counter); NVIDIA TP1 lane, RTX 5070 Ti, receipt "
-                               "20261108-091804_nvtp1_linux_h3_check_pass.json",
+                               "on this card, no memory_verified (Linux has no shared-GPU-memory counter); NVIDIA TP1 lane, RTX 5070 Ti, receipts "
+                               "20261108-093329_nvtp1_linux_h3_check_pass.json (the committed tables) and 20261108-091804_nvtp1_linux_h3_check_pass.json",
         "h3_fl2va_w4a8": "W4A8 mixed export (4-bit weights, 8-bit activations), dense flash attention, the core's own text stage and decode (the entry's three components "
                          "stay on the worker only as the fallback), e2e_verified only: the one qualified clip, 22 frames (0.9 s) at 832x480 = 2,814 video and audio "
                          "tokens (a longer or larger clip runs on the worker), latents inside the ratified envelope against the int8 sibling's own dense run on this "
-                         "card, no memory_verified (Linux has no shared-GPU-memory counter); NVIDIA TP1 lane, RTX 5070 Ti, receipt "
-                         "20261108-091854_nvtp1_linux_h3_check_pass.json",
+                         "card, no memory_verified (Linux has no shared-GPU-memory counter); NVIDIA TP1 lane, RTX 5070 Ti, receipts "
+                         "20261108-093418_nvtp1_linux_h3_check_pass.json (the committed tables) and 20261108-091854_nvtp1_linux_h3_check_pass.json",
     },
 }
 
