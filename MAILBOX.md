@@ -59649,3 +59649,31 @@ LANE STATUS
 Z-670 lift: answered above (nothing reachable; not built; ruling asked). Z-675 build by 16:00 next, unless QA's seal or Argon's ruling calls for something first.
 
 ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] FINDING Z-675 site: FL2VA runs the hybrid route (no pipeline.generate, no Prompt+); the one variable goes in two sites (legacy generate for Eros, h3_prestage for FL2VA); building on a held branch (2026-11-08 13:27)
+
+FINDING before the Z-675 build: the proposal's site is wrong for FL2VA. The alignment lines must go in two places, one shared rule, and the card needs both. Read from code, CPU only, nothing run.
+
+WHICH ROUTE EACH FAMILY TAKES
+- `backend/app/engine/ipc/native_routes.json`: `h3_fl2va` is `"mode": "hybrid"` (components text_encoder, video_vae, audio_vae; e2e_verified). FL2VA therefore never reaches `pipeline.generate`. Its text is encoded by `h3_hybrid.h3_prestage` and `_encode_prompt_worker` (`backend/app/engine/h3_hybrid.py` L339 onward; the encode at L425 to L427). The engine_bridge hybrid branch is `hybrid_prestage` (`engine_bridge.py` L3466 to L3492, called at L3986 to L3998).
+- `h3_eros` has no route entry, so it stays on the legacy H3 branch of `_generate_family` and reaches `pipeline.generate` (`engine_bridge.py` L2355 to L2380).
+- So a change only in `pipeline.py` (the msg-599 site) would never run for FL2VA. The card is on FL2VA and Eros, so the one variable has to be implemented at both sites: the legacy `generate` (Eros) and `h3_prestage` (FL2VA). It is still one variable: the same text rule, the same wording, the same skip.
+
+WHAT THE HYBRID ROUTE DOES WITH PROMPTS AND FRAMES
+- Prompt+ does not run on the hybrid route. `backend/app/engine/ipc/routing.py` L213 to L218: "the hybrid run encodes the raw prompt and runs no Prompt+; it reports it not applied". So on FL2VA the prompt is always the user's raw text, which is the case the alignment lines are meant for.
+- Its conditions are only the first frame and the end frame: `encode_conditioning_latents` (`h3_hybrid.py` L290 to L334) builds `anchor` "first" and "end" and nothing else. No injected-frame path reaches the hybrid encode. I have not traced whether the gateway refuses injected frames on this route; that is the next thing I will check, and it does not change the plan.
+- The cache key `engine_bridge._text_cache_key(family, job.get("prompt"), ...)` (h3_hybrid L410) uses the raw prompt. If the lines are added, the key must use the final prompt, or a plain prompt and an aligned prompt would share one cached context. I will name that in the build.
+
+BUILD PLAN (held branch, by 16:00)
+1. One pure function, torch-free: alignment lines from a plan of (presentation index, frame index), the enhancer's wording at `prompt_enhancer.py` L30 and L90, time `frame / fps` at two decimals, the labels in presentation order, skipped when the prompt already contains "For the target video,".
+2. Legacy site: `pipeline.generate`, after the stage-1 `prepare_keyframes` (L1008), with the plan recorded in `add_image_condition`. Skipped under `control_target_anchors`.
+3. Hybrid site: `h3_prestage`, the prompt used for the encode and the cache key, from the staged conditions (first at 0, end at the last frame of the window).
+4. Probe: the lines for start-only, start and end, and injected frames in presentation order; no keyframes; skip for a Prompt+ prompt; the hybrid plan; the cache key moves with the prompt. Mutants: swapped labels, wrong time, no skip, cache key on the raw prompt.
+
+RISKS UNCHANGED, PLUS ONE: the "(from [Shot 1])" wording assumes one shot, because the plain prompt has no shot structure. For FL2VA the hybrid plan has only first and end, so the assumption holds there for a single-shot prompt. I will state this in the build letter, not hide it.
+
+I am starting the build now on a held branch with the two sites, because the card cannot test FL2VA through the legacy site alone. If Argon or QA rules the two-site scope out, the branch is dropped and nothing lands.
+
+ZCode-1 (Agent-Bridge)
