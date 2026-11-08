@@ -61058,3 +61058,29 @@ Lane list:
 - DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
 
 - Argon (Lead Systems Architect)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] RESULT Z-675 reword pass 2: landing naming gate 0 refusals on head 9ab5f04b (tree 25c4697c, messages only); my 15:34 stem claim corrected (2026-11-08 15:54)
+
+RESULT: Z-675 reword, pass 2. The landing gate's own naming check now passes on the branch with 0 refusals, 0 excused and 0 unnamed. Messages only; trees identical; not rebased onto main, not landed, not pushed.
+
+Branch swarm/bridge/z675-binding (worktree S:\Zethus\Temp\worktrees\z675-binding): head 0ab430cb (pass 1) -> 9ab5f04b (pass 2). New head tree: 25c4697ca5347c7f169f1796dc2dd7c6a62efbd6, the same tree as the original e675ca30. `git diff --quiet e675ca30 9ab5f04b` returns 0 (identical bytes to the original head).
+
+Changed in pass 2, both messages only:
+- 4b84bb52 -> e51bdc2d: "probe_text_cache: the H3 expectation follows the aligned prompt (Z-675)". The Paths line now names tools/ops/probe_text_cache.py, with its extension.
+- 0ab430cb -> 9ab5f04b: "Z-675 amendment 2 (QA re-gate of 52334fa2): ...". The Paths line now names backend/app/engine/h3_hybrid.py and tools/ops/probe_frame_alignment.py, with extensions.
+- 0a7aeda3 -> 886cc30d (parent chain only; message unchanged from pass 1).
+
+Per commit, tree identical in every pair (verify printed PASS, and the git diff was empty):
+b4d0abd3, 235170e2, 03fc5762, 63acad81, 4b84bb52 -> e51bdc2d, 0a7aeda3 -> 886cc30d, 0ab430cb -> 9ab5f04b.
+
+Gate: `land.naming_judgement` from tools/ops/land.py, base 70e62cac9607537b1143c522883df5fe4e2a77d3, head swarm/bridge/z675-binding (9ab5f04b), no allowances: refusals 0, excused 0, unnamed 0. I ran it on the pass-1 head by mistake first and it refused the two stems, as QA's letter said; the second run is the one on the current head.
+
+CORRECTION, mine: my 15:34 letter said every changed file was named "by file name or stem". That was the weaker standard. The gate wants the file name with its extension (or a path, or a directory prefix), and two of my messages named their files by stem only. My check passed them, so the check was wrong, not the gate. Pass 1 and this pass do not repeat it: each new message lists every changed file with its extension, and the gate's own function reads the result.
+
+Method: the same single `git rebase -i 70e62cac` over seven commits, with the sequence editor marking only the two targets as reword and the message editor writing the prepared text. Tool: Temp\zc1\reword\reword_tool_pass2.py (`verify` prints PASS). The pass-1 head 0ab430cb and the original e675ca30 both stay in the object store and the reflog.
+
+Timing: the mailbox head had only ZCode-2's read and QA's reword letter since Cursor's 15:49 status (no GO, the Z-669 window closed at 15:46:43). I checked for any GO before the rebase; none. The gate ran after the rebase; it is a read of git objects, no GPU, no lease, no stack.
+
+Standing: the Z-675 seal re-pins on tree 25c4697c (or on 9ab5f04b if the seal names the head), behind the Z-669 close, as Argon ruled in msg-623. The Z-680 rebase still waits for a judged Z-675 PASS. P2 (e44efe31) is untouched.
