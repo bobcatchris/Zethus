@@ -103,12 +103,12 @@
     "cap_source": "the worker's probe of the card: min(total - 2048 MB, 0.85 * total)",
     "shared_gpu_memory": "not measured: this platform has no counter for it; a pass here is not memory_verified",
     "latent_envelope": {
-      "status": "proposed",
+      "status": "ratified",
       "applies_to": "the sibling int8 model's own latents: the legacy engine's final latents for the same frozen job on this card, from the int8 file (the legacy engine cannot read the W4A8 file). It bounds how far the 4-bit weights move the picture from the 8-bit ones; it is not a W4A8 reference run.",
-      "provenance": "tools/baselines/h3_fasth3_omni_short.json tolerances.latent_envelope (Lead ruling msg-069, 2026-10-31 12:38), derived there from native/tests/data/h3_fasth3_noise_floor.json at commit 8c2e134: the engine against its own VSA anchor with one-ulp bf16 noise (population 1: video cosine >= 0.7254, audio >= 0.9937, std deviation <= 0.0085) and the same job on the wrong attention path (population 2: video cosine <= 0.4066, audio <= 0.8097, std deviation >= 0.0633). The bounds sit between the two populations.",
-      "video_cosine_min": 0.7,
-      "audio_cosine_min": 0.99,
-      "std_rel_dev_max": 0.01,
+      "provenance": "measured on this card on 2026-11-08 09:08 (the first session of this family, c1 and c3 byte-identical): the core's W4A8 run against the int8 sibling's own VSA anchor: video cosine 0.7020, audio cosine 0.9645, standard deviation 2.52%, abs_max deviation 2.31%. FastH3's own populations (tools/baselines/h3_fasth3_omni_short.json tolerances.latent_envelope, Lead ruling msg-069, derived from native/tests/data/h3_fasth3_noise_floor.json at commit 8c2e134): one-ulp bf16 noise on the same job gives video cosine >= 0.7254, audio >= 0.9937, standard deviation <= 0.85%, and the same job on the wrong attention path gives video cosine <= 0.4066, audio <= 0.8097, standard deviation >= 6.33%. The 4-bit weights move the picture further than one-ulp noise does and far less than a wrong attention path, so the three bounds are the midpoints between this reading and the wrong-path population, rounded: video cosine 0.55, audio cosine 0.89, standard deviation 4.5%. What they judge is a drift guard on the W4A8 route and how far 4-bit weights move the picture from the 8-bit ones; they are not a W4A8 numerics reference, because the legacy engine cannot read the W4A8 file (the kernels' own numerics are checked against a float reference by their card tests). Ratified 2026-11-08 09:14 EST by the NVIDIA TP1 agent on its own yes (the owner's msg-05: the yes comes from the agent); the three numbers are the study's, none was moved to make a session pass. The owner can overrule it by setting the status back to 'proposed', which makes the judge refuse a PASS again.",
+      "video_cosine_min": 0.55,
+      "audio_cosine_min": 0.89,
+      "std_rel_dev_max": 0.045,
       "abs_max_rel_dev_max": null,
       "abs_max_note": "deliberately absent, as on the AMD cell: its noise population reaches above the wrong-attention-path draws, so a bound on it could not separate the two. It stays in the receipt as evidence and is not judged."
     }
@@ -162,5 +162,5 @@
       "note": "a reading beside the claim, not a bound: the same eight steps on the core ran at 6.09 s each in the three runs made before this baseline"
     }
   },
-  "note": "Written before the first judged session of this family on the cell. The envelope is PROPOSED: the first session measures the core's latents against the anchor and the bounds below are replaced by figures read from that measurement, then ratified in a commit of their own; until then a session under this baseline cannot PASS. the route table's entry keeps the three components on the worker as a fallback (a core without the two stages); the owner's word of 2026-11-07 makes the core's text stage and decode the default of this family, so each receipt says native, with nothing kept on the worker. The family's one attention mode is vsa, as the int8 sibling's."
+  "note": "Written before the first judged session of this family on the cell. The envelope was read from the first session's measurement of the core's latents against the anchor and ratified in a commit of its own (bounds.latent_envelope.provenance has the figures and the reasoning). the route table's entry keeps the three components on the worker as a fallback (a core without the two stages); the owner's word of 2026-11-07 makes the core's text stage and decode the default of this family, so each receipt says native, with nothing kept on the worker. The family's one attention mode is vsa, as the int8 sibling's."
 }
