@@ -122,7 +122,7 @@ ATTENTION_LABELS = {
     "sage": "Sage - quantized attention (needs its own runtime)",
     "sdpa": "SDPA - PyTorch's portable fallback",
 }
-ATTENTION_FAMILY_AUTO = {"h3_eros": "veda", "h3_fl2va": "veda", "h3_fasth3_omni": "vsa"}
+ATTENTION_FAMILY_AUTO = {"h3_eros": "veda", "h3_fl2va": "veda", "h3_fasth3_omni": "vsa", "h3_fl2va_w4a8": "veda", "h3_fasth3_omni_w4a8": "vsa"}
 # The modes each family's manifest DECLARES (``attention_modes`` in native/manifests/<family>.json).
 # The core's H3 validator refuses an explicit mode outside the family's own list, by name
 # (``ipc_engine.cpp:558-566``), so the hybrid path must never hand it one. Z-290: the Studio offers
@@ -134,6 +134,8 @@ ATTENTION_FAMILY_MODES = {
     "h3_fasth3_omni": ("vsa",),
     "h3_fl2va": ("sdpa", "flash", "veda"),
     "h3_eros": ("sdpa", "flash", "veda"),
+    "h3_fasth3_omni_w4a8": ("vsa",),
+    "h3_fl2va_w4a8": ("sdpa", "flash", "veda"),
 }
 _ATTENTION = ATTENTION_DEFAULT
 # What the platform can run, filled in by the worker once it has probed the card (the gateway never
@@ -194,7 +196,7 @@ def attention_ran(family: str, frames: int | None = None) -> str:
     request nothing honours, and the job runs the platform's dense mode, as automatic would. The core's own report
     (``attention.ran``) still wins on the terminal event of a core job; this is the label before it exists.
     """
-    if family == "h3_fasth3_omni":
+    if family in ("h3_fasth3_omni", "h3_fasth3_omni_w4a8"):
         return "vsa"
     resolved = attention_for(family, frames)
     if resolved == "veda" and family.startswith("h3_"):

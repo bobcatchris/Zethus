@@ -41,8 +41,9 @@ import subprocess
 import time
 
 H3_FAMILY = "h3_fl2va"
-# the families whose hybrid handoff this module stages: FL2VA, the 10Eros NVFP4 export of it, and the FastH3 Omni student
-H3_HYBRID_FAMILIES = (H3_FAMILY, "h3_eros", "h3_fasth3_omni")
+# the families whose hybrid handoff this module stages: FL2VA, the 10Eros NVFP4 export of it, the FastH3 Omni student and the W4A8 exports of FL2VA and FastH3
+# (engine_bridge.H3_HYBRID_STAGE_FAMILIES says the same: this module is imported by engine_bridge, so it cannot read it at import time)
+H3_HYBRID_FAMILIES = (H3_FAMILY, "h3_eros", "h3_fasth3_omni", "h3_fl2va_w4a8", "h3_fasth3_omni_w4a8")
 
 # --- the reference engine's constants (models/minimax_h3/pipeline.py L36-L44) -----------
 AUDIO_SAMPLE_RATE = 32000
@@ -395,7 +396,7 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
     directory = staging.stage_dir(root, job_id)
     note = None if emit is None else (lambda message: emit({"event": "model_load",
                                                             "job_id": job_id, "phase": message}))
-    # the job's own family (h3_fl2va, h3_eros or h3_fasth3_omni): it decides the attention
+    # the job's own family (any of H3_HYBRID_FAMILIES): it decides the attention
     # default and the manifest's family field; the staged components themselves are
     # the same checkpoints for all of them (Qwen3-VL encoder, the two VAEs), so the fl2va
     # spec's file names serve all three

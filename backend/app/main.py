@@ -1606,7 +1606,7 @@ def check_inpaint(req: GenerateRequest, entry: dict | None) -> None:
 # Conditioning the rack may send (Z-051), and the families whose pipeline actually takes it. A family that
 # would silently ignore a last frame or a control clip refuses the request instead: a control that looks
 # accepted and does nothing is worse than one that says which checkpoints can use it.
-CONDITIONING_GUIDE = {"wan22", "h3_eros", "h3_fl2va", "ltx25_distilled", "ltx23_distilled", "sulphur"}
+CONDITIONING_GUIDE = {"wan22", "h3_eros", "h3_fl2va", "h3_fl2va_w4a8", "ltx25_distilled", "ltx23_distilled", "sulphur"}
 # The uncensored LTX checkpoints (2.5 and 2.3) run the same worker LTX pipeline as the distilled ones, which reads `image_end`
 # (engine_bridge: every `ltx*` family is handed the end picture), so they take a last frame too; they were left off the list when
 # it was written (owner msg-35). A control clip stays on the older list: nothing has judged one on them.
@@ -1614,8 +1614,8 @@ CONDITIONING_GUIDE = {"wan22", "h3_eros", "h3_fl2va", "ltx25_distilled", "ltx23_
 # slots were then explained as "reference-to-video". Its pipeline conditions on image_end like every H3 model (pipeline.generate), and the core's H3 validator
 # and the H3 hybrid pre-stage take a first and a last frame for it (ipc_engine.cpp, h3_hybrid.py), so it is on the list (owner msg-38); a clip with a last
 # frame on it has not been judged for quality on any card.
-CONDITIONING_IMAGE_END = {"wan22", "h3_eros", "h3_fl2va", "h3_fasth3_omni", "ltx25_distilled", "ltx23_distilled", "sulphur", "ltx25_uncensored", "ltx23_uncensored"}
-CONDITIONING_GUIDE_MASKED = {"h3_eros", "h3_fl2va"}      # builds its own masks; the others need a mask path
+CONDITIONING_IMAGE_END = {"wan22", "h3_eros", "h3_fl2va", "h3_fasth3_omni", "h3_fl2va_w4a8", "h3_fasth3_omni_w4a8", "ltx25_distilled", "ltx23_distilled", "sulphur", "ltx25_uncensored", "ltx23_uncensored"}
+CONDITIONING_GUIDE_MASKED = {"h3_eros", "h3_fl2va", "h3_fl2va_w4a8"}      # builds its own masks; the others need a mask path
 MAX_GUIDE_FRAMES = 64
 
 

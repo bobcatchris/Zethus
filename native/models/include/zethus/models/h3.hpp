@@ -61,6 +61,12 @@ const KeyRule& rule_for(Component c);
 // the time embedder). The six component ids and their key rules are FL2VA's: only the transformer's file differs.
 std::span<const FileSpec> eros_files() noexcept;
 
+// MiniMax H3 FL2VA as its W4A8 export ships it (engine family "h3_fl2va_w4a8", minimax_h3_fl2va_pruned_w4a8_mixed.safetensors): FL2VA's architecture and
+// FL2VA's other five files; the transformer's four big layers in every block are W4A8 (4-bit indices, E4M3 group scales, a codebook and row scales; the
+// file's header names them in _quantization_metadata) and its AdaLN is the curve table, grid 1025, rank 8. The six component ids and their key rules are
+// FL2VA's: only the transformer's file differs.
+std::span<const FileSpec> fl2va_w4a8_files() noexcept;
+
 // MiniMax H3 FastH3 Omni (engine family "h3_fasth3_omni"): the 8-step VSA student of the same architecture. Its
 // files are FL2VA's but for the transformer, and it ships no Veda predictor (VSA selects its tiles from the
 // attention's own pooled scores, so a predictor lookup would be a wrong-model load; engine_bridge.py says so beside
@@ -74,6 +80,10 @@ std::span<const ComponentSpec> fasth3_components() noexcept;
 const ComponentSpec* find_fasth3_component(std::string_view id) noexcept;
 // Five files, in the order engine_bridge.py's FAMILY_SPECS["h3_fasth3_omni"] lists them.
 std::span<const FileSpec> fasth3_omni_files() noexcept;
+// FastH3 Omni's W4A8 export (engine family "h3_fasth3_omni_w4a8", FastH3-Omni-8-Step-V1-pruned_rank8_w4a8_mixed.safetensors): the same five files but for the
+// transformer, whose four big layers per block are W4A8 and whose attention gate layer is int8; the 32 PDD heads, the curve table and the VSA contract are the
+// int8 file's. Five files, in the order engine_bridge.py's FAMILY_SPECS["h3_fasth3_omni_w4a8"] lists them.
+std::span<const FileSpec> fasth3_omni_w4a8_files() noexcept;
 // The transformer's rule is the PDD one ("H3_STRIP_WRAPPERS_PDD"); every other component is bound by the very
 // rule object FL2VA binds it with, because the two families load the same files.
 const KeyRule& fasth3_rule_for(Component c);

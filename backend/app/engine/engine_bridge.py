@@ -338,6 +338,54 @@ FAMILY_SPECS: dict[str, dict] = {
                          "guide2_scale": 3.5, "guide_phases": 2, "switch_threshold": 900},
         "features": {"prompt_enhancer": "ready", "rgba": "none", "inpaint": "none"},
     },
+    # The W4A8 exports of the two MiniMax H3 families (4-bit indices, E4M3 group scales, a codebook and row scales for the four big layers of every
+    # block; the 8-bit activations run on the card's int8 units). They come before the families whose tokens they contain ("fasth3_omni" is in
+    # "h3_fasth3_omni_w4a8"): resolve_family answers with the first family that has a token in the id.
+    "h3_fasth3_omni_w4a8": {
+        "label": "MiniMax H3 FastH3 Omni 8-Step 20B (W4A8 mixed)",
+        "matches": ("fasth3-omni-8-step-v1-pruned_rank8_w4a8_mixed", "h3_fasth3_omni_w4a8"),
+        "kind": "video",
+        "fps": 24.0,
+        "steps": 8,
+        "size_snap": 16,
+        "size_grid": 32,          # an even latent grid (16x VAE, 2x2 patches): sizes are served ROUNDED UP to multiples of 32, as the core route does (CORE_SIZE_SNAP); see served_size
+        "frame_formula": (17, 5),
+        "files": {
+            "transformer": "FastH3-Omni-8-Step-V1-pruned_rank8_w4a8_mixed.safetensors",
+            # as the int8 FastH3 Omni: a VSA student that ships no veda predictor bundle
+            "text_encoder": "Qwen3-VL-32B-Instruct/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+            "video_vae": "minimax_h3/minimax_h3_video_vae_int8_convrot.safetensors",
+            "audio_vae": "MiniMax-H3-audio_vae_fp32.safetensors",
+            "latent_upscaler": "minimax_h3/minimax_h3_latent_upscaler_3d_bf16.safetensors",
+        },
+        "gen_defaults": {"shift": 12.0, "audio_shift": 3.0, "solver": "euler",
+                         "guide_scale": 1.0, "guide_phases": 1},
+        "model_type": "minimax_h3_ref2va_pruned",
+        "audio_sample_rate": 32000,
+        "features": {"prompt_enhancer": "ready", "rgba": "none", "inpaint": "none"},
+    },
+    "h3_fl2va_w4a8": {
+        "label": "MiniMax H3 FL2VA 33B (W4A8 mixed + Veda)",
+        "matches": ("minimax_h3_fl2va_pruned_w4a8_mixed", "h3_fl2va_w4a8"),
+        "kind": "video",
+        "fps": 24.0,
+        "steps": 20,
+        "size_snap": 16,
+        "size_grid": 32,          # an even latent grid (16x VAE, 2x2 patches): sizes are served ROUNDED UP to multiples of 32, as the core route does (CORE_SIZE_SNAP); see served_size
+        "frame_formula": (17, 5),  # frames = 17n + 5
+        "files": {
+            "transformer": "minimax_h3_fl2va_pruned_w4a8_mixed.safetensors",
+            "veda_predictor": "minimax_h3/minimax_h3_t2va_veda_predictor_int8_convrot.safetensors",
+            "text_encoder": "Qwen3-VL-32B-Instruct/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+            "video_vae": "minimax_h3/minimax_h3_video_vae_int8_convrot.safetensors",
+            "audio_vae": "MiniMax-H3-audio_vae_fp32.safetensors",
+            "latent_upscaler": "minimax_h3/minimax_h3_latent_upscaler_3d_bf16.safetensors",
+        },
+        "gen_defaults": {"shift": 12.0, "solver": "euler", "guide_scale": 1.0, "guide_phases": 1},
+        "model_type": "minimax_h3_fl2va_pruned",
+        "audio_sample_rate": 32000,
+        "features": {"prompt_enhancer": "ready", "rgba": "none", "inpaint": "none"},
+    },
     "h3_eros": {
         "label": "MiniMax H3 FL2VA 33B (10Eros NVFP4-HQ + Veda)",
         "matches": ("10eros_max_h3_fl2va-nvfp4-hq",),
@@ -685,6 +733,12 @@ FOLDER_HINTS = {
 def family_features(family: str) -> dict:
     """Composer capability map of a family: every feature of ``_FEATURES_NONE`` with its state."""
     return {**_FEATURES_NONE, **FAMILY_SPECS[family].get("features", {})}
+
+
+# The FastH3 Omni student in each of its files: the int8 ConvRot one and the W4A8 one (same architecture, same PDD heads, same VSA attention, same sampler).
+FASTH3_FAMILIES = ("h3_fasth3_omni", "h3_fasth3_omni_w4a8")
+# The families whose hybrid handoff (the Qwen3-VL text encoder, the token tags, the noise tape, the post-stage) h3_hybrid stages: every MiniMax H3 family.
+H3_HYBRID_STAGE_FAMILIES = ("h3_fl2va", "h3_eros", "h3_fasth3_omni", "h3_fl2va_w4a8", "h3_fasth3_omni_w4a8")
 
 
 def resolve_family(model_id: str) -> str | None:
@@ -1093,12 +1147,14 @@ def _load_h3(family: str, load_note, loras=None) -> dict:
         # the Veda profile the RDNA3 fast paths are keyed on (rocm_tuning): same transformer weights,
         # sparse attention and the predictor it needs
         model_type = "minimax_h3_fl2va_veda"
+    elif veda and family == "h3_fl2va_w4a8":
+        model_type = "minimax_h3_fl2va_pruned_veda"  # the pruned FL2VA's Veda profile
     # the FastH3 Omni student is a Ref2VA PDD pruned model: the reference handler
     # (minimax_h3_handler.load_model) builds it reference_mode=True with pdd=True, the
     # distillation schedule PDD_NUM_STEPS/PDD_BLOCK_SIZE (32/4 - the "8" of the 8-step
     # student is the Euler SAMPLING step count, which gen_defaults carries), and
     # vsa=True from the model_def's fasth3 flag
-    fasth3 = family == "h3_fasth3_omni"
+    fasth3 = family in FASTH3_FAMILIES
     # Argon / ZCode-1: set offload.shared_state["_attention"] to match the loaded sparse wiring
     # so the Python worker actually runs the sparse Triton kernels (vsa/veda) rather than falling back to flash
     offload = prepare_environment()["offload"]
@@ -1345,6 +1401,8 @@ def _load_qwen21(family: str, load_note, loras=None) -> dict:
 _LOADERS = {
     "wan22": _load_wan22,
     "h3_eros": lambda note, *a, **kw: _load_h3("h3_eros", note, *a, **kw),
+    "h3_fl2va_w4a8": lambda note, *a, **kw: _load_h3("h3_fl2va_w4a8", note, *a, **kw),
+    "h3_fasth3_omni_w4a8": lambda note, *a, **kw: _load_h3("h3_fasth3_omni_w4a8", note, *a, **kw),
     "h3_fl2va": lambda note, *a, **kw: _load_h3("h3_fl2va", note, *a, **kw),
     "ltx25_uncensored": lambda note, *a, **kw: _load_ltx("ltx25_uncensored", note, *a, **kw),
     "ltx23_uncensored": lambda note, *a, **kw: _load_ltx("ltx23_uncensored", note, *a, **kw),
@@ -1661,6 +1719,7 @@ def image_planes_to_frames(result) -> list:
 _PREVIEW_TABLES = {
     "wan22": ("wan", "i2v_2_2"),
     "h3_eros": ("minimax_h3", None), "h3_fl2va": ("minimax_h3", None),
+    "h3_fl2va_w4a8": ("minimax_h3", None), "h3_fasth3_omni_w4a8": ("minimax_h3", None),
     "ltx25_uncensored": ("ltx2", "ltx2_22B"), "ltx23_uncensored": ("ltx2", "ltx2_22B"),
     "h3_fasth3_omni": ("minimax_h3", None),
     "ltx25_distilled": ("ltx2", "ltx2_22B"), "ltx23_distilled": ("ltx2", "ltx2_22B"), "sulphur": ("ltx2", "ltx2_22B"),
@@ -3387,7 +3446,7 @@ def hybrid_prestage(job: dict, *, emit, encode=None, flush=None, staging_root=No
     # the same Qwen3-VL text encoder, token tags and CPU noise tape, staged by
     # h3_hybrid for the FL2VA route and the FastH3 Omni route alike. A fasth3 job
     # falling through to the Z-110 text-only path would stage the wrong material.
-    if family in ("h3_fl2va", "h3_eros", "h3_fasth3_omni"):
+    if family in H3_HYBRID_STAGE_FAMILIES:
         from . import h3_hybrid
         return h3_hybrid.h3_prestage(job, emit=emit, encode=encode, flush=flush,
                                      conditions=conditions, staging_root=staging_root,
@@ -3561,12 +3620,12 @@ def core_text_wanted(family: str, hybrid_components, core_capabilities: dict | N
 
 
 CORE_H3_TEXT_CAPABILITY = "text.qwen3vl"    # IPC 1.4: the core advertises it when it can encode an H3 prompt itself (the Qwen3-VL layers)
-H3_CORE_TEXT_FAMILIES = ("h3_fl2va", "h3_eros", "h3_fasth3_omni")
+H3_CORE_TEXT_FAMILIES = ("h3_fl2va", "h3_eros", "h3_fasth3_omni", "h3_fl2va_w4a8", "h3_fasth3_omni_w4a8")
 # The owner's word of 2026-11-07 (msg-46, "default now"): for these families the core's own text encoder and clip decode are the default of a job that goes
 # to the core at all, whatever state the core's claim for the two stages is at (neither has a claim yet: both are measured, 26.4 s a clip, not judged). The
 # word covers the two stages; it does not promote a family to the core (that is the route table's entry and the judged run behind it), and ``=0`` still
 # keeps the worker's. Every other H3 family keeps the rule that an unjudged stage is an opt-in.
-H3_CORE_STAGE_DEFAULT_FAMILIES = ("h3_eros",)
+H3_CORE_STAGE_DEFAULT_FAMILIES = ("h3_eros", "h3_fl2va_w4a8", "h3_fasth3_omni_w4a8")
 
 
 def core_h3_text_setting() -> str | None:
@@ -4133,7 +4192,7 @@ def stamp_preset_record(result, job: dict):
 # route without an entry here is left to the core's own refusal.
 CORE_SIZE_SNAP = {
     "ltx25_distilled": 64, "ltx25_uncensored": 64,
-    "h3_fl2va": 32, "h3_eros": 32, "h3_fasth3_omni": 32,
+    "h3_fl2va": 32, "h3_eros": 32, "h3_fasth3_omni": 32, "h3_fl2va_w4a8": 32, "h3_fasth3_omni_w4a8": 32,
 }
 
 

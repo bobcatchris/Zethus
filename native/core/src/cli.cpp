@@ -1302,7 +1302,8 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
     }
   }
   for (const models::Manifest& m : engine.manifests) {
-    if (models::canonical_family(m.family) != "h3_fl2va" && models::canonical_family(m.family) != "h3_eros") continue;
+    const std::string_view veda_family = models::canonical_family(m.family);
+    if (veda_family != "h3_fl2va" && veda_family != "h3_eros" && veda_family != "h3_fl2va_w4a8") continue;
     const models::ManifestComponent* predictor = m.find("veda_predictor");
     if (predictor == nullptr) continue;
     if (const std::optional<fs::path> bundle = models::locate_checkpoint(engine.checkpoint_root, predictor->path)) {
@@ -1331,7 +1332,7 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
   // module, and a backend that lacks one of the operations it is built from refuses the job by that operation's name when the module is
   // made. The family declares no dense mode, so `auto` is VSA for it (the engine resolves that, not the module's advice).
   for (const models::Manifest& m : engine.manifests) {
-    if (models::canonical_family(m.family) != "h3_fasth3_omni") continue;
+    if (models::canonical_family(m.family) != "h3_fasth3_omni" && models::canonical_family(m.family) != "h3_fasth3_omni_w4a8") continue;
     engine.h3_vsa_attention = h3::make_vsa_factory(h3::VsaOptions{});
     if (!quiet) {
       err << "[core] H3 sparse attention (h3_fasth3_omni): VSA, no file; the family's one mode, so 'auto' runs it\n";

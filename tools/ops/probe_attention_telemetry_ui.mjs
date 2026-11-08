@@ -252,13 +252,13 @@ const bridgePy = readSrc(path.join(root, "backend", "app", "engine", "engine_bri
 check(
   "the loader forces vsa for the FastH3 student, as the panel's table says",
   /if fasth3:\s*\n\s*offload\.shared_state\["_attention"\] = "vsa"/.test(bridgePy) &&
-    JSON.stringify(Object.entries(lib.ATTENTION_CHOICE_FORCED)) === JSON.stringify([["h3_fasth3_omni", "vsa"]]),
+    JSON.stringify(Object.entries(lib.ATTENTION_CHOICE_FORCED)) === JSON.stringify([["h3_fasth3_omni", "vsa"], ["h3_fasth3_omni_w4a8", "vsa"]]),
   JSON.stringify(lib.ATTENTION_CHOICE_FORCED)
 );
 check(
   "the loader takes the sparse wiring only for veda, which the panel's list mirrors",
   /veda = config\.attention_for\(family\) == "veda"/.test(bridgePy) &&
-    JSON.stringify(lib.H3_SPARSE_ONLY_BY_VEDA) === JSON.stringify(["h3_eros", "h3_fl2va"]),
+    JSON.stringify(lib.H3_SPARSE_ONLY_BY_VEDA) === JSON.stringify(["h3_eros", "h3_fl2va", "h3_fl2va_w4a8"]),
   JSON.stringify(lib.H3_SPARSE_ONLY_BY_VEDA)
 );
 check(

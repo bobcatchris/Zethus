@@ -1781,6 +1781,8 @@ ZT_TEST(ipc_engine, the_h3_text_stage_is_advertised_by_a_core_that_carries_an_h3
   ZT_CHECK(has_core_h3_text_stage("h3_fl2va"));
   ZT_CHECK(has_core_h3_text_stage("h3_eros"));
   ZT_CHECK(has_core_h3_text_stage("h3_fasth3_omni"));
+  ZT_CHECK(has_core_h3_text_stage("h3_fl2va_w4a8"));  // and the W4A8 exports of FL2VA and FastH3 Omni
+  ZT_CHECK(has_core_h3_text_stage("h3_fasth3_omni_w4a8"));
   ZT_CHECK(!has_core_h3_text_stage("ltx25_distilled"));
   ZT_CHECK(!has_core_h3_text_stage("conformance"));
   ZT_CHECK(!has_core_h3_text_stage(""));
@@ -2057,6 +2059,8 @@ ZT_TEST(ipc_engine, the_h3_decode_stage_is_advertised_by_a_core_that_carries_an_
   ZT_CHECK(has_core_h3_decode_stage("h3_fl2va"));
   ZT_CHECK(has_core_h3_decode_stage("h3_eros"));
   ZT_CHECK(has_core_h3_decode_stage("h3_fasth3_omni"));
+  ZT_CHECK(has_core_h3_decode_stage("h3_fl2va_w4a8"));
+  ZT_CHECK(has_core_h3_decode_stage("h3_fasth3_omni_w4a8"));
   ZT_CHECK(!has_core_h3_decode_stage("ltx25_distilled"));
   ZT_CHECK(!has_core_h3_decode_stage("conformance"));
   ZT_CHECK(!has_core_h3_decode_stage(""));

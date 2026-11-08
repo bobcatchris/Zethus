@@ -60,13 +60,15 @@ expected_grids = {                      # what the owner-facing documentation sa
     "h3_eros": (17, 5, 22, 24.0),
     "h3_fl2va": (17, 5, 22, 24.0),
     "h3_fasth3_omni": (17, 5, 22, 24.0),   # the same 8-step H3 family, pruned transformer
+    "h3_fl2va_w4a8": (17, 5, 22, 24.0),    # FL2VA's W4A8 export: the same grid
+    "h3_fasth3_omni_w4a8": (17, 5, 22, 24.0),  # the FastH3 student's W4A8 export: the same grid
     "ltx25_distilled": (8, 1, 17, 24.0),
     "ltx25_uncensored": (8, 1, 17, 24.0),  # the same 2.5 family, Q6_K transformer
     "ltx23_distilled": (8, 1, 17, 24.0),
     "ltx23_uncensored": (8, 1, 17, 24.0),  # the same 2.3 family, Q6_K transformer
     "sulphur": (8, 1, 17, 24.0),
 }
-check(set(videos) == set(expected_grids), "the video families are the nine the Composer knows", str(sorted(videos)))
+check(set(videos) == set(expected_grids), "the video families are the eleven the Composer knows", str(sorted(videos)))
 snaps: dict[str, dict[str, int]] = {}
 for family in sorted(videos):
     clip = eb.clip_spec(family)
@@ -99,6 +101,8 @@ ENVELOPE_SECONDS = {
     "h3_eros": (1, 2, 3, 5),
     "h3_fl2va": (1, 2, 3, 5),
     "h3_fasth3_omni": (5, 7, 10),
+    "h3_fl2va_w4a8": (1, 2, 3, 5),
+    "h3_fasth3_omni_w4a8": (5, 7, 10),
     "ltx25_distilled": (5, 10, 15, 20, 25, 30),
     "ltx25_uncensored": (5, 10, 15, 20, 25, 30),
     "ltx23_distilled": (5, 10, 15, 20, 25, 30),
@@ -132,6 +136,8 @@ check(rows["h3_fl2va"] == rows["h3_eros"],
       "the two base H3 families share the grid and the envelope", str(rows["h3_fl2va"]))
 check(rows["h3_fasth3_omni"] == [124, 175, 243],
       "FastH3 Omni: the 5-10 s envelope is 124 / 175 / 243 frames", str(rows["h3_fasth3_omni"]))
+check(rows["h3_fl2va_w4a8"] == rows["h3_eros"] and rows["h3_fasth3_omni_w4a8"] == rows["h3_fasth3_omni"],
+      "the W4A8 exports offer the rows of the family they export")
 check(all((f - 5) % 17 == 0 for f in rows["h3_eros"] + rows["h3_fasth3_omni"]),
       "every H3 row satisfies the reference pipeline's own rule: (frames - 5) % 17 == 0")
 for family in ("ltx25_uncensored", "ltx23_distilled", "ltx23_uncensored"):

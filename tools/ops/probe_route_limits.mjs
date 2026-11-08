@@ -167,9 +167,9 @@ check("the H3 validator takes them through their staged latents instead",
   /if \(spec\.image_start && !staged_by_path\(spec\.first_frame_latent\)\)/.test(core) &&
   /if \(spec\.image_end && !staged_by_path\(spec\.end_frame_latent\)\)/.test(core));
 
-// The module's set is read back out of `is_h3_family` and `is_fasth3_family` (`ipc_engine.cpp:99`/`:101`), so a
+// The module's set is read back out of `is_h3_family`, `is_fasth3_family` and `is_curve_family` (one line each in `ipc_engine.cpp`), so a
 // third H3 family added to the core reds this pin instead of silently being treated as a two-stage one.
-const h3Fns = core.match(/bool is_(?:fasth3|h3)_family\(std::string_view family\) \{[^\n]*\}/g) ?? [];
+const h3Fns = core.match(/bool is_(?:fasth3|curve|h3)_family\(std::string_view family\) \{[^\n]*\}/g) ?? [];
 const h3Names = [...new Set(h3Fns.flatMap((fn) => [...fn.matchAll(/canonical_family\(family\) == "([a-z0-9_]+)"/g)].map((x) => x[1])))].sort();
 check("the module's H3 set is the core's is_h3_family",
   h3Names.length > 0 && show([...H3_VALIDATOR_FAMILIES].sort()) === show(h3Names),

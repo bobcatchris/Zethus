@@ -739,6 +739,27 @@ ManifestFamilyFields h3_eros_family_fields() {
   return f;
 }
 
+// The W4A8 exports: the int8 family's declarations with the transformer's own quantization (a W4A8 layer is an int8 ConvRot layer whose rows are formed
+// from 4-bit indices, so the operators the native transformer runs on are the int8 family's; the file's contract is what states the rest).
+ManifestFamilyFields h3_fl2va_w4a8_family_fields() {
+  ManifestFamilyFields f = h3_fl2va_family_fields();
+  f.quant = {{"transformer", "w4a8"}, {"veda_predictor", "int8_convrot"}, {"text_encoder", "nvfp4_awq"},
+             {"video_vae", "int8_convrot"}, {"audio_vae", "fp32"},          {"latent_upscaler", "bf16"}};
+  f.min_abi = "1.20";  // the DEQUANT_W4A8 operation (a backend without it forms the rows on the host)
+  return f;
+}
+
+ManifestFamilyFields h3_fasth3_omni_w4a8_family_fields() {
+  ManifestFamilyFields f = h3_fasth3_omni_family_fields();
+  f.quant = {{"transformer", "w4a8"},
+             {"text_encoder", "nvfp4_awq"},
+             {"video_vae", "int8_convrot"},
+             {"audio_vae", "fp32"},
+             {"latent_upscaler", "bf16"}};
+  f.min_abi = "1.20";
+  return f;
+}
+
 // FastH3 Omni's section 7.3 declarations. The clip grid, snap, rates and the two flow shifts are the engine's family
 // table (engine_bridge.py FAMILY_SPECS["h3_fasth3_omni"]: 24 fps, snap 16, frames 17 k + 5, shift 12, audio shift 3,
 // 8 steps, one guide phase, Euler) and the reference's own audio constant; the schedule is minimax_h3/pipeline.py's
@@ -852,6 +873,18 @@ FileList h3_eros_file_list() {
   return out;
 }
 
+FileList h3_fl2va_w4a8_file_list() {
+  FileList out;
+  for (const h3::FileSpec& f : h3::fl2va_w4a8_files()) out.emplace_back(f.id, f.path);
+  return out;
+}
+
+FileList h3_fasth3_w4a8_file_list() {
+  FileList out;
+  for (const h3::FileSpec& f : h3::fasth3_omni_w4a8_files()) out.emplace_back(f.id, f.path);
+  return out;
+}
+
 FileList h3_fasth3_file_list() {
   FileList out;
   for (const h3::FileSpec& f : h3::fasth3_omni_files()) out.emplace_back(f.id, f.path);
@@ -871,16 +904,19 @@ std::vector<FamilyComponent> h3_fasth3_component_list() {
   return out;
 }
 
-constexpr std::array<std::string_view, 5> kKnownFamilies = {"ltx25_distilled", "h3_fl2va", "h3_fasth3_omni", "ltx25_uncensored", "h3_eros"};
+constexpr std::array<std::string_view, 7> kKnownFamilies = {"ltx25_distilled", "h3_fl2va",  "h3_fasth3_omni",     "ltx25_uncensored",
+                                                           "h3_eros",         "h3_fl2va_w4a8", "h3_fasth3_omni_w4a8"};
 
 const FamilyKit* kit_for(std::string_view family) {
-  static const std::array<FamilyKit, 5> kits{{
+  static const std::array<FamilyKit, 7> kits{{
       {kKnownFamilies[0], &ltx25_distilled_family_fields, &ltx25_file_list, &ltx25_rule, &ltx25_component_list},
       {kKnownFamilies[1], &h3_fl2va_family_fields, &h3_file_list, &h3_rule, &h3_component_list},
       {kKnownFamilies[2], &h3_fasth3_omni_family_fields, &h3_fasth3_file_list, &h3_fasth3_rule, &h3_fasth3_component_list},
       {kKnownFamilies[3], &ltx25_uncensored_family_fields, &ltx25_uncensored_file_list, &ltx25_uncensored_rule,
        &ltx25_uncensored_component_list},
       {kKnownFamilies[4], &h3_eros_family_fields, &h3_eros_file_list, &h3_rule, &h3_component_list},
+      {kKnownFamilies[5], &h3_fl2va_w4a8_family_fields, &h3_fl2va_w4a8_file_list, &h3_rule, &h3_component_list},
+      {kKnownFamilies[6], &h3_fasth3_omni_w4a8_family_fields, &h3_fasth3_w4a8_file_list, &h3_fasth3_rule, &h3_fasth3_component_list},
   }};
   const std::string_view key = canonical_family(family);
   for (const FamilyKit& kit : kits) {
@@ -957,6 +993,14 @@ Result<Manifest> seed_h3_fasth3_omni(const fs::path& root, bool with_file_digest
 
 Result<Manifest> seed_h3_eros(const fs::path& root, bool with_file_digest, const ProgressFn& progress) {
   return seed_manifest("h3_eros", root, with_file_digest, progress);
+}
+
+Result<Manifest> seed_h3_fl2va_w4a8(const fs::path& root, bool with_file_digest, const ProgressFn& progress) {
+  return seed_manifest("h3_fl2va_w4a8", root, with_file_digest, progress);
+}
+
+Result<Manifest> seed_h3_fasth3_omni_w4a8(const fs::path& root, bool with_file_digest, const ProgressFn& progress) {
+  return seed_manifest("h3_fasth3_omni_w4a8", root, with_file_digest, progress);
 }
 
 std::vector<ComponentVerdict> verify_manifest(const Manifest& manifest, const fs::path& root, bool with_file_digest,

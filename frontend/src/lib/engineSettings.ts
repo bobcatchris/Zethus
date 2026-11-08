@@ -287,6 +287,8 @@ export const ATTENTION_FAMILY_AUTO: Readonly<Record<string, string>> = {
   h3_eros: "veda",
   h3_fl2va: "veda",
   h3_fasth3_omni: "vsa",
+  h3_fl2va_w4a8: "veda",
+  h3_fasth3_omni_w4a8: "vsa",
 };
 
 /** The backend the worker would pick for a family on this machine, as `config.attention_for` does. */
@@ -332,10 +334,11 @@ export const NATIVE_AUTO_SPARSE: Readonly<Record<string, string>> = {
  */
 export const ATTENTION_CHOICE_FORCED: Readonly<Record<string, string>> = {
   h3_fasth3_omni: "vsa",
+  h3_fasth3_omni_w4a8: "vsa",
 };
 
 /** Families whose legacy loader takes the sparse path only when the choice is exactly Veda (see above). */
-export const H3_SPARSE_ONLY_BY_VEDA: readonly string[] = ["h3_eros", "h3_fl2va"];
+export const H3_SPARSE_ONLY_BY_VEDA: readonly string[] = ["h3_eros", "h3_fl2va", "h3_fl2va_w4a8"];
 
 /**
  * The attention modes each family's native manifest declares (`attention_modes` in
@@ -356,6 +359,9 @@ export const H3_SPARSE_ONLY_BY_VEDA: readonly string[] = ["h3_eros", "h3_fl2va"]
 export const CORE_DECLARED_ATTENTION: Readonly<Record<string, readonly string[]>> = {
   h3_fl2va: ["sdpa", "flash", "veda"],
   h3_fasth3_omni: ["vsa"],
+  h3_eros: ["sdpa", "flash", "veda"],
+  h3_fl2va_w4a8: ["sdpa", "flash", "veda"],
+  h3_fasth3_omni_w4a8: ["vsa"],
   ltx25_distilled: ["sdpa"],
   ltx25_uncensored: ["sdpa"],
 };
@@ -374,7 +380,13 @@ export const HYBRID_CLAMPED_ATTENTION: readonly string[] = ["veda", "vsa"];
  * chips an LTX family cannot run, which is the defect the row was filed for. The probe pins this set against
  * `H3_VALIDATOR_FAMILIES` so a family that gains the clamp has to be added here.
  */
-export const HYBRID_CLAMP_FAMILIES: ReadonlySet<string> = new Set(["h3_fl2va", "h3_fasth3_omni"]);
+export const HYBRID_CLAMP_FAMILIES: ReadonlySet<string> = new Set([
+  "h3_fl2va",
+  "h3_fasth3_omni",
+  "h3_eros",
+  "h3_fl2va_w4a8",
+  "h3_fasth3_omni_w4a8",
+]);
 
 /**
  * True when this family's core declares no such mode and nothing clamps the choice before it, so picking it

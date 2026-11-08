@@ -1777,6 +1777,47 @@ def section_z197_c1() -> None:
           _json.dumps([r.get('evicted') for r in receipts]))
     shutil.rmtree(sweep_root, ignore_errors=True)
 
+def section_w4a8_families() -> None:
+    """N, the W4A8 exports: two more families, each its own, resolved by its own file and never taken for the int8 family it exports.
+
+    ``resolve_family`` answers with the first family that has a token in the id, and "fasth3_omni" is inside "h3_fasth3_omni_w4a8", so the W4A8 specs
+    come first in the table; the hybrid list in ``h3_hybrid`` (which engine_bridge imports, so it cannot read engine_bridge's at import time) is the
+    list engine_bridge names; both W4A8 families have the attention their int8 twins have.
+    """
+    from app import config
+    from app.engine import engine_bridge as eb, h3_hybrid
+
+    stems = {
+        "minimax_h3_fl2va_pruned_w4a8_mixed": "h3_fl2va_w4a8",
+        "FastH3-Omni-8-Step-V1-pruned_rank8_w4a8_mixed": "h3_fasth3_omni_w4a8",
+        "h3_fl2va_w4a8": "h3_fl2va_w4a8",
+        "h3_fasth3_omni_w4a8": "h3_fasth3_omni_w4a8",
+        "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot": "h3_fasth3_omni",
+        "h3_fasth3_omni": "h3_fasth3_omni",
+        "MiniMax-H3-FL2VA_int8_convrot": "h3_fl2va",
+        "10Eros_Max_H3_FL2VA-NVFP4-HQ": "h3_eros",
+    }
+    for stem, family in stems.items():
+        got = eb.resolve_family(stem)
+        check(f"{stem} is {family}", got == family, str(got))
+    check("the two W4A8 specs name the transformer files the manifests name",
+          eb.FAMILY_SPECS["h3_fl2va_w4a8"]["files"]["transformer"] == "minimax_h3_fl2va_pruned_w4a8_mixed.safetensors"
+          and eb.FAMILY_SPECS["h3_fasth3_omni_w4a8"]["files"]["transformer"] == "FastH3-Omni-8-Step-V1-pruned_rank8_w4a8_mixed.safetensors")
+    check("the hybrid handoff list of h3_hybrid is the one engine_bridge names",
+          tuple(h3_hybrid.H3_HYBRID_FAMILIES) == tuple(eb.H3_HYBRID_STAGE_FAMILIES),
+          f"{h3_hybrid.H3_HYBRID_FAMILIES} vs {eb.H3_HYBRID_STAGE_FAMILIES}")
+    check("every family that takes the core's text stage takes the hybrid handoff",
+          set(eb.H3_CORE_TEXT_FAMILIES) <= set(eb.H3_HYBRID_STAGE_FAMILIES))
+    check("FastH3 Omni in either file is the FastH3 student", eb.FASTH3_FAMILIES == ("h3_fasth3_omni", "h3_fasth3_omni_w4a8"))
+    check("each W4A8 family has the attention of its int8 twin",
+          config.ATTENTION_FAMILY_AUTO["h3_fl2va_w4a8"] == config.ATTENTION_FAMILY_AUTO["h3_fl2va"]
+          and config.ATTENTION_FAMILY_AUTO["h3_fasth3_omni_w4a8"] == config.ATTENTION_FAMILY_AUTO["h3_fasth3_omni"]
+          and config.ATTENTION_FAMILY_MODES["h3_fl2va_w4a8"] == config.ATTENTION_FAMILY_MODES["h3_fl2va"]
+          and config.ATTENTION_FAMILY_MODES["h3_fasth3_omni_w4a8"] == config.ATTENTION_FAMILY_MODES["h3_fasth3_omni"])
+    check("the FastH3 W4A8 student's attention is VSA whatever is picked, like its int8 twin",
+          config.attention_ran("h3_fasth3_omni_w4a8") == config.attention_ran("h3_fasth3_omni") == "vsa")
+
+
 def section_z290_attention() -> None:
     """M, Z-290: an explicit attention mode the family does not declare never reaches the core.
 
@@ -1842,6 +1883,7 @@ def main() -> int:
     section_z241_staging_release()
     section_z197_c1()
     section_z290_attention()
+    section_w4a8_families()
     failed = [r for r in results if not r["pass"]]
     RECEIPTS.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")

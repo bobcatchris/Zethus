@@ -47,9 +47,9 @@ import { cn } from "@/lib/utils";
 /** Families whose pipeline takes the rack's payload (mirrors CONDITIONING_* in backend/app/main.py). */
 // The uncensored LTX checkpoints run the same worker LTX pipeline as the distilled ones, which takes a last frame; a control clip
 // stays on the older list (nothing has judged one on them). The gateway's CONDITIONING_IMAGE_END is the same list.
-const END_FAMILIES = new Set(["wan22", "h3_eros", "h3_fl2va", "h3_fasth3_omni", "ltx25_distilled", "ltx23_distilled", "sulphur", "ltx25_uncensored", "ltx23_uncensored"]);
-const GUIDE_FAMILIES = new Set(["wan22", "h3_eros", "h3_fl2va", "ltx25_distilled", "ltx23_distilled", "sulphur"]);
-const MASKED_FAMILIES = new Set(["h3_eros", "h3_fl2va"]);
+const END_FAMILIES = new Set(["wan22", "h3_eros", "h3_fl2va", "h3_fasth3_omni", "h3_fl2va_w4a8", "h3_fasth3_omni_w4a8", "ltx25_distilled", "ltx23_distilled", "sulphur", "ltx25_uncensored", "ltx23_uncensored"]);
+const GUIDE_FAMILIES = new Set(["wan22", "h3_eros", "h3_fl2va", "h3_fl2va_w4a8", "ltx25_distilled", "ltx23_distilled", "sulphur"]);
+const MASKED_FAMILIES = new Set(["h3_eros", "h3_fl2va", "h3_fl2va_w4a8"]);
 
 export interface ConditioningRackProps {
   /** The engine family of the selected checkpoint, or null while the catalogue has not loaded. */
@@ -383,7 +383,7 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
         </p>
       )}
 
-      {family === "h3_fasth3_omni" && takesFrames && (
+      {(family === "h3_fasth3_omni" || family === "h3_fasth3_omni_w4a8") && takesFrames && (
         <p className="deck-note" role="note" data-rack-omni-frames>
           FastH3 Omni learned from reference pictures. A first or last frame on it is handed to the C++ engine as a
           staged picture, and neither has been judged for quality on this card yet: look at the clip before you

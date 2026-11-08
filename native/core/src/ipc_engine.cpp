@@ -100,14 +100,14 @@ std::optional<Resolved> resolve(const EngineConfig& config, std::string_view id)
 // job for it is refused for that reason rather than run through another family's pipeline. Both families a manifest
 // describes today have one: the LTX 2.5 distilled two-stage pipeline and, since IPC 1.2, the two MiniMax H3 families, FL2VA
 // and FastH3 Omni (the transformer and the sampler; the text encoder, noise tape and VAEs are the gateway's stages around them).
-bool is_fasth3_family(std::string_view family) { return models::canonical_family(family) == "h3_fasth3_omni"; }
+// FastH3 Omni, in either of its files: the int8 ConvRot one and the W4A8 one (one student: the same blocks, PDD heads, VSA attention and sampler).
+bool is_fasth3_family(std::string_view family) { return models::canonical_family(family) == "h3_fasth3_omni" || models::canonical_family(family) == "h3_fasth3_omni_w4a8"; }
 
-// 10Eros NVFP4-HQ: FL2VA's architecture and sampler on an NVFP4 transformer whose AdaLN is a curve table (rank 16, grid 4097).
-bool is_eros_family(std::string_view family) { return models::canonical_family(family) == "h3_eros"; }
+// FL2VA's architecture and sampler on a transformer whose AdaLN is a curve table: the 10Eros NVFP4-HQ export (rank 16, grid 4097) and the W4A8 export of
+// the pruned FL2VA (rank 8, grid 1025). The table's own shape says the grid and the rank of the file (h3::curve_transformer_dims).
+bool is_curve_family(std::string_view family) { return models::canonical_family(family) == "h3_eros" || models::canonical_family(family) == "h3_fl2va_w4a8"; }
 
-bool is_h3_family(std::string_view family) {
-  return models::canonical_family(family) == "h3_fl2va" || is_fasth3_family(family) || is_eros_family(family);
-}
+bool is_h3_family(std::string_view family) { return models::canonical_family(family) == "h3_fl2va" || is_fasth3_family(family) || is_curve_family(family); }
 
 bool has_native_pipeline(std::string_view family) {
   const std::string_view canonical = models::canonical_family(family);
@@ -1811,7 +1811,7 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
   // FL2VA's is the Veda module behind its predictor bundle.
   const bool fasth3 = is_fasth3_family(job->model.family);
   h3::TransformerDims transformer_dims = fasth3 ? h3::fasth3_transformer_dims() : h3::TransformerDims{};
-  if (is_eros_family(job->model.family)) {
+  if (is_curve_family(job->model.family)) {
     // the curve table's own shape says the grid and the rank of this export; the file is opened for its header only
     Result<SafetensorsFile> header = SafetensorsFile::open(*transformer);
     if (!header) {
@@ -1820,7 +1820,7 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
     }
     Result<h3::TransformerDims> curve = h3::curve_transformer_dims(header.value());
     if (!curve) {
-      fail("the checkpoint of component 'transformer' is not an Eros transformer: " + curve.error().message);
+      fail("the checkpoint of component 'transformer' is not a curve-table transformer: " + curve.error().message);
       return;
     }
     transformer_dims = std::move(curve).value();

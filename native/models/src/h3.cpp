@@ -38,6 +38,16 @@ constexpr std::array<FileSpec, 6> kErosFiles{{
     {"latent_upscaler", "minimax_h3/minimax_h3_latent_upscaler_3d_bf16.safetensors"},
 }};
 
+// engine_bridge.py FAMILY_SPECS["h3_fl2va_w4a8"]["files"], in its order: FL2VA's list with the W4A8 transformer in the first place.
+constexpr std::array<FileSpec, 6> kFl2vaW4a8Files{{
+    {"transformer", "minimax_h3_fl2va_pruned_w4a8_mixed.safetensors"},
+    {"veda_predictor", "minimax_h3/minimax_h3_t2va_veda_predictor_int8_convrot.safetensors"},
+    {"text_encoder", "Qwen3-VL-32B-Instruct/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"},
+    {"video_vae", "minimax_h3/minimax_h3_video_vae_int8_convrot.safetensors"},
+    {"audio_vae", "MiniMax-H3-audio_vae_fp32.safetensors"},
+    {"latent_upscaler", "minimax_h3/minimax_h3_latent_upscaler_3d_bf16.safetensors"},
+}};
+
 // FastH3 Omni: the same six ids (so the component table indexes by the same enum), the predictor not shipped, and
 // the transformer bound by the PDD branch of the reference's _strip_wrappers.
 constexpr std::array<ComponentSpec, 6> kFasth3Components{{
@@ -53,6 +63,15 @@ constexpr std::array<ComponentSpec, 6> kFasth3Components{{
 // text encoder, the two VAEs and the latent upscaler it shares with FL2VA. There is no predictor entry.
 constexpr std::array<FileSpec, 5> kFasth3Files{{
     {"transformer", "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot.safetensors"},
+    {"text_encoder", "Qwen3-VL-32B-Instruct/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"},
+    {"video_vae", "minimax_h3/minimax_h3_video_vae_int8_convrot.safetensors"},
+    {"audio_vae", "MiniMax-H3-audio_vae_fp32.safetensors"},
+    {"latent_upscaler", "minimax_h3/minimax_h3_latent_upscaler_3d_bf16.safetensors"},
+}};
+
+// engine_bridge.py FAMILY_SPECS["h3_fasth3_omni_w4a8"]["files"]: kFasth3Files with the W4A8 transformer.
+constexpr std::array<FileSpec, 5> kFasth3W4a8Files{{
+    {"transformer", "FastH3-Omni-8-Step-V1-pruned_rank8_w4a8_mixed.safetensors"},
     {"text_encoder", "Qwen3-VL-32B-Instruct/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"},
     {"video_vae", "minimax_h3/minimax_h3_video_vae_int8_convrot.safetensors"},
     {"audio_vae", "MiniMax-H3-audio_vae_fp32.safetensors"},
@@ -265,6 +284,8 @@ std::span<const FileSpec> fl2va_files() noexcept { return kFl2vaFiles; }
 
 std::span<const FileSpec> eros_files() noexcept { return kErosFiles; }
 
+std::span<const FileSpec> fl2va_w4a8_files() noexcept { return kFl2vaW4a8Files; }
+
 const ComponentSpec* find_component(std::string_view id) noexcept {
   for (const ComponentSpec& c : kComponents) {
     if (c.id == id) return &c;
@@ -289,6 +310,8 @@ const ComponentSpec* find_fasth3_component(std::string_view id) noexcept {
 }
 
 std::span<const FileSpec> fasth3_omni_files() noexcept { return kFasth3Files; }
+
+std::span<const FileSpec> fasth3_omni_w4a8_files() noexcept { return kFasth3W4a8Files; }
 
 const KeyRule& fasth3_rule_for(Component c) {
   static const KeyRule pdd = KeyRule::function("H3_STRIP_WRAPPERS_PDD", &strip_wrappers_pdd);

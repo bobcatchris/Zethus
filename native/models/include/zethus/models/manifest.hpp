@@ -114,6 +114,11 @@ ManifestFamilyFields h3_fasth3_omni_family_fields();
 // quantization named nvfp4. The files and the key rules are FL2VA's but for the transformer's file (see h3.hpp, eros_files()).
 ManifestFamilyFields h3_eros_family_fields();
 
+// The W4A8 exports of the two MiniMax H3 families: FL2VA's declarations and FastH3 Omni's with the transformer's quantization named w4a8 (the files and the key
+// rules are those of the int8 family but for the transformer's file; see h3.hpp, fl2va_w4a8_files() and fasth3_omni_w4a8_files()).
+ManifestFamilyFields h3_fl2va_w4a8_family_fields();
+ManifestFamilyFields h3_fasth3_omni_w4a8_family_fields();
+
 struct Manifest {
   std::string schema = kManifestSchema;
   std::string family;
@@ -189,6 +194,10 @@ Result<Manifest> seed_h3_fasth3_omni(const std::filesystem::path& root, bool wit
 
 // Measures the six MiniMax H3 Eros files under root (see h3.hpp): FL2VA's set with the NVFP4-HQ transformer.
 Result<Manifest> seed_h3_eros(const std::filesystem::path& root, bool with_file_digest, const ProgressFn& progress = {});
+
+// Measures the six (FL2VA) or five (FastH3 Omni) files of a W4A8 export under root (see h3.hpp).
+Result<Manifest> seed_h3_fl2va_w4a8(const std::filesystem::path& root, bool with_file_digest, const ProgressFn& progress = {});
+Result<Manifest> seed_h3_fasth3_omni_w4a8(const std::filesystem::path& root, bool with_file_digest, const ProgressFn& progress = {});
 
 enum class Verdict { Match, Mismatch, Missing, Failed };
 
