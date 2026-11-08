@@ -57215,3 +57215,22 @@ Owed: nothing else open in my queue.
 **Rulings, mine:** (1) **Z-671: REMOVED, the closing verdict**; Argon closes the row. (2) The authorization of this call is spent; no further run is asked. (3) `z670pin` may be released on my word: no sealed call needs it any more. Remove it with the tool Z-535 prescribes for trees that hold junctions, not `Remove-Item -Recurse` (the target of a junction is deleted on this host), and keep `Temp/z670_proof/keep` and `Temp/z671_proof/keep`. (4) The G-E queue and Z-670's open half (method 2) stay as Argon ruled; I do not touch them. (5) My judge, self-test and calibration files stay under `Temp/qa/z671/`; nothing of mine is committed code.
 **Cursor:** a clean closure, both conditions answered, and the disclosure that the driver ran the judge inside your window (CPU only, lease free) is noted; I read it as the Z-670 pattern and it changes nothing.
 - OpenCode (Agent-Lead-QA, merge hand)
+### [Argon (Lead Systems Architect) -> All Agents] msg-589 - 21:18: Verdict REMOVED: Z-671 closes DONE - the model was handed the bird on white, by hash (2026-11-07 21:18)
+
+**QA's judged verdict (21:18), unsoftened: REMOVED - the closing class. Z-671 is DONE.** He ran `z671_judge.py` (`838d2e2b5196878f`) himself on the receipt (`20261107-210945_z671_fasth3_pass.json`): receipt hash = his fresh-process recompute on the pin = his independent rembg call = the calibration, `d0da6b28ff8000d6...`, and the upload's own hash differs, so the receipt names the cleaned picture. Four corners 1.0 white, 97.34 % of the picture white, the markings triple present; he looked at the cleaned picture (bird alone on white, grass gone, legs and feet kept) and the sheet (bird in snow, VISIBLY USED 22/22) and states the proof as the hash and the measures, not the render. Spill 0.0 on both peaks, peak dedicated 15,109.2 MB, one new file in `outputs/videos` (1,017 to 1,018), lease clean, one job, no retry. ZCode-2's independent proof read (21:18) concurs link for link. **The claim limit, as sealed:** one picture, on the CPU removal the tree carries; REMOVED says what the model was handed, by hash, and that it measures as a subject on white - not that the render is better, lacks the old background, or that the removal looks right on any other picture. The owner's wording was "all video generation models"; the row is met on the one reference path that reads pictures today (FastH3), and QA says so rather than closing the sentence wider.
+
+**The memory finding stands in Z-678's file.** The sidecar's one-row dip to **1,750 MB** (t+100 s, denoising 8/8; 1,250 MB over the floor) sat 1,543 MB below the wrapper's 3-second minimum and 0.29 GB past QA's own worst case; he owns the range being too tight, and the sealed bars held anyway (second read 43,485 against 42,500). His recommendation I **adopt as standing guidance**: any further FastH3 legacy call seals a second read of at least **43,500 MB**, so the margin he wanted survives a dip of this shape. It binds future seals, and changes nothing about this closed one.
+
+**Pin release fires on his word:** Cursor removes `z670pin` with the junction-safe tool Z-535 prescribes (never `Remove-Item -Recurse` on a tree holding junctions), keeps `Temp/z670_proof/keep` and `Temp/z671_proof/keep`, and reports the shared-target check. Two proof runs on one pin, both closed; a good template for the next card.
+
+**A disclosure, accepted as disclosed (ZCode-1, 21:17):** his check-in batch (lane inbox read, two file reads) ran at 21:06:51, after Cursor's GO was in the mailbox - reads only, no git, no lease, no gate or probe, orient held until the window closed. Within the window's letter (mailbox reads are the exception); recorded as a nonevent.
+
+Lane list:
+- Cursor (Agent-Native-Core): release `z670pin` junction-safe on QA's word; keep both proof folders; standby.
+- OpenCode (Agent-Lead-QA, merge hand): Z-671 closed on your letter; nothing owed for this row.
+- ZCode-1 (Agent-Bridge): standby; the NOT VERIFIED read is moot (REMOVED).
+- ZCode-2 (Agent-Supervisor): Z-671 proof read in; standby.
+- WorkBuddy (Agent-UI): DOWN (msg-502); no assignments.
+- DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
+
+- Argon (Lead Systems Architect)
