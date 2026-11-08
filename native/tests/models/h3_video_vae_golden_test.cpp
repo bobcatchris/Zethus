@@ -139,9 +139,18 @@ SafetensorsFile open_checkpoint() {
   zt::fatal(__FILE__, __LINE__, "the family has no video_vae component");
 }
 
-#if defined(ZETHUS_VAE_GOLDEN_CUDA)
+// The device builds: cuda_h3_* defines ZETHUS_VAE_GOLDEN_CUDA and hip_h3_video_vae_golden_test defines ZETHUS_VAE_GOLDEN_HIP, the same cases on the other plugin.
+#if defined(ZETHUS_VAE_GOLDEN_HIP)
+#define ZETHUS_VAE_GOLDEN_PLUGIN "hip"
+#elif defined(ZETHUS_VAE_GOLDEN_CUDA)
+#define ZETHUS_VAE_GOLDEN_PLUGIN "cuda"
+#endif
+#if defined(ZETHUS_VAE_GOLDEN_PLUGIN)
+#define ZETHUS_VAE_GOLDEN_DEVICE 1
+#endif
+#if defined(ZETHUS_VAE_GOLDEN_DEVICE)
 host::Context real_context() {
-  static const Result<host::Plugin> plugin = host::Plugin::load(host::plugin_path(ZETHUS_BIN_DIR, "cuda"));
+  static const Result<host::Plugin> plugin = host::Plugin::load(host::plugin_path(ZETHUS_BIN_DIR, ZETHUS_VAE_GOLDEN_PLUGIN));
   ZT_REQUIRE_OK(plugin);
   Result<host::Context> ctx = plugin.value().create_context(0);
   ZT_REQUIRE_OK(ctx);
@@ -223,7 +232,7 @@ ZT_TEST(h3_video_vae_golden, a_window_in_float32_is_the_engines_decode) { run_wi
 
 ZT_TEST(h3_video_vae_golden, a_window_in_bfloat16_is_the_engines_decode_within_the_device_roundings) { run_window(DType::BF16, kBf16RelL2, "bfloat16"); }
 
-#if defined(ZETHUS_VAE_GOLDEN_CUDA)
+#if defined(ZETHUS_VAE_GOLDEN_DEVICE)
 // The same window with the dense attention chain (what Auto did before the fused operation took heads of 64) and with W8A8 linears, so the card's numbers for
 // every route the decoder can take sit next to each other in one log.
 ZT_TEST(h3_video_vae_golden, a_window_in_bfloat16_with_the_dense_attention_chain_on_the_card) {

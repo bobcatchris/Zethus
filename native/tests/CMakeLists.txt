@@ -520,6 +520,15 @@ if(ZETHUS_ENABLE_HIP)
       GPU
       TIMEOUT 900)
 
+  # How the card's bfloat16 GEMM rounds: every output of a float32-accumulated bfloat16 product against the exact value rounded to nearest even and by truncation, for each
+  # implementation the plugin lists. Skipped (exit 77) unless the lease-gated runner holds the lease; needs no checkpoint.
+  zethus_add_test(hip_bf16_rounding_test
+      SOURCES backends/hip_bf16_rounding_test.cpp
+      LIBS zethus_backend_host
+      DEPENDS zethus_backend_hip
+      GPU
+      TIMEOUT 900)
+
   # Large copies in both directions: exact around the splitting boundaries, and the soak whose shared GPU memory the runner's
   # memory timeline judges (the 256 MiB floor). Skipped (exit 77) unless the lease-gated runner holds the lease.
   zethus_add_test(hip_transfer_test
@@ -586,6 +595,51 @@ if(ZETHUS_ENABLE_HIP)
       GPU
       TIMEOUT 900)
   target_compile_definitions(h3_veda_hip_test PRIVATE ZETHUS_H3_VEDA_HIP=1)
+
+  # The core's own H3 stages on the AMD card, the twins of the CUDA lane's tests (the same sources; ZETHUS_H3_TEST_HIP or ZETHUS_*_HIP chooses the plugin): the text
+  # encoder (the real NVFP4 checkpoint through the card's decoded-weight route, against the engine's states; the 4-bit product is not run, the plugin has none), the
+  # audio decoder, the video VAE's decode and encode, and the vision tower. Skipped (exit 77) without the lease, the checkpoint or the golden files (native/tools/h3_*_golden.py).
+  foreach(hip_h3 text audio)
+    zethus_add_test(hip_h3_${hip_h3}_test
+        SOURCES models/cuda_h3_${hip_h3}_test.cpp
+        LIBS zethus_h3 zethus_models
+        DEPENDS zethus_backend_hip zethus_backend_mock
+        GPU
+        LABELS real-files
+        SKIPPABLE
+        TIMEOUT 7200)
+    target_compile_definitions(hip_h3_${hip_h3}_test PRIVATE ZETHUS_H3_TEST_HIP=1)
+  endforeach()
+
+  zethus_add_test(hip_h3_video_vae_golden_test
+      SOURCES models/h3_video_vae_golden_test.cpp
+      LIBS zethus_h3_vae zethus_models zethus_formats
+      DEPENDS zethus_backend_hip zethus_backend_mock
+      GPU
+      LABELS real-files
+      SKIPPABLE
+      TIMEOUT 3600)
+  target_compile_definitions(hip_h3_video_vae_golden_test PRIVATE ZETHUS_VAE_GOLDEN_HIP=1)
+
+  zethus_add_test(hip_h3_video_vae_encoder_test
+      SOURCES models/h3_video_vae_encoder_test.cpp
+      LIBS zethus_h3_vae zethus_models zethus_formats
+      DEPENDS zethus_backend_hip zethus_backend_mock
+      GPU
+      LABELS real-files
+      SKIPPABLE
+      TIMEOUT 3600)
+  target_compile_definitions(hip_h3_video_vae_encoder_test PRIVATE ZETHUS_VAE_ENCODER_HIP=1)
+
+  zethus_add_test(hip_h3_vision_test
+      SOURCES models/h3_vision_test.cpp
+      LIBS zethus_h3 zethus_models zethus_formats
+      DEPENDS zethus_backend_hip zethus_backend_mock
+      GPU
+      LABELS real-files
+      SKIPPABLE
+      TIMEOUT 3600)
+  target_compile_definitions(hip_h3_vision_test PRIVATE ZETHUS_VISION_HIP=1)
 
   # Z-179: the unmerged adapter branch on the card (t = x A^T, then dst += factor * (t B^T) with beta = 1) against
   # `zethus::lora::branch()` on the host, plus a factor of zero leaving the finished product bit-identical. No checkpoint,

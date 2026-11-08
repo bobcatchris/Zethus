@@ -13,6 +13,7 @@
 // trim is the first samples of the whole. It prints where the time goes.
 //
 // This binary creates a CUDA context, so it needs the GPU lease. Without it (ZETHUS_GPU_LEASE_HELD != 1) it exits 77 and CTest reports it skipped, never passed.
+// The same source is built a second time as hip_h3_audio_test (ZETHUS_H3_TEST_HIP) with the AMD plugin for the context; the case is the same.
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -42,8 +43,14 @@ using namespace zethus::h3::audio;
 
 double seconds_since(Clock::time_point start) { return std::chrono::duration<double>(Clock::now() - start).count(); }
 
+#if defined(ZETHUS_H3_TEST_HIP)
+#define ZETHUS_H3_TEST_PLUGIN "hip"
+#else
+#define ZETHUS_H3_TEST_PLUGIN "cuda"
+#endif
+
 zethus::host::Context cuda_context() {
-  static const zethus::Result<zethus::host::Plugin> plugin = zethus::host::Plugin::load(zethus::host::plugin_path(ZETHUS_BIN_DIR, "cuda"));
+  static const zethus::Result<zethus::host::Plugin> plugin = zethus::host::Plugin::load(zethus::host::plugin_path(ZETHUS_BIN_DIR, ZETHUS_H3_TEST_PLUGIN));
   ZT_REQUIRE_OK(plugin);
   zethus::Result<zethus::host::Context> ctx = plugin.value().create_context(0);
   ZT_REQUIRE_OK(ctx);

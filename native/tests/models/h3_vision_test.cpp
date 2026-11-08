@@ -56,7 +56,16 @@ using namespace zethus::h3::vision;
 // How far the core's float32 tower may sit from the engine's, relative to the engine's own size (L2 of the difference over L2 of the engine's): the same network on the
 // same weights through other kernels' summation order, over four blocks. On the mock plugin it measures under 1e-6; on a card the kernels sum in another order and the
 // limit has more room. The number is printed with every run.
-#if defined(ZETHUS_VISION_CUDA)
+// The device builds: cuda_h3_* defines ZETHUS_VISION_CUDA and hip_h3_vision_test defines ZETHUS_VISION_HIP, the same cases on the other plugin.
+#if defined(ZETHUS_VISION_HIP)
+#define ZETHUS_VISION_PLUGIN "hip"
+#elif defined(ZETHUS_VISION_CUDA)
+#define ZETHUS_VISION_PLUGIN "cuda"
+#endif
+#if defined(ZETHUS_VISION_PLUGIN)
+#define ZETHUS_VISION_DEVICE 1
+#endif
+#if defined(ZETHUS_VISION_DEVICE)
 constexpr double kTinyRelL2 = 5e-3;
 #else
 constexpr double kTinyRelL2 = 1e-5;
@@ -66,7 +75,7 @@ constexpr double kTinyBf16RelL2 = 2e-2;
 // The real tower in bfloat16 (the engine's own type) against the engine's float32 run: the rounding of 27 blocks (the last blocks carry a few huge activations, a peak of 1e4
 // against a typical size of 1, and the engine's own bfloat16 run is 4.9e-2 from its float32 one at the merged tokens, 1.3e-2 to 3.3e-2 at the deep-stack maps). Printed with
 // every run, and against the engine's bfloat16 run too when ZETHUS_VISION_GOLDEN_BF16 names it.
-#if defined(ZETHUS_VISION_CUDA)
+#if defined(ZETHUS_VISION_DEVICE)
 constexpr double kRealBf16RelL2 = 8e-2;
 #else
 constexpr double kRealBf16RelL2 = 6e-2;  // measured 4.0e-2 at the merged tokens on a 480 x 832 picture
@@ -137,9 +146,9 @@ VisionDims tiny_dims() {
   return dims.value();
 }
 
-#if defined(ZETHUS_VISION_CUDA)
+#if defined(ZETHUS_VISION_DEVICE)
 host::Context real_context() {
-  static const Result<host::Plugin> plugin = host::Plugin::load(host::plugin_path(ZETHUS_BIN_DIR, "cuda"));
+  static const Result<host::Plugin> plugin = host::Plugin::load(host::plugin_path(ZETHUS_BIN_DIR, ZETHUS_VISION_PLUGIN));
   ZT_REQUIRE_OK(plugin);
   Result<host::Context> ctx = plugin.value().create_context(0);
   ZT_REQUIRE_OK(ctx);
@@ -534,7 +543,7 @@ std::filesystem::path real_checkpoint() {
 // output, named by ZETHUS_VISION_GOLDEN): each stage's relative error is printed, the run is timed, and the picture's own preparation (the 8-bit picture to the patches) is held to
 // the golden's patches.
 ZT_TEST(h3_vision_real, the_real_tower_on_a_picture_in_bfloat16_against_the_engines_float32_run) {
-#if defined(ZETHUS_VISION_CUDA)
+#if defined(ZETHUS_VISION_DEVICE)
   zt::require_gpu_lease();
 #endif
   const char* golden_env = std::getenv("ZETHUS_VISION_GOLDEN");

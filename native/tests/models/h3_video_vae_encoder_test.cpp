@@ -56,7 +56,16 @@ using namespace zethus::h3::vae;
 // float32 network on the CPU through torch's convolutions and norms, the core runs it through its own kernels' summation order, so the gap is float32 rounding
 // grown through 36 convolutions and 25 norms. On the mock plugin (the host runs the device flow) it measured 1e-6; on a card the kernels sum in another order and
 // the limit has more room. The number is printed with every run.
-#if defined(ZETHUS_VAE_ENCODER_CUDA)
+// The device builds: cuda_h3_* defines ZETHUS_VAE_ENCODER_CUDA and hip_h3_video_vae_encoder_test defines ZETHUS_VAE_ENCODER_HIP, the same cases on the other plugin.
+#if defined(ZETHUS_VAE_ENCODER_HIP)
+#define ZETHUS_VAE_ENCODER_PLUGIN "hip"
+#elif defined(ZETHUS_VAE_ENCODER_CUDA)
+#define ZETHUS_VAE_ENCODER_PLUGIN "cuda"
+#endif
+#if defined(ZETHUS_VAE_ENCODER_PLUGIN)
+#define ZETHUS_VAE_ENCODER_DEVICE 1
+#endif
+#if defined(ZETHUS_VAE_ENCODER_DEVICE)
 constexpr double kMomentsRelL2 = 2e-3;
 #else
 constexpr double kMomentsRelL2 = 1e-4;
@@ -142,9 +151,9 @@ SafetensorsFile open_checkpoint() {
   zt::fatal(__FILE__, __LINE__, "the family has no video_vae component");
 }
 
-#if defined(ZETHUS_VAE_ENCODER_CUDA)
+#if defined(ZETHUS_VAE_ENCODER_DEVICE)
 host::Context real_context() {
-  static const Result<host::Plugin> plugin = host::Plugin::load(host::plugin_path(ZETHUS_BIN_DIR, "cuda"));
+  static const Result<host::Plugin> plugin = host::Plugin::load(host::plugin_path(ZETHUS_BIN_DIR, ZETHUS_VAE_ENCODER_PLUGIN));
   ZT_REQUIRE_OK(plugin);
   Result<host::Context> ctx = plugin.value().create_context(0);
   ZT_REQUIRE_OK(ctx);
@@ -535,7 +544,7 @@ ZT_TEST(h3_video_vae_encoder_golden, a_tile_that_does_not_fit_is_refused_and_a_c
   ZT_CHECK_OK(encoder.value().encode_tile(pixels, 32, 32));
 }
 
-#if defined(ZETHUS_VAE_ENCODER_CUDA)
+#if defined(ZETHUS_VAE_ENCODER_DEVICE)
 // One full 256 x 256 tile, then a whole 832 x 480 picture (the job's own size: 4 tiles of 256 across by 3 down with the engine's overlaps... see split_tiles), on
 // the card. Not a comparison (no reference exists for these pixels beyond "finite and deterministic"): it reports what a picture costs. The first call carries
 // the first-use cost; the later ones are the steady state. The memory the encode holds is read from outside by run_gpu_check.py.

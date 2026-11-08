@@ -22,6 +22,10 @@
 // the core's 4-bit run 1.50e-2 (worst row 0.31). A run takes 1.15 s with the file in the page cache (all of it reading and uploading the layers), 6.6 s the first time it is read from disk.
 //
 // This binary creates a CUDA context, so it needs the GPU lease. Without it (ZETHUS_GPU_LEASE_HELD != 1) it exits 77 and CTest reports it skipped, never passed.
+//
+// The same source is built a second time as hip_h3_text_test (ZETHUS_H3_TEST_HIP) with the AMD plugin for the context: the decoded-weight runs and the stage's seam are the
+// same cases; the 4-bit product is not run there, because the AMD plugin has no 4-bit tensor-core operation (GEMM_NVFP4, QUANT_NVFP4), so the decoded-weight run is the
+// card's route. That binary takes the lease of native/tools/run_gpu_check_amd.py.
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -53,8 +57,26 @@ using namespace zethus::h3;
 
 double seconds_since(Clock::time_point start) { return std::chrono::duration<double>(Clock::now() - start).count(); }
 
+// How much noisier than the engine's own bfloat16 run (both measured from the core's float32 run) the core's bfloat16 run may be, in the whole array and in its worst row.
+// The engine's states were made by torch on the NVIDIA card, through cuBLAS, so the CUDA core shares most of its rounding decisions (1.0 whole, 1.2 worst row); a pipeline on
+// another card rounds independently of it, and the worst row of twenty, a low-norm row where the huge channels' rounding shows most, is a single draw: the RX 9070 XT's core is
+// 1.28 times the engine's in the whole array and 1.58 times in the worst row (row 10, 9.4e-2 against 5.9e-2) while its GEMM is shown to round to nearest even
+// (hip_bf16_rounding_test: 99.97 percent of the outputs equal the exact value's nearest-even bfloat16, mean signed error 2e-7). So the worst row may be twice the engine's there.
+#if defined(ZETHUS_H3_TEST_HIP)
+#define ZETHUS_H3_TEST_PLUGIN "hip"
+// The AMD plugin has no 4-bit tensor-core product: the decoded-weight run is its route.
+constexpr bool kFp4Product = false;
+constexpr double kWholeNoiseFactor = 1.5;
+constexpr double kWorstRowNoiseFactor = 2.0;
+#else
+#define ZETHUS_H3_TEST_PLUGIN "cuda"
+constexpr bool kFp4Product = true;
+constexpr double kWholeNoiseFactor = 1.5;
+constexpr double kWorstRowNoiseFactor = 1.5;
+#endif
+
 zethus::host::Context cuda_context() {
-  static const zethus::Result<zethus::host::Plugin> plugin = zethus::host::Plugin::load(zethus::host::plugin_path(ZETHUS_BIN_DIR, "cuda"));
+  static const zethus::Result<zethus::host::Plugin> plugin = zethus::host::Plugin::load(zethus::host::plugin_path(ZETHUS_BIN_DIR, ZETHUS_H3_TEST_PLUGIN));
   ZT_REQUIRE_OK(plugin);
   zethus::Result<zethus::host::Context> ctx = plugin.value().create_context(0);
   ZT_REQUIRE_OK(ctx);
@@ -229,12 +251,17 @@ ZT_TEST(cuda_h3_text, the_real_encoder_runs_a_real_prompt_repeatably_and_stays_w
   ZT_CHECK_EQ(first.counts.fp4_layers, std::uint64_t{0});
   ZT_CHECK_EQ(first.counts.device_layers, static_cast<std::uint64_t>(dims->layers) * kTextLinearCount);
 
-  const Made fp4 = encode(ctx, dims.value(), file.value(), golden.ids, Compute::Fp4);
-  judge("4-bit product", fp4, golden, dims->hidden, fp4_bound);
-  ZT_CHECK_EQ(fp4.counts.fp4_layers, static_cast<std::uint64_t>(dims->layers) * kTextLinearCount);
-  ZT_CHECK(!same_bits(fp4.result.states, first.result.states));
-  const Distance between = distance(fp4.result.states.data(), first.result.states.data(), first.result.states.size());
-  std::printf("  4-bit product against the decoded run: rel L2 %.4e\n", between.rel_l2);
+  Made fp4;
+  if (kFp4Product) {
+    fp4 = encode(ctx, dims.value(), file.value(), golden.ids, Compute::Fp4);
+    judge("4-bit product", fp4, golden, dims->hidden, fp4_bound);
+    ZT_CHECK_EQ(fp4.counts.fp4_layers, static_cast<std::uint64_t>(dims->layers) * kTextLinearCount);
+    ZT_CHECK(!same_bits(fp4.result.states, first.result.states));
+    const Distance between = distance(fp4.result.states.data(), first.result.states.data(), first.result.states.size());
+    std::printf("  4-bit product against the decoded run: rel L2 %.4e\n", between.rel_l2);
+  } else {
+    std::printf("  4-bit product: not run on this plugin (it has no GEMM_NVFP4 or QUANT_NVFP4); the decoded-weight run is its route\n");
+  }
 
   // Who is nearer the truth. The engine and the core are two bfloat16 pipelines of one model, and the model has huge channels (the engine's peak is 1.5e4 while
   // most values are a few units), so their distance says little alone. The core's own float32 run is the model without the roundings (the stage operations
@@ -243,9 +270,11 @@ ZT_TEST(cuda_h3_text, the_real_encoder_runs_a_real_prompt_repeatably_and_stays_w
   const std::size_t count = golden.states.size();
   const Distance engine_to_exact = distance(golden.states.data(), exact.result.states.data(), count);
   const Distance core_to_exact = distance(first.result.states.data(), exact.result.states.data(), count);
-  const Distance fp4_to_exact = distance(fp4.result.states.data(), exact.result.states.data(), count);
-  std::printf("  the core's float32 run (%.3f s whole):\n    the engine's states are %.4e from it, the core's bfloat16 run %.4e, the core's 4-bit run %.4e\n",
-              exact.total_seconds, engine_to_exact.rel_l2, core_to_exact.rel_l2, fp4_to_exact.rel_l2);
+  const Distance fp4_to_exact = kFp4Product ? distance(fp4.result.states.data(), exact.result.states.data(), count) : Distance{};
+  std::printf("  the core's float32 run (%.3f s whole):\n    the engine's states are %.4e from it, the core's bfloat16 run %.4e", exact.total_seconds, engine_to_exact.rel_l2,
+              core_to_exact.rel_l2);
+  if (kFp4Product) std::printf(", the core's 4-bit run %.4e", fp4_to_exact.rel_l2);
+  std::printf("\n");
   double worst_engine = 0.0, worst_core = 0.0;
   const std::uint32_t hidden = dims->hidden;
   for (std::size_t t = 0; t < golden.ids.size(); ++t) {
@@ -253,17 +282,21 @@ ZT_TEST(cuda_h3_text, the_real_encoder_runs_a_real_prompt_repeatably_and_stays_w
     worst_core = std::max(worst_core, distance(first.result.states.data() + t * hidden, exact.result.states.data() + t * hidden, hidden).rel_l2);
   }
   double worst_fp4 = 0.0;
-  for (std::size_t t = 0; t < golden.ids.size(); ++t) {
-    worst_fp4 = std::max(worst_fp4, distance(fp4.result.states.data() + t * hidden, exact.result.states.data() + t * hidden, hidden).rel_l2);
+  if (kFp4Product) {
+    for (std::size_t t = 0; t < golden.ids.size(); ++t) {
+      worst_fp4 = std::max(worst_fp4, distance(fp4.result.states.data() + t * hidden, exact.result.states.data() + t * hidden, hidden).rel_l2);
+    }
   }
-  std::printf("    worst row: the engine's %.4e, the core's bfloat16 %.4e, the core's 4-bit %.4e\n", worst_engine, worst_core, worst_fp4);
+  std::printf("    worst row: the engine's %.4e, the core's bfloat16 %.4e", worst_engine, worst_core);
+  if (kFp4Product) std::printf(", the core's 4-bit %.4e", worst_fp4);
+  std::printf("\n");
   // the core is no noisier than the engine, and the 4-bit product costs little accuracy
-  ZT_CHECK(core_to_exact.rel_l2 <= 1.5 * engine_to_exact.rel_l2);
-  ZT_CHECK(worst_core <= 1.5 * worst_engine);
-  ZT_CHECK(fp4_to_exact.rel_l2 <= 2.0 * engine_to_exact.rel_l2);
+  ZT_CHECK(core_to_exact.rel_l2 <= kWholeNoiseFactor * engine_to_exact.rel_l2);
+  ZT_CHECK(worst_core <= kWorstRowNoiseFactor * worst_engine);
+  if (kFp4Product) ZT_CHECK(fp4_to_exact.rel_l2 <= 2.0 * engine_to_exact.rel_l2);
   // the worst row of the 4-bit run is noisier than the whole (one low-norm row takes the rounding of four-bit activations hardest: 0.31 against the engine's 0.06 on
   // the beach prompt) and the product is opt-in for that reason; a row whose direction was lost would be near 1, so 0.5 still catches a wrong run
-  ZT_CHECK(worst_fp4 <= 0.5);
+  if (kFp4Product) ZT_CHECK(worst_fp4 <= 0.5);
 }
 
 // The route's seam: what a job on the core runs is encode_text_from_ids. It must give the states a direct run on a fresh encoder gives (the same bits: the same
