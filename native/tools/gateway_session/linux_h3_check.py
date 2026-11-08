@@ -488,20 +488,30 @@ def judge(legs: dict, session_dir: Path, repo: Path = REPO) -> tuple[Verdict, di
         later = [j for j in jobs if j.get("t_post", 0) >= job.get("t_end", 0)]
         earlier = [j for j in jobs if j.get("t_end", 0) <= job.get("t_post", 0)]
         if later:
-            # the card must have given the cancelled job's memory back before the job after it began to denoise. The level to compare with is the one the same
-            # processes left it at: the core and the worker keep their CUDA contexts up between jobs (about 0.6 GiB together), so the card never goes back to its
-            # level before the session; it goes back to where the last job before the cancelled one left it (the last reading of that job's board series). The next
-            # job's POST is milliseconds after the cancelled job's last event, so the board's reading at that POST still shows the unwind and is not used.
+            # the card must have given the cancelled job's memory back before the job after it began to denoise. The job after the cancel is a job like the
+            # cancelled one: it goes through the same stages (the core's text stage holds about 1.3 GiB on the card in a job's first seconds, then the weights'
+            # resident part and the activations come), so the card's level in its first seconds is its own and not the card's idle level. The first form of this
+            # check asked for a reading within 300 MiB of the idle level before the job's first denoise step; that holds only while the text stage runs in the
+            # worker (the hybrid families), and it fails for every job of a family whose text stage is the core's (the first reading, 0.25 s after the POST, is
+            # already the stage's own 1.9 GB: the job before the cancel shows the same plateau in its first seconds). The level to compare with is now the cancelled
+            # job's own, over the same phase: the highest reading from the job's POST to its first denoise step. Both jobs are warm (c2 started after c1 had
+            # completed and released its memory), so a cancelled job's memory still held when the next job began to denoise shows as that much more in the next
+            # job's window. The next job's POST is milliseconds after the cancelled job's last event, so the board's reading at that POST still shows the unwind
+            # and is not used.
             nxt = later[0]
             series = dig(nxt, "board.series") or []
             prior = dig(earlier[-1], "board.series") if earlier else None
             settled = prior[-1][1] if prior else None
             first_step = next((e.get("t") for e in nxt.get("step_events") or [] if e.get("phase") == "denoise"), None)
-            back = [t for t, used in series if settled is not None and used <= settled + 300]
+            own_series = dig(job, "board.series") or []
+            own_first = next((e.get("t") for e in job.get("step_events") or [] if e.get("phase") == "denoise"), None)
+            window = [used for t, used in series if first_step is not None and t <= float(first_step)]
+            own_window = [used for t, used in own_series if own_first is not None and t <= float(own_first)]
+            level, own_level = (max(window) if window else None), (max(own_window) if own_window else None)
             v.add(8, "the card had given the cancelled job's memory back before the job after it began to denoise",
-                  bool(back) and first_step is not None and back[0] < float(first_step) and dig(nxt, "final_event.event") == "job_completed",
-                  f"first reading within 300 MiB of the {settled} MiB the card settled at after {earlier[-1].get('id') if earlier else None} at +{back[0] if back else None} s; "
-                  f"the next job's first denoise step at +{first_step} s; readings {series[:5]}")
+                  level is not None and own_level is not None and level <= own_level + 300 and dig(nxt, "final_event.event") == "job_completed",
+                  f"the highest reading of the next job before its first denoise step (+{first_step} s) is {level} MiB, the cancelled job's own over the same phase (+{own_first} s) {own_level} MiB "
+                  f"(within 300 MiB of it is back); the card idled at {settled} MiB after {earlier[-1].get('id') if earlier else None}; the next job's readings {series[:5]}")
         else:
             v.add(8, "a job followed the cancel", False, "none did")
 
@@ -988,8 +998,11 @@ def self_test(baseline_name: str = BASELINES[0]) -> int:
 
     @mutant("a latent with a scale error", "standard deviation")
     def _(l, s, r):
+        # a scale error beyond the baseline's own bound (5 % at least, a fixed 5 % sat inside the 4-bit families' wide drift guard)
+        bound = float(json.loads((REPO / "tools" / "baselines" / baseline_name).read_text(encoding="utf-8"))["bounds"]["latent_envelope"]["std_rel_dev_max"])
+        scale = np.float32(1.0 + max(0.05, 1.5 * bound))
         for jid in ("c1", "c3"):
-            p = Path(res(l, jid)["latents"]["video"]["source"]); arr = read_latent_array(p, "video") * np.float32(1.05)
+            p = Path(res(l, jid)["latents"]["video"]["source"]); arr = read_latent_array(p, "video") * scale
             write_tensor(p, {"video_latent": arr}); res(l, jid)["latents"]["video"]["sha256"] = hc.sha256_of(arr)
 
     @mutant("a latent with a NaN in it", "on disk (kept by the gateway)")
@@ -1055,7 +1068,7 @@ def self_test(baseline_name: str = BASELINES[0]) -> int:
     def _(l, s, r): res(l, "c3")["staged"]["packed_tokens"] += 17
 
     @mutant("a card that kept 1.2 GiB of the cancelled job (a leak) while the next job began", "given the cancelled job's memory back")
-    def _(l, s, r): job(l, "c3")["board"]["series"] = [[0.4, 2100], [0.9, 2100], [1.5, 2200], [2.5, 2200]]
+    def _(l, s, r): job(l, "c3")["board"]["series"] = [[0.43, 862 + 1228], [0.95, 1342 + 1228], [1.46, 1918 + 1228], [1.98, 10388 + 1228], [2.5, 10388 + 1228]]
 
     @mutant("a job after the cancel that did not complete", "accepted and completed")
     def _(l, s, r): job(l, "c3")["final_event"] = {"event": "job_failed", "job_id": "zethus_job_2"}
