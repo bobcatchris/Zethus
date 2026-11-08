@@ -464,7 +464,7 @@ else:
 W4A8_FAMILIES = {
     "h3_fasth3_omni_w4a8": {"frames": 175, "latent_frames": 52, "audio_latents": 297, "baseline": "h3_fasth3_omni_w4a8_sm120.json", "points": [[20874, 11210.0]]},
     "h3_fl2va_w4a8": {"frames": 226, "latent_frames": 67, "audio_latents": 382, "baseline": "h3_fl2va_w4a8_sm120.json",
-                      "points": [[2814, 8628.0], [24886, 11314.9], [28900, 12851.3]]},
+                      "points": [[2814, 8628.0], [24886, 11314.9], [26894, 12068.0], [28900, 12851.3]]},
 }
 
 

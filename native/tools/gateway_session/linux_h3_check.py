@@ -488,30 +488,26 @@ def judge(legs: dict, session_dir: Path, repo: Path = REPO) -> tuple[Verdict, di
         later = [j for j in jobs if j.get("t_post", 0) >= job.get("t_end", 0)]
         earlier = [j for j in jobs if j.get("t_end", 0) <= job.get("t_post", 0)]
         if later:
-            # the card must have given the cancelled job's memory back before the job after it began to denoise. The job after the cancel is a job like the
-            # cancelled one: it goes through the same stages (the core's text stage holds about 1.3 GiB on the card in a job's first seconds, then the weights'
-            # resident part and the activations come), so the card's level in its first seconds is its own and not the card's idle level. The first form of this
-            # check asked for a reading within 300 MiB of the idle level before the job's first denoise step; that holds only while the text stage runs in the
-            # worker (the hybrid families), and it fails for every job of a family whose text stage is the core's (the first reading, 0.25 s after the POST, is
-            # already the stage's own 1.9 GB: the job before the cancel shows the same plateau in its first seconds). The level to compare with is now the cancelled
-            # job's own, over the same phase: the highest reading from the job's POST to its first denoise step. Both jobs are warm (c2 started after c1 had
-            # completed and released its memory), so a cancelled job's memory still held when the next job began to denoise shows as that much more in the next
-            # job's window. The next job's POST is milliseconds after the cancelled job's last event, so the board's reading at that POST still shows the unwind
-            # and is not used.
+            # the card must have given the cancelled job's memory back for the job after it. The job after the cancel is held against the first complete job
+            # of the session, which had no cancel before it: if the cancelled job's memory were still on the card while the next job ran, the next job's peak
+            # on the board would stand that much higher than the first job's. The first form of this check asked for a reading within 300 MiB of the idle level
+            # before the next job's first denoise step; that holds only while the text stage runs in the worker (the hybrid families) and fails for every job of a
+            # family whose text stage is the core's (its plateau of about 1.9 GB sits in a job's first second). The second form compared the highest reading of the
+            # two jobs' windows up to their first denoise step; the board is read about every 0.5 s and a job's level climbs in steps of up to 0.9 GiB there (the
+            # text stage's plateau and its release, then the weights), so two jobs on the same staircase can end their windows on different treads (the Eros
+            # session read 3,380 MiB against the cancelled job's 2,818 MiB, both on the way to 10.5 GB 0.2 s later), and no allowance small enough to catch a
+            # leak is large enough for that. Whole-job peaks have no alignment (the plateau at a job's peak is seconds long), and the first and the third
+            # job of every session agree to within 10 MiB on the board.
             nxt = later[0]
             series = dig(nxt, "board.series") or []
-            prior = dig(earlier[-1], "board.series") if earlier else None
-            settled = prior[-1][1] if prior else None
-            first_step = next((e.get("t") for e in nxt.get("step_events") or [] if e.get("phase") == "denoise"), None)
-            own_series = dig(job, "board.series") or []
-            own_first = next((e.get("t") for e in job.get("step_events") or [] if e.get("phase") == "denoise"), None)
-            window = [used for t, used in series if first_step is not None and t <= float(first_step)]
-            own_window = [used for t, used in own_series if own_first is not None and t <= float(own_first)]
-            level, own_level = (max(window) if window else None), (max(own_window) if own_window else None)
-            v.add(8, "the card had given the cancelled job's memory back before the job after it began to denoise",
-                  level is not None and own_level is not None and level <= own_level + 300 and dig(nxt, "final_event.event") == "job_completed",
-                  f"the highest reading of the next job before its first denoise step (+{first_step} s) is {level} MiB, the cancelled job's own over the same phase (+{own_first} s) {own_level} MiB "
-                  f"(within 300 MiB of it is back); the card idled at {settled} MiB after {earlier[-1].get('id') if earlier else None}; the next job's readings {series[:5]}")
+            first_done = next((j for j in earlier if j.get("kind") == "complete" and dig(j, "final_event.event") == "job_completed"), None)
+            peak_next = dig(nxt, "board.peak_mib")
+            peak_ref = dig(first_done, "board.peak_mib") if first_done else None
+            v.add(8, "the card had given the cancelled job's memory back: the job after the cancel peaked no higher on the board than the first complete job, which had no cancel before it",
+                  first_done is not None and isinstance(peak_next, (int, float)) and isinstance(peak_ref, (int, float)) and peak_next <= peak_ref + 300
+                  and dig(nxt, "final_event.event") == "job_completed",
+                  f"the board's peak in the job after the cancel ({nxt.get('id')}) is {peak_next} MiB, in the first complete job ({first_done.get('id') if first_done else None}) {peak_ref} MiB "
+                  f"(within 300 MiB of it is back); the next job's first readings {series[:5]}")
         else:
             v.add(8, "a job followed the cancel", False, "none did")
 
@@ -1053,11 +1049,16 @@ def self_test(baseline_name: str = BASELINES[0]) -> int:
     @mutant("a cancel that went out at the last step", "ended cancelled before the last step")
     def _(l, s, r): job(l, "c2")["cancel"]["saw_step"] = res(l, "c1")["steps"]
 
+    def _leak(l, mib):  # the next job's board shows the cancelled job's memory on top of its own: its peak (and the readings of its first seconds) rise by it
+        c1_peak = job(l, "c1")["board"]["peak_mib"]
+        job(l, "c3")["board"]["peak_mib"] = c1_peak + mib
+        job(l, "c3")["board"]["series"] = [[t, used + mib] for t, used in job(l, "c3")["board"]["series"]]
+
     @mutant("a card that never gave the cancelled job's memory back", "given the cancelled job's memory back")
-    def _(l, s, r): job(l, "c3")["board"]["series"] = [[0.4, 11034], [0.9, 11034], [1.5, 11034], [2.5, 11034]]
+    def _(l, s, r): _leak(l, 10388)
 
     @mutant("a card that gave it back only after the next job began to denoise", "given the cancelled job's memory back")
-    def _(l, s, r): job(l, "c3")["board"]["series"] = [[0.4, 11034], [1.0, 10388], [2.5, 862]]
+    def _(l, s, r): _leak(l, 6000)
 
     @mutant("an added entry with no token ceiling", "token ceiling")
     def _(l, s, r):
@@ -1067,8 +1068,8 @@ def self_test(baseline_name: str = BASELINES[0]) -> int:
     @mutant("a job that is not the clip the ceiling was set from", "video and audio tokens")
     def _(l, s, r): res(l, "c3")["staged"]["packed_tokens"] += 17
 
-    @mutant("a card that kept 1.2 GiB of the cancelled job (a leak) while the next job began", "given the cancelled job's memory back")
-    def _(l, s, r): job(l, "c3")["board"]["series"] = [[0.43, 862 + 1228], [0.95, 1342 + 1228], [1.46, 1918 + 1228], [1.98, 10388 + 1228], [2.5, 10388 + 1228]]
+    @mutant("a card that kept 1.2 GiB of the cancelled job (a leak) while the next job ran", "given the cancelled job's memory back")
+    def _(l, s, r): _leak(l, 1228)
 
     @mutant("a job after the cancel that did not complete", "accepted and completed")
     def _(l, s, r): job(l, "c3")["final_event"] = {"event": "job_failed", "job_id": "zethus_job_2"}
