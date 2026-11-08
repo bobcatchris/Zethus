@@ -2227,6 +2227,473 @@ ZT_TEST(ipc_engine, an_h3_job_fails_by_name_when_the_decode_does_and_is_cancelle
 
 // ------------------------------------------------------------------------------------------ FastH3 Omni on the H3 route
 
+// ------------------------------------------------------------------------------------------ the core's own picture stage (IPC 1.6)
+
+namespace {
+
+// The tape and keyframes of a scene as the picture stage hands them back: what the staged noise and keyframe files held, in memory.
+h3::NativeTape native_tape_of(const h3::ref::Scene& scene) {
+  h3::NativeTape tape;
+  tape.latent_frames = scene.frames;
+  tape.latent_height = scene.height;
+  tape.latent_width = scene.width;
+  tape.audio_latents = scene.audio_latents;
+  tape.video_noise = scene.video_noise;
+  tape.audio_noise = scene.audio_noise;
+  const std::pair<const h3::ref::Scene::Frame*, h3::Anchor> frames[] = {{&scene.first, h3::Anchor::First}, {&scene.last, h3::Anchor::Last}};
+  for (const auto& [frame, anchor] : frames) {
+    if (!frame->present) continue;
+    h3::NativeTape::Keyframe keyframe;
+    keyframe.anchor = anchor;
+    keyframe.latent = frame->latent;
+    keyframe.noise = frame->noise;
+    tape.keyframes.push_back(std::move(keyframe));
+  }
+  return tape;
+}
+
+// The seam of EngineConfig::h3_pictures: stands for the picture stage by handing back a scene's own text, tape and keyframes (what the gateway's pre-stage staged for
+// it), and records what it was asked: the ids, each picture's pixels, the size, the seed, the tape's grid and the two checkpoint files.
+struct H3PictureSeam {
+  h3::ref::Scene scene;
+  std::mutex mutex;
+  int calls{0};
+  bool fail{false};
+  bool wait_for_cancel{false};  // stand for a long run: spin on the cancel hook, as the models' layer loops ask it
+  std::vector<std::int32_t> ids_seen;
+  std::vector<h3::Anchor> anchors_seen;
+  std::vector<std::vector<std::uint8_t>> rgb_seen;
+  std::uint32_t width_seen{0}, height_seen{0}, latent_frames_seen{0}, audio_latents_seen{0};
+  std::uint64_t seed_seen{0};
+  std::filesystem::path text_encoder_seen, video_vae_seen;
+};
+
+void use_picture_seam(H3Rig& rig, const std::shared_ptr<H3PictureSeam>& seam) {
+  rig.config.h3_pictures = [seam](host::Context&, const h3::PictureFiles& files, const h3::PictureStageJob& job,
+                                  const h3::PictureStageCallbacks& callbacks) -> Result<h3::PictureStage> {
+    {
+      std::lock_guard<std::mutex> lock(seam->mutex);
+      ++seam->calls;
+      seam->ids_seen.assign(job.ids.begin(), job.ids.end());
+      seam->anchors_seen.clear();
+      seam->rgb_seen.clear();
+      for (const h3::JobPicture& picture : job.pictures) {
+        seam->anchors_seen.push_back(picture.anchor);
+        seam->rgb_seen.push_back(picture.rgb);
+      }
+      seam->width_seen = job.width;
+      seam->height_seen = job.height;
+      seam->seed_seen = job.seed;
+      seam->latent_frames_seen = job.latent_frames;
+      seam->audio_latents_seen = job.audio_latents;
+      seam->text_encoder_seen = files.text_encoder;
+      seam->video_vae_seen = files.video_vae;
+    }
+    if (callbacks.phase) callbacks.phase("picture_encode");
+    if (seam->fail) return make_error(Errc::Corrupt, "the vision tower's layer 5 'attn.qkv' is not what the model needs");
+    if (seam->wait_for_cancel) {
+      const auto limit = std::chrono::steady_clock::now() + kLong;
+      while (callbacks.cancelled && !callbacks.cancelled() && std::chrono::steady_clock::now() < limit) std::this_thread::sleep_for(2ms);
+      if (callbacks.cancelled && callbacks.cancelled()) return make_error(Errc::Cancelled, "cancelled before layer 4 of 27 of the vision tower");
+    }
+    if (callbacks.phase) callbacks.phase("text_encode");
+    h3::PictureStage out;
+    out.text.tokens = static_cast<std::uint32_t>(seam->scene.tags.size());
+    out.text.states = seam->scene.text;
+    out.text.tags = seam->scene.tags;
+    out.tape = native_tape_of(seam->scene);
+    out.expanded_ids.assign(out.text.tokens, 7);
+    out.facts.tokens = out.text.tokens;
+    out.facts.picture_tokens.assign(job.pictures.size(), 64);
+    out.facts.tape_seconds = 0.001;
+    out.facts.latent_seconds = 0.002;
+    out.facts.tower_seconds = 0.003;
+    out.facts.text_seconds = 0.005;
+    out.facts.text_layer_load_seconds = 0.003;
+    out.facts.text_layer_run_seconds = 0.001;
+    out.facts.seconds = 0.012;
+    return out;
+  };
+}
+
+constexpr std::int32_t kPictureStart = 151652;
+constexpr std::int32_t kPicturePad = 151655;
+constexpr std::int32_t kPictureEnd = 151653;
+
+// A job whose pictures are raw pixel files beside the case's staging directory, its prompt's ids with one placeholder per picture, and the seam that stands for the
+// stage over the same scene the staged route would have read.
+struct PictureScene {
+  std::shared_ptr<H3PictureSeam> seam;
+  std::vector<std::int32_t> ids;
+  std::filesystem::path first, last;  // the pixel files; empty = the job has no such picture
+};
+
+PictureScene picture_scene(H3Rig& rig, std::uint64_t seed, bool with_first, bool with_last) {
+  PictureScene out;
+  out.seam = std::make_shared<H3PictureSeam>();
+  out.seam->scene = h3::ref::make_scene(h3::ref::small_model(), seed, with_first, with_last, 7, 2, 2, 42);
+  std::filesystem::create_directories(rig.root / "staging");
+  const std::size_t bytes = 32u * 32u * 3u;
+  const auto write_picture = [&](const char* name, std::uint8_t salt) {
+    std::vector<std::uint8_t> rgb(bytes);
+    for (std::size_t i = 0; i < rgb.size(); ++i) rgb[i] = static_cast<std::uint8_t>((i * 7 + salt) % 251);
+    const std::filesystem::path file = rig.root / "staging" / name;
+    zt::write_file(file, rgb);
+    return file;
+  };
+  std::int32_t picture_no = 0;
+  for (const bool present : {with_first, with_last}) {
+    if (!present) continue;
+    ++picture_no;
+    out.ids.insert(out.ids.end(), {27, 28 + picture_no, kPictureStart, kPicturePad, kPictureEnd});  // "<Picture N>: ", then the picture's markers and placeholder
+  }
+  out.ids.insert(out.ids.end(), {32, 19300, 11321});
+  if (with_first) out.first = write_picture("first_picture.rgb", 11);
+  if (with_last) out.last = write_picture("last_picture.rgb", 29);
+  use_picture_seam(rig, out.seam);
+  return out;
+}
+
+// The GENERATE the gateway sends for them (protocol 1.6): pixel files, the pictures' records, the ids, nothing staged.
+GenerateSpec h3_pictures_spec(const PictureScene& scene, std::uint32_t steps, const std::string& family = "h3_fl2va") {
+  const auto named = [](const std::filesystem::path& path) {
+    PayloadRef ref;
+    ref.path = path.string();
+    return std::optional<PayloadRef>(std::move(ref));
+  };
+  GenerateSpec spec = zt::rig::generate_spec(family, steps, 1234);
+  spec.width = 32;
+  spec.height = 32;
+  spec.frames = 22;
+  spec.attention_mode = "sdpa";
+  spec.text_token_ids = ids_ref(scene.ids);
+  if (!scene.first.empty()) {
+    spec.first_picture_rgb = named(scene.first);
+    spec.image_start = named(scene.first);
+  }
+  if (!scene.last.empty()) {
+    spec.last_picture_rgb = named(scene.last);
+    spec.image_end = named(scene.last);
+  }
+  return spec;
+}
+
+}  // namespace
+
+ZT_TEST(ipc_engine, the_h3_picture_stage_is_advertised_by_a_core_that_carries_an_h3_family_at_the_state_its_claim_gives) {
+  H3Rig rig = h3_rig("h3_pictures_caps");
+  EngineConfig config = rig.config;
+  {
+    Fixture f(config);
+    ZT_REQUIRE(find_capability(f.engine.capabilities(), "pictures.h3").has_value());
+    ZT_CHECK_EQ(std::string(*find_capability(f.engine.capabilities(), "pictures.h3")), std::string("build_verified"));  // no claim: unjudged, opt in
+    ZT_CHECK_EQ(f.engine.qualification_for("pictures.h3"), std::string("build_verified"));
+  }
+  models::Qualification claim;
+  claim.family = "pictures.h3";
+  claim.state = "e2e_verified";
+  claim.backend = "mock";
+  claim.cell = "test+cell";
+  claim.receipts = {"outputs/receipts/example.json"};
+  config.qualifications.push_back(claim);
+  {
+    Fixture f(config);
+    ZT_CHECK_EQ(std::string(*find_capability(f.engine.capabilities(), "pictures.h3")), std::string("e2e_verified"));
+    ZT_CHECK_EQ(std::string(*find_capability(f.engine.capabilities(), "text.qwen3vl")), std::string("build_verified"));  // another stage, its own claim
+    ZT_CHECK_EQ(std::string(*find_capability(f.engine.capabilities(), "decode.h3")), std::string("build_verified"));
+  }
+  {
+    Fixture f(zt::rig::engine_config());  // a core with no H3 family has no such stage
+    ZT_CHECK(!find_capability(f.engine.capabilities(), "pictures.h3").has_value());
+  }
+  ZT_CHECK(has_core_h3_pictures_stage("h3_fl2va"));
+  ZT_CHECK(has_core_h3_pictures_stage("h3_eros"));
+  ZT_CHECK(has_core_h3_pictures_stage("h3_fasth3_omni"));
+  ZT_CHECK(has_core_h3_pictures_stage("h3_fl2va_w4a8"));
+  ZT_CHECK(has_core_h3_pictures_stage("h3_fasth3_omni_w4a8"));
+  ZT_CHECK(!has_core_h3_pictures_stage("ltx25_distilled"));
+  ZT_CHECK(!has_core_h3_pictures_stage("conformance"));
+  ZT_CHECK(!has_core_h3_pictures_stage(""));
+}
+
+ZT_TEST(ipc_engine, an_h3_job_from_pictures_is_the_job_whose_keyframes_were_staged) {
+  // the same scene run twice: once with its text, tape and keyframes staged, once with the pictures as pixels (the seam makes the staged inputs from them)
+  struct Case {
+    const char* name;
+    bool first;
+    bool last;
+  };
+  for (const Case& c : {Case{"both", true, true}, Case{"first_only", true, false}, Case{"last_only", false, true}}) {
+    std::vector<std::vector<std::uint8_t>> latents[2];
+    for (const bool core : {false, true}) {
+      H3Rig rig = h3_rig(std::string("h3_pictures_") + c.name + (core ? "_core" : "_staged"));
+      std::optional<PictureScene> scene;
+      GenerateSpec spec;
+      if (core) {
+        scene = picture_scene(rig, 61, c.first, c.last);
+        spec = h3_pictures_spec(*scene, 3);
+      } else {
+        spec = h3_spec(h3_stage(rig, 61, c.first, c.last), 3);
+      }
+      Fixture f(rig.config);
+      const std::vector<std::string> names = run_to_release(f, "job-p", spec);
+      ZT_CHECK_EQ(f.sink.count("job_rejected", "job-p"), 0u);
+      ZT_CHECK_EQ(f.sink.count("job_failed", "job-p"), 0u);
+      ZT_REQUIRE_EQ(f.sink.count("job_completed", "job-p"), 1u);
+      ZT_CHECK_EQ(names.back(), std::string("job_released"));
+      latents[core ? 1 : 0] = {read_all(rig.root / "staging" / "video_latent.safetensors"), read_all(rig.root / "staging" / "audio_latent.safetensors")};
+      if (!core) continue;
+
+      // what the seam was asked: the ids as sent, the pictures in order with their pixels, the job's size and seed, the tape's grid, the two checkpoint files
+      const H3PictureSeam& seam = *scene->seam;
+      ZT_CHECK_EQ(seam.calls, 1);
+      ZT_CHECK(seam.ids_seen == scene->ids);
+      std::vector<h3::Anchor> anchors;
+      if (c.first) anchors.push_back(h3::Anchor::First);
+      if (c.last) anchors.push_back(h3::Anchor::Last);
+      ZT_CHECK(seam.anchors_seen == anchors);
+      ZT_REQUIRE_EQ(seam.rgb_seen.size(), anchors.size());
+      for (const std::vector<std::uint8_t>& rgb : seam.rgb_seen) ZT_CHECK_EQ(rgb.size(), std::size_t{32 * 32 * 3});
+      if (c.first) ZT_CHECK(seam.rgb_seen.front() == read_all(scene->first));
+      if (c.last) ZT_CHECK(seam.rgb_seen.back() == read_all(scene->last));
+      ZT_CHECK_EQ(seam.width_seen, 32u);
+      ZT_CHECK_EQ(seam.height_seen, 32u);
+      ZT_CHECK_EQ(seam.seed_seen, std::uint64_t{1234});
+      ZT_CHECK_EQ(seam.latent_frames_seen, 7u);
+      ZT_CHECK_EQ(seam.audio_latents_seen, 42u);
+      ZT_CHECK(seam.text_encoder_seen == rig.root / "checkpoints" / "Qwen3-VL-32B-Instruct" / "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors");
+      ZT_CHECK(seam.video_vae_seen == rig.root / "checkpoints" / "minimax_h3" / "minimax_h3_video_vae_int8_convrot.safetensors");
+
+      // what the receipt says the core did
+      const json::Value done = outcome_of(f.sink, "job_completed", "job-p");
+      const auto text = [&](std::initializer_list<std::string_view> keys) { return zt::rig::string_at(done, keys); };
+      ZT_CHECK_EQ(text({"result", "component_routes", "picture_encode"}), std::string("native"));
+      ZT_CHECK_EQ(text({"result", "component_routes", "text_encoder"}), std::string("native"));
+      ZT_CHECK_EQ(text({"result", "component_routes", "transformer"}), std::string("native"));
+      ZT_CHECK_EQ(text({"result", "staged_text", "source"}), std::string("core_qwen3vl"));
+      ZT_CHECK_EQ(text({"result", "staged_text", "token_ids_sha256"}).size(), 64u);
+      ZT_CHECK_EQ(whole_number(done, {"result", "core_pictures", "pictures"}), static_cast<std::uint64_t>(anchors.size()));
+      ZT_CHECK_EQ(whole_number(done, {"result", "core_pictures", "expanded_tokens"}), 6u);
+      ZT_CHECK_EQ(text({"result", "core_pictures", "expanded_ids_sha256"}).size(), 64u);
+      const json::Value* rows = zt::rig::at_path(done, {"result", "core_pictures", "picture_tokens"});
+      ZT_REQUIRE(rows != nullptr && rows->is_array());
+      ZT_CHECK_EQ(rows->as_array().size(), anchors.size());
+      for (const char* key : {"tape_ms", "latent_ms", "tower_ms", "text_ms", "total_ms"}) {
+        const json::Value* v = zt::rig::at_path(done, {"result", "core_pictures", key});
+        ZT_CHECK(v != nullptr && v->is_number());
+      }
+      // the stage's whole wall is part of the job's set-up time
+      const json::Value* setup = zt::rig::at_path(done, {"result", "timing", "prestage_ms"});
+      ZT_REQUIRE(setup != nullptr && setup->is_number());
+      ZT_CHECK(setup->as_number().f64 >= 12.0);
+      // the phases the gateway shows: the stage's own, then the pipeline's
+      std::vector<std::string> phases;
+      for (const Collector::Item& item : f.sink.snapshot()) {
+        if (item.event.job_id != "job-p") continue;
+        if (const auto* progress = std::get_if<StepProgress>(&item.event.body)) {
+          if (phases.empty() || phases.back() != progress->phase) phases.push_back(progress->phase);
+        }
+      }
+      ZT_REQUIRE(phases.size() >= 3u);
+      ZT_CHECK_EQ(phases[0], std::string("picture_encode"));
+      ZT_CHECK_EQ(phases[1], std::string("text_encode"));
+      ZT_CHECK(std::find(phases.begin(), phases.end(), "denoise") != phases.end());
+    }
+    ZT_REQUIRE(latents[0].size() == 2 && latents[1].size() == 2);
+    ZT_CHECK(!latents[0][0].empty() && !latents[0][1].empty());
+    ZT_CHECK(latents[0][0] == latents[1][0]);  // the video latent, bit for bit
+    ZT_CHECK(latents[0][1] == latents[1][1]);  // the audio latent
+  }
+}
+
+ZT_TEST(ipc_engine, a_fasth3_job_from_pictures_runs_vsa_and_says_the_core_made_its_pictures) {
+  H3Rig rig = fasth3_rig("h3_pictures_fasth3");
+  // the checkpoints the picture stage reads, found where the manifest says (placeholders: EngineConfig::h3_pictures never opens them)
+  for (const auto& [id, file] : {std::pair<const char*, const char*>{"text_encoder", "Qwen3-VL-32B-Instruct/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"},
+                                 std::pair<const char*, const char*>{"video_vae", "minimax_h3/minimax_h3_video_vae_int8_convrot.safetensors"}}) {
+    models::ManifestComponent component;
+    component.id = id;
+    component.path = file;
+    rig.config.manifests.back().components.push_back(component);
+    std::filesystem::create_directories((rig.root / "checkpoints" / file).parent_path());
+    zt::write_file(rig.root / "checkpoints" / file, std::vector<std::uint8_t>(16, 0));
+  }
+  PictureScene scene = picture_scene(rig, 67, true, true);
+  Fixture f(rig.config);
+  GenerateSpec spec = h3_pictures_spec(scene, 8, "h3_fasth3_omni");
+  spec.attention_mode = "vsa";
+  (void)run_to_release(f, "job-fh3", spec);
+  if (const std::optional<Event> rejected = f.sink.find("job_rejected", "job-fh3")) zt::record_failure(__FILE__, __LINE__, "FastH3 was refused: " + rejected->reason);
+  if (const std::optional<Event> failed = f.sink.find("job_failed", "job-fh3"); failed && outcome_body(*failed) != nullptr) {
+    zt::record_failure(__FILE__, __LINE__, "FastH3 failed: " + outcome_body(*failed)->error);
+  }
+  ZT_REQUIRE_EQ(f.sink.count("job_completed", "job-fh3"), 1u);
+  ZT_CHECK_EQ(scene.seam->calls, 1);
+  const json::Value done = outcome_of(f.sink, "job_completed", "job-fh3");
+  const auto text = [&](std::initializer_list<std::string_view> keys) { return zt::rig::string_at(done, keys); };
+  ZT_CHECK_EQ(text({"result", "family"}), std::string("h3_fasth3_omni"));
+  ZT_CHECK_EQ(text({"result", "attention", "ran"}), std::string("vsa"));
+  ZT_CHECK_EQ(text({"result", "component_routes", "picture_encode"}), std::string("native"));
+  ZT_CHECK_EQ(whole_number(done, {"result", "core_pictures", "pictures"}), 2u);
+}
+
+ZT_TEST(ipc_engine, an_h3_job_from_pictures_is_refused_for_what_the_picture_stage_does_not_define) {
+  H3Rig rig = h3_rig("h3_pictures_refusals");
+  PictureScene scene = picture_scene(rig, 63, true, true);
+  const h3::StagedFiles staged = h3_stage(rig, 63);
+  Fixture f(rig.config);
+  int case_no = 0;
+  const auto refused = [&](const char* what, const std::function<void(GenerateSpec&)>& edit, const char* reason_part) {
+    GenerateSpec spec = h3_pictures_spec(scene, 2);
+    edit(spec);
+    const std::string id = "job-r" + std::to_string(++case_no);
+    const std::vector<std::string> names = run_to_release(f, id, std::move(spec));
+    const std::optional<Event> rejected = f.sink.find("job_rejected", id);
+    if (names != std::vector<std::string>{"job_rejected", "job_released"} || !rejected || !contains(rejected->reason, reason_part)) {
+      zt::record_failure(__FILE__, __LINE__, std::string("case '") + what + "': expected a refusal containing \"" + reason_part + "\"; got events " + std::to_string(names.size()) +
+                                                 " and reason \"" + (rejected ? rejected->reason : std::string("<none>")) + "\"");
+    }
+  };
+  refused("pictures with no ids", [](GenerateSpec& s) { s.text_token_ids.reset(); }, "need text_token_ids");
+  refused("a picture as inline bytes", [](GenerateSpec& s) { s.first_picture_rgb = PayloadRef{std::vector<std::uint8_t>(32 * 32 * 3, 1), std::nullopt, {}}; },
+          "must name the raw pixel file by path");
+  refused("a picture as a path and bytes", [&](GenerateSpec& s) {
+            s.last_picture_rgb = PayloadRef{std::vector<std::uint8_t>(4, 1), std::nullopt, scene.last.string()};
+          },
+          "must name the raw pixel file by path");
+  refused("the staged noise tape beside the pixels", [&](GenerateSpec& s) { s.initial_video_noise = PayloadRef{std::nullopt, std::nullopt, staged.video_noise.string()}; },
+          "stages no noise or keyframe latents");
+  refused("the staged audio noise beside the pixels", [&](GenerateSpec& s) { s.initial_audio_noise = PayloadRef{std::nullopt, std::nullopt, staged.audio_noise.string()}; },
+          "stages no noise or keyframe latents");
+  refused("a staged keyframe latent beside the pixels", [&](GenerateSpec& s) { s.first_frame_latent = PayloadRef{std::nullopt, std::nullopt, staged.first_frame_latent.string()}; },
+          "stages no noise or keyframe latents");
+  refused("the staged text beside the ids", [&](GenerateSpec& s) { s.text_hidden_states = PayloadRef{std::nullopt, std::nullopt, staged.text_hidden_states.string()}; },
+          "a job names its text once");
+  refused("a last picture record without its pixels", [](GenerateSpec& s) { s.last_picture_rgb.reset(); }, "image_end has no last_picture_rgb");
+  refused("a first picture record without its pixels", [](GenerateSpec& s) { s.first_picture_rgb.reset(); }, "image_start has no first_picture_rgb");
+  refused("a size that is not a multiple of 16", [](GenerateSpec& s) { s.width = 56; }, "multiple of 16");
+  refused("a prompt that has a placeholder fewer than its pictures", [&](GenerateSpec& s) {
+            std::vector<std::int32_t> ids = scene.ids;
+            ids.erase(std::find(ids.begin(), ids.end(), kPicturePad));
+            s.text_token_ids = ids_ref(ids);
+          },
+          "does not fit its pictures");
+  refused("a placeholder outside its markers", [&](GenerateSpec& s) {
+            std::vector<std::int32_t> ids = scene.ids;
+            std::replace(ids.begin(), ids.end(), kPictureStart, std::int32_t{5});
+            s.text_token_ids = ids_ref(ids);
+          },
+          "does not fit its pictures");
+  ZT_CHECK_EQ(scene.seam->calls, 0);  // every refusal was at the door: the stage was never asked
+  ZT_CHECK(!f.engine.busy());
+
+  // the job itself, unedited, is let in
+  (void)run_to_release(f, "job-ok", h3_pictures_spec(scene, 2));
+  ZT_CHECK_EQ(f.sink.count("job_rejected", "job-ok"), 0u);
+  ZT_CHECK_EQ(f.sink.count("job_completed", "job-ok"), 1u);
+  ZT_CHECK_EQ(scene.seam->calls, 1);
+}
+
+ZT_TEST(ipc_engine, an_h3_job_from_pictures_fails_by_name_when_a_file_or_the_stage_does_and_the_engine_carries_on) {
+  H3Rig rig = h3_rig("h3_pictures_fail");
+  PictureScene scene = picture_scene(rig, 65, true, true);
+  Fixture f(rig.config);
+  const std::vector<std::uint8_t> good_picture(32 * 32 * 3, 5);
+  const auto put_right = [&] {
+    zt::write_file(scene.first, good_picture);
+    zt::write_file(scene.last, good_picture);
+  };
+  // a pixel file of the wrong size is named, with the size it should have, before the stage is asked
+  zt::write_file(scene.first, std::vector<std::uint8_t>(100, 3));
+  (void)run_to_release(f, "job-size", h3_pictures_spec(scene, 2));
+  ZT_CHECK_EQ(f.sink.count("job_completed", "job-size"), 0u);
+  {
+    const std::optional<Event> failed = f.sink.find("job_failed", "job-size");
+    ZT_REQUIRE(failed.has_value());
+    ZT_REQUIRE(outcome_body(*failed) != nullptr);
+    ZT_CHECK(contains(outcome_body(*failed)->error, "first_picture_rgb"));
+    ZT_CHECK(contains(outcome_body(*failed)->error, "has the wrong size"));
+    ZT_CHECK(contains(outcome_body(*failed)->error, "3072 bytes"));
+  }
+  ZT_CHECK_EQ(scene.seam->calls, 0);
+  // a missing one likewise
+  put_right();
+  std::error_code ignored;
+  std::filesystem::remove(scene.last, ignored);
+  (void)run_to_release(f, "job-missing", h3_pictures_spec(scene, 2));
+  {
+    const std::optional<Event> failed = f.sink.find("job_failed", "job-missing");
+    ZT_REQUIRE(failed.has_value());
+    ZT_CHECK(contains(outcome_body(*failed)->error, "last_picture_rgb"));
+    ZT_CHECK(contains(outcome_body(*failed)->error, "cannot be read"));
+  }
+  ZT_CHECK_EQ(scene.seam->calls, 0);
+
+  // the stage failing is named as the stage's own, whatever model it was in, and leaves no latent behind
+  put_right();
+  scene.seam->fail = true;
+  (void)run_to_release(f, "job-f", h3_pictures_spec(scene, 2));
+  ZT_CHECK_EQ(f.sink.count("job_completed", "job-f"), 0u);
+  {
+    const std::optional<Event> failed = f.sink.find("job_failed", "job-f");
+    ZT_REQUIRE(failed.has_value());
+    ZT_CHECK(contains(outcome_body(*failed)->error, "the picture stage (the core's own) failed"));
+    ZT_CHECK(contains(outcome_body(*failed)->error, "layer 5 'attn.qkv'"));
+  }
+  ZT_CHECK(!std::filesystem::exists(rig.root / "staging" / "video_latent.safetensors"));
+  // the engine is as good as new
+  scene.seam->fail = false;
+  (void)run_to_release(f, "job-after", h3_pictures_spec(scene, 2));
+  ZT_CHECK_EQ(f.sink.count("job_completed", "job-after"), 1u);
+  // and a video VAE the manifest names but the store lacks is refused by name before the stage is asked
+  std::filesystem::remove(rig.root / "checkpoints" / "minimax_h3" / "minimax_h3_video_vae_int8_convrot.safetensors", ignored);
+  const int calls_before = scene.seam->calls;
+  (void)run_to_release(f, "job-novae", h3_pictures_spec(scene, 2));
+  ZT_CHECK_EQ(f.sink.count("job_completed", "job-novae"), 0u);
+  {
+    const std::optional<Event> failed = f.sink.find("job_failed", "job-novae");
+    ZT_REQUIRE(failed.has_value());
+    ZT_CHECK(contains(outcome_body(*failed)->error, "video_vae"));
+  }
+  ZT_CHECK_EQ(scene.seam->calls, calls_before);
+}
+
+ZT_TEST(ipc_engine, an_h3_job_is_cancelled_while_the_core_makes_its_pictures_and_leaves_no_latent_behind) {
+  H3Rig rig = h3_rig("h3_pictures_cancel");
+  PictureScene scene = picture_scene(rig, 66, true, true);
+  scene.seam->wait_for_cancel = true;
+  Fixture f(rig.config);
+  f.engine.submit(1, "job-c", h3_pictures_spec(scene, 400));
+  ZT_REQUIRE(f.sink.wait_for("step_progress", "job-c", kLong));  // the phase "picture_encode" is out: the stage is running
+  const auto limit = std::chrono::steady_clock::now() + kLong;
+  while (true) {
+    {
+      std::lock_guard<std::mutex> lock(scene.seam->mutex);
+      if (scene.seam->calls > 0) break;
+    }
+    if (std::chrono::steady_clock::now() > limit) break;
+    std::this_thread::sleep_for(2ms);
+  }
+  f.engine.cancel(1, "job-c", "operator");
+  ZT_REQUIRE(f.sink.wait_for("job_released", "job-c", kLong));
+  ZT_CHECK_EQ(f.sink.count("job_cancelled", "job-c"), 1u);
+  ZT_CHECK_EQ(f.sink.count("job_completed", "job-c"), 0u);
+  ZT_CHECK_EQ(f.sink.count("job_failed", "job-c"), 0u);
+  const std::optional<Event> cancelled = f.sink.find("job_cancelled", "job-c");
+  ZT_REQUIRE(cancelled.has_value());
+  ZT_REQUIRE(outcome_body(*cancelled) != nullptr);
+  ZT_CHECK(!outcome_body(*cancelled)->output_video_latent.has_value());
+  ZT_CHECK(!std::filesystem::exists(rig.root / "staging" / "video_latent.safetensors"));
+  ZT_CHECK(f.engine.wait_idle(kLong));
+  // not one denoise step ran: the cancel was seen inside the stage
+  bool denoised = false;
+  for (const Collector::Item& item : f.sink.snapshot()) {
+    if (item.event.job_id != "job-c") continue;
+    if (const auto* progress = std::get_if<StepProgress>(&item.event.body)) denoised = denoised || progress->step_time_s.has_value();
+  }
+  ZT_CHECK(!denoised);
+}
+
 ZT_TEST(ipc_engine, fasth3_is_advertised_with_its_vsa_attention_and_only_with_it) {
   {
     Fixture f(fasth3_rig("fh3_caps").config);

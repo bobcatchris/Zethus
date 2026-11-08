@@ -1,4 +1,4 @@
-// The messages of the gateway <-> core protocol, version 1.5: the C++ mirror of
+// The messages of the gateway <-> core protocol, version 1.6: the C++ mirror of
 // backend/app/engine/ipc/proto/zethus_ipc.proto. The field numbers in messages.cpp are that file's, and the
 // golden frames in backend/app/engine/ipc/proto/golden_frames.json pin the bytes they produce.
 // 1.1 is minor-additive over 1.0: GenerateSpec gained the staged text states, the camera motion and the
@@ -14,6 +14,9 @@
 // 1.5 is minor-additive over 1.4: GenerateSpec gained decode_outputs (field 34), the H3 families' request that the core decode the two final latents itself
 // (the capability decode.h3): the clip's raw frames and its waveform come back as two files beside the latents, and the gateway only muxes them. A 1.4 peer
 // skips the field and answers with the latents alone, which is how a gateway sees that the core did not decode.
+// 1.6 is minor-additive over 1.5: GenerateSpec gained first_picture_rgb and last_picture_rgb (fields 36 and 37), the H3 families' first and last pictures as 8-bit
+// pixels at the job's size (the capability pictures.h3): the core draws the noise tape itself, encodes the pictures into latents and shows them to its own text
+// encoder with the prompt (text_token_ids, one placeholder per picture), so the job carries no staged text, noise or keyframe files. A 1.5 peer skips the fields.
 //
 // Every message has an encode_* that gives its serialized form and a decode_* that takes untrusted bytes.
 // A decode_* fails with Errc::Corrupt on anything that is not a well formed message of that type; it never
@@ -33,7 +36,7 @@
 namespace zethus::ipc {
 
 inline constexpr std::uint32_t kProtocolMajor = 1;
-inline constexpr std::uint32_t kProtocolMinor = 5;
+inline constexpr std::uint32_t kProtocolMinor = 6;
 inline constexpr std::uint32_t kSchemaRevision = 1;
 inline constexpr std::string_view kCoreImplementation = "zethus-core";
 inline constexpr std::string_view kGatewayImplementation = "zethus-gateway";
@@ -202,6 +205,13 @@ struct GenerateSpec {
   // done, and the receipt names the two files they wrote (output_video_frames, output_audio_wave); the latents stay in place for the receipt. False: the core's
   // product is the latents alone, which the gateway's post-stage decodes and muxes.
   bool decode_outputs{false};
+  // 1.6: the core's own picture stage (H3 families, capability pictures.h3). The first and the last picture of the clip as 8-bit RGB, [height][width][3] bytes, rows
+  // from the top, at the job's size (the gateway has done the EXIF turn and `image.resize((width, height))`); a path to a raw file, or inline. A job with either
+  // sends text_token_ids with one <|image_pad|> placeholder per picture between the vision markers and stages no text, noise or keyframe file: the core draws the
+  // tape from the job's seed (which must be given), encodes the pictures and runs its text encoder over the prompt with them. image_start and image_end may ride
+  // along as the user's originals; with these fields they are a record and are not read.
+  std::optional<PayloadRef> first_picture_rgb;
+  std::optional<PayloadRef> last_picture_rgb;
 };
 
 struct CancelCmd {

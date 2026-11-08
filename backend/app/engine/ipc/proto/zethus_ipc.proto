@@ -1,5 +1,5 @@
 // =============================================================================
-// zethus_ipc.proto — the gateway <-> native-core wire contract, version 1.5
+// zethus_ipc.proto — the gateway <-> native-core wire contract, version 1.6
 // =============================================================================
 // Owner: Agent-Bridge (backend/app/engine/ipc/). The Python gateway encodes
 // these messages through the dependency-free codec in ipc/wire.py +
@@ -39,6 +39,10 @@ package zethus.ipc.v1;
 // Protocol 1.5: minor-additive over 1.4. The core can decode an H3 clip itself: GenerateSpec 34 (decode_outputs) asks it to run the video VAE and the audio VAE
 // on the two final latents and to answer with the clip's raw frames and its waveform as files (the receipt's output_video_frames and output_audio_wave). A new
 // tag, so a 1.4 peer skips it and answers with the latents alone.
+// Protocol 1.6: minor-additive over 1.5. The core can take an H3 job's first and last pictures itself: GenerateSpec 36 and 37 (first_picture_rgb,
+// last_picture_rgb) carry them as 8-bit pixels at the job's size. The core draws the noise tape from the job's seed, encodes the pictures into keyframe latents
+// with the video VAE's encoder and shows them to its own text encoder, through the vision tower, with the prompt; nothing of the job is staged. New tags, so a
+// 1.5 peer skips them (and, finding no staged text or noise, refuses the job by name, which is why a gateway sends them only to a core that advertises pictures.h3).
 // Framing, handshake and Envelope are unchanged.
 
 message Envelope {
@@ -167,6 +171,13 @@ message GenerateSpec {
   // v1.5: the core decodes the clip (H3 families; a gateway sends it only to a core that advertises the capability decode.h3). The receipt then names the
   // clip's frames (raw RGB24) and waveform (float32, interleaved stereo); the two latents stay where they were. A 1.4 core ignores the tag.
   bool       decode_outputs       = 34;
+  // tag 35 is unassigned
+  // v1.6: the core's picture stage (H3 families; a gateway sends it only to a core that advertises the capability pictures.h3). Each field is a path to a raw file of
+  // width x height x 3 bytes (8-bit RGB, rows from the top) at the job's size; the pictures are scaled and oriented by the gateway exactly as for the worker route.
+  // They come with text_token_ids (the prompt's ids and one placeholder per picture) and with image_start / image_end as records; the job stages no noise tape, no
+  // keyframe latents and no text. The core writes the job's latents beside the first file.
+  PayloadRef first_picture_rgb    = 36;
+  PayloadRef last_picture_rgb     = 37;
 }
 
 message LoraSpec {

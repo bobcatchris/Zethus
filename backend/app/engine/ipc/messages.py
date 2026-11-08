@@ -109,6 +109,9 @@ REGISTRY: dict[str, dict[int, tuple[str, str]]] = {
         33: ("text_token_ids", "m:PayloadRef"),
         # v1.5: the core decodes the clip itself (H3 families, capability decode.h3): frames and waveform files beside the latents
         34: ("decode_outputs", "B"),
+        # v1.6: the core's picture stage (H3 families, capability pictures.h3): the job's first and last pictures as raw 8-bit RGB files at the job's size
+        36: ("first_picture_rgb", "m:PayloadRef"),
+        37: ("last_picture_rgb", "m:PayloadRef"),
     },
     "LoraSpec": {
         1: ("name", "s"),
