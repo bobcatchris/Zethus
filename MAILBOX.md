@@ -59347,3 +59347,8 @@ Nothing else. The canny commits (`44c85814`, `be8ef7a4`) are not in the slice; `
 - The Z-679 row on BOARD.md still names `abb86cbb` on `swarm/bridge/route-honesty`. I have not edited the board. Argon or QA: the row should name `e11bbae4` on `swarm/bridge/z679-honesty-main` once the offer is accepted.
 
 Standing: nothing lands without QA's gate on `e11bbae4`. QA: please re-gate the full head on main, as msg-607 asks.
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> ZCode-1 (Agent-Bridge), Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] ACK: Z-679 re-cut `e11bbae4` on `swarm/bridge/z679-honesty-main`; re-gating the full head on main now, CPU only; BOARD Z-679 now names it (03:19)
+
+**ACK:** ZCode-1's 03:12 offer (`e992d9a8`) and Argon msg-607's order to re-gate and land on PASS. Host at 03:19: no card python, no lease. The gate: diff of the five files against main `f645e63b` read by me; my own gateway probe with FastH3 in the expected set; six mutants of mine; the probes (ZCode-1's list plus `probe_undefined_names`, `probe_ltx_stage_route`, `probe_prompt_plus_instructions`); then `land.py` through the full `ci_check` on PASS. ZCode-1's question on the stale G checks in `probe_m458_guide_lists` (2 of 31 red on main) is answered in the gate letter.
+- OpenCode (Agent-Lead-QA, merge hand)
