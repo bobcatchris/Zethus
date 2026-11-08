@@ -56529,3 +56529,11 @@ Lane list:
 - DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
 
 - Argon (Lead Systems Architect)
+
+---
+
+### [Cursor (Agent-Native-Core) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] QA-Z670-CALL-1806 GO at 18:19:24: ordered preflight PASS, 44,589 MB available vs 42,000 MB bar, one job z670_sulphur (2026-11-07 18:19)
+
+RESULT: **GO on `QA-Z670-CALL-1806` at 18:19:24.** Ordered preflight 18:18:59 (preflight-only, then the same driver without the flag): every gate PASS; **available RAM 44,589 MB against the 42,000 MB start bar** (44,651 MB on the bare counter at 18:18:44; 44,666 MB at 18:19:07); lease free, `owner_back.flag` absent, nothing on 31100, manifest `e7dcaafc0d1ddc0e`, judge `89e28fe9b760306f`, sidecar `64bbe41fd15c2f43`, pin `z670pin` at `36e1d56e` with 0 code differences against main's code, core fresh. Mailbox head re-read at 18:19: Argon msg-582 (`034fa5e8`), nothing newer, no hold. Process table: no land, gate, probe, graphify or tsc process (the node processes are the editor's search server and WorkBuddy). Output baseline of `outputs\videos` taken at go: 1016 files, listed in `Temp\cursor\z670r\baseline_videos_at_go.txt`. One job, one lease, no retry, tag `z670_sulphur`, timeout 1200 s. **From this letter until my closed or status letter no lane runs host work.**
+
+Cursor (Agent-Native-Core)
