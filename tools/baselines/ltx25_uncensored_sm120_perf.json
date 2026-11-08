@@ -1,0 +1,46 @@
+{
+  "schema": "zethus.linux_perf_baseline/1",
+  "family": "ltx25_uncensored",
+  "cell": "linux+sm120+single",
+  "backend": "cuda",
+  "judge": "linux_perf_check.py",
+  "what": "The speed distribution of LTX 2.5 uncensored (Q6_K) on the RTX 5070 Ti (GB203, compute capability 12.0): the AMD cell's own distribution job (17 frames at 832x480, served as 832x512, seed 1234, the family's 11 sigmas) sent through the product's gateway on the C++ core route and, the same job, on the Python worker route (the diagnostic override that keeps the job off the core, recorded as forced in every job), three warm-ups and five measured runs on each route, one stack at a time on the quiet card. The Windows cell's performance claim (native/qualification/ltx25_uncensored.json, 7900 XTX) is the same shape: three warm-ups, five measured runs, the engine's own denoise time, its coefficient of variation, byte-identical latents.",
+  "workload": {
+    "key": "unc17",
+    "model_id": "ltx25_uncensored_v1.1-Q6_K",
+    "resolution": "832x480",
+    "served": "832x512",
+    "frames": 17,
+    "seed": 1234,
+    "steps": 11,
+    "prompt_sha256": "b32e2afe88abcf8f4ad2c2fc90ab2b6722e0f42deea0eedd7720f22b9604298d",
+    "prompt_note": "the first prompt of the bench harness: a red bicycle rolling down a cobbled street at sunset, brass bell ringing twice, camera tracking alongside, warm rim light, fine dust in the air"
+  },
+  "bars": {
+    "warmups": 3,
+    "runs_min": 5,
+    "cv_pct_max": 3.0,
+    "cv_definition": "population standard deviation over the mean, in percent (the definition the AMD cell used)",
+    "speedup_min": 1.0,
+    "speedup_note": "the core's mean wall clock must be under the worker's; the worker's result carries no phase timings, so the two routes are compared on the job's wall clock as the client saw it"
+  },
+  "memory_rule": {
+    "rule": "linux",
+    "receipts": [
+      "outputs/receipts/20261107-070501_nvtp1_linux_cell_check_pass.json",
+      "outputs/receipts/20261107-065658_nvtp1_linux_cell_check_pass.json"
+    ],
+    "note": "Linux has no shared-GPU-memory counter. What stands in for it is the rule of docs/NVIDIA_LINUX_CELL.md section 6, held by the family's judged sessions (the receipts above): the plugin calls no managed-memory, host-registration or host-mapping API and its one host allocation is the pinned staging ring of the copy path (so a device allocation cannot sit in host memory), every job's counted device-memory peak is under the card's cap, no violation event, the card gives a cancelled job's memory back. This file adds the same cap check for every job of the distribution."
+  },
+  "reading": {
+    "windows_gfx1100": {
+      "card": "Radeon RX 7900 XTX",
+      "denoise_s": 12.8,
+      "denoise_cv_pct": 1.15,
+      "wall_s": 20.9,
+      "legacy_denoise_s": 46.9,
+      "source": "native/qualification/ltx25_uncensored.json",
+      "note": "a reading beside the claim, not a bound"
+    }
+  }
+}
