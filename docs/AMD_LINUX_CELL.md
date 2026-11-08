@@ -409,6 +409,23 @@ file, so the anchor is its run of the int8 sibling file on this card (the two bi
 **What is not claimed:** `memory_verified` (the rung is the owner's, as in §4); any performance gate; a clip other than the one qualified (the entry's `max_h3_tokens` of 20,874 sends anything longer or larger to the worker; the entry carries no memory model); a first or last picture on the core (the core's picture stage is measured on this card, not claimed); a LoRA; a Veda predictor; ROCm 6.3.3; another RDNA4 part or AMD card; TP2.
 **To run it again** (the card free, §6): `<rocm-venv>/bin/python native/tools/gateway_session/linux_cell_session.py --baseline tools/baselines/h3_fasth3_omni_w4a8_gfx1201.json --python <rocm-venv>/bin/python --ckpts <checkpoints> --mem-cap 36G --min-free-mib 12000 --use-repo-tables` (about 8 minutes; three jobs, then the judge).
 
+### 2.13 The H3 stages on this card, each against the engine's numbers (2026-11-08)
+
+The stages the H3 claims lean on ran as device tests on this card, one binary each, on the real checkpoints in `~/zethus-ckpts`, a clean tree at `16d5e2a8` (the sources of these stages are unchanged since). All six receipts are PASS and kept in `outputs/receipts/`. This is a measurement, not a claim: no row below widens what §2.11 and §2.12 claim.
+
+| Stage | Receipt (`20261108-…_amdtp1_…_pass.json`) | What it measured |
+|---|---|---|
+| Text (Qwen3-VL, 50 layers, a prompt of 20 tokens) | `170835_…hip_h3_text_test` (2 tests, 0 failed) | 2.48 s the first run with the file cold, 0.75 s warm, 1.11 s as the stage a job calls. The bfloat16 run is 5.22e-3 (relative L2, all 102,400 values) from the engine's states (bound 1.0e-2); against the core's own float32 run the engine's states are 1.30e-2 away and the core's bfloat16 run 1.67e-2, so the engine's bfloat16 rounding is as large as the core's. The 4-bit product is not run on this plugin (no `GEMM_NVFP4`/`QUANT_NVFP4`): the decoded-weight run is its route |
+| Audio decode | `170627_…hip_h3_audio_test` (1 test, 0 failed) | the real decoder against the engine's waveform, both channels relative L2 1.73e-5 (bound 1e-4), 0.73 s for the first decode of 33,600 samples a channel |
+| Video decode | `170636_…hip_h3_video_vae_golden_test` (7 tests, 0 failed) | one window against the engine's decode: relative L2 2.74e-4 in float32, 9.30e-3 in bfloat16 and 1.37e-2 with W8A8 linears (limits 2.0e-3, 2.5e-2, 6.0e-2). The whole 832x480 clip of 175 frames decodes in 36.9 s (36.8 s the second time; the judged session of §2.12 measured 38.0 s) |
+| Picture encode | `170800_…hip_h3_video_vae_encoder_test` (16 tests, 0 failed) | a picture in six tiles on the real checkpoint against the engine's encode: relative L2 1.37e-6 (limit 2.0e-3); a whole 832x480 picture is 30 x 52 cells in 7.4 s (12 tiles), three runs within 0.1 s of one another |
+| Vision tower | `170825_…hip_h3_vision_test` (15 tests, 0 failed, 1 skipped) | a tiny tower against the engine: relative L2 1.1e-6 in float32 (limit 5.0e-3) and 7.3e-3 in bfloat16 (limit 2.0e-2) at the worst stage |
+| bfloat16 products | `170829_…hip_bf16_rounding_test` (1 test, 0 failed) | the card's bfloat16 GEMM rounds to nearest even on 0.9996 to 0.9997 of the outputs, to the truncation alone on at most 0.0002 (rocBLAS and hipBLAS agree) |
+
+The device memory of every run stays at most 2,900 MiB on the board (the desktop's 519 MiB included) and GTT at 20 MiB.
+
+**What this does not show:** a judged job (the sessions of §2.11 and §2.12 are those); the H3 picture stage inside a job on this card (not measured yet; §2.9 is the LTX path); a decode as fast as the worker's (the worker's 26 s is the follow-up of §2.12).
+
 ## 3. The first day on the card (2026-11-05)
 
 The owner released the card (msg-23 of the NVIDIA mailbox: the 5070 Ti lane was done, and the two cards are never used at once), nothing else had it open (519 MiB

@@ -1,0 +1,162 @@
+{
+  "schema": "zethus.gpu-check/1",
+  "stamp": "20261108-170627",
+  "agent": "Agent-Amd-TP1",
+  "task": "h3-stage-twins-clean",
+  "verdict": "PASS",
+  "dry_run": false,
+  "release": "go 9070 -- the owner, msg-23 of ZETHUS NVIDIA TP1 AGENT.md (read 2026-11-05 17:53 EST): \"no you work autonomously, when u think ur done with the 5070 ti you can turn off your server and use the 9070 xt\"",
+  "what_ran": {
+    "test": "hip_h3_audio_test",
+    "filter": null,
+    "arguments": [],
+    "arguments_from": null,
+    "command": [
+      "/home/chris/wt-zethus-amd-tp1-scratch/wt-comb/Temp/build/linux-gcc-hip-release/bin/hip_h3_audio_test"
+    ],
+    "exit_code": 0,
+    "timed_out": false,
+    "hung": false,
+    "tests_run": 1,
+    "failed": 0,
+    "skipped": 0,
+    "duration_s": 7.624,
+    "started": "2026-11-08T17:06:28-05:00"
+  },
+  "code": {
+    "commit": "16d5e2a89dd68f4ef9cb903045b43a24132ec56d",
+    "branch": "swarm/amd-tp1/combined",
+    "tree_dirty": false,
+    "test_binary_sha256": "f462c8cef5860e26f385f5dab95b3d30e8837f0ddbfc1c5a5c79945d685866fc",
+    "hip_plugin_sha256": "ac12b30dbe60f0ff6095d317a7491f02ea25eb694246c781f86c0e6a9f3eee3f"
+  },
+  "device": {
+    "pdev": "0000:03:00.0",
+    "vendor": "0x1002",
+    "device": "0x7550",
+    "gfx": "gfx1201",
+    "rocr_index": 0,
+    "unique_id": "17742879612956082104",
+    "vram_total_mib": 16304,
+    "link": "32.0 GT/s PCIe x16",
+    "runtime_pm_before": "suspended"
+  },
+  "toolchain": {
+    "rocm_root": "/opt/rocm7-manual/opt/rocm-7.2.4",
+    "rocm_version": "7.2.4",
+    "host": "Linux-7.0.0-42-generic-x86_64-with-glibc2.39",
+    "python": "3.12.3"
+  },
+  "preconditions": {
+    "vram_free_mib_before": 15785,
+    "vram_used_mib_before": 519,
+    "holders_before": [
+      {
+        "pid": 3807,
+        "name": "gnome-shell",
+        "vram_mib": 0.0
+      },
+      {
+        "pid": 181694,
+        "name": "cursor",
+        "vram_mib": 0.0
+      },
+      {
+        "pid": 1095957,
+        "name": "obsidian",
+        "vram_mib": 0.0
+      },
+      {
+        "pid": 1098090,
+        "name": "obsidian",
+        "vram_mib": 0.0
+      }
+    ],
+    "unreadable_processes": 343,
+    "unattributed_vram_mib_before": 519.0,
+    "removed_from_the_childs_environment": {},
+    "allowed_processes": [
+      "gnome-shell",
+      "cursor",
+      "obsidian",
+      "ZCode"
+    ],
+    "allowed_pids": [],
+    "min_free_mib": 9000,
+    "memory_cap": "30G",
+    "visible": {
+      "CUDA_VISIBLE_DEVICES": "",
+      "HIP_VISIBLE_DEVICES": "0",
+      "ROCR_VISIBLE_DEVICES": "0"
+    }
+  },
+  "memory": {
+    "board_vram_baseline_mib": 519,
+    "board_vram_peak_mib": 1338,
+    "board_peak_over_baseline_mib": 819,
+    "board_vram_free_min_mib": 14965,
+    "board_gtt_peak_mib": 20,
+    "peak_at_s_after_start": 2.812,
+    "board_samples_during_run": 78,
+    "sample_interval_ms": 100,
+    "child_vram_peak_mib": 760.6,
+    "child_gtt_peak_mib": 8.1,
+    "child_evicted_vram_peak_mib": 0.0,
+    "child_samples": 72,
+    "child_figures_judged": false,
+    "board_vram_used_after_mib": 519,
+    "holders_after": [
+      {
+        "pid": 3807,
+        "name": "gnome-shell"
+      },
+      {
+        "pid": 181694,
+        "name": "cursor"
+      },
+      {
+        "pid": 1095957,
+        "name": "obsidian"
+      },
+      {
+        "pid": 1098090,
+        "name": "obsidian"
+      }
+    ],
+    "host_paged_allocation_scan": {
+      "calls_searched": [
+        "hipMallocManaged",
+        "hipHostMalloc",
+        "hipMallocHost",
+        "hipHostRegister",
+        "hipMemAllocHost",
+        "hipExtMallocWithFlags"
+      ],
+      "scope": [
+        "native/backends/hip",
+        "backend/app/kernels/src"
+      ],
+      "found": [
+        "native/backends/hip/src/hip_context.cpp: hipHostMalloc",
+        "native/backends/hip/src/vendor.cpp: hipHostMalloc"
+      ]
+    }
+  },
+  "log": {
+    "path": "Temp/gpu_check_amd/20261108-170627/hip_h3_audio_test.log",
+    "timeline": "Temp/gpu_check_amd/20261108-170627/gpu_memory_timeline.csv",
+    "tail": [
+      "[ RUN    ] cuda_h3_audio.the_real_decoder_matches_the_engines_waveform_and_repeats",
+      "H3 audio VAE decoder, float32, golden 'beach', 42 latent frames (33600 samples a channel)",
+      "  made in 0.665 s; first decode 0.726 s, second 0.596 s",
+      "  against the engine's waveform: both channels rel L2 1.7301e-05 (max abs 1.0099e-04), left 1.7724e-05, right 1.6736e-05 (bound 1e-04); 2926 of 67200 values at the clamp",
+      "  the stage for a job (file opened, decoder made, decoded, memory given back): 0.917 s",
+      "H3 audio VAE decoder, float32, golden 'quiet', 42 latent frames (33600 samples a channel)",
+      "  made in 0.315 s; first decode 0.588 s, second 0.598 s",
+      "  against the engine's waveform: both channels rel L2 9.8436e-06 (max abs 1.0073e-05), left 6.8503e-06, right 1.3048e-05 (bound 1e-04); 0 of 67200 values at the clamp",
+      "  the stage for a job (file opened, decoder made, decoded, memory given back): 0.913 s",
+      "[     OK ] cuda_h3_audio.the_real_decoder_matches_the_engines_waveform_and_repeats",
+      "1 test run, 0 failed, 0 skipped (7.58 s)"
+    ]
+  }
+}

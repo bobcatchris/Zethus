@@ -1,0 +1,163 @@
+{
+  "schema": "zethus.gpu-check/1",
+  "stamp": "20261108-170825",
+  "agent": "Agent-Amd-TP1",
+  "task": "h3-stage-twins-clean",
+  "verdict": "PASS",
+  "dry_run": false,
+  "release": "go 9070 -- the owner, msg-23 of ZETHUS NVIDIA TP1 AGENT.md (read 2026-11-05 17:53 EST): \"no you work autonomously, when u think ur done with the 5070 ti you can turn off your server and use the 9070 xt\"",
+  "what_ran": {
+    "test": "hip_h3_vision_test",
+    "filter": null,
+    "arguments": [],
+    "arguments_from": null,
+    "command": [
+      "/home/chris/wt-zethus-amd-tp1-scratch/wt-comb/Temp/build/linux-gcc-hip-release/bin/hip_h3_vision_test"
+    ],
+    "exit_code": 0,
+    "timed_out": false,
+    "hung": false,
+    "tests_run": 15,
+    "failed": 0,
+    "skipped": 1,
+    "duration_s": 2.468,
+    "started": "2026-11-08T17:08:26-05:00"
+  },
+  "code": {
+    "commit": "16d5e2a89dd68f4ef9cb903045b43a24132ec56d",
+    "branch": "swarm/amd-tp1/combined",
+    "tree_dirty": false,
+    "test_binary_sha256": "3dbf275fa5667f978a62355f007e3c84faf203d0e29cd6add65ac6c1fc2d3b32",
+    "hip_plugin_sha256": "ac12b30dbe60f0ff6095d317a7491f02ea25eb694246c781f86c0e6a9f3eee3f"
+  },
+  "device": {
+    "pdev": "0000:03:00.0",
+    "vendor": "0x1002",
+    "device": "0x7550",
+    "gfx": "gfx1201",
+    "rocr_index": 0,
+    "unique_id": "17742879612956082104",
+    "vram_total_mib": 16304,
+    "link": "32.0 GT/s PCIe x16",
+    "runtime_pm_before": "active"
+  },
+  "toolchain": {
+    "rocm_root": "/opt/rocm7-manual/opt/rocm-7.2.4",
+    "rocm_version": "7.2.4",
+    "host": "Linux-7.0.0-42-generic-x86_64-with-glibc2.39",
+    "python": "3.12.3"
+  },
+  "preconditions": {
+    "vram_free_mib_before": 15785,
+    "vram_used_mib_before": 519,
+    "holders_before": [
+      {
+        "pid": 3807,
+        "name": "gnome-shell",
+        "vram_mib": 0.0
+      },
+      {
+        "pid": 181694,
+        "name": "cursor",
+        "vram_mib": 0.0
+      },
+      {
+        "pid": 1095957,
+        "name": "obsidian",
+        "vram_mib": 0.0
+      },
+      {
+        "pid": 1098090,
+        "name": "obsidian",
+        "vram_mib": 0.0
+      }
+    ],
+    "unreadable_processes": 338,
+    "unattributed_vram_mib_before": 519.0,
+    "removed_from_the_childs_environment": {},
+    "allowed_processes": [
+      "gnome-shell",
+      "cursor",
+      "obsidian",
+      "ZCode"
+    ],
+    "allowed_pids": [],
+    "min_free_mib": 9000,
+    "memory_cap": "30G",
+    "visible": {
+      "CUDA_VISIBLE_DEVICES": "",
+      "HIP_VISIBLE_DEVICES": "0",
+      "ROCR_VISIBLE_DEVICES": "0"
+    }
+  },
+  "memory": {
+    "board_vram_baseline_mib": 519,
+    "board_vram_peak_mib": 896,
+    "board_peak_over_baseline_mib": 377,
+    "board_vram_free_min_mib": 15407,
+    "board_gtt_peak_mib": 20,
+    "peak_at_s_after_start": 1.908,
+    "board_samples_during_run": 27,
+    "sample_interval_ms": 100,
+    "child_vram_peak_mib": 289.2,
+    "child_gtt_peak_mib": 8.1,
+    "child_evicted_vram_peak_mib": 0.0,
+    "child_samples": 22,
+    "child_figures_judged": false,
+    "board_vram_used_after_mib": 519,
+    "holders_after": [
+      {
+        "pid": 3807,
+        "name": "gnome-shell"
+      },
+      {
+        "pid": 181694,
+        "name": "cursor"
+      },
+      {
+        "pid": 1095957,
+        "name": "obsidian"
+      },
+      {
+        "pid": 1098090,
+        "name": "obsidian"
+      }
+    ],
+    "host_paged_allocation_scan": {
+      "calls_searched": [
+        "hipMallocManaged",
+        "hipHostMalloc",
+        "hipMallocHost",
+        "hipHostRegister",
+        "hipMemAllocHost",
+        "hipExtMallocWithFlags"
+      ],
+      "scope": [
+        "native/backends/hip",
+        "backend/app/kernels/src"
+      ],
+      "found": [
+        "native/backends/hip/src/hip_context.cpp: hipHostMalloc",
+        "native/backends/hip/src/vendor.cpp: hipHostMalloc"
+      ]
+    }
+  },
+  "log": {
+    "path": "Temp/gpu_check_amd/20261108-170825/hip_h3_vision_test.log",
+    "timeline": "Temp/gpu_check_amd/20261108-170825/gpu_memory_timeline.csv",
+    "tail": [
+      "[bfloat16 grid 4 x 6] deepstack2 rel L2 7.292e-03  max |diff| 3.068e-02  (peak 3.74)",
+      "[tiny tower, bfloat16] worst stage rel L2 7.292e-03 (limit 2.0e-02)",
+      "[     OK ] h3_vision_tower.the_tiny_tower_in_bfloat16_is_within_the_rounding_of_the_engines_numbers",
+      "[ RUN    ] h3_vision_tower.a_run_repeats_and_a_second_grid_follows_the_first",
+      "[     OK ] h3_vision_tower.a_run_repeats_and_a_second_grid_follows_the_first",
+      "[ RUN    ] h3_vision_tower.a_run_that_is_not_asked_properly_is_refused",
+      "[     OK ] h3_vision_tower.a_run_that_is_not_asked_properly_is_refused",
+      "[ RUN    ] h3_vision_tower.an_activation_or_a_checkpoint_the_tower_does_not_take_is_refused",
+      "[     OK ] h3_vision_tower.an_activation_or_a_checkpoint_the_tower_does_not_take_is_refused",
+      "[ RUN    ] h3_vision_real.the_real_tower_on_a_picture_in_bfloat16_against_the_engines_float32_run",
+      "[ SKIPPED] h3_vision_real.the_real_tower_on_a_picture_in_bfloat16_against_the_engines_float32_run (ZETHUS_VISION_GOLDEN names no golden (native/tools/h3_vision_golden.py --real OUT))",
+      "15 tests run, 0 failed, 1 skipped (2.32 s)"
+    ]
+  }
+}

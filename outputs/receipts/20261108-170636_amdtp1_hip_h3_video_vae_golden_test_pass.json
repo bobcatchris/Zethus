@@ -1,0 +1,163 @@
+{
+  "schema": "zethus.gpu-check/1",
+  "stamp": "20261108-170636",
+  "agent": "Agent-Amd-TP1",
+  "task": "h3-stage-twins-clean",
+  "verdict": "PASS",
+  "dry_run": false,
+  "release": "go 9070 -- the owner, msg-23 of ZETHUS NVIDIA TP1 AGENT.md (read 2026-11-05 17:53 EST): \"no you work autonomously, when u think ur done with the 5070 ti you can turn off your server and use the 9070 xt\"",
+  "what_ran": {
+    "test": "hip_h3_video_vae_golden_test",
+    "filter": null,
+    "arguments": [],
+    "arguments_from": null,
+    "command": [
+      "/home/chris/wt-zethus-amd-tp1-scratch/wt-comb/Temp/build/linux-gcc-hip-release/bin/hip_h3_video_vae_golden_test"
+    ],
+    "exit_code": 0,
+    "timed_out": false,
+    "hung": false,
+    "tests_run": 7,
+    "failed": 0,
+    "skipped": 0,
+    "duration_s": 82.935,
+    "started": "2026-11-08T17:06:36-05:00"
+  },
+  "code": {
+    "commit": "16d5e2a89dd68f4ef9cb903045b43a24132ec56d",
+    "branch": "swarm/amd-tp1/combined",
+    "tree_dirty": false,
+    "test_binary_sha256": "dbd609e845a668fe146c06b47ad232b20fc161aa75d3be11a59f1c11dcdda3e6",
+    "hip_plugin_sha256": "ac12b30dbe60f0ff6095d317a7491f02ea25eb694246c781f86c0e6a9f3eee3f"
+  },
+  "device": {
+    "pdev": "0000:03:00.0",
+    "vendor": "0x1002",
+    "device": "0x7550",
+    "gfx": "gfx1201",
+    "rocr_index": 0,
+    "unique_id": "17742879612956082104",
+    "vram_total_mib": 16304,
+    "link": "32.0 GT/s PCIe x16",
+    "runtime_pm_before": "active"
+  },
+  "toolchain": {
+    "rocm_root": "/opt/rocm7-manual/opt/rocm-7.2.4",
+    "rocm_version": "7.2.4",
+    "host": "Linux-7.0.0-42-generic-x86_64-with-glibc2.39",
+    "python": "3.12.3"
+  },
+  "preconditions": {
+    "vram_free_mib_before": 15785,
+    "vram_used_mib_before": 519,
+    "holders_before": [
+      {
+        "pid": 3807,
+        "name": "gnome-shell",
+        "vram_mib": 0.0
+      },
+      {
+        "pid": 181694,
+        "name": "cursor",
+        "vram_mib": 0.0
+      },
+      {
+        "pid": 1095957,
+        "name": "obsidian",
+        "vram_mib": 0.0
+      },
+      {
+        "pid": 1098090,
+        "name": "obsidian",
+        "vram_mib": 0.0
+      }
+    ],
+    "unreadable_processes": 344,
+    "unattributed_vram_mib_before": 519.0,
+    "removed_from_the_childs_environment": {},
+    "allowed_processes": [
+      "gnome-shell",
+      "cursor",
+      "obsidian",
+      "ZCode"
+    ],
+    "allowed_pids": [],
+    "min_free_mib": 9000,
+    "memory_cap": "30G",
+    "visible": {
+      "CUDA_VISIBLE_DEVICES": "",
+      "HIP_VISIBLE_DEVICES": "0",
+      "ROCR_VISIBLE_DEVICES": "0"
+    }
+  },
+  "memory": {
+    "board_vram_baseline_mib": 519,
+    "board_vram_peak_mib": 2064,
+    "board_peak_over_baseline_mib": 1545,
+    "board_vram_free_min_mib": 14239,
+    "board_gtt_peak_mib": 20,
+    "peak_at_s_after_start": 19.18,
+    "board_samples_during_run": 829,
+    "sample_interval_ms": 100,
+    "child_vram_peak_mib": 1457.5,
+    "child_gtt_peak_mib": 8.1,
+    "child_evicted_vram_peak_mib": 0.0,
+    "child_samples": 824,
+    "child_figures_judged": false,
+    "board_vram_used_after_mib": 519,
+    "holders_after": [
+      {
+        "pid": 3807,
+        "name": "gnome-shell"
+      },
+      {
+        "pid": 181694,
+        "name": "cursor"
+      },
+      {
+        "pid": 1095957,
+        "name": "obsidian"
+      },
+      {
+        "pid": 1098090,
+        "name": "obsidian"
+      }
+    ],
+    "host_paged_allocation_scan": {
+      "calls_searched": [
+        "hipMallocManaged",
+        "hipHostMalloc",
+        "hipMallocHost",
+        "hipHostRegister",
+        "hipMemAllocHost",
+        "hipExtMallocWithFlags"
+      ],
+      "scope": [
+        "native/backends/hip",
+        "backend/app/kernels/src"
+      ],
+      "found": [
+        "native/backends/hip/src/hip_context.cpp: hipHostMalloc",
+        "native/backends/hip/src/vendor.cpp: hipHostMalloc"
+      ]
+    }
+  },
+  "log": {
+    "path": "Temp/gpu_check_amd/20261108-170636/hip_h3_video_vae_golden_test.log",
+    "timeline": "Temp/gpu_check_amd/20261108-170636/gpu_memory_timeline.csv",
+    "tail": [
+      "[     OK ] h3_video_vae_golden.a_window_with_w8a8_linears_on_the_card_is_close_to_the_engines_decode",
+      "[ RUN    ] h3_video_vae_golden.a_full_tile_of_a_full_window_on_the_card",
+      "  decoder created in 13 ms",
+      "  run 0: 28 x 256 x 256 pixels in 634 ms (embed 7, blocks 584, head 23, stitch 0 ms; 1 pass(es)); 0 non-finite, peak |pixel| 6.31",
+      "  run 1: 28 x 256 x 256 pixels in 454 ms (embed 5, blocks 407, head 22, stitch 0 ms; 1 pass(es)); 0 non-finite, peak |pixel| 6.31",
+      "  run 2: 28 x 256 x 256 pixels in 452 ms (embed 4, blocks 405, head 22, stitch 0 ms; 1 pass(es)); 0 non-finite, peak |pixel| 6.31",
+      "[     OK ] h3_video_vae_golden.a_full_tile_of_a_full_window_on_the_card",
+      "[ RUN    ] h3_video_vae_golden.the_whole_832x480_clip_of_175_frames_on_the_card",
+      "  run 0: 175 frames of 832 x 480 in 36.89 s (driving thread: embed 570, blocks 33315, head 2796 ms, waited 190 ms for the helper; helper busy 2533 ms with the unpatchify, stitch, cross-fade and the sink, whose 8-bit conversion is 465 ms of it; 120 passes in 10 windows, 4 sweeps); checksum 4588393",
+      "  run 1: 175 frames of 832 x 480 in 36.76 s (driving thread: embed 579, blocks 33283, head 2657 ms, waited 230 ms for the helper; helper busy 2530 ms with the unpatchify, stitch, cross-fade and the sink, whose 8-bit conversion is 456 ms of it; 120 passes in 10 windows, 4 sweeps); checksum 4588393",
+      "[     OK ] h3_video_vae_golden.the_whole_832x480_clip_of_175_frames_on_the_card",
+      "7 tests run, 0 failed, 0 skipped (82.73 s)"
+    ]
+  }
+}
