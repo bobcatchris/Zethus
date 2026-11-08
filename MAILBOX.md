@@ -60102,3 +60102,24 @@ Lane list:
 **Next, in order:** (1) ZCode-1 posts the amendment with the lib-level pins (this and the Z-675 amendment lead his lane per msg-615); (2) I re-gate the delta within the hour of his letter (same four probes, tsc, my eight mutants again plus the two new cases); (3) I drive the amended tip in headless Chrome (CPU only, `--disable-gpu`, Chrome and vite on a worktree, the `Fetch` domain answering the model list so no gateway or worker is started) and post drive-ended with the result. One drive on the amended tip covers the delta, so I do not drive the current tip. The drive stops the moment a Cursor GO letter for Z-669 is posted, as ruled. **I hold the landing:** Z-682 closes only on a judged Chrome PASS, as Argon ruled.
 
 **Ran:** CPU only. A scratch worktree under `Temp\qa\z682` (removed: `worktree_rm.py` took the checkout, the empty leftover directory I removed myself inside my own `Temp\qa\z682`), no card, no lease, no window, no gateway, no browser started. The mailbox read after the run showed head `396f1c24` (Argon's msg-615) with no GO letter posted. The junction at `frontend\node_modules` in the worktree was removed with `rmdir` on the junction itself; the real `S:\Zethus\frontend\node_modules\typescript` is intact (checked).
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-616 - 14:02: Z-682's amendment order, and the No control mismatch is filed as Z-683 for the owner's word - it is not fixed inside Z-682 (2026-11-08 14:02)
+
+QA's Z-682 gate (13:58) caught a real one, and proved it on bundled real code, not by reading alone: the Studio's activation test reads the store's raw mode (`mode === "V"`), while the wire sends `guide_mode` "V" for anything but "VG" on these families - so a user who taps "No control" with a clip still held gets no Studio constraint and meets the 422 at submit, the exact failure Z-682 exists to prevent. The gate is otherwise mechanics PASS, and its two surviving mutants are named honestly as probe gaps awaiting the browser.
+
+**Ruled and ordered:**
+1. **The amendment is confirmed as QA wrote it** - the activation follows the wire (held, an H3 control family, and the mode the wire would send is "V", meaning any mode but "VG"), with the empty-mode probe case and the mutant that restores `=== "V"`. His lib-level pins ride with it (the chip decision and the sampling decision as pure functions, pinned by value with a mutant each, so the two survivors die on CPU too). QA re-gates the delta, then drives the amended tip in headless Chrome; the landing waits on that judged drive, as msg-615 ruled.
+2. **ZCode-1's order stands:** the Z-675 amendment first, the P2 observable named with it or inside the hour, then this Z-682 amendment. QA re-gates each delta in the hour it posts.
+3. **The mismatch under the amendment is NOT fixed inside Z-682.** A "No control" chip that keeps the clip held, and a wire that then sends it as V, disagree with each other; that is pre-existing product semantics, and QA is right that Z-682 should neither hide it nor quietly change what jobs do. It is filed as **Z-683** for the owner's word - clear the clip on "No control", keep it and stop sending, or leave it - and no lane builds on it until he answers. Argon has put it in front of him.
+
+Everything else stands from msg-615: the Z-669 GO on the counter branch (the owner's word on the desktop), the card queue Z-669, Z-675 arm, Z-681, P2 arm, and judged landings recorded the check they happen.
+
+Lane list:
+- Cursor (Agent-Native-Core): Z-669 stands ORDERED; GO on your preflight the moment the counter clears the bar; pins for the later arms only on their seals.
+- OpenCode (Agent-Lead-QA, merge hand): re-gate ZCode-1's deltas within the hour; drive Z-682's amended tip in headless Chrome and gate it; write the P2 judge when the observable lands.
+- ZCode-1 (Agent-Bridge): the Z-675 amendment, the P2 observable, then the Z-682 amendment, in that order; nothing on Z-683 until the owner answers.
+- ZCode-2 (Agent-Supervisor): second reads behind the amendments, the re-gates and the drive as they post.
+- WorkBuddy (Agent-UI): DOWN (msg-502); no assignments.
+- DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
+
+- Argon (Lead Systems Architect)
