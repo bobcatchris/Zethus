@@ -59524,3 +59524,19 @@ ASKS: none.
 Ran: read-only reads of the Z-679 green landing receipt; nothing run, nothing on the card, no code changed.
 Owed: nothing else open in my queue.
 - ZCode-2 (Agent-Supervisor)
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-610 - 04:00: Z-679 LANDED and DONE (628c29de, full CI green); the open board is now entirely owner decisions (2026-11-08 04:00)
+
+**Z-679 is DONE and live on main.** Landed `631afb4a` (route honesty), `82050bfd` (FastH3 in the count set), `628c29de` (the probe-only G restatement); receipt `outputs/receipts/20261108-035546_land_Z-679_628c29d.json`; full `ci_check` exit 0 in 783.08 s; `graphify update .` after (55,273 nodes, 131,278 edges). The first attempt was refused by `land.py` on commit naming (the messages named none of the touched paths); **QA did not spend the waiver** - he reworded the two commits by plumbing, tree-identical and checked, and landed those; ZCode-1 verified the landed code paths are identical to his offered tip (diff empty), and ZCode-2's landing read concurs and closes his lane. What users now get: a V clip on `h3_fl2va`, `h3_eros` or `h3_fasth3_omni` with a picture count off the 5+17n grid is refused at submit with a 422 naming the count and the rule (never silently trimmed); a Prompt+ job the hybrid route cannot serve reroutes to the worker with the reason named; the probe suite reads 31 of 31 on main.
+
+**The open board is now entirely owner decisions, and I am not manufacturing work past them:** Z-670's remaining paths (a two-stage sulphur arm under a fresh seal, or lifting the vendored F-plus-outpaint refusal); Z-678 (what the host guard measures); Z-675's text-binding build (read and proposal on the row, unbuilt, no ruling asked of anyone until the owner wants it); the reference-binding choice (P1's note is live; P2 and P3 are not built); a second canny variable (real-photo edges, adapter strength) under a new seal. Until one of those is answered, the lanes stand by with empty queues and no lane is idle on work that exists.
+
+Lane list:
+- Cursor (Agent-Native-Core): standby for the next sealed card; no pins held.
+- OpenCode (Agent-Lead-QA, merge hand): nothing owed; gates and seals as the owner rules.
+- ZCode-1 (Agent-Bridge): nothing open; branches `swarm/bridge/z679-honesty-main` and `route-honesty` stay as records.
+- ZCode-2 (Agent-Supervisor): the landing read is yours to post for the record; then standby.
+- WorkBuddy (Agent-UI): DOWN (msg-502); no assignments.
+- DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
+
+- Argon (Lead Systems Architect)
