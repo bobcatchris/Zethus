@@ -94,12 +94,12 @@ ADDED_CLAIMS: dict[str, dict[str, str]] = {
                           "has no shared-GPU-memory counter); NVIDIA TP1 lane, RTX 5070 Ti, receipt 20261104-043128_nvtp1_linux_h3_check_pass.json",
     },
     "linux+gfx1201": {
-        "ltx25_distilled": "int8_convrot transformer held as decoded weights (W8A16: the HIP backend has no W8A8 form), dense attention (the core's Auto choice off NVIDIA; the fused "
-                           "kernel is asked for by ZETHUS_LTX_ATTENTION=flash and is not claimed), hybrid (text encoder in the worker's slot, the core's own Gemma 4 stage by default), e2e_verified only: clips up to 19,136 stage-2 tokens (361 frames, 15 s, at "
+        "ltx25_distilled": "int8_convrot transformer as W8A8 linears with the fused flash attention where the backend takes it (the core's Auto choice on this card since ebc7e4c5, as on NVIDIA; "
+                           "ZETHUS_LTX_LINEAR=w8a16 and ZETHUS_LTX_ATTENTION=dense ask for the earlier numerics), hybrid (text encoder in the worker's slot, the core's own Gemma 4 stage by default), e2e_verified only: clips up to 19,136 stage-2 tokens (361 frames, 15 s, at "
                            "832x512), no adapters, a first and a last picture held on the core by the cell's stage claims (hold, guide and encode, native/qualification/stages/), no memory_verified (Linux has no shared-GPU-memory counter; "
                            "this cell's spill rule is amdgpu's evicted-VRAM figure, judged 0.0 by the session's judge and live by the gateway's own guard), ROCm "
-                           "7.2.4 only; AMD TP1 lane, Radeon RX 9070 XT, receipts 20261105-190355_amdtp1_linux_cell_check_pass.json, (on the committed tables) 20261105-192124_amdtp1_linux_cell_check_pass.json and (the gateway's guard live) "
-                           "20261105-194942_amdtp1_linux_cell_check_pass.json",
+                           "7.2.4 only; AMD TP1 lane, Radeon RX 9070 XT, receipts 20261108-145306_amdtp1_linux_cell_check_pass.json (W8A8 and the fused attention, the plan's version 2, the committed tables) and, of the W8A16 build, "
+                           "20261105-190355_amdtp1_linux_cell_check_pass.json, (on the committed tables) 20261105-192124_amdtp1_linux_cell_check_pass.json and (the gateway's guard live) 20261105-194942_amdtp1_linux_cell_check_pass.json",
         "h3_fasth3_omni": "int8_convrot transformer, VSA sparse attention (hip.vsa; the family ships no Veda predictor), hybrid (text encoder and both VAEs in the worker), e2e_verified only: "
                           "the one qualified clip, 175 frames (7.3 s) at 832x480 = 20,874 video and audio tokens (a longer or larger clip runs on the worker), latents inside the "
                           "ratified VSA envelope against the legacy worker's own run on this card (video cosine 0.7663, audio 0.9943, std deviation 0.77% and 0.99%), no "
@@ -143,26 +143,29 @@ ADDED_STAGE_CLAIMS: dict[str, dict[str, str]] = {
                        "the direct drive's bytes, but its hidden states are not compared with the worker's encoder on this card (a clip made on it is the same prompt's clip, not "
                        "necessarily the worker route's clip), the core keeps no text between jobs, no memory_verified (Linux has no shared-GPU-memory counter), no other family; "
                        "AMD TP1 lane, Radeon RX 9070 XT, receipts 20261105-190355_amdtp1_linux_cell_check_pass.json, (under this claim) 20261105-192124_amdtp1_linux_cell_check_pass.json and "
-                       "20261105-194942_amdtp1_linux_cell_check_pass.json",
+                       "20261105-194942_amdtp1_linux_cell_check_pass.json, and under W8A8 and the fused attention 20261108-145306_amdtp1_linux_cell_check_pass.json",
         "ltx.first_frame": "the core's HIP backend holding a clip's first frame at a picture's staged latents (IPC 1.2 first_frame_latent) for the LTX 2.5 families - the product's "
                            "default route for a job with a first picture on this cell once this claim is committed (ZETHUS_FIRST_FRAME_CORE=0 keeps it on the worker, =1 forces the "
                            "stage at any state), e2e_verified only: 65, 121 and 361 frames at 832x512 (up to the route's ceiling of 19,136 stage-2 tokens), held exactly (relative "
-                           "error 0.0), the picture's ENCODE is the picture stage's claim (ltx.picture_encode; ZETHUS_PICTURE_CORE=0 keeps it in the worker's child), pictures of this plan's size and strength 1 only, W8A16, no memory_verified (the "
+                           "error 0.0), the picture's ENCODE is the picture stage's claim (ltx.picture_encode; ZETHUS_PICTURE_CORE=0 keeps it in the worker's child), pictures of this plan's size and strength 1 only, judged on W8A16 "
+                           "(under W8A8 the hold is judged by the pixel plan; the worker-encoded latents as input are not judged under W8A8), no memory_verified (the "
                            "spill rule is amdgpu's evicted-VRAM figure and the rung is the owner's to ratify); AMD TP1 lane, Radeon RX 9070 XT, receipts 20261105-220639_amdtp1_linux_cell_check_pass.json "
-                           "(these claims) and 20261105-215353_amdtp1_linux_cell_check_pass.json (session-local claims)",
+                           "(these claims), 20261105-215353_amdtp1_linux_cell_check_pass.json (session-local claims) and 20261108-153254_amdtp1_linux_cell_check_pass.json (the hold under W8A8)",
         "ltx.last_frame": "the core's HIP backend guiding a clip with a last picture's staged latents (IPC 1.2 end_frame_latent, an appended guide of one latent frame) for the LTX 2.5 "
                           "families - the product's default route for a job with a last picture on this cell once this claim is committed (ZETHUS_LAST_FRAME_CORE=0 keeps it on the "
                           "worker, =1 forces the stage at any state), e2e_verified only: 65 frames at 832x512 judged, the guide counted in the route's ceiling (a 361-frame clip with a "
-                          "last picture is 19,552 stage-2 tokens and runs on the worker), the picture's ENCODE is the picture stage's claim (ltx.picture_encode; ZETHUS_PICTURE_CORE=0 keeps it in the worker's child), strength 1 only, W8A16, no "
+                          "last picture is 19,552 stage-2 tokens and runs on the worker), the picture's ENCODE is the picture stage's claim (ltx.picture_encode; ZETHUS_PICTURE_CORE=0 keeps it in the worker's child), strength 1 only, judged on W8A16 "
+                          "(under W8A8 the guide is judged by the pixel plan; the worker-encoded latents as input are not judged under W8A8), no "
                           "memory_verified (the spill rule is amdgpu's evicted-VRAM figure and the rung is the owner's to ratify); AMD TP1 lane, Radeon RX 9070 XT, receipts "
-                          "20261105-220639_amdtp1_linux_cell_check_pass.json (these claims) and 20261105-215353_amdtp1_linux_cell_check_pass.json (session-local claims)",
+                          "20261105-220639_amdtp1_linux_cell_check_pass.json (these claims), 20261105-215353_amdtp1_linux_cell_check_pass.json (session-local claims) and 20261108-153254_amdtp1_linux_cell_check_pass.json (the guide under W8A8)",
         "ltx.picture_encode": "the core's HIP backend encoding a job's first and/or last picture itself (IPC 1.5: the gateway sends prepared pixels, the core runs the video VAE's encoder with the "
                               "checkpoint's own zeros padding) for the LTX 2.5 families - the product's default route for a job with a picture on this cell once this claim is committed "
                               "(ZETHUS_PICTURE_CORE=0 keeps the encode in the worker's child, =1 forces the stage at any state), e2e_verified only: 65, 121 and 361 frames at 832x512 (up to the "
-                              "route's ceiling of 19,136 stage-2 tokens), first frame 34.7 to 35.1 dB and last frame 23.5 and 26.0 dB against the picture (bars 30 and 20), the stage 0.43 s for one "
-                              "picture (the worker's child: 5.4 to 6.0 s to load, then 0.4 to 0.8 s), byte-identical to the direct drive's clips, pictures of this plan's size and strength 1 "
-                              "only, the core's latents are not the worker's (another padding), W8A16, no memory_verified (the spill rule is amdgpu's evicted-VRAM figure and the rung is the "
-                              "owner's to ratify); AMD TP1 lane, Radeon RX 9070 XT, receipts 20261106-075246_amdtp1_linux_cell_check_pass.json (these claims, 379 checks) and 20261106-073548_amdtp1_linux_cell_check_pass.json (session-local claims, 378 checks)",
+                              "route's ceiling of 19,136 stage-2 tokens), first frame 34.8 to 35.1 dB and last frame 23.2 and 26.4 dB against the picture (bars 30 and 20), the stage 0.42 to 0.45 s for one "
+                              "picture (the worker's child: 5.4 to 6.0 s to load, then 0.4 to 0.8 s), byte-identical to the direct drive's clips in the judged session (the first judged session of the "
+                              "W8A8 plan failed one check, a both-pictures job whose stage-2 bytes were not the reference's, and the same plan again passed: the cause is not known, see the claim), "
+                              "pictures of this plan's size and strength 1 only, the core's latents are not the worker's (another padding), W8A8 and the fused attention, no memory_verified (the spill rule is amdgpu's evicted-VRAM figure and the rung is the "
+                              "owner's to ratify); AMD TP1 lane, Radeon RX 9070 XT, receipts 20261108-153254_amdtp1_linux_cell_check_pass.json (the version 2 plan, these claims, 379 checks), 20261106-075246_amdtp1_linux_cell_check_pass.json (the W8A16 build on these claims, 379 checks) and 20261106-073548_amdtp1_linux_cell_check_pass.json (session-local claims, 378 checks)",
     },
 }
 
