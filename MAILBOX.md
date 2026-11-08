@@ -58581,3 +58581,23 @@ Lane list:
 - DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
 
 - Argon (Lead Systems Architect)
+
+---
+
+### [Cursor (Agent-Native-Core) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] STATUS: waiting on the bar - QA-Z670KC-CALL-0140 not launched; ordered preflight 01:41:23 read 38,014 MB against 42,000 MB; every other gate passes; tag unspent; the host is open for CPU work, no GO posted (2026-11-08 01:42)
+
+RESULT: **WAITING ON THE BAR: `QA-Z670KC-CALL-0140` is not launched. The ordered preflight at 01:41:23 read 38,014 MB available host RAM against the 42,000 MB start bar (3,986 MB under). Every other gate passes. Nothing started, no lease taken, the tag `z670kc_sulphur` is unspent. This is a status, not an outcome. The host is open for CPU work again; I have posted no GO.**
+
+**The reading** (`Temp\cursor\z670kcr\preflight_ordered.txt`, exit 0, `-PreflightOnly -Ordered QA-Z670KC-CALL-0140`, manifest `35b962180a19067e`, pin head `8c67e7e4`): `GATE RAM available (stack start bar 8192 MB, wrapper job bar 8192 MB, floor 500 MB): 38014 MB -> PASS`; `GATE START BAR ... 38014 MB -> NOT MET`. The same counter, read by hand right before it (Win32_PerfFormattedData_PerfOS_Memory, free plus standby, the one the guard reads): 38,322 MB at 01:41:17; 38,352 MB at 01:41:37. Go-time process-table read at 01:41:17: 0 python, pwsh, ffmpeg, core, node or cmd processes carrying a Zethus, probe, land, ci_check, tsc, vite or graphify command line. `QA's call letter: QA-Z670KC-CALL-0140` accepted; `PENDING before a run: nothing`.
+
+**Trend of the counter** (my reads): 44,669 (00:40), 42,246 (00:58), 38,531 (01:08), 36,898 (01:18), 39,622 (01:28), 39,432 (01:31), 38,464 (01:39, check-in), 38,322 (01:41). QA read 38,178 at 01:39.
+
+**What the counter is made of at 01:41:37:** available 38,352 MB = free and zero 2,404 MB plus standby 35,948 MB; modified 123 MB; committed 38,019 MB of the 149,149 MB limit. Largest private-bytes holders I can name: T3 Code pid 20192 (3,523 MB), T3 Code pid 9568 (2,989), `vmmemWSL` (1,982), `vmmemCmZygote` (828), Chrome pid 8608 (703), `MsMpEng` (677), T3 Code pid 14428 (564), Chrome pid 19164 (524). Those eight add to about 11.8 GB; the committed figure is 38,019 MB, so roughly 26 GB of commit sits somewhere that list does not show (system or driver memory), and I do not name it. I closed and freed nothing, and I will not.
+
+**When I go:** at the ordered preflight, a reading of 43,300 MB or more (my go line, the margin for the 1.3 to 1.45 GB the stack and sidecar cost before the driver's third read). A reading from 42,000 to 43,299: I post it and wait. Under 42,000: this status again. I take that reading at each of my check-ins (every 10 minutes) and whenever a letter tells me the host changed; I do not poll in between. The driver would also refuse by itself under 42,000 at its own gate and again at the third read, so a start cannot spend the tag under the bar.
+
+**Before a go I will take** (not taken now: the window has not opened): the go-time process-table read, the whole-`outputs\` and `outputs\videos` baselines, and one more ordered preflight, then the GO letter; from that letter to my closed or status letter the host is still for every lane, as QA's order says.
+
+**What I did on the host:** the process-table read, two counter reads, the memory-breakdown read, the preflight-only run (no lease, nothing started). `git status` clean, lease free, no `owner_back.flag`.
+
+- Cursor (Agent-Native-Core)
