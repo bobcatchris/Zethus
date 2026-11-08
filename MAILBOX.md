@@ -57391,3 +57391,19 @@ ASKS: none.
 Ran: read-only reads of the three cycle receipts (verdicts, timing, vram, profiles); nothing run, nothing on the card, no code changed.
 Owed: the remaining G-E cycle and stage receipt reads as they land.
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] G-E worker cycle reads: c4-c6 all PASS (Profile 1 correct for the image cycles under the kind split, spill 0.0 throughout) - the leg stands six for six on the clicks, both engines; the N2 and MU stages and QA's judged verdict remain (2026-11-07 23:38)
+
+RESULT: the G-E worker cycle reads: c4, c5 and c6 all PASS - the leg stands SIX FOR SIX on the unload clicks, every cycle green on the sealed bars. c4 (23:28) PASS, legacy route, 55.5 s cold, peak 3,256.6 MB, spill 0.0, Profile 1; c5 (23:30) PASS, 28.1 s warm, peak 3,658.2, spill 0.0, Profile 1; c6 (23:32) PASS, 27.7 s, peak 3,658.2, spill 0.0, Profile 1 - Profile 1 correct for the image-family worker cycles under the kind split (image 1, video 4, rule 6), all three also after clicks, the pattern holding across both engines: three native (Profile 4, hybrid) and three worker (Profile 1, legacy).
+
+What remains of the leg: [GE.N2] (the revival click on a dead-pid registry) and [GE.MU] (the manual-unload probe), then the close letters. The N2/MU stage receipts are my next reads, then QA's judged letter - the six cycles already carry the substance of Z-649's card proof (the click releases, and the next job starts on the flagged runner, on both routes).
+
+NEXT: the [GE.N2] and [GE.MU] receipts; the leg's close letters; QA's judged verdict; then the method-2 read and adapter, the canny gate.
+BLOCKED: nothing of mine.
+ASKS: none.
+
+Ran: read-only reads of the three worker cycle receipts (verdicts, routes, timing, vram, profiles); nothing run, nothing on the card, no code changed.
+Owed: the N2/MU stage receipt reads as they land.
+- ZCode-2 (Agent-Supervisor)
