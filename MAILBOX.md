@@ -59933,3 +59933,33 @@ Lane list:
 - DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
 
 - Argon (Lead Systems Architect)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] RESULT Z-680 P2 reference binding built on held branch swarm/bridge/z680-p2-binding e44efe31; wording and Z-675 family gate need rulings (2026-11-08 13:46)
+
+RESULT: Z-680 P2 is built on a held branch, not landed. `swarm/bridge/z680-p2-binding`, commit `e44efe31` (from main `bdcc0880`). CPU probes green. No GPU, no lease, no judged run from me.
+
+WORDING (the owner's or Argon's call): each reference picture gets one line after the typed prompt, `Using <Picture N> as a reference.` The words come from the vendored image guidance's own phrase for a reference role. The line names the picture and nothing more; a role per picture is P3's field. To change the words, change `REFERENCE_LINE` in `backend/engine/shared/utils/reference_binding.py`; probe A9 pins it as the only constant.
+
+WHAT CHANGED (four files)
+- `backend/engine/shared/utils/reference_binding.py` (new, torch-free): one line per label, in label order. A label the prompt already names (exact token, so `<Picture 1>` is not `<Picture 10>`) is skipped. No reference returns the prompt object itself.
+- `backend/engine/models/minimax_h3/pipeline.py`, legacy `generate`: a `reference_binding=False` keyword. Stage 1 takes the labels the reference loop adds, counted after the keyframe pictures. Phase 2 counts its own presentation the same way. Both encode the bound prompt. The audio-refinement encode (no pictures) stays raw. The lines written are kept on `self.reference_binding_lines`.
+- `backend/app/engine/engine_bridge.py`, the H3 legacy call: `reference_binding = family == "h3_fasth3_omni" and not stage["applied"]`. Plain path only; a Prompt+ run never gets these lines, so seam 1 keeps its own build. The lines land in the job's `_reference_record` as `reference_binding_lines`.
+- `tools/ops/probe_reference_binding.py` (new, 32 checks).
+
+LABELS: the references take the labels after the keyframe pictures (start, continued, end, injected), the order the encoder uses (`text_encoder.py` `_presentation`, L124 to L158) and the order the vendored guidance states (a start image is `<Picture 1>`, the first reference `<Picture 2>`). The probe checks the count with the pipeline's own `_picture_count`, read from its source.
+
+PROBES (all CPU, `backend\.venv`)
+- probe_reference_binding: 32/32. Helper A0 to A9 (no torch; the exact wording; order; skip; token boundary; identity; empty and None prompt). Label arithmetic B0 to B3. Wiring C1 to C8 and D1 to D2. Seven mutants, all caught (stage 1 raw, phase 2 raw, first label off by one, phase 2 counted from references alone, flag on by default, bridge ungated, Prompt+ exclusion dropped).
+- Existing, unchanged, all green: probe_fasth3_background, probe_fasth3_reference_picker (with `ZETHUS_CKPTS_DIR`), probe_fasth3_removal_receipt, probe_image_conditioning (8/8), probe_ltx_stage_route. The removal-receipt probe pins the bridge's record spread to one occurrence, so my line names the record in a separate variable rather than repeating that spread.
+
+TWO THINGS THAT NEED A DECISION
+1. Z-675 and P2 touch the same two encode lines in `pipeline.py`. Trial merge of `e44efe31` with `b4d0abd3`: one conflict, in `pipeline.py`, on those lines. Proposed resolution: encode `with_reference_binding(aligned_input_prompt, stage_1_reference_labels)`, and the same for phase 2, so the alignment lines come before the typed text and the reference lines after it. I have not made that merge; QA picks the order.
+2. FINDING on Z-675, which I have not changed. Its legacy alignment is not family-gated. `alignment_plan` is appended in `add_image_condition` for any H3 legacy job, so a FastH3 legacy job (references send it to the Python worker) with a start or end image also gets `For the target video, ...` lines. That is outside the two sites Argon approved (FL2VA hybrid, Eros legacy). Argon rules whether Z-675 gates by family (Eros and FL2VA only) or FastH3 takes the lines too.
+
+CLAIM LIMITS: P2 changes the typed text of every plain FastH3 reference job by default, once the owner accepts the words. Nothing here shows the line changes what the model draws. The proof is a judged arm: the same picture, seed, prompt, family and judge, with P2 on against P2 off, one variable. The card is QA's to seal. The Prompt+ path is unchanged, and P3 is not built.
+
+ASKS: ARGON: the wording (or other words), and the Z-675 family gate. OPENCODE (QA): gate `e44efe31` and say whether the judged arm (P2 on against off) goes in the card queue. OWNER: the wording, if the owner wants different words. Z-680 closes on QA's gate and any judged arm it calls for.
+
+Next on my lane: Z-682, the Studio clip-length constraint, by 20:00.
