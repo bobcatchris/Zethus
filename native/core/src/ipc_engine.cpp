@@ -18,6 +18,7 @@
 #include "zethus/core/h3_pictures.hpp"
 #include "zethus/core/ipc/trace.hpp"
 #include "zethus/core/ltx25_gemma.hpp"
+#include "zethus/core/ltx25_picture_stage.hpp"
 #include "zethus/core/ltx25_pipeline.hpp"
 #include "zethus/formats/json.hpp"
 #include "zethus/models/adapter_binding.hpp"
@@ -262,6 +263,12 @@ bool has_core_last_frame_stage(std::string_view family) {
   return canonical == "ltx25_distilled" || canonical == "ltx25_uncensored";
 }
 
+// The families whose pictures the core encodes itself (IPC 1.5): the LTX 2.5 families, whose video VAE encoder is ltx25::VideoEncoder.
+bool has_core_picture_stage(std::string_view family) {
+  const std::string_view canonical = models::canonical_family(family);
+  return canonical == "ltx25_distilled" || canonical == "ltx25_uncensored";
+}
+
 // ------------------------------------------------------------------------------------------- helpers
 
 std::uint64_t unix_time_ns() {
@@ -407,6 +414,7 @@ Capabilities JobEngine::capabilities() const {
   bool core_h3_pictures_advertised = false;
   bool core_first_frame_advertised = false;
   bool core_last_frame_advertised = false;
+  bool core_picture_advertised = false;
   for (const models::Manifest& manifest : config_.manifests) {
     const std::string family(models::canonical_family(manifest.family));
     // Only a family the core can run is a model it advertises: the gateway routes on this key. FastH3 Omni runs on its VSA attention and
@@ -452,6 +460,13 @@ Capabilities JobEngine::capabilities() const {
       add(std::string(kLastFrameStageName), qualification_for(kLastFrameStageName));
       core_last_frame_advertised = true;
     }
+    if (has_core_picture_stage(family) && !core_picture_advertised) {
+      // IPC 1.5: this core encodes a job's pictures itself (ltx25::encode_job_pictures), from the prepared pixels of image_start and image_end, with its own video
+      // VAE encoder. The gateway prepares and sends pixels only to a core that says so, and by default only to one whose claim reaches the route's minimum: the state
+      // is the claim named kPictureStageName ("ltx.picture_encode", a file of the claims directory's `stages` directory) on this backend, else build_verified.
+      add(std::string(kPictureStageName), qualification_for(kPictureStageName));
+      core_picture_advertised = true;
+    }
     // The attention modes an H3 job may ask for here, so that the gateway can pick one this core runs (a mode that is not listed is
     // refused by name). "veda" is listed only when this build carries the sparse module; "auto" is that module when it is there and its
     // advice serves the job, and flash when it is not (the Veda module's advice is flash until a quality gate approves it). FastH3 Omni's
@@ -492,6 +507,16 @@ std::string check_text_token_ids(const PayloadRef& ref, std::size_t window = ltx
     std::int32_t id = 0;
     std::memcpy(&id, ref.inline_bytes->data() + 4 * i, 4);
     if (id < 0) return strf("text_token_ids holds a negative id (%d) at position %zu", id, i);
+  }
+  return {};
+}
+
+// A picture's prepared pixels (IPC 1.5), judged to be what the field says before anything else is asked of the job: a file named by a path. The pixels of a
+// clip's picture are megabytes (float32, both stages), so they are never inline and never in a shared window; the file's own contents are judged when the job
+// reads it (ltx25::read_staged_pixels). The first thing wrong with the reference, or "".
+std::string check_picture_pixels(const PayloadRef& ref, const char* field) {
+  if (ref.path.empty() || ref.inline_bytes || ref.region) {
+    return strf("%s must name its pixel file (a path): the pixels are too large to travel inline or in a shared window", field);
   }
   return {};
 }
@@ -576,20 +601,54 @@ std::string validate_two_stage_job(const GenerateSpec& spec, const std::string& 
   if (spec.cfg != 0.0 && std::fabs(spec.cfg - 1.0) > 1e-9) {
     return "cfg must be 1.0 for the distilled route (its guide is fixed); 0 takes the route's guide";
   }
-  // The first frame: a picture is conditioned through its staged latents (the gateway's video encoder made them, ltx25::read_staged_picture),
-  // so the picture alone, which this core would have to encode itself, is refused by name; and latents with no picture are a job that says two things.
+  // The first frame: a picture is conditioned through its staged latents (the gateway's video encoder made them, ltx25::read_staged_picture) or, since IPC 1.5,
+  // through its prepared pixels (first_frame_pixels), which the core encodes itself (ltx25::encode_job_pictures): one or the other, never both. The picture alone,
+  // with neither, is refused by name; and latents or pixels with no picture are a job that says two things.
+  const bool picture_stage = has_core_picture_stage(family);
+  const auto judge_pixels = [&](const std::optional<PayloadRef>& pixels, const char* pixels_field, const std::optional<PayloadRef>& latent, const char* latent_field,
+                                const std::optional<PayloadRef>& image, const char* image_field) -> std::string {
+    if (!pixels) return {};
+    if (!picture_stage) return "the family '" + family + "' has no picture encoder in this core: " + pixels_field + " is not defined for it";
+    if (latent) {
+      return strf("a job conditions %s once: %s (the core encodes it) and %s (the gateway staged it) were both sent", image_field, pixels_field, latent_field);
+    }
+    if (std::string problem = check_picture_pixels(*pixels, pixels_field); !problem.empty()) return problem;
+    if (!image) return strf("%s is the prepared pixels of %s, which this job does not carry", pixels_field, image_field);
+    return {};
+  };
+  if (std::string problem = judge_pixels(spec.first_frame_pixels, "first_frame_pixels", spec.first_frame_latent, "first_frame_latent", spec.image_start, "image_start");
+      !problem.empty()) {
+    return problem;
+  }
+  if (std::string problem = judge_pixels(spec.end_frame_pixels, "end_frame_pixels", spec.end_frame_latent, "end_frame_latent", spec.image_end, "image_end");
+      !problem.empty()) {
+    return problem;
+  }
+  // The core encodes either every picture of a job or none of them: one picture's prepared pixels beside the other's staged latent would be two routes through
+  // one job's pictures, which the receipt could only describe as both.
+  if (spec.first_frame_pixels || spec.end_frame_pixels) {
+    if (spec.image_start && !spec.first_frame_pixels) {
+      return "a job's pictures are encoded together by one route: image_end carries prepared pixels, so image_start must carry first_frame_pixels as well";
+    }
+    if (spec.image_end && !spec.end_frame_pixels) {
+      return "a job's pictures are encoded together by one route: image_start carries prepared pixels, so image_end must carry end_frame_pixels as well";
+    }
+  }
+  const char* const pixels_instead = "; a core with the picture stage (ltx.picture_encode) takes the prepared pixels instead";
   const bool first_frame = static_cast<bool>(spec.image_start) && has_core_first_frame_stage(family);
-  if (first_frame && !staged_by_path(spec.first_frame_latent)) {
-    return "image_start is conditioned through its staged latent (first_frame_latent), which this job does not carry";
+  if (first_frame && !spec.first_frame_pixels && !staged_by_path(spec.first_frame_latent)) {
+    return std::string("image_start is conditioned through its staged latent (first_frame_latent), which this job does not carry") +
+           (picture_stage ? std::string(pixels_instead) + " (first_frame_pixels)" : std::string());
   }
   if (!spec.image_start && staged_by_path(spec.first_frame_latent)) {
     return "first_frame_latent is the staged latent of image_start, which this job does not carry";
   }
-  // The last frame, the same way: the picture's staged latents (the gateway's video encoder made them, with no resampling filter named for this picture), or
-  // the job says two things.
+  // The last frame, the same way: the picture's staged latents (the gateway's video encoder made them, with no resampling filter named for this picture), its
+  // prepared pixels, or the job says two things.
   const bool last_frame = static_cast<bool>(spec.image_end) && has_core_last_frame_stage(family);
-  if (last_frame && !staged_by_path(spec.end_frame_latent)) {
-    return "image_end is conditioned through its staged latent (end_frame_latent), which this job does not carry";
+  if (last_frame && !spec.end_frame_pixels && !staged_by_path(spec.end_frame_latent)) {
+    return std::string("image_end is conditioned through its staged latent (end_frame_latent), which this job does not carry") +
+           (picture_stage ? std::string(pixels_instead) + " (end_frame_pixels)" : std::string());
   }
   if (!spec.image_end && staged_by_path(spec.end_frame_latent)) {
     return "end_frame_latent is the staged latent of image_end, which this job does not carry";
@@ -711,6 +770,10 @@ std::string validate_h3_job(const GenerateSpec& spec, const models::Manifest* ma
   }
   if (spec.negative_text_hidden_states) {
     return "negative conditioning is not defined by this route (its guide is fixed at 1.0: one model call per step)";
+  }
+  if (spec.first_frame_pixels || spec.end_frame_pixels) {
+    return "first_frame_pixels and end_frame_pixels are not defined by this route (the gateway encodes the keyframes and stages them as first_frame_latent and "
+           "end_frame_latent): this core runs no picture encoder for the family";
   }
   if (spec.mask || spec.base_image || !spec.guide_frames.empty() || !spec.loras.empty()) {
     return "conditioning inputs (guides, mask, base image, LoRAs) are not defined by this route";
@@ -1403,10 +1466,34 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
   // The pictures: the staged latents of the first frame the clip is held at and of the last frame it is guided by, read now like the staged text, so that a
   // file that is refused is refused before the device is touched. The job's denoising_strength is the strength both are held at (the engine's
   // input_video_strength, one for the first picture and the last): 1.0, or 0 for unset, holds them through the whole denoise.
+  //
+  // A picture may also come as prepared pixels (IPC 1.5: first_frame_pixels, end_frame_pixels, the door judged that they come for every picture of the job or for
+  // none): those are read now, too, and encoded by the core's own video VAE encoder below, once the job's context and its hooks exist.
   ltx25::JobPictures pictures;
-  if (spec.image_start || spec.image_end) {
-    const std::uint32_t clip_frames = spec.frames != 0 ? spec.frames : fields.frame_min;
-    const std::uint32_t channels = ltx25::PipelineDims{}.joint.video.in_channels;
+  std::optional<ltx25::PicturePixels> first_pixels;
+  std::optional<ltx25::PicturePixels> last_pixels;
+  const bool core_pictures = spec.first_frame_pixels.has_value() || spec.end_frame_pixels.has_value();
+  const std::uint32_t clip_frames = spec.frames != 0 ? spec.frames : fields.frame_min;
+  const std::uint32_t picture_channels = ltx25::PipelineDims{}.joint.video.in_channels;
+  if (core_pictures) {
+    if (spec.first_frame_pixels) {
+      Result<ltx25::PicturePixels> read = ltx25::read_staged_pixels(spec.first_frame_pixels->path, spec.height, spec.width);
+      if (!read) {
+        fail("image_start: " + read.error().message);
+        return;
+      }
+      first_pixels = std::move(read).value();
+    }
+    if (spec.end_frame_pixels) {
+      Result<ltx25::PicturePixels> read = ltx25::read_staged_pixels(spec.end_frame_pixels->path, spec.height, spec.width);
+      if (!read) {
+        fail("image_end: " + read.error().message);
+        return;
+      }
+      last_pixels = std::move(read).value();
+    }
+  } else if (spec.image_start || spec.image_end) {
+    const std::uint32_t channels = picture_channels;
     Result<ltx25::JobPictures> read = ltx25::read_job_pictures(
         spec.image_start ? std::optional<std::filesystem::path>(spec.first_frame_latent->path) : std::nullopt,
         spec.image_end ? std::optional<std::filesystem::path>(spec.end_frame_latent->path) : std::nullopt, spec.width, spec.height, clip_frames, channels,
@@ -1543,6 +1630,31 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
     return raised;
   };
 
+  // The core's own picture stage (IPC 1.5): the prepared pixels of image_start and image_end through the core's video VAE encoder, to the conditions the pipeline
+  // holds the clip at, its device memory given back before anything else is read. It reports itself as the phase "core_pictures", and a cancel raised while it
+  // runs stops it at the encoder's next operation. The pictures it makes are held exactly as the staged latents' are.
+  ltx25::PictureStageFacts picture_facts;
+  if (core_pictures) {
+    callbacks.phase("core_pictures");
+    Result<ltx25::JobPictures> made =
+        ltx25::encode_job_pictures(*context, files.video_vae, DType::BF16, first_pixels, last_pixels, spec.width, spec.height, clip_frames, picture_channels,
+                                   spec.denoising_strength, callbacks.cancelled, &picture_facts);
+    if (!made) {
+      if (made.error().code == Errc::Cancelled) {
+        finish_cancelled(cancelled_at().value_or(Clock::now()));
+        return;
+      }
+      fail("the picture encoder (the core's own) failed: " + made.error().message);
+      return;
+    }
+    pictures = std::move(made).value();
+    pjob.conditions = pictures.conditions;
+    pjob.keyframes = pictures.keyframes;
+    note(strf("job %s core_pictures pictures=%u activation=%s weight_bytes=%llu made_s=%.3f total_s=%.3f", job->id.c_str(), picture_facts.pictures,
+              picture_facts.activation == DType::F32 ? "f32" : "bf16", static_cast<unsigned long long>(picture_facts.weight_bytes), picture_facts.made_seconds,
+              picture_facts.seconds));
+  }
+
   // The core's own text stage (IPC 1.4): the Gemma 4 encoder over the prompt's ids, its device memory given back before the transformer is read. It
   // reports itself as the phase "core_text", and a cancel raised while it runs stops it between layers.
   CoreTextFacts core_text_facts;
@@ -1624,19 +1736,42 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
   w.key("qualification").value(qualification_for(job->model.family));
   w.key("produced_media").value(true);
   // What the clip was held at: the first latent frame is the picture's latent at the strength the job named, through both stages; the last frame
-  // is guided by the picture's latent at the pixel frame it sits at, at the same strength.
+  // is guided by the picture's latent at the pixel frame it sits at, at the same strength. Where the latents came from is the picture's "source": the gateway's
+  // staged file, or (IPC 1.5) the core's own video VAE encoder from the prepared pixels, whose facts follow.
   if (!pictures.conditions.empty() || !pictures.keyframes.empty()) {
+    const char* const picture_source = core_pictures ? "core_ltx_vae" : "staged_latent";
     w.key("conditioning").begin_object();
     if (!pictures.conditions.empty()) {
       w.key("first_frame").begin_object();
       w.key("held_at_latent_frame").value(pictures.conditions.front().latent_frame);
       w.key("strength").raw(json_number(pictures.conditions.front().strength));
+      w.key("source").value(picture_source);
       w.end_object();
     }
     if (!pictures.keyframes.empty()) {
       w.key("last_frame").begin_object();
       w.key("guided_at_pixel_frame").value(pictures.keyframes.front().pixel_frame);
       w.key("strength").raw(json_number(pictures.keyframes.front().strength));
+      w.key("source").value(picture_source);
+      w.end_object();
+    }
+    if (core_pictures) {
+      // what the core's own encoder did (no latent was staged): which pictures, in which type and at what weight, and where its time went
+      w.key("encoder").begin_object();
+      w.key("pictures").value(picture_facts.pictures);
+      w.key("activation").value(picture_facts.activation == DType::F32 ? "f32" : "bf16");
+      w.key("weight_bytes").value(picture_facts.weight_bytes);
+      w.key("encoder_ms").raw(json_number(rounded(picture_facts.seconds * 1000.0, 1000.0)));
+      w.key("encoder_made_ms").raw(json_number(rounded(picture_facts.made_seconds * 1000.0, 1000.0)));
+      const auto write_encoded = [&](const char* name, const std::optional<ltx25::PictureStageFacts::Encoded>& encoded) {
+        if (!encoded) return;
+        w.key(name).begin_object();
+        w.key("stage_1_ms").raw(json_number(rounded(encoded->stage_1_seconds * 1000.0, 1000.0)));
+        w.key("stage_2_ms").raw(json_number(rounded(encoded->stage_2_seconds * 1000.0, 1000.0)));
+        w.end_object();
+      };
+      write_encoded("first_frame", picture_facts.first);
+      write_encoded("last_frame", picture_facts.last);
       w.end_object();
     }
     w.end_object();
@@ -1672,10 +1807,13 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
                                           "audio_connector", "spatial_upscaler", "video_vae", "audio_vae", "vocoder"};
   for (const char* id : routed) w.key(id).value("native");
   if (core_text) w.key("text_encoder").value("native");  // IPC 1.4: the core encoded the prompt itself; a staged job has no such entry
+  if (core_pictures) w.key("video_vae_encoder").value("native");  // IPC 1.5: the core encoded the pictures itself; a job with staged latents has no such entry
   w.end_object();
   w.key("timing").begin_object();
-  // IPC 1.4: the core's own text stage is prestage (everything before the first denoise step) though the pipeline's clock, total_ms below, does not hold it.
-  w.key("prestage_ms").raw(json_number(rounded(t.prestage_ms() + (core_text ? core_text_facts.seconds * 1000.0 : 0.0), 1000.0)));
+  // IPC 1.4, 1.5: the core's own text stage and picture stage are prestage (everything before the first denoise step) though the pipeline's clock, total_ms
+  // below, does not hold them.
+  w.key("prestage_ms").raw(json_number(rounded(
+      t.prestage_ms() + (core_text ? core_text_facts.seconds * 1000.0 : 0.0) + (core_pictures ? picture_facts.seconds * 1000.0 : 0.0), 1000.0)));
   w.key("denoise_ms").raw(json_number(rounded(t.denoise_ms, 1000.0)));
   w.key("vae_decode_ms").raw(json_number(rounded(t.vae_decode_ms, 1000.0)));
   w.key("audio_vae_ms").raw(json_number(rounded(t.audio_vocoder_ms, 1000.0)));
@@ -1690,6 +1828,7 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
   w.key("phase_ms").begin_object();
   // IPC 1.4: the core's own Gemma 4 stage ran before the pipeline, so end_to_end (the pipeline's clock) does not hold it; "text_encode" below is the pipeline's
   // own conditioning stage (the staged states through the projection and the connector), which both routes run. Its seconds, so the phases add up for a reader.
+  if (core_pictures) w.key("core_pictures").raw(json_number(rounded(picture_facts.seconds * 1000.0, 1000.0)));  // IPC 1.5: likewise, before the text stage
   if (core_text) w.key("core_text").raw(json_number(rounded(core_text_facts.seconds * 1000.0, 1000.0)));
   w.key("cold_load").raw(json_number(rounded(t.cold_load_ms, 1000.0)));
   w.key("text_encode").raw(json_number(rounded(t.text_encode_ms, 1000.0)));
@@ -1758,6 +1897,7 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
   w.key("notes").begin_array();
   w.value(core_text ? "the text encoder ran in the core from the prompt's token ids; every downstream component ran natively"
                     : "the text encoder ran gateway-side and its states were staged; every downstream component ran natively");
+  if (core_pictures) w.value("the pictures were encoded in the core, by its own video VAE encoder, from the gateway's prepared pixels");
   w.value("noise is drawn from the core's own seeded generator; it does not reproduce the engine's device stream");
   if (adapters) {
     w.value(strf("%zu of %zu adapter%s applied as low-rank branches beside the transformer's layers (the checkpoint's weights are unchanged)",

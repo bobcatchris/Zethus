@@ -1,4 +1,4 @@
-// The messages of the gateway <-> core protocol, version 1.6: the C++ mirror of
+// The messages of the gateway <-> core protocol, version 1.7: the C++ mirror of
 // backend/app/engine/ipc/proto/zethus_ipc.proto. The field numbers in messages.cpp are that file's, and the
 // golden frames in backend/app/engine/ipc/proto/golden_frames.json pin the bytes they produce.
 // 1.1 is minor-additive over 1.0: GenerateSpec gained the staged text states, the camera motion and the
@@ -17,6 +17,9 @@
 // 1.6 is minor-additive over 1.5: GenerateSpec gained first_picture_rgb and last_picture_rgb (fields 36 and 37), the H3 families' first and last pictures as 8-bit
 // pixels at the job's size (the capability pictures.h3): the core draws the noise tape itself, encodes the pictures into latents and shows them to its own text
 // encoder with the prompt (text_token_ids, one placeholder per picture), so the job carries no staged text, noise or keyframe files. A 1.5 peer skips the fields.
+// 1.7 is minor-additive over 1.6: GenerateSpec gained first_frame_pixels and end_frame_pixels (fields 38 and 39), the LTX families' start and end picture as
+// prepared pixels for a core that runs the video VAE encoder itself (the capability ltx.picture_encode); a 1.6 peer skips the fields, and a 1.6 frame decodes
+// with them unset. (The AMD lane had these as its own 1.5 with the fields 34 and 35, which the NVIDIA lane's H3 fields held; they moved to 38 and 39.)
 //
 // Every message has an encode_* that gives its serialized form and a decode_* that takes untrusted bytes.
 // A decode_* fails with Errc::Corrupt on anything that is not a well formed message of that type; it never
@@ -36,7 +39,7 @@
 namespace zethus::ipc {
 
 inline constexpr std::uint32_t kProtocolMajor = 1;
-inline constexpr std::uint32_t kProtocolMinor = 6;
+inline constexpr std::uint32_t kProtocolMinor = 7;
 inline constexpr std::uint32_t kSchemaRevision = 1;
 inline constexpr std::string_view kCoreImplementation = "zethus-core";
 inline constexpr std::string_view kGatewayImplementation = "zethus-gateway";
@@ -212,6 +215,11 @@ struct GenerateSpec {
   // along as the user's originals; with these fields they are a record and are not read.
   std::optional<PayloadRef> first_picture_rgb;
   std::optional<PayloadRef> last_picture_rgb;
+  // 1.7: the LTX core's own picture stage (capability ltx.picture_encode). The start and the end picture as the path of a safetensors file of prepared float32 pixels, "stage_1"
+  // [1, H/2, W/2, 3] and "stage_2" [1, H, W, 3], channels last, values in [-1, 1] (ltx25::read_staged_pixels); the core encodes them with its own video
+  // VAE encoder (ltx25::encode_job_pictures). A picture is pixels or a staged latent (first_frame_latent, end_frame_latent), never both.
+  std::optional<PayloadRef> first_frame_pixels;
+  std::optional<PayloadRef> end_frame_pixels;
 };
 
 struct CancelCmd {

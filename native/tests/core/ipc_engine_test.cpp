@@ -979,6 +979,200 @@ ZT_TEST(ipc_engine, the_last_frame_stage_is_advertised_at_the_state_its_own_clai
   ZT_CHECK(!has_core_last_frame_stage("conformance"));
 }
 
+// IPC 1.5: a picture may come as prepared pixels (first_frame_pixels, end_frame_pixels), which the core encodes itself, in place of the latents the gateway's
+// encoder staged. The door judges them as it judges the staged latents: the picture's own ref must be there, the pixels must be a file named by a path, a picture
+// is pixels or a staged latent and never both, and the core encodes every picture of a job or none (one picture by pixels beside another's latent is two routes).
+ZT_TEST(ipc_engine, prepared_pixels_in_place_of_a_staged_latent_are_judged_at_the_door) {
+  Fixture f(zt::rig::engine_config());
+  int case_no = 0;
+  const auto family_spec = [] {
+    GenerateSpec spec = zt::rig::generate_spec("ltx25_distilled", 0, 5);
+    spec.text_hidden_states = PayloadRef{};
+    spec.text_hidden_states->path = "nowhere/text.safetensors";
+    return spec;
+  };
+  const auto pixels_file = [](const char* name) {
+    PayloadRef ref;
+    ref.path = std::string("nowhere/") + name + ".safetensors";
+    return ref;
+  };
+  const auto with_start = [&] {
+    GenerateSpec spec = family_spec();
+    spec.image_start = PayloadRef{};
+    spec.first_frame_pixels = pixels_file("first_frame_pixels");
+    return spec;
+  };
+  const auto with_end = [&] {
+    GenerateSpec spec = family_spec();
+    spec.image_end = PayloadRef{};
+    spec.end_frame_pixels = pixels_file("end_frame_pixels");
+    return spec;
+  };
+  const auto with_both = [&] {
+    GenerateSpec spec = with_start();
+    spec.image_end = PayloadRef{};
+    spec.end_frame_pixels = pixels_file("end_frame_pixels");
+    return spec;
+  };
+  const auto refusal = [&](GenerateSpec spec) {
+    const std::string id = "job-px" + std::to_string(++case_no);
+    const std::vector<std::string> names = run_to_release(f, id, std::move(spec));
+    ZT_CHECK_EQ(names, (std::vector<std::string>{"job_rejected", "job_released"}));
+    const std::optional<Event> rejected = f.sink.find("job_rejected", id);
+    ZT_REQUIRE(rejected.has_value());
+    return rejected->reason;
+  };
+  // passes the door: the job starts, and stops at the first thing this rig's manifest lacks (its family fields), which is not the picture's
+  const auto passes = [&](GenerateSpec spec) {
+    const std::string id = "job-px" + std::to_string(++case_no);
+    const std::vector<std::string> names = run_to_release(f, id, std::move(spec));
+    ZT_CHECK_EQ(names, (std::vector<std::string>{"job_started", "job_failed", "job_released"}));
+    ZT_CHECK(contains(zt::rig::string_at(outcome_of(f.sink, "job_failed", id), {"error"}), "declares no family fields"));
+  };
+
+  // each picture passes the door by its pixels: the start alone, the end alone, both, at the strengths a picture may be held at
+  passes(with_start());
+  passes(with_end());
+  passes(with_both());
+  for (const double strength : {0.0, 1.0, 0.8, 0.25, 1e-3}) {
+    GenerateSpec spec = with_both();
+    spec.denoising_strength = strength;
+    passes(spec);
+  }
+
+  // pixels of no picture: each says which picture is missing
+  GenerateSpec start_pixels_alone = family_spec();
+  start_pixels_alone.first_frame_pixels = pixels_file("first_frame_pixels");
+  ZT_CHECK(contains(refusal(start_pixels_alone), "first_frame_pixels is the prepared pixels of image_start, which this job does not carry"));
+  GenerateSpec end_pixels_alone = family_spec();
+  end_pixels_alone.end_frame_pixels = pixels_file("end_frame_pixels");
+  ZT_CHECK(contains(refusal(end_pixels_alone), "end_frame_pixels is the prepared pixels of image_end, which this job does not carry"));
+  // the other picture's ref does not stand for it
+  GenerateSpec end_image_for_start_pixels = family_spec();
+  end_image_for_start_pixels.image_end = PayloadRef{};
+  end_image_for_start_pixels.first_frame_pixels = pixels_file("first_frame_pixels");
+  ZT_CHECK(contains(refusal(end_image_for_start_pixels), "first_frame_pixels is the prepared pixels of image_start, which this job does not carry"));
+
+  // a picture is pixels or a staged latent: both for one picture is a job that says two things, whichever order the fields were set in
+  GenerateSpec start_twice = with_start();
+  start_twice.first_frame_latent = PayloadRef{};
+  start_twice.first_frame_latent->path = "nowhere/first_frame.safetensors";
+  ZT_CHECK(contains(refusal(start_twice), "a job conditions image_start once: first_frame_pixels (the core encodes it) and first_frame_latent (the gateway staged it) were both sent"));
+  GenerateSpec end_twice = with_end();
+  end_twice.end_frame_latent = PayloadRef{};
+  end_twice.end_frame_latent->path = "nowhere/last_frame.safetensors";
+  ZT_CHECK(contains(refusal(end_twice), "a job conditions image_end once: end_frame_pixels (the core encodes it) and end_frame_latent (the gateway staged it) were both sent"));
+  GenerateSpec start_twice_empty_latent = with_start();
+  start_twice_empty_latent.first_frame_latent = PayloadRef{};  // a latent ref that names nothing is still a second source
+  ZT_CHECK(contains(refusal(start_twice_empty_latent), "were both sent"));
+
+  // the pixels are a file named by a path, not bytes or a window
+  GenerateSpec inline_pixels = with_start();
+  inline_pixels.first_frame_pixels = PayloadRef{std::vector<std::uint8_t>{1, 2, 3, 4}, std::nullopt, {}};
+  ZT_CHECK(contains(refusal(inline_pixels), "first_frame_pixels must name its pixel file (a path)"));
+  GenerateSpec no_path = with_end();
+  no_path.end_frame_pixels = PayloadRef{};
+  ZT_CHECK(contains(refusal(no_path), "end_frame_pixels must name its pixel file (a path)"));
+  GenerateSpec path_and_bytes = with_start();
+  path_and_bytes.first_frame_pixels->inline_bytes = std::vector<std::uint8_t>{1};
+  ZT_CHECK(contains(refusal(path_and_bytes), "first_frame_pixels must name its pixel file (a path)"));
+
+  // the core encodes every picture of a job or none: one picture's pixels beside the other's staged latent is refused, naming the picture that lacks them
+  GenerateSpec pixels_then_latent = with_start();
+  pixels_then_latent.image_end = PayloadRef{};
+  pixels_then_latent.end_frame_latent = PayloadRef{};
+  pixels_then_latent.end_frame_latent->path = "nowhere/last_frame.safetensors";
+  ZT_CHECK(contains(refusal(pixels_then_latent), "a job's pictures are encoded together by one route: image_start carries prepared pixels, so image_end must carry end_frame_pixels as well"));
+  GenerateSpec latent_then_pixels = with_end();
+  latent_then_pixels.image_start = PayloadRef{};
+  latent_then_pixels.first_frame_latent = PayloadRef{};
+  latent_then_pixels.first_frame_latent->path = "nowhere/first_frame.safetensors";
+  ZT_CHECK(contains(refusal(latent_then_pixels), "a job's pictures are encoded together by one route: image_end carries prepared pixels, so image_start must carry first_frame_pixels as well"));
+  GenerateSpec pixels_and_bare_end = with_start();
+  pixels_and_bare_end.image_end = PayloadRef{};  // an end picture with neither pixels nor latent
+  ZT_CHECK(contains(refusal(pixels_and_bare_end), "a job's pictures are encoded together by one route"));
+
+  // the picture alone, with neither pixels nor latent, is refused by what it lacks, and the refusal says where the pixels would go
+  GenerateSpec alone = family_spec();
+  alone.image_start = PayloadRef{};
+  const std::string alone_reason = refusal(alone);
+  ZT_CHECK(contains(alone_reason, "image_start is conditioned through its staged latent (first_frame_latent), which this job does not carry"));
+  ZT_CHECK(contains(alone_reason, "takes the prepared pixels instead (first_frame_pixels)"));
+  GenerateSpec end_alone = family_spec();
+  end_alone.image_end = PayloadRef{};
+  const std::string end_alone_reason = refusal(end_alone);
+  ZT_CHECK(contains(end_alone_reason, "image_end is conditioned through its staged latent (end_frame_latent), which this job does not carry"));
+  ZT_CHECK(contains(end_alone_reason, "takes the prepared pixels instead (end_frame_pixels)"));
+
+  // what the route does not define is refused beside pixels as beside latents, and a partial strength with no picture still is
+  GenerateSpec masked = with_start();
+  masked.mask = PayloadRef{};
+  ZT_CHECK(contains(refusal(masked), "conditioning inputs (images, guides, mask) are not defined by this route"));
+  GenerateSpec loud = with_start();
+  loud.denoising_strength = 1.5;
+  ZT_CHECK(contains(refusal(loud), "denoising_strength must be a number from 0 to 1"));
+  GenerateSpec partial_without_picture = family_spec();
+  partial_without_picture.denoising_strength = 0.5;
+  ZT_CHECK(contains(refusal(partial_without_picture), "denoising_strength is not defined by the text-to-video route"));
+}
+
+ZT_TEST(ipc_engine, the_picture_stage_is_advertised_at_the_state_its_own_claim_names_and_no_other_claim_lifts_it) {
+  // The capability ltx.picture_encode is claimed under that name the way the frame stages' are: build_verified without a claim (a gateway sends pixels only when
+  // asked to), the claim's state with one for this backend, and a claim earned on another backend does not hold here. The first frame's, the last frame's and the
+  // text stage's claims and the family's are not it, and it is none of theirs.
+  EngineConfig config = zt::rig::engine_config();
+  {
+    Fixture f(config);
+    ZT_CHECK_EQ(f.engine.qualification_for("ltx.picture_encode"), std::string("build_verified"));
+    const Capabilities caps = f.engine.capabilities();
+    ZT_REQUIRE(find_capability(caps, "ltx.picture_encode").has_value());
+    ZT_CHECK_EQ(std::string(*find_capability(caps, "ltx.picture_encode")), std::string("build_verified"));
+  }
+  models::Qualification frames_claim;
+  frames_claim.family = "ltx.first_frame";
+  frames_claim.state = "e2e_verified";
+  frames_claim.backend = "mock";
+  frames_claim.cell = "test+cell";
+  frames_claim.receipts = {"outputs/receipts/example.json"};
+  config.qualifications.push_back(frames_claim);
+  frames_claim.family = "ltx.last_frame";
+  config.qualifications.push_back(frames_claim);
+  {
+    Fixture f(config);
+    const Capabilities caps = f.engine.capabilities();
+    ZT_CHECK_EQ(std::string(*find_capability(caps, "ltx.first_frame")), std::string("e2e_verified"));
+    ZT_CHECK_EQ(std::string(*find_capability(caps, "ltx.last_frame")), std::string("e2e_verified"));
+    ZT_CHECK_EQ(std::string(*find_capability(caps, "ltx.picture_encode")), std::string("build_verified"));  // the frame stages' claims do not lift the encoder's
+  }
+  models::Qualification claim = frames_claim;
+  claim.family = "ltx.picture_encode";
+  claim.state = "operator_verified";
+  config.qualifications.push_back(claim);
+  {
+    Fixture f(config);
+    const Capabilities caps = f.engine.capabilities();
+    ZT_REQUIRE(find_capability(caps, "ltx.picture_encode").has_value());
+    ZT_CHECK_EQ(std::string(*find_capability(caps, "ltx.picture_encode")), std::string("operator_verified"));
+    ZT_CHECK_EQ(std::string(*find_capability(caps, "ltx.first_frame")), std::string("e2e_verified"));  // and the encoder's does not lift theirs
+    ZT_CHECK_EQ(std::string(*find_capability(caps, "ltx.last_frame")), std::string("e2e_verified"));
+    ZT_CHECK_EQ(std::string(*find_capability(caps, "text.gemma4")), std::string("build_verified"));
+    ZT_CHECK_EQ(std::string(*find_capability(caps, "model.ltx25_distilled")), std::string("build_verified"));
+  }
+  config.qualifications[2].backend = "hip";
+  {
+    Fixture f(config);
+    ZT_CHECK_EQ(std::string(*find_capability(f.engine.capabilities(), "ltx.picture_encode")), std::string("build_verified"));
+  }
+  // the families that have it: the LTX ones under either spelling, not the H3 families (their keyframes are the staged latents of their own route)
+  ZT_CHECK(has_core_picture_stage("ltx25_distilled"));
+  ZT_CHECK(has_core_picture_stage("ltx2_5_distilled"));
+  ZT_CHECK(has_core_picture_stage("ltx25_uncensored"));
+  ZT_CHECK(!has_core_picture_stage("h3_fasth3_omni"));
+  ZT_CHECK(!has_core_picture_stage("h3_fl2va"));
+  ZT_CHECK(!has_core_picture_stage("conformance"));
+  ZT_CHECK(!has_core_picture_stage(""));
+}
+
 // IPC 1.4: a job may send the prompt's token ids in place of the states the gateway's encoder staged; the core then runs the text encoder itself.
 // The door judges the ids as it judges the staged file: they must be there, inline, whole int32 values, at most one window of them, none negative,
 // and the only text the job names.
@@ -1628,6 +1822,11 @@ ZT_TEST(ipc_engine, an_h3_job_is_refused_for_what_the_route_does_not_define) {
           "negative conditioning is not defined");
   refused("token ids next to the staged text", [](GenerateSpec& s) { s.text_token_ids = PayloadRef{std::vector<std::uint8_t>{2, 0, 0, 0}, std::nullopt, {}}; },
           "a job names its text once");
+  refused("prepared pixels for the start picture (the H3 keyframes are the gateway's latents)",
+          [](GenerateSpec& s) { s.first_frame_pixels = PayloadRef{std::nullopt, std::nullopt, "first_frame_pixels.safetensors"}; },
+          "first_frame_pixels and end_frame_pixels are not defined by this route");
+  refused("prepared pixels for the end picture", [](GenerateSpec& s) { s.end_frame_pixels = PayloadRef{std::nullopt, std::nullopt, "end_frame_pixels.safetensors"}; },
+          "first_frame_pixels and end_frame_pixels are not defined by this route");
   refused("a mask", [](GenerateSpec& s) { s.mask = PayloadRef{std::nullopt, std::nullopt, "mask.png"}; }, "conditioning inputs");
   refused("a LoRA", [](GenerateSpec& s) { s.loras.push_back(LoraSpec{"style", 0.8}); }, "conditioning inputs");
   refused("no width", [](GenerateSpec& s) { s.width = 0; }, "width and height are required");

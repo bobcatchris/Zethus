@@ -112,6 +112,10 @@ REGISTRY: dict[str, dict[int, tuple[str, str]]] = {
         # v1.6: the core's picture stage (H3 families, capability pictures.h3): the job's first and last pictures as raw 8-bit RGB files at the job's size
         36: ("first_picture_rgb", "m:PayloadRef"),
         37: ("last_picture_rgb", "m:PayloadRef"),
+        # v1.7: the LTX core's own picture stage (capability ltx.picture_encode): the start and the end picture as the path of a file of prepared float32
+        # pixels (both stages' sizes)
+        38: ("first_frame_pixels", "m:PayloadRef"),
+        39: ("end_frame_pixels", "m:PayloadRef"),
     },
     "LoraSpec": {
         1: ("name", "s"),

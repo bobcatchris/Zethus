@@ -92,7 +92,8 @@ struct BlockOptions {
   // is an NVIDIA one (its architecture is sm_<major><minor>) and the call captures no stages (a capture reads the probabilities), and Dense everywhere else:
   // another backend's qualified numerics are the dense form's, and it gets the fused one only by being asked. Flash insists (a stage that cannot run it
   // fails at its first attention, naming why). When this is Auto the environment variable ZETHUS_LTX_ATTENTION ("dense" or "flash") decides, a diagnostic knob and
-  // not a setting. The two forms agree to bfloat16 resolution and not to the bit: the fused kernel rounds each block's probabilities to bfloat16 before
+  // not a setting; "flash_if_able" is Auto on any device with the fused form wherever the backend takes it at the stage's head width and the dense form
+  // where it does not (where "flash" fails). The two forms agree to bfloat16 resolution and not to the bit: the fused kernel rounds each block's probabilities to bfloat16 before
   // they are divided by their sum, the dense form rounds the divided ones.
   enum class AttentionKernel : std::uint8_t { Auto, Dense, Flash };
   AttentionKernel attention_kernel{AttentionKernel::Auto};

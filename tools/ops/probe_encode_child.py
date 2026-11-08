@@ -163,7 +163,7 @@ def main() -> int:
     import types
     import app.engine as engine_pkg
     fake_pacing = types.SimpleNamespace(last_process_shared_mb=0.0, last_process_dedicated_mb=123.0, _gpu_memory_counters=lambda: None,
-                                        pinned_registered_mb=lambda: 0.0, pinned_allocator_mb=lambda: 0.0)
+                                        pinned_registered_mb=lambda: 0.0, pinned_allocator_mb=lambda: 0.0, spill_is_evicted_vram=lambda: False)
     fake_accounting = types.SimpleNamespace(spill_mb=lambda shared, registered, allocator: 0.0)
     saved = {name: (sys.modules.get(f"app.engine.{name}"), getattr(engine_pkg, name, None)) for name in ("rocm_pacing", "shared_accounting")}
 
@@ -328,7 +328,7 @@ def main() -> int:
                 "import app.engine as engine_pkg",
                 "from app.engine import encode_child, engine_bridge",
                 "pacing = types.SimpleNamespace(last_process_shared_mb=0.0, last_process_dedicated_mb=123.0, _gpu_memory_counters=lambda: None,",
-                "                               pinned_registered_mb=lambda: 0.0, pinned_allocator_mb=lambda: 0.0)",
+                "                               pinned_registered_mb=lambda: 0.0, pinned_allocator_mb=lambda: 0.0, spill_is_evicted_vram=lambda: False)",
                 "accounting = types.SimpleNamespace(spill_mb=lambda shared, registered, allocator: 0.0)",
                 "for stand_name, stand_in in (('rocm_pacing', pacing), ('shared_accounting', accounting)):",
                 "    sys.modules['app.engine.' + stand_name] = stand_in",

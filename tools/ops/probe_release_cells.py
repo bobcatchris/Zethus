@@ -8,8 +8,9 @@ inference a reader has to draw from what happens to be on disk.
 A cell promoted after that matrix was written is a row of `ADDED_CLAIMS`: the cell, the family
 and the route's limits, written here so the promotion is a decision a reader sees and not a JSON
 edit. The probe refuses an added claim whose qualification file names no receipt. The added
-claims so far are `ltx25_distilled`, `ltx25_uncensored`, `h3_fasth3_omni`, `h3_fl2va`, `h3_fasth3_omni_w4a8` and `h3_fl2va_w4a8` on `linux+sm120+single` (the NVIDIA TP1 lane,
-RTX 5070 Ti, CUDA); each is e2e_verified and nothing more (except `ltx25_uncensored`, performance_qualified on the Linux memory rule, see its row), and the release owner ratifies the rows (the
+claims so far are `ltx25_distilled`, `ltx25_uncensored`, `h3_fasth3_omni`, `h3_fl2va`, `h3_fasth3_omni_w4a8`, `h3_fl2va_w4a8` and `h3_eros` on `linux+sm120+single` (the NVIDIA TP1 lane,
+RTX 5070 Ti, CUDA) and `ltx25_distilled` and `h3_fasth3_omni` on `linux+gfx1201` (the AMD TP1 lane, Radeon RX 9070 XT, HIP); each is e2e_verified and nothing more (except
+`ltx25_uncensored`, performance_qualified on the Linux memory rule, see its row), and the release owner ratifies the rows (the
 wording of the matrix is his; the entries are this file's). To withdraw one: delete its entry here and
 the route entry and claim file it names, or set the claim file's state to build_verified.
 
@@ -121,6 +122,20 @@ ADDED_CLAIMS: dict[str, dict[str, str]] = {
                     "larger clip runs on the worker), latents inside the ratified envelope against the old worker's own dense run of the same file on this card, no memory_verified (Linux has no "
                     "shared-GPU-memory counter); NVIDIA TP1 lane, RTX 5070 Ti, receipts 20261108-123648_nvtp1_linux_h3_check_pass.json (the committed tables) and 20261108-120722_nvtp1_linux_h3_check_pass.json",
     },
+    "linux+gfx1201": {
+        "ltx25_distilled": "int8_convrot transformer held as decoded weights (W8A16: the HIP backend has no W8A8 form), dense attention (the core's Auto choice off NVIDIA; the fused "
+                           "kernel is asked for by ZETHUS_LTX_ATTENTION=flash and is not claimed), hybrid (text encoder in the worker's slot, the core's own Gemma 4 stage by default), e2e_verified only: clips up to 19,136 stage-2 tokens (361 frames, 15 s, at "
+                           "832x512), no adapters, a first and a last picture held on the core by the cell's stage claims (hold, guide and encode, native/qualification/stages/), no memory_verified (Linux has no shared-GPU-memory counter; "
+                           "this cell's spill rule is amdgpu's evicted-VRAM figure, judged 0.0 by the session's judge and live by the gateway's own guard), ROCm "
+                           "7.2.4 only; AMD TP1 lane, Radeon RX 9070 XT, receipts 20261105-190355_amdtp1_linux_cell_check_pass.json, (on the committed tables) 20261105-192124_amdtp1_linux_cell_check_pass.json and (the gateway's guard live) "
+                           "20261105-194942_amdtp1_linux_cell_check_pass.json",
+        "h3_fasth3_omni": "int8_convrot transformer, VSA sparse attention (hip.vsa; the family ships no Veda predictor), hybrid (text encoder and both VAEs in the worker), e2e_verified only: "
+                          "the one qualified clip, 175 frames (7.3 s) at 832x480 = 20,874 video and audio tokens (a longer or larger clip runs on the worker), latents inside the "
+                          "ratified VSA envelope against the legacy worker's own run on this card (video cosine 0.7663, audio 0.9943, std deviation 0.77% and 0.99%), no "
+                          "memory_verified (Linux has no shared-GPU-memory counter; this cell's spill rule is amdgpu's evicted-VRAM figure, judged 0.0 by the session's judge "
+                          "and live by the gateway's own guard), ROCm 7.2.4 only; AMD TP1 lane, Radeon RX 9070 XT, receipts 20261106-164221_amdtp1_linux_h3_check_pass.json (session-local tables) "
+                          "20261106-165408_amdtp1_linux_h3_check_pass.json (the committed tables) and 20261106-182100_amdtp1_linux_h3_check_pass.json (after the block-scratch fix, 95093e7e)",
+    },
 }
 
 # Every cell the tree claims and the families claimed on each.
@@ -131,7 +146,8 @@ STAGE_FAMILIES: dict[str, tuple[str, ...]] = {"text.gemma4": ("ltx25_distilled",
                                               "text.qwen3vl": ("h3_fl2va", "h3_eros", "h3_fasth3_omni"),
                                               "decode.h3": ("h3_fl2va", "h3_eros", "h3_fasth3_omni"),
                                               "ltx.first_frame": ("ltx25_distilled", "ltx25_uncensored"),
-                                              "ltx.last_frame": ("ltx25_distilled", "ltx25_uncensored")}
+                                              "ltx.last_frame": ("ltx25_distilled", "ltx25_uncensored"),
+                                              "ltx.picture_encode": ("ltx25_distilled", "ltx25_uncensored")}
 
 # Stage claims, by cell: a row is the decision, the file of native/qualification/stages/ is the evidence it names.
 ADDED_STAGE_CLAIMS: dict[str, dict[str, str]] = {
@@ -152,6 +168,33 @@ ADDED_STAGE_CLAIMS: dict[str, dict[str, str]] = {
                           "picture is 25,792 stage-2 tokens and runs on the worker; the longest on the core is 473 frames), the picture's ENCODE stays in the worker and is not claimed, strength 1 only, no "
                           "memory_verified (Linux has no shared-GPU-memory counter); NVIDIA TP1 lane, RTX 5070 Ti, receipts 20261105-173550_nvtp1_linux_cell_check_pass.json (these claims) and 20261105-172414_nvtp1_linux_cell_check_pass.json (session-local claims)",
     },
+    "linux+gfx1201": {
+        "text.gemma4": "the LTX 2.5 families' Gemma 4 text encoder run by the core's HIP backend from the prompt's token ids (IPC 1.4) - the product's default text route on this "
+                       "cell (ZETHUS_GEMMA_CORE=0 keeps the worker's encoder, =1 forces the stage at any state), e2e_verified only: the stage is deterministic and a job on it equals "
+                       "the direct drive's bytes, but its hidden states are not compared with the worker's encoder on this card (a clip made on it is the same prompt's clip, not "
+                       "necessarily the worker route's clip), the core keeps no text between jobs, no memory_verified (Linux has no shared-GPU-memory counter), no other family; "
+                       "AMD TP1 lane, Radeon RX 9070 XT, receipts 20261105-190355_amdtp1_linux_cell_check_pass.json, (under this claim) 20261105-192124_amdtp1_linux_cell_check_pass.json and "
+                       "20261105-194942_amdtp1_linux_cell_check_pass.json",
+        "ltx.first_frame": "the core's HIP backend holding a clip's first frame at a picture's staged latents (IPC 1.2 first_frame_latent) for the LTX 2.5 families - the product's "
+                           "default route for a job with a first picture on this cell once this claim is committed (ZETHUS_FIRST_FRAME_CORE=0 keeps it on the worker, =1 forces the "
+                           "stage at any state), e2e_verified only: 65, 121 and 361 frames at 832x512 (up to the route's ceiling of 19,136 stage-2 tokens), held exactly (relative "
+                           "error 0.0), the picture's ENCODE is the picture stage's claim (ltx.picture_encode; ZETHUS_PICTURE_CORE=0 keeps it in the worker's child), pictures of this plan's size and strength 1 only, W8A16, no memory_verified (the "
+                           "spill rule is amdgpu's evicted-VRAM figure and the rung is the owner's to ratify); AMD TP1 lane, Radeon RX 9070 XT, receipts 20261105-220639_amdtp1_linux_cell_check_pass.json "
+                           "(these claims) and 20261105-215353_amdtp1_linux_cell_check_pass.json (session-local claims)",
+        "ltx.last_frame": "the core's HIP backend guiding a clip with a last picture's staged latents (IPC 1.2 end_frame_latent, an appended guide of one latent frame) for the LTX 2.5 "
+                          "families - the product's default route for a job with a last picture on this cell once this claim is committed (ZETHUS_LAST_FRAME_CORE=0 keeps it on the "
+                          "worker, =1 forces the stage at any state), e2e_verified only: 65 frames at 832x512 judged, the guide counted in the route's ceiling (a 361-frame clip with a "
+                          "last picture is 19,552 stage-2 tokens and runs on the worker), the picture's ENCODE is the picture stage's claim (ltx.picture_encode; ZETHUS_PICTURE_CORE=0 keeps it in the worker's child), strength 1 only, W8A16, no "
+                          "memory_verified (the spill rule is amdgpu's evicted-VRAM figure and the rung is the owner's to ratify); AMD TP1 lane, Radeon RX 9070 XT, receipts "
+                          "20261105-220639_amdtp1_linux_cell_check_pass.json (these claims) and 20261105-215353_amdtp1_linux_cell_check_pass.json (session-local claims)",
+        "ltx.picture_encode": "the core's HIP backend encoding a job's first and/or last picture itself (IPC 1.5: the gateway sends prepared pixels, the core runs the video VAE's encoder with the "
+                              "checkpoint's own zeros padding) for the LTX 2.5 families - the product's default route for a job with a picture on this cell once this claim is committed "
+                              "(ZETHUS_PICTURE_CORE=0 keeps the encode in the worker's child, =1 forces the stage at any state), e2e_verified only: 65, 121 and 361 frames at 832x512 (up to the "
+                              "route's ceiling of 19,136 stage-2 tokens), first frame 34.7 to 35.1 dB and last frame 23.5 and 26.0 dB against the picture (bars 30 and 20), the stage 0.43 s for one "
+                              "picture (the worker's child: 5.4 to 6.0 s to load, then 0.4 to 0.8 s), byte-identical to the direct drive's clips, pictures of this plan's size and strength 1 "
+                              "only, the core's latents are not the worker's (another padding), W8A16, no memory_verified (the spill rule is amdgpu's evicted-VRAM figure and the rung is the "
+                              "owner's to ratify); AMD TP1 lane, Radeon RX 9070 XT, receipts 20261106-075246_amdtp1_linux_cell_check_pass.json (these claims, 379 checks) and 20261106-073548_amdtp1_linux_cell_check_pass.json (session-local claims, 378 checks)",
+    },
 }
 
 # The one diagnostic route, exempt by id. Never consulted for production (Z-072).
@@ -161,7 +204,6 @@ DIAGNOSTIC_ROUTE_IDS = {"mock-differential-v1"}
 UNCLAIMED_CELLS: list[tuple[str, str, str]] = [
     ("linux+gfx1100", "not claimed", "no receipts on this release: every card run behind Z-250 to Z-253 is Windows"),
     ("windows+gfx1201", "not claimed", "no such card in the release's evidence, and no receipt names it"),
-    ("linux+gfx1201", "not claimed", "no such card in the release's evidence, and no receipt names it"),
     ("windows+sm120+single", "not claimed", "no receipts: nothing ran on an sm120 part under Windows; the one sm120 claim is the Linux cell above"),
     ("linux+sm120+tp2", "deferred", "Z-192: two-card tensor parallel, last in the order, honest debt until a second GPU arrives"),
 ]

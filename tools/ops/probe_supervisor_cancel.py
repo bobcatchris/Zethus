@@ -73,6 +73,7 @@ class _StubTorch:
     def __init__(self):
         self.cuda = _StubCuda(self)
         self.matmul_calls = 0
+        self.version = SimpleNamespace(hip=None, cuda=None)      # not a ROCm build: a Linux host reads `torch.version.hip` to tell an AMD card from any other
 
     def empty(self, *args, **kwargs):
         return _FakeTensor(args)

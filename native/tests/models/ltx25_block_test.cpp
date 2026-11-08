@@ -1268,6 +1268,16 @@ ZT_TEST(ltx25_block, the_attention_kernel_is_chosen_by_option_environment_and_wh
     ZT_REQUIRE_OK(option_wins);
     ZT_CHECK(same_bits(option_wins.value().x, dense.value().x));
   }
+  // "flash_if_able" is the fused form where the backend takes the stage's heads, and the option still wins over it
+  {
+    const AttentionVariable variable("flash_if_able");
+    Result<BlockResult> able = run_with(DType::BF16, with_kernel(Kernel::Auto));
+    ZT_REQUIRE_OK(able);
+    ZT_CHECK(same_bits(able.value().x, flash.value().x));
+    Result<BlockResult> option_wins = run_with(DType::BF16, with_kernel(Kernel::Dense));
+    ZT_REQUIRE_OK(option_wins);
+    ZT_CHECK(same_bits(option_wins.value().x, dense.value().x));
+  }
   {
     const AttentionVariable variable("dense");
     Result<BlockResult> forced_dense = run_with(DType::BF16, with_kernel(Kernel::Auto));
@@ -1285,6 +1295,13 @@ ZT_TEST(ltx25_block, the_attention_kernel_is_chosen_by_option_environment_and_wh
   ZT_REQUIRE_OK(f32_dense);
   ZT_CHECK(same_bits(f32_auto.value().x, f32_dense.value().x));
   ZT_CHECK_ERR_MSG(run_with(DType::F32, with_kernel(Kernel::Flash)), Errc::Unsupported, "FLASH_ATTN");
+  {
+    // "flash_if_able" on a stage with no fused form is the dense form, quietly
+    const AttentionVariable variable("flash_if_able");
+    Result<BlockResult> f32_able = run_with(DType::F32, with_kernel(Kernel::Auto));
+    ZT_REQUIRE_OK(f32_able);
+    ZT_CHECK(same_bits(f32_able.value().x, f32_dense.value().x));
+  }
 
   // heads of 16 channels are not a width the operation takes: Auto is the dense form, Flash is refused
   {
@@ -1303,6 +1320,11 @@ ZT_TEST(ltx25_block, the_attention_kernel_is_chosen_by_option_environment_and_wh
     Result<Ltx25Block> narrow_flash = Ltx25Block::create(ctx, narrow, DType::BF16, narrow_weights, with_kernel(Kernel::Flash));
     ZT_REQUIRE_OK(narrow_flash);
     ZT_CHECK_ERR_MSG(narrow_flash.value().run(narrow_inputs.view(), false), Errc::Unsupported, "heads of 16 channels");
+    // "flash_if_able" on heads the backend does not take is the dense form, where "flash" is the error above
+    const AttentionVariable variable("flash_if_able");
+    Result<BlockResult> able = narrow_auto.value().run(narrow_inputs.view(), false);
+    ZT_REQUIRE_OK(able);
+    ZT_CHECK(same_bits(able.value().x, d.value().x));
   }
 }
 

@@ -225,6 +225,13 @@ FIRST_FRAME_CAPABILITY = "ltx.first_frame"
 # ``"last_frame": true`` takes a job's last frame (``image_end``) on the same terms as the first frame above, with ``ZETHUS_LAST_FRAME_CORE`` as the
 # owner's word and the same default: a judged stage is taken, an unjudged one stays opt-in.
 LAST_FRAME_CAPABILITY = "ltx.last_frame"
+# IPC 1.5: the core can also encode the pictures itself (``ltx.picture_encode``): the gateway sends the pictures as prepared pixels
+# (``picture_pixels.py``, image work and no model) and the core runs the video VAE encoder on them, so no encoder child is started and no
+# latents are staged. It is one stage for both pictures of a job (the core encodes every picture of a job or none), claimed at its own state.
+# A route entry that takes first and last frames takes them through this stage too when the core's state reaches the manifest's minimum
+# or the owner asks for it by name (``ZETHUS_PICTURE_CORE=1``): a judged stage is the default, an unjudged one stays opt-in, as for the
+# staged-latent stages above. When it is taken the pictures travel as pixels; when it is not, they travel as they did.
+PICTURE_ENCODE_CAPABILITY = "ltx.picture_encode"
 
 
 def _core_setting(variable: str) -> str | None:
@@ -249,16 +256,49 @@ def last_frame_core_setting() -> str | None:
     return _core_setting("ZETHUS_LAST_FRAME_CORE")
 
 
+def picture_encode_core_setting() -> str | None:
+    """The owner's word in ``ZETHUS_PICTURE_CORE``, read as :func:`first_frame_core_setting` reads its own (see :func:`picture_encode_stage`)."""
+    return _core_setting("ZETHUS_PICTURE_CORE")
+
+
+def picture_encode_stage(core_capabilities: dict | None, minimum: str | None = None) -> tuple[bool, str]:
+    """``(taken, why not)``: whether the pictures of a job go to the core as prepared pixels, for the core's own video VAE encoder (``ltx.picture_encode``, IPC 1.5).
+
+    Needs all of: ``ZETHUS_PICTURE_CORE`` is not ``0``; the connected core advertises ``ltx.picture_encode``; and the state it advertises reaches ``minimum`` (the manifest's
+    own when none is given) unless the owner asked for the stage by name (``ZETHUS_PICTURE_CORE=1``). A core that does not advertise the stage says nothing here (the reason
+    is empty), so the staged-latent stages' own reasons stand as they always read. Whether a route entry takes a picture at all is :func:`first_frame_stage`'s and
+    :func:`last_frame_stage`'s to say; they ask this when their own stage is not the one taken."""
+    state = (core_capabilities or {}).get(PICTURE_ENCODE_CAPABILITY)
+    if not state:
+        return False, ""
+    if picture_encode_core_setting() == "off":
+        return False, "ZETHUS_PICTURE_CORE=0 keeps the pictures' encode on the worker"
+    if picture_encode_core_setting() == "on":
+        return True, ""
+    if minimum is None:
+        minimum = load_manifest().get("minimum_qualification", DEFAULT_MINIMUM_QUALIFICATION)
+    if _rank(state) >= 0 and _rank(state) >= _rank(minimum):
+        return True, ""
+    return False, (f"the connected core's {PICTURE_ENCODE_CAPABILITY} is {state}, below the required {minimum}; "
+                   f"ZETHUS_PICTURE_CORE=1 takes it anyway")
+
+
 def _picture_stage(entry: dict | None, core_capabilities: dict | None, minimum: str | None, *, flag: str, capability: str,
                    setting: str | None, variable: str, plural: str) -> tuple[bool, str]:
-    """The decision both picture stages share: ``(taken, why not)`` for the stage a route entry declares as ``accepts.<flag>``."""
+    """The decision both picture stages share: ``(taken, why not)`` for the stage a route entry declares as ``accepts.<flag>``. The stage is taken through the core's staged-latent
+    stage (``capability``) or through its own picture encode (``ltx.picture_encode``, :func:`picture_encode_stage`): either one holds the picture, and the dispatch sends it the
+    way the one that is taken takes it. The owner's word for this picture's stage (``variable``) comes first: ``0`` keeps the picture on the worker whichever core it meets."""
     if not ((entry or {}).get("accepts") or {}).get(flag):
         return False, ""
     if setting == "off":
         return False, f"{variable}=0 keeps {plural} on the worker"
+    pixels, pixels_why = picture_encode_stage(core_capabilities, minimum)
+    if pixels:
+        return True, ""
+    also = f"; {pixels_why}" if pixels_why else ""
     state = (core_capabilities or {}).get(capability)
     if not state:
-        return False, f"the connected core does not advertise {capability}"
+        return False, f"the connected core does not advertise {capability}{also}"
     if setting == "on":
         return True, ""
     if minimum is None:
@@ -266,7 +306,7 @@ def _picture_stage(entry: dict | None, core_capabilities: dict | None, minimum: 
     if _rank(state) >= 0 and _rank(state) >= _rank(minimum):
         return True, ""
     return False, (f"the connected core's {capability} is {state}, below the required {minimum}; "
-                   f"{variable}=1 takes it anyway")
+                   f"{variable}=1 takes it anyway{also}")
 
 
 def first_frame_stage(entry: dict | None, core_capabilities: dict | None, minimum: str | None = None) -> tuple[bool, str]:

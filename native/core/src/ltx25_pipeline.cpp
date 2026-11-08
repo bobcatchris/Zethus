@@ -754,6 +754,32 @@ FrameCondition first_frame_condition(const StagedPicture& picture, double denois
   return condition;
 }
 
+namespace {
+
+// The first frame's condition made from its latents and judged against the job's grid; `label` heads the reason of a refusal. `out` is where the picture is kept (the
+// condition's spans point into it).
+Status place_first_frame(JobPictures& out, StagedPicture staged, const VideoExtent& grid, std::uint32_t channels, double denoising_strength, std::string_view label) {
+  out.first = std::move(staged);
+  out.conditions.push_back(first_frame_condition(*out.first, denoising_strength));
+  if (const Status fits = check_frame_conditions(out.conditions, grid.frames, grid.height, grid.width, channels); !fits.ok()) {
+    return make_error(fits.error().code, std::string(label) + ": " + fits.error().message);
+  }
+  return {};
+}
+
+// The same for the last frame's guide at pixel frame `frames` - 1.
+Status place_last_frame(JobPictures& out, StagedPicture staged, std::uint32_t frames, const VideoExtent& grid, std::uint32_t channels, double denoising_strength,
+                        std::string_view label) {
+  out.last = std::move(staged);
+  out.keyframes.push_back(last_frame_condition(*out.last, frames, denoising_strength));
+  if (const Status fits = check_keyframe_conditions(out.keyframes, frames, grid.height, grid.width, channels); !fits.ok()) {
+    return make_error(fits.error().code, std::string(label) + ": " + fits.error().message);
+  }
+  return {};
+}
+
+}  // namespace
+
 Result<JobPictures> read_job_pictures(const std::optional<std::filesystem::path>& first_frame_latent, const std::optional<std::filesystem::path>& end_frame_latent,
                                       std::uint32_t width, std::uint32_t height, std::uint32_t frames, std::uint32_t channels, double denoising_strength) {
   JobPictures out;
@@ -762,20 +788,30 @@ Result<JobPictures> read_job_pictures(const std::optional<std::filesystem::path>
   if (first_frame_latent) {
     Result<StagedPicture> staged = read_staged_picture(*first_frame_latent, channels, grid.height, grid.width);
     if (!staged) return make_error(staged.error().code, "the staged first frame: " + staged.error().message);
-    out.first = std::move(staged).value();
-    out.conditions.push_back(first_frame_condition(*out.first, denoising_strength));
-    if (const Status fits = check_frame_conditions(out.conditions, grid.frames, grid.height, grid.width, channels); !fits.ok()) {
-      return make_error(fits.error().code, "the staged first frame: " + fits.error().message);
+    if (const Status placed = place_first_frame(out, std::move(staged).value(), grid, channels, denoising_strength, "the staged first frame"); !placed.ok()) {
+      return placed.error();
     }
   }
   if (end_frame_latent) {
     Result<StagedPicture> staged = read_staged_picture(*end_frame_latent, channels, grid.height, grid.width);
     if (!staged) return make_error(staged.error().code, "the staged last frame: " + staged.error().message);
-    out.last = std::move(staged).value();
-    out.keyframes.push_back(last_frame_condition(*out.last, frames, denoising_strength));
-    if (const Status fits = check_keyframe_conditions(out.keyframes, frames, grid.height, grid.width, channels); !fits.ok()) {
-      return make_error(fits.error().code, "the staged last frame: " + fits.error().message);
+    if (const Status placed = place_last_frame(out, std::move(staged).value(), frames, grid, channels, denoising_strength, "the staged last frame"); !placed.ok()) {
+      return placed.error();
     }
+  }
+  return out;
+}
+
+Result<JobPictures> make_job_pictures(std::optional<StagedPicture> first, std::optional<StagedPicture> last, std::uint32_t width, std::uint32_t height, std::uint32_t frames,
+                                      std::uint32_t channels, double denoising_strength, std::string_view first_label, std::string_view last_label) {
+  JobPictures out;
+  if (!first && !last) return out;
+  const VideoExtent grid = job_latent_extent(width, height, frames);
+  if (first) {
+    if (const Status placed = place_first_frame(out, std::move(*first), grid, channels, denoising_strength, first_label); !placed.ok()) return placed.error();
+  }
+  if (last) {
+    if (const Status placed = place_last_frame(out, std::move(*last), frames, grid, channels, denoising_strength, last_label); !placed.ok()) return placed.error();
   }
   return out;
 }

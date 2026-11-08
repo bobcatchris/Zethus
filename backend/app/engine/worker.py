@@ -371,6 +371,10 @@ class EngineWorker:
             from . import rocm_pacing
             event.setdefault("vram_dedicated_os_mb", round(rocm_pacing.last_process_dedicated_mb, 1))
             event.setdefault("vram_shared_process_mb", round(rocm_pacing.last_process_shared_mb, 1))
+            # a Linux AMD host: the raw GTT and evicted-VRAM readings, and the statement that the spill beside them is not judged
+            # (empty everywhere else, so no other host's events change shape)
+            for key, value in getattr(rocm_pacing, "amd_vram_stamp", dict)().items():
+                event.setdefault(key, value)
         except Exception:                       # a telemetry stamp must never break the event
             pass
         is_terminal = (event.get("event") if isinstance(event, dict) else "") in (
@@ -412,7 +416,7 @@ class EngineWorker:
             pass
         # "flash" on ROCm resolves to the from-scratch WMMA kernel; elsewhere the portable path is the
         # one that cannot crash (owner msg-010: a non-RDNA3 card falls back to SDPA)
-        platform = "flash" if (hip and "gfx11" in str(getattr(props, "gcnArchName", ""))) else "sdpa"
+        platform = "flash" if (hip and engine_bridge.rocm_flash_supported(str(getattr(props, "gcnArchName", "")))) else "sdpa"
         config.set_platform_attention(platform)
         cap = config.set_vram_cap_from_total(total_mb)
         return {
@@ -461,7 +465,10 @@ class EngineWorker:
         process holding the memory, and rule 4 binds it as it binds this one. A legacy route never arms it. The guard starts here, so a reading taken before this
         point, an earlier job's included, is never counted."""
         if job_id and job_id == self.active_job and self._core_job != job_id:
-            self._core_guard = shared_accounting.CoreGuard(time.monotonic())
+            from . import rocm_pacing
+            # a Linux AMD host judges the core's evicted VRAM (docs/AMD_LINUX_CELL.md section 4); every other host its OS shared GPU memory
+            figure = shared_accounting.CoreGuard.EVICTED if rocm_pacing.spill_is_evicted_vram() else shared_accounting.CoreGuard.SHARED
+            self._core_guard = shared_accounting.CoreGuard(time.monotonic(), figure=figure, await_core=True)
             self._core_job = job_id
             print(f"[core_guard] armed for {job_id}", flush=True)   # Z-333: the receipt cannot show the arm without this line
 
@@ -478,8 +485,9 @@ class EngineWorker:
                     pass
                 if rocm_pacing.core_query_seq != before and not self._core_reading_logged:
                     self._core_reading_logged = True         # Z-333: one line at the first reading, so the log shows the guard saw the core
+                    judged = "evicted VRAM" if rocm_pacing.spill_is_evicted_vram() else "shared"
                     print(f"[core_guard] first core reading: dedicated {rocm_pacing.last_core_dedicated_mb:.1f} MB, "
-                          f"shared {rocm_pacing.last_core_shared_mb:.1f} MB", flush=True)
+                          f"{judged} {rocm_pacing.last_core_shared_mb:.1f} MB", flush=True)
             self._monitor_stop.wait(0.5)
 
     def _vram_monitor(self, job_id: str):
@@ -545,7 +553,8 @@ class EngineWorker:
                       or shared_over or core_breach)
             if breach:
                 if shared_over:
-                    reason = "shared GPU memory spill: %.1f MB (limit 0.0 MB)" % shared_mb
+                    # `spill_figure()` is "shared GPU memory" everywhere but on a Linux AMD host, where the spill is the evicted VRAM
+                    reason = "%s spill: %.1f MB (limit 0.0 MB)" % (rocm_pacing.spill_figure(), shared_mb)
                 elif core_breach:
                     reason = core_verdict["reason"]                  # names the process, the 80 MB as a contract bound, and the readings
                 else:
@@ -556,7 +565,8 @@ class EngineWorker:
                 self.emit({"event": "vram_violation", "job_id": job_id, "reason": reason,
                            "process": "worker" if shared_over else ("core" if core_breach else "card"),
                            "vram_dedicated_mb": round(used_mb, 1), "vram_shared_mb": round(shared_mb, 3),
-                           **({"core_pid": core_verdict["pid"], "core_shared_mb": round(core_verdict["shared_mb"], 1),
+                           **({"core_pid": core_verdict["pid"],
+                               ("core_evicted_vram_mb" if core_verdict.get("figure") == "evicted" else "core_shared_mb"): round(core_verdict["shared_mb"], 1),
                                "core_judged_excess_mb": round(core_verdict["excess_mb"], 1)} if core_breach else {})})
                 flag = self._cancel_flags.get(job_id)
                 if flag is not None:
@@ -1176,6 +1186,11 @@ class EngineWorker:
     LIFECYCLE_EVENTS = frozenset((
         "job_started", "job_completed", "job_failed", "job_cancelled", "job_rejected", "job_released",
     ))
+    # The notes the worker's OWN stages write through the same emit while they run (the H3 text pre-stage's model-load lines, the post-stage's, the picture and text
+    # stages'): they are the worker's work and never the core's first event, so they do not start the core guard's clock for its first reading. Found on the 9070 XT
+    # 2026-11-06: the cold H3 text encode (15 s) wrote its first note 4 s into the job, the 10 s window ran out while the encode was still going and the core was not on
+    # the card yet, and the guard said `unmeasured` three times before the first reading (a judged session failed its one check on it).
+    WORKER_STAGE_EVENTS = frozenset(("model_load",))
 
     def _relay_emit(self):
         """The emit handed to the native handoff: the core's progress events pass through, its
@@ -1189,6 +1204,11 @@ class EngineWorker:
                 route = event.get("route")
                 if isinstance(route, dict) and route.get("mode") in ("native", "hybrid"):
                     self._arm_core_guard(event.get("job_id"))        # Z-298: the core holds the memory on this job, so the guard reads it too
+            elif (self._core_guard is not None and event.get("job_id") == self._core_job
+                  and event.get("event") not in self.WORKER_STAGE_EVENTS):
+                # the core's first event of this job: it has the job now, so the first counter query is awaited from here and not from the route (a picture's
+                # encode in the gateway fills the first seconds of a job whose core is not yet on the card). A note of the worker's own stage is not the core's event
+                self._core_guard.core_engaged(time.monotonic())
             self.emit(event)
         return relay
 

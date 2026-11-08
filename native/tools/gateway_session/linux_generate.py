@@ -1,4 +1,5 @@
-"""Make one clip from a prompt on the Linux / NVIDIA cell: the product's own gateway, its worker's text pre-stage and the CUDA core, on the one card.
+"""Make one clip from a prompt on a Linux cell: the product's own gateway, its worker's text pre-stage and the core (CUDA on the NVIDIA cell, HIP with
+--baseline tools/baselines/ltx25_distilled_gfx1201_v1.json on the AMD one), on the one card.
 
 This is linux_cell_session.py with a job of your own instead of the frozen plan: the same lease (one process on the card at a time, refused when a
 foreign compute context is on it), the same memory-capped scope, the same teardown of exactly the two process groups it started, and the committed route
@@ -73,19 +74,23 @@ def main() -> int:
                     help="EXPERIMENT: run a clip above the qualified ceiling by raising it for this one session (a session-local copy of the route table; nothing in the "
                          "repository changes). Not part of the proof: what the cell was shown to do stops at the ceiling. The memory cap and the lease still apply.")
     ap.add_argument("--worker", action="store_true",
-                    help="run the job on the Python worker (the legacy engine, memory profile 4) instead of the CUDA core: the session's route table is a copy without this "
-                         "cell's entry. Not qualified on this cell, and the worker's own limits apply; for a comparison or for a clip the CUDA route would not take.")
+                    help="run the job on the Python worker (the legacy engine, memory profile 4) instead of the core: the session's route table is a copy without this "
+                         "cell's entry. Not qualified on this cell, and the worker's own limits apply; for a comparison or for a clip the core's route would not take.")
+    ap.add_argument("--baseline", default=str(BASELINE),
+                    help="the baseline whose family, cell and prompt template the job uses: the default is the NVIDIA cell's; on the RX 9070 XT it is "
+                         "tools/baselines/ltx25_distilled_gfx1201_v1.json (the card and the lease are the session driver's, not this option's)")
     args = ap.parse_args()
     if args.worker and args.ceiling_tokens:
-        print("REFUSED: --worker and --ceiling-tokens are two different experiments (the first sends the job to the Python worker, the second keeps it on the CUDA core)")
+        print("REFUSED: --worker and --ceiling-tokens are two different experiments (the first sends the job to the Python worker, the second keeps it on the core)")
         return 3
 
-    base = json.loads(BASELINE.read_text(encoding="utf-8"))
+    base = json.loads(Path(args.baseline).read_text(encoding="utf-8"))
     family, cell = base["family"], base["cell"]
+    core = f"{str(base.get('backend') or 'cuda').upper()} core"
     entry = next((r for r in json.loads(ROUTES.read_text(encoding="utf-8")).get("routes", [])
                   if r.get("family") == family and r.get("capability_cell") == cell), None)
     if entry is None:
-        print(f"REFUSED: the committed route table has no entry for {family} on {cell}: nothing would run on the CUDA core "
+        print(f"REFUSED: the committed route table has no entry for {family} on {cell}: nothing would run on the {core} "
               f"(and the legacy path needs a worker environment this tool does not set up)")
         return 3
     ceiling = int(entry.get("max_stage2_tokens") or base["bounds"]["stage2_tokens_ceiling"])
@@ -103,12 +108,12 @@ def main() -> int:
         ceiling = args.ceiling_tokens
     if args.worker:
         print(f"[generate] WORKER: this session has no route entry for {family} on {cell}, so the gateway sends the job to the Python worker (the legacy engine) "
-              f"and nothing runs on the CUDA core. Not qualified on this cell; the worker's own limits apply.", flush=True)
+              f"and nothing runs on the {core}. Not qualified on this cell; the worker's own limits apply.", flush=True)
     elif tokens > ceiling:
         longest = max((n for n in range(9, 2049, 8) if stage2_tokens(n, "832x480") <= ceiling), default=0)
         print(f"REFUSED: {args.frames} frames at {args.resolution} is {tokens:,} stage-2 tokens; the route's ceiling on this cell is {ceiling:,} "
-              f"({longest} frames at 832x512). A bigger clip would run on the Python worker, which this cell has not qualified (see docs/NVIDIA_LINUX_CELL.md); "
-              f"--worker runs it there (the legacy engine, slower), --ceiling-tokens {tokens} runs it on the CUDA core as an experiment, beyond what was proved")
+              f"({longest} frames at 832x512). A bigger clip would run on the Python worker, which this cell has not qualified (see docs/NVIDIA_LINUX_CELL.md and docs/AMD_LINUX_CELL.md); "
+              f"--worker runs it there (the legacy engine, slower), --ceiling-tokens {tokens} runs it on the {core} as an experiment, beyond what was proved")
         return 3
 
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -177,7 +182,7 @@ def main() -> int:
         return code or 2
     result = final.get("result") or {}
     if not args.worker and (result.get("execution_mode") != "hybrid" or result.get("engine") != "zethus-core"):
-        print(f"[generate] NOTE: the job ran as {result.get('execution_mode')!r} on {result.get('engine')!r}, not the hybrid CUDA route")
+        print(f"[generate] NOTE: the job ran as {result.get('execution_mode')!r} on {result.get('engine')!r}, not the hybrid {core} route")
 
     source = Path(clip["path"])
     out = Path(args.out) if args.out else REPO / "outputs" / "generated"

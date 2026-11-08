@@ -44,6 +44,12 @@ std::string baseline_claim(const std::string& family, const std::string& backend
          backend + R"("})";
 }
 
+// A claim for ltx25_distilled on `backend`, earned in `cell`, at `state`, citing one receipt.
+std::string claim_of(std::string_view backend, std::string_view cell, std::string_view state) {
+  return R"({"schema": "zethus.qualification/1", "family": "ltx25_distilled", "state": ")" + std::string(state) + R"(", "backend": ")" +
+         std::string(backend) + R"(", "cell": ")" + std::string(cell) + R"(", "receipts": ["outputs/receipts/a.json"]})";
+}
+
 }  // namespace
 
 ZT_TEST(qualification, a_claim_with_its_evidence_parses) {
@@ -215,6 +221,82 @@ ZT_TEST(qualification, two_claims_for_one_family_on_one_backend_are_refused) {
   ZT_CHECK_ERR_MSG(load_qualifications(dir), Errc::InvalidArgument, "'a.json' and 'b.json' both claim the family 'ltx25_distilled'");
 }
 
+ZT_TEST(qualification, a_cell_names_its_platform_by_its_first_token) {
+  ZT_CHECK_EQ(std::string(cell_platform("windows+gfx1100")), std::string("windows"));
+  ZT_CHECK_EQ(std::string(cell_platform("linux+gfx1201")), std::string("linux"));
+  ZT_CHECK_EQ(std::string(cell_platform("linux+sm120+single")), std::string("linux"));
+  ZT_CHECK_EQ(std::string(cell_platform("linux")), std::string("linux"));
+  // A cell with no platform of this reader's, and no cell at all, names none: it holds everywhere.
+  ZT_CHECK_EQ(std::string(cell_platform("test+cell")), std::string());
+  ZT_CHECK_EQ(std::string(cell_platform("")), std::string());
+  ZT_CHECK_EQ(std::string(cell_platform("linuxish+gfx1201")), std::string());
+  ZT_CHECK_EQ(std::string(cell_platform("macos+m2")), std::string());
+  // This build knows where it runs, and says it the way a cell does.
+#if defined(_WIN32)
+  ZT_CHECK_EQ(std::string(host_platform()), std::string("windows"));
+#elif defined(__linux__)
+  ZT_CHECK_EQ(std::string(host_platform()), std::string("linux"));
+#endif
+}
+
+ZT_TEST(qualification, one_family_on_one_backend_can_be_claimed_on_two_platforms_and_a_core_takes_its_own) {
+  // The HIP backend on a Windows card and on a Linux card are two sets of evidence for one family. Both files load (neither is a misspelling of the other), and a
+  // core reads the claims of its own platform: the Windows claim says nothing about the Linux card, and the Linux claim nothing about the Windows one.
+  const std::filesystem::path dir = zt::scratch_dir() / "qualification_platforms";
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir);
+  write_text(dir / "ltx25_distilled.json", claim_of("hip", "windows+gfx1100", "e2e_verified"));
+  write_text(dir / "ltx25_distilled_hip_linux_gfx1201.json", claim_of("hip", "linux+gfx1201", "graph_verified"));
+  write_text(dir / "ltx25_distilled_cuda.json", claim_of("cuda", "linux+sm120+single", "e2e_verified"));
+  write_text(dir / "other.json", baseline_claim("family_b", "hip"));  // no cell: names no platform, holds everywhere
+  const Result<std::vector<Qualification>> all = load_qualifications(dir);
+  ZT_REQUIRE_OK(all);
+  ZT_REQUIRE_EQ(all->size(), 4u);
+
+  const std::vector<Qualification> on_linux = claims_for_platform(*all, "linux");
+  ZT_CHECK_EQ(on_linux.size(), 3u);
+  ZT_CHECK_EQ(std::string(claimed_state(on_linux, "ltx25_distilled", "hip")), std::string("graph_verified"));
+  ZT_CHECK_EQ(std::string(claimed_state(on_linux, "ltx25_distilled", "cuda")), std::string("e2e_verified"));
+  ZT_CHECK_EQ(std::string(claimed_state(on_linux, "family_b", "hip")), std::string("build_verified"));
+
+  const std::vector<Qualification> on_windows = claims_for_platform(*all, "windows");
+  ZT_CHECK_EQ(on_windows.size(), 2u);
+  ZT_CHECK_EQ(std::string(claimed_state(on_windows, "ltx25_distilled", "hip")), std::string("e2e_verified"));
+  // The Linux CUDA claim is not evidence about a Windows core: it claims the baseline.
+  ZT_CHECK_EQ(std::string(claimed_state(on_windows, "ltx25_distilled", "cuda")), std::string("build_verified"));
+
+  // A system this reader does not know takes every claim, in the order they were read.
+  const std::vector<Qualification> everywhere = claims_for_platform(*all, "");
+  ZT_REQUIRE_EQ(everywhere.size(), 4u);
+  ZT_CHECK_EQ(everywhere[0].cell, (*all)[0].cell);
+  ZT_CHECK_EQ(everywhere[3].family, (*all)[3].family);
+
+  // A claim whose cell names no platform of this reader's (the cells the tests make up) holds on every platform.
+  std::vector<Qualification> made_up;
+  {
+    const Result<Qualification> q = parse_qualification(claim_of("hip", "test+cell", "e2e_verified"));
+    ZT_REQUIRE_OK(q);
+    made_up.push_back(*q);
+  }
+  ZT_CHECK_EQ(claims_for_platform(made_up, "linux").size(), 1u);
+  ZT_CHECK_EQ(claims_for_platform(made_up, "windows").size(), 1u);
+}
+
+ZT_TEST(qualification, two_claims_for_one_family_and_backend_on_one_platform_are_still_refused) {
+  // Two Linux cells on the HIP backend: a core cannot tell which of the two it is, so it does not start with both.
+  const std::filesystem::path dir = zt::scratch_dir() / "qualification_one_platform";
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir);
+  write_text(dir / "a.json", claim_of("hip", "linux+gfx1201", "e2e_verified"));
+  write_text(dir / "b.json", claim_of("hip", "linux+gfx1100", "e2e_verified"));
+  ZT_CHECK_ERR_MSG(load_qualifications(dir), Errc::InvalidArgument, "'a.json' and 'b.json' both claim the family 'ltx25_distilled' on the backend 'hip'");
+  // The same cell twice is the plain collision; a Windows claim beside a Linux one is not.
+  write_text(dir / "b.json", claim_of("hip", "linux+gfx1201", "e2e_verified"));
+  ZT_CHECK_ERR_MSG(load_qualifications(dir), Errc::InvalidArgument, "both claim the family 'ltx25_distilled' on the backend 'hip'");
+  write_text(dir / "b.json", claim_of("hip", "windows+gfx1100", "e2e_verified"));
+  ZT_REQUIRE_OK(load_qualifications(dir));
+}
+
 ZT_TEST(qualification, a_file_that_does_not_load_is_named_in_the_refusal) {
   const std::filesystem::path dir = zt::scratch_dir() / "qualification_broken";
   std::filesystem::remove_all(dir);
@@ -255,8 +337,8 @@ ZT_TEST(qualification, the_repositorys_claims_name_carried_families_and_cite_rec
 
 ZT_TEST(qualification, the_repositorys_stage_claims_name_a_stage_a_carried_family_has_and_cite_receipts_that_exist) {
   // native/qualification/stages holds the claims of the core's own stages (IPC 1.4, 1.5): the Gemma 4 text encoder of the LTX families ("text.gemma4"), the
-  // first-frame conditioning of the LTX families ("ltx.first_frame") and their last-frame conditioning ("ltx.last_frame"). A claim for any other name is a
-  // misspelling, and a stage means nothing on a tree that carries no LTX family.
+  // first-frame conditioning of the LTX families ("ltx.first_frame"), their last-frame conditioning ("ltx.last_frame") and their own picture encoder
+  // ("ltx.picture_encode"). A claim for any other name is a misspelling, and a stage means nothing on a tree that carries no LTX family.
   const std::filesystem::path root = ZETHUS_REPO_ROOT_DIR;
   const std::filesystem::path dir = root / "native" / "qualification" / "stages";
   std::error_code ec;
@@ -273,7 +355,7 @@ ZT_TEST(qualification, the_repositorys_stage_claims_name_a_stage_a_carried_famil
     carries_ltx = carries_ltx || family == "ltx25_distilled" || family == "ltx25_uncensored";
   }
   for (const Qualification& q : *claims) {
-    ZT_CHECK(q.family == "text.gemma4" || q.family == "ltx.first_frame" || q.family == "ltx.last_frame");
+    ZT_CHECK(q.family == "text.gemma4" || q.family == "ltx.first_frame" || q.family == "ltx.last_frame" || q.family == "ltx.picture_encode");
     ZT_CHECK(carries_ltx);
     for (const std::string& receipt : q.receipts) {
       ZT_CHECK(std::filesystem::is_regular_file(root / receipt, ec));  // a claim cites evidence a reader can open

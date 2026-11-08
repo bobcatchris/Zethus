@@ -941,6 +941,56 @@ ZT_TEST(ipc_pipe, serve_hosts_the_pipes_prints_one_ready_line_and_stops_on_shutd
   ZT_CHECK_ERR(connect_pipe(names->control, 100ms), Errc::NotFound);
 }
 
+namespace {
+
+// A `serve` the test expects to refuse (the exit code and the words it says are the test's). A `serve` that does not refuse serves, and cli::run then never returns, so this runs it
+// on a thread: when it has not returned within kRefusal it is asked to shut down, as serve_and_stop does, and the call records a failure and returns -1. A core that wrongly accepts
+// what a test says it refuses therefore FAILS that test; before this, it hung it (found by a deliberate bug that made `serve` accept a stage claim it must refuse).
+constexpr auto kRefusal = 5000ms;   // a refusal is made before anything is served: seconds are far more than it needs
+
+std::string pipe_base_of(const std::vector<std::string>& args) {
+  for (std::size_t i = 0; i + 1 < args.size(); ++i) {
+    if (args[i] == "--pipe-base") return args[i + 1];
+  }
+  return {};
+}
+
+int run_cli_refusing(const std::vector<std::string>& args, std::string* out_text = nullptr, std::string* err_text = nullptr) {
+  std::ostringstream out;
+  std::ostringstream err;
+  std::atomic<int> code{-1};
+  std::thread server([&] { code.store(cli::run(args, out, err)); });
+  const auto until = std::chrono::steady_clock::now() + kRefusal;
+  while (code.load() < 0 && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(10ms);
+  if (code.load() < 0) {
+    // It did not refuse: it is serving. Stop it so that the thread can end, then say so.
+    Result<PipeNames> names = pipe_names(pipe_base_of(args));
+    bool stopped = false;
+    if (names.ok()) {
+      const auto wait_until = std::chrono::steady_clock::now() + kLong;
+      while (code.load() < 0 && !stopped && std::chrono::steady_clock::now() < wait_until) {
+        if (connect_pipe(names->control, 100ms).ok()) {
+          PipeClient client(*names);
+          Command shutdown;
+          shutdown.body = ShutdownCmd{true};
+          stopped = client.send_command(shutdown).ok() && !client.read_until("worker_stopped").empty();
+        }
+      }
+    }
+    server.join();
+    zt::record_failure(__FILE__, __LINE__, std::string("serve did not refuse (it ") + (stopped ? "served until it was told to stop" : "never answered") + "); it said: " + out.str());
+    if (err_text != nullptr) *err_text = err.str();
+    if (out_text != nullptr) *out_text = out.str();
+    return -1;
+  }
+  server.join();
+  if (out_text != nullptr) *out_text = out.str();
+  if (err_text != nullptr) *err_text = err.str();
+  return code.load();
+}
+
+}  // namespace
+
 ZT_TEST(ipc_pipe, serve_refuses_a_name_that_is_already_served) {
   Listening taken("taken");
   const std::string base = base_of(taken.name);
@@ -965,7 +1015,7 @@ ZT_TEST(ipc_pipe, serve_refuses_two_manifests_that_name_one_family_in_two_spelli
   zt::write_file(manifest_dir / "b_settled.json",
                  std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(settled_text.data()), settled_text.size()));
   std::string err;
-  ZT_CHECK_EQ(run_cli({"serve", "--pipe-base", unique_base("twice"), "--manifests", path_to_utf8(manifest_dir)}, nullptr, &err),
+  ZT_CHECK_EQ(run_cli_refusing({"serve", "--pipe-base", unique_base("twice"), "--manifests", path_to_utf8(manifest_dir)}, nullptr, &err),
               cli::kExitFailure);
   ZT_CHECK(contains(err, "two manifests"));
   ZT_CHECK(contains(err, "ltx25_distilled"));
@@ -973,12 +1023,12 @@ ZT_TEST(ipc_pipe, serve_refuses_two_manifests_that_name_one_family_in_two_spelli
 
 ZT_TEST(ipc_pipe, serve_names_a_backend_it_cannot_load_and_a_directory_that_is_not_one) {
   std::string err;
-  ZT_CHECK_EQ(run_cli({"serve", "--pipe-base", unique_base("badbackend"), "--backend", "nonesuch"}, nullptr, &err), cli::kExitFailure);
+  ZT_CHECK_EQ(run_cli_refusing({"serve", "--pipe-base", unique_base("badbackend"), "--backend", "nonesuch"}, nullptr, &err), cli::kExitFailure);
   ZT_CHECK(contains(err, "nonesuch"));
-  ZT_CHECK_EQ(run_cli({"serve", "--pipe-base", unique_base("baddir"), "--plugin-dir", "Z:/there/is/no/such/directory"}, nullptr, &err),
+  ZT_CHECK_EQ(run_cli_refusing({"serve", "--pipe-base", unique_base("baddir"), "--plugin-dir", "Z:/there/is/no/such/directory"}, nullptr, &err),
               cli::kExitFailure);
   ZT_CHECK(contains(err, "not a directory"));
-  ZT_CHECK_EQ(run_cli({"serve", "--pipe-base", unique_base("badmanifests"), "--manifests", "Z:/there/is/no/such/directory"}, nullptr, &err),
+  ZT_CHECK_EQ(run_cli_refusing({"serve", "--pipe-base", unique_base("badmanifests"), "--manifests", "Z:/there/is/no/such/directory"}, nullptr, &err),
               cli::kExitFailure);
 }
 
@@ -1051,7 +1101,7 @@ std::string serve_and_stop(const std::vector<std::string>& args, const std::stri
 ZT_TEST(ipc_pipe, serve_refuses_a_claim_it_cannot_load_or_one_for_a_family_it_does_not_carry) {
   const ServeDirs unknown = serve_dirs("unknown", {{"x.json", claim_text("no_such_family", "build_verified", "mock")}});
   std::string unknown_err;
-  ZT_CHECK_EQ(run_cli({"serve", "--pipe-base", unique_base("claimunknown"), "--manifests", path_to_utf8(unknown.manifests),
+  ZT_CHECK_EQ(run_cli_refusing({"serve", "--pipe-base", unique_base("claimunknown"), "--manifests", path_to_utf8(unknown.manifests),
                        "--qualifications", path_to_utf8(unknown.qualifications)},
                       nullptr, &unknown_err),
               cli::kExitFailure);
@@ -1061,7 +1111,7 @@ ZT_TEST(ipc_pipe, serve_refuses_a_claim_it_cannot_load_or_one_for_a_family_it_do
   // A state outside the ladder: the core does not start, and the file is named.
   const ServeDirs broken = serve_dirs("broken", {{"bad.json", claim_text("ltx25_distilled", "e2e_verifed", "mock")}});
   std::string broken_err;
-  ZT_CHECK_EQ(run_cli({"serve", "--pipe-base", unique_base("claimbroken"), "--manifests", path_to_utf8(broken.manifests),
+  ZT_CHECK_EQ(run_cli_refusing({"serve", "--pipe-base", unique_base("claimbroken"), "--manifests", path_to_utf8(broken.manifests),
                        "--qualifications", path_to_utf8(broken.qualifications)},
                       nullptr, &broken_err),
               cli::kExitFailure);
@@ -1069,7 +1119,7 @@ ZT_TEST(ipc_pipe, serve_refuses_a_claim_it_cannot_load_or_one_for_a_family_it_do
   ZT_CHECK(contains(broken_err, "is not one of"));
 
   std::string missing_err;
-  ZT_CHECK_EQ(run_cli({"serve", "--pipe-base", unique_base("claimnodir"), "--manifests", path_to_utf8(unknown.manifests),
+  ZT_CHECK_EQ(run_cli_refusing({"serve", "--pipe-base", unique_base("claimnodir"), "--manifests", path_to_utf8(unknown.manifests),
                        "--qualifications", "Z:/there/is/no/such/directory"},
                       nullptr, &missing_err),
               cli::kExitFailure);
@@ -1191,7 +1241,7 @@ ZT_TEST(ipc_pipe, serve_takes_a_claim_for_the_first_frame_stage_and_says_its_sta
   // Among the families' claims it is a claim for a family no manifest carries; and where no family carried has the stage, it is refused by name.
   const ServeDirs among = serve_dirs("ffamong", {{"f.json", claim_text("ltx.first_frame", "e2e_verified", "mock")}});
   std::string among_err;
-  ZT_CHECK_EQ(run_cli({"serve", "--pipe-base", unique_base("ffamong"), "--manifests", path_to_utf8(among.manifests), "--qualifications",
+  ZT_CHECK_EQ(run_cli_refusing({"serve", "--pipe-base", unique_base("ffamong"), "--manifests", path_to_utf8(among.manifests), "--qualifications",
                        path_to_utf8(among.qualifications)},
                       nullptr, &among_err),
               cli::kExitFailure);
@@ -1203,7 +1253,7 @@ ZT_TEST(ipc_pipe, serve_takes_a_claim_for_the_first_frame_stage_and_says_its_sta
   std::filesystem::remove(nostage.manifests / "ltx2_5_distilled.json");
   write_text_file(nostage.manifests / "h3_fl2va.json", models::manifest_to_json(other_family));
   std::string nostage_err;
-  ZT_CHECK_EQ(run_cli({"serve", "--pipe-base", unique_base("ffnostage"), "--manifests", path_to_utf8(nostage.manifests), "--qualifications",
+  ZT_CHECK_EQ(run_cli_refusing({"serve", "--pipe-base", unique_base("ffnostage"), "--manifests", path_to_utf8(nostage.manifests), "--qualifications",
                        path_to_utf8(nostage.qualifications)},
                       nullptr, &nostage_err),
               cli::kExitFailure);
@@ -1214,7 +1264,7 @@ ZT_TEST(ipc_pipe, serve_takes_a_claim_for_the_first_frame_stage_and_says_its_sta
   std::filesystem::remove(text_only.manifests / "ltx2_5_distilled.json");
   write_text_file(text_only.manifests / "h3_fl2va.json", models::manifest_to_json(other_family));
   std::string text_only_err;
-  ZT_CHECK_EQ(run_cli({"serve", "--pipe-base", unique_base("fftextonly"), "--manifests", path_to_utf8(text_only.manifests), "--qualifications",
+  ZT_CHECK_EQ(run_cli_refusing({"serve", "--pipe-base", unique_base("fftextonly"), "--manifests", path_to_utf8(text_only.manifests), "--qualifications",
                        path_to_utf8(text_only.qualifications)},
                       nullptr, &text_only_err),
               cli::kExitFailure);
@@ -1275,7 +1325,7 @@ ZT_TEST(ipc_pipe, serve_takes_a_claim_for_the_last_frame_stage_and_says_its_stat
   // Among the families' claims it is a claim for a family no manifest carries; and where no family carried has the stage, it is refused by name.
   const ServeDirs among = serve_dirs("lfamong", {{"l.json", claim_text("ltx.last_frame", "e2e_verified", "mock")}});
   std::string among_err;
-  ZT_CHECK_EQ(run_cli({"serve", "--pipe-base", unique_base("lfamong"), "--manifests", path_to_utf8(among.manifests), "--qualifications",
+  ZT_CHECK_EQ(run_cli_refusing({"serve", "--pipe-base", unique_base("lfamong"), "--manifests", path_to_utf8(among.manifests), "--qualifications",
                        path_to_utf8(among.qualifications)},
                       nullptr, &among_err),
               cli::kExitFailure);
@@ -1287,7 +1337,7 @@ ZT_TEST(ipc_pipe, serve_takes_a_claim_for_the_last_frame_stage_and_says_its_stat
   std::filesystem::remove(nostage.manifests / "ltx2_5_distilled.json");
   write_text_file(nostage.manifests / "h3_fl2va.json", models::manifest_to_json(other_family));
   std::string nostage_err;
-  ZT_CHECK_EQ(run_cli({"serve", "--pipe-base", unique_base("lfnostage"), "--manifests", path_to_utf8(nostage.manifests), "--qualifications",
+  ZT_CHECK_EQ(run_cli_refusing({"serve", "--pipe-base", unique_base("lfnostage"), "--manifests", path_to_utf8(nostage.manifests), "--qualifications",
                        path_to_utf8(nostage.qualifications)},
                       nullptr, &nostage_err),
               cli::kExitFailure);
@@ -1298,7 +1348,7 @@ ZT_TEST(ipc_pipe, serve_takes_a_claim_for_the_last_frame_stage_and_says_its_stat
   std::filesystem::remove(first_only.manifests / "ltx2_5_distilled.json");
   write_text_file(first_only.manifests / "h3_fl2va.json", models::manifest_to_json(other_family));
   std::string first_only_err;
-  ZT_CHECK_EQ(run_cli({"serve", "--pipe-base", unique_base("lffirstonly"), "--manifests", path_to_utf8(first_only.manifests), "--qualifications",
+  ZT_CHECK_EQ(run_cli_refusing({"serve", "--pipe-base", unique_base("lffirstonly"), "--manifests", path_to_utf8(first_only.manifests), "--qualifications",
                        path_to_utf8(first_only.qualifications)},
                       nullptr, &first_only_err),
               cli::kExitFailure);
@@ -1306,12 +1356,99 @@ ZT_TEST(ipc_pipe, serve_takes_a_claim_for_the_last_frame_stage_and_says_its_stat
   ZT_CHECK(!contains(first_only_err, "last-frame stage"));
 }
 
+ZT_TEST(ipc_pipe, serve_takes_a_claim_for_the_picture_stage_and_says_its_state_apart_from_the_other_stages_and_the_families) {
+  // The core's own picture encoder (IPC 1.5) is claimed under its capability's name, "ltx.picture_encode", by a file of the same `stages` directory. It is claimed
+  // apart from the first frame's, the last frame's, the text stage's and the families': none lifts it and it lifts none. A claim earned on another backend does not
+  // hold, and with none the stage says build_verified.
+  struct Case {
+    const char* tag;
+    const char* claim_backend;
+    const char* advertised;
+  };
+  for (const Case c : {Case{"pehere", "mock", "e2e_verified"}, Case{"peelsewhere", "hip", "build_verified"}}) {
+    const ServeDirs dirs = serve_dirs(c.tag, {{"stages/p.json", claim_text("ltx.picture_encode", "e2e_verified", c.claim_backend)}});
+    const std::string base = unique_base(c.tag);
+    const std::string line = serve_and_stop({"serve", "--pipe-base", base, "--manifests", path_to_utf8(dirs.manifests),
+                                             "--qualifications", path_to_utf8(dirs.qualifications), "--step-delay-ms", "1"},
+                                            base);
+    ZT_REQUIRE(!line.empty());
+    Result<json::Value> ready = json::parse(line);
+    ZT_REQUIRE_OK(ready);
+    ZT_CHECK_EQ(zt::rig::string_at(*ready, {"qualifications", "ltx.picture_encode"}), std::string(c.advertised));
+    ZT_CHECK_EQ(zt::rig::string_at(*ready, {"qualifications", "ltx.first_frame"}), std::string("build_verified"));
+    ZT_CHECK_EQ(zt::rig::string_at(*ready, {"qualifications", "ltx.last_frame"}), std::string("build_verified"));
+    ZT_CHECK_EQ(zt::rig::string_at(*ready, {"qualifications", "text.gemma4"}), std::string("build_verified"));
+    ZT_CHECK_EQ(zt::rig::string_at(*ready, {"qualifications", "ltx25_distilled"}), std::string("build_verified"));
+  }
+  // All four stages' claims and the family's, each from its own file: each says its own state.
+  const ServeDirs all = serve_dirs("peall", {{"a.json", claim_text("ltx25_distilled", "build_verified", "mock")},
+                                             {"stages/t.json", claim_text("text.gemma4", "e2e_verified", "mock")},
+                                             {"stages/f.json", claim_text("ltx.first_frame", "operator_verified", "mock")},
+                                             {"stages/l.json", claim_text("ltx.last_frame", "graph_verified", "mock")},
+                                             {"stages/p.json", claim_text("ltx.picture_encode", "operator_verified", "mock")}});
+  const std::string base_all = unique_base("peall");
+  const std::string line_all = serve_and_stop({"serve", "--pipe-base", base_all, "--manifests", path_to_utf8(all.manifests),
+                                               "--qualifications", path_to_utf8(all.qualifications), "--step-delay-ms", "1"},
+                                              base_all);
+  ZT_REQUIRE(!line_all.empty());
+  Result<json::Value> ready_all = json::parse(line_all);
+  ZT_REQUIRE_OK(ready_all);
+  ZT_CHECK_EQ(zt::rig::string_at(*ready_all, {"qualifications", "text.gemma4"}), std::string("e2e_verified"));
+  ZT_CHECK_EQ(zt::rig::string_at(*ready_all, {"qualifications", "ltx.first_frame"}), std::string("operator_verified"));
+  ZT_CHECK_EQ(zt::rig::string_at(*ready_all, {"qualifications", "ltx.last_frame"}), std::string("graph_verified"));
+  ZT_CHECK_EQ(zt::rig::string_at(*ready_all, {"qualifications", "ltx.picture_encode"}), std::string("operator_verified"));
+  ZT_CHECK_EQ(zt::rig::string_at(*ready_all, {"qualifications", "ltx25_distilled"}), std::string("build_verified"));
+
+  const ServeDirs none = serve_dirs("penone", {});
+  const std::string base_none = unique_base("penone");
+  const std::string line_none = serve_and_stop({"serve", "--pipe-base", base_none, "--manifests", path_to_utf8(none.manifests),
+                                                "--qualifications", path_to_utf8(none.qualifications), "--step-delay-ms", "1"},
+                                               base_none);
+  ZT_REQUIRE(!line_none.empty());
+  Result<json::Value> ready_none = json::parse(line_none);
+  ZT_REQUIRE_OK(ready_none);
+  ZT_CHECK_EQ(zt::rig::string_at(*ready_none, {"qualifications", "ltx.picture_encode"}), std::string("build_verified"));
+
+  // Among the families' claims it is a claim for a family no manifest carries; and where no family carried has the stage, it is refused by name.
+  const ServeDirs among = serve_dirs("peamong", {{"p.json", claim_text("ltx.picture_encode", "e2e_verified", "mock")}});
+  std::string among_err;
+  ZT_CHECK_EQ(run_cli_refusing({"serve", "--pipe-base", unique_base("peamong"), "--manifests", path_to_utf8(among.manifests), "--qualifications",
+                       path_to_utf8(among.qualifications)},
+                      nullptr, &among_err),
+              cli::kExitFailure);
+  ZT_CHECK(contains(among_err, "ltx.picture_encode"));
+  ZT_CHECK(contains(among_err, "no manifest here carries"));
+  const ServeDirs nostage = serve_dirs("penostage", {{"stages/p.json", claim_text("ltx.picture_encode", "e2e_verified", "mock")}});
+  models::Manifest other_family = zt::rig::test_manifest();
+  other_family.family = "h3_fl2va";
+  std::filesystem::remove(nostage.manifests / "ltx2_5_distilled.json");
+  write_text_file(nostage.manifests / "h3_fl2va.json", models::manifest_to_json(other_family));
+  std::string nostage_err;
+  ZT_CHECK_EQ(run_cli_refusing({"serve", "--pipe-base", unique_base("penostage"), "--manifests", path_to_utf8(nostage.manifests), "--qualifications",
+                       path_to_utf8(nostage.qualifications)},
+                      nullptr, &nostage_err),
+              cli::kExitFailure);
+  ZT_CHECK(contains(nostage_err, "ltx.picture_encode"));
+  ZT_CHECK(contains(nostage_err, "names a picture-encoder stage that no family carried here has"));
+  // and the last frame's claim in the same place is the last frame's own refusal, not this one's
+  const ServeDirs last_only = serve_dirs("pelastonly", {{"stages/l.json", claim_text("ltx.last_frame", "e2e_verified", "mock")}});
+  std::filesystem::remove(last_only.manifests / "ltx2_5_distilled.json");
+  write_text_file(last_only.manifests / "h3_fl2va.json", models::manifest_to_json(other_family));
+  std::string last_only_err;
+  ZT_CHECK_EQ(run_cli_refusing({"serve", "--pipe-base", unique_base("pelastonly"), "--manifests", path_to_utf8(last_only.manifests), "--qualifications",
+                       path_to_utf8(last_only.qualifications)},
+                      nullptr, &last_only_err),
+              cli::kExitFailure);
+  ZT_CHECK(contains(last_only_err, "names a last-frame stage that no family carried here has"));
+  ZT_CHECK(!contains(last_only_err, "picture-encoder stage"));
+}
+
 ZT_TEST(ipc_pipe, serve_refuses_a_stage_claim_it_cannot_place_and_a_stage_claim_that_sits_among_the_families) {
   // The stage's claim sitting among the families' is a claim for a family no manifest carries: that is the loader's old word, which is why a core built
   // before the stages (which reads that directory and no other) is never given a stage's claim there.
   const ServeDirs among = serve_dirs("stageamong", {{"t.json", claim_text("text.gemma4", "e2e_verified", "mock")}});
   std::string among_err;
-  ZT_CHECK_EQ(run_cli({"serve", "--pipe-base", unique_base("stageamong"), "--manifests", path_to_utf8(among.manifests), "--qualifications",
+  ZT_CHECK_EQ(run_cli_refusing({"serve", "--pipe-base", unique_base("stageamong"), "--manifests", path_to_utf8(among.manifests), "--qualifications",
                        path_to_utf8(among.qualifications)},
                       nullptr, &among_err),
               cli::kExitFailure);
@@ -1321,7 +1458,7 @@ ZT_TEST(ipc_pipe, serve_refuses_a_stage_claim_it_cannot_place_and_a_stage_claim_
   // A stage this core does not have, in the stages directory: refused by name.
   const ServeDirs other = serve_dirs("stageother", {{"stages/x.json", claim_text("text.no_such_stage", "build_verified", "mock")}});
   std::string other_err;
-  ZT_CHECK_EQ(run_cli({"serve", "--pipe-base", unique_base("stageother"), "--manifests", path_to_utf8(other.manifests), "--qualifications",
+  ZT_CHECK_EQ(run_cli_refusing({"serve", "--pipe-base", unique_base("stageother"), "--manifests", path_to_utf8(other.manifests), "--qualifications",
                        path_to_utf8(other.qualifications)},
                       nullptr, &other_err),
               cli::kExitFailure);
@@ -1331,7 +1468,7 @@ ZT_TEST(ipc_pipe, serve_refuses_a_stage_claim_it_cannot_place_and_a_stage_claim_
   // A stage claim that does not load stops the core, and the file is named, as a family's does.
   const ServeDirs broken = serve_dirs("stagebroken", {{"stages/t.json", claim_text("text.gemma4", "e2e_verifed", "mock")}});
   std::string broken_err;
-  ZT_CHECK_EQ(run_cli({"serve", "--pipe-base", unique_base("stagebroken"), "--manifests", path_to_utf8(broken.manifests), "--qualifications",
+  ZT_CHECK_EQ(run_cli_refusing({"serve", "--pipe-base", unique_base("stagebroken"), "--manifests", path_to_utf8(broken.manifests), "--qualifications",
                        path_to_utf8(broken.qualifications)},
                       nullptr, &broken_err),
               cli::kExitFailure);
@@ -1345,7 +1482,7 @@ ZT_TEST(ipc_pipe, serve_refuses_a_stage_claim_it_cannot_place_and_a_stage_claim_
   std::filesystem::remove(nostage.manifests / "ltx2_5_distilled.json");
   write_text_file(nostage.manifests / "h3_fl2va.json", models::manifest_to_json(other_family));
   std::string nostage_err;
-  ZT_CHECK_EQ(run_cli({"serve", "--pipe-base", unique_base("stagenone2"), "--manifests", path_to_utf8(nostage.manifests), "--qualifications",
+  ZT_CHECK_EQ(run_cli_refusing({"serve", "--pipe-base", unique_base("stagenone2"), "--manifests", path_to_utf8(nostage.manifests), "--qualifications",
                        path_to_utf8(nostage.qualifications)},
                       nullptr, &nostage_err),
               cli::kExitFailure);
@@ -1446,7 +1583,7 @@ ZT_TEST(ipc_pipe, serve_lists_in_its_ready_line_the_families_that_declare_adapte
 ZT_TEST(ipc_pipe, serve_refuses_an_adapter_declaration_it_cannot_load_or_one_for_a_family_it_does_not_carry) {
   const std::filesystem::path unknown = adapter_manifests("unknown", {{"x.json", adapter_declaration_text("no_such_family", true)}});
   std::string unknown_err;
-  ZT_CHECK_EQ(run_cli({"serve", "--pipe-base", unique_base("adunknown"), "--manifests", path_to_utf8(unknown)}, nullptr, &unknown_err),
+  ZT_CHECK_EQ(run_cli_refusing({"serve", "--pipe-base", unique_base("adunknown"), "--manifests", path_to_utf8(unknown)}, nullptr, &unknown_err),
               cli::kExitFailure);
   ZT_CHECK(contains(unknown_err, "no_such_family"));
   ZT_CHECK(contains(unknown_err, "no manifest here carries"));
@@ -1455,7 +1592,7 @@ ZT_TEST(ipc_pipe, serve_refuses_an_adapter_declaration_it_cannot_load_or_one_for
   const std::filesystem::path broken = adapter_manifests(
       "broken", {{"bad.json", R"({"schema": "zethus.native.adapters/1", "family": "ltx25_distilled", "lora_compatible": true, "ranks": [8]})"}});
   std::string broken_err;
-  ZT_CHECK_EQ(run_cli({"serve", "--pipe-base", unique_base("adbroken"), "--manifests", path_to_utf8(broken)}, nullptr, &broken_err),
+  ZT_CHECK_EQ(run_cli_refusing({"serve", "--pipe-base", unique_base("adbroken"), "--manifests", path_to_utf8(broken)}, nullptr, &broken_err),
               cli::kExitFailure);
   ZT_CHECK(contains(broken_err, "bad.json"));
   ZT_CHECK(contains(broken_err, "unknown field 'ranks'"));

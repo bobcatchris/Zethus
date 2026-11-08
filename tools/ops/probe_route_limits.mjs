@@ -379,10 +379,10 @@ check("the rack's tooltips and the chooser know the last frame's stage",
 check("the type declares the flag",
   /last_frame\?: boolean;/.test(readSrc(path.join("frontend", "src", "types", "zethus.ts"))));
 
-check("the shipped table lets exactly one entry hold a first frame: the NVIDIA cell's distilled route",
-  show(shipped.routes.filter((r) => r.accepts && r.accepts.first_frame).map((r) => [r.family, r.capability_cell])) === show([["ltx25_distilled", "linux+sm120+single"]]));
-check("... and exactly one entry hold a last frame: the same one (the AMD cell's routes and numerics are untouched)",
-  show(shipped.routes.filter((r) => r.accepts && r.accepts.last_frame).map((r) => [r.family, r.capability_cell])) === show([["ltx25_distilled", "linux+sm120+single"]]));
+check("the shipped table lets exactly two entries hold a first frame: the distilled routes of the two Linux cells (the NVIDIA cell's, then the AMD cell's, which declares it ahead of its stage claims)",
+  show(shipped.routes.filter((r) => r.accepts && r.accepts.first_frame).map((r) => [r.family, r.capability_cell])) === show([["ltx25_distilled", "linux+sm120+single"], ["ltx25_distilled", "linux+gfx1201"]]));
+check("... and exactly those two hold a last frame (the Windows AMD cell's routes and numerics are untouched)",
+  show(shipped.routes.filter((r) => r.accepts && r.accepts.last_frame).map((r) => [r.family, r.capability_cell])) === show([["ltx25_distilled", "linux+sm120+single"], ["ltx25_distilled", "linux+gfx1201"]]));
 
 check("the deck sends the frame unless the route would fail on it",
   /const imagesRefused = routeFailsOnImages\(selectedModel\?\.route \?\? null, selectedModel\?\.engine_family \?\? null\);/.test(deckForGuides) &&

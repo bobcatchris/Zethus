@@ -1,0 +1,141 @@
+{
+  "schema": "zethus.gpu-check/1",
+  "stamp": "20261105-175819",
+  "agent": "Agent-Amd-TP1",
+  "task": "first-day",
+  "verdict": "PASS",
+  "dry_run": false,
+  "release": "go 9070 -- the owner, msg-23 of ZETHUS NVIDIA TP1 AGENT.md (read 2026-11-05 17:53 EST): \"no you work autonomously, when u think ur done with the 5070 ti you can turn off your server and use the 9070 xt\"",
+  "what_ran": {
+    "test": "ltx25_joint_stream_hip_test",
+    "filter": null,
+    "command": [
+      "/home/chris/wt-zethus-amd-tp1-scratch/wt-prep/Temp/build/linux-gcc-hip-release/bin/ltx25_joint_stream_hip_test"
+    ],
+    "exit_code": 0,
+    "timed_out": false,
+    "hung": false,
+    "tests_run": 5,
+    "failed": 0,
+    "skipped": 4,
+    "duration_s": 0.314,
+    "started": "2026-11-05T17:58:20-05:00"
+  },
+  "code": {
+    "commit": "04a00dfbbb6b85f4e3770d3d5122dba094853688",
+    "branch": "swarm/amd-tp1/prep",
+    "tree_dirty": false,
+    "test_binary_sha256": "f853314ecaf5f493ccdebca3c7548ea9efd3350716df048e42f872ac075a152b",
+    "hip_plugin_sha256": "2dd37f10fc06be9b88b9eef3b3126981323c2d5bae4095d4e715f7f067389826"
+  },
+  "device": {
+    "pdev": "0000:03:00.0",
+    "vendor": "0x1002",
+    "device": "0x7550",
+    "gfx": "gfx1201",
+    "rocr_index": 0,
+    "unique_id": "17742879612956082104",
+    "vram_total_mib": 16304,
+    "link": "32.0 GT/s PCIe x16",
+    "runtime_pm_before": "active"
+  },
+  "toolchain": {
+    "rocm_root": "/opt/rocm7-manual/opt/rocm-7.2.4",
+    "rocm_version": "7.2.4",
+    "host": "Linux-7.0.0-42-generic-x86_64-with-glibc2.39",
+    "python": "3.12.3"
+  },
+  "preconditions": {
+    "vram_free_mib_before": 15785,
+    "vram_used_mib_before": 519,
+    "holders_before": [
+      {
+        "pid": 3807,
+        "name": "gnome-shell",
+        "vram_mib": 0.0
+      },
+      {
+        "pid": 540218,
+        "name": "cursor",
+        "vram_mib": 0.0
+      }
+    ],
+    "unreadable_processes": 328,
+    "unattributed_vram_mib_before": 519.0,
+    "removed_from_the_childs_environment": {},
+    "allowed_processes": [
+      "gnome-shell",
+      "cursor"
+    ],
+    "allowed_pids": [],
+    "min_free_mib": 4096,
+    "memory_cap": "8G",
+    "visible": {
+      "CUDA_VISIBLE_DEVICES": "",
+      "HIP_VISIBLE_DEVICES": "0",
+      "ROCR_VISIBLE_DEVICES": "0"
+    }
+  },
+  "memory": {
+    "board_vram_baseline_mib": 519,
+    "board_vram_peak_mib": 1081,
+    "board_peak_over_baseline_mib": 562,
+    "board_vram_free_min_mib": 15222,
+    "board_gtt_peak_mib": 20,
+    "peak_at_s_after_start": 0.201,
+    "board_samples_during_run": 6,
+    "sample_interval_ms": 100,
+    "child_vram_peak_mib": 320.1,
+    "child_gtt_peak_mib": 8.0,
+    "child_evicted_vram_peak_mib": 0.0,
+    "child_samples": 2,
+    "child_figures_judged": false,
+    "board_vram_used_after_mib": 519,
+    "holders_after": [
+      {
+        "pid": 3807,
+        "name": "gnome-shell"
+      },
+      {
+        "pid": 540218,
+        "name": "cursor"
+      }
+    ],
+    "host_paged_allocation_scan": {
+      "calls_searched": [
+        "hipMallocManaged",
+        "hipHostMalloc",
+        "hipMallocHost",
+        "hipHostRegister",
+        "hipMemAllocHost",
+        "hipExtMallocWithFlags"
+      ],
+      "scope": [
+        "native/backends/hip",
+        "backend/app/kernels/src"
+      ],
+      "found": [
+        "native/backends/hip/src/hip_context.cpp: hipHostMalloc",
+        "native/backends/hip/src/vendor.cpp: hipHostMalloc"
+      ]
+    }
+  },
+  "log": {
+    "path": "Temp/gpu_check_amd/20261105-175819/ltx25_joint_stream_hip_test.log",
+    "timeline": "Temp/gpu_check_amd/20261105-175819/gpu_memory_timeline.csv",
+    "tail": [
+      "[ RUN    ] ltx25_joint_stream_hip.a_cancel_during_a_streamed_forward_comes_back_within_a_block",
+      "[ SKIPPED] ltx25_joint_stream_hip.a_cancel_during_a_streamed_forward_comes_back_within_a_block ('ltx_video/ltx_2_5/ltx-2.5-22b-distilled_diffusion_model_int8_convrot.safetensors' is not under /home/chris/wt-zethus-amd-tp1-scratch/wt-prep/ckpts (set ZETHUS_CKPTS_DIR))",
+      "[ RUN    ] ltx25_joint_stream_hip.a_resident_bank_gives_the_streamed_velocities_bit_for_bit_and_the_blocks_it_holds_cost_no_link",
+      "[ SKIPPED] ltx25_joint_stream_hip.a_resident_bank_gives_the_streamed_velocities_bit_for_bit_and_the_blocks_it_holds_cost_no_link ('ltx_video/ltx_2_5/ltx-2.5-22b-distilled_diffusion_model_int8_convrot.safetensors' is not under /home/chris/wt-zethus-amd-tp1-scratch/wt-prep/ckpts (set ZETHUS_CKPTS_DIR))",
+      "[ RUN    ] ltx25_joint_stream_hip.allocating_the_buffers_of_a_bank_slot_costs_little_beside_the_copy_that_fills_them",
+      "a slot's buffers: 98 in all, 368.8 MB of rows; the adapter's factors: 56 buffers, 147.0 MB",
+      "  a slot's buffers, one by one         98 buffers: allocated in    2.35 ms (best),    3.04 ms (mean); freed in    1.67 ms",
+      "  a slot with the adapter's factors   154 buffers: allocated in    1.46 ms (best),    1.90 ms (mean); freed in    4.62 ms",
+      "  the same bytes in one arena           1 buffers: allocated in    0.02 ms (best),    4.45 ms (mean); freed in    0.06 ms",
+      "  a slot's copy over the link at 20 GB/s: 19.33 ms; allocating its buffers one by one is 12.1% of it, with the factors 5.4% of theirs, an arena 0.02 ms",
+      "[     OK ] ltx25_joint_stream_hip.allocating_the_buffers_of_a_bank_slot_costs_little_beside_the_copy_that_fills_them",
+      "5 tests run, 0 failed, 4 skipped (0.24 s)"
+    ]
+  }
+}

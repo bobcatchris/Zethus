@@ -117,11 +117,12 @@ def section_core_source() -> None:
     check("the core takes a partial denoise with a last frame too (the strength the guide is held at), as the gateway mirrors",
           "if (!first_frame && !last_frame && spec.denoising_strength != 0.0" in two)
     declared = {(e["family"], e.get("capability_cell")): bool((e.get("accepts") or {}).get("last_frame")) for e in json.loads(read(ROOT / "backend/app/engine/ipc/native_routes.json"))["routes"]}
-    check("only the NVIDIA cell's distilled entry declares accepts.last_frame (the AMD cell's numerics and route are untouched)",
-          [k for k, v in declared.items() if v] == [("ltx25_distilled", "linux+sm120+single")], str([k for k, v in declared.items() if v]))
+    check("only the distilled entries of the two Linux cells declare accepts.last_frame (the Windows cell's entry does not; the AMD cell's is declared ahead of its stage claim, "
+          "which its picture plan earns, and a job with a picture stays on the worker until the core's claim for the stage reaches the minimum)",
+          sorted(k for k, v in declared.items() if v) == [("ltx25_distilled", "linux+gfx1201"), ("ltx25_distilled", "linux+sm120+single")], str(sorted(k for k, v in declared.items() if v)))
     protocol = read(ROOT / "backend/app/engine/ipc/protocol.py")
     messages = read(ROOT / "backend/app/engine/ipc/messages.py")
-    check("the stage adds no wire field: the protocol minor is 4 or later (the stage never moved it) and end_frame_latent is the 1.2 field the H3 route uses",
+    check("the stage adds no wire field of its own: it rides end_frame_latent, the 1.2 field the H3 route uses (the minors after 1.2 came with other stages)",
           int(re.search(r"PROTOCOL_MINOR = (\d+)", protocol).group(1)) >= 4 and '31: ("end_frame_latent", "m:PayloadRef")' in messages)
     pipeline = read(ROOT / "native/core/src/ltx25_pipeline.cpp")
     check("the core guides the clip at pixel frame frames - 1 with the strength the job holds its pictures at, 0 meaning the engine's 1 (what the engine's image_end entry does)",

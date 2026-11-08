@@ -197,7 +197,7 @@ ZT_TEST(hip_dequant_q6_k, the_f16_result_is_unsupported_on_the_card) {
 ZT_TEST(hip_dequant_q6_k, what_decoding_an_ltx_layer_costs) {
   // One wide LTX layer (4096 x 16384) and one block's worth of narrower layers (4096 x 4096), bf16 out:
   // the bytes moved are the Q6_K blocks in and the dense matrix out.
-  for (const auto shape : {std::pair<std::int64_t, std::int64_t>{4096, 4096}, {4096, 16384}}) {
+  for (const auto& shape : {std::pair<std::int64_t, std::int64_t>{4096, 4096}, {4096, 16384}}) {
     const std::vector<std::byte> blocks = make_blocks(shape.first, shape.second, 99);
     host::Buffer src = empty_buffer(blocks.size());
     host::Buffer dst = empty_buffer(static_cast<std::uint64_t>(shape.first * shape.second) * 2);

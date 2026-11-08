@@ -1,0 +1,136 @@
+{
+  "schema": "zethus.gpu-check/1",
+  "stamp": "20261105-175408",
+  "agent": "Agent-Amd-TP1",
+  "task": "first-day",
+  "verdict": "PASS",
+  "dry_run": false,
+  "release": "go 9070 -- the owner, msg-23 of ZETHUS NVIDIA TP1 AGENT.md (read 2026-11-05 17:53 EST): \"no you work autonomously, when u think ur done with the 5070 ti you can turn off your server and use the 9070 xt\"",
+  "what_ran": {
+    "test": "hip_lora_branch_test",
+    "filter": null,
+    "command": [
+      "/home/chris/wt-zethus-amd-tp1-scratch/wt-prep/Temp/build/linux-gcc-hip-release/bin/hip_lora_branch_test"
+    ],
+    "exit_code": 0,
+    "timed_out": false,
+    "hung": false,
+    "tests_run": 1,
+    "failed": 0,
+    "skipped": 0,
+    "duration_s": 1.316,
+    "started": "2026-11-05T17:54:08-05:00"
+  },
+  "code": {
+    "commit": "04a00dfbbb6b85f4e3770d3d5122dba094853688",
+    "branch": "swarm/amd-tp1/prep",
+    "tree_dirty": false,
+    "test_binary_sha256": "45f7efa9aa39bbe76b01be556f1e4d84c6dca630ffaaca05104a73764d90569b",
+    "hip_plugin_sha256": "2dd37f10fc06be9b88b9eef3b3126981323c2d5bae4095d4e715f7f067389826"
+  },
+  "device": {
+    "pdev": "0000:03:00.0",
+    "vendor": "0x1002",
+    "device": "0x7550",
+    "gfx": "gfx1201",
+    "rocr_index": 0,
+    "unique_id": "17742879612956082104",
+    "vram_total_mib": 16304,
+    "link": "32.0 GT/s PCIe x16",
+    "runtime_pm_before": "active"
+  },
+  "toolchain": {
+    "rocm_root": "/opt/rocm7-manual/opt/rocm-7.2.4",
+    "rocm_version": "7.2.4",
+    "host": "Linux-7.0.0-42-generic-x86_64-with-glibc2.39",
+    "python": "3.12.3"
+  },
+  "preconditions": {
+    "vram_free_mib_before": 15785,
+    "vram_used_mib_before": 519,
+    "holders_before": [
+      {
+        "pid": 3807,
+        "name": "gnome-shell",
+        "vram_mib": 0.0
+      },
+      {
+        "pid": 540218,
+        "name": "cursor",
+        "vram_mib": 0.0
+      }
+    ],
+    "unreadable_processes": 314,
+    "unattributed_vram_mib_before": 519.0,
+    "removed_from_the_childs_environment": {},
+    "allowed_processes": [
+      "gnome-shell",
+      "cursor"
+    ],
+    "allowed_pids": [],
+    "min_free_mib": 4096,
+    "memory_cap": "8G",
+    "visible": {
+      "CUDA_VISIBLE_DEVICES": "",
+      "HIP_VISIBLE_DEVICES": "0",
+      "ROCR_VISIBLE_DEVICES": "0"
+    }
+  },
+  "memory": {
+    "board_vram_baseline_mib": 519,
+    "board_vram_peak_mib": 915,
+    "board_peak_over_baseline_mib": 396,
+    "board_vram_free_min_mib": 15388,
+    "board_gtt_peak_mib": 20,
+    "peak_at_s_after_start": 1.206,
+    "board_samples_during_run": 16,
+    "sample_interval_ms": 100,
+    "child_vram_peak_mib": 308.6,
+    "child_gtt_peak_mib": 8.1,
+    "child_evicted_vram_peak_mib": 0.0,
+    "child_samples": 12,
+    "child_figures_judged": false,
+    "board_vram_used_after_mib": 519,
+    "holders_after": [
+      {
+        "pid": 3807,
+        "name": "gnome-shell"
+      },
+      {
+        "pid": 540218,
+        "name": "cursor"
+      }
+    ],
+    "host_paged_allocation_scan": {
+      "calls_searched": [
+        "hipMallocManaged",
+        "hipHostMalloc",
+        "hipMallocHost",
+        "hipHostRegister",
+        "hipMemAllocHost",
+        "hipExtMallocWithFlags"
+      ],
+      "scope": [
+        "native/backends/hip",
+        "backend/app/kernels/src"
+      ],
+      "found": [
+        "native/backends/hip/src/hip_context.cpp: hipHostMalloc",
+        "native/backends/hip/src/vendor.cpp: hipHostMalloc"
+      ]
+    }
+  },
+  "log": {
+    "path": "Temp/gpu_check_amd/20261105-175408/hip_lora_branch_test.log",
+    "timeline": "Temp/gpu_check_amd/20261105-175408/gpu_memory_timeline.csv",
+    "tail": [
+      "[ RUN    ] hip_lora_branch.the_branch_on_the_card_matches_the_host_reference_in_both_destination_types",
+      "    [lora-branch] one adapter, rank 2    rank 2, 3x4, 2 tok, factor +1.50: bf16 dst rel 2.950e-03 abs 2.344e-02 | f32 dst rel 0.000e+00 abs 0.000e+00 | accumulate adds 2.950e-03",
+      "    [lora-branch] two tokens, rank 3     rank 3, 4x5, 2 tok, factor -0.75: bf16 dst rel 3.096e-03 abs 1.172e-02 | f32 dst rel 0.000e+00 abs 0.000e+00 | accumulate adds 3.096e-03",
+      "    [lora-branch] a single token         rank 1, 2x3, 1 tok, factor +2.00: bf16 dst rel 0.000e+00 abs 0.000e+00 | f32 dst rel 0.000e+00 abs 0.000e+00 | accumulate adds 0.000e+00",
+      "    [lora-branch] a factor of zero       rank 2, 3x4, 2 tok, factor +0.00: bf16 dst rel 0.000e+00 abs 0.000e+00 | f32 dst rel 0.000e+00 abs 0.000e+00 | accumulate adds 0.000e+00",
+      "[     OK ] hip_lora_branch.the_branch_on_the_card_matches_the_host_reference_in_both_destination_types",
+      "1 test run, 0 failed, 0 skipped (1.18 s)"
+    ]
+  }
+}

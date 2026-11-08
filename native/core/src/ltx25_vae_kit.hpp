@@ -59,7 +59,9 @@ struct ConvDevice {
   std::optional<host::Buffer> bias;
 };
 
-// The geometry of one CONV; strides and dilations are 1 (a decoder's convolutions all are).
+// The geometry of one CONV; dilations are 1. A decoder's convolutions all have stride 1 and one group; the video encoder's pixel-unshuffle (its
+// downsampling blocks' shuffle of the convolution's result and their skip connection) are depthwise convolutions with a stride, which is what `stride`
+// and `groups` are for. A call with either left at its default is the call the decoders have always made (the descriptor and the cut are unchanged).
 struct ConvCall {
   std::array<std::uint32_t, 3> extent{1, 1, 1};  // the input's [E0, E1, E2]
   std::uint32_t in_channels{0};
@@ -67,6 +69,8 @@ struct ConvCall {
   std::array<std::uint32_t, 3> kernel{1, 1, 1};
   std::array<std::uint32_t, 3> pad_before{0, 0, 0};
   std::array<std::uint32_t, 3> pad_after{0, 0, 0};
+  std::array<std::uint32_t, 3> stride{1, 1, 1};
+  std::uint32_t groups{1};  // divides both channel counts; the weight is [out, k0, k1, k2, in / groups]
   std::uint32_t flags{0};  // ZETHUS_CONV_*; the bias is read when ZETHUS_CONV_BIAS is set
 };
 

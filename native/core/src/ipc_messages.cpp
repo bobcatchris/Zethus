@@ -218,6 +218,8 @@ std::vector<std::uint8_t> encode_generate_spec(const GenerateSpec& s) {
   w.put_bool(34, s.decode_outputs);
   if (s.first_picture_rgb.has_value()) w.put_message(36, encode_payload_ref(*s.first_picture_rgb));
   if (s.last_picture_rgb.has_value()) w.put_message(37, encode_payload_ref(*s.last_picture_rgb));
+  if (s.first_frame_pixels.has_value()) w.put_message(38, encode_payload_ref(*s.first_frame_pixels));
+  if (s.end_frame_pixels.has_value()) w.put_message(39, encode_payload_ref(*s.end_frame_pixels));
   return std::move(w).take();
 }
 
@@ -272,6 +274,8 @@ Result<GenerateSpec> decode_generate_spec(std::span<const std::uint8_t> bytes) {
       case 34: return take(wire::as_bool(f), &out.decode_outputs);
       case 36: return take_message(f, decode_payload_ref, &out.first_picture_rgb);
       case 37: return take_message(f, decode_payload_ref, &out.last_picture_rgb);
+      case 38: return take_message(f, decode_payload_ref, &out.first_frame_pixels);
+      case 39: return take_message(f, decode_payload_ref, &out.end_frame_pixels);
       default: return {};
     }
   });

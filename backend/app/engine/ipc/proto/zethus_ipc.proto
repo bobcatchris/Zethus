@@ -1,5 +1,5 @@
 // =============================================================================
-// zethus_ipc.proto — the gateway <-> native-core wire contract, version 1.6
+// zethus_ipc.proto — the gateway <-> native-core wire contract, version 1.7
 // =============================================================================
 // Owner: Agent-Bridge (backend/app/engine/ipc/). The Python gateway encodes
 // these messages through the dependency-free codec in ipc/wire.py +
@@ -43,6 +43,10 @@ package zethus.ipc.v1;
 // last_picture_rgb) carry them as 8-bit pixels at the job's size. The core draws the noise tape from the job's seed, encodes the pictures into keyframe latents
 // with the video VAE's encoder and shows them to its own text encoder, through the vision tower, with the prompt; nothing of the job is staged. New tags, so a
 // 1.5 peer skips them (and, finding no staged text or noise, refuses the job by name, which is why a gateway sends them only to a core that advertises pictures.h3).
+// Protocol 1.7: minor-additive over 1.6. The core can run the LTX video VAE encoder itself: GenerateSpec 38 and 39 (first_frame_pixels, end_frame_pixels)
+// carry the start and the end picture as prepared pixels and the core encodes them, where 1.1 to 1.4 staged the encoder's latents (tags 30 and 31). New tags, so
+// a 1.6 peer skips them. (The AMD lane wrote this as its own 1.5 with the tags 34 and 35 while the NVIDIA lane's 1.5 and 1.6 took 34, 36 and 37 for H3;
+// the two lanes were joined by moving the LTX pixel fields to 38 and 39 and keeping every tag and every minor the other lane had already used.)
 // Framing, handshake and Envelope are unchanged.
 
 message Envelope {
@@ -178,6 +182,14 @@ message GenerateSpec {
   // keyframe latents and no text. The core writes the job's latents beside the first file.
   PayloadRef first_picture_rgb    = 36;
   PayloadRef last_picture_rgb     = 37;
+  // v1.7: the LTX core's own picture stage. A gateway that finds the core advertising the capability ltx.picture_encode prepares each picture the way
+  // the engine's route does (upright, RGB, resized to the served size and to each stage's size, scaled to [-1, 1], with no torch) and stages the
+  // stage's pixels in a file; the core encodes them with its own video VAE encoder and holds them as the clip's first frame
+  // (image_start) or guides its last frame (image_end), where 1.1 to 1.4 staged the encoder's latents (tags 30 and 31). A 1.6 core ignores the tags and,
+  // finding no staged latent for the picture, refuses it by name, which is why the gateway sends pixels only to a core that advertised the capability.
+  // A job carries a picture as pixels or as a staged latent, never as both.
+  PayloadRef first_frame_pixels   = 38;  // path of a safetensors file: float32 stage_1 [1, H/2, W/2, 3] and stage_2 [1, H, W, 3], channels last, [-1, 1]
+  PayloadRef end_frame_pixels     = 39;  // likewise, for image_end
 }
 
 message LoraSpec {

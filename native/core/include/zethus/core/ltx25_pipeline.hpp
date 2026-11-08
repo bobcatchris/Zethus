@@ -32,8 +32,10 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "zethus/core/backend_host.hpp"
@@ -279,6 +281,14 @@ struct JobPictures {
 // without it. What is wrong with a file or a picture comes back as "the staged first frame: ..." or "the staged last frame: ..." with the reason after it.
 Result<JobPictures> read_job_pictures(const std::optional<std::filesystem::path>& first_frame_latent, const std::optional<std::filesystem::path>& end_frame_latent,
                                       std::uint32_t width, std::uint32_t height, std::uint32_t frames, std::uint32_t channels, double denoising_strength);
+
+// The same conditions made from pictures a caller already holds as latents (the core's own picture stage encodes them, ltx25_picture_stage.hpp, instead of reading a
+// file the gateway's encoder wrote): the pictures are judged and made into the first frame's FrameCondition and the last frame's KeyframeCondition exactly as
+// read_job_pictures does after its reads. `first_label` and `last_label` head the reason of a refusal ("the staged first frame" for a file, "the first frame's
+// picture" for an encode).
+Result<JobPictures> make_job_pictures(std::optional<StagedPicture> first, std::optional<StagedPicture> last, std::uint32_t width, std::uint32_t height, std::uint32_t frames,
+                                      std::uint32_t channels, double denoising_strength, std::string_view first_label = "the first frame's picture",
+                                      std::string_view last_label = "the last frame's picture");
 
 // One job of the family, resolved by the caller (the IPC layer fills it from the generate spec and
 // the manifest; it is validated there). The sigma spans are the manifest's locked schedules.

@@ -72,7 +72,7 @@ class GenerationCancelled(Exception):
 # Environment (torch-free part runs at worker import, before ROCm initializes)
 # ---------------------------------------------------------------------------
 _ROCM_ENV_DEFAULTS = {
-    "HSA_OVERRIDE_GFX_VERSION": "11.0.0",             # gfx1100 (RX 7900 XTX)
+    "HSA_OVERRIDE_GFX_VERSION": "11.0.0",             # gfx1100 (RX 7900 XTX); left out on a host whose GPUs are not gfx11 (rocm_environment_defaults)
     "TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL": "0",   # AOTriton flash SDPA hangs gfx1100
     "TORCH_ROCM_AOTRITON": "1",
     "MIOPEN_FIND_MODE": "FAST",
@@ -90,7 +90,7 @@ _ROCM_ENV_DEFAULTS = {
     "MIOPEN_DEBUG_3D_CONV_IMPLICIT_GEMM_HIP_FWD_XDLOPS_AI_HEUR": "0",
     "FLASH_ATTENTION_TRITON_AMD_ENABLE": "TRUE",
     "WGP_SYNC_TRANSFERS": "1",        # WDDM/ROCm flip race: synchronous staging waves
-    "WGP_HIP_FLASH": "1",             # the RDNA3 WMMA flash kernel (app/kernels/hip_flash.py)
+    "WGP_HIP_FLASH": "1",             # the RDNA3 WMMA flash kernel (app/kernels/hip_flash.py); "0" on a host whose GPUs are not gfx11 (rocm_environment_defaults)
     "WGP_ROWNORM_KERNELS": "1",       # fused q/k RMSNorm + fp32-affine LayerNorm Triton kernels
     "WGP_ARGON_EPILOGUE": "1",        # bias + GELU fused into the int8 GEMM epilogue
     "WGP_WAN_LIGHT_VAE": "1",         # decode-only LightVAE swap for the Wan 2.1 VAE
@@ -110,6 +110,66 @@ _ROCM_ENV_DEFAULTS = {
     "OPENBLAS_NUM_THREADS": "8",
 }
 
+_KFD_NODES = Path("/sys/class/kfd/kfd/topology/nodes")
+
+
+def amd_gpu_targets(nodes: Path | None = None) -> list[int]:
+    """``gfx_target_version`` of every GPU the Linux amdgpu/KFD driver lists (major * 10000 + minor * 100 + stepping: gfx1100 reads
+    110000, gfx1201 reads 120001), from sysfs, so before ROCm initializes and without torch. Empty where the host does not say: Windows,
+    no AMD driver, no AMD GPU (the CPU nodes read 0). ``nodes`` is a topology folder other than the host's (the probe's fixtures)."""
+    targets: list[int] = []
+    try:
+        entries = sorted((_KFD_NODES if nodes is None else nodes).iterdir())
+    except OSError:
+        return targets
+    for entry in entries:
+        try:
+            lines = (entry / "properties").read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            key, _, value = line.partition(" ")
+            if key == "gfx_target_version":
+                if value.strip().isdigit() and int(value) > 0:
+                    targets.append(int(value))
+                break
+    return targets
+
+
+def gfx_override_applies(targets: list[int] | None = None) -> bool:
+    """Whether the start-up default ``HSA_OVERRIDE_GFX_VERSION=11.0.0`` suits this host.
+
+    The override makes ROCm treat the GPU as gfx1100: right for the RDNA3 cards the engine was tuned on (gfx11), wrong for any other family.
+    On gfx1201 (RX 9070 XT) it loads gfx1100 code objects, the runtime's own copy kernels included, and the first kernel of a library module
+    the process had not touched yet never came back (the first picture encode, 120 s and killed; the native stack sat in ``hipLaunchKernel`` ->
+    ``hsa_executable_freeze`` -> the blit copy's signal wait). So it is applied when every GPU the host lists is gfx11, and where the host lists
+    none (Windows, a host with no AMD GPU) it stays as it always was. A value the operator sets is never touched (``setdefault``)."""
+    found = amd_gpu_targets() if targets is None else targets
+    return all(target // 10000 == 11 for target in found)
+
+
+def rocm_flash_supported(arch_name: str) -> bool:
+    """Whether the from-scratch WMMA flash-attention kernel (``app/kernels/hip_flash.py``) can run on a GPU of this architecture.
+
+    It is written with gfx11's matrix instructions (RDNA3 and RDNA3.5, gfx1100 to gfx1151); a gfx12 card (RX 9070 XT, gfx1201) has other ones and
+    every other family none of them. ``gcnArchName`` reads like ``gfx1100`` or ``gfx1201:sramecc+:xnack-``. Owner msg-010: a card the kernel does
+    not suit falls back to the portable SDPA. One rule for what the page offers (``Worker.describe_gpu``) and for the attention the engine's shared
+    state starts from (``_dense_attention_mode``)."""
+    return str(arch_name).strip().lower().startswith("gfx11")
+
+
+def rocm_environment_defaults(targets: list[int] | None = None) -> dict[str, str]:
+    """``_ROCM_ENV_DEFAULTS`` for this host: without the gfx override where it would mislabel the GPU (``gfx_override_applies``), and with the RDNA3
+    WMMA flash kernel switched off there too (``WGP_HIP_FLASH=0``: its matrix instructions are gfx11's, so on a gfx12 card the legacy route runs the
+    Triton or SDPA attention instead of asking for code that card cannot run). Both follow the one host test, and an operator's value still wins
+    (``set_environment_defaults`` uses ``setdefault``)."""
+    defaults = dict(_ROCM_ENV_DEFAULTS)
+    if not gfx_override_applies(targets):
+        defaults.pop("HSA_OVERRIDE_GFX_VERSION", None)
+        defaults["WGP_HIP_FLASH"] = "0"
+    return defaults
+
+
 _env_done = False
 
 
@@ -124,7 +184,7 @@ def set_environment_defaults() -> None:
     global _env_done
     if _env_done:
         return
-    for key, value in _ROCM_ENV_DEFAULTS.items():
+    for key, value in rocm_environment_defaults().items():
         os.environ.setdefault(key, value)
     os.environ.setdefault("WAN2GP_FP8_TRITON_CACHE", fp8_triton_cache_default())  # REFERENCE_ENGINE: the kernel's own variable name
     root = str(config.REFERENCE_ENGINE_ROOT)
@@ -141,15 +201,20 @@ _modules: dict = {}
 def _dense_attention_mode() -> str:
     """The attention the legacy engine's shared state starts from, and returns to after a job.
 
-    "flash" on a ROCm build, always, as before (there it resolves to the WMMA kernel). On a CUDA build "flash" only where the flash_attn package
-    is installed, else the portable SDPA (owner msg-010: a card with nothing fused falls back to SDPA): an NVIDIA board on a venv without
-    flash_attn used to die in the first attention call with "'NoneType' object has no attribute 'flash_attn_varlen_func'". Where the probe
-    itself fails the answer stays "flash", the old behaviour.
+    "flash" on a ROCm build whose card the WMMA kernel suits (gfx11: ``rocm_flash_supported``), else the portable SDPA (owner msg-010): a gfx12 card
+    (RX 9070 XT) used to be sent to the RDNA3 kernel, and a ROCm card that cannot be read gets the SDPA, the path that cannot crash. On a CUDA build
+    "flash" only where the flash_attn package is installed, else the portable SDPA: an NVIDIA board on a venv without flash_attn used to die in the
+    first attention call with "'NoneType' object has no attribute 'flash_attn_varlen_func'". Where the probe itself fails (no torch) the answer
+    stays "flash", the old behaviour.
     """
     try:
         import torch
         if getattr(torch.version, "hip", None):
-            return "flash"
+            try:
+                arch = str(torch.cuda.get_device_properties(0).gcnArchName)
+            except Exception:
+                return "sdpa"
+            return "flash" if rocm_flash_supported(arch) else "sdpa"
         from shared import attention as engine_attention
         return "flash" if engine_attention.flash_attn is not None else "sdpa"
     except Exception:
@@ -4171,6 +4236,97 @@ def _with_picture_stage(staged: dict, stage: dict, name: str) -> dict:
     return {**staged, name: stage[name], "prestage_breakdown": breakdown}
 
 
+# ---------------------------------------------------------------------------
+# The pictures as pixels: the core encodes them itself (IPC 1.5, capability ltx.picture_encode)
+# ---------------------------------------------------------------------------
+# The staged-latent stages above need a process that holds the video VAE encoder (the encode child). The core has its own encoder now, so on a core that advertises
+# ``ltx.picture_encode`` the gateway does only the image work that precedes it (``picture_pixels.py``: upright, RGB, resized as the engine resizes, normalised; Pillow
+# and numpy, no torch, no card, no child) and stages the pixels, ``first_frame_pixels.safetensors`` for the start picture and ``end_frame_pixels.safetensors`` for the end one.
+# The core encodes every picture of a job or none, so when this route is taken both pictures of a job go this way and no staged latent is made for either.
+CORE_PICTURE_CAPABILITY = "ltx.picture_encode"      # = routing.PICTURE_ENCODE_CAPABILITY; the core advertises it when it can encode a picture itself
+
+
+def core_pictures_wanted(job: dict, family: str, core_capabilities: dict | None = None) -> bool:
+    """Whether this job's pictures go to the core as prepared pixels (IPC 1.5) in place of staged latents: an LTX 2.5 family's job that carries a picture, on a core that
+    advertised ``ltx.picture_encode`` (a core that did not would refuse the pixels by name, so none are sent to it). Then ``ZETHUS_PICTURE_CORE`` decides, as the route table
+    does for the same stage (:func:`routing.picture_encode_stage`, the one rule): ``0`` keeps the staged-latent route, ``1`` takes the stage whatever it claims, and when it
+    says nothing the stage's own claim must reach the manifest's minimum. The ROUTE decided the rest (it took the picture natively), so this only says how the picture travels."""
+    if not family.startswith("ltx25"):
+        return False
+    if not (job.get("image_b64") or job.get("image_path") or job.get("image_end_b64") or job.get("image_end_path")):
+        return False
+    from .ipc import routing
+    capabilities = core_capabilities
+    if capabilities is None:
+        from .ipc import connected_core_capabilities
+        capabilities = connected_core_capabilities()
+    return routing.picture_encode_stage(capabilities)[0]
+
+
+def first_frame_pixels_prestage(job: dict, *, emit, staging_root=None) -> dict:
+    """The pre-stage of a job whose first frame goes to the core as pixels: prepare the start picture (:mod:`app.engine.picture_pixels`) and stage
+    ``first_frame_pixels.safetensors`` under the job's directory. Returns what the spec needs (``first_frame_pixels_path``), the facts a receipt carries (``first_frame``, with
+    ``source: "core_pixels"``) and the stage's own clock (``first_frame_breakdown``), the keys the staged-latent stage returns, so the dispatch merges both the same way."""
+    return _picture_pixels_prestage(job, emit=emit, staging_root=staging_root, last=False)
+
+
+def last_frame_pixels_prestage(job: dict, *, emit, staging_root=None) -> dict:
+    """The same for the end picture (``image_end_b64`` / ``image_end_path``), staged as ``end_frame_pixels.safetensors``; it returns ``last_frame_pixels_path`` (which the dispatch
+    sends as the spec's ``end_frame_pixels``), ``last_frame`` and ``last_frame_breakdown``."""
+    return _picture_pixels_prestage(job, emit=emit, staging_root=staging_root, last=True)
+
+
+def _picture_pixels_prestage(job: dict, *, emit, staging_root, last: bool) -> dict:
+    """The one pre-stage both pictures go through (see :func:`first_frame_pixels_prestage`); the role decides which picture of the job, which half-size resize the engine applies
+    to it, and every name the file, the clock and the receipt carry. A picture that cannot be read or prepared ends the job here with a sentence of its own, as the child's did."""
+    from . import picture_pixels
+    from .ipc import staging
+
+    name = "last_frame" if last else "first_frame"
+    noun = "last frame" if last else "first frame"
+    family = resolve_family(job.get("model_id") or "")
+    job_id = job.get("job_id") or "unnamed"
+    if not family or not family.startswith("ltx25"):
+        raise HybridStagingRefused(
+            f"the picture stage has no video encoder for {job.get('model_id')!r}: it prepares the pictures of the LTX 2.5 families' clips")
+    width, height = _resolution_pair(job.get("resolution"))
+    if not width or not height:
+        raise HybridStagingRefused("the picture stage needs the job's size (resolution as WxH), and this job has none")
+    try:
+        picture = (_end_picture_bytes if last else _start_picture_bytes)(job)
+    except (OSError, ValueError) as exc:               # a stored path that is not there, a base64 that is not base64 (binascii.Error is a ValueError)
+        raise HybridStagingRefused(f"the job's {noun} could not be read: {exc}") from exc
+    if not picture:
+        raise HybridStagingRefused(f"the job names a {noun} that could not be read")
+    import hashlib
+    picture_sha256 = hashlib.sha256(picture).hexdigest()
+    root = staging_root if staging_root is not None else config.WORKSPACE_ROOT
+    directory = staging.stage_dir(root, job_id)
+    note = None if emit is None else (lambda message: emit({"event": "model_load", "job_id": job_id, "phase": message}))
+    clock = _PrestageClock()
+    with clock.span(f"{name}_pixels"):
+        try:
+            prepared = picture_pixels.prepare_picture_pixels(picture, width, height, last=last)
+        except Exception as exc:                        # noqa: BLE001  (Pillow's own errors for a file that is not a picture, a size the stage does not take)
+            raise HybridStagingRefused(f"the job's {noun} could not be prepared for the core's picture stage: {type(exc).__name__}: {exc}") from exc
+    for part, value in prepared["prepare_ms"].items():
+        clock.subshare(f"{name}_{part}", value)
+    with clock.span(f"{name}_write"):
+        write = picture_pixels.write_picture_pixels(
+            directory / (picture_pixels.END_FRAME_PIXELS_FILE if last else picture_pixels.FIRST_FRAME_PIXELS_FILE), prepared)
+    facts = {"source": "core_pixels", "recipe": picture_pixels.RECIPE_VERSION, "picture_sha256": picture_sha256, "picture_bytes": len(picture),
+             "picture_size": prepared["picture_size"], "served_size": [width, height], "stage_sizes": picture_pixels.stage_sizes(width, height),
+             "path": write["path"], "sha256": write["sha256"], "bytes": write["bytes"],
+             "shapes": {stage: write["header"][stage]["shape"] for stage in picture_pixels.STAGES},
+             "dtype": "float32", "prepare_ms": prepared["prepare_ms"]}
+    breakdown = clock.breakdown()
+    if note is not None:
+        phases = breakdown["phases_ms"]
+        note(f"{noun}: prepared as pixels for the core's encoder, " + ", ".join(f"{phase} {value:g} ms" for phase, value in phases.items())
+             + f" (total {breakdown['total_ms']:g} ms)")
+    return {f"{name}_pixels_path": write["path"], name: facts, f"{name}_breakdown": breakdown}
+
+
 STAGING_JANITOR_MAX_AGE_S = 24 * 3600.0     # Z-241: a gateway job directory untouched for a day is an orphan
 
 
@@ -4538,16 +4694,28 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
     # The first frame: when the core advertises the stage and the route kept the picture native, the worker's video VAE encoder stages the picture's latents
     # (a child that loads the encoder and nothing else) and the core is sent them beside the picture. After the text stage, so the card is free when the
     # child loads; before the core, so a picture that cannot be encoded ends the job here and not at the core.
-    if first_frame_wanted(job, family, core_capabilities):
-        first = first_frame_prestage(job, emit=emit)
-        job = {**job, "first_frame_latent_path": first["first_frame_latent_path"]}
-        staged = _with_first_frame_stage(staged, first)
-    # The last frame, the same way (its own child, its own latents file, its own cache entry): the core guides the clip with it. The spec field is the one the H3
-    # route's end-frame latent travels in (`end_frame_latent`); an H3 family never gets here (last_frame_wanted is for the LTX 2.5 families).
-    if last_frame_wanted(job, family, core_capabilities):
-        last = last_frame_prestage(job, emit=emit)
-        job = {**job, "end_frame_latent_path": last["last_frame_latent_path"]}
-        staged = _with_last_frame_stage(staged, last)
+    if core_pictures_wanted(job, family, core_capabilities):
+        # IPC 1.5 (a core that advertises ltx.picture_encode, taken by its claim or by ZETHUS_PICTURE_CORE=1): the pictures go to the core as prepared pixels and the core's own
+        # video VAE encoder makes their latents, so no child is started and no latents are staged. The core encodes every picture of a job or none: both pictures take this way.
+        if job.get("image_b64") or job.get("image_path"):
+            first = first_frame_pixels_prestage(job, emit=emit)
+            job = {**job, "first_frame_pixels_path": first["first_frame_pixels_path"]}
+            staged = _with_first_frame_stage(staged, first)
+        if job.get("image_end_b64") or job.get("image_end_path"):
+            last = last_frame_pixels_prestage(job, emit=emit)
+            job = {**job, "end_frame_pixels_path": last["last_frame_pixels_path"]}
+            staged = _with_last_frame_stage(staged, last)
+    else:
+        if first_frame_wanted(job, family, core_capabilities):
+            first = first_frame_prestage(job, emit=emit)
+            job = {**job, "first_frame_latent_path": first["first_frame_latent_path"]}
+            staged = _with_first_frame_stage(staged, first)
+        # The last frame, the same way (its own child, its own latents file, its own cache entry): the core guides the clip with it. The spec field is the one the H3
+        # route's end-frame latent travels in (`end_frame_latent`); an H3 family never gets here (last_frame_wanted is for the LTX 2.5 families).
+        if last_frame_wanted(job, family, core_capabilities):
+            last = last_frame_prestage(job, emit=emit)
+            job = {**job, "end_frame_latent_path": last["last_frame_latent_path"]}
+            staged = _with_last_frame_stage(staged, last)
     # Z-330: the resident block bank's budget follows the job's geometry (config owns the rule and the flat figure it falls back to)
     # Z-478: against the desktop's live share of the card at this job's start, for the families that have a demand curve (a reading is one PowerShell round trip)
     bank_plan = config.native_resident_budget_plan(family, frames=job.get("frames"), resolution=job.get("resolution"),

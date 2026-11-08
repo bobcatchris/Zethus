@@ -308,6 +308,9 @@ def set_vram_cap_from_total(total_mb: float) -> int:
 # sizing pass (desktop safety margin, PRD 5.1 requires >= 2048 MB).
 VRAM_HOLD_MARGIN_MB = int(os.environ.get("ZETHUS_HOLD_MARGIN_MB", "2048"))
 # Shared GPU memory (host-RAM paging) must be strictly 0.0 MB at all times.
+# A Linux AMD host has no WDDM paging to read: its spill is the process's evicted VRAM (amdgpu's `amd-evicted-vram`, the buffers that ask for VRAM and sit
+# in system memory), judged against this same 0.0 with no allowance, no floor and no staging bound (docs/AMD_LINUX_CELL.md section 4). The formula below
+# is every other host's.
 VRAM_SHARED_LIMIT_MB = 0.0
 # What counts toward that 0.0 is the *spill* (owner decision, MAILBOX msg-007, Z-026):
 #     spill = process shared GPU memory - pinned host memory the process holds - VRAM_SHARED_FLOOR_MB
@@ -338,7 +341,10 @@ VRAM_SHARED_ALLOWANCE_OVERRIDDEN = "ZETHUS_SHARED_ALLOWANCE_MB" in os.environ
 # tools/ops/soak.py CORE_PINNED_CONTRACT_MB). ZETHUS_SHARED_ALLOWANCE_MB is a diagnostic override of the worker's own accounting and does
 # not reach this one. A core reading older than VRAM_CORE_READING_MAX_AGE_S is named `unmeasured` (the vram event's core_guard field): neither clean nor
 # spilling, and it cancels nothing (a counter that cannot be read is not a spill, and it is not a pass either: the soak and the cell judge
-# fail a hybrid job whose core was never measured).
+# fail a hybrid job whose core was never measured). The age bound for the FIRST reading of a job counts from the core's first event of that
+# job (CoreGuard await_core, which the worker's relay sets), not from the moment the route was chosen: a job with a first or last picture is
+# encoded in the gateway before the core is handed anything (a cold encoder load alone is about 9 s), and a core that is not on the card yet
+# has nothing to read. Until it speaks the verdict is `awaiting`.
 VRAM_CORE_PINNED_BOUND_MB = 80.0
 VRAM_CORE_SAMPLES_TO_CANCEL = 2
 VRAM_CORE_READING_MAX_AGE_S = 10.0
