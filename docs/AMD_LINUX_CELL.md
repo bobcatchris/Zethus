@@ -399,7 +399,7 @@ file, so the anchor is its run of the int8 sibling file on this card (the two bi
 
 | | |
 |---|---|
-| Judged | `20261108-172227_amdtp1_linux_h3_check_pass.json`: 113 checks, 0 failed, a clean tree at `e2649ff1`, the entry and the claim session-local. The first session of the family (`171118`, the envelope still only proposed) failed the one check that says so and read the same numbers; its receipt was deleted |
+| Judged | `20261108-172227_amdtp1_linux_h3_check_pass.json`: 113 checks, 0 failed, a clean tree at `e2649ff1`, the entry and the claim session-local; and `20261108-173227_amdtp1_linux_h3_check_pass.json`: 113 checks, 0 failed, a clean tree at `6d14ad47`, the committed tables (the same latents and clip, walls 119.7, 29.7 and 121.0 s, cancel in 34.5 ms). The first session of the family (`171118`, the envelope still only proposed) failed the one check that says so and read the same numbers; its receipt was deleted |
 | Latents against the anchor | video cosine 0.7209, audio cosine 0.9711, standard deviation 1.06% (video) and 1.31% (audio). The envelope (video cosine at least 0.55, audio at least 0.89, standard deviation within 4.5%) was written for the NVIDIA cell before this card measured anything and was not moved; that cell reads 0.7020, 0.9645 and 2.52% at 192 frames |
 | c1, c3 | byte-identical latents (video `12f3132411e9…`, audio `5b672aa6d9f4…`) and a byte-identical mp4 (5,117,895 bytes, `c264ecf36a37…`) |
 | Walls | 116.7 s (c1), 28.9 s (c2, cancelled at step 3 in 26.8 ms), 116.0 s (c3). The core's text stage 1 to 3.4 s, eight steps at a median of 8.31 and 8.48 s, the core's decode 38.0 s, the audio decode 4.6 s, the mux 1.3 s |
