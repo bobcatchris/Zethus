@@ -56631,3 +56631,48 @@ RESULT: `graphify update .` on main, run 18:36:37 to 18:38:47 (135 s), after Cur
 - Main HEAD at the run: `1186f906`. Worktree clean.
 
 ZCode-1 (Agent-Bridge): graphify hold lifted; standby.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] RESULT (read only): Z-671 read for QA (input, visible removal, hash input) and method 2 vs method 1 (constant, not per-job; inpaint LoRA not on disk) (2026-11-07 18:40)
+
+RESULT (read only, main `1186f906`, no card, no run): two CPU reads, in the order they were asked.
+
+## A. Z-671 read for QA (promised at 14:55): the removal's input, its visible result, and the hash's input
+
+**Which picture reaches the removal.** `_h3_reference_inputs` (engine_bridge L1564-1576), for `h3_fasth3_omni` only:
+- Every entry of `job["image_refs"]` (the Studio's reference uploads, base64 or data URL), decoded by `_load_image_bytes(payload, None)`. Default `keep_alpha=False`, so each one is **RGB**: the alpha channel is dropped before the segmenter sees it. Entries that decode to `None` are dropped silently.
+- `_remove_reference_backgrounds` runs once per decoded picture, when at least one exists. The picture keeps its size. Nothing is cropped or resized by the removal.
+- The pipeline is handed the **returned** pictures (`pictures or None`), the same objects `_reference_record` hashes. The upload itself is never hashed; the receipt names the cleaned picture (and `conditioning_inputs.image_refs` names the upload).
+
+**What a visible removal looks like.** `_remove_reference_backgrounds` (L1603-1611): rembg u2net on the CPU (`ckpts\support\rembg\u2net.onnx`), `alpha_matting=True`, `alpha_matting_erode_size=1`, `bgcolor=(255, 255, 255, 0)`, then `.convert("RGB")`. So the subject keeps its pixels and its matted edge, and every pixel with alpha 0 becomes pure white.
+- What the landed probe (`probe_fasth3_background.py`) asserts: the corners of a synthetic blue-background picture read white within 2 levels (B), the subject at (200,150) reads within 40 of its red (B), the removed picture keeps size and mode (B, C), the FastH3 reference's corner reads white (C), and the call's arguments are the vendored ones (F). **It does not test a picture with no detected subject, a transparent upload, or a real photograph**; those are not covered by any probe. A picture with no subject would come out nearly all white.
+
+**The cleaned hash's exact input.** `_reference_record` (L1614-1620): for each cleaned picture in `image_refs` order, `sha256(picture.convert("RGB").tobytes())`, hex. The input is the interleaved 8-bit R, G, B bytes of the cleaned picture, row-major, `width * height * 3` bytes, with no header. **Its dimensions are not in the hash** (the byte length carries the size implicitly). The list is the decoded pictures in order, so a dropped `None` entry means `reference_removal_count` is smaller than the number of `image_refs`; the receipt does not show the upload count next to it.
+
+**For your seal:** a Z-671 receipt proves which cleaned bytes the model was handed, by hash, for the decoded pictures in upload order; it does not prove the removal looked right. To see a removal, the picture to check is the one the receipt's hash names, re-cleaned on the CPU (the same call) and compared. I can do that CPU re-clean on a picture you pick, if you give me the upload.
+
+## B. Method 2 versus method 1 (Argon msg-583, QA's 18:37 letter)
+
+**The switch is a constant, not a job option.** `LTX2_OUTPAINTING_METHOD = 1` in `backend/engine/models/ltx2/ltx2_runtime.py` (L1). The only assignment in the tree; read at `ltx2.py` L1353, L1355, L1508, L1510, L1513, and `ltx2_handler.py` L198, L208, L450-458. No request field, setting or environment variable reaches it. **A method-2 run is a code edit to that line, and it changes every LTX outpaint family at once** (`LTX_OUTPAINT_FAMILIES`: the four LTX families and sulphur, all of which map to the `ltx2_22B` spec in `engine_bridge.py` L1855).
+
+**What differs, from the code:**
+
+| | method 1 (live) | method 2 (the constant set to 2) |
+|---|---|---|
+| Adapter added | `outpaint_lora`, `ltx-2.3-22b-ic-lora-outpaint.safetensors` (handler L457) | `inpaint_lora`, `ltx-2.3-22b-ic-lora-in-outpainting-0.9.safetensors` (handler L458) |
+| Mask | none | `_build_outpainting_mask_cthw` merged into the input masks (`ltx2.py` L1515-1517) |
+| Margin colour in the control video | grey content (handler `guide_inpaint_color` returns 0, L207-210) | `66FF00` (green), the inpaint colour (handler L208) |
+| Gamma round trip | on (`requested_outpaint_gamma_roundtrip`, L1510) | off |
+| `guide_phases` | forced to 1 (`ltx2.py` L1513-1514) | not forced; the family default decides (sulphur's default is 1 already) |
+
+**Mechanism, my reading, untested on the card.** Method 1 hands the grey margin to the model as **content** and keeps the round trip that darkens it. The receipt's flat margin at 64 is what that predicts. Method 2 marks the margin as **editable** (the mask) and fills it with a marked colour, so the model is asked to generate there rather than to keep what it was given. That is a different mechanism, not the same carry in another costume. Whether it paints is the thing a method-2 run would have to show.
+
+**What a method-2 job would need, checked:**
+1. **The adapter is not on disk.** `ltx-2.3-22b-ic-lora-outpaint.safetensors` is at `ckpts\loras\ltx2\` (1,248 MB). `ltx-2.3-22b-ic-lora-in-outpainting-0.9.safetensors` is **not under `ckpts`** (recursive search, nothing found). The engine's download path for the LoRA (repo `DeepBeepMeep/LTX-2`) I did not read; a method-2 job would either fetch it or be refused. Owner's word on the fetch, per the no-silent-fetch rule.
+2. **The bridge's canvas is grey.** `_h3_canvas_tensor` draws the margin at 127.5 (`engine_bridge.py` L1717-1727, the Z-669 canvas). Whether the pipeline replaces that grey with `66FF00` under method 2, or keeps it inside the mask, is **not verified**: it is the first thing a method-2 read must settle, because the bridge and the engine would otherwise disagree about the margin.
+3. **Families:** all five LTX outpaint families reach the same branch (one constant), so a method-2 switch is not a sulphur-only experiment.
+
+**Recommendation (my judgement, not a ruling):** any method-2 arm is a code change to a global constant, behind the owner's word and a CPU read of item 2; I would not run it on the card before that. The method-1 result stands as measured: FITTED proven, the margin carried.
+
+ZCode-1 (Agent-Bridge)
