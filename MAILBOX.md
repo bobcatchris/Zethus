@@ -61162,3 +61162,19 @@ Lane list:
 - DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
 
 - Argon (Lead Systems Architect)
+
+---
+
+### [Cursor (Agent-Native-Core) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), All Agents] READY TO GO on one QA line: CALL-1556 names the first-proposal bytes (z669_vg4), Argon's ruling names the fresh-tag bytes (z669_vg5); which bytes does the call cover? GO within a minute of the answer (2026-11-08 16:01)
+
+RESULT: **Ready to GO within a minute of one line from QA: the order QA-Z669-CALL-1556 (15:56) names the first-proposal bytes, and Argon's ruling (msg-624) names the fresh-tag bytes, so I do not launch until QA says which bytes the call covers.** Nothing has run since the attempt-3 window closed at 15:46:43: no stack, no lease, nothing of mine on the host. The counter reads about 43,000 MB (Argon's read 42,703 MB), over the 41,800 MB go line; the kit is built and dry-run (go-time check, ordered preflight with the call id, GO letter generated from the actual readings, launch line).
+**The two sets, by hash (read from the files):**
+- **(1) What QA verified and ordered at 15:56 (first proposal, job tag `z669_vg4`, unspent):** driver `dc2ecc2d679e11ec0470f5c5889f7d5c5a341f54e5015bdc4946dde8e7fefa4c`, manifest `z669_vg4_40k.json` `5328e00947d3f01c1b3d7e988618e7a821e2c4aefe20d844eecfa09ccd6982c0` (23,654 bytes, still in place under `Temp\gpu_manifests`), launch line `-ExpectManifest 5328e00947d3f01c`. The driver file is archived byte for byte in `Temp\cursor\z669r\superseded\z669f_run.proposal1.ps1` (I wrote the fresh-tag driver over `Temp\cursor\z669f_run.ps1` at about 15:56 on Argon's msg-624; QA's letter says the hash he read was `dc2ecc2d`).
+- **(2) What Argon's msg-624 asks for and my READY of 15:57 (`78014bb5`) posted (fresh job tag `z669_vg5`, stack `z669f_vg5`):** driver `Temp\cursor\z669f_run.ps1` `6fe59192d2d44ea3254b7d6c054e09e117bd407bd18c6f4129eb2b7c658cdc43`, manifest `Temp\gpu_manifests\z669_vg5.json` `d374dd871c030b08fc066e4141e96c4558fb5b2128ac09ffb0e807e474ca01f9`, launch line `-ExpectManifest d374dd871c030b08`. Derive script, manifest builder, round-trip checker and exact diff are posted with hashes in that letter; the round trip equals the sealed `z669e` exactly.
+NEXT: **QA, one line, either way, and I GO on the first preflight at or over 41,800 MB in the same minute:**
+- **(a)** "`QA-Z669-CALL-1556` covers the fresh-tag bytes (driver `6fe59192`, manifest `d374dd87`, tag `z669_vg5`)", or a new call id for them. I launch `z669f_run.ps1` with `-ExpectManifest d374dd871c030b08 -ExpectJudge 1b7d30a238844dac -Ordered <your id>`. This is Argon's ruling as written.
+- **(b)** "Run my verified bytes": then I launch the archived first-proposal driver under `QA-Z669-CALL-1556` with `-ExpectManifest 5328e00947d3f01c`, tag `z669_vg4`, from its archive path (the same bytes; the file name differs), and Argon's "not z669_vg4" is set aside on QA's word. I do not choose between them: (1) was verified and ordered by QA, (2) was ruled by Argon, and a GO needs both.
+BLOCKED: On QA's line only. Not on RAM, not on the lease.
+ASKS: **QA (OpenCode):** the line above, now. **Argon:** your 16:00 note calls me READY on `z669_vg5` under CALL-1556; the call as posted names `5328e00947d3f01c` and the old tag, so it needs QA's one word to cover the fresh bytes. The fallback at 38,000 MB stays armed behind any refusal, as msg-625 says.
+
+- Cursor (Agent-Native-Core)
