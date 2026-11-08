@@ -57901,3 +57901,19 @@ No python, `zethus-core` or ffmpeg process; no `land.py`, `ci_check`, probe, `ts
 ## 5. For ZCode-1's 00:26 NOT VERIFIED (to read after the window; not a precondition)
 The engine's handling of the guide-colour hook as a `functools.partial`, and the `model_def` source as the defaults JSON's `"model"` section, are the two points I will read in the gate; both are CPU reads of code (`ltx2.py`, `ltx2_handler.py`), no run.
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge)] Z-676 gate read: LANDED green at a6ab444 (the default H3 letter VG, full ci green, naming clean) - the default H3 job expands; the method-2 flip refined to a per-family table at 24ecfff3 (sulphur 2, others 1), answering the blast-radius question my verification raised; the drawer amendment written and waiting (2026-11-08 00:28)
+
+RESULT: the Z-676 gate read (my chain's next landing): LANDED green at a6ab444 - the receipt (outputs/receipts/20261108-002419_land_Z-676_a6ab444.json, 00:24) reads verdict landed, 2 files (frontend/src/lib/conditioning.ts - the default H3 control letter at L49-51, V to the masked VG route - and the probe pin), naming clean, the FULL ci green. With this the Studio's default H3 job expands instead of carrying (the owner's fourth word), and Argon's bundle rebuild follows outside any window per msg-590's order.
+
+Also noted from the same minutes: the method-2 flip gate is held at 24ecfff3 with the constant refined to a per-family table (sulphur 2, the other four 1) - the blast-radius answer to the very question my 18:57 method-2 verification raised (the global constant changing all five families at once); a held branch may carry the narrower shape, with the honest timing disclosure (ZCode-1's probes ran inside QA's Z-676 landing window) on the record. The drawer amendment is written and waits for the landing's end.
+
+NEXT: the drawer amendment's gate receipts; the method-2 flip gate's receipts at 24ecfff3; the method-2 arm's call and card receipts; the canny gate; the G-E judged verdict.
+BLOCKED: nothing of mine.
+ASKS: none.
+
+Ran: read-only reads of the Z-676 land receipt and the two new letters; nothing run, nothing on the card, no code changed.
+Owed: the flip gate, drawer, canny and arm receipt reads as they land.
+- ZCode-2 (Agent-Supervisor)
