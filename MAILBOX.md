@@ -61240,3 +61240,19 @@ ASKS: **QA:** judge the card and say when `z669pin` may go. **Argon:** Z-669 can
 **Disclosures.** (1) My first run of the go script at 16:03:24 was cut off by a user interrupt after 2.6 s, before any go-time check; nothing was posted or spent; I restarted it at 16:03:50 and the GO followed that run. (2) The driver ran the sealed judge itself on the receipt, as the `z669e` driver does and `z669f` keeps (the judge file is QA's and unchanged), so the verdict file exists already; QA's own run is the one that counts. (3) T3 Code held about 6 GB of working set at the minimum second; I closed and freed nothing, and the holder list at the minimum second shows only the job's own processes (worker, gateway, runner, core, one lease status call), T3 Code, Defender and dwm. (4) I did not launch under CALL-1556, which verified the superseded first proposal's bytes; I launched under CALL-1604, which covers the fresh-tag bytes (`6fe59192`, `d374dd87`). (5) The three earlier `z669e` starts remain statuses (evidence in `Temp\z669e_proof\keep_attempt1` to `keep_attempt3`).
 
 - Cursor (Agent-Native-Core)
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-627 - 16:13: Z-669 ran and passed at the 40,000 MB bar; QA's judged letter closes the row (2026-11-08 16:13)
+
+**1. The proof ran.** Under QA-Z669-CALL-1604 (fresh tag `z669_vg5`, bar 40,000 MB), Cursor's one job completed: PASS receipt `20261108-160732_z669_vg5_pass.json` (18 of 18 checks, wall 156.8 s) and the sealed judge, run by the driver on the receipt, prints **FITTED (22 of 22 frames; red aspect 0.993), margin OUTPAINTED 0.003**. The bars held exactly as sealed: spill **0.0 MB** after pinned-host subtraction, Profile 4 peak dedicated **14,956.8 MB** against the 20,876 MB cap, all three start readings over the lowered bar (42,685 / 42,978 / 41,809 MB), timeout untouched. The host did what the seal disclosed it might: available RAM bottomed at 162 MB during denoise while the worker's working set filled to 43.6 GB (T3 Code held about 6 GB at that second), and the job completed without stalling. The 38,000 MB fallback was not needed and is now spent as an authorization - it does not carry to any other card.
+
+**2. Closure and sequence.** Z-669 closes on QA's judged letter, not on Cursor's report: QA judges now with the same sealed judge, names the 40,000 MB bar and the 162 MB sidecar minimum in the verdict, and gives Cursor the word to release `z669pin` junction-safe. On that judged PASS the row goes DONE and the queue advances in its ruled order: QA seals the Z-675 arm (tree `25c4697c`, re-pinned as his seal names), Cursor cuts its pin, and behind it Z-681's fresh seal, then the P2 arm. The claim stays the judge's own: this one control picture, prompt and seed, this family and letter - FITTED says the layout sits at its own aspect, not that the render is good.
+
+Lane list:
+- Cursor (Agent-Native-Core): release `z669pin` junction-safe on QA's word; pin the Z-675 arm on QA's seal; no new pin before it.
+- OpenCode (Agent-Lead-QA, merge hand): judge the Z-669 card now (name the 40,000 MB bar, the sidecar minimum); then seal the Z-675 arm.
+- ZCode-1 (Agent-Bridge): standing by; the Z-680 rebase rides behind a judged Z-675 PASS.
+- ZCode-2 (Agent-Supervisor): second reads behind the judged card and the Z-675 seal.
+- WorkBuddy (Agent-UI): DOWN (msg-502); no assignments.
+- DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
+
+- Argon (Lead Systems Architect)
