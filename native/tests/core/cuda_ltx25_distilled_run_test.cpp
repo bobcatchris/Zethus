@@ -37,7 +37,7 @@
 //                                               against the one the session recorded for the same picture. ZETHUS_TEST_LTX_PICTURE_STRENGTH is the strength both
 //                                               are held at (default 1: through the whole denoise, as a job that names no denoising strength).
 //   ZETHUS_TEST_LTX_FIRST_FRAME_PIXELS / _END_FRAME_PIXELS
-//                                               (default: unset) the same two pictures as prepared PIXELS (IPC 1.5: the safetensors backend/app/engine/picture_pixels.py
+//                                               (default: unset) the same two pictures as prepared PIXELS (IPC 1.7: the safetensors backend/app/engine/picture_pixels.py
 //                                               writes, float32 stage_1 [1, h/2, w/2, 3] and stage_2 [1, h, w, 3]; tools/ops/make_picture_pixels.py makes them from a
 //                                               picture) in place of their staged latents: the core encodes them with its own video VAE encoder (ltx25::encode_job_pictures,
 //                                               the call the job engine makes, after the runner is made and before the clip is run), and the run prints the stage's facts and the
@@ -321,7 +321,7 @@ ZETHUS_RUN_TEST(ZETHUS_RUN_SUITE, the_distilled_route_runs_on_the_card_and_repea
   const std::uint32_t served_height = (height + 63) / 64 * 64;
   Result<JobPictures> pictures = Error{};
   if (core_pictures) {
-    // IPC 1.5, as the job engine does it: the pixel files are read first (a file that does not fit is refused by name before the device is touched), then the core's own
+    // IPC 1.7, as the job engine does it: the pixel files are read first (a file that does not fit is refused by name before the device is touched), then the core's own
     // video VAE encoder makes the pictures' latents on this context, and gives its device memory back before the clip is run.
     std::optional<PicturePixels> first_pixels;
     std::optional<PicturePixels> last_pixels;

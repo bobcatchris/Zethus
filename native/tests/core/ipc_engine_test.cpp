@@ -979,7 +979,7 @@ ZT_TEST(ipc_engine, the_last_frame_stage_is_advertised_at_the_state_its_own_clai
   ZT_CHECK(!has_core_last_frame_stage("conformance"));
 }
 
-// IPC 1.5: a picture may come as prepared pixels (first_frame_pixels, end_frame_pixels), which the core encodes itself, in place of the latents the gateway's
+// IPC 1.7: a picture may come as prepared pixels (first_frame_pixels, end_frame_pixels), which the core encodes itself, in place of the latents the gateway's
 // encoder staged. The door judges them as it judges the staged latents: the picture's own ref must be there, the pixels must be a file named by a path, a picture
 // is pixels or a staged latent and never both, and the core encodes every picture of a job or none (one picture by pixels beside another's latent is two routes).
 ZT_TEST(ipc_engine, prepared_pixels_in_place_of_a_staged_latent_are_judged_at_the_door) {

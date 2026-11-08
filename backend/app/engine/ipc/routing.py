@@ -225,7 +225,7 @@ FIRST_FRAME_CAPABILITY = "ltx.first_frame"
 # ``"last_frame": true`` takes a job's last frame (``image_end``) on the same terms as the first frame above, with ``ZETHUS_LAST_FRAME_CORE`` as the
 # owner's word and the same default: a judged stage is taken, an unjudged one stays opt-in.
 LAST_FRAME_CAPABILITY = "ltx.last_frame"
-# IPC 1.5: the core can also encode the pictures itself (``ltx.picture_encode``): the gateway sends the pictures as prepared pixels
+# IPC 1.7: the core can also encode the pictures itself (``ltx.picture_encode``): the gateway sends the pictures as prepared pixels
 # (``picture_pixels.py``, image work and no model) and the core runs the video VAE encoder on them, so no encoder child is started and no
 # latents are staged. It is one stage for both pictures of a job (the core encodes every picture of a job or none), claimed at its own state.
 # A route entry that takes first and last frames takes them through this stage too when the core's state reaches the manifest's minimum
@@ -262,7 +262,7 @@ def picture_encode_core_setting() -> str | None:
 
 
 def picture_encode_stage(core_capabilities: dict | None, minimum: str | None = None) -> tuple[bool, str]:
-    """``(taken, why not)``: whether the pictures of a job go to the core as prepared pixels, for the core's own video VAE encoder (``ltx.picture_encode``, IPC 1.5).
+    """``(taken, why not)``: whether the pictures of a job go to the core as prepared pixels, for the core's own video VAE encoder (``ltx.picture_encode``, IPC 1.7).
 
     Needs all of: ``ZETHUS_PICTURE_CORE`` is not ``0``; the connected core advertises ``ltx.picture_encode``; and the state it advertises reaches ``minimum`` (the manifest's
     own when none is given) unless the owner asked for the stage by name (``ZETHUS_PICTURE_CORE=1``). A core that does not advertise the stage says nothing here (the reason

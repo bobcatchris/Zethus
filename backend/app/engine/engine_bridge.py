@@ -4237,7 +4237,7 @@ def _with_picture_stage(staged: dict, stage: dict, name: str) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# The pictures as pixels: the core encodes them itself (IPC 1.5, capability ltx.picture_encode)
+# The pictures as pixels: the core encodes them itself (IPC 1.7, capability ltx.picture_encode)
 # ---------------------------------------------------------------------------
 # The staged-latent stages above need a process that holds the video VAE encoder (the encode child). The core has its own encoder now, so on a core that advertises
 # ``ltx.picture_encode`` the gateway does only the image work that precedes it (``picture_pixels.py``: upright, RGB, resized as the engine resizes, normalised; Pillow
@@ -4247,7 +4247,7 @@ CORE_PICTURE_CAPABILITY = "ltx.picture_encode"      # = routing.PICTURE_ENCODE_C
 
 
 def core_pictures_wanted(job: dict, family: str, core_capabilities: dict | None = None) -> bool:
-    """Whether this job's pictures go to the core as prepared pixels (IPC 1.5) in place of staged latents: an LTX 2.5 family's job that carries a picture, on a core that
+    """Whether this job's pictures go to the core as prepared pixels (IPC 1.7) in place of staged latents: an LTX 2.5 family's job that carries a picture, on a core that
     advertised ``ltx.picture_encode`` (a core that did not would refuse the pixels by name, so none are sent to it). Then ``ZETHUS_PICTURE_CORE`` decides, as the route table
     does for the same stage (:func:`routing.picture_encode_stage`, the one rule): ``0`` keeps the staged-latent route, ``1`` takes the stage whatever it claims, and when it
     says nothing the stage's own claim must reach the manifest's minimum. The ROUTE decided the rest (it took the picture natively), so this only says how the picture travels."""
@@ -4695,7 +4695,7 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
     # (a child that loads the encoder and nothing else) and the core is sent them beside the picture. After the text stage, so the card is free when the
     # child loads; before the core, so a picture that cannot be encoded ends the job here and not at the core.
     if core_pictures_wanted(job, family, core_capabilities):
-        # IPC 1.5 (a core that advertises ltx.picture_encode, taken by its claim or by ZETHUS_PICTURE_CORE=1): the pictures go to the core as prepared pixels and the core's own
+        # IPC 1.7 (a core that advertises ltx.picture_encode, taken by its claim or by ZETHUS_PICTURE_CORE=1): the pictures go to the core as prepared pixels and the core's own
         # video VAE encoder makes their latents, so no child is started and no latents are staged. The core encodes every picture of a job or none: both pictures take this way.
         if job.get("image_b64") or job.get("image_path"):
             first = first_frame_pixels_prestage(job, emit=emit)

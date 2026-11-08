@@ -1,4 +1,4 @@
-"""A job's pictures as the core's picture stage takes them (IPC 1.5, capability ``ltx.picture_encode``): prepared pixels, torch-free.
+"""A job's pictures as the core's picture stage takes them (IPC 1.7, capability ``ltx.picture_encode``): prepared pixels, torch-free.
 
 The worker route conditions an LTX clip on a picture by encoding it with the video VAE encoder at each of the two stages' sizes. Of that, the model work (the encode) is
 the core's own now (``ltx25_picture_stage.hpp``); what stays here is the image work that comes before the encoder, which is plain picture handling, not a model:

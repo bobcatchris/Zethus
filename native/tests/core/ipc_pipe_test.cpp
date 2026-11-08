@@ -1357,7 +1357,7 @@ ZT_TEST(ipc_pipe, serve_takes_a_claim_for_the_last_frame_stage_and_says_its_stat
 }
 
 ZT_TEST(ipc_pipe, serve_takes_a_claim_for_the_picture_stage_and_says_its_state_apart_from_the_other_stages_and_the_families) {
-  // The core's own picture encoder (IPC 1.5) is claimed under its capability's name, "ltx.picture_encode", by a file of the same `stages` directory. It is claimed
+  // The core's own picture encoder (IPC 1.7) is claimed under its capability's name, "ltx.picture_encode", by a file of the same `stages` directory. It is claimed
   // apart from the first frame's, the last frame's, the text stage's and the families': none lifts it and it lifts none. A claim earned on another backend does not
   // hold, and with none the stage says build_verified.
   struct Case {

@@ -1453,7 +1453,7 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
   if (carries_core_first_frame) ready.key(std::string(ipc::kFirstFrameStageName)).value(std::string(models::claimed_state(qualifications, ipc::kFirstFrameStageName, backend)));
   // And of its last-frame conditioning (ltx.last_frame).
   if (carries_core_last_frame) ready.key(std::string(ipc::kLastFrameStageName)).value(std::string(models::claimed_state(qualifications, ipc::kLastFrameStageName, backend)));
-  // And of its own picture encoder (ltx.picture_encode, IPC 1.5).
+  // And of its own picture encoder (ltx.picture_encode, IPC 1.7).
   if (carries_core_picture) ready.key(std::string(ipc::kPictureStageName)).value(std::string(models::claimed_state(qualifications, ipc::kPictureStageName, backend)));
   ready.end_object();
   // The families that declare they can take adapters (native/manifests/adapters). A declaration, not a claim that this core applies them.
