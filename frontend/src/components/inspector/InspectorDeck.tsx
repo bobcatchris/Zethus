@@ -125,6 +125,7 @@ import {
 import { useComposerStore } from "@/store/useComposerStore";
 import { useLoraStore } from "@/store/useLoraStore";
 import { useRackStore } from "@/store/useRackStore";
+import { H3_CONTROL_PICTURE_COUNTS, h3ControlCountProblem, h3ControlVideoActive, isH3ControlPictureCount } from "@/lib/h3ControlClip";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import { useEngineStore } from "@/store/useEngineStore";
 import { useShellStore } from "@/store/useShellStore";
@@ -911,19 +912,25 @@ export function InspectorDeck({
   const familyName = selectedModel ? familyLabelOf(selectedModel) : null;
   const badges = precisionBadges(models, selectedModel);
 
-  const sendDisabled = animating ? !canAnimate : !prompt.trim() || !runnable;
+  // Z-682 (Argon msg-611): a held control video the gateway would refuse on its count (5 + 17n pictures, at most 64) is
+  // named before submit; while one is held, the Length row offers only the counts the rule takes.
+  const controlVideoOn = h3ControlVideoActive(family, rackMode, rackGuide.length > 0);
+  const controlProblem = controlVideoOn && !animating && !imageMode
+    ? h3ControlCountProblem(rackGuide.filter((f) => typeof f === "string" && f.length > 0).length)
+    : null;
+  const sendDisabled = animating ? !canAnimate : !prompt.trim() || !runnable || controlProblem !== null;
   const sendTitle = animating
     ? "Animate this still into a video (Enter)"
     : !runnable
       ? "This checkpoint has no runnable pipeline yet"
-      : imageMode
-        ? "Generate image (Enter)"
-        : "Generate (Enter)";
+      : (controlProblem ?? (imageMode ? "Generate image (Enter)" : "Generate (Enter)"));
   const sendLabel = animating ? "Animate to Video" : imageMode ? "Generate image" : "Generate";
 
   // What will run (or why nothing can), above the button.
   const hint = !runnable
     ? "No pipeline for this checkpoint yet"
+    : controlProblem !== null
+      ? controlProblem
     : !stageEmpty
       ? `${items.length} in this project`
       : null;
@@ -1707,13 +1714,18 @@ export function InspectorDeck({
               <div role="radiogroup" aria-label="Clip length" className="chips">
                 {clipOptions(clip, family).map((option) => {
                   const active = option.frames === snappedFrames;
+                  // Z-682: a held control video takes only the counts the rule takes; the others are named, not offered
+                  const capped = controlVideoOn && !isH3ControlPictureCount(option.frames);
                   return (
                     <button
                       key={option.frames}
                       type="button"
                       role="radio"
                       aria-checked={active}
-                      title={`${option.preset} s - ${describeClip(clip, option.frames)} (${formatSeconds(option.seconds)})`}
+                      disabled={capped}
+                      title={capped
+                        ? `${option.preset} s is ${option.frames} frames: a held control video takes ${H3_CONTROL_PICTURE_COUNTS.join(", ")} pictures`
+                        : `${option.preset} s - ${describeClip(clip, option.frames)} (${formatSeconds(option.seconds)})`}
                       onClick={() => {
                         setClipSeconds(option.preset);
                         // the rack's H3 chips are the same choice, so they are kept on the count this row picks
@@ -1732,6 +1744,12 @@ export function InspectorDeck({
                 {lengthEnvelope.span}. The chip names the length asked for; the clip runs the nearest count this
                 grid allows. Longer clips take longer to render.
               </p>
+              {controlVideoOn && (
+                <p className="deck-note" role="note" data-length-control-rule>
+                  A held control video takes {H3_CONTROL_PICTURE_COUNTS.join(", ")} pictures on this family, so only those lengths are offered
+                  while it is held.
+                </p>
+              )}
             </section>
           )}
 

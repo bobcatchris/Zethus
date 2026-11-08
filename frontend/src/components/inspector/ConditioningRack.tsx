@@ -17,7 +17,7 @@
 //
 // The rack says what the selected checkpoint can take before the run, so a control that a family would
 // silently ignore is refused here rather than looking accepted and doing nothing.
-import { useRef, type DragEvent as ReactDragEvent } from "react";
+import { useRef, useState, type DragEvent as ReactDragEvent } from "react";
 import { ArrowLeftRight, Film, Flag, ImagePlus, Trash2, X } from "lucide-react";
 import {
   clampSampleCount,
@@ -38,6 +38,7 @@ import { useRackStore } from "@/store/useRackStore";
 import { ReferencePicker } from "./ReferencePicker";
 import { fileFromItemDrag, readItemDrag } from "@/lib/itemDrag";
 import { cn } from "@/lib/utils";
+import { h3ControlCountProblem, h3ControlVideoActive } from "@/lib/h3ControlClip";
 
 /** Families whose pipeline takes the rack's payload (mirrors CONDITIONING_* in backend/app/main.py). */
 const END_FAMILIES = new Set(["wan22", "h3_eros", "h3_fl2va", "ltx25_distilled", "ltx23_distilled", "sulphur", "ltx25_uncensored", "ltx23_uncensored"]);
@@ -98,6 +99,8 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
   const endInput = useRef<HTMLInputElement>(null);
   const startInput = useRef<HTMLInputElement>(null);
   const guideInput = useRef<HTMLInputElement>(null);
+  // Z-682: why the last clip was not sampled (the count the gateway would refuse), shown under the rack; null when none
+  const [clipRefusal, setClipRefusal] = useState<string | null>(null);
 
   const takesEnd = family !== null && END_FAMILIES.has(family);
   // The family list says which pipelines condition on a first or last frame. The route no longer refuses one for a
@@ -128,6 +131,7 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
     // dropzone is the wider gesture, and a drop that filled the slot on a checkpoint the picker refuses would
     // leave a guide in the payload that the run cannot use (Z-170).
     if (!file || !takesGuide) return;
+    setClipRefusal(null);
     setSampling(true);
     try {
       if (isStillImage(file)) {
@@ -140,6 +144,15 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
         return;
       }
       const seconds = frames !== null && fps !== null && fps > 0 ? frames / fps : 5;
+      // Z-682: on an H3 control video the sampled count is the count the gateway checks. A count off the rule is named here
+      // and the clip is not sampled, rather than clamped to the 64-picture cap and refused at submit.
+      if (h3ControlVideoActive(family, controlLetterFor(family), true)) {
+        const problem = h3ControlCountProblem(Math.round(seconds * (fps ?? 24)));
+        if (problem !== null) {
+          setClipRefusal(problem);
+          return;
+        }
+      }
       const count = sampleCountFor(seconds, fps ?? 24);
       const sampled = await sampleVideoFrames(file, clampSampleCount(count));
       if (sampled.length > 0) {
@@ -401,6 +414,12 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
       {family === "h3_fasth3_omni" && guideFrames.length > 0 && (
         <p className="deck-note" role="note" data-rack-h3-outpaint>
           FastH3 Omni has no spatial outpainting: a control clip of another shape is stretched to the selected resolution.
+        </p>
+      )}
+
+      {clipRefusal !== null && (
+        <p className="deck-note" role="note" data-rack-clip-refusal>
+          {clipRefusal}
         </p>
       )}
 
