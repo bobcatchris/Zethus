@@ -2355,7 +2355,7 @@ bool StageOps::auto_takes_flash() {
   if (flash_auto_device == FlashSupport::Unknown) {
     flash_auto_device = FlashSupport::No;
     const Result<host::DeviceInfo> info = ctx->info();
-    if (info && info->architecture.rfind("sm_", 0) == 0) flash_auto_device = FlashSupport::Yes;
+    if (info && architecture_takes_fast_ltx_by_default(info->architecture)) flash_auto_device = FlashSupport::Yes;
   }
   return flash_auto_device == FlashSupport::Yes;
 }
@@ -2565,7 +2565,14 @@ Status StageOps::attention(const AttentionPlan& p, AttentionScratch& s, std::vec
 
 namespace zethus::ltx25 {
 
-bool architecture_takes_w8a8_by_default(std::string_view architecture) noexcept { return architecture.starts_with("sm_"); }
+// The devices whose Auto is the fast form of the LTX stages (W8A8 linears here, the fused attention in StageOps::auto_takes_flash): an NVIDIA part (sm_<major><minor>)
+// and the Radeon RX 9070 XT (gfx1201, whose RDNA4 kernels the owner asked to be the default: M1-021, M1-022). One list for both choices, because both were judged on a
+// device together. The 7900 XTX (gfx1100) and every other backend keep the reference numerics they were qualified with.
+bool architecture_takes_fast_ltx_by_default(std::string_view architecture) noexcept {
+  return architecture.starts_with("sm_") || architecture == "gfx1201";
+}
+
+bool architecture_takes_w8a8_by_default(std::string_view architecture) noexcept { return architecture_takes_fast_ltx_by_default(architecture); }
 
 StageLayerCounts stage_layer_counts() noexcept {
   StageLayerCounts counts;

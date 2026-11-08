@@ -5034,8 +5034,10 @@ ZT_TEST(ltx25_w8a8, the_stages_count_the_layers_they_hold_by_the_form_they_hold_
   ZT_CHECK(is(counted(DType::BF16, w8a8_options(), ""), kRows, kLayers - kRows));
   ZT_CHECK(is(counted(DType::BF16, BlockOptions{}, ""), 0, kLayers));                      // Auto on the host reference: the decoded layers
   ZT_CHECK(is(counted(DType::BF16, BlockOptions{}, "sm_120"), kRows, kLayers - kRows));    // Auto on an NVIDIA architecture: the rows
-  ZT_CHECK(is(counted(DType::BF16, BlockOptions{}, "gfx1201"), 0, kLayers));
+  ZT_CHECK(is(counted(DType::BF16, BlockOptions{}, "gfx1201"), kRows, kLayers - kRows));  // Auto on the Radeon RX 9070 XT (M1-022): the rows too
+  ZT_CHECK(is(counted(DType::BF16, BlockOptions{}, "gfx1100"), 0, kLayers));               // the 7900 XTX keeps the decoded layers it was qualified with
   ZT_CHECK(is(counted(DType::F32, BlockOptions{}, "sm_120"), 0, kLayers));                 // Auto that cannot be W8A8: the decoded layers, quietly
+  ZT_CHECK(is(counted(DType::F32, BlockOptions{}, "gfx1201"), 0, kLayers));                // and on the 9070 XT as well
   {
     const EnvVariable named("ZETHUS_LTX_LINEAR", "w8a16");
     ZT_CHECK(is(counted(DType::BF16, BlockOptions{}, "sm_120"), 0, kLayers));
@@ -5086,7 +5088,7 @@ ZT_TEST(ltx25_w8a8, the_option_decides_whether_the_stages_run_w8a8_and_wins_over
   const auto same = [](const JointResult& a, const JointResult& b) {
     return same_bits(a.video_velocity, b.video_velocity) && same_bits(a.audio_velocity, b.audio_velocity);
   };
-  // Auto is W8A8 on an NVIDIA device (the CUDA build of this file runs on one) and the reference path everywhere else (the mock's architecture is "host"): the
+  // Auto is W8A8 on an NVIDIA device or a Radeon RX 9070 XT (the CUDA and HIP builds of this file run on one) and the reference path everywhere else (the mock's architecture is "host"): the
   // numerics another backend was qualified with
   const Result<host::DeviceInfo> info = ctx.info();
   ZT_REQUIRE_OK(info);
@@ -5100,13 +5102,21 @@ ZT_TEST(ltx25_w8a8, the_option_decides_whether_the_stages_run_w8a8_and_wins_over
   ZT_CHECK(same(run(Mode::W8A8, "w8a16"), w8a8));
 }
 
-// The question an Auto choice asks of the device: an NVIDIA architecture (sm_<major><minor>, which the CUDA plugin reports) takes W8A8 and nothing else does
-// (the HIP plugin's gfx names, the host reference's "host", an empty name, a name that only contains the prefix).
-ZT_TEST(ltx25_w8a8, auto_takes_w8a8_on_an_nvidia_architecture_and_on_no_other) {
-  for (const char* nvidia : {"sm_120", "sm_100", "sm_90a", "sm_89", "sm_75"}) ZT_CHECK(architecture_takes_w8a8_by_default(nvidia));
-  for (const char* other : {"gfx1100", "gfx1201", "gfx942", "host", "mock", "", "sm", "sm120", "xsm_120", " sm_120"}) ZT_CHECK(!architecture_takes_w8a8_by_default(other));
-  // the reference host backend this file runs on by default is one of the others
-#if !defined(ZETHUS_JOINT_TEST_CUDA)
+// The question an Auto choice asks of the device: an NVIDIA architecture (sm_<major><minor>, which the CUDA plugin reports) and the Radeon RX 9070 XT (the HIP
+// plugin's gfx1201, since M1-021 and M1-022) take the fast form and nothing else does (the 7900 XTX's gfx1100 and the other gfx names, the host reference's
+// "host", an empty name, a name that only contains the prefix, a gfx1201 with anything after it).
+ZT_TEST(ltx25_w8a8, auto_takes_w8a8_on_an_nvidia_architecture_and_the_9070_xt_and_on_no_other) {
+  for (const char* fast : {"sm_120", "sm_100", "sm_90a", "sm_89", "sm_75", "gfx1201"}) {
+    ZT_CHECK(architecture_takes_w8a8_by_default(fast));
+    ZT_CHECK(architecture_takes_fast_ltx_by_default(fast));  // the attention's Auto asks the same question: both choices were judged together
+  }
+  for (const char* other : {"gfx1100", "gfx1200", "gfx1030", "gfx942", "gfx1201:xnack-", "gfx12011", " gfx1201", "host", "mock", "", "sm", "sm120", "xsm_120", " sm_120"}) {
+    ZT_CHECK(!architecture_takes_w8a8_by_default(other));
+    ZT_CHECK(!architecture_takes_fast_ltx_by_default(other));
+  }
+  // the reference host backend this file runs on by default is one of the others (the binaries that run on a card report that card's architecture, and the
+  // cases above hold the choice for every name)
+#if !defined(ZETHUS_JOINT_TEST_CUDA) && !defined(ZETHUS_JOINT_TEST_HIP)
   host::Context ctx = plugin_context();
   const Result<host::DeviceInfo> info = ctx.info();
   ZT_REQUIRE_OK(info);
@@ -5114,7 +5124,7 @@ ZT_TEST(ltx25_w8a8, auto_takes_w8a8_on_an_nvidia_architecture_and_on_no_other) {
 #endif
 }
 
-// The wiring of that choice, on the mock told what architecture to report: a device that reports an NVIDIA one gets W8A8 from Auto, any other gets the reference
+// The wiring of that choice, on the mock told what architecture to report: a device that reports an NVIDIA one or gfx1201 gets W8A8 from Auto, any other gets the reference
 // path, a name for either form (the option, the variable) wins over Auto, W8A8 asked for is W8A8 on any device, and an Auto that picked W8A8 gives it up quietly
 // where the stage cannot run it (float32 activations, a backend without the int8 operations) where W8A8 asked for is an error that says why.
 ZT_TEST(ltx25_w8a8, an_nvidia_architecture_makes_auto_w8a8_and_a_stage_that_cannot_run_it_takes_the_reference_quietly) {
@@ -5122,7 +5132,7 @@ ZT_TEST(ltx25_w8a8, an_nvidia_architecture_makes_auto_w8a8_and_a_stage_that_cann
   const ModelData data = make_model_data(dims, 0.9F, 0.6F, 173);
   RandomJoint weights(dims, 175, true, kW8A8Style);
   using Mode = BlockOptions::Int8Linear;
-  // The attention is pinned to the dense form: an NVIDIA architecture also makes Auto take the fused attention (a choice of its own, which changes the bits), and
+  // The attention is pinned to the dense form: an NVIDIA architecture or gfx1201 also makes Auto take the fused attention (a choice of its own, which changes the bits), and
   // this test is about the linears.
   const auto run = [&](Mode mode, const char* architecture, const char* variable) {
     const EnvVariable arch("ZETHUS_MOCK_ARCHITECTURE", architecture);  // "" removes it: the mock's own "host"
@@ -5140,8 +5150,10 @@ ZT_TEST(ltx25_w8a8, an_nvidia_architecture_makes_auto_w8a8_and_a_stage_that_cann
   ZT_CHECK(!same(w8a8, reference));
   ZT_CHECK(same(run(Mode::Auto, "sm_120", ""), w8a8));
   ZT_CHECK(same(run(Mode::Auto, "sm_90a", ""), w8a8));
-  ZT_CHECK(same(run(Mode::Auto, "gfx1100", ""), reference));
-  ZT_CHECK(same(run(Mode::Auto, "gfx1201", ""), reference));
+  ZT_CHECK(same(run(Mode::Auto, "gfx1201", ""), w8a8));            // the Radeon RX 9070 XT takes W8A8 from Auto as well (M1-022)
+  ZT_CHECK(same(run(Mode::Auto, "gfx1201", "w8a16"), reference));   // and the variable withdraws it there too
+  ZT_CHECK(same(run(Mode::Auto, "gfx1100", ""), reference));        // the 7900 XTX is untouched
+  ZT_CHECK(same(run(Mode::Auto, "gfx942", ""), reference));
   ZT_CHECK(same(run(Mode::Auto, "", ""), reference));
   ZT_CHECK(same(run(Mode::Auto, "sm_120", "w8a16"), reference));   // the variable names a form: it wins over Auto
   ZT_CHECK(same(run(Mode::Auto, "sm_120", "something else"), w8a8));

@@ -54,10 +54,16 @@
 
 namespace zethus::ltx25 {
 
+// Whether the LTX stages take the fast form when the choice is Auto, on a device whose plugin reports `architecture` (host::DeviceInfo::architecture): an NVIDIA
+// device (sm_<major><minor>) and the Radeon RX 9070 XT (gfx1201, since M1-021 and M1-022), and no other, so that the numerics another backend was qualified with
+// (W8A16, the decoded weights', and the dense attention) change only when that backend is asked for the fast form by name. The fast form is two choices that were
+// judged together on each of these devices: the linears (see architecture_takes_w8a8_by_default) and the attention (BlockOptions::AttentionKernel Auto).
+bool architecture_takes_fast_ltx_by_default(std::string_view architecture) noexcept;
+
 // Whether the LTX stages' linears (BlockOptions::int8_linear) run W8A8 when neither the option nor ZETHUS_LTX_LINEAR names the form, on a device whose plugin
-// reports `architecture` (host::DeviceInfo::architecture): an NVIDIA device (sm_<major><minor>) and no other, as for the fused attention, so that the numerics
-// another backend was qualified with (W8A16, the decoded weights') change only when that backend is asked for W8A8. A stage that cannot run it (an activation
-// type other than bfloat16, a backend without the int8 operations or GEMM) takes W8A16 quietly under Auto; only an explicit W8A8 is an error there.
+// reports `architecture`: the devices of architecture_takes_fast_ltx_by_default, so that the numerics another backend was qualified with (W8A16, the decoded
+// weights') change only when that backend is asked for W8A8. A stage that cannot run it (an activation type other than bfloat16, a backend without the int8
+// operations or GEMM) takes W8A16 quietly under Auto; only an explicit W8A8 is an error there.
 bool architecture_takes_w8a8_by_default(std::string_view architecture) noexcept;
 
 // The linears of the LTX stages that this process has put on the device so far, by the form they were first held in: as the checkpoint's own int8 rows (what W8A8 runs
@@ -89,8 +95,9 @@ struct BlockOptions {
   // q, k and v the stage already holds, as one batch of sequences (one per head): one launch per attention and no score matrix in device memory (the
   // pieces and `score_budget_elements` do not apply). It needs bfloat16 activations, heads of 128 channels (64 on a backend that takes them) and a
   // backend that takes the operation at this head width (a probe at the stage's first attention says). Auto is Flash where all of that holds, the device
-  // is an NVIDIA one (its architecture is sm_<major><minor>) and the call captures no stages (a capture reads the probabilities), and Dense everywhere else:
-  // another backend's qualified numerics are the dense form's, and it gets the fused one only by being asked. Flash insists (a stage that cannot run it
+  // is one of architecture_takes_fast_ltx_by_default (an NVIDIA one, whose architecture is sm_<major><minor>, or the Radeon RX 9070 XT, gfx1201) and the call
+  // captures no stages (a capture reads the probabilities), and Dense everywhere else (and on those devices for a stage whose head width the backend does not
+  // take, quietly): another backend's qualified numerics are the dense form's, and it gets the fused one only by being asked. Flash insists (a stage that cannot run it
   // fails at its first attention, naming why). When this is Auto the environment variable ZETHUS_LTX_ATTENTION ("dense" or "flash") decides, a diagnostic knob and
   // not a setting; "flash_if_able" is Auto on any device with the fused form wherever the backend takes it at the stage's head width and the dense form
   // where it does not (where "flash" fails). The two forms agree to bfloat16 resolution and not to the bit: the fused kernel rounds each block's probabilities to bfloat16 before
@@ -115,8 +122,8 @@ struct BlockOptions {
   // this is Auto the environment variable ZETHUS_H3_LINEAR ("w8a8" or "w8a16") decides, a diagnostic knob and not a setting.
   //
   // The same option runs the LTX stages' int8 ConvRot layers (the video and audio blocks, the audio/video cross attention), with two differences. Auto is
-  // W8A8 there on an NVIDIA device (architecture_takes_w8a8_by_default: the plugin's architecture is sm_<major><minor>) when the stage can run it, and W8A16, the
-  // reference path whose numerics every other backend was qualified with, everywhere else and wherever the stage cannot (activations other than
+  // W8A8 there on an NVIDIA device or the Radeon RX 9070 XT (architecture_takes_w8a8_by_default: the plugin's architecture is sm_<major><minor> or gfx1201) when the
+  // stage can run it, and W8A16, the reference path whose numerics every other backend was qualified with, everywhere else and wherever the stage cannot (activations other than
   // bfloat16, no int8 operations); either form can be asked for by name (this option, or the variable ZETHUS_LTX_LINEAR, "w8a8" or "w8a16"), and an explicit
   // W8A8 that cannot be done is an error; and every LTX layer has a bias, which is added to the dequantized rows after DEQUANT_ACC (a second rounding in
   // bfloat16, where the W8A16 product rounds once). A layer the checkpoint does not store as int8 rows with ConvRot group 256 (the gates) is held as it
