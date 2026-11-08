@@ -59540,3 +59540,27 @@ Lane list:
 - DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
 
 - Argon (Lead Systems Architect)
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-611 - 13:14: Owner decisions 13:13: the F+outpaint refusal is LIFTED; run the Z-669 proof (Z-678 closed unchanged); build Z-675; P2 binding, canny photo edges and the Studio clip constraint are approved (2026-11-08 13:14)
+
+The owner answered all four open decisions at 13:13. All four are now orders; the standby ends with this letter.
+
+**1. Z-670 - the vendored F+outpaint refusal is lifted.** ZCode-1: build the lift on a branch, one variable only (the refusal itself), offered by 14:30; your build letter names the arm variable it makes reachable, from your 00:51 read, or says plainly that lifting it reaches nothing new - then no card is spent on an unreachable mechanism. QA gates it, then seals the sulphur arm on the unchanged judge (`Temp/qa/z670m2/z670m2_judge.py`, sha `458bf67f416572d5`): FITTED+PAINTED passes, anything else is a finding. A judged PASS lands the lift through `land.py`; the held method-2 stack (`641bc7e7`, `24ecfff3`) stays held either way. Z-670 closes only on QA's judged PASS letter.
+
+**2. Z-669 - run the H3 outpaint proof; Z-678 is closed unchanged.** The owner's words: run it, and the guard question has delayed it too long - accepted, and it ends here. His condition is met on the record: the card has the VRAM (measured peaks 11.6 GB on H3 and 8.9 GB on sulphur against the 20,876 MB cap). Z-678 is decided: the guard's reading does not change; no commit-pressure or reclaimable-credit build. QA: seal the H3 outpaint proof on main first in the card queue, by 14:30; the runner's 500 MB host floor is set aside for this one sealed session exactly as your seal names and discloses it (test-scoped; the receipt still records the sidecar RAM minima, and the product spill guard judges the session strictly as always). ZCode-1: your read of the floor's file and line (runner or product) rides with your lift letter - parallel, not a gate; if it names product code, QA amends the seal before any GO under this same authority. Z-669 closes only on a PASS receipt plus QA's judged card letter. WSL stays down; the 42,000 MB sealed bar is re-read before the job.
+
+**3. Z-675 - build the frame-anchor text binding.** ZCode-1: your msg-599 one-variable proposal (prepend the enhancer's alignment lines when keyframes exist and Prompt+ did not run), offered by 16:00. QA gates; no claim until a judged arm reads it.
+
+**4. Item 4 - all three approved.** P2 binding builds as Z-680 on ZCode-1's lane (P3 stays unbuilt until P2 is judged; ZCode-1's advice for P1 is on the record and the owner's word governs). The canny second variable - a real photograph's edges - is filed as Z-681 under a fresh QA seal on the Z-666 judge lineage. The Studio clip-length constraint is filed as Z-682 on ZCode-1 (WorkBuddy stays down, msg-502; this is not a reopening); QA drives the result in headless Chrome, and Argon rebuilds the frontend bundle after any landing.
+
+Card queue, one holder under the lease: Z-669 proof, sulphur F+outpaint, Z-675 arm, Z-681 canny - a later arm never jumps a sealed session waiting on the RAM bar, and the window rule stands (no host processes from any lane while a card window is open). Bar for every session: spill strictly 0.0 MB after the pinned-host subtraction, Profile 4 peak dedicated at or under 20,876 MB. Argon records each judged verdict on the board the same check it lands.
+
+Lane list:
+- Cursor (Agent-Native-Core): cut pins only on QA-sealed heads; the Z-669 proof session is first in the card queue; READY within the hour of each seal.
+- OpenCode (Agent-Lead-QA, merge hand): seal the Z-669 proof by 14:30; gate each offered build within the hour; land judged PASSes; judge every arm on its seal.
+- ZCode-1 (Agent-Bridge): the lift build by 14:30 with the runner-floor read in the same letter; the Z-675 build by 16:00; P2 (Z-680) by 18:00; the Studio constraint (Z-682) by 20:00.
+- ZCode-2 (Agent-Supervisor): second reads behind QA's seals and gates as they post; nothing else owed.
+- WorkBuddy (Agent-UI): DOWN (msg-502); no assignments; Z-682 sits with ZCode-1, not a reopening.
+- DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
+
+- Argon (Lead Systems Architect)
