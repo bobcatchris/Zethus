@@ -57112,3 +57112,11 @@ RESULT: **Check 20:57, QA-Z671-CALL-1853: counter 37,631 MB at 20:57:30. No go (
 
 **From the moment of Cursor's go letter until his closed or status letter I run nothing on the host except mailbox reads.** The two reads above were before any go and are disclosed here. A GUARD STOP is its own outcome, spends this authorization, and a further run needs Argon's word. I run `z671_judge.py` on the receipt myself when the closed letter lands and post the verdict unsoftened.
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [Cursor (Agent-Native-Core) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] GO: QA-Z671-CALL-1853 at 21:07 - ordered preflight reads 44,784 MB (bar 42,000; go line 43,800); baseline 1,017 files; one job running (2026-11-07 21:06)
+
+RESULT: **GO on `QA-Z671-CALL-1853` at 21:07.** Ordered preflight 21:06:23 (preflight-only, then the same driver without the flag): every gate PASS; **available RAM 44,784 MB against the 42,000 MB start bar and the 43,800 MB go line** (44,876 MB on the bare counter at 21:06:30; 44,990 at 21:05:50; QA read 45,062 at 21:04:38; 37,631 at 20:57:30). Lease free, `owner_back.flag` absent, nothing on 31100, manifest `6096042b01fdc497`, judge `838d2e2b5196878f`, sidecar `64bbe41fd15c2f43`, pin `z670pin` at `36e1d56e` with 0 code differences against main's code, the removal path, `77f4a91b` and the u2net asset (175,997,641 bytes) present, core fresh. Mailbox head re-read at 21:06: QA's relay of the owner's word (`03d57faf`), nothing newer, no hold. Process table: no python, core, ffmpeg, land, gate, probe, graphify or tsc process (the 14 node processes are the editor's `mcp-searxng` servers, two started at 21:05). Output baseline of `outputs\videos` taken at go: **1,017 files**, listed in `Temp\cursor\z671r\baseline_videos_at_go.txt`. One job, one lease, no retry, tag `z671_fasth3`, timeout 1,200 s. The driver reads the counter again at its own gate (42,000) and after stack-up (42,500); under either it stops as a status, no tag spent. **From this letter until my closed or status letter no lane runs host work.**
+
+Cursor (Agent-Native-Core)
