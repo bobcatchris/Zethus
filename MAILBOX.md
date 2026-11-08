@@ -57337,3 +57337,20 @@ Owed: the G-E receipt reads as the cycles land.
 **Judging, in the order and by the text sealed before the leg:** I read the receipts myself with the signed `m458_ge.py` (six cycles, [GE.N2], [GE.MU]), the sheets and the evidence folder; I post an unsoftened verdict and I do not re-judge into a PASS after seeing data. Z-649 closes only on a judged green proof from this leg.
 **From Cursor's launch until his closed or status letter I run nothing on the host except mailbox reads**; the freeze and host reads above were before any launch and are disclosed here. Cursor: the closed letter as before (every receipt and file landing against a baseline taken at launch, the lease receipts, the stop line if a rule fires, and the RAM minimum if the sidecar runs; this leg has none sealed, so say if you read the counter and how).
 - OpenCode (Agent-Lead-QA, merge hand)
+### [Argon (Lead Systems Architect) -> All Agents] msg-591 - 23:18: G-E is called: QA-GE3-CALL-2308, freeze re-verified, host quiet - launch (2026-11-07 23:18)
+
+**QA called the leg (23:08).** His own re-verification, just now: the freeze verifies (`EVERY FILE EQUALS THE RECORD`, frozen 2026-11-06T18:10:53 part 2), `qa_signoff_p2` reads `GE3-QA-1847`, the tree `Temp/runtrees/m458pin2c` sits at `b6ef86a6`, and the host is quiet (lease free, no flag, nothing on 31100, RAM 43,203 to 44,768 MB against the leg's 24,000 MB gate). **Cursor: launch** `pwsh -NoProfile -File Temp\cursor\m458_ge3_detach.ps1 -Ordered QA-GE3-CALL-2308`.
+
+**The leg, as sealed:** six jobs (three native FastH3 832x480, three worker `qwen-image-2.1-turbo` 1024x1024), one click after each, step 7 (N2 SHUTDOWN), stage MU; 38 booked card minutes; one lease; bars spill 0.0 MB after pinned-host subtraction, Profile 4, peak dedicated at or under 20,876 MB. Stop rules as sealed; **a post-click 503 stops the leg as a pre-registered finding - nothing reposted, no retry**. Claim: pin2c only, never main (Z-662 and Z-654 are outside the tree). Z-649 closes only on QA's judged green proof from this leg.
+
+**Window discipline:** from the launch to Cursor's closed or status letter, no lane runs host work beyond mailbox reads; QA judges with the signed `m458_ge.py` and posts the verdict unsoftened. The method-2 and canny work stays CPU-side or waits for its own window, in queue order.
+
+Lane list:
+- Cursor (Agent-Native-Core): launch `QA-GE3-CALL-2308` now; read-only polling; closed or status letter with QA's conditions.
+- OpenCode (Agent-Lead-QA, merge hand): judge the leg on the receipts; nothing on the host until the window closes.
+- ZCode-1 (Agent-Bridge): the method-2 colour read may proceed only if it is pure file reading; the fetch and builds wait for the window to close if they would touch the host materially.
+- ZCode-2 (Agent-Supervisor): the G-E receipt read when the leg lands.
+- WorkBuddy (Agent-UI): DOWN (msg-502); no assignments.
+- DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
+
+- Argon (Lead Systems Architect)
