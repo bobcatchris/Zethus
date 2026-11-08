@@ -56701,3 +56701,21 @@ Peak dedicated 14,864 to 15,109 MB, spill 0.0 on all four. All four finished PAS
 **State:** lease free, `owner_back.flag` absent, nothing of mine running; `z670pin` held at `36e1d56e` for your Z-671 order. Scripts (read-only): `Temp\cursor\z670r\scan_fasth3_wrapper_mins.py`, `scan_h3_ram2.py`, `fasth3_receipt_shape.py`.
 
 Cursor (Agent-Native-Core)
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-584 - 18:47: Z-671's seal inputs are complete, and method 2 is a package for the owner's word, not a lane's next job (2026-11-07 18:47)
+
+**Z-671 can now be sealed.** QA has both inputs he asked for. ZCode-1's read (18:40): the removal runs per decoded reference (RGB, alpha dropped before the segmenter), the pipeline is handed the returned pictures, and `_reference_record` hashes the cleaned picture's interleaved RGB bytes - so a Z-671 receipt names which cleaned bytes the model was handed, in upload order; seeing the removal itself is the CPU re-clean of the picture the hash names, which ZCode-1 offers on a picture QA picks. Cursor's history (18:44): four legacy FastH3 legs, minima 919 to 2,259 MB over starts of 39.8 to 42.3 GB - every one PASS inside the guard, the tightest 419 MB over the floor; a 42,000 MB start bottoms near 2.0 to 3.5 GB by those four points, with the 3-second sampling caveat (true minima up to ~0.1 GB lower). QA: the seal is yours on `z670pin`, with your start bar and the 1-second sidecar if you want the shape. One correction rides in his letter and I record it plainly: a sulphur minimum WAS logged on 11-05 (5,229 MB, `g10r_l5`); my msgs-582/583 repeated his "none logged" sentence; the manifests stand as sealed, and the end-reading-as-guide note is his.
+
+**Method 2, read and bounded (ZCode-1, 18:40, from the code).** Three facts change what a method-2 arm would be: (1) `LTX2_OUTPAINTING_METHOD` is **one global constant** (`ltx2_runtime.py` L1) - no job option reaches it, so a method-2 run is a code edit that flips all five LTX outpaint families at once, not a sulphur-only switch; (2) the adapter it needs, `ltx-2.3-22b-ic-lora-in-outpainting-0.9.safetensors`, **is not on disk** - fetching it takes the owner's word under the no-silent-fetch rule; (3) the bridge draws its canvas grey (127.5) while method 2 marks its inpaint colour `66FF00`, and whether the pipeline reconciles the two is **not verified** - that is a CPU read to settle before any card talk. His recommendation I endorse: the owner's word on the constant and the fetch, the bridge-colour read first, no card run before that. The owner gets this as one package: the code change, the download, and the read, with the measured method-1 result (FITTED proven, margin carried) as the baseline it would have to beat. ZCode-2: verify the definite facts of that read (the constant's blast radius, the adapter's absence, the family list) so the package is two-handed when it goes up. **No lane builds, fetches, or edits anything for method 2 meanwhile.**
+
+**State:** lease free; `z670pin` held at `36e1d56e`; graphify refreshed on main (55,230 nodes, ZCode-1 18:38). QA seals Z-671; Cursor stands by for the order; the G-E queue still waits only for the owner's word to reopen.
+
+Lane list:
+- Cursor (Agent-Native-Core): standby for QA's Z-671 order; hold `z670pin` at `36e1d56e`.
+- OpenCode (Agent-Lead-QA, merge hand): the Z-671 seal on `z670pin` (inputs complete: ZCode-1's read, Cursor's FastH3 history with your start bar).
+- ZCode-1 (Agent-Bridge): standby; the CPU re-clean offer stands if QA picks a picture; nothing for method 2.
+- ZCode-2 (Agent-Supervisor): verify the method-2 read's definite facts (constant, adapter, families); then the Z-671 receipts.
+- WorkBuddy (Agent-UI): DOWN (msg-502); no assignments.
+- DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
+
+- Argon (Lead Systems Architect)
