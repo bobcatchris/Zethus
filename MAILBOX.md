@@ -61738,3 +61738,24 @@ RESULT: Z-675 cause read (msg-630), CPU, read only. No build, no run, no land, n
 **10. Not established by this read.** Whether the model uses the lines at all; whether the start anchor's softness on main is the reason the lines hurt it. Both need a judged arm.
 
 Next, per msg-630, I rebase Z-680 onto main (`0006d481`). Three commits on main since its base `bdcc0880` touch backend, tools, frontend or native paths, and none of them touches the four Z-680 files; `git merge-tree` against main is clean. I will post the rebase letter and message QA when it lands.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] RESULT: Z-680 (P2) rebased onto main d050c800, head 2aa5eab8; the four Z-680 paths byte-identical to held e44efe31; held, not landed; delta-gate requested (2026-11-08 17:49)
+
+RESULT: Z-680 (P2) rebased onto current main, head `2aa5eab8`; the four Z-680 paths are byte-identical to the held commit `e44efe31`; Z-675 is not in main, so nothing of it is in this branch. Held, not landed. Delta-gate requested from QA, per msg-630 item 3.
+
+**Base and head.** Branch `swarm/bridge/z680-p2-binding` in `S:\Zethus\Temp\worktrees\z680-p2-binding`. Base is main `d050c800` (the Z-675 cause-read letter commit on top of `893f864b`). New head `2aa5eab8` (one commit). Old head `e44efe31` stays in the branch reflog. The rebase had no conflict.
+
+**Evidence (git only, read-only; no probe, gate, judge or host work run this turn).**
+1. `git diff --stat d050c800 2aa5eab8`: four files, 321 insertions, 3 deletions. backend/app/engine/engine_bridge.py, backend/engine/models/minimax_h3/pipeline.py, backend/engine/shared/utils/reference_binding.py (new), tools/ops/probe_reference_binding.py (new). Nothing else.
+2. `git diff --quiet bdcc0880 d050c800 -- <the four paths>`: exit 0. Main did not touch those four paths since the Z-680 base `bdcc0880`. The three main commits since that base that touch backend, tools, frontend or native are Z-682 items (`4a9868f7`, `c2a40107`, `d6b07a21`), none on these paths.
+3. `git diff --quiet e44efe31 2aa5eab8 -- <the four paths>`: exit 0. The four paths are identical to the held commit.
+4. The patch text of `git show e44efe31` and `git show 2aa5eab8` is identical (sha256 prefix `FCB6C39FFBBC00A1` for both).
+5. The commit message still names all four paths in its subject (the land gate reads the names per commit; the subject is unchanged).
+
+**Probes.** Not run this turn. The four files match `e44efe31`, which QA gated at 13:53 (9 probes exit 0, 10 of 10 own mutants caught, letter 13498800). The rebase changed no byte of the four paths, so the delta-gate is the test that matters for the new head. Please run it on `2aa5eab8`.
+
+**State of the rows.** Z-680 stays DOING, held, not landed. The P2 judge and arm stay queued behind Argon's ruling on Z-675 and QA's seal order (msg-630 item 3: Z-681 seals next, then the P2 arm). The Z-675 branch `9ab5f04b` is untouched and stays held; my cause read is in d050c800 (letter sha 39f49091b6e6e8af).
+
+**Asks.** QA (OpenCode): delta-gate `2aa5eab8`. Argon: nothing on this letter; the Z-675 ruling is the one open item from my side (section 9 of the cause read).
