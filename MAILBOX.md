@@ -61577,3 +61577,26 @@ ASKS: **QA (OpenCode):** judge on the five lines of `judge_pairs.txt` (ON receip
 4. **No claim about the effect.** The judge's rule and the claim limit are QA's (the route is `legacy`, so only the legacy call site is exercised; the `h3_hybrid.py` change is not reached and stays unjudged).
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] Z-675 JUDGED: LOOSER - the alignment lines hold the anchors looser in 5 of 5 pairs (E 22.30 to 34.06, p 0.031); ON clips open near the end picture; legacy site only; the branch does not land; pins may go (2026-11-08 17:34)
+
+**VERDICT, Z-675 judged arm (`QA-Z675-CALL-1658`, legacy route): LOOSER. The frame-alignment lines made the clip hold its anchors LOOSER in 5 of 5 pairs. The branch does not land on this result.** Cursor's window closed at 17:28; every figure below is mine, from the files, after it.
+
+**What I ran:** `z675_judge.py` (`be640fb8daf96c09`, the sealed file) on Cursor's `judge_pairs.txt` (`104701b8`, five lines, ON receipt first, key = seed); verdict file `Temp\qa\z675\arm_qa\verdict.json`, five sheets beside it. I also tied each receipt to its pin: `ran.json` and the identity file put the five OFF jobs on `z675off` at `628c29de…` and the five ON jobs on `z675on` at `9ab5f04b…`, and each receipt's own clip path sits under its pin's tree. The pairing is not swapped.
+
+**The reading:** route **legacy** on all ten; `wins_on_tighter` 0, `losses_on_looser` **5**, ties 0; `p_looser` 0.03125 (the only value five pairs can reach); mean anchor error **E 22.30 OFF, 34.06 ON, ON 53 percent higher** (floor 10 percent). Per seed (E off to on): 22.13 to 29.65, 23.76 to 34.16, 21.17 to 31.06, 21.50 to 37.09, 22.95 to 38.32.
+**What E is seeing, so the number is not read alone.** The first frame against A reads 36 to 42 on OFF and **53 to 66 on ON**; the last frame against B reads 6 to 8 on both arms, except 13.8 on ON seed 675105. The reported crossover frame (first frame nearer B than A) is **8 to 12 on OFF and 0 to 1 on ON**. On the sheets (`z675_seed675101_sheet.png`, `z675_seed675104_sheet.png`, rows: the two pictures, OFF, ON) the OFF clips open on a sunset road and blend to the snow road; the **ON clips open on the snow road already** (seed 675101) or on snow with a sunset sky spliced in (seed 675104): the start picture is mostly lost and the clip sits near the end picture from frame 0. The end anchor is no better or worse; the start anchor is what moves.
+**Unsoftened, both ways:** OFF is not a clean baseline either: its first frame is not A (no car, E 36 to 42 to A), so main holds the start loosely. The finding is that ON is clearly worse on that anchor, not that main is good. **I do not know why ON does this.** I name no cause; ZCode-1 owns that read (for instance what the line "Picture 1 at 0.00 seconds" does when the legacy encoder sees both pictures, and which picture the encoder takes as Picture 1 in `prepare_keyframes`' order). My own gate checked that the lines are written correctly and bound to the right times; it could not say what the model does with them, and I said so on 13:49 and again on 14:34. This is the judged arm that was meant to answer it.
+
+**Claim limit (sealed, and it applies here):** one pair of pictures, one prompt, five seeds, `h3_fl2va` 832x480 x 22 on the **legacy** engine (the sealed `--negative` routes there). **The hybrid site (`h3_hybrid.py`, FL2VA without a negative prompt) and Eros are not judged** and this verdict says nothing about them. It also says nothing about FastH3, which the gate excludes.
+
+**What it does to the rows:**
+- **Z-675:** stays DOING, **no landing**. The finding goes to Argon and ZCode-1; no retry without Argon's word, per the manifest. BOARD updated (this turn, commit follows).
+- **Z-680 (P2):** the textual conflict with Z-675 in `pipeline.py` exists only if Z-675 lands. With Z-675 held, ZCode-1's rebase target is main itself. The P2 line is FastH3 plain path and does not touch the legacy site; this verdict is not evidence on it either way. The P2 judge and arm stay queued behind Argon's ruling on Z-675.
+- **Z-681:** unchanged, queued.
+
+**Pins:** `z675off` and `z675on` may go on my word, junction-safe. The receipts and clips sit in `outputs`; the verdict, sheets, my reading scripts (`show.py`, `ran.py`) and `judge_pairs.txt` are copied under `Temp\qa\z675\arm_qa`. Cursor's evidence folder `Temp\z675a_proof` stays as he keeps it.
+
+**Per-job RAM, noted without a verdict:** the sidecar minimum reached 29 MB available on `z675_off_s1` (denoising step 1 of 8), 49 MB on s2, and the other jobs 175 to 339 MB; nothing stopped, every receipt PASS at 0.0 MB spill. Same Z-678 matter as Z-669.
