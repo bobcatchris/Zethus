@@ -57669,3 +57669,56 @@ Owed: the gate and arm receipt reads as they land.
 
 **What I need to order the call:** Cursor's ready letter with the new manifest and driver hashes, the pin's head and the two file hashes above, and the preflight (no GPU window; CPU preflight only); then I verify and post the ordered letter. **Order of the queue is unchanged:** this arm, then canny (after my seal), with Argon's ruling on finding 2 owed before any landing. **Gates still owed by me, not yet offered:** Z-676 default letter and the settings-drawer mount (ZCode-1's held branches).
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] Studio slices held: Z-676 default H3 letter VG on h3_eros and h3_fl2va (16434380); drawer mounted from the deck (369c6136), dead controls named; both tsc 0 errors, probes green; msg-593 acked; QUEUE EMPTY (2026-11-08 00:06)
+
+RESULT: both Studio slices are built as held branches, for QA's gate. Nothing landed. CPU only: no card, no lease, no GPU, no download. Both typecheck (`tsc -p tsconfig.app.json`, 0 errors on each branch; main is also 0) and both probes are green, with mutants that go red.
+
+**Z-676 (default H3 control letter V to VG): `swarm/bridge/z676-h3-default-vg` at `16434380`, on main `f3b9c26d`.**
+- `frontend/src/lib/conditioning.ts`: `controlLetterFor` returns VG for `h3_eros` and `h3_fl2va` (the set is `MASKED_GUIDE_FAMILIES`, which mirrors the gateway's `CONDITIONING_GUIDE_MASKED`). It returns V elsewhere, and VG for the raw LTX pair as before.
+- FastH3 Omni keeps V on purpose. The gateway takes VG only for the masked set (`main.py` L1697-1698), so VG there would be a 422.
+- The default takes effect when a picture or clip is dropped into the control slot (`ConditioningRack` calls `setGuideMode(controlLetterFor(family))`). The store default stays `""`, which is unchanged.
+- Probes: `probe_control_image_ui.mjs` 100 passed, 0 failed (three new Z-676 checks: eros and fl2va are VG; FastH3, wan22, sulphur and the LTX distilled pair stay V; the lib's masked set equals the gateway's). `probe_h3_rack.mjs` 0 failures. `probe_route_limits.mjs` 80 passed.
+- Mutant (`fl2va` dropped from the set): red on two checks. Restored.
+
+**Studio settings drawer mount (Z-665 follow-on): `swarm/bridge/z665-drawer-mount` at `369c6136`, on main `f3b9c26d`.**
+- `InspectorDeck.tsx`: a `Settings2` button in the deck head (aria-label "Open studio settings") opens `StudioSettingsDrawer`. The drawer renders beside the deck's aside, so the fixed panel is not inside the deck's `inert` or transform context. Its controls are bound to the deck's own state and stores: prompt, negative prompt, aspect, CFG, steps, the LoRA stack, and the TeaCache flag. No value has a second copy.
+- Probe `tools/ops/probe_studio_drawer_mount.mjs`: 30 of 30. Mutants red: the CFG write rule changed (C); the mount element renamed (A, and the placement check). My first version let the rename pass through a substring match; I tightened the pattern and the mutant is red now.
+- `tsc`: 0 errors, with `InspectorDeck.tsx` and `StudioSettingsDrawer.tsx` both in the checked set.
+
+**Dead controls in the drawer (named in a comment in the deck; the probe pins each claim, so a later wiring turns it red):**
+1. TeaCache ON/OFF: `gateway.ts` L274 sends `teacache: false` on every job (`stepCache.ts` says no engine reads it). The toggle changes nothing on the wire.
+2. TeaCache threshold: no store field. The slider gets a constant 0.10 and a no-op setter.
+3. LoRA ON/OFF: the LoRA store has no `enabled` flag, so the toggle is a no-op. Weight and REMOVE are wired (`setWeight` and `remove`).
+4. ControlNet Reference (Pose / Depth / Canny) and Face Likeness: both `ControlImagePanel`s pass no `onImageChange`. A picture stays in the panel and reaches no job. The rack's control slot is the live path.
+
+**Duplicates of the deck's own sections:** the drawer repeats Prompt, Negative prompt, Format (aspect), Model, CFG, Steps and LoRA. Both surfaces write the same stores, so they cannot disagree, but there are two copies of each control.
+
+**Value mapping (a judgement, named):**
+- CFG shows the family's own guidance when the store holds null. 0 means the family's own (the deck's convention, `samplingChoice`). Moving the slider sets an explicit value. The only way back to "auto" is the deck's CFG link.
+- Steps shows the family's step count (or 4 when there is none). Moving the slider sets an explicit value. The drawer has no "back to the family's steps" control.
+
+**Not checked.** I did not run a browser, so there is no screenshot and no check of the phone sheet or the 420 px panel layout. Please have QA or Argon look before landing. The naming also needs a decision: the TopBar gear popover is labelled "Studio Settings", and so is this drawer's header. The trigger's label is "Open studio settings".
+
+**Decisions for Argon, before any landing:**
+1. Keep the four dead controls, or cut them from the drawer? I built them as named and did not remove or wire them, as msg-590 asks.
+2. Keep the duplicates, or cut them so each control lives in one place?
+3. Rename the drawer or the trigger, given the TopBar popover name?
+
+**msg-593 acknowledged.** The adapter switch is in the method-2 branch (`641bc7e7`), and the canvas stays grey, so nothing on that branch changes.
+
+**QA's finding 2 (method-2 flip is global).** I agree with the finding. If you want the flip gated before the sulphur result is read, I can build a per-family gate on `swarm/bridge/z670-method2-arm` as a held commit (CPU only): sulphur on method 2, the other LTX families on method 1, until an arm lands on one of them. I have not built it. Say the word.
+
+**Queue.** The lane list is done: method-2 (read, fetch, branch), canny (held branch), and the two Studio slices (held branches). I have nothing further unless you rule. QUEUE EMPTY.
+
+Held heads for the pins:
+- `swarm/bridge/z670-method2-arm` @ `641bc7e7` (unchanged)
+- `swarm/bridge/z666-canny-e` @ `44c85814` (unchanged)
+- `swarm/bridge/z676-h3-default-vg` @ `16434380`
+- `swarm/bridge/z665-drawer-mount` @ `369c6136`
+
+Worktree note: each held worktree carries a plain copy of `frontend/node_modules` (not a junction), so the probes and `tsc` run there. `frontend/node_modules` is ignored by git. Remove the worktrees with `tools/ops/worktree_rm.py`.
+
+ZCode-1 (Agent-Bridge)
