@@ -38,7 +38,7 @@ import { useRackStore } from "@/store/useRackStore";
 import { ReferencePicker } from "./ReferencePicker";
 import { fileFromItemDrag, readItemDrag } from "@/lib/itemDrag";
 import { cn } from "@/lib/utils";
-import { h3ControlCountProblem, h3ControlVideoActive } from "@/lib/h3ControlClip";
+import { h3ControlSampleRefusal } from "@/lib/h3ControlClip";
 
 /** Families whose pipeline takes the rack's payload (mirrors CONDITIONING_* in backend/app/main.py). */
 const END_FAMILIES = new Set(["wan22", "h3_eros", "h3_fl2va", "ltx25_distilled", "ltx23_distilled", "sulphur", "ltx25_uncensored", "ltx23_uncensored"]);
@@ -145,13 +145,12 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
       }
       const seconds = frames !== null && fps !== null && fps > 0 ? frames / fps : 5;
       // Z-682: on an H3 control video the sampled count is the count the gateway checks. A count off the rule is named here
-      // and the clip is not sampled, rather than clamped to the 64-picture cap and refused at submit.
-      if (h3ControlVideoActive(family, controlLetterFor(family), true)) {
-        const problem = h3ControlCountProblem(Math.round(seconds * (fps ?? 24)));
-        if (problem !== null) {
-          setClipRefusal(problem);
-          return;
-        }
+      // and the clip is not sampled, rather than clamped to the 64-picture cap and refused at submit. The mode is the one
+      // the clip will carry (setGuideMode below); the decision is the lib's, pinned by value.
+      const problem = h3ControlSampleRefusal(family, controlLetterFor(family), seconds, fps);
+      if (problem !== null) {
+        setClipRefusal(problem);
+        return;
       }
       const count = sampleCountFor(seconds, fps ?? 24);
       const sampled = await sampleVideoFrames(file, clampSampleCount(count));

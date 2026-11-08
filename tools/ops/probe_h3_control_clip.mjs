@@ -1,20 +1,25 @@
-// CPU-only probe for Z-682 (Argon msg-611): the H3 control video's picture count, named and constrained in the Studio.
+// CPU-only probe for Z-682 (Argon msg-611, amended under QA's 13:58 gate and msg-616): the H3 control video's picture count,
+// named and constrained in the Studio before submit.
 //
 //   node tools/ops/probe_h3_control_clip.mjs
 //
 // The gateway takes a control video (guide mode V) on h3_fl2va, h3_eros and h3_fasth3_omni only as 5 + 17n pictures, at
 // most 64 (backend/app/main.py: H3_VIDEO_COUNT_FAMILIES, h3_video_count_ok, MAX_GUIDE_FRAMES). What it checks:
 //
-//   1. the rule itself: 5, 22, 39, 56 are the counts inside the cap; nothing else is; the Studio's cap and family set are
+//   1. the rule itself: 5, 22, 39 and 56 are the counts inside the cap; nothing else is; the Studio's cap and family set are
 //      read from backend/app/main.py, so a change on the gateway fails this probe rather than agreeing with itself
-//   2. the activation: a held clip is constrained only on an H3 control family under V (masked families default to VG, which
-//      the gateway does not count; a clip-less or non-H3 run is never constrained)
+//   2. the activation, as the wire sends it (gateway.ts: "VG" only when the store says VG, otherwise "V"): a held clip is
+//      constrained on an H3 control family under any mode but VG, the empty mode included; masked families default to VG,
+//      which the gateway does not count; a clip-less or non-H3 run is never constrained
 //   3. the lengths: on the H3 grid, 1 s and 2 s (22 and 56 frames) are offered while a control video is held; 3, 4 and 5 s
-//      (73, 90, 124) are not, because the rack sampled them to 64, which is off the rule
-//   4. the sampling guard: the raw count of a 5 s clip (120) is off the rule, and the old clamp returned 64, also off it,
-//      so the guard has to name the count before the clamp
-//   5. the wiring, read from the two components: the send gate, the title and hint, the chip disable, the rack's refusal
-//      and its note; and four text mutants of those sources, each of which must be caught
+//      (73, 90, 124) are not
+//   4. the two decisions as pure functions, by value: the chip decision (h3ControlChipCapped) and the sampling decision
+//      (h3ControlSampleRefusal); the raw count of a 5 s clip (120) is refused before the clamp
+//   5. the sentences: the count and the rule are named; the pictures are never said to be changed
+//   6. the wiring, read from the two components: the send gate, the title and hint, the chip call and its disable, the rack's
+//      sampling call and its return, the refusal note; and the mutants of those sources, each of which must be caught
+//   7. the lib mutants: the lib rebuilt with the activation back on the store's raw "V", the empty mode mapped to VG, the chip
+//      decision ignoring the count, the sampling decision never refusing; each must fail the value pins
 //
 // Exit code 0 = every check passed. No browser, no GPU: the rule is run from the module the Studio bundles.
 import { createRequire } from "node:module";
@@ -26,36 +31,51 @@ const root = path.resolve(import.meta.dirname, "..", "..");
 const frontend = path.join(root, "frontend");
 const require = createRequire(path.join(frontend, "package.json"));
 const esbuild = require("esbuild");
-
-const out = path.join(root, "Temp", `h3ControlClipProbe.${process.pid}.bundle.mjs`);
+const libPath = path.join(frontend, "src", "lib", "h3ControlClip.ts");
 fs.mkdirSync(path.join(root, "Temp"), { recursive: true });
-process.on("exit", () => {
-  try {
-    fs.rmSync(out, { force: true });
-  } catch {
-    /* already gone */
-  }
-});
 
-await esbuild.build({
-  stdin: {
-    contents: [
-      'export * from "@/lib/clipLength";',
-      'export * from "@/lib/conditioning";',
-      'export * from "@/lib/h3ControlClip";',
-    ].join("\n"),
-    resolveDir: path.join(frontend, "src"),
-    loader: "ts",
-  },
+const bundleOptions = {
   bundle: true,
   platform: "node",
   format: "esm",
   alias: { "@": path.join(frontend, "src") },
   nodePaths: [path.join(frontend, "node_modules")],
-  outfile: out,
   logLevel: "silent",
+};
+
+// bundles the given lib source (a path) with the Studio's own clip and conditioning modules, and imports it
+let counter = 0;
+async function loadLib(sourcePath) {
+  counter += 1;
+  const out = path.join(root, "Temp", `h3ControlClipProbe.${process.pid}.${counter}.bundle.mjs`);
+  await esbuild.build({
+    ...bundleOptions,
+    stdin: {
+      contents: [
+        `export * from ${JSON.stringify(sourcePath)};`,
+        'export * from "@/lib/clipLength";',
+        'export * from "@/lib/conditioning";',
+      ].join("\n"),
+      resolveDir: path.join(frontend, "src"),
+      loader: "ts",
+    },
+    outfile: out,
+  });
+  try {
+    return await import(pathToFileURL(out).href + `?t=${Date.now()}`);
+  } finally {
+    fs.rmSync(out, { force: true });
+  }
+}
+
+process.on("exit", () => {
+  for (const name of fs.readdirSync(path.join(root, "Temp"))) {
+    if (name.startsWith("h3ControlClipProbe.") && name.endsWith(".bundle.mjs")) fs.rmSync(path.join(root, "Temp", name), { force: true });
+    if (name.startsWith("h3ControlClipMutant.") && name.endsWith(".ts")) fs.rmSync(path.join(root, "Temp", name), { force: true });
+  }
 });
-const lib = await import(pathToFileURL(out).href + `?t=${Date.now()}`);
+
+const lib = await loadLib(libPath);
 
 let failures = 0;
 function check(name, ok, detail = "") {
@@ -81,22 +101,53 @@ check("the counts inside the cap are 5, 22, 39, 56", show(lib.H3_CONTROL_PICTURE
   show(lib.H3_CONTROL_PICTURE_COUNTS));
 const accepted = [];
 for (let n = -2; n <= 200; n += 1) if (lib.isH3ControlPictureCount(n)) accepted.push(n);
-check("over 0 to 200, the rule accepts exactly the counts 5 + 17n within the cap", show(accepted) === show([5, 22, 39, 56]),
+check("over -2 to 200, the rule accepts exactly the counts 5 + 17n within the cap", show(accepted) === show([5, 22, 39, 56]),
   show(accepted));
 check("a count one over the cap (65) and a count on the lattice over it (73) are refused",
   !lib.isH3ControlPictureCount(65) && !lib.isH3ControlPictureCount(73));
 check("a fractional count is refused", !lib.isH3ControlPictureCount(22.5));
 
-// --- 2. the activation -------------------------------------------------------------------------------------------
-console.log("== activation ==");
-check("FastH3 under V with a clip is constrained", lib.h3ControlVideoActive("h3_fasth3_omni", "V", true) === true);
-check("FL2VA under V with a clip is constrained", lib.h3ControlVideoActive("h3_fl2va", "V", true) === true);
-check("Eros under VG (its masked default) is not constrained: the gateway does not count VG",
-  lib.h3ControlVideoActive("h3_eros", "VG", true) === false);
-check("FastH3 under VG is not constrained", lib.h3ControlVideoActive("h3_fasth3_omni", "VG", true) === false);
-check("no clip held is not constrained", lib.h3ControlVideoActive("h3_fasth3_omni", "V", false) === false);
-check("a non-H3 family under V is not constrained", lib.h3ControlVideoActive("ltx25_distilled", "V", true) === false);
-check("an empty family is not constrained", lib.h3ControlVideoActive(null, "V", true) === false);
+// --- 2. the activation, as the wire sends it -------------------------------------------------------------------
+// the pins below are the value checks; they run on the real lib here and on every lib mutant in section 7
+function libPins(l) {
+  return [
+    ["FastH3 under V with a clip is constrained", l.h3ControlVideoActive("h3_fasth3_omni", "V", true) === true],
+    ["FL2VA under V with a clip is constrained", l.h3ControlVideoActive("h3_fl2va", "V", true) === true],
+    ["the empty mode is V on the wire: FastH3 with a clip and an empty mode is constrained (the No control case)",
+      l.h3ControlVideoActive("h3_fasth3_omni", "", true) === true],
+    ["an undefined mode is V on the wire: FL2VA with a clip is constrained", l.h3ControlVideoActive("h3_fl2va", undefined, true) === true],
+    ["Eros under VG (its masked default) is not constrained: the gateway does not count VG",
+      l.h3ControlVideoActive("h3_eros", "VG", true) === false],
+    ["FastH3 under VG is not constrained", l.h3ControlVideoActive("h3_fasth3_omni", "VG", true) === false],
+    ["no clip held is not constrained", l.h3ControlVideoActive("h3_fasth3_omni", "V", false) === false],
+    ["a non-H3 family under V is not constrained", l.h3ControlVideoActive("ltx25_distilled", "V", true) === false],
+    ["an empty family is not constrained", l.h3ControlVideoActive(null, "V", true) === false],
+    ["the wire mode is VG only for VG: VG, empty, V and null map to VG, V, V, V",
+      show([l.wireGuideMode("VG"), l.wireGuideMode(""), l.wireGuideMode("V"), l.wireGuideMode(null)]) === show(["VG", "V", "V", "V"])],
+    // the length chips: disabled only while a control video is held, and only on a count the rule does not take
+    ["the chip decision: held and 17 pictures is capped", l.h3ControlChipCapped(true, 17) === true],
+    ["the chip decision: held and 73 pictures is capped", l.h3ControlChipCapped(true, 73) === true],
+    ["the chip decision: held and 22 or 56 pictures is not capped", l.h3ControlChipCapped(true, 22) === false
+      && l.h3ControlChipCapped(true, 56) === false],
+    ["the chip decision: no control video is never capped", l.h3ControlChipCapped(false, 17) === false
+      && l.h3ControlChipCapped(false, 73) === false],
+    // the sampling decision: a clip sent as a counted control video is refused before the clamp, named by its count
+    ["the sampling decision refuses a 3 s clip on FastH3 under V (72 pictures)",
+      typeof l.h3ControlSampleRefusal("h3_fasth3_omni", "V", 3, 24) === "string"
+      && l.h3ControlSampleRefusal("h3_fasth3_omni", "V", 3, 24).includes("72 pictures")],
+    ["the sampling decision samples a 39-picture clip", l.h3ControlSampleRefusal("h3_fasth3_omni", "V", 39 / 24, 24) === null],
+    ["the sampling decision refuses a 5 s clip on FL2VA (120 pictures, before the clamp to 64)",
+      typeof l.h3ControlSampleRefusal("h3_fl2va", "V", 5, 24) === "string"
+      && l.h3ControlSampleRefusal("h3_fl2va", "V", 5, 24).includes("120 pictures")],
+    ["the sampling decision refuses on the empty mode (it is V on the wire)",
+      typeof l.h3ControlSampleRefusal("h3_fasth3_omni", "", 3, 24) === "string"],
+    ["the sampling decision samples Eros under VG (the gateway does not count it)", l.h3ControlSampleRefusal("h3_eros", "VG", 3, 24) === null],
+    ["the sampling decision samples a non-H3 family", l.h3ControlSampleRefusal("ltx25_distilled", "V", 3, 24) === null],
+  ];
+}
+
+console.log("== activation, chip and sampling by value ==");
+for (const [name, ok] of libPins(lib)) check(name, ok);
 
 // --- 3. the lengths on the H3 grid -------------------------------------------------------------------------------
 console.log("== lengths ==");
@@ -104,11 +155,11 @@ const h3Clip = { frame_step: 17, frame_offset: 5, fps: 24, min_frames: 5 };
 const seconds = [1, 2, 3, 4, 5];
 const frames = seconds.map((s) => lib.framesForSeconds(h3Clip, s));
 check("the H3 chips for 1 to 5 s are 22, 56, 73, 90, 124 frames", show(frames) === show([22, 56, 73, 90, 124]), show(frames));
-const offered = frames.filter((f) => lib.isH3ControlPictureCount(f));
+const offered = frames.filter((f) => !lib.h3ControlChipCapped(true, f));
 check("while a control video is held, the chips offered are 1 s and 2 s (22 and 56)", show(offered) === show([22, 56]),
   show(offered));
 
-// --- 4. the sampling guard ----------------------------------------------------------------------------------------
+// --- 4. the sampling guard, by its raw count --------------------------------------------------------------------
 console.log("== sampling ==");
 const raw5s = Math.round(5 * 24);
 check("the raw count of a 5 s clip is 120, off the rule", !lib.isH3ControlPictureCount(raw5s) && lib.h3ControlCountProblem(raw5s) !== null,
@@ -127,38 +178,45 @@ check("57 names the count and the rule", off.includes("57 pictures") && off.incl
 check("the sentence names the counts the rule takes", over.includes("5, 22, 39, 56"), over);
 check("the sentence never claims the pictures were changed", !/snap|changed for you|rounded/i.test(over), over);
 
-// --- 6. the wiring and the mutants ------------------------------------------------------------------------------
+// --- 6. the wiring and the source mutants ------------------------------------------------------------------------
 const deckPath = path.join(frontend, "src", "components", "inspector", "InspectorDeck.tsx");
 const rackPath = path.join(frontend, "src", "components", "inspector", "ConditioningRack.tsx");
-const deckSrc = fs.readFileSync(deckPath, "utf8");
-const rackSrc = fs.readFileSync(rackPath, "utf8");
+const normal = (s) => s.replace(/\r\n/g, "\n");
+const deckSrc = normal(fs.readFileSync(deckPath, "utf8"));
+const rackSrc = normal(fs.readFileSync(rackPath, "utf8"));
 
 const wiring = (deck, rack) => [
   ["the activation reads the rack's own guide mode (VG on the masked families stays unconstrained)",
     deck.includes("h3ControlVideoActive(family, rackMode, rackGuide.length > 0)")],
   ["the send gate blocks Generate on a held count the rule refuses", deck.includes("|| !runnable || controlProblem !== null;")],
   ["the Generate title names the problem", deck.includes(": (controlProblem ?? (imageMode ?")],
-  ["the hint line names the problem", deck.includes("controlProblem !== null\n      ? controlProblem")
-    || deck.includes("controlProblem !== null\r\n      ? controlProblem")],
-  ["the length chips are disabled when their count is off the rule", deck.includes("disabled={capped}")],
+  ["the hint line names the problem", deck.includes("controlProblem !== null\n      ? controlProblem")],
+  ["the length chip decision is the lib's", deck.includes("const capped = h3ControlChipCapped(controlVideoOn, option.frames);")],
+  ["the length chips are disabled when the lib says their count is off the rule", deck.includes("disabled={capped}")],
   ["the Length row says the rule while a control video is held", deck.includes("data-length-control-rule")],
-  ["the rack refuses to sample a clip whose count the rule refuses", rack.includes("h3ControlCountProblem(Math.round(seconds * (fps ?? 24)))")],
+  ["the rack's sampling decision is the lib's, on the mode the clip will carry",
+    rack.includes("h3ControlSampleRefusal(family, controlLetterFor(family), seconds, fps)")],
+  ["the rack returns on a refusal, so the refused clip is not sampled", /setClipRefusal\(problem\);\n\s*return;/.test(rack)],
   ["the rack shows the refusal", rack.includes("data-rack-clip-refusal")],
 ];
 
 console.log("== wiring ==");
 for (const [name, ok] of wiring(deckSrc, rackSrc)) check(name, ok);
 
-const mutants = [
+const sourceMutants = [
   ["M1 the send gate drops the rule", deckSrc, "|| !runnable || controlProblem !== null;", "|| !runnable;"],
   ["M2 the chips are not disabled", deckSrc, "disabled={capped}", "disabled={false}"],
   ["M3 the rack samples without the guard", rackSrc,
-    "h3ControlCountProblem(Math.round(seconds * (fps ?? 24)))", "null"],
+    "h3ControlSampleRefusal(family, controlLetterFor(family), seconds, fps)", "null"],
   ["M4 the activation ignores the mode", deckSrc, "h3ControlVideoActive(family, rackMode, rackGuide.length > 0)",
-    "h3ControlVideoActive(family, \"V\", rackGuide.length > 0)"],
+    'h3ControlVideoActive(family, "V", rackGuide.length > 0)'],
+  ["M5 the inspector's chip decision is bypassed", deckSrc, "const capped = h3ControlChipCapped(controlVideoOn, option.frames);",
+    "const capped = false;"],
+  ["M6 the sampling guard does not return (the refused clip is sampled anyway)", rackSrc,
+    "setClipRefusal(problem);\n        return;", "setClipRefusal(problem);"],
 ];
-console.log("== mutants ==");
-for (const [name, source, anchor, replacement] of mutants) {
+console.log("== source mutants ==");
+for (const [name, source, anchor, replacement] of sourceMutants) {
   const count = source.split(anchor).length - 1;
   if (count !== 1) {
     check(`${name}: the anchor is found once`, false, `found ${count} times`);
@@ -169,6 +227,33 @@ for (const [name, source, anchor, replacement] of mutants) {
   const rack = source === rackSrc ? mutated : rackSrc;
   const survived = wiring(deck, rack).every(([, ok]) => ok);
   check(`${name}: caught`, !survived);
+}
+
+// --- 7. the lib mutants: each lib, rebuilt with one change, must fail the value pins -------------------------------
+const libSrc = normal(fs.readFileSync(libPath, "utf8"));
+const libMutants = [
+  ["L1 the activation reads the store's raw V (the first form)", 'wireGuideMode(mode) === "V"', 'mode === "V"'],
+  ["L2 the wire mode maps the empty mode to VG", 'return mode === "VG" ? "VG" : "V";', 'return mode === "VG" || mode === "" ? "VG" : "V";'],
+  ["L3 the chip decision ignores the count", "return controlVideoOn && !isH3ControlPictureCount(frames);", "return controlVideoOn && false;"],
+  ["L4 the sampling decision never refuses", "  return h3ControlCountProblem(Math.round(seconds * (fps ?? 24)));", "  return null;"],
+];
+console.log("== lib mutants ==");
+for (const [name, anchor, replacement] of libMutants) {
+  const count = libSrc.split(anchor).length - 1;
+  if (count !== 1) {
+    check(`${name}: the anchor is found once`, false, `found ${count} times`);
+    continue;
+  }
+  counter += 1;
+  const mutantPath = path.join(root, "Temp", `h3ControlClipMutant.${process.pid}.${counter}.ts`);
+  fs.writeFileSync(mutantPath, libSrc.replace(anchor, replacement), "utf8");
+  try {
+    const mutantLib = await loadLib(mutantPath);
+    const survived = libPins(mutantLib).every(([, ok]) => ok);
+    check(`${name}: caught by the value pins`, !survived);
+  } finally {
+    fs.rmSync(mutantPath, { force: true });
+  }
 }
 
 console.log(failures === 0 ? "\nprobe_h3_control_clip: 0 failures" : `\nprobe_h3_control_clip: ${failures} failure(s)`);

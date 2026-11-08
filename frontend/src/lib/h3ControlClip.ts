@@ -16,11 +16,20 @@ import { H3_FRAME_OFFSET, H3_FRAME_STEP } from "@/lib/clipLength";
 export const H3_CONTROL_VIDEO_FAMILIES: ReadonlySet<string> = new Set(["h3_fl2va", "h3_eros", "h3_fasth3_omni"]);
 
 /**
- * True when a held clip goes to the engine as a control video the gateway counts: an H3 control family, a clip held, and the
- * V mode. The masked families default to VG (Z-676), which the gateway does not count, so it is not constrained here.
+ * The guide mode the wire sends for a held control clip (gateway.ts: "VG" only when the store says VG, otherwise "V" on
+ * these non-raw families, the empty mode included). The count rule follows the wire, not the store's raw letter.
+ */
+export function wireGuideMode(mode: string | null | undefined): "V" | "VG" {
+  return mode === "VG" ? "VG" : "V";
+}
+
+/**
+ * True when a held clip goes to the engine as a control video the gateway counts: an H3 control family, a clip held, and a
+ * mode the wire sends as V (any mode but VG; the empty mode is V on the wire). The masked families default to VG (Z-676),
+ * which the gateway does not count, so they are not constrained here.
  */
 export function h3ControlVideoActive(family: string | null | undefined, mode: string | null | undefined, held: boolean): boolean {
-  return held && typeof family === "string" && H3_CONTROL_VIDEO_FAMILIES.has(family) && mode === "V";
+  return held && typeof family === "string" && H3_CONTROL_VIDEO_FAMILIES.has(family) && wireGuideMode(mode) === "V";
 }
 
 /** True when `count` pictures is a control video the gateway takes: 5 + 17n, at least 5, at most the picture cap. */
@@ -42,4 +51,23 @@ export function h3ControlCountProblem(count: number): string | null {
   const why = count > MAX_GUIDE_FRAMES ? `is over the ${MAX_GUIDE_FRAMES}-picture cap` : "is not on the 5 + 17n rule";
   return `A control video on this family takes 5 + 17n pictures (${H3_CONTROL_PICTURE_COUNTS.join(", ")} within ${MAX_GUIDE_FRAMES}); `
     + `${count} pictures ${why}. Pick a length the rule takes (1 or 2 s), or remove the control clip.`;
+}
+
+/** The length chip decision: while a control video is held, a chip whose count the rule does not take is disabled. */
+export function h3ControlChipCapped(controlVideoOn: boolean, frames: number): boolean {
+  return controlVideoOn && !isH3ControlPictureCount(frames);
+}
+
+/**
+ * The sampling decision: the sentence to show instead of sampling a clip of `seconds` at `fps`, or null to sample it. Only a
+ * clip that will be sent as a control video the gateway counts is refused; the count is the one the rack would sample.
+ */
+export function h3ControlSampleRefusal(
+  family: string | null | undefined,
+  mode: string | null | undefined,
+  seconds: number,
+  fps: number | null | undefined,
+): string | null {
+  if (!h3ControlVideoActive(family, mode, true)) return null;
+  return h3ControlCountProblem(Math.round(seconds * (fps ?? 24)));
 }

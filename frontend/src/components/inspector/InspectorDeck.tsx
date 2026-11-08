@@ -125,7 +125,7 @@ import {
 import { useComposerStore } from "@/store/useComposerStore";
 import { useLoraStore } from "@/store/useLoraStore";
 import { useRackStore } from "@/store/useRackStore";
-import { H3_CONTROL_PICTURE_COUNTS, h3ControlCountProblem, h3ControlVideoActive, isH3ControlPictureCount } from "@/lib/h3ControlClip";
+import { H3_CONTROL_PICTURE_COUNTS, h3ControlChipCapped, h3ControlCountProblem, h3ControlVideoActive } from "@/lib/h3ControlClip";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import { useEngineStore } from "@/store/useEngineStore";
 import { useShellStore } from "@/store/useShellStore";
@@ -1715,7 +1715,7 @@ export function InspectorDeck({
                 {clipOptions(clip, family).map((option) => {
                   const active = option.frames === snappedFrames;
                   // Z-682: a held control video takes only the counts the rule takes; the others are named, not offered
-                  const capped = controlVideoOn && !isH3ControlPictureCount(option.frames);
+                  const capped = h3ControlChipCapped(controlVideoOn, option.frames);
                   return (
                     <button
                       key={option.frames}
