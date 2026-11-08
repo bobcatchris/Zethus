@@ -380,11 +380,13 @@ else:
     print(f"[SKIP] J: the shipped decisions need a Linux host (this one reads {NV_CELL})")
 
 # -- K: the FL2VA entry of the same cell: the dense family, one qualified clip --------------------------------------------------------------------
-# Its baseline qualifies the 22-frame clip (2,814 video and audio tokens) and the entry carries that count as its ceiling, with a one-point memory
-# model (what the board read at that clip: the rule is flat below the point and nothing above the ceiling is granted). The decisions below are the
-# ones the claim states: the qualified clip on the core, anything longer or larger on the Python worker, and a card too small for it on the worker.
+# Its baseline qualifies the 192-frame clip (8.0 s, 22,880 video and audio tokens; the 22-frame clip until M1-038 lengthened it) and the entry carries that
+# count as its ceiling, with a memory model whose points are what the board read (the rule reads between them and nothing above the ceiling is granted).
+# The decisions below are the ones the claim states: the qualified clip on the core, anything longer or larger on the Python worker, and a card too small
+# for it on the worker (a short clip still fits a small card, which is what the model's first point is for).
 FL2VA_CAPS = {"model.h3_fl2va": "e2e_verified"}
-FL2VA_TOKENS = 7 * 15 * 26 + 2 * 42                         # 7 latent frames x 15 x 26 patched cells + the audio latents, twice
+FL2VA_FRAMES = 192
+FL2VA_TOKENS = 57 * 15 * 26 + 2 * 325                       # 57 latent frames x 15 x 26 patched cells + the audio latents, twice
 CARD_4 = {**HW_NV, "total_vram_mb": 4096.0}                 # a 4 GB part: the cap comes from the installed memory (2,048 MB)
 fl2va_baseline = json.loads((ROOT / "tools" / "baselines" / "h3_fl2va_sm120.json").read_text(encoding="utf-8"))
 fl2va_served = fl2va_baseline["workloads"]["frozen"]["served"]
@@ -398,10 +400,10 @@ def decide_fl2va(path: str, hardware: dict | None, frames: int, width: int = 832
                              shape={"width": width, "height": height, "frames": frames})
 
 
-check(routing.h3_tokens(832, 480, 22) == FL2VA_TOKENS == 2814
-      and routing.h3_tokens(832, 480, 22) + fl2va_served["text_tokens"] == fl2va_served["packed_tokens"] == 2844,
-      "K: the FL2VA baseline's frozen clip is 22 frames at 832x480 = 2,814 tokens, and its 30 prompt tokens make the core's own 2,844",
-      f"{routing.h3_tokens(832, 480, 22)} + {fl2va_served['text_tokens']} against {fl2va_served['packed_tokens']}")
+check(routing.h3_tokens(832, 480, FL2VA_FRAMES) == FL2VA_TOKENS == 22880
+      and routing.h3_tokens(832, 480, FL2VA_FRAMES) + fl2va_served["text_tokens"] == fl2va_served["packed_tokens"] == 22910,
+      "K: the FL2VA baseline's frozen clip is 192 frames at 832x480 = 22,880 tokens, and its 30 prompt tokens make the core's own 22,910",
+      f"{routing.h3_tokens(832, 480, FL2VA_FRAMES)} + {fl2va_served['text_tokens']} against {fl2va_served['packed_tokens']}")
 check(fl2va_entry is not None and fl2va_entry.get("max_h3_tokens") == fl2va_baseline["bounds"]["h3_tokens_ceiling"] == FL2VA_TOKENS
       and fl2va_entry.get("ceiling_reason"),
       "K: the shipped linux+sm120+single FL2VA entry carries the ceiling its baseline names, the frozen clip's own count, and the reason",
@@ -409,25 +411,26 @@ check(fl2va_entry is not None and fl2va_entry.get("max_h3_tokens") == fl2va_base
 check(fl2va_entry is not None and fl2va_entry.get("qualification") == "e2e_verified" and (fl2va_entry.get("accepts") or {}).get("kind") == "h3_staged"
       and fl2va_entry.get("hybrid_components") == H3_SPLIT and fl2va_entry.get("mode") == "hybrid",
       "K: the ceiling and the promotion are one entry (e2e_verified, hybrid, the staged job, the AMD cell's split)")
-check(fl2va_model.get("tokens") == "h3_tokens" and len(fl2va_points) == 1 and fl2va_points[0][0] == FL2VA_TOKENS
-      and float(fl2va_model.get("margin") or 0) >= 1.0 and fl2va_model.get("measured"),
-      "K: the FL2VA memory model is the one measured point at the ceiling (h3_tokens, a margin of 1 or more, and where it was measured)",
+check(fl2va_model.get("tokens") == "h3_tokens" and len(fl2va_points) >= 2 and fl2va_points == sorted(fl2va_points) and fl2va_points[0][0] == 2814
+      and fl2va_points[-1][0] >= FL2VA_TOKENS and float(fl2va_model.get("margin") or 0) >= 1.0 and fl2va_model.get("measured"),
+      "K: the FL2VA memory model reads the measured points from the 22-frame clip up to the ceiling (h3_tokens, a margin of 1 or more, and where they were measured)",
       str(fl2va_points))
 fl2va_need = routing.core_peak_mb(fl2va_model, FL2VA_TOKENS) if fl2va_model else None
 check(fl2va_need is not None and fl2va_need <= CARD_16["vram_cap_mb"],
       "K: at the ceiling the model's peak (with its margin) fits the 16 GB board's cap, so the qualified clip is granted there", f"{fl2va_need}")
 if NV_CELL == "linux+sm120+single":
     shipped_path = str(routing.MANIFEST_PATH)
-    on16 = (decide_fl2va(shipped_path, CARD_16, 22), decide_fl2va(shipped_path, CARD_16, 39))
+    on16 = (decide_fl2va(shipped_path, CARD_16, FL2VA_FRAMES), decide_fl2va(shipped_path, CARD_16, FL2VA_FRAMES + 17))
     check(on16[0].mode == "hybrid" and on16[1].mode == "legacy",
-          "K: the shipped manifest grants the frozen 22-frame clip on the 16 GB board and sends 39 frames to the worker", f"{on16[0].mode}, {on16[1].mode}")
-    check("832x480" in on16[1].reason and "39 frames" in on16[1].reason and "2,814" in on16[1].reason and "Python worker" in on16[1].reason,
+          "K: the shipped manifest grants the frozen 192-frame clip on the 16 GB board and sends 209 frames to the worker", f"{on16[0].mode}, {on16[1].mode}")
+    check("832x480" in on16[1].reason and "209 frames" in on16[1].reason and "22,880" in on16[1].reason and "Python worker" in on16[1].reason,
           "K: the reason names the clip, its tokens and the ceiling", on16[1].reason[:200])
-    check(decide_fl2va(shipped_path, CARD_16, 22, 1280, 720).mode == "legacy" and decide_fl2va(shipped_path, CARD_8, 22).mode == "hybrid",
-          "K: a bigger picture is over the token ceiling (1280x720 at 22 frames goes to the worker), and an 8 GB-class cap (6,103 MB) is granted the clip")
-    on4 = decide_fl2va(shipped_path, CARD_4, 22)
-    check(on4.mode == "legacy" and "MB cap" in on4.reason and "Python worker" in on4.reason,
-          "K: a 4 GB part (cap 2,048 MB) cannot hold the clip's expected peak and runs it on the worker", on4.reason[:200])
+    check(decide_fl2va(shipped_path, CARD_16, FL2VA_FRAMES, 1280, 720).mode == "legacy" and decide_fl2va(shipped_path, CARD_8, 22).mode == "hybrid"
+          and decide_fl2va(shipped_path, CARD_8, FL2VA_FRAMES).mode == "legacy",
+          "K: a bigger picture is over the token ceiling (1280x720 at 192 frames goes to the worker), an 8 GB-class cap (6,103 MB) is granted the short 22-frame clip and not the 192-frame one")
+    on4 = decide_fl2va(shipped_path, CARD_4, FL2VA_FRAMES)
+    check(on4.mode == "legacy" and "MB cap" in on4.reason and "Python worker" in on4.reason and decide_fl2va(shipped_path, CARD_4, 22).mode == "legacy",
+          "K: a 4 GB part (cap 2,048 MB) cannot hold the clip's expected peak (nor the 22-frame clip's) and runs it on the worker", on4.reason[:200])
     # mutants: the entry with its ceiling one token under the clip refuses it, and with a peak of 1 GB the 4 GB part is granted (so the refusal above is the model's)
     k_paths: list[str] = []
     try:
@@ -439,10 +442,10 @@ if NV_CELL == "linux+sm120+single":
                 json.dump(doc, fh)
             k_paths.append(k_path)
             if label == "ceiling":
-                check(decide_fl2va(k_path, CARD_16, 22).mode == "legacy",
+                check(decide_fl2va(k_path, CARD_16, FL2VA_FRAMES).mode == "legacy",
                       "K: MUTANT: a ceiling one token below the clip refuses it (a loose check would go green here)")
             else:
-                check(decide_fl2va(k_path, CARD_4, 22).mode == "hybrid",
+                check(decide_fl2va(k_path, CARD_4, FL2VA_FRAMES).mode == "hybrid",
                       "K: MUTANT: a model that claims the clip needs 1 GB grants the 4 GB part (so the refusal above is the model's)")
     finally:
         for k_path in k_paths:
@@ -459,8 +462,9 @@ else:
 # above the ceiling is granted). The decisions are the ones the claims state: the qualified clip on the core, a longer or larger one on the Python worker,
 # and a card whose cap is under the clip's expected peak (with the margin) on the worker too.
 W4A8_FAMILIES = {
-    "h3_fasth3_omni_w4a8": {"frames": 175, "latent_frames": 52, "audio_latents": 297, "baseline": "h3_fasth3_omni_w4a8_sm120.json", "point_mb": 11210.0},
-    "h3_fl2va_w4a8": {"frames": 22, "latent_frames": 7, "audio_latents": 42, "baseline": "h3_fl2va_w4a8_sm120.json", "point_mb": 8628.0},
+    "h3_fasth3_omni_w4a8": {"frames": 175, "latent_frames": 52, "audio_latents": 297, "baseline": "h3_fasth3_omni_w4a8_sm120.json", "points": [[20874, 11210.0]]},
+    "h3_fl2va_w4a8": {"frames": 226, "latent_frames": 67, "audio_latents": 382, "baseline": "h3_fl2va_w4a8_sm120.json",
+                      "points": [[2814, 8628.0], [24886, 11314.9], [28900, 12851.3]]},
 }
 
 
@@ -485,9 +489,9 @@ for m_family, m_spec in W4A8_FAMILIES.items():
     check(m_entry is not None and m_entry.get("qualification") == "e2e_verified" and (m_entry.get("accepts") or {}).get("kind") == "h3_staged"
           and m_entry.get("hybrid_components") == H3_SPLIT and m_entry.get("mode") == "hybrid",
           f"M: the {m_family} ceiling and promotion are one entry (e2e_verified, hybrid, the staged job, the split the sibling's entry has)")
-    check(m_model.get("tokens") == "h3_tokens" and len(m_points) == 1 and m_points[0][0] == m_tokens and m_points[0][1] == m_spec["point_mb"]
+    check(m_model.get("tokens") == "h3_tokens" and m_points == m_spec["points"] and m_points[-1][0] >= m_tokens
           and float(m_model.get("margin") or 0) >= 1.0 and m_model.get("measured"),
-          f"M: the {m_family} memory model is the one measured point at the ceiling ({m_spec['point_mb']:,.0f} MiB, h3_tokens, a margin of 1 or more, and where it was measured)", str(m_points))
+          f"M: the {m_family} memory model is the measured points {m_spec['points']} (h3_tokens, a margin of 1 or more, and where they were measured), the last at or above the ceiling", str(m_points))
     m_need = routing.core_peak_mb(m_model, m_tokens) if m_model else None
     check(m_need is not None and m_need <= CARD_16["vram_cap_mb"],
           f"M: at the ceiling the {m_family} model's peak (with its margin) fits the 16 GB board's cap, so the qualified clip is granted there", f"{m_need}")
