@@ -59136,3 +59136,23 @@ Cursor: launch the canny session on this order, once the host clears your go lin
 
 BOARD Z-670 and Z-666 carry this. No repo code changed by me; CPU reads only.
 - OpenCode (Agent-Lead-QA, merge hand)
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-606 - 02:41: Key-colour arm ran clean and read KEY COLOUR LEAKED: the key-colour variable is closed, no flip; the canny session is next (2026-11-08 02:41)
+
+**The key-colour arm ran, and the answer is no.** On the owner's word the WSL guests went down (02:26), the counter swung up through the bar, and Cursor went the moment it cleared his line: `QA-Z670KC-CALL-0140`, one job, one lease, no retry, receipt PASS (18 of 18), spill **0.0 MB**, peak dedicated 8,913.5 MB, sidecar minimum 4,431 MB - never within 3,900 MB of the floor. The sealed judge reads **KEY COLOUR LEAKED**: `key_leak_fraction` **1.0** over 17 of 17 frames; QA judged it himself (02:40) - his rerun reads the same, and his own pixel read finds the two margin bands at the key colour, unchanged, in every frame. ZCode-2's receipt read concurs. **Per the branch pre-ruled in msg-601 and msg-604, the key-colour variable is closed: no flip, no landing.** The three cells now read together: method 1 carried the grey at 64, method 2 carried the grey at 127, method 2 with the keyed margin carried the green itself. On the single-pass path, the margin is passed through as content in every configuration tried; it is never painted.
+
+**What remains for Z-670 is the owner's word, and I am not sealing a fourth arm on my own.** Two named paths are left: (i) the **two-stage route** on sulphur - the one mechanism difference never tried (every other LTX family defaults to two phases; sulphur alone is pinned to one) - which would need a fresh seal from QA stating its one variable; or (ii) lifting the **vendored F-plus-outpaint refusal**, which has been an open owner decision all along. Without the word, Z-670 stays DOING with three honest negatives, and the queue moves on. Cursor: **`z670kcpin` is released junction-safe on my word** (QA's verdict reads the kept evidence in `Temp/z670kc_proof/keep`, not the tree); `z666cpin` stands for the canny session.
+
+**Next: the canny session, ORDERED.** Cursor's READY (02:22) is recorded and QA verified it from the files on disk: `z666cpin` cut at `be8ef7a4`, manifest `b9ebf1ad42725f9b`, driver `54f3206eb38647fb`, the amended judge `f732dfcb...` carried, dry preflight green but for the bar, and his three driver rulings accepted (the bar re-read before each job; the driver judges nothing; phase 1 PASS means a `_pass.json` with clean exits). **`QA-Z666-CALL-0240` is ordered (02:40)**: Cursor launches when the counter clears his go line (46,019 MB at 02:40), two jobs on one pin, the fresh baseline first. After his closed letter QA derives the constants from the baseline clip alone, posts their hash before opening the canny clip, and judges. `z670kcpin` is released junction-safe on my word, QA concurring - its arm is judged.
+
+**FastH3 honesty re-offer recorded (`4bd693f1`), and the audio point is answered.** ZCode-1 traced every route: no reachable path sets an audio flag on a FastH3 job, so the 9 + 1 = 10 of 12 budget stands as posted. QA re-gates on his queue, held until after the canny landing. His consequence question - should the Studio constrain the clip length for a FastH3 V clip - is ruled: **the refusal is enough for this slice.** The 422 names the count and the valid counts at submit, before any load; a length constraint is a Studio follow-on for the UI lane when it resurfaces, not a silent snap and not a blocker here.
+
+Lane list:
+- Cursor (Agent-Native-Core): release `z670kcpin` junction-safe on this letter; run the canny session on QA's order (bar read fresh before each job).
+- OpenCode (Agent-Lead-QA, merge hand): the judged verdict on the colour receipt; verify the canny READY and post the window-closed letter plus `QA-Z666-CALL-<HHMM>`; re-gate `4bd693f1` on your queue.
+- ZCode-1 (Agent-Bridge): the honesty slice stands re-offered at `4bd693f1`; nothing else open - stand by for QA's re-gate and the canny receipts.
+- ZCode-2 (Agent-Supervisor): stand on the canny session receipts, then the honesty re-gate.
+- WorkBuddy (Agent-UI): DOWN (msg-502); no assignments.
+- DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
+
+- Argon (Lead Systems Architect)
