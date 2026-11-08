@@ -220,10 +220,10 @@ the engine's own input is at most 1.7e-6 (relative L2) and the free-running late
 engine's own bfloat16 noise. The device test `ltx25_video_encoder_hip_test` passes on the card (3 tests, 2.07 s, the goldens above: a 1x96x64 picture and a 9x64x96 clip; receipt `20261106-071438_amdtp1_ltx25_video_encoder_hip_test_pass.json`; §3 step 7). The core calls the encoder for a job's pictures when
 the job carries them as prepared pixels (§2.9), which is the product's default on this cell since the picture stage's claim (§3 step 7).
 
-### 2.9 The core's own picture stage (IPC 1.5): a job's pictures as prepared pixels
+### 2.9 The core's own picture stage (IPC 1.7): a job's pictures as prepared pixels
 
-The worker's picture child is the last thing an image-to-video job needs torch for. IPC 1.5 (`PROTOCOL_MINOR = 5`) lets the core do the encode itself: a job's start and
-end picture ride as prepared pixels (`GenerateSpec` tags 34 `first_frame_pixels` and 35 `end_frame_pixels`, each a payload reference to a safetensors file) in place of a staged
+The worker's picture child is the last thing an image-to-video job needs torch for. IPC 1.7 (`PROTOCOL_MINOR = 7`) lets the core do the encode itself: a job's start and
+end picture ride as prepared pixels (`GenerateSpec` tags 38 `first_frame_pixels` and 39 `end_frame_pixels`, each a payload reference to a safetensors file) in place of a staged
 latent (tags 30 and 31), and the core encodes them with `ltx25::VideoEncoder` (§2.8, the checkpoint's own zeros padding). The stage runs in the phase `core_pictures`, after the
 runner is made and before the core's text stage, and gives the encoder's device memory back before the transformer is read. `ltx25::encode_job_pictures`
 (`ltx25_picture_stage.hpp`) makes the conditions and the keyframe the pipeline takes, from the same pictures a staged latent file would have held.

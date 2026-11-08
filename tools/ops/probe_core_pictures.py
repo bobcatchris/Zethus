@@ -1,4 +1,4 @@
-"""The gateway's half of the core's own picture stage (capability ltx.picture_encode, IPC 1.5), on the CPU with no model, no card and no core.
+"""The gateway's half of the core's own picture stage (capability ltx.picture_encode, IPC 1.7), on the CPU with no model, no card and no core.
 
 The core encodes a job's pictures itself (native/core: ltx25::encode_job_pictures, the video VAE encoder with the checkpoint's own padding) from prepared pixels, so the
 gateway no longer starts a child that holds an encoder. What stays here is image work (``app/engine/picture_pixels.py``: upright, RGB, resized as the engine resizes,

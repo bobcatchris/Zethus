@@ -227,7 +227,7 @@ python native/tools/gateway_session/linux_cell_session.py --baseline tools/basel
 # add --use-repo-tables to judge the claims in native/qualification/stages/ltx_{first,last}_frame_cuda.json (they are committed); without it the session makes session-local stage claims
 ```
 
-The pictures have a second route (IPC 1.5, `docs/AMD_LINUX_CELL.md` §2.9): the gateway prepares them as pixels and the core encodes them itself, `ltx.picture_encode`. Its plan is
+The pictures have a second route (IPC 1.7, `docs/AMD_LINUX_CELL.md` §2.9): the gateway prepares them as pixels and the core encodes them itself, `ltx.picture_encode`. Its plan is
 `tools/baselines/ltx25_i2v_pixels_sm120_v1.json` (the same eight jobs, `"picture_route": "core"`, `"stage_claims": ["ltx.picture_encode"]`), judged by the same group 11 on other facts (the
 core's own `core_pictures` line and receipt, pixel files in place of cache entries, a cache that holds nothing after the session). Its references are the harness with
 `ZETHUS_TEST_LTX_FIRST_FRAME_PIXELS` and `ZETHUS_TEST_LTX_END_FRAME_PIXELS` in place of the latents, the files made with `python tools/ops/make_picture_pixels.py <picture> --size 832x512 --out

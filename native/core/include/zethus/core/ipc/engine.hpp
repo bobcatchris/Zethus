@@ -236,7 +236,7 @@ inline constexpr std::string_view kLastFrameStageName = "ltx.last_frame";
 // Whether the core guides the last frame of `family`'s clips with a staged picture (the same families as the first frame's).
 bool has_core_last_frame_stage(std::string_view family);
 
-// IPC 1.5: the name of the core's own picture encoder, as the capability it advertises and as the name a claim for it carries (a file of the claims
+// IPC 1.7: the name of the core's own picture encoder, as the capability it advertises and as the name a claim for it carries (a file of the claims
 // directory's `stages` directory). A job of a family that has it may carry a picture (`image_start`, `image_end`) as prepared pixels (`first_frame_pixels`,
 // `end_frame_pixels`: the path of a file of float32 pixels at each stage's size, ltx25::read_staged_pixels) instead of its staged latent: the core encodes them
 // with its own video VAE encoder (ltx25::encode_job_pictures) under the phase "core_pictures", before the text stage, and then holds the clip at them exactly

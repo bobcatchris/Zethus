@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The fixture that ties the gateway's pixel file to the core's reader: a tiny pixels file written by the gateway's own writer.
 
-A job's start or end picture reaches the core's own video VAE encoder as a safetensors file (IPC 1.5): float32 ``stage_1`` [1, h/2, w/2, 3] and ``stage_2``
+A job's start or end picture reaches the core's own video VAE encoder as a safetensors file (IPC 1.7): float32 ``stage_1`` [1, h/2, w/2, 3] and ``stage_2``
 [1, h, w, 3], channels last, values level / 127.5 - 1. ``backend/app/engine/picture_pixels.write_picture_pixels`` writes it; ``read_staged_pixels``
 (native/core/include/zethus/core/ltx25_picture_stage.hpp) reads it. Each side has its own tests, and the core's tests write their files with the core's
 own helper, so nothing but this file says that the two agree on the bytes: the header's key order and offsets, the dtype name, the axis order, the row-major

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare a picture as the core's picture stage takes it (IPC 1.5): both stages' pixels in one safetensors file. Torch-free (Pillow and numpy).
+"""Prepare a picture as the core's picture stage takes it (IPC 1.7): both stages' pixels in one safetensors file. Torch-free (Pillow and numpy).
 
 The file is what the gateway stages for a job's start or end picture (``first_frame_pixels`` / ``end_frame_pixels``) and what the direct-drive harness reads
 (``ZETHUS_TEST_LTX_FIRST_FRAME_PIXELS`` / ``ZETHUS_TEST_LTX_END_FRAME_PIXELS``): float32 ``stage_1`` [1, h/2, w/2, 3] and ``stage_2`` [1, h, w, 3], channels last, values
@@ -27,7 +27,7 @@ sys.path.insert(0, str(ROOT / "backend"))
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Prepare a picture as pixels for the core's picture stage (IPC 1.5).")
+    parser = argparse.ArgumentParser(description="Prepare a picture as pixels for the core's picture stage (IPC 1.7).")
     parser.add_argument("picture", help="the picture file")
     parser.add_argument("--size", required=True, help="the served size, WIDTHxHEIGHT, a multiple of 64 on both sides")
     parser.add_argument("--out", required=True, help="the safetensors file to write")

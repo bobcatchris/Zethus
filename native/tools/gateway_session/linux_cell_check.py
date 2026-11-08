@@ -184,7 +184,7 @@ CORE_GENERATE = re.compile(r"^\[core\] GENERATE (\S+) model '([^']*)'")
 CORE_EXIT = re.compile(r"^\[core\] job (\S+) exit kind=(\w+)(.*)$")
 CORE_MEM = re.compile(r"^\[core\] job (\S+) device_memory (\{.*\})\s*$")
 CORE_TEXT = re.compile(r"^\[core\] job (\S+) core_text tokens=(\d+) ids_sha256=([0-9a-f]{64}) layers_s=([\d.]+) load_s=([\d.]+) total_s=([\d.]+)\s*$")
-# the core's own picture stage (IPC 1.5): one line a job that carried its pictures as pixels (ipc_engine.cpp, run_family)
+# the core's own picture stage (IPC 1.7): one line a job that carried its pictures as pixels (ipc_engine.cpp, run_family)
 CORE_PICTURES = re.compile(r"^\[core\] job (\S+) core_pictures pictures=(\d+) activation=(f32|bf16) weight_bytes=(\d+) made_s=([\d.]+) total_s=([\d.]+)\s*$")
 KV = re.compile(r"(\w+)=([-+\d.eE]+)")
 
@@ -233,7 +233,7 @@ def parse_core_log(path: Path) -> dict:
             out["core_text"][m.group(1)] = {"tokens": int(m.group(2)), "ids_sha256": m.group(3), "layers_s": float(m.group(4)), "load_s": float(m.group(5)), "total_s": float(m.group(6))}
             continue
         m = CORE_PICTURES.match(line)
-        if m:   # the core's own picture stage (IPC 1.5): one line a job, how many pictures it encoded, in which type, at what weight, and the stage's seconds
+        if m:   # the core's own picture stage (IPC 1.7): one line a job, how many pictures it encoded, in which type, at what weight, and the stage's seconds
             out["core_pictures"][m.group(1)] = {"pictures": int(m.group(2)), "activation": m.group(3), "weight_bytes": int(m.group(4)), "made_s": float(m.group(5)),
                                                 "total_s": float(m.group(6))}
     out["open_control_at_end"] = len(open_control)
@@ -257,7 +257,7 @@ TEXT_IDS = re.compile(r"text conditioning ids: (\d+) ids, sha256 ([0-9a-f]{64})"
 RUN_LAYERS = re.compile(r"run (\d+): stage layers: int8 rows (\d+), decoded (\d+)")   # the form the run's linears were held in (the job result's ltx_layers)
 REF_FIRST_FILE = re.compile(r"first frame latent file: (\d+) bytes, sha256 ([0-9a-f]{64})")   # a direct drive given staged picture latents (ZETHUS_TEST_LTX_FIRST_FRAME_LATENT)
 REF_LAST_FILE = re.compile(r"last frame latent file: (\d+) bytes, sha256 ([0-9a-f]{64})")
-REF_FIRST_PIXELS = re.compile(r"first frame pixels file: (\d+) bytes, sha256 ([0-9a-f]{64})")   # a direct drive given prepared pixels (ZETHUS_TEST_LTX_FIRST_FRAME_PIXELS, IPC 1.5)
+REF_FIRST_PIXELS = re.compile(r"first frame pixels file: (\d+) bytes, sha256 ([0-9a-f]{64})")   # a direct drive given prepared pixels (ZETHUS_TEST_LTX_FIRST_FRAME_PIXELS, IPC 1.7)
 REF_LAST_PIXELS = re.compile(r"last frame pixels file: (\d+) bytes, sha256 ([0-9a-f]{64})")
 REF_CORE_PICTURES = re.compile(r"core pictures: (\d+) picture\(s\) encoded by the core's own video VAE encoder \((\w+) activations\), weights (\d+) MiB")
 REF_FIRST_HELD = re.compile(r"first frame: held at latent frame (\d+), strength ([-+\d.eE]+)")
@@ -443,7 +443,7 @@ def judge(legs: dict, session_dir: Path, references: dict[str, dict], reference_
     workloads = baseline.get("workloads") or {}
     picture_baseline = any((w or {}).get("pictures") for w in workloads.values())
     # The route a job's pictures take, which the baseline declares: "worker" (the default, and every baseline before the pixel route) is the gateway's picture stage, a worker
-    # child that encodes each picture and the core holding the staged latents (ltx.first_frame, ltx.last_frame); "core" (IPC 1.5) is the gateway preparing pixels and the
+    # child that encodes each picture and the core holding the staged latents (ltx.first_frame, ltx.last_frame); "core" (IPC 1.7) is the gateway preparing pixels and the
     # core encoding them itself (ltx.picture_encode). The receipts of the two say different things about where the latents came from.
     picture_route = str(baseline.get("picture_route") or "worker")
     core_pictures = picture_baseline and picture_route == "core"
@@ -687,7 +687,7 @@ def judge(legs: dict, session_dir: Path, references: dict[str, dict], reference_
                   json.dumps({k: st.get(k) for k in ("encoder_ms", "encoder_made_ms", "encoder_load_ms", "encoder_run_ms")}))
             # The pipeline's own clock (phase_ms.end_to_end) starts after the core's text stage, and phase_ms.text_encode is the pipeline's conditioning stage (the staged states
             # through the projection and the connector), which a staged job runs too: the stage has its own entry, and the reported prestage holds it.
-            # A job whose pictures the core encodes itself (IPC 1.5) has a second stage of the core's before the pipeline, phase core_pictures, which the reported prestage holds too.
+            # A job whose pictures the core encodes itself (IPC 1.7) has a second stage of the core's before the pipeline, phase core_pictures, which the reported prestage holds too.
             core_ms, stage_ms = float(dig(res, "phase_ms.core_text") or -1.0), float(st.get("encoder_ms") or 0.0)
             pictures_ms = float(dig(res, "phase_ms.core_pictures") or 0.0)
             prestage_parts = core_ms + pictures_ms + float(dig(res, "phase_ms.cold_load") or 0.0) + float(dig(res, "phase_ms.text_encode") or 0.0)
@@ -970,7 +970,7 @@ def judge(legs: dict, session_dir: Path, references: dict[str, dict], reference_
                     continue
                 stage_rec, held = stage_rec or {}, held or {}
                 if core_pictures:
-                    # The core's own picture stage (IPC 1.5): the gateway prepared the picture as pixels, the core encoded them, and nothing was staged as a latent or cached.
+                    # The core's own picture stage (IPC 1.7): the gateway prepared the picture as pixels, the core encoded them, and nothing was staged as a latent or cached.
                     want_frame = 0 if role == "first" else frames_out - 1
                     got_frame = held.get("held_at_latent_frame") if role == "first" else held.get("guided_at_pixel_frame")
                     what = "held the clip's first frame at latent frame 0" if role == "first" else "guided the clip with the last picture at the clip's last pixel frame"
@@ -2782,7 +2782,7 @@ def self_test() -> int:
                         print(f"  NOT CAUGHT: {name} (wanted a failed check naming '{needle}'; failed: {[c['name'][:50] for c in verdict2.failed][:4]})")
                     else:
                         print(f"  caught: {name}")
-            # ---- the pixel route (IPC 1.5: the gateway prepares each picture as pixels and the core encodes them itself): the clean sessions, then each way the record would
+            # ---- the pixel route (IPC 1.7: the gateway prepares each picture as pixels and the core encodes them itself): the clean sessions, then each way the record would
             # not prove that the core did, that nothing was staged, or that the direct drive was given the same pixels
             def pixel_session(d):
                 return synthetic(d, pictures=True, picture_route="core")

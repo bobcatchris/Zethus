@@ -187,7 +187,7 @@ ADDED_STAGE_CLAIMS: dict[str, dict[str, str]] = {
                           "last picture is 19,552 stage-2 tokens and runs on the worker), the picture's ENCODE is the picture stage's claim (ltx.picture_encode; ZETHUS_PICTURE_CORE=0 keeps it in the worker's child), strength 1 only, W8A16, no "
                           "memory_verified (the spill rule is amdgpu's evicted-VRAM figure and the rung is the owner's to ratify); AMD TP1 lane, Radeon RX 9070 XT, receipts "
                           "20261105-220639_amdtp1_linux_cell_check_pass.json (these claims) and 20261105-215353_amdtp1_linux_cell_check_pass.json (session-local claims)",
-        "ltx.picture_encode": "the core's HIP backend encoding a job's first and/or last picture itself (IPC 1.5: the gateway sends prepared pixels, the core runs the video VAE's encoder with the "
+        "ltx.picture_encode": "the core's HIP backend encoding a job's first and/or last picture itself (IPC 1.7: the gateway sends prepared pixels, the core runs the video VAE's encoder with the "
                               "checkpoint's own zeros padding) for the LTX 2.5 families - the product's default route for a job with a picture on this cell once this claim is committed "
                               "(ZETHUS_PICTURE_CORE=0 keeps the encode in the worker's child, =1 forces the stage at any state), e2e_verified only: 65, 121 and 361 frames at 832x512 (up to the "
                               "route's ceiling of 19,136 stage-2 tokens), first frame 34.7 to 35.1 dB and last frame 23.5 and 26.0 dB against the picture (bars 30 and 20), the stage 0.43 s for one "

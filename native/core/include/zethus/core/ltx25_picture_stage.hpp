@@ -1,4 +1,4 @@
-// The core's own picture stage (IPC 1.5): the LTX 2.5 video VAE's encoder (ltx25_video_encoder.hpp) over the pictures a job carries, as the text stage is the Gemma 4
+// The core's own picture stage (IPC 1.7): the LTX 2.5 video VAE's encoder (ltx25_video_encoder.hpp) over the pictures a job carries, as the text stage is the Gemma 4
 // encoder over the prompt's ids. The gateway no longer needs a torch child to turn a picture into a latent: it prepares the picture's PIXELS at the two stage sizes (the
 // engine's own resizing and cropping, which is image work, not model work) and the core encodes them with the checkpoint's own padding, on the job's context, after the
 // job's progress and cancel hooks exist. What comes out is the StagedPicture a gateway-staged latent file would have been read into (ltx25_pipeline.hpp), so the stages
