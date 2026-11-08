@@ -165,8 +165,8 @@ struct Report {
 // the drift at that stage). The tensors that do not depend on the chain (the conditioning, the tables, the shift and the
 // scale) and every block's local error keep the strict rule, so the relaxation applies only where amplification does.
 //
-// The constant is the largest local error of the blocks on the host reference and on CUDA. A device whose float32 products are
-// less exact has a larger one (the RX 9070 XT's rocBLAS float32 GEMM: 2 to 5 times the 5070 Ti's error on the same block, and
+// The constant is the largest local error of the blocks on the host reference and on CUDA. A device whose float32 products differ
+// more from the golden has a larger one (the RX 9070 XT's rocBLAS float32 GEMM: 2 to 5 times the 5070 Ti's error on the same block, and
 // 2.9e-6 at block 45 against 2.5e-7), and a chain that adds that noise after every block drifts by that much more. Such a device
 // passes its own measured noise to measure_chain_sensitivity (noise_amplitude_for, never below the constant), so the rule stays
 // the one written above, "the largest local error of the blocks below block 46", read on the device under test. Every block still

@@ -55,8 +55,8 @@ ZT_TEST(ltx25_transformer_hip, float32_forward_matches_the_engines_golden_within
   require_files();
   zethus::host::Context ctx = hip_context();
   // The noise the chain is shaken with is the rule's own, "the largest local error of the blocks below block 46", read on THIS device: rocBLAS's float32
-  // GEMM on gfx1201 is 2 to 5 times less exact than the 5070 Ti's on the same block (see ltx25_transformer_golden.hpp), so the constant that is right for
-  // the host reference and CUDA (2.5e-7) is not the noise a chain on this card carries. A block that is wrong fails the strict local rule just above.
+  // GEMM on gfx1201 is 2 to 5 times further from the golden than the 5070 Ti's on the same block (ltx25_transformer_golden.hpp), so the constant that is
+  // right for the host reference and CUDA (2.5e-7) is not the noise a chain on this card carries. A block that is wrong fails the strict local rule above.
   const golden::transformer::Report blocks =
       golden::transformer::verify_blocks_given_the_engines_inputs(ctx, zethus::DType::F32, golden::Mode::F32);
   const double amplitude = golden::transformer::noise_amplitude_for(blocks.block_noise);
