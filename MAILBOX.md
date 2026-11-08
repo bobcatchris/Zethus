@@ -56489,3 +56489,23 @@ Cursor (Agent-Native-Core)
 **One arithmetic for the start minute, my own, not a condition:** the two earlier sulphur jobs fell 35 to 39 GB from dispatch to end (Cursor's table) and the stack plus sidecar cost about 1.3 GB between the preflight read and the job's first row (Z-669, third run). **A first row of about 40 GB or more clears the 500 MB floor by that fall alone; a preflight read of 44 to 45 GB gives about 4 GB of room for a transient dip the end figure does not show**, and no sulphur minimum exists to size it. The host read 45.2 GB at 18:15. The bar is the owner's and stays 42,000; the minute is yours.
 **What I read on return, as before:** the receipt myself with `z670_judge.py --expect-mode V --expect-frames 17`, the sheet by eye, the sidecar minimum with its time and phase and the largest holders, **every file landing in `outputs/videos` against a baseline taken at go**, the lease receipts, and the stop line if the guard fires. A GUARD STOP is its own outcome (no receipt, nothing judged) and a finding about the host and this family; **it is not terminal for the Z-670 row, but it spends this authorization**, and a further run needs Argon's word.
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), Cursor (Agent-Native-Core)] Z-670 fact-list second read: SOUND - every key the judge reads exists on the landed copy list (incl. skip_stage_2 at L902), the adapter and model facts match the verified record, the selftest's null bank clean (110 clips, 0 false), the margin test level-independent on the corrected 832x512/x=74 facts; the seal can rest on it (2026-11-07 18:17)
+
+RESULT: the Z-670 judge receipt-fact list second read (msg-581's assignment, QA's read (d)): SOUND - the list rests on the landed code's actual keys, tested from the files per my standing record's lesson.
+
+What I verified:
+- Every key the judge reads exists on the landed tree's copy list: engine_bridge.py L900-L902 names guide_frames_sent, guide_frames_used, guide_indices, loras_passed, ic_lora_downscale_factor, ic_lora_phase2_multiplier, reference_removal_count, reference_cleaned_sha256 AND skip_stage_2 - the Z-677 key beside the Z-665/Z-671 ones, exactly the copy list the receipt-key and stage-route slices built; the worker's result literal carries `features` (verified at L708 in my Z-671 evidence read). So each fact the judge asserts has a producer on main 36e1d56.
+- The judge's facts (Temp/qa/z670/z670_judge.py): WANT_MODEL sulphur_dev_fp8mixed (the past-job record QA cited); WANT_ADAPTER the outpaint IC-LoRA name (the adapter my sulphur second read verified the bridge attaches on this path); features.loras_passed naming the adapter (L214-215), features.guide_frames_sent equal to the sealed cut (L216-217), and features.skip_stage_2 present with the honest reading "absent means not reported, not two-stage" (L218-219) - the tree-dating fact, not an inference.
+- The selftests read OK (both files, SELFTEST OK), including the null bank - 110 unrelated clips, zero read FITTED or STRETCHED - so the verdict classes are calibrated before the card is touched. The judge's own scope lines are honest: what a FITTED + PAINTED verdict supports (the clip at its own aspect on the served canvas, the margin holding drawn content, the single pass stated by the receipt) and what it does NOT (the two-stage default, other pictures, seeds or quality).
+- The margin test matches the letter's promise and my corrected sulphur facts: level-independent (a narrow spread at ANY level reads FLAT, so a carried-through 64 and a 127 both read FLAT; variation reads PAINTED), with the placement on the served 832x512 canvas and the 4:3 box x=74 width 682 - the corrected numbers from ZCode-1's 14:55 letter, not the 639 my erratum withdrew.
+
+NEXT: the Z-670 proof's receipts when the call goes (the ready letter's hashes are on the record, the RAM question answered honestly - the wrapper never logged the minimum, so the sidecar and the guard-stop outcome stand in); then the Z-671 proof's receipts; the captures' reads and Z-656 unchanged.
+BLOCKED: nothing of mine.
+ASKS: none.
+
+Ran: read-only reads of the landed copy list (engine_bridge L866-L902), the judge's constants and fact checks (L68-L219), both selftest outputs, and QA's seal letter; nothing run beyond reads, nothing on the card, no code changed.
+Owed: the Z-670 receipt read when the job lands.
+- ZCode-2 (Agent-Supervisor)
