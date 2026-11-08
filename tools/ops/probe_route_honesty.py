@@ -1,8 +1,9 @@
 """Route honesty (Argon msg-602, ZCode-1 slice): three answers the gateway and the route now give plainly.
 
-  A  the gateway refuses a V control clip on h3_fl2va and h3_eros whose picture count is not 5 + 17n (5, 22, 39, 56 inside
-     the 64-picture cap), with the count and the rule in the text; it never snaps the user's pictures; VG is unchanged;
-     h3_fasth3_omni runs the same reference path and is named in the offer letter, not widened here (INFO, pinned out)
+  A  the gateway refuses a V control clip on h3_fl2va, h3_eros and h3_fasth3_omni (msg-604) whose picture count is not
+     5 + 17n (5, 22, 39, 56 inside the 64-picture cap), with the count and the rule in the text; it never snaps the user's
+     pictures; VG is unchanged on the masked pair; FastH3 keeps refusing VG by the letter rule; reference pictures do not
+     hide the count refusal
   B  a job that asks for Prompt+ on the hybrid route (h3_staged) goes to the worker with a route reason naming Prompt+;
      a job without Prompt+ stays hybrid; a two-stage route is not touched by the new refusal
   C  the no-core reason names the mode it returns (the supervised Python worker), not a downgrade it does not make
@@ -32,7 +33,8 @@ STUDIO_NEGATIVE = "blurry, low quality, artifacts, watermark"   # frontend useSe
 HW = {"backend": "rocm", "device": "gfx1100", "arch": "gfx1100"}
 CAPS = {"model.h3_fl2va": "e2e_verified", "model.h3_fasth3_omni": "e2e_verified"}
 SHAPE = {"width": 832, "height": 480, "frames": 22}
-COUNT_FAMILIES = ("h3_fl2va", "h3_eros")
+COUNT_FAMILIES = ("h3_fl2va", "h3_eros", "h3_fasth3_omni")     # msg-604: FastH3 joins the count set
+MASKED_FAMILIES = ("h3_fl2va", "h3_eros")                       # the families whose letters include VG
 ACCEPTED_COUNTS = [5, 22, 39, 56]
 
 passed = 0
@@ -56,9 +58,9 @@ def info(label: str) -> None:
         print(f"[INFO] {label}")
 
 
-def gw_outcome(family: str, count: int | None = None, mode: str = "V"):
+def gw_outcome(family: str, count: int | None = None, mode: str = "V", **extra):
     """(status, detail): status None when the gateway accepts the request, else 422 with its text."""
-    body = {"model_id": "x", "prompt": "p"}
+    body = {"model_id": "x", "prompt": "p", **extra}
     if count is not None:
         body["guide_frames"] = [PNG] * count
         body["guide_mode"] = mode
@@ -123,15 +125,25 @@ def run_suite() -> int:
               and "The count is not changed for you" in detail,
               f"A {family}: the 422 names the count, the rule and the no-snap rule", detail)
 
-    for family in COUNT_FAMILIES:
+    for family in MASKED_FAMILIES:
         ok_vg = all(gw_outcome(family, n, "VG")[0] is None for n in (1, 3, 22, 24, 64))
         check(ok_vg, f"A {family}: VG is not refused by the count rule (counts 1, 3, 22, 24, 64)")
 
-    check("h3_fasth3_omni" not in gateway.H3_VIDEO_COUNT_FAMILIES,
-          "A FastH3 is not in the count set (named in the offer letter, not widened silently)")
-    status, _ = gw_outcome("h3_fasth3_omni", 24, "V")
-    info(f"A h3_fasth3_omni V clip of 24 is {'accepted' if status is None else 'refused'} by the gateway; the same "
-         "reference path raises in pipeline _add_video_reference for any count not 5 + 17n (open, named for QA)")
+    # FastH3 takes no VG (its letters are "" and V, CONDITIONING_GUIDE_LETTERS): the VG branch refuses it, naming the masked
+    # pair, and the count rule never runs on a VG clip
+    status, detail = gw_outcome("h3_fasth3_omni", 22, "VG")
+    check(status == 422 and "use it on: h3_eros, h3_fl2va" in detail and "5 + 17n" not in detail,
+          "A h3_fasth3_omni: VG is still refused by the letter rule (masked pair named), not the count rule", detail)
+
+    check("h3_fasth3_omni" in gateway.H3_VIDEO_COUNT_FAMILIES,
+          "A FastH3 is in the count set (msg-604: YES; same reference path as the two masked families)")
+
+    # the reference pictures do not hide the count refusal: a FastH3 V clip with image_refs still gets the count 422
+    status, detail = gw_outcome("h3_fasth3_omni", 24, "V", image_refs=[PNG, PNG])
+    check(status == 422 and "this clip sends 24" in detail,
+          "A h3_fasth3_omni: a V clip of 24 with reference pictures (image_refs) still gets the count 422", detail)
+    status, _ = gw_outcome("h3_fasth3_omni", 22, "V", image_refs=[PNG, PNG])
+    check(status is None, "A h3_fasth3_omni: a V clip of 22 with reference pictures is accepted by the count rule", str(status))
 
     # -- B. the route: Prompt+ on the hybrid route -------------------------------------------------------------
     d = decide("h3_fl2va", hybrid_job(""))
@@ -214,8 +226,12 @@ def main() -> int:
         routing._refused_input = saved_refused
         _ROUTING_SRC_OVERRIDE = None
 
+    def _apply_fasth3_left_out():
+        gateway.H3_VIDEO_COUNT_FAMILIES = frozenset({"h3_fl2va", "h3_eros"})
+
     mutant("M1 the count set emptied (no V count refusal)", _apply_empty_set, _restore_all)
     mutant("M2 the count rule accepts 24", _apply_accept_24, _restore_all)
+    mutant("M6 FastH3 left out of the count set (msg-604)", _apply_fasth3_left_out, _restore_all)
     mutant("M3 job_inputs drops Prompt+", _apply_drop_prompt_input, _restore_all)
     mutant("M4 the hybrid refusal of Prompt+ removed", _apply_ignore_prompt_refusal, _restore_all)
     mutant("M5 the old no-core wording comes back", _apply_old_no_core_wording, _restore_all)

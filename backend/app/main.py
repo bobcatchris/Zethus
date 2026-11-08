@@ -1700,11 +1700,12 @@ CONDITIONING_GUIDE_LETTERS = {
     "ltx23_uncensored": frozenset({"", "VG"}),
 }
 MAX_GUIDE_FRAMES = 64
-# Argon msg-602 (a): the two legacy H3 families that take a V control clip (pipeline video_references) run it through
-# _add_video_reference, which raises after the model load unless the clip holds 5 + 17n pictures. The gateway refuses that
-# count before a job exists, names the count and the rule, and never snaps the user's pictures. FastH3 (h3_fasth3_omni)
-# runs the same reference path and is NOT in this set: it is named in the offer letter, not widened silently.
-H3_VIDEO_COUNT_FAMILIES = frozenset({"h3_fl2va", "h3_eros"})
+# Argon msg-602 (a) and msg-604 (FastH3 YES): the H3 families that take a V control clip (pipeline video_references) run it
+# through _add_video_reference, which raises after the model load unless the clip holds 5 + 17n pictures. The gateway refuses
+# that count before a job exists, names the count and the rule, and never snaps the user's pictures. FastH3 (h3_fasth3_omni)
+# runs the same reference path (Ref2VA reference_mode; pipeline video_references, L943 and L1042-1049, into L1069), so it is in
+# the set too; the reference-picture budget in the handler does not change the count rule.
+H3_VIDEO_COUNT_FAMILIES = frozenset({"h3_fl2va", "h3_eros", "h3_fasth3_omni"})
 
 
 def h3_video_count_ok(count: int) -> bool:

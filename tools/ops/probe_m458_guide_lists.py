@@ -3,7 +3,7 @@
 Static and CPU-only: it calls ``gateway.check_conditioning`` with entries and never builds a job, a worker or a model.
 Rulings: Argon msg-459 (10) letters by family set; (5) ltx23_uncensored joins the list (same ltx2 pipeline).
 
-  A  h3_fasth3_omni (Z-641) takes a control clip with no guide mode and with V
+  A  h3_fasth3_omni (Z-641) takes a control clip with no guide mode and with V (5 pictures: the msg-604 count rule)
   B  ltx25_uncensored (Z-643) takes a control clip with no guide mode and with VG (Raw Format); V is refused (not offered)
   C  h3_fasth3_omni refuses VG: masked denoising is for the families that draw their own masks
   D  ltx23_uncensored takes "" and VG, refuses V (same set as ltx25_uncensored)
@@ -67,8 +67,10 @@ def check(ok: bool, label: str, detail: str = "") -> None:
 
 
 # -- A. h3_fasth3_omni takes a control clip, plain and V ----------------------------------------------
-for mode in ("", "V"):
-    got = outcome("h3_fasth3_omni", guide_frames=FRAMES, guide_mode=mode)
+# msg-604: a V clip on FastH3 must be 5 + 17n pictures (the pipeline's reference-video rule), so the V case uses 5
+FRAMES5 = ["data:image/jpeg;base64,AAAA"] * 5
+for mode, frames in (("", FRAMES), ("V", FRAMES5)):
+    got = outcome("h3_fasth3_omni", guide_frames=frames, guide_mode=mode)
     check(got is None, f"A h3_fasth3_omni takes a control clip, guide mode {mode!r}", str(got))
 
 # -- B. ltx25_uncensored: plain and VG are offered, V is not -------------------------------------------
@@ -135,7 +137,7 @@ check(isinstance(detail, str) and detail.endswith("use it on: h3_eros, h3_fl2va"
 # -- J. mutants ---------------------------------------------------------------------------------------
 gateway.CONDITIONING_GUIDE = OLD_GUIDE
 try:
-    red = sum(outcome(fam, guide_frames=FRAMES, guide_mode=mode) == 422 for fam, mode in
+    red = sum(outcome(fam, guide_frames=(FRAMES5 if mode == "V" else FRAMES), guide_mode=mode) == 422 for fam, mode in
               (("h3_fasth3_omni", ""), ("h3_fasth3_omni", "V"), ("ltx25_uncensored", ""), ("ltx25_uncensored", "VG"),
                ("ltx23_uncensored", ""), ("ltx23_uncensored", "VG")))
 finally:
