@@ -98,7 +98,7 @@ ADDED_CLAIMS: dict[str, dict[str, str]] = {
         "h3_fl2va": "int8_convrot transformer, dense flash attention, hybrid (text encoder and both VAEs in the worker), e2e_verified only: "
                     "the one qualified clip, 22 frames (0.9 s) at 832x480 = 2,814 video and audio tokens (a longer or larger clip runs on the "
                     "worker), latents inside the ratified dense envelope against the legacy worker's own run on this card, no memory_verified (Linux "
-                    "has no shared-GPU-memory counter); NVIDIA TP1 lane, RTX 5070 Ti, receipt 20261108-060238_nvtp1_linux_h3_check_pass.json",
+                    "has no shared-GPU-memory counter); NVIDIA TP1 lane, RTX 5070 Ti, receipts 20261108-061046_nvtp1_linux_h3_check_pass.json (the committed tables) and 20261108-060238_nvtp1_linux_h3_check_pass.json (session-local)",
     },
 }
 
