@@ -214,12 +214,32 @@ struct NativeText {
   std::vector<std::uint8_t> tags;             // [tokens] or empty = all text
 };
 
+// The noise tape and the keyframes of a job that the core made itself (h3_pictures.hpp: the picture stage) instead of the gateway staging them: what the two noise
+// files and the keyframe files would have held, in memory. The noise is the unscaled N(0, 1) draw in the engine's own order (the keyframes' draws lead the tape),
+// and each keyframe is a picture's latent with the draw that blends into it.
+struct NativeTape {
+  std::uint32_t latent_frames{0};
+  std::uint32_t latent_height{0};
+  std::uint32_t latent_width{0};
+  std::uint32_t audio_latents{0};
+  std::vector<float> video_noise;             // [24, frames, height, width]
+  std::vector<float> audio_noise;             // [32, 2, audio latents]
+  struct Keyframe {
+    Anchor anchor{Anchor::First};
+    std::vector<float> latent;                // [24, 1, height, width]
+    std::vector<float> noise;                 // [24, 1, height, width]: the draw that blends into the latent
+  };
+  std::vector<Keyframe> keyframes;            // the first picture's, then the last picture's, none for a job with no picture
+};
+
 // Reads and checks the staged files against the model's `text_dim`. What it refuses, each by name: a missing file or tensor, a dtype
 // outside the list above, a shape that is not the one the other tensors imply (every spatial extent must agree and be even; the
 // audio latent has two stereo rows; the tags are as long as the text), a tag that is not 0, 1 or 2, a value that is not finite (the
 // refusal counts them), a keyframe without its noise draw (this route has no generator of its own to make one up).
 // With `text`, the job's text is that (the two text files are not read, and `files.text_*` may be empty); it is held to the same rules.
-Result<StagedJob> read_staged_job(const StagedFiles& files, std::uint32_t text_dim, const NativeText* text = nullptr);
+// With `tape`, the job's noise and keyframes are that (the four noise and keyframe files are not read, and `files.*_noise` and `files.*_latent` may be empty);
+// the same rules again, said of what the core made.
+Result<StagedJob> read_staged_job(const StagedFiles& files, std::uint32_t text_dim, const NativeText* text = nullptr, const NativeTape* tape = nullptr);
 
 // The keyframe mix of the engine's _prepare_condition_rows: patchify(latent) * 0.999 + patchify(noise) * (1 - 0.999), rounded to
 // float32 per operation. `latent` and `noise` are [24, 1, height, width].
@@ -233,6 +253,9 @@ struct PipelineJob {
   StagedFiles staged;
   // The job's text when the core encoded it (the IPC route's `text_token_ids`): used in place of staged.text_hidden_states and staged.text_token_tags.
   std::optional<NativeText> text;
+  // The job's noise tape and keyframes when the core made them (the picture stage): used in place of the four noise and keyframe files of `staged`, which then
+  // name nothing. With a tape no file names a place, so the job must name its output directory.
+  std::optional<NativeTape> tape;
   std::uint32_t steps{0};
   double shift{kDefaultVideoShift};
   double audio_shift{kDefaultAudioShift};
@@ -250,7 +273,8 @@ struct PipelineJob {
   // turn it off (ZETHUS_H3_ENGINE_CASTS=0, from the environment, in the core) to measure what it does; it is the engine's behaviour, so on.
   bool engine_call_casts{true};
   // The directory the two output latents are written to: the job's staging directory, where the gateway's post-stage looks for
-  // them and cleans up after. Empty: the directory of the staged text file, or of the staged video noise when the core made the text.
+  // them and cleans up after. Empty: the directory of the staged text file, or of the staged video noise when the core made the text; a job whose text and tape
+  // the core made has no file to name a place and is refused when it names none.
   std::filesystem::path output_dir;
   // What the request named, to be held against the staged tape (0 = not checked): the latent grid is ceil(size / size_snap) on each
   // axis, the latent frames video_latent_frames(frames) and the audio latents audio_latent_count(video_frames_aligned(frames), fps).

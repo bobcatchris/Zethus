@@ -1583,6 +1583,15 @@ zethus_add_test(h3_pipeline_test
     LIBS zethus_h3 zethus_models
     DEPENDS zethus_backend_mock)
 
+# The H3 picture stage (a job's first and last pictures into latents, the prompt's states with the vision tower, and the noise tape; no Python process) on the mock
+# plugin with stand-in models: the prompt's placeholders expanded and tagged as the engine does, the tape against the engine's draw and read back by the pipeline's
+# reader, the models used one after the other and ended on every way out, a cancel and a failure passed on, and every refusal before a model is touched. The three
+# real models have their own tests. No checkpoint, no GPU.
+zethus_add_test(h3_pictures_test
+    SOURCES core/h3_pictures_test.cpp
+    LIBS zethus_h3_vae zethus_models
+    DEPENDS zethus_backend_mock)
+
 # The Veda sparse attention of the H3 transformer (Z-126) on the mock plugin with a small synthetic predictor bundle: the bundle's
 # format and each way it can be wrong, the projections decoded as DEQUANT_INT8 does, one layer against a float64 oracle (dense with every
 # tile kept, the kept tiles only under a budget, heads of a group not neighbours), the chunking, the route of the scores and a second job
