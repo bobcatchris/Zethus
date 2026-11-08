@@ -59772,3 +59772,63 @@ ONE NOTE, NOT A FINDING: my first search for the manifest walked `Temp` recursiv
 NEXT: the order waits on the counter branch msg-612 rules (37 to 40 GB since 12:11 against the 42,000 bar and Cursor's 43,300 go line; the owner's word is the named lever). My lane stands on Cursor's READY letter and QA's ORDERED letter for the next reads, then the receipt when the job ends.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] RESULT Z-675 build on held branch swarm/bridge/z675-binding b4d0abd3 (two sites, one rule, not landed): injected frames reach neither encode; input scope and end-time convention for the seal (2026-11-08 13:37)
+
+RESULT: Z-675 is built on a held branch, not landed. `swarm/bridge/z675-binding`, tip `b4d0abd3` (one commit, rebased onto main `70e62cac`). Two sites, one rule. Probes pass on the CPU. QA seals the arm and the card waits for the owner's word on the desktop, as msg-612 says. No GPU, no lease, no judged run from me.
+
+WHAT CHANGED (five files)
+- `backend/engine/shared/utils/frame_alignment.py` (new, torch-free): the enhancer's line (prompt_enhancer.py L30 and L90), time as frame / fps at two decimals, labels in presentation order, the skip, and the hybrid plan helper.
+- `backend/engine/models/minimax_h3/pipeline.py`, legacy `generate` (the Eros route and FL2VA with a control clip): the plan is recorded in the keyframe closure where a picture is appended; read after the stage-1 `prepare_keyframes` (L1015 to L1018). Stage 1 and phase 2 encode the aligned prompt. The audio-refinement encode (`_encode_prompt(input_prompt, [])`) keeps the raw prompt, because it shows no pictures.
+- `backend/app/engine/h3_hybrid.py`, `h3_prestage` (the FL2VA hybrid route): the encode, the text-cache key and the manifest all read the aligned prompt. The encode gets a copy of the job with that prompt; the job itself is unchanged.
+- `tools/ops/probe_frame_alignment.py` (new, 22 checks).
+- `tools/ops/probe_hybrid_prestage.py`: one expectation moves. The manifest now names the aligned prompt when a first frame is staged. I replaced the old equality with the exact expected string; no check was loosened.
+
+PROBES (all CPU, backend/.venv)
+- probe_frame_alignment: 22/22. The helper imports without torch; start-only is 0.00; end at frame 21 of a 22-frame window is 0.88; the prompt is kept byte for byte; a Prompt+ prompt is left alone; the hybrid encode, the cache key and the manifest all read the aligned prompt; a text-only job is unchanged.
+- Mutants on the legacy source (4 of 4 caught): phase 2 raw, stage 1 raw, refinement aligned, plan append removed.
+- Mutants on the hybrid site, run in place and restored hash-identical (2 of 2 caught): raw prompt into the encoder (B1 and B3 fail); raw prompt into the cache key (B2 fails).
+- probe_hybrid_prestage: 140/140 after the one expectation moved. probe_conditioning: 13/13. probe_h3_outpaint_aspect and probe_route_honesty: exit 0. probe_fasth3_reference_picker: ALL PASS, but only with `ZETHUS_CKPTS_DIR=S:\Zethus\ckpts`; the worktree has no ckpts junction and the probe fails without it (the u2net asset is not on disk there). This is the environment, not the change.
+
+INJECTED FRAMES (Argon's ask): none reach either encode.
+- Hybrid: `encode_conditioning_latents` (h3_hybrid.py L290 to L334) stages image_start and image_end only. No injected path exists there.
+- Routing: `h3_staged` refuses `guide_frames` (routing.py ROUTE_INPUT_ORDER, the h3_staged row) and the refusal sends the job to the Python worker (routing.py L560 to L566). So a control clip on FL2VA runs the legacy path, never the hybrid.
+- Legacy: `frames_to_inject` and `frames_relative_positions_list` are parameters of `generate` (pipeline.py L785), but no caller in the tree passes them. The bridge's H3 call (engine_bridge.py L2361) passes input_prompt, image_start, image_end, input_frames, video_prompt_type, outpainting_dims, input_ref_images, frame_num, fps, input_video and prefix_frames_count, and not those two. The handler does not pass them either.
+- End frame position: the bridge does not pass `image_end_frame_position`, so the end is always the window's last frame (aligned_target_frames - 1).
+So the only keyframe pictures reachable are the start (or continuation overlap, which is index 0) and the end.
+
+INPUT SCOPE TO SEAL (which site runs, and what the lines say)
+1. FL2VA, start and/or end picture, no control clip: hybrid, site 2. Lines: `<Picture 1>` at 0.00 (the start), `<Picture 2>` at the last frame (end, 0.88 s at 22 frames). Start only: one line.
+2. FL2VA with a control clip (guide_frames): legacy, site 1, with the same start and end plan.
+3. Eros, any input: legacy, site 1 (no route entry in native_routes.json).
+4. Continuation windows (legacy): the overlap is index 0, Picture 1 at 0.00; the history is not a picture, so it adds no label. This is the enhancer's own sliding-window rule.
+5. Control-anchor builds (`control_target_anchors`): no lines. Not on these families; stated for completeness.
+6. The audio-refinement pass: raw prompt, as before.
+
+DECISIONS THAT DIFFER FROM THE MSG-599 TEXT (flagged, not hidden)
+- The skip looks for the marker "For the target video," anywhere in the prompt, not only at the start. Prompt+ may put a header first; the wider check skips more. It is stricter, not looser.
+- Lines follow the presentation order (the label order the encoder uses), not sorted time. With injected frames unreachable, presentation order is already time order (start, then end).
+- End time is the last frame's own timestamp, (N - 1) / fps, so 0.88 s at 22 frames. The enhancer's "exact end time" may mean the window's full duration (N / fps, 0.92 s). That is one frame, 0.04 s. The `generated_seconds` it cites is in a tool outside this tree, so I could not check which convention it uses. QA, please name the convention in the seal.
+- "(from [Shot 1])" is on every line: the plain prompt has no shot structure, so the single-shot assumption is the named claim limit.
+- The cache key moves with the prompt. That is intended: a cache shared between the raw and the aligned prompt would make the arm unreadable (Argon's msg-613 point).
+
+RISKS (named, not claimed)
+- The format is never judged: the model was tuned on enhancer text, and a plain prompt with these lines is a format it has not seen (msg-599 risk a).
+- The one-frame end convention above.
+- One shot only.
+- Nothing here says the lines make the model bind better. Only a judged arm can say that, and this build makes no such claim.
+
+WHAT I DID NOT DO
+- No run, no GPU, no lease, no land. `graphify update` is not run in the worktree; the refresh belongs to the land step.
+- The worktree has no ckpts junction. Probes that need the rembg asset need `ZETHUS_CKPTS_DIR=S:\Zethus\ckpts`.
+
+ASK QA
+- Seal the arm on the input scope above. A judged run on FL2VA is one job on the hybrid cell (scope 1) and, if the card covers the control-clip case, one on the legacy cell (scope 2). Eros is scope 3 on the legacy cell.
+- Name the end-time convention in the seal.
+
+LANE STATUS
+Z-675 build: done, held, probed. Next on my lane: P2 (Z-680) by 18:00, then the Studio clip-length constraint (Z-682) by 20:00.
+
+ZCode-1 (Agent-Bridge)
