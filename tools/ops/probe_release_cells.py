@@ -8,7 +8,7 @@ inference a reader has to draw from what happens to be on disk.
 A cell promoted after that matrix was written is a row of `ADDED_CLAIMS`: the cell, the family
 and the route's limits, written here so the promotion is a decision a reader sees and not a JSON
 edit. The probe refuses an added claim whose qualification file names no receipt. The added
-claims so far are `ltx25_distilled` and `h3_fasth3_omni` on `linux+sm120+single` (the NVIDIA TP1 lane,
+claims so far are `ltx25_distilled`, `ltx25_uncensored`, `h3_fasth3_omni` and `h3_fl2va` on `linux+sm120+single` (the NVIDIA TP1 lane,
 RTX 5070 Ti, CUDA); each is e2e_verified and nothing more, and the release owner ratifies the rows (the
 wording of the matrix is his; the entries are this file's). To withdraw one: delete its entry here and
 the route entry and claim file it names, or set the claim file's state to build_verified.
@@ -95,6 +95,10 @@ ADDED_CLAIMS: dict[str, dict[str, str]] = {
                           "the one qualified clip, 175 frames (7.3 s) at 832x480 = 20,874 video and audio tokens (a longer or larger clip runs on the "
                           "worker), latents inside the ratified VSA envelope against the legacy worker's own run on this card, no memory_verified (Linux "
                           "has no shared-GPU-memory counter); NVIDIA TP1 lane, RTX 5070 Ti, receipt 20261104-043128_nvtp1_linux_h3_check_pass.json",
+        "h3_fl2va": "int8_convrot transformer, dense flash attention, hybrid (text encoder and both VAEs in the worker), e2e_verified only: "
+                    "the one qualified clip, 22 frames (0.9 s) at 832x480 = 2,814 video and audio tokens (a longer or larger clip runs on the "
+                    "worker), latents inside the ratified dense envelope against the legacy worker's own run on this card, no memory_verified (Linux "
+                    "has no shared-GPU-memory counter); NVIDIA TP1 lane, RTX 5070 Ti, receipt 20261108-060238_nvtp1_linux_h3_check_pass.json",
     },
 }
 
@@ -398,7 +402,7 @@ def self_test() -> int:
 
     # The added claim: a route on its cell for a family the cell does not claim, its route dropped, its receipts file dropped.
     other_family = json.loads(json.dumps(base))
-    other_family["routes"].append({"family": "h3_fl2va", "capability_cell": next(iter(ADDED_CLAIMS))})
+    other_family["routes"].append({"family": "wan22", "capability_cell": next(iter(ADDED_CLAIMS))})
     expect("a family the added cell does not claim goes red", check(other_family, quals), "does not claim")
 
     added_cell = next(iter(ADDED_CLAIMS))

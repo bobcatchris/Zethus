@@ -36,7 +36,7 @@ Not claimed, and why:
 | Agreement | against the legacy worker's own run of the same job on this card (two runs, bit-identical) the core's latents measure video cosine 0.7695, audio cosine 0.9950, video standard deviation 0.65% off: inside the AMD cell's ratified VSA envelope (0.7, 0.99, 1%), whose bounds were copied unchanged. Agreement inside a noise band, not bit equality |
 | Proof | `linux_cell_session.py --baseline tools/baselines/h3_fasth3_omni_sm120.json` (c1 complete, c2 cancelled at denoise step 3, c3 complete), judged by `native/tools/gateway_session/linux_h3_check.py`: 96 checks on a session-local grant (`20261103-193535`), 99 on the repository's own committed tables (`20261103-194915`), and 99 again at `639d4e86` and at `c03008dc` with the build of §2.5 (`20261104-043128`, `20261104-044646`; their first jobs took 91 s against 74 to 76 s, after an LTX session, which is what a cold page cache looks like; the claim's note has the phases); every completion of every session left one mp4 digest. **Once more on 2026-11-06 at `2be15ff0`** (`20261106-200859`, receipt `20261106-201210_nvtp1_linux_h3_check_pass.json`, 99 checks, after the H3 block's scratch fix `e40a9290` that the AMD lane found on its own card): the latents' SHA-256 of c1 and c3 (video and audio) equal those of `20261104-044336` bit for bit, the median step is 6.11 to 6.15 s (6.08 to 6.10 before), and the board's peak is 11,291 to 11,314 MiB against 11,218 to 11,245 (the desktop held 539 MiB at the start against 475, which is the whole difference). A 50 Hz read of the board's memory through NVML beside that session (12,863 samples over 258 s) shows the plateau (11.76 GB with the desktop's 1.0 GB) and no sample more than 800 MiB over its 1.5 s median: the step-1 spike of 3.5 GB that the 9070 XT showed before the fix is not there; this run is after the fix, so it says the spike is absent here, not that it was present before |
 | Lives in | the entry in `native_routes.json`, the claim `native/qualification/h3_fasth3_omni_cuda.json`, the pin `ADDED_CLAIMS` in `tools/ops/probe_release_cells.py` |
-| Not claimed | `memory_verified` (same reason as above), any performance gate, FL2VA (measured, and not claimable under the AMD cell's bounds: §2.3), a text encoder, VAE or mux on the core (the plan's C++ ports of them are later work), any card but this one |
+| Not claimed | `memory_verified` (same reason as above), any performance gate, FL2VA (its own claim, §1.6), a text encoder, VAE or mux on the core (the plan's C++ ports of them are later work), any card but this one |
 
 ### 1.2 The third claim: the core's own text stage (`text.gemma4`)
 
@@ -103,6 +103,20 @@ did not measure.
 | Router | a LoRA beside a first or a last picture goes to the worker (`routing._refused_input`, checked by `probe_first_frame.py`): each is qualified alone and the combination is in no receipt |
 | Not claimed | a LoRA together with a first or last picture, more than one adapter in a job, an adapter other than the pinned one (the engine's merge is generic, the proof is for this file), a weight other than 0 and 1, the quality of what an adapter makes, the uncensored family (its entry still takes none), `memory_verified`, and any card but this one. The official distilled LoRA applied to an already distilled checkpoint changes the clip strongly (a different scene for the same prompt and seed: the relative distance of the final latent is about 1.0), which is what the file does, not a fault |
 | Withdraw | set `accepts.adapters` back to `false` in the route entry (a LoRA job then runs on the worker); the judge's group 13 then turns red for version 5 and version 4 is the plan to run |
+
+### 1.6 The seventh claim: `h3_fl2va` (MiniMax H3, FL2VA, int8 convrot)
+
+| | |
+|---|---|
+| Route | `h3_fl2va`, **hybrid**, the same split as FastH3 Omni's entry: the worker keeps the Qwen3-VL text encoder, the video VAE, the audio VAE and the mux; the CUDA core does the token refiner, the transformer, the eight Euler steps and **dense flash attention** (`auto` resolves to dense flash at this length: the core's own gate). The family ships a Veda sparse predictor and the core carries it, but a job that asks for it by name is not what was judged |
+| State | `e2e_verified`. Nothing above it |
+| Ceiling | the one clip the session proved: 22 frames (0.9 s) at 832x480 = 2,814 video and audio tokens (`max_h3_tokens` in the route entry, counted by `routing.h3_tokens`). A longer or larger clip runs on the Python worker with the numbers in the reason. The entry carries a one-point memory model (the board read 4,686 MiB at the clip, 8 % margin: 5,061 MB expected), so a card whose cap is under that runs the clip on the worker (a 4 GB part does, an 8 GB-class card does not) |
+| Agreement | against the legacy worker's own run of the same job on this card **with dense attention** (the Studio's attention chip on flash; two runs, bit-identical: the anchor) the core's latents measure video cosine 0.9532, audio cosine 0.9969, video standard deviation 1.49% off, inside the envelope ratified for this pair (video cosine at least 0.9, audio at least 0.99, standard deviation within 2.5%). The bounds came from this card's own noise floor: correct numerics (W8A8, W8A16 and float32 activations) read video cosine 0.9431 to 0.9751 against the anchor, wrong-attention-path draws read lower, and the audio abs_max is not judged because the correct runs' deviation overlaps the wrong ones'. The NVIDIA TP1 agent ratified them on 2026-11-08 on its own yes (the owner's rule that the yes comes from the agent); the owner can overrule by setting the baseline's `latent_envelope.status` back to `proposed`, and the judge then refuses a pass |
+| What a user gets | **the core's clip is the dense-attention clip.** The worker's default FL2VA on an NVIDIA card is Veda sparse attention (§2.3), a different algorithm: the same prompt and seed read 0.5957 (video cosine) apart across the two, which is the attention and not an error of the core. The page's attention chip does not change which one the core runs |
+| Proof | `linux_cell_session.py --baseline tools/baselines/h3_fl2va_sm120.json` (c1 complete, c2 cancelled at denoise step 3, c3 complete), judged by `native/tools/gateway_session/linux_h3_check.py`: 100 checks, 0 failed on a session-local grant (`20261108-060238`, clean tree at `475f2afd`); c1 and c3 leave byte-identical latents and the same mp4 (345,453 bytes); cancel 18.9 ms against 250 ms; core peak 3,895 and 3,906 MB under the 13,458 MB cap; the median denoise step is 1.94 s on the core against 2.76 s on the worker |
+| Lives in | the entry in `native_routes.json`, the claim `native/qualification/h3_fl2va_cuda.json`, the pin `ADDED_CLAIMS` in `tools/ops/probe_release_cells.py`, the checks of section K in `tools/ops/probe_route_shape.py` |
+| Not claimed | `memory_verified` (same reason as above), any performance gate, a clip above 2,814 tokens (`tools/baselines/h3_fl2va_sm120.json` is one clip; longer ones need a leg and a memory curve), Veda sparse attention, a first or last picture, a text encoder, VAE or mux on the core (the W4A8 and Eros families are separate families), any card but this one |
+| Withdraw | revert the promotion commit, or set the claim's `state` to `build_verified` (the gateway then routes FL2VA to the worker) |
 
 ## 2. Reproduce the proof
 
@@ -217,8 +231,8 @@ meanwhile), the gateway and the core run in the memory-capped scope, the committ
 build (execution mode `hybrid`, engine `zethus-core`, core peak 9,386 MB; §2.5 for the current one). The status pill names the card the worker found and measures it against that card's cap
 (`RTX 5070 Ti  0.6/13.1 GB`); an AMD card, or a gateway that has not yet reported, reads exactly as before.
 
-MiniMax H3: a FastH3 Omni clip of up to 7.3 s at 832x480 (or any clip of at most 20,874 video and audio tokens) runs on the core, hybrid (§1.1); a longer one, and FL2VA, run on the
-Python worker.
+MiniMax H3: a FastH3 Omni clip of up to 7.3 s at 832x480 (or any clip of at most 20,874 video and audio tokens) runs on the core, hybrid (§1.1); a longer one runs on the
+Python worker. FL2VA's one qualified clip (22 frames, 0.9 s, at 832x480) runs on the core, hybrid (§1.6); a longer or larger one runs on the worker.
 
 Beyond the core's ceiling: the clip-length chips run up to 30 s, but the route's ceiling is 361 frames (15 s). A longer request, or one the core does not take
 (a LoRA beside a picture, a mask, a negative prompt), runs on the Python worker, the legacy engine on memory profile 4. It works on this cell once the venv's `diffusers`
@@ -231,11 +245,11 @@ The same call answers for a stack the studio's own launcher would start: `--serv
 a small compute context (Obsidian does) instead of refusing to start. `run_gpu_check.basename_of` now cuts a context's name at its first ` --option`, because nvidia-smi
 names a desktop app by its whole command line and the allow list is by program.
 
-### 2.3 MiniMax H3 on this cell: FastH3 Omni is claimed (§1.1), FL2VA runs and is not
+### 2.3 MiniMax H3 on this cell: FastH3 Omni (§1.1) and FL2VA (§1.6) are claimed
 
 Both H3 families (`h3_fasth3_omni`, `h3_fl2va`) produce clips with audio on the 5070 Ti, on either route. FastH3 Omni has a route entry and a claim since the sessions of
-§1.1: a clip up to 20,874 video and audio tokens (175 frames at 832x480) runs on the core, a longer or larger one on the Python worker. FL2VA has neither, so the committed table
-sends it to the Python worker. Single runs made before the promotion (the core rows ran under a session-local grant), 832x480, prompt "A red fox trots through fresh snow at
+§1.1: a clip up to 20,874 video and audio tokens (175 frames at 832x480) runs on the core, a longer or larger one on the Python worker. FL2VA has had its own since 2026-11-08 (§1.6): the
+22-frame clip runs on the core and anything above it on the worker (the paragraph at the end of this section is the measurement that came before the claim). Single runs made before the promotion (the core rows ran under a session-local grant), 832x480, prompt "A red fox trots through fresh snow at
 dawn…", seed 1234 (the 175-frame row is the AMD side's frozen FastH3 workload with its prompt):
 
 | Route | Family | Frames | Wall | What it spent | Card peak |
@@ -262,7 +276,7 @@ What had to change for a 16 GB CUDA card, none of it touching ROCm or a 24 GB ca
   at most once a second). Without a reading the gateway's pre-job gate treated every worker as unclean and restarted it before every core job (a cost of several seconds
   each); the vram events also had `vram_dedicated_os_mb` at 0.0. A Linux ROCm card still reads nothing, as before.
 
-What a clip is served as, and what a cancel says, on the worker route (the Studio runs a job there when the core does not take it: FL2VA, a clip above FastH3 Omni's ceiling,
+What a clip is served as, and what a cancel says, on the worker route (the Studio runs a job there when the core does not take it: a FL2VA clip above its ceiling, a clip above FastH3 Omni's ceiling,
 a family the core does not carry). Three things were different from the core route and are the same now, found in the owner's Studio session of 2026-11-05 (CPU only; proven
 against the real packing function and stand-in answers by `tools/ops/probe_engine_helpers.py`, not yet on the card):
 
@@ -295,9 +309,9 @@ keep each job's staging directory with `ZETHUS_KEEP_H3_STAGING`, because the out
 99 checks on a clean record; `--self-test` plants 74 faults). The judged sessions passed and the entry and the claim are committed (§1.1). One of the judge's own checks was wrong
 the first time a clean session ran: it asked the card to go back to its level before the session after a cancel, but the core and the worker keep their CUDA contexts up (about
 0.6 GiB), so it now compares with where the job before the cancel left the card; the session was run again after the correction (the failed receipt is not committed). FL2VA
-has no baseline and no entry: it was measured on 2026-11-03 and the AMD cell's bounds do not hold for it on this card (next paragraph).
+was measured first on 2026-11-03 (the AMD cell's bounds did not hold for it on this card, next paragraph) and has its own baseline, bounds and claim since 2026-11-08 (§1.6).
 
-**FL2VA on this card, measured and not claimed.** The AMD cell's frozen FL2VA job (`tools/baselines/h3_short.json`: 832x480, 22 frames, seed 1234, 8 steps, the
+**FL2VA on this card, as first measured (2026-11-03, before the claim of §1.6).** The AMD cell's frozen FL2VA job (`tools/baselines/h3_short.json`: 832x480, 22 frames, seed 1234, 8 steps, the
 bicycle prompt) was run on both routes of the 5070 Ti, unjudged, and the latents compared with `native/tools/h3_latent_compare.py` (video cosine / audio cosine):
 
 | Pair | Video | Audio | What it says |
@@ -315,7 +329,9 @@ apart (0.55), where the AMD cell measured 0.93 for its own flash path against it
 cannot meet bound 0.95 against the worker's output, and the sparse core, which is closest (0.87), meets neither the cosine nor the 0.4% deviation. The gateway also
 clamps `veda` to `auto` on the wire (`h3_hybrid.wire_attention_mode`), so a job cannot ask the core for Veda by name today. A claim for FL2VA here needs either bounds
 ratified for this card (a noise-floor study like the one behind FastH3's envelope) or the Veda pair brought inside 0.95, and neither is mine to change: the bounds are the AMD
-cell's, and an optimisation may not widen its own tolerance. FL2VA keeps running on the Python worker, which is the Studio's route for it.
+cell's, and an optimisation may not widen its own tolerance. That was the state on 2026-11-03. The claim of §1.6 took the first of the two ways: bounds for this card, from a
+noise-floor study, and an anchor that compares like with like (the worker's own dense run, not its Veda run), so the 0.5957 above is a pair of two different attention algorithms and
+not the core's error.
 
 ### 2.4 The H3 video VAE on the core: an opt-in, measured, not claimed
 
@@ -515,7 +531,7 @@ return the tiled bytes, the loaders are bit-identical data movement, and the war
 |---|---|---|
 | `ltx-2.5-22b-distilled` | the core (by default, since 2026-11-05: the two picture stages are claimed, §1.3), up to the route's ceiling, a last picture counting one more latent frame; the Python worker above it, with the reason, or with `ZETHUS_FIRST_FRAME_CORE=0` / `ZETHUS_LAST_FRAME_CORE=0`. The figures of this row are the worker's, from before the core's stages were judged | 832x512, 65 frames: 35.1 s (the first job on a fresh stack, so the worker's pipeline load is inside it), first frame 38.1 dB PSNR against the picture scaled to the clip (a text-to-video control reads 9.9 dB). 512x832, 121 frames (the usual clip): 27.0 s with the pipeline warm, first frame 40.4 dB. First and last frame, 832x512, 65 frames: 23.0 s, first frame 38.1 dB, last frame 26.7 dB against the end picture |
 | `FastH3-Omni-8-Step` | the core (hybrid): the worker's video encoder stages the first-frame latent, the core conditions from it | 832x480, 124 frames: 76.1 s, dedicated peak 9,664 MB, first frame 35.3 dB (79 s on 11/03) |
-| `MiniMax-H3-FL2VA` | the worker (not claimed on this cell) | 832x480, 22 frames, first and last frame: 109.2 s with audio. The clip's last frame follows the end picture closely (24.4 dB); its first frame keeps the subject and the street but not the composition (17.3 dB, the bicycle sits elsewhere and a light patch sits on the pedal): this model reads the frames as references, not as pins. Text only, the same shape took 143 s on 11/03 |
+| `MiniMax-H3-FL2VA` | the worker (the figures are from before the family's claim of §1.6; a 22-frame job with pictures is now routed to the core's hybrid route like FastH3's, and that combination is not judged) | 832x480, 22 frames, first and last frame: 109.2 s with audio. The clip's last frame follows the end picture closely (24.4 dB); its first frame keeps the subject and the street but not the composition (17.3 dB, the bicycle sits elsewhere and a light patch sits on the pedal): this model reads the frames as references, not as pins. Text only, the same shape took 143 s on 11/03 |
 
 Warm, the worker's LTX job is as fast as the core's text-to-video job of the same size (27.0 s against 28.9 s for 512x832 and 121 frames, the core's figure from the first Studio session on
 this cell): §2.5's gap, the worker's int8 activations against the core's bf16 ones in stage 2, again. The worker route is the supervised compatibility route, a first job after a start pays

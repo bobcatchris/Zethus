@@ -19,6 +19,11 @@ runs on the Python worker with the numbers in the reason (Z-251, Z-388 04:30 rul
      shipped sm120 entry carries the ceiling its baseline names and the AMD cell's entry carries none; mutants as in F.
      G runs on any host (its manifests name the cell this host's NVIDIA card reads as); A to F were written for the
      Windows AMD host and read ``windows+gfx1100``.
+  K  the FL2VA entry of the same cell: its baseline's frozen clip (22 frames at 832x480 = 2,814 tokens, 2,844 with the
+     prompt's 30) is the entry's ceiling, its memory model is the one measured point at that ceiling, the shipped manifest
+     grants the clip on the core on a 16 GB and an 8 GB-class card, sends 39 frames, a 1280x720 picture and a 4 GB part to
+     the worker (the reason names the clip, its tokens and the cap), and two mutants (a ceiling a token under the clip, a
+     model that claims 1 GB) turn the grant and the refusal around, so those checks are the ones that would go red.
 
     python tools/ops/probe_route_shape.py
 """
@@ -366,6 +371,80 @@ if NV_CELL == "linux+sm120+single":
           "J: the worker's reason names the clip's tokens, the expected peak and the cap", eight[2].reason[:200])
 else:
     print(f"[SKIP] J: the shipped decisions need a Linux host (this one reads {NV_CELL})")
+
+# -- K: the FL2VA entry of the same cell: the dense family, one qualified clip --------------------------------------------------------------------
+# Its baseline qualifies the 22-frame clip (2,814 video and audio tokens) and the entry carries that count as its ceiling, with a one-point memory
+# model (what the board read at that clip: the rule is flat below the point and nothing above the ceiling is granted). The decisions below are the
+# ones the claim states: the qualified clip on the core, anything longer or larger on the Python worker, and a card too small for it on the worker.
+FL2VA_CAPS = {"model.h3_fl2va": "e2e_verified"}
+FL2VA_TOKENS = 7 * 15 * 26 + 2 * 42                         # 7 latent frames x 15 x 26 patched cells + the audio latents, twice
+CARD_4 = {**HW_NV, "total_vram_mb": 4096.0}                 # a 4 GB part: the cap comes from the installed memory (2,048 MB)
+fl2va_baseline = json.loads((ROOT / "tools" / "baselines" / "h3_fl2va_sm120.json").read_text(encoding="utf-8"))
+fl2va_served = fl2va_baseline["workloads"]["frozen"]["served"]
+fl2va_entry = next((r for r in shipped_routes if r["family"] == "h3_fl2va" and r.get("capability_cell") == "linux+sm120+single"), None)
+fl2va_model = (fl2va_entry or {}).get("memory_model") or {}
+fl2va_points = fl2va_model.get("core_peak_mb") or []
+
+
+def decide_fl2va(path: str, hardware: dict | None, frames: int, width: int = 832, height: int = 480):
+    return routing.route_for("h3_fl2va", "h3_fl2va", hardware=hardware, core_capabilities=FL2VA_CAPS, manifest_path=path,
+                             shape={"width": width, "height": height, "frames": frames})
+
+
+check(routing.h3_tokens(832, 480, 22) == FL2VA_TOKENS == 2814
+      and routing.h3_tokens(832, 480, 22) + fl2va_served["text_tokens"] == fl2va_served["packed_tokens"] == 2844,
+      "K: the FL2VA baseline's frozen clip is 22 frames at 832x480 = 2,814 tokens, and its 30 prompt tokens make the core's own 2,844",
+      f"{routing.h3_tokens(832, 480, 22)} + {fl2va_served['text_tokens']} against {fl2va_served['packed_tokens']}")
+check(fl2va_entry is not None and fl2va_entry.get("max_h3_tokens") == fl2va_baseline["bounds"]["h3_tokens_ceiling"] == FL2VA_TOKENS
+      and fl2va_entry.get("ceiling_reason"),
+      "K: the shipped linux+sm120+single FL2VA entry carries the ceiling its baseline names, the frozen clip's own count, and the reason",
+      str((fl2va_entry or {}).get("max_h3_tokens")))
+check(fl2va_entry is not None and fl2va_entry.get("qualification") == "e2e_verified" and (fl2va_entry.get("accepts") or {}).get("kind") == "h3_staged"
+      and fl2va_entry.get("hybrid_components") == H3_SPLIT and fl2va_entry.get("mode") == "hybrid",
+      "K: the ceiling and the promotion are one entry (e2e_verified, hybrid, the staged job, the AMD cell's split)")
+check(fl2va_model.get("tokens") == "h3_tokens" and len(fl2va_points) == 1 and fl2va_points[0][0] == FL2VA_TOKENS
+      and float(fl2va_model.get("margin") or 0) >= 1.0 and fl2va_model.get("measured"),
+      "K: the FL2VA memory model is the one measured point at the ceiling (h3_tokens, a margin of 1 or more, and where it was measured)",
+      str(fl2va_points))
+fl2va_need = routing.core_peak_mb(fl2va_model, FL2VA_TOKENS) if fl2va_model else None
+check(fl2va_need is not None and fl2va_need <= CARD_16["vram_cap_mb"],
+      "K: at the ceiling the model's peak (with its margin) fits the 16 GB board's cap, so the qualified clip is granted there", f"{fl2va_need}")
+if NV_CELL == "linux+sm120+single":
+    shipped_path = str(routing.MANIFEST_PATH)
+    on16 = (decide_fl2va(shipped_path, CARD_16, 22), decide_fl2va(shipped_path, CARD_16, 39))
+    check(on16[0].mode == "hybrid" and on16[1].mode == "legacy",
+          "K: the shipped manifest grants the frozen 22-frame clip on the 16 GB board and sends 39 frames to the worker", f"{on16[0].mode}, {on16[1].mode}")
+    check("832x480" in on16[1].reason and "39 frames" in on16[1].reason and "2,814" in on16[1].reason and "Python worker" in on16[1].reason,
+          "K: the reason names the clip, its tokens and the ceiling", on16[1].reason[:200])
+    check(decide_fl2va(shipped_path, CARD_16, 22, 1280, 720).mode == "legacy" and decide_fl2va(shipped_path, CARD_8, 22).mode == "hybrid",
+          "K: a bigger picture is over the token ceiling (1280x720 at 22 frames goes to the worker), and an 8 GB-class cap (6,103 MB) is granted the clip")
+    on4 = decide_fl2va(shipped_path, CARD_4, 22)
+    check(on4.mode == "legacy" and "MB cap" in on4.reason and "Python worker" in on4.reason,
+          "K: a 4 GB part (cap 2,048 MB) cannot hold the clip's expected peak and runs it on the worker", on4.reason[:200])
+    # mutants: the entry with its ceiling one token under the clip refuses it, and with a peak of 1 GB the 4 GB part is granted (so the refusal above is the model's)
+    k_paths: list[str] = []
+    try:
+        for label, change in (("ceiling", {"max_h3_tokens": FL2VA_TOKENS - 1}),
+                              ("model", {"memory_model": {**fl2va_model, "core_peak_mb": [[FL2VA_TOKENS, 1000.0]]}})):
+            doc = {"version": 1, "minimum_qualification": "e2e_verified", "routes": [{**fl2va_entry, **change}]}
+            fd, k_path = tempfile.mkstemp(suffix=".json", prefix="routes_fl2va_", dir=str(ROOT / "Temp") if (ROOT / "Temp").is_dir() else None)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(doc, fh)
+            k_paths.append(k_path)
+            if label == "ceiling":
+                check(decide_fl2va(k_path, CARD_16, 22).mode == "legacy",
+                      "K: MUTANT: a ceiling one token below the clip refuses it (a loose check would go green here)")
+            else:
+                check(decide_fl2va(k_path, CARD_4, 22).mode == "hybrid",
+                      "K: MUTANT: a model that claims the clip needs 1 GB grants the 4 GB part (so the refusal above is the model's)")
+    finally:
+        for k_path in k_paths:
+            try:
+                os.unlink(k_path)
+            except OSError:
+                pass
+else:
+    print(f"[SKIP] K: the shipped FL2VA decisions need a Linux host (this one reads {NV_CELL})")
 
 print(f"\n{'ALL PASS' if not failures else str(failures) + ' FAILED'}")
 sys.exit(1 if failures else 0)

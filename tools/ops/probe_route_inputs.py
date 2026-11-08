@@ -279,7 +279,7 @@ check(decide("ltx25_distilled", None).mode == "hybrid", "E: a call that passes n
 
 # -- F mutants -------------------------------------------------------------------------------------------------
 original_refused = routing._refused_input
-routing._refused_input = lambda entry, inputs, first_frame=False: None
+routing._refused_input = lambda entry, inputs, first_frame=False, last_frame=False: None
 gate_removed = matrix("gate removed")
 routing._refused_input = original_refused
 check(bool(gate_removed), "F: MUTANT: the gate removed, the matrix reads red", f"{len(gate_removed)} cases; first: {gate_removed[0][:80] if gate_removed else ''}")
