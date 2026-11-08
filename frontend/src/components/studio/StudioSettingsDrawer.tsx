@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { X, Layers, PenLine, SlidersHorizontal, Boxes } from "lucide-react";
 import type { LoraItem } from "@/components/prompt/LoraDrawer";
 import {
@@ -15,6 +16,10 @@ import { cn } from "@/lib/utils";
  * (prompt, negative prompt, aspect, model, LoRA weights and removal, CFG,
  * steps) for users who open it from the inspector. Controls with no store
  * behind them are not offered here.
+ *
+ * Closed, the panel is `visibility: hidden`: its controls leave the tab order
+ * and the accessibility tree. Open, Escape closes it, focus moves into it, and
+ * closing returns focus to whatever had focus before it opened (the trigger).
  */
 
 function SectionLabel({
@@ -109,6 +114,30 @@ export function StudioSettingsDrawer({
   steps,
   onStepsChange,
 }: StudioSettingsDrawerProps) {
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
+
+  // Focus moves into the panel on open; on close it goes back to the element that held focus before opening.
+  useEffect(() => {
+    if (open) {
+      returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      closeRef.current?.focus();
+    } else if (returnFocusRef.current) {
+      returnFocusRef.current.focus();
+      returnFocusRef.current = null;
+    }
+  }, [open]);
+
+  // Escape closes the panel while it is open.
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
+
   return (
     <>
       {/* Scrim */}
@@ -123,8 +152,8 @@ export function StudioSettingsDrawer({
       {/* Drawer panel */}
       <aside
         className={cn(
-          "fixed inset-y-0 right-0 z-50 flex w-[420px] max-w-[92vw] flex-col border-l border-border bg-card/95 backdrop-blur-xl transition-transform duration-300 ease-out",
-          open ? "translate-x-0" : "translate-x-full"
+          "fixed inset-y-0 right-0 z-50 flex w-[420px] max-w-[92vw] flex-col border-l border-border bg-card/95 backdrop-blur-xl transition-[transform,visibility] duration-300 ease-out",
+          open ? "visible translate-x-0" : "invisible translate-x-full"
         )}
         aria-hidden={!open}
       >
@@ -136,6 +165,7 @@ export function StudioSettingsDrawer({
             </span>
           </div>
           <button
+            ref={closeRef}
             onClick={onClose}
             className="cursor-pointer rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
             title="Close settings"

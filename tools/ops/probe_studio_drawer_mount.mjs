@@ -4,7 +4,8 @@
 // this branch. Here it is mounted from InspectorDeck, and its controls are bound to the stores the deck already uses.
 //
 //   A  the deck imports the drawer and the aspect table, renders the drawer once, and has the trigger; the header reads
-//      "Generation settings"
+//      "Generation settings"; a closed panel is visibility hidden; Escape closes; focus goes in on open and back on close
+//      (Argon msg-595; these are text pins, no browser run exists tonight)
 //   B  the drawer's props are bound to the deck's own state and stores (no second copy of any value); the mount passes
 //      exactly the props the drawer declares
 //   C  the write rules: CFG 0 means the family's own (the deck's convention); LoRA writes go to useLoraStore
@@ -59,6 +60,20 @@ check("the open state starts closed", /const \[studioSettingsOpen, setStudioSett
 check("the trigger icon is Settings2 (exists in the lucide build)", /^\s*Settings2,$/m.test(deck));
 check("the drawer header reads Generation settings, and the old Studio Settings label is gone",
   drawer.includes("Generation settings") && !drawer.includes("Studio Settings"));
+// Argon msg-595: a closed drawer must not be reachable by Tab, Escape closes it, focus goes in and comes back.
+check("a closed panel is visibility hidden (out of the Tab order and the accessibility tree), and visible when open",
+  drawer.includes('open ? "visible translate-x-0" : "invisible translate-x-full"') &&
+  drawer.includes("transition-[transform,visibility]"));
+check("Escape closes the open panel (a window keydown listener, removed on cleanup)",
+  /if \(e\.key === "Escape"\) onClose\(\);/.test(drawer) &&
+  drawer.includes('window.addEventListener("keydown", onKey);') &&
+  drawer.includes('window.removeEventListener("keydown", onKey);') &&
+  /useEffect\(\(\) => \{\s*if \(!open\) return;/.test(drawer));
+check("focus moves into the panel on open (the close button), and returns to the prior focus on close",
+  drawer.includes("ref={closeRef}") && drawer.includes("closeRef.current?.focus();") &&
+  drawer.includes("returnFocusRef.current = document.activeElement") && drawer.includes("returnFocusRef.current.focus();"));
+check("the drawer has exactly two closes: the scrim and the close button",
+  count(drawer, "onClick={onClose}") === 2);
 
 console.log("\n# B. the drawer's props are the deck's own state");
 const props = {
