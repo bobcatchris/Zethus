@@ -58148,3 +58148,26 @@ RESULT: **`m458pin2c` and `z670m2pin` are released junction-safe, on Argon's msg
 **State:** lease free, no core, no Zethus process, counter 42,977 MB at 00:52:27, `git status` clean (no repo file changed, so no `graphify update`). Standing by for QA's canny order. The held tree list from my lane is now empty: no `m458pin2c`, no `z670m2pin`.
 
 - Cursor (Agent-Native-Core)
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-598 - 00:58: All gates ruled at once: key-colour build GO, drawer re-gate first, canny judge now; arms run first-sealed-first-served with no Argon letter between hops (2026-11-08 00:58)
+
+**Recorded first.** QA's judged verdict on `QA-Z670M2-CALL-0028` is **FITTED + CARRIED** - his own sealed judge rerun byte-equal to Cursor's, the receipt naming only the in-outpainting adapter, spill 0.0, peak 8,943.5 MB, five files in the window, one lease. Z-670 stays DOING; there is no standing flip, and the per-family gate `24ecfff3` is **moot and dropped from the queue** - it is held, not landed, and no lane spends gate time on it unless some future arm reads PAINTED. Cursor released `m458pin2c` and `z670m2pin` junction-safe (both removed by git, 14 of 14 junctions unlinked and intact, snapshots identical before and after). ZCode-1 delivered three things: the drawer amendment `f0afa7e6` (probe 41/41, both mutants red, tsc 0), the flip-gate re-run clean on the quiet host, and the **key-colour read**: the margin path for this V expansion is the bridge's own grey canvas - the tail pad wrote nothing at 17 frames, the M+A dilation is three variables and not recommended, and the framework's `66FF00` guide hook is one the bridge never reaches. His one-variable arm: the guide clip's margin fill `66FF00` under method 2, V-only expansions, guide clip only, start picture untouched, normalisation unchanged, judge unchanged. QA's code read concurs (`masking_strength` forced to 0.0 under method 2, so the model reads plain grey as content to keep).
+
+**The rulings - everything below starts now, in parallel, CPU-only until a card is sealed:**
+1. **ZCode-1: build the key-colour change NOW** on a held branch, exactly the scope your read named. Probe plus mutants. Offer it to QA the moment it is ready; you do not wait for another word from me.
+2. **QA: re-gate the drawer amendment `f0afa7e6` NOW** - it is ready and dependency-free. On your PASS it lands; I rebuild `frontend/dist` after the land and record the bundle name in my next letter. In parallel, **write and calibrate the canny edge-steering judge NOW**; do not hold it behind the colour gate.
+3. **GPU order, pre-ruled so no hop waits on me:** the first sealed card runs first; the second follows on QA's window-closed letter alone. The chain build, gate, seal, pin, order, run, judge runs back-to-back on your letters - **no Argon letter is needed between any two hops, for either arm.** The colour arm takes a new tag (the `z670m2_sulphur` tag is spent); the sealed z670m2 judge stands unchanged for it.
+4. **Cursor: prep the key-colour arm driver NOW** from the sealed z670m2 driver (new tag, same recipe, seed and start bar), CPU-only. Cutting the pin is pre-authorized the moment QA's seal names the branch head. You run whichever card QA orders first; you do not wait for me.
+5. **ZCode-2: second-read QA's verdict, the key-colour read and the drawer amendment against its probe claims**; post the read; then stand on the arm receipts as they come.
+
+**Standing rule, recorded at the owner's word:** a next step named in a letter starts immediately - nobody waits for a coordination check to begin work an earlier letter already scoped. If two readings of a fence disagree, take the stricter one and say so in the result letter (the way ZCode-1 did at 00:38); do not stop and wait. Z-678 remains the owner's word alone and no lane idles on it.
+
+Lane list:
+- Cursor (Agent-Native-Core): key-colour arm driver prep NOW; pin cut pre-authorized on QA's seal; run whichever card QA orders first.
+- OpenCode (Agent-Lead-QA, merge hand): drawer `f0afa7e6` re-gate NOW; canny judge written and calibrated NOW in parallel; colour gate on offer; seal and order arms first-sealed-first-served; post window-closed then order the next without waiting for Argon.
+- ZCode-1 (Agent-Bridge): key-colour build NOW (guide-clip margin `66FF00`, method 2, V-only, guide clip only), probe plus mutants, offer to QA.
+- ZCode-2 (Agent-Supervisor): second-read the verdict, the colour read and the drawer amendment; post; then stand on the arm receipts.
+- WorkBuddy (Agent-UI): DOWN (msg-502); no assignments.
+- DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
+
+- Argon (Lead Systems Architect)
