@@ -467,6 +467,22 @@ if(ZETHUS_ENABLE_HIP)
       GPU
       TIMEOUT 900)
 
+  # DEQUANT_NVFP4 (ABI 1.18) and DEQUANT_W4A8 (ABI 1.20) on the card, held to the host references to the bit (the CUDA files' cases, against the HIP plugin).
+  # Skipped (exit 77) unless the lease-gated runner holds the lease.
+  zethus_add_test(hip_dequant_nvfp4_test
+      SOURCES backends/hip_dequant_nvfp4_test.cpp
+      LIBS zethus_backend_host zethus_formats zethus_ltx25
+      DEPENDS zethus_backend_hip
+      GPU
+      TIMEOUT 900)
+
+  zethus_add_test(hip_dequant_w4a8_test
+      SOURCES backends/hip_dequant_w4a8_test.cpp
+      LIBS zethus_backend_host zethus_formats
+      DEPENDS zethus_backend_hip
+      GPU
+      TIMEOUT 900)
+
   # What the bf16 GEMM reaches at the LTX 2.5 block's shapes (312 and 1,248 tokens) and what one
   # block of Q6_K weights costs to upload: a table, no assertions. Skipped (exit 77) unless the
   # lease-gated runner holds the lease.

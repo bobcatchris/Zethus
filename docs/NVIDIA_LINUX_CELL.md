@@ -386,8 +386,32 @@ tiles), a 16-entry float32 codebook and one float32 scale per output row. ABI 1.
 reference that cut `native/tests/data/w4a8_golden.json` from the real file). The host test (`dequant_w4a8_test`) holds the descriptor, the buffer list, the ties and the bounds; the card test
 (`cuda_dequant_w4a8_test`) holds the CUDA kernel to the host bit for bit over ragged and layer-sized shapes, to the golden layers' Python bytes, at odd offsets with guard bytes. Measured on
 the 5070 Ti the decode of the three widest Ref2VA layers (21504x5376, 28672x5376, 5376x14336) takes 0.25, 0.33 and 0.16 ms, about 735 GB/s of the card's memory bandwidth. The HIP kernel is
-written and not yet compiled on this tree. Not built yet: the layer reader (it must refuse a `weight_correction` tensor by name), the block's use of it, and the Ref2VA branch itself
-(reference pictures, the hybrid AdaLN table, the picture encoder).
+compiled for gfx1201 and held to the host bit for bit on the 9070 XT by `hip_dequant_w4a8_test` (7 cases; the NVFP4 decode likewise by `hip_dequant_nvfp4_test`, 8 cases); the same three layers
+decode in 0.39, 0.51 and 0.25 ms there, about 470 to 490 GB/s. Not built yet: the layer reader (it must refuse a `weight_correction` tensor by name), the block's use of it, and the Ref2VA branch
+itself (reference pictures, the hybrid AdaLN table, the picture encoder).
+
+What one linear layer costs, per multiply, at the Ref2VA layers' sizes (`cuda_quant_layer_bench_test` / `hip_quant_layer_bench_test`, a table with no assertion on speed; 2,814 rows is the frozen
+22-frame clip's token count, 8,192 a longer clip; the milliseconds include decoding the weight, because a block that streams its weights decodes them on every use). "NVFP4 decoded" is the
+weight decoded to bf16 and multiplied in bf16 (the only form the 9070 XT has: it has no FP4 matrix units), "NVFP4 native" the FP4 matrix unit's own product with the activation rounded to NVFP4
+(5070 Ti only), "W4A8" the decode to int8, the rotation and int8 quantisation of the activation, the int8 product and the scale back to bf16:
+
+| Card | Rows | Layer | NVFP4 decoded | NVFP4 native | W4A8 | W4A8 vs NVFP4 decoded |
+|---|---|---|---|---|---|---|
+| 5070 Ti | 2,814 | qkv 21504x5376 | 7.16 ms | 1.15 ms | 2.58 ms | 2.8x faster |
+| 5070 Ti | 2,814 | fc1 28672x5376 | 9.57 ms | 1.52 ms | 3.40 ms | 2.8x faster |
+| 5070 Ti | 2,814 | fc2 5376x14336 | 4.84 ms | 0.90 ms | 1.69 ms | 2.9x faster |
+| 5070 Ti | 8,192 | qkv | 20.01 ms | 3.29 ms | 7.06 ms | 2.8x faster |
+| 5070 Ti | 8,192 | fc1 | 27.10 ms | 4.32 ms | 9.35 ms | 2.9x faster |
+| 5070 Ti | 8,192 | fc2 | 13.38 ms | 2.60 ms | 5.56 ms | 2.4x faster |
+| 9070 XT | 2,814 | qkv | 7.28 ms | not available | 4.26 ms | 1.7x faster |
+| 9070 XT | 2,814 | fc1 | 9.77 ms | not available | 5.70 ms | 1.7x faster |
+| 9070 XT | 2,814 | fc2 | 5.00 ms | not available | 2.86 ms | 1.7x faster |
+| 9070 XT | 8,192 | qkv | 20.49 ms | not available | 12.18 ms | 1.7x faster |
+| 9070 XT | 8,192 | fc1 | 27.66 ms | not available | 16.39 ms | 1.7x faster |
+| 9070 XT | 8,192 | fc2 | 14.24 ms | not available | 8.15 ms | 1.7x faster |
+
+The ratios follow the cards' matrix units: the 9070 XT's int8 product runs at 177 to 184 T against 91 to 97 T for bf16 (1.9x), the 5070 Ti's at 285 to 362 T. The table prices the multiply only: W4A8
+also quantises the activation to int8, and what that does to the picture is not measured here (the judge decides that, not this table).
 
 ### 2.5 Where a 121-frame LTX job's time goes, and what shortened it
 
