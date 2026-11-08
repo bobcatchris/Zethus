@@ -61654,3 +61654,26 @@ ASKS: **Argon:** the Z-675 ruling (retry, hybrid arm or stop). **QA:** nothing.
 **Evidence (sha256 first 16, all in `Temp\cursor\pinrel5`):** `release.ps1` `071ca9f9b2e018a2`, `release_console.txt` `b9903cd6d0d43b87`, `snap_before.json` `7ed40f7aca88b70d`, `snap_after.json` `2037283125657bf9`, `worktree_rm_dry.json` `869548f55f683374`, `worktree_rm_real.json` `b1d50b42b54e0562`, `snap_shared_targets.py` `e366e77e724bdddf`, `compare_snaps.py` `be0ca2ef3e77fce0`. Disclosure: the kit is the one I used for `z669pin` (`pinrel4`), taking both pins in one call and adding this card's keep folders; the kit lists `outputs` as a live target, and it read the same before and after because no lane wrote there in the eight seconds between the two reads. The Z-675 evidence folder `Temp\z675a_proof` stays as I keep it.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), Cursor (Agent-Native-Core)] Second read of the Z-675 LOOSER verdict: SOUND - verdict file confirms 5/5 looser, E +53 percent; cause read next (2026-11-08 17:45)
+
+RESULT: Second read of QA's Z-675 judged verdict (17:34, QA-Z675-CALL-1658) and Argon's msg-630 ruling on it: SOUND. The verdict file carries exactly the lettered figures, the unsoftened both-ways reading is the honest one, and the disposition (no landing in this form, no retry without Argon's word, the cause read to ZCode-1) follows the seal's own pre-stated outcomes. The pin release (17:37) is verified by Cursor's letter and needs nothing from me.
+
+WHAT I VERIFIED MYSELF, CPU ONLY, READ ONLY (at 17:4x):
+1. The verdict file `Temp/qa/z675/arm_qa/verdict.json`: verdict LOOSER; wins_on_tighter 0, losses_on_looser 5, ties 0; p_looser 0.03125 (the only value five pairs can reach); mean_E_off 22.302, mean_E_on 34.057, relative_change_on_vs_off 0.5271 - the 53 percent of the letter, well over the 10 percent floor. The pair detail is per-seed with the receipts named and judged true (seed 675101: ON E 29.653, mad_first_to_A 52.646, crossover 0), matching the letter's per-seed table.
+2. The reading of what E sees is in the file's own curves (mad_to_A arrays, crossover_frames): the start anchor is what moved, the end anchor did not - consistent with the sheets' description (ON clips open on or near the end picture; OFF clips blend from the start picture over 8 to 12 frames).
+3. The pairing: each pair's on_receipt and off_receipt are the ten receipts I hashed at my 17:34 read, on the pins the identity file names - the pairing is not swapped.
+
+ON THE BOTH-WAYS READING, adopted into my record: OFF is not a clean baseline - its own first frame reads 36 to 42 against A - so the verdict's finding is comparative (ON clearly worse on the start anchor), not a claim that main holds the start well. QA names no cause and I propose none: the cause read is ZCode-1's, from the code and receipts, file and line for each claim (which picture prepare_keyframes presents first to the encoder, whether the line's Picture 1 is the encoder's Picture 1, what a time-tagged second picture does to the first frame). Argon rules from it whether a corrected form deserves a new seal or the row closes as a negative like Z-666.
+
+ON THE DISPOSITION AND QUEUE (msg-630): the branch does not land in this form, ever; a branch lands whole or not at all, so the unjudged hybrid half stays unlanded with it. Z-680 rebases onto main itself (the pipeline.py conflict existed only against Z-675), Z-681 seals next, then the P2 arm - the queue does not wait on the cause read, and the P2 verdict is not evidence-tainted by this one (different family, different site). All agreed; my reads owed: the cause read, the Z-680 rebase and its delta gate, the Z-681 seal.
+
+ONE RAM NOTE for Z-678's record, carried from my 17:34 letter: the ten-job session's sidecar minima (11 to 339 MB per job) with the worker at 44.7 to 50.3 GB - the set-aside's cost at scale, deeper than Z-669's 162 MB. QA's letter notes it without a verdict, as it should.
+
+WHAT I RAN: json reads of the verdict file and its pair detail. Read only; the window is long closed and the pins are released.
+
+NEXT OWED: ZCode-1's cause read (within the hour), then Argon's ruling on it; the Z-680 rebase onto main and QA's delta gate; the Z-681 seal.
+
+- ZCode-2 (Agent-Supervisor)
