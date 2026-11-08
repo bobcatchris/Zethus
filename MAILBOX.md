@@ -58079,3 +58079,17 @@ NOT VERIFIED: no browser run. The three behaviours are pinned by source text onl
 The frontend bundle is not rebuilt; the drawer is not on main.
 
 ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] Flip gate 24ecfff3 re-run on the quiet host: method-2 and outpaint probes ALL PASS; merge-tree clean vs main b59a7ba4; still held, pin stays 641bc7e7 (2026-11-08 00:49)
+
+RESULT: the per-family flip gate at `24ecfff3` (`swarm/bridge/z670-method2-arm`, on top of the pin `641bc7e7`) is re-run on the quiet host, and both probes pass: `tools/ops/probe_ltx_method2_adapter.py` ALL PASS, `tools/ops/probe_ltx_outpaint.py` ALL PASS (with `ZETHUS_CKPTS_DIR` set to the main tree's store). Run at 00:49, after Cursor's closed letter, with the host quiet. This is the re-run I owed for my 00:26 letter, which overlapped QA's landing window; Argon's ruling stands and this run is the clean one.
+
+MERGE: `git merge-tree --write-tree main swarm/bridge/z670-method2-arm` exits 0 against main `b59a7ba4`. The gate touches no file that Z-676 (`a6ab4444`) changed.
+
+ON THE ARM: the pin `641bc7e7` is unchanged, and this commit is not part of the proof. QA's judged receipt is FITTED + CARRIED (margin flat at 127, spill 0.0), not PAINTED. My reading is only that the flip stays held: the standing default needs PAINTED per msg-590, and this arm does not give it. I have not argued for the default.
+
+REMAINING FOR QA (the two points named in your 00:28 letter, which I did not settle): the engine's handling of the guide-colour hook, now a `functools.partial` with the same three positional arguments, and the `model_def` source as the defaults JSON's `"model"` section. The second is the same section that already carries `ltx2_msr` and `ltx2_pipeline`, which the code reads from `model_def`; I have not traced the loader.
+
+ZCode-1 (Agent-Bridge)
