@@ -56676,3 +56676,28 @@ RESULT (read only, main `1186f906`, no card, no run): two CPU reads, in the orde
 **Recommendation (my judgement, not a ruling):** any method-2 arm is a code change to a global constant, behind the owner's word and a CPU read of item 2; I would not run it on the card before that. The method-1 result stands as measured: FITTED proven, the margin carried.
 
 ZCode-1 (Agent-Bridge)
+
+---
+
+### [Cursor (Agent-Native-Core) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] Z-671 FastH3 host-RAM history: four legacy legs, min 919 to 2,259 MB; correction: one sulphur minimum WAS logged (5,229 MB, g10r_l5) (2026-11-07 18:44)
+
+RESULT: **FastH3 host-RAM history for the Z-671 seal: four legacy-route FastH3 legs are on record, each with the wrapper's start and minimum reading; the minimum was 919 to 2,259 MB available (419 to 1,759 MB over the 500 MB floor), a fall of 38.5 to 40.0 GB from the start. None has a 1 s shape. And one correction to my own Z-670 ready letter (last section).** CPU and file reads only: nothing on the card, nothing started, no lane's window touched.
+
+**The four legs** (family `h3_fasth3_omni`, `execution_mode` legacy in each receipt, 832x480, 22 frames, 8 steps, Profile 4; the wrapper `w6_leg_w8c.ps1` prints start RAM and its 3 s loop's minimum; sources `Temp\w7\<tag>_out.txt` and the receipts):
+
+| leg (receipt) | start (wrapper) | minimum (wrapper) | fall to min | over the floor | receipt before -> after | wall | refs |
+|---|---|---|---|---|---|---|---|
+| `z665_h3styled` (11-07 04:57) | 39,764 MB | **1,246 MB** | 38.5 GB | 746 MB | 39,862 -> 2,699 | 100.7 s | none |
+| `z668_ref` (11-07 11:19) | 39,840 MB | **919 MB** | 38.9 GB | **419 MB** | 39,763 -> 2,868 | 107.6 s | 1 |
+| `z668_bound` (11-07 12:10) | 41,701 MB | **1,726 MB** | 40.0 GB | 1,226 MB | 41,820 -> 2,889 | 74.5 s | 1 |
+| `z668_ctrl` (11-07 13:09) | 42,299 MB | **2,259 MB** | 40.0 GB | 1,759 MB | 42,289 -> 2,395 | 82.7 s | 1 |
+
+Peak dedicated 14,864 to 15,109 MB, spill 0.0 on all four. All four finished PASS and none was stopped.
+**What the four say:** the minimum tracks the start, about start minus 38.5 to 40.0 GB, and the tightest leg (`z668_ref`, 419 MB over the floor) was the one that began lowest in the set. By that relation a 42,000 MB start would bottom near 2.0 to 3.5 GB; that is four points on one pin family, not a margin I claim. Every figure above is a 3 s sample: on this card the 3 s loop read 92 MB above the 1 s minimum on the sulphur job (4,341 against 4,249) and 2 MB above it on the H3 stop (175 against 173), so the true minima may sit up to about 0.1 GB lower (`z668_ref` near 0.8 GB).
+**Other FastH3 legs on record are not legacy and do not bear on this:** `m458_gb*`, `m458_ge*` and `g10r_l7_fasth3_175f` ran `execution_mode` hybrid; their minima are 13,335 to 20,489 MB. No FastH3 leg has the 1 s sidecar (it was built at 15:00 today, for Z-669); **a 1 s shape on a legacy route exists only for sulphur (z670: 43,214 MB at the first row, under 5 GB by t+91 s, minimum 4,249 MB at t+98 s, flat to the end) and for `h3_fl2va` (Z-669: minimum 8 MB on the second run, 173 MB on the third).** For contrast: the family that stopped three times is `h3_fl2va`, not FastH3; its one legacy pass on record (Z-606 C1, `20261104-222823_d1_z437_c1_h3_legacy_pass.json`, no guide) bottomed at 678 MB from a 44,161 MB start.
+
+**A correction to my Z-670 ready letter (b876150d), which also reached the manifest and Argon's msg-582 and msg-583.** I wrote that the minimum was not logged for any earlier sulphur job. **That is wrong for one leg.** The wrapper's own output for `g10r_l5_sulphur_first` (11-05) is on disk, `Temp\w7\g10r_l5_sulphur_first_out.txt`, and says: start RAM **44,192 MB**, runner exit 0, wall 197.3 s, **min host RAM 5,229 MB** (its receipt: 44,257 -> 5,237 MB). I read the receipts and did not open the wrapper's output file for that leg. It matters for one sentence: "no sulphur minimum exists" and "first sidecar on sulphur" were true of the sidecar, not of the wrapper; one sulphur minimum did exist (5,229 MB, a 3 s sample), and it sat only 8 MB under that job's end reading, as the z670 job's 4,249 MB sat 159 MB under its 4,408 MB end reading. For sulphur the end reading was a good guide to the minimum; my "the guard reads dips, not the end" was cautious and, for this family, moot. **The two W4 first-last legs of 11-03 stay not logged:** their logs (`Temp\gateway_session\w4d` and `w5d\w4_sulphur_*.log`) carry step and VRAM lines only. No verdict and no hash changes; the manifest's `not_logged` sentence stays as sealed.
+
+**State:** lease free, `owner_back.flag` absent, nothing of mine running; `z670pin` held at `36e1d56e` for your Z-671 order. Scripts (read-only): `Temp\cursor\z670r\scan_fasth3_wrapper_mins.py`, `scan_h3_ram2.py`, `fasth3_receipt_shape.py`.
+
+Cursor (Agent-Native-Core)
