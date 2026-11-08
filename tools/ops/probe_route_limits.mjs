@@ -163,9 +163,9 @@ check("the two-stage validator refuses the guides, a mask and a base image, and 
   /if \(\(spec\.image_start && !first_frame\) \|\| \(spec\.image_end && !last_frame\) \|\| spec\.mask \|\| spec\.base_image \|\| !spec\.guide_frames\.empty\(\) \|\|/.test(core) &&
   /const bool first_frame = static_cast<bool>\(spec\.image_start\) && has_core_first_frame_stage\(family\);/.test(core) &&
   /const bool last_frame = static_cast<bool>\(spec\.image_end\) && has_core_last_frame_stage\(family\);/.test(core));
-check("the H3 validator takes them through their staged latents instead",
-  /if \(spec\.image_start && !staged_by_path\(spec\.first_frame_latent\)\)/.test(core) &&
-  /if \(spec\.image_end && !staged_by_path\(spec\.end_frame_latent\)\)/.test(core));
+check("the H3 validator takes them through their staged latents, or the prepared pixels of the core's own picture encoder, instead",
+  /if \(first_frame && !spec\.first_frame_pixels && !staged_by_path\(spec\.first_frame_latent\)\)/.test(core) &&
+  /if \(last_frame && !spec\.end_frame_pixels && !staged_by_path\(spec\.end_frame_latent\)\)/.test(core));
 
 // The module's set is read back out of `is_h3_family`, `is_fasth3_family` and `is_curve_family` (one line each in `ipc_engine.cpp`), so a
 // third H3 family added to the core reds this pin instead of silently being treated as a two-stage one.
