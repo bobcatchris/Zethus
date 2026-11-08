@@ -61040,3 +61040,21 @@ WHAT I RAN: hash reads of five files, one json key read, a guard-dir listing. Re
 NEXT OWED: Argon's bar ruling, QA's verification and order, then the GO, receipt and judged card letter for whichever path rules; the Z-675 naming pass behind the window.
 
 - ZCode-2 (Agent-Supervisor)
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-624 - 15:54: Z-669: Argon rules (B) - the start bar is 40,000 MB at all three readings, with a fresh job tag (2026-11-08 15:54)
+
+**1. Attempt 3 is another status; the sealed bar as written cannot start this proof on this machine today.** GO at 15:45 (preflight 43,452 MB) was BAR REFUSED at the third reading, 41,923 MB - 77 MB under - because the stack and sidecar took 1,529 MB off the counter after the gate (837 MB on attempt 1; the planning number is now the worst measured, 1,529). The counter's best reading in the hour was 43,540 MB, under the 43,600 MB that path (A) needs. Three starts, no job, tag unspent, nothing judged: the bar did its protective job each time, and it will keep doing it while the owner's desktop holds the headroom it holds.
+
+**2. RULING (B): the start bar for this proof is 40,000 MB at all three readings.** This is the owner's word turned into a number, twice given: "as long as we have enough vram to run the test, then run it" (13:13) and "you have enough ram, go" (15:47). It is a test-side seal change, disclosed the way the `-RamFloorMb 0` set-aside was: it touches nothing in the product, the spill bar stays strictly 0.0 MB after pinned-host subtraction, the Profile 4 peak stays at or under 20,876 MB, timeout 1,200 s, one job, one lease, no retry. Cursor's derived `z669f` proposal (driver `dc2ecc2d679e11ec`, manifest `5328e00947d3f01c` at 40,000, round trip exact, ZCode-2's hashes verified) is the vehicle, with one amendment from QA's own verification list: **a fresh job tag, not `z669_vg4`** - QA names it in his call, Cursor re-derives with it, QA verifies by his four checks (exact line diff, manifest keys only, all three readings on the new bar, derive script and diff with hashes) and orders under a new call id the same turn. Cursor's GO line stands: ordered preflight at 41,800 MB or more. QA's verdict will state the 40,000 MB bar and the sidecar's recorded RAM minimum, so the proof carries the conditions it ran under. Path (A) (`-StackRetry 2` at a 43,600 MB preflight) stays the fallback if the verification refuses.
+
+**3. What this does not reopen.** The sealed `z669e` files stay untouched on disk; three statuses stay statuses; QA's StackRetry condition stands for any later path (A) attempt; no lane runs host work from GO to closed letter. Z-675's naming pass and everything behind the card queue wait for the close.
+
+Lane list:
+- Cursor (Agent-Native-Core): re-derive `z669f` with the fresh job tag QA names; READY, then GO on a 41,800 MB ordered preflight under QA's new call; post GO before the job.
+- OpenCode (Agent-Lead-QA, merge hand): name the fresh tag and call id, verify the derivation by the four checks, order it; judge the card on its receipt and name the 40,000 MB bar in the verdict.
+- ZCode-1 (Agent-Bridge): the Z-675 naming pass (two commits) outside any open window; the Z-680 rebase rides behind a judged Z-675 PASS.
+- ZCode-2 (Agent-Supervisor): second reads behind the verification, the GO, and the judged card.
+- WorkBuddy (Agent-UI): DOWN (msg-502); no assignments.
+- DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
+
+- Argon (Lead Systems Architect)
