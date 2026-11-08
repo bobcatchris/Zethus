@@ -12,8 +12,9 @@ session receipts:
                      jobs ran on zethus-core (execution mode native, backend cuda), the worker's did not
   3. the core        the measured runs (the warm-ups are dropped, never hidden): the mean of the engine's own denoise time and its coefficient of
                      variation (population standard deviation over the mean, the definition the AMD cell used) under the bar
-  4. the worker      the same statistics on the job's wall clock (the worker's result carries no phase timings, so the two routes are compared on
-                     what the client saw)
+  4. the worker      the measured runs of the job's wall clock (the worker's result carries no phase timings, so the two routes are compared on
+                     what the client saw). The wall clock is polled at 1.5 s, so two readings one poll apart are one tick and not noise: the
+                     worker's spread is a reading, and the bar is that none of its runs was as fast as the core's slowest
   5. the speed       the core's mean wall clock is under the worker's by at least the baseline's ratio
   6. the output      every core job left the same latents (both stages) and the same clip, byte for byte
   7. the memory rule the Linux rule of docs/NVIDIA_LINUX_CELL.md section 6, which is what stands in for the shared-GPU-memory counter this
@@ -154,8 +155,10 @@ def judge(baseline: dict, core: dict, legacy: dict, head: str | None, tree_clean
     v.add(4, f"worker: at least {runs_min} measured runs", len(lm) >= runs_min and all(w > 0 for w in lwalls), f"{len(lm)} runs")
     l_mean = sum(lwalls) / len(lwalls) if lwalls else 0.0
     l_cv = cv_pct(lwalls) if lwalls and all(w > 0 for w in lwalls) else float("inf")
-    v.add(4, "worker: the wall clock's coefficient of variation is under the bar", l_cv <= float(bars.get("cv_pct_max") or 0),
-          f"{l_cv:.2f}% (mean {l_mean:.2f} s)")
+    v.add(4, "worker: none of the measured runs was as fast as the core's slowest (the two routes do not overlap)",
+          bool(lwalls) and bool(walls) and min(lwalls) > max(walls),
+          f"worker {min(lwalls) if lwalls else 0:.2f} to {max(lwalls) if lwalls else 0:.2f} s, core {min(walls) if walls else 0:.2f} to {max(walls) if walls else 0:.2f} s "
+          f"(worker spread {l_cv:.2f}%, a reading: the wall clock is polled at 1.5 s)")
 
     # -- 5 the speed --------------------------------------------------------------------------------------------
     ratio = (l_mean / w_mean) if w_mean else 0.0
@@ -322,6 +325,8 @@ def self_test() -> int:
              lambda b, c, lg, rc, h, cl: [r["result"]["timing"].__setitem__("denoise_ms", 9000.0 + 900.0 * (r["i"] % 3)) for r in c["records"]])
     run_case("a slower core goes red", "mean wall clock is under the worker's",
              lambda b, c, lg, rc, h, cl: [r.__setitem__("wall_s", 25.0 + 0.05 * (r["i"] % 2)) for r in c["records"]])
+    run_case("a worker run as fast as the core's slowest goes red", "do not overlap",
+             lambda b, c, lg, rc, h, cl: lg["records"][5].__setitem__("wall_s", 18.05))
     run_case("two different latents go red", "same latents", lambda b, c, lg, rc, h, cl: c["records"][6]["result"]["latents"]["stage2"].__setitem__("sha256", "other"))
     run_case("two different clips go red", "same clip", lambda b, c, lg, rc, h, cl: c["records"][7].__setitem__("clip_sha256", "bb"))
     run_case("a job over the cap goes red", "peaked under the card's cap", lambda b, c, lg, rc, h, cl: c["records"][0]["result"].__setitem__("vram_dedicated_peak_mb", 14000.0))

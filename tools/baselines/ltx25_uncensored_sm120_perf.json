@@ -22,7 +22,7 @@
     "cv_pct_max": 3.0,
     "cv_definition": "population standard deviation over the mean, in percent (the definition the AMD cell used)",
     "speedup_min": 1.0,
-    "speedup_note": "the core's mean wall clock must be under the worker's; the worker's result carries no phase timings, so the two routes are compared on the job's wall clock as the client saw it"
+    "speedup_note": "the core's mean wall clock must be under the worker's, and none of the worker's measured runs may be as fast as the core's slowest; the worker's result carries no phase timings, so the two routes are compared on the job's wall clock as the client saw it (polled at 1.5 s, so the worker's spread is a reading and not a bar)"
   },
   "memory_rule": {
     "rule": "linux",
