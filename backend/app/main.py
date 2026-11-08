@@ -1700,6 +1700,18 @@ CONDITIONING_GUIDE_LETTERS = {
     "ltx23_uncensored": frozenset({"", "VG"}),
 }
 MAX_GUIDE_FRAMES = 64
+# Argon msg-602 (a): the two legacy H3 families that take a V control clip (pipeline video_references) run it through
+# _add_video_reference, which raises after the model load unless the clip holds 5 + 17n pictures. The gateway refuses that
+# count before a job exists, names the count and the rule, and never snaps the user's pictures. FastH3 (h3_fasth3_omni)
+# runs the same reference path and is NOT in this set: it is named in the offer letter, not widened silently.
+H3_VIDEO_COUNT_FAMILIES = frozenset({"h3_fl2va", "h3_eros"})
+
+
+def h3_video_count_ok(count: int) -> bool:
+    """pipeline.py _add_video_reference: at least 5 pictures and 5 + 17n (5, 22, 39, 56 inside the 64-picture cap)."""
+    return count >= 5 and (count - 5) % 17 == 0
+
+
 # Z-668 (Argon msg-528/530): FastH3 is the one family whose handler loads reference_mode=True (minimax_h3_ref2va_pruned, the
 # pdd Ref2VA student). The pipeline takes at most 9 reference pictures (pipeline.py: 9 images, 3 videos, 3 audio clips).
 REFERENCE_FAMILIES = frozenset({"h3_fasth3_omni"})
@@ -1738,6 +1750,12 @@ def check_conditioning(req: GenerateRequest, entry: dict) -> None:
         takes = ", ".join(repr(letter) for letter in sorted(letters))
         raise HTTPException(status_code=422, detail=(
             f"{req.model_id} takes control letters {takes}; {req.guide_mode!r} is not one of them"))
+    if guide and req.guide_mode == "V" and family in H3_VIDEO_COUNT_FAMILIES:
+        count = len([b64 for b64 in req.guide_frames or [] if b64])     # the same pictures the bridge sends the pipeline
+        if not h3_video_count_ok(count):
+            raise HTTPException(status_code=422, detail=(
+                f"{req.model_id} takes a control video (V) of 5 + 17n pictures (5, 22, 39 or 56 within {MAX_GUIDE_FRAMES}); "
+                f"this clip sends {count}. The count is not changed for you: set the clip length to one of those counts"))
     if req.guide_mode and not guide:
         raise HTTPException(status_code=422, detail="a guide mode needs a control clip (guide_frames)")
 

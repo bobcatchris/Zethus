@@ -82,6 +82,7 @@ INPUT_LABELS = {
     "image_refs": "reference pictures (image_refs)",
     "loras": "LoRAs",
     "negative": "a negative conditioning (negative_prompt)",
+    "prompt_enhancer": "Prompt+ (prompt_enhancer)",
     "cfg": "a cfg",
     "denoising_strength": "a denoising strength",
     "camera_motion": "a camera move",
@@ -103,6 +104,9 @@ ROUTE_INPUT_ORDER = {
 # M458 Z-642: step_cache is not in the core's wire message at all (a first-block cache runs on the legacy H3 path only),
 # so a native or hybrid route would send nothing and drop it without a trace; the route refuses it.
 GATEWAY_ONLY_INPUTS = frozenset({"teacache", "step_cache", "continue_video", "continue_truncate", "image_refs"})
+# Argon msg-602 (b): the core takes Prompt+ on the wire and runs none of it on the hybrid route; its result reports
+# prompt_enhancer_applied false with no note. So the route names it as skipped, not as dropped or refused.
+SILENT_SKIP_INPUTS = frozenset({"prompt_enhancer"})
 # H3 conditions on the first and last frame through the latents the gateway stages after the route is decided
 # (hybrid_prestage), so those two inputs are the route's own and it never refuses them.
 _CONDITIONING = ("image_start", "image_end", "mask", "base_image", "guide_frames", "loras")
@@ -142,6 +146,8 @@ def job_inputs(job: dict | None) -> dict | None:
         "step_cache": str(job.get("step_cache") or "none"),
         "continue_video": bool(job.get("continue_source")),
         "continue_truncate": int(job.get("continue_truncate") or 0),
+        # Argon msg-602 (b): Prompt+ rides the wire (native_client sends prompt_enhancer); the hybrid route runs none of it
+        "prompt_enhancer": bool(job.get("prompt_enhancer")),
     }
 
 
@@ -204,6 +210,12 @@ def _refused_input(entry: dict, inputs: dict) -> tuple[str, str, str] | None:
         elif name == "continue_truncate":
             if value:
                 return name, INPUT_LABELS[name], "the native core has no continuation field, so it would drop the truncation"
+    # Argon msg-602 (b): after every input the core checks, Prompt+ is the one it accepts and does not run. The hybrid run
+    # encodes the raw prompt and reports prompt_enhancer_applied false with no note, so a job that asked for Prompt+ would be
+    # served without it and say nothing. The worker runs Prompt+ on every family (engine_bridge PROMPT_PLUS_FAMILIES).
+    if inputs.get("prompt_enhancer") and kind == "h3_staged":
+        return ("prompt_enhancer", INPUT_LABELS["prompt_enhancer"],
+                "the hybrid run encodes the raw prompt and runs no Prompt+; it reports it not applied")
     return None
 
 
@@ -539,7 +551,7 @@ def route_for(model_id: str, family: str | None, hardware: dict | None = None,
     core_state, spelling = _core_family_state(core_capabilities or {}, family)
     if core_state is None:
         base.reason = (f"{family}: manifest qualifies it natively on {cell}, but no connected core "
-                       "advertises it; a native route never downgrades to the legacy worker")
+                       "advertises it; the supervised Python worker runs it")
         return base
     if _rank(core_state) < _rank(minimum):
         base.reason = (f"{family}: the connected core reports {core_state}, below the required "
@@ -549,7 +561,8 @@ def route_for(model_id: str, family: str | None, hardware: dict | None = None,
         refused = _refused_input(entry, inputs)
         if refused is not None:
             name, carries, core_says = refused
-            verb = "would drop it without a trace" if name in GATEWAY_ONLY_INPUTS else "would refuse it"
+            verb = ("would drop it without a trace" if name in GATEWAY_ONLY_INPUTS
+                    else "would skip it without a note" if name in SILENT_SKIP_INPUTS else "would refuse it")
             base.reason = (f"{family}: the request carries {carries}, which the native route does not define "
                            f"(the core {verb}: {core_says}); the supervised Python worker runs it")
             return base

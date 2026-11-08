@@ -652,7 +652,7 @@ def section_routing() -> None:
           and events[0]["event"] == "route_selected"
           and events[0]["route"]["mode"] == "legacy"
           and "no connected core advertises it" in events[0]["route"]["reason"]
-          and "never downgrades" in events[0]["route"]["reason"],
+          and "the supervised Python worker runs it" in events[0]["route"]["reason"],     # Argon msg-602 (c): names the mode it returns
           events[0]["route"]["reason"])
 
     # the dispatch tests route through the temp manifest (ZETHUS_NATIVE_ROUTES),
