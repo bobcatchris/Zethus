@@ -408,7 +408,7 @@ class StageOps {
   // The LTX stages (the video and audio blocks, the audio/video cross attention) and W8A8. Whether the stage runs the layers its checkpoint stores as int8
   // ConvRot rows W8A8, with a bias added after DEQUANT_ACC (the LTX layers have biases; `int8_bias_allowed` is set), instead of decoding them to the
   // activation type and rotating by GEMM (W8A16, the reference path): the option (BlockOptions::int8_linear), else the diagnostic environment variable
-  // ZETHUS_LTX_LINEAR ("w8a8" or "w8a16"), else Auto: W8A8 on an NVIDIA device when the stage can run it (architecture_takes_w8a8_by_default, bfloat16
+  // ZETHUS_LTX_LINEAR ("w8a8" or "w8a16"), else Auto: W8A8 on an NVIDIA device or a Radeon RX 9070 XT when the stage can run it (architecture_takes_w8a8_by_default, bfloat16
   // activations, the int8 operations and GEMM), W8A16 everywhere else, so that the numerics another backend was qualified with change only when W8A8 is
   // asked for. Decided once, when the stage is made, because the two keep different bytes on
   // the device: the weights of a W8A8 layer are the checkpoint's int8 rows (half of bfloat16's bytes), a layer the checkpoint does not store as int8
@@ -501,8 +501,9 @@ class StageOps {
   enum class FlashSupport : std::uint8_t { Unknown, Yes, No };
   FlashSupport flash_support{FlashSupport::Unknown};
   bool probe_flash();
-  // Whether an Auto choice takes the fused form on this device: on an NVIDIA device (the architecture its plugin reports is sm_<major><minor>) and nowhere
-  // else, so that the numerics another backend was qualified with (the dense form's) change only when that backend is asked for the fused one. Unknown
+  // Whether an Auto choice takes the fused form on this device: on an NVIDIA device (the architecture its plugin reports is sm_<major><minor>) or a Radeon
+  // RX 9070 XT (gfx1201), architecture_takes_fast_ltx_by_default, and nowhere else, so that the numerics another backend was qualified with (the dense form's)
+  // change only when that backend is asked for the fused one. Unknown
   // until probe_auto_device has asked the device.
   FlashSupport flash_auto_device{FlashSupport::Unknown};
   bool auto_takes_flash();
