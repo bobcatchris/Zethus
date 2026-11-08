@@ -568,6 +568,15 @@ check(routing.core_peak_mb({**l_model, "adapter_mb": None}, 6656, True) == routi
 check(routing.core_peak_mb(l_model, 30000, True) > routing.core_peak_mb(l_model, 30000) + 400.0 * 1.1 - 1e-6,
       "L: past the last measured point the curve keeps its slope and the allowance is added once",
       f"{routing.core_peak_mb(l_model, 30000)}, {routing.core_peak_mb(l_model, 30000, True)}")
+l_adapter_curve = [[3744, 8700.0], [19136, 11000.0], [27456, 13000.0]]
+l_model_own = {**l_model, "core_peak_mb_adapters": l_adapter_curve}
+check(abs(routing.core_peak_mb(l_model_own, 19136, True) - 11000.0 * 1.1) < 1e-6 and routing.core_peak_mb(l_model_own, 19136) == routing.core_peak_mb(l_model, 19136)
+      and abs(routing.core_peak_mb(l_model_own, 23296, True) - (11000.0 + (13000.0 - 11000.0) * (23296 - 19136) / (27456 - 19136)) * 1.1) < 1e-6,
+      "L: an entry's own LoRA curve (measured with a LoRA) replaces the curve plus the allowance for a job with a LoRA, and a job without one reads the base curve as before",
+      f"{routing.core_peak_mb(l_model_own, 19136, True)}, {routing.core_peak_mb(l_model_own, 23296, True)}")
+check(routing.core_peak_mb({**l_model, "core_peak_mb_adapters": "no"}, 6656, True) is None
+      and routing.core_peak_mb({**l_model, "core_peak_mb_adapters": []}, 6656, True) == routing.core_peak_mb(l_model, 6656, True),
+      "L: a LoRA curve that is not a usable curve reads as no rule, and an empty one falls back to the curve plus the allowance")
 l_path = l_manifest(l_entry(l_model))
 l_paths = [l_path]
 try:

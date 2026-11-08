@@ -122,16 +122,20 @@ def core_peak_mb(model: dict, tokens: int, adapters: bool = False) -> float | No
     """What the core is expected to hold at ``tokens``, from an entry's ``memory_model``: ``core_peak_mb`` is a list of ``[tokens, MB]`` points
     the core's own peak counters measured, read as a piecewise-linear curve that is flat below the first point and continues past the last
     with the slope of the last segment (a clip over the measured range is never read as cheaper than the last measurement), plus the entry's
-    ``adapter_mb`` when the job carries a LoRA (:func:`adapter_allowance_mb`), times ``margin`` (default 1.0). None when the model is not a
-    usable curve (a manifest typo reads as no rule, and ``probe_route_shape`` pins the shipped one)."""
+    ``adapter_mb`` when the job carries a LoRA (:func:`adapter_allowance_mb`), times ``margin`` (default 1.0). A job with a LoRA reads the entry's
+    own ``core_peak_mb_adapters`` curve (the same shape, measured with a LoRA) instead of that sum when the entry has one. None when the model is
+    not a usable curve (a manifest typo reads as no rule, and ``probe_route_shape`` pins the shipped one)."""
+    # a LoRA job has its own measured curve when the entry carries one (``core_peak_mb_adapters``, measured with the entry's own adapter): the allowance
+    # is a flat figure and a LoRA's cost is not flat (it grows with the length where the resident bank gives way), so the curve replaces curve plus allowance
+    own = bool(adapters and model.get("core_peak_mb_adapters"))
     try:
-        points = sorted((int(t), float(mb)) for t, mb in model["core_peak_mb"])
+        points = sorted((int(t), float(mb)) for t, mb in model["core_peak_mb_adapters" if own else "core_peak_mb"])
         margin = float(model.get("margin", 1.0))
     except (KeyError, TypeError, ValueError):
         return None
     if not points or margin <= 0.0:
         return None
-    extra = adapter_allowance_mb(model, adapters)
+    extra = 0.0 if own else adapter_allowance_mb(model, adapters)
     if tokens <= points[0][0]:
         return (points[0][1] + extra) * margin
     for (t0, mb0), (t1, mb1) in zip(points, points[1:]):
