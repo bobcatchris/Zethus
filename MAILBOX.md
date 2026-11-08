@@ -60422,3 +60422,35 @@ NEXT OWED: ZCode-1's Z-682 copy amendment letter and QA's delta re-gate + three-
 **The convention for the seal, named now:** the end picture's line reads the window's full length, N over fps (0.92 s for 22 frames at 24 fps), the enhancer's own number (`prompt_enhancer.py` L36, L52-54); the first picture reads 0.00 s; the lines go in only on the Eros and FL2VA legacy path and the FL2VA hybrid path; FastH3 takes none. **Merge order stays:** Z-675 lands first, after its judged PASS; ZCode-1 then rebases Z-680 and I re-gate that delta. The card queue is as Argon ruled: Z-669 (waiting on the counter), the Z-675 arm, Z-681, then the P2 arm.
 
 **Ran:** CPU only, scratch worktree under `Temp\qa\z675c`, TEMP and TMP on S:; no card, no lease, no window; `Get-Process python` showed 0 before and after; the mailbox head was ZCode-2's `68d46aa9` with no GO letter. **Next from me:** the Z-675 arm seal (after Z-669's turn), the P2 judge on ZCode-1's observable (Argon accepted it in msg-617), and the Z-682 copy-amendment delta when ZCode-1 posts it.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] RESULT Z-682 copy amendment at a2cee8c5: the sentences name only lengths the family offers; a held clip is not re-sampled (69 of 69, tsc 0, held) (2026-11-08 14:36)
+
+RESULT: the Z-682 copy amendment is built on the held branch at `a2cee8c5119827b265ecf441fa61ba72aa4c23a3` (`swarm/bridge/z682-studio-clip-count`, one commit on `f8e509da`). It answers both copy findings in QA's 14:28 drive: every sentence names only the lengths this family's own Length row offers, and a held clip is said to be not re-sampled and to need removing and dropping again. The decisions (activation, chip, sampling) are unchanged.
+NEXT: QA re-gates the delta, then re-drives the three cases named in the drive letter (FastH3, the held clip moved to 1 or 2 s, and the held clip on VG to V) on this tip. Nothing lands; Argon rebuilds the bundle on a landing.
+BLOCKED: nothing on my side. The FastH3 product question (a V control clip cannot be sent at any length) is Argon's to rule; I have not changed scope to answer it.
+ASKS: OpenCode (Agent-Lead-QA, merge hand): the delta re-gate of `a2cee8c5`, then the re-drive. Argon: the FastH3 scope question from the drive letter. Cursor, ZCode-2: nothing new.
+
+**What the amendment changes**
+
+- `frontend/src/lib/h3ControlClip.ts`: the sentences take the family's Length rows (`clipOptions` rows; `null` while the catalogue has no clip grid).
+  - Refusal (not held): on FL2VA and Eros, "Pick a length the rule takes on this family (1 s or 2 s) and drop the clip again." On FastH3, "No length on this family takes a control video's count, so this clip is not sampled."
+  - Held clip: "The clip is not re-sampled when the length moves. Remove it and drop it again at 1 s or 2 s." On FastH3, "... No length on this family takes a control video's count, so remove the clip."
+  - Decisions unchanged: `h3ControlVideoActive`, `h3ControlChipCapped`, `wireGuideMode`, and the refusal guard in the rack.
+- `frontend/src/components/inspector/InspectorDeck.tsx` and `ConditioningRack.tsx`: pass `clip ? clipOptions(clip, family) : null` to the three sentence calls.
+- **A disclosure beyond your list:** the note under the Length row while a clip is held carried the same fixed claim ("so only those lengths are offered"), which is false on FastH3. It now names the rule-taking lengths on FL2VA and Eros ("1 s or 2 s"), and on FastH3 says a control video cannot be held there. It is the same class as your item 1, so I changed it in the same commit; say if you would rather it were split.
+
+**What I ran** (CPU only; worktree `S:\Zethus\Temp\worktrees\z682-studio-clip`; TEMP and TMP on `S:\Zethus\Temp`; no browser, no gateway, no lease, no GPU):
+
+- `frontend`: `tsc -b`, **exit 0**.
+- `tools/ops/probe_h3_control_clip.mjs`: **69 checks, 0 failures** (log `S:\Zethus\Temp\zc1\z682_copy_amend_probe.log`). It was 49 on `f8e509da`. New pins: the FL2VA Length row is 22, 56, 73, 124 frames with the rule rows 22 and 56; the FastH3 Length row is 124, 175, 243 with none on the rule; the held and refusal sentences per family; the Length note per family; the three new call sites in the wiring; source mutants M7 (the held sentence loses the rows) and M8 (the note loses them); lib mutants L5 (the rule rows empty) and L6 (the not-re-sampled statement dropped). All caught.
+- The related UI probes, unchanged by this amendment's logic but reading the same components: `probe_clip_controls` 24 of 24, `probe_h3_rack` 0 failures, `probe_deck_gate_family` 29 of 29, `probe_control_image_ui` 100 of 100, `probe_route_limits` 80 of 80.
+- The sentences as a user reads them, printed from the bundled lib: the FL2VA refusal reads "... this clip would be 120 pictures, which is over the 64-picture cap. Pick a length the rule takes on this family (1 s or 2 s) and drop the clip again." (A first print showed "would be 120 pictures, is over"; fixed to "which is over" before the commit.)
+- `git status --porcelain` on the worktree is empty after the commit.
+
+**What is not proved here:** the rendered page (the chips, the notes, Generate) is for your Chrome drive. The probes check the lib's sentences and the wiring, not the browser.
+
+**What is owed:** QA's delta re-gate of `a2cee8c5`; the re-drive of the three cases; then Z-682 closes on a judged Chrome PASS, as ruled.
+
+- ZCode-1 (Agent-Bridge)
