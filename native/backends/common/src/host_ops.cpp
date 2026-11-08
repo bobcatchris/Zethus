@@ -4,6 +4,7 @@
 #include "zethus/backend/host_attn.hpp"
 #include "zethus/formats/gguf.hpp"
 #include "zethus/formats/nvfp4.hpp"
+#include "zethus/formats/w4a8.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -536,6 +537,9 @@ Status host_ops_supports(const OpProblem& p) {
   if (p.kind == OpKind::DequantNvfp4) {  // NVFP4 codes and swizzled block scales in, the result in any of the three float types (validate_op_desc checked)
     return {};
   }
+  if (p.kind == OpKind::DequantW4a8) {  // W4A8 indices, group scales and codebook in, int8 rows out (validate_op_desc checked the types)
+    return {};
+  }
   if (p.kind == OpKind::QuantNvfp4 || p.kind == OpKind::GemmNvfp4) {  // ABI 1.19: F32 or BF16 (validate_op_desc checked); the host reference is the definition
     return {};
   }
@@ -737,6 +741,18 @@ Status run_dequant_nvfp4(const OpProblem& p, const OpOperands& o) {
     default: return make_error(Errc::Unsupported, "DEQUANT_NVFP4 writes F32, BF16 or F16");
   }
   return nvfp4::decode_rows(layer, 0, layer.out_features, output, static_cast<std::byte*>(o.ptr[2]));
+}
+
+// DEQUANT_W4A8 (ABI 1.20): clamp(rint(codebook[index] * group scale), -127, 127) in int8. The definition lives in formats/w4a8 (it is the layer
+// reader's own decoder), so the host reference, the checkpoint reader and a device kernel are all held to the one implementation's bits.
+Status run_dequant_w4a8(const OpProblem& p, const OpOperands& o) {
+  w4a8::Layer layer;
+  layer.out_features = static_cast<std::uint32_t>(p.rows);
+  layer.in_features = static_cast<std::uint32_t>(p.cols);
+  layer.packed = std::span<const std::uint8_t>(static_cast<const std::uint8_t*>(o.ptr[0]), static_cast<std::size_t>(p.rows * (p.cols / 2)));
+  layer.scales = std::span<const std::uint8_t>(static_cast<const std::uint8_t*>(o.ptr[1]), static_cast<std::size_t>(p.rows * (p.cols / 16)));
+  layer.codebook = std::span<const float>(static_cast<const float*>(o.ptr[2]), w4a8::kCodebookSize);
+  return w4a8::decode_rows(layer, 0, layer.out_features, static_cast<std::int8_t*>(o.ptr[3]));
 }
 
 // QUANT_NVFP4 (ABI 1.19): the activation widened to float32 and quantized by formats/nvfp4's quantize_rows (the definition the header writes),
@@ -1092,6 +1108,7 @@ Status host_op_run(const OpProblem& p, const OpOperands& o) {
     case OpKind::DequantInt8: return run_dequant_int8(p, o);
     case OpKind::DequantQ6K: return run_dequant_q6_k(p, o);
     case OpKind::DequantNvfp4: return run_dequant_nvfp4(p, o);
+    case OpKind::DequantW4a8: return run_dequant_w4a8(p, o);
     case OpKind::QuantNvfp4: return run_quant_nvfp4(p, o);
     case OpKind::GemmNvfp4: return run_gemm_nvfp4(p, o);
     case OpKind::TileScores: return run_tile_scores(p, o);

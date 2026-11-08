@@ -42,6 +42,12 @@ zethus_add_test(nvfp4_test
     SOURCES formats/nvfp4_test.cpp
     LIBS zethus_formats)
 
+# W4A8 host decode: the rounding rule at its ties and bounds, the nibble order, the decode against layers cut from a real file and decoded by the
+# repository's Python reference (data/w4a8_golden.json), the split of rows, and the refusals.
+zethus_add_test(w4a8_test
+    SOURCES formats/w4a8_test.cpp
+    LIBS zethus_formats)
+
 # NVFP4 layers through the shared safetensors layer reader: a file built from the real-file layers reads back as the reference's bytes in each
 # stored type, the forms not handled yet (AWQ pre_quant_scale, other formats, missing scales, a device view) are refused by name, and whole
 # layers of the real Eros checkpoint decode to sane weights when it is present.
@@ -294,6 +300,13 @@ zethus_add_test(dequant_q6_k_test
 # definition written again per element, to layers cut from a real ComfyUI file and to a run of rows. CPU only, no plugin, no lease.
 zethus_add_test(dequant_nvfp4_test
     SOURCES backends/dequant_nvfp4_test.cpp
+    LIBS zethus_backend_kit)
+
+# DEQUANT_W4A8 (ABI 1.20), the decode of a W4A8 weight to int8 rows: the descriptor rules, the buffer list, and the host reference held to the
+# definition written again per element, to the ties and bounds of the rounding, to layers cut from a real file and to a run of rows. CPU only,
+# no plugin, no lease.
+zethus_add_test(dequant_w4a8_test
+    SOURCES backends/dequant_w4a8_test.cpp
     LIBS zethus_backend_kit)
 
 # QUANT_NVFP4 and GEMM_NVFP4 (ABI 1.19), the product of an NVFP4 layer on the card's 4-bit units: the descriptor rules, the buffer lists, the
@@ -851,6 +864,16 @@ if(ZETHUS_ENABLE_CUDA)
   zethus_add_test(cuda_dequant_nvfp4_test
       SOURCES backends/cuda_dequant_nvfp4_test.cpp
       LIBS zethus_backend_host zethus_formats zethus_ltx25
+      DEPENDS zethus_backend_cuda
+      GPU
+      TIMEOUT 900)
+
+  # DEQUANT_W4A8 (ABI 1.20) on the card: the W4A8 decode (4-bit indices, E4M3 group scales, a 16-entry codebook, int8 rows out) held to the host reference
+  # bit for bit and to the golden layers' Python bytes, at odd offsets with guard bytes, and timed at the layers of a Ref2VA block. Skipped (exit 77)
+  # unless the lease-gated runner holds the lease.
+  zethus_add_test(cuda_dequant_w4a8_test
+      SOURCES backends/cuda_dequant_w4a8_test.cpp
+      LIBS zethus_backend_host zethus_formats
       DEPENDS zethus_backend_cuda
       GPU
       TIMEOUT 900)

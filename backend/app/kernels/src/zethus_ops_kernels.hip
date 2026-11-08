@@ -595,6 +595,50 @@ __device__ __forceinline__ void dequant_nvfp4(const void* packed, const void* sc
   }
 }
 
+// ABI 1.20, DEQUANT_W4A8: out[r, c] = clamp(rint(codebook[index] * e4m3(scale)), -127, 127) in int8, the definition in the header (formats/w4a8 on the host).
+// The indices are two to a byte, the first value (the even column) in the LOW nibble; the scale of a group of 16 values is one byte of a plain row-major
+// [rows, cols / 16] array, so group g (counted over the whole tensor) owns bytes [8 g, 8 g + 8) of the indices, the scale byte g and the 16 outputs
+// [16 g, 16 g + 16). A thread takes a group. The product is one float32 multiplication (__fmul_rn: nothing is fused, and nothing follows it to fuse into),
+// rintf rounds to nearest even, a NaN is 0 and the bounds are +-127: the bytes are the host's. The sixteen codebook entries go to shared memory once.
+__device__ __forceinline__ uint32_t w4a8_quantize(float codebook_value, float scale) {
+  const float product = __fmul_rn(codebook_value, scale);
+  if (product != product) return 0u;  // a NaN
+  float rounded = rintf(product);
+  rounded = fminf(fmaxf(rounded, -127.0f), 127.0f);
+  return static_cast<uint32_t>(static_cast<int32_t>(rounded)) & 0xffu;
+}
+
+__device__ __forceinline__ void dequant_w4a8(const void* packed, const void* scales, const void* codebook, void* out, uint32_t rows, uint32_t cols) {
+  __shared__ float book[16];
+  if (threadIdx.x < 16u) book[threadIdx.x] = static_cast<const float*>(codebook)[threadIdx.x];
+  __syncthreads();
+  const uint8_t* indices = static_cast<const uint8_t*>(packed);
+  const uint8_t* group_scales = static_cast<const uint8_t*>(scales);
+  uint8_t* result = static_cast<uint8_t*>(out);
+  const uint32_t groups = rows * (cols / 16u);  // fits: the runner refused a tensor of more than 2^31 - 1 elements
+  const uint32_t stride = gridDim.x * kThreads;
+  const bool wide = (reinterpret_cast<uintptr_t>(out) & 15u) == 0u;
+  for (uint32_t g = blockIdx.x * kThreads + threadIdx.x; g < groups; g += stride) {
+    const float s = nvfp4_e4m3(group_scales[g]);
+    const uint8_t* bytes = indices + static_cast<uint64_t>(g) * 8u;
+    uint32_t words[4];
+#pragma unroll
+    for (uint32_t w = 0; w < 4u; ++w) {
+      const uint32_t b0 = bytes[2u * w];
+      const uint32_t b1 = bytes[2u * w + 1u];
+      words[w] = w4a8_quantize(book[b0 & 15u], s) | (w4a8_quantize(book[b0 >> 4], s) << 8) | (w4a8_quantize(book[b1 & 15u], s) << 16) |
+                 (w4a8_quantize(book[b1 >> 4], s) << 24);
+    }
+    uint8_t* at = result + static_cast<uint64_t>(g) * 16u;
+    if (wide) {
+      *reinterpret_cast<uint4*>(at) = make_uint4(words[0], words[1], words[2], words[3]);
+    } else {
+#pragma unroll
+      for (uint32_t i = 0; i < 16u; ++i) at[i] = static_cast<uint8_t>(words[i >> 2] >> (8u * (i & 3u)));
+    }
+  }
+}
+
 // ABI 1.9, DEQUANT_ACC: out[r, c] = (float(acc[r, c]) * row_scale[r]) * col_scale[c]. One block per row, as DEQUANT_INT8 (the row's scale
 // is one load, the column scales are read by every row and stay in the cache). Two float32 multiplications in the order the header gives and
 // nothing to be fused into; the store rounds to the output type. The integer-to-float conversion is to nearest even, as the host's.
@@ -1044,6 +1088,11 @@ ZETHUS_DEQUANT_Q6_K(BF16, bf16)
 
 ZETHUS_DEQUANT_NVFP4(F32, f32)
 ZETHUS_DEQUANT_NVFP4(BF16, bf16)
+
+// ABI 1.20: DEQUANT_W4A8. The indices, the group scales and the codebook are bytes and floats, the result is int8: no activation type in the name.
+ZETHUS_KERNEL void zethus_dequant_w4a8(const void* packed, const void* scales, const void* codebook, void* out, uint32_t rows, uint32_t cols) {
+  dequant_w4a8(packed, scales, codebook, out, rows, cols);
+}
 
 // ABI 1.9: DEQUANT_ACC (float32 scales, the result F32 or BF16).
 #define ZETHUS_DEQUANT_ACC(A, an)                                                                                          \

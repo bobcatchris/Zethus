@@ -376,6 +376,17 @@ own decode took 2.6 to 2.8 s and 0.35 s: the saving is the worker's load and flu
 same bytes in all three runs (the receipts' digests); the two mp4s are 40.2 dB from each other, the codec's cost of the small pixel difference between the core's VAE and the worker's (§2.4: 55.8 dB on the
 raw pixels, and 39.5 dB between two such mp4s there too). `tools/ops/probe_h3_core_decode.py` checks the gateway's side, `h3_clip_decode_test` and `ipc_engine_test` the core's.
 
+### 2.4.3 The W4A8 weight on the core (ABI 1.20 `DEQUANT_W4A8`): the decode is built and held to the host; the layer and the multiply are not yet
+
+A W4A8 checkpoint (the Ref2VA file, `asym_w4a8_int8`) stores each weight as two 4-bit indices to a byte (the even column in the low nibble), one E4M3 scale per 16 values (row-major, no
+tiles), a 16-entry float32 codebook and one float32 scale per output row. ABI 1.20 adds the operation that turns the first three into the int8 rows the W8A8 path multiplies:
+`out = clamp(rint(float32(codebook[index] * e4m3(scale))), -127, 127)`, a NaN scale giving 0 (`formats/w4a8.hpp` is the host definition, `native/tools/w4a8_golden.py` the independent Python
+reference that cut `native/tests/data/w4a8_golden.json` from the real file). The host test (`dequant_w4a8_test`) holds the descriptor, the buffer list, the ties and the bounds; the card test
+(`cuda_dequant_w4a8_test`) holds the CUDA kernel to the host bit for bit over ragged and layer-sized shapes, to the golden layers' Python bytes, at odd offsets with guard bytes. Measured on
+the 5070 Ti the decode of the three widest Ref2VA layers (21504x5376, 28672x5376, 5376x14336) takes 0.25, 0.33 and 0.16 ms, about 735 GB/s of the card's memory bandwidth. The HIP kernel is
+written and not yet compiled on this tree. Not built yet: the layer reader (it must refuse a `weight_correction` tensor by name), the block's use of it, and the Ref2VA branch itself
+(reference pictures, the hybrid AdaLN table, the picture encoder).
+
 ### 2.5 Where a 121-frame LTX job's time goes, and what shortened it
 
 One 121-frame clip at 832x512 (the studio's default length) on the core route (hybrid: the text pre-stage in the worker, everything after it in the core), 48 GiB session cap, the

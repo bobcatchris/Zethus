@@ -76,6 +76,7 @@ bool op_uses_aux(OpKind kind, std::uint32_t flags) noexcept {
     case OpKind::DequantNvfp4: return false;  // ABI 1.18: the block scales are bytes of their own, the tensor scale is the descriptor's
     case OpKind::QuantNvfp4:                  // ABI 1.19: the scales are bytes of their own, alpha is F32 by definition
     case OpKind::GemmNvfp4: return false;
+    case OpKind::DequantW4a8: return true;  // ABI 1.20: the codebook (F32)
     case OpKind::VsaSelect: return true;    // ABI 1.13: the region table and the selection table are I32
     case OpKind::ConvertRows: return true;  // ABI 1.14: the type of the source (dtype is the type of the result)
     case OpKind::HeadRope: return (flags & ZETHUS_HEAD_ROPE_NORM) != 0;  // ABI 1.11: the norm's weight; cos and sin have the type of x
@@ -497,6 +498,7 @@ const char* op_kind_name(OpKind kind) noexcept {
     case OpKind::DequantNvfp4: return "DEQUANT_NVFP4";
     case OpKind::QuantNvfp4: return "QUANT_NVFP4";
     case OpKind::GemmNvfp4: return "GEMM_NVFP4";
+    case OpKind::DequantW4a8: return "DEQUANT_W4A8";
   }
   return "unknown";
 }
@@ -520,8 +522,8 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
   }
   // 19, the hole between the two attention kinds and 1.5, is SCATTER_GATED since 1.8; 23, which 1.6 left free, is TILE_SCORES since
   // 1.7; 25 and 26 are ROTATE_QUANT_INT8 and DEQUANT_ACC since 1.9, 27 is HEAD_ROPE since 1.11, 28 SWIGLU_ACC since 1.12, 29 VSA_SELECT
-  // since 1.13, 30 CONVERT_ROWS since 1.14, 31 DEQUANT_Q6_K since 1.15 32 DEQUANT_NVFP4 since 1.18, and 33 QUANT_NVFP4 and 34 GEMM_NVFP4 since 1.19. Nothing above 34 is assigned.
-  if (desc->kind > ZETHUS_OP_GEMM_NVFP4) {
+  // since 1.13, 30 CONVERT_ROWS since 1.14, 31 DEQUANT_Q6_K since 1.15 32 DEQUANT_NVFP4 since 1.18, 33 QUANT_NVFP4 and 34 GEMM_NVFP4 since 1.19, and 35 DEQUANT_W4A8 since 1.20. Nothing above 35 is assigned.
+  if (desc->kind > ZETHUS_OP_DEQUANT_W4A8) {
     return make_error(Errc::Unsupported, strf("op: kind %d is not an operation this backend knows", static_cast<int>(desc->kind)));
   }
 
@@ -602,6 +604,16 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
     if (p.dtype != DType::F32 && p.dtype != DType::BF16 && p.dtype != DType::F16) {
       return make_error(Errc::Unsupported, strf("op: DEQUANT_NVFP4 writes F32, BF16 or F16; %s is not something its kernels produce",
                                                 dtype_name(p.dtype)));
+    }
+  }
+  // DEQUANT_W4A8 (ABI 1.20): a float32 codebook and a result in int8. A well formed descriptor with another type is Unsupported (a W4A8 layer
+  // decodes to nothing else), not malformed.
+  if (p.kind == OpKind::DequantW4a8) {
+    if (p.aux_dtype != DType::F32) {
+      return make_error(Errc::Unsupported, strf("op: DEQUANT_W4A8's codebook is F32; %s is not something its kernels read", dtype_name(p.aux_dtype)));
+    }
+    if (p.dtype != DType::I8) {
+      return make_error(Errc::Unsupported, strf("op: DEQUANT_W4A8 writes I8; %s is not something its kernels produce", dtype_name(p.dtype)));
     }
   }
   // QUANT_NVFP4 reads an activation in F32 or BF16 and GEMM_NVFP4 writes its result in F32 or BF16 (ABI 1.19); a well formed descriptor with another
@@ -731,6 +743,11 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
   // DEQUANT_NVFP4 (ABI 1.18) decodes whole groups of 16 values: a width that is not a whole number of groups is malformed.
   if (p.kind == OpKind::DequantNvfp4 && p.cols % 16 != 0) {
     return invalid(strf("op: DEQUANT_NVFP4 decodes whole groups of 16 columns; cols %lld is not a multiple of 16", static_cast<long long>(p.cols)));
+  }
+
+  // DEQUANT_W4A8 (ABI 1.20) decodes whole groups of 16 values: a width that is not a whole number of groups is malformed.
+  if (p.kind == OpKind::DequantW4a8 && p.cols % 16 != 0) {
+    return invalid(strf("op: DEQUANT_W4A8 decodes whole groups of 16 columns; cols %lld is not a multiple of 16", static_cast<long long>(p.cols)));
   }
 
   // QUANT_NVFP4 (ABI 1.19) works on whole groups of 16 values; GEMM_NVFP4's contraction width is a whole number of them too (malformed when not),
@@ -1078,6 +1095,15 @@ Result<std::vector<OpBuffer>> op_buffers(const OpProblem& p) {
       const std::int64_t scale_bytes = ((rows + 127) / 128) * ((cols + 63) / 64) * 512;
       if (Status s = add(buffer("packed", DType::U8, {rows, cols / 2}, false, -1)); !s.ok()) return std::move(s).take_error();
       if (Status s = add(buffer("scales", DType::U8, {scale_bytes}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("out", p.dtype, {rows, cols}, true, -1)); !s.ok()) return std::move(s).take_error();
+      break;
+    }
+    case OpKind::DequantW4a8: {
+      // the packed indices (two to a byte), the group scales (one byte per 16 values of a row) and the sixteen codebook entries come in, the int8 rows
+      // go out, and nothing is in place: the result is not the operand's size
+      if (Status s = add(buffer("packed", DType::U8, {rows, cols / 2}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("scales", DType::U8, {rows, cols / 16}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("codebook", p.aux_dtype, {16}, false, -1)); !s.ok()) return std::move(s).take_error();
       if (Status s = add(buffer("out", p.dtype, {rows, cols}, true, -1)); !s.ok()) return std::move(s).take_error();
       break;
     }

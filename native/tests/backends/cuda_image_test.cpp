@@ -155,6 +155,8 @@ std::vector<std::string> expected_kernels() {
   // the operations above), one of each per activation type.
   names.push_back("zethus_quant_nvfp4_begin");
   names.push_back("zethus_quant_nvfp4_finish");
+  // ABI 1.20: DEQUANT_W4A8 reads bytes and a float32 codebook and writes int8, so there is one kernel and its name carries no activation.
+  names.push_back("zethus_dequant_w4a8");
   // ABI 1.13: VSA_SELECT reads float32 scores and writes int32 tables, so there is one kernel and its name carries no activation.
   names.push_back("zethus_vsa_select_f32");
   // ABI 1.9: ROTATE_QUANT_INT8, bf16 in and float32 scales, one entry point a row width (the wide one takes its shared memory dynamically).
@@ -212,8 +214,8 @@ ZT_TEST(cuda_image, every_image_defines_every_kernel_the_runner_launches_and_no_
   // GATED_RESIDUAL, CONV, CONV_TRANSPOSE, SNAKE, HEAD_ROPE); the four input and output pairs of SOFTMAX_ROWS with an output type and of
   // CONVERT_ROWS (8); fourteen operations that take no vector over two activations (28: DEQUANT_Q6_K, DEQUANT_NVFP4 and QUANT_NVFP4 are among them);
   // QUANT_NVFP4's amax pass over two activations (2) and its begin and finish kernels (2); VSA_SELECT (1); ROTATE_QUANT_INT8's two widths (2); the two
-  // matrix-core convolutions (2); the depthwise CONV and CONV_TRANSPOSE over the four type pairs (8).
-  ZT_CHECK_EQ(wanted.size(), 93u);
+  // matrix-core convolutions (2); the depthwise CONV and CONV_TRANSPOSE over the four type pairs (8); DEQUANT_W4A8 (1).
+  ZT_CHECK_EQ(wanted.size(), 94u);
   const std::set<std::string> listed(wanted.begin(), wanted.end());
   ZT_CHECK_EQ(listed.size(), wanted.size());  // no name twice
   for (const Image& image : images()) {

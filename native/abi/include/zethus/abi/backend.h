@@ -147,6 +147,14 @@
  *        decodes; GEMM_NVFP4 is not (the sums of a matrix unit differ from a host's in their order). A backend without the 4-bit units answers
  *        Unsupported to both, which a host reads as "decode the weight with DEQUANT_NVFP4 and use the GEMM": the result is the same product of
  *        the 4-bit weight with a bfloat16 activation instead of a 4-bit one.
+ *   1.20 DEQUANT_W4A8 (kind 35), the decode of a W4A8 weight on the device (`comfy_quant` {"format": "asym_w4a8_int8"}): two 4-bit indices to a
+ *        byte, the layer's own sixteen-entry codebook and one E4M3 scale to every 16 values of a row become the layer's int8 rows, the operand
+ *        of the integer matrix units, without the rows ever being expanded on the host and uploaded (half the bytes of an int8 layer cross the
+ *        bus). Every product is one float32 multiplication rounded once, to the nearest integer with ties to even, and clamped to +-127, so
+ *        every backend returns the same bytes and a layer decoded on a device is the layer a host decode would have uploaded. What follows the
+ *        decode is the W8A8 layer's own path (ROTATE_QUANT_INT8, the integer product and DEQUANT_ACC, the per-channel scale being the column
+ *        scale). It uses the 1.1 fields of zethus_op_desc (rows, cols, dtype and aux_dtype), so the descriptor and the function table did not
+ *        change. A host that finds the kind Unsupported decodes on its own (zethus/formats/w4a8.hpp is that computation).
  */
 #ifndef ZETHUS_ABI_BACKEND_H
 #define ZETHUS_ABI_BACKEND_H
@@ -159,7 +167,7 @@ extern "C" {
 #endif
 
 #define ZETHUS_ABI_VERSION_MAJOR 1u
-#define ZETHUS_ABI_VERSION_MINOR 19u
+#define ZETHUS_ABI_VERSION_MINOR 20u
 
 #if defined(_WIN32)
 #define ZETHUS_EXPORT __declspec(dllexport)
@@ -1003,6 +1011,30 @@ typedef struct zethus_gemm_report {
  *                to the bit. A call over some of the rows of a layer (w and w_scales offset by whole rows, N the number of them) gives the
  *                rows a call over all of them gives, up to that summation order, when the first row is a multiple of 128 and w_scales is
  *                offset by that many whole tile rows (ceil(K / 64) * 512 bytes each). out may overlap no other buffer; nothing else is written.
+ *
+ * ABI 1.20. DEQUANT_W4A8 uses rows, cols, dtype and aux_dtype of the 1.1 layout; scalar, heads, head_dim, eps and flags are 0, and so is every 1.2,
+ * 1.4 and 1.5 field. A backend that predates 1.20 answers Unsupported ("not an operation this backend knows"), which a host reads as "decode the
+ * rows on the host": the result is the definition below, the same bytes on every backend, so it does not matter where it is formed.
+ *
+ * DEQUANT_W4A8 rows x cols, cols a multiple of 16 (the group of the files that exist). dtype is the type of the result and is I8 (any other type
+ * is Unsupported: well formed, but not what the kernels are written for); aux_dtype is the type of the codebook and is F32 (any other is
+ *                Unsupported). Buffers: packed, scales, codebook, out.
+ *                  packed   U8 [rows, cols / 2], row-major: the layer's 4-bit indices as the checkpoint stores them, two to a byte, the FIRST
+ *                           value of a byte (the even column) in its LOW nibble (the opposite of DEQUANT_NVFP4's).
+ *                  scales   U8 [rows, cols / 16]: the E4M3 group scales (bias 7, subnormals below the first exponent, a NaN at S.1111.111, no
+ *                           infinity), row-major, one per 16 consecutive values of a row (no tiles: the checkpoint stores them plainly).
+ *                  codebook F32 [16]: the value index i stands for.
+ *                  out      I8 [rows, cols]
+ *                For a weight at (r, c), with i the 4-bit index of its nibble and s the E4M3 byte of its group widened to float32:
+ *                  p = float32(codebook[i] * s)                 one float32 multiplication, to nearest even, nothing fused
+ *                  out[r, c] = 0                                if p is NaN
+ *                            = clamp(rint(p), -127, 127)        otherwise, rint rounding to the nearest integer with ties to even; -128 is
+ *                                                               never written, and an infinity saturates
+ *                This is held to the bit, like DEQUANT_INT8 and DEQUANT_NVFP4: every backend returns the same bytes, so a layer decoded on a
+ *                device is the layer a host decode would have uploaded. A call over some of the rows of a layer (packed, scales and out offset
+ *                by whole rows, rows the number of them) gives exactly the rows a call over all of them gives. out may overlap no other
+ *                buffer; packed, scales and codebook are not written. The layer's per-channel scale (`weight_s_channel`) is not part of the
+ *                decode: it is the column scale of the DEQUANT_ACC that ends the layer's integer product.
  */
 typedef int32_t zethus_op_kind;
 
@@ -1056,7 +1088,9 @@ enum {
   ZETHUS_OP_DEQUANT_NVFP4 = 32,
   /* ABI 1.19 */
   ZETHUS_OP_QUANT_NVFP4 = 33,
-  ZETHUS_OP_GEMM_NVFP4 = 34
+  ZETHUS_OP_GEMM_NVFP4 = 34,
+  /* ABI 1.20 */
+  ZETHUS_OP_DEQUANT_W4A8 = 35
 };
 
 /* VSA_SELECT's limits: the regions its table holds and the tiles of one call (the sparse attention runs at most 512, so this is not the

@@ -132,9 +132,9 @@ ZT_TEST(dequant_q6_k, what_the_kernels_do_not_compute_is_unsupported_not_malform
     d.dtype = type;
     ZT_CHECK_ERR_MSG(validate_op_desc(&d), Errc::Unsupported, "DEQUANT_Q6_K");
   }
-  // The kind past GEMM_NVFP4 (34, ABI 1.19) is not assigned yet.
+  // The kind past DEQUANT_W4A8 (35, ABI 1.20) is not assigned yet.
   zethus_op_desc d = q6k_desc(2, 256, DType::F32);
-  d.kind = 35;
+  d.kind = 36;
   ZT_CHECK_ERR_MSG(validate_op_desc(&d), Errc::Unsupported, "not an operation this backend knows");
 }
 

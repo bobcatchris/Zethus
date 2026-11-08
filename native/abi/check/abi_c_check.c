@@ -10,7 +10,7 @@
 #define ZT_ABI_ASSERT(cond) _Static_assert(cond, #cond)
 
 ZT_ABI_ASSERT(sizeof(void*) == 8);
-ZT_ABI_ASSERT(ZETHUS_ABI_VERSION_MAJOR == 1u && ZETHUS_ABI_VERSION_MINOR == 19u);
+ZT_ABI_ASSERT(ZETHUS_ABI_VERSION_MAJOR == 1u && ZETHUS_ABI_VERSION_MINOR == 20u);
 
 ZT_ABI_ASSERT(sizeof(zethus_error) == 320);
 ZT_ABI_ASSERT(offsetof(zethus_error, status) == 4);
@@ -213,6 +213,10 @@ ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 19 * 8); /* the table did not g
    keeps its output width in heads), so no field, no layout and no table entry moved ---- */
 ZT_ABI_ASSERT(ZETHUS_OP_QUANT_NVFP4 == 33 && ZETHUS_OP_QUANT_NVFP4 == ZETHUS_OP_DEQUANT_NVFP4 + 1);
 ZT_ABI_ASSERT(ZETHUS_OP_GEMM_NVFP4 == 34 && ZETHUS_OP_GEMM_NVFP4 == ZETHUS_OP_QUANT_NVFP4 + 1);
+
+/* ---- 1.20 additions: DEQUANT_W4A8 takes the kind after GEMM_NVFP4 and no flag; it reads the 1.1 fields (rows, cols, dtype, aux_dtype), so no field,
+   no layout and no table entry moved ---- */
+ZT_ABI_ASSERT(ZETHUS_OP_DEQUANT_W4A8 == 35 && ZETHUS_OP_DEQUANT_W4A8 == ZETHUS_OP_GEMM_NVFP4 + 1);
 
 /* A C translation unit can also drive the error helper. */
 int zethus_abi_c_check_error_init(void) {

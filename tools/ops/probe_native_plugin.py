@@ -220,7 +220,7 @@ OP_SCATTER_GATED = 19  # ABI 1.8 (frozen 1f60d57): the hole between the attentio
 # 27 the head's norm-and-rotation, 28 the gated activation of its feed-forward, 29 FastH3's tile selection on the
 # device, 30 the storage-type conversion of a row and 31 the decode of a GGUF Q6_K weight (Z-182, ABI 1.15, 88316a44).
 # 32 the decode of an NVFP4 weight (ABI 1.18); 33 and 34 the rounding of an activation to NVFP4 and the 4-bit matrix product (ABI 1.19).
-# Nothing above 34 is assigned.
+# 35 the decode of a W4A8 weight to int8 rows (ABI 1.20). Nothing above 35 is assigned.
 OP_ROTATE_QUANT_INT8, OP_DEQUANT_ACC = 25, 26  # ABI 1.9
 OP_HEAD_ROPE = 27  # ABI 1.11
 OP_SWIGLU_ACC = 28  # ABI 1.12
@@ -229,7 +229,8 @@ OP_CONVERT_ROWS = 30  # ABI 1.14
 OP_DEQUANT_Q6_K = 31  # ABI 1.15
 OP_DEQUANT_NVFP4 = 32  # ABI 1.18
 OP_QUANT_NVFP4, OP_GEMM_NVFP4 = 33, 34  # ABI 1.19
-OP_MAX_ASSIGNED = 34
+OP_DEQUANT_W4A8 = 35  # ABI 1.20
+OP_MAX_ASSIGNED = 35
 ABI_MAX_BUFFERS = 8  # ZETHUS_OP_MAX_BUFFERS, unchanged by 1.4
 VSA_SELECT_MAX_TILES = 1024  # ZETHUS_VSA_SELECT_MAX_TILES: the tiles one selection call may cover
 VSA_SELECT_MAX_REGIONS = 8  # ZETHUS_VSA_SELECT_MAX_REGIONS: the rows of the region table
@@ -244,7 +245,7 @@ OP_KINDS_SINCE = {8: 2, 9: 2, 10: 2, OP_FLASH_ATTN: 4, OP_VEDA_SPARSE_ATTN: 4,
                   OP_DEQUANT_INT8: 6, OP_TILE_SCORES: 7, OP_SCATTER_GATED: 8,
                   OP_ROTATE_QUANT_INT8: 9, OP_DEQUANT_ACC: 9, OP_HEAD_ROPE: 11,
                   OP_SWIGLU_ACC: 12, OP_VSA_SELECT: 13, OP_CONVERT_ROWS: 14, OP_DEQUANT_Q6_K: 15, OP_DEQUANT_NVFP4: 18,
-                  OP_QUANT_NVFP4: 19, OP_GEMM_NVFP4: 19}
+                  OP_QUANT_NVFP4: 19, OP_GEMM_NVFP4: 19, OP_DEQUANT_W4A8: 20}
 NORM_RMS, NORM_WEIGHT, NORM_SILU = 1, 2, 1 << 5
 CONV_BIAS, CONV_REPLICATE_AXIS0 = 1, 1 << 1
 D2S_DROP_FIRST, D2S_WIDTH_FIRST = 1, 1 << 1
@@ -334,7 +335,8 @@ def main():
                          (15, "DEQUANT_Q6_K, the decode of a GGUF Q6_K weight on the device (kind 31)"),
                          (16, "context_memory, the plugin's own device-memory counters (flag MEMORY_COUNTERS, Z-242)"),
                          (18, "DEQUANT_NVFP4, the decode of an NVFP4 weight on the device (kind 32)"),
-                         (19, "QUANT_NVFP4 and GEMM_NVFP4, an NVFP4 activation and the 4-bit matrix product (kinds 33, 34)")):
+                         (19, "QUANT_NVFP4 and GEMM_NVFP4, an NVFP4 activation and the 4-bit matrix product (kinds 33, 34)"),
+                         (20, "DEQUANT_W4A8, the decode of a W4A8 weight to int8 rows on the device (kind 35)")):
         if api.abi_minor >= minor:
             print(f"[abi]   ABI 1.{minor} frozen and served: {label}")
     # 1.2 through 1.9 appended no table entry, 1.10 appended the three upload ones, 1.11 through 1.15 appended none,
@@ -1061,15 +1063,38 @@ def main():
             rc_g, msg_g = op_check(gemm_nvfp4_desc(**kw))
             check(rc_g == UNSUPPORTED, f"GEMM_NVFP4 with {label} is UNSUPPORTED (well formed, not a shape the library takes)", f"rc={rc_g} {msg_g[:64]}")
 
-    # The kind table itself. Nothing above 34 is assigned, and a kind the header has not assigned must be declined
+    # DEQUANT_W4A8 (35, ABI 1.20): 4-bit indices ([rows, cols / 2] bytes), E4M3 group scales ([rows, cols / 16] bytes, row-major) and a float32
+    # codebook of 16 entries to int8 rows ([rows, cols], I8, clamped to +-127). cols is a whole number of groups of 16; aux_dtype is F32 (the codebook),
+    # scalar, heads, head_dim, eps and flags are 0. Any other result or codebook type is well formed and Unsupported.
+    def dequant_w4a8_desc(**overrides):
+        d = op_desc(OP_DEQUANT_W4A8, rows=64, cols=512, dtype=I8, aux=F32)
+        for field, value in overrides.items():
+            setattr(d, field, value)
+        return d
+
+    served_or_declined(OP_DEQUANT_W4A8, "DEQUANT_W4A8", dequant_w4a8_desc())
+    if api.abi_minor >= 20:
+        rc_w, msg_w = op_check(dequant_w4a8_desc(cols=300))
+        check(rc_w == INVALID and "16" in msg_w,
+              "DEQUANT_W4A8 with a width that is not a whole number of groups of 16 is a malformed descriptor that names the group",
+              f"rc={rc_w} {msg_w[:70]}")
+        for label, kw in (("a scalar it does not use", {"scalar": 0.5}), ("heads it does not use", {"heads": 2}),
+                          ("an eps it does not use", {"eps": 1e-6}), ("a flag bit it does not define", {"flags": 1})):
+            rc_w, msg_w = op_check(dequant_w4a8_desc(**kw))
+            check(rc_w == INVALID, f"DEQUANT_W4A8 with {label} is a malformed descriptor", f"rc={rc_w} {msg_w[:64]}")
+        for label, kw in (("an F32 result", {"dtype": F32}), ("a BF16 result", {"dtype": BF16}), ("a BF16 codebook", {"aux_dtype": BF16})):
+            rc_w, msg_w = op_check(dequant_w4a8_desc(**kw))
+            check(rc_w == UNSUPPORTED, f"DEQUANT_W4A8 with {label} is UNSUPPORTED (well formed, not what its kernels write or read)", f"rc={rc_w} {msg_w[:64]}")
+
+    # The kind table itself. Nothing above 35 is assigned, and a kind the header has not assigned must be declined
     # by number rather than answered with a substituted operation.
     pinned = {8: 2, 9: 2, 10: 2, 17: 4, 18: 4, 19: 8, 20: 5, 21: 5, 22: 5, 23: 7, 24: 6,
-              25: 9, 26: 9, 27: 11, 28: 12, 29: 13, 30: 14, 31: 15, 32: 18, 33: 19, 34: 19}
+              25: 9, 26: 9, 27: 11, 28: 12, 29: 13, 30: 14, 31: 15, 32: 18, 33: 19, 34: 19, 35: 20}
     check(OP_KINDS_SINCE == pinned,
-          "the probe's kind -> minor table is the header's (nothing above 34 is assigned, 25/26 are 1.9 and not 1.11)",
+          "the probe's kind -> minor table is the header's (nothing above 35 is assigned, 25/26 are 1.9 and not 1.11)",
           f"{sorted(OP_KINDS_SINCE.items())}")
-    check(max(OP_KINDS_SINCE) == OP_MAX_ASSIGNED == 34,
-          "the highest assigned kind is 34 (GEMM_NVFP4) and the probe pins it", f"{max(OP_KINDS_SINCE)} / {OP_MAX_ASSIGNED}")
+    check(max(OP_KINDS_SINCE) == OP_MAX_ASSIGNED == 35,
+          "the highest assigned kind is 35 (DEQUANT_W4A8) and the probe pins it", f"{max(OP_KINDS_SINCE)} / {OP_MAX_ASSIGNED}")
     rc_hi, msg_hi = op_check(op_desc(OP_MAX_ASSIGNED + 1, rows=1, cols=1))
     check(rc_hi == UNSUPPORTED and str(OP_MAX_ASSIGNED + 1) in msg_hi,
           f"a kind above the last assigned one ({OP_MAX_ASSIGNED + 1}) is UNSUPPORTED and the message names it, never a substituted operation",
