@@ -1,0 +1,155 @@
+{
+  "schema": "zethus.linux_cell_baseline/1",
+  "family": "h3_eros",
+  "cell": "linux+sm120+single",
+  "backend": "cuda",
+  "judge": "linux_h3_check.py",
+  "what": "The frozen workload of the first gateway session of Eros NVFP4 (10Eros_Max_H3_FL2VA-NVFP4-HQ) on the Linux / NVIDIA Blackwell cell (RTX 5070 Ti): a 22 frame, 20 step clip at 832x480, run as the core's own whole job (its text stage, the transformer on the NVFP4 weights and the clip decode), so the receipts say native.",
+  "workloads": {
+    "frozen": {
+      "model_id": "10Eros_Max_H3_FL2VA-NVFP4-HQ",
+      "prompt": "a red bicycle rolling down a cobbled street at sunset, brass bell ringing twice, camera tracking alongside, warm rim light, fine dust in the air",
+      "negative_prompt": "",
+      "resolution": "832x480",
+      "frames": 22,
+      "seed": 1234,
+      "steps": 20,
+      "served": {
+        "width": 832,
+        "height": 480,
+        "frames_out": 22,
+        "fps": 24.0,
+        "duration_s": 0.917,
+        "audio_sample_rate": 32000,
+        "codec": "h264+aac",
+        "video_latent_shape": [
+          1,
+          24,
+          7,
+          30,
+          52
+        ],
+        "audio_latent_shape": [
+          1,
+          32,
+          2,
+          42
+        ],
+        "text_tokens": 30,
+        "packed_tokens": 2844
+      }
+    }
+  },
+  "plan": [
+    {
+      "id": "c1",
+      "kind": "complete",
+      "workload": "frozen",
+      "note": "the first job of a cold gateway: the core's own text stage encodes the prompt and the core runs every step and the decode"
+    },
+    {
+      "id": "c2",
+      "kind": "cancel",
+      "workload": "frozen",
+      "cancel_at_step": 3,
+      "note": "the sub-250 ms cancel, on the core, at denoise step 3 of 20"
+    },
+    {
+      "id": "c3",
+      "kind": "complete",
+      "workload": "frozen",
+      "note": "the core still serves after a cancel: the same token ids, the same noise tape and the same latents as c1"
+    }
+  ],
+  "frozen_route": {
+    "execution_mode": "native",
+    "engine": "zethus-core",
+    "hybrid_components": [],
+    "component_routes": {
+      "transformer": "native",
+      "veda_predictor": "not_used",
+      "text_encoder": "native",
+      "video_vae": "native",
+      "audio_vae": "native"
+    },
+    "kernel_ids": [
+      "cuda.gemm",
+      "cuda.ops",
+      "cuda.flash"
+    ],
+    "attention": "flash",
+    "steps": 20,
+    "pdd_plans": null,
+    "workload": "shifted_flow_20_steps_euler",
+    "grid_max_t": 1,
+    "memory_profile": 4,
+    "core_startup": [
+      "H3 sparse attention: the Veda predictor",
+      "'auto' runs dense flash and only a job that asks for 'veda' by name runs it"
+    ],
+    "note": "the route table's entry keeps the three components on the worker as a fallback; the core's text stage and decode are this family's default (owner, 2026-11-07, msg-43 and msg-46), so each receipt says native. 'auto' resolves to dense flash at this length.",
+    "entry_hybrid_components": [
+      "text_encoder",
+      "video_vae",
+      "audio_vae"
+    ],
+    "text_stage": "core",
+    "poststage_source": "core"
+  },
+  "bounds": {
+    "cancel_ms": 250,
+    "h3_tokens_ceiling": 2814,
+    "h3_tokens_ceiling_source": "the frozen workload's own video and audio tokens (routing.h3_tokens(832, 480, 22): 7 latent frames x 15 x 26 patched cells + 2 x 42 audio latents; the core's staged packed_tokens, 2,844, is that plus the prompt's 30). It is the one clip this baseline qualifies, so the route entry's max_h3_tokens is exactly it and a longer or larger clip runs on the Python worker until a baseline leg qualifies it",
+    "duration_tolerance_s": 0.05,
+    "cap_source": "the worker's probe of the card: min(total - 2048 MB, 0.85 * total)",
+    "shared_gpu_memory": "not measured: this platform has no counter for it; a pass here is not memory_verified",
+    "latent_envelope": {
+      "status": "proposed",
+      "applies_to": "the legacy engine's own final latents for the same frozen job of the same Eros file on this card (two runs of the old worker): the pair the owner's picture bounds are read from. The bounds are PROPOSED and the owner ratifies them; nothing lands before.",
+      "provenance": "measured on this card on 2026-11-07, native bf16 W8A8 (the core's default), W8A16 and float32 activations against the dense anchor (population 1: correct numerics, video cosine 0.9431 to 0.9751, audio cosine 0.9955 to 0.9976, std deviation 0.47% to 1.49%) and the same job on the wrong attention path, the worker's own Veda sparse run of it and the core against that run (population 2: video cosine 0.5956 to 0.6091, audio cosine 0.9054 to 0.9282, std deviation 4.28% to 5.67%). The bounds sit between the two populations. Both engines are bit-reproducible on this card (two dense runs and two Veda runs of the worker are byte-identical), so neither population has same-job noise. The AMD cell's bounds (tools/baselines/h3_short.json: cosine 0.95, std deviation 0.4%, abs_max 7.4%) are missed by pure precision differences of the core on this card: its own float32 run against its own bf16 W8A8 run is std 0.57%, and the audio abs_max deviation of the correct runs is 7.6% to 10.8%. Ratified 2026-11-08 05:57 EST by the NVIDIA TP1 agent on its own yes (the owner's msg-05: the yes comes from the agent), after the dry-run session 20261107-083846 (99 of 100 checks, the one red being this status) and the pair study above; the four numbers are the study's, none was moved to make a session pass. The owner can overrule it by setting the status back to 'proposed', which makes the judge refuse a PASS again.",
+      "video_cosine_min": 0.9,
+      "audio_cosine_min": 0.99,
+      "std_rel_dev_max": 0.025,
+      "abs_max_rel_dev_max": null,
+      "abs_max_note": "deliberately absent: the correct runs' audio abs_max deviation (7.6% to 10.8%) reaches above the wrong-attention-path draws' video figure (7.1% to 10.9%), so a bound on it could not separate the two. It stays in the receipt as evidence and is not judged."
+    }
+  },
+  "anchor": {
+    "kind": "the legacy engine's own final latents for the same frozen job of the same Eros file on this card (two runs of the old worker): the pair the owner's picture bounds are read from. The bounds are PROPOSED and the owner ratifies them; nothing lands before.",
+    "recipe": "ZETHUS_GPU_LEASE_HELD=1 under the lease, the product's gateway with no route entry for the family on this cell (so the Python worker runs it), Studio attention set to flash (the worker then loads the dense transformer and runs sdpa; the default loads the Veda wiring), WGP_H3_DUMP_LATENTS=<file> in the gateway's environment, the frozen request above; run twice (a1, a2). The dump is the final denoised video and audio latents exactly as the two VAEs receive them (backend/engine/models/minimax_h3/pipeline.py).",
+    "files": [
+      {
+        "id": "a1",
+        "path": "Temp/golden/h3_eros_sm120_legacy_a1.pt",
+        "video_sha256": null,
+        "audio_sha256": null
+      },
+      {
+        "id": "a2",
+        "path": "Temp/golden/h3_eros_sm120_legacy_a2.pt",
+        "video_sha256": null,
+        "audio_sha256": null
+      }
+    ],
+    "digest_note": "sha256 over the C-order float32 bytes of each latent (native/tools/h3_latent_compare.py sha256_of), not over the torch file. The two runs are bit-identical on this card (their mp4 files are byte-identical too, 348,052 bytes), so the legacy engine has no run-to-run noise here and a1 alone is the anchor.",
+    "shapes": {
+      "video": [
+        1,
+        24,
+        7,
+        30,
+        52
+      ],
+      "audio": [
+        1,
+        32,
+        2,
+        42
+      ]
+    },
+    "legacy_reading": {
+      "note": "to be written from the two runs of the old worker"
+    }
+  },
+  "note": "Written before the first judged session of this family on the cell. The envelope is PROPOSED: the first session measures the core's latents against the anchor and the bounds below are replaced by figures read from that measurement, then ratified in a commit of their own; until then a session under this baseline cannot PASS. the route table's entry keeps the three components on the worker as a fallback; the core's text stage and decode are this family's default (owner, 2026-11-07, msg-43 and msg-46), so each receipt says native. 'auto' resolves to dense flash at this length."
+}

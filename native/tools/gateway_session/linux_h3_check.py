@@ -42,6 +42,16 @@ Judged (a red makes the session FAIL; each is a way the claim would not be what 
    10. the record's own health: the schema, the lease, a zero exit, no timeout, both process groups torn down, the gateway asked to keep the output
        latents and each completion's result saying it did, the anchor files read and their digests the baseline's
 
+A baseline whose frozen route says "execution_mode": "native" (the 4-bit families: Eros NVFP4, FL2VA W4A8, FastH3 Omni W4A8) is judged by the same ten groups with
+three differences, each named in the baseline and not guessed. The route table's entry still keeps the three components on the worker as a fallback for a core
+without the two stages ("entry_hybrid_components", read by group 2), but the owner's word of 2026-11-07 makes the core's own text stage and decode the default of
+these families, so a receipt says native with no component kept ("hybrid_components": [], every component_routes entry native: group 4) and the post-stage's
+source is the core's ("poststage_source": "core"). Group 5 then reads the core's text stage in place of the worker's: "text_stage": "core" means every completion
+says staged_text.source core_qwen3vl, the tokens of the staged grid, the ids the gateway's tokenizer made (the digest the core and the gateway both name, and
+the baseline's own when it pins one), no staged text states and no cache entry, and the same ids and noise tape in every completion. The anchor of such a baseline
+is a sibling's: the legacy engine's latents for the same frozen job from the family's int8 file (it cannot read the 4-bit file), so group 6 bounds how far the
+4-bit weights move the picture, which is why its envelope is proposed by a measurement and ratified before a session can PASS.
+
 Read, not judged: per job the wall, the pre-stage and its encode, cold load, denoise and the step times, the post-stage's decode, audio and mux, the
 core's and the board's peaks; the measured envelope beside its bounds; the legacy engine's step time beside the core's; the versions of the gateway's
 interpreter and its libraries; the card and its link.
@@ -77,7 +87,8 @@ SCHEMA = "zethus.linux_h3_check/1"
 MINIMUM = "e2e_verified"
 VSA_STARTUP = "H3 sparse attention ({family}): VSA"      # native/core/src/cli.cpp: printed once at the core's start when it carries the family's VSA factory
 ROUTES_REL = Path("backend") / "app" / "engine" / "ipc" / "native_routes.json"
-BASELINES = ("h3_fasth3_omni_sm120.json", "h3_fl2va_sm120.json")   # the baselines this judge reads; --self-test runs its whole fault list against each
+BASELINES = ("h3_fasth3_omni_sm120.json", "h3_fl2va_sm120.json", "h3_fasth3_omni_w4a8_sm120.json", "h3_fl2va_w4a8_sm120.json",
+             "h3_eros_sm120.json")   # the baselines this judge reads; --self-test runs its whole fault list against each (the last three are the native ones: the core's own text stage and decode)
 
 
 # ------------------------------------------------------------------------------------------------ small readers
@@ -201,7 +212,10 @@ def judge(legs: dict, session_dir: Path, repo: Path = REPO) -> tuple[Verdict, di
     tables = legs.get("tables") or {}
     repo_table_path = repo / ROUTES_REL
     repo_table = json.loads(repo_table_path.read_text(encoding="utf-8")) if repo_table_path.is_file() else {}
-    components = route.get("hybrid_components")
+    mode_job = route.get("execution_mode") or "hybrid"              # what each completion's receipt says ("native" when the core's own stages left nothing here)
+    components = route.get("hybrid_components")                    # what each completion's receipt says the route kept on the worker
+    entry_components = route.get("entry_hybrid_components", components)   # what the route table's entry keeps there when the core's own stages are not present
+    text_core = route.get("text_stage") == "core"                  # the prompt is encoded by the core (IPC 1.4), not by the worker's encoder: group 5 reads that stage
     v.add(2, "the repository's route table did not change while the session ran",
           tables.get("repo_routes_sha256") == code.get("routes_sha256_after") and bool(tables.get("repo_routes_sha256")), "")
     ceiling = bounds.get("h3_tokens_ceiling")
@@ -209,7 +223,7 @@ def judge(legs: dict, session_dir: Path, repo: Path = REPO) -> tuple[Verdict, di
         entry = next((r for r in repo_table.get("routes", []) if r.get("family") == family and r.get("capability_cell") == cell), None)
         v.add(2, "the repository's own table carries this family's entry for this cell at the minimum or above, hybrid with the baseline's split",
               bool(entry) and rank(entry.get("qualification")) >= rank(repo_table.get("minimum_qualification")) and entry.get("mode") == "hybrid"
-              and entry.get("hybrid_components") == components and dig(entry, "accepts.kind") == "h3_staged", json.dumps(entry)[:240])
+              and entry.get("hybrid_components") == entry_components and dig(entry, "accepts.kind") == "h3_staged", json.dumps(entry)[:240])
         v.add(2, "the repository's entry carries the baseline's token ceiling (the frozen workload's own count) and says why it stops there",
               isinstance(ceiling, int) and bool(entry) and entry.get("max_h3_tokens") == ceiling and bool(str(entry.get("ceiling_reason") or "").strip()),
               f"{(entry or {}).get('max_h3_tokens')} against the baseline's {ceiling}")
@@ -229,7 +243,7 @@ def judge(legs: dict, session_dir: Path, repo: Path = REPO) -> tuple[Verdict, di
               bool(prov) and prov == expected and sha256_file(prov_path) == tables.get("routes_sha256"), f"added: {json.dumps(tables.get('added_route'))[:200]}")
         added = tables.get("added_route") or {}
         v.add(2, "the added entry is this family on this cell, hybrid with the baseline's split, accepting the staged H3 job, at the minimum",
-              added.get("family") == family and added.get("capability_cell") == cell and added.get("mode") == "hybrid" and added.get("hybrid_components") == components
+              added.get("family") == family and added.get("capability_cell") == cell and added.get("mode") == "hybrid" and added.get("hybrid_components") == entry_components
               and dig(added, "accepts.kind") == "h3_staged" and rank(added.get("qualification")) >= rank(MINIMUM), json.dumps(added)[:240])
         v.add(2, "the added entry carries the baseline's token ceiling (the frozen workload's own count)",
               isinstance(ceiling, int) and added.get("max_h3_tokens") == ceiling, f"{added.get('max_h3_tokens')} against the baseline's {ceiling}")
@@ -264,11 +278,13 @@ def judge(legs: dict, session_dir: Path, repo: Path = REPO) -> tuple[Verdict, di
         res = dig(job, "final_event.result", {}) or {}
         jid = job["id"]
         staged = res.get("staged") or {}
-        v.add(4, f"{jid}: ran on the zethus core, hybrid, for {family}, on the CUDA device",
-              res.get("execution_mode") == "hybrid" and res.get("engine") == "zethus-core" and res.get("family") == family
+        v.add(4, f"{jid}: ran on the zethus core, {mode_job}, for {family}, on the CUDA device",
+              res.get("execution_mode") == mode_job and res.get("engine") == "zethus-core" and res.get("family") == family
               and dig(res, "backend.name") == backend and dig(res, "backend.vendor") == "nvidia" and dig(res, "backend.device") is True,
               f"{res.get('execution_mode')} / {res.get('engine')} / {json.dumps(res.get('backend'))}")
-        v.add(4, f"{jid}: the transformer native, the text encoder and the two VAEs in the worker, the Veda route unused (the baseline's split)",
+        split_label = ("the transformer native, the text encoder and the two VAEs in the worker, the Veda route unused (the baseline's split)" if components
+                       else "the transformer, the text encoder and the two VAEs all native (the core's own text stage and decode), nothing kept in the worker (the baseline's split)")
+        v.add(4, f"{jid}: {split_label}",
               res.get("hybrid_components") == components and res.get("component_routes") == route.get("component_routes"), json.dumps(res.get("component_routes"))[:260])
         v.add(4, f"{jid}: stamped at or above the minimum", rank(res.get("qualification")) >= rank(MINIMUM), str(res.get("qualification")))
         v.add(4, f"{jid}: the kernels and the attention mode the baseline froze (and the attention that ran is the one it froze)",
@@ -290,10 +306,13 @@ def judge(legs: dict, session_dir: Path, repo: Path = REPO) -> tuple[Verdict, di
               isinstance(ceiling, int) and int(staged.get("packed_tokens") or 0) - int(staged.get("text_tokens") or 0) == ceiling,
               f"{staged.get('packed_tokens')} - {staged.get('text_tokens')} against {ceiling}")
         post = res.get("poststage") or {}
-        v.add(4, f"{jid}: the core produced no media and the worker's post-stage did: every frame decoded, audio at the baseline's rate",
+        v.add(4, f"{jid}: the core produced no media and the post-stage did: every frame decoded, audio at the baseline's rate",
               res.get("produced_media") is False and post.get("frames_decoded") == served.get("frames_out") and post.get("audio_sample_rate") == served.get("audio_sample_rate")
               and int(post.get("audio_samples") or 0) > 0 and abs(float(res.get("duration_s") or 0) - float(served.get("duration_s") or 0)) <= float(bounds.get("duration_tolerance_s", 0.05)),
               f"produced_media {res.get('produced_media')}, {json.dumps(post)}, duration {res.get('duration_s')}")
+        if route.get("poststage_source"):
+            v.add(4, f"{jid}: the post-stage source is the baseline's ({route['poststage_source']}: the decode ran where the baseline says)",
+                  post.get("source") == route["poststage_source"], f"{post.get('source')!r} against {route['poststage_source']!r}")
         clip = job.get("clip") or {}
         on_disk = Path(str(clip.get("path") or ""))
         v.add(4, f"{jid}: the clip is on disk, whole, the size the result says and the digest the record says",
@@ -316,8 +335,8 @@ def judge(legs: dict, session_dir: Path, repo: Path = REPO) -> tuple[Verdict, di
           all(dig(j, "health_after.native_core.connected") is True and f"model.{family}" in (dig(j, "health_after.native_core.families") or []) for j in jobs),
           f"{[dig(j, 'health_after.native_core.connected') for j in jobs]}")
 
-    # ---- 5. the worker's text pre-stage
-    keys_seen, text_files, noise_files = set(), set(), set()
+    # ---- 5. the text stage: the worker's pre-stage, or (a baseline whose frozen route says text_stage "core") the core's own encoder
+    keys_seen, text_files, noise_files, token_digests = set(), set(), set(), set()
     for job in completions:
         res = dig(job, "final_event.result", {}) or {}
         stg = res.get("staging") or {}
@@ -325,35 +344,50 @@ def judge(legs: dict, session_dir: Path, repo: Path = REPO) -> tuple[Verdict, di
         text_files.add(dig(stg, "text_hidden_states.sha256"))
         noise_files.add((dig(stg, "video_noise.sha256"), dig(stg, "audio_noise.sha256")))
         retained = Path(str(dig(res, "staging_retained.dir") or ""))
-        states = read_tensor_file(retained / "text_hidden_states.safetensors") if (retained / "text_hidden_states.safetensors").is_file() else {"error": "missing"}
-        hidden = served.get("text_hidden_size")
-        v.add(5, f"{job['id']}: the staged text states are the file the result names, [1, tokens, {hidden}], finite, not all zero",
-              "error" not in states and sha256_file(retained / "text_hidden_states.safetensors") == dig(stg, "text_hidden_states.sha256")
-              and states.get("shape") == dig(stg, "text_hidden_states.shape") and len(states.get("shape") or []) == 3 and (states.get("shape") or [0, 0, 0])[2] == hidden
-              and (states.get("shape") or [0, 0, 0])[1] == dig(res, "staged.text_tokens") and states.get("finite") is True and states.get("nonzero") is True,
-              json.dumps(states)[:200])
+        if text_core:
+            st = res.get("staged_text") or {}
+            token_digests.add(st.get("token_ids_sha256"))
+            pinned_ids = served.get("text_token_ids_sha256")
+            v.add(5, f"{job['id']}: the core's own text stage encoded the prompt: the tokens of the staged grid, the ids the gateway's tokenizer made, nothing staged by the worker",
+                  st.get("source") == "core_qwen3vl" and stg.get("text_stage") == "core_qwen3vl"
+                  and st.get("encoder_tokens") == dig(res, "staged.text_tokens") == stg.get("tokens") and int(st.get("encoder_tokens") or 0) > 0
+                  and bool(re.fullmatch(r"[0-9a-f]{64}", str(st.get("token_ids_sha256") or ""))) and st.get("token_ids_sha256") == stg.get("token_ids_sha256")
+                  and (pinned_ids is None or st.get("token_ids_sha256") == pinned_ids)
+                  and dig(stg, "text_cache.hit") is False and stg.get("text_hidden_states") is None and float(st.get("encoder_ms") or 0) > 0.0,
+                  json.dumps(st)[:240])
+        else:
+            states = read_tensor_file(retained / "text_hidden_states.safetensors") if (retained / "text_hidden_states.safetensors").is_file() else {"error": "missing"}
+            hidden = served.get("text_hidden_size")
+            v.add(5, f"{job['id']}: the staged text states are the file the result names, [1, tokens, {hidden}], finite, not all zero",
+                  "error" not in states and sha256_file(retained / "text_hidden_states.safetensors") == dig(stg, "text_hidden_states.sha256")
+                  and states.get("shape") == dig(stg, "text_hidden_states.shape") and len(states.get("shape") or []) == 3 and (states.get("shape") or [0, 0, 0])[2] == hidden
+                  and (states.get("shape") or [0, 0, 0])[1] == dig(res, "staged.text_tokens") and states.get("finite") is True and states.get("nonzero") is True,
+                  json.dumps(states)[:200])
         noise_ok = True
         for name, kind_shape in (("video_noise", shapes["video"]), ("audio_noise", shapes["audio"])):
             f = retained / f"{name}.safetensors"
             facts = read_tensor_file(f) if f.is_file() else {"error": "missing"}
             noise_ok = noise_ok and "error" not in facts and sha256_file(f) == dig(stg, f"{name}.sha256") and tuple(facts.get("shape") or ()) == tuple(kind_shape) and facts.get("finite") is True
-        v.add(5, f"{job['id']}: the worker's noise tape (video and audio) is on disk with the digests and the shapes the result names, finite", noise_ok, "")
+        v.add(5, f"{job['id']}: the gateway's noise tape (video and audio) is on disk with the digests and the shapes the result names, finite", noise_ok, "")
     c1, c3 = by_id.get("c1"), by_id.get("c3")
-    if c1 is not None:
+    if c1 is not None and not text_core:
         r1 = dig(c1, "final_event.result", {}) or {}
         v.add(5, "c1: a text-cache miss, with an encode the stopwatch saw", dig(r1, "staging.text_cache.hit") is False and float(dig(r1, "prestage_breakdown.phases_ms.encode_ms", 0) or 0) > 1000.0,
               f"hit {dig(r1, 'staging.text_cache.hit')}, encode {dig(r1, 'prestage_breakdown.phases_ms.encode_ms')} ms")
-    if c1 is not None and c3 is not None:
+    if c1 is not None and c3 is not None and not text_core:
         r1, r3 = (dig(c1, "final_event.result", {}) or {}), (dig(c3, "final_event.result", {}) or {})
         v.add(5, "c3: a text-cache hit on the entry c1 made", dig(r3, "staging.text_cache.hit") is True and dig(r3, "staging.text_cache.key") == dig(r1, "staging.text_cache.key"),
               f"hit {dig(r3, 'staging.text_cache.hit')}, key {dig(r3, 'staging.text_cache.key')} vs {dig(r1, 'staging.text_cache.key')}")
     cache_record = legs.get("text_cache") or {}
     keys_made = sorted(k for k in keys_seen if k)
-    v.add(5, "the session started from an empty text cache for the family, and the plan's prompt left exactly its own entry in it",
-          isinstance(cache_record.get("purged"), list) and bool(keys_made) and cache_record.get("keys_after") == keys_made,
-          f"purged {[e.get('key') for e in cache_record.get('purged') or []]}, entries after {cache_record.get('keys_after')}, keys the jobs used {keys_made}")
-    v.add(5, "every completion staged the same text bytes and the same noise tape", len(text_files) == 1 and None not in text_files and len(noise_files) == 1 and (None, None) not in noise_files,
-          f"{sorted(map(str, text_files))}, {len(noise_files)} noise tape(s)")
+    if not text_core:
+        v.add(5, "the session started from an empty text cache for the family, and the plan's prompt left exactly its own entry in it",
+              isinstance(cache_record.get("purged"), list) and bool(keys_made) and cache_record.get("keys_after") == keys_made,
+              f"purged {[e.get('key') for e in cache_record.get('purged') or []]}, entries after {cache_record.get('keys_after')}, keys the jobs used {keys_made}")
+    texts = token_digests if text_core else text_files
+    v.add(5, "every completion staged the same text bytes and the same noise tape" + (" (the text is the token ids the core encoded)" if text_core else ""),
+          len(texts) == 1 and None not in texts and len(noise_files) == 1 and (None, None) not in noise_files,
+          f"{sorted(map(str, texts))}, {len(noise_files)} noise tape(s)")
 
     # ---- 6. the results
     arrays: dict[str, dict] = {}
@@ -602,6 +636,9 @@ def synthetic(tmp: Path, baseline_name: str = BASELINES[0]) -> tuple[dict, Path,
     base["bounds"]["latent_envelope"]["status"] = "ratified"   # a clean session is one under a ratified envelope (a mutant puts 'proposed' back)
     family, route_ = base["family"], base["frozen_route"]
     work_ = base["workloads"]["frozen"]
+    native_base = route_.get("text_stage") == "core"       # the core's own text stage and decode: nothing of the text is staged by the worker
+    entry_comps = route_.get("entry_hybrid_components", route_["hybrid_components"])
+    token_digest = str(work_["served"].get("text_token_ids_sha256") or "ab" * 32)
     vshape, ashape = [1, 4, 5, 8, 8], [1, 4, 2, 11]
     rng = np.random.default_rng(20261103)
 
@@ -629,11 +666,11 @@ def synthetic(tmp: Path, baseline_name: str = BASELINES[0]) -> tuple[dict, Path,
     base_path = repo / "tools" / "baselines" / baseline_name
     base_path.write_text(json.dumps(base, indent=2), encoding="utf-8")
     table = {"version": 1, "minimum_qualification": "e2e_verified",
-             "routes": [{"family": family, "capability_cell": "windows+gfx1100", "mode": "hybrid", "hybrid_components": ["text_encoder", "video_vae", "audio_vae"],
+             "routes": [{"family": family, "capability_cell": "windows+gfx1100", "mode": "hybrid", "hybrid_components": list(entry_comps),
                          "accepts": {"kind": "h3_staged"}, "qualification": "e2e_verified", "reason": "x"}]}
     table_path = repo / ROUTES_REL
     table_path.write_text(json.dumps(table, indent=2), encoding="utf-8")
-    added = {"family": family, "capability_cell": "linux+sm120+single", "mode": "hybrid", "hybrid_components": ["text_encoder", "video_vae", "audio_vae"],
+    added = {"family": family, "capability_cell": "linux+sm120+single", "mode": "hybrid", "hybrid_components": list(entry_comps),
              "accepts": {"kind": "h3_staged"}, "qualification": "e2e_verified", "max_h3_tokens": base["bounds"]["h3_tokens_ceiling"],
              "ceiling_reason": "the frozen workload", "reason": "SESSION-LOCAL"}
     prov = copy.deepcopy(table)
@@ -643,7 +680,7 @@ def synthetic(tmp: Path, baseline_name: str = BASELINES[0]) -> tuple[dict, Path,
     claim = {"schema": "zethus.qualification/1", "family": family, "state": "e2e_verified", "backend": "cuda", "cell": "linux+sm120+single",
              "receipts": ["outputs/receipts/x.json"], "note": "SESSION-LOCAL"}
     commit = "ab" * 20
-    tokens, hidden = 30, served["text_hidden_size"]
+    tokens, hidden = 30, served.get("text_hidden_size", 5120)
     text_raw = (np.full(tokens * hidden, 0x3F80, dtype=np.uint16)).tobytes()      # bf16 1.0
     clip_bytes = b"fake mp4 " * 40
     clip_path = session / "clip.mp4"
@@ -652,7 +689,8 @@ def synthetic(tmp: Path, baseline_name: str = BASELINES[0]) -> tuple[dict, Path,
     def stage_dir(job_id: str, with_latents: bool) -> Path:
         d = repo / "Temp" / "ipc_staging" / job_id
         d.mkdir(parents=True)
-        write_tensor(d / "text_hidden_states.safetensors", {"hidden_states": ([1, tokens, hidden], text_raw)})
+        if not native_base:
+            write_tensor(d / "text_hidden_states.safetensors", {"hidden_states": ([1, tokens, hidden], text_raw)})
         write_tensor(d / "video_noise.safetensors", {"video_noise": np.ones(vshape, dtype=np.float32)})
         write_tensor(d / "audio_noise.safetensors", {"audio_noise": np.ones(ashape, dtype=np.float32)})
         if with_latents:
@@ -671,8 +709,8 @@ def synthetic(tmp: Path, baseline_name: str = BASELINES[0]) -> tuple[dict, Path,
                        f"[core] control session {n} closed", f"[core] events session {n + 1} closed"]
 
     def result(job_id: str, hit: bool, d: Path) -> dict:
-        text_sha = sha256_file(d / "text_hidden_states.safetensors")
-        return {"family": family, "execution_mode": "hybrid", "engine": "zethus-core", "qualification": "e2e_verified", "produced_media": False,
+        text_sha = None if native_base else sha256_file(d / "text_hidden_states.safetensors")
+        return {"family": family, "execution_mode": route_.get("execution_mode") or "hybrid", "engine": "zethus-core", "qualification": "e2e_verified", "produced_media": False,
                 "backend": {"name": "cuda", "vendor": "nvidia", "version": "0.1.0", "device": True}, "component_routes": copy.deepcopy(base["frozen_route"]["component_routes"]),
                 "hybrid_components": list(base["frozen_route"]["hybrid_components"]), "kernel_ids": list(base["frozen_route"]["kernel_ids"]),
                 "attention": {"requested": "auto", "ran": route_["attention"], "kernel": route_["attention"]}, "attention_resolved": route_["attention"],
@@ -682,11 +720,15 @@ def synthetic(tmp: Path, baseline_name: str = BASELINES[0]) -> tuple[dict, Path,
                 "frames": work_["frames"], "duration_s": served["duration_s"], "file_size_bytes": len(clip_bytes), "codec": "h264", "geometry": {"requested": "832x480", "served": "832x480", "snapped": False},
                 "staged": {"text_tokens": tokens, "packed_tokens": served["packed_tokens"], "keyframes": 0, "latent_frames": vshape[2], "latent_height": vshape[3], "latent_width": vshape[4],
                            "audio_latents": ashape[3]},
-                "poststage": {"frames_decoded": served["frames_out"], "audio_samples": 237333, "audio_sample_rate": served["audio_sample_rate"]},
+                "poststage": {**({"source": route_["poststage_source"]} if route_.get("poststage_source") else {}),
+                              "frames_decoded": served["frames_out"], "audio_samples": 237333, "audio_sample_rate": served["audio_sample_rate"]},
                 "latents": {"video": {"sha256": hc.sha256_of(cand_v), "shape": vshape, "dtype": "F32", "source": str(d / "video_latent.safetensors"), "finite": True},
                             "audio": {"sha256": hc.sha256_of(cand_a), "shape": ashape, "dtype": "F32", "source": str(d / "audio_latent.safetensors"), "finite": True}},
-                "staging": {"text_cache": {"hit": hit, "key": "k1"}, "text_hidden_states": {"shape": [1, tokens, hidden], "sha256": text_sha, "bytes": 1},
+                "staging": ({"text_cache": {"hit": False, "key": None, "off": "the core encodes the prompt"}, "text_stage": "core_qwen3vl", "tokens": tokens,
+                             "token_ids_sha256": token_digest} if native_base else
+                            {"text_cache": {"hit": hit, "key": "k1"}, "text_hidden_states": {"shape": [1, tokens, hidden], "sha256": text_sha, "bytes": 1}}) | {
                             "video_noise": {"shape": vshape, "sha256": sha256_file(d / "video_noise.safetensors")}, "audio_noise": {"shape": ashape, "sha256": sha256_file(d / "audio_noise.safetensors")}},
+                **({"staged_text": {"source": "core_qwen3vl", "encoder_tokens": tokens, "token_ids_sha256": token_digest, "encoder_ms": 5736.6}} if native_base else {}),
                 "staging_retained": {"reason": "ZETHUS_KEEP_H3_STAGING", "dir": str(d)},
                 "prestage_breakdown": {"phases_ms": {"encode_ms": 0.0 if hit else 5535.4}, "subshares_ms": {"encoder_load_ms": 2566.9}},
                 "timing": {"prestage_ms": 1313.2, "denoise_ms": 48789.4, "step_times_s": [6.1] * 8}, "phase_ms": {"cold_load": 306.4}, "vae_decode_ms": 15672.9, "audio_vae_ms": 390.9,
@@ -796,10 +838,13 @@ def self_test(baseline_name: str = BASELINES[0]) -> int:
         path.write_bytes(bytes(raw))
 
     mutants = []
+    native_base = (json.loads((REPO / "tools" / "baselines" / baseline_name).read_text(encoding="utf-8")).get("frozen_route") or {}).get("text_stage") == "core"
 
-    def mutant(name, needle):
+    def mutant(name, needle, only=None):
+        """``only`` names the kind of baseline the fault is a fault of: "hybrid" (the worker's text pre-stage and cache) or "native" (the core's own text stage)."""
         def deco(fn):
-            mutants.append((name, fn, needle))
+            if only is None or (only == "native") == native_base:
+                mutants.append((name, fn, needle))
             return fn
         return deco
 
@@ -827,10 +872,13 @@ def self_test(baseline_name: str = BASELINES[0]) -> int:
     @mutant("a job that ran on the legacy route", "ran on the zethus core")
     def _(l, s, r): res(l, "c1")["execution_mode"] = "legacy"
 
-    @mutant("a native text encoder", "the transformer native")
+    @mutant("a native text encoder", "(the baseline's split)", only="hybrid")
     def _(l, s, r): res(l, "c1")["component_routes"]["text_encoder"] = "native"
 
-    @mutant("a native video VAE claimed without being listed", "the transformer native")
+    @mutant("a worker's text encoder behind a native receipt", "(the baseline's split)", only="native")
+    def _(l, s, r): res(l, "c1")["component_routes"]["text_encoder"] = "python_compatibility"
+
+    @mutant("a native video VAE claimed without being listed", "(the baseline's split)")
     def _(l, s, r): res(l, "c3")["hybrid_components"] = ["text_encoder"]
 
     @mutant("a stamp below the minimum", "stamped at or above")
@@ -863,23 +911,46 @@ def self_test(baseline_name: str = BASELINES[0]) -> int:
     @mutant("a clip altered after the record", "clip is on disk")
     def _(l, s, r): Path(job(l, "c1")["clip"]["path"]).write_bytes(b"other")
 
-    @mutant("a cold first job that hit the cache", "text-cache miss")
+    @mutant("a cold first job that hit the cache", "text-cache miss", only="hybrid")
     def _(l, s, r): res(l, "c1")["staging"]["text_cache"]["hit"] = True
 
-    @mutant("a third job that missed the cache", "text-cache hit")
+    @mutant("a third job that missed the cache", "text-cache hit", only="hybrid")
     def _(l, s, r): res(l, "c3")["staging"]["text_cache"]["hit"] = False
 
-    @mutant("a session that did not empty the text cache", "empty text cache")
+    @mutant("a session that did not empty the text cache", "empty text cache", only="hybrid")
     def _(l, s, r): l["text_cache"].pop("purged")
 
-    @mutant("an entry in the cache the plan did not make", "empty text cache")
+    @mutant("an entry in the cache the plan did not make", "empty text cache", only="hybrid")
     def _(l, s, r): l["text_cache"]["keys_after"] = ["k1", "stranger"]
 
-    @mutant("a staged text file altered after the record", "staged text states")
+    @mutant("a staged text file altered after the record", "staged text states", only="hybrid")
     def _(l, s, r): rewrite(Path(res(l, "c1")["staging_retained"]["dir"]) / "text_hidden_states.safetensors", lambda raw: raw.__setitem__(-1, raw[-1] ^ 0x7F))
 
     @mutant("a different noise tape in the last job", "same text bytes and the same noise tape")
     def _(l, s, r): res(l, "c3")["staging"]["video_noise"]["sha256"] = "33" * 32
+
+    @mutant("a job whose text stage left no record (the worker's encoder, not the core's)", "core's own text stage", only="native")
+    def _(l, s, r): res(l, "c1").pop("staged_text")
+
+    @mutant("a core stage that encoded other tokens than the staged grid holds", "core's own text stage", only="native")
+    def _(l, s, r): res(l, "c3")["staged_text"]["encoder_tokens"] = 7
+
+    @mutant("a token digest the gateway's tokenizer did not make", "core's own text stage", only="native")
+    def _(l, s, r): res(l, "c1")["staged_text"]["token_ids_sha256"] = "12" * 32
+
+    @mutant("a text stage taken from the worker's cache", "core's own text stage", only="native")
+    def _(l, s, r): res(l, "c1")["staging"]["text_cache"]["hit"] = True
+
+    @mutant("token ids that differ between completions", "same text bytes and the same noise tape", only="native")
+    def _(l, s, r):
+        res(l, "c3")["staged_text"]["token_ids_sha256"] = "12" * 32
+        res(l, "c3")["staging"]["token_ids_sha256"] = "12" * 32
+
+    @mutant("a decode the worker did (the post-stage's source)", "post-stage source", only="native")
+    def _(l, s, r): res(l, "c1")["poststage"]["source"] = "worker"
+
+    @mutant("a native job that reports itself hybrid", "ran on the zethus core", only="native")
+    def _(l, s, r): res(l, "c1")["execution_mode"] = "hybrid"
 
     @mutant("a latent file altered after the record", "on disk (kept by the gateway)")
     def _(l, s, r): rewrite(Path(res(l, "c3")["latents"]["video"]["source"]), lambda raw: raw.__setitem__(-1, raw[-1] ^ 0x7F))
@@ -967,7 +1038,7 @@ def self_test(baseline_name: str = BASELINES[0]) -> int:
     def _(l, s, r): job(l, "c2")["clip"] = {"path": "x", "bytes": 1, "sha256": "e" * 64}
 
     @mutant("a cancel that went out at the last step", "ended cancelled before the last step")
-    def _(l, s, r): job(l, "c2")["cancel"]["saw_step"] = 8
+    def _(l, s, r): job(l, "c2")["cancel"]["saw_step"] = res(l, "c1")["steps"]
 
     @mutant("a card that never gave the cancelled job's memory back", "given the cancelled job's memory back")
     def _(l, s, r): job(l, "c3")["board"]["series"] = [[0.4, 11034], [0.9, 11034], [1.5, 11034], [2.5, 11034]]

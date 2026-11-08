@@ -341,7 +341,8 @@ class BoardPoll:
 
 # ------------------------------------------------------------------------------------------------ the route and the claim of this session
 
-H3_FAMILIES = ("h3_fl2va", "h3_fasth3_omni")   # the staged families: the worker keeps the text encoder and both VAEs, the core runs the DiT
+H3_FAMILIES = ("h3_fl2va", "h3_fasth3_omni", "h3_eros", "h3_fl2va_w4a8", "h3_fasth3_omni_w4a8")   # the staged families: the table's entry keeps the text encoder and both VAEs on the worker,
+                                                                                                # the core runs the DiT (and, for the last three, the core's own text stage and decode by default: a native receipt)
 
 
 def session_route(family: str, cell: str, baseline: dict, minimum: str) -> dict:

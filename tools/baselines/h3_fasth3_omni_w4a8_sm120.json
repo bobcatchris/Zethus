@@ -1,0 +1,166 @@
+{
+  "schema": "zethus.linux_cell_baseline/1",
+  "family": "h3_fasth3_omni_w4a8",
+  "cell": "linux+sm120+single",
+  "backend": "cuda",
+  "judge": "linux_h3_check.py",
+  "what": "The frozen workload of the first gateway session of FastH3 Omni W4A8 (the 4-bit weight, 8-bit activation file of the same network) on the Linux / NVIDIA Blackwell cell (RTX 5070 Ti): the same clip as the int8 baseline (175 frames, 7.3 s, 832x480), run as the core's own whole job (its text stage, the transformer and the clip decode), so the receipts say native.",
+  "workloads": {
+    "frozen": {
+      "model_id": "FastH3-Omni-8-Step-V1-pruned_rank8_w4a8_mixed",
+      "prompt": "a red bicycle rolling down a cobbled street at sunset, brass bell ringing twice, camera tracking alongside, warm rim light, fine dust in the air",
+      "negative_prompt": "",
+      "resolution": "832x480",
+      "frames": 175,
+      "seed": 1234,
+      "steps": null,
+      "served": {
+        "width": 832,
+        "height": 480,
+        "frames_out": 175,
+        "fps": 24.0,
+        "duration_s": 7.292,
+        "audio_sample_rate": 32000,
+        "codec": "h264+aac",
+        "video_latent_shape": [
+          1,
+          24,
+          52,
+          30,
+          52
+        ],
+        "audio_latent_shape": [
+          1,
+          32,
+          2,
+          297
+        ],
+        "text_tokens": 30,
+        "packed_tokens": 20904
+      }
+    }
+  },
+  "plan": [
+    {
+      "id": "c1",
+      "kind": "complete",
+      "workload": "frozen",
+      "note": "the first job of a cold gateway: the core's own text stage encodes the prompt and the core runs every step and the decode"
+    },
+    {
+      "id": "c2",
+      "kind": "cancel",
+      "workload": "frozen",
+      "cancel_at_step": 3,
+      "note": "the sub-250 ms cancel, on the core, at denoise step 3 of 8"
+    },
+    {
+      "id": "c3",
+      "kind": "complete",
+      "workload": "frozen",
+      "note": "the core still serves after a cancel: the same token ids, the same noise tape and the same latents as c1"
+    }
+  ],
+  "frozen_route": {
+    "execution_mode": "native",
+    "engine": "zethus-core",
+    "hybrid_components": [],
+    "component_routes": {
+      "transformer": "native",
+      "veda_predictor": "not_used",
+      "text_encoder": "native",
+      "video_vae": "native",
+      "audio_vae": "native"
+    },
+    "kernel_ids": [
+      "cuda.gemm",
+      "cuda.ops",
+      "cuda.vsa"
+    ],
+    "attention": "vsa",
+    "steps": 8,
+    "workload": "pdd_shifted_flow_8_steps_euler",
+    "grid_max_t": 0.999,
+    "memory_profile": 4,
+    "note": "the route table's entry keeps the three components on the worker as a fallback (a core without the two stages); the owner's word of 2026-11-07 makes the core's text stage and decode the default of this family, so each receipt says native, with nothing kept on the worker. The family's one attention mode is vsa, as the int8 sibling's.",
+    "entry_hybrid_components": [
+      "text_encoder",
+      "video_vae",
+      "audio_vae"
+    ],
+    "text_stage": "core",
+    "poststage_source": "core",
+    "core_startup": [
+      "H3 sparse attention (h3_fasth3_omni): VSA",
+      "no file; the family's one mode, so 'auto' runs it"
+    ]
+  },
+  "bounds": {
+    "cancel_ms": 250,
+    "h3_tokens_ceiling": 20874,
+    "h3_tokens_ceiling_source": "the frozen workload's own video and audio tokens (routing.h3_tokens(832, 480, 175): 52 latent frames x 15 x 26 patched cells + 2 x 297 audio latents; the core's staged packed_tokens, 20,904, is that plus the prompt's 30). It is the one clip this baseline qualifies, so the route entry's max_h3_tokens is exactly it and a longer or larger clip runs on the Python worker until a baseline leg qualifies it",
+    "duration_tolerance_s": 0.05,
+    "cap_source": "the worker's probe of the card: min(total - 2048 MB, 0.85 * total)",
+    "shared_gpu_memory": "not measured: this platform has no counter for it; a pass here is not memory_verified",
+    "latent_envelope": {
+      "status": "proposed",
+      "applies_to": "the sibling int8 model's own latents: the legacy engine's final latents for the same frozen job on this card, from the int8 file (the legacy engine cannot read the W4A8 file). It bounds how far the 4-bit weights move the picture from the 8-bit ones; it is not a W4A8 reference run.",
+      "provenance": "tools/baselines/h3_fasth3_omni_short.json tolerances.latent_envelope (Lead ruling msg-069, 2026-10-31 12:38), derived there from native/tests/data/h3_fasth3_noise_floor.json at commit 8c2e134: the engine against its own VSA anchor with one-ulp bf16 noise (population 1: video cosine >= 0.7254, audio >= 0.9937, std deviation <= 0.0085) and the same job on the wrong attention path (population 2: video cosine <= 0.4066, audio <= 0.8097, std deviation >= 0.0633). The bounds sit between the two populations.",
+      "video_cosine_min": 0.7,
+      "audio_cosine_min": 0.99,
+      "std_rel_dev_max": 0.01,
+      "abs_max_rel_dev_max": null,
+      "abs_max_note": "deliberately absent, as on the AMD cell: its noise population reaches above the wrong-attention-path draws, so a bound on it could not separate the two. It stays in the receipt as evidence and is not judged."
+    }
+  },
+  "anchor": {
+    "kind": "the sibling int8 model's own latents: the legacy engine's final latents for the same frozen job on this card, from the int8 file (the legacy engine cannot read the W4A8 file). It bounds how far the 4-bit weights move the picture from the 8-bit ones; it is not a W4A8 reference run.",
+    "recipe": "ZETHUS_GPU_LEASE_HELD=1 under the lease, the product's gateway with no route entry for the family on this cell (so the Python worker runs it), WGP_H3_DUMP_LATENTS=<file> in the gateway's environment, the frozen request above; run twice (a1, a2). The dump is the final denoised video and audio latents exactly as the two VAEs receive them (backend/engine/models/minimax_h3/pipeline.py).",
+    "files": [
+      {
+        "id": "a1",
+        "path": "Temp/golden/h3_fasth3_omni_sm120_legacy_a1.pt",
+        "video_sha256": "c68b3bbe3e8a2bb0a43caff4f868a949eaa6fdcd205e127b36753cefffa0300f",
+        "audio_sha256": "92168860cea52812c5517b2e7cf32cbc20c5c4f2601be1e56e1b306d35875b69"
+      },
+      {
+        "id": "a2",
+        "path": "Temp/golden/h3_fasth3_omni_sm120_legacy_a2.pt",
+        "video_sha256": "c68b3bbe3e8a2bb0a43caff4f868a949eaa6fdcd205e127b36753cefffa0300f",
+        "audio_sha256": "92168860cea52812c5517b2e7cf32cbc20c5c4f2601be1e56e1b306d35875b69"
+      }
+    ],
+    "digest_note": "sha256 over the C-order float32 bytes of each latent (native/tools/h3_latent_compare.py sha256_of), not over the torch file. The two runs are bit-identical on this card (their mp4 files are byte-identical too, 4,640,017 bytes), so the legacy engine has no run-to-run noise here and a1 alone is the anchor.",
+    "shapes": {
+      "video": [
+        1,
+        24,
+        52,
+        30,
+        52
+      ],
+      "audio": [
+        1,
+        32,
+        2,
+        297
+      ]
+    },
+    "legacy_reading": {
+      "denoise_step_s": [
+        9.5325,
+        8.7896,
+        8.8598,
+        8.9315,
+        8.8588,
+        8.8878,
+        8.9025,
+        8.7739
+      ],
+      "wall_s": 96,
+      "peak_dedicated_mb": 4087,
+      "note": "a reading beside the claim, not a bound: the same eight steps on the core ran at 6.09 s each in the three runs made before this baseline"
+    }
+  },
+  "note": "Written before the first judged session of this family on the cell. The envelope is PROPOSED: the first session measures the core's latents against the anchor and the bounds below are replaced by figures read from that measurement, then ratified in a commit of their own; until then a session under this baseline cannot PASS. the route table's entry keeps the three components on the worker as a fallback (a core without the two stages); the owner's word of 2026-11-07 makes the core's text stage and decode the default of this family, so each receipt says native, with nothing kept on the worker. The family's one attention mode is vsa, as the int8 sibling's."
+}
