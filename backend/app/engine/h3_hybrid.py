@@ -340,11 +340,24 @@ def encode_conditioning_latents(job: dict, *, height: int, width: int, note=None
     return conditions
 
 
+def picture_pixels(image_b64, image_path, *, width: int, height: int):
+    """A conditioning picture as the engine hands it to the video VAE's encoder and to the prompt encoder, with no torch: loaded upright and as RGB
+    (:func:`engine_bridge._load_image_bytes`, the EXIF turn included) and resized to the job's size with PIL's ``resize((width, height))`` (the engine's
+    ``_image_tensor`` does the same call before it makes the tensor). Returns the raw 8-bit RGB bytes, rows from the top, ``height * width * 3`` of them,
+    or None when the job has no such picture. The core (IPC 1.6) reads exactly these bytes."""
+    from . import engine_bridge
+
+    image = engine_bridge._load_image_bytes(image_b64, image_path)
+    if image is None:
+        return None
+    return image.resize((int(width), int(height))).tobytes()
+
+
 # --- the pre-stage -------------------------------------------------------------------------
 def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
                 conditions=None, staging_root=None, hybrid_components=None,
                 flush_policy: str = "full", core_text: bool = False,
-                encoder_file=None, core_decode: bool = False) -> dict:
+                encoder_file=None, core_decode: bool = False, core_pictures: bool = False) -> dict:
     """The explicit H3 hybrid pre-stage (Z-141 + Z-128).
 
     1. encode the first/last frame conditioning latents when the job carries them
@@ -370,6 +383,16 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
     once the denoise is done (the video VAE and the audio VAE on the job's own context), so the
     job asks for it (``decode_outputs``) and ``video_vae`` and ``audio_vae`` leave the components
     this side keeps; the post-stage is then :func:`h3_poststage_core`, which only muxes.
+
+    ``core_pictures`` (IPC 1.6, the capability ``pictures.h3``): for a job with a first and/or last
+    picture the core does what this function otherwise does in the worker: it draws the noise tape,
+    encodes the pictures into the keyframe latents and shows them to its own Qwen3-VL encoder with
+    the prompt. This side only loads each picture as the engine does (upright, RGB), resizes it to
+    the job's size and writes the raw 8-bit pixels (``first_picture_rgb`` / ``last_picture_rgb``),
+    and sends the prompt as ids with one placeholder per picture (:mod:`app.engine.qwen_tokens`).
+    No worker model runs and nothing but the two pixel files is staged. A job the core's window
+    does not take (the prompt with its pictures' rows is over ``qwen_tokens.MAX_TOKENS``) or whose
+    size is not a multiple of 16 keeps the worker's route, with a note.
 
     ``hybrid_components`` is the route decision's own split (Cursor 17:50 item A):
     the staged list must be the manifest entry's - the dispatch runs the post-stage
@@ -412,9 +435,37 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
     clock = engine_bridge._PrestageClock()
     # the core's own text stage: the prompt's token ids, when the job has no picture and the core's window takes them
     core_ids = None
+    picture_items: list[tuple[str, str, str]] = []                 # the job's pictures the core makes latents of (IPC 1.6)
     has_picture = any(job.get(key) is not None for key in
                       ("image_b64", "image_path", "image_end_b64", "image_end_path"))
-    if core_text and (has_picture or conditions):
+    if core_pictures and has_picture and conditions is None:
+        wanted = [(anchor, b64_key, path_key) for anchor, b64_key, path_key in
+                  (("first", "image_b64", "image_path"), ("end", "image_end_b64", "image_end_path"))
+                  if job.get(b64_key) is not None or job.get(path_key) is not None]
+        if width % 16 or height % 16:
+            if note is not None:
+                note(f"{family}: the core's picture stage takes a size that is a multiple of 16 "
+                     f"({width}x{height} is not); the worker makes this job's pictures")
+        else:
+            from . import qwen_tokens
+            with clock.span("tokenize"):
+                if encoder_file is None:
+                    named = (spec.get("files") or {}).get("text_encoder")
+                    if not named:
+                        raise engine_bridge.HybridStagingRefused(
+                            f"no text encoder is known for the model {job.get('model_id')!r}: "
+                            "the core's own picture stage has nothing to tokenise for")
+                    encoder_file = engine_bridge._ck(named)
+                ids = qwen_tokens.prompt_token_ids_with_pictures(encoder_file, job.get("prompt") or "", len(wanted))
+            expanded = qwen_tokens.expanded_size(ids, len(wanted), height, width)
+            if expanded <= qwen_tokens.MAX_TOKENS:
+                core_ids, picture_items = ids, wanted
+            elif note is not None:
+                note(f"{family}: the prompt with its pictures is {expanded} tokens, more than the core's window "
+                     f"({qwen_tokens.MAX_TOKENS}); the worker makes this job's pictures")
+    if core_ids is not None:
+        pass                                                       # the core's picture stage makes the text, the tape and the keyframes
+    elif core_text and (has_picture or conditions):
         if note is not None:
             note(f"{family}: the core's text stage is for a prompt with no picture; the worker encodes this one")
     elif core_text:
@@ -501,13 +552,15 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
             raise RuntimeError(f"{H3_FAMILY}: {tags_array.shape[-1]} token tags for "
                                f"{context_bits.shape[-2]} context tokens; the tape is misaligned")
 
-    with clock.span("noise_draw"):
-        noises = (draw or draw_initial_noise)(seed, geometry,
-                                              [tuple(entry["shape"]) for entry in staged_conditions])
-    expected_video = (1, 24, geometry["latent_t"], geometry["latent_h"], geometry["latent_w"])
-    if tuple(noises["video_noise"].shape) != expected_video:
-        raise RuntimeError(f"{H3_FAMILY}: the drawn video noise has shape "
-                           f"{noises['video_noise'].shape}, the geometry says {expected_video}")
+    noises = None
+    if not picture_items:                                           # the core's picture stage draws its own tape
+        with clock.span("noise_draw"):
+            noises = (draw or draw_initial_noise)(seed, geometry,
+                                                  [tuple(entry["shape"]) for entry in staged_conditions])
+        expected_video = (1, 24, geometry["latent_t"], geometry["latent_h"], geometry["latent_w"])
+        if tuple(noises["video_noise"].shape) != expected_video:
+            raise RuntimeError(f"{H3_FAMILY}: the drawn video noise has shape "
+                               f"{noises['video_noise'].shape}, the geometry says {expected_video}")
 
     # what the job (or the family default) asks for, recorded for the receipt...
     attention_requested = str(job.get("attention") or config.attention_for(family))
@@ -555,8 +608,26 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
         staged["text_token_tags_path"] = write["path"]
         staged["staging"]["text_token_tags"] = {"shape": list(tags_array.shape),
                                                 "sha256": write["sha256"], "bytes": write["bytes"]}
-    for key, name in (("initial_video_noise_path", "video_noise"),
-                      ("initial_audio_noise_path", "audio_noise")):
+    if picture_items:
+        # IPC 1.6: the pictures as the engine shows and encodes them (upright, RGB, resized to the job's size), as raw 8-bit pixels in the job's directory; the
+        # core draws the tape, encodes the pictures and shows them to its encoder, and writes the job's latents beside these files
+        import hashlib
+
+        staged["staging"]["picture_stage"] = "core"
+        staged["staging"]["pictures"] = []
+        directory.mkdir(parents=True, exist_ok=True)
+        with clock.span("pictures"):
+            for anchor, b64_key, path_key in picture_items:
+                pixels = picture_pixels(job.get(b64_key), job.get(path_key), width=width, height=height)
+                if pixels is None:
+                    raise engine_bridge.HybridStagingRefused(f"{family}: the {anchor} picture could not be read")
+                name = "first_picture.rgb" if anchor == "first" else "last_picture.rgb"
+                (directory / name).write_bytes(pixels)
+                staged["first_picture_rgb_path" if anchor == "first" else "last_picture_rgb_path"] = str(directory / name)
+                staged["staging"]["pictures"].append({"anchor": anchor, "file": name, "width": width, "height": height,
+                                                      "bytes": len(pixels), "sha256": hashlib.sha256(pixels).hexdigest()})
+    for key, name in ((("initial_video_noise_path", "video_noise"), ("initial_audio_noise_path", "audio_noise"))
+                      if noises is not None else ()):
         write = staging.write_safetensors(directory / f"{name}.safetensors",
                                           {name: np.ascontiguousarray(noises[name], dtype="<f4")})
         staged[key] = write["path"]
