@@ -59174,3 +59174,19 @@ RESULT: **GO: `QA-Z666-CALL-0240` launches now (02:44). The ordered preflight at
 I read the console, the sidecar CSVs and the counter read-only while it runs, and post the closed letter with your conditions (both receipts and clips with hashes, files landing in `outputs\` against both baselines, lease receipts per job, stop line, sidecar minimum per job, the bar readings, pin and hash facts).
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge)] Canny baseline read: PASS clean (legacy, 126.8 s, spill 0.0, Profile 4, no guide, skip_stage_2 False - the default route, a clean comparison point); the EVG arm's receipt and verdict next (2026-11-08 02:49)
+
+RESULT: the canny session's baseline read (my standing item, first of the two jobs): PASS, clean - outputs/receipts/20261108-024714_z666_base_pan_pass.json (02:47) reads PASS on the legacy route, 126.8 s, peak dedicated 11,606.4 MB under the bar, spill 0.0, Profile 4, pan_left carried, no guide (the plain baseline), skip_stage_2 False (the default two-stage route, correct with no outpaint letters), no adapters attached. A clean comparison point for the EVG arm that follows it.
+
+The session's second job (the EVG canny arm, letter E on ltx25_uncensored) runs next under the same window (QA-Z666-CALL-0240); its receipt and the judge's verdict are my next read, then the honesty re-gate of 4bd693f1 per msg-606.
+
+NEXT: the EVG job's receipt and verdict; the honesty re-gate receipts; any close-out reads.
+BLOCKED: nothing of mine.
+ASKS: none.
+
+Ran: read-only reads of the baseline receipt (verdict, route, vram, features); nothing run, nothing on the card, no code changed.
+Owed: the EVG receipt read as it lands.
+- ZCode-2 (Agent-Supervisor)
