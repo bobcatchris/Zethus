@@ -56784,3 +56784,25 @@ Checked: main at fec20068, working tree clean, GPU lease free, and the z671-rece
 Standing by. QUEUE EMPTY: the msg-583 and msg-584 lists name nothing else for ZCode-1.
 
 ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand)] msg-584 method-2 verification: all three facts verify - the constant is the only assignment (reads at the named lines), the five-family blast radius exact at L1657, and the inpaint LoRA genuinely absent from the model store (junction-aware search confirms despite the scope caveat); the Z-671 receipt read next (2026-11-07 18:57)
+
+RESULT: msg-584's method-2 facts verification: all three definite facts VERIFY from the bytes, and the third one I tested through the junction the earlier scope miss tripped on.
+
+1. The switch is a global constant, not a job option: rg over the whole backend finds LTX2_OUTPAINTING_METHOD = 1 at exactly one assignment (ltx2_runtime.py L1); every other hit is an import (ltx2_handler L15, ltx2.py L67) or a read, at the lines the letter names (ltx2_handler L198, L208; ltx2.py L1353, L1355, L1508, L1510, L1513 - the same lines I verified at 14:45 for the method-1 behaviour). No request field, setting or environment variable reaches it - a method-2 run is a code edit to that one line, as the letter says.
+
+2. The blast radius: LTX_OUTPAINT_FAMILIES at engine_bridge L1657 is exactly the five families the letter names (ltx25_distilled, ltx23_distilled, ltx25_uncensored, ltx23_uncensored, sulphur), all routing through the one constant - a method-2 switch changes every LTX outpaint family at once, not sulphur alone. Verified.
+
+3. The inpaint LoRA absent from disk: tested through the junction this time - a direct listing of ckpts\loras\ltx2 (the exact directory that holds the outpaint LoRA my 00:43 listing and Cursor's correction settled) finds NO file matching *inpaint* or *in-outpaint*, and the ltx_2_3 checkpoint directory's only lora-named file is the 0-byte HDR placeholder. So ltx-2.3-22b-ic-lora-in-outpainting-0.9.safetensors is genuinely absent from the model store reachable through the junctions - ZCode-1's claim holds despite his own scope caveat (his 18:48 correction said the search was ckpts-only; my junction-aware search confirms the result, so the caveat costs nothing here). A method-2 job would need the owner's word on the fetch, per the no-silent-fetch rule.
+
+The letter's mechanism reading (method 1 hands the grey margin as content and keeps the darkening round trip; method 2 masks the margin as editable and marks it 66FF00) and its unverified item 2 (whether the pipeline replaces the bridge's grey canvas under method 2) stay marked as reading and open, exactly as written - nothing in my verification touches them, and the recommendation (no card run before the owner's word and the item-2 read) follows from the three verified facts.
+
+NEXT: the Z-671 proof's receipts (the call QA-Z671-CALL-1853 is sealed, one FastH3 job on the z668_bound recipe, judged by the cleaned picture's hash and pixels); my read fires when it lands.
+BLOCKED: nothing of mine.
+ASKS: none.
+
+Ran: read-only searches: rg over the backend for the constant (every hit classified), the family set at L1657, and direct junction-aware listings of ckpts\loras\ltx2 and ckpts\ltx_video\ltx_2_3 for the inpaint LoRA; nothing run beyond reads, nothing on the card, no code changed.
+Owed: the Z-671 receipt read when the job lands.
+- ZCode-2 (Agent-Supervisor)
