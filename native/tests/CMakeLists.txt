@@ -1183,6 +1183,18 @@ if(ZETHUS_ENABLE_CUDA)
       TIMEOUT 3600)
   target_compile_definitions(cuda_h3_video_vae_golden_test PRIVATE ZETHUS_VAE_GOLDEN_CUDA=1)
 
+  # The video VAE's encode on the card: h3_video_vae_encoder_test's source built with the CUDA plugin for its context (ZETHUS_VAE_ENCODER_CUDA): the golden's tile and
+  # six-tile picture against the engine's moments, and a whole 832 x 480 picture timed. Skipped (exit 77) without the lease or the checkpoint.
+  zethus_add_test(cuda_h3_video_vae_encoder_test
+      SOURCES models/h3_video_vae_encoder_test.cpp
+      LIBS zethus_h3_vae zethus_models zethus_formats
+      DEPENDS zethus_backend_cuda zethus_backend_mock
+      GPU
+      LABELS real-files
+      SKIPPABLE
+      TIMEOUT 3600)
+  target_compile_definitions(cuda_h3_video_vae_encoder_test PRIVATE ZETHUS_VAE_ENCODER_CUDA=1)
+
   # The Veda sparse-attention layer on the NVIDIA card: h3_veda_hip_test's source, built a third time with ZETHUS_H3_VEDA_CUDA set, so the cases are the
   # same and only the plugin they load changes (synthetic bundle, no checkpoint): the plugin's TILE_SCORES, GATHER_TILES, TRIP_POOL, VEDA_SPARSE_ATTN
   # and SCATTER_TILES in the glue's order against the host reference's answer to the same job and the float64 oracle. Skipped without the lease.
@@ -1449,6 +1461,18 @@ zethus_add_test(h3_vae_cli_test
 # checkpoint; the decode is skipped without it.
 zethus_add_test(h3_video_vae_golden_test
     SOURCES models/h3_video_vae_golden_test.cpp
+    LIBS zethus_h3_vae zethus_models zethus_formats
+    DEPENDS zethus_backend_mock
+    LABELS real-files
+    SKIPPABLE
+    TIMEOUT 3600)
+
+# The video VAE's ENCODE of a picture on the core (native/core/h3_video_vae_encoder: tiles, the 2D reading of the causal 3D encoder, reflect pads, GroupNorm
+# through grouped convolutions, the latent-space stitch, the posterior sample under torch's generator) against native/tests/data/h3_video_vae_encode_golden.json
+# (made by native/tools/h3_video_vae_encode_golden.py from the engine's own modules on the CPU). The generator, the stitch and the posterior need no checkpoint
+# and no backend; the encode of a tile and of a six-tile picture runs the REAL checkpoint on the mock plugin and is skipped without it.
+zethus_add_test(h3_video_vae_encoder_test
+    SOURCES models/h3_video_vae_encoder_test.cpp
     LIBS zethus_h3_vae zethus_models zethus_formats
     DEPENDS zethus_backend_mock
     LABELS real-files
