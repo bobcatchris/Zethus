@@ -58,6 +58,16 @@ zethus_add_test(nvfp4_reader_test
     SKIPPABLE
     TIMEOUT 900)
 
+# W4A8 layers (ABI 1.20's format) through the layer reader: the golden layers cut from the real Ref2VA file read back as the Python reference's int8 rows in every form (indices
+# left as they are, a ConvRot weight in float32, bfloat16 and float16), a correction term, another group, no rotation, missing or misshapen tensors and the other readers' forms
+# are refused by name, and whole layers of the real checkpoint read and decode to sane weights when it is present.
+zethus_add_test(w4a8_reader_test
+    SOURCES core/w4a8_reader_test.cpp
+    LIBS zethus_formats zethus_ltx25
+    LABELS real-files
+    SKIPPABLE
+    TIMEOUT 900)
+
 # The LoRA adapter math (Z-174): PEFT's factor and update against the same arithmetic in double, on bf16, int8 and fp8
 # bases, and the two write-back forms. Host code only.
 zethus_add_test(lora_math_test
