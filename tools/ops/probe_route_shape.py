@@ -664,8 +664,8 @@ if NV_CELL == "linux+sm120+single":
     fast = routing.native_clip_limit("h3_fasth3_omni", CARD_16, 832, 480, eb.clip_spec("h3_fasth3_omni"), manifest_path=shipped_path)
     fast_8 = routing.native_clip_limit("h3_fasth3_omni", CARD_8, 832, 480, eb.clip_spec("h3_fasth3_omni"), manifest_path=shipped_path)
     ltx = routing.native_clip_limit("ltx25_distilled", CARD_16, 832, 512, eb.clip_spec("ltx25_distilled"), manifest_path=shipped_path)
-    check(fast is not None and fast["max_frames"] == 192 and fast["limited_by"] == "ceiling" and ltx is not None and ltx["max_frames"] == 361 and ltx["limited_by"] == "ceiling",
-          "L: the shipped entries read as their baselines say: FastH3 stops at 192 frames (8.0 s) and the distilled LTX at 361 (15 s), both on the token ceiling of a 16 GB card",
+    check(fast is not None and fast["max_frames"] == 192 and fast["limited_by"] == "ceiling" and ltx is not None and ltx["max_frames"] == 481 and ltx["limited_by"] == "ceiling",
+          "L: the shipped entries read as their baselines say: FastH3 stops at 192 frames (8.0 s) and the distilled LTX at 481 (20 s), both on the token ceiling of a 16 GB card",
           f"{(fast or {}).get('max_frames')} {(fast or {}).get('limited_by')}, {(ltx or {}).get('max_frames')} {(ltx or {}).get('limited_by')}")
     check(fast_8 is not None and fast_8["max_frames"] < 192 and fast_8["limited_by"] == "card",
           "L: on an 8 GB-class card the same FastH3 entry is stopped earlier, by the card's cap", f"{(fast_8 or {}).get('max_frames')} {(fast_8 or {}).get('limited_by')}")
@@ -674,8 +674,8 @@ if NV_CELL == "linux+sm120+single":
     fast_lora = routing.native_clip_limit("h3_fasth3_omni", CARD_16, 832, 480, eb.clip_spec("h3_fasth3_omni"), adapters=True, manifest_path=shipped_path)
     ltx_lora = routing.native_clip_limit("ltx25_distilled", CARD_16, 832, 512, eb.clip_spec("ltx25_distilled"), adapters=True, manifest_path=shipped_path)
     check(fast_lora is not None and fast_lora["limited_by"] == "adapters" and fast_lora["max_frames"] is None
-          and ltx_lora is not None and ltx_lora["max_frames"] == 361 and ltx_lora["limited_by"] == "ceiling",
-          "L: shipped, the engine takes no LoRA on FastH3 (reads as no clip) and the distilled LTX with a LoRA still reads its 361 frame ceiling",
+          and ltx_lora is not None and ltx_lora["max_frames"] == 481 and ltx_lora["limited_by"] == "ceiling",
+          "L: shipped, the engine takes no LoRA on FastH3 (reads as no clip) and the distilled LTX with a LoRA still reads its 481 frame ceiling",
           f"{(fast_lora or {}).get('limited_by')}, {(ltx_lora or {}).get('max_frames')} {(ltx_lora or {}).get('limited_by')}")
 else:
     print(f"[SKIP] L: the shipped limits need a Linux host (this one reads {NV_CELL})")

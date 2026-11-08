@@ -1,0 +1,135 @@
+{
+  "schema": "zethus.linux_cell_baseline/1",
+  "version": 2,
+  "family": "ltx25_uncensored",
+  "cell": "linux+sm120+single",
+  "backend": "cuda",
+  "text_route": "core",
+  "what": "Version 2 of the frozen workload of the uncensored LTX 2.5 family on the Linux / NVIDIA Blackwell cell (RTX 5070 Ti, GB203, compute capability 12.0): the six jobs of version 1 (c1 to c6: 65, 65, 121 frames, a cancel at denoise step 3, 65 and 361 frames, unchanged) and one more at the next clip length the Studio offers, 20 s: c7, 481 frames (25,376 stage-2 tokens) against its own direct-drive reference. The route's ceiling in this version is 25,376 stage-2 tokens (version 1's was 19,136, 361 frames). The same prompt, seed, size, text route (the core's own Gemma 4 stage) and bounds, and the same transformer: ltx25_uncensored_v1.1-Q6_K.gguf (17.8 GB, ChrisColeTech/LTX-2.5-uncensored-v1.1-FP8 on Hugging Face), whose Q6_K layers the core decodes on the card (DEQUANT_Q6_K) into bfloat16 weights, so the numerics are the decoded form (W8A16: no int8 rows). The card is smaller than the model, so the core keeps a part of the Q6_K layers resident and streams the rest from host memory; the longer clip is the job that tests the room the cache leaves for a job's growth. The judged record of version 1 stays as it was (its receipts name it by digest). native/tools/gateway_session/linux_cell_session.py runs it, linux_cell_check.py judges it.",
+  "workloads": {
+    "short": {
+      "model_id": "ltx25_uncensored_v1.1-Q6_K",
+      "prompt": "A golden retriever runs along a sandy beach at sunset, waves rolling in behind it, warm golden light, the sound of the surf and distant seagulls",
+      "negative_prompt": "",
+      "resolution": "832x480",
+      "frames": 65,
+      "seed": 1234,
+      "steps": null,
+      "served": {
+        "width": 832,
+        "height": 512,
+        "frames_out": 65,
+        "audio_sample_rate": 48000,
+        "codec": "h264+aac",
+        "stage2_tokens": 3744
+      }
+    },
+    "long": {
+      "model_id": "ltx25_uncensored_v1.1-Q6_K",
+      "prompt": "A golden retriever runs along a sandy beach at sunset, waves rolling in behind it, warm golden light, the sound of the surf and distant seagulls",
+      "negative_prompt": "",
+      "resolution": "832x480",
+      "frames": 121,
+      "seed": 1234,
+      "steps": null,
+      "served": {
+        "width": 832,
+        "height": 512,
+        "frames_out": 121,
+        "audio_sample_rate": 48000,
+        "codec": "h264+aac",
+        "stage2_tokens": 6656
+      }
+    },
+    "xl": {
+      "model_id": "ltx25_uncensored_v1.1-Q6_K",
+      "prompt": "A golden retriever runs along a sandy beach at sunset, waves rolling in behind it, warm golden light, the sound of the surf and distant seagulls",
+      "negative_prompt": "",
+      "resolution": "832x480",
+      "frames": 361,
+      "seed": 1234,
+      "steps": null,
+      "served": {
+        "width": 832,
+        "height": 512,
+        "frames_out": 361,
+        "audio_sample_rate": 48000,
+        "codec": "h264+aac",
+        "stage2_tokens": 19136
+      }
+    },
+    "xxl": {
+      "model_id": "ltx25_uncensored_v1.1-Q6_K",
+      "prompt": "A golden retriever runs along a sandy beach at sunset, waves rolling in behind it, warm golden light, the sound of the surf and distant seagulls",
+      "negative_prompt": "",
+      "resolution": "832x480",
+      "frames": 481,
+      "seed": 1234,
+      "steps": null,
+      "served": {
+        "width": 832,
+        "height": 512,
+        "frames_out": 481,
+        "audio_sample_rate": 48000,
+        "codec": "h264+aac",
+        "stage2_tokens": 25376
+      }
+    }
+  },
+  "plan": [
+    {
+      "id": "c1",
+      "kind": "complete",
+      "workload": "short",
+      "note": "the first job of a cold gateway: the core's Gemma 4 stage encodes the prompt (no cache: the core keeps no text between jobs) and the job carries no Python component"
+    },
+    {
+      "id": "c2",
+      "kind": "complete",
+      "workload": "short",
+      "note": "the same prompt again: the core encodes it again and stages the same bytes as c1 (the text stage is deterministic)"
+    },
+    {
+      "id": "c3",
+      "kind": "complete",
+      "workload": "long",
+      "note": "the studio's default length: 5 s, 121 frames (6,656 stage-2 tokens), against the direct-drive reference"
+    },
+    {
+      "id": "c4",
+      "kind": "cancel",
+      "workload": "short",
+      "cancel_at_step": 3,
+      "note": "the sub-250 ms cancel, on the core, at denoise step 3"
+    },
+    {
+      "id": "c5",
+      "kind": "complete",
+      "workload": "short",
+      "note": "the core still serves after a cancel: identical to c1"
+    },
+    {
+      "id": "c6",
+      "kind": "complete",
+      "workload": "xl",
+      "note": "a long clip: 15 s, 361 frames, 19,136 stage-2 tokens, against the direct-drive reference"
+    },
+    {
+      "id": "c7",
+      "kind": "complete",
+      "workload": "xxl",
+      "note": "the longest clip the route will claim: 20 s, 481 frames, 25,376 stage-2 tokens, against the direct-drive reference"
+    }
+  ],
+  "bounds": {
+    "cancel_ms": 250,
+    "stage2_tokens_ceiling": 25376,
+    "cap_source": "the worker's probe of the card: min(total - 2048 MB, 0.85 * total)"
+  },
+  "reference": {
+    "what": "the direct-drive reference of each workload: cuda_ltx25_uncensored_run_test (the core's own harness, no gateway) conditioned on the core's own Gemma 4 encode of the token ids of the same prompt (ZETHUS_TEST_LTX_GEMMA_IDS, the ids the gateway's tokenizer makes), RUNS=2, seed 1234, the core's default numerics (the Q6_K layers decoded on the card: its log's 'stage layers' line says int8 rows 0). The gateway's job must give the core the same ids (digest and count) and leave byte-identical stage latents."
+  },
+  "numerics": {
+    "ltx_linear": "w8a16"
+  }
+}

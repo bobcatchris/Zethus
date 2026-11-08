@@ -300,18 +300,18 @@ def section_tokens() -> None:
           and routing.stage2_tokens(832, 512, 361, 2) == 19136 + 2 * 26 * 16 and routing.stage2_tokens(832, 512, 121, 1) == (16 + 1) * 416)
     check("the 64-rounding of the grid is the guide's too (a 840x500 picture is served on 896x512 cells)", routing.stage2_tokens(840, 500, 9, 1) == (2 + 1) * 28 * 16)
     claimed = {"model.ltx25_distilled": "e2e_verified", routing.LAST_FRAME_CAPABILITY: "e2e_verified", routing.FIRST_FRAME_CAPABILITY: "e2e_verified"}
-    at_ceiling = {"width": 832, "height": 512, "frames": 361}
-    one_short = {"width": 832, "height": 512, "frames": 353}
+    at_ceiling = {"width": 832, "height": 512, "frames": 481}
+    one_short = {"width": 832, "height": 512, "frames": 473}
     end, start = {"image_end_b64": B64}, {"image_b64": B64}
     with ff._Env(None), _LastEnv(None):
-        check("a clip at the route's ceiling stays native with no end picture (19,136 stage-2 tokens)", decide({}, claimed, shape=at_ceiling).mode == "hybrid")
+        check("a clip at the route's ceiling stays native with no end picture (25,376 stage-2 tokens)", decide({}, claimed, shape=at_ceiling).mode == "hybrid")
         over = decide(end, claimed, shape=at_ceiling)
-        check("...and goes to the worker with an end picture, naming both numbers and the picture (19,552 is over the ceiling of 19,136)",
-              over.mode == "legacy" and "19,552 stage-2 tokens" in over.reason and "19,136" in over.reason and "a last frame" in over.reason, over.reason)
+        check("...and goes to the worker with an end picture, naming both numbers and the picture (25,792 is over the ceiling of 25,376)",
+              over.mode == "legacy" and "25,792 stage-2 tokens" in over.reason and "25,376" in over.reason and "a last frame" in over.reason, over.reason)
         check("a first frame adds no tokens: the same clip at the ceiling stays native", decide(start, claimed, shape=at_ceiling).mode == "hybrid")
-        check("a clip one latent frame short of the ceiling takes the guide and stays native (19,136 is not over)", decide(end, claimed, shape=one_short).mode == "hybrid")
+        check("a clip one latent frame short of the ceiling takes the guide and stays native (25,376 is not over)", decide(end, claimed, shape=one_short).mode == "hybrid")
         check("a clip that is over the ceiling without a guide says so as it always did (no mention of a last frame)",
-              "last frame" not in decide({}, claimed, shape={**at_ceiling, "frames": 369}).reason and decide({}, claimed, shape={**at_ceiling, "frames": 369}).mode == "legacy")
+              "last frame" not in decide({}, claimed, shape={**at_ceiling, "frames": 489}).reason and decide({}, claimed, shape={**at_ceiling, "frames": 489}).mode == "legacy")
         # the memory curve is read at the stream the core runs: a made-up manifest, so the curve's points are the test's own
         manifest = {"minimum_qualification": "e2e_verified", "routes": [dict(_entry(), max_stage2_tokens=None,
                                                                                memory_model={"tokens": "stage2_tokens", "core_peak_mb": [[0, 0.0], [10000, 10000.0]]})]}
@@ -963,7 +963,7 @@ def section_mutants() -> None:
     routing.stage2_tokens = lambda width, height, frames, guides=0: real_tokens(width, height, frames)
     try:
         with ff._Env(None), _LastEnv(None):
-            over = decide(end, {"model.ltx25_distilled": "e2e_verified", routing.LAST_FRAME_CAPABILITY: "e2e_verified"}, shape={"width": 832, "height": 512, "frames": 361})
+            over = decide(end, {"model.ltx25_distilled": "e2e_verified", routing.LAST_FRAME_CAPABILITY: "e2e_verified"}, shape={"width": 832, "height": 512, "frames": 481})
             check("MUTANT: a guide that adds no tokens lets a clip over the ceiling through (the token section's check would go red)", over.mode == "hybrid")
     finally:
         routing.stage2_tokens = real_tokens

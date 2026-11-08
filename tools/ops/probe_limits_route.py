@@ -114,9 +114,9 @@ def main() -> int:
               json.dumps(fast_lora)[:200])
         ltx = gateway.api_limits("ltx25_distilled", 832, 512)["native"]
         ltx_last = gateway.api_limits("ltx25_distilled", 832, 512, last_frame=1)["native"]
-        check("F4. the distilled LTX reads 361 frames on its ceiling, and a last picture costs its guide's tokens (never longer than without)",
-              bool(ltx) and ltx["max_frames"] == 361 and ltx["limited_by"] == "ceiling" and bool(ltx_last) and ltx_last["last_frame"] is True
-              and 0 < ltx_last["max_frames"] <= 361, f"{(ltx or {}).get('max_frames')} / {(ltx_last or {}).get('max_frames')}")
+        check("F4. the distilled LTX reads 481 frames on its ceiling, and a last picture costs its guide's tokens (never longer than without)",
+              bool(ltx) and ltx["max_frames"] == 481 and ltx["limited_by"] == "ceiling" and bool(ltx_last) and ltx_last["last_frame"] is True
+              and 0 < ltx_last["max_frames"] <= 481, f"{(ltx or {}).get('max_frames')} / {(ltx_last or {}).get('max_frames')}")
         still = gateway.api_limits("qwen21_base", 832, 480)
         check("F5. a still-image family has no clip and no native limit (null), and the answer keeps its fields",
               still["native"] is None and still["max_frames"] is None and set(still) == wanted, repr(still["native"]))
