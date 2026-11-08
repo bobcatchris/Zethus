@@ -4,29 +4,29 @@
   "cell": "linux+sm120+single",
   "backend": "cuda",
   "judge": "linux_h3_check.py",
-  "what": "The frozen workload of the first gateway session of MiniMax H3 (FastH3 Omni 8-step) on the Linux / NVIDIA Blackwell cell (RTX 5070 Ti, GB203, compute capability 12.0): the product's own gateway, its Python worker's text pre-stage (the Qwen3-VL-32B NVFP4 AWQ encoder and the CPU noise tape) and post-stage (the video and audio VAEs and the mux), and the CUDA core, which runs the token refiner, the 50-block transformer, the Euler sampler and the sparse attention. The workload is the AMD cell's frozen workload (tools/baselines/h3_fasth3_omni_short.json: the same prompt, seed, 832x480, 175 frames = 17*10+5, 8 steps, VSA attention, Profile 4), so the two cells' receipts speak about the same job. Three jobs through one gateway and one core: c1 to completion on a cold gateway (the pre-stage encodes), c2 cancelled at denoise step 3, c3 to completion again (the text cache hits and the core still serves after a cancel). The core's output latents are held to the legacy engine's own latents for this job on this card (the anchor below) inside the latent envelope the Lead ratified for the VSA pair (MAILBOX msg-069); the bounds are the AMD cell's, copied unchanged and fixed before the first judged session.",
+  "what": "The frozen workload of the first gateway session of MiniMax H3 (FastH3 Omni 8-step) on the Linux / NVIDIA Blackwell cell (RTX 5070 Ti, GB203, compute capability 12.0): the product's own gateway, its Python worker's text pre-stage (the Qwen3-VL-32B NVFP4 AWQ encoder and the CPU noise tape) and post-stage (the video and audio VAEs and the mux), and the CUDA core, which runs the token refiner, the 50-block transformer, the Euler sampler and the sparse attention. The workload is the AMD cell's frozen workload (tools/baselines/h3_fasth3_omni_short.json: the same prompt, seed, 832x480, 8 steps, 192 frames = 17*11+5 (the AMD cell's frozen clip is 175 frames = 17*10+5; this one was lengthened on 2026-11-08, M1-038), VSA attention, Profile 4), so the two cells' receipts spoke about the same job until the lengthening. Three jobs through one gateway and one core: c1 to completion on a cold gateway (the pre-stage encodes), c2 cancelled at denoise step 3, c3 to completion again (the text cache hits and the core still serves after a cancel). The core's output latents are held to the legacy engine's own latents for this job on this card (the anchor below) inside the latent envelope the Lead ratified for the VSA pair (MAILBOX msg-069); the bounds are the AMD cell's, copied unchanged and fixed before the first judged session.",
   "workloads": {
     "frozen": {
       "model_id": "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot",
       "prompt": "a red bicycle rolling down a cobbled street at sunset, brass bell ringing twice, camera tracking alongside, warm rim light, fine dust in the air",
       "negative_prompt": "",
       "resolution": "832x480",
-      "frames": 175,
+      "frames": 192,
       "seed": 1234,
       "steps": null,
       "served": {
         "width": 832,
         "height": 480,
-        "frames_out": 175,
+        "frames_out": 192,
         "fps": 24.0,
-        "duration_s": 7.292,
+        "duration_s": 8.0,
         "audio_sample_rate": 32000,
         "codec": "h264+aac",
-        "video_latent_shape": [1, 24, 52, 30, 52],
-        "audio_latent_shape": [1, 32, 2, 297],
+        "video_latent_shape": [1, 24, 57, 30, 52],
+        "audio_latent_shape": [1, 32, 2, 325],
         "text_hidden_size": 5120,
         "text_tokens": 30,
-        "packed_tokens": 20904
+        "packed_tokens": 22910
       }
     }
   },
@@ -50,8 +50,8 @@
   },
   "bounds": {
     "cancel_ms": 250,
-    "h3_tokens_ceiling": 20874,
-    "h3_tokens_ceiling_source": "the frozen workload's own video and audio tokens (routing.h3_tokens(832, 480, 175): 52 latent frames x 15 x 26 patched cells + 2 x 297 audio latents; the core's staged packed_tokens, 20,904, is that plus the prompt's 30). It is the one clip this baseline qualifies, so the route entry's max_h3_tokens is exactly it and a longer or larger clip runs on the Python worker until a baseline leg qualifies it",
+    "h3_tokens_ceiling": 22880,
+    "h3_tokens_ceiling_source": "the frozen workload's own video and audio tokens (routing.h3_tokens(832, 480, 192): 57 latent frames x 15 x 26 patched cells + 2 x 325 audio latents; the core's staged packed_tokens, 22,910, is that plus the prompt's 30). It is the one clip this baseline qualifies, so the route entry's max_h3_tokens is exactly it and a longer or larger clip runs on the Python worker until a baseline leg qualifies it. 192 frames is the longest clip the route's memory rule grants on this card for this file: the measured peak of the core job times the 1.08 margin stays under the card's 13,458 MB cap (the core ran 226 frames in the card's 13.4 to 13.5 GB, which the margin puts over the cap, and 209 frames in 12.6 to 12.7 GB, which it also puts over). The baseline held 175 frames until 2026-11-08 (M1-038)",
     "duration_tolerance_s": 0.05,
     "cap_source": "the worker's probe of the card: min(total - 2048 MB, 0.85 * total)",
     "shared_gpu_memory": "not measured: this platform has no counter for it; a pass here is not memory_verified",
@@ -70,17 +70,15 @@
     "kind": "the legacy engine's own final latents for the frozen job on this card",
     "recipe": "ZETHUS_GPU_LEASE_HELD=1 under the lease, the product's gateway with no route entry for the family on this cell (so the Python worker runs it), WGP_H3_DUMP_LATENTS=<file> in the gateway's environment, the frozen request above; run twice (a1, a2). The dump is the final denoised video and audio latents exactly as the two VAEs receive them (backend/engine/models/minimax_h3/pipeline.py).",
     "files": [
-      {"id": "a1", "path": "Temp/golden/h3_fasth3_omni_sm120_legacy_a1.pt", "video_sha256": "c68b3bbe3e8a2bb0a43caff4f868a949eaa6fdcd205e127b36753cefffa0300f", "audio_sha256": "92168860cea52812c5517b2e7cf32cbc20c5c4f2601be1e56e1b306d35875b69"},
-      {"id": "a2", "path": "Temp/golden/h3_fasth3_omni_sm120_legacy_a2.pt", "video_sha256": "c68b3bbe3e8a2bb0a43caff4f868a949eaa6fdcd205e127b36753cefffa0300f", "audio_sha256": "92168860cea52812c5517b2e7cf32cbc20c5c4f2601be1e56e1b306d35875b69"}
+      {"id": "a1", "path": "Temp/golden/h3_fasth3_omni_sm120_legacy_192_a1.pt", "video_sha256": "e77402e87ac4472679007cb525faf0d6436c0bd57a1e718c06adfe4e02a75574", "audio_sha256": "2cb726c0c53a8c0b2d4cd34a8ee99cf9591b2196f9b83ac6ab8348fd9d7c814d"}
     ],
-    "digest_note": "sha256 over the C-order float32 bytes of each latent (native/tools/h3_latent_compare.py sha256_of), not over the torch file. The two runs are bit-identical on this card (their mp4 files are byte-identical too, 4,640,017 bytes), so the legacy engine has no run-to-run noise here and a1 alone is the anchor.",
-    "shapes": {"video": [1, 24, 52, 30, 52], "audio": [1, 32, 2, 297]},
+    "digest_note": "sha256 over the C-order float32 bytes of each latent (native/tools/h3_latent_compare.py sha256_of), not over the torch file. One run of the worker at 192 frames (a1; 112.7 s for the job, the board's peak 4,612 MiB with the desktop's share). The worker's two runs of the 175 frame clip were bit-identical on this card (their mp4 files were byte-identical too), so this anchor is held to be as stable and is one run.",
+    "shapes": {"video": [1, 24, 57, 30, 52], "audio": [1, 32, 2, 325]},
     "legacy_reading": {
-      "denoise_step_s": [9.5325, 8.7896, 8.8598, 8.9315, 8.8588, 8.8878, 8.9025, 8.7739],
-      "wall_s": 96,
-      "peak_dedicated_mb": 4087,
-      "note": "a reading beside the claim, not a bound: the same eight steps on the core ran at 6.09 s each in the three runs made before this baseline"
+      "wall_s": 113,
+      "peak_dedicated_mb": 4612,
+      "note": "a reading beside the claim, not a bound: the worker's whole run of the 192 frame job (its weight load and the decode included; the board's peak with the desktop's share). The 175 frame clip took 96 s and 4,087 MiB"
     }
   },
-  "note": "Written before the first judged session of this cell, after one unjudged measurement of the core's latents against the anchor (video cosine 0.7695, audio 0.9950, video std deviation 0.0065, 19:14 on 2026-11-03). The envelope numbers and the 250 ms cancel are the AMD cell's, copied unchanged, not chosen from that measurement; the only number this file adds is the anchor's digest."
+  "note": "Written before the first judged session of this cell, after one unjudged measurement of the core's latents against the anchor (video cosine 0.7695, audio 0.9950, video std deviation 0.0065, 19:14 on 2026-11-03). The envelope numbers and the 250 ms cancel are the AMD cell's, copied unchanged, not chosen from that measurement; the only number this file adds is the anchor's digest. The frozen clip was lengthened from 175 to 192 frames on 2026-11-08 (M1-038): the envelope's three numbers are the AMD cell's, read at 175 frames, and the first session at 192 frames judges them against the worker's run at 192 frames (the anchor)."
 }

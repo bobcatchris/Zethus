@@ -105,9 +105,9 @@ def main() -> int:
                                "total_vram_mb": 16303.0, "vram_cap_mb": 13458.0}
         routing.capability_cell = lambda hardware: "linux+sm120+single"     # the entries under test are the Linux cell's, whichever host this runs on
         fast = gateway.api_limits(fast_id, 832, 480)["native"]
-        check("F2. on the 16 GB card FastH3 reads 175 frames (7.29 s), stopped by its token ceiling, with the cap and the tokens named",
-              bool(fast) and fast["max_frames"] == 175 and fast["limited_by"] == "ceiling" and fast["max_seconds"] == 7.29 and fast["cap_mb"] == 13458.0
-              and fast["tokens"] == 20874 and fast["expected_peak_mb"] <= 13458.0, json.dumps(fast)[:200])
+        check("F2. on the 16 GB card FastH3 reads 192 frames (8.0 s), stopped by its token ceiling, with the cap and the tokens named",
+              bool(fast) and fast["max_frames"] == 192 and fast["limited_by"] == "ceiling" and fast["max_seconds"] == 8.0 and fast["cap_mb"] == 13458.0
+              and fast["tokens"] == 22880 and fast["expected_peak_mb"] <= 13458.0, json.dumps(fast)[:200])
         fast_lora = gateway.api_limits(fast_id, 832, 480, adapters=1)["native"]
         check("F3. a LoRA on FastH3 reads as no clip (the engine does not take it), and the sentence says the old route runs it",
               bool(fast_lora) and fast_lora["max_frames"] is None and fast_lora["limited_by"] == "adapters" and "old route" in fast_lora["next_refusal"],

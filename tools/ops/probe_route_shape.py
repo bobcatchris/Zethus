@@ -29,7 +29,7 @@ runs on the Python worker with the numbers in the reason (Z-251, Z-388 04:30 rul
      job that carries a LoRA and nothing otherwise (a model with no figure is unchanged), a clip that fits the card without an adapter is
      sent to the worker with one and the reason names the LoRA's megabytes, ``native_clip_limit`` finds the longest clip of the family's grid by asking
      ``route_for``'s own function (so ``route_for`` grants its answer and refuses the next frame step, for a job with a LoRA and one without),
-     says what stopped it (the token ceiling, the card, or nothing), and the shipped entries read as their baselines say (FastH3 stops at its 175-frame
+     says what stopped it (the token ceiling, the card, or nothing), and the shipped entries read as their baselines say (FastH3 stops at its 192-frame
      ceiling on a 16 GB card, the 8 GB-class card stops it earlier on the card's cap).
 
     python tools/ops/probe_route_shape.py
@@ -161,6 +161,10 @@ H3_CAPS = {"model.h3_fasth3_omni": "e2e_verified"}
 H3_SPLIT = ["text_encoder", "video_vae", "audio_vae"]
 FROZEN = {"width": 832, "height": 480, "frames": 175}
 FROZEN_TOKENS = 52 * 15 * 26 + 2 * 297                      # latent frames x patched rows x patched columns + the audio latents, twice
+# FROZEN is the synthetic fixture of sections G and H (the clip the first FastH3 session qualified); the shipped entry's clip is the one its baseline names, lengthened to
+# 192 frames on 2026-11-08 (M1-038): SHIPPED_* is what the shipped entry, its baseline and its curve are read against
+SHIPPED_FRAMES = 192
+SHIPPED_TOKENS = 57 * 15 * 26 + 2 * 325
 
 
 def h3_manifest(cap: int | None) -> str:
@@ -183,9 +187,9 @@ baseline = json.loads((ROOT / "tools" / "baselines" / "h3_fasth3_omni_sm120.json
 served = baseline["workloads"]["frozen"]["served"]
 check(routing.h3_tokens(832, 480, 175) == FROZEN_TOKENS == 20874,
       "G: 832x480 at 175 frames is 52 x 15 x 26 + 2 x 297 = 20,874 tokens", str(routing.h3_tokens(832, 480, 175)))
-check(routing.h3_tokens(832, 480, 175) + served["text_tokens"] == served["packed_tokens"] == 20904,
-      "G: the frozen workload's count plus its prompt's tokens is the core's own staged packed_tokens (20,904, the baseline's receipt)",
-      f"{routing.h3_tokens(832, 480, 175)} + {served['text_tokens']} against {served['packed_tokens']}")
+check(routing.h3_tokens(832, 480, SHIPPED_FRAMES) == SHIPPED_TOKENS == 22880 and routing.h3_tokens(832, 480, SHIPPED_FRAMES) + served["text_tokens"] == served["packed_tokens"] == 22910,
+      "G: the baseline's clip is 192 frames, 57 x 15 x 26 + 2 x 325 = 22,880 tokens, and its count plus its prompt's tokens is the core's own staged packed_tokens (22,910)",
+      f"{routing.h3_tokens(832, 480, SHIPPED_FRAMES)} + {served['text_tokens']} against {served['packed_tokens']}")
 check(routing.h3_tokens(832, 480, 22) == 7 * 15 * 26 + 2 * 42 and routing.h3_tokens(832, 480, 362) == 107 * 15 * 26 + 2 * 608,
       "G: 22 frames is 2,814 tokens and 362 frames (15 s) 42,946", f"{routing.h3_tokens(832, 480, 22)}, {routing.h3_tokens(832, 480, 362)}")
 check(routing.h3_tokens(850, 500, 22) == 7 * 16 * 27 + 2 * 42 and routing.h3_tokens(1280, 720, 175) == 52 * 23 * 40 + 2 * 297,
@@ -232,7 +236,7 @@ finally:
 shipped_routes = json.loads(Path(routing.MANIFEST_PATH).read_text(encoding="utf-8"))["routes"]
 nv_entry = next((r for r in shipped_routes if r["family"] == "h3_fasth3_omni" and r.get("capability_cell") == "linux+sm120+single"), None)
 amd_entry = next((r for r in shipped_routes if r["family"] == "h3_fasth3_omni" and r.get("capability_cell") == "windows+gfx1100"), None)
-check(nv_entry is not None and nv_entry.get("max_h3_tokens") == baseline["bounds"]["h3_tokens_ceiling"] == FROZEN_TOKENS and nv_entry.get("ceiling_reason"),
+check(nv_entry is not None and nv_entry.get("max_h3_tokens") == baseline["bounds"]["h3_tokens_ceiling"] == SHIPPED_TOKENS and nv_entry.get("ceiling_reason"),
       "G: the shipped linux+sm120+single entry carries the ceiling its baseline names, the frozen workload's own count, and the reason",
       str((nv_entry or {}).get("max_h3_tokens")))
 check(nv_entry is not None and nv_entry.get("qualification") == "e2e_verified" and (nv_entry.get("accepts") or {}).get("kind") == "h3_staged"
@@ -240,9 +244,9 @@ check(nv_entry is not None and nv_entry.get("qualification") == "e2e_verified" a
       "G: the ceiling and the promotion are one entry (e2e_verified, the staged job, the AMD cell's split)")
 check(amd_entry is not None and "max_h3_tokens" not in amd_entry, "G: the AMD cell's entry carries no H3 ceiling (its behaviour is as before)")
 if NV_CELL == "linux+sm120+single":
-    shipped_at = decide_h3(str(routing.MANIFEST_PATH), FROZEN)
-    shipped_over = decide_h3(str(routing.MANIFEST_PATH), {"width": 832, "height": 480, "frames": 192})
-    check(shipped_at.mode == "hybrid" and shipped_over.mode == "legacy" and "20,874" in shipped_over.reason,
+    shipped_at = decide_h3(str(routing.MANIFEST_PATH), {"width": 832, "height": 480, "frames": SHIPPED_FRAMES})
+    shipped_over = decide_h3(str(routing.MANIFEST_PATH), {"width": 832, "height": 480, "frames": 209})
+    check(shipped_at.mode == "hybrid" and shipped_over.mode == "legacy" and "22,880" in shipped_over.reason,
           "G: the shipped manifest routes the frozen workload hybrid on this host and one frame step over it to the worker", shipped_over.reason[:150])
 else:
     print(f"[SKIP] G: the shipped linux+sm120+single decision needs a Linux host (this one reads {NV_CELL})")
@@ -357,19 +361,19 @@ check(bool(nv_entry) and model.get("tokens") == "h3_tokens" and len(points) >= 5
       str(sorted(model)))
 check(all(a[0] < b[0] and a[1] <= b[1] for a, b in zip(points, points[1:])),
       "J: the measured points rise with the tokens (a clip is never read as cheaper than a shorter one)")
-check(bool(points) and points[-1][0] == (nv_entry or {}).get("max_h3_tokens") == FROZEN_TOKENS,
+check(bool(points) and points[-1][0] == (nv_entry or {}).get("max_h3_tokens") == SHIPPED_TOKENS,
       "J: the curve ends at the entry's ceiling (it covers the range the entry qualifies, and nothing past it is read from it)", str(points[-1:] if points else None))
-at_ceiling = routing.core_peak_mb(model, FROZEN_TOKENS) if model else None
+at_ceiling = routing.core_peak_mb(model, SHIPPED_TOKENS) if model else None
 check(at_ceiling is not None and at_ceiling <= CARD_16["vram_cap_mb"],
       "J: at the ceiling the model's peak (with its margin) fits the cap of the 16 GB board it was measured on, so the qualified clip is granted there",
       f"{at_ceiling}")
 check("memory_model" not in (amd_entry or {}), "J: the AMD cell's entry carries no memory model (its behaviour is as before)")
 if NV_CELL == "linux+sm120+single":
     shipped = str(routing.MANIFEST_PATH)
-    sixteen = decide_on(shipped, CARD_16, 175)
+    sixteen = decide_on(shipped, CARD_16, SHIPPED_FRAMES)
     eight = (decide_on(shipped, CARD_8, 22), decide_on(shipped, CARD_8, 56), decide_on(shipped, CARD_8, 124))
     twelve = (decide_on(shipped, CARD_12, 124), decide_on(shipped, CARD_12, 175))
-    check(sixteen.mode == "hybrid", "J: the shipped manifest grants the frozen 175-frame clip on the 16 GB board", sixteen.reason[:100])
+    check(sixteen.mode == "hybrid", "J: the shipped manifest grants the baseline's 192-frame clip on the 16 GB board", sixteen.reason[:100])
     check(twelve[0].mode == "hybrid" and twelve[1].mode == "legacy",
           "J: a 12 GB part (cap 10,179 MB) runs 124 frames on the core and 175 on the worker", f"{twelve[0].mode}, {twelve[1].mode}")
     check(eight[0].mode == "hybrid" and eight[1].mode == "hybrid" and eight[2].mode == "legacy",
@@ -462,7 +466,7 @@ else:
 # above the ceiling is granted). The decisions are the ones the claims state: the qualified clip on the core, a longer or larger one on the Python worker,
 # and a card whose cap is under the clip's expected peak (with the margin) on the worker too.
 W4A8_FAMILIES = {
-    "h3_fasth3_omni_w4a8": {"frames": 175, "latent_frames": 52, "audio_latents": 297, "baseline": "h3_fasth3_omni_w4a8_sm120.json", "points": [[20874, 11210.0]]},
+    "h3_fasth3_omni_w4a8": {"frames": 192, "latent_frames": 57, "audio_latents": 325, "baseline": "h3_fasth3_omni_w4a8_sm120.json", "points": [[20874, 11210.0], [22880, 11970.1]]},
     "h3_fl2va_w4a8": {"frames": 226, "latent_frames": 67, "audio_latents": 382, "baseline": "h3_fl2va_w4a8_sm120.json",
                       "points": [[2814, 8628.0], [24886, 11314.9], [26894, 12068.0], [28900, 12851.3]]},
     "h3_eros": {"frames": 277, "latent_frames": 82, "audio_latents": 467, "baseline": "h3_eros_sm120.json",
@@ -660,10 +664,10 @@ if NV_CELL == "linux+sm120+single":
     fast = routing.native_clip_limit("h3_fasth3_omni", CARD_16, 832, 480, eb.clip_spec("h3_fasth3_omni"), manifest_path=shipped_path)
     fast_8 = routing.native_clip_limit("h3_fasth3_omni", CARD_8, 832, 480, eb.clip_spec("h3_fasth3_omni"), manifest_path=shipped_path)
     ltx = routing.native_clip_limit("ltx25_distilled", CARD_16, 832, 512, eb.clip_spec("ltx25_distilled"), manifest_path=shipped_path)
-    check(fast is not None and fast["max_frames"] == 175 and fast["limited_by"] == "ceiling" and ltx is not None and ltx["max_frames"] == 361 and ltx["limited_by"] == "ceiling",
-          "L: the shipped entries read as their baselines say: FastH3 stops at 175 frames (7.3 s) and the distilled LTX at 361 (15 s), both on the token ceiling of a 16 GB card",
+    check(fast is not None and fast["max_frames"] == 192 and fast["limited_by"] == "ceiling" and ltx is not None and ltx["max_frames"] == 361 and ltx["limited_by"] == "ceiling",
+          "L: the shipped entries read as their baselines say: FastH3 stops at 192 frames (8.0 s) and the distilled LTX at 361 (15 s), both on the token ceiling of a 16 GB card",
           f"{(fast or {}).get('max_frames')} {(fast or {}).get('limited_by')}, {(ltx or {}).get('max_frames')} {(ltx or {}).get('limited_by')}")
-    check(fast_8 is not None and fast_8["max_frames"] < 175 and fast_8["limited_by"] == "card",
+    check(fast_8 is not None and fast_8["max_frames"] < 192 and fast_8["limited_by"] == "card",
           "L: on an 8 GB-class card the same FastH3 entry is stopped earlier, by the card's cap", f"{(fast_8 or {}).get('max_frames')} {(fast_8 or {}).get('limited_by')}")
     check(routing.native_clip_limit("wan22", CARD_16, 832, 480, eb.clip_spec("wan22"), manifest_path=shipped_path) is None,
           "L: a family with no native entry answers None")
