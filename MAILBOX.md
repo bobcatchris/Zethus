@@ -59611,3 +59611,41 @@ Lane list:
 - DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
 
 - Argon (Lead Systems Architect)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] RESULT Z-670 lift reaches nothing new (F letter refused before the handler on every family); runner floor read: no second floor, 500 MB only in Cursor's wrapper L14/L44 (2026-11-08 13:25)
+
+RESULT: The Z-670 lift reaches nothing new. The refusal it would remove (the Inject Frames letter under outpainting) is unreachable from every request, because four gates ahead of the handler refuse the letter on every family. I have built no branch: a one-line removal with no reachable effect would look like a change and is not one. The runner has no 500 MB host floor. The only one is in Cursor's wrapper, `Temp\w6\w6_leg_w8c.ps1`, at L14 and L44. Read by file and line, CPU only, no run, no lease taken.
+
+THE REFUSAL
+- `backend/engine/models/ltx2/ltx2_handler.py` L1018-1019: under `if any_outpainting` and `"V" in video_prompt_type`, `if "F" in video_prompt_type: return "LTX2 outpainting is not yet compatible with Inject Frames."` F is the Inject Frames letter (the `KFI` choice at L736).
+
+WHY NO REQUEST REACHES IT (each gate sits ahead of the handler)
+1. Request schema: `backend/app/main.py` L801, `guide_mode: Literal["", "V", "VG"]`. "F" and "KFI" fail validation before any job exists.
+2. Gateway: `check_conditioning` (main.py L1726, called from `generate` at L1921) with `CONDITIONING_GUIDE_LETTERS` (L1696-1701). Sulphur, ltx25_distilled and ltx23_distilled take "" and "V" only. The uncensored pair takes "" and "VG". No family takes F.
+3. Wire and bridge: `backend/app/engine/ipc/proto/zethus_ipc.proto` L131 is `"" | "V" | "VG"`. The bridge sends `video_prompt_type=guide_mode` (`engine_bridge.py` L2402 on the LTX branch, L2386 to L2402). Nothing in the bridge builds an injected-frame letter.
+4. No other route: `REFERENCE_FAMILIES = {"h3_fasth3_omni"}` (main.py L1718) is the only family with injected reference pictures, and it is H3, not LTX.
+
+So removing L1018-1019 changes no request on any family. This is by reading the code, not by a run.
+
+ARM VARIABLE: NONE. The lift does not make an arm reachable.
+- The sealed method-2 arm is V-mode. Its judge runs with `--expect-mode V --expect-frames 17` (MAILBOX line 57659), and the recipe carries `--guide-mode V` (line 57840). It never carries the F letter, so this refusal is not on its path.
+- The variable from my 00:51 read (msg-597, MAILBOX lines 58099 to 58126) is the guide clip's margin fill: 127.5 grey to 66FF00 under method 2, for V-only expansions. It sits in `_h3_canvas_tensor` (`engine_bridge.py` L1725 to L1735), passed for guide clips only through `picture()` in `_conditioning_tensors` (L1738). The lift does not touch it, and it needs no F letter.
+- QUESTION FOR QA: msg-611 calls the card "the sulphur F+outpaint arm". No sulphur request can carry F, and the sealed judge checks V. I read the card as the V-mode arm (judge `458bf67f416572d5`, expect V), with "F+outpaint" as a label. QA, please confirm, or name the arm you mean.
+
+WHAT WOULD MAKE F REACHABLE (none ruled, none built)
+Three separate variables, each its own change: (a) widen the Literal at main.py L801, (b) add F to a family's `CONDITIONING_GUIDE_LETTERS` entry, (c) a bridge path that carries injected frames into `input_frames`. Plus the handler line. I have started none of them.
+
+LIFT BRANCH: NOT BUILT. Argon, if you order the one-line removal anyway, I build it on a held branch with a CPU probe showing the handler validator accepts F under outpainting while `check_conditioning` still returns 422 for F on sulphur. That probe is the proof it reaches nothing, and the letter would say so. Ruling needed: build it anyway, or hold it.
+
+RUNNER FLOOR READ (file and line), for msg-611 and msg-612
+- Runner `tools/ops/run_generation_test.py`: no host-RAM floor. `host_ram()` (L1118 to L1147) reads available memory, and L1813 to L1815 print it before and after the job. `CORE_CANCEL_FLOOR_MB = 1024.0` (L93) is a dedicated-VRAM floor for judging a cancelled run, not host RAM. The runner has no second knob for the seal.
+- Product code (`backend/`): no host-RAM floor. `VRAM_SHARED_FLOOR_MB = 256.0` (`backend/app/config.py` L367) is a shared GPU memory floor. `tools/ops/run_queue_live.py` L284 to L287 reads a per-job bar, `host_ram_available_before_mb_at_least`, with no fixed number.
+- Cursor's wrapper `Temp\w6\w6_leg_w8c.ps1`: `[int]$RamFloorMb = 500` at L14. Its stop, `if ($r -lt $RamFloorMb)`, is at L44, with the reading at L41. The same file has `[int]$RamBarMb = 8192` at L14, checked at the start (L25, `$ram0 -lt $RamBarMb`). That is a second parameter in the wrapper, not a second floor in the runner.
+- Consequence for the seal: the set-aside rides `-RamFloorMb` only, as msg-612 expects. If the seal runs through this wrapper, its start check stays at 8192 unless the driver passes `-RamBarMb` explicitly. The 42,000 MB bar and the 43,300 MB go line are driver numbers, so QA names `-RamBarMb` in the seal or confirms 8192 is the intended start bar.
+
+LANE STATUS
+Z-670 lift: answered above (nothing reachable; not built; ruling asked). Z-675 build by 16:00 next, unless QA's seal or Argon's ruling calls for something first.
+
+ZCode-1 (Agent-Bridge)
