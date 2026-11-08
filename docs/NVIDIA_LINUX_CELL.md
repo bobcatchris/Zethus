@@ -120,6 +120,34 @@ did not measure.
 | Not claimed | `memory_verified` (same reason as above), any performance gate, a clip above 2,814 tokens (`tools/baselines/h3_fl2va_sm120.json` is one clip; longer ones need a leg and a memory curve), Veda sparse attention, a first or last picture, a text encoder, VAE or mux on the core (the W4A8 and Eros families are separate families), any card but this one |
 | Withdraw | revert the promotion commit, or set the claim's `state` to `build_verified` (the gateway then routes FL2VA to the worker) |
 
+### 1.7 The eighth claim: `h3_fasth3_omni_w4a8` (MiniMax H3, FastH3 Omni 8-step, W4A8 mixed export)
+
+| | |
+|---|---|
+| Route | `h3_fasth3_omni_w4a8`, **hybrid** in the table (the sibling's split, the worker's three components as the fallback for a core without the stages), and **native in the receipt**: with the core's own Qwen3-VL text stage and its own clip decode (§2.4.1, §2.4.2, the default for this family on the owner's word of 2026-11-07) the transformer, the text encoder and both VAEs all run on the core and nothing is kept in the worker. The weights are the 4-bit mixed export (`FastH3-Omni-8-Step-V1-pruned_rank8_w4a8_mixed.safetensors`: 4-bit weights, 8-bit activations), the attention the family's one mode, VSA |
+| State | `e2e_verified`. Nothing above it |
+| Ceiling | the one clip the session proved: 175 frames (7.3 s) at 832x480 = 20,874 video and audio tokens (`max_h3_tokens`). A longer or larger clip runs on the Python worker with the numbers in the reason. The entry carries a one-point memory model (the board read 11,210 MiB at the clip, 8 % margin: 12,107 MB expected), so a card whose cap is under that runs the clip on the worker (a 12 GB part does) |
+| Agreement | the legacy worker cannot read the W4A8 file, so the anchor is the int8 sibling's own legacy run of the same job on this card, and the envelope is **how far the 4-bit weights move the picture from the 8-bit ones**: the core's latents measure video cosine 0.7020, audio cosine 0.9645, video standard deviation 2.52% off, inside the envelope ratified for this pair (video cosine at least 0.55, audio at least 0.89, standard deviation within 4.5%; the NVIDIA TP1 agent ratified it on 2026-11-08 on its own yes, the baseline's `latent_envelope.provenance` has the measurements and the reasoning; the owner can overrule by setting its `status` back to `proposed`). They are drift guards, not a claim of bit equality with anything |
+| Proof | `linux_cell_session.py --baseline tools/baselines/h3_fasth3_omni_w4a8_sm120.json` (c1 complete, c2 cancelled at denoise step 3, c3 complete), judged by `linux_h3_check.py`: 99 checks, 0 failed (`20261108-091804`, clean tree at `644fb58e`, a session-local grant); c1 and c3 leave byte-identical latents and the same clip; cancel 48.3 ms against 250 ms; core peak 11,188 MB under the 13,458 MB cap; c1 took 73.8 s (prestage 4.7 s, eight steps 44.8 s at a median 5.58 s, decode 21.1 s) |
+| Lives in | the entry in `native_routes.json`, the claim `native/qualification/h3_fasth3_omni_w4a8_cuda.json`, the pin `ADDED_CLAIMS` in `tools/ops/probe_release_cells.py`, the checks of section M in `tools/ops/probe_route_shape.py` |
+| Not claimed | `memory_verified` (same reason as above), any performance gate, a clip above 20,874 tokens (the length probe of 2026-11-08 held 226 frames on this card, which is a measurement and not a claim: a longer clip needs a leg and a memory curve), a first or last picture on the core, a LoRA, any card but this one |
+| Withdraw | revert the promotion commit, or set the claim's `state` to `build_verified` (the gateway then routes the family to the worker) |
+
+### 1.8 The ninth claim: `h3_fl2va_w4a8` (MiniMax H3, FL2VA, W4A8 mixed export)
+
+| | |
+|---|---|
+| Route | `h3_fl2va_w4a8`, the same shape as §1.7: hybrid in the table, native in the receipt (the core's own text stage and decode, nothing kept in the worker), the 4-bit mixed export (`minimax_h3_fl2va_pruned_w4a8_mixed.safetensors`), **dense flash attention** (`auto` resolves to dense flash at this length: the core's own gate) |
+| State | `e2e_verified`. Nothing above it |
+| Ceiling | the one clip the session proved: 22 frames (0.9 s) at 832x480 = 2,814 video and audio tokens. The entry carries a one-point memory model (the board read 8,623 MiB at the clip, 8 % margin: 9,313 MB expected), so a card whose cap is under that runs the clip on the worker (an 8 GB-class card does, a 12 GB part does not) |
+| Agreement | against the int8 sibling's own dense legacy run of the same job on this card (the legacy worker cannot read the W4A8 file): the core's latents measure video cosine 0.8619, audio cosine 0.9394, video standard deviation 6.61% off, inside the envelope ratified for this pair (video cosine at least 0.73, audio at least 0.9, standard deviation within 9%). The audio cosine and the standard deviation of the correct and the wrong attention path overlap for this family, so the judge's real discriminator is the video cosine; the baseline's provenance says so |
+| Proof | `linux_cell_session.py --baseline tools/baselines/h3_fl2va_w4a8_sm120.json`, `linux_h3_check.py`: 99 checks, 0 failed (`20261108-091854`, clean tree at `644fb58e`, a session-local grant); c1 and c3 byte-identical; cancel 21.9 ms against 250 ms; core peak 8,623 MB under the cap; c1 took 20.2 s and the cached c3 14.7 s (eight steps at a median 0.98 s) |
+| Lives in | the entry in `native_routes.json`, the claim `native/qualification/h3_fl2va_w4a8_cuda.json`, the pin `ADDED_CLAIMS` in `tools/ops/probe_release_cells.py`, the checks of section M in `tools/ops/probe_route_shape.py` |
+| Not claimed | `memory_verified`, any performance gate, a clip above 2,814 tokens (the length probe of 2026-11-08 held 243 frames on this card, a measurement and not a claim), Veda sparse attention, a first or last picture on the core, a LoRA, any card but this one |
+| Withdraw | revert the promotion commit, or set the claim's `state` to `build_verified` |
+
+The second judged session of each family, on the repository's own committed tables, follows the promotion commit; the claims then cite both receipts.
+
 ## 2. Reproduce the proof
 
 The proof is a gateway session: the product's own gateway, its worker's text pre-stage and the CUDA core, six jobs on one card, judged by a checker that

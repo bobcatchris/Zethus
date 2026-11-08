@@ -453,6 +453,78 @@ if NV_CELL == "linux+sm120+single":
 else:
     print(f"[SKIP] K: the shipped FL2VA decisions need a Linux host (this one reads {NV_CELL})")
 
+# -- M: the two W4A8 entries of the same cell: one qualified clip each, a one-point memory model -----------------------------------------------------
+# The 4-bit exports run through the staged H3 job like their int8 siblings; each baseline qualifies the one clip its entry carries as the ceiling, and the
+# entry's memory model is the one point the board read at that clip (the larger of the two sessions' readings: the rule is flat below the point and nothing
+# above the ceiling is granted). The decisions are the ones the claims state: the qualified clip on the core, a longer or larger one on the Python worker,
+# and a card whose cap is under the clip's expected peak (with the margin) on the worker too.
+W4A8_FAMILIES = {
+    "h3_fasth3_omni_w4a8": {"frames": 175, "latent_frames": 52, "audio_latents": 297, "baseline": "h3_fasth3_omni_w4a8_sm120.json", "point_mb": 11210.0},
+    "h3_fl2va_w4a8": {"frames": 22, "latent_frames": 7, "audio_latents": 42, "baseline": "h3_fl2va_w4a8_sm120.json", "point_mb": 8623.0},
+}
+
+
+def decide_w4a8(family: str, path: str, hardware: dict | None, frames: int, width: int = 832, height: int = 480):
+    return routing.route_for(family, family, hardware=hardware, core_capabilities={f"model.{family}": "e2e_verified"}, manifest_path=path,
+                             shape={"width": width, "height": height, "frames": frames})
+
+
+m_mutant_paths: list[str] = []
+for m_family, m_spec in W4A8_FAMILIES.items():
+    m_tokens = m_spec["latent_frames"] * 15 * 26 + 2 * m_spec["audio_latents"]
+    m_baseline = json.loads((ROOT / "tools" / "baselines" / m_spec["baseline"]).read_text(encoding="utf-8"))
+    m_served = m_baseline["workloads"]["frozen"]["served"]
+    m_entry = next((r for r in shipped_routes if r["family"] == m_family and r.get("capability_cell") == "linux+sm120+single"), None)
+    m_model = (m_entry or {}).get("memory_model") or {}
+    m_points = m_model.get("core_peak_mb") or []
+    check(routing.h3_tokens(832, 480, m_spec["frames"]) == m_tokens and m_tokens + m_served["text_tokens"] == m_served["packed_tokens"],
+          f"M: the {m_family} baseline's frozen clip is {m_spec['frames']} frames at 832x480 = {m_tokens:,} tokens, and its prompt's {m_served['text_tokens']} make the core's own {m_served['packed_tokens']:,}",
+          f"{routing.h3_tokens(832, 480, m_spec['frames'])} + {m_served['text_tokens']} against {m_served['packed_tokens']}")
+    check(m_entry is not None and m_entry.get("max_h3_tokens") == m_baseline["bounds"]["h3_tokens_ceiling"] == m_tokens and m_entry.get("ceiling_reason"),
+          f"M: the shipped linux+sm120+single {m_family} entry carries the ceiling its baseline names, the frozen clip's own count, and the reason", str((m_entry or {}).get("max_h3_tokens")))
+    check(m_entry is not None and m_entry.get("qualification") == "e2e_verified" and (m_entry.get("accepts") or {}).get("kind") == "h3_staged"
+          and m_entry.get("hybrid_components") == H3_SPLIT and m_entry.get("mode") == "hybrid",
+          f"M: the {m_family} ceiling and promotion are one entry (e2e_verified, hybrid, the staged job, the split the sibling's entry has)")
+    check(m_model.get("tokens") == "h3_tokens" and len(m_points) == 1 and m_points[0][0] == m_tokens and m_points[0][1] == m_spec["point_mb"]
+          and float(m_model.get("margin") or 0) >= 1.0 and m_model.get("measured"),
+          f"M: the {m_family} memory model is the one measured point at the ceiling ({m_spec['point_mb']:,.0f} MiB, h3_tokens, a margin of 1 or more, and where it was measured)", str(m_points))
+    m_need = routing.core_peak_mb(m_model, m_tokens) if m_model else None
+    check(m_need is not None and m_need <= CARD_16["vram_cap_mb"],
+          f"M: at the ceiling the {m_family} model's peak (with its margin) fits the 16 GB board's cap, so the qualified clip is granted there", f"{m_need}")
+    if NV_CELL == "linux+sm120+single":
+        m_shipped = str(routing.MANIFEST_PATH)
+        m_on16 = (decide_w4a8(m_family, m_shipped, CARD_16, m_spec["frames"]), decide_w4a8(m_family, m_shipped, CARD_16, m_spec["frames"] + 17))
+        check(m_on16[0].mode == "hybrid" and m_on16[1].mode == "legacy",
+              f"M: the shipped manifest grants {m_family}'s frozen {m_spec['frames']}-frame clip on the 16 GB board and sends {m_spec['frames'] + 17} frames to the worker", f"{m_on16[0].mode}, {m_on16[1].mode}")
+        check(f"{m_tokens:,}" in m_on16[1].reason and "Python worker" in m_on16[1].reason and f"{m_spec['frames'] + 17} frames" in m_on16[1].reason,
+              f"M: the {m_family} reason names the clip, its tokens and the ceiling", m_on16[1].reason[:200])
+        check(decide_w4a8(m_family, m_shipped, CARD_16, m_spec["frames"], 1280, 720).mode == "legacy",
+              f"M: a bigger picture is over {m_family}'s token ceiling (1280x720 at {m_spec['frames']} frames goes to the worker)")
+        check(decide_w4a8(m_family, m_shipped, CARD_4, m_spec["frames"]).mode == "legacy" and decide_w4a8(m_family, m_shipped, CARD_8, m_spec["frames"]).mode == "legacy",
+              f"M: a 4 GB part and an 8 GB-class cap (6,103 MB) cannot hold {m_family}'s clip and run it on the worker")
+        m_on12 = decide_w4a8(m_family, m_shipped, CARD_12, m_spec["frames"])
+        check(m_on12.mode == ("hybrid" if m_need is not None and m_need <= routing.card_cap_mb(CARD_12) else "legacy"),
+              f"M: a 12 GB part (cap 10,179 MB) is decided by the model's peak for {m_family} ({m_need} MB expected)", m_on12.mode)
+        for m_label, m_change in (("ceiling", {"max_h3_tokens": m_tokens - 1}), ("model", {"memory_model": {**m_model, "core_peak_mb": [[m_tokens, 1000.0]]}})):
+            m_doc = {"version": 1, "minimum_qualification": "e2e_verified", "routes": [{**m_entry, **m_change}]}
+            m_fd, m_path = tempfile.mkstemp(suffix=".json", prefix="routes_w4a8_", dir=str(ROOT / "Temp") if (ROOT / "Temp").is_dir() else None)
+            with os.fdopen(m_fd, "w", encoding="utf-8") as m_fh:
+                json.dump(m_doc, m_fh)
+            m_mutant_paths.append(m_path)
+            if m_label == "ceiling":
+                check(decide_w4a8(m_family, m_path, CARD_16, m_spec["frames"]).mode == "legacy",
+                      f"M: MUTANT: {m_family} with a ceiling one token below the clip refuses it (a loose check would go green here)")
+            else:
+                check(decide_w4a8(m_family, m_path, CARD_4, m_spec["frames"]).mode == "hybrid",
+                      f"M: MUTANT: {m_family} with a model that claims the clip needs 1 GB grants the 4 GB part (so the refusal above is the model's)")
+    else:
+        print(f"[SKIP] M: the shipped {m_family} decisions need a Linux host (this one reads {NV_CELL})")
+for m_path in m_mutant_paths:
+    try:
+        os.unlink(m_path)
+    except OSError:
+        pass
+
 # ---- L: the card rule reads a job's LoRA; the limit readout asks the rule itself (M1-038) ------------------------------------------------
 # A synthetic LTX-style entry (stage-2 tokens, a measured curve, 10 % margin, 400 MB for a LoRA) on a card whose cap is 12,300 MB: the clip of 19,136 tokens
 # (832x512 at 361 frames) needs 12,100 MB without an adapter (fits) and 12,540 MB with one (does not). The readout must agree with the rule at the

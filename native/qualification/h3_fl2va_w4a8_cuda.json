@@ -1,0 +1,11 @@
+{
+  "schema": "zethus.qualification/1",
+  "family": "h3_fl2va_w4a8",
+  "state": "e2e_verified",
+  "backend": "cuda",
+  "cell": "linux+sm120+single",
+  "receipts": [
+    "outputs/receipts/20261108-091854_nvtp1_linux_h3_check_pass.json"
+  ],
+  "note": "On the RTX 5070 Ti (GB203, compute capability 12.0, the desktop's own display card, driver 595.99.02, CUDA 13.2.86, GCC 13.3, Linux) the frozen MiniMax H3 FL2VA W4A8 workload (the mixed 4-bit weight, 8-bit activation export, 832x480, 22 frames = 0.9 s, 8 steps, seed 1234, dense flash attention, memory Profile 4) completes through the product's own gateway on the CUDA core with the core's own Qwen3-VL text stage and its own clip decode (the transformer, the text encoder and both VAEs all native, nothing kept in the worker), c1 and c3 leave byte-identical latents and the same clip, the output latents sit inside the ratified envelope against the legacy worker's dense run of the int8 sibling file on this card (the legacy worker cannot read the W4A8 file: video cosine 0.8619, audio cosine 0.9394, std deviation 6.61%), the cancel at denoise step 3 ends the job in 21.9 ms against the 250 ms bound, and the core's peak is 8,623 MB under the 13,458 MB cap: linux_h3_check, 99 checks and 0 failed (receipt on a session-local grant). e2e_verified only: no memory_verified (Linux has no shared-GPU-memory counter), no performance gate, one clip (22 frames at 832x480) and no other, no Veda sparse attention, no first or last picture on the core, no LoRA, and no card but this one. The other 5000-series parts share this architecture (compute capability 12.0) and are built by construction, not hardware-qualified; only this card, driver, toolkit and plugin binary ran. The evidence is native/tools/gateway_session/linux_cell_session.py (the session), linux_h3_check.py (the judge, with a self-test that plants faults), tools/baselines/h3_fl2va_w4a8_sm120.json (the frozen workload, the plan, the ratified bounds and the anchor) and the receipt listed. To withdraw the claim, set state to build_verified and remove the route entry's qualification."
+}
