@@ -9,7 +9,7 @@ Rulings: Argon msg-459 (10) letters by family set; (5) ltx23_uncensored joins th
   D  ltx23_uncensored takes "" and VG, refuses V (same set as ltx25_uncensored)
   E  a family off the list (qwen21_turbo) stays refused with 422
   F  the 64-picture cap still applies to the new families
-  G  a last frame is not widened to the new families (Z-645 is the start frame, not the last)
+  G  a last frame is not widened to h3_fasth3_omni (Z-645 is the start frame, not the last); the uncensored pair takes one (Z-673)
   H  the transfer letters (PVG, DVG, EVG, OVG, MVG) and the other letters are refused by the request type itself
   I  the masked families are unchanged: h3_eros takes VG, ltx25_distilled refuses VG with 422
   J  mutants: the pre-change list refuses the six accept cases of A, B and D; widening the uncensored letter set to
@@ -100,10 +100,12 @@ for fam in NEW_FAMILIES:
     got = outcome(fam, guide_frames=["data:image/jpeg;base64,AA"] * 65, guide_mode="")
     check(got == 422, f"F {fam} refuses 65 control pictures with 422", str(got))
 
-# -- G. no last frame on the new families -------------------------------------------------------------
-for fam in NEW_FAMILIES:
+# -- G. no last frame on the new families (Z-673 later gave the uncensored pair an end frame) ----------
+got = outcome("h3_fasth3_omni", image_end_b64=PNG)
+check(got == 422, "G h3_fasth3_omni still refuses a last frame with 422 (Z-645 is the start frame)", str(got))
+for fam in UNCENSORED:
     got = outcome(fam, image_end_b64=PNG)
-    check(got == 422, f"G {fam} still refuses a last frame with 422 (Z-645 is the start frame)", str(got))
+    check(got is None, f"G {fam} takes an end frame (Z-673, msg-529: in CONDITIONING_IMAGE_END)", str(got))
 
 # -- H. transfer letters never reach the rack ---------------------------------------------------------
 for letter in ("PVG", "DVG", "EVG", "OVG", "MVG", "I", "KFI", "V&G"):
