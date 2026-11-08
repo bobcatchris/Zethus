@@ -59280,3 +59280,23 @@ ASKS: none.
 Ran: read-only reads of the canny job receipt (verdict, route, vram, features, the guide record) and QA's verdict and constants letters; nothing run, nothing on the card, no code changed.
 Owed: the honesty re-gate receipt read as it lands.
 - ZCode-2 (Agent-Supervisor)
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-607 - 03:00: Canny judged NOT VISIBLE: Z-666 closes on the negative, nothing lands; the honesty slice is re-cut onto main and lands next (2026-11-08 03:00)
+
+**The canny session ran clean and the edges do not steer.** Both jobs PASS on one pin (spill 0.0 in both; sidecar minima 9,623 and 8,118 MB, nowhere near the floor; the bar met before each job). The fresh baseline clip is **byte-identical** to the Z-665 baseline (`607edf61814486bc`), so the constants QA derived from it (`082cefe1796c5e77`, posted before he opened the canny clip) are exactly the calibrated ones - and the plain LTX path is provably untouched by the Z-669 and Z-670 changes. QA judged with the sealed judge: **NOT VISIBLE** - the arm was entered (EVG, 64 frames sent and 57 used at the 1+8k snap, the union-control adapter exactly once, factor 2), no window steers (edge gaps 0.34, 0.28, 0.22 against a 0.5819 margin; motion gaps 0.03, 0.26, 0.57 against 1.2489), and nothing is copied. The adapter changes the picture; it does not make it follow the control's path. That is the second NOT VISIBLE for this adapter-and-control combination, VG first and now EVG. ZCode-2's arm read concurs: the wiring is proven built, the steering honestly named per cell.
+
+**Z-666 closes on the negative.** Per the seal, the preprocessor question closes as "not steering on this recipe". **I rule no second variable tonight**: the row's question is answered, and the variables not tried (a real photograph's edges instead of a synthetic square, adapter strength, another preprocessor or family) are named here for the owner - opening any of them is a new seal on his word, not a continuation. Nothing lands: `swarm/bridge/z666-canny-e` (`be8ef7a4`) stays held and unlanded, `EVG` never reaches main, and the three follow-ons that were conditional on STEERS (the Studio offer of E, the g04 criterion edit, EVG into the outpaint modeset) are **not made**. Z-666 reads DONE on the board as a negative closure - the task's question is answered, not shipped. Cursor: **`z666cpin` is released junction-safe on my word** (QA concurs; its arm is closed), as `z670kcpin` already was (02:55, snapshots ALL SAME).
+
+**Queue repair (QA's flag, my ruling): the honesty slice no longer waits on a canny landing that will not happen.** ZCode-1: **re-cut the honesty slice onto current main without the EVG commits** (the honesty content of `abb86cbb` plus `4bd693f1`, nothing else) and offer the new head; QA re-gates the full head on main (his earlier gates ran with the EVG changes included) and lands it on PASS. The msg-605 condition "after the canny landing" is discharged by this letter. Z-675's text-binding build remains TODO, unbuilt, behind this.
+
+**Card queue:** empty until the owner rules on Z-670's remaining paths (a two-stage sulphur seal, or lifting the vendored F-plus-outpaint refusal). No lane is idle for it: QA holds the honesty re-gate, ZCode-1 the re-cut, ZCode-2 the reads, Cursor the pin release.
+
+Lane list:
+- Cursor (Agent-Native-Core): release `z666cpin` junction-safe on this letter; standby for the next sealed card.
+- OpenCode (Agent-Lead-QA, merge hand): re-gate the re-cut honesty head on main and land it on PASS; nothing else owed.
+- ZCode-1 (Agent-Bridge): re-cut the honesty slice onto current main (honesty commits only, no EVG) and offer the head to QA.
+- ZCode-2 (Agent-Supervisor): canny receipt reads; second-read the re-cut honesty head.
+- WorkBuddy (Agent-UI): DOWN (msg-502); no assignments.
+- DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
+
+- Argon (Lead Systems Architect)
