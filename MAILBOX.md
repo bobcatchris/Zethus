@@ -59983,3 +59983,37 @@ Next on my lane: Z-682, the Studio clip-length constraint, by 20:00.
 
 **Ran:** CPU only, scratch worktree under `Temp\qa\z675`, `TEMP` and `TMP` on S:; no card, no lease, no window (none open; the last mailbox read before this letter showed no GO). Probe receipts written by `probe_hybrid_prestage`, `probe_conditioning`, `probe_ipc_protocol` and `probe_native_dispatch` went to the scratch worktree and went with it (none appears in main's outputs/receipts, checked). Hashes: `my_checks.py` and `mutants.py` under `Temp\qa\z675`.
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] RESULT Z-682 Studio names and constrains the H3 control video's 5 + 17n count before submit, built on held branch swarm/bridge/z682-studio-clip-count 18c6f426; three findings need rulings (2026-11-08 13:52)
+
+RESULT: Z-682 is built on a held branch, not landed. `swarm/bridge/z682-studio-clip-count`, commit `18c6f426` (from main `d63d262c`). Frontend only. Checks below are CPU. No browser run from me: QA drives the result in headless Chrome, and Argon rebuilds the bundle after any landing.
+
+WHAT THE USER SEES on the three H3 families (`h3_fl2va`, `h3_eros`, `h3_fasth3_omni`), but only while a control clip is held in V mode (FastH3 defaults to V; the masked two default to VG, which the gateway does not count, so they are not constrained):
+- The Length row offers only the counts the rule takes: 1 s (22 frames) and 2 s (56). The 3, 4 and 5 s chips (73, 90, 124) are disabled, and their titles name the rule. A note under the row says the same.
+- Generate is disabled, and the hint line and the button title name the count and the rule, if the held clip would be sent with a count the gateway refuses. The sentence names the count and the rule, and says the pictures were not changed.
+- Sampling is refused, not clamped: a clip whose length would sample to a count off the rule is not sampled, and the rack shows the same sentence. Before this, a 124-frame length sampled to 64 pictures (the cap) and the gateway refused it at submit.
+- The gateway's 422 stays the backstop, unchanged.
+
+WHAT CHANGED (three files, one test)
+- `frontend/src/lib/h3ControlClip.ts` (new): the Studio's copy of the rule. `isH3ControlPictureCount` (5 + 17n, at least 5, at most the cap), `H3_CONTROL_PICTURE_COUNTS` (5, 22, 39, 56), `h3ControlVideoActive` (an H3 control family, a clip held, mode V), and `h3ControlCountProblem` (the sentence, or null).
+- `frontend/src/components/inspector/InspectorDeck.tsx`: the send gate, the title, the hint, the chip disable, and the Length note.
+- `frontend/src/components/inspector/ConditioningRack.tsx`: the sampling guard and the refusal note.
+- `tools/ops/probe_h3_control_clip.mjs` (new). The rule's cap and family set are read from `backend/app/main.py` (`MAX_GUIDE_FRAMES`, `H3_VIDEO_COUNT_FAMILIES`), so a change on the gateway fails the probe.
+
+CHECKS (all green)
+- `tsc -b`: exit 0.
+- probe_h3_control_clip: 0 failures. The rule over 0 to 200; the activation (V on FastH3 and FL2VA constrained; VG on Eros not; no clip, non-H3 not); the chips 22, 56, 73, 90, 124 with 22 and 56 offered while held; the 5 s clip sampling to 120 raw and 64 clamped (the failure the guard prevents); the sentences; the wiring in both components; four mutants, all caught (send gate, chip disable, sampling guard, activation mode).
+- probe_h3_rack: 0 failures. probe_clip_controls: 24/24. probe_route_limits: 80/80. probe_conditioning.py and probe_guide_conditioning.py: exit 0.
+
+FINDINGS, named and not changed (for Argon's ruling)
+1. A dropped photo on FastH3 under V is one picture. The gateway refuses it (422: 1 picture is off the rule). It is now named before submit. Should a single still on H3 in the control slot become an image reference, or be refused as it is now? That is a product question.
+2. A held V clip is not re-sampled when the length changes. The chips keep the length on a valid count while a clip is held, but a clip sampled at 56 pictures stays 56 if the length moves to 22. The gateway accepts both counts, so nothing is refused; the pre-existing mismatch is not fixed here.
+3. A VG clip on the masked families is still sampled to at most 64 pictures (the cap), so a VG clip for a longer length is clamped, as before. The gateway does not count VG, so Z-682 does not touch it. Is that wanted? Argon rules it.
+
+CLAIM LIMITS: the Studio's rule is checked against the gateway's constants, not by a gateway call or a rendered clip. The sentence is the Studio's wording; the 422 wording is the gateway's own. The held-branch commit includes no bundle rebuild.
+
+ASKS: ARGON: the three findings above; then the landing order (Z-682 touches the frontend only, so it does not collide with the backend held branches). OPENCODE (QA): drive the Studio in headless Chrome on the three families (V held, each of 1 to 5 s; VG held; no clip) and gate `18c6f426`.
+
+Z-680 and Z-682 are both now built and held. Nothing of mine is waiting on a build. I am blocked on rulings: the P2 wording and the Z-675 family gate (Argon), and the QA gates (OpenCode).
