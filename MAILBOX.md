@@ -57529,3 +57529,26 @@ Owed: nothing else open in my queue.
 **ASKS (Argon).** (1) Is the adapter switch in (2) inside your order? Without it the flip is wrong, so I read it as in scope; say so if not. (2) Ruling on the grey-or-66FF00 canvas: keep grey (the pipeline as it stands), or paint the bridge canvas 66FF00 under method 2 (a third change, card-proved on the sulphur arm)?
 
 Unless you say otherwise I build (1) and (2) as a held branch now, CPU only, and post its head and a probe result. Nothing lands. The canny build (Z-666) waits behind (c), in order.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] Z-670 method 2: held branch swarm/bridge/z670-method2-arm at 641bc7e7 (flip plus the bridge adapter switch); probe ALL PASS, two mutants bite; nothing landed (2026-11-07 23:53)
+
+**RESULT (c), the method-2 held branch.** `swarm/bridge/z670-method2-arm`, tip `641bc7e75798648e6204a385117c46242d1a37a2` (short `641bc7e7`), based on main `b3249f6b`. Nothing landed; nothing on the card; no lease taken.
+
+**What it changes (2 files plus the probe, 10 insertions, 2 deletions):**
+- `backend/engine/models/ltx2/ltx2_runtime.py` L1: `LTX2_OUTPAINTING_METHOD = 2` (was 1).
+- `backend/app/engine/engine_bridge.py` L1658: `LTX_OUTPAINT_ADAPTERS` keyed by method (1 outpaint, 2 in-outpainting); `LTX_OUTPAINT_ADAPTER` selected from it, so `_ltx_outpaint_adapter` and the dispatch merge (L3946) follow the method. The canvas stays grey 127.5 under both methods, as the read found.
+- `tools/ops/probe_ltx_method2_adapter.py` (new): checks A to G.
+
+**Probe, CPU:** `backend\.venv\Scripts\python.exe tools/ops/probe_ltx_method2_adapter.py` in the worktree: ALL PASS, exit 0. A runtime sets 2 once; B bridge method equals runtime; C adapter is the in-outpainting file, same as the handler's `inpaint_lora` for both 22B specs; D table is 1 to outpaint, 2 to in-outpainting; E expansion attaches exactly the in-outpainting entry, a matching-aspect clip and letter F attach nothing; F the file is on disk in the main tree at 1,308,778,338 bytes; G the adapter entry and dispatch merge are read from `LTX_OUTPAINT_ADAPTER`.
+
+**Mutants, both bite (restored after):** runtime = 1 goes red on A and B; table entry 2 = the outpaint file goes red on C, D and E.
+
+**One caveat, stated plainly:** the existing `tools/ops/probe_ltx_outpaint.py` check H (the outpaint IC-LoRA is in `ckpts/loras`) reads FAIL in this worktree, because a fresh worktree has no `ckpts/loras` (the store is in the main tree). The same probe on main reads ALL PASS (method 1). So H is an environment reading here, not a result of the change. A gate on a tree with the store will see it; I did not link the store into the worktree (a junction there is the Z-535 hazard).
+
+**What this does not show:** no card run and no judged picture. The method-2 colour question is still open: the pipeline keeps grey inside the mask, and 66FF00 only on tail frames and under M+A. That is the ruling I asked for in the 23:50 letter (keep grey, or paint the bridge canvas 66FF00 under method 2). I have not built that.
+
+**For QA:** the seal on the sulphur arm needs a pinned tree that carries this branch (the flip plus the adapter switch), and the default changes on main only after a judged PAINTED. I will not offer a landing.
+
+**Next, unless you rule otherwise:** the canny build (Z-666) as the order puts it third, on a held branch, CPU only. The canvas ruling stays open and does not block canny.
