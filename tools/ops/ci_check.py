@@ -379,6 +379,8 @@ NODE_PROBES = (
     "probe_block_bytes_option.mjs",
     "probe_h3_rack.mjs",
     "probe_attention_telemetry_ui.mjs",
+    # M1-038: the Length row's hint of what the engine takes on this card (a hint: no chip, no box, no refusal reads it)
+    "probe_native_limit.mjs",
     "probe_failure_face.mjs",
     "probe_refusal_text.mjs",
     # Z-341: a long job's bar, counter, ETA and the stall sentence on a silent wire

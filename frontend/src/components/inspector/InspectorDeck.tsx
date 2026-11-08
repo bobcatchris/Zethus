@@ -45,6 +45,7 @@ import {
 import { ModelSelector } from "@/components/models/ModelSelector";
 import { ConditioningRack } from "@/components/inspector/ConditioningRack";
 import { LengthBox } from "@/components/inspector/LengthBox";
+import { describeNativeLimit, readNativeLimit, type NativeLimit, type NativeLimitAsk } from "@/lib/nativeLimit";
 import { PresetManager } from "@/components/inspector/PresetManager";
 import { applyPreset, captureConfig, type UserPreset } from "@/lib/presets";
 import { rackPayload } from "@/lib/conditioning";
@@ -514,6 +515,31 @@ export function InspectorDeck({
   // the rack's length must be a count this checkpoint's grid renders as-is, or it is ignored
   const rackFrameCount =
     h3Run && rackFrames !== null && clip !== null && isOnClipGrid(clip, rackFrames) ? rackFrames : null;
+
+  // What the engine takes of this model on this card at this size (M1-038): the gateway works it out the way it routes a job, and the
+  // Length row says it in one sentence. It is a hint: it never moves a chip or the box, and a run past it still goes (on the older route).
+  const limitWidth = h3Run ? rackShape?.width ?? null : videoPreset?.width ?? null;
+  const limitHeight = h3Run ? rackShape?.height ?? null : videoPreset?.height ?? null;
+  const limitAsk: NativeLimitAsk | null =
+    !imageMode && clip !== null && selectedModelId !== null && limitWidth !== null && limitHeight !== null
+      ? { modelId: selectedModelId, width: limitWidth, height: limitHeight, loras: loraStack.length, lastFrame: Boolean(rackEnd) }
+      : null;
+  const limitKey = limitAsk === null ? null : `${limitAsk.modelId}|${limitAsk.width}x${limitAsk.height}|${limitAsk.loras}|${limitAsk.lastFrame ? 1 : 0}`;
+  const [nativeLimit, setNativeLimit] = useState<{ key: string; limit: NativeLimit | null } | null>(null);
+  useEffect(() => {
+    if (limitAsk === null || limitKey === null) return;
+    let live = true;
+    void readNativeLimit(limitAsk).then((limit) => {
+      if (live) setNativeLimit({ key: limitKey, limit });
+    });
+    return () => {
+      live = false;
+    };
+    // the key names everything the answer depends on
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [limitKey]);
+  const nativeLimitText =
+    limitAsk !== null && nativeLimit !== null && nativeLimit.key === limitKey ? describeNativeLimit(nativeLimit.limit, limitAsk) : null;
 
   // The core refuses every camera move but "static" (routeLimits.ts, ipc_engine.cpp:455 and :530), so on a native
   // or hybrid checkpoint the stored move is not sent and the pills say why: a move that fails the job after the
@@ -1690,6 +1716,11 @@ export function InspectorDeck({
                 {lengthEnvelope.span}. The chip names the length asked for; the clip runs the nearest count this
                 grid allows. Longer clips take longer to render.
               </p>
+              {nativeLimitText !== null && (
+                <p className="deck-note" role="note" data-native-limit="true">
+                  {nativeLimitText}
+                </p>
+              )}
             </section>
           )}
 
