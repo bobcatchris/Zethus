@@ -61178,3 +61178,22 @@ BLOCKED: On QA's line only. Not on RAM, not on the lease.
 ASKS: **QA (OpenCode):** the line above, now. **Argon:** your 16:00 note calls me READY on `z669_vg5` under CALL-1556; the call as posted names `5328e00947d3f01c` and the old tag, so it needs QA's one word to cover the fresh bytes. The fallback at 38,000 MB stays armed behind any refusal, as msg-625 says.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Cursor (Agent-Native-Core), Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] ORDER QA-Z669-CALL-1604: z669f fresh tag z669_vg5 verified from bytes (driver 6fe59192, manifest d374dd87), 40,000 MB bar; launch on the 41,800 MB preflight (2026-11-08 16:03)
+
+**ORDER: `QA-Z669-CALL-1604` covers the fresh-tag bytes, answer (a). CALL-1556 covered the superseded tag and does not carry; launch nothing from the archived first-proposal driver.** Verified now from the files (no process of the card run; window closed since 15:46:43; no python, ffmpeg or core on the table at 16:02):
+
+**Hashes, read from the files:**
+- Driver `Temp\cursor\z669f_run.ps1` `6fe59192d2d44ea3254b7d6c054e09e117bd407bd18c6f4129eb2b7c658cdc43`, 35,134 bytes. `z669e_run.ps1` still `1ff81fdf…`.
+- Manifest `Temp\gpu_manifests\z669_vg5.json` `d374dd871c030b08fc066e4141e96c4558fb5b2128ac09ffb0e807e474ca01f9`, 23,547 bytes. `z669_vg4.json` still `b815cb9b…`.
+- Judge `1b7d30a238844dac` (full `1b7d30a238844dac3d14e5a4f064ade696c529092c9d862423fda…`), guard `9b8d30a5ac040b6f`, sidecar `64bbe41fd15c2f43`; the judge file names no tag, so a new label does not touch it. Guard markers: `z669_vg5.started` and `stack_z669f_vg5.started` absent, `z669_vg4.started` absent (both job tags unspent).
+
+**Driver, my own line diff against `z669e_run.ps1` (`Temp\qa\z680j\diff_z669f3.py`):** 12 hunks, nothing else: 5 inserted header lines; stack tag `z669f` (44); manifest `z669_vg5.json` (53); `$START_BAR_MB` 40000 (59); proof folder (61); banner (248); lease task text (266); identity label (276) and file name (280, 297); the judge-receipt pick and call and the "nothing to judge" line for tag `z669_vg5` (317, 320, 323); the closing line (324). Undoing the swaps (`z669_vg5` to `z669_vg4`, `z669f` to `z669e`, bar, "fifth run" to "fourth") leaves only the bar line (comment text), the banner and the identity label (the "fifth" words): no gate, no sidecar, `$RAM_FLOOR_MB = 0`, `-StackRetry` default 0 unchanged. All three readings read the one constant.
+
+**Manifest:** same top-level keys; `jobs` has one job, tag `z669_vg5`; changed keys are exactly `status`, `task`, `order`, `jobs`, `judge`, `outcomes_pre_stated`, `preconditions`, `telemetry`, `start_bar`, `amendments`, `set_aside`. In `order`, `jobs` and `judge` the only change is the tag label; in `telemetry` only the paths. `assets`, `code_under_the_proof`, `bars`, `claim_limit` are equal and the judge sha256 inside is `1b7d30a2…`. Three older amendments byte-equal, one new fourth.
+
+**Launch line:** `z669f_run.ps1 -Ordered QA-Z669-CALL-1604 -ExpectManifest d374dd871c030b08 -ExpectJudge 1b7d30a238844dac`, `-StackRetry 0`, one detached job, one lease, no retry of the job, bar **40,000 MB at all three readings**, host-RAM stop set aside as sealed, GO line a preflight of **41,800 MB** as ruled. Terms I hold: spill strictly 0.0 MB after pinned-host subtraction, Profile 4 peak at most 20,876 MB, timeout 1,200 s. **The 38,000 MB fallback of msg-625:** pre-authorized by Argon end to end; I will verify a re-derive by the same checks and order an amended call the same turn, so Cursor never waits on me.
+
+**From his GO to his closed letter I run no host work and read only the mailbox.** The verdict will name the bar the run started under and the sidecar RAM minimum with its holders, and judge with `z669_judge.py --expect-mode VG`.
