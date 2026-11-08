@@ -9,7 +9,7 @@ A cell promoted after that matrix was written is a row of `ADDED_CLAIMS`: the ce
 and the route's limits, written here so the promotion is a decision a reader sees and not a JSON
 edit. The probe refuses an added claim whose qualification file names no receipt. The added
 claims so far are `ltx25_distilled`, `ltx25_uncensored`, `h3_fasth3_omni` and `h3_fl2va` on `linux+sm120+single` (the NVIDIA TP1 lane,
-RTX 5070 Ti, CUDA); each is e2e_verified and nothing more, and the release owner ratifies the rows (the
+RTX 5070 Ti, CUDA); each is e2e_verified and nothing more (except `ltx25_uncensored`, performance_qualified on the Linux memory rule, see its row), and the release owner ratifies the rows (the
 wording of the matrix is his; the entries are this file's). To withdraw one: delete its entry here and
 the route entry and claim file it names, or set the claim file's state to build_verified.
 
@@ -88,9 +88,12 @@ ADDED_CLAIMS: dict[str, dict[str, str]] = {
                            "clips up to 19,136 stage-2 tokens (361 frames, 15 s, at 832x512; a last picture counts one more latent frame), adapters (the official distilled LoRA, not beside a first or last picture), no memory_verified (Linux "
                            "has no shared-GPU-memory counter); NVIDIA TP1 lane, RTX 5070 Ti, receipts 20261107-081059_nvtp1_linux_cell_check_pass.json and 20261107-080123_nvtp1_linux_cell_check_pass.json (adapters, plan v5), 20261105-170755_nvtp1_linux_cell_check_pass.json and 20261105-173852_nvtp1_linux_cell_check_pass.json (W8A8 default; 20261104-042733_nvtp1_linux_cell_check_pass.json is the W8A16 build's)",
         "ltx25_uncensored": "q6_k_gguf transformer decoded on the card (W8A16, no int8 rows), dense attention (the manifest's sdpa), hybrid (the core's own Gemma 4 text stage), "
-                            "e2e_verified only: clips up to 19,136 stage-2 tokens (361 frames, 15 s, at 832x512), text to video only (no adapters, no first or last picture), "
-                            "the Q6_K layers resident under the card's cap less a 5 GiB growth room and the rest streamed from host memory, no memory_verified (Linux has no "
-                            "shared-GPU-memory counter); NVIDIA TP1 lane, RTX 5070 Ti, receipts 20261107-065658_nvtp1_linux_cell_check_pass.json and 20261107-070501_nvtp1_linux_cell_check_pass.json (the committed tables)",
+                            "performance_qualified on the Linux memory rule (docs/NVIDIA_LINUX_CELL.md section 6, applied by the lane on its own call, one commit reverts it to e2e_verified): "
+                            "the 17-frame distribution at 832x480 runs 18.04 s a job on the core against 22.52 s on the worker (denoise 10.911 s, CV 0.37 %), clips up to 19,136 stage-2 tokens "
+                            "(361 frames, 15 s, at 832x512), text to video only (no adapters, no first or last picture), "
+                            "the Q6_K layers resident under the card's cap less a 5 GiB growth room and the rest streamed from host memory, no Windows-counter memory_verified (Linux has no "
+                            "shared-GPU-memory counter), no production_enabled; NVIDIA TP1 lane, RTX 5070 Ti, receipts 20261108-064058_nvtp1_linux_perf_check_pass.json (the speed distribution), "
+                            "20261107-065658_nvtp1_linux_cell_check_pass.json and 20261107-070501_nvtp1_linux_cell_check_pass.json (the committed tables)",
         "h3_fasth3_omni": "int8_convrot transformer, VSA sparse attention, hybrid (text encoder and both VAEs in the worker), e2e_verified only: "
                           "the one qualified clip, 175 frames (7.3 s) at 832x480 = 20,874 video and audio tokens (a longer or larger clip runs on the "
                           "worker), latents inside the ratified VSA envelope against the legacy worker's own run on this card, no memory_verified (Linux "

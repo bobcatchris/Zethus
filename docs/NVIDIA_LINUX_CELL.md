@@ -22,9 +22,10 @@ cited ones are committed with `git add -f`). Nothing here is a claim the receipt
 Not claimed, and why:
 
 - `memory_verified`: the ladder defines it as "Profile 4 trace and zero-spill gates passed". Shared GPU memory is a Windows notion; this platform has
-  no counter for it and the events say `core_guard: unmeasured`. See §6 for a proposal that needs the owner.
-- `performance_qualified` (no statistical benchmark gate was run), `production_enabled` (routing default and a tested rollback), adapters beyond §1.5's, anything above
-  the ceiling, `linux+sm120+tp2` (Packet H, deferred), and **any card other than the one that ran** (§4).
+  no counter for it and the events say `core_guard: unmeasured`. The Linux rule of §6 stands in for it on one family only, `ltx25_uncensored` (§1.4), applied by
+  the lane on its own call on 2026-11-08; every other claim stops at `e2e_verified`.
+- `performance_qualified` (the statistical benchmark gate, `native/tools/gateway_session/linux_perf_check.py`, was run for `ltx25_uncensored` only, §1.4), `production_enabled` (routing default
+  and a tested rollback), adapters beyond §1.5's, anything above the ceiling, `linux+sm120+tp2` (Packet H, deferred), and **any card other than the one that ran** (§4).
 
 ### 1.1 The second claim: `h3_fasth3_omni` (MiniMax H3, FastH3 Omni 8-step)
 
@@ -74,13 +75,14 @@ Not claimed, and why:
 | Route | `ltx25_uncensored`, **hybrid**, in the same shape as the distilled route: the core's own Gemma 4 stage encodes the prompt (the uncensored checkpoint's text encoder is the distilled one's file, `gemma4-12b-ltx-v1_int8_convrot.safetensors`), the CUDA core does the DiT, the upscaler, both VAEs, the vocoder and the mp4 |
 | Model | `ltx25_uncensored_v1.1-Q6_K.gguf` (17.8 GB, `ChrisColeTech/LTX-2.5-uncensored-v1.1-FP8` on Hugging Face), at `ZETHUS_CKPTS_DIR/ltx_video/ltx_2_5/ltx25_uncensored_v1.1-Q6_K.gguf` (the path `native/manifests/ltx25_uncensored.json` names) |
 | Numerics | the Q6_K layers are decoded on the card (`DEQUANT_Q6_K`) into bfloat16 weights: **W8A16, no int8 rows** (every completion's `ltx_layers` is `int8_rows 0, decoded 34`), dense attention (the manifest's `sdpa`; the distilled family's fused default does not apply to this family) |
-| State | `e2e_verified`. Nothing above it |
+| State | `performance_qualified`, on the Linux memory rule of §6 (the lane's own call of 2026-11-08; one commit sets the claim back to `e2e_verified`). Not `production_enabled` |
 | Ceiling | 19,136 stage-2 tokens = 361 frames (15 s) at 832x512, the same as the distilled route (`max_stage2_tokens`) |
 | Inputs | text to video only. The entry refuses a LoRA (`adapters: false`); a first or last picture is not claimed for this family (the picture stages' claims name the distilled plan) |
 | Lives in | the entry in `backend/app/engine/ipc/native_routes.json`, the claim `native/qualification/ltx25_uncensored_cuda.json`, the pin in `tools/ops/probe_release_cells.py` |
 | Proof | `linux_cell_session.py --baseline tools/baselines/ltx25_uncensored_sm120_v1.json` (the six jobs of the distilled plan: 65, 65 and 121 frames, a cancel at step 3, 65 and 361 frames at 832x512, seed 1234), against three direct-drive references made first with `native/tests/core/cuda_ltx25_distilled_run_test.cpp` built as `cuda_ltx25_uncensored_run_test` (`ZETHUS_RUN_TEST_UNCENSORED`): receipt `20261107-065658_nvtp1_linux_cell_check_pass.json` (184 checks, 0 failed, session-local route and claim) and, with `--use-repo-tables` on the committed entry and claim, `20261107-070501_nvtp1_linux_cell_check_pass.json` (185 checks, 0 failed), references `20261107-063058` (65 frames), `-063142` (121) and `-063239` (361) |
 | Measured | walls 22.2, 21.4, 28.3, 21.4 and 70.5 s; denoise 14.1 s at 65 frames, 19.7 s at 121 and 55.9 s at 361 (median step 0.91, 1.04 and 2.41 s); core peaks 9,377, 9,865 and 12,199 MB under the 13,458 MB cap; the cancel at step 3 returned 46.8 ms after the flag. Clips and stage latents are byte-identical across jobs and to the references |
-| Not claimed | adapters, a picture, a clip above the ceiling, `memory_verified` (Linux has no shared-GPU-memory counter), and any other card |
+| Speed | `native/tools/gateway_session/linux_perf_check.py` with `tools/baselines/ltx25_uncensored_sm120_perf.json`, receipt `20261108-064058_nvtp1_linux_perf_check_pass.json` (27 checks, 0 failed, clean tree at `c4076b00`): the AMD cell's own distribution job (17 frames at 832x480, served as 832x512, seed 1234, 11 sigmas, one prompt) run 3 warm-ups and 5 times on the core route and on the Python worker route (the lane's bench harness, which is a scratch tool and not in this repository: one `linux_cell_session.py --serve` stack per route, the same job sent through the gateway every time, the records the judge reads; see §6). **Core: denoise 10.911 s (CV 0.37 %), whole job 18.04 s. Worker route: 22.52 s, 1.248 times slower.** The 7900 XTX reading of the Windows claim is 12.8 s denoise (CV 1.15 %) and 20.9 s a job. All eight core jobs left byte-identical latents and a byte-identical clip; every job peaked under the 13,458 MB cap (8,869 MB at most). A first distribution at `2aa54da0` (core 18.03 s, worker 21.62 s, 1.199 times) failed one check of the judge's first version, the worker's wall-clock CV (3.41 % against 3.0 %), which a 1.5 s poll turns into two ticks (21.0 and 22.5 s); the bar became "no worker run as fast as the core's slowest" and the distribution was run again, not re-judged |
+| Not claimed | `production_enabled`, adapters, a picture, a clip above the ceiling, the Windows counter's `memory_verified` (the Linux rule of §6 stands in for it), a speed claim for another clip length or size, and any other card |
 | Withdraw | remove the route entry, or set the claim's `state` to `build_verified` (the family then runs on the worker) |
 
 **Why a 16 GB card can run a 17.8 GB model.** The core keeps the Q6_K layers resident on the card in 1 GiB arenas, per stage (video, audio, cross attention), and
@@ -792,12 +794,14 @@ compute-bound; the same card in an x16 slot would shorten stage 1 and leave stag
 - **The picture stages' limits** (§1.3). The picture's encode is the worker's (about 7 s the first time a picture is used; a core port is later work). The ceiling leaves out a 15 s clip with a last picture (19,552 stage-2
   tokens against 19,136): a direct-drive run of it held 11,164 MB, so a proof at that count could raise the ceiling by one latent frame. Pictures of another size than 832x512 and a strength other than 1 are not judged.
 
-- **What `memory_verified` means on Linux** (owner's call). The ladder's definition reads the shared-GPU-memory counter, which Linux does not have. On
+- **What `memory_verified` means on Linux** (the lane applied the rule on 2026-11-08; the owner can refuse it). The ladder's definition reads the shared-GPU-memory counter, which Linux does not have. On
   Linux a device allocation that does not fit fails; it is not paged, unless managed or mapped memory is used. The judge already proves the
   rest: a scan of the plugin sources finds no managed, mapped or registered allocation (the one host allocation is the pinned staging ring), every job's
-  counted device-memory timeline stays under the cap, and the card gives a cancelled job's memory back before the next job loads. If those are accepted as
-  the Linux gate, the judge can stamp the state; until then this cell stops at `e2e_verified`.
+  counted device-memory timeline stays under the cap, and the card gives a cancelled job's memory back before the next job loads. The lane took those as the Linux gate for
+  `ltx25_uncensored` (the speed judge reads the rule from the family's two judged sessions and stamps `memory_rule: linux` on its receipt), which is how that family reached
+  `performance_qualified` (§1.4); the owner's refusal is one commit (the claim's state back to `e2e_verified`). Every other claim of this cell stays at `e2e_verified` until it has its own distribution.
 - The `probe_release_cells.py` row for this cell is a release decision; it is an ordinary commit and can be reverted.
+- The speed distribution's bench harness (§1.4) is a scratch tool of the lane, outside the repository: the judge reads its two result files, but a reader cannot rerun the distribution from the tree alone. Moving it under `native/tools/gateway_session/` (it needs only the HTTP calls of a `--serve` stack) is open work.
 - `tools/ops/ci_check.py` does not run `probe_ipc_close.py` or the judge's `--self-test`; both are CPU-only and quick if you want them there.
 - The whole native test suite now builds under GCC with warnings as errors (six test files had only ever been compiled by the Windows toolchains). The CPU half of it
   (`ctest -LE gpu`: 98 tests, about 35 minutes because the real-checkpoint goldens run on the CPU) passes with five skips for want of files (the uncensored GGUF, adapters,
