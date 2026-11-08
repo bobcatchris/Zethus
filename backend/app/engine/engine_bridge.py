@@ -451,6 +451,54 @@ FAMILY_SPECS: dict[str, dict] = {
         "audio_sample_rate": 32000,
         "features": {"prompt_enhancer": "ready", "rgba": "none", "inpaint": "none"},
     },
+    # MiniMax H3 Ref2VA (pruned): the reference-to-video-and-audio model of FL2VA's own architecture, in its W4A8 export (the one the core runs) and its int8 ConvRot one (the
+    # worker's: the legacy anchor the W4A8 run is judged against). The Studio sends a prompt and a first and a last picture, as it does for FL2VA: no request of it carries a
+    # reference image, video or audio clip, so the Ref2VA branch of the transformer (the packed sequence a reference makes) is never asked for. Both are dense-attention
+    # models here: the model's own Veda predictor (minimax_h3_r2va_veda_predictor) is not a file the engine carries, and FL2VA's would be a wrong-model load. The W4A8 spec comes
+    # first: "h3_ref2va" is a token of "h3_ref2va_w4a8", and resolve_family answers with the first family that has a token in the id.
+    "h3_ref2va_w4a8": {
+        "label": "MiniMax H3 Ref2VA 20B (W4A8 mixed)",
+        "matches": ("minimax_h3_ref2va_pruned_w4a8_mixed", "h3_ref2va_w4a8"),
+        "kind": "video",
+        "fps": 24.0,
+        "steps": 20,
+        "size_snap": 16,
+        "size_grid": 32,          # an even latent grid (16x VAE, 2x2 patches): sizes are served ROUNDED UP to multiples of 32, as the core route does (CORE_SIZE_SNAP); see served_size
+        "frame_formula": (17, 5),  # frames = 17n + 5
+        "files": {
+            "transformer": "minimax_h3_ref2va_pruned_w4a8_mixed.safetensors",
+            # no veda predictor: dense attention only (see above)
+            "text_encoder": "Qwen3-VL-32B-Instruct/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+            "video_vae": "minimax_h3/minimax_h3_video_vae_int8_convrot.safetensors",
+            "audio_vae": "MiniMax-H3-audio_vae_fp32.safetensors",
+            "latent_upscaler": "minimax_h3/minimax_h3_latent_upscaler_3d_bf16.safetensors",
+        },
+        "gen_defaults": {"shift": 12.0, "solver": "euler", "guide_scale": 1.0, "guide_phases": 1},
+        "model_type": "minimax_h3_ref2va_pruned",
+        "audio_sample_rate": 32000,
+        "features": {"prompt_enhancer": "ready", "rgba": "none", "inpaint": "none"},
+    },
+    "h3_ref2va": {
+        "label": "MiniMax H3 Ref2VA 20B (int8 ConvRot)",
+        "matches": ("minimax_h3_ref2va_pruned_int8_convrot", "h3_ref2va"),
+        "kind": "video",
+        "fps": 24.0,
+        "steps": 20,
+        "size_snap": 16,
+        "size_grid": 32,          # an even latent grid (16x VAE, 2x2 patches): sizes are served ROUNDED UP to multiples of 32, as the core route does (CORE_SIZE_SNAP); see served_size
+        "frame_formula": (17, 5),  # frames = 17n + 5
+        "files": {
+            "transformer": "minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+            "text_encoder": "Qwen3-VL-32B-Instruct/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+            "video_vae": "minimax_h3/minimax_h3_video_vae_int8_convrot.safetensors",
+            "audio_vae": "MiniMax-H3-audio_vae_fp32.safetensors",
+            "latent_upscaler": "minimax_h3/minimax_h3_latent_upscaler_3d_bf16.safetensors",
+        },
+        "gen_defaults": {"shift": 12.0, "solver": "euler", "guide_scale": 1.0, "guide_phases": 1},
+        "model_type": "minimax_h3_ref2va_pruned",
+        "audio_sample_rate": 32000,
+        "features": {"prompt_enhancer": "ready", "rgba": "none", "inpaint": "none"},
+    },
     "h3_eros": {
         "label": "MiniMax H3 FL2VA 33B (10Eros NVFP4-HQ + Veda)",
         "matches": ("10eros_max_h3_fl2va-nvfp4-hq",),
@@ -802,8 +850,11 @@ def family_features(family: str) -> dict:
 
 # The FastH3 Omni student in each of its files: the int8 ConvRot one and the W4A8 one (same architecture, same PDD heads, same VSA attention, same sampler).
 FASTH3_FAMILIES = ("h3_fasth3_omni", "h3_fasth3_omni_w4a8")
-# The families whose hybrid handoff (the Qwen3-VL text encoder, the token tags, the noise tape, the post-stage) h3_hybrid stages: every MiniMax H3 family.
-H3_HYBRID_STAGE_FAMILIES = ("h3_fl2va", "h3_eros", "h3_fasth3_omni", "h3_fl2va_w4a8", "h3_fasth3_omni_w4a8")
+# The Ref2VA model (pruned) in each of its files: the int8 ConvRot one and the W4A8 one. The reference handler builds it reference_mode=True (not PDD, not VSA).
+REF2VA_FAMILIES = ("h3_ref2va", "h3_ref2va_w4a8")
+# The families whose hybrid handoff (the Qwen3-VL text encoder, the token tags, the noise tape, the post-stage) h3_hybrid stages: every MiniMax H3 family the core runs
+# (the int8 Ref2VA file is the worker's only: it is the legacy anchor of the W4A8 one, and has no native pipeline).
+H3_HYBRID_STAGE_FAMILIES = ("h3_fl2va", "h3_eros", "h3_fasth3_omni", "h3_fl2va_w4a8", "h3_fasth3_omni_w4a8", "h3_ref2va_w4a8")
 
 
 def resolve_family(model_id: str) -> str | None:
@@ -1245,7 +1296,7 @@ def _load_h3(family: str, load_note, loras=None) -> dict:
         veda=veda,
         **(dict(reference_mode=True, pdd=True,
                 pdd_num_steps=h3_pdd.PDD_NUM_STEPS, pdd_block_size=h3_pdd.PDD_BLOCK_SIZE,
-                vsa=True) if fasth3 else {}),
+                vsa=True) if fasth3 else dict(reference_mode=True) if family in REF2VA_FAMILIES else {}),
     )
     load_note(f"{family}: video/audio VAE + latent upscaler + Qwen3-VL text encoder")
     pipe = {"transformer": pipeline.transformer, "vae": pipeline.video_decoder,
@@ -1468,6 +1519,8 @@ _LOADERS = {
     "h3_eros": lambda note, *a, **kw: _load_h3("h3_eros", note, *a, **kw),
     "h3_fl2va_w4a8": lambda note, *a, **kw: _load_h3("h3_fl2va_w4a8", note, *a, **kw),
     "h3_fasth3_omni_w4a8": lambda note, *a, **kw: _load_h3("h3_fasth3_omni_w4a8", note, *a, **kw),
+    "h3_ref2va_w4a8": lambda note, *a, **kw: _load_h3("h3_ref2va_w4a8", note, *a, **kw),
+    "h3_ref2va": lambda note, *a, **kw: _load_h3("h3_ref2va", note, *a, **kw),
     "h3_fl2va": lambda note, *a, **kw: _load_h3("h3_fl2va", note, *a, **kw),
     "ltx25_uncensored": lambda note, *a, **kw: _load_ltx("ltx25_uncensored", note, *a, **kw),
     "ltx23_uncensored": lambda note, *a, **kw: _load_ltx("ltx23_uncensored", note, *a, **kw),
@@ -1785,6 +1838,7 @@ _PREVIEW_TABLES = {
     "wan22": ("wan", "i2v_2_2"),
     "h3_eros": ("minimax_h3", None), "h3_fl2va": ("minimax_h3", None),
     "h3_fl2va_w4a8": ("minimax_h3", None), "h3_fasth3_omni_w4a8": ("minimax_h3", None),
+    "h3_ref2va_w4a8": ("minimax_h3", None), "h3_ref2va": ("minimax_h3", None),
     "ltx25_uncensored": ("ltx2", "ltx2_22B"), "ltx23_uncensored": ("ltx2", "ltx2_22B"),
     "h3_fasth3_omni": ("minimax_h3", None),
     "ltx25_distilled": ("ltx2", "ltx2_22B"), "ltx23_distilled": ("ltx2", "ltx2_22B"), "sulphur": ("ltx2", "ltx2_22B"),
@@ -3686,12 +3740,12 @@ def core_text_wanted(family: str, hybrid_components, core_capabilities: dict | N
 
 
 CORE_H3_TEXT_CAPABILITY = "text.qwen3vl"    # IPC 1.4: the core advertises it when it can encode an H3 prompt itself (the Qwen3-VL layers)
-H3_CORE_TEXT_FAMILIES = ("h3_fl2va", "h3_eros", "h3_fasth3_omni", "h3_fl2va_w4a8", "h3_fasth3_omni_w4a8")
+H3_CORE_TEXT_FAMILIES = ("h3_fl2va", "h3_eros", "h3_fasth3_omni", "h3_fl2va_w4a8", "h3_fasth3_omni_w4a8", "h3_ref2va_w4a8")
 # The owner's word of 2026-11-07 (msg-46, "default now"): for these families the core's own text encoder and clip decode are the default of a job that goes
 # to the core at all, whatever state the core's claim for the two stages is at (neither has a claim yet: both are measured, 26.4 s a clip, not judged). The
 # word covers the two stages; it does not promote a family to the core (that is the route table's entry and the judged run behind it), and ``=0`` still
 # keeps the worker's. Every other H3 family keeps the rule that an unjudged stage is an opt-in.
-H3_CORE_STAGE_DEFAULT_FAMILIES = ("h3_eros", "h3_fl2va_w4a8", "h3_fasth3_omni_w4a8")
+H3_CORE_STAGE_DEFAULT_FAMILIES = ("h3_eros", "h3_fl2va_w4a8", "h3_fasth3_omni_w4a8", "h3_ref2va_w4a8")
 
 
 def core_h3_text_setting() -> str | None:
@@ -4396,7 +4450,7 @@ def stamp_preset_record(result, job: dict):
 # route without an entry here is left to the core's own refusal.
 CORE_SIZE_SNAP = {
     "ltx25_distilled": 64, "ltx25_uncensored": 64,
-    "h3_fl2va": 32, "h3_eros": 32, "h3_fasth3_omni": 32, "h3_fl2va_w4a8": 32, "h3_fasth3_omni_w4a8": 32,
+    "h3_fl2va": 32, "h3_eros": 32, "h3_fasth3_omni": 32, "h3_fl2va_w4a8": 32, "h3_fasth3_omni_w4a8": 32, "h3_ref2va_w4a8": 32,
 }
 
 

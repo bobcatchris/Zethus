@@ -47,7 +47,7 @@ import { cn } from "@/lib/utils";
 /** Families whose pipeline takes the rack's payload (mirrors CONDITIONING_* in backend/app/main.py). */
 // The uncensored LTX checkpoints run the same worker LTX pipeline as the distilled ones, which takes a last frame; a control clip
 // stays on the older list (nothing has judged one on them). The gateway's CONDITIONING_IMAGE_END is the same list.
-const END_FAMILIES = new Set(["wan22", "h3_eros", "h3_fl2va", "h3_fasth3_omni", "h3_fl2va_w4a8", "h3_fasth3_omni_w4a8", "ltx25_distilled", "ltx23_distilled", "sulphur", "ltx25_uncensored", "ltx23_uncensored"]);
+const END_FAMILIES = new Set(["wan22", "h3_eros", "h3_fl2va", "h3_fasth3_omni", "h3_fl2va_w4a8", "h3_fasth3_omni_w4a8", "h3_ref2va", "h3_ref2va_w4a8", "ltx25_distilled", "ltx23_distilled", "sulphur", "ltx25_uncensored", "ltx23_uncensored"]);
 const GUIDE_FAMILIES = new Set(["wan22", "h3_eros", "h3_fl2va", "h3_fl2va_w4a8", "ltx25_distilled", "ltx23_distilled", "sulphur"]);
 const MASKED_FAMILIES = new Set(["h3_eros", "h3_fl2va", "h3_fl2va_w4a8"]);
 

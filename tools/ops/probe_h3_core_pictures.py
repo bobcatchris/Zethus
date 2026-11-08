@@ -142,7 +142,7 @@ def section_who() -> None:
         check("no word, a claim above the minimum: the default too", bridge.core_h3_pictures_wanted("h3_eros", pictured, higher))
         check("no word, a claim one rung short (graph_verified) is not enough for a family that is not a default",
               bridge.core_h3_pictures_wanted("h3_fl2va", pictured, {bridge.CORE_H3_PICTURES_CAPABILITY: "graph_verified"}) is False)
-        check("the default is for every H3 family", all(bridge.core_h3_pictures_wanted(f, pictured, claimed) for f in ("h3_fl2va", "h3_eros", "h3_fasth3_omni", "h3_fl2va_w4a8", "h3_fasth3_omni_w4a8")))
+        check("the default is for every H3 family", all(bridge.core_h3_pictures_wanted(f, pictured, claimed) for f in ("h3_fl2va", "h3_eros", "h3_fasth3_omni", "h3_fl2va_w4a8", "h3_fasth3_omni_w4a8", "h3_ref2va_w4a8")))
         check("a family that is not H3 never gets it", not bridge.core_h3_pictures_wanted("ltx25_distilled", pictured, claimed) and not bridge.core_h3_pictures_wanted("wan22", pictured, claimed))
         check("a job with no picture has nothing for the stage (the text stage takes it)", not bridge.core_h3_pictures_wanted("h3_eros", plain, claimed) and not bridge.core_h3_pictures_wanted("h3_eros", None, claimed))
         check("a job with only a last picture is a pictures job", bridge.core_h3_pictures_wanted("h3_eros", end_only, claimed))

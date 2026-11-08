@@ -10,7 +10,8 @@
 //     VAE's q/k/v row grouping, the fused-projection splits the memory manager applies, the stacked heads of a
 //     PDD checkpoint (the subtraction that makes heads 1.. relative to head 0), the AdaLN table a hybrid Ref2VA
 //     checkpoint adds. None of that is a name rule and none is represented here. The transformer's Ref2VA branch
-//     is not ported because neither family takes it; its PDD branch is, for FastH3 Omni (the second family
+//     (the packed sequence a job's reference inputs make) is not ported: the Ref2VA W4A8 family below runs a prompt
+//     and first/last pictures and no reference inputs; its PDD branch is, for FastH3 Omni (the second family
 //     below), as the names it produces. A file that needs a branch that is not ported cannot be mistaken for a
 //     supported one.
 //   * The rules are ports of the reference's functions, kept equivalent for every name: native/tests/oracle/
@@ -87,5 +88,19 @@ std::span<const FileSpec> fasth3_omni_w4a8_files() noexcept;
 // The transformer's rule is the PDD one ("H3_STRIP_WRAPPERS_PDD"); every other component is bound by the very
 // rule object FL2VA binds it with, because the two families load the same files.
 const KeyRule& fasth3_rule_for(Component c);
+
+// MiniMax H3 Ref2VA, pruned, in its W4A8 export (engine family "h3_ref2va_w4a8", minimax_h3_ref2va_pruned_w4a8_mixed.safetensors): the reference-to-video-and-audio
+// model of the same pruned architecture as FL2VA's (every tensor name of the FL2VA W4A8 file is in it, with the same shapes; what it adds is the per-layer
+// `comfy_quant` record of every quantized layer, in place of the FL2VA file's `_quantization_metadata` header, and a token refiner that is int8 ConvRot where
+// FL2VA's is bf16). The engine runs it for a prompt and a first and a last picture, as it runs FL2VA: the reference inputs (images, videos, audio clips) and
+// the reference-only AdaLN table of a hybrid file are the transformer's Ref2VA branch, which is not ported (and which no request of the Studio can ask for: its
+// job form has no reference slot). The file is a plain (not PDD, not VSA) one: the transformer is bound by `_strip_wrappers`, FL2VA's rule, and the attention is
+// dense (the Veda predictor of this model is a separate file the engine does not carry, so the predictor is listed as not shipped, as FastH3's is).
+// The six ids are the same as FL2VA's so one component table indexes both.
+std::span<const ComponentSpec> ref2va_components() noexcept;
+const ComponentSpec* find_ref2va_component(std::string_view id) noexcept;
+// Five files, in the order engine_bridge.py's FAMILY_SPECS["h3_ref2va_w4a8"] lists them. Every component is bound by the very rule object FL2VA binds it with
+// (rule_for): the two load the same names.
+std::span<const FileSpec> ref2va_w4a8_files() noexcept;
 
 }  // namespace zethus::models::h3

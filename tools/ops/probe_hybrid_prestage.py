@@ -1792,6 +1792,10 @@ def section_w4a8_families() -> None:
         "FastH3-Omni-8-Step-V1-pruned_rank8_w4a8_mixed": "h3_fasth3_omni_w4a8",
         "h3_fl2va_w4a8": "h3_fl2va_w4a8",
         "h3_fasth3_omni_w4a8": "h3_fasth3_omni_w4a8",
+        "minimax_h3_ref2va_pruned_w4a8_mixed": "h3_ref2va_w4a8",
+        "minimax_h3_ref2va_pruned_int8_convrot": "h3_ref2va",
+        "h3_ref2va_w4a8": "h3_ref2va_w4a8",
+        "h3_ref2va": "h3_ref2va",
         "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot": "h3_fasth3_omni",
         "h3_fasth3_omni": "h3_fasth3_omni",
         "MiniMax-H3-FL2VA_int8_convrot": "h3_fl2va",
@@ -1809,6 +1813,19 @@ def section_w4a8_families() -> None:
     check("every family that takes the core's text stage takes the hybrid handoff",
           set(eb.H3_CORE_TEXT_FAMILIES) <= set(eb.H3_HYBRID_STAGE_FAMILIES))
     check("FastH3 Omni in either file is the FastH3 student", eb.FASTH3_FAMILIES == ("h3_fasth3_omni", "h3_fasth3_omni_w4a8"))
+    check("the Ref2VA model in either file is the Ref2VA model, which the loader builds in reference mode (and neither is a FastH3 student)",
+          eb.REF2VA_FAMILIES == ("h3_ref2va", "h3_ref2va_w4a8") and not set(eb.REF2VA_FAMILIES) & set(eb.FASTH3_FAMILIES))
+    check("the two Ref2VA specs name the transformer files the manifest and the checkpoint folder have, and carry no predictor",
+          eb.FAMILY_SPECS["h3_ref2va_w4a8"]["files"]["transformer"] == "minimax_h3_ref2va_pruned_w4a8_mixed.safetensors"
+          and eb.FAMILY_SPECS["h3_ref2va"]["files"]["transformer"] == "minimax_h3_ref2va_pruned_int8_convrot.safetensors"
+          and all("veda_predictor" not in eb.FAMILY_SPECS[f]["files"] for f in eb.REF2VA_FAMILIES))
+    check("only the W4A8 Ref2VA file is a family the core runs: the int8 one is the worker's (the anchor)",
+          "h3_ref2va_w4a8" in eb.H3_HYBRID_STAGE_FAMILIES and "h3_ref2va" not in eb.H3_HYBRID_STAGE_FAMILIES
+          and "h3_ref2va_w4a8" in eb.H3_CORE_TEXT_FAMILIES and "h3_ref2va" not in eb.H3_CORE_TEXT_FAMILIES)
+    check("Ref2VA W4A8 declares the two dense modes and has no sparse default; a pick of veda or vsa rides as auto, and the core's auto for it is dense",
+          tuple(config.ATTENTION_FAMILY_MODES["h3_ref2va_w4a8"]) == ("sdpa", "flash") and "h3_ref2va_w4a8" not in config.ATTENTION_FAMILY_AUTO
+          and h3_hybrid.wire_attention_mode("h3_ref2va_w4a8", "veda") == "auto" and h3_hybrid.wire_attention_mode("h3_ref2va_w4a8", "vsa") == "auto"
+          and h3_hybrid.wire_attention_mode("h3_ref2va_w4a8", "flash") == "flash" and h3_hybrid.wire_attention_mode("h3_ref2va_w4a8", "sdpa") == "sdpa")
     check("each W4A8 family has the attention of its int8 twin",
           config.ATTENTION_FAMILY_AUTO["h3_fl2va_w4a8"] == config.ATTENTION_FAMILY_AUTO["h3_fl2va"]
           and config.ATTENTION_FAMILY_AUTO["h3_fasth3_omni_w4a8"] == config.ATTENTION_FAMILY_AUTO["h3_fasth3_omni"]

@@ -136,6 +136,7 @@ ATTENTION_FAMILY_MODES = {
     "h3_eros": ("sdpa", "flash", "veda"),
     "h3_fasth3_omni_w4a8": ("vsa",),
     "h3_fl2va_w4a8": ("sdpa", "flash", "veda"),
+    "h3_ref2va_w4a8": ("sdpa", "flash"),   # no predictor file: the two dense modes (the manifest declares the same two)
 }
 _ATTENTION = ATTENTION_DEFAULT
 # What the platform can run, filled in by the worker once it has probed the card (the gateway never

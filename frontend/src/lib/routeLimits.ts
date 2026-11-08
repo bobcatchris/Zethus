@@ -140,6 +140,7 @@ export const H3_VALIDATOR_FAMILIES: ReadonlySet<string> = new Set([
   "h3_eros",
   "h3_fl2va_w4a8",
   "h3_fasth3_omni_w4a8",
+  "h3_ref2va_w4a8",
 ]);
 
 /**

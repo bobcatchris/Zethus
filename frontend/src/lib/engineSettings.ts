@@ -362,6 +362,7 @@ export const CORE_DECLARED_ATTENTION: Readonly<Record<string, readonly string[]>
   h3_eros: ["sdpa", "flash", "veda"],
   h3_fl2va_w4a8: ["sdpa", "flash", "veda"],
   h3_fasth3_omni_w4a8: ["vsa"],
+  h3_ref2va_w4a8: ["sdpa", "flash"],
   ltx25_distilled: ["sdpa"],
   ltx25_uncensored: ["sdpa"],
 };
@@ -386,6 +387,7 @@ export const HYBRID_CLAMP_FAMILIES: ReadonlySet<string> = new Set([
   "h3_eros",
   "h3_fl2va_w4a8",
   "h3_fasth3_omni_w4a8",
+  "h3_ref2va_w4a8",
 ]);
 
 /**

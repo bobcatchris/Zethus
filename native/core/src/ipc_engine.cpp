@@ -106,9 +106,10 @@ std::optional<Resolved> resolve(const EngineConfig& config, std::string_view id)
 // FastH3 Omni, in either of its files: the int8 ConvRot one and the W4A8 one (one student: the same blocks, PDD heads, VSA attention and sampler).
 bool is_fasth3_family(std::string_view family) { return models::canonical_family(family) == "h3_fasth3_omni" || models::canonical_family(family) == "h3_fasth3_omni_w4a8"; }
 
-// FL2VA's architecture and sampler on a transformer whose AdaLN is a curve table: the 10Eros NVFP4-HQ export (rank 16, grid 4097) and the W4A8 export of
-// the pruned FL2VA (rank 8, grid 1025). The table's own shape says the grid and the rank of the file (h3::curve_transformer_dims).
-bool is_curve_family(std::string_view family) { return models::canonical_family(family) == "h3_eros" || models::canonical_family(family) == "h3_fl2va_w4a8"; }
+// FL2VA's architecture and sampler on a transformer whose AdaLN is a curve table: the 10Eros NVFP4-HQ export (rank 16, grid 4097), the W4A8 export of
+// the pruned FL2VA (rank 8, grid 1025) and the W4A8 export of the pruned Ref2VA (the same curve table: it has every tensor name and shape of the FL2VA export). The
+// table's own shape says the grid and the rank of the file (h3::curve_transformer_dims). One line: probe_route_limits.mjs reads the set back out of it.
+bool is_curve_family(std::string_view family) { return models::canonical_family(family) == "h3_eros" || models::canonical_family(family) == "h3_fl2va_w4a8" || models::canonical_family(family) == "h3_ref2va_w4a8"; }
 
 bool is_h3_family(std::string_view family) { return models::canonical_family(family) == "h3_fl2va" || is_fasth3_family(family) || is_curve_family(family); }
 
@@ -124,10 +125,24 @@ h3::AttentionChoice auto_for_family(const models::ManifestFamilyFields& fields) 
   const auto declares = [&fields](const char* mode) {
     return std::find(fields.attention_modes.begin(), fields.attention_modes.end(), mode) != fields.attention_modes.end();
   };
+  // A family that declares dense modes and no sparse one (the Ref2VA W4A8 export: its own predictor is not a file the engine carries) runs the fused dense kernel:
+  // `auto` for it never reaches the Veda module, whose predictor was made for another model.
+  if (!fields.attention_modes.empty() && !declares("veda") && !declares("vsa") && (declares("flash") || declares("sdpa"))) return h3::AttentionChoice::Flash;
   if (fields.attention_modes.empty() || declares("flash") || declares("sdpa")) return h3::AttentionChoice::Auto;
   if (declares("vsa")) return h3::AttentionChoice::Vsa;
   if (declares("veda")) return h3::AttentionChoice::Veda;
   return h3::AttentionChoice::Auto;
+}
+
+// Whether a family may use the Veda module at all: its manifest declares "veda" (a manifest that declares no modes places no limit, as the validator reads it).
+// The module is built from the predictor bundle of the FL2VA-class families; a family whose manifest names only dense modes gets none, so no `auto` and no
+// request reaches a predictor made for another model.
+bool family_may_use_veda(const models::ManifestFamilyFields* fields) {
+  if (fields == nullptr || fields->attention_modes.empty()) return true;
+  return std::find(fields->attention_modes.begin(), fields->attention_modes.end(), "veda") != fields->attention_modes.end();
+}
+bool family_may_use_veda(const models::Manifest* manifest) {
+  return family_may_use_veda(manifest != nullptr && manifest->family_fields ? &*manifest->family_fields : nullptr);
 }
 
 // ------------------------------------------------------------------------------------------ workload
@@ -474,7 +489,8 @@ Capabilities JobEngine::capabilities() const {
     if (is_fasth3_family(family)) {
       add("attention." + family, "auto,vsa");
     } else if (is_h3_family(family)) {
-      add("attention." + family, config_.h3_sparse_attention ? "auto,flash,sdpa,veda" : "auto,flash,sdpa");
+      // "veda" is a mode of the families whose manifest declares it (a family of dense modes only, the Ref2VA W4A8 export, is never offered the module)
+      add("attention." + family, config_.h3_sparse_attention && family_may_use_veda(&manifest) ? "auto,flash,sdpa,veda" : "auto,flash,sdpa");
     }
   }
   return caps;
@@ -891,7 +907,9 @@ std::string JobEngine::validate(const GenerateSpec& spec) const {
     const std::string problem =
         is_h3_family(found->family)
             ? validate_h3_job(spec, manifest, found->family,
-                              static_cast<bool>(is_fasth3_family(found->family) ? config_.h3_vsa_attention : config_.h3_sparse_attention))
+                              static_cast<bool>(is_fasth3_family(found->family)
+                                                    ? config_.h3_vsa_attention
+                                                    : (family_may_use_veda(manifest) ? config_.h3_sparse_attention : h3::SparseAttentionFactory{})))
             : validate_two_stage_job(spec, found->family, manifest);
     if (!problem.empty()) return problem;
   }
@@ -2036,8 +2054,9 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
   }
   Result<h3::H3PipelineRunner> runner =
       config_.h3_runner ? config_.h3_runner(*context, *transformer)
-                        : h3::H3PipelineRunner::from_checkpoint(*context, transformer_dims, *transformer,
-                                                                fasth3 ? config_.h3_vsa_attention : config_.h3_sparse_attention);
+                        : h3::H3PipelineRunner::from_checkpoint(
+                              *context, transformer_dims, *transformer,
+                              fasth3 ? config_.h3_vsa_attention : (family_may_use_veda(&fields) ? config_.h3_sparse_attention : h3::SparseAttentionFactory{}));
   if (!runner) {
     fail("the native pipeline could not be built: " + runner.error().message);
     return;

@@ -94,10 +94,10 @@ def section_who() -> None:
     check("the capability is the one the core advertises", bridge.CORE_H3_TEXT_CAPABILITY == "text.qwen3vl")
     with _Env(None):
         check("no word, no claim: the worker's encoder for a family the owner has not made the default of (the stage stays opt-in until it is claimed)", not bridge.core_h3_text_wanted("h3_fl2va", plain, caps) and not bridge.core_h3_text_wanted("h3_fasth3_omni", plain, caps))
-        check("no word, no claim: Eros uses the core's own stage all the same (the owner's word of 2026-11-07, msg-46)", bridge.core_h3_text_wanted("h3_eros", plain, caps) and bridge.H3_CORE_STAGE_DEFAULT_FAMILIES == ("h3_eros", "h3_fl2va_w4a8", "h3_fasth3_omni_w4a8"))
-        check("no word, the stage advertised, no claim: the W4A8 exports use the core's own stage too (the owner's msg-41 and msg-47: native only)",
+        check("no word, no claim: Eros uses the core's own stage all the same (the owner's word of 2026-11-07, msg-46)", bridge.core_h3_text_wanted("h3_eros", plain, caps) and bridge.H3_CORE_STAGE_DEFAULT_FAMILIES == ("h3_eros", "h3_fl2va_w4a8", "h3_fasth3_omni_w4a8", "h3_ref2va_w4a8"))
+        check("no word, the stage advertised, no claim: the W4A8 exports (FL2VA, FastH3 and Ref2VA) use the core's own stage too (the owner's msg-41 and msg-47: native only)",
               all(bridge.core_h3_text_wanted(f, plain, {"model." + f: "build_verified", bridge.CORE_H3_TEXT_CAPABILITY: "build_verified"})
-                  for f in ("h3_fl2va_w4a8", "h3_fasth3_omni_w4a8")))
+                  for f in ("h3_fl2va_w4a8", "h3_fasth3_omni_w4a8", "h3_ref2va_w4a8")))
         check("no word, Eros: a job whose core did not advertise the stage still goes without it", not bridge.core_h3_text_wanted("h3_eros", plain, {"model.h3_eros": "build_verified"}))
         check("no word, a claim at the minimum: the core's own stage is the default", bridge.core_h3_text_wanted("h3_eros", plain, claimed))
         check("no word, a claim above the minimum: the default too", bridge.core_h3_text_wanted("h3_eros", plain, higher))

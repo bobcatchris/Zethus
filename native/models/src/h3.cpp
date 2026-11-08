@@ -78,6 +78,26 @@ constexpr std::array<FileSpec, 5> kFasth3W4a8Files{{
     {"latent_upscaler", "minimax_h3/minimax_h3_latent_upscaler_3d_bf16.safetensors"},
 }};
 
+// Ref2VA, pruned: the same six ids, the predictor not shipped (its own predictor, minimax_h3_r2va_veda_predictor, is not a file the engine carries, and the
+// t2va one belongs to FL2VA: a lookup would be a wrong-model load), and the transformer bound by the plain `_strip_wrappers` branch: it is not a PDD file.
+constexpr std::array<ComponentSpec, 6> kRef2vaComponents{{
+    {Component::Transformer, "transformer", "_strip_wrappers", true},
+    {Component::VedaPredictor, "veda_predictor", "_strip_wrappers", false},
+    {Component::TextEncoder, "text_encoder", "_strip_text_encoder_wrapper", true},
+    {Component::VideoVae, "video_vae", "_load_video_vae preprocess", true},
+    {Component::AudioVae, "audio_vae", "_load_audio_vae preprocess", true},
+    {Component::LatentUpscaler, "latent_upscaler", "no key rule (names are the model's own)", true},
+}};
+
+// engine_bridge.py FAMILY_SPECS["h3_ref2va_w4a8"]["files"], in its order: the pruned Ref2VA W4A8 transformer, then the FastH3 five's other four (no predictor).
+constexpr std::array<FileSpec, 5> kRef2vaW4a8Files{{
+    {"transformer", "minimax_h3_ref2va_pruned_w4a8_mixed.safetensors"},
+    {"text_encoder", "Qwen3-VL-32B-Instruct/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"},
+    {"video_vae", "minimax_h3/minimax_h3_video_vae_int8_convrot.safetensors"},
+    {"audio_vae", "MiniMax-H3-audio_vae_fp32.safetensors"},
+    {"latent_upscaler", "minimax_h3/minimax_h3_latent_upscaler_3d_bf16.safetensors"},
+}};
+
 bool starts_with(std::string_view s, std::string_view p) noexcept {
   return s.size() >= p.size() && s.compare(0, p.size(), p) == 0;
 }
@@ -317,5 +337,16 @@ const KeyRule& fasth3_rule_for(Component c) {
   static const KeyRule pdd = KeyRule::function("H3_STRIP_WRAPPERS_PDD", &strip_wrappers_pdd);
   return c == Component::Transformer ? pdd : rule_for(c);
 }
+
+std::span<const ComponentSpec> ref2va_components() noexcept { return kRef2vaComponents; }
+
+const ComponentSpec* find_ref2va_component(std::string_view id) noexcept {
+  for (const ComponentSpec& c : kRef2vaComponents) {
+    if (c.id == id) return &c;
+  }
+  return nullptr;
+}
+
+std::span<const FileSpec> ref2va_w4a8_files() noexcept { return kRef2vaW4a8Files; }
 
 }  // namespace zethus::models::h3

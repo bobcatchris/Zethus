@@ -379,8 +379,8 @@ import os              # noqa: E402
 import subprocess      # noqa: E402
 import textwrap        # noqa: E402
 
-H3_FAMILIES = ("h3_eros", "h3_fl2va", "h3_fasth3_omni", "h3_fl2va_w4a8", "h3_fasth3_omni_w4a8")
-check(all(eb.FAMILY_SPECS[f].get("size_grid") == 32 for f in H3_FAMILIES), "the five H3 families declare the 32 px size grid")
+H3_FAMILIES = ("h3_eros", "h3_fl2va", "h3_fasth3_omni", "h3_fl2va_w4a8", "h3_fasth3_omni_w4a8", "h3_ref2va", "h3_ref2va_w4a8")
+check(all(eb.FAMILY_SPECS[f].get("size_grid") == 32 for f in H3_FAMILIES), "the seven H3 families declare the 32 px size grid")
 check(not [f for f, s in eb.FAMILY_SPECS.items() if "size_grid" in s and f not in H3_FAMILIES],
       "no other family declares one: their served sizes are the old floor to size_snap")
 SERVED = {("h3_eros", (1280, 720)): (1280, 736), ("h3_fl2va", (1280, 720)): (1280, 736), ("h3_fasth3_omni", (1280, 720)): (1280, 736),

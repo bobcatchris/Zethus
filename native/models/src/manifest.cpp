@@ -760,6 +760,22 @@ ManifestFamilyFields h3_fasth3_omni_w4a8_family_fields() {
   return f;
 }
 
+// Ref2VA, pruned, W4A8: FL2VA W4A8's declarations (the same architecture, schedule, grid and rates: the reference handler's defaults for the two are the same, 20 steps,
+// shift 12, Euler, no guidance) without the Veda predictor. The quant map has the five components the family loads; the attention modes are the two dense ones and
+// the sparse operator is not named, because nothing in the family runs on it (the model's own predictor is not a file the engine carries).
+ManifestFamilyFields h3_ref2va_w4a8_family_fields() {
+  ManifestFamilyFields f = h3_fl2va_w4a8_family_fields();
+  f.quant = {{"transformer", "w4a8"},
+             {"text_encoder", "nvfp4_awq"},
+             {"video_vae", "int8_convrot"},
+             {"audio_vae", "fp32"},
+             {"latent_upscaler", "bf16"}};
+  f.attention_modes = {"sdpa", "flash"};
+  f.backend_capabilities.erase(std::remove(f.backend_capabilities.begin(), f.backend_capabilities.end(), std::string("op.veda_sparse_attn")),
+                               f.backend_capabilities.end());
+  return f;
+}
+
 // FastH3 Omni's section 7.3 declarations. The clip grid, snap, rates and the two flow shifts are the engine's family
 // table (engine_bridge.py FAMILY_SPECS["h3_fasth3_omni"]: 24 fps, snap 16, frames 17 k + 5, shift 12, audio shift 3,
 // 8 steps, one guide phase, Euler) and the reference's own audio constant; the schedule is minimax_h3/pipeline.py's
@@ -891,6 +907,24 @@ FileList h3_fasth3_file_list() {
   return out;
 }
 
+FileList h3_ref2va_w4a8_file_list() {
+  FileList out;
+  for (const h3::FileSpec& f : h3::ref2va_w4a8_files()) out.emplace_back(f.id, f.path);
+  return out;
+}
+
+// A component Ref2VA does not ship (the predictor) has no rule, as FastH3's has none; the ones it ships are bound by FL2VA's own rule objects.
+const KeyRule* h3_ref2va_rule(std::string_view id) {
+  const h3::ComponentSpec* c = h3::find_ref2va_component(id);
+  return c != nullptr && c->shipped ? &h3::rule_for(c->component) : nullptr;
+}
+
+std::vector<FamilyComponent> h3_ref2va_component_list() {
+  std::vector<FamilyComponent> out;
+  for (const h3::ComponentSpec& c : h3::ref2va_components()) out.push_back({c.id, c.rule, c.shipped});
+  return out;
+}
+
 // A component FastH3 does not ship (the predictor) has no rule: nothing is bound with it, and a manifest naming it
 // fails verification with "no key rule" rather than being bound by the other family's.
 const KeyRule* h3_fasth3_rule(std::string_view id) {
@@ -904,11 +938,11 @@ std::vector<FamilyComponent> h3_fasth3_component_list() {
   return out;
 }
 
-constexpr std::array<std::string_view, 7> kKnownFamilies = {"ltx25_distilled", "h3_fl2va",  "h3_fasth3_omni",     "ltx25_uncensored",
-                                                           "h3_eros",         "h3_fl2va_w4a8", "h3_fasth3_omni_w4a8"};
+constexpr std::array<std::string_view, 8> kKnownFamilies = {"ltx25_distilled", "h3_fl2va",  "h3_fasth3_omni",     "ltx25_uncensored",
+                                                           "h3_eros",         "h3_fl2va_w4a8", "h3_fasth3_omni_w4a8", "h3_ref2va_w4a8"};
 
 const FamilyKit* kit_for(std::string_view family) {
-  static const std::array<FamilyKit, 7> kits{{
+  static const std::array<FamilyKit, 8> kits{{
       {kKnownFamilies[0], &ltx25_distilled_family_fields, &ltx25_file_list, &ltx25_rule, &ltx25_component_list},
       {kKnownFamilies[1], &h3_fl2va_family_fields, &h3_file_list, &h3_rule, &h3_component_list},
       {kKnownFamilies[2], &h3_fasth3_omni_family_fields, &h3_fasth3_file_list, &h3_fasth3_rule, &h3_fasth3_component_list},
@@ -917,6 +951,7 @@ const FamilyKit* kit_for(std::string_view family) {
       {kKnownFamilies[4], &h3_eros_family_fields, &h3_eros_file_list, &h3_rule, &h3_component_list},
       {kKnownFamilies[5], &h3_fl2va_w4a8_family_fields, &h3_fl2va_w4a8_file_list, &h3_rule, &h3_component_list},
       {kKnownFamilies[6], &h3_fasth3_omni_w4a8_family_fields, &h3_fasth3_w4a8_file_list, &h3_fasth3_rule, &h3_fasth3_component_list},
+      {kKnownFamilies[7], &h3_ref2va_w4a8_family_fields, &h3_ref2va_w4a8_file_list, &h3_ref2va_rule, &h3_ref2va_component_list},
   }};
   const std::string_view key = canonical_family(family);
   for (const FamilyKit& kit : kits) {
@@ -1001,6 +1036,10 @@ Result<Manifest> seed_h3_fl2va_w4a8(const fs::path& root, bool with_file_digest,
 
 Result<Manifest> seed_h3_fasth3_omni_w4a8(const fs::path& root, bool with_file_digest, const ProgressFn& progress) {
   return seed_manifest("h3_fasth3_omni_w4a8", root, with_file_digest, progress);
+}
+
+Result<Manifest> seed_h3_ref2va_w4a8(const fs::path& root, bool with_file_digest, const ProgressFn& progress) {
+  return seed_manifest("h3_ref2va_w4a8", root, with_file_digest, progress);
 }
 
 std::vector<ComponentVerdict> verify_manifest(const Manifest& manifest, const fs::path& root, bool with_file_digest,

@@ -119,6 +119,9 @@ ManifestFamilyFields h3_eros_family_fields();
 ManifestFamilyFields h3_fl2va_w4a8_family_fields();
 ManifestFamilyFields h3_fasth3_omni_w4a8_family_fields();
 
+// MiniMax H3 Ref2VA (pruned) in its W4A8 export: FL2VA W4A8's declarations without the Veda predictor (the five files and the two dense attention modes; see h3.hpp, ref2va_w4a8_files()).
+ManifestFamilyFields h3_ref2va_w4a8_family_fields();
+
 struct Manifest {
   std::string schema = kManifestSchema;
   std::string family;
@@ -198,6 +201,8 @@ Result<Manifest> seed_h3_eros(const std::filesystem::path& root, bool with_file_
 // Measures the six (FL2VA) or five (FastH3 Omni) files of a W4A8 export under root (see h3.hpp).
 Result<Manifest> seed_h3_fl2va_w4a8(const std::filesystem::path& root, bool with_file_digest, const ProgressFn& progress = {});
 Result<Manifest> seed_h3_fasth3_omni_w4a8(const std::filesystem::path& root, bool with_file_digest, const ProgressFn& progress = {});
+// Measures the five files of the Ref2VA W4A8 export under root (see h3.hpp).
+Result<Manifest> seed_h3_ref2va_w4a8(const std::filesystem::path& root, bool with_file_digest, const ProgressFn& progress = {});
 
 enum class Verdict { Match, Mismatch, Missing, Failed };
 

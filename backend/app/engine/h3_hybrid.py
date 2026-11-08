@@ -41,9 +41,9 @@ import subprocess
 import time
 
 H3_FAMILY = "h3_fl2va"
-# the families whose hybrid handoff this module stages: FL2VA, the 10Eros NVFP4 export of it, the FastH3 Omni student and the W4A8 exports of FL2VA and FastH3
+# the families whose hybrid handoff this module stages: FL2VA, the 10Eros NVFP4 export of it, the FastH3 Omni student and the W4A8 exports of FL2VA, FastH3 and Ref2VA
 # (engine_bridge.H3_HYBRID_STAGE_FAMILIES says the same: this module is imported by engine_bridge, so it cannot read it at import time)
-H3_HYBRID_FAMILIES = (H3_FAMILY, "h3_eros", "h3_fasth3_omni", "h3_fl2va_w4a8", "h3_fasth3_omni_w4a8")
+H3_HYBRID_FAMILIES = (H3_FAMILY, "h3_eros", "h3_fasth3_omni", "h3_fl2va_w4a8", "h3_fasth3_omni_w4a8", "h3_ref2va_w4a8")
 
 # --- the reference engine's constants (models/minimax_h3/pipeline.py L36-L44) -----------
 AUDIO_SAMPLE_RATE = 32000
