@@ -95,19 +95,21 @@ ADDED_CLAIMS: dict[str, dict[str, str]] = {
                             "shared-GPU-memory counter), no production_enabled; NVIDIA TP1 lane, RTX 5070 Ti, receipts 20261108-064058_nvtp1_linux_perf_check_pass.json (the speed distribution), "
                             "20261107-065658_nvtp1_linux_cell_check_pass.json and 20261107-070501_nvtp1_linux_cell_check_pass.json (the committed tables)",
         "h3_fasth3_omni": "int8_convrot transformer, VSA sparse attention, hybrid (text encoder and both VAEs in the worker), e2e_verified only: "
-                          "the one qualified clip, 175 frames (7.3 s) at 832x480 = 20,874 video and audio tokens (a longer or larger clip runs on the "
+                          "the one qualified clip, 192 frames (8.0 s) at 832x480 = 22,880 video and audio tokens (a longer or larger clip runs on the "
                           "worker), latents inside the ratified VSA envelope against the legacy worker's own run on this card, no memory_verified (Linux "
-                          "has no shared-GPU-memory counter); NVIDIA TP1 lane, RTX 5070 Ti, receipt 20261104-043128_nvtp1_linux_h3_check_pass.json",
+                          "has no shared-GPU-memory counter); NVIDIA TP1 lane, RTX 5070 Ti, receipts 20261108-121629_nvtp1_linux_h3_check_pass.json (192 frames) and "
+                          "20261104-043128_nvtp1_linux_h3_check_pass.json (the first claim's clip, 175 frames)",
         "h3_fl2va": "int8_convrot transformer, dense flash attention, hybrid (text encoder and both VAEs in the worker), e2e_verified only: "
                     "the one qualified clip, 192 frames (8.0 s) at 832x480 = 22,880 video and audio tokens (a longer or larger clip runs on the "
                     "worker), latents inside the ratified dense envelope against the legacy worker's own run on this card, no memory_verified (Linux "
                     "has no shared-GPU-memory counter); NVIDIA TP1 lane, RTX 5070 Ti, receipts 20261108-112033_nvtp1_linux_h3_check_pass.json (192 frames, the committed tables), "
                     "20261108-061046_nvtp1_linux_h3_check_pass.json (22 frames, the committed tables) and 20261108-060238_nvtp1_linux_h3_check_pass.json (22 frames, session-local)",
         "h3_fasth3_omni_w4a8": "W4A8 mixed export (4-bit weights, 8-bit activations), VSA attention, the core's own text stage and decode (the entry's three components "
-                               "stay on the worker only as the fallback), e2e_verified only: the one qualified clip, 175 frames (7.3 s) at 832x480 = 20,874 video "
+                               "stay on the worker only as the fallback), e2e_verified only: the one qualified clip, 192 frames (8.0 s) at 832x480 = 22,880 video "
                                "and audio tokens (a longer or larger clip runs on the worker), latents inside the ratified envelope against the int8 sibling's own run "
                                "on this card, no memory_verified (Linux has no shared-GPU-memory counter); NVIDIA TP1 lane, RTX 5070 Ti, receipts "
-                               "20261108-093329_nvtp1_linux_h3_check_pass.json (the committed tables) and 20261108-091804_nvtp1_linux_h3_check_pass.json",
+                               "20261108-121945_nvtp1_linux_h3_check_pass.json (192 frames, the committed tables), 20261108-093329_nvtp1_linux_h3_check_pass.json (175 frames, the committed tables) and "
+                               "20261108-091804_nvtp1_linux_h3_check_pass.json (175 frames, session-local)",
         "h3_fl2va_w4a8": "W4A8 mixed export (4-bit weights, 8-bit activations), dense flash attention, the core's own text stage and decode (the entry's three components "
                          "stay on the worker only as the fallback), e2e_verified only: the one qualified clip, 226 frames (9.4 s) at 832x480 = 26,894 video and audio "
                          "tokens (a longer or larger clip runs on the worker), latents inside the ratified envelope against the int8 sibling's own dense run on this "
