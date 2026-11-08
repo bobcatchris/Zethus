@@ -4,29 +4,29 @@
   "cell": "linux+sm120+single",
   "backend": "cuda",
   "judge": "linux_h3_check.py",
-  "what": "The frozen workload of the first gateway session of MiniMax H3 FL2VA on the Linux / NVIDIA Blackwell cell (RTX 5070 Ti, GB203, compute capability 12.0): the product's own gateway, its Python worker's text pre-stage (the Qwen3-VL-32B NVFP4 AWQ encoder and the CPU noise tape) and post-stage (the video and audio VAEs and the mux), and the CUDA core, which runs the token refiner, the 50-block transformer and the Euler sampler with dense flash attention. The workload is the AMD cell's FL2VA proof (832x480, 22 frames, seed 1234, 8 steps, Profile 4: tools/baselines/h3_short.json), so the two cells' receipts speak about the same job. Three jobs through one gateway and one core: c1 to completion on a cold gateway (the pre-stage encodes), c2 cancelled at denoise step 3, c3 to completion again (the text cache hits and the core still serves after a cancel). The core's output latents are held to the legacy engine's own latents for this job on this card running DENSE attention (the anchor below) inside the per-cell latent envelope proposed below.",
+  "what": "The frozen workload of the first gateway session of MiniMax H3 FL2VA on the Linux / NVIDIA Blackwell cell (RTX 5070 Ti, GB203, compute capability 12.0): the product's own gateway, its Python worker's text pre-stage (the Qwen3-VL-32B NVFP4 AWQ encoder and the CPU noise tape) and post-stage (the video and audio VAEs and the mux), and the CUDA core, which runs the token refiner, the 50-block transformer and the Euler sampler with dense flash attention. The workload is the AMD cell's FL2VA proof (832x480, seed 1234, 8 steps, Profile 4: tools/baselines/h3_short.json) lengthened from its 22 frames to 192 (8.0 s) on 2026-11-08, the longest clip the route's memory rule grants on this card for this file (M1-038). Three jobs through one gateway and one core: c1 to completion on a cold gateway (the pre-stage encodes), c2 cancelled at denoise step 3, c3 to completion again (the text cache hits and the core still serves after a cancel). The core's output latents are held to the legacy engine's own latents for this job on this card running DENSE attention (the anchor below) inside the per-cell latent envelope ratified below.",
   "workloads": {
     "frozen": {
       "model_id": "MiniMax-H3-FL2VA_int8_convrot",
       "prompt": "a red bicycle rolling down a cobbled street at sunset, brass bell ringing twice, camera tracking alongside, warm rim light, fine dust in the air",
       "negative_prompt": "",
       "resolution": "832x480",
-      "frames": 22,
+      "frames": 192,
       "seed": 1234,
       "steps": 8,
       "served": {
         "width": 832,
         "height": 480,
-        "frames_out": 22,
+        "frames_out": 192,
         "fps": 24.0,
-        "duration_s": 0.917,
+        "duration_s": 8.0,
         "audio_sample_rate": 32000,
         "codec": "h264+aac",
-        "video_latent_shape": [1, 24, 7, 30, 52],
-        "audio_latent_shape": [1, 32, 2, 42],
+        "video_latent_shape": [1, 24, 57, 30, 52],
+        "audio_latent_shape": [1, 32, 2, 325],
         "text_hidden_size": 5120,
         "text_tokens": 30,
-        "packed_tokens": 2844
+        "packed_tokens": 22910
       }
     }
   },
@@ -51,12 +51,12 @@
       "H3 sparse attention: the Veda predictor",
       "'auto' runs dense flash and only a job that asks for 'veda' by name runs it"
     ],
-    "note": "the route entry's split is the AMD cell's (native_routes.json, windows+gfx1100). The family ships a Veda predictor and the core carries the Veda module, but at this length 'auto' runs dense flash (the core's own gate: 1.7 key tiles per query tile on a clip of 28 video tiles) and the gateway sends a Studio 'veda' pick as 'auto' (backend/app/engine/h3_hybrid.py wire_attention_mode); so the one attention this session judges is dense flash, which is also what the job-time policy resolves below 100 frames (config.SPARSE_MIN_FRAMES)."
+    "note": "the route entry's split is the AMD cell's (native_routes.json, windows+gfx1100). The family ships a Veda predictor and the core carries the Veda module, but 'auto' runs dense flash (the core runs Veda only for a job that asks for it by name, and the gateway sends a Studio 'veda' pick as 'auto': backend/app/engine/h3_hybrid.py wire_attention_mode); so the one attention this session judges is dense flash. That is also what the job-time policy resolves at 192 frames: it would pick a sparse mode at 100 frames and above (config.SPARSE_MIN_FRAMES), but only for a family whose sparse gate has a recorded pass and none has (config.SPARSE_ATTENTION_GATES is empty)."
   },
   "bounds": {
     "cancel_ms": 250,
-    "h3_tokens_ceiling": 2814,
-    "h3_tokens_ceiling_source": "the frozen workload's own video and audio tokens (routing.h3_tokens(832, 480, 22): 7 latent frames x 15 x 26 patched cells + 2 x 42 audio latents; the core's staged packed_tokens, 2,844, is that plus the prompt's 30). It is the one clip this baseline qualifies, so the route entry's max_h3_tokens is exactly it and a longer or larger clip runs on the Python worker until a baseline leg qualifies it",
+    "h3_tokens_ceiling": 22880,
+    "h3_tokens_ceiling_source": "the frozen workload's own video and audio tokens (routing.h3_tokens(832, 480, 192): 57 latent frames x 15 x 26 patched cells + 2 x 325 audio latents; the core's staged packed_tokens, 22,910, is that plus the prompt's 30). It is the one clip this baseline qualifies, so the route entry's max_h3_tokens is exactly it and a longer or larger clip runs on the Python worker until a baseline leg qualifies it. 192 frames (8.0 s) is the longest clip the route's memory rule grants on this card for this file (the measured peak of the core job times the 1.08 margin stays under the card's 13,458 MB cap); the baseline held the 22 frame clip of the AMD cell's proof until 2026-11-08 (M1-038)",
     "duration_tolerance_s": 0.05,
     "cap_source": "the worker's probe of the card: min(total - 2048 MB, 0.85 * total)",
     "shared_gpu_memory": "not measured: this platform has no counter for it; a pass here is not memory_verified",
@@ -75,17 +75,15 @@
     "kind": "the legacy engine's own final latents for the frozen job on this card, with dense attention",
     "recipe": "ZETHUS_GPU_LEASE_HELD=1 under the lease, the product's gateway with no route entry for the family on this cell (so the Python worker runs it), Studio attention set to flash (the worker then loads the dense transformer and runs sdpa; the default loads the Veda wiring), WGP_H3_DUMP_LATENTS=<file> in the gateway's environment, the frozen request above; run twice (a1, a2). The dump is the final denoised video and audio latents exactly as the two VAEs receive them (backend/engine/models/minimax_h3/pipeline.py).",
     "files": [
-      {"id": "a1", "path": "Temp/golden/h3_fl2va_sm120_dense_a1.pt", "video_sha256": "26329aaef2c7f2077c824d1bc916289c5f6a0c312b4147d564320d6a6fe84404", "audio_sha256": "7ba6817f7da708d9a0bc55146c528a7f1aa331da8b5f25b3d6dbe5c9d1d1a08b"},
-      {"id": "a2", "path": "Temp/golden/h3_fl2va_sm120_dense_a2.pt", "video_sha256": "26329aaef2c7f2077c824d1bc916289c5f6a0c312b4147d564320d6a6fe84404", "audio_sha256": "7ba6817f7da708d9a0bc55146c528a7f1aa331da8b5f25b3d6dbe5c9d1d1a08b"}
+      {"id": "a1", "path": "Temp/golden/h3_fl2va_sm120_dense_192_a1.pt", "video_sha256": "03cc6571a98fc63c121cdb54d0e6fcb39f3c6978ccfe440eec007af212b194e3", "audio_sha256": "31fbc93964e197307d733d47b83f4eb5858570a72d70e517deec73011c29fe67"}
     ],
-    "digest_note": "sha256 over the C-order float32 bytes of each latent (native/tools/h3_latent_compare.py sha256_of), not over the torch file. The two runs are bit-identical on this card (their mp4 files are byte-identical too, 348,052 bytes), so the legacy engine has no run-to-run noise here and a1 alone is the anchor.",
-    "shapes": {"video": [1, 24, 7, 30, 52], "audio": [1, 32, 2, 42]},
+    "digest_note": "sha256 over the C-order float32 bytes of each latent (native/tools/h3_latent_compare.py sha256_of), not over the torch file. One run of the worker at this length (a1; 170.7 s wall, the video 3,345,101 bytes). The worker's two runs of the 22 frame clip were bit-identical on this card (the two engines are bit-reproducible there), so this anchor is held to be as stable and is one run.",
+    "shapes": {"video": [1, 24, 57, 30, 52], "audio": [1, 32, 2, 325]},
     "legacy_reading": {
-      "denoise_step_s": [2.7604, 2.7654, 2.7565, 2.7561, 2.757],
-      "wall_s": 61,
-      "peak_dedicated_mb": 4173,
-      "note": "a reading beside the claim, not a bound: the last five of the eight steps of the worker's dense run (the first three include the cold weight load); the same steps on the core run at about 2.05 s each"
+      "wall_s": 171,
+      "peak_dedicated_mb": 6583,
+      "note": "a reading beside the claim, not a bound: the worker's whole dense run of the 192 frame job (its weight load and the decode included; the board's peak with the desktop's share). The 22 frame clip's steps took 2.76 s each on the worker and about 2.05 s on the core"
     }
   },
-  "note": "Written before the first judged session of this cell, after unjudged measurements of the core's latents against the anchors (pair table in the 'provenance' above). The numbers the owner has to ratify are latent_envelope's four: they are proposed from the noise-floor study, not copied from the AMD cell, because pure precision pairs on this card already span the AMD cell's bars. A finding the owner may want to act on, separately: the worker loads the Veda wiring for this family at any frame count (engine_bridge._load_h3 asks config.attention_for(family) without the job's frames) while its job-start line resolves the same job to sdpa below 100 frames, and its Veda output at this length is visibly a different, blockier scene than its dense output (cosine 0.61 against it)."
+  "note": "Written before the first judged session of this cell, after unjudged measurements of the core's latents against the anchors (pair table in the 'provenance' above). The numbers the owner has to ratify are latent_envelope's four: they are proposed from the noise-floor study, not copied from the AMD cell, because pure precision pairs on this card already span the AMD cell's bars. A finding the owner may want to act on, separately: the worker loads the Veda wiring for this family at any frame count (engine_bridge._load_h3 asks config.attention_for(family) without the job's frames) while its job-start line resolves the same job to sdpa below 100 frames, and its Veda output at this length is visibly a different, blockier scene than its dense output (cosine 0.61 against it). The frozen clip was lengthened from 22 to 192 frames on 2026-11-08 (M1-038): the envelope's four numbers were read at the 22 frame clip, and the first session at 192 frames judges them again against the anchor at 192."
 }

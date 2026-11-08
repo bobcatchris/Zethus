@@ -4,28 +4,28 @@
   "cell": "linux+sm120+single",
   "backend": "cuda",
   "judge": "linux_h3_check.py",
-  "what": "The frozen workload of the first gateway session of FL2VA W4A8 (the 4-bit weight, 8-bit activation file) on the Linux / NVIDIA Blackwell cell (RTX 5070 Ti): the same 22 frame clip as the int8 FL2VA baseline, run as the core's own whole job (its text stage, the transformer and the clip decode), so the receipts say native.",
+  "what": "The frozen workload of the first gateway session of FL2VA W4A8 (the 4-bit weight, 8-bit activation file) on the Linux / NVIDIA Blackwell cell (RTX 5070 Ti): a 226 frame (9.4 s) clip, the longest the route's memory rule grants on this card for this file (the baseline held a 22 frame clip until 2026-11-08, M1-038), run as the core's own whole job (its text stage, the transformer and the clip decode), so the receipts say native.",
   "workloads": {
     "frozen": {
       "model_id": "minimax_h3_fl2va_pruned_w4a8_mixed",
       "prompt": "a red bicycle rolling down a cobbled street at sunset, brass bell ringing twice, camera tracking alongside, warm rim light, fine dust in the air",
       "negative_prompt": "",
       "resolution": "832x480",
-      "frames": 22,
+      "frames": 226,
       "seed": 1234,
       "steps": 8,
       "served": {
         "width": 832,
         "height": 480,
-        "frames_out": 22,
+        "frames_out": 226,
         "fps": 24.0,
-        "duration_s": 0.917,
+        "duration_s": 9.417,
         "audio_sample_rate": 32000,
         "codec": "h264+aac",
         "video_latent_shape": [
           1,
           24,
-          7,
+          67,
           30,
           52
         ],
@@ -33,10 +33,10 @@
           1,
           32,
           2,
-          42
+          382
         ],
         "text_tokens": 30,
-        "packed_tokens": 2844
+        "packed_tokens": 26924
       }
     }
   },
@@ -98,8 +98,8 @@
   },
   "bounds": {
     "cancel_ms": 250,
-    "h3_tokens_ceiling": 2814,
-    "h3_tokens_ceiling_source": "the frozen workload's own video and audio tokens (routing.h3_tokens(832, 480, 22): 7 latent frames x 15 x 26 patched cells + 2 x 42 audio latents; the core's staged packed_tokens, 2,844, is that plus the prompt's 30). It is the one clip this baseline qualifies, so the route entry's max_h3_tokens is exactly it and a longer or larger clip runs on the Python worker until a baseline leg qualifies it",
+    "h3_tokens_ceiling": 26894,
+    "h3_tokens_ceiling_source": "the frozen workload's own video and audio tokens (routing.h3_tokens(832, 480, 226): 67 latent frames x 15 x 26 patched cells + 2 x 382 audio latents; the core's staged packed_tokens, 26,924, is that plus the prompt's 30). It is the one clip this baseline qualifies, so the route entry's max_h3_tokens is exactly it and a longer or larger clip runs on the Python worker until a baseline leg qualifies it. 226 frames is the longest clip the route's memory rule grants on this card for this file: the measured peak of the core job times the 1.08 margin stays under the card's 13,458 MB cap. The baseline held the 22 frame clip until 2026-11-08 (M1-038)",
     "duration_tolerance_s": 0.05,
     "cap_source": "the worker's probe of the card: min(total - 2048 MB, 0.85 * total)",
     "shared_gpu_memory": "not measured: this platform has no counter for it; a pass here is not memory_verified",
@@ -120,23 +120,17 @@
     "files": [
       {
         "id": "a1",
-        "path": "Temp/golden/h3_fl2va_sm120_dense_a1.pt",
-        "video_sha256": "26329aaef2c7f2077c824d1bc916289c5f6a0c312b4147d564320d6a6fe84404",
-        "audio_sha256": "7ba6817f7da708d9a0bc55146c528a7f1aa331da8b5f25b3d6dbe5c9d1d1a08b"
-      },
-      {
-        "id": "a2",
-        "path": "Temp/golden/h3_fl2va_sm120_dense_a2.pt",
-        "video_sha256": "26329aaef2c7f2077c824d1bc916289c5f6a0c312b4147d564320d6a6fe84404",
-        "audio_sha256": "7ba6817f7da708d9a0bc55146c528a7f1aa331da8b5f25b3d6dbe5c9d1d1a08b"
+        "path": "Temp/golden/h3_fl2va_sm120_dense_226_a1.pt",
+        "video_sha256": "6a244cb9adff88617bcd992c97245610d6524e51d780e4160b1b26ad90f69244",
+        "audio_sha256": "ab0b77185066adebcb9236ad5f67cff0ff242664bd01077101cafbcaee846089"
       }
     ],
-    "digest_note": "sha256 over the C-order float32 bytes of each latent (native/tools/h3_latent_compare.py sha256_of), not over the torch file. The two runs are bit-identical on this card (their mp4 files are byte-identical too, 348,052 bytes), so the legacy engine has no run-to-run noise here and a1 alone is the anchor.",
+    "digest_note": "sha256 over the C-order float32 bytes of each latent (native/tools/h3_latent_compare.py sha256_of), not over the torch file. One run of the int8 sibling's worker at 226 frames (a1; 209.7 s wall, the video 5,238,173 bytes). The worker's two runs of the 22 frame clip were bit-identical on this card, so this anchor is held to be as stable and is one run.",
     "shapes": {
       "video": [
         1,
         24,
-        7,
+        67,
         30,
         52
       ],
@@ -144,21 +138,14 @@
         1,
         32,
         2,
-        42
+        382
       ]
     },
     "legacy_reading": {
-      "denoise_step_s": [
-        2.7604,
-        2.7654,
-        2.7565,
-        2.7561,
-        2.757
-      ],
-      "wall_s": 61,
-      "peak_dedicated_mb": 4173,
-      "note": "a reading beside the claim, not a bound: the last five of the eight steps of the worker's dense run (the first three include the cold weight load); the same steps on the core run at about 2.05 s each"
+      "wall_s": 210,
+      "peak_dedicated_mb": 6838,
+      "note": "a reading beside the claim, not a bound: the int8 sibling worker's whole dense run of the 226 frame job (its weight load and the decode included; the board's peak with the desktop's share)"
     }
   },
-  "note": "Written before the first judged session of this family on the cell. The envelope was read from the first session's measurement of the core's latents against the anchor and ratified in a commit of its own (bounds.latent_envelope.provenance has the figures and the reasoning). the route table's entry keeps the three components on the worker as a fallback; the core's text stage and decode are this family's default (owner, 2026-11-07), so each receipt says native. 'auto' resolves to dense flash at this length, as for the int8 sibling."
+  "note": "Written before the first judged session of this family on the cell. The envelope was read from the first session's measurement of the core's latents against the anchor and ratified in a commit of its own (bounds.latent_envelope.provenance has the figures and the reasoning). the route table's entry keeps the three components on the worker as a fallback; the core's text stage and decode are this family's default (owner, 2026-11-07), so each receipt says native. 'auto' resolves to dense flash at this length, as for the int8 sibling. The frozen clip was lengthened from 22 to 226 frames on 2026-11-08 (M1-038): the envelope's three numbers were read at the 22 frame clip, and the first session at 226 frames judges them again against the int8 sibling's anchor at 226."
 }
