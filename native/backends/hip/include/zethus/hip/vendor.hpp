@@ -73,8 +73,10 @@ struct RocblasApi {
   rocblas_status (*destroy_handle)(rocblas_handle) = nullptr;
   rocblas_status (*set_stream)(rocblas_handle, hipStream_t) = nullptr;
   // Optional (a library without it keeps its own mode): whether a kernel may add partial sums with atomics, whose float rounding then
-  // depends on the order the work-groups finish in.
-  decltype(&rocblas_set_atomics_mode) set_atomics_mode = nullptr;
+  // depends on the order the work-groups finish in. Spelled out and not as decltype(&rocblas_set_atomics_mode): ROCm 6.3's header marks that function
+  // deprecated ("will be turned off by default in future releases"), which -Werror turns into a build failure although the plugin only reaches it through
+  // dlsym on purpose, because switching atomics off is what keeps a GEMM's bits the same from run to run (hip_context.cpp).
+  rocblas_status (*set_atomics_mode)(rocblas_handle, rocblas_atomics_mode) = nullptr;
   decltype(&rocblas_gemm_ex) gemm_ex = nullptr;
   decltype(&rocblas_gemm_strided_batched_ex) gemm_strided_batched_ex = nullptr;
   const char* (*status_to_string)(rocblas_status) = nullptr;
