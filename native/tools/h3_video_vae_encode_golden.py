@@ -3,7 +3,7 @@
 
 native/core/src/h3_video_vae_encoder.cpp encodes a first or last picture to the latent the denoiser holds clean, the way the engine's worker does
 (models/minimax_h3/video_vae.py `encode_condition` for a single frame: `_encode_clip`, then the posterior sampled under a fixed generator). This is the
-number that ties the whole of it to the engine on the checkpoint a user runs. Four things are recorded, each from the engine's own code:
+number that ties the whole of it to the engine on the checkpoint a user runs. Each of these is recorded from the engine's own code:
 
   * `tile`: one tile of normalized pixels through the engine's `MiniMaxH3VideoEncoder3d` and the checkpoint's `quant_conv`, with the real weights (the
     convolutions are stored as float16, the biases and the norms as float32; the run is float32 on the widened weights, so this is the engine's definition and not
@@ -16,7 +16,11 @@ number that ties the whole of it to the engine on the checkpoint a user runs. Fo
   * `posterior`: `encode_condition`'s tail over given moments: mean and log-variance halves, `std = exp(0.5 * clamp(logvar, -30, 20))`, the noise of
     `torch.randn(mean.shape, generator=Generator().manual_seed(42), dtype=float32)` (the exact values, because the core draws them itself), the sample rounded to
     float16 and back, and the normalization by the checkpoint's `latents_mean` / `latents_std`. `rng` holds that generator's first values for a few lengths
-    (a multiple of sixteen and not, the engine's normal_fill takes the last sixteen again).
+    (a multiple of sixteen and not, the engine's normal_fill takes the last sixteen again), and `rng.sequences` consecutive draws from one generator (a length that is
+    not a multiple of sixteen takes sixteen more values from the stream, so every later draw moves).
+  * `tape`: the engine's own `draw_initial_noise` (backend/app/engine/h3_hybrid.py) over small geometries with two, one and no conditioning pictures: the conditioning
+    noises first, then the video noise, then the audio noise drawn packed and unpacked.
+  * `pixels8`: a picture from 8-bit RGB through `engine_bridge._image_tensor` and the encoder's `_pixels` (`v / 127.5 - 1`, then the ImageNet mean and std).
 
 No GPU is touched. Run it with the reference engine's interpreter (it needs torch and the engine's own imports):
 
@@ -221,6 +225,61 @@ def run_rng(engine):
     return out
 
 
+def run_sequence(engine):
+    """Consecutive draws from ONE generator, as `draw_initial_noise` makes them: a length that is not a multiple of 16 takes sixteen more values from the stream for the
+    tail it redraws, so what follows depends on every length before it."""
+    torch = engine.torch
+    out = []
+    for seed, counts in ((11, (144, 17, 100, 360, 24, 1000)), (5, (16, 31, 32, 48, 50))):
+        generator = torch.Generator().manual_seed(seed)
+        draws = [torch.randn((n,), generator=generator, dtype=torch.float32, device="cpu") for n in counts]
+        out.append({"seed": seed, "counts": list(counts), "draws": [b64(d) for d in draws]})
+    return out
+
+
+def run_tape(engine):
+    """The engine's own `draw_initial_noise` (backend/app/engine/h3_hybrid.py, torch-free until it draws) over small geometries: the conditioning noises first, in
+    presentation order, then the video noise, then the audio noise drawn packed and unpacked. Arrays are flat float32 in the engine's own layout: a condition is
+    [24][1][h][w], the video [24][t][h][w], the audio [32][2][audio_t] (all with the leading axis of 1 left out)."""
+    sys.path.insert(0, str(REPO / "backend"))
+    from app.engine import h3_hybrid  # noqa: PLC0415  (imports torch only when it draws)
+
+    cases = []
+    for seed, latent_t, latent_h, latent_w, audio_t, conditions in ((123, 3, 4, 6, 9, 2), (2024, 2, 2, 4, 21, 1), (9, 7, 6, 8, 12, 0)):
+        geometry = {"latent_t": latent_t, "latent_h": latent_h, "latent_w": latent_w, "audio_t": audio_t}
+        shapes = [(1, 24, 1, latent_h, latent_w)] * conditions
+        tape = h3_hybrid.draw_initial_noise(seed, geometry, shapes)
+        assert tape["video_noise"].shape == (1, 24, latent_t, latent_h, latent_w)
+        assert tape["audio_noise"].shape == (1, 32, 2, audio_t)
+        cases.append({
+            "seed": seed, "latent_t": latent_t, "latent_h": latent_h, "latent_w": latent_w, "audio_t": audio_t, "conditions": conditions,
+            "condition_noises": [b64(engine.torch.from_numpy(c)) for c in tape["condition_noises"]],
+            "video": b64(engine.torch.from_numpy(tape["video_noise"])),
+            "audio": b64(engine.torch.from_numpy(tape["audio_noise"].copy())),
+        })
+    return cases
+
+
+def run_pixels8(engine, args):
+    """A picture as the worker gets it from an 8-bit RGB file: `engine_bridge._image_tensor` makes (v / 127.5 - 1) as (3, H, W), the encoder's `_pixels` turns that into
+    ((v / 255) - mean) / std. The values are random 8-bit pixels with the extremes in the corner."""
+    import numpy as np  # noqa: PLC0415
+    torch = engine.torch
+    from models.minimax_h3 import video_vae as vv  # noqa: PLC0415
+
+    height, width = 20, 28
+    rgb = np.random.RandomState(args.seed).randint(0, 256, size=(height, width, 3), dtype=np.uint8)
+    rgb[0, 0] = (0, 0, 0)
+    rgb[0, 1] = (255, 255, 255)
+    rgb[1, 0] = (128, 127, 1)
+    frame = (torch.from_numpy(rgb).float() / 127.5 - 1.0).permute(2, 0, 1)
+    video = frame.unsqueeze(1).unsqueeze(0)  # (1, 3, 1, H, W), as encode_conditioning_latents makes it
+    stub = types.SimpleNamespace(pixel_mean=torch.tensor(vv.IMAGENET_MEAN, device="cpu").view(1, 3, 1, 1, 1),
+                                 pixel_std=torch.tensor(vv.IMAGENET_STD, device="cpu").view(1, 3, 1, 1, 1), _model_dtype=torch.float32)
+    pixels = vv.MiniMaxH3VideoVAE._pixels(stub, video, torch.device("cpu"))
+    return {"shape": [height, width, 3], "rgb8": base64.b64encode(rgb.tobytes()).decode("ascii"), "pixels": b64(pixels[0, :, 0].permute(1, 2, 0))}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--ckpts", help="the checkpoints directory (default: ZETHUS_CKPTS_DIR, then the repository's ckpts)")
@@ -258,7 +317,9 @@ def main() -> int:
         "picture": run_picture(engine, va, checkpoint, args),
         "stitch": run_stitch(engine, va, args),
         "posterior": run_posterior(engine, checkpoint, args),
-        "rng": {"seed": RNG_SEED, "streams": run_rng(engine)},
+        "rng": {"seed": RNG_SEED, "streams": run_rng(engine), "sequences": run_sequence(engine)},
+        "tape": run_tape(engine),
+        "pixels8": run_pixels8(engine, args),
     }
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)

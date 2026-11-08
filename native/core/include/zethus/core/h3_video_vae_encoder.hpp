@@ -99,6 +99,12 @@ class VideoVaeEncoder {
 Result<Cells> stitch_latent_tiles(std::span<const Cells> tiles, std::uint32_t rows, std::uint32_t cols, std::span<const std::uint32_t> row_overlaps,
                                   std::span<const std::uint32_t> col_overlaps);
 
+// A picture as the worker hands it to the encoder, from 8-bit RGB (`rgb` is [height][width][3] bytes, rows top to bottom, what an image library gives): the engine's
+// `_image_tensor` makes v / 127.5 - 1 of each value, and the encoder's `_pixels` makes ((that + 1) / 2 - mean) / std with the ImageNet mean and std per channel,
+// all in float32 here (the worker rounds to its model type before the normalization). The resize and the crop to the job's size are image work and stay with the
+// caller (the engine's `image.resize((width, height))`).
+Result<std::vector<float>> encoder_pixels_from_rgb8(std::span<const std::uint8_t> rgb, std::uint32_t height, std::uint32_t width);
+
 // The checkpoint's per-channel statistics of the 24 latent channels (its `latents_mean` and `latents_std` tensors).
 struct LatentStats {
   std::vector<float> mean;

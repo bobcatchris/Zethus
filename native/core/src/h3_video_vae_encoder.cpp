@@ -806,6 +806,26 @@ Result<Cells> stitch_latent_tiles(std::span<const Cells> tiles, std::uint32_t ro
   return out;
 }
 
+// ------------------------------------------------------------------------------------------------------------------------------ pixels
+
+Result<std::vector<float>> encoder_pixels_from_rgb8(std::span<const std::uint8_t> rgb, std::uint32_t height, std::uint32_t width) {
+  if (height == 0U || width == 0U || rgb.size() != static_cast<std::size_t>(height) * width * kPixelChannels) {
+    return make_error(Errc::InvalidArgument, strf("encoder pixels: a %u x %u picture is %llu bytes of RGB, not %zu", height, width,
+                                                  static_cast<unsigned long long>(static_cast<std::uint64_t>(height) * width * kPixelChannels), rgb.size()));
+  }
+  // video_vae.py IMAGENET_MEAN / IMAGENET_STD
+  constexpr std::array<float, kPixelChannels> kMean{0.485F, 0.456F, 0.406F};
+  constexpr std::array<float, kPixelChannels> kStd{0.229F, 0.224F, 0.225F};
+  std::vector<float> out(rgb.size());
+  for (std::size_t i = 0; i < rgb.size(); ++i) {
+    const std::size_t channel = i % kPixelChannels;
+    const float unit = static_cast<float>(rgb[i]) / 127.5F - 1.0F;  // _image_tensor
+    const float half = (unit + 1.0F) * 0.5F;                        // _pixels: add(1).mul(0.5)
+    out[i] = (half - kMean[channel]) / kStd[channel];               // then sub(mean).div(std)
+  }
+  return out;
+}
+
 // ------------------------------------------------------------------------------------------------------------------------------ posterior
 
 Result<LatentStats> read_latent_stats(const SafetensorsFile& file) {

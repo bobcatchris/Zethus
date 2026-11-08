@@ -8,8 +8,11 @@
 //   - `stitch`: `_stitch_tiles` over seeded latent tiles, six of them in a 2 x 3 layout with three different overlaps;
 //   - `posterior`: `encode_condition`'s tail over given moments (the clamp of the log-variance, the sample under the seed-42 generator, the float16 rounding and the
 //     checkpoint's statistics), twice, with moments that hit both clamps;
-//   - `rng`: torch's `randn` stream for two seeds at lengths on both sides of its 16-value blocks (16, 17, 40, 360, 384, 1000).
-// The stitch, the posterior and the generator need no checkpoint and no backend (they are host code); the encode itself runs on the mock backend (the host runs
+//   - `rng`: torch's `randn` stream for two seeds at lengths on both sides of its 16-value blocks (16, 17, 40, 360, 384, 1000), and consecutive draws from one
+//     generator (a length that is not a multiple of 16 takes sixteen more values from the stream);
+//   - `tape`: the engine's `draw_initial_noise` over small geometries (conditioning noises, then video, then audio);
+//   - `pixels8`: a picture from 8-bit RGB as the worker's `_image_tensor` and the encoder's `_pixels` prepare it.
+// The stitch, the posterior, the generator, the tape and the pixels need no checkpoint and no backend (they are host code); the encode itself runs on the mock backend (the host runs
 // the device flow: the same kernels' arithmetic) and, as cuda_h3_video_vae_encoder_test (ZETHUS_VAE_ENCODER_CUDA), on the card.
 //
 // A case that needs the checkpoint is skipped without it and a binary whose every case skipped exits 77, so CTest reports it as skipped, never passed.
@@ -243,6 +246,93 @@ ZT_TEST(h3_video_vae_encoder, the_random_stream_refuses_what_torch_fills_another
   Result<std::vector<float>> other = torch_randn_f32(43, 100);
   ZT_REQUIRE_OK(other);
   ZT_CHECK(other.value() != same_a.value());
+}
+
+// Consecutive draws from one generator: a length that is not a multiple of 16 takes sixteen more values from the stream (the tail is drawn again), so every draw
+// after it moves.
+ZT_TEST(h3_video_vae_encoder, one_generator_continues_where_the_last_draw_left_it) {
+  double worst = 0.0;
+  std::size_t draws = 0;
+  for (const json::Value& s : need(need(golden(), "rng"), "sequences").as_array()) {
+    TorchGenerator generator(static_cast<std::uint64_t>(number(need(s, "seed"))));
+    const std::vector<json::Value>& counts = need(s, "counts").as_array();
+    const std::vector<json::Value>& expected = need(s, "draws").as_array();
+    ZT_REQUIRE_EQ(counts.size(), expected.size());
+    for (std::size_t i = 0; i < counts.size(); ++i) {
+      const std::uint64_t count = u32(counts[i]);
+      const std::vector<float> want = floats_of(expected[i]);
+      ZT_REQUIRE_EQ(want.size(), static_cast<std::size_t>(count));
+      Result<std::vector<float>> got = generator.randn(count);
+      ZT_REQUIRE_OK(got);
+      const Diff d = compare(got.value(), want);
+      worst = std::max(worst, d.max_abs);
+      ZT_CHECK(d.max_abs < 2e-5);
+      ++draws;
+    }
+  }
+  std::printf("  %zu consecutive draws, worst max |err| %.3e\n", draws, worst);
+  ZT_CHECK_EQ(draws, std::size_t{11});
+}
+
+// The engine's `draw_initial_noise`: conditioning noises, then the video, then the audio drawn packed and unpacked, from one generator.
+ZT_TEST(h3_video_vae_encoder, the_noise_tape_is_the_engines) {
+  double worst = 0.0;
+  std::size_t cases = 0;
+  for (const json::Value& c : need(golden(), "tape").as_array()) {
+    const std::uint64_t seed = static_cast<std::uint64_t>(number(need(c, "seed")));
+    const std::uint32_t latent_t = u32(need(c, "latent_t")), latent_h = u32(need(c, "latent_h")), latent_w = u32(need(c, "latent_w")), audio_t = u32(need(c, "audio_t"));
+    const std::uint32_t conditions = u32(need(c, "conditions"));
+    Result<NoiseTape> got = draw_noise_tape(seed, latent_t, latent_h, latent_w, audio_t, conditions);
+    ZT_REQUIRE_OK(got);
+    ZT_REQUIRE_EQ(got.value().conditions.size(), std::size_t{conditions});
+    const std::vector<json::Value>& want_conditions = need(c, "condition_noises").as_array();
+    ZT_REQUIRE_EQ(want_conditions.size(), std::size_t{conditions});
+    for (std::uint32_t i = 0; i < conditions; ++i) {
+      const Diff d = compare(got.value().conditions[i], floats_of(want_conditions[i]));
+      worst = std::max(worst, d.max_abs);
+      ZT_CHECK(d.max_abs < 2e-5);
+    }
+    const Diff video = compare(got.value().video, floats_of(need(c, "video")));
+    const Diff audio = compare(got.value().audio, floats_of(need(c, "audio")));
+    worst = std::max({worst, video.max_abs, audio.max_abs});
+    ZT_CHECK(video.max_abs < 2e-5);
+    ZT_CHECK(audio.max_abs < 2e-5);
+    ++cases;
+  }
+  std::printf("  %zu noise tapes, worst max |err| %.3e\n", cases, worst);
+  ZT_CHECK_EQ(cases, std::size_t{3});
+}
+
+ZT_TEST(h3_video_vae_encoder, the_noise_tape_refuses_what_has_nothing_to_draw) {
+  ZT_CHECK_ERR(draw_noise_tape(1, 0, 4, 4, 5, 0), Errc::InvalidArgument);
+  ZT_CHECK_ERR(draw_noise_tape(1, 2, 4, 4, 0, 0), Errc::InvalidArgument);
+  ZT_CHECK_ERR(draw_noise_tape(1, 2, 4, 4, 5, 3), Errc::InvalidArgument);
+  Result<NoiseTape> a = draw_noise_tape(1, 2, 4, 4, 5, 2);
+  Result<NoiseTape> b = draw_noise_tape(1, 2, 4, 4, 5, 2);
+  ZT_REQUIRE_OK(a);
+  ZT_REQUIRE_OK(b);
+  ZT_CHECK(a.value().video == b.value().video);
+  ZT_CHECK(a.value().audio == b.value().audio);
+  Result<NoiseTape> other = draw_noise_tape(2, 2, 4, 4, 5, 2);
+  ZT_REQUIRE_OK(other);
+  ZT_CHECK(other.value().video != a.value().video);
+}
+
+// A picture from 8-bit RGB, as the worker's `_image_tensor` and the encoder's `_pixels` make it.
+ZT_TEST(h3_video_vae_encoder, eight_bit_pixels_are_prepared_as_the_engine_does) {
+  const json::Value& p = need(golden(), "pixels8");
+  const std::vector<json::Value>& shape = need(p, "shape").as_array();
+  const std::uint32_t height = u32(shape[0]), width = u32(shape[1]);
+  Result<std::vector<std::uint8_t>> rgb = base64_decode(need(p, "rgb8").as_string());
+  ZT_REQUIRE_OK(rgb);
+  ZT_REQUIRE_EQ(rgb.value().size(), std::size_t{height} * width * 3);
+  Result<std::vector<float>> got = encoder_pixels_from_rgb8(rgb.value(), height, width);
+  ZT_REQUIRE_OK(got);
+  const Diff d = compare(got.value(), floats_of(need(p, "pixels")));
+  std::printf("  8-bit pixels: rel_l2 %.3e, max |err| %.3e of peak %.3e\n", d.rel_l2, d.max_abs, d.peak);
+  ZT_CHECK(d.max_abs < 1e-6);
+  ZT_CHECK_ERR(encoder_pixels_from_rgb8(rgb.value(), height, width + 1), Errc::InvalidArgument);
+  ZT_CHECK_ERR(encoder_pixels_from_rgb8({}, 0, 0), Errc::InvalidArgument);
 }
 
 // `_stitch_tiles` of the engine: six latent tiles in a 2 x 3 layout, row overlap 2, column overlaps 3 and 2.
