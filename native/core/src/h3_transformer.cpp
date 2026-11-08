@@ -161,6 +161,12 @@ class PollingSource final : public BlockWeightSource {
     polled_ = slot;
     return inner_.linear_nvfp4(slot);
   }
+  // and the W4A8 indices before either: the same one poll stands for the layer
+  Result<ltx25::W4a8Linear> linear_w4a8(LinearSlot slot) override {
+    if (Status s = poll_layer(slot); !s.ok()) return std::move(s).take_error();
+    polled_ = slot;
+    return inner_.linear_w4a8(slot);
+  }
   Result<std::vector<float>> vector(VectorSlot slot) override {
     polled_.reset();
     if (Status s = poll(); !s.ok()) return std::move(s).take_error();

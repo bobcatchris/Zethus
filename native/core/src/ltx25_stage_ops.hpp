@@ -45,6 +45,10 @@ struct LinearDevice {
   // int8_product instead of the GEMM of the activation type.
   std::optional<host::Buffer> wscale{};  // `{}` so that the layers built from a weight alone, `LinearDevice{weight, ..., group}`, are complete
   bool int8{false};                      // aggregates under GCC's -Wmissing-field-initializers
+  // ABI 1.20: a W8A8 layer whose int8 rows are formed on the device from 4-bit indices (StageOps::refill_w4a8_layer, DEQUANT_W4A8) rather than copied: it waits for its
+  // block in the layer's own standby (Standby::Kind::W4a8: the indices, the group scales, the codebook and the row scales, decoded into `weight` at the activation), not in
+  // a second set of int8 layers.
+  bool w4a8{false};
 
   // A low-rank adapter beside the layer (Z-179, StageOps::add_branches): the layer's output gets `factor * B (A x)` added, A being [rank, in] and B
   // [out, rank] in the activation type, x the layer's input as the layer received it (not its ConvRot rotation, not its int8 quantization). The
@@ -60,13 +64,17 @@ struct LinearDevice {
   struct Standby {
     // Nvfp4 (ABI 1.18): the layer's packed codes and swizzled block scales wait (in these buffers, or named in the resident cache), and
     // DEQUANT_NVFP4 forms the weight in `weight` from them when the layer is activated.
-    enum class Kind : std::uint8_t { None, Quantized, Encoded, BlockQuant, Int8, Nvfp4 };
+    enum class Kind : std::uint8_t { None, Quantized, Encoded, BlockQuant, Int8, Nvfp4, W4a8 };
     Kind kind{Kind::None};
     std::optional<host::Buffer> nvfp4_codes;   // Nvfp4: the packed E2M1 codes, [out, in / 2] bytes
     std::optional<host::Buffer> nvfp4_scales;  // Nvfp4: the swizzled E4M3 block scales, scale_storage_bytes(out, in)
     std::optional<std::size_t> nvfp4_codes_cache, nvfp4_scales_cache;  // Nvfp4: the cache entries, for the part that already sits in the resident cache
     double nvfp4_scalar{0.0};                  // Nvfp4: the tensor scale
     bool nvfp4_fp4{false};                     // Nvfp4: the layer is activated as codes for the 4-bit product (LinearDevice::Fp4) and nothing is decoded
+    // W4a8 (ABI 1.20): the layer's packed 4-bit indices ([out, in / 2] bytes), group scales ([out, in / 16] E4M3 bytes) and 16-entry codebook wait (in these buffers, or named in
+    // the resident cache), with the row scales in `scale`; DEQUANT_W4A8 forms the int8 rows in `weight` from them when the layer is activated, and `scale` is swapped with `wscale`.
+    std::optional<host::Buffer> w4a8_codes, w4a8_scales, w4a8_book;
+    std::optional<std::size_t> w4a8_codes_cache, w4a8_scales_cache;
     std::optional<host::Buffer> q;       // Quantized: the int8 rows, [out, in]
     std::optional<host::Buffer> scale;   // Quantized and Int8: the rows' float32 scales, [out]
     std::optional<host::Buffer> weight;  // Encoded: the weight in the activation type, as `weight` holds it; Int8: the int8 rows, as `weight` holds them
@@ -265,6 +273,19 @@ class StageOps {
   DeviceDecode q6k_decode{DeviceDecode::Unknown};
   // And for DEQUANT_NVFP4 (refill_nvfp4_layer).
   DeviceDecode nvfp4_decode{DeviceDecode::Unknown};
+  // ABI 1.20: a layer a W4A8 checkpoint stores (W4a8Linear). The indices and group scales go to the device as they are (about 0.56 bytes per weight against 1 for the int8
+  // rows, 2 for bfloat16) and one DEQUANT_W4A8 forms the int8 rows of a W8A8 layer in its `weight` buffer, the row scales going into `wscale`; the layer is applied exactly as
+  // a W8A8 layer is (int8_product), so the rows are the ones the host decode would have uploaded. The first form makes the layer (LinearDevice::int8 and ::w4a8), the second
+  // writes into the buffers of one that exists. A backend without DEQUANT_W4A8 (or one that declines it) has the rows decoded on the host and uploaded: the same bytes, and
+  // the layer is the same layer. The checks are check_int8_layer's, and the layer has a bias only where int8_bias_allowed says so.
+  Result<LinearDevice> upload_w4a8_layer(const std::string& what, const W4a8Linear& w, std::uint32_t want_out, std::uint32_t want_in);
+  Status refill_w4a8_layer(LinearDevice& device, const std::string& what, const W4a8Linear& w, std::uint32_t want_out, std::uint32_t want_in);
+  // The same question as nvfp4_decode, for DEQUANT_W4A8 (form_w4a8_rows).
+  DeviceDecode w4a8_decode{DeviceDecode::Unknown};
+  Status check_w4a8_layer(const std::string& what, const W4a8Linear& w, std::uint32_t want_out, std::uint32_t want_in) const;
+  // The int8 rows of `w` into `rows` (out * in bytes): DEQUANT_W4A8 from the indices staged through the resident cache or the shared scratches, else the host decode.
+  Status form_w4a8_rows(const W4a8Linear& w, const host::Buffer& rows);
+  std::optional<host::Buffer> w4a8_book;  // the codebook of the layer being formed (16 float32), read by the DEQUANT_W4A8 queued right behind its upload
 
   // The resident Q6_K cache: the blocks of the layers this stage has decoded, kept on the device as they are (210 bytes
   // per 256 weights) so a later forward of the same checkpoint decodes them again without the upload. An entry is
@@ -396,6 +417,11 @@ class StageOps {
   // paid by the pass that fills the cache and by no other.
   Status prefetch_nvfp4_layer(LinearDevice& device, const std::string& what, const Nvfp4Linear& w, std::uint32_t want_out, std::uint32_t want_in,
                               std::uint64_t after_mark, bool as_fp4 = false, std::optional<std::uint64_t> arena_mark = std::nullopt);
+  // The W4A8 way of prefetch_layer (ABI 1.20): the indices, the group scales, the codebook and the row scales go up as the checkpoint stores them (the resident cache takes the
+  // two large runs where it has room), and DEQUANT_W4A8 forms the int8 rows in the layer's own buffer when the layer is activated, on the compute stream, after the block before
+  // and before the block that follows, the row scales taking the place of the layer's by a swap. The standby buffers are read by that operation, so `after_mark` is the later of
+  // the caller's and the activation's, as for prefetch_nvfp4_layer. Unsupported where the backend has no DEQUANT_W4A8, or for a layer with a bias.
+  Status prefetch_w4a8_layer(LinearDevice& device, const std::string& what, const W4a8Linear& w, std::uint32_t want_out, std::uint32_t want_in, std::uint64_t after_mark);
   // `keep`: the activation of a set the resident bank holds (Z-188). The set stays what it is, ready to be activated again: the DEQUANT_INT8 reads
   // its rows and scales and leaves them (the weight is formed in the layer's own buffer, as always), the buffers that are swapped in (an encoded
   // weight, the biases, the adapters' factors) are swapped, not consumed, and `deactivate_layer` swaps them back. A layer waiting as Q6_K blocks

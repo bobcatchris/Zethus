@@ -61,6 +61,7 @@ using ltx25::EncodedLinear;
 using ltx25::LinearWeights;
 using ltx25::Nvfp4Linear;
 using ltx25::QuantizedLinear;
+using ltx25::W4a8Linear;
 
 struct BlockDims {
   std::uint32_t hidden{5376};
@@ -126,6 +127,10 @@ class BlockWeightSource {
   // host's decode. The codes are a view into the source's file. The default has nothing of the kind and says Errc::Unsupported, as does a layer
   // the checkpoint stores in another way; the block then takes the next way (the int8 rows, the host decode).
   virtual Result<ltx25::Nvfp4Linear> linear_nvfp4(LinearSlot slot);
+  // The layer as a W4A8 checkpoint stores it (two 4-bit indices to a byte, E4M3 group scales, a 16-entry codebook, one float32 scale per row), for a device that
+  // forms the int8 rows itself: ABI 1.20's DEQUANT_W4A8 gives the bytes the host decode of formats/w4a8 gives, from about 0.56 of the upload of the int8 rows. The
+  // arrays are views into the source's file. The default has nothing of the kind and says Errc::Unsupported, as does a layer the checkpoint stores in another way.
+  virtual Result<ltx25::W4a8Linear> linear_w4a8(LinearSlot slot);
   virtual Result<std::vector<float>> vector(VectorSlot slot) = 0;
 };
 
@@ -139,6 +144,7 @@ class CheckpointBlockSource final : public BlockWeightSource {
   Result<ltx25::EncodedLinear> linear_encoded(LinearSlot slot, DType storage) override;
   Result<ltx25::QuantizedLinear> linear_quantized(LinearSlot slot) override;
   Result<ltx25::Nvfp4Linear> linear_nvfp4(LinearSlot slot) override;
+  Result<ltx25::W4a8Linear> linear_w4a8(LinearSlot slot) override;
   Result<std::vector<float>> vector(VectorSlot slot) override;
 
  private:
