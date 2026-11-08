@@ -5,7 +5,8 @@
 //
 //   A  the deck imports the drawer and the aspect table, renders the drawer once, and has the trigger; the header reads
 //      "Generation settings"; a closed panel is visibility hidden; Escape closes; focus goes in on open and back on close
-//      (Argon msg-595; these are text pins, no browser run exists tonight)
+//      (Argon msg-595). These are TEXT pins: they cannot see focus or visibility at run time. The behaviour (focus in on
+//      open, Escape, Tab out of a closed panel) is driven in headless Chrome by QA's script, Temp\qa\drawer_cdp.mjs.
 //   B  the drawer's props are bound to the deck's own state and stores (no second copy of any value); the mount passes
 //      exactly the props the drawer declares
 //   C  the write rules: CFG 0 means the family's own (the deck's convention); LoRA writes go to useLoraStore
@@ -62,8 +63,14 @@ check("the drawer header reads Generation settings, and the old Studio Settings 
   drawer.includes("Generation settings") && !drawer.includes("Studio Settings"));
 // Argon msg-595: a closed drawer must not be reachable by Tab, Escape closes it, focus goes in and comes back.
 check("a closed panel is visibility hidden (out of the Tab order and the accessibility tree), and visible when open",
-  drawer.includes('open ? "visible translate-x-0" : "invisible translate-x-full"') &&
-  drawer.includes("transition-[transform,visibility]"));
+  drawer.includes('open ? "visible translate-x-0 transition-transform" : "invisible translate-x-full transition-[transform,visibility]"'));
+// QA's 01:02 gate: the base class must carry no visibility transition, or opening never makes the panel visible at once and
+// focus cannot move into it (a focus() on a visibility:hidden button is a no-op). Text pin only; the behaviour is QA's CDP run.
+check("the base class carries no visibility transition (opening is visible at once, so focus can land on open)",
+  (() => {
+    const base = drawer.match(/"fixed inset-y-0 right-0 z-50[^"]*"/);
+    return base !== null && base[0].includes("duration-300 ease-out") && !base[0].includes("transition-[transform,visibility]");
+  })());
 check("Escape closes the open panel (a window keydown listener, removed on cleanup)",
   /if \(e\.key === "Escape"\) onClose\(\);/.test(drawer) &&
   drawer.includes('window.addEventListener("keydown", onKey);') &&

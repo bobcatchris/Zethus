@@ -152,8 +152,8 @@ export function StudioSettingsDrawer({
       {/* Drawer panel */}
       <aside
         className={cn(
-          "fixed inset-y-0 right-0 z-50 flex w-[420px] max-w-[92vw] flex-col border-l border-border bg-card/95 backdrop-blur-xl transition-[transform,visibility] duration-300 ease-out",
-          open ? "visible translate-x-0" : "invisible translate-x-full"
+          "fixed inset-y-0 right-0 z-50 flex w-[420px] max-w-[92vw] flex-col border-l border-border bg-card/95 backdrop-blur-xl duration-300 ease-out",
+          open ? "visible translate-x-0 transition-transform" : "invisible translate-x-full transition-[transform,visibility]"
         )}
         aria-hidden={!open}
       >
