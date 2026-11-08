@@ -15,7 +15,9 @@
 //      (73, 90, 124) are not
 //   4. the two decisions as pure functions, by value: the chip decision (h3ControlChipCapped) and the sampling decision
 //      (h3ControlSampleRefusal); the raw count of a 5 s clip (120) is refused before the clamp
-//   5. the sentences: the count and the rule are named; the pictures are never said to be changed
+//   5. the sentences: the count and the rule are named; the lengths they name are only those this family's own Length row
+//      offers that take the rule (on FastH3 there are none, and the sentence says so); a held clip is said to be not
+//      re-sampled; the pictures are never said to be changed
 //   6. the wiring, read from the two components: the send gate, the title and hint, the chip call and its disable, the rack's
 //      sampling call and its return, the refusal note; and the mutants of those sources, each of which must be caught
 //   7. the lib mutants: the lib rebuilt with the activation back on the store's raw "V", the empty mode mapped to VG, the chip
@@ -110,6 +112,10 @@ check("a fractional count is refused", !lib.isH3ControlPictureCount(22.5));
 // --- 2. the activation, as the wire sends it -------------------------------------------------------------------
 // the pins below are the value checks; they run on the real lib here and on every lib mutant in section 7
 function libPins(l) {
+  // the family's own Length rows, from the Studio's clipOptions on an H3 grid (FL2VA: 22, 56, 73, 124; FastH3: 124, 175, 243)
+  const probeClip = { frame_step: 17, frame_offset: 5, fps: 24, min_frames: 5 };
+  const fl2vaRows = l.clipOptions(probeClip, "h3_fl2va");
+  const fasth3Rows = l.clipOptions(probeClip, "h3_fasth3_omni");
   return [
     ["FastH3 under V with a clip is constrained", l.h3ControlVideoActive("h3_fasth3_omni", "V", true) === true],
     ["FL2VA under V with a clip is constrained", l.h3ControlVideoActive("h3_fl2va", "V", true) === true],
@@ -143,6 +149,26 @@ function libPins(l) {
       typeof l.h3ControlSampleRefusal("h3_fasth3_omni", "", 3, 24) === "string"],
     ["the sampling decision samples Eros under VG (the gateway does not count it)", l.h3ControlSampleRefusal("h3_eros", "VG", 3, 24) === null],
     ["the sampling decision samples a non-H3 family", l.h3ControlSampleRefusal("ltx25_distilled", "V", 3, 24) === null],
+    // the advice names only the lengths this family's Length row offers that take the rule (Z-682 copy amendment, QA 14:28)
+    ["the FL2VA Length row offers 22, 56, 73, 124 frames, and the rule rows are 22 and 56",
+      show(fl2vaRows.map((r) => r.frames)) === show([22, 56, 73, 124])
+      && show(l.h3ControlRuleRows(fl2vaRows).map((r) => r.frames)) === show([22, 56])],
+    ["the FastH3 Length row offers 124, 175, 243 frames, and none of them takes the rule",
+      show(fasth3Rows.map((r) => r.frames)) === show([124, 175, 243]) && l.h3ControlRuleRows(fasth3Rows).length === 0],
+    ["the held sentence on FL2VA names 1 s or 2 s and says the clip is not re-sampled",
+      (l.h3ControlCountProblem(73, fl2vaRows) ?? "").includes("Remove it and drop it again at 1 s or 2 s.")
+      && (l.h3ControlCountProblem(73, fl2vaRows) ?? "").includes("The clip is not re-sampled when the length moves.")],
+    ["the held sentence on FastH3 names no length and says no length on the family takes the count",
+      (l.h3ControlCountProblem(124, fasth3Rows) ?? "").includes("No length on this family takes a control video's count, so remove the clip.")
+      && !/\b[12] s\b/.test(l.h3ControlCountProblem(124, fasth3Rows) ?? "")],
+    ["the refusal on FL2VA names 1 s or 2 s and no other length",
+      (l.h3ControlSampleRefusal("h3_fl2va", "V", 5, 24, fl2vaRows) ?? "").includes("on this family (1 s or 2 s) and drop the clip again.")],
+    ["the refusal on FastH3 names no length to pick and says the clip is not sampled",
+      (l.h3ControlSampleRefusal("h3_fasth3_omni", "V", 3, 24, fasth3Rows) ?? "").includes("No length on this family takes a control video's count, so this clip is not sampled.")
+      && !/\b[12] s\b/.test(l.h3ControlSampleRefusal("h3_fasth3_omni", "V", 3, 24, fasth3Rows) ?? "")],
+    ["the Length note on FL2VA names 1 s or 2 s", l.h3ControlLengthNote(fl2vaRows).includes("the lengths that take it (1 s or 2 s)")],
+    ["the Length note on FastH3 says no length takes it and a control video cannot be held there",
+      l.h3ControlLengthNote(fasth3Rows).includes("cannot be held here") && !/\b[12] s\b/.test(l.h3ControlLengthNote(fasth3Rows))],
   ];
 }
 
@@ -194,8 +220,10 @@ const wiring = (deck, rack) => [
   ["the length chip decision is the lib's", deck.includes("const capped = h3ControlChipCapped(controlVideoOn, option.frames);")],
   ["the length chips are disabled when the lib says their count is off the rule", deck.includes("disabled={capped}")],
   ["the Length row says the rule while a control video is held", deck.includes("data-length-control-rule")],
-  ["the rack's sampling decision is the lib's, on the mode the clip will carry",
-    rack.includes("h3ControlSampleRefusal(family, controlLetterFor(family), seconds, fps)")],
+  ["the Length note is the lib's, on the family's own Length rows", deck.includes("{h3ControlLengthNote(clip ? clipOptions(clip, family) : null)}")],
+  ["the held-count sentence gets the family's own Length rows", deck.includes(".length, clip ? clipOptions(clip, family) : null)")],
+  ["the rack's sampling decision is the lib's, on the mode the clip will carry and the family's own Length rows",
+    rack.includes("h3ControlSampleRefusal(family, controlLetterFor(family), seconds, fps, clip ? clipOptions(clip, family) : null)")],
   ["the rack returns on a refusal, so the refused clip is not sampled", /setClipRefusal\(problem\);\n\s*return;/.test(rack)],
   ["the rack shows the refusal", rack.includes("data-rack-clip-refusal")],
 ];
@@ -207,7 +235,11 @@ const sourceMutants = [
   ["M1 the send gate drops the rule", deckSrc, "|| !runnable || controlProblem !== null;", "|| !runnable;"],
   ["M2 the chips are not disabled", deckSrc, "disabled={capped}", "disabled={false}"],
   ["M3 the rack samples without the guard", rackSrc,
-    "h3ControlSampleRefusal(family, controlLetterFor(family), seconds, fps)", "null"],
+    "h3ControlSampleRefusal(family, controlLetterFor(family), seconds, fps, clip ? clipOptions(clip, family) : null)", "null"],
+  ["M7 the held sentence loses the family's Length rows (back to the fixed 1 s or 2 s advice)", deckSrc,
+    ".length, clip ? clipOptions(clip, family) : null)", ".length)"],
+  ["M8 the Length note loses the family's Length rows", deckSrc,
+    "{h3ControlLengthNote(clip ? clipOptions(clip, family) : null)}", "{h3ControlLengthNote(null)}"],
   ["M4 the activation ignores the mode", deckSrc, "h3ControlVideoActive(family, rackMode, rackGuide.length > 0)",
     'h3ControlVideoActive(family, "V", rackGuide.length > 0)'],
   ["M5 the inspector's chip decision is bypassed", deckSrc, "const capped = h3ControlChipCapped(controlVideoOn, option.frames);",
@@ -235,7 +267,10 @@ const libMutants = [
   ["L1 the activation reads the store's raw V (the first form)", 'wireGuideMode(mode) === "V"', 'mode === "V"'],
   ["L2 the wire mode maps the empty mode to VG", 'return mode === "VG" ? "VG" : "V";', 'return mode === "VG" || mode === "" ? "VG" : "V";'],
   ["L3 the chip decision ignores the count", "return controlVideoOn && !isH3ControlPictureCount(frames);", "return controlVideoOn && false;"],
-  ["L4 the sampling decision never refuses", "  return h3ControlCountProblem(Math.round(seconds * (fps ?? 24)));", "  return null;"],
+  ["L4 the sampling decision never refuses", "  return isH3ControlPictureCount(count) ? null : refusalSentence(count, offered);", "  return null;"],
+  ["L5 the rule rows are empty: every family reads as having no length that takes the rule",
+    "return offered.filter((row) => isH3ControlPictureCount(row.frames)).sort((a, b) => a.frames - b.frames);", "return [];"],
+  ["L6 the held sentence drops the not-re-sampled statement", "The clip is not re-sampled when the length moves. ${next}", "${next}"],
 ];
 console.log("== lib mutants ==");
 for (const [name, anchor, replacement] of libMutants) {

@@ -8,7 +8,8 @@
 //
 // Nothing here changes the user's pictures. The rule names a count; while a control video is held, the length chips offer
 // only the lengths whose count meets it; and a clip that would be sent off the rule is not sampled, or is named under the
-// Generate button.
+// Generate button. Every sentence names only the lengths this family's own Length row offers (QA's drive, 14:28): on FastH3
+// none of them takes the rule, and the sentences say so rather than point at lengths the page does not offer.
 import { MAX_GUIDE_FRAMES } from "@/lib/conditioning";
 import { H3_FRAME_OFFSET, H3_FRAME_STEP } from "@/lib/clipLength";
 
@@ -42,15 +43,60 @@ export function isH3ControlPictureCount(count: number): boolean {
 export const H3_CONTROL_PICTURE_COUNTS: readonly number[] = Array.from({ length: MAX_GUIDE_FRAMES }, (_, i) => i + 1)
   .filter((count) => isH3ControlPictureCount(count));
 
+/** One Length chip of a family: the frames the engine renders for it and the duration that names it (`clipOptions` rows). */
+export interface H3LengthRow {
+  frames: number;
+  preset: number;
+}
+
+/** The Length chips of a family that the rule takes, shortest first: the only lengths a control video can run at there. */
+export function h3ControlRuleRows(offered: readonly H3LengthRow[]): H3LengthRow[] {
+  return offered.filter((row) => isH3ControlPictureCount(row.frames)).sort((a, b) => a.frames - b.frames);
+}
+
+/** The counts the rule takes, with the cap: "5, 22, 39, 56 within 64". */
+function countsWords(): string {
+  return `${H3_CONTROL_PICTURE_COUNTS.join(", ")} within ${MAX_GUIDE_FRAMES}`;
+}
+
+/** The durations of some rule rows, as the chips name them: "1 s or 2 s". */
+function durations(rows: readonly H3LengthRow[]): string {
+  return rows.map((row) => `${row.preset} s`).join(" or ");
+}
+
+/** Why a count is off the rule: over the cap, or on the lattice but over it, or off the lattice. */
+function countWhy(count: number): string {
+  return count > MAX_GUIDE_FRAMES ? `is over the ${MAX_GUIDE_FRAMES}-picture cap` : "is not on the 5 + 17n rule";
+}
+
 /**
- * The sentence the Studio shows when a control video of `count` pictures would be refused, or null when the gateway takes
- * that count. It names the count and the rule, and never changes the pictures.
+ * The sentence for a control clip that is already held and whose count the rule does not take, or null when the gateway takes
+ * the count. It names the count and the rule, says the held clip is not re-sampled when the length moves, and names only the
+ * lengths the family's Length row offers that take the rule (`offered`, the chips' rows). `offered` null means the chips are
+ * not known yet, and the sentence then names no length at all.
  */
-export function h3ControlCountProblem(count: number): string | null {
+export function h3ControlCountProblem(count: number, offered: readonly H3LengthRow[] | null = null): string | null {
   if (isH3ControlPictureCount(count)) return null;
-  const why = count > MAX_GUIDE_FRAMES ? `is over the ${MAX_GUIDE_FRAMES}-picture cap` : "is not on the 5 + 17n rule";
-  return `A control video on this family takes 5 + 17n pictures (${H3_CONTROL_PICTURE_COUNTS.join(", ")} within ${MAX_GUIDE_FRAMES}); `
-    + `${count} pictures ${why}. Pick a length the rule takes (1 or 2 s), or remove the control clip.`;
+  const rows = offered === null ? null : h3ControlRuleRows(offered);
+  const next = rows === null
+    ? "Remove it and drop it again at a length the rule takes."
+    : rows.length > 0
+      ? `Remove it and drop it again at ${durations(rows)}.`
+      : "No length on this family takes a control video's count, so remove the clip.";
+  return `A held control video is ${count} pictures, which ${countWhy(count)}; the rule takes ${countsWords()}. `
+    + `The clip is not re-sampled when the length moves. ${next}`;
+}
+
+/** The sentence for a clip that would be sampled as a control video off the rule: not sampled, and the lengths that take it. */
+function refusalSentence(count: number, offered: readonly H3LengthRow[] | null): string {
+  const rows = offered === null ? null : h3ControlRuleRows(offered);
+  const next = rows === null
+    ? "Pick a length the rule takes and drop the clip again."
+    : rows.length > 0
+      ? `Pick a length the rule takes on this family (${durations(rows)}) and drop the clip again.`
+      : "No length on this family takes a control video's count, so this clip is not sampled.";
+  return `A control video on this family takes 5 + 17n pictures (${countsWords()}); this clip would be ${count} pictures, which `
+    + `${countWhy(count)}. ${next}`;
 }
 
 /** The length chip decision: while a control video is held, a chip whose count the rule does not take is disabled. */
@@ -58,16 +104,29 @@ export function h3ControlChipCapped(controlVideoOn: boolean, frames: number): bo
   return controlVideoOn && !isH3ControlPictureCount(frames);
 }
 
+/** The note under the Length row while a control video is held: which lengths take it on this family, or that none does. */
+export function h3ControlLengthNote(offered: readonly H3LengthRow[] | null): string {
+  const lead = `A held control video takes ${H3_CONTROL_PICTURE_COUNTS.join(", ")} pictures on this family`;
+  if (offered === null) return `${lead}, so only those lengths are offered while it is held.`;
+  const rows = h3ControlRuleRows(offered);
+  return rows.length > 0
+    ? `${lead}, so only the lengths that take it (${durations(rows)}) are offered while it is held.`
+    : `${lead}, and no length on this family takes one, so a control video cannot be held here.`;
+}
+
 /**
  * The sampling decision: the sentence to show instead of sampling a clip of `seconds` at `fps`, or null to sample it. Only a
- * clip that will be sent as a control video the gateway counts is refused; the count is the one the rack would sample.
+ * clip that will be sent as a control video the gateway counts is refused; the count is the one the rack would sample, and
+ * `offered` is the family's Length rows (null while they are not known).
  */
 export function h3ControlSampleRefusal(
   family: string | null | undefined,
   mode: string | null | undefined,
   seconds: number,
   fps: number | null | undefined,
+  offered: readonly H3LengthRow[] | null = null,
 ): string | null {
   if (!h3ControlVideoActive(family, mode, true)) return null;
-  return h3ControlCountProblem(Math.round(seconds * (fps ?? 24)));
+  const count = Math.round(seconds * (fps ?? 24));
+  return isH3ControlPictureCount(count) ? null : refusalSentence(count, offered);
 }

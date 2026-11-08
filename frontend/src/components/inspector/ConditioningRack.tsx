@@ -30,7 +30,7 @@ import {
   sampleVideoFrames,
   type GuideMode,
 } from "@/lib/conditioning";
-import { isH3Family } from "@/lib/clipLength";
+import { clipOptions, isH3Family } from "@/lib/clipLength";
 import { routeRefusesGuides, routeRefusesImages, workerRouteNote } from "@/lib/routeLimits";
 import type { ModelRoute } from "@/types/zethus";
 import type { ClipSpec } from "@/types/zethus";
@@ -147,7 +147,7 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
       // Z-682: on an H3 control video the sampled count is the count the gateway checks. A count off the rule is named here
       // and the clip is not sampled, rather than clamped to the 64-picture cap and refused at submit. The mode is the one
       // the clip will carry (setGuideMode below); the decision is the lib's, pinned by value.
-      const problem = h3ControlSampleRefusal(family, controlLetterFor(family), seconds, fps);
+      const problem = h3ControlSampleRefusal(family, controlLetterFor(family), seconds, fps, clip ? clipOptions(clip, family) : null);
       if (problem !== null) {
         setClipRefusal(problem);
         return;

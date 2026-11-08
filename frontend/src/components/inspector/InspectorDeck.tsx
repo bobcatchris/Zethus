@@ -125,7 +125,7 @@ import {
 import { useComposerStore } from "@/store/useComposerStore";
 import { useLoraStore } from "@/store/useLoraStore";
 import { useRackStore } from "@/store/useRackStore";
-import { H3_CONTROL_PICTURE_COUNTS, h3ControlChipCapped, h3ControlCountProblem, h3ControlVideoActive } from "@/lib/h3ControlClip";
+import { H3_CONTROL_PICTURE_COUNTS, h3ControlChipCapped, h3ControlCountProblem, h3ControlLengthNote, h3ControlVideoActive } from "@/lib/h3ControlClip";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import { useEngineStore } from "@/store/useEngineStore";
 import { useShellStore } from "@/store/useShellStore";
@@ -916,7 +916,7 @@ export function InspectorDeck({
   // named before submit; while one is held, the Length row offers only the counts the rule takes.
   const controlVideoOn = h3ControlVideoActive(family, rackMode, rackGuide.length > 0);
   const controlProblem = controlVideoOn && !animating && !imageMode
-    ? h3ControlCountProblem(rackGuide.filter((f) => typeof f === "string" && f.length > 0).length)
+    ? h3ControlCountProblem(rackGuide.filter((f) => typeof f === "string" && f.length > 0).length, clip ? clipOptions(clip, family) : null)
     : null;
   const sendDisabled = animating ? !canAnimate : !prompt.trim() || !runnable || controlProblem !== null;
   const sendTitle = animating
@@ -1746,8 +1746,7 @@ export function InspectorDeck({
               </p>
               {controlVideoOn && (
                 <p className="deck-note" role="note" data-length-control-rule>
-                  A held control video takes {H3_CONTROL_PICTURE_COUNTS.join(", ")} pictures on this family, so only those lengths are offered
-                  while it is held.
+                  {h3ControlLengthNote(clip ? clipOptions(clip, family) : null)}
                 </p>
               )}
             </section>
