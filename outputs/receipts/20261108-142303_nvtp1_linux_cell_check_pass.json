@@ -1,0 +1,3165 @@
+{
+  "schema": "zethus.linux_cell_check/1",
+  "stamp": "20261108-142303",
+  "agent": "Agent-Nvidia-TP1",
+  "task": "judge_i2v_481_norefs",
+  "verdict": "PASS",
+  "family": "ltx25_distilled",
+  "cell": "linux+sm120+single",
+  "backend": "cuda",
+  "tables": "repo",
+  "code": {
+    "commit": "238a2ce74b2fadc3b7975884d2bd1c4895760e57",
+    "branch": "swarm/nvidia-tp1/nvfp4",
+    "tree_dirty": false,
+    "core_version": "zethus-core 0.1.0 (git 238a2ce74b2f, native sources clean)",
+    "core_sha256": "b365734f776ef3094407a027ccdfabe3cfc784e0524bd8fd11a4d0bdf2252309",
+    "cuda_plugin_sha256": "631176556e482af597f19e3255b2c7b7db99e070d496ad0e9f2ee3a390873090"
+  },
+  "judge": {
+    "file": "native/tools/gateway_session/linux_cell_check.py",
+    "sha256": "5490001f5c9397b20aed162a28d324a9af3c9a082ffd4636e995cb561c96e7e8",
+    "commit": "238a2ce74b2fadc3b7975884d2bd1c4895760e57",
+    "tree_dirty": false
+  },
+  "device": {
+    "name": "NVIDIA GeForce RTX 5070 Ti",
+    "uuid": "GPU-8f74b7ef-8b70-3881-1e98-4cef030be7ef",
+    "compute_capability": "12.0",
+    "driver": "595.99.02",
+    "memory_total_mib": 16303,
+    "used_before_mib": 442,
+    "used_after_mib": 439,
+    "contexts_before": [
+      {
+        "pid": 1098090,
+        "name": "/snap/obsidian/72/app/obsidian --type=gpu-process --no-sandbox --ozone-platform=wayland --render-node-override=/dev/dri/renderD128 --enable-crash-reporter=9b73facf-ae78-4bd2-87ac-ac3d9ff6c1f8?no_channel --user-data-dir=/home/chris/.config/obsidian --gpu-preferences=WAAAAAAAAAAgAQAEAAAAAAAAAAAAAGAAQAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAgAAAAAAAAAAAAAAAAAAACAAAAAAAAAAIAAAAAAAAAAAAAAAAAAAAAgAAAAAAAAACAAAAAAAAAAIAAAAAAAAAA== --shared-files --field-trial-handle=3?i?3870285559447713980?5143884100853935247?262144 --enable-features=GlobalShortcutsPortalPreferredTrigger?PdfUseShowSaveFilePicker?SharedArrayBuffer --disable-features=DropInputEventsWhilePaintHolding?LocalNetworkAccessChecks?ScreenAIOCREnabled?SpareRendererForSitePerProcess?TraceSiteInstanceGetProcessCreation --variations-seed-version --pseudonymization-salt-handle=7?i?12465946940705942736?1180238600898369879?4 --trace-process-track-uuid=3190708988185955192 --log-level=3",
+        "used_mib": 41
+      }
+    ],
+    "contexts_after": [
+      {
+        "pid": 1098090,
+        "name": "/snap/obsidian/72/app/obsidian --type=gpu-process --no-sandbox --ozone-platform=wayland --render-node-override=/dev/dri/renderD128 --enable-crash-reporter=9b73facf-ae78-4bd2-87ac-ac3d9ff6c1f8?no_channel --user-data-dir=/home/chris/.config/obsidian --gpu-preferences=WAAAAAAAAAAgAQAEAAAAAAAAAAAAAGAAQAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAgAAAAAAAAAAAAAAAAAAACAAAAAAAAAAIAAAAAAAAAAAAAAAAAAAAAgAAAAAAAAACAAAAAAAAAAIAAAAAAAAAA== --shared-files --field-trial-handle=3?i?3870285559447713980?5143884100853935247?262144 --enable-features=GlobalShortcutsPortalPreferredTrigger?PdfUseShowSaveFilePicker?SharedArrayBuffer --disable-features=DropInputEventsWhilePaintHolding?LocalNetworkAccessChecks?ScreenAIOCREnabled?SpareRendererForSitePerProcess?TraceSiteInstanceGetProcessCreation --variations-seed-version --pseudonymization-salt-handle=7?i?12465946940705942736?1180238600898369879?4 --trace-process-track-uuid=3190708988185955192 --log-level=3",
+        "used_mib": 41
+      }
+    ],
+    "pcie": "gen5 x4"
+  },
+  "gateway_python": {
+    "executable": "/home/chris/wt-zethus-nvidia-tp1-scratch/venv-cuda/bin/python",
+    "python": "3.12.3",
+    "torch": "2.15.0+cu132",
+    "transformers": "4.56.2",
+    "triton": "3.9.0",
+    "websockets": "17.4",
+    "fastapi": "0.162.0",
+    "uvicorn": "0.54.0"
+  },
+  "checks": {
+    "total": 387,
+    "failed": 0,
+    "failed_list": [],
+    "all": [
+      {
+        "group": 10,
+        "name": "the record is this checker's version",
+        "ok": true,
+        "detail": "zethus.linux_cell_legs/1"
+      },
+      {
+        "group": 10,
+        "name": "the record names no error",
+        "ok": true,
+        "detail": "none"
+      },
+      {
+        "group": 10,
+        "name": "the baseline is the file the session read",
+        "ok": true,
+        "detail": "tools/baselines/ltx25_i2v_sm120_v2_xxl.json"
+      },
+      {
+        "group": 10,
+        "name": "the session ran under the GPU lease and exited 0 without a timeout",
+        "ok": true,
+        "detail": "exit 0, timed_out False, task judge_i2v_481_norefs"
+      },
+      {
+        "group": 10,
+        "name": "both process groups the session started ended (gateway, core)",
+        "ok": true,
+        "detail": "[{\"name\": \"gateway\", \"was_alive\": true, \"signalled\": \"SIGTERM\", \"exit_code\": -15}, {\"name\": \"core\", \"was_alive\": true, \"signalled\": \"SIGTERM\", \"exit_code\": 0}]"
+      },
+      {
+        "group": 10,
+        "name": "the direct-drive reference of 'first' was read: a passing receipt, two runs with one digest per stage",
+        "ok": true,
+        "detail": "{\"receipt\": \"outputs/receipts/20261105-165847_nvtp1_cuda_ltx25_distilled_run_test_pass.json\", \"verdict\": \"PASS\", \"runs\": 2, \"error\": null}"
+      },
+      {
+        "group": 10,
+        "name": "the direct-drive reference of 'first_last' was read: a passing receipt, two runs with one digest per stage",
+        "ok": true,
+        "detail": "{\"receipt\": \"outputs/receipts/20261105-165927_nvtp1_cuda_ltx25_distilled_run_test_pass.json\", \"verdict\": \"PASS\", \"runs\": 2, \"error\": null}"
+      },
+      {
+        "group": 10,
+        "name": "the direct-drive reference of 'last' was read: a passing receipt, two runs with one digest per stage",
+        "ok": true,
+        "detail": "{\"receipt\": \"outputs/receipts/20261105-170009_nvtp1_cuda_ltx25_distilled_run_test_pass.json\", \"verdict\": \"PASS\", \"runs\": 2, \"error\": null}"
+      },
+      {
+        "group": 10,
+        "name": "the direct-drive reference of 'first_long' was read: a passing receipt, two runs with one digest per stage",
+        "ok": true,
+        "detail": "{\"receipt\": \"outputs/receipts/20261105-170050_nvtp1_cuda_ltx25_distilled_run_test_pass.json\", \"verdict\": \"PASS\", \"runs\": 2, \"error\": null}"
+      },
+      {
+        "group": 10,
+        "name": "the direct-drive reference of 'first_xl' was read: a passing receipt, two runs with one digest per stage",
+        "ok": true,
+        "detail": "{\"receipt\": \"outputs/receipts/20261105-171300_nvtp1_cuda_ltx25_distilled_run_test_pass.json\", \"verdict\": \"PASS\", \"runs\": 2, \"error\": null}"
+      },
+      {
+        "group": 10,
+        "name": "the direct-drive reference of 'first_xxl' was read: a passing receipt, two runs with one digest per stage",
+        "ok": true,
+        "detail": "{\"receipt\": \"outputs/receipts/20261108-142007_nvtp1_cuda_ltx25_distilled_run_test_pass.json\", \"verdict\": \"PASS\", \"runs\": 2, \"error\": null}"
+      },
+      {
+        "group": 10,
+        "name": "a reference was given for every workload of the plan",
+        "ok": true,
+        "detail": "given: ['first', 'first_last', 'first_long', 'first_xl', 'first_xxl', 'last']"
+      },
+      {
+        "group": 1,
+        "name": "the record names the commit",
+        "ok": true,
+        "detail": "238a2ce74b2f"
+      },
+      {
+        "group": 1,
+        "name": "the tracked tree under backend/ native/ tools/ was clean before and after (and no untracked file there), and the commit did not move",
+        "ok": true,
+        "detail": "dirty before [], after [], untracked []"
+      },
+      {
+        "group": 1,
+        "name": "the core binary says it was built from clean sources at that commit",
+        "ok": true,
+        "detail": "zethus-core 0.1.0 (git 238a2ce74b2f, native sources clean)"
+      },
+      {
+        "group": 1,
+        "name": "the core's own core_ready line names the commit and the CUDA backend",
+        "ok": true,
+        "detail": "238a2ce74b2f / cuda"
+      },
+      {
+        "group": 1,
+        "name": "the cuda plugin and the core binary are hashed in the record",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "group": 2,
+        "name": "the repository's route table did not change while the session ran",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "group": 2,
+        "name": "the repository's own table carries this family's entry for this cell at the minimum or above",
+        "ok": true,
+        "detail": "{\"family\": \"ltx25_distilled\", \"capability_cell\": \"linux+sm120+single\", \"mode\": \"hybrid\", \"hybrid_components\": [\"text_encoder\"], \"accepts\": {\"kind\": \"two_stage\", \"adapters\": true, \"first_frame\": true, "
+      },
+      {
+        "group": 2,
+        "name": "the repository's entry sets the baseline's stage-2 ceiling and takes adapters exactly when the baseline says so (bounds.adapters; a baseline that does not say sends none and judges none)",
+        "ok": true,
+        "detail": "25376 vs 25376, adapters True"
+      },
+      {
+        "group": 2,
+        "name": "the repository's route table is still the file the session ran under",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "group": 2,
+        "name": "the repository carries this family's claim for the CUDA backend and cell at the minimum or above",
+        "ok": true,
+        "detail": "{\"schema\": \"zethus.qualification/1\", \"family\": \"ltx25_distilled\", \"state\": \"e2e_verified\", \"backend\": \"cuda\", \"cell\": \"linux+sm120+single\", \"receipts\": [\"output"
+      },
+      {
+        "group": 2,
+        "name": "the repository carries the core's text stage claim (text.gemma4, native/qualification/stages) for the CUDA backend and cell at the minimum or above, which the committed claim must say for the stage to be the default",
+        "ok": true,
+        "detail": "{\"schema\": \"zethus.qualification/1\", \"family\": \"text.gemma4\", \"state\": \"e2e_verified\", \"backend\": \"cuda\", \"cell\": \"linux+sm120+single\", \"receipts\": [\"outputs/re"
+      },
+      {
+        "group": 2,
+        "name": "the repository carries the core's ltx.first_frame stage claim (native/qualification/stages) for the CUDA backend and cell at the minimum or above, citing receipts",
+        "ok": true,
+        "detail": "{\"schema\": \"zethus.qualification/1\", \"family\": \"ltx.first_frame\", \"state\": \"e2e_verified\", \"backend\": \"cuda\", \"cell\": \"linux+sm120+single\", \"receipts\": [\"output"
+      },
+      {
+        "group": 2,
+        "name": "the repository carries the core's ltx.last_frame stage claim (native/qualification/stages) for the CUDA backend and cell at the minimum or above, citing receipts",
+        "ok": true,
+        "detail": "{\"schema\": \"zethus.qualification/1\", \"family\": \"ltx.last_frame\", \"state\": \"e2e_verified\", \"backend\": \"cuda\", \"cell\": \"linux+sm120+single\", \"receipts\": [\"outputs"
+      },
+      {
+        "group": 2,
+        "name": "the core loaded a claim for this family at or above the minimum",
+        "ok": true,
+        "detail": "ltx25_distilled: e2e_verified"
+      },
+      {
+        "group": 2,
+        "name": "the core's claim for its ltx.first_frame stage is at or above the minimum, which is what makes the stage the product's default for a picture",
+        "ok": true,
+        "detail": "ltx.first_frame: e2e_verified"
+      },
+      {
+        "group": 2,
+        "name": "the core's claim for its ltx.last_frame stage is at or above the minimum, which is what makes the stage the product's default for a picture",
+        "ok": true,
+        "detail": "ltx.last_frame: e2e_verified"
+      },
+      {
+        "group": 2,
+        "name": "the core's claim for its text stage (text.gemma4) is at or above the minimum, which is what makes the stage the product's default; a session that forced the stage on (ZETHUS_GEMMA_CORE=1) needs none",
+        "ok": true,
+        "detail": "text.gemma4: e2e_verified, ZETHUS_GEMMA_CORE None"
+      },
+      {
+        "group": 2,
+        "name": "the gateway read the table the session named and its minimum",
+        "ok": true,
+        "detail": "native_routes.json"
+      },
+      {
+        "group": 3,
+        "name": "the plan is the baseline's whole plan, in order",
+        "ok": true,
+        "detail": "ran ['c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7', 'c8', 'c9']"
+      },
+      {
+        "group": 3,
+        "name": "c1: the request is the baseline's frozen 'first' request",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "group": 3,
+        "name": "c1: accepted and completed",
+        "ok": true,
+        "detail": "job_completed"
+      },
+      {
+        "group": 3,
+        "name": "c2: the request is the baseline's frozen 'first' request",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "group": 3,
+        "name": "c2: accepted and completed",
+        "ok": true,
+        "detail": "job_completed"
+      },
+      {
+        "group": 3,
+        "name": "c3: the request is the baseline's frozen 'first_last' request",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "group": 3,
+        "name": "c3: accepted and completed",
+        "ok": true,
+        "detail": "job_completed"
+      },
+      {
+        "group": 3,
+        "name": "c4: the request is the baseline's frozen 'first_last' request",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "group": 3,
+        "name": "c4: accepted and ended cancelled",
+        "ok": true,
+        "detail": "job_cancelled"
+      },
+      {
+        "group": 3,
+        "name": "c5: the request is the baseline's frozen 'first' request",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "group": 3,
+        "name": "c5: accepted and completed",
+        "ok": true,
+        "detail": "job_completed"
+      },
+      {
+        "group": 3,
+        "name": "c6: the request is the baseline's frozen 'last' request",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "group": 3,
+        "name": "c6: accepted and completed",
+        "ok": true,
+        "detail": "job_completed"
+      },
+      {
+        "group": 3,
+        "name": "c7: the request is the baseline's frozen 'first_long' request",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "group": 3,
+        "name": "c7: accepted and completed",
+        "ok": true,
+        "detail": "job_completed"
+      },
+      {
+        "group": 3,
+        "name": "c8: the request is the baseline's frozen 'first_xl' request",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "group": 3,
+        "name": "c8: accepted and completed",
+        "ok": true,
+        "detail": "job_completed"
+      },
+      {
+        "group": 3,
+        "name": "c9: the request is the baseline's frozen 'first_xxl' request",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "group": 3,
+        "name": "c9: accepted and completed",
+        "ok": true,
+        "detail": "job_completed"
+      },
+      {
+        "group": 3,
+        "name": "the session ran the baseline's declared text route: the core's own Gemma 4 stage (ZETHUS_GEMMA_CORE unset in the stack's environment, the product's default, or 1)",
+        "ok": true,
+        "detail": "{\"declared\": \"core\", \"env_gemma_core\": null}"
+      },
+      {
+        "group": 3,
+        "name": "the stack's environment named neither picture stage (ZETHUS_FIRST_FRAME_CORE and ZETHUS_LAST_FRAME_CORE unset): the claim of each stage is what routes a picture to the core",
+        "ok": true,
+        "detail": "{\"ZETHUS_LTX_LINEAR\": null, \"ZETHUS_LTX_ATTENTION\": null, \"ZETHUS_FIRST_FRAME_CORE\": null, \"ZETHUS_LAST_FRAME_CORE\": null}"
+      },
+      {
+        "group": 3,
+        "name": "one core process served every job: one core_ready line, the pid the session started",
+        "ok": true,
+        "detail": "1 ready line(s)"
+      },
+      {
+        "group": 3,
+        "name": "the core and the gateway were both alive at the end",
+        "ok": true,
+        "detail": "{\"core\": true, \"gateway\": true}"
+      },
+      {
+        "group": 3,
+        "name": "nothing of the session is left running after the teardown",
+        "ok": true,
+        "detail": "[]"
+      },
+      {
+        "group": 4,
+        "name": "c1: ran on the zethus core, native, for ltx25_distilled, on the CUDA device",
+        "ok": true,
+        "detail": "native / zethus-core / {\"name\": \"cuda\", \"vendor\": \"nvidia\", \"version\": \"0.1.0\", \"device\": true}"
+      },
+      {
+        "group": 4,
+        "name": "c1: the text encoder on the core as well: no component left in the worker, every one native",
+        "ok": true,
+        "detail": "{\"transformer\": \"native\", \"text_embedding_projection\": \"native\", \"video_connector\": \"native\", \"audio_connector\": \"native\", \"spatial_upscaler\": \"native\", \"video_vae\": \"native\", \"audio_vae\": \"native\", \"vocoder\": \"native\", \"text_encoder\": \"native\"}"
+      },
+      {
+        "group": 4,
+        "name": "c1: stamped at or above the minimum",
+        "ok": true,
+        "detail": "e2e_verified"
+      },
+      {
+        "group": 4,
+        "name": "c1: the clip is the baseline's geometry, frames, codec and audio",
+        "ok": true,
+        "detail": "832x512 65f h264+aac 129120 samples"
+      },
+      {
+        "group": 4,
+        "name": "c1: the stage-2 token count is the workload's and inside the ceiling",
+        "ok": true,
+        "detail": "3744 tokens"
+      },
+      {
+        "group": 4,
+        "name": "c1: the clip is on disk, whole, the size the result says and the digest the record says",
+        "ok": true,
+        "detail": "592735 bytes"
+      },
+      {
+        "group": 4,
+        "name": "c1: the file decodes without an error, with the baseline's video (h264, size, frames) and audio (aac, rate) streams",
+        "ok": true,
+        "detail": "decode exit 0 ''; video {'codec_name': 'h264', 'codec_type': 'video', 'width': 832, 'height': 512, 'duration': '2.708333', 'nb_frames': '65'}; audio {'codec_name': 'aac', 'codec_type': 'audio', 'sample_rate': '48000', 'channels': 2, 'duration': '2.690000', 'nb_frames': '128'}"
+      },
+      {
+        "group": 4,
+        "name": "c2: ran on the zethus core, native, for ltx25_distilled, on the CUDA device",
+        "ok": true,
+        "detail": "native / zethus-core / {\"name\": \"cuda\", \"vendor\": \"nvidia\", \"version\": \"0.1.0\", \"device\": true}"
+      },
+      {
+        "group": 4,
+        "name": "c2: the text encoder on the core as well: no component left in the worker, every one native",
+        "ok": true,
+        "detail": "{\"transformer\": \"native\", \"text_embedding_projection\": \"native\", \"video_connector\": \"native\", \"audio_connector\": \"native\", \"spatial_upscaler\": \"native\", \"video_vae\": \"native\", \"audio_vae\": \"native\", \"vocoder\": \"native\", \"text_encoder\": \"native\"}"
+      },
+      {
+        "group": 4,
+        "name": "c2: stamped at or above the minimum",
+        "ok": true,
+        "detail": "e2e_verified"
+      },
+      {
+        "group": 4,
+        "name": "c2: the clip is the baseline's geometry, frames, codec and audio",
+        "ok": true,
+        "detail": "832x512 65f h264+aac 129120 samples"
+      },
+      {
+        "group": 4,
+        "name": "c2: the stage-2 token count is the workload's and inside the ceiling",
+        "ok": true,
+        "detail": "3744 tokens"
+      },
+      {
+        "group": 4,
+        "name": "c2: the clip is on disk, whole, the size the result says and the digest the record says",
+        "ok": true,
+        "detail": "592735 bytes"
+      },
+      {
+        "group": 4,
+        "name": "c2: the file decodes without an error, with the baseline's video (h264, size, frames) and audio (aac, rate) streams",
+        "ok": true,
+        "detail": "decode exit 0 ''; video {'codec_name': 'h264', 'codec_type': 'video', 'width': 832, 'height': 512, 'duration': '2.708333', 'nb_frames': '65'}; audio {'codec_name': 'aac', 'codec_type': 'audio', 'sample_rate': '48000', 'channels': 2, 'duration': '2.690000', 'nb_frames': '128'}"
+      },
+      {
+        "group": 4,
+        "name": "c3: ran on the zethus core, native, for ltx25_distilled, on the CUDA device",
+        "ok": true,
+        "detail": "native / zethus-core / {\"name\": \"cuda\", \"vendor\": \"nvidia\", \"version\": \"0.1.0\", \"device\": true}"
+      },
+      {
+        "group": 4,
+        "name": "c3: the text encoder on the core as well: no component left in the worker, every one native",
+        "ok": true,
+        "detail": "{\"transformer\": \"native\", \"text_embedding_projection\": \"native\", \"video_connector\": \"native\", \"audio_connector\": \"native\", \"spatial_upscaler\": \"native\", \"video_vae\": \"native\", \"audio_vae\": \"native\", \"vocoder\": \"native\", \"text_encoder\": \"native\"}"
+      },
+      {
+        "group": 4,
+        "name": "c3: stamped at or above the minimum",
+        "ok": true,
+        "detail": "e2e_verified"
+      },
+      {
+        "group": 4,
+        "name": "c3: the clip is the baseline's geometry, frames, codec and audio",
+        "ok": true,
+        "detail": "832x512 65f h264+aac 129120 samples"
+      },
+      {
+        "group": 4,
+        "name": "c3: the stage-2 token count is the workload's and inside the ceiling",
+        "ok": true,
+        "detail": "3744 tokens"
+      },
+      {
+        "group": 4,
+        "name": "c3: the clip is on disk, whole, the size the result says and the digest the record says",
+        "ok": true,
+        "detail": "996699 bytes"
+      },
+      {
+        "group": 4,
+        "name": "c3: the file decodes without an error, with the baseline's video (h264, size, frames) and audio (aac, rate) streams",
+        "ok": true,
+        "detail": "decode exit 0 ''; video {'codec_name': 'h264', 'codec_type': 'video', 'width': 832, 'height': 512, 'duration': '2.708333', 'nb_frames': '65'}; audio {'codec_name': 'aac', 'codec_type': 'audio', 'sample_rate': '48000', 'channels': 2, 'duration': '2.690000', 'nb_frames': '128'}"
+      },
+      {
+        "group": 4,
+        "name": "c5: ran on the zethus core, native, for ltx25_distilled, on the CUDA device",
+        "ok": true,
+        "detail": "native / zethus-core / {\"name\": \"cuda\", \"vendor\": \"nvidia\", \"version\": \"0.1.0\", \"device\": true}"
+      },
+      {
+        "group": 4,
+        "name": "c5: the text encoder on the core as well: no component left in the worker, every one native",
+        "ok": true,
+        "detail": "{\"transformer\": \"native\", \"text_embedding_projection\": \"native\", \"video_connector\": \"native\", \"audio_connector\": \"native\", \"spatial_upscaler\": \"native\", \"video_vae\": \"native\", \"audio_vae\": \"native\", \"vocoder\": \"native\", \"text_encoder\": \"native\"}"
+      },
+      {
+        "group": 4,
+        "name": "c5: stamped at or above the minimum",
+        "ok": true,
+        "detail": "e2e_verified"
+      },
+      {
+        "group": 4,
+        "name": "c5: the clip is the baseline's geometry, frames, codec and audio",
+        "ok": true,
+        "detail": "832x512 65f h264+aac 129120 samples"
+      },
+      {
+        "group": 4,
+        "name": "c5: the stage-2 token count is the workload's and inside the ceiling",
+        "ok": true,
+        "detail": "3744 tokens"
+      },
+      {
+        "group": 4,
+        "name": "c5: the clip is on disk, whole, the size the result says and the digest the record says",
+        "ok": true,
+        "detail": "592735 bytes"
+      },
+      {
+        "group": 4,
+        "name": "c5: the file decodes without an error, with the baseline's video (h264, size, frames) and audio (aac, rate) streams",
+        "ok": true,
+        "detail": "decode exit 0 ''; video {'codec_name': 'h264', 'codec_type': 'video', 'width': 832, 'height': 512, 'duration': '2.708333', 'nb_frames': '65'}; audio {'codec_name': 'aac', 'codec_type': 'audio', 'sample_rate': '48000', 'channels': 2, 'duration': '2.690000', 'nb_frames': '128'}"
+      },
+      {
+        "group": 4,
+        "name": "c6: ran on the zethus core, native, for ltx25_distilled, on the CUDA device",
+        "ok": true,
+        "detail": "native / zethus-core / {\"name\": \"cuda\", \"vendor\": \"nvidia\", \"version\": \"0.1.0\", \"device\": true}"
+      },
+      {
+        "group": 4,
+        "name": "c6: the text encoder on the core as well: no component left in the worker, every one native",
+        "ok": true,
+        "detail": "{\"transformer\": \"native\", \"text_embedding_projection\": \"native\", \"video_connector\": \"native\", \"audio_connector\": \"native\", \"spatial_upscaler\": \"native\", \"video_vae\": \"native\", \"audio_vae\": \"native\", \"vocoder\": \"native\", \"text_encoder\": \"native\"}"
+      },
+      {
+        "group": 4,
+        "name": "c6: stamped at or above the minimum",
+        "ok": true,
+        "detail": "e2e_verified"
+      },
+      {
+        "group": 4,
+        "name": "c6: the clip is the baseline's geometry, frames, codec and audio",
+        "ok": true,
+        "detail": "832x512 65f h264+aac 129120 samples"
+      },
+      {
+        "group": 4,
+        "name": "c6: the stage-2 token count is the workload's and inside the ceiling",
+        "ok": true,
+        "detail": "3744 tokens"
+      },
+      {
+        "group": 4,
+        "name": "c6: the clip is on disk, whole, the size the result says and the digest the record says",
+        "ok": true,
+        "detail": "612128 bytes"
+      },
+      {
+        "group": 4,
+        "name": "c6: the file decodes without an error, with the baseline's video (h264, size, frames) and audio (aac, rate) streams",
+        "ok": true,
+        "detail": "decode exit 0 ''; video {'codec_name': 'h264', 'codec_type': 'video', 'width': 832, 'height': 512, 'duration': '2.708333', 'nb_frames': '65'}; audio {'codec_name': 'aac', 'codec_type': 'audio', 'sample_rate': '48000', 'channels': 2, 'duration': '2.690000', 'nb_frames': '128'}"
+      },
+      {
+        "group": 4,
+        "name": "c7: ran on the zethus core, native, for ltx25_distilled, on the CUDA device",
+        "ok": true,
+        "detail": "native / zethus-core / {\"name\": \"cuda\", \"vendor\": \"nvidia\", \"version\": \"0.1.0\", \"device\": true}"
+      },
+      {
+        "group": 4,
+        "name": "c7: the text encoder on the core as well: no component left in the worker, every one native",
+        "ok": true,
+        "detail": "{\"transformer\": \"native\", \"text_embedding_projection\": \"native\", \"video_connector\": \"native\", \"audio_connector\": \"native\", \"spatial_upscaler\": \"native\", \"video_vae\": \"native\", \"audio_vae\": \"native\", \"vocoder\": \"native\", \"text_encoder\": \"native\"}"
+      },
+      {
+        "group": 4,
+        "name": "c7: stamped at or above the minimum",
+        "ok": true,
+        "detail": "e2e_verified"
+      },
+      {
+        "group": 4,
+        "name": "c7: the clip is the baseline's geometry, frames, codec and audio",
+        "ok": true,
+        "detail": "832x512 121f h264+aac 240480 samples"
+      },
+      {
+        "group": 4,
+        "name": "c7: the stage-2 token count is the workload's and inside the ceiling",
+        "ok": true,
+        "detail": "6656 tokens"
+      },
+      {
+        "group": 4,
+        "name": "c7: the clip is on disk, whole, the size the result says and the digest the record says",
+        "ok": true,
+        "detail": "1325192 bytes"
+      },
+      {
+        "group": 4,
+        "name": "c7: the file decodes without an error, with the baseline's video (h264, size, frames) and audio (aac, rate) streams",
+        "ok": true,
+        "detail": "decode exit 0 ''; video {'codec_name': 'h264', 'codec_type': 'video', 'width': 832, 'height': 512, 'duration': '5.041667', 'nb_frames': '121'}; audio {'codec_name': 'aac', 'codec_type': 'audio', 'sample_rate': '48000', 'channels': 2, 'duration': '5.010000', 'nb_frames': '236'}"
+      },
+      {
+        "group": 4,
+        "name": "c8: ran on the zethus core, native, for ltx25_distilled, on the CUDA device",
+        "ok": true,
+        "detail": "native / zethus-core / {\"name\": \"cuda\", \"vendor\": \"nvidia\", \"version\": \"0.1.0\", \"device\": true}"
+      },
+      {
+        "group": 4,
+        "name": "c8: the text encoder on the core as well: no component left in the worker, every one native",
+        "ok": true,
+        "detail": "{\"transformer\": \"native\", \"text_embedding_projection\": \"native\", \"video_connector\": \"native\", \"audio_connector\": \"native\", \"spatial_upscaler\": \"native\", \"video_vae\": \"native\", \"audio_vae\": \"native\", \"vocoder\": \"native\", \"text_encoder\": \"native\"}"
+      },
+      {
+        "group": 4,
+        "name": "c8: stamped at or above the minimum",
+        "ok": true,
+        "detail": "e2e_verified"
+      },
+      {
+        "group": 4,
+        "name": "c8: the clip is the baseline's geometry, frames, codec and audio",
+        "ok": true,
+        "detail": "832x512 361f h264+aac 720480 samples"
+      },
+      {
+        "group": 4,
+        "name": "c8: the stage-2 token count is the workload's and inside the ceiling",
+        "ok": true,
+        "detail": "19136 tokens"
+      },
+      {
+        "group": 4,
+        "name": "c8: the clip is on disk, whole, the size the result says and the digest the record says",
+        "ok": true,
+        "detail": "3584813 bytes"
+      },
+      {
+        "group": 4,
+        "name": "c8: the file decodes without an error, with the baseline's video (h264, size, frames) and audio (aac, rate) streams",
+        "ok": true,
+        "detail": "decode exit 0 ''; video {'codec_name': 'h264', 'codec_type': 'video', 'width': 832, 'height': 512, 'duration': '15.041667', 'nb_frames': '361'}; audio {'codec_name': 'aac', 'codec_type': 'audio', 'sample_rate': '48000', 'channels': 2, 'duration': '15.010000', 'nb_frames': '705'}"
+      },
+      {
+        "group": 4,
+        "name": "c9: ran on the zethus core, native, for ltx25_distilled, on the CUDA device",
+        "ok": true,
+        "detail": "native / zethus-core / {\"name\": \"cuda\", \"vendor\": \"nvidia\", \"version\": \"0.1.0\", \"device\": true}"
+      },
+      {
+        "group": 4,
+        "name": "c9: the text encoder on the core as well: no component left in the worker, every one native",
+        "ok": true,
+        "detail": "{\"transformer\": \"native\", \"text_embedding_projection\": \"native\", \"video_connector\": \"native\", \"audio_connector\": \"native\", \"spatial_upscaler\": \"native\", \"video_vae\": \"native\", \"audio_vae\": \"native\", \"vocoder\": \"native\", \"text_encoder\": \"native\"}"
+      },
+      {
+        "group": 4,
+        "name": "c9: stamped at or above the minimum",
+        "ok": true,
+        "detail": "e2e_verified"
+      },
+      {
+        "group": 4,
+        "name": "c9: the clip is the baseline's geometry, frames, codec and audio",
+        "ok": true,
+        "detail": "832x512 481f h264+aac 960480 samples"
+      },
+      {
+        "group": 4,
+        "name": "c9: the stage-2 token count is the workload's and inside the ceiling",
+        "ok": true,
+        "detail": "25376 tokens"
+      },
+      {
+        "group": 4,
+        "name": "c9: the clip is on disk, whole, the size the result says and the digest the record says",
+        "ok": true,
+        "detail": "4433241 bytes"
+      },
+      {
+        "group": 4,
+        "name": "c9: the file decodes without an error, with the baseline's video (h264, size, frames) and audio (aac, rate) streams",
+        "ok": true,
+        "detail": "decode exit 0 ''; video {'codec_name': 'h264', 'codec_type': 'video', 'width': 832, 'height': 512, 'duration': '20.041667', 'nb_frames': '481'}; audio {'codec_name': 'aac', 'codec_type': 'audio', 'sample_rate': '48000', 'channels': 2, 'duration': '20.010000', 'nb_frames': '939'}"
+      },
+      {
+        "group": 4,
+        "name": "the worker reported an NVIDIA CUDA card, and the cell the gateway's own function derives from its report is this cell",
+        "ok": true,
+        "detail": "derived linux+sm120+single from {\"vendor\": \"NVIDIA\", \"backend\": \"cuda\", \"device\": \"NVIDIA GeForce RTX 5070 Ti\", \"total_vram_mb\": 15833.4, \"vram_cap_mb\":"
+      },
+      {
+        "group": 4,
+        "name": "the gateway saw a connected core, advertising the family, after every job (its probe's sessions closed)",
+        "ok": true,
+        "detail": "[True, True, True, True, True, True, True, True, True]"
+      },
+      {
+        "group": 5,
+        "name": "c1: the text came from the core's own encoder, not from a staged file or the cache",
+        "ok": true,
+        "detail": "{\"source\": \"core_gemma4\", \"text_stage\": \"core_gemma4\", \"staging keys\": [\"camera_motion\", \"encoded_prompt\", \"encoder_checkpoint\", \"family\", \"prompt\", \"text_stage\", \"token_ids_sha256\", \"tokens\"]}"
+      },
+      {
+        "group": 5,
+        "name": "c1: the states are finite, and the rows the encoder ran are the prompt's tokens the gateway counted and the core logged",
+        "ok": true,
+        "detail": "states {\"shape\": [1024, 3840, 49], \"staged_rows\": 25, \"all_finite\": true, \"abs_max\": 3008}, encoder 25, gateway 25, core log 25"
+      },
+      {
+        "group": 5,
+        "name": "c1: one prompt: the gateway's receipt, the core's receipt and log and the direct drive's give the same ids digest and count",
+        "ok": true,
+        "detail": "gateway ad3a416b6bce, core ad3a416b6bce, log ad3a416b6bce, reference ad3a416b6bce (25 ids)"
+      },
+      {
+        "group": 5,
+        "name": "c1: the core's stopwatch saw an encode: weights read and uploaded, layers run, the stage's total holding both",
+        "ok": true,
+        "detail": "{\"encoder_ms\": 2142.252, \"encoder_made_ms\": 1.396, \"encoder_load_ms\": 1180.732, \"encoder_run_ms\": 680.635}"
+      },
+      {
+        "group": 5,
+        "name": "c1: the receipt's phases hold the stage: phase core_text is its time, timing.prestage_ms is core_text + cold_load + text_encode, and the job's wall holds the stage and the pipeline",
+        "ok": true,
+        "detail": "core_text 2142.252, encoder_ms 2142.252, prestage 6275.894 vs 6275.9, wall 40.66 s vs end_to_end 27372.653 + stage"
+      },
+      {
+        "group": 5,
+        "name": "c1: the gateway tokenised the prompt itself (no worker encode ran)",
+        "ok": true,
+        "detail": "{\"first_frame_encode_ms\": 9608.4, \"first_frame_write_ms\": 0.4, \"flush_ms\": 148.2, \"tokenize_ms\": 791.8}"
+      },
+      {
+        "group": 5,
+        "name": "c2: the text came from the core's own encoder, not from a staged file or the cache",
+        "ok": true,
+        "detail": "{\"source\": \"core_gemma4\", \"text_stage\": \"core_gemma4\", \"staging keys\": [\"camera_motion\", \"encoded_prompt\", \"encoder_checkpoint\", \"family\", \"prompt\", \"text_stage\", \"token_ids_sha256\", \"tokens\"]}"
+      },
+      {
+        "group": 5,
+        "name": "c2: the states are finite, and the rows the encoder ran are the prompt's tokens the gateway counted and the core logged",
+        "ok": true,
+        "detail": "states {\"shape\": [1024, 3840, 49], \"staged_rows\": 25, \"all_finite\": true, \"abs_max\": 3008}, encoder 25, gateway 25, core log 25"
+      },
+      {
+        "group": 5,
+        "name": "c2: one prompt: the gateway's receipt, the core's receipt and log and the direct drive's give the same ids digest and count",
+        "ok": true,
+        "detail": "gateway ad3a416b6bce, core ad3a416b6bce, log ad3a416b6bce, reference ad3a416b6bce (25 ids)"
+      },
+      {
+        "group": 5,
+        "name": "c2: the core's stopwatch saw an encode: weights read and uploaded, layers run, the stage's total holding both",
+        "ok": true,
+        "detail": "{\"encoder_ms\": 3482.981, \"encoder_made_ms\": 1.976, \"encoder_load_ms\": 3136.942, \"encoder_run_ms\": 64.984}"
+      },
+      {
+        "group": 5,
+        "name": "c2: the receipt's phases hold the stage: phase core_text is its time, timing.prestage_ms is core_text + cold_load + text_encode, and the job's wall holds the stage and the pipeline",
+        "ok": true,
+        "detail": "core_text 3482.981, encoder_ms 3482.981, prestage 7252.655 vs 7252.7, wall 26.1 s vs end_to_end 21738.249 + stage"
+      },
+      {
+        "group": 5,
+        "name": "c2: the gateway tokenised the prompt itself (no worker encode ran)",
+        "ok": true,
+        "detail": "{\"flush_ms\": 112.6, \"tokenize_ms\": 0.5}"
+      },
+      {
+        "group": 5,
+        "name": "c3: the text came from the core's own encoder, not from a staged file or the cache",
+        "ok": true,
+        "detail": "{\"source\": \"core_gemma4\", \"text_stage\": \"core_gemma4\", \"staging keys\": [\"camera_motion\", \"encoded_prompt\", \"encoder_checkpoint\", \"family\", \"prompt\", \"text_stage\", \"token_ids_sha256\", \"tokens\"]}"
+      },
+      {
+        "group": 5,
+        "name": "c3: the states are finite, and the rows the encoder ran are the prompt's tokens the gateway counted and the core logged",
+        "ok": true,
+        "detail": "states {\"shape\": [1024, 3840, 49], \"staged_rows\": 25, \"all_finite\": true, \"abs_max\": 3008}, encoder 25, gateway 25, core log 25"
+      },
+      {
+        "group": 5,
+        "name": "c3: one prompt: the gateway's receipt, the core's receipt and log and the direct drive's give the same ids digest and count",
+        "ok": true,
+        "detail": "gateway ad3a416b6bce, core ad3a416b6bce, log ad3a416b6bce, reference ad3a416b6bce (25 ids)"
+      },
+      {
+        "group": 5,
+        "name": "c3: the core's stopwatch saw an encode: weights read and uploaded, layers run, the stage's total holding both",
+        "ok": true,
+        "detail": "{\"encoder_ms\": 1244.076, \"encoder_made_ms\": 1.607, \"encoder_load_ms\": 905.931, \"encoder_run_ms\": 59.742}"
+      },
+      {
+        "group": 5,
+        "name": "c3: the receipt's phases hold the stage: phase core_text is its time, timing.prestage_ms is core_text + cold_load + text_encode, and the job's wall holds the stage and the pipeline",
+        "ok": true,
+        "detail": "core_text 1244.076, encoder_ms 1244.076, prestage 4147.926 vs 4147.9, wall 29.53 s vs end_to_end 20184.307 + stage"
+      },
+      {
+        "group": 5,
+        "name": "c3: the gateway tokenised the prompt itself (no worker encode ran)",
+        "ok": true,
+        "detail": "{\"flush_ms\": 92.1, \"last_frame_encode_ms\": 7206.4, \"last_frame_write_ms\": 0.5, \"tokenize_ms\": 0.5}"
+      },
+      {
+        "group": 5,
+        "name": "c5: the text came from the core's own encoder, not from a staged file or the cache",
+        "ok": true,
+        "detail": "{\"source\": \"core_gemma4\", \"text_stage\": \"core_gemma4\", \"staging keys\": [\"camera_motion\", \"encoded_prompt\", \"encoder_checkpoint\", \"family\", \"prompt\", \"text_stage\", \"token_ids_sha256\", \"tokens\"]}"
+      },
+      {
+        "group": 5,
+        "name": "c5: the states are finite, and the rows the encoder ran are the prompt's tokens the gateway counted and the core logged",
+        "ok": true,
+        "detail": "states {\"shape\": [1024, 3840, 49], \"staged_rows\": 25, \"all_finite\": true, \"abs_max\": 3008}, encoder 25, gateway 25, core log 25"
+      },
+      {
+        "group": 5,
+        "name": "c5: one prompt: the gateway's receipt, the core's receipt and log and the direct drive's give the same ids digest and count",
+        "ok": true,
+        "detail": "gateway ad3a416b6bce, core ad3a416b6bce, log ad3a416b6bce, reference ad3a416b6bce (25 ids)"
+      },
+      {
+        "group": 5,
+        "name": "c5: the core's stopwatch saw an encode: weights read and uploaded, layers run, the stage's total holding both",
+        "ok": true,
+        "detail": "{\"encoder_ms\": 1175.583, \"encoder_made_ms\": 1.424, \"encoder_load_ms\": 847.809, \"encoder_run_ms\": 59.937}"
+      },
+      {
+        "group": 5,
+        "name": "c5: the receipt's phases hold the stage: phase core_text is its time, timing.prestage_ms is core_text + cold_load + text_encode, and the job's wall holds the stage and the pipeline",
+        "ok": true,
+        "detail": "core_text 1175.583, encoder_ms 1175.583, prestage 4020.117 vs 4020.1, wall 21.45 s vs end_to_end 19318.309 + stage"
+      },
+      {
+        "group": 5,
+        "name": "c5: the gateway tokenised the prompt itself (no worker encode ran)",
+        "ok": true,
+        "detail": "{\"flush_ms\": 104.7, \"tokenize_ms\": 0.5}"
+      },
+      {
+        "group": 5,
+        "name": "c6: the text came from the core's own encoder, not from a staged file or the cache",
+        "ok": true,
+        "detail": "{\"source\": \"core_gemma4\", \"text_stage\": \"core_gemma4\", \"staging keys\": [\"camera_motion\", \"encoded_prompt\", \"encoder_checkpoint\", \"family\", \"prompt\", \"text_stage\", \"token_ids_sha256\", \"tokens\"]}"
+      },
+      {
+        "group": 5,
+        "name": "c6: the states are finite, and the rows the encoder ran are the prompt's tokens the gateway counted and the core logged",
+        "ok": true,
+        "detail": "states {\"shape\": [1024, 3840, 49], \"staged_rows\": 25, \"all_finite\": true, \"abs_max\": 3008}, encoder 25, gateway 25, core log 25"
+      },
+      {
+        "group": 5,
+        "name": "c6: one prompt: the gateway's receipt, the core's receipt and log and the direct drive's give the same ids digest and count",
+        "ok": true,
+        "detail": "gateway ad3a416b6bce, core ad3a416b6bce, log ad3a416b6bce, reference ad3a416b6bce (25 ids)"
+      },
+      {
+        "group": 5,
+        "name": "c6: the core's stopwatch saw an encode: weights read and uploaded, layers run, the stage's total holding both",
+        "ok": true,
+        "detail": "{\"encoder_ms\": 1170.356, \"encoder_made_ms\": 1.414, \"encoder_load_ms\": 844.798, \"encoder_run_ms\": 60.327}"
+      },
+      {
+        "group": 5,
+        "name": "c6: the receipt's phases hold the stage: phase core_text is its time, timing.prestage_ms is core_text + cold_load + text_encode, and the job's wall holds the stage and the pipeline",
+        "ok": true,
+        "detail": "core_text 1170.356, encoder_ms 1170.356, prestage 3991.533 vs 3991.5, wall 21.72 s vs end_to_end 19680.914 + stage"
+      },
+      {
+        "group": 5,
+        "name": "c6: the gateway tokenised the prompt itself (no worker encode ran)",
+        "ok": true,
+        "detail": "{\"flush_ms\": 91.8, \"tokenize_ms\": 0.4}"
+      },
+      {
+        "group": 5,
+        "name": "c7: the text came from the core's own encoder, not from a staged file or the cache",
+        "ok": true,
+        "detail": "{\"source\": \"core_gemma4\", \"text_stage\": \"core_gemma4\", \"staging keys\": [\"camera_motion\", \"encoded_prompt\", \"encoder_checkpoint\", \"family\", \"prompt\", \"text_stage\", \"token_ids_sha256\", \"tokens\"]}"
+      },
+      {
+        "group": 5,
+        "name": "c7: the states are finite, and the rows the encoder ran are the prompt's tokens the gateway counted and the core logged",
+        "ok": true,
+        "detail": "states {\"shape\": [1024, 3840, 49], \"staged_rows\": 25, \"all_finite\": true, \"abs_max\": 3008}, encoder 25, gateway 25, core log 25"
+      },
+      {
+        "group": 5,
+        "name": "c7: one prompt: the gateway's receipt, the core's receipt and log and the direct drive's give the same ids digest and count",
+        "ok": true,
+        "detail": "gateway ad3a416b6bce, core ad3a416b6bce, log ad3a416b6bce, reference ad3a416b6bce (25 ids)"
+      },
+      {
+        "group": 5,
+        "name": "c7: the core's stopwatch saw an encode: weights read and uploaded, layers run, the stage's total holding both",
+        "ok": true,
+        "detail": "{\"encoder_ms\": 1174.017, \"encoder_made_ms\": 1.36, \"encoder_load_ms\": 843.446, \"encoder_run_ms\": 60.102}"
+      },
+      {
+        "group": 5,
+        "name": "c7: the receipt's phases hold the stage: phase core_text is its time, timing.prestage_ms is core_text + cold_load + text_encode, and the job's wall holds the stage and the pipeline",
+        "ok": true,
+        "detail": "core_text 1174.017, encoder_ms 1174.017, prestage 3990.07 vs 3990.1, wall 25.61 s vs end_to_end 23542.465 + stage"
+      },
+      {
+        "group": 5,
+        "name": "c7: the gateway tokenised the prompt itself (no worker encode ran)",
+        "ok": true,
+        "detail": "{\"flush_ms\": 90.2, \"tokenize_ms\": 0.4}"
+      },
+      {
+        "group": 5,
+        "name": "c8: the text came from the core's own encoder, not from a staged file or the cache",
+        "ok": true,
+        "detail": "{\"source\": \"core_gemma4\", \"text_stage\": \"core_gemma4\", \"staging keys\": [\"camera_motion\", \"encoded_prompt\", \"encoder_checkpoint\", \"family\", \"prompt\", \"text_stage\", \"token_ids_sha256\", \"tokens\"]}"
+      },
+      {
+        "group": 5,
+        "name": "c8: the states are finite, and the rows the encoder ran are the prompt's tokens the gateway counted and the core logged",
+        "ok": true,
+        "detail": "states {\"shape\": [1024, 3840, 49], \"staged_rows\": 25, \"all_finite\": true, \"abs_max\": 3008}, encoder 25, gateway 25, core log 25"
+      },
+      {
+        "group": 5,
+        "name": "c8: one prompt: the gateway's receipt, the core's receipt and log and the direct drive's give the same ids digest and count",
+        "ok": true,
+        "detail": "gateway ad3a416b6bce, core ad3a416b6bce, log ad3a416b6bce, reference ad3a416b6bce (25 ids)"
+      },
+      {
+        "group": 5,
+        "name": "c8: the core's stopwatch saw an encode: weights read and uploaded, layers run, the stage's total holding both",
+        "ok": true,
+        "detail": "{\"encoder_ms\": 1182.608, \"encoder_made_ms\": 1.368, \"encoder_load_ms\": 846.336, \"encoder_run_ms\": 60.602}"
+      },
+      {
+        "group": 5,
+        "name": "c8: the receipt's phases hold the stage: phase core_text is its time, timing.prestage_ms is core_text + cold_load + text_encode, and the job's wall holds the stage and the pipeline",
+        "ok": true,
+        "detail": "core_text 1182.608, encoder_ms 1182.608, prestage 4038.145 vs 4038.1, wall 54.52 s vs end_to_end 52342.416 + stage"
+      },
+      {
+        "group": 5,
+        "name": "c8: the gateway tokenised the prompt itself (no worker encode ran)",
+        "ok": true,
+        "detail": "{\"flush_ms\": 99.5, \"tokenize_ms\": 0.4}"
+      },
+      {
+        "group": 5,
+        "name": "c9: the text came from the core's own encoder, not from a staged file or the cache",
+        "ok": true,
+        "detail": "{\"source\": \"core_gemma4\", \"text_stage\": \"core_gemma4\", \"staging keys\": [\"camera_motion\", \"encoded_prompt\", \"encoder_checkpoint\", \"family\", \"prompt\", \"text_stage\", \"token_ids_sha256\", \"tokens\"]}"
+      },
+      {
+        "group": 5,
+        "name": "c9: the states are finite, and the rows the encoder ran are the prompt's tokens the gateway counted and the core logged",
+        "ok": true,
+        "detail": "states {\"shape\": [1024, 3840, 49], \"staged_rows\": 25, \"all_finite\": true, \"abs_max\": 3008}, encoder 25, gateway 25, core log 25"
+      },
+      {
+        "group": 5,
+        "name": "c9: one prompt: the gateway's receipt, the core's receipt and log and the direct drive's give the same ids digest and count",
+        "ok": true,
+        "detail": "gateway ad3a416b6bce, core ad3a416b6bce, log ad3a416b6bce, reference ad3a416b6bce (25 ids)"
+      },
+      {
+        "group": 5,
+        "name": "c9: the core's stopwatch saw an encode: weights read and uploaded, layers run, the stage's total holding both",
+        "ok": true,
+        "detail": "{\"encoder_ms\": 1196.06, \"encoder_made_ms\": 1.349, \"encoder_load_ms\": 848.128, \"encoder_run_ms\": 61.24}"
+      },
+      {
+        "group": 5,
+        "name": "c9: the receipt's phases hold the stage: phase core_text is its time, timing.prestage_ms is core_text + cold_load + text_encode, and the job's wall holds the stage and the pipeline",
+        "ok": true,
+        "detail": "core_text 1196.06, encoder_ms 1196.06, prestage 4117.386 vs 4117.4, wall 73.19 s vs end_to_end 70993.897 + stage"
+      },
+      {
+        "group": 5,
+        "name": "c9: the gateway tokenised the prompt itself (no worker encode ran)",
+        "ok": true,
+        "detail": "{\"flush_ms\": 91.4, \"tokenize_ms\": 0.5}"
+      },
+      {
+        "group": 5,
+        "name": "the session started from an empty text cache for the family, and this route left it empty (the core's text stage has no cache)",
+        "ok": true,
+        "detail": "purged [], entries after []"
+      },
+      {
+        "group": 5,
+        "name": "every workload's reference was conditioned on the same prompt's ids (the baseline has one prompt)",
+        "ok": true,
+        "detail": "['ad3a416b6bce1f601e4a061318eeeeb859d41384f4d39e1c26bd63d32bb4ff63']"
+      },
+      {
+        "group": 6,
+        "name": "c1 stage1: on disk, the digest the result says, F32, finite, not all zero, the extents the result says",
+        "ok": true,
+        "detail": "e65548f2bc70 "
+      },
+      {
+        "group": 6,
+        "name": "c1 stage2: on disk, the digest the result says, F32, finite, not all zero, the extents the result says",
+        "ok": true,
+        "detail": "00ca8efc714a "
+      },
+      {
+        "group": 6,
+        "name": "c2 stage1: on disk, the digest the result says, F32, finite, not all zero, the extents the result says",
+        "ok": true,
+        "detail": "e65548f2bc70 "
+      },
+      {
+        "group": 6,
+        "name": "c2 stage2: on disk, the digest the result says, F32, finite, not all zero, the extents the result says",
+        "ok": true,
+        "detail": "00ca8efc714a "
+      },
+      {
+        "group": 6,
+        "name": "c5 stage1: on disk, the digest the result says, F32, finite, not all zero, the extents the result says",
+        "ok": true,
+        "detail": "e65548f2bc70 "
+      },
+      {
+        "group": 6,
+        "name": "c5 stage2: on disk, the digest the result says, F32, finite, not all zero, the extents the result says",
+        "ok": true,
+        "detail": "00ca8efc714a "
+      },
+      {
+        "group": 6,
+        "name": "'first': every completion left byte-identical stage latents and a byte-identical clip",
+        "ok": true,
+        "detail": "{'stage1': 1, 'stage2': 1, 'clip': 1} over ['c1', 'c2', 'c5']"
+      },
+      {
+        "group": 6,
+        "name": "'first': the stage latents are the direct-drive reference's bytes",
+        "ok": true,
+        "detail": "e65548f2bc70/00ca8efc714a vs ['e65548f2bc70']/['00ca8efc714a']"
+      },
+      {
+        "group": 6,
+        "name": "c3 stage1: on disk, the digest the result says, F32, finite, not all zero, the extents the result says",
+        "ok": true,
+        "detail": "fb5a6131862b "
+      },
+      {
+        "group": 6,
+        "name": "c3 stage2: on disk, the digest the result says, F32, finite, not all zero, the extents the result says",
+        "ok": true,
+        "detail": "7589f7df9b54 "
+      },
+      {
+        "group": 6,
+        "name": "'first_last': every completion left byte-identical stage latents and a byte-identical clip",
+        "ok": true,
+        "detail": "{'stage1': 1, 'stage2': 1, 'clip': 1} over ['c3']"
+      },
+      {
+        "group": 6,
+        "name": "'first_last': the stage latents are the direct-drive reference's bytes",
+        "ok": true,
+        "detail": "fb5a6131862b/7589f7df9b54 vs ['fb5a6131862b']/['7589f7df9b54']"
+      },
+      {
+        "group": 6,
+        "name": "c7 stage1: on disk, the digest the result says, F32, finite, not all zero, the extents the result says",
+        "ok": true,
+        "detail": "0e535f2ff1a7 "
+      },
+      {
+        "group": 6,
+        "name": "c7 stage2: on disk, the digest the result says, F32, finite, not all zero, the extents the result says",
+        "ok": true,
+        "detail": "22149aa0e2fb "
+      },
+      {
+        "group": 6,
+        "name": "'first_long': every completion left byte-identical stage latents and a byte-identical clip",
+        "ok": true,
+        "detail": "{'stage1': 1, 'stage2': 1, 'clip': 1} over ['c7']"
+      },
+      {
+        "group": 6,
+        "name": "'first_long': the stage latents are the direct-drive reference's bytes",
+        "ok": true,
+        "detail": "0e535f2ff1a7/22149aa0e2fb vs ['0e535f2ff1a7']/['22149aa0e2fb']"
+      },
+      {
+        "group": 6,
+        "name": "c8 stage1: on disk, the digest the result says, F32, finite, not all zero, the extents the result says",
+        "ok": true,
+        "detail": "9bc914397ed7 "
+      },
+      {
+        "group": 6,
+        "name": "c8 stage2: on disk, the digest the result says, F32, finite, not all zero, the extents the result says",
+        "ok": true,
+        "detail": "8e20a0a69adb "
+      },
+      {
+        "group": 6,
+        "name": "'first_xl': every completion left byte-identical stage latents and a byte-identical clip",
+        "ok": true,
+        "detail": "{'stage1': 1, 'stage2': 1, 'clip': 1} over ['c8']"
+      },
+      {
+        "group": 6,
+        "name": "'first_xl': the stage latents are the direct-drive reference's bytes",
+        "ok": true,
+        "detail": "9bc914397ed7/8e20a0a69adb vs ['9bc914397ed7']/['8e20a0a69adb']"
+      },
+      {
+        "group": 6,
+        "name": "c9 stage1: on disk, the digest the result says, F32, finite, not all zero, the extents the result says",
+        "ok": true,
+        "detail": "1f9decbc00ee "
+      },
+      {
+        "group": 6,
+        "name": "c9 stage2: on disk, the digest the result says, F32, finite, not all zero, the extents the result says",
+        "ok": true,
+        "detail": "aa4f528b201f "
+      },
+      {
+        "group": 6,
+        "name": "'first_xxl': every completion left byte-identical stage latents and a byte-identical clip",
+        "ok": true,
+        "detail": "{'stage1': 1, 'stage2': 1, 'clip': 1} over ['c9']"
+      },
+      {
+        "group": 6,
+        "name": "'first_xxl': the stage latents are the direct-drive reference's bytes",
+        "ok": true,
+        "detail": "1f9decbc00ee/aa4f528b201f vs ['1f9decbc00ee']/['aa4f528b201f']"
+      },
+      {
+        "group": 6,
+        "name": "c6 stage1: on disk, the digest the result says, F32, finite, not all zero, the extents the result says",
+        "ok": true,
+        "detail": "2e0d8d46098a "
+      },
+      {
+        "group": 6,
+        "name": "c6 stage2: on disk, the digest the result says, F32, finite, not all zero, the extents the result says",
+        "ok": true,
+        "detail": "399040e70514 "
+      },
+      {
+        "group": 6,
+        "name": "'last': every completion left byte-identical stage latents and a byte-identical clip",
+        "ok": true,
+        "detail": "{'stage1': 1, 'stage2': 1, 'clip': 1} over ['c6']"
+      },
+      {
+        "group": 6,
+        "name": "'last': the stage latents are the direct-drive reference's bytes",
+        "ok": true,
+        "detail": "2e0d8d46098a/399040e70514 vs ['2e0d8d46098a']/['399040e70514']"
+      },
+      {
+        "group": 6,
+        "name": "c5 (after the cancel) is c1's bytes: latents and clip",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "group": 7,
+        "name": "the worker reported the card's cap, from the card",
+        "ok": true,
+        "detail": "cap 13458.0 MB (card)"
+      },
+      {
+        "group": 7,
+        "name": "the worker's shared-memory limit is 0.0",
+        "ok": true,
+        "detail": "0.0"
+      },
+      {
+        "group": 7,
+        "name": "c1: the core's counted peak is under the cap",
+        "ok": true,
+        "detail": "8408.8 MB of 13458.0"
+      },
+      {
+        "group": 7,
+        "name": "c1: the board's rise during the job is inside the cap, and the board was sampled",
+        "ok": true,
+        "detail": "+8093 MiB over 672 (78 samples)"
+      },
+      {
+        "group": 7,
+        "name": "c1: no violation event, the shared reading 0.0",
+        "ok": true,
+        "detail": "0 violation(s)"
+      },
+      {
+        "group": 7,
+        "name": "c1: the job did not fail",
+        "ok": true,
+        "detail": "job_completed"
+      },
+      {
+        "group": 7,
+        "name": "c2: the core's counted peak is under the cap",
+        "ok": true,
+        "detail": "8416.6 MB of 13458.0"
+      },
+      {
+        "group": 7,
+        "name": "c2: the board's rise during the job is inside the cap, and the board was sampled",
+        "ok": true,
+        "detail": "+7448 MiB over 971 (50 samples)"
+      },
+      {
+        "group": 7,
+        "name": "c2: no violation event, the shared reading 0.0",
+        "ok": true,
+        "detail": "0 violation(s)"
+      },
+      {
+        "group": 7,
+        "name": "c2: the job did not fail",
+        "ok": true,
+        "detail": "job_completed"
+      },
+      {
+        "group": 7,
+        "name": "c3: the core's counted peak is under the cap",
+        "ok": true,
+        "detail": "8517.5 MB of 13458.0"
+      },
+      {
+        "group": 7,
+        "name": "c3: the board's rise during the job is inside the cap, and the board was sampled",
+        "ok": true,
+        "detail": "+6009 MiB over 2543 (57 samples)"
+      },
+      {
+        "group": 7,
+        "name": "c3: no violation event, the shared reading 0.0",
+        "ok": true,
+        "detail": "0 violation(s)"
+      },
+      {
+        "group": 7,
+        "name": "c3: the job did not fail",
+        "ok": true,
+        "detail": "job_completed"
+      },
+      {
+        "group": 7,
+        "name": "c4: the board's rise during the job is inside the cap, and the board was sampled",
+        "ok": true,
+        "detail": "+5284 MiB over 2534 (17 samples)"
+      },
+      {
+        "group": 7,
+        "name": "c4: no violation event, the shared reading 0.0",
+        "ok": true,
+        "detail": "0 violation(s)"
+      },
+      {
+        "group": 7,
+        "name": "c4: the job did not fail",
+        "ok": true,
+        "detail": "job_cancelled"
+      },
+      {
+        "group": 7,
+        "name": "c5: the core's counted peak is under the cap",
+        "ok": true,
+        "detail": "8407.5 MB of 13458.0"
+      },
+      {
+        "group": 7,
+        "name": "c5: the board's rise during the job is inside the cap, and the board was sampled",
+        "ok": true,
+        "detail": "+590 MiB over 7818 (42 samples)"
+      },
+      {
+        "group": 7,
+        "name": "c5: no violation event, the shared reading 0.0",
+        "ok": true,
+        "detail": "0 violation(s)"
+      },
+      {
+        "group": 7,
+        "name": "c5: the job did not fail",
+        "ok": true,
+        "detail": "job_completed"
+      },
+      {
+        "group": 7,
+        "name": "c6: the core's counted peak is under the cap",
+        "ok": true,
+        "detail": "8517.4 MB of 13458.0"
+      },
+      {
+        "group": 7,
+        "name": "c6: the board's rise during the job is inside the cap, and the board was sampled",
+        "ok": true,
+        "detail": "+7850 MiB over 970 (42 samples)"
+      },
+      {
+        "group": 7,
+        "name": "c6: no violation event, the shared reading 0.0",
+        "ok": true,
+        "detail": "0 violation(s)"
+      },
+      {
+        "group": 7,
+        "name": "c6: the job did not fail",
+        "ok": true,
+        "detail": "job_completed"
+      },
+      {
+        "group": 7,
+        "name": "c7: the core's counted peak is under the cap",
+        "ok": true,
+        "detail": "9045.4 MB of 13458.0"
+      },
+      {
+        "group": 7,
+        "name": "c7: the board's rise during the job is inside the cap, and the board was sampled",
+        "ok": true,
+        "detail": "+6564 MiB over 2534 (49 samples)"
+      },
+      {
+        "group": 7,
+        "name": "c7: no violation event, the shared reading 0.0",
+        "ok": true,
+        "detail": "0 violation(s)"
+      },
+      {
+        "group": 7,
+        "name": "c7: the job did not fail",
+        "ok": true,
+        "detail": "job_completed"
+      },
+      {
+        "group": 7,
+        "name": "c8: the core's counted peak is under the cap",
+        "ok": true,
+        "detail": "11193.4 MB of 13458.0"
+      },
+      {
+        "group": 7,
+        "name": "c8: the board's rise during the job is inside the cap, and the board was sampled",
+        "ok": true,
+        "detail": "+10380 MiB over 970 (105 samples)"
+      },
+      {
+        "group": 7,
+        "name": "c8: no violation event, the shared reading 0.0",
+        "ok": true,
+        "detail": "0 violation(s)"
+      },
+      {
+        "group": 7,
+        "name": "c8: the job did not fail",
+        "ok": true,
+        "detail": "job_completed"
+      },
+      {
+        "group": 7,
+        "name": "c9: the core's counted peak is under the cap",
+        "ok": true,
+        "detail": "11163.4 MB of 13458.0"
+      },
+      {
+        "group": 7,
+        "name": "c9: the board's rise during the job is inside the cap, and the board was sampled",
+        "ok": true,
+        "detail": "+10208 MiB over 2532 (141 samples)"
+      },
+      {
+        "group": 7,
+        "name": "c9: no violation event, the shared reading 0.0",
+        "ok": true,
+        "detail": "0 violation(s)"
+      },
+      {
+        "group": 7,
+        "name": "c9: the job did not fail",
+        "ok": true,
+        "detail": "job_completed"
+      },
+      {
+        "group": 7,
+        "name": "the plugin calls no managed-memory, host-registration or host-mapping API (no device buffer can sit in host memory)",
+        "ok": true,
+        "detail": "found []"
+      },
+      {
+        "group": 7,
+        "name": "the plugin's one host allocation is the pinned staging ring of the copy path: default flags, not mapped",
+        "ok": true,
+        "detail": "[{'file': 'native/backends/cuda/src/cuda_context.cpp', 'line': 370, 'flags': 'cudaHostAllocDefault'}]"
+      },
+      {
+        "group": 7,
+        "name": "the card is back within 300 MiB of its starting level after the session",
+        "ok": true,
+        "detail": "442 -> 439 MiB, contexts before [{'pid': 1098090, 'name': '/snap/obsidian/72/app/obsidian --type=gpu-process --no-sandbox --ozone-platform=wayland --render-node-override=/dev/dri/renderD128 --enable-crash-reporter=9b73facf-ae78-4bd2-87ac-ac3d9ff6c1f8?no_channel --user-data-dir=/home/chris/.config/ob"
+      },
+      {
+        "group": 8,
+        "name": "the plan carries a cancel",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "group": 8,
+        "name": "c4: the cancel went out at the requested denoise step and the gateway took it",
+        "ok": true,
+        "detail": "{\"requested_at_step\": 3, \"saw_step\": 3, \"http_status\": 200}"
+      },
+      {
+        "group": 8,
+        "name": "c4: ended cancelled, no clip",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "group": 8,
+        "name": "c4: the gateway's own cancel figure is inside the bound",
+        "ok": true,
+        "detail": "45.8 ms against 250.0"
+      },
+      {
+        "group": 8,
+        "name": "c4: the core's own figure (flag to returned) is inside the bound, and it freed memory",
+        "ok": true,
+        "detail": "flag_to_returned 45.1 ms, freed 6769.6 MB"
+      },
+      {
+        "group": 8,
+        "name": "the card had given the cancelled job's memory back before the job after it began to load its model",
+        "ok": true,
+        "detail": "first reading within 500 MiB of the 903 MiB level the card sat at between jobs at +0.03 s; the next job's cold load began at +1.985 s; readings [[0.03, 970], [0.55, 902], [1.07, 1932], [1.59, 972], [2.1, 1004]]"
+      },
+      {
+        "group": 9,
+        "name": "the core's own log is beside the record",
+        "ok": true,
+        "detail": "/home/chris/wt-zethus-nvidia-tp1-scratch/wt-nvfp4/Temp/linux_cell/20261108-141345/core_stderr.log"
+      },
+      {
+        "group": 9,
+        "name": "the core never held more than 4 control sessions at once, refused none, and none was open at the end (the gateway's probes close their sessions)",
+        "ok": true,
+        "detail": "max open 2, refused 0, open at end 0"
+      },
+      {
+        "group": 9,
+        "name": "c1: a GENERATE line and an exit line of the expected kind",
+        "ok": true,
+        "detail": "completed (wanted completed)"
+      },
+      {
+        "group": 9,
+        "name": "c1: a counted device-memory timeline, ordered, spanning the phases",
+        "ok": true,
+        "detail": "samples 18, peak 7750, phases ['audio_vocoder', 'cold_load', 'denoise', 'end_to_end', 'export', 'text_encode', 'vae_decode']"
+      },
+      {
+        "group": 9,
+        "name": "c2: a GENERATE line and an exit line of the expected kind",
+        "ok": true,
+        "detail": "completed (wanted completed)"
+      },
+      {
+        "group": 9,
+        "name": "c2: a counted device-memory timeline, ordered, spanning the phases",
+        "ok": true,
+        "detail": "samples 18, peak 7750, phases ['audio_vocoder', 'cold_load', 'denoise', 'end_to_end', 'export', 'text_encode', 'vae_decode']"
+      },
+      {
+        "group": 9,
+        "name": "c3: a GENERATE line and an exit line of the expected kind",
+        "ok": true,
+        "detail": "completed (wanted completed)"
+      },
+      {
+        "group": 9,
+        "name": "c3: a counted device-memory timeline, ordered, spanning the phases",
+        "ok": true,
+        "detail": "samples 18, peak 7772.2, phases ['audio_vocoder', 'cold_load', 'denoise', 'end_to_end', 'export', 'text_encode', 'vae_decode']"
+      },
+      {
+        "group": 9,
+        "name": "c4: a GENERATE line and an exit line of the expected kind",
+        "ok": true,
+        "detail": "cancelled (wanted cancelled)"
+      },
+      {
+        "group": 9,
+        "name": "c4: a counted device-memory timeline, ordered, spanning the phases",
+        "ok": true,
+        "detail": "samples 6, peak 6778, phases ['cold_load', 'denoise', 'text_encode']"
+      },
+      {
+        "group": 9,
+        "name": "c5: a GENERATE line and an exit line of the expected kind",
+        "ok": true,
+        "detail": "completed (wanted completed)"
+      },
+      {
+        "group": 9,
+        "name": "c5: a counted device-memory timeline, ordered, spanning the phases",
+        "ok": true,
+        "detail": "samples 18, peak 7750, phases ['audio_vocoder', 'cold_load', 'denoise', 'end_to_end', 'export', 'text_encode', 'vae_decode']"
+      },
+      {
+        "group": 9,
+        "name": "c6: a GENERATE line and an exit line of the expected kind",
+        "ok": true,
+        "detail": "completed (wanted completed)"
+      },
+      {
+        "group": 9,
+        "name": "c6: a counted device-memory timeline, ordered, spanning the phases",
+        "ok": true,
+        "detail": "samples 18, peak 7772, phases ['audio_vocoder', 'cold_load', 'denoise', 'end_to_end', 'export', 'text_encode', 'vae_decode']"
+      },
+      {
+        "group": 9,
+        "name": "c7: a GENERATE line and an exit line of the expected kind",
+        "ok": true,
+        "detail": "completed (wanted completed)"
+      },
+      {
+        "group": 9,
+        "name": "c7: a counted device-memory timeline, ordered, spanning the phases",
+        "ok": true,
+        "detail": "samples 18, peak 8159.4, phases ['audio_vocoder', 'cold_load', 'denoise', 'end_to_end', 'export', 'text_encode', 'vae_decode']"
+      },
+      {
+        "group": 9,
+        "name": "c8: a GENERATE line and an exit line of the expected kind",
+        "ok": true,
+        "detail": "completed (wanted completed)"
+      },
+      {
+        "group": 9,
+        "name": "c8: a counted device-memory timeline, ordered, spanning the phases",
+        "ok": true,
+        "detail": "samples 18, peak 10485.4, phases ['audio_vocoder', 'cold_load', 'denoise', 'end_to_end', 'export', 'text_encode', 'vae_decode']"
+      },
+      {
+        "group": 9,
+        "name": "c9: a GENERATE line and an exit line of the expected kind",
+        "ok": true,
+        "detail": "completed (wanted completed)"
+      },
+      {
+        "group": 9,
+        "name": "c9: a counted device-memory timeline, ordered, spanning the phases",
+        "ok": true,
+        "detail": "samples 18, peak 11711.9, phases ['audio_vocoder', 'cold_load', 'denoise', 'end_to_end', 'export', 'text_encode', 'vae_decode']"
+      },
+      {
+        "group": 11,
+        "name": "the record names the picture cache's entries as they lay on disk after the session",
+        "ok": true,
+        "detail": "{\"family_dir\": \"Temp/ipc_text_cache/ltx25_distilled\", \"entries_after\": [{\"key\": \"5b2f329940df4093\", \"files\": {\"last_frame_latent.safetensors\": {\"bytes\": 266403, \"sha256\": \"be5326aa509ef3059f4aad0a39fe"
+      },
+      {
+        "group": 11,
+        "name": "the baseline sets a PSNR bar for the frame of each picture role it declares (first_frame_psnr_db, last_frame_psnr_db)",
+        "ok": true,
+        "detail": "{\"first_frame_psnr_db\": 30, \"last_frame_psnr_db\": 20, \"psnr_note\": \"PSNR (8-bit rgb, ffmpeg's decode of the clip's frame and of the picture file) between the clip's first or last frame and the picture. What this plan's own clips read on this cell under W8A8 (the rehearsal of the plan, seed 1234): a "
+      },
+      {
+        "group": 11,
+        "name": "'first' first picture: the repository's file is the one the baseline declares (digest, size) and is the served size",
+        "ok": true,
+        "detail": "tools/baselines/pictures/i2v_bicycle_first_832x512.jpg"
+      },
+      {
+        "group": 11,
+        "name": "'first_last' first picture: the repository's file is the one the baseline declares (digest, size) and is the served size",
+        "ok": true,
+        "detail": "tools/baselines/pictures/i2v_bicycle_first_832x512.jpg"
+      },
+      {
+        "group": 11,
+        "name": "'first_last' last picture: the repository's file is the one the baseline declares (digest, size) and is the served size",
+        "ok": true,
+        "detail": "tools/baselines/pictures/i2v_bicycle_last_832x512.jpg"
+      },
+      {
+        "group": 11,
+        "name": "'first_long' first picture: the repository's file is the one the baseline declares (digest, size) and is the served size",
+        "ok": true,
+        "detail": "tools/baselines/pictures/i2v_bicycle_first_832x512.jpg"
+      },
+      {
+        "group": 11,
+        "name": "'first_xl' first picture: the repository's file is the one the baseline declares (digest, size) and is the served size",
+        "ok": true,
+        "detail": "tools/baselines/pictures/i2v_bicycle_first_832x512.jpg"
+      },
+      {
+        "group": 11,
+        "name": "'first_xxl' first picture: the repository's file is the one the baseline declares (digest, size) and is the served size",
+        "ok": true,
+        "detail": "tools/baselines/pictures/i2v_bicycle_first_832x512.jpg"
+      },
+      {
+        "group": 11,
+        "name": "'last' last picture: the repository's file is the one the baseline declares (digest, size) and is the served size",
+        "ok": true,
+        "detail": "tools/baselines/pictures/i2v_bicycle_last_832x512.jpg"
+      },
+      {
+        "group": 11,
+        "name": "c1: the pictures the job sent are the baseline's declared files, by name, digest and size, and no others",
+        "ok": true,
+        "detail": "{\"first\": \"20604d450ac5\"}"
+      },
+      {
+        "group": 11,
+        "name": "c1: the core held the clip's first frame at latent frame 0, at strength 1",
+        "ok": true,
+        "detail": "{\"held_at_latent_frame\": 0, \"strength\": 1}"
+      },
+      {
+        "group": 11,
+        "name": "c1: the first frame's stage staged the picture that was sent: its digest and size, the served size, both stage sizes, the encoder's weights file",
+        "ok": true,
+        "detail": "{\"picture_sha256\": \"20604d450ac5d938215ce5c65e1c76accbd804bc8e28e088d2362fc6cdc8fe8d\", \"picture_bytes\": 64424, \"served_size\": [832, 512], \"stage_sizes\": {\"stage_1\": [416, 256], \"stage_2\": [832, 512]}, \"video_vae\": \"ltx-2.5-22b_video_vae_bf16.safetensors\"}"
+      },
+      {
+        "group": 11,
+        "name": "c1: the first frame's cache key is a key, and the same picture of the same role has the same key in every job",
+        "ok": true,
+        "detail": "d445ea6a4bc5e3db"
+      },
+      {
+        "group": 11,
+        "name": "c1: the first picture's first use is a cache miss with an encode the stopwatch saw",
+        "ok": true,
+        "detail": "{\"hit\": false, \"encode_ms\": {\"stage_1\": 1842.5, \"stage_2\": 52.6}}"
+      },
+      {
+        "group": 11,
+        "name": "c1: the staged first latents are the file the cache kept under that key: its digest and size, on disk",
+        "ok": true,
+        "detail": "cfe472ffc6bf vs cfe472ffc6bf"
+      },
+      {
+        "group": 11,
+        "name": "c1: the staged first latents are float32 [channels, 1, latent height, latent width] for both stages and the shapes the stage says",
+        "ok": true,
+        "detail": "{\"stage_1\": [1, 128, 1, 8, 13], \"stage_2\": [1, 128, 1, 16, 26]}"
+      },
+      {
+        "group": 11,
+        "name": "c1: the direct drive of 'first' was given these latents (digest) and held them at the same frame and strength",
+        "ok": true,
+        "detail": "session cfe472ffc6bf, reference cfe472ffc6bf, [0, 1.0]"
+      },
+      {
+        "group": 11,
+        "name": "c1: frame 0 of each stage's output latent is the staged first-frame latent (within bfloat16 rounding), which a first frame that was not held is not",
+        "ok": true,
+        "detail": "{\"stage_1\": 0.0, \"stage_2\": 0.0}"
+      },
+      {
+        "group": 11,
+        "name": "c1: the clip's first frame is the first picture, inside the baseline's bar (30 dB PSNR)",
+        "ok": true,
+        "detail": "33.24 dB"
+      },
+      {
+        "group": 11,
+        "name": "c1: no last picture was sent, and the result records none staged and none held",
+        "ok": true,
+        "detail": "{\"stage\": false, \"held\": null}"
+      },
+      {
+        "group": 11,
+        "name": "c1: the direct drive of 'first' was given no last picture either",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "group": 11,
+        "name": "c2: the pictures the job sent are the baseline's declared files, by name, digest and size, and no others",
+        "ok": true,
+        "detail": "{\"first\": \"20604d450ac5\"}"
+      },
+      {
+        "group": 11,
+        "name": "c2: the core held the clip's first frame at latent frame 0, at strength 1",
+        "ok": true,
+        "detail": "{\"held_at_latent_frame\": 0, \"strength\": 1}"
+      },
+      {
+        "group": 11,
+        "name": "c2: the first frame's stage staged the picture that was sent: its digest and size, the served size, both stage sizes, the encoder's weights file",
+        "ok": true,
+        "detail": "{\"picture_sha256\": \"20604d450ac5d938215ce5c65e1c76accbd804bc8e28e088d2362fc6cdc8fe8d\", \"picture_bytes\": 64424, \"served_size\": [832, 512], \"stage_sizes\": {\"stage_1\": [416, 256], \"stage_2\": [832, 512]}, \"video_vae\": \"ltx-2.5-22b_video_vae_bf16.safetensors\"}"
+      },
+      {
+        "group": 11,
+        "name": "c2: the first frame's cache key is a key, and the same picture of the same role has the same key in every job",
+        "ok": true,
+        "detail": "d445ea6a4bc5e3db"
+      },
+      {
+        "group": 11,
+        "name": "c2: the first picture is a cache hit on the entry its first use made, and no encode ran",
+        "ok": true,
+        "detail": "{\"hit\": true, \"key\": \"d445ea6a4bc5e3db\", \"first use\": \"d445ea6a4bc5e3db\"}"
+      },
+      {
+        "group": 11,
+        "name": "c2: the staged first latents are the file the cache kept under that key: its digest and size, on disk",
+        "ok": true,
+        "detail": "cfe472ffc6bf vs cfe472ffc6bf"
+      },
+      {
+        "group": 11,
+        "name": "c2: the staged first latents are float32 [channels, 1, latent height, latent width] for both stages and the shapes the stage says",
+        "ok": true,
+        "detail": "{\"stage_1\": [1, 128, 1, 8, 13], \"stage_2\": [1, 128, 1, 16, 26]}"
+      },
+      {
+        "group": 11,
+        "name": "c2: the direct drive of 'first' was given these latents (digest) and held them at the same frame and strength",
+        "ok": true,
+        "detail": "session cfe472ffc6bf, reference cfe472ffc6bf, [0, 1.0]"
+      },
+      {
+        "group": 11,
+        "name": "c2: frame 0 of each stage's output latent is the staged first-frame latent (within bfloat16 rounding), which a first frame that was not held is not",
+        "ok": true,
+        "detail": "{\"stage_1\": 0.0, \"stage_2\": 0.0}"
+      },
+      {
+        "group": 11,
+        "name": "c2: the clip's first frame is the first picture, inside the baseline's bar (30 dB PSNR)",
+        "ok": true,
+        "detail": "33.24 dB"
+      },
+      {
+        "group": 11,
+        "name": "c2: no last picture was sent, and the result records none staged and none held",
+        "ok": true,
+        "detail": "{\"stage\": false, \"held\": null}"
+      },
+      {
+        "group": 11,
+        "name": "c2: the direct drive of 'first' was given no last picture either",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "group": 11,
+        "name": "c3: the pictures the job sent are the baseline's declared files, by name, digest and size, and no others",
+        "ok": true,
+        "detail": "{\"first\": \"20604d450ac5\", \"last\": \"95a0169cf99f\"}"
+      },
+      {
+        "group": 11,
+        "name": "c3: the core held the clip's first frame at latent frame 0, at strength 1",
+        "ok": true,
+        "detail": "{\"held_at_latent_frame\": 0, \"strength\": 1}"
+      },
+      {
+        "group": 11,
+        "name": "c3: the first frame's stage staged the picture that was sent: its digest and size, the served size, both stage sizes, the encoder's weights file",
+        "ok": true,
+        "detail": "{\"picture_sha256\": \"20604d450ac5d938215ce5c65e1c76accbd804bc8e28e088d2362fc6cdc8fe8d\", \"picture_bytes\": 64424, \"served_size\": [832, 512], \"stage_sizes\": {\"stage_1\": [416, 256], \"stage_2\": [832, 512]}, \"video_vae\": \"ltx-2.5-22b_video_vae_bf16.safetensors\"}"
+      },
+      {
+        "group": 11,
+        "name": "c3: the first frame's cache key is a key, and the same picture of the same role has the same key in every job",
+        "ok": true,
+        "detail": "d445ea6a4bc5e3db"
+      },
+      {
+        "group": 11,
+        "name": "c3: the first picture is a cache hit on the entry its first use made, and no encode ran",
+        "ok": true,
+        "detail": "{\"hit\": true, \"key\": \"d445ea6a4bc5e3db\", \"first use\": \"d445ea6a4bc5e3db\"}"
+      },
+      {
+        "group": 11,
+        "name": "c3: the staged first latents are the file the cache kept under that key: its digest and size, on disk",
+        "ok": true,
+        "detail": "cfe472ffc6bf vs cfe472ffc6bf"
+      },
+      {
+        "group": 11,
+        "name": "c3: the staged first latents are float32 [channels, 1, latent height, latent width] for both stages and the shapes the stage says",
+        "ok": true,
+        "detail": "{\"stage_1\": [1, 128, 1, 8, 13], \"stage_2\": [1, 128, 1, 16, 26]}"
+      },
+      {
+        "group": 11,
+        "name": "c3: the direct drive of 'first_last' was given these latents (digest) and held them at the same frame and strength",
+        "ok": true,
+        "detail": "session cfe472ffc6bf, reference cfe472ffc6bf, [0, 1.0]"
+      },
+      {
+        "group": 11,
+        "name": "c3: frame 0 of each stage's output latent is the staged first-frame latent (within bfloat16 rounding), which a first frame that was not held is not",
+        "ok": true,
+        "detail": "{\"stage_1\": 0.0, \"stage_2\": 0.0}"
+      },
+      {
+        "group": 11,
+        "name": "c3: the clip's first frame is the first picture, inside the baseline's bar (30 dB PSNR)",
+        "ok": true,
+        "detail": "33.04 dB"
+      },
+      {
+        "group": 11,
+        "name": "c3: that frame is nearer the first picture than the other one (the pictures are not swapped)",
+        "ok": true,
+        "detail": "33.04 dB against 12.85 dB"
+      },
+      {
+        "group": 11,
+        "name": "c3: the core guided the clip with the last picture at the clip's last pixel frame, at strength 1",
+        "ok": true,
+        "detail": "{\"guided_at_pixel_frame\": 64, \"strength\": 1}"
+      },
+      {
+        "group": 11,
+        "name": "c3: the last frame's stage staged the picture that was sent: its digest and size, the served size, both stage sizes, the encoder's weights file",
+        "ok": true,
+        "detail": "{\"picture_sha256\": \"95a0169cf99f33b2f9a1a0e386ef1b30292f9e772b28ade24ddf19b39494078e\", \"picture_bytes\": 63052, \"served_size\": [832, 512], \"stage_sizes\": {\"stage_1\": [416, 256], \"stage_2\": [832, 512]}, \"video_vae\": \"ltx-2.5-22b_video_vae_bf16.safetensors\"}"
+      },
+      {
+        "group": 11,
+        "name": "c3: the last frame's cache key is a key, and the same picture of the same role has the same key in every job",
+        "ok": true,
+        "detail": "5b2f329940df4093"
+      },
+      {
+        "group": 11,
+        "name": "c3: the last picture's first use is a cache miss with an encode the stopwatch saw",
+        "ok": true,
+        "detail": "{\"hit\": false, \"encode_ms\": {\"stage_1\": 725.4, \"stage_2\": 46.4}}"
+      },
+      {
+        "group": 11,
+        "name": "c3: the staged last latents are the file the cache kept under that key: its digest and size, on disk",
+        "ok": true,
+        "detail": "be5326aa509e vs be5326aa509e"
+      },
+      {
+        "group": 11,
+        "name": "c3: the staged last latents are float32 [channels, 1, latent height, latent width] for both stages and the shapes the stage says",
+        "ok": true,
+        "detail": "{\"stage_1\": [1, 128, 1, 8, 13], \"stage_2\": [1, 128, 1, 16, 26]}"
+      },
+      {
+        "group": 11,
+        "name": "c3: the direct drive of 'first_last' was given these latents (digest) and held them at the same frame and strength",
+        "ok": true,
+        "detail": "session be5326aa509e, reference be5326aa509e, [64, 1.0]"
+      },
+      {
+        "group": 11,
+        "name": "c3: the clip's last frame is the last picture, inside the baseline's bar (20 dB PSNR)",
+        "ok": true,
+        "detail": "23.43 dB"
+      },
+      {
+        "group": 11,
+        "name": "c3: that frame is nearer the last picture than the other one (the pictures are not swapped)",
+        "ok": true,
+        "detail": "23.43 dB against 13.01 dB"
+      },
+      {
+        "group": 11,
+        "name": "c4: the pictures the job sent are the baseline's declared files, by name, digest and size, and no others",
+        "ok": true,
+        "detail": "{\"first\": \"20604d450ac5\", \"last\": \"95a0169cf99f\"}"
+      },
+      {
+        "group": 11,
+        "name": "c5: the pictures the job sent are the baseline's declared files, by name, digest and size, and no others",
+        "ok": true,
+        "detail": "{\"first\": \"20604d450ac5\"}"
+      },
+      {
+        "group": 11,
+        "name": "c5: the core held the clip's first frame at latent frame 0, at strength 1",
+        "ok": true,
+        "detail": "{\"held_at_latent_frame\": 0, \"strength\": 1}"
+      },
+      {
+        "group": 11,
+        "name": "c5: the first frame's stage staged the picture that was sent: its digest and size, the served size, both stage sizes, the encoder's weights file",
+        "ok": true,
+        "detail": "{\"picture_sha256\": \"20604d450ac5d938215ce5c65e1c76accbd804bc8e28e088d2362fc6cdc8fe8d\", \"picture_bytes\": 64424, \"served_size\": [832, 512], \"stage_sizes\": {\"stage_1\": [416, 256], \"stage_2\": [832, 512]}, \"video_vae\": \"ltx-2.5-22b_video_vae_bf16.safetensors\"}"
+      },
+      {
+        "group": 11,
+        "name": "c5: the first frame's cache key is a key, and the same picture of the same role has the same key in every job",
+        "ok": true,
+        "detail": "d445ea6a4bc5e3db"
+      },
+      {
+        "group": 11,
+        "name": "c5: the first picture is a cache hit on the entry its first use made, and no encode ran",
+        "ok": true,
+        "detail": "{\"hit\": true, \"key\": \"d445ea6a4bc5e3db\", \"first use\": \"d445ea6a4bc5e3db\"}"
+      },
+      {
+        "group": 11,
+        "name": "c5: the staged first latents are the file the cache kept under that key: its digest and size, on disk",
+        "ok": true,
+        "detail": "cfe472ffc6bf vs cfe472ffc6bf"
+      },
+      {
+        "group": 11,
+        "name": "c5: the staged first latents are float32 [channels, 1, latent height, latent width] for both stages and the shapes the stage says",
+        "ok": true,
+        "detail": "{\"stage_1\": [1, 128, 1, 8, 13], \"stage_2\": [1, 128, 1, 16, 26]}"
+      },
+      {
+        "group": 11,
+        "name": "c5: the direct drive of 'first' was given these latents (digest) and held them at the same frame and strength",
+        "ok": true,
+        "detail": "session cfe472ffc6bf, reference cfe472ffc6bf, [0, 1.0]"
+      },
+      {
+        "group": 11,
+        "name": "c5: frame 0 of each stage's output latent is the staged first-frame latent (within bfloat16 rounding), which a first frame that was not held is not",
+        "ok": true,
+        "detail": "{\"stage_1\": 0.0, \"stage_2\": 0.0}"
+      },
+      {
+        "group": 11,
+        "name": "c5: the clip's first frame is the first picture, inside the baseline's bar (30 dB PSNR)",
+        "ok": true,
+        "detail": "33.24 dB"
+      },
+      {
+        "group": 11,
+        "name": "c5: no last picture was sent, and the result records none staged and none held",
+        "ok": true,
+        "detail": "{\"stage\": false, \"held\": null}"
+      },
+      {
+        "group": 11,
+        "name": "c5: the direct drive of 'first' was given no last picture either",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "group": 11,
+        "name": "c6: the pictures the job sent are the baseline's declared files, by name, digest and size, and no others",
+        "ok": true,
+        "detail": "{\"last\": \"95a0169cf99f\"}"
+      },
+      {
+        "group": 11,
+        "name": "c6: no first picture was sent, and the result records none staged and none held",
+        "ok": true,
+        "detail": "{\"stage\": false, \"held\": null}"
+      },
+      {
+        "group": 11,
+        "name": "c6: the direct drive of 'last' was given no first picture either",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "group": 11,
+        "name": "c6: the core guided the clip with the last picture at the clip's last pixel frame, at strength 1",
+        "ok": true,
+        "detail": "{\"guided_at_pixel_frame\": 64, \"strength\": 1}"
+      },
+      {
+        "group": 11,
+        "name": "c6: the last frame's stage staged the picture that was sent: its digest and size, the served size, both stage sizes, the encoder's weights file",
+        "ok": true,
+        "detail": "{\"picture_sha256\": \"95a0169cf99f33b2f9a1a0e386ef1b30292f9e772b28ade24ddf19b39494078e\", \"picture_bytes\": 63052, \"served_size\": [832, 512], \"stage_sizes\": {\"stage_1\": [416, 256], \"stage_2\": [832, 512]}, \"video_vae\": \"ltx-2.5-22b_video_vae_bf16.safetensors\"}"
+      },
+      {
+        "group": 11,
+        "name": "c6: the last frame's cache key is a key, and the same picture of the same role has the same key in every job",
+        "ok": true,
+        "detail": "5b2f329940df4093"
+      },
+      {
+        "group": 11,
+        "name": "c6: the last picture is a cache hit on the entry its first use made, and no encode ran",
+        "ok": true,
+        "detail": "{\"hit\": true, \"key\": \"5b2f329940df4093\", \"first use\": \"5b2f329940df4093\"}"
+      },
+      {
+        "group": 11,
+        "name": "c6: the staged last latents are the file the cache kept under that key: its digest and size, on disk",
+        "ok": true,
+        "detail": "be5326aa509e vs be5326aa509e"
+      },
+      {
+        "group": 11,
+        "name": "c6: the staged last latents are float32 [channels, 1, latent height, latent width] for both stages and the shapes the stage says",
+        "ok": true,
+        "detail": "{\"stage_1\": [1, 128, 1, 8, 13], \"stage_2\": [1, 128, 1, 16, 26]}"
+      },
+      {
+        "group": 11,
+        "name": "c6: the direct drive of 'last' was given these latents (digest) and held them at the same frame and strength",
+        "ok": true,
+        "detail": "session be5326aa509e, reference be5326aa509e, [64, 1.0]"
+      },
+      {
+        "group": 11,
+        "name": "c6: the clip's last frame is the last picture, inside the baseline's bar (20 dB PSNR)",
+        "ok": true,
+        "detail": "26.52 dB"
+      },
+      {
+        "group": 11,
+        "name": "c7: the pictures the job sent are the baseline's declared files, by name, digest and size, and no others",
+        "ok": true,
+        "detail": "{\"first\": \"20604d450ac5\"}"
+      },
+      {
+        "group": 11,
+        "name": "c7: the core held the clip's first frame at latent frame 0, at strength 1",
+        "ok": true,
+        "detail": "{\"held_at_latent_frame\": 0, \"strength\": 1}"
+      },
+      {
+        "group": 11,
+        "name": "c7: the first frame's stage staged the picture that was sent: its digest and size, the served size, both stage sizes, the encoder's weights file",
+        "ok": true,
+        "detail": "{\"picture_sha256\": \"20604d450ac5d938215ce5c65e1c76accbd804bc8e28e088d2362fc6cdc8fe8d\", \"picture_bytes\": 64424, \"served_size\": [832, 512], \"stage_sizes\": {\"stage_1\": [416, 256], \"stage_2\": [832, 512]}, \"video_vae\": \"ltx-2.5-22b_video_vae_bf16.safetensors\"}"
+      },
+      {
+        "group": 11,
+        "name": "c7: the first frame's cache key is a key, and the same picture of the same role has the same key in every job",
+        "ok": true,
+        "detail": "d445ea6a4bc5e3db"
+      },
+      {
+        "group": 11,
+        "name": "c7: the first picture is a cache hit on the entry its first use made, and no encode ran",
+        "ok": true,
+        "detail": "{\"hit\": true, \"key\": \"d445ea6a4bc5e3db\", \"first use\": \"d445ea6a4bc5e3db\"}"
+      },
+      {
+        "group": 11,
+        "name": "c7: the staged first latents are the file the cache kept under that key: its digest and size, on disk",
+        "ok": true,
+        "detail": "cfe472ffc6bf vs cfe472ffc6bf"
+      },
+      {
+        "group": 11,
+        "name": "c7: the staged first latents are float32 [channels, 1, latent height, latent width] for both stages and the shapes the stage says",
+        "ok": true,
+        "detail": "{\"stage_1\": [1, 128, 1, 8, 13], \"stage_2\": [1, 128, 1, 16, 26]}"
+      },
+      {
+        "group": 11,
+        "name": "c7: the direct drive of 'first_long' was given these latents (digest) and held them at the same frame and strength",
+        "ok": true,
+        "detail": "session cfe472ffc6bf, reference cfe472ffc6bf, [0, 1.0]"
+      },
+      {
+        "group": 11,
+        "name": "c7: frame 0 of each stage's output latent is the staged first-frame latent (within bfloat16 rounding), which a first frame that was not held is not",
+        "ok": true,
+        "detail": "{\"stage_1\": 0.0, \"stage_2\": 0.0}"
+      },
+      {
+        "group": 11,
+        "name": "c7: the clip's first frame is the first picture, inside the baseline's bar (30 dB PSNR)",
+        "ok": true,
+        "detail": "33.04 dB"
+      },
+      {
+        "group": 11,
+        "name": "c7: no last picture was sent, and the result records none staged and none held",
+        "ok": true,
+        "detail": "{\"stage\": false, \"held\": null}"
+      },
+      {
+        "group": 11,
+        "name": "c7: the direct drive of 'first_long' was given no last picture either",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "group": 11,
+        "name": "c8: the pictures the job sent are the baseline's declared files, by name, digest and size, and no others",
+        "ok": true,
+        "detail": "{\"first\": \"20604d450ac5\"}"
+      },
+      {
+        "group": 11,
+        "name": "c8: the core held the clip's first frame at latent frame 0, at strength 1",
+        "ok": true,
+        "detail": "{\"held_at_latent_frame\": 0, \"strength\": 1}"
+      },
+      {
+        "group": 11,
+        "name": "c8: the first frame's stage staged the picture that was sent: its digest and size, the served size, both stage sizes, the encoder's weights file",
+        "ok": true,
+        "detail": "{\"picture_sha256\": \"20604d450ac5d938215ce5c65e1c76accbd804bc8e28e088d2362fc6cdc8fe8d\", \"picture_bytes\": 64424, \"served_size\": [832, 512], \"stage_sizes\": {\"stage_1\": [416, 256], \"stage_2\": [832, 512]}, \"video_vae\": \"ltx-2.5-22b_video_vae_bf16.safetensors\"}"
+      },
+      {
+        "group": 11,
+        "name": "c8: the first frame's cache key is a key, and the same picture of the same role has the same key in every job",
+        "ok": true,
+        "detail": "d445ea6a4bc5e3db"
+      },
+      {
+        "group": 11,
+        "name": "c8: the first picture is a cache hit on the entry its first use made, and no encode ran",
+        "ok": true,
+        "detail": "{\"hit\": true, \"key\": \"d445ea6a4bc5e3db\", \"first use\": \"d445ea6a4bc5e3db\"}"
+      },
+      {
+        "group": 11,
+        "name": "c8: the staged first latents are the file the cache kept under that key: its digest and size, on disk",
+        "ok": true,
+        "detail": "cfe472ffc6bf vs cfe472ffc6bf"
+      },
+      {
+        "group": 11,
+        "name": "c8: the staged first latents are float32 [channels, 1, latent height, latent width] for both stages and the shapes the stage says",
+        "ok": true,
+        "detail": "{\"stage_1\": [1, 128, 1, 8, 13], \"stage_2\": [1, 128, 1, 16, 26]}"
+      },
+      {
+        "group": 11,
+        "name": "c8: the direct drive of 'first_xl' was given these latents (digest) and held them at the same frame and strength",
+        "ok": true,
+        "detail": "session cfe472ffc6bf, reference cfe472ffc6bf, [0, 1.0]"
+      },
+      {
+        "group": 11,
+        "name": "c8: frame 0 of each stage's output latent is the staged first-frame latent (within bfloat16 rounding), which a first frame that was not held is not",
+        "ok": true,
+        "detail": "{\"stage_1\": 0.0, \"stage_2\": 0.0}"
+      },
+      {
+        "group": 11,
+        "name": "c8: the clip's first frame is the first picture, inside the baseline's bar (30 dB PSNR)",
+        "ok": true,
+        "detail": "33.2 dB"
+      },
+      {
+        "group": 11,
+        "name": "c8: no last picture was sent, and the result records none staged and none held",
+        "ok": true,
+        "detail": "{\"stage\": false, \"held\": null}"
+      },
+      {
+        "group": 11,
+        "name": "c8: the direct drive of 'first_xl' was given no last picture either",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "group": 11,
+        "name": "c9: the pictures the job sent are the baseline's declared files, by name, digest and size, and no others",
+        "ok": true,
+        "detail": "{\"first\": \"20604d450ac5\"}"
+      },
+      {
+        "group": 11,
+        "name": "c9: the core held the clip's first frame at latent frame 0, at strength 1",
+        "ok": true,
+        "detail": "{\"held_at_latent_frame\": 0, \"strength\": 1}"
+      },
+      {
+        "group": 11,
+        "name": "c9: the first frame's stage staged the picture that was sent: its digest and size, the served size, both stage sizes, the encoder's weights file",
+        "ok": true,
+        "detail": "{\"picture_sha256\": \"20604d450ac5d938215ce5c65e1c76accbd804bc8e28e088d2362fc6cdc8fe8d\", \"picture_bytes\": 64424, \"served_size\": [832, 512], \"stage_sizes\": {\"stage_1\": [416, 256], \"stage_2\": [832, 512]}, \"video_vae\": \"ltx-2.5-22b_video_vae_bf16.safetensors\"}"
+      },
+      {
+        "group": 11,
+        "name": "c9: the first frame's cache key is a key, and the same picture of the same role has the same key in every job",
+        "ok": true,
+        "detail": "d445ea6a4bc5e3db"
+      },
+      {
+        "group": 11,
+        "name": "c9: the first picture is a cache hit on the entry its first use made, and no encode ran",
+        "ok": true,
+        "detail": "{\"hit\": true, \"key\": \"d445ea6a4bc5e3db\", \"first use\": \"d445ea6a4bc5e3db\"}"
+      },
+      {
+        "group": 11,
+        "name": "c9: the staged first latents are the file the cache kept under that key: its digest and size, on disk",
+        "ok": true,
+        "detail": "cfe472ffc6bf vs cfe472ffc6bf"
+      },
+      {
+        "group": 11,
+        "name": "c9: the staged first latents are float32 [channels, 1, latent height, latent width] for both stages and the shapes the stage says",
+        "ok": true,
+        "detail": "{\"stage_1\": [1, 128, 1, 8, 13], \"stage_2\": [1, 128, 1, 16, 26]}"
+      },
+      {
+        "group": 11,
+        "name": "c9: the direct drive of 'first_xxl' was given these latents (digest) and held them at the same frame and strength",
+        "ok": true,
+        "detail": "session cfe472ffc6bf, reference cfe472ffc6bf, [0, 1.0]"
+      },
+      {
+        "group": 11,
+        "name": "c9: frame 0 of each stage's output latent is the staged first-frame latent (within bfloat16 rounding), which a first frame that was not held is not",
+        "ok": true,
+        "detail": "{\"stage_1\": 0.0, \"stage_2\": 0.0}"
+      },
+      {
+        "group": 11,
+        "name": "c9: the clip's first frame is the first picture, inside the baseline's bar (30 dB PSNR)",
+        "ok": true,
+        "detail": "33.19 dB"
+      },
+      {
+        "group": 11,
+        "name": "c9: no last picture was sent, and the result records none staged and none held",
+        "ok": true,
+        "detail": "{\"stage\": false, \"held\": null}"
+      },
+      {
+        "group": 11,
+        "name": "c9: the direct drive of 'first_xxl' was given no last picture either",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "group": 11,
+        "name": "the picture cache holds exactly the entries the jobs used (a job that cancelled used the entries of the one before it)",
+        "ok": true,
+        "detail": "entries ['5b2f329940df4093', 'd445ea6a4bc5e3db'], keys used ['5b2f329940df4093', 'd445ea6a4bc5e3db']"
+      },
+      {
+        "group": 12,
+        "name": "the baseline names the form of the linears it was judged under: w8a8 or w8a16",
+        "ok": true,
+        "detail": "w8a8"
+      },
+      {
+        "group": 12,
+        "name": "the stack's environment named neither the linears' form nor the attention (ZETHUS_LTX_LINEAR and ZETHUS_LTX_ATTENTION unset): the numerics are the product's default",
+        "ok": true,
+        "detail": "{\"ZETHUS_LTX_LINEAR\": null, \"ZETHUS_LTX_ATTENTION\": null, \"ZETHUS_FIRST_FRAME_CORE\": null, \"ZETHUS_LAST_FRAME_CORE\": null}"
+      },
+      {
+        "group": 12,
+        "name": "c1: the stages held the transformer's linears as int8 rows (the checkpoint's rotated int8 linears, activations quantised: W8A8): the result's ltx_layers counts them",
+        "ok": true,
+        "detail": "{\"int8_rows\": 28, \"decoded\": 6}"
+      },
+      {
+        "group": 12,
+        "name": "c2: the stages held the transformer's linears as int8 rows (the checkpoint's rotated int8 linears, activations quantised: W8A8): the result's ltx_layers counts them",
+        "ok": true,
+        "detail": "{\"int8_rows\": 28, \"decoded\": 6}"
+      },
+      {
+        "group": 12,
+        "name": "c3: the stages held the transformer's linears as int8 rows (the checkpoint's rotated int8 linears, activations quantised: W8A8): the result's ltx_layers counts them",
+        "ok": true,
+        "detail": "{\"int8_rows\": 28, \"decoded\": 6}"
+      },
+      {
+        "group": 12,
+        "name": "c5: the stages held the transformer's linears as int8 rows (the checkpoint's rotated int8 linears, activations quantised: W8A8): the result's ltx_layers counts them",
+        "ok": true,
+        "detail": "{\"int8_rows\": 28, \"decoded\": 6}"
+      },
+      {
+        "group": 12,
+        "name": "c6: the stages held the transformer's linears as int8 rows (the checkpoint's rotated int8 linears, activations quantised: W8A8): the result's ltx_layers counts them",
+        "ok": true,
+        "detail": "{\"int8_rows\": 28, \"decoded\": 6}"
+      },
+      {
+        "group": 12,
+        "name": "c7: the stages held the transformer's linears as int8 rows (the checkpoint's rotated int8 linears, activations quantised: W8A8): the result's ltx_layers counts them",
+        "ok": true,
+        "detail": "{\"int8_rows\": 28, \"decoded\": 6}"
+      },
+      {
+        "group": 12,
+        "name": "c8: the stages held the transformer's linears as int8 rows (the checkpoint's rotated int8 linears, activations quantised: W8A8): the result's ltx_layers counts them",
+        "ok": true,
+        "detail": "{\"int8_rows\": 28, \"decoded\": 6}"
+      },
+      {
+        "group": 12,
+        "name": "c9: the stages held the transformer's linears as int8 rows (the checkpoint's rotated int8 linears, activations quantised: W8A8): the result's ltx_layers counts them",
+        "ok": true,
+        "detail": "{\"int8_rows\": 28, \"decoded\": 6}"
+      },
+      {
+        "group": 12,
+        "name": "'first': every run of the direct drive held the linears that way too (its log's stage layers), from a clean tree",
+        "ok": true,
+        "detail": "[[28, 6], [28, 6]], tree dirty False"
+      },
+      {
+        "group": 12,
+        "name": "'first_last': every run of the direct drive held the linears that way too (its log's stage layers), from a clean tree",
+        "ok": true,
+        "detail": "[[28, 6], [28, 6]], tree dirty False"
+      },
+      {
+        "group": 12,
+        "name": "'first_long': every run of the direct drive held the linears that way too (its log's stage layers), from a clean tree",
+        "ok": true,
+        "detail": "[[28, 6], [28, 6]], tree dirty False"
+      },
+      {
+        "group": 12,
+        "name": "'first_xl': every run of the direct drive held the linears that way too (its log's stage layers), from a clean tree",
+        "ok": true,
+        "detail": "[[28, 6], [28, 6]], tree dirty False"
+      },
+      {
+        "group": 12,
+        "name": "'first_xxl': every run of the direct drive held the linears that way too (its log's stage layers), from a clean tree",
+        "ok": true,
+        "detail": "[[28, 6], [28, 6]], tree dirty False"
+      },
+      {
+        "group": 12,
+        "name": "'last': every run of the direct drive held the linears that way too (its log's stage layers), from a clean tree",
+        "ok": true,
+        "detail": "[[28, 6], [28, 6]], tree dirty False"
+      }
+    ]
+  },
+  "references": {
+    "first": {
+      "receipt": "outputs/receipts/20261105-165847_nvtp1_cuda_ltx25_distilled_run_test_pass.json",
+      "ok": true,
+      "verdict": "PASS",
+      "commit": "beffc58eedd83c21dd43cc3ecbd03432537e5cae",
+      "tree_dirty": false,
+      "test": "cuda_ltx25_distilled_run_test",
+      "runs": 2,
+      "stage1": [
+        "e65548f2bc70bc529b3b2d7fd9ac26a51c0a72e6a87a5f06d33011eea7dc26a0"
+      ],
+      "stage2": [
+        "00ca8efc714a5cfae44d1cfc3871db4fd46c3b13814f6855e2a628f348a47896"
+      ],
+      "text_sha256": null,
+      "ids_count": 25,
+      "ids_sha256": "ad3a416b6bce1f601e4a061318eeeeb859d41384f4d39e1c26bd63d32bb4ff63",
+      "layers": [
+        [
+          28,
+          6
+        ],
+        [
+          28,
+          6
+        ]
+      ],
+      "first_latent_sha256": "cfe472ffc6bf78862f09b8e952fa6898117269f0333dea0f171a94fc31068216",
+      "last_latent_sha256": null,
+      "first_held": [
+        0,
+        1.0
+      ],
+      "last_guided": null
+    },
+    "first_last": {
+      "receipt": "outputs/receipts/20261105-165927_nvtp1_cuda_ltx25_distilled_run_test_pass.json",
+      "ok": true,
+      "verdict": "PASS",
+      "commit": "beffc58eedd83c21dd43cc3ecbd03432537e5cae",
+      "tree_dirty": false,
+      "test": "cuda_ltx25_distilled_run_test",
+      "runs": 2,
+      "stage1": [
+        "fb5a6131862b437edca0cdcf384ceb04d05c813c18358c1a226b041028bf2fd1"
+      ],
+      "stage2": [
+        "7589f7df9b54149c8ded758eb795de948056b5990792413841c5dbf88b8cab67"
+      ],
+      "text_sha256": null,
+      "ids_count": 25,
+      "ids_sha256": "ad3a416b6bce1f601e4a061318eeeeb859d41384f4d39e1c26bd63d32bb4ff63",
+      "layers": [
+        [
+          28,
+          6
+        ],
+        [
+          28,
+          6
+        ]
+      ],
+      "first_latent_sha256": "cfe472ffc6bf78862f09b8e952fa6898117269f0333dea0f171a94fc31068216",
+      "last_latent_sha256": "be5326aa509ef3059f4aad0a39fe61d1c188c1b0433603d918575c0f9788a017",
+      "first_held": [
+        0,
+        1.0
+      ],
+      "last_guided": [
+        64,
+        1.0
+      ]
+    },
+    "last": {
+      "receipt": "outputs/receipts/20261105-170009_nvtp1_cuda_ltx25_distilled_run_test_pass.json",
+      "ok": true,
+      "verdict": "PASS",
+      "commit": "beffc58eedd83c21dd43cc3ecbd03432537e5cae",
+      "tree_dirty": false,
+      "test": "cuda_ltx25_distilled_run_test",
+      "runs": 2,
+      "stage1": [
+        "2e0d8d46098a91957957e953bea4018b18434ef6d7a0b030e2358d135c3a089d"
+      ],
+      "stage2": [
+        "399040e705144d47bbac6d173c1ec05f8b9f777c98516bb7b04f4dcbbccf103f"
+      ],
+      "text_sha256": null,
+      "ids_count": 25,
+      "ids_sha256": "ad3a416b6bce1f601e4a061318eeeeb859d41384f4d39e1c26bd63d32bb4ff63",
+      "layers": [
+        [
+          28,
+          6
+        ],
+        [
+          28,
+          6
+        ]
+      ],
+      "first_latent_sha256": null,
+      "last_latent_sha256": "be5326aa509ef3059f4aad0a39fe61d1c188c1b0433603d918575c0f9788a017",
+      "first_held": null,
+      "last_guided": [
+        64,
+        1.0
+      ]
+    },
+    "first_long": {
+      "receipt": "outputs/receipts/20261105-170050_nvtp1_cuda_ltx25_distilled_run_test_pass.json",
+      "ok": true,
+      "verdict": "PASS",
+      "commit": "beffc58eedd83c21dd43cc3ecbd03432537e5cae",
+      "tree_dirty": false,
+      "test": "cuda_ltx25_distilled_run_test",
+      "runs": 2,
+      "stage1": [
+        "0e535f2ff1a733f639156491ab9235ff3870f9de6f47eff0d38a5c63eed0d333"
+      ],
+      "stage2": [
+        "22149aa0e2fbc62a6300191802f73415dacd6b6a1756348da3d40efd2b25d408"
+      ],
+      "text_sha256": null,
+      "ids_count": 25,
+      "ids_sha256": "ad3a416b6bce1f601e4a061318eeeeb859d41384f4d39e1c26bd63d32bb4ff63",
+      "layers": [
+        [
+          28,
+          6
+        ],
+        [
+          28,
+          6
+        ]
+      ],
+      "first_latent_sha256": "cfe472ffc6bf78862f09b8e952fa6898117269f0333dea0f171a94fc31068216",
+      "last_latent_sha256": null,
+      "first_held": [
+        0,
+        1.0
+      ],
+      "last_guided": null
+    },
+    "first_xl": {
+      "receipt": "outputs/receipts/20261105-171300_nvtp1_cuda_ltx25_distilled_run_test_pass.json",
+      "ok": true,
+      "verdict": "PASS",
+      "commit": "beffc58eedd83c21dd43cc3ecbd03432537e5cae",
+      "tree_dirty": false,
+      "test": "cuda_ltx25_distilled_run_test",
+      "runs": 2,
+      "stage1": [
+        "9bc914397ed7297d5cf6defe8945170789fe2bfdd936c72f4c98e806fd719720"
+      ],
+      "stage2": [
+        "8e20a0a69adb2f73067a7bba4ee65a0351c02aab9b5102ceefb1d84db5231d20"
+      ],
+      "text_sha256": null,
+      "ids_count": 25,
+      "ids_sha256": "ad3a416b6bce1f601e4a061318eeeeb859d41384f4d39e1c26bd63d32bb4ff63",
+      "layers": [
+        [
+          28,
+          6
+        ],
+        [
+          28,
+          6
+        ]
+      ],
+      "first_latent_sha256": "cfe472ffc6bf78862f09b8e952fa6898117269f0333dea0f171a94fc31068216",
+      "last_latent_sha256": null,
+      "first_held": [
+        0,
+        1.0
+      ],
+      "last_guided": null
+    },
+    "first_xxl": {
+      "receipt": "outputs/receipts/20261108-142007_nvtp1_cuda_ltx25_distilled_run_test_pass.json",
+      "ok": true,
+      "verdict": "PASS",
+      "commit": "238a2ce74b2fadc3b7975884d2bd1c4895760e57",
+      "tree_dirty": false,
+      "test": "cuda_ltx25_distilled_run_test",
+      "runs": 2,
+      "stage1": [
+        "1f9decbc00ee6ba03790921f877f161d9e5a1eeaa2988c8f08ab27661c0fc136"
+      ],
+      "stage2": [
+        "aa4f528b201fe8e6121243c6c58ccc71b684c888cd459c9fd5dfa275f5999c1a"
+      ],
+      "text_sha256": null,
+      "ids_count": 25,
+      "ids_sha256": "ad3a416b6bce1f601e4a061318eeeeb859d41384f4d39e1c26bd63d32bb4ff63",
+      "layers": [
+        [
+          28,
+          6
+        ],
+        [
+          28,
+          6
+        ]
+      ],
+      "first_latent_sha256": "cfe472ffc6bf78862f09b8e952fa6898117269f0333dea0f171a94fc31068216",
+      "last_latent_sha256": null,
+      "first_held": [
+        0,
+        1.0
+      ],
+      "last_guided": null
+    }
+  },
+  "readings": {
+    "jobs": [
+      {
+        "id": "c1",
+        "kind": "complete",
+        "workload": "first",
+        "wall_s": 40.66,
+        "prestage_ms": 6275.894,
+        "encode_ms": null,
+        "encoder_load_ms": null,
+        "cold_load_ms": 2374.953,
+        "core_text_ms": 2142.252,
+        "denoise_ms": 19937.981,
+        "median_step_s": 1.15,
+        "core_peak_mb": 8408.8,
+        "board_peak_mib": 8765,
+        "board_before_mib": 672,
+        "bank_budget_mb": 9253,
+        "blocks_resident": 13,
+        "resident_blocks_mb": 4810.9,
+        "host_mem_available_mb": [
+          52340.1,
+          51008.3
+        ],
+        "loadavg_1m": [
+          1.91,
+          3.69
+        ],
+        "core_exit": {
+          "kind": "completed",
+          "marker_to_returned_ms": 27.0,
+          "model_free_ms": 6.9,
+          "model_frees": 335.0,
+          "model_freed_mb": 1555.8
+        }
+      },
+      {
+        "id": "c2",
+        "kind": "complete",
+        "workload": "first",
+        "wall_s": 26.1,
+        "prestage_ms": 7252.655,
+        "encode_ms": null,
+        "encoder_load_ms": null,
+        "cold_load_ms": 1895.612,
+        "core_text_ms": 3482.981,
+        "denoise_ms": 15449.738,
+        "median_step_s": 1.15,
+        "core_peak_mb": 8416.6,
+        "board_peak_mib": 8419,
+        "board_before_mib": 971,
+        "bank_budget_mb": 9253,
+        "blocks_resident": 13,
+        "resident_blocks_mb": 4810.9,
+        "host_mem_available_mb": [
+          51002.4,
+          51030.4
+        ],
+        "loadavg_1m": [
+          3.69,
+          3.42
+        ],
+        "core_exit": {
+          "kind": "completed",
+          "marker_to_returned_ms": 29.8,
+          "model_free_ms": 6.8,
+          "model_frees": 335.0,
+          "model_freed_mb": 1555.8
+        }
+      },
+      {
+        "id": "c3",
+        "kind": "complete",
+        "workload": "first_last",
+        "wall_s": 29.53,
+        "prestage_ms": 4147.926,
+        "encode_ms": null,
+        "encoder_load_ms": null,
+        "cold_load_ms": 1239.1,
+        "core_text_ms": 1244.076,
+        "denoise_ms": 14689.169,
+        "median_step_s": 1.12,
+        "core_peak_mb": 8517.5,
+        "board_peak_mib": 8552,
+        "board_before_mib": 2543,
+        "bank_budget_mb": 9253,
+        "blocks_resident": 13,
+        "resident_blocks_mb": 4810.9,
+        "host_mem_available_mb": [
+          51003.7,
+          50765.4
+        ],
+        "loadavg_1m": [
+          3.42,
+          2.9
+        ],
+        "core_exit": {
+          "kind": "completed",
+          "marker_to_returned_ms": 27.6,
+          "model_free_ms": 7.2,
+          "model_frees": 335.0,
+          "model_freed_mb": 1555.8
+        }
+      },
+      {
+        "id": "c4",
+        "kind": "cancel",
+        "workload": "first_last",
+        "wall_s": 8.91,
+        "prestage_ms": null,
+        "encode_ms": null,
+        "encoder_load_ms": null,
+        "cold_load_ms": null,
+        "core_text_ms": null,
+        "denoise_ms": null,
+        "median_step_s": 1.12,
+        "core_peak_mb": null,
+        "board_peak_mib": 7818,
+        "board_before_mib": 2534,
+        "bank_budget_mb": null,
+        "blocks_resident": null,
+        "resident_blocks_mb": null,
+        "host_mem_available_mb": [
+          50793.6,
+          49770.5
+        ],
+        "loadavg_1m": [
+          2.9,
+          2.69
+        ],
+        "core_exit": {
+          "kind": "cancelled",
+          "flag_to_seen_ms": 24.1,
+          "seen_to_returned_ms": 21.0,
+          "flag_to_returned_ms": 45.1,
+          "model_free_ms": 20.9,
+          "model_frees": 566.0,
+          "model_freed_mb": 6769.6
+        }
+      },
+      {
+        "id": "c5",
+        "kind": "complete",
+        "workload": "first",
+        "wall_s": 21.45,
+        "prestage_ms": 4020.117,
+        "encode_ms": null,
+        "encoder_load_ms": null,
+        "cold_load_ms": 1217.526,
+        "core_text_ms": 1175.583,
+        "denoise_ms": 14071.731,
+        "median_step_s": 1.1,
+        "core_peak_mb": 8407.5,
+        "board_peak_mib": 8408,
+        "board_before_mib": 7818,
+        "bank_budget_mb": 9253,
+        "blocks_resident": 13,
+        "resident_blocks_mb": 4810.9,
+        "host_mem_available_mb": [
+          49770.5,
+          50649.2
+        ],
+        "loadavg_1m": [
+          2.69,
+          2.42
+        ],
+        "core_exit": {
+          "kind": "completed",
+          "marker_to_returned_ms": 27.9,
+          "model_free_ms": 7.4,
+          "model_frees": 335.0,
+          "model_freed_mb": 1555.8
+        }
+      },
+      {
+        "id": "c6",
+        "kind": "complete",
+        "workload": "last",
+        "wall_s": 21.72,
+        "prestage_ms": 3991.533,
+        "encode_ms": null,
+        "encoder_load_ms": null,
+        "cold_load_ms": 1222.308,
+        "core_text_ms": 1170.356,
+        "denoise_ms": 14499.295,
+        "median_step_s": 1.11,
+        "core_peak_mb": 8517.4,
+        "board_peak_mib": 8820,
+        "board_before_mib": 970,
+        "bank_budget_mb": 9253,
+        "blocks_resident": 13,
+        "resident_blocks_mb": 4810.9,
+        "host_mem_available_mb": [
+          50648.7,
+          50680.3
+        ],
+        "loadavg_1m": [
+          2.42,
+          2.17
+        ],
+        "core_exit": {
+          "kind": "completed",
+          "marker_to_returned_ms": 26.9,
+          "model_free_ms": 6.7,
+          "model_frees": 335.0,
+          "model_freed_mb": 1555.8
+        }
+      },
+      {
+        "id": "c7",
+        "kind": "complete",
+        "workload": "first_long",
+        "wall_s": 25.61,
+        "prestage_ms": 3990.07,
+        "encode_ms": null,
+        "encoder_load_ms": null,
+        "cold_load_ms": 1216.54,
+        "core_text_ms": 1174.017,
+        "denoise_ms": 16797.662,
+        "median_step_s": 1.2,
+        "core_peak_mb": 9045.4,
+        "board_peak_mib": 9098,
+        "board_before_mib": 2534,
+        "bank_budget_mb": 8143,
+        "blocks_resident": 13,
+        "resident_blocks_mb": 4810.9,
+        "host_mem_available_mb": [
+          50626.1,
+          50664.2
+        ],
+        "loadavg_1m": [
+          2.17,
+          1.99
+        ],
+        "core_exit": {
+          "kind": "completed",
+          "marker_to_returned_ms": 40.9,
+          "model_free_ms": 6.4,
+          "model_frees": 335.0,
+          "model_freed_mb": 1555.8
+        }
+      },
+      {
+        "id": "c8",
+        "kind": "complete",
+        "workload": "first_xl",
+        "wall_s": 54.52,
+        "prestage_ms": 4038.145,
+        "encode_ms": null,
+        "encoder_load_ms": null,
+        "cold_load_ms": 1214.081,
+        "core_text_ms": 1182.608,
+        "denoise_ms": 39344.541,
+        "median_step_s": 1.73,
+        "core_peak_mb": 11193.4,
+        "board_peak_mib": 11350,
+        "board_before_mib": 970,
+        "bank_budget_mb": 4442,
+        "blocks_resident": 11,
+        "resident_blocks_mb": 4070.8,
+        "host_mem_available_mb": [
+          50668.6,
+          50523.5
+        ],
+        "loadavg_1m": [
+          1.99,
+          2.56
+        ],
+        "core_exit": {
+          "kind": "completed",
+          "marker_to_returned_ms": 124.1,
+          "model_free_ms": 6.6,
+          "model_frees": 335.0,
+          "model_freed_mb": 1555.8
+        }
+      },
+      {
+        "id": "c9",
+        "kind": "complete",
+        "workload": "first_xxl",
+        "wall_s": 73.19,
+        "prestage_ms": 4117.386,
+        "encode_ms": null,
+        "encoder_load_ms": null,
+        "cold_load_ms": 1285.046,
+        "core_text_ms": 1196.06,
+        "denoise_ms": 54600.238,
+        "median_step_s": 2.09,
+        "core_peak_mb": 11163.4,
+        "board_peak_mib": 12740,
+        "board_before_mib": 2532,
+        "bank_budget_mb": 2592,
+        "blocks_resident": 7,
+        "resident_blocks_mb": 2590.5,
+        "host_mem_available_mb": [
+          50551.5,
+          50396.3
+        ],
+        "loadavg_1m": [
+          2.56,
+          1.96
+        ],
+        "core_exit": {
+          "kind": "completed",
+          "marker_to_returned_ms": 168.8,
+          "model_free_ms": 7.9,
+          "model_frees": 335.0,
+          "model_freed_mb": 1555.8
+        }
+      }
+    ],
+    "numerics": {
+      "ltx_linear": "w8a8",
+      "stack_env": {
+        "ZETHUS_LTX_LINEAR": null,
+        "ZETHUS_LTX_ATTENTION": null,
+        "ZETHUS_FIRST_FRAME_CORE": null,
+        "ZETHUS_LAST_FRAME_CORE": null
+      },
+      "jobs": {
+        "c1": {
+          "int8_rows": 28,
+          "decoded": 6
+        },
+        "c2": {
+          "int8_rows": 28,
+          "decoded": 6
+        },
+        "c3": {
+          "int8_rows": 28,
+          "decoded": 6
+        },
+        "c5": {
+          "int8_rows": 28,
+          "decoded": 6
+        },
+        "c6": {
+          "int8_rows": 28,
+          "decoded": 6
+        },
+        "c7": {
+          "int8_rows": 28,
+          "decoded": 6
+        },
+        "c8": {
+          "int8_rows": 28,
+          "decoded": 6
+        },
+        "c9": {
+          "int8_rows": 28,
+          "decoded": 6
+        }
+      }
+    },
+    "pictures": [
+      {
+        "job": "c1",
+        "role": "first",
+        "held_error": {
+          "stage_1": 0.0,
+          "stage_2": 0.0
+        }
+      },
+      {
+        "job": "c1",
+        "role": "first",
+        "psnr_db": 33.24,
+        "other_picture_psnr_db": null,
+        "cache_hit": false,
+        "encode_ms": {
+          "stage_1": 1842.5,
+          "stage_2": 52.6
+        },
+        "encoder_load_ms": 4837.4
+      },
+      {
+        "job": "c2",
+        "role": "first",
+        "held_error": {
+          "stage_1": 0.0,
+          "stage_2": 0.0
+        }
+      },
+      {
+        "job": "c2",
+        "role": "first",
+        "psnr_db": 33.24,
+        "other_picture_psnr_db": null,
+        "cache_hit": true,
+        "encode_ms": null,
+        "encoder_load_ms": null
+      },
+      {
+        "job": "c3",
+        "role": "first",
+        "held_error": {
+          "stage_1": 0.0,
+          "stage_2": 0.0
+        }
+      },
+      {
+        "job": "c3",
+        "role": "first",
+        "psnr_db": 33.04,
+        "other_picture_psnr_db": 12.85,
+        "cache_hit": true,
+        "encode_ms": null,
+        "encoder_load_ms": null
+      },
+      {
+        "job": "c3",
+        "role": "last",
+        "psnr_db": 23.43,
+        "other_picture_psnr_db": 13.01,
+        "cache_hit": false,
+        "encode_ms": {
+          "stage_1": 725.4,
+          "stage_2": 46.4
+        },
+        "encoder_load_ms": 4234.4
+      },
+      {
+        "job": "c5",
+        "role": "first",
+        "held_error": {
+          "stage_1": 0.0,
+          "stage_2": 0.0
+        }
+      },
+      {
+        "job": "c5",
+        "role": "first",
+        "psnr_db": 33.24,
+        "other_picture_psnr_db": null,
+        "cache_hit": true,
+        "encode_ms": null,
+        "encoder_load_ms": null
+      },
+      {
+        "job": "c6",
+        "role": "last",
+        "psnr_db": 26.52,
+        "other_picture_psnr_db": null,
+        "cache_hit": true,
+        "encode_ms": null,
+        "encoder_load_ms": null
+      },
+      {
+        "job": "c7",
+        "role": "first",
+        "held_error": {
+          "stage_1": 0.0,
+          "stage_2": 0.0
+        }
+      },
+      {
+        "job": "c7",
+        "role": "first",
+        "psnr_db": 33.04,
+        "other_picture_psnr_db": null,
+        "cache_hit": true,
+        "encode_ms": null,
+        "encoder_load_ms": null
+      },
+      {
+        "job": "c8",
+        "role": "first",
+        "held_error": {
+          "stage_1": 0.0,
+          "stage_2": 0.0
+        }
+      },
+      {
+        "job": "c8",
+        "role": "first",
+        "psnr_db": 33.2,
+        "other_picture_psnr_db": null,
+        "cache_hit": true,
+        "encode_ms": null,
+        "encoder_load_ms": null
+      },
+      {
+        "job": "c9",
+        "role": "first",
+        "held_error": {
+          "stage_1": 0.0,
+          "stage_2": 0.0
+        }
+      },
+      {
+        "job": "c9",
+        "role": "first",
+        "psnr_db": 33.19,
+        "other_picture_psnr_db": null,
+        "cache_hit": true,
+        "encode_ms": null,
+        "encoder_load_ms": null
+      }
+    ],
+    "gateway_python": {
+      "executable": "/home/chris/wt-zethus-nvidia-tp1-scratch/venv-cuda/bin/python",
+      "python": "3.12.3",
+      "torch": "2.15.0+cu132",
+      "transformers": "4.56.2",
+      "triton": "3.9.0",
+      "websockets": "17.4",
+      "fastapi": "0.162.0",
+      "uvicorn": "0.54.0"
+    },
+    "card": {
+      "name": "NVIDIA GeForce RTX 5070 Ti",
+      "uuid": "GPU-8f74b7ef-8b70-3881-1e98-4cef030be7ef",
+      "compute_capability": "12.0",
+      "driver": "595.99.02",
+      "memory_total_mib": 16303,
+      "used_before_mib": 442,
+      "used_after_mib": 439,
+      "contexts_before": [
+        {
+          "pid": 1098090,
+          "name": "/snap/obsidian/72/app/obsidian --type=gpu-process --no-sandbox --ozone-platform=wayland --render-node-override=/dev/dri/renderD128 --enable-crash-reporter=9b73facf-ae78-4bd2-87ac-ac3d9ff6c1f8?no_channel --user-data-dir=/home/chris/.config/obsidian --gpu-preferences=WAAAAAAAAAAgAQAEAAAAAAAAAAAAAGAAQAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAgAAAAAAAAAAAAAAAAAAACAAAAAAAAAAIAAAAAAAAAAAAAAAAAAAAAgAAAAAAAAACAAAAAAAAAAIAAAAAAAAAA== --shared-files --field-trial-handle=3?i?3870285559447713980?5143884100853935247?262144 --enable-features=GlobalShortcutsPortalPreferredTrigger?PdfUseShowSaveFilePicker?SharedArrayBuffer --disable-features=DropInputEventsWhilePaintHolding?LocalNetworkAccessChecks?ScreenAIOCREnabled?SpareRendererForSitePerProcess?TraceSiteInstanceGetProcessCreation --variations-seed-version --pseudonymization-salt-handle=7?i?12465946940705942736?1180238600898369879?4 --trace-process-track-uuid=3190708988185955192 --log-level=3",
+          "used_mib": 41
+        }
+      ],
+      "contexts_after": [
+        {
+          "pid": 1098090,
+          "name": "/snap/obsidian/72/app/obsidian --type=gpu-process --no-sandbox --ozone-platform=wayland --render-node-override=/dev/dri/renderD128 --enable-crash-reporter=9b73facf-ae78-4bd2-87ac-ac3d9ff6c1f8?no_channel --user-data-dir=/home/chris/.config/obsidian --gpu-preferences=WAAAAAAAAAAgAQAEAAAAAAAAAAAAAGAAQAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAgAAAAAAAAAAAAAAAAAAACAAAAAAAAAAIAAAAAAAAAAAAAAAAAAAAAgAAAAAAAAACAAAAAAAAAAIAAAAAAAAAA== --shared-files --field-trial-handle=3?i?3870285559447713980?5143884100853935247?262144 --enable-features=GlobalShortcutsPortalPreferredTrigger?PdfUseShowSaveFilePicker?SharedArrayBuffer --disable-features=DropInputEventsWhilePaintHolding?LocalNetworkAccessChecks?ScreenAIOCREnabled?SpareRendererForSitePerProcess?TraceSiteInstanceGetProcessCreation --variations-seed-version --pseudonymization-salt-handle=7?i?12465946940705942736?1180238600898369879?4 --trace-process-track-uuid=3190708988185955192 --log-level=3",
+          "used_mib": 41
+        }
+      ],
+      "pcie": "gen5 x4"
+    },
+    "cap_mb": 13458.0,
+    "shared_gpu_memory": "not measured: this platform has no counter for it (core_guard: unmeasured); the verdict is not memory_verified",
+    "runner_host_scan": [
+      "native/backends/cuda/src/cuda_context.cpp: cudaHostAlloc",
+      "native/backends/cuda/src/vendor.cpp: cudaHostAlloc"
+    ],
+    "text_cache": {
+      "family_dir": "Temp/ipc_text_cache/ltx25_distilled",
+      "purged": [],
+      "keys_after": []
+    }
+  },
+  "legs": {
+    "path": "Temp/linux_cell/20261108-141345/legs.json",
+    "sha256": "f369997c5cb8acb608756d62edfd7f9e823b9660a60e1bb87bf4174e18a5f9f7",
+    "started": "2026-11-08T14:13:45-05:00",
+    "ended": "2026-11-08T14:18:55-05:00",
+    "plan": [
+      "c1",
+      "c2",
+      "c3",
+      "c4",
+      "c5",
+      "c6",
+      "c7",
+      "c8",
+      "c9"
+    ]
+  }
+}
