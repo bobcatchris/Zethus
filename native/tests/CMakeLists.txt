@@ -558,6 +558,17 @@ if(ZETHUS_ENABLE_HIP)
       SKIPPABLE
       TIMEOUT 7200)
 
+  # The same W4A8 cases of h3_w8a8_block_test on the HIP plugin (see cuda_h3_w4a8_block_test): the card's own DEQUANT_W4A8 and its streaming. No checkpoint; skipped
+  # without the lease. native/tools/run_gpu_check_amd.py takes the test's name and `--filter h3_w4a8`.
+  zethus_add_test(hip_h3_w4a8_block_test
+      SOURCES models/h3_w8a8_block_test.cpp
+      LIBS zethus_h3
+      DEPENDS zethus_backend_hip zethus_backend_mock
+      GPU
+      ARGS h3_w4a8
+      TIMEOUT 900)
+  target_compile_definitions(hip_h3_w4a8_block_test PRIVATE ZETHUS_W4A8_BLOCK_HIP=1)
+
   # The Veda sparse attention (Z-126) on the card: the layer of h3_veda_test's synthetic bundle through the plugin's TILE_SCORES,
   # GATHER_TILES, TRIP_POOL, VEDA_SPARSE_ATTN and SCATTER_TILES (heads that do not start at the first, chunks of one head, the scores on
   # the host), against the host reference's answer to the same job and the float64 oracle. The same source as h3_veda_test with
@@ -1097,6 +1108,18 @@ if(ZETHUS_ENABLE_CUDA)
       ARGS adapters
       TIMEOUT 900)
   target_compile_definitions(cuda_ltx25_joint_adapter_test PRIVATE ZETHUS_JOINT_TEST_CUDA=1)
+
+  # The W4A8 layers of the H3 block on the NVIDIA card: the "h3_w4a8" cases of h3_w8a8_block_test on the CUDA plugin (ABI 1.20's DEQUANT_W4A8 forming the int8 rows of a
+  # W8A8 layer: the block equals the W8A8 block of the rows it decodes to, to the bit, made, reloaded and streamed ahead, with the resident cache off and on). No
+  # checkpoint; skipped (exit 77) without the lease. native/tools/run_gpu_check.py does not pass ARGS, so give it `--test cuda_h3_w4a8_block_test --filter h3_w4a8`.
+  zethus_add_test(cuda_h3_w4a8_block_test
+      SOURCES models/h3_w8a8_block_test.cpp
+      LIBS zethus_h3
+      DEPENDS zethus_backend_cuda zethus_backend_mock
+      GPU
+      ARGS h3_w4a8
+      TIMEOUT 900)
+  target_compile_definitions(cuda_h3_w4a8_block_test PRIVATE ZETHUS_W4A8_BLOCK_CUDA=1)
 
   # W8A8 for the LTX stages on the NVIDIA card: the "w8a8" cases of ltx25_joint_test (the suite ltx25_w8a8) on the CUDA plugin, with widths that are
   # multiples of the ConvRot group 256. A block run W8A8 against the W8A16 block (the activation rounding, in numbers), the option and the variable, the

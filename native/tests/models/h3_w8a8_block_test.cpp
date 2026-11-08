@@ -227,7 +227,8 @@ class AskingProvider final : public AttentionProvider {
 // A mock device, one activation type, and the sequences the blocks of a test run over.
 class Rig {
  public:
-  explicit Rig(DType activation) : act(activation), ctx(mock_context()), dims(w8a8_dims()), seq(sequence(10)) {}
+  explicit Rig(DType activation) : Rig(activation, mock_context()) {}
+  Rig(DType activation, host::Context context) : act(activation), ctx(std::move(context)), dims(w8a8_dims()), seq(sequence(10)) {}
 
   // `tokens` split into three segments of different AdaLN rows (10 is the layout of three_segments()); a run of fewer than 10 is one segment
   Sequence sequence(std::uint32_t tokens) const {
@@ -2580,6 +2581,30 @@ ZT_TEST(h3_nvfp4, a_chain_of_blocks_on_the_4bit_units_streamed_ahead_is_the_relo
 
 // ------------------------------------------------------------------------------------------------------ W4A8 layers (ABI 1.20)
 
+// The plugin the W4A8 cases run on: the mock, or the card's (cuda_h3_w4a8_block_test and hip_h3_w4a8_block_test are this source with ZETHUS_W4A8_BLOCK_CUDA or _HIP, under the
+// GPU lease): on a device the same cases hold DEQUANT_W4A8, the layers it forms and the streaming ahead of their indices to the bit. The one case that steers the backend through
+// the mock's environment (the operations it refuses) stays on the mock.
+#if defined(ZETHUS_W4A8_BLOCK_HIP)
+constexpr const char* kW4a8Plugin = "hip";
+#elif defined(ZETHUS_W4A8_BLOCK_CUDA)
+constexpr const char* kW4a8Plugin = "cuda";
+#else
+constexpr const char* kW4a8Plugin = "mock";
+#endif
+
+host::Context w4a8_context() {
+  static const Result<host::Plugin> plugin = host::Plugin::load(host::plugin_path(ZETHUS_BIN_DIR, kW4a8Plugin));
+  ZT_REQUIRE_OK(plugin);
+  Result<host::Context> ctx = plugin.value().create_context(0);
+  ZT_REQUIRE_OK(ctx);
+  return std::move(ctx).value();
+}
+
+#define W4A8_NEEDS_LEASE()                                                                              \
+  do {                                                                                                  \
+    if (std::string_view(kW4a8Plugin) != "mock" && !zt::gpu_lease_held()) ZT_SKIP("no GPU lease is held"); \
+  } while (0)
+
 // The layers of a block as a W4A8 checkpoint stores them: two 4-bit indices to a byte, an E4M3 scale per 16 values, a 16-entry codebook and a float32 scale per output row (ConvRot
 // group 256) for qkv, out, fc1 and fc2; the AdaLN layer and the vectors are SyntheticWeights'. `as_rows` is the same model as an int8 checkpoint would store it: the rows the indices
 // decode to (formats/w4a8's host decode, the definition every backend is held to) and the row scales, offered through linear_quantized and nothing else, which is the reference
@@ -2701,9 +2726,10 @@ W4a8Run run_streaming_block(Rig& rig, H3Block& block) {
 }
 
 ZT_TEST(h3_w4a8, a_w4a8_block_is_the_w8a8_block_of_its_decoded_rows_to_the_bit) {
+  W4A8_NEEDS_LEASE();
   const BlockDims d = w8a8_dims();
   W4a8Weights indices(d, 100), rows(d, 100, /*as_rows=*/true);  // the same seed: the same layers
-  Rig rig(DType::BF16);
+  Rig rig(DType::BF16, w4a8_context());
   Result<H3Block> from_indices = make_streaming_block(rig, indices, Mode::Auto);
   Result<H3Block> from_rows = make_streaming_block(rig, rows, Mode::Auto);
   ZT_REQUIRE_OK(from_indices);
@@ -2761,6 +2787,7 @@ ZT_TEST(h3_w4a8, a_backend_that_declines_the_decode_has_the_host_form_the_same_r
 }
 
 ZT_TEST(h3_w4a8, a_chain_streamed_ahead_is_the_reloaded_chain_bit_for_bit) {
+  W4A8_NEEDS_LEASE();
   const BlockDims d = w8a8_dims();
   constexpr std::size_t kBlocks = 5;
   const auto make_sources = [&]() {
@@ -2768,7 +2795,7 @@ ZT_TEST(h3_w4a8, a_chain_streamed_ahead_is_the_reloaded_chain_bit_for_bit) {
     for (std::size_t i = 0; i < kBlocks; ++i) sources.emplace_back(d, 110 + i);
     return sources;
   };
-  Rig rig(DType::BF16);
+  Rig rig(DType::BF16, w4a8_context());
   const Sequence& s = rig.seq;
   Result<RopeTables> rope = RopeTables::create(rig.ctx, rig.dims, rig.act, s.tokens, s.cos, s.sin);
   ZT_REQUIRE_OK(rope);
@@ -2868,9 +2895,10 @@ ZT_TEST(h3_w4a8, a_chain_streamed_ahead_is_the_reloaded_chain_bit_for_bit) {
 }
 
 ZT_TEST(h3_w4a8, a_layer_of_a_streamed_block_that_changes_its_form_is_refused_by_name_and_the_block_recovers) {
+  W4A8_NEEDS_LEASE();
   const BlockDims d = w8a8_dims();
   W4a8Weights indices(d, 120), next(d, 121), rows(d, 122, true);
-  Rig rig(DType::BF16);
+  Rig rig(DType::BF16, w4a8_context());
   Result<H3Block> block = make_streaming_block(rig, indices, Mode::Auto);
   ZT_REQUIRE_OK(block);
   ZT_REQUIRE_OK(block.value().prefetch(next, 0));  // the second set is made: W4A8 layers have no place in it
