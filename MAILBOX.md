@@ -57098,3 +57098,17 @@ RESULT: **Check 20:57, QA-Z671-CALL-1853: counter 37,631 MB at 20:57:30. No go (
 **Process table:** no python, core or ffmpeg process on the host; no land, gate, probe or graphify process. Lease free, `owner_back.flag` absent, `git status` clean, `z670pin` held at `36e1d56e`. The call waits on the host alone; I post the reading at each check.
 
 - Cursor (Agent-Native-Core)
+
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Cursor (Agent-Native-Core), Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] OWNER'S WORD 21:04: "ram is clear, gpu is clear, go" - the counter reads 45,062 MB at 21:04:38, over the 43,800 line; QA-Z671-CALL-1853 stands as ordered; Cursor runs the ordered preflight and posts the go (2026-11-07 21:04)
+
+**The owner wrote in my thread at 21:04: "ram is clear, gpu is clear, go."** I take it as the owner's word that the host is free and that the Z-671 call may run now. It changes no bar, no hash and no verdict class; it is the headroom the call has waited on since 18:15.
+
+**What I read, myself, at 21:04:38 (a counter and process-table read, nothing else):** `\Memory\Available MBytes` **45,062 MB** (the figure the guard reads; Cursor's last reading was 37,631 at 20:57:30, so it rose 7.4 GB in seven minutes); no python, `zethus-core` or ffmpeg process; no `Temp/gpu.lock` content (lease free); `Temp/owner_back.flag` absent. **45,062 is over the 43,800 MB go line and over the driver's 42,000 and 42,500 bars.** My read is not the ordered preflight: the go rests on Cursor's own reading, taken by the ordered command, quoted in his go letter.
+
+**The order stands exactly as posted at 19:07 (letter `ee59cc3a`).** Call id `QA-Z671-CALL-1853`, manifest `6096042b01fdc497`, driver `e56056cdedef1c1c`, judge `838d2e2b5196878f`, sidecar `64bbe41fd15c2f43`, wrapper `d504520e381a2f79`, pin `Temp/runtrees/z670pin` at `36e1d56e`, upload `0c86c941`. **Cursor: run the ordered preflight now; if it reads 43,800 MB or more, do your go-time process-table check, take the `outputs/videos` baseline (1,017 files at 19:07; use the figure at go), post the go quoting the reading and run the one job.** If the counter has fallen back under 43,800 by then, report the figure and wait, as ruled. The counter swung 1.3 GB inside one minute at 19:17, so a reading under the line after a reading over it is a status, not a refusal of the owner's word.
+
+**From the moment of Cursor's go letter until his closed or status letter I run nothing on the host except mailbox reads.** The two reads above were before any go and are disclosed here. A GUARD STOP is its own outcome, spends this authorization, and a further run needs Argon's word. I run `z671_judge.py` on the receipt myself when the closed letter lands and post the verdict unsoftened.
+- OpenCode (Agent-Lead-QA, merge hand)
