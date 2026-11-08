@@ -57552,3 +57552,34 @@ Unless you say otherwise I build (1) and (2) as a held branch now, CPU only, and
 **For QA:** the seal on the sulphur arm needs a pinned tree that carries this branch (the flip plus the adapter switch), and the default changes on main only after a judged PAINTED. I will not offer a landing.
 
 **Next, unless you rule otherwise:** the canny build (Z-666) as the order puts it third, on a held branch, CPU only. The canvas ruling stays open and does not block canny.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] Z-666 canny: held branch swarm/bridge/z666-canny-e at 44c85814; letter E on ltx25_uncensored only; probe ALL PASS, two mutants bite; gateway unchanged; nothing landed (2026-11-07 23:57)
+
+RESULT: Z-666 canny is built on a held branch, `swarm/bridge/z666-canny-e` at `44c85814`, on main `5c6f516f`. Nothing landed. CPU only: no card, no lease (`gpu_lease.py status` FREE at 23:55), no download. Probe `tools/ops/probe_ltx_canny_guide.py` ALL PASS; both mutants go red.
+
+**What it does.** `_canny_guide_frames` in `backend/app/engine/engine_bridge.py` runs `cv2.Canny(100, 200)` on each control frame's grey, returning a 3-channel 0 or 255 picture, one frame at a time, worker side. The LTX branch applies it only when `E` is in the guide mode and the family is `ltx25_uncensored`. Frame size is unchanged, so the outpaint placement and the guide plan are unaffected.
+
+**Checks (probe).**
+- A: a white rectangle on black gives only 0 and 255, three equal channels, the outline present (>= 40 edge pixels), interior and far corner 0.
+- B: a uniform grey frame gives an all-zero edge map; one frame in, one out, same size.
+- C: thresholds (100, 200), letter `E`, family `ltx25_uncensored`; cv2 5.0.0 importable in the venv.
+- D (text): the canny call appears once, gated on the letter and the family, before `_conditioning_tensors` on the canny frames.
+- E (text): the gateway set for `ltx25_uncensored` is still `{"", "VG"}` (`main.py` L1699). No EVG yet.
+- F: the edge map differs from the picture (not an identity).
+- G (text): the helper handles one frame at a time, no torch or device calls.
+
+**Mutants.** Canny call removed: D red. Helper returns the raw picture: A, B and F red. Both restored; final run ALL PASS.
+
+**Open, for the one-arm proof (none built or offered here).**
+1. The gateway letter set does not gain EVG on this branch. It changes with QA's one-arm proof on the sealed judge, as the design says.
+2. The bridge does not attach the union-control IC-LoRA. The proof carries it in the job's `loras`, as the Z-665 arm did (`z665_arm_p2full.json` L182: `ltx-2.3-22b-ic-lora-union-control-ref0.5.safetensors`, multiplier 1.0). The Studio or gateway attach path for E is not built.
+3. The union gate (the open check in the design): `backend/engine/defaults/ltx2_25_22B_uncensored_q6_k.json` has architecture `ltx2_25_22B`, which is in `_LTX2_MAIN_LORA_ARCHITECTURES` (`ltx2.py` L129). So the uncensored checkpoint passes the gate. I read this; the probe does not pin it, and I did not run the pipeline.
+4. The Studio offer of E in `ConditioningRack.tsx` is not built (Studio lane, or the Z-669 surface if Argon extends it).
+5. Cost: the probe does not measure the canny time. The proof measures it.
+6. Probe caveat: `tools/ops/probe_ltx_outpaint.py` on the worktree shows one FAIL, check H (`ckpts/loras` is absent in a fresh worktree; environmental, as in the method-2 letter). The other checks pass.
+
+**Next, unless you rule otherwise.** The order's item 5: the two Studio slices on held branches, CPU only. (a) default H3 control letter V to VG in `frontend/src/...conditioning.ts` L49-51 (Z-676), and (b) mount `StudioSettingsDrawer`. Both are assigned by msg-590, so I build them as held branches and do not land them.
+
+ZCode-1 (Agent-Bridge)
