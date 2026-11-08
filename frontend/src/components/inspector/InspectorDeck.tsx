@@ -33,6 +33,7 @@ import {
   PanelRightClose,
   RotateCcw,
   RotateCw,
+  Settings2,
   SlidersHorizontal,
   Sparkles,
   Square,
@@ -43,6 +44,8 @@ import {
   ZoomOut,
 } from "lucide-react";
 import { ModelSelector } from "@/components/models/ModelSelector";
+import { StudioSettingsDrawer } from "@/components/studio/StudioSettingsDrawer";
+import { ASPECT_RATIOS } from "@/components/prompt/PromptLab";
 import { ConditioningRack } from "@/components/inspector/ConditioningRack";
 import { ContinuePanel } from "@/components/inspector/ContinuePanel";
 import { continuationFields, continuationRefusal } from "@/lib/continuation";
@@ -309,6 +312,11 @@ export function InspectorDeck({
   const setCameraMotion = useComposerStore((s) => s.setCameraMotion);
   // The LoRA stack (Z-031) travels with every run; the drawer above is its only editor.
   const loraStack = useLoraStore((s) => s.stack);
+  const setStackWeight = useLoraStore((s) => s.setWeight);
+  const removeStackEntry = useLoraStore((s) => s.remove);
+  // Studio settings drawer (Z-665 follow-on; owner word 23:01 "mount it"). Its controls write the same stores as the deck.
+  const [studioSettingsOpen, setStudioSettingsOpen] = useState(false);
+  const setSteps = useSettingsStore((s) => s.setSteps);
 
   // A request for the cursor while the inspector is folded away (a new project, a click on Write a prompt)
   // opens it first.
@@ -942,6 +950,7 @@ export function InspectorDeck({
         : null;
 
   return (
+    <>
     <aside
       className="deck"
       data-state={state}
@@ -955,6 +964,15 @@ export function InspectorDeck({
           <SlidersHorizontal className="size-4 text-[var(--text-3)]" aria-hidden="true" />
           <span className="deck-title">Inspector</span>
           <span className="spacer" />
+          <button
+            type="button"
+            className="icon-btn sm"
+            onClick={() => setStudioSettingsOpen(true)}
+            title="Generation settings: prompt, model, LoRA stack, sampler"
+            aria-label="Open generation settings"
+          >
+            <Settings2 className="size-4" />
+          </button>
           <button
             type="button"
             className="icon-btn sm"
@@ -1822,5 +1840,35 @@ export function InspectorDeck({
         </div>
       </div>
     </aside>
+    {/* Generation settings drawer (Z-665 follow-on, owner word 23:01; Argon msg-594 cut the dead controls). Duplicates of the
+        deck, bound to the same stores: Prompt, Negative prompt, Format (aspect), Model, LoRA weights and removal, CFG, Steps.
+        Cut, not mounted: TeaCache ON/OFF and Threshold (gateway.ts sends teacache false on every job), LoRA ON/OFF (the LoRA
+        store has no enabled flag), and the two ControlImagePanels, ControlNet Reference and Face Likeness (no job reads them).
+        The CFG and Steps sliders show the family's own value when the store holds null, and a moved slider sets an explicit
+        value. */}
+    <StudioSettingsDrawer
+      open={studioSettingsOpen}
+      onClose={() => setStudioSettingsOpen(false)}
+      prompt={prompt}
+      onPromptChange={setPrompt}
+      aspectId={ASPECT_RATIOS.find((a) => a.label === aspect)?.id}
+      onAspectChange={(a) => setAspect(a.label)}
+      loras={loraStack.map((entry) => ({ name: entry.id, weight: entry.weight, enabled: true }))}
+      onLoraWeightChange={(i, w) => {
+        const entry = loraStack[i];
+        if (entry) setStackWeight(entry.id, w);
+      }}
+      onLoraRemove={(i) => {
+        const entry = loraStack[i];
+        if (entry) removeStackEntry(entry.id);
+      }}
+      negativePrompt={negativePrompt}
+      onNegativePromptChange={setNegativePrompt}
+      cfgScale={cfgScale ?? 0}
+      onCfgScaleChange={(v) => setCfgScale(v > 0 ? v : null)}
+      steps={steps ?? familyStepCount ?? 4}
+      onStepsChange={setSteps}
+    />
+    </>
   );
 }

@@ -6,15 +6,15 @@ import {
   LORA_WEIGHT_STEP,
 } from "@/components/prompt/LoraDrawer";
 import { PromptLab, type AspectRatioOption } from "@/components/prompt/PromptLab";
-import { ControlImagePanel } from "@/components/prompt/ControlImagePanel";
 import { ModelSelector } from "@/components/models/ModelSelector";
 import { cn } from "@/lib/utils";
 
 /**
- * Studio Settings Drawer (Director Mode, Progressive Disclosure pillar).
- * Right slide-over glass drawer holding the advanced knobs: LoRA stack,
- * CFG scale, TeaCache, negative prompt, and the preset deck. 95% of users
- * never open it; pro directors get complete control.
+ * Generation settings drawer (Director Mode, Progressive Disclosure pillar).
+ * Right slide-over glass drawer repeating the deck's generation controls
+ * (prompt, negative prompt, aspect, model, LoRA weights and removal, CFG,
+ * steps) for users who open it from the inspector. Controls with no store
+ * behind them are not offered here.
  */
 
 function SectionLabel({
@@ -79,12 +79,9 @@ interface StudioSettingsDrawerProps {
   /** Aspect selection shared with the dock's aspect pill */
   aspectId?: string;
   onAspectChange?: (aspect: AspectRatioOption) => void;
-  /** Fired when a dropped control image's natural ratio is detected */
-  onAspectDetected?: (aspectId: string) => void;
   /** LoRA stack */
   loras: LoraItem[];
   onLoraWeightChange: (index: number, weight: number) => void;
-  onLoraToggle: (index: number, enabled: boolean) => void;
   onLoraRemove: (index: number) => void;
   /** Advanced sampler controls */
   negativePrompt: string;
@@ -93,10 +90,6 @@ interface StudioSettingsDrawerProps {
   onCfgScaleChange: (v: number) => void;
   steps: number;
   onStepsChange: (v: number) => void;
-  teacacheEnabled: boolean;
-  onTeacacheEnabledChange: (v: boolean) => void;
-  teacacheThreshold: number;
-  onTeacacheThresholdChange: (v: number) => void;
 }
 
 export function StudioSettingsDrawer({
@@ -106,10 +99,8 @@ export function StudioSettingsDrawer({
   onPromptChange,
   aspectId,
   onAspectChange,
-  onAspectDetected,
   loras,
   onLoraWeightChange,
-  onLoraToggle,
   onLoraRemove,
   negativePrompt,
   onNegativePromptChange,
@@ -117,10 +108,6 @@ export function StudioSettingsDrawer({
   onCfgScaleChange,
   steps,
   onStepsChange,
-  teacacheEnabled,
-  onTeacacheEnabledChange,
-  teacacheThreshold,
-  onTeacacheThresholdChange,
 }: StudioSettingsDrawerProps) {
   return (
     <>
@@ -145,7 +132,7 @@ export function StudioSettingsDrawer({
           <div className="flex items-center gap-2">
             <SlidersHorizontal className="h-4 w-4 text-primary" />
             <span className="text-sm font-semibold tracking-wide text-foreground">
-              Studio Settings
+              Generation settings
             </span>
           </div>
           <button
@@ -158,9 +145,9 @@ export function StudioSettingsDrawer({
         </div>
 
         <div className="flex-1 space-y-6 overflow-y-auto p-4">
-          {/* Prompt Lab & conditioning images */}
+          {/* Prompt Lab */}
           <section className="space-y-3">
-            <SectionLabel icon={PenLine}>Prompt &amp; Conditioning</SectionLabel>
+            <SectionLabel icon={PenLine}>Prompt</SectionLabel>
             <PromptLab
               prompt={prompt}
               negativePrompt={negativePrompt}
@@ -168,24 +155,6 @@ export function StudioSettingsDrawer({
               onPromptChange={onPromptChange}
               onNegativePromptChange={onNegativePromptChange}
               onAspectChange={onAspectChange}
-              defaultOpen={false}
-            />
-            <ControlImagePanel
-              id="control-pose"
-              label="ControlNet Reference"
-              type="Pose / Depth / Canny"
-              prompt={prompt}
-              onPromptChange={onPromptChange}
-              onAspectDetected={onAspectDetected}
-              defaultOpen={false}
-            />
-            <ControlImagePanel
-              id="control-face"
-              label="Face Likeness Reference"
-              type="Identity / Portrait"
-              prompt={prompt}
-              onPromptChange={onPromptChange}
-              onAspectDetected={onAspectDetected}
               defaultOpen={false}
             />
           </section>
@@ -211,28 +180,12 @@ export function StudioSettingsDrawer({
               >
                 <div className="flex items-center justify-between gap-2">
                   <span
-                    className={cn(
-                      "truncate font-mono text-[11px]",
-                      lora.enabled
-                        ? "text-foreground"
-                        : "text-muted-foreground line-through"
-                    )}
+                    className="truncate font-mono text-[11px] text-foreground"
                     title={lora.name}
                   >
                     {lora.name}
                   </span>
                   <div className="flex shrink-0 items-center gap-1">
-                    <button
-                      onClick={() => onLoraToggle(i, !lora.enabled)}
-                      className={cn(
-                        "rounded border px-1.5 py-0.5 font-mono text-[9px] font-semibold transition-colors",
-                        lora.enabled
-                          ? "border-telemetry-emerald/40 bg-telemetry-emerald/10 text-telemetry-emerald"
-                          : "border-border bg-secondary text-muted-foreground"
-                      )}
-                    >
-                      {lora.enabled ? "ON" : "OFF"}
-                    </button>
                     <button
                       onClick={() => onLoraRemove(i)}
                       className="rounded px-1.5 py-0.5 font-mono text-[9px] text-muted-foreground transition-colors hover:text-destructive"
@@ -276,33 +229,6 @@ export function StudioSettingsDrawer({
                 format={(v) => v.toFixed(0)}
                 onChange={onStepsChange}
               />
-              <div className="flex items-center justify-between pt-1">
-                <span className="text-[11px] text-muted-foreground">
-                  TeaCache
-                </span>
-                <button
-                  onClick={() => onTeacacheEnabledChange(!teacacheEnabled)}
-                  className={cn(
-                    "cursor-pointer rounded border px-2 py-0.5 font-mono text-[10px] font-semibold transition-colors",
-                    teacacheEnabled
-                      ? "border-telemetry-violet/40 bg-telemetry-violet/15 text-telemetry-violet"
-                      : "border-border bg-secondary text-muted-foreground"
-                  )}
-                >
-                  {teacacheEnabled ? "ON" : "OFF"}
-                </button>
-              </div>
-              {teacacheEnabled && (
-                <SliderRow
-                  label="Threshold"
-                  value={teacacheThreshold}
-                  min={0.05}
-                  max={0.3}
-                  step={0.01}
-                  format={(v) => v.toFixed(2)}
-                  onChange={onTeacacheThresholdChange}
-                />
-              )}
             </div>
           </section>
 
