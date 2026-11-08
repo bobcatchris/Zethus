@@ -456,7 +456,7 @@ if NV_CELL == "linux+sm120+single":
 else:
     print(f"[SKIP] K: the shipped FL2VA decisions need a Linux host (this one reads {NV_CELL})")
 
-# -- M: the two W4A8 entries of the same cell: one qualified clip each, a one-point memory model -----------------------------------------------------
+# -- M: the two W4A8 entries and the Eros entry of the same cell: one qualified clip each, a measured memory model -----------------------------------------------------
 # The 4-bit exports run through the staged H3 job like their int8 siblings; each baseline qualifies the one clip its entry carries as the ceiling, and the
 # entry's memory model is the one point the board read at that clip (the larger of the two sessions' readings: the rule is flat below the point and nothing
 # above the ceiling is granted). The decisions are the ones the claims state: the qualified clip on the core, a longer or larger one on the Python worker,
@@ -465,6 +465,8 @@ W4A8_FAMILIES = {
     "h3_fasth3_omni_w4a8": {"frames": 175, "latent_frames": 52, "audio_latents": 297, "baseline": "h3_fasth3_omni_w4a8_sm120.json", "points": [[20874, 11210.0]]},
     "h3_fl2va_w4a8": {"frames": 226, "latent_frames": 67, "audio_latents": 382, "baseline": "h3_fl2va_w4a8_sm120.json",
                       "points": [[2814, 8628.0], [24886, 11314.9], [26894, 12068.0], [28900, 12851.3]]},
+    "h3_eros": {"frames": 277, "latent_frames": 82, "audio_latents": 467, "baseline": "h3_eros_sm120.json",
+               "points": [[24886, 9866.0], [28900, 11069.0], [32914, 12218.0], [36926, 13388.0]]},
 }
 
 

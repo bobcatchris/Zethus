@@ -147,6 +147,19 @@ did not measure.
 | Withdraw | revert the promotion commit, or set the claim's `state` to `build_verified` |
 
 
+### 1.9 The tenth claim: `h3_eros` (MiniMax H3, Eros, NVFP4 weights)
+
+| | |
+|---|---|
+| Route | `h3_eros`, the same shape as §1.7 and §1.8: hybrid in the table, native in the receipt (the core's own text stage and decode, nothing kept in the worker; the default for this family since the owner's word of 2026-11-07, msg-43 and msg-46), the NVFP4 file (`10Eros_Max_H3_FL2VA-NVFP4-HQ.safetensors`: the FL2VA transformer with its qkv and fc1 weights in NVFP4), 20 steps, **dense flash attention** (`auto` resolves to dense flash: no family's sparse gate has a recorded pass) |
+| State | `e2e_verified`. Nothing above it |
+| Ceiling | the one clip the session proved: 277 frames (11.5 s) at 832x480 = 32,914 video and audio tokens (`max_h3_tokens`). A longer or larger clip runs on the Python worker with the numbers in the reason. The entry carries a four-point memory model (the board read 9,866 MiB at 209 frames, 11,069 MiB at 243, 12,218 MiB at 277 and 13,388 MiB at 311; 8 % margin: 13,195 MB expected at the ceiling against the 13,458 MB cap; 311 frames would read 14,459 MB), so a card whose cap is under what the rule reads runs the clip on the worker (a 12 GB part and an 8 GB-class card do). 328 frames was stopped by the memory guard |
+| Agreement | the legacy worker's own dense run of the same Eros file at 277 frames on this card is the anchor (one run; its two runs of the 22 frame clip were bit-identical): the core's latents measure video cosine 0.9064, audio cosine 0.9974, video standard deviation 1.48% off, inside the envelope ratified for this family (video cosine at least 0.85, audio at least 0.98, standard deviation within 2.5%; the NVIDIA TP1 agent ratified it on 2026-11-08 on the owner's word, msg-52, the baseline's `latent_envelope.provenance` has the measurements and the reasoning; the owner can overrule by setting its `status` back to `proposed`) |
+| Proof | `linux_cell_session.py --baseline tools/baselines/h3_eros_sm120.json` (c1 complete, c2 cancelled at denoise step 3, c3 complete), judged by `linux_h3_check.py`: 99 checks, 0 failed on a session-local grant (`20261108-120722`, clean tree at `c1e764dd`); c1 and c3 byte-identical; cancel 52.6 ms against 250 ms; core peak 12,189 to 12,191 MB under the 13,458 MB cap; c1 took 470.4 s (the core's text stage 3.1 s, twenty steps 430.5 s at a median 21.52 s, the clip decode 33.8 s) and c3 469.3 s. The second session, on the committed tables, follows the commit that carries the claim |
+| Lives in | the entry in `native_routes.json`, the claim `native/qualification/h3_eros_cuda.json`, the pin `ADDED_CLAIMS` in `tools/ops/probe_release_cells.py`, the checks of section M in `tools/ops/probe_route_shape.py` |
+| Not claimed | `memory_verified`, any performance gate, a clip above 32,914 tokens (311 frames held 13,388 MiB on the board in the ladder, which the rule's margin refuses), Veda sparse attention, a LoRA, a first or last picture on this route (the picture step on the core is judged for Eros only through the jobs of M1-041, not through this session), any card but this one |
+| Withdraw | revert the promotion commit, or set the claim's `state` to `build_verified` |
+
 ## 2. Reproduce the proof
 
 The proof is a gateway session: the product's own gateway, its worker's text pre-stage and the CUDA core, six jobs on one card, judged by a checker that
