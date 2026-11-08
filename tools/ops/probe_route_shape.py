@@ -25,6 +25,13 @@ runs on the Python worker with the numbers in the reason (Z-251, Z-388 04:30 rul
      the worker (the reason names the clip, its tokens and the cap), and two mutants (a ceiling a token under the clip, a
      model that claims 1 GB) turn the grant and the refusal around, so those checks are the ones that would go red.
 
+  L  the card rule reads a job's LoRA, and the limit readout is the rule itself (M1-038): ``core_peak_mb`` adds an entry's ``adapter_mb`` for a
+     job that carries a LoRA and nothing otherwise (a model with no figure is unchanged), a clip that fits the card without an adapter is
+     sent to the worker with one and the reason names the LoRA's megabytes, ``native_clip_limit`` finds the longest clip of the family's grid by asking
+     ``route_for``'s own function (so ``route_for`` grants its answer and refuses the next frame step, for a job with a LoRA and one without),
+     says what stopped it (the token ceiling, the card, or nothing), and the shipped entries read as their baselines say (FastH3 stops at its 175-frame
+     ceiling on a 16 GB card, the 8 GB-class card stops it earlier on the card's cap).
+
     python tools/ops/probe_route_shape.py
 """
 from __future__ import annotations
@@ -445,6 +452,142 @@ if NV_CELL == "linux+sm120+single":
                 pass
 else:
     print(f"[SKIP] K: the shipped FL2VA decisions need a Linux host (this one reads {NV_CELL})")
+
+# ---- L: the card rule reads a job's LoRA; the limit readout asks the rule itself (M1-038) ------------------------------------------------
+# A synthetic LTX-style entry (stage-2 tokens, a measured curve, 10 % margin, 400 MB for a LoRA) on a card whose cap is 12,300 MB: the clip of 19,136 tokens
+# (832x512 at 361 frames) needs 12,100 MB without an adapter (fits) and 12,540 MB with one (does not). The readout must agree with the rule at the
+# boundary for both, frame step by frame step.
+L_CAPS = {"model.ltx25_distilled": "e2e_verified"}
+L_CARD = {**HW_NV, "total_vram_mb": 16303.0, "vram_cap_mb": 12300}
+L_CURVE = [[3744, 8600.0], [6656, 8900.0], [19136, 11000.0]]
+L_LORA = routing.job_inputs({"loras": [{"id": "some-adapter.safetensors", "weight": 1.0}]})        # a job that names one adapter, as the router reads it
+L_CLIP = eb.clip_spec("ltx25_distilled")
+
+
+def l_entry(model: dict | None, **extra) -> dict:
+    entry = {"family": "ltx25_distilled", "capability_cell": NV_CELL, "mode": "hybrid", "hybrid_components": ["text_encoder"],
+             "accepts": {"kind": "two_stage", "adapters": True}, "qualification": "e2e_verified", "reason": "probe entry", **extra}
+    if model is not None:
+        entry["memory_model"] = model
+    return entry
+
+
+def l_manifest(entry: dict) -> str:
+    doc = {"version": 1, "minimum_qualification": "e2e_verified", "routes": [entry]}
+    fd, path = tempfile.mkstemp(suffix=".json", prefix="routes_limit_", dir=str(ROOT / "Temp") if (ROOT / "Temp").is_dir() else None)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(doc, fh)
+    return path
+
+
+def l_decide(path: str, frames: int, inputs: dict | None = None):
+    return routing.route_for("ltx25_distilled", "ltx25_distilled", hardware=L_CARD, core_capabilities=L_CAPS, manifest_path=path,
+                             shape={"width": 832, "height": 512, "frames": frames}, inputs=inputs)
+
+
+l_model = {"tokens": "stage2_tokens", "margin": 1.1, "core_peak_mb": L_CURVE, "adapter_mb": 400.0}
+check(abs(routing.core_peak_mb(l_model, 6656) - 8900.0 * 1.1) < 1e-6 and abs(routing.core_peak_mb(l_model, 6656, True) - 9300.0 * 1.1) < 1e-6,
+      "L: a job's LoRA adds the entry's adapter allowance to the curve before the margin, and a job without one reads the curve as before",
+      f"{routing.core_peak_mb(l_model, 6656)}, {routing.core_peak_mb(l_model, 6656, True)}")
+check(routing.core_peak_mb({**l_model, "adapter_mb": None}, 6656, True) == routing.core_peak_mb(l_model, 6656)
+      and routing.core_peak_mb({k: v for k, v in l_model.items() if k != "adapter_mb"}, 6656, True) == routing.core_peak_mb(l_model, 6656)
+      and routing.adapter_allowance_mb({**l_model, "adapter_mb": "many"}, True) == 0.0 and routing.adapter_allowance_mb({**l_model, "adapter_mb": -5}, True) == 0.0,
+      "L: a model with no allowance, an allowance that is not a number or a negative one reads as none (the shipped entries carry no figure until one is measured)")
+check(routing.core_peak_mb(l_model, 30000, True) > routing.core_peak_mb(l_model, 30000) + 400.0 * 1.1 - 1e-6,
+      "L: past the last measured point the curve keeps its slope and the allowance is added once",
+      f"{routing.core_peak_mb(l_model, 30000)}, {routing.core_peak_mb(l_model, 30000, True)}")
+l_path = l_manifest(l_entry(l_model))
+l_paths = [l_path]
+try:
+    plain, with_lora = l_decide(l_path, 361), l_decide(l_path, 361, L_LORA)
+    check(plain.mode == "hybrid" and with_lora.mode == "legacy" and "plus 400 MB for the job's LoRA" in with_lora.reason and "12,540 MB" in with_lora.reason
+          and "12,300 MB cap" in with_lora.reason,
+          "L: 361 frames fit the 12,300 MB card without an adapter (12,100 MB) and go to the worker with one (12,540 MB), and the reason names the LoRA's 400 MB",
+          f"{plain.mode}, {with_lora.mode}: {with_lora.reason[:220]}")
+    limit = routing.native_clip_limit("ltx25_distilled", L_CARD, 832, 512, L_CLIP, manifest_path=l_path)
+    limit_lora = routing.native_clip_limit("ltx25_distilled", L_CARD, 832, 512, L_CLIP, adapters=True, manifest_path=l_path)
+    check(limit is not None and limit_lora is not None and limit["max_frames"] == 377 and limit_lora["max_frames"] == 329 and limit["limited_by"] == limit_lora["limited_by"] == "card",
+          "L: the readout finds 377 frames without an adapter and 329 with one on that card, and says the card stopped it (not a ceiling)",
+          f"{(limit or {}).get('max_frames')} / {(limit_lora or {}).get('max_frames')}, {(limit or {}).get('limited_by')}")
+    check(limit is not None and limit["max_seconds"] == round(377 / 24.0, 2) and limit["cap_mb"] == 12300 and limit.get("tokens") == routing.stage2_tokens(832, 512, 377)
+          and limit_lora is not None and limit_lora["expected_peak_mb"] <= 12300 and limit["expected_peak_mb"] <= 12300,
+          "L: the readout carries the seconds, the cap, the tokens and the expected peak at its answer (under the cap, for the job with a LoRA too)",
+          json.dumps({k: (limit or {}).get(k) for k in ("max_seconds", "cap_mb", "tokens", "expected_peak_mb")}))
+    boundary = []
+    for label, found, lora_inputs in (("without", limit, None), ("with", limit_lora, L_LORA)):
+        at, over = l_decide(l_path, found["max_frames"], lora_inputs), l_decide(l_path, found["max_frames"] + L_CLIP["frame_step"], lora_inputs)
+        boundary.append((label, at.mode, over.mode))
+    check(all(at == "hybrid" and over == "legacy" for _label, at, over in boundary),
+          "L: route_for grants the readout's answer and refuses the next frame step, for a job without a LoRA and for one with a LoRA (one rule, two readers)",
+          str(boundary))
+    check(limit_lora["max_frames"] < limit["max_frames"] and limit["next_refusal"] and "MB cap" in limit["next_refusal"],
+          "L: a LoRA shortens the clip the card can take, and the readout keeps the sentence that stopped the next frame step")
+    # the entry with a token ceiling under the card's reach: the ceiling stops it, and the readout says so
+    ceil_path = l_manifest(l_entry(l_model, max_stage2_tokens=routing.stage2_tokens(832, 512, 121)))
+    l_paths.append(ceil_path)
+    ceiled = routing.native_clip_limit("ltx25_distilled", L_CARD, 832, 512, L_CLIP, manifest_path=ceil_path)
+    check(ceiled is not None and ceiled["max_frames"] == 121 and ceiled["limited_by"] == "ceiling",
+          "L: an entry whose token ceiling is lower than the card's reach is stopped by the ceiling, and the readout says ceiling", json.dumps(ceiled)[:200])
+    # an entry with neither: nothing limits it, the answer is the search's own upper bound and says none
+    free_path = l_manifest(l_entry(None))
+    l_paths.append(free_path)
+    free = routing.native_clip_limit("ltx25_distilled", L_CARD, 832, 512, L_CLIP, manifest_path=free_path, upper_frames=481)
+    check(free is not None and free["limited_by"] == "none" and free["max_frames"] == 481 and free["next_refusal"] is None,
+          "L: an entry with no ceiling and no model is limited by nothing (the readout stops at its own bound and says none)", json.dumps(free)[:200])
+    # no entry on this cell, an entry below the minimum, and a family with no clip grid: nothing native to measure
+    other_cell = l_manifest(l_entry(l_model, capability_cell="windows+gfx1100" if NV_CELL != "windows+gfx1100" else "linux+sm120+single"))
+    low = l_manifest(l_entry(l_model, qualification="build_verified"))
+    l_paths += [other_cell, low]
+    check(routing.native_clip_limit("ltx25_distilled", L_CARD, 832, 512, L_CLIP, manifest_path=other_cell) is None
+          and routing.native_clip_limit("ltx25_distilled", L_CARD, 832, 512, L_CLIP, manifest_path=low) is None
+          and routing.native_clip_limit("ltx25_distilled", L_CARD, 832, 512, None, manifest_path=l_path) is None,
+          "L: no entry on this cell, an entry below the table's minimum or a family with no clip grid answers None (nothing native to read a limit from)")
+    # a job whose LoRA the route does not take at all: the entry accepts no adapters, or the job pairs a LoRA with a held last picture
+    no_adapters = l_manifest(l_entry(l_model, accepts={"kind": "two_stage", "adapters": False}))
+    pair = l_manifest(l_entry(l_model, accepts={"kind": "two_stage", "adapters": True, "last_frame": True}))
+    l_paths += [no_adapters, pair]
+    refused = routing.native_clip_limit("ltx25_distilled", L_CARD, 832, 512, L_CLIP, adapters=True, manifest_path=no_adapters)
+    paired = routing.native_clip_limit("ltx25_distilled", L_CARD, 832, 512, L_CLIP, adapters=True, last_frame=True, manifest_path=pair)
+    last_only = routing.native_clip_limit("ltx25_distilled", L_CARD, 832, 512, L_CLIP, last_frame=True, manifest_path=pair)
+    check(refused is not None and refused["max_frames"] is None and refused["limited_by"] == "adapters" and "does not take a LoRA" in refused["next_refusal"]
+          and paired is not None and paired["max_frames"] is None and paired["limited_by"] == "adapters" and "first or last picture" in paired["next_refusal"]
+          and last_only is not None and last_only["limited_by"] == "card" and last_only["last_frame"] is True and 0 < last_only["max_frames"] < 377
+          and l_decide(no_adapters, 41, L_LORA).mode == "legacy",
+          "L: a LoRA the route does not take (the entry accepts none, or it comes with a last picture) reads as no clip, limited by adapters; a last picture alone still reads a limit, shorter by its guide",
+          json.dumps({"refused": (refused or {}).get("limited_by"), "paired": (paired or {}).get("limited_by"), "last_only": (last_only or {}).get("max_frames")}))
+    # mutants: the rule that ignores the job's LoRA grants the 361-frame clip the card cannot hold, and a model whose allowance is zero finds one limit for both
+    no_lora = l_manifest(l_entry({**l_model, "adapter_mb": 0.0}))
+    l_paths.append(no_lora)
+    same = (routing.native_clip_limit("ltx25_distilled", L_CARD, 832, 512, L_CLIP, manifest_path=no_lora),
+            routing.native_clip_limit("ltx25_distilled", L_CARD, 832, 512, L_CLIP, adapters=True, manifest_path=no_lora))
+    check(l_decide(no_lora, 361, L_LORA).mode == "hybrid" and same[0]["max_frames"] == same[1]["max_frames"] == 377,
+          "L: MUTANT: an allowance of zero grants the LoRA job the clip and finds one limit for both (so the refusal above is the allowance's)")
+finally:
+    for l_p in l_paths:
+        try:
+            os.unlink(l_p)
+        except OSError:
+            pass
+if NV_CELL == "linux+sm120+single":
+    shipped_path = str(routing.MANIFEST_PATH)
+    fast = routing.native_clip_limit("h3_fasth3_omni", CARD_16, 832, 480, eb.clip_spec("h3_fasth3_omni"), manifest_path=shipped_path)
+    fast_8 = routing.native_clip_limit("h3_fasth3_omni", CARD_8, 832, 480, eb.clip_spec("h3_fasth3_omni"), manifest_path=shipped_path)
+    ltx = routing.native_clip_limit("ltx25_distilled", CARD_16, 832, 512, eb.clip_spec("ltx25_distilled"), manifest_path=shipped_path)
+    check(fast is not None and fast["max_frames"] == 175 and fast["limited_by"] == "ceiling" and ltx is not None and ltx["max_frames"] == 361 and ltx["limited_by"] == "ceiling",
+          "L: the shipped entries read as their baselines say: FastH3 stops at 175 frames (7.3 s) and the distilled LTX at 361 (15 s), both on the token ceiling of a 16 GB card",
+          f"{(fast or {}).get('max_frames')} {(fast or {}).get('limited_by')}, {(ltx or {}).get('max_frames')} {(ltx or {}).get('limited_by')}")
+    check(fast_8 is not None and fast_8["max_frames"] < 175 and fast_8["limited_by"] == "card",
+          "L: on an 8 GB-class card the same FastH3 entry is stopped earlier, by the card's cap", f"{(fast_8 or {}).get('max_frames')} {(fast_8 or {}).get('limited_by')}")
+    check(routing.native_clip_limit("wan22", CARD_16, 832, 480, eb.clip_spec("wan22"), manifest_path=shipped_path) is None,
+          "L: a family with no native entry answers None")
+    fast_lora = routing.native_clip_limit("h3_fasth3_omni", CARD_16, 832, 480, eb.clip_spec("h3_fasth3_omni"), adapters=True, manifest_path=shipped_path)
+    ltx_lora = routing.native_clip_limit("ltx25_distilled", CARD_16, 832, 512, eb.clip_spec("ltx25_distilled"), adapters=True, manifest_path=shipped_path)
+    check(fast_lora is not None and fast_lora["limited_by"] == "adapters" and fast_lora["max_frames"] is None
+          and ltx_lora is not None and ltx_lora["max_frames"] == 361 and ltx_lora["limited_by"] == "ceiling",
+          "L: shipped, the engine takes no LoRA on FastH3 (reads as no clip) and the distilled LTX with a LoRA still reads its 361 frame ceiling",
+          f"{(fast_lora or {}).get('limited_by')}, {(ltx_lora or {}).get('max_frames')} {(ltx_lora or {}).get('limited_by')}")
+else:
+    print(f"[SKIP] L: the shipped limits need a Linux host (this one reads {NV_CELL})")
 
 print(f"\n{'ALL PASS' if not failures else str(failures) + ' FAILED'}")
 sys.exit(1 if failures else 0)

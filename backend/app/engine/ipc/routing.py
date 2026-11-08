@@ -105,11 +105,25 @@ def card_cap_mb(hardware: dict | None) -> float | None:
     return None
 
 
-def core_peak_mb(model: dict, tokens: int) -> float | None:
+def adapter_allowance_mb(model: dict, adapters: bool) -> float:
+    """What a job's LoRAs add to the core's peak on top of the curve, from an entry's ``memory_model``: ``adapter_mb`` is a flat figure in MB
+    (the difference the core's own peak counters read between a clip with an adapter and the same clip without, at the largest of the measured
+    lengths, rounded up) and applies only to a job that carries a LoRA. 0 when the job has none, when the model names no figure, or when the
+    figure is not a number (a manifest typo reads as no allowance: ``probe_route_shape`` pins the shipped figures)."""
+    if not adapters:
+        return 0.0
+    try:
+        return max(float(model.get("adapter_mb") or 0.0), 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def core_peak_mb(model: dict, tokens: int, adapters: bool = False) -> float | None:
     """What the core is expected to hold at ``tokens``, from an entry's ``memory_model``: ``core_peak_mb`` is a list of ``[tokens, MB]`` points
     the core's own peak counters measured, read as a piecewise-linear curve that is flat below the first point and continues past the last
-    with the slope of the last segment (a clip over the measured range is never read as cheaper than the last measurement), times ``margin``
-    (default 1.0). None when the model is not a usable curve (a manifest typo reads as no rule, and ``probe_route_shape`` pins the shipped one)."""
+    with the slope of the last segment (a clip over the measured range is never read as cheaper than the last measurement), plus the entry's
+    ``adapter_mb`` when the job carries a LoRA (:func:`adapter_allowance_mb`), times ``margin`` (default 1.0). None when the model is not a
+    usable curve (a manifest typo reads as no rule, and ``probe_route_shape`` pins the shipped one)."""
     try:
         points = sorted((int(t), float(mb)) for t, mb in model["core_peak_mb"])
         margin = float(model.get("margin", 1.0))
@@ -117,16 +131,17 @@ def core_peak_mb(model: dict, tokens: int) -> float | None:
         return None
     if not points or margin <= 0.0:
         return None
+    extra = adapter_allowance_mb(model, adapters)
     if tokens <= points[0][0]:
-        return points[0][1] * margin
+        return (points[0][1] + extra) * margin
     for (t0, mb0), (t1, mb1) in zip(points, points[1:]):
         if tokens <= t1 and t1 > t0:
-            return (mb0 + (mb1 - mb0) * (tokens - t0) / (t1 - t0)) * margin
+            return (mb0 + (mb1 - mb0) * (tokens - t0) / (t1 - t0) + extra) * margin
     if len(points) == 1:
-        return points[0][1] * margin
+        return (points[0][1] + extra) * margin
     (t0, mb0), (t1, mb1) = points[-2], points[-1]
     slope = (mb1 - mb0) / (t1 - t0) if t1 > t0 else 0.0
-    return (mb1 + max(slope, 0.0) * (tokens - t1)) * margin
+    return (mb1 + max(slope, 0.0) * (tokens - t1) + extra) * margin
 
 
 # ---------------------------------------------------------------------------
@@ -606,6 +621,129 @@ def reset_core_caps_cache() -> None:
     _core_caps_cache = {"at": 0.0, "capabilities": None}
 
 
+def shape_refusal_detail(family: str, entry: dict, hardware: dict | None, shape: dict | None, *, guides: int = 0,
+                         adapters: bool = False) -> tuple[str, str] | None:
+    """Why an entry's route does not take a clip of this shape on this card, as ``(kind, sentence)``, or None when it takes it.
+
+    The three limits a route entry can carry, in the order ``route_for`` has always applied them: ``max_stage2_tokens`` (kind ``"ceiling"``, the
+    LTX two-stage count), ``max_h3_tokens`` (kind ``"ceiling"``, the H3 video and audio count) and the ``memory_model`` read against this card's
+    cap (kind ``"card"``: the core's measured peak at the clip's tokens, plus the entry's ``adapter_mb`` when the job carries a LoRA, times the
+    margin, over :func:`card_cap_mb`). A call with no shape is granted. ``route_for`` puts the sentence on its decision and
+    :func:`native_clip_limit` asks the same function for every frame count of the family's grid, so the readout of a limit and the refusal of
+    a job are one rule and cannot disagree."""
+    if not shape:
+        return None
+    with_guides = " and a last frame (one more latent frame in the stream)" if guides else ""
+    cap = entry.get("max_stage2_tokens")
+    if cap is not None:
+        try:
+            tokens = stage2_tokens(shape["width"], shape["height"], shape["frames"], guides)
+        except (KeyError, TypeError, ValueError):
+            tokens = None
+        if tokens is not None and tokens > int(cap):
+            return "ceiling", (f"{family}: {shape['width']}x{shape['height']} at {shape['frames']} frames{with_guides} is "
+                               f"{tokens:,} stage-2 tokens, over this route's ceiling of {int(cap):,} "
+                               f"({entry.get('ceiling_reason') or 'the default-settings receipts stop there'}); "
+                               "the supervised Python worker runs it")
+    h3_cap = entry.get("max_h3_tokens")
+    if h3_cap is not None:
+        try:
+            h3_count = h3_tokens(shape["width"], shape["height"], shape["frames"])
+        except (KeyError, TypeError, ValueError):
+            h3_count = None
+        if h3_count is not None and h3_count > int(h3_cap):
+            why = entry.get("ceiling_reason") or "the receipts of this cell stop there"
+            return "ceiling", (f"{family}: {shape['width']}x{shape['height']} at {shape['frames']} frames is "
+                               f"{h3_count:,} H3 video and audio tokens, over this route's ceiling of {int(h3_cap):,} "
+                               f"({why}); the supervised Python worker runs it")
+    memory_model = entry.get("memory_model")
+    if memory_model:
+        cap_mb = card_cap_mb(hardware)
+        measure = {"h3_tokens": h3_tokens,
+                   "stage2_tokens": lambda width, height, frames: stage2_tokens(width, height, frames, guides)}.get(str(memory_model.get("tokens")))
+        if cap_mb is not None and measure is not None:
+            try:
+                count = measure(shape["width"], shape["height"], shape["frames"])
+            except (KeyError, TypeError, ValueError):
+                count = None
+            need = core_peak_mb(memory_model, count, adapters) if count is not None else None
+            if need is not None and need > cap_mb:
+                margin = float(memory_model.get("margin") or 1.0)
+                extra = adapter_allowance_mb(memory_model, adapters)
+                lora = f" plus {extra:,.0f} MB for the job's LoRA" if extra > 0.0 else ""
+                return "card", (f"{family}: {shape['width']}x{shape['height']} at {shape['frames']} frames{with_guides} is {count:,} tokens, which the core "
+                                f"is expected to hold {need:,.0f} MB for (its measured peaks{lora}, {(margin - 1.0) * 100:.0f} % margin), over this "
+                                f"card's {cap_mb:,.0f} MB cap; the supervised Python worker, which streams its weights, runs it")
+    return None
+
+
+def shape_refusal(family: str, entry: dict, hardware: dict | None, shape: dict | None, *, guides: int = 0, adapters: bool = False) -> str | None:
+    """The sentence of :func:`shape_refusal_detail`, or None when the route takes the clip."""
+    detail = shape_refusal_detail(family, entry, hardware, shape, guides=guides, adapters=adapters)
+    return detail[1] if detail else None
+
+
+def native_clip_limit(family: str, hardware: dict | None, width: int, height: int, clip: dict | None, *, adapters: bool = False,
+                      last_frame: bool = False, manifest_path: str | None = None, upper_frames: int = 2000) -> dict | None:
+    """The longest clip the core takes for ``family`` at ``width`` x ``height`` on this card, worked out the way ``route_for`` decides a job.
+
+    ``clip`` is the family's grid (``engine_bridge.clip_spec``: ``frame_offset``, ``frame_step``, ``min_frames``, ``fps``). Every frame count of the
+    grid from the shortest up is put to :func:`shape_refusal_detail` (the same function ``route_for`` calls, with the job's ``adapters`` and a last
+    frame's guide), and the answer is the last one it takes. ``limited_by`` says what stopped the next one: ``"ceiling"`` (the entry's token
+    ceiling, the range the receipts qualify), ``"card"`` (the memory rule: this card's cap against the measured peaks, a LoRA's allowance
+    included), ``"adapters"`` (the route takes no clip at all with this LoRA: the entry does not accept adapters, or the job pairs a LoRA with a
+    last picture; ``max_frames`` is then None) or ``"none"`` (the entry carries no limit; ``max_frames`` is then the ``upper_frames`` the search
+    stopped at, not a limit). Returns None when there is no clip grid, or when the manifest has no entry for this family on this machine's cell at the table's minimum (nothing
+    native to measure: the worker's limits are the page's rating). A cell is not a connected core: the answer is what the route would take,
+    ``route_for`` still needs a core that advertises the family."""
+    if not clip:
+        return None
+    manifest_path = manifest_target(manifest_path)
+    manifest = load_manifest(manifest_path)
+    cell = capability_cell(hardware)
+    entry = next((r for r in manifest["routes"]
+                  if r.get("family") == family and (not r.get("capability_cell") or r["capability_cell"] == cell)), None)
+    minimum = manifest.get("minimum_qualification", DEFAULT_MINIMUM_QUALIFICATION)
+    if entry is None or _rank(entry.get("qualification")) < _rank(minimum):
+        return None
+    accepts = entry.get("accepts") or {}
+    refused_inputs = None
+    if adapters and not accepts.get("adapters"):
+        refused_inputs = "the engine does not take a LoRA on this family, so a job with one runs on the old route"
+    elif adapters and last_frame and accepts.get("last_frame"):
+        refused_inputs = ("a LoRA together with a first or last picture is not defined by this route (each is qualified alone), "
+                          "so a job with both runs on the old route")
+    if refused_inputs is not None:
+        return {"family": family, "cell": cell, "adapters": True, "last_frame": bool(last_frame and accepts.get("last_frame")),
+                "max_frames": None, "limited_by": "adapters", "next_refusal": refused_inputs, "cap_mb": card_cap_mb(hardware), "max_seconds": None}
+    step, offset, first = int(clip["frame_step"]), int(clip["frame_offset"]), int(clip["min_frames"])
+    guides = 1 if (last_frame and accepts.get("last_frame")) else 0
+    frames = max(first, offset + step * max(0, -(-(first - offset) // step)))
+    best: dict | None = None
+    stopped: tuple[str, str] | None = None
+    while frames <= int(upper_frames):
+        shape = {"width": int(width), "height": int(height), "frames": frames}
+        refusal = shape_refusal_detail(family, entry, hardware, shape, guides=guides, adapters=adapters)
+        if refusal is not None:
+            stopped = refusal
+            break
+        best = {"frames": frames}
+        frames += step
+    out: dict = {"family": family, "cell": cell, "adapters": bool(adapters), "last_frame": bool(guides),
+                 "max_frames": best["frames"] if best else None, "limited_by": stopped[0] if stopped else "none",
+                 "next_refusal": stopped[1] if stopped else None, "cap_mb": card_cap_mb(hardware)}
+    fps = float(clip.get("fps") or 0.0)
+    out["max_seconds"] = round(out["max_frames"] / fps, 2) if (out["max_frames"] and fps > 0.0) else None
+    memory_model = entry.get("memory_model") or {}
+    if out["max_frames"] and memory_model:
+        measure = {"h3_tokens": h3_tokens, "stage2_tokens": lambda w, h, f: stage2_tokens(w, h, f, guides)}.get(str(memory_model.get("tokens")))
+        if measure is not None:
+            tokens = measure(int(width), int(height), out["max_frames"])
+            out["tokens"] = tokens
+            out["expected_peak_mb"] = core_peak_mb(memory_model, tokens, adapters)
+    return out
+
+
 def route_for(model_id: str, family: str | None, hardware: dict | None = None,
               core_capabilities: dict[str, str] | None = None,
               manifest_path: str | None = None, shape: dict | None = None,
@@ -695,50 +833,12 @@ def route_for(model_id: str, family: str | None, hardware: dict | None = None,
                            f"(the core would refuse it: {core_says}{hint}); the supervised Python worker runs it")
             return base
     # the last frame the core guides the clip with adds one latent frame to the stream (stage2_tokens' ``guides``): the ceiling and the memory curve are
-    # read at the length the core will actually run, not at the clip's own
+    # read at the length the core will actually run, not at the clip's own. A job that carries a LoRA is read with the entry's adapter allowance.
     guides = 1 if (last_frame and inputs and inputs.get("image_end")) else 0
-    with_guides = " and a last frame (one more latent frame in the stream)" if guides else ""
-    cap = entry.get("max_stage2_tokens")
-    if cap is not None and shape:
-        try:
-            tokens = stage2_tokens(shape["width"], shape["height"], shape["frames"], guides)
-        except (KeyError, TypeError, ValueError):
-            tokens = None
-        if tokens is not None and tokens > int(cap):
-            base.reason = (f"{family}: {shape['width']}x{shape['height']} at {shape['frames']} frames{with_guides} is "
-                           f"{tokens:,} stage-2 tokens, over this route's ceiling of {int(cap):,} "
-                           f"({entry.get('ceiling_reason') or 'the default-settings receipts stop there'}); "
-                           "the supervised Python worker runs it")
-            return base
-    h3_cap = entry.get("max_h3_tokens")
-    if h3_cap is not None and shape:
-        try:
-            h3_count = h3_tokens(shape["width"], shape["height"], shape["frames"])
-        except (KeyError, TypeError, ValueError):
-            h3_count = None
-        if h3_count is not None and h3_count > int(h3_cap):
-            why = entry.get("ceiling_reason") or "the receipts of this cell stop there"
-            base.reason = (f"{family}: {shape['width']}x{shape['height']} at {shape['frames']} frames is "
-                           f"{h3_count:,} H3 video and audio tokens, over this route's ceiling of {int(h3_cap):,} "
-                           f"({why}); the supervised Python worker runs it")
-            return base
-    memory_model = entry.get("memory_model")
-    if memory_model and shape:
-        cap_mb = card_cap_mb(hardware)
-        measure = {"h3_tokens": h3_tokens,
-                   "stage2_tokens": lambda width, height, frames: stage2_tokens(width, height, frames, guides)}.get(str(memory_model.get("tokens")))
-        if cap_mb is not None and measure is not None:
-            try:
-                count = measure(shape["width"], shape["height"], shape["frames"])
-            except (KeyError, TypeError, ValueError):
-                count = None
-            need = core_peak_mb(memory_model, count) if count is not None else None
-            if need is not None and need > cap_mb:
-                margin = float(memory_model.get("margin") or 1.0)
-                base.reason = (f"{family}: {shape['width']}x{shape['height']} at {shape['frames']} frames{with_guides} is {count:,} tokens, which the core "
-                               f"is expected to hold {need:,.0f} MB for (its measured peaks, {(margin - 1.0) * 100:.0f} % margin), over this "
-                               f"card's {cap_mb:,.0f} MB cap; the supervised Python worker, which streams its weights, runs it")
-                return base
+    refusal = shape_refusal_detail(family, entry, hardware, shape, guides=guides, adapters=bool(inputs and inputs.get("loras")))
+    if refusal is not None:
+        base.reason = refusal[1]
+        return base
     mode = str(entry.get("mode") or "native")
     if mode not in ("native", "hybrid"):
         base.reason = f"{family}: manifest names an unknown route mode {mode!r}"

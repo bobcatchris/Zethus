@@ -1272,9 +1272,40 @@ def _refuse_over_ceiling(model_id: str, entry: dict | None, resolution: str, fra
                         f"({ceiling} frames, {receipt}); no longer clip has a receipt at this size"))
 
 
+def _native_limit(family: str | None, width: int, height: int, adapters: int, last_frame: int) -> dict | None:
+    """What the native core takes of this family at this size on THIS card (M1-038): the longest clip of the family's grid the route's own rule
+    grants (the token ceiling and the memory rule against the cap this machine's worker reported, a job's LoRA included), with what stopped the
+    next one. ``routing.native_clip_limit`` asks the same function ``route_for`` decides a job with, so this readout and the refusal cannot disagree.
+    None when there is no worker reporting a card, no clip grid (a still), or no native entry for this machine's cell: the worker's own
+    limits are the page's rating then. Torch free."""
+    from .engine import engine_bridge
+    from .engine.ipc import routing
+    clip = engine_bridge.clip_spec(family) if family else None
+    hub = getattr(state, "hub", None)
+    hardware = (hub.state.get("worker") if hub is not None else None) or None
+    if clip is None or not hardware:
+        return None
+    try:
+        found = routing.native_clip_limit(family, hardware, int(width), int(height), clip, adapters=bool(int(adapters)), last_frame=bool(int(last_frame)))
+    except (KeyError, TypeError, ValueError):
+        return None
+    if found is not None and found.get("limited_by") == "none":
+        # the route sets no limit here: the search's own upper bound is not a measurement, and a number beside a size reads as a ceiling (msg-193)
+        found = {**found, "max_frames": None, "max_seconds": None, "next_refusal": "the route sets no limit on this card, so no number is given"}
+    return found
+
+
 @app.get("/api/v1/limits")
-def api_limits(model_id: str, width: int, height: int):
-    """The largest frame count a family accepts at a size, with the reason and its provenance."""
+def api_limits(model_id: str, width: int, height: int, adapters: int = 0, last_frame: int = 0):
+    """The largest frame count a family accepts at a size, with the reason and its provenance, and under ``native`` what the engine takes of it on this
+    card (``adapters`` is the number of LoRAs the job names, ``last_frame`` 1 for a job with a last picture)."""
+    answer = _limits_answer(model_id, width, height)
+    answer["native"] = _native_limit(answer.get("family"), width, height, adapters, last_frame)
+    return answer
+
+
+def _limits_answer(model_id: str, width: int, height: int) -> dict:
+    """The provenance half of :func:`api_limits`: measured receipts, or no number."""
     from .engine import engine_bridge      # the module-scope name is a function-local import there
 
     # the family table's keys ARE the model ids for the embedded families, so the answer does not

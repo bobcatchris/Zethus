@@ -66,7 +66,7 @@ def main() -> int:
               exc.status_code == 404 and "no_such_model" in str(exc.detail), str(exc.detail))
 
     # D. every field the client was promised is present, in both provenances
-    wanted = {"family", "width", "height", "max_frames", "reason", "source", "tiling", "snapped"}
+    wanted = {"family", "width", "height", "max_frames", "reason", "source", "tiling", "snapped", "native"}
     measured = gateway.api_limits("ltx25_distilled", 640, 640)
     declared = gateway.api_limits("ltx25_distilled", 1024, 1024)
     check("D2. no answer carries the word 'floor' - a number beside a size must never be a floor",
@@ -88,6 +88,51 @@ def main() -> int:
         guard_fired = True
     check("E. a citation that is not on disk refuses to start (the guard's shape, not its syntax)",
           guard_fired, "the same check the module runs at import")
+
+    # F. the native block (M1-038): what the engine takes of a family on THIS card, from the rule the router decides a job with. No worker
+    # reporting a card: null. A 16 GB 5070 Ti: the shipped Linux entries' limits, a LoRA the route does not take read as no clip, a still has none.
+    from app.engine.ipc import routing
+    hub_state = gateway.state.hub.state
+    had_worker, saved_worker, real_cell = "worker" in hub_state, hub_state.get("worker"), routing.capability_cell
+    fast_id = "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot"
+    try:
+        hub_state.pop("worker", None)
+        no_card = gateway.api_limits(fast_id, 832, 480)
+        check("F1. with no worker reporting a card the native block is null and the rest of the answer is unchanged",
+              no_card["native"] is None and no_card["family"] == "h3_fasth3_omni" and no_card["max_frames"] is None,
+              repr(no_card["native"]))
+        hub_state["worker"] = {"backend": "cuda", "device": "NVIDIA GeForce RTX 5070 Ti", "gpu": "NVIDIA GeForce RTX 5070 Ti", "arch": "sm_120",
+                               "total_vram_mb": 16303.0, "vram_cap_mb": 13458.0}
+        routing.capability_cell = lambda hardware: "linux+sm120+single"     # the entries under test are the Linux cell's, whichever host this runs on
+        fast = gateway.api_limits(fast_id, 832, 480)["native"]
+        check("F2. on the 16 GB card FastH3 reads 175 frames (7.29 s), stopped by its token ceiling, with the cap and the tokens named",
+              bool(fast) and fast["max_frames"] == 175 and fast["limited_by"] == "ceiling" and fast["max_seconds"] == 7.29 and fast["cap_mb"] == 13458.0
+              and fast["tokens"] == 20874 and fast["expected_peak_mb"] <= 13458.0, json.dumps(fast)[:200])
+        fast_lora = gateway.api_limits(fast_id, 832, 480, adapters=1)["native"]
+        check("F3. a LoRA on FastH3 reads as no clip (the engine does not take it), and the sentence says the old route runs it",
+              bool(fast_lora) and fast_lora["max_frames"] is None and fast_lora["limited_by"] == "adapters" and "old route" in fast_lora["next_refusal"],
+              json.dumps(fast_lora)[:200])
+        ltx = gateway.api_limits("ltx25_distilled", 832, 512)["native"]
+        ltx_last = gateway.api_limits("ltx25_distilled", 832, 512, last_frame=1)["native"]
+        check("F4. the distilled LTX reads 361 frames on its ceiling, and a last picture costs its guide's tokens (never longer than without)",
+              bool(ltx) and ltx["max_frames"] == 361 and ltx["limited_by"] == "ceiling" and bool(ltx_last) and ltx_last["last_frame"] is True
+              and 0 < ltx_last["max_frames"] <= 361, f"{(ltx or {}).get('max_frames')} / {(ltx_last or {}).get('max_frames')}")
+        still = gateway.api_limits("qwen21_base", 832, 480)
+        check("F5. a still-image family has no clip and no native limit (null), and the answer keeps its fields",
+              still["native"] is None and still["max_frames"] is None and set(still) == wanted, repr(still["native"]))
+        routing.capability_cell = lambda hardware: "windows+gfx1100"
+        other = gateway.api_limits(fast_id, 832, 480)["native"]
+        check("F6. an entry that sets no limit (the 7900 XTX's FastH3) reads 'none' with NO number: the search's own bound is never printed beside a size",
+              bool(other) and other["limited_by"] == "none" and other["max_frames"] is None and other["max_seconds"] is None, json.dumps(other)[:200])
+        routing.capability_cell = lambda hardware: "windows+unknown"
+        nothing = gateway.api_limits(fast_id, 832, 480)["native"]
+        check("F7. a card whose cell the table has no FastH3 entry for reads null, not a borrowed limit", nothing is None, repr(nothing))
+    finally:
+        routing.capability_cell = real_cell
+        if had_worker:
+            hub_state["worker"] = saved_worker
+        else:
+            hub_state.pop("worker", None)
 
     failed = [r for r in results if not r["pass"]]
     receipts = ROOT / "outputs" / "receipts"
