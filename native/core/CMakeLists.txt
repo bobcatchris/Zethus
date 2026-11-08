@@ -66,6 +66,7 @@ add_library(zethus_h3 STATIC
     src/h3_pdd.cpp
     src/h3_block.cpp
     src/h3_text.cpp
+    src/h3_vision.cpp
     src/h3_audio_vae.cpp
     src/h3_transformer.cpp
     src/h3_pipeline.cpp)
@@ -76,15 +77,16 @@ zethus_target_defaults(zethus_h3)
 # zethus_h3_vae_plan: the geometry of the MiniMax H3 video VAE's decode, host only: the tile layout of a window and how its tiles are stitched,
 # the latent windows of a clip and how consecutive ones are cross-faded, the ViT decoder's RoPE angles and the qkv row regrouping. It is the
 # part of the decode that decides where every output pixel comes from, held against the engine's own run before any of it runs on a card.
-add_library(zethus_h3_vae_plan STATIC src/h3_video_vae_plan.cpp)
+add_library(zethus_h3_vae_plan STATIC src/h3_video_vae_plan.cpp src/h3_torch_rng.cpp)
 target_include_directories(zethus_h3_vae_plan PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(zethus_h3_vae_plan PUBLIC zethus_runtime)
 zethus_target_defaults(zethus_h3_vae_plan)
 
 # zethus_h3_vae: the MiniMax H3 video VAE's ViT decoder on the core. Its weights as the H3 block takes them (the fused qkv rows regrouped, the
 # embedder with the post_quant_conv and the latents' denormalization folded in), and the decode on top of them: the tiles of every window through the
-# blocks layer by layer, the head, the stitching and the cross-fade, and the 8-bit conversion.
-add_library(zethus_h3_vae STATIC src/h3_video_vae_weights.cpp src/h3_video_vae_decoder.cpp)
+# blocks layer by layer, the head, the stitching and the cross-fade, and the 8-bit conversion. It also holds the encoder's twin and the picture stage built on it
+# (h3_pictures.hpp: a job's first and last pictures into latents, the prompt's states with the vision tower and the noise tape, with no Python process).
+add_library(zethus_h3_vae STATIC src/h3_video_vae_weights.cpp src/h3_video_vae_decoder.cpp src/h3_video_vae_encoder.cpp src/h3_pictures.cpp)
 target_include_directories(zethus_h3_vae PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include" PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(zethus_h3_vae PUBLIC zethus_h3 zethus_h3_vae_plan zethus_formats zethus_runtime)
 zethus_target_defaults(zethus_h3_vae)

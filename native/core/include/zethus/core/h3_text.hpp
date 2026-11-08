@@ -13,8 +13,10 @@
 //   x  = x + f
 //
 // and the states are the last layer's x: the engine replaces the model's final norm by the identity (_RawHiddenState). The text-only prompt has the three
-// position axes of Qwen3-VL's interleaved mrope equal, which is the plain RoPE of one axis. (A prompt that shows the encoder pictures needs the vision tower and
-// the three-axis positions; that is not here.)
+// position axes of Qwen3-VL's interleaved mrope equal, which is the plain RoPE of one axis. A prompt that shows the encoder pictures has the pictures' rows replaced
+// by what the vision tower made of them (h3_vision.hpp: TextVisual), the three axes of mrope differ over those rows (the pair index decides the axis: the temporal axis
+// for pairs 0, 3, 6, ... and from pair 60 on, the row for 1, 4, ... 58, the column for 2, 5, ... 59, as `apply_interleaved_mrope` interleaves them) and the tower's
+// deep-stack maps are added to those rows' states after layers 0, 1 and 2.
 //
 // The checkpoint (qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors, ComfyUI's `comfy_quant` format): every projection is NVFP4 (packed E2M1 codes, swizzled E4M3 block
 // scales, one tensor scale: Nvfp4Linear), and the two projections whose input does not come straight from a norm, the attention's output projection and the
@@ -31,6 +33,7 @@
 // must outlive what is made from them.
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -63,6 +66,11 @@ struct TextDims {
   std::uint32_t head_dim{128};
   float norm_eps{1e-6F};
   double rope_theta{5.0e6};
+  // The interleaved mrope's sections (rope_scaling.mrope_section: temporal, height, width): the height axis takes the pairs 1, 4, 7, ... below 3 * height, the width axis
+  // 2, 5, 8, ... below 3 * width, the temporal axis every other pair. Only a prompt with pictures has axes that differ.
+  std::array<std::uint32_t, 3> mrope_section{24, 20, 20};
+  // The id of the <|image_pad|> placeholder a picture's rows hold in the prompt (the config's `image_token_id`).
+  std::int32_t image_token{151655};
 
   std::uint32_t group() const noexcept { return kv_heads == 0 ? 0 : heads / kv_heads; }  // query heads per key/value head
   std::uint32_t q_width() const noexcept { return heads * head_dim; }
@@ -116,10 +124,21 @@ class CheckpointTextSource final : public TextWeightSource {
   bool prefaulter_made_{false};
 };
 
+// A picture in the prompt: where its placeholder rows are (the expanded prompt holds one <|image_pad|> id per row of the picture's merged grid, between the vision
+// start and end markers) and what the vision tower made of it. The spans are read during run() only.
+struct TextVisual {
+  std::uint32_t start{0};                          // the first placeholder's row in the prompt
+  std::uint32_t rows{0}, cols{0};                  // the merged grid (rows * cols placeholders)
+  std::span<const float> merged;                   // [rows * cols, hidden]: replaces the placeholders' embedding rows (the activation type's values)
+  std::vector<std::span<const float>> deepstack;   // [rows * cols, hidden] each: added to the visual rows after layer 0, 1, ... (every picture gives as many as the first)
+};
+
 struct TextInputs {
   std::span<const std::int32_t> ids;  // the prompt's tokens, in order, 1 to kTextMaxTokens of them
   // Asked before every layer: true stops the run with Errc::Cancelled. Nothing is kept but the device memory, which release() gives back.
   std::function<bool()> cancelled{};
+  // The pictures shown with the prompt, in order of their rows, none overlapping; every row of one holds the <|image_pad|> id in `ids`. Empty: a text-only prompt.
+  std::span<const TextVisual> visuals{};
 };
 
 struct TextResult {
@@ -129,6 +148,8 @@ struct TextResult {
   // output after its output projection), "L<i>.x1" (after the attention's residual), "L<i>.mlp" (the feed-forward's output) and "L<i>.out" (the layer's output),
   // each [tokens, width] float32, in the order the layer makes them.
   std::vector<ltx25::BlockStage> stages;
+  // [tokens]: 1 for a text token, 0 for a picture's placeholders and the markers around them (the engine's `tags`). Empty with no picture: every token is text.
+  std::vector<std::uint8_t> tags;
   std::uint32_t tokens{0};
   double seconds{0.0};             // wall time of the run: layers' weights, compute and downloads
   double layer_load_seconds{0.0};  // of which: reading and uploading the layers' weights

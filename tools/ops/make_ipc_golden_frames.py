@@ -165,6 +165,18 @@ def main() -> int:
                          "text_token_ids": {"inline_bytes": struct.pack("<4i", 32, 19300, 11321, 518)},
                          "decode_outputs": True},
         }, sequence=2, job_id="zethus_job_core_decode_example"),
+        # --- v1.6: the core's picture stage: the first and last pictures as raw 8-bit RGB files (tags 36 and 37), beside the prompt's ids and the pictures'
+        #     records (image_start / image_end); no noise tape, no keyframe latent, no staged text ----------------------------------------------------------
+        "command_generate_core_pictures": frame(P.MESSAGE_KIND_COMMAND, "Command", {
+            "generate": {"model_id": "h3_eros", "prompt": "a calm beach at sunrise",
+                         "steps": 20, "width": 832, "height": 480, "seed": 1234, "frames": 22,
+                         "image_start": {"path": "S:/Temp/ipc_staging/zethus_job_core_pictures_example/first_picture.rgb"},
+                         "image_end": {"path": "S:/Temp/ipc_staging/zethus_job_core_pictures_example/last_picture.rgb"},
+                         "text_token_ids": {"inline_bytes": struct.pack("<8i", 27, 28, 151652, 151655, 151653, 32, 19300, 11321)},
+                         "decode_outputs": True,
+                         "first_picture_rgb": {"path": "S:/Temp/ipc_staging/zethus_job_core_pictures_example/first_picture.rgb"},
+                         "last_picture_rgb": {"path": "S:/Temp/ipc_staging/zethus_job_core_pictures_example/last_picture.rgb"}},
+        }, sequence=2, job_id="zethus_job_core_pictures_example"),
         # --- either side: REJECT of a replayed sequence --------------------------
         "reject_sequence_replayed": frame(P.MESSAGE_KIND_REJECT, "Reject", {
             "code": P.REJECT_CODE_SEQUENCE_REPLAYED,

@@ -735,9 +735,61 @@ ZT_TEST(ipc_messages, the_adapter_descriptor_skips_unknown_fields_and_refuses_a_
 
 // ------------------------------------------------------------------------------------- protocol 1.4 and 1.5
 
-ZT_TEST(ipc_messages, the_core_speaks_protocol_1_5) {
+ZT_TEST(ipc_messages, the_core_speaks_protocol_1_6) {
   ZT_CHECK_EQ(kProtocolMajor, 1u);
-  ZT_CHECK_EQ(kProtocolMinor, 5u);
+  ZT_CHECK_EQ(kProtocolMinor, 6u);
+}
+
+// 1.6: GenerateSpec.first_picture_rgb and last_picture_rgb (tags 36 and 37, PayloadRefs naming raw pixel files) hand an H3 job's pictures to the core's own picture
+// stage. Absent reads unset, the two ride independently, tag 35 stays unassigned, and a 1.5 frame decodes with both unset.
+ZT_TEST(ipc_messages, the_pictures_of_protocol_1_6_ride_tags_36_and_37_as_paths) {
+  GenerateSpec spec;
+  spec.model_id = "h3_eros";
+  spec.first_picture_rgb = PayloadRef{std::nullopt, std::nullopt, "S:/Temp/ipc_staging/job/first_picture.rgb"};
+  spec.last_picture_rgb = PayloadRef{std::nullopt, std::nullopt, "S:/Temp/ipc_staging/job/last_picture.rgb"};
+  const Result<Command> back = decode_command(encode_command(Command{spec}));
+  ZT_REQUIRE_OK(back);
+  const auto* g = std::get_if<GenerateSpec>(&back->body);
+  ZT_REQUIRE(g != nullptr);
+  ZT_REQUIRE(g->first_picture_rgb.has_value() && g->last_picture_rgb.has_value());
+  ZT_CHECK_EQ(g->first_picture_rgb->path, std::string("S:/Temp/ipc_staging/job/first_picture.rgb"));
+  ZT_CHECK_EQ(g->last_picture_rgb->path, std::string("S:/Temp/ipc_staging/job/last_picture.rgb"));
+  ZT_CHECK(!g->first_picture_rgb->inline_bytes.has_value() && !g->last_picture_rgb->region.has_value());
+
+  GenerateSpec only_first;
+  only_first.model_id = "h3_eros";
+  only_first.first_picture_rgb = PayloadRef{std::nullopt, std::nullopt, "first.rgb"};
+  const Result<Command> one = decode_command(encode_command(Command{only_first}));
+  ZT_REQUIRE_OK(one);
+  const auto* f = std::get_if<GenerateSpec>(&one->body);
+  ZT_REQUIRE(f != nullptr);
+  ZT_CHECK(f->first_picture_rgb.has_value() && !f->last_picture_rgb.has_value());
+
+  GenerateSpec plain;
+  plain.model_id = "h3_eros";
+  const Result<Command> unset = decode_command(encode_command(Command{plain}));
+  ZT_REQUIRE_OK(unset);
+  const auto* u = std::get_if<GenerateSpec>(&unset->body);
+  ZT_REQUIRE(u != nullptr);
+  ZT_CHECK(!u->first_picture_rgb.has_value() && !u->last_picture_rgb.has_value());
+
+  wire::Writer old_frame;  // a 1.5 sender never wrote the fields
+  old_frame.put_string(1, "h3_eros").put_uint(4, 20).put_bool(34, true);
+  wire::Writer cmd;
+  cmd.put_message(1, old_frame);
+  const Result<Command> from_old = decode_command(cmd.bytes());
+  ZT_REQUIRE_OK(from_old);
+  const auto* o = std::get_if<GenerateSpec>(&from_old->body);
+  ZT_REQUIRE(o != nullptr);
+  ZT_CHECK(!o->first_picture_rgb.has_value() && !o->last_picture_rgb.has_value() && o->decode_outputs);
+}
+
+ZT_TEST(ipc_messages, a_picture_reference_that_is_not_a_message_is_refused_by_field) {
+  wire::Writer spec;
+  spec.put_string(1, "h3_eros").put_uint(36, 7);  // a varint where the PayloadRef message belongs
+  wire::Writer cmd;
+  cmd.put_message(1, spec);
+  ZT_CHECK_ERR_MSG(decode_command(cmd.bytes()), Errc::Corrupt, "field 36");
 }
 
 // 1.5: GenerateSpec.decode_outputs (tag 34, a bool) asks the core to decode an H3 clip itself. Absent reads false, and a 1.4 frame decodes with it unset.
@@ -1284,6 +1336,26 @@ ZT_TEST(ipc_golden, the_decoded_fields_are_the_ones_the_gateway_meant) {
   ZT_CHECK(decode_spec->text_token_ids.has_value() && decode_spec->initial_video_noise.has_value() && decode_spec->initial_audio_noise.has_value());
 }
 
+// What the gateway's own frame of the 1.6 picture stage reads as: the two pixel files by path, the records beside them, the ids inline and nothing staged.
+ZT_TEST(ipc_golden, the_core_pictures_frame_reads_back_as_the_pictures_job_it_is) {
+  const std::vector<GoldenEntry> entries = load_golden();
+  const Result<Command> command = decode_command(golden(entries, "command_generate_core_pictures").payload);
+  ZT_REQUIRE_OK(command);
+  const auto* spec = std::get_if<GenerateSpec>(&command->body);
+  ZT_REQUIRE(spec != nullptr);
+  ZT_CHECK_EQ(spec->model_id, std::string("h3_eros"));
+  ZT_CHECK_EQ(spec->frames, 22u);
+  ZT_CHECK(spec->decode_outputs);
+  ZT_REQUIRE(spec->first_picture_rgb.has_value() && spec->last_picture_rgb.has_value());
+  ZT_CHECK_EQ(spec->first_picture_rgb->path, std::string("S:/Temp/ipc_staging/zethus_job_core_pictures_example/first_picture.rgb"));
+  ZT_CHECK_EQ(spec->last_picture_rgb->path, std::string("S:/Temp/ipc_staging/zethus_job_core_pictures_example/last_picture.rgb"));
+  ZT_CHECK(spec->image_start.has_value() && spec->image_end.has_value());
+  ZT_REQUIRE(spec->text_token_ids.has_value() && spec->text_token_ids->inline_bytes.has_value());
+  ZT_CHECK_EQ(spec->text_token_ids->inline_bytes->size(), 32u);
+  ZT_CHECK(!spec->initial_video_noise.has_value() && !spec->initial_audio_noise.has_value() && !spec->first_frame_latent.has_value() &&
+           !spec->end_frame_latent.has_value() && !spec->text_hidden_states.has_value());
+}
+
 ZT_TEST(ipc_golden, messages_built_from_fields_encode_to_the_gateways_bytes) {
   const std::vector<GoldenEntry> entries = load_golden();
 
@@ -1411,6 +1483,32 @@ ZT_TEST(ipc_golden, messages_built_from_fields_encode_to_the_gateways_bytes) {
   Command core_decode;
   core_decode.body = decode_spec;
   ZT_CHECK(encode_command(core_decode) == golden(entries, "command_generate_core_decode").payload);
+
+  // 1.6: the pictures as pixel files beside the records, the ids inline and nothing staged.
+  GenerateSpec pictures_spec;
+  pictures_spec.model_id = "h3_eros";
+  pictures_spec.prompt = "a calm beach at sunrise";
+  pictures_spec.steps = 20;
+  pictures_spec.width = 832;
+  pictures_spec.height = 480;
+  pictures_spec.seed = 1234;
+  pictures_spec.frames = 22;
+  const char* const picture_dir = "S:/Temp/ipc_staging/zethus_job_core_pictures_example/";
+  const PayloadRef first_picture{std::nullopt, std::nullopt, std::string(picture_dir) + "first_picture.rgb"};
+  const PayloadRef last_picture{std::nullopt, std::nullopt, std::string(picture_dir) + "last_picture.rgb"};
+  pictures_spec.image_start = first_picture;
+  pictures_spec.image_end = last_picture;
+  const std::int32_t picture_ids[8] = {27, 28, 151652, 151655, 151653, 32, 19300, 11321};
+  PayloadRef picture_ids_ref;
+  picture_ids_ref.inline_bytes = Bytes(sizeof(picture_ids));
+  std::memcpy(picture_ids_ref.inline_bytes->data(), picture_ids, sizeof(picture_ids));
+  pictures_spec.text_token_ids = picture_ids_ref;
+  pictures_spec.decode_outputs = true;
+  pictures_spec.first_picture_rgb = first_picture;
+  pictures_spec.last_picture_rgb = last_picture;
+  Command core_pictures;
+  core_pictures.body = pictures_spec;
+  ZT_CHECK(encode_command(core_pictures) == golden(entries, "command_generate_core_pictures").payload);
 }
 
 // ============================================================================================ hostility

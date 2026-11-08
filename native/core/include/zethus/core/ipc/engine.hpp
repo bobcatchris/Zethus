@@ -51,6 +51,7 @@
 #include "zethus/core/backend_host.hpp"
 #include "zethus/core/h3_pipeline.hpp"
 #include "zethus/core/h3_clip_decode.hpp"
+#include "zethus/core/h3_pictures.hpp"
 #include "zethus/core/h3_text.hpp"
 #include "zethus/core/ipc/messages.hpp"
 #include "zethus/core/ipc/os_gpu_memory.hpp"
@@ -143,6 +144,13 @@ struct EngineConfig {
   // (`decode_outputs`). A seam for tests (the mock backend has no real decoder checkpoints); empty in production. It is called with the two checkpoints' paths
   // in the job it is given (found in the manifest), so the files must exist whatever the function does with them; `cancelled` is asked between units.
   std::function<Result<h3::DecodedClip>(host::Context& context, const h3::ClipDecodeJob& job, const std::function<bool()>& cancelled)> h3_decode;
+  // Makes an H3 job's picture stage (h3::run_picture_stage: the noise tape, the pictures' latents, the vision tower and the prompt's states) in place of opening the
+  // text encoder's and the video VAE's checkpoints, when the job carries its pictures as pixels (`first_picture_rgb`, `last_picture_rgb`). A seam for tests (the
+  // mock backend has no real checkpoints); empty in production. It is called with the two checkpoints' paths (found in the manifest), so the files must exist
+  // whatever the function does with them; the callbacks name the phases and ask for a cancel between layers.
+  std::function<Result<h3::PictureStage>(host::Context& context, const h3::PictureFiles& files, const h3::PictureStageJob& job,
+                                         const h3::PictureStageCallbacks& callbacks)>
+      h3_pictures;
   std::uint32_t default_steps{8};  // when the request names none
   std::uint32_t max_steps{2048};
   std::uint32_t max_frames{4096};
@@ -193,6 +201,18 @@ inline constexpr std::string_view kH3DecodeStageName = "decode.h3";
 
 // Whether the core decodes the clip of `family` itself (the H3 families whose manifests name a video_vae and an audio_vae).
 bool has_core_h3_decode_stage(std::string_view family);
+
+// IPC 1.6, for the MiniMax H3 families: the name of the core's own picture stage (h3_pictures.hpp), as the capability it advertises and as the name a claim for it
+// carries (a file of the claims directory's `stages` directory, like the text stages'). A job of a family that has it may carry its first and last pictures as
+// 8-bit pixels at the job's size (`first_picture_rgb`, `last_picture_rgb`) together with `text_token_ids` (one placeholder per picture): the core draws the
+// noise tape from the job's seed, encodes the pictures into latents with the video VAE's encoder, shows them to its own text encoder through the vision tower and
+// runs the rest of the job as the staged route does, with no Python process for any of it. A core that does not advertise it refuses the fields by name (a 1.5
+// core skips them and then finds no staged text), which is why the gateway sends them only to a core that advertised the capability, and by default only to one
+// whose claim reaches the route's minimum.
+inline constexpr std::string_view kH3PicturesStageName = "pictures.h3";
+
+// Whether the core runs the picture stage of `family` itself (the H3 families: the text stage and the decode share their checkpoints).
+bool has_core_h3_pictures_stage(std::string_view family);
 
 // The name of the core's own image conditioning for a first frame, as the capability it advertises and as the name a claim for it carries (a file
 // of the claims directory's `stages` directory, as the text stage's is). A job of a family that has it may carry `image_start` together with its staged latent

@@ -672,6 +672,132 @@ ZT_TEST(h3_pipeline, a_run_on_the_cores_own_text_is_the_run_on_the_staged_pair_a
   ZT_CHECK(std::filesystem::is_regular_file(noise_dir / "video_latent.safetensors"));
 }
 
+// The scene's noise tape and keyframes as the core's picture stage hands them over: in memory, the layouts of the staged tensors.
+NativeTape tape_of(const Scene& scene) {
+  NativeTape tape;
+  tape.latent_frames = scene.frames;
+  tape.latent_height = scene.height;
+  tape.latent_width = scene.width;
+  tape.audio_latents = scene.audio_latents;
+  tape.video_noise = scene.video_noise;
+  tape.audio_noise = scene.audio_noise;
+  const std::pair<const Scene::Frame*, Anchor> frames[] = {{&scene.first, Anchor::First}, {&scene.last, Anchor::Last}};
+  for (const auto& [frame, anchor] : frames) {
+    if (!frame->present) continue;
+    NativeTape::Keyframe keyframe;
+    keyframe.anchor = anchor;
+    keyframe.latent = frame->latent;
+    keyframe.noise = frame->noise;
+    tape.keyframes.push_back(std::move(keyframe));
+  }
+  return tape;
+}
+
+// The tape the core made (the picture stage) is read as the staged files are: the same noise and the same keyframe rows with no file anywhere, and the same refusals,
+// each said of what the core made.
+ZT_TEST(h3_pipeline, the_tape_the_core_made_reads_as_the_staged_files_do_and_is_refused_by_name) {
+  const TransformerDims dims = small_model();
+  const Scene scene = make_scene(dims, 47, true, true, 3, 4, 4, 3, std::vector<std::uint8_t>(6, 1));
+  const StagedFiles files = stage_scene(fresh_dir("native_tape_read"), scene);
+  const Result<StagedJob> staged = read_staged_job(files, dims.text_dim);
+  ZT_REQUIRE_OK(staged);
+
+  NativeText text;
+  text.tokens = static_cast<std::uint32_t>(scene.tags.size());
+  text.states = scene.text;
+  const NativeTape made = tape_of(scene);
+  const StagedFiles none;
+  const Result<StagedJob> native = read_staged_job(none, dims.text_dim, &text, &made);
+  ZT_REQUIRE_OK(native);
+  ZT_CHECK_EQ(native.value().latent_frames, staged.value().latent_frames);
+  ZT_CHECK_EQ(native.value().latent_height, staged.value().latent_height);
+  ZT_CHECK_EQ(native.value().latent_width, staged.value().latent_width);
+  ZT_CHECK_EQ(native.value().audio_latents, staged.value().audio_latents);
+  ZT_CHECK(native.value().video_noise == staged.value().video_noise);
+  ZT_CHECK(native.value().audio_noise == staged.value().audio_noise);
+  ZT_REQUIRE_EQ(native.value().keyframes.size(), staged.value().keyframes.size());
+  for (std::size_t i = 0; i < native.value().keyframes.size(); ++i) {
+    ZT_CHECK(native.value().keyframes[i].anchor == staged.value().keyframes[i].anchor);
+    ZT_CHECK(native.value().keyframes[i].rows == staged.value().keyframes[i].rows);  // the mix is the same function of the same latent and noise
+  }
+
+  // a clip with no picture has no keyframes, and one with only its last picture has that one
+  NativeTape bare = made;
+  bare.keyframes.clear();
+  const Result<StagedJob> none_at_all = read_staged_job(none, dims.text_dim, &text, &bare);
+  ZT_REQUIRE_OK(none_at_all);
+  ZT_CHECK(none_at_all.value().keyframes.empty());
+  NativeTape only_last = made;
+  only_last.keyframes.erase(only_last.keyframes.begin());
+  const Result<StagedJob> last_only = read_staged_job(none, dims.text_dim, &text, &only_last);
+  ZT_REQUIRE_OK(last_only);
+  ZT_REQUIRE_EQ(last_only.value().keyframes.size(), std::size_t{1});
+  ZT_CHECK(last_only.value().keyframes[0].anchor == Anchor::Last);
+  ZT_CHECK(last_only.value().keyframes[0].rows == staged.value().keyframes[1].rows);
+
+  // what it refuses, each by name
+  const auto refuses = [&](const char* what, const std::function<void(NativeTape&)>& damage, const char* wanted) {
+    NativeTape broken = made;
+    damage(broken);
+    const Result<StagedJob> got = read_staged_job(none, dims.text_dim, &text, &broken);
+    if (got.ok() || got.error().message.find(wanted) == std::string::npos) {
+      zt::record_failure(__FILE__, __LINE__, std::string("case '") + what + "': expected a refusal containing \"" + wanted + "\"; got " + zt::error_text(got));
+    }
+  };
+  refuses("no latent frames", [](NativeTape& t) { t.latent_frames = 0; t.video_noise.clear(); }, "outside what a job can carry");
+  refuses("an odd latent grid", [](NativeTape& t) { t.latent_height = 3; }, "multiples of the patch");
+  refuses("video noise of another length", [](NativeTape& t) { t.video_noise.pop_back(); }, "video noise holds");
+  refuses("no audio latents", [](NativeTape& t) { t.audio_latents = 0; t.audio_noise.clear(); }, "names 0 latents");
+  refuses("audio noise of another length", [](NativeTape& t) { t.audio_noise.push_back(0.5F); }, "audio noise holds");
+  refuses("a video noise with a NaN", [](NativeTape& t) { t.video_noise[5] = std::numeric_limits<float>::quiet_NaN(); }, "video noise holds 1 value(s) that are not finite");
+  refuses("an audio noise with an infinity", [](NativeTape& t) { t.audio_noise[2] = std::numeric_limits<float>::infinity(); }, "audio noise holds 1 value(s) that are not finite");
+  refuses("three keyframes", [](NativeTape& t) { t.keyframes.push_back(t.keyframes[0]); }, "a first and a last at most");
+  refuses("the last keyframe before the first", [](NativeTape& t) { std::swap(t.keyframes[0], t.keyframes[1]); }, "first and then last");
+  refuses("two first keyframes", [](NativeTape& t) { t.keyframes[1].anchor = Anchor::First; }, "first and then last");
+  refuses("a keyframe that is neither", [](NativeTape& t) { t.keyframes.pop_back(); t.keyframes[0].anchor = Anchor::Frame; }, "neither the first nor the last");
+  refuses("a keyframe latent of another size", [](NativeTape& t) { t.keyframes[0].latent.pop_back(); }, "the target's grid is");
+  refuses("a keyframe noise of another size", [](NativeTape& t) { t.keyframes[1].noise.push_back(1.0F); }, "the target's grid is");
+  refuses("a keyframe latent with a NaN", [](NativeTape& t) { t.keyframes[0].latent[3] = std::numeric_limits<float>::quiet_NaN(); }, "not finite");
+  // the files of a job that is not given a tape are still required
+  ZT_CHECK_ERR_MSG(read_staged_job(none, dims.text_dim, &text), Errc::InvalidArgument, "video noise file is not named");
+}
+
+// A run on the core's own text and tape is the run on the staged files, bit for bit, with no file of the job anywhere but the place its latents go: that has to be named.
+ZT_TEST(h3_pipeline, a_run_on_the_cores_own_text_and_tape_is_the_run_on_the_staged_files_and_writes_where_it_is_told) {
+  Rig rig;
+  const Scene scene = make_scene(rig.model.dims, 53, true, true, 3, 4, 4, 3, std::vector<std::uint8_t>(6, 1));
+  const std::filesystem::path dir = fresh_dir("native_tape_run");
+  const StagedFiles files = stage_scene(dir / "staged", scene);
+  H3PipelineRunner runner = rig.runner();
+  Result<PipelineResult> want = runner.run(pipeline_job(files, 3, dir / "out_staged"), {});
+  ZT_REQUIRE_OK(want);
+
+  PipelineJob native_job = pipeline_job(StagedFiles{}, 3, dir / "out_native");
+  NativeText made;
+  made.tokens = static_cast<std::uint32_t>(scene.tags.size());
+  made.states = scene.text;
+  native_job.text = std::move(made);
+  native_job.tape = tape_of(scene);
+  Result<PipelineResult> got = runner.run(native_job, {});
+  ZT_REQUIRE_OK(got);
+  ZT_CHECK(got.value().video.path == dir / "out_native" / "video_latent.safetensors");
+  ZT_CHECK_EQ(got.value().video.sha256, want.value().video.sha256);
+  ZT_CHECK_EQ(got.value().audio.sha256, want.value().audio.sha256);
+  ZT_CHECK_EQ(got.value().keyframes, want.value().keyframes);
+  ZT_CHECK_EQ(got.value().latent_height, want.value().latent_height);
+
+  // no file names a place for the latents, so the job must
+  PipelineJob homeless = native_job;
+  homeless.output_dir.clear();
+  ZT_CHECK_ERR_MSG(runner.run(homeless, {}), Errc::InvalidArgument, "name the output directory");
+  // and the tape is held against the request like a staged one: a 4 x 4 pixel-grid job says what its latent grid is
+  PipelineJob wrong_size = native_job;
+  wrong_size.height = 16 * 8;
+  wrong_size.width = 16 * 8;
+  wrong_size.size_snap = 16;
+  ZT_CHECK_ERR_MSG(runner.run(wrong_size, {}), Errc::InvalidArgument, "the staged noise tape is a");
+}
+
 ZT_TEST(h3_pipeline, a_whole_run_is_the_float64_sampler_and_leaves_the_two_latents_as_files) {
   Rig rig;
   const Scene scene = make_scene(rig.model.dims, 31);

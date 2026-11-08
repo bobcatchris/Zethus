@@ -29,6 +29,7 @@
 
 #include "zethus/core/backend_host.hpp"
 #include "zethus/core/h3_text.hpp"
+#include "zethus/core/h3_vision.hpp"
 #include "zethus/formats/nvfp4.hpp"
 #include "zethus/formats/safetensors.hpp"
 #include "zethus/runtime/float_convert.hpp"
@@ -99,6 +100,8 @@ TextDims tiny_dims() {
   d.head_dim = 32;
   d.norm_eps = 1e-6F;
   d.rope_theta = 5.0e6;
+  d.mrope_section = {6, 5, 5};  // 16 rotary pairs: the height axis takes 1, 4, 7, 10, 13 and the width axis 2, 5, 8, 11, 14
+  d.image_token = 49;           // the last id of the 50-token vocabulary stands for <|image_pad|>
   return d;
 }
 
@@ -264,7 +267,41 @@ struct Reference {
   std::vector<Matrix> q_proj, k_proj, attn, x1, mlp, out;  // by layer
 };
 
-Reference reference(const TinyModel& m, std::span<const std::int32_t> ids) {
+// A picture of a prompt for the definition: its rows, the merged grid, the tower's features for the placeholders and its deep-stack maps (float values, as the
+// tower hands them over).
+struct RefVisual {
+  std::size_t start{0}, rows{0}, cols{0};
+  std::vector<float> merged;                  // [rows * cols, hidden]
+  std::vector<std::vector<float>> deepstack;  // [maps][rows * cols, hidden]
+};
+
+// The three position axes of the engine's `_mrope_positions` (written out here again, in plain integers): text advances all three; a picture's rows share the first axis,
+// take their row and their column on the other two, and the text after it resumes past the picture's larger side.
+std::array<std::vector<long long>, 3> definition_positions(const std::vector<RefVisual>& visuals, std::size_t T) {
+  std::array<std::vector<long long>, 3> p;
+  for (auto& axis : p) axis.assign(T, 0);
+  long long cursor = 0, offset = 0;
+  const auto text_until = [&](long long end) {
+    for (long long t = cursor; t < end; ++t) {
+      for (auto& axis : p) axis[static_cast<std::size_t>(t)] = t + offset;
+    }
+  };
+  for (const RefVisual& v : visuals) {
+    const long long start = static_cast<long long>(v.start), size = static_cast<long long>(v.rows * v.cols);
+    text_until(start);
+    for (long long i = 0; i < size; ++i) {
+      p[0][static_cast<std::size_t>(start + i)] = start + offset;
+      p[1][static_cast<std::size_t>(start + i)] = start + offset + i / static_cast<long long>(v.cols);
+      p[2][static_cast<std::size_t>(start + i)] = start + offset + i % static_cast<long long>(v.cols);
+    }
+    offset += static_cast<long long>(std::max(v.rows, v.cols)) - size;
+    cursor = start + size;
+  }
+  text_until(static_cast<long long>(T));
+  return p;
+}
+
+Reference reference(const TinyModel& m, std::span<const std::int32_t> ids, const std::vector<RefVisual>& visuals = {}) {
   const TextDims& d = m.dims;
   const std::size_t T = ids.size(), H = d.hidden, hd = d.head_dim, half = hd / 2, group = d.group();
   Reference ref;
@@ -273,6 +310,16 @@ Reference reference(const TinyModel& m, std::span<const std::int32_t> ids) {
     const std::vector<float> row = embedding_row(m, ids[t]);
     for (std::size_t c = 0; c < H; ++c) x[t * H + c] = static_cast<double>(row[c]);
   }
+  for (const RefVisual& v : visuals) {
+    for (std::size_t i = 0; i < v.rows * v.cols * H; ++i) x[v.start * H + i] = static_cast<double>(v.merged[i]);
+  }
+  const std::array<std::vector<long long>, 3> positions = definition_positions(visuals, T);
+  // the interleaved mrope: the pair's axis (the height axis takes 1, 4, ... below 3 * section[1], the width axis 2, 5, ... below 3 * section[2])
+  const auto axis_of = [&](std::size_t pair) -> std::size_t {
+    if (pair % 3 == 1 && pair < static_cast<std::size_t>(d.mrope_section[1]) * 3) return 1;
+    if (pair % 3 == 2 && pair < static_cast<std::size_t>(d.mrope_section[2]) * 3) return 2;
+    return 0;
+  };
   ref.embed = x;
   for (std::uint32_t l = 0; l < d.layers; ++l) {
     const StoredLayer& layer = m.layers[l];
@@ -291,7 +338,7 @@ Reference reference(const TinyModel& m, std::span<const std::int32_t> ids) {
         for (std::size_t h = 0; h < heads; ++h) {
           double* head = &a[(t * heads + h) * hd];
           for (std::size_t p = 0; p < half; ++p) {
-            const double angle = static_cast<double>(t) * std::pow(d.rope_theta, -static_cast<double>(2 * p) / static_cast<double>(hd));
+            const double angle = static_cast<double>(positions[axis_of(p)][t]) * std::pow(d.rope_theta, -static_cast<double>(2 * p) / static_cast<double>(hd));
             const double c = std::cos(angle), s = std::sin(angle);
             const double a0 = head[p], a1 = head[p + half];
             head[p] = a0 * c - a1 * s;
@@ -337,6 +384,12 @@ Reference reference(const TinyModel& m, std::span<const std::int32_t> ids) {
     ref.mlp.push_back(mlp);
     for (std::size_t i = 0; i < x.size(); ++i) x[i] += mlp[i];
     ref.out.push_back(x);
+    // the deep-stack maps: added to the pictures' rows after the first layers
+    for (const RefVisual& picture : visuals) {
+      if (l < picture.deepstack.size()) {
+        for (std::size_t i = 0; i < picture.rows * picture.cols * H; ++i) x[picture.start * H + i] += static_cast<double>(picture.deepstack[l][i]);
+      }
+    }
   }
   return ref;
 }
@@ -610,6 +663,261 @@ ZT_TEST(h3_text, refusals_and_the_cancel_hook) {
   }
 }
 
+// ---------------------------------------------------------------------------------------------------------------------- pictures in the prompt
+
+namespace {
+
+// A picture with seeded features: `maps` deep-stack maps, values of the size the tower makes (a few units).
+RefVisual make_visual(const TextDims& d, std::size_t start, std::size_t rows, std::size_t cols, std::size_t maps, std::uint64_t seed) {
+  RefVisual v;
+  v.start = start;
+  v.rows = rows;
+  v.cols = cols;
+  Lcg rng(seed);
+  const auto fill = [&](std::size_t count) {
+    std::vector<float> out(count);
+    for (float& value : out) value = static_cast<float>(rng.next() * 3.0);
+    return out;
+  };
+  v.merged = fill(rows * cols * d.hidden);
+  for (std::size_t k = 0; k < maps; ++k) v.deepstack.push_back(fill(rows * cols * d.hidden));
+  return v;
+}
+
+// The prompt of the pictures below: three text tokens, a 2 x 2 picture (rows 3 to 6), three text tokens, a 1 x 3 picture (rows 10 to 12), two text tokens.
+std::vector<std::int32_t> picture_prompt(const TextDims& d) {
+  std::vector<std::int32_t> ids = {3, 17, 5};
+  ids.insert(ids.end(), 4, d.image_token);
+  for (std::int32_t t : {6, 17, 8}) ids.push_back(t);
+  ids.insert(ids.end(), 3, d.image_token);
+  ids.push_back(29);
+  ids.push_back(2);
+  return ids;
+}
+
+std::vector<RefVisual> picture_set(const TextDims& d, std::size_t maps, std::uint64_t seed = 11) {
+  return {make_visual(d, 3, 2, 2, maps, seed), make_visual(d, 10, 1, 3, maps, seed + 1)};
+}
+
+std::vector<TextVisual> text_visuals(const std::vector<RefVisual>& pictures) {
+  std::vector<TextVisual> out;
+  for (const RefVisual& p : pictures) {
+    TextVisual v;
+    v.start = static_cast<std::uint32_t>(p.start);
+    v.rows = static_cast<std::uint32_t>(p.rows);
+    v.cols = static_cast<std::uint32_t>(p.cols);
+    v.merged = p.merged;
+    for (const std::vector<float>& map : p.deepstack) v.deepstack.emplace_back(map);
+    out.push_back(std::move(v));
+  }
+  return out;
+}
+
+Run run_pictured(const TinyModel& m, DType act, std::span<const std::int32_t> ids, const std::vector<TextVisual>& visuals, ltx25::BlockOptions options = dequant_options(),
+                 bool capture = true) {
+  host::Context ctx = mock_context();
+  MemorySource source(m);
+  Result<H3TextEncoder> encoder = H3TextEncoder::create(ctx, m.dims, act, source, options);
+  ZT_REQUIRE_OK(encoder);
+  TextInputs in;
+  in.ids = ids;
+  in.visuals = visuals;
+  Result<TextResult> result = encoder.value().run(in, capture);
+  ZT_REQUIRE_OK(result);
+  return {std::move(result).value(), encoder.value().weight_decode_counts()};
+}
+
+}  // namespace
+
+ZT_TEST(h3_text, a_prompt_with_pictures_is_the_float64_definition_stage_by_stage) {
+  const TinyModel m = make_model(7);
+  const std::vector<std::int32_t> ids = picture_prompt(m.dims);
+  ZT_REQUIRE_EQ(ids.size(), std::size_t{15});
+  const std::vector<RefVisual> pictures = picture_set(m.dims, 3);
+  const Reference ref = reference(m, ids, pictures);
+  const std::vector<TextVisual> visuals = text_visuals(pictures);
+  const Run run = run_pictured(m, DType::F32, ids, visuals);
+
+  // the placeholders' rows are the tower's features, not the token table's
+  ZT_CHECK(rel_l2(stage_values(run.result, "embed"), ref.embed) <= kStrictRelL2);
+  for (std::uint32_t l = 0; l < m.dims.layers; ++l) {
+    const auto name = [&](const char* what) { return strf("L%u.%s", l, what); };
+    ZT_CHECK(rel_l2(stage_values(run.result, name("q_proj")), ref.q_proj[l]) <= kStrictRelL2);
+    ZT_CHECK(rel_l2(stage_values(run.result, name("k_proj")), ref.k_proj[l]) <= kStrictRelL2);
+    ZT_CHECK(rel_l2(stage_values(run.result, name("attn")), ref.attn[l]) <= kStrictRelL2);
+    ZT_CHECK(rel_l2(stage_values(run.result, name("x1")), ref.x1[l]) <= kStrictRelL2);
+    ZT_CHECK(rel_l2(stage_values(run.result, name("mlp")), ref.mlp[l]) <= kStrictRelL2);
+    ZT_CHECK(rel_l2(stage_values(run.result, name("out")), ref.out[l]) <= kStrictRelL2);
+  }
+  // the states are the last layer's output after its deep-stack add (the stage "out" is taken before it; with three maps and three layers the last layer has one)
+  const std::size_t H = m.dims.hidden;
+  Matrix want = ref.out.back();
+  for (const RefVisual& v : pictures) {
+    for (std::size_t i = 0; i < v.rows * v.cols * H; ++i) want[v.start * H + i] += static_cast<double>(v.deepstack[m.dims.layers - 1][i]);
+  }
+  ZT_CHECK(rel_l2(run.result.states, want) <= kStrictRelL2);
+
+  // the tags: the placeholders and the markers around each picture are 0
+  std::vector<std::uint8_t> tags(ids.size(), 1);
+  for (const RefVisual& v : pictures) {
+    for (std::size_t t = v.start == 0 ? 0 : v.start - 1; t < std::min(ids.size(), v.start + v.rows * v.cols + 1); ++t) tags[t] = 0;
+  }
+  ZT_CHECK(run.result.tags == tags);
+
+  // the pictures change what the prompt means: the same ids as plain tokens are another result
+  const Run plain = run_encoder(m, DType::F32, ids, dequant_options());
+  ZT_CHECK(rel_l2_floats(plain.result.states, std::vector<float>(run.result.states.begin(), run.result.states.end())) > 1e-2);
+  ZT_CHECK(plain.result.tags.empty());
+}
+
+ZT_TEST(h3_text, the_positions_of_the_definition_are_the_vision_modules) {
+  const TextDims d = tiny_dims();
+  const std::vector<RefVisual> pictures = picture_set(d, 0);
+  std::vector<vision::VisualSpan> spans;
+  for (const RefVisual& v : pictures) spans.push_back({static_cast<std::uint32_t>(v.start), static_cast<std::uint32_t>(v.rows), static_cast<std::uint32_t>(v.cols)});
+  const std::array<std::vector<long long>, 3> mine = definition_positions(pictures, 15);
+  const std::array<std::vector<std::int64_t>, 3> theirs = vision::mrope_positions(spans, 15);
+  for (std::size_t axis = 0; axis < 3; ++axis) {
+    ZT_REQUIRE_EQ(mine[axis].size(), theirs[axis].size());
+    for (std::size_t t = 0; t < mine[axis].size(); ++t) ZT_CHECK_EQ(mine[axis][t], static_cast<long long>(theirs[axis][t]));
+  }
+  // and the picture's rows differ across the axes (the 2 x 2 picture: row and column of each placeholder)
+  ZT_CHECK_EQ(mine[1][3], 3);
+  ZT_CHECK_EQ(mine[1][5], 4);
+  ZT_CHECK_EQ(mine[2][4], 4);
+  ZT_CHECK_EQ(mine[0][6], 3);
+  ZT_CHECK_EQ(mine[0][7], 5);  // the text after the picture resumes after its larger side (2): 7 + (2 - 4)
+}
+
+ZT_TEST(h3_text, fewer_deep_stack_maps_than_layers_and_a_bfloat16_run) {
+  const TinyModel m = make_model(7);
+  const std::vector<std::int32_t> ids = picture_prompt(m.dims);
+  // two maps over three layers: the third layer adds nothing
+  {
+    const std::vector<RefVisual> pictures = picture_set(m.dims, 2);
+    const Reference ref = reference(m, ids, pictures);
+    const std::vector<TextVisual> visuals = text_visuals(pictures);
+    const Run run = run_pictured(m, DType::F32, ids, visuals);
+    ZT_CHECK(rel_l2(run.result.states, ref.out.back()) <= kStrictRelL2);
+  }
+  // no maps at all: the features replace the rows and the positions differ, nothing is added
+  {
+    const std::vector<RefVisual> pictures = picture_set(m.dims, 0);
+    const Reference ref = reference(m, ids, pictures);
+    const Run run = run_pictured(m, DType::F32, ids, text_visuals(pictures));
+    ZT_CHECK(rel_l2(run.result.states, ref.out.back()) <= kStrictRelL2);
+  }
+  // bfloat16: the activation type's rounding of everything, the last layer's output near the definition
+  {
+    const std::vector<RefVisual> pictures = picture_set(m.dims, 3);
+    const Reference ref = reference(m, ids, pictures);
+    const std::size_t H = m.dims.hidden;
+    Matrix want = ref.out.back();
+    for (const RefVisual& v : pictures) {
+      for (std::size_t i = 0; i < v.rows * v.cols * H; ++i) want[v.start * H + i] += static_cast<double>(v.deepstack[m.dims.layers - 1][i]);
+    }
+    const Run run = run_pictured(m, DType::BF16, ids, text_visuals(pictures));
+    const double err = rel_l2(run.result.states, want);
+    std::printf("[h3_text] bfloat16 run with pictures: states rel L2 %.3e (limit %.1e)\n", err, kBf16RelL2);
+    ZT_CHECK(err <= kBf16RelL2);
+    // every state is a bfloat16 value
+    std::size_t not_bf16 = 0;
+    for (float value : run.result.states) not_bf16 += bf16_to_f32(f32_to_bf16(value)) != value ? std::size_t{1} : std::size_t{0};
+    ZT_CHECK_EQ(not_bf16, std::size_t{0});
+  }
+}
+
+ZT_TEST(h3_text, one_encoder_serves_a_prompt_with_pictures_and_one_without) {
+  const TinyModel m = make_model(7);
+  host::Context ctx = mock_context();
+  MemorySource source(m);
+  Result<H3TextEncoder> encoder = H3TextEncoder::create(ctx, m.dims, DType::F32, source, dequant_options());
+  ZT_REQUIRE_OK(encoder);
+  const std::vector<std::int32_t> ids = picture_prompt(m.dims);
+  const std::vector<RefVisual> pictures = picture_set(m.dims, 3);
+  const std::vector<TextVisual> visuals = text_visuals(pictures);
+  TextInputs plain;
+  plain.ids = ids;
+  TextInputs pictured = plain;
+  pictured.visuals = visuals;
+  Result<TextResult> a = encoder.value().run(plain);
+  Result<TextResult> b = encoder.value().run(pictured);
+  Result<TextResult> c = encoder.value().run(plain);  // the RoPE tables are the plain ones again
+  Result<TextResult> d = encoder.value().run(pictured);
+  ZT_REQUIRE_OK(a);
+  ZT_REQUIRE_OK(b);
+  ZT_REQUIRE_OK(c);
+  ZT_REQUIRE_OK(d);
+  ZT_CHECK(a->states == c->states);
+  ZT_CHECK(b->states == d->states);
+  ZT_CHECK(a->states != b->states);
+  // a different picture at the same rows is a different result: the features are read, not cached
+  const std::vector<RefVisual> other = picture_set(m.dims, 3, 99);
+  const std::vector<TextVisual> other_visuals = text_visuals(other);
+  TextInputs second = plain;
+  second.visuals = other_visuals;
+  Result<TextResult> e = encoder.value().run(second);
+  ZT_REQUIRE_OK(e);
+  ZT_CHECK(e->states != b->states);
+}
+
+ZT_TEST(h3_text, pictures_that_do_not_fit_the_prompt_are_refused_by_name) {
+  const TinyModel m = make_model(7);
+  host::Context ctx = mock_context();
+  MemorySource source(m);
+  Result<H3TextEncoder> encoder = H3TextEncoder::create(ctx, m.dims, DType::F32, source, dequant_options());
+  ZT_REQUIRE_OK(encoder);
+  const std::vector<std::int32_t> ids = picture_prompt(m.dims);
+  const auto attempt = [&](std::vector<RefVisual> pictures, const std::vector<std::int32_t>& prompt = {}) {
+    const std::vector<TextVisual> visuals = text_visuals(pictures);
+    TextInputs in;
+    in.ids = prompt.empty() ? std::span<const std::int32_t>(ids) : std::span<const std::int32_t>(prompt);
+    in.visuals = visuals;
+    return encoder.value().run(in);
+  };
+  {  // overlapping and out of order
+    std::vector<RefVisual> p = picture_set(m.dims, 3);
+    p[1].start = 5;
+    ZT_CHECK_ERR_MSG(attempt(p), Errc::InvalidArgument, "do not overlap");
+    std::vector<RefVisual> swapped = picture_set(m.dims, 3);
+    std::swap(swapped[0], swapped[1]);
+    ZT_CHECK_ERR_MSG(attempt(swapped), Errc::InvalidArgument, "do not overlap");
+  }
+  {  // past the end
+    std::vector<RefVisual> p = picture_set(m.dims, 3);
+    p[1].start = 13;
+    ZT_CHECK_ERR_MSG(attempt(p), Errc::InvalidArgument, "past the prompt");
+  }
+  {  // no rows
+    std::vector<RefVisual> p = picture_set(m.dims, 3);
+    p[0].rows = 0;
+    p[0].merged.clear();
+    p[0].deepstack.assign(3, {});
+    ZT_CHECK_ERR_MSG(attempt(p), Errc::InvalidArgument, "no rows");
+  }
+  {  // features of the wrong length
+    std::vector<RefVisual> p = picture_set(m.dims, 3);
+    p[0].merged.pop_back();
+    ZT_CHECK_ERR_MSG(attempt(p), Errc::InvalidArgument, "feature values");
+  }
+  {  // a map of the wrong length, a picture with another number of maps, more maps than layers
+    std::vector<RefVisual> p = picture_set(m.dims, 3);
+    p[1].deepstack[1].pop_back();
+    ZT_CHECK_ERR_MSG(attempt(p), Errc::InvalidArgument, "deep-stack map 1");
+    std::vector<RefVisual> uneven = picture_set(m.dims, 3);
+    uneven[1].deepstack.pop_back();
+    ZT_CHECK_ERR_MSG(attempt(uneven), Errc::InvalidArgument, "deep-stack maps");
+    ZT_CHECK_ERR_MSG(attempt(picture_set(m.dims, 4)), Errc::InvalidArgument, "deep-stack maps");
+  }
+  {  // a row that does not hold the placeholder
+    std::vector<std::int32_t> prompt = ids;
+    prompt[4] = 1;
+    ZT_CHECK_ERR_MSG(attempt(picture_set(m.dims, 3), prompt), Errc::InvalidArgument, "not the picture placeholder");
+  }
+  // and the encoder runs after every refusal
+  ZT_CHECK(attempt(picture_set(m.dims, 3)).ok());
+}
+
 // ---------------------------------------------------------------------------------------------------------------------- a source that is wrong
 
 namespace {
@@ -714,6 +1022,21 @@ ZT_TEST(h3_text, the_config_is_read_and_what_the_port_does_not_run_is_refused) {
   ZT_CHECK_EQ(d->kv_width(), 1024u);
   ZT_CHECK(d->rope_theta == 5.0e6);
   ZT_CHECK(std::fabs(d->norm_eps - 1e-6F) < 1e-12F);
+  ZT_CHECK((d->mrope_section == std::array<std::uint32_t, 3>{24, 20, 20}));
+  ZT_CHECK_EQ(d->image_token, 151655);
+
+  // the sections and the placeholder's id are the config's when it names them (the id sits at the top of the file, beside text_config)
+  {
+    Result<TextDims> named = parse_text_config(config_text("\"mrope_section\": [24, 20, 20]", "\"mrope_section\": [30, 17, 17]"));
+    ZT_REQUIRE_OK(named);
+    ZT_CHECK((named->mrope_section == std::array<std::uint32_t, 3>{30, 17, 17}));
+    Result<TextDims> token = parse_text_config(R"({"image_token_id": 4242, "text_config": {)" + std::string(kConfigFields) + "}}");
+    ZT_REQUIRE_OK(token);
+    ZT_CHECK_EQ(token->image_token, 4242);
+    ZT_CHECK_ERR_MSG(parse_text_config(config_text("\"mrope_section\": [24, 20, 20]", "\"mrope_section\": [24, 20]")), Errc::Corrupt, "mrope_section");
+    ZT_CHECK_ERR_MSG(parse_text_config(config_text("\"mrope_section\": [24, 20, 20]", "\"mrope_section\": [24, -1, 20]")), Errc::Corrupt, "mrope_section");
+    ZT_CHECK_ERR_MSG(parse_text_config(R"({"image_token_id": "x", "text_config": {)" + std::string(kConfigFields) + "}}"), Errc::Corrupt, "image_token_id");
+  }
 
   // without the text_config wrapper the same fields are read from the top
   {

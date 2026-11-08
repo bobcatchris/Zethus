@@ -471,6 +471,37 @@ weight decoded to bf16 and multiplied in bf16 (the only form the 9070 XT has: it
 The ratios follow the cards' matrix units: the 9070 XT's int8 product runs at 177 to 184 T against 91 to 97 T for bf16 (1.9x), the 5070 Ti's at 285 to 362 T. The table prices the multiply only: W4A8
 also quantises the activation to int8, and what that does to the picture is not measured here (the judge decides that, not this table).
 
+### 2.4.4 The H3 picture stage on the core (`pictures.h3`, IPC 1.6): the default for Eros and the two W4A8 families, measured against the worker's own, not claimed
+
+A clip with a first or a last picture used to need the Python worker for three things before the core could start: each picture's latent (the video VAE's encoder), the Qwen3-VL encoder shown the
+pictures with the prompt, and the noise tape drawn with the job's seed. IPC 1.6 gives the core all three (`native/core/src/h3_pictures.cpp`): the gateway sends each picture as 8-bit RGB at the job's size
+(`GenerateSpec` fields 36 and 37, after EXIF and the engine's own `resize((width, height))`) and the prompt's ids with one `<|image_pad|>` per picture, and the core draws the tape (the pictures' noises
+first), runs the encoder (float32, 256 x 256 tiles, the posterior under seed 42), runs the vision tower and the language model over the expanded prompt, and hands the denoiser what the worker's files
+held. The receipt says `component_routes.picture_encode = "native"` and carries `core_pictures` (the pictures, the rows each took, the expanded prompt and its digest, and where the time went). The
+gateway falls back to the worker's pictures for a size that is not a multiple of 16, an expanded prompt over 2,048 tokens and a job with injected conditioning; `ZETHUS_H3_CORE_PICTURES=0` gives the
+worker's pictures back to any family and `=1` asks for the core's for one that is not a default.
+
+Checked on the 5070 Ti on 2026-11-08 by running the same job twice on the core's transformer (832x480, 22 frames, seed 1234, two 832x512 JPEGs resized by the gateway), once with the worker's
+pictures and once with the core's, and comparing the final latents the two VAEs receive:
+
+| Job | Video cosine | Audio cosine | Video / audio std deviation |
+|---|---|---|---|
+| FL2VA W4A8, first and last picture | 0.9974 | 0.9632 | 0.13% / 1.64% |
+| FL2VA W4A8, first picture only | 0.9930 | 0.9985 | 0.15% / 1.40% |
+| FastH3 Omni W4A8, first and last picture | 0.9667 | 0.9993 | 0.19% / 0.40% |
+| Eros NVFP4, first and last picture | 0.9568 | 0.9811 | 0.10% / 2.35% |
+
+The two runs differ in the pictures' arithmetic only (the worker runs the encoder and the tower in float16, the core in float32 and bfloat16) and the 4-bit transformers amplify it; each reading is
+inside its family's own latent envelope against the legacy anchor. This is a comparison with the worker's stage, not a claim: the stage has no claim file of its own, so the default is the owner's
+word of 2026-11-07 (msg-41, only native implementations) for the same three families as the text stage and the decode (`H3_CORE_PICTURES_DEFAULT_FAMILIES`), and any other family keeps it opt-in.
+
+What it costs. The tower (3.0 s for two pictures) and the language model (2.0 to 2.5 s) are as fast as the worker's encode (5.0 to 6.6 s together); the encoder is not: 9.0 s a picture at 832x480
+(`cuda_h3_video_vae_encoder_test`: 12 tiles, about 750 ms each), against 5.2 to 6.3 s for the worker's whole conditioning step whether it had one picture or two (most of it fixed cost: its own
+process and the encoder's load), because the core's encoder runs its convolutions in float32 on the CUDA cores (about 0.3 TFLOPS) and its reflect padding goes through the host. A first job with two pictures therefore starts its denoise about 24 s in against about 13 s on the worker's route (40.6 s against 33.3 s end to end
+for the FL2VA job above). A picture's latent depends on its pixels, its size and the checkpoint alone, so the core keeps the last 16 (`PictureLatentCache`, `ZETHUS_H3_PICTURE_LATENT_CACHE=0` turns it
+off): the same job again made its pictures in 5.0 s (`latent_cache_hits` 2, the encoder not even opened) and took 19.9 s in all, with output latents bit-identical to the first run's. Making the
+encoder as fast as the decoder (tensor-core convolutions and a device-side reflect pad) is the open item; until then the first picture of a clip costs more than the worker's did.
+
 ### 2.5 Where a 121-frame LTX job's time goes, and what shortened it
 
 One 121-frame clip at 832x512 (the studio's default length) on the core route (hybrid: the text pre-stage in the worker, everything after it in the core), 48 GiB session cap, the

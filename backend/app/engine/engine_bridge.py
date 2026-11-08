@@ -3423,7 +3423,8 @@ def _encode_text_hidden_states_worker(job: dict, note=None) -> dict:
 
 def hybrid_prestage(job: dict, *, emit, encode=None, flush=None, staging_root=None,
                     conditions=None, hybrid_components=None, flush_policy: str = "full",
-                    core_text: bool = False, core_decode: bool = False) -> dict:
+                    core_text: bool = False, core_decode: bool = False,
+                    core_pictures: bool = False) -> dict:
     """The explicit hybrid pre-stage (Z-110; the H3 family has its own, Z-141).
 
     1. encode the prompt (and the negative prompt) with the Python-resident text encoder;
@@ -3452,7 +3453,7 @@ def hybrid_prestage(job: dict, *, emit, encode=None, flush=None, staging_root=No
                                      conditions=conditions, staging_root=staging_root,
                                      hybrid_components=hybrid_components,
                                      flush_policy=flush_policy, core_text=core_text,
-                                     core_decode=core_decode)
+                                     core_decode=core_decode, core_pictures=core_pictures)
     job_id = job.get("job_id") or "unnamed"
     if job.get("benchmark") or job.get("strict_backend"):
         raise HybridStagingRefused(
@@ -3701,6 +3702,53 @@ def core_h3_decode_wanted(family: str, job: dict | None = None, core_capabilitie
     if not state:
         return False
     if setting == "on" or family in H3_CORE_STAGE_DEFAULT_FAMILIES:
+        return True
+    from .ipc import routing
+    return routing.qualification_at_least(state)
+
+
+CORE_H3_PICTURES_CAPABILITY = "pictures.h3"    # IPC 1.6: the core advertises it when it can take an H3 job's first and last pictures as pixels (encoder, vision tower, tape)
+# The families whose pictures the core makes by default: the same as the text stage's and the decode's (H3_CORE_STAGE_DEFAULT_FAMILIES), by the owner's word of
+# 2026-11-07 (msg-41: only native implementations). The stage was checked on the card against the worker's own picture stage on 2026-11-08, the same job run twice
+# on the core's transformer, once with the worker's pictures and once with the core's: FL2VA W4A8 with a first and a last picture (video cosine 0.9974, audio 0.9632),
+# with a first picture only (0.9930, 0.9985), FastH3 Omni W4A8 with both (0.9667, 0.9993) and Eros with both (0.9568, 0.9811). It has no claim of its own, so any
+# other family stays an opt-in (ZETHUS_H3_CORE_PICTURES=1) until one exists; ZETHUS_H3_CORE_PICTURES=0 gives the worker's pictures back to these.
+H3_CORE_PICTURES_DEFAULT_FAMILIES: tuple[str, ...] = H3_CORE_STAGE_DEFAULT_FAMILIES
+
+
+def core_h3_pictures_setting() -> str | None:
+    """The owner's word in ``ZETHUS_H3_CORE_PICTURES``: ``"on"`` (1, true, yes, on), ``"off"`` (0, false, no, off), or None when it says nothing and the
+    product's default decides (see ``core_h3_pictures_wanted``)."""
+    raw = os.environ.get("ZETHUS_H3_CORE_PICTURES", "").strip().lower()
+    if raw in ("1", "true", "yes", "on"):
+        return "on"
+    if raw in ("0", "false", "no", "off"):
+        return "off"
+    return None
+
+
+def core_h3_pictures_wanted(family: str, job: dict | None = None, core_capabilities: dict | None = None) -> bool:
+    """Whether the core makes this H3 job's pictures itself (IPC 1.6, the capability ``pictures.h3``) in place of the worker's video VAE encoder and Qwen3-VL:
+    an H3 family, a job with a first and/or last picture, and a connected core that advertised the capability (a core that did not would refuse the pixel
+    fields by name, so none are sent to it). Then ``ZETHUS_H3_CORE_PICTURES`` decides: ``0`` keeps the worker's, ``1`` uses the core's whatever it claims, and
+    when it says nothing the core's is used for the families in ``H3_CORE_PICTURES_DEFAULT_FAMILIES`` and, for the others, only if the core's own claim for
+    ``pictures.h3`` reaches the route table's minimum (``e2e_verified``): a judged stage is the default, an unjudged one stays opt-in."""
+    setting = core_h3_pictures_setting()
+    if setting == "off" or family not in H3_CORE_TEXT_FAMILIES:
+        return False
+    job = job or {}
+    if job.get("benchmark") or job.get("strict_backend"):
+        return False
+    if not any(job.get(key) is not None for key in ("image_b64", "image_path", "image_end_b64", "image_end_path")):
+        return False
+    capabilities = core_capabilities
+    if capabilities is None:
+        from .ipc import connected_core_capabilities
+        capabilities = connected_core_capabilities()
+    state = (capabilities or {}).get(CORE_H3_PICTURES_CAPABILITY)
+    if not state:
+        return False
+    if setting == "on" or family in H3_CORE_PICTURES_DEFAULT_FAMILIES:
         return True
     from .ipc import routing
     return routing.qualification_at_least(state)
@@ -4484,7 +4532,8 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
                                      hybrid_components=tuple(decision.hybrid_components) or None,
                                      flush_policy=policy,
                                      core_text=core_h3_text_wanted(family, job, core_capabilities),
-                                     core_decode=core_h3_decode_wanted(family, job, core_capabilities))
+                                     core_decode=core_h3_decode_wanted(family, job, core_capabilities),
+                                     core_pictures=core_h3_pictures_wanted(family, job, core_capabilities))
         job = {**job, **staged}
     # The first frame: when the core advertises the stage and the route kept the picture native, the worker's video VAE encoder stages the picture's latents
     # (a child that loads the encoder and nothing else) and the core is sent them beside the picture. After the text stage, so the card is free when the

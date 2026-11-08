@@ -111,8 +111,8 @@ def section_core_source() -> None:
     check("only the NVIDIA cell's distilled entry declares accepts.first_frame (the AMD cell's numerics and route are untouched)",
           [k for k, v in declared.items() if v] == [("ltx25_distilled", "linux+sm120+single")], str([k for k, v in declared.items() if v]))
     protocol = read(ROOT / "backend/app/engine/ipc/protocol.py")
-    check("the stage adds no wire field: the protocol minor is still 4 and first_frame_latent is the 1.2 field the H3 route uses",
-          "PROTOCOL_MINOR = 4" in protocol and "first/end frame latents" in protocol)
+    check("the stage adds no wire field: the protocol minor is 4 or later (the stage never moved it) and first_frame_latent is the 1.2 field the H3 route uses",
+          int(re.search(r"PROTOCOL_MINOR = (\d+)", protocol).group(1)) >= 4 and "first/end frame latents" in protocol)
 
 
 # ------------------------------------------------------------------------------------------------ B. the route decision

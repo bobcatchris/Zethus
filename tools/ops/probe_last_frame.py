@@ -121,8 +121,8 @@ def section_core_source() -> None:
           [k for k, v in declared.items() if v] == [("ltx25_distilled", "linux+sm120+single")], str([k for k, v in declared.items() if v]))
     protocol = read(ROOT / "backend/app/engine/ipc/protocol.py")
     messages = read(ROOT / "backend/app/engine/ipc/messages.py")
-    check("the stage adds no wire field: the protocol minor is still 4 and end_frame_latent is the 1.2 field the H3 route uses",
-          "PROTOCOL_MINOR = 4" in protocol and '31: ("end_frame_latent", "m:PayloadRef")' in messages)
+    check("the stage adds no wire field: the protocol minor is 4 or later (the stage never moved it) and end_frame_latent is the 1.2 field the H3 route uses",
+          int(re.search(r"PROTOCOL_MINOR = (\d+)", protocol).group(1)) >= 4 and '31: ("end_frame_latent", "m:PayloadRef")' in messages)
     pipeline = read(ROOT / "native/core/src/ltx25_pipeline.cpp")
     check("the core guides the clip at pixel frame frames - 1 with the strength the job holds its pictures at, 0 meaning the engine's 1 (what the engine's image_end entry does)",
           "guide.pixel_frame = frames == 0 ? 0 : frames - 1;" in pipeline and "guide.strength = denoising_strength == 0.0 ? 1.0 : denoising_strength;" in pipeline)
