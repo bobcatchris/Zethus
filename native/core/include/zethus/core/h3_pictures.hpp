@@ -22,8 +22,12 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <list>
 #include <memory>
+#include <mutex>
 #include <span>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include "zethus/core/backend_host.hpp"
@@ -32,6 +36,7 @@
 #include "zethus/core/h3_text.hpp"
 #include "zethus/core/h3_vision.hpp"
 #include "zethus/runtime/result.hpp"
+#include "zethus/runtime/sha256.hpp"
 
 namespace zethus::h3 {
 
@@ -66,6 +71,7 @@ struct PictureStageFacts {
   std::vector<std::uint32_t> picture_tokens;     // each picture's placeholders, in order
   double tape_seconds{0.0};
   double latent_seconds{0.0};
+  std::uint32_t latent_cache_hits{0};            // pictures whose latent was kept from an earlier job (PictureLatentCache) and not made again
   double tower_seconds{0.0};
   double text_seconds{0.0};                      // the language model's run (its weights' loads included)
   double text_layer_load_seconds{0.0};
@@ -91,10 +97,40 @@ Result<std::vector<std::int32_t>> expand_picture_ids(std::span<const std::int32_
 // takes there. Errc::InvalidArgument for a size that has no picture grid.
 Result<std::uint64_t> expanded_prompt_size(std::size_t ids, std::size_t pictures, std::uint32_t height, std::uint32_t width);
 
+// The latent of a picture is a function of its pixels, its size and the checkpoint alone: the posterior sample is drawn under the engine's fixed seed 42, not the job's
+// (the job's seed draws the tape). So the encoder's answer is kept for the next job that shows the same picture, which is how a prompt is worked on with one first
+// frame: that job skips the encoder (and its weights' read) altogether. A small, process-wide, least-recently-used store of float32 latents (about 150 KB each at
+// 832 x 480); it is the production models' and not the interface's, so a test double sees no cache. ZETHUS_H3_PICTURE_LATENT_CACHE=0 turns it off.
+class PictureLatentCache {
+ public:
+  using Key = Sha256::Digest;
+  static constexpr std::size_t kCapacity = 16;
+
+  // The one the production models share.
+  static PictureLatentCache& shared();
+
+  // The kept latent for `key` (it becomes the most recent), or nothing.
+  bool find(const Key& key, std::vector<float>& latent);
+  // Keeps `latent` for `key`, the oldest entry going when there are kCapacity.
+  void put(const Key& key, const std::vector<float>& latent);
+  std::size_t size();
+  void clear();
+
+ private:
+  std::mutex mutex_;
+  std::list<std::pair<Key, std::vector<float>>> entries_;  // most recent first
+};
+
+// What a picture's latent depends on, as a key: `identity` (the video VAE checkpoint: its path, size and modification time), the size and every pixel.
+PictureLatentCache::Key picture_latent_key(std::string_view identity, std::span<const std::uint8_t> rgb, std::uint32_t height, std::uint32_t width);
+
 // The models the stage runs, each used for all the pictures and then ended (the card handed back) before the next is made.
 class PictureModels {
  public:
   virtual ~PictureModels() = default;
+
+  // How many of the latents asked for so far came from the cache (0 for models that keep none).
+  virtual std::uint32_t latent_cache_hits() const { return 0; }
 
   // The latent of a picture, [24, 1, height / 16, width / 16] float32, the layout of a staged keyframe's `latent` (the encoder, the posterior sample under seed 42
   // and the checkpoint's statistics). `height` and `width` are multiples of 16.

@@ -2,8 +2,12 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
+#include <filesystem>
 #include <optional>
 #include <string>
+#include <string_view>
+#include <system_error>
 #include <utility>
 
 #include "zethus/core/h3_torch_rng.hpp"
@@ -43,12 +47,32 @@ std::vector<float> channels_first(const vae::Cells& cells) {
   return out;
 }
 
+// ------------------------------------------------------------------------------------------------------------ the latent cache
+
+bool latent_cache_enabled() {
+  const char* text = std::getenv("ZETHUS_H3_PICTURE_LATENT_CACHE");
+  return text == nullptr || std::string_view(text) != "0";
+}
+
+// The video VAE checkpoint as the cache knows it: the file's path, size and modification time (a replaced file is another encoder).
+std::string checkpoint_identity(const std::filesystem::path& file) {
+  std::error_code ec;
+  const std::uintmax_t size = std::filesystem::file_size(file, ec);
+  const std::int64_t size_value = ec ? -1 : static_cast<std::int64_t>(size);
+  ec.clear();
+  const auto written = std::filesystem::last_write_time(file, ec);
+  const std::int64_t time_value = ec ? -1 : static_cast<std::int64_t>(written.time_since_epoch().count());
+  return strf("%s|%lld|%lld", path_to_utf8(file).c_str(), static_cast<long long>(size_value), static_cast<long long>(time_value));
+}
+
 // ------------------------------------------------------------------------------------------------------------ the production models
 
 class FilePictureModels final : public PictureModels {
  public:
   FilePictureModels(host::Context& context, PictureFiles files, ltx25::BlockOptions options)
       : context_(&context), files_(std::move(files)), options_(std::move(options)) {}
+
+  std::uint32_t latent_cache_hits() const override { return cache_hits_; }
 
   ~FilePictureModels() override {
     // the card goes back whatever way the stage ended; these never throw and their statuses have nobody to tell
@@ -59,6 +83,16 @@ class FilePictureModels final : public PictureModels {
 
   Result<std::vector<float>> latent(std::span<const std::uint8_t> rgb, std::uint32_t height, std::uint32_t width, const std::function<bool()>& cancelled) override {
     const std::function<bool()>* asked = cancelled ? &cancelled : nullptr;
+    const bool cached = latent_cache_enabled();
+    PictureLatentCache::Key key{};
+    if (cached) {
+      key = picture_latent_key(checkpoint_identity(files_.video_vae), rgb, height, width);
+      std::vector<float> kept;
+      if (PictureLatentCache::shared().find(key, kept)) {
+        ++cache_hits_;
+        return kept;
+      }
+    }
     if (!encoder_) {
       Result<SafetensorsFile> file = SafetensorsFile::open(files_.video_vae);
       if (!file) return with_context(std::move(file).take_error(), strf("video VAE checkpoint '%s'", path_to_utf8(files_.video_vae).c_str()));
@@ -75,7 +109,9 @@ class FilePictureModels final : public PictureModels {
     if (!moments) return std::move(moments).take_error();
     Result<vae::Cells> sample = vae::posterior_latents(moments.value(), *stats_, kPosteriorSeed);
     if (!sample) return std::move(sample).take_error();
-    return channels_first(sample.value());
+    std::vector<float> made = channels_first(sample.value());
+    if (cached) PictureLatentCache::shared().put(key, made);
+    return made;
   }
 
   Status end_latents() override {
@@ -160,6 +196,7 @@ class FilePictureModels final : public PictureModels {
   std::optional<TextDims> text_dims_;
   std::optional<vae::VideoVaeEncoder> encoder_;
   std::optional<vae::LatentStats> stats_;
+  std::uint32_t cache_hits_{0};
   std::optional<CheckpointTextSource> source_;
   std::optional<vision::VisionEncoder> tower_;
   std::optional<H3TextEncoder> text_;
@@ -313,6 +350,7 @@ Result<PictureStage> run_picture_stage(PictureModels& models, const PictureStage
     }
     Status ended = models.end_latents();
     if (!ended.ok()) return std::move(ended).take_error();
+    out.facts.latent_cache_hits = models.latent_cache_hits();
     out.facts.latent_seconds = seconds_since(started);
   }
 
@@ -379,6 +417,55 @@ Result<PictureStage> run_picture_stage(PictureModels& models, const PictureStage
   out.expanded_ids = std::move(expanded).value();
   out.facts.seconds = seconds_since(begun);
   return out;
+}
+
+PictureLatentCache& PictureLatentCache::shared() {
+  static PictureLatentCache cache;
+  return cache;
+}
+
+bool PictureLatentCache::find(const Key& key, std::vector<float>& latent) {
+  const std::lock_guard<std::mutex> lock(mutex_);
+  for (auto it = entries_.begin(); it != entries_.end(); ++it) {
+    if (it->first != key) continue;
+    entries_.splice(entries_.begin(), entries_, it);  // the most recent now
+    latent = entries_.front().second;
+    return true;
+  }
+  return false;
+}
+
+void PictureLatentCache::put(const Key& key, const std::vector<float>& latent) {
+  const std::lock_guard<std::mutex> lock(mutex_);
+  for (auto it = entries_.begin(); it != entries_.end(); ++it) {
+    if (it->first != key) continue;
+    it->second = latent;
+    entries_.splice(entries_.begin(), entries_, it);
+    return;
+  }
+  entries_.emplace_front(key, latent);
+  while (entries_.size() > kCapacity) entries_.pop_back();
+}
+
+std::size_t PictureLatentCache::size() {
+  const std::lock_guard<std::mutex> lock(mutex_);
+  return entries_.size();
+}
+
+void PictureLatentCache::clear() {
+  const std::lock_guard<std::mutex> lock(mutex_);
+  entries_.clear();
+}
+
+PictureLatentCache::Key picture_latent_key(std::string_view identity, std::span<const std::uint8_t> rgb, std::uint32_t height, std::uint32_t width) {
+  Sha256 hash;
+  hash.update_u64_le(identity.size());
+  hash.update(identity.data(), identity.size());
+  hash.update_u32_le(height);
+  hash.update_u32_le(width);
+  hash.update_u64_le(rgb.size());
+  hash.update(rgb);
+  return hash.finish();
 }
 
 std::unique_ptr<PictureModels> make_picture_models(host::Context& context, const PictureFiles& files, ltx25::BlockOptions options) {

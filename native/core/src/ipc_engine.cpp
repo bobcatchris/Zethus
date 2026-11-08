@@ -1272,6 +1272,7 @@ struct CorePictureFacts {
   std::string expanded_ids_sha256;            // of those ids (int32 little endian)
   double tape_seconds{0.0};
   double latent_seconds{0.0};
+  std::uint32_t latent_cache_hits{0};         // pictures whose latent an earlier job had made (PictureLatentCache)
   double tower_seconds{0.0};
   double text_seconds{0.0};
   double seconds{0.0};                        // the whole stage
@@ -2095,6 +2096,7 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
     picture_facts.expanded_ids_sha256 = ltx25::text_token_ids_digest(made->expanded_ids);
     picture_facts.tape_seconds = f.tape_seconds;
     picture_facts.latent_seconds = f.latent_seconds;
+    picture_facts.latent_cache_hits = f.latent_cache_hits;
     picture_facts.tower_seconds = f.tower_seconds;
     picture_facts.text_seconds = f.text_seconds;
     picture_facts.seconds = f.seconds;
@@ -2364,6 +2366,7 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
     w.key("expanded_ids_sha256").value(picture_facts.expanded_ids_sha256);
     w.key("tape_ms").raw(json_number(rounded(picture_facts.tape_seconds * 1000.0, 1000.0)));
     w.key("latent_ms").raw(json_number(rounded(picture_facts.latent_seconds * 1000.0, 1000.0)));
+    w.key("latent_cache_hits").value(picture_facts.latent_cache_hits);
     w.key("tower_ms").raw(json_number(rounded(picture_facts.tower_seconds * 1000.0, 1000.0)));
     w.key("text_ms").raw(json_number(rounded(picture_facts.text_seconds * 1000.0, 1000.0)));
     w.key("total_ms").raw(json_number(rounded(picture_facts.seconds * 1000.0, 1000.0)));

@@ -3708,10 +3708,12 @@ def core_h3_decode_wanted(family: str, job: dict | None = None, core_capabilitie
 
 
 CORE_H3_PICTURES_CAPABILITY = "pictures.h3"    # IPC 1.6: the core advertises it when it can take an H3 job's first and last pictures as pixels (encoder, vision tower, tape)
-# The families whose pictures the core makes by default: none until the stage has been checked on the card against the worker's own latents (a stage that has
-# not been judged is an opt-in whatever the family). Once it has, the owner's word of 2026-11-07 (msg-41: only native implementations) makes it the default of
-# the same families as the text stage and the decode (H3_CORE_STAGE_DEFAULT_FAMILIES).
-H3_CORE_PICTURES_DEFAULT_FAMILIES: tuple[str, ...] = ()
+# The families whose pictures the core makes by default: the same as the text stage's and the decode's (H3_CORE_STAGE_DEFAULT_FAMILIES), by the owner's word of
+# 2026-11-07 (msg-41: only native implementations). The stage was checked on the card against the worker's own picture stage on 2026-11-08, the same job run twice
+# on the core's transformer, once with the worker's pictures and once with the core's: FL2VA W4A8 with a first and a last picture (video cosine 0.9974, audio 0.9632),
+# with a first picture only (0.9930, 0.9985), FastH3 Omni W4A8 with both (0.9667, 0.9993) and Eros with both (0.9568, 0.9811). It has no claim of its own, so any
+# other family stays an opt-in (ZETHUS_H3_CORE_PICTURES=1) until one exists; ZETHUS_H3_CORE_PICTURES=0 gives the worker's pictures back to these.
+H3_CORE_PICTURES_DEFAULT_FAMILIES: tuple[str, ...] = H3_CORE_STAGE_DEFAULT_FAMILIES
 
 
 def core_h3_pictures_setting() -> str | None:

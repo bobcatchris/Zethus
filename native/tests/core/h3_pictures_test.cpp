@@ -437,6 +437,47 @@ ZT_TEST(h3_pictures, a_job_the_stage_cannot_finish_is_refused_by_name_before_any
   refuses("a prompt that is too long once the pictures are shown", [](Case& c) { c.ids.insert(c.ids.end(), 2100, 7); }, "the core's encoder takes");
 }
 
+ZT_TEST(h3_pictures, a_picture_latent_key_tells_every_input_apart) {
+  const std::vector<std::uint8_t> rgb(32 * 64 * 3, 9);
+  const PictureLatentCache::Key base = picture_latent_key("vae|100|7", rgb, 32, 64);
+  ZT_CHECK(base == picture_latent_key("vae|100|7", rgb, 32, 64));  // the same picture, the same key
+  ZT_CHECK(base != picture_latent_key("vae|100|8", rgb, 32, 64));  // another checkpoint (its time)
+  ZT_CHECK(base != picture_latent_key("vae|101|7", rgb, 32, 64));  // another checkpoint (its size)
+  ZT_CHECK(base != picture_latent_key("vae2|100|7", rgb, 32, 64));
+  ZT_CHECK(base != picture_latent_key("vae|100|7", rgb, 64, 32));  // the same bytes at another shape
+  std::vector<std::uint8_t> changed = rgb;
+  changed.back() = 10;
+  ZT_CHECK(base != picture_latent_key("vae|100|7", changed, 32, 64));  // one pixel
+  changed = rgb;
+  changed.front() = 8;
+  ZT_CHECK(base != picture_latent_key("vae|100|7", changed, 32, 64));
+}
+
+ZT_TEST(h3_pictures, the_latent_cache_keeps_the_latest_sixteen_and_hands_back_what_it_was_given) {
+  PictureLatentCache cache;
+  const auto key = [](std::uint8_t pixel) { return picture_latent_key("vae", std::vector<std::uint8_t>(32 * 32 * 3, pixel), 32, 32); };
+  const auto latent = [](float v) { return std::vector<float>(6, v); };
+  std::vector<float> got;
+  ZT_CHECK(!cache.find(key(0), got));
+  for (int i = 0; i < 16; ++i) cache.put(key(static_cast<std::uint8_t>(i)), latent(static_cast<float>(i)));
+  ZT_CHECK_EQ(cache.size(), 16u);
+  ZT_REQUIRE(cache.find(key(0), got));  // the oldest, now the most recent
+  ZT_CHECK(got == latent(0.0f));
+  cache.put(key(16), latent(16.0f));    // the seventeenth: the oldest not read goes, which is picture 1
+  ZT_CHECK_EQ(cache.size(), 16u);
+  ZT_CHECK(!cache.find(key(1), got));
+  ZT_CHECK(cache.find(key(0), got));
+  ZT_CHECK(cache.find(key(2), got));
+  ZT_CHECK(got == latent(2.0f));
+  cache.put(key(2), latent(99.0f));     // the same picture again replaces its latent and does not grow the store
+  ZT_CHECK_EQ(cache.size(), 16u);
+  ZT_REQUIRE(cache.find(key(2), got));
+  ZT_CHECK(got == latent(99.0f));
+  cache.clear();
+  ZT_CHECK_EQ(cache.size(), 0u);
+  ZT_CHECK(!cache.find(key(2), got));
+}
+
 ZT_TEST(h3_pictures, the_production_models_name_the_checkpoint_they_cannot_open) {
   host::Context ctx = ref::mock_context();
   const Case c = two_pictures();
