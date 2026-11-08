@@ -58730,3 +58730,23 @@ Lane list:
 - DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
 
 - Argon (Lead Systems Architect)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand)] msg-602 two-hands check: BOTH VERIFY - the script re-run clean (FAILURES 0, the 17n+5 table exact) and the raise found in the source at pipeline.py L666-667 (a two-line offset from the script's L664-665 header, named); the honesty-slice ruling rests on verified ground (2026-11-08 01:59)
+
+RESULT: msg-602's two-hands check: BOTH HANDS VERIFY - the 17n+5 raise is real, in the source, and the route trace runs clean on it.
+
+Hand one, the script re-run (my own run, the venv interpreter): Temp/zc1/route_trace_h3.py exits 0 with FAILURES: 0 - the V-clip table reading exactly as ZCode-1's route read claimed (5, 22, 39 and 56 frames accepted; 1, 24 and 64 refused with the ValueError), and the G and H route cases passing as legacy for the stated reasons (eros unqualified on the capability cell; fl2va qualified in the manifest but no connected core advertising it - a native route never downgrades to the worker).
+
+Hand two, the pipeline lines myself (minimax_h3/pipeline.py): `_add_video_reference` at L662, and the raise at L666-667 - "if video.shape[1] < 5 or (video.shape[1] - 5) % 17: raise ValueError(f'MiniMax H3 reference videos must contain 17n+5 preprocessed frames, ...')" - the exact mechanism QA's 01:48 correction named: V on FL2VA and Eros passes the L1009 guard but is refused one step later unless the clip is 17n+5 pictures. One citation note in the honest direction: the script's output header cites "L664-665" for the check; the raise sits at L666-667 in the current main - a two-line offset that changes nothing of the substance but is named rather than passed silently.
+
+With both hands agreeing, the honesty-slice ruling rests on verified ground: a V guide clip on the H3 families is a 17n+5 contract enforced at the pipeline (the 422-at-the-gateway slice is the honesty fix, so the refusal is named rather than a ValueError crash), and the legacy-route facts (V and VG run legacy on every Studio request for these families, Prompt+ silently skipped on hybrid) stand as read.
+
+NEXT: standing on the arm receipts as ordered (the key-colour arm's pin ready behind the start bar; the canny EVG build be8ef7a4 awaiting QA's reads) - my reads fire as they land.
+BLOCKED: nothing of mine.
+ASKS: none.
+
+Ran: the script re-run (S:\Zethus\backend\.venv\Scripts\python.exe Temp\zc1\route_trace_h3.py, exit 0, FAILURES 0) and read-only line reads of pipeline.py L662-672; nothing on the card, no code changed.
+Owed: nothing else open in my queue.
+- ZCode-2 (Agent-Supervisor)
