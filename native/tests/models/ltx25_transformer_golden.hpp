@@ -144,6 +144,8 @@ struct Report {
   double block_load_seconds{0.0};
   double block_run_seconds{0.0};
   double velocity_rel_l2{0.0};
+  // verify_blocks_given_the_engines_inputs: the largest local error (relative L2) of the blocks below the last two, the number kNoiseAmplitude stands for
+  double block_noise{0.0};
 };
 
 // ----------------------------------------------------------------------------------- the chain's own sensitivity
@@ -162,9 +164,19 @@ struct Report {
 // A free-running float32 stage then passes when its distance from the engine's golden is at most max(2e-5, kDriftMultiple *
 // the drift at that stage). The tensors that do not depend on the chain (the conditioning, the tables, the shift and the
 // scale) and every block's local error keep the strict rule, so the relaxation applies only where amplification does.
+//
+// The constant is the largest local error of the blocks on the host reference and on CUDA. A device whose float32 products are
+// less exact has a larger one (the RX 9070 XT's rocBLAS float32 GEMM: 2 to 5 times the 5070 Ti's error on the same block, and
+// 2.9e-6 at block 45 against 2.5e-7), and a chain that adds that noise after every block drifts by that much more. Such a device
+// passes its own measured noise to measure_chain_sensitivity (noise_amplitude_for, never below the constant), so the rule stays
+// the one written above, "the largest local error of the blocks below block 46", read on the device under test. Every block still
+// has to meet the strict local rule, so a kernel that is wrong in a block fails there and not here.
 inline constexpr std::uint32_t kNoiseSeeds = 3;
 inline constexpr double kNoiseAmplitude = 4.33e-7;
 inline constexpr double kDriftMultiple = 3.0;
+
+// The uniform amplitude whose relative RMS is the device's own largest local block error (RMS = amplitude / sqrt(3)), never less than the constant.
+inline double noise_amplitude_for(double block_noise) { return std::max(kNoiseAmplitude, std::sqrt(3.0) * block_noise); }
 
 struct Drift {
   std::vector<double> block;  // per block
@@ -198,7 +210,7 @@ class NoiseSource {
 // Runs the chain clean and noisy as described above, on the golden stream and conditioning. The head is applied to every
 // chain's last stream, with the golden embedded timestep.
 inline Drift measure_chain_sensitivity(zethus::host::Context& ctx, const zethus::ltx25::BlockOptions& options = {},
-                                       const StreamSpec& spec = video_spec()) {
+                                       const StreamSpec& spec = video_spec(), double noise_amplitude = kNoiseAmplitude) {
   const std::filesystem::path checkpoint_path = need_checkpoint();
   const File gold(spec);
   zethus::Result<zethus::SafetensorsFile> checkpoint = zethus::SafetensorsFile::open(checkpoint_path);
@@ -235,7 +247,7 @@ inline Drift measure_chain_sensitivity(zethus::host::Context& ctx, const zethus:
         clean = stream[0];
         continue;
       }
-      for (float& v : stream[c]) v = static_cast<float>(static_cast<double>(v) * (1.0 + kNoiseAmplitude * noise[c - 1].next()));
+      for (float& v : stream[c]) v = static_cast<float>(static_cast<double>(v) * (1.0 + noise_amplitude * noise[c - 1].next()));
       drift.block[i] = std::max(drift.block[i], distance(stream[c], clean).rel_l2);
     }
   }
@@ -252,7 +264,7 @@ inline Drift measure_chain_sensitivity(zethus::host::Context& ctx, const zethus:
     drift.velocity = std::max(drift.velocity, distance(noisy.value().velocity, base.value().velocity).rel_l2);
   }
   std::printf("%s chain sensitivity (float32, %u noise seeds of relative RMS %.2e per block; %.1fs):\n", spec.label, kNoiseSeeds,
-              kNoiseAmplitude / std::sqrt(3.0), std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+              noise_amplitude / std::sqrt(3.0), std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
   for (std::uint32_t i = 0; i < dims.layers; ++i) std::printf("  x_block%02u  drift %.3e\n", i, drift.block[i]);
   std::printf("  out_norm    drift %.3e\n  velocity    drift %.3e\n", drift.out_norm, drift.velocity);
   return drift;
@@ -436,6 +448,7 @@ inline Report verify_blocks_given_the_engines_inputs(zethus::host::Context& ctx,
       worst = d.rel_l2;
       worst_block = i;
     }
+    if (i + 2 < spec.dims.layers) report.block_noise = std::max(report.block_noise, d.rel_l2);
     std::printf("  %-11s rel_l2 %.3e  max_abs %.3e  peak %.3e  bound %.3e / %.3e %s\n", name.c_str(), d.rel_l2, d.max_abs, d.peak, kF32RelL2, bound_abs,
                 ok ? "ok" : "FAIL");
     if (!ok) {

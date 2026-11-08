@@ -16,6 +16,7 @@
 // Skipped (exit 77) unless the lease-gated runner exports ZETHUS_GPU_LEASE_HELD=1.
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -545,11 +546,15 @@ ZT_TEST(hip_async_upload, what_a_copy_adds_to_the_products_it_runs_beside_by_siz
   const std::size_t largest = 1024ull << 20;
   host::Buffer destination = empty_buffer(largest);
   const std::vector<std::int8_t> data = random_int8(largest, 33);
-  constexpr int kChain = 80;  // about 110 ms: longer than the largest copy
+  // The test's premise is a chain of products that outlasts the largest copy, so that a copy that costs the compute units nothing disappears under it. 80
+  // products were that on the card the test was written on (about 110 ms against a 1 GiB copy of 55 to 70 ms); on the RX 9070 XT they take about 50 ms and
+  // the same copy takes longer than they do, so the sum overran the bound whatever the overlap was. The chain is therefore sized on the card: at least 80
+  // products, and as many more as make it half as long again as the largest copy measured alone.
+  int chain_len = 80;
   const std::size_t piece = 32ull << 20;
 
   const auto chain = [&]() {
-    for (int i = 0; i < kChain; ++i) ZT_REQUIRE_OK(run_product(product, a, w, c));
+    for (int i = 0; i < chain_len; ++i) ZT_REQUIRE_OK(run_product(product, a, w, c));
     Result<std::uint64_t> mark = device().ctx.mark();
     ZT_REQUIRE_OK(mark);
   };
@@ -569,6 +574,22 @@ ZT_TEST(hip_async_upload, what_a_copy_adds_to_the_products_it_runs_beside_by_siz
   copy(largest, 0);
   finish();
 
+  double largest_copy_s = 1e30, eighty_s = 1e30;
+  for (int round = 0; round < 3; ++round) {
+    auto started = Clock::now();
+    copy(largest, 0);
+    finish();
+    largest_copy_s = std::min(largest_copy_s, seconds_since(started));
+    started = Clock::now();
+    chain();
+    ZT_REQUIRE_OK(device().ctx.synchronize());
+    eighty_s = std::min(eighty_s, seconds_since(started));
+  }
+  const int sized = static_cast<int>(std::ceil(1.5 * largest_copy_s / (eighty_s / chain_len)));
+  chain_len = std::min(std::max(chain_len, sized), 4000);
+  std::printf("    [hip_async_upload] the largest copy alone takes %.1f ms and 80 products %.1f ms, so the chain is %d products\n", largest_copy_s * 1e3,
+              eighty_s * 1e3, chain_len);
+
   double compute_s = 1e30;
   for (int round = 0; round < 3; ++round) {
     const auto started = Clock::now();
@@ -576,7 +597,7 @@ ZT_TEST(hip_async_upload, what_a_copy_adds_to_the_products_it_runs_beside_by_siz
     ZT_REQUIRE_OK(device().ctx.synchronize());
     compute_s = std::min(compute_s, seconds_since(started));
   }
-  std::printf("    [hip_async_upload] %d products alone: %.1f ms\n", kChain, compute_s * 1e3);
+  std::printf("    [hip_async_upload] %d products alone: %.1f ms\n", chain_len, compute_s * 1e3);
   double worst_added_s = 0.0;
   for (const std::size_t bytes : {std::size_t{64} << 20, std::size_t{256} << 20, std::size_t{512} << 20, std::size_t{1024} << 20}) {
     double alone_s = 1e30, together_s = 1e30;
