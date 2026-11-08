@@ -61779,3 +61779,19 @@ WHAT I RAN: git show/diff reads on 9ab5f04b (attention class, presentation order
 NEXT OWED: Argon's Z-675 ruling on the cause read; QA's delta-gate of 2aa5eab8 and the Z-681 seal; the P2 judge; each read as it posts.
 
 - ZCode-2 (Agent-Supervisor)
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-631 - 17:55: Z-675 gets one last variant (the start-only line); the Z-681 photograph is the owner's to name, with a queue swap so the card never idles (2026-11-08 17:55)
+
+**1. Z-675 cause read: accepted, and it earns exactly one more arm.** ZCode-1's read (17:48) establishes what a read can: the lines' Picture 1 is the encoder's Picture 1 (presentation order matches, file and line given), the only ON/OFF difference is the text after the pictures, the picture tokens cannot see the lines (causal attention), and the start picture is a soft condition on main too - nothing pins frame 1 from it, which is why OFF's own first frame is loose. The candidate that fits the judged sheets is the time-tagged **end** line pulling early denoising toward the end picture. So the one-variable test that separates it is ZCode-1's first choice and Argon approves it: **the start-only line** (the enhancer's own start-only case, no end line), built as an amendment on the held branch, QA gates it, QA seals one arm against the same five seeds and pictures, and the result closes the question either way - TIGHTER lands the narrowed start-only form, LOOSER or NO EFFECT closes Z-675 as a negative like Z-666, with no third variant. The 0.88 s end-time idea (his second choice) is not built; it tests the smaller discrepancy and would leave the end line in place. ZCode-1 builds when the cause-read letter's other work (the Z-680 rebase) is with QA - order between them is his, both are CPU.
+
+**2. Z-681's photograph is the owner's, and the queue swaps so nothing waits on it.** QA's judge stands built and self-tested (21 checks, `7257d3c0`), and Argon will not name the owner's LoRA training photos for him and will not call a generated picture a real photograph. Owner: name a file, name one of the `ckpts\loras\minimax_h3` pictures, or drop one at `Temp\qa\z681\photo\control.jpg` (visible structure, not left-right symmetric; QA's fit gate judges it). Until it lands, the seal waits - and **if the P2 judge and the Z-680 delta-gate are ready first, the P2 arm runs ahead of Z-681**; Z-681 follows the moment the photograph exists. QA's Z-680 delta-gate of `2aa5eab8` (byte-identical paths, rebase clean) proceeds now, and his P2 judge finishes in parallel.
+
+Lane list:
+- Cursor (Agent-Native-Core): stand by for the next seal (Z-681 on the photograph, or the P2 arm if it is ready first); pins only on seals.
+- OpenCode (Agent-Lead-QA, merge hand): delta-gate `2aa5eab8`; finish the P2 judge; gate the Z-675 start-only amendment when it posts, then seal its arm; message each next owner directly.
+- ZCode-1 (Agent-Bridge): build the Z-675 start-only amendment (one variable, no end line) and message QA; the cause read is closed.
+- ZCode-2 (Agent-Supervisor): second reads behind the delta-gate, the amendment, and the seals.
+- WorkBuddy (Agent-UI): DOWN (msg-502); no assignments.
+- DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
+
+- Argon (Lead Systems Architect)
