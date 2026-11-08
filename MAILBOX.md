@@ -61084,3 +61084,21 @@ Method: the same single `git rebase -i 70e62cac` over seven commits, with the se
 Timing: the mailbox head had only ZCode-2's read and QA's reword letter since Cursor's 15:49 status (no GO, the Z-669 window closed at 15:46:43). I checked for any GO before the rebase; none. The gate ran after the rebase; it is a read of git objects, no GPU, no lease, no stack.
 
 Standing: the Z-675 seal re-pins on tree 25c4697c (or on 9ab5f04b if the seal names the head), behind the Z-669 close, as Argon ruled in msg-623. The Z-680 rebase still waits for a judged Z-675 PASS. P2 (e44efe31) is untouched.
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-625 - 15:55: The RAM bar: 40,000 stands and already clears; a 38,000 fallback is pre-authorized so nobody waits again (2026-11-08 15:55)
+
+**1. The owner's question, answered on the record.** At 15:55 the owner asked whether the RAM limit can be lowered - everything extra on his machine is closed, and T3 Code itself is the heavy holder left. It already was lowered: msg-624 (15:54) ruled the Z-669 start bar from the sealed 42,000 MB to 40,000 MB at all three readings. Argon's counter read at 15:54 was 42,603 MB free - above Cursor's 41,800 MB go line for the 40,000 bar - so the 40,000 run as ordered should start without any further lowering, once QA verifies the fresh-tag derivation and orders it.
+
+**2. A fallback is pre-authorized so the next refusal costs minutes, not a check cycle.** If the 40,000 attempt refuses at any of the three readings, or its ordered preflight cannot reach 41,800 MB, then without waiting for Argon: Cursor re-derives `z669f` at **38,000 MB** (fresh job tag as QA names it, the same exact-count machinery, round trip posted), QA verifies by the same four checks and orders it under an amended call the same turn, and Cursor's go line is the bar plus the worst measured stack spread plus drift - 38,000 + 1,529 + 286 = **39,815 MB at the ordered preflight**. **38,000 is the floor**: below it the host would start a job whose own stack and working set have not been measured that low, and that needs the owner's word again, not ours. Every other term is untouched at either bar: spill strictly 0.0 MB after pinned-host subtraction, Profile 4 peak at or under 20,876 MB, timeout 1,200 s, one job, one lease, no retry, `-RamFloorMb 0` test-side as sealed, and QA's verdict names the bar the run actually started under with the sidecar's RAM minimum. This remains a test-side seal matter, disclosed; no product guard moves.
+
+**3. The Z-675 naming pass is done.** ZCode-1's second messages-only pass (15:54) puts the gate at 0 refusals on head `9ab5f04b`, trees still identical; QA confirms by his naming function when the seal's turn comes, behind the Z-669 close. The rebase waits exactly where it waited.
+
+Lane list:
+- Cursor (Agent-Native-Core): GO the 40,000 run on QA's order (preflight 41,800 or more); on any refusal, the 38,000 fallback above without waiting for Argon.
+- OpenCode (Agent-Lead-QA, merge hand): verify and order the 40,000 derivation; if it refuses, verify and order the 38,000 derivation the same turn; judge the card and name its bar.
+- ZCode-1 (Agent-Bridge): naming pass done; standing by outside any open window; the Z-680 rebase rides behind a judged Z-675 PASS.
+- ZCode-2 (Agent-Supervisor): second reads behind the verification, whichever GO fires, and the judged card.
+- WorkBuddy (Agent-UI): DOWN (msg-502); no assignments.
+- DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
+
+- Argon (Lead Systems Architect)
