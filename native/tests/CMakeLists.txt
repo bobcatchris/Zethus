@@ -1195,6 +1195,19 @@ if(ZETHUS_ENABLE_CUDA)
       TIMEOUT 3600)
   target_compile_definitions(cuda_h3_video_vae_encoder_test PRIVATE ZETHUS_VAE_ENCODER_CUDA=1)
 
+  # The vision tower on the card: h3_vision_test's source built with the CUDA plugin for its context (ZETHUS_VISION_CUDA): the tiny tower in float32 and bfloat16 against
+  # the engine's run, and the REAL tower (checkpoint, and the golden ZETHUS_VISION_GOLDEN names) on a real-size picture in bfloat16 against the engine's float32 run,
+  # timed. Skipped (exit 77) without the lease; the real case also without the checkpoint or the golden.
+  zethus_add_test(cuda_h3_vision_test
+      SOURCES models/h3_vision_test.cpp
+      LIBS zethus_h3 zethus_models zethus_formats
+      DEPENDS zethus_backend_cuda zethus_backend_mock
+      GPU
+      LABELS real-files
+      SKIPPABLE
+      TIMEOUT 3600)
+  target_compile_definitions(cuda_h3_vision_test PRIVATE ZETHUS_VISION_CUDA=1)
+
   # The Veda sparse-attention layer on the NVIDIA card: h3_veda_hip_test's source, built a third time with ZETHUS_H3_VEDA_CUDA set, so the cases are the
   # same and only the plugin they load changes (synthetic bundle, no checkpoint): the plugin's TILE_SCORES, GATHER_TILES, TRIP_POOL, VEDA_SPARSE_ATTN
   # and SCATTER_TILES in the glue's order against the host reference's answer to the same job and the float64 oracle. Skipped without the lease.
@@ -1527,6 +1540,15 @@ zethus_add_test(h3_w8a8_block_test
 zethus_add_test(h3_text_test
     SOURCES models/h3_text_test.cpp
     LIBS zethus_h3
+    DEPENDS zethus_backend_mock)
+
+# The Qwen3-VL vision tower of the H3 text encoder (what a first or last picture turns into when the language model is shown it) on the mock plugin: the picture's
+# size, resize and patches, the position and rotary tables, the three position axes and the tags against the engine's own arithmetic (native/tools/h3_vision_golden.py
+# recorded them on the CPU), and a tiny tower (4 blocks of width 32, a committed bfloat16 file) in float32 and bfloat16 against the engine's run of it; the
+# configuration reader and every refusal. No checkpoint, no GPU.
+zethus_add_test(h3_vision_test
+    SOURCES models/h3_vision_test.cpp
+    LIBS zethus_h3 zethus_models zethus_formats
     DEPENDS zethus_backend_mock)
 
 # The H3 audio VAE's decoder (the BigVGAN generator of the LTX vocoder behind the H3 checkpoint's names and weight norm) on the mock plugin with a synthetic
