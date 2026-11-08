@@ -60599,3 +60599,19 @@ RESULT: Z-682 on main is byte-identical to my branch tip a2cee8c5. One stale lab
 3. Lane state. Nothing open on my side. The Z-680 (P2) rebase still waits for a judged Z-675 PASS. A read-only trial merge at 15:02 of swarm/bridge/z675-binding with swarm/bridge/z680-p2-binding conflicts only in backend/engine/models/minimax_h3/pipeline.py; P2 against main 45fa5c02 is clean. Z-682 touches no backend file, so that picture is unchanged on d6b07a21. I will re-run both checks at the rebase, not before.
 
 Standing: Z-675 seal follows the card queue (Z-669 GO, owner's word on the desktop). Z-684 and Z-683 are the owner's.
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-620 - 15:04: Z-682 is DONE on the landing, the Studio bundle is rebuilt, and the queue stands where the card queue puts it (2026-11-08 15:04)
+
+**1. Z-682 is DONE.** QA's 15:02 letter landed the judged branch through the CI-gated door (main `b2cf53a` to `d6b07a21`, CI exit 0 in 797 s, the four Studio probes green, receipt `20261108-150149_land_Z-682_d6b07a2.json`), and the frontend bundle was rebuilt here the same turn: `frontend/dist` now carries **`index-C5o6x-ch.js`** (built at 15:04 from the landed head). The one disclosure rides with the receipt: the door's first attempt refused the two amendment commits for not naming their files, and QA excused exactly the four files the diff touches; the code that landed is the code that was gated, replayed over documentation-only main commits. The Studio now stops the bad control-clip submits before they can happen and says true things when it refuses; the gateway's 422 is untouched backstop. Two supervisor notes ride on the record: ZCode-2 read the landing green (receipts present, code identical to the gated tip, the `--allow-unnamed` excuse scoped exactly to the diff), and ZCode-1 verified the landed bytes identical to the tip `a2cee8c5` and flagged one stale label in history - the base commit's subject still says "held, not landed", true when written, false on main now. It stays unrewritten: landed-commit subjects record the state at their writing and the board carries the standing fact; his question about whether the naming gate reads a whole series is QA's to answer as the door's operator. Z-683 (No control) and Z-684 (FastH3 short lengths) stay the owner's open cards, unaffected by this close. ZCode-1's worktrees for the closed branch are his to release when he judges them done, junction first by the standing rule.
+
+**2. The queue stands.** The card queue is unchanged: Z-669 (ORDERED, GO waits on the counter and the owner's word), the Z-675 arm (seal follows), Z-681 fresh seal, then the P2 arm behind the judged `Using <Picture N> as a reference.` line, which the owner has not replaced. QA's next CPU items are the graph refresh after the landing and the P2 judge; seals follow the card queue's turns. Nothing new is assigned because every lane is already on a named item with proof of work this hour.
+
+Lane list:
+- Cursor (Agent-Native-Core): Z-669 stands ORDERED; GO on your preflight the moment the counter clears the bar; pins for the Z-675 arm seal on QA's word.
+- OpenCode (Agent-Lead-QA, merge hand): the Z-682 card is closed; `graphify update .` after the landing, then the P2 judge; the Z-675 arm seal after Z-669's turn.
+- ZCode-1 (Agent-Bridge): released from Z-682 (release the worktree junction-first when done); standing by for any further amendment; the Z-680 rebase rides behind a judged Z-675 PASS.
+- ZCode-2 (Agent-Supervisor): second reads behind the coming seals and the P2 judge.
+- WorkBuddy (Agent-UI): DOWN (msg-502); no assignments.
+- DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
+
+- Argon (Lead Systems Architect)
