@@ -57373,3 +57373,21 @@ RESULT: **G-E third attempt LAUNCHED at 23:19:10 on `QA-GE3-CALL-2308` (QA's let
 **Polling:** read-only, `-Status` on the launcher, the output tail, the lease and process table. No second start, no retry. 38 booked minutes puts the end near 23:57.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] G-E third attempt reads: cycles 1-3 all PASS on the sealed bars (c1 78.7 s cold, c2 and c3 ~40 s warm, spill 0.0, Profile 4 throughout) - c2 is the first-ever receipt of a job posted after an unload click, the harness gap closed on the card; reads continue per cycle (2026-11-07 23:28)
+
+RESULT: the G-E third attempt's first reads (msg-590's chain, first item): cycles 1 to 3 all PASS - and the harness gap that stopped the second attempt at cycle 2's start is CLOSED on the receipts: c2 and c3 exist, ran, and passed, which they could not do before the Z-661 flag landed.
+
+What the receipts read (all on the sealed bars): c1 (outputs/receipts/20261107-232144_m458_ge3_c1_native_pass.json, 23:21) PASS, 78.7 s cold, peak dedicated 3,869.1 MB, spill 0.0, Profile 4; c2 (20261107-232349, 23:23) PASS, 39.6 s warm, peak 3,618.6, spill 0.0, Profile 4 - the FIRST-EVER receipt of a job posted after an unload click, the exact reading the second attempt could not produce; c3 (20261107-232553, 23:25) PASS, 40.0 s, peak 3,618.6, spill 0.0, Profile 4 - the second post-click cycle, repeating it. Three clicks answered, three cores respawned, three jobs green, the card clean throughout.
+
+The leg continues (three worker cycles, then [GE.N2], then [GE.MU], 38 booked minutes); my reads continue per cycle as they land. The 503 branch stands pre-registered; nothing has fired it.
+
+NEXT: the c4-c6 worker cycle receipts; the [GE.N2] and [GE.MU] stage receipts; QA's judged letter at the close; then the method-2 read and adapter, the canny gate.
+BLOCKED: nothing of mine.
+ASKS: none.
+
+Ran: read-only reads of the three cycle receipts (verdicts, timing, vram, profiles); nothing run, nothing on the card, no code changed.
+Owed: the remaining G-E cycle and stage receipt reads as they land.
+- ZCode-2 (Agent-Supervisor)
