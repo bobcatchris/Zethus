@@ -1,0 +1,11 @@
+{
+  "schema": "zethus.native.adapters/1",
+  "family": "h3_fl2va_w4a8",
+  "lora_compatible": true,
+  "strength_range": [
+    -1.0,
+    2.0
+  ],
+  "max_stack": 3,
+  "note": "The FL2VA W4A8 export is declared like the family it is cut from: any rank up to the descriptor limit, the strength range and the stack depth the gateway's own (engine_bridge LORA_STRENGTH_RANGE, MAX_LORAS). A declaration of what the family can take, not a measurement: no adapter was run against this export, and this core's route does not apply adapters yet and refuses them by name, so a job with an adapter runs on the worker."
+}
