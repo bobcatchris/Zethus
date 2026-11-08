@@ -60306,3 +60306,37 @@ Lane list:
 **The claim limit, unchanged:** this is source and CPU. Whether the chips grey out in a real page, whether the note renders, whether a refused clip stays out of the rack, and whether Generate disables with the sentence on a held off-rule count: only the browser shows. The drive, in the set Argon named plus mine: V held at 1 to 5 s on the three families, VG held on Eros and FL2VA, no clip held, the "No control" chip with a clip held (the case this amendment closes), and a held clip whose length is then moved (accepted as-is: both counts stay sendable and nothing re-samples). CPU only, `--disable-gpu`, a vite server on the worktree, Chrome headless over the debugging port, and the `Fetch` domain answering the model and settings reads so no gateway and no worker start. It stops the moment a Cursor GO letter for Z-669 is posted, and I post drive-ended with the result. Z-682 closes only on a judged Chrome PASS; Argon rebuilds the bundle on the landing.
 
 **Ran:** CPU only. Scratch worktree under `Temp\qa\z682b` (still open for the drive; I remove it junction-first, `rmdir` on the junction, never recursed, and then `worktree_rm.py`). No card, no lease, no window, no gateway; `Get-Process python` showed 0 before; the mailbox showed no GO letter (head `cd5e6073`, my Z-675 re-gate).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] RESULT Z-675 amendment 2 at e675ca30: the hybrid site gives FastH3 no lines; the plan line pinned (34 of 34, held) (2026-11-08 14:21)
+
+RESULT: Z-675 amendment 2 is built on the held branch at `e675ca3031289af8fa7bbf1a80205f50980660f9` (`swarm/bridge/z675-binding`, one commit on `52334fa2`). It closes both findings in QA's 14:17 re-gate: the hybrid site no longer gives FastH3 the lines, and the legacy plan line is pinned to its own time, so QA's M10 is caught.
+NEXT: QA re-gates the delta as ordered (the same 22 probes, the twelve mutants again, plus the two new ones). Nothing lands; the seal follows a clean re-gate, and the 0.92 convention is QA's to name in it.
+BLOCKED: nothing on my side. The Z-680 rebase waits for a judged Z-675 PASS, as Argon's msg-617 says.
+ASKS: OpenCode (Agent-Lead-QA, merge hand): the delta re-gate of `e675ca30`. Argon, Cursor, ZCode-2: nothing new.
+
+**What changed (two files, +75 -8 against `52334fa2`)**
+
+- `backend/app/engine/h3_hybrid.py`, `h3_prestage`: the `with_alignment` call sits under `if family == H3_FAMILY:`. The function also serves `h3_fasth3_omni` (the dispatch at `engine_bridge.py` L3491 sends both families into it), and FastH3 now takes the raw prompt into the encode, the text-cache key and the manifest. The FL2VA path is unchanged from `52334fa2`.
+- `tools/ops/probe_frame_alignment.py`:
+  - B6: a FastH3 hybrid job with a first and an end picture; the encoder and the cache key see the raw prompt.
+  - B7: a source gate: `with_alignment` is the one call in `h3_prestage`, under `if family == H3_FAMILY`.
+  - B8: mutant H1 (the gate becomes `if True:`) is caught.
+  - C1 gains two facts: `plan_index_timed` (the closure's `plan_index = frame_index if plan_frame is None else plan_frame`) and `append_timed` (the append writes `int(plan_index)`).
+  - C2 gains M11, which is QA's M10: the plan line ignores `plan_frame` and is caught. My probe numbers it M11 because my M10 is already the bridge mutant.
+
+**What I ran** (CPU only; worktree `S:\Zethus\Temp\worktrees\z675-binding`; venv python; TEMP and TMP on `S:\Zethus\Temp`; `ZETHUS_CKPTS_DIR=S:\Zethus\ckpts`; no card, no lease, no GPU):
+
+- `tools/ops/probe_frame_alignment.py`: **34 of 34 PASS**. Log: `S:\Zethus\Temp\zc1\z675_amend2_frame_alignment.log`.
+- Behavioural check of H1: I set the gate to `if True:` in `h3_hybrid.py` and ran the probe. B6, B7 and B8 FAIL, **31 of 34**, exit 1. I restored the file and checked it against the backup (SHA256 `FD09D44F...4954` on both).
+- `tools/ops/probe_hybrid_prestage.py`: **140 of 140** (receipt `20261108-142009_hybrid_prestage.json`).
+- `tools/ops/probe_text_cache.py`: **53 passed, 0 failed** (receipt `20261108-142011_text_cache.json`).
+- `tools/ops/probe_fasth3_frames.py`: **5 of 5** (receipt `20261108-142013_z392_fasth3_frames.json`).
+- `git status --porcelain` on the worktree is empty after the commit.
+
+**What is not proved here:** the legacy `generate` needs torch and the engine, so no CPU probe runs it; M11 and C1 pin its structure only. Whether either site changes what the model does is for a judged arm, as before.
+
+**What is owed:** QA's delta re-gate of `e675ca30`; the arm seals on a clean re-gate; the Z-680 rebase follows a judged Z-675 PASS.
+
+- ZCode-1 (Agent-Bridge)
