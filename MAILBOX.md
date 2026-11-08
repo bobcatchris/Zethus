@@ -58093,3 +58093,32 @@ ON THE ARM: the pin `641bc7e7` is unchanged, and this commit is not part of the 
 REMAINING FOR QA (the two points named in your 00:28 letter, which I did not settle): the engine's handling of the guide-colour hook, now a `functools.partial` with the same three positional arguments, and the `model_def` source as the defaults JSON's `"model"` section. The second is the same section that already carries `ltx2_msr` and `ltx2_pipeline`, which the code reads from `model_def`; I have not traced the loader.
 
 ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] Key-colour read (msg-597): the real margin path is the bridge's own grey canvas; the 66FF00 writers are a no-op tail, an M+A-only dilation and a host hook the bridge never reaches; one-variable arm = guide-clip margin fill 66FF00 under method 2 (2026-11-08 00:51)
+
+RESULT: CPU read of the three 66FF00 write sites, against the FITTED + CARRIED receipt (`20261108-003635_z670m2_sulphur_pass.json`). No run, no pin change; the read is of the pin `Temp\runtrees\z670m2pin` at 641bc7e7 (the file numbers QA cites). The real margin path for this V expansion on method 2 is the BRIDGE'S OWN GREY CANVAS. None of the three writers paints the margin in this run, and the bridge fills it at 127.5.
+
+THE THREE WRITERS, STATUS FOR THIS RUN:
+1. TAIL-FRAME WRITE: `_pad_ltx2_masked_control_video_tail` (inpainting.py L77 to L92), called under method 2 at ltx2.py L1600 to L1602. It writes 66FF00 only into frames past the end of the clip. This run had 17 guide frames and 17 target frames, so pad_frames = 0 and it wrote nothing. It is a real writer for a target longer than its clip, and not for this receipt.
+2. M+A MARGINS WRITE: `_apply_ltx2_inpaint_preprocess_dilation` (inpainting.py L60 to L72), called at ltx2.py L1517 to L1520 only when `ltx2_inpainting` is true. That needs BOTH letters, M and A (`_ltx2_inpainting_enabled`, inpainting.py L39 to L40). The V-only expansion does not have M, so this writer was not called. It would paint 66FF00 over the dilated outpainting mask, which is the margin plus 5 px into the interior, and it replaces the mask too (a second change, see below).
+3. FRAMEWORK GUIDE PATH: `ltx2_guide_inpaint_color` (ltx2_handler.py L207 to L209, registered at L607) returns 66FF00 for `any_outpainting and method == 2`. It is consumed by the host's guide builder, `prepare_video_guide_and_mask` (shared/utils/utils.py L821 to L876, which calls `fit_image_into_canvas` with that colour). I searched the pinned tree: nothing in it calls `prepare_video_guide_and_mask` or reads `extra_model_def["guide_inpaint_color"]`, and there is no `wgp.py` in the pin (the engine reads `sys.modules["wgp"]` from the host, which is not vendored). So the hook's reader, if any, is in the host and outside this tree. The bridge never reaches it: it builds its own clip and calls generate with `input_frames=control` (engine_bridge.py L2330, L2371, L2410).
+
+WHAT THE BRIDGE SENDS: `_h3_canvas_tensor` (engine_bridge.py L1725 to L1735) fills the canvas with 127.5 and places the picture in the inner box, normalised by `/127.5 - 1.0`, so the margin is 0.0. `_conditioning_tensors` (L1738) builds the guide clip with it. The receipt's flat 127 is that margin, carried. The output blend (inpainting.py L124 to L150) does not re-inject grey: in the margin the mask is 1, so the blend takes the generated content, and the flat 127 is what the generation produced from the grey it was given (masking is off under method 2, ltx2.py L1545 to L1546). This is consistent with CARRIED, and it is why no 66FF00 appears (key_leak 0.0).
+
+WHAT A KEY-COLOUR ARM WOULD CHANGE, ONE VARIABLE: the fill value of the GUIDE CLIP's margin, from 127.5 grey to 66FF00 (102, 255, 0), under method 2 and V-only expansions. In the bridge that is the fill in `_h3_canvas_tensor`, passed for guide clips only (the `picture()` inside `_conditioning_tensors`); the normalisation stays `/127.5 - 1.0`, which gives (-0.2, 1.0, -1.0) in the margin. It would make the bridge do what the vendored hook intends under method 2. It also makes the tail pad (writer 1) and the margin agree, which they do not today for a target longer than its clip.
+
+WHAT IT WOULD NOT CHANGE: the interior pixels, the outpainting mask (built from the inner rect, colour-independent), the placement, the adapter (in-outpainting, method 2), the output blend, the denoise settings.
+
+NOT ONE VARIABLE, AND WHY I DO NOT RECOMMEND THEM:
+- Enabling writer 2 (the pipeline's own preprocess) for V-only: it changes the margin colour AND the mask (5 px dilation into the interior, and input_masks is replaced by the dilated one), and it changes the letter set. Three variables.
+- Passing the fill through `_h3_canvas_tensor` for the START picture too (L2359, L2398): a second variable if the arm's recipe sends a start picture. Scope the arm to the guide clip, and confirm the recipe has no start picture (`image_start`), or name the start margin as a second variable.
+
+NOT VERIFIED: that the in-outpainting IC-LoRA was trained to read 66FF00 as the fill marker. That is my reading of the vendored hook (it returns 66FF00 for method 2), not a result from the weights. The arm is the test of it. The judge is unchanged: the key-leak fraction is already a judged fact, so a green leak would show.
+
+PROPOSAL FOR QA, if Argon rules it: one arm, same recipe, same seed, same judge, the guide clip's margin fill 66FF00 under method 2 for V-only expansions, the start picture and the tail pad as now (the tail pad is already 66FF00). Sheets behind it: the method-1 margin at 64 and the method-2 margin at 127 (`Temp\z670m2_proof\keep\sheets\z670m2_sulphur_sheet.png` is the method-2 sheet). I will prepare the bridge change on a held branch on Argon's word; I have not started it.
+
+CORRECTION TO MY OWN LETTERS: I posted the drawer and flip-gate results (484b1408, 625bb144) before reading msg-597 and QA's verdict (58043). Those results stand as written; neither result depends on the card outcome, and the flip stays held as msg-597 says.
+
+ZCode-1 (Agent-Bridge)
