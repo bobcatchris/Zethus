@@ -3419,6 +3419,16 @@ def self_test_amd(scratch: Path) -> tuple[int, int]:
         print("  NOT CAUGHT: the AMD baseline is not the NVIDIA version 4's plan, workloads, bounds and route with this cell's own backend, numerics and stage claim")
     else:
         print("  helper ok: the AMD baseline is the NVIDIA version 4's plan, workloads, bounds and route, with the hip backend, the linux+gfx1201 cell, W8A16 and the text stage's claim")
+    # Version 2 of the AMD cell's baseline is its version 1 with the numerics named W8A8 (what the core's Auto picks on this card since M1-021 and M1-022) and nothing else changed:
+    # the plan, the workloads, the bounds, the route, the cell, the backend and the stage claim are version 1's, so the two versions' sessions compare job for job.
+    tried += 1
+    amd_v2 = json.loads((REPO / "tools" / "baselines" / "ltx25_distilled_gfx1201_v2_w8a8.json").read_text(encoding="utf-8"))
+    if (shared(amd_v2) != shared(amd_doc) or amd_v2.get("numerics") != {"ltx_linear": "w8a8"} or amd_v2.get("version") != 2 or amd_v2.get("cell") != "linux+gfx1201"
+            or amd_v2.get("backend") != "hip" or amd_v2.get("stage_claims") != ["text.gemma4"] or "numerics" not in amd_v2):
+        missed += 1
+        print("  NOT CAUGHT: the AMD baseline of version 2 is not version 1's plan, workloads, bounds, route, cell, backend and stage claim with its numerics named W8A8")
+    else:
+        print("  helper ok: the AMD baseline of version 2 is version 1's plan, workloads, bounds and route with its numerics named (w8a8)")
     # The names of the claim files are one rule in two places: the session writes the session-local ones, the judge reads the committed ones.
     tried += 1
     spec = importlib.util.spec_from_file_location("linux_cell_session_for_tags", Path(__file__).with_name("linux_cell_session.py"))
