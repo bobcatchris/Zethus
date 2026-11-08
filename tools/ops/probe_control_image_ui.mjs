@@ -154,6 +154,14 @@ check("every other family keeps the three modes", same(guideModesFor("wan22").ma
   && same(guideModesFor("h3_fasth3_omni").map((m) => m.id), ["", "V", "VG"]));
 check("a clip on the raw family is written under VG, a clip elsewhere under V",
   controlLetterFor("ltx25_uncensored") === "VG" && controlLetterFor("ltx23_uncensored") === "VG" && controlLetterFor("h3_fasth3_omni") === "V" && controlLetterFor(null) === "V");
+// Z-676 (owner word 23:01): the masked H3 families default to the masked route VG; FastH3 Omni keeps V (VG is a 422 there)
+check("Z-676: a clip on the masked H3 families (h3_eros, h3_fl2va) is written under VG, not the control image V",
+  controlLetterFor("h3_eros") === "VG" && controlLetterFor("h3_fl2va") === "VG", `eros=${controlLetterFor("h3_eros")} fl2va=${controlLetterFor("h3_fl2va")}`);
+check("Z-676: FastH3 Omni, wan22, sulphur and the LTX distilled pair keep the control image V (VG would be refused)",
+  ["h3_fasth3_omni", "wan22", "sulphur", "ltx25_distilled", "ltx23_distilled"].every((f) => controlLetterFor(f) === "V"));
+check("Z-676: the lib's masked set is the gateway's CONDITIONING_GUIDE_MASKED",
+  same([...lib.MASKED_GUIDE_FAMILIES].sort(), quotedSet(mainPy, /CONDITIONING_GUIDE_MASKED\s*=\s*\{([^}]*)\}/)),
+  show([...lib.MASKED_GUIDE_FAMILIES].sort()));
 check("the summary names the raw family's mode, not the masked-denoising label",
   rackSummary(null, ["data:a"], "VG", null, "ltx25_uncensored") === "1 control frame (Raw format)", rackSummary(null, ["data:a"], "VG", null, "ltx25_uncensored"));
 check("an empty rack sends nothing", rackPayload(null, [], "") === null && rackPayload(null, [], "V") === null);

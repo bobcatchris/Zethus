@@ -45,9 +45,21 @@ export function guideModesFor(family: string | null | undefined): readonly { id:
   ];
 }
 
-/** The letter a dropped or picked clip is written under: "VG" on the raw family, "V" (control image) elsewhere. */
+/**
+ * The masked H3 families (backend `CONDITIONING_GUIDE_MASKED`; ConditioningRack's MASKED_FAMILIES mirrors it). Z-676: their
+ * default control letter is the masked route VG, because on V the always-on spatial expansion does not expand (the grey
+ * margin is unmasked reference content). FastH3 Omni is not one of them: VG there is a 422, so it keeps V.
+ */
+export const MASKED_GUIDE_FAMILIES: ReadonlySet<string> = new Set(["h3_eros", "h3_fl2va"]);
+
+/**
+ * The letter a dropped or picked clip is written under (Z-676, owner word 23:01): "VG" on the raw family and on the masked
+ * H3 families, "V" (control image) elsewhere.
+ */
 export function controlLetterFor(family: string | null | undefined): GuideMode {
-  return isRawGuideFamily(family) ? "VG" : "V";
+  if (isRawGuideFamily(family)) return "VG";
+  if (typeof family === "string" && MASKED_GUIDE_FAMILIES.has(family)) return "VG";
+  return "V";
 }
 
 /** The gateway's own cap on sampled pictures (`MAX_GUIDE_FRAMES` in backend/app/main.py). */
