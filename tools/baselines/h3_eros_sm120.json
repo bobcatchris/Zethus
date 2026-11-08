@@ -106,9 +106,9 @@
     "latent_envelope": {
       "status": "proposed",
       "applies_to": "the legacy engine's own final latents for the same frozen job of the same Eros file on this card (two runs of the old worker): the pair the owner's picture bounds are read from. The bounds are PROPOSED and the owner ratifies them; nothing lands before.",
-      "provenance": "measured on this card on 2026-11-07, native bf16 W8A8 (the core's default), W8A16 and float32 activations against the dense anchor (population 1: correct numerics, video cosine 0.9431 to 0.9751, audio cosine 0.9955 to 0.9976, std deviation 0.47% to 1.49%) and the same job on the wrong attention path, the worker's own Veda sparse run of it and the core against that run (population 2: video cosine 0.5956 to 0.6091, audio cosine 0.9054 to 0.9282, std deviation 4.28% to 5.67%). The bounds sit between the two populations. Both engines are bit-reproducible on this card (two dense runs and two Veda runs of the worker are byte-identical), so neither population has same-job noise. The AMD cell's bounds (tools/baselines/h3_short.json: cosine 0.95, std deviation 0.4%, abs_max 7.4%) are missed by pure precision differences of the core on this card: its own float32 run against its own bf16 W8A8 run is std 0.57%, and the audio abs_max deviation of the correct runs is 7.6% to 10.8%. Ratified 2026-11-08 05:57 EST by the NVIDIA TP1 agent on its own yes (the owner's msg-05: the yes comes from the agent), after the dry-run session 20261107-083846 (99 of 100 checks, the one red being this status) and the pair study above; the four numbers are the study's, none was moved to make a session pass. The owner can overrule it by setting the status back to 'proposed', which makes the judge refuse a PASS again.",
-      "video_cosine_min": 0.9,
-      "audio_cosine_min": 0.99,
+      "provenance": "measured on this card on 2026-11-08 09:10 (the first session of this family, c1 and c3 byte-identical): the core's Eros run (NVFP4 weights, dense flash) against the old worker's own run of the same Eros file (the two worker runs are bit-identical, so there is no run-to-run noise): video cosine 0.9103, audio cosine 0.9963, standard deviation 0.82%, abs_max deviation 8.61%. The int8 FL2VA populations are the nearest known ones (tools/baselines/h3_fl2va_sm120.json; Eros is that transformer with its qkv and fc1 weights in NVFP4): correct numerics, video cosine 0.9431 to 0.9751, audio 0.9955 to 0.9976, standard deviation 0.47% to 1.49%; the same job on the wrong attention path, video cosine 0.5956 to 0.6091, audio 0.9054 to 0.9282, standard deviation 4.28% to 5.67%. NVFP4 weights move the picture a little more than int8 ones do (video cosine 0.91 against 0.94 to 0.98) and nowhere near a wrong path. PROPOSED to the owner: video cosine 0.85, audio cosine 0.98, standard deviation 2.5%, each with a margin to this reading (0.06, 0.016 and 1.7 points) and far from the wrong path (0.24, 0.05 and 1.8 points). The 0.90 and 0.99 that stood here were the int8 sibling's and leave this reading only 0.010 and 0.006 of room. The owner ratifies them; nothing lands before.",
+      "video_cosine_min": 0.85,
+      "audio_cosine_min": 0.98,
       "std_rel_dev_max": 0.025,
       "abs_max_rel_dev_max": null,
       "abs_max_note": "deliberately absent: the correct runs' audio abs_max deviation (7.6% to 10.8%) reaches above the wrong-attention-path draws' video figure (7.1% to 10.9%), so a bound on it could not separate the two. It stays in the receipt as evidence and is not judged."
@@ -121,14 +121,14 @@
       {
         "id": "a1",
         "path": "Temp/golden/h3_eros_sm120_legacy_a1.pt",
-        "video_sha256": null,
-        "audio_sha256": null
+        "video_sha256": "253ca4c917f5c23b5fa735abc08a3c80eedda4390a6cc9be6f5ed158522d14fb",
+        "audio_sha256": "7f41aab4bd1411d58b5c08b74538c523bab10d353d6aa006f267dfad5120cd30"
       },
       {
         "id": "a2",
         "path": "Temp/golden/h3_eros_sm120_legacy_a2.pt",
-        "video_sha256": null,
-        "audio_sha256": null
+        "video_sha256": "253ca4c917f5c23b5fa735abc08a3c80eedda4390a6cc9be6f5ed158522d14fb",
+        "audio_sha256": "7f41aab4bd1411d58b5c08b74538c523bab10d353d6aa006f267dfad5120cd30"
       }
     ],
     "digest_note": "sha256 over the C-order float32 bytes of each latent (native/tools/h3_latent_compare.py sha256_of), not over the torch file. The two runs are bit-identical on this card (their mp4 files are byte-identical too, 348,052 bytes), so the legacy engine has no run-to-run noise here and a1 alone is the anchor.",
@@ -148,8 +148,37 @@
       ]
     },
     "legacy_reading": {
-      "note": "to be written from the two runs of the old worker"
+      "two_runs_identical": true,
+      "video": {
+        "shape": [
+          1,
+          24,
+          7,
+          30,
+          52
+        ],
+        "dtype": "float32",
+        "sha256": "253ca4c917f5c23b5fa735abc08a3c80eedda4390a6cc9be6f5ed158522d14fb",
+        "finite": true,
+        "abs_max": 4.1875,
+        "mean": -0.0537647340589991,
+        "std": 1.0015244278104631
+      },
+      "audio": {
+        "shape": [
+          1,
+          32,
+          2,
+          42
+        ],
+        "dtype": "float32",
+        "sha256": "7f41aab4bd1411d58b5c08b74538c523bab10d353d6aa006f267dfad5120cd30",
+        "finite": true,
+        "abs_max": 1.7578125,
+        "mean": -0.012205626283373152,
+        "std": 0.4247025485586138
+      }
     }
   },
-  "note": "Written before the first judged session of this family on the cell. The envelope is PROPOSED: the first session measures the core's latents against the anchor and the bounds below are replaced by figures read from that measurement, then ratified in a commit of their own; until then a session under this baseline cannot PASS. the route table's entry keeps the three components on the worker as a fallback; the core's text stage and decode are this family's default (owner, 2026-11-07, msg-43 and msg-46), so each receipt says native. 'auto' resolves to dense flash at this length."
+  "note": "Written before the first judged session of this family on the cell. The envelope is PROPOSED: the first session measured the core's latents against the anchor and the bounds below are the proposal read from that measurement (bounds.latent_envelope.provenance); the owner ratifies them in a commit of their own, and until then a session under this baseline cannot PASS. the route table's entry keeps the three components on the worker as a fallback; the core's text stage and decode are this family's default (owner, 2026-11-07, msg-43 and msg-46), so each receipt says native. 'auto' resolves to dense flash at this length."
 }
