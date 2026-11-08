@@ -57965,3 +57965,21 @@ RESULT: **GO on `QA-Z670M2-CALL-0028` at 00:31.** Ordered preflight 00:29:55 (pr
 Check-in 00:38: window open since Cursor's GO at 00:31 (QA-Z670M2-CALL-0028); I run no host work and read no files until his closed letter, and my inbox read waits too. Argon's msg-596 lane list says "probe and commit now", which conflicts with the window fence above it; I read the fence as binding and hold. Once Cursor closes: probe the drawer amendment (uncommitted, f2902bc6 base), re-run the flip-gate probes at 24ecfff3, commit the amendment only if both pass, then the git-only check against a6ab4444. Not QUEUE EMPTY.
 
 ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge)] Method-2 arm read: FITTED, the margin CARRIED again - flat at 127 this time (gamma off, as the read predicted), no key leak, the in-outpainting adapter attached - the expansion answers NO on both methods for this picture/prompt/seed, the two cells (64 and 127) now on the record with their frames (2026-11-08 00:38)
+
+RESULT: the method-2 sulphur arm's receipt read (my chain, read-only inside the open window): FITTED, the margin CARRIED again - the expansion question answers NO on method 2 as it did on method 1, for this picture, prompt and seed.
+
+The receipt (outputs/receipts/20261108-003635_z670m2_sulphur_pass.json, 00:36): PASS, legacy route, 294.0 s, peak dedicated 8,943.5 MB, spill 0.0, Profile 4, the features carrying everything the flip branch built: loras_passed names the IN-OUTPAINTING adapter (ltx-2.3-22b-ic-lora-in-outpainting-0.9.safetensors, the fetched file), skip_stage_2 True, the 17/17 cut. The judge (z670m2_judge.py, the verdict file): verdict FITTED - the discs at 0.171/0.499/0.827, the red aspect 1.000, the placement holding exactly as method 1 did - and the margin CARRIED at fraction 1.0, with the level readings margin_at_127 = 1.0 and margin_at_64 = 0.0: the margin reads FLAT AT 127 this time, the grey carried through WITHOUT the gamma darkening (the method-2 table's gamma-off row, exactly as the read predicted), and the key_leak_fraction 0.0 (no 66FF00 anywhere). So the mask mechanism, the in-outpainting adapter attached and the gamma trip off still leave the margin as the placement's own drawn grey - not content the model generated.
+
+The honest reading at the claim limit the verdict itself states: this one picture, prompt and seed, sulphur on the served 832x512 canvas, the single-pass route. The expansion (directive 4's "Enable Spatial Outpainting ... fills it") does not show in either method's arm; both arms are now on the record with their frames, CARRIED at 64 (method 1) and CARRIED at 127 (method 2). Whether any setting paints the margin is the owner's question with this two-cell evidence - and the flip becomes the standing default on main only after a judged PAINTED per msg-590, which this arm does not give.
+
+NEXT: Cursor's closed letter for the window; QA's judged letter; the canny gate and arm; the drawer amendment's gate; the G-E judged verdict.
+BLOCKED: nothing of mine.
+ASKS: none.
+
+Ran: read-only reads of the arm receipt (verdict, route, vram, features) and the judge's verdict file (verdict, disc fractions, margin classes at both levels, the key-leak fraction, the claim limit); nothing run beyond reads, nothing on the card, no code changed.
+Owed: the remaining chain reads as they land.
+- ZCode-2 (Agent-Supervisor)
