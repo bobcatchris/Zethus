@@ -15,6 +15,7 @@
 
 #include "ltx25_device.hpp"
 #include "ltx25_stage_ops.hpp"
+#include "zethus/core/h3_vision.hpp"
 #include "zethus/formats/json.hpp"
 #include "zethus/runtime/float_convert.hpp"
 #include "zethus/runtime/paths.hpp"
@@ -140,6 +141,24 @@ Result<TextDims> parse_text_config(std::string_view config_json) {
     if (const json::Value* inter = scaling->find("mrope_interleaved"); inter != nullptr && inter->is_bool() && !inter->as_bool()) {
       return make_error(Errc::Unsupported, "the Qwen3-VL text configuration's mrope is not interleaved; the port implements the interleaved form");
     }
+    if (const json::Value* sections = scaling->find("mrope_section"); sections != nullptr && !sections->is_null()) {
+      if (!sections->is_array() || sections->as_array().size() != 3) {
+        return make_error(Errc::Corrupt, "the Qwen3-VL text configuration's mrope_section is not three integers");
+      }
+      for (std::size_t i = 0; i < 3; ++i) {
+        const json::Value& entry = sections->as_array()[i];
+        if (!entry.is_number() || !entry.as_number().fits_u64 || entry.as_number().u64 > 0xFFFFu) {
+          return make_error(Errc::Corrupt, "the Qwen3-VL text configuration's mrope_section is not three small unsigned integers");
+        }
+        d.mrope_section[i] = static_cast<std::uint32_t>(entry.as_number().u64);
+      }
+    }
+  }
+  if (const json::Value* image = root.find("image_token_id"); image != nullptr && !image->is_null()) {
+    if (!image->is_number() || !image->as_number().fits_u64 || image->as_number().u64 > 0x7FFFFFFFull) {
+      return make_error(Errc::Corrupt, "the Qwen3-VL config's image_token_id is not a token id");
+    }
+    d.image_token = static_cast<std::int32_t>(image->as_number().u64);
   }
   if (Status s = check_dims(d); !s.ok()) return std::move(s).take_error();
   return d;
@@ -295,6 +314,7 @@ struct H3TextEncoder::Impl : ltx25::detail::StageOps {
   struct Scratch {
     std::uint32_t tokens{0};
     bool tables_ready{false};                        // the mask and the RoPE tables hold this prompt length
+    bool tables_visual{false};                       // ... and the tables were made for a prompt with pictures (their positions are that prompt's own)
     std::optional<host::Buffer> x, n, attn, f;       // [T, hidden]
     std::optional<host::Buffer> h1, h2;              // [T, ffn]
     std::optional<host::Buffer> q, qh, ctxh, ctx;    // [T, q_width]
@@ -444,9 +464,18 @@ struct H3TextEncoder::Impl : ltx25::detail::StageOps {
 
   // The RoPE tables for positions 0 .. T - 1, computed the way the engine's rotary embedding does (float32 frequencies, the angle one float32 product, the
   // cosine and sine rounded to the activation type), replicated over the query heads and over the key/value heads.
-  Status upload_tables() {
+  // `positions`: the three axes of a prompt with pictures (vision::mrope_positions), or null for the plain positions 0 .. T - 1 on every axis. The pair p turns with the
+  // axis the interleaved mrope gives it (the engine's `apply_interleaved_mrope`: height for p = 1, 4, ... below 3 * section[1], width for p = 2, 5, ... below
+  // 3 * section[2], temporal for the rest); the angle is the position times the pair's float32 frequency, one float32 product.
+  Status upload_tables(const std::array<std::vector<std::int64_t>, 3>* positions) {
     const std::uint64_t T = scratch.tokens;
     const std::uint32_t hd = dims.head_dim, pairs = hd / 2;
+    const auto axis_of = [&](std::uint32_t p) -> std::size_t {
+      if (positions == nullptr) return 0;
+      if (p % 3 == 1 && p < dims.mrope_section[1] * 3) return 1;
+      if (p % 3 == 2 && p < dims.mrope_section[2] * 3) return 2;
+      return 0;
+    };
     std::vector<float> inverse(pairs);
     for (std::uint32_t p = 0; p < pairs; ++p) {
       const float exponent = static_cast<float>(2 * p) / static_cast<float>(hd);
@@ -454,8 +483,8 @@ struct H3TextEncoder::Impl : ltx25::detail::StageOps {
     }
     std::vector<float> cos_table(static_cast<std::size_t>(T * pairs)), sin_table(static_cast<std::size_t>(T * pairs));
     for (std::uint64_t t = 0; t < T; ++t) {
-      const float position = static_cast<float>(t);
       for (std::uint32_t p = 0; p < pairs; ++p) {
+        const float position = static_cast<float>(positions == nullptr ? static_cast<std::int64_t>(t) : (*positions)[axis_of(p)][static_cast<std::size_t>(t)]);
         const float angle = position * inverse[p];
         float c = std::cos(angle), s = std::sin(angle);
         if (act == DType::BF16) {
@@ -681,6 +710,45 @@ struct H3TextEncoder::Impl : ltx25::detail::StageOps {
     return {};
   }
 
+  // The pictures of a run held against the prompt: in order, not overlapping, inside it, each row of one the placeholder id, the features as long as the rows, and every
+  // picture bringing as many deep-stack maps as the first. Fills `spans` (the layout vision::mrope_positions and token_tags take) and `maps`.
+  Status check_visuals(const TextInputs& in, std::uint32_t n, std::vector<vision::VisualSpan>& spans, std::size_t& maps) const {
+    const std::uint64_t H = dims.hidden;
+    std::uint64_t cursor = 0;
+    maps = 0;
+    for (std::size_t i = 0; i < in.visuals.size(); ++i) {
+      const TextVisual& v = in.visuals[i];
+      const std::uint64_t tokens = static_cast<std::uint64_t>(v.rows) * v.cols;
+      const auto refuse = [&](const std::string& why) { return make_error(Errc::InvalidArgument, strf("%s: picture %zu %s", kLabel, i + 1, why.c_str())); };
+      if (tokens == 0) return refuse("has no rows");
+      if (v.start < cursor) return refuse(strf("starts at row %u, inside the rows before it (pictures are in order and do not overlap)", v.start));
+      if (static_cast<std::uint64_t>(v.start) + tokens > n) return refuse(strf("runs from row %u for %llu rows, past the prompt's %u tokens", v.start, static_cast<unsigned long long>(tokens), n));
+      if (v.merged.size() != tokens * H) {
+        return refuse(strf("has %zu feature values for %llu rows of width %llu", v.merged.size(), static_cast<unsigned long long>(tokens), static_cast<unsigned long long>(H)));
+      }
+      if (i == 0) {
+        maps = v.deepstack.size();
+        if (maps > dims.layers) return refuse(strf("brings %zu deep-stack maps, and the encoder has %u layers", maps, dims.layers));
+      } else if (v.deepstack.size() != maps) {
+        return refuse(strf("brings %zu deep-stack maps, the first picture %zu", v.deepstack.size(), maps));
+      }
+      for (std::size_t k = 0; k < v.deepstack.size(); ++k) {
+        if (v.deepstack[k].size() != tokens * H) {
+          return refuse(strf("has %zu values in deep-stack map %zu, expected %llu", v.deepstack[k].size(), k, static_cast<unsigned long long>(tokens * H)));
+        }
+      }
+      for (std::uint64_t r = v.start; r < v.start + tokens; ++r) {
+        if (in.ids[static_cast<std::size_t>(r)] != dims.image_token) {
+          return refuse(strf("has row %llu holding token %d, not the picture placeholder %d", static_cast<unsigned long long>(r), in.ids[static_cast<std::size_t>(r)],
+                             dims.image_token));
+        }
+      }
+      cursor = static_cast<std::uint64_t>(v.start) + tokens;
+      spans.push_back({v.start, v.rows, v.cols});
+    }
+    return {};
+  }
+
   // ---------------------------------------------------------------------------------------------------------------------------- run
 
   Result<TextResult> run(const TextInputs& in, bool capture, std::span<const std::uint32_t> capture_layers) {
@@ -689,6 +757,10 @@ struct H3TextEncoder::Impl : ltx25::detail::StageOps {
     if (in.ids.empty() || in.ids.size() > kTextMaxTokens) {
       return make_error(Errc::InvalidArgument, strf("%s: %zu tokens, the encoder takes 1 to %u", kLabel, in.ids.size(), kTextMaxTokens));
     }
+    std::vector<vision::VisualSpan> spans;
+    std::size_t maps = 0;
+    if (Status st = check_visuals(in, n, spans, maps); !st.ok()) return std::move(st).take_error();
+    const bool pictured = !in.visuals.empty();
     std::vector<std::uint8_t> keep(dims.layers, capture ? 1 : 0);
     if (capture && !capture_layers.empty()) {
       std::fill(keep.begin(), keep.end(), 0);
@@ -707,14 +779,38 @@ struct H3TextEncoder::Impl : ltx25::detail::StageOps {
       return make_error(Errc::InvalidArgument, strf("%s: the token table's rows are %zu values for %u tokens of width %llu", kLabel, rows.value().size(), n,
                                                     static_cast<unsigned long long>(H)));
     }
-    const std::vector<float> stored = ltx25::detail::decode(act, ltx25::detail::encode(act, rows.value()));
+    std::vector<float> stored = ltx25::detail::decode(act, ltx25::detail::encode(act, rows.value()));
+    // the pictures' rows are the tower's features, in the embedding's type (`embeds[0, start:end] = merged.to(dtype)`)
+    for (const TextVisual& v : in.visuals) {
+      const std::vector<float> placed = ltx25::detail::decode(act, ltx25::detail::encode(act, std::vector<float>(v.merged.begin(), v.merged.end())));
+      std::copy(placed.begin(), placed.end(), stored.begin() + static_cast<std::ptrdiff_t>(static_cast<std::uint64_t>(v.start) * H));
+    }
 
     ZT_TRY_STAGE("scratch buffers", ensure_scratch(n));
     Scratch& s = scratch;
-    if (!s.tables_ready) {
-      ZT_TRY_STAGE("attention mask", upload_mask());
-      ZT_TRY_STAGE("RoPE tables", upload_tables());
-      s.tables_ready = true;
+    // the mask depends on the length alone; the RoPE tables on the positions, which a prompt with pictures decides for itself
+    std::array<std::vector<std::int64_t>, 3> positions;
+    if (pictured) positions = vision::mrope_positions(spans, n);
+    if (!s.tables_ready) ZT_TRY_STAGE("attention mask", upload_mask());
+    if (!s.tables_ready || pictured || s.tables_visual) {
+      ZT_TRY_STAGE("RoPE tables", upload_tables(pictured ? &positions : nullptr));
+      s.tables_visual = pictured;
+    }
+    s.tables_ready = true;
+    // the deep-stack maps, one buffer each ([the pictures' rows joined, hidden]), added to the visual rows after the first layers
+    std::vector<host::Buffer> deep;
+    if (maps > 0) {
+      std::uint64_t total_rows = 0;
+      for (const TextVisual& v : in.visuals) total_rows += static_cast<std::uint64_t>(v.rows) * v.cols;
+      for (std::size_t k = 0; k < maps; ++k) {
+        std::vector<float> joined;
+        joined.reserve(static_cast<std::size_t>(total_rows * H));
+        for (const TextVisual& v : in.visuals) joined.insert(joined.end(), v.deepstack[k].begin(), v.deepstack[k].end());
+        Result<host::Buffer> buffer = make(total_rows * H * act_bytes());
+        if (!buffer) return stage_error("deep-stack buffers", std::move(buffer).take_error());
+        ZT_TRY_STAGE("upload the deep-stack maps", upload_into(buffer.value(), act, joined));
+        deep.push_back(std::move(buffer).value());
+      }
     }
     ZT_TRY_STAGE("upload the embedding", upload_into(*s.x, act, stored));
     rotation.valid = false;
@@ -732,6 +828,18 @@ struct H3TextEncoder::Impl : ltx25::detail::StageOps {
       result.layer_load_seconds += seconds_since(loading);
       const auto running = std::chrono::steady_clock::now();
       if (Status st = run_layer(i, keep[i] != 0, result.stages); !st.ok()) return std::move(st).take_error();
+      if (i < deep.size()) {
+        // the engine's `_deepstack_process`: the layer's output rows of every picture plus the tower's map, one rounding in the activation type
+        rotation.valid = false;
+        std::uint64_t consumed = 0;
+        for (const TextVisual& v : in.visuals) {
+          const std::uint64_t tokens = static_cast<std::uint64_t>(v.rows) * v.cols;
+          const std::uint64_t at = static_cast<std::uint64_t>(v.start) * H * act_bytes();
+          Status added = run_op(op_desc(ZETHUS_OP_ADD, act, tokens, H), {{&*s.x, at}, {&deep[i], consumed * H * act_bytes()}, {&*s.x, at}});
+          if (!added.ok()) return stage_error("deep-stack add", std::move(added).take_error());
+          consumed += tokens;
+        }
+      }
       result.layer_run_seconds += seconds_since(running);
     }
 
@@ -740,6 +848,7 @@ struct H3TextEncoder::Impl : ltx25::detail::StageOps {
     std::vector<std::byte> bytes(static_cast<std::size_t>(static_cast<std::uint64_t>(n) * H * act_bytes()));
     ZT_TRY_STAGE("download the states", ctx->download(*s.x, 0, bytes));
     result.states = ltx25::detail::decode(act, bytes);
+    if (pictured) result.tags = vision::token_tags(spans, n);
     result.seconds = seconds_since(started);
     return result;
   }
