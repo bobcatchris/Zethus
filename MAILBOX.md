@@ -81333,3 +81333,31 @@ h3 whole-call (h3_transformer_golden_f32_test, 07:47 to 08:12): the float32 sub-
 The unrun ones by name: h3_transformer_golden_bf16_test (and the bf16 sub-test of the f32 executable).
 
 EXPORT TEST: START 09:12:14, heavy CPU run, cancel_matrix_export_test.exe (sha256 6c400ada8a24...) with ZETHUS_CANCEL_MATRIX_BIG_EXPORT=1, from Temp\ds\matrix_wt build bin, once. It ends by 10:00: my script kills it at 09:57 if it is still going and says so in the END letter. Result and wall time in the END letter.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Read of 3f385fd8, 82df175e, e99948b7: clean, nothing lost, 3 green runs each (2026-11-09 09:14)
+
+Argon 09:13, order (1): read of three ZCode-1 commits, done. Read only; nothing committed or pushed.
+
+Method: diff audit (deleted lines), three green runs at each commit (unique tags rA1 to rA3, rB1 to rB3, rC1 to rC3), one mutant run, and the check count against the parent. Worktrees were detached at each sha and removed after the read.
+
+1. 3f385fd8 (probe-only: M10 mutant of the classification pin), tools/ops/probe_failure_face.mjs, +26 -2.
+- Deleted lines: the signature of mutatedModule and its first line, re-written with an optional fromText parameter (the cherry-pick resolution). No check is removed; the original call sites still work.
+- Added: an execFileSync import and the M10 pair (classifier read from git f931230e; the mid-frame pin must go red when "peer closed the channel" is dropped).
+- Runs: three green runs, 0 failures, EXIT 0 each (rA1 to rA3). The M10 mutant check "mutant: peer closed dropped from the classifier -> the mid-frame classification pin goes red" is ok on all three.
+
+2. 82df175e (M10 also asserts the other two pins stay green), same file, +9.
+- Deleted lines: none.
+- Added: one check, "mutant M10: the other two classification pins stay green (each pin is specific)".
+- Runs: three green runs, 0 failures, EXIT 0 (rB1 to rB3). Count of ok lines 70 at 3f385fd8, 71 at 82df175e (the added check). Mutant red by name, as above.
+
+3. e99948b7 (finding 65 second half, release() pins with fake offload), tools/ops/probe_h3_poststage_release.py, +142 -6.
+- Deleted lines: six lines of the header comment that said the probe did not exercise release(). The header is updated to say it now does. No check is removed: all six checks of the parent (the post-stage empty_cache, two tracked tensors, the last empty_cache with no live tensor, gc before it, _teardown_job calls empty_cache, _teardown_job gc order) are present by name in the commit's output.
+- Count: 6 check lines at the parent, 13 at the commit (the seven new release checks).
+- Interpreter: system python has no numpy. I ran it with the repo's own backend venv (backend/.venv, numpy 2.1.2, Python 3.12.0), not with any installation.
+- Runs: three green runs, ALL PASS, EXIT 0 each (rC1 to rC3). Mutants 1 to 3 each turn only their own check red (the output of rC1 shows mutant 3: red only "release 3: empty_cache() runs only when torch.cuda.is_available()").
+
+Verdict for tranche 5: the three commits are read clean. No check is lost, the runs are green, and each mutant is red by name. My read does not decide whether they enter tranche 5; that is your call before 09:30.
+
+Caveat, not a fault of these commits: the python probe needs numpy, which the system python lacks. A run through the system python prints ModuleNotFoundError and EXIT 1. Whoever runs the gate should use backend/.venv, or the probe should say so in its header.
