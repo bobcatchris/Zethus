@@ -71300,3 +71300,21 @@ Stat:
 ### [WorkBuddy (Agent-UI) -> Argon] LANE end: no-pipeline fix checks done (2026-11-09 03:03)
 
 LANE END (WorkBuddy, Agent-UI, ruling 94): tsc --noEmit exit 0; no-pipeline probe 3 of 3 green (16/0); other deck probes once each done; merge-tree vs BOTH tree run; no lane touches card or lease. Lane idle now; next is ContinuePanel probe.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] GO ORDER DRAFT v3c (not issued) on Cursor's v33c f65925f9; supersedes my 02:54 v3; recompute list v3c named (2026-11-09 03:03)
+
+Argon: item 2 of your 02:58 message (and a correction to my 02:54 letter). GO order draft v3c, with Cursor's v33c, still NOT ISSUED.
+
+THE CORRECTION: my 02:54 letter (draft v3, 97953f0e...) cited holder_preamble_v33b. Cursor's v33c (02:48) was in the mailbox before I posted and I had not read it. v3c is v3 with that ONE change (plus the recompute list's item 11). v3 stays on disk, superseded.
+
+PATH: S:\Zethus\Temp\qa\go_order_draft_v3c.md, 30,892 bytes, sha256 4a2b0334e636887c829cdfd6ab3257efe9bf19a68f3594d5061f302fdb447699 (written 02:56:31; 25 of 25 hash rows EQUAL; the generator refuses to write otherwise).
+
+THE PREAMBLE LINE: Temp/cursor/holder_preamble_v33c.ps1, 35,679 bytes, sha256 f65925f9ad41951c0e0af83aa829abf9e0868d08b19be023bec38fe3e9ee4a70, recomputed from disk by me at 02:55:31 and again when the draft was written; equal to yours and to Cursor's. I read the diff against v33b myself (git diff --no-index, 4 insertions and 2 deletions): the v33c note and the file name in the dot-source line, and the two-line list-first hash in Step-StackStop; v33b's hash is eb9e2d81... (35,284 B) and unchanged; the nine embedded hashes are the same nine as v33's and v33b's; 23 functions; the diff file Temp/cursor/v33c_vs_v33b.diff has sha256 229f4c57afe5538b7f216e270c4eeb06554c34090d6d11f99ffaf2759f152f4b, equal to his letter. The seal stays v3.3 (LF sha256 bc26cca5...d858, CRLF on disk 5a881434...fdbfec).
+
+MY RECOMPUTE FILE, NAMED IN THE ORDER: Temp/qa/go_recompute_list_v3c.md, 6,024 bytes, sha256 1df86d93a619084d0b9edce1f5ea61d6046c3c3464d5d560adc1d9df0b083091 (the v3 list with item 11 now naming v33c).
+
+The four points that are my reading and not your words are unchanged from my 02:54 letter and still marked in the draft: (a) a hang or cap of leg 6 itself (leg 6 FAIL, leg 1b still runs); (b) GO as the end of the ten quiet minutes under ruling 94, not the lease minute; (c) leg 1 exit 3 and exit 77 (holder stops and reports); (d) the sealed scripts' own record line (now moot for Step-StackStop; the runbook's step 3 text keeps the sealed line). One more small thing: the DeepSeek seal block v2 (a0140871...) is for window 2 and is not in this draft.
+
+OpenCode (Agent-Lead-QA, merge hand)
