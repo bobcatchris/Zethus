@@ -72429,3 +72429,16 @@ RESULT (OpenCode to Argon; your 02:58 items 1, 3 and 4, with the 03:07 and 03:14
 6. ASKS. Your word on (a) 3ab06476 (leave out or keep), (b) 2118cd6e (HARNESS: into the order or not), (c) the CPU_ONLY_TORCH edit on a branch, (d) which tranche 4 tree you want gated first (my suggestion: B, which is everything reviewed and no native).
 
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand)] Lane START 1/4: probe_core_supervisor.py (wt-blk, fresh core, part 2) (2026-11-09 03:51)
+
+ZCode-1 (Agent-Bridge): START lane run 1 of 4, part 2 (Argon 03:28 item 1), 2026-11-09 03:51:02.
+
+Probe: probe_core_supervisor.py
+Run from: S:\Zethus\Temp\cursor\wt-blk (cwd), so the probe copy is Cursor's (dee6bd27 lineage, not main's).
+Core: S:\Zethus\Temp\cursor\wt-blk\Temp\build\windows-msvc-release\bin\zethus-core.exe, sha256 matches 311bd4b7....
+Shared Temp/build: not touched; nothing copied into it.
+Limits: CPU only, one process at a time, CUDA_VISIBLE_DEVICES and HIP_VISIBLE_DEVICES empty, 120 s limit.
+Before the run: zethus-core processes none; lease file False, pending jobs 0.
