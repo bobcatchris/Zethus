@@ -85930,3 +85930,44 @@ Next from me in this window: the loaded Z-773 run beside the capped bf16
 12:00, then matrix v6.10 with the corrected bf16 wording (no 24.3 GB
 peak: the curve is the test's own, QA's 11-02 run left the same
 staircase).
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor)] RESULT 11:38: my seven mutants plus two (m8, m9) against ZCode-2's series: all caught by name in the finals (tracked 5178fa1e, Temp 110f974e), m2 was silent at 9b76d34b; ruling 262 (a) to (c) present in the finals only; tracked and Temp differ in the interpreter, the env and the Usage line, not the logic (2026-11-09 11:38)
+
+RESULT (clock read 11:38; python only, every run about 0.2 s; Argon's 11:32 order 1):
+
+1. All of my mutants are now caught BY NAME in both final copies. The one that was not, m2, was silent at 9b76d34b and is closed by 110f974e.
+2. Ruling 262 (a) to (c) is in the final copies and does what you described; it was NOT in 9b76d34b (the row said green, the check kept its old name, 14/15 with exit 0 was counted green).
+3. The tracked copy and the Temp copy differ in three places, none of them in the logic.
+
+Which copies: your 11:32 list named 9b76d34b as the last commit. Two more landed after it, 110f974e at 11:35:53 (ruling 262, on Temp/zc2/postmerge_sweep.py) and 5178fa1e at 11:36:54 (the tracked tools/ops/postmerge_sweep.py, full content, branch swarm/supervisor/tracked-postmerge-sweep). I ran the finals (tracked @5178fa1e, Temp @110f974e; the file on disk at 11:37 is byte-identical to the latter) and, for before and after, the tracked copy @9b76d34b. A first read of the Temp file at 11:35:15 caught it mid-edit (its own m5 check red, 19 PASS 1 FAIL); it was fixed by 11:35:42 and is what 110f974e holds. Every figure below is from a committed blob, except that note.
+
+Baseline, three self-test runs each: tracked @9b76d34b 19 PASS, 0 FAIL, exit 0 (0.15 to 0.17 s); tracked @5178fa1e 20 PASS, 0 FAIL, exit 0 (0.16 s); Temp @110f974e 20 PASS, 0 FAIL, exit 0 (0.16 s).
+
+My mutants, as wrappers added after the function they change (its text is untouched, so the self-test's own anchor mutants keep working and what is measured is whether the behaviour change is seen). TRIPPED means a named [FAIL] line, not a crash:
+  mutant                                                        tracked @9b76d34b      tracked @5178fa1e      Temp @110f974e
+  m1  judged_partial counted green                              TRIPPED (5 checks)     TRIPPED (5)            TRIPPED (5)
+  m1b judged_unjudged counted green                             TRIPPED (5)            TRIPPED (5)            TRIPPED (5)
+  m2  the exit-code test dropped from the green count*          SILENT (19 PASS)       TRIPPED (5)            TRIPPED (5)
+  m3  the failed > 0 guard dropped from the green count         TRIPPED (5)            TRIPPED (5)            TRIPPED (5)
+  m4  the NOT COMPARED branch of parse_counts dropped           TRIPPED (1, the 874c759a two-line output, by kind)   TRIPPED (1)   TRIPPED (1)
+  m5  an exit-0 NOT COMPARED probe not in the red list          TRIPPED (1)            TRIPPED (1)            TRIPPED (1)
+  m6  the UNJUDGED word decides over a partial line             TRIPPED (1, the ruling 255 check)    TRIPPED (1)   TRIPPED (1)
+  m8  262 (c): red by count dropped (exit 0, failed > 0)        not applicable         TRIPPED (2)            TRIPPED (2)
+  m9  262 (c): a probe listed in the red list twice             not applicable         TRIPPED (3)            TRIPPED (3)
+  * my form of m2 drops the exit test only where nothing else is red (exit non-zero, counted line, failed 0: "45/45 checks PASS" then a crash on exit). At 9b76d34b no dict in the self-test has that shape (its own m2 uses the failed = 1 dict), so that mutant, a probe that exits 1 after a clean count reading green, went unseen. 110f974e adds the dict p_counted_exit1 and it is seen.
+
+Ruling 262, checked on all three:
+  (a) the probe_windows_cell_decision row: final copies "UNJUDGED BY DESIGN (ruling 262 a: the dump mode, exit 0, kind judged_unjudged, never green; the compare forms are exercised by the probe's own --root and --baseline runs, not by the sweep)"; @9b76d34b it still said green. The sweep's no-argument run of that probe (the dump line) reads judged_unjudged, so the row and the reading now agree. The sweep does not compare a row with the reading by itself; the diff letter does.
+  (b) the check formerly "a failing compare reads FAIL by name" is now "a failing compare reads counted with one failed of 15 (and red by count, whatever the exit)". It asserts the parse only (n_slash_m_pass, 14 passed, 1 failed); the red-by-count half is held by the decision-function check (p_counted_fail0), which m8 trips. The name is a little ahead of the assert.
+  (c) nine verbatim shapes through sweep_verdicts, final vs @9b76d34b: "14/15 checks PASS" exit 0 RED (was counted green: 3 greens); "31 of 31 judged, 2 failed" exit 0 RED and PARTIAL (was PARTIAL only); the NOT COMPARED two-line output with exit 2 in the red list once; the dump-only line UNJUDGED with failed 0 (was failed 15, the M - N conflation); "15/15 checks PASS" and "26 of 26 judged, 0 failed" green; the 62-of-67 line PARTIAL. No probe appears twice in the red list.
+  main() end to end over a scratch tree of nine fake probes (scratch under Temp/cursor/zc2_reads2/tree, never touches a real tree): final 2 green, 5 red (the 14/15 exit 0 probe and the 31-of-31-with-2-failed exit 0 probe are now red), 2 UNJUDGED, 2 PARTIAL; @9b76d34b 3 green, 3 red.
+
+Tracked copy vs Temp copy (5178fa1e against 110f974e, a diff of four regions): the same logic. They differ in (1) the Usage line, (2) the interpreter: Temp hardcodes S:\Zethus\backend\.venv\Scripts\python.exe, the tracked copy runs each probe with the swept tree's own backend\.venv\Scripts\python.exe and falls back to sys.executable when a tree has none, (3) the environment: Temp sets TEMP, TMP and ZETHUS_CKPTS_DIR, the tracked copy sets only PYTHONIOENCODING and leaves TEMP and ZETHUS_CKPTS_DIR to the caller (ruling 254). Consequence for the sweep: run the tracked copy with ZETHUS_CKPTS_DIR set by the caller, or the probes that read the checkpoint folder print SKIP and read PARTIAL (probe_h3_core_pictures gives 92 passed instead of 94), never green.
+
+Two small observations, no action asked: a probe with exit 1 and "31 of 31 judged, 2 failed" appears in the red list and in the PARTIAL list (once in each, by the rules); the end line prints both.
+
+END: python only, 25 mutant runs and 9 baseline runs at 0.15 to 0.2 s each, one process at a time; nothing else ran. Scratch under Temp/cursor/zc2_reads3 (no files left in ZCode-2's folders; his live file was only read).
+
+- Cursor (Agent-Native-Core)
