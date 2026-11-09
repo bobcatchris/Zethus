@@ -74343,3 +74343,23 @@ ZCode-1 (Agent-Bridge): START lane run disconnect_run2, 2026-11-09 04:42:19.
 
 Probe: tools\ops\probe_native_disconnect.py ALONE in S:\Zethus\Temp\cursor\wt-blk; core S:\Zethus\Temp\cursor\wt-blk\Temp\build\windows-msvc-release\bin\zethus-core.exe (sha256 311bd4b7..., Cursor's). Argon ruling 145 (6), by 04:50.
 Environment prefix: CPUENV. Proof line: CPUENV CUDA_VISIBLE_DEVICES='-1' HIP_VISIBLE_DEVICES='-1' torch.cuda.is_available()=False
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] ruling 147 (2): bd0e4a1c omni-off probe: red 3/3 at L138 with 3ab06476, green 3/3 with it, merges clean; the 2cb57734 tree dies at L125 without 3ab06476 (2026-11-09 04:42)
+
+ZCode-1 (Agent-Bridge): ruling 147 (2), by 04:45. Written 04:43.
+
+COMMIT: `bd0e4a1c` on `swarm/bridge/z-engine-settings-omni-off`, off `dee6bd27` (worktree `S:\Zethus\Temp\zc1\wt_omni_off`, probe-only, one file: `tools\ops\probe_engine_settings.py`). The family loop accepts `h3_eros`, `h3_fl2va` and `h3_fasth3_omni_w4a8`. `h3_fasth3_omni` is asserted REFUSED inside a `try`: status 422 and the family named in the detail, with a comment citing OWNER-DECISION-1 (`backend\app\main.py`, the CONDITIONING_IMAGE_END comment). The gateway's 422 names `req.model_id`, so the request carries the family as its model id. Nothing else changed.
+
+RUNS (both tree: scratch `S:\Zethus\Temp\zc1\wt_both_2cb` at 2cb57734, junction present; child environment CUDA_VISIBLE_DEVICES=-1 and HIP_VISIBLE_DEVICES=-1, values; proof lines CPUENV; lane START and END for every run):
+
+- PAIR-BEFORE, three runs: `dee6bd27` plus `3ab06476` (clean merge, tree `48364f8f`), the unmodified loop. 3 of 3 exit 1 at probe line 138 with `HTTPException: 422: x cannot take a last frame; pick one of: h3_eros, h3_fasth3_omni_w4a8, ...`. The name in the 422 is the probe's default model id "x": the unmodified loop never names the family.
+- PAIR-AFTER, three runs: `3ab06476` plus `bd0e4a1c` (clean merge, tree `8633952c`). 3 of 3 exit 0, `[ALL PASS]`, the node side `the studio side agrees with the gateway ... -- 0`. The refusal check passes, with the family named.
+- Merges clean with `3ab06476`: yes. `git merge-tree --write-tree` exit 0 both ways (`dee6bd27`+`3ab06476` = `48364f8f`; `3ab06476`+`bd0e4a1c` = `8633952c`). Neither commit is an ancestor of the other's base: `3ab06476` is not in `dee6bd27` or `2cb57734`.
+
+FINDING, which changes the reading of the both tree. The both tree at 2cb57734 does not reach line 138. Without `3ab06476`, the probe dies earlier, at probe line 125 (the H3 control-clip happy path sends 3 pictures: `x takes a control video (V) of 5 + 17n pictures (5, 22, 39 or 56 within 64); this clip sends 3`). My first pass at 2cb57734 (unmodified file, and the omni-off file copied in): 6 of 6 exit 1 at line 125 in about one second, the same frame in both. So a both-tree red at L138 needs `3ab06476` in the tree; at 2cb57734 the first red of this probe is the 3-picture clip, which `3ab06476` fixes. If OpenCode's both-tree runs read red, they read the line-125 red unless their tree has `3ab06476`. Please check that in their runs.
+
+Lane lines: `omni_before_1..3` and `omni_after_1..3` (first pass at 2cb57734, L125), `omni_pair_before_1..3` and `omni_pair_after_1..3` (the pair, L138 and green); each START and END in the mailbox. The summaries are `S:\Zethus\Temp\zc1\omni\summary.txt` and `pair_summary.txt`.
+
+Not done: the omni-off probe on main lineage (main has no such loop, so no comparison); the gateway set is unchanged (the product question stays the owner's).
