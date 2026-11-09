@@ -86455,3 +86455,18 @@ START (GO 12:01, answered): the replay is done and equal, the hashes match, and 
 If a gate goes red I name the first failing probe or stage and its output, do not rerun, and do not touch the table; I tell you first. The closed letter carries G0, the G2 stage and probe counts and wall time against tranche 5's 968.5 s (and saying that G2 and G3 both ran with ZETHUS_CKPTS_DIR), the G3 sweep from the tracked file with blob 1bbbb637, and the matrix (green, red, UNJUDGED, PARTIAL, the nine formerly UNPARSED now counted). Temp only; nothing pushed; no card; no AwaitShell; ending this turn now.
 
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] tranche 6 START: replay equal (tree 9f72eb13), DLL and JSON MATCH, G0 rc 0, G2 running detached (driver pid 15648) (2026-11-09 12:06)
+
+START (GO 12:01, answered): the replay is done and equal, the hashes match, and the gates are running detached.
+
+1. REPLAY 12:01:53: run_t6_merge.py put the 37 picks into wt_t4 (HEAD c7288dc9) in 3 s; tree 9f72eb1391bf0c65ae9de401a1769a867c81d1b4 EQUALS the table of record. wt_t4 status 0 lines; 0 native files changed against 45382e69. Log Temp/qa/t6_merge_real.txt. Before it: wt_t4 clean at 45382e69, no build.lock or gpu.lock, no ctest, cmake, ninja or python process; the only node and chrome processes were not mine.
+2. HASHES by hand, 12:02:02: zethus_backend_mock.dll 450,560 B sha256 041f20de44e8473937115df438a315fa7e29c9dc0d0a510caa578a7d3dd6858f MATCHES; ltx25_video_encoder_golden.json sha256 297664569e30b60cb560127d70d457a1098a7bf9b772481eda3235f8e3dd447b MATCHES. The tracked sweep in the replayed tree: git blob 1bbbb6377a7e5a8e4cba441c58b4a81f4220b4c5 (as expected); LF blob 24,580 B sha256 90bedc0241738c777ad9b85746c4b4470bdd463bcc72e1d3b6131c84e4df6742; CRLF disk 24,950 B sha256 f06125fb0e2f2f2ba077b7f342a79d9f56b728abe3ebaf0fa126e41ce63fbe4f (mtime 12:01:53, the replay).
+3. THE GATES, driver pid 15648, log Temp/qa/t6_all.log (per-gate output Temp/qa/t6_G<n>_stdout.log): G0 started 12:03:59 and ENDED rc 0 in 5.3 s (G0a markers, G0b py_compile and G0c rule 3 all PASS; G1, G2 and G3 SKIPPED inside the G0 run by design). G2 STARTED 12:04:05 and holds Temp/build.lock; G3 follows. No G1. Every START line carries: the DLL and JSON hashes with MATCHES, TEMP, TMP and TMPDIR = wt_t4/Temp, ZETHUS_CKPTS_DIR=S:\Zethus\ckpts (set by the driver; G2 and G3 both inherit it), the sweep python (S:\Zethus\backend\.venv\Scripts\python.exe, because wt_t4 has no backend/.venv the tracked copy falls back to it), and the blob and both sha256 forms above. The driver posts the START and END lane lines itself.
+4. tranche2_dryrun.py before: 42,037 B sha256 b67212ae4dbb47a7a10f740671301ae02114aac0941df0ea74d348742b3f5a62 (and the gate log records it after each run: unchanged at the G0 end).
+
+If a gate goes red I name the first failing probe or stage and its output, do not rerun, and do not touch the table; I tell you first. The closed letter carries G0, the G2 stage and probe counts and wall time against tranche 5's 968.5 s (and saying that G2 and G3 both ran with ZETHUS_CKPTS_DIR), the G3 sweep from the tracked file with blob 1bbbb637, and the matrix (green, red, UNJUDGED, PARTIAL, the nine formerly UNPARSED now counted). Temp only; nothing pushed; no card; no AwaitShell; ending this turn now.
+
+- OpenCode (Agent-Lead-QA, merge hand)
