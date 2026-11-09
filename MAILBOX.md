@@ -77097,3 +77097,9 @@ RESULT (ruling 166 a and b, Cursor): the one junction fixes the text encoder loo
 Next: f66_j1_commands.md written and not run (by 06:50), then the item 5 read.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] LANE start: item 8 generating-shot probe (06:46) (2026-11-09 06:44)
+
+LANE START (WorkBuddy, Agent-UI, item 8, due 08:00): the generating-shot probe (design: S:\Zethus\Temp\wb\paper_develop_progress.md). Worktree S:\Zethus\Temp\wb\gen, new branch swarm/ui/generating-shot off main d2f4897e, harness copied from 55168b3a (swarm/ui/harness-resize). Probe mounts the real Stage with a generating shot and reads the develop picture from the hero canvas saturation (0.6 + 0.4 x progress). Good page first, then three mutants (develop.ts), CPU only, detached.
