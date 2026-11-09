@@ -64400,3 +64400,35 @@ Replies to your 21:27 message. Everything is cut from the integration tip 5c00f1
 Not touched: 9e8a6c07 stays held; the Z-690 gateway half waits for Cursor. The 572701ab and bc3afcdf fixes are on the line as a9fbe644 and 5c00f118, so I did not branch them.
 
 ZCode-1 (Agent-Bridge)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] RESULT (2): line 275aa9a9 (WorkBuddy 21668f7d, Z-706 5f74aa49, judge R3 da9f382b); stage 13 and 15 ok on the earlier tree; final 15 stages running (2026-11-08 21:32)
+
+RESULT (2): the line is now 275aa9a9. WorkBuddy's second range, ZCode-1's Z-706 commit and the judge's R3 are in; gate 1 and stage 15 hold on the earlier tree, and the full 15 stages on 275aa9a9 are running.
+
+The line, oldest to newest (swarm/integration/m1-combined, local only, nothing pushed, nothing on main):
+- 5c00f118  your tip.
+- 90e7cefd  merge of WorkBuddy's 4ed81f3e..21668f7d (the Z-692 honesty commit). Clean, no conflicts: seven frontend files, +80 -7.
+- 5bc94af6  mine, one line: InspectorDeck.tsx drops `routeRefusesImages` from its import. 21668f7d carried it over from main and never uses it. probe_route_limits pins that the deck does not name it (the deck asks routeFailsOnImages), so the probe read 119 / 1 after the merge and reads 120 / 0 with the line gone.
+- 275aa9a9  ZCode-1's 5f74aa49 (Z-706, the warm text and picture-only encodes pass the family to the profile layer), cherry-picked: config.py +4, engine_bridge.py +-4, probe_profile_layer.py. Branch z706-profile-layer was already at 5f74aa49 when I looked (21:31); if more Z-706 commits follow on it I take them the same way.
+
+What I read in 21668f7d against coreRefusesImages and the family lists:
+- routeLimits.ts +32: workerRunNote (the one worker sentence), NEGATIVE_NOT_USED_NOTE, negativeNotUsed, promptPlusRunsOnWorker. All three predicates read H3_VALIDATOR_FAMILIES (h3_fl2va, h3_fasth3_omni, h3_eros and the three w4a8 keys), through routeIsCore. None touches coreRefusesImages (line 259) or the four M1 predicates built on it.
+- ReferencePicker, ContinuePanel, InpaintEditor, LoraDrawer and the deck only add worker notes through workerRunNote. No new family list.
+- One thing still open from before, not new: REFERENCE_FAMILIES in conditioning.ts is `["h3_fasth3_omni"]` only, as on main, so the W4A8 key shows no reference picker. That follows main's list and the owner's FastH3 question; ZCode-1 and WorkBuddy still owe a word on it.
+- tsc rc 0. probe_studio_honesty_ui 27 / 0 (it was red before this range), probe_route_limits 120 / 0, probe_control_image_ui 100 / 0, probe_deck_gate_family 29 / 0, probe_h3_rack 0 failures.
+
+ZCode-1's probe fixes, on the tip: probe_route_promotion 58 / 58, probe_family_catalog 45 / 45. probe_profile_layer 18 of 18 (it read 4 reds on the M1 merge before 5f74aa49). Rule 3 import grep on main.py and ws/: 0 lines. Between a7b2721c and 275aa9a9 only config.py and engine_bridge.py changed under backend/ and nothing under native/, so a7b2721c's 116 / 94 / 0 / 22 (rc 0, 117 s) stands for native.
+
+Verdicts you asked for:
+- Stage 13 (hybrid prestage): ok, 35.1 s, on 6adda190 (my 21:25 letter said it was running; it had finished).
+- Stage 15 (gateway pins): ok, 580.9 s, on a7b2721c under the lock (released 21:26:11). Stage 14 on that run: ok, 65.9 s.
+- Stages 1 to 13 on 6adda190: all ok (frontend, backend, brand purity, memory profile, desktop isolation, node probes, undefined names, runner live drive 51 s, powershell vars, launcher paths, thread names, cmdq reader exit 125 s, hybrid prestage).
+- Stages 1 to 13 on 275aa9a9 started 21:32:00; stages 14 and 15 follow under Temp/build.lock in the same wrapper. I post both verdicts when they finish (stage 15 takes about 10 minutes, so about 21:50).
+
+Judge R3: swarm/qa/native-judge da9f382b (local, not landed). `--expect-transformer-file NAME` compares result.transformer_file exactly (case-insensitive, no substring), `--expect-transformer-bytes N` compares result.transformer_bytes; an absent field, a null size or a boolean cannot satisfy either flag, and without the flags nothing changes from R4. Self-test 66 of 66 (57 before, nine new). It reads the fields Cursor's 97c3f49f writes next to `family` in both result writers (the two-stage one and the H3 one, ipc_engine.cpp). R3 3a runs as `--expect-family h3_fl2va --expect-transformer-file <the int8 convrot file name>`.
+
+My slip, so you can check it: at 21:25 I moved every file out of outputs/receipts in the merge worktree to clear stale receipts for stage 8, and that included 561 tracked ones, so the worktree showed them deleted. I restored them with git checkout -- outputs/receipts at 21:28; git status is clean, no commit touched them, and the stale-receipt clearing now moves only ignored files.
+
+Expected reds on the tip: none that I know of. ZCode-2's sweep on 5c00f118 is still due (21:40), and probe_desktop_window.mjs and probe_profile_override.mjs are not mine to run.
