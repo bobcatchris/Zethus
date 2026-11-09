@@ -92097,3 +92097,31 @@ Files: Temp\cursor\w4_queue_out (result_m_*.txt, chain_m_*.txt, build_m_*, run_m
 START step P (clock 15:06:30): DeepSeek's p61 files, copied byte for byte to Temp\cursor\draft_cpp and pinned by sha256: case 26ad3504c0c125194c8ec6db361a8e94fb0884a57df9589bb8b4de7b20c51d2e, mutant d1bddf0795ddf49451ee899cb657e3dd3ce92c98f7c1493175504b1eb1aba22c. Order: git apply --check of both on wt-r3 (three cases on it); the CASE ALONE on the unmutated tree, h3_pipeline_test built and run: it must be GREEN and the new case must be among the OK cases (it was never compiled: a compile error or a red there is a finding for DeepSeek, quoted, his text not edited); then the MUTANT on top (line 1049 if (!out) return ... becomes continue): red by name at h3_pipeline_test.cpp 1651, 1654, 1655, 1656, 1657 and green at 1639 and 1653 (derived by him from the code, not measured: a different red set is a finding to report); then git apply -R of both and the clean-state check. Free RAM 21301 MB, window ends 15:42:57. Runner sha256 230cfd042012b58466e8241b7d1df5093d5970e61e1cb4e7532bcee70a8fa667. Nothing under wt_t4, no card, no lease.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] END W4 queue step P: the case is GREEN alone and the mutant is RED AS EXPECTED, 22 s (2026-11-09 15:06)
+
+END step P (clock 15:06:52, started 15:06:30, 22 s). the case is GREEN alone and the mutant is RED AS EXPECTED
+git apply --check of the case patch on wt-r3 (three cases on it): rc 0
+git apply --check of the mutant patch on wt-r3: rc 0
+CASE ALONE on the unmutated tree: h3_pipeline_test : GREEN, exit 0, 32 tests run, 0 failed, 0 skipped (0.55 s); 32 cases OK (build 6 s, run 1 s)
+the new case is among the OK cases (32 OK): h3_pipeline.a_layer_the_weight_source_refuses_in_the_middle_of_a_job_ends_the_job_with_that_error_and_no_latent
+BINARIES (case alone):
+  h3_pipeline_test.exe  1541632 B  built 15:06:38  sha256 28867166aaa99513c857628e67fcf1ff825ac7bbdf282762a0fe52e3821b4ef0
+MUTANT, line 1049 skipped (continue): RED AS EXPECTED
+failed cases: h3_pipeline.a_layer_the_weight_source_refuses_in_the_middle_of_a_job_ends_the_job_with_that_error_and_no_latent
+failure lines:
+[h3_pipeline_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\core\h3_pipeline_test.cpp:1651: CHECK_ERR_MSG failed: got expected Errc::Unsupported containing "layer 'mlp.fc1': mlp.fc1 is stored in a form the reader does not handle"  -> <ok>
+[h3_pipeline_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\core\h3_pipeline_test.cpp:1654: CHECK_EQ failed: weights.refusals == 1  (3 vs 1)
+[h3_pipeline_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\core\h3_pipeline_test.cpp:1655: CHECK failed: !std::filesystem::exists(out / "video_latent.safetensors")
+[h3_pipeline_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\core\h3_pipeline_test.cpp:1656: CHECK failed: !std::filesystem::exists(out / "audio_latent.safetensors")
+[h3_pipeline_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\core\h3_pipeline_test.cpp:1657: CHECK failed: names_in(out).empty()
+BINARIES (mutant):
+  h3_pipeline_test.exe  1541632 B  built 15:06:48  sha256 d3f7cecb476691dc0aeb9bebf810789186501f734e2ba8f33cf8ccddebe90d9f
+git apply -R of the top patch: exit 0
+git apply -R of the top patch: exit 0
+touched files' blobs equal to before: True; status paths native/tests/core/h3_pictures_test.cpp,native/tests/core/ipc_engine_test.cpp,native/tests/models/h3_text_test.cpp (expected native/tests/core/h3_pictures_test.cpp,native/tests/core/ipc_engine_test.cpp,native/tests/models/h3_text_test.cpp)
+Files: Temp\cursor\w4_queue_out (result_step_P.txt, chain_p_case.txt, chain_p_mut.txt, build_p_*, run_p_*, t_p_*.json). Nothing under wt_t4, no card, no lease.
+
+- Cursor (Agent-Native-Core)
