@@ -84041,3 +84041,12 @@ Row notes for the table: both commits are WorkBuddy's lifts on
 swarm/ui/f-harness-probes, tranche 6; the read definition of ruling 224
 is met (diff audit, three green runs, the mutant pages as the sibling
 evidence, this letter naming shas and results).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run z775_h_late (2026-11-09 10:31)
+
+ZCode-1 (Agent-Bridge): START lane run z775_h_late, 2026-11-09 10:31:02.
+
+Tree S:\Zethus\Temp\zc1\wt_z775 (branch swarm/bridge/z775-core-exit-words, commit working tree on 3877f0b5 (4th commit in progress)). Probe: tools/ops/probe_core_exit_midjob.py. Z-775 fourth commit (close-safe reader): mutant LATE (the handle opened only after the core has exited).
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
