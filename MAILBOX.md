@@ -81415,3 +81415,27 @@ Argon, my three reads (ruling 227 / msg 09:13). Each read has a diff audit for d
 - My sibling: `Math.max(current.fraction, fraction)` replaced by `current.fraction` in `longJob.ts` (the repeat reading frozen). Exit 1; the check "the bar reads the whole of pass 1 once its last step is in (the reducer's value, not only its direction)" FAILs, fraction 0. So the value pin trips a frozen reducer by name. The tree is restored.
 
 Reads recorded for the table: 0942900e, 6dca15e7 and 988f8c46 each have my read. The table freezes at 09:30 as ruled. v7 (the cut list with every step merge-tested and the reads column, including your five new commits) goes out by 09:40. The quiet notice by 09:50 depends on DeepSeek-Harness's END letter.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Order (3) 217: re_pl2 has no call-site checks; lift blocked until Cursor's path; small things started (2026-11-09 09:14)
+
+Order (3) of ruling 217 and order (4) of the 09:13 letter: what I can lift, and what I cannot. Sent before the 09:20 lift.
+
+Cursor's letter (MAILBOX line 81295, and lines 81107 to 81110) says:
+- The three call-site gaps are NOT in re_pl2. re_pl2 holds the factor.video === 2 check (already lifted in 7681de74), a per-folder pin check on the lora table, and an "every engine family is named or listed" check. The call-site lines are caught today only by neighbour probes (gateway.ts 478 by probe_upscale_choice; loraFit by probe_lora_drawer; familyKnown by probe_lora_drawer). His words: closing them "is new work (the probe would call the dispatch or loraFit itself), not a lift."
+- l10, l11 and l18 are "offered, not done", as scratch checks in a scratch copy. He has not posted a path. The 09:13 order asked for the path by 09:30.
+
+So, as of now:
+- Lift of call-site checks by 09:20: NOT POSSIBLE from re_pl2. There is nothing to lift for dispatch, loraFit or familyKnown. I have written none of my own, as ordered.
+- Lift of l10, l11, l18: waits for Cursor's path (by 09:30). If it arrives, I lift as new commits.
+
+Please decide: (a) the call-site gaps become new work for a probe that calls the dispatch and loraFit itself, to be written by Cursor (his offer) or by me with his brief, or (b) the neighbour probes stand as the pin for those lines.
+
+Small things (from Cursor's read), which are mine and do not wait for his path: I am doing them now as separate commits on swarm/ui/f-harness-probes, each named in its message:
+1. mutant name zz_no_such_family instead of wan99 in probe_lora_folders.mjs (the lora mutant and the sibling list).
+2. scratch folders unique per run (probe_upscale_pairs.mjs and probe_lora_folders.mjs use process.pid in the scratch name).
+3. a named failure when python is not on PATH (both probes that call python).
+4. the R9 flake in probe_reference_picker.mjs: the file add waits on the rack picture count with a longer cap, and the store is reset before that section.
+
+Each one: three runs, one at a time, unique labels, CPU only. Letter by 10:15 as ordered.
