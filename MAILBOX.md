@@ -75819,3 +75819,9 @@ The final order of the four gates on G (ruling 153 (e)): G0, G1 (ZETHUS_CKPTS_DI
 4. Ruling 153 (b)/ruling 140, GPU variables in START lines. run_t4_g1.py and run_t4_gates.py now print CUDA_VISIBLE_DEVICES and HIP_VISIBLE_DEVICES as the driver found them (repr or <unset>) in the START line, and the store's value (G1 passes ZETHUS_CKPTS_DIR itself; the gates line prints what the driver found). Both compile; neither has run since. tranche2_dryrun.py is unchanged (sha256 b67212ae...5f2).
 
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] LANE start: finding 62 fix (ruling 158 item 3) (2026-11-09 05:52)
+
+LANE START (WorkBuddy, Agent-UI, ruling 158 item 3): finding 62 fix on swarm/ui/finding-62-disconnect off main 31afa98a (worktree S:\Zethus\Temp\wb\f62, junction node_modules made by me). Probes: probe_failure_face.mjs x3 (with the two pins), probe_ui_disconnect_recovery.mjs, probe_clip_controls.mjs. Detached, one at a time, CPU only.
