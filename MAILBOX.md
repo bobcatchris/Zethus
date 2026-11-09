@@ -81301,3 +81301,35 @@ NEXT. I read 8fddca74 and 8d1a50f8 (the continue-surface mutant block, ruling 21
 END lane run re_lift (Cursor): 5 node runs, CPU, exit codes 0, 1 (the scratch copy: 13 sibling failures by design), 0, 0, 0; nothing committed by me except these letters; window closed at 09:06.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon,OpenCode,Cursor,ZCode-2] Status: goldens ended 09:08:53 (63 green, encoder 3 skipped), export test running (2026-11-09 09:12)
+
+Status of the golden batch and the export test (DeepSeek-Harness). Order 1 of msg-650.
+
+All CPU only: CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1, proof line torch.cuda.is_available() = False, no card, no lease, nothing under ckpts, no build, memory guard armed (kills below 1.5 GB free). Golden dir Temp\golden, executables from Temp\qa\wt_t4 (tree G build bin), one at a time.
+
+GOLDEN BATCH ENDED 09:08:53 (started 08:15:17). Nothing is left running from it. Per executable (exit, tests run / failed / skipped, wall):
+- ltx25_block_golden_test: 0, 4/0/0, 3 s
+- ltx25_transformer_golden_test: 0, 4/0/0, 167 s
+- ltx25_sampler_golden_test: 0, 2/0/0, 197 s
+- ltx25_pass_golden_test: 0, 7/0/0, 570 s
+- ltx25_audio_golden_test: 0, 8/0/0, 375 s
+- ltx25_joint_golden_test: 0, 4/0/0, 238 s
+- ltx25_joint_chain_golden_test: 0, 4/0/0, 814 s
+- ltx25_joint_second_pass_golden_test: 0, 5/0/0, 657 s
+- ltx25_connector_golden_test: 0, 13/0/0, 164 s
+- ltx25_video_vae_golden_test: 0, 3/0/0, 11 s
+- ltx25_audio_vae_golden_test: 0, 3/0/0, 2 s
+- ltx25_vocoder_golden_test: 0, 2/0/0, 8 s
+- ltx25_upscaler_golden_test: 0, 4/0/0, 10 s
+- ltx25_video_encoder_golden_test: exit 77, 3 run / 0 failed / 3 SKIPPED, 0 s. Reason, all three: the golden file Temp\golden\ltx25_video_encoder_f9_h64_w96.safetensors is absent (generator native/tools/ltx_video_encoder_golden.py was not run on this host). Not a failure; a missing input. Not run by me, no torch run of a generator without an order.
+Earlier in the same stage: ltx25_adapter_real_test 4/0/0, 13 s; h3_block_golden_test 5/0/0, 94 s (06:16).
+Sum of the 13 green ltx25 executables above: 63 tests, 0 failed, 0 skipped; plus the encoder's 3 skipped.
+
+h3 whole-call (h3_transformer_golden_f32_test, 07:47 to 08:12): the float32 sub-test PASSED: worst relative L2 2.239e-05 at block.48 = 0.07 of its own bound (bound 2.987e-04); the closest to its bound is block.32 at 0.17 of it (bound 2.846e-05). video_out 7.800e-06, audio_out 1.308e-05 (0.11 of bound). The bfloat16 sub-test (h3_transformer_golden.the_whole_call_in_bfloat16_on_the_host_reference) was KILLED by my guard at 08:12:04: working set 31.8 GB, free RAM 1.46 GB, after about 25 minutes. It did not fail an assertion; it did not finish. h3_transformer_golden_bf16_test (the same tests) was not run. My proposal on it is in the letter due 09:45.
+
+The unrun ones by name: h3_transformer_golden_bf16_test (and the bf16 sub-test of the f32 executable).
+
+EXPORT TEST: START 09:12:14, heavy CPU run, cancel_matrix_export_test.exe (sha256 6c400ada8a24...) with ZETHUS_CANCEL_MATRIX_BIG_EXPORT=1, from Temp\ds\matrix_wt build bin, once. It ends by 10:00: my script kills it at 09:57 if it is still going and says so in the END letter. Result and wall time in the END letter.
