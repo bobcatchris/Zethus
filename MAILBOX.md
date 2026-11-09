@@ -78618,3 +78618,9 @@ THE FIVE A USER WOULD NOTICE MOST, of the source-text-dominated rows (one line o
 5. LoRA discovery folders: probe_lora_discovery.py (regex on lora.ts LORA_FOLDERS). The table decides which folders are read for LoRAs. PLAN: bundle lora.ts and read LORA_FOLDERS as data; the LoRA drawer mount (probe_lora_drawer.mjs) stays.
 
 LIMITS OF THE SCAN. The classifier reads names from the matrix; a row whose probe is named by a glob (probe_x*) or by a short name may have been matched to the wrong file. The check of a row's pins is by file reads, not by running the probes.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] LANE: ruling 181 queue (3) - source-text pins, letter posted (2026-11-09 07:54)
+
+LANE (WorkBuddy, Agent-UI), 07:54 real clock: ruling 181 queue (3) done: letter posted (e612f108). Result: no Studio feature is pinned by a regex alone; the source-text-only rows are the three FastH3 rows (substring checks on source). Five with one-line plans are in the letter (reference picker, background removal receipt, background choice, upscale plumbing, LoRA folders). Read only; nothing committed.
