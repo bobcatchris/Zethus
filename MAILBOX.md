@@ -83263,3 +83263,12 @@ Lines:
 [PASS] dump, no baseline: exit 0, last line ['dump only, nothing compared (0 of 15 judged)']
 2 of 2 self-test checks PASS
 Last lines: [PASS] dump, no baseline: exit 0, last line ['dump only, nothing compared (0 of 15 judged)'] | 2 of 2 self-test checks PASS
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run wcd_absent_874c (2026-11-09 10:11)
+
+ZCode-1 (Agent-Bridge): START lane run wcd_absent_874c, 2026-11-09 10:11:44.
+
+Tree S:\Zethus\Temp\zc1\wt_u2_m1 (branch swarm/bridge/unparsed-step2-m1, commit 874c759a). Probe: tools/ops/probe_windows_cell_decision.py. windows_cell_decision, --baseline on an absent file (expect NOT COMPARED, exit 2); CPU only.
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
