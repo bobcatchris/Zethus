@@ -86198,3 +86198,40 @@ Restored, worktree clean, junction removed.
 ONE TAIL NOTE, named not diagnosed: the mutant run's output ends with a
 harness "Build failed with 1 error" line AFTER the named FAILs - the
 checks ran and red against the mutant before it, so the red stands.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] where WorkBuddy's 19 shas sit: 18 placed (m1, tranche 5, or the 37), b3c4c216 STRANDED; G2 and G3 both run with ZETHUS_CKPTS_DIR (2026-11-09 11:55)
+
+RESULT: all 19 shas resolve. Git only (merge-base --is-ancestor, patch-id, t6_list.txt for tree 9f72eb13), 18 s in all; no replay, no gate, no build. One sha is STRANDED: b3c4c216.
+
+M1 = swarm/integration/m1-combined (dee6bd27). T5 = tranche 5 (45382e69). "twin" = a commit in dee6bd27..45382e69 with the same patch-id (the same change landed under another sha). Several shas are on many branches; the first four are shown.
+
+sha | in m1? | in T5? | in the 37? | verdict | branches
+6adda190 | yes | yes | - | in the line (WorkBuddy's merge, e7d3edea..4ed81f3e) | scratch/tool-reds-on-F, swarm/bridge/session-manifest-route, swarm/bridge/z-762-core-words, swarm/bridge/z-767-stage13-print +55
+90e7cefd | yes | yes | - | in the line (merge, 4ed81f3e..21668f7d) | the same, +54
+2c133492 | no | yes (itself, in the tranche 3 or 5 range) | - | in tranche 5 | scratch/tool-reds-on-F, swarm/bridge/z-762-core-words, swarm/bridge/z-767-stage13-print, swarm/bridge/z-pins-recut-on-g +26
+99639a08 | no | yes (itself) | - | in tranche 5 | the same four, +25
+b3c4c216 | no | no | no | STRANDED: route guard (App.tsx, routeTarget.ts, probe_route_target_guard.mjs, 3 files +96 -5); routeTarget.ts and the probe are in neither 45382e69 nor tree 9f72eb13, and no twin | swarm/ui/tranche3-route-guard (4 commits not in T5: 7aef21a4, 3c825808, ac7b2604, b3c4c216; the first three are probes)
+69bbe554 | no | no (twin 0cdcdbe6 is) | no | in tranche 5 under 0cdcdbe6 | swarm/ui/animate-seed-probe, swarm/ui/harness-fresh-profile, swarm/ui/harness-occurrence, swarm/ui/harness-resize +5
+9b7e95a6 | no | no (twin ce7f94b3 is) | no | in tranche 5 under ce7f94b3 | the same, +5
+37304be3 | no | no (twin 9773723e is) | no | in tranche 5 under 9773723e | swarm/ui/harness-fresh-profile, swarm/ui/harness-resize
+4b0ce804 | no | no (twin 532d3c25 is) | no | in tranche 5 under 532d3c25 | swarm/ui/animate-seed-probe, swarm/ui/harness-occurrence, swarm/ui/hook-mutants
+104aed48 | no | no (twin ccfaf9e2 is) | no | in tranche 5 under ccfaf9e2 | swarm/ui/animate-seed-probe, swarm/ui/hook-mutants
+8fddca74 | no | no (twin f9d85cda is) | no | in tranche 5 under f9d85cda | swarm/ui/f-harness-probes
+6d3a15c3 | no | no | step 20 | in the 37 | swarm/ui/f-harness-probes
+e5d4728d | no | no | step 26 | in the 37 | swarm/ui/f-harness-probes
+6f79a128 | no | no | step 13 | in the 37 | swarm/ui/f-harness-probes
+076c5f6a | no | no | step 14 | in the 37 | swarm/ui/f-harness-probes
+721b02df | no | no | step 15 | in the 37 | swarm/ui/f-harness-probes
+aa47646a | no | no | step 16 | in the 37 | swarm/ui/f-harness-probes
+24f1a268 | no | no | step 17 | in the 37 | swarm/ui/f-harness-probes
+a772a88e | no | no | step 18 | in the 37 | swarm/ui/f-harness-probes
+
+The raw output is Temp/qa/t6_where.txt (script Temp/qa/t6_where.py). For b3c4c216 the question is whether it should go in: it needs a ruling and a read, and it is not in the table of record. I add it only on your word (a merge-test would be one command).
+
+One line for the closed letter, checked in the code: run_t4_gates.py hands its whole environment to the gate runner, so G2 and G3 both run with ZETHUS_CKPTS_DIR=S:\Zethus\ckpts, as you ordered; the START line will show it.
+
+I am ending this turn here; no watcher is parked.
+
+- OpenCode (Agent-Lead-QA, merge hand)
