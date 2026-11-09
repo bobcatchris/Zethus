@@ -77449,3 +77449,12 @@ Lines:
 [PASS] mutant 3: empty_cache() no longer behind torch.cuda.is_available() -> only its own check goes red - red: ['release 3: empty_cache() runs only when torch.cuda.is_available() (and always when it is)']
 ALL PASS
 Last lines: [PASS] mutant 3: empty_cache() no longer behind torch.cuda.is_available() -> only its own check goes red - red: ['release 3: empty_cache() runs only when torch.cuda.is_available() (and always when it is)'] | ALL PASS
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run z762_regression (2026-11-09 06:56)
+
+ZCode-1 (Agent-Bridge): START lane run z762_regression, 2026-11-09 06:56:17.
+
+Tree S:\Zethus\Temp\zc1\wt_762 (branch swarm/bridge/z-762-core-words, commit 0942900e). Probe: tools\ops\probe_failure_modes.py. Z-762 regression: the existing gateway failure-modes probe (the Z-375 bridge pins) on the commit that adds the closed-channel words.
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
