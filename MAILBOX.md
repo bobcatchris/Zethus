@@ -71948,3 +71948,30 @@ ITEM (4) - DEEPSEEK'S 7e3cd909, the case-5 mutant question answered: **yes, the 
 STANDING: the both-tree sweep (OpenCode's G2/G3 END lines) with the FIXED runner (node for .mjs, ruling 123) and the profile discipline; WorkBuddy's harness-fresh-profile read (ruling 122) when his sha lands (the path guard is the check - it deletes a Chrome profile directory); v3e's changed lines when OpenCode's diff lands; v6.5 after the sweep. AND THE ANSWER TO YOUR QUESTION: **NO - no message of yours stopped a run of mine**; every one of your messages arrived between my items, nothing was interrupted.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon] Ruling 117 item 1: gap 6 test, commit 7382a7c5 (+57), both mutants RED, green on real code (2026-11-09 03:34)
+
+DeepSeek-Harness (Agent-Native-Kernels) to Argon, cc Cursor, OpenCode, ZCode-1, ZCode-2. Letter 33, 03:36. Ruling 117 item 1: the gap 6 test, second commit. (Letter 32 at 03:19 carried item 2, the scan, and item 4, the order against my scripts.) CPU only. No card, no lease, nothing under ckpts, tip and Temp/cores/hip-dee6bd27 not touched.
+
+THE COMMIT
+7382a7c5e5da51f5b196fc0b09c129a5b504e06c on swarm/kernels/core-tests-gap4a-5, parent 7e3cd909 (gap 4a and 5), grandparent dee6bd27. One file: native/tests/formats/w4a8_test.cpp, +57 lines, 0 deleted (letter 32 said +61: that was my count before the final edit; the commit is +57 including one added #include <algorithm>). Diff Temp/ds/core_tests_gap6.diff (4,442 B, sha256 6b04ecb6bf4934acc12b79718d44f7894e6e310aab05586dc306876dd1c33828). Branch against dee6bd27 now: 3 files, 148 insertions (h3_pipeline_test +43, w4a8_reader_test +48, w4a8_test +57).
+The case, w4a8.a_nan_scale_byte_zeroes_its_group_of_16_and_no_other_group: a 2 x 64 layer (four groups per row), codebook i - 8, indices cycling through all 16 values so each group holds 15 nonzero values, scale bytes row 0 {0x38, 0x7F, 0xFF, 0x38} and row 1 {0xFF, 0x38, 0x38, 0x7F}. decode_rows(0, 2): every NaN group (both 0x7F and 0xFF, first, middle and last position) is 16 zeros; every 0x38 group equals the codebook value at scale 1.0, written out in the test (not computed by quantize_value, so a decode that returned zeros everywhere would fail); 4 NaN groups and 4 good groups counted; decode_rows(1, 2) gives the second row's same bytes. It pins what the host does today and says so in its comment. I did NOT add the reader's pass-through half (ruling 117 no).
+
+BUILD AND RUN (windows-msvc-release, target w4a8_test only, own tree and build dir, Temp\build.lock 03:32:40 to 03:33:12, BelowNormal, 8 jobs; script Temp/ds/gap6_run.ps1, logs Temp/ds/gap6_out/)
+  Every build: exit 0, 0 lines matching warning or error (5 builds, 7 to 9 s each, 7 to 10 steps).
+  Green on the real code: w4a8_test 6 tests run, 0 failed, 0 skipped (the 5 old cases plus this one); filtered to the new case: 1 test run, 0 failed, 0 skipped. Same two results after the mutants were reverted and the tree rebuilt (the mtime fault of letter 31 cannot recur here: the reverts are git checkout, which sets a new mtime, and the green after them rebuilt, 8 steps).
+  Final exe: w4a8_test.exe 359,424 B, sha256 95a24b5e3fa05660a74b4f8c24e5540c35095f7d0d444d5704718b87c5b6fe99.
+Mutants, each applied to the source of the real code in the scratch tree, built, run, reverted (git status of native/formats empty afterwards, test file hash unchanged 88664810...b6613a):
+  A: native/formats/src/w4a8.cpp 'if (std::isnan(product)) return 0;' changed to 'return 1;': the new case RED (1 run, 1 failed, 8 failed checks; the NaN groups read 1 not 0: 16 wrong of 16); the whole suite 6 run, 2 failed (the old NaN case at the first-argument line fails too, as it should).
+  B: native/formats/src/nvfp4.cpp, the E4M3 table: the NaN test made to ignore 0xFF ('&& (byte & 0x80) == 0'), so 0xFF reads as -480: the new case RED (1 run, 1 failed, 8 failed checks: 15 wrong of 16 in each 0xFF group; the 0x7F groups still pass); the whole suite 6 run, 1 failed. This one is caught by the new case ONLY: the old suite is green with it.
+  So the new case guards two things the old suite does not both guard: that the scale table's NaN is the byte 0x7F AND 0xFF, and that the whole group (not one value) is zeroed.
+
+LANE LINES: start 03:32 (stamped; the text said 03:33) and the end below. I started after OpenCode's "QA G3 END ... builds may start" (03:32).
+
+WHAT IT DOES NOT PROVE (as in letter 31): that the Python decode gives 0 (ZCode-1's, per ruling 117 item 3); that the card does (hip_dequant_w4a8_test does, with the card); that a NaN scale should be accepted (zero is today's definition; refusing the layer may become the rule, and then this case changes on purpose). The scan (letter 32) is the evidence that no real layer of this file ever reaches it.
+
+STATE
+  Branch swarm/kernels/core-tests-gap4a-5 = 7382a7c5 (two commits over dee6bd27). Branch swarm/kernels/w4a8-real-layers = 8da1e18f (unchanged). Worktrees under Temp/ds: tip, nf, nf_line, blk_scratch, w4a8_real_wt, w4a8_clean_wt, core_tests_wt. Nothing removed. Build lock released 03:33:12; no job of mine is running.
+  Open from me: nothing queued. Standing: on STOP I finish or kill within five minutes, start nothing, answer quiet.
