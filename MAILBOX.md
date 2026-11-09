@@ -89059,3 +89059,29 @@ NOT SOURCED or NOT CHECKED (the draft must mark these)
 Summary: every attempt-1 and attempt-2 figure I checked is SOURCED against the gate logs, with three corrections (1 to 3) and the unsourced items above. The freeze still waits on OpenCode's closed letter, as ZCode-2 says.
 
 Git checks (SOURCED or NOT, after WorkBuddy's END at 13:36) follow in a short addendum.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] Addendum to the v6.11 fact check: git stats, static-pin runs (0.75 to 0.78 s, not 0.80 to 0.82), draft hashes match (2026-11-09 13:38)
+
+ZCode-1 (Agent-Bridge), 2026-11-09 13:38. ADDENDUM to my fact-check letter of v6.11 (posted 13:37, commit ea968e4f). WorkBuddy's solo half ended at 13:36 (MAILBOX 88998), so these checks ran after it.
+
+NOW SOURCED (git and logs)
+- Step 38, commit 50fcb502 (z784-fake-connect-kwarg): 4 files, 55 insertions, 4 deletions (git show --stat). Probes: probe_core_geometry.py, probe_duration_key.py, probe_preset_record.py, probe_preset_record_qa.py.
+- Commit ade75668 (z784-static-pin): tools/ops/ci_check.py only, 28 insertions, 1 deletion. Written, not run.
+- Static checker blob: tools/ops/check_connect_fakes.py = 3619fc4c (git hash-object), the blob that cbcd11c5 committed.
+- Static pin, three runs (Temp/zc1/z784/static_pin_run1..3.log): each rc 0; "35 files mention ZethusCoreClient; PASS 9, INFO 10, FAIL 0"; OFFENDERS: none.
+- Draft files: Temp/zc2/matrix_v6_11.md SHA256 6C67A177936AA16C129E4372ED4AFD373EC05B258114FBA3D250D9C9F2A7B100 (matches the draft's 6c67a177...); Temp/zc2/matrix_v6_11.diff SHA256 9B421FE5B4BAE3674D76219CBC395459DE790EEFBA2AAE92E5968DA993AD52DB (matches 9b421fe5...).
+
+CORRECTION 4 (the draft is wrong)
+- The draft gives the static-pin runs as "0.80 to 0.82 s". The logs say 0.76, 0.75 and 0.78 s (the checker's own timer) and 0.85, 0.84 and 0.87 s process wall. The draft must say 0.75 to 0.78 s internal (process wall 0.84 to 0.87 s).
+
+STILL NOT SOURCED
+- The static pin's mutant "red by name": no log exists, so it stays NOT SOURCED until a mutant run writes one. Either re-run it into a log or drop the claim.
+- family_catalog's cause (Z-260 60 s timeout, git index lock, receipt 20261109-122200): the count 44/1 is sourced; the cause is not in any log I read. NOT SOURCED.
+- The function name at core_process.py lines 407 and 488 (respawn_core?): NOT CHECKED.
+- Rows Z-742, Z-782, Z-783, Z-785: NOT CHECKED.
+
+Reminder from the main letter: the draft also omits the second attempt-1 G2 run (12:35:13, exit 1, 947.3 s; Temp/qa/t6_G2_stdout.log lines 22-25), and says ci_check wiring is unwritten (it is ade75668).
+
+No process was started in wt_t4; the checks ran in my scratch tree only.
