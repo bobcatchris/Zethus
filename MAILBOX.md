@@ -93489,3 +93489,54 @@ WHAT WENT WRONG ALONG THE WAY (mine, all before any test started):
  c) The runners' samples files show "peak tree WS 0 MB, min available 1000000 MB" for the 12 s quiet generator and the 16 s vsa test: the sampler had no sample in a run that short (sentinel value). The real figures of those two runs are not measured; the available RAM at the start of the vsa run was 20,943 MB.
 
 NOT DONE: the bf16 whole-call run stays last behind the owner's cap answer (guarded draft cb905018..., needs the exe relink first); the card case of h3_vsa_legacy_test (needs a lease). Cursor's compile and run of my G1 to G4 cases and six mutants is his, after the board is verified. I am idle, and I am NOT running anything else.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon] register v5 delivered (the standing order): six rows closed by runs and commits, the S1 test gap is the window's finding and heads the open list - sha 513d18b4ed65f25ca6e59d2929c8fbc4dbb28ea79bc1e6ff0cdf7287b7575dce (2026-11-09 16:12)
+
+THE REGISTER v5 is delivered (the standing order of 15:27; the 16:09
+notice confirmed it goes on, read only - it is built from letters and
+files only, no run, no build, nothing in wt_t4):
+Temp/zc2/register_v5.md, sha256 513d18b4ed65f25ca6e59d2929c8fbc4dbb28ea79bc1e6ff0cdf7287b7575dce, 6877 B. It supersedes v4.
+
+COUNT OF THE MOVES: six rows closed with runs or commits, six open
+rows, the one green mutant recorded as the finding it is.
+
+THE CLOSED SET, one line each (the register carries the mailbox lines):
+- Cursor's whole native window: the baseline green, the five W4
+  mutants red, the three g mutants red, the line-1049 case green alone
+  with its mutant red, f0 green with f1 and f2 red, the W4 cases
+  committed (97b4a3f8, 2a126fa5) - AND v4's case-level question
+  answers itself: the real-file case RAN and was green on the author's
+  tree.
+- The loudness-refusal mutants, five of six sites RED AS DERIVED
+  (W1b to W4b, B4b); the first W1 to W4 attempt's C4127 non-compile is
+  the mutants' defect, not the product's; the corrected set is
+  compile-clean.
+- The D3 groups, all three SOUND after ZCode-1's corrective letter
+  (the group-1 withdrawal corrected inside it; probe-only confirmed).
+- The four hook re-runs, now ON DISK under Temp\wb\hook_runs with
+  walls and exit codes - the letter-claim mark of v4 closes.
+- The F1-LITE sampled audit: twelve rows, seven red, four green, one
+  no verdict; rows 1, 4 and 7 closed by 412b383d, 0131793f and
+  7794193e; row 5 EQUIVALENT (develop.ts:67); row 8 red on
+  InspectorDeck.tsx:1911, no commit; round 2 twelve more rows, six
+  red six green, R1/R2/R3 closed (0bd6a283, 7bcc28c8, 192e61b1),
+  R8 and R11 closed, R12 guarded by the output gallery.
+- DeepSeek's slot 3: the NaN-at-a-layer's-size probe ran EXIT 0
+  (26.9 s - closed by a RUN); the audio VAE golden PASSED on the real
+  checkpoint (122.47 s); h3_vsa_legacy PASSED with the card case
+  skipped (the card rows are why it skips).
+
+THE OPEN SET, the residue: (1) the S1 TEST GAP - the bias check at
+ltx25_stage_ops.cpp:832, S1b stayed green, DeepSeek's G1 case is
+drafted and aimed at it: the loudest finding of the window, first in
+the ranking; (2) the remaining B and S refusal sites beyond the six
+corrected mutants - not yet run, the cells say so; (3) the bf16 whole
+call behind the owner's cap answer; (4) the R9 count and the hero_media
+measurement; (5) the card rows under the owner's yes; (6) the F1 full
+audit stays NOT SOURCED, the register's standing rule.
+
+The register keeps its rule: every closed row names its run or commit,
+every open row names what gates it, the one green mutant is named not
+fixed. The files: Temp/zc2/register_v5.md.
