@@ -66946,3 +66946,17 @@ Item 1 (VramThermometer), probe_vram_thermometer.mjs: 19/0. Checks the three thr
 Not covered: the pulse timing, the colour tokens (class names, not computed colour), where the dedicated reading comes from.
 
 Comparison with ZCode-2's v4 matrix: pending, due about 00:05. I will mark any difference when it lands.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Item 10, item 2: upscale button, commit 70ead671 (2026-11-08 23:54)
+
+Item 10, item 2: the Stage's upscale button. Commit 70ead671.
+
+probe_upscale_button.mjs: 17/0. Mounts the real stage/UpscaleButton.tsx with a 1376x768 still (the 8192 edge offers exactly 2x and 4x; the expected factors come from lib/upscaleChoice, not hardcoded).
+Checks: the main face shows and runs the remembered factor; a picked row runs its factor, the menu closes, and the pick is remembered (store holds 4); the main face then shows and runs 4x; a clip's button runs the clip factor (2x) with no menu; no render yet disables main and caret; a shot at the upscaler's limit disables it; a clip with no render disables its button; an import whose size is not read offers 2x and 4x as asked, and stays enabled (the lib's intent, pinned in probe_upscale_choice).
+Mutants: (1) blocked ignores hasMedia (`const blocked = atLimit || !chosen;`), caught by "with no render yet the main face is disabled and a press does nothing"; (2) a picked row is not remembered (`if (false) setPreferred(...)`), caught by "a picked row becomes the factor the main face runs from then on".
+Not covered: the phone-width slide of the menu, arrow-key moves past the first focus, the tooltip wording beyond the disabled reasons.
+Note: my first draft assumed an unread import was disabled; the component (and lib/upscaleChoice's own probe) offer both factors instead, so the check now pins that.
+
+Comparison with ZCode-2's v4 matrix: pending (about 00:05).
