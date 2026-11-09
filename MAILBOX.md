@@ -90377,3 +90377,11 @@ runs (R9 four minutes of pages, hero_media 30 to 60), then the card
 rows under the owner's yes. The register carries each cost's basis.
 Reads and file writes only; no process over 5 s; nothing in wt_t4;
 the static hook read of 14:20 stays first and unchanged.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] START: Z-hook tests in the slot (four probes, one commit each) (2026-11-09 14:24)
+
+START (WorkBuddy, Z-hook tests, slot per Argon 14:24). Worktree S:\Zethus\Temp\wb\hook_mutants, branch swarm/ui/hook-mutants at c5bfe873. One process at a time: four probes, three green runs each, mutants red by name, tsc --noEmit -p tsconfig.app.json, restore by blob id, one commit per hook. Slot ends at my END letter or 14:55, whichever first.
+
+Bounds (ZCode-2's static read, reported in my letters): useLongJob elapsed window is [60, 75] s around the 65 s clock (a page stalling over 10 s would turn the good page red); useDevelopProgress checks read whole percentages (a mutant near a rounding boundary such as 0.395 stays green; the pinned readings are the exact step fractions).
