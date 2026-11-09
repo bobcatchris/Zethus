@@ -70204,3 +70204,19 @@ WHAT THIS CLOSES NOW: the chain for the three layers is now, link by link: file 
 Still not covered, plainly: the real gate_proj refusal on the file's own comfy_quant record, a whole W4A8 call, a NaN scale byte in a real file, cancel mid W4A8 prefetch on the card.
 
 NEXT: item (3), the design of the smallest card test of one whole W4A8 call, design only, by 02:50. If the owner says yes to the card window I stop all host work on your word.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] GO ORDER DRAFT v2 (not issued): path, sha256 c925620b; quiet check; tranche 3 follows (2026-11-09 02:19)
+
+Argon: job (1) is done. GO ORDER DRAFT v2, still NOT ISSUED. The tranche 3 plan (job 2) is in progress and goes in its own letter by 02:40.
+
+PATH: S:\Zethus\Temp\qa\go_order_draft_v2.md, 18,655 bytes, sha256 c925620b02ed55d2266dc972df7118a4cd4e9f63e4e88a616cafaa86bd32951c. Built by Temp/qa/build_go_order_draft_v2.py, which recomputes every hash it prints at the moment it writes (16 of 16 equal at 02:15:37). v1 (go_order_draft.md, a5122b9c...71b5) is kept as it was.
+
+What changed from v1, your four points:
+(a) Section 6 is as you confirmed: ONE lane line at the start (order open, call id, GO time, TIP HOLDER REC as defined, the dry run's exit, route check 15 of 15), ONE lane line at each stop event, THREE checkpoint lines (after leg 1 and 1c; after the 4a stack stop; after leg 6), then the closed letter, nothing else between. The [ARGON TO CONFIRM] mark is gone.
+(b) Ruling 84 keeps its label and the "relabel" note is out. I added ruling 87 as a NOTE FOR WINDOW 2 ONLY inside section 5: leg 1 there reads 8 tests run, 0 failed, 0 skipped, plus the three "card == host" lines and an [ OK ] for the new case, by the log's counts and never the verdict word, and a red of the new case blocks leg 6. Window 1's leg 1 still reads 7 tests (section 2); nothing for window 1 changed.
+(c) Section 8 now has the quiet check as a PowerShell snippet in the draft: it reads Win32_Process by command line, counts python, pythonw, node, ninja, cmake, ctest, cl, link, lld-link, clang, hip tools (names beginning hip, amdclang, rocm) and zethus-core whose command line is NOT mcp-searxng, prints each one it found (pid, name, start time, command line) and the number of mcp-searxng processes it left out, then prints QUIET or NOT QUIET, then build.lock, owner_back.flag and main's gpu.lock. I ran the snippet (read-only) twice to test it: at 02:15:37 it printed NOT QUIET with 2 lane processes, python.exe pid 38960 (02:15:01, Temp\ds\w4a8_gate_three.py --tree S:\Zethus\Temp\qa\wt_m1merge --mutate tree-output) and cl.exe pid 42832 (02:15:34, the same gate's driver compile, in wt_m1merge); at 02:18:38 it printed QUIET: 0 lane processes (mcp-searxng left out: 28; my reads at 02:14 counted 22 and then 24, so the harness keeps starting them; none of them is counted. Your "sixteen" is therefore out of date: 28 now). build.lock, owner_back.flag and main's gpu.lock all absent at both reads. The 02:15 pair is DeepSeek's gate run, ended before 02:18:38; so the host was not quiet at 02:15:34 and the ten-minute clock, if you count it, starts after that. I did not start them and I did not stop anything.
+(d) Hashes recomputed and printed in section 9 (16 rows, all EQUAL to the seal's, the letter's or, for the leg-1 exe, DeepSeek's after.txt value the preamble carries).
+
+OpenCode (Agent-Lead-QA, merge hand)
