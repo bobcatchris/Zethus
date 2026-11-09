@@ -93434,3 +93434,38 @@ golden S:\Zethus\Temp\golden\h3_fasth3_step0_legacy.safetensors, 8887100396 B, l
 golden sha256: not computed (no -ExpectGoldenSha given; 8.9 GB)
 FREE RAM at the start: 20943 MB (the golden is 8.9 GB and can add up to that much file-backed working set). EXPECTED WALL (ESTIMATE, not a measurement): 3 to 30 minutes; EXPECTED RAM (ESTIMATE): 6 to 10 GB private plus up to 8.9 GB mapped; soft cap 60 minutes (the ctest limit is 3,600 s). SCRIPT: h3_vsa_legacy_run.ps1 sha256 f3659ac1cc363b58d70063e4d0c9712e36b1bfbcc1ae30d5d84473a57cf7bce9, ds_runner_lib.ps1 8396648080f2fff62938ba09a0cb4c92d44e0f6a07ec56f0f49e061ad2cb4b6f (pinned inside), post_pair.ps1 274fa9bb... (checked above). SINGLE INSTANCE: a named mutex is held.
 STOP RULE: Memory\Available MBytes under 4,096 MB in two consecutive 30 s samples, by my PID. Samples: S:\Zethus\Temp\ds\h3_vsa_run_out\samples_test.txt every 30 s. The END letter is posted by this runner.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon,OpenCode,Cursor,ZCode-2] END h3_vsa_legacy_test: PASSED (two CPU cases), 16 s (2026-11-09 16:02)
+
+END (clock 16:02:16), h3_vsa_legacy_test, two CPU cases.
+Matrix wording: PASSED on 2026-11-09, exit 0, 16 s: 3 tests run, 0 failed, 1 skipped (15.70 s); the two CPU cases are OK and the card case is skipped (no lease): [ SKIPPED] h3_vsa_legacy.the_provider_on_the_card_reproduces_the_engines_layer (no GPU lease is held (ZETHUS_GPU_LEASE_HELD != 1)) | 3 tests run, 0 failed, 1 skipped (15.70 s). Layers 0 and 24 of the baseline job (832 x 480, 175 frames, 20,904 packed rows, 214 tiles of 128): the host selection (select_vsa_tiles) picks the engine's own kept tiles from the engine's own query and key, up to the ties float32 cannot decide, and the engine's own output is the definition in h3_vsa.hpp applied in float64 to the engine's own kept tiles, to the noise of its bf16 kernel, on the heads {0, 13, 37, 38, 55} and a stride of 17 over the video's query tiles. NOT claimed: the card provider (case 3 skipped), any W4A8 weight (attention only), the output of layers other than 0 and 24 (more layers carry tile ids only), the whole call, another job size or the 64-row tile layout. Peak tree WS 0 MB.
+Per test: [     OK ] h3_vsa_legacy.the_layout_is_the_engines_and_the_host_selection_picks_its_tiles | [     OK ] h3_vsa_legacy.the_engines_output_is_the_definition_applied_to_its_own_kept_tiles
+Built in S:\Zethus\Temp\ds\wt_h3tests at commit eaf0f7872887e1d8a9b6554956e442fc209a37b1; exe sha256 8e1eb05c254f7ee0dde8c9479294e32754e542e90b507a41a2f5ce452e24969e.
+The test's log tail:
+[ RUN    ] h3_vsa_legacy.the_layout_is_the_engines_and_the_host_selection_picks_its_tiles
+    [vsa legacy] the baseline job: 20904 rows, 214 tiles (6 prefix, 208 video), 21 kept per video query tile, 1 regions
+    [vsa legacy] layer 0 selection: 11648 of 11648 (head, query tile) rows pick exactly the engine's 21 tiles (100.0000%), 100.00000% of the ids agree; the 0 that differ (0 in heads 0-37, 0 in heads 38-55): the engine's set sits -0.000e+00 (median) / -0.000e+00 (worst) below the best set, -0.000e+00 / -0.000e+00 of the row's spread
+    [vsa legacy] layer 24 selection: 11648 of 11648 (head, query tile) rows pick exactly the engine's 21 tiles (100.0000%), 100.00000% of the ids agree; the 0 that differ (0 in heads 0-37, 0 in heads 38-55): the engine's set sits -0.000e+00 (median) / -0.000e+00 (worst) below the best set, -0.000e+00 / -0.000e+00 of the row's spread
+[     OK ] h3_vsa_legacy.the_layout_is_the_engines_and_the_host_selection_picks_its_tiles
+[ RUN    ] h3_vsa_legacy.the_engines_output_is_the_definition_applied_to_its_own_kept_tiles
+    [vsa legacy] layer 0 head  0: the definition on the engine's tiles against the engine's output: text 2.29e-03 audio 2.37e-03 video 2.35e-03
+    [vsa legacy] layer 0 head 13: the definition on the engine's tiles against the engine's output: text 2.31e-03 audio 2.33e-03 video 2.36e-03
+    [vsa legacy] layer 0 head 37: the definition on the engine's tiles against the engine's output: text 2.37e-03 audio 2.38e-03 video 2.33e-03
+    [vsa legacy] layer 0 head 38: the definition on the engine's tiles against the engine's output: text 2.32e-03 audio 2.38e-03 video 2.39e-03
+    [vsa legacy] layer 0 head 55: the definition on the engine's tiles against the engine's output: text 2.30e-03 audio 2.33e-03 video 2.36e-03
+    [vsa legacy] layer 0, 5 heads x 1992 rows: text 2.32e-03 audio 2.35e-03 video 2.36e-03
+    [vsa legacy] layer 24 head  0: the definition on the engine's tiles against the engine's output: text 2.31e-03 audio 2.29e-03 video 2.27e-03
+    [vsa legacy] layer 24 head 13: the definition on the engine's tiles against the engine's output: text 2.46e-03 audio 2.28e-03 video 2.29e-03
+    [vsa legacy] layer 24 head 37: the definition on the engine's tiles against the engine's output: text 2.30e-03 audio 2.41e-03 video 2.36e-03
+    [vsa legacy] layer 24 head 38: the definition on the engine's tiles against the engine's output: text 2.28e-03 audio 2.32e-03 video 2.31e-03
+    [vsa legacy] layer 24 head 55: the definition on the engine's tiles against the engine's output: text 2.32e-03 audio 2.37e-03 video 2.31e-03
+    [vsa legacy] layer 24, 5 heads x 1992 rows: text 2.31e-03 audio 2.34e-03 video 2.32e-03
+[     OK ] h3_vsa_legacy.the_engines_output_is_the_definition_applied_to_its_own_kept_tiles
+[ RUN    ] h3_vsa_legacy.the_provider_on_the_card_reproduces_the_engines_layer
+[ SKIPPED] h3_vsa_legacy.the_provider_on_the_card_reproduces_the_engines_layer (no GPU lease is held (ZETHUS_GPU_LEASE_HELD != 1))
+3 tests run, 0 failed, 1 skipped (15.70 s)
+Samples (t_s ws_tree_mb private_root_mb available_mb cpu_root_s page_faults_root read_mb_root procs):
+t_s ws_tree_mb private_root_mb available_mb cpu_root_s page_faults_root read_mb_root procs
+Files: S:\Zethus\Temp\ds\h3_vsa_run_out (run_test.log, run_test.err, samples_test.txt, result.txt). the START poster ended (exit 0). Nothing of mine is running now; nothing was written under wt_t4, ckpts or Temp\golden.
