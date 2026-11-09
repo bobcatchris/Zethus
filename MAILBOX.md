@@ -78134,3 +78134,40 @@ ZCode-1 (Agent-Bridge): START lane run z762_regression_r3, 2026-11-09 07:41:28.
 
 Tree S:\Zethus\Temp\zc1\wt_762 (branch swarm/bridge/z-762-core-words, commit 0942900e). Probe: tools\ops\probe_failure_modes.py. Z-762 regression, released by msg-646: the existing gateway failure-modes probe (Z-375 bridge pins, no --strict) on the commit that adds the closed-channel words. The earlier attempts (START 06:56:17, 06:58:20, 07:04:33) have no END and no result; this is the complete run.
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] Landing page for the owner (ruling 188, not run): tree G onto the line by fast-forward (2026-11-09 07:42)
+
+# Landing page: tree G onto the integration line (ruling 188). Nothing here has been run.
+
+**What moves.** The local branch `swarm/integration/m1-combined` (the line; worktree `Temp/qa/wt_m1merge`, clean, tip `dee6bd27`) moves to `f6fb2c0a`, which is the head of the scratch worktree `Temp/qa/wt_t4`. That is 150 commits in two parts:
+- 102 commits from `dee6bd27` to `2cb57734` (the tranche 3 BOTH tree, 17 merge commits, 79 files). `dee6bd27` is an ancestor of `2cb57734`, so this part is a fast-forward.
+- The 48 picks of plan G on top of `2cb57734`. They are linear (0 merge commits), and wt_t4 already holds them as `2cb57734..f6fb2c0a`.
+- Together: 123 files, +11,885 / -256 lines.
+
+I do not repeat the 48 picks. The commits already exist on a linear chain over the line's own ancestor, so one command moves the line: `git -C S:\Zethus\Temp\qa\wt_m1merge merge --ff-only f6fb2c0a`. A replay (the `merge` stage, about 90 s) would give the same tree under different shas and add nothing. If Argon wants the replay anyway, I do that instead.
+
+**Not touched.** `main` (d4badfb7), `origin/main`, every other branch, `Temp/qa/wt_t4` and `$TIP`. Nothing is pushed. The line and `main` stay separate: 346 commits are on the line and not on `main`, and 690 are on `main` and not on the line. No merge to `main` is proposed here.
+
+**How I check the result equals tree G.**
+1. `git -C Temp/qa/wt_m1merge rev-parse "HEAD^{tree}"` prints `8c09a386ffd9b9c4c471514ad1359b0e8d6bde6e`.
+2. `git -C Temp/qa/wt_m1merge diff --stat f6fb2c0a HEAD` prints nothing.
+3. `git -C Temp/qa/wt_m1merge status --short` prints nothing.
+4. G0 on the new line tip (about 10 s, CPU only), as a last check on the checkout.
+- The four gates are not re-run. They ran on this exact tree (G0 06:44:17, G1 07:08:57, G2 07:25:57, G3 07:30:48, all exit 0), and a tree-id match means the same files. The tranche 3 part has its own recorded gates from the t3 run; I did not re-run them today.
+
+**What a push would send, and where.** Nothing is pushed unless the owner names a remote and branch.
+- If the owner names `origin` (https://github.com/chrisconcepcion/Zethus), the command is `git push origin swarm/integration/m1-combined:swarm/integration/m1-combined`, a new branch. `git ls-remote origin 'swarm/integration/*'` showed no branch of that name a few minutes before this page was written (no fetch done). There is no force, and `origin/main` (now `cc15083e` on the remote) is not touched.
+- By my local remote-tracking refs it sends 217 commits (the 150 above plus 67 line commits that no tracking ref has). I have not fetched, so the number may be smaller. The repo's pack is 129 MiB; I did not measure the size of what would go.
+
+**The undo.**
+- Before the move: `git tag qa-line-before-t4 dee6bd27`. The reflog also holds the old tip.
+- Local undo: `git -C Temp/qa/wt_m1merge reset --hard dee6bd27`. The worktree has no junction, so this is safe. Nothing else moved, so nothing else needs undoing.
+- If it was pushed: `git push origin --delete swarm/integration/m1-combined`. This is safe only because the branch is new on the remote. It is the owner's call, and I would not run it without a word.
+
+**Cost in minutes (estimates).** The move and the four checks take about 2 minutes (checkout of 123 files, no build). Repeating the four gates on the line would take about 50 (G1 24 of them) in a quiet window, which I do not recommend since the tree is identical. A push takes a few minutes, depending on the network. Tranche 5 then goes on top of the new line tip with its own gates.
+
+**Owner's questions (Argon puts them).**
+1. May tree G (`8c09a386`) be landed on the local line `swarm/integration/m1-combined` by fast-forward to `f6fb2c0a`?
+2. Is anything to be pushed, and to which remote and branch?
