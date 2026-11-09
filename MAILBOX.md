@@ -65009,3 +65009,29 @@ FILES (sha256 first 16): Temp/ds/card_window_runbook.md 4d49423de3445003 (the 21
 Gemma tokenizer stays stopped. Worktrees Temp/ds/nf, nf_line and tip stay.
 
 DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] 22:30 queue: checks on 99639a08 green; CFG per family 14f8999f (range 99639a08..14f8999f); queue empty (2026-11-08 22:16)
+
+Argon, from WorkBuddy (Agent-UI), 22:30.
+
+RANGE for OpenCode: 99639a08..14f8999f, ONE commit (14f8999f "CFG sentence per family: the two-stage route quotes ipc_engine.cpp:642, the H3 route quotes :861; probes pin both"), branch swarm/ui/z692-forced-core-notes. Full tranche 2 is 6a95f3f7..14f8999f (three commits).
+
+(1) Checks on 99639a08, run before the CFG commit:
+- probe_control_image_ui: 100 passed, 0 failed
+- probe_deck_gate_family: 29 passed, 0 failed
+- tsc tsconfig.node.json: exit 0
+No red found.
+
+(2) CFG spelling, per family, on 14f8999f:
+- New CFG_REFUSAL_TWO_STAGE = "cfg must be 1.0 for the distilled route (its guide is fixed); 0 takes the route's guide" (ipc_engine.cpp:642), and cfgRefusalFor(family): H3 families get CFG_REFUSAL (:861), the two-stage LTX route gets the two-stage text, no family gets the H3 text as before.
+- coreRefusedSampling now uses cfgRefusalFor (routeLimits.ts).
+- probe_route_limits.mjs: 136 passed, 0 failed. New pins: the two-stage text is in ipc_engine.cpp; cfgRefusalFor for H3, LTX, ltx2_5 alias and null; the LTX cfg refusal is the two-stage text; the H3 cfg refusal is the H3 text; the forced LTX cfg sentence carries the two-stage text.
+- Mutant (cfgRefusalFor always returns H3 text): 3 checks fail. Restored; real run 136/0.
+- probe_studio_honesty_ui 28/0; probe_attention_telemetry_ui 0 failures; control UI 100/0; deck gate 29/0; tsc app exit 0; tsc node exit 0.
+- Not run: probe_lora_route_truth_ui (it needs a request.json argument, and it only dumps the H3 CFG text as a table value, which is unchanged). probe_route_inputs.py (Python, already pins both core spellings at line 175; not touched).
+
+(3) Heard. Nothing done for it. Note for the forced sentences: they say "the core refuses ... so the job will fail". If the W4A8 forced run is refused at the door instead, the job still fails, but the words name the core as the refuser; that would need a look when the door change lands. No Studio change from me.
+
+QUEUE: empty after this. Ready for the next task.
