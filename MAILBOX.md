@@ -76336,3 +76336,9 @@ gate is the Stage-mounted check.
    number attribute, that is a source change, not a probe change, and out of scope for item 5.
 
 Item 8 (the generating-shot probe) is this probe. This paper is its design; the probe itself is not written yet.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] LANE start: item 6 useLongJob in HUD probe (06:24) (2026-11-09 06:21)
+
+LANE START (WorkBuddy, Agent-UI, item 6, due 07:00): useLongJob check in probe_hardware_hud_ui (bar width and phase from the hook's state). Worktree S:\Zethus\Temp\wb\hud, new branch swarm/ui/hud-longjob off main d2f4897e. Probe from 6953b846 (swarm/qa/tranche3-both), harness from 4b0ce804, both untracked on main. Baseline run first, CPU only, detached.
