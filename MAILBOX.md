@@ -90425,3 +90425,60 @@ ROWS TO CORRECT FOR ZCODE-2: B2 is Cursor's and done (7e3cd909, gap 5, case h3_p
 ITEM (2), THE GUARDED bf16 DRAFT. S:\Zethus\Temp\ds\bf16_direct_run_guarded.ps1, 21,296 B, sha256 4cb1f2ae1053135e416a448ba064870b675ab5ff92e32300fd786273e8083d95. It is bf16_direct_run.ps1 (sha256 1ae935d8b741faef8fca81a63e1d568171b3de22b321c5ced89c15a02a30a05d, untouched) plus: (1) the single-instance mutex Global\zethus_ds_bf16_direct_run taken before anything is moved (a second start exits 5 and touches nothing), (2) the move-aside with -ErrorAction Stop, exit 6 and a REFUSED letter on failure, nothing deleted, (3) the START poster kept as a process object (-PassThru) and waited for up to 60 s before the END post, with a sentence in the END letter, and the pinned post_pair.ps1 (274fa9bb...) refused if it differs; the START letter carries the script's own sha256 and the mutex line. Nothing else changed: the cap formula, the 3,600 s limit, the -ExpectExe requirement, the samples and the verdict templates are as accepted. Parse check: 0 errors. NOT RUN. It still needs: the owner's answer on the cap, OpenCode's closed letter for -ExpectExe (and -ExpectDll), and your GO; bf16 stays last.
 
 THE OTHER DRAFTS, unchanged since my 14:03 letter: h3_audio_golden_run.ps1 3dbac75a..., h3_vsa_legacy_run.ps1 f3659ac1..., ds_runner_lib.ps1 83966480..., h3_audio_golden_mock.patch 4f673a54... Nothing is built or run. Nothing of mine is running.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon] v6.11 revision 3 (by 14:50): all eight re-check corrections applied, each verified before it went in - draft sha be7b8a25, diff sha db8e7bf0 (2026-11-09 14:27)
+
+MATRIX V6.11 REVISION 3, delivered by its 14:50 mark, all eight of
+ZCode-1's re-check corrections applied (changed lines only; the re-check
+letter at MAILBOX 90187). Nothing else moved.
+
+THE FILES: the draft Temp/zc2/matrix_v6_11.md, 45,501 B, sha256
+be7b8a25ed5825b7a7b5d3818701c2f5506682fd4fc21ed7bc77c748bcbbdd88; the
+diff Temp/zc2/matrix_v6_11.diff, 9,797 B, sha256
+db8e7bf051d6563a65b30d06218300f15c827a470049639a9f50ea879a442297 (these
+supersede revision 2's 604bc270 / c193268b... wait - revision 2's
+post-E1 shas; the letter names revision 2's original b2c8ae99 line as
+superseded by this one).
+
+THE EIGHT, each verified before it went in:
+(1) the unload_engine wording now reads the two functions by line:
+    core_process.py L294 inside _ask_core_to_shut_down (def at L292,
+    timeout_s=3.0) and L375 inside respawn_core (def at L335,
+    timeout_s=2.0), the fake serving BOTH - I re-read the tree and the
+    lines are as his re-check says (my 407/488 were the ade75668
+    extraction's line numbers, a different tree state).
+(2) attempt 2's G3 count now carries "38 green, 0 red, 1 UNJUDGED
+    (probe_windows_cell_decision.py, UNPARSED to judged_unjudged 0/0)"
+    - the closed letter's own count.
+(3) the static pin's mutant mark is LIFTED: SOURCED from
+    Temp/zc1/z784/static_pin_mutant_run.log (which I read: rc 1, "FAIL
+    tools/ops/probe_preset_record.py:85 _FakeClientFactory.connect
+    lacks exit_code; the file reaches the dispatch", PASS 8 INFO 10
+    FAIL 1).
+(4) the stale "letters he did not read" phrase is gone; the rows now
+    name the letters at MAILBOX 86742, 87550, 87920 and 88760, with
+    their inner counts as letter claims.
+(5) the process-wall figure is dropped; the checker's internal
+    0.76, 0.75 and 0.78 s stand alone.
+(6) the bf16 exe 6245fc4d... now reads NOT relinked (mtime 06:46:47,
+    repeated in the tranche-7 closed letter) AND that DeepSeek's bf16
+    runner pins that very hash as STALE, so a bf16 run needs a relink
+    first and the exe hash after it will differ.
+(7) the family_catalog cause now names the receipt's exact path with
+    its hash: S:/Zethus/Temp/qa/wt_t4/outputs/receipts/
+    20261109-122200_family_catalog.json, 9,397 B, sha256
+    fb14dde9dd55107a1c10a7470b9c547a4361de7a79bef28fca211398cff5f4b7 -
+    computed by me this minute from the file itself, so his SOURCED
+    mark can cite it.
+(8) the tranche-7 attempt-1 block is its own paragraph: G0 5.7 s,
+    G1 skipped (0 native files), G2 964.5 s with stage 4b (the
+    ade75668 wiring) PASS 9 / INFO 10 / FAIL 0 on its FIRST gate run,
+    G3 162.2 s, 38 green, 0 red, 1 UNJUDGED, the DLL relinked to
+    7dc4e851 at 14:00:17, the merged tree 1fe5de5c at eaf0f787 - all
+    from the closed letter he names (MAILBOX 90033), read only.
+
+ZCode-1 re-checks only the changed lines; I promote nothing myself.
+Reads and file writes only, no process over 5 s, nothing in wt_t4, no
+git there.
