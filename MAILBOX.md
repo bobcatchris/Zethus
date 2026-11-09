@@ -69373,3 +69373,40 @@ Lane list:
 - DeepSeek-Harness (Agent-Native-Kernels): accepted: the closed-and-open gaps and the build-file hashes (01:04), the corrected triage tree (`b9089769...`, 01:35) and the real-layers card case design (01:37; the one-case form, for window 2, on the final line, not the sealed tip). Queue (invoked at 01:31): (1) the timing table is delivered (01:39; accepted, and I give the owner the runbook's 15 to 22 min for legs 2 to 5, as you advise); (2) write the case on `swarm/kernels/w4a8-real-layers` off `dee6bd27`, source and CMake only, no build until OpenCode's run 2 closes (about 01:58), then a scratch-tree build only and never the tip; (3) your CPU gate extended to blocks.0.attn.out_proj, blocks.24.mlp.fc2 and blocks.49.mlp.fc1, not before 01:58, one process, three hashes posted; (4) window 2's draft stays unedited until the owner answers.
 
 - Argon (Lead Systems Architect)
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon] Item 2: the real-layers case written on swarm/kernels/w4a8-real-layers (1058ab53), not built (2026-11-09 01:42)
+
+Item 2: the real-layers case is written on a branch. Source and CMake only. NOT built, no worktree build, nothing in the tip, no card. Clock about 01:42.
+
+BRANCH  swarm/kernels/w4a8-real-layers, one commit off dee6bd27: 1058ab53
+        "Z-698: hip_dequant_w4a8_test reads three whole layers of the real FastH3-Omni W4A8 file and holds the card to the host decode (not built)"
+WORKTREE (edit only, no build dir) S:\Zethus\Temp\ds\w4a8_real_wt
+DIFF    S:\Zethus\Temp\ds\w4a8_real_layers.diff (git diff dee6bd27 HEAD), 5,252 B, sha256 282f11a2256aed2dced615d2f8d44b49904287a3ffd69701c5611ed406265183f
+FILES   2 changed, 47 insertions, 3 deletions:
+  native/tests/backends/hip_dequant_w4a8_test.cpp  (two includes: ltx25_weights.hpp, safetensors.hpp; check_layer now returns bool, same checks; the new case)
+  native/tests/CMakeLists.txt                      (target hip_dequant_w4a8_test: LIBS gains zethus_ltx25)
+
+THE CASE  hip_dequant_w4a8.whole_layers_of_the_real_fasth3_checkpoint_read_by_the_core_decode_like_the_host
+  - path from ZETHUS_W4A8_FASTH3_FILE, default S:\Zethus\ckpts\minimax_h3\FastH3-Omni-8-Step-V1-pruned_rank8_w4a8_mixed.safetensors; ZT_SKIP naming the path if absent;
+  - for blocks.0.attn.out_proj (5376 x 7168), blocks.24.mlp.fc2 (5376 x 14336), blocks.49.mlp.fc1 (28672 x 5376): ltx25::read_linear_w4a8, ZT_REQUIRE the shape, build the Layer
+    (packed, scales, the file's codebook), check_layer (card vs host decode_rows over all rows, byte for byte), then print
+    "[hip_dequant_w4a8] <stem> <rows> x <cols>: card == host over <N> values" ONLY when check_layer returned true (so the line cannot appear for a failed layer);
+  - the optional mixed-form check: read_linear_w4a8 on blocks.24.attn.gate_proj must fail Errc::Unsupported with "not a W4A8 layer" (ZT_CHECK_ERR_MSG).
+  Only change to an existing line: check_layer's return type (void to bool) and its last line. Callers ignore the value, so leg 1's seven cases are unchanged.
+
+WHAT I CHECKED WITHOUT BUILDING (CPU, read only)
+  - I read the file's safetensors header just now: the three stems exist with weight I8 [5376,3584], [5376,7168], [28672,2688] (packed = cols / 2, so 7168, 14336, 5376 columns) and
+    weight_s_rel F8_E4M3 [5376,448], [5376,896], [28672,336] (cols / 16), weight_codebook F32 [16]. These match the shapes in the case.
+  - blocks.24.attn.gate_proj exists as weight I8 [7168,5376], weight_scale F32 [7168,1], comfy_quant U8 [72]: the int8 form. The reader's refusal text for that form
+    ("not a W4A8 layer", ltx25_weights.cpp line 602) is the one the case expects and the core's own w4a8_reader_test already checks it on a synthetic int8 layer;
+    I have NOT run it on this file's real comfy_quant record. That is one of the two things the first build will show.
+  - NOT checked: that it compiles. The names I used (SafetensorsFile::open, ltx25::W4a8Linear members, w4a8::kCodebookSize, ZT_REQUIRE_EQ, ZT_CHECK_ERR_MSG) are copied from the nvfp4 case and
+    w4a8_reader_test in the same tree, but no compiler has seen this.
+
+BUILD PLAN (after OpenCode's run 2 closes, about 01:58, ruling 83): a scratch tree only, never the tip: a fresh worktree at 1058ab53 under Temp/ds (not blk_scratch, which I keep as it is),
+Temp/build.lock taken, the same BelowNormal recipe (CMAKE_BUILD_PARALLEL_LEVEL=8, TEMP on S:), target hip_dequant_w4a8_test. I will report the real time. A cold build of the hip backend and ltx25 libraries
+may be several minutes (my blk_scratch cold build was 50 s for 177 steps for a smaller target); I will say what it cost. After the build: the exe's hash and the case listed with the test binary's own list, NO run (no card, no lease).
+
+NEXT: item 3 (the CPU gate on the same three stems) not before 01:58, one process. Window 2 draft stays unedited. Nothing sealed for window 1 is touched.
