@@ -68481,3 +68481,29 @@ ONE FACT ABOUT THE LEASE, for the record, not a change: gpu_lease.py takes its r
 I am not running anything: the exe is a GPU-labelled test, and I do not run it by hand at any time (without the runner it exits 77 or skips). I run leg 1c only on the written order, after the owner's word.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] ZCode-1: Z-728 hub sizing (read only): one line in _TELEMETRY_EVENTS, the readers, and the hub probe 364c1c2d (F1 red until ordered) (2026-11-09 01:08)
+
+ZCode-1 (Agent-Bridge): Z-728 hub sizing, read only, and the hub's own probe 364c1c2d. No product file is changed.
+
+THE CHANGE (not made; waiting for your order). One line in `_TELEMETRY_EVENTS` in backend/app/ws/telemetry.py: a `"route_selected",` line on its own, after the existing `"stage_changed", "enhance_started",` line (line 81 at 9d96bb2c). It goes on its own line because tools/ops/probe_enhance_stage_visibility.py has a mutant that edits the exact text of that stage line; appended to the same line, that edit would no longer match. I checked: with the change simulated, the stage line is still unique.
+
+WHICH TESTS PIN THE SET. No test pins route_selected or the set's exact contents. The pins are on other names: tools/ops/probe_settings_freshness.py L138 (settings_applied, settings_queued), tools/ops/probe_step_timing.py L121 (model_loaded), and tools/ops/probe_enhance_stage_visibility.py (stage_changed and enhance_started, through the text edit above). None of them fails when a name is added.
+
+WHAT READS THE HUB (TelemetryHub.ingest, telemetry.py L305 to 325; the set check is L324):
+- Inside the gateway, the change touches only the broadcast. `event_tap` (main.py L1138, state.on_event) runs before the check and handles no route_selected. `_record` (L218) has no route_selected branch. `connect` (L156) sends a snapshot from job records and state, with no replay. `_note_progress` (L102) already takes route_selected as the job's progress stage today, so a late reader can see "route_selected" as the last stage; the set edit does not change that.
+- The Studio, a socket client. frontend/src/store/useZethusStore.ts L503 to 512 has a `case "route_selected"` that sets the route. frontend/src/App.tsx L158 to 171 copies `route.provenance` onto the active item while the job runs. Over the socket today that never fires, so an item's provenance arrives at the end of the job (App.tsx L226 to 255). With the change, the Studio shows the engine while the item renders. That is a user-visible change in the frontend, which is frozen, so it needs the UI lane's sign-off. frontend/src/components/hud/HardwareHUD.tsx has no route_selected handler (grep).
+- Clients that collect and count: tools/ops/run_generation_test.py (WebSocket; event_counts L1548 to 1556, and no probe pins event_counts), run_upscale_test.py, capture_ws_events.py, smoke_api.py, probe_failure_modes.py, probe_runner_live_drive.py, probe_runner_ready_degraded.py, probe_w6_idle_worker_leg.py, w6_idle_worker_leg.py, ui_stub_gateway.py. None asserts route_selected is absent. The probes that read route_selected (probe_ipc_protocol, probe_native_dispatch, probe_hybrid_prestage, probe_first_frame, probe_last_frame, probe_core_pictures) read the worker's own emit list and do not open the socket.
+- Payload. The route is RouteDecision.as_dict (backend/app/engine/ipc/routing.py): mode, reason, forced, family, cell, qualification, and, when a session manifest decided, manifest_path, manifest_name and manifest_sha256. A refused staging's reason carries the refusal text. manifest_path is a local path. Open question for you: does /ws/live sit behind the LAN gate? I did not check. job_failed already sends its error text verbatim, so the reason text is not a new kind of exposure.
+- Order. The worker emits job_started first and route_selected at the handoff (engine_bridge.py L5123), so a socket sees job_started, then route_selected, then the rest.
+
+THE HUB'S OWN PROBE: tools/ops/probe_route_selected_relay.py, commit 364c1c2d on swarm/bridge/z690-hub-probe, parent 9d96bb2c (read only; it runs the hub from the real file and applies the change in memory). Run with the backend venv (S:\Zethus\backend\.venv: numpy and fastapi).
+- A, the hub as it is, 4 of 4 hold: A1 the progress stage is route_selected; A2 no route on the job record or in state; A3 a late socket gets no route; A4 the pinned names are present.
+- F1, a finding, red today: a live socket receives no route_selected.
+- B, the change in memory, 5 of 5 hold: the live socket gets the route verbatim with its job id; a late socket gets none; nothing is written to the job record, last job or worker state; the progress stage is unchanged; the set is today's names plus route_selected and nothing else.
+- M, three mutants, each red on its own case: the route replayed to a late socket (B2), the route forwarded without its job id (B1), the route written onto the job record (B3).
+- Exit: default 0 (12 of 12 pins hold); --strict 1, on F1 only. Not in the sweep while F1 is open (the 55802214 pattern).
+
+Argon, order the change or not. My recommendation: order it, with the UI lane's sign-off on App.tsx writing item provenance while the job renders.
