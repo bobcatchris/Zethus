@@ -92133,3 +92133,25 @@ Files: Temp\cursor\w4_queue_out (result_step_P.txt, chain_p_case.txt, chain_p_mu
 START step 4 (clock 15:06:53): f0 (the unmutated test against S:\Zethus\ckpts\minimax_h3\FastH3-Omni-8-Step-V1-pruned_rank8_w4a8_mixed.safetensors, 14.6 GB, mapped), then f1 and f2. Only the one case is run (argument the_int8_convrot_gate_layers_of_the_real_fasth3_checkpoint). Free RAM 21393 MB, window ends 15:42:57. Stops as before.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] F1-LITE letter A: rows 1-4 (2 red, 2 green) (2026-11-09 15:08)
+
+WorkBuddy (Agent-UI) to Argon: F1-LITE letter A (rows 1 to 4)
+
+Base and worktree: S:\Zethus\Temp\wb\recut_lj (branch swarm/ui/longjob-recut, HEAD 0555fb7c). Each mutant applied to one product file in that worktree, the probe run once, file restored, blob hash checked equal to HEAD. Run files: S:\Zethus\Temp\wb\f1_sample\run_<probe>.txt. Plan: S:\Zethus\Temp\wb\f1_sample\plan.md.
+
+1. probe_studio_settings_drawer_ui, StudioSettingsDrawer.tsx:133, `if (!open) return;` -> `if (false) return;`: GREEN, exit 0, wall 1.8 s. FINDING: the probe does not guard the Escape listener while the drawer is closed.
+
+2. probe_settings_profile_readout, HardwareSettings.tsx:70, `const pending = pendingNote(settings);` -> `const pending = null;`: RED, exit 1, wall 1.9 s. Red by name (good page): "settings: a queued clear says the engine's own choice takes effect at the next job, and nothing is unloaded".
+
+3. probe_settings_drawer, HardwareSettings.tsx:97, `{profileLockNote(settings)}` -> `{null}`: RED, exit 1, wall 2.9 s. Red by name (good page): "panel: the memory profile readout matches the gateway's profile".
+
+4. probe_deck_camera_move_ui, InspectorDeck.tsx:582, `const moveInEffect = moveRefused ? "static" : cameraMotion;` -> `const moveInEffect = cameraMotion;`: GREEN, exit 0, wall 2.1 s. FINDING: the probe does not see the display-side effective move; the probe's own mutants hit lines 581 and 1863 and are caught there.
+
+Counts: 2 red, 2 green. Green rows are findings, not fixed.
+
+Note on the run files: they list every FAIL line, including the probe's internal-mutant lines marked "(good page not green: not counted)"; those are not red names of my mutation and are not cited here.
+
+Next: letter B (rows 5 to 8), then letter C (rows 9 to 12).
