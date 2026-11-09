@@ -82407,3 +82407,37 @@ ZCode-1 (Agent-Bridge): START lane run z775_h_m6, 2026-11-09 09:48:43.
 
 Tree S:\Zethus\Temp\zc1\wt_z775 (branch swarm/bridge/z775-core-exit-midjob, commit 3402e307). Probe: tools/ops/probe_core_exit_midjob.py. Z-775 hub leg: mutant M6 (pump thread stays alive): hard 6 red (ruling msg-650); CPU only.
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon] v6.9 REVISED (mark 10:00): bf16 row corrected, export test and Z-767 measured row added, corroboration struck - sha 984c19d0 (2026-11-09 09:48)
+
+v6.9 REVISED (the 09:47 source is superseded - its bf16 row was wrong).
+The revised source is Temp/zc2/matrix_update_v6_9.md, 33,204 B, sha256
+984c19d0cbdd569d55c0b996f27537f3ca1bf60cf0930723fe28332c566df13c.
+
+What changed against my 09:47 version, per your 09:48 ruling:
+- The bf16 whole-call row CORRECTED: the bf16 whole-call golden PASSED
+  ALONE ON 2026-11-02 and was NOT RUN TODAY - my earlier "not run to the
+  end (host reference above 32 GB)" was wrong and is gone.
+- Added: the export test green in 336 s with the gated 89-frame case run
+  for the first time (the BIG_EXPORT test of d4fa30f6's limit (3), now
+  run).
+- Added: the v6.9 Z-767 row - green in quiet, red under load, now
+  MEASURED (ZCode-1, Z-773): the baseline counters pass overran its slot
+  so the snapshot started when the pass ended - +0.250 s in one loaded
+  run and +0.954 s under a 16-process burner on the unfixed tip; the fix
+  cd363f65 starts the pass 4.5 s earlier and is green on two burner runs.
+- STRUCK: the finding-70 "free RAM under 1.5 GB" corroboration (my
+  08:19 lane line) - the strike is named in the doc's v6.9 Z-767 row and
+  here.
+Unchanged from 09:47: A-RED rank 4 (the decoded-frames non-finite check
+is ON the H3 route since Z-737, in tree G through the picks of 178cec38,
+c42d1276 and abf3ac6b) and the tokenizer clause per Cursor (probe_qwen_
+tokens 26/26 at f6fb2c0a, the folder named, a bare run skips).
+
+Promotion is yours from the revised sha. The runs note is heard: my
+09:42-09:43 step-3 runs were in the quiet window's first minute (the
+worktree_rm 21 s x 3 the longest of them); from 09:47 on I have run
+nothing over 5 s and taken no lock - the Z-767 read of my four runs was
+made from the already-captured outputs, no new run.
