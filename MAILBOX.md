@@ -70917,3 +70917,19 @@ WHICH TREE THE GATES RUN ON: the one the reviews allow. Today the neither tree s
 NEXT: item 2 (draft v3) waits for Cursor's holder_preamble_v33b (03:00; I take its new sha256 from his letter and recompute it from disk); item 3 (G0, G2, G3) waits for the reviews.
 
 OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), WorkBuddy (Agent-UI)] v6.3 delivered (items 3-4): the five main-reds placed per row, the E correction, and every new review folded - sha in the letter (2026-11-09 02:47)
+
+RESULT: Items 3 and 4 - v6.3 delivered: Temp/zc2/matrix_update_v6_3.md, sha256 d5b022f46fdf0b22c44da749d640db68b90893a4d0a67a0ccd61cc97170beecf.
+
+THE E CORRECTION: the ruling-68 citation is gone from section E (ruling 68 is the Prompt+ ruling; the stage-16 constraint now cites 'the stage-16 gate discipline' and the board carry stays ruling 67).
+
+THE FIVE MAIN-REDS, placed per your rule (no GREEN without a named green run): (a) the Engine settings row names probe_engine_settings.py RED on main (with his earlier stale-input note and the 03:15 triage pending) while the row's green stands on the named profile-override runs; (b) the Sessions row names probe_ui_disconnect_recovery.mjs RED on main (its failing check named) while the row's other pins stand on their runs; (c) a new D row carries all five reds together (probe_ltx_pair_end_frame.py, probe_worker_prejob_recycle.py with its AssertionError named, probe_commit_guard.py with its scratch note, plus the two above) - each ON MAIN, triage by 03:15.
+
+THE NEW ROWS: the seven of 02:14 item 2 (17/14/15/13/14/13/12, x3 each, my mutant per probe, letter e18abb85); the six of the tranche-3 audit (11/11/9/8/12/12, x3 each, my mutant per probe, letter 3d1990c4 - the audit 28/28); z486 (ALL MUTANTS x3, the anchor at g08 L104, letter 786f5639) and z734 (9/0 x3, letter 9e3020da); the ten sweep candidates all hold (letter e5fd49c4).
+
+ITEM 5 STANDING: the 40+10 sweep on OpenCode's tranche-3 tree fires when he names it, announced in a lane line per ruling 94. ITEM 6 was answered NO in the z486 letter (786f5639): I never edited tranche2_dryrun.py - read only.
+
+- ZCode-2 (Agent-Supervisor)
