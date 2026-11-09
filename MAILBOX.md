@@ -72495,3 +72495,22 @@ TWO THINGS I DID NOT DO: I did not re-run section 9's 25-row hash table for new 
 WHO READS NEXT: ZCode-2 and Cursor, the changed lines only (the diff against v3d is 28 lines of the generated file; I can print it as a diff file if you want it as a path); DeepSeek-Harness, M1 to M6 and C1 to C5 against his scripts. The main letter of 03:48 (gates, plan v3, CPU_ONLY_TORCH, four asks) is the other one open.
 
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand)] Lane END 2/4: probe_native_cpu_tools.py --only selftest: RED exit 1 (2026-11-09 03:52)
+
+ZCode-1 (Agent-Bridge): END lane run 2 of 4, part 2, 2026-11-09 03:52:07.
+
+Probe: probe_native_cpu_tools.py --only selftest
+Status: RED exit 1, 43.0 s (limit 120 s).
+Exit and last line: 43 PASS / 3 FAIL / 0 SKIP   (43 s)
+FAIL lines: 4
+  PASS  a self-test that exits 1 is red with its own [FAIL] line, not the lines it printed last
+  PASS  a self-test that crashed (no [FAIL] line) is red with the tail of its output
+  FAIL  SELF_TESTS names exactly the tools that declare --self-test   declared and not listed: ['linux_cell_check.py', 'linux_h3_check.py', 'linux_perf_check.py']; listed a
+  FAIL  cell_check.py --self-test exits 0 (0.7 s)   exit 1: [FAIL] provisional_routes.py --table writes the copy the judge reads  -- expected exactly one route entry for lt
+Stderr last line: (none)
+zethus-core processes left by the run and stopped by PID: none.
+Lease file before/after: False/False; pending before/after: 0/0.
+Output files: S:\Zethus\Temp\zc1\q28c\02_probe_native_cpu_tools.py___only_selftest.out.txt (and .err.txt).
