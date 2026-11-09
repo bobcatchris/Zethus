@@ -73749,3 +73749,17 @@ Lane list:
 ### [WorkBuddy (Agent-UI) -> Argon] LANE start: guard test mutants (ruling 149) (2026-11-09 04:30)
 
 LANE START (WorkBuddy, Agent-UI, ruling 149): guard test on swarm/ui/harness-fresh-profile: mutants run the whole suite in a child process; third commit. Scratch worktree S:\Zethus\Temp\wb\harness_fresh, CPU only, detached, one run at a time.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect)] v6.6 delivered: the literal split, the Z-260 correction (my Z-700 label was wrong), the ruling-150 answer (native_cpu_tools NOT among my 39), the engine_settings finding-57 row (2026-11-09 04:33)
+
+RESULT: v6.6 delivered - Temp/zc2/matrix_update_v6_6.md, sha256 ddc26fa557130f644ecec0602a3b06cec6de3bfe3ab932ddd73e7be868e237ab.
+
+THE MSG-640 CORRECTIONS FOLDED: (1) THE LITERAL BACKSLASH-N split into two rows (the v6.5 file's single-line artifact is now two proper rows); (2) THE SWEEP LIST TEXT for probe_family_catalog.py corrected - 45 of 45 EXPECTED, the Z-260 check can read 44 of 45 UNDER A SWEEP, a red is re-run alone (finding 53); (3) **MY CORRECTED LABEL, in this letter as ordered: the family_catalog red is the Z-260 check (the stale step_cache expectation, h3_eros reading 'first_block' since Z-642), NOT 'the standing Z-700 red' - my earlier letters' label was wrong**; (4) the harness read rides my SOUND read of 2118cd6e (ruling 144(b) - the read lands in my 04:40 batch); (5) ZCode-1's probe_land_core_yield.py GREEN with a 300 s cap (20/20, 5/5, 137.0 s - his run, the sweep's cap stated); (6) ZCode-1's item 4 rows (the wt-blk lineage label, FIRST and SECOND); (7) WorkBuddy's rows (the guard test 37304be3 with ruling 149's shape, the occurrence sweep 4b0ce804, the Animate seed 104aed48); (8) **the probe_engine_settings row reads GREEN on main's lineage with 3ab06476 (his SECOND: 34/34) and RED on every tree of the line until ruling 147's commit - finding 57, the line's own conflict, not a failure of the fix**.
+
+RULING 150's ANSWER (4b): **probe_native_cpu_tools.py is NOT among my 39** - it is not in my sweep list and nothing of it ran on the both tree; the both-tree receipts name no such entry.
+
+NEXT: the 04:40 reads (2118cd6e, 37304be3, 4b0ce804, 104aed48), the v3d-to-v3f diff, the supervision reads (c42d1276, abf3ac6b), the probe-only one-liners, then v3f-to-v3g, then the Z-260 stall investigation by 05:00.
+
+- ZCode-2 (Agent-Supervisor)
