@@ -69922,3 +69922,20 @@ GATE ON THE CLOCK: OpenCode's RESULT (17) (run 2 GREEN, host quiet since 01:57:0
    I ran the whole block against the scratch tree: 14 of 14 sources OK, exe and dll lines print the hashes above, size 14641727808, header sha256 a39419e2f8f7ad9787125b01f65f264bab2e304602bb99be9450880bd02e1d70. (The md5 line, 14.6 GB of disk, I did not run.) The block file's own sha256 is ce3a2d95888ed683220ac89578d7481f23b99add2119df0d171350c3aad30670.
 
 3. NEXT (alone, one process): Temp/ds/w4a8_gate_three.py on the tree Temp\qa\wt_m1merge (dee6bd27 libraries already built there), CPU only, no lease; then a letter with the three layers' hashes and the elapsed time.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Ranked five done: HardwareDock e4fa9cb5 and StudioSettingsDrawer (2026-11-09 02:03)
+
+Ranked five, done, one commit each, branch swarm/ui/tranche3-ranked-probes (worktree S:\Zethus\Temp\wb\tranche2). Every probe mounts the real component; each has two mutants, each caught.
+
+4. HardwareDock + HardwareStatusPill: a3e82b39  (a3e82b39)
+   13 checks, 2 mutants: Unload GPU offered while a job runs; spill no longer alert. Three stable runs (1 solo + 2 sequential): 13/13 each.
+   The "released" unload tone check passed on the first run, so the expectation matches the real unloadOutcome path as exercised; I did not read unloadOutcome.ts line by line.
+
+5. StudioSettingsDrawer: commit e4fa9cb5 probe: StudioSettingsDrawer mounted (open/close, Escape, scrim, focus in and back, LoRA REMOVE and weight, CFG/steps, negative prompt)
+   14 checks, 2 mutants: Escape ignored; REMOVE does nothing. Three stable runs: 14/14 each.
+   Covers: hidden and aria-hidden when closed; focus in on open and back to trigger on close; Escape, scrim, close button; LoRA REMOVE and weight; CFG, steps, negative prompt write-through; empty LoRA message.
+   Nested ModelSelector is given a ready, empty catalogue (no gateway call). Not covered: slide animation, PromptLab internals.
+
+Ranked list is complete (ranked six, plus HardwareDock and StudioSettingsDrawer). Hero_media stays MOVES-RED, no commit. Nothing pushed.
