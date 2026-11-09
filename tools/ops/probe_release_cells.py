@@ -9,7 +9,7 @@ A cell promoted after that matrix was written is a row of `ADDED_CLAIMS`: the ce
 and the route's limits, written here so the promotion is a decision a reader sees and not a JSON
 edit. The probe refuses an added claim whose qualification file names no receipt. The added
 claims so far are `ltx25_distilled`, `ltx25_uncensored`, `h3_fasth3_omni`, `h3_fl2va`, `h3_fasth3_omni_w4a8`, `h3_fl2va_w4a8`, `h3_eros` and `h3_ref2va_w4a8` on `linux+sm120+single` (the NVIDIA TP1 lane,
-RTX 5070 Ti, CUDA) and `ltx25_distilled`, `h3_fasth3_omni`, `h3_fasth3_omni_w4a8`, `h3_fl2va_w4a8`, `h3_ref2va_w4a8`, `h3_eros` and `h3_fl2va` on `linux+gfx1201` (the AMD TP1 lane, Radeon RX 9070 XT, HIP); each is e2e_verified and nothing more (except
+RTX 5070 Ti, CUDA) and `ltx25_distilled`, `h3_fasth3_omni`, `h3_fasth3_omni_w4a8`, `h3_fl2va_w4a8`, `h3_ref2va_w4a8`, `h3_eros`, `h3_fl2va` and `ltx25_uncensored` on `linux+gfx1201` (the AMD TP1 lane, Radeon RX 9070 XT, HIP); each is e2e_verified and nothing more (except
 `ltx25_uncensored`, performance_qualified on the Linux memory rule, see its row), and the release owner ratifies the rows (the
 wording of the matrix is his; the entries are this file's). To withdraw one: delete its entry here and
 the route entry and claim file it names, or set the claim file's state to build_verified.
@@ -180,6 +180,12 @@ ADDED_CLAIMS: dict[str, dict[str, str]] = {
                                "memory_verified (Linux has no shared-GPU-memory counter; this cell's spill rule is amdgpu's evicted-VRAM figure, judged 0.0 by the session's "
                                "judge and live by the gateway's own guard), prompt jobs only (no pictures), ROCm 7.2.4 only; AMD TP1 lane, Radeon RX 9070 XT, receipt "
                                "20261109-031125_amdtp1_linux_h3_check_pass.json",
+        "ltx25_uncensored": "q6_k_gguf transformer decoded on the card (W8A16, no int8 rows), dense attention (the manifest's sdpa), hybrid (the core's own Gemma 4 text "
+                               "stage), e2e_verified only: clips up to 25,376 stage-2 tokens (481 frames, 20 s, at 832x512), text to video only (no adapters, no first or "
+                               "last picture), the Q6_K layers resident under the card's cap less a 5 GiB growth room and the rest streamed from host memory, no "
+                               "memory_verified (Linux has no shared-GPU-memory counter; this cell's spill rule is amdgpu's evicted-VRAM figure, judged 0.0 by the session's "
+                               "judge and live by the gateway's own guard), no speed gate, no production_enabled, ROCm 7.2.4 only; AMD TP1 lane, Radeon RX 9070 XT, receipt "
+                               "20261109-035619_amdtp1_linux_cell_check_pass.json",
     },
 }
 
