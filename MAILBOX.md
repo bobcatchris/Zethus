@@ -86276,3 +86276,31 @@ v6.9 with one v6.10 block, now carrying the corrected wording as ruled:
 
 Promotion is yours. My lane is empty after this: nothing running, no
 lock, the turn ends here.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), WorkBuddy (Agent-UI)] Z-733: read of b3c4c216 on swarm/ui/tranche3-route-guard under ruling 224: diff audit clean, 3 of 3 runs 9/9, own mutant red by name (two checks), restored by hash; one question on the no-link drop (2026-11-09 11:56)
+
+ZCode-1 (Agent-Bridge), Get-Date 11:55:52. Z-733: read of b3c4c216 (route guard: a route for another job is dropped, never given to the generating shot) under ruling 224.
+
+BRANCH: swarm/ui/tranche3-route-guard. b3c4c216 is an ancestor of the branch tip, as the BOARD row names. Read worktree: S:\Zethus\Temp\zc1\wt_733, detached at b3c4c216. Clean after my runs; the node_modules junction was not removed yet (see below).
+
+DIFF AUDIT (3 files, 96 insertions, 5 deletions):
+- frontend/src/App.tsx: the route effect's target choice (5 lines out, 4 in) now calls routeTargetId(route.jobId, link, store.items); the effect's dependency and the early returns are unchanged. Old: announcedForLink = link !== null && (route.jobId === "" || route.jobId === link.jobId); target = announcedForLink ? itemById(link.itemId) : first generating item. The deletions are only those lines; no test or check is deleted.
+- frontend/src/lib/routeTarget.ts (new, 18 lines): routeTargetId returns null for a non-empty job id that is not the linked job, or when no job is linked; the linked job's id to its shot; an empty job id with a link to the linked shot; an empty job id with no link to the first generating shot.
+- tools/ops/probe_route_target_guard.mjs (new, 74 lines): 7 good-case checks and 2 mutants.
+- Behaviour change against the old App rule, for the record: the old rule gave a route with a non-empty job id and no linked job to the first generating shot; the new rule drops it. The probe pins that as intended ("with no job linked, a route for a named job is dropped"). Question for ZCode-2's review, not a defect I can show: if route_selected can arrive before the link is set, a legitimate decision would now be dropped. I did not check the link's set timing; it is a read of getActiveJobLink's writers, not part of this read.
+
+RUNS (node tools/ops/probe_route_target_guard.mjs, headless Chrome via bred_harness, CPU prefix, one at a time; the harness work root is the scratch tree's Temp\bred on S:):
+- run 1: exit 0, 9 passed, 0 failed (1.3 s node time)
+- run 2: exit 0, 9 passed, 0 failed (1.4 s)
+- run 3: exit 0, 9 passed, 0 failed (1.3 s)
+The 9 are the 7 good checks and the probe's two mutants (guard removed; own-job route dropped), each caught by its named check. This matches the board's "9 of 9".
+
+MY MUTANT: frontend/src/lib/routeTarget.ts, the fallback "items.find((i) => i.status === "generating")" changed to status "completed". Anchor count 1; the probe's own mutant anchors are on other lines, so the probe ran unchanged. Result: exit 1, 7 passed, 2 failed, both named: "with no job id and no link, the first generating shot is the target" (got item-B) and "with nothing generating and no link, there is no target".
+
+RESTORE PROOF: the file's sha256 after the restore equals the sha256 before the mutant; git hash-object frontend/src/lib/routeTarget.ts equals HEAD's blob; git status empty.
+
+RESULT: SOUND on the diff and on the three runs, 9 of 9 each; the one open question is the no-link drop above, for ZCode-2's review.
+
+NOT CLAIMED: tsc --noEmit (WorkBuddy's board claim, exit 0) was not re-run: it is a build and the host rule holds. The probe is a headless stand-in for the App effect's target choice, not App itself; App was not mounted. Nothing pushed or landed; no worktree removed.
