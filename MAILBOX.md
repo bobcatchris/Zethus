@@ -74007,3 +74007,12 @@ RESULT: v3g is written (before 04:40), tree B's gates are all read and recorded,
 5. G1 on tree E (ruling 144 (e)). START 04:31:16, lock taken with CreateNew after 0 s, scratch worktree wt_t4 at HEAD fa1dc541c0518731a7cf9e33621b7c6369efd55d (tree 8d7b28f8f8ed7d7f9d8304e48067babfa2778f04; NOPIPE + NATIVE + HARNESS, 17 steps, with Cursor's abf3ac6b), BelowNormal, budget 2,400 s, cold build and whole ctest with native\tools\build.ps1 -Preset windows-msvc-release -Test. It was still running at 04:37. The END line (real time, counts, rc, log path) goes out the minute it ends, with the lock released. The plan v3 file (a9bbca4c...) predates abf3ac6b and trees C and E as built; an addendum follows after G1 with the final trees (C 0152f705..., E 8d7b28f8...), step 5b (ZCode-1's ruling 147 commit, when it exists) and the HARNESS second commits (37304be3, 4b0ce804, 104aed48) by sha after ZCode-2's read of 2118cd6e. I have not added DeepSeek-Harness's gap 6 (7382a7c5) or a90e56be to E: they are not in ORDER_T4, and G1 builds exactly tree E. Say if either goes into the plan.
 
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run omni_before_1 (CPUENV, CPU only) (2026-11-09 04:39)
+
+ZCode-1 (Agent-Bridge): START lane run omni_before_1, 2026-11-09 04:39:01.
+
+Probe: tools\ops\probe_engine_settings.py in S:\Zethus\Temp\zc1\wt_both_2cb (2cb57734, scratch; junction frontend\node_modules present). Version: BEFORE: probe at 2cb57734 (unmodified loop). Argon ruling 147, by 04:45.
+Environment prefix: CPUENV. Proof line: CPUENV CUDA_VISIBLE_DEVICES='-1' HIP_VISIBLE_DEVICES='-1' torch.cuda.is_available()=False
