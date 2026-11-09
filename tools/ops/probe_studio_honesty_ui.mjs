@@ -76,8 +76,9 @@ const lora = src("components/inspector/LoraDrawer.tsx");
 const inpaint = src("components/inpaint/InpaintEditor.tsx");
 
 check("(a) deck shows the negative line under the negative field", deck.includes("data-negative-not-used") && deck.includes("negativeNotUsed(selectedModel?.route ?? null, family)"));
-check("(b) LoRA warning no longer says the run will fail", !lora.includes("will fail"));
-check("(b) LoRA warning says the run goes to the Python worker", lora.includes("This run goes to the Python worker"));
+check("(b) LoRA warning, unforced: says the run goes to the Python worker and nothing is stripped", lora.includes("This run goes to the Python worker, which takes the stack, so nothing is stripped."));
+check("(b) LoRA warning, forced: says the run will fail, and why", lora.includes("This route is forced native, so the core gets the stack as it is and the run will fail."));
+check("(b) LoRA warning splits on route.forced (the forced sentence is the one that says will fail)", lora.includes("const forcedRoute = selected?.route?.forced === true;") && /forcedRoute\s*\r?\n?\s*\?\s*"This route is forced native/.test(lora) && !/"[^"]*will fail/.test(lora.replace(/"This route is forced native[^"]*"/, "")));
 check("(b) LoRA stack's Clear button is kept (feature kept)", lora.includes("Clear the stack"));
 // The deck's <ContinuePanel> element carries its own route. Matched inside that element only (not anywhere in the file).
 const continueRoutePinned = (src) => {

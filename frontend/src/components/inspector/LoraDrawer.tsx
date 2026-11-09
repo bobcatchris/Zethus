@@ -101,6 +101,9 @@ export function LoraDrawer({ className }: { className?: string }) {
   // applies them for (Z-179 item 4). The family, not the mode, is what the core reads, so the predicate takes
   // both. The warning is here, before the run, not in the error.
   const refused = routeRefusesLoras(selected?.route ?? null, family) && stack.length > 0;
+  // A route forced native (ZETHUS_FORCE_ROUTE=native, route.forced) gets the job as it is: the core refuses the stack and the run fails.
+  // Unforced, the gateway moves the job to the Python worker, which takes the stack (Z-411).
+  const forcedRoute = selected?.route?.forced === true;
   // The other side of the same gate: a core route that binds the stack as low-rank branches beside the layers.
   const applied = routeIsCore(selected?.route ?? null) && !routeRefusesLoras(selected?.route ?? null, family);
   // How much of the store the core has answered for this family (Z-269). The gateway inspects a bounded number of
@@ -256,8 +259,10 @@ export function LoraDrawer({ className }: { className?: string }) {
       {refused && (
         <p className="lora-note lora-refused" role="alert" data-lora-refused>
           <strong>{selected?.model_id ?? "This checkpoint"}</strong> does not take LoRAs on the native core for{" "}
-          {familyName ?? "this family"}. This run goes to the Python worker, which takes the stack, so nothing is
-          stripped.{" "}
+          {familyName ?? "this family"}.{" "}
+          {forcedRoute
+            ? "This route is forced native, so the core gets the stack as it is and the run will fail. Clear the stack to run."
+            : "This run goes to the Python worker, which takes the stack, so nothing is stripped."}{" "}
           <button type="button" className="lora-clear" onClick={() => clear()}>
             Clear the stack
           </button>
