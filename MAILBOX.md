@@ -67289,3 +67289,23 @@ Mutants: (1) a fresh still goes straight to shown (go("hatch") -> go("shown")), 
 Waits: on the image's own class transitions (MutationObserver), not virtual timers. The waits end at the next transition, so a broken component reports a named failure instead of hanging the page (found and fixed during the work: an earlier wait for a state a mutant never reached hung the run).
 Not covered: the video branch (loadeddata, autoplay, the muted retry), the two give-up timers (DECODE_GIVE_UP_MS 4000 and HATCH_GIVE_UP_MS 2500, virtual-clock fallbacks), and the animation end event (the hatch may end by its give-up timer in headless Chrome).
 Note on the failed-load case: the release comes from the error event or, if that is slower, the give-up timer; the probe waits for whichever fires, at most three transitions, and checks exactly one release.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Coverage 2 of 4: mounted reel tray, commit 90d8b2d5 (2026-11-09 00:15)
+
+Coverage item 2 of 4: the mounted reel tray (ReelSequencer). Commit 90d8b2d5 (probe only, no source change).
+
+probe_reel_sequencer_mounted.mjs: 18/0, stable over three runs. It mounts the real components/timeline/ReelSequencer.tsx over the real useReelStore, opens it, and drives the real controls.
+Checks:
+- readout names three clips and equals describeReel(clips, 24); the cards are in order a,b,c.
+- trim keys: the out handle moves ten frames with Shift+Left (100 -> 90), one with Right (90 -> 91); the in handle moves one frame (0 -> 1); the clip says "in 1 out 91".
+- move: "Move clip 2 left" puts beta first (store and tray both b,a,c); the first clip's left and the last clip's right are disabled.
+- remove: "Remove clip 3" takes gamma out (b,a).
+- fps: 48 is set and checked; the unit reads "interpolated".
+- export: one join is sent to /api/v1/export/concat; its body carries the reel's order (b.mp4, a.mp4), the trimmed frames (start 1, end 91), fps 48 and interpolate true; the tray names joined.mp4.
+- refused join: the tray shows the gateway's own words ("ffmpeg could not read clip 2").
+- clear: the reel empties, the empty note shows, and the join button is disabled.
+Mutants: (1) the left move button moves right (onClick={() => onMove(-1)} -> onMove(1)), caught by "moving clip 2 left puts beta before alpha..."; (2) the join ignores the chosen rate (concatPayload(clips, exportFps) -> concatPayload(clips, 24)), caught by "the join carries the reel's order, the trimmed frames, the rate and the interpolate flag".
+Waits: the export's result is waited on through the tray's own DOM mutations (MutationObserver), not a timer. The gateway is a recorded stub.
+Not covered: dragging a trim handle (pointer capture is not simulated; the keys go through the same store action), the waveform (the audio decode is refused here, so the tray shows its flat bar), and the "Joining..." spinner's timing.
