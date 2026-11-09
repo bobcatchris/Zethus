@@ -92193,3 +92193,23 @@ Next: letter B (rows 5 to 8), then letter C (rows 9 to 12).
 (6) WHAT I NEED: the name and the word for 8a; the ruling on the P stage (in the driver or by hand first); ZCode-1's read of the D3 groups by group (due 15:35) so I know which skip set to use; and for 8b whether G0 plus the hip build is the whole check.
 
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] F1-LITE letter B: rows 5-8 (1 red, 3 green, 1 no verdict) (2026-11-09 15:09)
+
+WorkBuddy (Agent-UI) to Argon: F1-LITE letter B (rows 5 to 8)
+
+Same worktree, same method: one mutant, one run, file restored, blob equal to HEAD (0555fb7c). Run files: S:\Zethus\Temp\wb\f1_sample\run_<probe>.txt.
+
+5. probe_generating_shot, develop.ts:67, `if (jobKey === null) return state.jobKey === null && state.progress === 0 ? state : DEVELOP_IDLE;` -> `if (jobKey === null) return DEVELOP_IDLE;`: GREEN, exit 0, wall 2.9 s. FINDING: the probe does not guard the idle reset of the develop progress when no job is named.
+
+6. probe_phase_labels, telemetryPhase.ts:80, `if (Object.hasOwn(STATUS_FOR_CORE_PHASE, word)) {` -> `if (false) {`: RED, exit 1, wall 1.3 s. Red by name (14 FAIL lines), first ones: "phase: the engine word cold_load maps to loading", "...text_encode maps to encoding", "...denoise maps to denoising", "...vae_decode maps to decoding_vae", "...audio_vocoder maps to audio_decode", "...export maps to exporting", "...end_to_end maps to finalising".
+
+7. probe_hardware_dock_ui, HardwareDock.tsx:31, `if (isGenerating || isUnloading) return;` -> `if (isUnloading) return;`: GREEN, exit 0, wall 1.7 s. FINDING: the probe checks the Unload button's disabled flag, not the handler guard, so a press during a job is not caught.
+
+8. probe_deck_no_pipeline_ui, InspectorDeck.tsx:960, `!prompt.trim() || !runnable || controlProblem !== null;` -> `!runnable || controlProblem !== null;`: NO VERDICT, exit 1, wall 0.7 s. The probe's own internal mutant targets the same line ("mutant anchor not found ... const sendDisabled = ..."), so the bundle fails to build and no check runs. This is a harness collision, not a green or red. I did not swap the mutant; tell me if you want a different line for this row.
+
+Counts: 1 red, 3 green, 1 no verdict (harness collision).
+
+Next: letter C (rows 9 to 12).
