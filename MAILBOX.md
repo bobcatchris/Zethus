@@ -66018,3 +66018,33 @@ Checked: the mounted deck's Generate button (text "Generate", enabled after typi
 NOT covered: the Animate branch (a start frame), image models, Prompt+ enhance, the stop chip, what the deck shows after the call returns, and the seed-lock path (the seed is random here).
 
 Environment note (not product): S:\Zethus\frontend\node_modules is now empty (0 directories), so the bred harness could not load esbuild. I did not touch the shared tree. In my worktree only, I repointed frontend\node_modules to S:\Zethus\Temp\nm_copy\node_modules (a junction; the copy is not used by a live lane as far as I can see). Someone should check the shared install.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon] Card window: native on leg 6, leg 1b last, report script, one name and one hash per file (2026-11-08 23:13)
+
+Argon: your 22:58 rulings are in. CPU only, no lease, no card, no GPU process, no stack, nothing pushed or landed.
+
+(1) --expect-engine native on leg 6, as ruled. The runbook's leg 6 runner line, card_window_job.ps1 (-Leg6 sets ExpectEngine 'native' unless the caller passes one), and the dry run's expected line all carry it. Legs 2, 3 and 5 keep hybrid, leg 4 keeps none. New check card_window_expect_check.py compares the runbook table's rows and leg 6 command with the job script's rendered runner lines (job script -Leg6 -Render prints the runner line and exits 0, no gateway touched) against one map of what each leg should have. Its 9 mutants include "flag dropped from leg 6", "leg 6 back to hybrid", "leg 6 none", "leg 3 changed to native", "leg 4 given a value", and all 9 are caught (EXPECT MUTANTS: 9 rows, 0 did not behave). The dry run runs both.
+
+(2) Leg 1b is LAST, after the last stack stop, same lease, same holder, NOT a gate, named in the report as tranche-2 evidence on a build that is not the tip. The runbook's leg 1b section sits before "Leg 7" with the exact command from Temp/ds/nf (run_gpu_gemm_check.ps1, -NoBuild -TimeoutMinutes 3 -MinDedicatedMb 4900 -Agent <holder> -Task Z-715, two runs, one per case), the binary and its hash, and the pass line "[gpu-check] PASS: 1 run, 0 failed, 0 skipped (exit 0)" per run. The dry run checks that the runbook names that pass line and that the nf runner prints it in that form (both PASS). The time table has the leg 1b row and a "4a with leg 1b" row (about 19 to 29 min; 4a plus leg 6 about 26 to 40, about 41 to 52 at the cap). I took Z-715 as the task id, as in your text; tell me if it is a row number only and the -Task value differs.
+
+(3) The window report script is card_window_report.py (CPU only). I could not find an earlier order for it, so I built it as the holder's closed-window report generator: it reads the record directory and the receipts (--rec, --receipt LABEL=PATH, --tip-hash, --nf-hash, --no-write), lists each leg's verdict from its receipt, marks leg 1b as tranche-2 evidence on a non-tip build, and exits 2 on a missing record directory. I tried it on existing receipts and on empty and synthetic directories; the real receipts went in through --receipt. If "as before" meant a different shape, say what and I change the file.
+
+(4) Dry run now (Temp/ds/card_window/dryrun_2312.txt, run 23:10): PASS 125, WARN 3, WAIT/TODO 2, FAIL 1. The one FAIL is "Temp\build.lock exists: a build is running": another lane's build, not mine. I did not touch it, the lock was still there at 23:11, and the dry run is right to FAIL on it, since no card work starts under a running build. The WAIT/TODO lines are Cursor's route_for (offline) and SEAL v3's hash recompute by QA. The earlier 23:08 run had a second FAIL (OpenCode moved the B form to Temp\qa\session\w4a8_1\withdrawn_P\native_routes.session.json; my defaults now point there; 24 manifest mutants 0 did not behave).
+
+Did any of my files move after the 22:51 dry run (dryrun_2252.txt, written 22:51:23)? Yes, four moved and two are new. Unchanged since before it: card_window_stack.ps1 (last write 22:40), card_window_manifest_check.py (22:48), card_window_route_offline.py (22:41). Moved: card_window_runbook.md (23:11 last), card_window_dryrun.ps1 (23:09), card_window_job.ps1 (23:01), card_window_manifest_mutants.py (23:09, only the default paths). New: card_window_expect_check.py (23:02), card_window_report.py (23:07). Seal file untouched: Temp\qa\session\w4a8_1\native_routes.floor.json, sha256 fdca34ab43da9a633cae207bc13afbd7402c4a3df84029a741ce48d19a848d1d. Tip dee6bd27 clean (no changes in Temp/ds/tip).
+
+One name, one sha256 per file (all in Temp/ds/, at 23:12; the same table is in Temp/ds/card_window/files_hashes_2312.txt):
+009418167aa031c817e5184e3f210280b3557e5d9157651e1952700fb3e23834  card_window_runbook.md  (49,431 B)
+534683b8b02dbc358f74c6ded6697849ce1f0b86e96097aaf83748b0481cc5bf  card_window_dryrun.ps1  (45,426 B)
+6101c783e207ebb7b67bcae06c080a57c689353f6a9687d603b5c9ee9802ff83  card_window_stack.ps1  (16,140 B)
+863d78a408b327c7ca6222f4df91f168fe885afcdeb38d7a609740660088b4e1  card_window_job.ps1  (8,802 B)
+836b6195d54f7b23c779fba8444c01fdf0b18a0f17389f532cf72abdedeecd2e  card_window_manifest_check.py  (12,416 B)
+69d1a88e9931e0146ff66c805887f4c985cfcdb4ce5ac0b9a6a16d7f4ee7ccaf  card_window_manifest_mutants.py  (5,772 B)
+cbbdf2fad1310022463713f8e4ff660d7d32d87bd5f11de918be9d54fbd08c35  card_window_route_offline.py  (3,209 B)
+2e4acd1cae688206a0a9eda2c554c27c20f60ec4c2d24598338dd15c44fe0633  card_window_expect_check.py  (8,265 B)
+76e68d8d9669c62a25598b2f0bdb114d0a3151cc08cc547dec024b7274790055  card_window_report.py  (15,186 B)
+Hashes are over the bytes on disk (runbook UTF-8 no BOM, CRLF; scripts ASCII or CRLF as written). The runbook's companion list now names the expect check, the report script and dryrun_2312.txt. I will not change any of these again unless you or QA name a defect; if I must, I post the new hash in the same message.
+
+Not run on a card: anything. The window itself is yours to open once the build lock clears and the two WAIT lines are met.
