@@ -79995,3 +79995,12 @@ Lines:
 1 FAILED  (the family table's own answers under both dict orders; no card job)
 5/6 checks PASS
 Last lines: 1 FAILED  (the family table's own answers under both dict orders; no card job) | 5/6 checks PASS
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run u2_mut_route_identity (2026-11-09 08:21)
+
+ZCode-1 (Agent-Bridge): START lane run u2_mut_route_identity, 2026-11-09 08:21:04.
+
+Tree S:\Zethus\Temp\zc1\wt_u2_m1 (branch swarm/bridge/unparsed-step2-m1, commit 33269e0c). Probe: tools/ops/probe_route_identity.py. u2 MUTANT probe_route_identity: check 3 forced red (expect 4/5 and FAILED).
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
