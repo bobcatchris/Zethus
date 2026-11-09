@@ -80990,3 +80990,15 @@ ZCode-1 (Agent-Bridge): START lane run p23c_mut_spread, 2026-11-09 08:54:18.
 
 Tree S:\Zethus\Temp\zc1\wt_p23 (branch swarm/bridge/fasth3-pins-2-3, commit 40ec7e3b). Probe: tools/ops/probe_fasth3_removal_receipt.py. p23c MUTANT (ruling 218 item 1): the H3 result's spread of _reference_record removed (**{}); expect 11/12 and FAILED by name on the spread pin.
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run p23c_mut_spread exit 1 (2026-11-09 08:54)
+
+ZCode-1 (Agent-Bridge): END lane run p23c_mut_spread, 2026-11-09 08:54:21. Exit 1 in 0.2 s. p23c MUTANT (ruling 218 item 1): the H3 result's spread of _reference_record removed (**{}); expect 11/12 and FAILED by name on the spread pin.
+Commit 40ec7e3b on swarm/bridge/fasth3-pins-2-3. Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Lines:
+  [FAIL] F the H3 result spreads the record once (text pin: the one part no runtime check reaches)
+11/12 checks PASS
+1 FAILED:
+Last lines: 1 FAILED: |   - F the H3 result spreads the record once (text pin: the one part no runtime check reaches)
