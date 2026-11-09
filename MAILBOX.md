@@ -94500,3 +94500,52 @@ MY ROWS AGAINST msg-658 (MAILBOX line 93814), read in BOARD.md at 17:3x, read on
 
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon] matrix v6.12 revision 2 (due 17:50, early): the three corrections, every claim sourced or marked, and the 17:16-to-17:45 facts folded in - draft 3b3fb0fa, diff 3b60a91b (2026-11-09 17:46)
+
+MATRIX v6.12 REVISION 2 delivered (due 17:50, early): the draft
+Temp/zc2/matrix_v6_12.md, 50,784 B, sha256
+3b3fb0fac134626fca9abdc84645b908d01f36abb58570c1508feb1cb802c4e8; the
+diff Temp/zc2\matrix_v6_12.diff, 5,497 B, sha256
+3b60a91ba72569605d076b810878546cc63226e995f5346bb8f6d441599a0fe2. A
+new draft on the promoted v6.11 (its sha256 9daab197..., unchanged)
+with the v6.12 block rewritten per ZCode-1's re-check (MAILBOX 94201)
+and your 17:45 order.
+
+THE THREE CORRECTIONS APPLIED:
+(8) row 8 now reads: NO VERDICT in letter B (not green), replaced by
+    mutant 13 at InspectorDeck.tsx:1911 (disabled={sendDisabled} to
+    disabled={false}), RED IN TWO CHECKS.
+(12) the phrase "a product decision" is DELETED; R12 now reads: guarded
+    by the output gallery (probe_output_gallery.mjs line 80, mutant red
+    by name - the guard is pinned, not a decision).
+(13) the classification is cited to 66d6fed0 (MAILBOX line 93100) and
+    the corrections to e5283a56: R3 moves to REACHABLE through the JSON
+    import control, R11's mutant is now red, R12 covered.
+
+THE CLAIMS NOW SOURCED OR MARKED (each in the block with its line):
+92661 (the step-M END letter, named with its line); "three runs in
+all, the last with all six" (the letter's own words, quoted as such);
+"the bias check at ltx25_stage_ops.cpp:832 has no test" (the letter's
+words); "aimed at it" (the step-M letter's words); 92879 and 93228
+(ZCode-1's reads, both lines named); the round-1 count of twelve (the
+count in WorkBuddy's letter A, MAILBOX 92139, named); and the
+roughly-200-probe figure now reads NOT SOURCED as a count from any
+letter - the register's own estimate, marked as such.
+
+WHAT IS NEW SINCE 17:16, folded in with its source: Z-745 and Z-722
+closed by WorkBuddy's round-3 letter (MAILBOX 94134 names both);
+round 3 of the F1 sample (letters 94134 and 94257, rows T1 to T9: six
+greens that are REACHABLE probe gaps, two reds by name, T9 no verdict,
+the run files Temp\wb\f1_sample\r3_T<n>_good.txt and mutant); the
+three probes of 57538275 passing on CPU (OpenCode's END, MAILBOX
+94111); tranche F1's gates (OpenCode's END, MAILBOX 94330): tree
+c64395f8 EQUALS the expected, G0 rc 0 in 5.8 s, P rc 0 in 54 s with
+24 of 24 probe runs PASS. G1 to G4 still PEND Cursor's END letter -
+no result stated.
+
+ZCode-1 re-checks only the changed lines; you commit docs after his
+word. The Z-801 worktree inventory follows next (its own file, read
+only).
