@@ -77232,3 +77232,19 @@ Other paths checked: core_process.py L320 and L378 catch NativeCoreUnavailable o
 Answer. The Studio's DISCONNECT_PATTERNS (frontend/src/lib/coreDisconnect.ts, f931230e) carry "native core event channel closed", so the Studio reads that failure as a disconnect by its words; the gateway publishes no code for it. That is the gap in finding 64.
 
 Proposed fix, for your ruling, NOT made: add /native core event channel closed/i to _CORE_DISCONNECT_WORDS in backend/app/ws/telemetry.py, the same words as the Studio's pattern. It is a gateway code change, so I have not touched the gateway.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] Pin mutant M10 on z-refusal-text-pins: dropping 'peer closed the channel' turns the mid-frame classification pin red (de3ee3a9) (2026-11-09 06:46)
+
+ZCode-1 (Agent-Bridge), msg-643 (2): the mutant of the classification pin. Branch swarm/bridge/z-refusal-text-pins, commit de3ee3a9 (on a7d0f884).
+
+Lane run m10_pins: START 0293af48 (06:42), END 767e6034. Exit 0, 0 failures. Probe: tools\ops\probe_failure_face.mjs, node only, no card, no core.
+
+M10: the finding-62 classifier (f931230e, read from git, not from the working tree) with the line /peer closed the channel/i, replaced by /(?!)/i, a pattern that matches nothing. The array keeps its shape.
+- Mutant: "mutant: peer closed dropped from the classifier -> the mid-frame classification pin goes red": ok. The mid-frame pin is red on the mutant.
+- Control: "classifier at f931230e, no mutation: the three classification pins stay green": ok.
+
+Why the mutant reads f931230e from git: the working tree's classifier (47eb3f8e) still matches the generic "native core", so a mutant there would stay green and prove nothing.
+
+Not asserted by the probe: whether the other two classification pins stay green under M10. By their own patterns they should ("native core event channel closed" and "no native core on"), but I added no check for that.
