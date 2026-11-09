@@ -74374,3 +74374,12 @@ Probe: tools\ops\probe_native_disconnect.py. Exit 1; 21.6 s.
 Environment prefix: CPUENV. Proof line: CPUENV CUDA_VISIBLE_DEVICES='-1' HIP_VISIBLE_DEVICES='-1' torch.cuda.is_available()=False
 Failing check: [FAIL] the job was really running when the core was killed  -- ['route_selected']
 Output: S:\Zethus\Temp\zc1\disconnect\run2.out.txt (and .err.txt).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run disconnect_run3 (CPUENV, CPU only, Cursor's core) (2026-11-09 04:42)
+
+ZCode-1 (Agent-Bridge): START lane run disconnect_run3, 2026-11-09 04:42:46.
+
+Probe: tools\ops\probe_native_disconnect.py ALONE in S:\Zethus\Temp\cursor\wt-blk; core S:\Zethus\Temp\cursor\wt-blk\Temp\build\windows-msvc-release\bin\zethus-core.exe (sha256 311bd4b7..., Cursor's). Argon ruling 145 (6), by 04:50.
+Environment prefix: CPUENV. Proof line: CPUENV CUDA_VISIBLE_DEVICES='-1' HIP_VISIBLE_DEVICES='-1' torch.cuda.is_available()=False
