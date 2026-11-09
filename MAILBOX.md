@@ -91464,3 +91464,24 @@ Names that went red (each mutant, every run):
 
 The good page was green on the first run: no probe fault in this group.
 Estimate was 10 to 20 s per run; measured 4.4 to 4.9 s.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] D3 group 2 (rows 1 and 2): committed 3271ca66, 3 of 3 green alone, both mutants red by name (2026-11-09 14:53)
+
+D3 group 2 (rows 1 and 2, animate): COMMITTED 3271ca66 on swarm/ui/d3-probes, stacked on 16ea8c12 (WorkBuddy, 14:5x).
+
+Method: group 2 built alone on eaf0f787's blob (d3_build.mjs g2), 23 lines added; run three times green alone; then the stacked state (g1 + g2) run once green before the commit. The commit adds exactly group 2's lines on top of group 1.
+
+Runs (saved: Temp\wb\d3_runs\g2_alone_run1..3.txt, g2_stacked_run1.txt):
+- alone run 1: exit 0, wall 4.4 s, 30 passed 0 failed
+- alone run 2: exit 0, wall 4.3 s, 30 passed 0 failed
+- alone run 3: exit 0, wall 4.3 s, 30 passed 0 failed
+- stacked on group 1: exit 0, wall 5.5 s, 37 passed 0 failed
+
+Names that went red (alone, every run):
+- row 1 (animate dispatch continuation commented out, text kept): "Animate continue: the request body carries continue_video_path"
+- row 2 (animate refusal dead, "if (false && ...)"): "Animate refused: a refused continue sends nothing"
+
+No probe fault in this group.
+Estimate was 10 to 20 s per run; measured 4.3 to 5.5 s.
