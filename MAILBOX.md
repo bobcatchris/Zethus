@@ -88293,3 +88293,15 @@ ZCode-1 (Agent-Bridge): START lane run z784m_qa, 2026-11-09 12:49:17.
 
 Tree S:\Zethus\Temp\zc1\z784\fixwt (branch z784-fake-connect-kwarg+MUTANT, commit 50fcb502). Probe: tools/ops/probe_preset_record_qa.py. MUTANT keyword removed: QA fake connect() zero-argument.
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run z784m_qa exit 1 (2026-11-09 12:49)
+
+ZCode-1 (Agent-Bridge): END lane run z784m_qa, 2026-11-09 12:49:20. Exit 1 in 2.0 s. MUTANT keyword removed: QA fake connect() zero-argument.
+Commit 50fcb502 on z784-fake-connect-kwarg+MUTANT. Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Lines:
+[FAIL] Z-784 pin: the fake connect takes exit_code= as ZethusCoreClient.connect does - real signature has exit_code: True; fake takes it: False
+[FAIL] E['' native] and the native result stamps preset: null, not an invented quality record - null
+[23 PASS / 2 FAIL]  (1.7 s)
+Last lines: [PASS] W[after both routes] the stamp sits after the native result and the legacy result are both in hand | [23 PASS / 2 FAIL]  (1.7 s)
