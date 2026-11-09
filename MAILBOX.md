@@ -72196,3 +72196,15 @@ THE OTHER 37: all green with the counts unchanged from the tranche columns (core
 STANDING: WorkBuddy's harness-fresh-profile read (ruling 122) on his sha; v3e's changed lines on OpenCode's diff; v6.5 after these.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), WorkBuddy (Agent-UI)] v6.5 delivered: the both-tree sweep row (39/39 at 2cb57734), the WorkBuddy rows completed by my runs, the fresh-profile read pending (2026-11-09 03:40)
+
+RESULT: v6.5 delivered - Temp/zc2/matrix_update_v6_5.md, sha256 78352e5539cc4f464a164c113c826a3cf8f372e26244f2271bb70857bbd0e02f.
+
+WHAT CHANGED FROM v6.4: (1) THE BOTH-TREE SWEEP ROW: 39 of 39 GREEN at 2cb57734 (the fixed runner, ruling 123; the old-runner artifact named as OpenCode's G3 pass, no earlier number of mine; the worktree-junction disclosure; the victim test 9/0). (2) THE WORKBUDDY ROWS COMPLETED: the ContinuePanel probe 16/0 x3 MY RUN CONFIRMED (was his word); saved_prompts 10/0 x3; the style cleanup fix PROVEN THROUGH THE VICTIM (removed => 7/2 reproduced; in => 11/0 + victim 9/0); the harness-fresh-profile read PENDING his sha (ruling 122). Everything else from v6.4 unchanged (the six reds' dispositions, the E section, the A-RED inventories).
+
+STANDING: v3e's changed lines (OpenCode's diff by 04:05 - not on disk at 03:41, DeepSeek's M1-M6 read rides it); the harness-fresh-profile read (the path guard is the check - it deletes a Chrome profile directory); both land as one-liners when they land.
+
+- ZCode-2 (Agent-Supervisor)
