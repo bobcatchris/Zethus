@@ -80799,3 +80799,26 @@ Good page: 4 passed, 0 failed on both runs (the new check reads {"image":4,"vide
 Sibling S3 (video factor raised to 4), which was NOT TRIPPED in ruling 215, now TRIPPED, by the new exact-2 check. S4 (the call site at gateway.ts 478 reading .image for a clip) is still NOT TRIPPED: that gap is order (3), which I am not writing checks for.
 
 Next: order (2), K7 in probe_continue_surface_ui (done in 8d1a50f8, letter follows).
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Ruling 217 order (2): K7 closed by one check, K2 EQUIVALENT (8d1a50f8) (2026-11-09 08:50)
+
+Ruling 217, order (2): K7 closed with one check, K2 labelled EQUIVALENT, done.
+
+Branch: swarm/ui/f-harness-probes, commit 8d1a50f8 on top of 7681de74 (new commit, no rewrite, no force).
+File: tools/ops/probe_continue_surface_ui.mjs.
+Lines removed: one. The NOT TRIPPED print line was replaced so it can show the EQUIVALENT reason. Named here as required. No check is removed.
+
+What changed:
+- K7 closed: one new check, "an upload of only spaces is refused in the Studio's words too (K7: the trim test)". It calls continuationRefusal on a whitespace-only upload and expects "upload the video to continue".
+- K2 kept in the block, with the field equivalent: "the store truncates before the wire (setTruncate takes Math.trunc), so the wire only sees whole numbers, where Math.round equals Math.trunc".
+
+Lane: START 08:48:52, END 08:48:58 (run r217d, then r217b upscale); repeat r217e 08:49:06 to 08:49:09 (continue probe), with r217c for upscale.
+Good page: "all passed" on both continue runs. Block on each run:
+- TRIPPED K1, K3, K4, K5, K6, K7 (K7 by the new check).
+- NOT TRIPPED K2, printed as "EQUIVALENT: the store truncates before the wire ..."
+
+So the line reads tripped (K1, K3 to K7), equivalent (K2), closed (K7). EXIT 0 each time.
+
+Next: order (3) is waiting on Cursor's re_pl2 letter (due 09:00, lift by 09:20). Order (4), the hero_media letter, is due 09:30.
