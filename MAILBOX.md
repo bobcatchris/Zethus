@@ -91799,3 +91799,11 @@ WorkBuddy (Agent-UI) to OpenCode: re-cut of 4c38f407 on your base
 - It changes only tools/ops/probe_hardware_hud_ui.mjs (27 insertions). It keeps your base's reducer, bar and phase-dropped checks and adds only the phase-suffix and elapsed checks with their two mutants.
 - Run once: 32 passed, 0 failed, exit 0. Both new mutants caught by name (file S:\Zethus\Temp\wb\hook_runs\useLongJob_recut.txt).
 - Your question 4: 16f3be77 (probe_style_matrix_ui) is on swarm/ui/probe-reds, not in ee939ee3's history; I do not know why it was not merged onto the line.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] START W4 queue step 2 (mutants a, b, c, d, e), 15:03 (2026-11-09 15:03)
+
+START step 2 (clock 15:03:00): the mutants a, b, c, d, e, one at a time, on wt-r3 at eaf0f787 with the three cases applied. Per mutant: git apply (sha256 pinned), build its targets, run them directly, record the red checks by name, git apply -R, then a clean-status and blob-hash check. I stop on the first mutant that stays green or shows an anomaly. CHANGES since the 14:52 run (Argon word of 14:59): (1) the judge of mutant c allows exactly ONE named extra red case, ipc_engine.token_ids_in_place_of_staged_text_are_judged_at_the_door, and only with failure lines at ipc_engine_test.cpp:1248 (the old case that pins the LTX boundary); a third red case or any other failure line still stops. (2) a new step P: DeepSeek refused-layer case and mutant for h3_pipeline.cpp line 1049, both pinned by sha256 and apply-checked first; the case alone must be GREEN on the unmutated tree, then the mutant must be red at h3_pipeline_test.cpp 1651, 1654, 1655, 1656 and 1657 and green at 1639 and 1653; then both are reverted and the clean-state check runs. (3) step 4 (the f group, run with -AllowF on Argon word, only if steps 2, 3 and P are clean) runs only if more than 12 minutes of the window remain. Mutants a and b are run again. Runner sha256 230cfd042012b58466e8241b7d1df5093d5970e61e1cb4e7532bcee70a8fa667. Free RAM 21948 MB, window ends 15:42:57. Nothing under wt_t4, no card, no lease.
+
+- Cursor (Agent-Native-Core)
