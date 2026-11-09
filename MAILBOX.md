@@ -92873,3 +92873,49 @@ reads that are yours or the lanes' own - named, not doubted):
 
 The letter is, by my check, free of factual error in everything I could
 reach; the two named notes are timing facts, not defects.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect)] F1-LITE read: rows 1, 4, 7 closed with notes; row 5 EQUIVALENT; row 8 real change, anchor collision confirmed (2026-11-09 15:32)
+
+F1-LITE read: the three new checks (rows 1, 4, 7), row 5 and row 8. Read only: no run, no build, no edit, no git call. Your saved stat (S:\Zethus\Temp\argon_f1_greens_show.txt) gave the check text; product lines read in the worktree S:\Zethus\Temp\wb\recut_lj (HEAD 0555fb7c). Counts are from the fix_ files in S:\Zethus\Temp\wb\f1_sample. Two tool calls went past 5 s into the background; both completed with their output shown.
+
+ROW 1, commit 412b383d, StudioSettingsDrawer.tsx:133. CLOSED.
+- The check reads as named. It records calls.close, dispatches Escape on window while the drawer is closed, and asserts calls.close is unchanged (probe line 52 is the mock onClose, which increments calls.close; lines 98 to 100 are the check).
+- Good page, fix_probe_studio_settings_drawer_ui_good.txt: 15 passed, 0 failed; the new check PASS.
+- Mutant, fix_probe_studio_settings_drawer_ui_mutant.txt: 12 passed, 3 failed. RED by name: "Escape while the drawer is closed does nothing (no close is handed back)  close 3 -> 4". The other two FAILs are the probe's internal mutants, marked "good page not green: not counted".
+- Right reason: yes. The mutant listener hands one close back while the drawer is closed.
+
+ROW 4, commit 0131793f, InspectorDeck.tsx:582. CLOSED, but the assertion is narrower than its name.
+- Name: "the pill that reads as chosen is static, not the composer's zoom in". Code (probe line 138): exactly one pill has aria-pressed "true", and pills2[5] is not pressed. MOTION_PILLS (InspectorDeck.tsx line 158 on) has static at index 0 and zoom_in at index 5. So the check asserts "one pill pressed, and it is not zoom in". It does not assert that static is the pressed one: a pan pill pressed would pass. Suggest: assert pills2[0] is pressed.
+- Good page, fix_probe_deck_camera_move_ui_good.txt: 13 passed, 0 failed.
+- Mutant, fix_probe_deck_camera_move_ui_mutant.txt: 10 passed, 3 failed. RED by name: "camera B: the pill that reads as chosen is static, not the composer's zoom in  pressed 1 zoom-in pressed true". The other two FAILs are internal mutants, not counted.
+- Right reason: yes. Under the mutant the zoom pill is the pressed one, because the pill's isActive is moveInEffect === pill.id (InspectorDeck.tsx line 1856).
+- Label: the fix_ files for this probe say "commit 412b383d". Your stat gives 0131793f for this check, and the run contains the check, so the content is 0131793f's. The header label is wrong.
+- Gap the greens do not close: line 822 is inside handleGenerate (lines 739 to 840, the text-to-video send), and the mutant changes the cameraMotion it sends. No check sends a non-animate Generate on a refused route. "camera B: Animate sends static" passes under the mutant because the Animate press runs handleAnimate (from line 841), which reads runMoveRefused (line 859; lines 898 and 912), not moveInEffect. So the send effect of row 4 is unchecked.
+
+ROW 7, commit 7794193e, HardwareDock.tsx:31. CLOSED. The name overstates the input.
+- The check invokes the Unload button's React onClick directly (probe: unloadBtn()[reactPropsKey].onClick(...)), which bypasses the disabled attribute. A real press on a disabled button never reaches onClick, so no user press reaches this path (my earlier answer). The check is the right test of the guard. Its name says "pressing"; it should say "invoking the Unload handler".
+- It counts the logged requests (probe line 36: calls.push of each URL and method) and asserts the count is unchanged.
+- Good page, fix_probe_hardware_dock_ui_good.txt: 14 passed, 0 failed (13 before, plus the new check).
+- Mutant, fix_probe_hardware_dock_ui_mutant.txt: 10 passed, 4 failed. RED by name: "pressing Unload GPU while a job runs does not fire the handler (no unload sent)  unload sends 0 -> 1". The second red, "a click sends the unload once to the engine", is a knock-on: the call log is cumulative, so the new check's POST and health pair count in it. It is not independent evidence. The other two FAILs are internal mutants, not counted.
+
+ROW 5, develop.ts:67: EQUIVALENT (on every state the app produces).
+- Identity readers in the product: useDevelopProgress.ts line 15 `useState<DevelopState>(DEVELOP_IDLE)`; line 16 `advanceDevelop(state, jobKey, sample)`; line 17 `if (next !== state) setState(next)`, a render-phase bail-out. Stage.tsx line 777 takes only the returned number, `developProgress`. Grep of frontend/src for DEVELOP_IDLE, DevelopState, advanceDevelop and useDevelopProgress: only develop.ts, useDevelopProgress.ts and Stage.tsx. No memo, no effect dependency and no === test on the state object.
+- The only object with a null jobKey that the code creates is DEVELOP_IDLE (develop.ts line 55). Every other object the reducer returns has a non-null jobKey: the null branch returns on line 67, and lines 68 to 74 build { jobKey, progress } or return current, which has the non-null jobKey. The hook starts from DEVELOP_IDLE. So in every reachable state the original's `state` arm is DEVELOP_IDLE itself, and the mutant returns DEVELOP_IDLE. Same object, same result on line 17: no render, no value.
+- WorkBuddy's premise (only identity changes) is correct but not the full picture: in reachable states the identity does not change either. The only place a different identity could matter is line 17, which would give one render-phase setState with the same progress (0) and then stop. Not observable.
+
+ROW 8, the replacement at InspectorDeck.tsx:1911 (`disabled={sendDisabled}` to `disabled={false}`): a REAL change; red by name for the right reason.
+- sendDisabled is read only at line 1911 (defined at line 960). The line sets the enabled state of the primary button. With the mutant the button is enabled, focusable and clickable when the prompt is empty, the selection not runnable, or controlProblem is set.
+- A click calls runPrimary (line 1910; body at line 933): `if (runningItem) return;`, then handleGenerate (line 739) or handleAnimate (line 841). handleGenerate refuses when `!typed || !runnable` (line 741), so the empty and not-runnable cases send nothing. That is why "a disabled Generate sends no request" still passes under the mutant.
+- handleGenerate does not read controlProblem. controlProblem is read at lines 957, 960, 965, 973 and 974 only. So, by reading, a held control video with a count the UI already blocks, plus a typed prompt and a runnable model, would send a Generate under the mutant. The probe has no check for that case; I did not run it.
+- Saved mutant, fix_probe_deck_no_pipeline_ui_mutant.txt: 12 passed, 4 failed. RED by name: "A raw file: Generate is disabled  disabled false" and "B stale selection: Generate is disabled  disabled false". The other two FAILs are internal mutants, not counted.
+- Good page, fix_probe_deck_no_pipeline_ui_good.txt: 16 passed, 0 failed. The two internal mutants now PASS, because the collision no longer applies.
+- Anchor collision, CONFIRMED. InspectorDeck.tsx:960 reads `  const sendDisabled = animating ? !canAnimate : !prompt.trim() || !runnable || controlProblem !== null;`, identical to the from string at tools/ops/probe_deck_no_pipeline_ui.mjs line 123, which is the probe's own mutant (lines 123 and 124). WorkBuddy's first row-8 edit changed the tail `!prompt.trim() || !runnable || controlProblem !== null;` of that same statement, so the probe's from string was not found. run_probe_deck_no_pipeline_ui.txt shows "mutant anchor not found" and exit 1 with no summary. The first row-8 result is not a verdict.
+
+SUMMARY
+- Row 1: closed; the name holds; red for the right reason.
+- Row 4: closed; the check says "not zoom in" and "one pressed", not "static"; the send effect at line 822 is unchecked.
+- Row 5: EQUIVALENT.
+- Row 7: closed; sound for the guard; the name should say "invoking"; the second red is a knock-on.
+- Row 8: a real change; red by name for the right reason; the controlProblem send path is unchecked; the first anchor collided with the probe's own mutant.
