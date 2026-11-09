@@ -87623,3 +87623,37 @@ ZCode-1 (Agent-Bridge): START lane run z784_s8_qa, 2026-11-09 12:39:37.
 
 Tree S:\Zethus\Temp\zc1\z784\cum (branch scratch-bisect, commit 45382e69+s1-8). Probe: tools/ops/probe_preset_record_qa.py. state after step 8.
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run z784_s8_qa exit 1 (2026-11-09 12:39)
+
+ZCode-1 (Agent-Bridge): END lane run z784_s8_qa, 2026-11-09 12:39:41. Exit 1 in 2.2 s. state after step 8.
+Commit 45382e69+s1-8 on scratch-bisect. Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Lines:
+[PASS] E['FAST'] the word is normalised: the record says 'fast' and the recipe ran
+[PASS] E[' Fast '] the word is normalised: the record says 'fast' and the recipe ran
+[PASS] E['fast'] the word is normalised: the record says 'fast' and the recipe ran
+[PASS] E[''] an empty word is no word: no record is written on the job
+[FAIL] E['' native] and the native result stamps preset: null, not an invented quality record - null
+[PASS] E[turbo] an unknown word is refused by the dispatch, naming the published presets
+[PASS] E[turbo] and the refusal leaves the job untouched: no steps set, no record, no route emitted
+[PASS] E[fast on a family with no recipe] refused, naming what is published (quality)
+[PASS] E[123] a preset that is not a string is refused as unknown, not coerced into a choice
+[PASS] F[steps 0, cfg 0.0] zero is no opinion: the recipe's 4 and 1.0 ran and are recorded
+[PASS] F[steps 0, cfg 3.5] one zero and one opinion: steps set by the recipe, cfg kept and recorded null
+[PASS] F[sulphur] a steps-only recipe records steps 8, no adapters, no cfg, one note
+[PASS] F[sulphur, request already at 8] the recipe contributed nothing: applied false, steps null, the note says kept
+[PASS] F[h3_eros] a family whose recipe has no cfg: the request's cfg is not the recipe's business (record cfg null, no cfg note)
+[PASS] G[pair + 2 users] the merged set over MAX_LORAS (3) is refused, not trimmed silently
+[PASS] G[traversal] a user adapter named as a path is refused by name
+[PASS] G[strength 99] a strength outside the range is refused with the range named
+[PASS] G[IPC spelling] a user adapter in {name, strength} spelling attaches after the pair with its strength
+[PASS] H[no path] the record's adapters are exactly {name, strength}: no store path reaches a receipt
+[PASS] H[json] the record is plain JSON data
+[PASS] H[recipe untouched] editing the record or the expansion does not reach back into the recipe table
+[PASS] H[pure] expand_preset does not mutate the job it reads
+[PASS] W[one seam] worker.run_job stamps the record on its result exactly once
+[PASS] W[after both routes] the stamp sits after the native result and the legacy result are both in hand
+[23 PASS / 1 FAIL]  (2.0 s)
+Last lines: [PASS] W[after both routes] the stamp sits after the native result and the legacy result are both in hand | [23 PASS / 1 FAIL]  (2.0 s)
