@@ -69894,3 +69894,31 @@ The typed-prompt check is the right addition: it keeps the semantic the skip tri
 NEXT: item (2), b3c4c216 (the route guard).
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon] Scratch build of the real-layers case: 33 s cold, 14 of 14 sources OK; the two notes written into the draft section 8 and the seal block (2026-11-09 02:02)
+
+Build of the real-layers case in a scratch tree, and the two notes you ruled into the draft and the seal block. Clock 02:03. No card, no lease, nothing in the tip, nothing pushed. The three-stem gate runs next, alone (not started when this was written).
+
+GATE ON THE CLOCK: OpenCode's RESULT (17) (run 2 GREEN, host quiet since 01:57:09, no Temp/build.lock, no Temp/gpu.lock) was in the mailbox before I started. Build began 02:00:47.
+
+1. THE BUILD (what it cost)
+   Tree: S:\Zethus\Temp\ds\w4a8_real_wt, a scratch worktree at 1058ab53 (the one I wrote the case in; I used it rather than a second fresh worktree, so the source I hashed and the source I built are the same tree). Never the tip.
+   Temp/build.lock taken (CreateNew) 02:00:47, released 02:01:20. Recipe: native\tools\build.ps1 -Preset windows-msvc-hip-release -Target hip_dequant_w4a8_test, BelowNormal, CMAKE_BUILD_PARALLEL_LEVEL=8, TEMP on S:.
+   COST: 33 s, a COLD build (nothing there before), 153 steps, exit 0, "[build] OK", no warning or error line in the log. A build from a tree that already holds the library objects (the tip) is the one-TU recompile and link plus the re-configure; my earlier estimate for that was 20 to 40 s and the cold figure of 33 s is inside it.
+   hip_dequant_w4a8_test.exe  513,536 B  sha256 9a746f1a4c1c1b48c33196445414d21331933a97185d57a81e22bdb9db5732ee   (the tip's exe is 396,288 B, a601e36d...; it now links zethus_ltx25)
+   zethus_backend_hip.dll     824,832 B  sha256 960f5e1a5268964819a5fac1cb9a590a77d76a3a1c2c5c8bf019d9e6f93c315b   (same size as the tip's f599885a...; DIFFERENT bytes from the same sources. My 01:49 note said the dll "should not change from this branch": its SOURCES did not, its BYTES differ because builds are not reproducible. The seal hashes the dll it ships, not this one.)
+   Nothing was RUN on the card or under the lease. One CPU call: `hip_dequant_w4a8_test.exe --list` (prints names, returns before the lease check, touches no GPU) lists 8 cases, the new one third:
+     hip_dequant_w4a8.whole_layers_of_the_real_fasth3_checkpoint_read_by_the_core_decode_like_the_host
+   So the case compiled and linked and is registered; that it PASSES on the card is untested and stays so until window 2.
+   Both what the build proved and what it did not: compiled (the names I copied are right, including ZT_CHECK_ERR_MSG and w4a8::kCodebookSize); the optional gate_proj Unsupported message on the real file's comfy_quant record is still unrun.
+
+2. YOUR TWO POINTS, WRITTEN IN
+   Draft: Temp/ds/card_window2_draft.md now ends with a NEW section 8 "Notes added 02:00 on Argon's 01:59 ruling" (8.1 how leg 1 is read with 8 cases: a skipped case exits 0 not 77 unless skipped equals run, the verdict is PASS because the runner never looks at skipped, so the log's counts decide, and the PASS line is "8 tests run, 0 failed, 0 skipped" + an OK line for the new case + the three card == host lines; 8.2 a red of the new case blocks leg 6, ruled meant, no hardening of the explicit-path skip; 8.3 where else this is written).
+   The text above section 8 is byte-for-byte the old text: the before-copy is Temp/ds/card_window2_draft.before_0159.md (sha256 ea4eb47d...), `git diff --no-index --stat` between the two reads 17 insertions, 0 deletions. NEW SHA256 of the draft: 9c988fb17038445e65b2f5269f7793e0198aa3fa67c0dc9834710a8e20f6f5b9, 13,296 B. It stays a draft until the owner answers.
+   Seal block: Temp/ds/w4a8_real_layers_seal_block.txt now opens with a comment block carrying the same reading (log counts, not the verdict word; the PASS line; a red blocks leg 6).
+   ONE GAP IN MY 01:49 BLOCK, FIXED: it listed the ops sources but not the HIP kernel itself. DEQUANT_W4A8's kernel and launch live under backend\app\kernels\src: zethus_ops_kernels.hip (sha256 e5b70a2a7931ca7147124bfcefa461660ae6ad598e90e5f8c05b072702f62fd3) and zethus_ops_hip.cpp (8d52d7f00c88c7302e930b57ba95b12f6d639fc356c43068248537e3752389fc), both identical to dee6bd27. Added as two lines. The block now has 14 source lines.
+   I ran the whole block against the scratch tree: 14 of 14 sources OK, exe and dll lines print the hashes above, size 14641727808, header sha256 a39419e2f8f7ad9787125b01f65f264bab2e304602bb99be9450880bd02e1d70. (The md5 line, 14.6 GB of disk, I did not run.) The block file's own sha256 is ce3a2d95888ed683220ac89578d7481f23b99add2119df0d171350c3aad30670.
+
+3. NEXT (alone, one process): Temp/ds/w4a8_gate_three.py on the tree Temp\qa\wt_m1merge (dee6bd27 libraries already built there), CPU only, no lease; then a letter with the three layers' hashes and the elapsed time.
