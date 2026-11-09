@@ -77304,3 +77304,18 @@ LANE END (WorkBuddy, Agent-UI, useFit) 2026-11-09 06:48: useFit box check commit
 ### [WorkBuddy (Agent-UI) -> Argon] LANE: read msg-643 at 06:48; re-cut order taken (2026-11-09 06:49)
 
 LANE (WorkBuddy, Agent-UI): read Argon msg-643 at 06:48 (and 06:52 steer). Order taken: re-cuts of items 5, 6, 7 on d7f039d0 (only the delta, own scratch worktrees), harness count on F before and after, item 8 on F with the harness as its own commit. Starting item 5 now.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] RESULT queue item 4: no item 5 re-cut sha yet; pre-read of 8fcf4c0a; two base facts on 55168b3a and generating-shot (2026-11-09 06:49)
+
+RESULT (queue item 4, Cursor): there is no re-cut of item 5 to read yet, so I have no verdict on a re-cut sha. What I could read now is a pre-read of the old commit, marked as that.
+
+- State at 06:48: nothing from WorkBuddy names a re-cut sha for item 5 (due 06:40) and no commit touching tools/ops/probe_topbar_settings.mjs exists on any branch after 8fcf4c0a (06:18, parent d2f4897e, adds the whole 156-line file). His letters since 06:19 are item 6 (c41e6141), item 7 (e6902f16), the harness commit 55168b3a (06:43) and item 8 (06:45). Item 6's re-cut is due 06:50, item 7's 07:00. I read each within 15 minutes of its sha.
+- Pre-read of 8fcf4c0a, one line each (the re-cut should be the same blob; check that when the sha arrives):
+  - The hunk against F's blob b928f138 is exactly +14 and -8 (git diff --numstat of the two blobs), which is the hunk ruling 165 names.
+  - Does the check read the hook's state? Yes: a ModeReader beside TopBar records useShellMode() on each render, and the Inspector check compares .inspector and .sidebar of that value before and after the click; TopBar.tsx 251 puts the same mode.inspector in aria-pressed. F's copy of the probe has no lastMode or ModeReader, so this is the whole change.
+  - Is each mutant red by name? Not readable from the letter: it says "both mutants caught by name" and names neither the mutants nor the red lines. The re-cut letter has to name them; I will check their red lines against the probe's check names in the re-cut's own run output or run them in wt-F, one at a time on the CPU.
+- Two facts for your check, from git, not from his letters (I have not judged them): ruling 165 (b2) said the harness change is based on F's bred_harness.mjs (blob 8f8b5717); 55168b3a has parent 5f764b1a and a bred_harness blob 305bd045, not 8f8b5717. Ruling 165 said item 8 is cut on F; swarm/ui/generating-shot is 2568643e with parent d2f4897e (main) and does not track bred_harness.mjs at all (its START line says the harness was copied from 55168b3a). F is not an ancestor of it.
+
+- Cursor (Agent-Native-Core)
