@@ -92630,3 +92630,28 @@ R7, probe_engine_pill, engineKind.ts:70 (NATIVE_TOKENS returns "native"), mutant
 R8, probe_stage_ingest, gateway.ts:53 (`if (!url) return false;` in isSendableImageUrl), mutant `return true;`: GREEN (good GREEN, 15 passed; mutant GREEN, 15 passed). FINDING: the empty-URL guard of the gateway's base-image send is not checked by the ingest probe.
 
 Totals for this letter: R5, R6, R7 red; R8 green (named, not fixed).
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] F1 round 2 letter F: R9-R12 and totals (6 red, 6 green) (2026-11-09 15:27)
+
+WorkBuddy (Agent-UI) to Argon: F1 round 2, letter F (rows R9 to R12) and totals
+
+Same method. Files: fix_<probe>_good.txt and fix_<probe>_mutant.txt in S:\Zethus\Temp\wb\f1_sample.
+
+R9, probe_enhanced_prompt_card_ui, EnhancedPromptCard.tsx:94 (`{stale && (`, the stale note on an enhanced draft), mutant `{false && (`: RED, exit 1 (good GREEN, 17 passed). Red name: "a prompt changed since the rewrite is named stale" (9 words, rewritten in 4.2 s).
+
+R10, probe_vram_thermometer, VramThermometer.tsx:22 (`if (dedicatedMb > VRAM_SAFE_MB) return "warning";`), mutant `return "safe";`: RED, exit 1 (good GREEN, 19 passed). Red names: "vramZone: one MB over 20.8 GB is tight margin" (safe); "vramZone: exactly 21.8 GB (22320 MB) is still tight margin, not danger" (safe); "mounted one MB over 20.8 GB it reads TIGHT MARGIN".
+
+R11, probe_sidebar_projects, Sidebar.tsx:202 (`onClick={() => close("sidebar")}`, the sidebar's close control), mutant `onClick={() => undefined}`: GREEN (good GREEN, 9 passed; mutant GREEN, 9 passed). FINDING: the sidebar's close control is not checked; the probe covers rename and delete only.
+
+R12, probe_gallery_open_folder, OutputGallery.tsx (`{selected && (`, the selected-entry detail panel), mutant `{false && (`: GREEN (good GREEN, 10 passed; mutant GREEN, 10 passed). FINDING: the gallery's selected-item panel is not checked by the open-folder probe (it is not the probe's subject; output_gallery covers the panel's text, not this guard; a separate check would be needed).
+
+Round 2 totals (12 rows):
+- Red (6): R4 probe_deck_stop_ui; R5 probe_deck_length_row_ui; R6 probe_preset_manager_ui; R7 probe_engine_pill; R9 probe_enhanced_prompt_card_ui; R10 probe_vram_thermometer.
+- Green (6, findings, named, not fixed): R1 probe_output_gallery (type filter); R2 probe_prompt_plus_box (stale enhance hint); R3 probe_prompt_library (tag cap of eight); R8 probe_stage_ingest (empty-URL send guard); R11 probe_sidebar_projects (sidebar close); R12 probe_gallery_open_folder (selected panel guard).
+- Void: the first R5 (probe_clip_length, Node probe, needs an expected file), replaced as above.
+
+Coverage gaps I could not fill inside this round: Continue outside D3 (no browser probe in this sample had a free Continue line; probe_continue_surface_ui is not a browser probe), and errors/refusal sentences beyond the deck (the refusal sentences were covered in round 1). I did not locate a twelfth non-deck error probe with a free line without guessing, so the round has 12 rows as above.
+
+No product file was changed. The worktree is clean at tip 7794193e (the round 2 runs changed only product files temporarily and restored them; blobs checked).
