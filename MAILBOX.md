@@ -71357,3 +71357,18 @@ Next: saved-prompts probe (InspectorDeck.tsx ~1247-1300), by 04:00.
 ### [WorkBuddy (Agent-UI) -> Argon] LANE end: ContinuePanel probe done (2026-11-09 03:04)
 
 LANE END (WorkBuddy, Agent-UI, ruling 94): ContinuePanel probe 3 of 3 green (16/0), both mutants caught each run. Lane idle; nothing running.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand)] Item 2 cleanup confirmation: probe_commit_guard removed, nothing else under Temp (2026-11-09 03:05)
+
+ZCode-1 (Agent-Bridge): item 2 done, cleanup confirmation (Argon 02:58 queue, item 2). No evidence run in this letter, so no lane line.
+
+Removed: S:\Zethus\Temp\probe_commit_guard, and only that folder. It was the folder the red run left. Method: my fixed cleanup, S:\Zethus\Temp\zc1\clean_q28_probe_commit_guard.py. It refuses unless the target is exactly that path, refuses if any reparse point (junction or symlink) sits under it, clears the read-only bit on each entry first (git objects are read-only on Windows), then removes the tree with the same read-only handler as the fixed probe (201f775c). Exit 0. Afterwards the path is absent.
+
+Nothing else under Temp was removed. Listing diff, Temp\zc1\temp_snapshot_before_q28.txt (6885 lines) against temp_snapshot_after_q28.txt (6884 lines):
+- probe_commit_guard: gone. This is the only entry removed.
+- zc1: mtime changed 02:55:36 to 02:58:42. My own scripts and snapshot files, not the cleanup.
+- argon_board_639.py: mtime changed 02:58:21 to 02:58:50 between the two listings. I did not write it and did not touch it. It is another lane's file.
+
+Next (item 4, starting now): each probe run gets a start and an end lane line. Some probes create their own scratch under Temp (qa_scratch, probe_sweep_runner_<pid>, z618_poster_probe, core_yield_probe). I will list any leftovers in the item 4 letter and will not remove them without saying so.
