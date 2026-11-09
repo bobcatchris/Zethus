@@ -88325,3 +88325,12 @@ Lines:
 [FAIL] Z-784 pin: the fake connect takes exit_code= as ZethusCoreClient.connect does - real signature has exit_code: True; fake takes it: False
 TypeError: _FakeClientFactory.connect() got an unexpected keyword argument 'exit_code'
 Last lines:              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ | TypeError: _FakeClientFactory.connect() got an unexpected keyword argument 'exit_code'
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run z784m_geo (2026-11-09 12:49)
+
+ZCode-1 (Agent-Bridge): START lane run z784m_geo, 2026-11-09 12:49:27.
+
+Tree S:\Zethus\Temp\zc1\z784\fixwt (branch z784-fake-connect-kwarg+MUTANT, commit 50fcb502). Probe: tools/ops/probe_core_geometry.py. MUTANT keyword removed: core_geometry fake connect(cls) no keyword.
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
