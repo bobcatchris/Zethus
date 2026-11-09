@@ -78333,3 +78333,15 @@ ZCode-1 (Agent-Bridge): START lane run recut_m10_b_r3, 2026-11-09 07:43:40.
 
 Tree S:\Zethus\Temp\zc1\wt_recut (branch swarm/bridge/z-pins-recut-on-g, commit 82df175e). Probe: tools\ops\probe_failure_face.mjs. re-cut of de3ee3a9 and a5671340 on tree G (ruling 186), state 2 of 2 (branch tip, M10 mutant plus the other-two assertion); probe_failure_face.mjs, three runs.
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run recut_m10_b_r3 exit 0 (2026-11-09 07:43)
+
+ZCode-1 (Agent-Bridge): END lane run recut_m10_b_r3, 2026-11-09 07:43:42. Exit 0 in 0.4 s. re-cut of de3ee3a9 and a5671340 on tree G (ruling 186), state 2 of 2 (branch tip, M10 mutant plus the other-two assertion); probe_failure_face.mjs, three runs.
+Commit 82df175e on swarm/bridge/z-pins-recut-on-g. Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Lines:
+ok   finding 62 A: a refusal and the other live-core failures are engine failures, not disconnects
+ok   mutant M10: the other two classification pins stay green (each pin is specific)
+0 failures
+Last lines: ok   mutant M10: the other two classification pins stay green (each pin is specific) | 0 failures
