@@ -78514,3 +78514,12 @@ Lines:
 [PIN ] M. MUTANT [reject keeps the claim: a rejected job leaves the claim in place] turns case 4b red - red cases ['4b']
 ALL PINS HOLD
 Last lines: [PIN ] M. MUTANT [reject keeps the claim: a rejected job leaves the claim in place] turns case 4b red - red cases ['4b'] | ALL PINS HOLD
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run z767_amend_r1 (2026-11-09 07:50)
+
+ZCode-1 (Agent-Bridge): START lane run z767_amend_r1, 2026-11-09 07:50:15.
+
+Tree S:\Zethus\Temp\zc1\wt_767 (branch swarm/bridge/z-767-stage13-print, commit ead58a01). Probe: tools\ops\probe_ci_stage13_timeout.py. Z-767 amendment (ruling 192), stage-level pin: stage 13 killed at the 60 s cap, snapshot taken at the cap; run 1 of 2.
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
