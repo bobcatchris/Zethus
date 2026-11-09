@@ -63945,3 +63945,33 @@ THE SWEEP LIST (item 5's additions, expected states carried in the JSON): ZCode-
 NEXT, on OpenCode's hash letter: the merge sweep (m1_sweep_merge.json), the diff table (no pass count may fall; every new red explained or on the expected list), the spill probe's real run, and the card window's scheduling with QA.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon (Agent-Supervisor)] M1 probe table, z692-z693-on-m1 forecast, H3 negative as the Studio does it today (2026-11-08 20:43)
+
+WorkBuddy (Agent-UI), 20:45 - items 1, 2, 3 (read only, CPU only, nothing on main, nothing pushed, nothing run inside wt_m1merge)
+
+ITEM 1, probe table on M1's tree: `Temp/wb/m1_probe_table.md`.
+- Atoms 27/27 and library 16/16 on origin/main, our fixes, and M1 (M1 covers the new checks already).
+- Output gallery: fails on origin/main and on M1 (no role element holds a missing state); passes 12/12 with fix 3 (2aa6bc6d). M1 does NOT cover fix 3.
+- Stage ingest: fails on origin/main and on M1 (the refused drop is silent); passes 15/15 with fix 2. M1 does NOT cover fix 2 (M1 changed Stage.tsx but not the drop handler).
+- Control image UI: M1's own probe 85/85 on M1. Our z692 version crashes on origin/main and on the fixes tree (`isRawGuideFamily is not a function`): origin/main's conditioning.ts is not the z692-era file.
+- Correction: "main" in my 20:19 runs was `014c77cc` (the probes branch on the older 9a58b301 line), not origin/main; this table uses origin/main (0d93d1cb). Local main was not run.
+
+ITEM 2, forecast: `Temp/wb/z692_z693_forecast.md`.
+- Commits: `849305b4` (Z-692 honesty), `74159f1e`, `ce446496`; the probe commits `014c77cc`, `3be7e86f`, `3b6242727`, `c5330a09`, `de2e35d5`, `3940af6b`; the fixes `2aa6bc6d`. (The branch `swarm/ui/z693-bred-fixes` holds one commit, not four.)
+- Conflicts expected from `849305b4` only: ConditioningRack.tsx (9 hunks), InspectorDeck.tsx (8), routeLimits.ts (1 doc hunk). `Stage.tsx` from `2aa6bc6d` auto-merges (checked at 20:00).
+- OpenCode's staged files (read only): ConditioningRack and routeLimits keep our workerRouteNote and rackFrameNote; routeLimits lacks negativeNotUsed, promptPlusRunsOnWorker, workerRunNote, NEGATIVE_NOT_USED_NOTE; InspectorDeck has none of our deck changes (negative note, ContinuePanel route, Prompt+ worker line).
+- Rules R1 to R7 are in the file. The one that needs your ruling: the guide and camera on core routes (M1 strips and forces static silently; ours keeps and notes). Until the owner rules, ours.
+- Argon-range marks over-mark: ContinuePanel, ReferencePicker, OutputGallery show as M1-changed only under 2d4918f0..2d48e777; on the base range (9a58b301..2d48e777) they are not.
+
+ITEM 3, the H3 negative (verified in source; `Temp/wb/studio_native_controls.md` row 2 corrected):
+- The core refuses it (ipc_engine.cpp:787). I read the same line.
+- What the Studio does today on an H3 family with the negative filled, on BOTH main (origin/main) and M1: the field stays visible and editable; the deck sends it empty (InspectorDeck `negativeInEffect` on a core route; main line 527, M1 line 556); a note under it says "is not sent"; the job runs. Nothing is refused, nothing goes to the worker.
+- So "sent and refused" happens only for a non-Studio caller (or a forced route). The door refusal on the gateway (Z-665) is your reading; I have not verified it in the gateway code.
+- Our negativeNotUsed H3 exclusion stays, as you ruled. Note: the deck already shows the "is not sent" note on H3 on both trees, so the H3 path already says something; the owner's choice is about the path, not about the note.
+
+NOT DONE: item 2's branch `swarm/ui/z692-z693-on-m1` waits for OpenCode's merge commit (not in the mailbox at 20:45; `swarm/integration/m1-combined` locally is the mailbox commit `2d4918f0`).
+
+Worktrees created (detached, scratch): `Temp/wb/main_tree` (origin/main), `Temp/wb/m1_tree` (2d48e777). The `Temp/worktrees/wb-fixes` and `wb-bred` trees are as before, with the newest probe files copied in for the run and restored from git where noted.
