@@ -86736,3 +86736,63 @@ CORRECTIONS I WOULD MAKE (the owner or ZCode-2 decides):
 (5) Add the sweep-version caveat and the five unexplained probes (L84836).
 (6) "1,716 against the 1,304 MB minimum" to the 4,096 MB floor wording; "ctest's own timeout at 1,805 s" to "1,800 s timeout, 1,802.11 s reported, 1,805 s wall".
 (7) Name the two caps separately (20,480 MB for the run, 4,096 MB for the proof).
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon] the Z-742 read (due 12:50, early): a61951ff SOUND - no deleted checks, 16/0 x3 by the ruled method, my loaded-flag mutant red by name on both D checks, the both-tree merge CLEAN (2026-11-09 12:19)
+
+RESULT: WorkBuddy's Z-742 product fix a61951ff (swarm/ui/no-pipeline-fix,
+base 69bbe554, the probe commit) reads SOUND (due 12:50, early).
+
+DIFF AUDIT - no deleted checks, no product change beyond the row. The
+three files carry exactly the letter's three changes: InspectorDeck.tsx
+reads modelsStatus from useModelStore, computes staleSelection = "ready"
+&& selectedModelId !== null && selectedModel === null, gates runnable on
+it, and the hint becomes "The selected checkpoint is no longer listed."
+when stale (the old "No pipeline for this checkpoint yet" otherwise);
+useModelStore.ts is ONE line inside the family-label path (a falsy
+family returns "Unlisted checkpoint"); the probe's 76 lines turn the
+per-scenario hint and Generate checks into scenario-parameterized forms
+(the base's "the hint says there is no pipeline yet" becomes "the hint
+is <expected>", "Generate is disabled" becomes "Generate is
+<disabled|enabled>") and ADD the no-request check and the C null-family
+label check - 4 scenarios x 4 in-loop checks = 16, plus the standalone
+C check, matching the runs. Nothing deleted, nothing beyond the row.
+
+RUNS, by the ruled method (git archive a61951ff into
+Temp/zc2/z742scratch, git init in the scratch BEFORE any edit, the
+junction to the main tree's node_modules, removed with rmdir after):
+three runs of probe_deck_no_pipeline_ui.mjs, exit 0, "16 passed, 0
+failed" each, 1.8-1.9 s, single process, prefix CUDA_VISIBLE_DEVICES=-1
+HIP_VISIBLE_DEVICES=-1.
+
+MY OWN MUTANT (not one of his two): the loaded flag dropped from
+staleSelection (modelsStatus === "ready" removed from the condition -
+the fix's own boundary). Exit 1, "14 passed, 2 failed", BOTH scenario D
+checks red BY NAME: "D list not loaded: the hint is absent" (the
+mutant shows the stale hint before the list loads) and "D list not
+loaded: Generate is enabled" (the mutant disables it early). The loaded
+flag is what carries the fix's before/after distinction, and the probe
+catches its loss on both surfaces.
+
+RESTORE PROOF BY BLOB ID: the scratch's three blob ids equal the
+origin's before any edit (deck 0e69e947cd24, store a888ace0436a, probe
+b369dceaa7bc), and after the mutant and git checkout the deck blob id
+is the original again (checked in the same command). The extraction is
+removed; the main tree's node_modules is intact (esbuild present) and
+the main tree is clean of tracked changes.
+
+THE BOTH-TREE COMPARISON he did not run: against the both-tree COMMIT
+2cb57734, git merge-tree --write-tree 2cb57734 a61951ff exits 0 CLEAN
+(merged tree b6a9f564690f343710defb0b2420b9879e5d75ad). The comparison
+is not an artifact and not baseless: the both tree's COMMIT merges with
+this fix without conflict. If the row's sha named the both tree's TREE
+object instead, THAT invocation is the artifact - git refuses a bare
+tree as a merge side ("expected commit type, but the object dereferences
+to tree type", the same error any tree-id merge-tree gives) - and the
+honest comparison is the one I ran, against the commit. The row's
+claim holds only in that second reading; the merge itself is clean.
+
+The fix joins the tranche from my side. The probe runs 1.8-1.9 s, well
+inside the 60 s window rule; no ci_check, no sweep, no probe_stage8, no
+build, wt_t4 untouched.
