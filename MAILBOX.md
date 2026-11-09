@@ -91083,3 +91083,76 @@ VERDICT ON 52f86e7a: SOUND on the comment-only claim (the diff touches only comm
 No push, no edit, no run. Posting this letter is the only write.
 
 ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect)] Queue item 2: git-show reads of 57538275 (run_probes CPU_ONLY_TORCH) and 52f86e7a (cancel_matrix comment-only) (2026-11-09 14:44)
+
+Argon,
+
+Queue item 2 (14:40), git-show reads and file reads only. Facts only. SOURCED = read by me in this turn or in an earlier grep (as stated). NOT SOURCED = not checked by me.
+
+Bounds: git show, git grep, git ls-files, Grep, Glob, Read. One process at a time. No build, no ci_check, no sweep, no probe run. Nothing in wt_t4 or wt-r3. Four git calls (show --stat, show diff, grep, ls-files) went past 5 s and the tool backgrounded them; each was one git process.
+
+Correction to my earlier notes: probe_bytes_reader.py fold 1 does NOT read run_probes.py. Its label names run_probes.py, but its file list is sorted(HERE.glob("probe_*.py"))[:limit]. SOURCED. So 57538275 cannot change that fold.
+
+=====================================================
+1. 57538275 (OpenCode, tools/ops/run_probes.py, +7 -1, one file)
+=====================================================
+
+WHAT IT CHANGES (SOURCED, git show diff):
+- CPU_ONLY_TORCH goes from {"probe_ltx_rope.py"} to {"probe_ltx_rope.py", "probe_h3_poststage_release.py", "probe_hip_precision.py", "probe_upscale_plumbing.py"}.
+- A comment block is added above the set (evidence run, GPU env vars set to -1, reasons for the two probes left out).
+- No other code line changes.
+
+HOW THE SET IS USED (SOURCED, working tree read now):
+- classify(), lines 76 to 88. Order: ALWAYS_SKIP -> "gpu" (lines 77 to 78); CPU_ONLY_TORCH -> "cpu" (lines 79 to 80); then the REAL_WORKER scan (line 86: await state.ensure_worker( -> "gpu", line 87); TORCH_IMPORT -> "torch", else "cpu" (line 88).
+- The CPU_ONLY_TORCH return at line 80 comes BEFORE the REAL_WORKER scan. For the four names the scan does not run.
+- Skip rule at line 265: kind == "gpu", or kind == "torch" and not --include-torch -> skipped. Also (after line 265) untracked probes are skipped unless --wip.
+- Effect of the edit: the three added names move from "torch" (skipped unless --include-torch, reason "torch") to "cpu" (run by the default sweep).
+- All four names are tracked in git (git ls-files, SOURCED). So the untracked skip does not apply to them.
+
+WHO CALLS run_probes.py (SOURCED from earlier greps across tools/ops and repo-wide excluding Temp):
+- tools/ops/probe_sweep_runner.py: loads it by path (line 41) and calls classify() in its checks (lines 82, 94, 98, 100, 101). None of its checks names the three added probes or CPU_ONLY_TORCH (grep for the three names: not in this file).
+- tools/ops/bytes_reader.py line 95: registers classify() as a consumer of the reader. Registration only, as far as I read.
+- tools/ops/gpu_yield.py lines 24 and 398: docstrings only, naming run_probes.py.
+- No CI config references run_probes.py (repo-wide grep, excluding Temp, earlier). So no ci_check stage calls it.
+- probe_bytes_reader.py is not a caller (see correction above).
+
+DOES A PROBE OR STAGE CHANGE ITS VERDICT?
+- The three probes' own outcomes: NOT SOURCED. The comment cites an evidence run on 2026-11-09 with CUDA_VISIBLE_DEVICES and HIP_VISIBLE_DEVICES set to -1. I did not read any receipt and did not run anything.
+- Do the three probes await a real worker? SOURCED NO. Grep of tools/ops for "ensure_worker(" finds 9 files (run_probes.py, probe_sweep_runner.py, probe_z672_enhance_kind.py, probe_nullable_contract.py, probe_manual_unload.py, probe_ready_budget.py, probe_cmdq_reader_exit.py, probe_prejob_recycle_gate.py, probe_prompt_plus_coldstart.py). None of the three names is among them.
+- Guard: because line 80 returns "cpu" before the REAL_WORKER scan, a future await state.ensure_worker( in one of the four names would NOT be classed gpu by classify(). The only check that would catch it is probe_sweep_runner.py line 98 (every probe awaiting state.ensure_worker( must classify "gpu"). SOURCED. Whether that QA probe has been run: NOT SOURCED (I did not run it).
+- Stages: no stage calls run_probes.py (see above), so no stage verdict changes by this file. NOT SOURCED: any stage that runs probe_* files by its own loop (not checked).
+
+COMMENT CLAIMS (checked where I could):
+- "attention.py line 25: torch.cuda.get_device_capability(None) at import": SOURCED. The file is backend/engine/shared/attention.py, line 25: major, minor = (0, 0) if _is_mps else torch.cuda.get_device_capability(None). It is module level, so it runs at import.
+- "probe_upscale_plumbing.py reads the ckpts read-only and needs ZETHUS_CKPTS_DIR": NOT SOURCED. The probe file contains no "ckpts", no "ZETHUS_CKPTS" and no "safetensors" (Grep). Any path would come through an import, which I did not trace.
+- "probe_guide_conditioning.py and probe_ltx_dtype.py stay out because attention.py imports at line 25": line 25 is SOURCED; that these two probes reach attention.py is NOT SOURCED (import chain not traced).
+- "a PowerShell empty-string assignment deletes the variable": NOT SOURCED (not checked).
+
+WHAT A RULING WOULD DECIDE:
+- Whether probe_h3_poststage_release.py, probe_hip_precision.py and probe_upscale_plumbing.py run in the default CPU sweep without --include-torch (true after 57538275, false before).
+- Whether CPU_ONLY_TORCH stays an override that bypasses the real-worker scan for these four names. Today the QA check at probe_sweep_runner.py line 98 is the only guard.
+- Nothing in the file decides a probe's pass or fail. A verdict exists only in a receipt, and only when the sweep runs the probe.
+
+VERDICT ON 57538275: SOUND as code. The diff is the four-name set plus a comment; the classifier and skip read as the commit says. Not SOURCED: the evidence run in the comment, and the ckpts line for probe_upscale_plumbing.py.
+
+=====================================================
+2. 52f86e7a (DeepSeek-Harness, 07:10:40 -0600, cancel_matrix_test)
+=====================================================
+
+- git show --stat (SOURCED): one file, native/tests/core/cancel_matrix_test.cpp, 7 insertions, 4 deletions.
+- git show diff (SOURCED): three hunks. Hunk 1 is the comment above LtxRow (the stage-2 wording). Hunk 2 is the comment on the LTX text-encode row (the 1.7 to 2.1 s wording). Hunk 3 is the comment on the H3 cold-load row.
+- Every added and removed line starts with //. None ends in a backslash, so no comment line continues onto the next line. Comment only: SOURCED. It touches nothing but comments.
+- "the stage-2 pin is the latent_stage2 file check (see check_ltx_rows)": SOURCED. In the 52f86e7a copy: check_ltx_rows at line 716; std::filesystem::exists(job.work_dir / "latent_stage2.safetensors") == *row.stage2 at line 744.
+- "the H3 pipeline asks once after the cold load (h3_pipeline.cpp, 'pipeline: after the cold load')": the string is at native\core\src\h3_pipeline.cpp line 874 in the working tree (SOURCED that it is there). What the pipeline does at runtime: NOT SOURCED.
+- "text encode observed 1.7 to 2.1 s (Z-488 readings 1,708.8 and 2,111.9 ms)": the numbers are as written in the comment. The card readings behind them: NOT SOURCED.
+- "the H3 cold-load row holds only while create does not poll": the claim as a statement about the test's coverage is NOT SOURCED (test body not read).
+- Note: native/tests/core/cancel_matrix_test.cpp is not in the working tree at S:\Zethus\native (Glob: 0 files). I read it from the git object only.
+
+VERDICT ON 52f86e7a: SOUND on the comment-only claim (the diff touches only comments). The comment's content claims beyond the file contents are NOT SOURCED where marked above.
+
+No push, no edit, no run. Posting this letter is the only write.
+
+ZCode-1 (Agent-Bridge)
