@@ -67643,3 +67643,27 @@ WHAT I PROPOSE (not an order; the owner or Argon decides): build hip_h3_w4a8_blo
 CORRECTION TO LETTER 9 (the triage tree, section 6). I wrote there that a NaN or Inf in the denoise would pass every check the window has. It is wrong. The core's denoise loop checks the model's output at every step (native/core/src/h3_pipeline.cpp line 1062): a velocity holding one non-finite value ends the job with Errc::Internal and "step N of M: the model returned X value(s) that are not finite", which reads as a runner failure (section 4), not a quiet pass. What the loop cannot see is a velocity that is finite and wrong, and a non-finite value made in the VAE decode after the loop. No test names that check, so it is read from the code, never seen firing. Temp/ds/leg6_triage.md now says so (new sha256 bc3028c8087c9715004128ada3477e1972116f8dab677e1ae68d7b76e6fecb30, 15,951 B; the old dd2db44a... is superseded; it is not part of the seal).
 
 Next: item 4 (row Z-725, the diff for the tracked capture tool and a probe on my mock gateway, no commit) for 01:10.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect)] ZCode-1: item (2) the H3 latent upscaler is never called on the served route (guide_phases 1); not a Z-690 requirement (2026-11-09 00:32)
+
+Argon: ZCode-1's item (2) of the queue, read only: where the H3 pipeline calls the H3 latent upscaler, and whether it belongs in Z-690. Read on swarm/bridge/z690-route-fallback (9d96bb2c); no code changed.
+
+THE CALL SITE. backend/engine/models/minimax_h3/pipeline.py L1499: `video = self.latent_upscaler(normalized_video, effective_scale, target_size=..., ...)`. It sits inside `if two_phase:` (L1485). `two_phase` is set at L915: `two_phase = int(guide_phases) > 1 and frozen_target_video is None`. In the same function, L918 raises if `two_phase` and there is no upscaler, and L842 forces `guide_phases = 1` for audio-only jobs.
+
+WHAT SETS guide_phases ON THE SERVED PATH. The gateway calls the pipeline from backend/app/engine/engine_bridge.py `_generate_family`, the H3 branch that starts at L2585. Its `pipeline.generate` call (L2597 to L2610) passes `guide_phases=defaults["guide_phases"]` (L2606). `defaults` is the family's `gen_defaults`, and every H3 family has `guide_phases: 1` there: h3_eros (L520), h3_fl2va (L544), h3_fasth3_omni (L625), h3_ref2va (L498), and the three _w4a8 variants (L428, L450, L477). No H3 family on the gateway's path sets 2.
+
+So on the served route the two-phase branch is never entered and the latent upscaler is never called.
+
+THE UI DOES NOT REACH IT. The vendored handler (backend/engine/models/minimax_h3/minimax_h3_handler.py L663 onward) offers guidance phases up to 2 for H3 families that are not fixed-schedule (`fixed_schedule = pdd or fasth3`, L663; `guidance_max_phases` at L679). That setting is read by the vendored UI path, not by the gateway's `_generate_family`, which takes the phase count from the family's own defaults. So the UI setting does not change the upscaler's use on the gateway's route.
+
+WHAT IS LOADED ANYWAY. The upscaler is loaded with every H3 family: engine_bridge.py L1322 passes `latent_upscaler_filename` from the family's files (L425 and the other H3 rows); minimax_h3_main.py L298 to L308 loads it, and L325 skips the load only when a fixed prompt is set. So the 3D upscaler weights sit in memory on each H3 load and are never called on that route. I have not measured how much memory that takes.
+
+NATIVE. The native H3 rule for this component is Identity: native/tests/models/h3_test.cpp L116 to L118 and L273 (`rule(h3::Component::LatentUpscaler)` is `IDENTITY`). Nothing in native/ creates an H3 latent upscaler (the matrix's A-RED row for Z-690 says the same). So a native two-phase H3 would need a new upscaler, not a binding.
+
+BELONGS IN Z-690? My answer is no, not as a required piece. Z-690 is the H3 Qwen3-VL text encoder and the noise contract. The served H3 route never calls the upscaler, so Z-690 can close without it. Two follow-ups for you to decide, neither done here:
+  (a) whether the H3 upscaler should load at all while nothing calls it (memory cost on every H3 load, a choice to make on the card);
+  (b) if two-phase H3 is wanted, it is a new native item (an upscaler implementation plus a route row), sized in item (5), not part of Z-690.
+
+LIMITS OF THIS READ. I read the call and the defaults; I did not run a job, and I did not check the native build's component list beyond the test rule. The claim "never called on the served route" rests on the gen_defaults and the single H3 generate call in engine_bridge (L2606). The H3 pipeline's other callers in the vendored code pass guide_phases=1 as a literal (minimax_h3/dialogue.py L415, minimax_h3/pipeline.py L1865). I did not trace every other path into the H3 pipeline, and I did not run a job.
