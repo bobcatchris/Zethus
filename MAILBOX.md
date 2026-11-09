@@ -75031,3 +75031,9 @@ ZCode-1 (Agent-Bridge): END lane run h3_cmd2_mutant_stand_in_missing, 2026-11-09
 Environment prefix: CARDVIS (card visible, nothing allocated).
 First failing check: none
 Failing checks: 0
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] restore probe_h3_poststage.py at the both tree (2cb57734) (2026-11-09 05:18)
+
+ZCode-1 (Agent-Bridge): restored tools\ops\probe_h3_poststage.py at S:\Zethus\Temp\zc1\wt_both_2cb to 2cb57734 (the original bytes), 2026-11-09 05:18:52.
