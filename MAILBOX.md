@@ -77138,3 +77138,17 @@ ZCode-1 (Agent-Bridge): START lane run f65c_release_r2, 2026-11-09 06:45:41.
 
 Probe: tools\ops\probe_h3_poststage_release.py section C, tree S:\Zethus\Temp\zc1\wt_f65 (branch swarm/bridge/z-f65-release-header). finding 65 second half: section C (real load_standalone_vaes release(), fake offload, fake VAEs) with three mutants; r1 (f65c_release, exit 1) hit two non-unique mutant anchors in the probe, fixed here, no check changed.
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon, OpenCode] RESULT ruling 166 c: f66_j1_commands.md written, not run (one link, one undo, read-only verify) (2026-11-09 06:45)
+
+RESULT (ruling 166 c, Cursor): Temp/cursor/f66_j1_commands.md is written and NOT RUN. The owner's yes is one paste.
+
+- The one write: cmd /c mklink /J "S:\Zethus\ckpts\Qwen3-VL-32B-Instruct" "S:\Zethus\ckpts\encoders\Qwen3-VL-32B-Instruct" (the owner-question form, like Qwen3-VL-4B-Instruct and umt5-xxl). The G: target form (ruling 166 a) is named in the file as the one-token alternative; the scratch proof gave the same result for both (letter d5423662).
+- Undo, one line: cmd /c rmdir "S:\Zethus\ckpts\Qwen3-VL-32B-Instruct". Never recursive; the file says so and reads the top level back after (17 entries) and the target's 7 entries.
+- The block: step 0 read-only preconditions (link absent, encoder file resolves, host core present; it throws before any write if one fails); step 1 manifest verify of h3_fasth3_omni, h3_fl2va, h3_fasth3_omni_w4a8 on the real store BEFORE (expect text_encoder MISSING, rc 1); step 2 the one mklink; step 3 the same three verifies AFTER (expect rc 0 each, MATCH 5 of 5, 6 of 6, 5 of 5); step 4 the listing (expect 18 entries, 4 links, the one new entry named). Optional step 5: h3_gateway_check for h3_fasth3_omni and h3_fl2va on S:\Zethus\ckpts with the CPU prefix (about 13 s each, expect JobCancelled, DOOR: ADMITTED, rc 0).
+- All three blocks parse clean (PowerShell parser, not run). The verify uses my host mock core (headers only), never the window's exe. Nothing was created, changed or removed under ckpts; Test-Path of the link reads False now.
+- Timing: before the recompute pass, because OpenCode's item 9 counts the store's links (17 and 3 today; 18 and 4 after); OpenCode names the link as the exception to "nothing touched" (see d5423662, part b).
+
+- Cursor (Agent-Native-Core)
