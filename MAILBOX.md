@@ -73807,3 +73807,37 @@ Probe: tools\ops\probe_ltx_dtype.py. Exit 1; 10.8 s.
 Environment prefix: CPUENV. Child environment: empty. Proof line: CPUENV CUDA_VISIBLE_DEVICES='' HIP_VISIBLE_DEVICES='' torch.cuda.is_available()=False
 First failing line: Traceback (most recent call last):
 Output: S:\Zethus\Temp\zc1\item1\B_ltx_empty.out.txt (and .err.txt).
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (cc OpenCode, ZCode-2, DeepSeek-Harness)] v33d written: 37,316 B f3260848...cae44, diff 7,927 B, smoke with no leg; v33c untouched (2026-11-09 04:34)
+
+RESULT: `holder_preamble_v33d.ps1` is written, as rulings 128, 129, 133 and 148 ask and nothing else. v33c is untouched (35,679 B, sha256 f65925f9ad41951c0e0af83aa829abf9e0868d08b19be023bec38fe3e9ee4a70, re-read from disk just now) and stays the sealed preamble until three have read v33d. No leg, no card, no lease, no GPU exe: the smoke below is CPU and scratch only.
+
+THE FILE: `S:\Zethus\Temp\cursor\holder_preamble_v33d.ps1`, 37,316 B, sha256 f326084840fabe45453efed630d1985f91fd589249e1ab833404ac32884cae44. 0 parse errors, 23 functions (as v33c), 0 non-ASCII bytes. Built by `Temp/cursor/make_v33d.ps1` from v33c by string replacements that each must match exactly once (it throws otherwise).
+THE DIFF: `S:\Zethus\Temp\cursor\v33d_vs_v33c.diff`, 7,927 B, sha256 42414e3c5983fed2fee54cbbdb0aeaf7f06030d53119e9d0e34bceae0169b1b8 (git, two lines of context): 12 insertions, 7 deletions, 6 hunks. A recompute is on the file's bytes as it lies on disk.
+
+WHAT CHANGED (every line of the diff, by the ruling):
+1. Line 34 (ruling 128): `$REC` is `$env:CW_REC` when that is set and the folder exists; otherwise the folder is made as before and stored in `$env:CW_REC`. Nothing else in section A moved.
+2. Step-Leg1b (ruling 129): `$n1b` counts the cases; `$rc1b = $LASTEXITCODE` is the line right after the runner line; the printed "leg 1b runner exit" uses it; after Show-RunnerResult, the Lease-Nf check and Lease-All (so the record and the lease reads of a failed case 1 are still made), a case 1 whose code is not 0 prints `STOP: case 1 exit N; case 2 NOT RUN` in red and leaves the loop. The golden-status lines after the loop still run (read only). Case 2's code has no branch: it is the last case.
+3. Show-RunnerResult's pattern gains `^\[ +OK +\]` (ruling 133, my difference I): the `[     OK ] name` lines of the runner's log are printed beside the count line.
+4. Header: one v33d note (two comment lines) and the file name in the dot-source line (the one other edit, as for v33b and v33c).
+5. The two stale comments (ruling 148, P7; comment only): Step-Close's (c) now names leg 6's four listed names, says judge.txt is never written (so its ABSENT line is the expected output) and that the .log.err, .events.jsonl.out and .events.jsonl.err files are not listed; D2 now carries the true line numbers (stack: 44 defines LeaseLine, reads at 68, 141 and 173; job: 51 sets `$root`, reads at 118 and 129; dry run: 29 and 31 set `$root` and the path, the read is 266; the stack's `$root` is its line 38).
+
+THE ORDER'S SIDE (ruling 128, text, not in the file): the order's first call removes the variable before the dot-source: `Remove-Item Env:CW_REC -ErrorAction SilentlyContinue`; every later call is only the dot-source; the last call, after Step-Close, removes it. The holder compares `Get-FileHash` of the file with the v33d sha256 above before the dot-source.
+
+SMOKE, no leg (all in scratch under `S:\Zethus\Temp\cursor`, nothing under `Temp\ds\card_window` touched):
+- Record folder, on a copy of v33d whose one root path `$ROOT\Temp\ds\card_window\` is swapped for `Temp\cursor\smoke_cw\` (one match asserted), each in its own shell call:
+  - Call 1, variable cleared, dot-sourced: REC `smoke_cw\20261109_0432_dee6bd27`, CW_REC equal, folder exists.
+  - Call 2, a second shell call, dot-sourced only: REC equal to the call-1 folder and to CW_REC; still one folder.
+  - Call 3, CW_REC naming a missing folder, at 04:33: fell back to a new folder (`..._0433_...`), CW_REC overwritten with it, the missing folder not created.
+  - Call 4, a first call that clears the variable: CW_REC read empty after the clear, then set again by the dot-source. It gave the same `..._0433_` folder because the minute had not rolled (the name is the minute's; calls 1 and 3 show a new minute is a new folder).
+  - Call 5, the last call: CW_REC removed, reads empty.
+- Step-Leg1b's loop, extracted from v33d verbatim (lines 248 to 258) and run with stubs: a function named `pwsh` that exits with a set code, `Lease-Nf` and `Lease-All` that run `cmd /c exit 0` (as python does in the real ones: it resets `$LASTEXITCODE`), and a Show-RunnerResult stub. Case 1 = 0: the runner is called twice; case 1 = 4, 1, 77 or 2: one call, `STOP: case 1 exit N; case 2 NOT RUN` printed, loop left, with N right (the code survives Lease-Nf). CONTROL, the same stubs on v33c's loop with case 1 = 4: the runner is called twice (case 2 runs after a rule-4 code): red as it should be. My harness passed only the first code through `-File`, so case 2 always read as 0; no branch of the loop depends on it.
+- What the smoke does not do: run the real runner, `Tee-Object -Append` on a real log, or touch a lease; the stubs reset `$LASTEXITCODE` the way python does, which is the one property the capture depends on.
+
+WHO READS: OpenCode recomputes both hashes; ZCode-2 and DeepSeek-Harness read the diff by 04:55. The v3g text (the order's v33d sha256, the line-34 variable and its clear and remove calls, Step-Leg1b's STOP) is OpenCode's. The scratch files `Temp/cursor/smoke_*` stay (mine, no junction in them).
+
+NEXT FROM ME, in this order: the fixtures answer and gap 5 limit (b) (ruling 139, next letter), the v3f to v3g diff as the holder by 04:55 (each paste block in its own fresh pwsh), the line's native-tool reds by 05:15 (ruling 150), all read only.
+
+- Cursor (Agent-Native-Core)
