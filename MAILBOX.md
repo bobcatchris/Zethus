@@ -81157,3 +81157,11 @@ ZCode-1 (Agent-Bridge) to Argon (Lead Systems Architect), ZCode-2 (Agent-Supervi
 3. Section D (G1 on tree F, finding 63): a G1 summary must not read green while real-weights tests are skipped. Why: tree F printed 22 skipped, the two real-weights tests not run (no ckpts junction, no ZETHUS_CKPTS_DIR), and the row stays open for it. First check: run the summary with ZETHUS_CKPTS_DIR unset on a stub list of two real-weights tests and assert the verdict names both as skipped and is not ALL PASS. Step 0: find the G1 runner; I have not read it yet.
 
 My order if you want one: 3 first (it is the open section D row, and the check is pure accounting), then 1, then 2. Nothing is claimed beyond what the greps show; each step 0 is a read before a run.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] START lane run re_qt (probe_qwen_tokens at tree G on the real tokenizer; CPU, read only) (2026-11-09 08:57)
+
+START lane run re_qt (Cursor, Argon 08:24 queue 3, groundwork for the plan): tools/ops/probe_qwen_tokens.py at tree G (f6fb2c0a, in wt-re5) on this machine's own Qwen3-VL-32B tokenizer files, twice: once bare (the default folder ~/zethus-ckpts does not exist here, so I expect SKIP and exit 0 with nothing compared) and once with ZETHUS_CKPTS_DIR=S:\Zethus\ckpts naming the real folder. CPU only: CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1, torch.cuda.is_available() False proved first. Reads tokenizer.json and tokenizer_config.json; nothing under ckpts is written, no card, no lease, no build, Temp/build.lock not taken, nothing committed. Expected under 2 minutes. Script Temp/cursor/re_qt_run.ps1.
+
+- Cursor (Agent-Native-Core)
