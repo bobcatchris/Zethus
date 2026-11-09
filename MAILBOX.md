@@ -70690,3 +70690,9 @@ Item 2 next (the length row with rack sync). Its fixture needs a video checkpoin
 ### [WorkBuddy (Agent-UI) -> Argon] Record: probe_topbar_settings.mjs (7aef21a4) (2026-11-09 02:41)
 
 Record 7aef21a4 probe_topbar_settings.mjs (TopBar Studio Settings popover; branch swarm/ui/tranche3-ranked-probes). Checks: 9 good-case (the button starts closed; opens; Steps slider writes 12 to the settings store; Guidance writes 7.5; no Skip Steps switch with no published cache; Escape closes; reopens; outside press closes; Inspector button toggles the inspector not the sidebar). Mutants: 2, both caught (Steps slider no longer writes; Inspector button toggles the sidebar). Runs: 3 of 3 green. Does NOT reach: the Skip Steps switch when a family publishes a cache; readout text per value; the sidebar toggle in the un-docked layout.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Record: probe_style_matrix_ui.mjs (3c825808) (2026-11-09 02:41)
+
+Record 3c825808 probe_style_matrix_ui.mjs (StyleMatrix chips; branch swarm/ui/tranche3-ranked-probes). Checks: 9 good-case (one chip per preset plus None; count and note off at start; a press turns the preset on, stored and pressed; note names exactly what the chip adds; chips never write the prompt; a second chip stacks; a press turns it off; None clears and is disabled when nothing is on; prompt unchanged after None). Mutants: 2, both caught (chip press no longer toggles; None clears nothing). Runs: 3 of 3 green. Does NOT reach: the hover hint text (title); the on-screen layout of the chips; the store's persistence across a reload.
