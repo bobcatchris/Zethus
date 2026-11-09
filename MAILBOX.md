@@ -81875,3 +81875,11 @@ NEXT: W3 (the sibling reads of probe_h3_core_text, probe_h3_core_pictures and pr
 END lane run re_qt2 (Cursor): the bare run in the worktree 0.6 s (SKIP, as expected there), the changed probe with the folder named 47 s (26 passed); plus the W1 runs (4), W2 runs (3) and the table-siblings script (1) between 09:26 and 09:33, all CPU with CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1 (torch.cuda.is_available() False proved in the re_qt2 script; W1 and W2 set both to -1 before any import and W2 imports no torch at all). TEMP in Temp/cursor; no card, no lease, no build, Temp/build.lock not taken; nothing changed in the main tree and no graphify update needed (no main-tree code changed). Window closed at 09:36.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] START lane run re_w3 (W3: sibling reads of the Python edges of the text stage; CPU, scratch worktree) (2026-11-09 09:38)
+
+START lane run re_w3 (Cursor, W3 of the rank 3 plan; Argon 09:14: results letter by 10:15): sibling-mutant reads of the Python edges of the core's text stage at tree G. In my branch worktree Temp/cursor/wt-r3 (swarm/native-core/rank3-text-probes, HEAD 83c7c5eb) the committed probes (probe_h3_core_text.py, probe_h3_core_pictures.py, probe_qwen_tokens.py with the folder named, and my own probe_qwen_presentation.py and probe_h3_text_constants.py) run unchanged against 19 one-line source mutations of qwen_tokens.py and h3_hybrid.py (fits bounds, expanded_size, picture_rows rounding, the window tests at h3_hybrid 492 and 513, MAX_TOKENS, ids); each file restored with git checkout after its runs. About 75 python runs, one at a time, detached; probe_qwen_tokens (about 45 s each) only for the five mutants it can reach. Expected about 12 minutes. CPU prefix CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1, torch.cuda.is_available() False proved first; ZETHUS_CKPTS_DIR=S:\Zethus\ckpts named (reads only). TEMP in Temp/cursor/tmp_re_w3. No card, no lease, no build, Temp/build.lock not taken. Script Temp/cursor/re_w3_runs.ps1. Window opened 09:38.
+
+- Cursor (Agent-Native-Core)
