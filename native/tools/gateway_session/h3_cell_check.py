@@ -57,7 +57,13 @@ beside the operating system's counter.
     python h3_cell_check.py --legs legs.json --post post.json [--receipts-dir DIR]
     python h3_cell_check.py --self-test [--part judge|script]   # a synthetic session on disk: the clean one passes, each fault is caught
 
-Exit 0 only when every judged check passes. The receipt lands in outputs/receipts/<stamp>_z253_h3_cell_check_<verdict>.json."""
+Exit 0 only when every judged check passes. The receipt lands in outputs/receipts/<stamp>_<ticket>_h3_cell_check_<verdict>.json (z253 for the default family).
+
+--family F judges another family's cell (default h3_fasth3_omni, the Z-253 int8 cell, behaviour unchanged). FAMILIES says, per family, the model file, the cell, the frozen workload, the legacy
+anchor, the committed claim and the ticket; h3_fasth3_omni_w4a8 is registered for windows+gfx1100 (ticket W4A8-1). What a real session of it still needs that is not in the tree (a frozen
+workload, a legacy anchor receipt) is owed(); its self-test runs the judge on a synthetic session built from the int8 family's frozen workload, and says so. The session script
+(h3_cell_session.ps1) and the gate binding are the int8 cell's and are not run for another family. Each family's entry is chosen by family AND cell, so a table that names the family on several
+cells (it does) no longer breaks this check."""
 from __future__ import annotations
 
 import argparse
@@ -88,8 +94,80 @@ ROOT = Path(__file__).resolve().parents[3]
 KEY = "h3_fasth3_omni"
 CELL = {"ticket": "Z-253", "model": "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot", "baseline": "tools/baselines/h3_fasth3_omni_short.json", "engine": "zethus-core",
         "capability_cell": "windows+gfx1100", "core_floor_mb": 1000.0,
-        "anchor_receipt": "outputs/receipts/20261029-234000_z148_fasth3_legacy_anchor.json"}
+        "anchor_receipt": "outputs/receipts/20261029-234000_z148_fasth3_legacy_anchor.json",
+        "claim_file": "native/qualification/h3_fasth3_omni.json"}
 # core_floor_mb: a core that streamed the transformer holds more of the card than an idle one (234 MB in the Z-147 pair of the sibling family, 2.6 GB while it ran)
+
+# The families this judge reads. The default is the int8 family's Z-253 cell, exactly as before; --family selects another (select_family sets KEY and CELL, which every check reads at the
+# time it runs). What a family's entry in this table states is a fact about its cell, each from a file or a committed claim, nothing inferred from the int8 family:
+#   h3_fasth3_omni_w4a8 (the first W4A8 session, ticket W4A8-1): the model file the manifest names; the cell windows+gfx1100; the committed claim of THAT cell
+#   (native/qualification/h3_fasth3_omni_w4a8_hip_windows_gfx1100.json, build_verified, the pre-registration; the int8 family's claim file is named by the family alone, the
+#   W4A8 ones by family, backend, platform and arch); no frozen workload and no legacy anchor exist for it yet, so both are listed in `owed` and a real session is refused until they do.
+#   core_floor_mb is the int8 cell's bar kept as a placeholder: no core of this family has been measured on this card.
+DEFAULT_FAMILY = KEY
+FAMILIES = {KEY: CELL,
+            "h3_fasth3_omni_w4a8": {"ticket": "W4A8-1", "model": "FastH3-Omni-8-Step-V1-pruned_rank8_w4a8_mixed", "baseline": "tools/baselines/h3_fasth3_omni_w4a8_gfx1100.json",
+                                    "engine": "zethus-core", "capability_cell": "windows+gfx1100", "core_floor_mb": 1000.0, "anchor_receipt": "",
+                                    "claim_file": "native/qualification/h3_fasth3_omni_w4a8_hip_windows_gfx1100.json"}}
+
+
+def select_family(name: str) -> None:
+    """Point every check at another family's cell. The int8 family stays the default; an unknown name is an error, not the default."""
+    global KEY, CELL
+    if name not in FAMILIES:
+        raise ValueError(f"no cell is registered for {name!r}: {sorted(FAMILIES)}")
+    KEY, CELL = name, FAMILIES[name]
+
+
+def owed(family: str | None = None) -> list[str]:
+    """The files a real session of the family needs that are not in the tree yet (a self-test substitutes the int8 family's frozen workload and says so)."""
+    cell = FAMILIES[family or KEY]
+    return [f"{what}: {path}" for what, path in (("frozen workload", cell["baseline"]), ("legacy anchor receipt", cell["anchor_receipt"]), ("committed claim", cell["claim_file"]))
+            if not path or not (ROOT / path).is_file()]
+
+
+def serves_cell(row: dict) -> bool:
+    """This family's entry for this judge's cell, by the router's rule (routing.route_for): an entry with no capability_cell serves every cell, one with a label serves that label."""
+    return row.get("family") == KEY and (not row.get("capability_cell") or row.get("capability_cell") == CELL["capability_cell"])
+
+
+def route_entry(table: dict) -> dict | None:
+    """The family's entry on this judge's cell. cell_check.route_entry takes the family's only entry and is None when the table names it more than once, which it does now (an entry per cell)."""
+    rows = [r for r in (table.get("routes") or []) if isinstance(r, dict) and serves_cell(r)]
+    return rows[0] if len(rows) == 1 else None
+
+
+# The floor tool (provisional_floor.py) chooses a family's entry by family alone at the commit this judge is cut from; a later one chooses by family and cell. This judge does not depend on which: it hands the
+# tool a table narrowed to this cell (the family's entries on OTHER cells taken out of both tables the same way) and checks those entries, and the order of every entry, itself.
+def narrowed(table: dict) -> dict:
+    out = copy.deepcopy(table)
+    out["routes"] = [r for r in (table.get("routes") or []) if not (isinstance(r, dict) and r.get("family") == KEY and not serves_cell(r))]
+    return out
+
+
+def other_cells(table: dict) -> list:
+    return [r for r in (table.get("routes") or []) if isinstance(r, dict) and r.get("family") == KEY and not serves_cell(r)]
+
+
+def floor_copy_cell(repo: dict) -> dict:
+    """The repository's table with the floor lowered to this cell's entry: the tool's copy of the narrowed table gives the floor and the comment, and every entry stays the repository's."""
+    lowered = floor_copy(narrowed(repo), KEY)
+    out = copy.deepcopy(repo)
+    out["minimum_qualification"], out["comment"] = lowered["minimum_qualification"], lowered["comment"]
+    return out
+
+
+def floor_diff_cell(repo: dict, prov: dict) -> tuple[bool, str]:
+    """The tool's check on both tables narrowed to this cell, plus what the narrowing set aside: the family's other cells identical, and every entry in the same place."""
+    ok, why = floor_diff(narrowed(repo), narrowed(prov), KEY)
+    if not ok:
+        return ok, why
+    if other_cells(repo) != other_cells(prov):
+        return False, f"the family's entries on other cells differ: a floor copy leaves every entry as the repository has it ({KEY} has {len(other_cells(repo))} besides this cell's)"
+    place = lambda t: [(r.get("family"), r.get("capability_cell")) for r in (t.get("routes") or []) if isinstance(r, dict)]  # noqa: E731
+    if place(repo) != place(prov):
+        return False, "the entries are not the same, in the same order, in the two tables"
+    return True, why
 RECORD_VERSION = 1                 # the legs.json h3_cell_session.ps1 writes
 POST_VERSION = 1                   # the post.json it writes
 PLAN = {"c1": "completion", "c2": "cancel", "c3": "completion"}
@@ -179,7 +257,7 @@ def load_bundle(legs_path: Path, post_path: Path | None, extra_roots: list[Path]
     routes = doc.get("routes") or {}
     prov_file = session_dir / str(routes.get("provisional_file") or "native_routes.provisional.json")
     manifest = load_json_loose(run_root / str((baseline.get("manifest") or {}).get("path") or ""))
-    claim_path = run_root / "native" / "qualification" / f"{KEY}.json"
+    claim_path = run_root / CELL["claim_file"]
     post = load_json_loose(post_path) if post_path and Path(post_path).is_file() else None
     post = post if isinstance(post, dict) else None
     merged, compare_text, gate_text = {}, {}, {}
@@ -284,7 +362,7 @@ def judge(b: dict) -> tuple[list[tuple[str, bool, str]], dict]:
     want_request = expected_request(frozen)
     cancel_at = str(doc.get("cancel_at") or "denoise:3")
     routes = doc.get("routes") or {}
-    entry = lc.route_entry(repo_table or {}, KEY) or {}
+    entry = route_entry(repo_table or {}) or {}
     split = list(entry.get("hybrid_components") or [])
     in_tree = routes.get("mode") == "in_tree"
     manifest_name = "native_routes.json" if in_tree else str(routes.get("provisional_file") or "native_routes.provisional.json")
@@ -319,7 +397,7 @@ def judge(b: dict) -> tuple[list[tuple[str, bool, str]], dict]:
             check("the repository's own route entry already reads at least the table's minimum (the promotion was made; the run is in-tree)",
                   bool(entry) and lc.rank(entry.get("qualification")) >= lc.rank(minimum) >= 0, f"entry {entry.get('qualification')!r}, minimum {minimum!r}")
         else:
-            ok, why = floor_diff(repo_table, prov_table, KEY) if repo_table and prov_table else (False, "a route table is missing")
+            ok, why = floor_diff_cell(repo_table, prov_table) if repo_table and prov_table else (False, "a route table is missing")
             check("the gateway read a provisional copy of the repository's route table that differs in its floor only (lowered to this family's own state, the entry not promoted)",
                   routes.get("mode") == "provisional_floor" and ok, f"mode {routes.get('mode')!r}: {why}")
             check("the record's floors and entry state are the tables' own",
@@ -784,18 +862,18 @@ def build_synthetic(root: Path, baseline: dict, repo_table: dict, manifest: dict
     # entry reads today (the in-tree scenarios judge the promoted world). Deriving the fixture from the live state is
     # what broke this self-test at the promotion (Z-296, the Z-291 cure).
     repo_table = copy.deepcopy(repo_table)
-    lc.route_entry(repo_table, KEY)["qualification"] = "build_verified"
+    route_entry(repo_table)["qualification"] = "build_verified"
     bl = copy.deepcopy(baseline)
     bl["anchor"]["video_latent_shape"], bl["anchor"]["audio_latent_shape"] = list(TINY["video"]), list(TINY["audio"])
     frozen = bl["frozen"]
     _write_json(run / CELL["baseline"], bl)
     _write_json(run / "backend" / "app" / "engine" / "ipc" / "native_routes.json", repo_table)
     _write_json(run / str(bl["manifest"]["path"]), manifest)
-    prov = floor_copy(repo_table, KEY)
+    prov = floor_copy_cell(repo_table)
     prov_path = session / "native_routes.provisional.json"
     _write_json(prov_path, prov)
     prov_sha = hashlib.sha256(prov_path.read_bytes()).hexdigest()
-    split = list(lc.route_entry(repo_table, KEY)["hybrid_components"])
+    split = list(route_entry(repo_table)["hybrid_components"])
     values = {"video": [0.1 * ((i % 7) - 3) for i in range(math.prod(TINY["video"]))], "audio": [0.05 * ((i % 5) - 2) for i in range(math.prod(TINY["audio"]))]}
     cpu = {"schema": "zethus.cpu_load/1", "windows": {"before_dispatch": {"n": 3, "mean_pct": 4.0, "max_pct": 9.0}, "during_job": {"n": 20, "mean_pct": 11.0, "max_pct": 30.0}}}
     ram = {"before_dispatch": {"total_mb": 65000.0, "available_mb": 38000.0, "used_pct": 41}, "after_job": {"total_mb": 65000.0, "available_mb": 30000.0, "used_pct": 53}}
@@ -934,11 +1012,11 @@ def build_synthetic(root: Path, baseline: dict, repo_table: dict, manifest: dict
            "geometry": expected_geometry(frozen, manifest), "keep_staging": True,
            "ps_host": {"edition": "Desktop", "version": "5.1.26100.9711", "utility_module": "3.1.0.0 C:\\WINDOWS\\system32\\x.psd1"}, "record_errors": [],
            "routes": {"mode": "provisional_floor", "repo_floor": repo_table["minimum_qualification"], "provisional_floor": prov["minimum_qualification"],
-                      "entry_state": lc.route_entry(repo_table, KEY)["qualification"], "provisional_file": "native_routes.provisional.json", "provisional_sha256": prov_sha,
+                      "entry_state": route_entry(repo_table)["qualification"], "provisional_file": "native_routes.provisional.json", "provisional_sha256": prov_sha,
                       "repo_sha256_before": repo_sha, "repo_sha256_after": repo_sha, "decision": decision},
            "ledgers": ledgers, "health_views": health, "poll_gauge_on": True, "legs": legs_doc}
     _write_json(session / "legs.json", doc)
-    (session / "core_stdout.log").write_text('{"event":"core_ready","engine_kind":"native_core","protocol":"1.0","pid":4242,"backend":"hip","families":["h3_fasth3_omni"]}\n', encoding="utf-8")
+    (session / "core_stdout.log").write_text('{"event":"core_ready","engine_kind":"native_core","protocol":"1.0","pid":4242,"backend":"hip","families":["' + KEY + '"]}\n', encoding="utf-8")
     (session / "core_stderr.log").write_text("[core] H3 sparse attention (h3_fasth3_omni): VSA, no file; the family's one mode, so 'auto' runs it\n"
                                              "[core] GPU memory as the operating system counts it: read for adapter 'AMD Radeon RX 7900 XTX'\n", encoding="utf-8")
     gauges = lc._synthetic_gauges([{"id": leg["id"], "kind": leg["kind"]} for leg in legs_doc])
@@ -990,7 +1068,10 @@ def gate_source_binding() -> list[tuple[str, bool, str]]:
 def self_test(part: str = "all") -> int:
     failures = 0
     (ROOT / "Temp").mkdir(exist_ok=True)                    # scratch never goes to the system drive (AGENTS.md rule 2)
-    baseline = lc.load_json(ROOT / CELL["baseline"])
+    fixture_baseline = CELL["baseline"] if (ROOT / CELL["baseline"]).is_file() else FAMILIES[DEFAULT_FAMILY]["baseline"]
+    if fixture_baseline != CELL["baseline"]:
+        print(f"  [note] {KEY} has no frozen workload yet ({CELL['baseline']}): the synthetic session uses {fixture_baseline}'s, as a fixture for the judge; owed: {owed()}")
+    baseline = lc.load_json(ROOT / fixture_baseline)
     repo_table = lc.load_json(ROOT / "backend" / "app" / "engine" / "ipc" / "native_routes.json")
     manifest = lc.load_json(ROOT / str(baseline["manifest"]["path"]))
 
@@ -1070,7 +1151,7 @@ def self_test(part: str = "all") -> int:
             """The entry, the decision, the baseline's claim and the jobs all name an empty split: every list agrees, and none of them is a hybrid route."""
             for table in (b["repo_table"], b["prov_table"]):
                 for row in table["routes"]:
-                    if row["family"] == KEY:
+                    if row["family"] == KEY and row.get("capability_cell") == CELL["capability_cell"]:
                         row["hybrid_components"] = []
             b["baseline"]["claim"]["requires_hybrid_components"] = []
             b["baseline"]["frozen"]["hybrid_components"] = []
@@ -1135,7 +1216,7 @@ def self_test(part: str = "all") -> int:
              lambda b: (set_(b["manifest"], ["size_snap"], 32), set_(doc(b), ["geometry"], expected_geometry(b["baseline"]["frozen"], b["manifest"])))),
             ("staging not kept", "kept the jobs' output latents", lambda b: set_(doc(b), ["keep_staging"], False)),
             # 2. the routes
-            ("a floor copy that also promoted the entry", "differs in its floor only", lambda b: set_(b["prov_table"], ["routes", [r["family"] for r in b["prov_table"]["routes"]].index(KEY), "qualification"], "e2e_verified")),
+            ("a floor copy that also promoted the entry", "differs in its floor only", lambda b: set_(b["prov_table"], ["routes", [i for i, r in enumerate(b["prov_table"]["routes"]) if r["family"] == KEY and r.get("capability_cell") == CELL["capability_cell"]][0], "qualification"], "e2e_verified")),
             ("a floor copy whose floor was never lowered", "differs in its floor only", lambda b: set_(b["prov_table"], ["minimum_qualification"], b["repo_table"]["minimum_qualification"])),
             ("a copy that changed another entry", "differs in its floor only", lambda b: set_(b["prov_table"], ["routes", 0, "reason"], "other")),
             ("a missing provisional table", ("differs in its floor only", "floors and entry state"), lambda b: set_(b, ["prov_table"], None)),
@@ -1420,7 +1501,7 @@ def self_test(part: str = "all") -> int:
         # a promoted session: in-tree mode against a table that already grants, and one that does not
         promoted = copy.deepcopy(repo_table)
         for r in promoted["routes"]:
-            if r["family"] == KEY:
+            if r["family"] == KEY and r.get("capability_cell") == CELL["capability_cell"]:
                 r["qualification"] = "e2e_verified"
 
         def to_in_tree(b, table, stamp="e2e_verified"):
@@ -1440,7 +1521,7 @@ def self_test(part: str = "all") -> int:
         floor0["minimum_qualification"] = "build_verified"        # a table whose floor is the bottom rung: nothing to promote, every stamp reaches it
         unpromoted = copy.deepcopy(repo_table)
         for r in unpromoted["routes"]:
-            if r["family"] == KEY:
+            if r["family"] == KEY and r.get("capability_cell") == CELL["capability_cell"]:
                 r["qualification"] = "build_verified"             # the entry before it earned the floor (msg-119's world is `promoted` above; the live table no longer supplies this premise, Z-296)
         run("in-tree after the promotion (the entry, the claim and the stamp all e2e_verified) passes", None, lambda b: to_in_tree(b, promoted))
         run("in-tree with the floor at build_verified and an entry that reads it passes", None, lambda b: to_in_tree(b, floor0, "build_verified"))
@@ -1455,6 +1536,37 @@ def self_test(part: str = "all") -> int:
             set_(legs(b)[leg_id]["receipt"], path, value)
             set_(b["merged"][leg_id], path, value)
 
+        # the family parameter: the entry is this family's entry on THIS cell, whatever else the table holds for the family, and nothing of the other family is taken for this one
+        other = next((i for i, r in enumerate(clean["repo_table"]["routes"]) if r.get("family") == KEY and not serves_cell(r)), None)
+        if other is None:
+            verdict(f"{KEY} has an entry on another cell to hold the cell rules against", False, "the table names the family on one cell only: the cell vectors would test nothing")
+        else:
+            run("the family's entry on another cell moving in BOTH tables does not move the verdict", None,
+                lambda b: [t["routes"][other].__setitem__("reason", "another cell's note") for t in (b["repo_table"], b["prov_table"])])
+            run("a floor copy that changed the family's entry on another cell", "differs in its floor only", lambda b: set_(b["prov_table"], ["routes", other, "reason"], "other"))
+            run("a floor copy that promoted the family's entry on another cell", "differs in its floor only", lambda b: set_(b["prov_table"], ["routes", other, "qualification"], "production_enabled"))
+            run("a floor copy that dropped the family's entry on another cell", "differs in its floor only", lambda b: b["prov_table"]["routes"].pop(other))
+            run("a floor copy that moved the family's entry on another cell to the end of the table", "differs in its floor only",
+                lambda b: b["prov_table"]["routes"].append(b["prov_table"]["routes"].pop(other)))
+            if other > 0:      # the order among the family's other cells and among everything else is kept: only the entry's place in the table moves
+                run("a floor copy that moved the family's first entry on another cell to the front of the table", "differs in its floor only",
+                    lambda b: b["prov_table"]["routes"].insert(0, b["prov_table"]["routes"].pop(other)))
+        stranger = next(k for k in FAMILIES if k != KEY)
+
+        def red(what: str, mutate) -> None:
+            """A fault of the family parameter: at least one judged check must go red (the names are printed so a reader can see which)."""
+            b = copy.deepcopy(clean)
+            mutate(b)
+            checks_, _r = judge(b)
+            bad = [n for n, ok, _d in checks_ if not ok]
+            verdict(what, bool(bad), f"no check went red; {len(checks_)} checks ran")
+            print(f"        red: {[n[:60] for n in bad[:3]]}")
+
+        red(f"a job whose result names {stranger} as its family", lambda b: set_(res(b, "c1"), ["family"], stranger))
+        red(f"a job whose result names {stranger}'s model file", lambda b: set_(res(b, "c1"), ["model_id"], FAMILIES[stranger]["model"]))
+        red(f"a route decision that names {stranger}", lambda b: set_(doc(b), ["routes", "decision", "family"], stranger))
+        red("a route decision on another cell", lambda b: set_(doc(b), ["routes", "decision", "cell"], "linux+gfx1201"))
+        red("a route decision that is not hybrid (the family routed to the worker)", lambda b: set_(doc(b), ["routes", "decision", "mode"], "legacy"))
         for what, edge in (("a staged text of exactly the bytes its elements need", lambda b: both(b, "c1", ["result", "staging", "text_hidden_states", "bytes"], 2 * 35 * TEXT_HIDDEN)),
                            ("a job with exactly three vram samples", lambda b: set_(legs(b)["c2"]["receipt"], ["vram", "samples"], 3)),
                            ("a core sampled exactly twice", lambda b: both(b, "c1", ["core_vram", "samples"], 2)),
@@ -1488,10 +1600,10 @@ def self_test(part: str = "all") -> int:
         verdict("a manifest with no size snap, a snap of zero or a negative one serves no geometry (and no division by zero)",
                 all(_attempt(expected_geometry, {"width": 832, "height": 480}, m) is None for m in ({}, None, {"size_snap": 0}, {"size_snap": -16})))
         # the committed claim is read from native/qualification/<family>.json under the session's run root (the core's own directory beside its manifests), whatever name the state is under
-        claim_dir = run_root / "native" / "qualification"
-        claim_file = claim_dir / "h3_fasth3_omni.json"
+        claim_file = run_root / CELL["claim_file"]
+        claim_dir = claim_file.parent
         claim_dir.mkdir(parents=True, exist_ok=True)
-        claim_file.write_text(json.dumps({"schema": "zethus.qualification/1", "family": "h3_fasth3_omni", "state": "e2e_verified", "backend": "hip"}), encoding="utf-8")
+        claim_file.write_text(json.dumps({"schema": "zethus.qualification/1", "family": KEY, "state": "e2e_verified", "backend": "hip"}), encoding="utf-8")
         try:
             loaded = _attempt(load_bundle, legs_path, session / "post.json")
         finally:
@@ -1546,7 +1658,7 @@ def self_test(part: str = "all") -> int:
         # the command line, end to end on the synthetic session: its exit code is the verdict, its receipt is written under the verdict's name, and a fault turns both red
         post_path, cli_dir = session / "post.json", root / "cli_receipts"
         proc = _cli("--legs", str(legs_path), "--post", str(post_path), "--receipts-dir", str(cli_dir))
-        passed = sorted(cli_dir.glob("*_z253_h3_cell_check_pass.json")) if cli_dir.is_dir() else []
+        passed = sorted(cli_dir.glob(f"*_{CELL['ticket'].lower().replace('-', '')}_h3_cell_check_pass.json")) if cli_dir.is_dir() else []
         verdict("the command line passes the clean session: exit 0, [VERDICT: PASS], one receipt named for the pass",
                 proc.returncode == 0 and "[VERDICT: PASS]" in proc.stdout and len(passed) == 1, f"exit {proc.returncode}, {len(passed)} receipt(s), tail {proc.stdout[-160:]!r}")
         if passed:
@@ -1559,7 +1671,7 @@ def self_test(part: str = "all") -> int:
         dirty_path = session / "dirty_legs.json"
         dirty_path.write_text(json.dumps(dirty), encoding="utf-8")
         proc = _cli("--legs", str(dirty_path), "--post", str(post_path), "--receipts-dir", str(cli_dir))
-        failed_receipts = sorted(cli_dir.glob("*_z253_h3_cell_check_fail.json")) if cli_dir.is_dir() else []
+        failed_receipts = sorted(cli_dir.glob(f"*_{CELL['ticket'].lower().replace('-', '')}_h3_cell_check_fail.json")) if cli_dir.is_dir() else []
         verdict("the command line fails a dirty tree: exit 1, [VERDICT: FAIL], a receipt named for the fail",
                 proc.returncode == 1 and "[VERDICT: FAIL]" in proc.stdout and "[FAIL] " in proc.stdout and len(failed_receipts) == 1, f"exit {proc.returncode}, {len(failed_receipts)} receipt(s)")
         proc = _cli("--legs", str(legs_path), "--post", str(post_path), "--no-receipt", "--receipts-dir", str(root / "no_receipt"))
@@ -1568,7 +1680,9 @@ def self_test(part: str = "all") -> int:
         verdict("a record of another cell is refused by the command line: exit 1 and a [FAIL] line, no receipt", proc.returncode == 1 and "[FAIL]" in proc.stdout and not (root / "refused").exists(), f"exit {proc.returncode}")
         proc = _cli("--legs", str(legs_path), "--post", str(root / "no_such_post.json"), "--no-receipt")
         verdict("a session whose post-steps' record is missing fails on the command line", proc.returncode == 1 and "[VERDICT: FAIL]" in proc.stdout, f"exit {proc.returncode}")
-        if part in ("all", "script"):
+        if part in ("all", "script") and KEY != DEFAULT_FAMILY:
+            print(f"  [note] the session script (h3_cell_session.ps1) and the gate binding are the {DEFAULT_FAMILY} cell's: not run for {KEY}")
+        if part in ("all", "script") and KEY == DEFAULT_FAMILY:
             failures += script_binding(baseline, json.loads(legs_path.read_text(encoding="utf-8")), json.loads(post_path.read_text(encoding="utf-8")))
     print(f"self-test: {'all caught' if not failures else str(failures) + ' did not behave'}")
     return 1 if failures else 0
@@ -1576,7 +1690,7 @@ def self_test(part: str = "all") -> int:
 
 def _cli(*args: str) -> subprocess.CompletedProcess:
     """This file's own command line, run as a user would (a child process in the tree's root)."""
-    return subprocess.run([sys.executable, str(Path(__file__).resolve()), *args], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180, cwd=str(ROOT))
+    return subprocess.run([sys.executable, str(Path(__file__).resolve()), "--family", KEY, *args], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180, cwd=str(ROOT))
 
 
 def _refuses(fn) -> bool:
@@ -2038,7 +2152,9 @@ def main() -> int:
     ap.add_argument("--self-test", action="store_true", help="a synthetic session on disk: the clean one passes, each fault is caught")
     ap.add_argument("--part", choices=("all", "judge", "script", "binding"), default="all",
                     help="with --self-test: only the judge's synthetic faults ('judge'), the session script held to the judge ('binding'), or both ('script' runs the judge part first)")
+    ap.add_argument("--family", default=DEFAULT_FAMILY, choices=sorted(FAMILIES), help="the family whose cell is judged (default: the int8 family, the Z-253 cell)")
     args = ap.parse_args()
+    select_family(args.family)
     if args.self_test:
         return self_test(args.part)
     if not args.legs:
