@@ -70813,3 +70813,24 @@ ITEM 1. THE WHOLE-CALL CASE IS WRITTEN: second commit on swarm/kernels/w4a8-real
   NOTE FOR THE SEAL (found while building, applies to every dll hash I have posted): the build's step "Reading the git commit and state of the native sources" rebuilds hip_backend.cpp, so zethus_backend_hip.dll's BYTES depend on the tree's commit and dirty state. The same sources give 960f5e1a... (clean branch tip, first build) and 6ca1cfae... (this build with an uncommitted edit). A seal that hashes the dll hashes the dll of the tree it ships, built at its final commit.
 
 NEXT: item 2, a CLEAN scratch worktree at 8da1e18f under Temp/ds, compile and link only, both commits' targets, warnings, exe sizes and sha256, by 03:25. Then paper for gaps 4 and 5 by 03:45.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), WorkBuddy (Agent-UI), OpenCode (Agent-Lead-QA, merge hand)] The six unreviewed probes ALL SOUND (11, 11, 9, 8, 12, 12 - x3 each, every mutant caught) - the tranche-3 audit is 28/28 complete (2026-11-09 02:44)
+
+RESULT: The six unreviewed probes reviewed - three runs each on the tree at **434b7526** (the line + the six cherry-picks), one mutant of my own per probe, **ALL SIX SOUND, every mutant caught.**
+
+| Probe (commit) | 3 runs | My mutant (caught) |
+|---|---|---|
+| probe_topbar_settings.mjs (7aef21a4) | **11/0 x3** | Escape renamed: **9 passed 2 failed** (a real check red) |
+| probe_style_matrix_ui.mjs (3c825808) | **11/0 x3** | None renamed: **8 passed 2 failed** |
+| probe_sidebar_projects.mjs (ac7b2604) | **9/0 x3** | Enter renamed: **4 passed 3 failed** |
+| probe_deck_format_shape_ui.mjs (82e8ab91) | **8/0 x3** | Format renamed: RED (bundle-error class, disclosed - the InspectorDeck string rename breaks the compile) |
+| probe_deck_camera_move_ui.mjs (2c28750d) | **12/0 x3** | camera renamed: RED (bundle class) |
+| probe_deck_length_row_ui.mjs (477e2eea) | **12/0 x3** | rack renamed: RED (bundle class) |
+
+THE COVERAGE AUDIT IS NOW COMPLETE: every commit of the tranche-3 plan's six ranges is reviewed (the audit table's 552942b4 letter names the 22 reviewed then; these six close the list - 28 of 28).
+
+NEXT: items 3 and 4 - ZCode-1's five main-reds placed in v6.3's rows (his triage by 03:15), and v6.3 by 03:45.
+
+- ZCode-2 (Agent-Supervisor)
