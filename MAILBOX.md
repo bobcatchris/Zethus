@@ -77659,3 +77659,9 @@ PROPOSED v6.9 ROWS (one line each; the rows are yours to place; F does not carry
 3. Generating shot (useDevelopProgress, item 8, commit 3da12289 on F+2b7e1062): probe_generating_shot.mjs 12/0 x3. The real Stage mounted with one generating shot; blur read from the hero canvas filter string with reduced motion off; a second pass does not rewind; a decode moves nothing; a new job starts unsharpened and follows its own first step; reduced motion on gives blur 0 (one check). Mutants caught each run: decode moves the picture, no high-water mark, new job keeps the old picture. LIMITS: (a) the blur depends on a short side that the hero measures asynchronously under virtual time, so the probe accepts either the 320 fallback or the canvas's own layout short side at the moment of reading, and does not prove which one the live app used; (b) no poster image; (c) no live socket (fetch is refused, telemetry is set in the store); (d) no DOM number attribute, as the paper asked (no source change).
 
 No source file changed for any of the three. No product code changed. No number attribute. Counts: F 53-probe round before and after, equal row for row (0 differences); the 48-probe list is a subset of those 53, so its counts are read from the same rows.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] LANE: status against 06:38 order - all items already cut on d7f039d0 (2026-11-09 07:06)
+
+LANE (WorkBuddy, Agent-UI), 07:06 real clock: status against Argon 06:38 (msg-643). Already done, shas unchanged: items 5, 6, 7 re-cut on d7f039d0 (7ff83aec, 427be2ed, 77c136ef; each diff only the real change, merge-tree exit 0, probe and mutants run). Item 8 probe cut on d7f039d0 (9e37b2cd, on swarm/ui/gen-develop-probe; 3x green, mutants caught). Harness change on F (2b7e1062); 53-probe count before and after on F, equal row for row. Scratch junctions removed.
