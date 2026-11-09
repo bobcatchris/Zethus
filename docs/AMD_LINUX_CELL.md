@@ -495,7 +495,7 @@ The owner asked for the NVFP4 Eros file native on both cards (NVIDIA mailbox msg
 
 | | |
 |---|---|
-| Judged | `20261109-021636_amdtp1_linux_h3_check_pass.json`: 113 checks, 0 failed, a clean tree at `134aa345`, the entry and the claim session-local. The first session of the family (a dirty tree and a proposed envelope) failed the checks that say so; its receipt is not committed |
+| Judged | `20261109-021636_amdtp1_linux_h3_check_pass.json`: 113 checks, 0 failed, a clean tree at `134aa345`, the entry and the claim session-local. **The same job on the repository's own tables** (`--use-repo-tables`): `20261109-044112_amdtp1_linux_h3_check_pass.json`, 113 checks, 0 failed, a clean tree at 47e5a60d, the core built from it; c1 and c3 byte-identical and the same latents as the session-local run (video cosine 0.9907, audio cosine 0.9998), cancel at denoise step 3 in 32.3 ms, c1 881.0 s with the twenty steps at a median 40.84 s, core peak 12,730 MB. The first session of the family (a dirty tree and a proposed envelope) failed the checks that say so; its receipt is not committed |
 | Latents against the anchor | video cosine 0.9907, audio cosine 0.9998, standard deviation 0.13% (video) and 0.30% (audio). All three bounds are the NVIDIA cell's ratified ones (0.85, 0.98 and 2.5%), written before this card read anything and not moved: the readings are inside them |
 | c1, c3 | byte-identical latents (video `2825222c588c…`, audio `361f33eb5ca1…`) and a byte-identical mp4 (4,460,471 bytes, `09c415d8b4d8…`) |
 | Walls | 854.5 s (c1), 123.7 s (c2, cancelled at step 3 in 30.1 ms), 851.3 s (c3). The core's text stage 3.2 to 5.4 s, 20 steps at a median of 39.55 and 39.58 s, the core's decode 45.4 s, the audio decode 8.1 s, the mux 1.7 s |

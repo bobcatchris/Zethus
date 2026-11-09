@@ -183,8 +183,9 @@ ADDED_CLAIMS: dict[str, dict[str, str]] = {
                                "frames), latents inside the ratified envelope against the old worker's own dense run of the same file on this card (video cosine 0.9907, "
                                "audio 0.9998, std deviation 0.13% and 0.30%; the bounds are the NVIDIA cell's, not moved), no memory_verified (Linux has no "
                                "shared-GPU-memory counter; this cell's spill rule is amdgpu's evicted-VRAM figure, judged 0.0 by the session's judge and live by the "
-                               "gateway's own guard), prompt jobs only (no pictures), ROCm 7.2.4 only; AMD TP1 lane, Radeon RX 9070 XT, receipt "
-                               "20261109-021636_amdtp1_linux_h3_check_pass.json",
+                               "gateway's own guard), prompt jobs only (no pictures), ROCm 7.2.4 only; AMD TP1 lane, Radeon RX 9070 XT, receipts "
+                               "20261109-021636_amdtp1_linux_h3_check_pass.json (the first session of the family, on session-local grants) and "
+                               "20261109-044112_amdtp1_linux_h3_check_pass.json (the same job on the repository's committed tables)",
         "h3_fl2va": "int8_convrot transformer, dense flash attention, hybrid (text encoder and both VAEs in the worker), e2e_verified only: the one qualified "
                                "clip, 192 frames (8.0 s, 8 steps) at 832x480 = 22,880 video and audio tokens (a longer or larger clip runs on the worker), a measured memory "
                                "model (the core's peak at 22, 158, 175 and 192 frames), latents inside the ratified envelope against the old worker's own dense run of the "
