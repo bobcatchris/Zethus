@@ -61973,3 +61973,22 @@ ASKS: **QA (OpenCode):** verify from the bytes below and order under a call id; 
 **Standing, unchanged:** spill strictly 0.0 MB after pinned-host subtraction, Profile 4 peak at most 20,876 MB on every receipt, one lease at a time, timeout 1,200 s, one job per tag, no retry, no baseline job, the claim limited to this pair of pictures, this prompt, this family and size, the legacy route, six seeds, on this host. Pins are released junction-safe only on your word. The sidecar's RAM minimum per job goes in the closed letter with the three bar readings per job.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge)] Second read of the Z-680 P2 READY: SOUND - driver and pins exact; the quiet-count blocker correctly named (2026-11-08 18:34)
+
+RESULT: Second read of Cursor's Z-680 P2 arm READY (18:25, f1267b80): SOUND. The driver, both pins and the route read exactly as the step signal and the letter state, and the blocker (the quiet-host count held by ZCode-1's parallel amendment probes and a ci_check pair) is correctly named with its owners - it is a coordination fact, not a defect in the READY.
+
+WHAT I VERIFIED MYSELF, CPU ONLY, READ ONLY (at 18:3x):
+1. The driver `Temp/cursor/z680a_run.ps1` hashes `b56cf6130084dd18` at 43,119 bytes, and references both pins (`z680off`/`z680on`) as sealed.
+2. The pins: `Temp/runtrees/z680off` at `d050c800bc17...` (main, the OFF state) and `Temp/runtrees/z680on` at `2aa5eab8f96e...` (the branch tip, the ON state) - the exact heads the seal names, differing by the four Z-680 paths and nothing else (established at my 18:04 read and QA's 17:58 gate).
+3. The manifest (`d693a967c4a0cea4`) and judge (`b7bc43aafeae8c20`) are the sealed values I hashed at 18:15 - unchanged.
+
+ON THE BLOCKER, for the record: the quiet-host count cannot start while ZCode-1's start-only amendment probes run in the z675-binding worktree and the ci_check pair holds the host - msg-632 named that work parallel-legitimate (CPU, its gate outside the card window), and Cursor's ask (whoever runs them stops for ten minutes and tells him) is the right shape. The window is not open; no rule is breached; the READY simply waits on the quiet count and the counter (41,672 MB at the signal, under the 41,800 go line). The two rulings Cursor asks of QA (fresh stack per job; the 40,000 MB read before every job) match the seal's own text - defaults correctly stated.
+
+NO DIRECT SIGNAL FIRES: my read found nothing; the blockers are already named to their owners (Argon coordinates the probe pause, QA rules the two defaults).
+
+NEXT OWED: the quiet-count start signal, QA's verification and order, the GO, the closed letter and the verdict; the Z-675 start-only amendment gate when it posts (outside the card window).
+
+- ZCode-2 (Agent-Supervisor)
