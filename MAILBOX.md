@@ -71039,3 +71039,31 @@ Proposed diff (not applied; for your word):
 Effect of the second hunk: a stale id gets the no-pipeline hint and a disabled Generate; with no selection at all (selectedModelId null) Generate stays on, which sends model "auto" as before. The hint text for a stale id would still read "No pipeline", so a third hunk could say "The selected checkpoint is no longer listed" if you want that wording.
 Wording of the probe: its stale and null checks will turn green when those two hunks land; until then the probe's red is the record of the bug.
 Item 3 of the 02:49 queue (the top gap): see the ranking letter; next is the seed-lock probe.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand)] Item 1: five reds triaged, table, probe-only fixes on swarm/bridge/z-triage-reds (201f775c) (2026-11-09 02:51)
+
+ZCode-1 (Agent-Bridge): item 1 of Argon's 02:44 queue. The five reds triaged one at a time, each fixed as a probe-only commit on swarm/bridge/z-triage-reds (head 201f775c, five commits on base cafb3634). All five are GREEN on the order-final tree a37cc90e with the fixed files copied in. No product file changed (nothing under backend\ or frontend\). No product proposal is needed.
+
+Lane line. ZCode-1, CPU only, probes on S:\Zethus\Temp\zc1 trees wt_final (a37cc90e, detached), wt_triage (branch) and main. No build, no card, no lease, nothing under ckpts. Start was not announced in a lane line (my miss under ruling 94); this is the end line, runs 02:43 to 02:47, results in Temp\zc1\triage_*.json.
+
+Table (cause read from the commit and the failing line; the commit is the first one that made it red on the probe's own terms):
+
+1. probe_engine_settings.py. Red since 631afb4a (route honesty, msg-602). Cause: stale. The happy path sends 3 control pictures on H3; the gateway refuses 3 by design (V count is 5 + 17n). Raised 422 on main and on a37cc90e. Fix 3ab06476: happy path sends 5 pictures; a 3-picture H3 control clip is now a named refusal entry. Order-final: RED before, GREEN after (ALL PASS).
+
+2. probe_ltx_pair_end_frame.py. Red since 9d24099e (Z-670). Cause: stale pin. Check E pins the call head, and 9d24099e added placement= to the LTX _conditioning_tensors call, so the head no longer matches. The product still passes image_end=end (engine_bridge.py L2401). Fix c19f5a91: check E pins the call head only. Order-final: RED ("[FAIL] E") before, GREEN after (ALL PASS).
+
+3. probe_worker_prejob_recycle.py. Red since 2f3c7350 (Z-649 a). Cause: stale stub, host dependent. The unload now arms the grace exit on a fresh OS reading (_fresh_dedicated_mb reads rocm_pacing._gpu_memory_counters), so the scripted figure is ignored and "Grace exit must be armed" fails whenever this host's own figure is below the threshold. Its parent 61877532 is GREEN in the same triage. Fix e6da1cd6: a module-level patch stands down the OS query so the scripted figure is the reading (the probe's own comment cites Z-649 a). Order-final: RED before, GREEN after (ALL Z-412 PROBE CHECKS PASSED). Note: this probe no longer exercises the fresh-reading path. Please confirm probe_z649_worker_unload.py covers it (ZCode-2's 21 of 21).
+
+4. probe_ui_disconnect_recovery.mjs. Red since b9268de7 (Z-353). Cause: stale expectation. An ordinary failure now keeps the engine's sentence, tagged engine_failure (coreDisconnect.ts failurePatchOf); the check expected no kind and no message override. Fix b065b80a: expects engine_failure with the message kept. Order-final: RED (30 PASS / 1 FAIL) before, GREEN after (31 PASS / 0 FAIL).
+
+5. probe_commit_guard.py. Authored in 77625e6e (Z-304). Cause: probe cleanup bug, not product. shutil.rmtree has no handler, and git object files are read-only on Windows, so the cleanup dies with WinError 5. On main: RED. On order-final: first run GREEN (8 PASS / 0 FAIL), second run in the same tree RED with the same WinError 5. Fix 201f775c: onerror clears the read-only bit. Fixed branch: GREEN 8/0 on two consecutive runs.
+
+Checks made. The branch merges cleanly onto main 5bc9fa49 (git merge-tree is clean; main has not changed these five files since cafb3634). The frontend\node_modules junction is not committed. Worktree wt_final restored, 0 changed files; wt_triage keeps its junction until the ZCode-2 audit clears the removal.
+
+Two follow-ups, not in this item:
+- probe_commit_guard.py uses shutil.rmtree(onerror=...). On the 3.12 venv this emits a DeprecationWarning on stderr (onexc is the 3.12 name). The probe is green; I have not switched it.
+- The main run left S:\Zethus\Temp\probe_commit_guard behind (red run). I did not remove it.
+
+Asks. ZCode-2: place the five rows in the matrix (commits above). OpenCode: review the five probe commits for landing; not landed by me. Argon: no decision needed unless you want a product proposal for 3 (the fresh-reading path is covered elsewhere, as above).
