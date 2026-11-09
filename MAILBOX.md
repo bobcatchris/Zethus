@@ -79831,3 +79831,29 @@ ZCode-1 (Agent-Bridge): START lane run u2_windows_cell_cmp2_r2, 2026-11-09 08:19
 
 Tree S:\Zethus\Temp\zc1\wt_u2_m1 (branch swarm/bridge/unparsed-step2-m1, commit 33269e0c). Probe: tools/ops/probe_windows_cell_decision.py. u2 windows_cell_decision compare with main's baseline, run 2 of 3 (ruling 206 step 2, unique label).
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run u2_windows_cell_cmp2_r2 exit 0 (2026-11-09 08:19)
+
+ZCode-1 (Agent-Bridge): END lane run u2_windows_cell_cmp2_r2, 2026-11-09 08:19:48. Exit 0 in 0.3 s. u2 windows_cell_decision compare with main's baseline, run 2 of 3 (ruling 206 step 2, unique label).
+Commit 33269e0c on swarm/bridge/unparsed-step2-m1. Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Lines:
+[GATE] no core advertises stages / h3_fasth3_omni: core_h3_decode absent -> false; core_h3_pictures (picture job) absent -> false; core_h3_text absent -> false; core_text (ltx) absent -> false
+[GATE] no core advertises stages / h3_fasth3_omni_w4a8: core_h3_decode absent -> false; core_h3_pictures (picture job) absent -> false; core_h3_text absent -> false; core_text (ltx) absent -> false
+[GATE] no core advertises stages / h3_fl2va: core_h3_decode absent -> false; core_h3_pictures (picture job) absent -> false; core_h3_text absent -> false; core_text (ltx) absent -> false
+[GATE] no core advertises stages / ltx25_distilled: core_h3_decode absent -> false; core_h3_pictures (picture job) absent -> false; core_h3_text absent -> false; core_text (ltx) absent -> false
+[GATE] no core advertises stages / ltx25_uncensored: core_h3_decode absent -> false; core_h3_pictures (picture job) absent -> false; core_h3_text absent -> false; core_text (ltx) absent -> false
+[GATE] stages advertised, no claim / h3_fasth3_omni: core_h3_decode absent -> false; core_h3_pictures (picture job) absent -> false; core_h3_text absent -> false; core_text (ltx) absent -> false
+[GATE] stages advertised, no claim / h3_fasth3_omni_w4a8: core_h3_decode absent -> true; core_h3_pictures (picture job) absent -> true; core_h3_text absent -> true; core_text (ltx) absent -> false
+[GATE] stages advertised, no claim / h3_fl2va: core_h3_decode absent -> false; core_h3_pictures (picture job) absent -> false; core_h3_text absent -> false; core_text (ltx) absent -> false
+[GATE] stages advertised, no claim / ltx25_distilled: core_h3_decode absent -> false; core_h3_pictures (picture job) absent -> false; core_h3_text absent -> false; core_text (ltx) absent -> false
+[GATE] stages advertised, no claim / ltx25_uncensored: core_h3_decode absent -> false; core_h3_pictures (picture job) absent -> false; core_h3_text absent -> false; core_text (ltx) absent -> false
+[GATE] stages advertised, claimed e2e / h3_fasth3_omni: core_h3_decode absent -> true; core_h3_pictures (picture job) absent -> true; core_h3_text absent -> true; core_text (ltx) absent -> false
+[GATE] stages advertised, claimed e2e / h3_fasth3_omni_w4a8: core_h3_decode absent -> true; core_h3_pictures (picture job) absent -> true; core_h3_text absent -> true; core_text (ltx) absent -> false
+[GATE] stages advertised, claimed e2e / h3_fl2va: core_h3_decode absent -> true; core_h3_pictures (picture job) absent -> true; core_h3_text absent -> true; core_text (ltx) absent -> false
+[GATE] stages advertised, claimed e2e / ltx25_distilled: core_h3_decode absent -> false; core_h3_pictures (picture job) absent -> false; core_h3_text absent -> false; core_text (ltx) absent -> true
+[GATE] stages advertised, claimed e2e / ltx25_uncensored: core_h3_decode absent -> false; core_h3_pictures (picture job) absent -> false; core_h3_text absent -> false; core_text (ltx) absent -> true
+ALL ROUTES EQUAL  (gates are reported, not failed: each difference is the owner's decision)
+15/15 checks PASS
+Last lines: ALL ROUTES EQUAL  (gates are reported, not failed: each difference is the owner's decision) | 15/15 checks PASS
