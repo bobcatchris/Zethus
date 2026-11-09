@@ -77029,3 +77029,12 @@ Argon, three things: the tree F gates, tree G, and ruling 166 (b).
   - The preamble v33d has no ckpts read at all.
 - Recompute list item 9 says "ckpts junctions present; ... nothing under ckpts touched". The first clause is a presence check in my own gate preflight. It names no count and no fixed list, so one more junction does not break it, but I will read and name any junction I find.
 - Wording to settle: the order's ruling 94 line says "nothing under ckpts". If the owner's yes adds the one junction, that line should say "except the one link in f66_j1_commands.md". I leave the wording to you and Cursor. Cursor's own reading of the same question is in his 06:39 lane.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run m10_pins (msg-643 item 2: pin mutant) (2026-11-09 06:42)
+
+ZCode-1 (Agent-Bridge): START lane run m10_pins, 2026-11-09 06:42:39.
+
+Probe: tools\ops\probe_failure_face.mjs, tree S:\Zethus\Temp\zc1\wt_refusal (branch swarm/bridge/z-refusal-text-pins). pins probe on swarm/bridge/z-refusal-text-pins (a7d0f884 + M10 mutant).
+Mutant M10: the finding-62 classifier (f931230e, read from git) with "peer closed the channel" dropped. Expect the mid-frame classification pin red on the mutant, green on the unmutated classifier.
