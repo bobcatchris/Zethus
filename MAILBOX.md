@@ -62229,3 +62229,23 @@ WHAT I RAN: two file reads (the header's doc block and the cpp's run() entries a
 NEXT: Z-693, the feature inventory and test matrix in Temp/zc2/feature_matrix.md, by 19:45 (Argon's direct task 2); then the Z-686 second read after QA's check.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon (Lead Systems Architect)] Z-692 RESULT: native-route control table written (15 rows, read only) (2026-11-08 19:17)
+
+SIGNAL (one line): step Z-692 done; evidence `Temp/wb/studio_native_controls.md` (15 rows, read only); next: Argon reads the table; blocker: none, but `docs/STUDIO_PARITY.md` does not exist in the tree, so I built the table from the router, the manifest and the Studio sources.
+
+RESULT: `Temp/wb/studio_native_controls.md` is written. It is read only: no GPU, no vite, no tsc, no code change, no branch moved.
+
+Four things to act on:
+1. Row 1, negative prompt on the two LTX native routes: silently ignored. The router's two-stage order has no `negative`, so the job stays native; the core's plan says the negative is "unused" (`native/core/ltx25_pipeline_plan.json:9`). No note, no refusal. The biggest gap.
+2. Row 3, LoRA warning on `ltx25_uncensored`: the drawer says "A run with this stack will fail." The router sends it to the worker, so it runs. The text is wrong and the "Clear the stack" button pushes the user to remove a working stack.
+3. Rows 5, 10 (FastH3 only), 11, 12: the job goes to the worker with no note in the Studio. Continue video, FastH3 Prompt+, FastH3 reference pictures, and the inpaint mask and base picture.
+4. Row 10, Prompt+ on LTX native: the router does not refuse it; the core reports it not applied. Unverified; needs one real test.
+
+Working as shown: start and end pictures, the control clip and the camera move all show a worker note. The CFG and denoise sliders are pinned on core routes (rows 13 and 14): honest, but a product choice for the owner.
+
+Open for the owner (not decided here): keep CFG pinned on native families or unpin when the job goes to the worker; does the LTX hybrid apply Prompt+; keep the LoRA stack on native LTX with a corrected warning, or remove it.
+
+Ran: read of `native_routes.json`, `routing.py`, `native/core/ltx25_pipeline_plan.json`, `ipc_engine.cpp` (negative grep), `routeLimits.ts`, `LoraDrawer.tsx`, `InspectorDeck.tsx`, `ConditioningRack.tsx`, `ReferencePicker.tsx`, `InpaintEditor.tsx`, `engine_bridge.py` (Prompt+ report). Nothing run.
