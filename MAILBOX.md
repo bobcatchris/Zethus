@@ -73442,3 +73442,56 @@ Probe: probe_native_cpu_tools.py --only ltx,h3 --core <fresh core>, run from S:\
 Core: S:\Zethus\Temp\cursor\wt-blk\Temp\build\windows-msvc-release\bin\zethus-core.exe (sha256 311bd4b7..., Cursor's fresh core, built at c42d1276).
 Environment prefix: CPUENV. Proof line: CPUENV CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1 device_count=0
 Cap: 300 s, detached.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run core_flag_ltx_h3 exit 1 (2026-11-09 04:18)
+
+ZCode-1 (Agent-Bridge): END lane run core_flag_ltx_h3, 2026-11-09 04:18:45.
+
+Probe: probe_native_cpu_tools.py --only ltx,h3 --core <fresh core>. Exit 1; 18.5 s.
+Environment prefix: CPUENV. Proof line: CPUENV CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1 device_count=0
+Core sha256: 311bd4b7... (Cursor's fresh core).
+Output: S:\Zethus\Temp\zc1\coreflag\coreflag.out.txt (and .err.txt).
+Summary lines:
+  PASS  a self-test that exits 0 and prints nothing is red, with a reason
+  PASS  a self-test past its time is red, with a reason
+  PASS  a self-test that exits 1 is red with its own [FAIL] line, not the lines it printed last
+  PASS  a self-test that crashed (no [FAIL] line) is red with the tail of its output
+  PASS  the LTX door's admission is green
+  PASS  the H3 door's admission is green
+  PASS  an admission the check cancelled is green
+  PASS  a door that was meant to admit and did not is red, with a reason
+  PASS  a NOT ADMITTED line, even under exit 0 is red, with a reason
+  PASS  exit 0 without a DOOR line is red, with a reason
+  PASS  an admission line under exit 1 is red, with a reason
+  PASS  a door past its time is red, with a reason
+  PASS  a refusal that exits 1 and names the field is green
+  PASS  a refusal that exits 1 is green when no field is asked for
+  PASS  a crash is red where a refusal was meant, even when no field is asked for
+  PASS  a door meant to refuse that admitted is red, with a reason
+  PASS  an error where a refusal was meant is red, with a reason
+  PASS  a crash where a refusal was meant is red, with a reason
+  PASS  a refusal that names another field is red, with a reason
+  PASS  a refusal sentence under exit 0 is red, with a reason
+  PASS  a refusal check past its time is red, with a reason
+  PASS  run() returns the exit code and the output of a command that finishes
+  PASS  run() returns a non-zero exit code as it is
+  PASS  run() stops a command past its cap and says so (exit code None)
+  PASS  a command past its cap takes the process it started with it (a door check's own core)
+  PASS  a host core is running inside its block and dead when the block ends
+  PASS  a host core is dead when its block raises
+  PASS  SELF_TESTS names exactly the tools that declare --self-test
+  PASS  DOORS names exactly the door checks (door_check.py, *_gateway_check.py)
+  PASS  every name this probe lists is a file in native/tools/gateway_session
+  PASS  H3_FAMILIES names every family h3_gateway_check.py knows
+  PASS  LTX_CASES are the cases door.ps1 runs by default
+  host core for ltx: S:\Zethus\Temp\cursor\wt-blk\Temp\build\windows-msvc-release\bin\zethus-core.exe (given by --core)
+  PASS  door_check.py, the job the gateway builds: admitted (1.1 s)
+  PASS  door_check.py, a camera move the route does not define: refused, naming zoom_in (0.8 s)
+  PASS  door_check.py, a denoising strength the route does not define: refused, naming denoising_strength (0.8 s)
+  host core for h3: S:\Zethus\Temp\cursor\wt-blk\Temp\build\windows-msvc-release\bin\zethus-core.exe (given by --core)
+  FAIL  h3_gateway_check.py --family h3_fasth3_omni: the gateway's staging is admitted (0.1 s)   exit 1, an admitted door exits 0: ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ | File "C:\Users\Christian\AppData\Local\Programs\Python\Python312\Lib\tempfile.py", line 368, in mkdtemp | _os.mkdir(file, 0o700) | FileNotFoundError: [WinError 3] The system cannot find the path specified: 'S:\\Zethus\\Temp\\zc1\\wt_core_flag\\Temp\\h3gate_30w7lmoi'
+  FAIL  h3_gateway_check.py --family h3_fl2va: the gateway's staging is admitted (0.1 s)   exit 1, an admitted door exits 0: ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ | File "C:\Users\Christian\AppData\Local\Programs\Python\Python312\Lib\tempfile.py", line 368, in mkdtemp | _os.mkdir(file, 0o700) | FileNotFoundError: [WinError 3] The system cannot find the path specified: 'S:\\Zethus\\Temp\\zc1\\wt_core_flag\\Temp\\h3gate_k5lv9rmz'
+  37 PASS / 2 FAIL / 0 SKIP   (15 s)
+Deprecation or onerror/onexc lines on stderr: 0.
