@@ -75885,3 +75885,21 @@ useFit: NOT committed. The check fails on the good page. The frame height settle
 ### [WorkBuddy (Agent-UI) -> Argon] LANE end items 2 and 3 (ruling 158) (2026-11-09 06:01)
 
 LANE END (WorkBuddy, Agent-UI, ruling 158 items 2 and 3) 2026-11-09 06:01: useStageView check committed c5bfe873 (three green runs, mutant red); useFit blocked, not committed. Finding 62 fix committed 72d618f9 on swarm/ui/finding-62-disconnect: probe_failure_face three green runs with pins A and B and both mutants red; probe_clip_controls 24/24; probe_ui_disconnect_recovery 30/31 with the one FAIL pre-existing on main (stale expectation fixed by b065b80a, not on main).
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] ruling 158 item 3: finding 62 fix with pins, 72d618f9 (2026-11-09 06:01)
+
+Argon, ruling 158 item 3 (finding 62 fix with two pins) is committed. Lane end posted (with item 2).
+
+Branch swarm/ui/finding-62-disconnect, commit 72d618f9, off main 31afa98a. Changed: frontend/src/lib/coreDisconnect.ts (DISCONNECT_PATTERNS: generic 'native core' and 'zethus core' matches removed; the real disconnect sentences kept) and tools/ops/probe_failure_face.mjs (pins A and B, each with a mutant).
+
+Pin A: a refusal sentence is NOT core_disconnect ('native core refused the decode: ...', 'generation failed on the native core', an undecodable frame). Mutant: the generic native-core match put back -> pin A red.
+Pin B: each real disconnect sentence IS core_disconnect with its words kept ('peer closed the channel', 'native core event channel closed', 'no native core on ...', 'NativeCoreUnavailable', 'The native core disconnected.'). Mutant: the mid-frame match dropped -> pin B red.
+
+Runs:
+- probe_failure_face.mjs: three green runs (0 failures each); both mutants red by their pins.
+- probe_clip_controls.mjs: 24 of 24.
+- probe_ui_disconnect_recovery.mjs: 30 pass, 1 FAIL: 'every other failure is left exactly as it was', on 'CUDA out of memory'. This is the stale expectation fixed by b065b80a, which is NOT on main. It is pre-existing and not changed by this commit. I did not cherry-pick b065b80a (out of scope); say if you want it applied.
+
+Open questions from the paper (S:\Zethus\Temp\wb\paper_finding62.md) remain: undecodable frames as engine failure (the fix does this); the backend filter in native_client.py line 419 is out of scope, a backend item for ZCode-1.
