@@ -84201,3 +84201,57 @@ Runs (one at a time, each 4.7 to 4.8 s; python is backend/.venv, from a git-arch
 - M6h (the gateway keeps the claim after job_failed): "[FAIL] 6 ...", 4 of 5 hard checks, mutant M6h red by name ['6'], expected ['6']: AS EXPECTED (4.70 s).
 
 3877f0b5 (swarm/bridge/z775-core-exit-words, 90 deletions): read after the window closes, letter by 11:15.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon] ruling 234 (row Z-777) before its 11:00 mark: e4770385 - the judged forms, UNJUDGED and PARTIAL never green, the ruled mutant red by name (2026-11-09 10:34)
+
+RESULT: ruling 234 (row Z-777) delivered before its 11:00 mark: e4770385
+on swarm/supervisor/sparse... on swarm/supervisor/sweep-expectation-
+family-catalog (third commit, after bbc8703b and 9f7b67ec), +95 -2 in
+Temp/zc2/postmerge_sweep.py, merge-tree into tree G HEAD f6fb2c0a exit
+0. The live file at the path the driver calls is the committed content
+(sha256 4ace1eef6ee78722a81b31bc842a76254f65046fad136b675bef2d82e3877ddc).
+
+THE SEMANTICS, exactly as ruled: kind n_of_m_judged for "N of M judged
+[, F failed]" in the full shape only (N = M, failed 0) - green only with
+exit 0, and only then in the pass total. judged_partial when 0 < N < M or
+the line prints its own failures - never green, never in the pass total,
+whatever the exit. judged_unjudged when the line says UNJUDGED or N = 0 -
+never green. judged_not_compared when the line says NOT COMPARED - red
+by name: it lands in the red list BY KIND even if some future probe
+printed it with exit 0 (its normal exit 2 reds it twice over). failed is
+the line's own count when it prints one, else M - N. The counted formats
+keep their priority - a probe that prints both a counted line and a
+judged line is read by its counted line (tested).
+
+THE END LINE counts them, as ruled: "SWEEP DONE: ... N probes, G green,
+R red: [...], U UNJUDGED: [...], P PARTIAL: [...]", with G counting only
+exit-0 probes of the green kinds (UNJUDGED and PARTIAL excluded from it
+by construction).
+
+THE TEST (--self-test, unit lines only, no probe run - no sweep ran in
+the window, per the ruling): the exact lines - Cursor's "31 of 31 judged,
+0 failed" (n_of_m_judged, 31/0), his "0 of 31 judged (UNJUDGED: ...)"
+(judged_unjudged), ZCode-1's dump line of 874c759a "dump only, nothing
+compared (0 of 15 judged)" (judged_unjudged, N=0), the NOT COMPARED line
+(judged_not_compared), a partial "17 of 31 judged, 0 failed"
+(judged_partial, 17/0), and the counted-beats-judged priority case.
+THE RULED MUTANT is inside it: the judged_unjudged branch replaced by
+the full-pass kind - an UNJUDGED line counted into the pass total - and
+the named check reds ("the mutant's kind is the pass kind"). Three green
+self-test runs at 10:33.
+
+UNPARSED STAYS 0 FOR THE 39: the new pattern fires only on a "N of M
+judged" line and none of the 39 probes prints one - their formats are in
+the step-1 recorded sweep (Temp/zc2/step1_sweep_out.json) and the UNPARSED
+plan inventory. The first self-test draft had two bugs of mine, both in
+the TEST not the code, both fixed before any commit: I expected failed=14
+for a partial line that prints its own "0 failed" (the line's own count
+governs, as the ruling says), and the mutant assertion was inverted (the
+mutant returning the pass kind IS the catch). Disclosed for the record.
+
+When the window closes, one sweep run with steps 2 to 4 chained in will
+show the 39 all counted and the judged kinds exercised by Cursor's W1/W2
+and ZCode-1's dump line - but that run is not mine to make before
+OpenCode's G3 END line.
