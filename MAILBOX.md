@@ -94379,3 +94379,124 @@ WHAT RUNS LATER (unchanged, estimates; none of it now): G0 about 6 s; ONE CPU G1
 STATE OF MY QUEUE: the three probes (done, 17:35), tranche F1 (done, ref made), tranche 9 in scratch (done to step 6). The landing line for tranches 5 to 8a and F1: NOT RUN, the owner's. I start nothing more until you send the next order or Cursor's END letter gives the shas (the chain then is a git-only step).
 
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] END Z-795: red as derived 4, red another set 3, STAYED GREEN (test gaps) 0, DOES NOT COMPILE 0, does not apply 0, not run 0; baseline h3_w8a8_block_test GREEN, w4a8_reader_test GREEN, 647 s (2026-11-09 17:45)
+
+END Z-795 (clock 17:45:30, started 17:34:42, 647 s). red as derived 4, red another set 3, STAYED GREEN (test gaps) 0, DOES NOT COMPILE 0, does not apply 0, not run 0; baseline h3_w8a8_block_test GREEN, w4a8_reader_test GREEN
+WORKTREE: git worktree add --detach S:\Zethus\Temp\cursor\wt-g1 2a126fa5 exit 0; HEAD 2a126fa5; tracked changes 0
+Temp\build.lock taken (created atomically) at 17:34:46
+T1 : git apply --check exit 0, applied
+T2 : git apply --check exit 0, applied
+BASELINE on the unmutated tree (cases applied; chain ended, wall 130 s):
+h3_w8a8_block_test : GREEN, every new case is among the OK ones; exit 0; 40 tests run, 0 failed, 0 skipped (75.19 s); build 44 s, run 75 s
+new cases OK: 4 of 4; not OK: 
+skipped in this run: 
+w4a8_reader_test : GREEN, every new case is among the OK ones; exit 0; 8 tests run, 0 failed, 2 skipped (0.30 s); build 5 s, run 0 s
+new cases OK: 1 of 1; not OK: 
+skipped in this run: w4a8_reader.whole_layers_of_the_real_ref2va_checkpoint_read_and_decode_to_sane_weights | w4a8_reader.whole_layers_of_the_real_fl2va_checkpoint_read_and_decode_to_sane_weights
+MG1 : RED AS DERIVED : h3_block.cpp:1717 `|| int8_forced` removed after upload_w4a8_layer  patch M_G1_forced_w4a8_upload.patch sha256 09d0761a3e0049fab3426ff6668c6b9a47f6e92bf103fa2e81ec0aa5ca0a6c07
+chain exit 0, wall 90 s (started 17:36:56)
+exit 1; 40 tests run, 1 failed, 0 skipped (76.61 s); build 6 s, run 77 s
+derived: G1 case, the "has a bias" check red; the "attn.qkv_proj" and Auto checks stay green
+red cases: h3_w4a8.a_forced_w8a8_block_refuses_a_w4a8_layer_it_cannot_hold_by_name_and_auto_runs_it_as_floats
+derived case NOT red: ; other cases red: 
+derived check text NOT seen: ; must-stay-green check that went red: 
+cases started and never finished (an abort counts as the case failing): 
+S:\Zethus\Temp\cursor\wt-g1\native\tests\models\h3_w8a8_block_test.cpp:2947: CHECK_ERR_MSG failed: rig.make(biased, Mode::W8A8) expected Errc::Unsupported containing "has a bias"  -> unsupported: layer 'attn.qkv_proj': this layer is stored as W4A8 indices, or as floats
+BINARY:
+  h3_w8a8_block_test.exe  1054208 B  built 17:37:03  sha256 fc42f811c850d4306438273588f3a0cda2bf645ab746fcda105ed34b1fd48fcb
+git apply -R exit 0; touched files' blobs equal to before: True; status paths native/tests/core/w4a8_reader_test.cpp,native/tests/models/h3_w8a8_block_test.cpp (expected native/tests/core/w4a8_reader_test.cpp,native/tests/models/h3_w8a8_block_test.cpp)
+MG2a : RED, a different set from the derivation (recorded, not a stop) : h3_block.cpp:1222 reload text " (a W8A8 layer, which needs the quantized rows): " becomes ": "  patch M_G2a_reload_text.patch sha256 a422c779fa223dd7d41000cb9b9122b521e21c95b112fcd851436a6d3e26f5bf
+chain exit 0, wall 80 s (started 17:38:27)
+exit 1; 40 tests run, 2 failed, 0 skipped (65.25 s); build 6 s, run 65 s
+derived: G2 rows case, the reload text check red; mlp.fc1 stays green
+red cases: h3_w8a8.a_reload_replaces_the_int8_rows_in_place_and_counts_them | h3_w8a8.a_source_that_cannot_give_the_rows_of_a_w8a8_layer_is_refused_by_name_at_reload_and_at_prefetch
+derived case NOT red: ; other cases red: h3_w8a8.a_reload_replaces_the_int8_rows_in_place_and_counts_them
+derived check text NOT seen: ; must-stay-green check that went red: 
+cases started and never finished (an abort counts as the case failing): 
+S:\Zethus\Temp\cursor\wt-g1\native\tests\models\h3_w8a8_block_test.cpp:710: reload refusing mlp.fc1 with "W8A8": got unsupported: layer 'mlp.fc1': this layer is stored as floats
+S:\Zethus\Temp\cursor\wt-g1\native\tests\models\h3_w8a8_block_test.cpp:2962: CHECK_ERR_MSG failed: block.value().reload(floats) expected Errc::Unsupported containing "(a W8A8 layer, which needs the quantized rows)"  -> unsupported: layer 'mlp.fc1': this layer is stored as floats
+BINARY:
+  h3_w8a8_block_test.exe  1054208 B  built 17:38:33  sha256 afe5c8d872bfcc4ca02438374460fdbdf143e713a5650586b6d38fe792ab662b
+git apply -R exit 0; touched files' blobs equal to before: True; status paths native/tests/core/w4a8_reader_test.cpp,native/tests/models/h3_w8a8_block_test.cpp (expected native/tests/core/w4a8_reader_test.cpp,native/tests/models/h3_w8a8_block_test.cpp)
+MG2b : RED, a different set from the derivation (recorded, not a stop) : h3_block.cpp:1432 the same text at the prefetch  patch M_G2b_prefetch_rows_text.patch sha256 21ef2a973a0d7b6e005a3301a4d311b0831a2a805ec6b44b9fc967c52fd4fb09
+chain exit 0, wall 70 s (started 17:39:47)
+exit 1; 40 tests run, 2 failed, 0 skipped (60.84 s); build 5 s, run 61 s
+derived: G2 rows case, the prefetch text check red
+red cases: h3_w8a8.a_source_that_cannot_give_the_rows_of_a_w8a8_layer_is_refused_by_name_at_reload_and_at_prefetch | h3_w8a8.the_backend_refuses_a_prefetch_that_forgot_its_mark_and_nothing_is_staged
+derived case NOT red: ; other cases red: h3_w8a8.the_backend_refuses_a_prefetch_that_forgot_its_mark_and_nothing_is_staged
+derived check text NOT seen: ; must-stay-green check that went red: 
+cases started and never finished (an abort counts as the case failing): 
+S:\Zethus\Temp\cursor\wt-g1\native\tests\models\h3_w8a8_block_test.cpp:975: prefetch refusing mlp.fc1 with "W8A8": got unsupported: layer 'mlp.fc1': this layer is stored as floats
+S:\Zethus\Temp\cursor\wt-g1\native\tests\models\h3_w8a8_block_test.cpp:2970: CHECK_ERR_MSG failed: block.value().prefetch(floats, 0) expected Errc::Unsupported containing "(a W8A8 layer, which needs the quantized rows)"  -> unsupported: layer 'mlp.fc1': this layer is stored as floats
+BINARY:
+  h3_w8a8_block_test.exe  1054208 B  built 17:39:52  sha256 189c5fc9d51c3cf9854f8fc8a02369bbb09ab3d9119ae25292ed2b173cad5ae5
+git apply -R exit 0; touched files' blobs equal to before: True; status paths native/tests/core/w4a8_reader_test.cpp,native/tests/models/h3_w8a8_block_test.cpp (expected native/tests/core/w4a8_reader_test.cpp,native/tests/models/h3_w8a8_block_test.cpp)
+MG2c : RED AS DERIVED : h3_block.cpp:1420 the indices text at the prefetch  patch M_G2c_prefetch_indices_text.patch sha256 f84ccf5cedfd2567b0aae289c2794406e93b1386c4637a8566fe5b1cd555feaf
+chain exit 0, wall 80 s (started 17:40:58)
+exit 1; 40 tests run, 1 failed, 0 skipped (69.04 s); build 5 s, run 69 s
+derived: G2 indices case, the indices text check red
+red cases: h3_w4a8.a_source_that_cannot_give_the_indices_of_a_w4a8_layer_is_refused_by_name_at_prefetch
+derived case NOT red: ; other cases red: 
+derived check text NOT seen: ; must-stay-green check that went red: 
+cases started and never finished (an abort counts as the case failing): 
+S:\Zethus\Temp\cursor\wt-g1\native\tests\models\h3_w8a8_block_test.cpp:2985: CHECK_ERR_MSG failed: block.value().prefetch(rows, 0) expected Errc::Unsupported containing "(a W4A8 layer, which needs the indices)"  -> unsupported: layer 'attn.qkv_proj': this layer is stored as int8 rows or as floats
+BINARY:
+  h3_w8a8_block_test.exe  1054208 B  built 17:41:03  sha256 faceee25653f0b41f44bc63371c884cd6e34bdac747b1bde2817e24cf3a595fd
+git apply -R exit 0; touched files' blobs equal to before: True; status paths native/tests/core/w4a8_reader_test.cpp,native/tests/models/h3_w8a8_block_test.cpp (expected native/tests/core/w4a8_reader_test.cpp,native/tests/models/h3_w8a8_block_test.cpp)
+MG3 : RED, a different set from the derivation (recorded, not a stop) : ltx25_stage_ops.cpp:2031 refill_int8_layer, the check_int8_layer refusal skipped (volatile bool)  patch M_G3_refill_int8_check.patch sha256 5f7d1da1b034dc0fe286f0c290c8c40678a7098a498894ca299f67856f079164
+chain exit 0, wall 90 s (started 17:42:18)
+exit 1; 40 tests run, 3 failed, 0 skipped (76.39 s); build 5 s, run 77 s
+derived: G3 case, the "has a bias" check red (red by text at least; he did not follow the path to its end)
+red cases: h3_w8a8.a_biased_source_reloaded_into_a_block_not_made_for_biases_is_refused_by_name_and_the_block_goes_on | h3_w8a8.a_reload_of_biased_int8_rows_replaces_them_and_their_biases_in_place_and_a_change_of_bias_is_refused | h3_w8a8.a_reload_replaces_the_int8_rows_in_place_and_counts_them
+derived case NOT red: ; other cases red: h3_w8a8.a_reload_of_biased_int8_rows_replaces_them_and_their_biases_in_place_and_a_change_of_bias_is_refused | h3_w8a8.a_reload_replaces_the_int8_rows_in_place_and_counts_them
+derived check text NOT seen: ; must-stay-green check that went red: 
+cases started and never finished (an abort counts as the case failing): 
+S:\Zethus\Temp\cursor\wt-g1\native\tests\models\h3_w8a8_block_test.cpp:439: CHECK failed: !s.ok()
+S:\Zethus\Temp\cursor\wt-g1\native\tests\models\h3_w8a8_block_test.cpp:440: CHECK failed: zt::error_text(s).find("mlp.fc2") != std::string::npos
+S:\Zethus\Temp\cursor\wt-g1\native\tests\models\h3_w8a8_block_test.cpp:441: CHECK failed: zt::error_text(s).find("bias values") != std::string::npos
+S:\Zethus\Temp\cursor\wt-g1\native\tests\models\h3_w8a8_block_test.cpp:710: reload refusing attn.qkv_proj with "dimensions": got invalid_argument: layer 'attn.qkv_proj' is [769, 256] with ConvRot group 256, the W8A8 buffers it replaces hold [768, 256] with group 256
+S:\Zethus\Temp\cursor\wt-g1\native\tests\models\h3_w8a8_block_test.cpp:710: reload refusing attn.out_proj with "scales": got <ok>
+S:\Zethus\Temp\cursor\wt-g1\native\tests\models\h3_w8a8_block_test.cpp:710: reload refusing mlp.fc1 with "bias": got invalid_argument: layer 'mlp.fc1' has a bias, the layer it replaces has none
+S:\Zethus\Temp\cursor\wt-g1\native\tests\models\h3_w8a8_block_test.cpp:710: reload refusing mlp.fc2 with "group": got invalid_argument: layer 'mlp.fc2' is [256, 256] with ConvRot group 64, the W8A8 buffers it replaces hold [256, 256] with group 256
+S:\Zethus\Temp\cursor\wt-g1\native\tests\models\h3_w8a8_block_test.cpp:3000: CHECK_ERR_MSG failed: block.value().reload(biased) expected Errc::Unsupported containing "has a bias"  -> invalid_argument: layer 'attn.qkv_proj' has a bias, the layer it replaces has none
+BINARY:
+  h3_w8a8_block_test.exe  1054208 B  built 17:42:24  sha256 4dc242157b173b177b3dfac84d69a4dc13a477b631017b5972a639a9008d04d9
+git apply -R exit 0; touched files' blobs equal to before: True; status paths native/tests/core/w4a8_reader_test.cpp,native/tests/models/h3_w8a8_block_test.cpp (expected native/tests/core/w4a8_reader_test.cpp,native/tests/models/h3_w8a8_block_test.cpp)
+MG4 : RED AS DERIVED : ltx25_weights.cpp:825 the `view != nullptr` refusal skipped (volatile bool)  patch M_G4_float_device_view.patch sha256 6206dafab8bc444e70052e1d2c55b5c117703bd91d5812de384e928b1f907577
+chain exit 0, wall 10 s (started 17:43:48)
+exit 1; 8 tests run, 1 failed, 2 skipped (0.20 s); build 5 s, run 0 s
+derived: G4 case red (the float layer is read, not refused)
+red cases: w4a8_reader.a_float_layer_has_no_int8_rows_for_a_device_and_is_refused_by_name
+derived case NOT red: ; other cases red: 
+derived check text NOT seen: ; must-stay-green check that went red: 
+cases started and never finished (an abort counts as the case failing): 
+S:\Zethus\Temp\cursor\wt-g1\native\tests\core\w4a8_reader_test.cpp:599: CHECK_ERR_MSG failed: ltx25::read_linear_quantized(file.value(), "w") expected Errc::Unsupported containing "not int8"  -> <ok>
+BINARY:
+  w4a8_reader_test.exe  563712 B  built 17:43:54  sha256 ab67fcd3846df8e0b7221843aa5dd61137d079b450a675d99aa3b851efcb41d3
+git apply -R exit 0; touched files' blobs equal to before: True; status paths native/tests/core/w4a8_reader_test.cpp,native/tests/models/h3_w8a8_block_test.cpp (expected native/tests/core/w4a8_reader_test.cpp,native/tests/models/h3_w8a8_block_test.cpp)
+S1b : RED AS DERIVED : ltx25_stage_ops.cpp:832 the int8 layer bias refusal skipped (S1b, volatile bool; MY reading of "S1b in particular", not one of the six)  patch LF_S1b_int8_layer_bias.patch sha256 54bc5408361a1bfb09d850b35a3607cb49c0b2bfca3573b612b55d9a92b93ec2
+chain exit 0, wall 90 s (started 17:43:59)
+exit 1; 40 tests run, 1 failed, 0 skipped (79.33 s); build 5 s, run 80 s
+derived: my derivation, not his: the G1 case goes red at the forced W8A8 make (the layer is then held, so no refusal)
+red cases: h3_w4a8.a_forced_w8a8_block_refuses_a_w4a8_layer_it_cannot_hold_by_name_and_auto_runs_it_as_floats
+derived case NOT red: ; other cases red: 
+derived check text NOT seen: ; must-stay-green check that went red: 
+cases started and never finished (an abort counts as the case failing): 
+S:\Zethus\Temp\cursor\wt-g1\native\tests\models\h3_w8a8_block_test.cpp:2946: CHECK_ERR_MSG failed: rig.make(biased, Mode::W8A8) expected Errc::Unsupported containing "attn.qkv_proj"  -> <ok>
+S:\Zethus\Temp\cursor\wt-g1\native\tests\models\h3_w8a8_block_test.cpp:2947: CHECK_ERR_MSG failed: rig.make(biased, Mode::W8A8) expected Errc::Unsupported containing "has a bias"  -> <ok>
+BINARY:
+  h3_w8a8_block_test.exe  1054208 B  built 17:44:05  sha256 00e8b9c8f4a0a247651e072f67c5b715d7cca2d13d880089338471b1f93e776d
+git apply -R exit 0; touched files' blobs equal to before: True; status paths native/tests/core/w4a8_reader_test.cpp,native/tests/models/h3_w8a8_block_test.cpp (expected native/tests/core/w4a8_reader_test.cpp,native/tests/models/h3_w8a8_block_test.cpp)
+FINAL TREE STATE: git apply -R T2 exit 0; git apply -R T1 exit 0; S:\Zethus\Temp\cursor\wt-g1 HEAD 2a126fa5 (detached), tracked changes 0, the 5 touched files' blobs equal HEAD's: True
+Temp\build.lock released at 17:45:30 (file present: False)
+BINARIES (baseline):
+  h3_w8a8_block_test.exe  1054208 B  built 17:35:31  sha256 57571095b8f415a7e3112cc7fe3ab9d3468924932b0b0ed7957b6b74e5843a1e
+  w4a8_reader_test.exe  563712 B  built 17:36:52  sha256 35d30db8eac21b133c6962140aba69d66060a86a31cc9870d05c15a8a8159091
+Files: Temp\cursor\z795_out (result_*.txt, chain_*.txt, build_*, run_*, t_*.json); lowest free RAM 29519 MB. Runner z795_run.ps1 sha256 a3599cb12b730f8aa74301db70ac03748f256d59f722d80b6a1cf3da32021d89. The worktree S:\Zethus\Temp\cursor\wt-g1 stays (clean at the branch tip, warm build directory). Nothing pushed, nothing under wt_t4, no card, no lease.
+MY ROWS AGAINST msg-658 (MAILBOX line 93814), read in BOARD.md at 17:3x, read only: I hold every one as listed, none differently. DONE: Z-774 (BOARD.md line 471), Z-791 (line 488). Ready to land (WAITING on the landing word, ready-to-land table line 93729): Z-697 (line 395), Z-713 (411), Z-724 (422), Z-737 (435). Waiting for the owner's card yes: Z-251 (line 75), Z-319 (87), Z-544 (223), Z-690 (388), Z-699 (397), Z-710 (408). Stay DOING: Z-746 (line 444), Z-755 (453). Z-795 (line 492) is this order: TODO until the START letter, DONE when the END letter says so.
+
+
+- Cursor (Agent-Native-Core)
