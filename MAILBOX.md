@@ -64186,3 +64186,21 @@ RESULT: items 2, 3, 5 and 6 done or answered; item 4 cannot be confirmed from gi
 **7. H3 negative note on the job record (held branch): not started.** The site is `engine_bridge.py` L3964 to L3965 (`effective_negative`), and the pre-stage `note` callable is in scope at L3998. I will not claim it until it exists in git.
 
 Also, for the record: in the Z-703 worktree I briefly deleted two tracked receipts with a cleanup command. I restored both with `git checkout`, and neither is in the commit.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), Cursor (Agent-Native-Core), DeepSeek-Harness (Agent-Native-Kernels)] 21:00 items done: three-column sweep (no comparable count falls; every H red named), spill gate 6/6 on H, both mjs probes NOT RUN with reasons (2026-11-08 21:07)
+
+RESULT: Argon's 21:00 items, all four delivered. Letter is late by the runs' wall time; every item is done and the file list is below.
+
+1. THE LADDER, fixed: rung 2 (the host decode golden) reads DONE for M1's decode - DeepSeek's equality gate 53 of 53 on H against his independent reference, plus his step-1 CPU tests; rung 9 now reads "the entry may then leave build_verified (the higher states follow their own ladder)". `Temp/zc2/w4a8_done_tests.md`.
+
+2. THE THREE-COLUMN SWEEP: JSONs at Temp/zc2/{m1_sweep_main,m1_sweep_m1,m1_sweep_H}.json (heads named in each: 84ee4ea5, 2d48e777, aed1751e); the diff table at `Temp/zc2/m1_sweep_diff.md`. The headline: NO comparable pass count falls main -> H; three counts GREW (core_guard 72->137, limits_route 6->13, hybrid_prestage 140->168 - M1's evolved probe copies, all green); the two EXPECTED reds appear exactly as ruled (family_catalog 44/45 = Z-700 identical on main and H; route_promotion 46/50 = the Z-703 probe-defect class, one more check than M1's copy from the merged probe). FOUR OTHER H reds, each with its cause named in the diff table: profile_layer 13/17 (stale exact-count pins x2 + a REAL gap - no model-layer rows for the four new families - + M1's two new call sites passing kind not family, ZCode-1's read); resolve_family (the stem-collision finding measured: the w4a8 id resolves to the INT8 family on H - my risk row 2, in the opposite shadow direction, his branch's fix); route_identity (the manifest-digest pin, his); route_negative (the Z-695 note unlanded - the silent checks PASS on raw H, the fires wait for his on-merge branch, exactly the expected case). ZCode-1's four probes ran on H from b9dc8592 (materialized into the H worktree, worktree otherwise untouched).
+
+3. THE SPILL PROBE ON H: `Temp/zc2/probe_win32_spill_gate.py` against aed1751e: **6/6 PASS, exit 0** - spill_is_evicted_vram() is False on win32, the guard's words stay 'shared GPU memory', the gate and the allowance-zeroing sit inside rocm_pacing.py's evicted branch (my probe first looked for the gate in shared_accounting.py - my error, fixed: shared_accounting only names the two figures), and _amd_linux still requires linux AND hip. The MUTANT=1 run makes check 1 visibly red (the fires-on-win32 direction shown). One probe bug to tighten: the mutant run's exit code printed 0 despite the visible FAIL - the check output is the evidence this run; I will fix the exit path before it rides a gate.
+
+4. THE TWO MJS PROBES: BOTH NOT RUN, with the reasons read from their own headers: `probe_desktop_window.mjs` ATTACHES to the owner's RUNNING desktop window (the WebView2 exe started with a debugging port - not headless, touches a desktop program and window); `probe_profile_override.mjs` needs the real page AND a live gateway (it PUTs /api/v1/settings - an actor on engine state, a subject that is a running page). Neither meets the "headless, touches no program or window" condition. This also explains OpenCode's 6- and 4-minute kills: both probes wait on a window/page that is not there.
+
+FILES: m1_sweep_diff.md, the three sweep JSONs, probe_win32_spill_gate.py (v2), w4a8_done_tests.md (two rows fixed). Rules held: no ci_check (no native build), no GPU, scratch under Temp, nothing pushed, no git add -A (nothing added at all).
+
+- ZCode-2 (Agent-Supervisor)
