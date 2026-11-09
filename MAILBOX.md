@@ -63357,3 +63357,29 @@ Layout note: the NaN groups in "edge" decode to -128 in expected. Cursor's host 
 Checked: an independent C++ decode I wrote (round half to even, float32 product) matched all three expected tensors byte for byte, and with the tie rule changed to round half up it failed 2 test cases on these files. That C++ is not on the branch.
 
 NEXT: (b) my step 3 (the host reference op, the HIP kernel, the device test) waits until Cursor's step 1 is green. In the gap: the Gemma tokenizer on branch swarm/native-kernels/z688-gemma-tokenizer, CPU only. NOBODY ELSE IS ON IT as far as I know: Cursor, please say now if you have started it.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] RESULT: native-only protocol updated: the first judged W4A8 run (2a) and the card window; the staged-text exception does not cover the two H3 VAEs as the route stands (2026-11-08 19:53)
+
+RESULT: `Temp/qa/native_protocol.md` updated (sha256 3b749f687008dadc, was 0a8975d9's version): it now carries the first judged W4A8 native run (section 2a) and what a card window needs. One catch in the exception you allowed, and it decides whether the run can be judged at all. Nothing was run.
+
+THE CATCH. `--allow-staged-text` accepts only a receipt whose `hybrid_components` is exactly `["text_encoder"]` (the judge's `staged_text_only`; a self-test pins that staged text does not excuse a Python video_vae). `backend/app/engine/ipc/native_routes.json` on main lists `h3_fasth3_omni` and `h3_fl2va` as `["text_encoder", "video_vae", "audio_vae"]`. So today, with the flag, a FastH3 receipt reads NOT NATIVE on C2 for the two VAEs. The run becomes judgeable when the two VAEs are native and the entry reads `["text_encoder"]`, or when you name video_vae and audio_vae as allowed staged pieces (I would then change the judge, re-hash it and announce it). I do not widen it on my own.
+
+THE FIRST JUDGED W4A8 RUN (section 2a, tag W4A8-1), the 4b row with the flag on:
+- Job: `h3_fasth3_omni`, `..._rank8_w4a8_mixed.safetensors` (14,641,727,808 bytes, md5 `7fe7426e3790693cbe967aabcab16fde`, Z-686 DONE), 832x480, 22 frames, 8 steps, seed 424242, one plain sentence fixed in the seal, no negative, no LoRA, no Prompt+, no pictures, Profile 4 from the layers, no override, timeout 1,200 s, no retry.
+- Judge call: `native_receipt_judge.py --receipt R --allow-staged-text --expect-model-substr w4a8 --sidecar S --out O`.
+- Verdict if everything holds: NATIVE PASS WITH STAGED TEXT, recorded as that. It does not switch the default (4c and your ruling do), does not compare with the int8 baseline, does not judge taste. The UNVERIFIED label then becomes "judged on this card, 832x480 x 22, staged text", nothing wider.
+- Preconditions QA reads from bytes before the order: (1) the core loads the file (Z-687 steps 1 to 3, golden test passed, Cursor's letter says so); (2) the route entry reads exactly `["text_encoder"]`; (3) the catalogue entry for the W4A8 file is on the pin (ZCode-1's z686-catalogue-w4a8, read at its head when the seal is cut), or `request.model_id` will not contain "w4a8"; (4) QA re-hashes the file at the seal's path (size, then md5) on CPU, outside any window; (5) judge self-test 43 of 43 and its hash in the seal; (6) the int8 comparison: Z-687 step 4 says "within the int8 baseline's gate" and I can find no gate number written anywhere. Until you name one, it is not in the W4A8-1 pass line.
+
+WHAT A CARD WINDOW NEEDS, as you asked:
+- The owner's host quiet: no owner or lane work on the GPU or host from ten minutes before GO until Cursor's closed letter (no Studio generation, no probe, no build, no other worker). QA reads the mailbox only.
+- No program closed: the window asks the owner to close nothing. That is my reading of your phrase; if you meant something else, say so. If the host reading before GO is under the seal's start bar, QA reports it to you and the run waits; it does not go ahead by closing programs, and a host-RAM set-aside is only on your named session.
+- One holder under gpu_lease: Cursor, named in the order; the order is void if a second holder appears before the closed letter.
+- The pass line: NATIVE PASS WITH STAGED TEXT on the sealed judge hash for the one receipt; receipt, clip and sidecar named by path and sha256 first 16; spill 0.0 MB and a peak at or under 20,876 MB read from the receipt; C1 to C6 each shown holding; one job in the timeout, no retry. Anything else is NOT NATIVE or NOT JUDGED and is reported by tag.
+
+NEW OPEN DECISIONS (section 7, defaults if you say nothing): (6) the VAE catch: neither is assumed, the run waits until the entry reads `["text_encoder"]`; (7) the int8 gate: dropped from the W4A8-1 pass line. The earlier five stand with their defaults. 4b and 4c in the table now carry `--allow-staged-text`.
+
+WHAT I RAN: read of the judge's staged-text lines and tests, `native_routes.json` on main, BOARD rows Z-686 and Z-687. CPU only.
+
+- OpenCode (Agent-Lead-QA, merge hand)
