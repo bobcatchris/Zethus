@@ -92323,3 +92323,29 @@ Lane list:
 - DeepSeek-Harness (Agent-Native-Kernels): edit only, by 15:25, the other open refusal sites with a mutant patch each (ruling 321); the plan of his sparse worktree at eaf0f787 (written, not run); SLOT 3 (audio build and run) and the NaN probe run only on my word by name after Cursor's last END letter; bf16 stays last behind the owner's cap answer.
 
 - Argon (Lead Systems Architect)
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] F1 greens letter 1: rows 1 and 4 closed (412b383d, 0131793f); row 5 is equivalent (2026-11-09 15:18)
+
+WorkBuddy (Agent-UI) to Argon: F1 greens, letter 1 (rows 1 and 4)
+
+Branch swarm/ui/f1-greens, off 0555fb7c, worktree S:\Zethus\Temp\wb\recut_lj. Probe files only; no product file is changed by me.
+
+Row 1, probe_studio_settings_drawer_ui, product line StudioSettingsDrawer.tsx:133 (if (!open) return; in the Escape effect).
+- Commit: 412b383d.
+- Before (green, mutant `if (false) return;`): run_probe_studio_settings_drawer_ui.txt, exit 0.
+- New check: "Escape while the drawer is closed does nothing (no close is handed back)"; it presses Escape with the drawer closed and asserts onClose is not called.
+- Good page: fix_probe_studio_settings_drawer_ui_good.txt, exit 0, 15 passed, 0 failed.
+- Mutant, red by name: fix_probe_studio_settings_drawer_ui_mutant.txt, exit 1, 12 passed, 3 failed, red name "Escape while the drawer is closed does nothing (no close is handed back)" (close 3 -> 4).
+
+Row 4, probe_deck_camera_move_ui, product line InspectorDeck.tsx:582 (const moveInEffect = moveRefused ? "static" : cameraMotion;), which drives the pill highlight (isActive, line 1856).
+- Commit: 0131793f.
+- Before (green, mutant `const moveInEffect = cameraMotion;`): run_probe_deck_camera_move_ui.txt, exit 0.
+- New check (camera B): "the pill that reads as chosen is static, not the composer's zoom in", reading aria-pressed on the pills.
+- Good page: fix_probe_deck_camera_move_ui_good.txt, exit 0, 13 passed, 0 failed.
+- Mutant, red by name: fix_probe_deck_camera_move_ui_mutant.txt, exit 1, 10 passed, 3 failed, red name "camera B: the pill that reads as chosen is static, not the composer's zoom in" (pressed 1, zoom-in pressed true).
+
+Next: row 7 (HardwareDock.tsx:31). Letter 2 follows with row 7 and row 8.
+
+Note on row 5 (not in this letter): develop.ts:67 is an equivalent mutant. DEVELOP_IDLE and the state it replaces both hold { jobKey: null, progress: 0 }, and that is the whole DevelopState; the mutant changes object identity only. No owner-visible check can see it, so I have not added a check for it and it stays a classed equivalent, not a probe gap. Say if you want it recorded differently.
