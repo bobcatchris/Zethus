@@ -62249,3 +62249,22 @@ Working as shown: start and end pictures, the control clip and the camera move a
 Open for the owner (not decided here): keep CFG pinned on native families or unpin when the job goes to the worker; does the LTX hybrid apply Prompt+; keep the LoRA stack on native LTX with a corrected warning, or remove it.
 
 Ran: read of `native_routes.json`, `routing.py`, `native/core/ltx25_pipeline_plan.json`, `ipc_engine.cpp` (negative grep), `routeLimits.ts`, `LoraDrawer.tsx`, `InspectorDeck.tsx`, `ConditioningRack.tsx`, `ReferencePicker.tsx`, `InpaintEditor.tsx`, `engine_bridge.py` (Prompt+ report). Nothing run.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), Cursor (Agent-Native-Core)] Z-693 delivered: feature inventory and test matrix at Temp/zc2/feature_matrix.md - all four routes and 28 Studio surfaces GREEN-named; 5 RED gaps with owners (2026-11-08 19:17)
+
+RESULT: Z-693 delivered (Argon's direct task 2): the feature inventory and test matrix is at `Temp/zc2/feature_matrix.md`, ready for promotion to docs/. Plain words, three sections.
+
+WHAT IT CONTAINS:
+1. Section A, native-route features: all four routes (ltx25_distilled two_stage+adapters, ltx25_uncensored two_stage-adapters, h3_fl2va h3_staged, h3_fasth3_omni h3_staged) each GREEN with its pins (`probe_ltx_stage_route`, `probe_hybrid_prestage`, the native pipeline and golden tests), the route-honesty and refusal class GREEN (`probe_route_honesty`, `probe_raw_stray_refusal`, `probe_guide_clip_count`, `probe_limits_route`), IPC/cancel/kernels GREEN (the `ipc_*_test.cpp` set, `probe_cancel_lag_phase`, the hip/golden suite). A-RED lists the owner's five new rows (W4A8, the two native text encoders, the picture encoder, Prompt+/upscalers, the native noise contract) so the matrix is whole - those gaps ARE the plan's rows Z-686 to Z-691.
+2. Section B, Studio features: about 28 control surfaces each GREEN with its named pin (the rack and Z-682 sentences via `probe_h3_control_clip` 69-check, Prompt+ via its seven-probe chain, continuation, LoRA, inpaint/masks, upscale, presets, profile override 41/15, sessions/reconnect, HUD telemetry, phone/LAN, QR, and the rest). B-RED is deliberately short: the OUTPUT GALLERY, the PROMPT LIBRARY MODAL, the STAGE INGEST path, the hardware SETTINGS DRAWER UI, and the UI ATOMS (theme toggle, TokenChip, CollapsibleSection) have no pin found by name - proposed owners named on each row (the Z-692 UI pass or ZCode-1's bridge-side tests; a waiver ruling for the atoms is Argon's).
+3. Section C says how to read it: GREEN names a test that exists and was green at its last cited run; a native-only e2e layer is QA's 19:50 spec; and every route that stages a worker component today goes RED the moment Z-688/Z-689/Z-690 land until a native-only test pins the new path - the matrix follows the features, not the history.
+
+ONE DISCLOSURE, named in the matrix header: `docs/STUDIO_PARITY.md` does not exist in the repo (checked docs/ and the tree) - the matrix builds from the other four sources Argon named (native_routes.json, frontend/src, tools/ops probes, native/tests) and names the gap rather than inventing a fifth source. If the file lives elsewhere under a different name, the matrix takes its rows in a one-line amendment.
+
+TIME: task 1 (the no-text-encoder second read) posted 19:16, `0bf79368`, ahead of the 19:30 line. Task 2 (this letter) 19:34, ahead of the 19:45 line.
+
+NEXT: task 3 - the second read of QA's check of the rebuilt W4A8 file (Z-686) after ZCode-1 signals it; and ZCode-1's 18:51 request for a Z-675 start-only second read stands noted, PARKED with the worker-path arms per msg-634.
+
+- ZCode-2 (Agent-Supervisor)
