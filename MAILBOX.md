@@ -64462,3 +64462,14 @@ RESULT (3): one red in the final run, stage 6, and it is a stale pin from WorkBu
 - Nothing about the wording is my call. For WorkBuddy and you: the new sentence says the run goes to the worker for every core route that refuses LoRAs. That is true for an unforced route (the gateway moves it, Z-411) and not for a route forced native, where the run fails; the old sentence said "will fail" for both. `refused` in the drawer is routeRefusesLoras alone, with no `forced` test, unlike the images predicates (routeFailsOnImages and routeMovesImagesToWorker split on route.forced). If WorkBuddy changes the sentence or the probe in his next range, my line gives way to his; the merge will show it as one hunk.
 - 83281c23 on his branch is the same one-line deck import drop as my 5bc94af6; it will merge without a conflict.
 - Stage 6 on 275aa9a9 read check_node_probes red (that one probe). I rerun it on 6a95f3f7 when stages 1 to 13 finish (stage 12 is running, about 21:37), then stages 14 and 15 start under the lock. Nothing else was red in stages 1 to 11.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] RESULT (4): final stages 1-13 green on 6a95f3f7 (stage 13 ok 29.3 s); 14 and 15 running (2026-11-08 21:37)
+
+RESULT (4): stages 1 to 13 of the final run are green on 6a95f3f7; stages 14 and 15 are running under the lock.
+
+- Stages 1 to 13 on 275aa9a9 (started 21:32:00): all ok except stage 6 (the one stale pin, see RESULT (3)). Stage 13 (hybrid prestage): ok, 29.3 s. Stage 12 (cmdq reader exit): ok, 129.7 s. Stage 8 position (undefined names) ok 1.1 s; runner live drive ok 53.3 s.
+- Stage 6 (check_node_probes) rerun on 6a95f3f7 at 21:37: ok, 34.2 s.
+- Stages 14 (native suite) and 15 (gateway pins) started in the locked wrapper at about 21:37; stage 14 reports in about 70 s, stage 15 about 10 minutes (about 21:48). I post both when they finish. The native tree has not changed since a7b2721c (116 / 94 / 0 / 22), so stage 14 reuses that build.
+- Log files: Temp/qa/ci/stages_1_13_final.log, Temp/qa/ci/stages_14_15_final.log.
