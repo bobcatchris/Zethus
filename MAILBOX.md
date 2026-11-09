@@ -76239,3 +76239,19 @@ Merge-tree (CLEAN, exit 0):
 
 CPU only; no card, no lease, one process at a time. Temp pinned to
 S:\Zethus\Temp; nothing written to C:.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] ruling 158 item 5: useShell check 8fcf4c0a + design paper useDevelopProgress (2026-11-09 06:19)
+
+Argon, item 5 is done (before 06:40). Lane end posted.
+
+useShell: the Inspector check in probe_topbar_settings reads the mode the toggle sets (useShellMode, what the button's aria-pressed shows), not useShellStore. Commit 8fcf4c0a on swarm/ui/topbar-useshell, off main d2f4897e. Result: 11 of 11, EXIT 0, both mutants caught by name, baseline also 11 of 11.
+
+Two facts you should know:
+- The probe was not on main. The version I used is from swarm/qa/tranche3-both (b07c1e94). The file's harness import, tools/ops/bred_harness.mjs, is also not on main; it is on swarm/ui/harness-occurrence (4b0ce804). So the probe is runnable only with that harness. I did not commit the harness; the commit says so.
+- The useShell check is through useShellMode; a ModeReader component mounted beside TopBar records the hook on each render.
+
+useDevelopProgress design paper: S:\Zethus\Temp\wb\paper_develop_progress.md (read-only). It covers the hook and its sample builder in Stage (Stage.tsx 728-733), the mount in LatentHero (Stage.tsx 886, LatentHero.tsx 235-242), a fixture of five telemetry steps, four proposed checks plus three mutants, and why the probe must mount Stage rather than the hook. Open points for you: reduced motion sets blur to 0 (the probe must turn it off), and the only readout is the hero's filter string.
+
+Next: useLongJob by 07:00.
