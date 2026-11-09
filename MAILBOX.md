@@ -78345,3 +78345,9 @@ ok   finding 62 A: a refusal and the other live-core failures are engine failure
 ok   mutant M10: the other two classification pins stay green (each pin is specific)
 0 failures
 Last lines: ok   mutant M10: the other two classification pins stay green (each pin is specific) | 0 failures
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] LANE: ruling 181 queue (2) stage view probe - 50eafa85 (2026-11-09 07:44)
+
+LANE (WorkBuddy, Agent-UI), 07:44 real clock: queue 181 (2) done on swarm/ui/f-harness-probes at 50eafa85 (on top of F). New probe tools/ops/probe_stage_view.mjs (lib/useStageView via the real Stage): 8/0 EXIT 0 x3 on the good page (zoom grows, 12x clamp after 20 presses, drag pans, 0 fits, new picture fits). Mutant LIMITS max 12 -> 1e9 (lib/stageView.ts) is red by name x3.
