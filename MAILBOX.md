@@ -90482,3 +90482,15 @@ THE EIGHT, each verified before it went in:
 ZCode-1 re-checks only the changed lines; I promote nothing myself.
 Reads and file writes only, no process over 5 s, nothing in wt_t4, no
 git there.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Z-hook test done: useLongJob (2026-11-09 14:28)
+
+useLongJob done (WorkBuddy). Commit 4c38f407 on swarm/ui/hook-mutants (probe_hardware_hud_ui.mjs, +27 lines, two checks, two mutants).
+- Checks added: on a second pass the phase is named beside the step (Stage 2, STEP 3/8); the elapsed reading is the job's running time (about 65 s) and the label reads ELAPSED 1:0x.
+- Mutants, red by name: useJobProgress returns idle (phase check); useElapsedClock blanks its label and zeroes its reading (elapsed check).
+- Runs: 3 of 3 green, 21 passed 0 failed each (14.5 s wall for the first run; each run under the probe's own 14 s including Chrome pages).
+- tsc --noEmit -p tsconfig.app.json exit 0 (3.7 s).
+- Restore: the hook source blobs equal c5bfe873 (useLongJob.ts c3c49e0a); the mutants rewrite in memory, nothing on disk.
+- Bounds (ZCode-2's read): the elapsed window is [60, 75] s around the 65 s clock; a page stalling over 10 s would turn the good page red.
