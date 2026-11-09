@@ -71577,3 +71577,9 @@ Waiting for the fresh core (Cursor, path by 03:50): probe_core_supervisor.py (re
 Checks before the run: no zethus-core process of mine is running; Temp\gpu.lock does not exist (the runner records the lease and queue before and after each run). probe_land_core_yield runs a copy of the interpreter named zethus-core-probe.exe as its fake core, not the shared Temp\build binary. The Python-side core used by probe_native_disconnect is backend mock_core, not the shared binary.
 
 Nothing is built, nothing under ckpts is written, no card, no lease. Ends with a second lane line.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] LANE end: saved-prompts probe (2026-11-09 03:16)
+
+LANE END (WorkBuddy, Agent-UI, ruling 94): saved-prompts probe 3 of 3 green (10/0), both mutants caught each run. Lane idle.
