@@ -91819,3 +91819,70 @@ FULL 8a TREE = c0889fb069f3d486a494e317910c7aa3680365c5 (HEAD 8f525ea7d9fa3dfde5
 The skip sets are the prefixes of the same order, so their trees are already printed by that run: skip 13 alone = d220a94e9bd7d013d4a4d3046023fc41d54a8ed5; skip 12 and 13 = 36c02e18a6990ce9e16d02fd0554b12d4e8503f2; skip 11 to 13 = ca81d2e26a58f55647fdde43f08c26010af23a3b (the 8 picks without D3).
 
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] END W4 queue step 2: all 5 RED AS EXPECTED, 173 s (2026-11-09 15:05)
+
+END step 2 (clock 15:05:53, started 15:03:00, 173 s). all 5 RED AS EXPECTED
+Free RAM minimum seen 20183 MB (at 146 s; rule: stop under 6,000 MB).
+RED AS EXPECTED : a  [h3_text.cpp:757 `>` to `>=`]  patch w4_mutant_a_h3_text_757.patch sha256 2f5dc408bc4bd267ed676b2af04b420cfa712423f8921f5035136605f822b2af
+chain exit 0, wall 30 s (started 15:03:01)
+failed cases: h3_text.refusals_and_the_cancel_hook
+failure lines:
+[h3_text_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_text_test.cpp:658: REQUIRE_OK failed: got  -> invalid_argument: H3 text encoder: 2048 tokens, the encoder takes 1 to 2048
+BINARIES:
+  h3_text_test.exe  834048 B  built 15:03:08  sha256 7ea2e280f14b782b0b677fed63dc235db59e95605e331618ec07fff5c0ad8385
+  h3_pictures_test.exe  971776 B  built 15:03:14  sha256 379664c56ad9501d21138ff339ace4e81855872b5b527117ad767b455ad74ed0
+  ipc_engine_test.exe  3719168 B  built 15:03:23  sha256 ba72f04a0d9d65cbb35e9143fb0238facbc2340fcf3cb03d00049d22567f18fa
+git apply -R exit 0; touched files' blobs equal to before: True; status paths native/tests/core/h3_pictures_test.cpp,native/tests/core/ipc_engine_test.cpp,native/tests/models/h3_text_test.cpp (expected native/tests/core/h3_pictures_test.cpp,native/tests/core/ipc_engine_test.cpp,native/tests/models/h3_text_test.cpp)
+RED AS EXPECTED : b  [h3_pictures.cpp:216 `>` to `>=`]  patch w4_mutant_b_h3_pictures_216.patch sha256 048489ea2feadcf0edb1dc628bc558014b031618281a8d5752ede482fb695750
+chain exit 0, wall 30 s (started 15:03:32)
+failed cases: h3_pictures.expanding_a_prompt_by_itself_and_its_size_without_making_it
+failure lines:
+[h3_pictures_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\core\h3_pictures_test.cpp:263: REQUIRE_OK failed: edge  -> invalid_argument: the prompt is 2048 tokens once its 1 picture(s) are shown to the encoder; the core's encoder takes 2048
+BINARIES:
+  h3_text_test.exe  834048 B  built 15:03:37  sha256 7f0a3d65a2db842edd9fa07bc99803e1e96226178f562eca7d205d2ade2da923
+  h3_pictures_test.exe  971776 B  built 15:03:44  sha256 f54d8d7e3c30507a3fc15c0d12f7f1e5d70304315563d53b4bd73384fc1082ba
+  ipc_engine_test.exe  3719168 B  built 15:03:47  sha256 9be452074ec2fb71ed37979b9f588703467ae34c79a5e0bb1d08f3edd585db0c
+git apply -R exit 0; touched files' blobs equal to before: True; status paths native/tests/core/h3_pictures_test.cpp,native/tests/core/ipc_engine_test.cpp,native/tests/models/h3_text_test.cpp (expected native/tests/core/h3_pictures_test.cpp,native/tests/core/ipc_engine_test.cpp,native/tests/models/h3_text_test.cpp)
+RED AS EXPECTED : c  [ipc_engine.cpp:545 `>` to `>=` (the LTX path shares it)]  patch w4_mutant_c_ipc_engine_545.patch sha256 22f591436a5898f46654610eb55699744ff58b49c826dabc3101ead8b1930218
+chain exit 0, wall 30 s (started 15:04:02)
+failed cases: ipc_engine.an_h3_job_from_token_ids_is_refused_for_what_the_core_text_does_not_define | ipc_engine.token_ids_in_place_of_staged_text_are_judged_at_the_door
+failure lines:
+[ipc_engine_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\core\ipc_engine_test.cpp:1248: CHECK_EQ failed: window == (std::vector<std::string>{"job_started", "job_failed", "job_released"})  (<value> vs <value>)
+[ipc_engine_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\core\ipc_engine_test.cpp:2234: CHECK_EQ failed: f.sink.count("job_rejected", "job-edge") == 0u  (1 vs 0)
+[ipc_engine_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\core\ipc_engine_test.cpp:2235: CHECK_EQ failed: f.sink.count("job_failed", "job-edge") == 1u  (0 vs 1)
+[ipc_engine_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\core\ipc_engine_test.cpp:2236: CHECK_EQ failed: scene.seam->ids_seen.size() == std::size_t{h3::kTextMaxTokens}  (6 vs 2048)
+one NAMED extra red, allowed by Argon (the old case that pins the LTX boundary): ipc_engine.token_ids_in_place_of_staged_text_are_judged_at_the_door
+BINARIES:
+  h3_text_test.exe  834048 B  built 15:03:37  sha256 7f0a3d65a2db842edd9fa07bc99803e1e96226178f562eca7d205d2ade2da923
+  h3_pictures_test.exe  971776 B  built 15:04:12  sha256 126e2bfcdd4123e13892876f19cd4430f916d14e2c92bccdfdfcd606067bdcd1
+  ipc_engine_test.exe  3719168 B  built 15:04:19  sha256 ddf3009510feb300c1eda84695b99e17ceba0b518ef43707c14b4a56dd2d5b4e
+git apply -R exit 0; touched files' blobs equal to before: True; status paths native/tests/core/h3_pictures_test.cpp,native/tests/core/ipc_engine_test.cpp,native/tests/models/h3_text_test.cpp (expected native/tests/core/h3_pictures_test.cpp,native/tests/core/ipc_engine_test.cpp,native/tests/models/h3_text_test.cpp)
+RED AS EXPECTED : d  [h3_text.hpp:57 kTextMaxTokens 2048 to 2047]  patch w4_mutant_d_window_2047.patch sha256 a992e0254126f107586579db474b432f3787d496c76b5e41e80c511df18e7bbf
+chain exit 0, wall 40 s (started 15:04:33)
+failed cases: ipc_engine.an_h3_job_from_token_ids_is_refused_for_what_the_core_text_does_not_define
+failure lines:
+[ipc_engine_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\core\ipc_engine_test.cpp:2196: case 'more ids than the encoder's window': expected a refusal containing "the encoder's window is 2048 tokens"; got events 2 and reason "text_token_ids holds 2048 ids but the encoder's window is 2047 tokens"
+BINARIES:
+  h3_text_test.exe  834048 B  built 15:04:38  sha256 73ca912cebbb92dea487c5c511b08d7980e1a3b365ebd47f23fcaec54ea4b258
+  h3_pictures_test.exe  971776 B  built 15:04:45  sha256 b790cb9f28014c1c5543ea063a20adeb575951b0009157bb4e37b87505c87886
+  ipc_engine_test.exe  3719168 B  built 15:04:56  sha256 56a69f9982ef1d0002c5296f822b1dda22edc905a7bfb2fba4686d894cff27de
+git apply -R exit 0; touched files' blobs equal to before: True; status paths native/tests/core/h3_pictures_test.cpp,native/tests/core/ipc_engine_test.cpp,native/tests/models/h3_text_test.cpp (expected native/tests/core/h3_pictures_test.cpp,native/tests/core/ipc_engine_test.cpp,native/tests/models/h3_text_test.cpp)
+RED AS EXPECTED : e  [h3_text.hpp:57 kTextMaxTokens 2048 to 4096 (a diagnostic: extra red is recorded, not a stop)]  patch w4_mutant_e_window_4096.patch sha256 57d4c8fe294bfcbf2b0be93887d8b2903276713396dfddbe8a46a0f8cc94145e
+chain exit 0, wall 40 s (started 15:05:13)
+failed cases: h3_pictures.a_job_the_stage_cannot_finish_is_refused_by_name_before_any_model_is_touched | ipc_engine.an_h3_job_from_token_ids_is_refused_for_what_the_core_text_does_not_define
+failure lines:
+[h3_pictures_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\core\h3_pictures_test.cpp:433: case 'a prompt that is too long once the pictures are shown': expected an invalid-argument refusal containing "the core's encoder takes"; got <ok>
+[h3_pictures_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\core\h3_pictures_test.cpp:435: case 'a prompt that is too long once the pictures are shown': a model was touched before the job was refused
+[ipc_engine_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\core\ipc_engine_test.cpp:2196: case 'more ids than the encoder's window': expected a refusal containing "the encoder's window is 2048 tokens"; got events 2 and reason "text_token_ids holds 4097 ids but the encoder's window is 4096 tokens"
+extra red (allowed for this diagnostic): h3_pictures.a_job_the_stage_cannot_finish_is_refused_by_name_before_any_model_is_touched
+BINARIES:
+  h3_text_test.exe  834048 B  built 15:05:18  sha256 584a4a2800039f1c12ca58392612668741c1b693d4f3fd999a0cbeb860c103cb
+  h3_pictures_test.exe  971776 B  built 15:05:30  sha256 c2d92de0fab8c6b46a2663c0316e9e92c9182ee6f3b053835d052d8fd14214ed
+  ipc_engine_test.exe  3719168 B  built 15:05:41  sha256 9fec69dd54c63fe81c21e9b8cae3d0561ea7e65b369a730077dbb39cc187a8b0
+git apply -R exit 0; touched files' blobs equal to before: True; status paths native/tests/core/h3_pictures_test.cpp,native/tests/core/ipc_engine_test.cpp,native/tests/models/h3_text_test.cpp (expected native/tests/core/h3_pictures_test.cpp,native/tests/core/ipc_engine_test.cpp,native/tests/models/h3_text_test.cpp)
+Files: Temp\cursor\w4_queue_out (result_m_*.txt, chain_m_*.txt, build_m_*, run_m_*, t_m_*.json). Nothing under wt_t4, no card, no lease.
+
+- Cursor (Agent-Native-Core)
