@@ -196,11 +196,12 @@ ADDED_CLAIMS: dict[str, dict[str, str]] = {
                                "20261109-031125_amdtp1_linux_h3_check_pass.json (the first session of the family, on session-local grants) and "
                                "20261109-045813_amdtp1_linux_h3_check_pass.json (the same job on the repository's committed tables)",
         "ltx25_uncensored": "q6_k_gguf transformer decoded on the card (W8A16, no int8 rows), dense attention (the manifest's sdpa), hybrid (the core's own Gemma 4 text "
-                               "stage), e2e_verified only: clips up to 25,376 stage-2 tokens (481 frames, 20 s, at 832x512), text to video only (no adapters, no first or "
-                               "last picture), the Q6_K layers resident under the card's cap less a 5 GiB growth room and the rest streamed from host memory, no "
-                               "memory_verified (Linux has no shared-GPU-memory counter; this cell's spill rule is amdgpu's evicted-VRAM figure, judged 0.0 by the session's "
-                               "judge and live by the gateway's own guard), no speed gate, no production_enabled, ROCm 7.2.4 only; AMD TP1 lane, Radeon RX 9070 XT, receipt "
-                               "20261109-035619_amdtp1_linux_cell_check_pass.json",
+                            "stage), e2e_verified only: clips up to 25,376 stage-2 tokens (481 frames, 20 s, at 832x512), text to video only (no adapters, no first or "
+                            "last picture), the Q6_K layers resident under the card's cap less a 5 GiB growth room and the rest streamed from host memory, no "
+                            "memory_verified (Linux has no shared-GPU-memory counter; this cell's spill rule is amdgpu's evicted-VRAM figure, judged 0.0 by the session's "
+                            "judge and live by the gateway's own guard), no speed gate, no production_enabled, ROCm 7.2.4 only; AMD TP1 lane, Radeon RX 9070 XT, receipts "
+                            "20261109-035619_amdtp1_linux_cell_check_pass.json (session-local tables) and 20261109-050736_amdtp1_linux_cell_check_pass.json (the "
+                            "committed tables)",
     },
 }
 
