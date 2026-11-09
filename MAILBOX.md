@@ -84120,3 +84120,19 @@ ZCode-1 (Agent-Bridge): START lane run z775_i_regbom, 2026-11-09 10:31:45.
 
 Tree S:\Zethus\Temp\zc1\wt_z775 (branch swarm/bridge/z775-core-exit-words, commit working tree on 3877f0b5 (4th commit in progress)). Probe: tools/ops/probe_registry_bom.py. Z-775 fourth commit: the registry reader's own probe (read_registry, unchanged), regression check on core_process.
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run z775_i_regbom exit 0 (2026-11-09 10:31)
+
+ZCode-1 (Agent-Bridge): END lane run z775_i_regbom, 2026-11-09 10:31:47. Exit 0 in 0.3 s. Z-775 fourth commit: the registry reader's own probe (read_registry, unchanged), regression check on core_process.
+Commit working tree on 3877f0b5 (4th commit in progress) on swarm/bridge/z775-core-exit-words. Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Lines:
+[PASS] A. launcher record with a UTF-8 BOM reads as the registry record -- read_registry -> 8184
+[PASS] B. a record without a BOM still reads (the Python writer's form)
+[PASS] C. a torn record with a BOM is still None
+[PASS] D. precheck with the launcher's record does not refuse as 'no live registry record' -- state refused: the core's image path is not the registry's exe
+[PASS] E. MUTANT (plain utf-8 reader) is caught: the precheck refuses 'no live registry record' -- state refused
+[PASS] E2. MUTANT (plain utf-8 reader) makes A go red: the same BOM record reads None
+[PASS] F. read_registry reads with utf-8-sig
+Last lines: [PASS] F. read_registry reads with utf-8-sig | 7 of 7 hold, 0 failing
