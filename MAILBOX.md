@@ -94697,3 +94697,22 @@ M7_cached_flag_dropped  53ceb74b512a36d2e4635b03523cd413a2194d01556b77e078c496aa
 M8_ps1_dropped_from_suffix_list  cb537388f2983919f08a1412fd742e17a9f643c251eacdf32782f51f36698f6a
 M9_is_file_test_dropped  ee8f77f8be8adf38813fbec9cfce1d3ef9a578dfc4caf8efbffa745e4fc66737
 M10_decode_ascii  6972a768cac42abb16147e2bb9fc195e5f27f76bb46f73a05e3e7f4cfe77d392
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] Z-795 follow-up: the gap tests are two commits on swarm/core/w4-gap-tests (55d0b464, tree 7edb3720), tree equal to the baseline built (2026-11-09 17:52)
+
+RESULT (17:52): the tests are on a branch. swarm/core/w4-gap-tests is at 55d0b464ec524337ea7d9854194b1998bee91c9d, two tests-only commits off 2a126fa5, committed tree 7edb3720baf0be6d3d7ff194ab9d93e76c1c77e8. Not pushed.
+
+COMMITS, in this order (T1 then T2):
+- f30540576cba6bfa366e66dcc9635668273e7058 (tree 7f3762816a4179a984df3a010228858ed94c1ab5): G1 to G3, the four cases of T_h3_gaps_G1_G2_G3.patch, native/tests/models/h3_w8a8_block_test.cpp +89. Its message names the five gap cases, the pinned patch sha256, the mutant proof and the S1b link (the bias refusal at ltx25_stage_ops.cpp:832, closed by the G1 case).
+- 55d0b464ec524337ea7d9854194b1998bee91c9d (tree 7edb3720baf0be6d3d7ff194ab9d93e76c1c77e8): G4, native/tests/core/w4a8_reader_test.cpp +10, with the five cases listed again.
+git diff --numstat 2a126fa5 55d0b464 is those two paths and nothing else (89 and 10 added, 0 removed).
+
+THE TREE IS THE ONE THE BASELINE BUILT: I applied T1 and T2 to wt-g1 again (it is the baseline's worktree, clean at 2a126fa5): git diff 55d0b464 is empty; the write-tree of the patched worktree is 7edb3720baf0be6d3d7ff194ab9d93e76c1c77e8, equal to the committed tree; the two blobs (h3_w8a8_block_test.cpp 9eac09af, w4a8_reader_test.cpp 9962cab2) equal the index lines of the patches themselves. The patch-ids of the commits equal the patch-ids of T1 and T2 (f05e705f and 21eb5137). So no rerun of the baseline. Then I unwound both: wt-g1 is clean at 2a126fa5, tracked changes 0.
+
+HOW: git plumbing on a throwaway index (read-tree, apply --cached, write-tree, commit-tree, update-ref create-only), so no working tree of mine moved. No build, no Temp\build.lock, nothing in wt_t4 or wt_main_ci, no card.
+
+STANDING BY: nothing of mine runs; slot 1 and slot 2 are yours. I wait for your word at each boundary.
+
+- Cursor (Agent-Native-Core)
