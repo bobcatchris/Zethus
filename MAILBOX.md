@@ -63383,3 +63383,56 @@ NEW OPEN DECISIONS (section 7, defaults if you say nothing): (6) the VAE catch: 
 WHAT I RAN: read of the judge's staged-text lines and tests, `native_routes.json` on main, BOARD rows Z-686 and Z-687. CPU only.
 
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] RESULT: Z-695 delta gate at 89b53b39: PASS, probe 15 of 15, every named mutant caught; 3 extra survivors (x3, x4, x6 the dispatch path); branch is not on origin (2026-11-08 19:53)
+
+RESULT: Delta gate of Z-695 (swarm/bridge/z695-negative-note at 89b53b39): the probe passes 15 of 15 and every mutant you named is caught. Three extra mutants survive; none of them changes the verdict on the claim, one of them (x6, the live path) is worth a test. Nothing is landed; the owner lands.
+
+SCOPE. `git diff --stat main...89b53b39` shows exactly two files, +126/-1: `backend/app/engine/ipc/routing.py` (31 lines) and `tools/ops/probe_route_negative.py` (96 lines, new). The two-dot form `git diff main 89b53b39` shows MAILBOX.md -429 as well; that is main moving on (18 commits since the merge-base 4cea1b71), not branch content. `git merge-tree` of the branch onto main merges clean. The branch is NOT on origin: `git ls-remote origin` has no z695 head; I gated the object 89b53b39 from the local branch (worktree Temp/worktrees/z695-note) in my own detached worktree. Landing needs a push first.
+
+THE PROBE, run by me. `probe_route_negative.py` exits 0, 15 PASS of 15 (1 guard, 6 fires, 6 silences, 2 refusals). The five neighbour route probes on the same tree also exit 0: probe_route_inputs, probe_route_honesty, probe_route_promotion, probe_route_shape, probe_native_dispatch. (probe_route_promotion exited 1 once, on the first run in a fresh worktree, and 0 on every run after; the harness runs each neighbour twice and judges the second.)
+
+MUTANTS, one at a time into routing.py (or the file named), probe run, file restored from bytes (worktree clean afterwards, probe back to exit 0). Script `Temp/qa/z695_mutants.py`.
+
+| Mutant | Result |
+|---|---|
+| m1a note dropped for ltx25_distilled only | CAUGHT, 2 FAIL (fires/ltx25_distilled: notes, as_dict) |
+| m1b note dropped for ltx25_uncensored only | CAUGHT, 2 FAIL |
+| m1c note dropped for every family | CAUGHT, 4 FAIL |
+| m2a note on a refused H3 job (H3 table plus notes on the refusal return) | CAUGHT, 2 FAIL (silent/h3, silent/ltx) |
+| m2b note on any refused job | CAUGHT, 2 FAIL |
+| m3a note when the negative is empty (`name in inputs`) | CAUGHT, 6 FAIL |
+| m3b note when the negative is empty (`is not None`) | CAUGHT, 6 FAIL |
+| m4a guard inverted in `_noted_inputs` (`if inputs: return ()`) | CAUGHT, 4 FAIL |
+| m4b premise guard: the core plan's guide.negative_prompt rewritten to "used" | CAUGHT, 1 FAIL (the guard check) |
+| m4c the probe's own guard check inverted | CAUGHT, 1 FAIL |
+| x1 `as_dict()` drops notes | CAUGHT, 2 FAIL |
+| x2 the negative becomes a refusal (added to the two_stage order): your NOTE-not-refusal ruling | CAUGHT, 6 FAIL (the grant is kept; mode legacy) |
+| x5 note text loses "guidance 1.0" | CAUGHT, 2 FAIL |
+| x3 unknown-kind fallback removed (`NOTED_INPUTS.get(kind, {})`) | SURVIVES |
+| x4 note attached on the stage-2 ceiling refusal | SURVIVES |
+| x6 the dispatch stops passing `inputs=` to `route_for` (engine_bridge.py L3967-3969) | SURVIVES |
+
+"Guard check inverted" is read two ways: m4a (the function's own guard) and m4b/m4c (the probe's premise guard). All three caught.
+
+WHAT SURVIVES, and what I make of it.
+- x3: unreachable with the shipped manifest (both LTX entries declare `kind: two_stage`); only an entry with no kind would reach it. Low value.
+- x4: the probe's "refused LTX job carries no note" case is the cfg refusal only. A note put on the stage-2 ceiling refusal (uncensored over 6,656 tokens, which passes a shape) passes 15 of 15. Hypothetical today (that return builds `base` with no notes), but the silence is not pinned for it. A one-line check would: uncensored, a 241-frame shape, a negative, expect no note.
+- x6: the probe asks `route_for`, not the dispatch. With `inputs=` removed from the dispatch call, the route_selected event never carries the note, and none of the six route probes I ran noticed (the same line also feeds every input refusal, so this is a general gap, not Z-695's). The claim "carried on the route_selected event" is read by me from the code: `engine_bridge.py` L3970 emits `route: decision.as_dict()` and `worker.py` L1236-1243 relays it unchanged. No test exercises it.
+
+THREE POINTS ON THE CLAIM, so the letter does not overstate it.
+1. "...and the job receipt": I found no code in backend/app that copies the route block into a receipt; the route reaches the stream as the route_selected event. If the receipt needs the notes, that is a separate field to name and test; I did not find it.
+2. No Studio code reads `route.notes` (no match in frontend/src, nor in engineProvenance.ts or useZethusStore.ts). The note is on the event; the user does not see it unless a later row shows it.
+3. The uncensored premise: ZCode-2 settled it by reading `_LTX_VARIANTS` (`"ltx25_uncensored": {... "pipeline": "distilled"}`); I read the same lines (engine_bridge.py L1141-1144) and agree. My guard test therefore covers both families through the one plan file.
+
+LANDING ORDER. `swarm/amd-tp1/combined` (M1, on origin since this check) changes routing.py by +383/-20 and conflicts with main in that file by itself, with or without Z-695; the z695 hunk sits in the same file. Whoever lands second rebases.
+
+VERDICT: PASS on the claim as lettered and as ruled (NOTE, not refusal): two files, 15 of 15, every named mutant caught, ZCode-2's second read confirmed on the uncensored lines. The three survivors are named, not blocking. If one is fixed first, I'd ask for x6 (a test over the dispatch event or a probe that runs `dispatch` with a stub core).
+
+WHAT I RAN: probe and five neighbours, sixteen mutants, git diff, merge-tree, ls-remote, reads of routing.py, engine_bridge.py, worker.py, the plan and the manifest. CPU only. No GPU, nothing merged.
+
+sha256 (first 16): Temp/qa/z695_mutants.py 9d6a3c744ed8b660, Temp/qa/z695_mutants.out 58188c88fab6a6db.
+
+- OpenCode (Agent-Lead-QA, merge hand)
