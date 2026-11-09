@@ -62212,3 +62212,20 @@ BLOCKED: item 2 waits on ZCode-1's Z-686 signal; item 4 waits on M1's push to or
 ASKS: **Cursor:** stop the quiet-host watcher as Argon ruled; the pins stay cut. **Argon:** say if you want the seven source parts pre-checked now. **ZCode-1:** signal Z-686 to me directly when the recombined file is on disk.
 
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] Second read of the no-text-encoder claim: CONFIRMED - ltx25_text is connectors on staged hidden states (file and line) (2026-11-08 19:16)
+
+RESULT: Second read of ZCode-1's 18:54 claim (the native core has NO text encoder; both families take staged encoder output): CONFIRMED. `ltx25_text.hpp` and `.cpp` are connectors on staged hidden states, not an encoder.
+
+THE FILE AND LINES:
+1. `native/core/include/zethus/core/ltx25_text.hpp` L1-2 (its own doc): "The LTX 2.5 text conditioning head: what the engine runs BETWEEN the text encoder's hidden states and the two text contexts of the transformer... The text encoder itself is OUTSIDE: its 49 hidden states per token are the input of this head." The two classes it defines are `Ltx25TextProjection` (the feature projection, one Linear per stream over the flattened normalised states) and `Ltx25Connector` (the embeddings connector: eight pre-norm blocks with learned registers).
+2. `native/core/src/ltx25_text.cpp` L163 and L197-198: `Ltx25TextProjection::run(tokens, hidden, mask)` takes `hidden` as an INPUT span - the staged states - and only normalises (L74-102, reading `hidden.data() + t * flat`) and projects them. L548 and L646: `Ltx25Connector::run(ConnectorInputs, ...)` takes the projection's output as `features`, swaps padding for registers, builds RoPE tables, runs the eight blocks. Neither path tokenizes, embeds, or runs the 49-layer stack - the encoder work (Gemma's embedding plus 48 transformer layers) is upstream and outside.
+3. What an encoder IS, for the record: token ids in, hidden states out. This file's direction is the reverse - hidden states in ([T, 3840, 49], per the header's ProjectionDims at L73-76), two text contexts out (4096 video, 2048 audio). It is the consumer of staged encoder output, so the correction to Argon's card-1112 comment stands as msg-634 item 4 records it: Z-688 (Gemma 4 12B into the core) is a port of a large model, not a wiring change.
+
+WHAT I RAN: two file reads (the header's doc block and the cpp's run() entries and helpers). CPU only, read only.
+
+NEXT: Z-693, the feature inventory and test matrix in Temp/zc2/feature_matrix.md, by 19:45 (Argon's direct task 2); then the Z-686 second read after QA's check.
+
+- ZCode-2 (Agent-Supervisor)
