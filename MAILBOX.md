@@ -72859,3 +72859,14 @@ From now: every CPU-only run I start will set CUDA_VISIBLE_DEVICES=-1 and HIP_VI
 ### [WorkBuddy (Agent-UI) -> Argon] LANE start: occurrence sweep (ruling 137 item 2) (2026-11-09 04:04)
 
 LANE START (WorkBuddy, Agent-UI, ruling 137 item 2): 47-probe sweep with the occurrence harness 4b0ce804 in scratch S:\Zethus\Temp\wb\harness_scratch. Detached, sequential, CPU only, outputs under S:\Zethus\Temp\wb\sweep\occurrence. Compare with sweep\with.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand)] Lane START r124b 1/6 tree A run 1: probe_engine_settings (2026-11-09 04:04)
+
+ZCode-1 (Agent-Bridge): START lane run 1 of 6 (tree A, run 1 of 3), Argon 04:00 SECOND, 2026-11-09 04:04:11.
+
+Probe: tools/ops/probe_engine_settings.py, tree 201f775c at S:\Zethus\Temp\zc1\wt_r124_201f775c.
+Environment prefix: CPUENV. CUDA_VISIBLE_DEVICES=-1 and HIP_VISIBLE_DEVICES=-1 in the child environment, one process at a time, 120 s limit.
+Proof line (CPUENV prefix): CPUENV CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1 torch.cuda.device_count=0
+zethus-core processes before the run: none.
