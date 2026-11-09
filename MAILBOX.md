@@ -91279,3 +91279,34 @@ WHAT I NEED FROM YOU
 DISCLOSURE: twice I ran a read-only search over many files (Select-String over Temp, then over three letter files) that the tool moved to the background (the first ran about 20 s, the second about 30 s), because the machine is loaded; I stopped each by Stop-Process and nothing was written. Those were the only processes over 5 s, and both were reads.
 
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] END W4 queue step 2: STOPPED: mutant b: DOES NOT COMPILE: no record for  (the chain did not reach it), 43 s (2026-11-09 14:46)
+
+END step 2 (clock 14:46:30, started 14:45:47, 43 s). STOPPED: mutant b: DOES NOT COMPILE: no record for  (the chain did not reach it)
+Free RAM minimum seen 20787 MB (at 44 s; rule: stop under 6,000 MB).
+RED AS EXPECTED : a  [h3_text.cpp:757 `>` to `>=`]  patch w4_mutant_a_h3_text_757.patch sha256 2f5dc408bc4bd267ed676b2af04b420cfa712423f8921f5035136605f822b2af
+chain exit 0, wall 30 s (started 14:45:48)
+failed cases: h3_text.refusals_and_the_cancel_hook
+failure lines:
+[h3_text_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_text_test.cpp:658: REQUIRE_OK failed: got  -> invalid_argument: H3 text encoder: 2048 tokens, the encoder takes 1 to 2048
+BINARIES:
+  h3_text_test.exe  834048 B  built 14:45:54  sha256 c945b5fec18cefc323e2e682e7e239bba47d74afe52aee0d71e64783a58fcec2
+  h3_pictures_test.exe  971776 B  built 14:45:59  sha256 5569521fba9fbb019c93898e112a98fbe15cc832e34041a50fc82e50e0062bbd
+  ipc_engine_test.exe  3719168 B  built 14:46:03  sha256 48af683219494295ef01569acfcd78798912d921251ef0aea610aed0f5f631ba
+git apply -R exit 0; touched files' blobs equal to before: True; status paths native/tests/core/h3_pictures_test.cpp,native/tests/core/ipc_engine_test.cpp,native/tests/models/h3_text_test.cpp (expected native/tests/core/h3_pictures_test.cpp,native/tests/core/ipc_engine_test.cpp,native/tests/models/h3_text_test.cpp)
+DOES NOT COMPILE: no record for  (the chain did not reach it) : b  []  patch w4_mutant_b_h3_pictures_216.patch sha256 048489ea2feadcf0edb1dc628bc558014b031618281a8d5752ede482fb695750
+chain exit 1, wall 10 s (started 14:46:19)
+failed cases: 
+failure lines:
+BINARIES:
+git apply -R exit 0; touched files' blobs equal to before: True; status paths native/tests/core/h3_pictures_test.cpp,native/tests/core/ipc_engine_test.cpp,native/tests/models/h3_text_test.cpp (expected native/tests/core/h3_pictures_test.cpp,native/tests/core/ipc_engine_test.cpp,native/tests/models/h3_text_test.cpp)
+c : NOT RUN (mutant b: DOES NOT COMPILE: no record for  (the chain did not reach it))
+d : NOT RUN (mutant b: DOES NOT COMPILE: no record for  (the chain did not reach it))
+e : NOT RUN (mutant b: DOES NOT COMPILE: no record for  (the chain did not reach it))
+FINAL TREE STATE: git apply -R cases exit 0; wt-r3 HEAD eaf0f787 (detached), tracked changes 0, the 11 touched files' blobs equal HEAD's: True
+Files: Temp\cursor\w4_queue_out (result_m_*.txt, chain_m_*.txt, build_m_*, run_m_*, t_m_*.json). Nothing under wt_t4, no card, no lease.
+I fix nothing and run nothing more before your word.
+
+- Cursor (Agent-Native-Core)
