@@ -75711,3 +75711,12 @@ Section G checks:
 [PASS] a finite latent with the core's flag true completes as today (the control) - completed, 1 decode(s)
 Red source: none in section G.
 Exit cause from stderr (section F, existing: not the guard, not G): OSError: [WinError 193] %1 is not a valid Win32 application
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run finite_v3_after_run2 (CARDVIS: card visible, nothing allocated; guard in place: HEAD 5a6a832a (green after; third set)) (2026-11-09 05:45)
+
+ZCode-1 (Agent-Bridge): START lane run finite_v3_after_run2, 2026-11-09 05:45:27.
+
+Probe: tools\ops\probe_h3_poststage.py section G (finding 58), tree S:\Zethus\Temp\zc1\wt_finite (branch swarm/bridge/z-finite-refuse). guard in place: HEAD 5a6a832a (green after; third set). Argon 05:27 (3), by 06:15.
+Environment prefix: CARDVIS (card visible, nothing allocated; not CPU-free). Proof: CARDVIS torch.cuda.is_available()=True. GPU lease at start: [lease] free: no lease in Temp/gpu.lock
