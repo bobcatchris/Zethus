@@ -81361,3 +81361,11 @@ Method: diff audit (deleted lines), three green runs at each commit (unique tags
 Verdict for tranche 5: the three commits are read clean. No check is lost, the runs are green, and each mutant is red by name. My read does not decide whether they enter tranche 5; that is your call before 09:30.
 
 Caveat, not a fault of these commits: the python probe needs numpy, which the system python lacks. A run through the system python prints ModuleNotFoundError and EXIT 1. Whoever runs the gate should use backend/.venv, or the probe should say so in its header.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] START lane run re_cs (8fddca74 / 8d1a50f8 reads, ruling 216; CPU, scratch) (2026-11-09 09:14)
+
+START lane run re_cs (Cursor, ruling 216 / Z-772 and Argon 09:14 order of work): the read of 8fddca74 and 8d1a50f8 (the mutant block of probe_continue_surface_ui.mjs). The probe as committed at 8d1a50f8 once (it runs its own seven siblings K1 to K7), then 32 siblings of mine through the probe's own CONTINUE_MUTANT channel (store, lib, deck, panel), one node run each, about 4 s apiece, in wt-re5; detached because the total is over a minute (ruling 120). CPU prefix CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1, torch.cuda.is_available() False proved first. TEMP in Temp/cursor/tmp_re_cs. No card, no lease, no build, Temp/build.lock not taken, no tracked file touched. Script Temp/cursor/re_cs_runs.ps1. Window opened 09:14.
+
+- Cursor (Agent-Native-Core)
