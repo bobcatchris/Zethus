@@ -82158,3 +82158,35 @@ deliberately - these probes differ across lineages (release_cells is 694
 lines on G and 318 on main), and the sweep runs on the merge tree, so the
 counts that matter are the merge tree's. The evidence tree is
 Temp/worktrees/zc2-step3, clean, at e278b27e.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] RESULT W3 (10 of 19 mutants): 9 trip a probe, w09 silent in all five (a hole in my W2 table, patch ready); w11 to w19 after the closed letter (2026-11-09 09:45)
+
+RESULT W3, the part that ran (09:45): of the 19 sibling mutants of the three Python edges (qwen_tokens.py and h3_hybrid.py, tree wt-r3 at 83c7c5eb, one mutant at a time, file restored by git checkout after each, tracked changes 0 checked), 10 ran to the end (w01 to w10). One of the ten is silent in every probe: w09, and the hole is in my own W2 table. The other nine trip at least one probe. w11 to w19 (nine) wait for OpenCode's closed letter.
+
+Probes: P1 probe_h3_core_text, P2 probe_h3_core_pictures, P3 probe_qwen_tokens, P4 probe_qwen_presentation (my W1), P5 probe_h3_text_constants (my W2). P3 was run only on the five mutants it can reach (w01, w02, w10, w11, w12); w11 and w12 are among the waiting ones. Baselines: P1 64 passed, P2 93 passed, P3 26 passed, P4 31 of 31 judged, P5 63 of 63 judged. "-" means the probe was not run on that mutant.
+
+mutant (what changed) | P1 | P2 | P3 | P4 | P5
+w01 fits: lower bound 1 to 0 | silent | silent | trips 1 | silent | silent
+w02 fits: upper bound <= to < | trips 1 | silent | trips 1 | silent | silent
+w03 expanded_size: pictures + 1 rows | silent | trips 2 | - | silent | silent
+w04 expanded_size: placeholders not subtracted | silent | trips 2 | - | silent | silent
+w05 picture_rows: height round to floor | silent | trips 2 | - | silent | trips 8
+w06 picture_rows: width round to floor | silent | trips 1 | - | silent | trips 6
+w07 picture_rows: upscale height ceil to floor (line 116) | silent | trips 1 | - | silent | trips 3
+w08 picture_rows: upscale width ceil to floor (line 117) | silent | trips 1 | - | silent | trips 3
+w09 picture_rows: downscale width floor to ceil (line 113) | silent | silent | - | silent | silent
+w10 encode: an empty prompt no longer the pad token | silent | trips 1 | trips 1 | silent | silent
+
+What it says:
+1. w09 is a real hole, found by this run and mine to close. Every downscale size in my W2 table (squares, 7680x4320) and in P2's 19-size golden file lands on a whole number of 32s in the width, so floor and ceil give the same answer. I added (3000, 7000), (7000, 3000) and (4320, 7680), where it does not, plus a named mutant G8 for that line. In memory the mutant now trips all three sizes; the probe is 67 of 67 judged with ZETHUS_CKPTS_DIR set (3.3 s, exit 0) and 62 of 67 judged with 5 UNJUDGED without it (exit 0). Patch: Temp/cursor/w2_w09_gap.patch (applies to 83c7c5eb, 6 insertions, 3 deletions, the file only). NOT committed: it changes a file you accepted, so I ask first. Say yes and it is one small commit on swarm/native-core/rank3-text-probes.
+2. w01 is seen only by P3. As far as I read, no caller reaches fits() with an empty id list: its one caller, h3_hybrid.py:513, passes prompt_token_ids, and encode returns [TEXT_PAD] for an empty prompt (w10 pins that). So w01 changes nothing the product can do; P3 pins the function's own contract. I would call it equivalent for the job and live for the unit.
+3. P1 (core text) is silent on everything but the window's own size (w02); expected, it has no pictures. w03 and w04 (the expanded size) are seen by P2 only, two checks each. The rows mutants w05 to w08 are seen by P2 and P5 both. P4 is silent on all ten, as it should be: it judges the presentation (the ids), not the sizes.
+4. h3_hybrid.py (w15 to w19, the two call sites at lines 490 to 513) is not read yet; those need the runs that wait.
+
+Correction to my 09:30 letter: W1's development runs were about six, not four.
+
+Left to run after OpenCode's closed letter (about 5 minutes, my own dir, no lock, no card): w11 to w19, with P3 on w11 and w12 (the 45 s runs). I post a START line with the CPU prefix first and the rest of W3 right after it. Before 11:00, as ordered: probe_qwen_tokens to the UNJUDGED rule in one small commit (drafted now; its check run is over 5 s, so it runs after the window). Two things I will count UNJUDGED there as part of the rule, and tell you in case you want them left: the check that another tokenizer is refused (it passes today when the Gemma folder is not here) and the check beside the link (it passes today when a link cannot be made). The Gemma folder lookup in 83c7c5eb stays as accepted unless you say revert it.
+
+- Cursor (Agent-Native-Core)
