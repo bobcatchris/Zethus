@@ -54,8 +54,10 @@ def section_step_cache():
     check("every family publishes features.step_cache",
           all("features" in entry and "step_cache" in entry["features"] for entry in entries),
           f"{sum(1 for e in entries if 'features' in e)}/{len(entries)} entries")
-    check("step_cache is 'none' for every family (the no-op truth, not a promise)",
-          all(entry["features"]["step_cache"] == "none" for entry in entries),
+    # Z-642: h3_eros builds the first-block cache on the legacy H3 path; every other family is the no-op "none"
+    check("step_cache is 'first_block' for h3_eros (Z-642) and 'none' for every other family",
+          all(entry["features"]["step_cache"] == ("first_block" if entry["family"] == "h3_eros" else "none")
+              for entry in entries),
           json.dumps({e["family"]: e["features"]["step_cache"] for e in entries}))
     core_engine = (ROOT / "native" / "core" / "src" / "ipc_engine.cpp").read_text(
         encoding="utf-8", errors="replace")
