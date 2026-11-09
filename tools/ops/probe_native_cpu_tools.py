@@ -369,6 +369,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="the native lane's CPU-only self-tests and door checks, as one standing probe")
     ap.add_argument("--only", default="", help="comma-separated sections to run besides A and B: selftest, ltx, h3, or none (default: all three)")
     ap.add_argument("--no-core", action="store_true", help="skip the sections that start a host core (ltx, h3)")
+    ap.add_argument("--core", default="", metavar="PATH", help="probe-only: use this host core for sections D and E instead of the one this tree or the main checkout holds")
     ap.add_argument("--tools-dir", default="", metavar="DIR", help="run sections C, D and E against the tools in DIR instead of native/tools/gateway_session")
     ap.add_argument("--budget", type=float, default=BUDGET, metavar="SECONDS", help="this probe's own time budget (default %(default)s; the sweep stops a probe at 300)")
     args = ap.parse_args()
@@ -396,6 +397,10 @@ def main() -> int:
             why = "the host core is a Windows binary (zethus-core.exe)"
         elif not gateway:
             why = "this interpreter cannot import the gateway (no fastapi), which the door checks load"
+        elif args.core:
+            core = Path(args.core)
+            why = "" if core.is_file() else f"--core {args.core} is not a file"
+            print(f"host core for {key}: {core} (given by --core)")
         else:
             core, why = find_host_core()
         if why:
