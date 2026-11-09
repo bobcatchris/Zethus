@@ -85134,3 +85134,48 @@ ZCode-1 (Agent-Bridge): START lane run wb71_r1b, 2026-11-09 11:12:04.
 
 Tree S:\Zethus\Temp\zc1\wt_wb71 (branch wt-detached, commit 71a14b34). Probe: tools/ops/probe_continue_surface_ui.mjs. WorkBuddy 71a14b34 (one-constant), ruling 224 read, run 1 of 3 (run 1 of this label, after the node_modules link), default run incl. mutants K8 and K9, single process, under 60 s.
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run wb71_r1b exit 0 (2026-11-09 11:12)
+
+ZCode-1 (Agent-Bridge): END lane run wb71_r1b, 2026-11-09 11:12:07. Exit 0 in 1.0 s. WorkBuddy 71a14b34 (one-constant), ruling 224 read, run 1 of 3 (run 1 of this label, after the node_modules link), default run incl. mutants K8 and K9, single process, under 60 s.
+Commit 71a14b34 on wt-detached. Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Lines:
+PASS  the default is no continuation
+PASS  an upload sets the upload source and keeps its name
+PASS  a path sets the path source
+PASS  the truncate is a whole number (-12.7 becomes -12)
+PASS  a non-number truncate becomes 0
+PASS  'last' is a source by itself
+PASS  reset returns to none and forgets the upload
+PASS  an upload travels as continue_video_b64 and nothing else
+PASS  an upload with a truncate carries the truncate too
+PASS  an upload with no data is refused in the Studio's words
+PASS  an upload of only spaces is refused in the Studio's words too (K7: the trim test)
+PASS  an upload with no data sends no field
+PASS  an upload is refused on a non-wired family like the other sources
+PASS  an upload beside an H3 first frame is refused (the engine drops it)
+PASS  an upload on LTX beside a first frame is allowed
+PASS  each source sends exactly one source key
+PASS  the refusal names every wired family (the continueWired prefixes are the authority)
+PASS  the panel's non-wired note names every wired family (ContinuePanel.tsx; Cursor's finding)
+PASS  the panel's note and the gateway's refusal name the same families
+PASS  generate refuses the continuation before the video item exists
+PASS  generate sends the continuation fields on its video dispatch
+PASS  animate refuses the continuation before the item exists
+PASS  animate sends the continuation fields on its dispatch
+PASS  animate's refusal names the still as the first frame (H3 refuses it there)
+PASS  the panel renders beside the conditioning rack, on the video side only
+PASS  the panel's refusal line is an alert and the chooser is a radio group
+PASS  the panel reads the reel's clip URL as a path source
+TRIPPED      K1 the store rounds the truncate (Math.round, not Math.trunc)   by: the truncate is a whole number (-12.7 becomes -12)
+NOT TRIPPED  K2 the wire rounds the truncate (Math.round in continuationFields)   EQUIVALENT: the store truncates before the wire (setTruncate takes Math.trunc), so the wire only sees whole numbers, where Math.round equals Math.trunc
+TRIPPED      K3 the H3 first-frame refusal dropped (the H3 check always passes)   by: an upload beside an H3 first frame is refused (the engine drops it)
+TRIPPED      K4 the last-video flag leaks to upload and path (the source test loosened)   by: an upload travels as continue_video_b64 and nothing else | an upload with no data sends no field | each source sends exactly one source key
+TRIPPED      K5 the generate dispatch drops the continuation fields (InspectorDeck, generate call site)   by: generate sends the continuation fields on its video dispatch
+TRIPPED      K6 the animate refusal takes the first-frame flag inverted (InspectorDeck, animate call site)   by: animate's refusal names the still as the first frame (H3 refuses it there)
+TRIPPED      K7 the upload refusal lets a whitespace-only upload through (the trim test dropped)   by: an upload of only spaces is refused in the Studio's words too (K7: the trim test)
+TRIPPED      K8 the gateway's refusal puts the two-family wording back (ruling 233: the finding's old sentence)   by: the refusal names every wired family (the continueWired prefixes are the authority) | the panel's non-wired note names every wired family (ContinuePanel.tsx; Cursor's finding)
+TRIPPED      K9 the panel's note puts the two-family wording back (ContinuePanel.tsx, the literal sentence in place of the constant)   by: the panel's non-wired note names every wired family (ContinuePanel.tsx; Cursor's finding) | the panel's note and the gateway's refusal name the same families
+Last lines: TRIPPED      K8 the gateway's refusal puts the two-family wording back (ruling 233: the finding's old sentence)   by: the refusal names every wired family (the continueWired prefixes are the authority) | the panel's non-wired note names every wired family (ContinuePanel.tsx; Cursor's finding) | TRIPPED      K9 the panel's note puts the two-family wording back (ContinuePanel.tsx, the literal sentence in place of the constant)   by: the panel's non-wired note names every wired family (ContinuePanel.tsx; Cursor's finding) | the panel's note and the gateway's refusal name the same families
