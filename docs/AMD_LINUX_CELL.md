@@ -558,6 +558,27 @@ The route's ceiling for the distilled family was 361 frames (15 s, 19,136 stage-
 
 **Not claimed:** a LoRA other than the official distilled one, a LoRA beside a picture, `memory_verified`, clips above the ceiling or at another size, ROCm 6.3.3, any other card.
 
+### 2.20 A clip is judged by the memory this card has free now (owner msg-55 and msg-57, M1-043; two live jobs ran on it, they are not a judged session)
+
+The rule that granted a clip by a fixed cap (13,858 MB here: the card's capacity less 2 GiB, never above 85 %) now gives way, on a Linux host that can read the card, to the memory the
+card has free before the run, as the NVIDIA cell's §5.2 does (the arithmetic, the nothing-set-aside-for-the-desktop rule, the guard's line and the fall-backs are the same code and are described there).
+What differs on this card: `backend/app/engine/card_memory.py` reads `mem_info_vram_total`/`mem_info_vram_used` under `/sys/class/drm/card*/device` of the card whose installed memory matches the worker's figure (a second card of another size
+is no reading; two of the same size are no reading) and the core's resident VRAM from its fdinfo (`amd_fdinfo.find_core`, §2.4; two candidate cores are no reading). This cell's `memory_model` points are the core process's own counter, with no desktop in them,
+so no `desktop_mb` is named and the live estimate reads them as measured.
+
+Read on the real card (the desktop, nothing else): 519 MiB used, 15,785 MiB free, a budget of 15,744 MB with nothing set aside for the desktop (the first version kept 1,024 MB and read 14,720). The limits the page and the route read from it: Eros 362 frames (15.1 s) against 311 on the rule, FL2VA and Ref2VA W4A8 277 (11.5 s) against 243, Omni W4A8 243 (10.1 s) against 209; at the first version's 14,720 MB they were 328, 260 and 226.
+The guard cancels a job when the card has less than 256 MB free (past 16,048 MB of used memory on this 16,304 MB card, a line of 15,920 MB plus the monitor's 128 MB; the rule's was 13,858 MB) on a Linux host with a readable card. The 7900 XTX and Windows keep the rule.
+
+**Two jobs run at the live limit (2026-11-09, 832x480, the Studio's own request, the stack started from the branch's tree, nothing else on the card):**
+
+| Job | Frames and length | Route | Wall | Card (one reading a second) | Estimate |
+|---|---|---|---|---|---|
+| FastH3 Omni W4A8 | 243 frames, 10.1 s (209 on the rule, 34 frames past the session's judged clip) | native, completed | 157.6 s | board 14,302 MiB at most, 2,002 MiB free at the least; the core's own row 13,665 MiB | 15,397 MB |
+| Eros NVFP4 | 362 frames, 15.1 s, 42,968 tokens (311 on the rule; 51 frames past the judged clip) | native, completed | 1,114.9 s (20 steps at about 52 s) | board 14,583 MiB at most, 1,721 MiB free at the least; the core's own row 13,946 MiB | 15,589 MB |
+
+Neither job came near the guard's line. The estimate stands 1.6 to 1.7 GB above what the core held on both (the last segment of the curve rises faster than these two jobs did, and the 8 % margin is in it); the margin stays 8 %, which costs one to two steps of the 17-frame grid at the limit (Eros 396 frames instead of 362 with none). FL2VA and Ref2VA W4A8 were not run at 277 frames on this card, and these two jobs were read once a second from sysfs and the core's fdinfo, so they are evidence of the estimate's direction, not new points of the memory models (those are the core's own peak counters from a judged session).
+`tools/ops/probe_live_budget.py` checks the reader on fake `/sys` and `/proc` trees.
+
 ## 3. The first day on the card (2026-11-05)
 
 The owner released the card (msg-23 of the NVIDIA mailbox: the 5070 Ti lane was done, and the two cards are never used at once), nothing else had it open (519 MiB

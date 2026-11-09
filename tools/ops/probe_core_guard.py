@@ -1033,8 +1033,11 @@ def layer_wiring() -> None:
     pacing_src = read(BACKEND / "app" / "engine" / "rocm_pacing.py")
     check("the guard still cancels on any worker spill above config.VRAM_SHARED_LIMIT_MB (the words probe_shared_accounting pins)",
           "max(shared_mb, child_judged) > config.VRAM_SHARED_LIMIT_MB" in worker_src)
+    # owner msg-55: the line the device-wide figure is judged against is config.vram_guard_limit_mb() (the card's capacity less the desktop's headroom on
+    # a Linux host, the cap itself everywhere else); the figure is still the card's, with the core's footprint in it
     check("the dedicated cap is judged on the device-wide figure (torch's mem_get_info is the card's, so the core's footprint is in it)",
-          "torch.cuda.mem_get_info()" in worker_src and "effective_used > config.VRAM_DEDICATED_CAP_MB + 128" in worker_src)
+          "torch.cuda.mem_get_info()" in worker_src and "limit_mb = config.vram_guard_limit_mb()" in worker_src
+          and "effective_used > limit_mb + 128" in worker_src)
 
     teardown = function_named(ast.parse(worker_src), "_teardown_job")
     cleared = set()

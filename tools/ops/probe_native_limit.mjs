@@ -112,6 +112,32 @@ console.log("\n# the sentence");
   check("no answer, no sentence", describeNativeLimit(null, ask) === null);
 }
 
+console.log("\n# the live reading (owner msg-55: a run is judged by the memory the card has free, not by an assumed cap)");
+{
+  const live = { ...good, limited_by: "card", max_frames: 294, max_seconds: 12.25, cap_mb: 14336, cap_source: "live", judged_seconds: 11.54 };
+  const parsed = parseNativeLimit({ native: live });
+  check("the live fields are read: the memory given, where it came from and the tested range",
+    parsed?.cap_mb === 14336 && parsed?.cap_source === "live" && parsed?.judged_seconds === 11.54, JSON.stringify(parsed));
+  const bad = parseNativeLimit({ native: { ...live, cap_mb: "14336", cap_source: 3, judged_seconds: Infinity } });
+  check("a figure that is not a number, or a source that is not a word, is null, not a guess", bad?.cap_mb === null && bad?.cap_source === null && bad?.judged_seconds === null, JSON.stringify(bad));
+  const text = describeNativeLimit(parsed, ask);
+  check("live: the sentence names the memory the card has free for the engine right now, and does not call it a rule",
+    text.includes("the card has 14.0 GB free for the engine right now, and the next length needs more") && !text.includes("card's memory"), String(text));
+  check("live: a length past what the receipts reach is named an estimate, with the range that was tested",
+    text.includes("Lengths over 11.5 s are estimated from measured peaks and not yet tested."), String(text));
+  const within = describeNativeLimit(parseNativeLimit({ native: { ...live, max_frames: 277, max_seconds: 11.54 } }), ask);
+  check("live: a length inside the tested range carries no estimate note", within.includes("free for the engine right now") && !within.includes("estimated"), String(within));
+  const rule = describeNativeLimit(parseNativeLimit({ native: { ...live, cap_source: "rule" } }), ask);
+  check("rule: a fixed cap keeps the sentence it always had, with no estimate note", rule.includes("the card's memory stops the next length") && !rule.includes("estimated"), String(rule));
+  const nothing = describeNativeLimit(parseNativeLimit({ native: { ...live, cap_mb: 0 } }), ask);
+  check("a live card with nothing for the engine does not print '0.0 GB free'", !nothing.includes("0.0 GB"), String(nothing));
+  const ceiling = describeNativeLimit(parseNativeLimit({ native: { ...live, limited_by: "ceiling" } }), ask);
+  check("a limit set by the receipts, not the card, never says the card's free memory and carries no estimate note",
+    ceiling.includes("longest clip checked so far") && !ceiling.includes("free for the engine") && !ceiling.includes("estimated"), String(ceiling));
+  const older = describeNativeLimit(parseNativeLimit({ native: { limited_by: "card", max_frames: 226, max_seconds: 9.42 } }), ask);
+  check("an answer from a gateway that sends none of the new fields reads exactly as before", older.includes("the card's memory stops the next length") && !older.includes("estimated"), String(older));
+}
+
 console.log("\n# the longest clip in seconds (the one number that reaches the Length row)");
 {
   const at = (limited_by, max_frames) => parseNativeLimit({ native: { limited_by, max_frames, max_seconds: max_frames === null ? null : Math.round((max_frames / 24) * 100) / 100 } });

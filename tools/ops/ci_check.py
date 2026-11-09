@@ -36,7 +36,9 @@ Verifies:
     clean one, and requires that the next worker the real GatewayState.ensure_worker spawns reads a command, is re-sent
     unapplied settings, and that a claim held by the dead worker is failed (CPU only, no engine, no GPU).
 13. Hybrid pre-stage (Z-458): probe_hybrid_prestage.py checks hybrid pre-staging, memory eviction, and gateway routing;
-    probe_route_effective.py (owner msg-54) checks that the catalogue's route badge names what the core takes by default.
+    probe_route_effective.py (owner msg-54) checks that the catalogue's route badge names what the core takes by default;
+    probe_live_budget.py (owner msg-55) checks that a run is judged by the memory the card has free (the card reader, the estimate against
+    it, the guard's line and the report) and that the Windows rule and the entries with no memory model are untouched.
 14. Native suite (Z-454): native_suite.py runs when native/ diff is non-empty.
 15. Gateway failure and visibility pins (Z-463): probe_failure_modes.py and probe_enhance_stage_visibility.py pin gateway failure modes and stage visibility without mutants; self-test mutant turns red; probe_shared_accounting.py (Z-508) runs first.
 
@@ -635,9 +637,11 @@ def check_hybrid_prestage():
 
     Owner msg-54 (2026-11-09): probe_route_effective.py joins it - the catalogue's route badge read HYBRID for
     families whose jobs run native, because the route table was written before the core took the text, the clip
-    decode and the pictures. It pins that the badge is the mode a job gets, and that a job's own routing is untouched."""
+    decode and the pictures. It pins that the badge is the mode a job gets, and that a job's own routing is untouched.
+
+    Owner msg-55 (2026-11-09): probe_live_budget.py joins it - a run is judged by the memory the card has free, not by an assumed cap."""
     print("\n--- [13/15] Hybrid Pre-stage (Z-458) ---")
-    for name in ("probe_hybrid_prestage.py", "probe_route_effective.py"):
+    for name in ("probe_hybrid_prestage.py", "probe_route_effective.py", "probe_live_budget.py"):
         probe = ROOT / "tools" / "ops" / name
         if not probe.is_file():
             log(f"{name}: probe file missing (a renamed probe is a failure, not a skip)", ok=False)

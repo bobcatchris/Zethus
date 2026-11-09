@@ -2752,6 +2752,39 @@ def route_for(model_id: str, family: str | None, hardware: dict | None = None,
     return _route_for(model_id, family, hardware=hardware, core_capabilities=core_capabilities, shape=shape, inputs=inputs)
 
 
+def with_live_card(hardware: dict | None, *, fresh: bool = False, worker_pid: int | None = None) -> dict | None:
+    """The worker's hardware block with the card's free memory laid over it (owner msg-55), or the block itself when there is nothing to lay.
+
+    A run used to be judged against a RULE (``config.vram_cap_for``: 13,458 MB on a 15.8 GB card, whatever the desktop holds). On a Linux host the
+    card is read instead (``card_memory``: nvidia-smi, or amdgpu's sysfs; torch-free, cached for two seconds, ``fresh`` for a job's start), and
+    the block carries ``vram_budget_mb`` (the free memory, which has the desktop's use out of it, plus what the engine's own core already holds, less
+    ``config.VRAM_HEADROOM_MB`` (0: nothing is set aside for the desktop on top of what it is seen to hold); ``routing.card_cap_mb`` reads it in place of the rule) and ``vram_live`` (the figures behind it, for a refusal's sentence and
+    a limits answer). ``worker_pid`` is the Python worker: when it holds more than ``config.NATIVE_PREJOB_WORKER_RECYCLE_MB`` it is replaced before a native
+    or hybrid run and the replacement holds only its own context, so the rest of what it held is given back and a still image's resident pipeline does not
+    shrink a clip's length. A copy: the worker's own block is never changed. Unchanged where the reading is off (Windows, a hand-pinned cap,
+    ``ZETHUS_LIVE_VRAM=0``) and where the card cannot be read (no tool, two cards of one name, a core whose own figure is unreadable): the
+    rule decides there, exactly as it did."""
+    if not hardware:
+        return hardware
+    # a block that already carries a reading (one a caller laid earlier) never carries it on: the reading is as old as the minute it was taken
+    stale = [key for key in ("vram_budget_mb", "vram_live") if key in hardware]
+    bare = {k: v for k, v in hardware.items() if k not in ("vram_budget_mb", "vram_live")} if stale else hardware
+    if not config.live_vram_enabled():
+        return bare
+    try:
+        from . import card_memory
+        reading = card_memory.read(bare, fresh=fresh, worker_pid=worker_pid)
+        if reading is None:
+            return bare
+        live = card_memory.describe(reading, config.VRAM_HEADROOM_MB, config.VRAM_BUDGET_STEP_MB, config.NATIVE_PREJOB_WORKER_RECYCLE_MB)
+    except Exception:                      # noqa: BLE001 - a reading that fails is the rule, never a failed request
+        return bare
+    out = dict(bare)
+    out["vram_budget_mb"] = float(live["budget_mb"])
+    out["vram_live"] = live
+    return out
+
+
 def _job_inputs(job: dict) -> dict | None:
     """What the request carries that a native route may not define (Z-411): the route decision's ``inputs``."""
     from .ipc import job_inputs
@@ -4766,7 +4799,9 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
     decision = route_for(job.get("model_id") or "", family, hardware=hardware,
                          core_capabilities=core_capabilities, shape=_job_shape(job, family),
                          inputs=_job_inputs(job))
-    emit({"event": "route_selected", "job_id": job.get("job_id"), "route": decision.as_dict()})
+    emit({"event": "route_selected", "job_id": job.get("job_id"), "route": decision.as_dict(),
+          # owner msg-55: what the card had free when this route was decided (absent where the rule decided: Windows, a pinned cap, no reading)
+          **({"vram_budget": dict(hardware["vram_live"])} if isinstance(hardware, dict) and isinstance(hardware.get("vram_live"), dict) else {})})
     if decision.mode == "legacy":
         return None
     # Z-272: the core's geometry law, applied before anything expensive runs. The pre-stage is

@@ -19,6 +19,11 @@ export interface NativeLimit {
   /** What stopped the next length: the range the receipts qualify, this card's memory, a LoRA the route does not take, or nothing. */
   limited_by: string;
   next_refusal?: string | null;
+  /** The memory the engine was given for a run, MB, and where that figure came from: `live` (what the card has free now) or `rule` (a fixed cap). */
+  cap_mb?: number | null;
+  cap_source?: string | null;
+  /** The longest clip the model's receipts reach, in seconds, when the card's free memory (not that range) is what sets the limit. */
+  judged_seconds?: number | null;
 }
 
 /** What the answer is asked about: the size the run will have, the LoRAs it names and whether it has a last picture. */
@@ -50,11 +55,15 @@ export function parseNativeLimit(body: unknown): NativeLimit | null {
   const frames = typeof block.max_frames === "number" && Number.isFinite(block.max_frames) ? block.max_frames : null;
   const seconds = typeof block.max_seconds === "number" && Number.isFinite(block.max_seconds) ? block.max_seconds : null;
   if (typeof block.limited_by !== "string") return null;
+  const number = (value: unknown): number | null => (typeof value === "number" && Number.isFinite(value) ? value : null);
   return {
     max_frames: frames,
     max_seconds: seconds,
     limited_by: block.limited_by,
     next_refusal: typeof block.next_refusal === "string" ? block.next_refusal : null,
+    cap_mb: number(block.cap_mb),
+    cap_source: typeof block.cap_source === "string" ? block.cap_source : null,
+    judged_seconds: number(block.judged_seconds),
   };
 }
 
@@ -104,14 +113,26 @@ export function describeNativeLimit(limit: NativeLimit | null, ask: NativeLimitA
   if (limit.max_frames === null || limit.max_seconds === null) {
     return `On this card the engine takes no clip of this model at ${job}; it runs on the older, slower route.`;
   }
-  const because =
-    limit.limited_by === "card"
+  const live = limit.limited_by === "card" && limit.cap_source === "live" && limit.cap_mb != null && limit.cap_mb > 0;
+  const because = live
+    ? `the card has ${gbLabel(limit.cap_mb as number)} GB free for the engine right now, and the next length needs more`
+    : limit.limited_by === "card"
       ? "the card's memory stops the next length"
       : limit.limited_by === "ceiling"
         ? "it is the longest clip checked so far"
         : "the next length is not taken";
+  // a length past the receipts is an estimate from measured peaks: say so, so a number is never read as a tested one
+  const estimated =
+    live && limit.judged_seconds != null && limit.judged_seconds > 0 && limit.max_seconds > limit.judged_seconds
+      ? ` Lengths over ${lengthLabel(limit.judged_seconds)} s are estimated from measured peaks and not yet tested.`
+      : "";
   return (
-    `On this card the engine takes up to ${lengthLabel(limit.max_seconds)} s (${limit.max_frames} frames) at ${job}: ${because}. ` +
+    `On this card the engine takes up to ${lengthLabel(limit.max_seconds)} s (${limit.max_frames} frames) at ${job}: ${because}.${estimated} ` +
     "A longer clip still runs, on the older, slower route."
   );
+}
+
+/** "14.0": memory in GB with one decimal, the way the pill prints it. */
+function gbLabel(mb: number): string {
+  return (mb / 1024).toFixed(1);
 }

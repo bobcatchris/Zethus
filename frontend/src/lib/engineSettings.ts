@@ -19,7 +19,17 @@ export interface HardwareInfo {
   device: string | null;
   total_vram_mb: number | null;
   vram_cap_mb: number | null;
+  /** Where the memory guard cancels a job (owner msg-55, msg-57): on a Linux host the line where the card has almost nothing free (less than 256 MB), not a share kept for the desktop. */
+  vram_guard_limit_mb?: number | null;
+  /** True when that limit is the free-memory one, so the pill measures against it on any vendor. */
+  vram_guard_live?: boolean;
   attention_modes: string[];
+}
+
+/** The limit the guard holds the card to when it is the free-memory one (a Linux host), else null. */
+export function liveGuardLimitMb(hardware: HardwareInfo | null): number | null {
+  const limit = hardware?.vram_guard_limit_mb ?? null;
+  return hardware?.vram_guard_live === true && limit !== null && limit > 0 ? limit : null;
 }
 
 export interface EngineSettings {
@@ -101,7 +111,7 @@ export function attentionOptions(settings: EngineSettings): AttentionOption[] {
 /** "24.0 GB · cap 20.4 GB", or a plain word when the worker has not reported yet. */
 export function describeVram(hardware: HardwareInfo | null): string {
   const total = hardware?.total_vram_mb ?? null;
-  const cap = hardware?.vram_cap_mb ?? null;
+  const cap = liveGuardLimitMb(hardware) ?? hardware?.vram_cap_mb ?? null;
   if (total === null || total <= 0) return "VRAM not reported yet";
   const gb = (mb: number) => `${(mb / 1024).toFixed(1)} GB`;
   return cap !== null && cap > 0 ? `${gb(total)} · cap ${gb(cap)}` : gb(total);
@@ -133,12 +143,16 @@ export function cardShortName(hardware: HardwareInfo | null): string {
 }
 
 /**
- * The dedicated memory the pill measures against, in MB. A card that is not an AMD one is measured against the cap the
+ * The dedicated memory the pill measures against, in MB. On a Linux host the guard cancels a job only when the card is out of room, almost
+ * nothing free (owner msg-55, msg-57: the card's free memory, not an assumed cap), and the pill reads that limit on any vendor. Elsewhere a
+ * card that is not an AMD one is measured against the cap the
  * worker reports for it (an RTX 5070 Ti is held to 13.1 GB, not to 20.8). An AMD card keeps the studio's own 20.8 GB, and
  * so does a machine whose worker has not reported yet: that figure is the one the AMD documents quote, and reading the
  * worker's cap there would move a number nobody asked to move.
  */
 export function vramBudgetMb(hardware: HardwareInfo | null): number {
+  const live = liveGuardLimitMb(hardware);
+  if (live !== null) return live;
   const cap = hardware?.vram_cap_mb ?? null;
   const vendor = (hardware?.vendor ?? "").toUpperCase();
   return vendor !== "" && vendor !== "AMD" && cap !== null && cap > 0 ? cap : DEFAULT_VRAM_BUDGET_MB;

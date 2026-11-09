@@ -85,9 +85,25 @@ def h3_tokens(width: int, height: int, frames: int, fps: float = 24.0) -> int:
 # ``memory_model`` says what the core's own peak counters read at the token counts it was measured at, and ``route_for`` sends a clip whose
 # expected peak is over THIS card's cap to the Python worker (which streams its weights), with both numbers in the reason, before anything
 # runs. A call that names no shape, or hardware that names no cap, is granted as before.
+def live_budget_mb(hardware: dict | None) -> float | None:
+    """What the card has free for the core's run, in MB, when the caller read the card (``engine_bridge.with_live_card`` lays the reading on
+    the hardware block as ``vram_budget_mb``: the free memory, which has what the desktop holds out of it, plus what the core already holds, less the
+    headroom an operator may ask for (0 unless set)).
+    None when the block carries no reading, which is every Windows block, a hand-pinned cap, and a card that could not be read."""
+    if not hardware:
+        return None
+    try:
+        budget = float(hardware.get("vram_budget_mb"))
+    except (TypeError, ValueError):
+        return None
+    return budget if budget >= 0.0 else None
+
+
 def card_cap_mb(hardware: dict | None) -> float | None:
-    """The card's dedicated-memory cap in MB as the worker reports it: ``vram_cap_mb`` (which ``ZETHUS_VRAM_CAP_MB`` pins), else the rule
-    applied to the installed memory (``total_vram_mb``). None when the hardware block names neither (no worker connected yet)."""
+    """What a run may use of the card, in MB: the live budget when the hardware block carries one (:func:`live_budget_mb`, owner msg-55: the memory
+    the card has free at this minute, not an assumed cap), else the cap as the worker reports it: ``vram_cap_mb`` (which ``ZETHUS_VRAM_CAP_MB``
+    pins), else the rule applied to the installed memory (``total_vram_mb``). None when the hardware block names none of them (no worker
+    connected yet)."""
     if not hardware:
         return None
 
@@ -97,12 +113,30 @@ def card_cap_mb(hardware: dict | None) -> float | None:
         except (TypeError, ValueError):
             return 0.0
 
+    live = live_budget_mb(hardware)
+    if live is not None:
+        return live
     if number("vram_cap_mb") > 0.0:
         return number("vram_cap_mb")
     if number("total_vram_mb") > 0.0:
         from ... import config
         return float(config.vram_cap_for(number("total_vram_mb")))
     return None
+
+
+def cap_source(hardware: dict | None) -> str | None:
+    """Where :func:`card_cap_mb` got its figure: ``"live"`` (the card's free memory), ``"rule"`` (the worker's cap or the rule applied to the
+    installed memory) or None (no figure)."""
+    if live_budget_mb(hardware) is not None:
+        return "live"
+    return "rule" if card_cap_mb(hardware) is not None else None
+
+
+def ceiling_is_advisory(entry: dict, hardware: dict | None) -> bool:
+    """True when an entry's H3 token ceiling (``max_h3_tokens``) is a record of how far its receipts reach and not a refusal: the entry carries a
+    measured ``memory_model`` and the card has been read, so the estimate against what is free decides (owner msg-55). Without a reading, or
+    without a curve, the ceiling still refuses exactly as before."""
+    return bool(entry.get("memory_model")) and live_budget_mb(hardware) is not None
 
 
 def adapter_allowance_mb(model: dict, adapters: bool) -> float:
@@ -118,7 +152,17 @@ def adapter_allowance_mb(model: dict, adapters: bool) -> float:
         return 0.0
 
 
-def core_peak_mb(model: dict, tokens: int, adapters: bool = False) -> float | None:
+def desktop_share_mb(model: dict) -> float:
+    """What the points of an entry's ``memory_model`` carry of the desktop, MB: ``desktop_mb`` (0 when the model names none, or a figure that is not a
+    number). The NVIDIA cells' points are the board's total at the peak, so each includes what the desktop and the worker's context held on the card
+    when it was measured (the model's ``measured`` note says how much); the AMD cells' points are the core process's own counter and carry none."""
+    try:
+        return max(float(model.get("desktop_mb") or 0.0), 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def core_peak_mb(model: dict, tokens: int, adapters: bool = False, own_only: bool = False) -> float | None:
     """What the core is expected to hold at ``tokens``, from an entry's ``memory_model``: ``core_peak_mb`` is a list of ``[tokens, MB]`` points
     the core's own peak counters measured, read as a piecewise-linear curve that is flat below the first point and continues past the last
     with the slope of the last segment (a clip over the measured range is never read as cheaper than the last measurement), plus the entry's
@@ -136,16 +180,20 @@ def core_peak_mb(model: dict, tokens: int, adapters: bool = False) -> float | No
     if not points or margin <= 0.0:
         return None
     extra = 0.0 if own else adapter_allowance_mb(model, adapters)
+    # ``own_only`` reads the curve as the core's OWN footprint: the desktop's share the points carry (``desktop_mb``) is taken out. It is for a run judged
+    # by the card's free memory (owner msg-55), where the desktop is already out of the free figure: counting it again in the estimate would take it twice.
+    # The fixed rule's cap was judged with the share in, and keeps reading the points as they are.
+    share = desktop_share_mb(model) if own_only else 0.0
     if tokens <= points[0][0]:
-        return (points[0][1] + extra) * margin
+        return (max(points[0][1] - share, 0.0) + extra) * margin
     for (t0, mb0), (t1, mb1) in zip(points, points[1:]):
         if tokens <= t1 and t1 > t0:
-            return (mb0 + (mb1 - mb0) * (tokens - t0) / (t1 - t0) + extra) * margin
+            return (max(mb0 + (mb1 - mb0) * (tokens - t0) / (t1 - t0) - share, 0.0) + extra) * margin
     if len(points) == 1:
-        return (points[0][1] + extra) * margin
+        return (max(points[0][1] - share, 0.0) + extra) * margin
     (t0, mb0), (t1, mb1) = points[-2], points[-1]
     slope = (mb1 - mb0) / (t1 - t0) if t1 > t0 else 0.0
-    return (mb1 + max(slope, 0.0) * (tokens - t1) + extra) * margin
+    return (max(mb1 + max(slope, 0.0) * (tokens - t1) - share, 0.0) + extra) * margin
 
 
 # ---------------------------------------------------------------------------
@@ -674,11 +722,16 @@ def shape_refusal_detail(family: str, entry: dict, hardware: dict | None, shape:
     cap (kind ``"card"``: the core's measured peak at the clip's tokens, plus the entry's ``adapter_mb`` when the job carries a LoRA, times the
     margin, over :func:`card_cap_mb`). A call with no shape is granted. ``route_for`` puts the sentence on its decision and
     :func:`native_clip_limit` asks the same function for every frame count of the family's grid, so the readout of a limit and the refusal of
-    a job are one rule and cannot disagree."""
+    a job are one rule and cannot disagree.
+
+    When the card has been read (:func:`live_budget_mb`) an entry that carries a ``memory_model`` is judged by that estimate against what the card
+    has free, and its token ceilings stop refusing (:func:`ceiling_is_advisory`: they record how far the receipts reach, owner msg-55); an entry
+    without a curve keeps its ceilings, and so does every entry on a block that carries no reading."""
     if not shape:
         return None
     with_guides = " and a last frame (one more latent frame in the stream)" if guides else ""
-    cap = entry.get("max_stage2_tokens")
+    advisory = ceiling_is_advisory(entry, hardware)
+    cap = None if advisory else entry.get("max_stage2_tokens")
     if cap is not None:
         try:
             tokens = stage2_tokens(shape["width"], shape["height"], shape["frames"], guides)
@@ -689,7 +742,7 @@ def shape_refusal_detail(family: str, entry: dict, hardware: dict | None, shape:
                                f"{tokens:,} stage-2 tokens, over this route's ceiling of {int(cap):,} "
                                f"({entry.get('ceiling_reason') or 'the default-settings receipts stop there'}); "
                                "the supervised Python worker runs it")
-    h3_cap = entry.get("max_h3_tokens")
+    h3_cap = None if advisory else entry.get("max_h3_tokens")
     if h3_cap is not None:
         try:
             h3_count = h3_tokens(shape["width"], shape["height"], shape["frames"])
@@ -710,21 +763,59 @@ def shape_refusal_detail(family: str, entry: dict, hardware: dict | None, shape:
                 count = measure(shape["width"], shape["height"], shape["frames"])
             except (KeyError, TypeError, ValueError):
                 count = None
-            need = core_peak_mb(memory_model, count, adapters) if count is not None else None
+            live = cap_source(hardware) == "live"
+            need = core_peak_mb(memory_model, count, adapters, own_only=live) if count is not None else None
             if need is not None and need > cap_mb:
                 margin = float(memory_model.get("margin") or 1.0)
                 extra = adapter_allowance_mb(memory_model, adapters)
                 lora = f" plus {extra:,.0f} MB for the job's LoRA" if extra > 0.0 else ""
+                share = desktop_share_mb(memory_model) if live else 0.0
+                less = f", less the {share:,.0f} MB of desktop in them" if share > 0.0 else ""
                 return "card", (f"{family}: {shape['width']}x{shape['height']} at {shape['frames']} frames{with_guides} is {count:,} tokens, which the core "
-                                f"is expected to hold {need:,.0f} MB for (its measured peaks{lora}, {(margin - 1.0) * 100:.0f} % margin), over this "
-                                f"card's {cap_mb:,.0f} MB cap; the supervised Python worker, which streams its weights, runs it")
+                                f"is expected to hold {need:,.0f} MB for (its measured peaks{less}{lora}, {(margin - 1.0) * 100:.0f} % margin), over "
+                                f"{_cap_words(hardware, cap_mb)}; the supervised Python worker, which streams its weights, runs it")
     return None
+
+
+def _cap_words(hardware: dict | None, cap_mb: float) -> str:
+    """The limit a card refusal names: "this card's 13,458 MB cap" under the rule, and under a live reading what the card has free right now,
+    with what the desktop and other programs hold, and the headroom an operator asked to keep when there is one (the figures
+    :func:`card_memory.describe` laid on the block). Nothing is said of a headroom of 0: nothing is set aside for the desktop (owner msg-57)."""
+    if cap_source(hardware) != "live":
+        return f"this card's {cap_mb:,.0f} MB cap"
+    live = (hardware or {}).get("vram_live") or {}
+    held = live.get("others_mb")
+    kept = live.get("headroom_mb")
+    detail = ""
+    if isinstance(held, (int, float)):
+        reserve = f", {kept:,.0f} MB is kept free for the desktop" if isinstance(kept, (int, float)) and kept > 0 else ""
+        detail = f" ({held:,.0f} MB is held by the desktop and other programs{reserve})"
+    return f"the {cap_mb:,.0f} MB this card has free for the core right now{detail}"
 
 
 def shape_refusal(family: str, entry: dict, hardware: dict | None, shape: dict | None, *, guides: int = 0, adapters: bool = False) -> str | None:
     """The sentence of :func:`shape_refusal_detail`, or None when the route takes the clip."""
     detail = shape_refusal_detail(family, entry, hardware, shape, guides=guides, adapters=adapters)
     return detail[1] if detail else None
+
+
+def _ceiling_frames(entry: dict, width: int, height: int, grid: tuple[int, int, int], guides: int, upper_frames: int) -> int | None:
+    """The longest frame count of the family's grid (``first``, ``offset``, ``step``) that is inside the entry's token ceilings alone, or None when
+    even the shortest is over one: how far the entry's receipts reach, whatever the card has free."""
+    first, offset, step = grid
+    frames = max(first, offset + step * max(0, -(-(first - offset) // step)))
+    best = None
+    while frames <= upper_frames:
+        try:
+            over = ((entry.get("max_stage2_tokens") is not None and stage2_tokens(width, height, frames, guides) > int(entry["max_stage2_tokens"]))
+                    or (entry.get("max_h3_tokens") is not None and h3_tokens(width, height, frames) > int(entry["max_h3_tokens"])))
+        except (KeyError, TypeError, ValueError):
+            return None
+        if over:
+            break
+        best = frames
+        frames += step
+    return best
 
 
 def native_clip_limit(family: str, hardware: dict | None, width: int, height: int, clip: dict | None, *, adapters: bool = False,
@@ -778,13 +869,21 @@ def native_clip_limit(family: str, hardware: dict | None, width: int, height: in
                  "next_refusal": stopped[1] if stopped else None, "cap_mb": card_cap_mb(hardware)}
     fps = float(clip.get("fps") or 0.0)
     out["max_seconds"] = round(out["max_frames"] / fps, 2) if (out["max_frames"] and fps > 0.0) else None
+    out["cap_source"] = cap_source(hardware)
+    if out["cap_source"] == "live" and isinstance((hardware or {}).get("vram_live"), dict):
+        out["live"] = dict(hardware["vram_live"])
+    if ceiling_is_advisory(entry, hardware):
+        # the token ceiling no longer refuses (owner msg-55): say how far the receipts reach, so a length past it is named an estimate
+        judged = _ceiling_frames(entry, int(width), int(height), (first, offset, step), guides, int(upper_frames))
+        out["judged_frames"] = judged
+        out["judged_seconds"] = round(judged / fps, 2) if (judged and fps > 0.0) else None
     memory_model = entry.get("memory_model") or {}
     if out["max_frames"] and memory_model:
         measure = {"h3_tokens": h3_tokens, "stage2_tokens": lambda w, h, f: stage2_tokens(w, h, f, guides)}.get(str(memory_model.get("tokens")))
         if measure is not None:
             tokens = measure(int(width), int(height), out["max_frames"])
             out["tokens"] = tokens
-            out["expected_peak_mb"] = core_peak_mb(memory_model, tokens, adapters)
+            out["expected_peak_mb"] = core_peak_mb(memory_model, tokens, adapters, own_only=(out["cap_source"] == "live"))
     return out
 
 

@@ -94,6 +94,10 @@ def main() -> int:
     from app.engine.ipc import routing
     hub_state = gateway.state.hub.state
     had_worker, saved_worker, real_cell = "worker" in hub_state, hub_state.get("worker"), routing.capability_cell
+    # these checks pin the RULE's answer (the fixed 13,458 MB cap and the entries' token ceilings); on this host the card is real and the gateway would
+    # read its free memory (owner msg-55), which is what probe_live_budget.py pins, so the live reading is off for them
+    real_live = gateway.config.LIVE_VRAM_REQUESTED
+    gateway.config.LIVE_VRAM_REQUESTED = False
     fast_id = "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot"
     try:
         hub_state.pop("worker", None)
@@ -128,6 +132,7 @@ def main() -> int:
         nothing = gateway.api_limits(fast_id, 832, 480)["native"]
         check("F7. a card whose cell the table has no FastH3 entry for reads null, not a borrowed limit", nothing is None, repr(nothing))
     finally:
+        gateway.config.LIVE_VRAM_REQUESTED = real_live
         routing.capability_cell = real_cell
         if had_worker:
             hub_state["worker"] = saved_worker

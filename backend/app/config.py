@@ -3,6 +3,7 @@
 # Torch-free on purpose: imported by both the FastAPI gateway (which must never
 # link the ROCm runtime) and the engine worker subprocess.
 import os
+import sys
 from pathlib import Path
 
 BACKEND_ROOT = Path(__file__).resolve().parent.parent      # backend/
@@ -299,13 +300,60 @@ def vram_cap_for(total_mb: float) -> int:
 
 def set_vram_cap_from_total(total_mb: float) -> int:
     """Point the guard and the health figure at the card's own cap, unless the operator pinned one."""
-    global VRAM_DEDICATED_CAP_MB, MEMORY_PROFILE_IMAGE_DEFAULT
+    global VRAM_DEDICATED_CAP_MB, MEMORY_PROFILE_IMAGE_DEFAULT, VRAM_TOTAL_MB
     if not VRAM_CAP_OVERRIDDEN:
         VRAM_DEDICATED_CAP_MB = vram_cap_for(total_mb)
+    if total_mb > 0:
+        VRAM_TOTAL_MB = float(total_mb)
     if total_mb > 0 and total_mb < 20000:
         # Cards with < 20 GB VRAM default to Profile 4 for images as well to prevent OOM
         MEMORY_PROFILE_IMAGE_DEFAULT = 4
     return VRAM_DEDICATED_CAP_MB
+
+
+# --- The card's free memory, not an assumed cap (owner msg-55, msg-57) -----------------------------------------------------------------
+# The cap above (``vram_cap_for``: 2 GB left to the desktop, never above 85 %) is a RULE about a card nobody has looked at: it takes the same
+# 13,458 MB from a 5070 Ti whose desktop holds 0.5 GB and from one whose desktop holds 3 GB, and from a card with the whole pool to itself.
+# On a Linux host there is no WDDM paging cliff to stay under, so what a run may use is what the card has free: the engine reads the card's
+# own free memory BEFORE the run (``engine/card_memory.py``: nvidia-smi on an NVIDIA card, amdgpu's sysfs on an AMD one), which already has
+# the desktop's use taken out, and adds back what its own core already holds. That figure is the run's budget: ``routing.card_cap_mb`` reads it
+# in place of the rule, so a clip is judged by the memory estimate against what is free right now. Nothing is set aside for the desktop on top
+# of what the desktop is seen to hold (owner msg-57); ``VRAM_HEADROOM_MB`` is 0 and is there only for an operator who wants a reserve.
+# The guard cancels a job only when the card is out of room (``vram_guard_limit_mb``: less than ``VRAM_GUARD_FREE_MB`` free), not at the rule's line.
+# Windows keeps the rule (its dedicated memory is the desktop's too, and the 7900 XTX's receipts are judged against it), a hand-pinned
+# ``ZETHUS_VRAM_CAP_MB`` wins, ``ZETHUS_LIVE_VRAM=0`` switches the whole thing off, and a card that cannot be read falls back to the rule.
+VRAM_HEADROOM_MB = max(0, int(os.environ.get("ZETHUS_VRAM_HEADROOM_MB", "0")))
+VRAM_GUARD_FREE_MB = max(0, int(os.environ.get("ZETHUS_VRAM_GUARD_FREE_MB", "256")))
+VRAM_GUARD_SLACK_MB = 128    # the measurement slack worker._vram_monitor adds to the line (``effective_used > limit_mb + 128``); keep the two in step
+LIVE_VRAM_REQUESTED = os.environ.get("ZETHUS_LIVE_VRAM", "1") != "0"
+VRAM_TOTAL_MB = 0.0          # the installed memory as the worker's runtime reports it (what its used + free memory add up to); set with the cap, 0.0 until probed
+VRAM_BUDGET_STEP_MB = 128    # a budget is rounded DOWN to this step, so a desktop that moves by a few MB does not move a length
+
+
+def live_vram_enabled() -> bool:
+    """True where a run is judged by the card's live free memory: a Linux host, no hand-pinned cap, not switched off (ZETHUS_LIVE_VRAM=0)."""
+    return sys.platform.startswith("linux") and LIVE_VRAM_REQUESTED and not VRAM_CAP_OVERRIDDEN
+
+
+def vram_guard_limit_for(total_mb: float) -> int:
+    """The device-wide used memory, MB, at which the guard cancels a job (before its ``VRAM_GUARD_SLACK_MB`` of measurement slack), for a card of ``total_mb``.
+
+    The rule's cap (:func:`vram_cap_for`) wherever the live reading is off; on a Linux host the line is where the card has ``VRAM_GUARD_FREE_MB`` left
+    once the slack is added (``total - free_floor - slack``), and never below the rule's cap (a card the rule already gave more is not squeezed)."""
+    total_mb = float(total_mb or 0.0)
+    if VRAM_CAP_OVERRIDDEN:
+        return int(VRAM_DEDICATED_CAP_MB)                     # the operator's pin is the cap, whatever the card says
+    rule = vram_cap_for(total_mb) if total_mb > 0.0 else VRAM_DEDICATED_CAP_MB
+    if live_vram_enabled() and total_mb > 0.0:
+        return max(int(rule), int(total_mb - VRAM_GUARD_FREE_MB - VRAM_GUARD_SLACK_MB))
+    return int(rule)
+
+
+def vram_guard_limit_mb() -> int:
+    """:func:`vram_guard_limit_for` this process's card (the one the worker probed); the pinned or rule cap until a card has been probed."""
+    if VRAM_TOTAL_MB > 0.0:
+        return vram_guard_limit_for(VRAM_TOTAL_MB)
+    return int(VRAM_DEDICATED_CAP_MB)
 
 
 # Free VRAM the held blocks must leave of what the driver reports free after the

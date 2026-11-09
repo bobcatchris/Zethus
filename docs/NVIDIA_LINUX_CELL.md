@@ -851,8 +851,8 @@ H3's core has no resident block bank to shrink (the bank above is LTX's): what t
 job does not get slower, it gets an allocation failure in the middle of the run. The gateway therefore reads a curve before it grants the core a clip. The shipped
 `linux+sm120+single` entry of `h3_fasth3_omni` (`backend/app/engine/ipc/native_routes.json`) carries a `memory_model`: the board's peak at ten clip lengths, a margin
 (1.08) and what it was measured on. `routing.route_for` compares the expected peak (interpolated between the points, times the margin, never read below the first
-point or cheaper than the last segment past the last) with **this** card's cap (`routing.card_cap_mb`: what the worker reports, which `ZETHUS_VRAM_CAP_MB` pins,
-otherwise `min(total - 2048, 0.85 * total)`); a clip over it runs on the Python worker, which streams its weights, with both numbers in the reason, before anything starts.
+point or cheaper than the last segment past the last) with **this** card's cap (`routing.card_cap_mb`: the memory free for the core right now when it can be read, §5.2;
+otherwise what the worker reports, which `ZETHUS_VRAM_CAP_MB` pins, otherwise `min(total - 2048, 0.85 * total)`); a clip over it runs on the Python worker, which streams its weights, with both numbers in the reason, before anything starts.
 The rule only ever adds a refusal on a card smaller than the one the ceiling was measured on; the token ceiling (`max_h3_tokens`) still bounds everything else.
 `tools/ops/probe_route_shape.py` (sections H and J) pins the arithmetic and the shipped data.
 
@@ -879,6 +879,52 @@ the curve scaled to each card's cap, **built by construction, not hardware-quali
 
 Where this card's own limits show: it sits in a PCIe gen5 **x4** link (the slot gives the card four lanes), 10 to 13 GB/s, which is why stage 1 is not
 compute-bound; the same card in an x16 slot would shorten stage 1 and leave stage 2 alone.
+
+### 5.2 A clip is judged by the memory the card has free before the run, with nothing set aside for the desktop (owner msg-55 and msg-57, M1-043)
+
+§5.1's cap is a RULE: 13,458 MB on this card whether the desktop holds half a gigabyte or three, and whether the card is shared at all. On a Linux host the engine
+now reads the card instead. `backend/app/engine/card_memory.py` (torch-free, so the gateway may import it) asks `nvidia-smi` for the card's total, used and free
+memory and for what `zethus-core` holds (the AMD cell reads amdgpu's `mem_info_vram_*` and the core's fdinfo, `docs/AMD_LINUX_CELL.md` §2.20). The reading is taken **before the run**: when the page
+asks for a length (`/api/v1/limits`, its `native` block), when the gateway decides the route for a job, and when the job starts (the dispatch asks for a fresh one). The clip is judged against what the core could have:
+
+```
+budget = free + what the core already holds + what a recycled worker gives back, rounded DOWN to 128 MB
+```
+
+- **Nothing is set aside for the desktop** (owner msg-57: "it should see the desktop usage beforehand and decide if it wants to attempt the job"). The free figure already has what the desktop holds out of it, so a desktop at 0.4 GB gives a longer clip than one at 3 GB, and the decision is made on what is seen.
+  `config.VRAM_HEADROOM_MB` is 0 (`ZETHUS_VRAM_HEADROOM_MB` for an operator who wants a reserve); the first version kept 1,024 MB and the owner refused it.
+- **The core's own memory is added back**: a warm core hands its weights to the next job, so the next clip may use them. After a job the core holds only its context (228 MiB read), so the figure does not move with the last job.
+- **A worker over the recycle line gives back all but its context.** The gateway replaces a worker holding more than 1,024 MB (`config.NATIVE_PREJOB_WORKER_RECYCLE_MB`) before a native or hybrid job, and the replacement holds about 222 MiB, so the page and the gate (which decides before the recycle)
+  add back what such a worker holds less 256 MB. A worker at or under the line is kept and keeps its memory.
+- **The ceilings stand down for an entry that has a `memory_model`.** The H3 families on this cell carry measured peaks, so the estimate decides, and the judged clip (277, 226, 192 frames) is shown beside the live limit ("tested to 11.5 s"); lengths past it are estimates from measured
+  peaks, not tested clips. An entry with no memory model (LTX distilled and uncensored on this cell) keeps its ceiling until it has one (M1-043 step two).
+- **The desktop is not counted twice.** This cell's points are the board's total at the peak, so they include the desktop and the worker's context at that minute; the free figure has the desktop out of it already. Each of the six memory models therefore names
+  `desktop_mb: 400` (the low end of the notes' 0.4 to 1.1 GB, which leans conservative) and the estimate under a live budget takes it out of the curve before the 8 % margin (`routing.core_peak_mb(..., own_only=True)`). The fixed rule reads the points as measured, as it always did. The AMD cell's points are the core process's own counter and name no share.
+- **The guard cancels only when the card is out of room.** `config.vram_guard_limit_mb()` puts the line where the card has less than `config.VRAM_GUARD_FREE_MB` (256 MB, `ZETHUS_VRAM_GUARD_FREE_MB`) free once the monitor's 128 MB of slack is added: 15,449 MB of used memory on this card (total 15,833). Windows, a hand-pinned `ZETHUS_VRAM_CAP_MB` and a card that cannot be read keep the rule's line. The shared-memory and core-counter checks are unchanged.
+- **A clip the free memory cannot hold runs on the old worker, and says why before anything starts**, e.g. *"h3_eros: 832x480 at 243 frames is 28,900 tokens, which the core is expected to hold 11,523 MB for (its measured peaks, less the 400 MB of desktop in them, 8 % margin), over the 11,392 MB this card has free for the core right now (4,215 MB is held by the desktop and other programs); the supervised Python worker, which streams its weights, runs it"* (read live while a helper held 3.5 GB).
+- **When the card cannot be read the rule decides**, exactly as before: no `nvidia-smi`, two cards with the same name, a core whose own figure is `[N/A]`, or Windows. `ZETHUS_LIVE_VRAM=0` switches the reading off; `ZETHUS_VRAM_CAP_MB` wins over it.
+- **Unchanged**: the 8 % margin, every ceiling of an entry without a memory model, the Windows and 7900 XTX rules, and the 13,458 MB the health read and `vram_cap_mb` still report (the judged receipts read them). The live figures ride on `route_selected` (`vram_budget`), on `/api/v1/limits` (`native.live`, `native.cap_source`) and on health (`vram_guard_limit_mb`).
+
+Code: `engine_bridge.with_live_card` (lays the reading on a copy of the worker's block; the worker's own block is never changed, because the hub merges `job_started` into it), `routing.live_budget_mb`, `card_cap_mb`, `ceiling_is_advisory`, `desktop_share_mb`, `core_peak_mb`,
+`shape_refusal_detail`, `native_clip_limit`; the page reads the answer in `frontend/src/lib/nativeLimit.ts`. `tools/ops/probe_live_budget.py` pins the readers on canned `nvidia-smi` and sysfs output, the arithmetic, the fall-backs, the guard line and the shipped data (fifteen mutants, each red on the check it names).
+
+**Measured on this card, 2026-11-09** (832x480, the desktop, the old worker and `moonlight` open; 0.4 to 0.7 GB held by the desktop and others, the worker's context 222 MiB, about 14.9 GB free):
+
+| Family | Fixed rule | Live limit | Judged | Native job at the live limit | Board peak | Core row | Lowest free |
+|---|---|---|---|---|---|---|---|
+| Eros (NVFP4) | 277 f (11.5 s) | **328 f (13.7 s)** | 277 f | completed, 634.8 s | 14,180 MiB | 13,264 MiB | 1,664 MiB |
+| FL2VA W4A8 | 226 f (9.4 s) | **260 f (10.8 s)** | 226 f | completed, 439.7 s | 13,594 MiB | 12,906 MiB | 2,240 MiB |
+| Ref2VA W4A8 | 226 f | **260 f (10.8 s)** | 226 f | not run | | | |
+| Omni W4A8 | 192 f (8.0 s) | **226 to 243 f (9.4 to 10.1 s)**, moving with the desktop | 192 f | not run | | | |
+
+Both jobs ran native end to end with no guard breach. The Eros clip is 17 frames past the last measured point (311 f, 36,926 tokens): the curve's last segment carries it, and the core's row came in under the estimate (13,264 MiB against 14,659 MB), so the estimate is about 1.4 GB high on this card (the curve, the 400 MB share and the 8 % margin all lean conservative; the lowest free figure the sampler read, 1,437 MiB, was a moment when a second program of mine read the card, which took about 230 MiB: the job alone left 1,664).
+Before the owner removed the reserve the first version ran Eros at 294 f (544.7 s, board 13,131 MiB) and FL2VA W4A8 at 243 f (409.7 s, board 13,186 MiB), both native. The gain is the card's free memory: 14.9 GB free here against the rule's 13.5; it grows with the pool (at a budget of 16,000 the same estimate reads 362 frames for Eros; the probe pins the arithmetic). The margin is the policy left alone: a margin measured on one card is the only protection another 5000-series card has.
+
+How it behaves when the card changes under it (a helper process holding 3,500 MB, standing in for a desktop that grew): the budget fell from 15.1 GB to 11,392 MB, Eros read 226 frames and FL2VA W4A8 175 (they read 328 and 260 before), and an Eros clip of 294 frames was sent to the old worker (no core on the card, the board at 9.7 GB) and cancelled on purpose at 30 s (cancel latency 580 ms).
+With the helper gone and the cancelled worker still holding 1,128 MiB, the page read 328 frames again (the worker is over the line and is replaced); an earlier run did the same and the gate recycled it (`worker_recycled_prejob`: "the worker's live OS dedicated memory is 1128.0 MB, over the 1024 MB threshold") and the 294-frame Eros job went native: completed in 541.1 s, board peak 13,128 MiB.
+The first version of the add-back counted only what the worker held over 1,024 MB; after that same cancelled job it read 12,928 MB instead of the clean figure and would have sent the clip to the old worker for no reason, which is why the add-back is what the replacement frees.
+
+Not proven live: the AMD cell's reader has been read on the 9070 XT but no job was judged by it; Windows and the 7900 XTX keep the rule and were not touched; the 5060 Ti and the other 5000-series cards have only the arithmetic.
 
 ## 6. Open decisions and known gaps
 

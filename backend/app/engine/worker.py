@@ -423,6 +423,9 @@ class EngineWorker:
             "gpu": props.name,
             "total_vram_mb": total_mb,
             "vram_cap_mb": cap,
+            # owner msg-55/57: where the guard cancels (device-wide used memory): on a Linux host the line where the card has less than
+            # ``config.VRAM_GUARD_FREE_MB`` left, the cap itself everywhere else
+            "vram_guard_limit_mb": config.vram_guard_limit_mb(),
             "vendor": vendor,
             "backend": backend,
             "torch": torch.__version__,
@@ -549,7 +552,10 @@ class EngineWorker:
             self.emit(engine_bridge.encode_child.fold_into_vram(vram_event, child_spill))
             shared_over = max(shared_mb, child_judged) > config.VRAM_SHARED_LIMIT_MB
             core_breach = core_verdict is not None and core_verdict["breach"]
-            breach = (effective_used > config.VRAM_DEDICATED_CAP_MB + 128        # one measurement interval of slack for the DWM's own traffic
+            # owner msg-55/57: on a Linux host the line is where the card is out of room, less than config.VRAM_GUARD_FREE_MB free (config.vram_guard_limit_mb),
+            # not the rule's cap; everywhere else (Windows, a pinned cap, ZETHUS_LIVE_VRAM=0) the two are the same number and this is the test it always was
+            limit_mb = config.vram_guard_limit_mb()
+            breach = (effective_used > limit_mb + 128        # one measurement interval of slack for the DWM's own traffic
                       or shared_over or core_breach)
             if breach:
                 if shared_over:
@@ -557,6 +563,9 @@ class EngineWorker:
                     reason = "%s spill: %.1f MB (limit 0.0 MB)" % (rocm_pacing.spill_figure(), shared_mb)
                 elif core_breach:
                     reason = core_verdict["reason"]                  # names the process, the 80 MB as a contract bound, and the readings
+                elif limit_mb != config.VRAM_DEDICATED_CAP_MB:
+                    reason = ("dedicated VRAM %.0f MB above the %.0f MB limit (the card has less than %d MB free; runtime view %.0f MB)"
+                              % (effective_used, limit_mb, config.VRAM_GUARD_FREE_MB, used_mb))
                 else:
                     reason = ("dedicated VRAM %.0f MB above the %.0f MB cap (runtime view %.0f MB)"
                               % (effective_used, config.VRAM_DEDICATED_CAP_MB, used_mb))
@@ -1277,8 +1286,12 @@ class EngineWorker:
                     # Python worker runs it. A native route with no reachable core
                     # raises NativeCoreUnavailable -> job_failed, never a silent
                     # downgrade (plan section 1.1).
+                    # owner msg-55: the route is decided by the memory the card has free NOW (read at this job's start; a Linux host only),
+                    # not by the rule's cap. The gateway recycled a worker that held more than the recycle line before it sent a native job, so what this
+                    # process holds is what the card really lacks and nothing is added back here. A copy for the decision alone: `hardware`
+                    # above is what job_started published, and the hub merges that into the block it keeps, so a reading must never ride in it.
                     native = engine_bridge.dispatch_generate(job, emit=self._relay_emit(),
-                                                             cancel_flag=flag, hardware=hardware)
+                                                             cancel_flag=flag, hardware=engine_bridge.with_live_card(hardware, fresh=True))
                     if native is not None:
                         self.lock.release()      # the core owns the hardware lease from here
                         result = native

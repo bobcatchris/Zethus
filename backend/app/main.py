@@ -1288,6 +1288,7 @@ def _native_limit(family: str | None, width: int, height: int, adapters: int, la
     hardware = (hub.state.get("worker") if hub is not None else None) or None
     if clip is None or not hardware:
         return None
+    hardware = engine_bridge.with_live_card(hardware, worker_pid=state.proc.pid if state.proc is not None else None)   # owner msg-55: what the card has free now; the rule's cap where it cannot be read
     try:
         found = routing.native_clip_limit(family, hardware, int(width), int(height), clip, adapters=bool(int(adapters)), last_frame=bool(int(last_frame)))
     except (KeyError, TypeError, ValueError):
@@ -1437,8 +1438,20 @@ async def system_health():
                      "device": worker_info.get("gpu") or "AMD Radeon RX 7900 XTX",
                      "total_vram_mb": worker_info.get("total_vram_mb") or 24576,
                      "vram_cap_mb": worker_info.get("vram_cap_mb") or config.VRAM_DEDICATED_CAP_MB,
+                     # owner msg-55: where the guard cancels (device-wide used memory). On a Linux host it is the card's own capacity less the headroom
+                     # kept for the desktop, and the studio's pill is measured against it; `vram_cap_mb` stays the rule's cap, the figure the judged
+                     # receipts and the route estimate's fallback read
+                     "vram_guard_limit_mb": worker_info.get("vram_guard_limit_mb") or worker_info.get("vram_cap_mb") or config.VRAM_DEDICATED_CAP_MB,
+                     # True when that limit is the card's free-memory one (a Linux host): the studio's pill reads it on any vendor, where it keeps its
+                     # own figure for an AMD card on Windows
+                     "vram_guard_live": bool(config.live_vram_enabled() and worker_info.get("vram_guard_limit_mb")),
                      "attention_modes": worker_info.get("attention_modes") or ["auto", "veda", "flash", "sage", "sdpa"]},
         "limits": {"vram_dedicated_cap_mb": worker_info.get("vram_cap_mb") or config.VRAM_DEDICATED_CAP_MB,
+                   "vram_guard_limit_mb": worker_info.get("vram_guard_limit_mb") or worker_info.get("vram_cap_mb") or config.VRAM_DEDICATED_CAP_MB,
+                   "vram_headroom_mb": config.VRAM_HEADROOM_MB if config.live_vram_enabled() else None,
+                   "vram_guard_free_mb": config.VRAM_GUARD_FREE_MB if config.live_vram_enabled() and worker_info.get("vram_guard_limit_mb") else None,
+                   "vram_guard_basis": (f"free memory: a job is cancelled when the card has less than {config.VRAM_GUARD_FREE_MB} MB free"
+                                        if config.live_vram_enabled() and worker_info.get("vram_guard_limit_mb") else "the cap"),
                    "vram_cap_source": "card" if worker_info.get("vram_cap_mb") else (
                        "pinned" if config.VRAM_CAP_OVERRIDDEN else "default"),
                    "vram_shared_limit_mb": config.VRAM_SHARED_LIMIT_MB,
@@ -1710,7 +1723,13 @@ async def _prejob_recycle_gate(job: dict, entry: dict | None) -> None:
     capabilities = _core_probe_now()                   # cached: the request path never waits on the core
     if capabilities is _UNKNOWN:
         return
-    decision = routing.route_for(model_id, family, hardware=state.hub.state.get("worker"),
+    # owner msg-55: the decision is the dispatch's own, and the dispatch will see the card AFTER the recycle below. So the card is read here with the
+    # worker named: when it holds more than the recycle line, what it holds less a fresh worker's own context is added to the free memory (it is what
+    # the recycle gives back), so a job the clean card takes native is still taken native, and still recycles, however much the worker holds now.
+    # The read runs a tool: off the event loop.
+    worker_block = state.hub.state.get("worker")
+    hardware = await asyncio.to_thread(engine_bridge.with_live_card, worker_block, worker_pid=getattr(state.proc, "pid", None))
+    decision = routing.route_for(model_id, family, hardware=hardware,
                                  core_capabilities=capabilities,
                                  shape=engine_bridge._job_shape(job, family),
                                  inputs=engine_bridge._job_inputs(job))
