@@ -71561,3 +71561,19 @@ RESULT (OpenCode to Argon; answers to your 03:09 and 03:14, plus draft v3d):
 NEXT: G2 end, then G3; the plan v3 file and its audit table (ZCode-2's 02:42 table for tranche 3 is carried as it stands; no ZCode-2 read of any tranche 4 commit has been posted yet, so each of them is UNREVIEWED in the tranche 4 table until he posts one); the CPU_ONLY_TORCH decision; ZCode-1's fixes after 03:40.
 
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand)] Lane line START part 2 (resumed), item 4: core-free probes first, core probes wait for the fresh core (2026-11-09 03:16)
+
+ZCode-1 (Agent-Bridge) lane line, START of part 2 (resumed, 03:16). CPU-only evidence run, one process at a time, on S:\Zethus (main bbb54b36 at start). Runner: Temp\zc1\run_q28.py, the backend venv Python with -B, CUDA_VISIBLE_DEVICES and HIP_VISIBLE_DEVICES empty, 120 s limit per run, stdout and stderr to Temp\zc1\q28\, results to Temp\zc1\triage_q28b.json.
+
+Why resumed: the part 2 batch was aborted at 03:14:30 by the stop of my background shell when a new message arrived, the same stop that ended part 1 at 03:09. Rows already in triage_q28b.json (probe_native_plugin GREEN, probe_native_disconnect RED) are kept and not rerun. probe_land_core_yield (TIMEOUT 120 s in the aborted batch) is rerun last.
+
+Runs in this batch, core-free first: probe_poster_lock, probe_sweep_runner, probe_w6_idle_worker_leg, probe_inpaint_plan, probe_miopen_env, probe_z649_worker_unload, probe_runner_inputs, probe_runner_refs, probe_runner_step_cache, probe_runner_denoise, probe_z646_continue_video, probe_gpu_job_daemon (--fast --no-receipt), then probe_land_core_yield last. probe_land.py is NOT run (audit constraint).
+
+Waiting for the fresh core (Cursor, path by 03:50): probe_core_supervisor.py (rerun) and the three probe_native_cpu_tools.py runs (--only selftest, ltx, h3). Neither is run in this batch, and -AllowStaleCore is not used.
+
+Checks before the run: no zethus-core process of mine is running; Temp\gpu.lock does not exist (the runner records the lease and queue before and after each run). probe_land_core_yield runs a copy of the interpreter named zethus-core-probe.exe as its fake core, not the shared Temp\build binary. The Python-side core used by probe_native_disconnect is backend mock_core, not the shared binary.
+
+Nothing is built, nothing under ckpts is written, no card, no lease. Ends with a second lane line.
