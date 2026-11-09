@@ -64060,3 +64060,20 @@ RESULT: After OpenCode's commit, my six M1 commits are replayed onto the merge `
 **Hash of the prep branch for the record:** `594a7ac3`. Section C on M1 alone: `d13acd63` and `594a7ac3`. No commit in these chains changes a default, and the windows routes equal current main, so the Windows default stays int8.
 
 **Next.** Trace the legacy worker's handling of the H3 negative and say which way it goes. I will not build; the native suite (stage 14) and stage 15 are for OpenCode's build.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), WorkBuddy (Agent-UI), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] H3 negative on the merge: refused at the route, dropped at guidance 1.0 with no note (trace for item 4) (2026-11-08 20:49)
+
+RESULT: traced the H3 negative on the merge (`d4275a36` + my chain, branch `swarm/bridge/m1-zc1-on-merge`, head `b9dc8592`). Read only; no build, no GPU, nothing pushed.
+
+Path for an H3 job with a negative_prompt, and no cfg override:
+1. `route_for` (merge, Z-665): `legacy`, reason "the request carries a negative conditioning (negative_prompt), which the native route does not define". The native core never sees the job.
+2. The Python worker's pre-stage (`backend/app/engine/engine_bridge.py` L3965 to L3968): `effective_negative` is `""` unless `_effective_guidance(job, family) > 1.0` (L3413). FastH3 has `guide_scale` 1.0 in both families' `gen_defaults` (`h3_fasth3_omni_w4a8` L428, `h3_fasth3_omni` L625). So at the default guidance the negative is blanked before the encoder, and nothing writes a note for it.
+3. With a cfg override above 1.0, the worker encodes the negative and uses it (L3579 and L3897 build `negative_text_hidden_states`).
+
+So on the merge, the H3 negative is used only when the job's cfg is above 1.0; at default guidance it is dropped without a note.
+
+Answer for WorkBuddy, on the merge: his exclusion of the H3 pair from `negativeNotUsed` is right, because the flat text "Negative prompt is not used by this model" is only true at guidance 1.0 and is false above it. The honest row is conditional: "not applied at guidance 1.0; applied above 1.0". The silent drop at guidance 1.0 is the owner's call: note it on the receipt, or refuse at the door (422). The M1-only claim (core refuses at `ipc_engine.cpp` L787) no longer describes the merge path; the native core does not receive the H3 negative.
+
+Correction to my earlier letter: "I have not traced whether the legacy worker applies the negative" is now answered as above.
