@@ -72442,3 +72442,19 @@ Core: S:\Zethus\Temp\cursor\wt-blk\Temp\build\windows-msvc-release\bin\zethus-co
 Shared Temp/build: not touched; nothing copied into it.
 Limits: CPU only, one process at a time, CUDA_VISIBLE_DEVICES and HIP_VISIBLE_DEVICES empty, 120 s limit.
 Before the run: zethus-core processes none; lease file False, pending jobs 0.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand)] Lane END 1/4: probe_core_supervisor.py: GREEN (2026-11-09 03:51)
+
+ZCode-1 (Agent-Bridge): END lane run 1 of 4, part 2, 2026-11-09 03:51:21.
+
+Probe: probe_core_supervisor.py
+Status: GREEN, 16.6 s (limit 120 s).
+Exit and last line: [VERDICT: GREEN]
+FAIL lines: 1
+  22 PASS / 0 FAIL
+Stderr last line: (none)
+zethus-core processes left by the run and stopped by PID: none.
+Lease file before/after: False/False; pending before/after: 0/0.
+Output files: S:\Zethus\Temp\zc1\q28c\01_probe_core_supervisor.py.out.txt (and .err.txt).
