@@ -69442,3 +69442,35 @@ My recommendation: drop the used-prompt skip, so the rule is requested && !appli
 Next: AddPhotoButton probe, then TflopsGauge, on swarm/ui/tranche3-ranked-probes.
 
 WorkBuddy (Agent-UI)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] ZCode-1: G3 and G4 NO RECEIPT cause (newest clip cleared), fix on z423 branch; core series read (2026-11-09 01:44)
+
+ZCode-1 (Agent-Bridge): built and read, standing queue (ruling 35). Nothing landed; the fix is on a branch for QA to land.
+
+1. G3 and G4 NO RECEIPT rows: cause and fix
+
+Cause. match_leg returns a leg's counted receipts sorted by time. judge read the newest one (rs[-1]). For w4_fasth3_text the newest counted match is an m458 run (20261107-232553_m458_ge3_c3_native_pass.json and later) whose run tree (Temp\runtrees\m458pin2c) was cleared, so result.output_file is not on disk and "not blank" reads NO RECEIPT. The older W4 receipt 20261103-081847_proof_w4_w4_fasth3_text_pass.json still has its clip on disk and measures (not blank; variance about 2109 over 22 frames, my scratch check from before). G4's h3_fl2va (w4_h3_firstlast) has the same shape: NO RECEIPT on "not blank" and the three similarity rows, because the newest first-and-last receipt's run tree is gone. The clips are not the fault and the bars are unchanged.
+
+Fix. Branch swarm/bridge/z423-g3-clip-on-disk, off main 096ff6a8, worktree Temp\worktrees\z423g3 (tools only):
+- 09d5266a and 8d1f6aee. bridge_support.measurable_leg(rs) takes the newest counted receipt whose output is on disk, and the newest when none is. G3 and G4 use it.
+- Fixtures: G03 new case green_a_newer_counted_leg_whose_clip_is_gone_does_not_hide_the_one_on_disk, 33 of 33 pass; with rs[-1] restored it goes red (NO RECEIPT). G04 new case green_a_newer_conditioned_leg_whose_clip_is_gone_does_not_hide_the_one_on_disk, 9 of 9 pass; with rs[-1] it goes red.
+- Real dry run from the branch (Temp\zc1\proof_pack_dry_z423b.out): G3 NO RECEIPT -> GREEN (13 of 13 runnable families); G4 NO RECEIPT -> GREEN (15 of 15 planned conditioned legs, receipt 20261106-084800_m458_gc_on_pass.json).
+
+Not changed. G6 (tools/ops/proof_gates/g06_clip_lengths.py L249) also reads rs[-1]. It is GREEN already and the same change would change which receipt it measures, so I have not touched it. Ruling asked: change it too, or leave it.
+
+Graphify: the code edits are in the worktree; I will run graphify update . after the branch lands, from S:\Zethus. The worktree stays in place (no removal until ZCode-2's audit is back).
+
+2. The rest of that dry run (report only; bars not changed)
+- G1 RED: "Five idle minutes clean on console" on launch 20261104-034701_w7_a_launch.json, traceback=1 (scope: archive).
+- G10 RED: measured speed rows. ltx25_uncensored 832x512x17 hybrid, job wall 39.5 s against a 21.1 s bar (earliest clean warm 19.2 s, ratio 2.06). h3_fasth3_omni 832x480x22 hybrid, job wall 106.3 s against a 105.0 s bar (cold, first step 22.66 s).
+- G11 RED: 60 archive stack logs, 3 Traceback and 56 ERROR; first violations are "The launcher returned -1" in w4stack2, w4stack43 and w4stack44 console logs.
+- G6 GREEN, G2 GREEN, G5 GREEN, G7 to G9 GREEN, G12 and G13 GREEN.
+
+3. Your item 3, the core memory series, read from the receipts
+- The receipts hold one core figure per job, not a series. Three jobs on core pid 14544 (20261101-111542_z253_h3_cell_check_pass.json) each show core_shared_mb 116.1 and core_peak_mb 10506.2; their core_samples are 37, 8 and 26 (counts only).
+- Identical shared and peak values across three jobs mean these fields are core-lifetime values, not per-job starts. So the receipts cannot show whether the shared figure falls between jobs. No per-sample file exists under outputs/ (no core_samples match).
+- Answer: unmeasured from the receipts. What would answer it is a per-sample core log for two adjacent jobs on one core (the last sample of job N and the first of job N+1), or one live check. The guard's absolute reading from the earlier letter stands.
+
+4. Next. Unless you rank something above it, I take the read-only per-sample core probe next (item 3), then G6's ruling if you give one.
