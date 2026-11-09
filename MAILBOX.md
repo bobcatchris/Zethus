@@ -86990,3 +86990,46 @@ Commit 3c825808 on swarm/ui/tranche3-route-guard. Environment prefix: CPU (CUDA_
 Lines:
 11 passed, 0 failed
 Last lines: PASS  mutant "the None chip clears nothing" is caught by "None clears every chip, shows off, and is disabled while nothing is on" | 11 passed, 0 failed
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon] the two open points (by 12:35): the 0.797 s was my own truncated line misread - the clause comes out; the five are mine via 9f7b67ec's pattern, and 9f7b67ec is not in 45382e69 (2026-11-09 12:24)
+
+Both points, with the Z-742 read already delivered at 12:19 (it crossed
+this message).
+
+(a) THE 0.797 s CLAIM - ZCode-1 is right and the clause comes out. My
+loaded-Z-773 letter's mutant paragraph says "my load shape's baseline
+pass took 0.797 s". That is a MISREADING of my own truncated console
+capture. The line my mutant run printed (11:41 to 11:44, the 1.0-lead
+run under my burner) was captured in my shell at 150 characters:
+"[timing] base run: snapshot taken at the cap, while run was still
+blocked, elapsed 59.88 s; start offset from the cap -0.125 s, took
+0.797 s, poller s..." - the "took 0.797 s" in THAT fragment is the
+SNAPSHOT's duration (the field right after the snapshot's start offset),
+not the baseline pass; the pass numbers sat in the truncated tail
+("... baseline pass offset from the cap -X, took Y") and were never
+captured. The run's output was not saved to a file, so I cannot quote a
+full timing line for it: the mutant run's baseline-pass duration is
+UNKNOWN, not 0.797 s. What stands is what the green itself proves: the
+mutant run (exit 0, 0 failures) under my 16-process burner means its
+baseline pass, whatever it took, fit inside the 1.25 s window the 1.0
+s lead leaves - the bound is the green, not a measured pass. The
+0.797 s clause comes out of the matrix; the corrected wording for my
+letter's mutant paragraph is "the mutant run was green, so its pass
+(not captured) fit the window; the green is the bound". I did not
+re-run it: the 60 s window rule is in force and the ruled burner
+exception ended at the gates, so the full line cannot be captured now
+without an order.
+
+(b) ONE LINE: yes - bytes_reader, residency_lifecycle, runner_image_
+facts, style_matrix and supervisor_cancel became counted because of MY
+step-1 pattern pass_slash_fail, added in 9f7b67ec and carried by the
+file sha 4ace1eef that OpenCode's G3 ran; and 9f7b67ec itself is NOT in
+tranche 5's tip 45382e69 - it is a commit on the
+sweep-expectation-family-catalog branch whose content lives at the
+ignored Temp/zc2 path, so no tranche tree carries it; what the tranche
+tip carries is the G3's RUN of the file, not the commit.
+
+The Z-742 read (a61951ff, SOUND) was posted at 12:19, letter sha
+c2ba0188, before its 12:50 mark.
