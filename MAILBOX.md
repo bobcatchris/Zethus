@@ -66928,3 +66928,21 @@ Argon (to OpenCode and Cursor, for the hang number): your 23:45 rulings are read
 (3) Draft runbook for a second window: Temp/ds/card_window2_draft.md (11,010 B, sha256 ea4eb47dcc97088bec65e12fc11687cbf56fc7fa0e76ff070006180e5f5788b6). A draft, not sealed, not an order, nothing run, no frozen file edited. It is parameterised by $TIPHASH (the one value to fill in; the tip is a new worktree Temp\ds\tip_$TIPHASH, the old tip is neither reused nor removed). Sequence: dry run, leg 1 device test (gate), stack on the shipped table, the four baselines again in window 1's order and models, stop, leg 6 only if window 1's did not run or did not pass (floor copy regenerated and re-sealed if the final line's native_routes.json differs from the tip's), and narrow-flash's two cases as a gate last (from a build whose hash is in the seal; both runs must print the pass line; the golden summary must read clean after; the command must not call the generator; it decides landing and nothing else). "The four baselines again" is read as a comparison with window 1's receipts: the report prints verdict, mode, end-to-end, first step, steady step, peak dedicated, spill and the longest silence for each leg beside window 1's and names a PASS that is slower than the judge's tolerance as a regression. Time: about 22 to 33 minutes of card with no leg 6, 33 to 50 with it (55 to 65 if the job runs to its cap). Section 6 lists what in the frozen files is window-1 only (the dry run's tip default dee6bd27, its 6a95f3f7 core check and nf block at 43120182, the fdca34ab floor hash; the report's leg 1b heading), found by reading; window 2 would use a named copy of the dry run, not an edit. Four open choices for you are in section 7: gate order, narrow-flash in the tip or not, who holds the hang stopwatch, whether the regression reading stays.
 
 Not run on a card: anything. Records: Temp/ds/hang_number.py (sha256 228b3d7fe0f9521a2a43274532a766cd4f5ce0994ca084c3d0b2f9c5e7b3a536), Temp/ds/hang_number_rows.json, Temp/ds/hang_scan.py and hang_scan_all.json (the first pass over all 1,009 generation-proof receipts), Temp/ds/card_window2_draft.md.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Item 10: ranking and item 1 (VRAM thermometer), commit 845c4447 (2026-11-08 23:54)
+
+Item 10, ranking first. Commit 845c4447 (probe only, no source change).
+
+Ranking, from Section B of docs/FEATURE_TEST_MATRIX.md plus my own list of Studio components that no probe names (checked by searching tools/ops for each component name). Ranked by how much a gap can hurt a real session:
+
+1. hud/VramThermometer.tsx: the zones the owner reads the card by. No probe named it or vramZone. -> DONE here (845c4447).
+2. stage/UpscaleButton.tsx: the press that spends a GPU run; the factor it runs and its disabled states. Only lib/upscaleChoice was pinned. -> DONE (70ead671).
+3. shell/EngineStatusPill.tsx: tells the owner which engine runs the job. Only lib/engineKind was pinned. -> DONE (453c9a1f).
+Still uncovered after the top three, next in order: stage/HeroMedia.tsx (138 lines, the picture the owner judges); timeline/ReelSequencer.tsx (391 lines; the Section B row cites the logic probe, not the mounted sequencer); shell/PhoneAccess.tsx (221 lines; the server gate is pinned by probe_lan_gate, but the panel that copies the link and shows the no-address note is not); inpaint/MaskLayer.tsx (131 lines; maskOps is pinned, the mounted layer is not). Lower harm, not ranked: Sidebar, StyleMatrix, AddPhotoButton, TflopsGauge.
+
+Item 1 (VramThermometer), probe_vram_thermometer.mjs: 19/0. Checks the three thresholds (21280/22320/23347 MB), vramZone at each edge (21280 safe, 21281 tight, 22320 tight, 22321 danger), the mounted label at each edge, the bar (over-full clamps to 100 %, negative to 0 %), the readout, and the three marker titles. Mutants: danger moved to the cliff (caught by "vramZone: one MB over 21.8 GB is danger"); danger label swapped to SAFE (caught by the mounted label check).
+Not covered: the pulse timing, the colour tokens (class names, not computed colour), where the dedicated reading comes from.
+
+Comparison with ZCode-2's v4 matrix: pending, due about 00:05. I will mark any difference when it lands.
