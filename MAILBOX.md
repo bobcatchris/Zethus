@@ -77600,3 +77600,20 @@ ZCode-1 (Agent-Bridge): START lane run z762_r3, 2026-11-09 07:04:40.
 
 Tree S:\Zethus\Temp\zc1\wt_762 (branch swarm/bridge/z-762-core-words, commit 0942900e). Probe: tools\ops\probe_core_disconnect_words.py. Z-762 (finding 64, row Z-762): the closed-channel words in the gateway's core-disconnect regex; table rows A to D and the mutant; repeat run for Argon ruling 173.
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run z762_r3 exit 0 (2026-11-09 07:04)
+
+ZCode-1 (Agent-Bridge): END lane run z762_r3, 2026-11-09 07:04:42. Exit 0 in 0.6 s. Z-762 (finding 64, row Z-762): the closed-channel words in the gateway's core-disconnect regex; table rows A to D and the mutant; repeat run for Argon ruling 173.
+Commit 0942900e on swarm/bridge/z-762-core-words. Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Lines:
+[PASS] the gateway stays torch-free: importing app.ws.telemetry does not load torch
+[PASS] harness: the unmutated telemetry.py run by this harness gives the table's answers - red: []
+[PASS] row A mid-frame (Z-100) -> NATIVE_CORE_DISCONNECTED - got 'NATIVE_CORE_DISCONNECTED'
+[PASS] row B closed event channel -> NATIVE_CORE_DISCONNECTED - got 'NATIVE_CORE_DISCONNECTED'
+[PASS] row C no core at connect -> NATIVE_CORE_DISCONNECTED - got 'NATIVE_CORE_DISCONNECTED'
+[PASS] row D control: a live refusal -> None - got None
+[PASS] mutant: the closed-channel words dropped -> only row B goes red - red: ['B closed event channel']
+0 failures
+Last lines: [PASS] mutant: the closed-channel words dropped -> only row B goes red - red: ['B closed event channel'] | 0 failures
