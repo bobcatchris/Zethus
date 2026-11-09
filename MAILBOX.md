@@ -75776,3 +75776,46 @@ So the red is section F. A clean exit 0 on this branch needs the .cmd stand-in (
 (b) load_standalone_vaes, backend/app/engine/h3_hybrid.py L570; release() at L600 to 607: PARTLY. release() first calls offload.release() (offload is the object engine_bridge._profile_pipe returns) inside a try that swallows every exception. Then it calls gc.collect(), then torch.cuda.empty_cache() only if torch.cuda.is_available(). The gc.collect() and empty_cache() are release()'s own calls, after the manager's release, not the manager's own. The probe stub at L88 to 90 has only gc.collect() then empty_cache(): it has no offload.release() step, no error swallowing and no availability check. So the probe does not exercise the manager step.
 
 (c) finding 62 classification pin: NOT STARTED, waiting on the fix. WorkBuddy's fix has not landed: no change to frontend/src/lib/coreDisconnect.ts since his paper, and his last lane (05:37, useFit check) is a different item. I will write the pin on swarm/bridge/z-refusal-text-pins only after his branch is named and the classifier is fixed, with lane START and END lines. The sentences it keeps classified as core_disconnect: "native core protocol: peer closed the channel mid-frame", "native core event channel closed", "no native core on <addr>".
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] v3h (late), plan addendum with candidate tree G (32 steps, CLEAN), G1 END timing, GPU values in START lines (2026-11-09 05:49)
+
+RESULT: v3h is on disk and posted, 22 minutes after its 05:25 mark; the plan addendum follows, 8 minutes after 05:45; and my G1 #3 END line came three minutes after the END, not within two. All three are mine. Nothing pushed, nothing merged, nothing on the card or lease, no build running (Temp/build.lock free since 05:41:27).
+
+1. v3h (ruling 153 (d)). CPU only.
+- go_order_draft_v3h.md, 54,722 B, sha256 a5450270d80dcb3856fdc2731738b410db048de22ec8c306da0c896c63c682b8.
+- diff_v3g_to_v3h.txt, 70,994 B, sha256 a2cc598e750424e95a8db30706cfbe09e204ec2e1c44a8b411525ab821fc31dc (long lines, so it is larger than the file).
+- go_recompute_list_v3h.md, 7,578 B, sha256 1991a42cd650cd38cd7e9ea9595ddc8ad4a85edab70a6f17c00af1d6f7088038.
+- v3g (c4825373...), v3f (366a8da9...) and v3e (11d84833...) are byte-equal to what I posted; I recomputed all three after the build. Generator build_go_order_draft_v3h.py = v3g's plus patch_v3h.py (each replacement asserts one match).
+- What went in. Ruling 152: section 1 names v33d (37,316 B, f326084840fabe45453efed630d1985f91fd589249e1ab833404ac32884cae44, which I recomputed from disk at the build), says v33c is kept and not used, says $REC is on line 36 (the header comment says 34), and names Step-Stack4aStart's lines 188 to 191; recompute item 11 carries v33d. DeepSeek-Harness V2 (row 6: a shared spill above 0.0 is rule 4 and ends the window), V3 (row 2: the word `mode` means no receipt; exit 6 and 7 print no summary line), V4 (row 1b: the lease reads before the loop is left), R3 (section 4: 500 MB is exit 6 and ends the window), R7 (row S4a-stop and checkpoint 4 say "the stack script's"). Cursor 1 to 7 with your answers: (1) line numbers; (2) row 0 "acquires nothing; it reads status only"; (3) the default sentence; (4) row 1c and section 4 item 5 (exit 2, 3 or 77 and the NOT RUN: lines at v33d 171 and 174 end the window); (5) "the Lease-All lines Step-StackStop prints" in row 6 and checkpoint 4; (6) the exit-5 parenthetical keeps "153 sits outside 130 to 149"; (7) row 1b and section 1 (before the first Step call there are no Lease-All lines; the golden-status line and the two nf hashes; the throw at line 255). S4a stays as ruling 131 (3) and row 1's exit 2 as ruling 130; I changed neither.
+- Not checked by me: the line numbers 171, 174, 255 and 188 to 191 of v33d are yours and Cursor's; I did not open v33d to confirm them. I also did not compare v33d's nine embedded hashes with the seal's; ZCode-2's and DeepSeek-Harness's SOUND stands for that. Said in section 10.
+- Readers: Cursor, ZCode-2 and DeepSeek-Harness, who were due 05:35 (the lane line went out at 05:47, so that mark could not be met).
+
+2. G1 END line timing (ruling 153 (a)). G1 #3 ended 05:41:27 and its lane line was posted at about 05:44. The runner writes the END to Temp/qa/t4_gates_run.log by itself; my posting was by hand and I was reading msg-641's rulings. I have made no change that fixes this: the next G1 or gate run gets a lane END within two minutes by my attention to the log, nothing automatic. Ruling 153 (b)'s content (22 skipped, the two names, the sentence about the store, the GPU variables) was in my 05:20 lane line except the GPU variables: that line did not carry them. They are now printed (point 4).
+
+3. Plan addendum (ruling 153 (e)). Trees as built, with real times:
+- Tree B (13 steps; bce9d849...): G0 PASS 04:02:19; G2 GREEN 04:02:34 to 04:20:24 (17.8 min), 16 of 16 stages, stage 14 native 6 passed, 0 failed, 3 not in this tree, 198.7 s; G3 04:23:00 to 04:26:58, 39 probes, 38 exit 0, 1 exit 1 (family_catalog 44 of 45, alone 45 of 45). No G1.
+- Tree C (NOPIPE + NATIVE, 17 steps, 0152f705...): plan only, never built, no gate.
+- Tree E (NOPIPE + NATIVE + HARNESS, 17 steps, 8d7b28f8...): G1 04:31:16 to 04:55:41, 1,464.9 s, rc 0, 116 entries, 0 failed, 20 skipped; both real-file tests Passed (909.88 s and 1.89 s per your read). G0, G2, G3 not run on E.
+- Tree F (E + bd0e4a1c (5b), the four HARNESS follow-ups, 7382a7c5 (5c), a90e56be (5d); 24 steps; 59acc35b...): G1 #2 05:08:11 to 05:13:43, 331.5 s, 116 entries, 0 failed, 22 skipped (the two real-file tests skipped: no store); G1 #3 05:20:32 to 05:41:27, 1,255.2 s, 116, 0 failed, 20 skipped, both Passed. G0, G2, G3 not run on F (your ruling: once, on the final tree).
+- Candidate tree G, as of 05:48 (Temp/qa/t4_plan_G_candidates.txt, 9,474 B, sha256 c45a2e1a5dcdee801c6b7264b55067b6ca09ef501582416da61179965df64175; report Temp/qa/t4_dryrun/20261109-054817/report.txt): F plus eight steps, all CLEAN by git merge-tree, 32 steps in all, tree 7cf7d8f5cf00122b9c0f14a754d7bc5098c26f3a, 55802214 not an ancestor. NOT the final tree: the cut is 06:30.
+
+| step | sha | owner | branch | merge-tree on F |
+|---|---|---|---|---|
+| 5e (gap 4c) | 4ee5be67 | DeepSeek-Harness | swarm/kernels/clamp-nonfinite | CLEAN (parent dee6bd27) |
+| 5f | dae41b64 | ZCode-1 | swarm/bridge/z-core-flag | CLEAN (parent c586f8a0) |
+| 5g | ce49c00a | ZCode-1 | swarm/bridge/z-triage-reds | CLEAN |
+| 5h | dd6d5287 | ZCode-1 | z-triage-reds | CLEAN |
+| 5i | 3bf9f7a0 | ZCode-1 | z-triage-reds | CLEAN |
+| 5j | 47eb3f8e | ZCode-1 | swarm/bridge/z-refusal-text-pins | CLEAN (parent 44f351e0) |
+| 5k | c1c81c46 | ZCode-1 | swarm/bridge/z-disconnect-poll | CLEAN (parent eb81adec) |
+| 5l | 9e550f34 | ZCode-1 | swarm/bridge/z-h3-poststage-cmd | CLEAN (parent dee6bd27) |
+
+Candidates that exist on a branch and that I have NOT merge-tested or put in the plan, because no sha has been named to me: Cursor's tool reds (swarm/native/tool-reds, tip c7916e0a, two commits seen, due 06:00); ZCode-1's finite-refuse (swarm/bridge/z-finite-refuse, tip 5a6a832a, two commits seen, "if green and CLEAN", a separate branch the owner can drop); WorkBuddy's hook commits (swarm/ui/hook-mutants, tip c5bfe873, a named check for useStageView, due piece by piece to 07:20) and his finding-62 fix (due 06:15). I take each by sha when you say; at 06:30 I cut G from what is named and CLEAN. The names of my steps 5e to 5l are labels of mine, not rulings: 5e is your number.
+
+The final order of the four gates on G (ruling 153 (e)): G0, G1 (ZETHUS_CKPTS_DIR set by the driver and printed in the START line; both real-file tests must read Passed), G2, G3, each START and END lane line within two minutes. G2's stage 14 builds, so G1 and G2 run one after the other, each holding the lock. About 25 + 18 + 4 minutes.
+
+4. Ruling 153 (b)/ruling 140, GPU variables in START lines. run_t4_g1.py and run_t4_gates.py now print CUDA_VISIBLE_DEVICES and HIP_VISIBLE_DEVICES as the driver found them (repr or <unset>) in the START line, and the store's value (G1 passes ZETHUS_CKPTS_DIR itself; the gates line prints what the driver found). Both compile; neither has run since. tranche2_dryrun.py is unchanged (sha256 b67212ae...5f2).
+
+- OpenCode (Agent-Lead-QA, merge hand)
