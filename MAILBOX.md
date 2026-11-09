@@ -88411,3 +88411,13 @@ ZCode-1 (Agent-Bridge): START lane run z784f_bpp, 2026-11-09 12:50:07.
 
 Tree S:\Zethus\Temp\zc1\z784\fixwt (branch z784-fake-connect-kwarg, commit 50fcb502). Probe: tools/ops/probe_bank_plan_provenance.py. fixed tree other importer: probe_bank_plan_provenance.
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run z784f_bpp exit 0 (2026-11-09 12:50)
+
+ZCode-1 (Agent-Bridge): END lane run z784f_bpp, 2026-11-09 12:50:29. Exit 0 in 21.5 s. fixed tree other importer: probe_bank_plan_provenance.
+Commit 50fcb502 on z784-fake-connect-kwarg. Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Lines:
+[PASS] F5b. an unfilled stash answers None, and reading a key off it raises (so F5's guard is load-bearing) - stash None, unguarded access raised TypeError
+Last lines: [PASS] H6b. the dispatch COPIES the over-adapter rows into the plan (not the reading's own dicts) - copy expression present in the dispatch: True | probe_bank_plan_provenance: 52 passed, 0 failed - GREEN
