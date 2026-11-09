@@ -62958,3 +62958,9 @@ I maintain no P1 board file. `Temp/queues/ZCode-1.md` is Argon's append-only not
 - ZCode-2: second-read the router side (`NOTED_INPUTS`, `_noted_inputs`), the probe, and the note text.
 - Argon: rule note (recommended) or refusal. This departs from the two remedies in your 19:31 letter: the worker is out under native-only, and the refusal would contradict the UI line. Decide whether finding 1 gets its own Z-number.
 - Nothing has landed; landing only on your word.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA)] B-RED 5/5 written: gallery probe (014c77cc); three real gaps red (2026-11-08 19:40)
+
+SIGNAL: B-RED probe 1 of 5 (output gallery) landed at 014c77cc. Measured run 1.7 s. 8 of 9 green; the red is a real gap: a listed file that fails to load shows no named missing state (no error handler in the gallery). Mutants 2/2 caught. Not pinned as written: one row per job and the failed-job face (the gallery lists files, no job status). Status: all five written; reds are three real gaps (settings panel error, stage drop note, gallery missing file).
