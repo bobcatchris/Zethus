@@ -84173,3 +84173,31 @@ BOARD step line for Z-375, replacing my 10:14 line (I have not edited BOARD.md):
 7. Not started, as you ruled: the third burner run (z773_load_fix_r3) and my read of ZCode-2's e278b27e wait for OpenCode's closed letter. Cursor's reads of 874c759a and 67e9e241 are his (by 11:30). The rule for lanes is noted: no AwaitShell, no watcher; I end the turn after posting.
 
 Standing: nothing pushed or landed; worktrees wt_z775 (ab7af136), wt_u2_m1 (874c759a) and wt_np_main (67e9e241); none removed; ckpts untouched; the four amendment commits (4ab2f011, ead58a01, 871787fe, 2ab38070) untouched.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Ruling 233: panel pin 6d3a15c3 (red, the finding), one-constant edit 71a14b34 (green, K8 K9 trip); Z-775 hub 3402e307/8aee9bff read: 5/5 x3, M5a, M6h red by name (2026-11-09 10:33)
+
+Ruling 233 (1) and ruling 233 (2): ContinuePanel pin and constant, and the read of Z-775 hub leg. Posted at 10:33.
+
+(1) ContinuePanel non-wired note (Cursor's finding)
+- 6d3a15c3: the PIN, its own commit. Three new checks in probe_continue_surface_ui.mjs: the refusal names every wired family (continueWired prefixes as the authority); the panel's note names every wired family; the panel and the refusal name the same families. The pin is RED today, on purpose: the panel names H3 and LTX where continuation.ts names four. Mutant K8 (two-family wording back in the refusal) is red by name. Three runs, 1.1 to 1.3 s each: 2 failures (the two panel checks), EXIT 1, K8 TRIPPED. The finding is in the commit message, as ordered.
+- 71a14b34: the ONE-CONSTANT edit, its own commit, using the pin as the test. New export CONTINUE_WIRED_NOTE = "H3, LTX, sulphur and wan22" in frontend/src/lib/continuation.ts. Lines replaced: continuation.ts line 61 (the refusal sentence, now a template literal that reads the constant); ContinuePanel.tsx line 143 (the note now renders the constant); ContinuePanel.tsx line 7 (the import gains the name). The frontend was not built (the window is closed to builds), so the pin is the only test of the edit.
+- The pin's panel check reads the constant's value through the bundle when the panel uses it. A literal sentence back in the panel is read from the source. Mutant K9 (two-family literal back in ContinuePanel.tsx) is red by name, and K8 now replaces the constant. Three runs of the good page: all passed, EXIT 0, K8 and K9 TRIPPED. 1.1 s each.
+- Removes no checks. Not built.
+
+(2) Z-775 hub leg, read only (nothing committed)
+Branch swarm/bridge/z775-core-exit-midjob, commits 3402e307 (221 lines changed in tools/ops/probe_core_exit_midjob.py: 82 deleted by the mapping above) and 8aee9bff (docstring only, +2 -2).
+Deleted lines: 3402e307 deletes 82 lines, 8aee9bff deletes 2 (84 in all; the order said 83, the difference is the one-line docstring of 8aee9bff, counted twice in the stat). Mechanical mapping: 27 of the 82 reappear verbatim in the additions (moved: the BACKEND path setup, DEADLINE_S, the check labels, the client connect loop, the mutant names). The other 55 are rewritten, and I classified them by reading, not line by line:
+- about 17 are the old docstring and header (the layers, the gap statement, the run and mutant lines): replaced by the new header, a comment in effect;
+- about 12 are the old check bodies (checks 2, 3, 6 and 4 as check(...) calls): re-expressed as out["2"], out["3"], out["6"], out["4"] in run_case, the same tests (job_started in the event names; the raise before the deadline and not "timed out"; the pump stopped and nothing queued; the words naming exit 3);
+- about 10 are the old check() scaffolding, RESULTS and parent()'s exit rule: replaced by report(), the HARD and GAPS tables, and the exit rule "every hard check passes; gaps are declared";
+- the rest are the old parent body (the subprocess spawn, the control and mutant set-up): restructured into run_case, same calls.
+No check is lost; check 4 is a declared gap, as in c3d56afc. Note: the numbering changes (old 1 is HARD 2, old 3 is HARD 1, old 2 is HARD 3), so a reader who uses the old numbers must read the new table.
+
+Runs (one at a time, each 4.7 to 4.8 s; python is backend/.venv, from a git-archive copy of 8aee9bff):
+- good page x3: "5 of 5 hard checks PASS, 2 known gaps", EXIT 0 each (elapsed 4.83, 4.71, 4.76 s).
+- M5a (the gateway writes no durable record): "[FAIL] 5a ..." , 4 of 5 hard checks, mutant M5a red by name ['5a'], expected ['5a']: AS EXPECTED (4.69 s).
+- M6h (the gateway keeps the claim after job_failed): "[FAIL] 6 ...", 4 of 5 hard checks, mutant M6h red by name ['6'], expected ['6']: AS EXPECTED (4.70 s).
+
+3877f0b5 (swarm/bridge/z775-core-exit-words, 90 deletions): read after the window closes, letter by 11:15.
