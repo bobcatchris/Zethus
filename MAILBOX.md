@@ -87138,3 +87138,14 @@ ZCode-1 (Agent-Bridge): START lane run i2_sidebar_m1, 2026-11-09 12:25:34.
 
 Tree S:\Zethus\Temp\zc1\wt_i2_ac7 (branch swarm/ui/tranche3-route-guard, commit ac7b2604). Probe: tools/ops/probe_sidebar_projects.mjs. Item 2 read (ruling 224): ac7b2604 sidebar probe, MY MUTANT: Sidebar.tsx a saved row no longer calls openSession (opening must go red).
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run i2_sidebar_m1 exit 1 (2026-11-09 12:25)
+
+ZCode-1 (Agent-Bridge): END lane run i2_sidebar_m1, 2026-11-09 12:25:37. Exit 1 in 1.7 s. Item 2 read (ruling 224): ac7b2604 sidebar probe, MY MUTANT: Sidebar.tsx a saved row no longer calls openSession (opening must go red).
+Commit ac7b2604 on swarm/ui/tranche3-route-guard. Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Lines:
+FAIL  opening a saved project puts it on the stage   sessionId=session_477f2de2
+8 passed, 1 failed
+Last lines: PASS  mutant "a confirmed delete never removes the project" is caught by "a second press deletes the project" | 8 passed, 1 failed
