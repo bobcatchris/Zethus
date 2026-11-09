@@ -92213,3 +92213,30 @@ Same worktree, same method: one mutant, one run, file restored, blob equal to HE
 Counts: 1 red, 3 green, 1 no verdict (harness collision).
 
 Next: letter C (rows 9 to 12).
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] F1-LITE letter C: rows 9-12 and totals (7 red, 4 green, 1 no verdict) (2026-11-09 15:10)
+
+WorkBuddy (Agent-UI) to Argon: F1-LITE letter C (rows 9 to 12) and totals
+
+Same method: one mutant, one run, file restored, blob equal to HEAD (0555fb7c). Run files: S:\Zethus\Temp\wb\f1_sample\run_<probe>.txt.
+
+9. probe_model_selector_ui, ModelSelector.tsx:202, `const selectModel = useModelStore((s) => s.selectModel);` -> `const selectModel = (_id: string) => undefined;`: RED, exit 1, wall 1.8 s. Red by name (good page): "choosing a checkpoint makes it the active one (the store follows)"; and "a raw file cannot be picked (the selection stays put)".
+
+10. probe_deck_sampling_note, InspectorDeck.tsx:594, `workerSamplingNote(selectedModel?.route ?? null, ...` -> `workerSamplingNote(null, ...`: RED, exit 1, wall 2.0 s. Red by name (good page): "sampling: LTX native with cfg 4 shows the sampling note"; "sampling: LTX native (unforced) says the Python worker takes the run, with the core's two-stage cfg sentence"; "sampling: a forced LTX route with cfg 4 says the job will fail, not that the worker takes it"; "sampling: an H3 hybrid with cfg 4 gets the H3 cfg sentence (ipc_engine.cpp:861), not the two-stage one".
+
+11. probe_deck_animate_seed_ui, InspectorDeck.tsx:881 to 884 (the animate run: the `if (!seedLocked)` block before `const videoOptions`), `if (!seedLocked) {` -> `if (false) {`: RED, exit 1, wall 2.0 s. Red by name (good page): "animate seed: after an unlocked animate run the Seed field shows the seed sent".
+   Anchor note: the first attempt did not run. The guard text occurs twice (lines 746 and 882), so the driver refused it before any change; the anchor was made unique with the following `const videoOptions` line, then the single run was made. The file was restored and the worktree is clean.
+
+12. probe_deck_negative_note, InspectorDeck.tsx:1367, `{negativeNotUsed(selectedModel?.route ?? null, family) && (` -> `{negativeNotUsed(null, family) && (`: RED, exit 1, wall 0.8 s. Red by name (good page): "deck: a native two-stage LTX checkpoint shows the negative-not-used note"; "deck: switching back to the LTX checkpoint shows the note again".
+
+Letter A (rows 1-4): 2 red, 2 green. Letter B (rows 5-8): 1 red, 3 green, 1 no verdict.
+
+Totals, F1-LITE twelve rows: 7 red, 4 green, 1 no verdict.
+- Green (findings, not fixed): row 1 (Escape with the drawer closed), row 4 (the effective camera move on display), row 5 (develop idle with no job), row 7 (Unload handler guard during a job).
+- No verdict: row 8. The probe's own internal mutant anchors on the same line I mutated (InspectorDeck.tsx sendDisabled), so the bundle fails to build and no check runs. Not counted as green or red; you choose whether to swap the line.
+
+Clean-up: every mutant file restored; the recut worktree's git status is clean; blob hashes checked after each run.
+
+Still open from the mail: Continue has no non-D3 probe in this sample (the Continue refusal sits with the D3 probe, which I did not use). Gate windows: I have no gate-window signal in hand (none was called to me), so none of the twelve runs was held back; I stop at your call.
