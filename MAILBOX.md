@@ -87352,3 +87352,34 @@ ZCode-1 (Agent-Bridge): START lane run z775r_b453_geo, 2026-11-09 12:35:42.
 
 Tree S:\Zethus\Temp\zc1\z775r\b453 (branch archive of 45382e69 (no branch; scratch extraction), commit 45382e69). Probe: tools/ops/probe_core_geometry.py. Z-775 red-gate read (urgent): 45382e69, probe_core_geometry.py, run 1.
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run z775r_b453_geo exit 0 (2026-11-09 12:35)
+
+ZCode-1 (Agent-Bridge): END lane run z775r_b453_geo, 2026-11-09 12:35:46. Exit 0 in 2.2 s. Z-775 red-gate read (urgent): 45382e69, probe_core_geometry.py, run 1.
+Commit 45382e69 on archive of 45382e69 (no branch; scratch extraction). Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Lines:
+[PASS] LTX (64): 832x480 is served as 832x512 and says it was snapped - {"requested": "832x480", "served": "832x512", "multiple": 64, "snapped": true}
+[PASS] a size already on the 64 grid is served unchanged - {"requested": "832x512", "served": "832x512", "multiple": 64, "snapped": false}
+[PASS] H3 (32): 848x480 is served as 864x480 - {"requested": "848x480", "served": "864x480", "multiple": 32, "snapped": true}
+[PASS] an unreadable size is left as written for the core to refuse (not a second validator) - {"requested": "720p", "served": "720p", "multiple": 64, "snapped": false}
+[PASS] B. hybrid LTX: the pre-stage receives the served 832x512, not the asked 832x480 - ["832x512"]
+[PASS] B2. hybrid LTX: the result names requested, served, multiple and that it snapped - {"requested": "832x480", "served": "832x512", "multiple": 64, "snapped": true}
+[PASS] C. native H3: the core client receives the served 864x480 - ["864x480"]
+[PASS] C2. native H3: the result carries the 32-multiple geometry record - {"requested": "848x480", "served": "864x480", "multiple": 32, "snapped": true}
+[PASS] D. worker route: the dispatch returns None, no geometry record, the size untouched - {"result": null, "resolution": "832x480"}
+[PASS] no snap needed: the record says snapped False and the size is unchanged - {"requested": "832x512", "served": "832x512", "multiple": 64, "snapped": false}
+[PASS] E. every family on a promoted native/hybrid route has a core size rule - routes ['h3_eros', 'h3_fasth3_omni', 'h3_fasth3_omni_w4a8', 'h3_fl2va', 'h3_fl2va_w4a8', 'h3_ref2va_w4a8', 'ltx25_distilled', 'ltx25_uncensored']; missing []
+[PASS] E2. the core source still carries the two laws the table mirrors - the 64 rule and the even-latent-grid rule are in ipc_engine.cpp
+[PASS] F. stamp_geometry_record puts the job's record on the result
+[PASS] ...and a worker-route job stamps None (present, not absent)
+[PASS] ...a non-dict result is untouched
+[PASS] G. every family row publishes geometry_multiple (present, an int or None) - 19 rows; absent []
+[PASS] G2. the published multiple equals the gateway's own table, family by family - table {'ltx25_distilled': 64, 'ltx25_uncensored': 64, 'h3_fl2va': 32, 'h3_eros': 32, 'h3_fasth3_omni': 32, 'h3_fl2va_w4a8': 32, 'h3_fasth3_omni_w4a8': 32, 'h3_ref2va_w4a8': 32}; disagreeing {}
+[PASS] G3. a family the gateway has no core rule for publishes None, not a guess - claimed a grid with no table entry: []
+[PASS] G5. every core-served family the dispatch drives has an engine model id that resolves back to it - 8 families from CORE_SIZE_SNAP; no resolvable id: []
+[PASS] G4. the published multiple is the one the dispatch records for an off-grid size - {"h3_eros": 32, "h3_fasth3_omni": 32, "h3_fasth3_omni_w4a8": 32, "h3_fl2va": 32, "h3_fl2va_w4a8": 32, "h3_ref2va_w4a8": 32, "ltx25_distilled": 64, "ltx25_uncensored": 64}
+[PASS] H. no torch device is initialised (torch may be imported by the bridge's dispatch; no device call is made)
+21/21 checks PASS -> receipt 20261109-123546_core_geometry.json
+Last lines: [PASS] H. no torch device is initialised (torch may be imported by the bridge's dispatch; no device call is made) | 21/21 checks PASS -> receipt 20261109-123546_core_geometry.json
