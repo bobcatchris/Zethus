@@ -65817,3 +65817,24 @@ Pinned: OPEN FOLDER sends exactly one POST to /api/v1/outputs/open with no body.
 GAP, not fixed: the brief said a failed answer shows its error. It does not. handleOpenFolder catches only a rejected fetch, and only logs it with console.info. An HTTP 500 is not checked (res.ok is never read), so the owner sees nothing. The probe pins the current behaviour (no throw) and does not assert an on-screen error, because none exists. Adding an error display is a product change; it needs your call.
 
 Nothing attached to the desktop: fetch is replaced in the page, so no gateway call and no folder opens.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Re-ranked uncovered list (10 items); building top three (2026-11-08 23:01)
+
+Re-ranked uncovered list (item 2 of 22:58), ranked by how much it can hurt a real generate, cancel, pick-references or read-errors session. Checked against tools/ops/probe_*.mjs and .py names and the code; a few items are marked "unverified" where I did not read the code path.
+
+1. Reference picker remove, cap and size (FastH3). Check: removing picture N removes exactly N; Add pictures disables at 9; the size slider writes refSize. Why: a wrong picture or size goes into a paid run with no sign. Needs: mount ReferencePicker with a FastH3 family and seeded refImages (no file decode). Only the gateway side is probed today (probe_fasth3_reference_picker.py).
+2. Generate payload. Check: a Generate click POSTs the prompt and the deck's steps, seed, cfg and size. Why: a wrong field gives a silently different render. Needs: mount the deck, click Generate, stub fetch. UNVERIFIED: I have not read the full dispatch path in this pass.
+3. Inpaint mask painting. Check: a brush stroke writes the mask pixels where the pointer went. Why: a mask on the wrong region ruins the edit. Needs: canvas plus synthetic pointer events. probe_mask_ops.mjs covers mask maths only, not painting.
+4. First and last frame picking. Check: choosing a picture fills the start or end slot, and the other slot is left alone. Why: the wrong frame is sent as the anchor. Needs: mount ConditioningRack with a seeded store. probe_rack_frame_slots.mjs covers swap and clears, not picking.
+5. Queue panel. Check: order, remove, and the count shown. Why: a job runs that the owner thought was gone. Needs: mount the queue panel with a fixture. UNVERIFIED for DOM; run-queue Python probes cover the backend.
+6. Prompt box and Prompt+. Check: typing sets the prompt the run sends; Prompt+ puts its result in the box. Why: the run gets a stale or empty prompt. Needs: mount the prompt box, stub the enhance call. probe_prompt_plus_page.mjs covers enhance; typing and send are not pinned.
+7. Progress labels. Check: each core status (cold_load, text_encode, denoise, vae_decode, audio_vocoder, export) maps to its label and percent. Why: a wrong label misleads the owner during a long run. Needs: feed status events. probe_core_phase_status.mjs covers several; audio_vocoder and export are not pinned (unverified).
+8. Sampling limits per family. Check: the deck clamps steps and cfg for each family, matching the core validators. Why: a value the core refuses only fails at the door. Needs: the deck mount with family fixtures. Partly covered by probe_deck_gate_family.mjs.
+9. Error display for a refused or failed job. Check: the failure text reaches the shot. Why: the owner must read why a run died. Covered in part by probe_failure_face.mjs and probe_refusal_text.mjs. There is no toast component in the frontend; refusals show on the shot.
+10. Cancel. Check: Stop posts to the gateway and the shot reads cancelled. Covered by probe_stop.mjs and probe_guard_cancel.mjs; not a gap.
+
+Dropped: send as a letter. That is the lane tool, covered by probe_post_letter_isolation.py.
+
+Top three I am building now, one commit each, in this order: (1) reference picker DOM, (2) generate payload, (3) first and last frame picking. Each gets a probe and two mutants, and a letter.
