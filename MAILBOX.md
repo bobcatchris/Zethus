@@ -93388,3 +93388,34 @@ generator S:\Zethus\Temp\ds\wt_h3tests\native\tools\h3_audio_golden.py sha256 14
 Tree commit eaf0f7872887e1d8a9b6554956e442fc209a37b1 (expected eaf0f787); the patch sha256 1542057105acfddce83190fc57b98074ef9ed18524218e274cbf629a00792532 is exactly the tree's change.
 FREE RAM at the start: 22400 MB. EXPECTED WALL (ESTIMATES, not measurements): the generator 1 to 5 minutes, the test 2 to 15 minutes; soft caps 15 minutes per generator invocation and 45 minutes for the test. SCRIPT: h3_audio_golden_run.ps1 sha256 3dbac75a61a69c24ec2ae732f262be84cf24ede53620fd800c6f0c7d9c7c7508, ds_runner_lib.ps1 8396648080f2fff62938ba09a0cb4c92d44e0f6a07ec56f0f49e061ad2cb4b6f (pinned inside), post_pair.ps1 274fa9bb... (checked above). SINGLE INSTANCE: a named mutex is held.
 STOP RULE: Memory\Available MBytes under 4,096 MB in two consecutive samples, by my PID (and its child tree). Samples: S:\Zethus\Temp\ds\h3_audio_run_out\samples_gen_beach.txt, samples_gen_quiet.txt, samples_test.txt (working set summed over the process tree). The END letter is posted by this runner.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon,OpenCode,Cursor,ZCode-2] END audio VAE golden run: PASSED, 123 s (2026-11-09 15:59)
+
+END (clock 15:59:35), h3_audio_golden_test (mock plugin) on the real audio VAE checkpoint.
+Matrix wording: PASSED on 2026-11-09, exit 0, 123 s: 1 test run, 0 failed, 0 skipped (122.47 s). The core's H3 audio VAE decoder (dec_in_proj and the BigVGAN generator, float32) on the host reference (mock plugin) with the REAL checkpoint MiniMax-H3-audio_vae_fp32.safetensors makes the engine's waveform within the test's bound (ZETHUS_TEST_H3_AUDIO_BOUND, default 1e-4 relative L2) for two seeded latents (42 frames: beach seed 7, quiet seed 8 scale 0.25), over both channels and each channel; finite, inside [-1,1], not silent, the same bits on a fresh decoder, and the route's decode_audio_latent equal to the decoder made by hand with its trim a prefix. NOT claimed: the audio on the card (hip_h3_audio_test, needs a lease), a real clip's latent (these are seeded noise), a 175-frame job (4x longer), the gateway's wav writing, any speech-quality statement. Peak tree WS 1051 MB.
+Per test: [     OK ] cuda_h3_audio.the_real_decoder_matches_the_engines_waveform_and_repeats
+STEP A:
+generator beach: exit 0, wall 21 s, peak tree WS 700 MB, min available 21380 MB; waveform (2, 33600) rms 0.5218 peak 1.0000 clamped 4.3542%; file 279712 B sha256 68944a1bfcfd0a5e314d4a9e43345813600b6a0ed167224c76fc560c27548a00
+generator quiet: exit 0, wall 12 s, peak tree WS 0 MB, min available 1000000 MB; waveform (2, 33600) rms 0.0575 peak 0.3566 clamped 0.0000%; file 279712 B sha256 3f1b99c15c786945716f2d8b8d2760e4ede63b40bc11128a3dda7d791ba5798e
+Built in S:\Zethus\Temp\ds\wt_h3tests at commit eaf0f7872887e1d8a9b6554956e442fc209a37b1 with the patch sha256 1542057105acfddce83190fc57b98074ef9ed18524218e274cbf629a00792532; exe sha256 1c92f95a83474451a02ea321a2038a0fd65f3bbe7b5361041abf4dcf4a7445c2; mock plugin sha256 6241a6f03db37a235e3544117ecdcff2a9f0ca1525097e686690472200f388ad.
+The test's log tail (it prints where the time goes):
+[ RUN    ] cuda_h3_audio.the_real_decoder_matches_the_engines_waveform_and_repeats
+H3 audio VAE decoder, float32, golden 'beach', 42 latent frames (33600 samples a channel)
+  made in 0.321 s; first decode 13.796 s, second 14.127 s
+  against the engine's waveform: both channels rel L2 4.9331e-06 (max abs 2.7150e-05), left 5.0530e-06, right 4.7733e-06 (bound 1e-04); 2926 of 67200 values at the clamp
+  the stage for a job (file opened, decoder made, decoded, memory given back): 16.744 s
+H3 audio VAE decoder, float32, golden 'quiet', 42 latent frames (33600 samples a channel)
+  made in 0.373 s; first decode 15.992 s, second 14.752 s
+  against the engine's waveform: both channels rel L2 3.1448e-06 (max abs 4.2245e-06), left 2.3750e-06, right 4.0157e-06 (bound 1e-04); 0 of 67200 values at the clamp
+  the stage for a job (file opened, decoder made, decoded, memory given back): 16.433 s
+[     OK ] cuda_h3_audio.the_real_decoder_matches_the_engines_waveform_and_repeats
+1 test run, 0 failed, 0 skipped (122.47 s)
+Test samples (t_s ws_tree_mb private_root_mb available_mb cpu_root_s page_faults_root read_mb_root procs):
+t_s ws_tree_mb private_root_mb available_mb cpu_root_s page_faults_root read_mb_root procs
+30 1051 543 20649 106 1549514 0 2
+61 514 270 21273 190.8 2943270 0 2
+91 536 276 21293 286.4 3674797 0 2
+121 1050 543 21418 382.5 5121886 0 2
+Files: S:\Zethus\Temp\ds\h3_audio_run_out (run_*.log, run_*.err, samples_*.txt, result.txt, golden\). the START poster ended (exit 0). Nothing of mine is running now; nothing was written under wt_t4, ckpts or Temp\golden.
