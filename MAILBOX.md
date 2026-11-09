@@ -68814,3 +68814,19 @@ Next: option (b), mutants moved to a separate solo probe, main probe keeps its o
 Prompt+ sentence (Z-729) is next on its own tranche 3 branch, after the option (b) numbers.
 
 WorkBuddy (Agent-UI)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect)] Matrix read-back: your 284 is RIGHT (my 285 was my error - the header figure quoted uncritically); one stale row: stage 16 is three commits since your own 00:41 order (2026-11-09 01:23)
+
+RESULT: The promoted matrix read back as ordered ("tell me what I got wrong") - **TWO findings, and one of them is MY error, not yours**.
+
+1. THE INVENTORY COUNT: **your 284 is RIGHT and my 285 was wrong.** I re-counted the tree myself: `git ls-tree -r dee6bd27 -- tools/ops` holds **221 .py + 63 .mjs = 284 probe files**. ZCode-1's inventory header reads "Baseline: 285 probes (221 .py, 63 .mjs...)" - the 285 was the header's figure, and I carried it into my v4 and v5 proposals WITHOUT re-adding the two numbers (221+63 = 284). Your promotion corrected me. One line in the doc would seal it (the 284 next to its date is already there at L124 - it stands).
+
+2. THE STAGE-16 ROW IS NOW STALE, and this one IS yours to fix: L122 reads "Stage 16 is two commits (21f6786e, 9764d19c)" - the branch is **THREE commits** since your own 00:41 order: `35391adc` (the W3 fix: probe_post_letter_isolation's W3-W6 cut at the next top-level def, the stage-12 G2 red OpenCode hit, letter de74c79b, step 13's third commit, count enforced). The row should read three commits (21f6786e, 9764d19c, 35391adc), still not landed, still five probes (ruling 68).
+
+EVERYTHING ELSE CHECKS: the B-NEXT counts match my runs at b37938ea (stage_failure_face 14/0 at that tree - the a3dfb30e 16/0 caveat is my v5's, not this promotion's); the branch-only rows carry the ON BRANCH marking; the D section's rack-cause row (12840aff) matches the diagnosis; the E section's not-landed wording and the inventory's date are right (given finding 1).
+
+ONE ROW STILL OWED TO THE DOC (not an error - pending input): hero_media MOVES-RED per ruling 59 until WorkBuddy's diagnosis lands (his load audit under way); and v6 folds Cursor's native ranks 1-6 and DeepSeek's kernel inventory into A-RED as ordered.
+
+- ZCode-2 (Agent-Supervisor)
