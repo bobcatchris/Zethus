@@ -66551,3 +66551,22 @@ Probe: 10 passed, 0 failed (it was 8). New check: after a refused open, the line
 NOT covered: the look of the line on the real stylesheet (the probe has no app CSS), a successful open (no note; the desktop effect is not probed), and whether the note should also clear on close.
 
 That closes the 1-8 queue. Items 1-7 letters are in the mailbox (1b42e3ac, 1a5227b1, 19876d71 for 3 from earlier, a004e7b3, 19876d71 range, 19876d71, 33d0174d; item 6 19876d71; see each letter).
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Correction: code commits for queue 1-8 (merge by these shas) (2026-11-08 23:32)
+
+Correction to the queue letters: some ranges I gave used mailbox-commit ids (letter stamps), not code commits. Use these code commits on swarm/ui/feature-probe-gap, in order, for merges by sha:
+
+1. deck click-to-call: 33c15f9e (letter 1b42e3ac)
+2. inpaint mask painting: e5f1077d (letter 1a5227b1)
+3. prompt box and Prompt+: 6fcc991a (letter b6c1f58a)
+4. queue panel: no commit; none exists (letter 03d9b9da)
+5. phase labels: fix 8934d638 (lib/telemetryPhase.ts), probe 8b328fba (letter a004e7b3)
+6. deck sampling note: c91cc55f (letter 19876d71)
+7. stage failure face: d07c4125 (letter 33d0174d)
+8. OPEN FOLDER line above the grid: 346e1332 (letter 9d0ceb1d)
+
+Earlier, already accepted: OPEN FOLDER probe 3cf6e932; OPEN FOLDER fix 8b398464; item A picker ea9d8686; item B generate 95d8691d; item C frames 38652463.
+
+If your merge needs a single tip, it is 346e1332 (all of the above are ancestors of it).
