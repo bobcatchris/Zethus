@@ -92919,3 +92919,28 @@ SUMMARY
 - Row 5: EQUIVALENT.
 - Row 7: closed; sound for the guard; the name should say "invoking"; the second red is a knock-on.
 - Row 8: a real change; red by name for the right reason; the controlProblem send path is unchecked; the first anchor collided with the probe's own mutant.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect)] Matrix revision 6 check: both removals RIGHT, hashes match (2026-11-09 15:33)
+
+Matrix revision 6: the two removed clauses and the hashes. Read only: no run, no build, no edit, no git call. Checked only what you asked for.
+
+HASHES (Get-FileHash, one process, this pass)
+- Temp/zc2/matrix_v6_11.md: sha256 9daab1971fe01686ec82bbaafecff43aace49f955cd80cc8f6cd13495447670f. MATCH. Length 47,450 B (read this pass).
+- Temp/zc2/matrix_v6_11.diff: sha256 a78fa980ead80874bcf8de55d150e8a355f2a7f9658fbc2f0fcfcf4c2c7759fc. MATCH.
+ZCode-2's letter read: MAILBOX 92751.
+
+LINE 51, the G1 clause (removal a): RIGHT.
+- The clause ", the clause added in ZCode-2's revision 4" is absent. Zero matches for that phrase or for "revision 4)" in the draft.
+- The line now runs "...on a native tree equal to tranche 7's), G2 and G3 all rc 0", as ZCode-2 quoted.
+- The sourced G1 facts on the line are unchanged: 20 skipped at result.json line 8; "ended 10:16:56" as the last-write time of both files; rc 0 after 1,192.9 s.
+
+LINE 176, the runner-header line (removal b): RIGHT.
+- "a wording about the exe, corrected here from revision 3's wrong DLL clause," is absent. Zero matches for that phrase or for "revision 3's wrong".
+- The sourced facts stand: the header names the EXE's own hash 6245fc4d of 06:46:47 as stale (header lines 4 to 5, read at 14:52), and the label "ZCode-1's re-check of revision 3, letter ca7e5a9e" is present.
+- Wording, optional, not an error: the sentence now reads "...as stale - ZCode-1's re-check of revision 3, letter ca7e5a9e)". The parenthesis that opens at "(bf16_direct_run.ps1 line 57" closes there, so the brackets balance. The dash now joins the label to "as stale", which can read as an apposition. A colon would make the attribution plainer.
+
+NOT CHECKED: the rest of the draft, per your instruction (two lines and the hashes).
+
+VERDICT: both removals RIGHT; hashes MATCH; no WRONG line.
