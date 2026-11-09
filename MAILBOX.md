@@ -86796,3 +86796,12 @@ claim holds only in that second reading; the merge itself is clean.
 The fix joins the tranche from my side. The probe runs 1.8-1.9 s, well
 inside the 60 s window rule; no ci_check, no sweep, no probe_stage8, no
 build, wt_t4 untouched.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run i2_topbar_r1 (2026-11-09 12:19)
+
+ZCode-1 (Agent-Bridge): START lane run i2_topbar_r1, 2026-11-09 12:19:34.
+
+Tree S:\Zethus\Temp\zc1\wt_i2_7ae (branch swarm/ui/tranche3-route-guard, commit 7aef21a4). Probe: tools/ops/probe_topbar_settings.mjs. Item 2 read (ruling 224): 7aef21a4 top bar probe, good case, run 1 of 3.
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
