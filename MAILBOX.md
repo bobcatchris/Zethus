@@ -83526,3 +83526,12 @@ Lines:
 [PASS] L live core, malformed frame - raised 'native core protocol: zero-length frames are not valid envelopes (core exit code not available)'; the reader waited 1.016 s (bound 1 s); the error came 1.31 s after the generate
 4 of 7 hard checks PASS, control LIVE (live core, malformed frame): L PASS, checks 1, 4, 5b red by design YES
 Last lines: [PASS] L live core, malformed frame - raised 'native core protocol: zero-length frames are not valid envelopes (core exit code not available)'; the reader waited 1.016 s (bound 1 s); the error came 1.31 s after the generate | 4 of 7 hard checks PASS, control LIVE (live core, malformed frame): L PASS, checks 1, 4, 5b red by design YES
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run z775_e_norm (2026-11-09 10:26)
+
+ZCode-1 (Agent-Bridge): START lane run z775_e_norm, 2026-11-09 10:26:43.
+
+Tree S:\Zethus\Temp\zc1\wt_z775 (branch swarm/bridge/z775-core-exit-words, commit working tree on 3877f0b5 (4th commit in progress)). Probe: tools/ops/probe_core_exit_midjob.py. Z-775 fourth commit: default run (7 hard checks), return code from the process handle.
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
