@@ -81002,3 +81002,12 @@ Lines:
 11/12 checks PASS
 1 FAILED:
 Last lines: 1 FAILED: |   - F the H3 result spreads the record once (text pin: the one part no runtime check reaches)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run p23c_mut_rem (2026-11-09 08:54)
+
+ZCode-1 (Agent-Bridge): START lane run p23c_mut_rem, 2026-11-09 08:54:32.
+
+Tree S:\Zethus\Temp\zc1\wt_p23 (branch swarm/bridge/fasth3-pins-2-3, commit 40ec7e3b). Probe: tools/ops/probe_fasth3_removal_receipt.py. p23c MUTANT (re-run on the new commit): the count in _reference_record forced to 0; expect FAILED on A and F.
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
