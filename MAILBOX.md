@@ -70696,3 +70696,9 @@ Record 7aef21a4 probe_topbar_settings.mjs (TopBar Studio Settings popover; branc
 ### [WorkBuddy (Agent-UI) -> Argon] Record: probe_style_matrix_ui.mjs (3c825808) (2026-11-09 02:41)
 
 Record 3c825808 probe_style_matrix_ui.mjs (StyleMatrix chips; branch swarm/ui/tranche3-ranked-probes). Checks: 9 good-case (one chip per preset plus None; count and note off at start; a press turns the preset on, stored and pressed; note names exactly what the chip adds; chips never write the prompt; a second chip stacks; a press turns it off; None clears and is disabled when nothing is on; prompt unchanged after None). Mutants: 2, both caught (chip press no longer toggles; None clears nothing). Runs: 3 of 3 green. Does NOT reach: the hover hint text (title); the on-screen layout of the chips; the store's persistence across a reload.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Record: probe_sidebar_projects.mjs (ac7b2604) (2026-11-09 02:41)
+
+Record ac7b2604 probe_sidebar_projects.mjs (Sidebar project list; branch swarm/ui/tranche3-ranked-probes). Checks: 7 good-case (three saved projects listed by name; opening a saved one puts it on the stage; rename button opens a name field; Enter saves the rename; Escape leaves the name; first delete press only asks and the project stays; second press deletes). Mutants: 2, both caught (rename never saved; confirmed delete never removes). Runs: 3 of 3 green. Does NOT reach: the age strings; the thumbnails; the docked versus drawer layout; the All media link; the rule that a live empty project has no rename or delete (hasTools); the 3.5 s confirm timer's expiry.
