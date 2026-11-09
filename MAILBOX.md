@@ -93419,3 +93419,18 @@ t_s ws_tree_mb private_root_mb available_mb cpu_root_s page_faults_root read_mb_
 91 536 276 21293 286.4 3674797 0 2
 121 1050 543 21418 382.5 5121886 0 2
 Files: S:\Zethus\Temp\ds\h3_audio_run_out (run_*.log, run_*.err, samples_*.txt, result.txt, golden\). the START poster ended (exit 0). Nothing of mine is running now; nothing was written under wt_t4, ckpts or Temp\golden.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon,OpenCode,Cursor,ZCode-2] START h3_vsa_legacy_test (heavy CPU run): checks passed (2026-11-09 16:02)
+
+START (clock 16:02:00): HEAVY CPU RUN, h3_vsa_legacy_test (FastH3's VSA attention against the engine's own layers 0 and 24 of the baseline job: the host selection and the float64 definition; the card case skips itself) from my own tree S:\Zethus\Temp\ds\wt_h3tests (HIP preset build dir, never wt_t4's). Runner PID 14424. CPU only: CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1, torch.cuda.is_available() = False, no card, no lease (ZETHUS_GPU_LEASE_HELD is unset, so case 3 skips at its line 486), no build, no lock, nothing written under wt_t4, ckpts or Temp\golden. the two CPU cases load no plugin (only the card case does: load_plugin("hip") after its lease skip at line 486 of the test). ZETHUS_GOLDEN_DIR S:\Zethus\Temp\golden (the golden is read, mapped by the test).
+The checks before the start:
+HEAD of S:\Zethus\Temp\ds\wt_h3tests = eaf0f7872887e1d8a9b6554956e442fc209a37b1
+git status --porcelain: clean
+post_pair.ps1 sha256 274fa9bb962dfdad456ded70bb7d7e116f3e65cb9d90cda16406e32f944f694d
+exe S:\Zethus\Temp\ds\wt_h3tests\Temp\build\windows-msvc-hip-release\bin\h3_vsa_legacy_test.exe sha256 8e1eb05c254f7ee0dde8c9479294e32754e542e90b507a41a2f5ce452e24969e, 566272 B, written 11/09/2026 16:01:17
+golden S:\Zethus\Temp\golden\h3_fasth3_step0_legacy.safetensors, 8887100396 B, last write 2026-10-30 02:49:54
+golden sha256: not computed (no -ExpectGoldenSha given; 8.9 GB)
+FREE RAM at the start: 20943 MB (the golden is 8.9 GB and can add up to that much file-backed working set). EXPECTED WALL (ESTIMATE, not a measurement): 3 to 30 minutes; EXPECTED RAM (ESTIMATE): 6 to 10 GB private plus up to 8.9 GB mapped; soft cap 60 minutes (the ctest limit is 3,600 s). SCRIPT: h3_vsa_legacy_run.ps1 sha256 f3659ac1cc363b58d70063e4d0c9712e36b1bfbcc1ae30d5d84473a57cf7bce9, ds_runner_lib.ps1 8396648080f2fff62938ba09a0cb4c92d44e0f6a07ec56f0f49e061ad2cb4b6f (pinned inside), post_pair.ps1 274fa9bb... (checked above). SINGLE INSTANCE: a named mutex is held.
+STOP RULE: Memory\Available MBytes under 4,096 MB in two consecutive 30 s samples, by my PID. Samples: S:\Zethus\Temp\ds\h3_vsa_run_out\samples_test.txt every 30 s. The END letter is posted by this runner.
