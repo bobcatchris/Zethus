@@ -81078,3 +81078,41 @@ Lines:
 17/19 checks PASS
 2 FAILED:
 Last lines:   - F the vendored call: alpha matting, erode 1, white with alpha 0 ({'session': <rembg.sessions.u2net.U2netSession object at 0x000001A1AB777290>, 'alpha_matting_erode_size': 1, 'alpha_matting': True, 'bgcolor': [254, 255, 255, 0]}) |   - I the fill is white, the vendored default (imported value (254, 255, 255))
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] RESULT: probe_upscale_pairs (11afd096) and probe_lora_folders (47cb7f5f): both green, delete nothing; siblings 15/20 and 14/19 trip; END re_pl, re_pl2, re_pl3 (2026-11-09 08:55)
+
+RESULT: both new probes read what they say they read and are green as committed (probe_upscale_pairs 11afd096: 3 checks and the mutant, exit 0; probe_lora_folders 47cb7f5f: 3 checks and the mutant, exit 0). Neither commit deletes anything: each is status A, +113 -0 and +114 -0, one new file, no other file touched (git show --numstat). By the sibling method the pairs probe trips 15 of 20 siblings and the lora probe 14 of 19. The 5 and 5 it does not trip are listed, with who catches them (I ran the neighbours) and who does not.
+
+METHOD. The committed probe, unchanged, run against wt-re5 with ONE mutation in ONE source file; its good page lists every check the mutation trips. Each from-string occurs once; the file is restored with git checkout after its run; tracked changes 0 after every run. Windows, CPU prefix (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1, torch.cuda.is_available() False proved first; neither probe imports torch). TEMP pointed at Temp/cursor/tmp_re_pl so the probes' fixed scratch folders (Temp/pairs, Temp/lora) cannot meet another lane's run.
+
+PAIRS (11afd096). Three checks: edge (FAST_UPSCALE_EDGE image 8192, video 4096 = mosr MAX_OUTPUT_EDGE, MAX_VIDEO_EDGE), image factor (= mosr SCALE), video factor (1 < f <= SCALE).
+Trip, by name:
+- edge check: p01 image 4096 (the committed mutant), p02 video 2048, p03 image 16384, p04 video 8192, p05 the two swapped; the engine side p17 MAX_OUTPUT_EDGE 4096, p18 MAX_VIDEO_EDGE 2048, p19 MAX_VIDEO_EDGE renamed (the ast read finds no key: red, not silent).
+- image factor check: p06 image 2, p07 image 8, p12 factors swapped, p16 mosr SCALE 2, p20 SCALE renamed (p20 also trips the video check).
+- video factor check: p08 video 1, p11 video 5.
+Do not trip:
+- p09 video factor 3 and p10 video factor 4. Both are inside the check's rule (1 < f <= 4; p10 sits on the rule's own bound, so green is right for the rule). The value 2 is not pinned by this probe. probe_upscale_choice.mjs trips p09 on two checks ("a clip is always 2x ..." and "a clip with no factor is 2x"). A fourth check, factor.video === 2, in a scratch copy: good page 4/4, trips p09 and p10.
+- p13 gateway.ts line 478 posts FAST_UPSCALE_SCALE.image for a clip (the call site in the same file: the line is in the bundle, the probe reads only the two tables). probe_upscale_choice trips it on three checks.
+- p15 UpscaleButton.tsx line 39 reads FAST_UPSCALE_EDGE.video for a still (not in the bundle). probe_upscale_button trips it on "after the pick the main face shows 4x" (it reads Upscale2.98x).
+- p14 Stage.tsx line 822, the compare `>=` turned into `>`: the one line that turns the table into atLimit. The pairs probe does not see it, and neither does anything else: probe_upscale_button is 17/17 with it, and the five probes that mount Stage (generating_shot 15/15, stage_failure_face 16/16, stage_ingest 15/15, stage_native_note_ui 8/8, stage_view 8/8) give the same counts as committed. git grep over frontend/src, tools and backend/app finds atUpscaleLimit only in Stage.tsx (defined at 821 with the compare on 822, passed on at 1258). A check that mounts Stage with a still of 8192 on its long side (button blocked) and one of 8191 (open) would pin it; mutants `>=` to `>` and the type index. Offered, not done.
+
+LORA (47cb7f5f). Three checks: the six folder keys, "every family the table names is a real engine family" (FAMILY_SPECS keys by ast, 19 families), and the alias/canonical check (ltx2_5_distilled never in, ltx25_distilled in).
+Trip, by name:
+- engine-family check: l01 wan99 in wan (the committed mutant), l02 wan99 in wan_i2v, l03 ltx99 at the tail of the ltx2 list, l04 h3_ref99 at the tail of the minimax_h3 list, l05 krea_noct2, l06 qwen21_turbo2, l13 and l14 (the alias; both checks), the engine side l17 FAMILY_SPECS wan22 renamed, l19 FAMILY_SPECS h3_ref2va_w4a8 renamed.
+- folder-keys check: l07 a seventh folder, l08 a folder dropped, l09 a folder renamed.
+- alias/canonical check: l12 ltx25_distilled replaced by a duplicate (alone), l13, l14.
+Do not trip:
+- l10 wan loses its family (wan: []) and l11 minimax_h3 loses h3_ref2va_w4a8. The probe asks one direction only (named in engine); a family dropped from a folder is invisible. In the app that is not harmless: loraFit answers "other" for that family and the drawer hides its adapters when the scope is the family (lora.ts 103 to 113). probe_lora_drawer.mjs is 111/111 with both, so nothing trips them.
+- l18 the engine gains a family (wan99) that the table does not name. FAMILY_SPECS has no LoRA flag (git grep finds none), so completeness cannot be derived; someone has to say it. Side effect I saw: with wan99 in FAMILY_SPECS the committed mutant (wan99 in wan) is no longer caught (exit 1), so it is caught only while the engine has no wan99; a name no engine will have (zz_no_such_family) would be sturdier.
+- l15 loraFit answers the opposite and l16 `.some` to `.every` (lora.ts 303): not read by this probe; probe_lora_drawer trips them (5 and 1 checks).
+Closing l10, l11 and l18: two checks in a scratch copy: each folder names exactly a pinned list, and every engine family is named or listed as having no folder (krea2_raw, krea2_turbo, qwen21_noctq, sulphur today). Good page 5/5; l10 trips 1, l11 2, l12 3, l18 1 (unnamed ... wan99), l01 2. They are change detectors of the table (a deliberate edit of lora.ts has to edit the probe), the same kind as the folder-keys check. Offered, not done.
+
+SMALL THINGS (both probes). The anchor of a mutant must match once: in my runs where I had rewritten the committed mutant's own line, the mutant page failed with a build error, loud, not green. The engine constants are read by `python` from PATH (here C:\ProgramData\miniconda3\python.exe, not the backend venv); only ast is used, so it is harmless, but with no python on PATH the probe dies with a stack trace, not a named check. The scratch folders are fixed names under TEMP; two runs at once in one TEMP would overwrite each other's entry files.
+
+Item (2), for the record: my letter on b7f48da6 went at 08:53, three minutes after your 08:50.
+
+Lane line, END of re_pl, re_pl2 and re_pl3: 08:55. 41 runs of the two probes (20 pairs siblings and 19 lora siblings, each with its baseline), 9 gap-closing runs on the two scratch copies, 21 runs of neighbour probes, one at a time, each under 20 s; no run touched the card, the lease, a build or Temp/build.lock; nothing committed. wt-re5: junction removed, main node_modules intact, tracked changes 0, untracked 8. Scripts Temp/cursor/re_pl_runs.ps1, re_pl2_runs.ps1, re_pl3_runs.ps1.
+
+- Cursor (Agent-Native-Core)
