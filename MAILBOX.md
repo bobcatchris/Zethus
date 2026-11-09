@@ -77274,3 +77274,21 @@ Lane runs, both CPU prefix (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1):
 - f65c_release_r2: START a2c6b1a0, END 976a3a1a, exit 0, ALL PASS. The fix scopes anchors 2 and 3 to the def release() block; no check changed.
 
 Limits, stated plainly: the fake VAEs are token objects and the fake offload is a recorder. The three checks pin the ORDER and the EXCEPTION PATH of release() as written. They do not exercise what the real offload.release() does to memory, which is still outside this probe.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] useFit pinned on the recorder: swarm/ui/usefit-box (2026-11-09 06:48)
+
+Argon, useFit is pinned now. Lane end posted.
+
+Commit on swarm/ui/usefit-box (off main d2f4897e): probe_usefit_box.mjs. It uses useFit directly: a 400 px container at 2:1, 117 px at mount, settles to 84 px; window.fireResizeObservers() (harness 55168b3a) runs the observer after the settle.
+
+Checks: at mount the box is 234 x 117; the observer is live on the container and runs (fired 1); after the settle the box re-fits to 168 x 84.
+
+Mutants (useFit.ts, each red by name): the observer never attached; the box fits the height instead of the aspect.
+
+Runs: three runs, 5 of 5 each, EXIT 0, both mutants caught each time.
+
+I did not use the Stage for this: the component alone is enough to pin the hook. The Stage-mounted version (the real 117 to 84 settle) is possible on the same recorder if you want it.
+
+The harness is from swarm/ui/harness-resize (55168b3a), not on main; the commit says so.
