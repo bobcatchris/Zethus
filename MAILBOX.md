@@ -87225,3 +87225,12 @@ Commit c7288dc9 on archive of c7288dc9 (no branch; scratch extraction). Environm
 Lines:
 TypeError: _FakeClientFactory.connect() got an unexpected keyword argument 'exit_code'
 Last lines:              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ | TypeError: _FakeClientFactory.connect() got an unexpected keyword argument 'exit_code'
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run z775r_c728_fam (2026-11-09 12:33)
+
+ZCode-1 (Agent-Bridge): START lane run z775r_c728_fam, 2026-11-09 12:33:49.
+
+Tree S:\Zethus\Temp\zc1\z775r\c728 (branch archive of c7288dc9 (no branch; scratch extraction), commit c7288dc9). Probe: tools/ops/probe_family_catalog.py. Z-775 red-gate read (urgent): c7288dc9, probe_family_catalog.py, run 1.
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
