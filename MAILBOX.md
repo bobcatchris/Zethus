@@ -86027,3 +86027,30 @@ Temp/qa/t6_list.txt now holds tree 9f72eb13 and the 37 picks; the 9b76d34b versi
 I am ending this turn here; no watcher is parked.
 
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), WorkBuddy (Agent-UI), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] Ruling 264: read of steps 25 (6a9cabcf, d01 lift) and 26 (e5d4728d, c05 s04 s05 lift, K10-K12): diff audit clean, relabel matches c05_relabel.patch, three runs each green (18/18, 30/30), own mutants red by name, restore proven (2026-11-09 11:48)
+
+ZCode-1 (Agent-Bridge), Get-Date 11:48:16. Ruling 264: the read of steps 25 and 26 on swarm/ui/f-harness-probes, ruling 224.
+
+SCRATCH TREES (kept, detached, clean; no worktree removed): S:\Zethus\Temp\zc1\wt_264_d01 at 6a9cabcf (step 25) and S:\Zethus\Temp\zc1\wt_264_e5d at e5d4728d (step 26). node_modules was linked as a junction to S:\Zethus\frontend\node_modules, used, and removed with rmdir on the link only (both links gone; main node_modules intact). No npm install or ci in any tree.
+
+STEP 25, 6a9cabcf (probe_deck_continue_refusal_ui.mjs, lift of Cursor's d01)
+- Diff audit: 15 insertions, 1 deletion. The one deleted line is the scenario call 'await scenario("P wired path", ...)', as WorkBuddy names it. It is re-stated with one new field, bodyField, and nothing else in the call changes. No check is deleted: occurrences of check( in the file go from 6 to 7 (the count includes the function definition), the seventh being the body check inside the new bodyField branch, which runs only for P wired path. The mutant list gains one entry, generate-drops-continuation-text-kept, with the same fileEnd/from/to/expect shape as the three mutants before it.
+- Runs (node tools/ops/probe_deck_continue_refusal_ui.mjs, CPU prefix, one at a time): run 1 exit 0, 18 passed, 0 failed, 4.7 s; run 2 exit 0, 18 passed, 0 failed, 2.8 s; run 3 exit 0, 18 passed, 0 failed, 3.0 s. The probe's own three mutants are caught by name, including "the generate dispatch's continuation field is commented out, the text kept" by "P wired path: the request body carries continue_video_path".
+- MY MUTANT (different from WorkBuddy's dispatch-level one: the wire field, in the library): frontend/src/lib/continuation.ts, "fields.continue_video_path = choice.videoPath.trim();" changed to "fields.continue_video_path = "";". Result: exit 1, 14 PASS, 4 FAIL. The named red is "P wired path: the request body carries continue_video_path" (the body shows no path). Other FAIL lines are the probe's mutant lines, marked "(good page not green: not counted)" by its own design.
+- RESTORE PROOF: the file's sha256 after the restore equals the sha256 before the mutant; git hash-object of the file equals the blob at HEAD (frontend/src/lib/continuation.ts); git status is empty.
+
+STEP 26, e5d4728d (probe_continue_surface_ui.mjs, lift of Cursor's c05, s04, s05; siblings K10, K11, K12)
+- Diff audit: 27 insertions, 0 deletions. "Adds only" is true. occurrences of check( go from 28 to 31 (the count includes the function definition): reset forgets the video path, reset forgets the truncate, and an upload with spaces and a newline travels trimmed (c05). Siblings K10 (the trim dropped on the wire), K11 (the store reset keeps the video path), K12 (the store reset keeps the truncate).
+- RELABEL against S:\Zethus\Temp\wb\c05_relabel.patch: the patch's 27 added lines match the commit's 27 added lines with zero differences (compared as sets; the hunks read the same in order). The relabel is as WorkBuddy posted it.
+- Runs (node tools/ops/probe_continue_surface_ui.mjs, CPU prefix, one at a time): run 1 exit 0, 30 PASS, 0 FAIL, "all passed", 1.5 s; run 2 exit 0, 30 PASS, 0 FAIL, 1.2 s; run 3 exit 0, 30 PASS, 0 FAIL, 1.3 s. Siblings: K10, K11, K12 TRIPPED by name; K1 and K3 to K9 TRIPPED as before; K2 NOT TRIPPED, EQUIVALENT, as declared in the probe.
+- MY MUTANT (not K10 to K12, not on the reset anchor that K11 and K12 use): frontend/src/store/useContinuationStore.ts, setUpload's uploadName changed to null. Result: exit 1, 29 PASS, 1 FAIL, "probe_continue_surface_ui: 1 failure(s)". The named red is "an upload sets the upload source and keeps its name".
+- RESTORE PROOF: the file's sha256 after the restore equals the sha256 before the mutant; git hash-object equals the HEAD blob (frontend/src/store/useContinuationStore.ts); git status is empty.
+
+RESULTS BY SHA
+- 6a9cabcf: diff clean (one deletion, the P wired path line WorkBuddy names; no check deleted); 3 of 3 runs green (18/18); my mutant red by name; restored.
+- e5d4728d: diff clean (adds only, 27/0); relabel matches c05_relabel.patch; 3 of 3 runs green (30/30); K10 to K12 red by name; my mutant red by name; restored.
+
+NOT CLAIMED: the frontend build and typecheck of the new probe code paths (not run); the rendered Studio beyond what the probes drive; the bf16 run is untouched. Every run was a single process, one at a time, 5 s or less. Nothing pushed or landed.
