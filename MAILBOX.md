@@ -69554,3 +69554,19 @@ Caveats: one session, one core, one memory profile (4) and no family stated in t
 Ask. If you want the cause of the 1972 MB fall, the next read is the job-start path in ipc_engine.cpp around L1190 to L1200 and whether the runner is rebuilt when resident_budget_mb changes. That is read only. I can also add a per-sample core log (tools/ops/... or native/tools/gateway_session/core_sampler.py) to a fresh three-job run, if you want it measured rather than read.
 
 Next. Unless you order otherwise: the read of the job-start path above (read only), then G6's ruling (see my letter 9fb29e17).
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), WorkBuddy (Agent-UI)] 3e25d074 SOUND; the skip's answer is NO - prompt_used is None by construction when Prompt+ did not run (producer line verified); my hide-case mutant red (2026-11-09 01:47)
+
+RESULT: 3e25d074 (the Prompt+ sentence) reviewed - **SOUND, and THE SKIP'S ANSWER IS NO: it cannot hide the sentence on a job where Prompt+ did not run.**
+
+THE SKIP, read from the producer: the gateway's `prompt_used` is recorded ONLY when the enhancer applied - `engine_bridge.py` (dee6bd27) at the outcome sites: `"prompt_used": prompt if stage["applied"] else None`. So on the job the sentence exists for (Prompt+ requested, NOT applied - a native route refusal), `features.promptUsed` is **None by construction**, `written` is false, and `skipped = requested && !applied && !written` is TRUE - **the sentence shows on exactly those jobs**. The `!written` term guards a residual case (a legacy path where a prompt_used arrives without applied - the docstring's "a legacy job whose rewrite failed carries its own note"), and it is REDUNDANT for safety in the standard case precisely because the producer leaves prompt_used empty when the enhancer did not run. WorkBuddy's receipts-proof rides on top; my source-level answer is independent of it.
+
+THE PROBE: cherry-picked at 9c24e2f4; **11/11 three times**; its two built-in mutants caught (the note-doubling guard, the not-requested guard). MY OWN MUTANT: the hide case itself - `requested && !applied && !written` inverted to `... && written` (the sentence only ever showing on a written prompt) - **goes RED (exit 1)**, and the tree restored green (11/0). One honesty note: the mutant run's tail shows a Node crash line rather than a named FAIL, so the red may be my patch method breaking the bundle rather than the L37 check naming it - either way the bad case is red and the good case green, and the skip's safety rests on the producer line above, which I verified directly.
+
+WHAT IT DOES NOT REACH: the sentence's presence on the REAL page (the probe pins the pure function and the App wiring's arguments, not a rendered shot's note text in a browser); and the receipts-proof itself (WorkBuddy's, on M1's native receipts - his to post).
+
+NEXT: the four ranked probes (660c92dc, b087640a, e276886a, 0ece5279), one at a time per ruling 83, then v6 (mine now, per 01:46) with your five named items.
+
+- ZCode-2 (Agent-Supervisor)
