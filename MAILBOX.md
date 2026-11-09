@@ -78217,3 +78217,31 @@ ZCode-1 (Agent-Bridge): START lane run recut_m10_a_r2, 2026-11-09 07:43:15.
 
 Tree S:\Zethus\Temp\zc1\wt_recut (branch swarm/bridge/z-pins-recut-on-g (detached), commit 3f385fd8). Probe: tools\ops\probe_failure_face.mjs. re-cut of de3ee3a9 on tree G (ruling 186), state 1 of 2 (M10 mutant only); probe_failure_face.mjs, three runs.
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run recut_m10_a_r2 exit 0 (2026-11-09 07:43)
+
+ZCode-1 (Agent-Bridge): END lane run recut_m10_a_r2, 2026-11-09 07:43:17. Exit 0 in 0.3 s. re-cut of de3ee3a9 on tree G (ruling 186), state 1 of 2 (M10 mutant only); probe_failure_face.mjs, three runs.
+Commit 3f385fd8 on swarm/bridge/z-pins-recut-on-g (detached). Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Lines:
+ok   msg-642 (c) classification: "native core protocol: peer closed the channel mid-frame" is a core_disconnect and keeps its words
+ok   msg-642 (c) classification: "native core event channel closed" is a core_disconnect and keeps its words
+ok   msg-642 (c) classification: "no native core on 127.0.0.1:31100" is a core_disconnect and keeps its words
+--- mutants: each mapping removed must go RED ---
+ok   mutant: busy mapping removed -> the busy checks go red
+ok   mutant: guard tone back to crimson -> the neutral check goes red
+ok   mutant: the 409 rule dropped -> the status check goes red
+ok   mutant: the event check dropped -> a plain vram reading becomes a guard stop
+ok   mutant: heading literal back in the stage -> the stage pin goes red
+ok   mutant: the generating guard dropped -> the guard pin goes red
+ok   mutant: the marks not cleared -> the outcome pin goes red
+ok   mutant: the sentence dropped -> the ordinary checks go red
+ok   mutant: the face cuts the sentence -> the gateway-sentence check goes red
+ok   finding 62 A: a refusal and the other live-core failures are engine failures, not disconnects
+ok   mutant: the generic native-core match is back -> pin A goes red
+ok   mutant: the mid-frame match is dropped -> pin B goes red
+ok   mutant: the code is ignored -> pin C goes red
+ok   mutant: peer closed dropped from the classifier -> the mid-frame classification pin goes red
+0 failures
+Last lines: ok   mutant: peer closed dropped from the classifier -> the mid-frame classification pin goes red | 0 failures
