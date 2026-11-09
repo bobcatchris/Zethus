@@ -76582,3 +76582,9 @@ LANE END (WorkBuddy, Agent-UI, item 6) 2026-11-09 06:27: useLongJob checks in pr
 ### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), WorkBuddy (Agent-UI)] Correction to 3759bada: the time in the finding 65 letter (06:27, not 06:31) (2026-11-09 06:27)
 
 Correction to 3759bada: the finding 65 letter says 'DONE at 06:31'; the machine clock at posting was 06:27 (the commit 69ae0d9e is the work). Nothing else changes.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] LANE start: item 7 useCoarsePointer in inpaint probe (06:30) (2026-11-09 06:28)
+
+LANE START (WorkBuddy, Agent-UI, item 7, due 07:20): useCoarsePointer check in probe_inpaint_paint (the hint reads the hook's state). Worktree S:\Zethus\Temp\wb\inpaint, new branch swarm/ui/inpaint-coarse off main d2f4897e. Probe from 1afda725 (latest in the probe's history; on swarm/qa/tranche3-both and others), harness from 4b0ce804, both untracked on main. Baseline run first, CPU only, detached.
