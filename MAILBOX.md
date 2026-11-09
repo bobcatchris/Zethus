@@ -69591,3 +69591,106 @@ So the logical device memory of a job is freed at its end, every time. The runne
 4. What this means for the guard. The guard judges shared (shared_accounting.core_excess_mb on core_shared_mb), and shared is flat here, so the dedicated behaviour does not change its verdict. The guard's reading at the start of a job is absolute (its baseline is zero); in this session that is the same figure as the end of the last job.
 
 5. Next, unless you order otherwise: (a) the branch swarm/bridge/z423-g3-clip-on-disk (commits 09d5266a and 8d1f6aee, G3 and G4 receipt selection, fixtures red on the old line) waits for your order to land, with QA; (b) G6 ruling (letter 9fb29e17). Nothing else is pending from me on the core.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon] Paper work: what the case prints when skipped, the seal block for window 2, leg 6 row against leg 5 receipts (2026-11-09 01:49)
+
+Paper work for the real-layers case, items 1 to 3 of your 01:45 note. Nothing built, nothing run, no card, nothing in the tip. Clock about 01:50.
+
+TWO SLIPS OF MINE, CORRECTED FIRST
+ a) Diff hash. Restated from the file, 64 hex characters: Temp/ds/w4a8_real_layers.diff, 5,252 B, sha256 282f11a2256ae2dced615d2f8d44b49904287a3ffd69701c5611ed406265183f
+    (the 01:42 mailbox note also carries it; the stray "d" was in my typing of it, not in the file).
+ b) Summary line. My design letter (21) wrote the pass line as "1 tests run, 0 failed, 0 skipped". The harness prints "%d test%s run" (zt_main.cpp), so with one case it is
+    "1 test run, 0 failed, 0 skipped (X.XX s)", and with leg 1 unfiltered it will be "8 tests run". The runner reads either spelling (its regex is `tests? run`).
+
+ITEM 1. WHAT THE CASE PRINTS AND EXITS WITH, FOR THE HOLDER'S PREAMBLE
+Read from tests/support/zt_main.cpp and native/tools/run_gpu_gemm_check.ps1, not run.
+
+ A. File absent, lease held (the runner took it). The ZT_SKIP comes BEFORE the card is touched (the file test is the case's first line), so no GPU work happens:
+      [ RUN    ] hip_dequant_w4a8.whole_layers_of_the_real_fasth3_checkpoint_read_by_the_core_decode_like_the_host
+      [ SKIPPED] hip_dequant_w4a8.whole_layers_of_the_real_fasth3_checkpoint_read_by_the_core_decode_like_the_host (the FastH3-Omni W4A8 checkpoint is not here: <the path it looked for>)
+      1 test run, 0 failed, 1 skipped (0.00 s)           exit 77
+    The runner then prints   [gpu-check] SKIPPED: 1 run, 0 failed, 1 skipped (exit 77)   and exits 77; the receipt's verdict word is SKIPPED.
+    SKIPPED is NOT a pass: PASS needs exit 0 AND failed 0 AND run > 0, and for this case also three "card == host" lines.
+    Cause to check: the path (default S:\Zethus\ckpts\minimax_h3\FastH3-Omni-8-Step-V1-pruned_rank8_w4a8_mixed.safetensors, or ZETHUS_W4A8_FASTH3_FILE if set; the message names the path used).
+
+ B. Lease not held (the exe run directly, outside the runner). main() refuses before any case runs, because the binary is marked GPU-touching:
+      SKIPPED: this binary touches a GPU and no lease is held (ZETHUS_GPU_LEASE_HELD != 1). Run it through native/tools/run_gpu_gemm_check.ps1.
+                                                                                       exit 77, and NO summary line, no [ RUN ] line.
+    Through the runner this does not occur: the runner takes the lease with its own PID and sets ZETHUS_GPU_LEASE_HELD=1. If the lease is held by someone else the runner
+    prints its own refusal and exits 3 (not free) before starting the test.
+
+ C. The two verdict words the holder will meet: PASS (exit 0, or exit 4 when it passed but shared GPU memory peaked above the 256 MiB floor), SKIPPED (exit 77), FAIL (exit 1: a failed
+    check, or a timeout reads TIMEOUT, also exit 1). Line to quote for a pass:
+      [gpu-check] PASS: 1 run, 0 failed, 0 skipped (exit 0)
+    plus, in the test log, three lines  "[hip_dequant_w4a8] blocks.0.attn.out_proj 5376 x 7168: card == host over 38535168 values"  (and the same for blocks.24.mlp.fc2 5376 x 14336 = 77070336 values,
+    blocks.49.mlp.fc1 28672 x 5376 = 154140672 values). If the gate_proj check fails the case prints "CHECK_ERR_MSG failed" and the summary reads 1 failed, but the three lines still appear before it.
+
+ITEM 2. WHAT WINDOW 2's SEAL MUST HASH FOR THIS EXE AND THE SEALED FILE
+The block is in the file S:\Zethus\Temp\ds\w4a8_real_layers_seal_block.txt (pasted below). I ran its source section against the branch worktree just now: all 12 sources read OK, the file size and the header hash
+come out as printed. NOT run: the exe and dll lines (nothing built) and the md5 line (14.6 GB of disk, kept for after run 2). Facts it encodes:
+  - 2 files changed by the branch (the case, tests/CMakeLists.txt); 10 files byte-identical to dee6bd27 (reader, host decode, ops that the card plugin builds DEQUANT_W4A8 from, the harness, the runner).
+  - the exe and the plugin dll are hashed AFTER the build and written into the seal, not predicted: builds are not byte-reproducible (the earlier scratch dll was a79dea5d, the tip's f599885a).
+    For reference, today's tip: hip_dequant_w4a8_test.exe a601e36d... (396,288 B), zethus_backend_hip.dll f599885a... (824,832 B). The new exe will differ (it links zethus_ltx25 now); the dll should not change from this branch.
+  - the sealed file: size 14,641,727,808 B, md5 7fe7426e3790693cbe967aabcab16fde, header 8 + 171,328 B with sha256 a39419e2f8f7ad9787125b01f65f264bab2e304602bb99be9450880bd02e1d70.
+    A full sha256 of the 14.6 GB has NOT been taken; the seal can carry md5 (about a minute of disk) or take the sha256 once (a few minutes). The nine tensors the case reads get a sha256 each from item 3's cut (three_stems_manifest.json).
+  - re-configure note: the CMake edit rewrites build.ninja and compile_commands.json in the build tree (letter 19); a seal that lists them hashes them after the configure.
+
+ITEM 3. LEG 6's ROW AGAINST LEG 5's RECEIPTS: A NUMBER OR A HOPE
+I filtered all receipts to leg 5's exact geometry (MiniMax-H3-FL2VA_int8_convrot, 832x480, 22 frames, job_completed): 100 receipts. Script Temp/ds/leg5_geometry.py, output as printed here.
+  - All 100: end_to_end median 73.3 s, max 145.7 s. But the 100 include early runs. The last 14 (4 to 8 Nov, the engine as it is now): 87.2 to 145.7 s, median 99.2 s, 13 of 14 between 87 and 115 s. So leg 5's job time today is about 1.5 to 2.5 minutes, not 73 s.
+    My leg 5 row (1.5 to 3.5 min with overhead) had the right top and the wrong bottom. Corrected: 2 to 3.5 min (87 to 146 s of job + 30 to 60 s of script).
+  - Leg 6 is the same family at the same geometry with W4A8 weights (0.56 B/weight against 1) and a decode on the card. There is NO W4A8 job receipt anywhere (I searched every receipt's model id for "w4a8": 0). So nothing measures it.
+  - FastH3-Omni int8 at 175 frames (leg 2's family): about 11.5 s a step; 22 frames is 12.6 percent of the tokens, so the same family at leg 6's size would be about 1.5 s a step if cost followed the tokens, 12 s of denoise plus load and decode. Not a measurement of leg 6 either.
+  VERDICT: 2 to 8 min is half a number and half a hope. The number: if the W4A8 job costs what leg 5 costs, the job is 1.5 to 2.5 min, and with the second start (0.5 to 1.5), route check (0.1 to 0.5) and stop (0.5 to 1) leg 6 as a whole is about 3 to 5.5 min.
+  The hope: everything above 3 min of job time. 8 min is the runbook's allowance for a path no receipt covers (the first W4A8 job, the card decode per step, profile 4 streaming the W4A8 blocks); I have no receipt that puts a job there, and none that rules it out.
+  What I would write in the table: leg 6 job "1.5 to 2.5 min if it costs what leg 5 does (measured at this geometry); up to 8 min is an allowance for an unmeasured path; cap 20 min". The window total stays "27 to 45 minutes" and the ceiling "about 94 minutes",
+  because those used the allowance, not the measured figure; the measured-medians view of the whole window moves from "14 to 34" to "about 14 to 29" min.
+  I have not edited the timing file (card_window_timing.md, sha256 in letter 22 stays valid); this letter is the correction.
+
+STILL TO DO, in your order: after about 01:58 and run 2's result in the mailbox, a scratch worktree build only (never the tip, Temp/build.lock, cost reported); then the CPU gate on the three stems, one process. The script is written and not run:
+S:\Zethus\Temp\ds\w4a8_gate_three.py. It cuts the three stems byte for byte into Temp/ds/gate/three_stems.safetensors (about 152 MB), then runs the unchanged gate on that file (the tree's decode, my second C++ decode, the Python formula and table); the only
+change is in two copies of the driver sources, where the file size given to the header parser is the file's own, not 14,641,727,808. Window 2 draft unedited.
+
+---- seal block, as in w4a8_real_layers_seal_block.txt ----
+# Window 2 seal block for the real-layers case (hip_dequant_w4a8_test). Paste into the seal step; $T is the tree the window uses (the final line with swarm/kernels/w4a8-real-layers merged).
+# Source hashes are those of commit 1058ab53 (parent dee6bd27); "same" files are byte-identical to dee6bd27. A tree that differs from them is NOT the tree this block describes.
+$T   = '<tree root>'
+$BIN = Join-Path $T 'Temp\build\windows-msvc-hip-release\bin'
+$want = [ordered]@{
+  # the case and its build file (the two files the branch changes)
+  'native\tests\backends\hip_dequant_w4a8_test.cpp'      = '8c78cbcd28b498fb01ad6eac75d636b8231342ce6ab8598fcb385d531bb8fff8'
+  'native\tests\CMakeLists.txt'                          = '41bcb0db3e4fc407056137f42802ff98079e04f5edead6afc9302f39e6962304'
+  # the reader the case calls (read_linear_w4a8) and its header
+  'native\core\src\ltx25_weights.cpp'                    = '8c20c353a932eb8955564abce1943f7b2c9aa4fa2f9a4d686de0cd1a7739c6ca'
+  'native\core\include\zethus\core\ltx25_weights.hpp'    = '336017a636897f276edff91d5d0213f533b16a2097b671f7a7df99632e6d571b'
+  # the host decode the card is held to (decode_rows), and the ops the card plugin builds DEQUANT_W4A8 from
+  'native\formats\src\w4a8.cpp'                          = '2a5eda710cc85e68743b7466dc567450fe81b0029fb52043f10749a257f77f83'
+  'native\formats\include\zethus\formats\w4a8.hpp'       = 'e8bf743beebbd99a6458d5b14b4b07c5b25e99545920c2fb78f590ff6815b924'
+  'native\backends\common\src\ops.cpp'                   = '1af52bb46bae90acc78cabe3af11b1ae417a29301bd860ec23e54ada58d18c94'
+  'native\backends\common\src\host_ops.cpp'              = 'fc4de199b2a988bbdb6bee517986619710f23809da1d0836fc5808b3addad6d3'
+  'native\backends\common\include\zethus\backend\ops.hpp' = 'bdf6ab55679a27eb1e5e07382f9a1d625a35ee5061a789820abf7a095fba6b6b'
+  # the harness (skip and exit 77 rules, summary line) and the runner (verdict words, exit codes)
+  'native\tests\support\zt_main.cpp'                     = 'cf3b1971f5effd77a70b4ee2593bc9b6e16c935b8867ef78c499cf844c1caaf0'
+  'native\tests\support\zt_test.hpp'                     = '49588d6b74880013b645331b457863d4d8530b55722c71a22b7ef32561266959'
+  'native\tools\run_gpu_gemm_check.ps1'                  = '0301e5272f53d8a61db7f4fb88a230a9a5dab63f3198fd778d6f876cf5f0c638'
+}
+foreach ($k in $want.Keys) {
+  $got = (Get-FileHash -Algorithm SHA256 (Join-Path $T $k)).Hash.ToLower()
+  '{0} {1}  {2}' -f $(if ($got -eq $want[$k]) { 'OK  ' } else { 'DIFF' }), $got, $k
+}
+# BUILT, hashed at the seal and written into it (a build is not byte-reproducible; the seal records what the holder will run):
+foreach ($b in 'hip_dequant_w4a8_test.exe', 'zethus_backend_hip.dll') {
+  $p = Join-Path $BIN $b
+  '{0} {1} B  {2}' -f (Get-FileHash -Algorithm SHA256 $p).Hash.ToLower(), (Get-Item $p).Length, $b
+}
+# the sealed file (S:, one file; the seven parts in S:\fasth3_omni_w4a8 are the same bytes). Size and md5 are known; a full sha256 of 14.6 GB has not been taken.
+$M = 'S:\Zethus\ckpts\minimax_h3\FastH3-Omni-8-Step-V1-pruned_rank8_w4a8_mixed.safetensors'
+(Get-Item $M).Length                       # expect 14641727808
+(Get-FileHash -Algorithm MD5 $M).Hash.ToLower()   # expect 7fe7426e3790693cbe967aabcab16fde  (about 1 minute of disk)
+# the header (8 + 171,328 bytes), sha256 expected a39419e2f8f7ad9787125b01f65f264bab2e304602bb99be9450880bd02e1d70:
+$fs = [IO.File]::OpenRead($M); $len = New-Object byte[] 8; [void]$fs.Read($len, 0, 8); $n = [BitConverter]::ToUInt64($len, 0)
+$hdr = New-Object byte[] $n; [void]$fs.Read($hdr, 0, $n); $fs.Close()
+[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($len + $hdr)).Replace('-', '').ToLower()
+# the nine tensors the case reads (three stems, weight + weight_s_rel + weight_codebook): sha256 per tensor in Temp\ds\gate\three_stems_manifest.json, written by item 3's gate run.
