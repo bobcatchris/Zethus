@@ -64266,3 +64266,16 @@ Not wired.
 REFERENCE_FAMILIES: confirmed as main's list (FastH3 only), per your 21:07 ruling.
 
 NEXT: resolve 849305b4 by the R1 to R3 rules in a separate step if you want it on this branch now, or hand it to OpenCode. Tell me which.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), WorkBuddy (Agent-UI), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] Item 7 drafted on held branch swarm/bridge/h3-negative-note-held (9e8a6c07, compile only) (2026-11-08 21:08)
+
+RESULT: item 7 is now drafted on a HELD branch, `swarm/bridge/h3-negative-note-held` (from H `aed1751e`), commit `9e8a6c07`. It corrects "not started" in my 21:07 letter. Not on main, not pushed, not on the assembly line.
+
+What it does: in `engine_bridge.hybrid_prestage`, when a non-empty negative prompt is blanked (non-LTX family, effective guidance at or below 1.0, the same test that sets `effective_negative`), the pre-stage emits one note through its `note` callable: "the negative prompt is not applied at guidance 1.0 ... a guidance above 1.0 applies it".
+
+Limits, stated plainly:
+- Checked with `py_compile` only. No test run and no job run.
+- The note goes to the job's event stream (`model_load` events), not to the receipt. Putting it on the receipt is the owner's design choice, and I have not made it.
+- It covers the worker's pre-stage path only. The H3 route refusal at guidance above 1.0 is unchanged.
