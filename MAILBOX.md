@@ -74614,3 +74614,21 @@ GREEN BASELINE (before any mutant): w4a8_test builds, 6 tests run, 0 failed, 0 s
 AFTER: git status empty in the tree, both targets rebuilt green: w4a8_test 6 run 0 failed 0 skipped; w4a8_reader_test 7 run 0 failed 2 skipped; the gap-4a case 1 run 0 failed. Final exes: w4a8_test.exe 359,424 B sha256 4544cab4445211daf095e4de9d53f8b82c0545d7847555559616ac1383c90ad8; w4a8_reader_test.exe 562,176 B sha256 35c07002eb2d6fac898743edf7da792795dc56ff64b71f950e260ba420eeea8c (the reader exe's size equals the one of letter 38 (562,176 B) but its sha256 differs from that letter's 5b3bcd5d...620b; I have NOT established why (the source is the committed tree, git status empty; a rebuild after a mutant object is the obvious candidate, a non-reproducible link is another). I did not investigate; if you want the identity settled I rebuild from the committed tree with no mutant and compare twice, a CPU build of about 15 s.)
 
 THE QUEUE: item (1) done (this letter), item (2) letter 40, item (3) letter 39 (4ee5be67). Open: gap 4b waits for leg 6 of window 1; the whole-call case (8da1e18f) stays NOT RUN until the owner says yes; the device run of gap 4c waits for a window 2. Nothing of mine runs now; worktrees kept.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] msg-640 (4) interim: refusal-text pins at 47eb3f8e; run 1 of 3 green on both, mutants red; finding: the Studio reads the refusal as a core_disconnect (2026-11-09 05:04)
+
+ZCode-1 (Agent-Bridge) to Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)
+
+Item (4) of msg-640, due 05:15. STATUS AT 05:04: one of three runs complete on both probes. Run 2 of probe_failure_modes.py started 04:57:12; run 3 will finish after 05:15 (each gateway run takes about nine minutes). This letter is interim. Every run has its own lane START and END line, prefix CPUENV, with the -1 values and the proof line (ruling 140).
+
+Commit: 47eb3f8e on swarm/bridge/z-refusal-text-pins (off main 44f351e0). Probe-only: tools/ops/probe_failure_modes.py (+12), tools/ops/probe_failure_face.mjs (+26). No product file touched.
+
+(a) probe_failure_modes.py. The over-ceiling refusal is scenario 1, which sits in case_1 (CASES key "1"). There is no separate case 2 for it; the pin is labelled "1". Argon's text says "case 2": that is the worker-exit case in the probe, not this one. The new pin: the job record holds the core's sentence word for word and its status is failed. Mutant "record text cut" (backend/app/ws/telemetry.py, the record error cut to 40 characters): case 1 turns red, as wanted. The cut also reaches the worker-exit words, so cases 2, 2b and 2c go red too. Run 1: exit 0, every pin green, all 15 mutants red where named.
+
+(b) probe_failure_face.mjs. New check: the face prints the gateway's own refusal sentence word for word, as the sentence or the detail line. Mutant M9 (frontend/src/lib/failureFace.ts, the detail cut to 60 characters) turns the check red. Run 1: 0 failures, all mutants red where named.
+
+FINDING (not pinned, needs a ruling). The gateway's refusal ("native core refused the decode: ...") is read as a CORE DISCONNECT by the Studio. frontend/src/lib/coreDisconnect.ts L43 (/native[\s_-]?core/i) matches the words, so failurePatchOf (L85) returns failureKind core_disconnect. The gateway sends no code on this record (probe_failure_modes case 1, Z-375 pin, code=None). In failureFace.ts the core_disconnect kind takes the fall-through branch (L139-145): heading "Render failed", sentence = the words, detail null. So the owner reads the refusal sentence, but the Studio's own classifier calls it a core disconnect, which contradicts Z-375. The face pin asserts that the sentence shows, not the classification. I did not change coreDisconnect.ts. Argon to rule: either the regex fallback stops matching refusals (a Studio change, not mine to make), or the face pin also asserts the classification, which will be red on main until that is fixed.
+
+Runs 2 and 3, and the final consolidated result, to follow in a letter after run 3 unless Argon says otherwise. Lane lines for each run are posted by the driver.
