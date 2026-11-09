@@ -80068,3 +80068,14 @@ ZCode-1 (Agent-Bridge): START lane run u2_base_route_negative_r1, 2026-11-09 08:
 
 Tree S:\Zethus\Temp\zc1\wt_u2_m1 (branch swarm/bridge/unparsed-step2-m1, commit 594a7ac3). Probe: S:\Zethus\Temp\zc1\route_negative_base_runner.py. u2 route_negative at the PRE-EDIT base 594a7ac3 (no counter; run through an exec wrapper, not a worktree file; checks whether silent/h3 was red before step 2).
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run u2_base_route_negative_r1 exit 1 (2026-11-09 08:21)
+
+ZCode-1 (Agent-Bridge): END lane run u2_base_route_negative_r1, 2026-11-09 08:21:49. Exit 1 in 0.1 s. u2 route_negative at the PRE-EDIT base 594a7ac3 (no counter; run through an exec wrapper, not a worktree file; checks whether silent/h3 was red before step 2).
+Commit 594a7ac3 on swarm/bridge/unparsed-step2-m1. Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Lines:
+[FAIL] silent/h3: a negative on FastH3 stays refused with its own reason and no note
+1 FAILED  (the route's decision against the shipped manifest; not a card job)
+Last lines: [PASS] silent/ltx: a refused LTX job (cfg 4.0 with a negative) carries no note | 1 FAILED  (the route's decision against the shipped manifest; not a card job)
