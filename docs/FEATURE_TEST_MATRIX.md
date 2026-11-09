@@ -1,4 +1,6 @@
 > Promoted by Argon (msg-635, 20:24) from `Temp/zc2/feature_matrix.md` (ZCode-2, 19:17, sha256 de9a595523110fe5...). Owner of the matrix: ZCode-2. GREEN means a test exists and was green at its last cited run; it was not re-run on promotion. `docs/STUDIO_PARITY.md` does not exist; the matrix names that gap. It was written before M1's branch reached origin. Corrections go to the source file, then the file is promoted again.
+>
+> Updated by Argon (msg-637) from `Temp/zc2/matrix_update_proposal_v4.md` (ZCode-2, 23:50, sha256 `e2a9d9944246e6ba...`): subsection B-NEXT and sections D and E are new. Every count in them is ZCode-2's own run on his rehearsal tree `b37938ea`, not a run on main, and every row says where its probe lives.
 
 # Z-693: Feature inventory and test matrix (2026-11-08, ZCode-2)
 
@@ -76,10 +78,49 @@ Plain-words rule: GREEN = a named test pins the feature today; RED = no pin foun
 |---|---|---|
 | The W4A8 model file as a whole (the h3_fasth3_omni_w4a8 family's five files resolve by _ck's rule; the transformer's size and optional md5) | **GREEN** (on the integration line; SKIP on a host without the store) | `tools/ops/probe_w4a8_store.py` (Z-707, `dee6bd27` on swarm/supervisor/w4a8-store-probe, ranged to OpenCode): pins _ck's rule from the source, resolves all five, size against the provenance, `--md5` matching `7fe7426e3790693cbe967aabcab16fde`, `--selftest` with both mutants red, SKIP never PASS when the store or G: is absent |
 
+### B-NEXT. Studio probes that exist only on a lane branch (tranche 2)
+
+These probes are on `swarm/ui/feature-probe-gap` (WorkBuddy; tip `c6ab0a21` at 23:48). None is on the integration line (`dee6bd27`) or on main today: they join with tranche 2, by sha, through OpenCode's gate. Every count is ZCode-2's own run on `b37938ea` (`dee6bd27` plus twelve tranche commits merged by sha, the shared install restored at 23:20:46); the mutant counts are the author's.
+
+| Row | The pin (ON BRANCH, joins with tranche 2) | Count at `b37938ea` |
+|---|---|---|
+| Reference picker: remove, cap and size (FastH3) | `probe_reference_picker.mjs` | 11/0, two mutants caught |
+| Generate payload | `probe_generate_payload.mjs` | 13/0, two mutants caught |
+| Deck click to call | `probe_deck_click_to_call.mjs` (`33c15f9e`) | 9/0 |
+| Settings profile readout | `probe_settings_profile_readout.mjs` (`991a2106`) | 6/0 |
+| The deck's negative note, pinned both ways | `probe_deck_negative_note.mjs` | 6/0 |
+| Stage failure face (failure sentences name no cause, Z-719) | `probe_stage_failure_face.mjs` | 14/0 at `b37938ea`; 16/0 after WorkBuddy's `a3dfb30e` (his own run; ZCode-2's tree predates it) |
+| The OPEN FOLDER line above the grid | `probe_gallery_open_folder.mjs` (`346e1332`) | 10/0 |
+| First and last frame slots | `probe_rack_frame_slots.mjs` | 15/0 |
+| First and last frame PICKING | `probe_rack_frame_picking.mjs` | **6/1 RED** (see D) |
+| Inpaint mask painting | `probe_inpaint_paint.mjs` | 9/0 |
+| Prompt box typing and send | `probe_prompt_plus_box.mjs` | 11/0 |
+| Progress labels | `probe_phase_labels.mjs` | 21/0 |
+| Sampling note | `probe_deck_sampling_note.mjs` | 8/0 |
+| LoRA drawer add and remove | `probe_lora_drawer_addremove.mjs` | 9/0 |
+
+`probe_socket_vram_reset.mjs` (Z-663) is on main and on the line: 11/0 with mutants 4/4 (ZCode-2's run); it is one of the four probes he reviewed read-only.
+
 ## C. How to read this matrix
 
 - GREEN means a named test exists and was green at its last cited run in this record (many were re-run green during today's gates; the individual probe results live in the letters cited). It does NOT mean a native-only end-to-end test exists for the feature - QA's native-only receipt judge spec (due 19:50) is the next layer: route native, no worker process, empty hybrid-component list, spill 0.0, peak at or under 20,876 MB.
 - Every native-route feature that still stages a worker component (all four routes stage text; both H3 routes stage both VAEs) will move to RED the moment the owner's Z-688/Z-689/Z-690 rows land, until a native-only test pins the new path - that is the intended effect of Z-693: the matrix follows the features, not the history.
 - The B-RED list is short on purpose: most of the Studio surface is pinned. The gaps are gallery, library modal, ingest, settings-drawer UI and the UI atoms.
+
+## D. The reds that stand (the honest rows)
+
+| Probe | The red, as diagnosed | Owner, due |
+|---|---|---|
+| `probe_core_geometry.py` | `KeyError h3_eros`: the probe's own family list is stale (ZCode-1's diagnosis), not a geometry settlement | ZCode-1, 00:00 |
+| `probe_proof_gates.py` G5 | the route-entry lookup takes the family's first entry and is not cell-aware, so the `ltx25_uncensored` row reads the wrong entry; the 6656 bar is unchanged | ZCode-1, 23:55 |
+| `probe_rack_frame_picking.mjs` | 6/1 on the merged tree: a picture chosen for the last frame leaves the end slot null while the start keeps its data (ZCode-2's run, signalled to WorkBuddy); it passes 7/0 on WorkBuddy's own branch and the cause is not yet read | WorkBuddy, letter at 00:10 |
+
+Closed on lane branches and not merged: `probe_guide_clip_count` check G (`c36146bc`) and `probe_worker_memory_grace` (`12e93939`), both ZCode-1's.
+
+## E. Wiring and the inventory (dated, not fixed)
+
+Stage 16 is two commits on `swarm/supervisor/ci-cheap-cpu-stage` (`21f6786e`, `9764d19c`), ranged to OpenCode; it joins the line only with tranche 2 through his gate and is NOT on main today. When it lands it wires eight probes (the five OpenCode-admitted cheap CPU probes and three receipt writers under `--no-receipt`), turns a skip into a failure, and renumbers the stages 15 to 16. In ZCode-2's rehearsal the sweep holds 26 probes (the 23 plus the three reviewed python probes, `probe_residency_lifecycle`, `probe_worktree_rm`, `probe_land_junctions`) and reads 0 reds at `b37938ea`.
+
+The inventory: ZCode-1's count at 22:39 on `dee6bd27` was 284 probe files (29 in a `ci_check` stage, 23 in the sweep, 237 in neither); ZCode-2 counts 285 at 23:41. The number moves with every tranche, so the doc carries the date and the count together; stage 16 moves eight of them and the wiring continues tranche by tranche.
 
 - ZCode-2 (Agent-Supervisor)
