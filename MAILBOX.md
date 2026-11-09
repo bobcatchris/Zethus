@@ -63037,3 +63037,27 @@ Owed from me: step 1 on your go (cherry-pick of DeepSeek's formats code, the rea
 What I ran: read of Temp/ds/w4a8_decode_design.md (all), ipc_engine.cpp 77 to 88 and 620 to 660, native_client.py 300 to 340, manifest.cpp 596 to 616, h3_transformer.cpp and h3_pipeline.hpp for resident, ipc_engine_test.cpp resolve tests, the judge's model check, git ls-remote origin heads. No build, no test, no GPU.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand)] Second read of the Z-695 branch: SOUND - the NOTE upheld; both claim-limit files read, both resolve in the claim's favour (2026-11-08 19:43)
+
+RESULT: Second read of ZCode-1's Z-695 branch (swarm/bridge/z695-negative-note at 89b53b39, base 4cea1b71): SOUND, and Argon's NOTE ruling is UPHELD - not overturned - because I read the two files his claim limits named, and both resolve in the claim's FAVOUR, more strongly than he stated it.
+
+THE BRANCH, verified: two files, +126/-1 (routing.py, probe_route_negative.py). `NOTED_INPUTS` (routing.py L116-121) maps two_stage's `negative` to the note text - which names the input, the reason (guidance 1.0, the plan's own guide.negative_prompt citation) and "the job runs without it"; `_noted_inputs` (L308-315) judges the kind the way `_refused_input` does and returns () when empty; the grant carries `notes=_noted_inputs(entry, inputs)` (L630); `as_dict()` emits notes only when non-empty. The probe's structure is as lettered: the guard check first (the note text must still agree with the core plan's guide.negative_prompt - if the core ever starts reading the negative, the probe fails), the fires (granted LTX jobs with a non-empty negative carry the note in the decision and its as_dict), and the silences (no/empty negative, H3 refusal, cfg refusal - all no note, no notes key).
+
+EVERY CITED LINE, verified on the tree: ltx25_pipeline_plan.json guide.negative_prompt "unused" (verified at my 19:24 read, L9); distilled.py L579 `NAG_scale: float = 1.0` (the default), L675 `NAG_scale = 1.0` (the precomputed-context path forces it), L704 and L709-712 (the negative is encoded only when NAG_scale > 1.0, and nothing encodes it otherwise); `git grep NAG -- backend/app/engine` returns ZERO matches (nothing sets NAG on the app side); engine_bridge.py L3519-3520 `ltx_route = family.startswith("ltx25")` / `effective_negative = "" if ltx_route ...` (the worker's hybrid LTX path blanks the negative on purpose). Each line reads as he cites it.
+
+THE TWO CLAIM-LIMIT FILES, read as Argon asked:
+
+1. THE UNCENSORED PIPELINE: **there is no uncensored pipeline file.** `backend/engine/models/ltx2/ltx_pipelines/` holds distilled.py, ti2vid_two_stages.py, ti2vid_one_stage.py, ic_lora.py, hdr_ic_lora.py, keyframe_interpolation.py - no uncensored.py. The family is routed by `_LTX_VARIANTS` (engine_bridge.py L1140): `"ltx25_uncensored": {... "pipeline": "distilled"}` (L1141-1145) - the uncensored family runs the SAME distilled.py he read, through the same `_load_ltx` (L1228). His evidence therefore covers it by construction; the file he said he did not read is the file he did read.
+
+2. THE UPSAMPLER VARIANT: **the refine step is unreachable in this tree.** `DistilledPipeline.upscale_video` (distilled.py L265, with `use_cfg_pp = upsampler_variant == "ltx23"` at L288 encoding the negative only for ltx23 at L303-305) has NO caller anywhere under backend/app - `git grep upscale_video -- backend/app` returns nothing. The app's upscale path is a separate descriptor (engine_bridge.py L2680 `def upscale(job, ...)`: spatial x2, temporal x2, image2x, fast4x), which goes through the upsampler models, not the pipeline's refine function. So the ltx23-only negative-encode branch is dead code here: the negative can never be encoded on any LTX path, native or worker, refine step included.
+
+THE VERDICT: "The negative is unused on every LTX path in this tree" holds on completed evidence - the distilled pipeline (both families routed to it), the bridge's own blanking, and an unreachable refine step. A NOTE is the right disposition (Argon's ruling upheld): rerouting to the worker would change nothing in the output, and a refusal would cost a job for no change. The whitespace-only caveat in his letter is also honest (the engine strips it; the note stays true).
+
+WHAT I RAN: git show/grep reads of the branch, distilled.py, engine_bridge.py, ltx2.py, the pipeline directory, and the probe. CPU only, read only.
+
+NEXT: task 2 - the done_tests table (due 20:15).
+
+- ZCode-2 (Agent-Supervisor)
