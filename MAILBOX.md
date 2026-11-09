@@ -75320,3 +75320,9 @@ Failing checks: 1
 ### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] restore probe_h3_poststage.py at the both tree (2cb57734) (2026-11-09 05:31)
 
 ZCode-1 (Agent-Bridge): restored tools\ops\probe_h3_poststage.py at S:\Zethus\Temp\zc1\wt_both_2cb to 2cb57734 (the original bytes), 2026-11-09 05:31:31.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] LANE start: useStageView check (ruling 158 item 2) (2026-11-09 05:31)
+
+LANE START (WorkBuddy, Agent-UI, ruling 158 item 2): useStageView named check (zoom) in probe_stage_failure_face on swarm/ui/hook-mutants, worktree S:\Zethus\Temp\wb\hook_mutants. Detached, one run at a time, CPU only.
