@@ -994,6 +994,15 @@ zethus_add_test(h3_pipeline_test
     LIBS zethus_h3 zethus_models
     DEPENDS zethus_backend_mock)
 
+# The cancel matrix (Z-373): for each stage of a native LTX 2.5 job and a native H3 job, where the core asks whether the job was cancelled and what a yes at the
+# first, the middle and the last ask of each place does; the stages with no ask inside them are declared rows. A structure net on the mock, not a time-to-idle
+# measure (msg-206 re-scope). No checkpoint, no GPU, no ffmpeg.
+zethus_add_test(cancel_matrix_test
+    SOURCES core/cancel_matrix_test.cpp
+    LIBS zethus_ltx25 zethus_h3 zethus_models
+    DEPENDS zethus_backend_mock
+    TIMEOUT 600)
+
 # The Veda sparse attention of the H3 transformer (Z-126) on the mock plugin with a small synthetic predictor bundle: the bundle's
 # format and each way it can be wrong, the projections decoded as DEQUANT_INT8 does, one layer against a float64 oracle (dense with every
 # tile kept, the kept tiles only under a budget, heads of a group not neighbours), the chunking, the route of the scores and a second job
