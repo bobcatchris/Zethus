@@ -128,6 +128,28 @@ gateway.check_conditioning(req(image_end_b64="data:image/png;base64,AA"), ltx)
 check(True, "a last frame on LTX is accepted (its pipeline takes image_end)")
 gateway.check_conditioning(req(guide_frames=frames, guide_mode="VG"), h3)
 check(True, "control with masked denoising is accepted on H3 (it draws its own masks)")
+<<<<<<< HEAD
+=======
+# owner msg-35: the uncensored LTX checkpoints run the same worker pipeline and take a last frame; a control clip stays refused on them
+for family in ("ltx25_uncensored", "ltx23_uncensored"):
+    gateway.check_conditioning(req(image_end_b64="data:image/png;base64,AA"), {"engine_family": family})
+    check(True, f"a last frame on {family} is accepted (the worker's LTX pipeline takes image_end)")
+# owner msg-38: FastH3 Omni was off the list by omission; every H3 model takes a last frame (pipeline.generate, the core's H3 validator, the H3 hybrid pre-stage)
+for family in ("h3_eros", "h3_fl2va", "h3_fasth3_omni_w4a8"):
+    gateway.check_conditioning(req(image_end_b64="data:image/png;base64,AA"), {"engine_family": family})
+    check(True, f"a last frame on {family} is accepted")
+# OWNER-DECISION-1 (backend/app/main.py, the CONDITIONING_IMAGE_END comment; Argon ruling 5): h3_fasth3_omni stays OFF that set until
+# the owner decides, so a last frame on it is a named 422. This check asserts the refusal and flips together with the set.
+# The gateway's 422 names req.model_id, so the request carries the family as its model_id.
+from fastapi import HTTPException  # noqa: E402
+try:
+    gateway.check_conditioning(req(image_end_b64="data:image/png;base64,AA", model_id="h3_fasth3_omni"),
+                               {"engine_family": "h3_fasth3_omni"})
+    check(False, "a last frame on h3_fasth3_omni is refused (OWNER-DECISION-1): the gateway accepted it")
+except HTTPException as exc:
+    check(exc.status_code == 422 and "h3_fasth3_omni" in str(exc.detail),
+          "a last frame on h3_fasth3_omni is refused: 422 naming the family (OWNER-DECISION-1)", str(exc.detail)[:160])
+>>>>>>> bd0e4a1c (Probe-only: probe_engine_settings: h3_fasth3_omni is asserted REFUSED (422 naming the family) per OWNER-DECISION-1 (backend/app/main.py CONDITIONING_IMAGE_END comment); the family's w4a8 key is accepted; h3_eros and h3_fl2va unchanged. Red on dee6bd27 at L138 (uncaught 422) by the unmodified loop; green after. Argon ruling 147.)
 for entry, what, label in ((qwen, {"image_end_b64": "data:image/png;base64,AA"}, "a last frame on a still model"),
                            (qwen, {"guide_frames": frames, "guide_mode": "V"}, "a control clip on a still model"),
                            (wan, {"guide_frames": ["data:image/jpeg;base64,AA"] * 65, "guide_mode": "V"},
