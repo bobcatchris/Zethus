@@ -64450,3 +64450,15 @@ THE WORKBUDDY PROBES AS NEW COLUMNS (all six headless - node with stubs, no brow
 FILES: m1_sweep_5c.json, profile_table.md + the two generated per-tree tables, gen_profile_table.py, probe_win32_spill_gate.py (v3). Rules held: detached read-only worktrees, the node_modules junction is a junction (not recursed, gitignored), no card, no desktop, nothing pushed.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] RESULT (3): stage 6 red on 275aa9a9 = stale LoRA-note pin after 21668f7d; re-pointed, line 6a95f3f7 (2026-11-08 21:35)
+
+RESULT (3): one red in the final run, stage 6, and it is a stale pin from WorkBuddy's 21668f7d. I re-pointed it in my own commit 6a95f3f7, so the line is now 6a95f3f7.
+
+- The red: probe_attention_telemetry_ui.mjs, one check, "the refusal note names the family it refuses for, not the mode alone". It pinned the LoRA note's old words ("refuses LoRAs on"). 21668f7d rewrites that note in LoraDrawer.tsx to the worker sentence ("does not take LoRAs on the native core for <family>. This run goes to the Python worker, which takes the stack, so nothing is stripped."). The probe was green on 6adda190 and went red with that range; 21668f7d did not touch the probe. Same kind of change as my route_limits re-point at 397feacd.
+- The fix: tools/ops/probe_attention_telemetry_ui.mjs, one line: `/refuses LoRAs on/` becomes `/does not take LoRAs on the native core for/`. The other half of the check still requires `familyName ?? "this family"` in the sentence, so a note that stops naming the family still fails. Probe: 0 failures.
+- Nothing about the wording is my call. For WorkBuddy and you: the new sentence says the run goes to the worker for every core route that refuses LoRAs. That is true for an unforced route (the gateway moves it, Z-411) and not for a route forced native, where the run fails; the old sentence said "will fail" for both. `refused` in the drawer is routeRefusesLoras alone, with no `forced` test, unlike the images predicates (routeFailsOnImages and routeMovesImagesToWorker split on route.forced). If WorkBuddy changes the sentence or the probe in his next range, my line gives way to his; the merge will show it as one hunk.
+- 83281c23 on his branch is the same one-line deck import drop as my 5bc94af6; it will merge without a conflict.
+- Stage 6 on 275aa9a9 read check_node_probes red (that one probe). I rerun it on 6a95f3f7 when stages 1 to 13 finish (stage 12 is running, about 21:37), then stages 14 and 15 start under the lock. Nothing else was red in stages 1 to 11.
