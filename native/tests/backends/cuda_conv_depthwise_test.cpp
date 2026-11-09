@@ -47,16 +47,24 @@ host::Plugin cuda_plugin() {
 // ZETHUS_CONV_DEPTHWISE for the length of a scope: "off" runs the tiled kernels, anything else (and unset) lets the runner pick the depthwise ones.
 class DepthwiseSwitch {
  public:
-  explicit DepthwiseSwitch(bool on) {
-    if (on) {
-      ::unsetenv("ZETHUS_CONV_DEPTHWISE");
-    } else {
-      ::setenv("ZETHUS_CONV_DEPTHWISE", "off", 1);
-    }
-  }
-  ~DepthwiseSwitch() { ::unsetenv("ZETHUS_CONV_DEPTHWISE"); }
+  explicit DepthwiseSwitch(bool on) { set(on ? "" : "off"); }
+  ~DepthwiseSwitch() { set(""); }
   DepthwiseSwitch(const DepthwiseSwitch&) = delete;
   DepthwiseSwitch& operator=(const DepthwiseSwitch&) = delete;
+
+ private:
+  // An empty value removes the variable. setenv and unsetenv are POSIX; the Windows C runtime's _putenv_s takes an empty value to mean the same.
+  static void set(const char* value) {
+#if defined(_WIN32)
+    (void)_putenv_s("ZETHUS_CONV_DEPTHWISE", value);
+#else
+    if (*value == '\0') {
+      (void)::unsetenv("ZETHUS_CONV_DEPTHWISE");
+    } else {
+      (void)::setenv("ZETHUS_CONV_DEPTHWISE", value, 1);
+    }
+#endif
+  }
 };
 
 constexpr std::uint32_t kAllReplicate = kConvReplicate0 | kConvReplicate1 | kConvReplicate2;

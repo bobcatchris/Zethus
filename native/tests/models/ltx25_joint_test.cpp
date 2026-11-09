@@ -5028,19 +5028,19 @@ ZT_TEST(ltx25_w8a8, the_stages_count_the_layers_they_hold_by_the_form_they_hold_
   const auto is = [](const StageLayerCounts& got, std::uint64_t int8_rows, std::uint64_t decoded) { return got.int8_rows == int8_rows && got.decoded == decoded; };
   // A block has twelve linears; the ten that the checkpoint stores as rotated int8 rows are the ones a W8A8 stage holds as rows (the two it stores as floats, the
   // heads' gate logits, are held decoded whatever the stage does).
-  constexpr std::uint64_t kLayers = kLinearSlotCount;
+  constexpr std::uint64_t kLinearLayers = kLinearSlotCount;
   constexpr std::uint64_t kRows = 10;
-  ZT_CHECK(is(counted(DType::BF16, w8a16_options(), ""), 0, kLayers));
-  ZT_CHECK(is(counted(DType::BF16, w8a8_options(), ""), kRows, kLayers - kRows));
-  ZT_CHECK(is(counted(DType::BF16, BlockOptions{}, ""), 0, kLayers));                      // Auto on the host reference: the decoded layers
-  ZT_CHECK(is(counted(DType::BF16, BlockOptions{}, "sm_120"), kRows, kLayers - kRows));    // Auto on an NVIDIA architecture: the rows
-  ZT_CHECK(is(counted(DType::BF16, BlockOptions{}, "gfx1201"), kRows, kLayers - kRows));  // Auto on the Radeon RX 9070 XT (M1-022): the rows too
-  ZT_CHECK(is(counted(DType::BF16, BlockOptions{}, "gfx1100"), 0, kLayers));               // the 7900 XTX keeps the decoded layers it was qualified with
-  ZT_CHECK(is(counted(DType::F32, BlockOptions{}, "sm_120"), 0, kLayers));                 // Auto that cannot be W8A8: the decoded layers, quietly
-  ZT_CHECK(is(counted(DType::F32, BlockOptions{}, "gfx1201"), 0, kLayers));                // and on the 9070 XT as well
+  ZT_CHECK(is(counted(DType::BF16, w8a16_options(), ""), 0, kLinearLayers));
+  ZT_CHECK(is(counted(DType::BF16, w8a8_options(), ""), kRows, kLinearLayers - kRows));
+  ZT_CHECK(is(counted(DType::BF16, BlockOptions{}, ""), 0, kLinearLayers));                      // Auto on the host reference: the decoded layers
+  ZT_CHECK(is(counted(DType::BF16, BlockOptions{}, "sm_120"), kRows, kLinearLayers - kRows));    // Auto on an NVIDIA architecture: the rows
+  ZT_CHECK(is(counted(DType::BF16, BlockOptions{}, "gfx1201"), kRows, kLinearLayers - kRows));  // Auto on the Radeon RX 9070 XT (M1-022): the rows too
+  ZT_CHECK(is(counted(DType::BF16, BlockOptions{}, "gfx1100"), 0, kLinearLayers));               // the 7900 XTX keeps the decoded layers it was qualified with
+  ZT_CHECK(is(counted(DType::F32, BlockOptions{}, "sm_120"), 0, kLinearLayers));                 // Auto that cannot be W8A8: the decoded layers, quietly
+  ZT_CHECK(is(counted(DType::F32, BlockOptions{}, "gfx1201"), 0, kLinearLayers));                // and on the 9070 XT as well
   {
     const EnvVariable named("ZETHUS_LTX_LINEAR", "w8a16");
-    ZT_CHECK(is(counted(DType::BF16, BlockOptions{}, "sm_120"), 0, kLayers));
+    ZT_CHECK(is(counted(DType::BF16, BlockOptions{}, "sm_120"), 0, kLinearLayers));
   }
   // a refused creation counts nothing it did not put on the device (the explicit W8A8 on a backend without the operations is an error before any layer is uploaded)
   {

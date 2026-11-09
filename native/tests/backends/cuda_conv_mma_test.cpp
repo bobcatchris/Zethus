@@ -55,6 +55,20 @@ OpSpec up(const Triple& extent, std::int64_t cin, std::int64_t cout, const Tripl
 
 constexpr std::uint32_t kAllReplicate = kConvReplicate0 | kConvReplicate1 | kConvReplicate2;
 
+// ZETHUS_CONV_KERNEL set to `value`, or removed when it is empty. setenv and unsetenv are POSIX; the Windows C runtime's _putenv_s takes an empty value to
+// mean the same.
+void set_conv_kernel(const char* value) {
+#if defined(_WIN32)
+  (void)_putenv_s("ZETHUS_CONV_KERNEL", value);
+#else
+  if (*value == '\0') {
+    (void)::unsetenv("ZETHUS_CONV_KERNEL");
+  } else {
+    (void)::setenv("ZETHUS_CONV_KERNEL", value, 1);
+  }
+#endif
+}
+
 }  // namespace
 
 // ------------------------------------------------------------------------------------------------------------------ CONV
@@ -367,9 +381,9 @@ ZT_TEST(cuda_conv_mma, against_the_float32_kernels_on_the_layers_of_the_video_de
     host::Buffer* bias = ops.size() > 3 ? &*buffers[3] : nullptr;
     const std::size_t y_elements = static_cast<std::size_t>(ops[y_index].elements);
 
-    ::setenv("ZETHUS_CONV_KERNEL", "float32", 1);
+    set_conv_kernel("float32");
     const Run reference = time_conv(f, s, *buffers[0], *buffers[y_index], *buffers[2], bias, y_elements);
-    ::unsetenv("ZETHUS_CONV_KERNEL");
+    set_conv_kernel("");
     const Run matrix = time_conv(f, s, *buffers[0], *buffers[y_index], *buffers[2], bias, y_elements);
 
     // How far apart the two results are: elements that differ at all, and the largest difference in bf16 ulps of the float32 kernel's value.
