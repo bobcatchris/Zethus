@@ -21,8 +21,19 @@ const workRoot = path.join(root, "Temp", "bred");
 const chromePath =
   process.env.ZETHUS_CHROME ?? "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe";
 
+/** The Nth occurrence of `from` in `src` replaced by `to`. N = 1 is String.replace's own first match; a missing N throws. */
+function replaceOccurrence(src, from, to, n) {
+  if (n === 1) return src.replace(from, to);
+  let at = -1;
+  for (let i = 0; i < n; i += 1) {
+    at = src.indexOf(from, at + 1);
+    if (at < 0) throw new Error(`mutant occurrence ${n} not found: ${from.slice(0, 60)}`);
+  }
+  return src.slice(0, at) + to + src.slice(at + from.length);
+}
+
 /** An esbuild plugin that rewrites one anchor string in one source file while bundling. */
-export function mutantPlugin(fileEnd, from, to) {
+export function mutantPlugin(fileEnd, from, to, occurrence = 1) {
   return {
     name: `mutant:${fileEnd}`,
     setup(build) {
@@ -32,7 +43,7 @@ export function mutantPlugin(fileEnd, from, to) {
         const src = await fs.promises.readFile(args.path, "utf8");
         if (!src.includes(from)) throw new Error(`mutant anchor not found in ${fileEnd}: ${from.slice(0, 60)}`);
         const loader = args.path.endsWith(".tsx") ? "tsx" : args.path.endsWith(".ts") ? "ts" : args.path.endsWith(".jsx") ? "jsx" : "js";
-        return { contents: src.replace(from, to), loader };
+        return { contents: replaceOccurrence(src, from, to, occurrence), loader };
       });
     },
   };
@@ -120,7 +131,7 @@ export async function runBred({ name, entry, mutants = [] }) {
   for (const r of good) say(r.ok, `${r.name}${r.ok ? "" : `   ${r.detail}`}`);
 
   for (const m of mutants) {
-    const html = await bundlePage(`${name}-mutant-${m.key}`, entry, [mutantPlugin(m.fileEnd, m.from, m.to)]);
+    const html = await bundlePage(`${name}-mutant-${m.key}`, entry, [mutantPlugin(m.fileEnd, m.from, m.to, m.occurrence ?? 1)]);
     const res = runPageInChrome(html);
     const tripped = res.filter((r) => !r.ok).map((r) => r.name);
     const caught = tripped.includes(m.expect);
