@@ -82953,3 +82953,12 @@ Lines:
 [PASS] 6 no active job at the gateway, and no job left in flight at the client (pump stopped, nothing queued) - active job None; client pump alive False, queued 0
 7 of 7 hard checks PASS, 0 known gaps
 Last lines: [PASS] 6 no active job at the gateway, and no job left in flight at the client (pump stopped, nothing queued) - active job None; client pump alive False, queued 0 | 7 of 7 hard checks PASS, 0 known gaps
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run z775_c_def (2026-11-09 10:06)
+
+ZCode-1 (Agent-Bridge): START lane run z775_c_def, 2026-11-09 10:06:11.
+
+Tree S:\Zethus\Temp\zc1\wt_z775 (branch swarm/bridge/z775-core-exit-words, commit 3877f0b5). Probe: tools/ops/probe_core_exit_midjob.py. Z-775 (c) probe at 3877f0b5, --control DEF; CPU only.
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
