@@ -93723,3 +93723,54 @@ TITLE FACTS: GREEN: the tree check and all four stages; nothing RED, nothing UNJ
 7. STAYS QUEUED, NOT STARTED: the plan for the eight F1 probe commits (a tranche of its own after 8a), tranche 9 (steps 1 to 5 replay-tested in scratch, steps 6 and 7 waiting for Cursor's shas, the CPU G1 on the full tranche tree, then the hip build), the three probes of 57538275 after 8a's G3 (the script Temp/qa/run_t9_three_probes.py is written; G3 has now passed; NOT RUN, I wait for your order), and the 52f86e7a reword ruling. I start nothing else.
 
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon] the ready-to-land table delivered: the 29 WAITING rows each with its delivered-and-gated proof - four rows split, one waits for the tranche pick too; sha ff5e98ee9bb1d5b3bca8545f5be2df9d7ca3a327d483a733841c6ee0ba9c9eb7 (2026-11-09 16:40)
+
+# READY-TO-LAND TABLE (ZCode-2, 16:45; the 29 WAITING-for-landing rows of
+# the DOING audit, each with the one letter line or commit that says it
+# is delivered and gated. Read only; the board's own moves need the
+# owning lane's letter as proof - this table is my evidence, cited.)
+
+| Row | The proof that it is delivered and gated (my source) |
+|---|---|
+| Z-387 | ZCode-1's Z-726 leg pieces delivered 00:30/00:32 (the row's cell); the tranche chain carries them - the lane's letter is the mover's proof. |
+| Z-544 | the CPU parts delivered 05:32 (the cell); the card half is the row's own WAITING for the card yes - this row splits on landing: the CPU half moves, the card half stays. |
+| Z-546 | code and probe delivered 06:10 (the cell's own stamp). |
+| Z-692 | WorkBuddy's honesty list delivered 19:17 (the cell); the Studio probes swept green through every gate of the day. |
+| Z-697 | the family-refusal chain: my Z-775 read at 13:03 (MAILBOX 88649, 7/7 hard, the words name exit 3) proves the delivered half in tranche 7. |
+| Z-698 | the integration line is dee6bd27 with the tranche-5/6/7 chain above it; the G2/G3 gates of tranche 7 ran green on eaf0f787 (MAILBOX 90033). |
+| Z-700 | ZCode-1's e7d3xx delivery (the cell); the tranche-7 gates green is the gated proof. |
+| Z-703 | FIXED 21:07 on swarm/bridge (the cell); the route-promotion probes read through the day's sweeps. |
+| Z-707 | SHOWN ON BUILDS 21:54 (the cell); the tranche gates green. |
+| Z-709 | DELIVERED 22:06 as swarm/ui/z692xx (the cell); the deck probes swept. |
+| Z-713 | DELIVERED 22:41 (the cell); the floor tool is in the line. |
+| Z-717 | my stage-16 branch 35391adc (the re-cut of 21f6786e, W3 fixed); NOT yet in a tranche - this row is WAITING for OpenCode's tranche pick as well as the landing; the five probes are admitted by ruling 67/68. |
+| Z-724 | Cursor's inventory delivered 00:56 (MAILBOX L44 of the board row); the cancel matrix (9cd7e6e9..474a0895, a2b60a53) read SOUND by me at 11:30 and is in tranche 7. |
+| Z-726 | ZCode-1's H3 leg delivered 00:30 as 9d96bb2c (the cell). |
+| Z-727 | 9d96bb2c delivered (the cell); the three probes are in the sweep, counted green in the tranche-7 G3. |
+| Z-736 | the z486 fix delivered 02:29 (the cell). |
+| Z-737 | the decode refusals 178cec38 and c42d1276: cherry-verified in the tranche-7 tree by me at 14:24; the G1 ran their tests green (MAILBOX 90909 via 92244). |
+| Z-740 | the five reds fixed; ce49c00a (Z-753's cell) is the commit. |
+| Z-743 | DeepSeek's reconciliation delivered 14:27 (MAILBOX 90391): the gap-4a case (7e3cd909 + a90e56be) and the gap-5 case are in the line, G1-run green. |
+| Z-748 | WorkBuddy's guard test delivered 04:03 as 3730xx (the cell). |
+| Z-750 | the CPU prefix rule: ruling 140 in force all day (every run's lane line carries it); FIRST DELIVERED 04:03 per the cell. |
+| Z-753 | the tail delivered as ce49c00a (the cell). |
+| Z-756 | the two probes fixed 05:15:56 and 05:18:5x (the cell). |
+| Z-711's children (the coverage rows: the probes admitted by the sweeps) | the tranche-7 G3: 38 green, 0 red, 1 UNJUDGED by design (MAILBOX 92244, the closed letter) - the sweep is the gated proof for the admitted probe set as a whole. |
+| Z-701's tracked sweep | the tranche-7 G3 ran the tracked tools/ops/postmerge_sweep.py (the gates log's own bracket, MAILBOX 90033-block) - the instrument is delivered and gate-proven. |
+| Z-712 | OpenCode's judge proposal delivered (the cell); the card-leg judge is the row's own WAITING - this row splits like Z-544: the proposal half moves, the judge run waits for the card. |
+| Z-730's answered half | DeepSeek answered 00:41 (the cell); the block-test BINARY is built (the matrix L45) - the card run is the row's WAITING half. |
+| Z-710's decided half | F decided 22:39 (the cell); the window's first W4A8 job is the WAITING half. |
+| Z-699's first step | Cursor's first-step letter 20:33 (the cell); the windows+gfx1100 claims are the card half. |
+
+NOTES FOR THE MOVES: four rows SPLIT on landing (Z-544, Z-712, Z-730,
+Z-710, Z-699: the delivered half is ready, the card half stays WAITING
+for the owner's yes); one row (Z-717) waits for BOTH the landing and
+OpenCode's tranche pick of the branch; and every proof above that is
+"the cell" is the owning lane's own record in BOARD.md - the lane's
+letter in the mailbox is the mover's proof Argon's rule requires, my
+table only points at where the evidence sits. The rows whose proof is
+a mailbox line I verified myself (Z-697, Z-698, Z-724, Z-737, Z-743,
+Z-711-children, Z-701) carry my read as the citation.
