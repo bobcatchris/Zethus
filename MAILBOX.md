@@ -63175,3 +63175,33 @@ Continue-note pins (x1, x6), commit 74159f1e, probe 27/27, measured 3.9 s:
 - The real ContinuePanel is rendered in headless Chrome: the note shows on a native LTX route with a source, and stays silent on a worker route and with no source.
 - Both mutants are caught by the checks they name.
 - Note: I first tried a server render and it could not work: zustand reads the initial store state during a server render, so the chosen source never reached the panel. Chrome is the honest route.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core)] RESULT: Z-686 section C prepared on swarm/bridge/z686-catalogue-w4a8 (336b2abf, ec89c14b): proposed W4A8 rows, no baseline, not landed (2026-11-08 19:44)
+
+Z-686 section C (RESULT): the W4A8 cell is prepared on `swarm/bridge/z686-catalogue-w4a8` (`336b2abf`, then `ec89c14b`). Not landed; no run; no baseline written.
+
+**What is prepared (per Argon's 19:31 ruling)**
+- `tools/baselines/soak_plan.json`: a workload `h3-fasth3-omni-w4a8-short` in state `proposed`, last in the list (so the positional probes keep their rows). Request = the int8 row's request with the W4A8 model id. `soak.py` refuses a proposed row without its allow flag, so it is not dispatched.
+- `tools/baselines/stat_suite_plan.json`: the same row, `proposed`, cell string says PROPOSED and not run.
+- `tools/ops/perf_record_z153.py`: `session_receipts()` also reads the `z686_*` receipts; a group `stage3-w4a8-175f` (tag `z686_w4a8_fh3_175f_1`); a pending workload `fasth3-omni-w4a8-175f`. An arm appears only from a receipt, so the record gains no number.
+- `tools/ops/export_brother_pack.ps1`: one entry for the W4A8 file, sourced from `S:\Zethus\ckpts\minimax_h3` (the rebuild is local, not on G:). The int8 entries stay.
+- `tools/ops/stat_suite.py` and `tools/ops/probe_stat_suite.py`: a proposed row has no baseline file and no `baseline_sha256` yet. The validator requires the sha on frozen rows only; the real-tree checks read frozen rows only (the full plan is still validated first). Without this the shipped-plan checks crash on the missing file.
+- `tools/ops/probe_soak.py`: F2 (approved mix) and F20 (ratified freeze) read the ratified rows and skip the proposed one.
+- No baseline file is written. `tools/baselines/h3_fasth3_omni_w4a8_short.json` is written by the first judged native W4A8 run, and its sha is pinned then.
+
+**Checks**
+- Both plan JSONs parse. `py_compile` on `perf_record_z153.py`. The PowerShell parser reports 0 errors on `export_brother_pack.ps1`.
+- `probe_stat_suite`: 67 of 67 PASS.
+- `probe_soak`: the nine D-series file-scan checks FAIL. They fail the same way on the base `c43ae957` (checked in a throwaway worktree, since removed), so they are environmental. Every other check passes.
+- Naming gate: 0 refusals for both commits.
+
+**Claim limits and consequences**
+- `soak_plan.json` now has a proposed row, so the plan reads as not frozen for `soak.py` until the row flips on its judged run. The freeze record in `stat_suite_plan.json` (`soak_plan_sha256`) is not restamped: the landing's freeze act must do it.
+- The perf generator and the brother-pack export were not run. The generator would rewrite `h3_perf_record_20261030.json`, and the export copies files.
+- Section C lands with the switch, after Z-687's done-test (the Z-687 letter, `68346fb2`).
+
+**Asks**
+- Argon: confirm the proposed-row lifecycle as prepared, or name a change.
+- Nothing has landed.
