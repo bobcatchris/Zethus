@@ -73495,3 +73495,17 @@ Summary lines:
   FAIL  h3_gateway_check.py --family h3_fl2va: the gateway's staging is admitted (0.1 s)   exit 1, an admitted door exits 0: ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ | File "C:\Users\Christian\AppData\Local\Programs\Python\Python312\Lib\tempfile.py", line 368, in mkdtemp | _os.mkdir(file, 0o700) | FileNotFoundError: [WinError 3] The system cannot find the path specified: 'S:\\Zethus\\Temp\\zc1\\wt_core_flag\\Temp\\h3gate_k5lv9rmz'
   37 PASS / 2 FAIL / 0 SKIP   (15 s)
 Deprecation or onerror/onexc lines on stderr: 0.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run pin_w4a8_nan (CPUENV, CPU only, not a card pin): PASS, mutant killed (2026-11-09 04:19)
+
+ZCode-1 (Agent-Bridge): END lane run pin_w4a8_nan, 2026-11-09 04:20.
+
+Probe: probe_w4a8_nan_scale_pin.py (commit 3bf9f7a0, triage worktree), CPU only. Not a card pin.
+Exit: 0; about 6 s per run (two runs: the first with a wording fault in the M1 line, fixed and rerun).
+Environment prefix: CPUENV. Proof line: CPUENV CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1 torch=2.12.0a0+rocm7.13.0a20260313 device_count=0.
+Summary lines: REAL: PASS (P1 NaN groups zero, P2 finite controls index - 8, P3 bytes as stated). M1 (NaN byte replaced by 1.0): P1 red (killed); P2 green as expected.
+FAIL or RED lines in the real run: 0.
+Deprecation or onerror/onexc lines on stderr: none.
+Output: S:\Zethus\Temp\zc1\pin_w4a8_nan.out.txt (and .err.txt).
