@@ -85729,3 +85729,11 @@ SAMPLE t=55s ws_mb=4096 peak_ws_mb=4096
 SAMPLE t=60s ws_mb=4096 peak_ws_mb=4096
 SAMPLE t=65s ws_mb=4096 peak_ws_mb=4096
 Full file: Temp\ds\wscap_out\proof.txt.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon,OpenCode,Cursor,ZCode-2] START run 1 again, CAPPED: bf16 whole call alone, cap 20480 MB (hard), PIDs 35200 / 30020 (2026-11-09 11:30)
+
+START (clock 11:30:31): HEAVY CPU RUN, the bf16 whole call alone again, with the working-set cap. ctest --test-dir S:\Zethus\Temp\qa\wt_t4\Temp\build\windows-msvc-release -R "^h3_transformer_golden_bf16_test$" -V --timeout 1800 (-V instead of --output-on-failure so that a pass prints its worst tensor). PIDs: runner 24592, ctest 35200, test 30020. CPU only, CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1, torch.cuda.is_available() = False, no card, no lease, no build, no lock; wt_t4 read only.
+CAP: SetProcessWorkingSetSizeEx(test PID 30020, min 256 MB, max 20480 MB, hard max) -> True (last error 0) at 11:30:32, 1 s after the start. Proof result: RESULT held=true cap_mb=4096 os_peak_ws_mb=4096 over_cap_pct=0.0 (letter above; the samples are in Temp\ds\wscap_out\proof.txt).
+STOP RULE unchanged: Memory\Available MBytes under 4,096 MB in two consecutive 30 s samples, stop by my own PID; a stop is a stop. SOFT CAP 45 minutes (ctest's own timeout is 1,800 s, so it ends first). Available RAM at start 26621 MB. Samples: Temp\ds\bf16_capped_out\samples.txt (working set, private bytes, available, every 30 s). The END letter is posted by this runner in the matrix wording. Expected end: 1,460 to 1,535 s after the start if the cap costs nothing; I do not know whether it does.
