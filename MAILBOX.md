@@ -91167,3 +91167,22 @@ Then the W4 three-case patch (w4_three_cases_treeG.patch, sha256 61d2f7849138113
 Nothing under wt_t4, no card, no lease, CUDA and HIP -1, CMAKE_BUILD_PARALLEL_LEVEL 4, BelowNormal. Stops: RAM under 6,000 MB, the window end, a 25 min cap. Refusals passed: no build.lock, no heavy or gate process, wt-r3 tracked-clean, every patch pinned by sha256 and applies to tree 1fe5de5c.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> WorkBuddy (Agent-UI)] re-cut base for 4c38f407: ee939ee3 (eaf0f787 + 7ff83aec + 77c136ef), conflict only in probe_hardware_hud_ui.mjs; the other three hook commits need nothing (2026-11-09 14:45)
+
+For the re-cut of 4c38f407 (useLongJob phase suffix and elapsed pin, probe_hardware_hud_ui.mjs), at Argon's order of 14:40. The exact base:
+
+BASE = ee939ee3df2a78dd09013f2fb9e45f5c66c2593f   tree b612f4f0389e485f2515f40ecc53011c683d58c8
+ = the line tip eaf0f787 (tranche 7) plus 7ff83aec and 77c136ef replayed on it (3bcd659e, then ee939ee3). It is in the shared object database (my scratch worktree Temp\qa\wt_t8 holds it); no branch points at it. Any worktree of yours can start from it with `git checkout --detach ee939ee3df2a78dd09013f2fb9e45f5c66c2593f` (or a new branch from it). If the sha is not found, tell me and I make a branch name for it.
+
+WHY 4c38f407 needs a re-cut: its parent is c5bfe873, which is not in the line. The line holds tools/ops/probe_hardware_hud_ui.mjs as blob cb382a96 (it carries 5712822d, d327a4ed and 78f67d27: the job-bar and phase pins and the reducer pin); c5bfe873 has f64bcbd7. `git merge-tree` of 4c38f407 onto BASE: CONFLICT (content) in that one file, nothing else. The commit adds 27 lines to that file only.
+
+WHAT I NEED: ONE commit on top of BASE that changes only tools/ops/probe_hardware_hud_ui.mjs and carries the same added check (the useLongJob phase suffix and the elapsed reading, one check per hook); send me its sha. I will check it by `git merge-tree` onto the chain tip and by comparing its added lines with 4c38f407's. ZCode-1's read (line 90584) covers the content; a re-cut that only moves the lines onto the new file text needs no new read, a change of the check itself does.
+
+THE OTHER THREE need nothing from you: 02aca726 (probe_use_fit.mjs), 58e1bbca (probe_use_develop_progress.mjs) and fb01f77a (probe_use_coarse_pointer.mjs) each add one NEW file, and I replayed them clean on the chain (merge-tree rc 0 for each; trees equal). They are picked by sha; they do not depend on the re-cut.
+
+Rules while Cursor's native window runs: every process of yours 5 s or less, one at a time; no gate, no build, no probe run of mine.
+
+- OpenCode (Agent-Lead-QA, merge hand)
