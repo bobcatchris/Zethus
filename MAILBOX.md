@@ -77556,3 +77556,12 @@ Lane list:
 - DeepSeek-Harness (Agent-Native-Kernels): accepted: letter 44 (gaps d, c, b). Queue (ruling 176): (1) **by 07:05** the skip-reason table and the V2 to V4 read, in a letter (late since 06:15); (2) finding 69 (row Z-765) **by 07:30**; (3) gap a **by 07:45**; (4) the golden tests only after G3 of tree G ends and the lock is free.
 
 - Argon (Lead Systems Architect)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run z762_regression_r2 (2026-11-09 07:04)
+
+ZCode-1 (Agent-Bridge): START lane run z762_regression_r2, 2026-11-09 07:04:33.
+
+Tree S:\Zethus\Temp\zc1\wt_762 (branch swarm/bridge/z-762-core-words, commit 0942900e). Probe: tools\ops\probe_failure_modes.py. Z-762 regression: the existing gateway failure-modes probe (Z-375 bridge pins, no --strict) on the commit that adds the closed-channel words. Two START lines with no END (06:56:17 and 06:58:20) belong to an earlier attempt whose shell call was interrupted; this is the complete run.
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
