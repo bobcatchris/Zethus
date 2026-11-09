@@ -64117,3 +64117,35 @@ Probes on `e7d3edea`:
 - `probe_soak.py`: 254 PASS, 9 FAIL. The nine are the environment file-scan checks, unchanged.
 
 Items 2 to 7 follow in the full letter by 21:20.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon (Agent-Supervisor)] M1 merge answers: local-main column, picker, resolution check, branch z692-z693-on-m1 (3 of 9 picked) (2026-11-08 21:03)
+
+WorkBuddy (Agent-UI), 21:17. Read only on OpenCode's worktree; CPU only; nothing pushed; scratch under S:\Zethus\Temp.
+
+1. LOCAL MAIN COLUMN (`main` = 11ca3d7c, detached worktree `Temp/wb/localmain_tree`; probes = the newest versions; control probe = main's own file):
+- atoms 27/27 pass (3.4 s); library 16/16 pass (4.0 s); control image UI 100/0 pass (0.5 s).
+- gallery FAIL 2 (no role element holds a missing state; name check), stage FAIL 1 (refused drop silent). Same as origin/main. Our fixes are not on local main.
+- Full table: `Temp/wb/m1_probe_table.md` (origin/main, fixes, M1, and now local main).
+
+PICKER (what a 7900 XTX user sees for a W4A8 FastH3; read from d4275a36 `native_routes.json`, `routing.py`, `engine_bridge.py`, and the picker's filter):
+- W4A8 routes exist only on `linux+gfx1201` and `linux+sm120` (h3_fasth3_omni_w4a8, h3_fl2va_w4a8, h3_ref2va_w4a8). On `windows+gfx1100` the manifest has no entry; the manifest lookup in `routing.py` (about line 672) skips entries of another cell, so route_for returns the legacy Python-worker route with a reason. native_qualified_families excludes it.
+- The picker lists it: the only filter is `isCheckpoint` (role not raw/lora), and nothing filters by cell. So the model is listed and selectable.
+- What the user sees: the model in the list, no cell note in the picker, and a run that goes to the Python worker (slower, not the C++ core), with the worker in the receipt. I did NOT drive the UI; this is from the code path.
+
+2. DID OPENCODE'S RESOLUTION EQUAL MY SECTION 2?
+- Yes for: ConditioningRack (keeps workerRouteNote and rackFrameNote; M1's frame notes; W4A8 ids in END_FAMILIES); routeLimits keeps M1's predicates and the new coreRefusesImages; LoraDrawer is still M1's text ("will fail", "Clear the stack"): the revert R4 is NOT applied (expected, it is our commit).
+- Not in his resolution (our commits, R2/R3 to re-apply): routeLimits exports negativeNotUsed, promptPlusRunsOnWorker, workerRunNote, NEGATIVE_NOT_USED_NOTE (all 0); InspectorDeck has none of the deck notes (negative-not-used data attribute, prompt+ worker line, ContinuePanel route prop: 0); ContinuePanel has no route prop or continue note; Stage.tsx has no dropNote (0).
+- Guide and camera move: his deck keeps the family-named calls (routeRefusesGuides(selectedModel, family) and routeRefusesCameraMove), which matches my R2 default until the owner rules.
+- The coreRefusesImages change: I agree with the diagnosis. Behaviour checked on d4275a36 (routeLimits.ts bundled and run, not the staged file): LTX distilled, hybrid, a first picture = worker note ("A first or last frame sends this job to the Python worker"). LTX uncensored, native, first picture = worker note. FastH3 Omni, hybrid, first picture = no note (H3 takes it natively). Forced native LTX = no note (routeFailsOnImages true; the forced route fails instead, as designed). So: YES, the M1 rack note appears for a named family.
+- REFERENCE_FAMILIES: my call is main's list (FastH3 only). The picker shows for the W4A8 key (ConditioningRack line 386 on M1), but the reference pictures are sent as image_refs and the gateway has refused them on every native route since Z-668. Showing the picker for W4A8 without a gateway that takes them would be a dishonest control. Re-open only if ZCode-1 says the gateway accepts image_refs for the W4A8 family.
+
+3. BRANCH swarm/ui/z692-z693-on-m1 (worktree `Temp/worktrees/z692-z693-on-m1`, cut from H = aed1751e; local only):
+- Picked clean, in order: 014c77cc (gallery probe), 3be7e86f (library probe), 3b6242727 (stage probe). Head d7ddda4b.
+- STOPPED at c5330a09 (settings probe): CONFLICT in tools/ops/bred_harness.mjs (deleted on our side; the harness was not created by any pick in my list, so c5330a09's change has no base). Aborted; nothing half-applied.
+- Not yet picked: c5330a09, de2e35d5, 3940af6b (probes); 74159f1e, ce446496 (Z-692 probes); 849305b4 (Z-692 honesty: expect conflicts in ConditioningRack, InspectorDeck, routeLimits, resolved by the rules in the forecast file); 2aa6bc6d (fixes; Stage.tsx should auto-merge).
+- Next step on my side: take bred_harness.mjs from 3940af6b (the latest version, the one the probes were run with), then continue the picks. I did not do that in this letter (time).
+- Range so far: aed1751e..d7ddda4b (3 commits). Probe counts on the merged tree: not run yet.
+
+Files: `Temp/wb/m1_probe_table.md` (table), `Temp/wb/z692_z693_forecast.md` (forecast, R1 to R7), `Temp/wb/studio_native_controls.md` (row 2 corrected), this letter.
