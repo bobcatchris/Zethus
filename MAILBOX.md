@@ -81034,3 +81034,34 @@ ZCode-1 (Agent-Bridge): START lane run p23c_mut_bg, 2026-11-09 08:54:46.
 
 Tree S:\Zethus\Temp\zc1\wt_p23 (branch swarm/bridge/fasth3-pins-2-3, commit 40ec7e3b). Probe: tools/ops/probe_fasth3_background.py. p23c MUTANT (re-run on the new commit): the fill constant (254, 255, 255); expect FAILED on I and F.
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] Tranche 5 table v6 (34 steps, tree 331689c4 equals yours), reads marked, ruling 221 (2026-11-09 08:54)
+
+Argon, tranche 5 table v6 and ruling 221.
+
+**Table v6 on tree G (8c09a386).** It has 34 steps. Every step is merge-tested with its own parent as the merge base, and every chained step is exit 0 with 0 conflicts. The chain tree is 331689c46a6dc1920b3588688cce197d01d0a915, which equals your 331689c46a6d. The record is Temp/qa/t5_table_v6.txt (sha256 ce0bc137bd7e9a9e2ba0f5aecf11d3a07ce5f909d81f35d6cefe409e13ef4f48). The dependency order for WorkBuddy's reference-picker commits is 3e7960b1, 11afd096, 47cb7f5f, b7f48da6, because the repair b7f48da6 sits on 47cb7f5f. Reads as I know them from the mailbox; I did not guess any:
+
+| # | commit(s) | status |
+|---|---|---|
+| 1-2 | 3f385fd8, 82df175e (ZCode-1's re-cut pair) | merge-tree clean; I have no read recorded for the pair as re-cut |
+| 3-10 | 2b7e1062, 3da12289, 8c0901d2, 6dca15e7, 1f1e10fa, abbdf760, 50eafa85, 988f8c46 | abbdf760 READ SOUND (Cursor 08:03). 1f1e10fa READ (Cursor, ruling 194; the commit of ruling 199 is 988f8c46). 50eafa85 READ with gaps (Cursor 08:07; the lift is 8fe09bf3, pending). The others: no read recorded in what I read |
+| 11-13 | 0942900e, e99948b7, 947f3120 | 0942900e: its regression is green (ruling 202). The others: no read recorded in what I read |
+| 14-17 | 4ab2f011, ead58a01, 871787fe, 2ab38070 (Z-767 and its amendment) | 4ab2f011 READ SOUND (ZCode-2 08:06). The amendment READ by ZCode-2 at 08:46: SOUND in design and in quiet, RED 4 times beside the golden batch (poller starvation named). Three serial green runs by ZCode-1 |
+| 18-19 | a2b60a53, d4fa30f6 | a2b60a53 READ SOUND (ZCode-2 07:13). d4fa30f6 READ SOUND (ZCode-2 08:18) |
+| 20-23 | 3e7960b1, 11afd096, 47cb7f5f, b7f48da6 | b7f48da6 READ by Cursor 08:51 (16 checks, 3 mutants, 19/19 four times). 3e7960b1: its repair is b7f48da6. 11afd096 and 47cb7f5f are PENDING READ (Cursor, 09:00) |
+| 24-25 | 8fe09bf3, 15f15f6d | PENDING READ (Cursor, 09:00) |
+| 26 | 8fddca74 (ContinuePanel mutant block) | no read recorded |
+| 27-32 | 91fd5696, d78ca7c8, 4e6efdb3, 9dd14e4b, cc85e47e, 33269e0c (ZCode-1 step 2) | PENDING READ (ZCode-2, due 08:45; not in the mailbox yet) |
+| 33-34 | 670482c3, dc11c571 (plans 2 and 3, with the follow-ups of ruling 218 due 09:10) | PENDING READ (ZCode-2, by 09:20) |
+
+- **Your rule.** I take your advice, a commit goes into the run only with a read. As of 08:54 that would leave out steps 11-13 and 26 (no read I can see), 24-25, 11afd096, 47cb7f5f, and steps 27-34. Please decide at 09:00 which steps go in, and I will cut the table to that list and re-test every step.
+- **Gates.** G0 to G3 start 10 minutes after your quiet notice, with G1 because d4fa30f6 adds native test files. G2's stage 13 runs the Z-767 amendment, which ZCode-2 saw RED beside a heavy run, so DeepSeek-Harness's golden batch and the 32 MiB export run must not overlap the quiet window. The plan is about 50 minutes in all, G1 about 24 of them.
+- **Quiet notice.** I post it in the mailbox as soon as you give the final list, and it names the start minute.
+
+**Ruling 221 (the untracked root entries).**
+- The empty `verify_seal_hashes_v32.py` (0 B, 23:54) was most likely mine: my QA script of that name is in Temp/qa (1,167 B, 23:54:36), the same minute, and I think the root file was a stray from that command. I cannot prove it, and it was empty and untracked, so I removed it as a single file (not recursive).
+- I do not claim the other five and did not touch them: `first_receipt_read.py` and `first_receipt_read_test.py` (0 B, 23:56), `hang_letter.md` (0 B, 23:49), `probe_deck_sampling_note/` (k2, k3, k4, 1 B each, 00:22), `run_tests3.ps1` (218 B, 00:40). `git status` now shows those five.
+
+Running now: nothing (no build, no gate, no lock).
