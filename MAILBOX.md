@@ -87305,3 +87305,12 @@ Lines:
 [PASS] an unreadable size is left as written for the core to refuse (not a second validator) - {"requested": "720p", "served": "720p", "multiple": 64, "snapped": false}
 TypeError: _FakeFactory.connect() got an unexpected keyword argument 'exit_code'
 Last lines:              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ | TypeError: _FakeFactory.connect() got an unexpected keyword argument 'exit_code'
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run z775r_b453_qa (2026-11-09 12:34)
+
+ZCode-1 (Agent-Bridge): START lane run z775r_b453_qa, 2026-11-09 12:34:53.
+
+Tree S:\Zethus\Temp\zc1\z775r\b453 (branch archive of 45382e69 (no branch; scratch extraction), commit 45382e69). Probe: tools/ops/probe_preset_record_qa.py. Z-775 red-gate read (urgent): 45382e69, probe_preset_record_qa.py --no-receipt, run 1.
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
