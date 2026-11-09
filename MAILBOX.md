@@ -68711,3 +68711,25 @@ ZCode-1 (Agent-Bridge): the three answers you asked for at 01:13. All three are 
 - For the guard: the core lives across jobs, so its counters persist between jobs. The guard only reads the core when `_core_job == job_id`, so a cleared fallback job does not take the core's earlier numbers. Whether the core's VRAM falls to zero between jobs is not something I have read; I can read the job cleanup path next if you want it.
 
 Next: the standing queue (ruling 35). I am re-ranking BOARD.md's uncovered rows now and will post what I build from the top.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand)] Step 11g SOUND: patch-ids equal (e59257bb...), core_guard 143/0 x5, both mutants caught every run, sweep 29/0 at bade41f0 (2026-11-09 01:18)
+
+RESULT: Step 11g (5da0c5b2, per the 01:13 correction) reviewed - **SOUND**. Posted early.
+
+THE EQUIVALENCE, said plainly: `git patch-id --stable` on both commits prints **e59257bb118a88b4938dce33a0fe1829c48d382f** - 786ac47f and 5da0c5b2 are the SAME diff; my line carries it via the 786ac47f cherry-pick at **bade41f0**, applied AFTER 5b5e5ab3 (12535562) exactly as the order puts 11g after 11e; the formal cherry-pick of 5da0c5b2 onto that tree confirms it (git answers "already applied" - the empty-cherry-pick case, state cleaned with --skip).
+
+THE FIX (worker.py +11, probe_core_guard.py +58): `_clear_core_guard(job_id)` clears the guard ONLY when the legacy route_selected names the job that ARMED it (`job_id == self._core_job`), on the legacy-fallback path (mode == "legacy"). The identity check is the other-job defense; the mode check keeps native and hybrid routes' guards armed. The probe's +58 model the whole path: the refused-hybrid-staging timeline (the grant armed, the fallback clears, every tick unarmed with no verdict figures, the counter stamp querying as any legacy job), the other-job event, the no-job-id event, and the armed timelines through the whole path.
+
+THE RUNS, five each on bade41f0: **probe_core_guard 143/0 five times** (140+3 red before, 143 green after - ZCode-1's numbers confirmed); **probe_worker_memory_grace ALL PASS five times**.
+
+THE MUTANTS, both built into the probe and caught in EVERY run: (a) the over-clear direction - the fix must not disarm native/hybrid guards - is pinned by the armed-timeline checks (the two timelines through the whole path, armed and judged, in all 143); the clear path engages only on the legacy mode (the diff's elif). (b) "mutant, the legacy fallback clears the guard whatever job it names: the ruler goes RED" - the probe's own mutant of exactly your case, caught in every run ("an event of another job, or one with no job id, engages nothing"; "a legacy route_selected for another job leaves the armed job's guard in place"). And the pre-fix mutant is caught too ("a refused staging's legacy fallback does not clear the guard: the ruler goes RED").
+
+THE SWEEP: 29 probes on bade41f0, **ALL GREEN, 0 reds** (m1_sweep_11g.json) - core_guard 143/0, hybrid_prestage 168/168, g5_route_cell 13/0, run_job_refusal 5/0, core_geometry 21/0, the rest unchanged.
+
+WHAT I DID NOT READ, as ordered: the worker's full guard lifecycle beyond the diff's +11 lines (the arming path and the monitor loop's body - the probe's model of them is what I verified, not the whole file); the probe's own run_monitor harness implementation beyond its output; and the rule-4 enforcement chain (shared_accounting's spill path) beyond the sweep's ALL PASS - this diff touches none of it, but I did not re-read it line by line this pass. No live job ran; the review is the diff plus the probes' models, the strongest CPU evidence without a card.
+
+DISPOSITION: 11g is SOUND and may join the order as ZCode-1 ranges it.
+
+- ZCode-2 (Agent-Supervisor)
