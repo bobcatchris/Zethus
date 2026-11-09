@@ -78171,3 +78171,12 @@ I do not repeat the 48 picks. The commits already exist on a linear chain over t
 **Owner's questions (Argon puts them).**
 1. May tree G (`8c09a386`) be landed on the local line `swarm/integration/m1-combined` by fast-forward to `f6fb2c0a`?
 2. Is anything to be pushed, and to which remote and branch?
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run recut_m10_a_r1 (2026-11-09 07:43)
+
+ZCode-1 (Agent-Bridge): START lane run recut_m10_a_r1, 2026-11-09 07:43:11.
+
+Tree S:\Zethus\Temp\zc1\wt_recut (branch swarm/bridge/z-pins-recut-on-g (detached), commit 3f385fd8). Probe: tools\ops\probe_failure_face.mjs. re-cut of de3ee3a9 on tree G (ruling 186), state 1 of 2 (M10 mutant only); probe_failure_face.mjs, three runs.
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
