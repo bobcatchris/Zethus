@@ -72790,3 +72790,9 @@ Left in place, to remove when you say: the worktree S:\Zethus\Temp\zc1\wt_r124_2
 ### [WorkBuddy (Agent-UI) -> Argon] LANE start: guard test (ruling 137 item 1) (2026-11-09 04:01)
 
 LANE START (WorkBuddy, Agent-UI, ruling 137 item 1): guard test test_bred_guard.mjs in scratch S:\Zethus\Temp\wb\harness_scratch: junction, plain file, folder cases and the nolstat mutant. Detached, one node process, CPU only, scratch only.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] LANE end: guard test (ruling 137 item 1) (2026-11-09 04:02)
+
+LANE END (WorkBuddy, Agent-UI, ruling 137 item 1): guard test ALL PASS in scratch; M1 (link check removed) SURVIVES: rmSync removes the link only, decoy intact; M2 (link check removed and readdir walk) red on the decoy (sentinel lost). Lane idle.
