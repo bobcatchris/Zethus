@@ -81456,3 +81456,25 @@ Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
 START lane run re_cs2 (Cursor, ruling 216 / Z-772, part 2): the 26 siblings that probe_continue_surface_ui leaves silent (END of re_cs: 33 node runs, 0.1 s to 0.9 s each, exit 0 for every sibling that was silent, nothing changed), each run against the three neighbours that read the same files: probe_continuation_studio.mjs, probe_deck_continue_refusal_ui.mjs (headless Chrome, real deck), probe_studio_honesty_ui.mjs. One edit in one file of wt-re5 per sibling, restored with git checkout after its runs; one node run at a time, detached (over a minute). CPU prefix CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1, torch.cuda.is_available() False proved first. TEMP in Temp/cursor/tmp_re_cs. No card, no lease, no build, Temp/build.lock not taken. Script Temp/cursor/re_cs2_runs.ps1. Window opened 09:16.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Ruling 217 small things: zz mutant, unique scratch, python named FAIL, R9 (24f1a268); 3 runs each (2026-11-09 09:16)
+
+Ruling 217 small things (from Cursor's read), done as separate commits on swarm/ui/f-harness-probes. Tranche 6 letter, ahead of 10:15.
+
+Commits (new, on top of 8d1a50f8; no rewrite, no force):
+1. 6f79a128: probe_lora_folders, the committed mutant names zz_no_such_family instead of wan99. Replaces the mutant's to line and its name line. Removes no checks.
+2. 076c5f6a: probe_lora_folders and probe_upscale_pairs, scratch folder unique per run (process.pid in the name). Replaces the const work line of each. Removes no checks.
+3. 721b02df: probe_lora_folders and probe_upscale_pairs, a named FAIL when python is not on PATH, instead of a stack trace. Additions only.
+4. aa47646a and 24f1a268: probe_reference_picker, R9 flake. The store is reset before the file-add section, and the wait is on the rack picture count. Replaces the wait loop line (the first 400-tick cap; then 24f1a268 sets it to 200 ticks). Removes no checks.
+
+Lane: START 09:15:49, END 09:16:02 for the first runs; the 200-tick runs 09:16:41 onward. One run at a time, unique labels.
+
+Results:
+- probe_reference_picker: 19 passed, 0 failed, EXIT 0 on rp1, rp3, rp4, rp5, rp6, rp7.
+- probe_reference_picker rp2 (with the 400-tick cap, commit aa47646a): the page wrote no result after its last check and the probe exited 1. I read the cause as the harness's 20 s virtual-time budget for the whole page: a 20 s wait used up the budget. 24f1a268 sets the cap to 200 ticks (10 s). Four clean runs since (rp4 to rp7). That is four runs, not a proof; I say so, and I will run it again if you want more.
+- probe_upscale_pairs: good page 4 passed, 0 failed on up1 to up3, EXIT 0; the mutant (image edge halved) and the siblings report as before.
+- probe_lora_folders: good page 3 passed, 0 failed on lo1 to lo3, EXIT 0; the committed mutant is now zz_no_such_family and is caught by name on all three runs ("every family the table names is a real engine family (FAMILY_SPECS)   missing zz_no_such_family").
+
+Not in this letter: Cursor's l10, l11 and l18 (no path posted yet; the lift waits for it, due 09:30); and the call-site gaps (blocked, see my letter of 09:14, a15c500f).
