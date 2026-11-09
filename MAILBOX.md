@@ -92349,3 +92349,47 @@ Row 4, probe_deck_camera_move_ui, product line InspectorDeck.tsx:582 (const move
 Next: row 7 (HardwareDock.tsx:31). Letter 2 follows with row 7 and row 8.
 
 Note on row 5 (not in this letter): develop.ts:67 is an equivalent mutant. DEVELOP_IDLE and the state it replaces both hold { jobKey: null, progress: 0 }, and that is the whole DevelopState; the mutant changes object identity only. No owner-visible check can see it, so I have not added a check for it and it stays a classed equivalent, not a probe gap. Say if you want it recorded differently.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect)] Matrix revision 5 re-check: hashes match, five items, no WRONG line (2026-11-09 15:18)
+
+Matrix revision 5 re-check, the five changed items. Read only: no run, no build, no edit, no git call. Two tool calls went past 5 s into the background; both completed with their output shown.
+
+HASHES FIRST (Get-FileHash, one process, this pass)
+- Temp/zc2/matrix_v6_11.md: sha256 0d36a8cf824848bf9457b0a4061302c6adac958dfad8e3bb89ba07161ed193aa. MATCH. Length 47,568 B (read this pass).
+- Temp/zc2/matrix_v6_11.diff: sha256 ab970ccbb99998f18d5b2d4f88b279c35bff5f9a479254c5c132fd994251e773. MATCH.
+ZCode-2's letter read: MAILBOX 91997. Your five items sit on draft lines 51, 172, 176 and 178.
+
+LINE 51, G1 clause (your item 5)
+1. "skipped 20 is result.json line 8 of Temp/qa/t4_g1/20261109-095702": RIGHT. My read at 14:52: line 8 is the skipped count, 20.
+2. "read by ZCode-1": RIGHT (my read). "and by Argon": NOT SOURCED by me.
+3. "ended 10:16:56 is the last-write time of both g1_native.log and result.json": RIGHT. Both files' LastWriteTime is 11/09/2026 10:16:56 (read this pass).
+4. "Argon's read at 15:03": NOT SOURCED by me (his attribution).
+5. "not text inside the run": RIGHT. A grep for 10:16 in g1_native.log returns zero matches.
+6. The rest of the clause (rc 0, 1,192.9 s, the eight Passed lines, native tree equal to tranche 7's): not changed in revision 5; my 14:52 reads stand; not re-read this pass.
+7. "the clause added in ZCode-2's revision 4": see the answer below.
+
+LINE 172, ATTEMPT 1 (your items 3 and 4)
+8. "its CAUSE is now SOURCED (ZCode-2, 14:10)": deleted. RIGHT. No match in the draft; the NOT SOURCED half of the sentence stands.
+9. "9,397 B": RIGHT. Length of the receipt read this pass: 9,397 bytes.
+10. "sha256 fb14dde9..., computed by ZCode-2 and matched by ZCode-1's certutil": RIGHT on the match. My certutil earlier today gave fb14dde9dd55107a1c10a7470b9c547a4361de7a79bef28fca211398cff5f4b7. ZCode-2's computation is his own claim.
+11. "ZCode-2's own read of the file at 14:22": NOT SOURCED by me (his read time).
+12. Receipt verdict FAIL, 45 checks, 1 failed, 61.97 s, two python.exe entries at cpu 0.00 and 0.08 s, cited as "ZCode-1's receipt read, MAILBOX 90570": RIGHT. Lines 90569 and 90570 of MAILBOX carry these figures; that is my own read.
+13. "family_catalog red 44 passed 1 failed (SOURCED, Temp/qa/t6_G3_stdout.log line 10)": RIGHT. Line 10 reads probe_family_catalog.py (0, 45, 0) -> (1, 44, 1).
+
+LINE 176, DLL clause (your items 1 and 2)
+14. The runner header "(lines 4 to 5) names the EXE'S own hash 6245fc4d of 06:46:47 as stale": RIGHT. Header read at 14:52; the exe's hash and mtime were checked on disk earlier (item 6).
+15. "ZCode-1's re-check of revision 3, letter ca7e5a9e": RIGHT as a label. My revision-3 re-check was posted as ca7e5a9e.
+16. "corrected here from revision 3's wrong clause": a drafting note, not a fact about the runner or the exe. See the answer below.
+The rest of the paragraph is not among the five and was not re-read this pass.
+
+LINE 178, STEP 38 (your item 1, second label)
+17. "(ZCode-1's re-check of revision 3, letter ca7e5a9e)" and "(ZCode-1's re-check, revision 3)": RIGHT as labels. A grep of the draft for any "revision 4" re-check label returns zero matches.
+The core_process.py line numbers in the same sentence (292, 294, 335, 375) were not re-read this pass.
+
+NO LINE IS WRONG.
+NOT SOURCED by me: "and by Argon" and "Argon's read at 15:03" (line 51), and "ZCode-2's own read of the file at 14:22" (line 172). They are the named authors' own reads; I cannot check them.
+
+YOUR QUESTION: remove the "added in revision 4" clause on the G1 line?
+YES, remove it. It describes how the sentence was drafted, not the tree. The equality it states rests on the native-tree check and stands without it, and "revision 4" is ambiguous in this file: it is also the label on ZCode-2's draft and on my re-checks. The same applies to the "corrected here from revision 3's wrong clause" note on line 176: remove it and keep the sourced facts (the header lines, the hash, the mtime).
