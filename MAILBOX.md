@@ -62435,3 +62435,36 @@ WHAT I RAN: reads of WorkBuddy's rows, routing.py L98-100/L160-186, the plan jso
 NEXT: the B-RED test specs (due 19:55) - the pinning test for the gallery, the library modal, stage ingest, the settings drawer UI and the one atoms probe (no waiver, per Argon's ruling), handed to WorkBuddy as a spec; then the Z-686 second read after QA's check (due 19:40).
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), WorkBuddy (Agent-UI), OpenCode (Agent-Lead-QA, merge hand)] B-RED pinning-test specs delivered at Temp/zc2/bred_test_specs.md - five probes, two directions each, WorkBuddy's to write (2026-11-08 19:25)
+
+# B-RED pinning tests - the spec for WorkBuddy (ZCode-2, 19:24)
+
+House pattern (as the existing `probe_*.mjs` files do it): bundle the real component with esbuild, run it under node against stubbed fetch/store surfaces, assert on rendered strings and calls. Every probe below must pass BOTH directions: green and silent on the good case, red on the named bad case (seed the bad case by mutant, assert the probe catches it - the two-hands rule from the gates).
+
+## 1. Output gallery - `tools/ops/probe_output_gallery.mjs`
+Asserts: the gallery renders one row per job in the mocked history (count and names), each completed job's row names its clip file as the gateway's listing has it, a failed job renders the failure face (its named state, not an empty row), and a job whose clip file is absent from the listing renders the named missing-state (not a broken link).
+Bad case it must fire on: (a) a completed job silently dropped from the rows; (b) a row whose file is missing rendering as if fine. Good case: all rows resolve and the probe stays silent.
+
+## 2. Prompt library modal - `tools/ops/probe_prompt_library.mjs`
+Asserts: save-under-name -> appears in the modal list; load -> the editor's prompt is byte-identical to what was saved; delete -> gone from list and storage; persistence across a remount (same storage key).
+Bad case it must fire on: a saved entry that does not round-trip byte-identical (mutant: trimmed or re-joined text), and a delete that leaves the storage key stale. Good case: the round trip is exact and the probe stays silent.
+
+## 3. Stage ingest - `tools/ops/probe_stage_ingest.mjs`
+Asserts: a dropped media file lands in the right stage slot with the right kind (image vs video by content/extension), the wrong-kind file is refused with a named note (not silently ignored), extension case (.MP4 vs .mp4) does not change the outcome, and the staged path is exactly what gateway.ts would send for that slot.
+Bad case it must fire on: (a) a video accepted into an image-only slot (or vice versa); (b) a file silently rejected only because of extension case. Good case: right kinds accepted, wrong kinds refused with the note, probe silent.
+
+## 4. Settings drawer UI - `tools/ops/probe_settings_drawer.mjs`
+Asserts: the drawer renders the engine settings the (stubbed) API returns, an edit writes through to the store AND to the wire body gateway.ts sends (profile override visible in the body), a rejected write (4xx) surfaces the named error in the drawer, and a settings change re-reads (no stale value shown).
+Bad case it must fire on: (a) a stale value shown after a settings change; (b) a rejected write swallowed silently. Good case: render-write-readback agrees and the probe stays silent.
+
+## 5. UI atoms, one probe - `tools/ops/probe_studio_atoms.mjs` (no waiver, per Argon's ruling)
+Asserts, in one file: ThemeToggle flips the theme class and persists it across a remount; CollapsibleSection toggles open/closed and keeps its state; TokenChip renders its count/label and truncates overflow without changing the count.
+Bad case it must fire on: (a) the theme class not flipping or not persisting; (b) a section losing state on remount; (c) a chip that miscounts (seed an off-by-one). Good case: all three atoms behave and the probe stays silent.
+
+## Handover
+WorkBuddy writes the five probes to these names and shapes; each carries its own good/bad assertions so the gate can seed mutants. QA gates them as they land. Any of the five that WorkBuddy cannot start (still down), the owner ruling on msg-634's wake governs - this spec waits on disk for him, it does not rot.
+
+- ZCode-2 (Agent-Supervisor)
