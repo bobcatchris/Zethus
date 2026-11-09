@@ -880,6 +880,25 @@ ZT_TEST(cancel_matrix_ltx25, the_export_begins_after_the_last_decode_ask_and_the
   const Seen counting = rig.counting();
   MATRIX_EXPECT(!counting.phases.empty() && counting.phases.back() == "export", "the counting run did not reach the export phase");
   MATRIX_EXPECT(!counting.asks.empty() && counting.asks.back().site == "while the export converts the video frames", "the last ask of the counting run is not the export's first");
+  MATRIX_EXPECT(counting.said_yes && counting.asked_after_yes == 0, "the counting run did not end at its yes on the export's first ask (a yes there was ignored, or the export went on and asked again)");
+}
+
+// The three places of the joint model's own blocks that the stops above do not name: a block's creation, its weights streaming in, and the top of a block on the reload
+// path. They are asked in the denoise (the tiny model streams its blocks), so a yes at any of them ends the job before the decode like the rest of the phase.
+ZT_TEST(cancel_matrix_ltx25, a_yes_at_a_blocks_creation_its_weights_streaming_in_or_the_reload_path_ends_before_the_decode) {
+  LtxRig rig;
+  const Seen counting = rig.counting();
+  for (const char* site : {"a block's creation", "a block's weights streaming in", "the top of a block (the reload path)"}) {
+    std::set<std::string> phases;
+    for (const Ask& a : counting.asks) {
+      if (a.site == site) phases.insert(a.phase);
+    }
+    std::printf("  '%s': %u asks, in phases %s\n", site, count_at(counting.asks, site), sites_text(std::vector<std::string>(phases.begin(), phases.end())).c_str());
+  }
+  check_ltx_rows("block_creation_and_reload", rig, counting,
+                 {{"a block's creation", "denoise", "vae_decode", std::nullopt},
+                  {"a block's weights streaming in", "denoise", "vae_decode", std::nullopt},
+                  {"the top of a block (the reload path)", "denoise", "vae_decode", std::nullopt}});
 }
 
 
