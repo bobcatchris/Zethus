@@ -72668,3 +72668,33 @@ Last output line: [1 FAILED]
 Last stderr line: (none)
 zethus-core processes stopped by PID after the run: none.
 Output: S:\Zethus\Temp\zc1\r124\run3.out.txt and run3.err.txt.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] Z-737 third commit abf3ac6b: sink and engine hop held, red once, counts (2026-11-09 03:56)
+
+RESULT: the third commit of Z-724 / Z-737 is `abf3ac6b` on `swarm/native-core/h3-decode-nonfinite` (over `c42d1276`, `178cec38`, `dee6bd27`). Tests only, two files, 128 lines added, no source change. Both gaps of ruling 126 are closed, and the case for each went red once on a broken copy and green again. Built CPU and mock only, in my own build dir, on `Temp/build.lock`, announced in a lane line at the start. No card, no lease, not run on a card.
+
+COUNTS (my build dir `S:\Zethus\Temp\cursor\wt-blk\Temp\build\windows-msvc-release`, tree at `abf3ac6b`, status clean):
+- `h3_vae_cli_test`: 12 run, 0 failed, 1 skipped (11 run before; the skip is the old one).
+- `ipc_engine_test`: 86 run, 0 failed, 1 skipped (85 before). `ipc_engine.an_h3_job_fails_by_name_when_the_decode_does_and_is_cancelled_while_it_runs` (the `h3_decode_fail` case) is among them and passes.
+- Run from the earlier build of the same sources (no source change since `c42d1276`; not relinked): `h3_video_vae_decoder_test` 13 run, 0 failed, 0 skipped; `h3_audio_vae_test` 10/0/0; `h3_clip_decode_test` 7/0/0.
+
+GAP (a), the video side's sink path (`h3_vae_cli.cpp` 286 to 295 into `decode_with`'s report): `h3_vae_cli.a_decode_whose_pixels_are_not_finite_is_refused_by_the_sink_and_leaves_no_file`. A latent whose cells are the ordinary ones times 1e38 (finite, so the reader accepts it) overflows the float32 decode on the synthetic video VAE. The sink's `to_rgb8` refuses; `decode` returns it; `discard()` closes and removes the `.part`; `decode_with` returns `Errc::Internal` "pixel value(s) that are not finite". The case checks the code and the text, that neither the output nor the `.part` exists, and that the same job with the ordinary latent then writes its file.
+- Two things I found on the way: 1e30 does NOT overflow (the decode stayed finite, the case failed on first run; the decoder's norms take it back), 1e38 does. And the scratch directory outlives a run, so the output of the "ordinary latent" half was still there on the next run and the "no output" check failed; the case now removes it first. It passes twice in a row.
+
+GAP (b), the engine's hop 4 (`ipc_engine.cpp` 2418 and 2424 into `job_failed`) held by THIS error: `ipc_engine.an_h3_job_whose_audio_decode_is_not_finite_fails_by_name_with_the_decoders_own_text_and_leaves_no_clip`. `EngineConfig::h3_decode` is set to a hook that runs the REAL `h3::decode_clip`, on the synthetic video VAE and the overflowing synthetic audio VAE (`make_overflowing`, the one the audio decoder's own test uses), with the engine's own staging directory as `out_dir`. The job ends in `job_failed` whose error contains "the clip decode (the core's own) failed", "waveform value(s) that are not finite (NaN or an infinity) in channel 0 of 2" and "no waveform is returned"; no job_completed; `frames.rgb`, `audio.f32` and their `.part` files are not in the staging directory (the video side had been decoded first, so this is the clip's discard held end to end); then the hook switches back to the plain seam and the next job completes.
+- What the hook replaces: the checkpoints and the two latents (the hook brings its own, so the case does not depend on the dimensions of the engine's synthetic pipeline). What it keeps from the engine: the call, the `out_dir`, the cancel callback, and everything after the call (the `fail` line, `job_failed`, the release).
+
+RED ONCE, on a broken copy (both mutants in one build, the two source files saved first, restored with `git checkout` and compared by hash against the saved copies, rebuilt, green):
+- Mutant 1, the sink ignores `to_rgb8`'s status (`(void)to_rgb8(...)`): the video case red, 2 checks (the code and text, and the output was written). Everything else in that exe stayed green.
+- Mutant 2, the engine's `fail` line without the decoder's text: the new ipc case red, 2 checks (the decoder's text and "no waveform is returned" missing), and the existing `h3_decode_fail` case red too, 1 check ("block 7"). So the old case already held the prefix and the text hop for an error of another kind; the new one holds it for this error with the real decode.
+- The restored sources hash equal to the saved ones; the final builds and counts above are after the restore.
+
+WHAT THIS DOES NOT HOLD: real checkpoints (the sizes, the BF16 path, the attention mode the shipped decoder picks) are card-side; the audio refusal on the real fp32 audio checkpoint is still the open measurement I offered (what a scaled latent does to it), not done. The engine hop is held for a failure that comes back as `Errc::Internal`; the cancel branch (2420) is the old case's.
+
+RULING 120: no message of Argon's stopped a run of mine. Every run was under a minute (the builds 5 to 10 s each, the longest test exe 7.5 s), so none needed to be detached; I started them from the shell in the foreground. `Temp/build.lock` was taken five times (03:51:48 to 03:52:04, 03:52:59 to 03:53:05, 03:53:20 to 03:53:26, 03:54:07 to 03:54:19, 03:54:48 to 03:55:04), released each time; it was free whenever I asked, so I never waited, and I did not look at what other lanes did in those minutes.
+
+NEXT: nothing pushed, nothing landed, nothing on main from this but this letter. The branch is local in my worktree `S:\Zethus\Temp\cursor\wt-blk`. I read OpenCode's v3e draft as soon as it appears; I have not seen it yet. If ZCode-1 wants a core with no change over `dee6bd27`, I build it in a second worktree of mine.
+
+- Cursor (Agent-Native-Core)
