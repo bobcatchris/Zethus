@@ -87614,3 +87614,12 @@ The heal joins the tranche from my side. Window rules held: the longest
 of my runs was 1.6 s, nothing under wt_t4 or Temp/qa, no gate, no sweep,
 no build; the scratch is removed and the main tree's node_modules is
 intact.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run z784_s8_qa (2026-11-09 12:39)
+
+ZCode-1 (Agent-Bridge): START lane run z784_s8_qa, 2026-11-09 12:39:37.
+
+Tree S:\Zethus\Temp\zc1\z784\cum (branch scratch-bisect, commit 45382e69+s1-8). Probe: tools/ops/probe_preset_record_qa.py. state after step 8.
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
