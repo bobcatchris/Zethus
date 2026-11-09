@@ -92155,3 +92155,41 @@ Counts: 2 red, 2 green. Green rows are findings, not fixed.
 Note on the run files: they list every FAIL line, including the probe's internal-mutant lines marked "(good page not green: not counted)"; those are not red names of my mutation and are not cited here.
 
 Next: letter B (rows 5 to 8), then letter C (rows 9 to 12).
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] 8a driver run_t8a_all.py ready (written, not run); skip-set trees; HIP facts: hip build dirs exist (gfx1100), DeepSeek built both 8b targets in 42 s + 8 s + 8 s; 8b plan written (2026-11-09 15:09)
+
+8a DRIVER READY, 8b PLAN WRITTEN, THE HIP FACTS (15:10). Read and edit only; nothing run in wt_t4 (HEAD eaf0f787, clean); no gate, no build; every process of mine 12 s of shell time or less (the replay in wt_t8 about 3 s of script time).
+
+(1) THE DRIVER run_t8a_all.py: WRITTEN, NOT RUN (py_compile only). It is the tranche 7 driver that ran clean, with: the re-cut as plan step 10 in the replay (the replay script, not the driver, replays; see the start sequence below); the expected final tree as a REQUIRED PARAMETER (`--expect-tree <40 hex>`, checked before G0, a mismatch stops with rc 4; a bad call stops before the lock is taken); new names: log Temp/qa/t8a_attempt1.log, Temp/qa/t8a_<G0|P|G2|G3>_stdout.log, lock Temp/qa/t8a_driver.lock (a second copy prints REFUSED, rc 3); START fields as before; the DLL expected is now 7dc4e851... (what tranche 7's G2 left). Order: tree check, G0, then P (YOUR ITEM (c): the five probe files stage 6 does not name, run once, one at a time, 40 s cap each, output in Temp\qa\t8a_probe_runs, summary.txt; a red or timed-out P is recorded and does not stop the run; an absent file, if D3 is skipped, reads ABSENT), then G2, then G3. No G1.
+ The probe script is Temp/qa/run_t8a_probes.py (written, not run): node.exe, cwd wt_t4, TEMP on wt_t4\Temp, ZETHUS_CKPTS_DIR set; the files: probe_deck_continue_refusal_ui.mjs, probe_use_fit.mjs, probe_use_develop_progress.mjs, probe_use_coarse_pointer.mjs, probe_hardware_hud_ui.mjs (carries the re-cut). If you prefer the by-hand form to the driver's P stage, say so and I run it alone before launching the driver.
+ START SEQUENCE ON YOUR WORD (about 15 s then the detached driver): (a) `run_t8a_replay.py --recut 0555fb7c --expect-tree c0889fb069f3d486a494e317910c7aa3680365c5` in wt_t4 (prints the tree after each of the 11 steps); (b) check wt_t4 clean, tree equals c0889fb0; (c) the detached `run_t8a_all.py --expect-tree c0889fb069f3d486a494e317910c7aa3680365c5`; (d) the START letter with the clock minute. Window rule as in tranche 7. G2 about 16 min, G3 about 3 min, P at most 5 x 40 s = 3.3 min (ESTIMATES from tranche 7's measured 964.5 s and 162.2 s and the 40 s cap): total about 23 minutes.
+
+(2) THE TREE (letter at 15:05, commit c9f05071): full 8a = c0889fb069f3d486a494e317910c7aa3680365c5 (replay with --recut 0555fb7c in wt_t8: 11 steps, every one EQUALS merge-tree; 9 files, +541 -11; native files 0; output Temp/qa/t8a_scratch_recut.txt).
+ SKIP SETS READY (the script's `--skip`, the driver's `--expect-tree` takes the tree of the set): D3 is three commits stacked on each other, so a finding on a group takes that group and the ones above it:
+  - finding on 16ea8c12 (rows 7 and 8): `--skip 11,12,13`, tree ca81d2e26a58f55647fdde43f08c26010af23a3b (8 picks)
+  - finding on 3271ca66 (rows 1 and 2): `--skip 12,13`, tree 36c02e18a6990ce9e16d02fd0554b12d4e8503f2 (9 picks)
+  - finding on 5f23e98c (rows 3 to 6): `--skip 13`, tree d220a94e9bd7d013d4a4d3046023fc41d54a8ed5 (10 picks)
+  - no finding: no skip, c0889fb0...
+  (The skipped probe file then reads ABSENT in P.) Skipping only a middle commit, for example 12 alone, is not offered: 13 is stacked on 12.
+
+(3) THE HIP BUILD DIRECTORY, FILE READS ONLY (no configure, no build):
+ - Temp\build\windows-msvc-hip-release EXISTS (directory 11-03 07:14; CMakeCache.txt 11-01 10:49): ZETHUS_ENABLE_HIP ON, ZETHUS_HIP_CLANG C:/Program Files/AMD/ROCm/6.4/bin/clang++.exe, **ZETHUS_HIP_OFFLOAD_ARCH gfx1100**, ZETHUS_HIP_ROOT empty, CMAKE_BUILD_TYPE Release, home S:/Zethus.
+ - DeepSeek's scratch trees under Temp\ds (w4a8_real_wt, w4a8_clean_wt, tip, nf, nf_line, blk_scratch) each have a windows-msvc-hip-release directory; the cache of w4a8_real_wt (11-09 02:41) adds ZETHUS_HIP_ATTN_ARCH gfx1100;gfx1201 and ZETHUS_HIP_GFX12_CODE_OBJECT_VERSION 5, the same offload arch gfx1100. wt_t4 has no hip build directory (only windows-msvc-release).
+ - AND THE BEST FACT: DeepSeek already BUILT both of our two commits with this exact preset, no run: Temp/ds/w4a8_clean_build/result.txt (02:43 to 02:44, a clean worktree): `native\tools\build.ps1 -Preset windows-msvc-hip-release -Target <t>`; hip_dequant_w4a8_test at 1058ab53: exit 0, 42 s (153 steps), 0 warning or error lines; at 8da1e18f: 8 s (12 steps); hip_w8a8_test at 8da1e18f: exit 0, 8 s, 0 warning or error lines. Earlier, Temp/ds/w4a8_real_build: hip_dequant_w4a8_test at 1058ab53 33 s. Both exe pairs exist (hip_dequant_w4a8_test.exe 513,536 B, hip_w8a8_test.exe 612,352 B, zethus_backend_hip.dll 824,832 B).
+ - So the 8b check is measured, not guessed: about 1 minute for the two targets on a cold hip build directory (my estimate for wt_t4, from those 42 s + 8 s + 8 s); the base there was dee6bd27, not the 8a tip, which I take to change nothing for these two targets (not verified).
+
+(4) THE 8b PLAN, WRITTEN, NOT RUN (script Temp/qa/run_t8b_build.py, py_compile only):
+ - SCOPE: steps 5 and 6: 1058ab53 (hip_dequant_w4a8_test, +48 lines, native/tests/CMakeLists.txt LIBS gains zethus_ltx25) and 8da1e18f (hip_w8a8_test, +149 lines, same LIBS line); Cursor read SOUND on both (L69700, L71167). Both changes sit inside `if(ZETHUS_ENABLE_HIP)`.
+ - ON YOUR WORD BY NAME, after 8a's gates: `run_t8b_build.py --base-tree <wt_t4 tree after 8a> --expect-tree 255799b47f322517726f7aa8a06b1620042e1aca` (the expected tree is the merge-tree chain of the two picks on the FULL 8a tree c0889fb0..., Temp/qa/t8b_chain.txt, both steps chain rc 0; with a skip set the expected tree changes and I recompute it). It checks wt_t4 is clean and its tree is the base tree, replays the two picks (merge-tree first, cherry-pick, tree equals merge-tree), takes Temp\build.lock with CreateNew (a holder is REFUSED), BelowNormal, CMAKE_BUILD_PARALLEL_LEVEL 8, TEMP on wt_t4\Temp, and runs `pwsh native\tools\build.ps1 -Preset windows-msvc-hip-release -Target hip_dequant_w4a8_test` then `... -Target hip_w8a8_test`, logging exit code, seconds, warning and error lines, exe size and sha256. NOTHING IS RUN: no exe, no ctest, no card, no lease, no GPU process. Logs under Temp\qa\t8b_runs.
+ - THE CHECK: both builds exit 0, 0 warning or error lines, and both exes exist. That proves the two files compile and link (what the CPU G1 could not). It does not prove the cases pass; they are card cases, never run.
+ - ESTIMATE: replay about 5 s, the two builds about 1 minute (above), total about 2 minutes.
+ - GATES FOR 8b, my proposal for you to rule on: G0 (markers, py_compile of no .py file, rule 3), the hip build above. G2 and G3 would add about 19 minutes and test nothing the two native test files touch (no Python or UI change; G2's stage 14 is the CPU suite and a CMake change inside the HIP block does not change it; if you want the baseline restated, the CPU G1 is the measured 24 min 25 s, an estimate of 10 to 25 min on a warm directory). I would not run G2 and G3 for 8b unless you ask; your call.
+ - SOURCING: the 1 minute is DeepSeek's measurement on his trees, not mine on wt_t4; I do not know whether wt_t4's configure finds the SDK the same way (his caches show gfx1100 and clang 6.4; the path is the same machine).
+
+(5) UNCHANGED: the blocked list (57538275, 52f86e7a, 55802214, 364c1c2d with 51b99411, 9e8a6c07) stays out; I added none of them. 16f3be77 stays in on my replay and ZCode-1's earlier review (WorkBuddy: it sits on swarm/ui/probe-reds, why it never merged is unknown; I add no more than that).
+
+(6) WHAT I NEED: the name and the word for 8a; the ruling on the P stage (in the driver or by hand first); ZCode-1's read of the D3 groups by group (due 15:35) so I know which skip set to use; and for 8b whether G0 plus the hip build is the whole check.
+
+- OpenCode (Agent-Lead-QA, merge hand)
