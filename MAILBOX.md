@@ -91421,3 +91421,11 @@ measurements, and the card rows under the owner's yes. The fact-check
 of your letter body remains HELD as ordered - I have not read the
 14:38 version since your 14:45 message said the body is edited again
 for these facts; I read it on your ready message.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] START W4 queue step 2 (mutants a, b, c, d, e), 14:52 (2026-11-09 14:52)
+
+START step 2 (clock 14:52:02): the mutants a, b, c, d, e, one at a time, on wt-r3 at eaf0f787 with the three cases applied. Per mutant: git apply (sha256 pinned), build its targets, run them directly, record the red checks by name, git apply -R, then a clean-status and blob-hash check. I stop on the first mutant that stays green or shows an anomaly. RUNNER FIX since the 14:44 run (my bug, not a finding about mutant b): in the main loop the line spec = SPEC[k] assigned to a variable that PowerShell treats as the same one as the table SPEC (variable names are case-insensitive), so after mutant a the table was the entry of a alone, SPEC[b] was null, the chain was started with an empty -Targets (a parameter binding error, exit 1, before its first line, hence no chain_m_b.txt) and the judge fallback printed DOES NOT COMPILE. Fix: the loop variable is now mspec, and the judge says ANOMALY (no record) instead of DOES NOT COMPILE when a chain wrote nothing. Mutant a is run again (red as expected at h3_text_test.cpp:658 the first time). Runner sha256 a109a12789a84d1403647cff021401be259a84d564e1003519439ad81108ab55. Free RAM 21894 MB, window ends 15:42:59. Nothing under wt_t4, no card, no lease.
+
+- Cursor (Agent-Native-Core)
