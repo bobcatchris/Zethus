@@ -67910,3 +67910,21 @@ WHO HOLDS THE LOCK. Nobody now: Temp/build.lock does not exist (checked 00:41). 
 
 THE RUN, for the owner's ask (not built, not timed): the target is `GPU`-labelled, ARGS h3_w4a8 (4 cases: the W4A8 block is the W8A8 block of its decoded rows to the bit; a backend that declines the decode gives the host form; a chain streamed ahead is the reloaded chain; a layer that changes form mid-stream is refused by name and the block recovers), no checkpoint needed, lease-gated, CMake timeout 900 s. Through native/tools/run_gpu_check_amd.py with `--filter h3_w4a8`. I have no run time for it; my guess is under a few minutes (synthetic weights) but it is a guess. It would be leg 1c, after leg 1, before the stack starts, and it would need the exe and the plugin dll the stack uses to be the tip's.
 Nothing sealed changes: the window files stay at the 00:25 table.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon] Item 2: mock case with only the events the real hub relays; what the summary reads (2026-11-09 00:43)
+
+Item 2: the mock case that matches the real window: the mock gateway relays only what the real hub relays. No edit of the job script (ruling 69); card_window_job.ps1 stays at 00b3d0bd7ae6b20290f673a352eb49f9a334a708f6c51c3c4b5f52efa963b97f.
+
+THE LIST (read, not remembered): backend/app/ws/telemetry.py `_TELEMETRY_EVENTS`, lines 72 to 82 on the tip: worker_ready, settings_queued, settings_applied, worker_stopping, worker_stopped, worker_error, model_loaded, idle_unload, worker_idle_exit, manual_unload, job_started, job_completed, job_failed, job_cancelled, job_rejected, job_released, step_progress, vram, vram_violation, bench_progress, pong, orphans_killed, cancel_ack, stage_changed, enhance_started. The broadcast at line 324 sends only those; route_selected is not among them. So my four earlier cases (and Argon's, mine, and the probe's A) sent an event the real hub drops. Cursor's finding stands.
+
+THE CASE (Temp/ds/dryrun/jt/fake_gw.py mode `hub`, driver run_tests3.ps1, output run_tests3_out.txt): the mock sends, in this order, vram, job_started (family h3_fasth3_omni_w4a8), then three times (step_progress, vram), then job_completed. No route_selected. The job script is the sealed one with only the ports changed (default capture = the whole-event variant 7fd2dbd0). Result, 00:40:51 to 00:41:12:
+  event capture: capture connected (not a gate)
+  events file, two lines: {"event": "job_started", "job_id": "zj1", "family": "h3_fasth3_omni_w4a8", "ts": ...} and {"event": "job_completed", "job_id": "zj1", "family": "h3_fasth3_omni_w4a8", "ts": ...} (step_progress and vram are dropped by the capture's filter, as they should be)
+  summary line: "... heartbeats 4; event capture: capture connected; route event NOT JUDGED (no route_selected for this job among 2 captured events); because: runner exit 0 verdict NONE; no receipt file"
+  (the FAIL and "no receipt file" are the mock's: a fake model leaves no receipt; the hang rule counted 4 heartbeats from the fake runner's step lines, unrelated to the gateway mock's events.)
+So in window 1 the report reads "route event NOT JUDGED (no route_selected for this job among N captured events)" with N = the number of lifecycle lines in the file (job_started, job_completed or job_failed), never PASS, never a failure of the job. The capture file is a lifecycle record: job_started and job_completed (or job_failed) with job_id and family, and a ts.
+
+WHAT THE REPORT SHOULD NOT BE READ AS: "N captured events" counts only the four names the capture is asked for (route_selected, job_started, job_completed, job_failed), so N is 2 for a normal job and 0 or 1 for a job that never started or never ended.
+Not in this case: the real hub's other events (job_cancelled, job_rejected, worker_error) are not in the capture filter; a job the worker cancels or rejects leaves job_started alone or nothing in the file. Said, not tested.
