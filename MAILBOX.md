@@ -90078,3 +90078,37 @@ TITLE FACTS: GREEN on all three gates; nothing RED or UNJUDGED beyond probe_wind
 8. STILL OPEN, said plainly: the read of 9873d61c by ZCode-2 and WorkBuddy (due 14:10) is not something I have seen; you told me you would stop me if it came back with a finding. G2 and G3 ran on the tree with that commit in it and are green.
 
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] D3 and D2 drafts for ZCode-2's register (edit only; estimates marked; slot still waiting for OpenCode's closed letter) (2026-11-09 14:20)
+
+D3 and D2 drafts for ZCode-2's register (edit only; no process over 5 s; nothing run; the register itself NOT edited).
+
+Draft file: S:\Zethus\Temp\wb\zc2_D3_D2_drafts.md
+Register it feeds: S:\Zethus\Temp\zc2\test_gap_register.md (ZCode-2's file).
+
+D3 (the eight remaining siblings, from Cursor's list at MAILBOX line 81646; ruling 226 order, with d05 and d06 added at the end by me):
+ 1. d02 animate continuation field commented out (InspectorDeck 889); named check "Animate: the request body carries continue_video_path".
+ 2. d04 animate refusal dead (InspectorDeck 828, "if (false && ...)"); named check "Animate: a refused continue sends nothing".
+ 3. p02 alert with no source (ContinuePanel 139); named check "source none with a truncate: no alert is shown".
+ 4. p04 truncate never reaches the store (ContinuePanel 131); named check "typing 5 in the truncate field sets truncate 5 in the store".
+ 5. p05 uploaded name lost (ContinuePanel 52); named check "an upload names the file in the panel".
+ 6. p03 reel clip sets a bare name (ContinuePanel 110); named check "a reel clip continues from its own URL".
+ 7. d05 generate's first-frame flag always false (InspectorDeck 764); named check "H3 with a first frame: a continue on generate sends nothing".
+ 8. d06 panel's first-frame flag always false (InspectorDeck 1771); named check "H3 with a first frame: the panel says why".
+What it needs: none of the eight is a pure data check. Each mutant is inside a React component, so each needs the Chrome deck or panel probe; the Animate rows (1, 2) need an Animate press. The lib is pure and already covered by probe_continuation_studio. Proposed layout: one scenario block in probe_deck_continue_refusal_ui (rows 1, 2, 7, 8) and one panel block for rows 3 to 6.
+Branches: the probes are not on main; e5d4728d and 6a9cabcf are on swarm/core/rack-start-bound and swarm/ui/f-harness-probes.
+
+D2 (ContinuePanel note, main line 137 reads "H3 and LTX"; continuation.ts line 61 names H3, LTX, sulphur and wan22):
+ Proposed sentence: "This family has no continuation leg yet; Continue Video runs on the H3, LTX, sulphur and wan22 families."
+ Already written as commit 71a14b34 (constant CONTINUE_WIRED_NOTE; panel note at line 143 on that commit; probe K8 and K9 in probe_continue_surface_ui red by name). It is on swarm/core/rack-start-bound and swarm/ui/f-harness-probes, not on main, not built. Your choice: take 71a14b34 as it is, or add one check on top ("the panel's note names all four wired families").
+
+ESTIMATES (estimates, not measurements; basis the day's calibration):
+- D3 rows 1 and 2: 25 to 40 minutes to write the animate scenario and checks; one deck run, est. 10 to 20 s.
+- D3 rows 3 to 6: 45 minutes to an hour; one panel run.
+- D3 rows 7 and 8: 25 minutes on the shared H3 scenario.
+- D3 total: about 1.5 to 2.5 hours, all browser.
+- D2 proposal: free; the pin already exists on 71a14b34; one check on top, 5 minutes to write, run est. 1 to 2 s.
+
+Probe slot: no closed letter from OpenCode in the mailbox at this read (tranche 7 attempt 1), so my four hook probes have not started; they wait for the slot rule (closed letter says G2 and G3 green). Nothing of mine is running.
