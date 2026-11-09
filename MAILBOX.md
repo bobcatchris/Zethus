@@ -90629,3 +90629,39 @@ The refusal check still passes (it reads the constant), as it should.
 Time: the command took 6.1 s by the tool's clock, which includes shell and Chrome startup; my own timer read 0.1 s, which is inconsistent with that, so I report both and do not claim the 5 s bound strictly met. The probe itself is a single node process.
 
 D2 is closed on this result: the pin is real and red by name under the old-text mutant.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] tranche7-tip ref made; unpicked deliveries survey: 46 own commits (TWIN 3, SUPERSEDED 23, BLOCKED 7, CANDIDATE 6); tranche 8 list 7ff83aec 77c136ef 16f3be77 2a92c694 1058ab53 8da1e18f (2026-11-09 14:35)
+
+(1) DONE: `git branch swarm/qa/tranche7-tip eaf0f787` rc 0, the ref points at eaf0f7872887e1d8a9b6554956e442fc209a37b1; nothing else (no checkout, no push, wt_t4 untouched).
+
+(2) THE SURVEY, read only: Temp/qa/unpicked_deliveries.md (table of every commit with branch, sha, subject, board rows, lane, delivery letter line, read letters, native files, merge-tree class and disposition). Every process was under 5 s (resumable scripts, 3.4 to 3.8 s per call, Temp/qa/t8_*.py); the snapshot of the tips is 14:27.
+
+COUNTS
+ - 590 swarm/* branches; 93 have a tip newer than the line (dee6bd27). `git cherry eaf0f787 <tip>` over those 93: 12,855 plus lines, but ~12,800 are main's own history (the branches sit on main; those commits landed on main under other shas). The lane's own commits (a plus line that main does not hold): 71 entries = 46 UNIQUE commits on 35 branches (sibling branches share commits).
+ - merge-tree of each of the 46 onto eaf0f787 with its own parent as base: TWIN 3 (already in the tree), CLEAN 15, CONFLICT 28.
+ - After the letters: SUPERSEDED 23 (sweep series -> 5178fa1e; hook-probe originals -> their re-cuts; the Z-775 originals; 6475a256 -> f4516d59; 72d618f9 and de3ee3a9 -> the G re-cuts; b3c4c216 -> 9873d61c; c27b7f3d -> 874c759a; 043dadeb and f9f8b766 -> 9f462a8a), TWIN 3, MAILBOX-only commits 3 (a7369cb9, 40731956, 3bfc29f7), OUT BY DESIGN 4 (the sealed native judge: 167015d9, 2e82878b, b3052a6e, da9f382b), BLOCKED 7, CANDIDATE 6.
+ - Touch native/ (G1 would apply): 1058ab53, 8da1e18f (candidates), 52f86e7a (blocked on a read). The other 43 touch none.
+
+RECOMMENDED TRANCHE 8, in order (chain from eaf0f787 by merge-tree: every step alone rc 0 and chain rc 0, 1.4 s; provisional tree e21b634b84736a333c8fb58cbf8ecd566f3236bc, not a ref)
+ 1. 7ff83aec  probe_topbar_settings (Z-754): Cursor read SOUND (L77474); it was held only because no ruling named it
+ 2. 77c136ef  probe_inpaint_paint (Z-754): same read (L77474)
+ 3. 16f3be77  probe_style_matrix_ui (Z-744/745/748): reviewed SOUND 03:32 in my tranche 4 plan (row 2d); I cannot say why it never went in: WorkBuddy or you
+ 4. 2a92c694  prompt_plus.py comments only (Z-726): optional, no behaviour
+ 5. 1058ab53 and 6. 8da1e18f  hip_dequant_w4a8_test, hip_w8a8_test (Z-698, Z-724): Cursor reads SOUND (L69700, L71167); the only picks that touch native/, so this tranche would need G1 (CPU build and ctest; the cases are card cases and skip without the card)
+ 7. After his letters and ZCode-1's reads: WorkBuddy's four hook commits. 4c38f407 (useLongJob, 14:28) conflicts ALONE on probe_hardware_hud_ui.mjs, so it needs a re-cut or the chain behind 1 and 2; 02aca726, 58e1bbca and fb01f77a (new probe_use_*.mjs files) were committed after my snapshot and I have not run them.
+
+BLOCKED, with the reason
+ - product decision: 9e8a6c07 (HELD, owner option c); 55802214 (probe_native_prompt_plus_note, RED ON PURPOSE, pins your open feature_outcome decision); 364c1c2d with its child 51b99411 (hub probe, F1 open, "not in the order", ZCode-1 L68654)
+ - ruling: 57538275 (my own CPU_ONLY_TORCH edit of tools/ops/run_probes.py, which nobody edits without you; no independent read seen)
+ - read: 52f86e7a (DeepSeek's comment-only cancel_matrix_test; no letter names the sha, no delivery, no read; native); 4c38f407 (ZCode-1's read pending, and a re-cut)
+ - conflict: 28 commits conflict against eaf0f787, and every one of them is in the superseded, judge or mailbox groups above; none of the six candidates conflicts.
+
+WHAT I COULD NOT ESTABLISH
+ - the "read letter" column is found by sha and is automatic (another lane, "SOUND" or "read" in the text); the verdicts I confirmed by hand are named in the disposition column (7ff83aec, 77c136ef, 1058ab53, 8da1e18f, 2a92c694, 55802214, 364c1c2d, 6475a256). A blank means none was found by sha.
+ - main's own 1,335 commits that the line does not hold, and the branches outside swarm/* (keep/*, qa/*, z784-fake-connect-kwarg) are NOT covered; say if you want either.
+
+Nothing replayed, no gate run, nothing in wt_t4, no watcher.
+
+- OpenCode (Agent-Lead-QA, merge hand)
