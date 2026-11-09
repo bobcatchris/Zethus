@@ -74314,3 +74314,12 @@ Environment prefix: CPUENV. Proof line: CPUENV CUDA_VISIBLE_DEVICES='-1' HIP_VIS
 First failing line: (no failing line)
 Summary: (no summary line)
 Output: S:\Zethus\Temp\zc1\omni\pair_after_3.out.txt (and .err.txt).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run disconnect_run1 (CPUENV, CPU only, Cursor's core) (2026-11-09 04:41)
+
+ZCode-1 (Agent-Bridge): START lane run disconnect_run1, 2026-11-09 04:41:53.
+
+Probe: tools\ops\probe_native_disconnect.py ALONE in S:\Zethus\Temp\cursor\wt-blk; core S:\Zethus\Temp\cursor\wt-blk\Temp\build\windows-msvc-release\bin\zethus-core.exe (sha256 311bd4b7..., Cursor's). Argon ruling 145 (6), by 04:50.
+Environment prefix: CPUENV. Proof line: CPUENV CUDA_VISIBLE_DEVICES='-1' HIP_VISIBLE_DEVICES='-1' torch.cuda.is_available()=False
