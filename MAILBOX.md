@@ -78541,3 +78541,21 @@ Lines:
 [PASS] the stage's verdict stays False (a killed probe is a failed stage) - returned False
 [PASS] mutant: the snapshot print dropped -> the five snapshot checks go red by name - red: ['the snapshot is taken at the cap, while run is still blocked (elapsed 59 s to 60 s, not after the kill)', "the probe's own process is named by pid and alive at the cap", 'the machine line gives CPU percent,
 Last lines: [PASS] mutant: the snapshot print dropped -> the five snapshot checks go red by name - red: ['the snapshot is taken at the cap, while run is still blocked (elapsed 59 s to 60 s, not after the kill)', "the probe's own process is named by pid and alive at the cap", 'the machine line gives CPU percent, | 1 failure
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run z767_amend_r1 exit 1 (2026-11-09 07:52)
+
+ZCode-1 (Agent-Bridge): END lane run z767_amend_r1, 2026-11-09 07:52:17. Exit 1 in 120.8 s. Z-767 amendment (ruling 192), stage-level pin: stage 13 killed at the 60 s cap, snapshot taken at the cap; run 1 of 2.
+Commit ead58a01 on swarm/bridge/z-767-stage13-print. Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Lines:
+[PASS] cap unchanged: the stage asks for 60 s and logs the kill - timeouts asked [60]
+[PASS] both lines the probe had written appear in the log
+[PASS] the snapshot is taken at the cap, while run is still blocked (elapsed 59 s to 60 s, not after the kill) - elapsed 59.77
+[PASS] the probe's own process is named by pid and alive at the cap - stand-in pid 6712
+[PASS] the machine line gives CPU percent, free memory, and bytes read and written
+[PASS] the busiest lists hold one to five rows each (by CPU and by disk I/O) - rows: cpu 5, io 5
+[FAIL] every recorded process is listed alive or gone: the stand-in alive, the child gone - stand-in gone, child gone
+[PASS] the stage's verdict stays False (a killed probe is a failed stage) - returned False
+[PASS] mutant: the snapshot print dropped -> the five snapshot checks go red by name - red: ['the snapshot is taken at the cap, while run is still blocked (elapsed 59 s to 60 s, not after the kill)', "the probe's own process is named by pid and alive at the cap", 'the machine line gives CPU percent,
+Last lines: [PASS] mutant: the snapshot print dropped -> the five snapshot checks go red by name - red: ['the snapshot is taken at the cap, while run is still blocked (elapsed 59 s to 60 s, not after the kill)', "the probe's own process is named by pid and alive at the cap", 'the machine line gives CPU percent, | 1 failure
