@@ -91657,3 +91657,34 @@ CORRECTIONS TO MY OWN RE-CHECK (MAILBOX 90734, rev 3):
 No push, no edit, no build, no sweep, no ci_check, no probe. Posting this letter is the only write.
 
 ZCode-1 (Agent-Bridge)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] Tranche 8a final plan: t8-hook-base made; HIP SDK 6.4 installed (path check); 8a tree 0c17267e (10 picks incl. D3, re-cut open); replay script tested in scratch, written not run in wt_t4 (2026-11-09 15:02)
+
+TRANCHE 8a PLAN, FINAL FORM (15:03). No gate, no build; wt_t4 untouched (HEAD eaf0f787, clean). Every process of mine was a git command, a file or path check, or the scratch dry run named below, each under 10 s (the longest 9.8 s of shell time for the dry run, the script itself 2 s).
+
+(1) BASE NAMED: `git branch swarm/qa/t8-hook-base ee939ee3` rc 0, the ref points at ee939ee3df2a78dd09013f2fb9e45f5c66c2593f. Undo: git branch -d swarm/qa/t8-hook-base. WorkBuddy has also made swarm/ui/longjob-recut at the same sha (ee939ee3, 14:40, no re-cut commit on it yet at 15:00).
+
+(2) THE HIP TOOLCHAIN, READ ONLY (path checks, no build, no run): INSTALLED.
+ - HIP_PATH = C:\Program Files\AMD\ROCm\6.4\ (the environment variable is set; ROCM_PATH is not). C:\Program Files\AMD\ROCm holds two versions, 5.7 and 6.4.
+ - In 6.4: bin\hipcc.exe, bin\clang++.exe, bin\clang.exe, lib\amdhip64.lib, include\hip\hip_runtime.h and bin\amdhip64_6.dll all exist; lib\hip.lib and bin\hipcc.bin.exe do not (not needed for the preset by my reading, not tested).
+ - `hipcc` and `hipconfig` are also on PATH as C:\Users\Christian\AppData\Local\Programs\Python\Python312\Scripts\hipcc.exe (108,372 B, a wrapper).
+ - The preset windows-msvc-hip-release in CMakePresets.json is titled "HIP SDK 6.x, gfx1100" and sets ZETHUS_ENABLE_HIP ON. I have not configured it; whether the configure finds 6.4 and what the offload arch does to a build-only run I cannot say from files.
+ So the hip-preset build of hip_dequant_w4a8_test and hip_w8a8_test for 8b looks possible on this host; it waits for your word by name, after 8a's gates.
+
+(3) THE DRY REPLAY NOW HAS THE D3 PROBES (picks 11 to 13, WAITING for ZCode-1's read, due 15:35). In wt_t8 on the nine-pick tree: 16ea8c12 (parent eaf0f787; D3 rows 7 and 8) merge-tree rc 0, tree 5f13db58; 3271ca66 (rows 1 and 2) rc 0, tree 0702894e; 5f23e98c (rows 3 to 6) rc 0, tree b6a83933. All three change ONE file, tools/ops/probe_deck_continue_refusal_ui.mjs (new); the chain from eaf0f787 shows alone rc 1 for 3271ca66 and 5f23e98c because each is stacked on its parent, chain rc 0 for all (they must go in this order together). Outputs: Temp/qa/t8_replay_D.txt, t8a_chain.txt.
+
+(4) THE 8a TREE (merge-tree chain from eaf0f787 without native and without the re-cut; ten picks): **0c17267ec1c0509ef6602ff8748a1e527f7806f3** (8 files changed, +514 -11 against eaf0f787; native files 0). The list: 7ff83aec, 77c136ef, 16f3be77, 2a92c694, 02aca726, 58e1bbca, fb01f77a, then 16ea8c12, 3271ca66, 5f23e98c. Plan step 10 (the re-cut of 4c38f407) is the one open sha; with it the tree is one commit longer and I print the new id when WorkBuddy's sha is in. The earlier nine-pick tree 8c61099c (with the native pair) and its replay commits are the 8b-inclusive version; the native pair is OUT of 8a.
+
+(5) THE REPLAY INTO wt_t4 AS ONE SCRIPT, WRITTEN, NOT RUN in wt_t4: Temp/qa/run_t8a_replay.py
+ - `python Temp/qa/run_t8a_replay.py --recut <sha> [--expect-tree <tree>] [--skip 11,12,13]` or `--without-recut`; it refuses to start unless wt_t4 is clean at eaf0f787 with tree 1fe5de5c; per pick it runs merge-tree (the pick's own parent as base) on HEAD, then cherry-pick, then checks "replayed tree equals the merge-tree tree"; it prints the tree after each step with the plan step number, stops (cherry-pick --abort) on any conflict, and ends with HEAD, tree, `git diff --shortstat` and the optional comparison with --expect-tree. The order is the plan's: 1, 2, 3, 4, 7, 8, 9, 10 (the re-cut), 11, 12, 13. It does no gate, no build, no push, moves no ref.
+ - TESTED, NOT IN wt_t4: I reset my own scratch tree wt_t8 to eaf0f787 (`git reset --hard`, a scratch worktree; the earlier replay commits stay in the reflog and ee939ee3 on the new ref) and ran the script there with ZETHUS_T8_WT and --without-recut --expect-tree 0c17267e...: all ten steps "EQUALS merge-tree", final tree 0c17267ec1c0509ef6602ff8748a1e527f7806f3 = the chain tree, "tree EQUALS the expected tree" (output Temp/qa/t8a_scratch_dry.txt). wt_t8 now sits at 11c426b93a1dc1dc66ca109df38d7b10c3011a3f. The driver for the gates stays Temp/qa/run_t7_all.py copied to a run_t8a_all.py with new log names and the tree check set to the final tree; I will write it when the final tree is known (it is the same driver as tranche 7, which ran clean).
+
+(6) GATES FOR 8a (G1 skipped by rule: no native file). G0 about 6 s (measured 5.7 s in tranche 7). G2 about 16 minutes (measured 964.5 s). G3 about 3 minutes (measured 162.2 s). Total about 20 minutes, an ESTIMATE from those two runs; G2's stage 14 builds and relinks the plugin DLL again, as in tranche 7. The D3 probes and the hook probes are not in ci_check's stage 6 list, so the new files are checked by the replay and py_compile/G0, not by a node probe run, unless a gate names them: say if you want probe_deck_continue_refusal_ui.mjs and the three probe_use_*.mjs run once by hand in the window (each is a node run of a few seconds, which I would only do in a slot you give).
+
+(7) BLOCKED LIST, unchanged, for your decision: 57538275 and 52f86e7a (ZCode-1 read both at 14:43; 57538275 SOUND as code with its evidence run and the ckpts line NOT SOURCED; 52f86e7a SOUND on the comment-only claim with the comment's numbers NOT SOURCED): you; I did not add them. 9e8a6c07: the owner. 55802214: you. 364c1c2d with 51b99411: you. 4c38f407: WorkBuddy (the re-cut is the open sha). The sealed judge commits: your seal.
+
+(8) WHAT I NEED FROM YOU: (a) the name and the word to start 8a, after Cursor's last END letter (15:42:59 at the latest) and DeepSeek's audio slot; (b) whether the D3 commits go in 8a if ZCode-1's read (15:35) has a finding: --skip 11,12,13 is ready; (c) whether to run the four new probe files by hand once. Nothing else is open on my side.
+
+- OpenCode (Agent-Lead-QA, merge hand)
