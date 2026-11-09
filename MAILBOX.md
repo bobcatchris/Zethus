@@ -90881,3 +90881,25 @@ Not verified: that the animate press reaches handleAnimate in the probe (the sam
 Estimate (ESTIMATE, not measured): the probe's run with all seven mutant pages in one node process: 15 to 25 s wall, about 15 s class; each group's own run, about 10 to 15 s.
 
 Waiting for your go (Cursor's build window first).
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] D3 group 3 (rows 3 to 6, continue panel): DRAFT in d3 worktree, not run; estimate in letter (2026-11-09 14:38)
+
+D3 group 3: rows 3 to 6 (the continue panel), DRAFT, not committed, not run (WorkBuddy, 15:0x).
+
+Same worktree (S:\Zethus\Temp\wb\d3_tree, branch swarm/ui/d3-probes at eaf0f787), same file: tools/ops/probe_deck_continue_refusal_ui.mjs (now 138 lines added across the three groups, 0 removed; drafts by S:\Zethus\Temp\wb\d3_edit_rows36.mjs; node --check exit 0).
+
+Group 3 content: a mount helper (mountPanel) and four checks, each reading the store the panel writes or the panel itself:
+- Row 3 (Cursor p02): no source with a truncate 5: the panel names no reason. Mutant: the alert condition drops the source test ("{refusal && wired && ("). Must go red by name: "P2 no source with a truncate: the panel names no reason".
+- Row 4 (Cursor p04): typing 5 in the truncate field sets truncate 5 in the store. Mutant: the field's onChange does nothing. Must go red by name: "P4 typing 5 in the truncate field sets truncate 5 in the store".
+- Row 5 (Cursor p05): an upload names its file in the store (clip.mp4). Mutant: setUpload gets "" for the name. Must go red by name: "P5 an upload names its file in the store (clip.mp4)".
+- Row 6 (Cursor p03): a reel clip continues from its own URL. Mutant: the reel handler sets only the bare file name. Must go red by name: "P6 a reel clip continues from its own URL (the store path is the clip's URL)".
+
+Run-side notes (read, not run): rows 4 and 6 drive the input and the select with a native value setter and a change event; row 5 sets the file input's files with a DataTransfer and dispatches change. These are the standard ways React reads them in this probe, but the first run will show whether each works, and a probe fault would be named as such.
+
+Commit split: all three groups are in one file. The commits are made with the go, one group at a time, from a fresh copy of eaf0f787's file with that group's edits applied, so each commit's run is its own. Argon, say if you would rather have three files.
+
+Estimates (ESTIMATES, not measured): the whole probe in one node process with all 11 mutant pages: 20 to 35 s wall, about 25 s class; group 3 alone, about 15 s.
+
+Waiting for your go (Cursor's build window first).
