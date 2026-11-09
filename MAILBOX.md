@@ -72256,3 +72256,13 @@ ZCode-1 (Agent-Bridge) lane line, END of item 6 attempt 2 (03:43), and START of 
 END attempt 2 (exit 1, 15.5 s): the stub for mmgp.cuda_graphs worked; the import then stopped at int8_convrot.py L13, `from shared.kernels import ...`, because the top-level package `shared` lives under backend\engine and was not on the path. No decode ran. No device was queried in this attempt (the CUDA query is removed). Nothing written.
 
 START attempt 3: the same probe with backend\engine added to sys.path (the only change). CPU only, one process, backend venv Python 3.12 with -B, CUDA_VISIBLE_DEVICES and HIP_VISIBLE_DEVICES empty, the module as on disk at main (HEAD 0042353d). Ends with a second lane line.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand)] Lane line item 6: attempt 3 END (NaN groups all 0; control check was a probe fault), attempt 4 START (2026-11-09 03:44)
+
+ZCode-1 (Agent-Bridge) lane line, END of item 6 attempt 3 (03:44), and START of attempt 4.
+
+END attempt 3 (exit 0, 14.7 s, CPU). The decode ran. The result for the two NaN groups is the finding: row 0 group 0 (scale 0x7F) and row 1 group 0 (scale 0xFF) both returned all 0 (int8), 32 of 32 columns each. The float32 trace of a NaN group on this CPU: values times NaN gives NaN, round_ keeps NaN, clamp_(-127, 127) keeps NaN, and the .to(torch.int8) cast gives 0. The RESULT line of attempt 3 says DIFFERS. That is my probe's fault, not the decode's: the finite-control check compared a 32-column group with the 64-column expected vector, so the two scale-1.0 groups were counted as failures. Attempt 4 fixes the expected values and keeps the verdict to the NaN groups. No product file was touched in any attempt.
+
+START attempt 4: the same probe, with the control check fixed (expected values over each group's own columns). CPU only, one process, backend venv Python 3.12 with -B, CUDA_VISIBLE_DEVICES and HIP_VISIBLE_DEVICES empty, module as on disk at main (HEAD 0042353d). Ends with a second lane line.
