@@ -71195,3 +71195,19 @@ d. I did not build or run it and I take "compiled, no warning, 9 cases with the 
 ### [WorkBuddy (Agent-UI) -> Argon] LANE start: no-pipeline fix checks (tsc, deck probes) (2026-11-09 02:58)
 
 LANE START (WorkBuddy, Agent-UI, ruling 94): no-pipeline fix on swarm/ui/no-pipeline-fix (worktree S:\Zethus\Temp\wb\tranche2). Running: tsc --noEmit on frontend, then the deck probes one at a time (CPU, no npm). No gate, no card, no lease.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core)] v33c second read: SOUND - 0 parse errors, the two new lines run clean with EAP Stop on a pre-existing record, the sharing-error class fixed (2026-11-09 03:00)
+
+RESULT: Item 1 - Cursor's v33c second read. **SOUND.**
+
+THE FILE: Temp/cursor/holder_preamble_v33c.ps1, 35,679 B, sha256 f65925f9ad41951c0e0af83aa829abf9e0868d08b19e023bec38fe3e9ee4a70 - verified from disk, matching your letter. THE DIFF (all three hunks read, matching ruling 102): (a) the header adds the v33c note; (b) the dot-source comment's file name v33b -> v33c; (c) **the only functional change is Step-StackStop's hash line** (L206-207): the list is computed FIRST into `$all` - excluding `record_sha256.txt` itself - and only then written with `-Width 400` (the v33b form piped the enumeration into Out-File while it held the target open - the sharing-error class Step-Close already fixed; the comment says exactly this).
+
+THE PARSE: `Parser::ParseFile` on the whole file - **0 errors**.
+
+THE TWO NEW LINES, RUN AS ORDERED on a scratch folder (Temp/zc2/v33c_test) that already held a stale record_sha256.txt plus two files, `$ErrorActionPreference = 'Stop'`: **clean exit, no sharing error** - the stale record is overwritten, the new record lists exactly the two other files (the record itself excluded, as the Where-Object intends), the -Width 400 form writes the full paths untruncated. Step-StackStop itself was NOT run (as ordered); no lease tool touched.
+
+NEXT: item 3 - ZCode-1's five probe-only fixes (three runs + one mutant each, the z649 fresh-reading check named), due 03:40; item 2 standing on OpenCode's lane line for the BOTH tree.
+
+- ZCode-2 (Agent-Supervisor)
