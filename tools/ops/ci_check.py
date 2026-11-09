@@ -1045,16 +1045,23 @@ def check_cheap_cpu_probes():
         "probe_z665_pass_through.py",
         "probe_z465_tool_gate.py",
         "probe_poster_recheck.py",
+        # tranche-2 second commit (Argon 23:06): the three receipt writers join WITH their
+        # no-receipt mode (a CI stage writes nothing into outputs/) - preset_record_qa
+        # already had the flag; result_profile and dispatch_profile gained it this commit.
+        "probe_result_profile.py --no-receipt",
+        "probe_dispatch_profile.py --no-receipt",
+        "probe_preset_record_qa.py --no-receipt",
     )
     failed = False
     for probe in probes:
-        path = ROOT / "tools" / "ops" / probe
+        name, *extra = probe.split()
+        path = ROOT / "tools" / "ops" / name
         if not path.is_file():
-            log(f"{probe}: absent from tools/ops (the stage's set is fixed)", ok=False)
+            log(f"{name}: absent from tools/ops (the stage's set is fixed)", ok=False)
             failed = True
             continue
         try:
-            proc = subprocess.run([sys.executable, str(path)], capture_output=True, text=True, timeout=120,
+            proc = subprocess.run([sys.executable, str(path), *extra], capture_output=True, text=True, timeout=120,
                                    env=dict(os.environ, TEMP=str(ROOT / "Temp"), TMP=str(ROOT / "Temp"),
                                             ZETHUS_CKPTS_DIR=str(ROOT / "ckpts"), PYTHONIOENCODING="utf-8"))
             out = (proc.stdout or "") + (proc.stderr or "")
@@ -1075,7 +1082,7 @@ def check_cheap_cpu_probes():
             log(f"{probe}: TIMED OUT after 120 s (the set is under ten seconds together - this is a hang)", ok=False)
             failed = True
     if not failed:
-        log("All five cheap CPU probes ran green with no SKIP.")
+        log("All the cheap CPU probes ran green with no SKIP.")
         return True
     return False
 

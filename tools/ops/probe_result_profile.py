@@ -67,6 +67,9 @@ def main() -> int:
           current in PROFILES, f"config.MEMORY_PROFILE = {current}")
 
     failed = [r for r in results if not r["pass"]]
+    if "--no-receipt" in sys.argv:
+        print(f"\n{len(results) - len(failed)}/{len(results)} checks PASS -> --no-receipt (no receipt written)")
+        return 0 if not failed else 1
     receipts = ROOT / "outputs" / "receipts"
     receipts.mkdir(parents=True, exist_ok=True)
     receipt = receipts / f"{time.strftime('%Y%m%d-%H%M%S')}_z352_result_profile.json"
