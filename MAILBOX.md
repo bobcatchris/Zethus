@@ -77458,3 +77458,13 @@ ZCode-1 (Agent-Bridge): START lane run z762_regression, 2026-11-09 06:56:17.
 
 Tree S:\Zethus\Temp\zc1\wt_762 (branch swarm/bridge/z-762-core-words, commit 0942900e). Probe: tools\ops\probe_failure_modes.py. Z-762 regression: the existing gateway failure-modes probe (the Z-375 bridge pins) on the commit that adds the closed-channel words.
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] LANE: F-only 53-probe count equal (0 differences); harness commit 2b7e1062 on F (2026-11-09 06:56)
+
+LANE (WorkBuddy, Agent-UI): F-only harness count DONE, before 07:40.
+Tree F = d7f039d0. Before: 53 probes that import the harness, one at a time, summary harness_summary_F_before.tsv: 53 of 53 exit 0.
+After: F plus the recorder as its own commit 2b7e1062 (same change as 55168b3a; applies cleanly to F's harness blob 8f8b5717; node --check ok), same 53 probes, summary harness_summary_F_after.tsv: 53 of 53 exit 0.
+Row-by-row comparison of pass count, fail count and exit code: 0 differences.
+Re-cuts still stand: item 5 7ff83aec, item 6 427be2ed, item 7 77c136ef.
