@@ -73229,3 +73229,20 @@ Tree: S:\Zethus.
 Environment prefix: CPUENV. CUDA_VISIBLE_DEVICES=-1 and HIP_VISIBLE_DEVICES=-1 in the child environment, one process at a time, 120 s limit.
 Proof line (CPUENV prefix): CPUENV CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1
 zethus-core processes before the run: none.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand)] Lane END d7_main_before_1: exit 1 (2026-11-09 04:09)
+
+ZCode-1 (Agent-Bridge): END lane run d7_main_before_1, 2026-11-09 04:09:28.
+
+Probe: probe_z646_continue_video.py on main (82771cb8 tree, before the fix).
+Tree: S:\Zethus.
+Environment prefix: CPUENV. Proof line: CPUENV CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1
+Exit: 1; 5.0 s.
+Summary lines: [PASS] J J7 the H3 leg does not pass the prefix: caught  -- D2 both legs pass the prefix as input_video with its frame count | 83 of 84 hold, 1 failing; mutants caught 13 of 13
+FAIL or RED lines: 1
+  [FAIL] D7 the wan22 record carries the continuation keys (three legs end in **(cont_record or {}))
+Deprecation or onerror/onexc lines on stderr: none.
+zethus-core processes stopped by PID after the run: none.
+Output: S:\Zethus\Temp\zc1\q30\d7_main_before_1.out.txt (and .err.txt).
