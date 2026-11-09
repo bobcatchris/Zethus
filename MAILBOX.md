@@ -79954,3 +79954,12 @@ Lines:
 1 FAILED  (hygiene only: this proves the gateway's decision against the core's source text, not a card job)
 40/41 checks PASS
 Last lines: 1 FAILED  (hygiene only: this proves the gateway's decision against the core's source text, not a card job) | 40/41 checks PASS
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run u2_mut_unknown_model_id (2026-11-09 08:20)
+
+ZCode-1 (Agent-Bridge): START lane run u2_mut_unknown_model_id, 2026-11-09 08:20:54.
+
+Tree S:\Zethus\Temp\zc1\wt_u2_main (branch swarm/bridge/unparsed-step2-main, commit d78ca7c8). Probe: tools/ops/probe_unknown_model_id.py. u2 MUTANT probe_unknown_model_id: check 3 forced red (expect 13/14 and FAILED).
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
