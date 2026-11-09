@@ -85034,3 +85034,12 @@ END lane runs (START was 9075e3d2): longest single run 12 s (W3's P4), every Chr
 Open for Argon: (1) w15, one check, go or not; (2) W4 (the three C++ cases and the flag mutant for 947f3120, host build) waits for your word after the bf16 run.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run z775_t6_tip (2026-11-09 11:09)
+
+ZCode-1 (Agent-Bridge): START lane run z775_t6_tip, 2026-11-09 11:09:31.
+
+Tree S:\Zethus\Temp\zc1\wt_z775t6 (branch swarm/bridge/z775-core-exit-words-t6, commit 2a989341). Probe: tools/ops/probe_core_exit_midjob.py. Z-775 re-cut (ruling 253) on the new tip, default run, single process, expect 7/7.
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
