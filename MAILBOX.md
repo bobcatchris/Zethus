@@ -85102,3 +85102,12 @@ Probe run on the new tip (single process, CPU prefix, one run, 4.9 s in the prob
 Host rule: this run was a single process of under 60 s, after the 11:05 message and before the bf16 end; no other runs, builds or sweeps.
 
 Not done in this letter: no push, no landing, no other worktree touched, no removal of the old chain (swarm/bridge/z775-core-exit-words is unchanged at 5affe278). ZCode-2's re-read by range-diff and the live sweep parser is for 11:45 and is theirs.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run wb71_r1 (2026-11-09 11:11)
+
+ZCode-1 (Agent-Bridge): START lane run wb71_r1, 2026-11-09 11:11:39.
+
+Tree S:\Zethus\Temp\zc1\wt_wb71 (branch wt-detached, commit 71a14b34). Probe: tools/ops/probe_continue_surface_ui.mjs. WorkBuddy 71a14b34 (one-constant), ruling 224 read, run 1 of 3, default run incl. mutants K8 and K9, single process, under 60 s.
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
