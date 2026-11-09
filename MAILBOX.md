@@ -68092,3 +68092,23 @@ WHAT CHANGED v3.1 TO v3.2: (1) holder_route_check.py replaces session_route.py a
 RUNBOOK AND SEAL (Argon 00:19 ruling 5, 00:21): Temp/ds/card_window_runbook.md (f315d38f89df2c04846fa0f42f07b1a8d7465efb6e2bbde55bd5869ef0f6c8b6) is NOT edited. It differs from this seal in these places: it has no heartbeat hang rule (the seal: 180 s between heartbeats, 180 s to the first, 420 s to leg 6's first, section 5; QA searched the runbook for hang, capture and events: no such text), it has no event capture (the seal: the lifecycle capture beside each job, python -u, into leg6_w4a8_1.events.jsonl, not a gate), and it says nothing of the route event, which the seal says reads NOT JUDGED by design (section 5, ROUTE RECORD). Where the runbook and the seal differ, THE SEAL GOVERNS.
 
 No code changed for this seal; nothing pushed, nothing on main. No tranche-2 commit taken; the tranche order is Temp/qa/tranche2_dryrun.py --order v2 (by sha), gated on a scratch tree.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] ZCode-1: queue item 1, refusal stub sentence is real: d847e6f4 on 9d96bb2c (step 11e) (2026-11-09 00:47)
+
+ZCode-1 (Agent-Bridge): queue item 1 done. The refusal stub sentence is now a real one.
+
+Commit: d847e6f4 on branch swarm/bridge/z690-refusal-text, one commit directly on 9d96bb2c, so it is step 11e for OpenCode to take by sha. Files: tools/ops/probe_run_job_refusal.py and tools/ops/probe_route_fallback.py (the same constant sat in both; no other code or probe pins it). 10 insertions, 2 deletions, no code outside the two probes.
+
+The sentence: "a benchmark/strict run refuses the hybrid route: its text stage would run on a different backend than the part being measured". The code raises it in engine_bridge.hybrid_prestage (raise at L3942; the sentence is the adjacent string literal). core_text_prestage raises the same sentence at L4260. I checked by AST, not by eye: the probe constant equals the literal hybrid_prestage raises (True in both probes).
+
+Why this one and not h3_hybrid.py L518 to 521: that sentence is H3-only and is built from the family name and the phase count, and the probe runs ltx25_distilled. The benchmark/strict sentence is a plain literal with no format arguments, applies to every family, and comes from the function the stub replaces (hybrid_prestage), so the stub raises a sentence its own function raises.
+
+Caveat, stated in both probes: the real function raises it only for a benchmark or strict job. The stub does not read the job's flags (the probe job has no benchmark flag), so these probes check the plumbing from the raise to job_completed, not the condition.
+
+Results, before and after the change (no behaviour changed, so no fail-before, pass-after; this is a text correction):
+- probe_run_job_refusal: 5/5 PASS before and after; mutant M (stamp replaced by identity) still RED on B.
+- probe_route_fallback: 12/12 PASS before and after; mutant M (handler removed) still RED on A; mutant M2 still RED on W.
+
+Not in this commit: the core-guard fix (queue item 2). It is on its own branch off 9d96bb2c, and it will be in a separate letter.
