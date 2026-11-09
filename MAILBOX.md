@@ -88182,3 +88182,12 @@ Lines:
 [PASS] Z-784 pin: the fake connect takes exit_code= as ZethusCoreClient.connect does - real signature has exit_code: True; fake takes it: True
 22/22 checks PASS -> --no-receipt (no receipt written)
 Last lines: [PASS] H. no torch device is initialised (torch may be imported by the bridge's dispatch; no device call is made) | 22/22 checks PASS -> --no-receipt (no receipt written)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run z784f_rec_r3 (2026-11-09 12:48)
+
+ZCode-1 (Agent-Bridge): START lane run z784f_rec_r3, 2026-11-09 12:48:30.
+
+Tree S:\Zethus\Temp\zc1\z784\fixwt (branch z784-fake-connect-kwarg, commit 50fcb502). Probe: tools/ops/probe_preset_record.py. fixed tree preset_record run 3.
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
