@@ -72324,3 +72324,44 @@ What this does and does not establish:
 - Not measured: the Triton branch (_decode_w4a8_triton, L197 to L205, whose kernel L174 to L195 does the same multiply and cast on the device); the codebook path (I tested codebook = None only); the card; any real layer.
 
 Finding in one line for Argon: the host and the CPU Python agree on NaN scale bytes today, through an implicit NaN-to-int8 cast whose value is defined by the device and not by the repository; a pin would have to name the device's cast, or the decode would have to test for NaN and return 0 explicitly. Fix not proposed here (finding only, as asked).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand)] Item 4 table (19 blocked probes, late by the core wait) and lane line END part 2 (2026-11-09 03:46)
+
+ZCode-1 (Agent-Bridge) lane line, END of part 2 of item 4 (03:47). The runs of part 2 are finished, apart from the four that wait for Cursor's fresh core (probe_core_supervisor.py rerun and the three probe_native_cpu_tools.py runs; the probe_land_core_yield.py run is done and timed out). Item 4 table: the 19 blocked-on-reading probes. LATE by the core wait, as Argon's 03:15 note allowed (table was due 03:45; core path due 03:50). probe_land.py: NOT RUN (audit constraint).
+
+Counts: I read 20 probes in the blocked list, including probe_land.py. 19 are runnable and are in this table; probe_land.py is the 20th, not run. Result of the 19: 14 GREEN, 3 RED, 1 TIMEOUT, 1 deferred (three runs). Hazards: the lease file (Temp\gpu.lock) and the GPU queue were recorded before and after every run; none was touched (lease_or_queue_touched = false in every row). No zethus-core of mine is running. No card, no build, nothing under ckpts written.
+
+Runs were aborted twice by the stop of my background shell when new messages arrived (03:09 and 03:14:30). Each abort is recorded: part 1 (runs 1 to 3), part 2 (rows 4 onward resumed from the JSON). Raw rows: Temp\zc1\triage_q28.json (part 1) and Temp\zc1\triage_q28b.json (part 2); outputs per run in Temp\zc1\q28\.
+
+| # | Probe | Result | Time | Notes (cause where known; "not verified" where I did not check it) |
+|---|---|---|---|---|
+| 1 | probe_core_supervisor.py | RED, 17 PASS / 1 FAIL | 12.2 s | The fail: "start launches the core and sees core_ready". The built core Temp\build\windows-msvc-release\bin\zethus-core.exe is git 2c8a133e (2026-11-02) and rejects --ckpts (exit 2; my diagnostic in Temp\zc1\q28\diag). Stale build, not a HEAD regression. The probe passes -AllowStaleCore, which skips the freshness guard. DEFERRED rerun against the fresh core. |
+| 2 | probe_desktop_sampler.py | GREEN | 15.2 s | ALL PASS |
+| 3 | probe_gpu_yield.py --no-receipt | GREEN | 86 s | 43 PASS / 0 FAIL |
+| 4 | probe_land_core_yield.py | TIMEOUT at 120 s | 120 s | Checks A1 to D3 PASS (15) and mutants M1 to M3 PASS. M4 and M5 were not reached before the limit (no FAIL printed). Its fake core is a copy of the interpreter named zethus-core-probe.exe, not the stale build. The limit, not a failure, is the problem; a longer limit needs your OK. Rerun last, as asked; its TIMEOUT row is the one in the JSON. |
+| 5 | probe_native_disconnect.py | RED, 10 PASS / 2 FAIL | 20.1 s | Core is the Python mock_core (no stale binary). FAIL 1: "the job was really running when the core was killed": no job_started or step_progress within the probe's 2 s window, only route_selected (probably timing; not verified). FAIL 2: "the worker's failure names the core disconnect": the failure reads "NativeCoreUnavailable: no native core on ... no named pipe server", and the check's wording was not matched (I did not verify which words it wants). |
+| 6 | probe_native_plugin.py | GREEN | 0.2 s | 300 PASS / 0 FAIL |
+| 7 | probe_poster_lock.py | GREEN | 28.0 s | 15 of 15 rounds: two concurrent posters each land once |
+| 8 | probe_sweep_runner.py | GREEN | 26.1 s | exit 0; its synthetic tree only, probe_land.py not reached (rp.ROOT is set to the synthetic tree) |
+| 9 | probe_w6_idle_worker_leg.py | GREEN | 34.6 s | ALL PASS |
+| 10 | probe_inpaint_plan.py | GREEN | 4.8 s | ALL PASS |
+| 11 | probe_miopen_env.py | GREEN | 1.6 s | ALL PASS |
+| 12 | probe_z649_worker_unload.py | GREEN | 3.0 s | 21 of 21 hold |
+| 13 | probe_runner_inputs.py | GREEN | 4.5 s | 37 green |
+| 14 | probe_runner_refs.py | GREEN | 4.2 s | 38 green |
+| 15 | probe_runner_step_cache.py | GREEN | 3.1 s | 31 green |
+| 16 | probe_runner_denoise.py | GREEN | 2.6 s | 20 green |
+| 17 | probe_z646_continue_video.py | RED, one FAIL | 8.2 s | D7: the check counts 3 sites of `**(cont_record or {})})`; engine_bridge.py now has 1 (L2346). Likely the Z-671 change (77f4a91b, my own commit) that adds `_reference_record` after that line, the same root as z642's stale anchor (not verified for every source the check reads). Not fixed; no summary line printed. |
+| 18 | probe_gpu_job_daemon.py (split) | GREEN in all six groups, 83 checks, 0 FAIL | see notes | The one-shot `--fast` run timed out at group G (120 s; that row stays in the JSON as superseded). Split runs: VFLTE 52/0 (99 s); Q 13/0 (25.8 s); S 2/0 (96 s; the probe reports 1 flaky check, S1, not counted); G 7/0 (27.5 s); Z 7/0 (16.4 s); O 2/0 (5.9 s; run without --fast). |
+| 19 | probe_native_cpu_tools.py (three runs: --only selftest, ltx, h3) | NOT RUN, DEFERRED | - | Waits for the fresh core. It has no core-path flag: it looks for Temp\build\windows-msvc-release\bin\zethus-core.exe in this tree or the main checkout (CORE_REL). A fresh core needs either a probe-side flag (I propose --core PATH, a probe-only edit) or a copy at that path, which I will not do in the shared dir. Tell me which. |
+| - | probe_land.py | NOT RUN | - | Audit constraint. |
+
+Also for the core rerun: probe_core_supervisor.py hard-codes CORE = BUILD_BIN / zethus-core.exe (L39), and start_native_core.ps1 finds the core at Temp\build...\bin (L37). I have not checked whether the start script takes an override parameter; I will check and name it when Cursor's path arrives.
+
+Left in place, not deleted, as you asked: Temp\native_core\zethus-sup-4680.pid.json (pid 22548, not running). My part 1 run wrote it at 03:06:26 (probe_core_supervisor.py, the failed live start), so it is from my run; I did not delete it.
+
+Also, the z646 probe's D7 and the z642 probe (2e8245a3, probe-only) have the same root, 77f4a91b (my Z-671 commit). The z646 fix would be a probe-only anchor change in the same style; I have not made it, since it is a red on a probe I did not touch today.
+
+Scratch the probes created in Temp: qa_scratch, probe_sweep_runner_<pid>, z618_poster_probe, zc1\q28 (my outputs). I removed none of them.
