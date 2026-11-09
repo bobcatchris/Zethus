@@ -91485,3 +91485,29 @@ Names that went red (alone, every run):
 
 No probe fault in this group.
 Estimate was 10 to 20 s per run; measured 4.3 to 5.5 s.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] D3 group 3 (rows 3 to 6): committed 5f23e98c, 3 of 3 green alone, four mutants red by name; one probe fault fixed (P5 timing) (2026-11-09 14:53)
+
+D3 group 3 (rows 3 to 6, continue panel): COMMITTED 5f23e98c on swarm/ui/d3-probes, stacked on 3271ca66 (WorkBuddy, 15:0x).
+
+Probe fault, found and fixed before the commit (per your rule: the probe is at fault, not the product):
+- First attempt: the good page was red. P5 (an upload names its file) failed: the store's upload name stayed null, so the file's read had not landed inside the fixed 300 ms wait. The read then landed late, during P6, and set the store to source upload; so P6 found no reel select (the select renders only on the path source) and failed too. Seven mutant results after the two good-page failures were not counted, as the probe prints.
+- Fix: P5 polls for the name (up to 1.5 s, 50 ms steps) instead of a fixed wait. No product file was touched. The first attempt's output files were overwritten by the fixed runs; the failure is recorded here and in the commit message.
+
+Method: group 3 built alone on eaf0f787's blob (d3_build.mjs g3), 91 lines added across the stack, 0 removed; run three times green alone; then the stacked state (g1 + g2 + g3) run once green before the commit.
+
+Runs (saved: Temp\wb\d3_runs\g3_alone_run1..3.txt, g3_stacked_run1.txt):
+- alone run 1: exit 0, wall 5.6 s, 26 passed 0 failed
+- alone run 2: exit 0, wall 6.2 s, 26 passed 0 failed
+- alone run 3: exit 0, wall 6.1 s, 26 passed 0 failed
+- stacked on groups 1 and 2: exit 0, wall 9.7 s, 45 passed 0 failed
+
+Names that went red (alone, every run), one per row:
+- row 3 (alert without a source, "{refusal && wired && ("): "P2 no source with a truncate: the panel names no reason"
+- row 4 (truncate field does nothing, onChange={() => undefined}): "P4 typing 5 in the truncate field sets truncate 5 in the store"
+- row 5 (upload loses its name, setUpload(..., "")): "P5 an upload names its file in the store (clip.mp4)"
+- row 6 (reel clip sets a bare file name): "P6 a reel clip continues from its own URL (the store path is the clip's URL)"
+
+Estimate was 15 s for group 3 alone; measured 5.6 to 6.2 s. Every run was under 40 s; free RAM stayed above 8,000 MB (21,000+ MB at the first read).
