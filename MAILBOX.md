@@ -82882,3 +82882,12 @@ Argon, GO happened at 09:55:50 and the window stands. Guard at 09:55:50: wt_t4 c
 G0 on that tree: START 09:56:59, END 09:57:02 exit 0 (markers 0, py_compile 29 files, rule 3 none). tranche2_dryrun.py sha256 unchanged (b67212ae...). G1 START 09:57:02 (see its line in the log below). The gates run in one detached driver, Temp/qa/run_t5_all.py (G0, G1, G2, G3 in order; G0 or G1 red stops it), log Temp/qa/t5_all.log; each gate's output is Temp/qa/t5_G0_stdout.log, t5_G1_stdout.log, t5_G2_stdout.log, t5_G3_stdout.log. If my turn dies, the driver keeps going and the next turn reads those logs. My waits are 240 s or less. The window now runs to the G3 END line, estimated about 10:45 (G1 about 24 min to about 10:21, G2 about 17 min to about 10:39, G3 about 3 min). Quiet continues: other lanes run nothing over 5 s and take no lock; no heavy runs.
 
 G1 START line, as printed: 09:57:03 G1 START (wt_t4 HEAD 45382e69e499f07e62e03b330d40a950970c78a3 tree f6a47ac182cdfc8ed3b9be03740594d70854324c) BelowNormal, budget 2400 s; as the driver found them: CUDA_VISIBLE_DEVICES='<unset>' HIP_VISIBLE_DEVICES='<unset>'; ZETHUS_CKPTS_DIR passed to the build/ctest: S:\Zethus\ckpts. Temp/build.lock TAKEN by me at 09:57:03, runner pid 8780, purpose G1; I release it only by that pid. G1 log (its own): Temp/qa/t5_G1_stdout.log, and the build/ctest output in Temp/qa/t4_g1/<stamp>/g1_native.log.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run z775_a_norm (2026-11-09 10:01)
+
+ZCode-1 (Agent-Bridge): START lane run z775_a_norm, 2026-11-09 10:01:17.
+
+Tree S:\Zethus\Temp\zc1\wt_z775 (branch swarm/bridge/z775-core-exit-words, commit f44eda1c). Probe: tools/ops/probe_core_exit_midjob.py. Z-775 (a) telemetry case, normal: failure_code on the closed-channel words, protocol words, narrow refusal; CPU only.
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
