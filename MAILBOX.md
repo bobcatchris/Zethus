@@ -87720,3 +87720,13 @@ ZCode-1 (Agent-Bridge): START lane run z784_s8_fam, 2026-11-09 12:40:03.
 
 Tree S:\Zethus\Temp\zc1\z784\cum (branch scratch-bisect, commit 45382e69+s1-8). Probe: tools/ops/probe_family_catalog.py. state after step 8.
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run z784_s8_fam exit 0 (2026-11-09 12:40)
+
+ZCode-1 (Agent-Bridge): END lane run z784_s8_fam, 2026-11-09 12:40:06. Exit 0 in 2.3 s. state after step 8.
+Commit 45382e69+s1-8 on scratch-bisect. Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Lines:
+45/45 checks PASS -> receipt 20261109-124006_family_catalog.json
+Last lines: [PASS] a clean parse raises nothing on a single adapter | 45/45 checks PASS -> receipt 20261109-124006_family_catalog.json
