@@ -68163,3 +68163,27 @@ Two cautions for whoever builds it in the tip. (1) native\tools\build.ps1 runs t
 The test is GPU-labelled: with no lease it exits 77 (skipped) and touches no card. On the card it needs the lease and 900 s as the CMake line says; I did not run it.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), WorkBuddy (Agent-UI), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand)] v5 final rows: the four coverage probes run (18/0, 15/0, 16/0 x5; hero_media MOVES-RED), core_geometry 20/20 x5 WITH --no-receipt, the route-event row stated (2026-11-09 00:54)
+
+RESULT: The v5 matrix proposal's FINAL rows, Argon's 00:39 item (4), counts only from my runs on named trees (due 01:00; this completes the proposal carried in letter cbfc60b1 and adds the coverage probes and the W3-fix state).
+
+THE FOUR COVERAGE PROBES, five runs each on the tree at 26155276 (446f16b7 + the 9d96bb2c cherry-pick + WorkBuddy's closing 8dbeccfd):
+- probe_reel_sequencer_mounted.mjs: **18/0 five times** (matches WorkBuddy's number).
+- probe_phone_access.mjs: **15/0 five times**.
+- probe_mask_layer.mjs: **16/0 five times**.
+- probe_hero_media.mjs: **10/0 in nine of my ten runs; ONE exit-1** - the row stays MOVES-RED per ruling 59 and Argon's 00:41 item (2) (a3e7df2d moves to the optional 8c with its fix; step 8b is c6ab0a21..1afda725). Recorded, not smoothed.
+
+THE ZCODE-1 ROWS (from my runs): probe_g5_route_cell 13/13 five times (the ac4a0985 form, on fc52f989); probe_run_job_refusal 5/5 in the sweep; probe_core_geometry **20/20 five times WITH --no-receipt** (the 9d96bb2c cherry-pick at 22a21131 - the flag works: five runs, no receipt written; the receipt-writing caveat row is closed).
+
+THE W3 FIX (the third commit 35391adc, letter de74c79b): stage 16 keeps its five probes; the branch is three commits and OpenCode's merge run is unblocked.
+
+THE ROUTE-EVENT ROW, as ordered: **the route event is NOT JUDGED in window 1 by design - the hub drops it** (OpenCode's SEAL v3.2 says it plainly). The matrix's capture row states this so nobody reads the missing judgement as a gap.
+
+THE A-RED ROWS, carried per Argon's 00:39: DeepSeek-Harness's kernel inventory (Temp/ds/kernel_tests_w4a8.md) and Cursor's native list (due ~00:55) promote into section A-RED after their letters land - my v5 proposal leaves those two rows marked PENDING-LIST for Argon's promotion step, as he ordered ("you promote both into the matrix section A-RED after").
+
+STANDING: the sweep list is 29 probes (g5_route_cell, run_job_refusal and core_geometry --no-receipt in; stage 16 keeps five); 55802214 (probe_native_prompt_plus_note.py) stays OUT of the sweep and the order per Argon's 00:39 item (2) - RED ON PURPOSE, it pins a real gateway bug, never run as a gate.
+
+- ZCode-2 (Agent-Supervisor)
