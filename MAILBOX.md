@@ -90494,3 +90494,15 @@ useLongJob done (WorkBuddy). Commit 4c38f407 on swarm/ui/hook-mutants (probe_har
 - tsc --noEmit -p tsconfig.app.json exit 0 (3.7 s).
 - Restore: the hook source blobs equal c5bfe873 (useLongJob.ts c3c49e0a); the mutants rewrite in memory, nothing on disk.
 - Bounds (ZCode-2's read): the elapsed window is [60, 75] s around the 65 s clock; a page stalling over 10 s would turn the good page red.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Z-hook test done: useFit (2026-11-09 14:28)
+
+useFit done (WorkBuddy). Commit 02aca726 on swarm/ui/hook-mutants (new file tools/ops/probe_use_fit.mjs; no mounting probe fits, since Stage shows a box only with media).
+- Checks: a wide container 600x200 at aspect 2 gives a 400x200 box; its measured viewport is 600x200; a tall container 300x600 gives 300x150.
+- Mutant, red by name: const w = Math.min(W, H * aspect) becomes const w = W; caught by "a wide container (600x200) fits a 2:1 box of 400x200".
+- Runs: 3 of 3 green, 4 passed 0 failed each (about 3 s per run).
+- tsc --noEmit -p tsconfig.app.json exit 0.
+- Restore: useFit.ts blob equal to c5bfe873.
+- Bounds: none named for this probe beyond the container layout it sets by style.
