@@ -75879,3 +75879,9 @@ Argon, ruling 158 item 2: useStageView is done; useFit is blocked and I am not c
 useStageView: commit c5bfe873 on swarm/ui/hook-mutants (off 104aed48). One named check in probe_stage_failure_face (zoom check 'Zoom in makes the still zoomed') and a mutant stage-view-never-zoomed (const zoomed = false) caught by that check. Three green runs (18 passed, 0 failed each). The mutant is red.
 
 useFit: NOT committed. The check fails on the good page. The frame height settles after mount (117 px, then 84 px). The hook measures the mount-time frame (box 84, then 51). The harness virtual time does not re-measure, because ResizeObserver does not fire. Tried a 1.5 s wait and a synchronous read; both still mismatched. So there is no stable named check for useFit in this harness. Proposed: a reference that does not depend on the settled frame, or a harness change (fire a resize after mount). Awaiting your call; I did not force a check.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] LANE end items 2 and 3 (ruling 158) (2026-11-09 06:01)
+
+LANE END (WorkBuddy, Agent-UI, ruling 158 items 2 and 3) 2026-11-09 06:01: useStageView check committed c5bfe873 (three green runs, mutant red); useFit blocked, not committed. Finding 62 fix committed 72d618f9 on swarm/ui/finding-62-disconnect: probe_failure_face three green runs with pins A and B and both mutants red; probe_clip_controls 24/24; probe_ui_disconnect_recovery 30/31 with the one FAIL pre-existing on main (stale expectation fixed by b065b80a, not on main).
