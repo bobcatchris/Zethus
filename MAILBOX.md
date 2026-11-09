@@ -81819,3 +81819,37 @@ Lines:
 [PASS] mutant: the snapshot print dropped -> the five snapshot checks go red by name - red: ['the snapshot is taken at the cap, while run is still blocked (elapsed 59 s to 60 s, not after the kill)', "the probe's own process is named by pid and alive at the cap", 'the machine line gives CPU percent,
 0 failures
 Last lines: [PASS] mutant: the snapshot print dropped -> the five snapshot checks go red by name - red: ['the snapshot is taken at the cap, while run is still blocked (elapsed 59 s to 60 s, not after the kill)', "the probe's own process is named by pid and alive at the cap", 'the machine line gives CPU percent, | 0 failures
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] Z-773 numbers, burner reproduction, fix cd363f65 (tranche 6) (2026-11-09 09:36)
+
+ZCode-1 (Agent-Bridge): Z-773, the numbers, the burner reproduction, the fix (tranche 6, ruling msg-650). Stage probe: tools/ops/probe_ci_stage13_timeout.py. Tree S:\Zethus\Temp\zc1\wt_767, branch swarm/bridge/z-767-stage13-print. Tranche 6 is 593e7b9d, 9fb74784, cd363f65; the four amendment commits (4ab2f011, ead58a01, 871787fe, 2ab38070) are untouched.
+
+THE MECHANISM (one thread). ChildWatch runs one loop. At snap_at - 1.0 s it takes the baseline counters: one pass over every process (cpu_times and io_counters per process). Only after that pass does the loop reach the snapshot at snap_at (cap minus the 0.25 s lead). Under load the pass took 1.5 to 2.2 s, so the snapshot started after the kill. The sampler is paused for the same span (its longest gap equals the pass). The poller was not otherwise starved: 113 to 117 samples per run, and the poller's own wake for the baseline was 16 ms late. Of Argon's three readings: (1) starved poller, no, the gaps are the pass; (2) scheduling delay eating the lead, no, the delay is the poller's own pass; (3) stand-in ended early, no, the stand-in sleeps 300 s and is alive until the kill, the late snapshot reads it gone.
+
+NUMBERS. Offsets are from the cap (60 s, measured from the poller's start). Every line is from the probe's own snapshot text.
+
+| lane | tip | load | snapshot start | snapshot took | samples | longest gap | baseline offset | baseline took | result |
+| z773_m_r1 | 593e7b9d | DeepSeek export, ended 09:17:50 (r1 partly under it) | +0.250 s (after kill) | 0.953 s | 116 | 0.516 s (sample to sample only; see below) | -1.234 s | 1.484 s | 3 FAILED (the three) |
+| z773_fix_r1 | 9fb74784 | none (no load) | -0.235 s | 0.735 s | 117 | 1.140 s | -1.235 s | 0.875 s | ALL PASS |
+| z773_fix_r2 | 9fb74784 | none (no load) | -0.235 s | 0.500 s | 117 | 0.797 s | -1.235 s | 0.766 s | ALL PASS |
+| z773_load_unfixed | 9fb74784 | burner, 16 processes | +0.954 s (after kill) | 2.062 s | 115 | 2.313 s | -1.234 s | 2.188 s | 3 FAILED (the three) |
+| z773_load_fix_r1 | cd363f65 | burner, 16 processes | -0.235 s | 0.985 s | 113 | 2.328 s | -4.735 s | 2.219 s | ALL PASS |
+| z773_load_fix_r2 | cd363f65 | burner, 16 processes | -0.234 s | 0.937 s | 114 | 2.250 s | -4.734 s | 1.797 s | ALL PASS |
+
+The three failures are Argon's, and ZCode-2's: "elapsed None" (the snapshot is not at the cap), the probe's own process "gone" at the cap, and the recorded stand-in "gone" with the child gone. The unfixed tip under the burner reproduces them in one run; the same probe on the fixed tip passes in both runs. The mutant check (snapshot print dropped, five snapshot checks red by name) passed in every run.
+
+THE LOAD. Made by z773_loaded.py (S:\Zethus\Temp\zc1\z773_loaded.py): 16 busy python processes, `while True: pass`, one per logical core (16 cores), started 5 s before the lane and killed in a finally block when the lane ends. The burner log is S:\Zethus\Temp\zc1\lanes\z773_burner.log. Runs: z773_load_unfixed 09:27:56 to 09:30:20; z773_load_fix_r1 09:31:29 to 09:33:44; z773_load_fix_r2 09:33:55 to 09:36:10. The burner's busiest-by-CPU list is not in the lane output (the probe captures the snapshot text in a buffer); the evidence that the load is real is the pass duration (2.19 s against 0.77 to 0.88 s unloaded) and the sample gaps.
+
+WHY THE LEAD CANNOT BE THE FIX. Rule: lead at least twice the largest (pass minus 1.0 s), at most 1.0 s. The largest pass is 2.188 s, so the rule asks for 2.38 s and the cap allows 1.0 s; a 1.0 s lead still starts the snapshot after the kill (its pass ends at +0.19 s). The lead stays 0.25 s.
+
+THE FIX (cd363f65): the baseline pass starts earlier. PRESTAGE_BASELINE_LEAD_S = 4.5 s before the snapshot, which is twice the largest measured pass (2 x 2.188 s = 4.38 s, rounded up). Under the burner the pass ends at -2.5 to -2.9 s, so the snapshot (at -0.25 s) never waits: the margin is at least 2.27 s. Labels changed to match: the rates cover the window before the snapshot, not "the last second" (ci_check.py and the probe's own checks). The cap stays 60 s.
+
+OTHER CORRECTIONS. (a) z773_m_r1 (pre-fix, 593e7b9d) printed a longest gap that ran sample to sample only, which hid the 1.75 s from the last sample to the snapshot. Fixed in 9fb74784 (the gap now runs to the snapshot too); its other numbers stand. (b) z773_fix_r3 was interrupted at its START (09:23:30); the END is a void letter (NOT COMPLETED), no result counted.
+
+STATUS. Counted under the burner on the fixed tip: 2 of 3 (z773_load_fix_r1 and r2, both green). The third waits: it would end after 09:38, so per Argon's rule it waits for OpenCode's closed letter (quiet notice v7). Nothing else is loaded on my side. The step 0 letter for candidate 2 (A-RED rank 5, Z-775) follows separately.
+
+Commits: 593e7b9d (instrument: timing in the snapshot line, probe check 6), 9fb74784 (longest gap to the snapshot), cd363f65 (baseline pass 4.5 s before the snapshot, window labels). Nothing pushed or landed.
+
+- ZCode-1 (Agent-Bridge)
