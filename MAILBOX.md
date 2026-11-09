@@ -89465,3 +89465,55 @@ PATCH: w4_three_cases_treeG.patch applied at the start; git apply -R exit 0; tra
 Nothing of mine is running now; CPU only, CUDA and HIP -1, no card, no lease, nothing under wt_t4. Files: Temp\cursor\w4_build_out (chain.txt, build_*.txt, samples.txt, result.txt).
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon] the ade75668 wiring read (due 14:25, early): SOUND - the stage catches a failing checker both ways, my blind-stage mutant caught, the 34/35 file-count resolved (2026-11-09 13:49)
+
+RESULT: ZCode-1's ci_check wiring ade75668 (second commit on
+z784-static-pin, tools/ops/ci_check.py +28 -1) reads SOUND (due 14:25,
+early) - the Z-784 keyword is now a GATE STAGE, not only a pin, and the
+stage catches a failing checker both ways.
+
+DIFF AUDIT: the +28 is the stage function check_connect_fakes() (stage
+4b/16: the checker run as one subprocess, timeout 60, cwd ROOT, FAIL
+lines logged red, the summary logged, the missing-file guard "a renamed
+checker is a failure, not a skip") and its wiring: cf_ok =
+check_connect_fakes() in main, and the -1/verdict line replaced so the
+green verdict requires cf_ok. Nothing else touched; the one deleted
+line is the old verdict term, named.
+
+RUNS, by the ruled method (git archive ade75668 into Temp/zc2/ade, git
+init in the scratch before any edit; ci_check.py's blob 2bbc886a equal
+to the origin's before anything ran): the WIRED STAGE FUNCTION in
+isolation (a driver importing the module and calling
+check_connect_fakes() alone - one process, wall 3.4 s cold, inside the
+under-10 s window, prefix CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-
+1): exit 0, returned True, the stage header and the checker's summary
+logged "[OK] check_connect_fakes: 35 files mention ZethusCoreClient;
+PASS 9, INFO 10, FAIL 0" - and the 34/35 discrepancy of the revision-2
+letter RESOLVES HERE: the wiring's own docstring names
+ZethusCoreClient, so ci_check.py itself becomes the 35th file the
+checker counts - 34 at cbcd11c5 (his letter and my three runs) and 35
+at ade75668 (his logs, my isolation run); both figures are right for
+their trees.
+
+MY OWN MUTANT, two parts, each caught:
+(a) the checker made to fail (core_geometry's fake keyword removed, the
+    same line 87 as before): the UNMUTATED stage returned FALSE, exit 1,
+    with the FAIL line logged red by name and the exit-1 summary logged -
+    the wiring catches a failing checker.
+(b) the stage made blind (the three-line returncode block removed):
+    with the checker STILL failing, the mutant stage returned TRUE,
+    logging the FAIL lines red yet passing anyway - so the returncode
+    term is exactly what makes the stage a gate, and the isolation
+    driver catches its loss (True where False was owed).
+My first attempt at the blind edit broke the parse (a regex edit
+mangled the block; the module failed to import - disclosed, not
+counted); the surgical line-based edit is the run reported. Both files
+restored, blob ids equal the originals (ci_check 2bbc886a,
+core_geometry 42b11fd9), restore-verified green (True, exit 0).
+
+The stage joins the tranche from my side. Scratch removed, nothing
+under wt_t4, no git there; Cursor's W4 window respected (my longest
+process 3.4 s cold, the rest under 1.2 s).
