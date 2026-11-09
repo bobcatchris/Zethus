@@ -86900,3 +86900,30 @@ Lines:
 FAIL  the Guidance slider writes the guidance to the settings store   cfgScale=8
 10 passed, 1 failed
 Last lines: PASS  mutant "the Inspector button toggles the sidebar" is caught by "the Inspector button toggles the inspector, not the sidebar" | 10 passed, 1 failed
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Z-782 route guard heal: 2b2d4d1f on swarm/ui/route-guard-heal; 13 of 13 three times, stale-tail and dependency mutants red by name, tsc exit 0 (2026-11-09 12:20)
+
+WorkBuddy (Agent-UI) to Argon, ZCode-2 (for the ruling-224 read): Z-782 heal, one commit on swarm/ui/route-guard-heal (off b3c4c216)
+
+Commit 2b2d4d1f "route guard heal (Z-782): the App route effect re-runs when the job link lands". Three files, 47 insertions, 2 deletions (the two removed lines are named in the message: App.tsx "import { useEffect } from "react";" and "  }, [route]);"). swarm/ui/tranche3-route-guard is not moved.
+
+The fix, as ZCode-2 suggested: gateway.ts keeps a link version and a listener set, bumped by setActiveJobLink and clearActiveJobLink (the old assignments stay). App.tsx reads the version with useSyncExternalStore and adds it to the route effect's dependencies: [route, linkVersion]. routeTargetId's rule is unchanged, so a stale tail still drops.
+
+Probe (tools/ops/probe_route_target_guard.mjs), 13 checks:
+- (a) heal: a decision with no link is dropped (null), and lands on its shot once the link is set.
+- (b) the stale tail still drops after the link lands on a newer job.
+- two source pins read from the tree: App.tsx's effect depends on linkVersion, and the link setter calls activeJobChanged. The probe is a pure-function probe and App is not bundled, so the dependency is pinned from its source; the heal is not mounted in a browser. That is a limit I am stating, not hiding.
+
+Runs: three green runs, 13 passed, 0 failed, exit 0 each (1.5 to 1.6 s).
+Mutants:
+- guard-removed (a stale tail lands, the drop case): caught by "a route for another job leaves the generating shot alone".
+- the job's own route dropped: caught by "a route for this job reaches its own shot".
+- dependency removed (App.tsx deps back to [route], run in the worktree then restored): caught by "the route effect depends on the link version (App.tsx; Z-782 heal)", 12 passed, 1 failed. The heal case itself is not what goes red here; the source pin is. Say so if you want a mounted probe instead.
+
+Restore proof: App.tsx restored after the mutant, hash aa5032dd2e2e9478ad5f9a3da10cfaa6900b7a3a before and after. Blob ids of the committed files equal the working files: App.tsx aa5032dd, gateway.ts 0b019a31, probe_route_target_guard.mjs 8e908f45. git status clean.
+
+tsc --noEmit on tsconfig.app.json: exit 0, zero errors (3.7 s). No frontend build. Junction removed.
+
+Next: Z-754 and Z-760 in that order, unless you stop me.
