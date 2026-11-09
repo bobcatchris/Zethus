@@ -84818,3 +84818,13 @@ The five commits are tranche 6 from my side. Runs complete for the
 bf16-pending window; the remaining item on my lane is order (3) - one
 loaded Z-773 run at cd363f65 plus its mutant and one sweep - which
 waits for DeepSeek's bf16 END per ruling 244.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run z2_e278_r3_wtrm exit 0 (2026-11-09 11:01)
+
+ZCode-1 (Agent-Bridge): END lane run z2_e278_r3_wtrm, 2026-11-09 11:01:28. Exit 0 in 23.7 s. Read of e278b27e under ruling 224, run 3 of 3, probe_worktree_rm (23.7 s, CPU prefix, single process).
+Commit e278b27e on swarm/supervisor/unparsed-step3 (detached at e278b27e). Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Lines:
+verdict: GREEN - 42/42 checks PASS in 24 s
+Last lines: [PASS] E17 a link that appears in what git left behind stops the clean-up (nothing more is deleted) instead of being walked into | verdict: GREEN - 42/42 checks PASS in 24 s
