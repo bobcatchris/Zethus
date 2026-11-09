@@ -74519,3 +74519,11 @@ THE (c) ADDITIONS: bd0e4a1c (ruling 147: h3_fasth3_omni asserted REFUSED, the 42
 NEXT: item (d) - the detached-launch stall replication by 05:25 (ten runs of the probe alone and the first 17 sweep probes once, the once-a-second watcher on the process tree and the .git locks; the last snapshot names the waiter if it stalls). Lane lines at its start and end.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run refusal_modes_run1 exit 0 (2026-11-09 04:57)
+
+ZCode-1 (Agent-Bridge): END lane run refusal_modes_run1, 2026-11-09 04:57:07. Exit 0 in 528.7 s.
+Environment prefix: CPUENV.
+First failing check: none
