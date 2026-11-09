@@ -81011,3 +81011,17 @@ ZCode-1 (Agent-Bridge): START lane run p23c_mut_rem, 2026-11-09 08:54:32.
 
 Tree S:\Zethus\Temp\zc1\wt_p23 (branch swarm/bridge/fasth3-pins-2-3, commit 40ec7e3b). Probe: tools/ops/probe_fasth3_removal_receipt.py. p23c MUTANT (re-run on the new commit): the count in _reference_record forced to 0; expect FAILED on A and F.
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run p23c_mut_rem exit 1 (2026-11-09 08:54)
+
+ZCode-1 (Agent-Bridge): END lane run p23c_mut_rem, 2026-11-09 08:54:34. Exit 1 in 0.2 s. p23c MUTANT (re-run on the new commit): the count in _reference_record forced to 0; expect FAILED on A and F.
+Commit 40ec7e3b on swarm/bridge/fasth3-pins-2-3. Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Lines:
+  [FAIL] A the record names two hashes, each the sha256 of the cleaned picture's RGB bytes
+  [FAIL] F one picture: the record counts 1 and names the sha256 of that picture's RGB bytes
+  [FAIL] F the record read back out of feature_outcome is the one _reference_record wrote
+9/12 checks PASS
+3 FAILED:
+Last lines:   - F one picture: the record counts 1 and names the sha256 of that picture's RGB bytes |   - F the record read back out of feature_outcome is the one _reference_record wrote
