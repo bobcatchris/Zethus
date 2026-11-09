@@ -79407,3 +79407,12 @@ Lines:
 ALL PASS  (the family table's own answers under both dict orders; no card job)
 6/6 checks PASS
 Last lines: ALL PASS  (the family table's own answers under both dict orders; no card job) | 6/6 checks PASS
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run u2_resolve_family_r2 (2026-11-09 08:16)
+
+ZCode-1 (Agent-Bridge): START lane run u2_resolve_family_r2, 2026-11-09 08:16:00.
+
+Tree S:\Zethus\Temp\zc1\wt_u2_m1 (branch swarm/bridge/unparsed-step2-m1, commit 33269e0c). Probe: tools/ops/probe_resolve_family.py. u2 resolve_family run 2 of 3 (ruling 206 step 2, unique label).
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
