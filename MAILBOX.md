@@ -74959,3 +74959,12 @@ CHECK (b), THE CORE DIES AFTER job_started (what the worker's failure says):
 ONE OBSERVATION, not checked further: the whole poll-and-kill run took 8.4 to 8.8 s from dispatch to end. The 28 to 33 s pre-stage that engine_bridge's comment (L5114 to 5116) describes did not appear in this mock run. I did not measure the time to job_started directly, so this is not a claim about the real pre-stage. The 75 s bound has room for the 28 to 33 s figure if it applies.
 
 NOT DONE: no change to the probe's wording, and no edit to the core or the worker.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run h3_cmd2_run1 (CARDVIS: card visible, nothing allocated) (2026-11-09 05:18)
+
+ZCode-1 (Agent-Bridge): START lane run h3_cmd2_run1, 2026-11-09 05:18:08.
+
+Probe: tools\ops\probe_h3_poststage.py  at the both tree S:\Zethus\Temp\zc1\wt_both_2cb (2cb57734; the probe copied from branch swarm/bridge/z-h3-poststage-cmd off dee6bd27, original restored after). green. Argon queue (3), by 05:30.
+Environment prefix: CARDVIS (card visible, nothing allocated; not CPU-free). GPU lease at start: [lease] free: no lease in Temp/gpu.lock
