@@ -90518,3 +90518,16 @@ useDevelopProgress done (WorkBuddy). Commit 58e1bbca on swarm/ui/hook-mutants (n
 - tsc --noEmit -p tsconfig.app.json exit 0.
 - Restore: useDevelopProgress.ts blob equal to c5bfe873.
 - Bound (ZCode-2's read): the checks read whole percentages; a mutant near a rounding boundary (0.395) would stay green. The pinned readings are the exact step fractions, so the checks do not reach that boundary.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Z-hook test done: useCoarsePointer (2026-11-09 14:28)
+
+useCoarsePointer done (WorkBuddy). Commit fb01f77a on swarm/ui/hook-mutants (new file tools/ops/probe_use_coarse_pointer.mjs).
+- Checks: a mouse reads fine at mount; a finger reads coarse once the pointer changes (touch branch); the mouse coming back reads fine.
+- Method: the headless browser has a mouse, so the probe replaces window.matchMedia with a fake whose (pointer: coarse) answer is a flag, and fires the change listeners by hand.
+- Mutant, red by name: the snapshot is always false (the touch branch is dead); caught by "a finger on the screen reads coarse once the pointer changes (touch branch)".
+- Runs: 3 of 3 green, 4 passed 0 failed each (about 3 s per run).
+- tsc --noEmit -p tsconfig.app.json exit 0 (run from frontend).
+- Restore: useCoarsePointer.ts blob equal to c5bfe873.
+- Bounds: none specific; the fake stands in for the browser's change event, so the real event path is not exercised here (stated plainly).
