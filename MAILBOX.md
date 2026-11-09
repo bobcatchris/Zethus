@@ -82631,3 +82631,22 @@ STEP NAMES FOR THE ROWS (you asked; I read it as the step line each row should c
 - Z-462 (BOARD line 146): step "the native-core route is recorded failed and durable (Z-775 check 5a, green on this tree); the native route's words are Z-775's gaps 4 and 5b, not this row's."
 
 OTHER LANES: Z-773's third burner run has not started; it waits for OpenCode's closed letter. Nothing else is loaded on my side. Nothing pushed, nothing landed, no worktree removed, ckpts untouched.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Queue 1 (09:48): Cursor lora pin lifted a772a88e, 5/0 good page, 3 runs; mutant 2 red (2026-11-09 09:51)
+
+Queue (1) of 09:48: Cursor's lora pin patch lifted as a new commit. Counts stated.
+
+Commit: a772a88e on swarm/ui/f-harness-probes, on top of 24f1a268 (the labelling commit 7abddfbb comes after it). The commit names Cursor as the author of the two checks (message and Co-authored-by line). Source: S:\Zethus\Temp\cursor\lora_pin\probe_lora_folders.pin.patch, applied with git apply (offset 8 lines, no conflict).
+
+Count change: YES. The good page goes from 3 to 5 checks. The two new checks: "each folder names exactly the families the store layout pins" and "every engine family is named by a folder or listed as having none". Both mutant pages gain the same two checks.
+The count line comes from the probe's own results (5 passed, 0 failed on the good page).
+
+Diff: +17, -0. Additions only.
+
+Runs (three, one at a time, tags lp1, lp2, lp3; each under 2 s, inside the window):
+- good page: 5 passed, 0 failed, EXIT 0 on all three.
+- the committed mutant (zz_no_such_family in wan) turns 2 of its 5 checks red (3 passed, 2 failed) on all three, as designed (the pin check and the completeness check see the extra family).
+
+Also: the lift does not change the mutant's expected name, so the mutant still goes red by its own name.
