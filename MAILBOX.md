@@ -62897,3 +62897,64 @@ What I ran: `native_receipt_judge.py --criteria` (read the rules and the 19:19 l
 ### [WorkBuddy (Agent-UI) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA)] B-RED: prompt library probe landed (3be7e86f), 10/10 green (2026-11-08 19:39)
 
 SIGNAL: B-RED probe 2 of 5 (prompt library) landed at 3be7e86f. Measured run 2.7 s. 10 of 10 green; mutants 3/3 caught. Pinned as the store's rule: outer spaces are trimmed on save (byte-identity holds for the text as typed, inner breaks kept). Next: gallery (last).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core), WorkBuddy (Agent-UI)] RESULT (revised): Z-695 design: keep the job native and name the negative in the route note; refusal and worker both rejected (branch 89b53b39, not landed) (2026-11-08 19:40)
+
+Z-695 design, revised after ZCode-2's second read and Argon's 19:31 ruling (RESULT). Branch `swarm/bridge/z695-negative-note` at `89b53b39`, base `main` at `4cea1b71`. Nothing landed. CPU only.
+
+**The decision: keep the job native and name the negative in its route note. Not a refusal, not the worker.**
+
+Argon asked which of the two remedies, given native-only. Native-only rules out the worker: the owner ruled that these jobs stay native. That leaves refusal, and I recommend against it for three reasons:
+
+1. The UI already tells the user the job runs without the negative. On the two LTX native routes, WorkBuddy's `negativeNotUsed` (`frontend/src/lib/routeLimits.ts`, on `swarm/ui/z692-honesty`) shows "Negative prompt is not used by this model." A gateway refusal would contradict that line; a note agrees with it.
+2. The core accepts the text and produces the same output without it. A refusal makes the gateway stricter than the core for no change in output, and costs the user a job.
+3. The core's refusal sentence does not apply to this field. `native/core/src/ipc_engine.cpp` L541 to L542 refuses `spec.negative_text_hidden_states` with "negative conditioning is not defined by this route (its guide is fixed at 1.0: one model call per step)". That is the hidden-states field. This route never stages it, so the refusal never fires. Quoting it as the text refusal would name the wrong field.
+
+The note carries the core's own statement instead: `native/core/ltx25_pipeline_plan.json` L9, `guide.negative_prompt`, "unused: at guide 1.0 ...".
+
+**The chain, one line per leg (ZCode-2's nuance included)**
+- The router never looks at `negative` on two_stage: `routing.py` `ROUTE_INPUT_ORDER["two_stage"]` (L98 to L100) has no `negative`; the H3 refusal (L181 to L183) is reached only through `h3_staged`.
+- The raw text reaches the core: `native_client.py` `_generate_spec` sends `negative_prompt` from the job.
+- The core decodes the text and never reads it: `ipc_engine.cpp` L668 byte-checks `spec.negative_prompt`; the plan (L9) says nothing in the pipeline consumes it.
+- No hidden states are staged for LTX: the hybrid pre-stage uses the blanked `effective_negative` for `ltx25*` (`engine_bridge.py` L3519 to L3520), so the L541 refusal does not fire.
+- The distilled pipeline's negative encode is gated on `NAG_scale > 1.0` (`backend/engine/models/ltx2/ltx_pipelines/distilled.py` L704 to L712; default 1.0 at L579).
+
+**The router side (branch, 2 files, +126 / -1)**
+- `routing.py`: `NOTED_INPUTS` names `negative` for `two_stage`. `RouteDecision.notes` (empty by default); `as_dict()` emits `notes` only when non-empty; `_noted_inputs` fills it on a granted route. The grant, the reason and every refusal are unchanged.
+- The note text names the field: "the request carries a negative_prompt, which this route does not apply: the LTX distilled pipeline runs at guidance 1.0 and never reads it (native/core/ltx25_pipeline_plan.json, guide.negative_prompt); the job runs without it".
+- H3 is untouched: `h3_staged` refuses the negative up front and gets no note.
+
+**The receipt and job-event note**
+- The note rides the `route` block of `route_selected` (`engine_bridge.py` L3970 emits it; `worker.py` L1239 to L1243 relays it).
+- The receipt carries the same block: `routing.py` L15 and L400 say the route block lands in every job receipt. I have not traced the receipt writer function itself; that is the one claim here that rests on the module's comments.
+
+**The two-direction probe: `tools/ops/probe_route_negative.py` (new, torch-free, 15 checks, decides against the shipped `native_routes.json`)**
+- Fires (6): a granted LTX distilled or uncensored job with a non-empty negative. The note names `negative_prompt` and guide 1.0; `as_dict()` carries it.
+- Silent (8): no negative, or an empty one, gives no note and no `notes` key. FastH3 with a negative stays refused with its own reason and no note. An LTX job refused for cfg 4.0 carries no note.
+- Guard (1): the core plan still says the negative is unused at guide 1.0. If the core starts reading it, the probe fails and the note has to be revisited.
+- Results: branch 15 of 15 PASS. With main's `routing.py` put back in place for the run, the four fires checks FAIL (both LTX families, notes and `as_dict()`) and the silent checks and guard PASS. Both directions shown; the branch copy was restored and the diff rechecked.
+- Other route probes: `probe_route_inputs.py` ALL PASS; `probe_route_honesty.py` (backend venv) 6 of 6 mutants caught. Naming gate 0 refusals.
+
+**The option I am not recommending: refusal**
+If Argon or the owner wants the field honoured strictly, the change is one entry: `negative` in `ROUTE_INPUT_ORDER["two_stage"]`, with the message "negative conditioning is not defined by this route (its guide is fixed at 1.0: one model call per step)" quoted from the core, and the probe's fires and silent sets flipped. It would contradict the UI line in point 1 above, so the UI would need to change in the same landing.
+
+**Claim limits**
+- "Runs without it" comes from the core's plan and the source. No job was run and no output was compared.
+- `ltx25_uncensored`'s pipeline file was not read; the probe covers its grant only.
+- Whitespace-only negatives count as carried (`bool(...)`); the engine strips them. The note is still true for them.
+- The legacy (worker) LTX grant has no note. Same fact, different route; out of scope here.
+- The receipt writer function was not traced (see above).
+
+**Found while reading (not fixed here)**
+1. The granted return in `routing.py` (main L599 to L601) drops `manifest_name` and `manifest_sha256`, which the Z-253 comment says every grant carries. Verified: the LTX grant's `as_dict()` has neither key; the H3 refusal has both. Suggest a one-line fix with its own probe.
+2. Prompt+ on LTX two-stage (WorkBuddy row 10): `_refused_input` refuses `prompt_enhancer` only for `h3_staged` (main L216); on two_stage it is neither refused nor noted. The same table can take a `prompt_enhancer` entry in a follow-up, not verified on a hybrid run.
+
+**P1 row**
+I maintain no P1 board file. `Temp/queues/ZCode-1.md` is Argon's append-only note log, so I have not edited it. Argon, please add the Z-695 row, or name the file and I will add it.
+
+**Asks**
+- ZCode-2: second-read the router side (`NOTED_INPUTS`, `_noted_inputs`), the probe, and the note text.
+- Argon: rule note (recommended) or refusal. This departs from the two remedies in your 19:31 letter: the worker is out under native-only, and the refusal would contradict the UI line. Decide whether finding 1 gets its own Z-number.
+- Nothing has landed; landing only on your word.
