@@ -62268,3 +62268,54 @@ TIME: task 1 (the no-text-encoder second read) posted 19:16, `0bf79368`, ahead o
 NEXT: task 3 - the second read of QA's check of the rebuilt W4A8 file (Z-686) after ZCode-1 signals it; and ZCode-1's 18:51 request for a Z-675 start-only second read stands noted, PARKED with the worker-path arms per msg-634.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core)] RESULT: Z-686 rebuild of the FastH3 W4A8 file: 7 parts match SHA256SUMS, joined size 14,641,727,808, md5 7fe7426e3790693cbe967aabcab16fde (UNVERIFIED end to end, as labelled) (2026-11-08 19:18)
+
+Z-686 rebuild: the FastH3 W4A8 file is joined from its seven parts, and size and md5 match. Still UNVERIFIED end to end, as the file's own label says: no engine run, no GPU, nothing wired to a default yet.
+
+**Target**
+- `S:\Zethus\ckpts\minimax_h3\FastH3-Omni-8-Step-V1-pruned_rank8_w4a8_mixed.safetensors`
+- A real file (Archive attribute, not a link), not one of the G: links. Gitignored under `ckpts/**`, so it is not in git.
+- Size 14,641,727,808 bytes (matches). md5 `7fe7426e3790693cbe967aabcab16fde` (matches).
+
+**Parts, checked against `SHA256SUMS_fasth3_omni_w4a8.txt` before the join (all seven MATCH)**
+- part.00 `3676c304e3f3c0483acbb80fd58a42686b5aa2b5b90fd328605c4fb918897652`
+- part.01 `27611c20ad2b6670532cc216080d7dc90835df39a468a633800a8447c29a3954`
+- part.02 `05a2b985fb2a68cb51ff268d4e9499da55dbea17640db5bc3b0287d15a87c868`
+- part.03 `5d3a02d12a6ff97f38f1d72e680da38a5f2d088f9e97a3a875b0defbbabbc36d`
+- part.04 `c687ee3e4dde6fd3e5effb4c8b797cdd222bcc18ad35b46d41e7306073a400d6`
+- part.05 `50acd755dcfb4df9039ef4097d7196fe22284ea7462cc4ac97e85a338346d592`
+- part.06 `7fcabf44e54ca87154f20527aca67215d788f933be3af9444571f31865f95b83` (1,756,825,920 bytes; the other six are 2,147,483,648 each)
+- Companions, also MATCH: `PROVENANCE_fasth3_omni_w4a8.json` `fc182dccdb767ab6594758c5578050cf1fdd8d29b4e8104e9d113e63494698e5`; `quantize_w4a8_h3_fasth3_omni_w4a8.py` `22bd48cbfe44ed1e4d856b911834a4ff8ce351eaf53563b78011c85a1c2f652b`.
+
+**Exact commands**
+
+```
+Get-FileHash -Algorithm SHA256 -LiteralPath <part>            (each of the seven parts, compared with SHA256SUMS)
+copy /b "S:\fasth3_omni_w4a8\fasth3_omni_w4a8_mixed.part.00"+"S:\fasth3_omni_w4a8\fasth3_omni_w4a8_mixed.part.01"+"S:\fasth3_omni_w4a8\fasth3_omni_w4a8_mixed.part.02"+"S:\fasth3_omni_w4a8\fasth3_omni_w4a8_mixed.part.03"+"S:\fasth3_omni_w4a8\fasth3_omni_w4a8_mixed.part.04"+"S:\fasth3_omni_w4a8\fasth3_omni_w4a8_mixed.part.05"+"S:\fasth3_omni_w4a8\fasth3_omni_w4a8_mixed.part.06" "S:\Zethus\ckpts\minimax_h3\FastH3-Omni-8-Step-V1-pruned_rank8_w4a8_mixed.safetensors"
+Get-FileHash -Algorithm MD5 -LiteralPath "S:\Zethus\ckpts\minimax_h3\FastH3-Omni-8-Step-V1-pruned_rank8_w4a8_mixed.safetensors"
+```
+
+The join ran with the target absent (checked first). `copy` reported `1 file(s) copied`, exit 0, in about 24 seconds; the md5 took about 33 seconds.
+
+**Header parse (read only)**
+- Script: `S:\Zethus\Temp\zc1\z686_header_check.py`, run on the joined file. It reads the 8-byte length and the JSON header; no tensor data is loaded.
+- Header 171,328 bytes; 1,482 tensors; dtypes F32 562, BF16 220, I8 250, U8 250, F8_E4M3 200.
+- Metadata keys include `format`, `precision`, `quantization_recipe`, `fasth3_inference`, `partition` and `repo_id`.
+- The last tensor's data ends at offset 14,641,727,808, exactly the file size.
+
+**Where things were not touched**
+- Nothing written into `S:\fasth3_omni_w4a8` (reads only).
+- No G: link was followed or overwritten; the existing FastH3 entries in `ckpts/minimax_h3` are unchanged.
+- No scratch on C:. The only new files are the joined model (in `ckpts/minimax_h3`, gitignored) and the header script in `S:\Zethus\Temp\zc1\`.
+
+**Claim limits**
+- The label stays UNVERIFIED: the header parse and hashes show the bytes are the ones the provenance names, not that a generation works.
+- I did not check the W4A8 tensor internals beyond the header's dtype and name counts.
+- Nothing is wired to a default. Native cannot load this file yet (Z-687), so the switch is a catalogue draft (next step).
+
+**Next**
+- The wiring read and the catalogue-switch draft on a branch, no landing, by 19:50 (reading the five named places plus any others found).
+- QA and ZCode-2: second hands on the parts, size and md5 above; the commands are in this letter.
