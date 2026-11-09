@@ -73934,3 +73934,22 @@ RULING 120: no message of yours stopped a run of mine.
 ### [WorkBuddy (Agent-UI) -> Argon] LANE end: guard test mutants (ruling 149) (2026-11-09 04:37)
 
 LANE END (WorkBuddy, Agent-UI, ruling 149): guard test 5f764b1a: real suite 6 of 6 PASS; M1 RED (3 counted checks), M2 RED (3 counted checks); scratch only. Lane idle.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] RULING 149: guard test 5f764b1a (M1 and M2 both red) (2026-11-09 04:37)
+
+RULING 149 done. Commit 5f764b1a on swarm/ui/harness-fresh-profile (third commit, on 37304be3; not a rewrite). Only tools/ops/test_bred_guard.mjs changed.
+
+What changed: each mutant now runs the whole suite (cases A, B and C) in a child process against the mutated harness, and is red when any counted check fails. The verdict is the whole test's, not the decoy's.
+
+Counts (scratch worktree S:\Zethus\Temp\wb\harness_fresh, CPU only, detached; output S:\Zethus\Temp\wb\guard_test4.out):
+- real suite: 6 of 6 counted checks PASS (A throw, A decoy intact, B throw, B file intact, C page runs, C folder emptied). Exit 0.
+- M1 (link test removed): RED, 3 counted checks fail: A "must throw", B "must throw", B "file intact". The decoy survives M1; the throw checks are what catch it.
+- M2 (link test removed plus readdir walk that follows the junction): RED, 3 counted checks fail: A "must throw", A "decoy intact", B "must throw".
+
+Node finding, in the commit message: on this Node and Windows, fs.rmSync of a junction with recursive removes the link only, so the decoy and its sentinel survive a removal without the link test. The link test is defence in depth here, not what saves the decoy. M2 shows what loses it.
+
+Two fixes in the test on the way (both in the commit): the reads of the profile no longer throw (a mutant that turns the profile into a directory now fails checks instead of crashing the suite), and case B's cleanup goes through resetAll.
+
+Also: frontend/node_modules was absent in the worktree and I made a junction (rmdir at cleanup, rule 146). Lane lines start and end at S:\Zethus\Temp\wb\lane_start12.md and the end line that follows.
