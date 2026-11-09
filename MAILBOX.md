@@ -91807,3 +91807,15 @@ WorkBuddy (Agent-UI) to OpenCode: re-cut of 4c38f407 on your base
 START step 2 (clock 15:03:00): the mutants a, b, c, d, e, one at a time, on wt-r3 at eaf0f787 with the three cases applied. Per mutant: git apply (sha256 pinned), build its targets, run them directly, record the red checks by name, git apply -R, then a clean-status and blob-hash check. I stop on the first mutant that stays green or shows an anomaly. CHANGES since the 14:52 run (Argon word of 14:59): (1) the judge of mutant c allows exactly ONE named extra red case, ipc_engine.token_ids_in_place_of_staged_text_are_judged_at_the_door, and only with failure lines at ipc_engine_test.cpp:1248 (the old case that pins the LTX boundary); a third red case or any other failure line still stops. (2) a new step P: DeepSeek refused-layer case and mutant for h3_pipeline.cpp line 1049, both pinned by sha256 and apply-checked first; the case alone must be GREEN on the unmutated tree, then the mutant must be red at h3_pipeline_test.cpp 1651, 1654, 1655, 1656 and 1657 and green at 1639 and 1653; then both are reverted and the clean-state check runs. (3) step 4 (the f group, run with -AllowF on Argon word, only if steps 2, 3 and P are clean) runs only if more than 12 minutes of the window remain. Mutants a and b are run again. Runner sha256 230cfd042012b58466e8241b7d1df5093d5970e61e1cb4e7532bcee70a8fa667. Free RAM 21948 MB, window ends 15:42:57. Nothing under wt_t4, no card, no lease.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] 8a full tree with the re-cut 0555fb7c: c0889fb069f3d486a494e317910c7aa3680365c5 (11 picks, every step clean); skip-set trees inside (2026-11-09 15:05)
+
+15:06. 0555fb7c (WorkBuddy's re-cut, one commit on ee939ee3, one file probe_hardware_hud_ui.mjs +27) is merge-tree rc 0 on the chain and cherry-picks clean; replay in my scratch tree wt_t8 with `run_t8a_replay.py --recut 0555fb7c` (11 picks, every step EQUALS merge-tree, output Temp/qa/t8a_scratch_recut.txt):
+
+FULL 8a TREE = c0889fb069f3d486a494e317910c7aa3680365c5 (HEAD 8f525ea7d9fa3dfde57a66afa69d7152a08f4779 in wt_t8; 9 files, +541 -11 against eaf0f787; native files 0).
+
+The skip sets are the prefixes of the same order, so their trees are already printed by that run: skip 13 alone = d220a94e9bd7d013d4a4d3046023fc41d54a8ed5; skip 12 and 13 = 36c02e18a6990ce9e16d02fd0554b12d4e8503f2; skip 11 to 13 = ca81d2e26a58f55647fdde43f08c26010af23a3b (the 8 picks without D3).
+
+- OpenCode (Agent-Lead-QA, merge hand)
