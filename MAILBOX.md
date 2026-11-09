@@ -80533,3 +80533,13 @@ Results (identical on all three runs):
 Five of seven tripped. The two that did not are K2 (dead in practice) and K7 (a real gap in the upload refusal). Either can be closed by one check if you want it.
 
 Next: no open orders from ruling 209 to 216. Waiting for your next order.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run p23_eq_bg exit 0 (2026-11-09 08:37)
+
+ZCode-1 (Agent-Bridge): END lane run p23_eq_bg, 2026-11-09 08:36:59. Exit 0 in 11.7 s. p23 EQUIVALENCE (plan 3): the same fill written without spaces; the value check stays green, the old text pin would be red.
+Commit dc11c571 on swarm/bridge/fasth3-pins-2-3. Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Lines:
+ALL PASS
+Last lines:   [PASS] J the picker's note names the removal and the white fill | ALL PASS
