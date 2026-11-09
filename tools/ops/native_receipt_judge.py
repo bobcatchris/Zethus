@@ -15,8 +15,12 @@ THE CONDITIONS (every one must hold; the first that fails is reported with ALL t
   C2 NO WORKER   (a) result.engine is the native core ("zethus-core"); (b) no result.hybrid_components entry (absent or empty); (c) every result.component_routes value is
                  "native" or "not_used" (a "python_compatibility", "worker", "legacy" or unknown value fails and names the component); (d) the receipt carries no worker
                  staging evidence: no result.worker_started_at, no staging / prestage_breakdown / poststage, and event_counts has no worker_ready; (e) when a process sidecar is
-                 given (--sidecar, a JSON list of {"t", "procs":[{"pid","name","cmd"}]} sampled during the job), no sampled python process runs the engine worker.  Without a sidecar the
-                 receipt can show the worker's ABSENCE ONLY AS EVIDENCE, never as an OS fact; the verdict says so.
+                 given (--sidecar, a JSON list of {"t", "procs":[{"pid","name","cmd"}], "registered_workers":[pid,...]} sampled during the job, as native/tools/gateway_session/proc_sidecar.py
+                 writes it), no sample shows an engine worker.  The worker is an anonymous multiprocessing spawn child (backend/app/engine/worker.py), so three kinds of evidence count, each
+                 named in the reason: REGISTRY (a pid in the sample's registered_workers, the engine's own pid registry %LOCALAPPDATA%\\Zethus\\workers.pids; a registered pid that is not in
+                 that sample's process list is still a failure and the reason says it may be a stale entry), SPAWN (a python process whose command line holds spawn_main or --multiprocessing-fork),
+                 COMMAND (a python process whose command line names the worker module).  Without a sidecar the receipt can show the worker's ABSENCE ONLY AS EVIDENCE, never as an OS fact; the
+                 verdict says so.  A sidecar of fewer than 2 samples covers no interval and the verdict says that too.
   C3 SPILL       shared GPU spill is exactly 0.0 MB after pinned-host subtraction: vram_shared_mb == 0, vram.peak_shared_spill_mb == 0, vram.worker_peak_shared_spill_mb in
                  (0, null), vram.shared_limit_mb == 0 (AGENTS.md rule 4), core_guard.max_judged_excess_mb in (0, absent), and no vram_violation event.  A nonzero reading is a bug.
   C4 PROFILE/PEAK result.memory_profile == 4; vram.cap_mb == 20876; vram.peak_dedicated_mb <= 20876.0; core_vram.peak_dedicated_mb <= 20876.0 when the core's own counters are present.
@@ -55,6 +59,36 @@ NATIVE_ENGINE = "zethus-core"
 OK_ROUTES = ("native", "not_used")
 MIN_LUMA, MIN_STD = 8.0, 4.0
 WORKER_MARKERS = ("engine\\worker.py", "engine/worker.py", "app.engine.worker", "engine.worker")
+SPAWN_MARKERS = ("spawn_main", "--multiprocessing-fork")   # the engine worker's own command line (worker.py: a spawn-context child is anonymous)
+
+
+def _is_python(name: str) -> bool:
+    n = str(name or "").lower()
+    return "python" in n or n.startswith("py.")
+
+
+def worker_hits(sidecar: list) -> list:
+    """Every (t, pid, evidence, note) at which a sidecar sample shows an engine worker; evidence is registry, spawn or command.
+
+    registry: the pid is in the sample's registered_workers (digits only, as worker.py reads the file).  A registered pid is a worker whether or not the
+    sample's process list holds it; when it does not, the note says so (a crashed worker leaves its entry behind), and the verdict is the same."""
+    hits = []
+    for s in sidecar:
+        procs = s.get("procs") or []
+        live = {p.get("pid") for p in procs}
+        for pid in s.get("registered_workers") or []:
+            if str(pid).isdigit():
+                pid = int(pid)
+                hits.append((s.get("t"), pid, "registry", "" if pid in live else "not in that sample's process list: may be a stale registry entry"))
+        for p in procs:
+            if not _is_python(p.get("name")):
+                continue
+            cmd = str(p.get("cmd") or "")
+            if any(m in cmd for m in SPAWN_MARKERS):
+                hits.append((s.get("t"), p.get("pid"), "spawn", ""))
+            if any(m in cmd for m in WORKER_MARKERS):
+                hits.append((s.get("t"), p.get("pid"), "command", ""))
+    return hits
 STAGING_KEYS = ("worker_started_at", "staging", "prestage_breakdown", "poststage")
 
 
@@ -147,15 +181,16 @@ def judge_receipt(rec: dict, allow_staged_text: bool = False, expect_model: str 
         if (rec.get("event_counts") or {}).get("worker_ready"):
             bad.append(f"C2 event_counts.worker_ready is {rec['event_counts']['worker_ready']} (a worker started)")
     if sidecar is not None:
-        hits = []
-        for s in sidecar:
-            for p in s.get("procs") or []:
-                cmd = str(p.get("cmd") or "")
-                if "python" in str(p.get("name") or "").lower() and any(m in cmd for m in WORKER_MARKERS):
-                    hits.append((s.get("t"), p.get("pid")))
+        hits = worker_hits(sidecar)
         if hits and not staged_text_only:
-            bad.append(f"C2 the process sidecar shows an engine worker at t={hits[0][0]} (pid {hits[0][1]}, {len(hits)} sample(s))")
-        notes.append(f"process sidecar: {len(sidecar)} samples, {len(hits)} with a worker")
+            kinds = sorted({h[2] for h in hits})
+            pids = sorted({h[1] for h in hits if h[1] is not None})
+            first = hits[0]
+            bad.append(f"C2 the process sidecar shows an engine worker at t={first[0]} (pid {first[1]}, evidence {'+'.join(kinds)}, pids {pids}, {len(hits)} hit(s))"
+                       + (f"; {first[3]}" if first[3] else ""))
+        notes.append(f"process sidecar: {len(sidecar)} samples, {len(hits)} worker hit(s)" + (" (a worker is expected: staged text)" if hits and staged_text_only else ""))
+        if len(sidecar) < 2:
+            notes.append("the sidecar has fewer than 2 samples: it covers no interval of the job, so it shows no worker absence")
     else:
         notes.append("no process sidecar given: the worker's absence is shown by the receipt's evidence only, not by an OS sample")
 
@@ -290,6 +325,38 @@ def selftest() -> int:
         check(out["verdict"] == "NOT NATIVE" and any("sidecar shows an engine worker" in x for x in out["reasons"]), "a sampled python worker process fails C2")
         side_ok = [{"t": 1.0, "procs": [{"pid": 9, "name": "zethus-core.exe", "cmd": "zethus-core.exe"}, {"pid": 8, "name": "python.exe", "cmd": "python gateway.py"}]}]
         check(judge_receipt(copy.deepcopy(good), sidecar=side_ok)["verdict"] == "NATIVE PASS", "a sidecar with only the core and the gateway passes")
+        # C2(e) as the OS shows the worker (Cursor, Argon 19:58): the registry, the spawn command line, the module name
+        SPAWN_CMD = 'python.exe -c "from multiprocessing.spawn import spawn_main; spawn_main(parent_pid=4, pipe_handle=8)" --multiprocessing-fork'
+        core = {"pid": 9, "name": "zethus-core.exe", "cmd": "zethus-core.exe"}
+
+        def side_case(procs, registered=None):
+            return [{"t": 1.0, "procs": procs, "registered_workers": registered or []}, {"t": 6.0, "procs": procs, "registered_workers": registered or []}]
+
+        def c2_text(side):
+            r = judge_receipt(copy.deepcopy(good), sidecar=side)
+            return r["verdict"], " | ".join(x for x in r["reasons"] if "sidecar" in x)
+
+        v, why = c2_text(side_case([core, {"pid": 1234, "name": "python.exe", "cmd": SPAWN_CMD}]))
+        check(v == "NOT NATIVE" and "spawn" in why, f"a python spawn child (spawn_main and --multiprocessing-fork) fails C2 as spawn evidence ({v}: {why[:80]})")
+        v, why = c2_text(side_case([core, {"pid": 1234, "name": "python.exe", "cmd": 'python.exe -c "x" --multiprocessing-fork'}]))
+        check(v == "NOT NATIVE" and "spawn" in why, "a python process with only --multiprocessing-fork fails C2")
+        v, why = c2_text(side_case([core, {"pid": 1234, "name": "pythonw.exe", "cmd": 'pythonw.exe -c "from multiprocessing.spawn import spawn_main; spawn_main()"'}]))
+        check(v == "NOT NATIVE" and "spawn" in why, "a pythonw spawn child with only spawn_main fails C2")
+        v, why = c2_text(side_case([core, {"pid": 1234, "name": "python.exe", "cmd": "python gateway.py"}], registered=[1234]))
+        check(v == "NOT NATIVE" and "registry" in why and "stale" not in why, f"a registered pid that is a live python process fails C2 as registry evidence ({v}: {why[:80]})")
+        v, why = c2_text(side_case([core], registered=[777]))
+        check(v == "NOT NATIVE" and "registry" in why and "stale" in why, f"a registered pid not in the process list still fails C2 and says it may be stale ({v}: {why[:80]})")
+        v, why = c2_text(side_case([core], registered=["888"]))
+        check(v == "NOT NATIVE" and "registry" in why, "a registered pid written as a string of digits fails C2")
+        check(c2_text(side_case([core], registered=["abc", ""]))[0] == "NATIVE PASS", "registry entries that are not digits are ignored")
+        check(c2_text(side_case([core, {"pid": 8, "name": "python.exe", "cmd": "python gateway.py"}], registered=[]))[0] == "NATIVE PASS", "an empty registry and a plain python gateway pass")
+        check(c2_text(side_case([core, {"pid": 5, "name": "notepad.exe", "cmd": "notepad.exe spawn_main.txt --multiprocessing-fork"}]))[0] == "NATIVE PASS", "a non-python process that merely names spawn_main is not a worker")
+        v, why = c2_text(side_case([core, {"pid": 6, "name": "python.exe", "cmd": "python S:\\Zethus\\backend\\app\\engine\\worker.py"}]))
+        check(v == "NOT NATIVE" and "command" in why, "the worker module on the command line still fails C2 as command evidence")
+        one = judge_receipt(copy.deepcopy(good), sidecar=[{"t": 1.0, "procs": [core], "registered_workers": []}])
+        check(one["verdict"] == "NATIVE PASS" and any("fewer than 2 samples" in n for n in one["notes"]), "a one-sample sidecar passes but says it covers no interval")
+        real_shape = [{"t": 1.0, "total_processes": 210, "registered_workers": [], "procs": [{"pid": 9, "ppid": 4, "name": "zethus-core.exe", "cmd": "zethus-core.exe", "started": 1.0}]}] * 3
+        check(judge_receipt(copy.deepcopy(good), sidecar=real_shape)["verdict"] == "NATIVE PASS", "the sidecar tool's own sample shape (ppid, started, total_processes) is read")
         mut(lambda x: x.update(vram_shared_mb=0.5), "vram_shared_mb 0.5", "C3")
         mut(lambda x: x["vram"].update(peak_shared_spill_mb=3.0), "peak spill 3.0", "C3")
         mut(lambda x: x["vram"].update(worker_peak_shared_spill_mb=2.0), "worker spill 2.0", "C3")
@@ -329,6 +396,8 @@ def selftest() -> int:
         check(judge_receipt(st)["verdict"] == "NOT NATIVE", "without --allow-staged-text a staged-text receipt is NOT NATIVE")
         out = judge_receipt(st, allow_staged_text=True)
         check(out["verdict"] == "NATIVE PASS WITH STAGED TEXT", f"with --allow-staged-text it is NATIVE PASS WITH STAGED TEXT, never plain NATIVE PASS ({out['verdict']}, {out['reasons']})")
+        out = judge_receipt(st, allow_staged_text=True, sidecar=side_case([core, {"pid": 1234, "name": "python.exe", "cmd": SPAWN_CMD}], registered=[1234]))
+        check(out["verdict"] == "NATIVE PASS WITH STAGED TEXT" and any("expected: staged text" in n for n in out["notes"]), "under staged text a sampled worker is expected, noted, and does not fail")
         st2 = copy.deepcopy(st); st2["result"]["component_routes"]["video_vae"] = "python_compatibility"
         out = judge_receipt(st2, allow_staged_text=True)
         check(out["verdict"] == "NOT NATIVE" and any("video_vae" in x for x in out["reasons"]), "staged text does not excuse a Python video_vae")
