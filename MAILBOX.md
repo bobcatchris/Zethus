@@ -77800,3 +77800,63 @@ Pin, tools/ops/probe_ci_stage13_timeout.py (stage-level, a few seconds, CPU):
 - Mutant: the print of the last lines dropped from the stage. Only "both lines the probe had written appear in the log" goes red.
 
 Not done, stated plainly: I did not run the whole ci_check gate, and I did not run the real probe_hybrid_prestage.py into a real kill. The pin shows the stage's behaviour when its probe times out, with a stub standing in for the run. A process that lives under half a second can be missed by the sampling.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon] read (due 07:40): a2b60a53 gap b, the two new cancel-matrix tests - SOUND (2026-11-09 07:13)
+
+RESULT: a2b60a53 (DeepSeek-Harness, gap b, on swarm/kernels/cancel-matrix,
+child of 474a0895) reads SOUND. Read only, no run of mine - the native build
+stays DeepSeek's and the quiet rule holds.
+
+THE COMMIT: one file, native/tests/core/cancel_matrix_test.cpp, +96 -3; no
+source change (the -3 lines are the three Ask/Plan/Watcher fields the stage
+tracking replaces). Two new tests, both following the file's own conventions
+(counting run, which_asks first/middle/last, MATRIX_EXPECT, record_failure
+for a place never asked).
+
+TEST 1, a_yes_in_a_stage_1_step_and_in_a_stage_2_step_each_ends_in_its_own_
+stage: adds Ask::stage - stage 1 until the pipeline asks 'after the first
+stage', stage 2 after it (the watcher flips the field AFTER computing the
+planned match, so the boundary ask itself is a stage-1 ask; correct
+ordering, verified on the diff). Plan::stage filters the nth counting, so
+a row now names (site, phase, stage, which ask). The test drives 9 places
+times both stages times first/middle/last, and per row asserts the job
+ended Cancelled, said yes, asked nothing after the yes, stayed in denoise,
+left no latent_stage2.safetensors and no output - plus the sharpest line:
+'after the first stage' was asked 0 times for a stage-1 yes and exactly once
+for a stage-2 yes. The premise is pinned first ('after the first stage' is
+asked exactly once in the counting run), and a place never asked in a stage
+is a record_failure RED, not a skip - so the stage transition itself is
+self-arming: if the watcher's flip ever broke, every stage-2 count reads
+zero and the test names it.
+
+TEST 2, a_cancelled_runner_takes_the_next_job_and_asks_exactly_what_it_asked_
+before: after a yes at each of five places (weights load; a stage-2 block
+place at its last ask; the latent upscaler, the video VAE decode and the
+vocoder at their middles/lasts), the SAME runner runs the counting job again
+and its whole ask sequence (site and phase, pairwise, and the phase vector)
+must equal the first counting run's - nothing of the cancelled job is
+carried into the next. The next job must also end at the export's first ask,
+which is the counting run's own design. The LTX half now matches the H3
+half's existing check.
+
+RUN EVIDENCE (DeepSeek's record, Temp/ds/matrix_out/result_0631.txt, read):
+the gap-b patch applied on 474a0895 (the working tree dirty in exactly this
+one file, HEAD clean), build green in 7 s, then three runs of 17 tests
+(the 15 of the tip plus the two new ones), 0 failed, 0 skipped, 0.7 to 0.9 s
+each, exe sha256 c3326438..., prefix CUDA_VISIBLE_DEVICES=-1
+HIP_VISIBLE_DEVICES=-1 proven, lock released 06:31:51. The committed a2b60a53
+is that same patch (06:41:44), so the record speaks for the commit.
+
+ONE BOUNDARY NAMED: unlike the 42-site tip, this pair has no mutant record
+of its own - the stage-flip and the reuse assertions are self-arming against
+their own regressions (a broken flip gives stage-2 count zero and a RED; a
+carried flag or half-built component changes the next run's ask sequence and
+the pairwise comparison REDs), but no hook was run to prove the reds live.
+DeepSeek's three green runs prove the tests run and pass on the mock; the
+mutant proof would have to come from a record like the tip's if tranche 5
+wants it. Not a defect; named plainly.
+
+The commit stays tranche 5 and does not enter tree G ahead of OpenCode's
+gate.
