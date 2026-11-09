@@ -9,7 +9,7 @@ A cell promoted after that matrix was written is a row of `ADDED_CLAIMS`: the ce
 and the route's limits, written here so the promotion is a decision a reader sees and not a JSON
 edit. The probe refuses an added claim whose qualification file names no receipt. The added
 claims so far are `ltx25_distilled`, `ltx25_uncensored`, `h3_fasth3_omni`, `h3_fl2va`, `h3_fasth3_omni_w4a8`, `h3_fl2va_w4a8`, `h3_eros` and `h3_ref2va_w4a8` on `linux+sm120+single` (the NVIDIA TP1 lane,
-RTX 5070 Ti, CUDA) and `ltx25_distilled`, `h3_fasth3_omni`, `h3_fasth3_omni_w4a8`, `h3_fl2va_w4a8`, `h3_ref2va_w4a8` and `h3_eros` on `linux+gfx1201` (the AMD TP1 lane, Radeon RX 9070 XT, HIP); each is e2e_verified and nothing more (except
+RTX 5070 Ti, CUDA) and `ltx25_distilled`, `h3_fasth3_omni`, `h3_fasth3_omni_w4a8`, `h3_fl2va_w4a8`, `h3_ref2va_w4a8`, `h3_eros` and `h3_fl2va` on `linux+gfx1201` (the AMD TP1 lane, Radeon RX 9070 XT, HIP); each is e2e_verified and nothing more (except
 `ltx25_uncensored`, performance_qualified on the Linux memory rule, see its row), and the release owner ratifies the rows (the
 wording of the matrix is his; the entries are this file's). To withdraw one: delete its entry here and
 the route entry and claim file it names, or set the claim file's state to build_verified.
@@ -173,6 +173,13 @@ ADDED_CLAIMS: dict[str, dict[str, str]] = {
                                "shared-GPU-memory counter; this cell's spill rule is amdgpu's evicted-VRAM figure, judged 0.0 by the session's judge and live by the "
                                "gateway's own guard), prompt jobs only (no pictures), ROCm 7.2.4 only; AMD TP1 lane, Radeon RX 9070 XT, receipt "
                                "20261109-021636_amdtp1_linux_h3_check_pass.json",
+        "h3_fl2va": "int8_convrot transformer, dense flash attention, hybrid (text encoder and both VAEs in the worker), e2e_verified only: the one qualified "
+                               "clip, 192 frames (8.0 s, 8 steps) at 832x480 = 22,880 video and audio tokens (a longer or larger clip runs on the worker), a measured memory "
+                               "model (the core's peak at 22, 158, 175 and 192 frames), latents inside the ratified envelope against the old worker's own dense run of the "
+                               "same job on this card (video cosine 0.9085, audio 0.9875, std deviation 0.15% and 3.66%; the bounds are the NVIDIA cell's, not moved), no "
+                               "memory_verified (Linux has no shared-GPU-memory counter; this cell's spill rule is amdgpu's evicted-VRAM figure, judged 0.0 by the session's "
+                               "judge and live by the gateway's own guard), prompt jobs only (no pictures), ROCm 7.2.4 only; AMD TP1 lane, Radeon RX 9070 XT, receipt "
+                               "20261109-031125_amdtp1_linux_h3_check_pass.json",
     },
 }
 

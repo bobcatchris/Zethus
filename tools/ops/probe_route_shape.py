@@ -551,6 +551,8 @@ AMD_H3_FAMILIES = {
                       "points": [[2814, 9030.0], [24886, 11300.0], [26894, 12072.0], [28900, 12822.0]]},
     "h3_eros": {"frames": 311, "latent_frames": 92, "audio_latents": 523, "baseline": "h3_eros_gfx1201.json",
                       "points": [[2814, 9306.0], [28900, 10456.0], [32914, 11594.0], [36926, 12730.0]]},
+    "h3_fl2va": {"frames": 192, "latent_frames": 57, "audio_latents": 325, "baseline": "h3_fl2va_gfx1201.json",
+                      "points": [[2814, 4474.0], [18866, 11012.0], [20874, 11822.0], [22880, 12646.0]]},
 }
 
 
