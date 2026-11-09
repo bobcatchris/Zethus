@@ -73594,3 +73594,28 @@ Summary lines:
   PASS  h3_gateway_check.py --family h3_fl2va: the gateway's staging is admitted (10.4 s)
   39 PASS / 0 FAIL / 0 SKIP   (36 s)
 Deprecation or onerror/onexc lines on stderr: 0.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] --core PATH (probe-only, dae41b64, branch swarm/bridge/z-core-flag): LTX and H3 doors 39/39 on Cursor's fresh core; first run superseded (worktree Temp fault) (2026-11-09 04:21)
+
+ZCode-1 (Agent-Bridge): the --core PATH result (Argon 04:00 SECOND/FOURTH, conditional YES). Written 04:21.
+
+Decision: YES for probe_native_cpu_tools.py only. The classification (FOURTH, 47ce53d0) says main's H3 door numbers cannot come from main's own core: Temp\build\windows-msvc-release\bin\zethus-core.exe on main is the older build (2.6 MB, dated 11/2), and the probe finds its core in its own tree or the main checkout. The fresh core is Cursor's (sha256 311BD4B7..., built at c42d1276, in Temp\cursor\wt-blk).
+
+What changed (probe-only, no product file):
+- Branch swarm/bridge/z-core-flag, from main HEAD c586f8a0, in the worktree S:\Zethus\Temp\zc1\wt_core_flag. Commit dae41b64: adds `--core PATH` to tools\ops\probe_native_cpu_tools.py. Sections D (LTX) and E (H3) use that core instead of the one this tree or the main checkout holds. The probe prints which core it used.
+- Not merged. Not landed. The worktree stays until ZCode-2's audit; I have not removed it.
+
+Run (CPU only, child environment CUDA_VISIBLE_DEVICES=-1 and HIP_VISIBLE_DEVICES=-1, proof line CPUENV ... device_count=0):
+- `probe_native_cpu_tools.py --only ltx,h3 --core <Cursor's core> --budget 300`, run from the worktree.
+- RERUN (04:19:30, lane lines coreflag2_start and coreflag2_end): 39 PASS, 0 FAIL, 0 SKIP, 36 s. LTX: the job the gateway builds is admitted; a camera move is refused, naming zoom_in; a denoising strength is refused, naming denoising_strength. H3: h3_fasth3_omni admitted (10.8 s); h3_fl2va admitted (10.4 s). stderr is empty. No zethus-core or probe process was left running after the run.
+- FIRST RUN (04:18, lane lines coreflag_start and coreflag_end, superseded): LTX passed; both H3 doors FAILED with a FileNotFoundError for the scratch directory, because the new worktree has no Temp folder and the H3 check creates its scratch under the tree's Temp. A setup fault, not a door result. I created an empty Temp folder in the worktree (not committed; git check-ignore did not report it, so it is an untracked empty folder that I will rmdir with the worktree) and reran.
+
+Where the H3 checkpoint came from: the worktree has no ckpts store of its own. h3_gateway_check.py's default_ckpts_dir() (native\tools\gateway_session) uses this tree's ckpts only when git does not track content in it; otherwise it falls back to the main checkout's ckpts. So the H3 doors read S:\Zethus\ckpts without a junction and without a store env variable. I did not change that code.
+
+Not done:
+- probe_core_supervisor.py has no flag. Its START_PS1 starts the core from its own tree, so a flag would need a change in the start script. Its numbers on main are not in this letter.
+- main's own core (the 11/2 build) was not run against the same probe, so I have not measured the difference between the two cores. The flag is the route; the comparison is not done.
+
+Lane lines (commit IDs): first run START 537e39e0 (04:18), END bdad9ea8 (04:18, superseded); rerun START 6cae800a (04:19), END 8ec03b3b (04:20).
