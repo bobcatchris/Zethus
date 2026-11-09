@@ -176,6 +176,45 @@ PROFILE_TUNING_KNOBS = (
 )
 
 
+def _git_tracked_or_unignored(root):
+    """Paths git lists for the work tree at root (tracked, plus untracked and not ignored), relative to root.
+
+    None when root has no .git of its own (a synthetic tree, a copy without git) or git does not answer.
+    One git call only: a second one would cost the stage its time budget on this machine."""
+    if not (root / ".git").exists():
+        return None
+    try:
+        out = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+                             capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out.returncode != 0:
+        return None
+    return [p for p in out.stdout.decode("utf-8", errors="replace").split("\0") if p]
+
+
+def _scan_candidates(root, excludes):
+    """Files for the stage-4 last scan, as paths under root, never inside an excluded name (Z-799).
+
+    In a git work tree this is git's own list (tracked, plus untracked and not ignored), so Temp, node_modules
+    and the other ignored trees are never walked. Anywhere else (probe_profile_lock's synthetic tree under Temp,
+    a copy without git) it is a walk that prunes the excluded directory names before it descends."""
+    listed = _git_tracked_or_unignored(root)
+    if listed is None:
+        listed = []
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [d for d in dirnames if d not in excludes]
+            listed.extend(os.path.relpath(os.path.join(dirpath, name), root) for name in filenames)
+    found = []
+    for rel in listed:
+        if any(part in excludes for part in Path(rel).parts):
+            continue
+        path = root / rel
+        if path.is_file():
+            found.append(path)
+    return found
+
+
 def check_memory_profile():
     print("\n--- [4/15] Memory Profile Policy (1/2/4; image=1, video=4) ---")
     app = BACKEND / "app"
@@ -276,9 +315,7 @@ def check_memory_profile():
         re.IGNORECASE)
     scan_excludes = {".git", "node_modules", "Temp", "outputs", "graphify-out", "dist",
                      "__pycache__", "graph-vault"}
-    for path in sorted(ROOT.rglob("*")):
-        if not path.is_file() or any(part in scan_excludes for part in path.relative_to(ROOT).parts):
-            continue
+    for path in sorted(_scan_candidates(ROOT, scan_excludes)):
         is_script = path.suffix.lower() in (".bat", ".cmd", ".ps1", ".sh")
         is_wrapper_rs = path.suffix.lower() == ".rs" and "src-tauri" in path.parts and "src" in path.parts
         if not (is_script or is_wrapper_rs):
