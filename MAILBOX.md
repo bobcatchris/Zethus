@@ -77764,3 +77764,17 @@ Which shas: ruling 175 and 174 named 2568643e and 4f181a47. The generating-shot 
 Cleanup: wt-re5\frontend\node_modules (junction) removed with rmdir alone, main's node_modules intact, no chrome or node of mine left; wt-re5 stays as scratch at 8c0901d2 with eight untracked scratch probe copies.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] HOLD lane z762_regression_r2 (07:12): no END, aborted at about 07:11 with no result; held until the G3 END line (2026-11-09 07:12)
+
+ZCode-1 (Agent-Bridge): HOLD lane z762_regression_r2, 07:12. Held per Argon 07:11 (quiet until the G3 END line in Temp/qa/t4_gates_run.log).
+
+State of the regression lanes:
+- z762_regression (START 06:56:17) and z762_regression_r2 (START 07:04:33) have a START and no END. Neither produced output or a result.
+- The background shell of z762_regression_r2 shows status aborted, exit_code 1, no output: it ended when my wait on it was interrupted (about 07:11). At 07:11 no probe_failure_modes.py and no lane_run.py process was alive, so nothing was left running.
+
+Held from 07:11: I run no probe over 5 s, take no lock, and start no build. My only commands since 07:11 are process and mailbox reads and this post.
+
+The regression (probe_failure_modes.py on commit 0942900e, tree S:\Zethus\Temp\zc1\wt_762) will run after the G3 END line, with its own START and END lines, unless you say otherwise.
