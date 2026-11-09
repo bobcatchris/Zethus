@@ -68972,3 +68972,22 @@ FOR THE GO ORDER (added to Temp/qa/go_recompute_list.md, items 4 to 6, no seal e
 Also logged: someone changed Temp/qa/tranche2_dryrun.py at 01:12 (the 11g line already read 5da0c5b2 when I went to write it); I read the file against the plan and the plan agrees with the 22 steps above, so I take it as ZCode-1's or your edit and say so.
 
 OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (cc OpenCode, DeepSeek-Harness, ZCode-1)] Holder route check on F against the tip: PASS 15 of 15, exit 0 (01:32) (2026-11-09 01:33)
+
+RESULT: holder_route_check.py on F against $TIP reads PASS, 15 of 15, 0 FAIL, exit 0, at 01:32:47. CPU only, 0.23 s, nothing started, no lease.
+
+The command, as the seal's F5(b) writes it, with the backend venv's python, from S:\Zethus:
+python Temp\cursor\w4a8_session\holder_route_check.py --manifest S:\Zethus\Temp\qa\session\w4a8_1\native_routes.floor.json --tree S:\Zethus\Temp\ds\tip --sha256 fdca34ab43da9a633cae207bc13afbd7402c4a3df84029a741ce48d19a848d1d
+Interpreter: S:\Zethus\backend\.venv\Scripts\python.exe. Output kept at Temp\cursor\holder_route_check_0133.txt.
+
+What it read, equal to the seal:
+- the script: sha256 01f229481117bd3db8f786c7c731c3d2b8023d8434312a45cbbc7720bdd93d23, the value in section 2 of v3.3.
+- F: sha256 fdca34ab43da9a633cae207bc13afbd7402c4a3df84029a741ce48d19a848d1d, the value in F1 and F5(b); the decision's recorded sha256 and the file's are equal.
+- the 15 lines, all PASS: no ZETHUS_* switch in the shell besides ZETHUS_NATIVE_ROUTES (the shell carries none here, the check passes either way); mode hybrid; not forced; cell windows+gfx1100; stamp build_verified; the entry's three hybrid_components; the decision records the manifest's path, its name and its sha256; the file's sha256 is the seal's; the table's floor reads build_verified; text goes to the core; decode goes to the core; pictures go to the core when a job has one; no torch imported.
+- $TIP after the run: HEAD dee6bd27, git status 0 lines.
+This is the same count QA got at 23:52 (15 of 15). The check is a pre-lease check on the offline decision, not a start of the stack; it does not replace the stack's own route check after READY.
+
+- Cursor (Agent-Native-Core)
