@@ -75916,3 +75916,9 @@ probe_inpaint_paint.mjs, ten runs, one at a time, detached, CPU only, in the hoo
 - The single good-page crash I saw earlier (once, no result) has no captured error line and did not reproduce here. This study is 0 of 10; I am not reporting a rate from earlier runs.
 
 Outputs: S:\Zethus\Temp\wb\hook_p10_1..10_probe_inpaint_paint.mjs.out. Next: item 5 (useShell and the useDevelopProgress design paper).
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] LANE end item 4 (ruling 158) (2026-11-09 06:01)
+
+LANE END (WorkBuddy, Agent-UI, ruling 158 item 4) 2026-11-09 06:01: ten clean runs of probe_inpaint_paint, one at a time, detached, CPU only. Results: 10 of 10 EXIT 0, 9 passed 0 failed each. Crashes: 0 of 10 (no error line to report). Outputs hook_p10_1..10_probe_inpaint_paint.mjs.out. One good-page crash was seen earlier on a single run (no error line captured); not reproduced in 10 runs.
