@@ -544,6 +544,8 @@ HW_AMD = {"backend": "rocm", "device": "AMD Radeon RX 9070 XT", "gpu": "AMD Rade
 AMD_CELL = routing.capability_cell(HW_AMD)                 # linux+gfx1201 here, windows+gfx1201 on a Windows host
 CARD_AMD16 = {**HW_AMD, "total_vram_mb": 16304.0, "vram_cap_mb": 13858}   # the Radeon RX 9070 XT the receipts were made on
 AMD_H3_FAMILIES = {
+    "h3_fasth3_omni": {"frames": 192, "latent_frames": 57, "audio_latents": 325, "baseline": "h3_fasth3_omni_gfx1201.json",
+                      "points": [[20874, 11756.0], [22880, 12526.0]]},
     "h3_fasth3_omni_w4a8": {"frames": 209, "latent_frames": 62, "audio_latents": 353, "baseline": "h3_fasth3_omni_w4a8_gfx1201.json",
                       "points": [[20874, 11184.0], [24886, 12720.0]]},
     "h3_fl2va_w4a8": {"frames": 243, "latent_frames": 72, "audio_latents": 410, "baseline": "h3_fl2va_w4a8_gfx1201.json",

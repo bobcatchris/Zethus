@@ -134,12 +134,15 @@ ADDED_CLAIMS: dict[str, dict[str, str]] = {
                            "this cell's spill rule is amdgpu's evicted-VRAM figure, judged 0.0 by the session's judge and live by the gateway's own guard), ROCm "
                            "7.2.4 only; AMD TP1 lane, Radeon RX 9070 XT, receipts 20261108-145306_amdtp1_linux_cell_check_pass.json (W8A8 and the fused attention, the plan's version 2, the committed tables) and, of the W8A16 build, "
                            "20261105-190355_amdtp1_linux_cell_check_pass.json, (on the committed tables) 20261105-192124_amdtp1_linux_cell_check_pass.json and (the gateway's guard live) 20261105-194942_amdtp1_linux_cell_check_pass.json",
-        "h3_fasth3_omni": "int8_convrot transformer, VSA sparse attention (hip.vsa; the family ships no Veda predictor), hybrid (text encoder and both VAEs in the worker), e2e_verified only: "
-                          "the one qualified clip, 175 frames (7.3 s) at 832x480 = 20,874 video and audio tokens (a longer or larger clip runs on the worker), latents inside the "
-                          "ratified VSA envelope against the legacy worker's own run on this card (video cosine 0.7663, audio 0.9943, std deviation 0.77% and 0.99%), no "
-                          "memory_verified (Linux has no shared-GPU-memory counter; this cell's spill rule is amdgpu's evicted-VRAM figure, judged 0.0 by the session's judge "
-                          "and live by the gateway's own guard), ROCm 7.2.4 only; AMD TP1 lane, Radeon RX 9070 XT, receipts 20261106-164221_amdtp1_linux_h3_check_pass.json (session-local tables) "
-                          "20261106-165408_amdtp1_linux_h3_check_pass.json (the committed tables) and 20261106-182100_amdtp1_linux_h3_check_pass.json (after the block-scratch fix, 95093e7e)",
+        "h3_fasth3_omni": "int8_convrot transformer, VSA sparse attention (hip.vsa; the family ships no Veda predictor), hybrid (text encoder and both VAEs in the "
+                          "worker), e2e_verified only: the one qualified clip, 192 frames (8.0 s) at 832x480 = 22,880 video and audio tokens (a longer or larger clip "
+                          "runs on the worker), a measured memory model (the core's peak at 175 and 192 frames), latents inside the ratified VSA envelope against the "
+                          "legacy worker's own run on this card (video cosine 0.8283, audio 0.9950, std deviation 0.22% and 0.17% at 192 frames), no memory_verified "
+                          "(Linux has no shared-GPU-memory counter; this cell's spill rule is amdgpu's evicted-VRAM figure, judged 0.0 by the session's judge and live "
+                          "by the gateway's own guard), ROCm 7.2.4 only; AMD TP1 lane, Radeon RX 9070 XT, receipts 20261109-034644_amdtp1_linux_h3_check_pass.json (192 "
+                          "frames, repository tables), 20261106-164221_amdtp1_linux_h3_check_pass.json (session-local tables) "
+                          "20261106-165408_amdtp1_linux_h3_check_pass.json (the committed tables) and 20261106-182100_amdtp1_linux_h3_check_pass.json (after the "
+                          "block-scratch fix, 95093e7e)",
         "h3_fasth3_omni_w4a8": "W4A8 mixed export (4-bit weights, 8-bit activations), VSA attention, the core's own text stage and decode (the entry's three components stay "
                                "on the worker only as the fallback), e2e_verified only: the one qualified clip, 209 frames (8.7 s) at 832x480 = 24,886 video and audio "
                                "tokens (a longer or larger clip runs on the worker), a measured memory model (the core's peak at 175 and 209 frames), latents inside the "
