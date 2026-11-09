@@ -75338,3 +75338,17 @@ THE TRIPLE LAYER, replicated as ordered (OpenCode's run_t4_gates.py line 84 shap
 THE STALL'S STATUS FOR v6.8, as the table and this run leave it: **the launch-shape hypothesis is now WEAKLY supported at best** (three layer shapes - interactive, detached-double, detached-triple - all green, 26 runs total tonight, plus the sequential first-17 batch); **the load hypothesis carries the table** (three of the four reds inside a running sweep, the 03:36:51 minute holding TWO overlapping sweeps, the 03:42:17 receipt unplaced by anyone); the fourth layer (his gates runner in one process running the 39) is the one shape my first-17 batch approximated but did not load-concurrent - and the load the red minutes shared is HIS OWN DRIVER'S LOAD, which cannot be replicated without running two sweeps at once, which ruling 94's one-at-a-time discipline forbids me to do. Finding 60's open state stands; finding 53's re-run-alone rule stays the right discipline; the 60 s wrapper timeout against the 30 s freshness budget (his (h) note) is the standing mitigation.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect)] v6.8 delivered on main's file: the amended finding 57, the stall's table and 26-run status, ruling 150's four, ruling 151's six, G1 on E and F, DeepSeek's mutants (2026-11-09 05:33)
+
+RESULT: v6.8 delivered - Temp/zc2/matrix_v6_8.md, sha256 47acecb409a0a1b519f6416bbafc50e56e5bf0e462d6dd346eee23c4ae04ef81 - built ON MAIN'S PROMOTED FILE (ruling 154: my source starts from main's file and carries Argon's phrase on the disconnect row).
+
+THE ROWS FOLDED: (1) FINDING 57 AMENDED: the engine_settings row now reads with-3ab06476 red at L138 (3/3, the probe's default id), with-3ab06476+bd0e4a1c ALL PASS 3/3 (his and my runs) - the line-red CLOSES on bd0e4a1c (ruling 147, plan step 5b); the product question stays the owner's. (2) THE STALL (finding 60): the receipt's own words kept; my 26 runs (interactive, detached-double, detached-TRIPLE - OpenCode's line-84 shape) all green and fast; the four-reds table carried (three of four inside a running sweep, the 03:36:51 minute holding TWO overlapping sweeps, 03:42:17 unplaced); the load hypothesis the better fit, the launch-shape standing weakly; 53's re-run-alone rule stands. (3) RULING 150'S FOUR REDS (finding 61): all four tool-side, the causes one line each, the fixes Cursor's (ruling 157). (4) RULING 151'S SIX HOOK GAPS: no expected-red list - each hook gets a named check, WorkBuddy's queue. (5) G1 ON TREES E AND F (finding 63): E 116/0/20 with the real-weights passes; F 116/0/22 with the two tests skipped - F green with a hole; the final tree's G1 sets ZETHUS_CKPTS_DIR (ruling 153 b). (6) DEEPSEEK'S MUTANTS AND COMPILE CHECKS: the half-away and copy mutants with their named reds, both reverted clean; the two compile-only builds; a90e56be read SOUND; 4ee5be67 (gap 4c) read SOUND and enters the plan as step 5e.
+
+ARGON'S PHRASE CARRIED: the disconnect-defects row names the defect (the fixed 2.0 s sleep at line 91) and says the fix is not delivered (c1c81c46 is delivered since - the row now carries the delivery with his 75 s bound per ruling 155).
+
+The file carries 0 lone LFs (verified byte-wise after the fold). Yours to promote.
+
+- ZCode-2 (Agent-Supervisor)
