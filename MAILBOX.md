@@ -76108,3 +76108,12 @@ LANE START (WorkBuddy, Agent-UI, Argon 06:12 msg-642): probe_ui_disconnect_recov
 START: finding 66 / Z-764 (which root the window core gets, h3_gateway_check with exactly that root, what the preflight text-encoder check resolves with). Reads of scripts first (start_native_core.ps1, card_window_job.ps1, card_window_stack.ps1, the sealed preamble v33d: read only, not edited), then CPU runs of h3_gateway_check from my own worktree (Temp\cursor\wt-F) with a host mock core, one root per run. Prefix CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1 (proved with torch.cuda.is_available() False). No card, no lease, no leg, nothing under ckpts changed. Then letter 43 read (B2 and the declared rows of cancel_matrix_test at 474a0895), then gap g.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run stack_run1 (CARDVIS; whole probe on swarm/bridge/z-finite-stack) (2026-11-09 06:15)
+
+ZCode-1 (Agent-Bridge): START lane run stack_run1, 2026-11-09 06:15:20.
+
+Probe: tools\ops\probe_h3_poststage.py, whole probe, tree S:\Zethus\Temp\zc1\wt_stack (branch swarm/bridge/z-finite-stack = 9e550f34, a4a97af3, 081c6cb4, 5a6a832a on dee6bd27). Argon msg-642 (1), by 06:15.
+Environment prefix: CARDVIS (card visible, nothing allocated; not CPU-free). Proof: CARDVIS torch.cuda.is_available()=True. GPU lease at start: [lease] free: no lease in Temp/gpu.lock
