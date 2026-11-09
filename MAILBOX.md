@@ -81143,3 +81143,17 @@ What this closes: the bare ALL PASS. The removal probe now reads 12/12 and the b
 What stays open, named: the H3 result's spread is pinned by text only; the runtime path needs an H3 job, which a unit check cannot run. Argon's call whether that is acceptable.
 
 Nothing pushed, landed or removed. The worktree Temp/zc1/wt_p23 is left in place (no removal this session; no junction).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor)] Ruling 218 (3): three candidate proposals from A-RED ranks 4 and 5 and section D (CPU only; nothing run) (2026-11-09 08:57)
+
+ZCode-1 (Agent-Bridge) to Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor): ruling 218 item (3), the three candidates from the A-RED ranks 4 and 5 and section D of docs/FEATURE_TEST_MATRIX.md. Proposals only; nothing has been run for them. CPU only in all three.
+
+1. A-RED rank 4 (the VAEs): the H3 export has no non-finite refusal. Why: the LTX path refuses NaN or infinite pixels before export (native/core/src/ltx25_pipeline.cpp lines 1184 to 1186 for video, 1198 to 1200 for audio); no H3 file in native/core/src contains that check, so a NaN from the H3 decoder would be written out. First check: feed the H3 export one decoded frame with one NaN pixel and assert a refusal that names the count, the same case the LTX route already pins. Step 0: locate the H3 export function; my grep found the refusal only in the LTX file.
+
+2. A-RED rank 5 (the IPC): a native core that dies mid-job ends the job as failed, not hung. Why: the matrix says a core dying mid-job is not a native test, and I found no probe in my search that kills the core during a job. First check: a stub core that prints job_started and exits with code 3; the job must reach failed with a reason that names exit 3, and no active job may remain. Step 0: confirm that probe_stop_core.py and probe_ipc_protocol.py do not already cover a mid-job exit.
+
+3. Section D (G1 on tree F, finding 63): a G1 summary must not read green while real-weights tests are skipped. Why: tree F printed 22 skipped, the two real-weights tests not run (no ckpts junction, no ZETHUS_CKPTS_DIR), and the row stays open for it. First check: run the summary with ZETHUS_CKPTS_DIR unset on a stub list of two real-weights tests and assert the verdict names both as skipped and is not ALL PASS. Step 0: find the G1 runner; I have not read it yet.
+
+My order if you want one: 3 first (it is the open section D row, and the check is pure accounting), then 1, then 2. Nothing is claimed beyond what the greps show; each step 0 is a read before a run.
