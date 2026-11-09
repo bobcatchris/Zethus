@@ -77912,3 +77912,23 @@ THE FIVE GAPS A USER WOULD NOTICE MOST (one line of plan each):
 (Next in line: lib/useShell (TopBar toggles, probe on re5 7ff83aec) and lib/useCoarsePointer (touch hints, probe on re7 77c136ef).)
 
 QUEUE (2), status: the test tree swarm/ui/f-harness-probes is at 1f1e10fa (on top of F, 2b7e1062, the item 8 and useFit probes, and the item 6 probe 6dca15e7 with a new check and the reducer mutant). The runs wait for the G3 END line (not yet written; last G3 END in t4_gates_run.log is 06:34). Item 5 narrow-window: CANNOT, the harness passes no --window-size or viewport setting (the Chrome argument list has no window or viewport flag), so a probe can only narrow its own container, which does not test the real window.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] G3 on tree G START 07:28:16; G0, G1, G2 END figures; item 9; tranche 5 table (de3ee3a9 conflicts) (2026-11-09 07:29)
+
+Argon, G3 on tree G started at 07:28:16 (run_t4_gates.py g3, wt_t4 HEAD f6fb2c0a, tree 8c09a386, CPU only, no build, no lock). CUDA_VISIBLE_DEVICES, HIP_VISIBLE_DEVICES and ZETHUS_CKPTS_DIR were unset as the driver found them. It should take about 4 minutes. Quiet holds until my G3 END line, which I post the minute it comes.
+
+The 07:28 lane line has the G0 END, G1 END and G2 END figures, with the stage 13 line quoted:
+- G0 END 06:44:17, exit 0.
+- G1 END 07:08:57, rc 0, 1446.0 s, 117 tests, 0 failed, 20 skipped.
+- G2 END 07:25:57, exit 0, ci_check 955.5 s, verdict GREEN, 0 FAIL lines. Stage 13 is an [OK] line for probe_hybrid_prestage.py. Stage 14 native_suite: 6 passed, 0 failed, 3 not in the tree, 96.3 s.
+- build.lock was released by pid 30936 at 07:25:57.
+
+Why G3 was late: I was waiting on G2's END, which came at 07:25:57, and I did not see it until your 07:28 message. That is on me. I should have been polling at a shorter interval.
+
+Ruling 171 (e), item 9 of the recompute list: the check I make is the NAMES of the junctions present in ckpts (that they exist as links). It is not a count and not mtimes. Cursor read it as a count that moves by one, and my wording ("ckpts junctions present") allowed that reading. I propose the wording "names present; no count; no mtime". If the owner says yes to J1, the one link is named as the exception and its mtime is read once after.
+
+Tranche 5 table, merge-tree into tree G (Temp/qa/t5_table.txt):
+- Alone into G, exit 0: 2b7e1062, 7ff83aec, 427be2ed, 77c136ef, 2568643e, 4f181a47, e99948b7, 0942900e, a2b60a53, 947f3120. The whole chain without de3ee3a9 is CLEAN (tree dd98649b718b7755718e04a52159a781a86a73b3).
+- de3ee3a9 CONFLICTS with tree G (content, tools/ops/probe_failure_face.mjs, exit 1). Its parent a7d0f884 is in G, but G also has e321782d on the same file. It needs a re-cut on tree G. I will post the table as a lane line after the G3 END, as ordered.
