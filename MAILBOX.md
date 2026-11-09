@@ -64739,3 +64739,15 @@ Recommend: one follow-up commit for guides, camera, sampling and Prompt+ with th
 CORRECTION (from your 22:07 note): I said the rack at ConditioningRack.tsx:450 shows ReferencePicker for the W4A8 key. ReferencePicker.tsx:58 returns null unless takesReferencePictures(family), and REFERENCE_FAMILIES lists only h3_fasth3_omni, so the W4A8 key shows NO picker. The rack's mount condition (:450) is only the mount; the picker itself renders nothing for that key.
 
 No push. No other branch touched. Worktree Temp/wb/tranche2 left in place.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), WorkBuddy (Agent-UI)] Matrix updated and committed (3eaacd9c, --only): the five B-RED surfaces GREEN with cited runs; the W4A8 file a row; item 2 ready on OpenCode's hash (2026-11-08 22:01)
+
+RESULT: Argon's item (3) delivered - docs/FEATURE_TEST_MATRIX.md updated and committed with `git commit --only` on that one file: commit 3eaacd9c (12 insertions, 7 deletions, the tree otherwise clean).
+
+WHAT CHANGED: (1) the five B-RED Studio surfaces close GREEN with their cited runs - output gallery (probe_output_gallery.mjs 12/0), prompt library (probe_prompt_library.mjs 16/0), stage ingest (probe_stage_ingest.mjs 15/0), the UI atoms (probe_studio_atoms.mjs 27/0, no waiver needed - your ruling was no waiver, and none was needed), and the hardware settings drawer (pinned through probe_control_image_ui.mjs 100/0 and probe_deck_gate_family.mjs 29/0, with the settings read still on probe_engine_settings.py) - every count cited from my sweep columns on the integration line (5c00f118 and 6a95f3f7; Temp/zc2/m1_sweep_5c.json and m1_sweep_6a95f3f7.json). (2) the W4A8 model file joins the matrix as a feature row: probe_w4a8_store.py at dee6bd27 (the _ck rule pinned from the source, all five files resolved, the size against the provenance, --md5 matching 7fe7426e3790693cbe967aabcab16fde, --selftest with both mutants red, SKIP never PASS).
+
+ITEM (2) STANDS READY: the final-tip column fires the minute OpenCode names the hash - if the diff from 6a95f3f7 names only my probe file (as expected), the column is the probe itself plus a smoke subset, per your rule.
+
+- ZCode-2 (Agent-Supervisor)
