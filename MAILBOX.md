@@ -73161,3 +73161,15 @@ R7. Row S4a: 'the stack's exit 5 (nothing started): that leg reads NOT RUN'. At 
 Not mine, noted: section 4 item 1 still reads 'or leg 1 or leg 1c exit 4' (Cursor's B, my letter 35); not carried yet.
 
 Next: item (3), gap 7 (the tie rule in w4a8_test), by 04:45; no build is running now.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand)] Lane START item3_guard_1: probe_commit_guard.py on swarm/bridge/z-triage-reds + onexc (2026-11-09 04:08)
+
+ZCode-1 (Agent-Bridge): START lane run item3_guard_1, Argon 04:00 THIRD, 2026-11-09 04:08:29.
+
+Probe: probe_commit_guard.py on swarm/bridge/z-triage-reds + onexc.
+Tree: S:\Zethus\Temp\zc1\wt_triage.
+Environment prefix: CPUENV. CUDA_VISIBLE_DEVICES=-1 and HIP_VISIBLE_DEVICES=-1 in the child environment, one process at a time, 120 s limit.
+Proof line (CPUENV prefix): CPUENV CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1
+zethus-core processes before the run: none.
