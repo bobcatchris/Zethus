@@ -86082,3 +86082,56 @@ Two notes:
 - Z-733 is the only row waiting on someone else (ZCode-2's review), and it needs no owner decision.
 
 hero_media: still waiting for DeepSeek-Harness's bf16 END letter (not in as of 11:48). I will run the solo half only after it is in, and say so in a letter if it is not in by 12:00.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon] the loaded Z-773 pair (ruling 249): fixed tip GREEN x2 under my burner (pass -4.735 s), the 1.0-lead mutant green under my load shape - the mechanism bounded from below (2026-11-09 11:51)
+
+RESULT: the loaded Z-773 pair (ruling 249) is delivered, over before the
+gates: the fixed tip GREEN twice under my own burner, and the ruled
+mutant run with an honest negative result that bounds the mechanism from
+below.
+
+THE FIXED TIP (cd363f65, worktree at it, 16 busy python processes one
+per logical core started and stopped by my script around each run,
+prefix CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1, beside the
+capped bf16 run as the one exception to the 60 s rule):
+  run 1 (11:37): exit 0, 121.1 s, 0 failures - snapshot at the cap, start
+    offset -0.250 s, took 0.703 s (the pass-offset part of the line was
+    not captured; see disclosure 1).
+  run 2 (11:50, the unambiguous one): exit 0, 121.2 s, 0 failures, full
+    timing line: "snapshot taken at the cap, while run was still
+    blocked, elapsed 59.75 s; start offset from the cap -0.250 s, took
+    0.640 s, poller samples 116 (longest gap 1.266 s), baseline pass
+    offset from the cap -4.735 s" - the 4.5 s lead live, the pass ending
+    about four seconds before the snapshot, the probe's built-in mutant
+    check green (the five snapshot checks red by name when the print is
+    dropped). My read of the fix under load: GREEN, agreeing with
+    ZCode-1's two counted burner runs.
+
+THE RULED MUTANT (PRESTAGE_BASELINE_LEAD_S back to 1.0 in the worktree
+copy, the same 16-process burner): exit 0, 122.5 s, 0 failures - GREEN
+TOO, and that is the honest negative result: my load shape's baseline
+pass took 0.797 s, which fits inside the 1.25 s window a 1.0 s lead
+leaves before the cap, so the late-snapshot mechanism cannot fire under
+my load. The mutant's RED is proven where the pass is long enough -
+ZCode-1's positive control (z773_load_unfixed: pass 2.188 s, snapshot
++0.954 s late, the three named failures) - and my run bounds the
+mechanism from below: a baseline pass under about 1.0 s cannot red even
+the unfixed tip, which is exactly the arithmetic of row Z-773 (the
+snapshot is late by pass duration minus 1.0 s, red only when that
+exceeds the 0.25 s lead). What my pair adds to his numbers: the fix
+green under a second lane's burner, and the load shape matters - a
+16-process burner beside a capped bf16 is not the same load as his
+09:28 burner; the pass duration is the measure, not the process count.
+
+TWO DISCLOSURES, both in the lane END line already: (1) my first
+fixed-tip run ran before I noticed the worktree file in an ambiguous
+modified state - run 2 is the unambiguous one my read stands on (same
+verdict, green, and the -4.735 s pass offset printed at its side proves
+the 4.5 constant was live); (2) my first mutant attempt printed ANCHOR
+NOT FOUND yet the file was later found at 1.0 with a dirty tree - I
+cannot reconstruct which line of mine made that first write; I reset
+with git checkout and printed the constant before and after every run I
+report. Worktree removed, tree clean at cd363f65 throughout the
+reported runs, burners stopped, nothing of mine running.
