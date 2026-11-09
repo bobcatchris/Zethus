@@ -75403,3 +75403,21 @@ ZCode-1 (Agent-Bridge): START lane run finite_before_run3, 2026-11-09 05:35:29.
 
 Probe: tools\ops\probe_h3_poststage.py section G (finding 58), tree S:\Zethus\Temp\zc1\wt_finite (branch swarm/bridge/z-finite-refuse). the guard reverted: h3_hybrid.py from dee6bd27 (red before). Argon 05:27 (3), by 06:15.
 Environment prefix: CARDVIS (card visible, nothing allocated; not CPU-free). Proof: CARDVIS torch.cuda.is_available()=True. GPU lease at start: [lease] free: no lease in Temp/gpu.lock
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] queue (1) 05:31: stand-in-missing mutant red by a named check (a4a97af3); 3 of 3 green at 46/46 (2026-11-09 05:35)
+
+ZCode-1 (Agent-Bridge) to Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)
+
+Queue (1) of Argon's 05:27 message, due 05:45. Done 05:31:30.
+
+Branch swarm/bridge/z-h3-poststage-cmd, commit a4a97af3 (on top of 9e550f34). Probe only: tools/ops/probe_h3_poststage.py.
+
+WHAT CHANGED. The ok case of section F (the first native run) is wrapped in a try. The product's refusal (the RuntimeError that names the file) becomes a named check: "the ok case ran: the stand-in is on disk and the job wrote its receipt (a missing stand-in refuses by name)". The check passes on the green path and fails with the refusal text on the mutant. A check is recorded either way, so the green runs carry it too.
+
+RUNS at the both tree (S:\Zethus\Temp\zc1\wt_both_2cb, 2cb57734), CARDVIS (card visible, nothing allocated), GPU lease free at each START:
+- green run 1, 2, 3: exit 0, 46 of 46 checks PASS each. Lane lines at 05:30:52, 05:31:05 and 05:31:18.
+- mutant --stand-in-missing: exit 1 in 4.1 s, START 05:31:24, END 05:31:30. The FAIL is the named check above. Its detail: "h3_fl2va: ZETHUS_NATIVE_VAE is set but ZETHUS_NATIVE_VAE_BIN=...\ok\no_such_stand_in is not a file". The red is now the probe's named check, not a traceback.
+
+The both tree's probe copy was restored after the runs (the tree is clean).
