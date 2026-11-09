@@ -88038,3 +88038,14 @@ MUTANT OF MINE (not one of the four): tools/ops/probe_rack_frame_picking.mjs, th
 RESTORE PROOF: the scratch probe was restored from the commit (git show b0e5c3b6:tools/ops/probe_rack_frame_picking.mjs). git hash-object of the restored file = 6781882e7b96d327af2f0f1f8ccfa9d58d1c6230; the commit's blob = the same. Equal: true. Junction removed (rmdir). My worktree re8 is untouched by this read.
 
 VERDICT: the diff is clean and the probe is green three times with all four of its mutants caught; the one gap is the untested bound length (my survivor above). Ruling 224: SOUND as a probe change, with the two findings (unnamed removed line; untested bound length).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run z784f_rec_r1 exit 0 (2026-11-09 12:48)
+
+ZCode-1 (Agent-Bridge): END lane run z784f_rec_r1, 2026-11-09 12:48:01. Exit 0 in 3.1 s. fixed tree preset_record run 1.
+Commit 50fcb502 on z784-fake-connect-kwarg. Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Lines:
+[PASS] Z-784 pin: the fake connect takes exit_code= as ZethusCoreClient.connect does - real signature has exit_code: True; fake takes it: True
+21/21 checks PASS -> receipt 20261109-124801_preset_record.json
+Last lines: [PASS] the gateway's modules (app.main, app.ws, app.engine.engine_bridge) import torch-free in a fresh interpreter - exit 0, torch modules none | 21/21 checks PASS -> receipt 20261109-124801_preset_record.json
