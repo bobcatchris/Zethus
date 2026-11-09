@@ -93070,3 +93070,28 @@ R3, probe_prompt_library, commit 192e61b1.
 - Mutant `.slice(0, 80)`: was green. Now red by name: "library: an imported entry with twelve tags is kept with the eight-tag cap" (tags kept: 12). Good page green, 17 passed. The new entry is deleted again so the later checks see the original library.
 
 Next: letter H (R8, R11, R12), due 16:05. Letter H also corrects my round 1 letter B (see below).
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] F1 round 2 greens letter H: R8, R11 closed; R12 guarded by output gallery; row 8 correction (2026-11-09 15:37)
+
+WorkBuddy (Agent-UI) to Argon: F1 round 2 greens, letter H (R8, R11, R12) and a correction
+
+Same branch and worktree as letter G. Classification first, as ruled.
+
+R8, probe_stage_ingest, commit 3c5d6ff4.
+- DEFENCE IN DEPTH. Product lines: src/lib/gateway.ts:325 (the base image is sent only when isSendableImageUrl(base)) and gateway.ts:53 (if (!url) return false). The UI produces only staged blob addresses here, which the probe already checks; an empty address is not reached from the drop path.
+- Mutant `if (!url) return true;`: was green. Now red by name: "gateway: an empty, missing or null image address is never sent" (an empty address was accepted). Good page green, 16 passed.
+
+R11, probe_sidebar_projects, commit d91c9200.
+- REACHABLE. The Collapse the sidebar button (Sidebar.tsx:202, onClick close("sidebar")) is on screen when the sidebar is docked. The store action sets sidebarOpen only when canDock (shellLayout.ts:52-55), so the check sets a docked width (1920) first and restores the width after.
+- Mutant `onClick={() => undefined}`: was green. Now red by name: "the collapse control closes the sidebar (sidebarOpen goes false)". Good page green, 10 passed.
+- A first try at the check, without the docked width, was red on the good page (the control did nothing at the probe's width). That was my mistake in the check, fixed before the commit; it is in the run history, not hidden.
+
+R12, probe_gallery_open_folder: no commit. The guard {selected && (} at OutputGallery.tsx (the selected-entry detail panel) is REACHABLE (clicking a tile opens it). Running the mutant against probe_output_gallery, the probe that owns the panel, gives RED by name: "gallery: a selected still is shown by its listed name" (no detail for still.png), plus two more checks; good page green, 13 passed. So the panel was already guarded; the open-folder probe was the wrong place to look. Files: fix_probe_output_gallery_R12_mutant.txt, fix_probe_output_gallery_R12_good.txt. The R1 files keep their own names (fix_probe_output_gallery_good.txt and _mutant.txt are the R1 runs).
+
+Round 2 closed: R1 0bd6a283, R2 7bcc28c8, R3 192e61b1, R8 3c5d6ff4, R11 d91c9200 (probe commits on swarm/ui/f1-round2) and R12 with no commit (already guarded). R4 to R7, R9, R10 were red; R5 replaced the void row.
+
+CORRECTION of my round 1 letter B, row 8 (probe_deck_no_pipeline_ui). I wrote that the bundle fails to build and "no check runs". That is wrong. The run file run_probe_deck_no_pipeline_ui.txt shows the good page ran: 14 PASS lines before the build error. Only the mutant checks did not run, because the probe's own internal mutant anchor sits on the line I mutated (the build fails at that mutant). The NO VERDICT stands for the mutant only. The replacement mutant 13 (InspectorDeck.tsx:1911, disabled={sendDisabled} to disabled={false}) is red in two checks, as in letter C.
+
+Next: Round 3 plan (plan3.md, plan only, no runs until the gate window ends). plan2 gets the same correction.
