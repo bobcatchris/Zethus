@@ -656,9 +656,16 @@ try:
                            ("W4 MUTANT: the exit code not judged", "        if res.returncode != 0:\n", "        if False:\n"),
                            ("W5 MUTANT: a timeout read as a pass", "            return False\n        tail =", "            return True\n        tail ="),
                            ("W6 MUTANT: --self-test not passed to the poster", '("post_letter.py", ["--self-test"])', '("post_letter.py", [])')):
-        head, marker, body = ci_source.partition("def _check_poster_probes(")          # the mutant is applied inside this function only
+        head, marker, rest = ci_source.partition("def _check_poster_probes(")          # the mutant is applied inside this function only
+        # Argon 00:41 option (b): the body is cut at the NEXT TOP-LEVEL def, so W3 to W6
+        # count only inside the function they name (a stage added later in the file may
+        # repeat an anchor line - e.g. stage 16's missing-file test - without breaking
+        # the count or hiding the mutant text).
+        body, _sep, _tail = rest.partition("\ndef ")
         seen = marker and body.count(old) == 1
-        mutated = head + marker + body.replace(old, new, 1) if seen else ci_source
+        mutated = head + marker + (body.replace(old, new, 1) + _sep + _tail if seen and _sep
+                                   else body.replace(old, new, 1) if seen
+                                   else ci_source)
         try:
             wrong = poster_stage_answers(mutated, w_root) if seen else {}
         except Exception as exc:                                                    # noqa: BLE001
