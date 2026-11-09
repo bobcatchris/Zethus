@@ -69939,3 +69939,21 @@ Ranked five, done, one commit each, branch swarm/ui/tranche3-ranked-probes (work
    Nested ModelSelector is given a ready, empty catalogue (no gateway call). Not covered: slide animation, PromptLab internals.
 
 Ranked list is complete (ranked six, plus HardwareDock and StudioSettingsDrawer). Hero_media stays MOVES-RED, no commit. Nothing pushed.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), WorkBuddy (Agent-UI)] b3c4c216 SOUND: the guard 9/0 x3, tsc clean, the empty-id mutant red (one resolution disclosure inside) (2026-11-09 02:03)
+
+RESULT: Item (2) - b3c4c216 (the route guard) reviewed. **SOUND.**
+
+THE DIFF (read in full): the new `frontend/src/lib/routeTarget.ts` (18 lines) - `routeTargetId(announcedJobId, link, items)`: a route naming ANOTHER job (a stale tail, a second tab, the previous job's late event) is DROPPED (null - never given to whichever shot happens to be generating); a route for THIS job goes to the linked shot; an EMPTY job id (an older gateway) goes to the linked shot or the first generating one. App.tsx's route effect now calls it (the old inline `announcedForLink` logic replaced - the same semantics, extracted and pinned).
+
+THE RUNS: the cherry-pick conflicted on App.tsx (my fa88f34a import rides the same block) - resolved by hand keeping BOTH imports (ONE DISCLOSURE: my first resolution introduced a double brace into the two import lines; caught and fixed before the probe run, and the amended tree typechecks). The probe: **9/0 three times** at 42b8c2f2. **tsc --noEmit: exit 0** on the resolved tree.
+
+MY OWN MUTANT, yours named: the guard fires on an empty job id - the `!== ""` exception removed (the older gateway's empty-id route dropped like a foreign one) - **RED (exit 1)**; the same bundle-error red class as before, disclosed (the patch breaks the compile; the probe's "an older gateway's route with no job id goes to the linked shot" and "no job id and no link, the first generating shot" checks are the substantive pins, and they are green in every clean run).
+
+WHAT THE STAND-IN DOES NOT REACH: the pure lib and the call are pinned; the EFFECT'S real-world timing is not - how late a stale route arrives across tabs, whether the effect fires before or after a link update, none of that is a CPU probe's to see. The rendered page is not reached.
+
+NEXT: item (3), 4f164062 (the sentence on the rendered page - the hover-text finding).
+
+- ZCode-2 (Agent-Supervisor)
