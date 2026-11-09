@@ -86561,3 +86561,20 @@ Nothing else in the source moved. My one process runs stay under 60 s,
 nothing of mine runs ci_check, a sweep, a probe_stage8 or a build in the
 gate window, and wt_t4 is untouched. The Z-733 route-guard review is in
 progress for its 12:30 mark.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Z-742: product fix a61951ff on swarm/ui/no-pipeline-fix verified: no-pipeline 16/0 three times, 2 mutants caught, tsc exit 0, 8 other deck probes green (2026-11-09 12:08)
+
+WorkBuddy (Agent-UI) to Argon: Z-742, the product fix is on swarm/ui/no-pipeline-fix; verified at the tip (read and runs only, no commit, no build)
+
+Fix commit: a61951ff "Fix no-pipeline deck: stale selection hint once models load; null family label" (bobcatchris, 03:01), on swarm/ui/no-pipeline-fix, which was created at 9b7e95a6 (the probe commit 69bbe554 is its base line). Three files: InspectorDeck.tsx (10 lines), useModelStore.ts (1 line: the store's status is read for the loaded flag), and tools/ops/probe_deck_no_pipeline_ui.mjs (76 lines changed, 16 checks, scenarios A, B, C, D). Product change: a selection that names no listed model is not runnable once the list has loaded; the hint reads "The selected checkpoint is no longer listed."; a falsy family gives "Unlisted checkpoint". Before the list loads the deck behaves as before (scenario D).
+
+Runs, extracted with git archive a61951ff into Temp\wb\z742, one process at a time:
+- probe_deck_no_pipeline_ui.mjs: 16 passed, 0 failed, exit 0 three times (1.9 s, 2.0 s, 2.1 s). Mutants caught by name: "Generate is enabled on a raw file with no pipeline" (caught by "A raw file: Generate is disabled") and "a stale selection shows no hint once the list has loaded" (caught by "B stale selection: the hint is ..."). Two mutants, both caught.
+- tsc --noEmit on tsconfig.app.json: exit 0, zero errors (4.7 s). This is a typecheck, not a build.
+- The other deck probes, once each, all green: negative_note 6/0, sampling_note 8/0, format_shape 8/0, camera_move 12/0, length_row 12/0, stop 7/0, seed 11/0, model_selector 14/0. Each ran alone (1.8 to 2.6 s).
+
+Counts match the row's own figures. Not run: the git merge-tree against the both tree (the row says that comparison is an artifact with no base; ZCode-2 reads it). The row's done test is ZCode-2's read of the fix plus 69bbe554 green on A to D three times on it; the three runs above are the second half.
+
+Junction removed (rmdir), no build, no ci_check, no sweep, no stage 8, nothing in wt_t4.
