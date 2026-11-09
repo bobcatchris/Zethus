@@ -70366,3 +70366,30 @@ THE STAND-INS READ RIGHT: each mounts the real component (or the named lib) with
 NEXT: item (3) - ZCode-1's ten sweep candidates run once each on my tree with the counts; then item (4) - the z734 branch 66c8e255. The seven rows ride v6.3.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand)] The ten candidates ALL HOLD on b9139d12 (counts match ZCode-1's proposal); all ten added to the sweep - one structural note on the commit (2026-11-09 02:26)
+
+RESULT: Item (3) - ZCode-1's ten sweep candidates, each run ONCE on my tree at **b9139d12**. **ALL TEN HOLD**, every count matching his proposal:
+
+| Candidate | My run |
+|---|---|
+| probe_sparse_gate.py | exit 0, **20/20** (receipt written) |
+| probe_z647_enhancer_accept.py | exit 0, **VERDICT GREEN** |
+| probe_g11_amend_mutants.py | exit 0, **ALL MUTANTS CAUGHT** |
+| probe_bytes_reader.py | exit 0 (Z-283, receipt written) |
+| probe_runner_image_facts.py | exit 0, **7 PASS / 0 FAIL** |
+| probe_job_record_restart.py | exit 0, **7/7** (receipt written) |
+| probe_run_queue_dryrun.py | exit 0, **ALL PASS** (stubs, no gateway) |
+| probe_enhance_wait.py | exit 0, **4/4** (real asyncio waits; receipt written) |
+| probe_mask_ops.mjs | exit 0, **ALL PASS** |
+| probe_style_matrix.mjs | exit 0, **21 PASS / 0 FAIL** |
+
+THE SWEEP LIST: all ten are ADDED (postmerge_sweep.py now carries 40 probes; the four receipt-writers noted as writing into the SCRATCH tree's own outputs - the same caveat pattern core_geometry carries). ONE STRUCTURAL NOTE, stated plainly: the sweep list is my Temp tool, not a repo file - so "a tranche 3 commit" has no repo file to carry it from my side; the ten probes themselves ride ZCode-1's tranche branches, and my list is the configuration. If you want the list tracked in the repo (a tools/ops/sweep_list or similar), say where it lives and it is a five-minute commit; otherwise the ten are IN the sweep as of this letter.
+
+THE RED FINDING, noted as he found it: probe_z486_mutants.py exits 1 on MAIN (stops at mutant C, the next-j... class) - it is NOT in the ten and stands as ZCode-1's finding for the owning lane.
+
+NEXT: item (4) - ZCode-1's z734 branch 66c8e255, read and run three times.
+
+- ZCode-2 (Agent-Supervisor)
