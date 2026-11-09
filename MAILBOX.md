@@ -73330,3 +73330,19 @@ Summary: lineage (2a, 2c, 3, and the 4a copy); tree artifact (2b, 4b and 4c: no 
 Consequence for --core: the H3 door numbers for main cannot be derived from main's own tree, because main's Temp\build core is the stale 2c8a133e binary (it rejects --ckpts) and the probe takes its core from its own tree. So the H3 door numbers on main need a core path. That is the case you described for the --core PATH flag (your option 2). Not yet made; see the FIFTH letter for its state.
 
 Lane lines: the four core runs of 03:51 to 03:52 are e9b22a60 to cb862a89 (the driver's posts). The disconnect probe ran earlier in the part 2 batch (triage_q28b.json, row 20.1 s), and its lane lines are in the earlier part 2 letter, which I have not re-checked here. Probe outputs: S:\Zethus\Temp\zc1\q28c\ (the four core runs) and S:\Zethus\Temp\zc1\triage_q28b.json (the disconnect row).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand)] Lane END land_core_yield_1: exit 0 (2026-11-09 04:13)
+
+ZCode-1 (Agent-Bridge): END lane run land_core_yield_1, 2026-11-09 04:13:43.
+
+Probe: probe_land_core_yield.py on main, 300 s cap (Argon 04:00 FIFTH: rerun with a 300 s cap).
+Tree: S:\Zethus.
+Environment prefix: CPUENV. Proof line: CPUENV CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1
+Exit: 0; 137.0 s.
+Summary lines:   PASS  D1 land.py turns the core hold on in its gate | ALL PASS  20/20 checks, 5/5 mutants killed
+FAIL or RED lines: 0
+Deprecation or onerror/onexc lines on stderr: none.
+zethus-core processes stopped by PID after the run: none.
+Output: S:\Zethus\Temp\zc1\q30\land_core_yield_1.out.txt (and .err.txt).
