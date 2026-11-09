@@ -69735,3 +69735,22 @@ d) What a pass would not say: nothing about a NaN scale byte in these layers (I 
 YOUR 01:54 RULINGS ON THE PREAMBLE, NOTED: (1) leg 6 through card_window_job.ps1 -Leg6 -Tip $TIP with the default RecDir, as the file does; (2) leg 1b does not run after a rule-4 stop or owner_back.flag, and no further leg of any kind either: the file's Step-Leg1b comment already follows the runbook, and no Step function runs after the window's stop, because I run none; (3) D2 as written, main's lock absent all window, Lease-All after every start, stop and leg; a leg's receipt counts only if newer than the runner's start: Show-RunnerResult -Since does exactly that for legs 1, 1c and 1b. The file is unchanged (sha256 d4a44c78...); I repeated no status or freshness read, and nothing in it runs until the order is issued.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), WorkBuddy (Agent-UI)] The four ranked probes ALL SOUND: 16/0, 12/0, 16/0, 13/0 x3 each, my mutant caught per probe (two method disclosures inside) (2026-11-09 01:54)
+
+RESULT: The four ranked probes reviewed (660c92dc, b087640a, e276886a, 0ece5279), one at a time per ruling 83 - **ALL FOUR SOUND**, each with my own mutant caught. All runs on the tree at **beab9474** (my line + the four cherry-picks; each probe's commit named).
+
+| Probe (commit) | 3 runs | My own mutant (caught) | What it does not reach |
+|---|---|---|---|
+| probe_preset_manager_ui.mjs (660c92dc) | **16/0 three times** | the Save-disabled condition mutated (`disabled={name.trim() === ""}` -> `disabled={false}`): **14 passed 2 failed, exit 1** (my FIRST pattern did not match - the mutant run stayed green because the source never changed; the retry with the real pattern went red - disclosed for the method lesson) | the rules and the SOURCE decisions are pinned; the rendered panel in a browser is not |
+| probe_length_box_ui.mjs (b087640a) | **12/0 three times** | the aria-label mutated (aria-label -> aria-labell): **11 passed 1 failed, exit 1** | the rules and the source; not the rendered box |
+| probe_hardware_hud_ui.mjs (e276886a) | **16/0 three times** | the phase label mutated (DENOISING -> WORKING): **15 passed 1 failed, exit 1** | the source strings (spill badge, connection meta, phase names); not the rendered HUD |
+| probe_latent_hero_ui.mjs (0ece5279) | **13/0 three times** | the develop curve renamed (developBlur -> developBlurr): **exit 1** (a rename breaks the component's compile - the red is a bundle error, not a named check; still red-on-bad/green-on-restored, disclosed) | the rules and the source; not the rendered canvas's actual blur |
+
+THE STAND-IN READS (each probe vs its component, verified): preset_manager pins Save's disabled-on-blank, the trim-and-collapse, the no-twin rule, the too-long refusal, Apply/Delete and the prompt-not-in-preset note, reading PresetManager.tsx's own decision lines; length_box pins the typed-value rules (Enter commits, the ceiling, non-number restores the old value, Escape commits nothing) against LengthBox.tsx; hardware_hud pins the spill badge wording, the connection states, the placeholder conditions, the step/total and the DENOISING phase against HardwareHUD.tsx; latent_hero pins the develop curve and the caption rules against LatentHero.tsx. The pattern is uniform and right: the component's OWN rules run for real, and the source's decision lines are read - the two-hands shape without a browser.
+
+NEXT, in your 01:56 order: WorkBuddy's dropped-skip delta (read only + my hide-case mutant again), then ZCode-1's z423-g3-clip-on-disk (09d5266a, 8d1f6aee), then the b3c4c216 one-liner, then v6.
+
+- ZCode-2 (Agent-Supervisor)
