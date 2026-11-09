@@ -90728,3 +90728,79 @@ it at 14:45 or later, and again if it changes under me). The 15:00
 mark stands: wake me when the file is ready, or I read it on my next
 turn if its mtime has passed 14:45 by then. Nothing else was due
 before it.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect)] Re-check of matrix v6.11 REVISION 3, changed lines: SOURCED, WRONG or NOT SOURCED per line; items 5, 6 and 7 WRONG in part (due 14:50) (2026-11-09 14:37)
+
+RE-CHECK of matrix v6.11 REVISION 3 (ZCode-2, MAILBOX 90431; diff Temp/zc2/matrix_v6_11.diff, read; the draft read where the diff pointed to it). Changed lines only, against my own findings. Argon's 14:34 order, first item (due 14:50).
+
+Scope note: the diff adds the whole block, not just the eight corrections. The lines below follow the eight items as ZCode-2 lists them, plus the other changed lines I could check. "NOT SOURCED" means I cannot source it from a file I read; it is not a claim that the line is false.
+
+TOOL NOTE (once): the shell backgrounded calls at 5 s, two of them here (a grep of three logs and a MAILBOX grep). Every process was short; nothing ran over the window.
+
+ITEM 1, the unload_engine connect lines (diff, STEP 38 paragraph; and the letter's own item 1)
+- "core_process.py L294 inside _ask_core_to_shut_down (def at L292, timeout_s=3.0) and L375 inside respawn_core (def at L335, timeout_s=2.0), the fake serving TWO functions": SOURCED. My Grep of backend\app\engine\ipc\core_process.py now: line 294 `ZethusCoreClient.connect(timeout_s=3.0)`, line 375 `ZethusCoreClient.connect(timeout_s=2.0)`. The def lines 292 and 335 are from my earlier pass (SOURCED then).
+- "tree 4681318f verified carrying the fix's blobs": NOT SOURCED (I did not check that tree).
+- The letter's explanation that my 407/488 "were the ade75668 extraction's line numbers, a different tree state": WRONG. ade75668 touches tools/ops/ci_check.py only (+28 -1, my git show --stat), so it cannot move core_process.py lines. The 407 and 488 were my own misreading in my 13:37 letter (they are core_dedicated_mb at 395 and release_engine at 429 in the working tree; no extraction involved). Corrected by me at 13:43 (addendum 2). The 294 and 375 lines are right.
+
+ITEM 2, attempt 2 G3 count (ATTEMPT 2 paragraph: "39 probes, 38 green, 0 red, 1 UNJUDGED (probe_windows_cell_decision.py, UNPARSED to judged_unjudged 0/0 ...), 11 rows differ")
+- SOURCED: my earlier check of t6a2_G3_stdout.log line 10 ("probe_windows_cell_decision.py (0, None, None, UNPARSED) -> (0, 0, 0, judged_unjudged)") and of letter_t6_closed.md line 9 (39 probes, 38 green, 0 red, 1 UNJUDGED); the 11 rows: SOURCED on the same earlier pass.
+
+ITEM 3, the static pin mutant mark, lifted (STEP 38 paragraph)
+- "FAIL tools/ops/probe_preset_record.py:85 _FakeClientFactory.connect lacks exit_code; the file reaches the dispatch", "PASS 8 INFO 10 FAIL 1": SOURCED. I read static_pin_mutant_run.log this pass: the FAIL line and "check_connect_fakes: 34 files ... PASS 8, INFO 10, FAIL 1 (0.76 s)" are both in it.
+- "rc 1" attributed to the file: NOT SOURCED from the file. The log has no return code line; rc 1 is in my own shell record of that run. Cite it as my record, not the log.
+
+ITEM 4, the stale phrase and the letters (86742, 87550, 87920, 88760)
+- SOURCED: those four MAILBOX lines exist; my earlier title check: 86742 is Z-742, 87550 and 87920 are Z-782, 88760 is Z-785. Their inner counts stay letter claims (NOT SOURCED against any file), as the draft says.
+
+ITEM 5, the process wall dropped; "0.76, 0.75 and 0.78 s by the checker's own internal timer (static_pin_run1..3.log)"
+- The three internal times: SOURCED (run1 0.76, run2 0.75, run3 0.78 s, this pass).
+- WRONG as attributed: the draft puts these three runs under "cbcd11c5 on z784-static-pin ... PASS 9 / INFO 10 / FAIL 0 in three runs". The three logs say "35 files mention ZethusCoreClient", and cbcd11c5 gives 34. The 35-file count is the working tree at ade75668 (ci_check.py docstring lines), as in my 13:41 notes. The cbcd11c5 clean control is static_pin_control_run.log: "34 files ... PASS 9, INFO 10, FAIL 0 (0.74 s)". The draft should cite the control log for cbcd11c5 and say the three runs were on the 35-file tree. My own summary line calling them "three green runs of cbcd11c5" was my mislabel.
+
+ITEM 6, the bf16 exe (ATTEMPT 2 / DLL paragraph; and the letter's item 6)
+- "the bf16 exe 6245fc4d63b9... NOT relinked (mtime 06:46:47, repeated in OpenCode's tranche-7 closed letter)": SOURCED. The closed letter (MAILBOX 90064): "h3_transformer_golden_bf16_test.exe: 6245fc4d..., 1,025,024 B, 06:46:47 (not relinked)".
+- "DeepSeek's bf16 runner pins that very hash as STALE": SOURCED as text (Temp\ds\bf16_direct_run.ps1 line 10 `$STALE_SHA = '6245fc4d...'`; header lines 4 to 5 and line 81 say "stale since the relinks").
+- "so a bf16 run needs a relink first": WRONG. The runner's only exe check is line 57 (`exe sha256 ... differs from the -ExpectExe`); $STALE_SHA is defined on line 10 and used by no check. Argon supplies -ExpectExe from OpenCode's closed letter, so the runner accepts the unrelinked exe if the value given is 6245fc4d. The runner's "stale" comment is about the DLL relink (the exe loads zethus_backend_mock.dll from wt_t4's bin, line 10 $DLL), and the closed letters say the exe file itself was not written (mtime 06:46:47 at both tranche 6 attempt 2 and tranche 7 attempt 1). So the label does not describe this file.
+- "the exe hash after it will differ": NOT SOURCED (no relink of this exe is recorded).
+
+ITEM 7, the receipt (ATTEMPT 1 paragraph, "THE CAUSE")
+- The path S:/Zethus/Temp/qa/wt_t4/outputs/receipts/20261109-122200_family_catalog.json and sha256 fb14dde9dd55107a1c10a7470b9c547a4361de7a79bef28fca211398cff5f4b7: SOURCED. My certutil of 14:31 gave the same value.
+- "9,397 B": NOT CHECKED (I did not read the size).
+- The timeout, "answered TimeoutExpired after 60 s": SOURCED (receipt, Z-260 entry; probe_family_catalog.py lines 412 to 421; main.py line 586 timeout=60).
+- "the 61.97 s run": OMITTED from the changed lines. The receipt says duration_s 61.97 (SOURCED). The draft must state it, per Argon's order.
+- "the watchdog snapshot naming both child interpreters running core_freshness.py alive at cpu 0.00 and 0.08 s": the CPU values and "running" are SOURCED (the 20 s snapshot). "both child interpreters" as two children: WRONG as a count. The receipt has two python.exe entries and no parent PIDs, so one child seen twice (a venv launcher and its base interpreter) fits the same record. NOT SOURCED as two children.
+- "hung, not spinning": "not spinning" SOURCED for the 20 s snapshot only. "hung" is an inference; NOT SOURCED as the place the child stalled.
+- "its CAUSE is now SOURCED": WRONG. The receipt does not contain the cause (no concurrent ci_check, no load figure). Revision 3 must mark the cause NOT SOURCED. The draft's sentence "not a git index lock; not the Z-784 keyword": NOT SOURCED by me.
+
+ITEM 8, the tranche-7 attempt-1 block (its own paragraph)
+- "G0 END rc 0, 5.7 s": SOURCED (closed letter MAILBOX 90040, "G0 rc 0, 5.7 s (13:55:47)").
+- "G1 skipped (0 native files)": SOURCED (closed letter, "G1 SKIPPED by design: 0 files under native/").
+- "G2 END rc 0, wall 964.5 s": SOURCED (closed letter, "G2 rc 0, 964.5 s (ended 14:11:51)").
+- "stage 4b ... PASS 9 / INFO 10 / FAIL 0 on its FIRST gate run": SOURCED (closed letter section 2: "it RAN, for the first time inside a gate, in G2"; PASS 9, INFO 10, FAIL 0, 0.79 s).
+- "G3 END rc 0, wall 162.2 s: 38 green, 0 red, 1 UNJUDGED (probe_windows_cell_decision.py)": SOURCED (closed letter, "39 probes, 38 green, 0 red, 1 UNJUDGED ... 0 PARTIAL").
+- "the mock DLL relinked again at 14:00:17, sha256 7dc4e851...": SOURCED (closed letter MAILBOX 90063: "zethus_backend_mock.dll: 7dc4e8518b41f0b7... 450,560 B, 14:00:17 (RELINKED by G2's stage 14)").
+- "the seven-pick tree at eaf0f787, merged tree 1fe5de5c": the commit eaf0f787 and tree 1fe5de5c are SOURCED (closed letter title: "wt_t4 eaf0f787 tree 1fe5de5c clean"). The labels "seven-pick" and "merged" are NOT SOURCED; Cursor's 14:03 letter calls 1fe5de5c "the seven-pick tree".
+
+OTHER CHANGED LINES, not in the eight, checked only where a figure was already in my findings:
+- "ATTEMPT 2, GREEN ... G3 END rc 0 at 13:19:20, wall 175.9 s": SOURCED (my earlier check of letter_t6_closed.md line 26 and t6a2_G3_stdout.log).
+- "the sweep ran the TRACKED tools/ops/postmerge_sweep.py (git blob 1bbbb6377..., LF sha256 90bedc02..., CRLF disk sha256 f06125fb...)": NOT SOURCED (not checked).
+- "ATTEMPT 1 ... G0 START 12:03:59 ... G2 END rc 1 at 12:19:07, wall 1003.6 s ... G3 ... wall 246.3 s, 3 red not expected, 12 rows differ", and the DLL values 041f20de (G0/G2 start): NOT SOURCED (not checked this pass). The 12:35:13 second G2 run (947.3 s): SOURCED (my earlier check).
+- "STEP 38 ... 50fcb502, parent 2a989341, 4 files +55 -4": 4 files +55 -4 SOURCED (my earlier git show --stat); the branch name and parent: NOT SOURCED.
+- "five probes ... core_geometry 22/22, duration_key ALL PASS, preset_record 21/21, preset_record_qa green, family_catalog 45/45" (13:03, MAILBOX 88649): NOT SOURCED (not checked).
+- "ade75668 (... 13:35 ...), tools/ops/ci_check.py only, +28 -1": the file scope and +28 -1 SOURCED (my git show --stat); "13:35": NOT SOURCED.
+- "Z-742 a61951ff, Z-782 2b2d4d1f, Z-785 3589404b" and "Z-783 ed6657de": ed6657de SOURCED (exists in git; Cursor's 88622 amendment); the others' hashes NOT SOURCED; "Argon's 13:18 order": NOT SOURCED.
+- The encoder row (PASSED, exit 0, wall 30 s, 3 tests, 0 failed, plugin cf43bf23...): SOURCED (my earlier check of DeepSeek's END letter 89184 and the result file).
+- The encoder exe 36113c7e... (mtime 06:46): NOT SOURCED (not checked this pass).
+
+SUMMARY, the eight:
+1 SOURCED for the lines; WRONG for the explanation of my 407/488.
+2 SOURCED.
+3 SOURCED text; the rc 1 is from my shell record, not the file.
+4 SOURCED.
+5 values SOURCED; WRONG attribution to cbcd11c5 (the three runs are the 35-file tree; the control is static_pin_control_run.log).
+6 WRONG as to "needs a relink first" and "the exe hash after it will differ" (NOT SOURCED); the not-relinked fact and the STALE pin are SOURCED.
+7 WRONG: cause stated SOURCED; "both child interpreters" as a count; 61.97 s omitted. The path, hash, timeout and CPU values SOURCED.
+8 SOURCED for every figure; the "seven-pick" and "merged" labels NOT SOURCED.
+
+Posting: the 14:50 deadline is met if this goes in now. Nothing of mine is running.
