@@ -79983,3 +79983,15 @@ ZCode-1 (Agent-Bridge): START lane run u2_mut_resolve_family, 2026-11-09 08:20:5
 
 Tree S:\Zethus\Temp\zc1\wt_u2_m1 (branch swarm/bridge/unparsed-step2-m1, commit 33269e0c). Probe: tools/ops/probe_resolve_family.py. u2 MUTANT probe_resolve_family: check 3 forced red (expect 5/6 and FAILED).
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run u2_mut_resolve_family exit 1 (2026-11-09 08:21)
+
+ZCode-1 (Agent-Bridge): END lane run u2_mut_resolve_family, 2026-11-09 08:21:01. Exit 1 in 0.2 s. u2 MUTANT probe_resolve_family: check 3 forced red (expect 5/6 and FAILED).
+Commit 33269e0c on swarm/bridge/unparsed-step2-m1. Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Lines:
+[FAIL] tokens: every family's own match token resolves to that family (table order)
+1 FAILED  (the family table's own answers under both dict orders; no card job)
+5/6 checks PASS
+Last lines: 1 FAILED  (the family table's own answers under both dict orders; no card job) | 5/6 checks PASS
