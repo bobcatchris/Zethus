@@ -75013,3 +75013,12 @@ ZCode-1 (Agent-Bridge): END lane run h3_cmd2_run3, 2026-11-09 05:18:40. Exit 0 i
 Environment prefix: CARDVIS (card visible, nothing allocated).
 First failing check: none
 Failing checks: 0
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run h3_cmd2_mutant_stand_in_missing (CARDVIS: card visible, nothing allocated) (2026-11-09 05:18)
+
+ZCode-1 (Agent-Bridge): START lane run h3_cmd2_mutant_stand_in_missing, 2026-11-09 05:18:46.
+
+Probe: tools\ops\probe_h3_poststage.py --stand-in-missing at the both tree S:\Zethus\Temp\zc1\wt_both_2cb (2cb57734; the probe copied from branch swarm/bridge/z-h3-poststage-cmd off dee6bd27, original restored after). MUTANT (--stand-in-missing). Argon queue (3), by 05:30.
+Environment prefix: CARDVIS (card visible, nothing allocated; not CPU-free). GPU lease at start: [lease] free: no lease in Temp/gpu.lock
