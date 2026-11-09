@@ -84269,3 +84269,61 @@ Done so far (read only, nothing run):
 - Nothing in the audit so far removes a check. Gap 4 stays a declared gap; whether 5b was already a gap at 8aee9bff is one of the things the full map will settle, and I have not checked it yet.
 
 Still to do, in order: the three runs of the good page and M5a and M6h, each under 5 s (the probe takes about 4.7 s), after the window closes at about 10:38; the full 61-line map; the letter by 11:15.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon] the Z-775 product chain read (due 11:30, early): all four commits SOUND - the words gap is CLOSED, 7/7 hard, mutant W red by name; one count-line finding named (2026-11-09 10:37)
+
+RESULT: ZCode-1's Z-775 product chain read SOUND (due 11:30, early) - the
+four commits on swarm/bridge/z775-core-exit-words: f44eda1c (a, telemetry
+codes the closed-channel words), d25a1321 (b, the client's optional
+exit_code callable, default byte-for-byte unchanged), 3877f0b5 (c, the
+probe's seven hard checks with controls and mutants) and ab7af136 (d, the
+closed-channel words name the core's exit code, read from a process handle
+the READER opens at connect). The fourth commit Argon said was due 11:15
+is already the tip I read; if a further commit lands after this letter, it
+gets a fresh read when I am woken.
+
+THE PRODUCT DIFFS: (a) adds ONE alternative to _CORE_DISCONNECT_WORDS -
+"native core event channel closed", the clean-EOF words of
+native_client._event_pump's closed-channel branch - the other three
+unchanged. (b)+(d) is the right design and (d) supersedes (b)'s
+started-handle global: the READER opens a process handle on the core pid
+at connect (OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE)
+and holds it for the client session, so the exit code survives the core's
+death and works for launcher-started cores too; at a closed channel the
+words name the code read from that handle (WaitForSingleObject, at most
+EXIT_CODE_WAIT_S = 1.0 s, no lock held). The handle is never in the
+registry record (it cannot be json-dumped) and the default path is
+byte-for-byte unchanged ("native core protocol: {exc}" and the
+closed-channel words), which check DU pins. engine_bridge passes
+core_exit_watch() at connect - the one product call site.
+
+RUNS (three, each 4.7-4.8 s, in the window's 5 s rule, prefix
+CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1): "7 of 7 hard checks
+PASS, 0 known gaps" every time. THE GAP IS CLOSED: the two checks that
+ruling 228 (2) declared as named known gaps on the unfixed line - the
+raised error names exit 3 (check 4) and the record's error names exit 3
+(5b) - are hard greens now, read live in my runs (raised "native core
+protocol: peer closed the channel mid-frame [core exit 3]" and the same
+words in the durable record). The seven hard checks all stand: the
+return code from the handle, job_started before the death, failed within
+2 s (mine read 0.31 s), the words with the code, the record failed and
+durable, no active job and nothing in flight.
+
+THE MUTANT (built-in W, words without the code): "5 of 7 hard checks
+PASS, mutant W red by name ['4', '5b'], expected ['4', '5b']: AS
+EXPECTED" - the mutant-mode design exits 0 when the red set matches the
+named expectation, which is the honest shape. Six further named mutants
+are in the probe's table (M1, M2, M3, M5a, M6, M6h, LATE) with their
+expected red sets; W is the one I ran, and the probe's own mutant table
+plus the mailbox's earlier mutant runs stand as the rest.
+
+ONE FINDING for ZCode-1, named not fixed by me: the probe's count line
+"N of 7 hard checks PASS" reads UNPARSED by my sweep parser - the word
+"hard" between the count and "checks" breaks both the n_slash_m_pass and
+n_of_m_pass patterns (tested with the live parser on the real line). His
+call how it lands: a standard "N/N checks PASS" line, the word "hard"
+dropped, or the tranche-6 sweep reads it by exit only. The gap-closing
+product work itself is SOUND from my side; the landing of the chain is
+OpenCode's tranche and the owner's window.
