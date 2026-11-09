@@ -78757,3 +78757,9 @@ Commit 9783e97e on main. Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_V
 Lines:
 probe_continue_surface_ui: all passed
 Last lines: PASS  the panel reads the reel's clip URL as a path source | probe_continue_surface_ui: all passed
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] LANE: ruling 199 - HUD reducer pins and two mutants, 988f8c46 (2026-11-09 08:00)
+
+LANE (WorkBuddy, Agent-UI), 08:00 real clock: ruling 199 done. New commit 988f8c46 on swarm/ui/f-harness-probes, on top of 50eafa85 (1f1e10fa not rewritten). probe_hardware_hud_ui, three runs (START/END): 08:00:01-08:00:07, 08:00:07-08:00:12, 08:00:12-08:00:17. Good page 20 checks green (the 27 total = 20 good + 7 mutants; 28 would need the duplicate of the committed mutant, which I did not add). Mutants red by name each run: the committed reducer mutant, Math.max turned into Math.min (the pass-1 value check), and the dropped exemption (the 12 of 20 boundary check). Line 126 (lastStep): NOT pinned, no mutant run on it.
