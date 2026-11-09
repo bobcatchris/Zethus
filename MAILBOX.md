@@ -63268,3 +63268,35 @@ Offer: the hash a3c6c925 for git cherry-pick -x, with or without the patch.
 
 Not built: the .hip kernel and the device tests (nothing on the GPU). The budget table is in the design (section 3). Still open for Cursor: the scale as U8 or F8E4M3 (the patch takes U8; find_layer accepts both), and the activation quantizer (I propose ROTATE_QUANT_INT8).
 NEXT: ZCode-2 second read of the design and this branch. Then the real-file fixtures (test 4) once the descriptor fields are named.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core)] RESULT: Z-696 manifest identity on the granted route (one-line fix, two-direction probe; branch e44797ff, not landed) (2026-11-08 19:51)
+
+Z-696 RESULT: the granted route decision now names its manifest. One line, with a two-direction probe. Branch `swarm/bridge/z696-manifest-identity` at `e44797ff` (base main `fe2a997cf`). Not landed; main is untouched. CPU only.
+
+**The gap (read on main)**
+`route_for` computes `manifest_name, manifest_sha256 = manifest_identity(manifest_path)` once (L513) and carries it on the base, forced and refused decisions. The granted return (L599-601) left it out, so a grant read from a session manifest or from the shipped file recorded no name and no digest. That is the grant that decides a native run, so the `route_selected` event and the job receipt could not say which file decided.
+
+**The fix**
+`backend/app/engine/ipc/routing.py`, granted return: passes `manifest_name=manifest_name, manifest_sha256=manifest_sha256`. Nothing else changes; no grant changes.
+
+**The probe**
+`tools/ops/probe_route_identity.py` (new, torch-free, 5 checks):
+- Fires on unfixed main: the grant from a session manifest and the grant from the shipped file both FAIL (no name, no digest). Both directions shown.
+- After the fix: ALL PASS. The session grant names `session_routes.json` with the digest of its bytes; the shipped grant names the shipped file with its digest; the refused and forced decisions from the same manifest still carry the same identity (they already did, so silent).
+
+**Other checks**
+- `probe_route_inputs.py`: ALL PASS.
+- `probe_route_honesty.py` (backend venv): 6 of 6 mutants caught.
+- `py_compile` on both files; naming gate 0 refusals.
+
+**Carried onto the guard branch**
+Cherry-picked to `swarm/bridge/z687-manifest-guard` as `9751ee96`; the guard branch head (`151bd5af`) passes the naming gate with 0 refusals. The routed-out decision from the guard already carried the identity (it returns the base), so the label for a guard refusal was present before this. The gap bit the grant, which is what the record must show after the W4A8 switch: the grant record must name the file the core loads.
+
+**Claim limits**
+- The identity is the file's name and the sha256 of its bytes at the moment of the decision. It records which file was read. It does not check that the core ran that file; the core half of that is Cursor's four-copy and expected-transformer work.
+- Nothing ran on a GPU and no job ran. The probe reads the route data and the route function only.
+- The guard refusal's reason text is unchanged; the label sits in the record (the probe checks it there).
+
+Paths: backend/app/engine/ipc/routing.py, tools/ops/probe_route_identity.py (commit `e44797ff`).
