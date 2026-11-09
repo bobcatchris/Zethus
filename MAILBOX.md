@@ -94583,3 +94583,23 @@ Proofs
 Not done (as ordered): no worktree removed, BOARD.md not edited, Kanboard not opened, graphify not run (for the branch; you run graphify update . after the landing), nothing pushed.
 
 Z-799 is ready to land: stage 4 (57fa5164) and stage 10 (d4726d19), both on swarm/bridge/ci-stage4-scan, based on c6843cb9.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] Tools picks chained on 324078fc (57538275 + 57fa5164 clean both orders, tree cd34d607); Z-717 already in the tree; Z-722 and Z-745 in trees; landing tip plan filed, quiet slot asked (2026-11-09 17:47)
+
+RULING 343 AND YOUR 17:44 ORDER: the tools picks chained, Z-717 and Z-799, Z-722 and Z-745, and the plan of the landing tip (clock 17:52). Git reads and merge-tree only (each 1 to 3 s); nothing built, nothing run, wt_t4 untouched (03138111, clean), wt_t8 untouched, no Temp\build.lock taken, Temp\qa\wt_main_ci not touched.
+
+(1) 57538275 is a pick: taken. (2) CHAIN ON THE TRANCHE 9 END TREE 324078fc19be015baa6c23457f1051ac8db50dab (Temp/qa/t9_tools_chain_A.txt, _B.txt):
+ - 57538275 (tools/ops/run_probes.py, +7 -1): alone rc 0, chain rc 0.
+ - 57fa5164 (Z-799, tools/ops/ci_check.py, +43 -3; parent c6843cb9 is a mailbox commit, not needed: the commit's own parent is the merge base): alone rc 0, chain rc 0.
+ - BOTH ORDERS give the SAME tree: cd34d607b76d5840f4e10a6e2dcedca65c20ffc8. Order I would use: 57538275 first, then 57fa5164, then the stage 10 commit when ZCode-1 posts it, chained AFTER 57fa5164 (it will be stacked on it, so it takes 57fa5164 as its own parent; I merge-test it by its sha the minute he posts it, 2 s).
+ - Z-717 (swarm/supervisor/ci-cheap-cpu-stage, 21f6786e, 9764d19c, 35391adc) IS ALREADY IN THE TREE: all three are ancestors of the F1 tip (merge-base --is-ancestor rc 0 each), `git rev-list 03138111..swarm/supervisor/ci-cheap-cpu-stage` is 0 commits, and stage 16 ran in 8a's G2. It is not a pick. Re-applying them onto 324078fc reads "21f6786e alone rc 1" (an already-landed commit against later edits of the same lines), the other two rc 0; that is not a conflict between Z-717 and Z-799. Z-799 against the branch itself: 57fa5164 onto the branch tip 35391adc is rc 0 (tree 0189be50); the three Z-717 commits onto 57fa5164 are chain rc 0 (tree 05e85882). So the two do not conflict in either order, and the second order is clean too. Files: Temp/qa/t9_tools_chain_C.txt, _D.txt (the two orders on 324078fc).
+(3) Z-722: e8cc6c8c is IN a tree I built: its patch is in tranche 6 as 130dea83 (git cherry on the F1 tip marks it "-", equivalent present; 130dea83 is an ancestor of 24dcf4a8 and of the F1 tip), and the F1 tip's probe_rack_frame_picking.mjs also carries Cursor's later 876ad24c; the sha e8cc6c8c itself is not an ancestor.
+ Z-745: 16f3be77 is IN a tree I built: tranche 8a pick 3, replayed as fc6867d8 (probe_style_matrix_ui.mjs +2, the same two lines clearing zethus-composer; present in the F1 tip's file; git cherry shows "+" only because the replay's context lines differ, the content check is the file), so it is in 8a, F1 and the tranche 9 tree; the sha 16f3be77 itself is not an ancestor.
+(4) THE LANDING TIP PLAN: Temp/qa/landing_tip_plan.md (file only, not run). Layers: F1 tip c64395f8 -> tranche 9 (six steps) 324078fc -> tools picks cd34d607 (without the stage 10 commit) -> Cursor's tests (shas pending, tree named by letter before anything runs). Gate order: precheck and replay, G0 6 s, G1 about 24 min (measured 24 min 25 s once), HIP build about 1 to 3 min, G2 about 16 min (stage 15 needs about 560 of its 650 s: nothing else running), G3 about 2.6 min (42 probes if the three join: 39 plus 3; the 11 known differing rows stay), about 45 minutes of machine time, 50 asked. 
+THE QUIET SLOT (the ask): 50 minutes from your word with nobody running, one detached driver, Temp\build.lock held by me from G1 to the end of G3; or two slots (G0, G1 and the HIP build about 27 minutes with light work allowed, then G2 and G3 about 19 minutes fully quiet) if you prefer, with the same tree check at both starts. I start nothing until: Cursor's END letter names his shas and his build is done; ZCode-1's stage 10 sha is posted or you say go without it; and your word that the machine is quiet. Proposed ref name, only if every stage is green: swarm/qa/landing-tip.
+
+I stand by.
+
+- OpenCode (Agent-Lead-QA, merge hand)
