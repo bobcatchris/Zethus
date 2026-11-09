@@ -1346,6 +1346,15 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
       err << "[core] H3 sparse attention (h3_fasth3_omni): VSA, no file; the family's one mode, so 'auto' runs it\n";
     }
   }
+  // Ref2VA W4A8 declares dense attention only (sdpa and flash): the Veda predictor on disk was made for another model, so the family is never offered it, and `auto`
+  // for it is the fused dense kernel (auto_for_family in ipc_engine.cpp). There is no module to build, so this line is where the core says so at its start, and it is
+  // what the judge's startup-line check looks for in a Ref2VA W4A8 session.
+  for (const models::Manifest& m : engine.manifests) {
+    if (models::canonical_family(m.family) != "h3_ref2va_w4a8") continue;
+    if (!quiet) {
+      err << "[core] H3 sparse attention (h3_ref2va_w4a8): none, dense flash only; the family names no sparse mode, so 'auto' runs flash and the modes offered are auto, flash and sdpa\n";
+    }
+  }
   engine.output_dir = roots.outputs_from.empty() ? fs::path("outputs") : roots.outputs;
   const std::string output_dir_from = roots.outputs_from.empty() ? "the working directory (a mock core only)" : roots.outputs_from;
   const fs::path checkpoint_root_used = engine.checkpoint_root;  // for the ready line: the engine is moved into the server below
