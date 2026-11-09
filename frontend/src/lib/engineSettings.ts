@@ -289,6 +289,8 @@ export const ATTENTION_FAMILY_AUTO: Readonly<Record<string, string>> = {
   h3_fasth3_omni: "vsa",
   h3_fl2va_w4a8: "veda",
   h3_fasth3_omni_w4a8: "vsa",
+  // no predictor file, so its own automatic attention is dense flash (named here, or Auto would read as the platform's word)
+  h3_ref2va_w4a8: "flash",
 };
 
 /** The backend the worker would pick for a family on this machine, as `config.attention_for` does. */

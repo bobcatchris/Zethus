@@ -122,7 +122,10 @@ ATTENTION_LABELS = {
     "sage": "Sage - quantized attention (needs its own runtime)",
     "sdpa": "SDPA - PyTorch's portable fallback",
 }
-ATTENTION_FAMILY_AUTO = {"h3_eros": "veda", "h3_fl2va": "veda", "h3_fasth3_omni": "vsa", "h3_fl2va_w4a8": "veda", "h3_fasth3_omni_w4a8": "vsa"}
+# Ref2VA W4A8 has no predictor file, so its own automatic attention is dense flash. It must be NAMED here: a family with no entry resolves to the worker's platform word, which
+# is "sdpa" on a card whose worker torch has no fused kernel (the 5070 Ti), and that word goes on the wire as it is (wire_attention_mode keeps a declared dense mode), so the
+# core ran its SDPA path (a 243 frame job read 14.7 GB when the guard stopped it, against FL2VA W4A8's 12.9 GB at that length) instead of the flash kernel its own 'auto' picks for the family.
+ATTENTION_FAMILY_AUTO = {"h3_eros": "veda", "h3_fl2va": "veda", "h3_fasth3_omni": "vsa", "h3_fl2va_w4a8": "veda", "h3_fasth3_omni_w4a8": "vsa", "h3_ref2va_w4a8": "flash"}
 # The modes each family's manifest DECLARES (``attention_modes`` in native/manifests/<family>.json).
 # The core's H3 validator refuses an explicit mode outside the family's own list, by name
 # (``ipc_engine.cpp:558-566``), so the hybrid path must never hand it one. Z-290: the Studio offers

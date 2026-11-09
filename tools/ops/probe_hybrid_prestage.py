@@ -1823,9 +1823,25 @@ def section_w4a8_families() -> None:
           "h3_ref2va_w4a8" in eb.H3_HYBRID_STAGE_FAMILIES and "h3_ref2va" not in eb.H3_HYBRID_STAGE_FAMILIES
           and "h3_ref2va_w4a8" in eb.H3_CORE_TEXT_FAMILIES and "h3_ref2va" not in eb.H3_CORE_TEXT_FAMILIES)
     check("Ref2VA W4A8 declares the two dense modes and has no sparse default; a pick of veda or vsa rides as auto, and the core's auto for it is dense",
-          tuple(config.ATTENTION_FAMILY_MODES["h3_ref2va_w4a8"]) == ("sdpa", "flash") and "h3_ref2va_w4a8" not in config.ATTENTION_FAMILY_AUTO
+          tuple(config.ATTENTION_FAMILY_MODES["h3_ref2va_w4a8"]) == ("sdpa", "flash")
           and h3_hybrid.wire_attention_mode("h3_ref2va_w4a8", "veda") == "auto" and h3_hybrid.wire_attention_mode("h3_ref2va_w4a8", "vsa") == "auto"
           and h3_hybrid.wire_attention_mode("h3_ref2va_w4a8", "flash") == "flash" and h3_hybrid.wire_attention_mode("h3_ref2va_w4a8", "sdpa") == "sdpa")
+    # the Studio on automatic must put the family's own mode on the wire, whatever the worker's platform word is: the first judged session of this family sent 'sdpa' (the 5070 Ti worker's
+    # platform word) because the family had no entry, and the core ran its SDPA path
+    saved_platform, saved_studio = config._PLATFORM_ATTENTION, config._ATTENTION
+    try:
+        config.set_attention_mode("auto")
+        wired = {}
+        for platform in ("sdpa", "flash"):
+            config.set_platform_attention(platform)
+            wired[platform] = h3_hybrid.wire_attention_mode("h3_ref2va_w4a8", config.attention_for("h3_ref2va_w4a8"))
+        automatic = config.ATTENTION_FAMILY_AUTO.get("h3_ref2va_w4a8")
+    finally:
+        config._PLATFORM_ATTENTION, config._ATTENTION = saved_platform, saved_studio
+    check("Ref2VA W4A8 on the Studio's automatic puts flash on the wire on a card whose worker has no fused kernel and on one that has (the family's own mode is named, not the platform's)",
+          automatic == "flash" and wired == {"sdpa": "flash", "flash": "flash"}, f"automatic={automatic!r} wired={wired!r}")
+    check("the Studio's Auto chip for Ref2VA W4A8 reads flash, and an explicit SDPA pick still rides as sdpa",
+          config.attention_ran("h3_ref2va_w4a8") == "flash" and h3_hybrid.wire_attention_mode("h3_ref2va_w4a8", "sdpa") == "sdpa")
     check("each W4A8 family has the attention of its int8 twin",
           config.ATTENTION_FAMILY_AUTO["h3_fl2va_w4a8"] == config.ATTENTION_FAMILY_AUTO["h3_fl2va"]
           and config.ATTENTION_FAMILY_AUTO["h3_fasth3_omni_w4a8"] == config.ATTENTION_FAMILY_AUTO["h3_fasth3_omni"]
