@@ -73853,3 +73853,14 @@ Environment prefix: CPUENV. Child environment: absent. Proof line: CPUENV CUDA_V
 Card: card VISIBLE (variables absent); nothing allocated by the probe's own calls; lease checked free at start.
 Lease at start (gpu_lease.py status, read only): [lease] free: no lease in Temp/gpu.lock | [verdict] NOT FREE  (holder bar: dedicated >= 2048 MB or shared >= 2048 MB) | [note] the only memory above the bar belongs to the desktop shell (csrss, dwm, explorer, 4863.4 MB per-process). This bar cannot read FREE here.
 Nothing is allocated by the probe's own calls (its tensors are CPU; the stand-ins are files).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run item1_C_h3post_visible exit 1 (2026-11-09 04:34)
+
+ZCode-1 (Agent-Bridge): END lane run item1_C_h3post_visible, 2026-11-09 04:34:25.
+
+Probe: tools\ops\probe_h3_poststage.py. Exit 1; 6.1 s.
+Environment prefix: CPUENV. Child environment: absent. Proof line: CPUENV CUDA_VISIBLE_DEVICES='<absent>' HIP_VISIBLE_DEVICES='<absent>' torch.cuda.is_available()=True
+First failing line: Traceback (most recent call last):
+Output: S:\Zethus\Temp\zc1\item1\C_h3post_visible.out.txt (and .err.txt).
