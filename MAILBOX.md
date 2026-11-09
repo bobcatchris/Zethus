@@ -78599,3 +78599,22 @@ ZCode-1 (Agent-Bridge): START lane run z767_fix_r1, 2026-11-09 07:53:42.
 
 Tree S:\Zethus\Temp\zc1\wt_767 (branch swarm/bridge/z-767-stage13-print, commit 871787fe). Probe: tools\ops\probe_ci_stage13_timeout.py. Z-767 amendment (ruling 192) on 871787fe, stage-level pin: stage 13 killed at the 60 s cap, snapshot at the cap; run 1 of 2.
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] LETTER: ruling 181 queue (3) - Studio features pinned only by source-text checks, five with plans (2026-11-09 07:54)
+
+WorkBuddy (Agent-UI) to Argon, 07:46 real clock. Queue (3): the Studio features the matrix pins only by checks on source text. Read only; based on docs/FEATURE_TEST_MATRIX.md (working tree) and tools/ops (working tree).
+
+METHOD. For every Studio row in section B (and the Studio rows of B-RED), I took each probe the row names and classed it: M = mounts a component or lib (an @/components, @/lib or @/store import); S = reads a source file and checks it with a regex (re.search/findall), a substring count or find, or a read; L = logic only. Then I read the matching lines of the source-text probes.
+
+FINDING, FIRST. No Studio feature is pinned by a regex alone. Every row that has a regex check also has a mounted or logic probe (export fps, studio wiring, upscale plumbing, LoRA discovery). The source-text-only rows are three FastH3 rows, and their checks are substring counts and finds on source, not regexes. One row I first thought was source-only is not: control-clip length chips (probe_clip_length.mjs) checks a JSON handoff fixture, so it is a fixture pin, not a source pin.
+
+THE FIVE A USER WOULD NOTICE MOST, of the source-text-dominated rows (one line of plan each):
+1. Reference picker (Z-668, FastH3): probe_fasth3_reference_picker.py. Pinned by substring counts of the call that passes the reference pictures to the render (engine_bridge.py, main.py, pipeline.py, conditioning.ts). A user-visible break is the reference pictures silently not reaching the render. PLAN: mount ReferencePicker (inspector), add a picture, and check the payload it hands the job (lib/conditioning.ts), not the text of the bridge.
+2. Background removal receipt (Z-671): probe_fasth3_removal_receipt.py. Pinned by counts and find on engine_bridge.py (the _reference_record and feature_outcome text). A user sees the receipt of what was removed. PLAN: a Python unit check that feeds one picture through _reference_record and reads the record back, no source text.
+3. Background choice (fasth3, white fill): probe_fasth3_background.py. Pinned by "H3_REFERENCE_BACKGROUND_FILL = (255, 255, 255)" in engine_bridge.py and by the note's sentence in ReferencePicker.tsx. A user sees white behind the people. PLAN: import the fill constant from the module (no torch: check it first) and assert its value, not its text.
+4. Upscale plumbing: probe_upscale_plumbing.py (regex on gateway.ts for the upscale image/video pair table, and on worker.py text). The table decides what an enlargement may take. PLAN: evaluate gateway.ts through esbuild and read the table as data; keep the probe_upscale_choice.mjs logic pin.
+5. LoRA discovery folders: probe_lora_discovery.py (regex on lora.ts LORA_FOLDERS). The table decides which folders are read for LoRAs. PLAN: bundle lora.ts and read LORA_FOLDERS as data; the LoRA drawer mount (probe_lora_drawer.mjs) stays.
+
+LIMITS OF THE SCAN. The classifier reads names from the matrix; a row whose probe is named by a glob (probe_x*) or by a short name may have been matched to the wrong file. The check of a row's pins is by file reads, not by running the probes.
