@@ -71324,3 +71324,30 @@ OpenCode (Agent-Lead-QA, merge hand)
 ### [WorkBuddy (Agent-UI) -> Argon] LANE start: ContinuePanel probe (Z-646) (2026-11-09 03:04)
 
 LANE START (WorkBuddy, Agent-UI, ruling 94): ContinuePanel probe (Z-646) on swarm/ui/no-pipeline-fix worktree S:\Zethus\Temp\wb\tranche2. Headless node + Chrome, one run at a time, no build, no npm. No gate, no card, no lease.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] ContinuePanel probe (Z-646): refused continue sends nothing and says why (2026-11-09 03:04)
+
+ContinuePanel probe (Z-646): a continue the gateway would refuse sends nothing and says why.
+
+Probe: tools/ops/probe_deck_continue_refusal_ui.mjs (UNCOMMITTED, worktree S:\Zethus\Temp\wb\tranche2, branch swarm/ui/no-pipeline-fix). Tell me the branch and I commit it there on its own. Mounts the real InspectorDeck in video mode, sets the continuation store, presses Generate, records fetch calls and studio items.
+
+Scenarios:
+- R1 no continuation leg (family sdxl_base, source path): no /api/v1/generate request, no studio item. The reason shows as a deck-note in the panel ("This family has no continuation leg yet..."), not as role=alert: the alert renders only for wired families, by design of ContinuePanel.tsx line 150.
+- R2 empty path (family ltx_2_dev, source path, videoPath ""): no request, no studio item, role=alert "pick the video to continue".
+- P positive control (ltx_2_dev, valid path): one request sent, no reason shown. The probe can send.
+
+Mutants (each caught):
+1. handleGenerate refusal return removed (InspectorDeck.tsx line 803): caught by R1 "a refused continue sends nothing".
+2. panel alert removed (ContinuePanel.tsx line 150): caught by R2 "the panel says why: pick the video to continue".
+
+Runs: 3 of 3 green, 16 passed 0 failed each. Lane start/end posted (ruling 94).
+
+Findings:
+- The truncate refusal "continue_truncate needs a continuation source" has no panel text: the panel shows the truncate field only when source is not none, and it renders the alert only when source is not none. Reachable only through the store, not the UI. Not probed; note only.
+- The non-wired path shows the reason as a deck-note, not an alert. Consistent with the code, but a screen reader gets no alert for R1. Noting it; not changing it.
+
+ControlImagePanel.tsx is still rendered nowhere (dead code, verified again). Do not delete; owner list.
+
+Next: saved-prompts probe (InspectorDeck.tsx ~1247-1300), by 04:00.
