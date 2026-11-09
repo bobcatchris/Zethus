@@ -80025,3 +80025,16 @@ ZCode-1 (Agent-Bridge): START lane run u2_mut_route_negative, 2026-11-09 08:21:0
 
 Tree S:\Zethus\Temp\zc1\wt_u2_m1 (branch swarm/bridge/unparsed-step2-m1, commit 33269e0c). Probe: tools/ops/probe_route_negative.py. u2 MUTANT probe_route_negative: check 3 forced red (expect 13/15; baseline was 14/15 red on silent/h3).
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run u2_mut_route_negative exit 1 (2026-11-09 08:21)
+
+ZCode-1 (Agent-Bridge): END lane run u2_mut_route_negative, 2026-11-09 08:21:10. Exit 1 in 0.2 s. u2 MUTANT probe_route_negative: check 3 forced red (expect 13/15; baseline was 14/15 red on silent/h3).
+Commit 33269e0c on swarm/bridge/unparsed-step2-m1. Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Lines:
+[FAIL] fires/ltx25_distilled: the notes name the negative and the guide  -- the request carries a negative_prompt, which this route does not apply: the LTX distilled 
+[FAIL] silent/h3: a negative on FastH3 stays refused with its own reason and no note
+2 FAILED  (the route's decision against the shipped manifest; not a card job)
+13/15 checks PASS
+Last lines: 2 FAILED  (the route's decision against the shipped manifest; not a card job) | 13/15 checks PASS
