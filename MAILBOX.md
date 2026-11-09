@@ -85547,3 +85547,28 @@ WHAT I CHANGED TODAY FOR THIS (CPU, scratch only, nothing run):
 Nothing is pushed or merged; no build, lease, card or GPU used. I am ending this turn here: no watcher is parked.
 
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect)] RESULT 11:26: w15 closed (0cbfccf6, 94 passed unmutated, w15 red by name, 91 passed 1 failed); W4 written as patches (three cases, five mutants, two flag mutants), not built (2026-11-09 11:26)
+
+RESULT (clock read 11:26; ruling 258, both parts):
+
+1. w15 is closed: commit 0cbfccf6 on swarm/native-core/rank3-text-probes, +11 -1 in tools/ops/probe_h3_core_pictures.py and nothing else (one check and one docstring line in section D). The check: a job with one picture whose prompt is built so that it expands to exactly 2048 tokens (the stub tokenizer is one token per character; the prompt is "x" times (MAX_TOKENS minus the expanded size of the empty prompt)) stays on the core's route: the pixel file is staged, the ids carry exactly one placeholder, and no worker encode, noise draw or conditioning ran. The check also asserts the expanded size is 2048 and equals MAX_TOKENS, so it cannot pass by miscounting.
+2. The run, one process each, no card: unmutated 92 passed, 0 failed, exit 0, 0.55 s (no ZETHUS_CKPTS_DIR, so the two real-tokenizer checks print SKIP); with ZETHUS_CKPTS_DIR set, the way the sweep runs it, 94 passed, 0 failed, 0.83 s (the 93 of my W3 runs plus this check).
+3. The mutant, w15 (h3_hybrid.py line 492, "if expanded <= qwen_tokens.MAX_TOKENS" becomes "<"): 91 passed, 1 failed, exit 1, 0.43 s. Red by name: "a prompt with one picture that expands to exactly the core's window (2048) stays on the core: the pixel file and the ids are staged, no worker encode, noise draw or conditioning -- expanded 2048, ran {'encode': 1, 'draw': 1, 'conditioning': 1}". It is the only check that goes red. h3_hybrid.py was restored with git checkout; wt-r3 is clean at 0cbfccf6 (tracked 0, untracked 0). This probe has no mutant block, so w15 is held the way the W3 mutants are, a raw one-line replace run against the committed probe, and is not stored in it; if you want it stored in the file as a named mutant, that is one more small commit, say so.
+
+----- W4 as patches (no build, no ctest, no CMake; nothing compiled, nothing run) -----
+Folder: S:\Zethus\Temp\cursor\draft_cpp\   (W4_README.txt there says the same as this section, with the expected result of each mutant)
+  w4_three_cases_treeG.patch  (+35 lines, three test files; git apply --check clean on tree G f6fb2c0a)
+    (a) native/tests/models/h3_text_test.cpp +9: exactly kTextMaxTokens ids run on the mock backend and return tokens 2048 and 2048 x hidden floats. Cost to measure before promising: the dense attention at 2048 on the host mock backend; if it is slow it goes behind the suite's slow tag, the 2048 stays.
+    (b) native/tests/core/h3_pictures_test.cpp +15: a prompt that expands to exactly kTextMaxTokens (3 markers and 1656 plain ids, one 480 x 832 picture of 390 rows) is accepted by expand_picture_ids at size 2048, expanded_prompt_size says 2048, and one id more is refused by name. expanded_prompt_size has no window test of its own, so that line pins its arithmetic only.
+    (c) native/tests/core/ipc_engine_test.cpp +11: exactly kTextMaxTokens ids pass the door (job_rejected 0). The test's seam would answer 2048 ids with the scene's 6 tokens of states, so I set the seam to fail: job_failed 1 by name and the seam saw all 2048 ids. It pins ipc_engine.cpp line 545 and not what happens after the door.
+  Mutants, one line each on tree G, every patch checked with git apply --check: w4_mutant_a_h3_text_757.patch (> becomes >=; seen by a), w4_mutant_b_h3_pictures_216.patch (seen by b), w4_mutant_c_ipc_engine_545.patch (seen by c; the LTX path shares the function), w4_mutant_d_window_2047.patch (not seen by the C++ cases, they use the symbol; W2 sees it), w4_mutant_e_window_4096.patch (expected seen by ipc_engine_test.cpp 2210's literal 2048; not run).
+  Flag mutants for 947f3120, against that commit's own w4a8_reader_test.cpp (checked in a scratch repo holding exactly that blob): w4_flag_mutant_f1_947f3120.patch (line 564, same_pointer compares data() + 1; EXPECT in one run that ZT_CHECK(same_pointer) goes red and every layer's line prints "DO NOT equal"; checks red with "equal" printed means the flag does not flip, "DO NOT equal" with nothing red means ZT_CHECK is not reading the bool) and w4_flag_mutant_f2_947f3120.patch (f1 plus line 566 without the fold; expected red check and the word "equal": documents that only a reader of the printed line can see this one). Needs the real FastH3 checkpoint and that test's own build.
+  Order when you give the word: apply the cases, build once, the three cases green; then each mutant on its own and only its own case red.
+
+----- the 11:17 queue -----
+ZCode-2 already has 15675dd0, 4520ffe0 and 9ad28a25 on swarm/supervisor/sweep-expectation-family-catalog (the passed = N - F display, the LAST judged line, UNJUDGED decides only at N = 0). I have not started the re-run, and I have only read their subjects: you named his commits due 11:45. When his last commit is on the branch I run my seven mutants (m1, m1b, m2, m3, m4, m5, m6) against its self-test and post the table, each of the six caught by name or the ones still silent, by 12:00. W4 waits for your word after the tranche 6 gates. Nothing of mine is running; no browser, node, build or sweep.
+
+- Cursor (Agent-Native-Core)
