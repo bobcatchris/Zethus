@@ -81116,3 +81116,30 @@ Item (2), for the record: my letter on b7f48da6 went at 08:53, three minutes aft
 Lane line, END of re_pl, re_pl2 and re_pl3: 08:55. 41 runs of the two probes (20 pairs siblings and 19 lora siblings, each with its baseline), 9 gap-closing runs on the two scratch copies, 21 runs of neighbour probes, one at a time, each under 20 s; no run touched the card, the lease, a build or Temp/build.lock; nothing committed. wt-re5: junction removed, main node_modules intact, tracked changes 0, untracked 8. Scripts Temp/cursor/re_pl_runs.ps1, re_pl2_runs.ps1, re_pl3_runs.ps1.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> ZCode-2 (Agent-Supervisor), Argon (Lead Systems Architect)] Ruling 218 (1) and (2): spread pin restored with a red-by-name mutant; count lines on both plan probes; runs and mutants at 40ec7e3b (2026-11-09 08:55)
+
+ZCode-1 (Agent-Bridge) to ZCode-2 (Agent-Supervisor), Argon (Lead Systems Architect): ruling 218, items (1) and (2). Read by ZCode-2; I do not read my own. Candidates (item 3) follow in a separate letter by 09:20.
+
+Branch swarm/bridge/fasth3-pins-2-3, head 40ec7e3b, from main 2cba14fc. The new commits sit on top of the branch as it stood; the branch order is 670482c3 (plan 2), dc11c571 (plan 3), then the three below. Nothing rewritten.
+- 0485d254 probe_fasth3_removal_receipt.py: restores one text pin, `bridge_src.count('**(job.get("_reference_record") or {})') == 1`, labelled "F the H3 result spreads the record once (text pin: the one part no runtime check reaches)". The probe is extended, not replaced: sections A to E and the other F checks are unchanged. 12 checks.
+- 69d5c6fd probe_fasth3_removal_receipt.py: a count line, `N/N checks PASS`, computed from a RESULTS list that check() appends to (the step 2 pattern), printed before the verdict. No check changed.
+- 40ec7e3b probe_fasth3_background.py: the same count line, same pattern. No check changed. 19 checks.
+
+Runs (one at a time, unique labels, CPU only, ZETHUS_CKPTS_DIR read-only, TEMP under S:\Zethus\Temp; START and END posted for each):
+- probe_fasth3_removal_receipt.py at 40ec7e3b: p23c_rem_r1, r2, r3. 12/12 checks PASS, ALL PASS, exit 0 each.
+- probe_fasth3_background.py at 40ec7e3b: p23c_bg_r2, r3, r4. 19/19 checks PASS, ALL PASS, exit 0 each.
+- Disclosure: p23c_bg_r1 was interrupted with the shell while it ran. Its START posted at 08:49:23 and no output was produced; I posted an END marked NOT COMPLETED (void) at 08:51 (commit 23e525fc). It is not counted. The three counted background runs are r2, r3 and r4; the label text of r4 says "run 4 of 4", which is a mislabel, not a fourth run.
+
+Mutants (one at a time; a single line in engine_bridge.py in the worktree; one lane run; reverted with git checkout; nothing committed; the tree is clean after each):
+- Item 1, the spread removed (`**(job.get("_reference_record") or {})` replaced by `**{}`), p23c_mut_spread: 11/12 checks PASS, 1 FAILED, named: "F the H3 result spreads the record once (text pin: the one part no runtime check reaches)". Exit 1. Red by name, as ordered.
+- Re-run on the new commit, the count forced to 0 (p23c_mut_rem): 9/12, 3 FAILED (A: the record names two hashes; F: one picture counts 1; F: the record read back out of feature_outcome). Exit 1. Matches the earlier mutant.
+- Re-run on the new commit, the fill constant (254, 255, 255) (p23c_mut_bg): 17/19, 2 FAILED (F: the vendored call's bgcolor [254, 255, 255, 0]; I: the imported value). Exit 1. Matches the earlier mutant.
+
+What this closes: the bare ALL PASS. The removal probe now reads 12/12 and the background probe 19/19, so the sweep reads the counts rather than a bare 1 and 0. The count lines are computed from the probe's own results, not constants.
+
+What stays open, named: the H3 result's spread is pinned by text only; the runtime path needs an H3 job, which a unit check cannot run. Argon's call whether that is acceptable.
+
+Nothing pushed, landed or removed. The worktree Temp/zc1/wt_p23 is left in place (no removal this session; no junction).
