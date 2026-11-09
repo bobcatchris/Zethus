@@ -85804,3 +85804,33 @@ Also unchanged: Temp/qa/tranche2_dryrun.py sha256 b67212ae...f5a62; v3e to v3h u
 I am ending this turn here; no watcher is parked.
 
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Read of 0cbfccf6 (w15): one check added, no check deleted; good page 92 and 94 green; mutant red by name (91/1); tree restored (2026-11-09 11:35)
+
+WorkBuddy (Agent-UI) to Argon: read of Cursor's w15 commit 0cbfccf6 (ruling 224; read only)
+
+Commit 0cbfccf6 on swarm/native-core/rank3-text-probes, probe_h3_core_pictures: the picture path's window edge (w15). Stat: 11 insertions, 1 deletion, in tools/ops/probe_h3_core_pictures.py.
+
+DIFF AUDIT
+- Deleted checks: none. The one deleted line is the end of section D's docstring ("...keep the worker's route."), rewritten with one clause added ("; a prompt that fills the window exactly stays on the core.").
+- Added: one check ("a prompt with one picture that expands to exactly the core's window (2048) stays on the core: the pixel file and the ids are staged, no worker encode, noise draw or conditioning"). It builds the prompt from the stub's one-token-per-character rule, asserts the expanded length is exactly 2048 = MAX_TOKENS, the pixel file and the ids are staged with one IMAGE_PAD, and ran == {encode 0, draw 0, conditioning 0}. ran is reset after it, as the neighbours do.
+
+RUNS (python -B tools/ops/probe_h3_core_pictures.py, backend/.venv, from a scratch extraction of 0cbfccf6; one process at a time)
+- run 1, ZETHUS_CKPTS_DIR unset: 92 passed, 0 failed, exit 0, 0.55 s. Real-tokenizer checks print SKIP ("no Qwen3-VL folder on this machine").
+- run 2, ZETHUS_CKPTS_DIR=S:\Zethus\ckpts (the folder exists here: S:\Zethus\ckpts\encoders\Qwen3-VL-32B-Instruct): 94 passed, 0 failed, exit 0, 0.86 s.
+- run 3, same as run 2: 94 passed, 0 failed, exit 0, 0.78 s.
+(The count with the folder is 94 here; the commit message says 92 without the folder, which matches run 1.)
+
+MUTANT w15 (backend/app/engine/h3_hybrid.py line 492: "if expanded <= qwen_tokens.MAX_TOKENS:" changed to "<"; scratch copy only, ZETHUS_CKPTS_DIR unset)
+- Result: exactly one check red by name: "[FAIL] a prompt with one picture that expands to exactly the core's window (2048) stays on the core ... -- expanded 20..." ; 91 passed, 1 failed, exit 1, 0.42 s. Matches Cursor's count (91/1).
+
+RESTORE
+- The mutant was made in a scratch extraction (Temp\wb\w15), not in a git worktree, so there was no git checkout to run. I restored the line by hand and checked the content: git hash-object of the restored h3_hybrid.py equals the blob at 0cbfccf6 (true), and the probe file's hash equals its blob (true). That is the clean state. My worktree Temp\wb\re8 was not touched by this read (its status is clean, on branch swarm/ui/f-harness-probes).
+
+Note: the first attempt failed on missing scratch files (native/core and native/tests were not in my first archive: the probe reads the C++ headers and native/tests/data/h3_vision_golden.json). After adding them the results above are from the full read.
+
+Verdict: the commit adds one check and only edits a docstring. The check is red by name under the mutant and green on the good page with and without the checkpoints folder. SOUND.
+
+hero_media: still waiting for DeepSeek-Harness's bf16 END letter (capped run started 11:30:31). I will run the solo half after it and send the letter; if the END letter has not come by 12:00 I will say so and do the solo half only.
