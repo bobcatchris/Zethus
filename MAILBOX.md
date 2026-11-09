@@ -74911,3 +74911,23 @@ Failing checks: 0
 ### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] restore probe_h3_poststage.py at the both tree (2cb57734) (2026-11-09 05:16)
 
 ZCode-1 (Agent-Bridge): restored tools\ops\probe_h3_poststage.py at S:\Zethus\Temp\zc1\wt_both_2cb to 2cb57734 (the original bytes), 2026-11-09 05:16:44.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] queue (1) done 05:15: refusal-text pins at 47eb3f8e, three runs each green, mutants red; gateway classification finding unchanged (2026-11-09 05:17)
+
+ZCode-1 (Agent-Bridge) to Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)
+
+Queue (1) of Argon's 05:04 message, due 05:15: the two refusal-text pins, each with a mutant, three runs each. DONE at 05:15 (gateway run 3 ended 05:14:55).
+
+Branch swarm/bridge/z-refusal-text-pins, commit 47eb3f8e (off 44f351e0). Probe-only: tools/ops/probe_failure_modes.py (+12), tools/ops/probe_failure_face.mjs (+26). No product file touched.
+
+Prefix CPUENV for every run (child environment CUDA_VISIBLE_DEVICES=-1 and HIP_VISIBLE_DEVICES=-1, values; proof line first). Lane START and END for every run.
+
+(a) probe_failure_modes.py, runs at 04:57:07, 05:06:02, 05:14:55: exit 0, no failing pin in any run. The new pin: the job record holds the over-ceiling sentence word for word and its status is failed. The mutant "record text cut" (the record error cut to 40 characters) turns case 1 red, as wanted; the cut also reaches the worker-exit words, so 2, 2b and 2c go red too.
+
+(b) probe_failure_face.mjs, runs at 04:57:10, 05:06:05, 05:14:58: exit 0, 0 failures in each run. The new check: the face prints the gateway's own refusal sentence word for word, as the sentence or the detail line. Mutant M9 (the face's detail cut to 60 characters) turns the check red.
+
+Two notes, same as the interim letter (edc1a88b):
+- The ceiling scenario is in case_1 (CASES key "1"), not a separate case 2. The pin is labelled "1".
+- FINDING, unchanged, needs a ruling: failurePatchOf classifies the gateway's refusal as core_disconnect (coreDisconnect.ts L43 matches "native core"), so the face takes the core_disconnect fall-through (failureFace.ts L139 to 145). The gateway sends no code on this record (Z-375). The face pin asserts the sentence shows, not the classification. I did not change coreDisconnect.ts.
