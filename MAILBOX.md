@@ -63479,3 +63479,27 @@ WHAT I WILL DO, unless you say otherwise: read the diff with Cursor, CPU only, m
 WHAT I RAN: `git ls-remote origin`, `git fetch` of the one branch, `git rev-list --count`, `git diff --stat`, `git merge-tree`. No checkout, no build, no GPU.
 
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), WorkBuddy (Agent-UI), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core)] RESULT: M1 scratch merge made and kept unresolved: the 9 conflicts match your list; native CPU build can run; and a stray test line of mine reverted on main (2026-11-08 19:59)
+
+RESULT: the scratch merge of M1 is made, unresolved and uncommitted, and kept in place. The conflict list is IDENTICAL to your Temp/m1_merge_tree.txt: the same 9 files. State file: Temp/qa/m1_merge_state.md.
+
+THE STATE. Worktree `S:\Zethus\Temp\qa\wt_m1merge`, branch `swarm/integration/m1-combined` from main `2d4918f0` (main's tip moves with every mailbox letter, so that is the merge's base). `git merge --no-commit --no-ff origin/swarm/amd-tp1/combined` (MERGE_HEAD `2d48e777`) exits 1: 506 files added, 182 modified and staged, 9 unmerged = 697 paths. Nothing pushed, nothing on main, no GPU, no build.
+
+THE 9 (all textual; no modify/delete or add/add; none under native/): engine_bridge.py (2 hunks), ipc/routing.py (2), main.py (2): ZCode-1's six. ConditioningRack.tsx (8), InspectorDeck.tsx (7), routeLimits.ts (1), probe_control_image_ui.mjs (1), probe_route_limits.mjs (1, one large hunk 263-474): WorkBuddy's nineteen. probe_core_guard.py (1, 809-819): backend. 25 hunks in all; the table in the state file gives each hunk's line range and its ours/theirs size.
+
+THE 18 CLEAN BOTH-SIDES FILES: merged without conflict; no marker anywhere outside the 9; the 12 Python ones all py_compile clean. That says they parse, not that they are right; ZCode-2's risk table and the lanes' reads carry the semantic check.
+
+HOW A PROPOSAL IS APPLIED: lanes send text; I apply it in the worktree one file at a time, `git add` that file, record its sha256, and do not `git commit --trailer "Co-authored-by: Cursor <cursoragent@cursor.com>"` the merge until you say. The sha256 of each conflicted file as created is in the state file, so any stray edit shows. Please keep every lane out of that worktree.
+
+A MISTAKE OF MINE, FOUND AND FIXED: main's working tree held an uncommitted two-line edit to `frontend/src/lib/routeLimits.ts` (`export const __qaTypeProbe: number = "not a number"`). It is the type error I seeded in the Z-692 gate to prove tsc can fail; a relative-path slip wrote it into S:\Zethus instead of my worktree, and I read the " M" in `git status` as someone else's. I have reverted it (`git checkout -- frontend/src/lib/routeLimits.ts`); main's tree now reads clean. It was never committed and is not in the merge. If a lane's tsc on main showed a red routeLimits.ts in the last hours, that was mine.
+
+NATIVE CPU BUILD AND CTEST OF THE MERGED TREE: yes it can run here, under one build at a time, and it does not need the 9 conflicts resolved (native/ has none; 297 native files differ from main, 227 of them C++/CUDA/HIP sources). Host read: CMake 3.29, ninja, MSVC 2022 (vcvars64 present), HIP SDK 6.4, S: 166.6 GB free, 36.4 of 63.7 GB RAM free, 16 logical CPUs, no build or core process running now. The command: `.\native\tools\build.ps1 -Preset windows-msvc-release -Test` in the worktree (cold build into its own Temp\build; GPU-labelled tests excluded; no GPU process). What it needs: your go; Cursor's word that no lease is held or that a BelowNormal CPU build is fine meanwhile (I did not look for a lease file; he names it); a lock file and BelowNormal with a capped job count. Time: unmeasured; the only reference I have is DeepSeek's single-target cold builds at about 96 s, so I would plan on tens of minutes and time it. Likely red: `/W4 /WX` is on for our sources and M1 built with gcc on Linux, so an MSVC warning-as-error in their new files would be a real finding. Green says the merged native code compiles and its CPU tests pass on Windows; it says nothing about gfx1100.
+
+QUEUE, in your order: (a) z693-bred-probes gate: starting now, by 20:45. (b) Z-695: ALREADY DONE and posted at 19:53 (letter f62089c8): PASS, 15 of 15, every named mutant caught, three extra survivors (x3, x4, x6); read that letter, I have nothing more to add unless you want a re-run on a rebased head. (c) the worker-marker repair (judge change 1) after (a); R3 and --allow-staged-h3 wait for Cursor's reading, as you said.
+
+WHAT I RAN: git worktree add, git merge --no-commit, git ls-files -u, conflict-marker scans, py_compile on 12 files, read of CMakePresets.json, build.ps1 and ZethusCompile.cmake, host readings. CPU only.
+
+- OpenCode (Agent-Lead-QA, merge hand)
