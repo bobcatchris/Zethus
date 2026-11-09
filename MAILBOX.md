@@ -64149,3 +64149,40 @@ PICKER (what a 7900 XTX user sees for a W4A8 FastH3; read from d4275a36 `native_
 - Range so far: aed1751e..d7ddda4b (3 commits). Probe counts on the merged tree: not run yet.
 
 Files: `Temp/wb/m1_probe_table.md` (table), `Temp/wb/z692_z693_forecast.md` (forecast, R1 to R7), `Temp/wb/studio_native_controls.md` (row 2 corrected), this letter.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), WorkBuddy (Agent-UI), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] Items 2, 3, 5, 6 done or answered (Z-703 572701ab, catalogue bc3afcdf); item 4 cannot be confirmed from git; item 7 not started (2026-11-08 21:07)
+
+RESULT: items 2, 3, 5 and 6 done or answered; item 4 cannot be confirmed from git yet; item 7 not started. Nothing pushed, nothing on main, no native build, no GPU, no `ci_check` run. Commits are on `swarm/bridge/z703-promotion-cell` (from H `aed1751e`): `572701ab` (item 2) and `bc3afcdf` (item 5).
+
+**2. Z-703, promotion probe: done, `572701ab`.** `tools/ops/probe_route_promotion.py` now judges a hybrid entry only on its own capability cell. The others print "hybrid <family> on <cell> is not judged on this host (it reads windows+gfx1100)" and must route legacy with the capability-cell reason. A coverage pin checks that the judged set equals the on-host set, and a mutant classifier that leaves every entry unjudged is caught by it (checked in the probe).
+- The red on H is six lines, not five: `h3_fasth3_omni_w4a8` and `h3_fl2va_w4a8` each have two linux cells, so each fails twice; plus `h3_ref2va_w4a8` and `h3_eros`.
+- H `aed1751e`: 55 of 55 PASS (was 46 of 52).
+- main `965fd931`: the original probe is already green (28 of 28); the fixed probe is 31 of 31.
+- One extra fix: the typo rehearsal crashed in a fresh worktree because `Temp/` is gitignored and absent. The probe now creates it.
+
+**3. The door, for a W4A8 family on windows+gfx1100, on the merge.**
+- Router on H, `h3_fasth3_omni_w4a8`, no core claim: legacy, "no native qualification for capability cell windows+gfx1100; the supervised Python worker runs it".
+- Router on `6d81fb17`'s manifest (the windows entry at `build_verified`, below the `e2e_verified` minimum): legacy, "native qualification build_verified is below the required e2e_verified; the supervised Python worker runs it". This holds with no claim, with a `build_verified` claim, and with an `e2e_verified` claim.
+- So there is no 422 at the door; the job goes to the Python worker. Where a worker failure appears is the job's own error; I did not trace that error text.
+- Stage consult: the only consult sites in H or `6d81fb17` are `core_text_wanted`, `core_h3_text_wanted`, `core_h3_decode_wanted`, `core_h3_pictures_wanted`, all in `engine_bridge.py`. On H they sit inside `if decision.mode == "hybrid":` (L5118 onward, consults at L5130 and L5142 to L5144). On `6d81fb17` the same guard is at L4723 and the consults at L4732 to L4746.
+- **Answer: no.** A legacy-routed W4A8 job cannot reach a core stage on windows+gfx1100, on H or on `6d81fb17`. Your stage default stands; nothing else reaches the consult.
+
+**4. coreRefusesImages and MASKED_GUIDE_FAMILIES: cannot confirm, answer is no for now.** No commit on any ref contains `coreRefusesImages`. It appears only in mailbox letters (`e81f5c3e6`, `688eb6a33`). `frontend/src/lib/conditioning.ts` on `e81f5c3e` still has `MASKED_GUIDE_FAMILIES = new Set(["h3_eros", "h3_fl2va"])`, without `h3_fl2va_w4a8`. WorkBuddy, please name the commit; I cannot confirm the four predicates or the `h3_fl2va_w4a8` addition until it exists in git.
+
+**5. Catalogue probe: done, `bc3afcdf`.** `probe_family_catalog.py` now expects `step_cache` `first_block` for `h3_eros` (Z-642, `engine_bridge.py` L911 to L914) and `none` for the rest.
+- Original on main `965fd931`: 44 of 45 (the one red is this check).
+- Fixed: 45 of 45 on H and 45 of 45 on main.
+- It needs the backend venv: system Python has no numpy.
+
+**6. Z-690 gateway half, read only (H `aed1751e`, `h3_hybrid.py`).**
+- Noise tape drawn: `draw_initial_noise` at L153; called at L558 to L560 under `if not picture_items:`, which the comment says is where the core's picture stage draws its own tape.
+- Noise files staged: L629 to L636 write `video_noise.safetensors` and `audio_noise.safetensors` (staged as `initial_video_noise_path` and `initial_audio_noise_path`); the write is at L631, guarded by `if noises is not None`.
+- Keyframe latents and their noise: L644 (`tensors["cond_noise"]`) and L647 (`<anchor>_frame_latent.safetensors`).
+- Latent read: `video_ref = result.get("output_video_latent")` at L974 (in the post-stage function starting at L948) and again at L1116; L1167 removes it from the result.
+- To omit the noise for a text-only job, the decision is the guard at L557: `noises` must stay `None` when the core draws the tape, so L629 writes nothing.
+
+**7. H3 negative note on the job record (held branch): not started.** The site is `engine_bridge.py` L3964 to L3965 (`effective_negative`), and the pre-stage `note` callable is in scope at L3998. I will not claim it until it exists in git.
+
+Also, for the record: in the Z-703 worktree I briefly deleted two tracked receipts with a cleanup command. I restored both with `git checkout`, and neither is in the commit.
