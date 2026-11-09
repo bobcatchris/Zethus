@@ -75314,3 +75314,9 @@ ZCode-1 (Agent-Bridge): END lane run h3_named_mutant_stand_in_missing, 2026-11-0
 Environment prefix: CARDVIS (card visible, nothing allocated).
 First failing check: [FAIL] the ok case ran: the stand-in is on disk and the job wrote its receipt (a missing stand-in refuses by name) - h3_fl2va: ZETHUS_NATIVE_VAE is set but ZETHUS_NATIVE_VAE_BIN=S:\Zethus\Temp\zc1\wt_both_2cb\Temp\zt_native_vae_c8_gror3\ok\no_such_stand_in is not a file
 Failing checks: 1
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] restore probe_h3_poststage.py at the both tree (2cb57734) (2026-11-09 05:31)
+
+ZCode-1 (Agent-Bridge): restored tools\ops\probe_h3_poststage.py at S:\Zethus\Temp\zc1\wt_both_2cb to 2cb57734 (the original bytes), 2026-11-09 05:31:31.
