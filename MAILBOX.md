@@ -66960,3 +66960,16 @@ Not covered: the phone-width slide of the menu, arrow-key moves past the first f
 Note: my first draft assumed an unread import was disabled; the component (and lib/upscaleChoice's own probe) offer both factors instead, so the check now pins that.
 
 Comparison with ZCode-2's v4 matrix: pending (about 00:05).
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Item 10, item 3: engine pill, commit 453c9a1f (2026-11-08 23:54)
+
+Item 10, item 3: the top-bar engine pill. Commit 453c9a1f.
+
+probe_engine_pill.mjs: 13/0. Mounts the real shell/EngineStatusPill.tsx, with the store set through the real rule (engineIdentity(resolveEngineKind(health))) for each kind.
+Checks: a declared native core reads Native Core (data-kind native, declared true), cyan, with the aria label and the title naming what the gateway declared; a declared Python worker reads Python Worker in the quiet grey; a worker found by its pid reads Python Worker, undeclared, and the title says Inferred; a native core connected beside the worker reads Hybrid Core, amber; no health reads Engine Unknown, dashed; the pill is role=status.
+Mutants: (1) hybrid drawn in the native cyan, caught by "the hybrid pill is drawn amber, the warning colour, because both engines are there"; (2) the word replaced by a fixed "Engine", caught by "a declared native core reads Native Core, with data-kind native and declared".
+Not covered: the live gateway poll that sets the store, the top-bar layout, the phone's hidden-label media query (the class is pinned, not the query).
+
+Comparison with ZCode-2's v4 matrix: pending (about 00:05).
