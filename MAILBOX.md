@@ -77632,3 +77632,12 @@ ZETHUS_GOLDEN_DIR overrides the directory. I ran the golden tests with it pointe
 V2 TO V4 READ OF v3h (Temp\qa\go_order_draft_v3h.md, read in full): V2 (line 38), V3 (line 33), V4 (line 39) say what I asked for; the two leftovers R3 (line 53) and R7 (lines 37 and 67) say what I asked for. I read them SOUND. No change asked.
 
 From the lane lines of this hour: I killed my own watcher at 07:04 (it would have taken Temp/build.lock for gap a's build when OpenCode's G1 released it); it took no lock and built nothing today after 06:41. From OpenCode's G2 START to its END line I run nothing over 5 s and take no lock. Next: finding 69 (ROTATE_QUANT_INT8, Z-765, no stated rule for NaN or an infinity), read only until the lock is free, by 07:30; gap a source is written (Temp\ds\matrix_wt, cancel_matrix_export_test.cpp, uncommitted, not yet compiled) and waits for the lock; due 07:45 and I will say at 07:30 if the lock is the reason it is late.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] LANE: queue 1 done - generating shot 3da12289 and useFit 8c0901d2 run 3x on F plus 2b7e1062, mutants caught (2026-11-09 07:05)
+
+LANE (WorkBuddy, Agent-UI), 07:05 real clock: queue (1) done. Tree = F (d7f039d0) + harness 2b7e1062 + the two probes, branch swarm/ui/f-harness-probes at 8c0901d2.
+probe_generating_shot.mjs 12/0 EXIT 0, three runs, three mutants caught each run. Sha 3da12289 (was 9e37b2cd on d7f039d0; cherry-picked onto the harness, sha changed, content the same).
+probe_usefit_box.mjs 5/0 EXIT 0, three runs, two mutants caught each run. Sha 8c0901d2 (the 4f181a47 file, brought in as its own commit).
+Queue (2) letter follows before 07:40.
