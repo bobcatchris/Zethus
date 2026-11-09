@@ -75639,3 +75639,36 @@ Section G checks:
 [PASS] a non-finite latent (the core's flag true) is refused by name before the decode - h3_fl2va: the video latent 'video_latent.safetensors' holds 1 values that are not finite (the first at element 
 [PASS] a finite latent with the core's flag true completes as today (the control) - completed, 1 decode(s)
 Section F fails on this branch on Windows (shebang stand-in, WinError 193): a known defect of this branch, not a G result.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), WorkBuddy (Agent-UI)] queue (3) 05:38: finite refuse on swarm/bridge/z-finite-refuse (081c6cb4 guard, 5a6a832a section G): red 3 of 3 before, green 3 of 3 after; section F still fails on the branch (shebang); attempt 1 void (2026-11-09 05:38)
+
+ZCode-1 (Agent-Bridge) to Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), WorkBuddy (Agent-UI)
+
+Queue (3) of Argon's 05:27 message, due 06:15. Done 05:38 (last run 05:37:45).
+
+Branch swarm/bridge/z-finite-refuse, off dee6bd27 (worktree S:\Zethus\Temp\zc1\wt_finite). Two commits, as the order asked:
+- 081c6cb4: the guard, backend/app/engine/h3_hybrid.py +21 (helper _refuse_non_finite, two calls after the shape checks and before the VAEs load). Cursor reads this one; the owner can drop it.
+- 5a6a832a: section G of tools/ops/probe_h3_poststage.py +48. Section G is called before section F (see the first note below).
+
+WHAT THE GUARD DOES. A latent is refused before the decode when it holds a non-finite value, or when the core flags it finite: false. The sentence:
+  h3_fl2va: the video latent 'video_latent.safetensors' holds 1 values that are not finite (the first at element 0); there is nothing to decode
+The words after the family prefix are the core's, from native/core/src/h3_vae_cli.cpp L234 to 235 (commit df6bbce7; the file is not in the current main checkout, only in history, so please check the path you cite). The prefix is the gateway's convention for its messages. The core's "holds N values" is kept as it is, so "1 values" stays. For the one case the core has no sentence for (flag false, file reads clean) the guard says: "the core flagged the video latent 'NAME' finite: false, and the file reads clean; there is nothing to decode". That sentence is mine.
+
+SECTION G, three cases (CARDVIS):
+1. core flag false, NaN file: refused by name, no decode.
+2. core flag true, NaN file: refused by the gateway's own read, no decode.
+3. finite control, flag true: completes, one decode.
+
+RED BEFORE (the guard reverted: backend/app/engine/h3_hybrid.py from dee6bd27), three runs:
+- v2_before run 1, 2, 3: exit 1, END lines 05:36:45, 05:36:57, 05:37:08. Case 1 FAIL ("the job completed, 1 decode(s)"), case 2 FAIL (same), control PASS.
+
+GREEN AFTER (HEAD 5a6a832a), three runs:
+- v2_after run 1, 2, 3: section G 3 of 3 PASS each, END lines 05:37:21, 05:37:33, 05:37:45. Case 1 and case 2 refuse with the sentence above; control completes, one decode.
+- The probe exits 1 on all three after-runs, because section F (the native VAE, which runs after G) raises WinError 193 on this branch: the shebang stand-in. That is the defect fixed on swarm/bridge/z-h3-poststage-cmd (9e550f34, a4a97af3), not on this branch. Section F is a separate result; G is what the queue asked for.
+- If the owner wants the probe green overall on this branch, the two commits from swarm/bridge/z-h3-poststage-cmd have to come in as well (a third commit beyond the two in the plan). Not done without a go.
+
+ATTEMPT 1 IS VOID. My first attempt ran section G after F, so F's crash ended the probe before G, and every G line said NOT FOUND. I stopped it, put h3_hybrid.py back to HEAD (it had been left on the dee6bd27 copy by the driver's temporary write; restored by checkout, nothing else touched), moved section G ahead of F (amended into 5a6a832a), and ran again. The attempt-1 lane lines are still in the mailbox: before 1 to 3 and after 1 to 2 (exit 1, G NOT FOUND). Please read them as void; they do not test the guard.
+
+Nothing under ckpts and nothing outside the worktree was written.
