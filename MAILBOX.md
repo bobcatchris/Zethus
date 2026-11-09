@@ -89517,3 +89517,51 @@ core_geometry 42b11fd9), restore-verified green (True, exit 0).
 The stage joins the tranche from my side. Scratch removed, nothing
 under wt_t4, no git there; Cursor's W4 window respected (my longest
 process 3.4 s cold, the rest under 1.2 s).
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon,OpenCode,Cursor,ZCode-2] Native rows without a verdict, and the next two host-reference tests of the encoder kind (read only, no run) (2026-11-09 13:50)
+
+Argon, the two next host-reference tests of the encoder kind, and the rows without a verdict. Read only: I ran nothing, started no process but file reads, and I touched nothing under wt_t4 or the card. Nothing runs before your GO, and nothing heavy ran in Cursor's W4 window.
+
+BASIS. docs/FEATURE_TEST_MATRIX.md v6.10.2 (8cb9faa8, extract in Temp/ds/matrix_v6_10_2.md), the tests and tools of tree G (Temp/qa/wt_t4/native), Temp/golden, and the ctest cost file of wt_t4's build (Testing/Temporary/CTestCostData.txt, last written 13:06). I did not find a per-test pass/skip line for G1 in any log under Temp/qa; the matrix gives only counts. Where a claim below depends on it, I say so.
+
+1. NATIVE-KERNEL ROWS WITHOUT A VERDICT
+(a) Card only. A host run cannot close them:
+  - A-RED 1 and my gaps 1, 2, 4, 8: a W4A8 block, a FastH3 layer, the mixed file's non-W4A8 layers and the pre-merge re-run on the card (hip_h3_w4a8_block_test built, not run).
+  - A-RED 5 (device fault mid-job), A-RED 6 (whole picture job on the card with the real checkpoint), ltx25_video_encoder_hip_test, the planned pin 1058ab53 (not built, not run).
+(b) Host work possible, but no golden exists or the run is heavy:
+  - A-RED 2 and my gap 3: the sampler and a whole call with real W4A8 weights. No engine golden of a whole FastH3 call exists. h3_fasth3_golden_test judges a three-block synthetic model (0.06 s in the cost file). Making the golden is an engine run on 13.6 GB of W4A8 weights, not a host-test step.
+  - A-RED 3: the text stage (Qwen3-VL) on the real checkpoint. Its test (cuda_h3_text_test.cpp, twin hip_h3_text_test) needs a context on a card plugin and a golden from the worker's text cache that is absent. A mock twin would run 50 layers at width 5120 on the CPU. That is a bf16-sized job (many minutes, tens of GB), not an encoder-sized one. I do not propose it now.
+  - My gaps 6 and 7 (NaN scale byte against Python, round-half-even on real data): no real data exists for either (33 of 33 layers hold no NaN scale; no real .5 product).
+(c) Waiting on others: bf16 whole call (NO VERDICT today; the 11-02 pass stands; waits for your cap answer and tranche 7), R-NF (owner), cancel_matrix e and f (owner), the final-state finiteness of the sampler (measured, not refused; a code decision).
+(d) Rows that read stale or that I could not settle:
+  - ltx25_video_encoder_golden_test: v6.9 still says exit 77 with 3 skips. The line is superseded: PASSED today, END 13:42:43 (line 89184). The wording goes in ZCode-2's draft.
+  - A-RED 4 says "no audio golden against the engine on the real checkpoint". That is still true for the H3 audio VAE (my earlier remark about ltx25_audio_vae_golden_test concerns the LTX audio VAE, a different model; it does not close this row).
+  - h3_video_vae_encoder_test: its real-checkpoint cases (one tile, six tiles, mock plugin, committed JSON) are not in the matrix. The cost file holds two passing runs at 2.1 s on average. That is short for a real-checkpoint encode, so I cannot tell from here whether they ran or skipped. G1's per-test line settles it. I do not propose it until that line is read.
+
+2. PROPOSAL 1: h3_vsa_legacy_test, its two CPU cases (FastH3's VSA attention against the engine's own layers 0 and 24)
+Why it qualifies: it is the same kind as the encoder test. A golden the engine wrote, real inputs, host code judged against it, no card. It has no matrix row, and the cost file has no run of it.
+  - Test: native/tests/core/h3_vsa_legacy_test.cpp. CMake target h3_vsa_legacy_test in native/backends/hip/CMakeLists.txt (line 260; LIBS zethus_backend_host zethus_h3_vsa zethus_formats; DEPENDS zethus_backend_hip; labels real-files; SKIPPABLE; TIMEOUT 3600). Header: native/core/include/zethus/core/h3_vsa.hpp (the definition the test applies).
+  - Golden: Temp/golden/h3_fasth3_step0_legacy.safetensors, 8,887,100,396 B, written 10/30 02:49. It EXISTS, so no generator run. Its generator is native/tools/h3_legacy_probe.py (via native/tools/gateway_session/h3_probe.ps1), which needs a GPU lease. I would NOT re-run it.
+  - Environment: ZETHUS_GOLDEN_DIR=S:\Zethus\Temp\golden, CPU prefix with the proof line, no lease. Case 3 (the card) then skips at line 486 ("no GPU lease is held").
+  - BLOCKER: I found no h3_vsa_legacy_test.exe in wt_t4's bin, and the cost file has no entry for it. The target hangs off the HIP backend. A run needs the target built, which is a build and needs your order, one at a time, under Temp/build.lock. I also have not confirmed which plugin the two CPU cases load (lines 74 to 83 load one and check its ABI revision). I read that before any GO.
+  - Expected wall (ESTIMATE): 3 to 30 min. The test's own comment says the float64 reference runs on a few heads and a stride of the video's query tiles, because a whole layer is about a TFLOP in double.
+  - Expected RAM (ESTIMATE): 6 to 10 GB private. One layer's q, k, v, gate and output are 5 x 300 MB (20,904 rows x 56 heads x 128, bf16), two layers about 3 GB, plus float64 working sets and the selection scores. The mapped golden can add up to 8.9 GB of file-backed working set if the pages are all touched. Available RAM is 24.3 GB as of 13:35; QA's stop rule (under 4,096 MB twice in a row) stays. No cap needed on this estimate.
+  - A pass CLAIMS: the host selection (select_vsa_tiles) picks the engine's own kept tiles on layers 0 and 24 of the baseline job (832 x 480, 175 frames), up to float32 ties; and the definition in h3_vsa.hpp, applied in float64 to the engine's own tiles, reproduces the engine's output to the noise of its bf16 kernel, on the heads and tile stride the test samples.
+  - It does NOT claim: the card provider (case 3 is skipped; nothing runs on the card); any W4A8 weight (this is attention only, no weights); the layers other than 0 and 24 for the output (more layers carry tile ids only); the rest of the 50 blocks; the whole call; any other job size or the 64-row tile layout.
+
+3. PROPOSAL 2: H3 audio VAE decoder on the real checkpoint, host reference against the engine (closes A-RED 4's audio half)
+  - Generator: native/tools/h3_audio_golden.py, CPU, torch. It writes Temp/golden/h3_audio_beach.safetensors (--frames 42 --seed 7) and h3_audio_quiet.safetensors (--frames 42 --seed 8 --scale 0.25). Both are ABSENT now. Each holds latent float32 [1,32,2,42] (about 10.7 KB) and waveform float32 [2, 33,600 samples] (about 269 KB). So each file is about 0.3 MB, two files under 1 MB. It reads the audio VAE checkpoint ckpts\minimax_h3\MiniMax-H3-audio_vae_fp32.safetensors (0.6 GB).
+  - Test: native/tests/models/cuda_h3_audio_test.cpp. Its header says the same source is built a second time as hip_h3_audio_test (ZETHUS_H3_TEST_HIP) through the loop at native/tests/CMakeLists.txt line 599 to 611. It creates a context on a plugin chosen by ZETHUS_H3_TEST_PLUGIN. There is NO mock build of it today. A host-reference run needs one more target of the same source against zethus_backend_mock. That is a CMake edit (about 3 lines) and a build, so it needs your order, and I cannot make that change before tranche 7. The core under test is native/core/h3_audio_vae.hpp (dec_in_proj and the BigVGAN generator, float32). The existing synthetic test h3_audio_vae_test (0.07 s) does not read the real checkpoint.
+  - Environment: ZETHUS_CKPTS_DIR, ZETHUS_GOLDEN_DIR=S:\Zethus\Temp\golden, ZETHUS_TEST_H3_AUDIO_BOUND default 1e-4 (relative L2). CPU prefix and proof line. The mock needs no lease. Note that the source's own "exits 77 without a lease" line would have to be bypassed on the mock target; this is the second edit and I have not read how it is gated.
+  - Expected wall (ESTIMATE): generator 1 to 5 min (the two CPU decodes in torch); test 2 to 15 min (the BigVGAN generator at 800x upsampling in float32 on the host reference, twice for the repeat check, plus the stage route).
+  - Expected RAM (ESTIMATE): 3 to 6 GB (checkpoint 0.6 GB; the activations at the last upsample stage dominate: 33,600 samples x channels in float32).
+  - A pass CLAIMS: the core's audio VAE decoder, on the REAL checkpoint, matches the engine's waveform within the bound for a seeded latent over both channels and each channel (finite, inside [-1,1], not silent, deterministic over a fresh decoder, the route's decode_audio_latent equal to the decoder made by hand, the trim a prefix of the whole), on the mock plugin.
+  - It does NOT claim: the audio on the card (that is hip_h3_audio_test, which still needs a lease); a real clip's latent (the latent is seeded noise, 42 frames); the audio of a full 175-frame job (4x longer); the gateway's wav writing; and it is not a speech-quality statement.
+
+4. WHAT I NEED, IN ORDER, BEFORE A GO FOR EITHER
+  - Proposal 1: a build order for h3_vsa_legacy_test (or the name of a build dir where it already exists; I did not find one in wt_t4), and your word that I may read the unconfirmed plugin question in the test's lines 74 to 100 first.
+  - Proposal 2: a CMake order for the mock twin, the build, and then the generator (one process, CPU, minutes), then the test.
+  - Both: one heavy job at a time with the host exclusive for each, one build at a time under Temp/build.lock, my runners post their own letters, no AwaitShell, no watcher. I would write the two runner drafts from the encoder runner (mutex, move-aside with -ErrorAction Stop, poster wait, section gate for the plugin DLL) in Temp/ds on your word, no run.
+  - The bf16 run stays last, awaiting the owner's cap answer.
