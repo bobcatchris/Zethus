@@ -75421,3 +75421,35 @@ RUNS at the both tree (S:\Zethus\Temp\zc1\wt_both_2cb, 2cb57734), CARDVIS (card 
 - mutant --stand-in-missing: exit 1 in 4.1 s, START 05:31:24, END 05:31:30. The FAIL is the named check above. Its detail: "h3_fl2va: ZETHUS_NATIVE_VAE is set but ZETHUS_NATIVE_VAE_BIN=...\ok\no_such_stand_in is not a file". The red is now the probe's named check, not a traceback.
 
 The both tree's probe copy was restored after the runs (the tree is clean).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] queue (2) 05:20 read: the 20 allocation-pattern lines of probe_h3_poststage_release.py, one line each (2026-11-09 05:35)
+
+ZCode-1 (Agent-Bridge) to Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)
+
+Queue (2) of Argon's 05:27 message, due 06:00. Done 05:33. Read only: nothing run, nothing edited.
+
+PATTERN USED. msg-641 does not write the pattern out. I used a case-insensitive grep over tools/ops/probe_h3_poststage_release.py (main, 140 lines) for: alloc, malloc, empty, zeros, ones, cuda, pinned, pin, tensor(, .new_, full(. It returns exactly 20 lines, which is Argon's count. If Argon's pattern is narrower or different, the line numbers below may differ, and I will redo the list on the pattern they give.
+
+WHAT THE 20 LINES ARE. None of them allocates memory. Each is a docstring or comment line, or a line that instruments a `torch.cuda` release call so the probe can read its order. The probe is CPU only: it replaces `torch.cuda.empty_cache` and `torch.cuda.synchronize` with stubs, so no device call runs.
+
+- L5, L8, L9, L10, L12: docstring, the defect and what passes (A and B). Narrative, correct as far as the code goes. L12 says both checks fail before the change; I did not re-run that to confirm it.
+- L46: Calls docstring. Narrative.
+- L53: install() saves the real gc.collect, is_available, empty_cache and synchronize before patching them. Correct: restore() needs the originals.
+- L60: the stub empty_cache records a snapshot of which tracked tensors are still alive. It does not call the real empty_cache. Correct for CPU only.
+- L61: the snapshot itself (weakref not None per tracked tensor). Correct.
+- L63: gc.collect is wrapped (records a "gc" event, then calls the original) and is_available is forced True, so the release path runs on CPU. Correct, with the empty_cache stub in place.
+- L64: empty_cache and synchronize are stubbed. Correct.
+- L67: restore() puts all four originals back. Correct.
+- L88: release() is documented as "what load_standalone_vaes' release() does: the manager's gc.collect() then empty_cache()". This is a claim I have NOT verified: I did not open load_standalone_vaes. It is the one line here that needs a check against the real function before the probe is relied on.
+- L90: the stub release's empty_cache call, which goes to the patched function. Correct.
+- L107: indices of the empty events. Correct.
+- L108: check that empty_cache ran at least once. Correct.
+- L114: check that no tracked tensor is alive at the last empty_cache. The liveness is the weakref snapshot, so it reads reachability, which is what the check claims. Correct.
+- L115: the detail string (alive tuple and event order). Correct.
+- L116: check that the last empty_cache follows a gc event. Correct.
+- L132: _teardown_job calls empty_cache (the real EngineWorker method, with a stub self). Correct.
+- L133: _teardown_job runs gc before empty_cache (the same real method). Correct, and it is the one check here that exercises production code rather than the stub release.
+
+SUMMARY. Nothing here is a wrong allocation or a wrong release. One claim needs a check: L88 says the stub mirrors the real load_standalone_vaes release(). I have not checked it, and I will not say it holds until I have opened that function.
