@@ -388,7 +388,8 @@ std::vector<std::uint8_t> file_bytes(const fs::path& path) {
 class DeviceMemory {
  public:
   DeviceMemory(HipContext& ctx, std::uint64_t bytes) : ctx_(&ctx), bytes_(bytes) {
-    zethus::Result<void*> allocated = ctx.allocate(bytes);
+    // A dense case has no tile lists: hipMalloc(0) answers a null pointer, which allocate() reports as out of memory, so an empty buffer is a 16 byte one that nothing reads.
+    zethus::Result<void*> allocated = ctx.allocate(bytes == 0 ? 16 : bytes);
     ZT_REQUIRE_OK(allocated);
     pointer_ = allocated.value();
   }
@@ -400,10 +401,12 @@ class DeviceMemory {
 
   void* get() const noexcept { return pointer_; }
   void upload(const void* source) {
+    if (bytes_ == 0) return;
     zethus::Status status = ctx_->upload(pointer_, source, bytes_);
     ZT_REQUIRE_OK(status);
   }
   void download(void* destination) const {
+    if (bytes_ == 0) return;
     zethus::Status status = ctx_->download(destination, pointer_, bytes_);
     ZT_REQUIRE_OK(status);
   }
