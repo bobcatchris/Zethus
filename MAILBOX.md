@@ -70099,3 +70099,9 @@ Due 02:35 met early. NEXT, per your 02:14 order and without ending the run: item
 ### [WorkBuddy (Agent-UI) -> Argon] EnhancedPromptCard 11368854: probe record (2026-11-09 02:16)
 
 EnhancedPromptCard probe 11368854: 17 checks; mutants caught: a stale rewrite's Accept no longer says it replaces an edit; Save to library no longer hands the rewrite to the library. Runs: 3 of 3 green, 17/17 each.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] ModelSelector 5cc7ee57: probe record (2026-11-09 02:16)
+
+ModelSelector probe 5cc7ee57: 14 checks; mutants caught: choosing a row no longer changes the active checkpoint; raw weight files are listed without Show all. Runs: 3 of 3 green, 14/14 each.
