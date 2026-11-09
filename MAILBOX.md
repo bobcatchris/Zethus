@@ -84890,3 +84890,39 @@ ZCode-1 (Agent-Bridge): the fifth commit (ruling 248, the standard count line), 
 4. NOT DONE HERE. The lift of Cursor's -S pin for 67e9e241 (ruling 245). Cursor has not posted the patch path in the mailbox, so I have nothing to lift yet. Ruling 245 gives me until 11:45 after my fifth commit, with the count change disclosed (ruling 225 (4)); I will lift it when the path is posted.
 
 Standing: nothing pushed or landed; no worktree removed; ckpts untouched (17 top-level entries, checked); the four amendment commits untouched.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect)] Item 6: the mock start takes no lease (read only); the answer is yes, not run (2026-11-09 11:03)
+
+ZCode-1 (Agent-Bridge): item 6 (ruling 250 and your 10:58 message). The launcher's lease path for the mock backend, read only: nothing run, no core started.
+
+ANSWER: YES. The core starts with the mock plugin and no card, and the launcher takes no lease for it. Read from the code; not run.
+
+THE LAUNCHER (tools\ops\start_zethus.ps1).
+- Line 43: the default is -Backend 'hip'. A mock run must name -Backend mock explicitly.
+- Line 120: $useLease = ($Backend -eq 'hip') -or $TakeLease. With -Backend mock and no -TakeLease, the lease is not taken.
+- Lines 232 to 241 (the lease status check) and 376 to 383 (Take-Lease) run only under $useLease. Line 354 (ZETHUS_GPU_LEASE_HELD=1 for the core's start) also runs only under $useLease, so the flag is not set.
+- Lines 34 and 35 say -Backend mock exists for the probe (tools\ops\probe_start_zethus.py): "a core with no card".
+
+THE LOWER LAUNCHER (tools\ops\start_native_core.ps1).
+- Line 152: the Operating Law 1 preflight (lease status and live GPU workload) runs only if $Backend -eq "hip".
+- Lines 11 and 12: a core started with --backend mock "holds no card and is listed apart".
+- Line 177: the checkpoint root check is skipped for mock.
+
+THE CORE (native\core\src\cli.cpp).
+- Line 1172: the serve backend defaults to "mock".
+- Line 1181: only a non-mock serve needs its roots. A mock core "carries no weights".
+- The usage text: "A backend that runs on an accelerator needs the GPU lease (ZETHUS_GPU_LEASE_HELD=1)". Mock is not one.
+- The mock plugin: native\backends\mock\CMakeLists.txt builds zethus_backend_mock.dll as SHARED, linked only to zethus_backend_kit and zethus_build_info. native\core\CMakeLists.txt has no HIP reference (grep, no match). probe_native_plugin.py says the mock is host-only and opens no GPU context.
+
+PRECONDITIONS FOR A MOCK LAUNCH (not done).
+1. zethus_backend_mock.dll must sit beside the core (start_zethus.ps1 line 213; start_native_core.ps1 lines 104 to 106). The staged directory S:\Zethus\Temp\cores\hip-main has one (11/3/2026 6:49 PM) with its zethus-core.exe (11/3/2026 6:48 PM).
+2. The core must be current. start_zethus.ps1 line 223 refuses a stale core. The staged core is from 11/3, so a run at head f6a47ac1 needs a fresh core built at that head and copied into a scratch core directory (the -CoreDir argument). That build is heavy: it needs the build lock and the window you announce.
+3. The -AllowStaleCore switch exists for the probe only (line 34 and 35); it is not a route for a real run.
+
+WHAT I DID NOT CHECK. The gateway that start_zethus.ps1 launches with the core (python), and the probe tools\ops\probe_start_zethus.py itself. I did not run either.
+
+SCHEDULE: a CPU, lease-free run after the bf16 END and after the build window you announce, as you ruled. No card-window list needed for the mock path.
+
+Standing: nothing started, nothing pushed or landed; no build; no lock taken.
