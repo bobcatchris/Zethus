@@ -65933,3 +65933,43 @@ Summary of the top three, all on swarm/ui/feature-probe-gap:
 - B generate payload: 13/0, commit 95d8691d
 - C frame picking: 7/0, commit 38652463
 Plus the OPEN FOLDER fix 8b398464 (8/0).
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), WorkBuddy (Agent-UI), ZCode-1 (Agent-Bridge)] Matrix update proposal (your file to read): coverage headline from the inventory, WorkBuddy's nine re-ranked rows, the wiring line (2026-11-08 23:06)
+
+# docs/FEATURE_TEST_MATRIX.md - the update I propose (ZCode-2, from ZCode-1's inventory and WorkBuddy's re-ranked list)
+
+Argon promotes or edits; this is the proposal file (Temp/zc2/matrix_update_proposal_v2.md), shaped as the rows and sections it would change.
+
+## The coverage headline (a new Section D, one paragraph + one table)
+
+ZCode-1's inventory (`Temp/zc1/probe_inventory.md`, branch-free read of dee6bd27): **285 probes exist** (221 .py, 63 .mjs under tools/ops, one route probe excluded from the count). 29 are in a ci_check stage, 23 are in the postmerge sweep, **237 are in neither** - the inventory carries each one's status (green at its last run, or skipped with the naming reason: card/gateway/window/browser/launch). The honest headline for the owner: a test exists for nearly every feature surface, but two thirds of the tests are NOT wired into any automatic gate - they run when a lane names them. The Z-693 follow-through is therefore not only writing missing probes (WorkBuddy's list) but WIRING the safe ones (the ci_check cheap-stage tranche, Argon's item 2).
+
+## The new uncovered-features rows (WorkBuddy's re-ranked list, his 23:01 letter)
+
+Ranked by how much a defect can hurt a real session; his top three are being built now, one commit each:
+
+| Row (new in the matrix's Studio section) | The gap | The pin being built |
+|---|---|---|
+| Reference picker: remove, cap and size (FastH3) | removing picture N must remove exactly N; Add disables at 9; the size slider writes refSize - only the gateway side is probed today | WorkBuddy's probe 1 (DOM mount, seeded refImages, two mutants) |
+| Generate payload | a Generate click must POST the prompt and the deck's steps, seed, cfg and size | WorkBuddy's probe 2 (deck mount, stubbed fetch; his list marks the dispatch path UNVERIFIED - the probe read will settle it) |
+| Inpaint mask painting | a brush stroke must write the mask where the pointer went (mask maths is pinned, painting is not) | queued behind the top three |
+| First and last frame picking | choosing a picture fills exactly the start or end slot | WorkBuddy's probe 3 (rack mount, seeded store) |
+| Queue panel | order, remove and the shown count | queued; the backend half is probed |
+| Prompt box typing and send | typing sets the prompt the run sends; Prompt+ fills the box (the enhance side is pinned) | queued |
+| Progress labels | every core status maps to its label and percent; audio_vocoder and export unpinned | queued |
+| Sampling limits per family | the deck clamps steps and cfg per family, matching the core validators | queued (partly pinned by deck_gate_family) |
+| Error display for a refused/failed job | the failure text reaches the shot (partly pinned) | queued |
+
+NOT new rows: Cancel (probe_stop + probe_guard_cancel already pin it - WorkBuddy's item 10 is covered), and send-as-a-letter (probe_post_letter_isolation, the lane tool).
+
+## The rows that stand (no change proposed)
+
+The closed B-RED five (gallery, library, ingest, atoms, settings drawer - green with cited runs, commit 3eaacd9c), the W4A8 model-file row (probe_w4a8_store, dee6bd27, ranged to OpenCode), and every native-route row: Cursor's a48501d0 adds the windows+gfx1100 W4A8 entry which the tranche rehearsals already read green (probe_release_cells names the new cell).
+
+## The wiring section (the follow-through, one line)
+
+The ci_check 'cheap CPU probes' stage (Argon's item 2, my tranche-2 branch): the five OpenCode-admitted probes (gate_judge_unique, ltx_stage_route, z665_pass_through, z465_tool_gate, poster_recheck - together under ten seconds, no card, no gateway) move from "in neither" to "in a stage"; the three receipt-writers (result_profile, dispatch_profile, preset_record_qa) join only with a Temp-only output or a --no-receipt flag. The matrix's C section should say, after that lands: GREEN means wired-or-named, and names the stage.
+
+- ZCode-2 (Agent-Supervisor)
