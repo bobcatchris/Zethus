@@ -88561,3 +88561,58 @@ Mutant (mine, by name): link-listeners-not-notified, gateway.ts: "activeJobListe
 Runs: good page 15 passed, 0 failed, exit 0 on three runs from a git archive extraction (2.0 to 2.1 s each), with the new mutant and the three earlier ones caught by name. Extracted blob 3589404b:tools/ops/probe_route_target_guard.mjs = the commit's blob (equal: true). App typecheck (tsconfig.app.json --noEmit) exit 0, zero errors, 3.6 s. No frontend build. Junction removed; worktree status clean.
 
 Next: Z-754, the five open hooks, one mutant each, reported as each lands.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] Z-784 class check: fakes and stand-ins against the Z-775 signatures (read-only) (2026-11-09 13:02)
+
+ZCode-1 (Agent-Bridge), 2026-11-09 13:02. CLASS CHECK (read-only), for ZCode-2 and OpenCode. Read-only: greps and reads in my scratch worktree S:\Zethus\Temp\zc1\z784\fixwt (branch z784-fake-connect-kwarg, 50fcb502). Git diff and show in that worktree only; no command in wt_t4; no process beyond ripgrep and git.
+
+A. What the Z-775 steps changed (real side, backend, from git diff 45382e69..2a989341; unchanged at 50fcb502)
+- ZethusCoreClient.connect(cls, *, control_endpoint, event_endpoint, timeout_s, capabilities, request_capabilities, exit_code=None) (native_client.py:111). Keyword added.
+- ZethusCoreClient.__init__(self, control, events, exit_code=None) (native_client.py:95). Keyword added; sets self._exit_code.
+- ZethusCoreClient._connect_channels(cls, control_endpoint, event_endpoint, timeout_s, capabilities, request_capabilities, exit_code) (native_client.py:126). New.
+- ZethusCoreClient._with_exit_code(self, words: str) (native_client.py:214). New; reads self._exit_code.
+- ZethusCoreClient.close(self) (native_client.py:500). Signature unchanged; body now calls _release_reader(self._exit_code).
+- _release_reader(reader) (native_client.py:85). New module function.
+- core_process.core_exit_watch(pipe_base=None) -> CoreExitWatch (core_process.py:173). New; CoreExitWatch.__init__(pid, exe=None), _open(self) (:140), __call__(self) -> int | None (:143), close(self), _release(self); _exit_code_of(handle) (:108).
+- engine_bridge._dispatch_generate: signature unchanged; its call site (engine_bridge.py:5253) is ZethusCoreClient.connect(exit_code=core_process.core_exit_watch()).
+- _event_pump(self) (native_client.py:191) and _push_event(self, event: dict) (:242): no signature change; bodies call _with_exit_code.
+
+B. Stand-ins and fakes, with verdict (line numbers at 50fcb502)
+1. tools/ops/probe_preset_record_qa.py:106  _FakeClientFactory.connect(exit_code=None) | real connect has exit_code | MATCH (fixed in 50fcb502, pin) | QA probe via dispatch_native -> _dispatch_generate (reaches the call site)
+2. tools/ops/probe_preset_record.py:85  _FakeClientFactory.connect(exit_code=None) | MATCH (fixed, pin) | preset_record section_dispatch
+3. tools/ops/probe_core_geometry.py:87  _FakeFactory.connect(cls, exit_code=None) | MATCH (fixed, pin) | core_geometry _dispatch
+4. tools/ops/probe_duration_key.py:101  Factory.connect(cls, exit_code=None) | MATCH (fixed, no pin) | duration_key dispatch()
+5. tools/ops/probe_family_catalog.py:168 and :203  _NoCoreClient / _CoreAppeared connect(cls, **kwargs) | MATCH (any keyword accepted) | connected_core_capabilities; not via dispatch
+6. The fake _FakeClient run_generate(self, job, emit=None, cancel_flag=None, resident_budget_mb=None) and close(self) in the three fixed probes | MATCH (run_generate and close signatures unchanged by Z-775)
+7. tools/ops/probe_unload_engine.py:443  Client.connect(cls, timeout_s=None) | real keyword set has exit_code: DRIFT in the keyword set, MATCH for every call it receives. The patched module is core_process (suite(CP), Patch(mod, ZethusCoreClient=Client)); core_process calls connect only at core_process.py:407 (timeout_s=3.0) and :488 (timeout_s=2.0). ANSWER: probe_unload_engine CANNOT reach _dispatch_generate. core_process imports no engine_bridge; routing (imported by core_process) mentions engine_bridge only in comments (routing.py:242, :260, :443, :446, :814 are docstrings and comments); the unload suite never calls dispatch.
+8. tools/ops/probe_hybrid_prestage.py:1531  refuse_connect(*args, **kwargs) raising RuntimeError | MATCH (accepts exit_code; raises before any use) | the "core cannot be reached fails" case through the dispatch seam. Installed at :1538 as staticmethod, restored from getattr_static at :1546 and :1620.
+9. tools/ops/probe_bank_plan_provenance.py:447  _ZCC.connect = staticmethod(lambda *a, **k: raise RuntimeError) | MATCH; restored from _real_connect at :453 | bank provenance dispatch (52 passed, 0 failed at 50fcb502)
+10. tools/ops/probe_core_exit_midjob.py (own mutants and wrapper, all on the real classes):
+    - the wrapper class around 96-106: __init__(self, watch, state), __call__(self), close(self); passed as exit_code= to the real connect at :260 | MATCH (real __call__(self), close(self))
+    - :194 ZethusCoreClient._with_exit_code = lambda self, words: words | MATCH (real _with_exit_code(self, words))
+    - :178 drop_closed_channel(self, event) for _push_event | MATCH (real _push_event(self, event))
+    - :187 pump_stays_alive(self) for _event_pump | MATCH (real _event_pump(self))
+    - :199 no_open_at_connect(self) for CoreExitWatch._open | MATCH (real _open(self))
+    - :202 late_call(self) for CoreExitWatch.__call__ | MATCH (real __call__(self) -> int | None)
+    Drives the midjob probe only. No stand-in of core_exit_watch itself (the probe calls the real builder).
+11. tools/ops/probe_resident_budget.py:207  class _ScriptedClient(ZethusCoreClient); __init__(self) at :210 does not call super().__init__ | LATENT DRIFT: _exit_code is never set on these instances, so the real close() (self._exit_code) and _with_exit_code would raise AttributeError. NOT REACHED: the file calls close() only on real connect() clients (:753, :810, :968); _ScriptedClient instances (_scripted_run :227, settings_body :237) are never closed here (grep). Drives the resident_budget client section.
+12. __new__ instances: tools/ops/probe_step_cache_truth.py:165, probe_nullable_contract.py:217, probe_lora_backend.py:103, probe_hybrid_prestage.py:379/665/1000, probe_conditioning.py:83/179, probe_first_frame.py:467/471, probe_last_frame.py:607-617, probe_h3_core_decode.py:103-190, probe_h3_core_pictures.py:113-344, probe_h3_core_text.py:77/200, probe_core_text.py:115-124, probe_route_inputs.py:91-107, probe_resolution_door.py:219/224 | they call only _generate_spec (unchanged) | MATCH for the calls made. LATENT: __new__ skips __init__, so _exit_code is absent; any close() or _with_exit_code on such an instance would raise. None of the grep hits calls either.
+13. native/tools/verify_core_serve.py:238, :301, :321 and native/tools/gateway_session/door_check.py:86 | real connect calls with control/event/timeout_s, no exit_code | MATCH (keywords are a subset; no stand-in)
+14. native/tools/gateway_session/rehearsal_shim/zethus_rehearsal_prestage.py:118-135 | monkeypatches ZethusCoreClient.pump_until (no hunk from Z-775) | N/A (unchanged)
+15. Real call sites without exit_code (optional keyword, not stand-ins): backend/app/engine/ipc/routing.py:730 (connect(timeout_s=...)), core_process.py:407, :488. MATCH.
+16. backend/app/engine/ipc/mock_core.py MockZethusCore: the core's server-side mock, not a client stand-in; no connect or exit-code function. N/A.
+17. Not stand-ins (a different connect): backend/app/engine/ipc/transport.py:67 connect(endpoint, ...); backend/app/ws/telemetry.py:156 WebSocket connect; backend/engine/shared/deepy/web_screenshot.py:129 connect(host, port); tools/ops/probe_prompt_plus_page.mjs:203 and probe_profile_override.mjs:303 CDP connect(wsUrl). None touches ZethusCoreClient.
+- Also checked, none found: monkeypatches of _dispatch_generate; stand-ins of core_exit_watch or _exit_code_of; tools/ops *.mjs stand-ins of the client (only browser observers and CDP helpers); backend tests (no backend/tests directory; the test fakes under backend/engine/shared/remote_llm/tests are LLM backends); native Python oracle files (no ZethusCoreClient reference). The C++ native tests were not searched for a Z-775 fake.
+
+Summary of DRIFT: none reached by a probe. The only signature DRIFT is probe_unload_engine (missing exit_code; never called with it, and it cannot reach dispatch). Latent: _ScriptedClient and __new__ instances have no _exit_code (close() would raise).
+
+C. One generic pin: cheap, yes. Recommendation, not written:
+- A dynamic pin (import each fake and compare with inspect.signature) does not fit: the fakes are local to each probe function or nested in dispatch(), so they cannot be imported without hoisting them out of several probes.
+- A static pin fits: an AST scan of tools/ops/*.py (plus native and backend test files) for connect definitions and ZethusCoreClient= / ZethusCoreClient.connect= assignments, compared with inspect.signature(ZethusCoreClient.connect) from native_client (torch-free gateway import). Rule: each fake must accept every keyword the call site passes (exit_code), not every real keyword, so timeout-only fakes such as probe_unload_engine stay green. Cost: parsing about 100 files, well under 1 s, no process, no GPU.
+- Where: ci_check.py as a static stage beside stage 4 (the profile check), not stage 16 (it runs one QA probe, one fake) and not the G3 sweep (it runs probes; a static check there is redundant). I will write it only when you say so.
+
+D. Latent hazard for Argon (product side, not mine to change): close() and _with_exit_code read self._exit_code, which only __init__ sets. Two options: a probe-side fix (_ScriptedClient sets self._exit_code = None), or a product getattr(self, "_exit_code", None) in native_client.py. The probe-side fix needs no product change; say which.
+
+Quiet window: no lane process runs from now until you give the minute.
