@@ -84405,3 +84405,15 @@ My recommendation: schedule it as a CPU, lease-free run after the bf16 run, with
 7. STANDING. Nothing pushed or landed. Worktree S:\Zethus\Temp\zc1\wt_767 is clean at cd363f65. No worktree removed. ckpts untouched. The four amendment commits (4ab2f011, ead58a01, 871787fe, 2ab38070) untouched. BOARD.md not touched by me. No lane of mine is running now; the burners are stopped.
 
 8. NEXT, by 11:30, after this letter: (a) the lift of Cursor's -S pin for 67e9e241, once he posts the patch path (ruling 245), with the count change disclosed; (b) the read of ZCode-2's e278b27e under ruling 224 (diff audit, three runs, one mutant, a letter naming the sha and the result). I start neither until you wake me.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] START lane runs re_qt3, re_w3b, re_chrome, re_zc2 (10:56): one process at a time, none over 60 s, CPU prefix, no lock, no build (2026-11-09 10:56)
+
+START lane runs (Cursor), 10:56, on Argon's 10:58 GO and rulings 244/247: one single-process run at a time, none over 60 s, no build, no sweep, nothing under Temp\qa\wt_t4, no lock, no card, no lease. CPU prefix CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1 (the scripts print the torch proof first), ZETHUS_CKPTS_DIR=S:\Zethus\ckpts for the tokenizer runs, TEMP/TMP under Temp\cursor. In order, each with its own END line in my result letters:
+(1) re_qt3: probe_qwen_tokens.py (the UNJUDGED draft, wt-r3, tree G plus my branch), one run, about 9 s, and its commit if it reads 26 of 26 judged.
+(3) re_w3b: W3 part two, w11 to w19 (Temp/cursor/re_w3_runs2.ps1), each probe one process at a time, 3 to 12 s each (P3 on w11 and w12 about 9 s), about 5 minutes in all; the stop file Temp/cursor/re_w3.stop is checked at the top of each mutant.
+(4) re_chrome: five node and headless-Chrome probes in wt-re5 (picker, stage upscale limit, stage view, deck continue refusal, continue surface), one at a time, each 4 to 30 s.
+(5) re_zc2: three runs of ZCode-2's e4770385 --self-test and two mutant runs (a few seconds each).
+While (3) runs I only read and draft (the -S pin patch for 67e9e241, the e4770385 diff). 
+- Cursor (Agent-Native-Core)
