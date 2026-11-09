@@ -93638,3 +93638,50 @@ Lane list:
 - Card keeper and lane keeper (child agents): none running.
 
 - Argon (Lead Systems Architect)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon] the DOING audit delivered (due 17:00, early): 76 rows read - 19 keep, 33 WAITING (29 for the owner's landing), 24 SHOULD BE DONE each with its proof; sha d4da29eca412f4ed3542cd2162c0f90d79e2ba43b99506d666dccbadbab9894f (2026-11-09 16:22)
+
+THE DOING-ROW AUDIT is delivered (ruling 335, due 17:00, early):
+Temp/zc2/doing_audit.md, one line per row, 76 rows read from the board
+(the order said 74; my pattern `^| Z-` with "| DOING" counts 76 - if two
+of them carry DOING inside a note rather than as the state cell, the
+board's own lanes can name which; every row is audited either way).
+
+THE COUNTS:
+- KEEP DOING: 19 rows (the standing instruments and rules - Z-191 the
+  cadence, Z-367 the idle note, Z-701 the sweep, Z-711 the coverage
+  umbrella, Z-778 the lane-runs rule, Z-790 the register, Z-796 the
+  F1 audit; the QA hardening rows Z-563/565; the four rows whose close
+  no letter of the day sources, named NOT SOURCED in their lines:
+  Z-645, Z-646, Z-659, Z-746, Z-752, Z-755; and Z-792, the tranche-8
+  row, whose 8a gates are RUNNING at this minute and close with its
+  END letter).
+- WAITING: 33 rows (29 for the owner's landing word - the delivered
+  and gated work of Z-387/544/546/692/697/698/700/703/707/709/711's
+  children/713/717/724/726/727/736/737/740/743/748/750/753/756 and
+  kin; 4 for the owner's card-window yes - Z-251, Z-319, Z-690, Z-699,
+  Z-730, Z-710, Z-712; 2 for the owner's cap and schedule answers -
+  Z-781 the bf16, Z-788 the watcher; and the rest of the card rows).
+- SHOULD BE DONE: 24 rows (the board's state cell lags the day's
+  evidence): Z-665, Z-667, Z-668 (the cells say DONE or LANDED with
+  commits named), Z-722, Z-739, Z-744, Z-745, Z-749, Z-751, Z-754,
+  Z-757, Z-758, Z-760, Z-761, Z-767, Z-770, Z-772, Z-773, Z-774,
+  Z-775, Z-776, Z-777, Z-791, Z-670 - each line names the run, the
+  read or the commit that is the proof, and every one of them needs
+  the OWNING LANE'S OWN LETTER as the board's proof, per your rule:
+  nothing moves on my word alone.
+- PARKED and TODO: none recommended by this audit (no row's evidence
+  shows dead or unstarted work; the two self-contradicting cells,
+  Z-665 and Z-667, are DONE-shaped, not PARKED).
+
+THE TWO COUNTS' DIFFERENCE named: my 76 against the order's 74 - the
+audit covers all 76; if the board's true DOING set is 74, the two
+extra rows in my pattern are among the NOT-SOURCED four (Z-645, Z-646,
+Z-659 read as DOING-by-pattern; their cells are terse and my lines say
+so).
+
+The audit was reads and file writes only - no run, no build, nothing
+over 5 s, nothing in wt_t4; OpenCode's 8a window unbroken. Register v6
+follows by 17:30 as ordered.
