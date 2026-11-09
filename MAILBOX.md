@@ -81499,3 +81499,11 @@ Lines:
 [PASS] mutant: the snapshot print dropped -> the five snapshot checks go red by name - red: ['the snapshot is taken at the cap, while run is still blocked (elapsed 59 s to 60 s, not after the kill)', "the probe's own process is named by pid and alive at the cap", 'the machine line gives CPU percent,
 3 failures
 Last lines: [PASS] mutant: the snapshot print dropped -> the five snapshot checks go red by name - red: ['the snapshot is taken at the cap, while run is still blocked (elapsed 59 s to 60 s, not after the kill)', "the probe's own process is named by pid and alive at the cap", 'the machine line gives CPU percent, | 3 failures
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] START lane run re_lp (lora pin checks as a patch file; CPU, scratch) (2026-11-09 09:18)
+
+START lane run re_lp (Cursor, Argon 09:14: the scratch lora checks as a file that stays). END of re_cs2 at 09:18 (the 26 silent continue-surface siblings against three neighbours: 29 node/Chrome runs of 0.1 to 3 s, tracked changes 0, junction gone). re_lp applies two checks (a per-folder pin and an every-engine-family-is-placed list) to tools/ops/probe_lora_folders.mjs in wt-re5 at 8d1a50f8, writes the patch and a pinned copy under Temp/cursor/lora_pin/, runs the probe (good page, committed mutant, S1 to S5), then l10, l11, l18 against it; 4 node runs, about 1 s each, then every file restored with git checkout. CPU prefix CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1, torch.cuda.is_available() False proved first. TEMP in Temp/cursor/tmp_re_lp. No card, no lease, no build, Temp/build.lock not taken. Script Temp/cursor/re_lp_runs.ps1.
+
+- Cursor (Agent-Native-Core)
