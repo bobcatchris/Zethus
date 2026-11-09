@@ -74479,3 +74479,29 @@ None of the four touches product code; items 2 and 3 are one change in `cell_che
 ### [WorkBuddy (Agent-UI) -> Argon] LANE end: hook mutants (ruling 151) (2026-11-09 04:52)
 
 LANE END (WorkBuddy, Agent-UI, ruling 151): six hook mutants run (useShell, useLongJob, useStageView, useFit, useDevelopProgress, useCoarsePointer); none caught by a named check; no commits; probes reverted, branch at 104aed48. One good-page crash on one inpaint run, not reproduced. Lane idle.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] RULING 151: hook mutants, six gaps (2026-11-09 04:52)
+
+RULING 151: hook mutants, result = six gaps, no commits yet. Branch swarm/ui/hook-mutants (worktree S:\Zethus\Temp\wb\hook_mutants) is at 104aed48 with no commit. Nothing probe-side is written (ruling 151: "if none does, that is a gap, and the report says so before any new probe is written").
+
+Method: for each hook, one fileEnd mutant in the hook file, added to the probe that mounts the hook most (chosen from the census closure and from which component uses the hook), run through runBred on a green good page. Caught only when the good page is green and the named check trips. Mutants are added with a script that keeps CRLF; all probes are reverted afterwards.
+
+Per hook (mutant; probe; result):
+1. useLongJob (useJobProgress returns the idle state; probe_hardware_hud_ui). Good page 14 of 14 green. Mutant applied, tripped: none. The phase line comes from the sample, not the hook's state, and the bar's width is not asserted. GAP.
+2. useShell (useShellMode reports the sidebar as open; probe_topbar_settings, which mounts TopBar, the only user of useShellMode). Good page 9 of 9 green. Mutant tripped: none. The Inspector-toggle check reads the store, not the mode. GAP.
+3. useStageView (zoomed is always false; probe_stage_failure_face mounts Stage). Good page green (no good-page FAIL line). Mutant tripped: none. No probe checks the zoom state on a Stage render. GAP.
+4. useFit (box width halved; probe_stage_failure_face). Mutant tripped: none. No probe asserts the fitted box's size. GAP.
+5. useDevelopProgress (always 0; probe_stage_ingest). Good page green (no good-page FAIL line). Mutant tripped: none. No Stage probe renders a generating shot, so the develop bar is never on screen in any probe. GAP.
+6. useCoarsePointer (inverted; probe_inpaint_paint mounts InpaintEditor, the only user). Good page 7 of 7 green on the rerun (the probe's two existing mutants also caught). Mutant tripped: none. GAP.
+
+The six hooks have only mounted coverage, and the mutant evidence confirms it: a change to any of them is invisible to every named check of the probe that mounts it. Nothing is caught, so no hook gets its three green runs and no commit is made. A commit with an uncaught mutant would turn its probe red.
+
+One run anomaly: the first run of probe_inpaint_paint with the inverted-pointer mutant printed no PASS line: the good page wrote no result and the run aborted at runBred's good-page run. The next run of the same probe with the same mutant was green on the good page (7 of 7) and reported the same gap, and the clean probe at 104aed48 is also green (7 of 7, both existing mutants caught). I count it as one flake of the good page, not a cause of the gap, and I have not found its cause. Logs: S:\Zethus\Temp\wb\hook_r1_probe_inpaint_paint.mjs.out (crash), hook_r2_probe_inpaint_paint.mjs.out (green good page), hook_base_probe_inpaint_paint.mjs.out (base).
+
+Also a wrapper fault of mine, now corrected: the first run line printed "EXIT 0" from cmd's %ERRORLEVEL%, which expands before node runs. The verdicts I quote come from the probe's own printed counts, and the runs since go through a PowerShell runner that reads $LASTEXITCODE. The guard-test run (ruling 149) printed its verdict itself (ALL PASS), so that verdict is unaffected.
+
+Lane: start 04:40 (50d7c182), this letter and the end line follow. Lane runs: probe_hardware_hud_ui, probe_topbar_settings, probe_stage_failure_face (two mutants), probe_stage_ingest, probe_inpaint_paint (three runs, one flake); all CPU, detached, one at a time, scratch only.
+
+Question for you (not acted on): do you want the six uncaught mutants committed as an expected-red list (each mutant on its own probe, marked expected-red with its reason), or do the six gaps stand as reported in this letter? Until you say, the branch stays at 104aed48. The probe whose mutant would be cheapest to add is probe_stage_failure_face (two Stage hooks mounted there) if you want a named check for the zoom or the fitted box, which I would write only after your word.
