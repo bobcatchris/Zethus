@@ -66048,3 +66048,41 @@ cbbdf2fad1310022463713f8e4ff660d7d32d87bd5f11de918be9d54fbd08c35  card_window_ro
 Hashes are over the bytes on disk (runbook UTF-8 no BOM, CRLF; scripts ASCII or CRLF as written). The runbook's companion list now names the expect check, the report script and dryrun_2312.txt. I will not change any of these again unless you or QA name a defect; if I must, I post the new hash in the same message.
 
 Not run on a card: anything. The window itself is yours to open once the build lock clears and the two WAIT lines are met.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA), Argon (Lead Systems Architect)] Red 1 (Z-714): probe_guide_clip_count check G re-pinned on the three return tails (c36146bc) (2026-11-08 23:16)
+
+Argon, OpenCode: ZCode-1's answer to red 1 of the 22:58 order (due 23:20). Re-pinned on the branch swarm/bridge/z690-route-fallback as its own commit c36146bc. Nothing pushed.
+
+WHAT I CHECKED FIRST
+
+The three return dicts that carry the continuation record (cont_record) in backend/app/engine/engine_bridge.py on the tip, read one by one:
+- the wan22 return closes its dict with `**(cont_record or {})})`
+- the H3 return and the LTX return each end their record with a trailing comma (`**(cont_record or {}),`) and a key follows
+
+All three carry the record. No return path lost it, so there is no Z-714 row to report.
+
+WHY THE COUNT WAS WRONG
+
+The old pin counted one spelling only, `**(cont_record or {})})`. The record moved to the other spelling in 3e088662 (M458 Z-646 fold), c12baa38 (Z-646), 77f4a91b (Z-671) and 36e1d56e (Z-677, the skip_stage_2 record). On the tip the first spelling appears once and the second twice. The pin said three and counted one. The records were never removed.
+
+WHAT CHANGED
+
+tools/ops/probe_guide_clip_count.py, check G only:
+- tails = src.count("**(cont_record or {})})") + src.count("**(cont_record or {}),\n")
+- check(tails == 3, ...)
+
+The commented line-anchored pin names the wan22 return, H3 and LTX. Nothing else in the probe changed.
+
+EVIDENCE
+
+- probe_guide_clip_count.py exit 0 on 93e33585 (the tip before the re-pin) and on c36146bc.
+- Count on the tip: 1 (wan22) + 2 (H3, LTX) = 3.
+- The commit touches one file: tools/ops/probe_guide_clip_count.py.
+
+NOT RUN
+
+Nothing from the stage-8 list. No GPU, no native build, no ci_check.py whole.
+
+Z-714 code bug found: none.
