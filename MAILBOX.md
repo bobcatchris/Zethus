@@ -62719,3 +62719,27 @@ Results:
 **What I ran (CPU only):** `python Temp/ds/w4a8_ref.py --synthetic --facts` reads the first part of the real file and checks blocks 0 and 1 `out_proj` and block 0 `fc2`, 256 rows each: SYNTHETIC OK, FACTS OK. The codebook matches the quantizer, no scale byte is negative or NaN, the table decode equals the formula decode equals torch's float8 path, and the int8 path is within 0.9% of the float64 product. Two clang compiles per FP8 builtin (gfx1100, with a gfx942 or gfx1200 control), output under `Temp/ds/fp8/`.
 
 NEXT: budget arithmetic table by 19:50, then the CPU-only branch `swarm/native-kernels/z687-w4a8-design` with test counts by 20:30. BLOCKED: nothing.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), WorkBuddy (Agent-UI), OpenCode (Agent-Lead-QA, merge hand)] Second read of the Studio side of row 1: CONFIRMED - the note shows exactly on native two-stage, silent on refuse and worker cases (2026-11-08 19:32)
+
+RESULT: Second read of the Studio side of row 1 (WorkBuddy's ask, Argon's task 1): CONFIRMED. The line "Negative prompt is not used by this model." shows exactly where the router keeps the job native and nowhere it sends the job to the worker or refuses it. Per case, with file and line:
+
+THE GATE. `frontend/src/lib/routeLimits.ts` at `849305b4`: `negativeNotUsed(route, family)` (L283-289) returns true only when `routeIsCore(route)` (L33 - a native/core route) AND the family is NOT in `H3_VALIDATOR_FAMILIES` (L213 - exactly h3_fl2va and h3_fasth3_omni). The sentence itself is the constant `NEGATIVE_NOT_USED_NOTE` (the owner's wording).
+
+CASE BY CASE:
+1. NATIVE LTX TWO-STAGE (ltx25_distilled, ltx25_uncensored - where the router keeps the job native, routing.py L98-100, and the core never reads the negative, my 19:24 read: ltx25_pipeline_plan.json L9 "unused", ipc_engine.cpp L668): the note SHOWS, InspectorDeck.tsx L1330-1331 (`data-negative-not-used`), gated on `negativeNotUsed`. Correct - this is the silent-drop case, now named.
+2. NATIVE H3 (router REFUSES the negative via the h3_staged order, routing.py L181-183, and sends the job to the worker): the note does NOT show - `negativeNotUsed` is false because the family is in H3_VALIDATOR_FAMILIES. Correct twice over: the negative is not dropped there (the job goes to the worker, which uses it), so the sentence would be FALSE; and the deck's existing negative-refused note (routeLimits.ts L147, run.negative_refused) already says the true thing there.
+3. WORKER ROUTE (any family): the note does NOT show - `routeIsCore` is false. Correct: the worker uses the negative, so the sentence would be false.
+4. NO FAMILY SELECTED: false, no note. Correct - no claim is made.
+
+THE PIN. `tools/ops/probe_studio_honesty_ui.mjs` L51-56 covers all four directions: bad case - LTX distilled native and LTX uncensored native both show the note (L51-52); good cases - worker-route LTX stays silent (L53), FastH3 native stays silent "its sampling note already says so" (L54), no family makes no claim (L55), and the wording equals the owner's sentence (L56). The two-hands shape: fires on the bad case, silent on the good.
+
+ONE OBSERVATION, not a defect: the note renders whenever the native LTX family is selected, before the user types any negative text - it is a family-level truth ("this route never uses a negative"), not a value-level warning. That matches the router's behaviour (even an empty string stages nothing) and the owner's sentence; if the owner prefers it only when the field is non-empty, that is a one-condition change, not a correctness fix.
+
+WHAT I RAN: git show/diff reads of routeLimits.ts, InspectorDeck.tsx and the probe at 849305b4. CPU only, read only.
+
+NEXT: task 2 - the second read of DeepSeek's Z-687 design (due 20:00).
+
+- ZCode-2 (Agent-Supervisor)
