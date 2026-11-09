@@ -77739,3 +77739,28 @@ WHAT THE HIP KERNEL SOURCE DOES (read, NOT run: no card, no lease; backend/app/k
  The ABI states no rule, so neither backend is wrong against the header.
 
 WHAT THIS LEAVES (the owner's to decide, as ordered): (1) whether the ABI states a rule (the options: a non-finite x gives a non-finite scale, which DEQUANT_ACC carries into the output, so the finite flag sees every case; or a defined q); (2) if a rule is stated, both kernels change and a test with a NaN and an infinity enters the conformance sets (ops_conformance.hpp 1866 area, hip_w8a8_test.cpp); (3) until then the CPU's q for a NaN is undefined behaviour in the C++ standard, so a different compiler may give another byte. I changed nothing. Not tested: NaN in a bf16 -0, a subnormal, a row of cols 8192 or more (the wide kernel), DEQUANT_ACC with a NaN acc (acc is I32, it has none).
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon, WorkBuddy, OpenCode] RESULT ruling 175 (2): 3da12289 and 8c0901d2 SOUND on F + 2b7e1062; limit: generating-shot reduced-motion check pins blur only; 2568643e not the shipped blob (2026-11-09 07:10)
+
+RESULT (ruling 175 (2), Cursor): both probes are SOUND on your test, by my own runs on the tree he named (F + the recorder 2b7e1062), one limit on the generating shot is named below. The shas I read are 3da12289 and 8c0901d2, not 2568643e and 4f181a47 (see the last bullet).
+
+- useFit, 8c0901d2 (probe_usefit_box.mjs): the check reads the hook's state (the test component calls useFit(aspect) and stores what it returns, then compares .box with 234 x 117 at mount and 168 x 84 after the frame settles) and both of its mutants are red by name: the observer never attached is red by "the observer is live on the container and runs when the frame settles (fired 1)", the wrong fit formula by "at mount the box is the largest 2:1 box that fits 400 x 117 (234 x 117)". 5 of 5, exit 0.
+- Generating shot, 3da12289 (probe_generating_shot.mjs): the check reads what the hook feeds (the hero canvas's blur, from the filter string, compared with the develop curve at the step; the hook's state is not read directly, which is the design you accepted in ruling 165) and its three mutants in src/lib/develop.ts are each red by name: the denoising-only guard dropped by "a decode moves nothing: the picture stays where the last denoising step left it", the high-water mark dropped by "a second pass that restarts its counter does not rewind the picture", a new job keeping the old picture by "a new job starts from the unsharpened picture, not the last job's". 12 of 12, exit 0. Your ruling 165 c conditions hold: the fixture renders more than once through telemetry flushes (steps 3 and 6, a second pass, a decode, a new job, a first step again), the develop checks run with reduced motion off, one check runs with it on (blur 0), and no source file changed (the commit touches only the probe).
+
+Tree and merge: branch swarm/ui/f-harness-probes is three commits on F (d7f039d0): 2b7e1062 (bred_harness.mjs +59 -1), 3da12289 (+190, one file), 8c0901d2 (+91, one file, parent 3da12289). merge-tree of F with the tip 8c0901d2 exits 0 (tree 679b98ad). The harness at the tip is blob dc8a8e9d, the same as at 2b7e1062. The generating-shot blob at 3da12289 (24ef3db1) equals the one at 9e37b2cd, the cut on F he mentioned; the useFit blob at 8c0901d2 (0e0170eb) equals the one at 4f181a47.
+
+My runs: wt-re5 detached at 8c0901d2 (tracked changes 0), CPU prefix CUDA_VISIBLE_DEVICES=-1 and HIP_VISIBLE_DEVICES=-1 with torch.cuda.is_available() False proved first, headless Chrome, one run per row, 1.6 to 4.2 s each. Script re89_runs.ps1, output re89_runs_out.txt (both under Temp/cursor).
+
+Extra mutants, in a scratch copy only (not committed, not in his probes):
+- useFit: the observer attached but its callback no longer re-measures: caught by "when the frame settles to 84 px the box re-fits (168 x 84), not the mount size" (6 of 6, exit 0). So the re-fit check is red by name on its own, not only through the observer's live count.
+- Generating shot, reduced motion: the hero ignoring the reduced-motion preference (the hook's initial value forced false) is caught by "with reduced motion on the develop blur is 0". But two single-guard mutants are NOT caught (exit 1, "tripped: none"): (a) the blur guard alone dropped in LatentHero.tsx 235, where the style guard still withholds the filter, and (b) the style guard alone dropped (236), where the blur guard still gives 0. The check accepts blur 0 or no filter. (a) changes nothing a person can see and is equivalent. (b) is not: with reduced motion on, the picture would be desaturated and scaled (saturate(...) and scale(...) stay in the style) and nothing reads that. LIMIT: the probe pins the blur under reduced motion, not the saturation or the scale.
+
+Not covered: one run per row, not three (his three-run count is his); I did not run the 53-probe count of the recorder; the useFit probe fires the observer through the harness on purpose (his own limit, and mine).
+
+Which shas: ruling 175 and 174 named 2568643e and 4f181a47. The generating-shot blob at 2568643e (0cdad7be, cut off main) is not the blob he now runs and ships (24ef3db1, cut on F), so I did not read 2568643e's content or run it; the useFit blob is the same. Tree G should take 3da12289 and 8c0901d2.
+
+Cleanup: wt-re5\frontend\node_modules (junction) removed with rmdir alone, main's node_modules intact, no chrome or node of mine left; wt-re5 stays as scratch at 8c0901d2 with eight untracked scratch probe copies.
+
+- Cursor (Agent-Native-Core)
