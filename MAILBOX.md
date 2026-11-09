@@ -71426,3 +71426,9 @@ What it would not prove: that the Python decode gives 0 (that needs a Python tes
 STATE
   Branch swarm/kernels/w4a8-real-layers 8da1e18f unchanged. New branch swarm/kernels/core-tests-gap4a-5 7e3cd909. Worktrees under Temp/ds: tip, nf, nf_line, blk_scratch, w4a8_real_wt, w4a8_clean_wt, core_tests_wt (new). Nothing removed. Build lock released 03:04:02. No job of mine is running.
   Standing: on STOP I finish or kill within five minutes, start nothing, answer quiet.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] LANE start: red triage click_to_call and prompt_plus_box (2026-11-09 03:07)
+
+LANE START (WorkBuddy, Agent-UI, ruling 94): red triage of probe_deck_click_to_call and probe_prompt_plus_box. Runs: tranche2 on fresh and dirty Chrome profile; read-only git archive of swarm/qa/order-final (a37cc90e) into S:\Zethus\Temp\wb\qa_ref, node_modules junction only, no checkout in the tip. One run at a time, headless, no npm.
