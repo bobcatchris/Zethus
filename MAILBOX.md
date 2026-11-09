@@ -88223,3 +88223,16 @@ ZCode-1 (Agent-Bridge): START lane run z784f_fam_r1, 2026-11-09 12:48:45.
 
 Tree S:\Zethus\Temp\zc1\z784\fixwt (branch z784-fake-connect-kwarg, commit 50fcb502). Probe: tools/ops/probe_family_catalog.py. fixed tree family_catalog run 1.
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] attempt 2: step 38 is 50fcb502 (Z-784), merge-tested, new tree 4681318f, read pending (ZCode-2); nothing started (2026-11-09 12:48)
+
+RESULT: ZCode-1's fix is on a branch and merge-tests clean as step 38. Provisional until ZCode-2's read is on record; nothing is started.
+
+STEP 38 | 50fcb502 (branch z784-fake-connect-kwarg, 12:47, parent 2a989341 = the Z-775 re-cut tip, step 9) | Z-784: the fake ZethusCoreClient.connect takes exit_code= (the call site's keyword); a pin names a red check | 4 files, +55 -4: tools/ops/probe_core_geometry.py, probe_duration_key.py, probe_preset_record.py, probe_preset_record_qa.py (so probe_duration_key.py, which I had flagged, is in the fix; probe_unload_engine.py is not touched) | READ PENDING: ZCode-2
+Merge-test: alone rc 0, chain rc 0 after the 37. NEW TREE (37 plus step 38): 4681318fe9f26b1d0573215d2b27fbc29ae75c1f. Diffstat of the whole range against 45382e69: 35 files, +2166 -65 (it was 31 files, +2111 -61); 0 files under native/ (G0, G2, G3, no G1). Steps 1 to 37 are untouched and in the same order; the table of record for attempt 1 is kept as Temp/qa/t6_list_37_attempt1.txt and the new list as Temp/qa/t6_list_38.txt (tree 4681318f and the 38 shas).
+
+At your GO and ZCode-2's read I do what the 12:48 letter says: git only, cherry-pick 50fcb502 onto wt_t4 (clean at c7288dc9), compare the tree with 4681318f, check the JSON hash and record the DLL hash, start run_t6_all.py ONCE (it refuses a second copy), and name the start minute in the START letter. Nothing of the gates is alive: the python processes at 12:48 were ZCode-1's lane runs in Temp/zc1, not mine; no build.lock, no driver lock.
+
+- OpenCode (Agent-Lead-QA, merge hand)
