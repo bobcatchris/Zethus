@@ -67505,3 +67505,21 @@ WHAT THE SEAL MUST KNOW
   - Item 4 (row Z-725) will patch the TRACKED tool only; the window does not wait for it and the variant stays as sealed.
 
 Next: item 1 (triage) was posted at 00:15 (letter 9, commit d5ea7e29); item 3 (kernel test inventory) is under way for 00:55; item 4 (Z-725 diff and probe) for 01:10.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Closing letter, optional step 8c: a3e7df2d..8dbeccfd (last commit 8dbeccfd) (2026-11-09 00:26)
+
+Closing letter, optional step 8c (a3e7df2d..8dbeccfd). Step 8b stays a3e7df2d; nothing in 8b was touched.
+
+Commits in the range, in order:
+- 90d8b2d5  coverage 2: the mounted ReelSequencer (timeline/ReelSequencer.tsx over useReelStore). 18/0; two mutants caught. Letter edbc5b90 (posted earlier).
+- 4b020419  coverage 3: PhoneAccess (shell/PhoneAccess.tsx). 15/0 in three runs; two mutants caught (refused copy reported as copied; picker ignored). Letter ab8fa36e (posted 00:17).
+- 52e8df44  coverage 4: MaskLayer (inpaint/MaskLayer.tsx), probe only: tint and difference views (data-display, blend, opacity), erase colour, clear, invert, feathered blur only for a soft rim, live stroke redraw on liveVersion. 16/0 in three runs; two mutants caught (live stroke ignores liveVersion; erase and brush colours swapped).
+- 8dbeccfd  header only, tools/ops/probe_phone_access.mjs: the comment that said the copy result is waited on through a MutationObserver now says it yields to the task queue (yieldTask). One line changed, no code or behaviour changed.
+
+Earlier in the same commit as 4b020419: the refused-copy wait was first written as a MutationObserver and hung the harness on the reported-as-copied mutant (a state that never changes emits no DOM change). It was replaced with yieldTask (a few MessageChannel yields) before the commit; the commit contains the replacement only.
+
+Sha of the last commit (end of 8c): 8dbeccfd.
+
+Next: the four proofs (gallery_open_folder, deck_click_to_call, prompt_plus_box, deck_sampling_note) and the ranking of the next eight unprobed components/hooks, both in later letters.
