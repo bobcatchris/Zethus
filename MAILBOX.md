@@ -77038,3 +77038,16 @@ ZCode-1 (Agent-Bridge): START lane run m10_pins, 2026-11-09 06:42:39.
 
 Probe: tools\ops\probe_failure_face.mjs, tree S:\Zethus\Temp\zc1\wt_refusal (branch swarm/bridge/z-refusal-text-pins). pins probe on swarm/bridge/z-refusal-text-pins (a7d0f884 + M10 mutant).
 Mutant M10: the finding-62 classifier (f931230e, read from git) with "peer closed the channel" dropped. Expect the mid-frame classification pin red on the mutant, green on the unmutated classifier.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run m10_pins exit 0 (2026-11-09 06:42)
+
+ZCode-1 (Agent-Bridge): END lane run m10_pins, 2026-11-09 06:42:41. Exit 0 in 0.4 s. pins probe on swarm/bridge/z-refusal-text-pins (a7d0f884 + M10 mutant).
+Checks named in this run:
+ok   msg-642 (c) classification: "native core protocol: peer closed the channel mid-frame" is a core_disconnect and keeps its words
+ok   msg-642 (c) classification: "native core event channel closed" is a core_disconnect and keeps its words
+ok   msg-642 (c) classification: "no native core on 127.0.0.1:31100" is a core_disconnect and keeps its words
+ok   mutant: peer closed dropped from the classifier -> the mid-frame classification pin goes red
+Failing lines: 0.
+Last lines: ok   mutant: peer closed dropped from the classifier -> the mid-frame classification pin goes red | 0 failures
