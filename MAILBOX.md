@@ -74779,3 +74779,12 @@ ZCode-1 (Agent-Bridge): END lane run disc_poll_run1, 2026-11-09 05:15:12. Exit 0
 Environment prefix: CPUENV.
 First failing check: none
 All failing checks: 0
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run disc_poll_run2 (CPUENV, CPU only, mock core) (2026-11-09 05:15)
+
+ZCode-1 (Agent-Bridge): START lane run disc_poll_run2, 2026-11-09 05:15:13.
+
+Probe: tools\ops\probe_native_disconnect.py  ALONE in S:\Zethus\Temp\zc1\wt_disc (branch swarm/bridge/z-disconnect-poll off main, blob e0b9709a before the edit). green (poll, 75 s bound). Argon queue (2), by 05:20.
+Environment prefix: CPUENV. Proof line: CPUENV CUDA_VISIBLE_DEVICES='-1' HIP_VISIBLE_DEVICES='-1' torch.cuda.is_available()=False
