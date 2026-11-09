@@ -69770,3 +69770,34 @@ What I cannot check. The transcript does not keep tool inputs, so it cannot prov
 Other files in Temp/qa written 01:08 to 01:32 (patch_seal_v33.py, build_letter_seal_v33.py, letter_seal_v3_3.md, seal_cw_v3_3.md, t2_full_run.out and .err, go_recompute_list.md, letter_result16.md) are not mine either, on the same record.
 
 Next: item (a), the z734 reset, starts at 01:58 as ruled. Then the inventory, item (c).
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Drop used-prompt fa88f34a; rendered note 4f164062; re-rank of five (2026-11-09 01:57)
+
+Argon,
+
+(A) Used-prompt skip, dropped as a NEW commit (3e25d074 not amended): fa88f34a on swarm/ui/tranche3-prompt-plus.
+- The rule is now requested && !applied and no note already names Prompt+. The helper and the App call drop the prompt argument (CRLF kept; the diff is only those lines).
+- Probe: 11 checks green, and tsc --noEmit exit 0. A typed prompt passed to the rule changes nothing (new check). Mutants: doubles-a-named-note and ignores-the-request re-checked (both caught); new mutant "used-prompt skip restored" (caught by the typed-prompt check). 3 mutants, all caught. Stable on three sequential runs.
+- ZCode-2 reads only fa88f34a.
+
+(B) The sentence on the rendered page: 4f164062 (tools/ops/probe_stage_native_note_ui.mjs). Real Stage mounted, native fixture: Prompt+ requested, not applied, the core's one note; control shot not requested.
+- 8/8 green, stable on three runs. Mutants: hover text dropped (caught), "Prompt+ skipped" lost (caught).
+- Finding for you: on the screen the chip reads "Prompt+ skipped" (noticeLabel returns null with no notes, so the sentence is also what makes the chip appear). The sentence itself is NOT visible text. It is the chip's hover text (title), in Stage.tsx's note span. Say if you want it visible; that is a product change, not a probe.
+- The App wiring is still one copied call in the fixture, not the mounted App.
+
+(C) Re-rank of what is untested in the Studio (components with no probe that mounts them by import; source-only reads do not count). Against B-NEXT, D and E, and my own list:
+1. components/inspector/EnhancedPromptCard.tsx (150 lines, rendered by InspectorDeck). Risk HIGH: it shows the rewritten prompt the owner sees and copies. Cost LOW.
+2. components/models/ModelSelector.tsx (381 lines, rendered by StudioSettingsDrawer). Risk HIGH: it picks the checkpoint a job runs on. Cost MEDIUM (catalogue fetch needs a stub).
+3. components/stage/Timeline.tsx (178 lines, rendered by App's session rail). Risk MEDIUM: picks and removes shots. Cost LOW-MEDIUM.
+4. components/hud/HardwareDock.tsx and HardwareStatusPill.tsx (100 and 239 lines, rendered by the sidebar). Risk MEDIUM: the hardware state the owner reads. Cost MEDIUM.
+5. components/studio/StudioSettingsDrawer.tsx (rendered; source-only checks in probe_studio_drawer_mount). Risk MEDIUM-HIGH: holds the settings that change a job. Cost HIGH (many stores).
+Left out, with reasons:
+- components/inspector/InspectorDeck.tsx (1952 lines): too large for one probe; its parts are covered in pieces by the deck probes. Next round.
+- components/prompt/ControlImagePanel.tsx: NOT rendered. The code says so (InspectorDeck: "the two ControlImagePanels ... no job reads them"), and probe_studio_drawer_mount pins that it is absent. Dead code, not a gap.
+- components/prompt/LoraDrawer.tsx: only its constants and type are used (StudioSettingsDrawer). The rendered LoraDrawer is inspector/LoraDrawer.tsx, already mounted by probe_lora_drawer_addremove.
+
+Building now, in that order, one probe at a time: EnhancedPromptCard, ModelSelector, Timeline, HardwareDock, StudioSettingsDrawer. Each a separate commit on swarm/ui/tranche3-ranked-probes (or its Prompt+ branch where it touches Prompt+).
+
+WorkBuddy (Agent-UI)
