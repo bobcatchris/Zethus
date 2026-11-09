@@ -69038,3 +69038,109 @@ No src changes in these four commits, so tsc --noEmit was not needed.
 Next in the ranked list: AddPhotoButton, then TflopsGauge last. Starting AddPhotoButton now.
 
 WorkBuddy (Agent-UI)
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon] Item 2: design of the card case on three real FastH3-Omni layers (window 2); no build (2026-11-09 01:37)
+
+# Design: a card case that reads real FastH3-Omni layers against the host decode (window 2)
+
+Lane DeepSeek-Harness, 2026-11-09 01:45. Design only: CPU, nothing built, nothing in the tip, no repo file edited.
+
+## What it is
+
+One new case in `native/tests/backends/hip_dequant_w4a8_test.cpp` (the leg 1 target), named
+`hip_dequant_w4a8.whole_layers_of_the_real_fasth3_checkpoint_read_by_the_core_decode_like_the_host`.
+It copies the shape of `hip_dequant_nvfp4.whole_layers_of_the_real_eros_checkpoint_read_by_the_core_decode_like_the_host`
+(hip_dequant_nvfp4_test.cpp line 247):
+
+1. path from env var `ZETHUS_W4A8_FASTH3_FILE`, default
+   `S:\Zethus\ckpts\minimax_h3\FastH3-Omni-8-Step-V1-pruned_rank8_w4a8_mixed.safetensors`
+   (14,641,727,808 B, md5 7fe7426e3790693cbe967aabcab16fde; the same bytes as the seven parts in `S:\fasth3_omni_w4a8`);
+2. `ZT_SKIP` if the file is absent (so a run on a machine without it reads "skipped", never "passed");
+3. `SafetensorsFile::open`, then for each stem `ltx25::read_linear_w4a8(file, stem)` (the core's reader, the one the engine uses);
+4. `ZT_REQUIRE` the stem's rows and cols equal the expected shape (a wrong file or a reader layout change fails by name, not as a mismatch);
+5. build the test's `Layer` from the reader's packed, scales and codebook, run `check_layer(stem, layer)`: the card's DEQUANT_W4A8
+   against the host `w4a8::decode_rows` over ALL rows, compared byte for byte (check_layer prints the first differing index, and card and host values).
+
+## Which layers (by size; the file's 200 W4A8 layers are out_proj, fc2, qkv_proj, fc1 in each of 50 blocks)
+
+| Size | Stem | Shape (rows x cols) | Weights | Indices + scales read |
+|---|---|---|---|---|
+| small | `blocks.0.attn.out_proj` | 5376 x 7168 | 38,535,168 | 21.7 MB |
+| middle | `blocks.24.mlp.fc2` | 5376 x 14336 | 77,070,336 | 43.4 MB |
+| large | `blocks.49.mlp.fc1` | 28672 x 5376 | 154,140,672 | 86.7 MB |
+| (optional 4th) | `blocks.24.attn.qkv_proj` | 21504 x 5376 | 115,605,504 | 65.0 MB |
+
+Three layers: 269,746,176 weights, 151,732,224 B read from the file (indices 134,873,088 + scales 16,859,136), 270 MB of int8 out.
+Why these: first, middle and last block, so the case touches the first and last parts of the file and two blocks (24, 49) my host
+gate never read; the three widths (7168, 14336, 5376) are the three the model has; fc1 is the largest (28,672 rows, 224 groups of 128 rows).
+The shapes come from my gate receipt (`Temp/ds/gate/receipt_wt_m1merge_20261108_204541.txt`), not from a fresh read of the file today.
+
+The optional mixed-form check (one extra line, same case): `blocks.24.attn.gate_proj` is an INT8 ConvRot layer in this file, so
+`read_linear_w4a8` must say Unsupported for it and the case checks that code. I read the engine's own use of that code
+(h3_block.cpp, around line 1210) but have not run it against this file; the build step confirms it before it goes in.
+
+## What leg 1 already covers, so the gap is stated exactly
+
+Leg 1's `the_card_matches_the_host_reference_to_the_bit` compares card to host to the bit on PSEUDO-RANDOM data at the real WIDTHS
+(640 x 5376 and 17 x 14336), and its `what_decoding_a_ref2va_layer_costs` runs the full 21504/28672/5376 x ... shapes for TIMING only (its one check is a
+bandwidth floor, 50 GB/s; it does not compare content). So after leg 1 the card's decode of a FULL real-size layer with REAL indices, REAL E4M3 scale bytes and
+the file's real codebook, read through the core's reader, has never been compared to the host. That is what this case adds. Nothing else.
+
+## Pass line
+
+Runner command (window 2, the holder; same form as leg 1, only the filter and the timeout differ in the story):
+
+    pwsh -NoProfile -File native\tools\run_gpu_gemm_check.ps1 -Preset windows-msvc-hip-release -Test hip_dequant_w4a8_test `
+      -Filter whole_layers_of_the_real_fasth3 -NoBuild -TimeoutMinutes 3 -MinDedicatedMb 4900 -Agent $HOLDER -Task Z-698
+
+PASS means all three: exit 0; the test summary `1 tests run, 0 failed, 0 skipped`; and one line per layer (the case prints it) of the form
+`[hip_dequant_w4a8] blocks.0.attn.out_proj 5376 x 7168: card == host over 38535168 values`, three of them. A line count under three, or `1 skipped`
+(or exit 77), is NOT a pass: it means the file was not found or the lease was not held. Exit 4 (passed, shared GPU memory above the 256 MiB floor) is reported, not hidden.
+
+On a failure: `[hip_dequant_w4a8] <stem> rows=R cols=C: first differing value at I of N (card X, host Y)`. Row = I / cols, column = I mod cols.
+A difference in row 0 near column 0 points at the reader's layout or the codebook; one that begins at a row boundary far in points at a chunking or
+grid limit at that size; a single isolated value points at a scale byte (a tie, a bound or the E4M3 NaN, see the existing tie case).
+
+## Run time (an ESTIMATE; this case has not been run)
+
+| Part | Estimate | Basis |
+|---|---|---|
+| open the file, three reads | 0.1 to 1 s | 152 MB at the 2.4 GB/s I measured cold on this file (S:); page-cached much faster |
+| host decode of 270 M weights | 15 to 30 s | my gate: 3.121 G weights in 297 s = 10.5 M weights/s, host only; 270 M / 10.5 M = 26 s |
+| card: upload 152 MB, decode, download 270 MB | 1 to 3 s | leg 1's cost case: ms-scale decode; transfers over PCIe at a few GB/s |
+| context start, compare 270 MB | 3 to 6 s | leg 1's own start; a byte compare of 270 MB |
+| **Case total** | **about 20 to 40 s** | |
+| with the runner (lease take, receipt, sampling) | **about 1 to 2 minutes of lease** | cap `-TimeoutMinutes 3` as leg 1 |
+
+Host RAM: about 270 MB (host result) + 270 MB (card result) + the reader's three layers (152 MB) = under 1 GB. Device: about 86 MB in + 154 MB out for the
+largest layer at a time (the test frees each buffer set with its scope), far below the 4,900 MB floor leg 1 uses.
+
+## Lease task name
+
+`Z-698`, the W4A8 device row that leg 1 already holds, unless Argon files a number for window 2: the runner takes the task as a label only.
+
+## Cost to build, and where it lives
+
+- Source: the one new case, about 30 to 35 lines (the nvfp4 case is 17 lines; this one adds the shape REQUIRE, the print and the optional gate_proj line), in
+  `native/tests/backends/hip_dequant_w4a8_test.cpp`, using helpers already there (`Layer`, `check_layer`, `device()`).
+- CMake: one word. `native/tests/CMakeLists.txt` line about 495, the `hip_dequant_w4a8_test` target, `LIBS zethus_backend_host zethus_formats` gains `zethus_ltx25`
+  (the reader's library; `hip_dequant_nvfp4_test` already links it the same way). No new target, no new file.
+- Build time: a one-TU recompile and one link, plus a CMake re-configure because CMakeLists changes. By my measured numbers: the 1c build in the tip took 22.4 s,
+  step 0 17 s incremental. Estimate **20 to 40 s** under the build lock (the re-configure is the unknown part).
+- Side effects to plan for: (a) the exe of `hip_dequant_w4a8_test` changes hash, so leg 1's exe in window 2 is a NEW sealed hash (window 1's seal is not touched: this is
+  on the final line, after window 1); (b) the re-configure rewrites build.ninja and compile_commands.json (letter 19), so a window 2 seal must hash them after, not before;
+  (c) leg 1's seven cases then become eight, the new one skipping unless the file is there, so leg 1's pass line (`7 tests run`) becomes `8 tests run`;
+  (d) off the final line means: merged into the tree the owner has opened for window 2, not into `$TIP` (`dee6bd27`, the sealed tip), which stays as built.
+- Alternative if Argon prefers leg 1's exe to stay exactly as sealed: the same case in a new target `hip_dequant_w4a8_real_test` with its own source and the three
+  helpers factored into a header. That touches leg 1's source file anyway (the factoring), costs about 60 more lines and a second link, and gains nothing a
+  separate `-Filter` does not give. I recommend the one-case form.
+
+## What it does not close (stated so nobody reads more into a pass)
+
+It proves the card's DEQUANT_W4A8 equals the host decode on three real layers. It does not prove the host decode equals the Python converter on blocks 24 and 49
+(my gate read blocks 0, 1, 10 to 16 and others, 33 layers, but not these two). To close the chain (card == host == Python) I would extend my CPU gate to the same three stems
+(about 270 M weights, about 30 s on the host, no repo change, no lease) and post the three hashes; I would do that before window 2 if Argon says so.
+It also does not touch the three other gaps in letter 18: a whole W4A8 call, a NaN scale byte in a real file (card = host is pinned by leg 1, host = Python is not),
+and a cancel in the middle of a W4A8 prefetch on the card.
