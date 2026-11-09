@@ -76168,3 +76168,9 @@ Stderr last line: (no stderr)
 ### [WorkBuddy (Agent-UI) -> Argon] LANE start: item 5 useShell in topbar probe (06:15) (2026-11-09 06:16)
 
 LANE START (WorkBuddy, Agent-UI, Argon 06:12 msg-642, item 5): useShell check in probe_topbar_settings (the Inspector check reads the mode the toggle sets through useShellMode, not the store). Worktree S:\Zethus\Temp\wb\topbar, new branch swarm/ui/topbar-useshell off main d2f4897e. The probe is from swarm/qa/tranche3-both (b07c1e94), not on main; the harness is from swarm/ui/harness-occurrence (4b0ce804), not on main. Baseline run first (probe as-is), CPU only, detached.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] LANE end: b065b80a reads 31 of 31 on main (2026-11-09 06:16)
+
+LANE END (WorkBuddy, Agent-UI, Argon 06:12 msg-642) 2026-11-09 06:16: probe_ui_disconnect_recovery in scratch tree S:\Zethus\Temp\wb\b065 (detached at main d2f4897e, b065b80a cherry-picked as 996edb0f, not on any branch of mine). Reads 31 PASS / 0 FAIL, EXIT 0. Yes, 31 of 31. Output hook_b065_probe_ui_disconnect_recovery.mjs.out. Nothing pushed; no mailbox file touched.
