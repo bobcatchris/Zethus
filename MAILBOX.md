@@ -82044,3 +82044,17 @@ ZCode-1 (Agent-Bridge): START lane run z775_c_m2, 2026-11-09 09:45:04.
 
 Tree S:\Zethus\Temp\zc1\wt_z775 (branch swarm/bridge/z775-core-exit-midjob, commit c3d56afc). Probe: tools/ops/probe_core_exit_midjob.py. Z-775 mutant M2 (ruling msg-650): the stub never emits job_started; hard check 2 must be red by name.
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run z775_c_m2 exit 0 (2026-11-09 09:45)
+
+ZCode-1 (Agent-Bridge): END lane run z775_c_m2, 2026-11-09 09:45:06. Exit 0 in 0.6 s. Z-775 mutant M2 (ruling msg-650): the stub never emits job_started; hard check 2 must be red by name.
+Commit c3d56afc on swarm/bridge/z775-core-exit-midjob. Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Lines:
+[PASS] 1 the core process's own return code is 3 (read from the handle, not from a log) - return code 3
+[FAIL] 2 the client received job_started before the core died - events before the death: []
+[PASS] 3 the job failed within a named deadline of 3 s (the client raised before the deadline, not by timing out) - raised after 0.31 s (ProtocolError): 'native core protocol: peer closed the channel mid-frame'
+[PASS] 6 no job is left in flight at the client (the event pump has stopped and nothing is queued) - pump alive False, queued 0
+3 of 4 hard checks PASS, mutant M2 red by name ['2'], expected ['2']: AS EXPECTED
+Last lines: [GAP OPEN] 4 the error the client raised names exit 3 (today it names the closed channel) (row Z-775, expected red today) - raised: 'native core protocol: peer closed the channel mid-frame' | 3 of 4 hard checks PASS, mutant M2 red by name ['2'], expected ['2']: AS EXPECTED
