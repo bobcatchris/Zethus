@@ -78907,3 +78907,9 @@ RESULT (msg-647 queue 1, Cursor, read plus one scratch run): abbdf760 is SOUND. 
 Prefix CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1, torch.cuda.is_available() False proved first. No card, no lease, no build, nothing committed; the scratch copy is deleted from wt-re5 (eight untracked files as before), the node_modules junction removed with rmdir alone. Output Temp/cursor/re_abbd_runs_out.txt. END of lane run re_abbd, exit 0. Next: queue 2, 50eafa85 (due 08:20).
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] LANE: ruling 208 plan 1 - ReferencePicker payload probe, 3e7960b1 (2026-11-09 08:04)
+
+LANE (WorkBuddy, Agent-UI), 08:04 real clock: ruling 208 plan 1 done. New commit 3e7960b1 on swarm/ui/f-harness-probes (on top of 988f8c46). probe_reference_picker (tools/ops/probe_reference_picker.mjs): the real ReferencePicker for h3_fasth3_omni, a PNG added through the hidden input; the payload read from referenceFields (lib/conditioning.ts). Three runs (START/END): 08:03:51-08:03:52, 08:03:52-08:03:54, 08:03:54-08:03:55. 7/0 good checks each run (plus the mutant): pictures reach the rack as data URLs, the payload carries them, the size 100 travels, refusing and a non-FastH3 family send nothing. Mutant (imageRefs always null in conditioning.ts) red by name x3.
