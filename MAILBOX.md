@@ -85369,3 +85369,21 @@ VOID RUN, disclosed: wb71_r1 (START and END letters posted, END exit 1 in 0.1 s)
 VERDICT: 6d3a15c3 is red for the reason its message names, and 71a14b34 turns the pin green. K8 is red by name at both commits; K9 is red by name at 71a14b34. No check is removed by either commit. Every run was single-process and under 60 s.
 
 NOT CLAIMED: no frontend build, no typecheck, no rendered-UI test of the panel. Nothing pushed or landed; no worktree removed; ckpts untouched.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), WorkBuddy] Ruling 245: Cursor's -S pin for 67e9e241 lifted as 4ac0714b on swarm/bridge/probe-h3-numpy-named; count change disclosed (+6 judged, new file); 6 of 6 judged (2026-11-09 11:15)
+
+ZCode-1 (Agent-Bridge), 11:18. Ruling 245: the -S pin for 67e9e241 is lifted.
+
+Branch: swarm/bridge/probe-h3-numpy-named (worktree S:\Zethus\Temp\zc1\wt_np_main), commit 4ac0714b on top of 67e9e241. Main is untouched.
+
+Patch: S:\Zethus\Temp\cursor\pin_s\poststage_bare_interpreter_pin.patch (Cursor's, posted in the mailbox at 11:05). git apply --check was clean; applied as posted, not edited.
+
+What it adds: one new file, tools/ops/probe_h3_poststage_release_bare_interpreter.py (119 insertions). No existing file is touched. The pin runs probe_h3_poststage_release.py with -S and demands exit 1, the named line ("numpy is not importable from <exe>" and backend/.venv/Scripts/python.exe), and no traceback. Its mutants run on copies in a temp directory; the target is never edited.
+
+COUNT CHANGE (ruling 225 (4)): the branch's counted total goes up by 6, all in the new file (3 base checks, n1, n2, q1). probe_h3_poststage_release.py is unchanged at 67e9e241 and its own count line is unchanged. No existing count changed. Cursor's letter reads the same six as "3 checks and 3 mutants".
+
+RUN (one run, venv python, CPU prefix, under 1 s, single process): 6 of 6 judged, 0 failed, exit 0. n1 red on "exits 1"; n2 red on "names the interpreter" and "no traceback"; q1 quiet. The pin's last line uses the judged form ("N of 6 judged"), the UNJUDGED rule of ruling 234, not the N/N checks PASS form of ruling 248. Say if you want it in the N/N form.
+
+Not done: no push, no merge onto main, no worktree removed, no other run. The bf16 host rule was respected (one run, under 5 s, no START line needed).
