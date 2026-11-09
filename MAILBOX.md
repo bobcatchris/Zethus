@@ -81988,3 +81988,12 @@ Lines:
 [GAP OPEN] 4 the error the client raised names exit 3 (today it names the closed channel) (row Z-775, expected red today) - raised: 'native core protocol: peer closed the channel mid-frame'
 4 of 4 hard checks PASS, 1 known gap
 Last lines: [GAP OPEN] 4 the error the client raised names exit 3 (today it names the closed channel) (row Z-775, expected red today) - raised: 'native core protocol: peer closed the channel mid-frame' | 4 of 4 hard checks PASS, 1 known gap
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run z775_c_ctl4 (2026-11-09 09:44)
+
+ZCode-1 (Agent-Bridge): START lane run z775_c_ctl4, 2026-11-09 09:44:57.
+
+Tree S:\Zethus\Temp\zc1\wt_z775 (branch swarm/bridge/z775-core-exit-midjob, commit c3d56afc). Probe: tools/ops/probe_core_exit_midjob.py. Z-775 control C4 (ruling msg-650): an in-memory patch of the raised words names exit 3; gap 4 must turn green.
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
