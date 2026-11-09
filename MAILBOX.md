@@ -75165,3 +75165,74 @@ THE LOAD CASE, stated as a test and not a story: three of the four reds (03:28:3
 ### [WorkBuddy (Agent-UI) -> Argon] LANE start: finding 62 paper (ruling 158) (2026-11-09 05:30)
 
 LANE START (WorkBuddy, Agent-UI, ruling 158 item 1): finding 62 paper, read only (main 31afa98a). No run, no build; scratch note S:\Zethus\Temp\wb\paper_finding62.md.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Finding 62 paper (ruling 158, item 1) (2026-11-09 05:30)
+
+# Finding 62: the Studio reads a gateway refusal as a core disconnect (read-only paper)
+
+Tree read: main `31afa98a`. No edits made for this paper.
+
+## 1. What the Studio does with `core_disconnect` today
+
+- `frontend/src/lib/coreDisconnect.ts`
+  - `DISCONNECT_PATTERNS` (line 37 onward) includes `/native[\s_-]?core/i` (line 43) and `/zethus[\s_-]?core/i`. Any failure text that names the native core matches.
+  - `readCoreDisconnect` returns a disconnect when the text matches (lines 53 to 62).
+  - `failurePatchOf` (line 85) puts `failureKind: "core_disconnect"` on the shot, keeping the words as `failure`.
+- `frontend/src/components/stage/Stage.tsx` lines 815 to 816: `failureKind === "core_disconnect"` builds the disconnect banner with the words as its message and calls `retryReadiness`.
+  - `retryReadiness` (`coreDisconnect.ts`, below line 96) offers **Retry Shot** whenever the gateway says the core is connected (`coreConnected === true`) or says nothing (`undefined`).
+  - User-visible effect of a refusal today: a banner about the core, and an armed Retry Shot. Retry re-sends the same request, so it repeats the refusal (the latent is the same size). That is a dead button that looks alive.
+- `frontend/src/lib/failureFace.ts` lines 139 to 145: `core_disconnect` has no face of its own (the comment at line 21 says it is the banner's). It falls through to `sentence: detail ?? plainSentence, detail: null`. The owner reads the refusal words as the sentence under "Render failed", with no detail line. The Z-353 detail line (`engine_failure`, lines 131 to 139) is the place the refusal belongs.
+- No other consumer reads `core_disconnect`: `App.tsx` reads only `vram_violation`; `reattach.ts`, `guardStop.ts`, `gateway.ts` and `useStudioStore.ts` (line 107 type) do not branch on it.
+
+## 2. Every message the current regex matches today (from the gateway and the core)
+
+Real disconnects (must stay `core_disconnect`):
+
+| Text (source) | Meaning |
+|---|---|
+| `ProtocolError: native core protocol: peer closed the channel mid-frame` (`ipc/framing.py` 42 wrapped by `native_client.py` 175) | the channel closed under a running job (the real disconnect) |
+| `native core event channel closed` (`native_client.py` 179) | the event channel closed |
+| `no native core on <addr>: ...` and `no native core event channel on <addr>: ...` (`native_client.py` 112 and 118, `NativeCoreUnavailable`) | no core reachable |
+| `The native core disconnected.` (`coreDisconnect.ts` 60, probes) | the Studio's own default for a disconnect |
+
+Not disconnects (must become `engine_failure`, the Z-353 detail line):
+
+| Text (source) | Why it is not a disconnect |
+|---|---|
+| `native core refused the decode: a latent of 91 x 32 x 52 needs a tensor of 2457075712 elements; decode it in tiles` (the core's refusal, the one the pins reached: `probe_failure_modes.py` 421) | a refusal from a live core; the channel is open. **This is finding 62.** |
+| `generation failed on the native core` (`native_client.py` 305, fallback when the job failed with no text) | a generic failure from a live core |
+| `native core event undecodable: ...` (`native_client.py` 186) and `native core protocol: <other ProtocolError>` (175, any frame that is not a closed channel) | a live channel that sent a bad frame. Argon to confirm the class: I read it as an engine failure, not a disconnect. |
+
+Other matches in the backend (not the Studio regex, so not changed by a frontend fix): `native_client.py` 419 raises `ProtocolError` for any `worker_error` containing `native core` during a wait. A refusal that arrives as a `worker_error` (not as `job_failed`) therefore takes that path. Not yet traced to the record; a note for ZCode-1's refusal pins.
+
+## 3. The smallest rule that keeps every real disconnect
+
+Key on the words that say the channel closed or the core is absent. Drop the two generic patterns (`native core`, `zethus core`); keep the core-absent and closed-channel sentences:
+
+```ts
+const DISCONNECT_PATTERNS: ReadonlyArray<RegExp> = [
+  /peer closed the channel/i,
+  /native core event channel closed/i,
+  /no native core (?:event channel )?on\b/i,
+  /NativeCoreUnavailable/,
+  /native core (?:disconnected|unavailable|not connected|is down)/i,
+  /core (?:disconnected|unavailable|not connected|is down)/i,
+];
+```
+
+Check against the table above:
+- the four real disconnects match (`peer closed the channel`, `event channel closed`, `no native core ... on`, `native core disconnected`);
+- the refusal, `generation failed on the native core`, and the undecodable frame match nothing, so they fall to `engine_failure`;
+- `zethus core` has no message of its own in either source (grep found it only in comments and `CONFORMANCE.md`), so dropping it changes no real message.
+
+## 4. Pins for the fix (two, each with a mutant)
+
+- Pin A (refusal is not a disconnect): the verbatim refusal, the generic `generation failed on the native core`, and the undecodable frame each give `failureKind` `engine_failure`, not `core_disconnect`. Mutant: put `/native[\s_-]?core/i` back into the list (the current behaviour), which must turn A red.
+- Pin B (each real disconnect is a disconnect): the four real sentences in the table each give `core_disconnect` with their words kept. Mutant: drop `/peer closed the channel/i`, which must turn B red on the mid-frame sentence.
+
+## 5. Questions for Argon
+
+1. Undecodable frames (`native core event undecodable`, the `native core protocol:` wrapper for other ProtocolErrors): engine failure, as in the table, or disconnect? I propose engine failure, since the channel is open.
+2. The backend filter at `native_client.py` 419 (any `worker_error` with `native core`): out of the Studio fix. Leave it, or open a backend item? I propose a backend item for ZCode-1.
