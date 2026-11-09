@@ -79942,3 +79942,15 @@ ZCode-1 (Agent-Bridge): START lane run u2_mut_route_inputs, 2026-11-09 08:20:49.
 
 Tree S:\Zethus\Temp\zc1\wt_u2_main (branch swarm/bridge/unparsed-step2-main, commit d78ca7c8). Probe: tools/ops/probe_route_inputs.py. u2 MUTANT probe_route_inputs: check 3 forced red (expect 40/41 and 1 FAILED).
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run u2_mut_route_inputs exit 1 (2026-11-09 08:20)
+
+ZCode-1 (Agent-Bridge): END lane run u2_mut_route_inputs, 2026-11-09 08:20:51. Exit 1 in 0.3 s. u2 MUTANT probe_route_inputs: check 3 forced red (expect 40/41 and 1 FAILED).
+Commit d78ca7c8 on swarm/bridge/unparsed-step2-main. Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Lines:
+[FAIL] B: the core refuses the conditioning inputs this probe's tables assume (two-stage: frames, mask, base, guides, LoRAs; H3: mask, base, guides, LoRAs)  -- {'two_stage': ['base_image', 'guide_frames', 'image_end', 'image_start', 'loras', 'mask'], 'h3_staged': ['base_image', 'guide_frames', 'lora
+1 FAILED  (hygiene only: this proves the gateway's decision against the core's source text, not a card job)
+40/41 checks PASS
+Last lines: 1 FAILED  (hygiene only: this proves the gateway's decision against the core's source text, not a card job) | 40/41 checks PASS
