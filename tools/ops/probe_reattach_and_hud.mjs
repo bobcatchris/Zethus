@@ -84,6 +84,7 @@ await esbuild.build({
       'export { modalOwnsKeyboard } from "@/lib/modalGuard";',
       'export { useLayoutStore } from "@/store/useLayoutStore";',
       'export * from "@/store/useEngineStore";',
+      'export { failureFaceOf } from "@/lib/failureFace";',
     ].join("\n"),
     resolveDir: path.join(frontend, "src"),
     loader: "ts",
@@ -488,12 +489,19 @@ check(
   hudText
 );
 
-console.log(`\n${passes} PASS / ${failures} FAIL`);
 // The stage's failure face is the first thing read over a shot, so it must not open on a verdict for a shot whose
-// fate the gateway did not say (Z-300): the heading is chosen by `failureKind` before the plain "Render failed".
-const unknownFaceSrc = fs.readFileSync(path.join(frontend, "src", "components", "stage", "Stage.tsx"), "utf8");
+// fate the gateway did not say (Z-300). The heading is chosen by `failureKind` in the face module (`failureFaceOf`, which
+// absorbed the stage's own branch), before the plain "Render failed", and the stage prints that module's heading.
+const unknownFace = m.failureFaceOf({ failureKind: "reattach_unknown", failure: "The gateway did not answer about this job (the health read failed after 12 s)." });
 check("the failure face does not call a shot of unknown fate a failed render",
-  /failureKind === "reattach_unknown"\s*\?\s*"Outcome not confirmed"/.test(unknownFaceSrc),
-  unknownFaceSrc.match(/<strong>\{[^}]*Render failed[^}]*\}<\/strong>/)?.[0] ?? "no failure-face heading found");
+  unknownFace.heading === "Outcome not confirmed" && unknownFace.tone === "neutral" && unknownFace.detail === null, show(unknownFace));
+const failedFace = m.failureFaceOf({ failureKind: "engine_failure", failure: "CUDA out of memory." });
+check("a shot that failed is still a failed render, with the engine's words under it",
+  failedFace.heading === "Render failed" && failedFace.detail === "CUDA out of memory.", show(failedFace));
+const stageSrc = fs.readFileSync(path.join(frontend, "src", "components", "stage", "Stage.tsx"), "utf8");
+check("the stage prints the face module's heading and never a heading of its own",
+  /<strong>\{failureFace\.heading\}<\/strong>/.test(stageSrc) && !/<strong>\{[^}]*Render failed[^}]*\}<\/strong>/.test(stageSrc),
+  stageSrc.match(/<strong>\{[^}]*\}<\/strong>/g)?.slice(0, 3).join(" ") ?? "no heading in the stage");
 
+console.log(`\n${passes} PASS / ${failures} FAIL`);
 if (failures > 0) process.exitCode = 1;
