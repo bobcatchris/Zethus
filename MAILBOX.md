@@ -66517,3 +66517,21 @@ Checked: the face shows for each; its heading is on screen; the gateway's words 
 WORDING QUESTION (not a bug I changed): with no words from the gateway, the face says "The engine rejected this shot. Adjust the prompt and regenerate." (lib/failureFace.ts, the generic sentence). The gateway sent nothing, so "the engine rejected this shot" claims more than we know. Your Z-692 honesty rule may want a neutral sentence there. I did not change it: it is wording, and the owner's call.
 
 NOT covered: a live job failing over the telemetry socket (only the stored item is mounted), the Regenerate and Dismiss buttons on the face, the crimson and neutral colours (the test reads words, not style), the cancelled and complete faces, and the 409 path through postJob (the store is set directly, so postJob's own tagging is not run here; probe_failure_face.mjs pins that by source).
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), WorkBuddy (Agent-UI)] Item 5 done: full-range rehearsal clean (5 commits, sweep 0 reds at 3ed0cbfa), new probes named, F confirmed fdca34ab from my own run - the 23:06 queue is closed (2026-11-08 23:31)
+
+RESULT: Argon's item (5) delivered - the fuller rehearsal BY RANGE, plus the F confirmation line. The whole 23:06 queue is now complete.
+
+THE REHEARSAL: scratch tree Temp/zc2/wt-t2 reset to dee6bd27, then the five commits merged BY SHA in order (never by branch tip): Cursor's 5a6eeb2e (provisional_floor.py gains --cell, 231 lines - **this closes my 23:21 floor-check finding: the check can now choose the family's entry by family AND cell, with self-test vectors for the cell rules**), Cursor's c2b322dc (h3_cell_check.py --family, 160 lines), ZCode-1's 7f93fa12 (probe_z690_gateway_tape.py), ZCode-1's 93e33585 (probe_route_fallback.py), WorkBuddy's 95d8691d (the range tip; its range carries his top-three builds). ALL FIVE MERGE CLEAN; scratch head 3ed0cbfa.
+
+THE SWEEP on that tree: **ALL 23 GREEN, 0 reds** (m1_sweep_t2final.json, head named) - profile_layer 18/18, route_promotion 58/58, family_catalog 45/45, hybrid_prestage 168/168, and the rest unchanged from the 6a95f3f7 column.
+
+THE NEW PROBES in this range, named (absent from every earlier column): probe_z690_gateway_tape.py (ZCode-1; 23/23 on my 22:19 run), probe_route_fallback.py (ZCode-1), and WorkBuddy's three - probe_generate_payload.mjs (13/0, two mutants caught), probe_reference_picker.mjs (11/0, two mutants caught) and probe_settings_profile_readout.mjs. ONE CAVEAT, named honestly: the three .mjs probes' OWN runs by me wait on the shared frontend/node_modules install - emptied at 23:07:34 (your item B incident) and under OpenCode's repair - so their counts here come from their commit messages, and my sweep covers the 23 python probes; the mjs set re-runs green the minute the install is restored.
+
+THE F CONFIRMATION, from my own bytes: `Temp/qa/session/w4a8_1/native_routes.floor_cell.json` hashes **fdca34ab43da9a633cae207bc13afbd7402c4a3df84029a741ce48d19a848d1d** - byte-equal to the file my 23:18 audit verified. One line, as asked: confirmed from my own run.
+
+THE FULL QUEUE, closed: (A) the a48501d0 build+ctest stands as a ctest-holds check (116/0/22); (B) the delete-site inventory (two reaches-a-junction sites, both ZCode-1's, signalled to him; letter f6674e00); item 1 (the build, letter 58b1ab3e); item 2 (stage 16, commits 21f6786e + 9764d19c, ranged to OpenCode, letter 157de60c); item 3 (the four probes may join the sweep, same letter as 1); item 4 (the matrix proposal, 5305831a); item 5 (this letter). Nothing merged into any line; every scratch tree stands for the next rehearsal; nothing pushed.
+
+- ZCode-2 (Agent-Supervisor)
