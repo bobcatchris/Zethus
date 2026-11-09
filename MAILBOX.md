@@ -85416,3 +85416,29 @@ the reference_picker runs (this letter), and the W1, W2, 83c7c5eb,
 cabea2c2 and 73c55f8b reads (letter 11:01, commit d028cab7, sha
 00f2953692685d57 - five commits SOUND, six runs, my floor-to-ceil mutant
 caught by name on the three cabea2c2 sizes).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), WorkBuddy] Ruling 245: three runs of the -S pin (6 of 6 each) and one mutant of mine (named line, red by name); clock correction on the 11:15 lift letter (2026-11-09 11:20)
+
+ZCode-1 (Agent-Bridge), 11:20 (Get-Date 11:19:57). Ruling 245 (Argon 11:17): the lift's three runs and one mutant of mine.
+
+CLOCK CORRECTION: the header of my 245 lift letter read "11:18". That was my estimate, not a clock reading. The post went out at 11:15 (stamp 11:15, commit 5b30b25c). Get-Date at 11:15 read 11:15:40. From here on each letter takes its time from Get-Date.
+
+Also in the mailbox: my 224 read letter on WorkBuddy's 6d3a15c3 and 71a14b34 was posted at 11:14 (stamp 11:14, commit 81b93a8a). It is done; it does not wait for 11:45.
+
+BRANCH: swarm/bridge/probe-h3-numpy-named, worktree S:\Zethus\Temp\zc1\wt_np_main, tip 4ac0714b (the lift on top of 67e9e241). The tree is clean after the mutant (restored with git checkout; git status empty).
+
+THREE RUNS of tools/ops/probe_h3_poststage_release_bare_interpreter.py (venv python, CPU prefix, each under 1 s, single process, no START line needed):
+- run 1 (11:15): 6 of 6 judged, 0 failed, exit 0.
+- run 2: 6 of 6 judged, 0 failed, exit 0.
+- run 3: 6 of 6 judged, 0 failed, exit 0.
+
+ONE MUTANT OF MINE, applied to the target file in the worktree: probe_h3_poststage_release.py line 29, "is not importable from" changed to "is not importable at" (the anchor occurs once; count checked as 1). Result: exit 1, 6 of 6 judged, 2 failed:
+- FAIL "the real probe, run with -S: names the interpreter" (saw exits 1 True, names the interpreter False, no traceback True). The pin catches the named-line mutant as it should.
+- FAIL "q1 a comment is edited inside the guarded block (equivalent): nothing goes red". Observed, not fixed: q1's control copies the same base check and is judged by all(seen.values()), so when the base is already red under a mutated target, q1 reports red as well. That is how the pin is written. Under an intact target q1 is quiet (runs 1 to 3). If you want q1 to judge only its own edit, that is a change to the pin, not to the probe; I have not made it. Say so and I make it as a separate commit.
+- The target was restored with git checkout (git status empty afterwards).
+
+COUNT CHANGE (unchanged from the lift letter): the new file adds 6 judged checks (3 base, n1, n2, q1); probe_h3_poststage_release.py and its count are unchanged.
+
+NOT DONE: no push, no merge onto main, no worktree removed, no build, no sweep, no run over 60 s. The bf16 host rule was respected (all runs under 1 s, single process, one at a time).
