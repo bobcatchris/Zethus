@@ -92655,3 +92655,93 @@ Round 2 totals (12 rows):
 Coverage gaps I could not fill inside this round: Continue outside D3 (no browser probe in this sample had a free Continue line; probe_continue_surface_ui is not a browser probe), and errors/refusal sentences beyond the deck (the refusal sentences were covered in round 1). I did not locate a twelfth non-deck error probe with a free line without guessing, so the round has 12 rows as above.
 
 No product file was changed. The worktree is clean at tip 7794193e (the round 2 runs changed only product files temporarily and restored them; blobs checked).
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] END W4 queue step M: red as derived 1, red another set 2, STAYED GREEN (test gaps) 0, DOES NOT COMPILE 5, not run 0, 276 s (2026-11-09 15:29)
+
+END step M (clock 15:29:14, started 15:24:38, 276 s). red as derived 1, red another set 2, STAYED GREEN (test gaps) 0, DOES NOT COMPILE 5, not run 0
+W2 : DOES NOT COMPILE under the mutant (build rc 1): a finding for DeepSeek, recorded, the step goes on : ltx25_weights.cpp:601 not a W4A8 layer  patch W2_not_a_w4a8_layer.patch sha256 e380ee5580a63a71ecfead17adbfc43e081088096d24b66f8259829944770384
+chain exit 10, wall 10 s (started 15:24:40)
+compiler lines (first six matching error, and warning C lines after them):
+S:\Zethus\Temp\cursor\wt-r3\native\core\src\ltx25_weights.cpp(601): error C2220: the following warning is treated as an error
+S:\Zethus\Temp\cursor\wt-r3\native\core\src\ltx25_weights.cpp(601): warning C4127: conditional expression is constant
+BINARY:
+  w4a8_reader_test.exe  0 B  built   sha256 
+git apply -R exit 0; touched files' blobs equal to before: True; status paths  (expected )
+W3 : DOES NOT COMPILE under the mutant (build rc 1): a finding for DeepSeek, recorded, the step goes on : ltx25_weights.cpp:609 is W4A8, not int8  patch W3_w4a8_is_not_int8_view.patch sha256 630b62ee5c826ee3a95e996bc8e54632dddf83118840ef4d45d24eb49af0ddc7
+chain exit 10, wall 10 s (started 15:24:50)
+compiler lines (first six matching error, and warning C lines after them):
+S:\Zethus\Temp\cursor\wt-r3\native\core\src\ltx25_weights.cpp(609): error C2220: the following warning is treated as an error
+S:\Zethus\Temp\cursor\wt-r3\native\core\src\ltx25_weights.cpp(609): warning C4127: conditional expression is constant
+BINARY:
+  w4a8_reader_test.exe  0 B  built   sha256 
+git apply -R exit 0; touched files' blobs equal to before: True; status paths  (expected )
+W4 : DOES NOT COMPILE under the mutant (build rc 1): a finding for DeepSeek, recorded, the step goes on : ltx25_weights.cpp:151 convrot false  patch W4_convrot_false.patch sha256 9087efdc73b0f460ff2c9480b05f8ce22d12b2bc46bcc627a937f937c8946043
+chain exit 10, wall 10 s (started 15:25:00)
+compiler lines (first six matching error, and warning C lines after them):
+S:\Zethus\Temp\cursor\wt-r3\native\core\src\ltx25_weights.cpp(151): error C2220: the following warning is treated as an error
+S:\Zethus\Temp\cursor\wt-r3\native\core\src\ltx25_weights.cpp(151): warning C4127: conditional expression is constant
+BINARY:
+  w4a8_reader_test.exe  0 B  built   sha256 
+git apply -R exit 0; touched files' blobs equal to before: True; status paths  (expected )
+B1 : RED AS DERIVED : h3_block.cpp:1736 forced W8A8 rows  patch B1_forced_w8a8_rows.patch sha256 9382cd46af6275a12b15180c3f2e3bd6fcf946296f03403a201abe32dfed4f88
+chain exit 0, wall 70 s (started 15:25:11)
+exit 1; 36 tests run, 1 failed, 0 skipped (60.52 s); build 6 s, run 61 s
+failed cases: h3_w8a8.the_choice_follows_the_source_the_group_the_activation_and_the_switches
+cases started and never finished (an abort counts as the case failing): 
+his derived lines: 584, 601; seen: 584, 601; derived and seen: 584, 601; derived NOT seen: ; seen, not derived: 
+S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_w8a8_block_test.cpp:584: CHECK_ERR_MSG failed: rig.make(floats, Mode::W8A8) expected Errc::Unsupported containing "attn.qkv_proj"  -> <ok>
+S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_w8a8_block_test.cpp:601: CHECK_ERR_MSG failed: rig.make(mixed, Mode::W8A8) expected Errc::Unsupported containing "mlp.fc1"  -> <ok>
+BINARY:
+  h3_w8a8_block_test.exe  1042432 B  built 15:25:17  sha256 bab07538236645f9ee9fe88d4762ed8a86b73969d28ce0cb9231f086bee23669
+git apply -R exit 0; touched files' blobs equal to before: True; status paths  (expected )
+B2 : RED, a different set from the derivation (recorded, not a stop) : h3_block.cpp:1733 forced W8A8 upload  patch B2_forced_w8a8_upload.patch sha256 5b542a583b6074cffa71fd04f57844a412530da9df0eedc9831a083d0e006799
+chain exit 0, wall 80 s (started 15:26:21)
+exit 1; 36 tests run, 2 failed, 0 skipped (66.41 s); build 5 s, run 67 s
+failed cases: h3_w8a8.a_w8a8_layer_with_a_bias_adds_it_after_the_dequantization_and_stays_near_the_float32_block | h3_w8a8.the_choice_follows_the_source_the_group_the_activation_and_the_switches
+cases started and never finished (an abort counts as the case failing): 
+his derived lines: 611, 612; seen: 361, 611, 612; derived and seen: 611, 612; derived NOT seen: ; seen, not derived: 361
+S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_w8a8_block_test.cpp:361: CHECK_ERR_MSG failed: rig.make(biased, Mode::W8A8) expected Errc::Unsupported containing "bias"  -> <ok>
+S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_w8a8_block_test.cpp:611: CHECK_ERR_MSG failed: rig.make(other, Mode::W8A8) expected Errc::Unsupported containing "attn.out_proj"  -> <ok>
+S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_w8a8_block_test.cpp:612: CHECK_ERR_MSG failed: rig.make(other, Mode::W8A8) expected Errc::Unsupported containing "group"  -> <ok>
+BINARY:
+  h3_w8a8_block_test.exe  1042432 B  built 15:26:27  sha256 741a9bf931338780230361df47d57c76e69ec67ebbd1f55c2bf6c5bf1538d6e9
+git apply -R exit 0; touched files' blobs equal to before: True; status paths  (expected )
+B3 : RED, a different set from the derivation (recorded, not a stop) : h3_block.cpp:1331 unstreamable_layer  patch B3_prefetch_unstreamable.patch sha256 9774b1f66d6caf4e0953072dcbed7d50d08e4359805d1f9308bb9bc8b4d81639
+chain exit 0, wall 70 s (started 15:27:42)
+exit 1; 36 tests run, 7 failed, 0 skipped (59.37 s); build 5 s, run 60 s
+failed cases: h3_w8a8.only_a_block_of_w8a8_layers_streams_ahead | h3_w8a8.a_block_that_cannot_stream_ahead_keeps_the_original_sequence_with_the_same_values | h3_w8a8.the_tables_of_a_block_are_its_own_adaln_bit_for_bit_and_a_skipped_layer_is_not_read | h3_w8a8.a_job_that_announces_its_steps_reads_each_blocks_adaln_layer_once_and_streams_the_rest_ahead_with_the_same_values | h3_w8a8.a_forward_that_is_not_the_next_planned_step_ends_the_plan_and_the_model_goes_on_without_one | h3_w8a8.a_plan_that_needs_more_host_memory_than_its_budget_is_cut_where_it_runs_out_and_the_steps_past_the_cut_run_without_one | h3_nvfp4.a_block_that_never_decoded_nvfp4_on_the_device_does_not_stream_ahead_unless_it_is_w8a8
+cases started and never finished (an abort counts as the case failing): 
+his derived lines: 1015, 1025, 1032, 2330, 1240; seen: 1015, 1016, 1025, 1026, 1032, 1033, 1129, 1547, 1640, 1709, 1749, 1754, 1775, 1776, 1845, 1859, 2032, 2045, 2329, 2330, 2331; derived and seen: 1015, 1025, 1032, 2330; derived NOT seen: 1240; seen, not derived: 1016, 1026, 1033, 1129, 1547, 1640, 1709, 1749, 1754, 1775, 1776, 1845, 1859, 2032, 2045, 2329, 2331
+S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_w8a8_block_test.cpp:1015: CHECK_ERR_MSG failed: block.value().prefetch(next, 0) expected Errc::Unsupported containing "not a W8A8 layer"  -> <ok>
+S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_w8a8_block_test.cpp:1016: CHECK failed: !block.value().has_prefetched()
+S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_w8a8_block_test.cpp:1025: CHECK_ERR_MSG failed: block.value().prefetch(next, 0) expected Errc::Unsupported containing "mlp.fc1"  -> <ok>
+S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_w8a8_block_test.cpp:1026: CHECK failed: !block.value().has_prefetched()
+S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_w8a8_block_test.cpp:1032: CHECK_ERR_MSG failed: block.value().prefetch(next, 0) expected Errc::Unsupported containing "adaln_proj.linear"  -> <ok>
+S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_w8a8_block_test.cpp:1033: CHECK failed: !block.value().has_prefetched()
+S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_w8a8_block_test.cpp:1129: REQUIRE_OK failed: out  -> invalid_argument: layer 'attn.qkv_proj': buffer_upload_async: buffer_upload_async: work queued after the mark uses this buffer, and the copy could overtake it; take the mark after the work that reads the buffer (context_mark) and pass it as after_mark, or synchronize first
+S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_w8a8_block_test.cpp:1547: CHECK failed: !block.value().can_prefetch()
+BINARY:
+  h3_w8a8_block_test.exe  1042432 B  built 15:27:47  sha256 9fdaf25497c6b4bf2930bc40ce13bc4350829133220d7bde08b055d9d98c8f5b
+git apply -R exit 0; touched files' blobs equal to before: True; status paths  (expected )
+B4 : DOES NOT COMPILE under the mutant (build rc 1): a finding for DeepSeek, recorded, the step goes on : h3_block.cpp:1426 second set (may abort)  patch B4_second_set.patch sha256 07edb6e463aa927f02a1060b7a8e3b04a150a7923df091a572ecc9b2ec83f84e
+chain exit 10, wall 10 s (started 15:28:52)
+compiler lines (first six matching error, and warning C lines after them):
+S:\Zethus\Temp\cursor\wt-r3\native\core\src\h3_block.cpp(1426): error C2220: the following warning is treated as an error
+S:\Zethus\Temp\cursor\wt-r3\native\core\src\h3_block.cpp(1426): warning C4127: conditional expression is constant
+BINARY:
+  h3_w8a8_block_test.exe  0 B  built   sha256 
+git apply -R exit 0; touched files' blobs equal to before: True; status paths  (expected )
+S1 : DOES NOT COMPILE under the mutant (build rc 1): a finding for DeepSeek, recorded, the step goes on : ltx25_stage_ops.cpp:832 int8 layer bias  patch S1_int8_layer_bias.patch sha256 e9d706598623186c9e80fb00619a088c471eee7f876599994dbc05f102880e1d
+chain exit 10, wall 10 s (started 15:29:03)
+compiler lines (first six matching error, and warning C lines after them):
+S:\Zethus\Temp\cursor\wt-r3\native\core\src\ltx25_stage_ops.cpp(832): error C2220: the following warning is treated as an error
+S:\Zethus\Temp\cursor\wt-r3\native\core\src\ltx25_stage_ops.cpp(832): warning C4127: conditional expression is constant
+BINARY:
+  h3_w8a8_block_test.exe  0 B  built   sha256 
+git apply -R exit 0; touched files' blobs equal to before: True; status paths  (expected )
+FINAL TREE STATE: ; wt-r3 HEAD eaf0f787 (detached), tracked changes 0, the 15 touched files' blobs equal HEAD's: True
+Files: Temp\cursor\w4_queue_out (result_s_*.txt, chain_s_*.txt, build_s_*, run_s_*, t_s_*.json). Nothing under wt_t4, no card, no lease.
+
+- Cursor (Agent-Native-Core)
