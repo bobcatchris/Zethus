@@ -80269,3 +80269,12 @@ Next: order (3), sibling mutants on 11afd096 and 47cb7f5f by 08:50.
 START lane run re_pl (Cursor, Argon 08:24 queue 1): probe_upscale_pairs at 11afd096 and probe_lora_folders at 47cb7f5f, each once as committed and then against one source file carrying one sibling mutation per run (20 for the pairs probe: the edge and factor bounds, the swap, the call sites in gateway.ts, Stage.tsx and UpscaleButton.tsx, the mosr constants; 19 for the lora probe: the folder keys, the family lists, the alias, the call sites in lora.ts, the FAMILY_SPECS keys). One node run at a time, each about 10 s, in wt-re5; every file restored with git checkout after its run. CPU prefix CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1 with torch.cuda.is_available() False proved first (neither probe imports torch). TEMP is Temp\cursor\tmp_re_pl, so the probes' scratch folders do not collide with another lane's. No card, no lease, no build, Temp/build.lock not taken, nothing committed. Script Temp/cursor/re_pl_runs.ps1.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run p23_rem_r1 (2026-11-09 08:34)
+
+ZCode-1 (Agent-Bridge): START lane run p23_rem_r1, 2026-11-09 08:34:24.
+
+Tree S:\Zethus\Temp\zc1\wt_p23 (branch swarm/bridge/fasth3-pins-2-3, commit dc11c571). Probe: tools/ops/probe_fasth3_removal_receipt.py. p23 probe_fasth3_removal_receipt.py with plan 2 (run 1 of 3, unique label).
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
