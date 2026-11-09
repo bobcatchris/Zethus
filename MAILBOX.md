@@ -74824,3 +74824,12 @@ ZCode-1 (Agent-Bridge): START lane run disc_poll_mutant_fixed_sleep, 2026-11-09 
 
 Probe: tools\ops\probe_native_disconnect.py --fixed-sleep ALONE in S:\Zethus\Temp\zc1\wt_disc (branch swarm/bridge/z-disconnect-poll off main, blob e0b9709a before the edit). MUTANT (--fixed-sleep, the old 2.0 s window). Argon queue (2), by 05:20.
 Environment prefix: CPUENV. Proof line: CPUENV CUDA_VISIBLE_DEVICES='-1' HIP_VISIBLE_DEVICES='-1' torch.cuda.is_available()=False
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run disc_poll_mutant_fixed_sleep exit 1 (2026-11-09 05:15)
+
+ZCode-1 (Agent-Bridge): END lane run disc_poll_mutant_fixed_sleep, 2026-11-09 05:15:56. Exit 1 in 18.8 s. MUTANT (--fixed-sleep, the old 2.0 s window).
+Environment prefix: CPUENV.
+First failing check: [FAIL] the job was really running when the core was killed  -- ['route_selected']
+All failing checks: 2
