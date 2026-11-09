@@ -61,7 +61,7 @@ const {
   routeHoldsLastFrame, FIRST_FRAME_TO_WORKER_NOTE, FIRST_FRAME_ON_CORE_BASE, LAST_FRAME_ON_CORE_BASE, LAST_FRAME_ON_CORE_NOTE,
   BOTH_FRAMES_ON_CORE_NOTE, rackFrameNote,
   STYLE_PRESETS, composeStyledNegative,
-  takesGuidance, takesNegativePrompt, stepsFixedByModel,
+  takesGuidance, takesNegativePrompt, stepsFixedByModel, stepsFixedReason,
 } = m;
 
 let failures = 0;
@@ -121,17 +121,24 @@ check("the negative follows the guidance exactly (it is the unconditional half o
   [null, 0, 1, 1.5, 3.5].every((cfg) => takesNegativePrompt({ mode: "legacy" }, cfg) === takesGuidance({ mode: "legacy" }, cfg)));
 
 console.log("\n# which models fix the step count (owner msg-60, msg-61: the Steps row is locked there)");
-check("a distilled or turbo solver fixes it",
-  stepsFixedByModel({ mode: "legacy" }, "qwen_image", "distilled_8_steps_ancestral") === true &&
-  stepsFixedByModel({ mode: "legacy" }, "qwen_image", "qwen21_turbo") === true);
+check("a distilled or turbo solver fixes it, for the model's own sake",
+  stepsFixedReason({ mode: "legacy" }, "qwen_image", "distilled_8_steps_ancestral") === "model" &&
+  stepsFixedReason({ mode: "legacy" }, "qwen_image", "qwen21_turbo") === "model" && stepsFixedReason({ mode: "legacy" }, "sulphur", "distilled_8_steps_ancestral") === "model");
 check("FastH3 Omni fixes it by name: its PDD heads were distilled for exactly 8 steps",
-  stepsFixedByModel({ mode: "hybrid" }, "h3_fasth3_omni", null) === true && stepsFixedByModel({ mode: "hybrid" }, "h3_fasth3_omni_w4a8", null) === true);
-check("an LTX family on a core route fixes it (locked sigma schedules), the same family on the worker by its own name only",
-  stepsFixedByModel({ mode: "native" }, "ltx25_distilled", null) === true && stepsFixedByModel({ mode: "hybrid" }, "ltx25_uncensored", null) === true &&
-  stepsFixedByModel({ mode: "legacy" }, "ltx25_uncensored", null) === false);
-check("the base H3 (its loop reads spec.steps), Wan 2.2 and Sulphur take a count of their own",
-  ["h3_fl2va", "h3_eros", "h3_ref2va"].every((family) => stepsFixedByModel({ mode: "hybrid" }, family, null) === false) &&
-  stepsFixedByModel({ mode: "legacy" }, "wan22", "unipc") === false && stepsFixedByModel({ mode: "legacy" }, "sulphur", null) === false);
+  stepsFixedReason({ mode: "hybrid" }, "h3_fasth3_omni", null) === "model" && stepsFixedReason({ mode: "hybrid" }, "h3_fasth3_omni_w4a8", null) === "model");
+check("an LTX family on a core route fixes it for the model's sake (locked sigma schedules); the same family on the worker only by its own name",
+  stepsFixedReason({ mode: "native" }, "ltx25_distilled", null) === "model" && stepsFixedReason({ mode: "hybrid" }, "ltx25_uncensored", null) === "model" &&
+  stepsFixedReason({ mode: "legacy" }, "ltx25_uncensored", null) === null);
+check("every other model on a core route is locked for the engine's sake until a native run shows a count of the user's honoured (the promise made with msg-61)",
+  ["h3_fl2va", "h3_eros", "h3_ref2va", "h3_fl2va_w4a8"].every((family) => stepsFixedReason({ mode: "hybrid" }, family, null) === "engine") &&
+  stepsFixedReason({ mode: "native" }, "wan22", "unipc") === "engine");
+check("the old worker takes a count of its own: Wan 2.2 and the base H3 families routed there",
+  stepsFixedReason({ mode: "legacy" }, "wan22", "unipc") === null && ["h3_fl2va", "h3_eros", "h3_ref2va"].every((family) => stepsFixedReason({ mode: "legacy" }, family, null) === null));
+check("the boolean is the reason being present", ["model", "engine", null].every((reason) => {
+  const probes = { model: [{ mode: "legacy" }, "qwen_image", "qwen21_turbo"], engine: [{ mode: "hybrid" }, "h3_eros", null], null: [{ mode: "legacy" }, "wan22", "unipc"] };
+  const [route, family, solver] = probes[reason];
+  return stepsFixedByModel(route, family, solver) === (reason !== null);
+}));
 check("an unpublished route and an unknown family make no claim", stepsFixedByModel(null, null, null) === false && stepsFixedByModel(undefined, undefined, undefined) === false);
 
 console.log("\n# why the negative guard is the important one");

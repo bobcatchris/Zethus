@@ -107,6 +107,7 @@ import {
   routeRefusesLoras,
   routeFailsOnImages,
   stepsFixedByModel,
+  stepsFixedReason,
   takesGuidance,
   takesNegativePrompt,
 } from "@/lib/routeLimits";
@@ -659,7 +660,8 @@ export function InspectorDeck({
   // The Steps row (owner msg-60/61): where the model fixes the count the row shows it with a lock and the request carries the model's
   // own (`dispatchGenerate` applies the same rule, so a count left in the settings by another model never reaches it); elsewhere it is
   // a stepper that starts from the number a run with no choice of its own would use - the Fast recipe's when Fast is on.
-  const stepsFixed = stepsFixedByModel(selectedModel?.route ?? null, selectedModel?.engine_family ?? null, familyRecipe?.solver ?? null);
+  const stepsReason = stepsFixedReason(selectedModel?.route ?? null, selectedModel?.engine_family ?? null, familyRecipe?.solver ?? null);
+  const stepsFixed = stepsReason !== null;
   const recipeSteps = recipeStepCount(familyStepCount, familyRecipe?.fastSteps ?? null, modeForRequest);
   const stepsChosen = stepsFixed ? null : steps;
   const stepsShown = stepsReadout(stepsChosen, recipeSteps);
@@ -1632,14 +1634,20 @@ export function InspectorDeck({
                 <HelpTip label="About steps">
                   <p className="deck-note" data-steps-note={stepsFixed ? "fixed" : "free"}>
                     {stepsFixed
-                      ? `${familyName ?? "This model"} runs a fixed ${recipeSteps}-step schedule: it was built for that count, so it is not a setting here.`
+                      ? stepsReason === "engine"
+                        ? `On the native engine ${familyName ?? "this model"} runs its own ${recipeSteps} steps. A count of your own is not offered there yet: no native run has shown it is honoured.`
+                        : `${familyName ?? "This model"} runs a fixed ${recipeSteps}-step schedule: it was built for that count, so it is not a setting here.`
                       : stepsShown.auto
                         ? `The model's own count is ${recipeSteps}. More steps take longer and rarely help; fewer are faster and rougher.`
                         : `You set ${stepsShown.value}; the model's own count is ${recipeSteps}. Auto goes back to it.`}
                   </p>
                 </HelpTip>
                 {stepsFixed ? (
-                  <span className="steps-fixed" title="Fixed by the model" data-steps-value={recipeSteps}>
+                  <span
+                    className="steps-fixed"
+                    title={stepsReason === "engine" ? "Fixed on the native engine for now" : "Fixed by the model"}
+                    data-steps-value={recipeSteps}
+                  >
                     <Lock className="size-3" aria-hidden="true" />
                     {recipeSteps}
                   </span>

@@ -129,25 +129,40 @@ export function takesNegativePrompt(
   return takesGuidance(route, familyCfg);
 }
 
+/** Why a step count is not a setting: the model was built for one schedule, or the native engine has not been shown to take another. */
+export type StepsFixedReason = "model" | "engine";
+
 /**
- * True when the step count is the model's own and no other is taken (owner msg-60/61: the Steps row is locked where the model
- * fixes the number).
+ * Why the step count is the model's own and no other is taken, or null when the page may offer a count (owner msg-60/61: the Steps
+ * row is locked where the count is fixed).
  *
- * Two things fix it. A distilled or turbo family was trained for one schedule: the catalogue's solver name says so for some
+ * "model": a distilled or turbo family was trained for one schedule. The catalogue's solver name says so for some
  * (`distilled_8_steps_ancestral`, `qwen21_turbo`) and the family's own name for the rest (FastH3 Omni, whose PDD heads were distilled
- * for exactly 8 steps; the Qwen and Krea turbo and noct builds). And the native core's LTX routes hold locked sigma schedules and
- * refuse any other count (`ipc_engine.cpp`: "steps N contradicts the family's locked schedules"; "its PDD heads were distilled for
- * exactly N steps"). Anything else takes a count of its own: Wan 2.2, Sulphur, Qwen Image Base and Krea 2 RAW on the worker, and
- * the base H3 on the core (its loop reads `spec.steps`, and Fast8 on Eros sends 8 through it).
+ * for exactly 8 steps; the Qwen and Krea turbo and noct builds). The native core's LTX routes hold locked sigma schedules and refuse any
+ * other count too (`ipc_engine.cpp`: "steps N contradicts the family's locked schedules"; "its PDD heads were distilled for exactly N steps").
+ *
+ * "engine": every other model on a native or hybrid route. The core's H3 loop reads `spec.steps` (`pjob.steps = spec.steps != 0 ? ... `), but
+ * no run on this card has shown a count other than the recipe's being honoured, so the row stays locked on every core route until one has (the
+ * promise made to the owner with his msg-61 picks). The old worker takes a count of its own: Wan 2.2, and a base family routed there.
  */
+export function stepsFixedReason(
+  route: Pick<ModelRoute, "mode"> | null | undefined,
+  family: string | null | undefined,
+  solver: string | null | undefined
+): StepsFixedReason | null {
+  if (typeof solver === "string" && /distilled|turbo|pdd/i.test(solver)) return "model";
+  if (typeof family === "string" && /(^|_)(distilled|turbo|omni|noct\w*)(_|$)/i.test(family)) return "model";
+  if (!routeIsCore(route)) return null;
+  return typeof family === "string" && family.startsWith("ltx") ? "model" : "engine";
+}
+
+/** True when the step count is not a setting for this model on this route (`stepsFixedReason` says why). */
 export function stepsFixedByModel(
   route: Pick<ModelRoute, "mode"> | null | undefined,
   family: string | null | undefined,
   solver: string | null | undefined
 ): boolean {
-  if (typeof solver === "string" && /distilled|turbo|pdd/i.test(solver)) return true;
-  if (typeof family === "string" && /(^|_)(distilled|turbo|omni|noct\w*)(_|$)/i.test(family)) return true;
-  return routeIsCore(route) && typeof family === "string" && family.startsWith("ltx");
+  return stepsFixedReason(route, family, solver) !== null;
 }
 
 /** The core's sentence for a guide it will not take. */

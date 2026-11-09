@@ -1605,7 +1605,8 @@ const deckSteps = readSrc(path.join(frontend, "src", "components", "inspector", 
 check(
   "the deck draws the Steps row from the recipe's count, locked where the model fixes it, and runs the count it draws",
   /const recipeSteps = recipeStepCount\(familyStepCount, familyRecipe\?\.fastSteps \?\? null, modeForRequest\)/.test(deckSteps) &&
-    /const stepsFixed = stepsFixedByModel\(selectedModel\?\.route \?\? null, selectedModel\?\.engine_family \?\? null, familyRecipe\?\.solver \?\? null\)/.test(deckSteps) &&
+    /const stepsReason = stepsFixedReason\(selectedModel\?\.route \?\? null, selectedModel\?\.engine_family \?\? null, familyRecipe\?\.solver \?\? null\)/.test(deckSteps) &&
+    /const stepsFixed = stepsReason !== null/.test(deckSteps) &&
     /data-steps-row=\{stepsFixed \? "fixed" : "free"\}/.test(deckSteps) && /const runSteps = stepsForRequest\(stepsChosen\) \|\| recipeSteps \|\| 0/.test(deckSteps) &&
     /totalSteps: runSteps,/.test(deckSteps) && /totalSteps: runStepCount,/.test(deckSteps)
 );
