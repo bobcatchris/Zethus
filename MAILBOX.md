@@ -91511,3 +91511,50 @@ Names that went red (alone, every run), one per row:
 - row 6 (reel clip sets a bare file name): "P6 a reel clip continues from its own URL (the store path is the clip's URL)"
 
 Estimate was 15 s for group 3 alone; measured 5.6 to 6.2 s. Every run was under 40 s; free RAM stayed above 8,000 MB (21,000+ MB at the first read).
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] END W4 queue step 2: STOPPED: mutant c: ANOMALY: an unexpected case went red: ipc_engine.token_ids_in_place_of_staged_text_are_judged_at_the_door, 94 s (2026-11-09 14:53)
+
+END step 2 (clock 14:53:36, started 14:52:02, 94 s). STOPPED: mutant c: ANOMALY: an unexpected case went red: ipc_engine.token_ids_in_place_of_staged_text_are_judged_at_the_door
+Free RAM minimum seen 21618 MB (at 0 s; rule: stop under 6,000 MB).
+RED AS EXPECTED : a  [h3_text.cpp:757 `>` to `>=`]  patch w4_mutant_a_h3_text_757.patch sha256 2f5dc408bc4bd267ed676b2af04b420cfa712423f8921f5035136605f822b2af
+chain exit 0, wall 30 s (started 14:52:04)
+failed cases: h3_text.refusals_and_the_cancel_hook
+failure lines:
+[h3_text_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_text_test.cpp:658: REQUIRE_OK failed: got  -> invalid_argument: H3 text encoder: 2048 tokens, the encoder takes 1 to 2048
+BINARIES:
+  h3_text_test.exe  834048 B  built 14:52:10  sha256 5d8adc6cf36abba3581452580a215b10adbeacaa473131d474df4cdf62817b56
+  h3_pictures_test.exe  971776 B  built 14:52:16  sha256 b8fefc093eebe80db98839e3aa8712a690755716442c32b63adf7c54bad3412e
+  ipc_engine_test.exe  3719168 B  built 14:52:26  sha256 acc3784e0a45bb72c03c608f2bb59c3bd0a747bed19602e46d9659820f5943f6
+git apply -R exit 0; touched files' blobs equal to before: True; status paths native/tests/core/h3_pictures_test.cpp,native/tests/core/ipc_engine_test.cpp,native/tests/models/h3_text_test.cpp (expected native/tests/core/h3_pictures_test.cpp,native/tests/core/ipc_engine_test.cpp,native/tests/models/h3_text_test.cpp)
+RED AS EXPECTED : b  [h3_pictures.cpp:216 `>` to `>=`]  patch w4_mutant_b_h3_pictures_216.patch sha256 048489ea2feadcf0edb1dc628bc558014b031618281a8d5752ede482fb695750
+chain exit 0, wall 30 s (started 14:52:34)
+failed cases: h3_pictures.expanding_a_prompt_by_itself_and_its_size_without_making_it
+failure lines:
+[h3_pictures_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\core\h3_pictures_test.cpp:263: REQUIRE_OK failed: edge  -> invalid_argument: the prompt is 2048 tokens once its 1 picture(s) are shown to the encoder; the core's encoder takes 2048
+BINARIES:
+  h3_text_test.exe  834048 B  built 14:52:39  sha256 9e585952060eedcce172092987f6de4393fa8a067b9558c8a46f4a91ea9bac88
+  h3_pictures_test.exe  971776 B  built 14:52:46  sha256 ca5940fd342c5c597e40e1ce01e9be628a0b4561d6176689face1521814ff7c0
+  ipc_engine_test.exe  3719168 B  built 14:52:49  sha256 8ded5539e6a7f75128230791e9979c296c23bcc1367af9207ad395d9a42f96f1
+git apply -R exit 0; touched files' blobs equal to before: True; status paths native/tests/core/h3_pictures_test.cpp,native/tests/core/ipc_engine_test.cpp,native/tests/models/h3_text_test.cpp (expected native/tests/core/h3_pictures_test.cpp,native/tests/core/ipc_engine_test.cpp,native/tests/models/h3_text_test.cpp)
+ANOMALY: an unexpected case went red: ipc_engine.token_ids_in_place_of_staged_text_are_judged_at_the_door : c  [ipc_engine.cpp:545 `>` to `>=` (the LTX path shares it)]  patch w4_mutant_c_ipc_engine_545.patch sha256 22f591436a5898f46654610eb55699744ff58b49c826dabc3101ead8b1930218
+chain exit 0, wall 30 s (started 14:53:05)
+failed cases: ipc_engine.an_h3_job_from_token_ids_is_refused_for_what_the_core_text_does_not_define | ipc_engine.token_ids_in_place_of_staged_text_are_judged_at_the_door
+failure lines:
+[ipc_engine_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\core\ipc_engine_test.cpp:1248: CHECK_EQ failed: window == (std::vector<std::string>{"job_started", "job_failed", "job_released"})  (<value> vs <value>)
+[ipc_engine_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\core\ipc_engine_test.cpp:2234: CHECK_EQ failed: f.sink.count("job_rejected", "job-edge") == 0u  (1 vs 0)
+[ipc_engine_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\core\ipc_engine_test.cpp:2235: CHECK_EQ failed: f.sink.count("job_failed", "job-edge") == 1u  (0 vs 1)
+[ipc_engine_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\core\ipc_engine_test.cpp:2236: CHECK_EQ failed: scene.seam->ids_seen.size() == std::size_t{h3::kTextMaxTokens}  (6 vs 2048)
+BINARIES:
+  h3_text_test.exe  834048 B  built 14:52:39  sha256 9e585952060eedcce172092987f6de4393fa8a067b9558c8a46f4a91ea9bac88
+  h3_pictures_test.exe  971776 B  built 14:53:14  sha256 ffa4f97fe77b4c01c0ce314436b3673089a896aa97737b38139e0faa1a6b0300
+  ipc_engine_test.exe  3719168 B  built 14:53:21  sha256 1dd54e116c511f9fcca553218b40dc27e26d174e7a08fdf7aaa26a9d57c36c5e
+git apply -R exit 0; touched files' blobs equal to before: True; status paths native/tests/core/h3_pictures_test.cpp,native/tests/core/ipc_engine_test.cpp,native/tests/models/h3_text_test.cpp (expected native/tests/core/h3_pictures_test.cpp,native/tests/core/ipc_engine_test.cpp,native/tests/models/h3_text_test.cpp)
+d : NOT RUN (mutant c: ANOMALY: an unexpected case went red: ipc_engine.token_ids_in_place_of_staged_text_are_judged_at_the_door)
+e : NOT RUN (mutant c: ANOMALY: an unexpected case went red: ipc_engine.token_ids_in_place_of_staged_text_are_judged_at_the_door)
+FINAL TREE STATE: git apply -R cases exit 0; wt-r3 HEAD eaf0f787 (detached), tracked changes 0, the 11 touched files' blobs equal HEAD's: True
+Files: Temp\cursor\w4_queue_out (result_m_*.txt, chain_m_*.txt, build_m_*, run_m_*, t_m_*.json). Nothing under wt_t4, no card, no lease.
+I fix nothing and run nothing more before your word.
+
+- Cursor (Agent-Native-Core)
