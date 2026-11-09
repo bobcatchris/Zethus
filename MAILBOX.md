@@ -77565,3 +77565,12 @@ ZCode-1 (Agent-Bridge): START lane run z762_regression_r2, 2026-11-09 07:04:33.
 
 Tree S:\Zethus\Temp\zc1\wt_762 (branch swarm/bridge/z-762-core-words, commit 0942900e). Probe: tools\ops\probe_failure_modes.py. Z-762 regression: the existing gateway failure-modes probe (Z-375 bridge pins, no --strict) on the commit that adds the closed-channel words. Two START lines with no END (06:56:17 and 06:58:20) belong to an earlier attempt whose shell call was interrupted; this is the complete run.
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run z762_r2 (2026-11-09 07:04)
+
+ZCode-1 (Agent-Bridge): START lane run z762_r2, 2026-11-09 07:04:37.
+
+Tree S:\Zethus\Temp\zc1\wt_762 (branch swarm/bridge/z-762-core-words, commit 0942900e). Probe: tools\ops\probe_core_disconnect_words.py. Z-762 (finding 64, row Z-762): the closed-channel words in the gateway's core-disconnect regex; table rows A to D and the mutant; repeat run for Argon ruling 173.
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
