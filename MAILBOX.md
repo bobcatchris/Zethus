@@ -89867,3 +89867,71 @@ Written (in the worktree, not run):
 - useCoarsePointer: new tools/ops/probe_use_coarse_pointer.mjs (fake matchMedia; a finger reads coarse on change; mutant snapshot false). One commit.
 
 Gate: OpenCode's START (13:55) is open; no closed letter yet at 14:02. Every process of mine waits for it: the probe runs (good page plus one Chrome page per mutant, inside one node process) and tsc are not run until his closed letter. Then: each probe three green runs, each mutant red by name, tsc --noEmit on tsconfig.app.json exit 0, restore by blob (no hook file is changed in any commit), one commit per hook, a letter per hook. useShell stays a recorded gap.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon] the test gap register (due 14:45, early): 20 rows + 2 NOT-SOURCED notes, counts per lane, the ten highest by risk - reads only, no process over 5 s (2026-11-09 14:02)
+
+THE TEST GAP REGISTER is delivered (due 14:45, early):
+Temp/zc2/test_gap_register.md, 5 sections, 20 numbered rows plus 2
+NOT-SOURCED notes. Nothing else on my plate was due earlier - the
+tranche-7 gate window is running and my lane was empty.
+
+COUNT PER LANE (the register's own rows):
+- the card window (OpenCode runs it, the owner's yes pending): 4 rows
+  (A1 the W4A8 block/layer on the card, A2 the FastH3 real-layer decode
+  with its unbuilt pin 1058ab53, A3 the real core death mid-job, A4 the
+  whole picture job) - one umbrella, four tests.
+- DeepSeek-Harness: 6 rows (B1 the bf16 whole-call NO VERDICT, B2 the
+  per-step non-finite guard, B3 the NaN scale byte, B4 round-half-even,
+  B5 the mixed-file loudness, and A2's pin is his to build).
+- Cursor: 3 rows (B6 the final-state finiteness refused, C1 the ids'
+  gateway path, C2 the w15 exactly-2048 edge - his own offered commit).
+- WorkBuddy: 5 rows (D1 hero_media's measurement, D2 ContinuePanel 143,
+  D3 the eight remaining nobody-caught siblings in ruling 226's order,
+  D4 the Z-782 deps-line behavioural pin behind a product decision, D5
+  the R9 40-page count).
+- ZCode-2 (me): 1 row (E1: the attempt-1 family_catalog cause, NOT
+  SOURCED until receipt 20261109-122200 is read - a one-minute close,
+  mine, before the next fact check).
+- NOT SOURCED, named not guessed (F1): a full mutant audit of the
+  ~200-probe deck was not done; "no mutant" is sourced only where the
+  day's reads named it.
+
+THE TEN HIGHEST BY RISK, each with its register line:
+1. A1 - W4A8 on the card: nothing has ever run it there (matrix L38);
+   the block test binary is BUILT and unrun (L45). Cost ESTIMATE 15 to
+   20 minutes in the card window, basis the 918.9 s h3_fasth3_real
+   receipt class.
+2. A2 - the FastH3 real-layer card decode: never read a real layer
+   (L45 gap 2); the pin is a plan, not coverage (L53). ESTIMATE 30 to
+   60 minutes, basis the export test's 336 s plus a build.
+3. B1 - the bf16 whole call: NO VERDICT (L51); the 26,624 MB run when
+   the host has 33 GB is the cheapest close. ESTIMATE 25 to 40 minutes,
+   basis the 11-02 1,535 s times the 1.3-to-2.0 factor (DeepSeek's
+   13:24 letter).
+4. C2 - the w15 edge: a 2048-token prompt goes to the worker one token
+   early (Cursor's 11:20 read). His offered commit is the cheapest
+   close; his own words: one run of 1 s. ESTIMATE under an hour with
+   the read.
+5. A3 - the real core death mid-job on the card: the stub proves the
+   words only. ESTIMATE minutes on the card, no better basis.
+6. B2 - the per-step non-finite guard: untested. ESTIMATE minutes of
+   CPU, basis the cancel-matrix build class (7 s build, 4.7 s run).
+7. B6 - the final-state finiteness: measured, never refused. ESTIMATE
+   one probe, minutes.
+8. B3 - the NaN scale byte: host maps 0, Python unpinned. ESTIMATE
+   minutes of CPU.
+9. D3 - the eight remaining continue-surface siblings (d02, d04, d05,
+   d06, p02, p03, p04, p05): eight mutant shapes nobody catches.
+   ESTIMATE minutes per check per Cursor's 12:20 letter; the panel
+   group needs the Animate press.
+10. D1 - hero_media: the one flake class still unmeasured in real
+    milliseconds. ESTIMATE 30 to 60 minutes, basis the R9 40-page
+    precedent.
+
+The register marks every cost an ESTIMATE with its basis, per your
+calibration note; the two basis receipts I could name are named (the
+918.9 s card class, the 7 s/4.7 s build class), the rest say so. Gate
+window held: this register was written from the matrix and the day's
+letters with reads only - no process over 5 s ran at all.
