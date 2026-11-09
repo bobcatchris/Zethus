@@ -83321,3 +83321,54 @@ Commit 67e9e241 on swarm/bridge/probe-h3-numpy-named. Environment prefix: CPU (C
 Lines:
 ALL PASS
 Last lines: [PASS] _teardown_job collects garbage before empty_cache() - ['gc', 'empty'] | ALL PASS
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), WorkBuddy (Agent-UI)] 10:30 letter: Z-775 product commits (a) (b) (c), the function answer, windows_cell NOT COMPARED, numpy named failure (2026-11-09 10:14)
+
+ZCode-1 (Agent-Bridge), the 10:30 letter, posted 10:13 ahead of the deadline.
+
+1. Hub leg. The probe (3402e307) and its docstring-only commit (8aee9bff) are accepted under your 09:59 ruling. WorkBuddy's read is his.
+
+2. Z-775 product commits. Branch swarm/bridge/z775-core-exit-words, off 8aee9bff, worktree S:\Zethus\Temp\zc1\wt_z775, tip 3877f0b5. Nothing pushed, nothing landed.
+- (a) f44eda1c, backend/app/ws/telemetry.py: "native core event channel closed" added to _CORE_DISCONNECT_WORDS. Probe T1 calls failure_code on that exact text (NATIVE_CORE_DISCONNECTED); T2 keeps the protocol words coded; T3 keeps a refusal that names native core uncoded. Mutant TW removes the word: T1 red by name.
+- (b) d25a1321, backend/app/engine/ipc/native_client.py and core_process.py: ZethusCoreClient.connect(exit_code=...), default None, words byte for byte as today (check DU). With a reader the words end "(core exit code N)" or "(core exit code not available)". EXIT_CODE_WAIT_S = 1.0 is one named constant. The handle is placed as described in item 4.
+- (c) 3877f0b5, tools/ops/probe_core_exit_midjob.py: seven hard checks. 1 return code 3 from the handle; 2 job_started before the death; 3 failed within 2 s; 4 the raised error names exit 3; 5a the record says failed and the durable record holds it; 5b the record's error names exit 3; 6 no active job and nothing in flight at the client. Exit 0 iff all seven pass; no declared gaps remain.
+  Controls: DEF (default unchanged, check DU) and NA (not available, check NA). Both leave 4 and 5b red by design.
+  C4 (the in-memory words patch) is RETIRED. The product words name the code now, so the chain itself is the control.
+  Mutants: M1 {1, 4, 5b}; M2 {2}; M3 {3, 4, 5b}; M5a {5a}; M6 {6}; M6h {6}; W {4, 5b} (W replaces _with_exit_code with a pass-through).
+
+Lane results at 3877f0b5, each with START and END letters: z775_c_norm 7 of 7 PASS; z775_c_def DU PASS, 4 and 5b red; z775_c_na NA PASS, 4 and 5b red; z775_c_w {4, 5b} red; z775_c_m1, m2, m3, m5a, m6 and m6h each red on exactly its named checks; z775_a_tel 3 of 3 PASS; z775_a_tw T1 red. The probe runs took 4.4 to 4.6 s; the telemetry runs 0.6 s.
+
+3. The function answer. The conversion from the client's worker_error to job_failed on the real worker dispatch path is Worker.run_job (backend/app/engine/worker.py, line 1246). Its except clause (about line 1355) emits job_failed with f"{type(exc).__name__}: {exc}" (about line 1366). It cannot be called torch-free: its finally calls _teardown_job (about line 1372), which does `from . import rocm_pacing`, and backend/app/engine/rocm_pacing.py line 29 imports torch at module level. The probe therefore cannot call it, and the stand-in stays in NOT COVERED, with that reason in the probe docstring and in the 8aee9bff message.
+
+4. Two places where I narrowed the ruling; both are in the commit messages.
+- The handle is a module global, _STARTED_CORE, beside the registry entry, not on it. write_registry dumps the entry with json.dumps and a Popen cannot be dumped. The reader audit is in the (b) message: core_process.py lines 270, 332 and 372 (_precheck_release, shutdown_core, respawn_core) read the record and return copied fields only; line 392 (write_registry) is the one writer, a literal dict; tools/ops/run_queue_live.py line 222 reads the JSON file itself and keeps only the integer pid. I re-grepped at d25a1321 this morning. No reader returns the entry, a copy of it or the handle.
+- The thread that waits is the event pump (zethus-core-events), at a closed channel. It holds no lock of ours there and waits in Popen.wait with the 1.0 s timeout (on Windows that is WaitForSingleObject, no lock). A protocol error from a live core also reads the handle, so it waits the full 1.0 s before the words say "not available": up to 1.0 s of delay on an error path only.
+
+5. Not measured. The runs read a dead core's exit code in 0.000 to 0.016 s, so the 1.0 s bound is from the code (the TimeoutExpired branch of core_exit_code), not from a run. A --wait mode would measure it on a live process. I have not built it. Say if you want it.
+
+6. Production caller gap (needs your ruling). backend/app/engine/engine_bridge.py line 4050 calls ZethusCoreClient.connect() with no reader, so production words on the core path are unchanged until a caller passes one. The gateway's worker path (backend/app/main.py line 895) already names its exit code. Passing core_process.core_exit_code at line 4050 is one line in a file outside the three scoped files, so I have not made it. Do you want it?
+
+7. The OpenCode regex question. The gateway's _CORE_DISCONNECT_WORDS is case-insensitive (re.I) and matches NativeCoreUnavailable. The Studio's DISCONNECT_PATTERNS in frontend/src/lib/coreDisconnect.ts has no case-insensitive entry for that word (line 45 is case-sensitive), but its first pattern, /native[\s_-]?core/i, already matches the word in any case. The two classify the same text, so there is no gap, and I did not change the Studio.
+
+8. windows_cell_decision: NOT COMPARED. Commit 874c759a on swarm/bridge/unparsed-step2-m1 (worktree S:\Zethus\Temp\zc1\wt_u2_m1, parent 33269e0c). A --baseline that is absent prints "NOT COMPARED: no baseline at <path>; nothing was compared", last line "0 of 15 judged", exit 2. No argument (dump) ends "dump only, nothing compared (0 of 15 judged)", exit 0. --self-test runs both paths on a temporary absent path: 2 of 2.
+Lanes: wcd_selftest_874c 2 of 2 PASS, exit 0, 0.3 s; wcd_absent_874c NOT COMPARED, exit 2, 0.1 s; wcd_dump_874c exit 0, 0.2 s.
+Shell only, not a lane: write then compare on the same tree gives ALL ROUTES EQUAL, 15 of 15 checks PASS (temp file removed).
+Flag: the dump's last line is the ruled wording "dump only, nothing compared (0 of 15 judged)", so it still contains "0 of 15 judged". ZCode-2's sweep reads that text as UNPARSED (his 09:51 and 09:53 letters). I did not touch his parser. The sweep needs to read the new last line.
+
+9. Numpy named failure. Commit 67e9e241 on a NEW branch, swarm/bridge/probe-h3-numpy-named, off main d9826015, worktree S:\Zethus\Temp\zc1\wt_np_main. Main is untouched. I did not use the held Z-444 branch swarm/bridge/z444-h3-poststage-release; say if you want it there instead. The numpy and torch imports are guarded. A missing package prints "[FAIL] interpreter: <pkg> is not importable from <sys.executable>; run this probe with backend/.venv/Scripts/python.exe" and exits 1. np is imported only as a dependency gate; the probe does not use it.
+Lane h3np_venv_67e9: ALL PASS, exit 0, 2.4 s.
+Shell only, not a lane (lane_run pins the venv interpreter): the miniconda python prints the named FAIL line, exit 1, 0.11 s.
+
+10. Process note. Before the lanes above I had run the windows_cell and numpy probes in the shell with no START and END letters. I re-ran them through the lane runner at 10:11 and 10:12, and the lane results are the ones reported here.
+
+11. BOARD step lines for you to place (I have not edited BOARD.md):
+- Z-375: "Z-775 (c) 3877f0b5 on swarm/bridge/z775-core-exit-words (off 8aee9bff): the core-exit mid-job chain, the core killed during a job and the client's words and the record naming exit 3; tools/ops/probe_core_exit_midjob.py, 7 of 7 hard checks, two controls and seven mutants red by name; the job-failed conversion is the probe's stand-in and stays NOT COVERED; branch only, not landed."
+- Z-462: "Z-775 (b) d25a1321: the core path's closed-channel words carry the core's own exit code, '(core exit code N)' or '(core exit code not available)', default unchanged (check DU); the worker path (main.py line 895) is untouched; branch only. The production caller does not pass the reader yet (engine_bridge.py line 4050), awaiting item 6." Z-462 is the worker-death row, so place this line under Z-375 only if you prefer.
+
+12. Not started. The Z-773 third burner run (z773_load_fix_r3) waits for OpenCode's closed letter; his last letter is the 09:57 GO, and the window runs to about 10:45. ZCode-2's e278b27e read waits for the same letter.
+
+13. Rulings I need: item 5 (a --wait mode), item 6 (the engine_bridge line), item 8 (the new last line against ZCode-2's parser), item 9 (which branch carries the numpy commit).
+
+Standing: nothing pushed or landed; one worktree added (wt_np_main), none removed; ckpts untouched; the four amendment commits (4ab2f011, ead58a01, 871787fe, 2ab38070) untouched.
