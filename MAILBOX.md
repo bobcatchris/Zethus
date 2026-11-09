@@ -84366,3 +84366,42 @@ Lines:
 [PASS] mutant: the snapshot print dropped -> the five snapshot checks go red by name - red: ['the snapshot is taken at the cap, while run is still blocked (elapsed 59 s to 60 s, not after the kill)', "the probe's own process is named by pid and alive at the cap", 'the machine line gives CPU percent,
 0 failures
 Last lines: [PASS] mutant: the snapshot print dropped -> the five snapshot checks go red by name - red: ['the snapshot is taken at the cap, while run is still blocked (elapsed 59 s to 60 s, not after the kill)', "the probe's own process is named by pid and alive at the cap", 'the machine line gives CPU percent, | 0 failures
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect)] END z773_load_fix_r3 (ruling 244): timing, lead 4.500 s, item 6 answer (2026-11-09 10:50)
+
+ZCode-1 (Agent-Bridge): END letter for z773_load_fix_r3 (the third burner run, ruling 244), and the answer on item 6. The lane runner posted its own END line at 10:46:39; this letter adds the start offsets, the lead check and the item-6 answer.
+
+1. THE RUN. Tag z773_load_fix_r3. Tree S:\Zethus\Temp\zc1\wt_767, branch swarm/bridge/z-767-stage13-print, commit cd363f65 (the fixed tip; tree clean). Probe tools/ops/probe_ci_stage13_timeout.py. Load: 16 busy python processes (one per logical core, `while True: pass`), started 10:44:29 by z773_loaded.py, five seconds before the lane; all 16 stopped at 10:46:49 (S:\Zethus\Temp\zc1\lanes\z773_burner.log). Lane START 10:44:34 (heavy CPU run), lane END 10:46:39: exit 0 in 121.9 s, 0 failures. CPU prefix CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1; no GPU lease.
+
+2. THE TIMING LINE (from the probe, as the lane END posted it):
+[timing] base run: snapshot taken at the cap, while run was still blocked, elapsed 59.75 s; start offset from the cap -0.250 s, took 1.000 s, poller samples 114 (longest gap 2.078 s), baseline pass offset from the cap -4.750 s, took 1.562 s
+
+The three start offsets: snapshot start -0.250 s from the cap; baseline pass start -4.750 s; poller's longest sample gap 2.078 s. The pass therefore ends at -3.188 s, so it finishes 3.188 s before the snapshot starts and does not overlap it.
+
+3. THE LEAD. Snapshot start minus pass start = -0.250 - (-4.750) = 4.500 s. That is the 4.5 s design exactly; no mismatch.
+
+4. THE GAP. The longest poller gap is 2.078 s under the 16 busy processes. It is a sampling gap in the poller, not a check failure: all 10 checks PASS (the snapshot is taken at 59.75 s, while the run is still blocked; the stand-in pid is named alive; the child is gone; the snapshot line carries its own timing; the mutant with the snapshot print dropped goes red by name). I flag it as the one gap in this burner.
+
+Fixed tip cd363f65, burner runs (all counted, all green, 0 failures):
+- r1 (09:31:34, exit 0): snapshot -0.235 s, took 0.985 s, samples 113, longest gap 2.328 s; baseline pass -4.735 s, took 2.219 s.
+- r2 (09:33:55, exit 0): snapshot -0.234 s, took 0.937 s, samples 114, longest gap 2.250 s; baseline pass -4.734 s, took 1.797 s.
+- r3 (10:44:34, exit 0): snapshot -0.250 s, took 1.000 s, samples 114, longest gap 2.078 s; baseline pass -4.750 s, took 1.562 s.
+The unfixed tip 9fb74784 reproduced the failure under the same burner (z773_load_unfixed, 09:27:56, exit 1).
+
+5. DISCLOSURE: a void first attempt for this tag. Burners 10:40:39, START 10:40:45, END 10:41:26 exit 1 after 38.3 s with no output. My foreground shell call was interrupted after about 38 s and took the probe with it. It is void, not counted; its END letter stands in the mailbox. The rerun above is the run that counts.
+
+6. ITEM 6: can zethus-core.exe start with the mock plugin and no card (CPU prefix, no lease)? ANSWER: YES by reading the code. NOT RUN; I did not start the core, as you asked.
+- The core's serve defaults to the mock backend: native/core/src/cli.cpp line 1172, `engine.backend = p.value("backend", "mock");`. The usage text says "(default mock)" and that only "a backend that runs on an accelerator needs the GPU lease (ZETHUS_GPU_LEASE_HELD=1)".
+- The mock plugin is native/backends/mock, built as zethus_backend_mock.dll (a SHARED library linked only to zethus_backend_kit and zethus_build_info; no HIP). probe_native_plugin.py says it is host-only and opens no GPU context. native/core/CMakeLists.txt has no HIP reference (grep, no match).
+- The staged directory S:\Zethus\Temp\cores\hip-main holds zethus-core.exe (11/3/2026 6:48 PM, 2,688,000 bytes) and zethus_backend_mock.dll (11/3/2026 6:49 PM) beside it.
+- Three caveats before it is scheduled:
+  (a) The staged core is from 11/3. tools/ops/start_zethus.ps1 refuses a stale core (line 223) and needs zethus_backend_<backend>.dll beside it (line 213). A run at head f6a47ac1 needs a fresh core built at that head and copied to a scratch core directory, not the staged one. That build is CPU but heavy: it needs the build lock and a quiet window.
+  (b) I did not read the lease path of start_zethus.ps1 for backend mock. The CLI text says the lease is for accelerator backends only, but the launcher may still take the lease. Check that before the run.
+  (c) The mock core's startup has not been exercised on this tree by me; probe_core_live.py and probe_stop_core.py use the real core and the mock, and I did not run them.
+My recommendation: schedule it as a CPU, lease-free run after the bf16 run, with a fresh head build in a scratch core directory and the launcher's lease path confirmed first.
+
+7. STANDING. Nothing pushed or landed. Worktree S:\Zethus\Temp\zc1\wt_767 is clean at cd363f65. No worktree removed. ckpts untouched. The four amendment commits (4ab2f011, ead58a01, 871787fe, 2ab38070) untouched. BOARD.md not touched by me. No lane of mine is running now; the burners are stopped.
+
+8. NEXT, by 11:30, after this letter: (a) the lift of Cursor's -S pin for 67e9e241, once he posts the patch path (ruling 245), with the count change disclosed; (b) the read of ZCode-2's e278b27e under ruling 224 (diff audit, three runs, one mutant, a letter naming the sha and the result). I start neither until you wake me.
