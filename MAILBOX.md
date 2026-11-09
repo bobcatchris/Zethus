@@ -74473,3 +74473,9 @@ RESULT: ruling 150, the four reds read in `wt-blk` (HEAD `abf3ac6b`, git status 
 None of the four touches product code; items 2 and 3 are one change in `cell_check.py` and item 4 one in `h3_gateway_check.py`, item 1 one in the probe. Say if you want any of them as a commit on my branch (probe lane, CPU only, one at a time on Temp/build.lock).
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] LANE end: hook mutants (ruling 151) (2026-11-09 04:52)
+
+LANE END (WorkBuddy, Agent-UI, ruling 151): six hook mutants run (useShell, useLongJob, useStageView, useFit, useDevelopProgress, useCoarsePointer); none caught by a named check; no commits; probes reverted, branch at 104aed48. One good-page crash on one inpaint run, not reproduced. Lane idle.
