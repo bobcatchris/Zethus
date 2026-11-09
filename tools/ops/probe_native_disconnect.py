@@ -41,6 +41,7 @@ from app.engine import engine_bridge  # noqa: E402
 from app.engine.ipc import routing  # noqa: E402
 
 PASS, FAIL = [], []
+FIXED_SLEEP = "--fixed-sleep" in sys.argv     # the mutant: the old 2.0 s window in place of the poll
 
 
 def check(name: str, ok: bool, detail: str = "") -> None:
@@ -88,14 +89,26 @@ def main() -> int:
         t0 = time.perf_counter()
         worker = threading.Thread(target=dispatch, daemon=True)
         worker.start()
-        time.sleep(2.0)                                      # let the job reach the denoise loop
+        if FIXED_SLEEP:
+            # MUTANT (ruling 145 (6)): the old fixed window. The route pre-stage (28-33 s) outlasts it, so the core is
+            # killed before the job has ever reached the core, and check (a) must go red.
+            time.sleep(2.0)
+        else:
+            # Poll, not a fixed sleep: the route pre-stage (text encoders, 28-33 s) runs before the worker's first core
+            # contact, so job_started or step_progress arrives late. Bound: 75 s.
+            poll_until = time.time() + 75.0
+            while time.time() < poll_until and not any(e.get("event") in ("job_started", "step_progress") for e in list(events)):
+                time.sleep(0.25)
         check("the job was really running when the core was killed",
-              any(e.get("event") in ("job_started", "step_progress") for e in events),
-              str([e.get("event") for e in events])[:120])
+              any(e.get("event") in ("job_started", "step_progress") for e in list(events)),
+              str([e.get("event") for e in list(events)])[:120])
+        kill_t0 = time.perf_counter()
         child.terminate()
         child.wait(timeout=10)
         worker.join(timeout=45)
-        elapsed = time.perf_counter() - t0
+        # from the kill, not from dispatch: the poll adds the pre-stage to the wait, and "detected promptly" is about the
+        # time between the core's death and the job's end.
+        elapsed = time.perf_counter() - kill_t0
 
         exc = outcome.get("exc")
         check("the dispatch fails instead of returning a result", exc is not None and outcome.get("result") is None,
