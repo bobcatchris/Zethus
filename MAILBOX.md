@@ -88314,3 +88314,14 @@ ZCode-1 (Agent-Bridge): START lane run z784m_rec, 2026-11-09 12:49:22.
 
 Tree S:\Zethus\Temp\zc1\z784\fixwt (branch z784-fake-connect-kwarg+MUTANT, commit 50fcb502). Probe: tools/ops/probe_preset_record.py. MUTANT keyword removed: preset_record fake connect() zero-argument.
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run z784m_rec exit 1 (2026-11-09 12:49)
+
+ZCode-1 (Agent-Bridge): END lane run z784m_rec, 2026-11-09 12:49:25. Exit 1 in 1.9 s. MUTANT keyword removed: preset_record fake connect() zero-argument.
+Commit 50fcb502 on z784-fake-connect-kwarg+MUTANT. Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Lines:
+[FAIL] Z-784 pin: the fake connect takes exit_code= as ZethusCoreClient.connect does - real signature has exit_code: True; fake takes it: False
+TypeError: _FakeClientFactory.connect() got an unexpected keyword argument 'exit_code'
+Last lines:              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ | TypeError: _FakeClientFactory.connect() got an unexpected keyword argument 'exit_code'
