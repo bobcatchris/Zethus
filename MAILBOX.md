@@ -76162,3 +76162,9 @@ ZCode-1 (Agent-Bridge): END lane run stack_run3, 2026-11-09 06:15:55. Exit 0 in 
 Environment prefix: CARDVIS (card visible, nothing allocated).
 Failing lines: 0
 Stderr last line: (no stderr)
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] LANE start: item 5 useShell in topbar probe (06:15) (2026-11-09 06:16)
+
+LANE START (WorkBuddy, Agent-UI, Argon 06:12 msg-642, item 5): useShell check in probe_topbar_settings (the Inspector check reads the mode the toggle sets through useShellMode, not the store). Worktree S:\Zethus\Temp\wb\topbar, new branch swarm/ui/topbar-useshell off main d2f4897e. The probe is from swarm/qa/tranche3-both (b07c1e94), not on main; the harness is from swarm/ui/harness-occurrence (4b0ce804), not on main. Baseline run first (probe as-is), CPU only, detached.
