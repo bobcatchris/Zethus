@@ -545,11 +545,16 @@ AMD_CELL = routing.capability_cell(HW_AMD)                 # linux+gfx1201 here,
 CARD_AMD16 = {**HW_AMD, "total_vram_mb": 16304.0, "vram_cap_mb": 13858}   # the Radeon RX 9070 XT the receipts were made on
 AMD_H3_FAMILIES = {
     "h3_fasth3_omni_w4a8": {"frames": 175, "latent_frames": 52, "audio_latents": 297, "baseline": "h3_fasth3_omni_w4a8_gfx1201.json"},
+    "h3_fl2va_w4a8": {"frames": 243, "latent_frames": 72, "audio_latents": 410, "baseline": "h3_fl2va_w4a8_gfx1201.json",
+                      "points": [[2814, 9030.0], [24886, 11300.0], [26894, 12072.0], [28900, 12822.0]]},
 }
 
 
-def decide_amd(family: str, path: str, frames: int, width: int = 832, height: int = 480):
-    return routing.route_for(family, family, hardware=CARD_AMD16, core_capabilities={f"model.{family}": "e2e_verified"}, manifest_path=path,
+CARD_AMD8 = {**HW_AMD, "total_vram_mb": 8192.0, "vram_cap_mb": 6103}      # an 8 GB-class part with the cap the capacity sweeps pin for 8 GB
+
+
+def decide_amd(family: str, path: str, frames: int, width: int = 832, height: int = 480, hardware: dict | None = None):
+    return routing.route_for(family, family, hardware=hardware or CARD_AMD16, core_capabilities={f"model.{family}": "e2e_verified"}, manifest_path=path,
                              shape={"width": width, "height": height, "frames": frames})
 
 
@@ -569,6 +574,17 @@ for n_family, n_spec in AMD_H3_FAMILIES.items():
     check(n_entry is not None and n_entry.get("qualification") == "e2e_verified" and (n_entry.get("accepts") or {}).get("kind") == "h3_staged"
           and n_entry.get("hybrid_components") == H3_SPLIT and n_entry.get("mode") == "hybrid",
           f"N: the {n_family} ceiling and promotion are one entry (e2e_verified, hybrid, the staged job, the split the sibling's entry has)")
+    n_model = (n_entry or {}).get("memory_model") or {}
+    n_need = None
+    if n_spec.get("points"):
+        n_points = n_model.get("core_peak_mb") or []
+        check(n_model.get("tokens") == "h3_tokens" and n_points == n_spec["points"] and n_points[-1][0] >= n_tokens and float(n_model.get("margin") or 0) >= 1.0 and n_model.get("measured"),
+              f"N: the {n_family} memory model is the measured points {n_spec['points']} (h3_tokens, a margin of 1 or more, and where they were measured), the last at or above the ceiling", str(n_points))
+        n_need = routing.core_peak_mb(n_model, n_tokens)
+        check(n_need is not None and n_need <= CARD_AMD16["vram_cap_mb"],
+              f"N: at the ceiling the {n_family} model's peak (with its margin) fits the 9070 XT's cap, so the qualified clip is granted there", f"{n_need}")
+    else:
+        check("memory_model" not in (n_entry or {}), f"N: the {n_family} entry carries no memory model (its ceiling is the only gate it applies)")
     if AMD_CELL == "linux+gfx1201":
         n_shipped = str(routing.MANIFEST_PATH)
         n_on = (decide_amd(n_family, n_shipped, n_spec["frames"]), decide_amd(n_family, n_shipped, n_spec["frames"] + 17))
@@ -578,13 +594,26 @@ for n_family, n_spec in AMD_H3_FAMILIES.items():
               f"N: the {n_family} reason names the clip, its tokens and the ceiling", n_on[1].reason[:200])
         check(decide_amd(n_family, n_shipped, n_spec["frames"], 1280, 720).mode == "legacy",
               f"N: a bigger picture is over {n_family}'s token ceiling (1280x720 at {n_spec['frames']} frames goes to the worker)")
-        n_doc = {"version": 1, "minimum_qualification": "e2e_verified", "routes": [{**n_entry, "max_h3_tokens": n_tokens - 1}]}
-        n_fd, n_path = tempfile.mkstemp(suffix=".json", prefix="routes_amd_h3_", dir=str(ROOT / "Temp") if (ROOT / "Temp").is_dir() else None)
-        with os.fdopen(n_fd, "w", encoding="utf-8") as n_fh:
-            json.dump(n_doc, n_fh)
-        n_mutant_paths.append(n_path)
-        check(decide_amd(n_family, n_path, n_spec["frames"]).mode == "legacy",
-              f"N: MUTANT: {n_family} with a ceiling one token below the clip refuses it (a loose check would go green here)")
+        if n_spec.get("points"):
+            n_tight = {**CARD_AMD16, "vram_cap_mb": int(n_need) - 1}               # one MB under what the model expects at the ceiling
+            check(decide_amd(n_family, n_shipped, n_spec["frames"], hardware=n_tight).mode == "legacy"
+                  and decide_amd(n_family, n_shipped, n_spec["frames"], hardware={**CARD_AMD16, "vram_cap_mb": int(n_need) + 1}).mode == "hybrid",
+                  f"N: the {n_family} model decides at its own boundary: a cap one MB under its expected peak ({n_need:,.1f} MB with the margin) sends the clip to the worker, one over grants it")
+            check(decide_amd(n_family, n_shipped, n_spec["frames"], hardware=CARD_AMD8).mode == "legacy",
+                  f"N: an 8 GB-class AMD part (cap 6,103 MB) cannot hold {n_family}'s clip and runs it on the worker")
+        n_cases = [("ceiling", {"max_h3_tokens": n_tokens - 1})] + ([("model", {"memory_model": {**n_model, "core_peak_mb": [[n_tokens, 1000.0]]}})] if n_spec.get("points") else [])
+        for n_label, n_change in n_cases:
+            n_doc = {"version": 1, "minimum_qualification": "e2e_verified", "routes": [{**n_entry, **n_change}]}
+            n_fd, n_path = tempfile.mkstemp(suffix=".json", prefix="routes_amd_h3_", dir=str(ROOT / "Temp") if (ROOT / "Temp").is_dir() else None)
+            with os.fdopen(n_fd, "w", encoding="utf-8") as n_fh:
+                json.dump(n_doc, n_fh)
+            n_mutant_paths.append(n_path)
+            if n_label == "ceiling":
+                check(decide_amd(n_family, n_path, n_spec["frames"]).mode == "legacy",
+                      f"N: MUTANT: {n_family} with a ceiling one token below the clip refuses it (a loose check would go green here)")
+            else:
+                check(decide_amd(n_family, n_path, n_spec["frames"], hardware=CARD_AMD8).mode == "hybrid",
+                      f"N: MUTANT: {n_family} with a model that claims the clip needs 1 GB grants the 8 GB-class part (so the refusal above is the model's)")
     else:
         print(f"[SKIP] N: the shipped {n_family} decisions need a Linux host (this one reads {AMD_CELL})")
 for n_path in n_mutant_paths:
