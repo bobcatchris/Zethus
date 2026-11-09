@@ -8,7 +8,7 @@ inference a reader has to draw from what happens to be on disk.
 A cell promoted after that matrix was written is a row of `ADDED_CLAIMS`: the cell, the family
 and the route's limits, written here so the promotion is a decision a reader sees and not a JSON
 edit. The probe refuses an added claim whose qualification file names no receipt. The added
-claims so far are `ltx25_distilled`, `ltx25_uncensored`, `h3_fasth3_omni`, `h3_fl2va`, `h3_fasth3_omni_w4a8`, `h3_fl2va_w4a8` and `h3_eros` on `linux+sm120+single` (the NVIDIA TP1 lane,
+claims so far are `ltx25_distilled`, `ltx25_uncensored`, `h3_fasth3_omni`, `h3_fl2va`, `h3_fasth3_omni_w4a8`, `h3_fl2va_w4a8`, `h3_eros` and `h3_ref2va_w4a8` on `linux+sm120+single` (the NVIDIA TP1 lane,
 RTX 5070 Ti, CUDA) and `ltx25_distilled`, `h3_fasth3_omni` and `h3_fasth3_omni_w4a8` on `linux+gfx1201` (the AMD TP1 lane, Radeon RX 9070 XT, HIP); each is e2e_verified and nothing more (except
 `ltx25_uncensored`, performance_qualified on the Linux memory rule, see its row), and the release owner ratifies the rows (the
 wording of the matrix is his; the entries are this file's). To withdraw one: delete its entry here and
@@ -117,6 +117,11 @@ ADDED_CLAIMS: dict[str, dict[str, str]] = {
                          "card, no memory_verified (Linux has no shared-GPU-memory counter); NVIDIA TP1 lane, RTX 5070 Ti, receipts "
                          "20261108-112658_nvtp1_linux_h3_check_pass.json (226 frames, the committed tables), 20261108-093418_nvtp1_linux_h3_check_pass.json (22 frames, the committed tables) and "
                          "20261108-091854_nvtp1_linux_h3_check_pass.json (22 frames, session-local)",
+        "h3_ref2va_w4a8": "W4A8 mixed export of the pruned Ref2VA (4-bit weights, 8-bit activations), dense flash attention (the family has no Veda predictor), the core's own text stage and decode (the entry's three components "
+                         "stay on the worker only as the fallback), e2e_verified only: the one qualified clip, 226 frames (9.4 s) at 832x480 = 26,894 video and audio "
+                         "tokens (a longer or larger clip runs on the worker), a prompt job (no reference input), latents inside the ratified envelope against the int8 sibling's own dense run on this "
+                         "card, no memory_verified (Linux has no shared-GPU-memory counter); NVIDIA TP1 lane, RTX 5070 Ti, receipts "
+                         "20261108-191116_nvtp1_linux_h3_check_pass.json (226 frames, session-local)",
         "h3_eros": "NVFP4 weights (the 10Eros_Max_H3_FL2VA-NVFP4-HQ file), dense flash attention, the core's own text stage and decode (the entry's three components "
                     "stay on the worker only as the fallback), e2e_verified only: the one qualified clip, 277 frames (11.5 s, 20 steps) at 832x480 = 32,914 video and audio tokens (a longer or "
                     "larger clip runs on the worker), latents inside the ratified envelope against the old worker's own dense run of the same file on this card, no memory_verified (Linux has no "

@@ -469,6 +469,8 @@ W4A8_FAMILIES = {
     "h3_fasth3_omni_w4a8": {"frames": 192, "latent_frames": 57, "audio_latents": 325, "baseline": "h3_fasth3_omni_w4a8_sm120.json", "points": [[20874, 11210.0], [22880, 11970.1]]},
     "h3_fl2va_w4a8": {"frames": 226, "latent_frames": 67, "audio_latents": 382, "baseline": "h3_fl2va_w4a8_sm120.json",
                       "points": [[2814, 8628.0], [24886, 11314.9], [26894, 12068.0], [28900, 12851.3]]},
+    "h3_ref2va_w4a8": {"frames": 226, "latent_frames": 67, "audio_latents": 382, "baseline": "h3_ref2va_w4a8_sm120.json",
+                       "points": [[2814, 8623.3], [24886, 11637.3], [26894, 12458.9], [28900, 13159.3]]},
     "h3_eros": {"frames": 277, "latent_frames": 82, "audio_latents": 467, "baseline": "h3_eros_sm120.json",
                "points": [[24886, 9866.0], [28900, 11069.0], [32914, 12218.0], [36926, 13388.0]]},
 }
