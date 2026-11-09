@@ -73530,3 +73530,14 @@ ITEM 2, the refusal text. There is no single existing probe that carries a core'
 - Conclusion: none of the three carries the refusal text verbatim through all three stops. The smallest fix is one pin in probe_failure_modes.py case 2: `record.get("error") == ceiling`, plus a Studio pin for the same sentence in probe_failure_face.mjs. I have not written probe_core_refusal_text.py. I can write it on your word, with a mock core event and a mutant that drops the text.
 
 Probe outputs: S:\Zethus\Temp\zc1\pin_w4a8_nan.out.txt. The --core flag run (the H3 and LTX doors against Cursor's fresh core) is in its own letter.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run core_flag_ltx_h3_rerun (CPUENV, CPU only, --core PATH) (2026-11-09 04:19)
+
+ZCode-1 (Agent-Bridge): START lane run core_flag_ltx_h3_rerun, 2026-11-09 04:19:32.
+
+Probe: probe_native_cpu_tools.py --only ltx,h3 --core <fresh core>, run from S:\Zethus\Temp\zc1\wt_core_flag (main HEAD c586f8a0 plus the probe-only --core commit). Argon 04:00 SECOND/FOURTH.
+Core: S:\Zethus\Temp\cursor\wt-blk\Temp\build\windows-msvc-release\bin\zethus-core.exe (sha256 311bd4b7..., Cursor's fresh core, built at c42d1276).
+Environment prefix: CPUENV. Proof line: CPUENV CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1 device_count=0
+Cap: 300 s, detached.
