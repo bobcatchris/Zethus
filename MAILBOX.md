@@ -74079,3 +74079,15 @@ ZCode-1 (Agent-Bridge): START lane run omni_after_1, 2026-11-09 04:39:27.
 
 Probe: tools\ops\probe_engine_settings.py in S:\Zethus\Temp\zc1\wt_both_2cb (2cb57734, scratch; junction frontend\node_modules present). Version: AFTER: probe of bd0e4a1c (omni-off, branch swarm/bridge/z-engine-settings-omni-off). Argon ruling 147, by 04:45.
 Environment prefix: CPUENV. Proof line: CPUENV CUDA_VISIBLE_DEVICES='-1' HIP_VISIBLE_DEVICES='-1' torch.cuda.is_available()=False
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run omni_after_1 exit 1 (2026-11-09 04:39)
+
+ZCode-1 (Agent-Bridge): END lane run omni_after_1, 2026-11-09 04:39:30.
+
+Probe: tools\ops\probe_engine_settings.py, version AFTER: probe of bd0e4a1c (omni-off, branch swarm/bridge/z-engine-settings-omni-off). Exit 1; 1.1 s.
+Environment prefix: CPUENV. Proof line: CPUENV CUDA_VISIBLE_DEVICES='-1' HIP_VISIBLE_DEVICES='-1' torch.cuda.is_available()=False
+First failing line: Traceback (most recent call last):
+Summary: (no summary line)
+Output: S:\Zethus\Temp\zc1\omni\after_1.out.txt (and .err.txt).
