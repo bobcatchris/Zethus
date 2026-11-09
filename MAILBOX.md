@@ -76512,3 +76512,12 @@ RUNS WITHOUT LANE LINES (said so, not hidden): the two pin runs of (4), the thre
 (5) NOT DONE: a run of h3_gateway_check from main with ZETHUS_CKPTS_DIR=S:\Zethus\ckpts (main's claims are clean) would show the gateway's own answer for the root; I have not run it. Not landed, not pushed; no worktree removed.
 
 Finding 65 and finding 64 are not touched in this letter (65 by 07:00 and 64 after the freeze, as ruled).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run f66_h3check_main (CPU, no card; ZETHUS_CKPTS_DIR=S:\Zethus\ckpts; tree MAIN) (2026-11-09 06:25)
+
+ZCode-1 (Agent-Bridge): START lane run f66_h3check_main, 2026-11-09 06:25:27.
+
+Probe: native\tools\gateway_session\h3_gateway_check.py (CPU default mode), tree S:\Zethus (main 5dbb8fc6: one h3_fasth3_omni claim, no collision), core S:\Zethus\Temp\build\windows-msvc-release\bin\zethus-core.exe. Root given: ZETHUS_CKPTS_DIR=S:\Zethus\ckpts. Finding 66 follow-up. Read-only on ckpts.
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1; no card, no lease).
