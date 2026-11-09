@@ -70263,3 +70263,84 @@ WHAT THE STEPS TOUCH: frontend/src, backend/app (one file, z734) and tools/ops o
 WHAT THIS DOES NOT TELL YOU: that a merged tree passes G0, G2 (about 18.6 min on the host) and G3. Merge-tree reads text only; I ran none of them and will not, until you say the host is mine. For the same reason the GO window's quiet clock is untouched by this work (it is object-db reads, no scratch tree).
 
 OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon] Item 3: design of the smallest card test of one whole W4A8 call, real layer, fixed activation (window 2); design only (2026-11-09 02:23)
+
+# Design: the smallest card test of one whole W4A8 call (window 2; your gap 3)
+
+Lane DeepSeek-Harness, 2026-11-09, design only. CPU read only: nothing built, nothing run, no file added to any tree. Sources read: `native/core/src/ltx25_stage_ops.cpp` (int8_product, int8_sums, form_w4a8_rows), `native/tests/backends/hip_w8a8_test.cpp`, `hip_dequant_w4a8_test.cpp`, `native/tests/models/h3_w8a8_block_test.cpp` (the W4A8 block cases).
+
+## What "one whole W4A8 call" is on the card, from the code
+
+A W4A8 layer is applied as the engine applies any W8A8 layer, with one extra first step. In order, for activation `x` (bf16, [tokens, in]):
+
+1. `DEQUANT_W4A8` (packed indices, E4M3 group scales, 16-entry codebook) -> int8 rows [out, in]. Exactly what leg 1 holds; the new thing is that its output now feeds the rest.
+2. `ROTATE_QUANT_INT8` (ConvRot group 256) of `x` -> int8 `q` [tokens, in] and a float32 scale per token.
+3. int8 x int8 -> int32 GEMM (`trans_b`, rocBLAS `rocblas_gemm_ex` or hipBLAS `hipblas_gemm_ex`): sums [tokens, out]. Exact integers.
+4. `DEQUANT_ACC` (sums, the token scales, the layer's per-row `channel_scale` from the file) -> bf16 output [tokens, out].
+
+(`StageOps::int8_product` runs 2 to 4; `form_w4a8_rows` runs 1; the block test of leg 1c already runs all four, but on synthetic layers a few hundred wide.)
+
+## The case
+
+`hip_w8a8.a_whole_w4a8_call_on_a_real_layer_is_the_host_chain_to_the_bit`, in `native/tests/backends/hip_w8a8_test.cpp`.
+
+- Layer: **`blocks.24.mlp.fc2`** of the sealed FastH3-Omni file (5376 x 14336, group 256, 77,070,336 weights, 56 ConvRot groups per row).
+  Why this one: its input width 14336 is the widest rotation row the model has (so ROTATE_QUANT_INT8 runs at the widest of the three widths its tests name); it is the middle block of the three the
+  real-layers case already reads and the gate already hashed (int8 output sha256 `b432cfff92a99163...`, never read by any earlier gate before 02:03); it has the largest per-token K, so the int32 accumulation
+  is the longest (|sum| <= 127 x 127 x 14336 = 231 M, inside int32, no overflow possible). It reads the file's own `channel_scale` (5376 floats) for step 4.
+- Fixed activation: 8 tokens x 14336, `activations(8, 14336, seed 24)`: the file's existing helper (bf16, unit normal with outlier channels every 509th, the shape the rotation exists to spread). Deterministic, no model needed.
+- Card side: steps 1 to 4 above on the HIP plugin, for each int8 product the plugin offers (rocBLAS and hipBLAS, as the existing int8 product case loops); download q, token scales, the int32 sums and the bf16 output.
+- Host reference (the definitions, no card):
+  1. `w4a8::decode_rows` over all rows (the definition leg 1 holds the card to; 7 s);
+  2. `backend::host_op_run` of ROTATE_QUANT_INT8 (the host reference the card quantizer is held to bit for bit in `hip_w8a8`'s own cases, and that those cases tie to the engine's kernel);
+  3. an exact int32 loop (8 x 5376 x 14336 = 616 M multiply-adds, about 1 s);
+  4. `backend::host_op_run` of DEQUANT_ACC to bf16 (held to the card bit for bit by `the_device_epilogue_is_the_host_reference_bit_for_bit`).
+- Compared, byte for byte: the int8 token matrix `q`, the 8 token scales (bit patterns), the **43,008 int32 sums** (exact integers: the strongest check, it fails if the rows are wrong anywhere that matters), and the **43,008 bf16 outputs**.
+  Not trivially satisfiable: the case also requires the output to be finite and to have more than 90 percent of its values nonzero, and it REQUIRES at least one int8 product to have run (no product available is a failure, not a skip).
+- The reader link is already pinned (letter of 02:20), so the packed/scales/codebook the case hands to the card are the sealed file's bytes.
+
+## Pass line
+
+Runner (window 2, holder; a separate call from leg 1, same form):
+
+    pwsh -NoProfile -File native\tools\run_gpu_gemm_check.ps1 -Preset windows-msvc-hip-release -Test hip_w8a8_test `
+      -Filter a_whole_w4a8_call -NoBuild -TimeoutMinutes 3 -MinDedicatedMb 4900 -Agent $HOLDER -Task Z-698
+
+PASS means the log reads all of: `1 test run, 0 failed, 0 skipped`; `[     OK ] hip_w8a8.a_whole_w4a8_call_on_a_real_layer_is_the_host_chain_to_the_bit`; and one line per int8 product that ran, of the form
+`[hip_w8a8] W4A8 blocks.24.mlp.fc2 5376 x 14336 x 8 tokens, rocblas_gemm_ex: q and 8 scales equal, 0 of 43008 int32 sums and 0 of 43008 outputs differ from the host chain` (and the same for hipblas_gemm_ex when present).
+As for leg 1: read the log's counts, never the runner's verdict word (`1 skipped` through a filtered run is verdict SKIPPED, exit 77; unfiltered the exe would read PASS with a skip).
+
+If it fails, the line says where: rows wrong is not separately shown here (leg 1's new case shows it) but shows as sums wrong; `q` or scales wrong = ROTATE_QUANT_INT8 on the card; sums wrong with q equal = the DEQUANT_W4A8 rows or the int8 product; outputs wrong with sums equal = DEQUANT_ACC or the file's channel_scale.
+
+## Run time (an ESTIMATE; not run)
+
+| Part | Estimate | Basis |
+|---|---|---|
+| read the layer (43 MB) | under 0.5 s | the reader hands views; file cached or 2.4 GB/s cold |
+| host decode of 77 M weights | 5 to 10 s | my gate: 10.5 M weights/s (7 s) |
+| host rotate + int8 loop + epilogue, 8 tokens | 1 to 3 s | 616 M multiply-adds |
+| card: upload 43 MB, decode, rotate, product (twice if both libraries), epilogue, download | 1 to 3 s after context start | ms-scale kernels |
+| context start | 3 to 6 s | as leg 1 |
+| **Case** | **about 10 to 20 s** | |
+| with the runner | **1 to 2 minutes of lease**, cap 3 min | as leg 1 |
+
+## Where it lives and what it costs
+
+- `native/tests/backends/hip_w8a8_test.cpp`: one case, about 50 lines; the helpers it needs are already in that file (the xorshift, `activations`, `rotate_desc`, `acc_desc`, `host_op_run` use, `to_device`/`from_device`, the gemm descriptor of the int8 product case); it adds two includes (`zethus/core/ltx25_weights.hpp`, `zethus/formats/w4a8.hpp`) and a copy of the 8-line `w4a8_desc` from the dequant test.
+- `native/tests/CMakeLists.txt`: the target `hip_w8a8_test` (line about 411) gains `zethus_ltx25` in LIBS (it links `zethus_backend_host zethus_backend_kit zethus_formats` now), the same one-word change as the real-layers case.
+- A second commit on `swarm/kernels/w4a8-real-layers`, written when Argon says so (not now; design only). Build: one-TU recompile and link plus the re-configure, an estimate of 20 to 40 s under the build lock (the real-layers build was 33 s cold, 153 steps).
+- Side effects: `hip_w8a8_test.exe` gets a new hash (the real-layers case's exe, `hip_dequant_w4a8_test.exe`, is not touched by this); the re-configure rewrites build.ninja and compile_commands.json again; window 2 needs one more runner call (a "leg 1d", 1 to 2 min), because this case is not in leg 1's exe.
+- Alternative: the same case in `hip_dequant_w4a8_test.cpp`, so it rides leg 1 (the hard gate for leg 6) and needs no extra leg. It then needs about 70 lines of the helpers copied (the quantizer reference, the epilogue reference, the activations) and `zethus_backend_kit` added to that target's LIBS besides `zethus_ltx25`. I recommend the hip_w8a8 home (less copying, one exe per concern); if Argon wants a red of this case to block leg 6, either home works by ruling, as the 01:59 ruling did for the real-layers case.
+
+## What it does not prove
+
+- Not `StageOps`' own decisions: whether the engine takes DEQUANT_W4A8 at all for a layer (the probe `w4a8_decode`), the staging of the indices through the resident cache or the shared scratches, the standby swap of `scale` and `wscale`, prefetch ahead of the block, the host fallback when the backend declines. Those are what leg 1c's block test covers on synthetic layers; no test covers them with a real layer.
+- Not a bias, the qkv layer's part-by-part product, the chunked rows of `int8_chunk_rows`, the gate (int8) layer, the F32 activation type: only one linear layer, no bias, bf16, one chunk.
+- Not the real activations of the model: the fixed activation is synthetic (the helper's outlier-bearing normal), the same one its cousin cases use; it shows the arithmetic is the host's, not that this layer behaves well on a real prompt.
+- Not closeness to an unquantized model: it shows exact equality with the host chain, the definition the card is held to, not that W4A8 is accurate. (Accuracy is the quality judges' business, leg 6.)
+- Not the other 199 W4A8 layers: one layer's weights, chosen as the middle of three the gate already hashed.
+- Not a NaN scale byte in a real file: I counted the E4M3 NaN bytes (0x7F and 0xFF) in the scales of the three stems just now, 2,408,448 + 4,816,896 + 9,633,792 bytes, and found none, so no real layer I have read exercises it (leg 1's synthetic case does, card = host); not cancel mid-prefetch; not speed (no timing assertion).
+- The host chain's ROTATE_QUANT_INT8 is the host reference, and the existing cases tie it to the engine's own kernel except at exact rounding ties (about one value in ten thousand, one int8 step); this case compares card to host reference, so a tie where the engine differs from both would not show here.
