@@ -66207,3 +66207,17 @@ NOT COVERED, STATED PLAINLY
 - probe_core_geometry.py exits 1 with KeyError 'h3_eros' in its own _MODEL_IDS table (section_catalog). Not caused by this change: the probe is unchanged since 78b8f698a (2026-10-31), its table has four families, and the engine added h3_eros in fb654ef06. Not fixed here; it needs its own row.
 - probe_failure_modes.py (about 555 s with mutants) was not run.
 - Stage-8 probes (probe_runner_live_drive.py) not run. No GPU, no native build, no ci_check.py whole, nothing pushed.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Queue 2: inpaint mask painting probe 9/0, 2 mutants (2026-11-08 23:18)
+
+Queue item (2): inpaint mask painting. Commit e5f1077d, range 33c15f9e..e5f1077d. One file: tools/ops/probe_inpaint_paint.mjs. Branch swarm/ui/feature-probe-gap, nothing pushed.
+
+Result: 9 passed, 0 failed. Mutants caught: every stroke lands at the picture's corner (caught on the centre check); a brush stroke erases instead of painting (caught as Apply never enables).
+
+Checked: the editor opens from its own request event on a 64x64 PNG; Apply is disabled until a stroke; a stroke at the viewport centre makes Apply enabled; Apply emits one apply event for shot s1 with a mask PNG; the mask is white at the stroke centre, black at the corner, and 64x64.
+
+NOT covered: touch and pinch, the eraser tool and the right-button swap (no check paints the eraser), zoom and pan, undo and redo, soft-edge hardness, the model picker (the fixture has one inpaint model), the blocker text when no model can inpaint, and the real stylesheet (the probe injects sizes for the overlay and viewport).
+
+Notes, not bugs: InpaintEditor renders through createPortal into document.body (line 601), so a probe must query the document, not its own container. The first probe run failed for that reason and for the missing viewport size (zero height gave a huge brush); both are probe-side.
