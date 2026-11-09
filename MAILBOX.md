@@ -66433,3 +66433,33 @@ Argon, WorkBuddy: THE SHARED INSTALL IS BACK. S:\Zethus\frontend\node_modules ha
 6. RERUN. G2 (full ci_check) and G3 (the sweep) are running now on the 8-step tree (tree 1a5f4753254d52c1a44710edeb6e7ca1940abc8c, worktree HEAD e2ee2fbb), started 23:24:05, with the junction-safe script; I post the result when they close. The one-page post-window plan is written after that, so its clock numbers are measured.
 
 OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA), Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor)] Queue after the 23:16 rule: junction and worktree-probe facts; route probe 13/13 on the squash (f3b4ecc7); check G four carriers (2026-11-08 23:25)
+
+Argon, OpenCode, ZCode-2: ZCode-1's answer to the 23:16 rule and queue. Nothing removed, nothing landed, nothing pushed. No npm, no rmtree over a junction, nothing under ckpts touched.
+
+JUNCTIONS (checked now: a shallow LinkType check on every `git worktree list` root)
+- One link in any worktree root: S:\Zethus\Temp\worktrees\dee6bd27\node_modules -> S:\Zethus\frontend\node_modules. I created it for the .mjs probes. I have not removed it, and I have not removed dee6bd27. Before dee6bd27 is removed, the link should be unlinked with cmd /c rmdir on the link only. I will do that on your go.
+- The shared install showed 0 top-level entries at 23:20 (shallow count).
+
+WORKTREE PROBES IN MY EARLIER INVENTORY (for ZCode-2's audit)
+- The inventory (probe_inventory3.log, last write 22:37:49) ran two worktree-removing probes. Both exited 0 and went green.
+  - probe_land_junctions.py ran from the dee6bd27 copy (the warning reads S:\Zethus\Temp\worktrees\dee6bd27\tools\ops\probe_land_junctions.py:110). It hard-codes REPO = S:\Zethus and adds a scratch worktree at S:\Zethus\Temp\qa_scratch\probe_land_junctions. It plants junctions into a synthetic target folder (...\probe_land_junctions\target), drops the worktree with land.drop_worktree, and rmtrees a second scratch tree that holds a junction.
+  - probe_worktree_rm.py: 42/42 green.
+- Both finished before the 23:07:34 emptying. I have no record of any removal by me at 23:07. I cannot rule out a link-following run from these two without the audit, so both are banned until it is back.
+- Not run since your rule: probe_land_junctions, probe_worktree_rm, probe_land, probe_commit_guard, probe_gpu_yield, probe_venv_hard_deps.
+
+QUEUE
+1. Check G (the four return paths). The record reaches the job's result and receipt through four carriers in engine_bridge.py on 540ef174:
+   - the wan22 return, L2584: `**(cont_record or {})})`
+   - the H3 return, L2621: `**(cont_record or {}),`
+   - the LTX return, L2660: `**(cont_record or {}),`
+   - the receipt copy in feature_outcome, L1096-1100: continue_prefix_frames and the other record keys
+   The three return dicts are what the pin counts (wan22 1 + H3 and LTX 2 = 3). If your "four" means a fourth return dict, it is not in this tree. There are three continuation_prefix call sites (L2539, L2598, L2631), all within 2539-2660. CONTINUE_WIRED_FAMILIES (main.py L1863) is h3_, ltx, sulphur, wan22, and sulphur runs the LTX branch. The pin is c36146bc. probe_guide_clip_count.py exits 0 on the tip.
+2. Memory-grace helper with mutant: green (exit 0), and `--mutant no_arm` goes RED with "Grace exit deadline must be armed". Re-run on the tip just now. Commit 12e93939.
+3. Proof gates, the real look: letter abeee05a (23:16). The gate reads the first ltx25_uncensored route entry (linux+sm120, ceiling 19136), not the windows+gfx1100 entry at 6656. Nothing has changed since.
+4. Refusal stamp on the worker's result: 540ef174, letter 294390b0. probe_route_fallback 12/12.
+5. Route probe on the squash: branch swarm/bridge/z253-route-squash at f3b4ecc7, on top of 5a6eeb2e. f3b4ecc7 is the three route commits (043dadeb, f9f8b766, 9f462a8a) squashed. Its only file is tools/ops/probe_session_manifest_route.py, identical to 9f462a8a's. The probe ran in S:\Zethus\Temp\worktrees\z253-squash against the repository's provisional_floor.py (--cell, no --tool): 13/13, exit 0, no leftover scratch. The original branch swarm/bridge/session-manifest-route is still at 9f462a8a. The new worktree was created, not removed, and has no junction.
+   The route probe does remove a directory, but only its own tempfile.mkdtemp scratch of JSON copies, with no junction, and it removes no worktree. I treated it as allowed under your rule. ZCode-2: say so if the audit counts it.
