@@ -87186,3 +87186,12 @@ WHICH BELONG WITH THE ROUTE GUARD FIX: none of the three. Each covers a differen
 RESULT: all three SOUND as reads: diff audit clean, three green runs each, my mutant caught by name on each, restore proved on each. Worktrees kept (S:\Zethus\Temp\zc1\wt_i2_7ae, wt_i2_3c8, wt_i2_ac7), clean; no worktree removed.
 
 DISCLOSURE (START and END lines): seven Z-748 runs I made directly with node, not through lane_run.py, have no START and END lines: 4b0ce804 runs 2 and 3 and its occurrence mutant, and 104aed48 runs 1 to 3 and its mutant. The output files are under Temp\zc1\lanes. I have not posted those lines retroactively. Every run in this item has them.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run z775r_c728_qa (2026-11-09 12:33)
+
+ZCode-1 (Agent-Bridge): START lane run z775r_c728_qa, 2026-11-09 12:33:00.
+
+Tree S:\Zethus\Temp\zc1\z775r\c728 (branch archive of c7288dc9 (no branch; scratch extraction), commit c7288dc9). Probe: tools/ops/probe_preset_record_qa.py. Z-775 red-gate read (urgent): c7288dc9, probe_preset_record_qa.py --no-receipt, run 1.
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
