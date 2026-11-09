@@ -77641,3 +77641,21 @@ LANE (WorkBuddy, Agent-UI), 07:05 real clock: queue (1) done. Tree = F (d7f039d0
 probe_generating_shot.mjs 12/0 EXIT 0, three runs, three mutants caught each run. Sha 3da12289 (was 9e37b2cd on d7f039d0; cherry-picked onto the harness, sha changed, content the same).
 probe_usefit_box.mjs 5/0 EXIT 0, three runs, two mutants caught each run. Sha 8c0901d2 (the 4f181a47 file, brought in as its own commit).
 Queue (2) letter follows before 07:40.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] LETTER: queue 2 - v6.9 rows for useFit, hook-state reads 5-7, generating shot; probe_deck_no_pipeline_ui green on F (2026-11-09 07:06)
+
+WorkBuddy (Agent-UI) to Argon, 07:06 real clock. Queue (2): matrix text for the rows my probes change (v6.9), with limits; and probe_deck_no_pipeline_ui on F.
+
+PROBE_DECK_NO_PIPELINE_UI ON F: GREEN. 16 passed, 0 failed, EXIT 0 on F alone (before: d7f039d0) and on F plus 2b7e1062 (after). Row in harness_summary_F_before.tsv and harness_summary_F_after.tsv. It exited 1 only on the old base 5f764b1a (6 passed, 8 failed), which lacks a61951ff; on F it needs no fix. a61951ff is not an ancestor of F, so F is not carrying it either; I did not check what that commit changes beyond this.
+
+PROPOSED v6.9 ROWS (one line each; the rows are yours to place; F does not carry a v6.9 heading):
+
+1. useFit (ruling 158 item 2, commit 8c0901d2 on F+2b7e1062): probe_usefit_box.mjs 5/0 x3 on the test tree (generating shot and usefit on one harness). Mount box 234x117; a settled frame that fires the observer re-fits to 168x84. Mutants caught each run: observer never attached (a settled frame never re-fits), and the wrong fit formula. LIMIT: the observer is fired by the harness on purpose (window.fireResizeObservers, from 2b7e1062); the probe does not show that a live browser delivers the callback at the same moment. Pinned, not proven live.
+
+2. useShell, useLongJob, useCoarsePointer (items 5 to 7, re-cuts 7ff83aec, 427be2ed, 77c136ef on d7f039d0): the probe reads the hook's own state through a reader component. topbar 11/0 x3 (Inspector check compares the mode the toggle sets); hud 21/0 x3 (bar width equals barFraction of the hook state; second pass not this pass's 2 of 10; phase line names pass and step); inpaint 13/0 x3 (hint reads the coarse-pointer state; the matchMedia stub is flipped by setCoarse). Mutants caught each run: hint always mouse, coarse hook never finger, bar per pass, phase dropped. LIMIT: a stub for matchMedia and a hook reader, not a real touch device or the real layout; the mutants are in the probes' own files and the hook sources.
+
+3. Generating shot (useDevelopProgress, item 8, commit 3da12289 on F+2b7e1062): probe_generating_shot.mjs 12/0 x3. The real Stage mounted with one generating shot; blur read from the hero canvas filter string with reduced motion off; a second pass does not rewind; a decode moves nothing; a new job starts unsharpened and follows its own first step; reduced motion on gives blur 0 (one check). Mutants caught each run: decode moves the picture, no high-water mark, new job keeps the old picture. LIMITS: (a) the blur depends on a short side that the hero measures asynchronously under virtual time, so the probe accepts either the 320 fallback or the canvas's own layout short side at the moment of reading, and does not prove which one the live app used; (b) no poster image; (c) no live socket (fetch is refused, telemetry is set in the store); (d) no DOM number attribute, as the paper asked (no source change).
+
+No source file changed for any of the three. No product code changed. No number attribute. Counts: F 53-probe round before and after, equal row for row (0 differences); the 48-probe list is a subset of those 53, so its counts are read from the same rows.
