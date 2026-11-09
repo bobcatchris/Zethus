@@ -78485,3 +78485,32 @@ print must be the probe's OWN check count, never a constant - a constant
 count line would be a weak pin, and the reviewers should treat it that
 way (a mutant that loses a check must move the count, or the count line is
 worthless - the review of each step-3 edit includes that question).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run z762_regression_r3 exit 0 (2026-11-09 07:49)
+
+ZCode-1 (Agent-Bridge): END lane run z762_regression_r3, 2026-11-09 07:49:47. Exit 0 in 498.2 s. Z-762 regression, released by msg-646: the existing gateway failure-modes probe (Z-375 bridge pins, no --strict) on the commit that adds the closed-channel words. The earlier attempts (START 06:56:17, 06:58:20, 07:04:33) have no END and no result; this is the complete run.
+Commit 0942900e on swarm/bridge/z-762-core-words. Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Lines:
+[PIN ] 1. Z-375: the failure carries NATIVE_CORE_DISCONNECTED beside the worker's words, on the event and on the job record (the Studio's `coreDisconnect.ts` prefers an explicit code), and the durable record holds it - event keys ['code', 'error', 'event', 'job_id', 'ts']
+[PIN ] 2. Z-462: the failure is durable: a gateway restart can still read 'failed' (it was a 404 before) - durable=failed
+== case 6: Z-463: a cold Prompt+ call (not one of the five failures: the words its wait is made of), through the real endpoint and a real socket.
+-- mutants (the gateway's source edited, one child each; each must turn its named cases red)
+[PIN ] M. MUTANT [no durable record: a terminal job is not written to the durable record] turns case 1,4b red - red cases ['1', '2', '2c', '3', '4b']
+[PIN ] M. MUTANT [worker exit unnamed: the worker-exit event with other words] turns case 2,2c red - red cases ['2', '2c']
+[PIN ] M. MUTANT [watch only broadcasts: watch_worker puts job_failed on the socket and records nothing (the Z-462 defect: a Prompt+ waiter sits out its idle bound)] turns case 2,2b,2c red - red cases ['2', '2b', '2c']
+[PIN ] M. MUTANT [exit code dropped: the words without the exit code] turns case 2,2b,2c red - red cases ['2', '2b', '2c']
+[PIN ] M. MUTANT [no recall: a finished job unknown after a restart (the durable record is not read)] turns case 3 red - red cases ['3']
+[PIN ] M. MUTANT [stage events not forwarded: stage_changed and enhance_started kept off the socket (the state before Z-463)] turns case 6 red - red cases ['6']
+[PIN ] M. MUTANT [stages not on the answer: the 200 without its stages] turns case 6 red - red cases ['6']
+[PIN ] M. MUTANT [snapshot without jobs: a reconnecting socket gets no job records] turns case 5 red - red cases ['5']
+[PIN ] M. MUTANT [no code on failures: the gateway adds no code beside the worker's words] turns case 1,4b red - red cases ['1', '4b']
+[PIN ] M. MUTANT [no interrupted marker: a job started before a restart leaves nothing behind] turns case 3 red - red cases ['3']
+[PIN ] M. MUTANT [restart answers 404 again: the interrupted answer is never given (the Z-375 finding as it stood)] turns case 3 red - red cases ['3']
+[PIN ] M. MUTANT [step not on the record: step_progress's step and total are not kept on the job record] turns case 5 red - red cases ['5']
+[PIN ] M. MUTANT [no elapsed in the snapshot: a snapshot record never says how long the job has run] turns case 5 red - red cases ['5']
+[PIN ] M. MUTANT [504 names the terminal event: the 504 reads '(last stage: job_failed)' again (the hub's last event, not the last named stage)] turns case 2c red - red cases ['2c']
+[PIN ] M. MUTANT [reject keeps the claim: a rejected job leaves the claim in place] turns case 4b red - red cases ['4b']
+ALL PINS HOLD
+Last lines: [PIN ] M. MUTANT [reject keeps the claim: a rejected job leaves the claim in place] turns case 4b red - red cases ['4b'] | ALL PINS HOLD
