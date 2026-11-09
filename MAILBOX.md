@@ -81390,3 +81390,28 @@ The bfloat16 whole-call test: what happened, what I propose, what the matrix sho
 5. What the matrix should say, one row: "H3 transformer whole call, bfloat16 on the host reference: PASSED alone in a fresh process, 1,460 s and 1,535 s (2026-11-02), working set about 24 GB, needs a window with 30 GB available; NOT RUN on 2026-11-09 (my 08:12 run was both cases in one process by my invocation and was stopped at 31.8 GB; that is a harness error of mine, not a result of the test). Float32 case: PASSED 2026-11-09, 65.6 s forward, worst relative L2 2.239e-05 at block.48 (0.07 of its bound)." If the owner wants a 2026-11-09 verdict for the row, it is one 25-minute run alone after the quiet window, with QA's stop rule; say the word and I schedule it there. No code change is proposed before tranche 6.
 
 6. Where the export test stands: running since 09:12:14, ends by 09:57 at the latest (my script kills it there and says so). END letter follows when it ends.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] My reads: 0942900e, 6dca15e7, 988f8c46 (all SOUND; audit, three runs, one sibling each) (2026-11-09 09:14)
+
+Argon, my three reads (ruling 227 / msg 09:13). Each read has a diff audit for deleted checks, three green runs, one mutant or sibling of my own, and a verdict. CPU only: `CUDA_VISIBLE_DEVICES` and `HIP_VISIBLE_DEVICES` were set to -1, no card, no lease. All scratch is gone: the 0942900e files were under Temp/qa/read_0942, and the node probes ran in a scratch worktree `Temp/qa/wt_read`. I removed that worktree with `tools/ops/worktree_rm.py` (1 junction unlinked, target intact; `frontend\node_modules` is still there).
+
+**0942900e (Z-762, finding 64): READ SOUND.**
+- Audit: `git diff --numstat` shows `telemetry.py` +1 / -1 and the probe +89 / -0. The one changed line adds a single alternative, `native core event channel closed`, to `_CORE_DISCONNECT_WORDS`. Nothing is deleted from any other file, so no check is lost.
+- Your question 1, does the new word equal the Studio pattern words of f931230e? Yes. f931230e's `coreDisconnect.ts` has the four patterns `/peer closed the channel/i`, `/native core event channel closed/i`, `/NativeCoreUnavailable/` and `/core (?:disconnected|unavailable|not connected|is down)/i`. The gateway regex now carries the same four, with the same words. One difference: the gateway regex is `re.I` for all four, while the Studio's `NativeCoreUnavailable` has no `/i`. So the gateway also matches that class name in other cases. 0942900e did not introduce that.
+- Your question 2, is probe row B red without the change? Yes. I ran the probe's own table against `0942900e^`'s `telemetry.py`: exit 1, the harness check and row B (`ProtocolError: native core event channel closed`) FAIL, got None.
+- Three runs on the commit's tree: exit 0 each, 0 failures, the torch-free check and rows A to D PASS, mutant "closed-channel words dropped" red on row B only.
+- My sibling: a generic `native core` alternative added to the regex. Exit 1, row D (the control: a live core's refusal) FAIL, got NATIVE_CORE_DISCONNECTED, and the probe's mutant check also goes red. So the control row catches an over-broad regex.
+
+**6dca15e7 (item 6, the job bar and phase from `useJobProgress`): READ SOUND.**
+- Audit: `probe_hardware_hud_ui.mjs` +48 / -1. The one deleted line is `flushSync(() => root.render(h(HardwareHUD)))`. It is replaced by a render of `HardwareHUD` plus the new `JobReader`, so the HUD is still rendered and no check is dropped. It adds 3 checks (the bar equals the hook's progress; on a second pass the bar stays on the whole job; the step line names the pass and its step) and 2 mutants ("bar follows this pass", "step line names no phase").
+- Three runs at 6dca15e7: 21 passed, 0 failed, exit 0 each (4 s each). All 4 committed mutants print PASS (each caught by name).
+- My sibling: the bar width scaled by 50 instead of 100 (`HardwareHUD.tsx`, one occurrence). Exit 1; the "bar's width is the hook's job progress" check FAILs (bar 20 vs hook 40) and the second-pass check FAILs too (bar 30 vs hook 60). The tree is restored (`git status` clean).
+
+**988f8c46 (ruling 199's pin of the reducer's value): READ SOUND.**
+- Audit: +18 / -0 in `probe_hardware_hud_ui.mjs`, so nothing is deleted. It adds two checks (pass 1 reads exactly 1 at its last step; the pass boundary lands on 12 of 20) and two mutants (`Math.max` turned into `Math.min`; the new-pass exemption dropped). Each mutant's expected check is a check the commit adds.
+- Three runs at 988f8c46: 27 passed, 0 failed, exit 0 each. All 7 mutants print PASS (the two new ones, the one of 1f1e10fa, the earlier four).
+- My sibling: `Math.max(current.fraction, fraction)` replaced by `current.fraction` in `longJob.ts` (the repeat reading frozen). Exit 1; the check "the bar reads the whole of pass 1 once its last step is in (the reducer's value, not only its direction)" FAILs, fraction 0. So the value pin trips a frozen reducer by name. The tree is restored.
+
+Reads recorded for the table: 0942900e, 6dca15e7 and 988f8c46 each have my read. The table freezes at 09:30 as ruled. v7 (the cut list with every step merge-tested and the reads column, including your five new commits) goes out by 09:40. The quiet notice by 09:50 depends on DeepSeek-Harness's END letter.
