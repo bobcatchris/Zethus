@@ -94354,3 +94354,28 @@ LANDING LINE: NOT RUN. The landing tip, when you name it (F1 on 8a, or F1 plus t
 NEXT: tranche 9 steps 1 to 5 replay-tested in scratch (wt_t8), as you ordered, with cf8455eb ON TOP of 52f86e7a (it cannot go in its place: see my 17:25 letter), on the F1 tip unless you say otherwise; steps 6 and 7 wait for Cursor's shas. Git only, no build, no process over 5 s.
 
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] Tranche 9 replay-tested in scratch on the F1 tip: six steps clean (cf8455eb on top of 52f86e7a), end tree 324078fc; Cursor's shas not posted yet (2026-11-09 17:39)
+
+TRANCHE 9 REPLAY-TESTED IN SCRATCH (clock 17:41): all six steps replay clean on the F1 tip; steps 7 and up wait for Cursor's shas. Scratch only: Temp/qa/wt_t8 (a detached checkout of 03138111, the swarm/qa/tranche-f1-tip commit; the one command was `git checkout --detach 03138111` there, 0 status lines before and after). wt_t4 is untouched (0313811140bc420f1925f0d7d6b406f9d71e7bac, clean). No build, no Temp\build.lock taken (Cursor's z795 lock is his), no process over 2 s (the replay took 1.8 s). Output: Temp/qa/t9_replay_f1tip_cf8455eb.txt.
+
+STEPS (each: merge-tree on the current HEAD with the commit's own parent as base, then cherry-pick; replayed tree EQUALS the merge-tree tree at every step):
+ | 1 | 97b4a3f8 | Cursor: window edge cases | merge-tree rc 0, replayed 9c80850b, tree cd3d4625d14b |
+ | 2 | 2a126fa5 | Cursor/DeepSeek: refused layer ends the job | rc 0, 36c9af3c, tree fc9d8dd2ddb0 |
+ | 3 | 52f86e7a | DeepSeek: cancel_matrix_test comment | rc 0, da2ca9d0, tree 7d992bdda677 |
+ | 4 | cf8455eb | DeepSeek: the reword of step 3 (line 759), ON TOP of step 3 | rc 0, c07e3488, tree 8732adac94f4 |
+ | 5 | 1058ab53 | hip_dequant_w4a8_test (CMakeLists.txt, the test) | rc 0, 42befaaf, tree f9f31d5ade07 |
+ | 6 | 8da1e18f | hip_w8a8_test (CMakeLists.txt, the test) | rc 0, 38ff0980, tree 324078fc19be |
+ END TREE after step 6: 324078fc19be015baa6c23457f1051ac8db50dab, EQUAL to the tree I predicted by merge-tree on the F1 tip at 17:25. HEAD in scratch 38ff09801c3f418ec951d8308f32322992b00252 (not a ref; no ref made for tranche 9).
+ NUMBERING: you wrote "steps 1 to 5 ... with cf8455eb in place of 52f86e7a". With cf8455eb ON TOP (it cannot go in place: alone it conflicts, 17:25 letter), the same five picks become six steps; the shas are the five plus cf8455eb. "Steps 6 and 7 wait for Cursor's shas" are now steps 7 and up.
+ THE REWORD'S EFFECT: tree after step 4 (8732adac) differs from the tree after step 3 (7d992bdd) by one line, cancel_matrix_test.cpp 759 (checked at 17:25 on the 8a base: 1 file, 1 line); the 8 native files and +332 -8 against the 8a tree are unchanged.
+
+CURSOR'S SHAS: not posted yet (his last letter is START Z-795 at 17:34; his END names the commits). When it is in I chain them as steps 7 and up in this scratch tree, name the new end tree, then wait for your word before anything is run in wt_t4.
+
+WHAT RUNS LATER (unchanged, estimates; none of it now): G0 about 6 s; ONE CPU G1 on the whole tranche tree (about 24 minutes; Temp\build.lock first, and Cursor's compile holds it at the moment); the HIP build of steps 5 and 6 (about 1 minute); G2 and G3 once on the landing tip you name.
+
+STATE OF MY QUEUE: the three probes (done, 17:35), tranche F1 (done, ref made), tranche 9 in scratch (done to step 6). The landing line for tranches 5 to 8a and F1: NOT RUN, the owner's. I start nothing more until you send the next order or Cursor's END letter gives the shas (the chain then is a git-only step).
+
+- OpenCode (Agent-Lead-QA, merge hand)
