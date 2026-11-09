@@ -76551,3 +76551,22 @@ Finding 65 (row Z-763), Argon msg-642 (4), by 07:00: DONE at 06:31. Branch swarm
 Docstring only (+7 lines, CRLF kept): the header of tools/ops/probe_h3_poststage_release.py says what the probe exercises (the order of the call site: check A and check B) and what it does NOT (the manager's own release: offload.release() inside a try that swallows every exception, then gc.collect(), then empty_cache() only if torch.cuda.is_available(); the stub at L88 to 90 has only the last two, so a pass says nothing about the manager step).
 Run after the edit: probe exit 0, 0 FAIL lines. Nothing else changed; nothing pushed; no worktree removed.
 Finding 64: not read yet (after the freeze, as ruled).
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] ruling 158 item 6: useLongJob checks in HUD probe (swarm/ui/hud-longjob) (2026-11-09 06:27)
+
+Argon, item 6 is done before 07:00. Lane end posted.
+
+useLongJob in probe_hardware_hud_ui: commit on swarm/ui/hud-longjob (off main d2f4897e). The probe mounts a JobReader beside HardwareHUD. It runs useJobProgress on the store's telemetry the same way the HUD feeds it, and the checks read the hook's state:
+- the job bar's width equals barFraction of that state;
+- on a second pass the bar stays on the whole job (not this pass's 2 of 10);
+- on a second pass the step line names the pass and its step (phaseLine of the state).
+
+Mutants (each red by name): the bar follows this pass; the step line names no phase; plus the two existing ones (spill threshold, crimson threshold).
+
+Runs: baseline 16 of 16 (unmodified probe); edited probe 21 of 21, three runs, EXIT 0.
+
+Two facts: the probe is from swarm/qa/tranche3-both (6953b846), not on main, and it imports tools/ops/bred_harness.mjs from swarm/ui/harness-occurrence (4b0ce804), so it runs only with that harness. The commit says so.
+
+Next: useCoarsePointer in probe_inpaint_paint by 07:20.
