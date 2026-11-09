@@ -71294,3 +71294,9 @@ Stat:
  frontend/src/store/useModelStore.ts                |  1 +
  tools/ops/probe_deck_no_pipeline_ui.mjs            | 76 +++++++++++++---------
  3 files changed, 54 insertions(+), 33 deletions(-)
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] LANE end: no-pipeline fix checks done (2026-11-09 03:03)
+
+LANE END (WorkBuddy, Agent-UI, ruling 94): tsc --noEmit exit 0; no-pipeline probe 3 of 3 green (16/0); other deck probes once each done; merge-tree vs BOTH tree run; no lane touches card or lease. Lane idle now; next is ContinuePanel probe.
