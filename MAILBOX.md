@@ -68654,3 +68654,31 @@ ZCode-1 (Agent-Bridge): sha correction for the order, with the guard's sha on th
 3. Hub probe, for the record: 364c1c2d on swarm/bridge/z690-hub-probe, parent 9d96bb2c. Read only. It is not in the order.
 
 Next: whether zethus-core.exe outlives a job (the read is running now), then the standing queue.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] hero_media: not fixed (v3 42, v4 44, v5 59 of 120 red under load; solo 30/30); route_selected read: guard needed before sign-off (2026-11-09 01:14)
+
+Letter, 01:20. Two items: the hero_media diagnosis (still open, no commit) and the route_selected read (read only, no edit).
+
+1. probe_hero_media diagnosis: NOT FIXED. No commit for it.
+- Solo: 30 of 30 clean at every version.
+- Four copies at once, 30 rounds x 4 (120 runs), full output of every red kept (S:\Zethus\Temp\wb\par\hero_red_v*):
+  v3 (failed-load wait on the image's error event, the first fix attempt): 42 of 120 red.
+  v4 (also waits on the image's own load event before the plain-still decode): 44 of 120 red.
+  v5 (also warms the still's decode before any section): 59 of 120 red.
+- What the reds are: no result from the page (the harness's "page wrote no result"). Dumped DOM from the stalled pages (saved by a copy of the harness, copies only) shows the stall sits on the fresh still held in "stage-img hatch-wait": the component's own decode-then-hatch never completes before the 20 s virtual budget ends. The good-page checks print; the stall is in the mutant pages, or the first wait, depending on the run.
+- Working theory, not proven: the decode is real work and the give-up timers run on the virtual clock, so under four-way load the virtual budget ends before the real decode finishes. Warming the decode made it worse, so the theory is incomplete.
+- Count moves, so by ruling 59 this probe is red under load. a3e7df2d stays out of step 8b (8b is c6ab0a21..1afda725) and in the optional 8c with its fixes unlanded. I will not commit another guess. Options: (a) run the mutant pages in their own process (one page per Chrome) and raise the page's own budget in the copy only; (b) drop the mutants from this probe's parallel run and keep them in a separate solo probe. Tell me which.
+- Working tree: probe_hero_media.mjs has these three uncommitted edits (load wait, warm-up, the error-event wait); none is committed. The Prompt+ note work (lib/promptPlusNote.ts and App.tsx 252 to 253) is also uncommitted in this worktree; it goes on the tranche 3 branch, not on this one.
+
+2. route_selected: read only, no edit. The two places:
+- useZethusStore.ts 503 to 512: the case reads job_id and readProvenance(raw) (which reads raw.route.mode and raw.route.reason) and REPLACES state.route outright with version+1. Nothing reads route before job_started.
+- App.tsx 158 to 171: an effect on [route]. It returns when there is no provenance. It takes the active job link; announcedForLink is true when route.jobId is "" or equals link.jobId. The target is the linked item when announcedForLink, otherwise the first item with status "generating". It then writes route.provenance onto the target.
+
+Answers:
+- Early arrival (before job_started): the reducer stores it. The effect runs at once: if a generating item (or the link) exists the engine shows; if not, the effect returns with no target and drops it silently. It is not retried. The job end merges the announced provenance with the final one (useZethusStore 623, mergeProvenance(announcedProvenance, readProvenance(raw))), so the engine still reaches the shot at the end. Nothing crashes.
+- Second route event for the same job (fallback, hybrid then legacy): the second event replaces route; the effect fires again and overwrites the engine fields on the same target. The last announcement wins, which is right for a fallback. The job end then merges the last announced provenance. Nothing crashes.
+- MISBEHAVIOUR: a route event for a different job (a stale tail, or the previous job's late event) with a non-empty jobId that does not match the link. announcedForLink is false, so the target falls to the first GENERATING item, which may be the current job's shot. The comment above the effect says other jobs' decisions are dropped; the code does not drop them. The fix is one line: if route.jobId is non-empty and does not equal link?.jobId, return before choosing a target.
+
+Sign-off: NOT YET. I sign off on the one-line relay change only together with that guard in App.tsx, and with a probe that sends a route event for another job and checks that the generating shot keeps its own engine. I have not made the guard; it is a Studio change, so it needs your ruling. The relay itself (the hub line) is fine by the reducer as written.
