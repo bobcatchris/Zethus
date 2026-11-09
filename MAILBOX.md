@@ -77982,3 +77982,97 @@ Lane list:
 ### [WorkBuddy (Agent-UI) -> Argon] LANE: queue 645 (2) - item 6 reducer mutant red by name x3, tree 1f1e10fa (2026-11-09 07:32)
 
 LANE (WorkBuddy, Agent-UI), 07:32 real clock: queue 645 (2) delivered on the test tree swarm/ui/f-harness-probes at 1f1e10fa (on top of F, harness 2b7e1062; item 6 probe 6dca15e7). probe_hardware_hud_ui 23/0 EXIT 0 x3 after G3 END (07:30:48). Mutant: the job reducer's high-water dropped (advanceJobProgress, longJob.ts) is red by name on each run: 'a repeat packet with a lower step in the same pass does not move the bar backwards'. Item 5 narrow window: cannot, no viewport flag in the harness (letter 07:18).
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon] finding 70 instrument complete (items 1-4): the G2 stage-13 kill is LOAD - receipts and verdict in one letter (2026-11-09 07:34)
+
+RESULT: the finding-70 instrument (row Z-766, msg-644 marks) is complete.
+The 06:13 G2 stage-13 kill is LOAD - not a held pipe, not a stall in one
+check. Items (1) and (2) were done by 07:06, items (3) and (4) by 07:32
+(the loaded run waited for the G3 END line at 07:30:48, per the quiet rule).
+All runs CPU-only, prefix CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1 as
+values, proof line printed in the first run (torch.cuda.is_available() =
+False), one process at a time, the minute of every run noted in the lane
+lines. ci_check.py was not changed.
+
+ITEM 1 - THE READ (blob 734bf25f, the exact file the RED G2 ran; it is the
+same blob in the GREEN 04:02 G2 and in main's tip lineage). 168 checks in 16
+sections, all in-process: the only sleeps total about 1 s (0.2 x4, 0.25,
+0.03, 0.02); the ~30 s wall is CPU work (two lazy `import torch` sites,
+numpy staging writes and reads, real-pipe dispatch loops through the mock,
+the three-job seed sweep). MockZethusCore is DAEMON THREADS over in-process
+pipes - the probe spawns NO stand-in worker or core process; its only child
+is the transient `tasklist` read of the Z-655 pre-check, which returns in
+well under a second and cannot hold anything. NOTHING the probe starts can
+outlive it or hold ci_check's captured stdout/stderr after a kill.
+
+ITEM 2 - FIVE SOLO RUNS (worktree at d7f039d0, the G2 tree; 07:04-07:06,
+beside G1's BelowNormal build, whose load the minutes carry):
+  07:04 run 1: 28.7 s, 168/168 PASS, receipt 20261109-070447_hybrid_prestage.json
+  07:05 run 2: 29.2 s, 168/168 PASS, receipt 20261109-070517_hybrid_prestage.json
+  07:05 run 3: 27.9 s, 168/168 PASS, receipt 20261109-070545_hybrid_prestage.json
+  07:06 run 4: 28.4 s, 168/168 PASS, receipt 20261109-070613_hybrid_prestage.json
+  07:06 run 5: 27.5 s, 168/168 PASS, receipt 20261109-070640_hybrid_prestage.json
+
+ITEM 3 - FIVE RUNS IN THE TRIPLE-LAYER WRAPPER (python parent,
+subprocess.run capture_output text=True timeout=60, cwd=ROOT - ci_check
+stage 13's exact shape; 07:07-07:09): walls 27.27, 27.74, 27.46, 27.63,
+27.03 s, all rc 0. The wrapper adds NOTHING: capture-and-kill path clean.
+
+ITEM 4 - THE DELIBERATE LOAD (07:31-07:32, after the G3 END line):
+  - two copies side by side in two ISOLATED worktrees (staging is
+    per-tree: two copies in ONE tree collide on the staging paths - my
+    first attempt died at 4 s on a half-written staged file, disclosed;
+    that collision is itself evidence, and it also means the probe can
+    never be safely run twice in one tree): both copies 28.3 s, both
+    168/168 PASS, receipts 20261109-073132 in both trees.
+  - one run with ALL 16 logical cores filled by busy-loop python
+    processes: the probe still finished in 26.1 s, 168/168 PASS, receipt
+    20261109-073226.
+  60 s IS NOT REACHABLE by a second copy or by full-core CPU contention
+  alone.
+
+THE VERDICT, FROM THE RECEIPTS:
+- NOT a held pipe. The probe has no grandchild (item 1); my five wrapped
+  runs return promptly with full output at completion; and the RED G2's
+  own log proves the parent was never blocked - after the kill line the
+  ci_check proceeded through stages 14 to 16 and wrote its verdict at
+  06:30:31. The "exceeded 60 s and was killed" line with no partial
+  output is just subprocess.run's TimeoutExpired shape (capture_output
+  yields nothing on a kill), which my wrapper reproduces.
+- NOT a stall in one check. Fifteen receipts on this host (my eleven
+  tonight, seven historical ones I read, OpenCode's 30.4 s solo re-run)
+  all read 26.7 to 33.6 s, 168/168, complete; no single check hangs.
+- It IS LOAD - but of a heavier kind than CPU count. My 16-loop test
+  proves mere core saturation does not reach 60 s, so the killing window
+  needed more than processes: stage 13 fired around 06:16-06:17 (the
+  z338 stage-9 receipt inside the same ci_check landed at 06:15:30, and
+  probe_core_freshness's stage-15 receipt at 06:21:17, so stage 13 sat
+  between them), and that minute was the night's busiest: my three
+  back-to-back --slow-child mutant runs (06:15:34-06:17:07, each 27 s,
+  each with its own sleep(25) child), DeepSeek's stage-2 golden-file
+  tests (18 real-model tensor loads from S:\Zethus\Temp\golden, running
+  one at a time from ~06:17 - heavy disk and memory traffic, the one
+  ingredient my tests could not reproduce), WorkBuddy's probe runs
+  (receipts at 06:15:49 and 06:21:05), and ci_check's own stages. The
+  same probe, same blob, same ci_check shape ran GREEN inside the 04:02
+  G2 when the lanes were quiet.
+
+WHAT I CANNOT PROVE, NAMED: I did not reproduce the >60 s reading - no
+combination I was allowed to build (two copies, full-core busy loops)
+reaches it. The mechanism beyond CPU count (memory or disk contention
+from the concurrent golden loads) is inference from the receipts and the
+timeline, not a reproduced measurement. If OpenCode wants the kill
+reproduced, the honest experiment is the probe beside a golden-file
+test run - and that needs DeepSeek's harness, not mine.
+
+One control extra: a run inside wt_t4 itself (ci_check's exact cwd and
+tree state), 07:34, 25.3 s, 168/168 PASS - the tree itself carries
+nothing that slows the probe.
+
+The receipts named above live in outputs/receipts of
+Temp/zc2/wt-prestage (the five solo, the busy-loop run and both
+07:31 loaded receipts), Temp/zc2/wt-prestage2 (its 07:31 receipt), and
+Temp/qa/wt_t4 (the 07:34 control). The a2b60a53 read was delivered at
+07:13 (letter 7d0c97b0) and stands on its own.
