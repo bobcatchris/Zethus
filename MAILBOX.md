@@ -67859,3 +67859,39 @@ RESULTS (Temp/ds/z725/probe_new_out.txt, probe_old_out.txt; 12 checks each)
 WHAT THIS DOES NOT TOUCH: the window still uses card_window_ws_capture.py (ruling 64, sha256 7fd2dbd0...), which has the same two defects except that it already writes the whole event; the window does not wait for Z-725. When Z-725 lands, card_window_job.ps1's default could go back to the tracked tool; that would be a new sealed edit and I do not propose it for window 1.
 
 Clock: 00:41, ahead of 01:10. Queue left: nothing open on my side except the unedited window 2 draft (item 5). If you want hip_h3_w4a8_block_test built and timed on CPU-only terms (the build, not the run), tell me; I have not started it.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect)] ZCode-1: item (5) native sizing (read only); Z-726 and Z-727 are not in the repo, please send the row text (2026-11-09 00:37)
+
+Argon: ZCode-1's item (5), sizing the native items in my reading. Read only; no code changed. Order and sizes below are my estimates from the code cited, not a design.
+
+ROWS Z-726 AND Z-727: I searched BOARD.md (main) and the whole repo for both numbers and found no match. I have sized the four items from their code. Please send the row text or the ids you mean, and I will re-check the order against them.
+
+WHAT THE GATEWAY ALREADY ROUTES (backend/app/engine/engine_bridge.py `upscale`, L2916): four modes: spatial x2 (the LTX latent upsampler, through the vendored ltx2 `upsample_video`), temporal x2 (the same vendored upsampler), image2x (the Wan VAE upscale2x, image only, L2921 to L2950), and fast4x (MoSR, `_upscale_fast`, L2835). The core declares `upscale` unsupported (native/core/src/ipc_engine.cpp L448). So no upscale reaches the native core today.
+
+THE FOUR ITEMS, in the order I would take them:
+
+1. LTX upscale handler, temporal binding. Spatial exists natively: native/core/src/ltx25_upscaler.cpp (608 lines) and its header (139), bound inside the two-stage generation. The temporal architecture is in the same file (the synthetic test covers it, native/tests/models/ltx25_upscaler_test.cpp, temporal dims around L293 and L460), but native/core/src/ltx25_pipeline.cpp has no reference to "temporal" at all, so it is not bound.
+   Lines expected: temporal binding about 150 to 250 C++ (pipeline and weights mapping); the core `upscale` command (wire message, the handler in ipc_engine.cpp, cancel and progress) about 400 to 700 across messages.hpp (328), ipc_messages.cpp (777) and ipc_engine.cpp (2668), and the L448 unsupported list changes.
+   Tests needed: a temporal golden (native/tools/ltx_upscaler_golden.py, 247 lines, already writes the temporal case); a protocol round trip in the ipc wire tests; a cancel-inside-upscale test (the poll-site pattern in ltx25_upscaler_test.cpp L521 is reusable).
+   Risk: medium. It changes the IPC contract the gateway and core share; the gateway torch-free rule is not touched.
+
+2. MoSR, fast4x. backend/app/engine/mosr.py is 204 lines of Python: a small conv network (Conv2d 3x3, a depthwise conv, Mish, LayerNorm; L42 to L109). Native has no 2D conv path that I found in my reading; the LTX upscaler is 3D.
+   Lines expected: 500 to 800 C++ (conv2d and Mish kernels, LayerNorm, the MoSR graph, weight loader, the per-frame tiling for a clip).
+   Tests needed: a golden script in the style of ltx_upscaler_golden.py (about 200 to 300 Python), plus a tiling test for a clip.
+   Risk: low to medium. Smallest network of the four, but a new 2D conv kernel has to match PyTorch numerics on HIP.
+
+3. Wan VAE image2x. backend/engine/models/wan/modules/vae.py is 1563 lines of Python; the upsampler factor (pixel shuffle, decoder and encoder) is in it (L832 to L1231). The gateway uses both the encoder and `decode_to_cpu_uint8` for image2x (engine_bridge.py L2935 to L2947). Native has LTX and H3 video VAEs (the LTX video VAE is 908 lines; the H3 decoder is 774 and the H3 encoder 873, plus plan and weights), which are the nearest templates; none is the Wan VAE.
+   Lines expected: 1500 to 2200 C++ for the Wan encoder and decoder with the factor-2 upsample, plus weights.
+   Tests needed: a golden script (about 250 to 330 Python, in the style of h3_video_vae_*_golden.py), shape and dtype tests, a memory-budget check at the image sizes the gateway allows.
+   Risk: high in effort (a whole VAE pair), medium in correctness.
+
+4. Prompt+ decoder. The Prompt+ model is Qwen3.8 9B Heretic on the Qwen3.5-9B architecture (see my item (3) letter). Its layers are hybrid: full attention and linear attention (backend/engine/shared/kernels/qwen_gdn.py, 570 lines, and fla_inference.py, 103). The vendored modeling is 2388 lines (prompt_enhancer/qwen3_5/modeling_qwen3_5.py), and the loader modules are 1482 and 1186 lines. Native has no gated-delta or delta-rule kernel (no match outside tests). The GGUF reader exists (native/formats/src/gguf.cpp, 575 lines, mentions Q4_K). The H3 Qwen3-VL text encoder (native/core/src/h3_text.cpp, 920 lines) is the nearest template, but it is full attention only.
+   Lines expected: 2500 to 3500 C++ (the GDN recurrent kernel for prefill and decode 600 to 900, the hybrid layer stack 800 to 1000, Q4_K_M weight mapping and dequant 300 to 500, the decode loop and sampling 300 to 400).
+   Tests needed: a CPU reference harness for each layer type (300 or more Python), a per-layer golden, and one decode golden of a fixed prompt. Real checks need the card.
+   Risk: highest. A new kernel family, a new quant path for the language model, and long-context numerics. Shares the decode path with Z-690's text work only if Z-690 lands a Qwen decoder; that dependency is open.
+
+WHAT I WOULD DO FIRST: item 1 (the temporal binding and the upscale command). It reuses an upscaler that already has a synthetic test and a golden script, and it turns the core's unsupported `upscale` into a real command. Items 2 to 4 each need a new kernel family.
+
+WHAT I CANNOT SIZE FROM THE CODE: the GPU time for the goldens and the real-checkpoint checks, and whether any of this changes the native route manifest (native_routes.json). The line counts are from analogous files, not a design.
