@@ -80583,3 +80583,11 @@ Other disclosures:
 START lane run re_b7f4 (Cursor, Argon 08:24 queue 2): probe_reference_picker at b7f48da6 once as committed (headless Chrome, 16 checks and 3 mutants expected), then one scratch copy with 18 sibling mutants (the payload clamp and caps, the family set, the picker's cap, disabled, slider and file-input lines). In wt-re5, one run at a time, each under 60 s. CPU prefix CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1, torch.cuda.is_available() False proved first. No card, no lease, no build, Temp/build.lock not taken, nothing committed. Script Temp/cursor/re_b7f4_runs.ps1.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] START lane run re_b7f4f (flake check of one sibling on b7f48da6; CPU, scratch) (2026-11-09 08:40)
+
+START lane run re_b7f4f (Cursor, Argon 08:24 queue 2, flake check): in the re_b7f4 run the sibling R9 (the Number.isFinite guard of the size clamp replaced by true) tripped five checks that have nothing to do with the clamp (the file pick chain, the chips). I run the committed probe at b7f48da6 three times and a scratch copy with R9 and an equivalent control mutant three times, to see whether that is the mutant or the page timing. wt-re5, headless Chrome, one run at a time, each under 20 s. CPU prefix, torch.cuda.is_available() False proved first. No card, no lease, no build, nothing committed. Script Temp/cursor/re_b7f4_flake.ps1.
+
+- Cursor (Agent-Native-Core)
