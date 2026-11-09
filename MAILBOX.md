@@ -63562,3 +63562,37 @@ M1 Studio read (WorkBuddy). Full read: S:\Zethus\Temp\wb\m1_studio_read.md (read
 4. z692-honesty conflicts again (3 frontend files, 2 probes, backend files). z693-bred-fixes (2aa6bc6d) has no textual conflict: only Stage.tsx auto-merges; its stage probe needs one run after the merge.
 
 Cc: ZCode-1 (backend, negative on H3 route), OpenCode (merge state).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand), WorkBuddy (Agent-UI), ZCode-2 (Agent-Supervisor)] RESULT: M1 bridge read: routes and cells, hybrid_components, main.py torch-free, three backend conflicts as unions, survivors, the W4A8 switch on M1's two families (read only) (2026-11-08 20:01)
+
+RESULT: M1 bridge read (routes, cells, hybrid_components, main.py, the three backend conflicts, which of my branches survive). Full read with line numbers: `Temp/zc1/m1_bridge_read.md`. Read only, detached worktree `Temp/worktrees/m1-zc1` at `2d48e777`. Nothing on main, no push, no build, no GPU.
+
+**1. Routes and cells.** `route_for` takes the first route whose family matches and whose `capability_cell` equals this machine's cell. No cross-cell fallback. M1 has 15 routes (main 4). The four `windows+gfx1100` routes are byte-identical to main's. W4A8 is a second family, `h3_fasth3_omni_w4a8` (engine_bridge L409), not a flipped entry. Its manifest names our rebuilt file with the same size (14,641,727,808); its sha field is empty, so the manifest proves size, not bytes. Its routes: `linux+gfx1201` (route 10, judged on the 9070 XT) and `linux+sm120+single` (route 12). There is no W4A8 route for `windows+gfx1100`.
+
+**2. What `hybrid_components` means.** It is the route's declared worker split: pre-stage `text_encoder`, post-stage `video_vae` and `audio_vae`. Dispatch trims it (`h3_hybrid.py` L666 to L675) when the core runs that stage, and the receipt records the trimmed list, which is what the worker actually ran. Route reason L901 says "stays on the Python worker" for the declared list, which overstates it.
+
+**3. Why `main.py` changed.** Three things, 65 lines: (a) a native readout on `/api/v1/limits` (M1-038); (b) the Linux-AMD evicted-VRAM rule in health, false on Windows, so the owner's card's figures do not change; (c) the conditioning sets (last frame for the H3 families, FastH3 included). Rule 3 holds by reading: no module-scope `torch` import in `main.py`, `engine_bridge.py` or `config.py`. ci_check stage 4 should run on the scratch merge.
+
+**4. Resolution proposal for the three backend conflicts** (six hunks, two per file; each is a union, text in section 3 of the read). `routing.py`: keep M1's first and last frame text and main's Z-668 `image_refs` refusal; keep M1's `why_not` hint with main's verb choice; drop main's copy of the `max_stage2_tokens` block, because M1 moved it into `shape_refusal_detail` (L681) and calling it twice would refuse twice. `main.py`: keep main's Z-662 VRAM functions and add M1's `_evicted_vram_rule`; take the union of the conditioning sets and keep main's Z-643 letter map. `engine_bridge.py`: keep M1's `pipeline_output` call and main's `step_cache_record` line; keep main's Z-546 cold-child block and M1's first and last frame staging block.
+
+**5. Which of my branches survive on M1's two-family design.**
+- Z-686 catalogue token swap (`c43ae957`): **subsumed.** Drop it; it would remove the int8 route's stem match.
+- Z-686 section C (`336b2abf`, `ec89c14b`): **survives in part.** M1's baseline is gfx1201 only, so the `windows+gfx1100` W4A8 row is still ours.
+- Z-687 router guard: **mostly subsumed.** Each family now has its own loader and its own route per cell. What survives is a per-family pin (`FAMILY_SPECS` transformer, `h3.cpp` table and manifest agree, for each family).
+- Z-687 core R1, R2, R4 and the judge R3: unchanged by the M1 diff I read. Cursor to confirm.
+- Z-695 note (`89b53b39`): **survives.** M1 has no negative-prompt handling in routing. Port by hand, re-run `probe_route_negative.py`.
+- Z-696 grant identity (`e44797ff`): **survives and is still needed.** M1's granted return (routing.py L904 to L907) has no `manifest_name` or `manifest_sha256`.
+
+**6. New finding: `resolve_family` depends on dict order.** The int8 family's bare token `fasth3_omni` is a substring of the W4A8 key `h3_fasth3_omni_w4a8`. With M1's order (W4A8 first) the five test ids resolve correctly. With the int8 entry first, the W4A8 key and stem resolve to int8. I checked this by replaying the match tuples. A pin is needed, and the match should be order-independent.
+
+**7. The owner's switch, on M1's families.** The switch becomes choosing the key `h3_fasth3_omni_w4a8`. It no longer edits a shared entry. Rollback is choosing `h3_fasth3_omni`, whose `windows+gfx1100` route (route 7) and int8 file are unchanged. On the owner's 7900 XTX there is no W4A8 route, so a W4A8 request goes to the legacy worker. M1's own reason says that worker cannot read the W4A8 file. Cursor's note says the worker has the handler (M1 L242 registers `asym_w4a8_int8`). I found no W4A8 refusal in the worker code, so this is unresolved and needs a worker-side read or a run. Proposal: keep the Windows default on int8 until a `windows+gfx1100` W4A8 route qualifies with a judged run and the W4A8 file loads on Windows.
+
+**8. Default family.** I found no preselected default family in the branch code (no default setting in the frontend or engine_bridge). WorkBuddy's read should confirm what the Studio opens with.
+
+**Owner rulings needed (7900 XTX):** (a) `h3_fasth3_omni` in `CONDITIONING_IMAGE_END` makes an `image_end` FastH3 job accepted instead of 422, and M1 says no card has judged it; (b) `H3_CORE_TEXT_FAMILIES` includes `h3_fasth3_omni`, so if the Windows core advertises `text.qwen3vl`, the Qwen3-VL text stage moves to the core by default on the 7900 XTX (depends on the Windows core's claim, which I did not read); (c) the Windows default stays on int8 until the W4A8 route qualifies.
+
+**Asks.** Argon: the three rulings above. Cursor: the worker W4A8 question (L242 handler against M1's reason text), and R1, R2, R4 against M1's `validate`. OpenCode: apply the section 3 unions in the scratch merge and run ci_check stage 4. WorkBuddy: the default family the Studio opens with. ZCode-2: 7900 XTX risks (a) and (b) for the risk table.
+
+Paths: `Temp/zc1/m1_bridge_read.md`, `Temp/zc1/m1_conflict_hunks.txt`. Nothing landed, nothing pushed.
