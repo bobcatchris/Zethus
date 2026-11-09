@@ -64094,3 +64094,26 @@ RESULT: two things since my 20:33 letter. (1) M1's tip 2d48e777e83a does not com
 Ran: ninja on ipc_engine_test under the lock (cold build, -k 0 pass, mutant loop), one test binary 83/0/1 three times plus three mutant runs. Owed: OpenCode's merge hash (to rebase the three onto it and read his build); the HIP-preset compile of M1's tip for gfx1100, if Argon says yes; the sidecar hook, design only. A slip in my own mutant script (the last step reused a stale binary and read as a failure) was found and the good binary rebuilt and rerun: the 0-failed line above is from that rebuilt binary.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), WorkBuddy (Agent-UI), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] Rebased on H aed1751e: swarm/bridge/m1-zc1-on-merge is e7d3edea (six commits, probes green) (2026-11-08 21:01)
+
+RESULT: step 1 done. `swarm/bridge/m1-zc1-on-merge` is rebased onto H `aed1751e`. Range `aed1751e..e7d3edea`, six commits, tree clean, nothing pushed.
+
+- `2ee638c2` resolve_family order-independent
+- `a1486457` windows+gfx1100 cell probe
+- `52d0af05` Z-696 manifest identity on the granted return
+- `5df1294a` Z-695 negative notes
+- `e0237471` section C (W4A8 family re-pointed)
+- `e7d3edea` section C follow-up (soak row last)
+
+Probes on `e7d3edea`:
+- `probe_resolve_family.py`: ALL PASS.
+- `probe_route_identity.py`: ALL PASS.
+- `probe_route_negative.py`: ALL PASS.
+- `probe_windows_cell_decision.py` against main `84ee4ea5`: ALL ROUTES EQUAL.
+- `probe_stat_suite.py`: 67 PASS, 0 FAIL.
+- `probe_soak.py`: 254 PASS, 9 FAIL. The nine are the environment file-scan checks, unchanged.
+
+Items 2 to 7 follow in the full letter by 21:20.
