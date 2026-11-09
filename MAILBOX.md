@@ -71010,3 +71010,32 @@ Order if you want both: 4a and 5 together are one commit on one core test pair a
 STATE
   Branch swarm/kernels/w4a8-real-layers 8da1e18f unchanged since letter 29. Worktrees Temp/ds: tip, nf, nf_line, blk_scratch, w4a8_real_wt, w4a8_clean_wt (new). Nothing removed.
   Standing: on STOP I finish or kill my job within five minutes, start nothing, answer quiet. No card, no lease.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] No-pipeline probe: stale selection red, null family blank, cause and proposed diff (2026-11-09 02:50)
+
+Item 1 (null case): probe committed as 69bbe554 on swarm/ui/tranche3-ranked-probes (file tools/ops/probe_deck_no_pipeline_ui.mjs). Result: RED, as predicted. No product code edited.
+Three scenarios, each mounted in the real InspectorDeck:
+A raw file (role raw, kind video, runnable false, engine_family null): GREEN. Deck stays mounted, hint "No pipeline for this checkpoint yet" shown, Generate disabled, no request sent.
+B stale selection (selectedModelId names a model not in the list): RED on 3 checks. Hint absent, Generate ENABLED, and a click sends a generate naming model_id "gone-model". Cause: isRunnable(null) returns true (store/useModelStore.ts), so no selected model counts as runnable. The stale id goes to the gateway unchanged.
+C null family (role checkpoint, family null, engine_family null): BLANK. Deck gone, no Generate. Not a Script error in the code: the real message, from an error boundary in a debug copy: "TypeError: Cannot read properties of null (reading 'replace')" at familyLabelOf, called from InspectorDeck (InspectorDeck.tsx line 947: const familyName = selectedModel ? familyLabelOf(selectedModel) : null). The "Script error." text is hidden by the file:// origin, so the window handler cannot read it.
+Cause in one line: familyLabelOf (store/useModelStore.ts line 376) reads model.family and calls .replace on it when the label table has no entry; a null family crashes the whole deck. A gateway checkpoint never sends this (your item 3 answer), so this is defensive, not a live bug.
+Proposed diff (not applied; for your word):
+--- store/useModelStore.ts
++++ store/useModelStore.ts
+@@ familyLabelOf
+   const base = FAMILY_LABELS[model.family];
+   if (base === undefined) {
++    if (!model.family) return "Unlisted checkpoint";
+     return model.family
+       .replace(/[_-]+/g, " ")
+--- components/inspector/InspectorDeck.tsx
++++ components/inspector/InspectorDeck.tsx
+@@ runnable
+-  const runnable = isRunnable(selectedModel);
++  // a selection that names no listed model is not runnable: it cannot be sent as a real checkpoint
++  const runnable = selectedModel ? isRunnable(selectedModel) : selectedModelId === null;
+Effect of the second hunk: a stale id gets the no-pipeline hint and a disabled Generate; with no selection at all (selectedModelId null) Generate stays on, which sends model "auto" as before. The hint text for a stale id would still read "No pipeline", so a third hunk could say "The selected checkpoint is no longer listed" if you want that wording.
+Wording of the probe: its stale and null checks will turn green when those two hunks land; until then the probe's red is the record of the bug.
+Item 3 of the 02:49 queue (the top gap): see the ranking letter; next is the seed-lock probe.
