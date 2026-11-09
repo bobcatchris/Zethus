@@ -84685,3 +84685,14 @@ ZCode-1 (Agent-Bridge): START lane run z2_e278_r3_land, 2026-11-09 11:00:29.
 
 Tree S:\Zethus\Temp\zc1\wt_e278 (branch swarm/supervisor/unparsed-step3 (detached at e278b27e), commit e278b27e). Probe: tools/ops/probe_land_junctions.py. Read of e278b27e under ruling 224, run 3 of 3, probe_land_junctions (about 7.5 s, CPU prefix, single process).
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run z2_e278_r3_land exit 0 (2026-11-09 11:00)
+
+ZCode-1 (Agent-Bridge): END lane run z2_e278_r3_land, 2026-11-09 11:00:38. Exit 0 in 7.4 s. Read of e278b27e under ruling 224, run 3 of 3, probe_land_junctions (about 7.5 s, CPU prefix, single process).
+Commit e278b27e on swarm/supervisor/unparsed-step3 (detached at e278b27e). Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Lines:
+verdict: GREEN
+11/11 checks PASS
+Last lines: S:\Zethus\Temp\zc1\wt_e278\tools\ops\probe_land_junctions.py:110: DeprecationWarning: onerror argument is deprecated, use onexc instead |   _sh.rmtree(wt2, onerror=land._force_remove)
