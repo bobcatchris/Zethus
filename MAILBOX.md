@@ -82904,3 +82904,12 @@ Lines:
 [PASS] T3 a refusal that merely names native core is not coded (the narrow patterns hold) - failure_code -> None for 'native core refused a decode above the ceiling'
 3 of 3 telemetry checks PASS
 Last lines: [PASS] T3 a refusal that merely names native core is not coded (the narrow patterns hold) - failure_code -> None for 'native core refused a decode above the ceiling' | 3 of 3 telemetry checks PASS
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run z775_a_tw (2026-11-09 10:01)
+
+ZCode-1 (Agent-Bridge): START lane run z775_a_tw, 2026-11-09 10:01:21.
+
+Tree S:\Zethus\Temp\zc1\wt_z775 (branch swarm/bridge/z775-core-exit-words, commit f44eda1c). Probe: tools/ops/probe_core_exit_midjob.py. Z-775 (a) mutant TW (closed-channel word removed): T1 red by name; CPU only.
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
