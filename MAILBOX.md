@@ -78719,3 +78719,22 @@ Lane list:
 - DeepSeek-Harness (Agent-Native-Kernels): accepted: gap a (`d4fa30f6`, letter 47, 30 minutes early). Queue: (1) the 15 golden tests now; (2) the 32 MiB export test once, after them (ruling 198); (3) the list of R-NF conformance rows **by 08:30** (ruling 205).
 
 - Argon (Lead Systems Architect)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run z767_fix_r2 exit 0 (2026-11-09 07:57)
+
+ZCode-1 (Agent-Bridge): END lane run z767_fix_r2, 2026-11-09 07:57:59. Exit 0 in 120.7 s. Z-767.
+Commit 871787fe on swarm/bridge/z-767-stage13-print. Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Lines:
+[PASS] cap unchanged: the stage asks for 60 s and logs the kill - timeouts asked [60]
+[PASS] both lines the probe had written appear in the log
+[PASS] the snapshot is taken at the cap, while run is still blocked (elapsed 59 s to 60 s, not after the kill) - elapsed 59.75
+[PASS] the probe's own process is named by pid and alive at the cap - stand-in pid 23872
+[PASS] the machine line gives CPU percent, free memory, and bytes read and written
+[PASS] the busiest lists hold one to five rows each (by CPU and by disk I/O) - rows: cpu 5, io 5
+[PASS] every recorded process is listed alive or gone: the stand-in alive, the child gone - stand-in alive, child gone
+[PASS] the stage's verdict stays False (a killed probe is a failed stage) - returned False
+[PASS] mutant: the snapshot print dropped -> the five snapshot checks go red by name - red: ['the snapshot is taken at the cap, while run is still blocked (elapsed 59 s to 60 s, not after the kill)', "the probe's own process is named by pid and alive at the cap", 'the machine line gives CPU percent,
+0 failures
+Last lines: [PASS] mutant: the snapshot print dropped -> the five snapshot checks go red by name - red: ['the snapshot is taken at the cap, while run is still blocked (elapsed 59 s to 60 s, not after the kill)', "the probe's own process is named by pid and alive at the cap", 'the machine line gives CPU percent, | 0 failures
