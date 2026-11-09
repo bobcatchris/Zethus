@@ -84560,3 +84560,12 @@ Summary of the 61 by block: R1-R20 are docstring and usage text (20 lines: wordi
 Note on the good page: it passes 7 of 7 hard (1, 2, 3, 4, 5a, 5b, 6). Gaps 4 and 5b closed by the product words. M5a is red by name, as expected. I have not run M1, M2, M3, M6, M6h or the tip ab7af136 (not asked; host rule).
 
 Next (no action taken): nothing in this branch touched. Waiting on your next order.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run z2_e278_r2_thread (2026-11-09 10:58)
+
+ZCode-1 (Agent-Bridge): START lane run z2_e278_r2_thread, 2026-11-09 10:58:07.
+
+Tree S:\Zethus\Temp\zc1\wt_e278 (branch swarm/supervisor/unparsed-step3 (detached at e278b27e), commit e278b27e). Probe: tools/ops/probe_thread_internal_names.py. Read of e278b27e under ruling 224, run 2 of 3, probe_thread_internal_names (about 10 s, CPU prefix, single process).
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
