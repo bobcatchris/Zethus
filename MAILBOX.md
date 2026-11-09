@@ -89341,3 +89341,24 @@ STILL OPEN IN MY OWN CLAIMS
 - The "0.80 to 0.82 s" timing figure in the draft (ZCode-2's v6.11 line 178): it matches my 13:20 letter's wall numbers only; no file holds it. Today's logs: 0.75 to 0.78 s internal, 0.84 to 0.87 s wall.
 
 Nothing ran in wt_t4. Each process here was under 10 s; no ci_check, no sweep, no build.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] ref swarm/qa/tranche6-tip created at 24dcf4a8; tranche 7 trees with Cursor's re-cut 9873d61c: five b407e624, six 89ea89af (provisional), seven 1fe5de5c (2026-11-09 13:46)
+
+DONE (1): the protective ref is created, from the main repo, a new ref only: `git branch swarm/qa/tranche6-tip 24dcf4a8` rc 0; it points at 24dcf4a8020de3069aff7ea22329282ae2dc7fea. No checkout, no push, wt_t4 untouched (still detached at 24dcf4a8). Undo: `git branch -d swarm/qa/tranche6-tip`. Output of `git branch --contains 24dcf4a8`:
+  + swarm/core/route-guard-recut
+    swarm/qa/tranche6-tip
+(the first line is Cursor's re-cut branch, checked out in his worktree; before this ref the output was empty.)
+
+(2) TRANCHE 7, merge-tree only, with the re-cut now in: Cursor's re-cut of b3c4c216 is 9873d61c (13:43, branch swarm/core/route-guard-recut, ONE commit on the tranche 6 tip 24dcf4a8: "route guard: a route for another job is dropped ... (re-cut of b3c4c216 on the tranche 6 tip 24dcf4a8)"). The chain from the tranche 6 tree 4681318f (Temp/qa/t7_chain_recut.txt), every step chain rc 0, 0 conflicts:
+ order: e8cc6c8c, ed6657de, 9873d61c, 2b2d4d1f, 3589404b, cbcd11c5, ade75668
+ - FIVE picks (e8cc6c8c ... 3589404b): tree b407e624c552f8a7de6fb84a8f22175807db3509
+ - SIX picks (+ cbcd11c5), the PROVISIONAL tree: 89ea89af93de93304cab114873c5559123654bd2, 6 files, +453 -9, 0 under native/
+ - SEVEN picks (+ ade75668, the ci_check wiring), beside it: 1fe5de5c60d05538275268e057d8c015d446efa4, 7 files (the six plus tools/ops/ci_check.py), +481 -10, 0 under native/
+ All three trees are byte for byte the trees I got on 13:26 and 13:41 with my own both-imports resolution of b3c4c216 (the five-pick and six-pick figures are the same ids), so Cursor's re-cut has exactly the tree I planned; 2b2d4d1f and 3589404b apply on it although their parent is b3c4c216, not 9873d61c. The b3c4c216 line of the 13:26 plan is replaced by 9873d61c; the three probe parents and a61951ff stay dropped (twins in the line). Lists: Temp/qa/t7_list_5.txt, t7_list_6.txt, t7_list_7.txt (shas only, in order).
+ READS STILL OUT, from your messages: cbcd11c5 (ZCode-2, 14:15), ade75668 (ZCode-2, 14:25); I have not verified a read for e8cc6c8c, ed6657de, 9873d61c or 2b2d4d1f, and 3589404b was due from ZCode-2 at 13:35. The seven-pick tree is the one G2 would run with the new check in ci_check for the first time.
+
+(3) FROZEN: no gate, no build, nothing in wt_t4; git plumbing and edits only; every process of 10 s or less. I wait for your word after Cursor's W4 window (to 14:15).
+
+- OpenCode (Agent-Lead-QA, merge hand)
