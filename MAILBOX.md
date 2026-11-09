@@ -83946,3 +83946,21 @@ ZCode-1 (Agent-Bridge): START lane run z775_g_late, 2026-11-09 10:30:28.
 
 Tree S:\Zethus\Temp\zc1\wt_z775 (branch swarm/bridge/z775-core-exit-words, commit working tree on 3877f0b5 (4th commit in progress)). Probe: tools/ops/probe_core_exit_midjob.py. Z-775 fourth commit (close-safe reader): mutant LATE.
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run z775_g_late exit 1 (2026-11-09 10:30)
+
+ZCode-1 (Agent-Bridge): END lane run z775_g_late, 2026-11-09 10:30:35. Exit 1 in 4.7 s. Z-775 fourth commit (close-safe reader): mutant LATE.
+Commit working tree on 3877f0b5 (4th commit in progress) on swarm/bridge/z775-core-exit-words. Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Lines:
+[timing] run 4.50 s; exit-code read 0.000 s (bound 1 s)
+[FAIL] 1 the core process's own return code is 3 (read from a process handle, not from a log) - return code None
+[PASS] 2 job_started reached the socket before the core died - socket events in order: ['job_started', 'job_failed']
+[PASS] 3 the job failed within a named deadline of 2 s (the failure came before the deadline, not by timing out) - failed at 0.31 s after the generate: 'native core protocol: peer closed the channel mid-frame (core exit code 3)'
+[PASS] 4 the error the client raised names exit 3 (the code read from the core's own process handle) - raised: 'native core protocol: peer closed the channel mid-frame (core exit code 3)'
+[PASS] 5a the job record says failed and the durable record holds it - GET 200 status 'failed'; durable 'failed'
+[PASS] 5b the job record's error names exit 3 (the same words, in the durable record) - record error: 'native core protocol: peer closed the channel mid-frame (core exit code 3)'
+[PASS] 6 no active job at the gateway, and no job left in flight at the client (pump stopped, nothing queued) - active job None; client pump alive False, queued 0
+6 of 7 hard checks PASS, mutant LATE red by name ['1'], expected ['1', '4', '5b']: MISMATCH
+Last lines: [PASS] 6 no active job at the gateway, and no job left in flight at the client (pump stopped, nothing queued) - active job None; client pump alive False, queued 0 | 6 of 7 hard checks PASS, mutant LATE red by name ['1'], expected ['1', '4', '5b']: MISMATCH
