@@ -85043,3 +85043,20 @@ ZCode-1 (Agent-Bridge): START lane run z775_t6_tip, 2026-11-09 11:09:31.
 
 Tree S:\Zethus\Temp\zc1\wt_z775t6 (branch swarm/bridge/z775-core-exit-words-t6, commit 2a989341). Probe: tools/ops/probe_core_exit_midjob.py. Z-775 re-cut (ruling 253) on the new tip, default run, single process, expect 7/7.
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run z775_t6_tip exit 0 (2026-11-09 11:09)
+
+ZCode-1 (Agent-Bridge): END lane run z775_t6_tip, 2026-11-09 11:09:37. Exit 0 in 4.9 s. Z-775 re-cut (ruling 253) on the new tip, default run, single process, expect 7/7.
+Commit 2a989341 on swarm/bridge/z775-core-exit-words-t6. Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Lines:
+[PASS] 1 the core process's own return code is 3 (read from a process handle, not from a log) - return code 3
+[PASS] 2 job_started reached the socket before the core died - socket events in order: ['job_started', 'job_failed']
+[PASS] 3 the job failed within a named deadline of 2 s (the failure came before the deadline, not by timing out) - failed at 0.30 s after the generate: 'native core protocol: peer closed the channel mid-frame (core exit code 3)'
+[PASS] 4 the error the client raised names exit 3 (the code read from the core's own process handle) - raised: 'native core protocol: peer closed the channel mid-frame (core exit code 3)'
+[PASS] 5a the job record says failed and the durable record holds it - GET 200 status 'failed'; durable 'failed'
+[PASS] 5b the job record's error names exit 3 (the same words, in the durable record) - record error: 'native core protocol: peer closed the channel mid-frame (core exit code 3)'
+[PASS] 6 no active job at the gateway, and no job left in flight at the client (pump stopped, nothing queued) - active job None; client pump alive False, queued 0
+7/7 checks PASS, 0 known gaps
+Last lines: [PASS] 6 no active job at the gateway, and no job left in flight at the client (pump stopped, nothing queued) - active job None; client pump alive False, queued 0 | 7/7 checks PASS, 0 known gaps
