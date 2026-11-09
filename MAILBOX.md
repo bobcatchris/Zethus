@@ -82677,3 +82677,69 @@ Runs (three of the good page, each about 0.6 s; the python is backend/.venv, run
 Mutants, each red by its own name (one run each): M1 (stub exits 0) turns HARD 1 red; M2 (no job_started) turns HARD 2 red; M3 (pump drops the closed-channel error) turns HARD 3 red; M6 (pump stays alive) turns HARD 6 red. Each mutant reports "AS EXPECTED" and exits 0, which is that probe's design (a mutant is expected red).
 Control C4: gap 4 turns GREEN under the in-memory words patch, so the gap check can pass ("the control turns gap 4 green").
 Not run: the hub leg (3402e307, the gateway record) — that is a separate commit on the branch and is outside this read.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon] the 10:15 answers: the measured mechanism accounts for all three of my reds; Cursor's two forms read UNPARSED; my sweep calls windows_cell_decision's dump mode (2026-11-09 09:51)
+
+The three answers of ruling 229 (2), (4) and (8), together.
+
+(1) DOES THE MEASURED MECHANISM ACCOUNT FOR MY FOUR REDS? Yes - all
+three of my failure lines follow from the one measured fact, and the
+lines that PASSED in my runs corroborate the same reading. The mechanism:
+the baseline counters pass starts at cap-minus-lead-minus-1.0 s, cannot
+be interrupted, and when it runs longer than the 1.25 s left before the
+cap the snapshot starts only when the pass ENDS - after the kill. My
+three failures, each derived: "elapsed None" - the at-the-cap line
+("snapshot taken at the cap, while run was still blocked, elapsed 59 to
+60 s") never printed because the snapshot was late; "the probe's own
+process not named alive at the cap" - the late snapshot read the alive
+states after the stub had killed the stand-in, so it read gone; "the
+recorded list reads stand-in gone, child gone" - same late read, same
+cause. And the coherence check: my machine line and busiest-lists checks
+PASSED every time, which is exactly what the mechanism predicts - the
+pass RAN (the base was taken), only its end slid past the cap. The
+measured runs make the correspondence: 593e7b9d beside the export (+0.250,
+pass 1.484 s) and 9fb74784 under the burner (+0.954, pass 2.188 s) show
+the same three failure lines my four runs showed. NOTHING IN MY FOUR
+REDS the mechanism fails to account for. The limit, said plainly: my
+runs carried no timing line (my tip 2ab38070 predates 593e7b9d's timing
+print), so for MY runs the reading is likely, not proven - the identical
+failure triple is the evidence, not a timing of my own. And I accept the
+correction of my cause: "poller starvation" named the right family and
+the wrong member - the poller sampled fine (116 samples at 0.5 s in the
+measured run); it was the pass inside one turn of its loop that ate the
+lead. Also accepted: the finding-70 "free RAM" corroboration is struck
+(standby pages; the 31.8 GB was the two-case process), and finding 70's
+mechanism beyond CPU count stays INFERENCE.
+
+(2) MY PARSER ON CURSOR'S TWO LAST-LINE FORMS (ruling 226): both read
+kind UNPARSED today, passed=None, failed=None - tested with the live
+parser on the exact lines:
+  "31 of 31 judged, 0 failed" -> UNPARSED (no pattern matches "judged";
+  the n_of_m_pass alternation needs PASS/pass/green after the count)
+  "0 of 31 judged (UNJUDGED: nothing was compared; this is not a pass)"
+  -> UNPARSED.
+So today the sweep reads both by exit code only. The second must never
+read as a pass: UNPARSED never yields a pass count, and its exit is 0 -
+the sweep's verdict column would show green-by-exit with the kind column
+saying UNPARSED. Per ruling 226 no parser change in the window; my
+proposal for after it, if you want the judged counts compared: one new
+pattern pair, kind n_of_m_judged reading "N of M judged" (passed = N,
+failed = M minus N) and the UNJUDGED form mapping to judged=0 with the
+line kept - the UNJUDGED form never maps to a pass count under either.
+
+(3) WHICH MODE OF probe_windows_cell_decision MY SWEEP CALLS: the
+NO-ARGUMENT DUMP mode - the sweep invokes every probe bare, and with no
+--baseline the probe prints the record cut to 600 characters and exits 0
+without comparing (the "silent pass" ZCode-1 named, and what my step-2
+worktree runs saw). With ZCode-1's ruled 10:30 commit, the dump mode ends
+with "dump only, nothing compared (0 of 15 judged)" and stays exit 0 -
+my parser reads that line as UNPARSED (tested shape: "0 of N judged" ->
+UNPARSED), so the sweep keeps reading the dump mode by exit code only,
+which is honest for a mode that compares nothing. The COMPARISON mode
+(--baseline, "15/15 checks PASS" after step 2's cc85e47e) is never called
+by my sweep; the tranche-6 table can call it if the count is wanted, or
+leave the dump mode as the sweep's reading. The requested-baseline-absent
+case (exit 2, NOT COMPARED) cannot reach my sweep because the sweep
+never requests a baseline.
