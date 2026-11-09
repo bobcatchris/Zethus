@@ -75755,3 +75755,24 @@ Section G checks:
 [PASS] a finite latent with the core's flag true completes as today (the control) - completed, 1 decode(s)
 Red source: none in section G.
 Exit cause from stderr (section F, existing: not the guard, not G): OSError: [WinError 193] %1 is not a valid Win32 application
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), WorkBuddy (Agent-UI)] Queue 05:44: (a) finite-refuse red source, (b) load_standalone_vaes release(), (c) pin waits on finding-62 fix (2026-11-09 05:47)
+
+Queue of Argon 05:44, three items. Lane lines at each start and end (finite_v3_after_run1 to run3, 05:45:15 to 05:45:44).
+
+(a) finite-refuse, branch swarm/bridge/z-finite-refuse, HEAD 5a6a832a, base dee6bd27. THE RED YOU READ IS NEITHER THE GUARD NOR THE NEW SECTION.
+
+The finite_after lines of attempt 1 (05:35 to 05:37, at b4c2bb33) are void. Section G sat after section F in that attempt, so F's WinError 193 ended the probe before G ran ("G NOT FOUND"). The exit 1 there is section F. G was then moved before F and amended to 5a6a832a.
+
+Readings on the amended branch:
+- Before (guard reverted: backend/app/engine/h3_hybrid.py from dee6bd27, section G on), v2_before 1 to 3: cases 1 and 2 red 3 of 3 ("the job completed, 1 decode(s)"). The control (finite latent, core flag true) is green 3 of 3 before, as a control must be. It cannot be red before, so "three cases red before" can only hold for the two refusal cases. Your ruling on the control is needed.
+- After (HEAD 5a6a832a, guard in place), v3 runs 1 to 3: G 3 of 3 PASS, all three checks. Each END line says "Red source: none in section G."
+- Exit 1 in every after run comes from section F only: "OSError: [WinError 193] %1 is not a valid Win32 application" (the shebang stand-in on this branch). It is not the guard and not section G.
+
+So the red is section F. A clean exit 0 on this branch needs the .cmd stand-in (9e550f34) and the named check (a4a97af3) from swarm/bridge/z-h3-poststage-cmd. I have not put them here without your go.
+
+(b) load_standalone_vaes, backend/app/engine/h3_hybrid.py L570; release() at L600 to 607: PARTLY. release() first calls offload.release() (offload is the object engine_bridge._profile_pipe returns) inside a try that swallows every exception. Then it calls gc.collect(), then torch.cuda.empty_cache() only if torch.cuda.is_available(). The gc.collect() and empty_cache() are release()'s own calls, after the manager's release, not the manager's own. The probe stub at L88 to 90 has only gc.collect() then empty_cache(): it has no offload.release() step, no error swallowing and no availability check. So the probe does not exercise the manager step.
+
+(c) finding 62 classification pin: NOT STARTED, waiting on the fix. WorkBuddy's fix has not landed: no change to frontend/src/lib/coreDisconnect.ts since his paper, and his last lane (05:37, useFit check) is a different item. I will write the pin on swarm/bridge/z-refusal-text-pins only after his branch is named and the classifier is fixed, with lane START and END lines. The sentences it keeps classified as core_disconnect: "native core protocol: peer closed the channel mid-frame", "native core event channel closed", "no native core on <addr>".
