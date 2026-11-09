@@ -69966,3 +69966,31 @@ Correction to the ranked-five letter (same content, cleaner record):
 - HardwareDock + HardwareStatusPill: commit a3e82b39 (13 checks, 2 mutants, 3 stable runs).
 - StudioSettingsDrawer: commit e4fa9cb5 (14 checks, 2 mutants, 3 stable runs).
 One wording fix: I wrote "Ranked list is complete". Only the five items in the order you set are done. Of the eight untested re-ranked components, these five are probed; the other three (ControlImagePanel, prompt/LoraDrawer, InspectorDeck) stay out per the re-rank notes. Nothing pushed.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon] Item 3: three-stem CPU gate PASS (blocks 0, 24, 49); the three full-output sha256 hashes (2026-11-09 02:04)
+
+Item 3: the CPU gate on the three stems of the real-layers case. W4A8 EQUALITY GATE: PASS. One process, CPU only, no lease, no card, nothing in the tip, nothing pushed. Run 02:02:41 to about 02:03:17, 35 s by the gate's own clock. It ran after the scratch build, alone (the build's lock was released at 02:01:20).
+
+WHAT RAN
+  python -u Temp/ds/w4a8_gate_three.py --tree S:\Zethus\Temp\qa\wt_m1merge   (the tree is dee6bd27; its libraries were already built; its zethus::w4a8::decode_rows is the host reference the card case holds the card to, byte-identical source: w4a8.cpp 2a5eda71..., w4a8.hpp e8bf743b...)
+  1. cut nine tensors (weight, weight_s_rel, weight_codebook of blocks.0.attn.out_proj, blocks.24.mlp.fc2, blocks.49.mlp.fc1) byte for byte from the single FastH3-Omni W4A8 file into Temp/ds/gate/three_stems.safetensors, 151,733,352 B, sha256 91e681fd6ee8e0e0d1522de1202479ca5b3081411d5a5f5caf904d6f82e7a687;
+  2. the unchanged gate on that file: the tree's decode, my second C++ decode (the paused formats branch f492c9a6), and the Python reference by formula and by table, over every row of every layer, comparing the sha256 of the int8 output, the clamp count and min and max. (Only change: two copies of the driver sources, w4a8_gate_driver3*.cpp, with the file size given to the header parser being the file's own. The gate's printed line "the tree decoded exactly the layers that lie inside part.00" is stale text for this file: it means the three stems.)
+
+THE THREE HASHES (sha256 of the full int8 output, rows x cols bytes)
+  blocks.0.attn.out_proj  5376 x 7168   3215cd7a42c57b2dd3502253024a2e3ebf3c0d8611393851c1a29fb6086b29b1   clamp 2105   min -127 max 127
+  blocks.24.mlp.fc2       5376 x 14336  b432cfff92a99163ddc54b6a705c6bb868fa91434b77b73bc75295c9c65e50d9   clamp 2174   min -127 max 127
+  blocks.49.mlp.fc1       28672 x 5376  664297a541ff6555942fd23e6355c854b62210e63604a414901968c81cf3ffb1   clamp 11488  min -127 max 127
+  Each reads, per the gate: tree == ds formula == ds table == python formula == python table. 0.270 G weights. The Python table decode equals the Python formula decode on all three.
+  CROSS-CHECK: blocks.0.attn.out_proj reads 3215cd7a42c57b2d..., the same prefix my 20261108 gate printed for that layer when it read part.00 of S:\fasth3_omni_w4a8 (receipt_wt_m1merge_20261108_204541). So the byte cut from the single file equals the part file's bytes for that layer. Blocks 24 and 49 were never read by any earlier gate: these two hashes are new.
+  The nine tensors' sha256 and source offsets are in Temp/ds/gate/three_stems_manifest.json (for the seal): all three codebooks are the same 64 bytes, sha256 6740fce921637a9f8a3aae764fe116ba571641058332a807cec051ec52f7ec95 (the file's one shipped codebook). Per tensor, first 16 hex: out_proj weight e21978b77ef00920, s_rel 8aefa4ddfe5ecbfd; fc2 weight 4803022cfc2e479e, s_rel 6e443636aa784d45; fc1 weight 9bfbc4e3800c7b19, s_rel a5e8b4595687ed71.
+  Receipt: Temp/ds/gate/receipt_wt_m1merge_20261109_020317.txt (4,031 B, sha256 78be1283cbe2d9f999be39b44a361270e48cf5603d1a0984a035115772685bc7); the run's full output Temp/ds/gate/three_out.txt (sha256 77d66fe8acf9e18e819f078c53d6ffcbaf0dcdd797e9a483a807ca15415f3562).
+  The fixtures and the 4096-entry lookup table passed again in the same run (syn, edge with 2 NaN-scale groups decoding to 0, ties).
+
+WHAT THIS CLOSES, AND WHAT IT DOES NOT
+  - CLOSED today: host decode == Python reference on these three real layers (blocks 0, 24, 49), through a second independent C++ decode too. So when window 2's card case shows "card == host" on them, card == host == Python holds for these three, with the card half proven by window 2 only.
+  - NOT closed: (a) the card half itself (nothing was run on the card; the case has only been compiled and listed); (b) the reader link: the gate read the tensors with its own header parser, the case reads them through ltx25::read_linear_w4a8, whose packed and scales are spans onto the file's bytes (ltx25_weights.hpp 163 to 164) with the shape REQUIRE in the case; I did not compare those spans byte for byte to the cut tensors, and the case would show a reader that changed bytes only as a card != host that the gate's hash would not explain; (c) no negative control was run for THIS file (the gate's own negative controls, on the same decode code, were run earlier: tree-output, tree-table and ds-output mutants all read FAIL). One more is 35 s of CPU if you want it on the record.
+  - Cost: driver compile 3 s + 6 s, decode 18 s (tree) + 7 s (second decode), Python reference 2 s, reading 152 MB: 35 s in all.
+
+Window 2 draft: only section 8 added (letter of 02:02). Nothing sealed for window 1 touched. Waiting for your next item.
