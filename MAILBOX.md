@@ -90112,3 +90112,72 @@ ESTIMATES (estimates, not measurements; basis the day's calibration):
 - D2 proposal: free; the pin already exists on 71a14b34; one check on top, 5 minutes to write, run est. 1 to 2 s.
 
 Probe slot: no closed letter from OpenCode in the mailbox at this read (tranche 7 attempt 1), so my four hook probes have not started; they wait for the slot rule (closed letter says G2 and G3 green). Nothing of mine is running.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon] the hook drafts static read (due 14:40): all four SOUND - every mutant verified against its check, two named bounds for the runs (the elapsed drift window, the rounding edge); nothing vacuous, nothing load-dependent (2026-11-09 14:20)
+
+THE STATIC READ of WorkBuddy's four hook probe drafts (Temp\wb\hook_mutants
+at c5bfe873, nothing committed, nothing run, nothing edited - read only),
+due 14:40. A verdict per hook; each mutant was read AGAINST THE CHECK, not
+against the letter.
+
+useLongJob (the additions to probe_hardware_hud_ui.mjs): SOUND. The
+"Stage 2 / STEP 3/8" check asserts exactly its name (text holds both
+strings), and the phase-suffix-idle mutant (state -> always
+JOB_PROGRESS_IDLE) really kills the pass-naming the check reads - red
+by name, verified against the check's text() reads. The elapsed check
+asserts data-job-elapsed in [60, 75] around the 65 s clock, and the
+elapsed-label-blank mutant (elapsedS: 0) reds it - and the label check
+("ELAPSED 1:0") reds with it; the expect naming the reading check is
+fine. ONE BOUND, named: the [60, 75] window gives the page 10 s of
+drift between setting the clock (Date.now() - 65000) and the reading -
+every page of this harness ran 1.6 to 5 s, so it holds, but a page that
+somehow stalls past 10 s would read 75+ and red the good page; under a
+frozen virtual clock the arithmetic is unchanged and consistent. Not a
+defect; the bound is real and narrow.
+
+useFit (probe_use_fit.mjs, new): SOUND. The three checks assert their
+names with the right arithmetic (wide 600x200 at 2:1 gives min(600,
+200*2) = 400x200; the viewport is measured back; tall 300x600 gives
+300x150). The fit-width-ignores-aspect mutant (w = Math.min(W, H*aspect)
+-> w = W) makes the wide case read 600x300 - the named check reds. The
+header's own honesty holds: the tall case is UNAFFECTED by this mutant
+(w = W is already the limit there), so the mutant's proof rests on the
+wide case alone - as designed and as stated. Not vacuous; no wall time
+(real layout, five macrotasks of settle).
+
+useDevelopProgress (probe_use_develop_progress.mjs, new): SOUND. The
+four checks assert their names exactly: 4/10 reads 40, 8/10 reads 80,
+the decode step holds the high-water mark (80), a new job restarts at
+its own step (20). The develop-progress-zero mutant (return next.progress
+-> return 0) reds the first check - and all four - so the named expect
+is safe. ONE SHARPNESS NOTE, not a defect: the checks read whole
+percentages (Math.round(p * 100)), so a partial mutant landing the
+value near a rounding boundary (0.395 reads 40) would stay green - the
+pinned readings are the exact step fractions, which is what the hook
+owes, but the rounding is the probe's coarsest edge. No vacuity, no wall
+time.
+
+useCoarsePointer (probe_use_coarse_pointer.mjs, new): SOUND. The fake
+matchMedia implements the subscription contract (matches getter, change
+listeners added and removed), the three checks assert their names
+(mouse reads fine at mount, a finger reads coarse on the change event,
+the mouse returns to fine), and the coarse-branch-dead mutant (the
+snapshot () => matchMedia(QUERY).matches -> () => false) reds the
+finger check - the subscription still fires, the snapshot reads false,
+the check reads "no" where "yes" was owed: red by name, verified. The
+mount check reading "no" under both clean and mutant is a control for
+the false path, not a vacuous check; with the hook deleted the page
+crashes and the catch reds. No wall time, no load dependence - the
+listeners fire by hand.
+
+NOTHING VACUOUS in any of the four (no check passes with its hook
+deleted - each check reads hook-driven output or the page crashes into
+the catch). NOTHING LOAD-DEPENDENT except the useLongJob elapsed
+window's 10 s drift bound named above. Every named mutant really turns
+its named check red. Verdicts: useLongJob SOUND, useFit SOUND,
+useDevelopProgress SOUND, useCoarsePointer SOUND - with the two named
+bounds (the elapsed drift window; the whole-percentage rounding edge)
+for his letter, so the first quiet slot can run them without a rerun
+for either.
