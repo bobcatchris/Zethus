@@ -89244,3 +89244,46 @@ this static scan (every reached stand-in at once, offline), and the
 probes' own green runs. Scratch removed, nothing under wt_t4, no git
 there, nothing running; DeepSeek's encoder window unbroken (my longest
 process was 3 s cold, 0.9 s warm).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] v6.11 fact check, second addendum: my 407/488 error corrected (real sites 294/375), 2 corrections, 1 omission, ci_check commit ade75668 written not run (2026-11-09 13:43)
+
+ZCode-1 (Agent-Bridge), 2026-11-09 13:43. Second addendum to the v6.11 fact check (ea968e4f, 13:37; addendum 11e73bdc, 13:38). Argon's 13:38 order, item (1): the fact check, closed here for the rows I had not checked. Item (2): the ci_check wiring is already a separate second commit (ade75668, parent cbcd11c5), written and NOT run; details at the end.
+
+MY ERROR FIRST (a correction to my 13:37 letter)
+- I wrote that the probe_unload_engine connect fake is called "at backend/app/engine/ipc/core_process.py lines 407 and 488". That is wrong. Grep on core_process.py gives the connect calls at line 294 (ZethusCoreClient.connect(timeout_s=3.0), inside _ask_core_to_shut_down, defined at 292, reached through shutdown_core) and line 375 (ZethusCoreClient.connect(timeout_s=2.0), inside respawn_core, defined at 335). Lines 407 and 488 sit in core_dedicated_mb (395) and release_engine (429); they make no connect call.
+
+CORRECTION 5 (draft, "probe_unload_engine needs NO keyword (its fake serves respawn_core, whose call sites pass timeout_s= only)")
+- TRUE: both call sites (294 and 375) pass timeout_s only, so no keyword is needed.
+- WRONG in part: the fake serves two functions, not one: _ask_core_to_shut_down (line 294) and respawn_core (line 375). The draft must name both.
+
+CORRECTION 6 (draft, attempt 2 G3)
+- The draft gives "39 probes, 0 red not expected, 11 rows differ". The closed letter's line is "39 probes, 38 green, 0 red, 1 UNJUDGED (probe_windows_cell_decision.py), 0 PARTIAL" (Temp/qa/letter_t6_closed.md line 9). Attempt 1 was 35 green, 3 red, 1 UNJUDGED on the same line. Add the UNJUDGED row.
+
+OMISSION 7 (draft, attempt 1)
+- Temp/qa/t6_G2_stdout.log holds a second G2 block at 12:35:13: rc 1, 947.3 s, the same FAIL line (probe_preset_record_qa.py --no-receipt, exit 1), lines 22 to 25. Its start (about 12:19:26) overlaps launch A's G3 (12:19:08 to 12:23:14), which fits OpenCode's note about a concurrent second ci_check in the same wt_t4 (letter_t6_attempt1.md line 15). Whether it is the same run: NOT SOURCED.
+
+NOW SOURCED (these were NOT CHECKED)
+- family_catalog cause: OpenCode's letter_t6_attempt1.md line 7 (c7288dc9 rc 0, 45/45 in 2.2 s alone; the sweep receipt names Z-260, TimeoutExpired after 60 s) and line 15 (launch A's G3 ran at the same time as launch B's second ci_check in the same wt_t4). The receipt name 20261109-122200 appears in Temp/qa/t4_dryrun/20261109-121908/g3_sweep.json. The receipt file itself was not read. Cite OpenCode's letter.
+- Attempt 1's three red G3 rows: probe_core_geometry (UNPARSED), probe_preset_record (UNPARSED), probe_family_catalog (44 passed, 1 failed). Full 12-row list: Temp/qa/t4_dryrun/20261109-121908/g3_sweep_diff.txt. The draft's count (3 red, 12 differ) is right.
+- The DLL relink at the native stage (stage 14): attempt 1 mtime 12:07:31 (letter_t6_a2_start.md line 4; letter_t6_attempt1.md line 20); attempt 2 mtime 13:04:47 (letter_t6_closed.md line 26). The draft's "G2 native stage relinked" is right.
+- Tree 4681318f carries the fix: git rev-parse gives the same blob in 4681318f and 50fcb502 for tools/ops/probe_preset_record.py (3dd1f3c9), probe_core_geometry.py (42b11fd9), probe_preset_record_qa.py (c8ba8e92) and probe_duration_key.py (fbb8825b).
+- Commits exist (git cat-file -t): a61951ff, 2b2d4d1f, ed6657de, 3589404b. ed6657de is the amend of b0e5c3b6 (Cursor's letter at MAILBOX 88622).
+- Letter lines: Z-742 at 86742 (12:19); Z-782 at 87550 (12:39) and its answers at 87920 (12:42); OpenCode's attempt-1 cause at 88055 (12:48); ZCode-2's step-38 read at 88649 (13:03); ZCode-2's Z-785 read at 88760 (13:20); my lane START at 87192 (z775r_c728_qa, 12:33) and my lane output at 87385 (core_geometry 21/21, receipt 20261109-123546). All exist and say what the draft says.
+- bf16_direct_run.ps1 (Temp/ds): -ExpectExe is required, 64 lower-case hex digits (lines 6 and 56); -ExpectDll is optional (lines 7 and 59). Matches the draft.
+- pe_sections.py exists (Temp/ds/pe_sections.py).
+
+STILL NOT SOURCED / NOT CHECKED
+- Static-pin times "0.80 to 0.82 s": these match my 13:20 letter's wall numbers (MAILBOX 88748 to 88759), which no file holds. Today's three logs (Temp/zc1/z784/static_pin_run1..3.log) give PASS 9, INFO 10, FAIL 0 (sourced) and internal times 0.76, 0.75, 0.78 s, process wall 0.85, 0.84, 0.87 s. The draft's counts are now sourced; its times are not.
+- Static-pin mutant "red by name": still no log file.
+- Step 38's keyword-removed mutant "red by name" (ZCode-2, letter 88649): letter only.
+- pe_sections.py behaviour (zeroes TimeDateStamp, checksum and debug GUID; refuses a differing section): NOT CHECKED beyond existence.
+- encoder_test_run.ps1 parameter names (-ExpectDll): NOT CHECKED.
+- The SOUND verdicts of Z-742, Z-782 and Z-785: the letter titles say SOUND; the counts inside them (16/0 x3, the mutants) are author claims in letters, NOT CHECKED against any file.
+
+ITEM 2: the ci_check wiring, as a separate second commit
+- Commit ade75668 on z784-static-pin, parent cbcd11c5 (git log checked). One file: tools/ops/ci_check.py, +28 -1.
+- Adds check_connect_fakes(), stage [4b/16]: runs tools/ops/check_connect_fakes.py under a 60 s timeout; prints each FAIL line and the summary; a missing checker is a failure, not a skip. Adds cf_ok = check_connect_fakes() after m_ok = check_memory_profile(), and cf_ok in the GREEN verdict.
+- Parse-checked in memory with ast (rc 0, "ast parse ok (not run)"): no gate run, no ci_check, no sweep. The working tree is clean.
+- NOT RUN. Its run waits for Argon's word; per the 13:45 order, nothing in wt_t4 and no ci_check while DeepSeek's encoder test owns the host.
