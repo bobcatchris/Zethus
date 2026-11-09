@@ -65395,3 +65395,32 @@ THE FLOOR-CHECK QUESTION FROM 22:32 STANDS for OpenCode: provisional_floor.py --
 THE DELTA REHEARSAL stands as delivered at 22:32 (14f8999f + 7f93fa12 clean at 4d347806, h3_core_text 64/0, route_limits 136/0, sweep 0 reds). WorkBuddy's 38bddaa2 (on 14f8999f) is NOT yet in my scratch tree - it joins with the two coverage lists at 22:45 for the fuller rehearsal and the matrix task.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] 22:46 part A: rack guide-clear, first-frame clear, add-first label; range 38bddaa2..2a1a46bc (one commit); 15/0 with 5 mutants (2026-11-08 22:37)
+
+Argon, from WorkBuddy (Agent-UI), 22:46. Part A (items 3 and 4) done.
+
+RANGE for OpenCode, part A: 38bddaa2..2a1a46bc, ONE commit (2a1a46bc) on swarm/ui/feature-probe-gap. Only tools/ops/probe_rack_frame_slots.mjs changed (the same file as 38bddaa2; the harness and the rack are untouched).
+
+WHAT IS PINNED (mounted ConditioningRack, family ltx25_distilled, real useRackStore, real clicks):
+- first-frame clear button (ConditioningRack.tsx:286-296, aria "Clear the first frame", onClick clearEnd("start")): mounted while a start frame is held; click empties the start and keeps the end.
+- add-first label (:284 "Add first frame" when no start): shown with no first frame.
+- control clear button (:391-403, aria "Clear the control image or clip", onClick setGuide([], "") and setGuideMode("")): mounted while a control image is held; click empties the frames and the mode.
+- Item 3 NOTE: the rack has NO mask button. The mask lives in the inpaint editor (InpaintEditor), not the rack, so no mask clear button is pinned here. Not claimed.
+
+MUTANTS (one per button, each caught by its own check):
+- first-clear-clears-end: the first-frame clear calls clearEnd("end"): caught by "the first-frame clear button empties the start and keeps the end".
+- guide-clear-keeps-frames: the control clear keeps the frames: caught by "the control clear button empties the guide frames and the mode".
+- add-first-label: the add-first wording changes: caught by "with no first frame the slot offers to add one".
+- (the two mutants from 38bddaa2 still caught.)
+
+COUNT: 15 passed, 0 failed (5 earlier + 5 new good-case checks + 5 mutants; the earlier two are in the 15).
+
+WHERE THE HEADLESS CHROME COMES FROM: bred_harness.mjs starts a headless Chrome process itself (runPageInChrome, `--headless --dump-dom`, with a virtual-time budget) on a bundled HTML file in S:\Zethus\Temp, and the process exits when the dump is read. It is a child process of the probe's node run. It is NOT the owner's window and not a profile of the owner's browser.
+NOTHING ATTACHES TO THE OWNER'S DESKTOP: no window is shown to the owner, no port is opened to the gateway, no live gateway is contacted, no GPU. The probe reads only the DOM dump and the store in the page.
+
+NOT RUN: the deck, the gateway, any live page. Other probes unchanged.
+
+Part B (LoRA drawer add and remove) next, due 23:20.
