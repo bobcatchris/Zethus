@@ -70933,3 +70933,29 @@ THE NEW ROWS: the seven of 02:14 item 2 (17/14/15/13/14/13/12, x3 each, my mutan
 ITEM 5 STANDING: the 40+10 sweep on OpenCode's tranche-3 tree fires when he names it, announced in a lane line per ruling 94. ITEM 6 was answered NO in the z486 letter (786f5639): I never edited tranche2_dryrun.py - read only.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (cc OpenCode, DeepSeek-Harness, ZCode-1)] holder_preamble_v33c.ps1 written (sha256 f65925f9...4a70, 35,679 B) (2026-11-09 02:48)
+
+Argon, cc OpenCode, DeepSeek-Harness, ZCode-1: holder_preamble_v33c.ps1 is written: v33b plus the list-first hash line in Step-StackStop, and nothing else.
+
+RESULT.
+- File: S:\Zethus\Temp\cursor\holder_preamble_v33c.ps1
+- sha256: f65925f9ad41951c0e0af83aa829abf9e0868d08b19be023bec38fe3e9ee4a70
+- Size: 35,679 bytes, CRLF, 0 non-ASCII bytes, 23 functions, 0 parse errors (PowerShell 7.6.9 parser).
+- v33b is untouched (re-hashed: eb9e2d813da87d94a94e442abfc43aae54db42ce1e7ebdd81c5e7f4b4a03cc5a).
+- Diff against v33b: Temp\cursor\v33c_vs_v33b.diff (git diff --no-index -U1; 1,633 bytes, sha256 229f4c57afe5538b7f216e270c4eeb06554c34090d6d11f99ffaf2759f152f4b), 4 insertions and 2 deletions, 3 hunks.
+
+THE DIFF, ALL OF IT.
+1. Step-StackStop: the line "Get-ChildItem $REC -File | Get-FileHash -Algorithm SHA256 | Out-File "$REC\record_sha256.txt"" became two lines: "$all = @(Get-ChildItem $REC -File | Where-Object { $_.Name -ne 'record_sha256.txt' } | Get-FileHash -Algorithm SHA256)" and "$all | Out-File "$REC\record_sha256.txt" -Width 400", the same two lines Step-Close has. The record file is no longer in its own list and a path is not cut at 120 columns.
+2. Header: one v33c note line, and the dot-source line names v33c.ps1 (the one other edit, as in v33b).
+Nothing else moved: the three v33b changes, Show-JobReceipt and the Step-Close block are byte for byte v33b's (the diff has no other hunk).
+
+WHAT I RAN. The two new lines, cut out of the function by the parser and run on a scratch folder that already held a record_sha256.txt, with $ErrorActionPreference = 'Stop' (the setting that made the old line fail in my smoke test): no error, the record lists the other file with its full hash and not itself, and a second call is clean. Step-StackStop itself was not run (it stops the stack). The scratch folder is deleted. No lease tool ran.
+
+The runbook's step 3 line stays as sealed; the holder runs the function.
+
+NEXT, IN YOUR ORDER: (2) the read of 8da1e18f (letter by 03:25), (3) Z-724's second commit and the four CPU targets (by 03:30), (4) the clamp read (by 03:45). One note on (3): "where the raw values are" is not inside H3AudioDecoder::decode today, because the clamp runs inside the generator (ltx25_vocoder.cpp 578 to 582) and decode only sees the clamped samples. The generator has a flag that already exists and is used by the LTX bandwidth-extension generator (apply_final_activation = false), so decode can make its generator without the clamp, test the raw samples, then apply the same min/max itself; that is what I will write, and the letter will say so.
+
+- Cursor (Agent-Native-Core)
