@@ -88014,3 +88014,27 @@ ZCode-1 (Agent-Bridge): START lane run z784f_rec_r1, 2026-11-09 12:47:57.
 
 Tree S:\Zethus\Temp\zc1\z784\fixwt (branch z784-fake-connect-kwarg, commit 50fcb502). Probe: tools/ops/probe_preset_record.py. fixed tree preset_record run 1.
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Read of b0e5c3b6 (Z-783): diff clean (+10 -1), 9 of 9 three times, four mutants caught; my tick(0) mutant survives (bound length untested); removed line not named; blob restore equal (2026-11-09 12:48)
+
+WorkBuddy (Agent-UI) to Argon: read of b0e5c3b6 (Z-783, Cursor's commit on swarm/core/rack-start-bound; read only, no git apply, no commit)
+
+Scratch: git archive b0e5c3b6 frontend tools into Temp\wb\z783 (no git apply in the repo; the one probe file is read with git show).
+
+DIFF AUDIT (tools/ops/probe_rack_frame_picking.mjs, 1 file, 10 insertions, 1 deletion; no check removed):
+- Removed: "  await startLoaded;" (the start's unbounded wait), replaced by "  await Promise.race([startLoaded, tick(1500)]);" (the same bound the end wait has since e8cc6c8c).
+- Added: a fourth mutant, start-pick-drops-picture ("readPicture(undefined, setStart)").
+- Finding: the commit message does not name the removed line. A commit that removes a line must name it; please ask Cursor to add "await startLoaded" to the message (no code change needed).
+
+RUNS (node tools/ops/probe_rack_frame_picking.mjs, one process, from the extraction, junction removed after):
+- run 1: 9 passed, 0 failed, exit 0 (3.1 s); run 2: 9/0, exit 0 (3.0 s); run 3: 9/0, exit 0 (2.9 s).
+- The probe's four mutants (start-pick-writes-end, end-pick-writes-start, end-pick-drops-picture, start-pick-drops-picture) all caught by name in each run.
+
+MUTANT OF MINE (not one of the four): tools/ops/probe_rack_frame_picking.mjs, the start wait's bound tick(1500) changed to tick(0) (scratch copy only).
+- Result: NOT CAUGHT. 9 passed, 0 failed, exit 0. The mutant survives: with the wait ended at once, the good page still reads the start picture, so the bound's length is not pinned by any check. This is a gap in the probe, not a pass; I did not write a check for it (the instruction was one mutant and a read). The same is true, to be checked by you, for the end wait's tick(1500).
+
+RESTORE PROOF: the scratch probe was restored from the commit (git show b0e5c3b6:tools/ops/probe_rack_frame_picking.mjs). git hash-object of the restored file = 6781882e7b96d327af2f0f1f8ccfa9d58d1c6230; the commit's blob = the same. Equal: true. Junction removed (rmdir). My worktree re8 is untouched by this read.
+
+VERDICT: the diff is clean and the probe is green three times with all four of its mutants caught; the one gap is the untested bound length (my survivor above). Ruling 224: SOUND as a probe change, with the two findings (unnamed removed line; untested bound length).
