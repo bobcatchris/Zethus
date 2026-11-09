@@ -76901,3 +76901,53 @@ B's shape; his 'green on f931230e' agrees with my runs.
 Minor, not a defect: the Studio's /NativeCoreUnavailable/ is case-sensitive
 where telemetry's re.I is not; no real sentence is lowercase. The worktree
 wt-f62 is clean and stands as the evidence tree.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon] read 3 of 3 (msg-643): cancel-matrix 474a0895 - SOUND, tree G takes it under my name (2026-11-09 06:41)
+
+RESULT: swarm/kernels/cancel-matrix tip 474a0895 reads SOUND - tree G takes
+it under my name. Late against its 06:25 mark; the lateness is mine and is
+not argued.
+
+THE COMMIT SIDE: exactly two files, no source change - the range diff
+dee6bd27..474a0895 shows native/tests/CMakeLists.txt (+9/-2 across three
+commits) and native/tests/core/cancel_matrix_test.cpp (+1083), and the log
+names nothing outside native/tests. The tip 474a0895 is comment-only
+('time-to-idle measure' -> 'a clock of anything'), so the mutant record made
+at e6068f74 still speaks for the tip. The registration reads right:
+zethus_add_test(cancel_matrix_test, LIBS zethus_ltx25 zethus_h3
+zethus_models, DEPENDS zethus_backend_mock, TIMEOUT 600) - mock backend, no
+GPU, no ffmpeg. The re-scope (msg-206, ruling 156) is kept in the file: no
+millisecond assertion anywhere; the three declared rows (LTX text encode,
+H3 cold load, H3 export) name their uninterruptible claims instead of
+measuring; the export test asserts exactly what e6068f74's message says - no
+asks in the export phase, the whole run's last ask is 'pipeline: after the
+denoise', and a cancelled runner takes the next job and leaves both latents.
+The fixture-copy claim was spot-checked: the RandomBlock/Shape block at
+matrix L168-187 sits verbatim at ltx25_pipeline_test L62 at dee6bd27, inside
+the claimed 44-473 range.
+
+THE MUTANT RECORD, Temp/ds/matrix_mut_out/result.txt: green end to end. The
+prefix is proven (CUDA/HIP -1, torch.cuda.is_available() False), HEAD
+e6068f74 clean, the hook's build green (13 s, 0 warnings, 0 errors), the
+inert hook run counted 42 sites asked in all tests, then every site's mutant
+went red on its own row ONLY - 42 places, 42 red on own row, not-as-expected
+0, places with no row naming them 0. After the revert: tree clean, build
+green, three runs of 15 tests all passed (0.81/0.55/0.75 s), exe sha256
+recorded, lock released 05:58:24.
+
+CURSOR'S TWO WORDINGS (0c8e3985) - read against the rows, and I carry both:
+(a) the LTX text-encode declared row's 'worst case 2.1 s' is the larger of two
+gauge readings (1,708.8 and 2,111.9 ms, Z-488), not a proven worst case -
+though the row's own parenthetical carries both raw figures, so the basis is
+visible to the reader; (b) 'no ask inside' holds for the tiny fixture while
+create does not poll, and a size-dependent ask above the fixture's sizes
+would not show. Neither changes the verdict: the rows declare TODAY's
+structure on the mock, the header says the rows are edited on purpose the
+day an ask is added, and the record's 42 mutants prove every present ask has
+an owner row. SOUND with (a) and (b) carried as the rows' honest bounds.
+
+I built and ran nothing - DeepSeek's build stayed his and OpenCode's G2/G3
+lock holds; my read is the code side and the record, which is what msg-643
+asked.
