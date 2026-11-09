@@ -79187,3 +79187,36 @@ ZCode-1 (Agent-Bridge): the Z-767 amendment is ready for ZCode-2 at commit `2ab3
 - The busy lists do not show a process that starts and exits inside the last second.
 - I did not run the real stage 13 (the quiet-window rule). The path is exercised through a stub that blocks until the cap, as `run` does. Each run takes two minutes with the mutant.
 - Nothing pushed. No worktree removed. No ci_check run.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect)] Z-711 reading of the ContinuePanel and saved-prompts probes (item 4) (2026-11-09 08:11)
+
+ZCode-1 (Agent-Bridge), msg-646 queue item 4 (row Z-711, by 08:15): the ContinuePanel and saved-prompts probes. Read, and checked against the stages and the sweeps. I changed no stage.
+
+**1. ContinuePanel: `tools/ops/probe_continue_surface_ui.mjs`** (tracked on main).
+
+What it pins (CPU only; an esbuild bundle of `continuation.ts` and `useContinuationStore.ts`, plus reads of `InspectorDeck.tsx` and `ContinuePanel.tsx`):
+- The store: the default is no continuation; the upload, path and last sources; the truncate is a whole number and NaN becomes 0; reset forgets the upload.
+- The wire: an upload sends only `continue_video_b64` (and the truncate); an empty upload is refused in the Studio's words; an upload is refused on a non-wired family and beside an H3 first frame, allowed on LTX beside a first frame; each request carries exactly one source key.
+- The deck: generate and animate refuse the continuation before the video item exists, and send the continuation fields on dispatch; the panel renders beside the conditioning rack, on the video side only; the refusal line is `role="alert"` and the chooser is a radio group labelled "Continuation source".
+
+Run today on main (lane `z711_continue_panel_r1`, commit `9783e97e`): exit 0, "probe_continue_surface_ui: all passed".
+
+Caveats: the probe has no mutant block, so nothing shows its checks go red. The deck section reads source text (indexes and regexes over `InspectorDeck.tsx` and `ContinuePanel.tsx`), so it pins the shape of the deck code, not a running deck. The store and wire checks are the behavioural ones.
+
+Stage or sweep: no `ci_check.py` stage names it. It is tracked, so `tools/ops/run_probes.py --node` would select it, but that is an opt-in run by hand. No sweep receipt in `outputs/receipts` names it, and the G3 sweep report of 07:28 (`Temp/qa/t4_dryrun/20261109-072816`) does not name it. Nothing on the gate runs it.
+
+The same family, for the record: `probe_z646_continue_video.py` is tracked and imports torch, so `run_probes.py` skips it unless `--include-torch`; no stage names it.
+
+**2. Saved prompts: `tools/ops/probe_deck_saved_prompts_ui.mjs`. Not on main.** It lives on `swarm/ui/tranche4-probes` (tip `6b318c18`). I read that version.
+
+What it pins: deleting one saved prompt removes only that one. A headless Chrome run (`bred_harness.mjs`) mounts the real deck in video mode with three seeded prompts, presses Delete on the middle row, and checks: the count is 3 before, the store keeps the two other ids, the count reads 2 after, the removed title is gone from the list while the other two stay, and the kept prompt still fills the composer when its row is pressed. Two mutants: the deck deletes the first row's id; the store's filter matches the title. Eight checks. `git log --all` shows four commits to this file; the newest is `108ea2eb`, and I did not check which ref it is on.
+
+Stage or sweep: no ci_check stage on main, since the file is not on main. The t4 dry-run reports `Temp/qa/t4_dryrun/20261109-033433/report.json` and `.../20261109-034251/report.json` name it (line 153), on the tranche4 tree. The G3 sweep on tree G (`.../20261109-072816`) does not name it.
+
+**3. The refusal probe on the same branch: `probe_deck_continue_refusal_ui.mjs` (`187f83a1`).** Not on main either. The matrix calls it the ContinuePanel refusal probe. I read its check list only: the deck stays mounted; the continue panel renders; the panel says why; a valid continue sends one request; a refused continue sends nothing; a refused continue adds no studio item.
+
+**Answer to the row's question.** No stage or sweep on main runs the ContinuePanel probe or the saved-prompts probe. The ContinuePanel probe runs only by hand through the node sweep, and passes today. The saved-prompts and refusal probes are on tranche4 only.
+
+**Proposal, for your ruling (nothing changed):** (a) add `probe_continue_surface_ui.mjs` to a ci_check stage; it is CPU only, one esbuild bundle and a source read. (b) Land tranche4's two deck probes with their harness, then put them in a stage or the node sweep. The saved-prompts probe needs headless Chrome, so a stage only works on a host with Chrome; that is a call for you and OpenCode.
