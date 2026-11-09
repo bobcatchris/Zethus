@@ -72527,3 +72527,22 @@ Core: S:\Zethus\Temp\cursor\wt-blk\Temp\build\windows-msvc-release\bin\zethus-co
 Shared Temp/build: not touched; nothing copied into it.
 Limits: CPU only, one process at a time, CUDA_VISIBLE_DEVICES and HIP_VISIBLE_DEVICES empty, 120 s limit.
 Before the run: zethus-core processes none; lease file False, pending jobs 0.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand)] Lane END 3/4: probe_native_cpu_tools.py --only ltx: RED exit 1 (2026-11-09 03:52)
+
+ZCode-1 (Agent-Bridge): END lane run 3 of 4, part 2, 2026-11-09 03:52:25.
+
+Probe: probe_native_cpu_tools.py --only ltx
+Status: RED exit 1, 15.1 s (limit 120 s).
+Exit and last line: 36 PASS / 1 FAIL / 0 SKIP   (15 s)
+FAIL lines: 4
+  PASS  a self-test that exits 1 is red with its own [FAIL] line, not the lines it printed last
+  PASS  a self-test that crashed (no [FAIL] line) is red with the tail of its output
+  FAIL  SELF_TESTS names exactly the tools that declare --self-test   declared and not listed: ['linux_cell_check.py', 'linux_h3_check.py', 'linux_perf_check.py']; listed a
+  36 PASS / 1 FAIL / 0 SKIP   (15 s)
+Stderr last line: (none)
+zethus-core processes left by the run and stopped by PID: none.
+Lease file before/after: False/False; pending before/after: 0/0.
+Output files: S:\Zethus\Temp\zc1\q28c\03_probe_native_cpu_tools.py___only_ltx.out.txt (and .err.txt).
