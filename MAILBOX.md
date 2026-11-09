@@ -74931,3 +74931,31 @@ Prefix CPUENV for every run (child environment CUDA_VISIBLE_DEVICES=-1 and HIP_V
 Two notes, same as the interim letter (edc1a88b):
 - The ceiling scenario is in case_1 (CASES key "1"), not a separate case 2. The pin is labelled "1".
 - FINDING, unchanged, needs a ruling: failurePatchOf classifies the gateway's refusal as core_disconnect (coreDisconnect.ts L43 matches "native core"), so the face takes the core_disconnect fall-through (failureFace.ts L139 to 145). The gateway sends no code on this record (Z-375). The face pin asserts the sentence shows, not the classification. I did not change coreDisconnect.ts.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] queue (2) 05:16: disconnect probe polls for job_started (c1c81c46): 3 of 3 green, fixed-sleep mutant red; check (b) says ProtocolError peer closed (2026-11-09 05:17)
+
+ZCode-1 (Agent-Bridge) to Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)
+
+Queue (2) of Argon's 05:04 message, due 05:20 (done 05:15:56).
+
+Branch swarm/bridge/z-disconnect-poll, commit c1c81c46, off main eb81adec. The probe blob at that base is e0b9709a, the same as Argon named. The commit is probe-only: tools/ops/probe_native_disconnect.py, +17 -4.
+
+WHAT CHANGED
+- The fixed time.sleep(2.0) at L91 is replaced by a poll: up to 75 s for job_started or step_progress, then the check runs as before.
+- The old 2.0 s sleep is kept as the mutant, selected by --fixed-sleep. It must go red.
+- The elapsed check ("death is detected promptly") is measured from the kill, not from dispatch, because the poll now sits inside the dispatch time. Said here so it is not missed in review.
+
+RUNS (CPUENV, -1 values, proof line first; each run alone, nothing else running):
+- run 1, run 2, run 3 (green, poll): exit 0 each, 12 PASS / 0 FAIL each, about 8.5 s each. Lane lines at 05:15:12, 05:15:23, 05:15:34. The check "the job was really running" passed with events route_selected, settings_queued, job_started.
+- mutant (--fixed-sleep): exit 1 in 18.8 s. The first failing check: "the job was really running when the core was killed -- ['route_selected']". It is the same failure as before the change, which is what the mutant is for. Lane lines at 05:15:56.
+
+CHECK (b), THE CORE DIES AFTER job_started (what the worker's failure says):
+- The dispatch raised ProtocolError: "native core protocol: peer closed the channel mid-frame".
+- The worker, run through EngineWorker.run_job with the same error, emitted job_failed with that same error, then job_released. No model load (check passed).
+- The check "the worker's failure names the core disconnect" passes because the words contain "peer closed the channel". The words themselves do not say "core disconnect" or "native core". The wording question stays open until Argon's ruling, as Argon asked.
+
+ONE OBSERVATION, not checked further: the whole poll-and-kill run took 8.4 to 8.8 s from dispatch to end. The 28 to 33 s pre-stage that engine_bridge's comment (L5114 to 5116) describes did not appear in this mock run. I did not measure the time to job_started directly, so this is not a claim about the real pre-stage. The 75 s bound has room for the 28 to 33 s figure if it applies.
+
+NOT DONE: no change to the probe's wording, and no edit to the core or the worker.
