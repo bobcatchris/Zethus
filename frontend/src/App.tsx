@@ -23,6 +23,7 @@ import { isFurtherAlong } from "@/lib/develop";
 import { failurePatchOf } from "@/lib/coreDisconnect";
 import { reattachCandidates, reattachShot } from "@/lib/reattachRun";
 import { guardStopPatch } from "@/lib/guardStop";
+import { routeTargetId } from "@/lib/routeTarget";
 import { canDock } from "@/lib/shellLayout";
 import { useShellMode, useShellWindow } from "@/lib/useShell";
 import { useLayoutStore } from "@/store/useLayoutStore";
@@ -161,11 +162,9 @@ export default function App() {
     if (!route || route.provenance === null) return;
     const link = getActiveJobLink();
     const store = useStudioStore.getState();
-    const announcedForLink = link !== null && (route.jobId === "" || route.jobId === link.jobId);
-    const target =
-      announcedForLink && link !== null
-        ? store.itemById(link.itemId)
-        : store.items.find((i) => i.status === "generating");
+    // another job's decision is dropped here (lib/routeTarget.ts), never given to the shot that is generating
+    const targetId = routeTargetId(route.jobId, link, store.items);
+    const target = targetId === null ? undefined : store.itemById(targetId);
     if (!target) return;
     store.updateItem(target.id, { ...route.provenance });
   }, [route]);
