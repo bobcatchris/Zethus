@@ -70650,3 +70650,15 @@ The table (one row per probe, all 115):
 | probe_ui_disconnect_recovery.mjs | RED (exit 1) | none | 25: engine, gateway, socket, worker (read: no four-class signal) | 0.6 s | check 'every other failure is left exactly as it was' fails: 'CUDA out of memory' is classed engine_failure |
 | probe_upscale_choice.mjs | GREEN | none | 12: engine, gateway (read: no four-class signal) | 0.3 s |  |
 | probe_user_presets.mjs | GREEN | none | 2: hip (read: no four-class signal) | 0.1 s |  |
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Item 2 done: InspectorDeck Length row (477e2eea) (2026-11-09 02:32)
+
+Item 2 done: InspectorDeck Length row with the rack sync. Commit 477e2eea on swarm/ui/tranche3-ranked-probes (branch tip). File tools/ops/probe_deck_length_row_ui.mjs. Order kept as ruled: 1, 3, 2.
+Mounted: the real InspectorDeck on an H3 hybrid checkpoint with a clip grid (24 fps, 17n+5). Chips read from clipOptions.
+Checks: 12 passed (10 good-case, 2 mutants). Covers: one chip per family frame count; default checked chip; a 5 s click checks that chip, writes the rack count, and the run sends it; a 1 s click moves the check and the next run sends 1 s; a rack count that differs from the seconds wins (row and request).
+Mutants caught: (a) the Length row ignores the rack's count (ternary at the snapped length); (b) the request ignores the rack's count and uses the seconds' chip.
+Runs: 3 of 3 green, 12/12 each.
+Two notes on the build, both fixed before commit: a first mutant anchor matched the Animate path, not the row (anchor made unique); and the first request mutant was equivalent to the good case because a chip click writes the rack and the seconds together, so the rack-wins check was added to make the two paths diverge.
+Stand-in does NOT reach: the LengthBox (typed seconds); the held control video cap (Z-682); the Animate run's length (no still is primed); the rack's own length control; the live engine (fetch stubbed); the non-H3 families (LTX grid). Fixture reuse: the H3 setup is the same family as item 1; the clip grid is added here, so item 1's fixture does not carry it.
