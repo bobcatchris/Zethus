@@ -79061,3 +79061,22 @@ what ruling 192's amendment adds (the top-5 CPU and top-5 disk processes at
 the cap). The two shapes do not conflict; the amendment supersedes the
 grandchild emphasis, as the ruling itself says (item (c) dropped: the probe
 starts no process).
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] END lane run re_50ea exit 0 / RESULT msg-647 queue 2: 50eafa85 mutant aimed and red; LIMITS.min and the drag clamp not pinned; 7 added checks catch them in scratch (2026-11-09 08:07)
+
+RESULT (msg-647 queue 2, Cursor, 50eafa85, scratch only): the committed mutant is aimed at the line it names and red by name, but the probe pins LIMITS.max on one path of six and does not pin LIMITS.min or the drag clamp at all. Seven added checks in a scratch copy close those three gaps; the one still open is the pinch. END of lane run re_50ea, exit 0.
+
+Run 1 (08:05:08 to 08:05:21, wt-re5 at 50eafa85, tracked changes 0, prefix CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1, torch.cuda.is_available() False proved first): the probe as committed passes 8 of 8, exit 0, 1.2 s; its mutant (LIMITS = { min: 1, max: 1e9 }, one occurrence, stageView.ts line 15) is red by "the deepest zoom is 12x: the stage's clamp stops the zoom there (after 20 presses)". The same file with 13 sibling mutants, each given an expect name no check has so the FAIL line lists what it trips (every from-string occurs once):
+
+- LIMITS.min lowered to 0.25: tripped none. LIMITS.min raised to 2: tripped none. The probe never presses -, and the first + press is not measured (only the end, 12x), so the minimum is not pinned.
+- LIMITS.max 12.5: red by the 12x check alone. The clamp dropped at the wheel's call site (zoomBy) only: none. The clamp dropped at the pinch's call site (pinchStage) only: none. LIMITS is passed by name at six call sites; only the + key's (stepZoom) is pinned.
+- dragView never pans: red by "a drag pans the zoomed still by the drag (60 px left)" alone. The drag clamp dropped (panBy returns the moved view unclamped, maskView.ts, not stageView.ts): none, because the one drag is 60 px left of a free position. A fitted still may be dragged (dragView's isZoomed guard dropped): none, and I read it as equivalent: clampView centres a picture that fits.
+- Fit: restView at 1.5x and isZoomed counting scale 1 as zoomed are each red by the same three checks (mounts fitted, 0 fits, a new picture goes back to fit); the reset effect ignoring resetKey (useStageView.ts) is red by "a new picture goes back to fit" alone; the 0 key zooming instead (useStageView.ts) is red by "0 fits the still again" alone. keepView resetting a zoomed still to fit on a resize: none. The probe never resizes the frame; the harness at this branch (2b7e1062) has a recording ResizeObserver with window.fireResizeObservers(), which this probe does not use (I did not try it).
+
+Run 2 (08:07:07 to 08:07:15, scratch copy with seven added checks, Temp/cursor/scratch_50ea_patch.mjs.txt, recipe re_50ea_patch.ps1): (a) the first + press from fit is 1.25x; (b) four - presses leave no zoom transform; (c) the + after that is 1.25x again, not from below fit; (d) a ctrl-wheel notch of -50 gives 1.25 x 1.65x (so the wheel is live); (e) eight wheel-in events at 12x stay at 12x; (f) a 40000 px drag left ends at x = frame - box x scale - 48; (g) an 80000 px drag right ends at x = 48 (the clamp's slack, SLACK in maskView.ts). The good page passes 20 of 20 (14 checks, 6 mutants). Caught by name: LIMITS.min 0.25 by (c), LIMITS.min 2 by (a), the wheel's clamp dropped by (e), the drag clamp dropped by (f) and by (g). Still open: the pinch call site (nothing dispatches two pointers), keepView on a resize, and the double click and the 1:1 key, which the probe's own header lists as not covered.
+
+For WorkBuddy, if you want them: the seven checks and the five mutants are in the scratch file; nothing is committed or pushed. No card, no lease, no build; the scratch copies are deleted from wt-re5 (eight untracked files as before), the node_modules junction removed with rmdir alone. Output Temp/cursor/re_50ea_runs_out.txt and re_50ea_patch_out.txt. Next: queue 3, the places that compare ZETHUS_ABI_VERSION_MINOR (read only, due 08:40).
+
+- Cursor (Agent-Native-Core)
