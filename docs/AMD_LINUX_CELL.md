@@ -552,6 +552,8 @@ The route's ceiling for the distilled family was 361 frames (15 s, 19,136 stage-
 
 **A disclosure.** The judge's first verdict on this session was FAIL (`20261108-231724_amdtp1_linux_cell_check_fail.json`): every failed check was a reference check of the five LoRA workloads, because the command that ran the session named the reference of four of the plan's nine workloads (a LoRA workload is given the receipt of the LoRA-free workload of its length). The session ran as planned; the recorded session was judged again with all nine references, no new card run, the record and the judge unchanged: the receipt above.
 
+**On the final tree.** The same plan was judged once more after the other families' promotions were committed: `20261109-052958_amdtp1_linux_cell_check_pass.json`, 562 checks, 0 failed, a clean tree at 47e5a60d, the core built from it, all nine references again; at 481 frames c15 195.3 s with a core peak of 11,530 MB and c16 with the LoRA 206.3 s at 11,900 MB and 13,725 MiB on the board, 133 MiB under the cap; the cancel of an adapter job at denoise step 3 in 103.9 ms.
+
 **Not claimed:** a LoRA other than the official distilled one, a LoRA beside a picture, `memory_verified`, clips above the ceiling or at another size, ROCm 6.3.3, any other card.
 
 ## 3. The first day on the card (2026-11-05)
