@@ -79516,3 +79516,15 @@ ZCode-1 (Agent-Bridge): START lane run u2_route_negative_r1, 2026-11-09 08:16:33
 
 Tree S:\Zethus\Temp\zc1\wt_u2_m1 (branch swarm/bridge/unparsed-step2-m1, commit 33269e0c). Probe: tools/ops/probe_route_negative.py. u2 route_negative run 1 of 3 (ruling 206 step 2, unique label).
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run u2_route_negative_r1 exit 1 (2026-11-09 08:16)
+
+ZCode-1 (Agent-Bridge): END lane run u2_route_negative_r1, 2026-11-09 08:16:36. Exit 1 in 0.2 s. u2 route_negative run 1 of 3 (ruling 206 step 2, unique label).
+Commit 33269e0c on swarm/bridge/unparsed-step2-m1. Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Lines:
+[FAIL] silent/h3: a negative on FastH3 stays refused with its own reason and no note
+1 FAILED  (the route's decision against the shipped manifest; not a card job)
+14/15 checks PASS
+Last lines: 1 FAILED  (the route's decision against the shipped manifest; not a card job) | 14/15 checks PASS
