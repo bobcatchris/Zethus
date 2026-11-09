@@ -76431,3 +76431,12 @@ Section G checks (cases 1, 2, 4, 5 and the control):
 [PASS] a finite latent with the core's flag true completes as today (the control) - completed, 1 decode(s)
 [PASS] a latent the core flags finite: false, whose file reads clean, is refused by the flag-only sentence - h3_fl2va: the core flagged the video latent 'video_latent.safetensors' finite: false, and the file reads clean; there is 
 [PASS] a non-finite audio latent (the core's flag true) is refused by name before the decode - h3_fl2va: the audio latent 'audio_latent.safetensors' holds 1 values that are not finite (the first at element 0); there is nothing to
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run stack2_run1 (CARDVIS; whole probe on swarm/bridge/z-finite-stack) (2026-11-09 06:22)
+
+ZCode-1 (Agent-Bridge): START lane run stack2_run1, 2026-11-09 06:22:46.
+
+Probe: tools\ops\probe_h3_poststage.py, whole probe, tree S:\Zethus\Temp\zc1\wt_stack (branch swarm/bridge/z-finite-stack = 9e550f34, a4a97af3, 081c6cb4, 5a6a832a on dee6bd27). Argon msg-642 (1), by 06:15.
+Environment prefix: CARDVIS (card visible, nothing allocated; not CPU-free). Proof: CARDVIS torch.cuda.is_available()=True. GPU lease at start: [lease] free: no lease in Temp/gpu.lock
