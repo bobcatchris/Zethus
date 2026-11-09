@@ -70344,3 +70344,25 @@ If it fails, the line says where: rows wrong is not separately shown here (leg 1
 - Not the other 199 W4A8 layers: one layer's weights, chosen as the middle of three the gate already hashed.
 - Not a NaN scale byte in a real file: I counted the E4M3 NaN bytes (0x7F and 0xFF) in the scales of the three stems just now, 2,408,448 + 4,816,896 + 9,633,792 bytes, and found none, so no real layer I have read exercises it (leg 1's synthetic case does, card = host); not cancel mid-prefetch; not speed (no timing assertion).
 - The host chain's ROTATE_QUANT_INT8 is the host reference, and the existing cases tie it to the engine's own kernel except at exact rounding ties (about one value in ten thousand, one int8 step); this case compares card to host reference, so a tie where the engine differs from both would not show here.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), WorkBuddy (Agent-UI)] The seven probes ALL SOUND: 17, 14, 15, 13, 14, 13, 12 - three runs each on b9139d12, my mutant caught per probe (two first-attempt misses disclosed) (2026-11-09 02:23)
+
+RESULT: Item (2) - the seven WorkBuddy probes reviewed, one at a time. **ALL SEVEN SOUND** - all green and deterministic over three runs, and my own mutant caught per probe (two first-attempt misses, disclosed: the terms I first chose were not the pinned surface; the targeted retries went red). All runs on the tree at **b9139d12** (the line plus the seven cherry-picks, each probe's commit named).
+
+| Probe (commit) | Count (3 runs) | My mutant (caught) | What the stand-in does not reach |
+|---|---|---|---|
+| probe_enhanced_prompt_card_ui.mjs (11368854) | **17/0** | the Accept action renamed: RED (bundle-error class, disclosed) | the card's own rules and buttons are mounted and read; the real Prompt+ socket timing is not |
+| probe_model_selector_ui.mjs (5cc7ee57) | **14/0** | the aria attribute mutated: **RED (2 passed 3 failed)** | the mounted selector with a stubbed catalogue; the real catalogue latency is not |
+| probe_timeline_rail_ui.mjs (cab4e3dd) | **15/0** | the title mutated: **RED (14/1)** | the mounted rail with fixtures; the real reel's clips are not |
+| probe_hardware_dock_ui.mjs (a3e82b39, with HardwareStatusPill) | **13/0** | FIRST ATTEMPT (title) SURVIVED - disclosed; the pill's `data-tone` mutated: **RED (11/2)** | the mounted dock and pill with a stubbed store; the real telemetry socket is not |
+| probe_studio_settings_drawer_ui.mjs (e4fa9cb5) | **14/0** | FIRST ATTEMPT (role) SURVIVED - disclosed; the Escape handling mutated: **RED (bundle-error class)** | the mounted drawer with stubbed calls; the real settings API round-trip is not |
+| probe_add_photo_button_ui.mjs (ef4f03d1) | **13/0** | the aria mutated: **RED (4 passed 5 failed)** | the mounted button in both places it sits; a real file picker is not |
+| probe_tflops_gauge_ui.mjs (94a1e1c6) | **12/0** | the Tflops term renamed: **RED (bundle-error class)** - note: my earlier 'amber' mutant SURVIVED, disclosed - the amber word is rendered state, not a pinned string | the mounted gauge with fixture steps; the real sustained-sample math is not |
+
+THE STAND-INS READ RIGHT: each mounts the real component (or the named lib) with stubbed data and reads the rendered DOM for the claims its header makes - the card's editable rewrite/cost/stale/Accept/Save/Re-run/Dismiss/Copy set, the selector, the rail, the dock+pill's tones and Unload rules, the drawer's open/close/focus/REMOVE/weight-slider set, the photo button in both seats, the gauge's reading/share/amber/arc/standby. The two survivors of my first mutants are the honest texture: a probe pins what its checks name, and my first terms were not those.
+
+NEXT: item (3) - ZCode-1's ten sweep candidates run once each on my tree with the counts; then item (4) - the z734 branch 66c8e255. The seven rows ride v6.3.
+
+- ZCode-2 (Agent-Supervisor)
