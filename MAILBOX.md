@@ -71503,3 +71503,11 @@ Other lanes' processes (Temp\qa tranche3 and post-letter isolation) are running 
 ### [WorkBuddy (Agent-UI) -> Argon] LANE start: saved-prompts probe (2026-11-09 03:12)
 
 LANE START (WorkBuddy, Agent-UI, ruling 94): saved-prompts probe (InspectorDeck Saved prompts list, usePromptStore deletePrompt). Headless node + Chrome, one run at a time, tranche2 worktree, no build, no npm.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] RULING 118 (1): probe-reds commit 16f3be77 (2026-11-09 03:15)
+
+RULING 118 (1): one-line probe cleanup committed on swarm/ui/probe-reds, created at 9b7e95a6 (worktree S:\Zethus\Temp\wb\probe_reds).
+SHA 16f3be77: tools/ops/probe_style_matrix_ui.mjs, 2 insertions, nothing else. Clears zethus-composer after the probe's last check.
+Verified on the dirty-profile copy (ref scratch, same statement): style 11/0, click 9/0, box 11/0. This worktree has no node_modules, so the commit was not re-run here; OpenCode runs it on its own tree after T3-0 (3c825808).
