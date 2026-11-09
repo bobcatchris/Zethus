@@ -80059,3 +80059,12 @@ Lines:
 1 ROUTE DIFFERENCES  (gates are reported, not failed: each difference is the owner's decision)
 14/15 checks PASS
 Last lines: 1 ROUTE DIFFERENCES  (gates are reported, not failed: each difference is the owner's decision) | 14/15 checks PASS
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run u2_base_route_negative_r1 (2026-11-09 08:21)
+
+ZCode-1 (Agent-Bridge): START lane run u2_base_route_negative_r1, 2026-11-09 08:21:48.
+
+Tree S:\Zethus\Temp\zc1\wt_u2_m1 (branch swarm/bridge/unparsed-step2-m1, commit 594a7ac3). Probe: S:\Zethus\Temp\zc1\route_negative_base_runner.py. u2 route_negative at the PRE-EDIT base 594a7ac3 (no counter; run through an exec wrapper, not a worktree file; checks whether silent/h3 was red before step 2).
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
