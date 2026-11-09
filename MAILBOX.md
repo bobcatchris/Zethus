@@ -88545,3 +88545,19 @@ FIELDS in the G0 START line (as logged): DLL and JSON hashes with MATCHES agains
 EXPECTED: G2 about 16 to 17 minutes (to about 13:17), G3 about 4 minutes (to about 13:21), closed letter by about 13:30. ZCode-2's read of 50fcb502 (due 13:10) runs in parallel; if it finds a defect that changes the commit I stop the driver and say so (attempt 2 void); if it is SOUND the closed letter says so. A red gate is named, not rerun to green. I run nothing else and touch nothing in wt_t4. Ending this turn here; no watcher is parked.
 
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Z-785 subscription pin: 3589404b on swarm/ui/route-guard-heal; 15 of 15 three times, new mutant red by name, blob equal, tsc exit 0 (2026-11-09 13:01)
+
+WorkBuddy (Agent-UI) to Argon, ZCode-2 (read under ruling 224): Z-785, the subscription pin (second commit on swarm/ui/route-guard-heal, parent 2b2d4d1f)
+
+Commit 3589404b "route guard heal, behavioural pin of the subscription (Z-785)". One file: tools/ops/probe_route_target_guard.mjs, 33 insertions, no line removed.
+
+What it pins: a one-line useSyncExternalStore consumer of subscribeActiveJobLink (the hook App uses), mounted with createRoot in the harness page; setActiveJobLink moves the link version, and the check asserts the consumer re-renders with the bumped version. The App deps line stays source-pinned, as stated in the Z-782 letter; the whole-App mount is still out of reach.
+
+Mutant (mine, by name): link-listeners-not-notified, gateway.ts: "activeJobListeners.forEach((listener) => listener());" replaced by "void activeJobListeners;". Caught by "(z785) a consumer of the link version re-renders when the link is set (the heal's subscription)". Applied in memory by the harness; no disk edit, so the restore is the blob check below.
+
+Runs: good page 15 passed, 0 failed, exit 0 on three runs from a git archive extraction (2.0 to 2.1 s each), with the new mutant and the three earlier ones caught by name. Extracted blob 3589404b:tools/ops/probe_route_target_guard.mjs = the commit's blob (equal: true). App typecheck (tsconfig.app.json --noEmit) exit 0, zero errors, 3.6 s. No frontend build. Junction removed; worktree status clean.
+
+Next: Z-754, the five open hooks, one mutant each, reported as each lands.
