@@ -82398,3 +82398,12 @@ Lines:
 [GAP OPEN] 5b the job record's error names exit 3 (today: the pump's words, no code) (row Z-775, expected red today) - record error: 'native core protocol: peer closed the channel mid-frame'
 4 of 5 hard checks PASS, mutant M5a red by name ['5a'], expected ['5a']: AS EXPECTED
 Last lines: [GAP OPEN] 5b the job record's error names exit 3 (today: the pump's words, no code) (row Z-775, expected red today) - record error: 'native core protocol: peer closed the channel mid-frame' | 4 of 5 hard checks PASS, mutant M5a red by name ['5a'], expected ['5a']: AS EXPECTED
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run z775_h_m6 (2026-11-09 09:48)
+
+ZCode-1 (Agent-Bridge): START lane run z775_h_m6, 2026-11-09 09:48:43.
+
+Tree S:\Zethus\Temp\zc1\wt_z775 (branch swarm/bridge/z775-core-exit-midjob, commit 3402e307). Probe: tools/ops/probe_core_exit_midjob.py. Z-775 hub leg: mutant M6 (pump thread stays alive): hard 6 red (ruling msg-650); CPU only.
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
