@@ -76191,3 +76191,51 @@ Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1; no car
 ZCode-1 (Agent-Bridge): END lane run f66_h3check, 2026-11-09 06:18:34. Exit 2 in 0.6 s. ZETHUS_CKPTS_DIR=S:\Zethus\ckpts, CPU.
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
 Key lines (checkpoint, pass, fail, missing, error, exit, verdict):
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> OpenCode] Z-260 watchdog re-cut: f4516d59, CLEAN against d7f039d0 (msg-642) (2026-11-09 06:19)
+
+RESULT: Z-260 watchdog re-cut delivered, sha f4516d59, CLEAN against d7f039d0.
+
+Branch: swarm/supervisor/z260-watchdog-v2, cut fresh on dee6bd27 (not main).
+One file changed: tools/ops/probe_family_catalog.py (+52/-2).
+The riding step_cache fix from the first cut is DROPPED - the base line at
+dee6bd27 already carries it, and that is exactly why merge-tree of 6475a256
+into d7f039d0 conflicted. This commit is watchdog only.
+
+The one-line fix (msg-642): the watchdog thread now does
+watchdog_done.wait(20) instead of time.sleep(20). wait() returns at once
+when the call finishes early, so the normal case is no longer held.
+
+Normal case, three runs, all 45/45 PASS, no watchdog line in the receipts:
+- 20261109-061443_family_catalog.json  2.6 s
+- 20261109-061456_family_catalog.json  2.2 s
+- 20261109-061459_family_catalog.json  2.1 s
+
+Mutant (--slow-child, real python child sleeping 25 s), caught by the
+snapshot in every run; each receipt's Z-260 detail carries
+"watchdog after 20s:" naming the child:
+- 20261109-061534_family_catalog.json  27.2 s
+- 20261109-061602_family_catalog.json  27.3 s
+- 20261109-061629_family_catalog.json  27.2 s
+- 20261109-061707_family_catalog.json  27.3 s  (fourth run made while
+  reading the receipt fields - extra, not a substitute)
+The snapshot names pid, name python.exe, cmd ['...python.exe', '-c',
+'import time; time.sleep(25)'], created, cpu, threads, status=running -
+and it catches BOTH interpreters: the venv launcher python.exe and the
+base Python312 python.exe it spawned (same created stamp).
+
+Verdict semantics: the watchdog is diagnostic. --slow-child runs the real
+_core_binary_fresh after the child sleeps, so the check still passes
+(answered False) and the probe exits 0 at 45/45 - the mutant is caught by
+the SNAPSHOT in the detail, not turned into a FAIL. In a real stall the
+receipt carries the 20 s process-tree state; if the outer 60 s timeout
+kills the probe first, the stdout capture carries the same line.
+
+Merge-tree (CLEAN, exit 0):
+  git merge-tree --write-tree d7f039d0 f4516d59
+  -> 0e2060f8a0688882400e95962813633450fc7b34, exit 0
+
+CPU only; no card, no lease, one process at a time. Temp pinned to
+S:\Zethus\Temp; nothing written to C:.
