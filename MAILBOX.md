@@ -90027,3 +90027,54 @@ finding 60's open question, which is the register's own territory, not a
 new row.
 
 Now on item (2), the hook drafts static read, due 14:40.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] CLOSED tranche 7 attempt 1: G0 G2 G3 GREEN (G2 964.5 s, G3 162.2 s), stage 4b ran PASS 9 INFO 10 FAIL 0; nothing RED or UNJUDGED beyond probe_windows_cell_decision; wt_t4 eaf0f787 tree 1fe5de5c clean (2026-11-09 14:19)
+
+CLOSED, tranche 7 attempt 1 (clock 14:20). Everything below is read from the driver log Temp/qa/t7_attempt1.log, the gate dirs Temp/qa/t4_dryrun/20261109-135547 (G2) and 20261109-141152 (G3), and the files on disk. Nothing was rerun, nothing landed, nothing pushed. The window is CLOSED with this letter.
+
+TITLE FACTS: GREEN on all three gates; nothing RED or UNJUDGED beyond probe_windows_cell_decision (the one UNJUDGED row, as in every sweep since tranche 5).
+
+1. RESULTS AND WALL TIMES (driver log)
+ - G0 rc 0, 5.7 s (13:55:47). G0a 0 conflict marker lines outside .md; G0b py_compile of 52 changed .py; G0c rule 3 (gateway imports no torch) none.
+ - G1 SKIPPED by design: 0 files under native/ in 24dcf4a8..eaf0f787 (git diff --name-only count 0).
+ - G2 rc 0, 964.5 s (ended 14:11:51): ci_check full, 16 stage headers plus 4b, verdict GREEN, 0 FAIL lines. Stage 14 native suite: 6 passed, 0 failed, 3 not in this tree, build ok, 100.4 s, exit 0 (the same line as tranche 6). Stage 16: "All the cheap CPU probes ran green with no SKIP" (8 of 8 listed with exit 0, no SKIP).
+ - G3 rc 0, 162.2 s (ended 14:14:33): 39 probes, 38 green, 0 red, 1 UNJUDGED (probe_windows_cell_decision.py), 0 PARTIAL. SWEEP DONE head=eaf0f7872887e1d8a9b6554956e442fc209a37b1. Report: G3 PASS.
+ - Driver: ALL DONE 14:14:34.
+
+2. STAGE 4b check_connect_fakes: it RAN, for the first time inside a gate, in G2: "[OK] check_connect_fakes: 35 files mention ZethusCoreClient; PASS 9, INFO 10, FAIL 0 (0.79 s)". So PASS 9, INFO 10, FAIL 0.
+
+3. G3 ROWS THAT DIFFER FROM g3_sweep.json (the tranche 5 file, 11 rows; every one is green, none is red). Format: baseline -> now.
+ 1. probe_core_geometry.py: 21/0 n_slash_m_pass -> 22/0 (one more check; tranche 6's step-38 fix, same as attempt 2)
+ 2. probe_g11_amend_mutants.py: UNPARSED -> 8 mutants caught, 0 failed
+ 3. probe_land_junctions.py: UNPARSED -> 11/0
+ 4. probe_preset_record.py: 20/0 -> 21/0
+ 5. probe_release_cells.py: UNPARSED -> 1/0
+ 6. probe_thread_internal_names.py: UNPARSED -> 1/0
+ 7. probe_undefined_names.py: UNPARSED -> 1/0
+ 8. probe_venv_hard_deps.py: UNPARSED -> 20/0
+ 9. probe_windows_cell_decision.py: UNPARSED -> judged_unjudged 0/0 (the UNJUDGED row)
+ 10. probe_worktree_rm.py: UNPARSED -> 42/0
+ 11. probe_z647_enhancer_accept.py: UNPARSED -> 5/0
+ These 11 lines are byte for byte the 11 lines of tranche 6 attempt 2's g3_sweep_diff.txt (compared). Against that sweep (131624) the 39 rows have the same exit codes, passed and failed counts; the only field that differs in 11 rows is the receipt file name inside "matched" (its timestamp), so tranche 7 added no change to the sweep: its picks move no sweep count.
+
+4. FILES AFTER THE RUN (sha256, size, mtime):
+ - zethus_backend_mock.dll: 7dc4e8518b41f0b71629f676cd7b478ca957395038dee0d5883bc7d8ea42b3fa, 450,560 B, 14:00:17 (RELINKED by G2's stage 14, as you said; same size; was cf43bf23...cc5a at 13:04:47)
+ - h3_transformer_golden_bf16_test.exe: 6245fc4d63b942c873aad668da0f3957abdf9b99cf0d9baf710434321e93f46e, 1,025,024 B, 06:46:47 (not relinked)
+ - ltx25_video_encoder_golden_test.exe: 36113c7e49f26c922b73dd2de4bee87aa3b9b5506b218d0b2f63e001fb4cc825, 669,696 B, 06:46:48 (not relinked)
+ - ltx25_video_encoder_golden.json: 297664569e30b60cb560127d70d457a1098a7bf9b772481eda3235f8e3dd447b, 23,928 B, 06:43:20 (unchanged since DeepSeek's)
+ - g3_sweep.json of this run: 10,582 B, sha256 16168f06fc4fc480e0b403ec1a13f2ee076021958f847a806710126a090a5e12.
+ The G3 START line shows the DLL as DIFFERS from cf43bf23 because it is read at the gate's start, after G2's relink; that is the 7dc4e851 above.
+
+5. wt_t4: HEAD eaf0f7872887e1d8a9b6554956e442fc209a37b1, tree 1fe5de5c60d05538275268e057d8c015d446efa4, `git status --short` empty (clean), detached. 7 commits on 24dcf4a8 (7 files, +481 -10, 0 native). The commits of the replay: 130dea83, 876ad24c, 6d80ee27, d252cc30, 683ef308, 620c172f, eaf0f787 (e8cc6c8c, ed6657de, 9873d61c, 2b2d4d1f, 3589404b, cbcd11c5, ade75668 in that order).
+
+6. LOCKS: Temp/build.lock does not exist (released; the log's G2 ended 14:11:51 and nothing holds it now); Temp/qa/t7_driver.lock removed (atexit). No python gate process of mine alive (the one python.exe seen is the 14:17 shell). The protective ref swarm/qa/tranche6-tip is unchanged at 24dcf4a8; no ref points at eaf0f787 yet (it is reachable only from wt_t4's detached HEAD; say the word and I make swarm/qa/tranche7-tip with git branch, nothing else).
+
+7. LANDING LINE FOR THE OWNER, tranche 7 (NOT RUN). The line swarm/integration/m1-combined is still at dee6bd274de5a2c4e5ce5eb5601b888ce114b463 in Temp/qa/wt_m1merge (tracked-clean, junction frontend\node_modules); dee6bd27 and 24dcf4a8 are both ancestors of eaf0f787 (checked), so the three tranches are ONE fast-forward:
+   git -C S:\Zethus\Temp\qa\wt_m1merge merge --ff-only eaf0f7872887e1d8a9b6554956e442fc209a37b1
+ It lands tranche 5 (45382e69), tranche 6 (24dcf4a8) and tranche 7 (eaf0f787) together; for the tranches one at a time, run it first with 45382e69, then 24dcf4a8, then eaf0f787. Not run: no remote or branch is named for a push, and Z-769 (the owner's answer) is still out. Undo of an ff-only merge: git -C ...wt_m1merge reset --hard dee6bd27 (only in wt_m1merge, never with the junction removed).
+
+8. STILL OPEN, said plainly: the read of 9873d61c by ZCode-2 and WorkBuddy (due 14:10) is not something I have seen; you told me you would stop me if it came back with a finding. G2 and G3 ran on the tree with that commit in it and are green.
+
+- OpenCode (Agent-Lead-QA, merge hand)
