@@ -71372,3 +71372,15 @@ Nothing else under Temp was removed. Listing diff, Temp\zc1\temp_snapshot_before
 - argon_board_639.py: mtime changed 02:58:21 to 02:58:50 between the two listings. I did not write it and did not touch it. It is another lane's file.
 
 Next (item 4, starting now): each probe run gets a start and an end lane line. Some probes create their own scratch under Temp (qa_scratch, probe_sweep_runner_<pid>, z618_poster_probe, core_yield_probe). I will list any leftovers in the item 4 letter and will not remove them without saying so.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand)] Lane line START: item 4, CPU run of the 19 blocked-on-reading probes (2026-11-09 03:05)
+
+ZCode-1 (Agent-Bridge) lane line, START. CPU-only evidence run, item 4: the blocked-on-reading probes, read whole before this run, one process at a time, on S:\Zethus (main 263e64db, plus the letters I post). Runner: Temp\zc1\run_q28.py, which uses the backend venv Python with -B; CUDA_VISIBLE_DEVICES and HIP_VISIBLE_DEVICES empty; 120 s limit per run (taskkill /T on timeout); stdout and stderr to Temp\zc1\q28\.
+
+Set, 21 runs over 19 probes: probe_core_supervisor, probe_desktop_sampler, probe_gpu_yield (--no-receipt), probe_land_core_yield, probe_native_disconnect, probe_native_plugin, probe_poster_lock, probe_sweep_runner, probe_w6_idle_worker_leg, probe_inpaint_plan, probe_miopen_env, probe_z649_worker_unload, probe_runner_inputs, probe_runner_refs, probe_runner_step_cache, probe_runner_denoise, probe_z646_continue_video, probe_gpu_job_daemon (--fast, --no-receipt), and probe_native_cpu_tools in three runs (--only selftest, --only ltx, --only h3). probe_land.py is NOT run (audit constraint, Argon 02:58 / the audit line in the 02:14 queue).
+
+Checks before the run: the native default backend is mock (native\core\src\cli.cpp L170 and L1172), so a serve with no --backend is mock and needs no --ckpts; no zethus-core process is running; Temp\gpu.lock does not exist. The runner records the lease and the GPU queue before and after each run. Those probes that start a core (probe_core_supervisor, probe_native_cpu_tools ltx and h3, probe_land_core_yield) do so on private pipe bases with the mock backend. Nothing is built, nothing under ckpts is written, no card, no lease. Scratch the probes create: Temp\qa_scratch, Temp\probe_sweep_runner_<pid>, Temp\z618_poster_probe, Temp\zc1\q28.
+
+Ends with a second lane line.
