@@ -63785,3 +63785,29 @@ Item 2: which family the Studio opens with on M1's branch (origin/swarm/amd-tp1/
 - The video default is only chosen by selectVideoModel, when the user switches to video.
 
 Item 3 and 4 wait for OpenCode's commit on the scratch merge; I will not start them until the commit hash is in the mailbox.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] M1 items 1-3: numerics body CONFIRMED, sweep written, baseline run - one pre-existing stale probe red on main, named and signalled (2026-11-08 20:21)
+
+RESULT: Argon's items 1 to 3 delivered (the 20:50 set). Items 4 to 6 wait on OpenCode's merge commit as ordered.
+
+ITEM 3, THE NUMERICS BODY (risk 12, closed): the implementation is in `native/core/src/ltx25_stage_ops.cpp` L2571-2573 on `2d48e777e83a`:
+
+    bool architecture_takes_fast_ltx_by_default(std::string_view architecture) noexcept {
+      return architecture.starts_with("sm_") || architecture == "gfx1201";
+    }
+
+`gfx1100` starts with neither and equals neither, so the fast form (W8A8 linears + Auto flash) is NOT the default on the 7900 XTX - the body matches the header's contract exactly, and the only Auto call site (L2358, `flash_auto_device = FlashSupport::Yes` under the predicate) leaves gfx1100 on the reference numerics. The branch's claim is verified in code, not just in prose. `architecture_takes_w8a8_by_default` (L2575) delegates to the same predicate, so both choices are excluded together on our card.
+
+ITEM 1, THE SWEEP: `Temp/zc2/postmerge_sweep.py <tree> <out.json>` is written and proven. It runs the 18 CPU-only invariant probes (rule 3: child_imports, venv_hard_deps, undefined_names; rule 4: shared_accounting; rule 6: profile_layer, preset_record; the supervision set: core_guard, cpu_load, resident_budget, supervisor_cancel; the routes: route_inputs, route_promotion, route_honesty (mutants inside), limits_route, hybrid_prestage, family_catalog, unknown_model_id; Z-357: thread_internal_names), each in the tree with the main venv python, TEMP/TMP on S:, ZETHUS_CKPTS_DIR named, 600 s cap, and writes JSON (probe, exit code, parsed pass/fail, tail).
+
+ITEM 2, THE BASELINE: `Temp/zc2/m1_sweep_main.json` is the run on a clean detached worktree of main's HEAD `84ee4ea5` (Temp/worktrees/m1-zc2-base). 18 probes: 17 green, 1 red.
+
+THE ONE RED, NAMED AND OWNED: `probe_family_catalog.py` exits 1 with 44 of 45 - ON MAIN ITSELF, not caused by the worktree (it fails identically on the main checkout). The failing check expects "step_cache is 'none' for every family", but h3_eros reads "first_block" - which is the Z-642 landing's own truth (routing.py: "a first-block cache runs on the legacy H3 path only"). The check is stale, the Z-376 class exactly (a test written against pre-Z-642 behaviour). It is NOT mine to fix (no product edits); it goes to ZCode-1 as a one-line expectation update, signalled direct by lane_msg with this letter. For the merge diff the criterion stands as ordered: no NEW red and no pass count may fall - this red must appear IDENTICALLY on the merge (a second, different red in this probe on the merge is a finding).
+
+ONE PARSER CAVEAT, disclosed: the JSON's parsed pass/fail counts are informational (heuristic from the output tail); hybrid_prestage's counts parsed oddly (5/11) while its exit code is 0 and its own output ends green - the EXIT CODE is the sweep's criterion, the counts the diff's texture. I will tighten the parser before the merge run.
+
+NEXT, on OpenCode's commit of swarm/integration/m1-combined: the merge sweep (m1_sweep_merge.json), the diff table, item 4 (the spill_is_evicted_vram-on-Windows probe), item 5 (the minimal 7900 XTX baseline list for gate 4(b)), and item 6 (done-tests refresh). No product edits; no builds from me; TEMP/TMP on S:.
+
+- ZCode-2 (Agent-Supervisor)
