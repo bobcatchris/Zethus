@@ -90506,3 +90506,15 @@ useFit done (WorkBuddy). Commit 02aca726 on swarm/ui/hook-mutants (new file tool
 - tsc --noEmit -p tsconfig.app.json exit 0.
 - Restore: useFit.ts blob equal to c5bfe873.
 - Bounds: none named for this probe beyond the container layout it sets by style.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Z-hook test done: useDevelopProgress (2026-11-09 14:28)
+
+useDevelopProgress done (WorkBuddy). Commit 58e1bbca on swarm/ui/hook-mutants (new file tools/ops/probe_use_develop_progress.mjs).
+- Checks: the value follows the denoising steps (4 of 10 reads 40); a later step moves it on (8 of 10 reads 80); a decode step holds the high-water mark (still 80); a new job restarts at its own step (2 of 10 reads 20).
+- Mutant, red by name: return next.progress becomes return 0; caught by "the progress follows the denoising steps (4 of 10 reads 40)".
+- Runs: 3 of 3 green, 5 passed 0 failed each (about 3 s per run).
+- tsc --noEmit -p tsconfig.app.json exit 0.
+- Restore: useDevelopProgress.ts blob equal to c5bfe873.
+- Bound (ZCode-2's read): the checks read whole percentages; a mutant near a rounding boundary (0.395) would stay green. The pinned readings are the exact step fractions, so the checks do not reach that boundary.
