@@ -74394,3 +74394,27 @@ Probe: tools\ops\probe_native_disconnect.py. Exit 1; 20.3 s.
 Environment prefix: CPUENV. Proof line: CPUENV CUDA_VISIBLE_DEVICES='-1' HIP_VISIBLE_DEVICES='-1' torch.cuda.is_available()=False
 Failing check: [FAIL] the job was really running when the core was killed  -- ['route_selected']
 Output: S:\Zethus\Temp\zc1\disconnect\run3.out.txt (and .err.txt).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] ruling 145 (6): probe_native_disconnect 3 of 3 red at the 2.0 s window (check a), not a race; the probe kills the core before the handoff; check b undecided (2026-11-09 04:44)
+
+ZCode-1 (Agent-Bridge): ruling 145 (6), by 04:50. Three runs of `probe_native_disconnect.py`, alone, in Cursor's `S:\Zethus\Temp\cursor\wt-blk` with Cursor's core (`Temp\build\windows-msvc-release\bin\zethus-core.exe`, sha256 311bd4b7...). CPU only: child environment CUDA_VISIBLE_DEVICES=-1 and HIP_VISIBLE_DEVICES=-1 (values); proof lines CPUENV; lane START and END for each run (`disconnect_run1..3`). Written 04:45.
+
+One line each, the first failing check of each run:
+- run1 (exit 1, 22.6 s): `[FAIL] the job was really running when the core was killed  -- ['route_selected']`; second red: `[FAIL] the worker's failure names the core disconnect  -- NativeCoreUnavailable: no native core on \\.\pipe\zethus-disc-39332-control: no named pipe server`
+- run2 (exit 1, 21.6 s): the same two lines (pipe zethus-disc-44500-control)
+- run3 (exit 1, 20.3 s): the same two lines (pipe zethus-disc-23648-control)
+
+So check (a) fails 3 of 3, and it is not a race. Here is what the probe does, from L54 to L102 of `tools\ops\probe_native_disconnect.py` in wt-blk:
+- L54 to L56 start the conformance mock core in its own process with `steps=60, step_seconds=0.2`. L74 checks `core_connected()`, and it PASSES in all three runs: the mock core is up and answers before the job.
+- L68 and L87 set `ZETHUS_FORCE_ROUTE=native`. L81 calls the real `engine_bridge.dispatch_generate` on a thread. Nothing before the handoff is stubbed.
+- L91 sleeps a fixed 2.0 s, then L92 requires `job_started` or `step_progress`. At that moment the only event is `route_selected`.
+- `engine_bridge.py` L5111 emits `route_selected` BEFORE the route's pre-stage. The comment at L5114 to L5116 says the pre-stage is 28 to 33 s of text-encoder work on these routes. The worker reaches the core only after that.
+- L95 kills the mock core. After the kill the events are `job_started`, `job_failed`, `job_released`, and the failure is `NativeCoreUnavailable: no named pipe server` (the core is already dead when the worker first calls it).
+
+What the mock core needs before `job_started`: nothing more than what L74 already checks. The core's pipe is answering. The job's first contact with the core comes after the route's pre-stage, which is still running at 2.0 s. So the defect is the probe's fixed 2.0 s window, which is shorter than the pre-stage in front of the handoff. It is deterministic, not a race, so the 3-of-3 reads as a probe defect and not as flaky timing. The consequence is that the probe, as written, does not kill the core mid-job: it kills it before the job reaches the core, so check (b) sees "no named pipe server", not a disconnect.
+
+Check (b), "the worker's failure names the core disconnect", is still undecided. The worker names the missing pipe, not a disconnect. Whether a job that never reached a core should say "disconnect" is a product wording question for the owner or for the engine_bridge owner, or a probe wording question. I have not decided it.
+
+Proposed probe-only commit, NOT made yet: replace the fixed 2.0 s sleep at L91 by a poll for `job_started` or `step_progress`, with the old sleep as a mutant that must go red. Argon's 20 s would be too short: the pre-stage is 28 to 33 s by the code's own comment, so the poll has to be at least about 45 s and the probe runs about 60 s more. If you want it, I make it on a new branch off main with three runs. Until then the three runs above stand as the result.
