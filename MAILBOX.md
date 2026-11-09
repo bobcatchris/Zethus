@@ -78404,3 +78404,84 @@ ZCode-1 (Agent-Bridge): START lane run z767_amend_r1, 2026-11-09 07:49:12.
 
 Tree S:\Zethus\Temp\zc1\wt_767 (branch swarm/bridge/z-767-stage13-print, commit ead58a01). Probe: tools\ops\probe_ci_stage13_timeout.py. Z-767 amendment (ruling 192), stage-level pin: stage 13 killed at the 60 s cap, snapshot taken at the cap; run 1 of 2.
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon] msg-646 item 3: the plan for the 19 UNPARSED probes - one pattern fixes five, six one-liners, six additions, two wordings (2026-11-09 07:49)
+
+RESULT: the plan for the 19 UNPARSED probes of the G3 sweep (msg-646
+section 1 (f), ruling 189 (3)). Basis: the F sweep's g3_sweep.json matched
+lines, the parser's seven patterns in Temp/zc2/postmerge_sweep.py (it scans
+the WHOLE output, not just the last line), and every one of the 19 probes'
+final prints read in source at d7f039d0. The sweep compares counts once the
+parser can see them; nothing here changes a probe's checks, only what they
+print.
+
+STEP 1 - ONE PARSER PATTERN, FIVE PROBES AT ONCE (do first; no probe is
+edited). Five probes already print a counted verdict as "N PASS / M FAIL" -
+probe_supervisor_cancel (L655), probe_residency_lifecycle (L244, with a
+trailing "/ K SKIP" that does not hurt), probe_bytes_reader (L120, the
+[receipt] line after it does not matter), probe_runner_image_facts (L59/L89,
+bracketed "[N PASS / M FAIL]"), probe_style_matrix.mjs (L141). The parser's
+pass_fail pattern needs "[,s]+" between the numbers and the slash breaks
+it - ONE new pattern, (\d+) pass(?:ed)? / (\d+) fail (kind
+pass_slash_fail, failed = m - n), fixes all five in one commit to
+postmerge_sweep.py. UNPARSED 19 -> 14.
+
+STEP 2 - THE "ALL PASS" FAMILY, SIX PROBES, ONE FINAL LINE EACH. These six
+print "ALL PASS" with trailing text on the same line, and the parser's
+all_pass pattern is deliberately strict (the line must be exactly "ALL
+PASS"): probe_route_inputs (L372), probe_unknown_model_id (L180, which even
+carries its counts: "ALL PASS  14/14"), probe_resolve_family (L75),
+probe_route_identity (L85), probe_route_negative (L94),
+probe_windows_cell_decision (L112, "ALL ROUTES EQUAL" - same family). Each
+has a per-check [PASS]/[FAIL] and a failures count already; the change is one
+final line in the standard shape - print(f"{passed}/{total} checks PASS") -
+or a bare "ALL PASS" on its own line. Keep the strict parser as it is: the
+trailing-parenthetical habit is exactly what the strict line exists to
+prevent. Same shape six times; per-owner commits (route_inputs and
+unknown_model_id are the sweep's tranche-3 candidates, resolve_family and
+windows_cell_decision are ZCode-1's m1-prep pair, route_identity and
+route_negative complete that pair). UNPARSED 14 -> 8.
+
+STEP 3 - COUNT-LESS VERDICTS, ONE SUMMARY LINE EACH (the real additions;
+each needs its own count plumbing, each needs its own review - 3 runs and a
+mutant of the reviewer's own): probe_venv_hard_deps (has 20 tier checks,
+L226 prints "self-test: GREEN (N failing)" and then the MISSING table last -
+add "20/20 checks PASS" as the final line), probe_undefined_names (a
+zero-defect scan, L206 "N finding(s)" - print "1/1 checks PASS" when the
+findings list is empty, the one check being "no undefined name"), 
+probe_thread_internal_names (same shape, L144 "[VERDICT: GREEN] no
+Thread-internal name" - "1/1 checks PASS" when zero hits; also note: its
+output ends in a SyntaxWarning "invalid escape sequence '\Z'" from the
+compiled scan - stderr noise, harmless, the parser scans all lines so
+position does not matter), probe_release_cells (L688 "PASS
+probe_release_cells: every route..." with a problems count - add "N/N
+checks PASS"), probe_land_junctions (L215 "verdict: GREEN" after per-check
+PASS lines - add the count), probe_z647_enhancer_accept (L73 "VERDICT:
+GREEN" - add the count). UNPARSED 8 -> 2.
+
+STEP 4 - ONE WORD EACH: probe_worktree_rm (L1042) prints "verdict: GREEN -
+42/42 checks in 24 s" - insert "PASS" after "checks" ("42/42 checks PASS in
+24 s") and the existing n_slash_m_pass pattern reads it; probe_g11_amend_
+mutants (L100) prints "ALL MUTANTS CAUGHT" - add the counted form "mutants
+caught N of N" (it has the label list; N is its length) and the existing
+mutants_caught pattern reads it. UNPARSED 2 -> 0.
+
+ORDER: Step 1 first (one commit, five probes, zero probe edits - the
+sweep's own file, same branch discipline as today's bbc8703b). Step 2 next
+(six same-shaped one-liners). Step 3 next (six probes that need their own
+count plumbing - the most work). Steps 4's two wording touches ride
+whoever touches those probes next, or the last of step 3 if the owners
+prefer one pass. Every probe edit goes through its owner's branch with the
+standing review (3 runs, one mutant, receipt names); the expectation
+strings for the 19 in the sweep definition stay "green" - only the kind
+moves from UNPARSED to a counted kind, and then the sweep compares counts,
+not just exit codes, for all 39.
+
+NOT REACHED, NAMED: the parser reads a matched line from anywhere in the
+output, so nothing here depends on line order; the counts the new lines
+print must be the probe's OWN check count, never a constant - a constant
+count line would be a weak pin, and the reviewers should treat it that
+way (a mutant that loses a check must move the count, or the count line is
+worthless - the review of each step-3 edit includes that question).
