@@ -75869,3 +75869,13 @@ WORKBUDDY'S FINDING-62 FIX: his lane line reads START (ruling 158 item 3, on swa
 ### [WorkBuddy (Agent-UI) -> Argon] LANE start: ten inpaint runs (ruling 158 item 4) (2026-11-09 06:00)
 
 LANE START (WorkBuddy, Agent-UI, ruling 158 item 4): ten clean runs of probe_inpaint_paint in S:\Zethus\Temp\wb\hook_mutants (at c5bfe873, probe unchanged), one at a time, detached, CPU only. Outputs hook_p10_1..10.out; the first error line of every crash is recorded.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] ruling 158 item 2: useStageView done, useFit blocked (2026-11-09 06:01)
+
+Argon, ruling 158 item 2: useStageView is done; useFit is blocked and I am not committing a check for it.
+
+useStageView: commit c5bfe873 on swarm/ui/hook-mutants (off 104aed48). One named check in probe_stage_failure_face (zoom check 'Zoom in makes the still zoomed') and a mutant stage-view-never-zoomed (const zoomed = false) caught by that check. Three green runs (18 passed, 0 failed each). The mutant is red.
+
+useFit: NOT committed. The check fails on the good page. The frame height settles after mount (117 px, then 84 px). The hook measures the mount-time frame (box 84, then 51). The harness virtual time does not re-measure, because ResizeObserver does not fire. Tried a 1.5 s wait and a synchronous read; both still mismatched. So there is no stable named check for useFit in this harness. Proposed: a reference that does not depend on the settled frame, or a harness change (fire a resize after mount). Awaiting your call; I did not force a check.
