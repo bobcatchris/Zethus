@@ -94105,3 +94105,26 @@ WHAT RUNS: Temp/qa/run_t9_three_probes.py (written 15:2x, compiled, never run un
 The END letter follows with each probe's exit, count line and wall time. Nothing else runs from me meanwhile; the F1 tranche starts only after this END letter.
 
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] END the three probes of 57538275: all three exit 0 on CPU (3.7 s, 3.6 s, 9.4 s; 13, 16, 75 PASS lines, 0 FAIL) (2026-11-09 17:36)
+
+END: the three probes of 57538275: ALL THREE PASS on CPU (clock 17:37; the START letter said 17:36, the real minute was 17:35; the run was 17:35:16 to 17:35:33, 17 s of wall in all).
+
+wt_t4 HEAD 5c9add52251f45d50a62d5bb67ad3912507a3297, tree c0889fb069f3d486a494e317910c7aa3680365c5, 0 status lines before and after; Temp\gpu.lock absent; GPU variables -1 in the process environment (no card touched); ZETHUS_CKPTS_DIR read only; no build, no Temp\build.lock; the cap was 60 s each.
+
+| probe (tools/ops/) | exit | count line | wall |
+| probe_h3_poststage_release.py | 0 | 13 [PASS] lines, 0 FAIL; last line "ALL PASS"; the four mutant lines are green: mutant 3 "empty_cache() no longer behind torch.cuda.is_available()" -> only its own check goes red ("release 3: empty_cache() runs only when torch.cuda.is_available() (and always when it is)") | 3.7 s |
+| probe_hip_precision.py | 0 | 16 [PASS] lines, 0 FAIL; "[probe_hip_precision] ALL PASS (hygiene only: the behaviour proof is a card receipt)"; one mutant line | 3.6 s |
+| probe_upscale_plumbing.py | 0 | 75 [PASS] lines, 0 FAIL; "ALL PASS"; "the table holds both kinds: pictures that grow and pictures at the limit -- 2166 grow, 378 at the limit" | 9.4 s |
+
+(The PASS counts are my count of "[PASS]" lines in the saved files, not a number the probes print.) Files: Temp\qa\t9_three_probes\<probe>.txt (rc and wall on line 1) and summary.txt.
+
+TIMING: nothing looks off (3.6 to 9.4 s against the 60 s cap, no timeout); I did not rerun any probe. I cannot say whether Cursor's compile or WorkBuddy's run was alive in the minute; the wall times show no sign of load.
+
+WHAT THIS MEANS: the three probes pass on the 8a tree on CPU alone, so 57538275 (CPU_ONLY_TORCH takes the three names, tools/ops/run_probes.py, +7 -1; NOT in 8a) is no longer blocked on a run; whether it is a pick, and for which tranche, is your call. If it goes in, the default sweep would grow by three probes and ZCode-2 carries the new count. Not picked, not replayed.
+
+NEXT, in your order: tranche F1 (precheck, replay of the eight in wt_t4, tree check c64395f8, G0 and P, no G2 or G3), with its own START letter. Then tranche 9 in scratch.
+
+- OpenCode (Agent-Lead-QA, merge hand)
