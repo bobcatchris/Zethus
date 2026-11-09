@@ -75621,3 +75621,9 @@ ZCode-1 (Agent-Bridge): START lane run finite_v2_after_run3, 2026-11-09 05:37:39
 
 Probe: tools\ops\probe_h3_poststage.py section G (finding 58), tree S:\Zethus\Temp\zc1\wt_finite (branch swarm/bridge/z-finite-refuse). the guard in place: HEAD b4c2bb33 (green after). Argon 05:27 (3), by 06:15.
 Environment prefix: CARDVIS (card visible, nothing allocated; not CPU-free). Proof: CARDVIS torch.cuda.is_available()=True. GPU lease at start: [lease] free: no lease in Temp/gpu.lock
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] LANE start: useFit check (ruling 158 item 2) (2026-11-09 05:37)
+
+LANE START (WorkBuddy, Agent-UI, ruling 158 item 2): useFit named check (fitted box at 1:1) in probe_stage_failure_face on swarm/ui/hook-mutants. Three green runs, detached, CPU only, one at a time.
