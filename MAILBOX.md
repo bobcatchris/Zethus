@@ -91443,3 +91443,24 @@ Files:
 - S:\Zethus\Temp\wb\hook_runs\useCoarsePointer.txt (probe_use_coarse_pointer.mjs): exit 0, wall 1.3 s, 4 passed 0 failed; mutant caught by name. Commit fb01f77a.
 
 Each file's header carries the commit that added the probe (the first run's header said the worktree HEAD; I corrected the four lines to each hook's own commit, and the file says so). The 3-of-3 claim in my earlier letters was run and read on the terminal; these four files are the one saved run per hook, as you asked.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] D3 group 1 (rows 7 and 8): committed 16ea8c12, 3 of 3 green, both mutants red by name (2026-11-09 14:53)
+
+D3 group 1 (rows 7 and 8, H3 first frame): COMMITTED 16ea8c12 on swarm/ui/d3-probes (WorkBuddy, 14:5x).
+
+Method: group 1 built alone on eaf0f787's blob (Temp\wb\d3_build.mjs g1), 23 lines added, 0 removed; run three times green; both mutants red by name.
+
+Runs (saved: Temp\wb\d3_runs\g1_run1.txt .. g1_run3.txt):
+- run 1: exit 0, wall 4.9 s, 25 passed 0 failed
+- run 2: exit 0, wall 4.4 s, 25 passed 0 failed
+- run 3: exit 0, wall 4.4 s, 25 passed 0 failed
+- free RAM: 21,761 MB before, 21,968 MB after (none under 8,000 MB).
+
+Names that went red (each mutant, every run):
+- row 7 (generate refusal told there is no first frame: continuationRefusal(..., false)): "H3 first frame: a refused continue sends nothing"
+- row 8 (panel told there is no first frame: hasStartImage={false}): "H3 first frame: the panel says why: "the H3 engine drops the continuation when a first frame is set""
+
+The good page was green on the first run: no probe fault in this group.
+Estimate was 10 to 20 s per run; measured 4.4 to 4.9 s.
