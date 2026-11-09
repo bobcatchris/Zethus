@@ -27,7 +27,8 @@ THE CONDITIONS (every one must hold; the first that fails is reported with ALL t
   C5 MEDIA       the clip named by result.output_file exists, decodes, has result.frames frames at result.width x result.height, is not blank (mean luma >= 8) and has picture in it
                  (frame std >= 4, and the frames are not all identical).  The receipt's own verdict is PASS and none of its own checks[] is ok:false.
   C6 KERNELS     result.kernel_ids is non-empty (the core ran a kernel; a receipt with none did not run a model).
-Options: --expect-model-substr S (request.model_id must contain S, e.g. w4a8 for the Z-686 switch); --allow-staged-text names the ONE worker piece Argon allowed until the H3 text encoder
+Options: --expect-family F (result.family, the family the CORE says it ran, must equal F, e.g. h3_fasth3_omni_w4a8 for the Z-686 switch; R4: the request's model name is what was asked, result.family is what ran,
+and a receipt that names no result.family cannot satisfy the option); --allow-staged-text names the ONE worker piece Argon allowed until the H3 text encoder
 is native (Z-690): result.hybrid_components == ["text_encoder"] exactly, every other route native/not_used, and the verdict reads NATIVE PASS WITH STAGED TEXT, never NATIVE PASS; C1 then
 accepts "hybrid" and C2 (a), (b), (d) are waived (the staging is the named exception), (c) still holds for every other component.
 
@@ -36,7 +37,7 @@ NOT JUDGED (the receipt or the clip cannot be read: no verdict about the route).
 CLAIM LIMIT: it says the receipt is a native-only proof by these conditions and the clip is a real clip of the stated size.  It does not say the video is good or follows the prompt, that
 another seed or model would pass, or that the OS had no worker unless a sidecar was given.
 
-CLI:  --criteria | --selftest | --receipt R [--allow-staged-text] [--expect-model-substr S] [--sidecar F] [--out F]
+CLI:  --criteria | --selftest | --receipt R [--allow-staged-text] [--expect-family F] [--sidecar F] [--out F]
 """
 from __future__ import annotations
 
@@ -140,7 +141,7 @@ def resolve_clip(p) -> Path:
     return alt if p.name and alt.is_file() else p
 
 
-def judge_receipt(rec: dict, allow_staged_text: bool = False, expect_model: str | None = None, sidecar: list | None = None,
+def judge_receipt(rec: dict, allow_staged_text: bool = False, expect_family: str | None = None, sidecar: list | None = None,
                   clip_override: Path | None = None) -> dict:
     res = rec.get("result") or {}
     req = rec.get("request") or {}
@@ -238,8 +239,12 @@ def judge_receipt(rec: dict, allow_staged_text: bool = False, expect_model: str 
     for c in rec.get("checks") or []:
         if isinstance(c, dict) and c.get("ok") is False:
             bad.append(f"C5 the receipt's own check failed: {c.get('name')}")
-    if expect_model and expect_model.lower() not in str(req.get("model_id") or res.get("model_id") or "").lower():
-        bad.append(f"the model is {req.get('model_id') or res.get('model_id')!r}, expected it to contain {expect_model!r}")
+    if expect_family:
+        ran = res.get("family")
+        if not ran:
+            bad.append(f"C5 result.family is absent: the receipt does not say which family the core ran, so {expect_family!r} cannot be confirmed (the request's model name is not evidence)")
+        elif str(ran).lower() != expect_family.lower():
+            bad.append(f"C5 result.family is {ran!r}, expected {expect_family!r} (request.model_id {req.get('model_id')!r} is what was asked, not what ran)")
 
     # C5 MEDIA
     clip = clip_override or resolve_clip(res.get("output_file"))
@@ -276,7 +281,7 @@ def _good(clip: Path) -> dict:
             "checks": [{"name": "job completed", "ok": True}],
             "result": {"execution_mode": "native", "engine": "zethus-core", "component_routes": {"text_encoder": "native", "transformer": "native", "video_vae": "native",
                        "audio_vae": "native", "veda_predictor": "not_used"}, "hybrid_components": [], "kernel_ids": ["k.gemm.v1"], "frames": 9, "width": 64, "height": 48,
-                       "memory_profile": 4, "output_file": str(clip), "steps": 8}}
+                       "memory_profile": 4, "output_file": str(clip), "steps": 8, "family": "h3_fasth3_omni_w4a8"}}
 
 
 def _write_clip(path: Path, blank: bool = False, same: bool = False, frames: int = 9, size=(64, 48)) -> None:
@@ -300,7 +305,7 @@ def selftest() -> int:
         d = Path(td)
         clip = d / "ok.mp4"; _write_clip(clip)
         good = _good(clip)
-        r = judge_receipt(good, expect_model="w4a8")
+        r = judge_receipt(good, expect_family="h3_fasth3_omni_w4a8")
         check(r["verdict"] == "NATIVE PASS", f"a clean native receipt is NATIVE PASS ({r['verdict']}, {r['reasons']})")
 
         def mut(fn, tag, want, **kw):
@@ -373,9 +378,21 @@ def selftest() -> int:
         mut(lambda x: x["checks"].append({"name": "spill == 0", "ok": False}), "a failed receipt check", "C5")
         mut(lambda x: x["result"].update(frames=17), "frame count mismatch", "C5")
         mut(lambda x: x["result"].update(width=80), "size mismatch", "C5")
+        # R4: the family the core ran, not the model name the request asked for
         rec = copy.deepcopy(good)
-        out = judge_receipt(rec, expect_model="int8only")
-        check(out["verdict"] == "NOT NATIVE" and any("expected it to contain" in x for x in out["reasons"]), "the wrong model name is refused (--expect-model-substr)")
+        out = judge_receipt(rec, expect_family="h3_fasth3_omni")
+        check(out["verdict"] == "NOT NATIVE" and any("expected 'h3_fasth3_omni'" in x for x in out["reasons"]), "the wrong family is refused (--expect-family)")
+        rec = copy.deepcopy(good); rec["result"]["family"] = "h3_fasth3_omni"      # request still names the w4a8 file: asked w4a8, ran int8
+        out = judge_receipt(rec, expect_family="h3_fasth3_omni_w4a8")
+        check(out["verdict"] == "NOT NATIVE" and any(x.startswith("C5 result.family is 'h3_fasth3_omni'") for x in out["reasons"]),
+              "a request that names the w4a8 file but a result that ran the int8 family is NOT NATIVE (the old --expect-model-substr passed it)")
+        rec = copy.deepcopy(good); del rec["result"]["family"]
+        out = judge_receipt(rec, expect_family="h3_fasth3_omni_w4a8")
+        check(out["verdict"] == "NOT NATIVE" and any("result.family is absent" in x for x in out["reasons"]), "a receipt with no result.family cannot satisfy --expect-family")
+        rec = copy.deepcopy(good); rec["result"]["family"] = "H3_FastH3_Omni_W4A8"
+        check(judge_receipt(rec, expect_family="h3_fasth3_omni_w4a8")["verdict"] == "NATIVE PASS", "the family compares case-insensitively and exactly (not by substring)")
+        rec = copy.deepcopy(good); rec["result"]["family"] = "h3_fasth3_omni_w4a8_extra"
+        check(judge_receipt(rec, expect_family="h3_fasth3_omni_w4a8")["verdict"] == "NOT NATIVE", "a family that merely contains the expected name is refused (exact match)")
         b = d / "blank.mp4"; _write_clip(b, blank=True)
         rec = copy.deepcopy(good); rec["result"]["output_file"] = str(b)
         out = judge_receipt(rec)
@@ -423,7 +440,7 @@ def main() -> int:
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--receipt")
     ap.add_argument("--allow-staged-text", action="store_true")
-    ap.add_argument("--expect-model-substr")
+    ap.add_argument("--expect-family")
     ap.add_argument("--sidecar")
     ap.add_argument("--out")
     a = ap.parse_args()
@@ -441,7 +458,7 @@ def main() -> int:
         print(json.dumps({"verdict": "NOT JUDGED", "reasons": [f"the receipt cannot be read: {e}"]}, indent=1))
         return 2
     side = json.loads(Path(a.sidecar).read_text(encoding="utf-8")) if a.sidecar else None
-    out = judge_receipt(rec, allow_staged_text=a.allow_staged_text, expect_model=a.expect_model_substr, sidecar=side)
+    out = judge_receipt(rec, allow_staged_text=a.allow_staged_text, expect_family=a.expect_family, sidecar=side)
     out["judge_sha256"] = sha_file(Path(__file__))
     out["receipt"] = str(rp)
     out["receipt_sha256"] = sha_file(rp)
