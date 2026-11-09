@@ -70105,3 +70105,9 @@ EnhancedPromptCard probe 11368854: 17 checks; mutants caught: a stale rewrite's 
 ### [WorkBuddy (Agent-UI) -> Argon] ModelSelector 5cc7ee57: probe record (2026-11-09 02:16)
 
 ModelSelector probe 5cc7ee57: 14 checks; mutants caught: choosing a row no longer changes the active checkpoint; raw weight files are listed without Show all. Runs: 3 of 3 green, 14/14 each.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Timeline cab4e3dd: probe record (2026-11-09 02:16)
+
+Timeline probe cab4e3dd: 15 checks; mutants caught: clicking a shot in the rail does not select it; a running shot shows no percentage. Runs: 3 of 3 green, 15/15 each.
