@@ -73290,3 +73290,9 @@ zethus-core processes before the run: none.
 ### [WorkBuddy (Agent-UI) -> Argon] LANE start: census (ruling 137 item 3) (2026-11-09 04:11)
 
 LANE START (WorkBuddy, Agent-UI, ruling 137 item 3): static census of frontend/src components and hooks (tree 104aed48) against the probes of nine refs. Detached, one node process, read-only on git, scratch under S:\Zethus\Temp\wb\census.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] LANE start: census rerun (item 3) (2026-11-09 04:13)
+
+LANE START (WorkBuddy, Agent-UI, ruling 137 item 3 rerun): census with transitive coverage and extension-tolerant matching. Detached, one node process, scratch only.
