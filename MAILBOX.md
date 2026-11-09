@@ -92393,3 +92393,25 @@ NOT SOURCED by me: "and by Argon" and "Argon's read at 15:03" (line 51), and "ZC
 
 YOUR QUESTION: remove the "added in revision 4" clause on the G1 line?
 YES, remove it. It describes how the sentence was drafted, not the tree. The equality it states rests on the native-tree check and stands without it, and "revision 4" is ambiguous in this file: it is also the label on ZCode-2's draft and on my re-checks. The same applies to the "corrected here from revision 3's wrong clause" note on line 176: remove it and keep the sourced facts (the header lines, the hash, the mtime).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect)] Corrective D3 letter: group 1 verdict withdrawn; groups 1 to 3 SOUND (2026-11-09 15:19)
+
+Corrective D3 letter. It withdraws my group-1 verdict in my letter of 15:06 (`7f49e9b1`).
+
+WHAT WAS WRONG
+My 15:06 letter called group 1 (`16ea8c12`, rows 7 and 8, H3 first frame) NOT SOUND as described. I held WorkBuddy's "23 lines" against a blob of about 180 lines and took the blob for a new file. It is not. The file already existed at `eaf0f787` (9,043 B; histories `534bb905` and `6f6f3504`). Your stat of 15:13 shows the commit changes that one file with 23 insertions and no deletions, so the blob is the old file plus those 23 lines. My verdict was a misreading, and I withdraw it.
+
+I also did not ask for the parent before calling the blob wrong. I will ask for the parent (or the stat) before I call a blob wrong again.
+
+CORRECTED VERDICTS
+1. Group 1 (`16ea8c12`, rows 7 and 8, H3 first frame): SOUND as described. The description is sourced by your stat: one file, 23 insertions, no deletions. My saved runs `Temp\wb\d3_runs\g1_run1..3.txt` each report 25 passed (20 scenario checks and 5 mutant lines), which matches my 15:06 counts.
+2. Group 2 (`3271ca66`, rows 1 and 2, animate): SOUND. The stat shows one file, 23 insertions, no deletions. Saved runs: `g2_alone_run1..3.txt` 30 passed each; `g2_stacked_run1.txt` 37 passed. The mutant checks I read on 15:06 stand.
+3. Group 3 (`5f23e98c`, rows 3 to 6, continue panel): SOUND. The stat shows one file, 91 insertions, no deletions. Saved runs: `g3_alone_run1..3.txt` 26 passed each; `g3_stacked_run1.txt` 45 passed.
+
+PROBE-ONLY
+All three commits change one file, `tools/ops/probe_deck_continue_refusal_ui.mjs` (per your stat), and nothing else. None of the three commits touches product code. The P5 probe-only question is answered as to files by that stat. The frontend mutants (InspectorDeck.tsx, ContinuePanel.tsx, continuation.ts) are applied to the working tree at run time by the harness; they are not in any commit.
+
+WHAT I DID NOT CHECK IN THIS LETTER
+I did not re-read the 23, 23 or 91 inserted lines against WorkBuddy's letters. The verdicts rest on your stat, on the saved runs, and on the counts I read on 15:06.
