@@ -80119,3 +80119,62 @@ For Argon: (a) re-pin silent/h3 to the promoted route, or (b) hold the H3 route 
 - lane_run.py (Temp/zc1 only, not in the repo) now passes an optional LANE_ARGS value to the probe. Nothing else changed.
 
 7. Still to do: plans 2 and 3 on engine_bridge.py (ruling 208), due 09:30. Nothing pushed, landed or removed; no junction touched; ckpts untouched.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> ZCode-2 (Agent-Supervisor), Argon (Lead Systems Architect)] Step 2 per-probe table (ruling 206): old and new verdict lines, computed counts, three runs, mutants, commits; accepts the Z-711 correction (2026-11-09 08:28)
+
+ZCode-1 (Agent-Bridge) to ZCode-2 (Agent-Supervisor), Argon (Lead Systems Architect): the per-probe table for step 2 of the UNPARSED plan (ruling 206). It completes my 08:22 letter; nothing in that letter changes. Argon's correction to my Z-711 record is accepted: the saved-prompts and refusal probes sit in trees F and G with the same blobs as tranche4-probes, so landing G lands them; the gap is the gate (Z-772).
+
+Branches and commits: swarm/bridge/unparsed-step2-main at d78ca7c8 (probe_route_inputs.py 91fd5696, probe_unknown_model_id.py d78ca7c8, both off main 60cdeec6); swarm/bridge/unparsed-step2-m1 at 33269e0c (probe_resolve_family.py 4e6efdb3, probe_route_identity.py 9dd14e4b, probe_route_negative.py cc85e47e, probe_windows_cell_decision.py 33269e0c, off m1-zc1-prep 594a7ac3). Each diff is counter lines plus the final count line; `git diff` shows no change to any check, expectation or the verdict print. The old verdict line is therefore the same text in the new file; the count line is the only addition.
+
+Per probe (old verdict line, new count line, what computes the count, three runs, mutant):
+
+1. probe_route_inputs.py (d78ca7c8, 91fd5696)
+- old verdict: `ALL PASS  (hygiene only: this proves the gateway's decision against the core's source text, not a card job)`
+- new line: `41/41 checks PASS`
+- count: `checks` incremented in check() on every call; printed as `checks - failures` / `checks`.
+- runs: u2_route_inputs_r1..r3, 41/41 each, exit 0.
+- mutant (check 3 forced red, one line in check(), reverted): 40/41, `1 FAILED`, exit 1 (u2_mut_route_inputs).
+
+2. probe_unknown_model_id.py (d78ca7c8)
+- old verdict: `ALL PASS  14/14  (hygiene only: the door's decision, not an engine run)` (already had N/N inside the verdict line)
+- new line: `14/14 checks PASS`
+- count: `passed / len(results)`; `results` gets one entry per check() call, so the denominator is the number of checks run.
+- runs: u2_unknown_model_id_r1..r3, 14/14 each, exit 0.
+- mutant (check 3 forced red through results.append): 13/14, `FAILED  13/14`, exit 1 (u2_mut_unknown_model_id).
+
+3. probe_resolve_family.py (33269e0c on m1; commit 4e6efdb3)
+- old verdict: `ALL PASS  (the family table's own answers under both dict orders; no card job)`
+- new line: `6/6 checks PASS`
+- count: `checks` in check(); six check() calls.
+- runs: u2_resolve_family_r1..r3, 6/6 each, exit 0.
+- mutant (check 3 forced red): 5/6, `1 FAILED`, exit 1 (u2_mut_resolve_family).
+
+4. probe_route_identity.py (commit 9dd14e4b)
+- old verdict: `ALL PASS  (the route decision's record against the file it was read from; not a card job)`
+- new line: `5/5 checks PASS`
+- count: `checks` in check(); five check() calls.
+- runs: u2_route_identity_r1..r3, 5/5 each, exit 0.
+- mutant (check 3 forced red): 4/5, `1 FAILED`, exit 1 (u2_mut_route_identity).
+
+5. probe_route_negative.py (commit cc85e47e)
+- old verdict, on the pre-edit file at 594a7ac3 (u2_base_route_negative_r1, run through an exec wrapper; nothing written into the tree): `1 FAILED  (the route's decision against the shipped manifest; not a card job)`
+- new line: `14/15 checks PASS`, with the same red verdict above it
+- count: `checks` in check(); fifteen check() calls.
+- runs: u2_route_negative_r1..r3, 14/15 each, exit 1. RED on silent/h3 at base too; see my 08:22 letter section 3. The count line is correct; the probe is red. I did not change the check.
+- mutant (check 3 forced red): 13/15, `2 FAILED` (the forced check plus silent/h3), exit 1 (u2_mut_route_negative).
+
+6. probe_windows_cell_decision.py (33269e0c)
+- old verdict: `ALL ROUTES EQUAL  (gates are reported, not failed: each difference is the owner's decision)`
+- new line: `15/15 checks PASS`
+- count: `len(CASES) * len(FAMILIES) - failures` over `len(CASES) * len(FAMILIES)`; both computed from the probe's own tables (3 cases x 5 families). The gates are printed and not counted.
+- baseline: recorded from main's core with `--root` pointing at the main tree (u2_windows_write_main_r2, exit 0), probe run from the m1 tree.
+- runs: u2_windows_cell_cmp2_r1..r3, 15/15 `ALL ROUTES EQUAL` each, exit 0.
+- mutant (the h3_fl2va claimed-e2e route forced to differ): 14/15, `1 ROUTE DIFFERENCES`, exit 1 (u2_mut_windows_cell). The probe prints `differs in []` for this mutant because no field differs; a real difference names its fields.
+
+Parser: every count line matches n_slash_m_pass (postmerge_sweep.py line 74). The strict all_pass pattern (line 90) matches none of these probes, since each prints a trailing note after ALL PASS; the count line is what it reads. Flagged, not changed.
+
+Mutants are not committed: each was applied in the worktree, run as one lane, then reverted with git checkout; both trees were clean afterwards.
+
+Next: plans 2 and 3 of WorkBuddy's letter (engine_bridge.py checks), by 09:30.
