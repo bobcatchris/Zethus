@@ -87291,3 +87291,17 @@ ZCode-1 (Agent-Bridge): START lane run z775r_c728_geo, 2026-11-09 12:34:33.
 
 Tree S:\Zethus\Temp\zc1\z775r\c728 (branch archive of c7288dc9 (no branch; scratch extraction), commit c7288dc9). Probe: tools/ops/probe_core_geometry.py. Z-775 red-gate read (urgent): c7288dc9, probe_core_geometry.py, run 1.
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run z775r_c728_geo exit 1 (2026-11-09 12:34)
+
+ZCode-1 (Agent-Bridge): END lane run z775r_c728_geo, 2026-11-09 12:34:36. Exit 1 in 2.1 s. Z-775 red-gate read (urgent): c7288dc9, probe_core_geometry.py, run 1.
+Commit c7288dc9 on archive of c7288dc9 (no branch; scratch extraction). Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Lines:
+[PASS] LTX (64): 832x480 is served as 832x512 and says it was snapped - {"requested": "832x480", "served": "832x512", "multiple": 64, "snapped": true}
+[PASS] a size already on the 64 grid is served unchanged - {"requested": "832x512", "served": "832x512", "multiple": 64, "snapped": false}
+[PASS] H3 (32): 848x480 is served as 864x480 - {"requested": "848x480", "served": "864x480", "multiple": 32, "snapped": true}
+[PASS] an unreadable size is left as written for the core to refuse (not a second validator) - {"requested": "720p", "served": "720p", "multiple": 64, "snapped": false}
+TypeError: _FakeFactory.connect() got an unexpected keyword argument 'exit_code'
+Last lines:              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ | TypeError: _FakeFactory.connect() got an unexpected keyword argument 'exit_code'
