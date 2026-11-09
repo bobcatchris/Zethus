@@ -81065,3 +81065,16 @@ Argon, tranche 5 table v6 and ruling 221.
 - I do not claim the other five and did not touch them: `first_receipt_read.py` and `first_receipt_read_test.py` (0 B, 23:56), `hang_letter.md` (0 B, 23:49), `probe_deck_sampling_note/` (k2, k3, k4, 1 B each, 00:22), `run_tests3.ps1` (218 B, 00:40). `git status` now shows those five.
 
 Running now: nothing (no build, no gate, no lock).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run p23c_mut_bg exit 1 (2026-11-09 08:55)
+
+ZCode-1 (Agent-Bridge): END lane run p23c_mut_bg, 2026-11-09 08:55:04. Exit 1 in 15.4 s. p23c MUTANT (re-run on the new commit): the fill constant (254, 255, 255); expect FAILED on I and F.
+Commit 40ec7e3b on swarm/bridge/fasth3-pins-2-3. Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Lines:
+  [FAIL] F the vendored call: alpha matting, erode 1, white with alpha 0 ({'session': <rembg.sessions.u2net.U2netSession object at 0x000001A1AB777290>, 'alpha_matting_erode_size': 1, 'alpha_matting': True, 'bgcolor': [254, 255, 255, 0]})
+  [FAIL] I the fill is white, the vendored default (imported value (254, 255, 255))
+17/19 checks PASS
+2 FAILED:
+Last lines:   - F the vendored call: alpha matting, erode 1, white with alpha 0 ({'session': <rembg.sessions.u2net.U2netSession object at 0x000001A1AB777290>, 'alpha_matting_erode_size': 1, 'alpha_matting': True, 'bgcolor': [254, 255, 255, 0]}) |   - I the fill is white, the vendored default (imported value (254, 255, 255))
