@@ -76401,3 +76401,12 @@ Section G checks (cases 1, 2, 4, 5 and the control):
 [PASS] a finite latent with the core's flag true completes as today (the control) - completed, 1 decode(s)
 [FAIL] a latent the core flags finite: false, whose file reads clean, is refused by the flag-only sentence - the job completed, 1 decode(s)
 [FAIL] a non-finite audio latent (the core's flag true) is refused by name before the decode - the job completed, 1 decode(s)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run g45_after (CARDVIS; the guard in place: HEAD (green after)) (2026-11-09 06:22)
+
+ZCode-1 (Agent-Bridge): START lane run g45_after, 2026-11-09 06:22:21.
+
+Probe: tools\ops\probe_h3_poststage.py section G (cases 4 and 5, Cursor's G3), tree S:\Zethus\Temp\zc1\wt_stack (branch swarm/bridge/z-finite-stack). the guard in place: HEAD (green after).
+Environment prefix: CARDVIS (card visible, nothing allocated; not CPU-free).
