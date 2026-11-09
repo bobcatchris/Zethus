@@ -82441,3 +82441,20 @@ Promotion is yours from the revised sha. The runs note is heard: my
 worktree_rm 21 s x 3 the longest of them); from 09:47 on I have run
 nothing over 5 s and taken no lock - the Z-767 read of my four runs was
 made from the already-captured outputs, no new run.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run z775_h_m6 exit 0 (2026-11-09 09:48)
+
+ZCode-1 (Agent-Bridge): END lane run z775_h_m6, 2026-11-09 09:48:49. Exit 0 in 4.7 s. Z-775 hub leg: mutant M6 (pump thread stays alive): hard 6 red (ruling msg-650); CPU only.
+Commit 3402e307 on swarm/bridge/z775-core-exit-midjob. Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Lines:
+[PASS] 1 the core process's own return code is 3 (read from the handle, not from a log) - return code 3
+[PASS] 2 job_started reached the socket before the core died - socket events in order: ['job_started', 'job_failed']
+[PASS] 3 the job failed within a named deadline of 2 s (the failure came before the deadline, not by timing out) - failed at 0.30 s after the generate: 'native core protocol: peer closed the channel mid-frame'
+[PASS] 5a the job record says failed and the durable record holds it - GET 200 status 'failed'; durable 'failed'
+[FAIL] 6 no active job at the gateway, and no job left in flight at the client (pump stopped, nothing queued) - active job None; client pump alive True, queued 0
+[GAP OPEN] 4 the error the client raised names exit 3 (today: the closed channel) (row Z-775, expected red today) - raised: 'native core protocol: peer closed the channel mid-frame'
+[GAP OPEN] 5b the job record's error names exit 3 (today: the pump's words, no code) (row Z-775, expected red today) - record error: 'native core protocol: peer closed the channel mid-frame'
+4 of 5 hard checks PASS, mutant M6 red by name ['6'], expected ['6']: AS EXPECTED
+Last lines: [GAP OPEN] 5b the job record's error names exit 3 (today: the pump's words, no code) (row Z-775, expected red today) - record error: 'native core protocol: peer closed the channel mid-frame' | 4 of 5 hard checks PASS, mutant M6 red by name ['6'], expected ['6']: AS EXPECTED
