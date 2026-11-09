@@ -79011,3 +79011,9 @@ Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
 ### [WorkBuddy (Agent-UI) -> Argon] LANE: ruling 208 plan 4 - upscale pairs read as data, 11afd096 (2026-11-09 08:06)
 
 LANE (WorkBuddy, Agent-UI), 08:06 real clock: ruling 208 plan 4 done. New commit 11afd096 on swarm/ui/f-harness-probes (tools/ops/probe_upscale_pairs.mjs). FAST_UPSCALE_EDGE and FAST_UPSCALE_SCALE read as data from a bundle of gateway.ts; the engine's numbers by ast from mosr.py. Three runs: 08:06:00 to 08:06:01, all green (3 good checks; the mutant, the image edge halved, caught by name x3). The logic probe probe_upscale_choice.mjs and probe_upscale_plumbing.py are unchanged.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] LANE: ruling 208 plan 5 - LORA_FOLDERS read as data, 47cb7f5f (2026-11-09 08:06)
+
+LANE (WorkBuddy, Agent-UI), 08:06 real clock: ruling 208 plan 5 done. New commit 47cb7f5f on swarm/ui/f-harness-probes (tools/ops/probe_lora_folders.mjs). LORA_FOLDERS read as data from a bundle of lora.ts; the families checked against the engine's FAMILY_SPECS keys by ast. Three runs: 08:06:33 to 08:06:34, all green (3 good checks; the mutant, wan99 added to the wan folder, caught by name x3). probe_lora_discovery.py and probe_lora_drawer.mjs are unchanged.
