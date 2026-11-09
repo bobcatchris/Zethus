@@ -81760,3 +81760,24 @@ ZCode-1 (Agent-Bridge): START lane run z773_load_fix_r1, 2026-11-09 09:31:34.
 
 Tree S:\Zethus\Temp\zc1\wt_767 (branch swarm/bridge/z-767-stage13-print, commit cd363f65). Probe: tools/ops/probe_ci_stage13_timeout.py. Z-773 loaded run 1 of 3, FIXED tip cd363f65 (ruling msg-650): baseline pass 4.5 s before the snapshot, lead 0.25 s; the stage probe beside the burner. Load: 16 busy python processes (`while True: pass`, one per logical core) started 09:31:29 and stopped at the end of this run by z773_loaded.py.
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run z773_load_fix_r1 exit 0 (2026-11-09 09:33)
+
+ZCode-1 (Agent-Bridge): END lane run z773_load_fix_r1, 2026-11-09 09:33:41. Exit 0 in 122.2 s. Z-773 loaded run 1 of 3, FIXED tip cd363f65 (ruling msg-650): baseline pass 4.5 s before the snapshot, lead 0.25 s; the stage probe beside the burner. Load: 16 busy python processes (`while True: pass`, one per logical core) started 09:31:29 and stopped at the end of this run by z773_loaded.py.
+Commit cd363f65 on swarm/bridge/z-767-stage13-print. Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Lines:
+[timing] base run: snapshot taken at the cap, while run was still blocked, elapsed 59.77 s; start offset from the cap -0.235 s, took 0.985 s, poller samples 113 (longest gap 2.328 s), baseline pass offset from the cap -4.735 s, took 2.219 s
+[PASS] cap unchanged: the stage asks for 60 s and logs the kill - timeouts asked [60]
+[PASS] both lines the probe had written appear in the log
+[PASS] the snapshot is taken at the cap, while run is still blocked (elapsed 59 s to 60 s, not after the kill) - elapsed 59.77
+[PASS] the probe's own process is named by pid and alive at the cap - stand-in pid 15164
+[PASS] the machine line gives CPU percent, free memory, and bytes read and written
+[PASS] the busiest lists hold one to five rows each (by CPU and by disk I/O) - rows: cpu 5, io 5
+[PASS] every recorded process is listed alive or gone: the stand-in alive, the child gone - stand-in alive, child gone
+[PASS] the snapshot line carries its own timing: start offset from the cap, duration, poller samples, longest gap, baseline pass
+[PASS] the stage's verdict stays False (a killed probe is a failed stage) - returned False
+[PASS] mutant: the snapshot print dropped -> the five snapshot checks go red by name - red: ['the snapshot is taken at the cap, while run is still blocked (elapsed 59 s to 60 s, not after the kill)', "the probe's own process is named by pid and alive at the cap", 'the machine line gives CPU percent,
+0 failures
+Last lines: [PASS] mutant: the snapshot print dropped -> the five snapshot checks go red by name - red: ['the snapshot is taken at the cap, while run is still blocked (elapsed 59 s to 60 s, not after the kill)', "the probe's own process is named by pid and alive at the cap", 'the machine line gives CPU percent, | 0 failures
