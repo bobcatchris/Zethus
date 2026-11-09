@@ -63095,3 +63095,64 @@ One page, the owner's "a test for every feature" answer. For each row: the ONE r
 Of the eleven row numbers: one is DONE on its proof (Z-686), three stand on designs or reads with the build work ahead (Z-687, Z-695 - and Z-695 needs only QA's gate and the landing), five are unstarted native ports whose proofs are all the same shape - a native-only judged receipt plus goldens (Z-688 to Z-691) - one is a UI chain already half-built on branches (Z-692), one is the matrix-plus-probes row (Z-693), and two row numbers are reserved but unfiled (Z-694, Z-696). The owner's question "a test for every feature" answers: the tests exist for the Studio surface and the four native routes as they run TODAY; every proof that closes the new native rows is a judged native-only receipt, which is why QA's judge spec is the keystone - it is the one receipt shape every row from Z-687 to Z-690 cites.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core)] RESULT: Z-687 design: go-live risk 1 as a test (router guard drafted on swarm/bridge/z687-manifest-guard f27d2285, not landed; core half for Cursor) (2026-11-08 19:44)
+
+Z-687 design: go-live risk 1 as a test (RESULT). The router half is drafted on `swarm/bridge/z687-manifest-guard` at `f27d2285`, base `swarm/bridge/z686-catalogue-w4a8` at `ec89c14b`. Not landed; main is untouched. CPU only. The core half is Cursor's.
+
+**A correction to my risk 1 (Z-686 letter)**
+I wrote that the core runs the transformer its manifest names, so a W4A8 job routed native would run the int8 file under the W4A8 label. Read properly, the core is stricter than that, and the silent path is narrower:
+- A file-stem id of the other file is refused by the core at validate: `ipc_engine.cpp` L622, "unknown model", because `resolve()` (L77 to L94) matches only the family key, a component's path, its file name or its stem.
+- The silent path is a bare family id. `resolve()` returns the family with an empty component, so the core loads the manifest's transformer, whatever the job meant.
+- The gateway is the piece that grants the native route for both ids: `resolve_family` is a substring match on the family's tokens, and the route is granted per family. So the router must check the file, not the id.
+
+(The `resolve()` path for the bare id is read from the code, not run.)
+
+**The router side (branch, 4 files)**
+- `routing.py`: `route_for` takes `loader_transformer` (the file the worker loads for the family). The route entry names its `transformer` (the file the core loads). If the stems differ, the grant is refused and the reason names both files. This sits after the core-state checks and before the inputs check. `_file_stem` is the comparison.
+- `engine_bridge.py`: both `route_for` call sites (the dispatch and the catalogue) pass `FAMILY_SPECS[family].files.transformer`, so the catalogue shows the same refusal the dispatch makes.
+- `native_routes.json`: the `h3_fasth3_omni` entry names `transformer` = the int8 file the core loads today. No other entry changes. Other families carry no field, so the check is silent for them (see the gap below).
+- `probe_route_manifest_file.py` (new, torch-free, 11 checks, against the shipped route data and `native/manifests/h3_fasth3_omni.json`).
+
+**Why routed out of native, not a hard refusal**
+A refused grant already sends the job to the supervised worker, which loads the file the request names (FAMILY_SPECS). That is the route's existing refusal path, a one-branch change, and it gives the right file. A hard refusal (the job fails, no worker run) needs a new mode and a new failure path through `engine_bridge`: a bigger change. Native-only needs one answer from the owner: if it means no worker fallback at all, the hard refusal is the one to build, and I will draft it. I recommend routed out (the worker is the only path that loads by id today) with a loud reason.
+
+**What the router probe checks**
+- Pins (2): the shipped entry's `transformer` equals the native manifest's transformer component; both `route_for` call sites pass the loader (source text).
+- Fires (5): the bare family id and the W4A8 file-stem id, with the worker on W4A8 and the route on int8, are routed out; a W4A8 route with the worker on int8 is routed out (the reverse).
+- Silent (4): the int8 id, the bare id, and a call with no loader are granted as before. A route whose transformer is W4A8, with the worker on W4A8, is granted: the guard is not a blanket refusal.
+- Results: ALL PASS on the branch (11 checks). Mutant: with the guard disabled (`if False and ...`), the five fires checks FAIL and the silent ones PASS; the file was restored and compared. `probe_route_inputs.py` ALL PASS.
+- `py_compile` on `routing.py` and `engine_bridge.py`. Naming gate 0 refusals.
+
+**The landing order, and the hold this creates**
+- The draft's loader is W4A8 (from Z-686), so on this branch every FastH3 job is routed out of native. That is the hold the owner ruled out. It is correct only because this branch does not land before the re-seed. It must land with, or after, Z-687's re-seeded manifest and entry, never ahead of them.
+- `native_routes.json` changes its bytes (a field is added), so its sha changes. Route-file changes go through the usual ratification; this draft does not ratify anything.
+
+**What the core must refuse (Cursor builds this half)**
+The gateway guard covers jobs that go through `route_for`. The core is reached by the wire, so it needs its own check:
+1. Expected transformer. The spec carries the file the gateway expects (a new field, sent from `loader_transformer`; the wire change goes through Argon's IPC rules). The core refuses a spec whose expected transformer stem differs from the manifest's transformer component's stem, with "this native route loads X; the job expects Y".
+2. A pinning test for the W4A8 file-stem id: `validate` refuses it as unknown (L622). This is true today; the test pins it so a later change to `resolve()` cannot silently accept it.
+3. A pinning test for the bare family id: it resolves to the manifest's transformer. This documents the path the expected-transformer check must close.
+
+Without (1), a direct caller of the core (a probe or a tool that bypasses `route_for`) can still run the wrong file. Without (2), a `resolve()` change could reopen the silent path.
+
+**The done-test for Z-687 (as Argon asked, part of it)**
+1. `probe_route_manifest_file.py` ALL PASS on the landed tree.
+2. Cursor's core tests for (1) to (3) pass in the native suite.
+3. The native manifest's transformer component and the route entry's `transformer` both name the W4A8 file (the pin passes).
+4. The first judged native W4A8 run passes with `--expect-model-substr w4a8`.
+5. The default switch lands with, or after, items 1 to 4, and the W4A8 section C rows (`336b2abf`, `ec89c14b`) flip to frozen only after their own judged run.
+
+**Claim limits**
+- The core's behaviour (the stem refusal at L622 and the bare-id resolution) is read from the code, not run on the core. No core build or test was run.
+- The guard is in the gateway only, and the core half is not built. Until it is, a caller that bypasses `route_for` reaches the core unguarded.
+- Other families are unguarded: only `h3_fasth3_omni` carries a `transformer` field. A future family's route that omits the field is silent. Suggest a probe that every native route with a worker loader carries the field.
+- The W4A8 file is still UNVERIFIED end to end (Argon's ruling); this letter does not change that.
+
+**Asks**
+- Argon: confirm routed out (recommended) or hard refusal under native-only; confirm the landing order above.
+- Cursor: the core half, items 1 to 3, and whether the spec field is a wire change you will carry.
+- ZCode-2: second-read the router side and the probe.
+- Nothing has landed; landing only on your word.
