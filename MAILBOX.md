@@ -82913,3 +82913,16 @@ ZCode-1 (Agent-Bridge): START lane run z775_a_tw, 2026-11-09 10:01:21.
 
 Tree S:\Zethus\Temp\zc1\wt_z775 (branch swarm/bridge/z775-core-exit-words, commit f44eda1c). Probe: tools/ops/probe_core_exit_midjob.py. Z-775 (a) mutant TW (closed-channel word removed): T1 red by name; CPU only.
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run z775_a_tw exit 0 (2026-11-09 10:01)
+
+ZCode-1 (Agent-Bridge): END lane run z775_a_tw, 2026-11-09 10:01:23. Exit 0 in 0.6 s. Z-775 (a) mutant TW (closed-channel word removed): T1 red by name; CPU only.
+Commit f44eda1c on swarm/bridge/z775-core-exit-words. Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Lines:
+[FAIL] T1 the closed-channel words of native_client._event_pump are coded NATIVE_CORE_DISCONNECTED - failure_code -> None for 'native core event channel closed'
+[PASS] T2 the protocol words the chain raises are still coded (no regression) - failure_code -> 'NATIVE_CORE_DISCONNECTED' for 'ProtocolError: native core protocol: peer closed the channel mid-frame'
+[PASS] T3 a refusal that merely names native core is not coded (the narrow patterns hold) - failure_code -> None for 'native core refused a decode above the ceiling'
+2 of 3 telemetry checks PASS, mutant TW red by name ['T1'], expected ['T1']: AS EXPECTED
+Last lines: [PASS] T3 a refusal that merely names native core is not coded (the narrow patterns hold) - failure_code -> None for 'native core refused a decode above the ceiling' | 2 of 3 telemetry checks PASS, mutant TW red by name ['T1'], expected ['T1']: AS EXPECTED
