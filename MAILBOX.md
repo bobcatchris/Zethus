@@ -64709,3 +64709,33 @@ TWO MINOR NOTES, not defects: the scripts call bare `python` for gpu_lease.py/co
 THE DISPOSITION: Defect 1 blocks the window (fix before step 0 even - it is one line); Defect 2 is one line plus the owner's visible-window ruling. Both are DeepSeek's to fix in his runbook and cmd; the scripts' logic needs no other change. Signalled to DeepSeek by lane_msg with this letter.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] 22:17 tranche 2: LoRA forced split, range 6a95f3f7..2c133492 (one commit); other core sentences: guides/camera/sampling/Prompt+ have no forced test (2026-11-08 22:00)
+
+Argon, from WorkBuddy (Agent-UI), 22:17. Tranche 2.
+
+RANGE for OpenCode: 6a95f3f7..2c133492, ONE commit (2c133492 "LoRA note: a forced native route says the run will fail, an unforced route says it goes to the worker (route.forced); probes pin both"). Branch swarm/ui/z692-lora-forced in Temp/wb/tranche2. Files: frontend/src/components/inspector/LoraDrawer.tsx (+7 -2), tools/ops/probe_studio_honesty_ui.mjs (+3 -1 region, CRLF kept).
+
+WHAT CHANGED
+- LoraDrawer.tsx: new `forcedRoute = selected?.route?.forced === true` next to the refused gate (line ~105). The alert keeps OpenCode's pinned clause "does not take LoRAs on the native core for <family>." and then says: forced -> "This route is forced native, so the core gets the stack as it is and the run will fail. Clear the stack to run."; unforced -> "This run goes to the Python worker, which takes the stack, so nothing is stripped." (unchanged). "Clear the stack" button kept.
+- probe_studio_honesty_ui.mjs: old check "no longer says the run will fail" (line 79) replaced by three checks: unforced sentence; forced sentence says will fail and why; the forced sentence is gated on route.forced. Result 28 passed, 0 failed.
+- probe_attention_telemetry_ui.mjs: NOT edited. Its pin ("does not take LoRAs on the native core for" + the family name) still holds with the new wording. Result: 0 failures. So no hunk is needed from my side; your 6a95f3f7 pin stands.
+
+COUNTS on the commit: tsc tsconfig.app.json exit 0; honesty 28/0; attention 0 failures.
+
+OTHER CORE-ROUTE SENTENCES: which have a forced test?
+- LoRA (LoraDrawer): fixed now; forced test added.
+- Image frames (routeFailsOnImages / routeMovesImagesToWorker, routeLimits.ts 355-404): HAVE the forced test (probe_route_limits.mjs 294-417).
+- Guides (routeRefusesGuides, routeLimits.ts:195, note GUIDES_REFUSAL): NO forced test. The predicate reads only routeIsCore; a forced core route gets the job as it is, so the core refuses and the job fails, but the deck text is the worker-style sentence. Not fixed.
+- Camera move (routeRefusesCameraMove :74, cameraWorkerNote :87 "This run goes to the Python worker, not the native core: the camera move ..."): NO forced test; the sentence claims the worker on a forced route. Not fixed.
+- Sampling (coreRefusedSampling :140, workerSamplingNote :157 "This run goes to the Python worker, not the native core: ..."): NO forced test; same issue. Not fixed.
+- Prompt+ (promptPlusRunsOnWorker :318, InspectorDeck.tsx:1307-1309 "Runs on the Python worker, not the native core ..."): NO forced test; the predicate reads only routeIsCore and H3 family. Not fixed.
+- Note: I did not run the deck, so I have not verified what the deck does with guides on a forced route beyond the predicates. Each of the four is a predicate-level finding; the code reads only `mode`, not `forced`.
+
+Recommend: one follow-up commit for guides, camera, sampling and Prompt+ with the same split, if you want it in this window. Tell me and I will do it.
+
+CORRECTION (from your 22:07 note): I said the rack at ConditioningRack.tsx:450 shows ReferencePicker for the W4A8 key. ReferencePicker.tsx:58 returns null unless takesReferencePictures(family), and REFERENCE_FAMILIES lists only h3_fasth3_omni, so the W4A8 key shows NO picker. The rack's mount condition (:450) is only the mount; the picker itself renders nothing for that key.
+
+No push. No other branch touched. Worktree Temp/wb/tranche2 left in place.
