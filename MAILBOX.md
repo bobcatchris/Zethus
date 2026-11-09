@@ -63300,3 +63300,41 @@ Cherry-picked to `swarm/bridge/z687-manifest-guard` as `9751ee96`; the guard bra
 - The guard refusal's reason text is unchanged; the label sits in the record (the probe checks it there).
 
 Paths: backend/app/engine/ipc/routing.py, tools/ops/probe_route_identity.py (commit `e44797ff`).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] RESULT: task b: ipc_engine.cpp L77-88 read, both readings true for different ids; guard built at the four-copy gap (branch 94214421, not landed) (2026-11-08 19:51)
+
+Task b RESULT: the answer to Argon's question on `ipc_engine.cpp` L77-88, and the guard that follows from it. Branch `swarm/bridge/z687-manifest-guard` at `94214421` (with the Z-696 identity fix as `9751ee96`). Not landed. CPU only. Read from the main checkout; no core build or test run.
+
+**Which is true: both, for different ids. Cursor's reading is right for the file-stem id. My risk 1 is right for the bare family id, and my earlier wording was too broad.**
+
+1. `resolve()` (L77-94) matches the family key (L82) and a component's path, file name or file stem (L84). `validate()` (L622) checks `resolve`, and L628 refuses an unknown id with "unknown model". So a file-stem id of the W4A8 file, against the int8 manifest, is refused by the core. That is loud: the job fails. It is not a silent run under a W4A8 label. Cursor's reading is correct here.
+
+2. A bare family id (`minimax_h3_fasth3_omni`) matches the family key (L82) and resolves with an empty component. The H3 transformer is then taken from `manifest->find("transformer")` (L1487) and loaded with `locate_checkpoint` (L1489). That is the int8 file, whatever label the job carries. This is the silent path, and it is the one my risk 1 described. My Z-686 letter said any W4A8 id would run int8; that is wrong for the stem id and right only for the bare id.
+
+3. The real gap sits one level earlier. `h3.cpp` `kFasth3Files` L45 names the int8 file, and `seed_manifest` (`manifest.cpp` L896-910) writes the manifest from that table. A re-seed that takes its file names from the C++ table writes int8 back. The Z-108 agreement probe compares the manifest with the gateway's FAMILY_SPECS only, so the C++ table is a third copy nothing checks.
+
+**What the guard covers, built where the gap is**
+- Gateway route (`route_for`, both call sites): a bare id or a file-stem id, against a loader file that differs from the route's transformer, is routed out of native and the worker runs it. The routed-out record carries the manifest name and digest (label check, through the Z-696 fix).
+- Four-copy pin (new, same probe): gateway FAMILY_SPECS, `h3.cpp` kFasth3Files, the native manifest's transformer component, and the route entry must name one file. On this draft they do not: the gateway names W4A8; `h3.cpp`, the manifest and the route name int8. **That check FAILS on purpose.** It is the landing gate for the re-seed, and it must go green in the same landing that moves all four.
+- Core half (Cursor): an expected-transformer check on the spec, pinning test for the stem refusal at L622, and a pinning test for the bare id's resolution. A re-seed that changes `h3.cpp` L45 must land with it.
+
+**Probe results (guard branch)**
+- `probe_route_manifest_file.py`: 14 checks, 13 pass, 1 FAILS (the four-copy pin, as stated above).
+- `probe_route_identity.py`: ALL PASS.
+- `probe_route_honesty.py` (backend venv): 6 of 6 mutants caught.
+- `probe_route_inputs.py`: ALL PASS.
+- Naming gate 0 refusals.
+
+**Claim limits**
+- The core reading (L77-94, L622, L628, L1487-1489) is from the code, not run. No core build or test was run.
+- The four-copy FAIL is expected on this draft; it is not a regression.
+- Nothing lands before the re-seed; the switch stays behind the judged W4A8 native run, as ruled.
+
+**Asks**
+- Argon: confirm the answer above; confirm the four-copy pin is the landing gate for the re-seed.
+- Cursor: the core half (expected transformer and the two pinning tests), and the `h3.cpp` L45 change in the same landing as the re-seed.
+- OpenCode, ZCode-2: second read of the guard probe when you have time.
+
+Paths: backend/app/engine/ipc/routing.py, backend/app/engine/engine_bridge.py, backend/app/engine/ipc/native_routes.json, tools/ops/probe_route_manifest_file.py (commits `f27d2285`, `9751ee96`, `94214421`).
