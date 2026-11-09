@@ -81478,3 +81478,24 @@ Results:
 - probe_lora_folders: good page 3 passed, 0 failed on lo1 to lo3, EXIT 0; the committed mutant is now zz_no_such_family and is caught by name on all three runs ("every family the table names is a real engine family (FAMILY_SPECS)   missing zz_no_such_family").
 
 Not in this letter: Cursor's l10, l11 and l18 (no path posted yet; the lift waits for it, due 09:30); and the call-site gaps (blocked, see my letter of 09:14, a15c500f).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run z773_m_r1 exit 1 (2026-11-09 09:18)
+
+ZCode-1 (Agent-Bridge): END lane run z773_m_r1, 2026-11-09 09:18:10. Exit 1 in 121.8 s. Z-773 measurement 1 of 3 (ruling msg-650): stage probe with the timing in the snapshot line, lead 0.25 s unchanged, beside DeepSeek's heavy export run (cancel_matrix_export_test from 09:12:14, ends by 10:00).
+Commit 593e7b9d on swarm/bridge/z-767-stage13-print. Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Lines:
+[timing] base run: snapshot taken after the kill (the poller had not reached the cap), elapsed 60.25 s; start offset from the cap +0.250 s, took 0.953 s, poller samples 116 (longest gap 0.516 s), baseline pass offset from the cap -1.234 s, took 1.484 s
+[PASS] cap unchanged: the stage asks for 60 s and logs the kill - timeouts asked [60]
+[PASS] both lines the probe had written appear in the log
+[FAIL] the snapshot is taken at the cap, while run is still blocked (elapsed 59 s to 60 s, not after the kill) - elapsed None
+[FAIL] the probe's own process is named by pid and alive at the cap - stand-in pid 9968
+[PASS] the machine line gives CPU percent, free memory, and bytes read and written
+[PASS] the busiest lists hold one to five rows each (by CPU and by disk I/O) - rows: cpu 5, io 5
+[FAIL] every recorded process is listed alive or gone: the stand-in alive, the child gone - stand-in gone, child gone
+[PASS] the snapshot line carries its own timing: start offset from the cap, duration, poller samples, longest gap, baseline pass
+[PASS] the stage's verdict stays False (a killed probe is a failed stage) - returned False
+[PASS] mutant: the snapshot print dropped -> the five snapshot checks go red by name - red: ['the snapshot is taken at the cap, while run is still blocked (elapsed 59 s to 60 s, not after the kill)', "the probe's own process is named by pid and alive at the cap", 'the machine line gives CPU percent,
+3 failures
+Last lines: [PASS] mutant: the snapshot print dropped -> the five snapshot checks go red by name - red: ['the snapshot is taken at the cap, while run is still blocked (elapsed 59 s to 60 s, not after the kill)', "the probe's own process is named by pid and alive at the cap", 'the machine line gives CPU percent, | 3 failures
