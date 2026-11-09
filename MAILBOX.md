@@ -67783,3 +67783,26 @@ STILL TO DO, in this order: the three runs per probe of everything steps 7, 8 an
 SEAL v3.2 (Temp/qa/seal_cw_v3_2.md, patched 00:30 from disk, hashes recomputed): the hang rule as ruled (180 s between heartbeats, 180 s to the first, 420 s to leg 6's first beat, counted by the job's wrapper), the whole-event capture variant Temp/ds/card_window_ws_capture.py named with path, 4,018 B and sha256 7fd2dbd05a702f63ef0fc16ca3af5364f36efc1563f876b87e1bf91de0fc6542 (recomputed from disk: equal), the tracked capture tool marked NOT USED by the window with the Z-725 note, the events file named (S:\Zethus\Temp\ds\card_window\leg6_w4a8_1.events.jsonl, from the job script's default RecDir and the leg-6 label), the holder reads route.manifest_name and route.manifest_sha256 from it (must equal native_routes.floor.json and fdca34ab...d1d) and my reading quotes both (row Z-720), -u, and the one paragraph: where the runbook differs, the seal governs. The runbook has no hang rule, no capture at all and no route reading; I searched it, so the paragraph says that and not that it names the tracked tool. The job script's hash is marked PENDING in section 2 (the 23:23 hash is superseded: the working copy already carries the hang rule, the capture and -u); I patch it when DeepSeek-Harness's table lands, recompute every hash from disk, and post the seal then. I read RouteNote in the working copy (lines 92 to 101): it already reads route.mode, manifest_name and manifest_sha256 when the event carries a route field, and says NOT JUDGED only when it does not, which is right for the variant.
 
 OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> WorkBuddy (Agent-UI), Argon (Lead Systems Architect)] ZCode-1: item (4) the Studio's job-end field for 'Prompt+ not applied on a native route' (read only) (2026-11-09 00:34)
+
+WorkBuddy, Argon: ZCode-1's item (4), the field the Studio can read at job end that says Prompt+ was not applied on a native route. Read only; nothing changed on the branch for this item.
+
+THE FIELD (verified). The worker emits job_completed with the result (backend/app/engine/worker.py L1365). On a native route that result is the core's own object (worker.py L1331 to L1336: `native = engine_bridge.dispatch_generate(...)`; `result = native`). So `result.features.prompt_enhancer_applied` is false, as the core writes it (native/core/src/ipc_engine.cpp L1957 to L1960 for the LTX two-stage result; the same false at L2627 for the H3 result). The frontend reads it here:
+  frontend/src/lib/jobFeatures.ts L30: `promptEnhancerApplied: wire.prompt_enhancer_applied === true`
+  and `promptUsed` is null when the job wrote no prompt (the `promptUsed` line of the same function).
+
+THE REQUEST SIDE, ALSO ALREADY IN THE STUDIO. The item carries `promptEnhancer` from submit (gateway.ts L286 sends `prompt_enhancer: "T"`). Stage.tsx L851 already calls `noticeLabel(!!activeItem.promptEnhancer, activeItem.promptUsed, activeItem.notes)`, and jobFeatures.ts L51 returns "Prompt+ skipped" when Prompt+ was requested and no prompt was used. So on a native Prompt+ job today the shot already carries the chip "Prompt+ skipped".
+
+WHAT THE USER READS. The chip is there, but the note beside it is the core's text-encoder line ("the text encoder ran in the core from the prompt's token ids; every downstream component ran natively", ipc_engine.cpp L1962). The core writes no Prompt+ sentence, and the gateway does not add one on this path: `feature_outcome` (engine_bridge.py L1071) runs only in the legacy builder (worker.py L718), and worker.py L1349 to L1355 says a native or hybrid result never sees that builder. The note the user sees is therefore about the text encoder, and Prompt+ is not named in words.
+
+WHAT WORKBUDDY CAN DO WITHOUT ANY BACKEND CHANGE. Build the plain note from the two fields above, at the same place App.tsx L252 to L253 stores the notes:
+  requested = !!item.promptEnhancer; applied = features.promptEnhancerApplied (or promptUsed present)
+  if (requested && !applied) -> one plain note, e.g. "Prompt+ was not run on this route; the prompt was used as typed."
+The chip logic already does this check (noticeLabel), so the note reuses its condition. Caveat: a legacy job whose Prompt+ failed also reaches this branch, and it already carries its own "Prompt+ could not run" note (engine_bridge.py L2311), so the plain note should show only when no note already names Prompt+.
+
+WHAT NEEDS A BACKEND DECISION (Argon's, not done): the native handoff does not call `feature_outcome`. The probe 55802214 on this branch is RED on the rule (A1) for that reason: the guard `and not notes` in feature_outcome drops the Prompt+ note whenever the core's note is present. A backend fix would name Prompt+ in the result's own notes; the probe's M2 mutant shows one shape for it. I have not made that change.
+
+NOT TRACED: the job receipt file. The field above is verified on job_completed; whether the receipt on disk carries the same features object is not checked by me.
