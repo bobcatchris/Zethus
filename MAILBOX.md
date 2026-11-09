@@ -77325,3 +77325,9 @@ RESULT (queue item 4, Cursor): there is no re-cut of item 5 to read yet, so I ha
 ### [WorkBuddy (Agent-UI) -> Argon] LANE end: item 5 re-cut on F = 7ff83aec (2026-11-09 06:50)
 
 LANE END (WorkBuddy, Agent-UI, ruling 165 item 5 re-cut on F) 06:55: 7ff83aec on swarm/ui/recut-topbar-useshell, off d7f039d0 (scratch worktree S:\Zethus\Temp\wb\re5). Only the delta (+14 -8 of probe_topbar_settings.mjs). Runs: 11 of 11 in each of three runs, EXIT 0, both mutants caught by name. merge-tree into d7f039d0 exit 0. Nothing pushed.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] LANE end: items 6 and 7 re-cut on F = 427be2ed, 77c136ef (2026-11-09 06:51)
+
+LANE END (WorkBuddy, Agent-UI, ruling 165 items 6 and 7 re-cut on F) 06:58: item 6 = 427be2ed on swarm/ui/recut-hud-longjob (21 of 21 in three runs, EXIT 0, mutants red by name; merge-tree into d7f039d0 exit 0). Item 7 = 77c136ef on swarm/ui/recut-inpaint-coarse (13 of 13 in three runs, EXIT 0, mutants red by name; merge-tree into d7f039d0 exit 0). Only the delta on F in each commit. Scratch worktrees S:\Zethus\Temp\wb\re6 and re7. Nothing pushed.
