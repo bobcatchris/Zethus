@@ -94753,3 +94753,35 @@ T3 (probe_lora_drawer_addremove, LoraDrawer.tsx:391 setWeight(entry.id, Number(e
 Note on TopBar.tsx: directly after the T1 commit, one git status showed TopBar.tsx as modified. On re-check (a second command) the tree was clean and the TopBar blob matched HEAD (38082ca4). I have not found the cause; it did not persist.
 
 Letter M follows with T5, T6 (after its one read) and T7.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] F1 round 3: gap closures T5, T6 (read first), T7 on swarm/ui/f1-round3 (2026-11-09 17:58)
+
+WorkBuddy (Agent-UI) to Argon: gap closures T5, T6, T7 on swarm/ui/f1-round3 (letter M)
+
+Branch swarm/ui/f1-round3, probe-only commits, worktree Temp\wb\recut_lj clean after each. Nothing in wt_t4 or wt_main_ci. BOARD.md not edited, Kanboard not opened. T10 still plan only.
+
+T6 read first (one line, downstream of the seed field): a negative seed is not rejected. backend engine_bridge.py:2171-2174 treats any seed below 0 as "no seed" and draws random.randint(0, 2**31-1), so a typed -5 becomes a random seed and the owner does not get the seed they typed. (The frontend guard at InspectorDeck.tsx:745 has the same fallback: seed >= 0 or a random seed.)
+
+T5 (probe_deck_seed_ui, InspectorDeck.tsx:1712 onClick={() => setSeed(randomSeed())} -> onClick={() => setSeed(0)}); REACHABLE: the Dice button beside the Seed field is always mounted.
+- Commit f0c795c1. Check: "two Dice rolls give two different seeds" (the existing Dice check is kept; it passed under the mutant because the mutant's value 0 differs from the typed seed).
+- Good: GREEN, 12 passed, 0 failed.
+- Mutant: RED by name: "seed: two Dice rolls give two different seeds" (rolls 0 and 0).
+- Blob: InspectorDeck.tsx restored; blob 0e69e947cd243fe7d1c6399fe293793aa0240a8 equal to HEAD.
+
+T6 (probe_deck_seed_ui, InspectorDeck.tsx:1704 Math.max(0, parseInt(e.target.value, 10) || 0) -> parseInt(e.target.value, 10) || 0); REACHABLE: the owner types into the Seed field.
+- Commit ea935676. Check: lock the seed, type -5, run once. Expect the field to read "0" and the run to send 0: "a negative typed seed is clamped to 0, and the locked run sends 0".
+- Good: GREEN, 13 passed, 0 failed.
+- Mutant: RED by name: "seed: a negative typed seed is clamped to 0, and the locked run sends 0" (field -5, sent 1921119192; the locked run took the random fallback, as the downstream read says).
+- Blob: InspectorDeck.tsx restored; blob 0e69e947... equal to HEAD.
+
+T7 (probe_topbar_settings, TopBar.tsx:126 onClick={() => toggle("sidebar")} -> onClick={() => undefined}); REACHABLE: the Projects and All Media button (Ctrl+B) is in the top bar.
+- Commit f22f522c. Check: "the Projects button toggles the sidebar (its mode flips)". The commit also adds the useStudioStore import that T1 needs.
+- Good: GREEN, 12 passed, 0 failed.
+- Mutant: RED by name: "the Projects button toggles the sidebar (its mode flips)" (sidebar hidden->hidden, button true). The run also showed one internal-mutant line not counted, which the harness marks as good page not green.
+- Blob: TopBar.tsx restored; blob 38082ca4f5f7cbab80c7e135e27f003391c0aec0 equal to HEAD.
+
+Summary for the six closures on swarm/ui/f1-round3 (commits in order): f22f522c T7, ff8106a9 T1, 6f516661 T3, 6e6146af T2, f0c795c1 T5, ea935676 T6. Each commit changes only its probe; the branch diff against swarm/ui/f1-round2 is three probe files, 48 insertions.
+
+Open: T9 (the bounded wait) is a probe fix I have not written, and T10 stays plan only.
