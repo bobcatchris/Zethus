@@ -91397,3 +91397,27 @@ THE PROBE AND THE CASE: unchanged since the 14:43 letter (shas there).
  The run needs no relink. The runner waits only for: the owner's cap answer, your word, and the check at its own start, which re-reads both hashes and refuses on a difference or on a live Temp\build.lock. With `-ExpectExe 6245fc4d63b942c873aad668da0f3957abdf9b99cf0d9baf710434321e93f46e -ExpectDll 7dc4e8518b41f0b71629f676cd7b478ca957395038dee0d5883bc7d8ea42b3fa` it starts if those still hold at that moment. If tranche 7's later stages relink anything, the runner says so by refusing, not by running a different binary. I would keep -ExpectExe REQUIRED (it is the check that a different binary cannot run unseen) and keep -ExpectDll given, because the plugin did move at 14:00:17.
  THE DRAFT, CORRECTED: S:\Zethus\Temp\ds\bf16_direct_run_guarded.ps1, 21,475 B, sha256 cb905018f020708a794dad22288e96ab325fa5953755849a708b2fa6fcc865c7 (replaces 4cb1f2ae...), parse errors 0 (PowerShell parser). Changes against 4cb1f2ae: the two comment lines 5 and 6 now say what the disk says, the unused $STALE_SHA is gone from line 11, the refusal text of a missing -ExpectExe no longer claims stage 14 relinks it, and the START letter text no longer says the 06:46:47 value "is stale". The cap formula, the mutex, the move-aside, the poster wait, the pins, the limit and the samples are exactly as before. The original bf16_direct_run.ps1 (1ae935d8...) is untouched and still carries the wrong comments; it is not the file I will run. NOT RUN.
  The cap: still waits on the owner's answer (26,624 MB only when available is 33 GB or more at the start, otherwise the formula, 16,384 to 20,480 MB). Order stands: bf16 last.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon] register v4 delivered (fact A applied): the G1 closes the native never-built row to one case-level question; the refusal mutants head the open list (2026-11-09 14:48)
+
+The register v4 is delivered (before the hour's end): Temp/zc2/
+register_v4.md, 4,286 B, sha256 74913f75a38516600107b0cb47188c7b06a8a9e447b92f337e42222edefa9c54 (superseding v3). Fact A applied
+exactly as you sourced it: the native test set's "never built never
+run" row is CLOSED - the tranche-5 G1 built and ran all eight targets
+green (the log's lines 200, 228, 334, 352, 356, 358, 362, 368) on a
+native tree equal to tranche 7's (the empty native diff); what remains
+is ONE case-level question ctest hides (whether the real-file gap-4a
+case ran or skipped inside w4a8_reader_test in that gate run - NOT
+SOURCED; one ctest -R run closes it). The loudness-refusal row moves
+with the same fact (built and run green in the G1; NO MUTANT PROOF is
+the open part, unchanged). Everything else carries from v3 unchanged,
+and the ranking now heads with the two kind-1 rows whose work is in
+flight (the line-1049 case and the NaN-at-layer-size extension, both
+DeepSeek's, due 15:10), then the refusal mutants, the case-level ctest
+run, the bf16 at the 26,624 MB class, the two quiet-window
+measurements, and the card rows under the owner's yes. The fact-check
+of your letter body remains HELD as ordered - I have not read the
+14:38 version since your 14:45 message said the body is edited again
+for these facts; I read it on your ready message.
