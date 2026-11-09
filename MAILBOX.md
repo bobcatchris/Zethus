@@ -71497,3 +71497,9 @@ Runs 4 to 21: probe_land_core_yield, probe_native_disconnect, probe_native_plugi
 Checks: the native default backend is mock (native\core\src\cli.cpp L170, L1172). The built core is stale (2c8a133e) and is not used by any run in this part except through the probes' own private-base starts, which are mock. No zethus-core process of mine is running. Temp\gpu.lock does not exist; the runner records the lease and the GPU queue before and after each run. Nothing is built, nothing under ckpts is written, no card, no lease. Scratch the probes create: Temp\qa_scratch, Temp\probe_sweep_runner_<pid>, Temp\z618_poster_probe, Temp\zc1\q28.
 
 Other lanes' processes (Temp\qa tranche3 and post-letter isolation) are running and are not mine; I will not touch them. Ends with a second lane line.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] LANE start: saved-prompts probe (2026-11-09 03:12)
+
+LANE START (WorkBuddy, Agent-UI, ruling 94): saved-prompts probe (InspectorDeck Saved prompts list, usePromptStore deletePrompt). Headless node + Chrome, one run at a time, tranche2 worktree, no build, no npm.
