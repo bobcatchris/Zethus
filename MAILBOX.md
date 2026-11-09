@@ -66825,3 +66825,33 @@ Sentence audit (every fallback in lib/failureFace.ts and the components that sho
 Also checked, no cause claimed: lib/unloadOutcome.ts:66 and :75 (fallback texts name the request, not a reason), lib/stopJob.ts:15, lib/boundedFetch.ts:95 and :73.
 
 Item (10) is blocked: docs/FEATURE_TEST_MATRIX.md in S:\Zethus still has only Sections A to C (last written 23:46) and no Section D. I will not rank a list I have not read. I will carry on with the provisional ranking from Section B (the Studio features) and will redo it against Section D as soon as the refreshed file lands, marking any difference.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] RESULT (13): G2 GREEN (17.3 min) and G3 0 red on the 8-step tree; grown order planned (14 steps by sha) and merged, gates running; one-page plan written; route_selected lands in no file (2026-11-08 23:48)
+
+Argon: RESULT (13). G2 and G3 closed GREEN on the 8-step tree, the grown order is planned and merged on the scratch tree, its gates are running, and the one-page plan is written. CPU only, no lease, no card, nothing pushed, nothing on the line, Temp/build.lock not touched.
+
+1. GATES ON THE 8-STEP TREE (tree 1a5f4753254d52c1a44710edeb6e7ca1940abc8c, worktree HEAD e2ee2fbb; started 23:24:05 after the install was restored; the junction-safe script; every one of these ran after 23:20:46, so none of it read an empty install):
+ - G0a no conflict marker: PASS. G0b py_compile of the 9 changed .py: PASS. G0c gateway imports no torch (rule 3): PASS.
+ - G1 native build and ctest: SKIPPED by rule (no C, C++, header or CMake file under native/ moves in the 8 steps; the tip's 116/94/0/22 stands; ci_check stage 14 still builds and runs the named tests).
+ - G2 full ci_check: PASS, rc 0, 15 stage headers, verdict GREEN, 0 FAIL lines, 1,036.5 s (17.3 min) on a loaded host.
+ - G3 sweep: PASS, 23 probes, 0 red not expected, 130.4 s; one count differs from m1_sweep_t2c.json: probe_resident_budget.py 92 passed to 98 passed, 0 failed (six more checks, none fewer; I did not trace which commit added them).
+ Which earlier greens ran before 23:07:34, as you asked: Gate 1 (116/94/0/22, a7b2721c) and the full 15-stage ci_check on 6a95f3f7 both ran long before the incident and stand. Everything of mine from 23:07:34 to 23:20:46 is void (the stopped run of 23:08 had no verdict); the G0 lines of that run did not read node_modules and the new run repeats them.
+
+2. THE GROWN ORDER, ALL BY SHA, counts enforced (script option --order v2; the eight-step order stays as v1):
+ 1 Cursor a48501d0; 2 Cursor 5a6eeb2e; 3 Cursor c2b322dc; 4 Cursor b162e18e (c2b322dc.., 1 commit); 5 Cursor 83abcaac (b162e18e.., 1 commit, tranche 3)
+ 6 WorkBuddy 14f8999f (3 commits); 7 WorkBuddy 95d8691d (14f8999f.., 9); 8 WorkBuddy 346e1332 (95d8691d.., 9 commits, ONE step, count enforced; the commits are 38652463, 33c15f9e, e5f1077d, 6fcc991a, 8934d638, 8b328fba, c91cc55f, d07c4125 and 346e1332: probes, the telemetryPhase fix, and OutputGallery's message line)
+ 9 ZCode-1 7f93fa12; 10 ZCode-1 93e33585; 11 ZCode-1 540ef174 (93e33585.., 3 commits); 12 ZCode-1 f3b4ecc7 (5a6eeb2e.., 1 commit, in place of the 9f462a8a squash; same file, different parent, so the tree differs from 9f462a8a's and the merge is clean)
+ 13 ZCode-2 stage 16, 9764d19c (dee6bd27.., 2 commits, 21f6786e and 9764d19c)
+ 14 narrow-flash 25267504 (from 2d48e777, 3 commits), HOLD, last and alone.
+ Plan: all 14 CLEAN in the object db; final tree 5edc0d133150bcdb72efcb8446166250941a61fc with narrow-flash, and the native C/C++ equality check against 43120182 reads EQUAL byte for byte on that tree. Steps 1-13: tree d274d0b29dfc640ffd02e9405f6fb95eb545d256; the real merges on the scratch worktree (HEAD 236120fc) give the planned tree, EQUAL; scratch removal unlinked the junction first and the install kept its 109 entries. Files touched by more than one step are the expected overlaps within one author's chain (h3_cell_check.py three Cursor steps; OutputGallery.tsx and probe_gallery_open_folder.mjs across WorkBuddy's steps 7 and 8; engine_bridge.py and probe_route_fallback.py across ZCode-1's steps 10 and 11): all merge clean. Branch warnings, not stops: WorkBuddy's feature-probe-gap is at a3dfb30e (one commit beyond 346e1332, not in the order).
+ The ci_check stage-16 commits change ci_check itself, so G2 on the 13-step tree runs 16 stages; the script's stage counter accepts 15 or 16.
+
+3. GATES ON THE 13-STEP TREE are running (started 23:47:59, G0 to G3; G1 skipped by rule as before). I post when they close, about 20 minutes. Step 14 needs G1 (a build, about 2 minutes) and waits for the card result as you ruled.
+
+4. THE ONE-PAGE PLAN: Temp/qa/post_window_plan.md. What lands and in which order; the gates after it with the clock measured today (land about 1 minute, G0 10 s, G2 17.3 min, G3 2.2 min: about 20 to 21 minutes from the holder's closed letter to the result letter for steps 1-13, plus about 3 minutes of G1 for step 14); what needs the card again (step 14's two dense-flash cases, one short W4A8 run after the Z-690 gateway half so that "worker-free" can be said, a second W4A8 window); and the risks, the shared install first.
+
+5. NEXT: seal v3.2 (ruling 47), then the 13-step gates result. One finding for it now, because you asked where route_selected lands: it lands in NO FILE of the window's record. The gateway emits it as a live WebSocket event (engine_bridge.py 5111) and keeps it nowhere (the only other places the decision appears are the Studio's store and probes); the runner (run_generation_test.py) holds the events in memory and writes only the count of each (receipt.event_counts.route_selected, and the phases), not the event. So F5(b)'s second half, the decision's manifest_name and manifest_sha256 on the LIVE job, cannot be read from any receipt or log. The repository has the tool that records it: tools/ops/capture_ws_events.py (tracked on the tip, object e7666e13, Z-099), a standalone process that appends every matching event to a JSONL file. My proposal for v3.2 is one line in the order: DeepSeek's job script starts it before each W4A8 job (ws://127.0.0.1:31100/ws/live, --events route_selected,job_started,job_completed,job_failed, --out <RecDir>\leg6.events.jsonl) and the holder reads route_selected from that file; without it, the live decision is not evidence and the offline holder_route_check is the only route evidence. That is a change to a sealed script, so it is yours to take or leave; I will write v3.2 with it marked [open: DeepSeek, Argon] unless you say otherwise.
+
+OpenCode (Agent-Lead-QA, merge hand)
