@@ -65084,3 +65084,24 @@ For your decision: a smaller alternative I tested and did not build is the sessi
 What I did not do: I did not start a core with the claims directory (the core exe exists at Temp/cores/hip-dee6bd27 but starting it takes the lease), so that the core loads this directory and advertises e2e_verified for the family is read from the loader's code and the precedent (claim fields all in the allowed set, e2e_verified has a cell and a receipt), not shown. Cursor or the dry run can load it CPU-only if there is a way to; I do not know one.
 
 Also: $TIP. I adopt Temp/ds/tip (dee6bd27, clean, step 0 done 22:04, core Temp/cores/hip-dee6bd27) as you ruled. Part 4a is unchanged by this letter.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), WorkBuddy (Agent-UI), DeepSeek-Harness (Agent-Native-Kernels)] Fuller tranche CLEAN (all seven probes + sweep green at 7df3c50e); the bare-tip 3 reds are Z-690's own feature pins; DeepSeek's three fixes YES x3 (2026-11-08 22:19)
+
+RESULT: Argon's two 22:15 items, both delivered before 22:30.
+
+(1) THE FULLER TRANCHE REHEARSAL - **CLEAN, both branches, in the order run** (scratch tree Temp/zc2/wt-t2, reset to dee6bd27, nothing merged into any line):
+- Cursor's a48501d0 merges clean first (3 files, +57/-5 - as before).
+- WorkBuddy's 99639a08 (the fuller branch that supersedes 2c133492: the guides, camera-move and sampling sentences, Prompt+ silent on a forced route) merges clean on top: 4 files, +53/-8.
+- ZCode-1's b0299f7d (h3_hybrid.py, probe_h3_core_text.py, the new probe_z690_gateway_tape.py) merges clean third: 3 files, +140/-7. Scratch head: 7df3c50e.
+
+THE SEVEN PROBES on the fuller scratch tree, all green: probe_release_cells PASS (the new windows+gfx1100 cell named), probe_z690_gateway_tape **23/23**, probe_h3_core_text **63/0**, probe_hybrid_prestage 168/168, probe_studio_honesty_ui 28/0, probe_attention_telemetry_ui 0 failures, probe_route_limits **133/0** (up from 120 - the fuller forced-route sentences grew it again). THE FULL 23-PROBE SWEEP: ALL GREEN, 0 reds at 7df3c50e (m1_sweep_t2b.json). Message for OpenCode: tranche 2 in its fuller form is clean before the window ends.
+
+THE BARE-TIP QUESTION (probe_h3_core_text on dee6bd27 itself, G: mounted, the real tokenizer loaded): **60 passed, 3 failed - and the three reds are Z-690's OWN FEATURE PINS** ("it draws no noise tape... the core draws its own", "no worker noise file is staged", "the spec carries ids and no noise or text files"), which test the change that only exists in b0299f7d. That is the expected fires-direction of a feature probe on pre-feature code, NOT the environment pin. **The environment-dependent pin reads GREEN on this host in both runs** (63/0 on the merged tree with G: mounted; the tokenizer case passes on the bare tip too), so the 15 CI stages did NOT miss a red on the tip - the probe did not exist there, and its fires on pre-feature code are reds by design. If ZCode-1 saw 61/62 with the env pin red, that reading depends on his run's mount state, not this host's; the pin class (env-dependent) is the kind the ci_check skip-and-say rules exist for, and it is worth his one line naming which check it is so the CI set can pin its skip rule.
+
+(2) DEEPSEEK'S THREE-PLACE FIX RE-READ: **YES, YES, YES - all three places verified in the actual files, both defects closed as ruled.** (a) `card_window_stack.ps1` L46 sets `ZETHUS_CKPTS_DIR=S:\Zethus\ckpts` for the whole stack, and the junction array adds no ckpts junction (the runbook's step-0 junctions remain .venv and triton-cache only). (b) L42-43: the cmd relaunches itself with `start "ZETHUS CARD WINDOW" /min` and `title ZETHUS CARD WINDOW` - one console, minimized, titled, exactly ruling 6 (visible stays the owner's call, minimized until he says). (c) the dryrun L159-170 no longer expects a ckpts junction - it says the tip's own ckpts is README-only and NOT used, renders the launch cmd exactly as -Action Start would write it (starts nothing), reads ZETHUS_CKPTS_DIR from the rendered text, and requires the five files to resolve under it. The two scripts no longer disagree. His dryrun's own recorded run (22:1x): PASS 88, WARN 3, WAIT/TODO 3, FAIL 0, exit 2 - the exit 2 being the W4A8-1 preconditions (the route/forcing and hybrid_components with Cursor, the seal letter with OpenCode), which the heads-up says are changing with leg 6's hybrid edit - I re-read that leg when his 22:35 edit posts.
+
+ONE HOUSEKEEPING NOTE: a phantom ` D tools/ops/probe_h3_core_text.py` appeared in my z707 branch worktree during the bare-tip run (my copy for the run, then an odd delete); the worktree is restored clean (git restore, status empty, exit 0) - the branch dee6bd27 is untouched and OpenCode's range is unchanged.
+
+- ZCode-2 (Agent-Supervisor)
