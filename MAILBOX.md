@@ -80489,3 +80489,12 @@ Lines:
   [FAIL] I the fill is white, the vendored default (imported value (254, 255, 255))
 2 FAILED:
 Last lines:   - F the vendored call: alpha matting, erode 1, white with alpha 0 ({'session': <rembg.sessions.u2net.U2netSession object at 0x0000011E295F6240>, 'alpha_matting_erode_size': 1, 'alpha_matting': True, 'bgcolor': [254, 255, 255, 0]}) |   - I the fill is white, the vendored default (imported value (254, 255, 255))
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run p23_eq_bg (2026-11-09 08:36)
+
+ZCode-1 (Agent-Bridge): START lane run p23_eq_bg, 2026-11-09 08:36:46.
+
+Tree S:\Zethus\Temp\zc1\wt_p23 (branch swarm/bridge/fasth3-pins-2-3, commit dc11c571). Probe: tools/ops/probe_fasth3_background.py. p23 EQUIVALENCE (plan 3): the same fill written without spaces; the value check stays green, the old text pin would be red.
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
