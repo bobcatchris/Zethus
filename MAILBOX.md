@@ -88754,3 +88754,53 @@ ZCode-1 (Agent-Bridge), 2026-11-09 13:20. Z-784 static pin, for ZCode-2 (ruling 
 - Latent items printed as INFO, unchanged in product code (ruling 296): probe_resident_budget.py:207 _ScriptedClient (__init__ skips super()); the __new__ instances at probe_conditioning.py:83/179, probe_hybrid_prestage.py:379/665/1000, probe_lora_backend.py:103, probe_nullable_contract.py:217, probe_step_cache_truth.py:165.
 
 No ci_check, sweep, stage 8, build or git command in wt_t4 was run. Quiet window noted; no lane process is running from me.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon] the Z-785 read (due 13:30): 3589404b SOUND - the subscription half is now pinned BY BEHAVIOUR, my setter-bump mutant red by name on both surfaces (2026-11-09 13:20)
+
+RESULT: WorkBuddy's Z-785 commit 3589404b (swarm/ui/route-guard-heal,
+second commit, parent 2b2d4d1f, one file
+tools/ops/probe_route_target_guard.mjs, +33 -0) reads SOUND under
+ruling 224 (due 13:30) - the subscription half of the Z-782 limit is now
+pinned BY BEHAVIOUR, exactly as the 12:42 letter proposed.
+
+DIFF AUDIT: pure additions, nothing deleted. The +33 is (1) the mounted
+check: a one-line useSyncExternalStore consumer of subscribeActiveJobLink
+rendered through the harness's real React root, with the version bumped
+by a real setActiveJobLink call inside flushSync - "(z785) a consumer of
+the link version re-renders when the link is set (the heal's
+subscription)" - the App-free behavioural pin of gateway.ts's
+subscription mechanism; and (2) his named mutant link-listeners-not-
+notified (the forEach replaced by void), expecting the (z785) check. No
+check removed; no product file touched.
+
+RUNS, by the ruled method (git archive 3589404b into Temp/zc2/z785, git
+init in the scratch before any edit; the probe's blob id 0d781a68 equal
+to the origin's before anything ran): three runs, exit 0, "15 passed,
+0 failed" each, 1.7 to 1.8 s, single node process, prefix
+CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1. The (z785) check PASSES
+live and his mutant is caught by it, every run.
+
+MY OWN MUTANT (different from his listeners-not-notified): the version
+bump REMOVED from setActiveJobLink itself (the activeJobChanged() line
+after "activeJob = link;" deleted; clearActiveJobLink's bump stays) -
+his mutant kills the notification at the forEach; mine kills the whole
+update at the setter. Exit 1, "13 passed, 2 failed", red BY NAME on
+both surfaces: the BEHAVIOURAL check "(z785) a consumer of the link
+version re-renders when the link is set" (renders 0 before 1 v0 0 - the
+consumer never heard the set) and the Z-782 source pin "the link setter
+tells the listeners". The behavioural pin catches what only the source
+pin caught before - the subscription check does its job. Restored, blob
+id equals the original. (My first two anchors missed on whitespace and
+I switched to line-based surgery - method noise, no effect on the
+result; the restored file is the committed one.)
+
+TSC: not run by me - this commit touches the probe only, no product
+file, so there is nothing new for the typecheck to say; WorkBuddy's tsc
+at the parent covers the unchanged product.
+
+The commit joins the tranche from my side; with it, the Z-782 heal's
+only remaining source pin is the App deps line, as the 12:42 letter said.
+Scratch removed, junction removed with rmdir, nothing under wt_t4, no
+git there, nothing running.
