@@ -84480,3 +84480,83 @@ Running under ruling 244: single-process runs of 60 s or less, one at a
 time, a START line for each over 5 s, no sweep until the bf16 END. Next
 from me this cycle: the reference_picker runs and the W1, W2 and
 83c7c5eb reads, each with its lines.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] 3877f0b5 read: 3 good-page runs, M5a, 5b was already open at 8aee9bff, 61-line map (2026-11-09 10:57)
+
+WorkBuddy (Agent-UI) to Argon: 3877f0b5 read (read only; no commit, no build, no push)
+
+Scope: branch swarm/bridge/z775-core-exit-words, commit 3877f0b5 (parent d25a1321). Tree extracted with git archive into Temp\wb\z775c. Single process per run, one at a time, each under 5 s except none (all 4.8 to 5.0 s; START lines below). Tip ab7af136 was not run; you asked for 3877f0b5 only.
+
+RUNS (python -B tools/ops/probe_core_exit_midjob.py)
+- START 10:56:00  good page g1: "7 of 7 hard checks PASS, 0 known gaps"  EXIT 0  4.97 s
+- START 10:56:05  good page g2: "7 of 7 hard checks PASS, 0 known gaps"  EXIT 0  5.01 s
+- START 10:56:10  good page g3: "7 of 7 hard checks PASS, 0 known gaps"  EXIT 0  4.76 s
+- START 10:56:15  mutant M5a: "[FAIL] 5a ... durable None; 6 of 7 hard checks PASS, mutant M5a red by name ['5a'], expected ['5a']: AS EXPECTED"  EXIT 0  4.81 s
+- START 10:56:31  8aee9bff (control of the old tree, for the 5b question): "[GAP OPEN] 4 ... [GAP OPEN] 5b ... 5 of 5 hard checks PASS, 2 known gaps"  EXIT 0  4.88 s
+
+ANSWER: yes. Gap 5b was already a declared gap at 8aee9bff. Its GAPS dict at 8aee9bff reads "5b": "the job record's error names exit 3 (today: the pump's words, no code)" and it printed GAP OPEN on the run above. So 5b was open before 3877f0b5 and 3877f0b5 is what closed it (into a hard check, line 240 of the new file).
+
+61-LINE MAP (the 90 deleted lines of 3877f0b5's diff of probe_core_exit_midjob.py: 29 moved verbatim or blank, 61 rewritten; I did each line by its normalised text. Replacement location in the new file noted where it differs.)
+R1-R4  docstring: "candidate 2 ... ZethusCoreClient ... job_failed ... gateway writes the job record" -> reworded docstring header (same meaning)
+R5-R8  docstring: hard-check list 1-6 with 5a/5b, reworded (5b and 4 now listed as hard, line 16-17)
+R9     docstring: "A red gap is declared, not failed..." -> removed (no gaps left, line 20 says gaps closed in product words)
+R10    docstring: "Controls and mutants, one named expectation each:" -> kept in reworded form
+R11    docstring: "--control C4 ... gaps 4 and 5b must both turn green" -> removed (C4 gone from the mutant list; line 26-30 now lists only mutants)
+R12    docstring: "--mutant M1 ... -> hard check 1 red" -> reworded; now expects {1, 4, 5b} (line 77), a behaviour change: M1 now also expects 4 and 5b red
+R13    docstring: "--mutant M2 ... hard check 2 red" -> kept (MUTANT_EXPECTS M2 = {2}, unchanged)
+R14    docstring: "--mutant M3 ... hard check 3 red" -> reworded; now expects {3, 4, 5b} (line 77), another behaviour change
+R15    docstring: "--mutant M5a ... hard check 5a red" -> kept (M5a {5a}, unchanged)
+R16    docstring: "--mutant M6 ... hard check 6 red" -> kept (M6 {6}, unchanged)
+R17    docstring: "--mutant M6h ... hard check 6 red" -> kept (M6h {6}, unchanged)
+R18    docstring: "CPU only: CUDA_VISIBLE_DEVICES ... Records under Temp\\z775" -> reworded (line 37; now also mentions the [timing] line)
+R19    docstring: "Run: backend/.venv/Scripts/python.exe ... [--control C4 | --mutant ...]" -> reworded; --control C4 removed from the usage line
+R20    docstring: 'Last line: "5 of 5 hard checks PASS, 2 known gaps"' -> reworded to "7 of 7 hard checks PASS, 0 known gaps" (line 40)
+R21    GAPS = { opening -> the GAPS dict is removed; the words moved into the probe's hard-check descriptions (line 70, 72)
+R22    GAPS["4"] text "...names exit {EXIT_CODE} (today: the closed channel)" -> line 70 now "(the code read from the core's own handle)"
+R23    GAPS["5b"] text "... (today: the pump's words, no code)" -> line 72 now "(the same words, in the durable record)"
+R24    GAPS closing brace -> removed with the dict
+R25    MUTANT_EXPECTS = {"M1": {"1"}, "M3": {"3"}, ...} -> line 77 now {"M1": {"1","4","5b"}, "M3": {"3","4","5b"}, ...} (behaviour change, see R12/R14)
+R26    def _apply_control(name, client, P) -> removed (no in-memory patch in the probe now)
+R27    _apply_control docstring (in-memory patch that names the code) -> removed
+R28    if name != "C4": return -> removed
+R29    return (inside the C4 guard) -> removed
+R30    original = client.pump_until -> removed (with R26)
+R31    def named(*args, **kwargs): -> removed
+R32    return original(*args, **kwargs) -> removed
+R33    except P.ProtocolError as exc: -> removed
+R34    raise P.ProtocolError(... core exit code ...) -> removed (the words now come from product code, not a patch)
+R35    client.pump_until = named -> removed
+R36    stand-in docstring (exception into job_failed is the probe's own stand-in) -> removed (the new probe has no stand-in; the words are product)
+R37    client = ZethusCoreClient.connect(...) in the C4 path -> connect now in the main path (not verified line for line)
+R38    _apply_control(control, client, P) call -> removed
+R39    import shutil as _sh -> not located at the same line; I did not confirm where cleanup now lives
+R40    _sh.rmtree(store, ignore_errors=True) -> not located at the same line (same caveat as R39)
+R41    gap_green = {} -> removed
+R42    for k in GAPS: -> removed
+R43    gap_green[k] = ok -> removed
+R44    print("[GREEN/RED] gap ...") -> removed (gaps are hard checks now, printed as checks)
+R45    elif ok: (gap closed branch) -> removed
+R46    print("[GAP CLOSED] ... promote it") -> removed (no gap to promote)
+R47    else: (gap open branch) -> removed
+R48    print("[GAP OPEN] ... expected red today") -> removed
+R49    both = all(gap_green.values()) -> removed
+R50    print("N of N hard checks PASS, control C4: ...") -> removed (the C4 summary)
+R51    C4 summary tail ("gaps ... turn green") -> removed
+R52    return 0 if both and n_ok == n_hard else 1 (C4 return) -> removed
+R53    closed = [k for k, ok in gap_green.items() if ok] -> removed
+R54    open_gaps = [...] -> removed
+R55    line = f"... hard checks PASS, {len(open_gaps)} known gap..." -> replaced by line 274 "N of N hard checks PASS, 0 known gaps" (fixed text)
+R56    if closed: -> removed
+R57    line += f", {len(closed)} gap(s) CLOSED ... promote them" -> removed
+R58    print(line, flush=True) -> line 274 (fixed text now)
+R59    return 0 if n_ok == n_hard and not closed else 1 -> line 275 now "return 0 if n_ok == n_hard else 1" (the "not closed" exit was the promote rule; it is gone because there are no gaps; behaviour change, noted)
+R60    if control != "C4": -> removed
+R61    print("unknown control; use C4") -> line 330 now "unknown control; use one of ..." (wording changed, same job)
+
+Summary of the 61 by block: R1-R20 are docstring and usage text (20 lines: wording only, except R11 which drops the C4 usage, and R12 and R14 which change the mutant expectations, see R25). R21-R25 are the GAPS dict and MUTANT_EXPECTS (the 4 and 5b gap words move into hard-check descriptions; MUTANT_EXPECTS for M1 and M3 now also expect 4 and 5b red). R26-R40 are the C4 control and its wiring (removed; R37 and R39-R40 are not pinned to a new line). R41-R54 are the gap loop and its summary (removed). R55-R61 are the summary print, the return code and the unknown-control text (replaced by fixed text at lines 274, 275, 330).
+
+Note on the good page: it passes 7 of 7 hard (1, 2, 3, 4, 5a, 5b, 6). Gaps 4 and 5b closed by the product words. M5a is red by name, as expected. I have not run M1, M2, M3, M6, M6h or the tip ab7af136 (not asked; host rule).
+
+Next (no action taken): nothing in this branch touched. Waiting on your next order.
