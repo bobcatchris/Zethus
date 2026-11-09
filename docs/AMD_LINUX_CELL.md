@@ -578,6 +578,7 @@ The guard cancels a job when the card has less than 256 MB free (past 16,048 MB 
 
 Neither job came near the guard's line. The estimate stands 1.6 to 1.7 GB above what the core held on both (the last segment of the curve rises faster than these two jobs did, and the 8 % margin is in it); the margin stays 8 %, which costs one to two steps of the 17-frame grid at the limit (Eros 396 frames instead of 362 with none). FL2VA and Ref2VA W4A8 were not run at 277 frames on this card, and these two jobs were read once a second from sysfs and the core's fdinfo, so they are evidence of the estimate's direction, not new points of the memory models (those are the core's own peak counters from a judged session).
 `tools/ops/probe_live_budget.py` checks the reader on fake `/sys` and `/proc` trees.
+The LTX distilled family's resident bank follows the same reading (M1-044, NVIDIA cell §5.2): a card with less free than the rule's cap assumed gets a smaller bank (`engine_bridge._bank_plan_on_live_card`), a card with room plans as before. It was pinned on arithmetic (`tools/ops/probe_resident_budget.py` section D4); it has not been run on this card.
 
 ## 3. The first day on the card (2026-11-05)
 

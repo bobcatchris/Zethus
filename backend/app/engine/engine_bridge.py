@@ -4766,6 +4766,27 @@ def _bank_desktop_mb(family: str):
     return read
 
 
+def _bank_plan_on_live_card(plan: dict, family: str, job: dict, hardware: dict | None) -> dict:
+    """The bank's plan, made again against the card's own free memory when the card was read before this job and has LESS for the engine than the rule's cap
+    assumed (owner msg-55 and msg-57, M1-043; the same reading the route and the guard use, ``with_live_card``). The rule's cap stays the ceiling: a card with
+    more free than the rule assumed plans exactly as before (the judged sessions' memory bar is that cap), and only a busy desktop shrinks the bank, so a job
+    started beside a heavy desktop holds fewer resident blocks and streams the rest instead of running into the guard's line. Nothing changes for a plan that
+    is not a geometry plan (a pinned or flat figure, a family with no demand curve), for a host that took no reading (Windows, an unreadable card) or for a
+    card with room."""
+    if plan.get("rule") != "geometry" or not isinstance(hardware, dict) or not hardware.get("vram_live"):
+        return plan
+    try:
+        budget = float(hardware.get("vram_budget_mb"))
+        rule = float(plan.get("card_cap_mb"))
+    except (TypeError, ValueError):
+        return plan
+    if not 0.0 <= budget < rule:
+        return plan
+    again = config.native_resident_budget_plan(family, frames=job.get("frames"), resolution=job.get("resolution"), adapters=bool(job.get("loras")), cap_mb=budget, desktop_mb=_bank_desktop_mb(family))
+    again["why"] = f"{again.get('why', '')}; the card had {budget:,.0f} MB for the engine when the job started, under the rule's {rule:,.0f} MB".lstrip("; ")
+    return again
+
+
 def dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | None = None,
                       core_capabilities: dict[str, str] | None = None) -> dict | None:
     """Dispatch one generate request to its executor, and clean up after it (Z-241).
@@ -4930,6 +4951,7 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
     # Z-478: against the desktop's live share of the card at this job's start, for the families that have a demand curve (a reading is one PowerShell round trip)
     bank_plan = config.native_resident_budget_plan(family, frames=job.get("frames"), resolution=job.get("resolution"),
                                                    adapters=bool(job.get("loras")), desktop_mb=_bank_desktop_mb(family))
+    bank_plan = _bank_plan_on_live_card(bank_plan, family, job, hardware)       # M1-043: a card with less free than the rule assumed gets a smaller bank
     from .ipc import ZethusCoreClient
     connect_started = time.perf_counter()
     client = ZethusCoreClient.connect()

@@ -1093,6 +1093,107 @@ def git_head() -> str:
         return ""
 
 
+# The bank follows the card's free memory (owner msg-55 and msg-57, M1-043): on a Linux host that read the card before the job, a card with LESS free than the
+# rule's cap assumed gets a smaller bank (the rule's cap stays the ceiling, so an idle desktop plans exactly as before). The rows are literals at the 16 GB
+# card's rule cap of 13,458 MB, the shape of the Linux cells; the function's text is taken from the bridge so a mutant of it can be run.
+LIVE_RULE_CAP_MB = 13458
+LIVE_ROWS = (
+    # (the card's free memory for the engine, blocks held for a 481-frame clip at 832x512, budget MB sent)
+    (14848.0, 7, 2592, "a card with more free than the rule assumed plans as the rule does"),
+    (13458.0, 7, 2592, "a card with exactly the rule's cap free plans as the rule does"),
+    (13000.0, 6, 2222, "a little less free: one block fewer"),
+    (12000.0, 3, 1112, "a busier desktop: three blocks"),
+    (11008.0, 0, 0, "a much busier desktop: no resident blocks (0 sends the core nothing, the bank is off)"),
+    (0.0, 0, 0, "nothing free: no bank"),
+)
+
+
+def live_bank_plan(bridge_source: str, plan: dict, family: str, job: dict, hardware):
+    """What `_bank_plan_on_live_card` (taken from `bridge_source`, so a mutant can be run) answers."""
+    from app import config
+    match = re.search(r"^def _bank_plan_on_live_card\(.*?(?=^\S)", bridge_source, re.S | re.M)
+    if match is None:
+        raise RuntimeError("engine_bridge has no _bank_plan_on_live_card")
+    namespace = {"config": config, "_bank_desktop_mb": lambda family: None}
+    exec(compile(match.group(0), "_bank_plan_on_live_card", "exec"), namespace)          # noqa: S102 - the function text is this repo's own, possibly edited by a mutant
+    return namespace["_bank_plan_on_live_card"](plan, family, job, hardware)
+
+
+def live_bank_failures(bridge_source: str) -> list[str]:
+    """Every way a copy of the bridge's live-bank rule differs from what the rows say; empty when it is right."""
+    from app import config
+    bad: list[str] = []
+    family, job = FAMILY, {"frames": 481, "resolution": "832x512"}
+    rule_cap = config.VRAM_DEDICATED_CAP_MB
+    config.VRAM_DEDICATED_CAP_MB = float(LIVE_RULE_CAP_MB)
+    try:
+        def plan_for():
+            return config.native_resident_budget_plan(family, frames=481, resolution="832x512")
+
+        def live(free):
+            return {"vram_live": {"free_mb": free}, "vram_budget_mb": free}
+        for free, blocks, budget, why in LIVE_ROWS:
+            base = plan_for()
+            got = live_bank_plan(bridge_source, base, family, job, live(free))
+            if (got["blocks"], got["budget_mb"]) != (blocks, budget):
+                bad.append(f"{free:,.0f} MB free ({why}): {got['blocks']} blocks and {got['budget_mb']} MB, wanted {blocks} and {budget}")
+            if free >= LIVE_RULE_CAP_MB and got is not base:
+                bad.append(f"{free:,.0f} MB free is not under the rule's cap: the plan must be the rule's own, untouched")
+            if free < LIVE_RULE_CAP_MB and (got.get("cap_mb") != free or "under the rule" not in str(got.get("why"))):
+                bad.append(f"{free:,.0f} MB free: the plan names cap {got.get('cap_mb')} and why {got.get('why')!r}")
+        base = plan_for()
+        for name, hardware in (("no reading (Windows, an unreadable card)", {}), ("a reading that is not live", {"vram_budget_mb": 5000.0}),
+                               ("no hardware block at all", None), ("a budget that is not a number", {"vram_live": {"x": 1}, "vram_budget_mb": "x"}),
+                               ("a negative budget", {"vram_live": {"x": 1}, "vram_budget_mb": -5.0})):
+            if live_bank_plan(bridge_source, base, family, job, hardware) is not base:
+                bad.append(f"{name}: the plan must be the rule's own")
+        flat = config.native_resident_budget_plan("ltx25_uncensored", frames=481, resolution="832x512")
+        if live_bank_plan(bridge_source, flat, "ltx25_uncensored", job, live(5000.0)) is not flat:
+            bad.append("a family with no demand curve (a flat figure) must keep its plan on a busy card")
+        counts = [live_bank_plan(bridge_source, plan_for(), family, job, live(float(free)))["blocks"] for free in range(0, 15001, 250)]
+        if any(b < a for a, b in zip(counts, counts[1:])) or max(counts) != 7:
+            bad.append(f"more free memory gave a smaller bank, or the bank rose above the rule's 7 blocks: {counts}")
+    finally:
+        config.VRAM_DEDICATED_CAP_MB = rule_cap
+    return bad
+
+
+LIVE_BANK_MUTANTS = (
+    ("a card with more free than the rule assumed may raise the bank", "if not 0.0 <= budget < rule:", "if not 0.0 <= budget:"),
+    ("the bank ignores the card's free memory (the rule's cap is planned again)", "cap_mb=budget, desktop_mb=_bank_desktop_mb(family))", "cap_mb=rule, desktop_mb=_bank_desktop_mb(family))"),
+    ("a reading that is not live is believed", "or not hardware.get(\"vram_live\"):", ":"),
+    ("the busy card's plan forgets the clip's frames (it plans the ceiling)", "frames=job.get(\"frames\"), resolution=job.get(\"resolution\"), adapters=bool(job.get(\"loras\")), cap_mb=budget",
+     "frames=0, resolution=job.get(\"resolution\"), adapters=bool(job.get(\"loras\")), cap_mb=budget"),
+    ("a card with nothing free keeps the rule's bank", "if not 0.0 <= budget < rule:", "if not 0.0 < budget < rule:"),
+    ("the busy card's plan does not say why", "again[\"why\"] = ", "_ = "),
+)
+
+
+def section_live_bank() -> None:
+    bridge = read(BACKEND / "app" / "engine" / "engine_bridge.py")
+    bad = live_bank_failures(bridge)
+    check("the bank follows the card's free memory: the rows (7 blocks with room, fewer as the desktop takes the card, none at 11,008 MB or less), the plan untouched with no live reading, "
+          "a flat family or a card with room, and never a bigger bank for more free memory", not bad, "; ".join(bad)[:400])
+    survivors, missing = [], []
+    for name, old, new in LIVE_BANK_MUTANTS:
+        if bridge.count(old) < 1:
+            missing.append(name)
+            continue
+        try:
+            failures = live_bank_failures(bridge.replace(old, new, 1))
+        except Exception as exc:                                              # noqa: BLE001
+            failures = [f"{type(exc).__name__}: {exc}"]
+        if not failures:
+            survivors.append(name)
+    check(f"each of the {len(LIVE_BANK_MUTANTS)} mutants of the live-bank rule turns its rows red", not survivors and not missing,
+          ("survived: " + "; ".join(survivors) if survivors else "") + (" | text not found: " + "; ".join(missing) if missing else ""))
+    check("the dispatch plans the bank, then hands that plan to the live-card rule before the connect (the plan the core is sent is the one the rule answered)",
+          re.search(r"bank_plan = config\.native_resident_budget_plan\(.*?\n\s*bank_plan = _bank_plan_on_live_card\(bank_plan, family, job, hardware\)[^\n]*\n.*?ZethusCoreClient\.connect\(\)",
+                    bridge, re.S) is not None)
+    check("a dispatch that skipped the live-card rule is caught (mutant: the call removed)",
+          re.search(r"bank_plan = _bank_plan_on_live_card\(bank_plan, family, job, hardware\)", bridge.replace("bank_plan = _bank_plan_on_live_card(bank_plan, family, job, hardware)", "pass")) is None)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--core", help="path of a zethus-core built from a tree that has the Z-188 native half (overrides --preset)")
@@ -1113,6 +1214,7 @@ def main() -> int:
     for name, section in (("A. contract", section_contract), ("B. codec", section_codec), ("C. client", section_client),
                           ("D. the gateway's side", section_gateway), ("D2. the bank follows the job's geometry (Z-330)", section_rule),
                           ("D3. the bank follows the desktop (Z-478)", section_desktop),
+                          ("D4. the bank follows the card's free memory (M1-043)", section_live_bank),
                           ("E. mock core", section_mock_core),
                           ("F. the mock core's pipes", section_mock_pipes)):
         print(f"-- {name}")
