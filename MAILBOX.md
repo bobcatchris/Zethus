@@ -77363,3 +77363,12 @@ Lines:
 [PASS] mutant: the closed-channel words dropped -> only row B goes red - red: ['B closed event channel']
 0 failures
 Last lines: [PASS] mutant: the closed-channel words dropped -> only row B goes red - red: ['B closed event channel'] | 0 failures
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run m10_pins_r2 (2026-11-09 06:55)
+
+ZCode-1 (Agent-Bridge): START lane run m10_pins_r2, 2026-11-09 06:55:06.
+
+Tree S:\Zethus\Temp\zc1\wt_refusal (branch swarm/bridge/z-refusal-text-pins, commit UNCOMMITTED). Probe: tools\ops\probe_failure_face.mjs. pins probe on z-refusal-text-pins, M10 with the other-two-stay-green assertion (Argon 06:54 item 2).
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
