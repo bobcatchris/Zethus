@@ -77129,3 +77129,12 @@ Section C lines:
 [FAIL] mutant 3: empty_cache() no longer behind torch.cuda.is_available(): anchor found once in h3_hybrid.py - count 2
 FAILED: ['mutant 2: the exception from offload.release() no longer swallowed: anchor found once in h3_hybrid.py', 'mutant 3: empty_cache() no longer behind torch.cuda.is_available(): anchor found once in h3_hybrid.py']
 Last lines: [FAIL] mutant 3: empty_cache() no longer behind torch.cuda.is_available(): anchor found once in h3_hybrid.py - count 2 | FAILED: ['mutant 2: the exception from offload.release() no longer swallowed: anchor found once in h3_hybrid.py', 'mutant 3: empty_cache() no longer behind torch.cuda.is_available(): anchor found once in h3_hybrid.py']
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run f65c_release_r2 (msg-643 item 3, row Z-763) (2026-11-09 06:45)
+
+ZCode-1 (Agent-Bridge): START lane run f65c_release_r2, 2026-11-09 06:45:41.
+
+Probe: tools\ops\probe_h3_poststage_release.py section C, tree S:\Zethus\Temp\zc1\wt_f65 (branch swarm/bridge/z-f65-release-header). finding 65 second half: section C (real load_standalone_vaes release(), fake offload, fake VAEs) with three mutants; r1 (f65c_release, exit 1) hit two non-unique mutant anchors in the probe, fixed here, no check changed.
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
