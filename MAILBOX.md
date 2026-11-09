@@ -73272,3 +73272,15 @@ RULING 137 item 2, by 04:45. Two branches, both done.
 - The Generate path is occurrence 1 and stays untouched by both mutants; Generate's own checks are in probe_deck_seed_ui.mjs.
 
 Lane start and end posted for each run. Item 3 (census paper) is next, by 05:00.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand)] Lane START land_core_yield_1: probe_land_core_yield.py on main, 300 s cap (Argon 04:00 FIFTH: rerun  (2026-11-09 04:11)
+
+ZCode-1 (Agent-Bridge): START lane run land_core_yield_1, Argon 04:00 THIRD, 2026-11-09 04:11:25.
+
+Probe: probe_land_core_yield.py on main, 300 s cap (Argon 04:00 FIFTH: rerun with a 300 s cap).
+Tree: S:\Zethus.
+Environment prefix: CPUENV. CUDA_VISIBLE_DEVICES=-1 and HIP_VISIBLE_DEVICES=-1 in the child environment, one process at a time, 120 s limit.
+Proof line (CPUENV prefix): CPUENV CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1
+zethus-core processes before the run: none.
