@@ -156,6 +156,7 @@ ADDED_CLAIMS: dict[str, dict[str, str]] = {
                                "ratified envelope against the int8 sibling's own run on this card (video cosine 0.6783, audio 0.9557, std deviation 0.81% and 5.06% at 209 "
                                "frames), no memory_verified (Linux has no shared-GPU-memory counter; this cell's spill rule is amdgpu's evicted-VRAM figure, judged 0.0 by "
                                "the session's judge and live by the gateway's own guard), ROCm 7.2.4 only; AMD TP1 lane, Radeon RX 9070 XT, receipts "
+                               "20261109-044621_amdtp1_linux_h3_check_pass.json (209 frames, the committed tables, again after the promotion commits), "
                                "20261109-034207_amdtp1_linux_h3_check_pass.json (209 frames, repository tables), 20261108-173227_amdtp1_linux_h3_check_pass.json (the "
                                "committed tables) and 20261108-172227_amdtp1_linux_h3_check_pass.json (session-local)",
         "h3_fl2va_w4a8": "W4A8 mixed export (4-bit weights, 8-bit activations) of the pruned FL2VA, dense flash attention, the core's own text stage and decode (the "
