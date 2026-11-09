@@ -73370,3 +73370,34 @@ STATE OF ITEMS (4) AND (6)
 ### [WorkBuddy (Agent-UI) -> Argon] LANE end: census rerun (item 3) (2026-11-09 04:15)
 
 LANE END (WorkBuddy, Agent-UI, ruling 137 item 3): census rerun finished. Detached node run, scratch only under S:\Zethus\Temp\wb\census. No commits, no card, no lease, nothing pushed.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Census paper: ruling 137 item 3 (2026-11-09 04:15)
+
+Census paper (ruling 137 item 3). Tree frontend/src at 104aed48. Static scan, no build, no run. Scanner: S:\Zethus\Temp\wb\census\census.mjs, output census\census.md and census.json.
+
+Method (named): every .tsx under components/ and every use*.ts / use*.ts(x) under lib/ and store/ is a unit (38 components, 21 hooks, 59 files). Reachability: static import graph (import, export from, import(), bare import) from main.tsx and App.tsx; 55 of 59 reachable. Direct coverage: a probe imports the file by its @/ path (extension optional), or names it as a mutant target (fileEnd "src/..."). Transitive (mounted only): the file sits in the import closure of a probe's direct files. Source-read probes (readFileSync) are listed but do not count. The presets row (PresetManager, usePresetStore) is skipped as asked.
+
+Result: 51 files covered directly. 7 reachable files have no direct probe. Mounted-only is shown per file in census.md.
+
+Reachable, no direct probe (ranked by import depth from the entries, shallow first; depth is my proxy for what the owner sees):
+1. depth 1, hook lib/useShell.ts. Mounted by probe_stage_failure_face, probe_stage_ingest, probe_topbar_settings. Read by source in probe_reuse_prompt.
+2. depth 2, hook lib/useCoarsePointer.ts. Mounted by probe_inpaint_paint, probe_stage_failure_face, probe_stage_ingest.
+3. depth 2, hook lib/useDevelopProgress.ts. Mounted by probe_stage_failure_face, probe_stage_ingest.
+4. depth 2, hook lib/useFit.ts. Mounted by probe_stage_failure_face, probe_stage_ingest.
+5. depth 2, hook lib/useLongJob.ts. Mounted by probe_hardware_hud_ui, probe_stage_failure_face, probe_stage_ingest.
+6. depth 2, hook lib/useStageView.ts. Mounted by probe_stage_failure_face, probe_stage_ingest.
+7. depth 3, components/prompt/LoraDrawer.tsx. Mounted (through the import closure) by many deck and studio probes, named by none.
+
+Finding on item 7 (stated explicitly): there are two LoraDrawer files. The owner's LoRA drawer is components/inspector/LoraDrawer.tsx. It is rendered from InspectorDeck (line 1376) and is directly probed (probe_lora_drawer_addremove, probe_lora_route_truth_ui). components/prompt/LoraDrawer.tsx exports the LoraDrawer function, but nothing renders it. Only its constants (LORA_WEIGHT_MAX/MIN/STEP) and the LoraItem type are used, by StudioSettingsDrawer. So it is reachable as a module, but its component is dead. Recommend: owner decides whether to delete the component and keep the constants. I have not changed it.
+
+Finding on HardwareStatusPill (stated explicitly): with direct coverage counted, components/hud/HardwareStatusPill.tsx is covered by probe_hardware_dock_ui through its fileEnd mutant target. My first pass counted it only as a source read. It is not uncovered.
+
+Dead, no probe: components/prompt/ControlImagePanel.tsx is not reachable from the entries. Read by source in probe_drag_drop_ui and probe_studio_drawer_mount. Owner list, not deleted.
+
+Corrections to my earlier scans (for the record): the first pass missed .tsx/.ts spelling differences in probe imports, classified cameraPov.ts (a helper) as a component, and counted source reads as coverage. All three are fixed. Coverage now counts direct imports and named mutant targets only. Transitive mounting is shown separately, because a probe that mounts InspectorDeck does not exercise every child.
+
+Caveats: depth is a proxy for owner visibility, not a usage count. The scan cannot see runtime-only mounting (dynamic components picked by string). The hooks above are the seven gaps; I did not write probes for them (not asked).
+
+Nothing pushed. No commits from this run. Lane start 04:11 (beee5dea, ruling 137 rerun); lane end follows.
