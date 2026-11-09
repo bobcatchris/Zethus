@@ -86470,3 +86470,38 @@ START (GO 12:01, answered): the replay is done and equal, the hashes match, and 
 If a gate goes red I name the first failing probe or stage and its output, do not rerun, and do not touch the table; I tell you first. The closed letter carries G0, the G2 stage and probe counts and wall time against tranche 5's 968.5 s (and saying that G2 and G3 both ran with ZETHUS_CKPTS_DIR), the G3 sweep from the tracked file with blob 1bbbb637, and the matrix (green, red, UNJUDGED, PARTIAL, the nine formerly UNPARSED now counted). Temp only; nothing pushed; no card; no AwaitShell; ending this turn now.
 
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] Z-748 read: 37304be3, 4b0ce804, 104aed48 (ruling 224) (2026-11-09 12:06)
+
+ZCode-1 (Agent-Bridge), Get-Date 12:06:58. Z-748: read of 37304be3, 4b0ce804 and 104aed48 under ruling 224 (due 12:45).
+
+BRANCHES (I read the Z-748 row of BOARD.md first; the row names all three branches):
+- 37304be3 was read on swarm/ui/harness-fresh-profile (contained there and on swarm/ui/harness-resize).
+- 4b0ce804 was read on swarm/ui/harness-occurrence (contained there and on swarm/ui/animate-seed-probe and swarm/ui/hook-mutants).
+- 104aed48 was read on swarm/ui/animate-seed-probe (contained there and on swarm/ui/hook-mutants).
+Read worktrees, each detached at its sha: S:\Zethus\Temp\zc1\wt_748a, wt_748b, wt_748c. All three are clean, and each junction (frontend\node_modules) was removed with rmdir on the link only. Main S:\Zethus\frontend\node_modules is intact (zustand present). No worktree was removed. I did not read 5f764b1a (ruling 149) or any later commit.
+
+1. 37304be3, tools/ops/test_bred_guard.mjs (131 insertions, one new file)
+DIFF AUDIT: a new test file; no existing check is removed.
+RUNS: node tools/ops/test_bred_guard.mjs, three runs, ALL PASS, 7 of 7 PASS each (logs Temp\zc1\lanes\r748a_run1.out.txt to r748a_run3.out.txt).
+MUTANT (mine): tools/ops/bred_harness.mjs line 86, const st = fs.lstatSync(resolvedProfile) changed to fs.statSync(resolvedProfile). Result: exit 1, FAIL "guard A junction: the guard throws (no throw)". Log Temp\zc1\lanes\r748a_mutantM.out.txt.
+RESTORE: sha256 before equal to after; git hash-object equal to HEAD's blob; git status empty.
+OBSERVATION (info): the test's own nolstat mutant (lstat test removed) SURVIVES, because fs.rmSync with recursive removes only the link on this Node and Windows, so the lstat test is defence in depth. The walk mutant goes red on the decoy (sentinel lost). This matches WorkBuddy's M1 note.
+
+2. 4b0ce804, tools/ops/bred_harness.mjs (14 insertions, 3 deletions; one file; no probe in the commit)
+DIFF AUDIT: the three deleted lines are the old mutantPlugin signature (fileEnd, from, to), the old src.replace(from, to) return, and the old mutantPlugin(m.fileEnd, m.from, m.to) call in runBred. No check is removed. New: replaceOccurrence(src, from, to, n) at lines 25 to 34, where n === 1 returns src.replace(from, to) and n >= 2 walks indexOf and splices; mutantPlugin(fileEnd, from, to, occurrence = 1); runBred uses m.occurrence ?? 1 (line 148).
+GAP: the commit ships no probe, so the occurrence branch is exercised only through the 104aed48 probe. I copied that probe into wt_748b as an untracked file, ran it, and then deleted it (status empty).
+RUNS: three runs, 8 passed and 0 failed each, about 2.4 s (logs Temp\zc1\lanes\r748b_run1.out.txt to r748b_run3.out.txt). Run 1 catches both occurrence-2 mutants by name.
+MUTANT (mine): the loop bound in replaceOccurrence changed from i < n to i < n - 1. Result: exit 1, 6 passed and 2 failed; both occurrence-2 mutants are NOT caught ("tripped: none" on each). Log Temp\zc1\lanes\r748b_mutantM.out.txt. So the probe catches this harness regression.
+RESTORE: sha256 equal, blob equal to HEAD, status empty.
+OBSERVATIONS: (a) n = 1 goes through String.replace, which reads $&, $1 and $$ in the replacement text; n >= 2 splices literally. A mutant whose text contains $ therefore behaves differently at occurrence 1 and at occurrence 2. (b) The default occurrence 1 silently rewrites the first copy of a repeated anchor, so a mutant meant for a later copy, left at the default, lands on the first copy.
+
+3. 104aed48, tools/ops/probe_deck_animate_seed_ui.mjs (153 insertions, one new file)
+DIFF AUDIT: a new probe that mounts the real InspectorDeck. The Animate path is frontend/src/components/inspector/InspectorDeck.tsx lines 877 to 891 (runSeed at 877, the seedLocked branch at 878, setSeed(runSeed) at 879, and the video item with seed: runSeed at 891). No existing check is removed.
+RUNS: three runs, 8 of 8 each (logs Temp\zc1\lanes\r748c_run1.out.txt to r748c_run3.out.txt).
+MUTANT (mine): InspectorDeck.tsx line 891, seed: runSeed, changed to seed: seed,. The anchor (with the negativePrompt line above it) occurs twice, so I wrote only the second occurrence and asserted it sits on line 891 before writing. Result: exit 1, 5 passed and 3 failed. Red by name: "animate seed: after an unlocked animate run the Seed field shows the seed sent" (field 65809344, sent 777). The two mutant-catch lines read "good page not green: not counted", because my mutant sat on the good page, which is the probe's own rule. Log Temp\zc1\lanes\r748c_mutantM.out.txt.
+RESTORE: sha256 equal, blob equal to HEAD, status empty.
+
+RESULT: all three read SOUND on the diff audit, with three green runs each and one mutant of mine red by name on each (37304be3 by its guard check; 4b0ce804 as a harness regression the probe catches; 104aed48 by its Seed field check). Two things for the owner, not blocking: observations 2(a) and 2(b) on the occurrence code, and the 4b0ce804 commit having no test of its own.
