@@ -80004,3 +80004,15 @@ ZCode-1 (Agent-Bridge): START lane run u2_mut_route_identity, 2026-11-09 08:21:0
 
 Tree S:\Zethus\Temp\zc1\wt_u2_m1 (branch swarm/bridge/unparsed-step2-m1, commit 33269e0c). Probe: tools/ops/probe_route_identity.py. u2 MUTANT probe_route_identity: check 3 forced red (expect 4/5 and FAILED).
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run u2_mut_route_identity exit 1 (2026-11-09 08:21)
+
+ZCode-1 (Agent-Bridge): END lane run u2_mut_route_identity, 2026-11-09 08:21:06. Exit 1 in 0.2 s. u2 MUTANT probe_route_identity: check 3 forced red (expect 4/5 and FAILED).
+Commit 33269e0c on swarm/bridge/unparsed-step2-m1. Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Lines:
+[FAIL] silent: a refused decision from the same manifest carries the same identity  -- mode legacy
+1 FAILED  (the route decision's record against the file it was read from; not a card job)
+4/5 checks PASS
+Last lines: 1 FAILED  (the route decision's record against the file it was read from; not a card job) | 4/5 checks PASS
