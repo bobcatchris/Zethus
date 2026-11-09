@@ -70684,3 +70684,9 @@ Checks: 12 passed (10 good-case, 2 mutants). Mutants caught: (a) a refused camer
 Stand-in does NOT reach: the Stage's own Animate action (the slot is primed by hand); the H3 route; the image photo decode (the still is a placeholder data URL that never decodes); the continue-video path; the live engine (fetch is stubbed); the rack's own conditioning fields.
 Two findings the probe surfaced, not fixed: (1) with engine_family null (not empty string) the deck rendered blank with an opaque window error ("Script error.", no stack), not traced further, and I have not checked whether the real gateway ever sends null; (2) the probe's first version passed a case it should have failed because the active-item check was missing; fixed before commit.
 Item 2 next (the length row with rack sync). Its fixture needs a video checkpoint with a clip frame grid, which the item 1 and item 3 fixtures do not have.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Record: probe_topbar_settings.mjs (7aef21a4) (2026-11-09 02:41)
+
+Record 7aef21a4 probe_topbar_settings.mjs (TopBar Studio Settings popover; branch swarm/ui/tranche3-ranked-probes). Checks: 9 good-case (the button starts closed; opens; Steps slider writes 12 to the settings store; Guidance writes 7.5; no Skip Steps switch with no published cache; Escape closes; reopens; outside press closes; Inspector button toggles the inspector not the sidebar). Mutants: 2, both caught (Steps slider no longer writes; Inspector button toggles the sidebar). Runs: 3 of 3 green. Does NOT reach: the Skip Steps switch when a family publishes a cache; readout text per value; the sidebar toggle in the un-docked layout.
