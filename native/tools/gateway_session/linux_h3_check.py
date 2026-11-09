@@ -93,7 +93,7 @@ MINIMUM = "e2e_verified"
 VSA_STARTUP = "H3 sparse attention ({family}): VSA"      # native/core/src/cli.cpp: printed once at the core's start when it carries the family's VSA factory
 ROUTES_REL = Path("backend") / "app" / "engine" / "ipc" / "native_routes.json"
 BASELINES = ("h3_fasth3_omni_sm120.json", "h3_fl2va_sm120.json", "h3_fasth3_omni_w4a8_sm120.json", "h3_fl2va_w4a8_sm120.json",
-             "h3_eros_sm120.json")   # the NVIDIA cell's baselines this judge reads; --self-test runs its whole fault list against each (the last three are the native ones: the core's own text stage and decode)
+             "h3_eros_sm120.json", "h3_ref2va_w4a8_sm120.json")   # the NVIDIA cell's baselines this judge reads; --self-test runs its whole fault list against each (the last four are the native ones: the core's own text stage and decode)
 BASELINE_FILES = {"cuda": "h3_fasth3_omni_sm120.json", "hip": "h3_fasth3_omni_gfx1201.json"}   # the baseline of each backend's cell (the self-test builds a session from its backend's own)
 SELF_TEST_RUNS = tuple(("cuda", name) for name in BASELINES) + (("hip", BASELINE_FILES["hip"]),)   # every baseline the self-test builds a clean session from, with its backend
 
