@@ -1,0 +1,387 @@
+#!/usr/bin/env python
+"""Native-only receipt judge (OpenCode, Lead QA; CPU only, reads a receipt and its clip; starts nothing, takes no lease).  Criteria: docs/NATIVE_RECEIPT_JUDGE.md (Argon).  Drafted 19:19, sha256 104cb401 in Temp/qa/native_judge; this repo copy differs only in the three path lines (ROOT).
+
+Question it answers: is this generation receipt a NATIVE-ONLY proof?  Argon's four conditions (direct task 19:14, item 3) plus the evidence a receipt can carry
+that a real, undamaged clip came out.  It is a judge of the RECEIPT and the clip it names; it does not run a job and says nothing about image quality.
+
+Receipt fields it reads (zethus.generation-proof/v1, as written by the native proof runs, e.g. 20261107-232553_m458_ge3_c3_native_pass.json):
+  top level : verdict, vram_shared_mb, vram{cap_mb, shared_limit_mb, peak_dedicated_mb, peak_shared_spill_mb, worker_peak_shared_spill_mb}, core_vram{peak_dedicated_mb, pid},
+              core_guard{max_judged_excess_mb}, event_counts, checks[], request{model_id, seed}, execution_mode
+  result    : execution_mode, engine, component_routes{}, hybrid_components[], kernel_ids[], frames, width, height, steps, memory_profile, output_file,
+              worker_started_at, job_is_first_since_worker_start, staging, prestage_breakdown, poststage
+
+THE CONDITIONS (every one must hold; the first that fails is reported with ALL the others still evaluated, so a failing receipt shows its whole picture):
+  C1 ROUTE       result.execution_mode == "native" (and the top-level execution_mode, when present, agrees).  "hybrid" and "legacy" are NOT NATIVE.
+  C2 NO WORKER   (a) result.engine is the native core ("zethus-core"); (b) no result.hybrid_components entry (absent or empty); (c) every result.component_routes value is
+                 "native" or "not_used" (a "python_compatibility", "worker", "legacy" or unknown value fails and names the component); (d) the receipt carries no worker
+                 staging evidence: no result.worker_started_at, no staging / prestage_breakdown / poststage, and event_counts has no worker_ready; (e) when a process sidecar is
+                 given (--sidecar, a JSON list of {"t", "procs":[{"pid","name","cmd"}]} sampled during the job), no sampled python process runs the engine worker.  Without a sidecar the
+                 receipt can show the worker's ABSENCE ONLY AS EVIDENCE, never as an OS fact; the verdict says so.
+  C3 SPILL       shared GPU spill is exactly 0.0 MB after pinned-host subtraction: vram_shared_mb == 0, vram.peak_shared_spill_mb == 0, vram.worker_peak_shared_spill_mb in
+                 (0, null), vram.shared_limit_mb == 0 (AGENTS.md rule 4), core_guard.max_judged_excess_mb in (0, absent), and no vram_violation event.  A nonzero reading is a bug.
+  C4 PROFILE/PEAK result.memory_profile == 4; vram.cap_mb == 20876; vram.peak_dedicated_mb <= 20876.0; core_vram.peak_dedicated_mb <= 20876.0 when the core's own counters are present.
+  C5 MEDIA       the clip named by result.output_file exists, decodes, has result.frames frames at result.width x result.height, is not blank (mean luma >= 8) and has picture in it
+                 (frame std >= 4, and the frames are not all identical).  The receipt's own verdict is PASS and none of its own checks[] is ok:false.
+  C6 KERNELS     result.kernel_ids is non-empty (the core ran a kernel; a receipt with none did not run a model).
+Options: --expect-model-substr S (request.model_id must contain S, e.g. w4a8 for the Z-686 switch); --allow-staged-text names the ONE worker piece Argon allowed until the H3 text encoder
+is native (Z-690): result.hybrid_components == ["text_encoder"] exactly, every other route native/not_used, and the verdict reads NATIVE PASS WITH STAGED TEXT, never NATIVE PASS; C1 then
+accepts "hybrid" and C2 (a), (b), (d) are waived (the staging is the named exception), (c) still holds for every other component.
+
+VERDICTS: NATIVE PASS (C1..C6 hold); NATIVE PASS WITH STAGED TEXT (the same, under --allow-staged-text); NOT NATIVE (any condition fails; the reasons are listed, each tagged C1..C6);
+NOT JUDGED (the receipt or the clip cannot be read: no verdict about the route).
+CLAIM LIMIT: it says the receipt is a native-only proof by these conditions and the clip is a real clip of the stated size.  It does not say the video is good or follows the prompt, that
+another seed or model would pass, or that the OS had no worker unless a sidecar was given.
+
+CLI:  --criteria | --selftest | --receipt R [--allow-staged-text] [--expect-model-substr S] [--sidecar F] [--out F]
+"""
+from __future__ import annotations
+
+import argparse
+import copy
+import hashlib
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+ROOT = Path(os.environ.get("ZETHUS_ROOT") or Path(__file__).resolve().parents[2])   # the repo root; scratch lives under ROOT/Temp (AGENTS.md rule 2)
+CAP_MB = 20876.0
+PROFILE = 4
+NATIVE_ENGINE = "zethus-core"
+OK_ROUTES = ("native", "not_used")
+MIN_LUMA, MIN_STD = 8.0, 4.0
+WORKER_MARKERS = ("engine\\worker.py", "engine/worker.py", "app.engine.worker", "engine.worker")
+STAGING_KEYS = ("worker_started_at", "staging", "prestage_breakdown", "poststage")
+
+
+def sha_file(p: Path) -> str:
+    return hashlib.sha256(Path(p).read_bytes()).hexdigest()
+
+
+def _num(x):
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return None
+
+
+def clip_facts(path: Path, want_frames, want_w, want_h) -> tuple[dict, list[str]]:
+    bad: list[str] = []
+    cap = cv2.VideoCapture(str(path))
+    frames = []
+    while True:
+        ok, f = cap.read()
+        if not ok:
+            break
+        frames.append(f)
+    cap.release()
+    if not frames:
+        return {"decoded": False}, [f"C5 the clip {path} does not decode"]
+    h, w = frames[0].shape[:2]
+    luma = np.array([cv2.cvtColor(f, cv2.COLOR_BGR2GRAY) for f in frames], dtype=np.float32)
+    facts = {"decoded": True, "frames": len(frames), "width": w, "height": h, "mean_luma": round(float(luma.mean()), 2),
+             "frame_std": round(float(luma.std(axis=(1, 2)).mean()), 2), "identical": bool(len(frames) > 1 and float(np.abs(luma - luma[0]).max()) == 0.0)}
+    if want_frames is not None and len(frames) != int(want_frames):
+        bad.append(f"C5 the clip has {len(frames)} frames, the receipt says {want_frames}")
+    if want_w is not None and want_h is not None and (w, h) != (int(want_w), int(want_h)):
+        bad.append(f"C5 the clip is {w}x{h}, the receipt says {want_w}x{want_h}")
+    if facts["mean_luma"] < MIN_LUMA:
+        bad.append(f"C5 the clip is blank (mean luma {facts['mean_luma']} < {MIN_LUMA})")
+    if facts["frame_std"] < MIN_STD:
+        bad.append(f"C5 the clip has no picture in it (frame std {facts['frame_std']} < {MIN_STD})")
+    if facts["identical"]:
+        bad.append("C5 every frame is identical")
+    return facts, bad
+
+
+def resolve_clip(p) -> Path:
+    p = Path(str(p or ""))
+    if p.is_file():
+        return p
+    alt = ROOT / "outputs" / "videos" / p.name
+    return alt if p.name and alt.is_file() else p
+
+
+def judge_receipt(rec: dict, allow_staged_text: bool = False, expect_model: str | None = None, sidecar: list | None = None,
+                  clip_override: Path | None = None) -> dict:
+    res = rec.get("result") or {}
+    req = rec.get("request") or {}
+    vram = rec.get("vram") or {}
+    bad: list[str] = []
+    notes: list[str] = []
+    mode = res.get("execution_mode")
+    top_mode = rec.get("execution_mode")
+    hybrid = res.get("hybrid_components") or []
+    routes = res.get("component_routes") or {}
+
+    # C1 ROUTE
+    allowed_modes = ("native", "hybrid") if allow_staged_text else ("native",)
+    if mode not in allowed_modes:
+        bad.append(f"C1 result.execution_mode is {mode!r}, not native")
+    if top_mode is not None and top_mode != mode:
+        bad.append(f"C1 the top-level execution_mode {top_mode!r} disagrees with result.execution_mode {mode!r}")
+
+    # C2 NO WORKER
+    staged_text_only = allow_staged_text and list(hybrid) == ["text_encoder"]
+    if res.get("engine") != NATIVE_ENGINE and not staged_text_only:
+        bad.append(f"C2 result.engine is {res.get('engine')!r}, not {NATIVE_ENGINE!r}")
+    if hybrid and not staged_text_only:
+        bad.append(f"C2 result.hybrid_components is {list(hybrid)!r}, not empty")
+    if allow_staged_text and hybrid and not staged_text_only:
+        bad.append("C2 --allow-staged-text permits only ['text_encoder']")
+    for comp, route in routes.items():
+        if staged_text_only and comp == "text_encoder":
+            continue
+        if route not in OK_ROUTES:
+            bad.append(f"C2 component_routes[{comp!r}] is {route!r}, not native or not_used")
+    if not routes:
+        bad.append("C2 the receipt carries no component_routes")
+    if not staged_text_only:
+        for k in STAGING_KEYS:
+            if res.get(k) not in (None, {}, [], False, ""):
+                bad.append(f"C2 result.{k} is present (worker staging evidence)")
+        if (rec.get("event_counts") or {}).get("worker_ready"):
+            bad.append(f"C2 event_counts.worker_ready is {rec['event_counts']['worker_ready']} (a worker started)")
+    if sidecar is not None:
+        hits = []
+        for s in sidecar:
+            for p in s.get("procs") or []:
+                cmd = str(p.get("cmd") or "")
+                if "python" in str(p.get("name") or "").lower() and any(m in cmd for m in WORKER_MARKERS):
+                    hits.append((s.get("t"), p.get("pid")))
+        if hits and not staged_text_only:
+            bad.append(f"C2 the process sidecar shows an engine worker at t={hits[0][0]} (pid {hits[0][1]}, {len(hits)} sample(s))")
+        notes.append(f"process sidecar: {len(sidecar)} samples, {len(hits)} with a worker")
+    else:
+        notes.append("no process sidecar given: the worker's absence is shown by the receipt's evidence only, not by an OS sample")
+
+    # C3 SPILL
+    sh = _num(rec.get("vram_shared_mb"))
+    if sh is None or sh != 0.0:
+        bad.append(f"C3 vram_shared_mb is {rec.get('vram_shared_mb')!r}, not 0.0")
+    for k in ("peak_shared_spill_mb",):
+        v = _num(vram.get(k))
+        if v is None or v != 0.0:
+            bad.append(f"C3 vram.{k} is {vram.get(k)!r}, not 0.0")
+    v = vram.get("worker_peak_shared_spill_mb")
+    if v is not None and _num(v) != 0.0:
+        bad.append(f"C3 vram.worker_peak_shared_spill_mb is {v!r}, not 0.0")
+    v = _num(vram.get("shared_limit_mb"))
+    if v is None or v != 0.0:
+        bad.append(f"C3 vram.shared_limit_mb is {vram.get('shared_limit_mb')!r}, not 0.0 (AGENTS.md rule 4)")
+    cg = (rec.get("core_guard") or {}).get("max_judged_excess_mb")
+    if cg is not None and _num(cg) != 0.0:
+        bad.append(f"C3 core_guard.max_judged_excess_mb is {cg!r}, not 0.0")
+    if (rec.get("event_counts") or {}).get("vram_violation"):
+        bad.append("C3 the receipt counts a vram_violation event")
+
+    # C4 PROFILE / PEAK
+    if res.get("memory_profile") != PROFILE:
+        bad.append(f"C4 result.memory_profile is {res.get('memory_profile')!r}, not {PROFILE}")
+    if _num(vram.get("cap_mb")) != CAP_MB:
+        bad.append(f"C4 vram.cap_mb is {vram.get('cap_mb')!r}, not {CAP_MB}")
+    pk = _num(vram.get("peak_dedicated_mb"))
+    if pk is None:
+        bad.append("C4 vram.peak_dedicated_mb is missing")
+    elif pk > CAP_MB:
+        bad.append(f"C4 vram.peak_dedicated_mb {pk} exceeds {CAP_MB}")
+    cp = _num((rec.get("core_vram") or {}).get("peak_dedicated_mb"))
+    if cp is not None and cp > CAP_MB:
+        bad.append(f"C4 core_vram.peak_dedicated_mb {cp} exceeds {CAP_MB}")
+
+    # C6 KERNELS
+    if not (res.get("kernel_ids") or rec.get("kernel_ids")):
+        bad.append("C6 the receipt names no kernel_ids")
+
+    # receipt's own verdict and checks
+    if rec.get("verdict") != "PASS":
+        bad.append(f"C5 the receipt's own verdict is {rec.get('verdict')!r}, not PASS")
+    for c in rec.get("checks") or []:
+        if isinstance(c, dict) and c.get("ok") is False:
+            bad.append(f"C5 the receipt's own check failed: {c.get('name')}")
+    if expect_model and expect_model.lower() not in str(req.get("model_id") or res.get("model_id") or "").lower():
+        bad.append(f"the model is {req.get('model_id') or res.get('model_id')!r}, expected it to contain {expect_model!r}")
+
+    # C5 MEDIA
+    clip = clip_override or resolve_clip(res.get("output_file"))
+    facts = {"clip": str(clip), "mode": mode, "hybrid_components": list(hybrid), "routes": routes, "peak_dedicated_mb": pk, "core_peak_dedicated_mb": cp,
+             "memory_profile": res.get("memory_profile"), "model": req.get("model_id")}
+    if not clip.is_file():
+        return {"verdict": "NOT JUDGED", "reasons": [f"the clip {clip} is missing; no verdict about the route"], "facts": facts, "notes": notes}
+    cf, cbad = clip_facts(clip, res.get("frames"), res.get("width"), res.get("height"))
+    facts["clip_facts"] = cf
+    facts["clip_sha256"] = sha_file(clip)
+    if not cf.get("decoded"):
+        return {"verdict": "NOT JUDGED", "reasons": cbad, "facts": facts, "notes": notes}
+    bad += cbad
+
+    if bad:
+        return {"verdict": "NOT NATIVE", "reasons": bad, "facts": facts, "notes": notes}
+    return {"verdict": "NATIVE PASS WITH STAGED TEXT" if staged_text_only else "NATIVE PASS", "reasons": [], "facts": facts, "notes": notes}
+
+
+# ------------------------------------------------------------------------------------------------ self test
+_fails: list[str] = []
+
+
+def check(cond: bool, what: str) -> None:
+    print(("[PASS] " if cond else "[FAIL] ") + what)
+    if not cond:
+        _fails.append(what)
+
+
+def _good(clip: Path) -> dict:
+    return {"verdict": "PASS", "execution_mode": "native", "vram_shared_mb": 0.0, "request": {"model_id": "FastH3-Omni-8-Step-V1-pruned_rank8_w4a8_mixed", "seed": 1},
+            "vram": {"cap_mb": 20876.0, "shared_limit_mb": 0.0, "peak_dedicated_mb": 15000.0, "peak_shared_spill_mb": 0.0, "worker_peak_shared_spill_mb": None},
+            "core_vram": {"pid": 1, "peak_dedicated_mb": 14800.0}, "core_guard": {"max_judged_excess_mb": 0.0}, "event_counts": {"job_started": 1, "vram": 40, "job_completed": 1},
+            "checks": [{"name": "job completed", "ok": True}],
+            "result": {"execution_mode": "native", "engine": "zethus-core", "component_routes": {"text_encoder": "native", "transformer": "native", "video_vae": "native",
+                       "audio_vae": "native", "veda_predictor": "not_used"}, "hybrid_components": [], "kernel_ids": ["k.gemm.v1"], "frames": 9, "width": 64, "height": 48,
+                       "memory_profile": 4, "output_file": str(clip), "steps": 8}}
+
+
+def _write_clip(path: Path, blank: bool = False, same: bool = False, frames: int = 9, size=(64, 48)) -> None:
+    w = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), 24, size)
+    rng = np.random.default_rng(3)
+    base = rng.integers(40, 220, (size[1], size[0], 3), dtype=np.uint8)
+    for i in range(frames):
+        if blank:
+            f = np.zeros((size[1], size[0], 3), np.uint8)
+        elif same:
+            f = base.copy()
+        else:
+            f = np.roll(base, i * 3, axis=1)
+        w.write(f)
+    w.release()
+
+
+def selftest() -> int:
+    (ROOT / "Temp").mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=str(ROOT / "Temp")) as td:
+        d = Path(td)
+        clip = d / "ok.mp4"; _write_clip(clip)
+        good = _good(clip)
+        r = judge_receipt(good, expect_model="w4a8")
+        check(r["verdict"] == "NATIVE PASS", f"a clean native receipt is NATIVE PASS ({r['verdict']}, {r['reasons']})")
+
+        def mut(fn, tag, want, **kw):
+            rec = copy.deepcopy(good); fn(rec)
+            out = judge_receipt(rec, **kw)
+            check(out["verdict"] == "NOT NATIVE" and any(x.startswith(want) for x in out["reasons"]), f"{tag}: NOT NATIVE with a {want} reason ({out['verdict']}: {out['reasons'][:2]})")
+            return out
+
+        mut(lambda x: x["result"].update(execution_mode="hybrid"), "execution_mode hybrid", "C1")
+        mut(lambda x: x["result"].update(execution_mode="legacy"), "execution_mode legacy", "C1")
+        mut(lambda x: x.update(execution_mode="legacy"), "top-level mode disagrees", "C1")
+        mut(lambda x: x["result"].update(engine="python-worker"), "engine is the python worker", "C2")
+        mut(lambda x: x["result"].update(hybrid_components=["text_encoder"]), "a hybrid component listed", "C2")
+        mut(lambda x: x["result"]["component_routes"].update(video_vae="python_compatibility"), "video_vae on python_compatibility", "C2")
+        mut(lambda x: x["result"]["component_routes"].update(text_encoder="worker"), "text_encoder on the worker", "C2")
+        mut(lambda x: x["result"].update(component_routes={}), "no component_routes", "C2")
+        mut(lambda x: x["result"].update(worker_started_at="Saturday"), "worker_started_at present", "C2")
+        mut(lambda x: x["result"].update(staging={"root": "x"}), "staging present", "C2")
+        mut(lambda x: x["event_counts"].update(worker_ready=1), "a worker_ready event", "C2")
+        side = [{"t": 1.0, "procs": [{"pid": 7, "name": "python.exe", "cmd": "python S:\\Zethus\\backend\\app\\engine\\worker.py"}]}]
+        out = judge_receipt(copy.deepcopy(good), sidecar=side)
+        check(out["verdict"] == "NOT NATIVE" and any("sidecar shows an engine worker" in x for x in out["reasons"]), "a sampled python worker process fails C2")
+        side_ok = [{"t": 1.0, "procs": [{"pid": 9, "name": "zethus-core.exe", "cmd": "zethus-core.exe"}, {"pid": 8, "name": "python.exe", "cmd": "python gateway.py"}]}]
+        check(judge_receipt(copy.deepcopy(good), sidecar=side_ok)["verdict"] == "NATIVE PASS", "a sidecar with only the core and the gateway passes")
+        mut(lambda x: x.update(vram_shared_mb=0.5), "vram_shared_mb 0.5", "C3")
+        mut(lambda x: x["vram"].update(peak_shared_spill_mb=3.0), "peak spill 3.0", "C3")
+        mut(lambda x: x["vram"].update(worker_peak_shared_spill_mb=2.0), "worker spill 2.0", "C3")
+        mut(lambda x: x["vram"].update(shared_limit_mb=1024.0), "shared limit raised", "C3")
+        mut(lambda x: x["core_guard"].update(max_judged_excess_mb=5.0), "core guard excess", "C3")
+        mut(lambda x: x["event_counts"].update(vram_violation=1), "a vram_violation event", "C3")
+        mut(lambda x: x["result"].update(memory_profile=1), "profile 1", "C4")
+        mut(lambda x: x["vram"].update(cap_mb=24000.0), "cap raised", "C4")
+        mut(lambda x: x["vram"].update(peak_dedicated_mb=20876.5), "peak over the cap", "C4")
+        mut(lambda x: x["core_vram"].update(peak_dedicated_mb=21000.0), "core peak over the cap", "C4")
+        mut(lambda x: x["vram"].pop("peak_dedicated_mb"), "no peak", "C4")
+        mut(lambda x: x["result"].update(kernel_ids=[]), "no kernel ids", "C6")
+        mut(lambda x: x.update(verdict="FAIL"), "receipt verdict FAIL", "C5")
+        mut(lambda x: x["checks"].append({"name": "spill == 0", "ok": False}), "a failed receipt check", "C5")
+        mut(lambda x: x["result"].update(frames=17), "frame count mismatch", "C5")
+        mut(lambda x: x["result"].update(width=80), "size mismatch", "C5")
+        rec = copy.deepcopy(good)
+        out = judge_receipt(rec, expect_model="int8only")
+        check(out["verdict"] == "NOT NATIVE" and any("expected it to contain" in x for x in out["reasons"]), "the wrong model name is refused (--expect-model-substr)")
+        b = d / "blank.mp4"; _write_clip(b, blank=True)
+        rec = copy.deepcopy(good); rec["result"]["output_file"] = str(b)
+        out = judge_receipt(rec)
+        check(out["verdict"] == "NOT NATIVE" and any("blank" in x for x in out["reasons"]), "a black clip is refused")
+        s = d / "same.mp4"; _write_clip(s, same=True)
+        rec = copy.deepcopy(good); rec["result"]["output_file"] = str(s)
+        out = judge_receipt(rec)
+        check(out["verdict"] == "NOT NATIVE" and any("identical" in x for x in out["reasons"]), "a clip of one repeated frame is refused")
+        rec = copy.deepcopy(good); rec["result"]["output_file"] = str(d / "missing.mp4")
+        check(judge_receipt(rec)["verdict"] == "NOT JUDGED", "a missing clip is NOT JUDGED, not a route verdict")
+        bad_file = d / "bad.mp4"; bad_file.write_bytes(b"not a video")
+        rec = copy.deepcopy(good); rec["result"]["output_file"] = str(bad_file)
+        check(judge_receipt(rec)["verdict"] == "NOT JUDGED", "an undecodable clip is NOT JUDGED")
+        # the staged-text exception
+        st = copy.deepcopy(good)
+        st["result"].update(execution_mode="hybrid", engine="zethus-core", hybrid_components=["text_encoder"], worker_started_at="Saturday", staging={"root": "x"})
+        st["result"]["component_routes"]["text_encoder"] = "python_compatibility"; st["execution_mode"] = "hybrid"; st["event_counts"]["worker_ready"] = 1
+        check(judge_receipt(st)["verdict"] == "NOT NATIVE", "without --allow-staged-text a staged-text receipt is NOT NATIVE")
+        out = judge_receipt(st, allow_staged_text=True)
+        check(out["verdict"] == "NATIVE PASS WITH STAGED TEXT", f"with --allow-staged-text it is NATIVE PASS WITH STAGED TEXT, never plain NATIVE PASS ({out['verdict']}, {out['reasons']})")
+        st2 = copy.deepcopy(st); st2["result"]["component_routes"]["video_vae"] = "python_compatibility"
+        out = judge_receipt(st2, allow_staged_text=True)
+        check(out["verdict"] == "NOT NATIVE" and any("video_vae" in x for x in out["reasons"]), "staged text does not excuse a Python video_vae")
+        st3 = copy.deepcopy(st); st3["result"]["hybrid_components"] = ["text_encoder", "video_vae"]
+        out = judge_receipt(st3, allow_staged_text=True)
+        check(out["verdict"] == "NOT NATIVE", "the exception is the text encoder alone, not two components")
+        st4 = copy.deepcopy(st); st4["vram_shared_mb"] = 3.0
+        check(judge_receipt(st4, allow_staged_text=True)["verdict"] == "NOT NATIVE", "the exception does not waive the spill rule")
+        # a real receipt on disk, read-only: the hybrid proof must not pass as native
+        real = ROOT / "outputs" / "receipts" / "20261107-232553_m458_ge3_c3_native_pass.json"
+        if real.is_file():
+            rr = json.loads(real.read_text(encoding="utf-8"))
+            o = judge_receipt(rr)
+            check(o["verdict"] in ("NOT NATIVE", "NOT JUDGED") and (o["verdict"] == "NOT JUDGED" or any(x.startswith("C1") for x in o["reasons"])),
+                  f"the real hybrid receipt on disk is not passed as native ({o['verdict']}: {o['reasons'][:2]})")
+    print("SELFTEST OK" if not _fails else f"SELFTEST FAILED: {len(_fails)}")
+    return 0 if not _fails else 1
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--criteria", action="store_true")
+    ap.add_argument("--selftest", action="store_true")
+    ap.add_argument("--receipt")
+    ap.add_argument("--allow-staged-text", action="store_true")
+    ap.add_argument("--expect-model-substr")
+    ap.add_argument("--sidecar")
+    ap.add_argument("--out")
+    a = ap.parse_args()
+    if a.criteria:
+        print(__doc__)
+        return 0
+    if a.selftest:
+        return selftest()
+    if not a.receipt:
+        ap.error("--receipt is required")
+    rp = Path(a.receipt)
+    try:
+        rec = json.loads(rp.read_text(encoding="utf-8"))
+    except Exception as e:  # noqa: BLE001
+        print(json.dumps({"verdict": "NOT JUDGED", "reasons": [f"the receipt cannot be read: {e}"]}, indent=1))
+        return 2
+    side = json.loads(Path(a.sidecar).read_text(encoding="utf-8")) if a.sidecar else None
+    out = judge_receipt(rec, allow_staged_text=a.allow_staged_text, expect_model=a.expect_model_substr, sidecar=side)
+    out["judge_sha256"] = sha_file(Path(__file__))
+    out["receipt"] = str(rp)
+    out["receipt_sha256"] = sha_file(rp)
+    s = json.dumps(out, indent=1)
+    print(s)
+    if a.out:
+        Path(a.out).write_text(s, encoding="utf-8")
+    return 0 if out["verdict"].startswith("NATIVE PASS") else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
