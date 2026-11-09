@@ -98,6 +98,58 @@ export function coreFixedSampling(route: Pick<ModelRoute, "mode"> | null | undef
   return { cfg: 1, denoisingStrength: 1, negative: false };
 }
 
+/**
+ * True when this checkpoint's run reads a guidance scale (owner msg-59/60: a control the model cannot use is not drawn).
+ *
+ * A core route has none (`coreFixedSampling`: one model call per step, the guide pinned at 1.0). On the worker the
+ * answer is the family's own recipe: `family_catalog` publishes `defaults.cfg` (`gen_defaults.guide_scale`) and a
+ * family whose recipe runs at 1.0 - the distilled and few-step models - takes no real guidance whatever the slider says
+ * (Wan 2.2 3.5, Sulphur 4.0, Qwen Image Base 4.0, Krea 2 RAW 3.5 do). A catalogue that has not named the family's
+ * guidance makes no claim, so the control stays.
+ */
+export function takesGuidance(
+  route: Pick<ModelRoute, "mode"> | null | undefined,
+  familyCfg: number | null | undefined
+): boolean {
+  if (routeIsCore(route)) return false;
+  if (typeof familyCfg !== "number" || !Number.isFinite(familyCfg) || familyCfg <= 0) return true;
+  return familyCfg > 1;
+}
+
+/**
+ * True when this checkpoint reads a negative prompt: the negative is the unconditional half of classifier-free guidance,
+ * so it does something exactly where `takesGuidance` is true. Where it is not the page draws no negative box, and the
+ * run sends none - a text left in the store by another model, and the avoidance clause a style would add, stay behind
+ * (`negativeInEffect` in the deck).
+ */
+export function takesNegativePrompt(
+  route: Pick<ModelRoute, "mode"> | null | undefined,
+  familyCfg: number | null | undefined
+): boolean {
+  return takesGuidance(route, familyCfg);
+}
+
+/**
+ * True when the step count is the model's own and no other is taken (owner msg-60/61: the Steps row is locked where the model
+ * fixes the number).
+ *
+ * Two things fix it. A distilled or turbo family was trained for one schedule: the catalogue's solver name says so for some
+ * (`distilled_8_steps_ancestral`, `qwen21_turbo`) and the family's own name for the rest (FastH3 Omni, whose PDD heads were distilled
+ * for exactly 8 steps; the Qwen and Krea turbo and noct builds). And the native core's LTX routes hold locked sigma schedules and
+ * refuse any other count (`ipc_engine.cpp`: "steps N contradicts the family's locked schedules"; "its PDD heads were distilled for
+ * exactly N steps"). Anything else takes a count of its own: Wan 2.2, Sulphur, Qwen Image Base and Krea 2 RAW on the worker, and
+ * the base H3 on the core (its loop reads `spec.steps`, and Fast8 on Eros sends 8 through it).
+ */
+export function stepsFixedByModel(
+  route: Pick<ModelRoute, "mode"> | null | undefined,
+  family: string | null | undefined,
+  solver: string | null | undefined
+): boolean {
+  if (typeof solver === "string" && /distilled|turbo|pdd/i.test(solver)) return true;
+  if (typeof family === "string" && /(^|_)(distilled|turbo|omni|noct\w*)(_|$)/i.test(family)) return true;
+  return routeIsCore(route) && typeof family === "string" && family.startsWith("ltx");
+}
+
 /** The core's sentence for a guide it will not take. */
 export const CFG_REFUSAL =
   "cfg must be 1.0 for this route (no classifier-free guidance: one model call per step); 0 takes the route's guide";

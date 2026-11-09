@@ -16,6 +16,7 @@ import { boundedFetch, HEALTH_TIMEOUT_MS, SMALL_READ_TIMEOUT_MS, unansweredSente
 import { refusalKindOf } from "@/lib/failureFace";
 import { ratioOfLabel, videoShape } from "@/lib/imageShape";
 import type { ActiveJobRead, JobRecord, JobRecordRead } from "@/lib/reattach";
+import { stepsFixedByModel } from "@/lib/routeLimits";
 import { cfgForRequest, stepsForRequest } from "@/lib/samplingChoice";
 import { stepCacheStateFor, teacacheForRequest } from "@/lib/stepCache";
 import { useModelStore } from "@/store/useModelStore";
@@ -234,9 +235,12 @@ export async function dispatchGenerate(call: GenerateCall): Promise<boolean> {
   // The family behind the id the request names, so the inference-cache flag is gated on what the engine
   // actually applies rather than on the switch alone (Z-201). "auto" and an unlisted id name no family, and
   // an unnamed family gets no flag.
-  const family =
-    (modelId ? models.models.find((m) => m.model_id === modelId)?.engine_family : null) ?? null;
+  const picked = modelId ? models.models.find((m) => m.model_id === modelId) : undefined;
+  const family = picked?.engine_family ?? null;
   const stepCache = stepCacheStateFor(models.familyDefaults, family);
+  // A model that fixes its step count (a distilled schedule, a locked native one) is asked for its own: a count left in the settings
+  // by another model would be refused by the core after the queue wait, so it is not sent (routeLimits.stepsFixedByModel).
+  const stepsFixed = stepsFixedByModel(picked?.route ?? null, family, family ? models.familyDefaults[family]?.solver ?? null : null);
 
   const body: Record<string, unknown> = {
     model_id: modelId ?? "auto",
@@ -244,7 +248,7 @@ export async function dispatchGenerate(call: GenerateCall): Promise<boolean> {
     negative_prompt: call.negativePrompt ?? settings.negativePrompt,
     // 0, not 8, when the Studio has no opinion: both routes read it as "the family's own recipe" (Z-184,
     // samplingChoice.ts). The gateway's own default is 8, so omitting the key would still force 8.
-    steps: stepsForRequest(settings.steps),
+    steps: stepsForRequest(stepsFixed ? null : settings.steps),
     resolution:
       call.resolution ??
       (() => {

@@ -92,6 +92,19 @@ export function nativeLimitSeconds(limit: NativeLimit | null, fps: number): numb
   return limit.max_frames / fps;
 }
 
+/**
+ * True when the clip the page is about to ask for runs on the older, slower route. This is the one line about length that stays on
+ * the page (owner msg-60: a note stays only where it changes what a run costs; the sentence behind it sits under a "?"). It is the three
+ * cases `describeNativeLimit` words: a LoRA or a last picture the route does not take (`adapters`), no clip of this model at this size
+ * (a limit with no frames), and a length past the longest the engine takes. A route that sets no limit, and no answer yet, say nothing.
+ */
+export function lengthMovesToWorker(limit: NativeLimit | null, frames: number | null): boolean {
+  if (limit === null || limit.limited_by === "none") return false;
+  if (limit.limited_by === "adapters") return true;
+  if (limit.max_frames === null || limit.max_seconds === null) return true;
+  return frames !== null && frames > limit.max_frames;
+}
+
 function describeJob(ask: NativeLimitAsk): string {
   const parts = [`${Math.round(ask.width)} × ${Math.round(ask.height)}`];
   if (ask.loras > 0) parts.push(ask.loras === 1 ? "with a LoRA" : `with ${ask.loras} LoRAs`);

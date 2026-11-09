@@ -873,6 +873,14 @@ def _family_presets(family: str) -> list[str]:
     return studio_presets.presets_for(family)
 
 
+def _family_fast_steps(family: str) -> int | None:
+    """The step count Fast applies where a request carries none (``studio_presets.FAMILY_PRESETS``), or None where the family has
+    no Fast recipe or the recipe leaves the count alone. The Studio's Steps row prints it, so a Fast run reads the number it uses."""
+    from . import studio_presets
+    steps = (studio_presets.FAMILY_PRESETS.get(family) or {}).get("fast", {}).get("steps")
+    return int(steps) if steps else None
+
+
 def family_catalog() -> list[dict]:
     return [{"family": key, "label": spec["label"], "kind": spec["kind"],
              "fps": spec["fps"], "steps": spec["steps"], "files": spec["files"],
@@ -882,6 +890,8 @@ def family_catalog() -> list[dict]:
              # does not have stays absent; attention always answers (the family auto or
              # the platform's). Torch-free: the gateway serves this directly.
              "presets": _family_presets(key),
+             # the count Fast applies where the request has none, beside the list of modes it belongs to (absent recipe: null)
+             "fast_steps": _family_fast_steps(key),
              "defaults": {"steps": spec["steps"],
                           **({"cfg": gen["guide_scale"]} if gen.get("guide_scale") is not None else {}),
                           **({"solver": gen["solver"]} if gen.get("solver") else {}),
