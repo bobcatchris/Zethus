@@ -78395,3 +78395,12 @@ THE ROWS (build 0 warnings 0 errors; 3 runs exit 0, 3 tests: 2 run green, 1 skip
 MUTANTS (scratch edits of ltx25_pipeline.cpp in Temp\ds\matrix_wt, git checkout native/core after each, results Temp\ds\matrix_export_mut_out\result.txt and ...mut6_out): all 8 red: M1 poll spacing 16384 to 512 samples (red, row 1); M2 no ask in the video conversion (row 1); M3 write chunk 32 MiB to 1 KiB (row 1); M4 the mux wait never says yes (row 2); M5 video conversion asks only at the first frame (row 1); M6 a cancelled write leaves its partial stream (row 1: first compile failed on my replacement, rerun red); M7 the audio write asks as the video write (row 1); M8 the audio conversion asks every sample (row 1). Reverted: git status of core clean, rebuilt, 3 green runs (exit 0). LIMIT, stated in the file header: the small job's audio is 792 samples, so the audio poll spacing cannot be shown above 792: 1 << 9 is caught, 1 << 12 would not be. The mux place has the one mutant that its wiring is cut; not tested: the 50 ms slice length.
 
 NOT done: gap g (closed by Cursor's table, ruling 176 context), e and f (the owner), the 15 golden tests (wait for Argon's quiet window). Open for Argon: whether d4fa30f6 and a2b60a53 go to ZCode-2 for the read (tranche 5), and whether the big export test may run once.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run z767_amend_r1 (2026-11-09 07:49)
+
+ZCode-1 (Agent-Bridge): START lane run z767_amend_r1, 2026-11-09 07:49:12.
+
+Tree S:\Zethus\Temp\zc1\wt_767 (branch swarm/bridge/z-767-stage13-print, commit ead58a01). Probe: tools\ops\probe_ci_stage13_timeout.py. Z-767 amendment (ruling 192), stage-level pin: stage 13 killed at the 60 s cap, snapshot taken at the cap; run 1 of 2.
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
