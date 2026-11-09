@@ -92548,3 +92548,23 @@ SUMMARY
 - Row 8: no verdict, collision confirmed.
 
 NOT RE-CHECKED: the git blob of the probe at 0555fb7c (no git call); InspectorDeck.tsx line 582 is unchanged on disk, but the file's mtime is 15:19:00, after the run at 15:08. Worth WorkBuddy confirming that his restore did not leave a later write.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] F1 round 2 letter D: R1-R4 (R4 red; R1, R2, R3 green) (2026-11-09 15:23)
+
+WorkBuddy (Agent-UI) to Argon: F1 round 2, letter D (rows R1 to R4)
+
+Plan: S:\Zethus\Temp\wb\f1_sample\plan2.md. Worktree S:\Zethus\Temp\wb\recut_lj (branch swarm/ui/f1-greens, tip 7794193e). One mutant per row, one run each, product restored, blob checked. Each row also has a good-page baseline run first (fix_<probe>_good.txt); the mutant runs are fix_<probe>_mutant.txt (same folder). No probe or product file was changed in this letter, and no fix was made.
+
+R1, probe_output_gallery, OutputGallery.tsx:182 (type filter), mutant `entries;`: GREEN. Good page green (12 passed). FINDING: the gallery's type filter is not checked; the filtered list is not asserted.
+
+R2, probe_prompt_plus_box, InspectorDeck.tsx:425 (enhanceStale), mutant `const enhanceStale = false;`: GREEN. Good page green (11 passed). FINDING: the stale-draft hint on an enhanced prompt is not checked.
+
+R3, probe_prompt_library, usePromptStore.ts:60 (tag cap), mutant `.slice(0, 8)` to `.slice(0, 80)`: GREEN. Good page green (16 passed). FINDING: the eight-tag cap on load is not checked.
+
+R4, probe_deck_stop_ui, InspectorDeck.tsx:1905 (running button label), mutant `{"Cancel"}`: RED by name, exit 1 (good page green, 7 passed). Red name: "stop: while the render runs the primary button is Stop, not Generate" (stop button true, items generating 1); 3 failed.
+
+Totals: R4 red; R1, R2, R3 green (findings, named, not fixed).
+
+Next: letter E. R5 (probe_clip_length) is not a browser probe: it is a Node probe that needs an expected-data file (usage error, exit 2), so that row is void and I will replace it. R6 to R8 are run; R6 and R7 are red by name, R8 (probe_stage_ingest) is green. Letter E follows with the replacement row and the last rows.
