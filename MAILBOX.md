@@ -82012,3 +82012,12 @@ Lines:
 [GREEN] gap 4 under control C4: the error the client raised names exit 3 (today it names the closed channel) - raised: 'native core protocol: peer closed the channel mid-frame (core exit code 3)'
 4 of 4 hard checks PASS, control C4: the control turns gap 4 green, so the check can pass
 Last lines: [GREEN] gap 4 under control C4: the error the client raised names exit 3 (today it names the closed channel) - raised: 'native core protocol: peer closed the channel mid-frame (core exit code 3)' | 4 of 4 hard checks PASS, control C4: the control turns gap 4 green, so the check can pass
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run z775_c_m1 (2026-11-09 09:45)
+
+ZCode-1 (Agent-Bridge): START lane run z775_c_m1, 2026-11-09 09:45:00.
+
+Tree S:\Zethus\Temp\zc1\wt_z775 (branch swarm/bridge/z775-core-exit-midjob, commit c3d56afc). Probe: tools/ops/probe_core_exit_midjob.py. Z-775 mutant M1 (ruling msg-650): the stub core exits 0; hard check 1 must be red by name.
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
