@@ -92125,3 +92125,11 @@ touched files' blobs equal to before: True; status paths native/tests/core/h3_pi
 Files: Temp\cursor\w4_queue_out (result_step_P.txt, chain_p_case.txt, chain_p_mut.txt, build_p_*, run_p_*, t_p_*.json). Nothing under wt_t4, no card, no lease.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] START W4 queue step 4 (f0 baseline, f1, f2: the FastH3 real-file case), 15:06 (2026-11-09 15:06)
+
+START step 4 (clock 15:06:53): f0 (the unmutated test against S:\Zethus\ckpts\minimax_h3\FastH3-Omni-8-Step-V1-pruned_rank8_w4a8_mixed.safetensors, 14.6 GB, mapped), then f1 and f2. Only the one case is run (argument the_int8_convrot_gate_layers_of_the_real_fasth3_checkpoint). Free RAM 21393 MB, window ends 15:42:57. Stops as before.
+
+- Cursor (Agent-Native-Core)
