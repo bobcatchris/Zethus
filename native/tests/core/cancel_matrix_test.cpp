@@ -62,12 +62,14 @@ namespace {
 struct Ask {
   std::string site;
   std::string phase;
+  int stage{1};  // 1 until the pipeline has asked 'after the first stage' (an LTX job's second denoise stage is 2 from the ask after that one); H3 has no second stage
 };
 
 struct Plan {
   std::string site;        // empty: the job is never cancelled
   std::string phase;       // when not empty, only the asks made while this phase is the announced one are counted (one place can ask in two phases)
-  std::uint32_t nth{0};    // the cancel is the nth ask made at `site` (in `phase`) (1 based)
+  int stage{0};            // when not 0, only the asks of that denoise stage are counted (see Ask::stage)
+  std::uint32_t nth{0};    // the cancel is the nth ask made at `site` (in `phase`, in `stage`) (1 based)
 };
 
 struct Seen {
@@ -85,6 +87,7 @@ struct Watcher {
   Seen seen;
   std::string phase{"start"};
   std::uint32_t at_site{0};
+  int stage{1};
 
   bool ask() {
     if (seen.said_yes) {
@@ -93,8 +96,11 @@ struct Watcher {
     }
     const char* here = zethus::host::current_poll_site;
     std::string site = here != nullptr ? here : "";
-    seen.asks.push_back({site, phase});
-    if (!plan.site.empty() && site == plan.site && (plan.phase.empty() || plan.phase == phase) && ++at_site == plan.nth) {
+    seen.asks.push_back({site, phase, stage});
+    const bool planned = !plan.site.empty() && site == plan.site && (plan.phase.empty() || plan.phase == phase) && (plan.stage == 0 || plan.stage == stage) &&
+                         ++at_site == plan.nth;
+    if (site == "after the first stage") stage = 2;  // that ask closes stage 1; the ones after it are stage 2's
+    if (planned) {
       seen.said_yes = true;
       seen.yes_phase = phase;
       return true;
@@ -870,6 +876,93 @@ ZT_TEST(cancel_matrix_ltx25, the_audio_decode_and_the_vocoder_ask_at_every_opera
                   {"inside the vocoder", "audio_vocoder", "export", true},
                   {"while the vocoder's weights load", "audio_vocoder", "export", true},
                   {"after the audio decode and the vocoder", "audio_vocoder", "export", true}});
+}
+
+// STAGE 1 AGAINST STAGE 2. Both stages are phase 'denoise', so the rows above cannot say in which a yes landed. The second stage starts after the pipeline's ask
+// 'after the first stage', which is how the watcher tells them apart (Ask::stage). A yes at the first, the middle and the last ask of a place inside stage 1 must
+// end the job before 'after the first stage' was asked; one inside stage 2 must end it after that ask was made once, and neither leaves the second stage's latent.
+ZT_TEST(cancel_matrix_ltx25, a_yes_in_a_stage_1_step_and_in_a_stage_2_step_each_ends_in_its_own_stage) {
+  LtxRig rig;
+  const Seen counting = rig.counting();
+  const std::vector<std::string> places{"between the sampler's steps", "the top of a block",        "a block, before its first stage", "a block, after both streams began",
+                                        "a block, after the video attention", "a block, after the audio attention", "a block, after the cross attention",
+                                        "a block, after the video feed-forward", "a block, after the audio feed-forward"};
+  const auto count_stage = [&](const Seen& s, const std::string& site, int stage) {
+    return static_cast<std::uint32_t>(std::count_if(s.asks.begin(), s.asks.end(), [&](const Ask& a) { return a.site == site && a.stage == stage; }));
+  };
+  MATRIX_EXPECT(count_at(counting.asks, "after the first stage") == 1, "'after the first stage' is not asked exactly once in the counting run");
+  for (const std::string& site : places) {
+    std::printf("  %s: stage 1 %u asks, stage 2 %u asks\n", site.c_str(), count_stage(counting, site, 1), count_stage(counting, site, 2));
+    for (const int stage : {1, 2}) {
+      const std::uint32_t n = count_stage(counting, site, stage);
+      if (n == 0) {
+        zt::record_failure(__FILE__, __LINE__, "stage " + std::to_string(stage) + ": the place '" + site + "' was never asked in that stage in the counting run");
+        continue;
+      }
+      for (const auto& [which, k] : which_asks(n)) {
+        const std::string where = "stage " + std::to_string(stage) + " / '" + site + "' / " + which + " ask (" + std::to_string(k) + " of " + std::to_string(n) + ")";
+        bool cancelled = false;
+        PipelineJob job;
+        Plan plan;
+        plan.site = site;
+        plan.phase = "denoise";
+        plan.stage = stage;
+        plan.nth = k;
+        const Seen seen = rig.run("stage_" + std::to_string(stage) + "_" + which, plan, &cancelled, &job);
+        MATRIX_EXPECT(cancelled, where + ": the job did not end Cancelled");
+        MATRIX_EXPECT(seen.said_yes, where + ": the planned ask was never made");
+        MATRIX_EXPECT(seen.asked_after_yes == 0, where + ": the job asked " + std::to_string(seen.asked_after_yes) + " time(s) after the yes");
+        MATRIX_EXPECT(seen.yes_phase == "denoise" && !seen.phases.empty() && seen.phases.back() == "denoise", where + ": the yes was not in the denoise phase, or the job went on");
+        MATRIX_EXPECT(count_at(seen.asks, "after the first stage") == (stage == 1 ? 0U : 1U),
+                      where + ": 'after the first stage' was asked " + std::to_string(count_at(seen.asks, "after the first stage")) + " times, the stage says " + (stage == 1 ? "0" : "1"));
+        MATRIX_EXPECT(count_stage(seen, site, stage) == k, where + ": the place was asked " + std::to_string(count_stage(seen, site, stage)) + " times in the stage, not " + std::to_string(k));
+        MATRIX_EXPECT(!std::filesystem::exists(job.work_dir / "latent_stage2.safetensors"), where + ": the second stage's latent exists");
+        MATRIX_EXPECT(!std::filesystem::exists(job.output_file), where + ": an output file exists");
+      }
+    }
+  }
+}
+
+// A CANCELLED RUNNER TAKES THE NEXT JOB (the H3 half has this check; this is the LTX half). After a yes at one place of each kind of stage, the same runner runs
+// the counting job again, and what it asks, place by place and phase by phase, is what the first counting run asked: nothing of the cancelled job (a flag, a
+// half-built component, a held queue) is carried into the next.
+ZT_TEST(cancel_matrix_ltx25, a_cancelled_runner_takes_the_next_job_and_asks_exactly_what_it_asked_before) {
+  LtxRig rig;
+  const Seen baseline = rig.counting();
+  const auto same_asks = [&](const Seen& a, const Seen& b) {
+    if (a.asks.size() != b.asks.size() || a.phases != b.phases) return false;
+    for (std::size_t i = 0; i < a.asks.size(); ++i) {
+      if (a.asks[i].site != b.asks[i].site || a.asks[i].phase != b.asks[i].phase) return false;
+    }
+    return true;
+  };
+  struct Where {
+    const char* site;
+    int stage;
+    bool last;
+  };
+  for (const Where& w : {Where{"while the joint model's weights load", 0, false}, Where{"a block, after the audio feed-forward", 2, true}, Where{"inside the latent upscaler", 0, false},
+                         Where{"inside the video VAE decode", 0, false}, Where{"inside the vocoder", 0, true}}) {
+    const std::uint32_t n = w.stage == 0 ? count_at(baseline.asks, w.site) : static_cast<std::uint32_t>(std::count_if(baseline.asks.begin(), baseline.asks.end(), [&](const Ask& a) {
+      return a.site == w.site && a.stage == w.stage;
+    }));
+    const std::string where = std::string("cancel at '") + w.site + "'" + (w.last ? " (last ask)" : " (middle ask)") + ", then the counting job";
+    if (n == 0) {
+      zt::record_failure(__FILE__, __LINE__, where + ": the place was never asked");
+      continue;
+    }
+    Plan plan;
+    plan.site = w.site;
+    plan.stage = w.stage;
+    plan.nth = w.last ? n : (n + 1) / 2;
+    bool cancelled = false;
+    const Seen first = rig.run("reuse_cancelled", plan, &cancelled, nullptr);
+    MATRIX_EXPECT(cancelled && first.said_yes, where + ": the first job was not cancelled at the place");
+    const Seen next = rig.counting();
+    MATRIX_EXPECT(same_asks(baseline, next), where + ": the next job asked something other than the first counting run (" + std::to_string(next.asks.size()) + " asks against " +
+                                                 std::to_string(baseline.asks.size()) + ")");
+    MATRIX_EXPECT(next.said_yes && next.asked_after_yes == 0, where + ": the next job did not end at the export's first ask");
+  }
 }
 
 // The export has four places of its own and the mux a fifth, each driven by a test that already exists (the_export_asks_the_cancel_inside_its_conversions_and_its_writes
