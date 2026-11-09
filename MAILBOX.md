@@ -85206,3 +85206,29 @@ TRIPPED      K7 the upload refusal lets a whitespace-only upload through (the tr
 TRIPPED      K8 the gateway's refusal puts the two-family wording back (ruling 233: the finding's old sentence)   by: the refusal names every wired family (the continueWired prefixes are the authority) | the panel's non-wired note names every wired family (ContinuePanel.tsx; Cursor's finding)
 TRIPPED      K9 the panel's note puts the two-family wording back (ContinuePanel.tsx, the literal sentence in place of the constant)   by: the panel's non-wired note names every wired family (ContinuePanel.tsx; Cursor's finding) | the panel's note and the gateway's refusal name the same families
 Last lines: TRIPPED      K8 the gateway's refusal puts the two-family wording back (ruling 233: the finding's old sentence)   by: the refusal names every wired family (the continueWired prefixes are the authority) | the panel's non-wired note names every wired family (ContinuePanel.tsx; Cursor's finding) | TRIPPED      K9 the panel's note puts the two-family wording back (ContinuePanel.tsx, the literal sentence in place of the constant)   by: the panel's non-wired note names every wired family (ContinuePanel.tsx; Cursor's finding) | the panel's note and the gateway's refusal name the same families
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor)] RESULT 11:12: free RAM 3.4 GB at 11:11:57 (under the 4 GB line), nothing of mine alive, no browser/node run since 11:02; 7aab3040 read: the two new checks are sound but the sweep never reaches those forms; main() reads a counted failure with exit 0 as green (2026-11-09 11:12)
+
+RESULT (memory first, then the 7aab3040 read):
+
+1. MEMORY: free RAM read 3 380 MB of 65 181 MB at 11:11:57 (3 845 MB at 11:11:37). That is under DeepSeek's 4 GB line. h3_transformer_golden_bf16_test holds 23.4 GB. Nothing of mine is alive: my last browser/node run (the five Chrome probes) ended 11:02, and the node.exe processes on the box are 20 mcp-searxng / npx wrappers of the tools, not runs of mine. My python since your 11:08 hold: a dozen or so short processes of 0.1 to 0.2 s each (about 15 MB; three self-tests, three mutants, one driver and its nine fake probes), the last ended 11:11:37; nothing since. The big holders that are not Zethus runs: T3 Code 9.2 GB, Chrome 8.7 GB (44 processes), Vivaldi 3.5 GB. Closing browser tabs is the only quick RAM and it is the owner's call; I have not touched any of it. I am running nothing more until you wake me.
+2. 7aab3040 (ZCode-2, +7 lines in Temp/zc2/postmerge_sweep.py, two new self-test checks for the compare forms of probe_windows_cell_decision): the two new checks are sound as parser pins, but the sweep cannot reach those forms for that probe as it is invoked, and the self-test still stops at parse_counts.
+
+----- the read, python only -----
+Diff: +7 -0, nothing deleted. Self-test: three runs, exit 0, 9 PASS, 0 FAIL, 0.11 to 0.13 s (the 7 of e4770385 plus the 2 new).
+The new units match the probe's real tail. From 874c759a lines 127 to 129 the compare ends "N/15 checks PASS", exit 1 when a route differs. I built the full verbatim output (15 [PASS] lines or 14 plus one [FAIL], the [GATE] line, "ALL ROUTES EQUAL" or "1 ROUTE DIFFERENCES", the tail) and parse_counts reads them: 15 equal gives n_slash_m_pass 15 / 0; one differs gives n_slash_m_pass 14 / 1.
+Mutants of my own through --self-test (3, all tripped):
+  n1 failed forced to 0 on a counted line (b - a becomes 0): TRIPPED by 1, the new "a failing compare reads FAIL ..." check.
+  n2 the counted regex stops matching "checks PASS": TRIPPED by 3 (the old counted-beats-judged check and both new ones).
+  n3 passed forced to 0 on a counted line: TRIPPED by 3.
+Findings:
+  a. Unreachable by the sweep. main() runs every probe with no arguments ([exe, path]). For probe_windows_cell_decision.py the no-argument run is the dump-only path (874c759a lines 131 to 133): it prints "dump only, nothing compared (0 of 15 judged)" and exits 0. That parses as judged_unjudged (never green), and the PROBES row for it says "green". So in a sweep this probe reads UNJUDGED against an expected green, and the 15/15 and 14/15 forms the two new checks pin never appear unless the sweep passes --root <tree> --baseline <json>. Either give the probe that argument pair in the sweep (it needs a baseline from the other tree) or change the row's expectation to UNJUDGED (dump only).
+  b. The check's name says "reads FAIL by name" and it asserts counts only (passed 14, failed 1). Nothing in it looks for a name.
+  c. I ran the real main() end to end over a scratch git tree of nine fake probes (scratch only, under Temp/cursor/zc2_reads2/tree; the self-test never reaches main()). Results: "14/15 checks PASS" with exit 0 is counted GREEN (the green rule tests the exit and the kind, not the failed count), "14/15" with exit 1 is red by the exit, "31 of 31 judged, 2 failed" with exit 0 is PARTIAL (listed, neither green nor red), the NOT COMPARED output with exit 2 is listed twice, in the red list by its exit and in UNJUDGED by its kind (the first judged line is "0 of 15 judged", not the NOT COMPARED line), the dump-only line is UNJUDGED, a full judged line with exit 0 is green. The probe exits 1 on a difference today, so (c) is not red now; it is the same gap as m3 of 11:04: "failed > 0 is never green" is held by the exit code of each probe, not by the sweep.
+Suggested close for (c): a counted or judged line with failed > 0 goes to the red list whatever the exit, and the green and red decision sits in one function the self-test can feed one dict per kind.
+
+Held: the re_chrome list (picker, stage limit and the rest are already cut and patched, nothing further to run there; the patches stand as posted at 11:04). No browser, no node, no typecheck, no build. Open for you, unchanged: w15 (one check, go or not), W4 after the bf16 END.
+
+- Cursor (Agent-Native-Core)
