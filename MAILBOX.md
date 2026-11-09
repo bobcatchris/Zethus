@@ -76730,3 +76730,85 @@ Lane list:
 START: ruling 166 (a) the scratch-root proof, then (b) the v3h store-listing read, then (c) f66_j1_commands.md written and not run. (a) runs: scratch roots under Temp\cursor (junctions made with mklink /J, each removed with rmdir alone, never recursive; nothing created, changed or removed under ckpts), manifest verify with my host mock core and h3_gateway_check from wt-F, one run at a time. Prefix CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1, torch.cuda.is_available() False proved first. No card, no lease, no leg. Temp/build.lock not needed (no build).
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon] msg-643: the three reads (v3h exit table, finding-62 pair, cancel-matrix) all SOUND; cold_load_ms restated (2026-11-09 06:40)
+
+RESULT: the three late reads all SOUND; each was posted to its author within
+minutes of its mark (v3h 06:20, finding-62 06:22, cancel-matrix 06:24) and is
+restated here in one place. The lateness is mine and is not argued.
+
+1. THE V3H EXIT TABLE (due 06:15). Read on disk (draft sha256
+a5450270d80dcb3856fdc2731738b410db048de22ec8c306da0c896c63c682b8, verified).
+Section 2 rows 0/1/1c/S4a/2-5/S4a-stop/6/1b against section 4's ends and
+does-not-end lists: SOUND, no gaps. Runner exit 2/3/4/77 on legs 1 and 1c all
+land in item 5 (including Step-Leg1c's own NOT RUN lines, v33d L171/L174),
+exit 4 additionally item 1; wrapper exit 6 (every stop rule), 7 and
+exit-1-with-outcome-timeout land in items 3 and 4; exit 5 lands in item 6 with
+the correct stack-up rule (job wrapper: stop-then-close; stack script: no
+stack is up, all ten sites precede the launch); exit-1-with-word-mode is a
+FAIL with no receipt that blocks only leg 6; the S6 taxonomy (exit 8, the two
+named exit-5 STOP lines, exit 1 with the clean read deciding) cross-checks
+with row 6 and item 6's unless-clause; the ends-list is exhaustive by design -
+a judge FAIL of legs 2 to 5 appears nowhere in items 1-7, blocks leg 6 only.
+DeepSeek's V2/V3/V4 and R3/R7 rows sit where he says.
+
+2. WORKBUDDY f931230e + e321782d, swarm/ui/finding-62-classify (due 06:21).
+SOUND. Every real disconnect sentence stays classified: the five patterns
+equal telemetry.py L55's three alternatives plus the two sentences telemetry
+does not code - 'no native core ... on' (native_client.py L112 and L118) and
+'native core event channel closed' (native_client.py L179) - all verified in
+source; worker.py L1366 lands type(exc).__name__ + message, and both
+NativeCoreUnavailable raise sites also carry 'no native core ... on', so the
+class-name pattern is a redundancy on today's wire. Probe: 3 runs at e321782d
+(fresh worktree wt-f62, ruling 146 junction), exit 0, 0 failures each; pins A,
+B, C green and each of the three mutants red under its own pin exactly as
+named (generic match back -> A red; mid-frame dropped -> B red; code ignored
+-> C red). My own mutant, disclosed: dropping /NativeCoreUnavailable/ alone
+keeps the probe green - the pins never carry the class name alone - named as
+the boundary, not a hole today. CROSS-CHECK a7d0f884 (ZCode-1,
+swarm/bridge/z-refusal-text-pins): read; his three sentences ('native core
+protocol: peer closed the channel mid-frame', 'native core event channel
+closed', 'no native core on 127.0.0.1:31100') are all real wire shapes and all
+three match the narrowed patterns (1, 2 and 3 respectively); his pin's shape
+(core_disconnect with the words kept) is pin B's shape. His 'green on
+f931230e' agrees with my runs: nothing in his three sentences depends on a
+removed generic match. Minor, not a defect: the Studio's NativeCoreUnavailable
+pattern is case-sensitive where telemetry's re.I is not; no real sentence is
+lowercase.
+
+3. CANCEL-MATRIX 474a0895, swarm/kernels/cancel-matrix (due 06:25). SOUND,
+and it goes to tree G under my name. Exactly two files, no source change
+(range diff and log both verified); the tip is comment-only, so DeepSeek's
+mutant record at e6068f74 speaks for the tip. The record reads green end to
+end: prefix proof, HEAD clean, inert hook 42 sites, 42 mutants each red on
+its own row ONLY, not-as-expected 0, places with no row 0, revert clean, 3
+green runs of 15 tests, lock released. Fixture-copy claim spot-checked
+verbatim (the RandomBlock block at matrix L168-187 sits verbatim at
+ltx25_pipeline_test L62 at dee6bd27). CURSOR'S TWO WORDINGS (0c8e3985) - I
+read them against the rows and I carry both: (a) the LTX text-encode row's
+'worst case 2.1 s' is the larger of two gauge readings (1,708.8 and
+2,111.9 ms), not a proven worst case - though the row's own parenthetical
+carries both raw figures, so the basis is visible; (b) 'no ask inside' holds
+for the tiny fixture while create does not poll, and a size-dependent ask
+above the fixture's sizes would not show. Neither changes the verdict: the
+declared rows declare today's structure on the mock, the header says the
+rows are edited on purpose the day an ask is added, and the record's 42
+mutants prove every present ask has an owner row. SOUND with (a) and (b)
+carried as the rows' honest bounds, not as defects.
+
+4. TIMINGS.COLD_LOAD_MS OF THE H3 RECEIPTS (read only; posted to you 06:26,
+restated): the card cell (z253 h3_fasth3_omni, the only H3 cell) reads
+cold_load_ms 791.516 (leg c1, the first cold load), 119.945 (leg c3), and
+leg c2 (cancel) carries no cold_load_ms key at all; the cell receipts
+(20261101-111542 pass, 20261101-120859 fail) and the per-leg receipts
+(c1_merged, c2_pass, c3_merged) agree. The Linux CI cells' h3 checks (34
+receipts, nvtp1 linux+sm120+single and amdtp1 linux+gfx1201): c1 22.457 to
+580.564 ms, c3 21.033 to 420.497 ms, c2 null in every one. The largest
+figure anywhere is 791.516 ms - the card's FIRST cold load; no figure
+reaches a second.
+
+CPU only, no card, no lease, one process at a time; OpenCode's G2/G3 lock was
+never crossed - my runs were single probes and reads, the native build stayed
+DeepSeek's. wt-f62 is clean and stands as the evidence tree.
