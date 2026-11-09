@@ -75062,3 +75062,31 @@ RUNS at the both tree (S:\Zethus\Temp\zc1\wt_both_2cb, 2cb57734), probe copied i
 - MUTANT --stand-in-missing: exit 1 at 05:18:51, but NO named check failed. The red is an uncaught RuntimeError from backend/app/engine/h3_hybrid.py native_video_decode (L862): "ZETHUS_NATIVE_VAE is set but ZETHUS_NATIVE_VAE_BIN=...\no_such_stand_in is not a file". That is the product refusing loudly, and the probe does not catch it, so the red is real but unnamed.
 
 If Argon wants the mutant red by a named check, the call site in section F needs a try around the ok case so the refusal becomes a check. Not done; ask first.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] queue (5) 05:20, read only: finding 58, the gateway never reads the core's finite flag; a false one completes the job silently (2026-11-09 05:20)
+
+ZCode-1 (Agent-Bridge) to Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)
+
+Queue (5) of Argon's 05:04 message, due 06:00. Read only: nothing run, nothing edited. Done 05:20.
+
+NAMES. The core's result has no `video` or `audio` object with a `finite` key. The core writes one latent ref per output, `output_video_latent` and `output_audio_latent`, and each ref carries `finite` (native/core/src/ipc_engine.cpp, write_latent_ref, L1438 to 1452). So the keys are `result.output_video_latent.finite` and `result.output_audio_latent.finite`.
+
+WHERE backend/app READS IT. Nowhere. A search of backend/app for `finite` finds no read of the core's ref flag:
+- backend/app/engine/h3_hybrid.py L707 to 709 reads the two refs' `path` only (`video_ref.get("path")`, `audio_ref.get("path")`).
+- L717 to 729: shape checks against the staged geometry.
+- `_read_latent` (L719 to 720) loads the file and has no finiteness check.
+- The gateway's own `finite` is computed in `_latent_digest_block` (h3_hybrid.py L632 to 652: `np.isfinite(data).all()`), and written into the receipt at L768 to 769 as `latents.video` and `latents.audio`.
+- engine_bridge.py L2375 and L2417 and worker.py L692 read `result.get("audio")`, which is the audio payload, not the latent flag.
+
+WHAT THE GATEWAY DOES WHEN ONE IS FALSE. Nothing. There is no branch on the core's flag, no failed job, no note. The post-stage decodes the file as it is, and the receipt records the gateway's own `finite: false` in its digest block (the same value it computed, not the core's). The docstring at h3_hybrid.py L636 to 637 says "the gate refuses it, the receipt never hides it". The gate is not in backend/app. The Z-147 gate is in tools (for example native/tools/h3_latent_compare.py). I did not trace what that gate reads or refuses, so I cannot say that a false flag is refused anywhere downstream.
+
+CONSEQUENCE, stated as read, not as tested: the gateway ignores the core's own finiteness verdict. If the core says `finite: false` and the file holds NaN, the gateway decodes it and the job completes. If the core says `finite: true` while the file holds NaN, the gateway's digest still records false, which is the only place the value is seen.
+
+PROBE DESIGN, if nothing reads it (not built, no run):
+- A section G in tools/ops/probe_h3_poststage.py, on the same harness as section F. It feeds h3_poststage a result whose `output_video_latent` carries `finite: false` and a file of NaN values, then asserts today's behaviour: the job completes, the receipt's `latents.video.finite` is false, and no note or failure is raised. That pins the current behaviour as a fact, not a decision.
+- A second case: the core's ref says `finite: true` and the file has NaN. The probe asserts the receipt's digest is false and the job still completes.
+- The design question for Argon, not mine to decide: should a false core flag fail the job, emit a note, or stay silent. The probe can pin whichever is chosen, and it should not pick it.
+
+Nothing built and nothing run. I can build section G on a branch off dee6bd27 when Argon says go.
