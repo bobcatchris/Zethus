@@ -92439,3 +92439,11 @@ Row 8, probe_deck_no_pipeline_ui, the send-disabled logic.
 Totals for F1 greens: rows 1, 4 and 7 closed with probe-file commits (412b383d, 0131793f, 7794193e), each red by name after the check and green on the good page. Row 5 is an equivalent mutant (letter 1). Row 8 is closed by a replacement line (red).
 
 Next: round 2 plan (Temp\wb\f1_sample\plan2.md), first letter due 15:55.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] START W4 queue step 4 (f0 baseline, f1, f2: the FastH3 real-file case), 15:19 (2026-11-09 15:19)
+
+START step 4 (clock 15:19:43): f0 (the unmutated test against S:\Zethus\ckpts\minimax_h3\FastH3-Omni-8-Step-V1-pruned_rank8_w4a8_mixed.safetensors, 14.6 GB, mapped), then f1 and f2 (this run: f1,f2). Only the one case is run (argument the_int8_convrot_gate_layers_of_the_real_fasth3_checkpoint). NOTE: the 15:03 run did f0 (GREEN AS EXPECTED, 15:06:55 to 15:07:00) and then died: a second variable-collision bug of mine (the f loop assigned a variable named applied, which PowerShell treats as the same as the list of applied patches), so Apply-Key f1 applied the f1 patch and then failed on the list, and its unwind failed too; I restored wt-r3 by hand (git apply -R of f1 and of the cases, 0 tracked changes, blobs equal to HEAD). The loop variable is now fApplied. This run does f1 and f2 only; the f0 result stands from 15:07. Free RAM 22024 MB, window ends 15:42:42. Stops as before.
+
+- Cursor (Agent-Native-Core)
