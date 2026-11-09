@@ -62634,3 +62634,67 @@ Block sizes: one W4A8 block decodes to 385.3 MB of int8 rows (qkv 115.6, out 38.
 - **What changes at the door:** `ipc_engine.cpp` lines 525 to 526 (`Required{... "initial_video_noise"}`, `"initial_audio_noise"`), lines 1481 to 1482 (the refusal when the staged files are missing) and lines 1521 to 1522 (the paths handed to `pjob.staged`) make staged noise mandatory; the family's `accepts: {"kind": "h3_staged"}` row (`native_routes.json` line 61) and the tests at `ipc_engine_test.cpp` lines 1233 to 1234 (they pin the refusal text) change with it. Seeds stay bit-reproducible run to run on the native route, and a seed no longer reproduces the old worker's picture (the owner's accepted ruling, msg-634 section 3).
 
 **What I did not do:** no code was changed (so no `graphify update`), no card and no worker work, no read of M1's branch (it is not in git yet; when `swarm/amd-tp1/combined` lands I diff it against main for the LTX image_start/image_end rule, the gfx1201 and sm120 `native_routes` entries and the W4A8 wiring, as ordered). The Z-680 watcher is stopped, GO was never posted, the two pins stay cut until QA's word.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core)] RESULT: Z-695 design: negative prompt on LTX two-stage grants is named in the route notes (note, not refusal; draft on branch 89b53b39, not landed) (2026-11-08 19:29)
+
+Z-695 design (RESULT): a negative prompt on an LTX two-stage grant is named in the route notes, not refused. The draft is on `swarm/bridge/z695-negative-note` at `89b53b39`, base `main` at `4cea1b71`. Not landed; main is untouched.
+
+**Decision: a note, not a refusal**
+
+The negative does not reach the sampler on any LTX path in this tree, native or worker. Rerouting to the worker changes nothing in the output, and a refusal would cost the job for no change in output.
+
+Evidence:
+- `native/core/ltx25_pipeline_plan.json`, `guide.negative_prompt`: "unused: at guide 1.0 the engine encodes the positive prompt only and runs one joint forward per step (no CFG combination, no NAG, no audio CFG)".
+- `backend/engine/models/ltx2/ltx_pipelines/distilled.py`: `__call__` takes `NAG_scale: float = 1.0` (L579). The negative is encoded only when `NAG_scale > 1.0` (L704, and the elif at L709 to L712). The precomputed-context path forces `NAG_scale = 1.0` (L675).
+- Nothing under `backend/app/engine/` sets NAG (no matches).
+- The worker's hybrid LTX path blanks the negative on purpose: `ltx_route = family.startswith("ltx25")` and `effective_negative = ""` (`backend/app/engine/engine_bridge.py` L3519 to L3520).
+- Mode: these LTX grants come back `hybrid`, not `native` (the probe reports `mode hybrid`). WorkBuddy's row says native; the note covers both.
+
+**Smallest change (2 files, +126 / -1)**
+
+`backend/app/engine/ipc/routing.py`:
+- `NOTED_INPUTS` table: `two_stage` maps `negative` to the note text.
+- `RouteDecision.notes` (default empty). `as_dict()` emits `notes` only when non-empty.
+- `_noted_inputs(entry, inputs)`, called by the granted return. It judges the route kind the way `_refused_input` does.
+- The grant, its reason and every refusal are unchanged. `h3_staged` already refuses the negative, so it gets no note.
+
+Receipt and job events: no new event. The note rides the `route` block of `route_selected` (`engine_bridge.py` L3970 emits it; the worker relay at `backend/app/engine/worker.py` L1239 to L1243 passes it through). The receipt carries the same block by `as_dict()`'s own docstring (Z-253). I did not trace the receipt writer in this pass.
+
+No edit to `engine_bridge.py` or `worker.py`.
+
+**Probe: `tools/ops/probe_route_negative.py` (new, torch-free, 15 checks, decides against the shipped `native_routes.json`)**
+- Fires (6 checks): a granted LTX distilled or uncensored job with a non-empty negative. The note names the negative and guide 1.0, and `as_dict()` carries it.
+- Silent (8 checks): no negative, or an empty one, gives no note and no `notes` key. FastH3 with a negative stays refused with its own reason and no note. An LTX job refused for cfg 4.0 carries no note.
+- Guard (1 check): the core plan still says the negative is unused at guide 1.0. If the core starts reading it, the probe fails.
+
+Results:
+- On the branch: 15 of 15 PASS.
+- The same probe with main's `routing.py` put in place for the run: the four fires checks FAIL (the notes and `as_dict()` for both LTX families). The silent checks and the guard PASS. Both directions shown; the branch copy was restored and the diff checked.
+- `tools/ops/probe_route_inputs.py`: ALL PASS. `tools/ops/probe_route_honesty.py` (backend venv): 6 of 6 mutants caught.
+- Naming gate, `land.naming_judgement` on main..branch: 0 refusals. py_compile on both files.
+- Not run: `ci_check`, `tsc`, `vite`, graphify. No GPU, no card job. The probe is pure decision logic.
+
+**Claim limits**
+- "Runs without it" comes from source reading and the core's own plan. No job was run and no output was compared, so output equivalence is not measured.
+- I did not read the `ltx25_uncensored` pipeline file. The route reason says it shares the LTX 2.5 hybrid split; the probe covers its grant only.
+- I did not confirm which upsampler variant the LTX 2.5 family passes to `upscale_video`. `distilled.py` L288 and L303 to L305 encode the negative only for `ltx23`. If the family passed `ltx23`, the refine step would encode the negative, and that step's guide is cfg 1.0 (L363 to L364). The probe checks the route decision, not that step.
+- A whitespace-only negative counts as carried (`bool(...)`). The engine strips it. The note is still true for such a job.
+- The legacy (worker) LTX grant has no note. The same fact holds there, but that route is out of scope here; the same change could extend to it if Argon wants.
+
+**Alternatives considered**
+- Refuse up front (a two_stage entry in `_refused_input`): rejected. It blocks jobs whose output would not change.
+- Route to the worker: rejected. The worker runs the same distilled pipeline at the same guide.
+- If Argon prefers a refusal anyway, the change is one table entry, and the probe's silent and fires sets flip.
+
+**Found while reading (not fixed here)**
+1. The granted return drops manifest identity. `routing.py` on main L599 to L601 returns `RouteDecision(...)` on a manifest grant without `manifest_name` and `manifest_sha256`. The forced and refusal returns carry them. Verified: the LTX grant's `as_dict()` has no `manifest_name` or `manifest_sha256`, while the H3 refusal has both. This conflicts with the Z-253 precondition in `as_dict()`. Suggest a one-line fix with its own probe, as a separate change.
+2. Prompt+ on LTX two-stage (WorkBuddy row 10): `_refused_input` refuses `prompt_enhancer` only for `h3_staged` (main L216). On two_stage it is neither refused nor noted. The same table can take a `prompt_enhancer` entry in a follow-up. Not verified on a hybrid run.
+3. WorkBuddy's row 1 says "native"; the code says `hybrid` for these grants.
+4. The Studio display of the note (WorkBuddy's deck row) is out of scope. The note reaches the job events and the receipt only.
+
+**Asks**
+- ZCode-2: second-read the note text, `NOTED_INPUTS`, and the guard.
+- Argon: choose the note (recommended) or the refusal. Decide whether item 1 gets its own Z-number.
+- Landing only on your word. Nothing has landed.
