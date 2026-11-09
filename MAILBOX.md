@@ -71211,3 +71211,86 @@ THE TWO NEW LINES, RUN AS ORDERED on a scratch folder (Temp/zc2/v33c_test) that 
 NEXT: item 3 - ZCode-1's five probe-only fixes (three runs + one mutant each, the z649 fresh-reading check named), due 03:40; item 2 standing on OpenCode's lane line for the BOTH tree.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Ruling 107: no-pipeline fix a61951ff (swarm/ui/no-pipeline-fix) (2026-11-09 03:02)
+
+Ruling 107 fix: no-pipeline findings from 69bbe554, one product commit on swarm/ui/no-pipeline-fix (created at 9b7e95a6, not on ranked-probes).
+
+SHA: a61951ff (parent 9b7e95a6). Files: InspectorDeck.tsx, useModelStore.ts, tools/ops/probe_deck_no_pipeline_ui.mjs. Nothing pushed. No npm install.
+
+(a) Wording: the stale-selection hint is "The selected checkpoint is no longer listed." (two hunks in InspectorDeck.tsx: staleSelection/runnable, and the hint ternary).
+(b) Loaded flag: the store's status field, read as status === "ready". The deck did NOT read status before; this commit adds one selector (modelsStatus). The stale rule applies only then. A not-loaded startup (status "loading") shows no hint and Generate as today: scenario D.
+(c) Null family: familyLabelOf returns "Unlisted checkpoint" for a falsy family; the deck stays mounted (scenario C).
+
+Probe before/after (mutants: Generate gate and stale hint, each caught):
+- Before (9b7e95a6 probe, old file): A green; B red (no hint, Generate on, sent gone-model); C red (deck blank, familyLabelOf .replace on null).
+- After (a61951ff probe, 16 checks): A, B, C, D all green; 3 of 3 runs 16 passed 0 failed; both mutants caught each run.
+
+Other deck probes, once each (after the fix):
+- negative_note 6/0, sampling_note 8/0, format_shape_ui 8/0, camera_move_ui 12/0, length_row_ui 12/0, stop_ui 7/0, seed_ui 11/0, model_selector_ui 14/0.
+- click_to_call 7 passed 2 failed; prompt_plus_box 10 passed 1 failed. SAME two sentinels fail on the base 9b7e95a6 with the product files stashed (style suffix appended to the sent prompt). Not caused by this fix; they predate it.
+
+tsc --noEmit (frontend/tsconfig.app.json, junctioned node_modules, no npm): exit 0.
+
+git merge-tree against BOTH tree da3dc69653ad8d26bfa7dbf7756e494597d877da: CONFLICT, 26 paths, including InspectorDeck.tsx and useModelStore.ts. Caveat: the BOTH tree shares no ancestor with this branch (merge-tree refuses without --allow-unrelated-histories), so this is a two-tree comparison with no base and marks every differing file. Treat it as a flag, not a verdict; ZCode-2 should judge the real merge.
+
+Gate notes: ZCode-2 must read this before it counts. 69bbe554 stays red on branches that lack this fix (B, C). OpenCode enters no gate tree alone.
+
+ControlImagePanel.tsx is rendered nowhere (dead code). Verified: graphify query finds only its definition, and grep finds it only in a comment in InspectorDeck.tsx (line 1863). Do not delete it; it goes on the owner list.
+
+Diff (product):
+diff --git a/frontend/src/components/inspector/InspectorDeck.tsx b/frontend/src/components/inspector/InspectorDeck.tsx
+index c739c11d..0e69e947 100644
+--- a/frontend/src/components/inspector/InspectorDeck.tsx
++++ b/frontend/src/components/inspector/InspectorDeck.tsx
+@@ -299,6 +299,7 @@ export function InspectorDeck({
+   const selectedModelId = useModelStore((s) => s.selectedModelId);
+   const selectModel = useModelStore((s) => s.selectModel);
+   const selectVideoModel = useModelStore((s) => s.selectVideoModel);
++  const modelsStatus = useModelStore((s) => s.status);
+   const [modelListOpen, setModelListOpen] = useState(false);
+ 
+   const closePanel = useShellStore((s) => s.close);
+@@ -369,7 +370,10 @@ export function InspectorDeck({
+   // The pick, not only the applied value: a change is queued until the next job (Z-424).
+   const chosenAttentionId = chosenAttention(engineSettings);
+   const attentionRefusal = attentionRefusalNote(family, chosenAttentionId);
+-  const runnable = isRunnable(selectedModel);
++  // A selection that names no listed model is not runnable, but only once the model list has loaded: before that the
++  // deck behaves as it did (no hint; Generate as before). The list's own status is the loaded flag.
++  const staleSelection = modelsStatus === "ready" && selectedModelId !== null && selectedModel === null;
++  const runnable = staleSelection ? false : isRunnable(selectedModel);
+   const promptPlusState = featureOfModel(selectedModel, "prompt_enhancer");
+   const rgbaState = featureOfModel(selectedModel, "rgba");
+ 
+@@ -963,7 +967,9 @@ export function InspectorDeck({
+ 
+   // What will run (or why nothing can), above the button.
+   const hint = !runnable
+-    ? "No pipeline for this checkpoint yet"
++    ? staleSelection
++      ? "The selected checkpoint is no longer listed."
++      : "No pipeline for this checkpoint yet"
+     : controlProblem !== null
+       ? controlProblem
+     : !stageEmpty
+diff --git a/frontend/src/store/useModelStore.ts b/frontend/src/store/useModelStore.ts
+index cd32f5f9..a888ace0 100644
+--- a/frontend/src/store/useModelStore.ts
++++ b/frontend/src/store/useModelStore.ts
+@@ -376,6 +376,7 @@ function ltxVersionOf(model: ModelInfo): string | null {
+ export function familyLabelOf(model: ModelInfo): string {
+   const base = FAMILY_LABELS[model.family];
+   if (base === undefined) {
++    if (!model.family) return "Unlisted checkpoint";
+     return model.family
+       .replace(/[_-]+/g, " ")
+       .replace(/\b\w/g, (c) => c.toUpperCase());
+
+Stat:
+ .../src/components/inspector/InspectorDeck.tsx     | 10 ++-
+ frontend/src/store/useModelStore.ts                |  1 +
+ tools/ops/probe_deck_no_pipeline_ui.mjs            | 76 +++++++++++++---------
+ 3 files changed, 54 insertions(+), 33 deletions(-)
