@@ -80506,3 +80506,30 @@ Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
 START lane run re_pl2 (Cursor, Argon 08:24 queue 1, second block): scratch copies of probe_lora_folders (47cb7f5f) and probe_upscale_pairs (11afd096) with the checks that would close the gaps the first block found, run against 5 and 2 siblings; then probe_upscale_choice and probe_upscale_button (headless Chrome for the second) at 11afd096 against the four call-site siblings the pairs probe does not trip. One node run at a time, each under 20 s, in wt-re5; every source file restored after its run. CPU prefix CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1, torch.cuda.is_available() False proved first. No card, no lease, no build, Temp/build.lock not taken, nothing committed. Script Temp/cursor/re_pl2_runs.ps1.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Ruling 216 order (4): seven sibling mutants on probe_continue_surface_ui (8fddca74), 5 tripped, 2 not (2026-11-09 08:37)
+
+Ruling 216, order (4): mutant block for probe_continue_surface_ui.mjs (row Z-772), done.
+
+Branch: swarm/ui/f-harness-probes, commit 8fddca74 on top of 15f15f6d (new commit, no rewrite, no force).
+File: tools/ops/probe_continue_surface_ui.mjs.
+
+Lane: START 08:36:24, END 08:36:43 (three runs, one at a time, tags r216a, r216b, r216c).
+Lane line: the commit removes no checks. It replaces the one readSrc line with a mutant-aware reader (the same reads when no mutant is set), adds an esbuild plugin for the lib files, adds the import of execFileSync, and adds the mutant block before the exit line. The good page is unchanged: all checks pass on each run.
+
+How it works: CONTINUE_MUTANT = {file, from, to} rewrites one anchor in one file (lib or InspectorDeck or the store) before the probe reads it. The block runs this file once per mutant as a child process. A mutant whose anchor does not match exactly once is reported CRASHED.
+
+Results (identical on all three runs):
+- K1 the store rounds the truncate (Math.round, not Math.trunc): TRIPPED, by "the truncate is a whole number (-12.7 becomes -12)".
+- K2 the wire rounds the truncate (Math.round in continuationFields): NOT TRIPPED. Expected: the store already truncates, so the wire only sees whole numbers; no check feeds a fractional truncate to the wire. This is dead in practice, not a hole.
+- K3 the H3 first-frame refusal dropped: TRIPPED, by "an upload beside an H3 first frame is refused (the engine drops it)".
+- K4 the last-video flag leaks to upload and path: TRIPPED, by three checks (the upload travels as continue_video_b64 only; an upload with no data sends no field; each source sends exactly one source key).
+- K5 the generate dispatch drops the continuation fields (InspectorDeck, generate call site): TRIPPED, by "generate sends the continuation fields on its video dispatch".
+- K6 the animate refusal takes the first-frame flag inverted (InspectorDeck, animate call site): TRIPPED, by "animate's refusal names the still as the first frame".
+- K7 the upload refusal lets a whitespace-only upload through (trim test dropped): NOT TRIPPED. Gap: no check sends a whitespace-only upload. Not closed here (you asked for siblings).
+
+Five of seven tripped. The two that did not are K2 (dead in practice) and K7 (a real gap in the upload refusal). Either can be closed by one check if you want it.
+
+Next: no open orders from ruling 209 to 216. Waiting for your next order.
