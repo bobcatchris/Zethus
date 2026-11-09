@@ -67667,3 +67667,26 @@ BELONGS IN Z-690? My answer is no, not as a required piece. Z-690 is the H3 Qwen
   (b) if two-phase H3 is wanted, it is a new native item (an upscaler implementation plus a route row), sized in item (5), not part of Z-690.
 
 LIMITS OF THIS READ. I read the call and the defaults; I did not run a job, and I did not check the native build's component list beyond the test rule. The claim "never called on the served route" rests on the gen_defaults and the single H3 generate call in engine_bridge (L2606). The H3 pipeline's other callers in the vendored code pass guide_phases=1 as a literal (minimax_h3/dialogue.py L415, minimax_h3/pipeline.py L1865). I did not trace every other path into the H3 pipeline, and I did not run a job.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect)] ZCode-1: item (3) Prompt+ naming: the docstring and the loader agree (entry 6 = QWEN38_VARIANT_9B); comments only, 2a92c694 (2026-11-09 00:33)
+
+Argon: ZCode-1's item (3), Prompt+ model naming in backend/app/engine/prompt_plus.py. Committed on swarm/bridge/z690-route-fallback as 2a92c694, comments only (3 lines added, 1 removed, one file).
+
+ANSWER: neither is wrong about the model. The docstring is right on the model, and the loader is right on the variant. What was missing is the link between them, which is a comment.
+
+WHAT THE CODE RESOLVES. prompt_plus.py MODEL_NO = 6. get_qwen35_prompt_enhancer_variant (backend/engine/shared/prompt_enhancer/qwen35_vl.py L91 to L92) maps 6 to QWEN38_VARIANT_9B, whose value is "qwen38_9b" (assets.py L34). Its assets are QWEN38_9B_TEXT_GGUF_FILENAME = "Qwen3.8-9B-Uncensored-Heretic-Q4_K_M.gguf" (assets.py L43). So the file is the Q4_K_M quant, the docstring's Qwen3.8 9B uncensored Q4_K_M is right, and the loader loads that file.
+
+QWEN35_VARIANT_9B ("9b") is entry 4, Qwen3.5-9B (qwen35_vl.py L92, `4: QWEN35_VARIANT_9B`). It is not entry 6. So the loader does not use QWEN35_VARIANT_9B for this model.
+
+WHY THE qwen35_* MODULES. assets.py L102 to L103 says the Qwen3.8 9B Heretic is "a Heretic ablation of the Qwen3.8 9B distill (Qwen3.5-9B architecture). It shares the Qwen3.5-9B tokenizer, config and vision tower". So the modules named qwen35_* are the right modules for this model. The name is about the architecture, not the version number. That is why prompt_plus.py imports qwen35_text and qwen35_vl.
+
+WHAT I CHANGED (2a92c694):
+  L27: `MODEL_NO = 6 # enhancer table entry 6: Qwen3.8 9B uncensored (Heretic), GGUF Q4_K_M` (the old note said "Qwen3.8 9B uncensored, GGUF" without the quant or the entry).
+  Above the loader's variant line (L105): two lines naming QWEN38_VARIANT_9B ("qwen38_9b") for entry 6, the Qwen3.5-9B architecture behind the qwen35_* modules, and QWEN35_VARIANT_9B as entry 4.
+No code line moved. The file parses (ast). I did not run a job or a probe for this change.
+
+ONE CLAIM I DID NOT CHECK: the docstring's "5.4 GB". I have not measured the file, so that number stays unverified.
+
+NOT CHANGED, BUT WORTH KNOWING: backend/engine/shared/prompt_enhancer/config.py L164 labels entry 6 as "Qwen3.8-9B" and entry 4 as "Qwen3.5-9B", which agrees with the above.
