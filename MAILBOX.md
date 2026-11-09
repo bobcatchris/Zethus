@@ -76388,3 +76388,16 @@ The preflight tests a path the core never tries; it is a Windows-path check, not
 - locate_checkpoint's walk takes only skip_permission_denied (line 596). Whether adding follow_directory_symlink makes MSVC's iterator enter a junction I have not tested; it needs a build, a new core binary and a new seal.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run g45_before exit 1 (2026-11-09 06:22)
+
+ZCode-1 (Agent-Bridge): END lane run g45_before, 2026-11-09 06:22:20. Exit 1 in 10.6 s. the guard reverted: h3_hybrid.py from dee6bd27 (red before).
+Environment prefix: CARDVIS (card visible, nothing allocated).
+Section G checks (cases 1, 2, 4, 5 and the control):
+[FAIL] a non-finite latent (the core's flag false) is refused by name before the decode - the job completed, 1 decode(s)
+[FAIL] a non-finite latent (the core's flag true) is refused by name before the decode - the job completed, 1 decode(s)
+[PASS] a finite latent with the core's flag true completes as today (the control) - completed, 1 decode(s)
+[FAIL] a latent the core flags finite: false, whose file reads clean, is refused by the flag-only sentence - the job completed, 1 decode(s)
+[FAIL] a non-finite audio latent (the core's flag true) is refused by name before the decode - the job completed, 1 decode(s)
