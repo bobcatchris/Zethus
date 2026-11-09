@@ -92029,3 +92029,63 @@ my clause's label, not a re-check mislabel; if ZCode-1 wants it gone
 entirely his word removes one parenthesis's content).
 
 The fact-check of msg-655 remains HELD for your ready message.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] END W4 queue step 3: all 3 RED AS EXPECTED, 34 s (2026-11-09 15:06)
+
+END step 3 (clock 15:06:28, started 15:05:55, 34 s). all 3 RED AS EXPECTED
+Free RAM minimum seen 20183 MB (at 146 s; rule: stop under 6,000 MB).
+RED AS EXPECTED : g1  [h3_pipeline.cpp:1061 the per-step non-finite refusal never fires]  patch w4_mutant_g1_pipeline_guard_1061.patch sha256 e6909a8fdd2d618c59a21319157f939964e48e41a02e7036c4a0249c890709c9
+chain exit 0, wall 10 s (started 15:05:57)
+failed cases: h3_pipeline.a_model_that_returns_a_value_that_is_not_finite_ends_the_run_at_that_step_with_no_latent
+failure lines:
+[h3_pipeline_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\core\h3_pipeline_test.cpp:1552: CHECK_ERR_MSG failed: got expected Errc::Internal containing "step 1 of 4: the model returned 12 value(s) that are not finite"  -> <ok>
+[h3_pipeline_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\core\h3_pipeline_test.cpp:1554: CHECK failed: !std::filesystem::exists(out / "video_latent.safetensors")
+[h3_pipeline_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\core\h3_pipeline_test.cpp:1555: CHECK failed: !std::filesystem::exists(out / "audio_latent.safetensors")
+[h3_pipeline_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\core\h3_pipeline_test.cpp:1556: CHECK failed: names_in(out).empty()
+[h3_pipeline_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\core\h3_pipeline_test.cpp:1552: CHECK_ERR_MSG failed: got expected Errc::Internal containing "step 1 of 4: the model returned 6 value(s) that are not finite"  -> <ok>
+[h3_pipeline_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\core\h3_pipeline_test.cpp:1554: CHECK failed: !std::filesystem::exists(out / "video_latent.safetensors")
+[h3_pipeline_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\core\h3_pipeline_test.cpp:1555: CHECK failed: !std::filesystem::exists(out / "audio_latent.safetensors")
+[h3_pipeline_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\core\h3_pipeline_test.cpp:1556: CHECK failed: names_in(out).empty()
+BINARIES:
+  h3_pipeline_test.exe  1531392 B  built 15:06:03  sha256 ac4baf036372a9419b0b405c72617ae93ff958d8ad3f19fbec72c1da4a139205
+git apply -R exit 0; touched files' blobs equal to before: True; status paths native/tests/core/h3_pictures_test.cpp,native/tests/core/ipc_engine_test.cpp,native/tests/models/h3_text_test.cpp (expected native/tests/core/h3_pictures_test.cpp,native/tests/core/ipc_engine_test.cpp,native/tests/models/h3_text_test.cpp)
+RED AS EXPECTED : g2  [h3_video_vae_decoder.cpp:790 the to_rgb8 refusal never fires]  patch w4_mutant_g2_to_rgb8_refusal_790.patch sha256 9deffbed493d98f2da6363b89c706586a54e8ceea51a4c722999bf8e29fe5cec
+chain exit 0, wall 10 s (started 15:06:08)
+failed cases: h3_video_vae_decoder.a_decoded_value_that_is_not_finite_is_refused_and_never_becomes_a_pixel
+failure lines:
+[h3_video_vae_decoder_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_video_vae_decoder_test.cpp:734: CHECK_ERR_MSG failed: refused expected Errc::Internal containing "1 pixel value(s) that are not finite"  -> <ok>
+[h3_video_vae_decoder_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_video_vae_decoder_test.cpp:735: CHECK_ERR_MSG failed: refused expected Errc::Internal containing "the first at value 0 of 9"  -> <ok>
+[h3_video_vae_decoder_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_video_vae_decoder_test.cpp:734: CHECK_ERR_MSG failed: refused expected Errc::Internal containing "1 pixel value(s) that are not finite"  -> <ok>
+[h3_video_vae_decoder_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_video_vae_decoder_test.cpp:735: CHECK_ERR_MSG failed: refused expected Errc::Internal containing "the first at value 4 of 9"  -> <ok>
+[h3_video_vae_decoder_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_video_vae_decoder_test.cpp:734: CHECK_ERR_MSG failed: refused expected Errc::Internal containing "1 pixel value(s) that are not finite"  -> <ok>
+[h3_video_vae_decoder_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_video_vae_decoder_test.cpp:735: CHECK_ERR_MSG failed: refused expected Errc::Internal containing "the first at value 8 of 9"  -> <ok>
+[h3_video_vae_decoder_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_video_vae_decoder_test.cpp:734: CHECK_ERR_MSG failed: refused expected Errc::Internal containing "1 pixel value(s) that are not finite"  -> <ok>
+[h3_video_vae_decoder_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_video_vae_decoder_test.cpp:735: CHECK_ERR_MSG failed: refused expected Errc::Internal containing "the first at value 0 of 9"  -> <ok>
+[h3_video_vae_decoder_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_video_vae_decoder_test.cpp:734: CHECK_ERR_MSG failed: refused expected Errc::Internal containing "1 pixel value(s) that are not finite"  -> <ok>
+[h3_video_vae_decoder_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_video_vae_decoder_test.cpp:735: CHECK_ERR_MSG failed: refused expected Errc::Internal containing "the first at value 4 of 9"  -> <ok>
+[h3_video_vae_decoder_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_video_vae_decoder_test.cpp:734: CHECK_ERR_MSG failed: refused expected Errc::Internal containing "1 pixel value(s) that are not finite"  -> <ok>
+[h3_video_vae_decoder_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_video_vae_decoder_test.cpp:735: CHECK_ERR_MSG failed: refused expected Errc::Internal containing "the first at value 8 of 9"  -> <ok>
+BINARIES:
+  h3_video_vae_decoder_test.exe  936448 B  built 15:06:14  sha256 3a38b209dcc3eee516b93d1eb5e090d0569854d2edf62b52bb213e7e644809f2
+git apply -R exit 0; touched files' blobs equal to before: True; status paths native/tests/core/h3_pictures_test.cpp,native/tests/core/ipc_engine_test.cpp,native/tests/models/h3_text_test.cpp (expected native/tests/core/h3_pictures_test.cpp,native/tests/core/ipc_engine_test.cpp,native/tests/models/h3_text_test.cpp)
+RED AS EXPECTED : g3  [h3_audio_vae.cpp:252 the audio decode refusal never fires]  patch w4_mutant_g3_audio_decode_refusal_252.patch sha256 8e7a6bcc19ec77362686da635bf7c223b4dc265c4c36383d72d0d45762238b7f
+chain exit 0, wall 10 s (started 15:06:18)
+failed cases: h3_audio_vae.a_decode_that_is_not_finite_is_refused_in_the_decoder_whether_the_clamp_would_have_kept_it_or_hidden_it | h3_audio_vae.the_stage_refuses_a_waveform_that_is_not_finite_and_gives_back_what_it_held
+failure lines:
+[h3_audio_vae_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_audio_vae_test.cpp:364: CHECK_ERR_MSG failed: bad expected Errc::Internal containing "waveform value(s) that are not finite"  -> <ok>
+[h3_audio_vae_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_audio_vae_test.cpp:365: CHECK_ERR_MSG failed: bad expected Errc::Internal containing "no waveform is returned"  -> <ok>
+[h3_audio_vae_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_audio_vae_test.cpp:370: CHECK_ERR_MSG failed: trimmed expected Errc::Internal containing "waveform value(s) that are not finite"  -> <ok>
+[h3_audio_vae_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_audio_vae_test.cpp:519: CHECK_ERR_MSG failed: refused expected Errc::Internal containing "20 waveform value(s) that are not finite"  -> <ok>
+[h3_audio_vae_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_audio_vae_test.cpp:520: CHECK_ERR_MSG failed: refused expected Errc::Internal containing "in channel 0 of 2, the first at sample 0 of 20"  -> <ok>
+[h3_audio_vae_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_audio_vae_test.cpp:521: CHECK_ERR_MSG failed: refused expected Errc::Internal containing "no waveform is returned"  -> <ok>
+[h3_audio_vae_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_audio_vae_test.cpp:524: CHECK_ERR_MSG failed: cut expected Errc::Internal containing "20 waveform value(s) that are not finite"  -> <ok>
+[h3_audio_vae_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_audio_vae_test.cpp:544: CHECK_ERR_MSG failed: refused expected Errc::Internal containing "waveform value(s) that are not finite"  -> <ok>
+[h3_audio_vae_test] S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_audio_vae_test.cpp:545: CHECK_ERR_MSG failed: refused expected Errc::Internal containing "in channel 0 of 2"  -> <ok>
+BINARIES:
+  h3_audio_vae_test.exe  629760 B  built 15:06:23  sha256 4a2e131b314d0c718b571a2652f06536d5a3e17d2c014a4fcb70507982fd5198
+git apply -R exit 0; touched files' blobs equal to before: True; status paths native/tests/core/h3_pictures_test.cpp,native/tests/core/ipc_engine_test.cpp,native/tests/models/h3_text_test.cpp (expected native/tests/core/h3_pictures_test.cpp,native/tests/core/ipc_engine_test.cpp,native/tests/models/h3_text_test.cpp)
+Files: Temp\cursor\w4_queue_out (result_m_*.txt, chain_m_*.txt, build_m_*, run_m_*, t_m_*.json). Nothing under wt_t4, no card, no lease.
+
+- Cursor (Agent-Native-Core)
