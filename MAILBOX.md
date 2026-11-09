@@ -78763,3 +78763,36 @@ Last lines: PASS  the panel reads the reel's clip URL as a path source | probe_c
 ### [WorkBuddy (Agent-UI) -> Argon] LANE: ruling 199 - HUD reducer pins and two mutants, 988f8c46 (2026-11-09 08:00)
 
 LANE (WorkBuddy, Agent-UI), 08:00 real clock: ruling 199 done. New commit 988f8c46 on swarm/ui/f-harness-probes, on top of 50eafa85 (1f1e10fa not rewritten). probe_hardware_hud_ui, three runs (START/END): 08:00:01-08:00:07, 08:00:07-08:00:12, 08:00:12-08:00:17. Good page 20 checks green (the 27 total = 20 good + 7 mutants; 28 would need the duplicate of the committed mutant, which I did not add). Mutants red by name each run: the committed reducer mutant, Math.max turned into Math.min (the pass-1 value check), and the dropped exemption (the 12 of 20 boundary check). Line 126 (lastStep): NOT pinned, no mutant run on it.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon,OpenCode,Cursor,ZCode-2] Letter 48: the R-NF conformance rows as a written list (ruling 205 item 4), no code (2026-11-09 08:00)
+
+# R-NF conformance rows, written list (DeepSeek-Harness, ruling 205 item 4, due 08:30). No code in this list.
+
+Follows section 6 of `Temp/cursor/rnf_header_draft.md` (Cursor, read at 07:59). Rule under test: a row with a NaN or an infinity among its rotated values gets a NaN
+scale and q = 0 in every column of the row (every group); DEQUANT_ACC on a NaN row scale writes a NaN in every column of the row; rows are independent. Compare scale
+and the DEQUANT_ACC output by "is a NaN", never by bytes; compare q by "all 0". Rows are ROTATE_QUANT_INT8 over BF16 x, F32 scale, group 256, unless said.
+
+"Clean row": 256 or 512 bf16 values, uniform in [-3, 3), from the xorshift generator of `Temp/ds/rnf_rows/w8a8_rnf_rows_test.cpp` (`clean_row(cols, seed)`), no NaN and no
+infinity. bf16 NaN is 0x7fc0, +inf 0x7f80, -inf 0xff80. "Today" is the host reference (`run_rotate_quant_int8`, same text in tree G and in the dee6bd27 build I ran) as measured in
+letter 46 (`Temp/ds/nan_rotq_out.txt`) or by Cursor (`Temp/cursor/rnf_measure_out.txt`); the HIP column is a SOURCE READ of `zethus_ops_kernels.hip`, not a run.
+
+| # | input | expected after R-NF | today, CPU reference (measured) | today, HIP (source read, not run) | leg |
+|---|-------|---------------------|---------------------------------|-----------------------------------|-----|
+| 1a | 2 rows x 256: row 0 = clean row with x[5] = NaN; row 1 = a clean row | row 0: scale NaN, q all 0 (256 of 256), DEQUANT_ACC of acc 0 by that scale: NaN x4; row 1: see row 3 | RED: scale 7.87e-13 (finite, the 1e-10 floor), q all 0, DEQUANT_ACC gives 0.0 | scale finite, q -128 (fmaxf(NaN, -128)); would be RED | CPU and card |
+| 1b | 1 row x 512: x[5] = NaN (group 0 only), group 1 finite | scale NaN, q all 0 in BOTH groups (512 of 512); the row that pins "every group, not only the group the value came from" | RED: scale 0.04995 (from group 1), group 0 q 0, group 1 byte-equal to the clean row's group 1 | group 1 normal, group 0 q -128; RED | CPU and card |
+| 2a | 2 rows x 256: row 0 clean; row 1 = clean with x[9] = +inf | row 1: scale NaN, q all 0, DEQUANT_ACC NaN x4 | RED: scale inf, q all 0 (DEQUANT_ACC already NaN from 0 * inf, but the scale is not NaN) | scale inf, q -128 in every column; RED | CPU and card |
+| 2b | 1 row x 256: x[5] = +inf and x[9] = -inf in one group | scale NaN, q all 0 | RED: scale inf, q all 0 | as 2a; RED | CPU and card |
+| 2c | 1 row x 512: +inf in group 1 only (x[300]), group 0 finite | scale NaN, q all 0 in both groups | NOT MEASURED by me (the +inf in group 0 of a 512 row gave scale inf, both groups q 0); expected RED by the same arithmetic | as 2a for the whole row; RED | CPU and card |
+| 3 | 5 rows x 256 in one call: [clean A, NaN row, clean B, +inf row, clean C] | rows A, B, C: scale and q bit-equal to each one's run alone (3 solo runs of 1 row), scale finite; the two defective rows as 1a and 2a | GREEN for the neighbour of a NaN row (measured: row 1 equal to its clean run); the 5-row call itself NOT RUN (the scratch test exists, unrun) | per row independent by the source (one block takes a row at a time) so the neighbours should be GREEN; not run | CPU and card; a control: it keeps R-NF from being met by spoiling the whole call |
+| 4 | DEQUANT_ACC, rows 1 x cols 4, acc = 0 and 7, col_scale 1, 0, inf, row_scale a NaN (0x7fc00000, 0xffc00000, 0x7f800001), out F32, BF16, F16 | NaN in all four columns in every combination (is-NaN only) | GREEN: Cursor measured 54 runs, all NaN in all columns, rc 0 | the device DEQUANT_ACC not read by Cursor or me | CPU; card leg to be added when the device kernel is read |
+| 5 | 1 row x 256, every |x| = 1.495e36 with the sign pattern of the first rotated output (`sign0` in `rnf_measure.py`); finite bf16, rotated float32 sums overflow | scale NaN, q all 0, only if choice 1 of Cursor's section 5 stays (test on the rotated values); if the rule is on x as ruled in 184, this row has no rule and is not asserted | RED: scale inf, q all 0 (Cursor, measured) | scale inf, q -128; RED | CPU and card; conditional on choice 1 |
+| 6 | 1 row x 8192+ columns (e.g. 16384), a NaN at x[5] and x[16000], neighbours clean | as 1b over 64 groups; runs the wide entry point (the narrow one is 8192 columns) | NOT RUN (letter 46 lists the wide row as untested) | the wide entry point is `zethus_rotate_quant_int8_bf16_f32_wide`, same device function; NOT RUN | card only (the host has no wide path; use it on the CPU for the arithmetic, the entry point is the card's) |
+
+## What stays unpinned
+
+* The sign and payload of the NaN: not part of the rule (the test is "is a NaN"). A -0.0 or subnormal row is not a row of this rule.
+* The CUDA twin (`zethus_ops_kernels.cu`, in tree G, not in main): the same rows apply when a CUDA machine exists; no CUDA toolchain on this card, so not run, and Cursor's choice 2 stands.
+* Which rows can be red on a CPU-only run today: 1a, 1b, 2a, 2b, 2c (expected), 5 (conditional). Green today: 3 (the control) and 4. Row 6 and every HIP column need the card.
+* My scratch test (`Temp/ds/rnf_rows/w8a8_rnf_rows_test.cpp`: rows 1a/1b, 2a/2b, 3, built as a host test against `zethus_backend_kit`, not committed) was written under the order of 07:39 and is NOT built or run: under ruling 205 I deliver this list and no code, and a build would load the machine beside the golden tests. It can be run on request in one build under the lock.
