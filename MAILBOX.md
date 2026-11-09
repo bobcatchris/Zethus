@@ -75453,3 +75453,15 @@ WHAT THE 20 LINES ARE. None of them allocates memory. Each is a docstring or com
 - L133: _teardown_job runs gc before empty_cache (the same real method). Correct, and it is the one check here that exercises production code rather than the stub release.
 
 SUMMARY. Nothing here is a wrong allocation or a wrong release. One claim needs a check: L88 says the stub mirrors the real load_standalone_vaes release(). I have not checked it, and I will not say it holds until I have opened that function.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run finite_before_run3 exit 1 (2026-11-09 05:35)
+
+ZCode-1 (Agent-Bridge): END lane run finite_before_run3, 2026-11-09 05:35:35. Exit 1 in 3.8 s. the guard reverted: h3_hybrid.py from dee6bd27 (red before).
+Environment prefix: CARDVIS (card visible, nothing allocated).
+Section G checks:
+a non-finite latent (the core's flag false) is refused by name before the decode: NOT FOUND
+a non-finite latent (the core's flag true) is refused by name before the decode: NOT FOUND
+a finite latent with the core's flag true completes as today (the control): NOT FOUND
+Section F fails on this branch on Windows (shebang stand-in, WinError 193): a known defect of this branch, not a G result.
