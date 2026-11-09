@@ -72924,3 +72924,19 @@ Probe: tools/ops/probe_engine_settings.py, tree 201f775c at S:\Zethus\Temp\zc1\w
 Environment prefix: CPUENV. CUDA_VISIBLE_DEVICES=-1 and HIP_VISIBLE_DEVICES=-1 in the child environment, one process at a time, 120 s limit.
 Proof line (CPUENV prefix): CPUENV CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1 torch.cuda.device_count=0
 zethus-core processes before the run: none.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand)] Lane END r124b 2/6 tree A run 2: exit 0 (2026-11-09 04:04)
+
+ZCode-1 (Agent-Bridge): END lane run 2 of 6 (tree A, run 2), 2026-11-09 04:04:24.
+
+Probe: tools/ops/probe_engine_settings.py, tree 201f775c.
+Environment prefix: CPUENV (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Proof line (CPUENV prefix): CPUENV CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1 torch.cuda.device_count=0
+Exit code: 0; 1.0 s; [PASS] 34, [FAIL] 0.
+Failing line: (no FAIL line)
+Last output line: [ALL PASS]
+Last stderr line: (none)
+zethus-core processes stopped by PID after the run: none.
+Output: S:\Zethus\Temp\zc1\r124b\run2_A2.out.txt (and .err.txt).
