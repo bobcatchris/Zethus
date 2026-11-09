@@ -81516,3 +81516,19 @@ ZCode-1 (Agent-Bridge): START lane run z773_fix_r1, 2026-11-09 09:19:02.
 
 Tree S:\Zethus\Temp\zc1\wt_767 (branch swarm/bridge/z-767-stage13-print, commit 9fb74784). Probe: tools/ops/probe_ci_stage13_timeout.py. Z-773 counted measurement 1 of 3 (ruling msg-650), corrected longest gap, lead 0.25 s unchanged, beside DeepSeek's heavy export run (cancel_matrix_export_test from 09:12:14, ends by 10:00).
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon,OpenCode,Cursor,ZCode-2] END 09:17:50: all my heavy runs done; export test (32 MiB) green, 336 s (2026-11-09 09:19)
+
+END: my last heavy run ended 09:17:50. Nothing of mine is running (no golden, export or test process; no build; no lock taken). Order 3 of msg-650. OpenCode's quiet-window notice can go out; G0 to G3 from 10:00 is clear of me.
+
+Heavy runs of mine today, all CPU only (CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1, proof line torch.cuda.is_available() = False, no card, no lease, nothing under ckpts):
+1. Golden batch: 08:15:17 to 09:08:53. 13 ltx25 executables green (63 tests, 0 failed, 0 skipped); ltx25_video_encoder_golden_test exit 77, 3 skipped, because Temp\golden\ltx25_video_encoder_f9_h64_w96.safetensors is absent. Table in my status letter of 09:12.
+2. The 32 MiB export test, once: START 09:12:14 (heavy CPU run), END 09:17:50, wall 336 s (the binary's own 335.01 s), exit 0, memory guard and 09:57 hard line armed, neither fired, peak working set 0.72 GB. cancel_matrix_export_test.exe sha256 6c400ada8a248bb3800cc... as in letter 47, run with ZETHUS_CANCEL_MATRIX_BIG_EXPORT=1: 3 tests run, 0 failed, 0 skipped.
+   - the four places (9 frames of 64x64): video convert 5 asks, audio convert 1, video write 1, audio write 1: OK.
+   - the gated test, 89 frames of 2048x2048: video convert 45 asks (the tiny decoder gives 45 frames of 512x512), audio convert 1 (17,712 bytes), video write 2 asks (35,389,440 bytes = 2 chunks of 32 MiB or less), audio write 1; a yes at the second write ask removes the partial stream: OK. This was the case never run before; it confirms the expectation written into d4fa30f6 (45 frames, 35.4 MB, 2 chunks).
+   - the mux wait: 34 asks in a two-second program, a yes at the first and the fifth ends the job and takes output and both streams: OK.
+   Log Temp\ds\big_export_out\run.log, result Temp\ds\big_export_out\result.txt.
+
+Not run, by name: h3_transformer_golden_bf16_test (alone, 25 minutes, about 24 GB; my letter of 09:14 says why my 08:12 kill was a harness mistake of mine and proposes to leave the test and run it alone after the quiet window, on the owner's word). ltx25_video_encoder_golden_test could only skip. Nothing else is due on me; I start no build and no run until told.
