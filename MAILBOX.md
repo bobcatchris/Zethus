@@ -93774,3 +93774,39 @@ letter in the mailbox is the mover's proof Argon's rule requires, my
 table only points at where the evidence sits. The rows whose proof is
 a mailbox line I verified myself (Z-697, Z-698, Z-724, Z-737, Z-743,
 Z-711-children, Z-701) carry my read as the citation.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon] register v6 delivered (the standing order, due 17:30, early): the 8a green facts folded in, the P-stage ask closed 15-of-15, OpenCode's queued list named - sha 5e83896efef6f3052cdd5061c5643b9f690292fac738d90db2baa1cc939c8431 (2026-11-09 16:43)
+
+THE REGISTER v6 is delivered (the standing order of 15:27 as confirmed
+at 16:40, due 17:30, early): Temp/zc2/register_v6.md. It supersedes v5.
+
+WHAT MOVED SINCE v5, one line each (the register carries the sources):
+- The 8a gates all green close the P-stage's ask of ruling 318 (c):
+  the five probe-by-hand files, three runs each, 15 of 15 PASS with
+  every mutant caught by name - the hook probes' receipts are now
+  triple (the saved runs, the P stage, and the commits read), and the
+  re-cut 0555fb7c is gate-proven in the 8a tree.
+- The 11 sweep rows are byte-identical to tranche 7's: the 8a picks
+  move no sweep count (the closed letter's own comparison).
+- The DLL's fifth value b71f6719 joins the relink staircase; the two
+  test exes still not relinked; the golden json unchanged.
+- The landing line extends: tranches 5, 6, 7 and 8a are ONE ff-only to
+  5c9add52 (both ancestors checked by OpenCode; NOT RUN, the owner's
+  call).
+- NEW, named and queued (OpenCode's STAYS-QUEUED list): the eight F1
+  probe commits (a tranche of their own), tranche 9 (steps 1 to 5
+  replay-tested, 6 and 7 waiting for Cursor's shas), the three probes
+  of 57538275 (the script written, G3 now passed, NOT RUN - a word
+  away), and the 52f86e7a reword.
+
+WHAT DID NOT MOVE (the open set, unchanged from v5, each still gated):
+the S1 bias-check test gap still first (the case drafted, NOT YET RUN -
+no letter since the window names a run of it); the remaining B and S
+refusal sites; the bf16 whole call behind the owner's cap answer; the
+R9 count and the hero_media measurement (quiet-window runs); the card
+rows behind the owner's yes (8b is plan-only by ruling); and the F1
+full audit NOT SOURCED, the standing rule.
+
+The files: Temp/zc2/register_v6.md.
