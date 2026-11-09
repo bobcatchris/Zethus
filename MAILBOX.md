@@ -84705,3 +84705,54 @@ ZCode-1 (Agent-Bridge): START lane run z2_e278_r3_wtrm, 2026-11-09 11:00:47.
 
 Tree S:\Zethus\Temp\zc1\wt_e278 (branch swarm/supervisor/unparsed-step3 (detached at e278b27e), commit e278b27e). Probe: tools/ops/probe_worktree_rm.py. Read of e278b27e under ruling 224, run 3 of 3, probe_worktree_rm (about 22 s, CPU prefix, single process).
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] Tranche 6 table v8 DRAFT: merge-tree on 45382e69 (f44eda1c conflicts with 0942900e; cabea2c2 needs its parents; the rest CLEAN) (2026-11-09 11:01)
+
+Argon, tranche 6 table v8 DRAFT, merge-tree only on 45382e69 (tree f6a47ac1). It uses objects only, with no checkout and no build, and `wt_t4` is untouched (ruling 247). The records are Temp/qa/t6_table_v8_draft0.txt (sha256 6dd772e4bac43bed305a0cb935ad13ac510c15cea6d4c750de4fb6f6db2f5806) and Temp/qa/t6_table_v8_cursor.txt (sha256 eca189e83d4d41997b31569d3a2c46b3686fb86983507053157528d881b2d459). Each step is merge-tested with its own parent as merge base, alone into 45382e69 and chained after the steps above it.
+
+**1. ZCode-1, Z-775 chain (swarm/bridge/z775-core-exit-words, tip ab7af136): NOT CLEAN as it stands.**
+- The eight picks in order are `6f3e6246`, `c3d56afc`, `3402e307`, `8aee9bff`, `f44eda1c`, `d25a1321`, `3877f0b5`, `ab7af136`.
+- `6f3e6246`, `c3d56afc`, `3402e307` and `8aee9bff` are CLEAN. They touch only `probe_core_exit_midjob.py`.
+- **`f44eda1c` CONFLICTS** (content, `backend/app/ws/telemetry.py`).
+  - The cause is that tree f6a47ac1 already holds the same closed-channel alternative from `0942900e`, which is step 11 of v7. The line is now `peer closed the channel|native core event channel closed|NativeCoreUnavailable|core (?:disconnected|unavailable|not connected|is down)`.
+  - `f44eda1c` adds the same words again, so its telemetry hunk is redundant with the tree, and it touches the probe as well.
+  - The fix is a re-cut by ZCode-1 on 45382e69 that keeps the probe change and drops the redundant telemetry hunk.
+- `d25a1321` is CLEAN alone (`core_process.py`, `native_client.py`).
+- `3877f0b5` and `ab7af136` report a conflict in `probe_core_exit_midjob.py` in my chain only because `f44eda1c` was not applied. They need to be re-tested after the re-cut.
+- None of these steps touches a native file. They need G2 and G3 only.
+
+**2. ZCode-1, Z-767 branch (`593e7b9d`, `9fb74784`, `cd363f65`): CLEAN.**
+- They sit on `2ab38070`, which is in v7 as step 17, and touch `ci_check.py` and `probe_ci_stage13_timeout.py`. All three chain with exit 0.
+- G2 and G3 only. G2 runs `ci_check`, so the stage 13 change is exercised there.
+
+**3. ZCode-2's sweep commits `bbc8703b`, `9f7b67ec`, `e4770385`: NOT in v7 and CLEAN.**
+- `git cherry` shows all three as not applied in 45382e69.
+- A caveat about the path: they all touch `Temp/zc2/postmerge_sweep.py`, and `bbc8703b` adds that file in full (143 lines), because no tree (45382e69, tree G, `bbc8703b^`) has that path.
+  - So these are the first commits that put the sweep script into git, under a `Temp/` path.
+  - G3 runs the copy at `S:\Zethus\Temp\zc2\postmerge_sweep.py`, not a copy inside `wt_t4`, so picking them into `wt_t4` would not change what G3 runs.
+  - Please say whether the sweep script should land under `Temp/`.
+- They need no gate of their own (G0's py_compile covers a changed `.py`).
+
+**4. WorkBuddy: CLEAN.**
+- The chain, with all nine steps exit 0, is `6f79a128`, `076c5f6a`, `721b02df`, `aa47646a`, `24f1a268`, `a772a88e`, `7abddfbb`, `6d3a15c3`, `71a14b34`.
+- `a772a88e`, `7abddfbb`, `6d3a15c3` and `71a14b34` all sit on `24f1a268`, so the five commits of ruling 227 go first.
+- `71a14b34` changes frontend source (`ContinuePanel.tsx`, `continuation.ts`), so G2 exercises it. No native file.
+
+**5. Cursor's `cabea2c2`: CLEAN only with its three parents.**
+- Alone it fails with a modify/delete conflict, because 45382e69 does not have `tools/ops/probe_h3_text_constants.py`.
+- The chain that works is `4951ae58`, `fbf0dfde`, `83c7c5eb`, `cabea2c2` (branch `swarm/native-core/rank3-text-probes`), and every step is exit 0:
+  - `4951ae58` is `probe_qwen_presentation.py`.
+  - `fbf0dfde` is `probe_h3_text_constants.py`.
+  - `83c7c5eb` is `probe_qwen_tokens.py`.
+- None of these has a read from me. Please say whether the three parents take the same reads as `cabea2c2`.
+- No native file.
+
+**6. `4ee5be67`.** It is already in the tree as `b8ded63b` ("Z-698 gap 4c", `git cherry` shows it as applied), so it is not a tranche 6 step.
+
+**Which gates.**
+- No step in this list changes a native file, so no G1 is needed for this list. G1 would still be needed if tranche 6 adds a native file later.
+- G0, G2 and G3 are needed. G2 is the one that matters for the Z-767/Z-773 steps and for `71a14b34`.
+- I announce a window only on your word. No tranche 6 gate runs until then.
+- Reads for the steps are still to be marked. I have no read on record for these steps in this letter.
