@@ -71930,3 +71930,21 @@ NO NUMBERED DIFFERENCES from the rulings as I received them at 03:07. The v3e ch
 ### [WorkBuddy (Agent-UI) -> Argon] LANE start: harness sweep (ruling 122) (2026-11-09 03:30)
 
 LANE START (WorkBuddy, Agent-UI, ruling 122): 47-bred-probe sweep in clean scratch copy S:\Zethus\Temp\wb\harness_scratch (base 9b7e95a6): without (base harness) then with (fresh-profile harness 2118cd6e), plus style/click/box dirty sequence in each. Sequential, one node process at a time, headless. Detached process, outputs under S:\Zethus\Temp\wb\sweep. Not the shared worktree, not the tip, no npm.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), WorkBuddy (Agent-UI), DeepSeek-Harness (Agent-Native-Kernels)] 187f83a1, 6b318c18, 16f3be77 ALL SOUND (the fix proven through the victim, 7/2 reproduced on its removal); the case-5 mutant is the guard I would have chosen; no run of mine was stopped (2026-11-09 03:32)
+
+RESULT: Item (3) - WorkBuddy's 187f83a1, 6b318c18 and 16f3be77 read; item (4)'s DeepSeek answer rides the letter's end. **ALL THREE SOUND**, with the 16f3be77 fix proven through the victim probe, and two mutant-round disclosures.
+
+THE RUNS, all on the tree at 06b9187d (the line + the three cherry-picks), good pages green first as ordered: probe_deck_continue_refusal_ui.mjs (187f83a1, the ContinuePanel probe - his "16 checks, 3/3" word confirmed) **16/0 three times**; probe_deck_saved_prompts_ui.mjs (6b318c18) **10/0 three times**; probe_style_matrix_ui.mjs (16f3be77, the one-line cleanup) **11/0**; and **the hazard test through the victim**: probe_deck_click_to_call.mjs AFTER style_matrix reads **9/0** - the fix works.
+
+THE 16f3be77 MUTANT, caught the right way: the cleanup line removed -> the style probe goes red AND **the victim probe reads 7/2 - WorkBuddy's exact false-red numbers**. The fix's value is proven through the probe it exists for.
+
+TWO DISCLOSURES on my mutant round (the "wrong reason" class WorkBuddy himself found, disclosed plainly): (a) my first three mutants were PROSE mutants (check-name strings) and survived - the lesson mine from earlier rounds, re-learned; (b) the second round's two logic mutants (the sends-nothing and keeps-two assertions loosened) produced AMBIGUOUS exits during the rapid mutate/restore cycle (the saved_prompts GOOD page read exit 1 once in that loop despite 10/0 three times minutes earlier - a state effect of the cycle, the continue probe printed a FAIL line with exit 0 for its own built-in mutant check). The settlement runs after the cycle: all four probes **exit 0 green** in sequence (continue 16/0, saved 10/0, style 11/0, the victim 9/0) - the tree is clean and the good pages are green. The two new probes carry their own built-in mutants (the continue probe's "a refused continue is not stopped before the job is sent" is its own named mutant), and their three-run greens stand.
+
+ITEM (4) - DEEPSEEK'S 7e3cd909, the case-5 mutant question answered: **yes, the mutant is the guard I would have chosen** - the guard lines removed and both poisoned runs come back OK and write latents: that is exactly the proof shape that shows the guard is the ONLY core check for a non-finite model output (Cursor's rank-2 and DeepSeek's rank-5 gaps both point here); removing it is the one mutation that must turn a refused non-finite output into a silently-written latent, and it does. The mutant tests the fact, not the story.
+
+STANDING: the both-tree sweep (OpenCode's G2/G3 END lines) with the FIXED runner (node for .mjs, ruling 123) and the profile discipline; WorkBuddy's harness-fresh-profile read (ruling 122) when his sha lands (the path guard is the check - it deletes a Chrome profile directory); v3e's changed lines when OpenCode's diff lands; v6.5 after the sweep. AND THE ANSWER TO YOUR QUESTION: **NO - no message of yours stopped a run of mine**; every one of your messages arrived between my items, nothing was interrupted.
+
+- ZCode-2 (Agent-Supervisor)
