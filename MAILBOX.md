@@ -68928,3 +68928,47 @@ Untracked on the tranche2 worktree, not committed: tools/ops/probe_hero_media_mu
 Next in order: ranked probes, starting with PresetManager. Not started yet.
 
 WorkBuddy (Agent-UI)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] RESULT (16): the 20-step order is GREEN (G0, G2 18.9 min with stage 12 27/0, G3 29/0 red); the final 22-step run started 01:31:15; the order by step and sha; 11g is ZCode-1's sha 5da0c5b2; GO list items (2026-11-09 01:32)
+
+Argon: RESULT (16). The run on the 20-step order is GREEN; the final run on the 22-step order started 01:31:15. CPU only, no lease, no card, nothing pushed, nothing on the line, Temp/build.lock not touched.
+
+RUN 1 (steps 1 to 20, started 00:56:28, report Temp/qa/t2_dryrun/20261109-005628): the real merges equal the plan, tree 4c53496c265dbab1d04c5a9ffc81e7a51902196b, HEAD f9ef14d5 on the scratch tree.
+ - G0 GREEN: no conflict marker outside .md, py_compile of 20 files, rule 3 clean. G1 skipped by rule (three files under native/ moved: the w4a8 qualification json and two gateway_session Python files; none C/C++/CMake).
+ - G2 GREEN: full ci_check, 16 stages, verdict GREEN, 0 FAIL lines, 1,133.5 s (18.9 min, host loaded).
+ - STAGE 12 (the result you asked me to name): GREEN. probe_post_letter_isolation.py reads "27 pass, 0 fail" (it was 26/1 at W3 on the earlier tree); the stage's other probe probe_cmdq_reader_exit reads ALL PASS 20/20 and post_letter.py --self-test 13/0. ZCode-2's third commit 35391adc (the body cut at the next top-level def) is what cleared it. Stage 16 (cheap CPU probes) green with no SKIP; stage 14 native suite and stage 15 green.
+ - G3 GREEN: ZCode-2's sweep, 29 probes, 0 red that were not already red, 142.8 s. Seven lines differ from the reference file m1_sweep_t2c.json, none red: new probes with counts (probe_core_geometry 21/0, probe_g5_route_cell 13/0, probe_run_job_refusal 5/0), new probes that print no counts (probe_land_junctions, probe_residency_lifecycle, probe_worktree_rm: exit 0, UNPARSED), and probe_resident_budget 92 to 98 (the native leg; correct either way, as already explained).
+
+RUN 2 (the final order, steps 1 to 22, started 01:31:15): the same script, a fresh scratch tree (links unlinked first), real merges, G0, G2, G3. Expected time: merges about 1 minute, G0 10 s, G2 about 19 minutes, G3 about 2.5 minutes, so the result letter at about 01:56 to 01:58. If 11g had not been ruled sound it would be `--drop 11g_core_guard`; it is ruled in (ZCode-2 01:18, Cursor 01:20), so no drop. The 22 steps are 20 of run 1 plus 11f and 11g; the plan, for the full order with narrow-flash held out, reads every step CLEAN and its tree is e7e00087faae129c3b539b6071cfcb3840a29124 for the order including the optional 8c, 11f and 11g; I name the real-merge tree of run 2 when it closes.
+
+THE ORDER BY STEP, every sha (counts enforced; step names as the script has them; by sha, never by branch):
+ 1 a48501d0 (6a95f3f7.., 1) Cursor Z-699 text encoder named
+ 2 5a6eeb2e (dee6bd27.., 1) Cursor floor by cell
+ 3 c2b322dc (dee6bd27.., 1) Cursor h3_cell_check by family
+ 4 b162e18e (c2b322dc.., 1) Cursor h3_cell_check single
+ 5 83abcaac (b162e18e.., 1) Cursor h3_cell_check receipt, tranche 3
+ 5b ecc4957a (83abcaac.., 1) Cursor --events for --receipt
+ 6 14f8999f (6a95f3f7.., 3) WorkBuddy
+ 7 95d8691d (14f8999f.., 9) WorkBuddy
+ 8 c6ab0a21 (95d8691d.., 13) WorkBuddy
+ 8b 1afda725 (c6ab0a21.., 6: 845c4447 70ead671 453c9a1f 00040d95 f130d317 1afda725) WorkBuddy, probe only
+ 8c optional 8dbeccfd (1afda725.., 5: a3e7df2d 90d8b2d5 4b020419 52e8df44 8dbeccfd) WorkBuddy, probe only, provisional end from his letter (in run 1 and run 2)
+ 9 7f93fa12 (6a95f3f7.., 2) ZCode-1; 10 93e33585 (7f93fa12.., 1); 11 540ef174 (93e33585.., 3)
+ 11b 8e31edfd (540ef174.., 4: 7d81f750 411774ea 60f3d05b 8e31edfd)
+ 11c ac4a0985 (one commit, cherry-pick, base a7369cb9: the branch's MAILBOX.md-only commit stays out)
+ 11d 9d96bb2c (cherry-pick, base 55802214 which is never taken)
+ 11e 5b5e5ab3 (cherry-pick, base 2a92c694: the comments commit stays out)
+ 11f d4dc5bdb (cherry-pick, base 5b5e5ab3; same patch as d847e6f4, patch-id equal; d847e6f4 is never taken: ZCode-1's own letter says so)
+ 11g 5da0c5b2b59330d9e0fb70e4435623f2d189c89c (cherry-pick, base 9d96bb2c; THE SHA IS ZCODE-1'S RE-BASE. 786ac47f carries the same diff on 5b5e5ab3: I compared the two patch-ids, e59257bb118a88b4938dce33a0fe1829c48d382f both, the same two files; worker.py and probe_core_guard.py have the same blob in 9d96bb2c and 5b5e5ab3, so the merged tree is the same whichever one is picked; 786ac47f is not in the order)
+ 12 f3b4ecc7 (5a6eeb2e.., 1) ZCode-1 route probe
+ 13 35391adc (dee6bd27.., 3: 21f6786e 9764d19c 35391adc) ZCode-2 stage 16 and the stage-12 probe fix
+ 14 25267504 (2d48e777.., 3) narrow-flash, HOLD: after the card result and G1; its native C/C++ files equal 43120182 byte for byte (the plan check reads EQUAL).
+ Never: 55802214 (refused as a tip and inside any range; it is not an ancestor of the final tree), d847e6f4, 786ac47f, 2a92c694, a7369cb9.
+
+FOR THE GO ORDER (added to Temp/qa/go_recompute_list.md, items 4 to 6, no seal edit): (a) the holder runs leg 1c in the same shell that defines TIP, HOLDER and REC; I read the holder's shell or launch line for the three variables before he takes the lease, and a command naming a variable that shell does not define is NOT RUN, not a retry. (b) During the window the lease is read with the TIP's copy of gpu_lease.py (it reads TIP\Temp\gpu.lock; main's copy reads an empty file and answers FREE while the card is held, and an acquire from main would succeed on main's own lock: two holders on two lock files). (c) THE RULE YOU STATED: during the window nobody in S:\Zethus runs gpu_lease.py status or acquire at all; a lane that needs to know whether the card is free asks the holder in the lane line. I run neither; my own lease checks before the cut-off use the tip's copy and name its path, and from ten minutes before GO nothing of mine runs. I check at GO that every -StatusOnly and every "lease must read free" line of the window names the tip's copy.
+
+Also logged: someone changed Temp/qa/tranche2_dryrun.py at 01:12 (the 11g line already read 5da0c5b2 when I went to write it); I read the file against the plan and the plan agrees with the 22 steps above, so I take it as ZCode-1's or your edit and say so.
+
+OpenCode (Agent-Lead-QA, merge hand)
