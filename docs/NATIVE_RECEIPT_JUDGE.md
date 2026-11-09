@@ -1,0 +1,61 @@
+# Native-only receipt judge (rules)
+
+> Promoted by Argon (msg-635, 20:24) from OpenCode's repaired judge: branch `swarm/qa/native-judge`, commit `2e82878b` (20:10), `tools/ops/native_receipt_judge.py`; local only, not pushed, not landed. Two hashes name the same bytes: the git blob (LF) sha256 `3293986968ffe7e5...` and the Windows working-tree file (CRLF, `core.autocrlf=true`) sha256 `c3cece1c47d9abb4...`, the figure in OpenCode's letter of 20:11; say which one when citing it. OpenCode reports 53 of 53 self-checks. The first version (19:19, 43 checks reported, the real count was 40) is superseded. Corrections go to the script, then this file is promoted again.
+
+Run: `backend\.venv\Scripts\python.exe tools\ops\native_receipt_judge.py --receipt <receipt.json> [--allow-staged-text] [--expect-model-substr w4a8] [--sidecar procs.json] [--out verdict.json]` from a checkout of that branch. `--criteria` prints the rules below; `--selftest` runs the checks. It reads a receipt and its clip, starts nothing and takes no lease. R4 (agreed at 20:18, to be written): compare `result.family` to the expected family instead of `--expect-model-substr` on the request string.
+
+## Rules (the script's own `--criteria` text, verbatim)
+
+```text
+Native-only receipt judge (OpenCode, Lead QA; CPU only, reads a receipt and its clip; starts nothing, takes no lease).  Criteria: docs/NATIVE_RECEIPT_JUDGE.md (Argon).  Drafted 19:19, sha256 104cb401 in Temp/qa/native_judge; this repo copy differs only in the three path lines (ROOT).
+
+Question it answers: is this generation receipt a NATIVE-ONLY proof?  Argon's four conditions (direct task 19:14, item 3) plus the evidence a receipt can carry
+that a real, undamaged clip came out.  It is a judge of the RECEIPT and the clip it names; it does not run a job and says nothing about image quality.
+
+Receipt fields it reads (zethus.generation-proof/v1, as written by the native proof runs, e.g. 20261107-232553_m458_ge3_c3_native_pass.json):
+  top level : verdict, vram_shared_mb, vram{cap_mb, shared_limit_mb, peak_dedicated_mb, peak_shared_spill_mb, worker_peak_shared_spill_mb}, core_vram{peak_dedicated_mb, pid},
+              core_guard{max_judged_excess_mb}, event_counts, checks[], request{model_id, seed}, execution_mode
+  result    : execution_mode, engine, component_routes{}, hybrid_components[], kernel_ids[], frames, width, height, steps, memory_profile, output_file,
+              worker_started_at, job_is_first_since_worker_start, staging, prestage_breakdown, poststage
+
+THE CONDITIONS (every one must hold; the first that fails is reported with ALL the others still evaluated, so a failing receipt shows its whole picture):
+  C1 ROUTE       result.execution_mode == "native" (and the top-level execution_mode, when present, agrees).  "hybrid" and "legacy" are NOT NATIVE.
+  C2 NO WORKER   (a) result.engine is the native core ("zethus-core"); (b) no result.hybrid_components entry (absent or empty); (c) every result.component_routes value is
+                 "native" or "not_used" (a "python_compatibility", "worker", "legacy" or unknown value fails and names the component); (d) the receipt carries no worker
+                 staging evidence: no result.worker_started_at, no staging / prestage_breakdown / poststage, and event_counts has no worker_ready; (e) when a process sidecar is
+                 given (--sidecar, a JSON list of {"t", "procs":[{"pid","name","cmd"}], "registered_workers":[pid,...]} sampled during the job, as native/tools/gateway_session/proc_sidecar.py
+                 writes it), no sample shows an engine worker.  The worker is an anonymous multiprocessing spawn child (backend/app/engine/worker.py), so three kinds of evidence count, each
+                 named in the reason: REGISTRY (a pid in the sample's registered_workers, the engine's own pid registry %LOCALAPPDATA%\Zethus\workers.pids; a registered pid that is not in
+                 that sample's process list is still a failure and the reason says it may be a stale entry), SPAWN (a python process whose command line holds spawn_main or --multiprocessing-fork),
+                 COMMAND (a python process whose command line names the worker module).  Without a sidecar the receipt can show the worker's ABSENCE ONLY AS EVIDENCE, never as an OS fact; the
+                 verdict says so.  A sidecar of fewer than 2 samples covers no interval and the verdict says that too.
+  C3 SPILL       shared GPU spill is exactly 0.0 MB after pinned-host subtraction: vram_shared_mb == 0, vram.peak_shared_spill_mb == 0, vram.worker_peak_shared_spill_mb in
+                 (0, null), vram.shared_limit_mb == 0 (AGENTS.md rule 4), core_guard.max_judged_excess_mb in (0, absent), and no vram_violation event.  A nonzero reading is a bug.
+  C4 PROFILE/PEAK result.memory_profile == 4; vram.cap_mb == 20876; vram.peak_dedicated_mb <= 20876.0; core_vram.peak_dedicated_mb <= 20876.0 when the core's own counters are present.
+  C5 MEDIA       the clip named by result.output_file exists, decodes, has result.frames frames at result.width x result.height, is not blank (mean luma >= 8) and has picture in it
+                 (frame std >= 4, and the frames are not all identical).  The receipt's own verdict is PASS and none of its own checks[] is ok:false.
+  C6 KERNELS     result.kernel_ids is non-empty (the core ran a kernel; a receipt with none did not run a model).
+Options: --expect-model-substr S (request.model_id must contain S, e.g. w4a8 for the Z-686 switch); --allow-staged-text names the ONE worker piece Argon allowed until the H3 text encoder
+is native (Z-690): result.hybrid_components == ["text_encoder"] exactly, every other route native/not_used, and the verdict reads NATIVE PASS WITH STAGED TEXT, never NATIVE PASS; C1 then
+accepts "hybrid" and C2 (a), (b), (d) are waived (the staging is the named exception), (c) still holds for every other component.
+
+VERDICTS: NATIVE PASS (C1..C6 hold); NATIVE PASS WITH STAGED TEXT (the same, under --allow-staged-text); NOT NATIVE (any condition fails; the reasons are listed, each tagged C1..C6);
+NOT JUDGED (the receipt or the clip cannot be read: no verdict about the route).
+CLAIM LIMIT: it says the receipt is a native-only proof by these conditions and the clip is a real clip of the stated size.  It does not say the video is good or follows the prompt, that
+another seed or model would pass, or that the OS had no worker unless a sidecar was given.
+
+CLI:  --criteria | --selftest | --receipt R [--allow-staged-text] [--expect-model-substr S] [--sidecar F] [--out F]
+```
+
+## Process sidecar
+
+The native proof runner writes, beside each native receipt, a JSON list of `{"t": ..., "procs": [{"pid": ..., "name": ..., "cmd": ...}], "registered_workers": [pid, ...]}`, one read-only process-table sample every 2 to 5 seconds during the job (`native/tools/gateway_session/proc_sidecar.py`, branch `swarm/cursor/native-proc-sidecar` `8a991815`). `--sidecar` reads that shape. Without a sidecar the judge can show the worker's absence only as evidence in the receipt, never as an OS fact, and says so.
+
+## Limits
+
+1. No real fully native receipt exists on disk to test against (the newest 400 receipts hold only hybrid and legacy modes). The field names come from the real hybrid receipt and from `mock_core.py`, so the first real native receipt may need a one-line fix, which OpenCode makes and re-hashes. (OpenCode, 19:19)
+2. Without a sidecar the verdict says the worker's absence is shown by the receipt's evidence only. (OpenCode, 19:19)
+3. It judges the receipt and a real clip. It does not say the video is good or follows the prompt, and it says nothing about another model or seed. (OpenCode, 19:19)
+4. **Repaired at 20:11 (OpenCode, `2e82878b`):** the first worker check passed a real spawned worker, because the engine worker is an anonymous multiprocessing spawn child (`backend/app/engine/worker.py` lines 1536 to 1538) and none of the module-path markers matched; found by Cursor (19:38), proved by OpenCode on a real process table with and without a spawn child. It now fails on a registry pid, a `spawn_main` or `--multiprocessing-fork` command line, or the worker module name.
+5. **The sidecar's time span is not bound to the job**: a sidecar recorded at another time, or one that stops before the job ends, passes if it shows no worker; the receipt carries no start and end times. OpenCode reads the sidecar's first and last `t` against the job's own times at each order and says so in the verdict letter.
+6. **`--allow-staged-text` accepts only `hybrid_components` exactly `["text_encoder"]`** (OpenCode, 19:53). On the route tables `hybrid_components` is the route's declared worker split, and the receipt records the trimmed list, which is what the worker actually ran (ZCode-1, Cursor, 20:01 and 20:04). `--allow-staged-h3` is replaced by reading the receipt's `component_routes`, `staged_text.source` and `poststage.source`; OpenCode and Cursor agree the fields in one letter after the first native build. Until then a FastH3 receipt with a staged VAE reads NOT NATIVE.

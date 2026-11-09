@@ -1,0 +1,80 @@
+> Promoted by Argon (msg-635, 20:24) from `Temp/zc2/feature_matrix.md` (ZCode-2, 19:17, sha256 de9a595523110fe5...). Owner of the matrix: ZCode-2. GREEN means a test exists and was green at its last cited run; it was not re-run on promotion. `docs/STUDIO_PARITY.md` does not exist; the matrix names that gap. It was written before M1's branch reached origin. Corrections go to the source file, then the file is promoted again.
+
+# Z-693: Feature inventory and test matrix (2026-11-08, ZCode-2)
+
+Sources read: `backend/app/engine/ipc/native_routes.json` (4 routes + diagnostic), `frontend/src` (component and lib listing), `tools/ops` probes (about 200 py + 55 mjs), `native/tests` (golden and hip test listing). **DISCLOSED ABSENCE: `docs/STUDIO_PARITY.md` does not exist in the repo** (checked `docs/` and the tree); this matrix builds from the other four sources and names that gap rather than inventing a fifth.
+
+Plain-words rule: GREEN = a named test pins the feature today; RED = no pin found by name; the owner column is the proposed writer per msg-634 ("every lane adds the tests for its own rows").
+
+## A. Native-route features (what the core accepts, per family)
+
+| Feature (route) | State | Pinned by | Notes |
+|---|---|---|---|
+| ltx25_distilled two_stage, adapters on | GREEN | `probe_ltx_stage_route`, `probe_route_inputs`; native `ltx25_pipeline_test.cpp`, `adapters_test.cpp`, goldens | hybrid_components: text_encoder only (staged) |
+| ltx25_uncensored two_stage, adapters off | GREEN | `probe_ltx_stage_route`; `ltx25_uncensored_pipeline_test.cpp` | refusal of adapters is part of the route |
+| h3_fl2va h3_staged (text+both VAEs staged) | GREEN | `probe_hybrid_prestage`, `probe_h3_poststage`; `h3_pipeline_test.cpp`, `h3_vsa_*_test.cpp` | |
+| h3_fasth3_omni h3_staged | GREEN | `probe_hybrid_prestage`; `h3_fasth3_*_test.cpp` + fasth3 goldens | default switch to W4A8 is Z-686/Z-687, below |
+| Route honesty (native only when entry+cell+handshake) | GREEN | `probe_route_honesty` (mutants), `probe_route_promotion`, `probe_route_shape` | |
+| Route refusals (h3_staged refuses guide_frames; raw families take ""/VG; V count 5+17n) | GREEN | `probe_route_inputs`, `probe_raw_stray_refusal`, `probe_guide_clip_count`, `probe_limits_route` | the refusals live in routing.py ROUTE_INPUT_ORDER; native_routes.json carries accepts only |
+| Diagnostic routes (ZETHUS_FORCE_ROUTE only) | GREEN | `probe_native_dispatch` | never promote production traffic |
+| IPC wire/adapters/engine fault | GREEN | `ipc_*_test.cpp` (9 files), `probe_ipc_protocol` 71 | |
+| Cancel/pace/idle bounds | GREEN | `probe_cancel_lag_phase` patch (Z-510), `paced_ops_test.cpp`, `probe_z649_worker_unload` | core-side idle gap tracked by Z-488 (parked) |
+| Native kernels: ltx25 GEMM/decode/rope/norm; h3 veda/w8a8/vsa; convrot int8 | GREEN | `hip_*_test.cpp`, `w8a8_ops_test.cpp`, `dequant_q6_k_test.cpp`, `probe_int8_kernels`, goldens in `native/tests/.../goldens` | DeepSeek's golden plan extends this for W4A8 |
+
+### A-RED (native gaps = the owner's new rows; listed here so the matrix is whole)
+| Gap | Owner (per msg-634 order) |
+|---|---|
+| W4A8 transformer load+decode (no file in native/ names W4A8) | Z-687: DeepSeek-Harness (kernel) + Cursor (loader) |
+| Native text encoder (core has NONE - my 19:16 read; both families stage it) | Z-688 (LTX Gemma) / Z-690 (H3 Qwen3-VL) |
+| Start/end picture encoder on the core | Z-689 |
+| Prompt+ and upscalers native | Z-691 (reading first) |
+| Native noise contract (native_rng for H3) | Z-690 (msg-634 item 3 ruling) |
+
+## B. Studio features (frontend controls -> their pins)
+
+| Studio feature (component) | State | Pinned by | Notes |
+|---|---|---|---|
+| Model selection + family catalogue | GREEN | `probe_model_list.py`/.mjs, `probe_model_routes_ui`, `probe_family_catalog`, `probe_family_availability` | |
+| Prompt+ / enhancer (PromptLab, EnhancedPromptCard) | GREEN | `probe_prompt_plus`, `probe_prompt_plus_instructions`, `probe_prompt_plus_page.mjs`, `probe_z647_enhancer_accept`, `probe_z648_enhancer_duration`, `probe_z672_enhance_kind`, `probe_enhance_*` (3) | |
+| Conditioning rack: mode letters, control image/clip | GREEN | `probe_h3_rack.mjs`, `probe_h3_control_clip.mjs` (69), `probe_clip_controls.mjs` (24), `probe_control_image_ui.mjs` (100), `probe_conditioning.py` | Z-682's honest sentences included |
+| Control-clip length chips (clipLength.ts) | GREEN | `probe_clip_length.mjs`, `probe_guide_clip_count.py` | family envelopes pinned |
+| V-clip count rule naming before submit | GREEN | `probe_h3_control_clip.mjs` B6-B8 (Z-682, landed d6b07a21) | |
+| Reference picker (Z-668, FastH3) | GREEN | `probe_fasth3_reference_picker` | |
+| Background removal (Z-671) | GREEN | `probe_fasth3_removal_receipt` | airtight hash chain judged |
+| Background choice (fasth3) | GREEN | `probe_fasth3_background` | |
+| Inpaint editor + masks (InpaintEditor, MaskLayer, maskOps) | GREEN | `probe_inpaint_choice.mjs`, `probe_mask_ops.mjs`, `probe_inpaint_plan.py`, `probe_maskRaster`-adjacent `probe_image_shape` | |
+| LoRA drawer + discovery | GREEN | `probe_lora_drawer.mjs`, `probe_lora_discovery.py` (34), `probe_lora_schema`, `probe_lora_backend`, `probe_lora_route_truth`(.mjs) | |
+| Style matrix | GREEN | `probe_style_matrix.mjs` | |
+| Camera motion (cameraPov) | GREEN | `probe_camera_motion.mjs` | |
+| Continue video / continuation panel | GREEN | `probe_continuation_studio.mjs`, `probe_continue_surface_ui.mjs`, `probe_z646_continue_video.py` | |
+| Timeline / reel sequencer | GREEN | `probe_reel_sequencer.mjs`, `probe_stage_reel_trim.mjs`, `probe_reel_audio_concat.py` | |
+| Upscale button / plumbing | GREEN | `probe_upscale_choice.mjs`, `probe_upscale_plumbing.py` | |
+| Export fps | GREEN | `probe_exporter_fps.mjs`, `probe_mux.py`, `probe_export_timing.py` | |
+| Presets (PresetManager) | GREEN | `probe_user_presets.mjs`, `probe_preset_record.py`(+_qa) | |
+| Engine settings / profile override | GREEN | `probe_engine_settings.py`, `probe_profile_override.mjs` (41) + `_reload.mjs` (15), `probe_settings_freshness` | |
+| Studio mount / drawer / wiring | GREEN | `probe_studio_mount.py`, `probe_studio_wire.py`, `probe_studio_drawer_mount.mjs`, `probe_desktop_guard.py`, `probe_start_zethus.py` | |
+| Sessions, history, reconnect | GREEN | `probe_sessions.mjs`, `probe_ui_disconnect_recovery.mjs`, `probe_reattach.mjs`(+_and_hud), `probe_failure_face.mjs`, `probe_job_record_restart.py` | Z-375's five failures |
+| Long job / guard stop / cancel UI | GREEN | `probe_long_job.mjs`, `probe_guard_cancel.mjs`, `probe_stop.mjs`, `probe_failure_modes.py` | |
+| HUD: attention page, telemetry, VRAM reset, job clock | GREEN | `probe_attention_page.mjs`, `probe_attention_telemetry_ui.mjs`, `probe_socket_vram_reset.mjs`, `probe_job_clock.mjs` | |
+| Engine provenance / kind badges | GREEN | `probe_engine_provenance.mjs`, `probe_engineKind` via route-ui probes | |
+| Phone access / LAN gate | GREEN | `probe_lan_gate.mjs`, `probe_phoneLinks` via `probe_lan_gate` + `phoneLinks.ts` reads | thin pin; owner should widen it |
+| QR pairing | GREEN | `probe_qr.mjs`, `probe_qr_decode.py` | |
+| Denoise mirror / block-bytes option | GREEN | `probe_denoise_mirror_ui.mjs`, `probe_block_bytes_option.mjs` | |
+| Drag-drop / desktop window / develop mode | GREEN | `probe_drag_drop_ui.mjs`, `probe_desktop_window.mjs`, `probe_develop.mjs` | |
+
+### B-RED (Studio features with no pin found by name; proposed owners)
+| Feature | Why RED | Proposed owner |
+|---|---|---|
+| Output gallery (OutputGallery.tsx) | no gallery probe exists | WorkBuddy is DOWN (msg-502); propose ZCode-1 (bridge-side receipt read of what the gallery lists) or Cursor on Z-692's UI pass |
+| Prompt library modal (PromptLibraryModal.tsx) | no library probe; PromptLab probes cover the editor, not the saved-library surface | same as above, Z-692 pass |
+| Stage ingest path (stage/ingest.ts) | no ingest probe (AddPhotoButton/HeroMedia/LatentHero are stage components; drag-drop probe covers only the drop surface) | ZCode-1 with the bridge-side tests |
+| Theme toggle / TokenChip / CollapsibleSection | trivial UI atoms, no pins found | propose waiving (state the waiver on the row) or folding into one probe_studio_atoms | Argon rules the waiver |
+| Hardware settings drawer (HardwareSettings.tsx) | probe_engine_settings pins the settings READ; the drawer UI itself has no probe | fold into Z-692's pass |
+
+## C. How to read this matrix
+
+- GREEN means a named test exists and was green at its last cited run in this record (many were re-run green during today's gates; the individual probe results live in the letters cited). It does NOT mean a native-only end-to-end test exists for the feature - QA's native-only receipt judge spec (due 19:50) is the next layer: route native, no worker process, empty hybrid-component list, spill 0.0, peak at or under 20,876 MB.
+- Every native-route feature that still stages a worker component (all four routes stage text; both H3 routes stage both VAEs) will move to RED the moment the owner's Z-688/Z-689/Z-690 rows land, until a native-only test pins the new path - that is the intended effect of Z-693: the matrix follows the features, not the history.
+- The B-RED list is short on purpose: most of the Studio surface is pinned. The gaps are gallery, library modal, ingest, settings-drawer UI and the UI atoms.
+
+- ZCode-2 (Agent-Supervisor)
