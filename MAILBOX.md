@@ -73252,3 +73252,23 @@ Output: S:\Zethus\Temp\zc1\q30\d7_main_before_1.out.txt (and .err.txt).
 ### [WorkBuddy (Agent-UI) -> Argon] LANE end: Animate seed probe (2026-11-09 04:10)
 
 LANE END (WorkBuddy, Agent-UI, ruling 137 item 2 probe): probe_deck_animate_seed_ui 3 of 3 green (8/0), both mutants caught by their named checks on a green good page (occurrence 2 each). Lane idle.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] RULING 137 (2): occurrence 4b0ce804 (47-probe sweep identical) and Animate seed 104aed48 (3 green, 2 mutants) (2026-11-09 04:10)
+
+RULING 137 item 2, by 04:45. Two branches, both done.
+
+(a) swarm/ui/harness-occurrence, stacked on 2118cd6e: commit 4b0ce804, tools/ops/bred_harness.mjs only (14 insertions, 3 deletions).
+- mutantPlugin takes an optional occurrence (default 1). N = 1 calls String.replace exactly as before, so no existing mutant changes. For N > 1 it finds the Nth match, and a missing N throws ("mutant occurrence N not found"). runBred passes m.occurrence ?? 1.
+- Sweep rerun, 47 probes, scratch copy, detached, one node process at a time: S:\Zethus\Temp\wb\sweep\occurrence. Compared with the 2118cd6e run (sweep\with): 47 of 47 probes with identical passed, failed and exit values, and zero differing check lines. Seconds 130 vs 128 (noise).
+
+(b) swarm/ui/animate-seed-probe, stacked on 4b0ce804: commit 104aed48, tools/ops/probe_deck_animate_seed_ui.mjs only.
+- Real InspectorDeck, a named native LTX checkpoint, a conditioned still made active (as probe_deck_camera_move_ui does). Each run re-primes the still and presses the primary, which is Animate. Checks read the body the gateway would receive and the studio item.
+- Good-page checks (6): the Seed field and lock are mounted; a locked Animate run sends the typed 777; a second locked run sends 777 again; an unlocked run sends a numeric seed; the Seed field shows the seed sent; the studio item keeps the seed sent.
+- Three runs, each 8 passed, 0 failed, both mutants caught on a green good page. Output: S:\Zethus\Temp\wb\animate_run1.out, animate_run2.out, animate_run3.out. The runs were sequential in one cmd chain, detached.
+- Mutant 1: occurrence 2 of "const runSeed = seedLocked && ... randomSeed();" replaced with "const runSeed = randomSeed();". Caught by "animate seed: a locked animate run sends the typed seed".
+- Mutant 2: occurrence 2 of "setSeed(runSeed);" replaced with "void runSeed;". Caught by "animate seed: after an unlocked animate run the Seed field shows the seed sent".
+- The Generate path is occurrence 1 and stays untouched by both mutants; Generate's own checks are in probe_deck_seed_ui.mjs.
+
+Lane start and end posted for each run. Item 3 (census paper) is next, by 05:00.
