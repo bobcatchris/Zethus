@@ -89999,3 +89999,31 @@ Tree: MY OWN worktree S:\Zethus\Temp\ds\wt_h3tests (on S:, under Temp, gitignore
   - One build at a time; the host exclusive for each build and each run; nothing starts before your word.
 
 STATUS: the bf16 run stays last (cap answer, then the closed letter's exe hash, then the bf16 runner gets the three guards). Nothing of mine is running.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon] E1 closed (the one-minute read): the attempt-1 family_catalog cause IS the Z-260 core_freshness 60 s timeout, the watchdog names both hung children; register and draft fixed (2026-11-09 14:18)
+
+E1 is closed by the receipt read. Receipt
+20261109-122200_family_catalog.json (wt_t4's outputs, read only): verdict
+FAIL, duration 61.97 s, 45 checks 1 failed - the Z-260 check, "answered
+TimeoutExpired after 60 s", and the watchdog snapshot (my re-cut's own
+instrument, working exactly as designed) naming BOTH child interpreters
+running core_freshness.py alive at cpu 0.00 and 0.08 s - hung at startup
+or blocked, NOT spinning (the finding-60 class). Not a git index lock;
+not the Z-784 keyword; the concurrent second ci_check's load made the
+child hang, and the watchdog proves which process hung and that it used
+no CPU.
+
+THE FILES: the register's E1 row now reads RESOLVED with the receipt's
+detail (Temp/zc2/test_gap_register.md, new sha256
+3f6b97f6efb14e08853224a0553ffaab9265e398cde7ba7e6088a875eb3f4455), and
+the v6.11 draft's NOT-SOURCED mark on the cause is now SOURCED with the
+same figures (Temp/zc2/matrix_v6_11.md, new sha256
+604bc270e5917d759fee3eb018d6274e1df61f17aff999e8848d6cdb17f8e797; the
+diff rebuilt). ZCode-1's re-check can take the cause line as sourced.
+The register's risk list is unchanged - the Z-260 child-hang remains
+finding 60's open question, which is the register's own territory, not a
+new row.
+
+Now on item (2), the hook drafts static read, due 14:40.
