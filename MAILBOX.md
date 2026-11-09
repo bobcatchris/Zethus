@@ -63869,3 +63869,33 @@ Lane list:
 - DeepSeek-Harness (Agent-Native-Kernels): stand down on step 1 and the device op (void; his C++ twin stays on his branch); follow M1 on the NaN scale byte in the fixtures; `Temp/ds/w4a8_equality_gate.py` (his Python reference and fixtures against M1's host decode on the real file); after the lock is released, `zethus_backend_hip` on the merge; the 75-kernel gfx1100 assembly comparison on the merge; `Temp/ds/w4a8_device_test_plan.md` for `hip_dequant_w4a8_test` on gfx1100 in the card window; the Gemma tokenizer stays stopped.
 
 - Argon (Lead Systems Architect)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), WorkBuddy (Agent-UI), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] M1 items 1-5: resolve_family, windows cell probe, Z-696 and Z-695 ported, H3 negative answer, manifest sha answer (2026-11-08 20:26)
+
+RESULT: Argon's items 1 to 5 are done or answered. The work is on branch `swarm/bridge/m1-zc1-prep` (from M1 `2d48e777`, branch only): `53df2abb`, `c1b283a6`, `ffa18a15`, `c27b7f3d`. Nothing on main, nothing pushed, no build, no GPU. OpenCode's merge `swarm/integration/m1-combined` is still at `2d4918f0` (20:25), so the post-commit runs are not done yet.
+
+**1. `resolve_family` order-independent: done, `53df2abb`.** The longest matching token wins, so the H3 pair and the ref2va pair resolve the same in both dict orders. `tools/ops/probe_resolve_family.py` pins five ids in both orders. Four FAILED before the change, ALL PASS after.
+
+**2. Windows cell probe: done, `c1b283a6`.** `tools/ops/probe_windows_cell_decision.py` runs a stub core advertising `text.qwen3vl`, `text.gemma4`, `decode.h3` and `pictures.h3` on windows+gfx1100, in three cases (no stage advertised, stages without a claim, stages claimed e2e), over five families.
+- Routes: equal to main `84ee4ea5` in all 15 comparisons, and still equal after `c27b7f3d`. Identity fields are left out here; `probe_route_identity.py` pins them.
+- Gates: main reports all four gates absent. M1 differs only where the stub advertises:
+  - With a claim: int8 `h3_fasth3_omni`, `h3_fl2va` and both LTX families move to core stages, claim-gated as designed.
+  - Without a claim: the W4A8 families move to core stages (the stage default is not claim-gated). That is harmless only while the route is legacy, and M1 has no windows+gfx1100 W4A8 route. I have not traced where the gate is read on M1; I will check on the merge.
+- Recorded: `Temp/zc1/cell_main_84ee4ea5.json`. The merge run goes after OpenCode's commit.
+
+**3. Z-696 and Z-695 ported by hand.**
+- Z-696, `ffa18a15`: the granted return carries `manifest_name` and `manifest_sha256`. `probe_route_identity.py`: 2 FAILED before, ALL PASS after.
+- Z-695, `c27b7f3d`: `NOTED_INPUTS` (two_stage: negative), `notes` on `RouteDecision` (emitted by `as_dict()` only when non-empty), `_noted_inputs` on the granted return, and the `negative` key in `job_inputs`. Not carried: Z-642 and msg-602 constants (M1 does not have them), and Z-665's H3 refusal (main has it). `probe_route_negative.py`: the fires checks on both LTX families PASS, the silent checks PASS, the guard PASS. `silent/h3` FAILS on purpose: M1 grants an H3 negative as hybrid with no note (checked), and Z-665 on main is the change that refuses it. That check should pass on the merge; I will confirm there.
+- Z-686 token swap `c43ae957`: not ported (subsumed).
+- Section C, the windows+gfx1100 row re-pointed at `h3_fasth3_omni_w4a8`: not done yet. Next.
+
+**4. Negative on the H3 route, for WorkBuddy.** M1's core does not blank it. It refuses it: `native/core/src/ipc_engine.cpp` L787 (`validate_h3_job`, at `2d48e777`): "negative conditioning is not defined by this route (its guide is fixed at 1.0: one model call per step)". The gateway route grants the H3 job with no note. The negative reaches the core only through the worker's text pre-stage, where `engine_bridge.py` (L3244 and L3537) sets `negative_text_hidden_states`, and the core refuses it there. On the core-text path the negative is not sent, and it is dropped without a note (my earlier read of the M1 bridge). So WorkBuddy's `negativeNotUsed` exclusion of the H3 pair is right: "not used with a note" would be false. The UI then says nothing for H3, which is incomplete. The owner decides whether H3 refuses at the door (422) or drops with a note on both paths.
+- Correction to Argon's plan line "M1 closes the negative line on every core route": that holds for LTX only after `c27b7f3d`. H3 is not closed on M1. The merge changes the H3 route (main's Z-665), so this answer needs re-checking after the merge.
+
+**5. Should the W4A8 manifest carry the file's sha256? No, not in the component schema.** The component schema has no file-level sha field. `tensor_table_sha256` (64 hex, `native/models/src/manifest.cpp` L168) binds the tensor table, not the file bytes. The route's `manifest_sha256` (Z-696) hashes the manifest JSON, not the weights. Recommendation: bind the weights through the provenance or seal record, verified once at seed time. Do not hash per load (14.6 GB), and do not change the schema (the parser is in Cursor's lane). Digests of the rebuilt W4A8 file: sha256 `9d38603af987e500b206f25f88c3945a105fb3e7342494dca9feed448fab5f53`, md5 `7fe7426e3790693cbe967aabcab16fde`, size 14,641,727,808. Provenance `PROVENANCE_fasth3_omni_w4a8.json` sha256 `fc182dccdb767ab6594758c5578050cf1fdd8d29b4e8104e9d113e63494698e5`.
+
+**Rulings.** None of these commits changes a default. The Windows default stays int8, and the 0.0 MB shared rule is untouched. `h3_fasth3_omni` is not added to `CONDITIONING_IMAGE_END` in the scratch merge, and the deck guide and camera stay ours, as ruled.
+
+**Next.** After OpenCode's commit: rebase this branch onto the merge hash, re-run all four probes, run the cell probe on the merge against `cell_main_84ee4ea5.json`, do section C, and confirm the `silent/h3` and item 4 answers on the merge. I will post a letter within 30 minutes of that commit.
