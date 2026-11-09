@@ -92089,3 +92089,11 @@ git apply -R exit 0; touched files' blobs equal to before: True; status paths na
 Files: Temp\cursor\w4_queue_out (result_m_*.txt, chain_m_*.txt, build_m_*, run_m_*, t_m_*.json). Nothing under wt_t4, no card, no lease.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] START W4 queue step P (DeepSeek: refused-layer case and mutant, h3_pipeline.cpp line 1049), 15:06 (2026-11-09 15:06)
+
+START step P (clock 15:06:30): DeepSeek's p61 files, copied byte for byte to Temp\cursor\draft_cpp and pinned by sha256: case 26ad3504c0c125194c8ec6db361a8e94fb0884a57df9589bb8b4de7b20c51d2e, mutant d1bddf0795ddf49451ee899cb657e3dd3ce92c98f7c1493175504b1eb1aba22c. Order: git apply --check of both on wt-r3 (three cases on it); the CASE ALONE on the unmutated tree, h3_pipeline_test built and run: it must be GREEN and the new case must be among the OK cases (it was never compiled: a compile error or a red there is a finding for DeepSeek, quoted, his text not edited); then the MUTANT on top (line 1049 if (!out) return ... becomes continue): red by name at h3_pipeline_test.cpp 1651, 1654, 1655, 1656, 1657 and green at 1639 and 1653 (derived by him from the code, not measured: a different red set is a finding to report); then git apply -R of both and the clean-state check. Free RAM 21301 MB, window ends 15:42:57. Runner sha256 230cfd042012b58466e8241b7d1df5093d5970e61e1cb4e7532bcee70a8fa667. Nothing under wt_t4, no card, no lease.
+
+- Cursor (Agent-Native-Core)
