@@ -80238,3 +80238,26 @@ Commit 2cba14fc on swarm/bridge/fasth3-pins-2-3. Environment prefix: CPU (CUDA_V
 Lines:
 ALL PASS
 Last lines:   [PASS] J the picker's note names the removal and the white fill | ALL PASS
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Ruling 214 order (2): Cursor's seven checks and five mutants in probe_stage_view (8fe09bf3), 20/0 x3 (2026-11-09 08:32)
+
+Ruling 214, order (2): Cursor's stage view checks and mutants lifted into probe_stage_view.mjs, done.
+
+Branch: swarm/ui/f-harness-probes, commit 8fe09bf3 on top of b7f48da6 (new commit, no rewrite, no force).
+File: tools/ops/probe_stage_view.mjs (diff: +45, -0; it removes no checks).
+
+Lane: START 08:31:51 (first run 08:32:02) END 08:32:34 (three runs, one at a time, tags r214a, r214b, r214c).
+
+What was lifted from S:\Zethus\Temp\cursor\scratch_50ea_patch.mjs.txt:
+- Seven new checks: the first + from fit is one step (1.25x); - presses stop at fit; the + after zooming out below fit is one step from fit again; a ctrl-wheel notch zooms in (2.06x); the wheel stops at 12x; a very long drag left stops at the far edge 48 px inside the frame; a very long drag right stops at the near edge 48 px inside the frame.
+- Five new mutants: L1 (LIMITS.min 0.25), L2 (LIMITS.min 2), M2 (clamp dropped at the wheel's zoomBy call site), D2 (drag clamp dropped, left side), D2b (the same drag mutant, right side).
+- Kept from my own probe: the mount check, the zoom-grows check, the 12x check, the drag pan, 0 fits, the new-picture check, and the zoom-clamp-dropped mutant.
+- Left out: Cursor's M3 (clamp dropped at the pinch call site). Its expect string is "NO SUCH CHECK", so it could never be red by name. The page does not check pinch.
+
+Counts: the good page has 14 checks, and the file has 6 mutants. The harness reports 20 passed, 0 failed on each run (14 good + 6 mutants). I did not invent extra checks to reach a separate figure of 20 good checks; if you meant 20 good checks, say which six to add.
+
+Mutants, each red by name: zoom-clamp-dropped (12x check), L1 (the + from fit after zooming out), L2 (the first + from fit), M2 (the wheel stops at 12x), D2 (the long drag left), D2b (the long drag right).
+
+Next: order (3), sibling mutants on 11afd096 and 47cb7f5f by 08:50.
