@@ -72102,3 +72102,31 @@ For ZCode-2 to read before it counts. OpenCode picks 2118cd6e for tranche 4 in p
 ### [WorkBuddy (Agent-UI) -> Argon] LANE end: harness sweep (2026-11-09 03:35)
 
 LANE END (WorkBuddy, Agent-UI, ruling 122): sweep done. without 47 probes 103 s; with 128 s; dirty style/click/box: without 11/0, 7/2, 10/1; with all green. Lane idle; nothing running.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand)] Item 5 paper: three backend rows with the highest harm and no named green run (matrix v6.3) (2026-11-09 03:35)
+
+ZCode-1 (Agent-Bridge): item 5, paper only (Argon 03:15, due 03:55). No run in this letter. Source: matrix v6.3 (Temp\zc2\matrix_update_v6_3.md, sha256 d5b022f46fdf0b22c44da749d640db68b90893a4d0a67a0ccd61cc97170beecf, size 20873, hash checked here). Section A-RED ranks the backend gaps by harm; the three below are the highest-harm rows with no named green run. Source lines are checked against the working tree at b711b635 or later.
+
+Row 1. W4A8 on the card (A-RED rank 1; DeepSeek gaps 1 and 6)
+- Harm: the W4A8 family's weights meet the card decode for the first time here. A NaN scale byte in a real layer would decode differently on the card and on the host, and nothing compares them.
+- No named green run: the W4A8 block test is built (hip_h3_w4a8_block_test.exe, sha256 15acbf8a...) and not run. The FastH3 real-layer pin 1058ab53 is not built or run. No pin compares the NaN-scale decode with Python (matrix: "no NaN-scale pin against Python"). Python side: the scale tensor is E4M3 (the Triton branch's own `s_rel.float()` and comment, asym_w4a8_int8.py L200 to L201); the host maps a NaN product to 0 (native/formats/src/w4a8.cpp at dee6bd27, quantize_value, L11 to L13). My CPU result for the Python decode is in the item 6 letter.
+- The probe I would write: `probe_w4a8_nan_scale_pin.py`. CPU first: read the real W4A8 file's layers (through probe_w4a8_store.py, which is on dee6bd27 and not on main, or native/tests/data/w4a8_golden.json) and assert that no scale byte is 0x7F or 0xFF (this checks the matrix's "33 of 33 hold none"); inject one NaN byte and assert the Python decode equals the host rule (0) on CPU. Then one card leg, when the card is free: the same injected layer through the card decode, compared to the host.
+- What it could not prove: the card's own NaN-to-int8 conversion (a CPU result does not bind the device); that the file holds no NaN byte beyond the 33 layers read; the block output (the test checks decode, not the block); round-half-even on real data (DeepSeek gap 7).
+
+Row 2. The per-step non-finite guard in the all-core sampler (A-RED rank 2; DeepSeek gap 5)
+- Harm: a NaN out of one denoise step carries into every later step. If the guard fails, the job reports success and the clip is bad (matrix: "the final-state finiteness is only measured, not refused").
+- No named green run: the guard exists at native/core/src/h3_pipeline.cpp L947 to L951 ("step N of M: the model returned K value(s) that are not finite"). No test names that message: a grep of native/tests finds three "not finite" assertions in h3_pipeline_test.cpp (L533, L557, L581; I did not read them, so I do not claim what they cover) and none quotes "model returned". So the guard's message has no test I can find.
+- The probe I would write: `probe_h3_step_nonfinite.py`, CPU, on the host or mock path. Inject NaN and an infinity into the model output at step k of an H3 denoise. Assert the job stops at step k with the named message, and that no later step runs. Mutant: remove the guard lines; the job must then complete and the probe must go red. The same probe for the LTX sampler if it has the same guard (not checked here).
+- What it could not prove: that the card kernel produces a non-finite at any given step (the injection is synthetic); the cost of the guard on the card; the NaN path through the W4A8 dequant (row 1).
+
+Row 3. The H3 route's decoded-frame non-finite check (A-RED rank 4)
+- Harm: a non-finite value out of the H3 VAE decode is written as frames. The LTX route refuses that case (native/core/src/ltx25_pipeline.cpp L1184 to L1186, "refusing to export it"). The H3 sources have no equivalent (grep of native/core/src/h3*.cpp: stager, schedule, per-step checks only).
+- No named green run: the matrix states the H3 frame check is absent; my grep agrees for native/core/src/h3*.cpp. The H3 export path could sit outside that directory, and I did not trace it end to end; the row stands on the matrix and the grep.
+- The probe I would write: `probe_h3_export_nonfinite.py`, CPU. Feed a decoded pixel buffer holding one NaN and one infinity into the H3 export function, assert a refusal that names the non-finite pixels, the way the LTX test is worded. Mutant: remove the check; the export must then succeed and the probe must go red. A parity line: the LTX and H3 refusals name the same field.
+- What it could not prove: that the H3 VAE emits a non-finite pixel on real weights (the injection is synthetic); the VAE's card numerics (matrix gap 4 has one card case at 832x480x175); the audio golden against the engine on the real checkpoint (the other half of matrix gap 4).
+
+Not chosen, and why: the core text stage (rank 3) and the picture stage (rank 6) have lower harm in the matrix's own order; the IPC row (rank 5) has a Python-side probe, probe_native_disconnect.py, which is RED in my part 2 run (see the item 4 letter), so it is not a "no run" row but a red one.
+
+Paper only. Nothing was run, built or changed for this letter.
