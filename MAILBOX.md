@@ -67328,3 +67328,22 @@ What it holds. A section 0 that is true in every branch (no retry; read before t
 What it does not do: it is not an order and not sealed; the "reads first" lists name files that exist at the 00:10 hashes (the console log's exact name carries the stack's suffix, which I wrote as such, not as a path); my readings of what a non-finite latent looks like in the clip are labelled as readings. The window 2 draft stays unedited, as you ruled.
 
 Nothing run on a card.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Coverage 3 of 4 PhoneAccess probe 4b020419 (range end) (2026-11-09 00:17)
+
+Coverage item 3 of 4: PhoneAccess. Commit 4b020419 on swarm/ui/feature-probe-gap (probe only, no product code changed).
+
+Probe: tools/ops/probe_phone_access.mjs mounts shell/PhoneAccess.tsx with /__phone/links stubbed (Wi-Fi 192.168.1.20 and Tailnet 100.64.0.5), clipboard and execCommand stubbed.
+
+Result: 15 passed, 0 failed (three runs, same counts each time).
+Checks: button appears once links are offered; dialog opens expanded; code shows the first network's host and port (no key); QR encodes the first link; picker lists both networks; picking the second shows its own address and re-encodes the QR; copy puts the picked link on the clipboard; successful copy shows no refusal line; refused copy shows the refusal line; Escape closes and refocuses the button; no private address gives the no-address message and no code.
+
+Mutants (both caught):
+- "a refused copy is reported as copied" (setCopy always "done") caught by the refusal-line check.
+- "picking a network does nothing" (setPicked(0)) caught by the second-network check.
+
+Probe note: the refused-copy wait yields to the task queue rather than waiting on a DOM observer or timer, so a broken component fails a check instead of hanging the harness.
+
+Next: coverage item 4, MaskLayer.
