@@ -72784,3 +72784,9 @@ ITEM 3 (onexc commit): not made; still waiting for ZCode-2's read of the triage 
 LANE LINES (START, END): part 2 core_supervisor e9b22a60, 6e8e7055; selftest 9fdadae0, 9dfd3b37; ltx b6e59730, 1eef160d; h3 00ecb2a3, cb862a89. Ruling 124 run 1 5795ebf2, 5a2ec3d3; run 2 91e77dbf, ca6dd176; run 3 21780bfb, c118820c.
 
 Left in place, to remove when you say: the worktree S:\Zethus\Temp\zc1\wt_r124_201f775c (detached, clean, no junction, registered in git). Outputs: S:\Zethus\Temp\zc1\q28c\ and S:\Zethus\Temp\zc1\r124\.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] LANE start: guard test (ruling 137 item 1) (2026-11-09 04:01)
+
+LANE START (WorkBuddy, Agent-UI, ruling 137 item 1): guard test test_bred_guard.mjs in scratch S:\Zethus\Temp\wb\harness_scratch: junction, plain file, folder cases and the nolstat mutant. Detached, one node process, CPU only, scratch only.
