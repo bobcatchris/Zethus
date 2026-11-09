@@ -463,6 +463,17 @@ def main() -> int:
     check("every family publishes at least quality, and every published name is known",
           all("quality" in v and set(v) <= {"fast", "quality"} for v in every.values()),
           json.dumps({k: v for k, v in every.items() if v != ["quality"]})[:150])
+    # owner msg-61: the Steps row prints the number a Fast run uses, so the catalogue carries it beside the family's own
+    rows = {entry["family"]: entry for entry in engine_bridge.family_catalog()}
+    check("every family row carries fast_steps, and it is the fast recipe's own step count (null where there is no fast recipe)",
+          all("fast_steps" in row and row["fast_steps"] == studio_presets.FAMILY_PRESETS.get(key, {}).get("fast", {}).get("steps")
+              for key, row in rows.items()),
+          json.dumps({key: row.get("fast_steps") for key, row in rows.items() if row.get("fast_steps") is not None}))
+    check("wan22 fast is 4 steps, sulphur and h3_eros 8; a family with no fast recipe publishes null",
+          rows["wan22"]["fast_steps"] == 4 and rows["sulphur"]["fast_steps"] == 8 and rows["h3_eros"]["fast_steps"] == 8
+          and rows["ltx25_distilled"]["fast_steps"] is None)
+    check("fast_steps is published exactly for the families that publish the fast mode",
+          all((row["fast_steps"] is not None) == ("fast" in row["presets"]) for row in rows.values()))
     job = {"steps": None, "cfg": None}
     expansion = studio_presets.expand_preset("wan22", "fast", job)
     check("wan22 fast expands to the Lightning 1022 pair + 4 steps + guidance 1.0",

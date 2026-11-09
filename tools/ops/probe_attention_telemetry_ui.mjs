@@ -1584,8 +1584,37 @@ check(
   /Quality is \$\{[^}]*\}'s base recipe: its own step count and no recipe adapters\./.test(deckSrc187)
 );
 
-check("the request sends the sentinel, not the store's raw value", /steps: stepsForRequest\(settings\.steps\)/.test(gwSrc));
+check("the request sends the sentinel, not the store's raw value, and a model that fixes its count is sent none of the store's (owner msg-61)",
+  /steps: stepsForRequest\(stepsFixed \? null : settings\.steps\)/.test(gwSrc) &&
+  /const stepsFixed = stepsFixedByModel\(picked\?\.route \?\? null, family, family \? models\.familyDefaults\[family\]\?\.solver \?\? null : null\)/.test(gwSrc));
 check("the request sends the route-pinned guidance", /cfg: cfgForRequest\(call\.cfg \?\? settings\.cfgScale\)/.test(gwSrc));
+// owner msg-61: the Steps row. The catalogue publishes each family's Fast step count beside its own, and the row prints the number the run would use.
+const wanFast = lib.parseFamilyDefaults({ family: "wan22", steps: 16, fast_steps: 4, defaults: { steps: 16 }, presets: ["fast", "quality"] });
+check("the catalogue's Fast step count is parsed beside the family's own", wanFast?.fastSteps === 4 && wanFast?.steps === 16, show(wanFast));
+check(
+  "a Fast count that is zero, negative or not a number is 'not published'",
+  [0, -4, "4", null, undefined, Number.NaN].every((value) => lib.parseFamilyDefaults({ family: "x", steps: 8, fast_steps: value, defaults: { steps: 8 } })?.fastSteps === null) &&
+    lib.parseFamilyDefaults({ family: "x", steps: 8, defaults: { steps: 8 } })?.fastSteps === null
+);
+check(
+  "the row prints the Fast count only while Fast is on and the family publishes one",
+  lib.recipeStepCount(16, 4, "fast") === 4 && lib.recipeStepCount(16, 4, null) === 16 && lib.recipeStepCount(16, 4, "quality") === 16 &&
+    lib.recipeStepCount(16, null, "fast") === 16 && lib.recipeStepCount(null, null, null) === null && lib.recipeStepCount(0, 0, "fast") === null
+);
+const deckSteps = readSrc(path.join(frontend, "src", "components", "inspector", "InspectorDeck.tsx"));
+check(
+  "the deck draws the Steps row from the recipe's count, locked where the model fixes it, and runs the count it draws",
+  /const recipeSteps = recipeStepCount\(familyStepCount, familyRecipe\?\.fastSteps \?\? null, modeForRequest\)/.test(deckSteps) &&
+    /const stepsFixed = stepsFixedByModel\(selectedModel\?\.route \?\? null, selectedModel\?\.engine_family \?\? null, familyRecipe\?\.solver \?\? null\)/.test(deckSteps) &&
+    /data-steps-row=\{stepsFixed \? "fixed" : "free"\}/.test(deckSteps) && /const runSteps = stepsForRequest\(stepsChosen\) \|\| recipeSteps \|\| 0/.test(deckSteps) &&
+    /totalSteps: runSteps,/.test(deckSteps) && /totalSteps: runStepCount,/.test(deckSteps)
+);
+check(
+  "a live job shows its step beside the Generate button, from the telemetry the page already holds",
+  /<RunLine itemId=\{runningItem\.id\} step=\{runningItem\.step \?\? 0\} totalSteps=\{runningItem\.totalSteps \?\? 0\} \/>/.test(deckSteps) &&
+    /useJobProgress\(itemId, sample\)/.test(readSrc(path.join(frontend, "src", "components", "inspector", "RunLine.tsx")))
+);
+
 const topBarSrc = readSrc(path.join(frontend, "src", "components", "shell", "TopBar.tsx"));
 check("the popover's sliders print the readout, not a raw number", /format=\{\(\) => stepsShown\.text\}/.test(topBarSrc) && /format=\{\(\) => cfgShown\.text\}/.test(topBarSrc));
 check("no slider is handed a nullable value", !/value=\{steps\}/.test(topBarSrc) && !/value=\{cfgScale\}/.test(topBarSrc));

@@ -51,7 +51,7 @@ await esbuild.build({
   logLevel: "silent",
 });
 const m = await import(pathToFileURL(out).href + `?t=${Date.now()}`);
-const { nativeLimitPath, parseNativeLimit, describeNativeLimit, readNativeLimit, nativeLimitSeconds } = m;
+const { nativeLimitPath, parseNativeLimit, describeNativeLimit, readNativeLimit, nativeLimitSeconds, lengthMovesToWorker } = m;
 
 let failures = 0;
 let passes = 0;
@@ -148,6 +148,17 @@ console.log("\n# the longest clip in seconds (the one number that reaches the Le
     && nativeLimitSeconds(at("ceiling", 0), 24) === null && nativeLimitSeconds(at("ceiling", 226), 0) === null && nativeLimitSeconds(at("ceiling", 226), Number.NaN) === null);
 }
 
+console.log("\n# the one line about length that stays on the page (owner msg-60): this clip runs on the older route");
+{
+  const lim = (limited_by, max_frames) => parseNativeLimit({ native: { limited_by, max_frames, max_seconds: max_frames === null ? null : Math.round((max_frames / 24) * 100) / 100 } });
+  check("a clip inside what the engine takes does not move", lengthMovesToWorker(lim("card", 226), 200) === false && lengthMovesToWorker(lim("ceiling", 277), 277) === false);
+  check("a clip past it does", lengthMovesToWorker(lim("card", 226), 227) === true && lengthMovesToWorker(lim("ceiling", 277), 400) === true);
+  check("a LoRA or a last picture the route does not take moves any clip", lengthMovesToWorker(lim("adapters", null), 50) === true && lengthMovesToWorker(lim("adapters", null), null) === true);
+  check("a card that takes no clip at this size moves it", lengthMovesToWorker(lim("card", null), 50) === true);
+  check("a route that sets no limit, no answer yet and no length say nothing",
+    lengthMovesToWorker(lim("none", 2000), 5000) === false && lengthMovesToWorker(null, 100) === false && lengthMovesToWorker(lim("card", 226), null) === false);
+}
+
 console.log("\n# the read never throws");
 {
   const real = globalThis.fetch;
@@ -182,6 +193,9 @@ console.log("\n# the deck shows it and nothing reads it back");
     !/readNativeLimit|describeNativeLimit|from "@\/lib\/nativeLimit"/.test(box) && !/readNativeLimit|describeNativeLimit|from "@\/lib\/nativeLimit"/.test(clip));
   check("the one number that reaches the row is the engine's own count over the grid's rate, only for the answer of this model and size",
     /nativeLimit\.key === limitKey \? nativeLimitSeconds\(nativeLimit\.limit, clip\.fps\)/.test(deck) && /clipOptions\(clip, family, limitSeconds\)/.test(deck));
+  check("the one line that stays on the page is drawn from the same answer, and only for a length past the engine's own",
+    /const lengthPastEngine = !imageMode && lengthMovesToWorker\(nativeLimit\?\.key === limitKey \? nativeLimit\.limit : null, snappedFrames\)/.test(deck) &&
+    /\{!imageMode && lengthPastEngine && \(\s*<p className="deck-hint" role="status" data-native-limit-over>/.test(deck));
   const main = readSrc(path.join("backend", "app", "main.py"));
   check("the gateway answers with a native block", /answer\["native"\] = _native_limit\(/.test(main));
 }

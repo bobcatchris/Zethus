@@ -190,13 +190,14 @@ check("an image family takes neither slot", takesEnd("qwen21_turbo") === false &
 
 // -- 5. the component's drops obey the same permission as its buttons ------------------------------------------------
 console.log("\n# drops obey the buttons");
-check("the first/last pickers are disabled without takesFrames (family AND route, Z-275)",
-  (rackSrc.match(/disabled=\{!takesFrames\}/g) ?? []).length >= 2);
+check("the first-image picker is disabled without takesStart (a frame, or a still checkpoint's reference photo) and the last-image picker without takesFrames (family AND route, Z-275)",
+  /const takesStart = imageMode \|\| takesFrames;/.test(rackSrc) &&
+  (rackSrc.match(/disabled=\{!takesStart\}/g) ?? []).length === 1 && (rackSrc.match(/disabled=\{!takesFrames\}/g) ?? []).length === 1);
 check("the control picker is disabled without takesGuide (or while sampling)", /disabled=\{!takesGuide \|\| sampling\}/.test(rackSrc));
-check("a first/last drop is refused without takesFrames, even though the button is the narrower gesture",
-  /if \(!file \|\| !takesFrames \|\| !isStillImage\(file\)\) return;/.test(rackSrc));
+check("a first/last drop is refused without its slot's own permission (takesStart for the first, takesFrames for the last), even though the button is the narrower gesture",
+  /if \(!file \|\| !\(slot === "start" \? takesStart : takesFrames\) \|\| !isStillImage\(file\)\) return;/.test(rackSrc));
 check("a first/last drop takes pictures only (a clip there has no meaning)",
-  /if \(!file \|\| !takesFrames \|\| !isStillImage\(file\)\) return;\s*\n\s*readPicture/.test(rackSrc));
+  /if \(!file \|\| !\(slot === "start" \? takesStart : takesFrames\) \|\| !isStillImage\(file\)\) return;\s*\n\s*readPicture/.test(rackSrc));
 check("both end slots accept a dropped picture", (rackSrc.match(/onDrop=\{dropOn\(/g) ?? []).length === 2);
 check("the control drop goes through the same readClip as the picker", /onDrop=\{dropControl\}/.test(rackSrc) && /void readClip\(e\.target\.files\?\.\[0\]\)/.test(rackSrc));
 check("readClip refuses a drop on a family that takes no guide (the button's rule is the drop's rule)",
@@ -204,10 +205,10 @@ check("readClip refuses a drop on a family that takes no guide (the button's rul
 check("the end pickers offer pictures only", (rackSrc.match(/accept="image\/png,image\/jpeg,image\/webp"/g) ?? []).length === 2);
 check("the control picker offers clips and pictures",
   /accept="video\/mp4,video\/webm,video\/quicktime,image\/png,image\/jpeg,image\/webp"/.test(rackSrc));
-check("the mode chips gate VG on takesMasked and V on takesGuide",
-  /mode\.id === "VG" \? !takesMasked : !takesGuide/.test(rackSrc));
-check("no mode but No control can be picked before a clip exists",
-  /disabled=\{disabled \|\| \(mode\.id !== "" && guideFrames\.length === 0\)\}/.test(rackSrc));
+check("the mode list offers VG only with takesMasked and V only with takesGuide (it lists what the model can do, and no longer shows a mode that is never available)",
+  /const modes = GUIDE_MODES\.filter\(\(mode\) => mode\.id === "" \|\| \(mode\.id === "VG" \? takesMasked : takesGuide\)\)/.test(rackSrc));
+check("no mode but No control can be picked before a clip exists: the mode row is not drawn until the slot holds a control image or clip",
+  /\{guideFrames\.length > 0 && \(\s*<div className="deck-row ctl" role="group" aria-label="Guide mode">/.test(rackSrc));
 
 // -- 6. guideMode = "V" activation --------------------------------------------------------------------------------------
 console.log('\n# guideMode = "V" activation');
@@ -225,7 +226,7 @@ check("clearing the control slot clears the mode with it",
   /setGuide\(\[\], ""\);\s*\n\s*setGuideMode\(""\);/.test(rackSrc));
 check("one still is marked IMG and counted as one image, not one sampled frame",
   /guideFrames\.length === 1 && <span className="rack-chip">IMG<\/span>/.test(rackSrc)
-  && /guideFrames\.length === 1\s*\n\s*\? `\$\{guideName \|\| "Control image"\} · 1 image`/.test(rackSrc));
+  && /\$\{guideName \|\| \(guideFrames\.length === 1 \? "Control image" : "Control clip"\)\} - \$\{guideFrames\.length\} \$\{guideFrames\.length === 1 \? "image" : "frames"\}/.test(rackSrc));
 
 // The store half of the activation, executed: what readClip writes is setGuide + setGuideMode("V").
 const rack = lib.useRackStore;
