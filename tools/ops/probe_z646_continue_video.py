@@ -313,8 +313,11 @@ def d_checks(src: str) -> list[tuple[str, bool, str]]:
     out.append(("D6 the wan22 leg refuses a picture with a continuation (both ride input_video)",
                 "if cont is not None and start is not None:" in src
                 and 'raise ValueError("wan22 takes a start picture or a continuation, not both: both ride input_video")' in src, ""))
-    out.append(("D7 the wan22 record carries the continuation keys (three legs end in **(cont_record or {}))",
-                src.count("**(cont_record or {})})") == 3, ""))
+    # 77f4a91b (Z-671) moved the H3 and LTX leg endings to '**(cont_record or {}),' (the reference record follows them);
+    # the three leg endings are counted in both forms. read_text gives '\n' line ends.
+    n = src.count("**(cont_record or {})})\n") + src.count("**(cont_record or {}),\n")
+    out.append(("D7 the wan22 record carries the continuation keys (three legs end in **(cont_record or {})})",
+                n == 3, f"{n} legs"))
     out.append(("D8 the wan22 black-first-frame fill is skipped with a continuation (its first frame is footage)",
                 "if image is None and cont is None:" in src, ""))
     out.append(("D4 feature_outcome copies the four continuation record keys",
@@ -428,6 +431,9 @@ MUTANTS = [
     ("J7 the H3 leg does not pass the prefix", "bridge",
      '                attention_sparsity=attention_sparsity_val,\n                input_video=cont, prefix_frames_count=(cont_record or {}).get("continue_prefix_frames", 0),',
      "                attention_sparsity=attention_sparsity_val,"),
+    ("J14 the LTX stage leg loses its continuation record (D7 counts three leg endings)", "bridge",
+     "                    **(cont_record or {}),\n                    **_stage_route_record(result)})",
+     "                    **_stage_route_record(result)})"),
 ]
 
 
