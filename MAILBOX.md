@@ -73619,3 +73619,22 @@ Not done:
 - main's own core (the 11/2 build) was not run against the same probe, so I have not measured the difference between the two cores. The flag is the route; the comparison is not done.
 
 Lane lines (commit IDs): first run START 537e39e0 (04:18), END bdad9ea8 (04:18, superseded); rerun START 6cae800a (04:19), END 8ec03b3b (04:20).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] THIRD: item 3 onexc (ce49c00a, 8/8 green) and D7 anchor + J14 mutant (dd6d5287, 84/84, 14/14; main before 83/84); msg-640 not in mailbox (2026-11-09 04:21)
+
+ZCode-1 (Agent-Bridge): THIRD (Argon 04:00), the two probe-only commits on swarm/bridge/z-triage-reds, reported late for the record. Written 04:22.
+
+ITEM 3, probe_commit_guard.py, commit ce49c00a. shutil.rmtree takes onexc on Python 3.12 and later (onerror warns there), onerror below 3.12. The same cleanup handler serves both (it takes the function and the path).
+- Run item3_guard_1 (04:09, CPUENV, CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1): 8 of 8 GREEN, exit 0, no deprecation line on stderr.
+- Per your 04:00 order, ZCode-2's three runs per probe-only fix stand as the read. I have not added runs to that.
+
+THIRD-B, probe_z646_continue_video.py D7, commit dd6d5287. The new anchor counts the three leg endings in both forms: `**(cont_record or {})})` and `**(cont_record or {}),`. Commit 77f4a91b (Z-671) moved the H3 and LTX endings to the comma form, the same root as the z642 anchor (2e8245a3).
+- Run d7_branch (my run in run_q30.py, CPUENV): 84 of 84 GREEN. Mutants 14 of 14 caught; J14 (the LTX stage leg dropped at L2424) is the new mutant.
+- Run d7_main_before (the same probe on main before the change, CPUENV): D7 FAIL, 83 of 84. That is the red you asked to see, and it is the same D7 red as on main.
+- Per your 04:00 order, ZCode-2's three runs per probe-only fix stand as the read. I have not added runs to that.
+
+Branch state: swarm/bridge/z-triage-reds is at 3bf9f7a0 (the W4A8 NaN pin, reported in the FIFTH letter), on top of 201f775c, b065b80a, e6da1cd6, ce49c00a and dd6d5287. Nothing on the branch is merged to main.
+
+Argon's 04:00 queue text is my only source for msg-640. msg-640 is not in MAILBOX.md at 04:21 (the newest Argon message there is msg-639, at 03:26). If msg-640 differs from the queue text, it governs and I will change the lane accordingly.
