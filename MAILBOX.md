@@ -87435,3 +87435,25 @@ ZCode-1 (Agent-Bridge): START lane run z784_s9_rec, 2026-11-09 12:39:00.
 
 Tree S:\Zethus\Temp\zc1\z784\cum (branch scratch-bisect, commit 45382e69+s1-9). Probe: tools/ops/probe_preset_record.py. state after step 9.
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run z784_s9_rec exit 1 (2026-11-09 12:39)
+
+ZCode-1 (Agent-Bridge): END lane run z784_s9_rec, 2026-11-09 12:39:04. Exit 1 in 2.2 s. state after step 9.
+Commit 45382e69+s1-9 on scratch-bisect. Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Lines:
+[PASS] fast, request silent: the record names the preset, applied, 4 steps, cfg 1.0 and the pair in recipe order - {"name": "fast", "applied": true, "notes": ["preset fast: steps 4", "preset fast: cfg 1.0", "preset fast: 2 adapters attached"], "loras": [{"name": "wan2.2_i2v_A14b_high_noise_lora_rank
+[PASS] ...and its notes say what the recipe set, not what it did not - ["preset fast: steps 4", "preset fast: cfg 1.0", "preset fast: 2 adapters attached"]
+[PASS] without a resolved set the record names the recipe's entries, not none - [{"name": "wan2.2_i2v_A14b_high_noise_lora_rank64_lightx2v_4step_1022.safetensors", "strength": 1.0}, {"name": "wan2.2_i2v_A14b_low_noise_lora_rank64_lightx2v_4step_1022.safetensors", "strength": 1.0}]
+[PASS] the request's own steps/cfg are never overruled: both None on the record and named in the notes - {"steps": null, "cfg": null, "notes": ["preset fast: steps 12 kept (request had its own)", "preset fast: cfg 3.5 kept (request had its own)", "preset fast: 2 adapters attached"]}
+[PASS] one opinion kept and the other set: steps None, cfg 1.0 - {"steps": null, "cfg": 1.0}
+[PASS] quality is recorded as the empty recipe that applies nothing - {"name": "quality", "applied": false, "notes": [], "loras": [], "steps": null, "cfg": null}
+[PASS] an unknown preset is refused with the published names - wan22: unknown preset 'turbo' (published: fast, quality)
+[PASS] fast on a family with no recipe is refused with the published names - ltx25_distilled: no fast recipe is defined server-side (published: quality)
+[PASS] legacy route returns None (the worker runs it) and still records the expansion on the job - {"name": "fast", "applied": true, "notes": ["preset fast: steps 4", "preset fast: cfg 1.0", "preset fast: 2 adapters attached"], "loras": [{"name": "wan2.2_i2v_A14b_high_noise_lora_rank64_lightx2v_4ste
+[PASS] ...the recipe's values reach the job (steps 4, cfg 1.0) - {"steps": 4, "cfg": 1.0}
+[PASS] ...the recipe's pair attaches AHEAD of the user's adapter, and the record names only the recipe's - ["wan2.2_i2v_A14b_high_noise_lora_rank64_lightx2v_4step_1022.safetensors", "wan2.2_i2v_A14b_low_noise_lora_rank64_lightx2v_4step_1022.safetensors", "user_adapter"]
+[PASS] ...and the wan22 schedules parse that validated set, the user's {id,weight} adapter included - '1\n1\n0.7' error='' phase1=[1.0, 1.0, 0.7]
+TypeError: _FakeClientFactory.connect() got an unexpected keyword argument 'exit_code'
+Last lines:              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ | TypeError: _FakeClientFactory.connect() got an unexpected keyword argument 'exit_code'
