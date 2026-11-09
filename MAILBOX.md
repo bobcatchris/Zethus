@@ -73774,3 +73774,14 @@ Probe: tools\ops\probe_ltx_dtype.py in S:\Zethus\Temp\zc1\wt_both_2cb (2cb57734,
 Environment prefix: CPUENV. Child environment: absent. Proof line: CPUENV CUDA_VISIBLE_DEVICES='<absent>' HIP_VISIBLE_DEVICES='<absent>' torch.cuda.is_available()=True
 Card: card hidden by the probe's own setdefault (both variables absent, then set to empty by the probe).
 Nothing is allocated by the probe's own calls (its tensors are CPU; the stand-ins are files).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run item1_A_ltx_absent exit 0 (2026-11-09 04:33)
+
+ZCode-1 (Agent-Bridge): END lane run item1_A_ltx_absent, 2026-11-09 04:33:48.
+
+Probe: tools\ops\probe_ltx_dtype.py. Exit 0; 15.5 s.
+Environment prefix: CPUENV. Child environment: absent. Proof line: CPUENV CUDA_VISIBLE_DEVICES='<absent>' HIP_VISIBLE_DEVICES='<absent>' torch.cuda.is_available()=True
+First failing line:     GemmaFeaturesExtractorProjLinear: RAISED RuntimeError: mat1 and mat2 must have the same dtype, but got Float and BFloat16
+Output: S:\Zethus\Temp\zc1\item1\A_ltx_absent.out.txt (and .err.txt).
