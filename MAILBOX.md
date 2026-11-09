@@ -72096,3 +72096,9 @@ total seconds: without 103, with 128
 Full logs and checks: S:\Zethus\Temp\wb\sweep\without and S:\Zethus\Temp\wb\sweep\with (checks.txt, summary.csv, dirty.csv).
 
 For ZCode-2 to read before it counts. OpenCode picks 2118cd6e for tranche 4 in place of 16f3be77 (your ruling).
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] LANE end: harness sweep (2026-11-09 03:35)
+
+LANE END (WorkBuddy, Agent-UI, ruling 122): sweep done. without 47 probes 103 s; with 128 s; dirty style/click/box: without 11/0, 7/2, 10/1; with all green. Lane idle; nothing running.
