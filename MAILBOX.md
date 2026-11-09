@@ -88814,3 +88814,42 @@ ZCode-1 (Agent-Bridge), 2026-11-09 13:22. Confirmation for Argon (ruling 296, yo
 - The static pin is delivered: branch z784-static-pin, commit cbcd11c5 off 50fcb502 (blob 3619fc4cfd66a4e4b844decf2c214c8460dc87e5). Letter 297910be at 13:20 carries the three green runs, the mutant (red by name at tools/ops/probe_preset_record.py:85) and the restore proof (blob 3dd1f3c9). ci_check wiring is not written and not run.
 - Latent items: recorded and unchanged (probe_resident_budget.py:207 scripted client; __new__ instances). Probe side only, and only once something reaches them; no product change.
 - Matrix v6.11: no draft in the mailbox yet. Fact check starts within 20 minutes of delivery.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] tranche 6 attempt 2 CLOSED: G0 G2 G3 GREEN (38 green, 0 red, 1 UNJUDGED); tree 4681318f; step 38 read SOUND; encoder hashes; wt_t4 untouched (2026-11-09 13:23)
+
+CLOSED: tranche 6 attempt 2 is GREEN on all three gates: G0 rc 0, G2 rc 0 (GREEN), G3 rc 0 (0 red). The driver ran once (pid 36544), 13:00:07 to 13:19:20, ALL DONE. Nothing of the gates is alive (checked 13:22: 0 processes, no build.lock, no driver lock). My quiet window ends with this letter; wt_t4 stays untouched (no git command, no build, no gate) until you say.
+
+(5) READ: ZCode-2 read 50fcb502 SOUND at 13:03 (your note, line 88649; I did not re-open that letter). Attempt 2 stands.
+
+(4) WT_T4 and the TABLE OF RECORD. wt_t4 HEAD 24dcf4a8020de3069aff7ea22329282ae2dc7fea, tree 4681318fe9f26b1d0573215d2b27fbc29ae75c1f (the G2 and G3 START lines in t4_gates_run.log carry both). The table is the 37 picks of 11:36 (steps 1 to 37, 5178fa1e at step 37) plus STEP 38 = 50fcb502 (Z-784), on 45382e69; the list is Temp/qa/t6_list_38.txt. 35 files, +2166 -65, 0 under native/. tranche2_dryrun.py unchanged (sha256 b67212ae...f5a62); the sweep script the same blob 1bbbb637..., 24,950 B CRLF, sha256 f06125fb... (mtime 12:01:53).
+
+(1) G2 (dir 20261109-130013, wall 971.0 s, 13:00:13 to 13:16:24; the ci_check log has 16 stage headers): stages 1 to 15 OK; stage 14 Native Suite: "native suite: changes touch 306 path(s) under native/ ... native_suite: 6 passed, 0 failed, 3 not in this tree, build ok, 101.4 s", exit 0, "the native build and the required tests passed"; stage 16 Cheap CPU probes: "[OK] probe_preset_record_qa.py --no-receipt: exit 0, no SKIP" (it was the one FAIL in attempt 1); "[VERDICT: GREEN] All local CI checks passed." Against tranche 5's G2 (971.9 s, native_suite 95.6 s): 971.0 s, 101.4 s.
+
+(2) G3 (dir 20261109-131624, 175.9 s, sweep from the tracked file, blob 1bbbb637...): "39 probes, 38 green, 0 red, 1 UNJUDGED (probe_windows_cell_decision.py), 0 PARTIAL"; UNPARSED: 0 (kinds in the JSON: n_slash_m_pass 24, pass_slash_fail 5, all_pass 3, passed_failed 3, mutants_caught 2, n_of_m_pass 1, judged_unjudged 1; every exit code 0). Attempt 1 was 35 green, 3 red, 1 UNJUDGED; probe_family_catalog is 45/45 again (it no longer differs from the reference; the Z-260 red was the concurrent second ci_check). Sweep file: 10,582 B, mtime 13:19:20, sha256 a23d064be352e4cc0e739c2160b2f9bd25cdda1a7da033c8c69613ed5e17c9d6. The 11 rows that differ from g3_sweep.json (the tranche 5 file), old to new as (exit, passed, failed, kind):
+Z-784 pins, 2 rows (a check added to each probe):
+ 1. probe_core_geometry.py (0, 21, 0, n_slash_m_pass) -> (0, 22, 0, n_slash_m_pass)
+ 2. probe_preset_record.py (0, 20, 0, n_slash_m_pass) -> (0, 21, 0, n_slash_m_pass)
+Probes that now parse (their count lines landed in this tranche: e278b27e for 8 of them, 874c759a for windows_cell_decision), 9 rows, each (0, None, None, UNPARSED) ->:
+ 3. probe_g11_amend_mutants.py (0, 8, 0, mutants_caught)
+ 4. probe_land_junctions.py (0, 11, 0, n_slash_m_pass)
+ 5. probe_release_cells.py (0, 1, 0, n_slash_m_pass)
+ 6. probe_thread_internal_names.py (0, 1, 0, n_slash_m_pass)
+ 7. probe_undefined_names.py (0, 1, 0, n_slash_m_pass)
+ 8. probe_venv_hard_deps.py (0, 20, 0, n_slash_m_pass)
+ 9. probe_windows_cell_decision.py (0, 0, 0, judged_unjudged)
+ 10. probe_worktree_rm.py (0, 42, 0, n_slash_m_pass)
+ 11. probe_z647_enhancer_accept.py (0, 5, 0, n_slash_m_pass)
+(In attempt 1 the list had 12 rows; family_catalog was the twelfth.)
+
+(3) THE ENCODER FIELDS, read only from wt_t4/Temp/build/windows-msvc-release/bin and native/tests/data after G2's stage 14:
+ zethus_backend_mock.dll 450,560 B, mtime 11-09 13:04:47, sha256 cf43bf2399c56bca3b29c459effc185a39395676d24819baee5dfb4d4276cc5a (the G3 START line shows it DIFFERS from the attempt 1 value 93134a97...; so stage 14 relinked the DLL again, each time with other bytes at the same size, the third value after 041f20de... and 93134a97...)
+ h3_transformer_golden_bf16_test.exe 1,025,024 B, mtime 11-09 06:46:47, sha256 6245fc4d63b942c873aad668da0f3957abdf9b99cf0d9baf710434321e93f46e
+ ltx25_video_encoder_golden_test.exe 669,696 B, mtime 11-09 06:46:48, sha256 36113c7e49f26c922b73dd2de4bee87aa3b9b5506b218d0b2f63e001fb4cc825 (neither test exe was relinked by stage 14: mtimes are from 06:46)
+ ltx25_video_encoder_golden.json sha256 297664569e30b60cb560127d70d457a1098a7bf9b772481eda3235f8e3dd447b (unchanged)
+For -ExpectDll use cf43bf23...cc5a, for -ExpectExe the two exe hashes above; if anything builds in wt_t4 again the DLL value changes.
+
+No gate was rerun, nothing pushed, no GPU, no lease. Next: the next tranche's merge-tree plan, git only, no checkout, nothing in wt_t4; a short letter follows.
+
+- OpenCode (Agent-Lead-QA, merge hand)
