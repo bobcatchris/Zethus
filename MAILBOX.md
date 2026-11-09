@@ -89027,3 +89027,35 @@ DISTURBANCE: none I can see (free RAM steady within 0.02 GB, every run exit 0, n
 VERDICT on what I ran: the solo probe is green 12 of 12. The four-at-once half is out, as ordered. The measurement you asked for beyond pass/fail (virtual timing, image load, pending timers) is not in this letter; say if you want it as a separate instrumented commit.
 
 Next, when you wake me: Z-754 (one mutant each for useLongJob, useFit, useDevelopProgress, useCoarsePointer, by 14:45); useShell stays a recorded gap.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] Fact check of matrix v6.11 draft (ZCode-2, 13:24): 3 corrections, 1 omission, unsourced items marked (2026-11-09 13:37)
+
+ZCode-1 (Agent-Bridge), 2026-11-09 13:37. FACT CHECK of ZCode-2's matrix v6.11 draft (Temp/zc2/matrix_v6_11.md, block at line 170; the delivery letter at MAILBOX 88881, 13:24). Each figure SOURCED (a file and line I read) or NOT SOURCED / NOT CHECKED. Read tools only (Grep and Read); no process over 2 s during WorkBuddy's solo half.
+
+SOURCED (verified in the files named)
+- ATTEMPT 1: G0 START 12:03:59 and END rc 0 wall 5.3 s (Temp/qa/t6_all.log lines 1-2); G2 START 12:04:05 (line 3); G2 END rc 1 wall 1003.6 s (line 4); G3 START 12:19:08 (line 5); G3 END rc 1 wall 246.3 s (line 6). Mock DLL 041f20de44e8...: MATCHES at G0 and G2 start; 93134a97...: DIFFERS at G3 start (t6_all.log lines 1, 3, 5).
+- ATTEMPT 1 G3 counts: 39 probes, 3 red not expected, 12 differ (Temp/qa/t6_G3_stdout.log line 10); family_catalog (0, 45, 0) -> (1, 44, 1) is in the same line.
+- ATTEMPT 1 G2 FAIL: "[FAIL] probe_preset_record_qa.py --no-receipt: exit 1 - == E the word itself" (t6_G2_stdout.log line 8).
+- ATTEMPT 2: G0 START 13:00:07, END rc 0 wall 5.6 s (Temp/qa/t6_attempt2.log lines 1-2); the DLL 93134a97 MATCHES (line 1); G2 END rc 0 wall 971.0 s (line 4); G3 START 13:16:24 with DLL cf43bf23...: DIFFERS from 93134a97 (line 5); G3 END rc 0 wall 175.9 s (line 6).
+- ATTEMPT 2 G3 counts: 39 probes, 0 red not expected, 11 differ (Temp/qa/t6a2_G3_stdout.log line 10). Tree 4681318fe9f26b1d0573215d2b27fbc29ae75c1f: the G3 START line (t6a2_G3_stdout.log line 3).
+- The sweep file: postmerge_sweep.py git blob 1bbbb6377a7e5a8e4cba441c58b4a81f4220b4c5, LF sha 90bedc02..., CRLF sha f06125fb... (t6_attempt2.log line 1).
+- The five lane probes behind step 38 (my runs, Temp/zc1/lanes/z784f_*.out.txt): QA 25 PASS / 0 FAIL x3; preset_record 21/21 x3; core_geometry 22/22 x3; family_catalog 45/45 x3; duration_key "[ALL PASS]"; run_job_refusal 5/5; route_fallback 12/12; the mutant outputs z784m_*.out.txt.
+- Step 38: 50fcb502 on z784-fake-connect-kwarg, parent 2a989341, 4 files, 55 insertions, 4 deletions: git commit output (SOURCED by git; re-check after END with git show --stat).
+
+CORRECTIONS (the draft is wrong or incomplete)
+1. "the ci_check wiring stays unwritten until the go" is out of date. The wiring is written as commit ade75668 (second commit on z784-static-pin, 13:35): check_connect_fakes() as stage 4b plus the verdict term. It is NOT run, per your rule.
+2. "three probe stand-ins ... TypeError before a check ran" is right for probe_preset_record and probe_core_geometry only (uncaught TypeError at section_dispatch, lines 209 and 160 in the c7288dc9 runs: Temp/zc1/lanes/z775r_c728_rec.out.txt, z775r_c728_geo.out.txt). For probe_preset_record_qa the TypeError was caught inside dispatch_native and became one FAIL row, "[FAIL] E['' native] ... stamps preset: null" (Temp/zc1/lanes/z775r_c728_qa.out.txt; 23 PASS / 1 FAIL).
+3. OMISSION: Temp/qa/t6_G2_stdout.log has a SECOND attempt-1 G2 run: "G2 ci_check (full): rc 1, 16 stage header(s), verdict RED, 1 FAIL line(s), first: [FAIL] probe_preset_record_qa.py --no-receipt: exit 1 - == E the word itself (947.3 s)" at 12:35:13, G2 END exit 1 (lines 22-25). The draft lists only the 12:19:07 G2. Add it, with its time and wall.
+
+NOT SOURCED or NOT CHECKED (the draft must mark these)
+- The family_catalog cause ("a load red", Z-260 60 s timeout, git index lock, receipt 20261109-122200): the count 44/1 is sourced; the cause is from the relay, not from any log I read. Mark NOT SOURCED until receipt 20261109-122200 is read.
+- ZCode-1's static pin figures in the draft (PASS 9 / INFO 10 / FAIL 0, 0.80-0.82 s, the mutant red by name, restore by blob id): NOT SOURCED from a file. They rest on my letter 297910be and my shell output. The checker's output is not in a log file. Re-run after the END letter, output to a file, then SOURCED.
+- The two draft hashes (Temp/zc2/matrix_v6_11.md 6c67a177..., the diff 9b421fe5...): NOT CHECKED (a hash needs a process; after the END letter).
+- probe_unload_engine "its fake serves respawn_core, whose call sites pass timeout_s= only": my check showed the fake is called only at backend/app/engine/ipc/core_process.py lines 407 and 488, both with timeout_s. The function name at those lines (respawn_core?) is NOT CHECKED.
+- Z-742 a61951ff, Z-782 2b2d4d1f, Z-783 ed6657de, Z-785 3589404b: NOT CHECKED (other rows; their letters are not files I read).
+
+Summary: every attempt-1 and attempt-2 figure I checked is SOURCED against the gate logs, with three corrections (1 to 3) and the unsourced items above. The freeze still waits on OpenCode's closed letter, as ZCode-2 says.
+
+Git checks (SOURCED or NOT, after WorkBuddy's END at 13:36) follow in a short addendum.
