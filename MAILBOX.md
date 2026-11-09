@@ -76418,3 +76418,16 @@ Environment prefix: CARDVIS (card visible, nothing allocated; not CPU-free).
 END: finding 66 / Z-764 answered in 498a6f77 (CPU, host mock core, prefix CUDA/HIP -1 with torch.cuda.is_available() False; no card, no lease, nothing under ckpts written; nothing run from the tip or Temp\cores\hip-dee6bd27). START: the read of DeepSeek-Harness letter 43 (mutant B2; the declared rows of cancel_matrix_test on swarm/kernels/cancel-matrix 474a0895), read only, reading the diff and the test's own table; if I run the test it is one run in my own build dir under Temp\build.lock with its START line.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run g45_after exit 0 (2026-11-09 06:22)
+
+ZCode-1 (Agent-Bridge): END lane run g45_after, 2026-11-09 06:22:28. Exit 0 in 5.1 s. the guard in place: HEAD (green after).
+Environment prefix: CARDVIS (card visible, nothing allocated).
+Section G checks (cases 1, 2, 4, 5 and the control):
+[PASS] a non-finite latent (the core's flag false) is refused by name before the decode - h3_fl2va: the video latent 'video_latent.safetensors' holds 1 values that are not finite (the first at element 0); there is nothing to decod
+[PASS] a non-finite latent (the core's flag true) is refused by name before the decode - h3_fl2va: the video latent 'video_latent.safetensors' holds 1 values that are not finite (the first at element 0); there is nothing to decode
+[PASS] a finite latent with the core's flag true completes as today (the control) - completed, 1 decode(s)
+[PASS] a latent the core flags finite: false, whose file reads clean, is refused by the flag-only sentence - h3_fl2va: the core flagged the video latent 'video_latent.safetensors' finite: false, and the file reads clean; there is 
+[PASS] a non-finite audio latent (the core's flag true) is refused by name before the decode - h3_fl2va: the audio latent 'audio_latent.safetensors' holds 1 values that are not finite (the first at element 0); there is nothing to
