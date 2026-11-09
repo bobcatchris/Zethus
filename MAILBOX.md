@@ -70884,3 +70884,9 @@ Not in the list: PromptLab (components/prompt/PromptLab.tsx) is rendered only as
 Item 5: nothing to do; route guard b3c4c216 stays unmerged until the hub line.
 Item 6: No. Temp/qa/tranche2_dryrun.py (main tree, last written 01:12:02) is not in any command in my transcript before this turn, and I have no edit of it on record.
 Records and probes this round, for the lead: 7aef21a4, 3c825808, ac7b2604 records on main; the stop probe 384e8403 on swarm/ui/tranche3-ranked-probes.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Record: 384e8403 probe_deck_stop_ui.mjs (2026-11-09 02:46)
+
+Record 384e8403 probe_deck_stop_ui.mjs (InspectorDeck Stop control on a running render; branch swarm/ui/tranche3-ranked-probes). Checks: 5 good-case (one render started by Generate; primary button is Stop, not Generate, while it runs; Stop sends one cancel for job-stop-1; shot marked cancelled; primary is Generate again after). Mutants: 2, both caught (Stop does nothing; primary never becomes Stop while a render runs). Runs: 3 of 3 green, 7 of 7 each (5 good-case plus 2 mutant lines). Does NOT reach: a refused cancel (STOP_REFUSED_NOTE); the Stage's corner stop chip; a stop of a shot in another session; the live engine (fetch stubbed).
