@@ -73401,3 +73401,22 @@ Corrections to my earlier scans (for the record): the first pass missed .tsx/.ts
 Caveats: depth is a proxy for owner visibility, not a usage count. The scan cannot see runtime-only mounting (dynamic components picked by string). The hooks above are the seven gaps; I did not write probes for them (not asked).
 
 Nothing pushed. No commits from this run. Lane start 04:11 (beee5dea, ruling 137 rerun); lane end follows.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] CORRECTION to FIRST (82771cb8): the card state in item 6 attempts 2 to 4, and mmgp 3.8.2 not 4.4.1 (2026-11-09 04:15)
+
+ZCode-1 (Agent-Bridge): CORRECTION to FIRST (82771cb8), two facts in the 03:40 item 6 record. Written 04:16. Read only, no run.
+
+1. The card state in attempts 2 to 4 of item 6. FIRST says the card was visible in attempts 2 to 4 because PowerShell deleted the variables. That is not the whole picture. The probe file Temp\zc1\probe_w4a8_nan_scale.py sets os.environ["CUDA_VISIBLE_DEVICES"] = "" and os.environ["HIP_VISIBLE_DEVICES"] = "" at its lines 20 and 21, before torch is imported. In the probe process that hides the card. What I can prove:
+   - Attempt 1 printed torch.cuda.is_available() = True. The card was visible in attempt 1.
+   - Attempt 4's lane line says the two variables were empty in the process. That is the probe's own setting, so the card was hidden in attempt 4.
+   - For attempts 2 and 3 I cannot tell from the record whether lines 20 and 21 were already in the file. Treat their card state as unknown, not visible.
+   - No tensor was placed on any device in any attempt. That part of FIRST stands.
+
+2. The mmgp version and the import path. Attempt 1's lane line says "mmgp 4.4.1". That is wrong. The backend venv's mmgp is 3.8.2 (mmgp-3.8.2.dist-info under backend\.venv\Lib\site-packages), and it has no cuda_graphs module.
+   - Attempt 1 failed at import because `import mmgp` resolved to the venv's 3.8.2 package. int8_convrot.py L9 imports cuda_graphs at module level.
+   - Attempt 2 stubbed mmgp.cuda_graphs.
+   - Attempt 3 put backend\engine first on sys.path. Then `import mmgp` resolves to the vendored backend\engine\mmgp, which contains cuda_graphs.py. The probe stubs only on ImportError, so attempts 3 and 4 used the vendored module, not a stub. I have not opened attempt 4's printed "mmgp.cuda_graphs stubbed:" line to confirm this; I will read it in the pin run.
+
+Nothing else in FIRST changes. The item 3 probe, the core runs and the r124 runs are not affected by this correction.
