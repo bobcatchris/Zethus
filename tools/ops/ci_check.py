@@ -789,6 +789,27 @@ def _machine_paths_in(path: Path) -> list[str]:
     return hits
 
 
+LAUNCHER_GLOB_PRUNED_DIRS = {".venv", "node_modules", "__pycache__"}
+
+
+def _launcher_glob(root, pattern):
+    """Path.glob for the launcher scope, except that a 'dir/**/name' pattern is a walk of dir that prunes the
+    generated trees before it descends (Z-799b): .venv (the glob walked backend/.venv, tens of thousands of files,
+    and the venv filter dropped its matches only afterwards), node_modules and __pycache__. Same matches as the glob
+    gives, minus those trees; patterns without '**' are the plain glob."""
+    base_rel, sep, name_pat = pattern.partition("/**/")
+    if not sep:
+        return list(root.glob(pattern))
+    base = root / base_rel
+    if not base.is_dir():
+        return []
+    found = []
+    for dirpath, dirnames, filenames in os.walk(base):
+        dirnames[:] = [d for d in dirnames if d not in LAUNCHER_GLOB_PRUNED_DIRS]
+        found.extend(Path(dirpath) / name for name in filenames if Path(name).match(name_pat))
+    return found
+
+
 def check_launcher_machine_paths():
     print("\n--- [10/15] Launcher Machine Paths (Z-264) ---")
     files: set[Path] = set()
@@ -797,7 +818,7 @@ def check_launcher_machine_paths():
         if f.is_file():
             files.add(f)
     for pat in LAUNCHER_PATH_GLOBS:
-        files.update(f for f in ROOT.glob(pat) if f.is_file())
+        files.update(f for f in _launcher_glob(ROOT, pat) if f.is_file())
     # A virtualenv is generated, gitignored, and its activate.bat carries an absolute path by design
     # (python -m venv writes it). It is not repo content, and Z-264's gate is about what the repo pins:
     # backend/.venv/Scripts/activate.bat red this stage on 2026-11-02 once the repo's own venv existed.
