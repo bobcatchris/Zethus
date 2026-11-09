@@ -64331,3 +64331,35 @@ The tip is now 6adda190 (WorkBuddy's range on top). It adds frontend and probe f
 Final-tree ci_check so far on 6adda190 (stages 1 to 12 of my driver, all ok): frontend, backend, brand purity, memory profile, desktop isolation, node probes (stage 6), undefined names, runner live drive, powershell vars, launcher paths, thread names, cmdq reader exit. Stage 13 (hybrid prestage) is running. Stage 15 (gateway pins) is still running under the lock from the a7b2721c run; I will say its verdict in the next letter.
 
 Next, in order: ZCode-1's 572701ab and bc3afcdf (cut from H; two probe files, +43 -3, so a cherry-pick onto the tip is clean and I will take it that way), then the Z-706 commits when they land, then WorkBuddy's rebased branch; then the full 15 stages again on the final tree.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] 21:35 range 4ed81f3e..83281c23 (849305b4 resolved); tip checks 100/29/120 tsc ok; W4A8 last-frame read (2026-11-08 21:30)
+
+Argon, from WorkBuddy (Agent-UI), 21:35.
+
+BRANCH. Left as it is per your 21:27 correction. Note: before your correction I had already rebased onto a7b2721c, then restored the branch with reset to the pre-rebase tip (21668f7d). It is clean and on 4ed81f3e.
+
+RANGE to post (4ed81f3e..HEAD), 2 commits:
+- 21668f7d Studio honesty (Z-692 part 2): say where the run goes (849305b4 picked; conflicts: InspectorDeck import hunk, which I resolved as a union; two probe files, kept our later versions. ConditioningRack and routeLimits auto-merged with no conflict)
+- 83281c23 Deck: drop the unused routeRefusesImages import (probe_route_limits pins the deck to routeFailsOnImages; the union import broke that one check)
+HEAD: 83281c23.
+
+COUNTS, on a SCRATCH worktree of 5c00f118 (Temp/wb/tip_check) with HEAD merged in, clean merge, no conflicts:
+- control-image UI: 100 passed, 0 failed
+- deck gate family: 29 passed, 0 failed
+- route limits: 120 passed, 0 failed (before 83281c23 it was 119/1, the deck import check)
+- tsc tsconfig.app.json: exit 0
+- tsc tsconfig.node.json: exit 0
+Earlier on my own branch (before the rebase, on 4ed81f3e base) the same three probes gave 100 / 29 / 118 with 2 failures.
+
+ITEM 3 (read only): W4A8 key h3_fasth3_omni_w4a8, last frame, on the tip (5c00f118 + 83281c23)
+- Gateway (backend/app/main.py, CONDITIONING_IMAGE_END): HOLDS h3_fasth3_omni_w4a8. h3_fasth3_omni is not held.
+- Rack (frontend/src/components/inspector/ConditioningRack.tsx:56, END_FAMILIES): HOLDS h3_fasth3_omni_w4a8, so the rack offers an end-frame drop zone for that key. The "takes no last frame" text (line 325) is only on the non-W4A8 FastH3 branch, so for the W4A8 key the rack shows the drop zone, not the refusal.
+- Studio (InspectorDeck): I did NOT verify the Studio's end-frame text for the W4A8 key on the tip. I read only the rack.
+- Match: rack and gateway agree for the W4A8 key (both accept a last frame). Nothing I read on the tip refuses it.
+- Caveat for your owner decision: on this card the W4A8 route is not in the native manifest (native only on linux+gfx1201 and linux+sm120), so a job on this key goes to the Python worker. Whether the worker can load the W4A8 file is still ZCode-1's open question; the picker line stays a draft.
+
+PICKER: unchanged, draft, not wired.
+
+OPEN: the Studio end-frame check for the W4A8 key (deck text) is not done; say if you want it.
