@@ -85,12 +85,14 @@ export function routeRefusesCameraMove(
  * refusal stands and the pills say so).
  */
 export function cameraWorkerNote(
-  route: Pick<ModelRoute, "mode"> | null | undefined,
+  route: Pick<ModelRoute, "mode" | "forced"> | null | undefined,
   family: string | null | undefined,
   move: string
 ): string | null {
   if (!routeIsCore(route) || family === null || family === undefined || family === "") return null;
   if (move === "" || move === "static") return null;
+  // Forced native: the core refuses a camera move other than static (ipc_engine.cpp:716 two-stage, :867 H3), so the job fails.
+  if (route?.forced === true) return `The core refuses the camera move '${move}' on this route, so the job will fail.`;
   return `This run goes to the Python worker, not the native core: the camera move '${move}' is appended to the prompt there, which is how the worker reads a move (Z-411).`;
 }
 
@@ -155,12 +157,14 @@ export function coreRefusedSampling(
 
 /** The note a run shows when the core would refuse part of its sampling: the core's sentences, and where the run goes. */
 export function workerSamplingNote(
-  route: Pick<ModelRoute, "mode"> | null | undefined,
+  route: Pick<ModelRoute, "mode" | "forced"> | null | undefined,
   family: string | null | undefined,
   run: SamplingInRun
 ): string | null {
   const refused = coreRefusedSampling(route, family, run);
   if (refused.length === 0) return null;
+  // Forced native: the core refuses these fields (cfg ipc_engine.cpp:642/861, denoise :701/864, negative :823), so the job fails.
+  if (route?.forced === true) return `The core refuses this run's sampling on this route, so the job will fail: ${refused.map((s) => `${s}.`).join(" ")}`;
   return `This run goes to the Python worker, not the native core: ${refused.map((s) => `${s}.`).join(" ")} The worker takes it, so nothing is pinned (Z-411).`;
 }
 
@@ -247,7 +251,7 @@ export function routeRefusesImages(
  * nowhere on a core route. Both are sent to the worker, not stripped, so the note says so.
  */
 export function workerRouteNote(
-  route: Pick<ModelRoute, "mode"> | null | undefined,
+  route: Pick<ModelRoute, "mode" | "forced"> | null | undefined,
   family: string | null | undefined,
   carries: { still: boolean; guide: boolean }
 ): string | null {
@@ -260,6 +264,8 @@ export function workerRouteNote(
   else if (stillRefused) reason = imagesRefusal(family);
   else if (carries.guide) reason = GUIDES_REFUSAL;
   if (reason === null) return null;
+  // Forced native: the job is not moved, so the core refuses the same input and the job fails (ipc_engine.cpp:708-709, :830).
+  if (route?.forced === true) return `The core refuses ${reason} on this route, so the job will fail.`;
   // The lead says where the run goes; the core's own sentence follows as its reason, verbatim after the colon.
   return workerRunNote(reason);
 }
@@ -290,9 +296,12 @@ export function negativeNotUsed(
 
 /** True when a Prompt+ rewrite on this checkpoint's native route goes to the worker (the H3 pair refuse it). */
 export function promptPlusRunsOnWorker(
-  route: Pick<ModelRoute, "mode"> | null | undefined,
+  route: Pick<ModelRoute, "mode" | "forced"> | null | undefined,
   family: string | null | undefined
 ): boolean {
+  // Forced native: no worker sentence. The core has no prompt_enhancer field (native/ never reads it) and the path that would
+  // run Prompt+ before dispatch is not shown from the code, so no claim is made for this route.
+  if (route?.forced === true) return false;
   return routeIsCore(route) && family !== null && family !== undefined && H3_VALIDATOR_FAMILIES.has(family);
 }
 

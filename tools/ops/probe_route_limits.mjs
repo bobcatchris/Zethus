@@ -55,6 +55,7 @@ await esbuild.build({
 const m = await import(pathToFileURL(out).href + `?t=${Date.now()}`);
 const {
   routeIsCore, routeRefusesLoras, routeRefusesCameraMove, routeRefusesGuides, routeRefusesImages, workerRouteNote, workerSamplingNote, coreRefusedSampling,
+  cameraWorkerNote, promptPlusRunsOnWorker,
   cameraMoveRefusal, CFG_REFUSAL, DENOISE_REFUSAL, NEGATIVE_REFUSAL, LORA_REFUSAL, GUIDES_REFUSAL, IMAGES_REFUSAL,
   imagesRefusal, H3_VALIDATOR_FAMILIES,
   STYLE_PRESETS, composeStyledNegative,
@@ -195,7 +196,7 @@ check("the deck hands the rack the route", /route=\{selectedModel\?\.route \?\? 
 console.log("\n# first and last frames (Z-275)");
 check("the core dispatches a family to one validator or the other",
   /is_h3_family\(found->family\)\s*\n?\s*\?\s*validate_h3_job\(spec, manifest, found->family,/.test(core) &&
-  /:\s*validate_two_stage_job\(spec, found->family, manifest\)/.test(core));
+  /:\s*validate_two_stage_job\(spec, found->family, manifest[^)]*\)/.test(core));
 check("the two-stage validator refuses both frames, with the guides",
   /if \(spec\.image_start \|\| spec\.image_end \|\| spec\.mask \|\| spec\.base_image \|\| !spec\.guide_frames\.empty\(\) \|\|/.test(core));
 check("the H3 validator takes them through their staged latents instead",
@@ -287,6 +288,35 @@ check("an H3 first frame is taken natively, so it gets no note", workerRouteNote
 check("a legacy route carries no note", workerRouteNote({ mode: "legacy" }, "ltx25_uncensored", { still: true, guide: true }) === null);
 check("no family named, no note", workerRouteNote({ mode: "hybrid" }, null, { still: true, guide: true }) === null);
 check("a run with nothing carried has no note", workerRouteNote({ mode: "hybrid" }, "ltx25_uncensored", { still: false, guide: false }) === null);
+
+// Z-692 part 2 follow-up (Argon 22:03): each core-route sentence says what happens on a route forced native (the core takes the job as it
+// is and refuses the field, so it fails) and keeps the worker sentence on an unforced route (the gateway moves the job, Z-411).
+console.log("\n# forced native vs unforced: the core-route sentences (guides, camera, sampling, Prompt+)");
+const FORCED_NATIVE = { mode: "native", forced: true };
+const PLAIN_NATIVE = { mode: "native" };
+const FORCED_LEGACY = { mode: "legacy", forced: true };
+const neutral = { cfg: 1, denoisingStrength: 1, negative: "" };
+const guideNote = (route) => workerRouteNote(route, "h3_fasth3_omni", { still: false, guide: true });
+check("guides, forced: the core refuses them and the job fails", (guideNote(FORCED_NATIVE) ?? "").includes("on this route, so the job will fail."), show(guideNote(FORCED_NATIVE)));
+check("guides, unforced: the worker sentence is kept", (guideNote(PLAIN_NATIVE) ?? "").startsWith("Runs on the Python worker, not the native core:"), show(guideNote(PLAIN_NATIVE)));
+check("guides, forced legacy: no note (the legacy worker takes it)", guideNote(FORCED_LEGACY) === null);
+const camNote = (route) => cameraWorkerNote(route, "h3_fasth3_omni", "zoom_in");
+check("camera, forced: the core refuses the move and the job fails", camNote(FORCED_NATIVE) === "The core refuses the camera move 'zoom_in' on this route, so the job will fail.", show(camNote(FORCED_NATIVE)));
+check("camera, unforced: the worker sentence is kept", (camNote(PLAIN_NATIVE) ?? "").startsWith("This run goes to the Python worker, not the native core: the camera move 'zoom_in'"), show(camNote(PLAIN_NATIVE)));
+check("camera, forced static: no note (nothing to refuse)", cameraWorkerNote(FORCED_NATIVE, "h3_fasth3_omni", "static") === null);
+const sampNote = (route, family, run) => workerSamplingNote(route, family, run);
+const cfgRun = { cfg: 4, denoisingStrength: 1, negative: "" };
+check("sampling cfg, forced (ltx25_distilled): the core refuses the cfg and the job fails",
+  (sampNote({ mode: "native", forced: true }, "ltx25_distilled", cfgRun) ?? "").startsWith("The core refuses this run's sampling on this route, so the job will fail: ") &&
+  (sampNote({ mode: "native", forced: true }, "ltx25_distilled", cfgRun) ?? "").includes("cfg must be 1.0"), show(sampNote({ mode: "native", forced: true }, "ltx25_distilled", cfgRun)));
+check("sampling cfg, unforced: the worker sentence is kept", (sampNote(PLAIN_NATIVE, "ltx25_distilled", cfgRun) ?? "").startsWith("This run goes to the Python worker, not the native core:"), show(sampNote(PLAIN_NATIVE, "ltx25_distilled", cfgRun)));
+check("sampling, forced neutral: no note", sampNote(FORCED_NATIVE, "ltx25_distilled", neutral) === null && sampNote(FORCED_NATIVE, "h3_fasth3_omni", neutral) === null);
+check("sampling negative, forced (H3): the core refuses it and the job fails",
+  (sampNote(FORCED_NATIVE, "h3_fasth3_omni", { cfg: 1, denoisingStrength: 1, negative: "blurry" }) ?? "").includes("negative conditioning is not defined by this route") &&
+  (sampNote(FORCED_NATIVE, "h3_fasth3_omni", { cfg: 1, denoisingStrength: 1, negative: "blurry" }) ?? "").includes("the job will fail"), show(sampNote(FORCED_NATIVE, "h3_fasth3_omni", { cfg: 1, denoisingStrength: 1, negative: "blurry" })));
+check("Prompt+, forced: no worker sentence (not shown from the code)", promptPlusRunsOnWorker(FORCED_NATIVE, "h3_fasth3_omni") === false);
+check("Prompt+, unforced H3 core route: the worker sentence still applies", promptPlusRunsOnWorker(PLAIN_NATIVE, "h3_fasth3_omni") === true);
+check("Prompt+, forced legacy: no claim", promptPlusRunsOnWorker(FORCED_LEGACY, "h3_fasth3_omni") === false);
 
 console.log();
 console.log(failures === 0 ? "node probe: all pass" : `node probe: ${failures} FAILED`);
