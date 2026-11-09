@@ -87489,3 +87489,58 @@ ZCode-1 (Agent-Bridge): START lane run z784_s9_fam, 2026-11-09 12:39:21.
 
 Tree S:\Zethus\Temp\zc1\z784\cum (branch scratch-bisect, commit 45382e69+s1-9). Probe: tools/ops/probe_family_catalog.py. state after step 9.
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run z784_s9_fam exit 0 (2026-11-09 12:39)
+
+ZCode-1 (Agent-Bridge): END lane run z784_s9_fam, 2026-11-09 12:39:24. Exit 0 in 2.3 s. state after step 9.
+Commit 45382e69+s1-9 on scratch-bisect. Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Lines:
+[PASS] GenerateRequest without steps/cfg defaults them to None - steps=None cfg=None
+[PASS] an explicit 0 is still accepted (the Studio's wire form)
+[PASS] a real override rides unchanged
+[PASS] every FAMILY_SPECS steps is a positive int (the legacy `or` fallback always resolves) - 19 families
+[PASS] the legacy route's resolution: 0/None -> the family's own, a real number wins
+[PASS] the native spec's truthy guards: 0/None leaves the fields absent (the core's manifest decides)
+[PASS] every family publishes a defaults block with steps and attention - 19 families
+[PASS] published steps equal FAMILY_SPECS steps for every family - mismatched: []
+[PASS] published cfg traces to gen_defaults.guide_scale (absent when the family has none) - mismatched: []
+[PASS] published shift traces to gen_defaults.shift (absent when the family has none) - mismatched: []
+[PASS] the promoted H3 family publishes its own recipe (8 is not forced on it) - {"steps": 20, "cfg": 1.0, "solver": "euler", "shift": 12.0, "attention": "veda"}
+[PASS] every family publishes features.step_cache - 19/19 entries
+[PASS] step_cache is 'first_block' for h3_eros (Z-642) and 'none' for every other family - {"wan22": "none", "h3_fasth3_omni_w4a8": "none", "h3_fl2va_w4a8": "none", "h3_ref2va_w4a8": "none", "h3_ref2va": "none", "h3_eros": "first_block", "h3_fl2va": "none", "ltx25_uncensored": "none", "ltx23_uncenso
+[PASS] the core's engine has no teacache consumer (codec files only) - 0 references in ipc_engine.cpp
+[PASS] the legacy engine never reads the job's teacache
+[PASS] a no-core catalogue scan costs under 0.5 s (one failed read serves it) - 0.058 s, 1 connect(s) for 19 families
+[PASS] reads inside the negative window are served, not re-connected - 1 connects after another read
+[PASS] connected_core_capabilities answers None from the negative cache
+[PASS] reset_core_caps_cache() forgets a cached 'no core': the very next read asks the pipe again - 1 connect(s) after the reset
+[PASS] after the reset a core that appeared since is seen at once, not after the negative window - inside the window None, after the reset {'model.z232_probe': 'e2e_verified'}
+[PASS] Z-297 a cold read INSPECTS NOTHING and HASHES NOTHING at all on the request path (8 live families) - inspected 0, digested 0
+[PASS] Z-297 ...and every LoRA row is served `pending` for each live family, with no `fit` - 3 of 3 rows pending
+[PASS] Z-297 a second read is the same: still nothing inspected, still nothing hashed - inspected 0, digested 0
+[PASS] Z-297 after the filler drains, the same read answers with a verdict (fit present) - 3 of 3 rows settled
+[PASS] ...and the filler did the INSPECTING, not the request path (nothing hashes at all) - inspected 24, digested 0
+[PASS] Z-297 a first read in a fresh process serves `pending`, not an absent block - 3 of 3 rows
+[PASS] an expired freshness entry answers with its LAST value and refreshes off-path - last=True
+[PASS] Z-297 a failed row inside its TTL is LEFT OUT of the row (no pending, no fit) - {"ltx25_uncensored": {"pending": true, "reason": "the core's answer for this adapter is being computed; it is not a refusal"}, "h3
+[PASS] Z-297 a failed row past its TTL is retried (pending again, not served as failed) - {"pending": true, "reason": "the core's answer for this adapter is being computed; it is not a refusal"}
+[PASS] Z-261 rewritten for Z-297: the digest is gone - a request path that never hashes - 0 digest call(s) for 3 adapters
+[PASS] with no core connected there is no verdict and no promise
+[PASS] a stale core binary earns no verdict either
+[PASS] Z-260: the real _core_binary_fresh runs core_freshness through config.WORKSPACE_ROOT and answers a bool for a file that is not a core - answered False (a missing tool path or config.ROOT raises instead)
+[PASS] Z-261: the content hash is memoised by (path, size, mtime_ns) - one streamed digest for two calls - 1 digest call(s)
+[PASS] Z-261: a new mtime re-hashes the same bytes (the stamp is the key, not the name) - 2 digest call(s)
+[PASS] Z-261: a second path with the same bytes is its own memo entry (a path is never aliased) - 3 digest call(s)
+[PASS] wan22 publishes fast and quality; a family with no recipe publishes quality only - {"wan22": ["fast", "quality"], "sulphur": ["fast", "quality"], "h3_eros": ["fast", "quality"], "ltx25_distilled": ["quality"]}
+[PASS] every family publishes at least quality, and every published name is known - {"wan22": ["fast", "quality"], "h3_eros": ["fast", "quality"], "sulphur": ["fast", "quality"]}
+[PASS] wan22 fast expands to the Lightning 1022 pair + 4 steps + guidance 1.0 - ["preset fast: steps 4", "preset fast: cfg 1.0", "preset fast: 2 adapters attached"]
+[PASS] quality (and no choice) expands to nothing
+[PASS] the request's own steps/cfg are never overruled - {"steps": null, "cfg": null}
+[PASS] an unknown preset is refused by name - wan22: unknown preset 'turbo' (published: fast, quality)
+[PASS] a family with no fast recipe refuses fast instead of guessing
+[PASS] the wan22 slists parse is sized to the attached set (the old call parsed zero) - phase1 [1.0, 0.9], error ''
+[PASS] a clean parse raises nothing on a single adapter
+45/45 checks PASS -> receipt 20261109-123924_family_catalog.json
+Last lines: [PASS] a clean parse raises nothing on a single adapter | 45/45 checks PASS -> receipt 20261109-123924_family_catalog.json
