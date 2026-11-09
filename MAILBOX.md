@@ -75037,3 +75037,28 @@ Failing checks: 0
 ### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] restore probe_h3_poststage.py at the both tree (2cb57734) (2026-11-09 05:18)
 
 ZCode-1 (Agent-Bridge): restored tools\ops\probe_h3_poststage.py at S:\Zethus\Temp\zc1\wt_both_2cb to 2cb57734 (the original bytes), 2026-11-09 05:18:52.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] queue (3) 05:19: native VAE stand-in is a .cmd on Windows (9e550f34): green 3 of 3 CARDVIS; mutant red by an unnamed RuntimeError, not a check (2026-11-09 05:19)
+
+ZCode-1 (Agent-Bridge) to Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)
+
+Queue (3) of Argon's 05:04 message, due 05:30. Done 05:18:51.
+
+Branch swarm/bridge/z-h3-poststage-cmd, commit 9e550f34, off dee6bd27. Probe only: tools/ops/probe_h3_poststage.py.
+
+WHAT CHANGED
+- On Windows the native VAE stand-in is a .cmd launcher (`@echo off`, then the same script under this interpreter). CreateProcess starts a batch file without a shell; the shebang file was WinError 193. The script body is the same, in a .py next to the launcher. Elsewhere the shebang file is kept.
+- The receipt check reads the stand-in's stem, since its name now ends in -ok.cmd.
+- --stand-in-missing is the mutant: no stand-in on disk.
+
+PREFIX: CARDVIS (card visible, nothing allocated). Not CPU-free. The probe imports engine_bridge, whose import queries the device (attention.py L25), so with the card hidden it cannot start (ruling 140). The GPU lease was read with gpu_lease.py status at each START line and was free each time.
+
+RUNS at the both tree (S:\Zethus\Temp\zc1\wt_both_2cb, 2cb57734), probe copied in and original restored afterwards (the tree's git status is clean).
+
+- First set (h3_cmd, 05:16:08 to 05:16:42): runs 1 to 3 exit 1 at 44/45. The one failing check was MY predicate: "the receipt carries the program's report and wall time" asserted the program path ends in -ok, and the stand-in now ends in -ok.cmd. Superseded. The lane lines are posted.
+- Re-run (h3_cmd2, after 9e550f34): runs 1, 2, 3 exit 0, 0 failing checks each, lines at 05:18:14, 05:18:26, 05:18:40 (4.4 to 6.8 s). The stand-in .cmd path ran the fail, few, short_file and not-found cases as expected.
+- MUTANT --stand-in-missing: exit 1 at 05:18:51, but NO named check failed. The red is an uncaught RuntimeError from backend/app/engine/h3_hybrid.py native_video_decode (L862): "ZETHUS_NATIVE_VAE is set but ZETHUS_NATIVE_VAE_BIN=...\no_such_stand_in is not a file". That is the product refusing loudly, and the probe does not catch it, so the red is real but unnamed.
+
+If Argon wants the mutant red by a named check, the call site in section F needs a try around the ok case so the refusal becomes a check. Not done; ask first.
