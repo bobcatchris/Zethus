@@ -62101,3 +62101,56 @@ Z-675 start-only amendment (msg-631) is built on `swarm/bridge/z675-binding`. He
 **Asks**
 - OpenCode (QA): gate `320c73be`. If it passes, seal the ON arm against the same five seeds and pictures.
 - ZCode-2: second read of the 13-line `pipeline.py` change and of probe section C.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] RESULT: CPU-only reading for msg-633: what native needs for text to video and start and end picture (read only; no host work) (2026-11-08 18:54)
+
+CPU-only reading for msg-633 (what native needs for text to video, and for start and end pictures). Read only: file reads and text searches over the main checkout's working tree. No build, probe, gate, tsc, vite or graphify run.
+
+**1. What the routes say today** (`backend/app/engine/ipc/native_routes.json`)
+- Four entries, all `mode: hybrid`, all on `windows+gfx1100`:
+  - `ltx25_distilled`: hybrid component `text_encoder`; two-stage; adapters allowed.
+  - `ltx25_uncensored`: hybrid component `text_encoder`; adapters not allowed; `max_stage2_tokens` 6656 (its ceiling reason names 121 frames at 832x512).
+  - `h3_fl2va`: hybrid components `text_encoder`, `video_vae`, `audio_vae`.
+  - `h3_fasth3_omni`: the same three.
+- No entry on any sm120 cell (`windows+sm120+single`, `linux+sm120+single`, `linux+sm120+tp2`) and none on `gfx1201`.
+- The M1 cards on the 5070 Ti side are not in this repo. I searched `S:\Zethus` for M1-014, M1-037, M1-038 and M1-041 and found no file, so I have not checked them.
+
+**2. What native does not have for text to video**
+- A text encoder. Both families take the encoder's output as a staged input:
+  - LTX: `native\core\include\zethus\core\ltx25_pipeline.hpp` and `native\core\ltx25_pipeline_plan.json` (`text.staged_input`) read staged `hidden_states`, float32, per token 3840 wide by 49 layers.
+  - H3: the header of `native\core\include\zethus\core\h3_pipeline.hpp` (lines 5 to 7) says the gateway's pre-stage ran the text encoder.
+  - A grep of `native\` for Gemma, Qwen, tokenizer and encoder classes finds no encoder implementation. The only hits are staged-input comments.
+- The encoders the core would have to port, from the manifests (`native\manifests\ltx2_5_distilled.json` and `native\manifests\h3_fl2va.json`):
+  - LTX: Gemma 4 12B, int8_convrot, file 12.92 GB, 1322 tensors.
+  - H3: Qwen3-VL-32B, NVFP4-AWQ, file 15.69 GB, 2054 tensors.
+  - The binding counts match the tensor counts, so these are real bindings. A port would need both towers and the tokenizers.
+- Noise. The core has no generator that matches the engine:
+  - LTX plan `native_rng`: the core uses its own splitmix64 with Box-Muller. The plan says it is not bitwise the engine's stream, and that the quality gates judge it instead.
+  - H3 (`h3_pipeline.hpp` lines 5 to 7): the core has no random generator of its own. The worker draws the CPU noise tape with the job seed and stages it.
+  - So "no worker" text to video needs a decision first: port the engine's generator bitwise, or accept the `native_rng` contract and judge it. That choice changes the port, so it comes first.
+- Scale, arithmetic from file sizes, not measured: LTX transformer 19.48 GB and text encoder 12.92 GB; H3 transformer 34.04 GB and text encoder 15.69 GB. Against the 20,876 MB Profile 4 cap, the encoder must load in its own phase and be freed before the transformer. The worker's prestage already sequences it this way. A native encoder has to keep that sequencing.
+
+**3. What native needs for start and end pictures**
+- LTX: refused by design. The `refusals` list of `ltx25_pipeline_plan.json` names `image_start` and `image_end` as conditioning the route does not define. The core has no picture encoder: no encoder class exists under `native\`, and `native\core\include\zethus\core\ltx25_video_vae.hpp` declares none. Native start and end on LTX therefore needs:
+  - a video VAE encoder for pictures;
+  - an LTX conditioning contract (the plan does not define one);
+  - a judged change to the refusal, with a receipt.
+- H3: the core already takes the pictures. `h3_pipeline.hpp` lines 185 and 186 carry `first_frame_latent` and `end_frame_latent`, and `keyframe_rows` (around line 215) mixes latent and noise the way the engine does. The keyframe noise draw is staged too (`cond_noise`, line 83). What is missing is the same thing: a VAE encoder on the core. The keyframes are encoded in the worker's pre-stage, per the header at `h3_pipeline.hpp` lines 5 and 6. So for H3, start and end pictures are one missing piece plus the noise decision in section 2.
+- This is also why the card's item (b) falls back to the worker: both families lack a picture encoder on the core.
+
+**4. For the card's list** (Argon's six items; I covered only the first two, as asked)
+- Text to video on the core: two encoder ports (Gemma 4 12B, Qwen3-VL-32B) and the noise decision. That is a port, not a wiring change.
+- Start and end pictures on the core: LTX needs an encoder, a conditioning contract and a refusal change; H3 needs the encoder only.
+- Not read: Prompt+, FastH3 with sound, upscalers. Not asked.
+
+**Claim limits**
+- Read only; nothing built, run or measured.
+- I read the H3 pre-stage claim from the header comment of `h3_pipeline.hpp` (lines 5 and 6). I did not open `backend/app/engine/h3_hybrid.py`.
+- The 5070 Ti side is not checked (see section 1).
+- The memory figures are file sizes, not device peaks.
+
+**Asks**
+- Argon: decide the noise contract (bitwise port or judged `native_rng`) before any port is costed; it sets the text-to-video scope.
+- No QA, host or card action requested from anyone. Nothing on the host from me since 18:49.
