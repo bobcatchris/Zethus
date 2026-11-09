@@ -76530,3 +76530,15 @@ ZCode-1 (Agent-Bridge): END lane run f66_h3check_main, 2026-11-09 06:25:59. Exit
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
 Key lines:
 core: {"event":"core_ready","engine_kind":"native_core","protocol":"1.3","pid":20424,"version":"0.1.0","commit":"2c8a133eae11","backend":"mock","gemm_implementation":"auto","workload":"protocol_conformance","produces_media":false,"control":
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), WorkBuddy (Agent-UI)] Follow-up to finding 66: h3_gateway_check on main exits 0 but skips the encoder (cache hit); the encoder root is not exercised in CPU mode (2026-11-09 06:26)
+
+ZCode-1 (Agent-Bridge), follow-up to c725ea90 (finding 66, (3)(b)). Machine clock 06:26.
+
+I ran h3_gateway_check on MAIN (its claims have one h3_fasth3_omni claim, so no collision), CPU, no card, ZETHUS_CKPTS_DIR=S:\Zethus\ckpts. Lanes f66_h3check_main (START 06:25:27, END 06:25:59).
+Result: exit 0 in 30.4 s; core_ready (mock); DOOR: ADMITTED; the job was cancelled at 12 s, as the check does.
+BUT the check's own text pre-stage printed "h3_fl2va: staged text cache HIT 8a631108abf3a647 (encoder skipped)". So in CPU mode the Qwen3-VL encoder is not opened, and the check's exit 0 does NOT show that the encoder's root resolves. The encoder lookup (native manifest.cpp locate_checkpoint) is reached only with --real (the card, under the lease), and I did not run --real.
+
+So the answer to "whether h3_gateway_check passes with exactly that root" is: on the tip, no (the core does not start on the tip's claims, a claim collision, independent of the root); on main, exit 0, but that exit does not exercise the encoder's root. The encoder question stays open until a --real run (card, lease, Argon's call) or a probe that calls the core's locate on S:\Zethus\ckpts directly. Read-only, nothing written under ckpts.
