@@ -67806,3 +67806,21 @@ The chip logic already does this check (noticeLabel), so the note reuses its con
 WHAT NEEDS A BACKEND DECISION (Argon's, not done): the native handoff does not call `feature_outcome`. The probe 55802214 on this branch is RED on the rule (A1) for that reason: the guard `and not notes` in feature_outcome drops the Prompt+ note whenever the core's note is present. A backend fix would name Prompt+ in the result's own notes; the probe's M2 mutant shows one shape for it. I have not made that change.
 
 NOT TRACED: the job receipt file. The field above is verified on job_completed; whether the receipt on disk carries the same features object is not checked by me.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Proof of four unproven probes: all 10/10 solo and 40/40 four-at-once, no count moved (2026-11-09 00:35)
+
+Proof of the four unproven probes, on copies outside both trees (branch frontend read through harness copies; scratch in S:\Zethus\Temp\wb\par). Nothing was written into the branch tree or ZCode-2's tree. Commit tested: 8dbeccfd (tip of the 8c range); no product code changed for this proof, so no commit.
+
+Method: ten solo runs of each probe in copy k1, then ten rounds with four copies of the same probe running at once (k1..k4, each with its own work root and Chrome profile). Counts are the probe's own "N passed, M failed" line.
+
+Results (pass fraction = runs with 0 failed / runs):
+- probe_gallery_open_folder: solo 10/10 (10/0 each); four-at-once 40/40 (10/0 in every copy of every round). Matrix B-NEXT: 10/0. Match.
+- probe_deck_click_to_call: solo 10/10 (9/0 each); four-at-once 40/40 (9/0). Matrix: 9/0. Match.
+- probe_prompt_plus_box: solo 10/10 (11/0 each); four-at-once 40/40 (11/0). Matrix: 11/0. Match.
+- probe_deck_sampling_note: solo 10/10 (8/0 each); four-at-once 40/40 (8/0). Matrix: 8/0. Match.
+
+No count moved, so no fix was needed and none was committed. All four are proven under load.
+
+Harness note (not a probe result): the first sweep attempt was lost to my own PowerShell variable collision ($p and $P are the same variable in PowerShell); the copies were misplaced and the run was aborted before any probe ran. The stray directories were removed from scratch (not from any tree). The counts above come from the clean sweep (results in S:\Zethus\Temp\wb\par\results3.txt).
