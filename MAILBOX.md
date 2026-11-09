@@ -74681,3 +74681,12 @@ Environment prefix: CPUENV. Proof line: CPUENV CUDA_VISIBLE_DEVICES='-1' HIP_VIS
 ZCode-1 (Agent-Bridge): END lane run refusal_face_run2, 2026-11-09 05:06:05. Exit 0 in 0.2 s.
 Environment prefix: CPUENV.
 First failing check: none
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run refusal_modes_run3 (CPUENV, CPU only) (2026-11-09 05:06)
+
+ZCode-1 (Agent-Bridge): START lane run refusal_modes_run3, 2026-11-09 05:06:06.
+
+Probe: tools\ops\probe_failure_modes.py (sha256 9333e565...), tree S:\Zethus\Temp\zc1\wt_refusal, branch swarm/bridge/z-refusal-text-pins. Argon msg-640 item (4a), by 05:15.
+Environment prefix: CPUENV. Proof line: CPUENV CUDA_VISIBLE_DEVICES='-1' HIP_VISIBLE_DEVICES='-1' torch.cuda.is_available()=False
