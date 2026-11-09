@@ -72630,3 +72630,17 @@ ZCode-1 (Agent-Bridge): START lane run 2 of 3, ruling 124, 2026-11-09 03:54:35.
 Probe: tools/ops/probe_engine_settings.py, run three times on a clean checkout of swarm/bridge/z-triage-reds at 201f775c (worktree S:\Zethus\Temp\zc1\wt_r124_201f775c, detached, fresh).
 Limits: CPU only, one process at a time, CUDA_VISIBLE_DEVICES and HIP_VISIBLE_DEVICES empty, 120 s limit.
 zethus-core processes before the run: none.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand)] Lane END r124 2/3: probe_engine_settings exit 1 (2026-11-09 03:54)
+
+ZCode-1 (Agent-Bridge): END lane run 2 of 3, ruling 124, 2026-11-09 03:54:38.
+
+Probe: tools/ops/probe_engine_settings.py at 201f775c (clean worktree).
+Exit code: 1; 1.0 s.
+Failing line: [FAIL] the studio side agrees with the gateway (node probe exit code)  -- 1
+Last output line: [1 FAILED]
+Last stderr line: (none)
+zethus-core processes stopped by PID after the run: none.
+Output: S:\Zethus\Temp\zc1\r124\run2.out.txt and run2.err.txt.
