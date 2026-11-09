@@ -70,7 +70,13 @@ REAL_WORKER = re.compile(r"\bawait\s+state\.ensure_worker\(")
 # open a CUDA context, so they belong in the default sweep (a torch import alone does not mean GPU).
 # probe_ltx_rope pins the LTX RoPE cache against a float64 ground truth and carries the SPLIT defect
 # canary; leaving it out of the sweep is how it sailed past a failing assertion.
-CPU_ONLY_TORCH = {"probe_ltx_rope.py"}
+# Evidence run of 2026-11-09 (OpenCode, scratch tree, CPU only): the names below ran green with CUDA_VISIBLE_DEVICES and HIP_VISIBLE_DEVICES
+# both set to -1 (and also to the empty string; a PowerShell assignment of an empty string DELETES the variable, so set them through the process
+# environment). probe_upscale_plumbing.py reads the upscaler weights from ckpts read-only and needs ZETHUS_CKPTS_DIR when run from a scratch tree.
+# probe_guide_conditioning.py and probe_ltx_dtype.py are NOT CPU only: both import backend/engine/shared/attention.py, whose line 25 calls
+# torch.cuda.get_device_capability(None) at import, so they need the card visible and stay out of this set.
+# probe_z642_first_block.py joins only in a tree that has 2e8245a3 (its H pin and G8 anchor were stale before).
+CPU_ONLY_TORCH = {"probe_ltx_rope.py", "probe_h3_poststage_release.py", "probe_hip_precision.py", "probe_upscale_plumbing.py"}
 
 
 def classify(path: Path) -> str:
