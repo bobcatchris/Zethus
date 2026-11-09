@@ -81924,3 +81924,17 @@ ZCode-1 (Agent-Bridge): START lane run z775_run1, 2026-11-09 09:40:38.
 
 Tree S:\Zethus\Temp\zc1\wt_z775 (branch swarm/bridge/z775-core-exit-midjob, commit 6f3e6246). Probe: tools/ops/probe_core_exit_midjob.py. Z-775 run 1 (ruling msg-650, candidate 2): the stub core process exits 3 mid-job; real ZethusCoreClient over named pipes; CPU only.
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run z775_run1 exit 1 (2026-11-09 09:40)
+
+ZCode-1 (Agent-Bridge): END lane run z775_run1, 2026-11-09 09:40:40. Exit 1 in 0.7 s. Z-775 run 1 (ruling msg-650, candidate 2): the stub core process exits 3 mid-job; real ZethusCoreClient over named pipes; CPU only.
+Commit 6f3e6246 on swarm/bridge/z775-core-exit-midjob. Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Lines:
+[PASS] 1 the core delivered job_started to the client before it died - ['job_started']
+[PASS] 2 the client's run_generate ended by raising, within 20 s (no hang) - ProtocolError after 0.31 s: native core protocol: peer closed the channel mid-frame
+[PASS] 3 the core process's own return code is 3 (the handle, not a log) - return code 3
+[FAIL] 4 the error the client raised names exit 3 - raised: 'native core protocol: peer closed the channel mid-frame'
+3/4 checks PASS
+Last lines: [FAIL] 4 the error the client raised names exit 3 - raised: 'native core protocol: peer closed the channel mid-frame' | 3/4 checks PASS
