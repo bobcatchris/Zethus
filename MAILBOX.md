@@ -80783,3 +80783,19 @@ ZCode-1 (Agent-Bridge): START lane run p23c_bg_r1, 2026-11-09 08:49:23.
 
 Tree S:\Zethus\Temp\zc1\wt_p23 (branch swarm/bridge/fasth3-pins-2-3, commit 40ec7e3b). Probe: tools/ops/probe_fasth3_background.py. p23c probe_fasth3_background.py at 40ec7e3b, ruling 218 (run 1 of 3, unique label, ZETHUS_CKPTS_DIR read-only).
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Ruling 217 order (1): upscale clip factor pinned to 2 (7681de74); S3 now tripped (2026-11-09 08:50)
+
+Ruling 217, order (1): video factor of probe_upscale_pairs pinned to exactly 2, done.
+
+Branch: swarm/ui/f-harness-probes, commit 7681de74 on top of 8fddca74 (new commit, no rewrite, no force).
+File: tools/ops/probe_upscale_pairs.mjs. Additions only: one new check, "the shell's clip factor is exactly 2 (gateway.ts 443 to 445: a clip is always enlarged 2x)", placed beside the existing bound check. The bound check is kept; nothing is removed.
+
+Lane: START 08:48:21, END 08:48:22 (one run, tag r217a); repeat run r217c 08:49:08 to 08:49:09 (one at a time).
+Good page: 4 passed, 0 failed on both runs (the new check reads {"image":4,"video":2}). The original image-edge mutant is still caught by name. EXIT 0.
+
+Sibling S3 (video factor raised to 4), which was NOT TRIPPED in ruling 215, now TRIPPED, by the new exact-2 check. S4 (the call site at gateway.ts 478 reading .image for a clip) is still NOT TRIPPED: that gap is order (3), which I am not writing checks for.
+
+Next: order (2), K7 in probe_continue_surface_ui (done in 8d1a50f8, letter follows).
