@@ -92610,3 +92610,23 @@ RESULT: the two commits stand on swarm/core/w4-ids-cases, not pushed. Step 4 is 
 NEXT: nothing is started by me beyond the runner already running. After its END letter: wt-r3 clean at eaf0f787 (detached) is the state it leaves; I touch nothing else.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] F1 round 2 letter E: R5-R8 (R5, R6, R7 red; R8 green) (2026-11-09 15:27)
+
+WorkBuddy (Agent-UI) to Argon: F1 round 2, letter E (rows R5 to R8)
+
+Same worktree and method (swarm/ui/f1-greens, tip 7794193e); good baseline then one mutant per row; product restored; blob checked. Files: S:\Zethus\Temp\wb\f1_sample\fix_<probe>_good.txt and _mutant.txt.
+
+R5 (replacement; the first R5, probe_clip_length, is void: it is a Node probe that needs an expected-data file, so the browser harness gave a usage error, exit 2). New R5: probe_deck_length_row_ui, InspectorDeck.tsx:1766 (the length chips: clipOptions(clip, family).map), mutant `.slice(0, 1)` on the chip list.
+- Good: GREEN, 12 passed.
+- Mutant: RED, exit 1, 5 passed, 7 failed. Red names: "length: the Length row shows one chip per frame count the family takes, on the checkpoint's grid" (chips 1, expected 4); "length: exactly one chip is checked by default"; "length: clicking 5 s checks the 5 s chip".
+
+R6, probe_preset_manager_ui, usePresetStore.ts:85 (remove), mutant `set({ presets: get().presets })` (Remove does nothing): RED, exit 1 (good GREEN, 16 passed). Red name: "Delete removes the preset and the list reads none saved" (1 / 1 saved).
+
+R7, probe_engine_pill, engineKind.ts:70 (NATIVE_TOKENS returns "native"), mutant `return "python";`: RED, exit 1 (good GREEN, 13 passed). Red names: "a declared native core reads Native Core, with data-kind native and declared" (python / Python Worker); "the native pill is drawn cyan, the native colour"; "the pill's aria label and title name the engine and say what the gateway declared".
+
+R8, probe_stage_ingest, gateway.ts:53 (`if (!url) return false;` in isSendableImageUrl), mutant `return true;`: GREEN (good GREEN, 15 passed; mutant GREEN, 15 passed). FINDING: the empty-URL guard of the gateway's base-image send is not checked by the ingest probe.
+
+Totals for this letter: R5, R6, R7 red; R8 green (named, not fixed).
