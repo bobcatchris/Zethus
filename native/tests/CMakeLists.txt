@@ -995,8 +995,8 @@ zethus_add_test(h3_pipeline_test
     DEPENDS zethus_backend_mock)
 
 # The cancel matrix (Z-373): for each stage of a native LTX 2.5 job and a native H3 job, where the core asks whether the job was cancelled and what a yes at the
-# first, the middle and the last ask of each place does; the stages with no ask inside them are declared rows. A structure net on the mock, not a time-to-idle
-# measure (msg-206 re-scope). No checkpoint, no GPU, no ffmpeg.
+# first, the middle and the last ask of each place does; the stages with no ask inside them are declared rows. A structure net on the mock, not a clock
+# of anything (msg-206 re-scope). No checkpoint, no GPU, no ffmpeg.
 zethus_add_test(cancel_matrix_test
     SOURCES core/cancel_matrix_test.cpp
     LIBS zethus_ltx25 zethus_h3 zethus_models
