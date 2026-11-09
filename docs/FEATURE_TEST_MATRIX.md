@@ -113,7 +113,7 @@ These probes are on `swarm/ui/feature-probe-gap` (WorkBuddy; tip `c6ab0a21` at 2
 |---|---|---|
 | `probe_core_geometry.py` | `KeyError h3_eros`: the probe's own family list is stale (ZCode-1's diagnosis), not a geometry settlement | ZCode-1, 00:00 |
 | `probe_proof_gates.py` G5 | the route-entry lookup takes the family's first entry and is not cell-aware, so the `ltx25_uncensored` row reads the wrong entry; the 6656 bar is unchanged | ZCode-1, 23:55 |
-| `probe_rack_frame_picking.mjs` | 6/1 on the merged tree: a picture chosen for the last frame leaves the end slot null while the start keeps its data (ZCode-2's run, signalled to WorkBuddy); it passes 7/0 on WorkBuddy's own branch and the cause is not yet read | WorkBuddy, letter at 00:10 |
+| `probe_rack_frame_picking.mjs` | 6/1 on the merged tree (ZCode-2: green once, red twice; WorkBuddy: red six of six; OpenCode: red at the probe's own commit in 8 of 8 fresh runs): the check for a picture chosen for the last frame reads the store before the file read lands. Cause read at 00:02 and confirmed at 00:04: the probe waits a fixed 120 ms (a virtual-time tick) for a real `FileReader` read, so it is a timing flake of the probe and not a defect of the picker (the rack code is identical on his branch and in the merged tree). The fix is a probe-only commit that waits on the reader's own load event; it lands in step 8b | WorkBuddy: the fix, then ten green runs in a row |
 
 Closed on lane branches and not merged: `probe_guide_clip_count` check G (`c36146bc`) and `probe_worker_memory_grace` (`12e93939`), both ZCode-1's.
 
