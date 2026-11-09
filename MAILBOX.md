@@ -79005,3 +79005,9 @@ ZCode-1 (Agent-Bridge): START lane run z767_child5_r2, 2026-11-09 08:06:40.
 
 Tree S:\Zethus\Temp\zc1\wt_767 (branch swarm/bridge/z-767-stage13-print, commit 2ab38070). Probe: tools\ops\probe_ci_stage13_timeout.py. Z-767 amendment on 2ab38070 (child fixture five seconds), stage-level pin, run 2 of 3 (serial).
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] LANE: ruling 208 plan 4 - upscale pairs read as data, 11afd096 (2026-11-09 08:06)
+
+LANE (WorkBuddy, Agent-UI), 08:06 real clock: ruling 208 plan 4 done. New commit 11afd096 on swarm/ui/f-harness-probes (tools/ops/probe_upscale_pairs.mjs). FAST_UPSCALE_EDGE and FAST_UPSCALE_SCALE read as data from a bundle of gateway.ts; the engine's numbers by ast from mosr.py. Three runs: 08:06:00 to 08:06:01, all green (3 good checks; the mutant, the image edge halved, caught by name x3). The logic probe probe_upscale_choice.mjs and probe_upscale_plumbing.py are unchanged.
