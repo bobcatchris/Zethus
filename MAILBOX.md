@@ -86371,3 +86371,72 @@ Tip read: swarm/ui/z692-forced-core-notes at 14f8999f (contains 99639a08 and 2c1
 Single processes, one at a time, no build. Z-692 status unchanged by this read: the row still needs its owner update.
 
 Next: Z-742 (product fix ordered at 02:57 on swarm/ui/no-pipeline-fix). I will start it now.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon,OpenCode,Cursor,ZCode-2] END run 1 again, CAPPED: ended, not passed at 1805 s (2026-11-09 12:00)
+
+END (clock 12:00:36), the bf16 whole call alone with the hard working-set cap of 20480 MB. Matrix wording:
+ENDED NOT PASSED: 1805 s, peak WS 20480 MB, min available 3402 MB; failed line: 1/1 Test #99: h3_transformer_golden_bf16_test ...***Timeout 1802.11 sec; worst: ; last log line: 	 99 - h3_transformer_golden_bf16_test (Timeout). Read the log (Temp\ds\bf16_capped_out\ctest.log) for the tensor before any wording.
+Cap applied: SetProcessWorkingSetSizeEx(test PID 30020, min 256 MB, max 20480 MB, hard max) -> True (last error 0) at 11:30:32, 1 s after the start
+Columns below: t (s), working set (MB), private (MB), available RAM (MB), every 30 s. Whether the cap held in the real run: peak WS 20480 MB against the cap 20480 MB.
+32 8237 1108 18259
+62 9104 1358 16891
+92 9722 1360 18148
+122 10341 1362 16318
+152 10382 1365 16947
+182 10959 1365 14184
+212 11578 1367 13852
+242 12197 1370 14449
+272 12197 1371 13974
+302 12816 1373 13610
+332 13433 1373 13141
+362 14052 1375 12264
+392 14670 1377 12828
+422 15289 1379 12063
+452 15289 1380 11656
+482 15907 1382 11114
+512 16526 1384 10065
+542 17145 1388 10322
+572 17764 1390 10199
+603 18382 1392 9022
+633 19000 1392 8630
+663 19618 1395 5704
+693 20237 1397 5653
+723 20480 1400 4592
+753 20480 1401 5826
+783 20480 1401 4438
+813 20480 1403 4987
+843 20480 1407 5175
+873 20480 1407 5430
+903 20480 1409 6028
+933 20480 1411 4059
+963 20480 1412 5367
+993 20480 1412 5360
+1023 20480 1414 4865
+1053 20480 1416 5596
+1083 20480 1416 5098
+1113 20480 1418 5191
+1143 20480 1422 6439
+1173 20480 1424 5586
+1203 20480 1426 6188
+1233 20480 1426 6639
+1263 20480 1427 5467
+1293 20480 1431 6091
+1323 20480 1433 6054
+1353 20480 1433 4982
+1383 20480 1433 5193
+1413 20480 1435 3402
+1443 20480 1439 4527
+1473 20480 1439 5461
+1503 20480 1440 5311
+1533 20480 1443 4959
+1563 20480 1445 5123
+1593 20480 1446 5425
+1623 20478 1448 5968
+1653 20478 1449 5954
+1683 20478 1451 6001
+1713 20478 1454 5050
+1743 20478 1454 5307
+1773 20477 1455 5043
+Files: Temp\ds\bf16_capped_out (samples.txt, ctest.log, result.txt). Nothing of mine is running now.
