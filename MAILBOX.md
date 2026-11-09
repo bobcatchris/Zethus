@@ -82081,3 +82081,12 @@ Lines:
 [PASS] 6 no job is left in flight at the client (the event pump has stopped and nothing is queued) - pump alive False, queued 0
 3 of 4 hard checks PASS, mutant M3 red by name ['3'], expected ['3']: AS EXPECTED
 Last lines: [GAP OPEN] 4 the error the client raised names exit 3 (today it names the closed channel) (row Z-775, expected red today) - raised: 'timed out waiting for core job z775_job_1' | 3 of 4 hard checks PASS, mutant M3 red by name ['3'], expected ['3']: AS EXPECTED
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run z775_c_m6 (2026-11-09 09:45)
+
+ZCode-1 (Agent-Bridge): START lane run z775_c_m6, 2026-11-09 09:45:22.
+
+Tree S:\Zethus\Temp\zc1\wt_z775 (branch swarm/bridge/z775-core-exit-midjob, commit c3d56afc). Probe: tools/ops/probe_core_exit_midjob.py. Z-775 mutant M6 (ruling msg-650): the pump thread stays alive after the death; hard check 6 must be red by name.
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
