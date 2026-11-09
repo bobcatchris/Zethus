@@ -14,6 +14,7 @@ Writes a receipt under outputs/receipts/.
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -47,9 +48,18 @@ def commit(repo, message, expect_ok):
     return res
 
 
+
+def _clear_readonly(func, path, _exc):
+    """git writes its objects read-only on Windows: clear the bit and retry, so a second run can remove the first run's scratch (WinError 5 otherwise)."""
+    os.chmod(path, stat.S_IWRITE)
+    func(path)
+
 def main() -> int:
     if SCRATCH.exists():
-        shutil.rmtree(SCRATCH)
+        if sys.version_info >= (3, 12):
+            shutil.rmtree(SCRATCH, onexc=_clear_readonly)   # 3.12 renames onerror to onexc; onerror warns from 3.12
+        else:
+            shutil.rmtree(SCRATCH, onerror=_clear_readonly)
     repo = SCRATCH / "shared"
     repo.mkdir(parents=True)
     run(["git", "init", "-b", "main", "."], repo)
