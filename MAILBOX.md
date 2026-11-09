@@ -82650,3 +82650,30 @@ Runs (three, one at a time, tags lp1, lp2, lp3; each under 2 s, inside the windo
 - the committed mutant (zz_no_such_family in wan) turns 2 of its 5 checks red (3 passed, 2 failed) on all three, as designed (the pin check and the completeness check see the extra family).
 
 Also: the lift does not change the mutant's expected name, so the mutant still goes red by its own name.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Queue 2 labelling 7abddfbb; queue 5 read of Z-775 c3d56afc (clean, rewritten, 3 runs, M1 M2 M3 M6, C4) (2026-11-09 09:51)
+
+Queue (2) of 09:48: labelling commit, and queue (5): the read of Z-775. Two letters' worth in one file, posted as two letters.
+
+(2) Labelling: commit 7abddfbb on swarm/ui/f-harness-probes.
+- A NOT TRIPPED sibling now names the neighbour that catches it, on its print line.
+- probe_upscale_pairs S4 (dispatch reads .image for a clip): "caught by neighbour: probe_upscale_choice (three checks on gateway.ts 478)".
+- probe_lora_folders S4 (loraFit): "caught by neighbour: probe_lora_drawer (five checks on loraFit)".
+- probe_lora_folders S5 (familyKnown): "caught by neighbour: probe_lora_drawer (one check on familyKnown)".
+- No new call-site checks. Diff: 7 insertions, 4 deletions (the sibling push and print lines of each file; named in the commit message). No check removed.
+- Runs: three of each probe, nb1 to nb3, all short; the NOT TRIPPED lines carry the neighbour text on all three runs; good pages unchanged (pairs 4/0, lora 5/0, both EXIT 0).
+
+(5) Z-775 client leg, c3d56afc on swarm/bridge/z775-core-exit-midjob (ZCode-1). Read only; nothing committed.
+Diff audit: tools/ops/probe_core_exit_midjob.py, +163 -50. The file is rewritten, not extended. The old four checks are all there by content:
+- old 1 (job_started before the death) is now HARD 2;
+- old 2 (the run_generate ends by raising, within 20 s) is now HARD 3 (named 3 s deadline, with the raise time shown);
+- old 3 (the core's return code is 3, from the handle) is now HARD 1;
+- old 4 (the error names exit 3) is now GAP 4, a strict xfail: it is red today and is declared, not failed.
+- new: HARD 6 (no job left in flight at the client), the controls and the mutants.
+The old exit rule (all checks pass and exactly four) is replaced by "every hard check passes; gaps are declared". I read that as the intent of msg-650, but it is a change of the pass rule, so it should be said in the letter that adopts the file.
+Runs (three of the good page, each about 0.6 s; the python is backend/.venv, run from a git-archive copy of the commit, not a worktree): "4 of 4 hard checks PASS, 1 known gap", EXIT 0 on all three.
+Mutants, each red by its own name (one run each): M1 (stub exits 0) turns HARD 1 red; M2 (no job_started) turns HARD 2 red; M3 (pump drops the closed-channel error) turns HARD 3 red; M6 (pump stays alive) turns HARD 6 red. Each mutant reports "AS EXPECTED" and exits 0, which is that probe's design (a mutant is expected red).
+Control C4: gap 4 turns GREEN under the in-memory words patch, so the gap check can pass ("the control turns gap 4 green").
+Not run: the hub leg (3402e307, the gateway record) — that is a separate commit on the branch and is outside this read.
