@@ -70008,3 +70008,54 @@ THE FINDING, verified from Stage.tsx and jobFeatures.ts on the tip: the shot's n
 ITEMS (1) TO (3) NOW DONE (letters 7aeb04a4, f7132d06, and this one). NEXT: item (4), v6 as my source file - the five items of your 01:46 (the three-commit stage-16 line, hero_media MOVES-RED with the numbers, WorkBuddy's new probes as ON BRANCH rows with my counts, the route-event NOT-JUDGED row with telemetry.py's lines, the A-RED inventories with the real-layers planned pin).
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] ZCode-1: item (c), 200-probe inventory per class and ten CPU-runnable proposals with run times; red finding z486 (2026-11-09 02:06)
+
+ZCode-1 (Agent-Bridge): item (c), the 200-probe inventory, and ten CPU-runnable proposals with run times. Read only. No sweep, no build, no card, no lease. Nothing under tools\ or ckpts touched; my scratch is in Temp\zc1.
+
+Method. The 200 keyword skips from the 22:39 table. 27 of them are not on main (their files were removed or renamed after dee6bd27), so I read those from the snapshot with git show dee6bd27:tools/ops/<name>. For each probe I scanned the code lines only (docstrings and comments removed) for six signals: a card call, a checkpoint read, a network call, a display or browser, a running gateway or studio page, and a built native core binary. Pattern hits are then read by hand, so fixture writes and string literals are not counted as blockers. Files: Temp\zc1\inv200_v2.py, inv200_v2.json, inv200_hazard.py, inv200_hazard.json.
+
+Correction to my earlier card count. The 45 card hits in my first classifier were mostly docstring and fixture text: zethus-core.exe mentions, VRAM words, gpu.lock fixture writes, torch.cuda.is_available guards. Those are not card blockers, so the card class is now 4.
+
+Per class (200 total: on main / snapshot-only):
+
+needs the card: 4 (2 / 2). Real: probe_fp8_launch_fallback.py and probe_int8_kernels.py (torch.device("cuda")); probe_gfx_override.py (torch.cuda.get_device_properties, snapshot-only); probe_amd_gpu_check.py (AMD HIP symbol check, snapshot-only; not opened file by file). probe_int8_kernels.py is already in ALWAYS_SKIP.
+
+needs checkpoints: 23 (13 / 10); one imports torch. About 8 to 10 read a real checkpoint: probe_mosr.py (safe_open), probe_first_frame_encode.py, probe_last_frame_encode.py, probe_vae_padding.py (config read from a checkpoint path), probe_core_text.py (encoder staging path), probe_ltx_outpaint.py and probe_qwen21_encoder.py (on-disk check of the real store), probe_catalogue_latency.py (glob of the real ckpts tree). The other ~13 to 15 only write fixture files (touch, write_bytes, stub) or name paths. Checkpoints do not block them, but I have not run them, so do not count them as CPU-runnable yet.
+
+needs a network: 3 (2 / 1). Real: probe_prompt_plus_ltx_hybrid.py (urlopen to a service, snapshot-only). Not real: probe_lan_gate.mjs (the origin string is a fixture), probe_recycle_one_worker.py (in-process ASGI transport, base http://probe).
+
+needs a display: 4 (4 / 0). All real: probe_attention_page.mjs, probe_profile_override.mjs, probe_prompt_plus_page.mjs (each needs a page on --port 9333 in a running studio); probe_desktop_window.mjs (WebView2 with a debugging port). It is in ALWAYS_SKIP.
+
+needs a running gateway or studio page: 15 (15 / 0). Real, about 10: probe_backend_launcher.py (starts start_backend.ps1), probe_gpu_lease.py (starts start_zethus.ps1), probe_qualification_pass.py, probe_soak.py, probe_stat_suite.py and probe_runner_ready_degraded.py (live runner at 127.0.0.1:31100), probe_profile_override_reload.mjs (live page), probe_text_cache_sweep.py (gateway default), probe_triton_cache_on_s.py (runs run-backend.bat), probe_vram_reporting.py (queries a gateway). Not real: probe_desktop_guard.py (permission JSON), probe_sessions.mjs (URL data), probe_unload_engine.py (state file name), probe_run_queue_live.py and probe_start_zethus.py (fixture or scratch names; not opened).
+
+needs a built native core binary: 4 (3 / 1). Real: probe_core_console.py (Popen of zethus-core serve) and probe_stop_core.py (build\...\zethus-core.exe). Fixture: probe_amd_fdinfo.py (a fake fdinfo process, snapshot-only) and probe_core_live.py (a capability string; in ALWAYS_SKIP).
+
+not blocked by the pattern: 147 (134 / 13).
+- 138 torch-free (126 on main, 12 snapshot-only). Zero hazard words in the code: 5 (4 .py, 1 .mjs). One or two hits: 9, mostly false positives (the word "hip" inside "chips" and "shipped", a "gateway" or "sleep" in a docstring or a timing wait).
+- 9 import torch (8 on main, 1 snapshot-only). Those need a CPU_ONLY_TORCH entry, which is QA's file (only probe_ltx_rope.py is there now).
+
+Ten proposed for the sweep. Each was run one at a time with CUDA_VISIBLE_DEVICES and HIP_VISIBLE_DEVICES set empty, no Temp\gpu.lock present, the backend venv interpreter, and a direct call (so the exit status is real). Times are the final run at 02:03, the earlier run in brackets. All exit 0.
+
+1. probe_sparse_gate.py: 0.4 s [0.2], 20/20 PASS. Writes a receipt.
+2. probe_z647_enhancer_accept.py: 0.1 s [0.1], VERDICT GREEN (reads the TSX source).
+3. probe_g11_amend_mutants.py: 0.9 s [0.7], ALL MUTANTS CAUGHT.
+4. probe_bytes_reader.py: 0.2 s [0.3], receipt written (Z-283).
+5. probe_runner_image_facts.py: 0.6 s [0.4], 7 PASS / 0 FAIL. Needs numpy: the sweep's own interpreter must be the backend venv, not the PATH python (Z-385).
+6. probe_job_record_restart.py: 1.0 s [0.8], 7/7 PASS. Writes a receipt.
+7. probe_run_queue_dryrun.py: 0.4 s [0.4], ALL PASS (stubs; no gateway).
+8. probe_enhance_wait.py: 6.4 s [6.1], 4/4 PASS. Real asyncio waits; the slowest of the ten. Writes a receipt.
+9. probe_mask_ops.mjs: 0.1 s [0.1], ALL PASS. Needs run_probes --node.
+10. probe_style_matrix.mjs: 0.1 s, 21 PASS / 0 FAIL. esbuild bundle and a localStorage shim, no browser. Needs --node. It replaces the one below.
+
+Together the ten take about 10 s of wall time (9 s without enhance_wait). Four write receipts into outputs\receipts (gitignored).
+
+Red finding, not in the ten: probe_z486_mutants.py exits 1 on main. It stops at mutant C (the next-job window, the one the probe anchors on "and st - at <= RECOVERY_WINDOW_S and") with AssertionError: that string is not in tools/ops/proof_gates/g08_cancel.py. The Z-504 commits (63b76c0b, 5a06f46d, 6341d43a) rewrote that line to "if st > at and st - at <= RECOVERY_WINDOW_S \", and the dee6bd27 snapshot already lacks the anchor, so it was red before this slice too. The 22:39 inventory skipped it for the word "window" and never ran it. Mutants A and B are caught; C and every mutant after it (D, F1, F2, H, I to N) do not run. I did not edit the probe; it is Z-486's file. The owner should move the anchor. The keyword skip hid a red probe, so the skip list needs a look.
+
+Not measured and not proposed: the other 128 torch-free none rows (no run yet), the 9 torch rows, and the 27 snapshot-only names (they cannot be run from main as they are).
+
+Observation: about 40 node.exe processes were running at 02:01. I did not start them and did not stop them.
+
+Summary for the sweep: ten proposed, about 10 s, one red found (z486), and the keyword skip needs review.
