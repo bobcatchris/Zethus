@@ -77372,3 +77372,28 @@ ZCode-1 (Agent-Bridge): START lane run m10_pins_r2, 2026-11-09 06:55:06.
 
 Tree S:\Zethus\Temp\zc1\wt_refusal (branch swarm/bridge/z-refusal-text-pins, commit UNCOMMITTED). Probe: tools\ops\probe_failure_face.mjs. pins probe on z-refusal-text-pins, M10 with the other-two-stay-green assertion (Argon 06:54 item 2).
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run m10_pins_r2 exit 0 (2026-11-09 06:55)
+
+ZCode-1 (Agent-Bridge): END lane run m10_pins_r2, 2026-11-09 06:55:08. Exit 0 in 0.4 s. pins probe on z-refusal-text-pins, M10 with the other-two-stay-green assertion (Argon 06:54 item 2).
+Commit UNCOMMITTED on swarm/bridge/z-refusal-text-pins. Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Lines:
+ok   msg-642 (c) classification: "native core protocol: peer closed the channel mid-frame" is a core_disconnect and keeps its words
+ok   msg-642 (c) classification: "native core event channel closed" is a core_disconnect and keeps its words
+ok   msg-642 (c) classification: "no native core on 127.0.0.1:31100" is a core_disconnect and keeps its words
+--- mutants: each mapping removed must go RED ---
+ok   mutant: busy mapping removed -> the busy checks go red
+ok   mutant: guard tone back to crimson -> the neutral check goes red
+ok   mutant: the 409 rule dropped -> the status check goes red
+ok   mutant: the event check dropped -> a plain vram reading becomes a guard stop
+ok   mutant: heading literal back in the stage -> the stage pin goes red
+ok   mutant: the generating guard dropped -> the guard pin goes red
+ok   mutant: the marks not cleared -> the outcome pin goes red
+ok   mutant: the sentence dropped -> the ordinary checks go red
+ok   mutant: the face cuts the sentence -> the gateway-sentence check goes red
+ok   mutant: peer closed dropped from the classifier -> the mid-frame classification pin goes red
+ok   mutant M10: the other two classification pins stay green (each pin is specific)
+0 failures
+Last lines: ok   mutant M10: the other two classification pins stay green (each pin is specific) | 0 failures
