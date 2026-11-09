@@ -142,7 +142,8 @@ def resolve_clip(p) -> Path:
 
 
 def judge_receipt(rec: dict, allow_staged_text: bool = False, expect_family: str | None = None, sidecar: list | None = None,
-                  clip_override: Path | None = None) -> dict:
+                  clip_override: Path | None = None, expect_transformer_file: str | None = None,
+                  expect_transformer_bytes: int | None = None) -> dict:
     res = rec.get("result") or {}
     req = rec.get("request") or {}
     vram = rec.get("vram") or {}
@@ -245,6 +246,20 @@ def judge_receipt(rec: dict, allow_staged_text: bool = False, expect_family: str
             bad.append(f"C5 result.family is absent: the receipt does not say which family the core ran, so {expect_family!r} cannot be confirmed (the request's model name is not evidence)")
         elif str(ran).lower() != expect_family.lower():
             bad.append(f"C5 result.family is {ran!r}, expected {expect_family!r} (request.model_id {req.get('model_id')!r} is what was asked, not what ran)")
+
+    # R3: the transformer file the core says it located (result.transformer_file / transformer_bytes, Z-687); the request's model name proves nothing
+    if expect_transformer_file:
+        tf = res.get("transformer_file")
+        if not tf:
+            bad.append(f"C5 result.transformer_file is absent: the receipt does not say which file the core loaded, so {expect_transformer_file!r} cannot be confirmed (the request's model name is not evidence)")
+        elif str(tf).lower() != expect_transformer_file.lower():
+            bad.append(f"C5 result.transformer_file is {tf!r}, expected {expect_transformer_file!r} (request.model_id {req.get('model_id')!r} is what was asked, not what loaded)")
+    if expect_transformer_bytes is not None:
+        tb = res.get("transformer_bytes")
+        if tb is None:
+            bad.append(f"C5 result.transformer_bytes is {'absent' if 'transformer_bytes' not in res else 'null (the size could not be read)'}, so {expect_transformer_bytes} cannot be confirmed")
+        elif isinstance(tb, bool) or not isinstance(tb, int) or tb != expect_transformer_bytes:
+            bad.append(f"C5 result.transformer_bytes is {tb!r}, expected {expect_transformer_bytes}")
 
     # C5 MEDIA
     clip = clip_override or resolve_clip(res.get("output_file"))
@@ -393,6 +408,25 @@ def selftest() -> int:
         check(judge_receipt(rec, expect_family="h3_fasth3_omni_w4a8")["verdict"] == "NATIVE PASS", "the family compares case-insensitively and exactly (not by substring)")
         rec = copy.deepcopy(good); rec["result"]["family"] = "h3_fasth3_omni_w4a8_extra"
         check(judge_receipt(rec, expect_family="h3_fasth3_omni_w4a8")["verdict"] == "NOT NATIVE", "a family that merely contains the expected name is refused (exact match)")
+        # R3: the transformer file the core located (Z-687), compared exactly; a receipt without it cannot satisfy the flag
+        W4 = "MiniMax-H3-FL2VA_int8_convrot.safetensors"
+        rec = copy.deepcopy(good); rec["result"].update(transformer_file=W4, transformer_bytes=1234567)
+        check(judge_receipt(rec, expect_transformer_file=W4, expect_transformer_bytes=1234567)["verdict"] == "NATIVE PASS", "the file and its size match (--expect-transformer-file, --expect-transformer-bytes)")
+        check(judge_receipt(rec, expect_transformer_file=W4.upper())["verdict"] == "NATIVE PASS", "the file name compares case-insensitively")
+        out = judge_receipt(rec, expect_transformer_file="MiniMax-H3-FL2VA_w4a8.safetensors")
+        check(out["verdict"] == "NOT NATIVE" and any(x.startswith("C5 result.transformer_file is") for x in out["reasons"]), "another file than the one expected is NOT NATIVE")
+        check(judge_receipt(rec, expect_transformer_file=W4[:-4])["verdict"] == "NOT NATIVE", "a file name that is a prefix of the real one is refused (exact match)")
+        rec2 = copy.deepcopy(good)
+        out = judge_receipt(rec2, expect_transformer_file=W4)
+        check(out["verdict"] == "NOT NATIVE" and any("transformer_file is absent" in x for x in out["reasons"]), "a receipt with no transformer_file cannot satisfy --expect-transformer-file")
+        out = judge_receipt(rec, expect_transformer_file=W4, expect_transformer_bytes=1)
+        check(out["verdict"] == "NOT NATIVE" and any("transformer_bytes is 1234567, expected 1" in x for x in out["reasons"]), "a size that differs is NOT NATIVE")
+        rec3 = copy.deepcopy(rec); rec3["result"]["transformer_bytes"] = None
+        out = judge_receipt(rec3, expect_transformer_file=W4, expect_transformer_bytes=1234567)
+        check(out["verdict"] == "NOT NATIVE" and any("null (the size could not be read)" in x for x in out["reasons"]), "a null size (unreadable) cannot satisfy --expect-transformer-bytes")
+        rec4 = copy.deepcopy(rec); rec4["result"]["transformer_bytes"] = True
+        check(judge_receipt(rec4, expect_transformer_file=W4, expect_transformer_bytes=1)["verdict"] == "NOT NATIVE", "a boolean is not a size")
+        check(judge_receipt(copy.deepcopy(good))["verdict"] == "NATIVE PASS", "without the flags nothing about the file is judged (R4 behaviour unchanged)")
         b = d / "blank.mp4"; _write_clip(b, blank=True)
         rec = copy.deepcopy(good); rec["result"]["output_file"] = str(b)
         out = judge_receipt(rec)
@@ -441,6 +475,8 @@ def main() -> int:
     ap.add_argument("--receipt")
     ap.add_argument("--allow-staged-text", action="store_true")
     ap.add_argument("--expect-family")
+    ap.add_argument("--expect-transformer-file")
+    ap.add_argument("--expect-transformer-bytes", type=int)
     ap.add_argument("--sidecar")
     ap.add_argument("--out")
     a = ap.parse_args()
@@ -458,7 +494,8 @@ def main() -> int:
         print(json.dumps({"verdict": "NOT JUDGED", "reasons": [f"the receipt cannot be read: {e}"]}, indent=1))
         return 2
     side = json.loads(Path(a.sidecar).read_text(encoding="utf-8")) if a.sidecar else None
-    out = judge_receipt(rec, allow_staged_text=a.allow_staged_text, expect_family=a.expect_family, sidecar=side)
+    out = judge_receipt(rec, allow_staged_text=a.allow_staged_text, expect_family=a.expect_family, sidecar=side,
+                        expect_transformer_file=a.expect_transformer_file, expect_transformer_bytes=a.expect_transformer_bytes)
     out["judge_sha256"] = sha_file(Path(__file__))
     out["receipt"] = str(rp)
     out["receipt_sha256"] = sha_file(rp)
