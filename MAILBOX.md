@@ -82381,3 +82381,20 @@ ZCode-1 (Agent-Bridge): START lane run z775_h_m5a, 2026-11-09 09:48:35.
 
 Tree S:\Zethus\Temp\zc1\wt_z775 (branch swarm/bridge/z775-core-exit-midjob, commit 3402e307). Probe: tools/ops/probe_core_exit_midjob.py. Z-775 hub leg: mutant M5a (no durable record): hard 5a red (ruling msg-650); CPU only.
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run z775_h_m5a exit 0 (2026-11-09 09:48)
+
+ZCode-1 (Agent-Bridge): END lane run z775_h_m5a, 2026-11-09 09:48:41. Exit 0 in 4.7 s. Z-775 hub leg: mutant M5a (no durable record): hard 5a red (ruling msg-650); CPU only.
+Commit 3402e307 on swarm/bridge/z775-core-exit-midjob. Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Lines:
+[PASS] 1 the core process's own return code is 3 (read from the handle, not from a log) - return code 3
+[PASS] 2 job_started reached the socket before the core died - socket events in order: ['job_started', 'job_failed']
+[PASS] 3 the job failed within a named deadline of 2 s (the failure came before the deadline, not by timing out) - failed at 0.30 s after the generate: 'native core protocol: peer closed the channel mid-frame'
+[FAIL] 5a the job record says failed and the durable record holds it - GET 200 status 'failed'; durable None
+[PASS] 6 no active job at the gateway, and no job left in flight at the client (pump stopped, nothing queued) - active job None; client pump alive False, queued 0
+[GAP OPEN] 4 the error the client raised names exit 3 (today: the closed channel) (row Z-775, expected red today) - raised: 'native core protocol: peer closed the channel mid-frame'
+[GAP OPEN] 5b the job record's error names exit 3 (today: the pump's words, no code) (row Z-775, expected red today) - record error: 'native core protocol: peer closed the channel mid-frame'
+4 of 5 hard checks PASS, mutant M5a red by name ['5a'], expected ['5a']: AS EXPECTED
+Last lines: [GAP OPEN] 5b the job record's error names exit 3 (today: the pump's words, no code) (row Z-775, expected red today) - record error: 'native core protocol: peer closed the channel mid-frame' | 4 of 5 hard checks PASS, mutant M5a red by name ['5a'], expected ['5a']: AS EXPECTED
