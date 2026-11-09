@@ -393,6 +393,7 @@ export function quantLabelOf(model: ModelInfo): string {
   if (q === "bf16") return "BF16";
   if (q.startsWith("fp8")) return "FP8";
   if (q.startsWith("int8")) return "INT8";
+  if (q.startsWith("w4a8")) return "W4A8";
   if (q.startsWith("nvfp4")) return "NVFP4-HQ";
   return model.quant;
 }

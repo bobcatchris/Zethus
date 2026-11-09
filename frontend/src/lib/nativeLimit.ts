@@ -3,13 +3,14 @@
 // The Length row's chips and box follow the family's RATING (clipLength.ts: what the model was trained for), and that is not what a
 // card can hold: a 16 GB card runs out of memory at a length that depends on the model, the clip's size, a LoRA and a last picture.
 // The gateway already works that out the way it routes a job (`/api/v1/limits`, the `native` block: `routing.native_clip_limit`), so
-// the hint is that answer in words and nothing else: it never changes a chip, never clamps the box and never refuses a run. A clip
-// longer than the answer still runs, on the older and slower route.
+// the hint is that answer in words: it never removes a chip, never clamps the box below the rating and never refuses a run. A clip
+// longer than the answer still runs, on the older and slower route. Where the answer is LONGER than the rating the row reaches it
+// (`nativeLimitSeconds` below, `extendEnvelope` in clipLength.ts): the 4-bit H3 checkpoints are rated 5 s and the engine takes 9 to 13 s.
 //
 // The answer is null (and the hint is absent) when no worker reports a card yet, the model renders a still, or the table has no entry
 // for this machine, and it carries no number when the route sets no limit: a number beside a size reads as a ceiling.
 import { boundedFetch, SMALL_READ_TIMEOUT_MS } from "@/lib/boundedFetch";
-import { formatSeconds } from "@/lib/clipLength";
+import { lengthLabel } from "@/lib/clipLength";
 
 export interface NativeLimit {
   /** The longest count of the model's grid the engine takes, or null when it takes none or the route sets no limit. */
@@ -68,6 +69,20 @@ export async function readNativeLimit(ask: NativeLimitAsk): Promise<NativeLimit 
   }
 }
 
+/**
+ * The longest clip the engine takes of this model at this size on this card, in seconds, when that is a real limit: the range the receipts qualify
+ * (`ceiling`) or this card's memory (`card`). No answer, a route that sets no limit (`none`: `max_frames` is then only where the search stopped),
+ * a route that takes no clip with these inputs (`adapters`) and a limit of no frames all give null, and the family's rating stands. It is the
+ * count the engine takes over the grid's rate, not the rounded `max_seconds`, so the longest chip names the very count the engine takes (M1-038,
+ * and owner msg-54: the Length row stopped at the rating, 5 s, where the engine takes 9 to 13 s of an H3 checkpoint).
+ */
+export function nativeLimitSeconds(limit: NativeLimit | null, fps: number): number | null {
+  if (limit === null || !Number.isFinite(fps) || fps <= 0) return null;
+  if (limit.limited_by !== "ceiling" && limit.limited_by !== "card") return null;
+  if (limit.max_frames === null || limit.max_frames <= 0) return null;
+  return limit.max_frames / fps;
+}
+
 function describeJob(ask: NativeLimitAsk): string {
   const parts = [`${Math.round(ask.width)} × ${Math.round(ask.height)}`];
   if (ask.loras > 0) parts.push(ask.loras === 1 ? "with a LoRA" : `with ${ask.loras} LoRAs`);
@@ -96,7 +111,7 @@ export function describeNativeLimit(limit: NativeLimit | null, ask: NativeLimitA
         ? "it is the longest clip checked so far"
         : "the next length is not taken";
   return (
-    `On this card the engine takes up to ${formatSeconds(limit.max_seconds)} (${limit.max_frames} frames) at ${job}: ${because}. ` +
+    `On this card the engine takes up to ${lengthLabel(limit.max_seconds)} s (${limit.max_frames} frames) at ${job}: ${because}. ` +
     "A longer clip still runs, on the older, slower route."
   );
 }

@@ -1046,7 +1046,69 @@ def _route_summary(family: str) -> dict:
                       "arch": "gfx1100" if "7900" in gpu_name else ("gfx1201" if "9070" in gpu_name else "")}
     except Exception:
         pass
-    return route_for(family, family, hardware=hw, core_capabilities=caps).as_dict()
+    return effective_route(route_for(family, family, hardware=hw, core_capabilities=caps).as_dict(), family, caps)
+
+
+# What the catalogue says about a route is what a job really leaves on the Python worker on the core that is connected now, not what the route table's
+# entry was written with. Every H3 and LTX entry was written as "hybrid" (the text encoder, and for H3 the two VAEs, stay on the worker) before the core carried
+# those stages; the dispatch drops each component whose stage the core takes (core_h3_text_wanted and the rest below), so a default family runs whole in the core
+# and its receipt says "native" - while the page, which read the entry, showed HYBRID on every model (owner msg-54, 2026-11-09). The decision a JOB gets
+# (route_for in dispatch_generate) is untouched: it still names the entry's components and the dispatch is what drops them. This reads the same rules.
+_HYBRID_PICTURE_ENCODE = "picture_encode"     # display only: the worker's own encode of a first or last picture, for an LTX family whose core has no picture stage
+
+
+def _hybrid_stage_label(component: str) -> str:
+    return f"{component} ({'post' if component in ('video_vae', 'audio_vae') else 'pre'}-stage)"
+
+
+def effective_route(summary: dict, family: str, core_capabilities: dict | None) -> dict:
+    """``summary`` (a route decision as a dict) as the catalogue should tell it: ``native`` when every part of a job of this family runs in the connected
+    core, ``hybrid`` with only what still stays on the worker, the entry's own words otherwise.
+
+    An H3 family: the text stage takes a job without a picture and the pictures stage one with a picture (which makes the text as well), so the text
+    encoder is off the worker only when both are taken; the decode stage takes the two VAEs. An LTX 2.5 family: the text stage takes the text encoder, and
+    a route that takes a first or last picture keeps that picture's encode on the worker unless the core's picture stage is taken. Each stage is asked
+    the rule the dispatch asks (default families, ``ZETHUS_*`` words, the core's advertised state), so the badge cannot say what a job will not do. With
+    no core connected, or on a route that is not hybrid, the summary comes back as it is."""
+    if summary.get("mode") != "hybrid" or not core_capabilities:
+        return summary
+    left = list(summary.get("hybrid_components") or [HYBRID_TEXT_ENCODER])
+    taken: list[str] = []
+    if family in H3_CORE_TEXT_FAMILIES:
+        text = core_h3_text_wanted(family, None, core_capabilities)
+        pictures = core_h3_pictures_wanted(family, {"image_path": "first_frame"}, core_capabilities)
+        if text and pictures:
+            left = [c for c in left if c != HYBRID_TEXT_ENCODER]
+            taken += ["the text", "the pictures"]
+        if core_h3_decode_wanted(family, None, core_capabilities):
+            left = [c for c in left if c not in ("video_vae", "audio_vae")]
+            taken.append("the clip decode")
+    elif family.startswith("ltx25"):
+        if core_text_wanted(family, tuple(left), core_capabilities):
+            left = [c for c in left if c != HYBRID_TEXT_ENCODER]
+            taken.append("the text")
+            from .ipc import routing
+            if summary.get("first_frame") or summary.get("last_frame"):
+                if routing.picture_encode_stage(core_capabilities)[0]:
+                    taken.append("the pictures")
+                else:
+                    left.append(_HYBRID_PICTURE_ENCODE)
+    if not taken or left == list(summary.get("hybrid_components") or [HYBRID_TEXT_ENCODER]):
+        return summary
+    reason = str(summary.get("reason") or "")
+    cut = reason.rfind(" (hybrid:")
+    if cut >= 0 and reason.endswith("on the Python worker)"):
+        reason = reason[:cut]
+    out = dict(summary)
+    if left:
+        out["hybrid_components"] = left
+        out["reason"] = f"{reason} (hybrid: {', '.join(_hybrid_stage_label(c) for c in left)} stays on the Python worker)"
+    else:
+        out["mode"] = "native"
+        out.pop("hybrid_components", None)
+        said = taken[0] if len(taken) == 1 else f"{', '.join(taken[:-1])} and {taken[-1]}"
+        out["reason"] = f"{reason} (native: the core runs {said} itself, so no part of a job stays on the Python worker)"
+    return out
 
 
 def feature_outcome(family: str, job: dict, gen: dict | None = None) -> dict:

@@ -246,6 +246,42 @@ check(
 check("the normaliser clamps nonsense instead of poisoning the request", lib.normalizeClipSeconds(-3) === lib.DEFAULT_CLIP_SECONDS && lib.normalizeClipSeconds(Number.NaN) === lib.DEFAULT_CLIP_SECONDS);
 check("and holds the 30 s ceiling of the widest envelope", lib.normalizeClipSeconds(999) === 60);
 
+console.log("\n== the envelope on this card: the length row reaches what the engine takes (owner msg-54) ==");
+// "Length says 5s for h3 models even with w4a8": the chips and the box stopped at the family's rating while the gateway's own rule (/api/v1/limits, the
+// route table read against the card) takes 9.4 s of the 4-bit FL2VA, 11.5 s of Eros on the 5070 Ti and 13 s on the 9070 XT. The limit is a number the deck
+// passes in (nativeLimitSeconds: max_frames over the grid's rate); past the rating it adds the usual lengths and the limit itself, and it never shortens a row.
+const at = (frames) => frames / 24;
+const rowsOf = (family, limitFrames) => lib.clipOptions(H3_CLIP, family, limitFrames === null ? null : at(limitFrames)).map((r) => r.frames);
+check("FL2VA W4A8 on the 5070 Ti (226 frames, 9.4 s): 1 / 2 / 3 / 5 / 7 s and the card's own 226", show(rowsOf("h3_fl2va_w4a8", 226)) === show([22, 56, 73, 124, 175, 226]), show(rowsOf("h3_fl2va_w4a8", 226)));
+check("Eros on the 5070 Ti (277 frames, 11.5 s): adds 7 s, 10 s and the card's own 277", show(rowsOf("h3_eros", 277)) === show([22, 56, 73, 124, 175, 243, 277]), show(rowsOf("h3_eros", 277)));
+check("Eros on the 9070 XT (311 frames, 13 s)", show(rowsOf("h3_eros", 311)) === show([22, 56, 73, 124, 175, 243, 311]), show(rowsOf("h3_eros", 311)));
+check("FL2VA W4A8 on the 9070 XT (243 frames, 10.1 s): no second chip a hair under the limit", show(rowsOf("h3_fl2va_w4a8", 243)) === show([22, 56, 73, 124, 175, 243]), show(rowsOf("h3_fl2va_w4a8", 243)));
+check("Ref2VA W4A8 reaches its 226 frames the same way", show(rowsOf("h3_ref2va_w4a8", 226)) === show([22, 56, 73, 124, 175, 226]));
+check("no answer: the rating stands, 22 / 56 / 73 / 124", show(rowsOf("h3_fl2va_w4a8", null)) === show([22, 56, 73, 124]) && show(lib.clipOptions(H3_CLIP, "h3_fl2va_w4a8").map((r) => r.frames)) === show([22, 56, 73, 124]));
+check("a limit under the rating (Eros at 1280x720: 107 frames, 4.5 s) changes nothing, not even by taking a chip away", show(rowsOf("h3_eros", 107)) === show([22, 56, 73, 124]));
+check("FastH3 W4A8 (rated 5 to 10 s) with a limit under its ceiling (192 frames, 8 s): its rows are untouched", show(rowsOf("h3_fasth3_omni_w4a8", 192)) === show([124, 175, 243]) && lib.lengthEnvelopeFor("h3_fasth3_omni_w4a8", at(192)) === lib.H3_FAST_ENVELOPE);
+check("LTX (rated 30 s) with a 20 s limit: untouched", lib.lengthEnvelopeFor("ltx25_distilled", 20.04) === lib.LTX_ENVELOPE);
+check("Wan 2.2 has no native limit and keeps its five rows", lib.clipOptions(WAN_CLIP, "wan22", null).length === 5);
+check("junk is no limit (NaN, Infinity, a string)", [Number.NaN, Number.POSITIVE_INFINITY, "9"].every((v) => lib.lengthEnvelopeFor("h3_eros", v) === lib.H3_ENVELOPE));
+const extended = lib.lengthEnvelopeFor("h3_eros", at(277));
+check("the envelope says it was extended, and still says the rating in words", extended.id === "h3" && extended.span === "up to 5 s" && Math.abs(extended.extendedTo - 11.5417) < 1e-9 && extended.maxSeconds === extended.extendedTo, show([extended.span, extended.extendedTo, extended.maxSeconds]));
+check("the base envelopes are not edited by an extension", lib.H3_ENVELOPE.maxSeconds === 5 && lib.H3_ENVELOPE.targets.length === 4 && lib.H3_ENVELOPE.extendedTo === undefined);
+for (const [family, frames] of [["h3_fl2va_w4a8", 226], ["h3_eros", 277], ["h3_eros", 311], ["h3_fl2va_w4a8", 243]]) {
+  const rows = lib.clipOptions(H3_CLIP, family, at(frames));
+  const top = rows[rows.length - 1];
+  check(`${family} at ${frames} frames: the longest chip IS the engine's count, on the lattice, and its stored duration gives it back`,
+    top.frames === frames && lib.isOnClipGrid(H3_CLIP, top.frames) && lib.framesForSeconds(H3_CLIP, top.preset) === frames
+      && rows.every((r) => lib.snapFrames(H3_CLIP, r.frames) === r.frames && (r.frames - 5) % 17 === 0)
+      && rows.every((r, i) => i === 0 || r.frames > rows[i - 1].frames), show(rows.map((r) => [r.frames, r.preset])));
+}
+check("the longest chip survives the composer's four-decimal store", lib.clipChoice(H3_CLIP, lib.normalizeClipSeconds(at(277)), "h3_eros", at(277)).frames === 277);
+check("a 10 s choice on Eros is 243 frames with the limit, and the 5 s ceiling (124) without it", lib.clipChoice(H3_CLIP, 10, "h3_eros", at(277)).frames === 243 && lib.clipChoice(H3_CLIP, 10, "h3_eros").frames === 124);
+check("the box: 12 s typed on Eros at 277 frames is held at the engine's 277", lib.typedChoice(H3_CLIP, "12", "h3_eros", at(277)).frames === 277 && lib.typedChoice(H3_CLIP, "12", "h3_eros").frames === 124);
+check("the box: 9 s typed on FL2VA W4A8 is 209 frames (9 s asked, 8.7 s run), inside the engine's 226", lib.typedChoice(H3_CLIP, "9", "h3_fl2va_w4a8", at(226)).frames === 209, String(lib.typedChoice(H3_CLIP, "9", "h3_fl2va_w4a8", at(226)).frames));
+const range = lib.lengthRange("h3_eros", at(277));
+check("the range the box shows is the rating's floor to the engine's ceiling", range.min === 1 && Math.abs(range.max - 11.5417) < 1e-9 && lib.lengthRange("h3_eros").max === 5, show(range));
+check("lengthLabel names a length in one decimal at most", lib.lengthLabel(5) === "5" && lib.lengthLabel(11.5417) === "11.5" && lib.lengthLabel(9.4167) === "9.4" && lib.lengthLabel(12.9583) === "13" && lib.lengthLabel(10.125) === "10.1");
+
 console.log("\n== the rack's two ends (Z-133 swap / clear) ==");
 const rack = lib.useRackStore;
 rack.getState().clear();
@@ -481,7 +517,11 @@ check(
   "the length row still writes the rack's count, so the two length rows cannot disagree",
   /setRackFrames\(option\.frames\)/.test(deckSrc)
 );
-check("the deck renders its lengths from the clip grid (clipOptions), not a hand-kept table", /clipOptions\(clip, family\)\.map/.test(deckSrc));
+check("the deck renders its lengths from the clip grid (clipOptions), not a hand-kept table", /clipOptions\(clip, family, limitSeconds\)\.map/.test(deckSrc));
+check("the deck wires the limit in: the envelope, the chips, the box and the three request paths all read limitSeconds",
+  /lengthEnvelopeFor\(family, limitSeconds\)/.test(deckSrc) && /limitSeconds=\{limitSeconds\}/.test(deckSrc) && /clipChoice\(clip, clipSeconds, family, limitSeconds\)/.test(deckSrc)
+    && /clipChoice\(runClip, clipSeconds, runModel\?\.engine_family \?\? null, runLimitSeconds\)/.test(deckSrc)
+    && /nativeLimit\.key === limitKey \? nativeLimitSeconds\(nativeLimit\.limit, clip\.fps\)/.test(deckSrc));
 check("no hardcoded 45-frame chip in the rack", !/["'`]45f["'`]/.test(rackSrc) && !/frames:\s*45\b/.test(rackSrc));
 check("the rack has a first-frame slot (image_start)", /setStart/.test(rackSrc) && /First frame/.test(rackSrc));
 check("the rack has a last-frame slot (image_end)", /setEnd/.test(rackSrc) && /Last frame/.test(rackSrc));

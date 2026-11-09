@@ -111,7 +111,7 @@ export interface ModelInfo {
   relative_path: string;
   /** Raw family key: first path segment under ckpts/ ("wan_2_2", "ltx_video", ...). */
   family: string;
-  /** Quantization tag: NVFP4-HQ | int8_convrot | Q6_K | Q8_0 | Q4_K_M | bf16. */
+  /** Quantization tag: NVFP4-HQ | W4A8 | int8_convrot | Q6_K | Q8_0 | Q4_K_M | bf16. */
   quant: string;
   size_gb: number;
   /** Render target: a still image model or a video model (null when the engine does not know it). */

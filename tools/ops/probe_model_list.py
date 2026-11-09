@@ -154,6 +154,29 @@ check(unknown["role"] == eb.ROLE_RAW and unknown["kind"] is None and unknown["ru
 check(all("role" in eb.describe_model(n, f) for n, f in (("x", "y"), ("wan2.2_image2video_14B_high", "wan_2_2"), ("a", "qwen_2_1"))),
       "the field is present on every shape describe_model returns, so the UI can tell it from an older gateway")
 
+# -- C2. the quant tag the page's precision badges read -----------------------------------------------
+# A W4A8 export is named `..._w4a8_mixed` and carries none of the older markers, so it used to fall through to the "bf16" default and the page lit
+# BF16 on a 4-bit model (owner msg-54, 2026-11-09). Every shipped H3 file name is checked, and the families' own files table names them.
+quant_names = {
+    "10Eros_Max_H3_FL2VA-NVFP4-HQ.safetensors": "NVFP4-HQ",
+    "minimax_h3_fl2va_pruned_w4a8_mixed.safetensors": "W4A8",
+    "minimax_h3_ref2va_pruned_w4a8_mixed.safetensors": "W4A8",
+    "FastH3-Omni-8-Step-V1-pruned_rank8_w4a8_mixed.safetensors": "W4A8",
+    "MiniMax-H3-FL2VA_int8_convrot.safetensors": "int8_convrot",
+    "minimax_h3_ref2va_pruned_int8_convrot.safetensors": "int8_convrot",
+    "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot.safetensors": "int8_convrot",
+    "ltx-2.5-22b-distilled_diffusion_model_int8_convrot.safetensors": "int8_convrot",
+    "wan2.2_image2video_14B_high_quanto_mbf16_int8.safetensors": "int8",
+    "ltx25_uncensored_v1.1-Q6_K.gguf": "Q6_K",
+    "some_model_fp8_e4m3.safetensors": "fp8",
+    "plain_model.safetensors": "bf16",
+}
+wrong_quant = {name: (gateway._quant_of(name), want) for name, want in quant_names.items() if gateway._quant_of(name) != want}
+check(not wrong_quant, "the quant tag names what the file really holds (W4A8 is not bf16)", str(wrong_quant))
+w4a8_families = [family for family, spec in eb.FAMILY_SPECS.items() if family.endswith("_w4a8")]
+check(len(w4a8_families) >= 3 and all(gateway._quant_of(main_file(eb.FAMILY_SPECS[family])) == "W4A8" for family in w4a8_families),
+      "every W4A8 family's own main file is tagged W4A8", ", ".join(w4a8_families))
+
 # -- D. the request -----------------------------------------------------------------------------------
 class FakeQueue:
     def __init__(self):

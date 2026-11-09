@@ -6,8 +6,10 @@
 //   node tools/ops/probe_native_limit.mjs
 //
 // The hint says what the engine takes of the selected model on this card, at the size the run will have, with the LoRAs and the last picture the
-// run names. It is a hint and nothing else: it never moves a chip, never clamps the box and never refuses a run, so the probe also pins that the
-// deck and the box do not read it.
+// run names. It is a hint: it never removes a chip, never clamps the box below the family's rating and never refuses a run, so the probe pins that the
+// box and the chips do not read the hint's own reader or sentence. One number of the answer does reach the row, and only upward: where the engine takes
+// a longer clip than the family is rated for, the deck passes `nativeLimitSeconds` (max_frames over the grid's rate) to the chips and the box
+// (owner msg-54, "Length says 5s for h3 models even with w4a8"; the contract of that number is pinned below and in probe_h3_rack.mjs).
 //
 // ZETHUS_PROBE_FRONTEND=<dir> points the probe at a copy of frontend/.
 import { createRequire } from "node:module";
@@ -49,7 +51,7 @@ await esbuild.build({
   logLevel: "silent",
 });
 const m = await import(pathToFileURL(out).href + `?t=${Date.now()}`);
-const { nativeLimitPath, parseNativeLimit, describeNativeLimit, readNativeLimit } = m;
+const { nativeLimitPath, parseNativeLimit, describeNativeLimit, readNativeLimit, nativeLimitSeconds } = m;
 
 let failures = 0;
 let passes = 0;
@@ -93,6 +95,10 @@ console.log("\n# the sentence");
     text.includes("card's memory") && text.includes("A longer clip still runs, on the older, slower route."), String(text));
   const ceiling = describeNativeLimit(parseNativeLimit({ native: { ...good, limited_by: "ceiling", max_frames: 175, max_seconds: 7.29 } }), ask);
   check("ceiling: it says the length is the longest checked so far", ceiling.includes("7.3 s") && ceiling.includes("175 frames") && ceiling.includes("longest clip checked so far"), String(ceiling));
+  const eros = describeNativeLimit(parseNativeLimit({ native: { ...good, limited_by: "ceiling", max_frames: 277, max_seconds: 11.54 } }), ask);
+  check("a length past ten seconds keeps its decimal, as its chip names it (11.5 s, not 12 s), and a whole length has no .0",
+    eros.includes("up to 11.5 s (277 frames)") && !eros.includes("12 s")
+      && describeNativeLimit(parseNativeLimit({ native: { ...good, limited_by: "ceiling", max_frames: 192, max_seconds: 8.0 } }), ask).includes("up to 8 s (192 frames)"), String(eros));
   const lora = describeNativeLimit(parseNativeLimit({ native: good }), { ...ask, loras: 1 });
   check("a LoRA is named in the size part", lora.includes("832 × 480 with a LoRA"), lora);
   const loras = describeNativeLimit(parseNativeLimit({ native: good }), { ...ask, loras: 3, lastFrame: true });
@@ -104,6 +110,16 @@ console.log("\n# the sentence");
   const none = describeNativeLimit(parseNativeLimit({ native: { limited_by: "card", max_frames: null, max_seconds: null } }), ask);
   check("a card that takes no length says the clip runs on the older route", none.includes("takes no clip") && none.includes("older, slower route"), none);
   check("no answer, no sentence", describeNativeLimit(null, ask) === null);
+}
+
+console.log("\n# the longest clip in seconds (the one number that reaches the Length row)");
+{
+  const at = (limited_by, max_frames) => parseNativeLimit({ native: { limited_by, max_frames, max_seconds: max_frames === null ? null : Math.round((max_frames / 24) * 100) / 100 } });
+  check("a ceiling or a card limit gives the count over the rate, not the rounded seconds", Math.abs(nativeLimitSeconds(at("ceiling", 277), 24) - 277 / 24) < 1e-12 && Math.abs(nativeLimitSeconds(at("card", 226), 24) - 226 / 24) < 1e-12);
+  check("a route that sets no limit gives nothing (max_frames is only where the search stopped)", nativeLimitSeconds(at("none", 2000), 24) === null);
+  check("a route that takes no clip with these inputs gives nothing", nativeLimitSeconds(at("adapters", null), 24) === null);
+  check("no answer, no frames, a rate that is not a rate: nothing", nativeLimitSeconds(null, 24) === null && nativeLimitSeconds(at("ceiling", null), 24) === null
+    && nativeLimitSeconds(at("ceiling", 0), 24) === null && nativeLimitSeconds(at("ceiling", 226), 0) === null && nativeLimitSeconds(at("ceiling", 226), Number.NaN) === null);
 }
 
 console.log("\n# the read never throws");
@@ -136,7 +152,10 @@ console.log("\n# the deck shows it and nothing reads it back");
     /loras: loraStack\.length, lastFrame: Boolean\(rackEnd\)/.test(deck));
   check("an answer for another model or size is not shown (the key names all of it)",
     /nativeLimit\.key === limitKey/.test(deck));
-  check("the box and the chips do not read the hint", !/nativeLimit/.test(box) && !/nativeLimit/.test(clip));
+  check("the box and the chips do not read the hint: no reader, no sentence, no import of the module",
+    !/readNativeLimit|describeNativeLimit|from "@\/lib\/nativeLimit"/.test(box) && !/readNativeLimit|describeNativeLimit|from "@\/lib\/nativeLimit"/.test(clip));
+  check("the one number that reaches the row is the engine's own count over the grid's rate, only for the answer of this model and size",
+    /nativeLimit\.key === limitKey \? nativeLimitSeconds\(nativeLimit\.limit, clip\.fps\)/.test(deck) && /clipOptions\(clip, family, limitSeconds\)/.test(deck));
   const main = readSrc(path.join("backend", "app", "main.py"));
   check("the gateway answers with a native block", /answer\["native"\] = _native_limit\(/.test(main));
 }

@@ -63,6 +63,9 @@ _AUX_MARKERS = ("vae", "wav2vec", "upscale", "align", "clip", "tokenizer", "embe
 # checkpoints as BF16 that are not (Wan 2.2 and LTX 2.3 int8, Sulphur fp8) - Z-035.
 _QUANT_PATTERNS = (
     ("NVFP4-HQ", ("nvfp4",)),
+    # 4-bit weights with 8-bit activations: the H3 exports are named `..._w4a8_mixed` and carry none of the markers below, so they fell through
+    # to the "bf16" default and the page lit BF16 on a 4-bit model (owner msg-54, 2026-11-09)
+    ("W4A8", ("w4a8",)),
     ("int8_convrot", ("int8_convrot", "convrot")),
     ("fp8", ("fp8",)),
     ("int8", ("int8", "quanto")),      # quanto = int8 linears over bf16 norms/embeddings

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { lengthRange, typedChoice, type ClipOption } from "@/lib/clipLength";
+import { lengthLabel, lengthRange, typedChoice, type ClipOption } from "@/lib/clipLength";
 import type { ClipSpec } from "@/types/zethus";
 
 interface LengthBoxProps {
@@ -7,6 +7,8 @@ interface LengthBoxProps {
   family: string | null;
   /** The count the run will ask for now (what the chips and the deck's meta line already show). */
   frames: number;
+  /** The longest clip the engine takes of this model on this card, in seconds, when it is a real limit (the box then reaches it past the rating). */
+  limitSeconds?: number | null;
   onPick: (option: ClipOption) => void;
 }
 
@@ -18,14 +20,14 @@ interface LengthBoxProps {
  * became (a typed 7 on LTX comes back as 7.0, 169 frames is 7.04 s). Escape puts the old value back. Text that is not a number
  * also puts the old value back rather than guessing.
  */
-export function LengthBox({ clip, family, frames, onPick }: LengthBoxProps) {
-  const range = lengthRange(family);
+export function LengthBox({ clip, family, frames, limitSeconds = null, onPick }: LengthBoxProps) {
+  const range = lengthRange(family, limitSeconds);
   const current = (frames / clip.fps).toFixed(1);
   const [typed, setTyped] = useState<string | null>(null);
 
   const commit = () => {
     if (typed === null) return;
-    const option = typedChoice(clip, typed, family);
+    const option = typedChoice(clip, typed, family, limitSeconds);
     setTyped(null);
     if (option !== null) onPick(option);
   };
@@ -38,7 +40,7 @@ export function LengthBox({ clip, family, frames, onPick }: LengthBoxProps) {
         inputMode="decimal"
         className="field length-box-input"
         value={typed ?? current}
-        aria-label={`Clip length in seconds, ${range.min} to ${range.max}`}
+        aria-label={`Clip length in seconds, ${lengthLabel(range.min)} to ${lengthLabel(range.max)}`}
         onFocus={(event) => event.currentTarget.select()}
         onChange={(event) => setTyped(event.target.value)}
         onBlur={commit}
@@ -54,7 +56,7 @@ export function LengthBox({ clip, family, frames, onPick }: LengthBoxProps) {
         }}
       />
       <span className="deck-meta">
-        s ({range.min} to {range.max})
+        s ({lengthLabel(range.min)} to {lengthLabel(range.max)})
       </span>
     </label>
   );

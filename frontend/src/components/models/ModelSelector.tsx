@@ -46,7 +46,7 @@ const FAMILY_TAGLINES: Record<string, string> = {
 
 /**
  * Hardware execution tier shown on each row: the precision the checkpoint really runs in (Z-035), or its GGUF
- * quantization when the four precision badges do not name it.
+ * quantization when the five precision badges do not name it.
  */
 function tierLabelOf(quant: string): string {
   const precision = precisionOf(quant);

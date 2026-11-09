@@ -35,7 +35,8 @@ Verifies:
 12. Command-queue reader exit (Z-425): probe_cmdq_reader_exit.py ends stand-in workers by terminate, kill, a fast exit and a
     clean one, and requires that the next worker the real GatewayState.ensure_worker spawns reads a command, is re-sent
     unapplied settings, and that a claim held by the dead worker is failed (CPU only, no engine, no GPU).
-13. Hybrid pre-stage (Z-458): probe_hybrid_prestage.py checks hybrid pre-staging, memory eviction, and gateway routing.
+13. Hybrid pre-stage (Z-458): probe_hybrid_prestage.py checks hybrid pre-staging, memory eviction, and gateway routing;
+    probe_route_effective.py (owner msg-54) checks that the catalogue's route badge names what the core takes by default.
 14. Native suite (Z-454): native_suite.py runs when native/ diff is non-empty.
 15. Gateway failure and visibility pins (Z-463): probe_failure_modes.py and probe_enhance_stage_visibility.py pin gateway failure modes and stage visibility without mutants; self-test mutant turns red; probe_shared_accounting.py (Z-508) runs first.
 
@@ -630,25 +631,30 @@ def check_cmdq_reader_exit():
     return True
 
 def check_hybrid_prestage():
-    """Z-458: probe_hybrid_prestage.py checks hybrid pre-staging, memory eviction, and gateway routing."""
+    """Z-458: probe_hybrid_prestage.py checks hybrid pre-staging, memory eviction, and gateway routing.
+
+    Owner msg-54 (2026-11-09): probe_route_effective.py joins it - the catalogue's route badge read HYBRID for
+    families whose jobs run native, because the route table was written before the core took the text, the clip
+    decode and the pictures. It pins that the badge is the mode a job gets, and that a job's own routing is untouched."""
     print("\n--- [13/15] Hybrid Pre-stage (Z-458) ---")
-    probe = ROOT / "tools" / "ops" / "probe_hybrid_prestage.py"
-    if not probe.is_file():
-        log("probe_hybrid_prestage.py: probe file missing (a renamed probe is a failure, not a skip)", ok=False)
-        return False
-    try:
-        res = subprocess.run([sys.executable, str(probe)], cwd=str(ROOT),
-                             capture_output=True, text=True, timeout=60)
-    except subprocess.TimeoutExpired:
-        log("probe_hybrid_prestage.py: exceeded 60 s and was killed", ok=False)
-        return False
-    tail = [line for line in ((res.stdout or "") + (res.stderr or "")).splitlines() if line.strip()]
-    if res.returncode != 0:
-        log(f"probe_hybrid_prestage.py: exit {res.returncode}", ok=False)
-        for line in tail[-12:]:
-            print(f"       {line}")
-        return False
-    log(f"probe_hybrid_prestage.py: {tail[-1] if tail else 'exit 0'}")
+    for name in ("probe_hybrid_prestage.py", "probe_route_effective.py"):
+        probe = ROOT / "tools" / "ops" / name
+        if not probe.is_file():
+            log(f"{name}: probe file missing (a renamed probe is a failure, not a skip)", ok=False)
+            return False
+        try:
+            res = subprocess.run([sys.executable, str(probe)], cwd=str(ROOT),
+                                 capture_output=True, text=True, timeout=60)
+        except subprocess.TimeoutExpired:
+            log(f"{name}: exceeded 60 s and was killed", ok=False)
+            return False
+        tail = [line for line in ((res.stdout or "") + (res.stderr or "")).splitlines() if line.strip()]
+        if res.returncode != 0:
+            log(f"{name}: exit {res.returncode}", ok=False)
+            for line in tail[-12:]:
+                print(f"       {line}")
+            return False
+        log(f"{name}: {tail[-1] if tail else 'exit 0'}")
     return True
 
 

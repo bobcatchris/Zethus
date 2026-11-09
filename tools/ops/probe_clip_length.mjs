@@ -134,10 +134,10 @@ check("a stored duration outside the envelope lands on the nearest row",
   const deck = fs.readFileSync(path.join(root, "frontend", "src", "components", "inspector", "InspectorDeck.tsx"), "utf8");
   const box = fs.readFileSync(path.join(root, "frontend", "src", "components", "inspector", "LengthBox.tsx"), "utf8");
   check("the deck shows the Length box beside the chips and a pick sets the composer's seconds and the rack's frames, as a chip does",
-    /<LengthBox\s+clip=\{clip\}\s+family=\{family\}\s+frames=\{snappedFrames\}\s+onPick=\{\(option\) => \{\s+setClipSeconds\(option\.preset\);[\s\S]*?setRackFrames\(option\.frames\);/.test(deck));
+    /<LengthBox\s+clip=\{clip\}\s+family=\{family\}\s+frames=\{snappedFrames\}\s+limitSeconds=\{limitSeconds\}\s+onPick=\{\(option\) => \{\s+setClipSeconds\(option\.preset\);[\s\S]*?setRackFrames\(option\.frames\);/.test(deck));
   check("the box commits on Enter and on leaving it, Escape and non-numeric text put the old value back",
     /onBlur=\{commit\}/.test(box) && /event\.key === "Enter"/.test(box) && /event\.key === "Escape"/.test(box)
-      && /const option = typedChoice\(clip, typed, family\);\s+setTyped\(null\);\s+if \(option !== null\) onPick\(option\);/.test(box));
+      && /const option = typedChoice\(clip, typed, family, limitSeconds\);\s+setTyped\(null\);\s+if \(option !== null\) onPick\(option\);/.test(box));
 }
 check("below the minimum, zero and negative requests give the shortest clip",
   [1, 0, -9].every((r) => lib.snapFrames(wan, r) === wan.min_frames && lib.snapFrames(h3, r) === h3.min_frames));

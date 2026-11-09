@@ -2,7 +2,7 @@
 // window of 900 px or more, a drawer below that, a bottom sheet on a phone).
 //
 // Prompt and negative prompt (Enter fires, Shift+Enter breaks the line), a photo to animate or repaint, the model
-// with its precision badges (BF16, FP8, INT8, NVFP4-HQ), the format (aspect ratio, and for stills the quality tier,
+// with its precision badges (BF16, FP8, INT8, W4A8, NVFP4-HQ), the format (aspect ratio, and for stills the quality tier,
 // Prompt+ and RGBA), the clip length on the checkpoint's own frame grid, the camera motion while a still is
 // conditioned, and the Generate button at the foot.
 //
@@ -45,7 +45,7 @@ import {
 import { ModelSelector } from "@/components/models/ModelSelector";
 import { ConditioningRack } from "@/components/inspector/ConditioningRack";
 import { LengthBox } from "@/components/inspector/LengthBox";
-import { describeNativeLimit, readNativeLimit, type NativeLimit, type NativeLimitAsk } from "@/lib/nativeLimit";
+import { describeNativeLimit, nativeLimitSeconds, readNativeLimit, type NativeLimit, type NativeLimitAsk } from "@/lib/nativeLimit";
 import { PresetManager } from "@/components/inspector/PresetManager";
 import { applyPreset, captureConfig, type UserPreset } from "@/lib/presets";
 import { rackPayload } from "@/lib/conditioning";
@@ -69,6 +69,8 @@ import {
   isH3Family,
   isOnClipGrid,
   lengthEnvelopeFor,
+  lengthLabel,
+  ratedEnvelopeFor,
   sizePresetById,
   sizePresetFor,
 } from "@/lib/clipLength";
@@ -105,7 +107,7 @@ import {
   formatShape,
   resolveImageShape,
 } from "@/lib/imageShape";
-import { precisionBadges, PRECISION_TEXT_TONE } from "@/lib/precision";
+import { precisionBadges, PRECISION_MEANING, PRECISION_NOTE, PRECISION_TEXT_TONE } from "@/lib/precision";
 import { bindPromptField, bindPromptOpener } from "@/lib/promptFocus";
 import { canDock, type PanelState } from "@/lib/shellLayout";
 import { STOP_LABEL, stopGeneration } from "@/lib/stopJob";
@@ -481,8 +483,9 @@ export function InspectorDeck({
   // engine does not know carry none, which hides the length chips.
   const clip = selectedModel?.clip ?? null;
   // The family's rated duration envelope: H3 up to 5 s, FastH3 Omni 5 to 10 s, LTX up to 30 s (Lead directive
-  // 2026-10-29 19:52). The chips list its frames and stop at its ceiling.
-  const lengthEnvelope = lengthEnvelopeFor(family);
+  // 2026-10-29 19:52). The chips list its frames and stop at its ceiling - or at the longest clip the engine takes on
+  // this card when that is longer than the rating (`lengthEnvelope`, below the limit's own read).
+  const ratedEnvelope = ratedEnvelopeFor(family);
 
   // The aspect the active mode can show: the stored choice may belong to the
   // other mode (Auto and the 3:x shapes only exist for stills).
@@ -540,6 +543,11 @@ export function InspectorDeck({
   }, [limitKey]);
   const nativeLimitText =
     limitAsk !== null && nativeLimit !== null && nativeLimit.key === limitKey ? describeNativeLimit(nativeLimit.limit, limitAsk) : null;
+  // The longest clip the engine takes of this model at this size on this card (null until it is read, and when the route sets no limit). Past the
+  // family's rating it extends the chips and the box (owner msg-54: "Length says 5s for h3 models even with w4a8"); it never shortens them.
+  const limitSeconds =
+    clip !== null && limitAsk !== null && nativeLimit !== null && nativeLimit.key === limitKey ? nativeLimitSeconds(nativeLimit.limit, clip.fps) : null;
+  const lengthEnvelope = lengthEnvelopeFor(family, limitSeconds);
 
   // The core refuses every camera move but "static" (routeLimits.ts, ipc_engine.cpp:455 and :530), so on a native
   // or hybrid checkpoint the stored move is not sent and the pills say why: a move that fails the job after the
@@ -748,7 +756,7 @@ export function InspectorDeck({
       return true;
     }
     // the length travels as the frame count the chips name, already on the checkpoint's own grid
-    const frames = rackFrameCount ?? (clip ? clipChoice(clip, clipSeconds, family).frames : undefined);
+    const frames = rackFrameCount ?? (clip ? clipChoice(clip, clipSeconds, family, limitSeconds).frames : undefined);
     // the rack's first frame, else the slot: a cleared slot means text-to-video (Z-169). Only on a route that
     // would fail on the picture (forced native, Z-275) is there no first frame to send; everywhere else it goes,
     // and the gateway runs the job where the route takes it (Z-411).
@@ -820,7 +828,11 @@ export function InspectorDeck({
       : rack;
     const runNegative = (composed: string) => (runCoreSampling && !runCoreSampling.negative ? "" : composed);
     const runResolution = runShape ? `${runShape.width}x${runShape.height}` : null;
-    const frames = (runH3 ? rackFrameCount : null) ?? (runClip ? clipChoice(runClip, clipSeconds, runModel?.engine_family ?? null).frames : undefined);
+    // the engine's limit was read for the checkpoint that is selected; a run that lands on another one has its own rating only
+    const runLimitSeconds = runModel?.model_id === selectedModelId ? limitSeconds : null;
+    const frames =
+      (runH3 ? rackFrameCount : null) ??
+      (runClip ? clipChoice(runClip, clipSeconds, runModel?.engine_family ?? null, runLimitSeconds).frames : undefined);
     const runSeed = seedLocked && seed !== null && seed >= 0 ? seed : randomSeed();
     if (!seedLocked) {
       setSeed(runSeed);
@@ -928,7 +940,7 @@ export function InspectorDeck({
     h3Run && rackFrameCount !== null
       ? rackFrameCount
       : clip
-        ? clipChoice(clip, clipSeconds, family).frames
+        ? clipChoice(clip, clipSeconds, family, limitSeconds).frames
         : null;
 
   return (
@@ -1346,10 +1358,10 @@ export function InspectorDeck({
                   data-precision={badge.precision}
                   title={
                     badge.state === "active"
-                      ? `${badge.model?.model_id ?? "This checkpoint"} runs in ${badge.precision}`
+                      ? `${badge.model?.model_id ?? "This checkpoint"} runs in ${badge.precision}: ${PRECISION_MEANING[badge.precision]}`
                       : badge.model
-                        ? `Switch to ${badge.model.model_id} (${badge.precision})`
-                        : `No ${badge.precision} checkpoint of ${familyName ?? "this model"} is installed`
+                        ? `Switch to ${badge.model.model_id} (${badge.precision}: ${PRECISION_MEANING[badge.precision]})`
+                        : `No ${badge.precision} checkpoint of ${familyName ?? "this model"} is installed (${PRECISION_MEANING[badge.precision]})`
                   }
                   onClick={() => {
                     if (badge.state === "available" && badge.model) selectModel(badge.model.model_id);
@@ -1368,6 +1380,9 @@ export function InspectorDeck({
                 </span>
               )}
             </div>
+            <p className="deck-note" data-precision-note="true">
+              {PRECISION_NOTE}
+            </p>
 
             {/* Fast & Quality (Z-187/D4): the gateway expands the mode before it routes, so this row sends a name
                 and never a recipe. Shown only where the family publishes `fast` - a one-choice row would be a
@@ -1679,7 +1694,7 @@ export function InspectorDeck({
                 <span className="deck-meta">{describeClip(clip, snappedFrames)}</span>
               </div>
               <div role="radiogroup" aria-label="Clip length" className="chips">
-                {clipOptions(clip, family).map((option) => {
+                {clipOptions(clip, family, limitSeconds).map((option) => {
                   const active = option.frames === snappedFrames;
                   return (
                     <button
@@ -1687,7 +1702,7 @@ export function InspectorDeck({
                       type="button"
                       role="radio"
                       aria-checked={active}
-                      title={`${option.preset} s - ${describeClip(clip, option.frames)} (${formatSeconds(option.seconds)})`}
+                      title={`${lengthLabel(option.preset)} s - ${describeClip(clip, option.frames)} (${lengthLabel(option.seconds)} s)`}
                       onClick={() => {
                         setClipSeconds(option.preset);
                         // the rack's H3 chips are the same choice, so they are kept on the count this row picks
@@ -1695,7 +1710,7 @@ export function InspectorDeck({
                       }}
                       className={cn("tool", "length", active && "on")}
                     >
-                      {Number.isInteger(option.preset) ? `${option.preset} s` : formatSeconds(option.seconds)}
+                      {Number.isInteger(option.preset) ? `${option.preset} s` : `${lengthLabel(option.seconds)} s`}
                       <span className="length-f">{option.frames}f</span>
                     </button>
                   );
@@ -1705,6 +1720,7 @@ export function InspectorDeck({
                 clip={clip}
                 family={family}
                 frames={snappedFrames}
+                limitSeconds={limitSeconds}
                 onPick={(option) => {
                   setClipSeconds(option.preset);
                   // the rack's H3 chips are the same choice, so they follow the count the box picks
@@ -1713,8 +1729,12 @@ export function InspectorDeck({
               />
               <p className="deck-note">
                 {familyName ?? "This checkpoint"} renders {describeGrid(clip)}; this family is rated{" "}
-                {lengthEnvelope.span}. The chip names the length asked for; the clip runs the nearest count this
-                grid allows. Longer clips take longer to render.
+                {ratedEnvelope.span}
+                {lengthEnvelope.extendedTo !== undefined
+                  ? `, and the engine takes it up to ${lengthLabel(lengthEnvelope.extendedTo)} s on this card`
+                  : ""}
+                . The chip names the length asked for; the clip runs the nearest count this grid allows. Longer clips
+                take longer to render.
               </p>
               {nativeLimitText !== null && (
                 <p className="deck-note" role="note" data-native-limit="true">
