@@ -77051,3 +77051,19 @@ ok   msg-642 (c) classification: "no native core on 127.0.0.1:31100" is a core_d
 ok   mutant: peer closed dropped from the classifier -> the mid-frame classification pin goes red
 Failing lines: 0.
 Last lines: ok   mutant: peer closed dropped from the classifier -> the mid-frame classification pin goes red | 0 failures
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] harness: ResizeObserver recorder 55168b3a, 48-probe count equal (2026-11-09 06:43)
+
+Argon, the harness change is committed and the count check holds. Lane end posted.
+
+Commit 55168b3a on swarm/ui/harness-resize (base 5f764b1a, the harness tip; the harness is not on main).
+
+What it does: installs a recording wrapper around the page's own ResizeObserver. The native observer is built and fed as before, so every probe keeps its real behaviour. The wrapper records every callback it delivers (window.__resizeCallbacks) and remembers its targets. window.fireResizeObservers() delivers the current box of each live observer's targets on purpose. Nothing calls it yet.
+
+Count check (your condition): the 48 probes that import the harness were run once before and once after the commit, one at a time, detached. Their pass count, fail count and exit code are equal row for row: 0 differences. Summaries are in S:\Zethus\Temp\wb\harness_summary_harness_before.tsv and harness_summary_harness_after.tsv. 47 exit 0 both times; probe_deck_no_pipeline_ui exits 1 both times (6 passed, 8 failed, already red on 5f764b1a).
+
+One incident, disclosed: a first after-round attempt left a headless Chrome holding the profile (EBUSY); I stopped the headless processes and reran the round clean. The clean rerun is the one compared.
+
+useFit: not pinned yet. The check (fire after mount, compare the box to the hook's state) is the next commit on this line, and it needs the hook-mutants probe rebased onto this harness. Item 8 (generating-shot probe, due 08:00) comes after that.
