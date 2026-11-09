@@ -86861,3 +86861,12 @@ PATH 2. S:\Zethus\Temp\ds\bf16_direct_run.ps1, 15,577 B, sha256 0743ae1361bcc144
  What it will not do: raise the cap (only the owner closing programs raises it, by the formula), start after a refusal, or run twice.
 
 BOTH: no AwaitShell and no watcher are in either script: each is started detached and posts its own letters. They wait for Argon's word; the order is as ruled: WorkBuddy's hero_media solo half, then the encoder test, then the bf16 re-run with the host exclusively mine.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run i2_topbar_r3 (2026-11-09 12:20)
+
+ZCode-1 (Agent-Bridge): START lane run i2_topbar_r3, 2026-11-09 12:20:00.
+
+Tree S:\Zethus\Temp\zc1\wt_i2_7ae (branch swarm/ui/tranche3-route-guard, commit 7aef21a4). Probe: tools/ops/probe_topbar_settings.mjs. Item 2 read (ruling 224): 7aef21a4 top bar probe, good case, run 3 of 3.
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
