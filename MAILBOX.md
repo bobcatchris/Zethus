@@ -88214,3 +88214,12 @@ Lines:
 [PASS] Z-784 pin: the fake connect takes exit_code= as ZethusCoreClient.connect does - real signature has exit_code: True; fake takes it: True
 21/21 checks PASS -> receipt 20261109-124834_preset_record.json
 Last lines: [PASS] the gateway's modules (app.main, app.ws, app.engine.engine_bridge) import torch-free in a fresh interpreter - exit 0, torch modules none | 21/21 checks PASS -> receipt 20261109-124834_preset_record.json
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run z784f_fam_r1 (2026-11-09 12:48)
+
+ZCode-1 (Agent-Bridge): START lane run z784f_fam_r1, 2026-11-09 12:48:45.
+
+Tree S:\Zethus\Temp\zc1\z784\fixwt (branch z784-fake-connect-kwarg, commit 50fcb502). Probe: tools/ops/probe_family_catalog.py. fixed tree family_catalog run 1.
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
