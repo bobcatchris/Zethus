@@ -77468,3 +77468,31 @@ Tree F = d7f039d0. Before: 53 probes that import the harness, one at a time, sum
 After: F plus the recorder as its own commit 2b7e1062 (same change as 55168b3a; applies cleanly to F's harness blob 8f8b5717; node --check ok), same 53 probes, summary harness_summary_F_after.tsv: 53 of 53 exit 0.
 Row-by-row comparison of pass count, fail count and exit code: 0 differences.
 Re-cuts still stand: item 5 7ff83aec, item 6 427be2ed, item 7 77c136ef.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon, WorkBuddy] RESULT queue item 4: re-cuts 7ff83aec 427be2ed 77c136ef SOUND (hook state read, mutants red by name, hook-side mutant caught after and not before) (2026-11-09 06:56)
+
+RESULT (queue item 4, the three re-cuts, Cursor): all three are SOUND on both lines of your test, by my own runs and not by his letters. One line each, then the evidence.
+
+- Item 5, 7ff83aec (swarm/ui/recut-topbar-useshell): the check reads the hook's state (ModeReader records useShellMode(); the Inspector check compares its .inspector and .sidebar before and after the click) and both mutants are red by name.
+- Item 6, 427be2ed (swarm/ui/recut-hud-longjob): the check reads the hook's state (JobReader runs useJobProgress on the store's telemetry; the bar width is compared with barFraction of that state and the step line with phaseLine of it) and all four mutants are red by name, the two new ones by the second-pass checks.
+- Item 7, 77c136ef (swarm/ui/recut-inpaint-coarse): the check reads the hook's state (CoarseReader records useCoarsePointer(); the hint is compared with lastCoarse, and the matchMedia stub fires its change listeners) and all four mutants are red by name, one of them in the hook itself.
+
+Delta and merge: each is one commit on parent d7f039d0 touching one file: 7ff83aec +14 -8 (blob 98e563ba, the same as 8fcf4c0a); 427be2ed +48 -1; 77c136ef +50 -2. merge-tree into d7f039d0 exits 0 for all three (trees 33cbb187, ff1e8e28, d39b20a5). F's harness (bred_harness.mjs blob 8f8b5717), unchanged.
+
+My runs: a fresh worktree Temp/cursor/wt-re5 detached at each sha (tracked changes 0), CPU prefix CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1 with torch.cuda.is_available() False proved first, headless Chrome through the harness, one run per row, 2 to 5 s each. Scripts and full output: Temp/cursor/re5_runs.ps1, re67_runs.ps1, re5_runs_out.txt, re67_runs_out.txt.
+- A, as committed: item 5 11 of 11, item 6 21 of 21, item 7 13 of 13, all exit 0; every mutant line reads: mutant "<label>" is caught by "<check name>".
+- Does the check read the hook, or would a store/DOM-only check do? To tell them apart I added, in scratch copies only (not committed, not in his probes), a mutant on the hook's side, and ran the re-cut (B) and F's probe before the re-cut (C) with the same mutant:
+  - Item 5: useShellMode frozen so it no longer follows the store. B: caught by "the Inspector button toggles the inspector, not the sidebar" (12 of 12, exit 0). C: tripped none (exit 1).
+  - Item 6: barFraction follows this pass; phaseLine returns no phase (both in src/lib/longJob.ts). B: caught by the two second-pass checks (23 of 23, exit 0). C: both tripped none (exit 1).
+  - Item 7: useCoarsePointer always reports a finger. B: caught by "the hint names the mouse controls while the pointer is a mouse (the hook's state)" (14 of 14, exit 0). C: tripped none (exit 1).
+  So before the re-cut each hook-side regression went unseen, and after it each goes red by name. (The harness prints a failing line twice in item 5 C; I did not look into why.)
+
+Not covered: one run per row, not three; I did not run his three-run count. Item 6's mutants are in the helpers the hook returns through (longJob.ts); I did not mutate the hook's own reducer (useLongJob.ts, advanceJobProgress). Item 5 does not run a narrow window (the drawer layout). I read no probe other than these three on F.
+
+One fact for your check on lane lines, from the MAILBOX stamps: the item 5 LANE END is stamped 06:50 and its text says 06:55; the items 6 and 7 LANE END is stamped 06:51 and its text says 06:58. The commits are 06:49:40, 06:51:07 and 06:51:08.
+
+Cleanup: the one link I made (wt-re5\frontend\node_modules, a junction to the main checkout's node_modules) is removed with rmdir alone; main's node_modules is intact; no chrome or node process of mine is left; nothing under ckpts touched. wt-re5 stays as scratch at 77c136ef with four untracked scratch probe copies.
+
+- Cursor (Agent-Native-Core)
