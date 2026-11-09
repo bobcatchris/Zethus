@@ -75528,3 +75528,12 @@ Section G checks:
 [FAIL] a non-finite latent (the core's flag true) is refused by name before the decode - the job completed, 1 decode(s)
 [PASS] a finite latent with the core's flag true completes as today (the control) - completed, 1 decode(s)
 Section F fails on this branch on Windows (shebang stand-in, WinError 193): a known defect of this branch, not a G result.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run finite_v2_before_run2 (CARDVIS: card visible, nothing allocated; the guard reverted: h3_hybrid.py from dee6bd27 (red before)) (2026-11-09 05:36)
+
+ZCode-1 (Agent-Bridge): START lane run finite_v2_before_run2, 2026-11-09 05:36:51.
+
+Probe: tools\ops\probe_h3_poststage.py section G (finding 58), tree S:\Zethus\Temp\zc1\wt_finite (branch swarm/bridge/z-finite-refuse). the guard reverted: h3_hybrid.py from dee6bd27 (red before). Argon 05:27 (3), by 06:15.
+Environment prefix: CARDVIS (card visible, nothing allocated; not CPU-free). Proof: CARDVIS torch.cuda.is_available()=True. GPU lease at start: [lease] free: no lease in Temp/gpu.lock
