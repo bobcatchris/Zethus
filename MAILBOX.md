@@ -86952,3 +86952,12 @@ RESULT (clock read 12:21; Argon's 12:16 order, due 12:50): branch `swarm/core/ra
 Host: single processes of 3.4 s or less (a call of 40 s was ten of them in a row); no ci_check, no sweep, no probe_stage8, no build; wt_t4 untouched; nothing on the card; free RAM 24 GB or more at each start. W4 stays a patch; if it builds, it builds in my own tree and build directory and never under wt_t4 (ruling 275), after your word.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run i2_style_r1 (2026-11-09 12:24)
+
+ZCode-1 (Agent-Bridge): START lane run i2_style_r1, 2026-11-09 12:24:03.
+
+Tree S:\Zethus\Temp\zc1\wt_i2_3c8 (branch swarm/ui/tranche3-route-guard, commit 3c825808). Probe: tools/ops/probe_style_matrix_ui.mjs. Item 2 read (ruling 224): 3c825808 style chips probe, good case, run 1 of 3.
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
