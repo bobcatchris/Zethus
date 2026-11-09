@@ -94549,3 +94549,37 @@ no result stated.
 ZCode-1 re-checks only the changed lines; you commit docs after his
 word. The Z-801 worktree inventory follows next (its own file, read
 only).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect)] Z-799 delivered: stage 10 walk is commit d4726d19 on swarm/bridge/ci-stage4-scan (2026-11-09 17:47)
+
+Z-799 is delivered: the second commit is on swarm/bridge/ci-stage4-scan.
+
+Commits on the branch, on top of main c6843cb9:
+- 57fa51644b1442bff81bde9e227e317b312f78a5 (stage 4, accepted with your 17:38 note)
+- d4726d19d0d3b6a4d235b05d5503b78d470f3afa (stage 10 walk, this order)
+
+What the second commit does
+- _launcher_glob(root, pattern) replaces ROOT.glob for the 'dir/**/name' patterns. It walks dir with os.walk and prunes .venv, node_modules and __pycache__ before it descends. Patterns without '**' stay as plain glob.
+- The .venv filter and the messages are unchanged. Only the helper and the one call line changed (git diff: one file, tools/ops/ci_check.py).
+
+Proofs
+1. Same file set. Old glob minus the pruned names, against the new walk, on the live tree (S:\Zethus):
+   - backend/**/*.bat: 1 file, equal (backend/run-backend.bat)
+   - native/tools/gateway_session/*.ps1: 19, equal
+   - native/tools/*.py: 33, equal
+   - backend/scripts/*.py: 3, equal
+   The old glob found 14 .bat files; 13 are under backend\.venv. No node_modules or __pycache__ hits in the old set.
+2. Stage 10 on the live tree, one process at a time, in-process peak working set:
+   - before (57fa5164 code, copy in Temp\zc1\z799b\before): 0.69 s, peak 22.9 MB, ok=True, 0 absolute drive paths in 61 launcher/session files
+   - after (d4726d19): 0.22 s, peak 23.7 MB, ok=True, 0 absolute drive paths in 61 launcher/session files
+   The venv walk costs about half a second on this tree, so the saving is small. The fix is about the walk never entering .venv, not about a big time cut.
+3. Seeded offender. Added backend/_z799_seed10.bat with "set PY=G:\1ai\Wan2GP\python.exe" in the worktree only. Stage 10 (after code) reds it:
+   [FAIL] backend\_z799_seed10.bat: line 3: set PY=G:\1ai\Wan2GP\python.exe
+   [FAIL] launcher machine paths: 1 machine path(s) in 62 scanned files
+   ok=False, exit 1. The seed was removed before the commit. The worktree status is clean.
+
+Not done (as ordered): no worktree removed, BOARD.md not edited, Kanboard not opened, graphify not run (for the branch; you run graphify update . after the landing), nothing pushed.
+
+Z-799 is ready to land: stage 4 (57fa5164) and stage 10 (d4726d19), both on swarm/bridge/ci-stage4-scan, based on c6843cb9.
