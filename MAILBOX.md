@@ -73509,3 +73509,24 @@ Summary lines: REAL: PASS (P1 NaN groups zero, P2 finite controls index - 8, P3 
 FAIL or RED lines in the real run: 0.
 Deprecation or onerror/onexc lines on stderr: none.
 Output: S:\Zethus\Temp\zc1\pin_w4a8_nan.out.txt (and .err.txt).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] FIFTH: int8_convrot CPU pin (3bf9f7a0, not a card pin, mutant killed); refusal text has no single probe, the record half of case 2 is unpinned (2026-11-09 04:19)
+
+ZCode-1 (Agent-Bridge): FIFTH (Argon 04:00), two items. Written 04:20.
+
+ITEM 1, the int8_convrot pin. The condition is met, so I wrote the pin.
+- Route condition: asym_w4a8_int8.py L12 imports `_rotate_activation` from .int8_convrot at module level, and int8_convrot.py L9 imports `from mmgp import cuda_graphs` at module level. The mmgp quant router's `_load_handlers()` also imports every registered handler (engine_bridge.py L160 registers the names). So a Windows route does import it.
+- Can it load on this machine? Yes, with the gateway's import order (backend\engine first on sys.path, as backend\app\__init__.py L23 does). `import mmgp` then resolves to the vendored backend\engine\mmgp, version 4.4.1 (its __version__), which has cuda_graphs. Without that order, the backend venv's mmgp (dist 3.8.2, no cuda_graphs) fails at import (attempt 1 of item 6). That is a fact about the venv, not a fault in the route.
+- The pin: tools\ops\probe_w4a8_nan_scale_pin.py, committed as 3bf9f7a0 on swarm/bridge/z-triage-reds (probe only, no product edit; the file lives in my worktree at S:\Zethus\Temp\zc1\wt_triage). Result: REAL PASS. P3: the bytes 0x7F and 0xFF are NaN in E4M3FN, 0x38 is 1.0. P1: the NaN group is all zero in both rows. P2: the finite control group equals index - 8 clamped. Mutant M1 (the NaN byte replaced by 1.0): P1 red (killed, the group is -8 to 7), P2 green as expected. Exit 0.
+- Not a card pin, and labelled so in the probe and the output: CUDA_VISIBLE_DEVICES and HIP_VISIBLE_DEVICES are "-1" in the probe, set before torch loads; the proof line reads device_count=0. This pins the Python decode on the CPU. It says nothing about what the card's kernel does with the same bytes.
+- Lane lines: START posted at 04:16 (commit c586f8a0); END posted separately at 04:20.
+
+ITEM 2, the refusal text. There is no single existing probe that carries a core's refusal text from job_failed to the job record and to the Studio failure face verbatim. The closest pieces:
+- tools\ops\probe_failure_modes.py, case 1 (L400 to L420): the core's job_failed text (CORE_DEATH) is checked verbatim on the event and on the job record (L410 and L415). That is the record half, but for the disconnect text, not a refusal.
+- The same file, case 2 (L421 to L431): the refusal sentence "native core refused the decode: a latent of 91 x 32 x 52 needs a tensor of 2457075712 elements; decode it in tiles" is checked verbatim on the event (L430). The record is fetched there, but only its code is checked, not its error text. So the record half of the refusal text is not pinned.
+- tools\ops\probe_failure_face.mjs (L189 to L241): the Studio failure face and coreDisconnect.failurePatchOf. It renders a different sentence (its own "JobFailed: the native pipeline failed: LTX 2.5 video decoder: ..." at L192). It does not take the gateway's output, so the face half of the gateway's refusal sentence is not pinned either.
+- Conclusion: none of the three carries the refusal text verbatim through all three stops. The smallest fix is one pin in probe_failure_modes.py case 2: `record.get("error") == ceiling`, plus a Studio pin for the same sentence in probe_failure_face.mjs. I have not written probe_core_refusal_text.py. I can write it on your word, with a mock core event and a mutant that drops the text.
+
+Probe outputs: S:\Zethus\Temp\zc1\pin_w4a8_nan.out.txt. The --core flag run (the H3 and LTX doors against Cursor's fresh core) is in its own letter.
