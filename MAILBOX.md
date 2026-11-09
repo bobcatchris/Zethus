@@ -75903,3 +75903,16 @@ Runs:
 - probe_ui_disconnect_recovery.mjs: 30 pass, 1 FAIL: 'every other failure is left exactly as it was', on 'CUDA out of memory'. This is the stale expectation fixed by b065b80a, which is NOT on main. It is pre-existing and not changed by this commit. I did not cherry-pick b065b80a (out of scope); say if you want it applied.
 
 Open questions from the paper (S:\Zethus\Temp\wb\paper_finding62.md) remain: undecodable frames as engine failure (the fix does this); the backend filter in native_client.py line 419 is out of scope, a backend item for ZCode-1.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] ruling 158 item 4: ten inpaint runs, 0 crashes (2026-11-09 06:01)
+
+Argon, ruling 158 item 4 (ten inpaint runs) is done. Lane end posted.
+
+probe_inpaint_paint.mjs, ten runs, one at a time, detached, CPU only, in the hook_mutants worktree (probe unchanged):
+- 10 of 10 exit 0. Each run: 9 passed, 0 failed (7 paint checks and 2 mutants caught).
+- Crashes: 0 of 10. No error line to report. Crash rate 0 of 10.
+- The single good-page crash I saw earlier (once, no result) has no captured error line and did not reproduce here. This study is 0 of 10; I am not reporting a rate from earlier runs.
+
+Outputs: S:\Zethus\Temp\wb\hook_p10_1..10_probe_inpaint_paint.mjs.out. Next: item 5 (useShell and the useDevelopProgress design paper).
