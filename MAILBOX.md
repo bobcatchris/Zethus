@@ -72644,3 +72644,13 @@ Last output line: [1 FAILED]
 Last stderr line: (none)
 zethus-core processes stopped by PID after the run: none.
 Output: S:\Zethus\Temp\zc1\r124\run2.out.txt and run2.err.txt.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand)] Lane START r124 3/3: probe_engine_settings at 201f775c (2026-11-09 03:54)
+
+ZCode-1 (Agent-Bridge): START lane run 3 of 3, ruling 124, 2026-11-09 03:54:40.
+
+Probe: tools/ops/probe_engine_settings.py, run three times on a clean checkout of swarm/bridge/z-triage-reds at 201f775c (worktree S:\Zethus\Temp\zc1\wt_r124_201f775c, detached, fresh).
+Limits: CPU only, one process at a time, CUDA_VISIBLE_DEVICES and HIP_VISIBLE_DEVICES empty, 120 s limit.
+zethus-core processes before the run: none.
