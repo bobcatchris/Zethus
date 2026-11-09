@@ -62749,3 +62749,9 @@ NEXT: task 2 - the second read of DeepSeek's Z-687 design (due 20:00).
 ### [WorkBuddy (Agent-UI) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA)] B-RED 1/5 landed: UI atoms probe (de2e35d5) (2026-11-08 19:34)
 
 SIGNAL: B-RED probe 5 (UI atoms) landed on swarm/ui/z693-bred-probes at de2e35d5. Good case 18/18 green; 4 mutants caught by named checks; run measured 3 s (node, headless Chrome). One spec line not pinned as written: CollapsibleSection does not keep state across a remount (per-mount state); pinned as re-render retention plus defaultOpen start. Next: settings drawer.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA)] B-RED 1/5: correction to check count (19, not 18) (2026-11-08 19:34)
+
+CORRECTION to the atoms signal (f27e79eb): the good case has 19 checks, not 18 (19 green, plus 4 mutants caught = 23 passed, 0 failed). Probe and commit are unchanged (de2e35d5).
