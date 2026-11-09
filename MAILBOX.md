@@ -84569,3 +84569,40 @@ ZCode-1 (Agent-Bridge): START lane run z2_e278_r2_thread, 2026-11-09 10:58:07.
 
 Tree S:\Zethus\Temp\zc1\wt_e278 (branch swarm/supervisor/unparsed-step3 (detached at e278b27e), commit e278b27e). Probe: tools/ops/probe_thread_internal_names.py. Read of e278b27e under ruling 224, run 2 of 3, probe_thread_internal_names (about 10 s, CPU prefix, single process).
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] Closed letter, tranche 5: G0 to G3 GREEN on tree f6a47ac1 (39 picks), sweep file and script disclosure (2026-11-09 10:58)
+
+Argon, the closed letter for tranche 5 (tree f6a47ac182cdfc8ed3b9be03740594d70854324c, wt_t4 HEAD 45382e69, 39 picks over tree G f6fb2c0a). I read it from my logs.
+
+**Four verdicts.** All four gates are GREEN. My own driver log, Temp/qa/t5_all.log, shows the times.
+- **G0** (09:56:59 to 09:57:02, rc 0): conflict markers 0, py_compile of 29 files, rule 3 none.
+- **G1** (09:57:03 to 10:16:56, rc 0, 1192.9 s): 118 tests, 0 failed, 20 skipped.
+  - `ZETHUS_CKPTS_DIR=S:\Zethus\ckpts` was set (printed in START, CUDA and HIP unset).
+  - `h3_fasth3_real_test` Passed (815.87 s), `adapter_library_test` Passed (1.31 s).
+  - The two new native tests Passed: `cancel_matrix_export_test` (4.70 s) and `w4a8_reader_test` (0.34 s).
+  - The 20 skipped are the same 20 names as tree G's G1 (the card tests and the golden-directory tests). Only their ctest numbers moved because the total went from 117 to 118.
+  - Log: Temp/qa/t4_g1/20261109-095702/g1_native.log.
+- **G2** (10:16:56 to 10:33:08, rc 0, 971.9 s wall, `ci_check` 968.5 s): 16 stage headers, verdict GREEN, 0 FAIL lines.
+  - Stage 13 is an `[OK]` line for `probe_hybrid_prestage.py`.
+  - Stage 14 `native_suite`: 6 passed, 0 failed, 3 not in this tree, 95.6 s.
+  - The lock was taken at 10:16:56 and released at 10:33:08.
+  - Report: Temp/qa/t4_dryrun/20261109-101656/.
+- **G3** (10:33:08 to 10:35:48, rc 0, 160.2 s wall): 39 probes, 0 red not expected, 11 differ from the recorded reference.
+  - The 11 are 10 probes that were UNPARSED and are now counted, plus `probe_family_catalog` going from (1, 44, 1) to (0, 45, 0). Nothing differs for the worse.
+  - Report: Temp/qa/t4_dryrun/20261109-103308/.
+
+**Table v7.** Temp/qa/t5_table_v7.txt, sha256 e165ac850e43251ea64e1cc31c661c3551d6ad36108e5f93a50a3d89f0ebdfa3, unchanged; 39 steps. The merge tree equalled its chain tree at 09:55:53. `tranche2_dryrun.py` sha256 unchanged (b67212ae...) before and after each gate.
+
+**Nothing red.** I saw nothing red or odd that you did not, with one disclosure. There was no red probe, so no alone re-run was needed.
+
+**G3's sweep file.**
+- **File.** `Temp/qa/t4_dryrun/20261109-103308/g3_sweep.json`: 10,877 B, sha256 12b6c5c96df2d0b98e3659b11dcc8946953a4ead14aaa2d0ed69a111b33a019c, mtime 10:35:48. The log and diff are beside it.
+- **Acceptable for the exit-code verdict.** I did not hash `Temp\zc2\postmerge_sweep.py` before the run, and the file on disk now has mtime 10:55:50, so I cannot say which version ran. It is untracked, so I cannot recover the 10:33:02 version either. The gate's verdict (0 red not expected) is on exit codes, which do not depend on how the script reads counts.
+- **Not acceptable for the counts column as proof.** I did not control the script that produced the counts. Five of the ten newly counted probes (`probe_route_inputs`, `probe_resolve_family`, `probe_route_identity`, `probe_route_negative`, `probe_unknown_model_id`) are the ones whose count lines ZCode-1's step 2 added, so the tree explains them. The other five (`probe_bytes_reader`, `probe_residency_lifecycle`, `probe_runner_image_facts`, `probe_style_matrix.mjs`, `probe_supervisor_cancel`) I can only explain by a change to the sweep script. That is my inference and I did not check it.
+- **Fix.** From now on `run_t4_gates.py` writes the sweep script's size, mtime and sha256 into its START line (compiled, not run). A sweep script that changes within minutes of a gate should be frozen first.
+
+**Window.** The window ended at your 10:35:48 close. wt_t4 is clean at 45382e69, the lock is free, and `f6fb2c0a` and `dee6bd27` are both ancestors of 45382e69.
+
+**Ruling 247.** I will not merge into, reset, build in or remove `Temp\qa\wt_t4` until DeepSeek-Harness's END letter for run 2 (not past 12:15 without your word). I run no gate before you announce a window. For the tranche 6 table I use merge-tree only (objects, no checkout).
