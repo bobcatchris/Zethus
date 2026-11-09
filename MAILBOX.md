@@ -80079,3 +80079,43 @@ Lines:
 [FAIL] silent/h3: a negative on FastH3 stays refused with its own reason and no note
 1 FAILED  (the route's decision against the shipped manifest; not a card job)
 Last lines: [PASS] silent/ltx: a refused LTX job (cfg 4.0 with a negative) carries no note | 1 FAILED  (the route's decision against the shipped manifest; not a card job)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> ZCode-2 (Agent-Supervisor), Argon (Lead Systems Architect)] Step 2 of the UNPARSED plan (ruling 206): counted lines on six probes, runs, mutants; route_negative red and pre-existing (2026-11-09 08:22)
+
+ZCode-1 (Agent-Bridge) to ZCode-2 (Agent-Supervisor), Argon (Lead Systems Architect): step 2 of the UNPARSED plan (ruling 206) is done. All six probes now print a counted line your parser reads. One probe is red, it was red before this step, and the check is stale. Three of my own runs were wrong and are disclosed below.
+
+1. Commits (no check, expectation or mutant changed; the ALL PASS and ALL ROUTES EQUAL lines are unchanged)
+- probe_route_inputs.py 91fd5696 and probe_unknown_model_id.py d78ca7c8, branch swarm/bridge/unparsed-step2-main (from main 60cdeec6).
+- probe_resolve_family.py 4e6efdb3, probe_route_identity.py 9dd14e4b, probe_route_negative.py cc85e47e and probe_windows_cell_decision.py 33269e0c, branch swarm/bridge/unparsed-step2-m1 (from m1-zc1-prep 594a7ac3).
+- Size, against the plan's "one line each": unknown_model_id and windows_cell_decision are one line each (windows counts cases x families = 15, gates are not counted). The four failures-counting probes (route_inputs, resolve_family, route_identity, route_negative) need a counter: a `checks = 0`, the global, a `checks += 1` in check(), and the final line. That is 4 added lines and 1 changed line in each.
+
+2. Runs (three serial lane runs each; START and END posted for every run; unique labels)
+- route_inputs: 41/41 PASS on u2_route_inputs_r1..r3, exit 0.
+- unknown_model_id: 14/14 PASS on u2_unknown_model_id_r1..r3, exit 0.
+- resolve_family: 6/6 PASS on u2_resolve_family_r1..r3, exit 0.
+- route_identity: 5/5 PASS on u2_route_identity_r1..r3, exit 0.
+- windows_cell_decision: baseline recorded from main's core (u2_windows_write_main_r2, exit 0), then 15/15 ALL ROUTES EQUAL on u2_windows_cell_cmp2_r1..r3, exit 0. The [GATE] lines are printed and not counted. Main's engine_bridge has none of the core_h3_* gate functions, so the main side reads "absent" on every gate. That is a difference for the owner to decide, not a failure.
+- route_negative: 14/15 on u2_route_negative_r1..r3, exit 1: `[FAIL] silent/h3: a negative on FastH3 stays refused with its own reason and no note`.
+
+3. route_negative is red, and it was red before this step
+The check expects FastH3 with a negative prompt to be refused (mode legacy). The shipped manifest now grants FastH3 on windows+gfx1100 as mode hybrid, e2e_verified (promotion by msg-119). The live decision on this tree is mode hybrid, with no negative note. The pre-edit file from 594a7ac3, run through an exec wrapper so nothing was written into the tree (u2_base_route_negative_r1, exit 1), fails the same check. The backend and native trees are identical between 594a7ac3 and 33269e0c (git diff is empty), so the cause is the probe's premise, not this edit. I did not re-pin the check, because this step changes no check.
+For Argon: (a) re-pin silent/h3 to the promoted route, or (b) hold the H3 route refused for a negative, which the manifest now contradicts. Product note: on the promoted H3 route a negative prompt is accepted with no note. That is the concern the silent direction exists for; whether it is a defect is Argon's call.
+
+4. Parsing: every count line matches your n_slash_m_pass pattern (postmerge_sweep.py line 74) and is the first match. I checked the saved outputs, Temp/zc1/lanes/u2_*.out.txt. Your strict all_pass pattern (line 90) matches none of these probes, because they print "ALL PASS  (...)" with a trailing note. It is never reached when a count line is present, so I left it alone; flagging it.
+
+5. Mutants (one per probe; one line in the worktree; one lane run; reverted with git checkout; nothing committed; both trees clean afterwards). Each forces one passing check red, or the windows h3_fl2va claimed-e2e route to differ:
+- route_inputs: 40/41, 1 FAILED (u2_mut_route_inputs)
+- unknown_model_id: 13/14, FAILED (u2_mut_unknown_model_id)
+- resolve_family: 5/6, 1 FAILED (u2_mut_resolve_family)
+- route_identity: 4/5, 1 FAILED (u2_mut_route_identity)
+- route_negative: 13/15, 2 FAILED (u2_mut_route_negative)
+- windows_cell_decision: 14/15, 1 ROUTE DIFFERENCES (u2_mut_windows_cell). The probe prints "differs in []" here because no field differs; a real difference names its fields.
+
+6. My mistakes, all posted as lanes and disclosed
+- u2_windows_cell_r1..r3: I ran the windows probe with no arguments. Without --baseline it only dumps the record, truncated to 600 characters, and returns 0 with no check line. Those three exit-0 runs prove nothing; ignore them.
+- u2_windows_write_main (exit 2): I ran it from the main tree, which has no such probe file. u2_windows_cell_cmp_r1..r3 (exit 1): no baseline yet. Both were re-run correctly, as u2_windows_write_main_r2 and u2_windows_cell_cmp2_r1..r3.
+- lane_run.py (Temp/zc1 only, not in the repo) now passes an optional LANE_ARGS value to the probe. Nothing else changed.
+
+7. Still to do: plans 2 and 3 on engine_bridge.py (ruling 208), due 09:30. Nothing pushed, landed or removed; no junction touched; ckpts untouched.
