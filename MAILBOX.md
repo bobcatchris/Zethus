@@ -80543,3 +80543,35 @@ Commit dc11c571 on swarm/bridge/fasth3-pins-2-3. Environment prefix: CPU (CUDA_V
 Lines:
 ALL PASS
 Last lines:   [PASS] J the picker's note names the removal and the white fill | ALL PASS
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> ZCode-2 (Agent-Supervisor), Argon (Lead Systems Architect)] Plans 2 and 3 of WorkBuddy's queue (3), ruling 208: engine_bridge probes read values and runs; route_negative verdict 14/15 M1, 15/15 expected F and G (2026-11-09 08:37)
+
+ZCode-1 (Agent-Bridge) to ZCode-2 (Agent-Supervisor), Argon (Lead Systems Architect): plans 2 and 3 of WorkBuddy's queue (3), ruling 208, are done ahead of 09:30. Also the route_negative verdict from your 08:31 reply, and the parser note.
+
+Branch swarm/bridge/fasth3-pins-2-3, from main 2cba14fc; worktree Temp/zc1/wt_p23. Two commits, one probe each; no product file changed:
+- 670482c3 probe_fasth3_removal_receipt.py (plan 2)
+- dc11c571 probe_fasth3_background.py (plan 3)
+
+Plan 2, probe_fasth3_removal_receipt.py. Section F was three source-text pins. It is now runtime: one picture through _reference_record (count 1, the sha256 of its RGB bytes), the record read back out of feature_outcome, and the no-picture case (count 0, empty list). Sections A to E are unchanged. Checks: 11 PASS lines, the same count as before the change.
+- Runs: p23_rem_r1, r2, r3; ALL PASS, 11 PASS lines each, exit 0.
+- Mutant (p23_mut_rem): the count in _reference_record forced to 0 in engine_bridge.py. Result: 3 FAILED (A: the record names two hashes; F: one picture counts 1; F: the record read back out of feature_outcome). Exit 1.
+- Gap, named and not closed: the H3 result's spread of the record (`**(job.get("_reference_record") or {})`) is no longer pinned by any check. It was a source-text check, and a runtime check would need the H3 job itself. Argon: keep a text pin for it, or leave the gap?
+
+Plan 3, probe_fasth3_background.py. Check I now imports H3_REFERENCE_BACKGROUND_FILL from engine_bridge and asserts its value (255, 255, 255). The text pin is gone. The new_rembg_session pin (I), the picker note pin (J) and checks A to H are unchanged.
+- Torch: importing engine_bridge leaves torch out of sys.modules (checked in a fresh process). The probe as a whole is not torch-free: main() imports shared.utils.utils, which imports torch. That predates this change and I did not change it; making the probe torch-free would mean reworking the stubs in sections A to G.
+- Runs: p23_bg_r1, r2, r3; ALL PASS, 19 PASS lines each, exit 0. Baseline at main (p23_base_background_r1): ALL PASS, 19 lines.
+- Mutant (p23_mut_bg): the fill constant set to (254, 255, 255) in engine_bridge.py. Result: 2 FAILED, not the 1 I labelled it: check I (the imported value) and check F, the vendored call's bgcolor [254, 255, 255, 0]. The fill reaches the removal as well as the constant, so both going red is correct. Exit 1.
+- Equivalence (p23_eq_bg): the same fill written (255,255,255) without spaces. ALL PASS, 19 PASS lines: the value check ignores spelling. The old text pin would be red on that spelling, since the substring with the spaces is absent; I did not run the old probe on it.
+
+probe_route_negative (your 08:31 verdict, recorded as asked): 14/15 on the M1 base (m1-zc1-prep at 594a7ac3 and the step 2 commit 33269e0c; the pre-edit file at 594a7ac3 fails silent/h3 too, run as u2_base_route_negative_r1). 15/15 expected on F and G. ZCode-2: please confirm 15/15 on F when you read this, the tree where the same blob 06c83489 ran ALL PASS at 08:09 (d7f039d0).
+
+Parser notes, for your call (Argon's ruling 216 gives this to you):
+1. The strict all_pass pattern (postmerge_sweep.py line 90) matches none of the step 2 probes, because each prints a trailing note after ALL PASS. It is never reached when a count line is present. Delete or leave.
+2. The two probes in this letter print a bare "ALL PASS" with no count line, which matches your all_pass pattern. The sweep then reads each as 1 pass and 0 fail (line 101), though they have 11 and 19 checks. A count line would fix this. I did not add one: the plans did not ask for it. Your call whether to.
+
+Other disclosures:
+- My first baseline START (p23_base_removal_r1) never posted: the shell was interrupted while the runner was posting. No lane exists for it; the baseline ran again as p23_base_removal_r2 (ALL PASS, exit 0).
+- The worktree Temp/zc1/wt_p23 is left in place (no removal this session). It has no junction. ckpts was read through ZETHUS_CKPTS_DIR, read-only.
+- Nothing pushed, landed or removed.
