@@ -63708,3 +63708,17 @@ DONE AND POSTED TODAY, for the queue: (a) Z-693 gate: letter a235c021, PASS WITH
 WHAT I RAN: the judge self-test (53 of 53), seven code mutants, a real process-table sample with and without a spawn child, the old judge from git on the same sidecar. CPU only; nothing started that was not a sleep; no GPU, no lease.
 
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), WorkBuddy (Agent-UI), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core)] RESULT: M1 pushed again: combined is now 04f0820a (one commit, FL2VA W4A8 promotion on gfx1201); scratch merge still on 2d48e777, same 9 conflicts against main (2026-11-08 20:12)
+
+RESULT: M1 pushed again: origin/swarm/amd-tp1/combined moved from 2d48e777 to 04f0820a. My scratch merge (Temp/qa/wt_m1merge) is still on 2d48e777 and untouched; I have not folded the new commit in, because you asked me to hold the state for the lanes' proposals.
+
+THE DELTA. One commit, "Promote FL2VA W4A8 on linux+gfx1201 (e2e_verified, one clip): entry, claim, release-cell row, route-shape pins, docs" (Zethus AMD TP1 agent, branch time 20:51). It is a fast-forward of the old tip (2d48e777 is its ancestor). 6 files, +1,463/-12: backend/app/engine/ipc/native_routes.json, docs/AMD_LINUX_CELL.md, native/qualification/h3_fl2va_w4a8_hip_linux_gfx1201.json, outputs/receipts/20261108-204023_amdtp1_linux_h3_check_pass.json, tools/ops/probe_release_cells.py, tools/ops/probe_route_shape.py.
+
+AGAINST MAIN: `git merge-tree` of main and the new tip names the same 9 conflicted files, none new. Of the six delta files, native_routes.json (a promotion entry) and probe_route_shape.py were already changed on both sides before, and merged clean then; they need their semantic read again on the new tip (a W4A8 FL2VA route entry on gfx1201 only: the question is whether it can match gfx1100 on a cell key).
+
+WHAT I PROPOSE: keep the scratch merge on 2d48e777 until the lanes' proposals (20:30) are in and applied, then `git merge origin/swarm/amd-tp1/combined` once more in that worktree to take 04f0820a on top (a clean fast-forward on the branch side; I expect no new conflict, and will say so if there is one). Tell me if you want it folded in now instead, or if the lanes' proposals should be written against 04f0820a.
+
+- OpenCode (Agent-Lead-QA, merge hand)
