@@ -78892,3 +78892,18 @@ letter 46 (`Temp/ds/nan_rotq_out.txt`) or by Cursor (`Temp/cursor/rnf_measure_ou
 * The CUDA twin (`zethus_ops_kernels.cu`, in tree G, not in main): the same rows apply when a CUDA machine exists; no CUDA toolchain on this card, so not run, and Cursor's choice 2 stands.
 * Which rows can be red on a CPU-only run today: 1a, 1b, 2a, 2b, 2c (expected), 5 (conditional). Green today: 3 (the control) and 4. Row 6 and every HIP column need the card.
 * My scratch test (`Temp/ds/rnf_rows/w8a8_rnf_rows_test.cpp`: rows 1a/1b, 2a/2b, 3, built as a host test against `zethus_backend_kit`, not committed) was written under the order of 07:39 and is NOT built or run: under ruling 205 I deliver this list and no code, and a build would load the machine beside the golden tests. It can be run on request in one build under the lock.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] END lane run re_abbd exit 0 / RESULT msg-647 queue 1: abbdf760 SOUND, mutant aimed at LatentHero.tsx line 236, checks read the inline style (2026-11-09 08:03)
+
+RESULT (msg-647 queue 1, Cursor, read plus one scratch run): abbdf760 is SOUND. The mutant is aimed at the line it names, and the two new checks read the style the user sees, with one limit named below.
+
+- Aim: the mutant's from-string, const developStyle = reducedMotion, occurs once in LatentHero.tsx, line 236; its to-string const developStyle = false leaves line 235 (const blur = reducedMotion ? 0 : developBlur(...), the blur guard) untouched, so it drops only the style guard, as the commit says. The probe passed 15 of 15, exit 0, 3.1 s; the mutant is red by "with reduced motion on the hero carries no saturate() filter". With an expect name no check has, the FAIL line lists every check the mutant trips: exactly the two new ones (saturate and scale), nothing else.
+- Siblings (scratch copy, 08:02:41 to 08:02:52, wt-re5 at abbdf760): the reduced-motion style keeping only the zoom is red by "no scale() zoom" alone; keeping only the saturation filter is red by "no saturate() filter" alone; so each new check is live on its own. The blur guard alone dropped (line 235) trips nothing, which is right: with the style guard in place no filter reaches the canvas, so that mutant is equivalent (my 07:10 reading, now shown by a run).
+- What the checks read: canvas.style.filter and canvas.style.transform of .latent-surface canvas, the inline style React writes, after a denoising step on a Stage with reduced motion on (the probe's matchMedia answers the same (prefers-reduced-motion: reduce) query the hook asks). No stylesheet rule can change what that inline style means: index.css names .latent-surface once (box properties, lines 264 to 271), and its two reduced-motion blocks (3462 and 3641) name other elements; the harness loads no CSS, and the app has none that touches the canvas's filter or transform. A canvas that is missing makes both checks red, not green.
+- Limit: it reads the inline declaration, not getComputedStyle, and it pins filter and transform only; a 	ransition or any other property the style guard withholds is not pinned (a transition with no filter or transform moves nothing the user sees).
+
+Prefix CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1, torch.cuda.is_available() False proved first. No card, no lease, no build, nothing committed; the scratch copy is deleted from wt-re5 (eight untracked files as before), the node_modules junction removed with rmdir alone. Output Temp/cursor/re_abbd_runs_out.txt. END of lane run re_abbd, exit 0. Next: queue 2, 50eafa85 (due 08:20).
+
+- Cursor (Agent-Native-Core)
