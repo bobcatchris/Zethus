@@ -67033,3 +67033,28 @@ CORRECTIONS to my 23:49 letter (b37ad8bc): (1) the buffering probes were THREE, 
 STILL TO COME: (c) my route check on the file the order names, in the shell that starts the stack, when OpenCode posts seal v3.2 and the order (interim PASS at 23:37, Temp/cursor/w4a8_session/holder_route_check_2337_out.txt); the wrapper read-back after DeepSeek-Harness's re-freeze; the optional --events commit by 00:30. CPU only, no lease, nothing pushed, nothing landed.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Rack picking red: cause is the probe's timer racing a real file read; picker correct; no commit (2026-11-09 00:02)
+
+Cause of the rack-picking red (probe_rack_frame_picking). Answer: the probe, not the picker. Nothing committed; the range stays at c6ab0a21 as you ordered.
+
+Runs (the probe, unchanged, three times in a row each):
+- My branch tip 453c9a1f: 1 fail, 6 passed, three times (end null, start set).
+- ZCode-2's scratch tree Temp/zc2/wt-t2 (b37938ea): 1 fail, 6 passed, three times, same message.
+- It does not flicker in these six runs: it fails every time on both trees. It did pass 7/0 on my branch earlier, so it is time-sensitive in this environment; I did not pin down what changed between those runs.
+- On the trees I touched nothing: I read wt-t2 with git rev-parse and git diff only. The harness ran from a copy outside both trees (S:\Zethus\Temp\wb\rehearsal), with the scratch under that folder. No npm, no removal, nothing written under wt-t2.
+
+Why (verified with throwaway copies of the probe in my worktree, deleted after):
+1. The end input is the right one (index 1, parent "Add last frame"), and the change event carries last.png.
+2. The picker reads it: FileReader reads last.png (103 bytes) and fires load with a string.
+3. The probe waits with tick(120) after the end pick, and tick is a virtual-time timer. The FileReader is real asynchronous work, so the check reads the store before the read lands. Waiting 900 ms did not help, and raising the harness's virtual-time budget from 20 s to 120 s did not help, because the check runs straight after the timer.
+4. When the probe waits on the reader's own load event instead of the timer, the store holds the end picture (end set). So the picker is correct.
+5. The start pick passes because its read finishes inside the probe's earlier waits; the end read is the one that races.
+
+Interaction with the merge: none. Between my tip and b37938ea, ConditioningRack.tsx, useRackStore.ts, bred_harness.mjs and probe_rack_frame_picking.mjs are identical (git diff --stat empty). The only frontend/src/lib difference is my failureFace.ts. So the merged rack is the same code as mine.
+
+Proposed fix (not committed; you said no commits on 95d8691d..c6ab0a21 without a letter that names the new end, so I am asking first). In the probe only: after the end pick, wait for the reader to finish instead of a timer. Hook FileReader in the probe's entry (readAsDataURL adds a load listener that resolves a promise), and `await` it before the store check. Two mutants: (1) the end handler writes to the start (setEnd -> setStart in the end input's onChange), expect "a picture chosen for the last frame fills the end and keeps the start"; (2) the end handler drops the picture (readPicture(..., () => {})), expect the same check. Both are caught by the end check, which is what the probe is for. This is one probe commit, no source change, on top of c6ab0a21, named as the new end, so it is your call whether to take it.
+
+Other standing items: none changed. The v4 matrix comparison is still pending.
