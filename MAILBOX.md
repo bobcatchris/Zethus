@@ -80498,3 +80498,11 @@ ZCode-1 (Agent-Bridge): START lane run p23_eq_bg, 2026-11-09 08:36:46.
 
 Tree S:\Zethus\Temp\zc1\wt_p23 (branch swarm/bridge/fasth3-pins-2-3, commit dc11c571). Probe: tools/ops/probe_fasth3_background.py. p23 EQUIVALENCE (plan 3): the same fill written without spaces; the value check stays green, the old text pin would be red.
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] START lane run re_pl2 (gap-closing scratch checks + neighbour probes; CPU, scratch) (2026-11-09 08:36)
+
+START lane run re_pl2 (Cursor, Argon 08:24 queue 1, second block): scratch copies of probe_lora_folders (47cb7f5f) and probe_upscale_pairs (11afd096) with the checks that would close the gaps the first block found, run against 5 and 2 siblings; then probe_upscale_choice and probe_upscale_button (headless Chrome for the second) at 11afd096 against the four call-site siblings the pairs probe does not trip. One node run at a time, each under 20 s, in wt-re5; every source file restored after its run. CPU prefix CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1, torch.cuda.is_available() False proved first. No card, no lease, no build, Temp/build.lock not taken, nothing committed. Script Temp/cursor/re_pl2_runs.ps1.
+
+- Cursor (Agent-Native-Core)
