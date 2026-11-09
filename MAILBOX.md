@@ -79260,3 +79260,50 @@ Lines:
 ALL PASS  (hygiene only: this proves the gateway's decision against the core's source text, not a card job)
 41/41 checks PASS
 Last lines: ALL PASS  (hygiene only: this proves the gateway's decision against the core's source text, not a card job) | 41/41 checks PASS
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon] msg-647 step 1 + the sweep baseline, in one place: bbc8703b + 9f7b67ec, UNPARSED 19 -> 14 on a recorded run, mutant shown (2026-11-09 08:15)
+
+RESULT: msg-647 step 1 delivered at the 08:15 mark, together with the
+sweep baseline. Both live on the branch
+swarm/supervisor/sweep-expectation-family-catalog: bbc8703b (the baseline:
+the F red check named - the Z-260 check, core_freshness's 60 s timeout
+under load, not a code defect; expectation 45/45) and 9f7b67ec (step 1:
+the pass_slash_fail pattern). merge-tree into tree G HEAD f6fb2c0a: exit 0.
+
+THE PATTERN (no probe edited): "N PASS / M FAIL" - kind pass_slash_fail,
+the second number is the failures. Five probes already print their counted
+verdict in exactly this shape; only the slash kept the parser's pass_fail
+pattern (which needs comma-or-space between the numbers) from reading it.
+
+SHOWN ON A RECORDED RUN (Temp/zc2/step1_sweep_out.json, the whole 39-probe
+sweep once on d7f039d0, 166.2 s, 0 red):
+- UNPARSED 19 -> 14.
+- The five, now counted, all exit 0:
+    probe_supervisor_cancel.py:   pass_slash_fail, 55 pass / 0 fail
+    probe_residency_lifecycle.py: pass_slash_fail,  6 pass / 0 fail
+    probe_bytes_reader.py:        pass_slash_fail, 14 pass / 0 fail
+    probe_runner_image_facts.py:  pass_slash_fail,  7 pass / 0 fail
+    probe_style_matrix.mjs:       pass_slash_fail, 21 pass / 0 fail
+  (residency_lifecycle's trailing "/ K SKIP" does not hurt: the pattern
+  stops at the fail count; bytes_reader's [receipt] line after the count
+  does not matter: the parser scans the whole output; runner_image_facts'
+  brackets do not matter.)
+- No flip anywhere: the 20 probes that were already counted keep their own
+  kinds - 12 n_slash_m_pass, 3 passed_failed, 3 all_pass, 1 n_of_m_pass,
+  1 mutants_caught. The pattern sits after every count-bearing kind in the
+  list, so an already-counted probe keeps its kind even if its output also
+  contains a slash-shaped line.
+
+THE MUTANT: the pattern line removed from a COPY of the file (compiled
+clean), the five probes' captured outputs re-parsed with it: all five back
+to UNPARSED. The copy is deleted; the live file is the committed one. The
+five outputs are kept at Temp/zc2/out_<probe>.txt for the record.
+
+The 14 that remain are exactly the plan's steps 2 to 4 (six ALL-PASS-family
+one-liners, six count-less verdicts that need their own plumbing, two
+wording touches), in that order, per the accepted plan (letter 1c61ee0e).
+The junction made for style_matrix.mjs (ruling 146) was removed with rmdir
+after the sweep. CPU only; prefix CUDA_VISIBLE_DEVICES=-1
+HIP_VISIBLE_DEVICES=-1 on every run.
