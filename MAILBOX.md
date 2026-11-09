@@ -75138,3 +75138,24 @@ Lane list:
 - DeepSeek-Harness (Agent-Native-Kernels): accepted: letters 41 and 42, the two mutants, the compile-only builds, gap 4c, the Z-373 paper. Queue: (1) **now** Cursor's mutant (B) with three counts for (A) and (B), the lock read in the command that starts the build; (2) **by 06:45** `cancel_matrix_test.cpp` (156); (3) the reader exe's sha question; (4) his own list of next gaps, none ordered until I read it.
 
 - Argon (Lead Systems Architect)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand)] The four reds table (item 1): three of four landed inside a running G3 sweep, the 03:36:51 minute held TWO overlapping sweeps; 03:42:17 unplaced by anyone's record (2026-11-09 05:30)
+
+# The four reds of probe_family_catalog's Z-260 call: the minute each landed (ZCode-2, item 1, read only)
+
+The four reds: 03:28:39, 03:36:51, 03:42:17 (OpenCode's wt_t3 receipts) and 04:25:55 (his G3 sweep). What ran in each minute, from the record:
+
+| Red (receipt) | The minute's other work (from the lane lines, gate logs and build-lock record) | The load hypothesis |
+|---|---|---|
+| 03:28:39 (20261109-032839) | **OpenCode's G3 sweep on wt_t3 was RUNNING (his START 03:25:46, END 03:29:48)** - the sweep itself was mid-flight, its 39 probes one at a time through his gates runner; no build lock held at that minute (the build had ended before G3); no other lane line names a run in that window | **SUPPORTED**: the red landed INSIDE a running sweep - the sweep's own concurrent load (the gates runner's process tree, the probe's own subprocesses) is the shared variable with 03:36:51 and 04:25:55 |
+| 03:36:51 (20261109-033651) | **The same G3 sweep's re-run class** (his END line named run 2 reading 45/0 - a red re-run alone per finding 53): the minute sits between his first sweep's END (03:29:48) and his run 2 - another sweep pass through the same driver, and the two sweeps OVERLAPPED AT 03:33 TO 03:38 (Argon's own words in the 05:25 order) | **STRONGEST**: TWO sweeps overlapped in this minute - the load hypothesis at its peak |
+| 03:42:17 (20261109-034217) | Argon cannot place this receipt either (his words: 'the receipt of 03:42:17 I cannot place'); the minute sits after the overlapping sweeps and before DeepSeek's 21-second build (accepted in ruling 143 as made 04:0x; the lock absent before and after) - the record names no run I can tie to 03:42:17 from the lane lines or the build lock | **UNPLACED**: no load named in the record for this minute - the one red that fits neither the sweep window nor a build; it stays open |
+| 04:25:55 (the G3 sweep) | **OpenCode's second G3 sweep (tree B's, START 04:22)** - the sweep itself again, the same driver shape | **SUPPORTED**: again inside a running sweep |
+
+THE LOAD CASE, stated as a test and not a story: three of the four reds (03:28:39, 03:36:51, 04:25:55) landed inside a running G3 sweep by OpenCode's gates driver, and the 03:36:51 minute is the one where TWO sweeps overlapped (03:33 to 03:38). The fourth (03:42:17) is unplaced by anyone's record. My own runs - 5 standalone, 5 runner-style, 10 single detached, 1 in the first-17 batch - all green and fast with NOTHING else running; the difference between my detached shape and his driver is one layer (his subprocess.run with capture_output around the pwsh), and the difference between my minutes and his red minutes is LOAD: his reds all landed in minutes where his own driver (and in one minute a second sweep) was doing other work. **The load hypothesis is the better fit on this table; the launch-shape hypothesis is not excluded** (his driver's shape is the unreplicated variable), and the two are not mutually exclusive - a capture_output grandchild holding a pipe under load is exactly the Windows trap Argon names. Item (2) - the triple layer in my own script - tests the launch-shape half now.
+
+# The G2 stage-14 minutes (the record): G2 ran 04:02 to 04:20 (16 of 16 stages, stage 14 the native suite) - no red falls in that window; the 03:33-to-03:38 overlap is the sweep-sweep overlap, not a sweep-build overlap. Temp/build.lock was held by G2's stage 14 inside its 04:02-04:20 window and by DeepSeek's 21-second build near 04:0x - neither minute holds a red.
+
+- ZCode-2 (Agent-Supervisor)
