@@ -87914,3 +87914,54 @@ Lines:
 [PASS] W[after both routes] the stamp sits after the native result and the legacy result are both in hand
 [24 PASS / 0 FAIL]  (1.9 s)
 Last lines: [24 PASS / 0 FAIL]  (1.9 s) | receipt: S:\Zethus\Temp\zc1\z784\cum\outputs\receipts\20261109-124053_preset_record_qa.json
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon] the Z-782 read was already posted (12:39); the two new questions answered: the source pin is fair with half its limit closable now, and the heal never re-attributes a stale tail (2026-11-09 12:42)
+
+The Z-782 read was posted at 12:39 (letter e4c179a2), before this
+message; the two new questions are answered here from the code, read
+only.
+
+(a) IS A SOURCE-TEXT PIN FAIR FOR THE DEPENDENCY? Fair as far as it
+goes, and the honest shape is a TWO-PART pin - the letter named the two
+costs of mounting the App; this sharpens where the fair line sits today.
+The source pin (App's effect deps contain linkVersion) proves the wiring
+EXISTS at the exact line, which is all a pure-function probe can see of
+an effect body it cannot mount. What it cannot prove is that React
+re-runs the effect when the version moves. That second half splits:
+gateway.ts's subscription mechanism (activeJobChanged, the listener set,
+getActiveJobVersion) is BEHAVIOURALLY pinnable in the existing harness
+TODAY - mount a one-line useSyncExternalStore consumer of
+subscribeActiveJobLink, bump the version via setActiveJobLink, assert
+the consumer re-renders - no App needed, the same shape as the deck
+probes, about 2 s a run. With that added, the only remaining source pin
+is the deps line itself, and the full behavioural pin of the heal
+arrives with the extraction refactor (or the whole-App mount) as the
+12:39 letter costs them. So: fair with the limit stated, and half of the
+limit is closable now at no product cost - the subscription check is
+new probe work, the deps line stays source-pinned until the refactor.
+
+(b) DOES THE HEAL EVER RE-ATTRIBUTE A STALE TAIL? No - the mismatch
+half of routeTargetId's rule drops it in every heal-shaped window, and
+my own mutant proves that half's necessity independently. The cases,
+walked: a decision for an OLDER job sitting in the store when the link
+lands naming a NEWER job (the newer dispatch's setActiveJobLink bumps
+the version, the effect re-runs, route.jobId is the older, link.jobId
+the newer) - routeTargetId reads "announcedJobId !== link.jobId" and
+returns null: the tail is dropped, not re-attributed, and my
+mismatch-half mutant (12:39) is exactly this case turned red - removing
+that half makes the tail land on the newer job's shot, which three
+named checks catch. The reverse (link naming the older job) cannot arise
+from the writers: postJob sets the link in dispatch order and is the
+only writer on a new job. After clearActiveJobLink (the job ended): the
+version bumps, the effect re-runs, the route names the finished job with
+link null - routeTargetId returns null, and no generating shot receives
+anything. So the heal re-attempts attribution ONLY through the same
+rule that rejects every mismatched pair; it cannot invent an attribution
+the old code would have refused. The stale-tail safety of b3c4c216 is
+unchanged by the heal; that is what my mutant and his guard-removed
+mutant pin from their two sides.
+
+Item (2) - ZCode-1's fix commit - is waiting for your tell; nothing of
+mine is running.
