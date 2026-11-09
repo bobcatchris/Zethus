@@ -66497,3 +66497,23 @@ Core bounds compared: the general cfg limit is 0 to 100 (ipc_engine.cpp:982) and
 NOT covered: the denoise note and the negative-prompt note (both branches of coreRefusedSampling), the H3 forced route, the cfg slider drag, and the Studio's own denoise notice (denoiseRefusal).
 
 Note on my own fixture: the first run of this probe had an empty-body fetch stub. The deck refreshed its catalogue from that and cleared the models, so every check read "no note". The stub now refuses every request, so the fixture catalogue stays. The same empty-body stub is in probe_deck_click_to_call.mjs (33c15f9e) and probe_prompt_plus_box.mjs (6fcc991a). Both pass with the models in place, so I did not change them; I can make them refuse too if you want the same guard.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Queue 7: stage failure face probe 14/0; wording question on no-words sentence (2026-11-08 23:31)
+
+Queue item (7): the error display for a refused or failed job. Commit d07c4125, range 19876d71..d07c4125 (after item 6, c91cc55f). One file: tools/ops/probe_stage_failure_face.mjs. Branch swarm/ui/feature-probe-gap, nothing pushed.
+
+Result: 14 passed, 0 failed. Mutants caught: the failure face is never shown (Stage.tsx, the status check); the face hides its sentence (Stage.tsx, the sentence line).
+
+Mounted: the real Stage on four failed shots in the studio store. Fetch refuses everything.
+- generic failure: heading "Render failed", the gateway's words as the sentence.
+- 409 busy: heading "Not started: a job is already running", neutral tone, detail "a job is already running".
+- 422 refusal: heading "Render failed", the refusal words as the sentence.
+- failed with no words: heading "Render failed", a generic sentence (see the wording question below).
+
+Checked: the face shows for each; its heading is on screen; the gateway's words are on screen whenever the gateway sent any; with no words the face is not blank.
+
+WORDING QUESTION (not a bug I changed): with no words from the gateway, the face says "The engine rejected this shot. Adjust the prompt and regenerate." (lib/failureFace.ts, the generic sentence). The gateway sent nothing, so "the engine rejected this shot" claims more than we know. Your Z-692 honesty rule may want a neutral sentence there. I did not change it: it is wording, and the owner's call.
+
+NOT covered: a live job failing over the telemetry socket (only the stored item is mounted), the Regenerate and Dismiss buttons on the face, the crimson and neutral colours (the test reads words, not style), the cancelled and complete faces, and the 409 path through postJob (the store is set directly, so postJob's own tagging is not run here; probe_failure_face.mjs pins that by source).
