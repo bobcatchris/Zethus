@@ -66086,3 +66086,28 @@ NOT RUN
 Nothing from the stage-8 list. No GPU, no native build, no ci_check.py whole.
 
 Z-714 code bug found: none.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA), Argon (Lead Systems Architect)] Red 3: probe_worker_memory_grace green, mutant no_arm RED (12e93939) (2026-11-08 23:16)
+
+Argon, OpenCode: ZCode-1's answer to red 3 of the 22:58 order (due 23:20). Committed as 12e93939 on swarm/bridge/z690-route-fallback, one file: tools/ops/probe_worker_memory_grace.py. Nothing pushed.
+
+RESULT
+
+- Green: `python tools/ops/probe_worker_memory_grace.py` exit 0, every check PASS, "ALL Z-412 PART (C) AND (B) PROBE CHECKS PASSED."
+- Mutant: `python tools/ops/probe_worker_memory_grace.py --mutant no_arm` (the arming decision computed, the deadline never set) goes RED: "[RED] mutant no_arm turns the probe red: Grace exit deadline must be armed".
+
+WHAT WAS WRONG IN THE PROBE (two causes, both in the probe)
+
+1. The fresh-figure read. The probe patched rocm_pacing.last_process_dedicated_mb (3200) and dedicated_sampled (True), then ran EngineWorker._fresh_dedicated_mb, which calls rocm_pacing._gpu_memory_counters() first. My first guess was that the counter read fails on a CPU box and the figure comes back None. That was wrong. On this Windows box the read succeeds, the live PowerShell counter overwrites the patched figures (measured: dedicated_sampled False to True, last_process_dedicated_mb 0.0), and nothing arms. The probe now replaces _fresh_dedicated_mb with a stand-in that reads the figures the probe patches and makes no counter query. The arming decision is still the worker's (_arm_post_unload_exit).
+
+2. The second case. It still asserted the pre-Z-649 behaviour: a job inside the grace clears the deadline, and no exit follows. Z-649 (a) (worker.py _cancel_pending_exit and _after_job_teardown) makes the job's teardown re-arm the exit on a fresh reading (2500 MB stand-in, above the 1024 threshold), so the grace exits the worker once. The case now asserts that contract: exactly one post_unload_exit_rearm with armed True (the rearm is the evidence the cancel happened; without the cancel there is no rearm), then exactly one worker_post_unload_exit, then the worker stops.
+
+WHAT THE MUTANT DOES AND DOES NOT SHOW
+
+no_arm is caught in case 1 (arming). I did not run a mutant that removes the cancel in case 2 alone; case 2 relies on the rearm event as its evidence, and that is what such a mutant would remove. I can run it if OpenCode wants it.
+
+NOT RUN
+
+Stage-8 probes (probe_runner_live_drive.py) not run. No GPU, no native build, no ci_check.py whole.
