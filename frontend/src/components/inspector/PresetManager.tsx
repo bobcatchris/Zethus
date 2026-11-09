@@ -16,6 +16,7 @@ import {
   type PresetInput,
   type UserPreset,
 } from "@/lib/presets";
+import { HelpTip } from "@/components/common/HelpTip";
 import { usePresetStore } from "@/store/usePresetStore";
 import { cn } from "@/lib/utils";
 
@@ -83,7 +84,15 @@ export function PresetManager({
   return (
     <section className="deck-sec" aria-label="Presets">
       <div className="deck-label">
-        <span>Presets</span>
+        <span>Saved setups</span>
+        {/* what a preset holds, and what it leaves alone, is the one sentence this panel owes: behind the "?" it
+            costs a line less than printing it */}
+        <HelpTip label="What a saved setup holds">
+          <p>
+            A preset holds the frame, the length, the look, the negative and the sampling settings - not the
+            prompt, so applying one never rewrites what you typed.
+          </p>
+        </HelpTip>
         <span className="spacer" />
         <span className="deck-meta">
           {rows.length === 0 ? "none saved" : `${rows.length} saved`}
@@ -194,10 +203,6 @@ export function PresetManager({
         </p>
       )}
       {note !== null && error === null && <p className="deck-note">{note}</p>}
-      <p className="deck-note">
-        A preset holds the frame, the length, the look, the negative and the sampling settings - not the
-        prompt, so applying one never rewrites what you typed.
-      </p>
     </section>
   );
 }

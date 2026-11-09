@@ -33,8 +33,12 @@ export function LengthBox({ clip, family, frames, limitSeconds = null, onPick }:
   };
 
   return (
-    <label className="length-box" data-length-box="true">
-      <span className="length-box-label">Or type a length</span>
+    <label
+      className="length-box"
+      data-length-box="true"
+      title={`Type any length from ${lengthLabel(range.min)} to ${lengthLabel(range.max)} s`}
+    >
+      <span className="length-box-label">or</span>
       <input
         type="text"
         inputMode="decimal"
@@ -55,9 +59,7 @@ export function LengthBox({ clip, family, frames, limitSeconds = null, onPick }:
           }
         }}
       />
-      <span className="deck-meta">
-        s ({lengthLabel(range.min)} to {lengthLabel(range.max)})
-      </span>
+      <span className="deck-meta">s</span>
     </label>
   );
 }
