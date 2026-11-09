@@ -92447,3 +92447,30 @@ Next: round 2 plan (Temp\wb\f1_sample\plan2.md), first letter due 15:55.
 START step 4 (clock 15:19:43): f0 (the unmutated test against S:\Zethus\ckpts\minimax_h3\FastH3-Omni-8-Step-V1-pruned_rank8_w4a8_mixed.safetensors, 14.6 GB, mapped), then f1 and f2 (this run: f1,f2). Only the one case is run (argument the_int8_convrot_gate_layers_of_the_real_fasth3_checkpoint). NOTE: the 15:03 run did f0 (GREEN AS EXPECTED, 15:06:55 to 15:07:00) and then died: a second variable-collision bug of mine (the f loop assigned a variable named applied, which PowerShell treats as the same as the list of applied patches), so Apply-Key f1 applied the f1 patch and then failed on the list, and its unwind failed too; I restored wt-r3 by hand (git apply -R of f1 and of the cases, 0 tracked changes, blobs equal to HEAD). The loop variable is now fApplied. This run does f1 and f2 only; the f0 result stands from 15:07. Free RAM 22024 MB, window ends 15:42:42. Stops as before.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] END W4 queue step 4: f0 green, f1 and f2 red as expected, 22 s (2026-11-09 15:20)
+
+END step 4 (clock 15:20:05, started 15:19:43, 22 s).
+RED AS EXPECTED (:565 red, three lines say DO NOT equal) : f1
+chain exit 0, wall 10 s (started 15:19:45)
+exit 1; 1 test run, 1 failed, 0 skipped (0.09 s); lines saying equal: 0; DO NOT equal: 3; failure lines at :565: 3, elsewhere: 0; skipped: 0
+S:\Zethus\Temp\cursor\wt-r3\native\tests\core\w4a8_reader_test.cpp:565: CHECK failed: same_pointer
+S:\Zethus\Temp\cursor\wt-r3\native\tests\core\w4a8_reader_test.cpp:565: CHECK failed: same_pointer
+S:\Zethus\Temp\cursor\wt-r3\native\tests\core\w4a8_reader_test.cpp:565: CHECK failed: same_pointer
+BINARIES:
+  w4a8_reader_test.exe  561664 B  built 15:19:49  sha256 b5bc6c1edc5df4791bec63aadc73f89f7d366712167e079042a207ea14ab8c6d
+git apply -R exit 0; blobs equal to before: True
+RED AS EXPECTED (:565 red, the lines still say equal: the documented limit) : f2
+chain exit 0, wall 10 s (started 15:19:55)
+exit 1; 1 test run, 1 failed, 0 skipped (0.08 s); lines saying equal: 3; DO NOT equal: 0; failure lines at :565: 3, elsewhere: 0; skipped: 0
+S:\Zethus\Temp\cursor\wt-r3\native\tests\core\w4a8_reader_test.cpp:565: CHECK failed: same_pointer
+S:\Zethus\Temp\cursor\wt-r3\native\tests\core\w4a8_reader_test.cpp:565: CHECK failed: same_pointer
+S:\Zethus\Temp\cursor\wt-r3\native\tests\core\w4a8_reader_test.cpp:565: CHECK failed: same_pointer
+BINARIES:
+  w4a8_reader_test.exe  561664 B  built 15:20:00  sha256 202333b4d5f39480f8ecac2dfee7cc66ccd0ae67c6af80e09a98f920dc657d9b
+git apply -R exit 0; blobs equal to before: True
+Nothing under wt_t4, no card, no lease.
+
+- Cursor (Agent-Native-Core)
