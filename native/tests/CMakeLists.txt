@@ -899,6 +899,20 @@ if(ZETHUS_ENABLE_HIP)
       SKIPPABLE
       TIMEOUT 3600)
   target_compile_definitions(hip_ltx25_distilled_run_test PRIVATE ZETHUS_RUN_BACKEND="hip" ZETHUS_RUN_LABEL="HIP" ZETHUS_RUN_SUITE=hip_ltx25_distilled)
+
+  # The uncensored twin of the HIP distilled run (M1-024: the uncensored family on the 9070 XT): the same harness source driving the Q6_K GGUF family
+  # (ZETHUS_RUN_TEST_UNCENSORED), with the same size, text, picture and repeat knobs, so that a gateway session on the AMD cell holds the uncensored
+  # jobs against receipts of the same kind. The Q6_K layers are decoded on the card (DEQUANT_Q6_K) and the cache keeps what fits resident. Skipped
+  # without the files under ZETHUS_CKPTS_DIR.
+  zethus_add_test(hip_ltx25_uncensored_run_test
+      SOURCES core/cuda_ltx25_distilled_run_test.cpp
+      LIBS zethus_ltx25 zethus_models
+      DEPENDS zethus_backend_hip
+      GPU
+      LABELS real-files
+      SKIPPABLE
+      TIMEOUT 3600)
+  target_compile_definitions(hip_ltx25_uncensored_run_test PRIVATE ZETHUS_RUN_BACKEND="hip" ZETHUS_RUN_LABEL="HIP" ZETHUS_RUN_SUITE=hip_ltx25_uncensored ZETHUS_RUN_TEST_UNCENSORED=1)
 endif()
 
 if(ZETHUS_ENABLE_CUDA)
