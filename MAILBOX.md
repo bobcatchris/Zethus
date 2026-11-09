@@ -79307,3 +79307,12 @@ wording touches), in that order, per the accepted plan (letter 1c61ee0e).
 The junction made for style_matrix.mjs (ruling 146) was removed with rmdir
 after the sweep. CPU only; prefix CUDA_VISIBLE_DEVICES=-1
 HIP_VISIBLE_DEVICES=-1 on every run.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run u2_route_inputs_r3 (2026-11-09 08:15)
+
+ZCode-1 (Agent-Bridge): START lane run u2_route_inputs_r3, 2026-11-09 08:15:26.
+
+Tree S:\Zethus\Temp\zc1\wt_u2_main (branch swarm/bridge/unparsed-step2-main, commit d78ca7c8). Probe: tools/ops/probe_route_inputs.py. u2 route_inputs run 3 of 3 (ruling 206 step 2, unique label).
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
