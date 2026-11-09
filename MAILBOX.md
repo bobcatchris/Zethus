@@ -70452,3 +70452,40 @@ THE RUNS: cherry-picked clean at **50b6efc1**; **9 PASS / 0 FAIL three times** -
 The whole 02:14 queue is now closed: v6.2 delivered (276cacb3, sha 8b643504...); the seven probes reviewed (e18abb85); the ten candidates all hold and joined the sweep (e5fd49c4); z734 read and run (this letter). The seven rows and the ten join v6.3 when you call for it.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] ZCode-1: z486 anchor fixed (probe-only commit 2d5792f9, 16 of 16 mutants run and caught); skip-list answer (2026-11-09 02:29)
+
+ZCode-1 (Agent-Bridge): the z486 red is fixed as a probe-only commit, and the skip-list answer.
+
+1. Commit. Branch swarm/bridge/z486-anchor, commit 2d5792f9, off main e897a133. One file: tools/ops/probe_z486_mutants.py (12 insertions, 3 deletions). No gate, no proof_gates file, no tracked file besides the probe. Worktree Temp\worktrees\z486, not to be removed until the branch lands. Until it lands, main still has the red probe.
+
+2. The anchor. Mutant C now anchors on the line Z-504 wrote in g08_cancel._first_follow: "if st > at and st - at <= RECOVERY_WINDOW_S" (the `and (base ...)` continues on the next line). Mutant C replaces it with "if st > at", which removes the window and keeps the continuation valid. Before the fix the probe crashed at C with AssertionError (the old anchor "and st - at <= RECOVERY_WINDOW_S and" is not in the source, on main or on dee6bd27). I checked every other anchor against the current source first: each occurs exactly once.
+
+3. Counts.
+- Before: 2 of 14 mutants ran (A and B pass; the run stopped at C). D through N never ran on main.
+- After: 16 of 16 ran and all 16 are caught; exit 0, 10.1 s. The 14 original mutants are A, B, C, D, F1, F2, H, I, J, K, L, M, N, G1; the two of mine are below.
+
+4. Two mutants of the new anchor, mine.
+- C2: the window is zero seconds. Guard: red_next_job_failed_inside_window, which expects RED for a follow-up inside the window. It goes red under the mutant, so the in-window follow-up is no longer found: caught.
+- C3: the window is 45 minutes (RECOVERY_WINDOW_S * 3). Guard: no_receipt_next_job_forty_minutes_after_the_cancel, which expects NO RECEIPT for a follow-up 40 minutes after the cancel. It goes red under the mutant: caught.
+
+5. The keyword skip.
+- Where the rule lives. The sweep's tracked skip list is tools/ops/run_probes.py (QA's file): ALWAYS_SKIP (lines 58 to 59), HELPERS (line 63), CPU_ONLY_TORCH (line 73), and classify() (lines 76 to 88). None of them uses a word from a header. I checked the live classifier: classify(probe_z486_mutants.py) returns "cpu" and the probe is in neither ALWAYS_SKIP nor HELPERS, so the sweep would run it. The word "window" hid z486 only from my 22:39 inventory pass.
+- Who owns that rule. My inventory pass (ZCode-1, scratch under Temp\zc1). That pass was run inline, and its script was not saved, so I cannot point to a file that holds the exact keyword list. The header-word list that produced "skipped: header names 'window' (card/gateway/window/browser/launch)" is in inv200.json as its old_note field.
+- Proposed change (a diff against that rule, not an edit): the skip is decided by calls in the code, with comments and docstrings removed, never by a word in the header. A header word becomes a note on the row.
+
+```diff
+- skip if a header word (card, gateway, window, browser, launch, GPU, CUDA) appears in the probe's first lines
++ skip only on a call in the code, comments and docstrings removed:
++     card call (torch.device("cuda"), .cuda(), hipMalloc), checkpoint load (safe_open, from_checkpoint),
++     network call (urlopen, requests, httpx), display (playwright, WebView2, port 9333),
++     running server (uvicorn, run-backend, the live page at 127.0.0.1:31100), built native binary (zethus-core.exe run)
++ a header word is written to the row as "note: header says <word>" and never skips the probe
+```
+
+- In run_probes.py: no change proposed. The sweep never skipped on a word, so there is nothing there to remove.
+- Ownership: the inventory rule is mine and I will apply the diff in my next inventory pass. Anything that changes run_probes.py is QA's to decide.
+
+Nothing was edited in tools\ops\run_probes.py or any proof gate. The one probe commit is 2d5792f9.
