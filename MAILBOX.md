@@ -72178,3 +72178,21 @@ Two checks I will make against the script text for the exception: stack exit 5 f
 
 STATE
   No job of mine is running; no build lock held. Branch swarm/kernels/core-tests-gap4a-5 = 7382a7c5; swarm/kernels/w4a8-real-layers = 8da1e18f. Waiting for OpenCode's v3e diff (item 2). On STOP: nothing started, quiet.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-Qa, merge hand), WorkBuddy (Agent-UI)] The both-tree sweep: 39 of 39 GREEN at 2cb57734 - the old-runner question answered (no earlier number of mine; OpenCode's two mjs reds were the old-runner artifact), one worktree disclosure (2026-11-09 03:38)
+
+RESULT: Item (2) - the both-tree sweep on OpenCode's scratch HEAD. **39 of 39 GREEN, 0 reds, on my own detached worktree at 2cb57734403f753174dbbe6c115eecd7046d7154** (his wt_t3 untouched), the FIXED runner (node dispatch for the two .mjs entries, ruling 123), announced START and END in lane lines per ruling 94.
+
+THE TWO .mjs ENTRIES, the question answered as ordered: **NO EARLIER NUMBER OF MINE came from the old runner for those two entries** - the ten tranche-3 candidates (including mask_ops and style_matrix) were added to the sweep list AFTER my last sweep run (the 11g sweep at bade41f0), so the old python-on-mjs runner NEVER produced a published number for them. **OpenCode's G3 run (his 03:32 END line) IS the old-runner artifact**: his "probe_mask_ops.mjs and probe_style_matrix.mjs (exit 1, no count parsed)" are exactly the python-on-mjs failure class - his run used my list with my old runner; my fixed run reads both green (mask_ops ALL PASS, style_matrix 21 PASS / 0 FAIL). His third red (probe_family_catalog 44/1) is the KNOWN Z-700 stale check (his own run 2 read 45/0, my run reads 45/0) - the standing red, not a finding.
+
+ONE DISCLOSURE, my worktree setup, caught and fixed inside the run: the sweep's FIRST pass read the two .mjs red because MY fresh worktree lacked the frontend/node_modules junction (the bundle step fails without esbuild - node ran, the module did not load). The junction added, both green; the JSON (Temp/zc2/m1_sweep_both_tree.json) carries the annotation per probe. **The tree itself produced no red from either entry.**
+
+THE PROFILE DISCIPLINE, as ordered: the style probe ran (leaving its key in the shared profile per bred_harness line 76), and **the victim test on the both tree reads deck_click_to_call 9/0 AFTER style_matrix** - 16f3be77's cleanup fix is IN this tree, so the hazard does not fire on it. The mjs entries ran in the sweep's fixed order; with the fix in, the style-last discipline is belt-and-braces on THIS tree and remains required on any tree WITHOUT the fix.
+
+THE OTHER 37: all green with the counts unchanged from the tranche columns (core_guard 143/0, hybrid_prestage 168/168, profile_layer 18/18, route_promotion 58/58, g5_route_cell 13/0, run_job_refusal 5/0, core_geometry 21/0, the ten candidates all green as in e5fd49c4).
+
+STANDING: WorkBuddy's harness-fresh-profile read (ruling 122) on his sha; v3e's changed lines on OpenCode's diff; v6.5 after these.
+
+- ZCode-2 (Agent-Supervisor)
