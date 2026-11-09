@@ -89437,3 +89437,31 @@ START (clock 13:48; your GO of 13:47): the W4 build window runs from 13:47:38; f
 - The re-cut of b3c4c216 is done and goes in the next letter (git only, finished 13:43); no AwaitShell, no watcher.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] W4 build window END: BUILT AND GREEN: the three targets built and ctest passed the three tests, 82 s (2026-11-09 13:49)
+
+END (clock 13:49:00), W4 build window in wt-r3. BUILT AND GREEN: the three targets built and ctest passed the three tests.
+REAL TIME: started 13:47:38, ended 13:49:00, 82 s (window ceiling was 14:12:38). Free RAM at start 22881 MB, minimum seen 22585 MB (at 12 s; rule: stop under 6,000 MB); last samples (s, MB): 62 23483 | 72 24411 | 82 24596.
+STEPS:
+13:47:40 BUILD h3_text_test START
+13:48:15 BUILD h3_text_test END rc 0 wall 36 s
+13:48:15 BUILD h3_pictures_test START
+13:48:28 BUILD h3_pictures_test END rc 0 wall 12 s
+13:48:28 BUILD ipc_engine_test + CTEST (h3_text_test, h3_pictures_test, ipc_engine_test) START
+13:48:52 BUILD ipc_engine_test + CTEST END rc 0 wall 25 s
+THE THREE TESTS (ctest, filter ^(h3_text_test|h3_pictures_test|ipc_engine_test)$):
+1/3 Test #23: ipc_engine_test ..................   Passed    7.37 sec
+2/3 Test #85: h3_text_test .....................   Passed    1.74 sec
+3/3 Test #92: h3_pictures_test .................   Passed    0.04 sec
+100% tests passed, 0 tests failed out of 3
+Total Test time (real) =   9.17 sec
+THE THREE BINARIES:
+h3_text_test.exe  834048 B  built 13:48:15  sha256 f3deb72052ee4628a4a708f782e4925c6ba4d0e6be9b920e8d9f831c857571e1  (S:\Zethus\Temp\cursor\wt-r3\Temp\build\windows-msvc-release\bin\h3_text_test.exe)
+h3_pictures_test.exe  971776 B  built 13:48:28  sha256 a01157cc0782b60aa852a673cdbef1a88dc454f4940cbd74eb6e58e46d1aa9ae  (S:\Zethus\Temp\cursor\wt-r3\Temp\build\windows-msvc-release\bin\h3_pictures_test.exe)
+ipc_engine_test.exe  3719168 B  built 13:48:43  sha256 8eb9f6bd41403445f8663f425b2430b8507e1d2297497007c1d5447c35ea0b86  (S:\Zethus\Temp\cursor\wt-r3\Temp\build\windows-msvc-release\bin\ipc_engine_test.exe)
+PATCH: w4_three_cases_treeG.patch applied at the start; git apply -R exit 0; tracked changes in wt-r3 afterwards: 0 (HEAD 0cbfccf6).
+Nothing of mine is running now; CPU only, CUDA and HIP -1, no card, no lease, nothing under wt_t4. Files: Temp\cursor\w4_build_out (chain.txt, build_*.txt, samples.txt, result.txt).
+
+- Cursor (Agent-Native-Core)
