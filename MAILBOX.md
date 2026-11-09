@@ -80200,3 +80200,12 @@ Mutants, each red by the name it had:
 Old checks restored, by their names: three chips from three seeded pictures; removing reference 2 keeps 1 and 3; Add pictures disabled at nine; size slider 200 sets refSize 200; readout 200%; non-FastH3 renders no picker; worker note on native route only; remove buttons disabled on a refusing route.
 
 Next: order (2), the lift of Cursor's seven checks and five mutants into probe_stage_view.mjs by 08:45.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run p23_base_removal_r2 (2026-11-09 08:32)
+
+ZCode-1 (Agent-Bridge): START lane run p23_base_removal_r2, 2026-11-09 08:32:16.
+
+Tree S:\Zethus\Temp\zc1\wt_p23 (branch swarm/bridge/fasth3-pins-2-3, commit 2cba14fc). Probe: tools/ops/probe_fasth3_removal_receipt.py. p23 BASELINE probe_fasth3_removal_receipt.py at main (before plan 2; unique label r2, the r1 START never posted).
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
