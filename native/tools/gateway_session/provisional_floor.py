@@ -13,11 +13,16 @@ does not claim a state the family has not earned; the core is handed no claim di
 build_verified needs a committed claim has nothing to refuse. Nothing is promoted: the floor is lowered for one session, through ZETHUS_NATIVE_ROUTES, and the session's record
 names the file that did it (RouteDecision.manifest_path, health's native_routes.manifest).
 
-    python provisional_floor.py --family F --table backend/app/engine/ipc/native_routes.json --out <session>/native_routes.provisional.json
-    python provisional_floor.py --check --repo-table T --prov-table P --family F
+    python provisional_floor.py --family F [--cell C] --table backend/app/engine/ipc/native_routes.json --out <session>/native_routes.provisional.json
+    python provisional_floor.py --check --repo-table T --prov-table P --family F [--cell C]
     python provisional_floor.py --self-test
 
---check exits 0 only when the copy is exactly the repository's table with the floor lowered to the family's own state and one comment line added."""
+--check exits 0 only when the copy is exactly the repository's table with the floor lowered to the family's own state and one comment line added.
+
+A family can have one entry per capability cell (h3_fasth3_omni_w4a8 has windows+gfx1100 at build_verified, and linux+gfx1201 and linux+sm120+single at e2e_verified). The floor is lowered to
+THE ENTRY OF THE CELL THE SESSION RUNS ON, so that entry is chosen by family AND cell. --cell names it (the router's own labels, e.g. windows+gfx1100). Without --cell: a family with one
+entry needs none (as before); a family with several uses the entry whose cell is this host's platform (windows or linux) when exactly one is, and otherwise the tool refuses and lists the
+cells. The rules of floor_diff are the ones Z-253 wrote; only the choice of the entry changed."""
 from __future__ import annotations
 
 import argparse
@@ -40,21 +45,64 @@ def load_json(path: Path):
     return json.loads(Path(path).read_text(encoding="utf-8-sig"))
 
 
-def family_entry(table: dict, family: str) -> dict | None:
-    rows = [r for r in (table.get("routes") or []) if isinstance(r, dict) and r.get("family") == family]
+def family_rows(table: dict, family: str) -> list[dict]:
+    return [r for r in (table.get("routes") or []) if isinstance(r, dict) and r.get("family") == family]
+
+
+def family_entry(table: dict, family: str, cell: str | None = None) -> dict | None:
+    """The family's one entry, or None. With no ``cell``: the entry when the table names the family once (Z-253's rule, unchanged). With a ``cell``: the one entry that serves that
+    cell, by the router's own rule (routing.route_for: an entry with no capability_cell serves every cell, one with a label serves that label); two that serve it are as ambiguous as none."""
+    rows = family_rows(table, family)
+    if cell is not None:
+        rows = [r for r in rows if not r.get("capability_cell") or r.get("capability_cell") == cell]
     return rows[0] if len(rows) == 1 else None
+
+
+def host_platform() -> str:
+    """The platform half of the router's capability cell (routing.capability_cell): windows, linux, or what sys.platform says."""
+    return "windows" if sys.platform == "win32" else ("linux" if sys.platform.startswith("linux") else sys.platform)
+
+
+def cells_of(table: dict, family: str) -> list[str]:
+    return [str(r.get("capability_cell") or "(any cell)") for r in family_rows(table, family)]
+
+
+def resolve_cell(table: dict, family: str, cell: str | None = None, platform: str | None = None) -> str | None:
+    """The cell whose entry the floor is lowered to: ``cell`` when named (it must pick exactly one entry), None when the family has a single entry (nothing to choose, Z-253's behaviour),
+    else the one entry whose cell begins with this host's platform. Raises ValueError, naming the family's cells, when the choice is not unique."""
+    rows = family_rows(table, family)
+    if cell is not None:
+        if family_entry(table, family, cell) is None:
+            raise ValueError(f"the table has no single entry for {family!r} on cell {cell!r} (its cells: {cells_of(table, family) or 'none'})")
+        return cell
+    if len(rows) <= 1:
+        return None
+    host = platform or host_platform()
+    mine = [str(r.get("capability_cell")) for r in rows if str(r.get("capability_cell") or "").startswith(host + "+")]
+    if len(mine) == 1:
+        return mine[0]
+    raise ValueError(f"{family!r} has entries for {cells_of(table, family)}; {len(mine)} of them are on this host's platform ({host}): --cell says which one the session runs on")
+
+
+def newly_admitted(repo: dict, prov: dict) -> list[tuple[str, str, str]]:
+    """Information, not a rule: the entries (family, cell, state) the lowered floor newly lets the router consider - at or above the copy's floor and below the repository's."""
+    old, new = repo.get("minimum_qualification"), prov.get("minimum_qualification")
+    if rank(old) < 0 or rank(new) < 0:
+        return []
+    return [(str(r.get("family")), str(r.get("capability_cell") or "(any cell)"), str(r.get("qualification")))
+            for r in (prov.get("routes") or []) if isinstance(r, dict) and rank(new) <= rank(r.get("qualification")) < rank(old)]
 
 
 def note_for(old: str, new: str, family: str) -> str:
     return NOTE.format(old=old, new=new, family=family)
 
 
-def floor_copy(repo: dict, family: str) -> dict:
+def floor_copy(repo: dict, family: str, cell: str | None = None) -> dict:
     """The repository's table with the floor lowered to the family's own state. Raises ValueError when there is nothing to lower: no unique entry, an entry that already
-    meets the floor, or a table with no floor or comment to say so in."""
-    entry = family_entry(repo, family)
+    meets the floor, or a table with no floor or comment to say so in. ``cell`` picks the entry of a family that has one per cell (see family_entry)."""
+    entry = family_entry(repo, family, cell)
     if entry is None:
-        raise ValueError(f"the table has no single entry for {family!r}")
+        raise ValueError(f"the table has no single entry for {family!r}" + ("" if cell is None else f" on cell {cell!r}"))
     floor, state = repo.get("minimum_qualification"), entry.get("qualification")
     if rank(floor) < 0 or rank(state) < 0:
         raise ValueError(f"the table's floor {floor!r} or the entry's state {state!r} is not on the ladder")
@@ -68,11 +116,12 @@ def floor_copy(repo: dict, family: str) -> dict:
     return out
 
 
-def floor_diff(repo: dict, prov: dict, family: str) -> tuple[bool, str]:
-    """The copy is the repository's table with the floor lowered to the family's own state, one comment line added, and nothing else changed."""
-    entry = family_entry(repo, family)
+def floor_diff(repo: dict, prov: dict, family: str, cell: str | None = None) -> tuple[bool, str]:
+    """The copy is the repository's table with the floor lowered to the family's own state, one comment line added, and nothing else changed.
+    ``cell`` picks the entry of a family that has one per cell: its state is the one the copy's floor must read."""
+    entry = family_entry(repo, family, cell)
     if entry is None:
-        return False, f"the repository's table has no single entry for {family!r}"
+        return False, f"the repository's table has no single entry for {family!r}" + ("" if cell is None else f" on cell {cell!r}")
     state, old, new = entry.get("qualification"), repo.get("minimum_qualification"), prov.get("minimum_qualification")
     skip = ("minimum_qualification", "comment", "routes")
     if {k: v for k, v in repo.items() if k not in skip} != {k: v for k, v in prov.items() if k not in skip}:
@@ -91,21 +140,23 @@ def floor_diff(repo: dict, prov: dict, family: str) -> tuple[bool, str]:
     return True, f"{family}: minimum_qualification {old} -> {new}; the entry ({state}) and every other entry identical, one comment line added"
 
 
-def write_copy(table_path: Path, out_path: Path, family: str) -> str:
+def write_copy(table_path: Path, out_path: Path, family: str, cell: str | None = None) -> str:
     repo = load_json(table_path)
-    prov = floor_copy(repo, family)
-    ok, why = floor_diff(repo, prov, family)
+    cell = resolve_cell(repo, family, cell)
+    prov = floor_copy(repo, family, cell)
+    ok, why = floor_diff(repo, prov, family, cell)
     if not ok:
         raise ValueError(f"the copy this tool made does not pass its own check: {why}")
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(prov, indent=2) + "\n", encoding="utf-8")
-    return why
+    admitted = newly_admitted(repo, prov)
+    return (why if cell is None else f"{why} (cell {cell})") + f"; the lowered floor newly admits {len(admitted)} entr{'y' if len(admitted) == 1 else 'ies'}: {admitted}"
 
 
-def made(table: dict, family: str) -> dict | None:
+def made(table: dict, family: str, cell: str | None = None) -> dict | None:
     """The copy `floor_copy` makes for `family`, or None when it refuses: a vector that wants a copy and gets none is a failed row, not a self-test that dies."""
     try:
-        return floor_copy(table, family)
+        return floor_copy(table, family, cell)
     except ValueError:
         return None
 
@@ -123,9 +174,9 @@ def self_test() -> int:
         return 1
     failures = 0
 
-    def expect(name: str, table: dict | None, want: bool, family: str = "f", base: dict | None = None) -> None:
+    def expect(name: str, table: dict | None, want: bool, family: str = "f", base: dict | None = None, cell: str | None = None) -> None:
         nonlocal failures
-        ok, why = (False, "no copy was made") if table is None else floor_diff(repo if base is None else base, table, family)
+        ok, why = (False, "no copy was made") if table is None else floor_diff(repo if base is None else base, table, family, cell)
         if ok != want:
             failures += 1
         print(f"  [{'PASS' if ok == want else 'FAIL'}] {name}: {'accepted' if ok else 'rejected'}  -- {why[:150]}")
@@ -209,6 +260,99 @@ def self_test() -> int:
         refused = True
     failures += 0 if refused else 1
     print(f"  [{'PASS' if refused else 'FAIL'}] floor_copy refuses a table whose comment is not a list of lines")
+    # a family with one entry PER CELL (the shape of h3_fasth3_omni_w4a8: the Windows cell below the floor, the Linux cells at it): the entry is chosen by family AND cell
+    WIN, LIN = "windows+gfx1100", "linux+gfx1201"
+    multi = copy.deepcopy(repo)
+    multi["routes"] += [
+        {"family": "m", "capability_cell": WIN, "mode": "hybrid", "hybrid_components": ["text_encoder"], "qualification": "build_verified", "reason": "m on windows"},
+        {"family": "m", "capability_cell": LIN, "mode": "hybrid", "hybrid_components": ["text_encoder"], "qualification": "e2e_verified", "reason": "m on linux"},
+        {"family": "w", "capability_cell": WIN, "mode": "hybrid", "qualification": "build_verified", "reason": "w on windows"},
+        {"family": "w", "capability_cell": LIN, "mode": "hybrid", "qualification": "build_verified", "reason": "w on linux"},
+        {"family": "x", "capability_cell": WIN, "mode": "hybrid", "qualification": "build_verified", "reason": "x on one windows cell"},
+        {"family": "x", "capability_cell": "windows+gfx1201", "mode": "hybrid", "qualification": "build_verified", "reason": "x on another windows cell"}]
+    row = {(r["family"], r.get("capability_cell")): i for i, r in enumerate(multi["routes"])}
+
+    def refuses(name: str, call) -> None:
+        nonlocal failures
+        try:
+            call()
+            refused = False
+        except ValueError:
+            refused = True
+        failures += 0 if refused else 1
+        print(f"  [{'PASS' if refused else 'FAIL'}] {name}")
+
+    m_win = made(multi, "m", WIN)
+    expect("a family with an entry per cell: the copy for the Windows cell is accepted", m_win, True, family="m", base=multi, cell=WIN)
+    expect("the same copy checked with no cell (the family has two entries: no single one)", m_win, False, family="m", base=multi)
+    expect("the wrong cell: the Windows copy checked as the Linux cell (that entry reads e2e_verified, the floor reads build_verified)", m_win, False, family="m", base=multi, cell=LIN)
+    expect("a cell the family does not have", m_win, False, family="m", base=multi, cell="windows+gfx9999")
+    refuses("floor_copy refuses the wrong cell: that entry is already at the floor, nothing to lower", lambda: floor_copy(multi, "m", LIN))
+    refuses("floor_copy refuses a cell the table does not name for the family", lambda: floor_copy(multi, "m", "windows+gfx9999"))
+    refuses("floor_copy refuses a family with two entries when no cell is named (as before)", lambda: floor_copy(multi, "m"))
+    for name, want, call in (
+        ("resolve_cell: no cell, one entry: nothing to choose", None, lambda: resolve_cell(multi, "f")),
+        ("resolve_cell: no cell, this host is windows: the Windows entry", WIN, lambda: resolve_cell(multi, "m", platform="windows")),
+        ("resolve_cell: no cell, this host is linux: the Linux entry", LIN, lambda: resolve_cell(multi, "m", platform="linux")),
+        ("resolve_cell: a named cell is taken as named", LIN, lambda: resolve_cell(multi, "m", cell=LIN)),
+    ):
+        got = call()
+        failures += 0 if got == want else 1
+        print(f"  [{'PASS' if got == want else 'FAIL'}] {name}: {got!r}")
+    refuses("resolve_cell refuses a host that is neither windows nor linux when the family has several cells", lambda: resolve_cell(multi, "m", platform="darwin"))
+    refuses("resolve_cell refuses a family with two entries on this host's platform and no --cell", lambda: resolve_cell(multi, "x", platform="windows"))
+    refuses("resolve_cell refuses a named cell the family does not have", lambda: resolve_cell(multi, "m", cell="nowhere"))
+    # a second changed leaf: the copy for the Windows cell with exactly one more thing different from the repository's table
+    if m_win is not None:
+        for name, edit in (
+            ("the Windows entry's own reason changed", lambda t: t["routes"][row[("m", WIN)]].__setitem__("reason", "other")),
+            ("the Windows entry's split changed", lambda t: t["routes"][row[("m", WIN)]].__setitem__("hybrid_components", ["text_encoder", "video_vae"])),
+            ("the SAME family's other cell changed", lambda t: t["routes"][row[("m", LIN)]].__setitem__("reason", "other")),
+            ("the same family's other cell promoted or demoted", lambda t: t["routes"][row[("m", LIN)]].__setitem__("qualification", "build_verified")),
+            ("another family's entry changed", lambda t: t["routes"][row[("w", WIN)]].__setitem__("reason", "other")),
+            ("a key added to the entry", lambda t: t["routes"][row[("m", WIN)]].__setitem__("extra", 1)),
+            ("a key added to the table", lambda t: t.__setitem__("extra", 1)),
+        ):
+            broken = copy.deepcopy(m_win)
+            edit(broken)
+            expect(f"a second changed leaf, {name}", broken, False, family="m", base=multi, cell=WIN)
+        # a promoted entry
+        promoted = copy.deepcopy(m_win)
+        promoted["routes"][row[("m", WIN)]]["qualification"] = "e2e_verified"
+        expect("a promoted entry: the Windows entry raised to e2e_verified inside the floor copy", promoted, False, family="m", base=multi, cell=WIN)
+        promoted_only = copy.deepcopy(multi)
+        promoted_only["routes"][row[("m", WIN)]]["qualification"] = "e2e_verified"
+        promoted_only["comment"] = list(multi["comment"]) + [note_for("e2e_verified", "e2e_verified", "m")]
+        expect("a promoted entry and the floor left where it was (the copy that routes legacy against a build_verified core)", promoted_only, False, family="m", base=multi, cell=WIN)
+        promoted_other = copy.deepcopy(m_win)
+        promoted_other["routes"][row[("w", LIN)]]["qualification"] = "e2e_verified"
+        expect("a promoted entry of another family", promoted_other, False, family="m", base=multi, cell=WIN)
+    # an entry that is not at the floor: a floor that does not read the entry's own state, or an entry that is at or above the floor already
+    upper_multi = copy.deepcopy(multi)
+    upper_multi["routes"][row[("m", WIN)]]["qualification"] = "graph_verified"
+    m_upper = made(upper_multi, "m", WIN)
+    expect("an entry above the bottom rung: its floor copy is accepted", m_upper, True, family="m", base=upper_multi, cell=WIN)
+    if m_upper is not None:
+        under = copy.deepcopy(m_upper)
+        under["minimum_qualification"] = "build_verified"
+        under["comment"][-1] = note_for("e2e_verified", "build_verified", "m")
+        expect("a floor lowered below the entry's own state (graph_verified): it would admit more than this entry", under, False, family="m", base=upper_multi, cell=WIN)
+    other_cells_state = copy.deepcopy(multi)
+    other_cells_state["comment"] = list(multi["comment"]) + [note_for("e2e_verified", "e2e_verified", "m")]
+    expect("a floor left at the state of the family's OTHER cell (e2e_verified): nothing was lowered", other_cells_state, False, family="m", base=multi, cell=WIN)
+    if m_win is not None:
+        wrong_floor = copy.deepcopy(m_win)
+        wrong_floor["minimum_qualification"] = "graph_verified"
+        wrong_floor["comment"][-1] = note_for("e2e_verified", "graph_verified", "m")
+        expect("a floor lowered to a state the entry does not read (graph_verified, the entry reads build_verified)", wrong_floor, False, family="m", base=multi, cell=WIN)
+    refuses("floor_copy refuses an entry that is at the floor (the Linux cell of m)", lambda: floor_copy(multi, "m", LIN))
+    admitted = newly_admitted(multi, m_win) if m_win is not None else []
+    ok_admitted = ("m", WIN, "build_verified") in admitted and ("m", LIN, "e2e_verified") not in admitted and ("a", WIN, "e2e_verified") not in admitted
+    failures += 0 if ok_admitted else 1
+    print(f"  [{'PASS' if ok_admitted else 'FAIL'}] newly_admitted names the lowered entry, the other build_verified entries, and none that were at the floor already: {admitted}")
+    single = newly_admitted(repo, good)
+    failures += 0 if single == [("f", WIN, "build_verified")] else 1
+    print(f"  [{'PASS' if single == [('f', WIN, 'build_verified')] else 'FAIL'}] newly_admitted on the single-entry table is that entry alone: {single}")
     # the command line, as the session runs it: write the copy, check it, refuse what cannot be lowered, refuse a copy that was edited
     scratch = Path(__file__).resolve().parents[3] / "Temp"                    # scratch never goes to the system drive (AGENTS.md rule 2)
     scratch.mkdir(exist_ok=True)
@@ -245,6 +389,37 @@ def self_test() -> int:
         verdict("the command line asks for what it needs: --table and --out", proc.returncode == 2 and "--table" in proc.stderr, f"exit {proc.returncode}")
         proc = cli("--check", "--family", "f")
         verdict("--check asks for both tables", proc.returncode == 2 and "--repo-table" in proc.stderr, f"exit {proc.returncode}")
+        # --cell, on a table with an entry per cell
+        multi_path, cell_out = folder / "multi.json", folder / "cell" / "o.json"
+        multi_path.write_text(json.dumps(multi), encoding="utf-8")
+        proc = cli("--family", "m", "--cell", WIN, "--table", str(multi_path), "--out", str(cell_out))
+        text = cell_out.read_text(encoding="utf-8") if cell_out.is_file() else ""
+        verdict("--cell writes the copy for that cell's entry, exits 0 and names the cell and what the lowered floor admits",
+                proc.returncode == 0 and json.loads(text or "null") == m_win and f"cell {WIN}" in proc.stdout and "newly admits" in proc.stdout, f"exit {proc.returncode}: {proc.stderr[-200:]!r} {proc.stdout[-200:]!r}")
+        proc = cli("--check", "--repo-table", str(multi_path), "--prov-table", str(cell_out), "--family", "m", "--cell", WIN)
+        verdict("--check --cell passes the copy it wrote", proc.returncode == 0 and "[PASS]" in proc.stdout and f"cell {WIN}" in proc.stdout, f"exit {proc.returncode}: {proc.stdout[-200:]!r}")
+        proc = cli("--check", "--repo-table", str(multi_path), "--prov-table", str(cell_out), "--family", "m", "--cell", LIN)
+        verdict("--check --cell fails the Windows copy as the Linux cell: exit 1 and a [FAIL] line", proc.returncode == 1 and "[FAIL]" in proc.stdout, f"exit {proc.returncode}: {proc.stdout[-200:]!r}")
+        proc = cli("--check", "--repo-table", str(multi_path), "--prov-table", str(cell_out), "--family", "m")
+        verdict("--check with no --cell takes this host's entry: the Windows copy passes on windows and fails elsewhere",
+                (proc.returncode == 0) == (host_platform() == "windows") and ("[PASS]" in proc.stdout or "[FAIL]" in proc.stdout), f"host {host_platform()}: exit {proc.returncode}: {proc.stdout[-200:]!r}")
+        never = folder / "never_cell.json"
+        proc = cli("--family", "m", "--cell", LIN, "--table", str(multi_path), "--out", str(never))
+        verdict("--cell on an entry that is at the floor: exit 1, 'nothing to lower', no file", proc.returncode == 1 and "nothing to lower" in proc.stderr and not never.exists(), f"exit {proc.returncode}: {proc.stderr[-200:]!r}")
+        proc = cli("--family", "m", "--cell", "nowhere", "--table", str(multi_path), "--out", str(never))
+        verdict("--cell on a cell the family does not have: exit 1, the family's cells named, no file",
+                proc.returncode == 1 and "no single entry" in proc.stderr and WIN in proc.stderr and not never.exists(), f"exit {proc.returncode}: {proc.stderr[-200:]!r}")
+        proc = cli("--family", "x", "--table", str(multi_path), "--out", str(never))
+        verdict("no --cell on a family with two entries on this host's platform (or none): exit 1, --cell asked for, no file",
+                proc.returncode == 1 and "--cell" in proc.stderr and not never.exists(), f"exit {proc.returncode}: {proc.stderr[-200:]!r}")
+        host_out = folder / "host" / "o.json"
+        proc = cli("--family", "w", "--table", str(multi_path), "--out", str(host_out))
+        host_cell = {"windows": WIN, "linux": LIN}.get(host_platform())
+        want_host = made(multi, "w", host_cell) if host_cell else None
+        got_host = json.loads(host_out.read_text(encoding="utf-8")) if host_out.is_file() else None
+        verdict("no --cell: this host's entry is taken (windows, linux), and any other host is asked for --cell",
+                (proc.returncode == 0 and got_host == want_host and want_host is not None) if host_cell else (proc.returncode == 1 and "--cell" in proc.stderr),
+                f"host {host_platform()}: exit {proc.returncode}: {proc.stderr[-200:]!r}")
     print(f"self-test: {'all behave' if not failures else str(failures) + ' did not behave'}")
     return 1 if failures else 0
 
@@ -252,6 +427,7 @@ def self_test() -> int:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--family")
+    ap.add_argument("--cell", help="the capability cell whose entry the floor is lowered to (the router's label, e.g. windows+gfx1100); default: the family's only entry, else the one on this host's platform")
     ap.add_argument("--table", type=Path, help="the repository's route table to copy")
     ap.add_argument("--out", type=Path, help="where the session copy goes")
     ap.add_argument("--check", action="store_true", help="compare --prov-table with --repo-table for --family and exit 0 only when it is the floor copy")
@@ -264,13 +440,20 @@ def main() -> int:
     if args.check:
         if not (args.repo_table and args.prov_table and args.family):
             ap.error("--check needs --repo-table, --prov-table and --family")
-        ok, why = floor_diff(load_json(args.repo_table), load_json(args.prov_table), args.family)
-        print(f"  [{'PASS' if ok else 'FAIL'}] the provisional copy is the repository's table with the floor lowered to {args.family}'s own state and nothing else  -- {why}")
+        repo_table = load_json(args.repo_table)
+        try:
+            cell = resolve_cell(repo_table, args.family, args.cell)
+        except ValueError as exc:
+            print(f"  [FAIL] the provisional copy is the repository's table with the floor lowered to {args.family}'s own state and nothing else  -- {exc}")
+            return 1
+        ok, why = floor_diff(repo_table, load_json(args.prov_table), args.family, cell)
+        print(f"  [{'PASS' if ok else 'FAIL'}] the provisional copy is the repository's table with the floor lowered to {args.family}'s own state and nothing else  -- {why}"
+              + ("" if cell is None else f" (cell {cell})"))
         return 0 if ok else 1
     if not (args.family and args.table and args.out):
         ap.error("--family, --table and --out are needed (or --check, or --self-test)")
     try:
-        why = write_copy(args.table, args.out, args.family)
+        why = write_copy(args.table, args.out, args.family, args.cell)
     except ValueError as exc:
         print(f"provisional_floor: {exc}", file=sys.stderr)
         return 1
