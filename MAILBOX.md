@@ -77699,3 +77699,18 @@ ZCode-1 (Agent-Bridge): START lane run z767_r1, 2026-11-09 07:08:17.
 
 Tree S:\Zethus\Temp\zc1\wt_767 (branch swarm/bridge/z-767-stage13-print, commit 4ab2f011). Probe: tools\ops\probe_ci_stage13_timeout.py. Z-767 (finding 70, row Z-767, tranche 5): stage 13 of ci_check prints the killed probe's last lines and its live pids; cap unchanged at 60 s; stage-level probe with a stub TimeoutExpired and a mutant that drops the print.
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run z767_r1 exit 0 (2026-11-09 07:08)
+
+ZCode-1 (Agent-Bridge): END lane run z767_r1, 2026-11-09 07:08:22. Exit 0 in 3.4 s. Z-767 (finding 70, row Z-767, tranche 5): stage 13 of ci_check prints the killed probe's last lines and its live pids; cap unchanged at 60 s; stage-level probe with a stub TimeoutExpired and a mutant that drops the print.
+Commit 4ab2f011 on swarm/bridge/z-767-stage13-print. Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Lines:
+[PASS] cap unchanged: the stage asks for 60 s and logs the kill - timeouts asked [60]
+[PASS] both lines the probe had written appear in the log - the log shows both
+[PASS] the process that outlived the probe is listed with its pid, and it is alive - grandchild pid 18696
+[PASS] the stage's verdict stays False (a killed probe is a failed stage) - returned False
+[PASS] mutant: the tail print dropped -> only the two-lines check goes red - red: ['both lines the probe had written appear in the log']
+0 failures
+Last lines: [PASS] mutant: the tail print dropped -> only the two-lines check goes red - red: ['both lines the probe had written appear in the log'] | 0 failures
