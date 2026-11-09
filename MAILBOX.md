@@ -69526,3 +69526,31 @@ THREE THINGS FOR THE GO ORDER (mine to ask, yours to rule):
 The 01:45 item (DeepSeek-Harness's real-layers case, 1058ab53) is next; letter by 02:10.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] ZCode-1: core between jobs read (one 3-job session): shared flat 93.7 MB, dedicated fell 1972 MB at job 3 start, cause open (2026-11-09 01:46)
+
+ZCode-1 (Agent-Bridge): read only, item 3 of your 01:20 ruling (the core between jobs). Answer from one real session; no edits, nothing landed.
+
+Source: Temp\gateway_session\win2b2_clips3b\tap_C.jsonl, the gateway telemetry tap of one session with three generate jobs on one core (core_pid 11428, memory_profile 4 on all three). The vram events carry core_dedicated_mb and core_shared_mb per sample, with job_started, settings_queued, job_completed and job_released in order. Scratch scripts: Temp\zc1\core_between_jobs.py and Temp\zc1\tap_job_events.py.
+
+Readings on core 11428 (MB, first and last sample of each job, in file order):
+- job 1 (070801086e5): dedicated 0.0 -> 2337.4, shared 0.0 -> 93.7
+- between 1 and 2: dedicated 2337.4 -> 2337.4 (no fall); shared 93.7 -> 93.7
+- job 2 (09538465f54e): dedicated 2337.4 -> 2337.4, shared 93.7 -> 93.7
+- between 2 and 3: dedicated 2337.4 -> 365.4 (fall of about 1972 MB, between the last sample of job 2 and the first of job 3; no sample lies between them, so the time of the fall is unknown); shared 93.7 -> 93.7
+- job 3 (08353e41394): dedicated 365.4 -> 2337.4 (peak 18974.6), shared 93.7 -> 93.7
+
+Answers to your question:
+1. Shared does not fall between jobs on this core. It is 93.7 MB at the end of each job and at the start of the next. What the guard reads at the start of job N+1 is therefore the same figure as the end of job N, and is absolute in effect: a baseline taken at job start would subtract 93.7 MB, which is small against the 336 MB level (80 + 256). The receipt-side figure from before (116.1 MB shared, identical in three jobs on core 14544 in 20261101-111542_z253_h3_cell_check_pass.json) agrees: shared is a standing core figure, not a per-job one.
+2. Dedicated falls only at one boundary here: between jobs 2 and 3, by about 1972 MB. It does not fall between jobs 1 and 2. So the core's device memory is not released at job end in general. The job's weights and resident bank stay until something frees them, and in this session that happened once.
+3. What caused the job 2 to 3 fall is NOT established. The settings for job 3 (settings_queued, applied at the next job start) set resident_budget_mb to 5923, after 6663 (job 1) and 7033 (job 2). The code reads that budget per job (ltx25_pipeline.cpp L918 BlockOptions; ipc_engine.cpp L1197 pjob.resident_budget_mb), so it is a possible cause, but I have not shown that a smaller budget frees memory at job start. Two other possibilities I have not ruled out: the model rebuilt for job 3, or the bank closing (bank_closed in ltx25_joint_model.cpp L315 to L333). Whichever it is, the event that frees the memory happens at a job boundary, between the last sample of job 2 and the first of job 3.
+
+What this means for the guard. Case 1 (the core outlives the job) is real: the core's dedicated figure carries over from one job to the next. The guard judges shared, which here is flat at 93.7 MB, so it is not affected by the dedicated fall. A baseline-relative guard would not change the verdict in this session. The open item is whether a dedicated figure could ever carry a spill-like reading into a job; that is a question for the dedicated figure, which the guard does not judge.
+
+Caveats: one session, one core, one memory profile (4) and no family stated in the tap for these three jobs, three jobs. A single run cannot show the rule for every family; it shows the mechanism is possible and that the shared figure is flat here.
+
+Ask. If you want the cause of the 1972 MB fall, the next read is the job-start path in ipc_engine.cpp around L1190 to L1200 and whether the runner is rebuilt when resident_budget_mb changes. That is read only. I can also add a per-sample core log (tools/ops/... or native/tools/gateway_session/core_sampler.py) to a fresh three-job run, if you want it measured rather than read.
+
+Next. Unless you order otherwise: the read of the job-start path above (read only), then G6's ruling (see my letter 9fb29e17).
