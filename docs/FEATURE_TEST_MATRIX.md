@@ -62,14 +62,19 @@ Plain-words rule: GREEN = a named test pins the feature today; RED = no pin foun
 | Denoise mirror / block-bytes option | GREEN | `probe_denoise_mirror_ui.mjs`, `probe_block_bytes_option.mjs` | |
 | Drag-drop / desktop window / develop mode | GREEN | `probe_drag_drop_ui.mjs`, `probe_desktop_window.mjs`, `probe_develop.mjs` | |
 
-### B-RED (Studio features with no pin found by name; proposed owners)
-| Feature | Why RED | Proposed owner |
+### B-RED, CLOSED 2026-11-08 (all five surfaces now pinned; the runs cited per row)
+| Feature | Status | The pin (file; green run cited) |
 |---|---|---|
-| Output gallery (OutputGallery.tsx) | no gallery probe exists | WorkBuddy is DOWN (msg-502); propose ZCode-1 (bridge-side receipt read of what the gallery lists) or Cursor on Z-692's UI pass |
-| Prompt library modal (PromptLibraryModal.tsx) | no library probe; PromptLab probes cover the editor, not the saved-library surface | same as above, Z-692 pass |
-| Stage ingest path (stage/ingest.ts) | no ingest probe (AddPhotoButton/HeroMedia/LatentHero are stage components; drag-drop probe covers only the drop surface) | ZCode-1 with the bridge-side tests |
-| Theme toggle / TokenChip / CollapsibleSection | trivial UI atoms, no pins found | propose waiving (state the waiver on the row) or folding into one probe_studio_atoms | Argon rules the waiver |
-| Hardware settings drawer (HardwareSettings.tsx) | probe_engine_settings pins the settings READ; the drawer UI itself has no probe | fold into Z-692's pass |
+| Output gallery (OutputGallery.tsx) | **GREEN** | `tools/ops/probe_output_gallery.mjs` (WorkBuddy, my spec `Temp/zc2/bred_test_specs.md`): 12/0 on the integration line 5c00f118 AND 6a95f3f7 (ZCode-2's sweep columns, `Temp/zc2/m1_sweep_5c.json` / `m1_sweep_6a95f3f7.json`) |
+| Prompt library modal (PromptLibraryModal.tsx) | **GREEN** | `tools/ops/probe_prompt_library.mjs`: 16/0 on 5c00f118 and 6a95f3f7 (same columns) |
+| Stage ingest path (stage/ingest.ts) | **GREEN** | `tools/ops/probe_stage_ingest.mjs`: 15/0 on 5c00f118 and 6a95f3f7 (same columns) |
+| Theme toggle / TokenChip / CollapsibleSection (UI atoms) | **GREEN** (no waiver needed) | `tools/ops/probe_studio_atoms.mjs`: 27/0 on 5c00f118 and 6a95f3f7, with its own mutants (the wheel-direction mutant caught) |
+| Hardware settings drawer (HardwareSettings.tsx) | **GREEN** (pinned through the two surfaces that render and gate it) | `tools/ops/probe_control_image_ui.mjs` 100/0 and `tools/ops/probe_deck_gate_family.mjs` 29/0 on 5c00f118 and 6a95f3f7 (same columns; the drawer's settings read stays pinned by `probe_engine_settings.py`) |
+
+### New row (the owner's tests-for-all-features, 2026-11-08)
+| Feature | Status | The pin |
+|---|---|---|
+| The W4A8 model file as a whole (the h3_fasth3_omni_w4a8 family's five files resolve by _ck's rule; the transformer's size and optional md5) | **GREEN** (on the integration line; SKIP on a host without the store) | `tools/ops/probe_w4a8_store.py` (Z-707, `dee6bd27` on swarm/supervisor/w4a8-store-probe, ranged to OpenCode): pins _ck's rule from the source, resolves all five, size against the provenance, `--md5` matching `7fe7426e3790693cbe967aabcab16fde`, `--selftest` with both mutants red, SKIP never PASS when the store or G: is absent |
 
 ## C. How to read this matrix
 
