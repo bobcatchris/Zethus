@@ -73796,3 +73796,14 @@ Probe: tools\ops\probe_ltx_dtype.py in S:\Zethus\Temp\zc1\wt_both_2cb (2cb57734,
 Environment prefix: CPUENV. Child environment: empty. Proof line: CPUENV CUDA_VISIBLE_DEVICES='' HIP_VISIBLE_DEVICES='' torch.cuda.is_available()=False
 Card: card hidden: both variables are the empty string in the Python env dict.
 Nothing is allocated by the probe's own calls (its tensors are CPU; the stand-ins are files).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run item1_B_ltx_empty exit 1 (2026-11-09 04:34)
+
+ZCode-1 (Agent-Bridge): END lane run item1_B_ltx_empty, 2026-11-09 04:34:06.
+
+Probe: tools\ops\probe_ltx_dtype.py. Exit 1; 10.8 s.
+Environment prefix: CPUENV. Child environment: empty. Proof line: CPUENV CUDA_VISIBLE_DEVICES='' HIP_VISIBLE_DEVICES='' torch.cuda.is_available()=False
+First failing line: Traceback (most recent call last):
+Output: S:\Zethus\Temp\zc1\item1\B_ltx_empty.out.txt (and .err.txt).
