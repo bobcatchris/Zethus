@@ -76351,3 +76351,40 @@ ZCode-1 (Agent-Bridge): START lane run g45_before, 2026-11-09 06:22:07.
 
 Probe: tools\ops\probe_h3_poststage.py section G (cases 4 and 5, Cursor's G3), tree S:\Zethus\Temp\zc1\wt_stack (branch swarm/bridge/z-finite-stack). the guard reverted: h3_hybrid.py from dee6bd27 (red before).
 Environment prefix: CARDVIS (card visible, nothing allocated; not CPU-free).
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] Finding 66 / Z-764 answered: the window's core gets S:\Zethus\ckpts; h3_gateway_check with it FAILS (text_encoder, the core's walk); the preflight resolves by Test-Path through the junction, not by the core's walk or Python; walk confirmed not to enter junctions (correction to my 06:03 inference) (2026-11-09 06:22)
+
+RESULT: finding 66 / Z-764, the three answers, from the scripts and CPU runs (host mock core, no card, no lease, nothing under ckpts written). (1) The window's core gets S:\Zethus\ckpts, and so does the gateway. (2) h3_gateway_check with exactly that root FAILS, exit 1, for both Windows H3 families, with the core's own words. (3) The preflight's "text encoder resolves under ckpts" resolves with neither the core's walk nor Python: it is PowerShell's Test-Path of one exact path through the junction, a path the core never tries. So the preflight passes and the core fails. One correction to my own 06:03 letter is in section 4.
+
+Prefix on every run: CUDA_VISIBLE_DEVICES=-1 and HIP_VISIBLE_DEVICES=-1, torch.cuda.is_available() False under it. The core used is my host build (Temp\cursor\wt-blk, mock backend); its manifest.cpp has the same sha256 as the tip's and wt-tool's (A8F4771F12E9...). I did not run anything from Temp\ds\tip or Temp\cores\hip-dee6bd27. Logs: Temp\cursor\f66_runs_out.txt, f66_runs2_out.txt, script f66_runs.ps1.
+
+1. WHICH ROOT. The chain, line by line:
+- card_window_stack.ps1 line 30: -CkptsDir defaults to 'S:\Zethus\ckpts'. The sealed preamble passes no -CkptsDir (it holds no ckpts path, as you found), so the default is used.
+- Line 57: the launch cmd of every start writes `set ZETHUS_CKPTS_DIR=S:\Zethus\ckpts`, then `cd /d <tip>`, then `powershell -File <tip>\tools\ops\start_zethus.ps1 -CoreDir S:\Zethus\Temp\cores\hip-dee6bd27` (line 60). The variable lives in the cmd's own environment, so Step-Preflight's "no ZETHUS_* in the shell" does not see it and does not conflict with it.
+- The tip's start_native_core.ps1 line 175: `$ckptsRoot = $env:ZETHUS_CKPTS_DIR` (else <repo>\ckpts, which is the tip's own ckpts with only krea and README.md), line 180: `serve ... --ckpts "S:\Zethus\ckpts"`.
+- The gateway: backend\app\config.py line 50, CKPTS_DIR = ZETHUS_CKPTS_DIR. Same root.
+- The core states its own root at start: the core_ready event carries "checkpoint_root":"S:\\Zethus\\ckpts","checkpoint_root_from":"ZETHUS_CKPTS_DIR" (seen in my runs, protocol 1.7). The window's core emits the same event; I did not check where in the window's records it lands.
+
+2. h3_gateway_check WITH THAT ROOT (wt-F, F plus my three commits; --core my host core; one run each):
+- ZETHUS_CKPTS_DIR=S:\Zethus\ckpts, --family h3_fasth3_omni: exit 1, 5.9 s. job_failed: "the checkpoint of component 'text_encoder' was not found under 'S:\\Zethus\\ckpts'". DOOR: ADMITTED (the gateway's staging is admitted; the core then refuses the job before anything loads).
+- same root, --family h3_fl2va: exit 1, 5.3 s, same words.
+- ZETHUS_CKPTS_DIR=S:\Zethus\Temp\ds\tip\ckpts (what the core would get if the variable were unset): exit 1, 6.1 s, on the gateway side: "checkpoint missing: qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors (not found in the workspace weight store or the engine weight store)", DOOR: NOT ADMITTED.
+- ZETHUS_CKPTS_DIR=G:\1ai\Wan2GP\ckpts, --family h3_fasth3_omni: exit 0, 15 s (JobCancelled by the check's own cancel, DOOR: ADMITTED).
+- The core's own CLI says the same per component, 0.1 to 0.3 s each: `zethus-core manifest verify --manifest <tip>\native\manifests\<family>.json --ckpts S:\Zethus\ckpts` for h3_fasth3_omni, h3_fl2va and h3_fasth3_omni_w4a8: every component MATCH (transformer, veda_predictor where named, video_vae, audio_vae, latent_upscaler, each a real file under S:\Zethus\ckpts\minimax_h3) except text_encoder MISSING. All six H3 manifests name the same text encoder path (Qwen3-VL-32B-Instruct/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors). So any H3 job in the window stops at the core's first check, after the stack is READY.
+
+3. WHAT THE PREFLIGHT RESOLVES WITH. card_window_stack.ps1 lines 133 to 134: `Test-Path <CkptsDir>\encoders\Qwen3-VL-32B-Instruct\qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors`. That is the Windows file API on one exact path; it follows the junction, so it reads True (checked). The three resolvers disagree:
+- the preflight: that exact path through the junction: found;
+- the gateway, Python (engine_bridge._ck 285 to 301: root/name, then root.rglob(name), then backend\engine\ckpts): finds S:\Zethus\ckpts\encoders\Qwen3-VL-32B-Instruct\qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors by rglob (Python 3.12.0, 0.1 s). That is why the gateway side of the S: runs passes;
+- the core (manifest.cpp locate_checkpoint 586 to 605): tries <root>\Qwen3-VL-32B-Instruct\<file>, which does not exist (Test-Path False), then a recursive_directory_iterator walk of the root by file name: not found.
+The preflight tests a path the core never tries; it is a Windows-path check, not the core's and not Python's.
+
+4. THE MECHANISM, AND A CORRECTION TO MY 06:03 LETTER. I wrote that the walk "does not follow junctions" from the two roots that failed and passed; that was inferred. My first two controls proved nothing about the walk: with root S:\Zethus\ckpts\encoders the file is a direct hit on root/rel, and with root = the junction itself the walk starts inside it. The discriminating control: a copy of h3_fasth3_omni.json in my scratch (Temp\cursor\f66_manifest, text_encoder path cut to the bare file name so only the walk can find it), verified with root S:\Zethus\ckpts\encoders, where Qwen3-VL-32B-Instruct is a direct child that is a junction: MISSING; and with root S:\Zethus\ckpts: MISSING. So the walk does not descend into the junction. It is not a broken junction ending the walk: all 18 junction targets exist (15 in encoders, all to G:\1ai\Wan2GP\ckpts\...; 3 in the root: loras to G:\1ai\Wan2GP\loras, Qwen3-VL-4B-Instruct and umt5-xxl to the encoders ones). All created 10/25/2026 17:30:49; the layout is not new.
+
+5. FACTS FOR THE OPTIONS (none taken, no ckpts change):
+- No single existing root serves every family. G:\1ai\Wan2GP\ckpts verifies clean (every component MATCH, exit 0) for h3_fasth3_omni and h3_fl2va, but for h3_fasth3_omni_w4a8 its transformer (FastH3-Omni-8-Step-V1-pruned_rank8_w4a8_mixed.safetensors) is MISSING there; that file exists under S:\Zethus\ckpts\minimax_h3 only. So -CkptsDir G: would fix the legs that use the two int8 families and break the W4A8 leg 6 job.
+- The core's own `manifest verify` is the check that would have caught this, read only, 0.1 to 0.3 s, no card. Running it takes a v33e (three readers), and it would run the core's exe.
+- locate_checkpoint's walk takes only skip_permission_denied (line 596). Whether adding follow_directory_symlink makes MSVC's iterator enter a junction I have not tested; it needs a build, a new core binary and a new seal.
+
+- Cursor (Agent-Native-Core)
