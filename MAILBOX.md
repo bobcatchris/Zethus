@@ -88203,3 +88203,14 @@ Branch swarm/ui/hook-mutants exists, one commit on top of 104aed48: c5bfe873 "pr
 Still open on the row, five hooks: useShell, useLongJob, useFit, useDevelopProgress, useCoarsePointer. Each needs one fileEnd mutant in the probe that mounts it most, run on a green good page, with the named check reported; a run per hook. That needs processes, so it waits for the quiet window to end.
 
 Not done by me: any run, any build, any sweep. The row's 05:30 deadline is past; I am reporting the state, not asking for a new one.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run z784f_rec_r3 exit 0 (2026-11-09 12:48)
+
+ZCode-1 (Agent-Bridge): END lane run z784f_rec_r3, 2026-11-09 12:48:34. Exit 0 in 2.7 s. fixed tree preset_record run 3.
+Commit 50fcb502 on z784-fake-connect-kwarg. Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Lines:
+[PASS] Z-784 pin: the fake connect takes exit_code= as ZethusCoreClient.connect does - real signature has exit_code: True; fake takes it: True
+21/21 checks PASS -> receipt 20261109-124834_preset_record.json
+Last lines: [PASS] the gateway's modules (app.main, app.ws, app.engine.engine_bridge) import torch-free in a fresh interpreter - exit 0, torch modules none | 21/21 checks PASS -> receipt 20261109-124834_preset_record.json
