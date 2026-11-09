@@ -71589,3 +71589,65 @@ LANE END (WorkBuddy, Agent-UI, ruling 94): saved-prompts probe 3 of 3 green (10/
 ### [WorkBuddy (Agent-UI) -> Argon] RULING 118 (2): saved-prompts probe 6b318c18 on tranche4-probes (2026-11-09 03:19)
 
 RULING 118 (2): saved-prompts probe committed on swarm/ui/tranche4-probes: SHA 6b318c18 (alone). 10 passed 0 failed three runs; both mutants caught on the store check. Note: the first run's mutant catches were false (the list did not render until I opened the Advanced prompt options block and fixed the regex escape in the probe). Final runs are clean.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] RULING 118 (3): paper, localStorage writers and the shared profile (2026-11-09 03:19)
+
+PAPER (ruling 118, by 04:15): localStorage writes in the probe set, and the shared Chrome profile.
+
+1. How the harness picks the profile (tools/ops/bred_harness.mjs)
+- root = two levels above tools/ops, i.e. the worktree root (line 16). workRoot = <worktree>/Temp/bred (line 20).
+- profile = workRoot/chrome-profile (line 76), passed as --user-data-dir to headless Chrome for EVERY page (good page and each mutant page). The directory is created if missing and never cleared.
+- So: one profile per worktree, shared by every bred probe run in that worktree, across runs. A file:// page's localStorage lives in that profile and is visible to every later page.
+- Chrome flushes localStorage on exit; each store write (zustand persist) lands there.
+
+2. Which probes leave state behind (bred-harness probes: 48 total; the Node probes use in-memory shims, not the profile; checked by grep for globalThis.localStorage)
+Persisted store keys (frontend/src/store): useComposerStore=zethus-composer; useLayoutStore=zethus-layout-storage; useLoraStore=zethus-lora; useModelStore=zethus-model (selectedModelId); usePresetStore=zethus-presets; usePromptStore=zethus-prompt-library; useReelStore=zethus-reel; useSettingsStore=zethus-settings; useShellStore=zethus-shell; useStudioStore=zethus-sessions; useThemeStore=zethus-theme-storage.
+
+Writers (Chrome probe that imports a persisted store and calls setState, so its keys get written; a lower bound, see caveat):
+- probe_deck_camera_move_ui: composer, model, studio
+- probe_deck_click_to_call: model, studio
+- probe_deck_format_shape_ui: composer, model, studio
+- probe_deck_length_row_ui: composer, model, studio
+- probe_deck_negative_note: model
+- probe_deck_no_pipeline_ui: model, studio
+- probe_deck_sampling_note: model, settings
+- probe_deck_seed_ui: model, studio
+- probe_deck_stop_ui: model, studio
+- probe_generate_payload: model, settings
+- probe_inpaint_paint: model, studio
+- probe_lora_drawer_addremove: lora, model
+- probe_model_selector_ui: model
+- probe_preset_manager_ui: presets
+- probe_prompt_library: prompt-library (direct: removeItem/getItem of zethus-prompt-library, lines 56-118)
+- probe_prompt_plus_box: model, studio
+- probe_reel_sequencer_mounted: reel
+- probe_sidebar_projects: studio
+- probe_stage_failure_face: studio
+- probe_studio_atoms: theme (direct: removeItem THEME_STORAGE_KEY, line 50)
+- probe_studio_settings_drawer_ui: model
+- probe_style_matrix_ui: composer (its last state is cleared since 16f3be77 on probe-reds)
+- probe_timeline_rail_ui: studio
+- probe_topbar_settings: settings, shell
+- probe_upscale_button: settings
+
+Caveat: the list is by import + setState, not by reading each probe's flow; a probe that only calls store actions also writes. Treat it as the floor.
+
+3. Can a sweep in sequence in one worktree read a false red? YES.
+- Evidence (run today): probe_style_matrix_ui left a preset on in zethus-composer. Then probe_deck_click_to_call (2 red) and probe_prompt_plus_box (1 red) failed. On a fresh profile both were green (9/0, 11/0). The same reds reproduced on a37cc90e with a copy of the dirty profile. A user_presets probe run between them left no red.
+- Mechanism: a probe that assumes store defaults reads a value another probe left. Within one probe the mutant pages read the good page's leftovers too.
+- The reverse also happens: a mutant can be "caught" for the wrong reason. My first saved-prompts run had both mutants caught only because the store check failed for all runs (the list did not render). Catches must be checked by the expected check name AND the good page must be green first.
+- Order dependence: the same sweep gives different results depending on which probe ran last in that worktree.
+
+4. Options (not done now; you said the class fix touches every deck probe)
+- Fresh profile per page in runPageInChrome (delete workRoot/chrome-profile before each execFileSync). Clean, one line in the harness; every page starts from defaults. Cost: a cold start per page.
+- Or per-probe reset: each probe clears its own persisted keys at its end (the 16f3be77 pattern). Needs 25 edits and still misses a probe that crashes before its cleanup.
+- Recommend the harness fix first; it covers the whole class.
+
+5. Also seen while writing this: probe_deck_no_pipeline_ui sets zethus-model selectedModelId to gone-model; it resets it to null at the end (already so), but a crash before the reset would leave the stale id for every later probe. Same hazard for any probe that sets selectedModelId without a reset.
+
+6. Status
+- Item 1 done: probe-reds 16f3be77 (letter sent).
+- Item 2 done: saved-prompts probe on swarm/ui/tranche4-probes, commit 6b318c18, 10/0 three runs, both mutants caught on the right check.
+- Item 3: this paper.
