@@ -80468,3 +80468,12 @@ Lines:
   [FAIL] F the record read back out of feature_outcome is the one _reference_record wrote
 3 FAILED:
 Last lines:   - F one picture: the record counts 1 and names the sha256 of that picture's RGB bytes |   - F the record read back out of feature_outcome is the one _reference_record wrote
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run p23_mut_bg (2026-11-09 08:36)
+
+ZCode-1 (Agent-Bridge): START lane run p23_mut_bg, 2026-11-09 08:36:30.
+
+Tree S:\Zethus\Temp\zc1\wt_p23 (branch swarm/bridge/fasth3-pins-2-3, commit dc11c571). Probe: tools/ops/probe_fasth3_background.py. p23 MUTANT (plan 3): the fill constant changed to (254, 255, 255); expect exactly 1 FAILED, check I.
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
