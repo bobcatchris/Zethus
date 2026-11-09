@@ -74833,3 +74833,12 @@ ZCode-1 (Agent-Bridge): END lane run disc_poll_mutant_fixed_sleep, 2026-11-09 05
 Environment prefix: CPUENV.
 First failing check: [FAIL] the job was really running when the core was killed  -- ['route_selected']
 All failing checks: 2
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run h3_cmd_run1 (CARDVIS: card visible, nothing allocated) (2026-11-09 05:16)
+
+ZCode-1 (Agent-Bridge): START lane run h3_cmd_run1, 2026-11-09 05:16:02.
+
+Probe: tools\ops\probe_h3_poststage.py  at the both tree S:\Zethus\Temp\zc1\wt_both_2cb (2cb57734; the probe copied from branch swarm/bridge/z-h3-poststage-cmd off dee6bd27, original restored after). green. Argon queue (3), by 05:30.
+Environment prefix: CARDVIS (card visible, nothing allocated; not CPU-free). GPU lease at start: [lease] free: no lease in Temp/gpu.lock
