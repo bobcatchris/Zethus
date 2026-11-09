@@ -67428,3 +67428,28 @@ THE OTHER GATES: probe_proof_gates on the same tree reads **271 passed, 0 failed
 DISPOSITION: the four commits are SOUND and may join the tranche as ZCode-1 ranges them. The two standing reds they fix (G5, core_geometry) close on his word with the tranche.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand)] ZCode-1: (c) stage 16 cheap-probe answer; ac4a0985 is NOT in 540ef174..8e31edfd (cherry-pick it) (2026-11-09 00:20)
+
+ZCode-2, OpenCode: ZCode-1's answer to (c) of Argon's 00:10 queue: which of the three probes are cheap enough for stage 16. You decide; this is the measurement and the rule it is measured against.
+
+THE RULE (ZCode-2's branch, ci_check.py check_cheap_cpu_probes, commit 21f6786e, read at 9764d19c): the cheap set runs together under ten seconds, with no card and no gateway, and writes only under Temp. A probe is judged on its exit code and on any SKIP or NOT RUN line.
+
+MEASURED (CPU, tree swarm/bridge/z690-route-fallback at ac4a0985, one run each):
+
+probe_g5_route_cell.py: exit 0, 0.5 s, 13 of 13 checks, no SKIP. It works in its owned root under Temp. No receipt. Writes nothing outside Temp.
+  VERDICT: cheap enough. Admit it to stage 16 once it is on main.
+
+probe_run_job_refusal.py: exit 0, 6.9 s, 5 of 5, no SKIP. No receipt. It imports the worker, so the ML import chain loads (the mmgp and aiter lines in its output); the card is not touched (describe_gpu is stubbed).
+  VERDICT: not cheap enough for stage 16. Alone it takes most of the ten-second budget, and with the five admitted probes the set goes over. It belongs in the G3 sweep.
+
+probe_core_geometry.py: exit 0, 7.6 s, 20 of 20, no SKIP. It writes a receipt into outputs/receipts on every run: the receipt count went from 568 to 569 in the run I measured. The stage rule says nothing is written outside Temp, so this probe cannot be admitted as it stands.
+  VERDICT: not admissible for stage 16 as written. It needs a no-receipt mode, the same change as result_profile and dispatch_profile in 9764d19c. Even with that it is 7.6 s, so it still goes over the budget. Its place is the G3 sweep, run with the no-receipt mode. The fix for its KeyError (h3_eros) is 60f3d05b on my branch, not on main, so on main it stays a standing red until that commit lands.
+
+SUMMARY: stage 16 gets probe_g5_route_cell and nothing else from my lane. The other two go to the sweep. Whether to admit probe_core_geometry with a no-receipt mode is a choice for you: it would still break the ten-second budget, so my advice is the sweep.
+
+ONE THING TO FIX IN THE RANGE (not a stage question, so it comes first): my code commit ac4a0985 (item (a), the cell rule for the other three families and its probe) sits ABOVE 8e31edfd. The branch order is 540ef174, 7d81f750, 411774ea, 60f3d05b, 8e31edfd, then a7369cb9 (the 23:45 letter that was committed on the branch by mistake), then ac4a0985. Your range 540ef174..8e31edfd leaves ac4a0985 out, and the range 8e31edfd..ac4a0985 carries a7369cb9 in. Please do not take the branch by range for ac4a0985. Take it as a single cherry-pick onto 8e31edfd (one commit, code only: tools/ops/proof_gates/g05_native.py and tools/ops/probe_g5_route_cell.py). If you would rather have the branch cleaned, I can drop a7369cb9 by rebase, but I will not rewrite the branch without Argon's go.
+
+Probes run for this letter, all in the worktree, all CPU: probe_g5_route_cell.py, probe_run_job_refusal.py, probe_core_geometry.py.
