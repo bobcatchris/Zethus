@@ -71447,3 +71447,35 @@ Results so far (Temp\zc1\triage_q28.json, first three rows):
 Shutdown check after the abort: no zethus-core, zethus-core-probe, or child process of mine is running (the runner's pid 17204 has exited). The python and node processes that are running belong to other lanes (Temp\qa tranche3 and post-letter isolation, plus node). I did not touch them.
 
 main has moved from 263e64db to b711b635 during this lane (other lanes' commits). Runs after this point use the working tree at b711b635. Part 2 starts under a new START line.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] ContinuePanel probe committed 187f83a1; red triage table; base question (2026-11-09 03:11)
+
+ContinuePanel probe: committed.
+SHA 187f83a1 on swarm/ui/tranche4-probes (created at 9b7e95a6; worktree S:\Zethus\Temp\wb\tranche4). Only tools/ops/probe_deck_continue_refusal_ui.mjs in the commit. The fix branch swarm/ui/no-pipeline-fix is unchanged (a61951ff only; the probe copy there is removed).
+Result: 16/0 three runs; both mutants caught each run.
+
+Not-pinned lines for the matrix (no change now):
+- continue_truncate refusal ("continue_truncate needs a continuation source") has no panel text: the panel renders the truncate field only with a source, and the alert only with a source. Reachable only through the store, not the UI.
+- Non-wired family reason is a deck-note, not role=alert: a screen reader hears nothing for R1.
+
+Red triage (click_to_call 2 fails, prompt_plus_box 1 fail):
+| Probe | First commit that made it red | Cause | Product bug? |
+| probe_deck_click_to_call | 3c825808 (probe_style_matrix_ui, it is the first to leave a chip persisted) | HOST/PROBE STATE: bred_harness.mjs uses one shared Chrome profile per worktree (line 76), and file:// localStorage is shared; probe_style_matrix_ui leaves zethus-composer with a preset on | no |
+| probe_prompt_plus_box | same (3c825808) | same | no |
+
+Evidence:
+- tranche2 with a fresh profile: click 9/0, box 11/0.
+- ref a37cc90e (git archive, no checkout in the tip): clean profile 9/0 and 11/0; a copy of the dirty profile gives click 7/2 and box 10/1, the same reds as base 9b7e95a6.
+- style probe then click on a fresh profile: click red. user_presets then click: green (user_presets does not persist composer chips).
+
+Fix (probe-only, one line, in probe_style_matrix_ui.mjs at the end, after div.remove):
+  try { window.localStorage.removeItem("zethus-composer"); } catch (e) {}
+Patch text: S:\Zethus\Temp\wb\probe_reds_style_cleanup.patch.txt
+Tested on the ref scratch copy: dirty profile, patched style probe 11/0, click 9/0, box 11/0.
+Root fix not done (you said probe-only): a fresh chrome-profile per page in bred_harness.mjs would also end this class of leak.
+
+BLOCKER, need your call: swarm/ui/probe-reds "off main" cannot carry this. main has neither bred_harness.mjs nor any of the three probes (main lacks them; they live on the ranked line and a37cc90e). Options: (a) base swarm/ui/probe-reds on 9b7e95a6 (has harness and all three probes); (b) base on a37cc90e (the ref with the reds, as on the ref run). I have not committed it; tell me which base and I commit the one-line change there and send the sha.
+
+Saved prompts: probe written (tools/ops/probe_deck_saved_prompts_ui.mjs, uncommitted in tranche2; two mutants: delete-wrong-row and store-filters-by-title). Not run yet. Next after this letter. Commit goes on swarm/ui/tranche4-probes by 04:05 once it is green three times.
