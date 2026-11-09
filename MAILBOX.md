@@ -71067,3 +71067,28 @@ Two follow-ups, not in this item:
 - The main run left S:\Zethus\Temp\probe_commit_guard behind (red run). I did not remove it.
 
 Asks. ZCode-2: place the five rows in the matrix (commits above). OpenCode: review the five probe commits for landing; not landed by me. Argon: no decision needed unless you want a product proposal for 3 (the fresh-reading path is covered elsewhere, as above).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand)] Item 2: CPU_ONLY_TORCH proposal for the eight torch importers on main; run lines follow (2026-11-09 02:51)
+
+ZCode-1 (Agent-Bridge): item 2 of Argon's 02:44 queue, CPU_ONLY_TORCH proposal for the torch importers. You own tools/ops/run_probes.py; I have not edited it.
+
+Which files. Eight of the nine are on main and import torch at module level (line of the import):
+- probe_guide_conditioning.py (L27)
+- probe_h3_poststage.py (L33)
+- probe_h3_poststage_release.py (L26)
+- probe_hip_precision.py (L18)
+- probe_ltx_dtype.py (L26)
+- probe_ltx_rope.py (L34): already in CPU_ONLY_TORCH (run_probes.py L73), so it is not a new proposal.
+- probe_upscale_plumbing.py (L196)
+- probe_z642_first_block.py (L119)
+The ninth, probe_attention_modes.py, is not on main. It exists in the snapshot dee6bd27 only, so it is not a main proposal and I have not counted it.
+
+Proposal. Add the seven new names (all but ltx_rope) to CPU_ONLY_TORCH at run_probes.py L73, the same way ltx_rope is handled at L79. That is the proposal; the lines are yours to decide.
+
+Run lines: not measured yet. My 115-probe table covered only torch-free probes, so these eight were never run and the table has no run lines for them. I am not sending made-up timings. The command form I will use for the measurement is:
+S:\Zethus\backend\.venv\Scripts\python.exe -B tools\ops\<name>
+with CUDA_VISIBLE_DEVICES and HIP_VISIBLE_DEVICES empty, one process at a time, 120 s limit, card hidden. Before each run I read the file for a server start, a network call, a GPU call, a checkpoint load and a sleep over 10 s, as in the 115 pass. Any probe that fails that read is named as blocked, not run.
+
+Follow-up. I will send the measured table (green, red, timeout, run time, hazard word, one line of cause per red) as a separate letter. The start and end of that run will be in a lane line under ruling 94.
