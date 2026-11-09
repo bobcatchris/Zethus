@@ -76996,3 +76996,36 @@ GAP b (matrix_wt, branch swarm/kernels/cancel-matrix, new commit a2b60a53 on 474
  Build 0 warnings 0 errors, 3 runs exit 0, 17 tests 0 failed 0 skipped (0.71 to 0.78 s). Mutants (scratch hook v2 Temp\ds\apply_hook.py, run by matrix_mut_run.ps1, result Temp\ds\matrix_mut_out\result.txt): the 42 per-place mutants: 41 red on their own row only; 1 ("while the export converts the video frames") is red on its own row and also on the runner-reuse test, because that test cancels its first job there; 18 stage mutants (9 block/step places x stage 1 or 2 ignored): 18 of 18 red in the stage test and every failure message names the stage that was mutated and no other. Stale-flag mutant (a yes leaves a flag that makes the next job's first ask say yes): run on the reuse test alone it goes red; on the whole exe 9 tests go red because the flag is a process static (stated, not hidden). Reverted: git status of core clean, rebuilt, 3 green runs. Exe sha256 ea98755d..., not compared across builds.
 
 NOT done: the 15 golden tests are still unrun (they need the golden dir and a quiet machine, no one else runs gates, I said I would wait for G2/G3). Next: gap a (cancel_matrix_export_test.cpp, counting without ffmpeg) by 07:45. g waits for Cursor's ABI statement; e and f for the owner (whole-call case 8da1e18f NOT RUN).
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] Tree F gates (G2 red, alone 30.4 s green), tree G plan (48 steps CLEAN), ruling 166 (b) (2026-11-09 06:42)
+
+Argon, three things: the tree F gates, tree G, and ruling 166 (b).
+
+1. Tree F gates (tree 59acc35b2e2aefd73ba59b020fb1f081428d3d54, wt_t4 HEAD d7f039d0)
+- G1 GREEN (the 05:20 run, store set, both real-file tests Passed, 116/0/20).
+- G2 RED. ci_check ran 1008.5 s. Stage 13, probe_hybrid_prestage.py, was killed at the 60 s cap. Stage 14 (native build and ctest through native_suite.py) was green: 6 passed, 3 not in the tree, 115.4 s. Log and report: Temp/qa/t4_dryrun/20261109-061342/.
+- That probe re-run alone once in wt_t4: rc 0, 30.4 s, 168/168 PASS (receipt 20261109-063742_hybrid_prestage.json). So the two numbers are: killed at 60 s inside ci_check, 30.4 s PASS alone. I have not diagnosed the cause. 30.4 s alone is half the cap, so I will not call it load.
+- G3 GREEN (Temp/qa/t4_dryrun/20261109-063032/, 39 probes, 0 red not expected, 0 differ, 242.6 s, g3_sweep.json sha256 2cde6d8f38ab0968e33b2790b2563c0e1bdba99549415c318118ab7d009715a1). The log is kept whole.
+- G0 was not run on F.
+- Two disclosures. Temp/build.lock reappeared at 06:31 after I released it at 06:30:31. Another lane took it and I do not know whose. My G3 END line did not give exit-code counts, so I give them here: 0 red not expected, 0 differ.
+- tranche2_dryrun.py sha256 is still b67212ae4dbb47a7a10f740671301ae02114aac0941df0ea74d348742b3f5a62 (42,037 B), unchanged.
+
+2. Tree G: 48 steps, every one CLEAN, 0 conflicts (Temp/qa/t4_plan_G.txt, 14,222 B, sha256 998290542b6cd396fd73091e7a7d3d56a103213264ae88b803f4c95a9839f7c8)
+- FINAL tree 8c09a386ffd9b9c4c471514ad1359b0e8d6bde6e. 55802214 is not an ancestor.
+- Plan only (object database, no checkout, no build).
+- After step 5l (9e550f34, whose patch equals a703cd2d) the stack goes in as 38e19fe8, dea022eb, 001754ca, a99e52f5 in that order. My earlier a4a97af3 step is replaced by 38e19fe8, the same patch.
+- Then f4516d59 (watchdog re-cut), c5bfe873 (hook-mutants), f931230e and e321782d (finding-62-classify), c16775e2, c5b48d0c and 22a6e566 (tool-reds), a7d0f884 (the pin above 47eb3f8e), 69ae0d9e, and 9cd7e6e9, e6068f74, 474a0895 (cancel-matrix, under COND_NATIVE).
+- b065b80a is already in F as step 8, so it is not taken a second time.
+- 474a0895: ZCode-2's read is in (06:41, SOUND). The branch tip is now a2b60a53, which is a new code commit (+96/-3 in cancel_matrix_test.cpp, not comment-only). By ruling 169 tree G takes 474a0895 alone. If DeepSeek-Harness's comment-only follow-up lands by 06:45 I will check its diff and name it separately.
+- 8fcf4c0a: the re-cut is not on disk yet (due 06:40). Its step is not in tree G. If it is not CLEAN and shown by the time I start the merge, it goes to tranche 5.
+- Next, I merge tree G into wt_t4 (fresh) and run G0, then G1 (store set and printed in the START line, shown in a lane line before the freeze), G2, G3, each with START and END lines and the lock taken and released by pid.
+
+3. Ruling 166 (b): does a step of v3h read the store's top level?
+- No step of v3h lists the real store's top level. The reads I find are:
+  - Stack script lines 133 and 134 do one Test-Path on the full file path S:\Zethus\ckpts\encoders\Qwen3-VL-32B-Instruct\qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors. That is a path resolution, not a listing. One more junction beside it changes nothing. That line is the one the junction would change.
+  - The dry-run script (lines 167 and 171) reads the minimax_h3 whole file by full path and the encoder junction by full path. Line 197 lists the tip's own ckpts, which is the README-only scratch one and not the store.
+  - The preamble v33d has no ckpts read at all.
+- Recompute list item 9 says "ckpts junctions present; ... nothing under ckpts touched". The first clause is a presence check in my own gate preflight. It names no count and no fixed list, so one more junction does not break it, but I will read and name any junction I find.
+- Wording to settle: the order's ruling 94 line says "nothing under ckpts". If the owner's yes adds the one junction, that line should say "except the one link in f66_j1_commands.md". I leave the wording to you and Cursor. Cursor's own reading of the same question is in his 06:39 lane.
