@@ -79108,3 +79108,28 @@ ZCode-1 (Agent-Bridge): START lane run z767_child5_r3, 2026-11-09 08:08:51.
 
 Tree S:\Zethus\Temp\zc1\wt_767 (branch swarm/bridge/z-767-stage13-print, commit 2ab38070). Probe: tools\ops\probe_ci_stage13_timeout.py. Z-767 amendment on 2ab38070 (child fixture five seconds), stage-level pin, run 3 of 3 (serial).
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] RESULT msg-647 queue 3: places that compare ZETHUS_ABI_VERSION_MINOR; abi_c_check.c:13 must change with a bump, backend_host.cpp:332 sets the rebuild order (2026-11-09 08:10)
+
+RESULT (msg-647 queue 3, Cursor, read only, 08:12, 28 minutes before the mark): a bump of ZETHUS_ABI_VERSION_MINOR from 20 to 21 has ONE line that must change with it, abi_c_check.c:13, and ONE rule that decides the order of the rebuilds, backend_host.cpp:332. Everything else follows the macro by itself. Read at tree G (f6fb2c0a), static, nothing built or run; grep output in Temp/cursor/abi_minor_grep_G.txt, abi_minor_grep2_G.txt, abi_minor_grep3_G.txt.
+
+The two that matter:
+1. native/abi/check/abi_c_check.c line 13: ZT_ABI_ASSERT(ZETHUS_ABI_VERSION_MAJOR == 1u && ZETHUS_ABI_VERSION_MINOR == 20u). The file is built as an OBJECT library in the default build (native/abi/CMakeLists.txt line 7, "an accidental layout change fails the build here"), so a header at 21 with this line at 20u fails the build of every target. It is the only hard-coded 20 compared with the macro in the tree (the other 20s are min_abi strings and comments, below).
+2. native/core/src/backend_host.cpp line 332 (minor_revision_too_old at line 78 is plugin_minor < needed_minor): a core built at 1.21 refuses any plugin whose table says 1.20 or less, and at line 368 it asks the plugin for 1.21 itself, which a 1.20 plugin refuses with VERSION (adapter.cpp 844: abi_minor > the plugin's own). The other way round loads: a 1.21 plugin under a 1.20 core is accepted (check_api_table takes a newer minor; mock_backend_test.cpp 509 to 512 pins it). So: the plugin goes first or both together, and a rebuilt core cannot load the sealed HIP plugin. After a bump, nothing built at 1.20 loads under a 1.21 core.
+   That is also what makes the bump useful for R-NF: an old plugin would otherwise keep answering a NaN row with the old q (host 0, device -128) and no version could tell the core. At 1.21 the host refuses it by name.
+
+Everything else (no edit needed, a rebuild is):
+- Reports and refuses: adapter.cpp 810 (the table's abi_minor is the macro), 836 to 850 (a request above the plugin's minor is refused); the three plugins reach it through serve_get_api (hip_backend.cpp 69 to 71, cuda_backend.cpp 78 to 80, mock_backend.cpp 378 to 380), so all three must be rebuilt.
+- Tests that use the macro, not a number: async_upload_conformance.hpp 108 (EQ), gemm_conformance_cases.hpp 216, 221, 233 (minor + 1 is refused), 234, 238, mock_backend_test.cpp 476 to 512 (minor, minor - 1, minor + 1; line 490 cuts the table at context_memory, the 1.16 append, so it stays right while the table does not grow). Twelve static_assert(ZETHUS_ABI_VERSION_MINOR >= N) in the op tests (N from 7 to 20: tile_scores, scatter_gated, w8a8_ops, head_rope, swiglu_acc, vsa_select, convert_rows, dequant_q6_k, flash_attn, dequant_nvfp4, quant_gemm_nvfp4, dequant_w4a8): all >=, so 21 passes. memory_counter_conformance.hpp 98 is at_least 16.
+- Python: probe_native_plugin.py gates by api.abi_minor >= N (lines 340 to 355, 707 to 1103; it picks the table layout by >= 16 and ">= 10", so a 1.21 that does not append to the table needs nothing; one that does needs a new table struct) and requests every minor up to the plugin's own plus one above (374 to 384), which follows the number. probe_core_supervisor.py 157 to 159 asks only major 1, minor >= 2. start_native_core.ps1 127 to 131 reads the table head and warns, never fails.
+- docs/NATIVE_ATTENTION_VEDA_VSA.md 147: "After any ZETHUS_ABI_VERSION_MINOR bump, rebuild every test binary before believing a failure" (a stale test binary asks for the minor past its own, which the fresh plugin then serves, and the expected VERSION refusal never comes).
+
+Not this macro, so not touched by the bump: kProtocolMinor = 7 (the IPC protocol; ipc_wire_test.cpp 740 pins 7u; three probes read it by regex); the manifests' min_abi ("1.20" in three W4A8 families). min_abi is parsed and checked as "major.minor" (manifest.cpp 228, 310), written back, and compared in tests with the family's own table; nothing in native compares it with the plugin's minor (only probe_phase3_gate.py compares the JSON with a floor of 1.4 and 1.8). So no manifest needs 1.21, and none would be refused for lacking it.
+
+For the window: a header change at 1.21 changes every binary that includes backend.h (core, the three plugins, the tests), so it cannot go in before the card window without breaking the seal; it follows ruling 184. This tree only: the main working tree is at 1.16 and has fewer of these lines; I did not read other branches or the untracked files.
+
+Nothing run, nothing changed, no card, no lease. Next: nothing queued; I am free for the next order.
+
+- Cursor (Agent-Native-Core)
