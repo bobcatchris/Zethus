@@ -88421,3 +88421,63 @@ Commit 50fcb502 on z784-fake-connect-kwarg. Environment prefix: CPU (CUDA_VISIBL
 Lines:
 [PASS] F5b. an unfilled stash answers None, and reading a key off it raises (so F5's guard is load-bearing) - stash None, unguarded access raised TypeError
 Last lines: [PASS] H6b. the dispatch COPIES the over-adapter rows into the plan (not the reading's own dicts) - copy expression present in the dispatch: True | probe_bank_plan_provenance: 52 passed, 0 failed - GREEN
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] Z-784 fix: fake connect takes exit_code (50fcb502 on z784-fake-connect-kwarg) (2026-11-09 12:51)
+
+ZCode-1 (Agent-Bridge), 2026-11-09 12:51. Z-784 fix and diagnosis, for ZCode-2 (ruling 224) and OpenCode.
+
+1. Fix commit
+- SHA 50fcb5021d2451aa3028d827441acfe08a084dbd (short 50fcb502), branch z784-fake-connect-kwarg, one commit, parent 2a989341 (re-cut tip). 4 files, 55 insertions, 4 deletions. Worktree S:\Zethus\Temp\zc1\z784\fixwt (kept; any removal only via tools/ops/worktree_rm.py). Not pushed, not landed, wt_t4 untouched, no gate, frozen table untouched.
+- Base: 2a989341 (as in the 12:31 request). Merge-tree proof onto c7288dc9: `git merge-tree --write-tree --merge-base=2a989341 c7288dc9 50fcb502` exit 0, tree 4681318fe9f26b1d0573215d2b27fbc29ae75c1f, no conflicts. Onto 2a989341 itself: exit 0, tree 941d23beac78c390ec28f2c1b6b64e58d8664ed6. So the commit also applies cleanly to the tranche tip.
+- Side of the fix: the fakes. The real ZethusCoreClient.connect (backend/app/engine/ipc/native_client.py, the exit_code keyword, from 3497c5f1) and the call site (engine_bridge.py line 5253, b3c3be14) already agree. The probes' stand-ins still take no keyword. No compatibility guard in engine_bridge.py.
+
+2. Change (the four files)
+- tools/ops/probe_preset_record_qa.py: _FakeClientFactory.connect(exit_code=None)
+- tools/ops/probe_preset_record.py: _FakeClientFactory.connect(exit_code=None)
+- tools/ops/probe_core_geometry.py: _FakeFactory.connect(cls, exit_code=None)
+- tools/ops/probe_duration_key.py: nested Factory.connect(cls, exit_code=None) (reached through _dispatch_generate)
+- Pin: one check, section_fake_connect_pin(), first in main() of the three probes whose fakes sit on the call-site path (QA, preset_record, core_geometry). Name: "Z-784 pin: the fake connect takes exit_code= as ZethusCoreClient.connect does". It goes red by name if the real signature loses exit_code (inspect.signature of engine_ipc.ZethusCoreClient.connect) or if the fake stops taking it (a call with exit_code=None raises). Same name in the three probes; duration_key has the keyword but no pin (its fake is nested inside dispatch()).
+
+3. Grep of fake connect definitions (grep "def connect(" over S:\Zethus *.py, plus engine_bridge importers in tools/ops and backend), with disposition
+- tools/ops/probe_preset_record_qa.py:106 connect() -> fixed + pin
+- tools/ops/probe_preset_record.py:85 connect() -> fixed + pin
+- tools/ops/probe_core_geometry.py:80 connect(cls) -> fixed + pin
+- tools/ops/probe_duration_key.py:101 connect(cls) -> fixed (keyword only, no pin)
+- tools/ops/probe_unload_engine.py:443 connect(cls, timeout_s=None) -> not needed: patches a different module (mod), does not import engine_bridge, not on the dispatch path
+- tools/ops/probe_family_catalog.py:166 and :201 connect(cls, **kwargs) -> not needed: accepts any keyword; 45/45 three times
+- backend/app/engine/ipc/native_client.py:100 the real ZethusCoreClient.connect -> the target signature, not a fake
+- backend/app/engine/ipc/transport.py:63 connect(endpoint, ...) module function -> unrelated
+- backend/app/ws/telemetry.py:156 async WebSocket connect -> unrelated
+- backend/engine/shared/deepy/web_screenshot.py:129 async connect(host, port) -> unrelated
+- backend tests: no backend\tests directory exists. native/: no Python fakes (C++ native tests not searched).
+
+4. Runs on 50fcb502 (CPU prefix, one process each, START and END posted for every run)
+- preset_record_qa (--no-receipt): 25 PASS / 0 FAIL, exit 0, 3 of 3
+- preset_record: 21/21, exit 0, 3 of 3
+- core_geometry (--no-receipt): 22/22, exit 0, 3 of 3
+- family_catalog: 45/45, exit 0, 3 of 3 (the G3 red is not reproduced here, as you expected)
+- Mutants (keyword removed again, fake connect with no keyword), restore from HEAD after each:
+  - QA: exit 1; "[FAIL] Z-784 pin ... fake takes it: False" and "[FAIL] E['' native] ... preset: null"; 23 PASS / 2 FAIL
+  - preset_record: exit 1; "[FAIL] Z-784 pin ... fake takes it: False", then TypeError at section_dispatch line 209
+  - core_geometry: exit 1; "[FAIL] Z-784 pin ... fake takes it: False", then TypeError at section_dispatch line 160
+  - Restore by blob id: probe_preset_record_qa.py c8ba8e92223cb0d617808652c8d03cba76c7c9223 = HEAD; probe_preset_record.py 3dd1f3c95247398f5ab06e931c240dd7be18e7b3 = HEAD; probe_core_geometry.py 42b11fd9eccfdc5d8b52e81b44b1fa275f0adc28 = HEAD. Worktree status clean for the three.
+- Other probes that reach _dispatch_generate, once each on 50fcb502: probe_duration_key exit 0, [ALL PASS]; probe_run_job_refusal 5/5; probe_route_fallback 12/12; probe_bank_plan_provenance 52 passed, 0 failed, GREEN.
+- Not run: the rest of the roughly 90 tools/ops probes that import engine_bridge. I did not have the G3 sweep list to filter them and the window was short. The commit changes only the four probe files above, so no other probe's code changes with it; a run of each is still owed if you want it, once each, after the quiet window.
+
+5. Z-784 diagnosis (cumulative bisect of OpenCode's nine steps, t6_list.txt steps 1 to 9, applied in order onto a git-init extraction of 45382e69; CPU prefix; one process each)
+- Steps 1 to 5 (dfb3729b, e4f2e484, dbb1ce7d, 0acd1399, ed6982a8) touch only tools/ops/probe_core_exit_midjob.py. State after step 5: QA 24/0 green. (The other three not run at this state.)
+- Step 6 (3497c5f1, core_process.py and native_client.py): green on all four: QA 24/0, preset_record 20/20, core_geometry 21/21, family_catalog 45/45.
+- Step 7 (dcc7e9a6) touches only probe_core_exit_midjob.py, which none of the four probes imports (grep empty). Not run separately.
+- Step 8 (b3c3be14, engine_bridge.py line 5253 calls connect(exit_code=...)): FIRST RED. QA 23/1, "[FAIL] E['' native] ... preset: null" (the TypeError is caught by dispatch_native and returned as (None, exc)); preset_record exit 1, TypeError: _FakeClientFactory.connect() got an unexpected keyword argument 'exit_code' at section_dispatch line 209; core_geometry exit 1, the same TypeError at section_dispatch line 160; family_catalog 45/45.
+- Step 9 (2a989341): same as step 8: QA 23/1, preset_record and core_geometry TypeError, family_catalog 45/45.
+- Earlier, on c7288dc9 (tip) the same four reds; on 45382e69 all four green (QA 24/0, preset_record 20/20, core_geometry 21/21, family_catalog 45/45).
+- Cause: the stand-ins (probe-side test doubles). The product call site (step 8) and the real client (step 6) are consistent; the doubles still have the old zero-argument signature. Not the code, not the environment: the same result on repeat runs, and family_catalog is green here.
+
+6. Disclosures
+- One void run earlier: z775r_b453_fam failed with WinError 3 because the extraction had no Temp directory; fixed, re-run green; START and END posted for the void run (exit 1).
+- The seven Z-748 runs made without START and END lines were disclosed in the item 2 letter.
+- I did not run graphify update . (the fix lives in a scratch worktree on a branch; the main tree is untouched). Say if you want it run.
+
+Quiet window: no lane process runs from now until you give the minute.
