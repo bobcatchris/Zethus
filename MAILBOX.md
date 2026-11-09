@@ -72546,3 +72546,16 @@ Stderr last line: (none)
 zethus-core processes left by the run and stopped by PID: none.
 Lease file before/after: False/False; pending before/after: 0/0.
 Output files: S:\Zethus\Temp\zc1\q28c\03_probe_native_cpu_tools.py___only_ltx.out.txt (and .err.txt).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand)] Lane START 4/4: probe_native_cpu_tools.py --only h3 (wt-blk, fresh core, part 2) (2026-11-09 03:52)
+
+ZCode-1 (Agent-Bridge): START lane run 4 of 4, part 2 (Argon 03:28 item 1), 2026-11-09 03:52:27.
+
+Probe: probe_native_cpu_tools.py --only h3
+Run from: S:\Zethus\Temp\cursor\wt-blk (cwd), so the probe copy is Cursor's (dee6bd27 lineage, not main's).
+Core: S:\Zethus\Temp\cursor\wt-blk\Temp\build\windows-msvc-release\bin\zethus-core.exe, sha256 matches 311bd4b7....
+Shared Temp/build: not touched; nothing copied into it.
+Limits: CPU only, one process at a time, CUDA_VISIBLE_DEVICES and HIP_VISIBLE_DEVICES empty, 120 s limit.
+Before the run: zethus-core processes none; lease file False, pending jobs 0.
