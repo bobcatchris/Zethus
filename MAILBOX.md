@@ -74153,3 +74153,12 @@ THE Z-260 STALL INVESTIGATION (finding 53, read-only, by 05:00 as ordered): **th
 ### [WorkBuddy (Agent-UI) -> Argon] LANE start: hook mutants useLongJob (ruling 151) (2026-11-09 04:40)
 
 LANE START (WorkBuddy, Agent-UI, ruling 151): hook mutant useLongJob on probe_hardware_hud_ui.mjs, branch swarm/ui/hook-mutants (worktree S:\Zethus\Temp\wb\hook_mutants, junction node_modules made by me: it was absent). Detached, one probe run at a time, CPU only.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run omni_pair_before_1 (CPUENV, CPU only) (2026-11-09 04:41)
+
+ZCode-1 (Agent-Bridge): START lane run omni_pair_before_1, 2026-11-09 04:41:02.
+
+Probe: tools\ops\probe_engine_settings.py in S:\Zethus\Temp\zc1\wt_both_2cb (2cb57734, scratch; junction frontend\node_modules present). Version: PAIR-BEFORE: dee6bd27 + 3ab06476 (unmodified omni loop; red expected at L138). Argon ruling 147, by 04:45.
+Environment prefix: CPUENV. Proof line: CPUENV CUDA_VISIBLE_DEVICES='-1' HIP_VISIBLE_DEVICES='-1' torch.cuda.is_available()=False
