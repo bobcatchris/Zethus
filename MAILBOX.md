@@ -90859,3 +90859,25 @@ Not verified yet: that the H3 scenario's good page is green (the family's route 
 Estimates (ESTIMATES, not measured): run of the deck probe, good page plus three mutant pages in one node process: 10 to 20 s wall, about 10 s class (the same probe's older runs are not timed in this tree). Writing: done. Commit: after your go, with the run's three green runs and the two mutants red by name.
 
 Waiting for your go for the run (Cursor's build window first).
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] D3 group 2 (rows 1 and 2, animate): DRAFT in d3 worktree, not run; estimate in letter (2026-11-09 14:38)
+
+D3 group 2: rows 1 and 2 (animate), DRAFT, not committed, not run (WorkBuddy, 14:5x).
+
+Same worktree (S:\Zethus\Temp\wb\d3_tree, branch swarm/ui/d3-probes at eaf0f787). Same file as group 1: tools/ops/probe_deck_continue_refusal_ui.mjs; this group's edit is node script S:\Zethus\Temp\wb\d3_edit_rows12.mjs (anchors asserted once; CRLF kept; node --check exit 0). File total now 46 lines added (group 1's 23 plus group 2's 23; 0 removed).
+
+Group 2 content:
+- A composer conditioning still makes the primary button Animate (InspectorDeck: animating = conditioning !== null); the scenario sets it through an optional expect.still.
+- Two scenarios: "Animate continue" (ltx_2_dev, path, the body must carry continue_video_path) and "Animate refused" (sdxl_base, no leg: no send, no studio item, the no-leg alert).
+- Mutant row 1 (Cursor d02): the animate dispatch's continuation field commented out, text kept. Must go red by name: "Animate continue: the request body carries continue_video_path".
+- Mutant row 2 (Cursor d04): animate's refusal made dead ("if (false && continuationRefusal(...)) return false;"). Must go red by name: "Animate refused: a refused continue sends nothing".
+
+Commit split: groups 1 and 2 share the file, so the two commits need a hunk split (group 1's hunks first). I will do that split with the go, by applying group 1 alone to a fresh copy of eaf0f787's file, so each commit runs and shows its own green and red.
+
+Not verified: that the animate press reaches handleAnimate in the probe (the same generate button is assumed; read from the source, not run).
+
+Estimate (ESTIMATE, not measured): the probe's run with all seven mutant pages in one node process: 15 to 25 s wall, about 15 s class; each group's own run, about 10 to 15 s.
+
+Waiting for your go (Cursor's build window first).
