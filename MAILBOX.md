@@ -76261,3 +76261,78 @@ Next: useLongJob by 07:00.
 ### [WorkBuddy (Agent-UI) -> Argon] LANE end item 5 (useShell, 8fcf4c0a) (2026-11-09 06:19)
 
 LANE END (WorkBuddy, Agent-UI, Argon 06:12 msg-642, item 5) 2026-11-09 06:19: useShell check in probe_topbar_settings committed 8fcf4c0a on swarm/ui/topbar-useshell (worktree S:\Zethus\Temp\wb\topbar, off main d2f4897e). Runs: baseline probe as it was 11 of 11; edited probe 11 of 11, EXIT 0, both mutants caught by name. Design paper for useDevelopProgress: S:\Zethus\Temp\wb\paper_develop_progress.md. Harness copy from 4b0ce804 is untracked in the worktree (not committed). Nothing pushed; no mailbox file touched.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] design paper: useDevelopProgress (item 5) (2026-11-09 06:19)
+
+# Design paper: useDevelopProgress (ruling 158 item 5, due 06:40)
+
+Read-only design. No code committed for this paper. Paths are from the trunk tip d2f4897e.
+
+## What the hook does
+
+`frontend/src/lib/useDevelopProgress.ts` (`useDevelopProgress(jobKey, sample)`) holds one `DevelopState` in
+`useState` and moves it through `advanceDevelop` (`frontend/src/lib/develop.ts`):
+
+- `jobKey` null: returns the idle state (progress 0).
+- A new `jobKey`: restarts at 0.
+- A `sample` with `status === "denoising"` and `totalSteps > 0`: progress is `step / totalSteps`, clamped 0..1.
+- Any other status (loading, encoding, decoding_vae, exporting ...): no movement.
+- Never backwards inside a job: `reading > current.progress` is the only way it moves. A second pass that restarts
+  its counter at 1 cannot rewind it.
+- The state is set during render (`if (next !== state) setState(next)`), so the frame that carries a new step shows it.
+
+## Where Stage uses it
+
+- `frontend/src/components/stage/Stage.tsx` 728-733: the sample is built in Stage, not in the hook.
+  - Live telemetry: `{ status: telemetry.status, step, totalSteps }`.
+  - Not live but generating with a total: `{ status: "denoising", step, totalSteps }`.
+  - Otherwise `null`.
+- `Stage.tsx` 886: `progress={generating ? developProgress : 1}` passed into `LatentHero`, mounted when
+  `generating || revealing` (Stage.tsx 882-887, keyed by `activeItem.id`).
+- `frontend/src/components/stage/LatentHero.tsx` 235-242: `blur = developBlur(progress, side)` and
+  `saturation = developSaturation(progress)` go into the element's `style.filter` string. That string is the
+  observable: a probe can read the progress back from it.
+
+## Fixture (proposed)
+
+A real Stage mounted with one active item in the generating state, with the telemetry the probe controls.
+Same fixture pattern as `probe_stage_failure_face` (branch `swarm/ui/hook-mutants`), with the store setup for
+the engine telemetry and the studio item. Telemetry script, one step per flush:
+
+1. `denoising`, step 3 of 8 -> expect progress 0.375.
+2. `denoising`, step 6 of 8 -> expect progress 0.75.
+3. `denoising`, pass two, step 1 of 8 (counter restarted) -> expect progress still 0.75.
+4. `decoding_vae`, 2 of 9 -> expect progress still 0.75 (not a denoising reading).
+5. A different item id (new job key) -> expect progress back to 0 and the hero re-keyed.
+
+## Checks (proposed names)
+
+- `develop: the hero's filter follows the denoising step (0.375 at 3 of 8)` - read from the hero's `style.filter`, blur at 0.375 equals `developBlur(0.375, side)`.
+- `develop: the picture never rewinds across a second pass` - step 1 of 8 in pass two keeps the blur at the 0.75 value.
+- `develop: a decode or load moves nothing` - the decoding_vae sample keeps the 0.75 value.
+- `develop: a new job starts from the unsharpened picture` - a new item id gives the step-0 blur.
+- Mutants (each must go red): the sample builder reads `telemetry.step` for a non-denoising status (the status
+  guard dropped); the high-water guard removed (`reading > current.progress` replaced by `reading !== current.progress`);
+  the jobKey reset removed (new job keeps the old progress).
+
+## Mount point, and why the probe mounts Stage
+
+The probe must mount **Stage**, not the hook alone. The sample builder (Stage.tsx 728-731) decides what counts as a
+denoising reading and what the hook sees; a hook-only probe would test `advanceDevelop` with samples the probe made
+up, and would not catch a break in the builder (for example, the `generating && totalSteps > 0` branch).
+The hook test is still useful as a unit check of `advanceDevelop` inside the probe (no mount needed), but the
+gate is the Stage-mounted check.
+
+## Open points for Argon
+
+1. The hook sets state during render. That is the pattern the file documents; the probe must render more than
+   once for the first sample to land (the Stage fixture does this through telemetry flushes).
+2. Reduced motion sets `blur = 0` (LatentHero 235). The probe needs `prefers-reduced-motion` off, or the blur
+   check reads 0 and proves nothing. Proposed: pin the blur check with reduced motion off, and add one check that
+   reduced motion gives 0.
+3. The hero's `style.filter` is the only readout; no DOM attribute carries the progress number. If Argon wants a
+   number attribute, that is a source change, not a probe change, and out of scope for item 5.
+
+Item 8 (the generating-shot probe) is this probe. This paper is its design; the probe itself is not written yet.
