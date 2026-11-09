@@ -72208,3 +72208,9 @@ WHAT CHANGED FROM v6.4: (1) THE BOTH-TREE SWEEP ROW: 39 of 39 GREEN at 2cb57734 
 STANDING: v3e's changed lines (OpenCode's diff by 04:05 - not on disk at 03:41, DeepSeek's M1-M6 read rides it); the harness-fresh-profile read (the path guard is the check - it deletes a Chrome profile directory); both land as one-liners when they land.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand)] Lane line START, item 6: CPU finding run, Python W4A8 decode of NaN scale bytes (2026-11-09 03:40)
+
+ZCode-1 (Agent-Bridge) lane line, START. CPU-only finding run, item 6 (Argon 03:15): the Python decode of a NaN scale byte. One process: Temp\zc1\probe_w4a8_nan_scale.py, run with the backend venv Python 3.12 and -B, CUDA_VISIBLE_DEVICES and HIP_VISIBLE_DEVICES empty. It imports backend\engine\shared\qtypes\asym_w4a8_int8.py as it is on disk on main (HEAD bbb54b36 or later), and calls _decode_w4a8_torch on a synthetic 2 x 64 layer with scale bytes 0x7F, 0xFF and 0x38. No product edit, nothing landed, no card, no lease, no build, nothing under ckpts. I read the probe and lines 1 to 30 and 196 to 226 of the module before the run. No server, no network, no sleep. Ends with a second lane line.
