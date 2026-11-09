@@ -668,12 +668,18 @@ def family_features(family: str) -> dict:
 
 
 def resolve_family(model_id: str) -> str | None:
+    # Order-independent (Z-698): a family's token can sit inside another family's key (the int8 bare token "fasth3_omni" is inside
+    # "h3_fasth3_omni_w4a8"), so the answer is the family whose matching token is the LONGEST one the id contains; a tie goes to the
+    # smaller key. The ids are lowered here; a mixed-case token ("..._14B_high") never matched and still does not.
     low = (model_id or "").lower()
+    best_key, best_len = None, -1
     for key, spec in FAMILY_SPECS.items():
         for token in spec["matches"]:
-            if token.lower() in low:        # the ids are lowered above; a mixed-case token ("..._14B_high") never matched
-                return key
-    return None
+            token_low = token.lower()
+            if token_low in low and (len(token_low) > best_len
+                                     or (len(token_low) == best_len and key < best_key)):
+                best_key, best_len = key, len(token_low)
+    return best_key
 
 
 def _family_presets(family: str) -> list[str]:
