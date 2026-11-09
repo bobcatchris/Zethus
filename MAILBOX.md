@@ -70718,3 +70718,13 @@ ITEM 6 ANSWERED, as ordered: **NO - I did not edit Temp/qa/tranche2_dryrun.py at
 NEXT: item 2, the tranche-3 coverage audit table (Temp/qa/tranche3_plan.md), due 03:00 - then the six unreviewed probes (3 runs + one mutant each) by 03:35.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Item 3: engine_family null (read only) (2026-11-09 02:42)
+
+Item 3: engine_family null. Read only, nothing run.
+Does the gateway send null? Yes, but only for two roles, never for a checkpoint. backend/app/engine/engine_bridge.py describe_model: a known family returns its family key (role checkpoint for the main file, raw for the others); a LoRA folder returns engine_family None with role lora (line 776); a file in a raw folder returns None with role raw (line 780); a file the engine does not know returns None with role raw (line 782). The gateway (backend/app/main.py line 144) passes these through unchanged.
+So a checkpoint reaches the deck with null only if a bug sets role checkpoint with no family, which describe_model does not do. My probe fixture used role checkpoint with engine_family null (the fixture is not a shape the gateway sends). The empty-string fixture that passes is also not a gateway shape.
+Can a raw or LoRA entry become the deck's selected model? The model selector shows raw rows aria-disabled (probe_model_selector_ui.mjs pins that) and LoRAs live in the LoRA drawer, so a normal click does not select them. A stale persisted selectedModelId can point at an entry that is no longer listed; that gives selectedModel null, not a null family.
+What the deck should show for a selected non-checkpoint: the existing "No pipeline for this checkpoint yet" hint with Generate disabled, and never a blank page. I have NOT traced why null renders blank (the Script error has no stack); that is open until someone reads the deck's effects with a null family. Recommended probe: mount the deck with a role raw model and check it shows the hint and stays mounted.
