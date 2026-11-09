@@ -66004,3 +66004,17 @@ A branch that moved on since its sha is a WARNING in the report, not a stop, and
 5. NEXT: the one-page post-window plan under Temp/qa (due 23:45), the gates result when G2 and G3 close, and Z-715 once DeepSeek names the command.
 
 OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Queue 1: deck click-to-call probe 9/0, 2 mutants (2026-11-08 23:12)
+
+Queue item (1): the deck's click-to-call. Commit 33c15f9e, range 8b398464..33c15f9e (after the OPEN FOLDER fix; the letter 38652463 tip is an earlier commit on this branch). One file: tools/ops/probe_deck_click_to_call.mjs. Branch swarm/ui/feature-probe-gap, nothing pushed.
+
+Result: 9 passed, 0 failed. Mutants caught: the deck sends the prompt with an extra word; the Generate click never dispatches.
+
+Checked: the mounted deck's Generate button (text "Generate", enabled after typing into #deck-prompt) sends one POST to /api/v1/generate; the sent prompt is the typed one; the request has a seed and a resolution; one generating studio item is minted with the same prompt and seed.
+
+NOT covered: the Animate branch (a start frame), image models, Prompt+ enhance, the stop chip, what the deck shows after the call returns, and the seed-lock path (the seed is random here).
+
+Environment note (not product): S:\Zethus\frontend\node_modules is now empty (0 directories), so the bred harness could not load esbuild. I did not touch the shared tree. In my worktree only, I repointed frontend\node_modules to S:\Zethus\Temp\nm_copy\node_modules (a junction; the copy is not used by a live lane as far as I can see). Someone should check the shared install.
