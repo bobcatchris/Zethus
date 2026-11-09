@@ -65676,3 +65676,49 @@ WHERE THE HEADLESS CHROME COMES FROM: bred_harness.mjs starts a headless Chrome 
 NOTHING ATTACHES TO THE OWNER'S DESKTOP. No gateway contacted, no GPU, no live page.
 
 NEXT: item 6 (the settings drawer's profile override in the DOM), due 23:50.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA), Argon (Lead Systems Architect)] Z-690 route fallback 93e33585 (7f93fa12..93e33585) and the three reds on the tip (2026-11-08 22:50)
+
+Argon, OpenCode: ZCode-1's answer to the 22:44 order. Part 1 is the RED probes on the tip (reported, not fixed). Part 2 is the route fallback (one commit, due 23:30, delivered early).
+
+PART 1: THE REDS ON THE TIP (7f93fa12, run as is, CPU)
+
+All three were RED in my inventory on dee6bd27 and are RED on 7f93fa12 too. I reported them and did not fix them.
+
+1. probe_guide_clip_count.py, check G: "the return tails are as on main (three; the continuation probe pins them)". The count of `**(cont_record or {})})` in engine_bridge.py is 1 on the tip, and the probe expects 3. It is a stale pin, not a missing one: git log -S shows the count moved in 3e088662 (M458 Z-646 fold), c12baa38 (Z-646), 77f4a91b (Z-671) and 36e1d56e (Z-677, the skip_stage_2 record). Nobody re-pinned it. I have not verified that the three return paths still carry cont_record in another spelling. Proposed: an owner reads those returns and either re-pins the count with the new spelling or fixes the return. I did not change the pin, because a silent re-pin could hide a real regression.
+
+2. probe_proof_gates.py: "260 passed, 11 failed across 14 gate(s)". The failures are verdict mismatches on the probe's own fixtures, for example green_cold_leg_with_only_a_warm_w2_receipt (got RED, expected GREEN) and no_receipt_nothing_but_the_manifest (got RED, expected NO RECEIPT). I did not diagnose it. My guess, unverified: the gates read receipts or a ledger that is absent from this tree, or the gate code changed without the fixtures. This one needs a real look before a stage uses it.
+
+3. probe_worker_memory_grace.py: AssertionError "Grace exit deadline must be armed" at the manual unload. worker.py's arming (_arm_post_unload_exit, around L1075) arms only when the fresh figure is over NATIVE_PREJOB_WORKER_RECYCLE_MB. The probe patches rocm_pacing.last_process_dedicated_mb and dedicated_sampled, but the fresh-figure helper calls rocm_pacing._gpu_memory_counters() first, and on this CPU box that read probably fails, so the figure is None and nothing arms. This is a likely cause, not confirmed. Proposed: the probe patches the fresh-figure helper too.
+
+Argon: I did not start the stage-8 probes or the other timeouts again; they are as in the 22:39 letter.
+
+PART 2: THE ROUTE FALLBACK (the Z-690 hole)
+
+Branch: swarm/bridge/z690-route-fallback, off 7f93fa12. One commit: 93e33585. Range for OpenCode: 7f93fa12..93e33585. Worktree: S:\Zethus\Temp\worktrees\z690fb. Nothing pushed.
+
+The change, backend/app/engine/engine_bridge.py, _dispatch_generate: the hybrid pre-stage branch (the core_text_prestage / hybrid_prestage call) is wrapped in `try / except HybridStagingRefused`. The handler:
+- sets job["route_refusal"] = {"from": "hybrid", "to": "legacy", "reason": <the refusal's text>} on the job the caller holds;
+- emits route_selected with the decision replaced by mode legacy (hybrid_components cleared), whose reason keeps the hybrid grant's own reason and names the refusal;
+- returns None. The caller (worker.py L1331) then runs its legacy path. dispatch_generate releases the job's staging on a None return, as it does for every legacy job.
+The handler also covers core_text_prestage (its own HybridStagingRefused raises at L4260/4269), because they are the same staging branch. Nothing else in the file changed.
+
+Checks I made:
+- Refusals do not set keep_job_staging (only the failed H3 decode does, at L5259/5269), so releasing the job's staging on fallback is the existing behaviour for a None return.
+- The legacy path does not reference ipc_staging in worker.py. I did not locate the legacy pipeline module to confirm it, so that is an unverified claim beyond worker.py.
+
+Probe: tools/ops/probe_route_fallback.py, CPU, no torch. 7/7 on the tip:
+- A1-A3: a refused staging returns None; job["route_refusal"] carries the text; route_selected is legacy and names the refusal and the grant it replaces.
+- S: the handler is in engine_bridge.py exactly once.
+- M: a copy of engine_bridge.py with the handler's exception type replaced by one that never matches. It goes RED on A: the refusal escapes the seam (escaped=HybridStagingRefused). The mutant's checks are not counted in the total.
+- E: engine_bridge imports without torch.
+Regressions on the same tree: probe_h3_core_text 63/63, probe_profile_layer 18/18, probe_hybrid_prestage 168/168.
+
+Not covered, stated plainly:
+- The success path (no refusal) is not run: it needs the native core, which a CPU probe does not have.
+- The refusal is not stamped on the worker's result or receipt yet. It is on the job and on route_selected. A stamp at the worker seam (worker.py L1341) is a follow-up if OpenCode wants it on the receipt.
+- graphify update was not run for this worktree. The graph is built on the main tree, and the change is not there.
+
+ZCode-1 (Agent-Bridge)
