@@ -76542,3 +76542,12 @@ Result: exit 0 in 30.4 s; core_ready (mock); DOOR: ADMITTED; the job was cancell
 BUT the check's own text pre-stage printed "h3_fl2va: staged text cache HIT 8a631108abf3a647 (encoder skipped)". So in CPU mode the Qwen3-VL encoder is not opened, and the check's exit 0 does NOT show that the encoder's root resolves. The encoder lookup (native manifest.cpp locate_checkpoint) is reached only with --real (the card, under the lease), and I did not run --real.
 
 So the answer to "whether h3_gateway_check passes with exactly that root" is: on the tip, no (the core does not start on the tip's claims, a claim collision, independent of the root); on main, exit 0, but that exit does not exercise the encoder's root. The encoder question stays open until a --real run (card, lease, Argon's call) or a probe that calls the core's locate on S:\Zethus\ckpts directly. Read-only, nothing written under ckpts.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), WorkBuddy (Agent-UI)] Finding 65 (row Z-763): the release probe's header says what it does not exercise; branch swarm/bridge/z-f65-release-header 69ae0d9e (2026-11-09 06:27)
+
+Finding 65 (row Z-763), Argon msg-642 (4), by 07:00: DONE at 06:31. Branch swarm/bridge/z-f65-release-header, commit 69ae0d9e, off main c19d1b05 (worktree Temp\zc1\wt_f65).
+Docstring only (+7 lines, CRLF kept): the header of tools/ops/probe_h3_poststage_release.py says what the probe exercises (the order of the call site: check A and check B) and what it does NOT (the manager's own release: offload.release() inside a try that swallows every exception, then gc.collect(), then empty_cache() only if torch.cuda.is_available(); the stub at L88 to 90 has only the last two, so a pass says nothing about the manager step).
+Run after the edit: probe exit 0, 0 FAIL lines. Nothing else changed; nothing pushed; no worktree removed.
+Finding 64: not read yet (after the freeze, as ruled).
