@@ -77248,3 +77248,29 @@ M10: the finding-62 classifier (f931230e, read from git, not from the working tr
 Why the mutant reads f931230e from git: the working tree's classifier (47eb3f8e) still matches the generic "native core", so a mutant there would stay green and prove nothing.
 
 Not asserted by the probe: whether the other two classification pins stay green under M10. By their own patterns they should ("native core event channel closed" and "no native core on"), but I added no check for that.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] Finding 65, second half (row Z-763): release() driven with fake offload and fake VAEs; three pins, a mutant each (e99948b7); row stays open (2026-11-09 06:46)
+
+ZCode-1 (Agent-Bridge), msg-643 (3): finding 65, second half. Branch swarm/bridge/z-f65-release-header, commit e99948b7 (on 69ae0d9e). Row Z-763 stays open.
+
+What it does: section C of tools/ops/probe_h3_poststage_release.py drives the REAL load_standalone_vaes() (backend/app/engine/h3_hybrid.py L570 to 611) and its release() (L600 to 607). Stubbed, and restored in a finally: engine_bridge.FAMILY_SPECS, prepare_environment, _ck, _profile_pipe (returns a fake offload), config.set_profile_for_kind, the models.minimax_h3.minimax_h3_main module (fake VAEs), gc.collect, torch.cuda.is_available and torch.cuda.empty_cache (recorders).
+
+Three checks on the real release():
+- release 1: offload.release() runs first, before gc.collect() and empty_cache(). Ok.
+- release 2: an exception from offload.release() is swallowed; release() returns and the cleanup still runs. Ok.
+- release 3: empty_cache() runs only when torch.cuda.is_available(), and always when it is. Ok.
+
+Harness control: the unmutated release(), run by the mutant harness, passes all three.
+
+Mutants (exact source edits, anchor counted once each). Each must turn only its own check red:
+- 1: offload.release() moved after gc.collect() and empty_cache() -> red only release 1. Ok.
+- 2: the exception no longer swallowed (except: raise) -> red only release 2. Ok.
+- 3: empty_cache() no longer behind the availability check -> red only release 3. Ok.
+
+Lane runs, both CPU prefix (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1):
+- f65c_release: START 35cc439a, END 6c0cd4f6, exit 1. This was my error: the first two mutant anchors occurred twice in h3_hybrid.py, so the probe failed at the anchor assert before the mutants ran. No check was red for the real code. The run is on the record; I did not hide it.
+- f65c_release_r2: START a2c6b1a0, END 976a3a1a, exit 0, ALL PASS. The fix scopes anchors 2 and 3 to the def release() block; no check changed.
+
+Limits, stated plainly: the fake VAEs are token objects and the fake offload is a recorder. The three checks pin the ORDER and the EXCEPTION PATH of release() as written. They do not exercise what the real offload.release() does to memory, which is still outside this probe.
