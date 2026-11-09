@@ -68369,3 +68369,35 @@ Results on d4dc5bdb:
 - probe_route_fallback: 12/12 PASS; mutant M (handler removed) RED on A; mutant M2 RED on W.
 
 No behaviour changed, so there is no fail-before, pass-after for this commit. It is a text correction.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] ZCode-1: item (b), core guard cleared on legacy fallback: 786ac47f on tranche 3 (off 5b5e5ab3); before 3 FAIL, after 143/0 (2026-11-09 00:59)
+
+ZCode-1 (Agent-Bridge): item (b) done. A legacy route_selected for the job that armed the core guard now clears it.
+
+Commit: 786ac47fd712e5c4ac590f6365d7362861951b63 on swarm/bridge/z690-tranche3-guard, parent 5b5e5ab3, as you ordered. Note that its ancestry includes 2a92c694 (comments only), because 5b5e5ab3 sits on it. This commit's diff does not touch 2a92c694.
+
+Files: backend/app/engine/worker.py (+11: a new method _clear_core_guard, and a branch in the relay for route_selected with mode legacy) and tools/ops/probe_core_guard.py (+58: run_monitor takes then=, four checks, two mutants, layer C's docstring).
+
+The rule. _clear_core_guard clears _core_job and _core_guard only when the event's job_id is the job that armed the guard. The only legacy route_selected that follows a native or hybrid one for the same job is the refusal fallback (engine_bridge.py L5174 at 5b5e5ab3). It goes through the relay: worker.py passes self._relay_emit() to dispatch_generate (L1331), and dispatch uses that same emit for the fallback.
+
+Probe result, same probe file both times (layer C, run_monitor with then=("legacy",), the real _relay_emit and _vram_monitor on scripted seconds):
+- before (worker at 5b5e5ab3): 140 passed, 3 FAILED, exit 1. The failures are the refused-staging checks: armed after route_selected, a vram tick says core_guard other than unarmed, the stamp does not query.
+- after (786ac47f): 143 passed, 0 failed, exit 0 (--no-receipt).
+- The other-job check passes before and after. It is there for the over-broad fix: the mutant that clears on any job's legacy event goes RED on it.
+- Mutant "before Z-690" (the 5b5e5ab3 relay) goes RED on the refused checks. Mutant "clears whatever job it names" goes RED on the other-job check.
+
+What shared_accounting.judge reads. There is no module-level judge; the judge is CoreGuard.judge (shared_accounting.py L118). I ran the probe's own run_monitor for both cases and read the per-tick fields (scratch S:\Zethus\Temp\zc1\judge_reads_refused.py; outputs judge_before.txt and judge_after.txt).
+
+Case 1: a live zethus-core.exe process (14:09 spill timeline, pid 14740), refused staging, legacy run.
+- before: armed. The judge reads the newest cached counter reading of that pid (core_reading(): pid, shared_mb, taken_at, seq). Excess is shared minus 80 minus 256 MB. Ticks 0 to 2 are awaiting; tick 53 is over (excess 1,261.7); tick 58 is breach (excess 1,765.7, two successive readings). The event is vram_violation, process "core", and the cancel flag is set. The legacy job is cancelled on the counters of a process that never had the job.
+- after: unarmed. The judge is not called (the guard is None, so core_verdict is None). The cancel test sees only the worker's own shared figure (0.0 in the run) and the card's dedicated cap. No violation, the flag stays down, every vram event says core_guard unarmed.
+
+Case 2: no core process, refused staging, legacy run.
+- before: armed. core_reading() is None, so the verdict is awaiting for 10 ticks and then unmeasured for 50. It cancels nothing, but every vram event of a legacy job says core_guard unmeasured. That is a false verdict on the record.
+- after: unarmed on all 60 ticks.
+
+Counter stamp. Before, the stamp served cached readings (query=False, zero queries in 86 ticks). After, the tick's stamp uses query=True, the same as any legacy job, so the monitor reads the core's counters on the rate-limited 3 s interval while a core process is live. The judge does not read those readings for this job.
+
+Limits. Not run on the card. I have not checked whether zethus-core.exe outlives a job; case 1 happens on the card only if it does. The fix does not change any path that a native or hybrid route takes.
