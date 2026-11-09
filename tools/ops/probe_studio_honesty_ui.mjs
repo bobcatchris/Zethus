@@ -11,6 +11,7 @@
 // source (the same way probe_control_image_ui pins its drop handlers), since no browser runs here.
 // Exit code 0 = every check passed.
 import { createRequire } from "node:module";
+import { bundlePage, runPageInChrome } from "./bred_harness.mjs";
 import { pathToFileURL } from "node:url";
 import path from "node:path";
 import fs from "node:fs";
@@ -78,12 +79,81 @@ check("(a) deck shows the negative line under the negative field", deck.includes
 check("(b) LoRA warning no longer says the run will fail", !lora.includes("will fail"));
 check("(b) LoRA warning says the run goes to the Python worker", lora.includes("This run goes to the Python worker"));
 check("(b) LoRA stack's Clear button is kept (feature kept)", lora.includes("Clear the stack"));
-check("(c) continue panel receives the route and shows the worker line", deck.includes("route={selectedModel?.route ?? null}") && cont.includes("data-continue-worker-note") && cont.includes("continueOnWorker"));
-check("(c) continue note stays silent with no source chosen", cont.includes('choice.source !== "none" && wired && routeIsCore(route)'));
+// The deck's <ContinuePanel> element carries its own route. Matched inside that element only (not anywhere in the file).
+const continueRoutePinned = (src) => {
+  const el = src.match(/<ContinuePanel\b[\s\S]*?\/>/);
+  return !!el && el[0].includes("route={selectedModel?.route ?? null}");
+};
+check("(c) the deck's continue panel element gets the selected route", continueRoutePinned(deck));
+// The continue note is rendered by the real panel (see the render checks below), not read from the source.
 check("(c) reference picker gets the route from the rack", rack.includes("route={route}") && refs.includes("data-reference-worker-note"));
 check("(c) reference note fires only once a picture is picked", refs.includes("refs.length > 0 && routeIsCore(route)"));
 check("(c) painted-area note on the inpaint editor, silent when blocked", inpaint.includes("data-inpaint-worker-note") && inpaint.includes("!blocker && routeIsCore"));
 check("(c) Prompt+ worker line on the deck, armed only", deck.includes("data-prompt-plus-worker-note") && deck.includes("promptPlusRunsOnWorker(selectedModel?.route ?? null, family)"));
+
+// (c) the continue note, rendered by the REAL panel: ContinuePanel is bundled from frontend/src and server-rendered
+// with a chosen source, so a dead continue block (a `{false && (` in the panel) or a dropped route cannot pass.
+const WORKER_LINE_CONTINUE = "the native core does not take a continuation video";
+// The panel is rendered in headless Chrome (react-dom/client), not on the server: zustand's React hook reads the
+// store's initial state during a server render, so a choice set before the render would not reach the panel.
+function panelEntry(family, route, source) {
+  return `
+import React from "react";
+import { createRoot } from "react-dom/client";
+import { flushSync } from "react-dom";
+import { ContinuePanel } from "@/components/inspector/ContinuePanel";
+import { useContinuationStore } from "@/store/useContinuationStore";
+const results = [];
+useContinuationStore.setState({
+  source: ${JSON.stringify(source)},
+  uploadData: ${JSON.stringify(source === "upload" ? "data:video/mp4;base64,AAAA" : null)},
+  uploadName: ${JSON.stringify(source === "upload" ? "clip.mp4" : null)},
+  videoPath: null,
+  truncate: 0,
+});
+const div = document.createElement("div");
+document.getElementById("root").appendChild(div);
+flushSync(() => createRoot(div).render(React.createElement(ContinuePanel, { family: ${JSON.stringify(family)}, hasStartImage: false, route: ${JSON.stringify(route)} })));
+results.push({ name: "rendered", ok: true, detail: div.textContent });
+const s = document.createElement("script");
+s.type = "application/json";
+s.id = "bred-result";
+s.textContent = JSON.stringify(results).split("<").join("\\u003c");
+document.body.appendChild(s);
+`;
+}
+async function renderPanel(name, plugins, family, route, source) {
+  const htmlPath = await bundlePage(name, panelEntry(family, route, source), plugins);
+  return runPageInChrome(htmlPath).map((r) => r.detail).join("\n");
+}
+// A plugin that rewrites one anchor in one source file while bundling (the file on disk is untouched).
+function anchorMutant(fileEnd, from, to) {
+  return {
+    name: "anchor:" + fileEnd,
+    setup(build) {
+      build.onLoad({ filter: /\.(tsx?|jsx?)$/ }, async (args) => {
+        if (!args.path.replace(/\\/g, "/").endsWith(fileEnd)) return undefined;
+        const text = fs.readFileSync(args.path, "utf8");
+        if (!text.includes(from)) throw new Error("mutant anchor not found in " + fileEnd);
+        return { contents: text.replace(from, to), loader: args.path.endsWith(".tsx") ? "tsx" : "ts" };
+      });
+    },
+  };
+}
+const HYBRID = { mode: "hybrid" };
+const LEGACY = { mode: "legacy" };
+const panelGood = await renderPanel("panel-good", [], "ltx25_distilled", HYBRID, "upload");
+check("(c) continue note shows on a native LTX route once a source is chosen", panelGood.includes(WORKER_LINE_CONTINUE), "rendered panel has no continue worker line");
+const panelWorker = await renderPanel("panel-worker-route", [], "ltx25_distilled", LEGACY, "upload");
+check("(c) continue note stays silent on a worker route", !panelWorker.includes(WORKER_LINE_CONTINUE), "the continue worker line shows on a worker route");
+const panelNoSource = await renderPanel("panel-no-source", [], "ltx25_distilled", HYBRID, "none");
+check("(c) continue note stays silent with no source chosen", !panelNoSource.includes(WORKER_LINE_CONTINUE), "the continue worker line shows with no source chosen");
+
+// Mutants (each must flip the check it names).
+const deadContinueBlock = await renderPanel("panel-mutant-dead-block", [anchorMutant("src/components/inspector/ContinuePanel.tsx", "{continueOnWorker && (", "{false && (")], "ltx25_distilled", HYBRID, "upload");
+check('mutant "continue block is dead ({false && (" in the panel)" is caught by "(c) continue note shows on a native LTX route once a source is chosen"', !deadContinueBlock.includes(WORKER_LINE_CONTINUE), "the mutant still shows the note");
+const deckDroppedRoute = deck.replace(/(<ContinuePanel\b[\s\S]*?)route=\{selectedModel\?\.route \?\? null\}/, "$1route={null}");
+check('mutant "the deck drops the route from the continue panel element" is caught by "(c) the deck\'s continue panel element gets the selected route"', deckDroppedRoute !== deck && !continueRoutePinned(deckDroppedRoute), "the element pin still passes with the route dropped");
 
 console.log(`\n${passes} passed, ${failures} failed`);
 process.exit(failures === 0 ? 0 : 1);
