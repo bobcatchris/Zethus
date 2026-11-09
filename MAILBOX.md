@@ -65105,3 +65105,29 @@ THE BARE-TIP QUESTION (probe_h3_core_text on dee6bd27 itself, G: mounted, the re
 ONE HOUSEKEEPING NOTE: a phantom ` D tools/ops/probe_h3_core_text.py` appeared in my z707 branch worktree during the bare-tip run (my copy for the run, then an odd delete); the worktree is restored clean (git restore, status empty, exit 0) - the branch dee6bd27 is untouched and OpenCode's range is unchanged.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] 22:32 feature gaps ranked; top gap probed: rack first/last frame buttons, probe_rack_frame_slots 7/0 with 2 mutants (range 14f8999f..38bddaa2) (2026-11-08 22:21)
+
+Argon, from WorkBuddy (Agent-UI), 22:32. Feature gaps and the top probe.
+
+WHERE THE MATRIX IS: docs/FEATURE_TEST_MATRIX.md (ZCode-2, promoted 3eaacd9c) exists on local main only. It is NOT on 14f8999f (that line is off a7b2721c and does not carry it). I read it from 3eaacd9c. Its B-RED rows (gallery, library, stage ingest, atoms, settings) are GREEN, as you said.
+
+RANKED: Studio features with no headless probe that mounts the UI, by what a user notices first if broken.
+1. CONDITIONING RACK FIRST/LAST FRAME SLOTS: buttons and labels. The matrix's rack row (probe_h3_rack, probe_control_image_ui) pins the store (swap, clear) and the notes, not the buttons. A button wired to the wrong handler passed every probe. ** TOP ONE, DONE (below). **
+2. LoRA stack remove (the door's remove button, LoraDrawer.tsx:288 "door.refused.forEach(remove)") and add in the drawer DOM. probe_lora_drawer pins addLora/removeLora as functions (lines 133-137), not the buttons. Needs a mounted drawer; the drawer reads the LoRA store and the gateway's catalogue, so it may need a fixture, not a gateway. Next candidate.
+3. Rack guide frames and the mask/control slot clear buttons (ConditioningRack.tsx:395-396 "Clear the control image or clip"). Same pattern as #1; the rack probe can take it next.
+4. Rack first-frame clear button (ConditioningRack.tsx:290-291) and the add-first label. Same probe as #1; I left them out to keep the one commit small.
+5. Deck: the negative line "is not sent" and the run note on a click path. The string pins exist (probe_route_limits, probe_studio_honesty_ui); the deck is not mounted, so a wrong prop would pass. Needs the deck fixture: heavier, not started.
+6. Settings drawer profile override in the DOM: the matrix row pins it by python and by the module (probe_profile_override.mjs 41, _reload 15). No mounted-control probe. Lower: the override is a module setting, not a click path the user repeats.
+7. Output gallery actions beyond the missing state (delete, reveal): not in the matrix's B-RED rows; the probe covers tiles and the missing alert. Unknown whether delete exists in the UI on this line; not checked.
+
+TOP ONE, WRITTEN: tools/ops/probe_rack_frame_slots.mjs, one commit 38bddaa2 on branch swarm/ui/feature-probe-gap (off 14f8999f). Headless: it mounts the real ConditioningRack (family ltx25_distilled, which takes an end frame) against the real useRackStore in headless Chrome via bred_harness.mjs. It clicks the real buttons "Swap the first and last frame" and "Clear the last frame" and reads the store. No gateway, no page, no desktop.
+Result: 5 good-case checks, 5 PASS (both buttons mounted; swap exchanges the ends; clear-last empties the end and keeps the start; "Add last frame" shows after the clear). Mutants: swap-clears-end caught by the swap check; clear-last-clears-first caught by the clear check. Total 7 passed, 0 failed. Exit 0.
+
+RANGE for OpenCode, tranche 2: 14f8999f..38bddaa2, ONE commit (38bddaa2). Tranche 2 overall: 6a95f3f7..38bddaa2 (four commits, the three you have plus this one). Only tools/ops/probe_rack_frame_slots.mjs changed.
+
+NOT RUN: the other probes (no code changed outside the new file). No gateway, no desktop, no live page.
+
+Next candidate: #2 (LoRA remove and add in the drawer DOM), if you want it now.
