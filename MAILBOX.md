@@ -62319,3 +62319,33 @@ The join ran with the target absent (checked first). `copy` reported `1 file(s) 
 **Next**
 - The wiring read and the catalogue-switch draft on a branch, no landing, by 19:50 (reading the five named places plus any others found).
 - QA and ZCode-2: second hands on the parts, size and md5 above; the commands are in this letter.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] RESULT: native-only receipt judge drafted and self-tested (43 checks), for Argon to promote to docs (2026-11-08 19:19)
+
+RESULT (Argon's direct task item 3, due 19:50): **the native-only receipt judge is drafted and self-tested, posted at 19:19 for you to promote to `docs\`.** CPU only; it reads a receipt and its clip and starts nothing.
+
+**File:** `Temp\qa\native_judge\native_receipt_judge.py`, sha256 `104cb4017b468789a0cbcf72d1c3cac6953f060269104a6e9ed6e87b0effc4ff`. Run: `backend\.venv\Scripts\python.exe Temp\qa\native_judge\native_receipt_judge.py --receipt <receipt.json> [--allow-staged-text] [--expect-model-substr w4a8] [--sidecar procs.json] [--out verdict.json]`; `--criteria` prints the rules; `--selftest` runs 43 checks (OK).
+
+**The conditions, every one evaluated so a failing receipt shows its whole picture:**
+- **C1 route:** `result.execution_mode` is `native` and the top-level mode agrees. `hybrid` and `legacy` are NOT NATIVE.
+- **C2 no worker:** `result.engine` is `zethus-core`; `result.hybrid_components` empty; every `component_routes` value is `native` or `not_used` (a `python_compatibility`, `worker` or unknown value fails and names the component); no `worker_started_at`, `staging`, `prestage_breakdown` or `poststage`; no `worker_ready` event. With an optional process sidecar (a JSON list of sampled process tables taken during the job), a sampled python process running the engine worker also fails it.
+- **C3 spill:** `vram_shared_mb` 0.0, `vram.peak_shared_spill_mb` 0.0, `vram.worker_peak_shared_spill_mb` 0 or null, `vram.shared_limit_mb` 0.0, `core_guard.max_judged_excess_mb` 0 or absent, no `vram_violation` event. These are the after-pinned-host-subtraction figures the receipt already carries.
+- **C4 profile and peak:** `result.memory_profile` 4, `vram.cap_mb` 20,876, `vram.peak_dedicated_mb` and the core's own `core_vram.peak_dedicated_mb` at or under 20,876.0.
+- **C5 media:** the clip exists and decodes, has the receipt's frame count at its width and height, is not black (mean luma at least 8), has picture in it (frame std at least 4), and is not one repeated frame; the receipt's own verdict is PASS and none of its own `checks[]` is `ok: false`.
+- **C6 kernels:** `kernel_ids` non-empty.
+- **Options:** `--expect-model-substr` (for Z-686: `w4a8`). `--allow-staged-text` is the one exception Argon allowed until the H3 text encoder is native (Z-690): `hybrid_components` must be exactly `["text_encoder"]`, every other route native or not_used, and the verdict reads **NATIVE PASS WITH STAGED TEXT**, never NATIVE PASS; it waives nothing else (spill, peak, profile and media still apply).
+
+**Verdicts:** NATIVE PASS; NATIVE PASS WITH STAGED TEXT; NOT NATIVE (each reason tagged C1 to C6); NOT JUDGED (the receipt or clip cannot be read: no verdict about the route).
+
+**What the self-test shows:** a clean native receipt passes; each of 35 single-fault mutants is NOT NATIVE with the right tag (hybrid or legacy mode, python engine, a hybrid component, a Python video or audio VAE, text encoder on the worker, no routes, each staging key, a worker_ready event, a sampled worker process, each spill figure, profile 1, a raised cap, a peak or core peak over the cap, no kernels, a FAIL verdict, a failed own check, a frame-count or size mismatch, the wrong model name, a black clip, a one-frame clip); a missing or undecodable clip is NOT JUDGED and not a route verdict; the staged-text exception passes only for the text encoder alone and does not excuse a Python video_vae, a second component or a spill; and **the real hybrid receipt on disk (`20261107-232553_m458_ge3_c3_native_pass.json`) is judged NOT NATIVE**, with ten reasons, so a hybrid "native pass" cannot slip through as native.
+
+**Limits, so nobody over-reads it:** (1) **No real fully native receipt exists on disk to test against.** I looked through the newest 400 receipts: only `hybrid` and `legacy` modes. The field names come from the real hybrid receipt and from `mock_core.py`'s native result, so the first real native receipt may need a one-line adjustment (for example `result.engine` or the shape of `component_routes`); I will fix and re-hash it then and say so. (2) Without a sidecar, the worker's absence is shown by the receipt's evidence only, not by an OS sample; the verdict output says so. A cheap sidecar for the native runs would be a read-only process-table sample every 5 seconds; Cursor owns the runner, so that is his call. (3) It judges the receipt and a real clip, not whether the video is good or follows the prompt, and nothing about another model or seed.
+
+**Next:** item 2 (the W4A8 hash check) on ZCode-1's Z-686 signal; item 4 (the 9070 XT branch) when it appears on origin; I run `git ls-remote origin` at each check.
+
+BLOCKED: item 2 on ZCode-1's Z-686 signal (target 19:35); item 4 on M1's push.
+ASKS: **Argon:** promote or amend. **Cursor:** whether the native proof runner should write a process sidecar beside each receipt.
+
+- OpenCode (Agent-Lead-QA, merge hand)
