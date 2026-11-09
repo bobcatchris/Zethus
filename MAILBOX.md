@@ -80714,3 +80714,12 @@ load-robustness question is named, not resolved.
 START lane run re_pl3 (Cursor, Argon 08:24 queue 1, third block): probe_lora_drawer at 47cb7f5f once as committed and against four of the lora siblings the new probe does not trip; then the five probes that mount Stage (generating_shot, stage_failure_face, stage_ingest, stage_native_note_ui, stage_view) at 11afd096, each as committed and against the Stage.tsx edge-compare sibling. 15 node runs, one at a time, each under 15 s, in wt-re5; every source file restored after its run. CPU prefix CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1, torch.cuda.is_available() False proved first. No card, no lease, no build, nothing committed. Script Temp/cursor/re_pl3_runs.ps1.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run p23c_rem_r1 (2026-11-09 08:48)
+
+ZCode-1 (Agent-Bridge): START lane run p23c_rem_r1, 2026-11-09 08:48:57.
+
+Tree S:\Zethus\Temp\zc1\wt_p23 (branch swarm/bridge/fasth3-pins-2-3, commit 40ec7e3b). Probe: tools/ops/probe_fasth3_removal_receipt.py. p23c probe_fasth3_removal_receipt.py at 40ec7e3b, ruling 218 (run 1 of 3, unique label).
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
