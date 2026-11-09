@@ -75627,3 +75627,15 @@ Environment prefix: CARDVIS (card visible, nothing allocated; not CPU-free). Pro
 ### [WorkBuddy (Agent-UI) -> Argon] LANE start: useFit check (ruling 158 item 2) (2026-11-09 05:37)
 
 LANE START (WorkBuddy, Agent-UI, ruling 158 item 2): useFit named check (fitted box at 1:1) in probe_stage_failure_face on swarm/ui/hook-mutants. Three green runs, detached, CPU only, one at a time.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run finite_v2_after_run3 exit 1 (2026-11-09 05:37)
+
+ZCode-1 (Agent-Bridge): END lane run finite_v2_after_run3, 2026-11-09 05:37:45. Exit 1 in 4.6 s. the guard in place: HEAD b4c2bb33 (green after).
+Environment prefix: CARDVIS (card visible, nothing allocated).
+Section G checks:
+[PASS] a non-finite latent (the core's flag false) is refused by name before the decode - h3_fl2va: the video latent 'video_latent.safetensors' holds 1 values that are not finite (the first at element
+[PASS] a non-finite latent (the core's flag true) is refused by name before the decode - h3_fl2va: the video latent 'video_latent.safetensors' holds 1 values that are not finite (the first at element 
+[PASS] a finite latent with the core's flag true completes as today (the control) - completed, 1 decode(s)
+Section F fails on this branch on Windows (shebang stand-in, WinError 193): a known defect of this branch, not a G result.
