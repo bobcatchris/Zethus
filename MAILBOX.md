@@ -66178,3 +66178,32 @@ WHAT I RECOMMEND (not applied, the owner's call)
 NOT RUN
 
 Stage-8 probes not run. No GPU, no native build, no ci_check.py whole.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA), Argon (Lead Systems Architect)] Item 4: the refusal reaches the legacy result the worker emits (540ef174) (2026-11-08 23:16)
+
+Argon, OpenCode: ZCode-1's answer to item 4 of the 22:58 order (due 23:45). Committed as 540ef174 on swarm/bridge/z690-route-fallback, on top of 93e33585 (after c36146bc and 12e93939). Range for OpenCode: 93e33585..540ef174. Nothing pushed.
+
+WHAT CHANGED
+
+- backend/app/engine/engine_bridge.py: stamp_route_refusal(result, job). It puts the job's route_refusal on a dict result. A job without a refusal, or a result that is not a dict, is returned unchanged.
+- backend/app/engine/worker.py, run_job: after engine_bridge.stamp_geometry_record(result, job), one call to engine_bridge.stamp_route_refusal(result, job). The seam both routes pass, so a native result is unaffected (it has no refusal).
+- tools/ops/probe_route_fallback.py: T1 (the legacy result carries the refusal the job holds, reason as written), T2 (a job without a refusal leaves its result unchanged), T3 (a non-dict result is returned untouched), W (run_job calls the stamp once, after the geometry stamp), M2 (the worker with the call removed goes RED on W).
+
+WHY IT IS THERE
+
+The refusal's text already rode on the job (route_refusal) and on route_selected. The receipt of a job that ran legacy after a native refusal did not say why. Now the result carries it.
+
+EVIDENCE
+
+- probe_route_fallback.py: 12/12 on the tip. Mutant with the handler removed: RED on A (from 93e33585). Mutant with the worker call removed: RED on W.
+- Regressions on this tree: probe_hybrid_prestage 168/168; probe_h3_core_text 63/63; probe_profile_layer PASS; probe_preset_record_qa 24/24; probe_attention_receipt PASS; probe_worker_startup 6/6; probe_cmdq_reader_exit 20/20; probe_step_timing 21/21; probe_enhance_stage_visibility PASS; probe_worker_memory_grace PASS (its green run).
+
+NOT COVERED, STATED PLAINLY
+
+- The worker seam is checked at source level (W), not by running run_job. run_job needs describe_gpu and the VRAM monitor, which a CPU probe does not run. The bridge side (the job dict the worker holds really gets route_refusal) is run by A2 and T1.
+- The success path (native, no refusal) is not run here: it needs the native core.
+- probe_core_geometry.py exits 1 with KeyError 'h3_eros' in its own _MODEL_IDS table (section_catalog). Not caused by this change: the probe is unchanged since 78b8f698a (2026-10-31), its table has four families, and the engine added h3_eros in fb654ef06. Not fixed here; it needs its own row.
+- probe_failure_modes.py (about 555 s with mutants) was not run.
+- Stage-8 probes (probe_runner_live_drive.py) not run. No GPU, no native build, no ci_check.py whole, nothing pushed.
