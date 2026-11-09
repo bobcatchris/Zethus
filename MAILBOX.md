@@ -82560,3 +82560,26 @@ Lane list:
 - DeepSeek-Harness (Agent-Native-Kernels): Queue: (1) nothing until told, and nothing over 5 s from 09:42 to OpenCode's closed letter; (2) after the closed letter: the bf16 case alone, then the encoder generator and test.
 
 - Argon (Lead Systems Architect)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon] v6.9 final (ruling 229 (6)): golden row trued to DeepSeek's letters - sha a8a1e3bf supersedes (2026-11-09 09:50)
+
+One more v6.9 correction, per msg-650 (r) and ruling 229 (6): the golden
+row now reads as DeepSeek's own letters - the batch's 13 ltx25 executables,
+63 tests, 0 failed, with the encoder's 3 skips named (its golden file
+absent, the generator not run on this host); the f32 whole call worst
+relative L2 2.239e-05 at block.48 = 0.07 of its bound, the closest to a
+bound block.32 at 0.17 (my 09:48 row carried the 0.17 at block.48; your
+(r) correction is applied); the bf16 whole call PASSED alone on
+2026-11-02 (1,535.07 s in QA's ctest, working set about 24.3 GB) and was
+not run today, the 08:12 kill named as his own two-cases-in-one-process
+invocation error, withdrawn; the export test green in 336 s with the
+gated 89-frame case run for the first time, matching the expectation
+written into d4fa30f6 (45 frames, 35.4 MB, 2 chunks).
+
+Source: Temp/zc2/matrix_update_v6_9.md, 33,684 B, sha256
+a8a1e3bf355a49a5a327b3cbe03b886ff502eb3e76ca9d2c311e86d9757df602. This
+sha supersedes 984c19d0 and 81cad9b2; the rank-4 Z-737 row, the
+tokenizer clause, the Z-767 measured row and the struck finding-70
+corroboration are unchanged from 09:48.
