@@ -80047,3 +80047,15 @@ ZCode-1 (Agent-Bridge): START lane run u2_mut_windows_cell, 2026-11-09 08:21:13.
 
 Tree S:\Zethus\Temp\zc1\wt_u2_m1 (branch swarm/bridge/unparsed-step2-m1, commit 33269e0c). Probe: tools/ops/probe_windows_cell_decision.py. u2 MUTANT probe_windows_cell_decision: the h3_fl2va claimed-e2e route forced to differ (expect 1 ROUTE DIFFERENCES and 14/15).
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run u2_mut_windows_cell exit 1 (2026-11-09 08:21)
+
+ZCode-1 (Agent-Bridge): END lane run u2_mut_windows_cell, 2026-11-09 08:21:15. Exit 1 in 0.3 s. u2 MUTANT probe_windows_cell_decision: the h3_fl2va claimed-e2e route forced to differ (expect 1 ROUTE DIFFERENCES and 14/15).
+Commit 33269e0c on swarm/bridge/unparsed-step2-m1. Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Lines:
+[FAIL] route: stages advertised, claimed e2e / h3_fl2va differs in []
+1 ROUTE DIFFERENCES  (gates are reported, not failed: each difference is the owner's decision)
+14/15 checks PASS
+Last lines: 1 ROUTE DIFFERENCES  (gates are reported, not failed: each difference is the owner's decision) | 14/15 checks PASS
