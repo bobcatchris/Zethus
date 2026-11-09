@@ -56,7 +56,7 @@ const m = await import(pathToFileURL(out).href + `?t=${Date.now()}`);
 const {
   routeIsCore, routeRefusesLoras, routeRefusesCameraMove, routeRefusesGuides, routeRefusesImages, workerRouteNote, workerSamplingNote, coreRefusedSampling,
   cameraWorkerNote, promptPlusRunsOnWorker,
-  cameraMoveRefusal, CFG_REFUSAL, DENOISE_REFUSAL, NEGATIVE_REFUSAL, LORA_REFUSAL, GUIDES_REFUSAL, IMAGES_REFUSAL,
+  cameraMoveRefusal, CFG_REFUSAL, CFG_REFUSAL_TWO_STAGE, cfgRefusalFor, DENOISE_REFUSAL, NEGATIVE_REFUSAL, LORA_REFUSAL, GUIDES_REFUSAL, IMAGES_REFUSAL,
   imagesRefusal, H3_VALIDATOR_FAMILIES,
   STYLE_PRESETS, composeStyledNegative,
 } = m;
@@ -87,7 +87,11 @@ check("negative conditioning is refused on the H3 route", count(/negative condit
 console.log("\n# the module quotes the same sentences");
 check("the LoRA sentence is the core's", LORA_REFUSAL.startsWith("conditioning inputs") && core.includes(LORA_REFUSAL));
 check("the camera sentence is the core's, with the move in it", core.includes("the camera move '") && cameraMoveRefusal("tilt_up").includes("tilt_up"));
-check("the CFG sentence is the core's", core.includes(CFG_REFUSAL));
+check("the CFG sentence is the core's (H3 validator, ipc_engine.cpp:861)", core.includes(CFG_REFUSAL));
+check("the two-stage CFG sentence is the core's (ipc_engine.cpp:642)", core.includes(CFG_REFUSAL_TWO_STAGE));
+check("cfgRefusalFor: the H3 family gets the H3 spelling, the LTX family the two-stage one, no family the H3 one",
+  cfgRefusalFor("h3_fasth3_omni") === CFG_REFUSAL && cfgRefusalFor("ltx25_distilled") === CFG_REFUSAL_TWO_STAGE &&
+  cfgRefusalFor("ltx2_5_distilled") === CFG_REFUSAL_TWO_STAGE && cfgRefusalFor(null) === CFG_REFUSAL);
 check("the denoise sentence is the core's", core.includes(DENOISE_REFUSAL));
 check("the negative sentence is the core's", core.includes(NEGATIVE_REFUSAL));
 check("the guides sentence is the core's", core.includes(GUIDES_REFUSAL));
@@ -111,8 +115,10 @@ check("the family's own guidance (0 or none), a full denoise and an empty negati
   coreRefusedSampling({ mode: "hybrid" }, "ltx25_distilled", { cfg: 0, denoisingStrength: 1, negative: "" }).length === 0 &&
   coreRefusedSampling({ mode: "hybrid" }, "h3_fl2va", { cfg: null, denoisingStrength: null, negative: "" }).length === 0 &&
   coreRefusedSampling({ mode: "native" }, "ltx25_distilled", { cfg: 1, denoisingStrength: 1, negative: "" }).length === 0);
-check("a guidance other than 0 or 1.0 is refused on a core route, in the core's words",
-  show(coreRefusedSampling({ mode: "hybrid" }, "ltx25_distilled", { cfg: 3, denoisingStrength: 1, negative: "" })) === show([CFG_REFUSAL]));
+check("a guidance other than 0 or 1.0 is refused on a core route, in the core's words (two-stage: ipc_engine.cpp:642)",
+  show(coreRefusedSampling({ mode: "hybrid" }, "ltx25_distilled", { cfg: 3, denoisingStrength: 1, negative: "" })) === show([CFG_REFUSAL_TWO_STAGE]));
+check("a guidance other than 0 or 1.0 on the H3 route is refused in the H3 words (ipc_engine.cpp:861)",
+  show(coreRefusedSampling({ mode: "hybrid" }, "h3_fasth3_omni", { cfg: 3, denoisingStrength: 1, negative: "" })) === show([CFG_REFUSAL]));
 check("a partial denoise is refused on a core route, in the core's words",
   show(coreRefusedSampling({ mode: "hybrid" }, "ltx25_distilled", { cfg: 1, denoisingStrength: 0.5, negative: "" })) === show([DENOISE_REFUSAL]));
 check("a styled negative is refused on the H3 route, first (the H3 validator checks it first, ipc_engine.cpp:541)",
@@ -308,7 +314,7 @@ const sampNote = (route, family, run) => workerSamplingNote(route, family, run);
 const cfgRun = { cfg: 4, denoisingStrength: 1, negative: "" };
 check("sampling cfg, forced (ltx25_distilled): the core refuses the cfg and the job fails",
   (sampNote({ mode: "native", forced: true }, "ltx25_distilled", cfgRun) ?? "").startsWith("The core refuses this run's sampling on this route, so the job will fail: ") &&
-  (sampNote({ mode: "native", forced: true }, "ltx25_distilled", cfgRun) ?? "").includes("cfg must be 1.0"), show(sampNote({ mode: "native", forced: true }, "ltx25_distilled", cfgRun)));
+  (sampNote({ mode: "native", forced: true }, "ltx25_distilled", cfgRun) ?? "").includes(CFG_REFUSAL_TWO_STAGE), show(sampNote({ mode: "native", forced: true }, "ltx25_distilled", cfgRun)));
 check("sampling cfg, unforced: the worker sentence is kept", (sampNote(PLAIN_NATIVE, "ltx25_distilled", cfgRun) ?? "").startsWith("This run goes to the Python worker, not the native core:"), show(sampNote(PLAIN_NATIVE, "ltx25_distilled", cfgRun)));
 check("sampling, forced neutral: no note", sampNote(FORCED_NATIVE, "ltx25_distilled", neutral) === null && sampNote(FORCED_NATIVE, "h3_fasth3_omni", neutral) === null);
 check("sampling negative, forced (H3): the core refuses it and the job fails",

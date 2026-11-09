@@ -149,7 +149,7 @@ export function coreRefusedSampling(
   const negativeRefused = run.negative !== "" && (family === null || family === undefined || family === "" || H3_VALIDATOR_FAMILIES.has(family));
   if (negativeRefused) out.push(NEGATIVE_REFUSAL);
   const cfg = run.cfg;
-  if (cfg !== null && cfg !== undefined && cfg !== 0 && Math.abs(cfg - 1) > 1e-9) out.push(CFG_REFUSAL);
+  if (cfg !== null && cfg !== undefined && cfg !== 0 && Math.abs(cfg - 1) > 1e-9) out.push(cfgRefusalFor(family));
   const denoise = run.denoisingStrength;
   if (denoise !== null && denoise !== undefined && denoise !== 0 && Math.abs(denoise - 1) > 1e-9) out.push(DENOISE_REFUSAL);
   return out;
@@ -171,6 +171,14 @@ export function workerSamplingNote(
 /** The core's sentence for a guide it will not take. */
 export const CFG_REFUSAL =
   "cfg must be 1.0 for this route (no classifier-free guidance: one model call per step); 0 takes the route's guide";
+
+/** The core's own sentence for the two-stage (LTX distilled) route (`ipc_engine.cpp:642`). */
+export const CFG_REFUSAL_TWO_STAGE = "cfg must be 1.0 for the distilled route (its guide is fixed); 0 takes the route's guide";
+
+/** The cfg sentence the core gives for this family: the H3 validator (`ipc_engine.cpp:861`) or the two-stage one (`:642`). */
+export function cfgRefusalFor(family: string | null | undefined): string {
+  return family && !H3_VALIDATOR_FAMILIES.has(family) ? CFG_REFUSAL_TWO_STAGE : CFG_REFUSAL;
+}
 
 /** The core's sentence for a partial denoise. */
 export const DENOISE_REFUSAL =
