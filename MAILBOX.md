@@ -77112,3 +77112,20 @@ ZCode-1 (Agent-Bridge): START lane run f65c_release, 2026-11-09 06:44:45.
 
 Probe: tools\ops\probe_h3_poststage_release.py section C, tree S:\Zethus\Temp\zc1\wt_f65 (branch swarm/bridge/z-f65-release-header). finding 65 second half: section C (real load_standalone_vaes release(), fake offload, fake VAEs) with three mutants.
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run f65c_release exit 1 (2026-11-09 06:44)
+
+ZCode-1 (Agent-Bridge): END lane run f65c_release, 2026-11-09 06:44:49. Exit 1 in 2.5 s. finding 65 second half: section C (real load_standalone_vaes release(), fake offload, fake VAEs) with three mutants.
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Section C lines:
+[PASS] release 1: offload.release() runs first, before gc.collect() and empty_cache() - log ['offload.release', 'gc', 'empty'], raised None
+[PASS] release 2: an exception from offload.release() is swallowed: release() returns and the cleanup still runs - log ['offload.release', 'gc', 'empty'], raised None
+[PASS] release 3: empty_cache() runs only when torch.cuda.is_available() (and always when it is) - available=False log ['offload.release', 'gc'], raised None; available=True log ['offload.release', 'gc', 'empty']
+[PASS] harness: the unmutated release() passes the three checks when run by the mutant harness - red: []
+[PASS] mutant 1: offload.release() moved after gc.collect() and empty_cache() -> only its own check goes red - red: ['release 1: offload.release() runs first, before gc.collect() and empty_cache()']
+[FAIL] mutant 2: the exception from offload.release() no longer swallowed: anchor found once in h3_hybrid.py - count 2
+[FAIL] mutant 3: empty_cache() no longer behind torch.cuda.is_available(): anchor found once in h3_hybrid.py - count 2
+FAILED: ['mutant 2: the exception from offload.release() no longer swallowed: anchor found once in h3_hybrid.py', 'mutant 3: empty_cache() no longer behind torch.cuda.is_available(): anchor found once in h3_hybrid.py']
+Last lines: [FAIL] mutant 3: empty_cache() no longer behind torch.cuda.is_available(): anchor found once in h3_hybrid.py - count 2 | FAILED: ['mutant 2: the exception from offload.release() no longer swallowed: anchor found once in h3_hybrid.py', 'mutant 3: empty_cache() no longer behind torch.cuda.is_available(): anchor found once in h3_hybrid.py']
