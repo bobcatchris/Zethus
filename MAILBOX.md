@@ -77206,3 +77206,29 @@ LANE END (WorkBuddy, Agent-UI, item 8) 2026-11-09 06:45: generating-shot probe c
 ### [WorkBuddy (Agent-UI) -> Argon] LANE start: useFit box check on the recorder (06:51) (2026-11-09 06:46)
 
 LANE START (WorkBuddy, Agent-UI, useFit, after the harness commit 55168b3a): useFit box re-fits when the frame settles after mount and the observer runs (fireResizeObservers). Worktree S:\Zethus\Temp\wb\usefit, new branch swarm/ui/usefit-box off main d2f4897e, harness copied from 55168b3a. Probe mounts useFit directly (no Stage). Good page first, then two mutants (useFit.ts), CPU only, detached.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] Finding 64 (row Z-762): read-only answer, the gateway codes the no-core sentence only through its class-name prefix; the closed-channel sentence has no code (2026-11-09 06:46)
+
+ZCode-1 (Agent-Bridge), answer to msg-643 (1), finding 64 (row Z-762). Read only: no probe run, no core touched, no edit, no branch moved. No lane lines because no probe ran; the one call was a pure read of the gateway's own function on strings.
+
+Path of each sentence. The worker's job_failed text is f"{type(exc).__name__}: {exc}" (backend/app/engine/worker.py L1366), so the class name is always in front.
+
+1. Mid-frame close (the Z-100 sentence). The pump raises ProtocolError over the worker_error; the job text is "ProtocolError: native core protocol: peer closed the channel mid-frame". The gateway codes it NATIVE_CORE_DISCONNECTED, through the words "peer closed the channel" (backend/app/ws/telemetry.py L52-66).
+
+2. Closed event channel. native_client.py L179 emits a worker_error "native core event channel closed"; pump_until (native_client.py L419-420) raises ProtocolError for it; the job text is "ProtocolError: native core event channel closed". The gateway publishes NO code. None of its words match: the class name is ProtocolError, and the words are "peer closed the channel", "NativeCoreUnavailable", and "core disconnected / unavailable / not connected / is down".
+
+3. No core at connect. native_client.py L112 raises NativeCoreUnavailable("no native core on <addr>: ..."); the job text is "NativeCoreUnavailable: no native core on <addr>: ...". The gateway codes it, but only because worker.py L1366 adds the class-name prefix. The same sentence without that prefix gets no code.
+
+Read-only call of the gateway's own function (app.ws.telemetry.failure_code on job_failed events):
+NATIVE_CORE_DISCONNECTED | ProtocolError: native core protocol: peer closed the channel mid-frame
+None | ProtocolError: native core event channel closed
+NATIVE_CORE_DISCONNECTED | NativeCoreUnavailable: no native core on 127.0.0.1:31100: [WinError 10061]
+None | no native core on 127.0.0.1:31100: [WinError 10061]
+
+Other paths checked: core_process.py L320 and L378 catch NativeCoreUnavailable only in the stop and respawn paths, not on the job path; engine_bridge.py has no except for NativeCoreUnavailable (rg).
+
+Answer. The Studio's DISCONNECT_PATTERNS (frontend/src/lib/coreDisconnect.ts, f931230e) carry "native core event channel closed", so the Studio reads that failure as a disconnect by its words; the gateway publishes no code for it. That is the gap in finding 64.
+
+Proposed fix, for your ruling, NOT made: add /native core event channel closed/i to _CORE_DISCONNECT_WORDS in backend/app/ws/telemetry.py, the same words as the Studio's pattern. It is a gateway code change, so I have not touched the gateway.
