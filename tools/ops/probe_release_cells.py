@@ -128,12 +128,19 @@ ADDED_CLAIMS: dict[str, dict[str, str]] = {
                     "shared-GPU-memory counter); NVIDIA TP1 lane, RTX 5070 Ti, receipts 20261108-123648_nvtp1_linux_h3_check_pass.json (the committed tables) and 20261108-120722_nvtp1_linux_h3_check_pass.json",
     },
     "linux+gfx1201": {
-        "ltx25_distilled": "int8_convrot transformer as W8A8 linears with the fused flash attention where the backend takes it (the core's Auto choice on this card since ebc7e4c5, as on NVIDIA; "
-                           "ZETHUS_LTX_LINEAR=w8a16 and ZETHUS_LTX_ATTENTION=dense ask for the earlier numerics), hybrid (text encoder in the worker's slot, the core's own Gemma 4 stage by default), e2e_verified only: clips up to 19,136 stage-2 tokens (361 frames, 15 s, at "
-                           "832x512), no adapters, a first and a last picture held on the core by the cell's stage claims (hold, guide and encode, native/qualification/stages/), no memory_verified (Linux has no shared-GPU-memory counter; "
-                           "this cell's spill rule is amdgpu's evicted-VRAM figure, judged 0.0 by the session's judge and live by the gateway's own guard), ROCm "
-                           "7.2.4 only; AMD TP1 lane, Radeon RX 9070 XT, receipts 20261108-145306_amdtp1_linux_cell_check_pass.json (W8A8 and the fused attention, the plan's version 2, the committed tables) and, of the W8A16 build, "
-                           "20261105-190355_amdtp1_linux_cell_check_pass.json, (on the committed tables) 20261105-192124_amdtp1_linux_cell_check_pass.json and (the gateway's guard live) 20261105-194942_amdtp1_linux_cell_check_pass.json",
+        "ltx25_distilled": "int8_convrot transformer as W8A8 linears with the fused flash attention where the backend takes it (the core's Auto choice on this card "
+                           "since ebc7e4c5, as on NVIDIA; ZETHUS_LTX_LINEAR=w8a16 and ZETHUS_LTX_ATTENTION=dense ask for the earlier numerics), hybrid (text encoder in "
+                           "the worker's slot, the core's own Gemma 4 stage by default), e2e_verified only: clips up to 25,376 stage-2 tokens (481 frames, 20 s, at "
+                           "832x512; a last picture counts one more latent frame), adapters (the official distilled LoRA, not beside a first or last picture), a first "
+                           "and a last picture held on the core by the cell's stage claims (hold, guide and encode, native/qualification/stages/), no memory_verified "
+                           "(Linux has no shared-GPU-memory counter; this cell's spill rule is amdgpu's evicted-VRAM figure, judged 0.0 by the session's judge and live "
+                           "by the gateway's own guard), ROCm 7.2.4 only; AMD TP1 lane, Radeon RX 9070 XT, receipts 20261108-232212_amdtp1_linux_cell_check_pass.json "
+                           "(481 frames and the LoRA, the plan's version 4, the committed tables; 20261108-224722_amdtp1_hip_ltx25_distilled_run_test_pass.json, "
+                           "20261108-224843_amdtp1_hip_ltx25_distilled_run_test_pass.json, 20261108-225026_amdtp1_hip_ltx25_distilled_run_test_pass.json, "
+                           "20261108-225447_amdtp1_hip_ltx25_distilled_run_test_pass.json are its references), 20261108-145306_amdtp1_linux_cell_check_pass.json (W8A8 "
+                           "and the fused attention, the plan's version 2, the committed tables) and, of the W8A16 build, "
+                           "20261105-190355_amdtp1_linux_cell_check_pass.json, (on the committed tables) 20261105-192124_amdtp1_linux_cell_check_pass.json and (the "
+                           "gateway's guard live) 20261105-194942_amdtp1_linux_cell_check_pass.json",
         "h3_fasth3_omni": "int8_convrot transformer, VSA sparse attention (hip.vsa; the family ships no Veda predictor), hybrid (text encoder and both VAEs in the "
                           "worker), e2e_verified only: the one qualified clip, 192 frames (8.0 s) at 832x480 = 22,880 video and audio tokens (a longer or larger clip "
                           "runs on the worker), a measured memory model (the core's peak at 175 and 192 frames), latents inside the ratified VSA envelope against the "
