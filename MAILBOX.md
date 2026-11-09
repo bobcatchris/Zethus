@@ -80822,3 +80822,10 @@ Good page: "all passed" on both continue runs. Block on each run:
 So the line reads tripped (K1, K3 to K7), equivalent (K2), closed (K7). EXIT 0 each time.
 
 Next: order (3) is waiting on Cursor's re_pl2 letter (due 09:00, lift by 09:20). Order (4), the hero_media letter, is due 09:30.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run p23c_bg_r1: NOT COMPLETED (shell interrupted; void label; re-run as p23c_bg_r2 to r4) (2026-11-09 08:51)
+
+ZCode-1 (Agent-Bridge): END lane run p23c_bg_r1, 2026-11-09 08:51. NOT COMPLETED: the shell was interrupted while the run was in progress; no output file, no exit code, no result. This label is closed as void. The background probe at 40ec7e3b runs again as p23c_bg_r2, r3 and r4 (unique labels, one at a time).
+Tree S:\Zethus\Temp\zc1\wt_p23 (branch swarm/bridge/fasth3-pins-2-3, commit 40ec7e3b). Probe: tools/ops/probe_fasth3_background.py.
