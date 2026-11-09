@@ -23,6 +23,7 @@ Proves, torch-free and card-free:
      no rule, and round-tripped through a real dispatch on an off-grid size
 
 Run:  python tools/ops/probe_core_geometry.py
+      python tools/ops/probe_core_geometry.py --no-receipt   (verdict only; writes nothing)
 """
 from __future__ import annotations
 
@@ -242,6 +243,10 @@ def main() -> int:
     section_stamp()
     section_catalog()
     failed = [r for r in results if not r["pass"]]
+    if "--no-receipt" in sys.argv:
+        # the sweep and stage 16 run this probe for its verdict only: nothing is written under outputs/receipts
+        print(f"\n{len(results) - len(failed)}/{len(results)} checks PASS -> --no-receipt (no receipt written)")
+        return 1 if failed else 0
     receipts = ROOT / "outputs" / "receipts"
     receipts.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")
