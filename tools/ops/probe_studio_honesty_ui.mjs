@@ -1,0 +1,89 @@
+// CPU-only page probe for the Studio honesty fixes (Z-692 part 2, Argon msg 19:27):
+//   (a) the negative prompt on the two LTX native routes says "Negative prompt is not used by this model."
+//   (b) the LoRA warning on a native checkpoint says this run goes to the Python worker (no "will fail")
+//   (c) continue video, reference pictures, the painted area and Prompt+ (FastH3) show the same worker line
+//       the start and end pictures already show
+//
+//   node tools/ops/probe_studio_honesty_ui.mjs
+//
+// Each fix is checked on the bad case (the note fires) and the good case (it stays silent). The decisions are
+// executed by bundling frontend/src/lib/routeLimits.ts with esbuild; the components are pinned by reading their
+// source (the same way probe_control_image_ui pins its drop handlers), since no browser runs here.
+// Exit code 0 = every check passed.
+import { createRequire } from "node:module";
+import { pathToFileURL } from "node:url";
+import path from "node:path";
+import fs from "node:fs";
+
+const root = path.resolve(import.meta.dirname, "..", "..");
+const frontend = path.join(root, "frontend");
+const require = createRequire(path.join(frontend, "package.json"));
+const esbuild = require("esbuild");
+
+const tempDir = path.join(root, "Temp", "probe_studio_honesty");
+fs.mkdirSync(tempDir, { recursive: true });
+
+let failures = 0;
+let passes = 0;
+function check(name, ok, detail = "") {
+  if (ok) passes += 1;
+  else failures += 1;
+  console.log(`${ok ? "PASS" : "FAIL"}  ${name}${ok ? "" : `   ${detail}`}`);
+}
+
+// Bundle the lib (type-only imports are erased) and load it.
+const outFile = path.join(tempDir, "routeLimits.mjs");
+await esbuild.build({
+  entryPoints: [path.join(frontend, "src", "lib", "routeLimits.ts")],
+  bundle: true,
+  format: "esm",
+  platform: "neutral",
+  outfile: outFile,
+  logLevel: "silent",
+});
+const rl = await import(pathToFileURL(outFile).href);
+
+const native = { mode: "native" };
+const hybrid = { mode: "hybrid" };
+const legacy = { mode: "legacy" };
+
+// (a) negative prompt on the two LTX native routes
+check("(a) bad: LTX distilled native says negative not used", rl.negativeNotUsed(hybrid, "ltx25_distilled") === true);
+check("(a) bad: LTX uncensored native says negative not used", rl.negativeNotUsed(hybrid, "ltx25_uncensored") === true);
+check("(a) good: worker-route LTX stays silent", rl.negativeNotUsed(legacy, "ltx23_uncensored") === false);
+check("(a) good: FastH3 native stays silent (its sampling note already says so)", rl.negativeNotUsed(hybrid, "h3_fasth3_omni") === false);
+check("(a) good: no family makes no claim", rl.negativeNotUsed(hybrid, null) === false);
+check("(a) wording is the owner's sentence", rl.NEGATIVE_NOT_USED_NOTE === "Negative prompt is not used by this model.");
+
+// (c) the one worker line, and where it fires
+const still = rl.workerRouteNote(hybrid, "ltx25_distilled", { still: true, guide: false });
+check("(c) start picture shows the worker line (bad case)", typeof still === "string" && still.startsWith("Runs on the Python worker, not the native core:"));
+check("(c) the start picture line ends with the shared sentence", still.endsWith(". The worker takes it, so nothing is stripped (Z-411)."));
+check("(c) good: worker route shows no worker line", rl.workerRouteNote(legacy, "ltx23_uncensored", { still: true, guide: false }) === null);
+check("(c) Prompt+ on FastH3 native goes to the worker (bad case)", rl.promptPlusRunsOnWorker(hybrid, "h3_fasth3_omni") === true);
+check("(c) Prompt+ on FastH3 worker route is silent (good case)", rl.promptPlusRunsOnWorker(legacy, "h3_fasth3_omni") === false);
+check("(c) Prompt+ on LTX native is not claimed here (needs the GPU test, see probe_prompt_plus_ltx_hybrid.py)", rl.promptPlusRunsOnWorker(hybrid, "ltx25_distilled") === false);
+check("(c) good: a native null route is silent", rl.promptPlusRunsOnWorker(null, "h3_fasth3_omni") === false);
+
+// Source pins: each surface uses the helper, and the old wording is gone.
+const src = (rel) => fs.readFileSync(path.join(frontend, "src", rel), "utf8");
+const deck = src("components/inspector/InspectorDeck.tsx");
+const cont = src("components/inspector/ContinuePanel.tsx");
+const refs = src("components/inspector/ReferencePicker.tsx");
+const rack = src("components/inspector/ConditioningRack.tsx");
+const lora = src("components/inspector/LoraDrawer.tsx");
+const inpaint = src("components/inpaint/InpaintEditor.tsx");
+
+check("(a) deck shows the negative line under the negative field", deck.includes("data-negative-not-used") && deck.includes("negativeNotUsed(selectedModel?.route ?? null, family)"));
+check("(b) LoRA warning no longer says the run will fail", !lora.includes("will fail"));
+check("(b) LoRA warning says the run goes to the Python worker", lora.includes("This run goes to the Python worker"));
+check("(b) LoRA stack's Clear button is kept (feature kept)", lora.includes("Clear the stack"));
+check("(c) continue panel receives the route and shows the worker line", deck.includes("route={selectedModel?.route ?? null}") && cont.includes("data-continue-worker-note") && cont.includes("continueOnWorker"));
+check("(c) continue note stays silent with no source chosen", cont.includes('choice.source !== "none" && wired && routeIsCore(route)'));
+check("(c) reference picker gets the route from the rack", rack.includes("route={route}") && refs.includes("data-reference-worker-note"));
+check("(c) reference note fires only once a picture is picked", refs.includes("refs.length > 0 && routeIsCore(route)"));
+check("(c) painted-area note on the inpaint editor, silent when blocked", inpaint.includes("data-inpaint-worker-note") && inpaint.includes("!blocker && routeIsCore"));
+check("(c) Prompt+ worker line on the deck, armed only", deck.includes("data-prompt-plus-worker-note") && deck.includes("promptPlusRunsOnWorker(selectedModel?.route ?? null, family)"));
+
+console.log(`\n${passes} passed, ${failures} failed`);
+process.exit(failures === 0 ? 0 : 1);

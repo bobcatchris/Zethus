@@ -89,6 +89,10 @@ import {
   routeRefusesCameraMove,
   routeRefusesGuides,
   routeRefusesImages,
+  negativeNotUsed,
+  NEGATIVE_NOT_USED_NOTE,
+  promptPlusRunsOnWorker,
+  workerRunNote,
 } from "@/lib/routeLimits";
 import {
   canEnhance,
@@ -1269,6 +1273,11 @@ export function InspectorDeck({
             {/* Prompt+ armed: say what it will do and what it costs, before the run rather than after.
                 The cost is the last rewrite this stage measured, when there is one: a fixed range went
                 stale the moment the decode path changed (Z-155), and the engine times it anyway. */}
+            {promptPlus && promptPlusState === "ready" && promptPlusRunsOnWorker(selectedModel?.route ?? null, family) && (
+              <p className="deck-note" data-prompt-plus-worker-note>
+                {workerRunNote("the native core does not take Prompt+ on this model")}
+              </p>
+            )}
             {promptPlus && promptPlusState === "ready" && !rewrittenPrompt && (
               <p className="deck-note" role="status">
                 Prompt+ will rewrite this before drawing. The rewrite is a language-model step of its own
@@ -1318,6 +1327,11 @@ export function InspectorDeck({
               aria-label="Negative prompt"
               className="field"
             />
+            {negativeNotUsed(selectedModel?.route ?? null, family) && (
+              <p className="deck-note" data-negative-not-used>
+                {NEGATIVE_NOT_USED_NOTE}
+              </p>
+            )}
             <div className="deck-row">
               <AddPhotoButton variant="composer" />
               <span className="deck-hint">Add a photo to animate or repaint (or drop one on the stage)</span>
@@ -1769,6 +1783,7 @@ export function InspectorDeck({
             <ContinuePanel
               family={selectedModel?.engine_family ?? null}
               hasStartImage={!imagesRefused && Boolean(rackStart || conditioning?.url)}
+              route={selectedModel?.route ?? null}
             />
           )}
 

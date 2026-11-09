@@ -13,6 +13,8 @@ import {
   takesReferencePictures,
 } from "@/lib/conditioning";
 import { useRackStore } from "@/store/useRackStore";
+import { routeIsCore, workerRunNote } from "@/lib/routeLimits";
+import type { ModelRoute } from "@/types/zethus";
 
 /**
  * Read one picture into a JPEG data URL, scaled so its longest side is at most `longSide` px: a phone photo is far
@@ -42,9 +44,11 @@ export interface ReferencePickerProps {
   family: string | null;
   /** The route refuses images for this checkpoint: the picker stays visible, and its controls are off. */
   disabled?: boolean;
+  /** The selected checkpoint's route: on a native or hybrid route the reference pictures go to the worker. */
+  route?: Pick<ModelRoute, "mode"> | null;
 }
 
-export function ReferencePicker({ family, disabled = false }: ReferencePickerProps) {
+export function ReferencePicker({ family, disabled = false, route = null }: ReferencePickerProps) {
   const refs = useRackStore((s) => s.refImages);
   const size = useRackStore((s) => s.refSize);
   const setRefs = useRackStore((s) => s.setRefImages);
@@ -120,6 +124,11 @@ export function ReferencePicker({ family, disabled = false }: ReferencePickerPro
         />
         <output>{size}%</output>
       </label>
+      {refs.length > 0 && routeIsCore(route) && (
+        <p className="deck-note" data-reference-worker-note>
+          {workerRunNote("the native core does not take reference pictures")}
+        </p>
+      )}
       <p className="deck-note">
         {refs.length} of {MAX_IMAGE_REFS} pictures. Each is shown to the model in order as {"<Picture 1>"}, {"<Picture 2>"}; name one in the prompt to say what it is for. 100% is the handler's own size.
         The background behind people or objects is removed from each one, filled white, before the render.

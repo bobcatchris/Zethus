@@ -261,7 +261,39 @@ export function workerRouteNote(
   else if (carries.guide) reason = GUIDES_REFUSAL;
   if (reason === null) return null;
   // The lead says where the run goes; the core's own sentence follows as its reason, verbatim after the colon.
+  return workerRunNote(reason);
+}
+
+/**
+ * The one worker line every Studio surface shows when a run goes to the Python worker for a reason. The start and
+ * end pictures, the reference pictures, the painted area, the continue video and Prompt+ all use this same sentence.
+ */
+export function workerRunNote(reason: string): string {
   return `Runs on the Python worker, not the native core: ${reason}. The worker takes it, so nothing is stripped (Z-411).`;
+}
+
+/** The one line the Studio shows where the native LTX route drops the negative prompt. */
+export const NEGATIVE_NOT_USED_NOTE = "Negative prompt is not used by this model.";
+
+/**
+ * True when this checkpoint's native route does not use the negative prompt: the two-stage LTX routes. The H3 pair is
+ * not in this answer - it refuses a negative outright, and `coreRefusedSampling` already says so with a worker note.
+ * A checkpoint on the worker route makes no claim here.
+ */
+export function negativeNotUsed(
+  route: Pick<ModelRoute, "mode"> | null | undefined,
+  family: string | null | undefined
+): boolean {
+  if (!routeIsCore(route) || family === null || family === undefined || family === "") return false;
+  return !H3_VALIDATOR_FAMILIES.has(family);
+}
+
+/** True when a Prompt+ rewrite on this checkpoint's native route goes to the worker (the H3 pair refuse it). */
+export function promptPlusRunsOnWorker(
+  route: Pick<ModelRoute, "mode"> | null | undefined,
+  family: string | null | undefined
+): boolean {
+  return routeIsCore(route) && family !== null && family !== undefined && H3_VALIDATOR_FAMILIES.has(family);
 }
 
 /**

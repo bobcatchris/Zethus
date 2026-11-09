@@ -23,6 +23,7 @@ import { Blend, Brush, Check, Contrast, Eraser, Hand, Maximize, Minus, Plus, Red
 import type { StudioItem } from "@/store/useStudioStore";
 import { useStudioStore } from "@/store/useStudioStore";
 import { chooseInpaintModel, useModelStore } from "@/store/useModelStore";
+import { routeIsCore, workerRunNote } from "@/lib/routeLimits";
 import { USE_MOCK_TELEMETRY } from "@/lib/gateway";
 import { cn } from "@/lib/utils";
 import {
@@ -736,6 +737,11 @@ function MaskEditorPanel({
                 Redrawn with <b>{choice.model.model_id}</b>. Only the painted area changes.
               </p>
             )
+          )}
+          {!blocker && routeIsCore(choice?.model?.route ?? null) && (
+            <p className="mask-model" data-inpaint-worker-note>
+              {workerRunNote("the native core does not take a painted area or a base picture")}
+            </p>
           )}
           <div className="mask-group" role="toolbar" aria-label="Brush tools">
             <ToolButton title="Brush (B), right-click erases" on={brushActive} onClick={() => setTool("brush")}>

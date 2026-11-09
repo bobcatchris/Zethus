@@ -401,7 +401,7 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
       </div>
 
       {/* Z-668: FastH3's reference pictures (its own picker; it shows for that family alone) */}
-      <ReferencePicker family={family} disabled={imagesRefused} />
+      <ReferencePicker family={family} disabled={imagesRefused} route={route} />
 
       {workerNote !== null && (
         <p className="deck-note" role="note" data-rack-worker-route>

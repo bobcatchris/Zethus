@@ -255,10 +255,9 @@ export function LoraDrawer({ className }: { className?: string }) {
 
       {refused && (
         <p className="lora-note lora-refused" role="alert" data-lora-refused>
-          <strong>{selected?.model_id ?? "This checkpoint"}</strong> runs on the{" "}
-          {selected?.route?.mode === "hybrid" ? "hybrid" : "native"} core, which refuses LoRAs on{" "}
-          {familyName ?? "this family"} - its own words: &ldquo;conditioning inputs &hellip; LoRAs are not
-          defined by this route&rdquo;. A run with this stack will fail.{" "}
+          <strong>{selected?.model_id ?? "This checkpoint"}</strong> does not take LoRAs on the native core for{" "}
+          {familyName ?? "this family"}. This run goes to the Python worker, which takes the stack, so nothing is
+          stripped.{" "}
           <button type="button" className="lora-clear" onClick={() => clear()}>
             Clear the stack
           </button>

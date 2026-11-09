@@ -6,12 +6,16 @@ import { useReelStore } from "@/store/useReelStore";
 import { useContinuationStore } from "@/store/useContinuationStore";
 import { continuationRefusal, continueWired } from "@/lib/continuation";
 import { cn } from "@/lib/utils";
+import { routeIsCore, workerRunNote } from "@/lib/routeLimits";
+import type { ModelRoute } from "@/types/zethus";
 
 interface ContinuePanelProps {
   /** The engine family the run lands on (the selected checkpoint's). */
   family: string | null;
   /** True when the run carries a first frame (a start image), which H3 refuses beside a continuation. */
   hasStartImage: boolean;
+  /** The selected checkpoint's route: a native or hybrid route sends a continue video to the worker. */
+  route?: Pick<ModelRoute, "mode"> | null;
 }
 
 /** Read a file as a data URL (the gateway takes base64 or a data URL). */
@@ -31,13 +35,15 @@ const SOURCES: ReadonlyArray<{ id: "none" | "upload" | "last" | "path"; label: s
   { id: "path", label: "Path or reel" },
 ];
 
-export function ContinuePanel({ family, hasStartImage }: ContinuePanelProps) {
+export function ContinuePanel({ family, hasStartImage, route = null }: ContinuePanelProps) {
   const choice = useContinuationStore();
   const clips = useReelStore((s) => s.clips);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const refusal = continuationRefusal(choice, family, hasStartImage);
   const wired = continueWired(family);
+  // A continue video is never taken by the native core: on a native or hybrid route the run goes to the worker.
+  const continueOnWorker = choice.source !== "none" && wired && routeIsCore(route);
 
   const pick = (id: "none" | "upload" | "last" | "path") => {
     if (id === "upload") {
@@ -135,6 +141,11 @@ export function ContinuePanel({ family, hasStartImage }: ContinuePanelProps) {
       )}
       {choice.source !== "none" && !wired && (
         <p className="deck-note">This family has no continuation leg yet; Continue Video runs on the H3 and LTX families.</p>
+      )}
+      {continueOnWorker && (
+        <p className="deck-note" data-continue-worker-note>
+          {workerRunNote("the native core does not take a continuation video")}
+        </p>
       )}
       {refusal && choice.source !== "none" && wired && (
         <p role="alert" className="deck-note">{refusal}</p>
