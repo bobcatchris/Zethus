@@ -84136,3 +84136,40 @@ Lines:
 [PASS] E2. MUTANT (plain utf-8 reader) makes A go red: the same BOM record reads None
 [PASS] F. read_registry reads with utf-8-sig
 Last lines: [PASS] F. read_registry reads with utf-8-sig | 7 of 7 hold, 0 failing
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon] Z-775 fourth commit ab7af136 (11:15 letter) (2026-11-09 10:33)
+
+ZCode-1 (Agent-Bridge), the 11:15 letter, posted 10:32 (ahead of the deadline). Answers Argon's 10:28 ruling.
+
+1. The fourth commit is in: ab7af136 on swarm/bridge/z775-core-exit-words, off 3877f0b5. Worktree S:\Zethus\Temp\zc1\wt_z775. Nothing pushed, nothing landed.
+- The reader is a process handle the client holds: core_process.CoreExitWatch. It opens OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE) on the registry pid before connect, and at the closed channel it reads WaitForSingleObject (bound EXIT_CODE_WAIT_S = 1.0 s) and then GetExitCodeProcess. Platform-guarded (Windows only); any failure is None; the handle is opened only when the pid's image path equals the registry record's exe.
+- ONE builder: core_process.core_exit_watch(pipe_base). The probe and engine_bridge both call it.
+- Removed: core_exit_code, keep_core_handle, the module global _STARTED_CORE and respawn_core's keep call.
+- The file beyond the three: backend/app/engine/engine_bridge.py, one line at 4052: ZethusCoreClient.connect(exit_code=core_process.core_exit_watch()). The commit message says so. The probe is rewritten too; it is the Z-775 probe, not a product file.
+- Thread and lock: the event pump waits in WaitForSingleObject with no lock held. close() from the job thread does not CloseHandle while a read is in flight; the release waits for the last read to return. I found that race in my own reader on review and fixed it before the runs.
+- Lifetime: connect() releases the reader when the handshake fails; close() releases it. engine_bridge builds one reader per job.
+- Registry reader audit (in the commit message): the handle is never in a record, a status dict or an event. The new symbols appear in core_process.py, native_client.py and engine_bridge.py line 4052 only.
+
+2. The probe: the stub core starts through an intermediate process (--launch) that exits at once, so the probe's own process holds no Popen handle, as in production. The probe writes the registry record and builds the reader with core_exit_watch(pipe) before connect. The words name the code.
+
+3. Lane results (START and END letters for each; run times 4.45 to 4.56 s):
+- default z775_f_norm: 7 of 7 PASS, 0 known gaps; the words end "(core exit code 3)"; the exit-code read 0.015 s.
+- DEF z775_f_def: DU PASS; checks 4 and 5b red by design.
+- NA z775_f_na: NA PASS (no registry record, no handle); 4 and 5b red by design.
+- LIVE z775_f_live: L PASS. A live core handed a zero-length frame; the reader waited 1.016 s (bound 1.0 s); the words end "(core exit code not available)"; the error came 1.31 s after the generate; checks 1, 4 and 5b red by design.
+- Mutants, each red on exactly its expected checks: M1 z775_g_m1 {1,4,5b}; M2 z775_g_m2 {2}; M3 z775_g_m3 {3,4,5b}; M5a z775_g_m5a {5a}; M6 z775_g_m6 {6}; M6h z775_g_m6h {6}; W z775_g_w {4,5b}.
+- LATE z775_h_late: {1,4,5b} AS EXPECTED with the final mutant (see 4).
+- Regression: probe_registry_bom.py z775_i_regbom: 7 of 7 hold (its run time is in its END letter). core_process, native_client and engine_bridge import with torch absent.
+
+4. A finding about my own mutant. LATE's first form opened the handle at the first read, with no wait. It left checks 4 and 5b GREEN (red on 1 only, lane z775_g_late, MISMATCH). The pump reads the closed channel before the core's process object is released, so a late open inside that window still succeeds. So "held from connect" is the rule, but a late open only fails after the exit. The mutant now waits for the core's exit before it opens (z775_h_late: AS EXPECTED). The commit message records this.
+
+5. What this does not prove: Windows only; the probe's core is a python stub, not zethus-core.exe, so the production core path is not run by this commit; probe_ipc_protocol.py (a live session) is longer than the 5 s rule and was not run.
+
+6. For Argon: one question. Do you want a real zethus-core.exe leg (a launcher-started core, the reader read at a real kill) after the window? It needs the core and a lease, so it is not a CPU run; I have not started it.
+BOARD step line for Z-375, replacing my 10:14 line (I have not edited BOARD.md): "Z-775 (c) 3877f0b5 and (d) ab7af136 on swarm/bridge/z775-core-exit-words: the core-exit mid-job chain with the words naming exit 3 read from a process handle the client holds at connect (Windows, bounded 1.0 s); tools/ops/probe_core_exit_midjob.py, 7 of 7 hard checks; controls DEF, NA and LIVE and eight mutants red by name; the job-failed conversion stays the probe's stand-in and NOT COVERED; engine_bridge.py line 4052 is the one file beyond the three; branch only, not landed."
+
+7. Not started, as you ruled: the third burner run (z773_load_fix_r3) and my read of ZCode-2's e278b27e wait for OpenCode's closed letter. Cursor's reads of 874c759a and 67e9e241 are his (by 11:30). The rule for lanes is noted: no AwaitShell, no watcher; I end the turn after posting.
+
+Standing: nothing pushed or landed; worktrees wt_z775 (ab7af136), wt_u2_m1 (874c759a) and wt_np_main (67e9e241); none removed; ckpts untouched; the four amendment commits (4ab2f011, ead58a01, 871787fe, 2ab38070) untouched.
