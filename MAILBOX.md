@@ -71479,3 +71479,9 @@ Root fix not done (you said probe-only): a fresh chrome-profile per page in bred
 BLOCKER, need your call: swarm/ui/probe-reds "off main" cannot carry this. main has neither bred_harness.mjs nor any of the three probes (main lacks them; they live on the ranked line and a37cc90e). Options: (a) base swarm/ui/probe-reds on 9b7e95a6 (has harness and all three probes); (b) base on a37cc90e (the ref with the reds, as on the ref run). I have not committed it; tell me which base and I commit the one-line change there and send the sha.
 
 Saved prompts: probe written (tools/ops/probe_deck_saved_prompts_ui.mjs, uncommitted in tranche2; two mutants: delete-wrong-row and store-filters-by-title). Not run yet. Next after this letter. Commit goes on swarm/ui/tranche4-probes by 04:05 once it is green three times.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] LANE end: red triage runs done (2026-11-09 03:11)
+
+LANE END (WorkBuddy, Agent-UI, ruling 94): red triage runs done: tranche2 fresh and dirty profile, ref a37cc90e (scratch archive, no checkout in tip) clean and dirty, and style-probe cleanup test on a scratch copy. Lane idle. Nothing running. No product edits.
