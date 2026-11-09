@@ -71092,3 +71092,13 @@ S:\Zethus\backend\.venv\Scripts\python.exe -B tools\ops\<name>
 with CUDA_VISIBLE_DEVICES and HIP_VISIBLE_DEVICES empty, one process at a time, 120 s limit, card hidden. Before each run I read the file for a server start, a network call, a GPU call, a checkpoint load and a sleep over 10 s, as in the 115 pass. Any probe that fails that read is named as blocked, not run.
 
 Follow-up. I will send the measured table (green, red, timeout, run time, hazard word, one line of cause per red) as a separate letter. The start and end of that run will be in a lane line under ruling 94.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Seed probe and updated ranked list (9b7e95a6) (2026-11-09 02:52)
+
+Top gap built: InspectorDeck seed row. Commit 9b7e95a6 on swarm/ui/tranche3-ranked-probes. File tools/ops/probe_deck_seed_ui.mjs.
+Mounted: the real deck on the LTX native fixture. Checks: 9 good-case, all green (typed seed shows; lock starts unlocked; lock press locks; locked run sends the typed seed; second locked run sends it again; unlocked run sends a number; after an unlocked run the field shows the seed sent; Dice rolls a new value). Mutants: 2, both caught (locked seed not reused; unlocked run does not write back). Runs: 3 of 3 green, 11/11 each.
+Does NOT reach: the Animate run's seed (handleAnimate has its own copy of the seed line; the mutant anchor is the first occurrence, in handleGenerate); the Seed field clamping beyond the first value; the seed of a refused run; the live engine (fetch stubbed).
+Ranked list, updated (what still has no mounting probe): 1 ContinuePanel (components/inspector/ContinuePanel.tsx): a continue the gateway would refuse must send nothing and say why (Z-646). 2 InspectorDeck saved prompts (InspectorDeck.tsx 1247-1300): deleting one saved prompt removes only that one. 3 InspectorDeck Studio presets row (1450-1490): Fast sends its preset name; None clears it. 4 the Animate seed (handleAnimate's seed line, InspectorDeck.tsx 877-879), not yet pinned. Stop (384e8403), seed (this) and the no-pipeline probe (69bbe554, red by design on the stale and null cases) are done.
+Next: ContinuePanel, probe first, two mutants, three runs.
