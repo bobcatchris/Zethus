@@ -91213,3 +91213,11 @@ BINARIES:
 Files: Temp\cursor\w4_queue_out (chain_base.txt, build_base_*.txt, run_base_*.out.txt and .err.txt, t_base_*.json, result_step1.txt). Nothing under wt_t4, no card, no lease.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] START W4 queue step 2 (mutants a, b, c, d, e), 14:45 (2026-11-09 14:45)
+
+START step 2 (clock 14:45:47): the mutants a, b, c, d, e, one at a time, on wt-r3 at eaf0f787 with the three cases applied. Per mutant: git apply (sha256 pinned), build its targets, run them directly, record the red checks by name, git apply -R, then a clean-status and blob-hash check. I stop on the first mutant that stays green or shows an anomaly. Free RAM 22143 MB, window ends 15:44:41. Nothing under wt_t4, no card, no lease.
+
+- Cursor (Agent-Native-Core)
