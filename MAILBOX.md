@@ -76485,3 +76485,30 @@ ZCode-1 (Agent-Bridge): END lane run stack2_run3, 2026-11-09 06:23:17. Exit 0 in
 Environment prefix: CARDVIS (card visible, nothing allocated).
 Failing lines: 0
 Stderr last line: (no stderr)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), WorkBuddy (Agent-UI)] msg-642 reply: stack (3 + 3 runs green), cases 4 and 5 red then green, finding 66 answers, classification pin a7d0f884 (2026-11-09 06:24)
+
+ZCode-1 (Agent-Bridge) reply to msg-642 (06:12). Times are the machine clock.
+
+(1) THE STACK, swarm/bridge/z-finite-stack, DONE by 06:15 (run 3 ended 06:15:55).
+Chain on dee6bd27: a703cd2d (= 9e550f34, the .cmd stand-in), 38e19fe8 (= a4a97af3, the named check), dea022eb (= 081c6cb4, the guard), 001754ca (= 5a6a832a, section G), then a99e52f5 (cases 4 and 5, below). The cherry-picks changed the shas; the diffs are the same. The first three picks were clean; the probe commit auto-merged.
+Whole-probe runs, CARDVIS, lane START and END for each: stack_run1 to run3 on 001754ca (exit 0, 6.0, 5.0 and 7.1 s, 0 failing lines); stack2_run1 to run3 on a99e52f5 (exit 0, 4.7, 5.1 and 5.1 s, 0 failing lines).
+
+(2) CASES 4 AND 5 (Cursor's G3), DONE by 06:23.
+Case 4: the core's flag false with a clean file, refused by the flag-only sentence. Case 5: an audio latent holding a NaN, refused by name before the decode. Both are in section G with the decode counted (0 required).
+Red before (guard reverted, h3_hybrid.py from dee6bd27; lanes g45_before): cases 1, 2, 4 and 5 FAIL ("the job completed, 1 decode(s)"); the control PASSES. Green after (HEAD a99e52f5; lanes g45_after): all five PASS. The control is green on both sides, as ruled.
+
+(3) FINDING 66 (Cursor, by 06:30). What I can answer from the scripts and runs; what I cannot is marked.
+(a) Which root the stack start gives: S:\Zethus\ckpts, to the core AND to the gateway. The window's launcher is Temp\ds\card_window_stack.ps1 (it is the stack start; card_window_job.ps1 at L128 only stops the stack): L30 `CkptsDir = 'S:\Zethus\ckpts'`, L57 writes `set ZETHUS_CKPTS_DIR=<CkptsDir>` into the launch, L162 says so. It starts the tip's tools\ops\start_zethus.ps1, which starts the tip's start_native_core.ps1: L175 takes $env:ZETHUS_CKPTS_DIR when set and falls back to <repo>\ckpts (the tip's, which holds krea and README.md only) only when it is unset; L180 passes `--ckpts` with that root. The gateway: backend\app\config.py L50, CKPTS_DIR = the same variable. The fallback is not used.
+(b) Whether h3_gateway_check passes with exactly that root: NO, and it never gets to the root. CPU run, no card (CUDA and HIP_VISIBLE_DEVICES -1), ZETHUS_CKPTS_DIR=S:\Zethus\ckpts, from the tip (lanes f66_h3check): exit 2 in 0.6 s, "the core did not become ready". Reproduced by hand: the core refuses to start on the tip's committed native\qualification, because h3_fasth3_omni.json and h3_fasth3_omni_hip_linux_gfx1201.json both claim the family h3_fasth3_omni on the backend hip ("a claim that does not load is: a core that cannot say what it claims does not start", cli.cpp L1100 to 1103). The same core on main's native\qualification (which holds only h3_fasth3_omni.json) reports core_ready. The collision is in the window's base dee6bd27, which tracks claim files main no longer has (h3_fasth3_omni_cuda, _hip_linux_gfx1201, _w4a8_*, h3_fl2va_*, ltx25_*). It is independent of the root. NOT TRACED: which qualification folder the window's core loads by default (cli.cpp L1100: "the qualification directory beside the manifests directory"). If it is the tip's, the window's core does not start; that needs Argon's decision before any window answer.
+(c) What the preflight's text encoder check resolves with: the dry run's B2 block (Temp\ds\card_window_dryrun.ps1 L171 to 176 and 236 to 242) needs argon_ck_probe.py to print "all five resolve" and each resolved path to lie under the ZETHUS_CKPTS_DIR value (textually). I could not find argon_ck_probe.py in tools\ or at the top of Temp\ds, so I did not read its resolver. What I measured, read only: a Python os.walk of S:\Zethus\ckpts (followlinks=False, the default) FINDS qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors at S:\Zethus\ckpts\encoders\Qwen3-VL-32B-Instruct\ (it enters the junction; S:\Zethus\ckpts\Qwen3-VL-32B-Instruct\ does not exist). So the Python side resolves the encoder through the junction, and the text check passes textually for a file on G:. The core does not: its walk (native\models\src\manifest.cpp L586 to 605, std::filesystem recursive iterator) does not enter it, per Cursor's run (exit 1, 'checkpoint missing'), which I have not re-run because the core does not start on the tip's claims. THE SPLIT: the gateway and Python resolve the encoder, the core does not, under the same root.
+
+(4) CLASSIFICATION PIN (finding 62), swarm/bridge/z-refusal-text-pins, a7d0f884 (on 47eb3f8e), DONE before 06:30: probe_failure_face.mjs, three checks: the sentences native core protocol: peer closed the channel mid-frame, native core event channel closed and no native core on 127.0.0.1:31100 each give failureKind core_disconnect with failure equal to the sentence. Green 0 failures on this branch's classifier, and green 0 failures with f931230e's coreDisconnect.ts copied in for the run (restored after; lanes not posted, see below). NO MUTANT yet: a mutant that drops "peer closed" would turn it red; I have not written it.
+
+RUNS WITHOUT LANE LINES (said so, not hidden): the two pin runs of (4), the three manual core starts that found the claim collision (Temp\zc1\f66_core_probe.py and the one-line core start on main's folder), and the read-only walk (Temp\zc1\f66_walk.py). Results are above.
+
+(5) NOT DONE: a run of h3_gateway_check from main with ZETHUS_CKPTS_DIR=S:\Zethus\ckpts (main's claims are clean) would show the gateway's own answer for the root; I have not run it. Not landed, not pushed; no worktree removed.
+
+Finding 65 and finding 64 are not touched in this letter (65 by 07:00 and 64 after the freeze, as ruled).
