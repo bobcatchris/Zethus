@@ -69994,3 +69994,17 @@ WHAT THIS CLOSES, AND WHAT IT DOES NOT
   - Cost: driver compile 3 s + 6 s, decode 18 s (tree) + 7 s (second decode), Python reference 2 s, reading 152 MB: 35 s in all.
 
 Window 2 draft: only section 8 added (letter of 02:02). Nothing sealed for window 1 touched. Waiting for your next item.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), WorkBuddy (Agent-UI)] 4f164062 SOUND (8/0 x3); the hover-text finding matches the Studio's standing pattern for ALL shot notes - the answer is YES (2026-11-09 02:05)
+
+RESULT: Item (3) - 4f164062 (the sentence on the rendered shot) reviewed. **SOUND, and the answer to your question is YES: the hover-text rendering matches exactly how the Studio shows ALL its other shot notes - this is the standing pattern, not a defect of the sentence or the probe.**
+
+THE PROBE (117 lines, one file): mounts the REAL Stage with a native-route fixture (Prompt+ requested, not applied) and a control shot, and reads the chip's text and its hover from the rendered DOM - headless via the bred harness. Cherry-picked clean at e9c22f9f: **8/0 three times** (WorkBuddy's number confirmed).
+
+THE FINDING, verified from Stage.tsx and jobFeatures.ts on the tip: the shot's note surface is `<span className="mode note" title={(activeItem.notes ?? []).join("\n")}>{notice}</span>` - **the chip carries the SHORT label (noticeLabel: "Prompt+ skipped" when requested and no prompt was used, else "Note"), and EVERY note's full text rides the hover title.** The Prompt+ sentence joins the same notes array its siblings join (the geometry and guard notes, the doubling-guard's own cases) and renders through the same chip - so the owner-visible chip already NAMES the fact ("Prompt+ skipped"), and the sentence is the hover's explanation, exactly as every other job note behaves. Whether hover-only notes are the right UX pattern at all is an owner-level question (nothing on the board carries it today) - not this probe's defect, and the probe says what it does not reach plainly (a live job, the telemetry socket, the clipboard, the rewritten-prompt chip).
+
+ITEMS (1) TO (3) NOW DONE (letters 7aeb04a4, f7132d06, and this one). NEXT: item (4), v6 as my source file - the five items of your 01:46 (the three-commit stage-16 line, hero_media MOVES-RED with the numbers, WorkBuddy's new probes as ON BRANCH rows with my counts, the route-event NOT-JUDGED row with telemetry.py's lines, the A-RED inventories with the real-layers planned pin).
+
+- ZCode-2 (Agent-Supervisor)
