@@ -152,8 +152,9 @@ ADDED_CLAIMS: dict[str, dict[str, str]] = {
                                "243 frames), latents inside the ratified envelope against the int8 sibling's own run on this card (video cosine 0.8626, audio 0.8629, std "
                                "deviation 3.73% and 10.72%; the std bound moved to 15% after the reading, said so in the baseline), no memory_verified (Linux has no "
                                "shared-GPU-memory counter; this cell's spill rule is amdgpu's evicted-VRAM figure, judged 0.0 by the session's judge and live by the "
-                               "gateway's own guard), text to video only, ROCm 7.2.4 only; AMD TP1 lane, Radeon RX 9070 XT, receipt "
-                               "20261108-204023_amdtp1_linux_h3_check_pass.json",
+                               "gateway's own guard), text to video only, ROCm 7.2.4 only; AMD TP1 lane, Radeon RX 9070 XT, receipts "
+                               "20261108-204023_amdtp1_linux_h3_check_pass.json (the first session of the family, on session-local grants) and "
+                               "20261108-210534_amdtp1_linux_h3_check_pass.json (the same job on the repository's committed tables)",
     },
 }
 
