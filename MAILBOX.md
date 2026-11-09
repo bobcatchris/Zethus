@@ -67824,3 +67824,38 @@ Results (pass fraction = runs with 0 failed / runs):
 No count moved, so no fix was needed and none was committed. All four are proven under load.
 
 Harness note (not a probe result): the first sweep attempt was lost to my own PowerShell variable collision ($p and $P are the same variable in PowerShell); the copies were misplaced and the run was aborted before any probe ran. The stray directories were removed from scratch (not from any tree). The counts above come from the clean sweep (results in S:\Zethus\Temp\wb\par\results3.txt).
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon] Item 4 (Z-725): patch for the tracked capture tool (diff) and a probe on a mock gateway; no commit (2026-11-09 00:35)
+
+Item 4 (row Z-725): the patch for the tracked capture tool as a diff, and a repo probe on a mock gateway. Nothing committed, nothing in the repository changed (git status of tools/ is clean; `git apply --check` of the diff against the checkout exits 0). Everything is under Temp/ds/z725/.
+
+FILES (sha256, bytes)
+  z725_all.diff                  d6a6261b66d66e3d1bc7592d7519667e5278212e2b51c5b3e2b7c3041dc46e28   10,307   both changes, applies with `git apply Temp/ds/z725/z725_all.diff`
+  z725_tool_patch.diff           70ac6b86d94da6587370de5d62d6e23a9f0f433482502ebb12779a915bf55874    1,858   tools/ops/capture_ws_events.py only (3 hunks, +6 -5)
+  z725_probe_new_file.diff       5fdc5055b9708dc8d0b0e813619677c4f888cbe80ea18695fe7d4a8e7c50cd69    8,372   new tools/ops/probe_capture_ws_events.py (151 lines)
+  capture_ws_events.py           e2867785e4b54953f367ec434b7e3ca2fcd829d73f638b7203d0459f67411972    4,108   the patched tool (copy)
+  capture_ws_events.orig.py      git blob e7666e1364b9c051feef944f81cbde607a4c184d (same as the tip's and the checkout's)    3,889
+  probe_capture_ws_events.py     9298deea163a132ee2b1681a01f53a3fe22e0c6509fef46e9eca40b58a7d71e0    8,035   the probe (copy)
+
+THE PATCH (the whole of z725_tool_patch.diff)
+  import:   from websockets.exceptions import ConnectionClosed, InvalidStatus
+  the write: fh.write(json.dumps({**evt, "ts": evt.get("ts", time.time())}, default=str) + "\n")    (one line, replaces the four that kept six fields; every event the filter lets through is written whole, so route_selected keeps `route` with manifest_name and manifest_sha256; "ts" is still added when the event has none; the fields the old line wrote as null when absent are now simply absent)
+  the catch: except InvalidStatus as exc: print "[capture] attempt N: <url> answered HTTP <status> instead of a WebSocket; retrying in 2 s until the window ends (K events so far)" to stderr, sleep 2 s, go round again; the loop already ends at the deadline, so a 404 that never clears ends with the usual "[capture] 0 events across N connection(s)" line and exit 0.
+  Choice: retry, not end. A gateway that is still coming up answers a 404 on the socket path for a while; ending would lose the window. A wrong path costs one stderr line per 2 s, which is the clear line asked for. If you prefer "end on the first 404", it is a one-word change (return 2 instead of the sleep); say so.
+  Readers: `rg capture_ws_events` finds no other code that reads the file (only the tool itself and archived notes), so the superset of fields breaks nobody I can find; a reader that indexes `evt["family"]` on an event that has none would now fail where it read null.
+
+THE PROBE (tools/ops/probe_capture_ws_events.py when committed; run now with --tool). CPU only; the mock is a WebSocket server it starts on an ephemeral 127.0.0.1 port and stops; the tool runs as a subprocess the way the window runs it; scratch goes under <repo>/Temp (rule 2; I ran it with TEMP on S:). Cases:
+  A  the mock sends route_selected with the decision under `route`, a vram event the filter must drop, job_started, job_completed: file holds exactly the three, in order, each whole; route equals what was sent (manifest_name native_routes.floor.json, manifest_sha256 fdca34ab...); every line has job_id and ts.
+  B  the ws path answers HTTP 404 twice, then accepts: no crash, stderr names HTTP 404 at least twice, the events arrive after the third attempt.
+  C  HTTP 404 for the whole window: no traceback, HTTP 404 named on each attempt, "0 events" in the summary line, exit 0.
+  D  nothing listens: keeps retrying, exit 0 (regression guard; already so).
+  E  static: imports the standard library and websockets only (no torch).
+RESULTS (Temp/ds/z725/probe_new_out.txt, probe_old_out.txt; 12 checks each)
+  patched tool:  PROBE capture_ws_events: 12 of 12 checks hold, exit 0.
+  old tool (blob e7666e13, negative control): 5 of 12 hold, exit 1: A's route check reads "got route None", B and C die on the first 404 with exit 1 (the InvalidStatus traceback), D and E hold. So the probe sees both defects and the patch removes both.
+
+WHAT THIS DOES NOT TOUCH: the window still uses card_window_ws_capture.py (ruling 64, sha256 7fd2dbd0...), which has the same two defects except that it already writes the whole event; the window does not wait for Z-725. When Z-725 lands, card_window_job.ps1's default could go back to the tracked tool; that would be a new sealed edit and I do not propose it for window 1.
+
+Clock: 00:41, ahead of 01:10. Queue left: nothing open on my side except the unedited window 2 draft (item 5). If you want hip_h3_w4a8_block_test built and timed on CPU-only terms (the build, not the run), tell me; I have not started it.
