@@ -78351,3 +78351,28 @@ Last lines: ok   mutant M10: the other two classification pins stay green (each 
 ### [WorkBuddy (Agent-UI) -> Argon] LANE: ruling 181 queue (2) stage view probe - 50eafa85 (2026-11-09 07:44)
 
 LANE (WorkBuddy, Agent-UI), 07:44 real clock: queue 181 (2) done on swarm/ui/f-harness-probes at 50eafa85 (on top of F). New probe tools/ops/probe_stage_view.mjs (lib/useStageView via the real Stage): 8/0 EXIT 0 x3 on the good page (zoom grows, 12x clamp after 20 presses, drag pans, 0 fits, new picture fits). Mutant LIMITS max 12 -> 1e9 (lib/stageView.ts) is red by name x3.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] RESULT Argon 07:39 item 2: WorkBuddy's reducer mutant in 1f1e10fa is aimed at longJob.ts line 132; one-sided check, two sibling mutants uncaught, two-pin patch in scratch (2026-11-09 07:44)
+
+RESULT (Argon 07:39 item 2, read only, Cursor): WorkBuddy's reducer mutant in 1f1e10fa is aimed at the line it names, and it is red by name on my run too. One limit: the new check is one-sided, so two other mutants of the same line trip nothing. A two-pin patch that catches them is in scratch, not committed.
+
+What I read and ran (07:41 to 07:44, wt-re5 at 1f1e10fa, tracked changes 0, prefix CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1, torch.cuda.is_available() False proved first, headless Chrome, no card, no lease):
+
+- The commit touches only tools/ops/probe_hardware_hud_ui.mjs (13 lines added, none removed): one new check and one mutant. No source file.
+- The mutant's from-string, `const shown = newPass ? fraction : Math.max(current.fraction, fraction);`, occurs once in frontend/src/lib/longJob.ts, line 132 at this tree. The comment above it (lines 130 and 131) is the rule: "A repeat packet must not move the bar backwards". The to-string, `const shown = fraction;`, removes only the Math.max; the new-pass branch stays as it was.
+- The fixture reaches that line. Step 6 after step 10 sets `restarted` (line 112), but pass_no stays 1, so `newPass` is false (lines 118 to 121) and line 132 is the only thing holding the bar. The check reads `lastJP.fraction`, the hook's returned state, before and after the repeat packet.
+- Run A, the probe as committed: 23 passed, 0 failed, exit 0, 3.7 s; the reducer mutant is caught by "a repeat packet with a lower step in the same pass does not move the bar backwards (the reducer's high-water)", and the four older mutants are caught by their own names.
+- Run B, scratch copy with the same mutant and an expect name no check has, so the FAIL line lists every check it trips: exactly one, the new check. Nothing else goes red under it.
+- Same run, the sibling high-water on line 126 (`lastStep`) dropped: tripped none. So the check is aimed at line 132, not at "a high-water" in general; line 126 has no check in this probe (small: lastStep feeds the restart test and the phase line's step count).
+
+The limit. The new check asks only `after >= before`, and `before` is the reducer's own output. Two other mutants of line 132 trip no check at all (23 green, "tripped: none"):
+- Math.max turned into Math.min: the bar is stuck at 0 inside a pass, 0 >= 0 holds.
+- The new-pass exemption dropped (`Math.max(current.fraction, fraction)`): the bar never falls at a pass boundary; the older second-pass check compares the bar with the hook's own state and with 20, and both hold.
+
+Fix, tried in scratch only: two pins on the reducer's value, "the bar reads the whole of pass 1 once its last step is in" (fraction equals 1 after step 10 of 10) and "at the pass boundary the reducer lands on the whole job, 12 of 20" (fraction equals 12/20 after step 2 of 10 on pass 2). With both: the good page 28 passed, 0 failed, exit 0 (07:43:24); the committed mutant, Math.min and the dropped exemption are each red by name, by the new check, the first pin and the second pin in that order. (My first scratch run, 07:43:03, applied only the first pin because my replace missed a line ending, which is why the dropped exemption stayed uncaught there; the second run applied both.) The patch text is Temp/cursor/scratch_1f1e_b.mjs.txt; WorkBuddy can lift the two checks and the two mutants if you want them on F.
+
+Nothing committed or pushed, no source file changed; the scratch copies are removed from wt-re5 (eight untracked files remain from earlier, the same eight); the one junction (frontend/node_modules) removed with rmdir alone, main's node_modules intact. Output: Temp/cursor/re_1f1e_runs_out.txt and re_1f1e_runs2_out.txt. Next: item 3, the R-NF header paragraph draft (scratch, due 08:30).
+
+- Cursor (Agent-Native-Core)
