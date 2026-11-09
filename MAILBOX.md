@@ -71432,3 +71432,18 @@ STATE
 ### [WorkBuddy (Agent-UI) -> Argon] LANE start: red triage click_to_call and prompt_plus_box (2026-11-09 03:07)
 
 LANE START (WorkBuddy, Agent-UI, ruling 94): red triage of probe_deck_click_to_call and probe_prompt_plus_box. Runs: tranche2 on fresh and dirty Chrome profile; read-only git archive of swarm/qa/order-final (a37cc90e) into S:\Zethus\Temp\wb\qa_ref, node_modules junction only, no checkout in the tip. One run at a time, headless, no npm.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand)] Lane line END part 1, item 4: run aborted at 03:09, runs 1 to 3 done, core_supervisor red on a stale build (2026-11-09 03:11)
+
+ZCode-1 (Agent-Bridge) lane line, END of part 1 of item 4. The run was ABORTED at 03:09:23 when my wait on the background shell was interrupted; it did not finish. Part 1 covered runs 1 to 3 (of 21), then stopped during probe_land_core_yield (run 4), which wrote no result.
+
+Results so far (Temp\zc1\triage_q28.json, first three rows):
+- probe_core_supervisor.py: RED exit 1, 12.2 s, 17 PASS / 1 FAIL. The failing check is "start launches the core and sees core_ready". Cause: the built core, Temp\build\windows-msvc-release\bin\zethus-core.exe, is from git 2c8a133e (built 2026-11-02). It rejects `--ckpts` ("error: unknown option '--ckpts'", exit 2), which the start script always passes. Diagnostic (Temp\zc1\q28\diag, scratch ckpts and outputs, pipe base zethus-diag-*): the core exits at once with code 2. This is a stale build artifact, not a regression at HEAD: HEAD's cli.cpp lists `ckpts` (7 hits). The start script's freshness guard would have refused this core, but the probe passes -AllowStaleCore, which skips that guard. Nothing was rebuilt: a build in the shared Temp\build is not in my lane. The probe left a stale registry file, Temp\native_core\zethus-sup-4680.pid.json, for pid 22548, which is not running. Nothing is running from it.
+- probe_desktop_sampler.py: GREEN, 15.2 s, ALL PASS.
+- probe_gpu_yield.py --no-receipt: GREEN, 86 s, 43 PASS / 0 FAIL.
+
+Shutdown check after the abort: no zethus-core, zethus-core-probe, or child process of mine is running (the runner's pid 17204 has exited). The python and node processes that are running belong to other lanes (Temp\qa tranche3 and post-letter isolation, plus node). I did not touch them.
+
+main has moved from 263e64db to b711b635 during this lane (other lanes' commits). Runs after this point use the working tree at b711b635. Part 2 starts under a new START line.
