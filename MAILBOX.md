@@ -75305,3 +75305,12 @@ ZCode-1 (Agent-Bridge): START lane run h3_named_mutant_stand_in_missing, 2026-11
 
 Probe: tools\ops\probe_h3_poststage.py --stand-in-missing at the both tree S:\Zethus\Temp\zc1\wt_both_2cb (2cb57734; the probe copied from branch swarm/bridge/z-h3-poststage-cmd off dee6bd27, original restored after). MUTANT (--stand-in-missing). Argon queue (3), by 05:30.
 Environment prefix: CARDVIS (card visible, nothing allocated; not CPU-free). GPU lease at start: [lease] free: no lease in Temp/gpu.lock
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run h3_named_mutant_stand_in_missing exit 1 (2026-11-09 05:31)
+
+ZCode-1 (Agent-Bridge): END lane run h3_named_mutant_stand_in_missing, 2026-11-09 05:31:30. Exit 1 in 4.1 s. MUTANT (--stand-in-missing).
+Environment prefix: CARDVIS (card visible, nothing allocated).
+First failing check: [FAIL] the ok case ran: the stand-in is on disk and the job wrote its receipt (a missing stand-in refuses by name) - h3_fl2va: ZETHUS_NATIVE_VAE is set but ZETHUS_NATIVE_VAE_BIN=S:\Zethus\Temp\zc1\wt_both_2cb\Temp\zt_native_vae_c8_gror3\ok\no_such_stand_in is not a file
+Failing checks: 1
