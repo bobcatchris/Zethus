@@ -83009,3 +83009,12 @@ Lines:
 [PASS] NA not available - raised 'native core protocol: peer closed the channel mid-frame (core exit code not available)'
 5 of 7 hard checks PASS, control NA (not available): NA PASS, checks 4 and 5b red by design YES
 Last lines: [PASS] NA not available - raised 'native core protocol: peer closed the channel mid-frame (core exit code not available)' | 5 of 7 hard checks PASS, control NA (not available): NA PASS, checks 4 and 5b red by design YES
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run z775_c_w (2026-11-09 10:06)
+
+ZCode-1 (Agent-Bridge): START lane run z775_c_w, 2026-11-09 10:06:26.
+
+Tree S:\Zethus\Temp\zc1\wt_z775 (branch swarm/bridge/z775-core-exit-words, commit 3877f0b5). Probe: tools/ops/probe_core_exit_midjob.py. Z-775 (c) probe at 3877f0b5, --mutant W; CPU only.
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
