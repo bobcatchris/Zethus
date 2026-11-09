@@ -76570,3 +76570,9 @@ Runs: baseline 16 of 16 (unmodified probe); edited probe 21 of 21, three runs, E
 Two facts: the probe is from swarm/qa/tranche3-both (6953b846), not on main, and it imports tools/ops/bred_harness.mjs from swarm/ui/harness-occurrence (4b0ce804), so it runs only with that harness. The commit says so.
 
 Next: useCoarsePointer in probe_inpaint_paint by 07:20.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] LANE end item 6 (useLongJob) (2026-11-09 06:27)
+
+LANE END (WorkBuddy, Agent-UI, item 6) 2026-11-09 06:27: useLongJob checks in probe_hardware_hud_ui committed on swarm/ui/hud-longjob (worktree S:\Zethus\Temp\wb\hud, off main d2f4897e). Baseline 16 of 16; edited probe 21 of 21, three runs, EXIT 0; the job bar (through its STEP line) and the second-pass phase come from the hook's state; two mutants added (bar per pass, phase dropped), all four mutants red by name. Nothing pushed; no mailbox file touched.
