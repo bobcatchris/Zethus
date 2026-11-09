@@ -512,7 +512,7 @@ The int8 FL2VA file is the sibling of the 4-bit file of §2.14: the same network
 
 | | |
 |---|---|
-| Judged | `20261109-031125_amdtp1_linux_h3_check_pass.json`: 114 checks, 0 failed, a clean tree at `3c95407f`, the entry and the claim session-local. The first session of the family (a dirty tree and a proposed envelope) failed the checks that say so; its receipt is not committed |
+| Judged | `20261109-031125_amdtp1_linux_h3_check_pass.json`: 114 checks, 0 failed, a clean tree at `3c95407f`, the entry and the claim session-local. **The same job on the repository's own tables** (`--use-repo-tables`): `20261109-045813_amdtp1_linux_h3_check_pass.json`, 114 checks, 0 failed, a clean tree at 47e5a60d, the core built from it; c1 and c3 byte-identical and the same latents as the session-local run (video cosine 0.9085, audio cosine 0.9875), cancel at denoise step 3 in 27.4 ms, c1 188.9 s with the eight steps at a median 15.89 s, core peak 12,414 MB in c1 and 12,646 MB in c3. The first session of the family (a dirty tree and a proposed envelope) failed the checks that say so; its receipt is not committed |
 | Latents against the anchor | video cosine 0.9085, audio cosine 0.9875, standard deviation 0.15% (video) and 3.66% (audio). All three bounds are the NVIDIA cell's ratified ones (0.71, 0.91 and 12.0%), written before this card read anything and not moved: the readings are inside them |
 | c1, c3 | byte-identical latents (video `0c8f4ec4889a…`, audio `fc4540704043…`) and a byte-identical mp4 (3,273,606 bytes, `3026276950bc…`) |
 | Walls | 190.0 s (c1), 54.7 s (c2, cancelled at step 3 in 26.8 ms), 163.0 s (c3); 8 steps at a median of 15.52 and 15.37 s |
