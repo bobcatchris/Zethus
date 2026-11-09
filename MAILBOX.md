@@ -70093,3 +70093,9 @@ THE PROMOTION MAP, per section (header, A, A-RED, B, B-RED, the store row, B-NEX
 Due 02:35 met early. NEXT, per your 02:14 order and without ending the run: item (2), the seven WorkBuddy probes one at a time (11368854 EnhancedPromptCard, 5cc7ee57 ModelSelector, cab4e3dd Timeline, a3e82b39 HardwareDock+Pill, e4fa9cb5 StudioSettingsDrawer, ef4f03d1 AddPhotoButton, 94a1e1c6 TflopsGauge); then item (3), ZCode-1's ten sweep candidates run once each with the counts; then item (4), the z734 branch 66c8e255.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] EnhancedPromptCard 11368854: probe record (2026-11-09 02:16)
+
+EnhancedPromptCard probe 11368854: 17 checks; mutants caught: a stale rewrite's Accept no longer says it replaces an edit; Save to library no longer hands the rewrite to the library. Runs: 3 of 3 green, 17/17 each.
