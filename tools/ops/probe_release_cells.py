@@ -9,7 +9,7 @@ A cell promoted after that matrix was written is a row of `ADDED_CLAIMS`: the ce
 and the route's limits, written here so the promotion is a decision a reader sees and not a JSON
 edit. The probe refuses an added claim whose qualification file names no receipt. The added
 claims so far are `ltx25_distilled`, `ltx25_uncensored`, `h3_fasth3_omni`, `h3_fl2va`, `h3_fasth3_omni_w4a8`, `h3_fl2va_w4a8`, `h3_eros` and `h3_ref2va_w4a8` on `linux+sm120+single` (the NVIDIA TP1 lane,
-RTX 5070 Ti, CUDA) and `ltx25_distilled`, `h3_fasth3_omni`, `h3_fasth3_omni_w4a8` and `h3_fl2va_w4a8` on `linux+gfx1201` (the AMD TP1 lane, Radeon RX 9070 XT, HIP); each is e2e_verified and nothing more (except
+RTX 5070 Ti, CUDA) and `ltx25_distilled`, `h3_fasth3_omni`, `h3_fasth3_omni_w4a8`, `h3_fl2va_w4a8` and `h3_ref2va_w4a8` on `linux+gfx1201` (the AMD TP1 lane, Radeon RX 9070 XT, HIP); each is e2e_verified and nothing more (except
 `ltx25_uncensored`, performance_qualified on the Linux memory rule, see its row), and the release owner ratifies the rows (the
 wording of the matrix is his; the entries are this file's). To withdraw one: delete its entry here and
 the route entry and claim file it names, or set the claim file's state to build_verified.
@@ -155,6 +155,14 @@ ADDED_CLAIMS: dict[str, dict[str, str]] = {
                                "gateway's own guard), text to video only, ROCm 7.2.4 only; AMD TP1 lane, Radeon RX 9070 XT, receipts "
                                "20261108-204023_amdtp1_linux_h3_check_pass.json (the first session of the family, on session-local grants) and "
                                "20261108-210534_amdtp1_linux_h3_check_pass.json (the same job on the repository's committed tables)",
+        "h3_ref2va_w4a8": "W4A8 mixed export (4-bit weights, 8-bit activations) of the pruned Ref2VA, dense flash attention, the core's own text stage and decode (the "
+                               "entry's three components stay on the worker only as the fallback), e2e_verified only: the one qualified clip, 243 frames (10.1 s) at 832x480 "
+                               "= 28,900 video and audio tokens (a longer or larger clip runs on the worker), a measured memory model (the core's peak at 22, 209, 226 and "
+                               "243 frames), latents inside the ratified envelope against the int8 sibling's own run on this card (video cosine 0.8951, audio 0.9094, std "
+                               "deviation 0.89% and 10.90%; the std bound moved to 15% after the reading, said so in the baseline), no memory_verified (Linux has no "
+                               "shared-GPU-memory counter; this cell's spill rule is amdgpu's evicted-VRAM figure, judged 0.0 by the session's judge and live by the "
+                               "gateway's own guard), prompt jobs only (no reference inputs, no pictures), ROCm 7.2.4 only; AMD TP1 lane, Radeon RX 9070 XT, receipt "
+                               "20261108-214741_amdtp1_linux_h3_check_pass.json",
     },
 }
 
