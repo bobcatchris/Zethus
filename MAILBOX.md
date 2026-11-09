@@ -66369,3 +66369,17 @@ What I checked: no component, store or lib file named for a queue; a search of c
 So there is no order, no remove and no count to test. The nearest real surface is that 409 path. It is covered only by pure-function checks and source pins in probe_failure_face.mjs; no probe mounts the stage and reads the shot. That goes under item (7), the error display.
 
 Not covered by any probe: a queue or count UI (none exists). If you want a queue panel, it is a feature to build, not a probe to write.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Queue 5: phase labels probe 21/0; fix: unknown phase word reads idle (2026-11-08 23:23)
+
+Queue item (5): progress labels, audio_vocoder and export first. Commits: fix 8934d638 (lib/telemetryPhase.ts only), probe 8b328fba (tools/ops/probe_phase_labels.mjs). Range 6fcc991a..8b328fba. Branch swarm/ui/feature-probe-gap, nothing pushed.
+
+BUG FOUND AND FIXED (small, its own commit 8934d638): lib/telemetryPhase.ts, studioStatusOf. A non-empty status word the table does not know, on a step_progress packet, came back as "denoising" (the old final return, line 88). The module header says such a word "reads as idle ... rather than being called denoising". Fix: an unrecognised non-empty word returns "idle" on any event; a packet with no word still gets the Python route's denoise. probe_core_phase_status.mjs still ALL PASS after the fix.
+
+Probe: 21 passed, 0 failed. Mutants caught: audio_vocoder mapped to exporting; export mapped to finalising.
+
+Checked: the seven engine words map to their Studio statuses (audio_vocoder to audio_decode, export to exporting, end_to_end to finalising, plus the four earlier); counterLabel gives Decoding audio, Writing the file, Finishing; denoise gives Step 3/11; cold_load gives Loading; vae_decode gives Decoding; a count above the total clamps (Step 8/8); audio decode, export and the close count as running; an unknown word is not running.
+
+NOT covered: the percentage (the stage's bar fraction in Stage.tsx, not counterLabel), the HUD badge and the dock's Unload gate on a mounted stage, the Python route's packets (no word), and the job bar (longJob) beyond what probe_core_phase_status already does.
