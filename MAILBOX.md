@@ -83883,3 +83883,12 @@ Lines:
 [FAIL] 6 no active job at the gateway, and no job left in flight at the client (pump stopped, nothing queued) - active job None; client pump alive True, queued 0
 6 of 7 hard checks PASS, mutant M6 red by name ['6'], expected ['6']: AS EXPECTED
 Last lines: [FAIL] 6 no active job at the gateway, and no job left in flight at the client (pump stopped, nothing queued) - active job None; client pump alive True, queued 0 | 6 of 7 hard checks PASS, mutant M6 red by name ['6'], expected ['6']: AS EXPECTED
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run z775_g_m6h (2026-11-09 10:30)
+
+ZCode-1 (Agent-Bridge): START lane run z775_g_m6h, 2026-11-09 10:30:12.
+
+Tree S:\Zethus\Temp\zc1\wt_z775 (branch swarm/bridge/z775-core-exit-words, commit working tree on 3877f0b5 (4th commit in progress)). Probe: tools/ops/probe_core_exit_midjob.py. Z-775 fourth commit (close-safe reader): mutant M6h.
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
