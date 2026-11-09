@@ -82294,3 +82294,12 @@ Lines:
 [PASS] 6 no active job at the gateway, and no job left in flight at the client (pump stopped, nothing queued) - active job None; client pump alive False, queued 0
 5 of 5 hard checks PASS, control C4: gaps 4 and 5b turn green, so the checks can pass
 Last lines: [GREEN] gap 5b under control C4: the job record's error names exit 3 (today: the pump's words, no code) - record error: 'native core protocol: peer closed the channel mid-frame (core exit code 3)' | 5 of 5 hard checks PASS, control C4: gaps 4 and 5b turn green, so the checks can pass
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run z775_h_m1 (2026-11-09 09:48)
+
+ZCode-1 (Agent-Bridge): START lane run z775_h_m1, 2026-11-09 09:48:12.
+
+Tree S:\Zethus\Temp\zc1\wt_z775 (branch swarm/bridge/z775-core-exit-midjob, commit 3402e307). Probe: tools/ops/probe_core_exit_midjob.py. Z-775 hub leg: mutant M1 (stub exits 0): hard 1 red (ruling msg-650); CPU only.
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
