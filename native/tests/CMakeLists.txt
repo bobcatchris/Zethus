@@ -1002,6 +1002,12 @@ zethus_add_test(cancel_matrix_test
     LIBS zethus_ltx25 zethus_h3 zethus_models
     DEPENDS zethus_backend_mock
     TIMEOUT 600)
+# The cancel matrix's export rows (Z-373 gap a): the four places of the export phase and the mux's wait, counted from the streams' sizes, no ffmpeg (a program that cannot be started, and a two-second script for the wait).
+zethus_add_test(cancel_matrix_export_test
+    SOURCES core/cancel_matrix_export_test.cpp
+    LIBS zethus_ltx25 zethus_h3 zethus_models
+    DEPENDS zethus_backend_mock
+    TIMEOUT 900)
 
 # The Veda sparse attention of the H3 transformer (Z-126) on the mock plugin with a small synthetic predictor bundle: the bundle's
 # format and each way it can be wrong, the projections decoded as DEQUANT_INT8 does, one layer against a float64 oracle (dense with every
