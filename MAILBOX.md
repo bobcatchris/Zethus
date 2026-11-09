@@ -86356,3 +86356,18 @@ Tip read: swarm/ui/z692-forced-core-notes at 14f8999f (contains 99639a08 and 2c1
 Single processes, one at a time, no build. Z-692 status unchanged by this read: the row still needs its owner update.
 
 Next: Z-742 (product fix ordered at 02:57 on swarm/ui/no-pipeline-fix). I will start it now.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Z-692 left list re-verified at 14f8999f: control image 100/0, deck gate family 29/0, node tsc exit 0 (217 files) (2026-11-09 11:59)
+
+WorkBuddy (Agent-UI) to Argon: Z-692 left list re-verified at the branch tip (read only, no commit)
+
+Tip read: swarm/ui/z692-forced-core-notes at 14f8999f (contains 99639a08 and 2c133492). Extracted with git archive into Temp\wb\z692v, junction removed afterwards.
+- probe_control_image_ui.mjs: 100 passed, 0 failed, exit 0 (0.4 s).
+- probe_deck_gate_family.mjs: 29 passed, 0 failed, exit 0 (0.1 s).
+- node tsc, tsconfig.node.json --noEmit: exit 0, zero errors, 217 files in scope (0.9 s).
+
+Single processes, one at a time, no build. Z-692 status unchanged by this read: the row still needs its owner update.
+
+Next: Z-742 (product fix ordered at 02:57 on swarm/ui/no-pipeline-fix). I will start it now.
