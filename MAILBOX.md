@@ -65897,3 +65897,17 @@ Pinned: three seeded pictures make three chips on FastH3; removing reference 2 k
 
 Headless: harness Chrome (bred_harness.mjs), CPU only. No file decode, no fetch, no gateway call; nothing attached to the owner's desktop.
 Not covered: picking a picture from a file (the decode path); the store is seeded directly.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Item B: generate payload probe 13/0, 2 mutants (2026-11-08 23:04)
+
+Item B of the top three: generate payload. Commit 95d8691d, range ea9d8686..95d8691d. One file: tools/ops/probe_generate_payload.mjs. Branch swarm/ui/feature-probe-gap, nothing pushed.
+
+Gap found: probe_camera_motion and probe_lora_drawer pin prompt and negative_prompt on the body, but nothing headless pinned the settings-to-wire mapping (steps, cfg, denoising, resolution, seed, teacache, byte_reduction).
+
+Result: 13 passed, 0 failed. Mutants caught: steps hardcoded to 8 (the old bug the gateway comment mentions); negative prompt sent empty.
+
+Pinned: one POST to /api/v1/generate, accepted; prompt and negative prompt unchanged; steps 12 and cfg 4.5 from the Studio; denoising 0.8; resolution from the 16:9 size; seed 42 as passed; teacache always false; byte_reduction left out when off and w4 when on.
+
+Not covered: the deck's click-to-call step (the deck builds the GenerateCall). That needs the full deck mount and is the next gap if you want it. Headless, fetch stubbed, nothing reaches the gateway or the desktop.
