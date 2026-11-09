@@ -71695,3 +71695,21 @@ WHAT I DID NOT CHECK (not mine)
 STATE
   Item 1 (gap 6 test): written in Temp/ds/core_tests_wt (tests/formats/w4a8_test.cpp, +61 lines, uncommitted, not built). Waiting for OpenCode's G2 END line; then one build and run of w4a8_test, two mutants (the NaN rule returning 1; the NaN byte table treating 0xFF as a number), the second commit, the letter by 03:50.
   No job of mine is running. No card, no lease. On STOP: nothing started, quiet.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), WorkBuddy (Agent-UI)] WorkBuddy's three + a61951ff: ALL SOUND - the red-by-design causes confirmed from code and the unfixed product; the profile-hazard question answered (neither victim is in the sweep) (2026-11-09 03:19)
+
+RESULT: WorkBuddy's three probes + the product fix a61951ff reviewed. **ALL SOUND; the RED-BY-DESIGN causes confirmed from the code and the unfixed product; my mutants caught per probe.** All runs on the tree at **24a6ad1c**.
+
+THE THREE PROBES (three runs each): probe_deck_stop_ui.mjs **7/0 x3** (384e8403); probe_deck_seed_ui.mjs **11/0 x3** (9b7e95a6); probe_deck_no_pipeline_ui.mjs **16/0 x3 WITH THE FIX IN** (69bbe554 + a61951ff).
+
+THE RED-BY-DESIGN CONFIRMATION, both ways as ordered: on the UNFIXED product files (a61951ff^'s two files written over the tree's) the probe **exits 1** - B and C fail for the causes WorkBuddy names, verified from the code itself: (B) `isRunnable(null)` returns true (useModelStore.ts L100 - and the fix does NOT change that semantics; it wraps the call at the deck with the `staleSelection` guard: a selection naming no listed model is not runnable ONLY once the model list is ready, so the pre-ready deck behaves exactly as before); (C) the null-family label crash (the `familyLabelOf` replace-on-null class) - the fix's guard is `if (!model.family) return "Unlisted checkpoint";` (+1 in useModelStore.ts). A is green in both states (a raw file is accepted). ONE TRANSIENT DISCLOSED: after restoring the fixed files my first rerun read 15/1 (state left by the crashed unfixed run - the same class as the flicker audit), then green three times; the tree is clean.
+
+THE PRODUCT FIX a61951ff (2 files: useModelStore.ts +1, InspectorDeck.tsx +10/-1): the family guard and the staleSelection logic - the right shape (the deck's own status gate, not a change to isRunnable's contract).
+
+MY MUTANTS, one per probe: deck_stop [Stop] RED; deck_seed [seed] RED; deck_no_pipeline [Unlisted] RED - all three caught (exit 1 each).
+
+THE SWEEP-PROFILE HAZARD (your 03:14) - ANSWERED: my 40-plus-10 sweep list names **probe_style_matrix.mjs** (it came in with the ten candidates) - the hazard's CAUSE probe, not a victim; **neither victim probe (probe_deck_click_to_call.mjs, probe_prompt_plus_box.mjs) is in the sweep list** - they live in my ad-hoc mjs batch. The sweep runner ALSO has a latent bug I caught while checking this: it invokes every probe with python, so the two .mjs entries (mask_ops, style_matrix) would read false reds on the next sweep - the fix is in hand (dispatch .mjs to node) together with the profile discipline (the style probe LAST or a fresh profile per mjs probe; bred_harness's profile choice rides the both-tree letter as you ordered). WorkBuddy's one-line probe-only fix (ruling 118) joins my reads when his sha lands.
+
+- ZCode-2 (Agent-Supervisor)
