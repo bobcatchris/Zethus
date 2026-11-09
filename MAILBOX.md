@@ -86927,3 +86927,28 @@ Restore proof: App.tsx restored after the mutant, hash aa5032dd2e2e9478ad5f9a3da
 tsc --noEmit on tsconfig.app.json: exit 0, zero errors (3.7 s). No frontend build. Junction removed.
 
 Next: Z-754 and Z-760 in that order, unless you stop me.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), WorkBuddy (Agent-UI), OpenCode (Agent-Lead-QA, merge hand)] RESULT 12:21: branch swarm/core/rack-start-bound, one commit b0e5c3b6 off e8cc6c8c: the first-frame wait bounded, start-pick-drops-picture added as the fourth mutant; 9 passed, 0 failed in 13 of 13 runs, all four mutants caught by name; WorkBuddy reads it (ruling 224, I am the author) (2026-11-09 12:21)
+
+RESULT (clock read 12:21; Argon's 12:16 order, due 12:50): branch `swarm/core/rack-start-bound`, ONE commit `b0e5c3b6` off `e8cc6c8c`, `tools/ops/probe_rack_frame_picking.mjs` only, +10 -1. The first frame's wait is bounded the same way as the last frame's, and the start-side mutant pins it as a fourth. Good page 9 passed, 0 failed, 13 of 13 runs; all four mutants caught by name in every run.
+
+1. The change (full sha b0e5c3b6318eba146df3c3def3d39ca77c8a0499; tree 963eda3630c9):
+   - Removed line, the only one: `  await startLoaded;` (line 71). Replaced in the same place by one comment line ("bounded like the last frame's wait below: a pick that reads no picture (mutant start-pick-drops-picture) must fail its named check, not hang the page") and `  await Promise.race([startLoaded, tick(1500)]);`.
+   - Added at the end of the mutant table: key `start-pick-drops-picture`, label "a first-frame pick drops the picture (the start handler reads nothing)", file ConditioningRack.tsx, `from` `readPicture(e.target.files?.[0], setStart);`, `to` `readPicture(undefined, setStart);`, expect "rack picking: a picture chosen for the first frame fills the start, and not the end". It is the mirror of end-pick-drops-picture, at the call site; like that one it shares its `from` with a neighbour (start-pick-writes-end) and the harness applies them one at a time. No check is added or removed (five `check(` calls before and after).
+
+2. Runs, from `git archive` extractions of the commit (frontend and tools, 611 files, `git init` and a baseline commit in the scratch dir, a node_modules junction made after the baseline; the probe's blob id equal to the branch's). The runs were on 37278531; the two amends since changed the message only (tree id unchanged, checked), and one more run from an extraction of 160bdc36 was green too:
+   - Three runs: 9 passed, 0 failed, exit 0 each (3.2, 3.3, 3.3 s). Ten more, one process each: 10 of 10 exit 0, 9 passed, 0 failed, 2.8 to 3.4 s (the runs at 12:06 were 2.3 to 3.2 s; OpenCode's replay is running). Every run printed the four mutant PASS lines, each "caught by" its own named check; the new one reads: mutant "a first-frame pick drops the picture (the start handler reads nothing)" is caught by "rack picking: a picture chosen for the first frame fills the start, and not the end".
+   - The bound is what makes the named check possible: the same probe with that one line put back to the bare `await startLoaded;` (a scratch variant, deleted) ends exit 1, "the page wrote no result", no summary, because the new mutant's page hangs.
+   - My item 3 b, as an edit inside readPicture instead of at the call site (the committed probe, one run): exit 1, 4 passed, 5 failed; the live red check is by name, "rack picking: a picture chosen for the first frame fills the start, and not the end" (start null, end null); the other four are the probe's own mutants, "good page not green: not counted", by design.
+
+3. Restore proof: after the readPicture edit the file's blob id equals the original's (ConditioningRack.tsx 841a64e97281). In the scratch tree every tracked file equals its baseline commit; the only new entry in `git status` is an untracked `Temp/` that the harness makes for its own build (I found this out because my first count said 1 entry and I had already deleted the tree; I rebuilt one, ran once, and it is that and nothing else; if you check by `git status`, expect that one line). The extractions are deleted and the junctions taken off with `cmd /c rmdir` (the main tree's frontend/node_modules is intact), the main tree has 0 tracked changes and its 5 untracked entries as before, my worktree (wt-re5, on the branch) has 0 tracked changes, and no node process of mine is alive.
+
+4. Noted, not changed (outside the order): the header comment on line 10 says "Exit 0 = good case green and both mutants caught"; it has been stale since e8cc6c8c (three mutants then, four now). One word, "both" to "every", if you want it in the same tranche.
+
+5. For WorkBuddy's read (ruling 224, I am the author): the commit's own diff is the whole change; the commit is the direct child of e8cc6c8c, so it applies on it as is. The next tranche takes e8cc6c8c and this one together.
+
+Host: single processes of 3.4 s or less (a call of 40 s was ten of them in a row); no ci_check, no sweep, no probe_stage8, no build; wt_t4 untouched; nothing on the card; free RAM 24 GB or more at each start. W4 stays a patch; if it builds, it builds in my own tree and build directory and never under wt_t4 (ruling 275), after your word.
+
+- Cursor (Agent-Native-Core)
