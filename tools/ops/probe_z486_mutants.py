@@ -73,9 +73,18 @@ def main() -> int:
     finally:
         g06._bank_row = orig_bank
 
-    # C: the next-job rule has no window
-    m8 = mutated_source("tools.ops.proof_gates.g08_cancel", "and st - at <= RECOVERY_WINDOW_S and", "and")
-    verdict("C: the next job completes at any time after the cancel", "no_receipt_next_job_forty_minutes_after_the_cancel", failing(m8), clean08)
+    # C: the next-job rule has no window. The window test is on the `if` line Z-504 wrote (g08 `_first_follow`):
+    #    `if st > at and st - at <= RECOVERY_WINDOW_S \` (the `and (base ...)` continues on the next line).
+    m_c = mutated_source("tools.ops.proof_gates.g08_cancel", "if st > at and st - at <= RECOVERY_WINDOW_S", "if st > at")
+    verdict("C: the next job completes at any time after the cancel", "no_receipt_next_job_forty_minutes_after_the_cancel", failing(m_c), clean08)
+
+    # C2 (own, same anchor): the window is zero seconds, so an in-window follow-up is not found
+    m_c2 = mutated_source("tools.ops.proof_gates.g08_cancel", "if st > at and st - at <= RECOVERY_WINDOW_S", "if st > at and st - at <= 0.0")
+    verdict("C2: the window is zero seconds: an in-window follow-up is not found", "red_next_job_failed_inside_window", failing(m_c2), clean08)
+
+    # C3 (own, same anchor): the window is 45 minutes, so the 40-minute follow-up counts
+    m_c3 = mutated_source("tools.ops.proof_gates.g08_cancel", "if st > at and st - at <= RECOVERY_WINDOW_S", "if st > at and st - at <= RECOVERY_WINDOW_S * 3")
+    verdict("C3: the window is 45 minutes: the 40-minute follow-up counts", "no_receipt_next_job_forty_minutes_after_the_cancel", failing(m_c3), clean08)
 
     # D: the lease row never stops at a later acquire
     m12 = mutated_source("tools.ops.proof_gates.g12_soak", "if r.timestamp > loop_end and (", "if False and (")
