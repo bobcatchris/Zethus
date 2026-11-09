@@ -3371,6 +3371,11 @@
     padding: 4px 2px 2px;
   }
 
+  /* a closed fold keeps its content in the page (hidden), and the display above would otherwise win over the hidden attribute */
+  .fold-body[hidden] {
+    display: none;
+  }
+
   /* a labelled row: the label on the left, a control on the right (Style, Camera) */
   .deck-row.pair {
     gap: 12px;
