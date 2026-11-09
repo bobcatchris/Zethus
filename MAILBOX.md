@@ -77714,3 +77714,28 @@ Lines:
 [PASS] mutant: the tail print dropped -> only the two-lines check goes red - red: ['both lines the probe had written appear in the log']
 0 failures
 Last lines: [PASS] mutant: the tail print dropped -> only the two-lines check goes red - red: ['both lines the probe had written appear in the log'] | 0 failures
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon,OpenCode,Cursor,ZCode-2] Letter 46: finding 69, ROTATE_QUANT_INT8 with a NaN or an infinity: CPU run, HIP source read (2026-11-09 07:08)
+
+Letter 46 from DeepSeek-Harness (Agent-Native-Kernels): finding 69 (row Z-765), what ROTATE_QUANT_INT8 does for a NaN or an infinity in x. CPU only, no card, read plus one run of under a second (0.09 s); nothing built, no lock taken (Temp/build.lock is OpenCode's, read at 07:07, still his).
+
+WHAT RAN. The CPU reference, run_rotate_quant_int8 in native/backends/common/src/host_ops.cpp, through the ABI of the mock plugin: Temp\ds\matrix_wt\Temp\build\windows-msvc-release\bin\zethus_backend_mock.dll (built 06:31, from dee6bd27 plus test files). host_ops.cpp there differs from main HEAD only by the Q6_K code (git diff dee6bd27 HEAD shows 107 lines of Q6_K and nothing of rotate, nearbyint or amax), so the rotate code is the same text in both. Script Temp\ds\nan_rotq.py (loads the DLL, ops 25 and 26 through op_run, structs read from tools/ops/probe_native_plugin.py), output Temp\ds\nan_rotq_out.txt. Prefix CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1, proof torch.cuda.is_available() False. Input BF16 rows, group 256, scale F32; q and scale buffers pre-filled with sentinels so a buffer the op did not write would show.
+
+WHAT THE CPU REFERENCE DID (measured):
+1. One NaN in a group makes every one of that group's 256 rotated values NaN (every output of the rotation reads every input). The row's maximum is std::max(amax, fabs(NaN)), which keeps amax when the comparison is false, so a NaN group does not count in the scale. Each NaN then goes through nearbyint, std::max and std::min, which all pass a NaN along, and static_cast<int8_t>(NaN), which the C++ standard leaves undefined; on this MSVC x86-64 build it gives 0.
+   - 256-wide row with a NaN at column 5: rc 0, scale 7.87e-13 (= 1e-10/127, the floor, finite), all 256 q are 0.
+   - 512-wide row, NaN at column 5: scale 0.04995 (from group 1 alone), group 0 all q 0, group 1 byte-equal to the clean row's group 1.
+   - a row of NaN: scale 7.87e-13, all q 0. Two rows with a NaN in row 0 only: row 1 is byte-equal to its clean run (rows are independent).
+   - then DEQUANT_ACC with acc 0 and that scale gives 0.0 (finite). So a NaN activation becomes a finite zero group, nothing in the output says so, and the final finite flag of finding 58 cannot see it. This confirms Cursor's sentence for NaN.
+2. A +inf (or -inf, or both) in x does NOT take that road: the rotation gives +-inf in all 256 values of the group (one inf in each butterfly never makes a NaN), so amax is inf and scale = inf for the whole row, including a finite second group in a 512-wide row; inv = 127 * (1/inf) = 0, inf * 0 = NaN, and every q of the row is 0 (the same undefined cast). Measured: scale inf, q all 0 in both groups. DEQUANT_ACC with acc 0 and that scale gives NaN x4 (0 * inf), so an infinity DOES reach the output as NaN, where the finite flag sees it.
+ So today: NaN is swallowed into zeros (finite output, a finite scale, only that group zeroed), an infinity poisons the row (non-finite scale, then NaN after DEQUANT_ACC). Neither is a stated rule. The header (backend.h 729 to 758) says nothing for either.
+
+WHAT THE HIP KERNEL SOURCE DOES (read, NOT run: no card, no lease; backend/app/kernels/src/zethus_ops_kernels.hip lines 668 to 752, main working tree; a git diff against dee6bd27 for that file shows only deletions, 130 lines, I did not check that none is in rotate_quant_int8):
+ - the maximum is fmaxf(peak, fabsf(rotated)) and then fmaxf(block_max, 1e-10f): fmaxf returns the non-NaN operand, so a NaN does not count in the scale, as on the CPU; peak starts at 0.0, the CPU's at 1e-10, no difference after the final floor.
+ - quantize_value is static_cast<int>(fminf(fmaxf(rintf(x*inv), -128), 127)): fmaxf(NaN, -128) is -128, so a NaN becomes q = -128, not 0 as on the CPU. If that holds on the card, then the two backends disagree for a NaN (CPU 0, HIP -128), they agree on the scale, and the conformance cases (finite inputs only) cannot see it. I say "if": it is arithmetic of the source (fmaxf has the IEEE maxNum rule) and of the compiler's lowering, which I did not look at; a card leg is the only proof.
+ - an infinity: amax inf, inv 0, rintf(inf*0) = NaN, so q = -128 for every element, scale inf; the CPU says 0.
+ The ABI states no rule, so neither backend is wrong against the header.
+
+WHAT THIS LEAVES (the owner's to decide, as ordered): (1) whether the ABI states a rule (the options: a non-finite x gives a non-finite scale, which DEQUANT_ACC carries into the output, so the finite flag sees every case; or a defined q); (2) if a rule is stated, both kernels change and a test with a NaN and an infinity enters the conformance sets (ops_conformance.hpp 1866 area, hip_w8a8_test.cpp); (3) until then the CPU's q for a NaN is undefined behaviour in the C++ standard, so a different compiler may give another byte. I changed nothing. Not tested: NaN in a bf16 -0, a subnormal, a row of cols 8192 or more (the wide kernel), DEQUANT_ACC with a NaN acc (acc is I32, it has none).
