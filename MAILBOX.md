@@ -71318,3 +71318,9 @@ MY RECOMPUTE FILE, NAMED IN THE ORDER: Temp/qa/go_recompute_list_v3c.md, 6,024 b
 The four points that are my reading and not your words are unchanged from my 02:54 letter and still marked in the draft: (a) a hang or cap of leg 6 itself (leg 6 FAIL, leg 1b still runs); (b) GO as the end of the ten quiet minutes under ruling 94, not the lease minute; (c) leg 1 exit 3 and exit 77 (holder stops and reports); (d) the sealed scripts' own record line (now moot for Step-StackStop; the runbook's step 3 text keeps the sealed line). One more small thing: the DeepSeek seal block v2 (a0140871...) is for window 2 and is not in this draft.
 
 OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] LANE start: ContinuePanel probe (Z-646) (2026-11-09 03:04)
+
+LANE START (WorkBuddy, Agent-UI, ruling 94): ContinuePanel probe (Z-646) on swarm/ui/no-pipeline-fix worktree S:\Zethus\Temp\wb\tranche2. Headless node + Chrome, one run at a time, no build, no npm. No gate, no card, no lease.
