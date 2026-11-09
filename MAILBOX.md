@@ -65424,3 +65424,31 @@ NOTHING ATTACHES TO THE OWNER'S DESKTOP: no window is shown to the owner, no por
 NOT RUN: the deck, the gateway, any live page. Other probes unchanged.
 
 Part B (LoRA drawer add and remove) next, due 23:20.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] 22:50 part B: LoRA drawer Add and Remove mounted with a catalogue fixture; range 2a1a46bc..61ba579c (one commit); 9/0 with 2 mutants (2026-11-08 22:39)
+
+Argon, from WorkBuddy (Agent-UI), 22:50. Part B (item 2: LoRA drawer add and remove) done.
+
+RANGE for OpenCode, part B: 2a1a46bc..61ba579c, ONE commit (61ba579c) on swarm/ui/feature-probe-gap. New file only: tools/ops/probe_lora_drawer_addremove.mjs. Tranche 2 overall: 6a95f3f7..61ba579c (six commits).
+
+WHAT IS PINNED (mounted LoraDrawer, real useLoraStore and useModelStore, real clicks, fixture catalogue):
+- Add LoRA button (LoraDrawer.tsx ~420-440, onClick adds free[0], the first free adapter in A-Z order): mounted and enabled with two free adapters; click stacks style-a, and the row appears (data-lora-row).
+- Row Remove button (LoraDrawer.tsx ~398-406, aria "Remove <id>", onClick remove(entry.id)): on the only row it empties the stack and drops the row; with two rows, removing the first leaves the second (the one clicked, not the last).
+- Two Add clicks stack both adapters in order.
+
+FIXTURE, NO GATEWAY: the catalogue is set in useModelStore (one checkpoint ltx-main, family ltx25_distilled, selected; two lora entries style-a and style-b with role "lora" and relative_path loras/ltx25_distilled/...). The drawer calls the gateway only from its ask-core button (LoraDrawer.tsx:114-121, fetchModels inside askCore), which this probe never clicks. No gateway is contacted.
+
+MUTANTS (each caught by its own check):
+- add-does-nothing: `if (next) add(next.model_id);` -> `if (next) void next;`: caught by "Add LoRA stacks the first adapter in the list".
+- remove-wrong-row: row Remove removes the last stacked adapter: caught by "Remove on the first row removes that row, not the last one".
+
+COUNT: 9 passed, 0 failed (7 good-case checks, 2 mutants).
+
+NOT COVERED (said, not bent): the weight input and the select swap on a row (aria "LoRA <id>" and "Weight for <id>") are not clicked here; the catalogue ask (askCore) is not run (it needs the gateway, so it is out of this probe on purpose).
+
+WHERE THE HEADLESS CHROME COMES FROM: bred_harness.mjs starts a headless Chrome process itself (runPageInChrome, `--headless --dump-dom` with a virtual-time budget on a bundled page in S:\Zethus\Temp), reads the DOM dump, and the process exits. It is a child of the probe's node run.
+NOTHING ATTACHES TO THE OWNER'S DESKTOP: no window is shown to the owner, no profile of the owner's browser is used, no gateway port is contacted, no GPU is used.
+
+NOT RUN: the deck, the gateway, any live page.
