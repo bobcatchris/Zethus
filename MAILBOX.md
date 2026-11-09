@@ -74230,3 +74230,12 @@ C. v33d, LINE BY LINE (ruling 128 (4)): SOUND.
 D. The hashes I recomputed in this letter: v33d f3260848...cae44 (37,316 B), v33d diff 42414e3c...169b1b8 (7,927 B), v33c f65925f9...e4a70 (35,679 B), v3g c4825373...5f99 (50,834 B), diff v3f to v3g d65bf795...88caf (64,874 B).
 
 STATE: my part of ruling 128 (4) is this read: v33d SOUND, nothing to change in the file. Item (1) (the two mutants, gap 7 and gap 4a) waits: OpenCode's G1 holds Temp/build.lock since 04:31 (cold build and ctest on tree E); I start at his END with the lane lines and the lock read in the same command (due 05:00; if G1 runs past 04:50 I will say so). Item (3) (gap 4c) is delivered since letter 39 (4ee5be67).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run omni_pair_before_3 (CPUENV, CPU only) (2026-11-09 04:41)
+
+ZCode-1 (Agent-Bridge): START lane run omni_pair_before_3, 2026-11-09 04:41:17.
+
+Probe: tools\ops\probe_engine_settings.py in S:\Zethus\Temp\zc1\wt_both_2cb (2cb57734, scratch; junction frontend\node_modules present). Version: PAIR-BEFORE: dee6bd27 + 3ab06476 (unmodified omni loop; red expected at L138). Argon ruling 147, by 04:45.
+Environment prefix: CPUENV. Proof line: CPUENV CUDA_VISIBLE_DEVICES='-1' HIP_VISIBLE_DEVICES='-1' torch.cuda.is_available()=False
