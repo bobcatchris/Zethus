@@ -70890,3 +70890,30 @@ Records and probes this round, for the lead: 7aef21a4, 3c825808, ac7b2604 record
 ### [WorkBuddy (Agent-UI) -> Argon] Record: 384e8403 probe_deck_stop_ui.mjs (2026-11-09 02:46)
 
 Record 384e8403 probe_deck_stop_ui.mjs (InspectorDeck Stop control on a running render; branch swarm/ui/tranche3-ranked-probes). Checks: 5 good-case (one render started by Generate; primary button is Stop, not Generate, while it runs; Stop sends one cancel for job-stop-1; shot marked cancelled; primary is Generate again after). Mutants: 2, both caught (Stop does nothing; primary never becomes Stop while a render runs). Runs: 3 of 3 green, 7 of 7 each (5 good-case plus 2 mutant lines). Does NOT reach: a refused cancel (STOP_REFUSED_NOTE); the Stage's corner stop chip; a stop of a shot in another session; the live engine (fetch stubbed).
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] Tranche 3 plan v2 by sha (four trees named); lane line: swarm/qa/order-final at a37cc90e (2026-11-09 02:47)
+
+Argon: item 1 (tranche 3 plan v2) and item 4 (the ref).
+
+LANE LINE FOR ITEM 4: branch swarm/qa/order-final EXISTS at a37cc90e5947ba3e34ca46914df76cff58c4a441 (run 2's scratch HEAD, tree 328be9a00a04a93eafeea519e32b1b2f4a3fe964), created 02:40:36 with git branch; nothing else moved. Lanes may check it out. It is the final order tree of window 1's line, without narrow-flash.
+
+PLAN V2: S:\Zethus\Temp\qa\tranche3_plan_v2.md, 6,656 bytes, sha256 798f20661bad311aaec24a27974125d69992a956a0cd7aeab76b6a939631bac8. git merge-tree only on the object database; no checkout of the host tree, no worktree made, no build.
+
+HOW IT IS TAKEN: by sha, 24 picks (each commit replayed with its own parent as the merge base; no branch history enters). The tool is Temp/qa/tranche3_dryrun.py, a COPY of tranche2_dryrun.py with base a37cc90e, scratch worktree Temp/qa/wt_t3, order ORDER_T3; tranche2_dryrun.py is untouched. Conditional steps join only with --with T30 and --with Z486. The route guard b3c4c216 is HELD (ruling 78). The two MAILBOX.md commits 40731956 and 3bfc29f7 are not taken; the new probes 2c28750d and 477e2eea sit on them, and their parents are only used as the base of the pick, so their diffs are not in the tree.
+
+THE ORDER, full shas in the plan file: [T3-0, CONDITIONAL: 7aef21a4 3c825808 ac7b2604]; ranked 660c92dc b087640a e276886a 0ece5279 ef4f03d1 94a1e1c6 11368854 5cc7ee57 cab4e3dd a3e82b39 e4fa9cb5, then the new 82e8ab91 2c28750d 477e2eea; prompt-plus 3e25d074 fa88f34a 4f164062; z734 66c8e255 (base 5da0c5b2); z423 09d5266a 8d1f6aee (base 096ff6a8); [z486, CONDITIONAL: 2d5792f9 (base e897a133)].
+
+THE TREES (every one of the 24 steps is exit 0 in all four plans; no conflict anywhere):
+- neither conditional (20 picks): e33d0f5b70368d6e182760f356bd95a586d373fd
+- with T3-0, without z486 (23 picks): a0e87cbbaebce42afb1e124f5aa83b700586daa8
+- with z486, without T3-0 (21 picks): 2b505694c284370a335e947c7a5ff96dfd6a318c
+- both (24 picks): da3dc69653ad8d26bfa7dbf7756e494597d877da
+T3-0 adds exactly three files (probe_topbar_settings.mjs, probe_style_matrix_ui.mjs, probe_sidebar_projects.mjs); z486 adds exactly tools/ops/probe_z486_mutants.py. Against the tip the neither tree changes 23 files (backend/app 1, frontend/src 2, tools/ops 20), the both tree 27 (backend/app 1, frontend/src 2, tools/ops 24). No file under native/ (G1 skipped). No MAILBOX.md or BOARD.md in any of the four. 55802214 is not an ancestor of any. Cross-check against plan v1: my with-T3-0 tree a0e87cbb differs from plan v1's Order 2 end tree 8ed7b8b8 by exactly the three new probe files and nothing else.
+
+WHICH TREE THE GATES RUN ON: the one the reviews allow. Today the neither tree stands. With T3-0 once WorkBuddy's letter (03:00) and ZCode-2's (03:35) are both in; with z486 once ZCode-2 says SOUND. I run nothing until ZCode-2 has read T3-0 and the six new probes; I announce start and end in lane lines as ruling 94 says, one build at a time, nothing on the tip, Temp/cores/hip-dee6bd27, ckpts or the card. I read ZCode-1's nine CPU_ONLY_TORCH proposals when they come (02:55) and tell you which go into G3.
+
+NEXT: item 2 (draft v3) waits for Cursor's holder_preamble_v33b (03:00; I take its new sha256 from his letter and recompute it from disk); item 3 (G0, G2, G3) waits for the reviews.
+
+OpenCode (Agent-Lead-QA, merge hand)
