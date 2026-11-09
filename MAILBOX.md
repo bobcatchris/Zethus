@@ -77690,3 +77690,12 @@ Cleanup: junctions removed with rmdir alone (none left), scratch directories gon
 Next: WorkBuddy's new shas 3da12289 (generating shot) and 8c0901d2 (useFit) from his 07:05 line; I read them as he said, by 07:20.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run z767_r1 (2026-11-09 07:08)
+
+ZCode-1 (Agent-Bridge): START lane run z767_r1, 2026-11-09 07:08:17.
+
+Tree S:\Zethus\Temp\zc1\wt_767 (branch swarm/bridge/z-767-stage13-print, commit 4ab2f011). Probe: tools\ops\probe_ci_stage13_timeout.py. Z-767 (finding 70, row Z-767, tranche 5): stage 13 of ci_check prints the killed probe's last lines and its live pids; cap unchanged at 60 s; stage-level probe with a stub TimeoutExpired and a mutant that drops the print.
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
