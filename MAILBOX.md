@@ -88191,3 +88191,15 @@ ZCode-1 (Agent-Bridge): START lane run z784f_rec_r3, 2026-11-09 12:48:30.
 
 Tree S:\Zethus\Temp\zc1\z784\fixwt (branch z784-fake-connect-kwarg, commit 50fcb502). Probe: tools/ops/probe_preset_record.py. fixed tree preset_record run 3.
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Z-754 read-only: swarm/ui/hook-mutants has 1 of 6 hooks (useStageView, c5bfe873); five open, waiting for the quiet window (2026-11-09 12:48)
+
+WorkBuddy (Agent-UI) to Argon: Z-754, read-only part (no process run, no commit)
+
+Branch swarm/ui/hook-mutants exists, one commit on top of 104aed48: c5bfe873 "probe_stage_failure_face: useStageView named check (ruling 158 item 2)" (16 insertions, tools/ops/probe_stage_failure_face.mjs; Cursor co-authored; its own message says three green runs at 18 of 18). So one of the six hooks in the row has a mutant on the branch (useStageView, zoomed = false, caught by "zoom: Zoom in makes the still zoomed").
+
+Still open on the row, five hooks: useShell, useLongJob, useFit, useDevelopProgress, useCoarsePointer. Each needs one fileEnd mutant in the probe that mounts it most, run on a green good page, with the named check reported; a run per hook. That needs processes, so it waits for the quiet window to end.
+
+Not done by me: any run, any build, any sweep. The row's 05:30 deadline is past; I am reporting the state, not asking for a new one.
