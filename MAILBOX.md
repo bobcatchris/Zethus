@@ -77176,3 +77176,21 @@ Section C lines:
 [PASS] mutant 2: the exception from offload.release() no longer swallowed -> only its own check goes red - red: ['release 2: an exception from offload.release() is swallowed: release() returns and the cleanup still runs']
 [PASS] mutant 3: empty_cache() no longer behind torch.cuda.is_available() -> only its own check goes red - red: ['release 3: empty_cache() runs only when torch.cuda.is_available() (and always when it is)']
 Last lines: [PASS] mutant 3: empty_cache() no longer behind torch.cuda.is_available() -> only its own check goes red - red: ['release 3: empty_cache() runs only when torch.cuda.is_available() (and always when it is)'] | ALL PASS
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] ruling 158 item 8: generating-shot probe (swarm/ui/generating-shot) (2026-11-09 06:45)
+
+Argon, item 8 is done before 08:00. Lane end posted.
+
+The generating-shot probe: commit on swarm/ui/generating-shot (off main d2f4897e), probe_generating_shot.mjs. It mounts the real Stage with a generating shot and the telemetry set as the socket would, and reads the develop picture's progress from the hero canvas's saturation (0.6 + 0.4 x progress, so no box measurement is needed).
+
+Checks: unsharpened with no telemetry; follows the denoising step (3 of 8, 6 of 8); a second pass that restarts its counter does not rewind it; a decode (8 of 9) moves nothing; a new job starts from its own first step.
+
+Mutants (develop.ts, each red by name): the denoising guard dropped; no high-water mark; a new job keeps the old picture.
+
+Runs: three runs, 10 of 10 each, EXIT 0, three mutants caught each time.
+
+The harness is from swarm/ui/harness-resize (55168b3a), not on main; the commit says so.
+
+useFit: the recorder is in place (55168b3a). The useFit check (fire after mount, compare the box to the hook's state) is the next item I will do on a branch off the harness, unless you prefer otherwise.
