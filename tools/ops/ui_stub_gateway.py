@@ -23,6 +23,9 @@ It stands in for the gateway on port 31100 (where the Vite dev server proxies):
 * POST /api/v1/upscale     the gateway's own request planning (mode, scale, input checks); fast4x is answered
                            with step_progress (tiles of a still, frames of a clip) and a Lanczos-resized PNG
                            or mp4 at the asked size (the real size limits apply)
+* GET  /api/v1/system/health  the gateway's health shape without a worker; with --card NAME it names an NVIDIA card of that
+                           name and answers the top bar's `?card=1` read with a STAND-IN reading (the numbers below, no driver is
+                           asked), so the "5070 Ti - 13.8 GB free" label can be seen on a page with no GPU
 * POST /api/v1/cancel      the studio's Stop: 404 for an unknown job id (as the gateway answers), otherwise the
                            running job stops at its next step and reports job_cancelled
 * GET  /outputs/stub/...   the fabricated result: a PNG at the requested WxH for image checkpoints
@@ -74,7 +77,11 @@ clients: set[WebSocket] = set()
 recorded: list[dict] = []
 active: dict = {"job": None, "cancel": None}
 settings = {"step_s": 0.3, "demo": True, "latents": True, "load_s": 0.0, "passes": 2, "phases": True,
-            "prompt_plus_fails": False}
+            "prompt_plus_fails": False, "card": None}
+
+# The stand-in card reading of --card: a 16 GB card with the desktop's share in use, as the gateway's `card` block words it
+# (`card_memory.describe`). Not a measurement; it exists so the top bar's label can be looked at without a GPU.
+STUB_CARD_TOTAL_MB, STUB_CARD_USED_MB, STUB_CARD_HEADROOM_MB = 16303, 2216, 512
 
 # The unit counts the real engine reports around the denoising steps: the text encoder streams in as
 # 24 layers, the VAE decodes the clip in 9 tiles. Both count from 1 and must not move the develop curve.
@@ -318,10 +325,12 @@ async def list_models():
 
 
 @app.get("/api/v1/system/health")
-async def system_health():
+async def system_health(card: bool = False):
     """The same shape as the gateway's health, without a worker: the studio polls this every few seconds
-    and previously logged a 404 each time, which drowned the console on stub runs."""
-    return {
+    and previously logged a 404 each time, which drowned the console on stub runs. `?card=1` is the top bar's read of the
+    card; it is answered only when the stub was started with --card, and then with a stand-in reading."""
+    named = settings["card"]
+    health = {
         "status": "ok",
         "backend_uptime_s": round(0.0, 1),
         "gpu": "stub",
@@ -331,10 +340,13 @@ async def system_health():
         "hardware_lock": "free",
         "worker_pid": None,
         "active_job_id": active["job"],
-        "hardware": {"vendor": "AMD", "backend": "rocm", "device": "AMD Radeon RX 7900 XTX",
-                     "total_vram_mb": config.VRAM_DEDICATED_CAP_MB,
-                     "vram_cap_mb": config.VRAM_DEDICATED_CAP_MB,
-                     "attention_modes": ["auto", "veda", "flash", "sage", "sdpa"]},
+        "hardware": ({"vendor": "NVIDIA", "backend": "cuda", "device": named,
+                      "total_vram_mb": STUB_CARD_TOTAL_MB, "vram_cap_mb": STUB_CARD_TOTAL_MB,
+                      "attention_modes": ["auto", "veda", "flash", "sage", "sdpa"]} if named else
+                     {"vendor": "AMD", "backend": "rocm", "device": "AMD Radeon RX 7900 XTX",
+                      "total_vram_mb": config.VRAM_DEDICATED_CAP_MB,
+                      "vram_cap_mb": config.VRAM_DEDICATED_CAP_MB,
+                      "attention_modes": ["auto", "veda", "flash", "sage", "sdpa"]}),
         "limits": {"vram_dedicated_cap_mb": config.VRAM_DEDICATED_CAP_MB,
                    "vram_shared_limit_mb": config.VRAM_SHARED_LIMIT_MB,
                    "vram_shared_floor_mb": config.VRAM_SHARED_FLOOR_MB,
@@ -346,6 +358,12 @@ async def system_health():
                    "attention_modes": list(config.ATTENTION_MODES),
                    "cancel_latency_budget_ms": config.CANCEL_LATENCY_BUDGET_MS},
     }
+    if card and named:
+        free = STUB_CARD_TOTAL_MB - STUB_CARD_USED_MB
+        health["card"] = {"source": "stub (stand-in, no driver asked)", "total_mb": STUB_CARD_TOTAL_MB, "used_mb": STUB_CARD_USED_MB,
+                          "free_mb": free, "engine_mb": 0, "worker_mb": None, "reclaimable_mb": 0, "others_mb": STUB_CARD_USED_MB,
+                          "headroom_mb": STUB_CARD_HEADROOM_MB, "budget_mb": free - STUB_CARD_HEADROOM_MB}
+    return health
 
 
 STUB_MARKER = "/outputs/stub/"
@@ -521,6 +539,9 @@ def main() -> None:
                         help="report denoising steps only (no loading layers, no VAE tiles)")
     parser.add_argument("--prompt-plus-fails", action="store_true",
                         help="Prompt+ cannot run: the job renders with the original prompt and reports why")
+    parser.add_argument("--card", default=None, metavar="NAME",
+                        help='name an NVIDIA card (for example "NVIDIA GeForce RTX 5070 Ti") and answer the top bar\'s ?card=1 read '
+                             "with a stand-in reading, so the free-memory label can be looked at without a GPU")
     args = parser.parse_args()
     settings["step_s"] = args.step_ms / 1000.0
     settings["demo"] = not args.no_demo
@@ -529,6 +550,7 @@ def main() -> None:
     settings["passes"] = max(1, args.passes)
     settings["phases"] = not args.no_phases
     settings["prompt_plus_fails"] = args.prompt_plus_fails
+    settings["card"] = args.card
     print(f"UI stub gateway on http://127.0.0.1:{args.port}  (no GPU, no worker, no torch)", flush=True)
     uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
 
