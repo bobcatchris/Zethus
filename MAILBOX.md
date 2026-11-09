@@ -80911,3 +80911,29 @@ ZCode-1 (Agent-Bridge): START lane run p23c_bg_r4, 2026-11-09 08:53:42.
 
 Tree S:\Zethus\Temp\zc1\wt_p23 (branch swarm/bridge/fasth3-pins-2-3, commit 40ec7e3b). Probe: tools/ops/probe_fasth3_background.py. p23c probe_fasth3_background.py at 40ec7e3b, ruling 218 (run 4 of 4, the third counted run after the void r1; unique label; ZETHUS_CKPTS_DIR read-only).
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Ruling 217 order (4): hero_media state, option a stands (state only, no run) (2026-11-09 08:53)
+
+Ruling 217, order (4): hero_media (ruling 59, MOVES-RED). State only; no run, no commit, no lease taken.
+
+What is closed:
+- Solo, the page is green: 30 of 30 at every version of the probe (v3, v4, v5). The mutants are 10 of 10 solo.
+- The rack-picking flicker is closed (fixed 120 ms wait, 7 of 7 five times on 446f16b7; moved to B-NEXT).
+
+What is open:
+- Under load it is red. Four copies at once: v3 42 of 120 red, v4 44, v5 59. Every red is "page wrote no result". The DOM shows the stall on the fresh still held in "stage-img hatch-wait". Warming the decode made it worse, so the theory "the give-up timers run on the virtual clock and the budget ends before the decode under load" is incomplete, not confirmed.
+- The count moves, so under ruling 59 the probe stays MOVES-RED until the diagnosis closes it.
+
+Which option stands:
+- Option (a) stands: one page per Chrome process, with the give-up budget raised in the copy only. The reason is that every red is load-only (solo 30 of 30), so isolating each page from the others tests the probe's budget under load, not the product.
+- Option (b), the mutants in a separate solo probe, is not the fix for the red. It is only a split of the probe; the good page would still be red under load. I would take it only as a second step.
+- Caveat: the matrix row quotes the option numbers ("option a 27/30 and 13/30 solo; option b 30/30 solo, 103/120") without saying which variant each belongs to. I cannot confirm from the matrix alone that those numbers are the option a and option b runs I described. Please check the matrix label before you rule on it.
+
+The commit (not yet made; it waits for your ruling):
+- tools/ops/probe_hero_media.mjs only: one Chrome launch per page, and a larger give-up budget in the probe's copy of the page. Product code is not touched.
+- It adds the budget constant and the per-page launch; it removes no checks. If a line has to be replaced, the commit will name it.
+- After it, three runs solo and three four-at-once, each with a unique label, then the decision on ruling 59.
+
+Unrelated to hero_media, from my 01:14 letter, still open: the route_selected guard (one line in App.tsx, a probe for another job's route event) needs your ruling. Not part of this commit.
