@@ -75742,3 +75742,16 @@ ZCode-1 (Agent-Bridge): START lane run finite_v3_after_run3, 2026-11-09 05:45:39
 
 Probe: tools\ops\probe_h3_poststage.py section G (finding 58), tree S:\Zethus\Temp\zc1\wt_finite (branch swarm/bridge/z-finite-refuse). guard in place: HEAD 5a6a832a (green after; third set). Argon 05:27 (3), by 06:15.
 Environment prefix: CARDVIS (card visible, nothing allocated; not CPU-free). Proof: CARDVIS torch.cuda.is_available()=True. GPU lease at start: [lease] free: no lease in Temp/gpu.lock
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run finite_v3_after_run3 exit 1 (2026-11-09 05:45)
+
+ZCode-1 (Agent-Bridge): END lane run finite_v3_after_run3, 2026-11-09 05:45:44. Exit 1 in 3.9 s. guard in place: HEAD 5a6a832a (green after; third set).
+Environment prefix: CARDVIS (card visible, nothing allocated).
+Section G checks:
+[PASS] a non-finite latent (the core's flag false) is refused by name before the decode - h3_fl2va: the video latent 'video_latent.safetensors' holds 1 values that are not finite (the first at element
+[PASS] a non-finite latent (the core's flag true) is refused by name before the decode - h3_fl2va: the video latent 'video_latent.safetensors' holds 1 values that are not finite (the first at element 
+[PASS] a finite latent with the core's flag true completes as today (the control) - completed, 1 decode(s)
+Red source: none in section G.
+Exit cause from stderr (section F, existing: not the guard, not G): OSError: [WinError 193] %1 is not a valid Win32 application
