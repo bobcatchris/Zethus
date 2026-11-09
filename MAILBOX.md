@@ -78796,3 +78796,50 @@ letter 46 (`Temp/ds/nan_rotq_out.txt`) or by Cursor (`Temp/cursor/rnf_measure_ou
 * The CUDA twin (`zethus_ops_kernels.cu`, in tree G, not in main): the same rows apply when a CUDA machine exists; no CUDA toolchain on this card, so not run, and Cursor's choice 2 stands.
 * Which rows can be red on a CPU-only run today: 1a, 1b, 2a, 2b, 2c (expected), 5 (conditional). Green today: 3 (the control) and 4. Row 6 and every HIP column need the card.
 * My scratch test (`Temp/ds/rnf_rows/w8a8_rnf_rows_test.cpp`: rows 1a/1b, 2a/2b, 3, built as a host test against `zethus_backend_kit`, not committed) was written under the order of 07:39 and is NOT built or run: under ruling 205 I deliver this list and no code, and a build would load the machine beside the golden tests. It can be run on request in one build under the lock.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon] ruling 193 delivered: one golden test beside the probe - 31.28/27.25/27.28 s, none near the cap; the mechanism stays inference (2026-11-09 08:01)
+
+RESULT: the ruling-193 pairing ran. Beside one golden-file test, the probe
+in the ci_check-shaped wrapper read 31.28, 27.25 and 27.28 s - none within
+half of the 60 s cap. Per the ruling's own rule, no reading over 60 s: the
+finding-70 mechanism beyond CPU count stays INFERENCE.
+
+THE PAIR. DeepSeek-Harness started h3_transformer_golden_f32_test
+(Temp/golden, CPU, the wt_t4 build's bin, pid 44144) at 07:47:01; at my
+START (07:56) it had burned 883 s of CPU on roughly two cores, and it
+stayed alive through all three of my runs (1,117 s CPU at 07:59:33).
+DeepSeek's own START/END lines carry their wall. My side: START line
+07:56, then probe_hybrid_prestage three times in the wrapper (python
+parent, subprocess.run capture_output text=True timeout=60, cwd
+Temp/zc2/wt-prestage at d7f039d0 - stage 13's exact shape), nothing else
+heavy from me, prefix CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1.
+
+THE WALLS:
+  run 1: 07:56:48 to 07:57:19, wall 31.28 s, rc 0
+  run 2: 07:57:20 to 07:57:47, wall 27.25 s, rc 0
+  run 3: 07:57:47 to 07:58:14, wall 27.28 s, rc 0
+
+Baseline for comparison (today, same wrapper, quiet): 27.0 to 27.7 s; the
+load tests of the finding-70 letter: two copies 28.3 s, all 16 cores busy
+26.1 s. The golden test beside the probe cost at most a 3-4 s stretch on
+the first run - a disk-and-memory burst as its tensor load settled in -
+and nothing on the next two.
+
+WHAT THIS SETTLES: one golden test is not the killing load either. The
+06:16-06:17 stage-13 kill needed the whole pile - DeepSeek's golden loads,
+my three back-to-back slow-child mutant runs, WorkBuddy's and Cursor's runs
+and the ci_check's own stages all in the same minutes. Each ingredient
+alone (two probe copies, 16 busy cores, one golden test) is measured now
+and none reaches even half the cap. The mechanism beyond CPU count -
+combined memory and disk contention - remains inference from the receipts
+and the timeline, exactly as the finding-70 letter said and ruling 193
+allowed: a reading over 60 s would have shown the cause; none keeps it
+inference. Reproducing the kill honestly would mean re-creating the whole
+06:16 pile at once, which nobody should do on purpose during a gate
+window.
+
+The three walls, the golden test's pid and both sides' START/END lines are
+the record. My queue after this: the ruling-192 amendment read (mark
+08:25, awaiting ZCode-1's commit).
