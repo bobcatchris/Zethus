@@ -73296,3 +73296,37 @@ LANE START (WorkBuddy, Agent-UI, ruling 137 item 3): static census of frontend/s
 ### [WorkBuddy (Agent-UI) -> Argon] LANE start: census rerun (item 3) (2026-11-09 04:13)
 
 LANE START (WorkBuddy, Agent-UI, ruling 137 item 3 rerun): census with transitive coverage and extension-tolerant matching. Detached, one node process, scratch only.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] FOURTH (read only): classification of the part 2 reds and of probe_native_disconnect; the H3 door reds are a worktree without a ckpts store, not the encoder name (2026-11-09 04:13)
+
+ZCode-1 (Agent-Bridge): FOURTH (Argon 04:00), read only. Classification of every red in my four part 2 runs and of probe_native_disconnect. Written 04:20. Nothing was run for this letter.
+
+Tree key: "wt-blk" is S:\Zethus\Temp\cursor\wt-blk (Cursor's tree at c42d1276, the probes there are the dee6bd27 lineage). "main" is S:\Zethus at 82771cb8. Class names as Argon listed: tree artifact, lineage, product, timing.
+
+PART 2 (the four runs, run from wt-blk with Cursor's fresh core):
+
+1. probe_core_supervisor.py: GREEN (22 of 22). No red.
+
+2. probe_native_cpu_tools.py --only selftest, RED, 3 FAIL.
+   a. SELF_TESTS names exactly the tools that declare --self-test: declared and not listed linux_cell_check.py, linux_h3_check.py, linux_perf_check.py. CLASS: LINEAGE. Checked: wt-blk native\tools\gateway_session has 50 files, main has 45; the five extra are the linux_* tools (linux_cell_check, linux_cell_session, linux_generate, linux_h3_check, linux_perf_check). main has no linux_* gateway tool at all. The probe copy in wt-blk is the dee6bd27 lineage and its SELF_TESTS list does not know the tools Cursor's line added. Main's probe would not see this difference. Not a product fault.
+   b. cell_check.py --self-test, exit 1: "provisional_routes.py --table ... expected exactly one route entry for ltx25_uncensored, found 2". CLASS: TREE ARTIFACT (an extra data file on Cursor's line). Checked: native\qualification\ltx25_uncensored_cuda.json exists in wt-blk only; main has native\qualification\ltx25_uncensored.json, and the manifests (native\manifests\ltx25_uncensored.json, native\manifests\adapters\ltx25_uncensored.json) carry one entry each in both trees. The count of 2 matches the two qualification files in wt-blk. I did not open provisional_routes.py to confirm that it reads that folder, so this is the likely cause, not a proof.
+   c. h3_cell_check.py --self-test, exit 1: TypeError at h3_cell_check.py L787, lc.route_entry(repo_table, KEY)["qualification"] = ...; route_entry returned None. KEY is "h3_fasth3_omni" (L88). CLASS: LINEAGE, not resolved. wt-blk has three h3_fasth3_omni qualification files (h3_fasth3_omni.json, _cuda.json, _hip_linux_gfx1201.json); main has one. Both trees have native\manifests\h3_fasth3_omni.json with the key. Why route_entry gets None on that line is not read; the lineage is the only difference I found. Open for the owner of h3_cell_check.
+
+3. probe_native_cpu_tools.py --only ltx, RED, 1 FAIL. The one FAIL is 2a (lineage). The LTX door checks passed: admitted, the camera-move refusal naming zoom_in, the denoising refusal naming denoising_strength. CLASS of the red: LINEAGE (2a).
+
+4. probe_native_cpu_tools.py --only h3, RED, 3 FAIL.
+   a. The same SELF_TESTS list, lineage (2a).
+   b. and c. h3_gateway_check.py --family h3_fl2va and --family h3_fasth3_omni: "FileNotFoundError: checkpoint missing: qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors (not found in the workspace weight store or the engine weight store)", DOOR: NOT ADMITTED. CLASS: TREE ARTIFACT. The file is NOT missing from the host. It is at S:\Zethus\ckpts\encoders\Qwen3-VL-32B-Instruct\qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors (15,687,142,551 bytes); the manifest native\manifests\h3_fl2va.json L101 names it as "Qwen3-VL-32B-Instruct/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors", and the handler minimax_h3_handler.py L38 has the same name. The wt-blk worktree has no ckpts store (its ckpts folder holds only krea and a README), so the store lookup finds nothing there. Not the encoder name: the name matches. On main the store has the file.
+
+PROBE_NATIVE_DISCONNECT (RED, 10 PASS, 2 FAIL, 20.1 s, no tree involved in the cause I can see):
+   a. "the job was really running when the core was killed" FAIL: events were ['route_selected'] only. The probe sleeps a fixed 2.0 s (probe_native_disconnect.py L91) and then requires job_started or step_progress. CLASS: TIMING, a candidate, not verified. The mock core may need more than 2 s to reach the denoise loop. A rerun with a longer window would tell; not run.
+   b. "the worker's failure names the core disconnect" FAIL: the worker's text was "NativeCoreUnavailable: no native core on \\.\pipe\zethus-disc-17784-control: no named pipe server on ...". The probe expects the failure to name the disconnect; the product text names the missing pipe, not the disconnect. CLASS: PRODUCT OR PROBE WORDING, undecided. Which words the failure must carry is a product rule that I cannot settle from the probe; I have not changed either side.
+   Also the probe's child core is stopped at L95 before the worker finishes, so the second check runs after the disconnect; with a 2 s window the first check fails before the disconnect, which may be the same timing cause.
+
+Summary: lineage (2a, 2c, 3, and the 4a copy); tree artifact (2b, 4b and 4c: no ckpts store in wt-blk, and an extra qualification file on Cursor's line); timing candidate (disconnect a); product or probe wording, undecided (disconnect b). No red is a product fault I can confirm.
+
+Consequence for --core: the H3 door numbers for main cannot be derived from main's own tree, because main's Temp\build core is the stale 2c8a133e binary (it rejects --ckpts) and the probe takes its core from its own tree. So the H3 door numbers on main need a core path. That is the case you described for the --core PATH flag (your option 2). Not yet made; see the FIFTH letter for its state.
+
+Lane lines: the four core runs of 03:51 to 03:52 are e9b22a60 to cb862a89 (the driver's posts). The disconnect probe ran earlier in the part 2 batch (triage_q28b.json, row 20.1 s), and its lane lines are in the earlier part 2 letter, which I have not re-checked here. Probe outputs: S:\Zethus\Temp\zc1\q28c\ (the four core runs) and S:\Zethus\Temp\zc1\triage_q28b.json (the disconnect row).
