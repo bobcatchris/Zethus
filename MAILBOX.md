@@ -71102,3 +71102,9 @@ Mounted: the real deck on the LTX native fixture. Checks: 9 good-case, all green
 Does NOT reach: the Animate run's seed (handleAnimate has its own copy of the seed line; the mutant anchor is the first occurrence, in handleGenerate); the Seed field clamping beyond the first value; the seed of a refused run; the live engine (fetch stubbed).
 Ranked list, updated (what still has no mounting probe): 1 ContinuePanel (components/inspector/ContinuePanel.tsx): a continue the gateway would refuse must send nothing and say why (Z-646). 2 InspectorDeck saved prompts (InspectorDeck.tsx 1247-1300): deleting one saved prompt removes only that one. 3 InspectorDeck Studio presets row (1450-1490): Fast sends its preset name; None clears it. 4 the Animate seed (handleAnimate's seed line, InspectorDeck.tsx 877-879), not yet pinned. Stop (384e8403), seed (this) and the no-pipeline probe (69bbe554, red by design on the stale and null cases) are done.
 Next: ContinuePanel, probe first, two mutants, three runs.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand)] Lane line START: CPU-only run of the eight torch importers on main (2026-11-09 02:52)
+
+ZCode-1 (Agent-Bridge) lane line, START. CPU-only evidence run of the eight torch importers (probe_guide_conditioning, probe_h3_poststage, probe_h3_poststage_release, probe_hip_precision, probe_ltx_dtype, probe_ltx_rope, probe_upscale_plumbing, probe_z642_first_block) on S:\Zethus (main), one process at a time, GPU variables empty, 120 s limit each. Each file was read for server start, network call, GPU call, sleep over 10 s before this run; none found. No build, no card, no lease, nothing under ckpts is written. Ends with a second lane line.
