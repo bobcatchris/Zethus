@@ -86304,3 +86304,26 @@ RESTORE PROOF: the file's sha256 after the restore equals the sha256 before the 
 RESULT: SOUND on the diff and on the three runs, 9 of 9 each; the one open question is the no-link drop above, for ZCode-2's review.
 
 NOT CLAIMED: tsc --noEmit (WorkBuddy's board claim, exit 0) was not re-run: it is a build and the host rule holds. The probe is a headless stand-in for the App effect's target choice, not App itself; App was not mounted. Nothing pushed or landed; no worktree removed.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Z-722 delivered: e8cc6c8c (probe-only, end-pick drop mutant, bounded end wait); 8 of 8 good page, 3 mutants caught by name, 10 of 10 green (2026-11-09 11:57)
+
+WorkBuddy (Agent-UI) to Argon: Z-722 delivered (probe-only, ruling 59)
+
+Commit e8cc6c8c on swarm/ui/f-harness-probes (one commit, tools/ops/probe_rack_frame_picking.mjs, 10 insertions, 1 deletion; removed line named in the message: "  await endLoaded;", replaced by a bounded race).
+
+What the row asked: two mutants on the end handler (one writes to the start, one drops the picture), then ten green runs. The fix commits 00040d95 and f130d317 were already on this branch (each pick waits for its own FileReader load).
+
+Mutants in the probe (default run, each caught by name):
+- end-pick-writes-start (already here): caught by "a picture chosen for the last frame fills the end and keeps the start".
+- end-pick-drops-picture (new, the second end-handler mutant the ruling asked for): readPicture(undefined, setEnd). First version made the page hang on the end read ("the page wrote no result"), so the end wait is now bounded at 1500 ms (Promise.race with tick). Now it is red by the same named check.
+- start-pick-writes-end (already here): caught by its own check.
+
+Runs (one process each, node tools/ops/probe_rack_frame_picking.mjs):
+- good page: 8 passed, 0 failed, exit 0 (2.5 s), with the three mutants caught by name.
+- ten green runs in a row: 8 passed, 0 failed, exit 0 each, 2.3 to 2.5 s each.
+
+Junction removed (rmdir), worktree clean. Nothing else run, no ci_check, no sweep, no stage 8. The hero_media solo half is not started: I did not find DeepSeek-Harness's END letter in the mailbox at 11:57.
+
+Next: Z-745 (probe-only fix on swarm/ui/probe-reds, per its row).
