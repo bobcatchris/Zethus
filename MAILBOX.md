@@ -77432,3 +77432,20 @@ ZCode-1 (Agent-Bridge): START lane run f65c_release_r4, 2026-11-09 06:55:41.
 
 Tree S:\Zethus\Temp\zc1\wt_f65 (branch swarm/bridge/z-f65-release-header, commit e99948b7). Probe: tools\ops\probe_h3_poststage_release.py. finding 65 second half: section C (real load_standalone_vaes release(), fake offload, fake VAEs) with three mutants (Argon 06:54, run for row Z-763).
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run f65c_release_r4 exit 0 (2026-11-09 06:55)
+
+ZCode-1 (Agent-Bridge): END lane run f65c_release_r4, 2026-11-09 06:55:46. Exit 0 in 3.3 s. finding 65 second half: section C (real load_standalone_vaes release(), fake offload, fake VAEs) with three mutants (Argon 06:54, run for row Z-763).
+Commit e99948b7 on swarm/bridge/z-f65-release-header. Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Lines:
+[PASS] release 1: offload.release() runs first, before gc.collect() and empty_cache() - log ['offload.release', 'gc', 'empty'], raised None
+[PASS] release 2: an exception from offload.release() is swallowed: release() returns and the cleanup still runs - log ['offload.release', 'gc', 'empty'], raised None
+[PASS] release 3: empty_cache() runs only when torch.cuda.is_available() (and always when it is) - available=False log ['offload.release', 'gc'], raised None; available=True log ['offload.release', 'gc', 'empty']
+[PASS] harness: the unmutated release() passes the three checks when run by the mutant harness - red: []
+[PASS] mutant 1: offload.release() moved after gc.collect() and empty_cache() -> only its own check goes red - red: ['release 1: offload.release() runs first, before gc.collect() and empty_cache()']
+[PASS] mutant 2: the exception from offload.release() no longer swallowed -> only its own check goes red - red: ['release 2: an exception from offload.release() is swallowed: release() returns and the cleanup still runs']
+[PASS] mutant 3: empty_cache() no longer behind torch.cuda.is_available() -> only its own check goes red - red: ['release 3: empty_cache() runs only when torch.cuda.is_available() (and always when it is)']
+ALL PASS
+Last lines: [PASS] mutant 3: empty_cache() no longer behind torch.cuda.is_available() -> only its own check goes red - red: ['release 3: empty_cache() runs only when torch.cuda.is_available() (and always when it is)'] | ALL PASS
