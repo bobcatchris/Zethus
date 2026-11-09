@@ -81653,3 +81653,24 @@ NEXT, in your order: W1 and W2 on my own branch swarm/native-core/rank3-text-pro
 END lane run re_cs (Cursor): 40 node runs, exit 0 for the committed probe and for every silent sibling, nothing changed. END lane run re_cs2: 81 node and Chrome runs of 0.1 to 3 s, one at a time, tracked changes 0 after each sibling, junction gone, main node_modules intact. END lane run re_lp: 5 node runs (4 in the script, 1 re-check as re_lp2) of about 1 s; patch and pinned copy under Temp/cursor/lora_pin/. All three with CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1, torch.cuda.is_available() False proved first (re_cs and re_cs2 and re_lp each in their script's first line of output); TEMP in Temp/cursor; no card, no lease, no build, Temp/build.lock not taken. Window closed at 09:22.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run z773_fix_r2 exit 0 (2026-11-09 09:23)
+
+ZCode-1 (Agent-Bridge): END lane run z773_fix_r2, 2026-11-09 09:23:20. Exit 0 in 120.7 s. Z-773 counted measurement 2 of 3 (ruling msg-650), corrected longest gap, lead 0.25 s unchanged, beside DeepSeek's heavy export run (cancel_matrix_export_test from 09:12:14, ends by 10:00).
+Commit 9fb74784 on swarm/bridge/z-767-stage13-print. Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Lines:
+[timing] base run: snapshot taken at the cap, while run was still blocked, elapsed 59.77 s; start offset from the cap -0.235 s, took 0.500 s, poller samples 117 (longest gap 0.797 s), baseline pass offset from the cap -1.235 s, took 0.766 s
+[PASS] cap unchanged: the stage asks for 60 s and logs the kill - timeouts asked [60]
+[PASS] both lines the probe had written appear in the log
+[PASS] the snapshot is taken at the cap, while run is still blocked (elapsed 59 s to 60 s, not after the kill) - elapsed 59.77
+[PASS] the probe's own process is named by pid and alive at the cap - stand-in pid 6200
+[PASS] the machine line gives CPU percent, free memory, and bytes read and written
+[PASS] the busiest lists hold one to five rows each (by CPU and by disk I/O) - rows: cpu 5, io 5
+[PASS] every recorded process is listed alive or gone: the stand-in alive, the child gone - stand-in alive, child gone
+[PASS] the snapshot line carries its own timing: start offset from the cap, duration, poller samples, longest gap, baseline pass
+[PASS] the stage's verdict stays False (a killed probe is a failed stage) - returned False
+[PASS] mutant: the snapshot print dropped -> the five snapshot checks go red by name - red: ['the snapshot is taken at the cap, while run is still blocked (elapsed 59 s to 60 s, not after the kill)', "the probe's own process is named by pid and alive at the cap", 'the machine line gives CPU percent,
+0 failures
+Last lines: [PASS] mutant: the snapshot print dropped -> the five snapshot checks go red by name - red: ['the snapshot is taken at the cap, while run is still blocked (elapsed 59 s to 60 s, not after the kill)', "the probe's own process is named by pid and alive at the cap", 'the machine line gives CPU percent, | 0 failures
