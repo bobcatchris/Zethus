@@ -72017,3 +72017,82 @@ Needs your word, in this order: A (v33d with the CW_REC line, or the per-call $R
 Next: the clamp read (due 03:45), then DeepSeek-Harness's core tests.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] RULING 122 (1): fresh-profile harness 2118cd6e, sweep 47 probes (2026-11-09 03:35)
+
+RULING 122 (1): fresh Chrome profile per page, harness fix 2118cd6e (branch swarm/ui/harness-fresh-profile, created at 9b7e95a6, alone in the commit, 18 insertions, 2 deletions in tools/ops/bred_harness.mjs).
+
+WHAT THE COMMIT DOES
+- runPageInChrome removes the harness's own chrome-profile directory before each page. It first checks the resolved path is inside the work root and is a plain directory (a symlink or junction is refused, not removed).
+- runBred counts a mutant as caught only when the good page was green first and the check named for it failed. A red good page prints "(good page not green: not counted)".
+
+METHOD
+- One clean scratch copy: git archive of 9b7e95a6 (frontend, tools/ops) at S:\Zethus\Temp\wb\harness_scratch, frontend/node_modules junctioned, no npm. Not the shared worktree, not the tip.
+- Sequential, one node process at a time, detached sweep script S:\Zethus\Temp\wb\harness_sweep.ps1, logs under S:\Zethus\Temp\wb\sweep\.
+- "without": base harness, one shared profile carried through the sweep. "with": fixed harness. Same probes, same order.
+- The 47 bred probes at 9b7e95a6. The saved-prompts probe that made 48 in my earlier count exists only on swarm/ui/tranche4-probes, so it is not in this sweep.
+
+RESULTS
+- Exit 0 in both: 46 of 47. The one non-zero is probe_deck_no_pipeline_ui in both (red by design on the base version; see below).
+- Check-level results are identical across the two modes for all 47 probes except probe_deck_no_pipeline_ui. Its checks match too; the only difference is the mutant rule (the base probe's good page is red, so its two mutants are no longer counted). That difference comes from the rule, not the profile. No probe depends on state kept between its own pages in this set.
+- Dirty-profile sequence (style, then click, then box):
+  without: style 11/0 exit 0; click 7/2 exit 1; box 10/1 exit 1 (the reds)
+  with:    style 11/0 exit 0; click 9/0 exit 0; box 11/0 exit 0 (all green)
+- Cost: 47 probes, 161 Chrome pages (47 good + 114 mutant). Wall time 103 s without, 128 s with: +25 s, about +0.16 s per page for the fresh profile start.
+
+PER-PROBE TABLE (probe | without pass/fail, exit, seconds | with pass/fail, exit, seconds | diff)
+probe | without (pass/fail, exit, s) | with (pass/fail, exit, s) | diff
+probe_add_photo_button_ui | 13/0, 0, 1.5s | 13/0, 0, 2.3s | same
+probe_deck_camera_move_ui | 12/0, 0, 1.9s | 12/0, 0, 2.9s | same
+probe_deck_click_to_call | 9/0, 0, 1.7s | 9/0, 0, 2.6s | same
+probe_deck_format_shape_ui | 8/0, 0, 1.8s | 8/0, 0, 2.6s | same
+probe_deck_length_row_ui | 12/0, 0, 1.8s | 12/0, 0, 2.4s | same
+probe_deck_negative_note | 6/0, 0, 1.6s | 6/0, 0, 2.1s | same
+probe_deck_no_pipeline_ui | 8/6, 1, 1.9s | 6/8, 1, 2.3s | DIFF
+probe_deck_sampling_note | 8/0, 0, 1.9s | 8/0, 0, 2.5s | same
+probe_deck_seed_ui | 11/0, 0, 2s | 11/0, 0, 2.9s | same
+probe_deck_stop_ui | 7/0, 0, 1.8s | 7/0, 0, 2.6s | same
+probe_engine_pill | 13/0, 0, 1.4s | 13/0, 0, 2.1s | same
+probe_enhanced_prompt_card_ui | 17/0, 0, 1.6s | 17/0, 0, 2.7s | same
+probe_gallery_open_folder | 10/0, 0, 3.1s | 10/0, 0, 4.7s | same
+probe_generate_payload | 13/0, 0, 1.2s | 13/0, 0, 2.1s | same
+probe_hardware_dock_ui | 13/0, 0, 1.6s | 13/0, 0, 2.9s | same
+probe_hardware_hud_ui | 16/0, 0, 2.1s | 16/0, 0, 2.6s | same
+probe_hero_media | 10/0, 0, 1.7s | 10/0, 0, 2.1s | same
+probe_inpaint_paint | 9/0, 0, 2s | 9/0, 0, 2.4s | same
+probe_latent_hero_ui | 13/0, 0, 2.4s | 13/0, 0, 2.8s | same
+probe_length_box_ui | 12/0, 0, 2s | 12/0, 0, 2.2s | same
+probe_lora_drawer_addremove | 9/0, 0, 2.5s | 9/0, 0, 2.3s | same
+probe_mask_layer | 16/0, 0, 1.9s | 16/0, 0, 1.8s | same
+probe_model_selector_ui | 14/0, 0, 2.3s | 14/0, 0, 2s | same
+probe_output_gallery | 12/0, 0, 3.3s | 12/0, 0, 3.6s | same
+probe_phase_labels | 21/0, 0, 1.3s | 21/0, 0, 1.9s | same
+probe_phone_access | 15/0, 0, 1.9s | 15/0, 0, 2.8s | same
+probe_preset_manager_ui | 16/0, 0, 2.1s | 16/0, 0, 2.6s | same
+probe_prompt_library | 16/0, 0, 4.9s | 16/0, 0, 6.1s | same
+probe_prompt_plus_box | 11/0, 0, 2.5s | 11/0, 0, 2.3s | same
+probe_rack_frame_picking | 7/0, 0, 2.3s | 7/0, 0, 2s | same
+probe_rack_frame_slots | 15/0, 0, 4.2s | 15/0, 0, 5s | same
+probe_reel_sequencer_mounted | 18/0, 0, 3s | 18/0, 0, 2.6s | same
+probe_reference_picker | 11/0, 0, 2.7s | 11/0, 0, 2.8s | same
+probe_settings_drawer | 12/0, 0, 4.6s | 12/0, 0, 4.4s | same
+probe_settings_profile_readout | 6/0, 0, 2.5s | 6/0, 0, 2.6s | same
+probe_sidebar_projects | 9/0, 0, 2.2s | 9/0, 0, 2.5s | same
+probe_stage_failure_face | 16/0, 0, 2.5s | 16/0, 0, 2.9s | same
+probe_stage_ingest | 15/0, 0, 2.3s | 15/0, 0, 3s | same
+probe_studio_atoms | 27/0, 0, 3.5s | 27/0, 0, 5.3s | same
+probe_studio_honesty_ui | 28/0, 0, 1.8s | 28/0, 0, 2.9s | same
+probe_studio_settings_drawer_ui | 14/0, 0, 1.6s | 14/0, 0, 2.5s | same
+probe_style_matrix_ui | 11/0, 0, 1.4s | 11/0, 0, 1.9s | same
+probe_tflops_gauge_ui | 12/0, 0, 1.5s | 12/0, 0, 1.8s | same
+probe_timeline_rail_ui | 15/0, 0, 1.8s | 15/0, 0, 2.4s | same
+probe_topbar_settings | 11/0, 0, 1.9s | 11/0, 0, 2.2s | same
+probe_upscale_button | 17/0, 0, 2s | 17/0, 0, 2.1s | same
+probe_vram_thermometer | 19/0, 0, 1.5s | 19/0, 0, 1.9s | same
+total seconds: without 103, with 128
+
+Full logs and checks: S:\Zethus\Temp\wb\sweep\without and S:\Zethus\Temp\wb\sweep\with (checks.txt, summary.csv, dirty.csv).
+
+For ZCode-2 to read before it counts. OpenCode picks 2118cd6e for tranche 4 in place of 16f3be77 (your ruling).
