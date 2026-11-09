@@ -51,6 +51,7 @@ Two kinds of line are deliberately not violations:
 import ast
 import json
 import os
+import re
 import py_compile
 import re
 import shutil
@@ -89,7 +90,7 @@ def log(msg, ok=True):
 
 
 def check_frontend():
-    print("\n--- [1/15] Frontend Build & Typecheck ---")
+    print("\n--- [1/16] Frontend Build & Typecheck ---")
     try:
         res = subprocess.run(
             ["npm.cmd", "run", "build"],
@@ -114,7 +115,7 @@ def check_frontend():
 
 
 def check_backend():
-    print("\n--- [2/15] Backend Syntax & Compilation ---")
+    print("\n--- [2/16] Backend Syntax & Compilation ---")
     failed = False
     py_files = list((BACKEND / "app").rglob("*.py"))
     for py in py_files:
@@ -130,7 +131,7 @@ def check_backend():
 
 
 def check_brand_purity():
-    print("\n--- [3/15] Brand Purity Scan ---")
+    print("\n--- [3/16] Brand Purity Scan ---")
     violations = []
     notices = []
     scan_roots = [BACKEND / "app", FRONTEND / "src"]
@@ -242,7 +243,7 @@ def _scan_candidates(root, excludes, say=None):
 
 
 def check_memory_profile():
-    print("\n--- [4/15] Memory Profile Policy (1/2/4; image=1, video=4) ---")
+    print("\n--- [4/16] Memory Profile Policy (1/2/4; image=1, video=4) ---")
     app = BACKEND / "app"
     knobs = "|".join(PROFILE_TUNING_KNOBS)
     knob_use = re.compile(rf"(?:\b(?:{knobs})\s*=(?!=)|[\"'](?:{knobs})[\"']\s*:)")
@@ -377,7 +378,7 @@ def check_memory_profile():
 def check_desktop_isolation():
     """Z-015: the optional desktop window (src-tauri/) must stay optional: nothing in the browser workflow
     may depend on it or know about it."""
-    print("\n--- [5/15] Desktop Wrapper Isolation (src-tauri/ is optional) ---")
+    print("\n--- [5/16] Desktop Wrapper Isolation (src-tauri/ is optional) ---")
     tauri = ROOT / "src-tauri"
     if not tauri.is_dir():
         log("No desktop wrapper present (src-tauri/ is optional); nothing to isolate.")
@@ -484,7 +485,7 @@ def find_node():
 
 
 def check_node_probes():
-    print("\n--- [6/15] Frontend Behaviour Probes (node, Z-300) ---")
+    print("\n--- [6/16] Frontend Behaviour Probes (node, Z-300) ---")
     node = find_node()
     if not node:
         log("no runnable node executable found (PATH was searched for node.exe, then node, and "
@@ -528,7 +529,7 @@ UNDEFINED_NAMES_TIMEOUT_S = 240
 
 
 def check_undefined_names():
-    print("\n--- [7/15] Undefined-Name Gate (ruff, Z-306) ---")
+    print("\n--- [7/16] Undefined-Name Gate (ruff, Z-306) ---")
     probe = ROOT / "tools" / "ops" / "probe_undefined_names.py"
     if not probe.is_file():
         log("probe_undefined_names.py: probe file missing (a renamed probe is a failure, not a skip)", ok=False)
@@ -562,7 +563,7 @@ RUNNER_LIVE_DRIVE_TIMEOUT_S = 900
 
 
 def check_runner_live_drive():
-    print("\n--- [8/15] Runner Live Drive (Z-339) ---")
+    print("\n--- [8/16] Runner Live Drive (Z-339) ---")
     probe = ROOT / "tools" / "ops" / "probe_runner_live_drive.py"
     if not probe.is_file():
         log("probe_runner_live_drive.py: probe file missing (the gate names its probes; a renamed probe is a failure, not a skip)", ok=False)
@@ -605,7 +606,7 @@ def check_powershell_automatic_vars():
     text embedded in .py files and names file and line; it carries one self-retiring exemption while
     Z-333's fix is off main.
     """
-    print("\n--- [9/15] PowerShell Automatic Variables (Z-338) ---")
+    print("\n--- [9/16] PowerShell Automatic Variables (Z-338) ---")
     probe = ROOT / "tools" / "ops" / "probe_powershell_automatic_vars.py"
     if not probe.is_file():
         log("probe_powershell_automatic_vars.py: probe file missing (a renamed probe is a failure, not a skip)", ok=False)
@@ -639,7 +640,7 @@ def check_thread_internal_names():
     the first 30 s clip died 22 s in on exactly that (Z-343's `_SpillSampler`). The probe is an AST read of
     backend/, tools/ and native/tools/ with the venv excluded, and its --self-test proves the gate bites.
     """
-    print("\n--- [11/15] Thread Internal Names (Z-360) ---")
+    print("\n--- [11/16] Thread Internal Names (Z-360) ---")
     probe = ROOT / "tools" / "ops" / "probe_thread_internal_names.py"
     if not probe.is_file():
         log("probe_thread_internal_names.py: probe file missing (a renamed probe is a failure, not a skip)", ok=False)
@@ -699,7 +700,7 @@ def _check_poster_probes(root=None, timeout_s=None):
 def check_cmdq_reader_exit():
     """Z-425: a worker that ends inside a command-queue read must not deafen its replacement (fresh queues per spawn,
     serve() joins its listener, cancel fails an unstarted claim locally). Real processes, stand-in workers, no engine."""
-    print("\n--- [12/15] Command Queue Reader Exit (Z-425) ---")
+    print("\n--- [12/16] Command Queue Reader Exit (Z-425) ---")
     probe = ROOT / "tools" / "ops" / "probe_cmdq_reader_exit.py"
     if not probe.is_file():
         log("probe_cmdq_reader_exit.py: probe file missing (a renamed probe is a failure, not a skip)", ok=False)
@@ -724,7 +725,7 @@ def check_cmdq_reader_exit():
 
 def check_hybrid_prestage():
     """Z-458: probe_hybrid_prestage.py checks hybrid pre-staging, memory eviction, and gateway routing."""
-    print("\n--- [13/15] Hybrid Pre-stage (Z-458) ---")
+    print("\n--- [13/16] Hybrid Pre-stage (Z-458) ---")
     probe = ROOT / "tools" / "ops" / "probe_hybrid_prestage.py"
     if not probe.is_file():
         log("probe_hybrid_prestage.py: probe file missing (a renamed probe is a failure, not a skip)", ok=False)
@@ -842,7 +843,7 @@ def _launcher_glob(root, pattern):
 
 
 def check_launcher_machine_paths():
-    print("\n--- [10/15] Launcher Machine Paths (Z-264) ---")
+    print("\n--- [10/16] Launcher Machine Paths (Z-264) ---")
     files: set[Path] = set()
     for rel in LAUNCHER_PATH_FILES:
         f = ROOT / rel
@@ -909,7 +910,7 @@ def check_native_suite():
     on main (stale since Z-319's tiled decode; Z-455 measured it red on the slice 24b9e6c4 and green
     with 1007768c in tree T, 95/95). The suite lives on Cursor's branch until it lands; a checkout
     without it fails here by name, not silently."""
-    print("\n--- [14/15] Native Suite (Z-454) ---")
+    print("\n--- [14/16] Native Suite (Z-454) ---")
     changed = _changed_paths_vs_main()
     if changed is None:
         log("native suite: git diff main...HEAD failed, so whether native/ moved is unknown "
@@ -1029,13 +1030,64 @@ def _check_bank_plan_provenance_probe(root=None, timeout_s=None, host_is_windows
     return True
 
 
+def check_cheap_cpu_probes():
+    """Stage 16 (tranche 2, Argon 23:06 item 2): the five OpenCode-admitted cheap CPU probes.
+
+    probe_gate_judge_unique, probe_ltx_stage_route, probe_z665_pass_through, probe_z465_tool_gate
+    and probe_poster_recheck: together under ten seconds, no card, no gateway, writes only under
+    Temp. Judged on exit code AND on the word SKIP: a probe that skipped anything reads as a
+    failure of this stage (a skip is a hole in the gate, not a pass).
+    """
+    print("\n--- [16/16] Cheap CPU probes (tranche 2) ---")
+    probes = (
+        "probe_gate_judge_unique.py",
+        "probe_ltx_stage_route.py",
+        "probe_z665_pass_through.py",
+        "probe_z465_tool_gate.py",
+        "probe_poster_recheck.py",
+    )
+    failed = False
+    for probe in probes:
+        path = ROOT / "tools" / "ops" / probe
+        if not path.is_file():
+            log(f"{probe}: absent from tools/ops (the stage's set is fixed)", ok=False)
+            failed = True
+            continue
+        try:
+            proc = subprocess.run([sys.executable, str(path)], capture_output=True, text=True, timeout=120,
+                                   env=dict(os.environ, TEMP=str(ROOT / "Temp"), TMP=str(ROOT / "Temp"),
+                                            ZETHUS_CKPTS_DIR=str(ROOT / "ckpts"), PYTHONIOENCODING="utf-8"))
+            out = (proc.stdout or "") + (proc.stderr or "")
+            # a skip VERDICT (a line that starts with [SKIP / SKIP: / NOT RUN), not the word
+            # 'skip' inside a feature name or a PASS label (probe_ltx_stage_route pins
+            # result["skip_stage_2"] - a pin, not a skip)
+            skipped = any(re.match(r"\s*\[?\s*(SKIP\b|NOT RUN\b)", line, re.I)
+                          for line in out.splitlines())
+            if proc.returncode == 0 and not skipped:
+                log(f"{probe}: exit 0, no SKIP")
+            elif proc.returncode == 0:
+                log(f"{probe}: exit 0 but the output carries SKIP/NOT RUN - a skip reads as a failure here", ok=False)
+                failed = True
+            else:
+                log(f"{probe}: exit {proc.returncode} - {(out.strip().splitlines() or [''])[0][:120]}", ok=False)
+                failed = True
+        except subprocess.TimeoutExpired:
+            log(f"{probe}: TIMED OUT after 120 s (the set is under ten seconds together - this is a hang)", ok=False)
+            failed = True
+    if not failed:
+        log("All five cheap CPU probes ran green with no SKIP.")
+        return True
+    return False
+
+
 def check_gateway_pins():
+
     """Z-463: gateway failure modes and enhance stage visibility pins.
 
     Runs probe_failure_modes.py and probe_enhance_stage_visibility.py with their pins and mutants
     (the strict probe takes ~555 s with its 16 mutants on this host; states its 650 s budget).
     """
-    print(f"\n--- [15/15] Gateway Failure and Stage Visibility Pins (Z-463) (budget {GATEWAY_PINS_BUDGET_S} s) ---")
+    print(f"\n--- [15/16] Gateway Failure and Stage Visibility Pins (Z-463) (budget {GATEWAY_PINS_BUDGET_S} s) ---")
     p1 = ROOT / "tools" / "ops" / "probe_failure_modes.py"
     p2 = ROOT / "tools" / "ops" / "probe_enhance_stage_visibility.py"
     p0 = ROOT / "tools" / "ops" / "probe_shared_accounting.py"
@@ -1146,11 +1198,11 @@ def main():
         print("usage: ci_check.py [--skip-frontend]   (the flag is the merge hand's, for a slice that touches nothing "
               "under frontend/ - tools/ops/land.py passes it; it skips stage 1 only (the build and typecheck), stage 6 "
               "(the node probes) always runs because it reads backend sources too (Z-660); main's own gate and every "
-              "other run use all fifteen stages)")
+              "other run use all sixteen stages)")
         sys.exit(2)
     print(f"=== Project Zethus Local CI Gate: {ROOT} ===")
     if skip_frontend:
-        print("\n--- [1/15] Frontend Build & Typecheck ---")
+        print("\n--- [1/16] Frontend Build & Typecheck ---")
         log("SKIPPED by --skip-frontend: the slice under test touches nothing under frontend/ (the other fourteen stages run, "
             "stage 6 among them: Z-660)")
         f_ok = True
@@ -1173,8 +1225,9 @@ def main():
     hp_ok = check_hybrid_prestage()
     nv_ok = check_native_suite()
     gw_ok = check_gateway_pins()
+    cp_ok = check_cheap_cpu_probes()
     print("\n==========================================")
-    if f_ok and b_ok and p_ok and m_ok and d_ok and n_ok and u_ok and r_ok and ps_ok and ti_ok and lp_ok and cq_ok and hp_ok and nv_ok and gw_ok:
+    if f_ok and b_ok and p_ok and m_ok and d_ok and n_ok and u_ok and r_ok and ps_ok and ti_ok and lp_ok and cq_ok and hp_ok and nv_ok and gw_ok and cp_ok:
         print("[VERDICT: GREEN] All local CI checks passed." + (" (stage 1 skipped by --skip-frontend)" if skip_frontend else ""))
         sys.exit(0)
     else:
