@@ -1,5 +1,11 @@
 // backend/app/kernels/src/flash_rdna4.hip
-// RDNA4 (gfx1201) bf16 flash-attention forward, head_dim = 128: the twin of flash_rdna3.hip for the gfx12 matrix core.
+// RDNA4 (gfx1201) bf16 flash-attention forward, head_dim = 128 and 64: the twin of flash_rdna3.hip for the gfx12 matrix core.
+//
+// Heads of 64 (ABI 1.17, the LTX audio stream, its cross attentions and the video VAE's attention) are the same kernel with the head width as a
+// template parameter, not another kernel: every statement below that mentions "8 k-steps" or "8 d tiles" is HD / 16 of them (4 for heads of 64), the
+// K row is HD * 2 + 16 bytes in LDS (the odd number of 16-byte slots is what keeps the fragment reads conflict-free, for either width) and the V^T tile
+// has HD rows. The arithmetic of a k-step, the softmax, the rescale and the epilogue is the same code. (The 128-wide kernels the H3 and LTX routes were
+// judged with were disassembled before and after the parameter was added; the result is in the commit message that added it.)
 //
 // The algorithm, the LDS layout, the barrier structure, the CTA order and the lazy-rescale online softmax are flash_rdna3.hip's, line for line. What
 // changes is the matrix core's lane layout (v_wmma_f32_16x16x16_bf16 on gfx12, __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32_gfx12), and with it every
@@ -78,18 +84,23 @@ __device__ __forceinline__ v4u lds_frag(const uint8_t* p) {
 // V^T prepass: Vt[(b*H+h)][d][col], col = g*16 + p holds key g*16 + p (natural order inside the 16-key block: the P^T operand's K slot k of a lane
 // half is the key 8 * half + k, which is the accumulator row it came from). Columns >= Sk are zero (p is 0 there as well, but 0 * finite must stay 0).
 // ------------------------------------------------------------------------------------------------
-template <int L2>
-__global__ __launch_bounds__(256) void v_transpose_kernel(const uint16_t* __restrict__ V, uint16_t* __restrict__ Vt,
-                                                          int H, int Sk, int Sk_pad,
-                                                          int64_t sv_b, int64_t sv_m, int64_t sv_h) {
+template <int HD, int L2>
+__device__ __forceinline__ void v_transpose_body(const uint16_t* __restrict__ V, uint16_t* __restrict__ Vt,
+                                                 int H, int Sk, int Sk_pad,
+                                                 int64_t sv_b, int64_t sv_m, int64_t sv_h) {
     static_assert(L2 == 0, "this file is written for the gfx12 accumulator layout (row = i + 8*half): the V^T prepass keeps the keys in natural order");
-    __shared__ uint16_t tile[64][128 + 2];
+    static_assert(HD == 128 || HD == 64, "the dense forward is written for heads of 128 and 64");
+    constexpr int CPR = HD / 8;           // 16-byte chunks of one row of one head
+    constexpr int CPR_LOG2 = (HD == 128) ? 4 : 3;  // shifts, not divisions: the index is known to be non-negative, the compiler is not
+    constexpr int NLOAD = 64 * CPR / 256; // chunks each thread moves into the tile (4 for heads of 128, 2 for heads of 64)
+    constexpr int NSTORE = HD * 8 / 256;  // 16-byte V^T stores each thread writes (4, 2): HD rows of d, 8 chunks of 8 keys
+    __shared__ uint16_t tile[64][HD + 2];
     const int bh = blockIdx.y, b = bh / H, h = bh - b * H;
     const int key0 = blockIdx.x * 64;
     const int tid = threadIdx.x;
 #pragma unroll
-    for (int i = 0; i < 4; ++i) {
-        const int c = tid + i * 256, row = c >> 4, col = c & 15;
+    for (int i = 0; i < NLOAD; ++i) {
+        const int c = tid + i * 256, row = c >> CPR_LOG2, col = c & (CPR - 1);
         const int key = key0 + row;
         v4u v = {0u, 0u, 0u, 0u};
         if (key < Sk) v = *reinterpret_cast<const v4u*>(V + b * sv_b + (int64_t)key * sv_m + h * sv_h + col * 8);
@@ -98,7 +109,7 @@ __global__ __launch_bounds__(256) void v_transpose_kernel(const uint16_t* __rest
     }
     __syncthreads();
 #pragma unroll
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < NSTORE; ++i) {
         const int c = tid + i * 256, d = c >> 3, kc = c & 7;
         uint16_t e[8];
 #pragma unroll
@@ -111,28 +122,46 @@ __global__ __launch_bounds__(256) void v_transpose_kernel(const uint16_t* __rest
         o.y = (uint32_t)e[2] | ((uint32_t)e[3] << 16);
         o.z = (uint32_t)e[4] | ((uint32_t)e[5] << 16);
         o.w = (uint32_t)e[6] | ((uint32_t)e[7] << 16);
-        *reinterpret_cast<v4u*>(Vt + ((int64_t)bh * 128 + d) * Sk_pad + key0 + kc * 8) = o;
+        *reinterpret_cast<v4u*>(Vt + ((int64_t)bh * HD + d) * Sk_pad + key0 + kc * 8) = o;
     }
+}
+// The two entry kernels: heads of 128 (the kernel every route so far was judged with) and heads of 64.
+template <int L2>
+__global__ __launch_bounds__(256) void v_transpose_kernel(const uint16_t* __restrict__ V, uint16_t* __restrict__ Vt,
+                                                          int H, int Sk, int Sk_pad,
+                                                          int64_t sv_b, int64_t sv_m, int64_t sv_h) {
+    v_transpose_body<128, L2>(V, Vt, H, Sk, Sk_pad, sv_b, sv_m, sv_h);
+}
+template <int L2>
+__global__ __launch_bounds__(256) void v_transpose_kernel_d64(const uint16_t* __restrict__ V, uint16_t* __restrict__ Vt,
+                                                              int H, int Sk, int Sk_pad,
+                                                              int64_t sv_b, int64_t sv_m, int64_t sv_h) {
+    v_transpose_body<64, L2>(V, Vt, H, Sk, Sk_pad, sv_b, sv_m, sv_h);
 }
 
 // ------------------------------------------------------------------------------------------------
 // Flash forward. Grid: (ceil(Sq/128) * H, B).
 // ------------------------------------------------------------------------------------------------
-template <int BN, int L2>
-__global__ __launch_bounds__(256, 1) __attribute__((amdgpu_waves_per_eu(1, 4)))
-void fa_fwd_kernel(const uint16_t* __restrict__ Q, const uint16_t* __restrict__ K, const uint16_t* __restrict__ Vt,
-                   uint16_t* __restrict__ O, int H, int Sq, int Sk, int Sk_pad, int HG,
-                   int64_t sq_b, int64_t sq_m, int64_t sq_h,
-                   int64_t sk_b, int64_t sk_m, int64_t sk_h,
-                   int64_t so_b, int64_t so_m, int64_t so_h, float c) {
+template <int BN, int HD, int L2>
+__device__ __forceinline__
+void fa_fwd_body(const uint16_t* __restrict__ Q, const uint16_t* __restrict__ K, const uint16_t* __restrict__ Vt,
+                 uint16_t* __restrict__ O, int H, int Sq, int Sk, int Sk_pad, int HG,
+                 int64_t sq_b, int64_t sq_m, int64_t sq_h,
+                 int64_t sk_b, int64_t sk_m, int64_t sk_h,
+                 int64_t so_b, int64_t so_m, int64_t so_h, float c) {
     static_assert(L2 == 0, "the P^T / V^T operand construction below is written for the gfx12 accumulator layout (row = i + 8*half)");
+    static_assert(HD == 128 || HD == 64, "the dense forward is written for heads of 128 and 64");
     constexpr int NSUB = BN / 16;         // 16-key sub-tiles per LDS tile
-    constexpr int KS = 272;               // K row stride in LDS (bytes): 256 + 16 pad -> conflict-free b128 fragment reads
+    constexpr int KSTEPS = HD / 16;       // k-steps of S^T = K Q^T, and 16-wide d tiles of O (8 for heads of 128, 4 for heads of 64)
+    constexpr int CPR = HD / 8;           // 16-byte chunks of one K row
+    constexpr int CPR_LOG2 = (HD == 128) ? 4 : 3;  // shifts, not divisions: the index is known to be non-negative, the compiler is not
+    constexpr int KS = HD * 2 + 16;       // K row stride in LDS (bytes): a row + 16 pad (an odd number of 16-byte slots) -> conflict-free b128 fragment reads
     constexpr int VS = BN * 2 + 16;       // Vt row stride in LDS (bytes)
     constexpr int KBUF = BN * KS;
-    constexpr int VBUF = 128 * VS;
-    constexpr int KCH = BN * 16 / 256;    // 16-byte K chunks per thread per tile
-    constexpr int VCH = 128 * (BN / 8) / 256;
+    constexpr int VBUF = HD * VS;
+    static_assert((BN * CPR) % 256 == 0 && (HD * (BN / 8)) % 256 == 0, "every thread moves a whole number of 16-byte chunks per tile: BN = 32 for heads of 64");
+    constexpr int KCH = BN * CPR / 256;   // 16-byte K chunks per thread per tile
+    constexpr int VCH = HD * (BN / 8) / 256;
     extern __shared__ __attribute__((aligned(16))) uint8_t smem[];
     uint8_t* Kl = smem;
     uint8_t* Vl = smem + 2 * KBUF;
@@ -149,32 +178,32 @@ void fa_fwd_kernel(const uint16_t* __restrict__ Q, const uint16_t* __restrict__ 
     const int q0 = qtile * 128 + wave * 16;
 
     // ---- Q^T fragments (B operand of S^T = K Q^T): lane column n = query; k-step ks of this lane half = the 8 d of 16*ks + 8*half
-    v4u qf[8];
+    v4u qf[KSTEPS];
     {
         const int qr = min(q0 + n, Sq - 1);
         const v4u* qp = reinterpret_cast<const v4u*>(Q + b * sq_b + (int64_t)qr * sq_m + h * sq_h);
 #pragma unroll
-        for (int ks = 0; ks < 8; ++ks) qf[ks] = qp[2 * ks + half];
+        for (int ks = 0; ks < KSTEPS; ++ks) qf[ks] = qp[2 * ks + half];
         // Make the Q^T loads complete HERE (see flash_rdna3.hip: left alone, the compiler sinks them into the loop pre-header and every tile then waits
         // out the full global-memory latency of its own prefetch).
 #pragma unroll
-        for (int ks = 0; ks < 8; ++ks) asm volatile("" ::"v"(qf[ks]));
+        for (int ks = 0; ks < KSTEPS; ++ks) asm volatile("" ::"v"(qf[ks]));
     }
 
-    v8f o[8];
+    v8f o[KSTEPS];
 #pragma unroll
-    for (int db = 0; db < 8; ++db) o[db] = (v8f){0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
+    for (int db = 0; db < KSTEPS; ++db) o[db] = (v8f){0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
     float m_run = -INFINITY, l_run = 0.f;
 
     const uint16_t* kbase = K + b * sk_b + h * sk_h;
-    const uint16_t* vbase = Vt + ((int64_t)bh * 128) * Sk_pad;
+    const uint16_t* vbase = Vt + ((int64_t)bh * HD) * Sk_pad;
     const int nt = (Sk + BN - 1) / BN;
 
     v4u kr[KCH], vr[VCH];
     // prologue: tile 0 -> LDS buffer 0
 #pragma unroll
     for (int i = 0; i < KCH; ++i) {
-        const int cc = tid + i * 256, row = cc >> 4, col = cc & 15;
+        const int cc = tid + i * 256, row = cc >> CPR_LOG2, col = cc & (CPR - 1);
         const int key = min(row, Sk - 1);
         kr[i] = *reinterpret_cast<const v4u*>(kbase + (int64_t)key * sk_m + col * 8);
     }
@@ -185,7 +214,7 @@ void fa_fwd_kernel(const uint16_t* __restrict__ Q, const uint16_t* __restrict__ 
     }
 #pragma unroll
     for (int i = 0; i < KCH; ++i) {
-        const int cc = tid + i * 256, row = cc >> 4, col = cc & 15;
+        const int cc = tid + i * 256, row = cc >> CPR_LOG2, col = cc & (CPR - 1);
         *reinterpret_cast<v4u*>(Kl + row * KS + col * 16) = kr[i];
     }
 #pragma unroll
@@ -202,7 +231,7 @@ void fa_fwd_kernel(const uint16_t* __restrict__ Q, const uint16_t* __restrict__ 
             const int key0 = (kt + 1) * BN;
 #pragma unroll
             for (int i = 0; i < KCH; ++i) {
-                const int cc = tid + i * 256, row = cc >> 4, col = cc & 15;
+                const int cc = tid + i * 256, row = cc >> CPR_LOG2, col = cc & (CPR - 1);
                 const int key = min(key0 + row, Sk - 1);
                 kr[i] = *reinterpret_cast<const v4u*>(kbase + (int64_t)key * sk_m + col * 8);
             }
@@ -226,8 +255,8 @@ void fa_fwd_kernel(const uint16_t* __restrict__ Q, const uint16_t* __restrict__ 
             v4u kf[2];
             kf[0] = lds_frag(kl + (sub * 16 + n) * KS + half * 16);
 #pragma unroll
-            for (int ks = 0; ks < 8; ++ks) {
-                if (ks + 1 < 8) kf[(ks + 1) & 1] = lds_frag(kl + (sub * 16 + n) * KS + (ks + 1) * 32 + half * 16);
+            for (int ks = 0; ks < KSTEPS; ++ks) {
+                if (ks + 1 < KSTEPS) kf[(ks + 1) & 1] = lds_frag(kl + (sub * 16 + n) * KS + (ks + 1) * 32 + half * 16);
                 s = wmma_bf16(kf[ks & 1], qf[ks], s);
                 __builtin_amdgcn_sched_barrier(0);
             }
@@ -248,7 +277,7 @@ void fa_fwd_kernel(const uint16_t* __restrict__ Q, const uint16_t* __restrict__ 
                 m_run = need ? m_new : m_run;
                 l_run *= alpha;
 #pragma unroll
-                for (int db = 0; db < 8; ++db)
+                for (int db = 0; db < KSTEPS; ++db)
 #pragma unroll
                     for (int i = 0; i < 8; ++i) o[db][i] *= alpha;
             }
@@ -271,8 +300,8 @@ void fa_fwd_kernel(const uint16_t* __restrict__ Q, const uint16_t* __restrict__ 
             v4u vf[2];
             vf[0] = lds_frag(vl + n * VS + sub * 32 + half * 16);
 #pragma unroll
-            for (int db = 0; db < 8; ++db) {
-                if (db + 1 < 8) vf[(db + 1) & 1] = lds_frag(vl + ((db + 1) * 16 + n) * VS + sub * 32 + half * 16);
+            for (int db = 0; db < KSTEPS; ++db) {
+                if (db + 1 < KSTEPS) vf[(db + 1) & 1] = lds_frag(vl + ((db + 1) * 16 + n) * VS + sub * 32 + half * 16);
                 o[db] = wmma_bf16(vf[db & 1], bfr, o[db]);
                 __builtin_amdgcn_sched_barrier(0);
             }
@@ -282,7 +311,7 @@ void fa_fwd_kernel(const uint16_t* __restrict__ Q, const uint16_t* __restrict__ 
             uint8_t* vd = Vl + (buf ^ 1) * VBUF;
 #pragma unroll
             for (int i = 0; i < KCH; ++i) {
-                const int cc = tid + i * 256, row = cc >> 4, col = cc & 15;
+                const int cc = tid + i * 256, row = cc >> CPR_LOG2, col = cc & (CPR - 1);
                 *reinterpret_cast<v4u*>(kd + row * KS + col * 16) = kr[i];
             }
 #pragma unroll
@@ -300,7 +329,7 @@ void fa_fwd_kernel(const uint16_t* __restrict__ Q, const uint16_t* __restrict__ 
     if (q0 + n < Sq) {
         uint16_t* op = O + b * so_b + (int64_t)(q0 + n) * so_m + h * so_h;
 #pragma unroll
-        for (int db = 0; db < 8; ++db) {
+        for (int db = 0; db < KSTEPS; ++db) {
             v4u w;
             w.x = pack_bf16x2_rn(o[db][0] * inv, o[db][1] * inv);
             w.y = pack_bf16x2_rn(o[db][2] * inv, o[db][3] * inv);
@@ -311,27 +340,76 @@ void fa_fwd_kernel(const uint16_t* __restrict__ Q, const uint16_t* __restrict__ 
     }
 }
 
+// The two entry kernels: heads of 128 (the kernel every route so far was judged with) and heads of 64.
+template <int BN, int L2>
+__global__ __launch_bounds__(256, 1) __attribute__((amdgpu_waves_per_eu(1, 4)))
+void fa_fwd_kernel(const uint16_t* __restrict__ Q, const uint16_t* __restrict__ K, const uint16_t* __restrict__ Vt,
+                   uint16_t* __restrict__ O, int H, int Sq, int Sk, int Sk_pad, int HG,
+                   int64_t sq_b, int64_t sq_m, int64_t sq_h,
+                   int64_t sk_b, int64_t sk_m, int64_t sk_h,
+                   int64_t so_b, int64_t so_m, int64_t so_h, float c) {
+    fa_fwd_body<BN, 128, L2>(Q, K, Vt, O, H, Sq, Sk, Sk_pad, HG, sq_b, sq_m, sq_h, sk_b, sk_m, sk_h, so_b, so_m, so_h, c);
+}
+template <int BN, int L2>
+__global__ __launch_bounds__(256, 1) __attribute__((amdgpu_waves_per_eu(1, 4)))
+void fa_fwd_kernel_d64(const uint16_t* __restrict__ Q, const uint16_t* __restrict__ K, const uint16_t* __restrict__ Vt,
+                       uint16_t* __restrict__ O, int H, int Sq, int Sk, int Sk_pad, int HG,
+                       int64_t sq_b, int64_t sq_m, int64_t sq_h,
+                       int64_t sk_b, int64_t sk_m, int64_t sk_h,
+                       int64_t so_b, int64_t so_m, int64_t so_h, float c) {
+    fa_fwd_body<BN, 64, L2>(Q, K, Vt, O, H, Sq, Sk, Sk_pad, HG, sq_b, sq_m, sq_h, sk_b, sk_m, sk_h, so_b, so_m, so_h, c);
+}
+
 // ------------------------------------------------------------------------------------------------
 // Host entry points (the extension module binds fa_fwd_raw; the Python test harness loads the code object directly)
 // ------------------------------------------------------------------------------------------------
-template <int BN>
-static inline size_t fa_smem_bytes() { return (size_t)2 * BN * 272 + (size_t)2 * 128 * (BN * 2 + 16); }
+template <int BN, int HD = 128>
+static constexpr size_t fa_smem_bytes() { return (size_t)2 * BN * (HD * 2 + 16) + (size_t)2 * HD * (BN * 2 + 16); }
 
-// vt_scratch must hold B*H*128*Sk_pad bf16, Sk_pad = round_up(Sk, 64). Returns a hipError_t (0 = success).
+// vt_scratch must hold B*H*HD*Sk_pad bf16, Sk_pad = round_up(Sk, 64). Returns a hipError_t (0 = success).
+template <int HD>
+static inline int fa_fwd_launch(uintptr_t q, uintptr_t k, uintptr_t v, uintptr_t out, uintptr_t vt_scratch,
+                                int64_t B, int64_t H, int64_t Sq, int64_t Sk,
+                                int64_t sq_b, int64_t sq_m, int64_t sq_h, int64_t sk_b, int64_t sk_m, int64_t sk_h,
+                                int64_t sv_b, int64_t sv_m, int64_t sv_h, int64_t so_b, int64_t so_m, int64_t so_h,
+                                float scale_log2e, int64_t head_group, uintptr_t stream_ptr) {
+    hipStream_t stream = reinterpret_cast<hipStream_t>(stream_ptr);
+    const int Sk_pad = (int)(((Sk + 63) / 64) * 64);
+    if constexpr (HD == 128) {
+        hipLaunchKernelGGL((v_transpose_kernel<FA_L2>), dim3(Sk_pad / 64, (unsigned)(B * H)), dim3(256), 0, stream,
+                           (const uint16_t*)v, (uint16_t*)vt_scratch, (int)H, (int)Sk, Sk_pad, sv_b, sv_m, sv_h);
+    } else {
+        hipLaunchKernelGGL((v_transpose_kernel_d64<FA_L2>), dim3(Sk_pad / 64, (unsigned)(B * H)), dim3(256), 0, stream,
+                           (const uint16_t*)v, (uint16_t*)vt_scratch, (int)H, (int)Sk, Sk_pad, sv_b, sv_m, sv_h);
+    }
+    const unsigned grid_x = (unsigned)(((Sq + 127) / 128) * H);
+    if constexpr (HD == 128) {
+        hipLaunchKernelGGL((fa_fwd_kernel<FA_BN, FA_L2>), dim3(grid_x, (unsigned)B), dim3(256), fa_smem_bytes<FA_BN, 128>(), stream,
+                           (const uint16_t*)q, (const uint16_t*)k, (const uint16_t*)vt_scratch, (uint16_t*)out, (int)H, (int)Sq, (int)Sk, Sk_pad,
+                           (int)(head_group < 1 ? 1 : head_group), sq_b, sq_m, sq_h, sk_b, sk_m, sk_h, so_b, so_m, so_h, scale_log2e);
+    } else {
+        hipLaunchKernelGGL((fa_fwd_kernel_d64<32, FA_L2>), dim3(grid_x, (unsigned)B), dim3(256), fa_smem_bytes<32, 64>(), stream,
+                           (const uint16_t*)q, (const uint16_t*)k, (const uint16_t*)vt_scratch, (uint16_t*)out, (int)H, (int)Sq, (int)Sk, Sk_pad,
+                           (int)(head_group < 1 ? 1 : head_group), sq_b, sq_m, sq_h, sk_b, sk_m, sk_h, so_b, so_m, so_h, scale_log2e);
+    }
+    return (int)hipGetLastError();
+}
 int fa_fwd_raw(uintptr_t q, uintptr_t k, uintptr_t v, uintptr_t out, uintptr_t vt_scratch,
                int64_t B, int64_t H, int64_t Sq, int64_t Sk,
                int64_t sq_b, int64_t sq_m, int64_t sq_h, int64_t sk_b, int64_t sk_m, int64_t sk_h,
                int64_t sv_b, int64_t sv_m, int64_t sv_h, int64_t so_b, int64_t so_m, int64_t so_h,
                float scale_log2e, int64_t head_group, uintptr_t stream_ptr) {
-    hipStream_t stream = reinterpret_cast<hipStream_t>(stream_ptr);
-    const int Sk_pad = (int)(((Sk + 63) / 64) * 64);
-    hipLaunchKernelGGL((v_transpose_kernel<FA_L2>), dim3(Sk_pad / 64, (unsigned)(B * H)), dim3(256), 0, stream,
-                       (const uint16_t*)v, (uint16_t*)vt_scratch, (int)H, (int)Sk, Sk_pad, sv_b, sv_m, sv_h);
-    const unsigned grid_x = (unsigned)(((Sq + 127) / 128) * H);
-    hipLaunchKernelGGL((fa_fwd_kernel<FA_BN, FA_L2>), dim3(grid_x, (unsigned)B), dim3(256), fa_smem_bytes<FA_BN>(), stream,
-                       (const uint16_t*)q, (const uint16_t*)k, (const uint16_t*)vt_scratch, (uint16_t*)out, (int)H, (int)Sq, (int)Sk, Sk_pad,
-                       (int)(head_group < 1 ? 1 : head_group), sq_b, sq_m, sq_h, sk_b, sk_m, sk_h, so_b, so_m, so_h, scale_log2e);
-    return (int)hipGetLastError();
+    return fa_fwd_launch<128>(q, k, v, out, vt_scratch, B, H, Sq, Sk, sq_b, sq_m, sq_h, sk_b, sk_m, sk_h, sv_b, sv_m, sv_h, so_b, so_m, so_h,
+                              scale_log2e, head_group, stream_ptr);
+}
+// The same for heads of 64 (the strides are in elements of a 64-wide head: sq_h = sk_h = sv_h = so_h = 64 for a packed row).
+int fa_fwd_raw_d64(uintptr_t q, uintptr_t k, uintptr_t v, uintptr_t out, uintptr_t vt_scratch,
+                   int64_t B, int64_t H, int64_t Sq, int64_t Sk,
+                   int64_t sq_b, int64_t sq_m, int64_t sq_h, int64_t sk_b, int64_t sk_m, int64_t sk_h,
+                   int64_t sv_b, int64_t sv_m, int64_t sv_h, int64_t so_b, int64_t so_m, int64_t so_h,
+                   float scale_log2e, int64_t head_group, uintptr_t stream_ptr) {
+    return fa_fwd_launch<64>(q, k, v, out, vt_scratch, B, H, Sq, Sk, sq_b, sq_m, sq_h, sk_b, sk_m, sk_h, sv_b, sv_m, sv_h, so_b, so_m, so_h,
+                             scale_log2e, head_group, stream_ptr);
 }
 
 // Explicit instantiations for the code-object route (hipmod.py compiles with --cuda-device-only, where host launchers are not instantiated).
@@ -341,5 +419,8 @@ int fa_fwd_raw(uintptr_t q, uintptr_t k, uintptr_t v, uintptr_t out, uintptr_t v
                                                        int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, float);
 FA_INST(16)
 FA_INST(32)
+template __global__ void fa_fwd_kernel_d64<32, FA_L2>(const uint16_t*, const uint16_t*, const uint16_t*, uint16_t*, int, int, int, int, int,
+                                                      int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, float);
 template __global__ void v_transpose_kernel<FA_L2>(const uint16_t*, uint16_t*, int, int, int, int64_t, int64_t, int64_t);
+template __global__ void v_transpose_kernel_d64<FA_L2>(const uint16_t*, uint16_t*, int, int, int, int64_t, int64_t, int64_t);
 #endif

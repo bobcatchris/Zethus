@@ -82,6 +82,28 @@ real gfx1100 capture's own figures (1.8e-4 and smaller) are printed beside them.
 (CK-Tile) keeps for the two matrix cores, `WmmaTraitsBase<gfx11_t/gfx12_t>`, in the ROCm 7.2.4 tree. **It does not model** the schedule, register allocation, LDS bank conflicts, the hardware's
 internal order of summation, write-after-read hazards or time: it finds layout, indexing and masking mistakes, not rounding differences or speed.
 
+#### Heads of 64 (M1-025, 2026-11-08)
+
+The first pair took heads of 128 only: `attn_geometry_check` refused every other width, so LTX's audio self-attention and its audio/video cross-attention (heads of 64) ran on the
+slow dense kernel while the video attention ran fused. `flash_rdna4.hip` is now written once for both widths (`v_transpose_body<HD, L2>` and `fa_fwd_body<BN, HD, L2>`), with two extra entry
+points, `zethus_flash_v_transpose_d64_bf16` and `zethus_flash_fwd_d64_bf16`, that the plan (`flash_forward_plan(q, h, b, head_dim)`, `kFlashNarrowHeadDim = 64`, `kFlashNarrowKStride = 144`)
+selects for heads of 64. They exist only for gfx12 and only when every attention architecture of the build is gfx12 (`ZETHUS_HIP_FLASH_NARROW`, set by `native/backends/hip/CMakeLists.txt`),
+so the gfx1100 image of a mixed build is byte-for-byte what it was.
+
+| What | Reading |
+|---|---|
+| Heads of 128 | the same instructions as before: the disassembly of the gfx1201 code object before and after the change is identical for the 128-wide kernels; the dense test reads rel L2 2.866e-03, as it did |
+| Heads of 64, code object | 90 VGPRs, 0 spills (the 128-wide forward is 167) |
+| Heads of 64, the CPU emulator (`run_attn_emu.py --gfx 12 --full`) | every case agrees with the host reference inside the bound |
+| Heads of 64, on the card (`hip_veda_test`, receipt `outputs/receipts/20261108-213811_amdtp1_hip_veda_test_pass.json`: 31 run, 0 failed, 20 skipped, evicted VRAM 0.0) | against the host reference: 2 heads 128x128 rel L2 2.7e-4; 3 heads 200x75, batch 2, 1.2e-3; 5 heads 97x1000, 1.9e-4; 32 heads 640x640, 2.7e-4; 1 head, 17 rows, 1 key, 0 differing bits; through the C ABI (batch 2, 300x410, 8 heads) 3.2e-4; the bound is 1e-2 |
+
+The first card run of this test (a FAIL, not committed) stopped on two things that were not the kernel: the test harness asked `hipMalloc` for zero bytes (a dense case has no tile lists; an empty
+buffer is 16 bytes now) and the one card test that loads the mock plugin ran in a tree where the plugin was not built.
+
+**What changes for the families:** an LTX job with fused attention takes the fused kernel for the audio and cross-modal layers too, so those layers' numerics change and every LTX plan
+judged before this change is judged again on the build that carries it (the H3 families have heads of 128 only and are untouched). **Not measured yet:** the speed gain; it is read off the LTX
+reference runs of the same clip before and after.
+
 ### 2.4 What a process holds on the card (the counters)
 
 On Windows the engine reads the OS's per-process GPU counters. A Linux host with an AMD card has no such service, but the amdgpu driver prints one block

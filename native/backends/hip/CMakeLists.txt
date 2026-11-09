@@ -132,6 +132,21 @@ foreach(_zethus_arch IN LISTS ZETHUS_HIP_OFFLOAD_ARCH)
 endforeach()
 message(STATUS "HIP attention kernels: built for '${_zethus_attn_archs}' (of ${ZETHUS_HIP_OFFLOAD_ARCH})")
 
+# Heads of 64 for the dense forward (ABI 1.17) exist in the gfx12 pair only (flash_rdna4.hip: the head width is a template parameter there; flash_rdna3.hip
+# has no such kernel and nobody has a gfx11 card to run one on). The operation check has no device, so it can only tell the truth when every attention image
+# this plugin embeds has the kernel: ZETHUS_HIP_FLASH_NARROW is defined for the runner then, and only then. A plugin built for gfx1100 (or for both) answers
+# heads of 64 as unsupported, exactly as before, and the stages that ask fall back to the dense form.
+set(_zethus_attn_narrow ON)
+if(NOT _zethus_attn_archs)
+  set(_zethus_attn_narrow OFF)
+endif()
+foreach(_zethus_arch IN LISTS _zethus_attn_archs)
+  if(NOT _zethus_arch MATCHES "^gfx12")
+    set(_zethus_attn_narrow OFF)
+  endif()
+endforeach()
+message(STATUS "HIP attention kernels: heads of 64 for the dense forward: ${_zethus_attn_narrow}")
+
 set(_zethus_attn_source "${_zethus_kernels_src}/zethus_attn_entry.hip")
 set(_zethus_attn_images "")
 set(_zethus_attn_image_files "")
@@ -228,6 +243,9 @@ target_include_directories(zethus_hip_impl PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/i
 target_include_directories(zethus_hip_impl PRIVATE "${_zethus_kernels_src}")
 zethus_vendor_include(zethus_hip_impl "${ZETHUS_HIP_INCLUDE_DIR}")
 target_compile_definitions(zethus_hip_impl PRIVATE __HIP_PLATFORM_AMD__=1)
+if(_zethus_attn_narrow)
+  target_compile_definitions(zethus_hip_impl PRIVATE ZETHUS_HIP_FLASH_NARROW=1)
+endif()
 target_link_libraries(zethus_hip_impl PUBLIC zethus_backend_kit zethus_build_info)
 zethus_target_defaults(zethus_hip_impl)
 
@@ -252,6 +270,9 @@ zethus_vendor_include(hip_veda_test "${ZETHUS_HIP_INCLUDE_DIR}")
 target_compile_definitions(hip_veda_test PRIVATE
     ZETHUS_HIP_ATTN_IMAGES="${_zethus_attn_images_arg}"
     ZETHUS_HIP_OPS_IMAGES="${_zethus_ops_images_arg}")
+if(_zethus_attn_narrow)
+  target_compile_definitions(hip_veda_test PRIVATE ZETHUS_HIP_FLASH_NARROW=1)
+endif()
 
 # FastH3's VSA provider against the engine's own layer, on the inputs the engine ran it with (Z-148, native/tests/core/h3_vsa_legacy_test.cpp). It
 # loads the plugin through the C ABI as the pipeline does, so it links no HIP object; it is registered here because the card case needs the HIP

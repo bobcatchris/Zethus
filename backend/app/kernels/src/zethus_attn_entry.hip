@@ -17,6 +17,9 @@
 //     flash_rdna3.hip        v_transpose_kernel<L2>, fa_fwd_kernel<BN, L2>
 //                                                                  ->  zethus_flash_v_transpose_bf16,
 //                                                                     zethus_flash_fwd_bf16
+//     flash_rdna4.hip only   v_transpose_kernel_d64<L2>, fa_fwd_kernel_d64<BN, L2>   (heads of 64, ABI 1.17)
+//                                                                  ->  zethus_flash_v_transpose_d64_bf16,
+//                                                                     zethus_flash_fwd_d64_bf16
 //
 //   The Veda kernels are not templates and do not have to be touched: their own definitions become the entry points
 //   (`extern "C"` in place of the HIP header's `__global__` keyword). The flash kernels are templates, and a template
@@ -47,6 +50,9 @@
 #define ZETHUS_ATTN_VEDA_SOURCE "veda_sparse_rdna4.hip"
 #define ZETHUS_ATTN_FLASH_SOURCE "flash_rdna4.hip"
 #define ZETHUS_ATTN_FLASH_L2 0
+// Only the gfx12 source has the kernel for heads of 64; an image built from the gfx11 pair has no such entry point (the plugin answers it as
+// unsupported, see ZETHUS_HIP_FLASH_NARROW in native/backends/hip/CMakeLists.txt).
+#define ZETHUS_ATTN_FLASH_NARROW 1
 #elif defined(__GFX11__)
 #define ZETHUS_ATTN_VEDA_SOURCE "veda_sparse_rdna3.hip"
 #define ZETHUS_ATTN_FLASH_SOURCE "flash_rdna3.hip"
@@ -97,7 +103,15 @@ namespace zethus::attn::flash_source {
 #define amdgpu_waves_per_eu(...)
 #define v_transpose_kernel zethus_flash_v_transpose_body
 #define fa_fwd_kernel zethus_flash_fwd_body
+#if defined(ZETHUS_ATTN_FLASH_NARROW)
+#define v_transpose_kernel_d64 zethus_flash_v_transpose_d64_body
+#define fa_fwd_kernel_d64 zethus_flash_fwd_d64_body
+#endif
 #include ZETHUS_ATTN_FLASH_SOURCE
+#if defined(ZETHUS_ATTN_FLASH_NARROW)
+#undef fa_fwd_kernel_d64
+#undef v_transpose_kernel_d64
+#endif
 #undef fa_fwd_kernel
 #undef v_transpose_kernel
 #undef amdgpu_waves_per_eu
@@ -105,6 +119,11 @@ namespace zethus::attn::flash_source {
 
 static_assert(FA_BN == zethus::attn::kFlashBlockN, "zethus_attn_args.h: the flash key block drifted from the kernel");
 static_assert(FA_L2 == ZETHUS_ATTN_FLASH_L2, "the flash kernel's accumulator map must be the one of the architecture this image is built for");
+#if defined(ZETHUS_ATTN_FLASH_NARROW)
+// The shared memory the host asks for is the one the kernels' LDS layouts need, for either head width.
+static_assert(fa_smem_bytes<FA_BN, 128>() == zethus::attn::flash_shared_bytes(), "zethus_attn_args.h: the heads-of-128 flash shared memory drifted from the kernel");
+static_assert(fa_smem_bytes<FA_BN, 64>() == zethus::attn::flash_narrow_shared_bytes(), "zethus_attn_args.h: the heads-of-64 flash shared memory drifted from the kernel");
+#endif
 
 }  // namespace zethus::attn::flash_source
 
@@ -130,3 +149,20 @@ extern "C" __global__ __launch_bounds__(zethus::attn::kThreads, 1) void zethus_f
   zethus::attn::flash_source::zethus_flash_fwd_body<32, ZETHUS_ATTN_FLASH_L2>(Q, K, Vt, O, H, Sq, Sk, Sk_pad, HG, sq_b, sq_m, sq_h, sk_b, sk_m, sk_h, so_b,
                                                            so_m, so_h, c);
 }
+
+#if defined(ZETHUS_ATTN_FLASH_NARROW)
+// Heads of 64 (ABI 1.17): the same two kernels at half the head width, under the same launch bounds. The arguments are the 128-wide kernels' own; the
+// strides are in elements of a 64-wide head.
+extern "C" __global__ __launch_bounds__(zethus::attn::kThreads) void zethus_flash_v_transpose_d64_bf16(
+    const uint16_t* __restrict__ V, uint16_t* __restrict__ Vt, int H, int Sk, int Sk_pad, int64_t sv_b, int64_t sv_m, int64_t sv_h) {
+  zethus::attn::flash_source::zethus_flash_v_transpose_d64_body<ZETHUS_ATTN_FLASH_L2>(V, Vt, H, Sk, Sk_pad, sv_b, sv_m, sv_h);
+}
+
+extern "C" __global__ __launch_bounds__(zethus::attn::kThreads, 1) void zethus_flash_fwd_d64_bf16(
+    const uint16_t* __restrict__ Q, const uint16_t* __restrict__ K, const uint16_t* __restrict__ Vt, uint16_t* __restrict__ O, int H,
+    int Sq, int Sk, int Sk_pad, int HG, int64_t sq_b, int64_t sq_m, int64_t sq_h, int64_t sk_b, int64_t sk_m, int64_t sk_h, int64_t so_b,
+    int64_t so_m, int64_t so_h, float c) {
+  zethus::attn::flash_source::zethus_flash_fwd_d64_body<32, ZETHUS_ATTN_FLASH_L2>(Q, K, Vt, O, H, Sq, Sk, Sk_pad, HG, sq_b, sq_m, sq_h, sk_b, sk_m, sk_h,
+                                                                                  so_b, so_m, so_h, c);
+}
+#endif

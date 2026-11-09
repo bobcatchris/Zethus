@@ -29,6 +29,16 @@ namespace {
 using backend::AttnGeometry;
 using backend::AttnTensors;
 
+// Heads of 64 for the dense forward (ABI 1.17). Only an image built from flash_rdna4.hip has the kernel (zethus_attn_entry.hip defines
+// ZETHUS_ATTN_FLASH_NARROW for gfx12 alone), and the operation check has no device to ask which image a context will load, so the plugin
+// advertises the width only when every attention image it embeds is a gfx12 one (native/backends/hip/CMakeLists.txt defines ZETHUS_HIP_FLASH_NARROW
+// then). A plugin that also embeds the gfx11 image answers heads of 64 as unsupported, as it always did.
+#if defined(ZETHUS_HIP_FLASH_NARROW)
+constexpr bool kFlashNarrowBuilt = true;
+#else
+constexpr bool kFlashNarrowBuilt = false;
+#endif
+
 // Every argument the kernels take is passed by value; the launch API wants the address of each.
 template <class... Args>
 Status enqueue(HipContext& ctx, hipFunction_t function, const attn::LaunchPlan& plan, Args... args) {
@@ -52,8 +62,8 @@ Status kernel_ranges(const AttnGeometry& g) {
   return {};
 }
 
-Status check_call(const AttnGeometry& g, const AttnTensors& t, const void* vt_scratch) {
-  if (Status checked = backend::attn_geometry_check(g); !checked.ok()) return checked;
+Status check_call(const AttnGeometry& g, const AttnTensors& t, const void* vt_scratch, bool flash) {
+  if (Status checked = backend::attn_geometry_check(g, flash && kFlashNarrowBuilt); !checked.ok()) return checked;
   if (Status ranges = kernel_ranges(g); !ranges.ok()) return ranges;
   if (t.q == nullptr || t.k == nullptr || t.v == nullptr || t.out == nullptr) {
     return make_error(Errc::InvalidArgument, "attention: a tensor pointer is null");
@@ -89,7 +99,7 @@ class HipAttentionOpRunner final : public backend::OpRunner {
   static std::string describe(const backend::OpProblem& p) { return backend::describe_op(p); }
 
   // The number of buffers the operation takes, and the rules the kernels add to the ABI's (bf16 tensors, int32 tables,
-  // heads of 128, a geometry the launches can address).
+  // heads of 128 (the dense forward also heads of 64, where the plugin has the kernel), a geometry the launches can address).
   static zethus::Result<std::size_t> plan(const backend::OpProblem& p) {
     if (!backend::op_is_attention(p.kind)) {
       return make_error(Errc::Unsupported, strf("%s is not an attention operation", describe(p).c_str()));
@@ -102,13 +112,14 @@ class HipAttentionOpRunner final : public backend::OpRunner {
       return make_error(Errc::Unsupported, strf("VEDA_SPARSE_ATTN reads I32 selection tables; %s is not one of them (%s)",
                                                 dtype_name(p.aux_dtype), describe(p).c_str()));
     }
-    if (p.head_dim != backend::kAttnHeadDim) {
+    const bool narrow_flash = kFlashNarrowBuilt && p.kind == backend::OpKind::FlashAttn && p.head_dim == backend::kAttnFlashNarrowHeadDim;
+    if (p.head_dim != backend::kAttnHeadDim && !narrow_flash) {
       return make_error(Errc::Unsupported, strf("the HIP attention kernels are written for heads of %lld; head_dim %lld is not (%s)",
                                                 static_cast<long long>(backend::kAttnHeadDim), static_cast<long long>(p.head_dim),
                                                 describe(p).c_str()));
     }
     const AttnGeometry geometry = backend::attn_geometry_of(p);
-    if (Status checked = backend::attn_geometry_check(geometry); !checked.ok()) return std::move(checked).take_error();
+    if (Status checked = backend::attn_geometry_check(geometry, narrow_flash); !checked.ok()) return std::move(checked).take_error();
     if (Status ranges = kernel_ranges(geometry); !ranges.ok()) return std::move(ranges).take_error();
     return p.kind == backend::OpKind::FlashAttn ? std::size_t{5} : std::size_t{8};
   }
@@ -140,7 +151,7 @@ class HipOpRunnerWithAttention final : public backend::OpRunner {
 }  // namespace
 
 Status HipAttnRunner::veda_sparse(HipContext& ctx, const AttnGeometry& g, const AttnTensors& t, void* vt_scratch) {
-  if (Status checked = check_call(g, t, vt_scratch); !checked.ok()) return checked;
+  if (Status checked = check_call(g, t, vt_scratch, false); !checked.ok()) return checked;
   if (g.batch != 1 || backend::attn_key_rows(g) != g.query_rows) {
     return make_error(Errc::Unsupported, "attention: the Veda forward is self attention over one sequence");
   }
@@ -182,11 +193,13 @@ Status HipAttnRunner::veda_sparse(HipContext& ctx, const AttnGeometry& g, const 
 }
 
 Status HipAttnRunner::flash(HipContext& ctx, const AttnGeometry& g, const AttnTensors& t, void* vt_scratch) {
-  if (Status checked = check_call(g, t, vt_scratch); !checked.ok()) return checked;
+  if (Status checked = check_call(g, t, vt_scratch, true); !checked.ok()) return checked;
 
-  auto transpose = ctx.kernel(attn_device_images(), "zethus_flash_v_transpose_bf16");
+  // Heads of 64 run the same kernels at half the width (flash_rdna4.hip, entry points named _d64); the strides and the scratch are in the width's own elements.
+  const bool narrow = g.head_dim == backend::kAttnFlashNarrowHeadDim;
+  auto transpose = ctx.kernel(attn_device_images(), narrow ? "zethus_flash_v_transpose_d64_bf16" : "zethus_flash_v_transpose_bf16");
   if (!transpose) return std::move(transpose).take_error();
-  auto forward = ctx.kernel(attn_device_images(), "zethus_flash_fwd_bf16");
+  auto forward = ctx.kernel(attn_device_images(), narrow ? "zethus_flash_fwd_d64_bf16" : "zethus_flash_fwd_bf16");
   if (!forward) return std::move(forward).take_error();
 
   const std::int64_t query_rows = g.query_rows;
@@ -197,7 +210,7 @@ Status HipAttnRunner::flash(HipContext& ctx, const AttnGeometry& g, const AttnTe
   const int key_rows_pad = static_cast<int>((key_rows + 63) / 64 * 64);
   const int head_group = static_cast<int>(g.head_group);
   const std::int64_t row_stride = g.slot_stride;
-  const std::int64_t head_stride = backend::kAttnHeadDim;
+  const std::int64_t head_stride = g.head_dim;
   const std::int64_t query_batch_stride = query_rows * row_stride;  // sequence b starts at row b * query_rows
   const std::int64_t key_batch_stride = key_rows * row_stride;
   const float scale = g.scale_log2e;
@@ -212,7 +225,7 @@ Status HipAttnRunner::flash(HipContext& ctx, const AttnGeometry& g, const AttnTe
       !queued.ok()) {
     return queued;
   }
-  return enqueue(ctx, forward.value(), attn::flash_forward_plan(g.query_tiles, g.heads, g.batch), q, k, scratch, out, heads,
+  return enqueue(ctx, forward.value(), attn::flash_forward_plan(g.query_tiles, g.heads, g.batch, g.head_dim), q, k, scratch, out, heads,
                  query_rows_i, key_rows_i, key_rows_pad, head_group, query_batch_stride, row_stride, head_stride, key_batch_stride,
                  row_stride, head_stride, query_batch_stride, row_stride, head_stride, scale);
 }

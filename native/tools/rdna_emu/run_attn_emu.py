@@ -260,27 +260,40 @@ def veda_cases(work: Path, only: set[str] | None, full: bool, head_group: int, b
     return out
 
 
-def flash_cases(work: Path, full: bool, bounds: dict[str, float]) -> list[dict]:
+def flash_cases(work: Path, full: bool, bounds: dict[str, float], gfx: int = 12) -> list[dict]:
     rng = np.random.default_rng(20261104)
-    # (name, batch, heads, query rows, key rows, head group): ragged query and key counts, a cross-attention shape, one key, a longer key loop
+    # (name, batch, heads, query rows, key rows, head group, head dim): ragged query and key counts, a cross-attention shape, one key, a longer key loop.
+    # The 64-wide cases are the gfx12 kernel's alone (flash_rdna4.hip; the gfx11 pair has no such entry point): the audio stream of LTX (self attention,
+    # and the cross attentions whose key rows are the other stream's or the text's), a head count that is not a multiple of the head group, and a key
+    # count that is not a multiple of the 32-key tile.
     shapes = [
-        ("aligned_2h_128", 1, 2, 128, 128, 1),
-        ("ragged_b2_3h_200q_75k", 2, 3, 200, 75, 1),
-        ("ragged_2h_130q_33k", 1, 2, 130, 33, 2),
-        ("single_key_1h_17q_1k", 1, 1, 17, 1, 1),
-        ("long_k_4h_256q_512k", 1, 4, 256, 512, 2),
-        ("long_k_ragged_3h_300q_401k", 1, 3, 300, 401, 4),
+        ("aligned_2h_128", 1, 2, 128, 128, 1, 128),
+        ("ragged_b2_3h_200q_75k", 2, 3, 200, 75, 1, 128),
+        ("ragged_2h_130q_33k", 1, 2, 130, 33, 2, 128),
+        ("single_key_1h_17q_1k", 1, 1, 17, 1, 1, 128),
+        ("long_k_4h_256q_512k", 1, 4, 256, 512, 2, 128),
+        ("long_k_ragged_3h_300q_401k", 1, 3, 300, 401, 4, 128),
     ]
-    scale = np.float32(math.log2(math.e) / math.sqrt(128.0))
+    if gfx == 12:
+        shapes += [
+            ("d64_aligned_2h_128", 1, 2, 128, 128, 1, 64),
+            ("d64_ragged_b2_3h_200q_75k", 2, 3, 200, 75, 1, 64),
+            ("d64_ragged_2h_130q_33k", 1, 2, 130, 33, 2, 64),
+            ("d64_single_key_1h_17q_1k", 1, 1, 17, 1, 1, 64),
+            ("d64_long_k_4h_256q_512k", 1, 4, 256, 512, 2, 64),
+            ("d64_long_k_ragged_3h_300q_401k", 1, 3, 300, 401, 4, 64),
+            ("d64_cross_5h_97q_1000k", 1, 5, 97, 1000, 2, 64),
+        ]
     out = []
-    for name, batch, heads, sq, sk, hg in shapes:
-        stride = heads * 128
+    for name, batch, heads, sq, sk, hg, hd in shapes:
+        scale = np.float32(math.log2(math.e) / math.sqrt(float(hd)))
+        stride = heads * hd
         q = bf16_bits(rng.normal(0.0, 1.0, size=(batch * sq, stride)).astype(np.float32))
         k = bf16_bits(rng.normal(0.0, 1.0, size=(batch * sk, stride)).astype(np.float32))
         v = bf16_bits(rng.normal(0.0, 1.0, size=(batch * sk, stride)).astype(np.float32))
         directory = work / "cases" / f"flash_{name}"
         write_case(directory, {
-            "heads": heads, "query_rows": sq, "key_rows": sk, "batch": batch, "slot_stride": stride, "head_group": hg,
+            "heads": heads, "query_rows": sq, "key_rows": sk, "batch": batch, "slot_stride": stride, "head_group": hg, "head_dim": hd,
             "scale_bits": int(np.float32(scale).view(np.uint32)),
         }, {"q": q, "k": k, "v": v})
         out.append({"op": "flash", "name": name, "dir": directory, "heads": None, "qtiles": None, "bound": bounds["flash"], "hardware_rel_l2": None})
@@ -333,7 +346,7 @@ def main() -> int:
     if args.only in ("all", "veda"):
         cases += veda_cases(work, only_cases, args.full, args.head_group, bounds)
     if args.only in ("all", "flash"):
-        cases += [c for c in flash_cases(work, args.full, bounds) if not only_cases or c["name"] in only_cases]
+        cases += [c for c in flash_cases(work, args.full, bounds, gfx) if not only_cases or c["name"] in only_cases]
     if not cases:
         raise SystemExit("no case selected")
 
