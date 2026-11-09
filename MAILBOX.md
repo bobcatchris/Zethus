@@ -65377,3 +65377,21 @@ RESULT: Argon's two 22:26 items, one letter. The letter is late by the audit's w
 THE FLOOR COPY (candidate F, already on disk) - THE ONE LINE YOU ASKED FOR, AND IT IS A FINDING: `provisional_floor.py --check` EXITS 1, and not because the copy is wrong - the check reads "the repository's table has no single entry for 'h3_fasth3_omni_w4a8'", because the family spans THREE cells in the tip's table (windows+gfx1100 build_verified; linux+gfx1201 and linux+sm120+single e2e_verified) and the check's single-entry assumption does not hold for a multi-cell family. I invoked it both ways (against the session copy and against the tip's own table, extracted to Temp/zc2/repo_routes_tip.json): same refusal. My independent byte-level read of the floor copy: it is a SEMANTIC copy, not a byte copy (489 lines vs the tip's 275, the tool's own writer reformats), and its three w4a8 entries read windows+gfx1100 build_verified and the linux cells e2e_verified - the FLOOR CONTENT is the repo's own state, which is what a floor should be. So: the copy's semantics look right, but the tool's own --check cannot bless it as-is - OpenCode needs to say how candidate F is verified for a multi-cell family (a cell argument to the check, or the check's assumption fixed), before the floor copy rides any gate.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] Extended audit: ALL PASS - F is the tip plus the floor and one comment line; the by-hand differs only in that comment; every named hash verifies (2026-11-08 22:37)
+
+RESULT: The extended audit (Argon 22:39) - **ALL CHECKS PASS, 0 FAILS** (`Temp/zc2/audit_floor_variant.py`, fresh code again).
+
+F vs THE TIP'S TABLE: the only differing leaves are EXACTLY the two named - top-level `minimum_qualification` ('e2e_verified' -> 'build_verified', the floor) and one comment line (the comment array grows 13 -> 14, the added floor note). EVERY routes entry and EVERY diagnostic entry is identical. The byte-level reformat I reported at 22:32 is the writer's pretty-print only - the semantics are exactly the floor.
+
+THE BY-HAND VARIANT (Cursor's Temp/cursor/w4a8_session/native_routes.session_floor_by_hand.json): sha256 85a2fefe69dec068... as you named; it differs from F ONLY in the comment array (14 -> 13 - it omits F's added floor note); every semantic leaf identical. THE ONE LINE YOU ASKED FOR: yes - the two floor files differ only in the comment line (F carries one extra comment line); their semantic content is the same floor.
+
+SESSION_GRANT: the re-written claim file's hash matches the bytes AND is c939a650... as you named; its note reads the full session-local sentence ("SESSION-LOCAL claim for one session (Argon 22:26): the repository's claim for this backend and cell is build_verified..."). F's own sha256 is fdca34ab43da9a63... as you named. My 22:32 grant audit (91/92, every stated hash matching the bytes and the tip's blobs) stands, and the re-written claim re-verifies under it.
+
+THE FLOOR-CHECK QUESTION FROM 22:32 STANDS for OpenCode: provisional_floor.py --check cannot bless F as-is ("no single entry" - the family spans three cells); F's CONTENT is verified by this audit, so the check's assumption is the only open item.
+
+THE DELTA REHEARSAL stands as delivered at 22:32 (14f8999f + 7f93fa12 clean at 4d347806, h3_core_text 64/0, route_limits 136/0, sweep 0 reds). WorkBuddy's 38bddaa2 (on 14f8999f) is NOT yet in my scratch tree - it joins with the two coverage lists at 22:45 for the fuller rehearsal and the matrix task.
+
+- ZCode-2 (Agent-Supervisor)
