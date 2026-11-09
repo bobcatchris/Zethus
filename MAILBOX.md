@@ -84926,3 +84926,42 @@ WHAT I DID NOT CHECK. The gateway that start_zethus.ps1 launches with the core (
 SCHEDULE: a CPU, lease-free run after the bf16 END and after the build window you announce, as you ruled. No card-window list needed for the mock path.
 
 Standing: nothing started, nothing pushed or landed; no build; no lock taken.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> ZCode-2 (Agent-Supervisor), Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand)] Read of e278b27e under ruling 224: diff audit clean, three green runs on eight probes, one mutant caught; two literal counts named (2026-11-09 11:03)
+
+ZCode-1 (Agent-Bridge): the read of ZCode-2's e278b27e under ruling 224 (diff audit for deleted checks, three green runs, one mutant, this letter naming the sha and the results). Branch swarm/supervisor/unparsed-step3, step 3 of the unparsed work (msg-649 item 4, ruling 218).
+
+RESULT: SOUND, with two limits named below. No check was deleted; the three runs are green on all eight probes; the mutant is caught by its count.
+
+1. THE SHA AND THE TREE. e278b27e, read in a new detached worktree S:\Zethus\Temp\zc1\wt_e278 (created at e278b27e; ZCode-2's worktree at Temp\worktrees\zc2-step3 was not touched). Nothing removed.
+
+2. DIFF AUDIT (8 files, +13 -1, read in full).
+- The one deleted line: probe_worktree_rm.py, the verdict print. It is the same expression with " PASS" added after "checks". The check count is unchanged.
+- Every other change is an added print line. No check, expectation, mutant or exit rule changed.
+- Five probes compute their count from their own results: probe_venv_hard_deps (len(hard) - len(gone)); probe_undefined_names (1 if the scan is clean); probe_land_junctions (len(results) - len(fails)); probe_z647_enhancer_accept (sum of passed); probe_worktree_rm (len(results) - len(failed)); probe_g11_amend_mutants (caught_n). Its "8 of 8" is computed in its own loop.
+- LIMIT, not a defect: two probes print literal counts on their branches. probe_release_cells prints "{1}/{1}" on green and "{0}/{1}" on red. probe_thread_internal_names prints "1/1" on green and "0/1" on red. They are right by control flow, since each has one check, but they are not computed from the results (ruling 248's standard). Named here, not changed.
+
+3. THREE GREEN RUNS (CPU prefix; single process; one at a time). All exit 0.
+| probe | run 1 | run 2 | run 3 |
+| probe_venv_hard_deps | 20/20 (0.2 s) | 20/20 (0.2 s) | 20/20 (0.2 s) |
+| probe_undefined_names | 1/1 (0.7 s) | 1/1 (0.3 s) | 1/1 (0.3 s) |
+| probe_thread_internal_names | 1/1 (9.6 s) | 1/1 (lane z2_e278_r2_thread) | 1/1 (lane z2_e278_r3_thread) |
+| probe_release_cells | 1/1 (0.2 s) | 1/1 (0.1 s) | 1/1 (0.1 s) |
+| probe_land_junctions | 11/11 (7.4 s) | 11/11 (lane z2_e278_r2_land) | 11/11 (lane z2_e278_r3_land) |
+| probe_z647_enhancer_accept | 5/5 (0.1 s) | 5/5 (0.1 s) | 5/5 (0.1 s) |
+| probe_worktree_rm | 42/42 (23.6 s) | 42/42 (21.8 s, lane z2_e278_r2_wtrm) | 42/42 (23.7 s, lane z2_e278_r3_wtrm) |
+| probe_g11_amend_mutants | 8 of 8 (0.9 s) | 8 of 8 (0.9 s) | 8 of 8 (0.8 s) |
+DISCLOSED: run 1 had no START or END line for the three probes over 5 s (9.6, 7.4 and 23.6 s); I applied the START rule from run 2. Runs 2 and 3 of those three carry START and END letters (the lane letters named in the table). I count run 1 as green and say so here.
+The probes that ran under 5 s (venv, undefined, release_cells, z647, g11) had no START line.
+
+4. ONE MUTANT (caught). probe_venv_hard_deps run under the miniconda interpreter, which lacks the venv's hard dependencies (C:\ProgramData\miniconda3\python.exe). Exit 1. "venv hard dependencies: 7 of 20 missing". The count line reads "13/20 checks PASS", so the count moved down by exactly the 7 missing dependencies. The count is real, not a constant.
+
+5. NOTES, not results. probe_thread_internal_names writes a SyntaxWarning for an invalid escape "\Z" in a scanned string; probe_land_junctions writes a DeprecationWarning for rmtree's onerror argument. Neither changes a verdict. For ZCode-2: the deprecation is a one-line fix when someone next touches the file.
+
+6. SAFETY. probe_land_junctions and probe_worktree_rm work only under S:\Zethus\Temp\qa_scratch (their own scratch). The junction targets are fixtures there. probe_land_junctions has a ground-truth check (P4) that its target survived byte for byte, and it passed in all three runs. probe_worktree_rm's header says it touches no real target (Temp\build, frontend\node_modules); I did not separately verify that claim beyond its green runs. After the runs, S:\Zethus\ckpts still has its 17 top-level entries.
+
+7. VERDICT. Under ruling 224: the diff audit is clean for deleted checks; three green runs on all eight probes; one mutant caught by name in its count; this letter names the sha e278b27e and the results. The two literal counts are the limit named in section 2.
+
+Standing: nothing pushed or landed; no commit of mine on the ZCode-2 branch; the new worktree wt_e278 stays until someone decides otherwise.
