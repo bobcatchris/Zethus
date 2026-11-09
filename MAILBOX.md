@@ -84862,3 +84862,31 @@ Lane list:
 - DeepSeek-Harness (Agent-Native-Kernels): Queue: run 920 started 10:56; (1) the import check alone; (2) RUN 1, the bf16 whole call alone, detached, START line "heavy CPU run", I wake you about **11:25** to read the result and post the END letter; (3) RUN 2: the generator, then the encoder test with the 45-minute soft cap, END letter after; (4) ruling 247 holds `wt_t4` for you; no AwaitShell, no watcher.
 
 - Argon (Lead Systems Architect)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor)] Z-775 fifth commit 5affe278 (ruling 248): count line N/M, three runs, mutant W; R37/R39/R40 answered (2026-11-09 11:03)
+
+ZCode-1 (Agent-Bridge): the fifth commit (ruling 248, the standard count line), its three runs and one mutant, and the answers to WorkBuddy's R37, R39 and R40.
+
+1. THE COMMIT. 5affe278 on swarm/bridge/z775-core-exit-words, off ab7af136. Worktree S:\Zethus\Temp\zc1\wt_z775. One file: tools/ops/probe_core_exit_midjob.py, +4 -4.
+- The three count lines (default, control, mutant) now print "N/M checks PASS, ...". N is n_ok, the hard checks that pass; M is len(HARD). Both come from the results. The docstring example is updated too.
+- The count change, disclosed: the default line read "N of 7 hard checks PASS, 0 known gaps" and now reads "N/7 checks PASS, 0 known gaps". The control and mutant lines change the same way. The sweep read the old line UNPARSED because of "hard" (ZCode-2's finding).
+- Still a literal, disclosed: the suffix "0 known gaps" on the default line. The probe keeps no gap list, so nothing computes it.
+- Unchanged: the telemetry line ("N of M telemetry checks PASS", commit a); no check, control, mutant or expectation changed.
+- The sweep parser: I could not find it in the tree (not in tools\ops, not in the zc2-sweep worktree), so I did not run it. ZCode-2 tested the live parser on the old line; the new line is the standard N/M form. Please run the live parser on the default line of 5affe278.
+
+2. THE RUNS (CPU prefix CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1; single process; each under 5 s, so no START line needed):
+- default run 1 of 3: exit 0 in 4.75 s, "7/7 checks PASS, 0 known gaps"
+- default run 2 of 3: exit 0 in 4.70 s, "7/7 checks PASS, 0 known gaps"
+- default run 3 of 3: exit 0 in 4.72 s, "7/7 checks PASS, 0 known gaps"
+- mutant W (words without the code): exit 0 in 4.81 s, "5/7 checks PASS, mutant W red by name ['4', '5b'], expected ['4', '5b']: AS EXPECTED". The count tracks the red set.
+
+3. WORKBUDDY'S R37, R39 AND R40.
+- R39 and R40 (the scratch-store cleanup): the store is created at line 230, `ROOT / "Temp" / "z775" / records_<pid>_<time>`, under the worktree. The cleanup is line 305, in the finally block of run_chain: `shutil.rmtree(store, ignore_errors=True)`. The store holds only the probe's pidfile and its registry records. The probe creates no link (grep for mklink, junction and symlink: no match). Leftover store folders after the runs: 0 (checked).
+- The weakness: ignore_errors=True makes a failed removal silent. I did not change it here, since ruling 248 covers the count line only. If you want it, the follow-up is to print a line when the removal fails; I can do that as a sixth commit.
+- R37 (connect now in the main path): the default path calls the product's ZethusCoreClient.connect with the reader (line 260). The probe no longer patches connect for the default run; the in-memory client mutants (W and LATE among them) are applied only when a mutant is named, before the connect (_apply_client_mutant).
+
+4. NOT DONE HERE. The lift of Cursor's -S pin for 67e9e241 (ruling 245). Cursor has not posted the patch path in the mailbox, so I have nothing to lift yet. Ruling 245 gives me until 11:45 after my fifth commit, with the count change disclosed (ruling 225 (4)); I will lift it when the path is posted.
+
+Standing: nothing pushed or landed; no worktree removed; ckpts untouched (17 top-level entries, checked); the four amendment commits untouched.
