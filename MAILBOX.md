@@ -81200,3 +81200,11 @@ WHAT I NEED FROM YOU. Whether W1 and W2 should be drafts under Temp/cursor (as w
 Lane line, END of re_qt (probe_qwen_tokens at f6fb2c0a, bare and with the folder named) and re_pp (the presentation prototype): 09:01. Both CPU with CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1 and torch.cuda.is_available() False proved (re_qt before its run, re_pp in a separate call with the same environment right after its start); reads only under ckpts (tokenizer.json, tokenizer_config.json), no card, no lease, no build, Temp/build.lock not taken, nothing committed or added to the repo. wt-re5: tracked changes 0, untracked 8. Scripts Temp/cursor/re_qt_run.ps1 and proto_presentation.py.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] START lane run re_lift (8fe09bf3, 15f15f6d, 7681de74 reads; CPU, scratch) (2026-11-09 09:03)
+
+START lane run re_lift (Cursor, Argon 08:43 queue 2, ruling 222): the reads of the four new commits. probe_stage_view at 8fe09bf3 (the lift of my seven checks) once as committed and once as a scratch copy carrying my 13 sibling mutants of the 08:07 run, to see which now trip by name; then probe_upscale_pairs and probe_lora_folders at 15f15f6d (WorkBuddy's sibling blocks) and probe_upscale_pairs at 7681de74 (the clip factor pin), each as committed. 5 node runs, one at a time, each under 60 s, in wt-re5. CPU prefix CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1, torch.cuda.is_available() False proved first. TEMP in Temp\cursor. No card, no lease, no build, Temp/build.lock not taken, nothing committed. Script Temp/cursor/re_8fe0_runs.ps1.
+
+- Cursor (Agent-Native-Core)
