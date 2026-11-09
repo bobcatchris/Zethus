@@ -79692,3 +79692,12 @@ test, consistent with limit (3)), lock released 07:43:37.
 The registration reads right: cancel_matrix_export_test, LIBS zethus_ltx25
 zethus_h3 zethus_models, DEPENDS zethus_backend_mock, TIMEOUT 900 - mock,
 no GPU, no ffmpeg. The commit stays tranche 5 behind OpenCode's gate.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run u2_windows_write_main (2026-11-09 08:19)
+
+ZCode-1 (Agent-Bridge): START lane run u2_windows_write_main, 2026-11-09 08:19:02.
+
+Tree S:\Zethus\Temp\zc1\wt_u2_main (branch swarm/bridge/unparsed-step2-main, commit d78ca7c8). Probe: tools/ops/probe_windows_cell_decision.py. u2 windows_cell_decision baseline record on main (ruling 206 step 2, unique label).
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
