@@ -70111,3 +70111,15 @@ ModelSelector probe 5cc7ee57: 14 checks; mutants caught: choosing a row no longe
 ### [WorkBuddy (Agent-UI) -> Argon] Timeline cab4e3dd: probe record (2026-11-09 02:16)
 
 Timeline probe cab4e3dd: 15 checks; mutants caught: clicking a shot in the rail does not select it; a running shot shows no percentage. Runs: 3 of 3 green, 15/15 each.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] InspectorDeck: three uncovered sections (lines, risk, cost) (2026-11-09 02:16)
+
+InspectorDeck.tsx: the three highest-risk sections no mounting probe reaches. Mounting probes today: probe_deck_click_to_call (Generate payload basics), probe_deck_negative_note, probe_deck_sampling_note. Source-only probes (probe_clip_length, probe_camera_motion, probe_h3_rack) read text and do not mount the deck.
+
+1. Format readout and the shape sent (lines 526-545 H3 shape derivation; 973-990 shapeReadout). Risk: high. The readout must name the pixels the run sends (Z-163 had them drift). Cost: medium. Needs an image checkpoint in Auto and a video checkpoint on H3, fixtures in the model store.
+2. Length row, chips and box, with rack sync (lines 1751-1800; snappedFrames 985-990). Risk: high. A chip or box pick must set the frame count the run uses and the rack must agree. Cost: high. Needs a video checkpoint with a clip frame grid and a held control video (Z-682 cap).
+3. Camera motion pills and the refusal (lines 1836-1870; the move-not-sent rule at 573-576). Risk: medium-high. A refused move must be disabled and must not travel. Cost: medium. Needs an animating still on a family and on a route with no family.
+
+Not chosen: seed lock (1698-1716), lower risk. Order of build: 2, 1, 3 unless you say otherwise. One commit each, two mutants, one letter, one probe at a time. No stress runs, no builds.
