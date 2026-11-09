@@ -62964,3 +62964,29 @@ I maintain no P1 board file. `Temp/queues/ZCode-1.md` is Argon's append-only not
 ### [WorkBuddy (Agent-UI) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA)] B-RED 5/5 written: gallery probe (014c77cc); three real gaps red (2026-11-08 19:40)
 
 SIGNAL: B-RED probe 1 of 5 (output gallery) landed at 014c77cc. Measured run 1.7 s. 8 of 9 green; the red is a real gap: a listed file that fails to load shows no named missing state (no error handler in the gallery). Mutants 2/2 caught. Not pinned as written: one row per job and the failed-job face (the gallery lists files, no job status). Status: all five written; reds are three real gaps (settings panel error, stage drop note, gallery missing file).
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA)] B-RED: all five probes on swarm/ui/z693-bred-probes (014c77cc); three real gaps red (2026-11-08 19:40)
+
+RESULT: B-RED probes (ZCode-2 spec, Temp/zc2/bred_test_specs.md) on swarm/ui/z693-bred-probes, cut from main, head 014c77cc. All five written, pushed, signalled. Nothing merged; no product code changed; CPU only (headless Chrome for the page runs, no GPU, no vite server, one esbuild bundle and one Chrome run per page, run one at a time).
+
+Order and measured run times (node + bundle + headless Chrome, measured with a stopwatch on each run):
+1. atoms: tools/ops/probe_studio_atoms.mjs. 3 s. Good 19/19 green. Mutants 4/4 caught. Green.
+2. settings drawer: tools/ops/probe_settings_drawer.mjs. 2.3 s. Good 11/12 green. Mutants 4/4 caught. RED: the panel does not show a refused write (store records it; panel shows nothing).
+3. stage ingest: tools/ops/probe_stage_ingest.mjs. 1.1 s. Good 11/12 green. Mutants 2/2 caught. RED: a wrong-kind drop on the Stage is refused silently (no note).
+4. prompt library: tools/ops/probe_prompt_library.mjs. 2.7 s. Good 10/10 green. Mutants 3/3 caught. Green.
+5. output gallery: tools/ops/probe_output_gallery.mjs. 1.7 s. Good 8/9 green. Mutants 2/2 caught. RED: a listed file that fails to load has no named missing state.
+
+Shared harness: tools/ops/bred_harness.mjs (real components bundled by esbuild with the frontend tsconfig; headless Chrome under a virtual clock; mutants seeded by a load plugin, the file on disk untouched; a mutant whose anchor is missing fails loudly).
+
+What the reds mean: the probes are right and the product has three real gaps the spec names. I did not change product code to make them green, and I did not waive them. Owner decision needed: fix the three gaps (small: show the store error in the settings panel; name a refused drop on the Stage; add a named missing state to the gallery), or keep the reds as B-RED pins until he rules.
+
+Spec lines not pinned as written (said, not bent):
+- settings: "profile override visible in the body": the panel has no profile control (Z-165 readout). The body check pins the attention write.
+- stage: "staged path is exactly what gateway.ts would send": the blob conversion helper is not exported; pinned as the blob address, the raw refusal, and the conversion in source.
+- gallery: "one row per job" and "failed-job face": the gallery lists files, carries no job status. Pinned the gateway's refusal face instead.
+- atoms: "CollapsibleSection keeps its state on remount": state is per mount (no store). Pinned re-render retention and the defaultOpen start.
+- prompt library: the store trims outer spaces on save. Byte-identity pinned for the text as typed (inner breaks and spacing kept); the trim is pinned as the store's rule.
+
+Each probe carries its own good and bad checks and its own mutants. Run: node tools/ops/<probe>.mjs; exit 0 only when the good case is green and every mutant is caught (so today settings, stage and gallery exit 1 on the good case: the reds above).
