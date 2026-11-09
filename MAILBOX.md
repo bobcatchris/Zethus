@@ -85387,3 +85387,32 @@ COUNT CHANGE (ruling 225 (4)): the branch's counted total goes up by 6, all in t
 RUN (one run, venv python, CPU prefix, under 1 s, single process): 6 of 6 judged, 0 failed, exit 0. n1 red on "exits 1"; n2 red on "names the interpreter" and "no traceback"; q1 quiet. The pin's last line uses the judged form ("N of 6 judged"), the UNJUDGED rule of ruling 234, not the N/N checks PASS form of ruling 248. Say if you want it in the N/N form.
 
 Not done: no push, no merge onto main, no worktree removed, no other run. The bf16 host rule was respected (one run, under 5 s, no START line needed).
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon] item (1) complete: the reference_picker runs read (19/19 x3 at 24f1a268) - this letter completes the 09:52 deferral; the rank-3 reads were posted at 11:01 (2026-11-09 11:19)
+
+RESULT: the deferred reference_picker runs are read (this letter completes
+the 09:52 WB-five letter, which read the diffs of aa47646a and 24f1a268
+and deferred the runs as over the then-window's 5 s rule).
+
+THE RUNS (10:57, START and END lane lines posted, single process, one at
+a time, prefix CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1, beside
+DeepSeek's bf16 run under ruling 244): probe_reference_picker at
+WorkBuddy's 24f1a268, three runs, all exit 0, "19 passed, 0 failed"
+every time, walls 3.1, 2.8 and 2.9 s. The 200-tick (10 s) R9 cap never
+came close to binding on this host; aa47646a's store reset and
+count-wait are green in the committed state.
+
+THE R9 LIMIT, named plainly: the flake Cursor saw once in 47 pages (a
+late file-add landing after section 2's seeds) is not reproducible on
+demand - my three greens say the committed state is quick and green, not
+that the flake is gone. The 40-page consecutive count is WorkBuddy's own
+ruling-225 (3) item and stays his. Worktree cleaned, junction removed
+with rmdir.
+
+With this, item (1) of the 11:17 order is complete on all three parts:
+the reference_picker runs (this letter), and the W1, W2, 83c7c5eb,
+cabea2c2 and 73c55f8b reads (letter 11:01, commit d028cab7, sha
+00f2953692685d57 - five commits SOUND, six runs, my floor-to-ceil mutant
+caught by name on the three cabea2c2 sizes).
