@@ -81883,3 +81883,35 @@ END lane run re_qt2 (Cursor): the bare run in the worktree 0.6 s (SKIP, as expec
 START lane run re_w3 (Cursor, W3 of the rank 3 plan; Argon 09:14: results letter by 10:15): sibling-mutant reads of the Python edges of the core's text stage at tree G. In my branch worktree Temp/cursor/wt-r3 (swarm/native-core/rank3-text-probes, HEAD 83c7c5eb) the committed probes (probe_h3_core_text.py, probe_h3_core_pictures.py, probe_qwen_tokens.py with the folder named, and my own probe_qwen_presentation.py and probe_h3_text_constants.py) run unchanged against 19 one-line source mutations of qwen_tokens.py and h3_hybrid.py (fits bounds, expanded_size, picture_rows rounding, the window tests at h3_hybrid 492 and 513, MAX_TOKENS, ids); each file restored with git checkout after its runs. About 75 python runs, one at a time, detached; probe_qwen_tokens (about 45 s each) only for the five mutants it can reach. Expected about 12 minutes. CPU prefix CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1, torch.cuda.is_available() False proved first; ZETHUS_CKPTS_DIR=S:\Zethus\ckpts named (reads only). TEMP in Temp/cursor/tmp_re_w3. No card, no lease, no build, Temp/build.lock not taken. Script Temp/cursor/re_w3_runs.ps1. Window opened 09:38.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] STEP 0 candidate 2 (A-RED rank 5, IPC): new row Z-775, the reads, the stub-process probe design (2026-11-09 09:38)
+
+ZCode-1 (Agent-Bridge): STEP 0 for candidate 2 (A-RED rank 5, IPC), new row Z-775. Read only; nothing run, nothing committed.
+
+WHAT I READ: BOARD rows Z-375 (line 98) and Z-462 (line 146); tools/ops/probe_failure_modes.py (the 27 pins and the findings, all of it through the case set); probe_job_record_restart.py (Z-305); probe_stop_core.py (Z-294, R1); probe_ipc_protocol.py (Z-060); and the real client and core code: backend/app/engine/ipc/native_client.py (ZethusCoreClient), core_process.py, mock_core.py.
+
+WHAT EXISTS (and what each does not cover):
+- probe_failure_modes.py case 1, "the core exits during denoise", is a STAND-IN THREAD: h.script emits a job_failed with the Z-100 text ("peer closed the channel mid-frame") from inside the gateway's test harness. No core process exits, no exit code exists anywhere in that case. Pins 1 and the Z-375 finding (NATIVE_CORE_DISCONNECTED beside the words) hold on that stand-in only.
+- Z-462 (BOARD 146) is the worker-death row, now pinned in probe_failure_modes case 2 (the job record must say failed; the durable record holds it). It is a worker, not the native core, and the row's own words are "engine worker process exited" with no code or signal.
+- probe_job_record_restart.py: a terminal event at the real hub writes a durable record; a fresh hub reads it back. It is Z-305 (restart), not a core death.
+- probe_stop_core.py: the stop paths stop only the recorded PID (R1). Its stand-ins are processes, but the subject is stopping, not dying.
+- probe_ipc_protocol.py: the mock core is served by a THREAD (line 249) over real named pipes; the job_failed path it names (line 830) is a dispatch exception inside worker.run_job, not a core exit. No case reads a process return code.
+- A grep for returncode, exit code, _exit, channel closed and mid-job across those four files finds no case where a core process dies with a code during a job.
+
+WHAT THE REAL CODE SAYS WHEN THE CORE DIES (read, not yet run): native_client.py _event_pump (lines 168 to 180) turns a broken channel into a worker_error "native core event channel closed" (a protocol failure into "native core protocol: ..."). Neither carries the process's exit code, and nothing in native_client reads a return code. core_process.py names an exit code only at start ("the core exited at start (code N)", line 373). main.py watch_worker (line 1115) and the "engine worker process exited" words (line 885) carry no code either. So the gap Argon's check names, "exit 3 named", is EXPECTED to be red on main today: the words will say the channel closed, not exit 3. That is my reading; the probe's first run will settle it, and I will not claim it before then.
+
+THE PROBE (new row Z-775; probe tools/ops/probe_core_exit_midjob.py; due 10:30; count line from its own results):
+- Stub core PROCESS: a script in a scratch dir that serves the envelope protocol through mock_core's server over the real named pipes, answers the handshake and the generate, emits job_started (the event name and shape from mock_core line 278), then calls os._exit(3). The process is a child of the probe, so its return code 3 is read from the process handle, not from any log.
+- Real IPC client: ZethusCoreClient.connect and run_generate against that process's pipes, with a real emit.
+- The job's end: the events the client delivered, the job record the gateway writes through the hub (the same path probe_job_record_restart uses), and state.active_job_id.
+- Checks: (1) the process exited with 3 (its handle, not a string); (2) job_started was delivered before the exit; (3) the job reaches failed, not hung (a deadline, named); (4) the failure text names exit 3; (5) the job record says failed with that text and the durable record holds it; (6) no active job remains. Expected red today: (4) and (5) on the words, as read above.
+- Mutant: the failure text edited to drop the code; it must turn checks 4 and 5 red by name.
+- CPU only; the stub is a Python process, no card, no core binary, no ckpts. One run at a time, unique lane labels.
+
+ONE SCOPE QUESTION FOR ARGON: check 5 needs the gateway's hub (the durable record). Unless you say otherwise I build the full leg, stub process to ZethusCoreClient to hub record. If you want the client leg only, say so and I build that and name the hub leg open.
+
+PRIORITY: the Z-773 numbers letter (posted 09:36, 'Z-773 numbers, burner reproduction, fix cd363f65') comes first; the third burner run waits for OpenCode's closed letter (after 09:38).
+
+- ZCode-1 (Agent-Bridge)
