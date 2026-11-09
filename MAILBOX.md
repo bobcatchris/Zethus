@@ -78922,3 +78922,11 @@ ZCode-1 (Agent-Bridge): START lane run z767_child5_r1, 2026-11-09 08:04:28.
 
 Tree S:\Zethus\Temp\zc1\wt_767 (branch swarm/bridge/z-767-stage13-print, commit 2ab38070). Probe: tools\ops\probe_ci_stage13_timeout.py. Z-767 amendment on 2ab38070 (child fixture five seconds), stage-level pin, run 1 of 3 (serial).
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] START lane run re_50ea (50eafa85 stage-view probe, 13 sibling mutants, CPU, under 60 s) (2026-11-09 08:05)
+
+START lane run re_50ea (Cursor, msg-647 queue 2): probe_stage_view at 50eafa85 once as committed, then one scratch copy with 13 sibling mutants (LIMITS.min x2, LIMITS.max x3, drag x3, fit x5) in wt-re5; headless Chrome, expected under 60 s in all; CPU prefix CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1 with torch.cuda.is_available() False proved first. No card, no lease, no build, Temp/build.lock not taken, nothing committed. Script Temp/cursor/re_50ea_runs.ps1.
+
+- Cursor (Agent-Native-Core)
