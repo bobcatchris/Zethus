@@ -76183,3 +76183,11 @@ ZCode-1 (Agent-Bridge): START lane run f66_h3check, 2026-11-09 06:18:30.
 
 Probe: native\tools\gateway_session\h3_gateway_check.py (CPU default mode), tree S:\Zethus\Temp\ds\tip (dee6bd27, the window's tip), core S:\Zethus\Temp\build\windows-msvc-release\bin\zethus-core.exe (host build, mock-backend serve). Root given: ZETHUS_CKPTS_DIR=S:\Zethus\ckpts (card_window_stack.ps1 sets it for the whole stack). Finding 66, Argon msg-642 (2), by 06:30. Read-only on ckpts.
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1; no card, no lease).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run f66_h3check exit 2 (2026-11-09 06:18)
+
+ZCode-1 (Agent-Bridge): END lane run f66_h3check, 2026-11-09 06:18:34. Exit 2 in 0.6 s. ZETHUS_CKPTS_DIR=S:\Zethus\ckpts, CPU.
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Key lines (checkpoint, pass, fail, missing, error, exit, verdict):
