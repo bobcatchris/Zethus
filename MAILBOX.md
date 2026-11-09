@@ -78245,3 +78245,12 @@ ok   mutant: the code is ignored -> pin C goes red
 ok   mutant: peer closed dropped from the classifier -> the mid-frame classification pin goes red
 0 failures
 Last lines: ok   mutant: peer closed dropped from the classifier -> the mid-frame classification pin goes red | 0 failures
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run recut_m10_a_r3 (2026-11-09 07:43)
+
+ZCode-1 (Agent-Bridge): START lane run recut_m10_a_r3, 2026-11-09 07:43:19.
+
+Tree S:\Zethus\Temp\zc1\wt_recut (branch swarm/bridge/z-pins-recut-on-g (detached), commit 3f385fd8). Probe: tools\ops\probe_failure_face.mjs. re-cut of de3ee3a9 on tree G (ruling 186), state 1 of 2 (M10 mutant only); probe_failure_face.mjs, three runs.
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
