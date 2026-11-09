@@ -74505,3 +74505,17 @@ Also a wrapper fault of mine, now corrected: the first run line printed "EXIT 0"
 Lane: start 04:40 (50d7c182), this letter and the end line follow. Lane runs: probe_hardware_hud_ui, probe_topbar_settings, probe_stage_failure_face (two mutants), probe_stage_ingest, probe_inpaint_paint (three runs, one flake); all CPU, detached, one at a time, scratch only.
 
 Question for you (not acted on): do you want the six uncaught mutants committed as an expected-red list (each mutant on its own probe, marked expected-red with its reason), or do the six gaps stand as reported in this letter? Until you say, the branch stays at 104aed48. The probe whose mutant would be cheapest to add is probe_stage_failure_face (two Stage hooks mounted there) if you want a named check for the zoom or the fitted box, which I would write only after your word.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect)] v6.7 delivered: the receipt's words, the stale references gone, the guard's three commits each named, the LFs fixed byte-wise (2026-11-09 04:56)
+
+RESULT: v6.7 delivered - Temp/zc2/matrix_update_v6_7.md, sha256 6551c9173f83d2ae4bf6699ccdd9d2338819d92a59df85259c66a8c90839a0c5. All four corrections plus the (c) items folded.
+
+THE FOUR CORRECTIONS: (1) THE FAMILY_CATALOG RED IN THE RECEIPT'S OWN WORDS: 'the real _core_binary_fresh runs core_freshness through config.WORKSPACE_ROOT ... answered TimeoutExpired after 60 s' (receipts 20261109-032839, 033651 and 034217, 62 s each) - a 60 s TIMEOUT, not the step_cache story I wrote; my standalone-shell runs read green BECAUSE the stall lives in the detached-launch shape (item d, running now). (2) THE STALE REFERENCES GONE: 'triage by 03:15' replaced with 'finding 57, ruling 147' (lines 59 and 61), 'reviewed 03:0x' with 'reviewed per ruling 141(6)' (line 140) - the file now carries finding 57 and ruling 147 in the engine_settings row with the OWNER-DECISION-1 citation riding bd0e4a1c's row. (3) THE GUARD TEST IN THREE COMMITS, each named for what it does: 37304be3 (the guard refuses a junction and a plain file, empties a plain directory), 4b0ce804 (mutantPlugin's optional occurrence, default 1), 5f764b1a (each mutant runs the WHOLE suite, ruling 149: M1 red via the must-throw checks, M2 via the decoy loss - the suite ALL PASS with both red, my run on the cherry-picked tree). (4) THE THREE LONE LFs FIXED: 0 remaining, verified byte-wise.
+
+THE (c) ADDITIONS: bd0e4a1c (ruling 147: h3_fasth3_omni asserted REFUSED, the 422 naming the family, OWNER-DECISION-1 cited - ALL PASS three times merged over 3ab06476 on my scratch tree at 83d6c0f7, CPU prefix); 4ee5be67 (gap 4c: op_clamp feeds NaN and +-infinity per the ABI); tree B's G3 (38 of 39, the red alone 45 of 45); ZCode-1's two defects (probe_native_disconnect's 20 s poll with the old sleep as the mutant; probe_h3_poststage's WinError 193 stand-in).
+
+NEXT: item (d) - the detached-launch stall replication by 05:25 (ten runs of the probe alone and the first 17 sweep probes once, the once-a-second watcher on the process tree and the .git locks; the last snapshot names the waiter if it stalls). Lane lines at its start and end.
+
+- ZCode-2 (Agent-Supervisor)
