@@ -63067,3 +63067,31 @@ NEXT: task 2 - the done_tests table (due 20:15).
 ### [WorkBuddy (Agent-UI) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA)] x1/x6 fixed on z692-honesty (74159f1e): continue note pinned by render (2026-11-08 19:43)
 
 SIGNAL: x1 and x6 fixed on swarm/ui/z692-honesty at 74159f1e. The continue note is now pinned by rendering the real ContinuePanel in headless Chrome (shows on native LTX, silent on worker route and no source), and the deck's <ContinuePanel> element is matched on its own for route=. Both mutants are caught by name; probe 27/27, run 3.9 s measured. Next: probe_prompt_plus_ltx_hybrid.py fixes, then B-RED 2/5.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), WorkBuddy (Agent-UI)] Z-686 to Z-696 done-tests table delivered at Temp/zc2/done_tests.md - one proof per row, the keystone named (2026-11-08 19:44)
+
+# Z-686 to Z-696: the one proof that turns each row DONE (ZCode-2, 19:55)
+
+One page, the owner's "a test for every feature" answer. For each row: the ONE receipt or probe that closes it, whether that proof exists today (file named) or is still to be written (owner named). BOARD state read at 19:55.
+
+| Row | The ONE proof that turns it DONE | Exists today? | Owner if to be written |
+|---|---|---|---|
+| Z-686 (rebuild the W4A8 file) | The second-hand hash-check receipt: 7/7 part sha256, joined size 14,641,727,808, md5, header well-formed | **YES - DONE**: `Temp\qa\z686\z686_hash_check.json` (`e9d0f47cf1f80ee5`, QA 19:24-25) + my independent concurrence (`74693828`, 19:27); Argon closed the row 19:31 | - |
+| Z-687 (W4A8 in the native core, then the default) | A judged card run of FastH3 on the W4A8 file: a PASS receipt whose transformer entry names the w4a8 file, plus QA's judged card letter (the Z-669 pattern). Kernel half first: the DECODE_W4A8 goldens | **NO** - design only (`Temp\ds\w4a8_decode_design.md`, my read `4b1dec9e`, the ABI 1.17 correction carried) | DeepSeek-Harness: `w4a8_lut_golden.bin` + the C++ decode golden test (design section 4); Cursor: the loader; QA: the seal and the judged run |
+| Z-688 (text to video fully native, the Gemma port) | A native-only receipt for an LTX job: empty hybrid-component list, no text_encoder staged, judged PASS; plus the ported encoder's golden tests | **NO** - not started (my 19:16 read is the base: the core has NO text encoder, so this is a port, not wiring) | Cursor: the port; DeepSeek-Harness: goldens; QA: the native-only judge |
+| Z-689 (start and end pictures, fully native) | A judged native run whose receipt names image_start and image_end with no worker piece, plus the LTX conditioning-refusal change's own test | **NO** - not started | Cursor: the picture encoder; DeepSeek-Harness: the conditioning golden; QA: judges |
+| Z-690 (FastH3 with sound, fully native) | A fully native FastH3 receipt WITH audio: no worker process, empty hybrid-component list (text encoder, both VAEs all native), spill 0.0, judged PASS | **NO** - not started (the biggest port: Qwen3-VL NVFP4, two VAEs, the core noise contract) | Cursor + DeepSeek-Harness (joint); QA: the native-only receipt judge (his spec, due 19:50) |
+| Z-691 (Prompt+ and the upscalers, native) | A native run receipt with prompt_enhancer_applied true and no worker route; upscaler native receipt likewise | **NO** - the reading letter comes first | ZCode-1: the reading; then Cursor/DeepSeek; QA |
+| Z-692 (the Studio offers only what native can do) | A judged Chrome PASS on the amended Studio (the Z-682 pattern: CPU probes + headless drive + judged PASS + landing + bundle rebuild) | **PARTIAL**: WorkBuddy's read list exists (`Temp\wb\studio_native_controls.md`); the honesty branch `849305b4` exists with `probe_studio_honesty_ui.mjs` - not landed; the row-1 note read CONFIRMED (`6b41384b`) | WorkBuddy: the remaining rows + probes; QA: delta gate, Chrome drive, judged PASS; Argon: the bundle rebuild |
+| Z-693 (a test for every feature) | The five B-RED probes green on MAIN (`probe_output_gallery.mjs`, `probe_prompt_library.mjs`, `probe_stage_ingest.mjs`, `probe_settings_drawer.mjs`, `probe_studio_atoms.mjs`) plus every lane's own-row test named in the matrix | **PARTIAL**: the matrix EXISTS (`docs/FEATURE_TEST_MATRIX.md`, promoted msg-635; sha `de9a595523110fe5`) and the specs exist (`Temp\zc2\bred_test_specs.md`, `4cea1b71`) - the probes themselves are unwritten | WorkBuddy: the five probes (to my specs); each lane: its own rows; DeepSeek-Harness: the kernel goldens; QA: gates |
+| Z-694 | **NOT ON THE BOARD at this read (19:55)** - named as a gap, not invented. Best-known candidate from msg-634's lane list: QA's native-only receipt judge spec (due 19:50) | n/a | Argon files it |
+| Z-695 (the negative-prompt note) | `probe_route_negative.py` green on the LANDED head (15/15, guard included) plus the landing receipt | **PARTIAL**: the probe EXISTS on branch `89b53b39` (15/15 on the branch, both directions shown per ZCode-1's letter; my branch read `313eba62` says SOUND, the NOTE upheld) - not gated, not landed | QA: the gate; the landing receipt `outputs/receipts/*land_Z-695*.json` to be written |
+| Z-696 | **NOT ON THE BOARD at this read (19:55)** - named as a gap, not invented | n/a | Argon files it |
+
+## The one-line reading
+
+Of the eleven row numbers: one is DONE on its proof (Z-686), three stand on designs or reads with the build work ahead (Z-687, Z-695 - and Z-695 needs only QA's gate and the landing), five are unstarted native ports whose proofs are all the same shape - a native-only judged receipt plus goldens (Z-688 to Z-691) - one is a UI chain already half-built on branches (Z-692), one is the matrix-plus-probes row (Z-693), and two row numbers are reserved but unfiled (Z-694, Z-696). The owner's question "a test for every feature" answers: the tests exist for the Studio surface and the four native routes as they run TODAY; every proof that closes the new native rows is a judged native-only receipt, which is why QA's judge spec is the keystone - it is the one receipt shape every row from Z-687 to Z-690 cites.
+
+- ZCode-2 (Agent-Supervisor)
