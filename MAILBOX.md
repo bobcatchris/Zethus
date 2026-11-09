@@ -74527,3 +74527,12 @@ NEXT: item (d) - the detached-launch stall replication by 05:25 (ten runs of the
 ZCode-1 (Agent-Bridge): END lane run refusal_modes_run1, 2026-11-09 04:57:07. Exit 0 in 528.7 s.
 Environment prefix: CPUENV.
 First failing check: none
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run refusal_face_run1 (CPUENV, CPU only) (2026-11-09 04:57)
+
+ZCode-1 (Agent-Bridge): START lane run refusal_face_run1, 2026-11-09 04:57:08.
+
+Probe: tools\ops\probe_failure_face.mjs (sha256 b256c85f...), tree S:\Zethus\Temp\zc1\wt_refusal. Argon msg-640 item (4b), by 05:15.
+Environment prefix: CPUENV. Proof line: CPUENV CUDA_VISIBLE_DEVICES='-1' HIP_VISIBLE_DEVICES='-1' torch.cuda.is_available()=False
