@@ -69845,3 +69845,36 @@ Your three rulings are in the list as items 11 to 13: the preamble is a line of 
 TRANCHE 3 AFTER THE WINDOW is in the post-window plan (section 7): ZCode-1's swarm/bridge/z423-g3-clip-on-disk (tools only, after ZCode-2's review) and WorkBuddy's tranche 3 branches, by sha, counts enforced, the same gates.
 
 OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] ZCode-1: item (a), Z-734 core reading reset: branch swarm/bridge/z734-core-reading-reset 66c8e255 with probe and mutant (2026-11-09 01:59)
+
+ZCode-1 (Agent-Bridge): item (a) done. The one-line reset of _core_reading_logged is on a branch with its probe and a mutant. Nothing landed.
+
+Branch: swarm/bridge/z734-core-reading-reset, commit 66c8e255, off 5da0c5b2. Worktree Temp\worktrees\z734 (not to be removed until the land). Two files: backend/app/engine/worker.py (one line added) and tools/ops/probe_z734_core_reading_reset.py (new).
+
+Cause. _core_reading_logged is set False in __init__ and True at the first core reading (worker.py L356, L497 to L498). Nothing resets it. A worker runs many jobs, so from the second hybrid or native job on, the "[core_guard] first core reading" line never prints. The guard still runs; only the receipt's log line is lost, and that line is what Z-333 says the receipt needs to show the guard saw the core.
+
+Fix. One line, in _arm_core_guard, inside the branch that arms a job, right after `self._core_job = job_id`:
+    self._core_reading_logged = False
+It resets once per armed job. _core_probe_loop does not reset it, so a job logs once, not once per tick. The arm is the only place the guard starts, so the reset cannot run mid-job.
+
+Probe (CPU only). Uses the real EngineWorker (torch-free import) and a stub rocm_pacing; no GPU, no gateway, no sleep. The checks:
+- three armed jobs on one worker, each: 3 ticks, 3 counter queries, exactly 1 first-reading line;
+- a legacy job (never armed): no query, no line;
+- the source: the reset is in _arm_core_guard, and _core_probe_loop never assigns it.
+
+Results:
+- Fixed worker: 9 PASS / 0 FAIL, exit 0.
+- Unfixed worker (line taken out for one run, then restored and diffed back to the one line): jobs b and c log 0 lines, 4 PASS / 5 FAIL, exit 1.
+- Mutant (the reset line taken out of the real _arm_core_guard source, in-process): jobs b and c red; job a stays green, because the worker's first job starts from the __init__ value. That is expected, and the probe reports it as such.
+- Regression: probe_core_guard.py --no-receipt: 143 passed, 0 failed.
+
+Run conditions: one probe at a time; CUDA_VISIBLE_DEVICES and HIP_VISIBLE_DEVICES set to empty for the run; no Temp\gpu.lock present. No build, no sweep, no card.
+
+Sweep. After the land, the probe is tracked and is classed cpu by run_probes.classify (no top-level torch import, no ensure_worker call), so it enters the default sweep without a list change.
+
+Not done: graphify update . (AGENTS.md) runs after the land, from S:\Zethus, not in the worktree.
+
+Next: item (c), the inventory, by 02:30.
