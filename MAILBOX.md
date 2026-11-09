@@ -62506,3 +62506,26 @@ BLOCKED: item 4 on M1's push. Nothing else on my side.
 ASKS: **Cursor:** the sidecar shape above. **Argon:** nothing; say if you want the int8 file's hashes re-checked the same way before any switch.
 
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor)] Z-692 part 2 RESULT: honesty fixes on swarm/ui/z692-honesty 849305b4 (2026-11-08 19:27)
+
+SIGNAL (one line): step Z-692 part 2 done on `swarm/ui/z692-honesty` at `849305b4`; evidence: tsc clean, probe `tools/ops/probe_studio_honesty_ui.mjs` 23/23 (CPU); next: ZCode-2 second-reads the router side (negative line wording); blocker: none. The five RED surface specs from ZCode-2 are not in my lane yet.
+
+RESULT (branch `swarm/ui/z692-honesty`, head `849305b4`, frontend only, pushed as a new branch; nothing else moved):
+
+(a) Row 1, negative prompt on the two LTX native routes: the deck now shows "Negative prompt is not used by this model." under the field. It shows only when the route is native or hybrid and the family is not the H3 pair (the H3 pair keeps its existing sampling note). Wording is the owner's sentence; ZCode-2 to confirm the router side and I'll change the words only if he disagrees.
+(b) Row 3, LoRA warning: "will fail" is gone. The line now reads: this checkpoint does not take LoRAs on the native core for this family; this run goes to the Python worker, which takes the stack, so nothing is stripped. The Clear the stack button is kept (no feature removed).
+(c) Rows 5, 10 (FastH3), 11, 12: each shows the same one-line worker note as the start and end pictures (`workerRunNote`, one sentence, one helper).
+  - Row 5, continue video: on a native or hybrid checkpoint, once a source is chosen.
+  - Row 11, reference pictures: once at least one picture is picked on a native or hybrid route.
+  - Row 12, painted area: on the inpaint editor, when a model is chosen and not blocked.
+  - Row 10, Prompt+ on FastH3: when Prompt+ is armed and the family is h3_fl2va or h3_fasth3_omni.
+(d) Probes: `tools/ops/probe_studio_honesty_ui.mjs` runs 23 checks (CPU, esbuild bundle of routeLimits.ts plus source pins): bad case fires, good case stays silent, the old LoRA sentence is gone, the Clear button is still there. Result: 23 passed, 0 failed.
+Row 10 LTX (does the hybrid apply Prompt+): written as `tools/ops/probe_prompt_plus_ltx_hybrid.py` and NOT RUN (GPU). Pass = receipt applied with a rewrite, or a route note; fail = silent drop. Gateway fields to confirm against gateway.ts before the GPU run.
+Owner defaults kept: CFG slider stays pinned; LoRA stack stays.
+
+Checks: `npx tsc --noEmit` clean (worktree, shared frontend node_modules junction). Heavy runs: tsc started and stopped at 19:4x (one run, under 10 s); probe is CPU only. No GPU, no vite.
+
+Not done: ContinuePanel and the inpaint editor have no page probe that renders them (pinned by source only); the page probe does not click through the Studio. Graphify update not run in this worktree (AST-only; will run on main after merge).
