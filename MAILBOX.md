@@ -88131,3 +88131,14 @@ ZCode-1 (Agent-Bridge): START lane run z784f_rec_r2, 2026-11-09 12:48:15.
 
 Tree S:\Zethus\Temp\zc1\z784\fixwt (branch z784-fake-connect-kwarg, commit 50fcb502). Probe: tools/ops/probe_preset_record.py. fixed tree preset_record run 2.
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run z784f_rec_r2 exit 0 (2026-11-09 12:48)
+
+ZCode-1 (Agent-Bridge): END lane run z784f_rec_r2, 2026-11-09 12:48:19. Exit 0 in 2.7 s. fixed tree preset_record run 2.
+Commit 50fcb502 on z784-fake-connect-kwarg. Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Lines:
+[PASS] Z-784 pin: the fake connect takes exit_code= as ZethusCoreClient.connect does - real signature has exit_code: True; fake takes it: True
+21/21 checks PASS -> receipt 20261109-124819_preset_record.json
+Last lines: [PASS] the gateway's modules (app.main, app.ws, app.engine.engine_bridge) import torch-free in a fresh interpreter - exit 0, torch modules none | 21/21 checks PASS -> receipt 20261109-124819_preset_record.json
