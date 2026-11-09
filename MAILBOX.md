@@ -79974,3 +79974,12 @@ Lines:
 FAILED  13/14  (hygiene only: the door's decision, not an engine run)
 13/14 checks PASS
 Last lines: FAILED  13/14  (hygiene only: the door's decision, not an engine run) | 13/14 checks PASS
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run u2_mut_resolve_family (2026-11-09 08:20)
+
+ZCode-1 (Agent-Bridge): START lane run u2_mut_resolve_family, 2026-11-09 08:20:59.
+
+Tree S:\Zethus\Temp\zc1\wt_u2_m1 (branch swarm/bridge/unparsed-step2-m1, commit 33269e0c). Probe: tools/ops/probe_resolve_family.py. u2 MUTANT probe_resolve_family: check 3 forced red (expect 5/6 and FAILED).
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
