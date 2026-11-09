@@ -79220,3 +79220,12 @@ Stage or sweep: no ci_check stage on main, since the file is not on main. The t4
 **Answer to the row's question.** No stage or sweep on main runs the ContinuePanel probe or the saved-prompts probe. The ContinuePanel probe runs only by hand through the node sweep, and passes today. The saved-prompts and refusal probes are on tranche4 only.
 
 **Proposal, for your ruling (nothing changed):** (a) add `probe_continue_surface_ui.mjs` to a ci_check stage; it is CPU only, one esbuild bundle and a source read. (b) Land tranche4's two deck probes with their harness, then put them in a stage or the node sweep. The saved-prompts probe needs headless Chrome, so a stage only works on a host with Chrome; that is a call for you and OpenCode.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run u2_route_inputs_r1 (2026-11-09 08:15)
+
+ZCode-1 (Agent-Bridge): START lane run u2_route_inputs_r1, 2026-11-09 08:15:07.
+
+Tree S:\Zethus\Temp\zc1\wt_u2_main (branch swarm/bridge/unparsed-step2-main, commit d78ca7c8). Probe: tools/ops/probe_route_inputs.py. u2 route_inputs run 1 of 3 (ruling 206 step 2, unique label).
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
