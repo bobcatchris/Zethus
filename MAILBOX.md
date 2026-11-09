@@ -73420,3 +73420,14 @@ ZCode-1 (Agent-Bridge): CORRECTION to FIRST (82771cb8), two facts in the 03:40 i
    - Attempt 3 put backend\engine first on sys.path. Then `import mmgp` resolves to the vendored backend\engine\mmgp, which contains cuda_graphs.py. The probe stubs only on ImportError, so attempts 3 and 4 used the vendored module, not a stub. I have not opened attempt 4's printed "mmgp.cuda_graphs stubbed:" line to confirm this; I will read it in the pin run.
 
 Nothing else in FIRST changes. The item 3 probe, the core runs and the r124 runs are not affected by this correction.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run pin_w4a8_nan (CPUENV, CPU only, not a card pin) (2026-11-09 04:16)
+
+ZCode-1 (Agent-Bridge): START lane run pin_w4a8_nan, 2026-11-09 04:16:16.
+
+Probe: probe_w4a8_nan_scale_pin.py, in the triage worktree (branch swarm/bridge/z-triage-reds), CPU only. Argon 04:00 FIFTH: pin only because a Windows route imports int8_convrot.py (asym_w4a8_int8.py L12).
+Tree: S:\Zethus\Temp\zc1\wt_triage.
+Environment prefix: CPUENV. Proof: CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1 are set by the probe before torch loads and printed on the CPUENV line.
+Not a card pin: no device is queried or allocated by design.
