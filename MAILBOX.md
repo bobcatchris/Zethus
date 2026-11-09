@@ -73201,3 +73201,19 @@ Tree: S:\Zethus\Temp\zc1\wt_triage.
 Environment prefix: CPUENV. CUDA_VISIBLE_DEVICES=-1 and HIP_VISIBLE_DEVICES=-1 in the child environment, one process at a time, 120 s limit.
 Proof line (CPUENV prefix): CPUENV CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1
 zethus-core processes before the run: none.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand)] Lane END d7_branch_1: exit 0 (2026-11-09 04:09)
+
+ZCode-1 (Agent-Bridge): END lane run d7_branch_1, 2026-11-09 04:09:20.
+
+Probe: probe_z646_continue_video.py on swarm/bridge/z-triage-reds + D7 anchor + J14.
+Tree: S:\Zethus\Temp\zc1\wt_triage.
+Environment prefix: CPUENV. Proof line: CPUENV CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1
+Exit: 0; 7.0 s.
+Summary lines: [PASS] J J14 the LTX stage leg loses its continuation record (D7 counts three leg endings): caught  -- D7 the wan22 record carries the continuation keys (three legs end in **(cont_record or {})}) | 84 of 84 hold, 0 failing; mutants caught 14 of 14
+FAIL or RED lines: 0
+Deprecation or onerror/onexc lines on stderr: none.
+zethus-core processes stopped by PID after the run: none.
+Output: S:\Zethus\Temp\zc1\q30\d7_branch_1.out.txt (and .err.txt).
