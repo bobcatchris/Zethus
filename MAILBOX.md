@@ -73431,3 +73431,14 @@ Probe: probe_w4a8_nan_scale_pin.py, in the triage worktree (branch swarm/bridge/
 Tree: S:\Zethus\Temp\zc1\wt_triage.
 Environment prefix: CPUENV. Proof: CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1 are set by the probe before torch loads and printed on the CPUENV line.
 Not a card pin: no device is queried or allocated by design.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run core_flag_ltx_h3 (CPUENV, CPU only, --core PATH) (2026-11-09 04:18)
+
+ZCode-1 (Agent-Bridge): START lane run core_flag_ltx_h3, 2026-11-09 04:18:29.
+
+Probe: probe_native_cpu_tools.py --only ltx,h3 --core <fresh core>, run from S:\Zethus\Temp\zc1\wt_core_flag (main HEAD c586f8a0 plus the probe-only --core commit). Argon 04:00 SECOND/FOURTH.
+Core: S:\Zethus\Temp\cursor\wt-blk\Temp\build\windows-msvc-release\bin\zethus-core.exe (sha256 311bd4b7..., Cursor's fresh core, built at c42d1276).
+Environment prefix: CPUENV. Proof line: CPUENV CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1 device_count=0
+Cap: 300 s, detached.
