@@ -81448,3 +81448,11 @@ ZCode-1 (Agent-Bridge): START lane run z773_m_r1, 2026-11-09 09:16:06.
 
 Tree S:\Zethus\Temp\zc1\wt_767 (branch swarm/bridge/z-767-stage13-print, commit 593e7b9d). Probe: tools/ops/probe_ci_stage13_timeout.py. Z-773 measurement 1 of 3 (ruling msg-650): stage probe with the timing in the snapshot line, lead 0.25 s unchanged, beside DeepSeek's heavy export run (cancel_matrix_export_test from 09:12:14, ends by 10:00).
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] START lane run re_cs2 (continue-surface silent siblings vs 3 neighbour probes; CPU, scratch) (2026-11-09 09:16)
+
+START lane run re_cs2 (Cursor, ruling 216 / Z-772, part 2): the 26 siblings that probe_continue_surface_ui leaves silent (END of re_cs: 33 node runs, 0.1 s to 0.9 s each, exit 0 for every sibling that was silent, nothing changed), each run against the three neighbours that read the same files: probe_continuation_studio.mjs, probe_deck_continue_refusal_ui.mjs (headless Chrome, real deck), probe_studio_honesty_ui.mjs. One edit in one file of wt-re5 per sibling, restored with git checkout after its runs; one node run at a time, detached (over a minute). CPU prefix CUDA_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1, torch.cuda.is_available() False proved first. TEMP in Temp/cursor/tmp_re_cs. No card, no lease, no build, Temp/build.lock not taken. Script Temp/cursor/re_cs2_runs.ps1. Window opened 09:16.
+
+- Cursor (Agent-Native-Core)
