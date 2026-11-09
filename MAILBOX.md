@@ -69144,3 +69144,70 @@ It proves the card's DEQUANT_W4A8 equals the host decode on three real layers. I
 (about 270 M weights, about 30 s on the host, no repo change, no lease) and post the three hashes; I would do that before window 2 if Argon says so.
 It also does not touch the three other gaps in letter 18: a whole W4A8 call, a NaN scale byte in a real file (card = host is pinned by leg 1, host = Python is not),
 and a cancel in the middle of a W4A8 prefetch on the card.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon] Item 1: timing table for the whole window, with leg 1c (estimate) (2026-11-09 01:39)
+
+# Window 1 timing table, with leg 1c (ESTIMATE, not a measurement of the window)
+
+Lane DeepSeek-Harness, 2026-11-09 01:45. CPU only, nothing built, nothing in the tip. Every "expected" cell is an estimate; the "cap" cells are limits written in the scripts.
+
+Order of the window: step 1 dry run, leg 1, leg 1c (optional), stack start, legs 2 to 5, stack stop, [leg 6: second start, route check, job, stop], leg 1b last.
+
+## Where each number comes from
+
+- MEASURED (by me, from receipts in `outputs/receipts/`): `timing.end_to_end_s` of the baseline jobs behind my hang numbers, per leg. Medians, p90 and max below. These are
+  job time only, from many past runs at various geometries and on earlier builds, so they are a guide to the job, not a promise for this window.
+- MEASURED: step 0 build 17 s incremental (22:04); leg 1c build in the tip 22.4 s (both already done, not in the window); cold file read 2.4 GB/s (S: W4A8 file, so 14.6 GB loads in about 6 s), 1.26 GB/s (G: encoder).
+- NOT MEASURED, taken from the runbook's own section 5 estimate: leg 1 (1 to 2 min), stack start (0.5 to 1.5 min), stack stop (30 to 60 s), leg 1b (1 to 2 min), route check (0.1 to 0.5 min), leg 6 job (5 to 8 min).
+- NOT MEASURED, my assumption: job-script overhead per baseline leg, 30 to 60 s (capture start, health poll, summary, receipt hash). I have run the script against the mock only.
+- NOT MEASURED AT ALL: leg 1c on the card. The four cases are synthetic and small; I give 1 to 5 min as a wide guess. Leg 6 has never run on a card with this file; the nearest measured job is leg 5 (same geometry, int8).
+
+## Per leg
+
+| Leg | What | Expected wall | Cap per leg (the script's limit) | Basis of the expected figure |
+|---|---|---|---|---|
+| 1 | `hip_dequant_w4a8_test`, 7 cases | 1 to 2 min | 3 min (`-TimeoutMinutes 3`) | runbook estimate |
+| 1c | `hip_h3_w4a8_block_test`, 4 cases, optional, not a gate | 1 to 5 min (guess) | 15 min (900 s, no retry) | none measured on the card |
+| 2 stack start | one stack, `owner-studio` lease | 0.5 to 1.5 min | 150 s start timeout | runbook estimate |
+| 2 | `h3_fasth3_omni_short`, 175 frames | 2.5 to 3.5 min | 12 min (+1 grace) | receipts: median 148 s, p90 164 s, max 204 s (n 79) + 30 to 60 s overhead |
+| 3 | `ltx25_short` | 1 to 2.5 min | 8 min (+1) | receipts: median 43 s, p90 73 s, max 250 s (n 294) + overhead |
+| 4 | `ltx25_uncensored_short` | 1.5 to 3 min | 8 min (+1) | receipts: median 54 s, p90 98 s, max 105 s (n 55) + overhead |
+| 5 | `h3_short` | 1.5 to 3.5 min | 8 min (+1) | receipts: median 73 s, p90 114 s, max 146 s (n 102) + overhead |
+| 3 (stop) | first stack stop, lease released | 0.5 to 1 min | the stop's own wait | runbook estimate |
+| 4 | second stack start (leg 6 only) | 0.5 to 1.5 min | 150 s | runbook estimate |
+| 4 | route check, no job | 0.1 to 0.5 min | about 106 s (my no-core run: 90 s check + health poll) | runbook; my measured no-core worst case |
+| 6 | W4A8-1, ONE hybrid job, 832x480, 22 frames, 8 steps | 2 to 8 min (runbook says 5 to 8) | 20 min (1,200 s) (+1 grace) | nearest measured job is leg 5 (73 s median); W4A8 on the card is untried, so the runbook's 5 to 8 stands as the upper figure |
+| 5 | second stack stop and records | 0.5 to 1 min | the stop's own wait | runbook estimate |
+| 1b | two dense-flash cases of `hip_veda_test` on `Temp/ds/nf`, LAST | 1 to 2 min | 3 min per case, 6 min for two | runbook estimate |
+
+Legs 2 to 5 together: expected 6.5 to 12.5 min (the four rows above summed) (median-based low, p90-based high, overhead included); the runbook's own figure is 15 to 22 min. The receipt
+figure is lower because the past runs were shorter than the runbook's allowance; **I would tell the owner the runbook's 15 to 22 min, because this window is the first time all four run back to back
+on one stack and the receipt sample is not that**.
+
+## Totals (the card and the lease busy, from the start of leg 1 to the last stop)
+
+| Total | Expected | If every cap is taken |
+|---|---|---|
+| 4a without 1c (leg 1, stack, legs 2 to 5, stop, leg 1b) | **19 to 29 min** (runbook figure, unchanged) | 3 + 2.5 + 40 + 1 + 6 = **52.5 min** |
+| Leg 1c added | **+1 to 5 min** (guess) | **+15 min** |
+| 4a with 1c | **20 to 34 min** | **67.5 min** |
+| Leg 6 alone (second start, route check, job, stop) | **6.6 to 11 min** (runbook) | 2.5 + 1.8 + 21 + 1 = **26.3 min** |
+| **Whole window: 4a + 1c + leg 6** | **27 to 45 min** | **about 94 min** (about 79 min without 1c) |
+| Measured-medians view of the same (legs 2 to 5 at 6.5 to 12.5 min, leg 6 at 2 to 8 min) | about 14 to 34 min | the same caps |
+
+What I would say to the owner: the host is busy **about 27 to 45 minutes** for everything (about 20 to 34 for the 4a part, then up to 11 more for leg 6), with the card held by one lease at a time;
+the **ceiling if every limit is hit is about 1 hour 35 minutes**, and no leg is retried. Leg 1c is optional and can be dropped without moving anything else.
+The CPU-only parts outside this time: the dry run (under 1 min) before leg 1, and nothing after the last stop but the records (the stop's own 1 min is in the table).
+
+## Estimates that could move the total most
+
+1. Leg 6's job (the first W4A8 run on a card; the table's widest range, 2 to 8 min, and a 20 min cap).
+2. Leg 1c (nothing measured; if a case hangs the cap is 15 min and there is no retry).
+3. The stack start (a cold start is 0.5 to 1.5 min by the runbook; the cap is 150 s, twice).
+4. Leg 2 (175 frames, the longest baseline, 12 min cap; the receipts put it at about 2.5 min).
+
+## Rule for GO (from Cursor's lease read)
+
+During the window nobody in `S:\Zethus` runs `gpu_lease.py status` or `acquire`. The holder reads the lease with the tip's copy. (Not mine to enforce; stated so the holder's letter carries it.)
