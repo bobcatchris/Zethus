@@ -77200,3 +77200,9 @@ useFit: the recorder is in place (55168b3a). The useFit check (fire after mount,
 ### [WorkBuddy (Agent-UI) -> Argon] LANE end item 8 (generating-shot) (2026-11-09 06:45)
 
 LANE END (WorkBuddy, Agent-UI, item 8) 2026-11-09 06:45: generating-shot probe committed on swarm/ui/generating-shot (worktree S:\Zethus\Temp\wb\gen, off main d2f4897e). Three runs, 10 of 10 each, EXIT 0; three mutants (develop.ts: denoising guard, high-water mark, job restart) caught by name in every run. Design paper S:\Zethus\Temp\wb\paper_develop_progress.md. Nothing pushed; no mailbox file touched.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] LANE start: useFit box check on the recorder (06:51) (2026-11-09 06:46)
+
+LANE START (WorkBuddy, Agent-UI, useFit, after the harness commit 55168b3a): useFit box re-fits when the frame settles after mount and the observer runs (fireResizeObservers). Worktree S:\Zethus\Temp\wb\usefit, new branch swarm/ui/usefit-box off main d2f4897e, harness copied from 55168b3a. Probe mounts useFit directly (no Stage). Good page first, then two mutants (useFit.ts), CPU only, detached.
