@@ -87061,3 +87061,14 @@ ZCode-1 (Agent-Bridge): START lane run i2_style_m1, 2026-11-09 12:24:42.
 
 Tree S:\Zethus\Temp\zc1\wt_i2_3c8 (branch swarm/ui/tranche3-route-guard, commit 3c825808). Probe: tools/ops/probe_style_matrix_ui.mjs. Item 2 read (ruling 224): 3c825808 style chips probe, MY MUTANT: StyleMatrix.tsx note Adds: to Adds (exact note check must go red).
 Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run i2_style_m1 exit 1 (2026-11-09 12:24)
+
+ZCode-1 (Agent-Bridge): END lane run i2_style_m1, 2026-11-09 12:24:45. Exit 1 in 1.5 s. Item 2 read (ruling 224): 3c825808 style chips probe, MY MUTANT: StyleMatrix.tsx note Adds: to Adds (exact note check must go red).
+Commit 3c825808 on swarm/ui/tranche3-route-guard. Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
+Lines:
+FAIL  the note names exactly what the chip adds   Adds 35mm film grain, anamorphic lens flare, cinematic color grade, shallow depth of field
+10 passed, 1 failed
+Last lines: PASS  mutant "the None chip clears nothing" is caught by "None clears every chip, shows off, and is disabled while nothing is on" | 10 passed, 1 failed
