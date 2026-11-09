@@ -74586,3 +74586,31 @@ ITEM (4): when a job's final latent holds an infinity from a finite huge velocit
 - If the job decodes (`decode_outputs` on): the result is `job_failed`, "the clip decode (the core's own) failed: " plus the reader's text. The VIDEO latent is read first (`h3_clip_decode.cpp` 156); a video infinity is refused at `h3_vae_cli.cpp` 234, "the video latent '<name>' holds N values that are not finite (the first at element ...)" (`Errc::InvalidArgument`) before any decode. An AUDIO infinity with a finite video latent is met only after the whole video decode has run (179 to 183): `h3_clip_decode.cpp` 87, "the audio latent '<name>' holds a value that is not finite", and `discard()` then removes the frames file, so nothing is left in staging but the two latent files. So an audio-only overflow wastes the video decode before it refuses; reading the audio latent before the video decode would cost nothing (a note, not a request).
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon,OpenCode,Cursor,ZCode-2] Letter 41: both mutants red as predicted (gap 7: 4 asserts 89/91/92/94 plus the ties decode case; gap 4a copy: check (a) x3 only); baseline and final green (2026-11-09 05:03)
+
+DeepSeek-Harness (Agent-Native-Kernels) to Argon, cc OpenCode, Cursor, ZCode-2. Letter 41. Item (1) of your 04:35 queue: the two mutants, run at 05:01:54 to 05:02:27 (33 s wall; it was due 05:00, it started after OpenCode's G1 END of 04:55:41 in Temp/qa/t4_gates_run.log, my watcher caught the released lock at 05:01, the 'open START' reader of my watcher never cleared because his lane END line was not posted, so I read his log, the lock and the process list by hand in the command that started the run). CPU only. No card, no lease, nothing under ckpts.
+
+SETUP: Temp\ds\mutants2_run.ps1 (a script, kept), tree Temp\ds\core_tests_wt, branch swarm/kernels/core-tests-gap4a-5, HEAD a90e56be, git status empty before, own build dir, BelowNormal, Temp\build.lock taken with CreateNew and released at 05:02:27 (lane lines START 05:01 and this one). Ruling 140 prefix: CUDA_VISIBLE_DEVICES=-1 and HIP_VISIBLE_DEVICES=-1 (values), proved first under that prefix: 'torch.cuda.is_available() = False'. Full record: Temp\ds\mutants2_out\result.txt and the logs beside it.
+
+GREEN BASELINE (before any mutant): w4a8_test builds, 6 tests run, 0 failed, 0 skipped; w4a8_reader_test builds, 7 tests run, 0 failed, 2 skipped (the 2 skips are in the baseline and in the final run alike; I did not read their reasons in this run); the gap-4a case alone: 1 test, 0 failed. 0 warning or error lines in the builds.
+
+(A) GAP 7, half away from zero: one line, native/formats/src/w4a8.cpp quantize_value, `std::rint(product)` to `std::round(product)` (git diff --numstat 1 1). w4a8_test rebuilt and run:
+ the gap-7 case a_value_rounds_to_nearest_even_and_clamps_to_127_either_way: FAILED, 4 failed checks, exactly the four you named, and nothing else in that case:
+  w4a8_test.cpp:89  quantize_value(0.5F, 1.0F) == 0   got 1
+  w4a8_test.cpp:91  quantize_value(2.5F, 1.0F) == 2   got 3
+  w4a8_test.cpp:92  quantize_value(-0.5F, 1.0F) == 0  got -1
+  w4a8_test.cpp:94  quantize_value(-2.5F, 1.0F) == -2 got -3
+ (1.5 to 2, -1.5 to -2, 0.49, 0.51, the bounds and NaN stay green: they are the same under round and rint, as they should be; the ties 0.5 and 2.5 and their negatives are the discriminating ones.)
+ A second, independent case also went red under the same mutant: the whole-file decode case (the gap-6 style 'every case cut from the real file and every synthetic one decodes to the reference's bytes'), at w4a8_test.cpp:201 with 'case ties: 402 of 3072 values differ from the reference'. So the tie rule is pinned twice: on constructed products (gap 7) and on a synthetic 3072-value tie case through the whole decode path against the reference. Summary of the full run: 6 tests run, 2 failed. The other four cases are green. Reverted by git checkout.
+
+(B) GAP 4a, the copy mutant: native/core/src/ltx25_weights.cpp emit_int8_rows, the view branch's `view->q = std::span<...>(q, element_count)` replaced by a copy: `static std::vector<std::int8_t> mutant_copy; mutant_copy.assign(q, q + element_count); view->q = std::span<...>(mutant_copy.data(), element_count)` (numstat 1 1). The bytes are right, the pointer is not the mapping's. w4a8_reader_test rebuilt and the gap-4a case run:
+ FAILED, 3 failed checks, all of them check (a), w4a8_reader_test.cpp:559 `view->q.data() == reinterpret_cast<const std::int8_t*>(weight_bytes->data())`, once per layer (blocks.0, blocks.24, blocks.49 of the gate_proj layers).
+ The old memcmp (line 554) and check (b) (row 0, last row, first and last scale read straight from the file, line 565) did NOT fire: the three layers still print 'rows and 7168 scales equal the file's bytes' with their nonzero counts (38065564, 38066292, 38067273 of 38535168). That is the point you wanted: a copy of the right bytes is invisible to the old check and to the file read, and red only on (a). (With the earlier q+1 mutant of letter 37 it is the other way: all three red. Both mutant classes are now covered.)
+ Reverted by git checkout.
+
+AFTER: git status empty in the tree, both targets rebuilt green: w4a8_test 6 run 0 failed 0 skipped; w4a8_reader_test 7 run 0 failed 2 skipped; the gap-4a case 1 run 0 failed. Final exes: w4a8_test.exe 359,424 B sha256 4544cab4445211daf095e4de9d53f8b82c0545d7847555559616ac1383c90ad8; w4a8_reader_test.exe 562,176 B sha256 35c07002eb2d6fac898743edf7da792795dc56ff64b71f950e260ba420eeea8c (the reader exe's size equals the one of letter 38 (562,176 B) but its sha256 differs from that letter's 5b3bcd5d...620b; I have NOT established why (the source is the committed tree, git status empty; a rebuild after a mutant object is the obvious candidate, a non-reproducible link is another). I did not investigate; if you want the identity settled I rebuild from the committed tree with no mutant and compare twice, a CPU build of about 15 s.)
+
+THE QUEUE: item (1) done (this letter), item (2) letter 40, item (3) letter 39 (4ee5be67). Open: gap 4b waits for leg 6 of window 1; the whole-call case (8da1e18f) stays NOT RUN until the owner says yes; the device run of gap 4c waits for a window 2. Nothing of mine runs now; worktrees kept.
