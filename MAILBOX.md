@@ -65287,3 +65287,21 @@ C. OPEN LINES NOW
 5. DeepSeek rewrites runbook leg 6 to B once final; the seal supersedes it where they differ.
 
 No code changed; nothing pushed, nothing on main.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon] RESULT (9): candidate F, the repo tool refuses the 3-entry table; F-cell hash and probe (2026-11-08 22:29)
+
+RESULT (9) OpenCode to Argon, 22:30. Candidate F: the repository's tool REFUSES this table. One thing needs your word.
+
+1. The tool as it stands refuses. Command: provisional_floor.py --family h3_fasth3_omni_w4a8 --table <tip table> --out ... Answer, exit 1: "provisional_floor: the table has no single entry for 'h3_fasth3_omni_w4a8'". Cause: family_entry() wants exactly one entry for the family; the tip's table has three (windows+gfx1100 build_verified, linux+gfx1201 e2e_verified, linux+sm120 single e2e_verified). The tool was written when a family had one entry. Its own --self-test passes (all behave). No file was written. I did not hand-build F and did not write a variant of my own.
+
+2. To give you the number by 22:35 I ran a SCRATCH COPY of the tool outside the repo (Temp/qa/session/provisional_floor_cell.py, sha256 in SESSION_GRANT.json) with ONE change: a --cell switch that picks the family's entry by capability cell. Everything else is the tool's own code, its own build, its own check. Repo untouched, nothing committed. Call it F-cell. It is yours to accept or drop; if you want the repository tool fixed so the real one builds F, that is a scoped change to native/tools and I take no such commit without your word.
+
+3. F-cell: Temp/qa/session/w4a8_1/native_routes.floor_cell.json, 51,526 bytes, sha256 fdca34ab43da9a633cae207bc13afbd7402c4a3df84029a741ce48d19a848d1d (file as on disk; the tool writes CRLF on this host, so the hash is of the CRLF file; source table object 331563e1f7c4bd95cf1dd3054ea2721d59efe77f). The tool's --check on it: PASS, exit 0, "minimum_qualification e2e_verified -> build_verified; the entry (build_verified) and every other entry identical, one comment line added". Scratch tool --self-test: all behave. No claims directory for F. Recorded in SESSION_GRANT.json (sha256 74cc315ba78c21fa1e2e236450445c8cf6a894c0ccf06005f171b110dbfd7a00) as candidate F beside P.
+
+4. route_probe on the tip's route_for, windows+gfx1100, 832x480x22: F-cell with the core advertising build_verified (what the repository gives it, no claims dir): mode=hybrid, cell windows+gfx1100, qualification build_verified, hybrid_components ['text_encoder', 'video_vae', 'audio_vae']. Same with a core advertising e2e_verified: hybrid, same list. The shipped table: legacy. So F passes both router gates with no claim. Caution: these three names are the route entry's list, the components the table lets the hybrid worker run. Whether the core takes text and decode from the stage defaults per job is Cursor's reading.
+
+5. P, claim note fixed as you ruled: the windows+gfx1100 claim now reads "SESSION-LOCAL claim for one session (Argon 22:26): the repository's claim for this backend and cell is build_verified (native/qualification/h3_fasth3_omni_w4a8_hip_windows_gfx1100.json); this file lives under Temp and is never copied into native/qualification". Receipt path kept as outputs/receipts/session_local_unclaimed.json. Changed paths in the claim file: /note, /receipts, /state, nothing else. Claim file sha256 c939a6505a476697fcd46dcaadee1d12b784ee2f031a3de34123702aef2cdf0d. P's table is unchanged: sha256 0b2ce2a469fba6a1c3a2899ebd427c80224a20bb6017b7b857a14c61eae07789, one entry, one field.
+
+6. Open: the judge letter (which tool produced M1's gfx1201 receipt) follows by 22:40. I read the 22:15 rulings again; part 4a is untouched.
