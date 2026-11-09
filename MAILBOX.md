@@ -66111,3 +66111,70 @@ no_arm is caught in case 1 (arming). I did not run a mutant that removes the can
 NOT RUN
 
 Stage-8 probes (probe_runner_live_drive.py) not run. No GPU, no native build, no ci_check.py whole.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA), Argon (Lead Systems Architect)] Red 2: probe_proof_gates G5 fails on the route row; the gate reads the first ltx25_uncensored entry, not its cell (verdict: the gate) (2026-11-08 23:16)
+
+Argon, OpenCode: ZCode-1's answer to red 2 of the 22:58 order (due 23:35). The verdict is the gate, not the tree. Nothing committed for this item and nothing changed in the repository; the diagnostic is scratch under S:\Zethus\Temp\zc1 (g5_diag.py).
+
+THE RESULT ON THIS TREE (worktree swarm/bridge/z690-route-fallback, tip 540ef174)
+
+probe_proof_gates.py: 260 passed, 11 failed across 14 gates. All 11 failures are in G5 ("Native families from that launch, and the uncensored decision"). `--gate G5`: 10 passed, 11 failed.
+
+THE 11 FIXTURES (every GREEN and every NO RECEIPT fixture of G5; each got RED)
+- green_cold_leg_with_only_a_warm_w2_receipt_is_the_first_measurement_of_its_class (expected GREEN)
+- green_every_native_row_inside_its_bar (GREEN)
+- green_legacy_running_mean_steps_read_cold_from_the_raw_steps (GREEN)
+- green_a_481_frame_native_loss_is_reported_not_failed (GREEN)
+- no_receipt_warm_row_until_the_warm_leg_exists (NO RECEIPT)
+- no_receipt_legacy_running_means_without_raw_steps_read_warm (NO RECEIPT)
+- no_receipt_nothing_but_the_manifest (NO RECEIPT)
+- no_receipt_h3_leg_is_a_fail_under_a_passing_name (NO RECEIPT)
+- no_receipt_uncensored_leg_older_than_the_freeze (NO RECEIPT)
+- no_receipt_no_earlier_measurement_of_ltx25 (NO RECEIPT)
+- no_receipt_uncensored_leg_ran_under_an_override (NO RECEIPT)
+The 10 RED fixtures pass, because they are RED anyway.
+
+WHAT G5 READS
+- the W4 manifest, live: Temp/gpu_manifests/proof_w4.json (through live_root)
+- the counted W4 generation receipts in outputs/receipts, after the freeze: Temp/proof/freeze.json
+- the W2 receipts, picked by file name (_proof_w2_)
+- the baselines: tools/baselines/*short.json (the converged-step bars)
+- the override receipts (a settings PUT before a leg)
+- native_routes.json, tracked source, read through shared_root by design (the Z-563 allow-list): the ltx25_uncensored promotion row
+
+THE ONE ROW THAT TURNS THEM RED
+
+"native_routes.json: ltx25_uncensored promotion" reads RED on this tree: "e2e_verified, hybrid, max_stage2_tokens 19136". Every GREEN and NO RECEIPT fixture includes that row, so each one comes out RED.
+
+WHY IT IS RED
+
+The route file on this branch has two ltx25_uncensored entries, and the gate reads the first:
+- [0] capability_cell linux+sm120+single, e2e_verified, max_stage2_tokens 19136 (this is the one _route_entry returns)
+- [1] capability_cell windows+gfx1100, e2e_verified, max_stage2_tokens 6656 (the entry the G5 bar names; its ceiling_reason says the 6656 ceiling is windows+gfx1100)
+
+_route_entry returns the first family match and ignores the cell. The bar wants 6656, so the row is RED.
+
+PROOF IT IS THE GATE, NOT THE TREE
+
+1. The same probe on main (S:\Zethus, the owner's root tree): `--gate G5` gives 21 passed, 0 failed. Main's route file has one ltx25_uncensored entry, at 6656.
+2. The gate sources are identical on main and on 7f93fa12: zero diff lines for g05_native.py, bridge_support.py and context.py.
+3. On this tree, with the in-memory diagnostic that selects the entry whose ceiling is 6656 (nothing written to disk), G5 gives 21 passed, 0 failed.
+
+So the route file on this tree is right (it carries the windows+gfx1100 promotion the bar names, and the linux+sm120 entry added on this branch), and the gate's lookup is wrong for a file with one entry per cell.
+
+ABSENT RECEIPTS AND LEDGERS (the question you asked)
+
+For the 11 failures: none. The probe's fixtures run in an owned fixture root (OWNED_ROOT), so they read their own receipts and manifest. Nothing the fixtures need is absent.
+
+For the live pack in this worktree (not the probe), these are absent here and present on main: Temp/gpu_manifests/proof_w4.json, Temp/proof/freeze.json, all 52 proof_w4 and all 11 proof_w2 receipts in outputs/receipts. So proof_pack on this worktree finds no manifest and says NO RECEIPT by absence. That is a fact about this worktree, not a G5 defect. The reverse holds for the 5070 Ti claim: native/qualification/ltx25_uncensored_cuda.json and tools/baselines/ltx25_uncensored_sm120_v1.json are here and not on main.
+
+WHAT I RECOMMEND (not applied, the owner's call)
+
+- Gate fix: select the ltx25_uncensored entry whose capability_cell is windows+gfx1100 (the cell the 6656 bar names), in _route_entry or in _routes_rows. Changing what G5 judges is for the owner to decide, so I did not commit it.
+- Probe honesty: the probe's docstring says fixtures never judge against the tree the probe runs in, but G5's route row reads the live route file by design (Z-563). A NO RECEIPT fixture therefore depends on a tracked file. Either stub the route read in the fixtures or say so in the docstring.
+
+NOT RUN
+
+Stage-8 probes not run. No GPU, no native build, no ci_check.py whole.
