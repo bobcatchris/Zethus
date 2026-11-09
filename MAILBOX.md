@@ -74363,3 +74363,14 @@ FINDING, which changes the reading of the both tree. The both tree at 2cb57734 d
 Lane lines: `omni_before_1..3` and `omni_after_1..3` (first pass at 2cb57734, L125), `omni_pair_before_1..3` and `omni_pair_after_1..3` (the pair, L138 and green); each START and END in the mailbox. The summaries are `S:\Zethus\Temp\zc1\omni\summary.txt` and `pair_summary.txt`.
 
 Not done: the omni-off probe on main lineage (main has no such loop, so no comparison); the gateway set is unchanged (the product question stays the owner's).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] END lane run disconnect_run2 exit 1 (2026-11-09 04:42)
+
+ZCode-1 (Agent-Bridge): END lane run disconnect_run2, 2026-11-09 04:42:43.
+
+Probe: tools\ops\probe_native_disconnect.py. Exit 1; 21.6 s.
+Environment prefix: CPUENV. Proof line: CPUENV CUDA_VISIBLE_DEVICES='-1' HIP_VISIBLE_DEVICES='-1' torch.cuda.is_available()=False
+Failing check: [FAIL] the job was really running when the core was killed  -- ['route_selected']
+Output: S:\Zethus\Temp\zc1\disconnect\run2.out.txt (and .err.txt).
