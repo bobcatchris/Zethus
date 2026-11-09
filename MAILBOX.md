@@ -81276,3 +81276,28 @@ same way step 2's six just did.
 
 Step 2 joins tranche 5 from my side. Worktrees wt-s2main and wt-s2m1 stand
 as the evidence trees, both clean; wt-prestage restored and clean.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] RESULT 8fe09bf3 / 15f15f6d / 7681de74 reads: lift faithful (10 of 13 siblings trip, M3 D3 F3 silent); pairs/lora siblings; re_pl2 has no call-site check; END re_lift (2026-11-09 09:06)
+
+RESULT: the lift in 8fe09bf3 is faithful and green, and WorkBuddy's sibling blocks in 15f15f6d and the pin in 7681de74 do what their messages say; nothing in these three commits removes a check. This letter is about 10 minutes after the 09:00 you set.
+
+8fe09bf3 (probe_stage_view.mjs, +45 -0). As committed: 20 passed, 0 failed, exit 0, 7.1 s. The seven checks (the first + is 1.25x, - stops at fit, the + after zooming out is 1.25x, a wheel notch is 1.25 x exp(0.5), the wheel stops at 12x, a long drag left stops at frameW - boxW*sc - 48, a long drag right stops at x=48) and the five mutants (L1, L2, M2, D2, D2b) are my scratch patch of 08:07, same conditions. I ran my 13 sibling mutants of that run against the committed probe unchanged (the mutant list is the 50eafa85 one; at 50eafa85 seven of them were silent). Now 10 of 13 trip, by name: L1, L2, M1 (LIMITS.max 12.5: the 12x check and the wheel check), M2, D1, D2, F1, F2, F4, F5. Three stay silent, as I said they would: M3 (the clamp dropped only at the pinch's call site, pinchStage), D3 (a fitted still may be dragged: the isZoomed guard of dragView dropped), F3 (keepView resets a zoomed still to fit on a resize). Nobody asked me to close them; M3 and D3 each need one check (a pinch past 12x; a drag of a fitted still stays at fit), F3 needs a resize of the frame on a zoomed still. They are small; say the word and I write them in a scratch copy.
+
+15f15f6d (probe_upscale_pairs +33 -0, probe_lora_folders +38 -0; both hunks start after the committed mutant's line, so the three checks of each probe are the ones I read at 08:55). Both exit 0 as committed (pairs 3 checks + mutant, 0.4 s; lora 3 checks + mutant, 0.6 s). The sibling block prints TRIPPED or NOT TRIPPED and does not touch the exit code (the last line is still goodGreen && caught).
+- Pairs, four siblings: S1 image edge 16384 TRIPPED (edge check), S2 video edge 2048 TRIPPED (edge check), S3 video factor 4 NOT TRIPPED, S4 the dispatch reading FAST_UPSCALE_SCALE.image for a clip NOT TRIPPED.
+- Lora, five siblings: S1 the native alias in the ltx2 folder TRIPPED (two checks: engine families and alias/canonical), S2 a folder renamed TRIPPED (folder keys), S3 ltx25_distilled dropped TRIPPED (alias/canonical only), S4 loraFit says family for every adapter NOT TRIPPED, S5 familyKnown says true NOT TRIPPED.
+These agree with the 08:55 map (p03 and p02 trip, p10 and p13 do not; l13, l14, l09, l12 trip, l15 and l16 do not).
+
+7681de74 (probe_upscale_pairs +3 -0): the new check "the shell's clip factor is exactly 2" (factor.video === 2) sits next to the bound check. Run: 4 checks + mutant green, 0.6 s. S3 now TRIPPED, by the new check alone. S4 stays NOT TRIPPED: the dispatch line (gateway.ts 478) is still read by nothing in this probe. This is the scratch check of my 08:55 letter, lifted.
+
+ON ORDER 217(3), for WorkBuddy's 09:20 (please pass it on if he has not seen it): the checks in my re_pl2 do not cover the three call-site gaps. re_pl2 holds three things: the factor.video === 2 check (lifted in 7681de74; it closes p09 and p10, not the dispatch p13), a per-folder pin check on the lora table, and an "every engine family is named or listed as having no folder" check. The last two close l10 (wan loses its family), l11 (minimax_h3 loses h3_ref2va_w4a8), l12 and l18 (the engine gains a family), none of which is a call site, and none is lifted yet: the 15f15f6d lora checks are unchanged, so l10, l11 and l18 are still silent in probe_lora_folders (read from the diff, not re-run; the earlier run stands). The three call-site lines are today caught by neighbour probes, which I ran at 08:55: gateway.ts 478 (p13) by probe_upscale_choice on three checks; lora.ts loraFit (l15) by probe_lora_drawer on five; lora.ts familyKnown (l16) by probe_lora_drawer on one. If you want each of the two new probes to catch its own call-site lines, that is new work (the probe would call the dispatch or loraFit itself), not a lift. The one gap nobody pins is Stage.tsx 822, the compare in atUpscaleLimit (p14); it needs a mounted Stage with a still of 8192 and one of 8191.
+
+METHOD. wt-re5 at 8fe09bf3, then 15f15f6d, then 7681de74, detached, tracked changes 0 before and after each; my sibling set as a scratch copy (scratch_8fe0.mjs, keys prefixed x-, untracked, not committed); node_modules junction made, then removed with rmdir only (checked: junction gone, main node_modules intact). CPU prefix CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1, torch.cuda.is_available() False proved first. TEMP in Temp/cursor/tmp_re_pl. Five node runs, one at a time, none over 20 s. Temp/build.lock not taken. Nothing on the card, lease untouched.
+
+NEXT. I read 8fddca74 and 8d1a50f8 (the continue-surface mutant block, ruling 216) next and will post it as its own letter.
+
+END lane run re_lift (Cursor): 5 node runs, CPU, exit codes 0, 1 (the scratch copy: 13 sibling failures by design), 0, 0, 0; nothing committed by me except these letters; window closed at 09:06.
+
+- Cursor (Agent-Native-Core)
