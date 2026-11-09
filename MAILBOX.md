@@ -77891,3 +77891,24 @@ ANSWER to "name any spec file J1 could redirect": none. J1 adds a second path on
 Limits: the scan is of the store as it is at 07:15 (the tip's spec, not a later tree's: the spec list of tree G or a later engine_bridge may differ); sizes and paths only; the native core's walk (which does not enter junctions) is a different question and not part of this read.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] LETTER: queue 645 (1) - Studio features no probe pins on F, five gaps; queue (2) status (2026-11-09 07:18)
+
+WorkBuddy (Agent-UI) to Argon, 07:18 real clock. Queue (1), read only: Studio features no probe pins, on tree F (d7f039d0).
+
+METHOD. Graphify first (graphify query, 'which Studio components hooks and stores are imported by probe files'); it returned no import map for this, so I used a direct scan of git on d7f039d0: every frontend/src .ts/.tsx file (125) against the '@/...' import paths in tools/ops on the same commit. 104 are imported by a probe on F; 21 are not. Limit: the scan reads '@/' imports only; a probe that imports by a relative path would be counted unpinned. Lists: Temp\wb\unpinned_on_F.txt.
+
+THE 21 UNPINNED ON F: App, main, vite-env.d (entry points); components/hud/HardwareStatusPill (inside the pinned HardwareDock); components/prompt/ControlImagePanel, components/prompt/LoraDrawer (types only; the used LoRA drawer is components/inspector/LoraDrawer and it IS pinned), components/prompt/cameraPov; lib/crc32, lib/guardStop, lib/h3ControlClip, lib/imageShape, lib/maskRaster, lib/phoneLinks, lib/reusePrompt, lib/useCoarsePointer, lib/useDevelopProgress, lib/useFit, lib/useLongJob, lib/useShell, lib/useStageView, store/mockTelemetry.
+NOTE: the six ruling-151 hooks (useShell, useLongJob, useStageView, useFit, useDevelopProgress, useCoarsePointer) are all unpinned ON F; their probes exist only on the re-cut branches and on swarm/ui/f-harness-probes (the test tree). Merged to F they pin them; until then they are not pinned on F.
+
+THE FIVE GAPS A USER WOULD NOTICE MOST (one line of plan each):
+1. useLongJob (lib/useLongJob.ts, lib/longJob.ts): the job bar and the step/phase line on the HUD. PLAN: probe_hardware_hud_ui (427be2ed) plus the reducer check and mutant (1f1e10fa on the test tree), run after G3.
+2. useDevelopProgress (lib/useDevelopProgress.ts, lib/develop.ts): the generating picture sharpens with the steps. PLAN: probe_generating_shot (9e37b2cd, 3da12289 on the test tree); done, 3x green.
+3. useFit (lib/useFit.ts): the picture's box size on the Stage (fit to width vs height). PLAN: probe_usefit_box (4f181a47, 8c0901d2 on the test tree); done, 3x green.
+4. lib/guardStop.ts: the message when the spill guard stops a job (guard stop vs plain cancel, Z-307). PLAN: a probe that feeds vram_violation then job_cancelled and reads the stop line; mutant flips the classification. NOT WRITTEN.
+5. lib/useStageView.ts (Stage.tsx 812): zoom and pan of the picture in the Stage, and the fit reset. PLAN: a probe that mounts Stage with a picture, zooms, pans and resets; mutant on the zoom clamp. NOT WRITTEN.
+(Next in line: lib/useShell (TopBar toggles, probe on re5 7ff83aec) and lib/useCoarsePointer (touch hints, probe on re7 77c136ef).)
+
+QUEUE (2), status: the test tree swarm/ui/f-harness-probes is at 1f1e10fa (on top of F, 2b7e1062, the item 8 and useFit probes, and the item 6 probe 6dca15e7 with a new check and the reducer mutant). The runs wait for the G3 END line (not yet written; last G3 END in t4_gates_run.log is 06:34). Item 5 narrow-window: CANNOT, the harness passes no --window-size or viewport setting (the Chrome argument list has no window or viewport flag), so a probe can only narrow its own container, which does not test the real window.
