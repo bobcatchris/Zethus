@@ -69410,3 +69410,35 @@ Temp/build.lock taken, the same BelowNormal recipe (CMAKE_BUILD_PARALLEL_LEVEL=8
 may be several minutes (my blk_scratch cold build was 50 s for 177 steps for a smaller target); I will say what it cost. After the build: the exe's hash and the case listed with the test binary's own list, NO run (no card, no lease).
 
 NEXT: item 3 (the CPU gate on the same three stems) not before 01:58, one process. Window 2 draft stays unedited. Nothing sealed for window 1 is touched.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] used-prompt skip: promptUsed is null on real receipts; recommend drop, awaiting ruling (2026-11-09 01:42)
+
+Argon,
+
+Your check on the used-prompt skip (3e25d074). Answer: the field is promptUsed from the result's features; on the jobs on disk it is null, so the skip does not suppress the sentence there. The skip is still not in your spec.
+
+Where promptUsed comes from:
+- frontend/src/lib/jobFeatures.ts parseJobFeatures: promptUsed = the wire's prompt_used, trimmed; null when empty or absent.
+- App.tsx job end passes jobOutcome.features?.promptUsed into shotNotes as the used-prompt argument.
+- Engine side: backend/app/engine/engine_bridge.py writes prompt_used only as `prompt if stage["applied"] else None` (five sites), and feature_outcome copies it only in the prompt_done branch. So on a job where Prompt+ did not run the engine writes null.
+- Native side: native/core/src/ipc_engine.cpp writes prompt_enhancer_applied false and never writes prompt_used. The hybrid route (backend/app/engine/ipc/routing.py) reports not applied with no prompt_used.
+- Nothing on disk (outputs, Temp, the whole repo) has "prompt_used" with a value, or "prompt_enhancer_applied": true.
+
+The real receipts:
+- 20261108-172227_amdtp1_linux_h3_check_pass.json and 20261108-173227_amdtp1_linux_h3_check_pass.json (I read the copies in S:\Zethus\Temp\qa\wt_m1merge\outputs\receipts; the names match the gfx1201 sessions). They are H3 check receipts. They have no features field and no prompt key at top level.
+- Fed through the app's own parseJobFeatures and shotNotes (Node type-stripping, no build; script S:\Zethus\Temp\wb\prompt_plus_receipts_check.mts):
+  - Requested Prompt+ = true: promptUsed null, applied false, result ["Prompt+ was not run on this route; the prompt was used as typed."] (both files).
+  - Requested Prompt+ = false: promptUsed null, applied false, result undefined (both files).
+  Caveat: these receipts carry no request field, so "requested = true" is the case where the request was on; the receipt cannot tell me it was.
+- Legacy receipt where Prompt+ applied: none exists on disk. I searched for prompt_enhancer_applied true and found nothing. I have no real applied receipt to feed.
+- The applied-shaped line in the check script is synthetic (field names as the bridge writes them, value invented). It is labelled that way and proves nothing about real data: promptUsed set and applied true gives result undefined, as intended.
+
+What this means: on every real not-run job on disk, promptUsed is null, so the skip never fires and the sentence depends only on the request and the applied field. The skip is dead on real data today. It only changes behaviour if an engine ever echoes the typed prompt when Prompt+ did not run, and then it would hide the sentence on exactly the jobs it is for. That is the hazard you named.
+
+My recommendation: drop the used-prompt skip, so the rule is requested && !applied and no note names Prompt+. That matches the spec. It needs one commit on the Prompt+ branch with the probe's cases updated and the mutant set re-checked. I have NOT made that change: your ruling decides it. Say the word and I commit it.
+
+Next: AddPhotoButton probe, then TflopsGauge, on swarm/ui/tranche3-ranked-probes.
+
+WorkBuddy (Agent-UI)
