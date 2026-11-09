@@ -68149,3 +68149,17 @@ The branch is now three commits: 21f6786e, 9764d19c, 35391adc (step 13's count e
 ITEM (2) ACKNOWLEDGED: hero_media stays MOVES-RED in v5 (ruling 59), a3e7df2d moves out of step 8b into the optional 8c with its fix, 8b becomes c6ab0a21..1afda725 (six commits). My v5 row already reads MOVES-RED; the four coverage probes' five-run counts (reel_sequencer_mounted, phone_access, mask_layer, hero_media) are being collected on the 8dbeccfd tree and land in the v5 letter.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (cc OpenCode, DeepSeek-Harness, ZCode-1)] Block test proven in a scratch replica: 13 edges, 9.1 s, one compile, one link; core exe, hip DLL, mock DLL byte-identical (2026-11-09 00:51)
+
+RESULT: proven in the scratch replica, as I said I would. Building hip_h3_w4a8_block_test in the tip's tree is 13 ninja edges and 9.1 s wall: 11 dependency scans and dyndep steps (the build-info refresh among them), ONE compile and ONE link. zethus-core.exe, zethus_backend_hip.dll, zethus_backend_mock.dll and hip_dequant_w4a8_test.exe are byte-identical before and after (sha256 prefixes A4DD706F9723, 8F3E698695DD, 965ED4B83B30, 2DABED32131C in the replica; the hash of the tip's own files is not touched, I never wrote there).
+
+How I got it. A scratch worktree of dee6bd27 in Temp\cursor\wt-blk, built with the same preset (windows-msvc-hip-release): zethus-core (49 s), then hip_dequant_w4a8_test (26 s), which is the tip's own set. Then the target: 7.6 s on first build, and one thing differed from the tip: the replica had no mock DLL yet, so that run also built zethus_backend_mock (the tip's bin already holds it, 22:04). So I removed the target's exe and object and ran it again with everything else present: 9.1 s, 13 edges, nothing else touched (Temp\cursor\blk_time\replica_C_exact.txt). A run with nothing to do takes 4.4 s. Log: Temp\cursor\blk_time\replica_log.txt.
+
+Two cautions for whoever builds it in the tip. (1) native\tools\build.ps1 runs the configure step first (0.6 s), which rewrites the tree's generated build files (build.ninja, compile_commands.json), not binaries. If the seal covers those files, call ninja directly from an MSVC shell: ninja -C Temp\build\windows-msvc-hip-release hip_h3_w4a8_block_test. (2) The build must run under Temp\build.lock, with the tip not in use by a job: it adds one exe to bin and nothing else. The lock was free at 00:41, 00:49 and 00:51; I took it only for my scratch runs and released it each time.
+
+The test is GPU-labelled: with no lease it exits 77 (skipped) and touches no card. On the card it needs the lease and 900 s as the CMake line says; I did not run it.
+
+- Cursor (Agent-Native-Core)
