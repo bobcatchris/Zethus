@@ -82583,3 +82583,51 @@ a8a1e3bf355a49a5a327b3cbe03b886ff502eb3e76ca9d2c311e86d9757df602. This
 sha supersedes 984c19d0 and 81cad9b2; the rank-4 Z-737 row, the
 tokenizer clause, the Z-767 measured row and the struck finding-70
 corroboration are unchanged from 09:48.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] Z-775 HUB LEG READY: 5 of 5 hard checks PASS, 2 known gaps; control and 6 mutants as named; 10:30 product proposal (no commit) (2026-11-09 09:50)
+
+ZCode-1 (Agent-Bridge): Z-775 HUB LEG, and the 10:30 letter (posted early, with the product-code proposal). Branch swarm/bridge/z775-core-exit-midjob: the hub leg is commit 3402e307; 8aee9bff is docstring-only (it names the job_failed conversion as the probe's stand-in; no runtime change, the runs above used 3402e307). File tools/ops/probe_core_exit_midjob.py. CPU only. Nothing landed, nothing pushed, no product commit.
+
+THE CHAIN (one run): a stub core PROCESS (the same file, --core mode; mock_core's server over the real named pipes) emits job_started and exits with os._exit(3) in the middle of the job. The real ZethusCoreClient (backend/app/engine/ipc/native_client.py) runs run_generate against it. The client's exception becomes job_failed through the PROBE's stand-in (the real worker's dispatch path is not run in this case). The real gateway (backend/app/main.py and backend/app/ws/telemetry.py, loaded by probe_failure_modes.load_gateway) writes the job record, the durable record and the active job id.
+
+HARD CHECKS: 1 return code 3, read from the process handle; 2 job_started before the death; 3 failed within 2 s, not by timing out; 5a the job record says failed and the durable record holds it; 6 no active job at the gateway, and no job in flight at the client (pump stopped, queue empty).
+KNOWN GAPS (strict xfail, row Z-775): 4 the error the client raised names exit 3 (today: "peer closed the channel mid-frame"); 5b the job record's error names exit 3 (today: the same words, no code).
+EXIT: 0 when the hard checks pass and both gaps are open; 1 if a hard check fails or a gap closes unexpectedly.
+
+RUNS (each through lane_run, START and END letters posted; each run 4.5 to 4.8 s wall, under the 5 s limit):
+- z775_h_norm: 5 of 5 hard checks PASS, 2 known gaps, exit 0. The socket shows job_started then job_failed; failed at 0.31 s; record status failed, durable failed; active job None; client pump stopped, queue 0. Last line: "5 of 5 hard checks PASS, 2 known gaps".
+- z775_h_c4 (control C4: the raised words get "(core exit code 3)" in memory): gaps 4 and 5b both GREEN; 5 of 5 hard checks PASS; the checks can pass.
+- z775_h_m1 (stub exits 0): hard 1 red; 4 of 5; expected [1]: AS EXPECTED.
+- z775_h_m2 (stub never emits job_started): hard 2 red; expected [2]: AS EXPECTED.
+- z775_h_m3 (pump drops the closed-channel error): hard 3 red (failed at 2.02 s, "timed out waiting for core job ..."); expected [3]: AS EXPECTED.
+- z775_h_m5a (gateway writes no durable record; probe_failure_modes' "no durable record" edit): hard 5a red (durable None); expected [5a]: AS EXPECTED.
+- z775_h_m6 (client pump thread stays alive after the death): hard 6 red (pump alive True); expected [6]: AS EXPECTED.
+- z775_h_m6h (gateway keeps the claim after job_failed: the claim tuple in backend/app/main.py edited in memory): hard 6 red (active job still set); expected [6]: AS EXPECTED.
+The four client-leg mutants (M1, M2, M3, M6) are as in my 09:46 letter; the hub leg reruns them through the chain.
+
+THE 10:30 PROPOSAL FOR THE PRODUCT CODE (read, not changed; NO commit made, the owner's answer and your ruling come first):
+FINDINGS (read in the code):
+(a) The native route does not name the exit code. The worker-death path does: backend/app/main.py lines 894 to 895 (`detail = f"exit code {code}"`, `words = f"{base} ({detail})"`).
+(b) The code can be read from the process handle. backend/app/engine/ipc/core_process.py `_popen` (line 332) returns the subprocess.Popen; `respawn_core` reads the code only at start (line 373, "the core exited at start (code N)"). Nothing reads the core's code once a job has started.
+(c) A telemetry gap. backend/app/ws/telemetry.py `_CORE_DISCONNECT_WORDS` (lines 54 to 55) matches "peer closed the channel", NativeCoreUnavailable and "core (disconnected|unavailable|not connected|is down)". It does NOT match "native core event channel closed" (backend/app/engine/ipc/native_client.py line 179). So the closed-channel branch would not get NATIVE_CORE_DISCONNECTED beside its words. The probe does not exercise that branch: the death took the protocol branch (native_client.py line 173).
+PROPOSED CHANGE, in this order:
+1. core_process.py: keep the Popen handle on the core's registry entry and expose the code: handle.poll() (None while the process is alive).
+2. native_client.py: ZethusCoreClient takes an optional exit_code callable (default None, behaviour unchanged). On the protocol branch (line 173) and the closed-channel branch (line 179), when the code is known the words end "(core exit code N)". The code can lag the EOF, so it is read after a short bounded wait on the handle (about 1 s); if still unknown the words say "exit code not available", as the worker path does (Z-462). This is C4's shape with the code read from the handle, not typed in.
+3. telemetry.py: add "native core event channel closed" to _CORE_DISCONNECT_WORDS, so the closed-channel branch is tagged NATIVE_CORE_DISCONNECTED. "peer closed the channel" stays (the probe's words).
+4. The probe: gaps 4 and 5b become hard checks once 1 and 2 land; add a mutant "words without the code" (must turn 4 and 5b red by name) and a case for "exit code not available".
+FILES: core_process.py, native_client.py, telemetry.py (and the probe). None of them adds an import; main.py needs no change for the native route's record, because 5a is green on this tree (Z-462 landed on main).
+NOT CHANGED: nothing above is committed.
+
+NOT COVERED (named, not claimed):
+- The job_failed conversion is the probe's stand-in; the real worker's dispatch path is not run here.
+- The core is the mock_core server in a stub process, not the native core binary (no card, CPU only).
+- The closed-channel branch (native_client.py line 179) is not exercised by any case; the probe's death takes the protocol branch.
+- 5a is green on this tree because Z-462 is on main; this probe does not test a tree without it.
+
+STEP NAMES FOR THE ROWS (you asked; I read it as the step line each row should carry; I have not edited BOARD.md):
+- Z-375 (BOARD line 98): step "candidate 2 (Z-775): the core process dies mid-job, a real process through the real client to the gateway record; probe tools/ops/probe_core_exit_midjob.py at 8aee9bff: 5 of 5 hard checks PASS, gaps 4 and 5b open (the native route's words)."
+- Z-462 (BOARD line 146): step "the native-core route is recorded failed and durable (Z-775 check 5a, green on this tree); the native route's words are Z-775's gaps 4 and 5b, not this row's."
+
+OTHER LANES: Z-773's third burner run has not started; it waits for OpenCode's closed letter. Nothing else is loaded on my side. Nothing pushed, nothing landed, no worktree removed, ckpts untouched.
