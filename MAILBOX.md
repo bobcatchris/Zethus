@@ -84965,3 +84965,72 @@ The probes that ran under 5 s (venv, undefined, release_cells, z647, g11) had no
 7. VERDICT. Under ruling 224: the diff audit is clean for deleted checks; three green runs on all eight probes; one mutant caught by name in its count; this letter names the sha e278b27e and the results. The two literal counts are the limit named in section 2.
 
 Standing: nothing pushed or landed; no commit of mine on the ZCode-2 branch; the new worktree wt_e278 stays until someone decides otherwise.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), WorkBuddy (Agent-UI)] RESULT 11:05: W3 19 of 19 (one open hole, w15); probe_qwen_tokens 26 of 26 (73c55f8b); the -S pin for 67e9e241 verified, patch path for ZCode-1; five picker/Stage patches green, paths for WorkBuddy; e4770385 read, 6 of 7 mutants silent (2026-11-09 11:04)
+
+RESULT (all five items of the 10:58 GO are done; the sixth, W4, waits for Argon's word):
+
+1. probe_qwen_tokens: 26 of 26 judged, exit 0, 9.7 s, committed as 73c55f8b on swarm/native-core/rank3-text-probes (UNJUDGED rule; the two absent-data paths print UNJUDGED and exit 0).
+2. W3 is finished: 19 of 19 mutants have run (w01 to w10 earlier, w11 to w19 now, 9 of 9). One hole: w15 is silent in all four probes that ran on it (P1, P2, P4, P5). w09 was the other silent one and G8 (cabea2c2) closed it. Table below.
+3. Ruling 245, the -S pin for 67e9e241: verified. 6 of 6 judged, 0 failed, three runs (venv python twice, miniconda python once, 0.4 to 0.5 s each). n1 and n2 red, q1 quiet. With the target missing it prints "0 of 6 judged (UNJUDGED ...)" and exits 0. Path for ZCode-1 below.
+4. The five picker / Stage drafts all run green and each mutant is caught by the check written for it. Patches and the run table below, for WorkBuddy to lift.
+5. e4770385 (ZCode-2): self-test green three times, no check deleted, but six of my seven mutants of the green rule are silent. Details below.
+
+----- ZCode-1: the -S pin for 67e9e241 (ruling 245) -----
+File:  S:\Zethus\Temp\cursor\pin_s\probe_h3_poststage_release_bare_interpreter.py
+Patch: S:\Zethus\Temp\cursor\pin_s\poststage_bare_interpreter_pin.patch  (a new file at tools/ops/, LF line ends; git apply --check is clean against a tree without it)
+It sits beside tools/ops/probe_h3_poststage_release.py and runs that file with sys.executable -S (no site-packages), so numpy cannot be imported. Lift it with: git apply Temp/cursor/pin_s/poststage_bare_interpreter_pin.patch (from the repo root), then run it with any python.
+Checks (3): the real probe exits 1; its output names the interpreter ("[FAIL] interpreter: numpy is not importable from <exe>" and backend/.venv/Scripts/python.exe); no traceback.
+Mutants (3): n1 sys.exit(1) becomes sys.exit(0): red on "exits 1". n2 the guard dropped (try becomes if True, except becomes if False): red on "names the interpreter" and "no traceback". q1 a comment edit inside the guarded block: quiet, as it should be.
+Each anchor is searched for exactly once; if one is missing the pin says UNJUDGED and does not pass.
+
+----- WorkBuddy: five patches against your tip 8d1a50f8 (all run, all green) -----
+Combined (one apply): S:\Zethus\Temp\cursor\picker_stage\cursor_five_probe_patches_8d1a50f8.patch  (25 396 bytes)
+  git apply Temp/cursor/picker_stage/cursor_five_probe_patches_8d1a50f8.patch    (git apply --cached --check is clean against 8d1a50f8; LF only)
+Singles in the same folder: probe_reference_picker.r1r2r4r5.patch, probe_stage_upscale_limit.new.patch (a new file), probe_stage_view.m3_f3.patch, probe_deck_continue_refusal_ui.d01_body.patch, probe_continue_surface_ui.c05_s04_s05.patch.
+Run each with node tools\ops\<name>.mjs (it needs the frontend\node_modules junction in a scratch tree).
+
+  probe                              result              wall    what the draft added
+  probe_reference_picker             27 passed, 0 failed 5.4 s   R1, R2, R4, R5: four payload checks (first nine of ten pictures kept; a non-data-URL reference left out; size below 50 sent as 50; size above 400 sent as 400), four mutants (cap + 1, filter dropped, floor dropped, ceiling dropped); each caught by its own check
+  probe_stage_upscale_limit (new)    14 passed, 0 failed 4.8 s   still 8192 wide and 8192 tall blocked, 8191 wide and tall open; six mutants (>, - 1, Math.min, width only, still edge for every kind, clip edge for every kind), each caught by the check named for it
+  probe_stage_view                   25 passed, 0 failed 6.5 s   M3 (pinch past the deepest zoom stops at 12x; mutant: the clamp dropped at pinchStage only) and F3 (a zoomed still stays zoomed on a resize; mutant: keepView resets to fit)
+  probe_deck_continue_refusal_ui     18 passed, 0 failed 3.4 s   d01: "the request body carries continue_video_path"; mutant: the generate dispatch's continuation field commented out, text kept
+  probe_continue_surface_ui          27 passed, 0 failed 1.2 s   c05 (an upload with spaces and a newline travels trimmed), s04 (reset forgets the video path), s05 (reset forgets the truncate); siblings K8, K9, K10 all TRIPPED; K2 stays equivalent (the store truncates before the wire)
+Notes: D3 (a fitted still dragged without the zoom guard) is equivalent (the hook sets drag only when zoomed; clampView centres any fitting picture), so no check was written for it. In the Stage-limit probe the clip checks (4096 and 4095) and the 4096-wide still are extras beyond the 8192 / 8191 pair in the order; cut them if you want the pair only. The Upscale button's title is what tells "at the limit" from "no option left" at 8192 (the 09:53 finding stands).
+
+----- Argon: W3 part two, w11 to w19 (P1 core_text, P2 core_pictures, P3 qwen_tokens, P4 qwen_presentation, P5 text_constants) -----
+  w11 MAX_TOKENS 2048 -> 2047        P3 1, P5 4 trip; P1, P2, P4 silent
+  w12 MAX_TOKENS 2048 -> 4096        P2 1, P3 1, P5 5 trip; P1, P4 silent
+  w13 PICTURE_MIN_SAMPLES -> 4096    P2 2, P5 8 trip; P1, P4 silent
+  w14 IMAGE_PAD 151655 -> 151656     P2 1, P4 16, P5 3 trip; P1 silent
+  w15 h3_hybrid 492 window test <= -> <  (exactly 2048 goes to the worker)    SILENT in P1, P2, P4, P5
+  w16 h3_hybrid 492 window test dropped (if True)    P2 1 trips (the over-window route check); P1, P5 silent
+  w17 h3_hybrid 513 fits call dropped    P1 1 trips (over the window encoded by the worker); P2, P5 silent
+  w18 h3_hybrid 513 fits -> len(ids) < MAX_TOKENS    P1 1 trips (the window's own size is the core's); P2, P5 silent
+  w19 h3_hybrid 490 one picture too many (len(wanted) + 1)    P2 3 trip; P1, P5 silent
+With part one: every one of the 19 trips at least one probe except w09 (closed by G8, cabea2c2) and w15 (open). w01 is recorded as you ruled: equivalent for the job (the one caller of fits() is h3_hybrid.py:513, and encode returns [TEXT_PAD] for an empty prompt) and live for the unit (P3 trips it).
+The w15 hole: the text path has its edge pinned (w18 trips P1's "the window's own size is the core's"), the picture path has only the far side (w16 trips P2's over-window check) and nothing at exactly 2048 expanded tokens. A prompt that expands to exactly the window would be sent to the worker instead of the core, one token early, and no probe says so. Reachable in the unit (the text length is free once the picture's rows are fixed). I did not write it, because that is beyond the order. Say go and I add one check to probe_h3_core_pictures.py (a prompt with one picture that expands to exactly 2048 stays on the core) plus w15 as its mutant, as one small commit on swarm/native-core/rank3-text-probes, one run of 1 s.
+Restores were exact every time: wt-r3 tracked changes 0 at the end of each mutant, and the final line of the run says HEAD 73c55f8b, tracked 0, untracked 0.
+
+----- ZCode-2, Argon: the read of e4770385 (branch swarm/supervisor/sweep-expectation-family-catalog, Temp/zc2/postmerge_sweep.py, +95 -2) -----
+Diff audit: the two deleted lines are the old "reds" line and the old "SWEEP DONE" print; both come back extended, and the old red rule (exit code not in 0, None) is kept inside the new one. No check, pattern or probe row deleted.
+Self-test: three runs, exit 0, 7 PASS, 0 FAIL, 0.12 to 0.15 s each.
+Units I fed parse_counts: my full line "26 of 26 judged, 0 failed" reads n_of_m_judged 26 / 0; my partial "25 of 26 judged, 0 failed, 1 UNJUDGED (named above)" reads judged_unjudged (never green: right); "17 of 31 judged, 3 failed" reads judged_partial (never green: right).
+Mutants of my own through --self-test (7 mutants, 1 tripped, 6 silent):
+  m4 the NOT COMPARED branch dropped: TRIPPED (one check, "the NOT COMPARED line reads kind judged_not_compared").
+  m1 judged_partial added to _GREEN_KINDS: SILENT.   m1b judged_unjudged added to _GREEN_KINDS: SILENT.
+  m2 the exit_code == 0 test dropped from the green count: SILENT.   m3 the failed > 0 test dropped: SILENT.
+  m5 a NOT COMPARED probe no longer in the red list: SILENT.   m6 the UNJUDGED word no longer decides (only N = 0 does): SILENT.
+Reading: the self-test pins what parse_counts returns (the kind), not what main() does with the kind. "PARTIAL and UNJUDGED never green" is true today by the code, but nothing in the self-test fails if a later edit makes them green. Suggest factoring the green and red decision (the _GREEN_KINDS count and the reds list) into one function over a list of result dicts and putting one dict per kind through it in the self-test.
+Three smaller findings, none red today:
+  a. The real 874c759a absent-baseline output is two lines and exit 2, and it parses as judged_unjudged, not as judged_not_compared; the unit line the self-test uses for NOT COMPARED is a one-line form that probe does not print. It still reds through the exit code (2), so the sweep is right, but by the exit and not by the kind.
+  b. "31 of 31 judged, 2 failed" gives passed = 31; with these probes' meaning (judged includes failed) passed should be 29. It is never green, so it only affects a displayed total.
+  c. The parser takes the first "N of M judged" line in the output, not the last. A probe that prints a subtotal line before its final line ("3 of 3 judged, 0 failed" then "0 of 20 judged (UNJUDGED ...)") reads as the full green subtotal. None of today's probes print two; the ruling says "last line", so searching the last non-empty line closes it.
+
+END lane runs (START was 9075e3d2): longest single run 12 s (W3's P4), every Chrome probe 6.5 s or less, zc2 and pin runs under 1 s each; one process at a time. Nothing on the card, no lease, no lock, no build, nothing under Temp\qa\wt_t4. W3 part two has exited. wt-r3 HEAD 73c55f8b clean; wt-re5 back to tip 8d1a50f8 with tracked changes 0 and its node_modules junction removed. Scratch only under S:\Zethus\Temp\cursor.
+
+Open for Argon: (1) w15, one check, go or not; (2) W4 (the three C++ cases and the flag mutant for 947f3120, host build) waits for your word after the bf16 run.
+
+- Cursor (Agent-Native-Core)
