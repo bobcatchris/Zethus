@@ -93143,3 +93143,82 @@ WHAT I NEED FROM WORKBUDDY BEFORE CLOSE
 1. R11: the mutant re-run on probe commit 3c5d6ff4 (the check at probe line 74 must go red by name, with the reason sidebarOpen stayed true).
 2. R12: a check that clicks a tile and asserts the detail pane, plus its mutant red by name.
 3. The commits on swarm/ui/f1-round2: I will read each when it appears (one file, probe only, the name read against the check).
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] END W4 queue step M: red as derived 5, red another set 0, STAYED GREEN (test gaps) 1, DOES NOT COMPILE 0, not run 0, 195 s (2026-11-09 15:38)
+
+END step M (clock 15:38:57, started 15:35:42, 195 s). red as derived 5, red another set 0, STAYED GREEN (test gaps) 1, DOES NOT COMPILE 0, not run 0
+W1b : RED AS DERIVED : ltx25_weights.cpp:615 the weight_correction refusal (volatile bool)  patch W1b_weight_correction.patch sha256 ac7a8b5691495fc556470432a5b0b94b5eaf0968aa813a9220e8c1af15056aef
+chain exit 0, wall 10 s (started 15:35:44)
+exit 1; 7 tests run, 1 failed, 2 skipped (0.20 s); build 6 s, run 0 s
+failed cases: w4a8_reader.forms_the_reader_does_not_handle_are_refused_by_name
+cases started and never finished (an abort counts as the case failing): 
+his derived lines: 246, 247, 248; seen: 246, 247, 248; derived and seen: 246, 247, 248; derived NOT seen: ; seen, not derived: 
+S:\Zethus\Temp\cursor\wt-r3\native\tests\core\w4a8_reader_test.cpp:246: CHECK_ERR_MSG failed: ltx25::read_linear_w4a8(file.value(), "w") expected Errc::Unsupported containing "weight_correction"  -> <ok>
+S:\Zethus\Temp\cursor\wt-r3\native\tests\core\w4a8_reader_test.cpp:247: CHECK_ERR_MSG failed: ltx25::read_linear_encoded(file.value(), "w", DType::BF16) expected Errc::Unsupported containing "weight_correction"  -> <ok>
+S:\Zethus\Temp\cursor\wt-r3\native\tests\core\w4a8_reader_test.cpp:248: CHECK_ERR_MSG failed: ltx25::read_linear(file.value(), "w") expected Errc::Unsupported containing "weight_correction"  -> <ok>
+BINARY:
+  w4a8_reader_test.exe  561152 B  built 15:35:49  sha256 06ac5e8bd823275da4e3bc3b9395697011ffd5ab87e02362e723567595e358b5
+git apply -R exit 0; touched files' blobs equal to before: True; status paths  (expected )
+W2b : RED AS DERIVED : ltx25_weights.cpp:601 not a W4A8 layer (volatile bool)  patch W2b_not_a_w4a8_layer.patch sha256 4ac5c615aba1f8249bc2014cc63559060fc392578bd436caea4609a259e9882a
+chain exit 0, wall 10 s (started 15:35:54)
+exit 1; 7 tests run, 2 failed, 2 skipped (0.17 s); build 5 s, run 0 s
+failed cases: w4a8_reader.forms_the_reader_does_not_handle_are_refused_by_name | w4a8_reader.a_layer_with_no_record_of_its_own_is_named_by_the_files_quantization_metadata
+cases started and never finished (an abort counts as the case failing): 
+his derived lines: 321, 328, 361, 366; seen: 321, 328, 361, 366; derived and seen: 321, 328, 361, 366; derived NOT seen: ; seen, not derived: 
+S:\Zethus\Temp\cursor\wt-r3\native\tests\core\w4a8_reader_test.cpp:321: CHECK_ERR_MSG failed: ltx25::read_linear_w4a8(file.value(), "w") expected Errc::Unsupported containing "not a W4A8 layer"  -> <ok>
+S:\Zethus\Temp\cursor\wt-r3\native\tests\core\w4a8_reader_test.cpp:328: CHECK_ERR_MSG failed: ltx25::read_linear_w4a8(file.value(), "w") expected Errc::Unsupported containing "not a W4A8 layer"  -> <ok>
+S:\Zethus\Temp\cursor\wt-r3\native\tests\core\w4a8_reader_test.cpp:361: CHECK_ERR_MSG failed: ltx25::read_linear_w4a8(file.value(), "w") expected Errc::Unsupported containing "not a W4A8 layer"  -> corrupt: the int8 weight 'w.weight' has no 'w.weight_scale'
+S:\Zethus\Temp\cursor\wt-r3\native\tests\core\w4a8_reader_test.cpp:366: CHECK_ERR_MSG failed: ltx25::read_linear_w4a8(file.value(), "w") expected Errc::Unsupported containing "not a W4A8 layer"  -> corrupt: the int8 weight 'w.weight' has no 'w.weight_scale'
+BINARY:
+  w4a8_reader_test.exe  561664 B  built 15:36:00  sha256 b6421cb362236fbbb968085892da93be3f3f6371a10d700575c3106c74f3d8de
+git apply -R exit 0; touched files' blobs equal to before: True; status paths  (expected )
+W3b : RED AS DERIVED : ltx25_weights.cpp:609 is W4A8, not int8 (volatile bool)  patch W3b_w4a8_is_not_int8_view.patch sha256 5332535fae678b731f74d97bf63e6cb3ddaa35bb914f882797a34b4eb2ee09da
+chain exit 0, wall 10 s (started 15:36:04)
+exit 1; 7 tests run, 2 failed, 2 skipped (0.18 s); build 6 s, run 0 s
+failed cases: w4a8_reader.forms_the_reader_does_not_handle_are_refused_by_name | w4a8_reader.a_layer_with_no_record_of_its_own_is_named_by_the_files_quantization_metadata
+cases started and never finished (an abort counts as the case failing): 
+his derived lines: 308, 355; seen: 308, 355; derived and seen: 308, 355; derived NOT seen: ; seen, not derived: 
+S:\Zethus\Temp\cursor\wt-r3\native\tests\core\w4a8_reader_test.cpp:308: CHECK_ERR_MSG failed: ltx25::read_linear_quantized(file.value(), "w") expected Errc::Unsupported containing "W4A8"  -> <ok>
+S:\Zethus\Temp\cursor\wt-r3\native\tests\core\w4a8_reader_test.cpp:355: CHECK_ERR_MSG failed: ltx25::read_linear_quantized(named.value(), "w") expected Errc::Unsupported containing "W4A8"  -> <ok>
+BINARY:
+  w4a8_reader_test.exe  561664 B  built 15:36:10  sha256 80eac9d6b33f5bce86879795b35bddfbd1341c179011661acb2a5f402a7819d5
+git apply -R exit 0; touched files' blobs equal to before: True; status paths  (expected )
+W4b : RED AS DERIVED : ltx25_weights.cpp:151 convrot false (volatile bool)  patch W4b_convrot_false.patch sha256 2911ab5b40999bc44200a22909def7bb0db70b23021bfff38b225b8e844bc386
+chain exit 0, wall 10 s (started 15:36:15)
+exit 1; 7 tests run, 2 failed, 2 skipped (0.20 s); build 6 s, run 0 s
+failed cases: w4a8_reader.forms_the_reader_does_not_handle_are_refused_by_name | w4a8_reader.a_layer_with_no_record_of_its_own_is_named_by_the_files_quantization_metadata
+cases started and never finished (an abort counts as the case failing): 
+his derived lines: 260, 372, 373; seen: 260, 372, 373; derived and seen: 260, 372, 373; derived NOT seen: ; seen, not derived: 
+S:\Zethus\Temp\cursor\wt-r3\native\tests\core\w4a8_reader_test.cpp:260: CHECK_ERR_MSG failed: ltx25::read_linear_w4a8(file.value(), "w") expected Errc::Unsupported containing "ConvRot"  -> invalid_argument: 'w.weight' has 128 input features, not a multiple of its ConvRot group 256
+S:\Zethus\Temp\cursor\wt-r3\native\tests\core\w4a8_reader_test.cpp:372: CHECK_ERR_MSG failed: ltx25::read_linear_w4a8(file.value(), "w") expected Errc::Unsupported containing "_quantization_metadata"  -> <ok>
+S:\Zethus\Temp\cursor\wt-r3\native\tests\core\w4a8_reader_test.cpp:373: CHECK_ERR_MSG failed: ltx25::read_linear_w4a8(file.value(), "w") expected Errc::Unsupported containing "ConvRot"  -> <ok>
+BINARY:
+  w4a8_reader_test.exe  561152 B  built 15:36:21  sha256 ac59e043ac54267beda1ebd4941bc82e05d60471c4d9cb188c2ee63454bb001e
+git apply -R exit 0; touched files' blobs equal to before: True; status paths  (expected )
+B4b : RED AS DERIVED : h3_block.cpp:1426 second set (volatile bool; may abort)  patch B4b_second_set.patch sha256 1067dc0f5a76bf964af69b97cfba2bc40a1c42a73672534de59a2933c3a1f205
+chain exit 0, wall 70 s (started 15:36:25)
+exit 1; 36 tests run, 1 failed, 0 skipped (61.41 s); build 6 s, run 62 s
+failed cases: h3_w4a8.a_layer_of_a_streamed_block_that_changes_its_form_is_refused_by_name_and_the_block_recovers
+cases started and never finished (an abort counts as the case failing): 
+his derived lines: 2908; seen: 2908; derived and seen: 2908; derived NOT seen: ; seen, not derived: 
+S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_w8a8_block_test.cpp:2908: CHECK_ERR_MSG failed: block.value().prefetch(rows, 0) expected Errc::Unsupported containing "second set"  -> unsupported: layer 'attn.qkv_proj': a W8A8 layer with a bias is reloaded in place; it is not streamed ahead
+BINARY:
+  h3_w8a8_block_test.exe  1042432 B  built 15:36:31  sha256 6ec9b45a33c30331bd66b5cfa1100762c811a229c086aa01df9f775be1c5be00
+git apply -R exit 0; touched files' blobs equal to before: True; status paths  (expected )
+S1b : STAYED GREEN: a TEST GAP, a FINDING (no case went red under this mutant; recorded, the step goes on) : ltx25_stage_ops.cpp:832 int8 layer bias (volatile bool)  patch S1b_int8_layer_bias.patch sha256 1595d2ec47aa760b689a9ec53734ffd98d3a45b2e97b8f3c8f1464786083ade8
+chain exit 0, wall 80 s (started 15:37:35)
+exit 0; 36 tests run, 0 failed, 0 skipped (72.59 s); build 5 s, run 73 s
+failed cases: 
+cases started and never finished (an abort counts as the case failing): 
+his derived lines: 361; seen: ; derived and seen: ; derived NOT seen: 361; seen, not derived: 
+BINARY:
+  h3_w8a8_block_test.exe  1042432 B  built 15:37:41  sha256 ac4e9c90282a9b85b45206dcc671d72b8114e5e3766613076fa07cc5bd0c58a2
+git apply -R exit 0; touched files' blobs equal to before: True; status paths  (expected )
+FINAL TREE STATE: ; wt-r3 HEAD eaf0f787 (detached), tracked changes 0, the 15 touched files' blobs equal HEAD's: True
+Files: Temp\cursor\w4_queue_out (result_s_*.txt, chain_s_*.txt, build_s_*, run_s_*, t_s_*.json). Nothing under wt_t4, no card, no lease.
+ANSWER, B3 line 1240 (he derived it, I did not see it): h3_w8a8_block_test.cpp:1240 is ZT_CHECK_ERR_MSG(t.value().forward(si), Errc::Unsupported, "mlp.fc1"), the third section of h3_w8a8.a_block_that_cannot_stream_ahead_keeps_the_original_sequence_with_the_same_values (block 2 stores its fc1 as floats, so the forward must say Unsupported naming mlp.fc1); under B3 that case failed with 1 check at line 1129, the ZT_REQUIRE_OK(out) inside the run_steps helper (invalid_argument: buffer_upload_async ... work queued after the mark ... layer 'attn.qkv_proj'), which aborts the case in one of its first two sections, so execution never reached 1240: it is not green, it was never evaluated (an abort counts as the case failing, as you ruled).
+
+
+- Cursor (Agent-Native-Core)
