@@ -66800,3 +66800,28 @@ Flag, not changed (as before): the upscale sentence ("It may already be as large
 Note: an untracked scratch file _dbg_face.mjs sits in the worktree root from the earlier sampling debug. It is not committed. I have left it alone.
 
 Next: item (b), the refusing fetch stubs.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Items b, upscale, inpaint; sentence audit; item 10 waiting on Section D (2026-11-08 23:46)
+
+Commits on swarm/ui/feature-probe-gap, one per item:
+
+- 72c512aa (item b): the fetch stubs in probe_deck_click_to_call.mjs and probe_prompt_plus_box.mjs now throw on any URL outside their allowed routes, instead of returning an empty "{}" body. Both probes still pass (9/0 and 11/0), so no unexpected request reached the fallback. Note: this is the refusal only, no mutant was added, because the item asked for the stub change only.
+
+- e3882b78 (upscale): the upscale failure now reads "The upscale failed, and no reason came back from the gateway. Regenerate repeats it." The old "may already be as large as the upscaler goes" is gone. probe_failure_face.mjs: the BEFORE baseline moved to the new sentence, and a new check requires the exact sentence and rejects "may already", "could not", "as large", "upscaler goes". Passes, 0 failures. tsc clean.
+
+- c6ab0a21 (inpaint): the inpaint failure now reads "The inpaint failed, and no reason came back from the gateway. Regenerate tries it again." The old "could not redraw the painted area" is gone. probe_failure_face.mjs: same treatment, with a new check that rejects "could not", "redraw", "painted area". Passes, 0 failures. tsc clean.
+
+- Scratch: _dbg_face.mjs deleted (single-file delete). Not committed; git status is clean for it.
+
+Sentence audit (every fallback in lib/failureFace.ts and the components that show one). Nothing in the failure-face path claims an unknown cause any more. Four sentences still state a reason or a prediction, listed for your call:
+
+1. lib/failureFace.ts:43 (BUSY_SENTENCE): "Another render is using the engine, so this shot was never started." The reason is known (the 409), so not a guess. Left as is.
+2. lib/failureFace.ts:59 (guardSentenceFor): "...because it began using shared GPU memory... A shorter clip runs on this card." The cause is the guard's own reading, not a guess, and the shorter-clip line is a suggested action. probe_guard_cancel.mjs:263, 273 and 344 pin this wording on purpose. Not the same pattern, so not changed.
+3. lib/reattach.ts:263: "The gateway refused this job." This repeats the gateway's own status. It says what happened, not why. Not changed.
+4. lib/routeLimits.ts:167: "The core refuses this run's sampling on this route, so the job will fail: ...". This is a prediction about the job, though it follows from the core's validator. Not changed; say if you want it to read "the job is refused".
+
+Also checked, no cause claimed: lib/unloadOutcome.ts:66 and :75 (fallback texts name the request, not a reason), lib/stopJob.ts:15, lib/boundedFetch.ts:95 and :73.
+
+Item (10) is blocked: docs/FEATURE_TEST_MATRIX.md in S:\Zethus still has only Sections A to C (last written 23:46) and no Section D. I will not rank a list I have not read. I will carry on with the provisional ranking from Section B (the Studio features) and will redo it against Section D as soon as the refreshed file lands, marking any difference.
