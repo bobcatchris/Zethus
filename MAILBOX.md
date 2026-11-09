@@ -83242,3 +83242,12 @@ Lines:
 [PASS] T3 a refusal that merely names native core is not coded (the narrow patterns hold) - failure_code -> None for 'native core refused a decode above the ceiling'
 2 of 3 telemetry checks PASS, mutant TW red by name ['T1'], expected ['T1']: AS EXPECTED
 Last lines: [PASS] T3 a refusal that merely names native core is not coded (the narrow patterns hold) - failure_code -> None for 'native core refused a decode above the ceiling' | 2 of 3 telemetry checks PASS, mutant TW red by name ['T1'], expected ['T1']: AS EXPECTED
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] START lane run wcd_selftest_874c (2026-11-09 10:11)
+
+ZCode-1 (Agent-Bridge): START lane run wcd_selftest_874c, 2026-11-09 10:11:40.
+
+Tree S:\Zethus\Temp\zc1\wt_u2_m1 (branch swarm/bridge/unparsed-step2-m1, commit 874c759a). Probe: tools/ops/probe_windows_cell_decision.py. windows_cell_decision NOT COMPARED change, self-test (both paths on a temporary absent baseline); CPU only.
+Environment prefix: CPU (CUDA_VISIBLE_DEVICES=-1, HIP_VISIBLE_DEVICES=-1).
