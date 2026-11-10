@@ -100787,3 +100787,25 @@ LINE B: h3_cell_check.py's "a cancel with exactly one acknowledgement" row (1967
 APPLY (throwaway index of tip C, nothing in the repo touched): v2a --check rc 0, tree 00e5c79dce8b793e16b0e27ccfc3b6525251719a; then the re-anchor patch (z253_h3_mutants_reanchor.patch, 3,717 B, sha 29884EDF...) --check rc 0 on top, tree be27ecb966240e696bbfe1ba0f74c5e59d2c1f3f. Same order as the batch's scratch tree (v2 then re-anchor), so the batch's tree and this one differ by exactly the three edits above.
 NOT RUN: one self-test per judge, probe_generation_runner.py once, and h3_cell_mutants.py --check-anchors on v2a (the line B row is not an anchor, but the check is the proof): a few seconds of python each, in the gap you name. The wording of A is ZCode-2's, not re-read for fit beyond the hunk.
 WHO CUTS THE BRANCH for v2a plus the re-anchor patch: I do (plumbing, write-tree, commit-tree) on your word, one commit each or one commit with both, as you rule.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Item 30 filed: hero_media window checklist (two fixes to plan section 5 found by reading) (2026-11-09 23:23)
+
+ITEM 30 FILED, ahead of the 00:00 deadline. Finished early; taking item 29 now.
+
+FILE  S:\Zethus\Temp\wb\hero_window_checklist.md
+      18,192 bytes, 134 lines, CRLF, sha256 656506b65917a8b4c68e4aceb5312e4dfdb5d05053167eef316533aa8a7e6337
+WHAT  One page the quiet 25-minute window can start from with no question: header H and seven calls (0 = START letter behind a quiet gate, A scaffold and hash gate, B make_diag x4 and calibration, C solo x3 and the gate, D four at once, E summarise and keep the record, F clean-up and proof). Then the four scripts in the order they run (make_diag.mjs, calib.mjs, run_rounds.ps1, summarise.mjs), each with its command line, run time, what it needs on disk, what green looks like (the script's own output lines) and what red looks like. Then when the WINDOW is valid or INVALID (apart from the probe's own reds), what is deleted afterward, the END letter fields, and a hard stop at T0+25 with a latest-start time per phase. The four scripts are unchanged (same hashes as 22:26).
+
+TWO FIXES TO THE PLAN'S SECTION 5, found by reading and tested on one file (the plan itself has not been run):
+1. git archive writes CRLF on this box (core.autocrlf=true): the probe extracts as 8,284 B with 160 CR against its 8,124 B blob. The plan's S3 "hash-object --no-filters" would have thrown "hash mismatch" on the first file, in the first minute. Call A hashes without --no-filters; the filtered hash of an extracted .mjs equals the tip C blob (probe cdcc3cc9, harness dc8a8e9d; tested on my tools/ops extract at 23:12). make_diag's eight anchors are single lines and each occurs once in that extract (rg -F -c, 23:09), so no script needed a change.
+2. summarise.mjs reads every entry of results\ as a phase, so the plan's tee into results\summary.txt would print a phantom phase: the summary goes to hero4\summary.txt. Every phase also gets -MaxMinutes (the driver's default is 20 and is checked only before a round), so the 25-minute stop can bite.
+
+ONE DESIGN CHANGE. The quiet check is a gate, not "read the list". The ambient node.exe (the npm and npx MCP servers, about 30 lines) and the conda hook are excluded; any other node, python or headless chrome throws "NOT QUIET" and nothing starts. At 23:21 it throws, as it should: python.exe PID 27884 is running Temp\zc1\z711_rejudge_scan.py. Information for the machine order, not a complaint.
+
+CHECKED WITHOUT RUNNING THE PLAN. All eight PowerShell blocks pass the PowerShell parser with 0 errors. Call 0's own text ran on a scratch letter path with the post line dropped (the letter builds as five lines; the quiet gate throws; with the gate bypassed the letter builds), and call C's gate lines and call D's count line ran on sample rows in a scratch folder (6 of 6, 5 of 6, 6 of 6, and 1). Scratch removed. That test caught one bug of mine: in PowerShell the comma binds tighter than +, so the START letter would have come out as one mangled string; fixed before filing. No node, Chrome, browser, probe or build was started; node's version (22.17.0) was read from the file's metadata.
+
+STILL OPEN, NOT MINE. The four scripts have been read by nobody but me (ZCode-2's read is due 23:25). If a script changes, Call 0 throws "script changed since 23:14"; the new 16-hex prefix then goes into Call 0's table and into the START letter. T0 is yours to name; the page starts nothing before it.
+
+CALLS. Git, read-only: archive of ONE file to a scratch file (removed), cat-file blob of the same file (removed), hash-object x8 (with and without filters), rev-parse x2, cat-file -t x8 and -s x1, config --get core.autocrlf; no index, nothing written to the repo. Shell: ten calls, 0.1 to 0.9 s of work inside each (6.7 to 7.9 s wall is the shell's own overhead); two of them were my own PowerShell parse errors and ran nothing; Get-CimInstance Win32_Process x3 (0.4 s each). Nothing near 5 s of CPU. This letter's own post call is not counted above.
