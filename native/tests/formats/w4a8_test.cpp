@@ -107,6 +107,34 @@ ZT_TEST(w4a8, a_value_rounds_to_nearest_even_and_clamps_to_127_either_way) {
   ZT_CHECK_EQ(static_cast<int>(w4a8::quantize_value(std::numeric_limits<float>::quiet_NaN(), 1.0F)), 0);
 }
 
+// Gap 7, the quantiser's ties beyond the ones the case above names. That case holds k + 0.5 for k = 0, 1, 2 and their negatives, and the golden `ties` case holds the half-integers up to
+// 3.5; no real layer holds an exact .5 product (the gate's last line), so nothing else pins round-half-even. Here EVERY k from 0 to 127 is a tie k + 0.5 (even and odd k, so that the
+// two neighbours alternate), at both signs, made three ways (a value of k + 0.5 under scale 1.0, an odd integer under 0.5, an integer under 0.25: every product exact in float32), and
+// the clamp is part of the rule: 127.5 goes to 128 and is clamped to 127, -127.5 to -127. The even neighbour of k + 0.5 is k for even k and k + 1 for odd k.
+ZT_TEST(w4a8, a_tie_goes_to_the_even_neighbour_at_every_magnitude_up_to_the_clamp_at_both_signs_and_under_three_scales) {
+  struct Form {
+    float value;
+    float scale;
+  };
+  std::size_t wrong = 0;
+  for (int k = 0; k <= 127; ++k) {
+    const float kf = static_cast<float>(k);
+    const int even_neighbour = k % 2 == 0 ? k : k + 1;
+    const int expected = even_neighbour > 127 ? 127 : even_neighbour;
+    const Form forms[] = {{kf + 0.5F, 1.0F}, {2.0F * kf + 1.0F, 0.5F}, {4.0F * kf + 2.0F, 0.25F}};
+    for (const Form& f : forms) {
+      const int positive = static_cast<int>(w4a8::quantize_value(f.value, f.scale));
+      const int negative = static_cast<int>(w4a8::quantize_value(-f.value, f.scale));
+      if (positive != expected || negative != -expected) {
+        ++wrong;
+        std::fprintf(stderr, "tie %d + 0.5 (value %g, scale %g): +%d, -%d; expected +%d, -%d\n", k, static_cast<double>(f.value), static_cast<double>(f.scale), positive, -negative,
+                     expected, expected);
+      }
+    }
+  }
+  ZT_CHECK_EQ(wrong, std::size_t{0});
+}
+
 ZT_TEST(w4a8, the_even_column_is_the_low_nibble_and_each_group_has_its_own_scale) {
   // one row of 32 values: group 0 under scale 1.0 (0x38), group 1 under scale 2.0 (0x40); codebook entry i is i - 8
   std::array<float, 16> codebook;
