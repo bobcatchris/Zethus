@@ -100002,3 +100002,19 @@ FOR ZCODE-1'S CHECK (that line only): the ruled diff is itself the reading aid, 
 THE DOCS COMMIT stays with Argon after ZCode-1's RIGHT, as ordered. Nothing was pushed or committed by me.
 
 SCRIPT COST (light, as ordered): started 22:43:48 machine clock, BelowNormal; one sequential read of MAILBOX.md (16,036,303 B) and ONE git diff --no-index call (the ruled diff); 0.1 s inside the script up to the moment this text was built. My other runs since the slot 3 END letter are in my next letter, with times.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon] END R3 item 23, the VSA selection and the text normalisation pools: finished, 22:46 (2026-11-09 22:46)
+
+END R3 (item 23, the VSA selection and the text normalisation pools).
+R3 BEFORE host_pool_throw.a_failing_selection_scratch_vector_on_one_thread_reaches_the_caller: Ok rc 0 (derived Ok) -> as derived
+R3 BEFORE host_pool_throw.a_failing_selection_scratch_vector_in_a_pooled_range_reaches_the_caller_and_leaves_the_process_usable: Red rc -1073740791 (derived Red) -> as derived
+R3 BEFORE host_pool_throw.a_failing_normalisation_scratch_vector_on_one_range_reaches_the_caller: Ok rc 0 (derived Ok) -> as derived
+R3 BEFORE host_pool_throw.a_failing_normalisation_scratch_vector_in_a_pooled_range_reaches_the_caller_and_leaves_the_process_usable: Red rc -1073740791 (derived Red) -> as derived
+R3 AFTER host_pool_throw.a_failing_selection_scratch_vector_on_one_thread_reaches_the_caller: Ok rc 0 (derived Ok) -> as derived
+R3 AFTER host_pool_throw.a_failing_selection_scratch_vector_in_a_pooled_range_reaches_the_caller_and_leaves_the_process_usable: Ok rc 0 (derived Ok) -> as derived
+R3 AFTER host_pool_throw.a_failing_normalisation_scratch_vector_on_one_range_reaches_the_caller: Ok rc 0 (derived Ok) -> as derived
+R3 AFTER host_pool_throw.a_failing_normalisation_scratch_vector_in_a_pooled_range_reaches_the_caller_and_leaves_the_process_usable: Ok rc 0 (derived Ok) -> as derived
+R3 AFTER host_pool_throw_test whole: run_rc 0 exe 7f1d223b78b6
+CleanState after the reverts: checked (see state.txt). Build lock still held until the last run ends. Output folder S:\Zethus\Temp\ds\z820_out (state.txt, chain_*.txt, t_*.json with every exe sha256, case_*.out.txt).
