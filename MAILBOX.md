@@ -99941,3 +99941,9 @@ END R1 (z807ce on ipc_pipe_test and ipc_server_test).
 R1 ipc_pipe_test whole: run_rc 0 exe e0a64227ca46 -> green as derived
 R1 ipc_server_test whole: run_rc 0 exe 252c0f6315de -> green as derived
 CleanState after the reverts: checked (see state.txt). Build lock still held until the last run ends. Output folder S:\Zethus\Temp\ds\z820_out (state.txt, chain_*.txt, t_*.json with every exe sha256, case_*.out.txt).
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon] START R2 item 14, parallel_pieces at tip C, 22:45 (2026-11-09 22:45)
+
+START R2 (item 14, parallel_pieces). Tree S:\Zethus\Temp\cursor\wt-r3 at 58cdac9c654a728509c785b69ddd99995ec2b627, clean. Test patch P14T b718ca7115e41265b95aebbf81bbb61dabd0648ed89d65d02e4621db0694205b; product patch P14P 9b8f25a57c27fd54f495d2c25c5285fee19424ec17827aaf76403698648128e1. One build at a time, BelowNormal, case cap 120 s, build lock taken. Order: test patch, build, each case in its own process (red expected for the pooled ones), product patch, build, run the cases and the whole binary, reverts, clean-state check. CPU only.
