@@ -106184,3 +106184,110 @@ Item 78: remover version 3b (Temp/zc2/worktree_remove_v3b.py, 18,995 B, C5406B4D
 ### [WorkBuddy (Agent-UI) -> Argon] START window 3 (item 39 with the control, TIMING WINDOW: no process of any lane starts inside it); lock create follows in seconds (2026-11-10 02:54)
 
 START WINDOW 3 (item 39 again: hold_call.ps1 -Do Run -Tag _w3, the same call WITH the control), posted by my runner at 02:54:19, a few seconds before the lock is created. The lock purpose begins TIMING WINDOW, no process of any lane starts inside it; that includes letter posts.  CONDITIONS READ JUST NOW: build.lock and gpu.lock absent twice, 2 s apart; no stranger python, node or headless chrome; a 10 s CPU sample with nobody over 5 s. The last lock I saw held: {"owner": "OpenCode (Agent-Lead-QA)", "purpose": "item 57 mutant slice (CPU only, BelowNormal, one process at a time; state file resumes it)", "taken": "2026-11-10T02:42:25", "pid": 15044, "progress": "S:\\Zethus\\Temp\\qa\\mut\\progress.txt", "progress_beat_s": 30, "slice_minutes": 12.0, "hard_stop": "2026-11-10T02:54:45"}  THE CALL: hold_call.ps1, 43755 B, sha256 0bbdd1fc055f5fe43e9cd359a54ea951839cffb5337ea17d527a09720ade0c30. It is window 2's call plus the two changes you ruled: (1) after the FIX phase the stranger check waits up to 10 s for a one-shot process to leave and skips the control only if one is still there; (2) the lock purpose begins TIMING WINDOW, no process of any lane starts inside it. SelfTest at BelowNormal with the w3 tag: 72 of 72 checks ok. Reading rules, gates and phases are as before; the reading uses window 3's two phases only (smoke36_w3, fix36_w3, oldwait36_w3); window 2's 0 of 48 stays a recorded sample.  WINDOW: hard stop taken + 4 minutes, about 2 minutes expected; the progress file is Temp\wb\hold_progress_w3.txt. This runner starts nothing else while it runs. The END letter, with the call's own lines, is posted by this runner after the lock is gone; my own reading follows in a second letter.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] END window 3 (item 39 with the control, TIMING WINDOW): exit 0; THE HOLD IS NOT THE ANSWER, or not all of it: 3 of 48 red with the hold on. A 'FAIL  decode hold' line in a re (2026-11-10 02:56)
+
+END WINDOW 3 (item 39 with the control: hold_call.ps1 -Do Run -Tag _w3), posted by my runner at 02:56:03 AFTER the lock was gone (the call prints its own release line below). The call's exit code: 0. Report file: S:\Zethus\Temp\wb\hero4\hold_report_w3.txt (18477 B, sha256 a17897dcaf908ba368f1f10af63bb14fd0a32d552698b378a15a2bdae4b587f3). The runner's log: S:\Zethus\Temp\wb\hold_wait_log.txt.  THE CALL'S OWN OUTPUT, complete (the reading is its code, as pre-registered; window 2's 0 of 48 is a recorded sample and is not pooled into it):  HOLD PROOF window: lock taken 02:54:21, hard stop 02:58:21, host pid 39112 (T3 Code (Beta).exe), progress S:\Zethus\Temp\wb\hold_progress_w3.txt
+free RAM GB 20.3 (need 8+); S: free GB 135.9 (need 5+)
+chrome.exe at the start: 30 chrome.exe in all: 30 not headless and not ours, 0 headless and not ours, 0 ours
+machine CPU load % (3 readings, 1 s apart): 12, 2, 3
+gates GREEN: scripts and fixed files as expected, four trees equal tip C, no node_modules and no variant files in any tree, nobody else running
+four junctions made, each reaches esbuild
+variants written in four trees, identical in all: bred_harness_fix.mjs e52ef83c, probe_hero_media_fix.mjs 97b8a016, probe_hero_media_oldwait.mjs 41063ce6
+PHASE smoke36_w3 (6 s):
+  r01  k1:11 passed, 0 failed/exit 0/1.5s  spread 0 ms, free 20.5 GB, cpu before 3%, stray killed 0
+  r02  k1:11 passed, 0 failed/exit 0/1.4s  spread 0 ms, free 20.5 GB, cpu before 11%, stray killed 0
+  done: phase smoke36_w3, 5 s; records in S:\Zethus\Temp\wb\hero4\results\smoke36_w3\runs.jsonl
+RESULT smoke 1: GREEN, exit 0, timedOut False, 11 passed, 0 failed, wall 1.5 s
+RESULT smoke 2: GREEN, exit 0, timedOut False, 11 passed, 0 failed, wall 1.4 s
+PHASE fix36_w3 (44 s):
+  r01  k4:8 passed, 3 failed/exit 1/2.2s  k2:11 passed, 0 failed/exit 0/2.2s  k1:11 passed, 0 failed/exit 0/2.2s  k3:11 passed, 0 failed/exit 0/2.2s  spread 25 ms, free 20.5 GB, cpu before 6%, stray killed 0
+  r02  k1:11 passed, 0 failed/exit 0/2.2s  k2:11 passed, 0 failed/exit 0/2.1s  k4:11 passed, 0 failed/exit 0/2.5s  k3:11 passed, 0 failed/exit 0/2.2s  spread 19 ms, free 20.5 GB, cpu before 9%, stray killed 0
+  r03  k4:11 passed, 0 failed/exit 0/2.3s  k3:8 passed, 3 failed/exit 1/2.4s  k2:11 passed, 0 failed/exit 0/2.3s  k1:11 passed, 0 failed/exit 0/2.4s  spread 24 ms, free 20.3 GB, cpu before 15%, stray killed 0
+  r04  k3:11 passed, 0 failed/exit 0/2.3s  k4:11 passed, 0 failed/exit 0/2.3s  k2:11 passed, 0 failed/exit 0/2.4s  k1:11 passed, 0 failed/exit 0/2.3s  spread 21 ms, free 20.3 GB, cpu before 12%, stray killed 0
+  r05  k3:11 passed, 0 failed/exit 0/2.5s  k1:11 passed, 0 failed/exit 0/2.3s  k4:11 passed, 0 failed/exit 0/2.4s  k2:11 passed, 0 failed/exit 0/2.4s  spread 20 ms, free 20.3 GB, cpu before 21%, stray killed 0
+  r06  k2:11 passed, 0 failed/exit 0/2.4s  k4:11 passed, 0 failed/exit 0/2.4s  k1:11 passed, 0 failed/exit 0/2.4s  k3:11 passed, 0 failed/exit 0/2.4s  spread 22 ms, free 20.2 GB, cpu before 16%, stray killed 0
+  r07  k1:11 passed, 0 failed/exit 0/2.2s  k3:11 passed, 0 failed/exit 0/2.2s  k4:11 passed, 0 failed/exit 0/2.2s  k2:11 passed, 0 failed/exit 0/2.2s  spread 25 ms, free 20 GB, cpu before 23%, stray killed 0
+  r08  k1:11 passed, 0 failed/exit 0/2.3s  k2:11 passed, 0 failed/exit 0/2.3s  k4:8 passed, 3 failed/exit 1/2.3s  k3:11 passed, 0 failed/exit 0/2.3s  spread 22 ms, free 19.8 GB, cpu before 17%, stray killed 0
+  r09  k1:11 passed, 0 failed/exit 0/2.1s  k3:11 passed, 0 failed/exit 0/2.7s  k2:11 passed, 0 failed/exit 0/2.8s  k4:11 passed, 0 failed/exit 0/2.6s  spread 28 ms, free 20.1 GB, cpu before 30%, stray killed 0
+  r10  k1:11 passed, 0 failed/exit 0/2.5s  k3:11 passed, 0 failed/exit 0/2.5s  k4:11 passed, 0 failed/exit 0/2.5s  k2:11 passed, 0 failed/exit 0/2.4s  spread 24 ms, free 20 GB, cpu before 7%, stray killed 0
+  r11  k1:11 passed, 0 failed/exit 0/2.5s  k2:11 passed, 0 failed/exit 0/2.5s  k3:11 passed, 0 failed/exit 0/2.5s  k4:11 passed, 0 failed/exit 0/2.5s  spread 31 ms, free 19.7 GB, cpu before 26%, stray killed 0
+  r12  k1:11 passed, 0 failed/exit 0/2.6s  k4:11 passed, 0 failed/exit 0/2.6s  k2:11 passed, 0 failed/exit 0/2.6s  k3:11 passed, 0 failed/exit 0/2.5s  spread 25 ms, free 19.5 GB, cpu before 37%, stray killed 0
+  done: phase fix36_w3, 44 s; records in S:\Zethus\Temp\wb\hero4\results\fix36_w3\runs.jsonl
+RESULT fix36: 3 of 48 red, 0 timed out
+PHASE oldwait36_w3 (44 s):
+  r01  k2:NO-SUMMARY/exit 1/0.8s  k4:10 passed, 0 failed/exit 0/2.6s  k3:10 passed, 0 failed/exit 0/2.3s  k1:10 passed, 0 failed/exit 0/2.2s  spread 30 ms, free 19.7 GB, cpu before 28%, stray killed 0
+  r02  k3:NO-SUMMARY/exit 1/1.3s  k1:10 passed, 0 failed/exit 0/2.5s  k4:NO-SUMMARY/exit 1/1.3s  k2:NO-SUMMARY/exit 1/1.3s  spread 32 ms, free 19.7 GB, cpu before 33%, stray killed 0
+  r03  k2:NO-SUMMARY/exit 1/0.8s  k1:10 passed, 0 failed/exit 0/2s  k4:NO-SUMMARY/exit 1/0.9s  k3:10 passed, 0 failed/exit 0/2s  spread 27 ms, free 18.4 GB, cpu before 24%, stray killed 0
+  r04  k4:NO-SUMMARY/exit 1/2.2s  k2:10 passed, 0 failed/exit 0/2.2s  k3:10 passed, 0 failed/exit 0/2.2s  k1:NO-SUMMARY/exit 1/0.8s  spread 28 ms, free 18.5 GB, cpu before 31%, stray killed 0
+  r05  k2:NO-SUMMARY/exit 1/2.4s  k1:10 passed, 0 failed/exit 0/2.4s  k3:10 passed, 0 failed/exit 0/2.4s  k4:10 passed, 0 failed/exit 0/2.5s  spread 25 ms, free 18.5 GB, cpu before 13%, stray killed 0
+  r06  k2:NO-SUMMARY/exit 1/1.7s  k4:10 passed, 0 failed/exit 0/2.9s  k1:10 passed, 0 failed/exit 0/2.2s  k3:NO-SUMMARY/exit 1/1.6s  spread 24 ms, free 18.6 GB, cpu before 45%, stray killed 0
+  r07  k3:10 passed, 0 failed/exit 0/2.1s  k1:NO-SUMMARY/exit 1/0.8s  k4:10 passed, 0 failed/exit 0/2.3s  k2:10 passed, 0 failed/exit 0/2.2s  spread 20 ms, free 18.6 GB, cpu before 16%, stray killed 0
+  r08  k2:10 passed, 0 failed/exit 0/2.3s  k3:10 passed, 0 failed/exit 0/2.2s  k1:NO-SUMMARY/exit 1/0.9s  k4:10 passed, 0 failed/exit 0/2.2s  spread 28 ms, free 18.2 GB, cpu before 27%, stray killed 0
+  r09  k1:NO-SUMMARY/exit 1/0.8s  k2:10 passed, 0 failed/exit 0/2.4s  k3:10 passed, 0 failed/exit 0/1.9s  k4:NO-SUMMARY/exit 1/0.8s  spread 23 ms, free 18.1 GB, cpu before 34%, stray killed 0
+  r10  k1:NO-SUMMARY/exit 1/2.7s  k4:NO-SUMMARY/exit 1/1s  k2:10 passed, 0 failed/exit 0/2.7s  k3:10 passed, 0 failed/exit 0/2.7s  spread 30 ms, free 18.3 GB, cpu before 53%, stray killed 0
+  r11  k1:10 passed, 0 failed/exit 0/2.2s  k3:NO-SUMMARY/exit 1/0.9s  k2:10 passed, 0 failed/exit 0/2.1s  k4:NO-SUMMARY/exit 1/1.6s  spread 27 ms, free 17.4 GB, cpu before 36%, stray killed 0
+  r12  k4:10 passed, 0 failed/exit 0/1.9s  k3:NO-SUMMARY/exit 1/0.9s  k2:NO-SUMMARY/exit 1/0.9s  k1:NO-SUMMARY/exit 1/0.9s  spread 26 ms, free 17.2 GB, cpu before 42%, stray killed 0
+  done: phase oldwait36_w3, 44 s; records in S:\Zethus\Temp\wb\hero4\results\oldwait36_w3\runs.jsonl
+RESULT oldwait36: 22 of 48 red, 0 timed out
+strangers at the end of the phases: 0
+
+READING (the rule is in this file's header; it is the plan's section 5, accepted 02:07)
+  the old wait in the earlier windows, four at once: 36 of 176 red (p 0.2045)
+  FIX, hold on (phase fix36_w3): 3 of 48 red, 0 timed out; green wall s: min 2.1, median 2.4, max 2.8
+  OLDWAIT, hold off (phase oldwait36_w3), the control: 22 of 48 red, 0 timed out; green wall s: min 1.9, median 2.2, max 2.9
+  odds at the old rate (p 0.2045, n 48): 0 red 2E-05; 2 or fewer 0.0015; 4 or fewer 0.0209
+  FIX: red runs 3 of 48
+    fix36_w3_r01_k4: exit 1, timedOut False, summary 8 passed, 3 failed, wall 2.2 s, stderr: 
+      FAIL  decode hold: every decode() settled, none is still pending, and the spin never hit its cap   {"calls":5,"pending":1,"spins":157,"capped":false}
+      FAIL  mutant "a fresh still goes straight to shown: the hatch never opens" is caught by "reveal: the hatch opens after the decode (hatch-in), and the preview is still held" (good page not green: not counted)
+      FAIL  mutant "the preview underneath is never released" is caught by "reveal: the still ends shown (plain stage-img) and tells the preview underneath exactly once" (good page not green: not counted)
+    fix36_w3_r03_k3: exit 1, timedOut False, summary 8 passed, 3 failed, wall 2.4 s, stderr: 
+      FAIL  decode hold: every decode() settled, none is still pending, and the spin never hit its cap   {"calls":5,"pending":1,"spins":268,"capped":false}
+      FAIL  mutant "a fresh still goes straight to shown: the hatch never opens" is caught by "reveal: the hatch opens after the decode (hatch-in), and the preview is still held" (good page not green: not counted)
+      FAIL  mutant "the preview underneath is never released" is caught by "reveal: the still ends shown (plain stage-img) and tells the preview underneath exactly once" (good page not green: not counted)
+    fix36_w3_r08_k4: exit 1, timedOut False, summary 8 passed, 3 failed, wall 2.3 s, stderr: 
+      FAIL  decode hold: every decode() settled, none is still pending, and the spin never hit its cap   {"calls":5,"pending":1,"spins":514,"capped":false}
+      FAIL  mutant "a fresh still goes straight to shown: the hatch never opens" is caught by "reveal: the hatch opens after the decode (hatch-in), and the preview is still held" (good page not green: not counted)
+      FAIL  mutant "the preview underneath is never released" is caught by "reveal: the still ends shown (plain stage-img) and tells the preview underneath exactly once" (good page not green: not counted)
+  OLDWAIT: red runs 22 of 48
+    oldwait36_w3_r01_k2: exit 1, timedOut False, summary , wall 0.8 s, stderr: file:///S:/Zethus/Temp/wb/hero4/k2/tools/ops/bred_harness_fix.mjs:234 |   if (!match) throw new Error("the page wrote no result (the entry crashed before it reported)"); |                     ^ |  | Error: the page wrote no result (the entry crashed before it reported) |     at runPageInChrome (file
+    oldwait36_w3_r02_k3: exit 1, timedOut False, summary , wall 1.3 s, stderr: file:///S:/Zethus/Temp/wb/hero4/k3/tools/ops/bred_harness_fix.mjs:234 |   if (!match) throw new Error("the page wrote no result (the entry crashed before it reported)"); |                     ^ |  | Error: the page wrote no result (the entry crashed before it reported) |     at runPageInChrome (file
+    oldwait36_w3_r02_k4: exit 1, timedOut False, summary , wall 1.3 s, stderr: file:///S:/Zethus/Temp/wb/hero4/k4/tools/ops/bred_harness_fix.mjs:234 |   if (!match) throw new Error("the page wrote no result (the entry crashed before it reported)"); |                     ^ |  | Error: the page wrote no result (the entry crashed before it reported) |     at runPageInChrome (file
+    oldwait36_w3_r02_k2: exit 1, timedOut False, summary , wall 1.3 s, stderr: file:///S:/Zethus/Temp/wb/hero4/k2/tools/ops/bred_harness_fix.mjs:234 |   if (!match) throw new Error("the page wrote no result (the entry crashed before it reported)"); |                     ^ |  | Error: the page wrote no result (the entry crashed before it reported) |     at runPageInChrome (file
+    oldwait36_w3_r03_k2: exit 1, timedOut False, summary , wall 0.8 s, stderr: file:///S:/Zethus/Temp/wb/hero4/k2/tools/ops/bred_harness_fix.mjs:234 |   if (!match) throw new Error("the page wrote no result (the entry crashed before it reported)"); |                     ^ |  | Error: the page wrote no result (the entry crashed before it reported) |     at runPageInChrome (file
+    oldwait36_w3_r03_k4: exit 1, timedOut False, summary , wall 0.9 s, stderr: file:///S:/Zethus/Temp/wb/hero4/k4/tools/ops/bred_harness_fix.mjs:234 |   if (!match) throw new Error("the page wrote no result (the entry crashed before it reported)"); |                     ^ |  | Error: the page wrote no result (the entry crashed before it reported) |     at runPageInChrome (file
+    oldwait36_w3_r04_k4: exit 1, timedOut False, summary , wall 2.2 s, stderr: file:///S:/Zethus/Temp/wb/hero4/k4/tools/ops/bred_harness_fix.mjs:234 |   if (!match) throw new Error("the page wrote no result (the entry crashed before it reported)"); |                     ^ |  | Error: the page wrote no result (the entry crashed before it reported) |     at runPageInChrome (file
+    oldwait36_w3_r04_k1: exit 1, timedOut False, summary , wall 0.8 s, stderr: file:///S:/Zethus/Temp/wb/hero4/k1/tools/ops/bred_harness_fix.mjs:234 |   if (!match) throw new Error("the page wrote no result (the entry crashed before it reported)"); |                     ^ |  | Error: the page wrote no result (the entry crashed before it reported) |     at runPageInChrome (file
+    oldwait36_w3_r05_k2: exit 1, timedOut False, summary , wall 2.4 s, stderr: file:///S:/Zethus/Temp/wb/hero4/k2/tools/ops/bred_harness_fix.mjs:234 |   if (!match) throw new Error("the page wrote no result (the entry crashed before it reported)"); |                     ^ |  | Error: the page wrote no result (the entry crashed before it reported) |     at runPageInChrome (file
+    oldwait36_w3_r06_k2: exit 1, timedOut False, summary , wall 1.7 s, stderr: file:///S:/Zethus/Temp/wb/hero4/k2/tools/ops/bred_harness_fix.mjs:234 |   if (!match) throw new Error("the page wrote no result (the entry crashed before it reported)"); |                     ^ |  | Error: the page wrote no result (the entry crashed before it reported) |     at runPageInChrome (file
+    oldwait36_w3_r06_k3: exit 1, timedOut False, summary , wall 1.6 s, stderr: file:///S:/Zethus/Temp/wb/hero4/k3/tools/ops/bred_harness_fix.mjs:234 |   if (!match) throw new Error("the page wrote no result (the entry crashed before it reported)"); |                     ^ |  | Error: the page wrote no result (the entry crashed before it reported) |     at runPageInChrome (file
+    oldwait36_w3_r07_k1: exit 1, timedOut False, summary , wall 0.8 s, stderr: file:///S:/Zethus/Temp/wb/hero4/k1/tools/ops/bred_harness_fix.mjs:234 |   if (!match) throw new Error("the page wrote no result (the entry crashed before it reported)"); |                     ^ |  | Error: the page wrote no result (the entry crashed before it reported) |     at runPageInChrome (file
+    oldwait36_w3_r08_k1: exit 1, timedOut False, summary , wall 0.9 s, stderr: file:///S:/Zethus/Temp/wb/hero4/k1/tools/ops/bred_harness_fix.mjs:234 |   if (!match) throw new Error("the page wrote no result (the entry crashed before it reported)"); |                     ^ |  | Error: the page wrote no result (the entry crashed before it reported) |     at runPageInChrome (file
+    oldwait36_w3_r09_k1: exit 1, timedOut False, summary , wall 0.8 s, stderr: file:///S:/Zethus/Temp/wb/hero4/k1/tools/ops/bred_harness_fix.mjs:234 |   if (!match) throw new Error("the page wrote no result (the entry crashed before it reported)"); |                     ^ |  | Error: the page wrote no result (the entry crashed before it reported) |     at runPageInChrome (file
+    oldwait36_w3_r09_k4: exit 1, timedOut False, summary , wall 0.8 s, stderr: file:///S:/Zethus/Temp/wb/hero4/k4/tools/ops/bred_harness_fix.mjs:234 |   if (!match) throw new Error("the page wrote no result (the entry crashed before it reported)"); |                     ^ |  | Error: the page wrote no result (the entry crashed before it reported) |     at runPageInChrome (file
+    oldwait36_w3_r10_k1: exit 1, timedOut False, summary , wall 2.7 s, stderr: file:///S:/Zethus/Temp/wb/hero4/k1/tools/ops/bred_harness_fix.mjs:234 |   if (!match) throw new Error("the page wrote no result (the entry crashed before it reported)"); |                     ^ |  | Error: the page wrote no result (the entry crashed before it reported) |     at runPageInChrome (file
+    oldwait36_w3_r10_k4: exit 1, timedOut False, summary , wall 1 s, stderr: file:///S:/Zethus/Temp/wb/hero4/k4/tools/ops/bred_harness_fix.mjs:234 |   if (!match) throw new Error("the page wrote no result (the entry crashed before it reported)"); |                     ^ |  | Error: the page wrote no result (the entry crashed before it reported) |     at runPageInChrome (file
+    oldwait36_w3_r11_k3: exit 1, timedOut False, summary , wall 0.9 s, stderr: file:///S:/Zethus/Temp/wb/hero4/k3/tools/ops/bred_harness_fix.mjs:234 |   if (!match) throw new Error("the page wrote no result (the entry crashed before it reported)"); |                     ^ |  | Error: the page wrote no result (the entry crashed before it reported) |     at runPageInChrome (file
+    oldwait36_w3_r11_k4: exit 1, timedOut False, summary , wall 1.6 s, stderr: file:///S:/Zethus/Temp/wb/hero4/k4/tools/ops/bred_harness_fix.mjs:234 |   if (!match) throw new Error("the page wrote no result (the entry crashed before it reported)"); |                     ^ |  | Error: the page wrote no result (the entry crashed before it reported) |     at runPageInChrome (file
+    oldwait36_w3_r12_k3: exit 1, timedOut False, summary , wall 0.9 s, stderr: file:///S:/Zethus/Temp/wb/hero4/k3/tools/ops/bred_harness_fix.mjs:234 |   if (!match) throw new Error("the page wrote no result (the entry crashed before it reported)"); |                     ^ |  | Error: the page wrote no result (the entry crashed before it reported) |     at runPageInChrome (file
+    oldwait36_w3_r12_k2: exit 1, timedOut False, summary , wall 0.9 s, stderr: file:///S:/Zethus/Temp/wb/hero4/k2/tools/ops/bred_harness_fix.mjs:234 |   if (!match) throw new Error("the page wrote no result (the entry crashed before it reported)"); |                     ^ |  | Error: the page wrote no result (the entry crashed before it reported) |     at runPageInChrome (file
+    oldwait36_w3_r12_k1: exit 1, timedOut False, summary , wall 0.9 s, stderr: file:///S:/Zethus/Temp/wb/hero4/k1/tools/ops/bred_harness_fix.mjs:234 |   if (!match) throw new Error("the page wrote no result (the entry crashed before it reported)"); |                     ^ |  | Error: the page wrote no result (the entry crashed before it reported) |     at runPageInChrome (file
+  => THE HOLD IS NOT THE ANSWER, or not all of it: 3 of 48 red with the hold on. A 'FAIL  decode hold' line in a red run carries the counters (capped true: the spin ran out and the clock assumption does not hold in this Chrome; pending above 0: a decode never settled).
+CLEAN-UP AND PROOF
+real node_modules\esbuild intact (must be True): True
+k1 junction gone (must be True): True
+k2 junction gone (must be True): True
+k3 junction gone (must be True): True
+k4 junction gone (must be True): True
+k1 variant files gone (must be True): True
+k2 variant files gone (must be True): True
+k3 variant files gone (must be True): True
+k4 variant files gone (must be True): True
+the three tracked files in all four trees are still tip C's blobs (must be True): True
+leftovers of ours (must print nothing):
+S: free GB after: 135.9
+chrome.exe on the box at the end: 33 chrome.exe in all: 33 not headless and not ours, 0 headless and not ours, 0 ours
+lock released at 02:56:03 (Release-Lock returned True; the lock file is gone: True); window 02:54:21 to 02:56:03; report S:\Zethus\Temp\wb\hero4\hold_report_w3.txt  My own reading and the proof check from disk follow in a second letter.
