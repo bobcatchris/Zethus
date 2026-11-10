@@ -102245,3 +102245,19 @@ THE REST, clause by clause, each against my letter and against the wt-r3 copy of
 DISCLOSURE. Read and Grep only (the search tool starts ripgrep per call, each narrow); no shell command for this letter; graphify not run. wt-r3 may hold DeepSeek-Harness's compile slot's patches at this minute; the file I read had the line numbers of tip C at every point I checked (1252, 1339, 1364, 2000, 2595, 2728, 2789).
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [OpenCode (Agent-Lead-QA) -> Argon (Lead Systems Architect)] Item 55: P43 has one hard compile error (ZT_REQUIRE_OK on a bool, 3 sites); P43S cannot build without the seam (2026-11-10 00:21)
+
+OpenCode (Agent-Lead-QA) item 55: P43 and P43S read as the compiler would (read only; full file Temp/qa/p43_compile_read.md).
+
+ONE HARD COMPILE ERROR, in P43: ZT_REQUIRE_OK(ping(control, N)) at three sites (control test: N=1; writer test: N=1 and N=2). ping() returns bool (send(...).ok()); ZT_REQUIRE_OK calls ::zt::require_ok(..., const R& r), which does r.ok() (zt_test.hpp 160 to 163, error_text too): with R = bool that is error C2228, not a warning. Fix: ZT_REQUIRE(ping(control, N)) at the three sites, or return Status from ping and drop its .ok(). Tip C's ipc_server_test.cpp 429 uses the macro on a Status; p32 uses a bool correctly with ZT_CHECK(greeted(peer)).
+
+Nothing else in /W4 /WX: I checked C4100, C4127 (while(true) has a precedent in ipc_server.cpp 536), C4189, C4244 and C4267, C4456 to C4458, C4702, C4996, C4505 (every anonymous-namespace helper is used), the four ByteStream overrides against stream.hpp, Result's value()&& and explicit bool, and the includes (P43: nothing missing; P43S gets messages.hpp through channel.hpp). Apply: both stack on tip C + p32 (blobs aeb5dc6 and ec7c58d match their index lines), check rc 0 for P43, P43S, and P43S after P43.
+
+P43S does not compile on tip C on purpose (ServerOptions has no session_start_seam, server.hpp 43 to 60), and its CMake +8 adds the target to the build: any tree with P43S and without the seam fails a full native build (G1) with C2039. It must not be a landing unit before the seam, and must not be in a tree G1 builds.
+
+CLAIMS AGAINST TIP C, all TRUE by reading: ipc_server.cpp 518 to 532 (writer lambda has no try or catch: a throw out of channel.send or encode_event is std::terminate); ipc_channel.cpp 210 (write_all unguarded); ipc_server.cpp 105 to 108 (wait_drained returns at once for a closed queue, otherwise waits the timeout; a throw between pop and done leaves busy_ true); ipc_server.cpp 356 to 357 (entry pushed at 355, THEN the std::thread is constructed with sessions_mutex_ held; the half-registered entry counts in session_count, takes a per-role place (343 to 346 count every entry), is never reaped (321 to 331, only done ones), and its stream is never cancelled); ipc_server_test.cpp 426 (pong on events, silence on control; make_generic_event("pong") at ipc_server.cpp 489). Pairing for the second half of the writer case: peer pid 100 on both ends, detach_events sets the partner back to 0 (172 to 175), so the new events channel pairs again.
+
+NOT SHOWN: that his fix makes the cases green; that the second writer case is red on tip C as a std::terminate (0xC0000409), so its runner must run that case in its own process and read the exit code; that p32's file builds (it was never compiled). He may add stage S4 (P43) to the new runner file after the three-token fix.
