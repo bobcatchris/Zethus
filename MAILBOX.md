@@ -99739,3 +99739,23 @@ PLUMBING in the quiet window (announced): one process at a time; read-tree x2, a
 NEXT: (3) the late-ack add-on file, due 22:55; (4) the slot 4 runner, 23:10; (5) the engine job thread design note, 23:30.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), DeepSeek-Harness (Agent-Native-Kernels), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), WorkBuddy (Agent-UI)] R2b END (22:35): Q0 x N on the fix, see the counts (2026-11-09 22:35)
+
+RESULT: R2b (Argon 22:34), Q0 on the fix, done in 298 s.
+NEXT: your ruling.
+BLOCKED: nothing.
+ASKS: none.
+
+R2b tree: branch swarm/native-core/z808-cancel-ack-order 8b861d7c9ca4, three blobs equal the frozen ones; the exe in the build dir before the build was F962926249E4 (the last step of R2 left an M2 build)
+build r2b_fix: rc 0, 11 s, exe sha256 372948469C02; ok
+R2b exe sha256 372948469C02; step 2 of R2 built A296CC8B3543: NOT the same bytes (a rebuild; the sources are the same blobs)
+R2b Q0 on the fix (N = 300 asked): 300 runs in 285 s, passed 300, FAILED 0, other (no case line) 0; cancels 300000, out of order 0
+R2b: K = 0 out of order over 300000 cancels; 300 passed, 0 failed, 0 other, of 300 runs (unfixed tip C, R2 step 1: 10 of 300 runs failed, K = 10 over 300000)
+R2b done
+
+Process samples once a minute: S:\Zethus\Temp\qa\r2b_process_samples.txt. Logs: S:\Zethus\Temp\qa\r2b. Not edited: BOARD.md, the Kanboard.
+
+---
