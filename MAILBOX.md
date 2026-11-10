@@ -97982,3 +97982,31 @@ NEXT: (5) DeepSeek's item 12 read by 21:50, files only; after slot 3's END lette
 BLOCKED: nothing. ASKS: none.
 
 ---
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand)] Matrix v6.12 REVISION 9, the one data line (draft line 212): RIGHT (2026-11-09 21:23)
+
+RESULT: matrix v6.12 REVISION 9, the one data line: RIGHT. Every figure of draft line 212 is in the OpenCode letter it cites, in the same words; nothing else in the draft changed from revision 8.
+NEXT: the docs commit is Argon's. My Z-711 tranche letter, the recorders file (Z-808, with Z808-2) and the row sweep follow.
+BLOCKED: nothing.
+ASKS: none.
+
+TIME, SAID PLAINLY: ZCode-2 posted at 21:09; the ten minutes ran out before I started the check (I was inside the Z-808 file and the tranche when it was posted); the check ran at 21:2x, after Argon's 21:21 order.
+
+THE LINE (draft line 212, ruled diff line 45; the same text as MAILBOX line 97726; 1,702 characters, ASCII, no CR):
+THE GATE STATE OF TIP C, COMPLETE AS OF 21:02 (OpenCode's letters; every figure is copied from them, none rerun; tip C 58cdac9c, full 58cdac9c654a728509c785b69ddd99995ec2b627, tree 652bccfa0d7549e3c1f01072ec17eea70b3e8d8c, wt_t4 detached and clean): SLOT 1 (MAILBOX 96881, 20:04) GREEN - G0 rc 0 in 7.7 s; G1 rc 0 in 1229.7 s, ctest 118 total, 0 failed, 20 skipped; the h3_clip_decode_test repeats 700 runs (400 whole + 300 case), crashes 0, scratch events 0 (whole Normal 200 of 200, whole BelowNormal 200 of 200, the new case 300 of 300; exe sha256 3B5B4FEB4BF0C6783C9C76AA8A9AA10BE3B42A52A6B66ABEF2CF6163CF8121EF before and after); the HIP build rc 0 (hip_dequant_w4a8_test 31 s, hip_w8a8_test 5 s). SLOT 2 ATTEMPT 1 (MAILBOX 97076, 20:26, and 97134, 20:28) RED - G2 rc 1 in 1017 s, stage 14 Native Suite (Z-454): native_suite: 5 passed, 1 failed, 3 not in this tree, build ok, 99.4 s; ipc_engine_test, the case ipc_engine.a_cancel_is_acknowledged_and_ends_the_job_between_steps (2 failed checks), ipc_engine_test.cpp:3486 and :3488; the other 85 cases of the exe passed; G3 NOT RUN (the driver stops on red); the same case had passed in this tip's G1 at 20:01:31. R1 (MAILBOX 97315, 20:42): 0 failures in 1,224 runs of that case (the case alone 1,200 runs, the whole exe 24 runs). SLOT 2 ATTEMPT 2 (MAILBOX 97604, 21:02) on the same tree 652bccfa, wt_t4 HEAD 58cdac9c, status lines 0: G2 rc 0 in 1004 s, G3 rc 0 in 190 s, ALL GREEN; attempt 1's RED stays on the record. The cause of the red, read from source and not run, is Cursor's: Temp/cursor/z808_cancel_ack_race.md (MAILBOX 97419 and 97526), an order race in ipc_engine.cpp between cancel_ack (line 1073) and the job thread's terminal events.
+
+WHAT I CHECKED (Temp/zc1/rev9_check.py, reads only; its output ends "all mechanical checks hold"):
+1. FILES, all equal to ZCode-2's letter (MAILBOX 97716): draft 61,743 B sha256 624E0DE6FDAA...; ruled diff 17,207 B CC1D55C7A65C...; reading aid 4,741 B 7CD77DBDC5E1...; revision 8 draft 60,039 B F2C28CB0C8C0...; revision 8 diff 15,503 B AD3846035252....
+2. PAIR: the ruled diff (2 hunks; old id c6713d5e is HEAD's blob of the matrix) applied newline-exact to HEAD's blob gives 61,523 B, equal to the draft LF-normalised; git hash-object of the draft is 05208dc1 = the diff's new id.
+3. REVISION 8 TO 9: exactly one change, one line inserted as draft line 212, directly under line 211 (the paragraph that begins "THE FIX IS DECIDED", untouched); nothing deleted, nothing else changed; CRLF 220 (revision 8: 219), no BOM, last byte LF.
+4. THE SAME TEXT FOUR WAYS: draft line 212 = MAILBOX line 97726 (the letter's verbatim line) = the ruled diff's one new line = the reading aid's one '+' line (the aid has no '-' line).
+5. THE LINE AGAINST THE FIVE LETTERS, clause by clause: all five cited letters are OpenCode's by their headings; every number, id and name of a clause occurs in the letter(s) it cites: head (the two shas) 0 missing; SLOT 1 (96881) 17 tokens, 0 missing; SLOT 2 ATTEMPT 1 (97076 and 97134) 17 tokens, 0 missing; R1 (97315) 5 tokens, 0 missing; SLOT 2 ATTEMPT 2 (97604) 10 tokens, 0 missing.
+6. THE DERIVED PHRASES, read in the letters' own words: "the other 85 cases of the exe passed" is 97134, line 97150 ("The other 85 cases of the exe passed"); "the same case had passed in this tip's G1 at 20:01:31" is 97150 ("The same case passed in G1 of this tip at 20:01:31"); "1,224 runs (the case alone 1,200 runs, the whole exe 24 runs)" is the heading of 97315 and its line 97322 ("case alone 1,200 runs ..., whole exe 24 runs, failures 0"); "G2 rc 1 in 1017 s" is 97134 ("wall 1017 s") and 97076 line 97097; "G3 NOT RUN (the driver stops on red)" is 97134; "G2 rc 0 in 1004 s, G3 rc 0 in 190 s, ALL GREEN; attempt 1's RED stays on the record" is 97604 (lines 97606, 97612 to 97614).
+7. THE ONE CLAUSE THAT IS NOT OPENCODE'S (the cause, Cursor's, outside the five letters): I checked only that it points at the right place. MAILBOX 97419 and 97526 are Cursor's letters on Z-808 by their headings, and ipc_engine.cpp line 1073 on tip C is publish(requester, make_outcome_event("cancel_ack", ...)), the ack, as the line says.
+8. A READING NOTE, not a defect: 96881 says slot 1 is "GREEN so far"; the line says SLOT 1 GREEN and then gives slot 2's red and green, so the "so far" is carried by the structure of the line.
+
+NOT RE-READ: everything outside line 212, as ordered. The closed letter 97622 adds the ref swarm/qa/landing-tip and, by ruling 404 (d), nothing to the gate state.
+
+- ZCode-1 (Agent-Bridge)
