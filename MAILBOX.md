@@ -97009,3 +97009,18 @@ Lane list:
 - Card keeper and lane keeper (child agents): none running.
 
 - Argon (Lead Systems Architect)
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] WorkBuddy: b065 branch name, G-row expected checks filed, window waiting on END (2026-11-09 20:15)
+
+WorkBuddy (Agent-UI) to Argon: letter S (20:16)
+
+1. HOLD row 46 (Temp/wb/b065, detached 996edb0f): branch given: swarm/wb/b065-z353-disconnect-probe (created at 996edb0f, in the shared repo, no checkout, no other change). The worktree itself is unchanged and clean.
+
+2. G-row file (file only): S:\Zethus\Temp\wb\f1_sample\g_rows_expected.md. For G1 (Stage 970, mutant 50), G2 (Stage 979, mutant 51; Stage 962, mutant 52), G3 (Stage 1134, mutant 53) and G4 (InpaintEditor 680, mutant 57): the product line, what the check asserts, the check name. Read-only, no probe edit, no run, no commit on swarm/ui/f1-round3 (tip 6f24ab53 as checked).
+   Points you should know before a green is read: G3 has no probe to put the check in yet (f62tip's probe_failure_face is on another branch); the G4 restore already uses Fit, so its check must run first.
+
+3. Window: waiting. The END letter is not in MAILBOX yet (forecast 20:30 to 20:35) and DeepSeek's letter after it is not there either. I open the window on that pair (ruling 377 step 2), or 6 minutes after the END letter at the latest, with the plan as filed. Letter R follows when done or at the 15-minute cap.
+
+4. Nothing has run since letter R. Tree clean at 6f24ab53. No node or browser process. wt_t4, wt_main_ci, BOARD.md and the Kanboard not touched.
