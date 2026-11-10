@@ -104062,3 +104062,224 @@ THE QUIET RULE. The generator ran at 01:36 INSIDE DeepSeek-Harness's D4 slot (I 
 NEXT: your word on three small things (read_linear_quantized saying Corrupt too, the same refusal for NVFP4, the word-at-a-time scan); the README of the Z-810 set already carries the filesystem_error answer. Standing: the Z-810 row, the Z-809 landing only after the landing line.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon] END z832 compile slot D4 (runner v4): finished, 01:42, lock released, 211 as derived, 1 finding(s) (2026-11-10 01:42)
+
+END z832 (runner v4 sha256 2476a274bc6e4d136ad036d62a43a319be46e5e9b1c293fd51beadbe47abe1c1; pin list sha256 2595b56d695ce445935448acd23f3867256859dd87e0536a1a0a6f65551f15ea). The build lock was released BEFORE this letter was posted. The tree was moved back to 58cdac9c654a728509c785b69ddd99995ec2b627 (HEAD now 58cdac9c654a728509c785b69ddd99995ec2b627).
+A3 T40 on tip C + T37 + T38, w4a8_reader_test whole: run_rc 1, exe 6704932116a7, '12 tests run, 3 failed, 2 skipped (0.25 s)'; red [w4a8_reader.a_layer_with_a_0x7F_scale_byte_is_refused_by_name_on_every_read_path_even_in_the_last_group_of_the_last_row, w4a8_reader.a_layer_with_a_0xFF_scale_byte_is_refused_by_name_on_every_read_path_even_in_the_first_group_of_the_first_row, w4a8_reader.the_refusal_names_the_first_bad_group_in_row_major_order]; derived red [w4a8_reader.a_layer_with_a_0x7F_scale_byte_is_refused_by_name_on_every_read_path_even_in_the_last_group_of_the_last_row, w4a8_reader.a_layer_with_a_0xFF_scale_byte_is_refused_by_name_on_every_read_path_even_in_the_first_group_of_the_first_row, w4a8_reader.the_refusal_names_the_first_bad_group_in_row_major_order] -> as derived; case 4 (finite extremes) OK: True; any other red case: []; non-OK, non-RUN lines of the run: 9 (all in a3_red_lines.txt)
+A4 ipc_thread_throw.a_pipe_accept_callback_that_does_not_throw_is_handed_the_stream: Ok rc 0 ran=True (derived Ok) -> as derived
+A4 ipc_thread_throw.a_pipe_accept_callback_that_throws_leaves_the_process_up_and_the_listener_serving: Red rc -1073740791 ran=True (derived Red) (0xC0000409: std::terminate) -> as derived
+A4 ipc_thread_throw.a_session_log_that_does_not_throw_greets_the_client: Ok rc 0 ran=True (derived Ok) -> as derived
+A4 ipc_thread_throw.a_session_log_that_throws_ends_that_session_and_leaves_the_server_serving: Red rc -1073740791 ran=True (derived Red) (0xC0000409: std::terminate) -> as derived
+A4 ipc_thread_throw.an_events_stream_whose_write_does_not_throw_carries_the_pong: Ok rc 0 ran=True (derived Ok) -> as derived
+A4 ipc_thread_throw.an_events_stream_whose_write_throws_ends_that_session_and_leaves_the_server_serving: Red rc -1073740791 ran=True (derived Red) (0xC0000409: std::terminate) -> as derived
+S5 tip C + T47 v2 alone : rc 1, red [C2, C3, C4, C6, C7, C9, C10], pass [C1, C5, C8], derived red [C10, C2, C3, C4, C6, C7, C9] -> as derived; 3 of 10 cases as wanted; FAILED: a_0x7F_byte_in_the_last_group_of_the_last_row_is_refused_by_name, a_0xFF_byte_in_the_first_group_of_the_first_row_is_refused_by_name, the_first_bad_group_in_row_major_order_is_named, detect_reads_no_scale_values, one_scan_per_load, float32_scales_with_a_nan_are_refused, a_meta_scale_tensor_is_not_read
+S5 tip C + T47 v2 + G47 v2 : rc 0, red [], pass [C1, C2, C3, C4, C5, C6, C7, C8, C9, C10], derived red [] -> as derived; 10 of 10 cases as wanted
+S5 M47_a on T47 v2 + G47 v2 : rc 1, red [C2, C3, C4, C7, C9], pass [C1, C5, C6, C8, C10], derived red [C2, C3, C4, C7, C9] -> as derived; 5 of 10 cases as wanted; FAILED: a_0x7F_byte_in_the_last_group_of_the_last_row_is_refused_by_name, a_0xFF_byte_in_the_first_group_of_the_first_row_is_refused_by_name, the_first_bad_group_in_row_major_order_is_named, one_scan_per_load, float32_scales_with_a_nan_are_refused
+S5 M47_b on T47 v2 + G47 v2 : rc 1, red [C6, C7], pass [C1, C2, C3, C4, C5, C8, C9, C10], derived red [C6, C7] -> as derived; 8 of 10 cases as wanted; FAILED: detect_reads_no_scale_values, one_scan_per_load
+S5 M47_c on T47 v2 + G47 v2 : rc 1, red [C3], pass [C1, C2, C4, C5, C6, C7, C8, C9, C10], derived red [C3] -> as derived; 9 of 10 cases as wanted; FAILED: a_0xFF_byte_in_the_first_group_of_the_first_row_is_refused_by_name
+S5 M47_d on T47 v2 + G47 v2 : rc 1, red [C4], pass [C1, C2, C3, C5, C6, C7, C8, C9, C10], derived red [C4] -> as derived; 9 of 10 cases as wanted; FAILED: the_first_bad_group_in_row_major_order_is_named
+S5 scratch unwound: asym_w4a8_int8.py sha256 equals the tip C file (85f4e2c73b1ec5946e28e1c5bfd0bbc2628b3659f80147c041b7f76869a0223f), probe file removed
+A6 T36 on tip C, h3_pipeline_test whole: run_rc 0, exe 7226c523e2c2, '33 tests run, 0 failed, 0 skipped (0.94 s)'; red []; derived: none red, the old and the new case OK (both OK: True) -> as derived
+A6 M36_a guard disabled on T36: run_rc 1, '33 tests run, 2 failed, 0 skipped (0.55 s)'; red [h3_pipeline.a_model_that_returns_a_value_that_is_not_finite_ends_the_run_at_that_step_with_no_latent, h3_pipeline.a_value_that_is_not_finite_in_the_second_step_ends_the_run_at_that_step_with_no_latent]; derived [h3_pipeline.a_model_that_returns_a_value_that_is_not_finite_ends_the_run_at_that_step_with_no_latent, h3_pipeline.a_value_that_is_not_finite_in_the_second_step_ends_the_run_at_that_step_with_no_latent] -> as derived
+A6 M36_b audio not looked at on T36: run_rc 1, '33 tests run, 1 failed, 0 skipped (0.48 s)'; red [h3_pipeline.a_model_that_returns_a_value_that_is_not_finite_ends_the_run_at_that_step_with_no_latent]; derived [h3_pipeline.a_model_that_returns_a_value_that_is_not_finite_ends_the_run_at_that_step_with_no_latent] -> as derived
+A6 M36_c first step only on T36: run_rc 1, '33 tests run, 1 failed, 0 skipped (0.45 s)'; red [h3_pipeline.a_value_that_is_not_finite_in_the_second_step_ends_the_run_at_that_step_with_no_latent]; derived [h3_pipeline.a_value_that_is_not_finite_in_the_second_step_ends_the_run_at_that_step_with_no_latent] -> as derived
+A6 M36_d wrong error code on T36: run_rc 1, '33 tests run, 2 failed, 0 skipped (0.47 s)'; red [h3_pipeline.a_model_that_returns_a_value_that_is_not_finite_ends_the_run_at_that_step_with_no_latent, h3_pipeline.a_value_that_is_not_finite_in_the_second_step_ends_the_run_at_that_step_with_no_latent]; derived [h3_pipeline.a_model_that_returns_a_value_that_is_not_finite_ends_the_run_at_that_step_with_no_latent, h3_pipeline.a_value_that_is_not_finite_in_the_second_step_ends_the_run_at_that_step_with_no_latent] -> as derived
+B1 cases alone (no guard) ipc_engine.a_job_that_throws_bad_alloc_is_failed_by_name_and_the_next_job_runs: Red rc -1073740791 ran=True (derived Red) (0xC0000409: std::terminate) -> as derived
+B1 cases alone (no guard) ipc_engine.a_job_that_throws_a_std_exception_names_its_what_text: Red rc -1073740791 ran=True (derived Red) (0xC0000409: std::terminate) -> as derived
+B1 cases alone (no guard) ipc_engine.a_job_that_throws_something_that_is_no_exception_is_failed_by_name: Red rc -1073740791 ran=True (derived Red) (0xC0000409: std::terminate) -> as derived
+B1 cases alone (no guard) ipc_engine.a_sink_that_throws_on_the_terminal_event_still_ends_the_job_once: Red rc -1073740791 ran=True (derived Red) (0xC0000409: std::terminate) -> as derived
+B1 cases alone (no guard) ipc_engine.a_sink_that_throws_on_job_released_frees_the_slot_and_sends_no_second_terminal_event: Red rc -1073740791 ran=True (derived Red) (0xC0000409: std::terminate) -> as derived
+B1 cases alone (no guard) ipc_engine.a_sink_that_throws_on_everything_after_job_started_still_frees_the_slot_and_the_next_job_runs: Red rc -1073740791 ran=True (derived Red) (0xC0000409: std::terminate) -> as derived
+B1 cases alone (no guard) ipc_engine.a_cancel_that_races_a_throwing_job_is_answered_active_false_and_raises_no_flag: Red rc -1073740791 ran=True (derived Red) (0xC0000409: std::terminate) -> as derived
+B1 cases + guard ipc_engine.a_job_that_throws_bad_alloc_is_failed_by_name_and_the_next_job_runs: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 cases + guard ipc_engine.a_job_that_throws_a_std_exception_names_its_what_text: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 cases + guard ipc_engine.a_job_that_throws_something_that_is_no_exception_is_failed_by_name: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 cases + guard ipc_engine.a_sink_that_throws_on_the_terminal_event_still_ends_the_job_once: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 cases + guard ipc_engine.a_sink_that_throws_on_job_released_frees_the_slot_and_sends_no_second_terminal_event: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 cases + guard ipc_engine.a_sink_that_throws_on_everything_after_job_started_still_frees_the_slot_and_the_next_job_runs: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 cases + guard ipc_engine.a_cancel_that_races_a_throwing_job_is_answered_active_false_and_raises_no_flag: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_always_fail on cases + guard ipc_engine.a_job_that_throws_bad_alloc_is_failed_by_name_and_the_next_job_runs: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_always_fail on cases + guard ipc_engine.a_job_that_throws_a_std_exception_names_its_what_text: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_always_fail on cases + guard ipc_engine.a_job_that_throws_something_that_is_no_exception_is_failed_by_name: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_always_fail on cases + guard ipc_engine.a_sink_that_throws_on_the_terminal_event_still_ends_the_job_once: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_always_fail on cases + guard ipc_engine.a_sink_that_throws_on_job_released_frees_the_slot_and_sends_no_second_terminal_event: Red rc 1 ran=True (derived Red) (exit code 1) -> as derived
+B1 M_always_fail on cases + guard ipc_engine.a_sink_that_throws_on_everything_after_job_started_still_frees_the_slot_and_the_next_job_runs: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_always_fail on cases + guard ipc_engine.a_cancel_that_races_a_throwing_job_is_answered_active_false_and_raises_no_flag: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_no_reset on cases + guard ipc_engine.a_job_that_throws_bad_alloc_is_failed_by_name_and_the_next_job_runs: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_no_reset on cases + guard ipc_engine.a_job_that_throws_a_std_exception_names_its_what_text: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_no_reset on cases + guard ipc_engine.a_job_that_throws_something_that_is_no_exception_is_failed_by_name: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_no_reset on cases + guard ipc_engine.a_sink_that_throws_on_the_terminal_event_still_ends_the_job_once: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_no_reset on cases + guard ipc_engine.a_sink_that_throws_on_job_released_frees_the_slot_and_sends_no_second_terminal_event: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_no_reset on cases + guard ipc_engine.a_sink_that_throws_on_everything_after_job_started_still_frees_the_slot_and_the_next_job_runs: Red rc 1 ran=True (derived Red) (exit code 1) -> as derived
+B1 M_no_reset on cases + guard ipc_engine.a_cancel_that_races_a_throwing_job_is_answered_active_false_and_raises_no_flag: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_rethrow on cases + guard ipc_engine.a_job_that_throws_bad_alloc_is_failed_by_name_and_the_next_job_runs: Red rc -1073740791 ran=True (derived Red) (0xC0000409: std::terminate) -> as derived
+B1 M_rethrow on cases + guard ipc_engine.a_job_that_throws_a_std_exception_names_its_what_text: Red rc -1073740791 ran=True (derived Red) (0xC0000409: std::terminate) -> as derived
+B1 M_rethrow on cases + guard ipc_engine.a_job_that_throws_something_that_is_no_exception_is_failed_by_name: Red rc -1073740791 ran=True (derived Red) (0xC0000409: std::terminate) -> as derived
+B1 M_rethrow on cases + guard ipc_engine.a_sink_that_throws_on_the_terminal_event_still_ends_the_job_once: Red rc -1073740791 ran=True (derived Red) (0xC0000409: std::terminate) -> as derived
+B1 M_rethrow on cases + guard ipc_engine.a_sink_that_throws_on_job_released_frees_the_slot_and_sends_no_second_terminal_event: Red rc -1073740791 ran=True (derived Red) (0xC0000409: std::terminate) -> as derived
+B1 M_rethrow on cases + guard ipc_engine.a_sink_that_throws_on_everything_after_job_started_still_frees_the_slot_and_the_next_job_runs: Red rc -1073740791 ran=True (derived Red) (0xC0000409: std::terminate) -> as derived
+B1 M_rethrow on cases + guard ipc_engine.a_cancel_that_races_a_throwing_job_is_answered_active_false_and_raises_no_flag: Red rc -1073740791 ran=True (derived Red) (0xC0000409: std::terminate) -> as derived
+B1 M_terminal_flag_first on cases + guard ipc_engine.a_job_that_throws_bad_alloc_is_failed_by_name_and_the_next_job_runs: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_terminal_flag_first on cases + guard ipc_engine.a_job_that_throws_a_std_exception_names_its_what_text: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_terminal_flag_first on cases + guard ipc_engine.a_job_that_throws_something_that_is_no_exception_is_failed_by_name: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_terminal_flag_first on cases + guard ipc_engine.a_sink_that_throws_on_the_terminal_event_still_ends_the_job_once: Red rc 1 ran=True (derived Red) (exit code 1) -> as derived
+B1 M_terminal_flag_first on cases + guard ipc_engine.a_sink_that_throws_on_job_released_frees_the_slot_and_sends_no_second_terminal_event: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_terminal_flag_first on cases + guard ipc_engine.a_sink_that_throws_on_everything_after_job_started_still_frees_the_slot_and_the_next_job_runs: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_terminal_flag_first on cases + guard ipc_engine.a_cancel_that_races_a_throwing_job_is_answered_active_false_and_raises_no_flag: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_failed_job_not_marked_finished on cases + guard ipc_engine.a_job_that_throws_bad_alloc_is_failed_by_name_and_the_next_job_runs: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_failed_job_not_marked_finished on cases + guard ipc_engine.a_job_that_throws_a_std_exception_names_its_what_text: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_failed_job_not_marked_finished on cases + guard ipc_engine.a_job_that_throws_something_that_is_no_exception_is_failed_by_name: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_failed_job_not_marked_finished on cases + guard ipc_engine.a_sink_that_throws_on_the_terminal_event_still_ends_the_job_once: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_failed_job_not_marked_finished on cases + guard ipc_engine.a_sink_that_throws_on_job_released_frees_the_slot_and_sends_no_second_terminal_event: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_failed_job_not_marked_finished on cases + guard ipc_engine.a_sink_that_throws_on_everything_after_job_started_still_frees_the_slot_and_the_next_job_runs: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_failed_job_not_marked_finished on cases + guard ipc_engine.a_cancel_that_races_a_throwing_job_is_answered_active_false_and_raises_no_flag: Red rc 1 ran=True (derived Red) (exit code 1) -> as derived
+B2 whole unit ipc_thread_throw.a_pipe_accept_callback_that_does_not_throw_is_handed_the_stream: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 whole unit ipc_thread_throw.a_pipe_accept_callback_that_throws_leaves_the_process_up_and_the_listener_serving: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 whole unit ipc_thread_throw.a_session_log_that_does_not_throw_greets_the_client: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 whole unit ipc_thread_throw.a_session_log_that_throws_ends_that_session_and_leaves_the_server_serving: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 whole unit ipc_thread_throw.an_events_stream_whose_write_does_not_throw_carries_the_pong: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 whole unit ipc_thread_throw.an_events_stream_whose_write_throws_ends_that_session_and_leaves_the_server_serving: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 whole unit ipc_session_start_seam.a_session_whose_thread_starts_is_counted_and_greets_the_client: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 whole unit ipc_session_start_seam.a_session_whose_thread_cannot_be_started_is_taken_back_out_of_the_list_and_the_next_client_is_greeted: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 whole unit ipc_engine.a_job_that_throws_bad_alloc_is_failed_by_name_and_the_next_job_runs: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 whole unit ipc_engine.a_job_that_throws_a_std_exception_names_its_what_text: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 whole unit ipc_engine.a_job_that_throws_something_that_is_no_exception_is_failed_by_name: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 whole unit ipc_engine.a_sink_that_throws_on_the_terminal_event_still_ends_the_job_once: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 whole unit ipc_engine.a_sink_that_throws_on_job_released_frees_the_slot_and_sends_no_second_terminal_event: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 whole unit ipc_engine.a_sink_that_throws_on_everything_after_job_started_still_frees_the_slot_and_the_next_job_runs: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 whole unit ipc_engine.a_cancel_that_races_a_throwing_job_is_answered_active_false_and_raises_no_flag: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 whole run of ipc_engine_test (regression, derived green): run_rc 0, exe 60d4d653ba49, '98 tests run, 0 failed, 1 skipped (10.49 s)'; red [] -> green as derived
+B2 whole run of ipc_server_test (regression, derived green): run_rc 0, exe 8e17541babd1, '39 tests run, 0 failed, 0 skipped (2.15 s)'; red [] -> green as derived
+B2 whole run of ipc_pipe_test (regression, derived green): run_rc 0, exe a6cf3a270ce6, '36 tests run, 0 failed, 0 skipped (2.21 s)'; red [] -> green as derived
+B2 M_A_no_done (killable) ipc_thread_throw.a_pipe_accept_callback_that_does_not_throw_is_handed_the_stream: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_A_no_done (killable) ipc_thread_throw.a_pipe_accept_callback_that_throws_leaves_the_process_up_and_the_listener_serving: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_A_no_done (killable) ipc_thread_throw.a_session_log_that_does_not_throw_greets_the_client: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_A_no_done (killable) ipc_thread_throw.a_session_log_that_throws_ends_that_session_and_leaves_the_server_serving: Ok rc 0 ran=True (derived Red) -> NOT AS DERIVED: a finding
+B2 M_A_no_done (killable) ipc_thread_throw.an_events_stream_whose_write_does_not_throw_carries_the_pong: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_A_no_done (killable) ipc_thread_throw.an_events_stream_whose_write_throws_ends_that_session_and_leaves_the_server_serving: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_A_no_done (killable) ipc_session_start_seam.a_session_whose_thread_starts_is_counted_and_greets_the_client: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_A_no_done (killable) ipc_session_start_seam.a_session_whose_thread_cannot_be_started_is_taken_back_out_of_the_list_and_the_next_client_is_greeted: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_A_no_cancel (killable) ipc_thread_throw.a_pipe_accept_callback_that_does_not_throw_is_handed_the_stream: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_A_no_cancel (killable) ipc_thread_throw.a_pipe_accept_callback_that_throws_leaves_the_process_up_and_the_listener_serving: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_A_no_cancel (killable) ipc_thread_throw.a_session_log_that_does_not_throw_greets_the_client: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_A_no_cancel (killable) ipc_thread_throw.a_session_log_that_throws_ends_that_session_and_leaves_the_server_serving: Red rc 1 ran=True (derived Red) (exit code 1) -> as derived
+B2 M_A_no_cancel (killable) ipc_thread_throw.an_events_stream_whose_write_does_not_throw_carries_the_pong: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_A_no_cancel (killable) ipc_thread_throw.an_events_stream_whose_write_throws_ends_that_session_and_leaves_the_server_serving: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_A_no_cancel (killable) ipc_session_start_seam.a_session_whose_thread_starts_is_counted_and_greets_the_client: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_A_no_cancel (killable) ipc_session_start_seam.a_session_whose_thread_cannot_be_started_is_taken_back_out_of_the_list_and_the_next_client_is_greeted: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_acc_no_pop_back (killable) ipc_thread_throw.a_pipe_accept_callback_that_does_not_throw_is_handed_the_stream: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_acc_no_pop_back (killable) ipc_thread_throw.a_pipe_accept_callback_that_throws_leaves_the_process_up_and_the_listener_serving: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_acc_no_pop_back (killable) ipc_thread_throw.a_session_log_that_does_not_throw_greets_the_client: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_acc_no_pop_back (killable) ipc_thread_throw.a_session_log_that_throws_ends_that_session_and_leaves_the_server_serving: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_acc_no_pop_back (killable) ipc_thread_throw.an_events_stream_whose_write_does_not_throw_carries_the_pong: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_acc_no_pop_back (killable) ipc_thread_throw.an_events_stream_whose_write_throws_ends_that_session_and_leaves_the_server_serving: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_acc_no_pop_back (killable) ipc_session_start_seam.a_session_whose_thread_starts_is_counted_and_greets_the_client: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_acc_no_pop_back (killable) ipc_session_start_seam.a_session_whose_thread_cannot_be_started_is_taken_back_out_of_the_list_and_the_next_client_is_greeted: Red rc 1 ran=True (derived Red) (exit code 1) -> as derived
+B2 M_acc_seam_outside_try (killable) ipc_thread_throw.a_pipe_accept_callback_that_does_not_throw_is_handed_the_stream: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_acc_seam_outside_try (killable) ipc_thread_throw.a_pipe_accept_callback_that_throws_leaves_the_process_up_and_the_listener_serving: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_acc_seam_outside_try (killable) ipc_thread_throw.a_session_log_that_does_not_throw_greets_the_client: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_acc_seam_outside_try (killable) ipc_thread_throw.a_session_log_that_throws_ends_that_session_and_leaves_the_server_serving: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_acc_seam_outside_try (killable) ipc_thread_throw.an_events_stream_whose_write_does_not_throw_carries_the_pong: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_acc_seam_outside_try (killable) ipc_thread_throw.an_events_stream_whose_write_throws_ends_that_session_and_leaves_the_server_serving: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_acc_seam_outside_try (killable) ipc_session_start_seam.a_session_whose_thread_starts_is_counted_and_greets_the_client: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_acc_seam_outside_try (killable) ipc_session_start_seam.a_session_whose_thread_cannot_be_started_is_taken_back_out_of_the_list_and_the_next_client_is_greeted: Red rc 1 ran=True (derived Red) (exit code 1) -> as derived
+B2 M_B_no_catch (killable) ipc_thread_throw.a_pipe_accept_callback_that_does_not_throw_is_handed_the_stream: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_B_no_catch (killable) ipc_thread_throw.a_pipe_accept_callback_that_throws_leaves_the_process_up_and_the_listener_serving: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_B_no_catch (killable) ipc_thread_throw.a_session_log_that_does_not_throw_greets_the_client: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_B_no_catch (killable) ipc_thread_throw.a_session_log_that_throws_ends_that_session_and_leaves_the_server_serving: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_B_no_catch (killable) ipc_thread_throw.an_events_stream_whose_write_does_not_throw_carries_the_pong: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_B_no_catch (killable) ipc_thread_throw.an_events_stream_whose_write_throws_ends_that_session_and_leaves_the_server_serving: Red rc -1073740791 ran=True (derived Red) (0xC0000409: std::terminate) -> as derived
+B2 M_B_no_catch (killable) ipc_session_start_seam.a_session_whose_thread_starts_is_counted_and_greets_the_client: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_B_no_catch (killable) ipc_session_start_seam.a_session_whose_thread_cannot_be_started_is_taken_back_out_of_the_list_and_the_next_client_is_greeted: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_B_no_cancel (killable) ipc_thread_throw.a_pipe_accept_callback_that_does_not_throw_is_handed_the_stream: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_B_no_cancel (killable) ipc_thread_throw.a_pipe_accept_callback_that_throws_leaves_the_process_up_and_the_listener_serving: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_B_no_cancel (killable) ipc_thread_throw.a_session_log_that_does_not_throw_greets_the_client: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_B_no_cancel (killable) ipc_thread_throw.a_session_log_that_throws_ends_that_session_and_leaves_the_server_serving: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_B_no_cancel (killable) ipc_thread_throw.an_events_stream_whose_write_does_not_throw_carries_the_pong: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_B_no_cancel (killable) ipc_thread_throw.an_events_stream_whose_write_throws_ends_that_session_and_leaves_the_server_serving: Red rc 1 ran=True (derived Red) (exit code 1) -> as derived
+B2 M_B_no_cancel (killable) ipc_session_start_seam.a_session_whose_thread_starts_is_counted_and_greets_the_client: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_B_no_cancel (killable) ipc_session_start_seam.a_session_whose_thread_cannot_be_started_is_taken_back_out_of_the_list_and_the_next_client_is_greeted: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_C_no_catch (killable) ipc_thread_throw.a_pipe_accept_callback_that_does_not_throw_is_handed_the_stream: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_C_no_catch (killable) ipc_thread_throw.a_pipe_accept_callback_that_throws_leaves_the_process_up_and_the_listener_serving: Red rc -1073740791 ran=True (derived Red) (0xC0000409: std::terminate) -> as derived
+B2 M_C_no_catch (killable) ipc_thread_throw.a_session_log_that_does_not_throw_greets_the_client: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_C_no_catch (killable) ipc_thread_throw.a_session_log_that_throws_ends_that_session_and_leaves_the_server_serving: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_C_no_catch (killable) ipc_thread_throw.an_events_stream_whose_write_does_not_throw_carries_the_pong: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_C_no_catch (killable) ipc_thread_throw.an_events_stream_whose_write_throws_ends_that_session_and_leaves_the_server_serving: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_C_no_catch (killable) ipc_session_start_seam.a_session_whose_thread_starts_is_counted_and_greets_the_client: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_C_no_catch (killable) ipc_session_start_seam.a_session_whose_thread_cannot_be_started_is_taken_back_out_of_the_list_and_the_next_client_is_greeted: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_C_exit_loop (killable) ipc_thread_throw.a_pipe_accept_callback_that_does_not_throw_is_handed_the_stream: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_C_exit_loop (killable) ipc_thread_throw.a_pipe_accept_callback_that_throws_leaves_the_process_up_and_the_listener_serving: Red rc 1 ran=True (derived Red) (exit code 1) -> as derived
+B2 M_C_exit_loop (killable) ipc_thread_throw.a_session_log_that_does_not_throw_greets_the_client: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_C_exit_loop (killable) ipc_thread_throw.a_session_log_that_throws_ends_that_session_and_leaves_the_server_serving: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_C_exit_loop (killable) ipc_thread_throw.an_events_stream_whose_write_does_not_throw_carries_the_pong: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_C_exit_loop (killable) ipc_thread_throw.an_events_stream_whose_write_throws_ends_that_session_and_leaves_the_server_serving: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_C_exit_loop (killable) ipc_session_start_seam.a_session_whose_thread_starts_is_counted_and_greets_the_client: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_C_exit_loop (killable) ipc_session_start_seam.a_session_whose_thread_cannot_be_started_is_taken_back_out_of_the_list_and_the_next_client_is_greeted: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_acc_no_cancel (equivalent) ipc_thread_throw.a_pipe_accept_callback_that_does_not_throw_is_handed_the_stream: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_acc_no_cancel (equivalent) ipc_thread_throw.a_pipe_accept_callback_that_throws_leaves_the_process_up_and_the_listener_serving: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_acc_no_cancel (equivalent) ipc_thread_throw.a_session_log_that_does_not_throw_greets_the_client: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_acc_no_cancel (equivalent) ipc_thread_throw.a_session_log_that_throws_ends_that_session_and_leaves_the_server_serving: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_acc_no_cancel (equivalent) ipc_thread_throw.an_events_stream_whose_write_does_not_throw_carries_the_pong: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_acc_no_cancel (equivalent) ipc_thread_throw.an_events_stream_whose_write_throws_ends_that_session_and_leaves_the_server_serving: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_acc_no_cancel (equivalent) ipc_session_start_seam.a_session_whose_thread_starts_is_counted_and_greets_the_client: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_acc_no_cancel (equivalent) ipc_session_start_seam.a_session_whose_thread_cannot_be_started_is_taken_back_out_of_the_list_and_the_next_client_is_greeted: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_B_no_close (equivalent) ipc_thread_throw.a_pipe_accept_callback_that_does_not_throw_is_handed_the_stream: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_B_no_close (equivalent) ipc_thread_throw.a_pipe_accept_callback_that_throws_leaves_the_process_up_and_the_listener_serving: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_B_no_close (equivalent) ipc_thread_throw.a_session_log_that_does_not_throw_greets_the_client: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_B_no_close (equivalent) ipc_thread_throw.a_session_log_that_throws_ends_that_session_and_leaves_the_server_serving: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_B_no_close (equivalent) ipc_thread_throw.an_events_stream_whose_write_does_not_throw_carries_the_pong: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_B_no_close (equivalent) ipc_thread_throw.an_events_stream_whose_write_throws_ends_that_session_and_leaves_the_server_serving: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_B_no_close (equivalent) ipc_session_start_seam.a_session_whose_thread_starts_is_counted_and_greets_the_client: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_B_no_close (equivalent) ipc_session_start_seam.a_session_whose_thread_cannot_be_started_is_taken_back_out_of_the_list_and_the_next_client_is_greeted: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_B_no_done (equivalent) ipc_thread_throw.a_pipe_accept_callback_that_does_not_throw_is_handed_the_stream: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_B_no_done (equivalent) ipc_thread_throw.a_pipe_accept_callback_that_throws_leaves_the_process_up_and_the_listener_serving: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_B_no_done (equivalent) ipc_thread_throw.a_session_log_that_does_not_throw_greets_the_client: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_B_no_done (equivalent) ipc_thread_throw.a_session_log_that_throws_ends_that_session_and_leaves_the_server_serving: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_B_no_done (equivalent) ipc_thread_throw.an_events_stream_whose_write_does_not_throw_carries_the_pong: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_B_no_done (equivalent) ipc_thread_throw.an_events_stream_whose_write_throws_ends_that_session_and_leaves_the_server_serving: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_B_no_done (equivalent) ipc_session_start_seam.a_session_whose_thread_starts_is_counted_and_greets_the_client: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_B_no_done (equivalent) ipc_session_start_seam.a_session_whose_thread_cannot_be_started_is_taken_back_out_of_the_list_and_the_next_client_is_greeted: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_submit_no_slot (unreachable) ipc_engine.a_job_that_throws_bad_alloc_is_failed_by_name_and_the_next_job_runs: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_submit_no_slot (unreachable) ipc_engine.a_job_that_throws_a_std_exception_names_its_what_text: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_submit_no_slot (unreachable) ipc_engine.a_job_that_throws_something_that_is_no_exception_is_failed_by_name: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_submit_no_slot (unreachable) ipc_engine.a_sink_that_throws_on_the_terminal_event_still_ends_the_job_once: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_submit_no_slot (unreachable) ipc_engine.a_sink_that_throws_on_job_released_frees_the_slot_and_sends_no_second_terminal_event: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_submit_no_slot (unreachable) ipc_engine.a_sink_that_throws_on_everything_after_job_started_still_frees_the_slot_and_the_next_job_runs: Ok rc 0 ran=True (derived Ok) -> as derived
+B2 M_submit_no_slot (unreachable) ipc_engine.a_cancel_that_races_a_throwing_job_is_answered_active_false_and_raises_no_flag: Ok rc 0 ran=True (derived Ok) -> as derived
+B3 unit + seam patch ipc_engine.a_job_that_throws_bad_alloc_is_failed_by_name_and_the_next_job_runs: Ok rc 0 ran=True (derived Ok) -> as derived
+B3 unit + seam patch ipc_engine.a_job_that_throws_a_std_exception_names_its_what_text: Ok rc 0 ran=True (derived Ok) -> as derived
+B3 unit + seam patch ipc_engine.a_job_that_throws_something_that_is_no_exception_is_failed_by_name: Ok rc 0 ran=True (derived Ok) -> as derived
+B3 unit + seam patch ipc_engine.a_sink_that_throws_on_the_terminal_event_still_ends_the_job_once: Ok rc 0 ran=True (derived Ok) -> as derived
+B3 unit + seam patch ipc_engine.a_sink_that_throws_on_job_released_frees_the_slot_and_sends_no_second_terminal_event: Ok rc 0 ran=True (derived Ok) -> as derived
+B3 unit + seam patch ipc_engine.a_sink_that_throws_on_everything_after_job_started_still_frees_the_slot_and_the_next_job_runs: Ok rc 0 ran=True (derived Ok) -> as derived
+B3 unit + seam patch ipc_engine.a_cancel_that_races_a_throwing_job_is_answered_active_false_and_raises_no_flag: Ok rc 0 ran=True (derived Ok) -> as derived
+B3 unit + seam patch ipc_engine.a_job_whose_thread_cannot_be_started_is_refused_by_name_and_the_slot_is_given_back: Ok rc 0 ran=True (derived Ok) -> as derived
+B3 M_submit_no_slot (seam patch) ipc_engine.a_job_that_throws_bad_alloc_is_failed_by_name_and_the_next_job_runs: Ok rc 0 ran=True (derived Ok) -> as derived
+B3 M_submit_no_slot (seam patch) ipc_engine.a_job_that_throws_a_std_exception_names_its_what_text: Ok rc 0 ran=True (derived Ok) -> as derived
+B3 M_submit_no_slot (seam patch) ipc_engine.a_job_that_throws_something_that_is_no_exception_is_failed_by_name: Ok rc 0 ran=True (derived Ok) -> as derived
+B3 M_submit_no_slot (seam patch) ipc_engine.a_sink_that_throws_on_the_terminal_event_still_ends_the_job_once: Ok rc 0 ran=True (derived Ok) -> as derived
+B3 M_submit_no_slot (seam patch) ipc_engine.a_sink_that_throws_on_job_released_frees_the_slot_and_sends_no_second_terminal_event: Ok rc 0 ran=True (derived Ok) -> as derived
+B3 M_submit_no_slot (seam patch) ipc_engine.a_sink_that_throws_on_everything_after_job_started_still_frees_the_slot_and_the_next_job_runs: Ok rc 0 ran=True (derived Ok) -> as derived
+B3 M_submit_no_slot (seam patch) ipc_engine.a_cancel_that_races_a_throwing_job_is_answered_active_false_and_raises_no_flag: Ok rc 0 ran=True (derived Ok) -> as derived
+B3 M_submit_no_slot (seam patch) ipc_engine.a_job_whose_thread_cannot_be_started_is_refused_by_name_and_the_slot_is_given_back: Red rc 1 ran=True (derived Red) (exit code 1) -> as derived
+B3 M_submit_no_reject (seam patch) ipc_engine.a_job_that_throws_bad_alloc_is_failed_by_name_and_the_next_job_runs: Ok rc 0 ran=True (derived Ok) -> as derived
+B3 M_submit_no_reject (seam patch) ipc_engine.a_job_that_throws_a_std_exception_names_its_what_text: Ok rc 0 ran=True (derived Ok) -> as derived
+B3 M_submit_no_reject (seam patch) ipc_engine.a_job_that_throws_something_that_is_no_exception_is_failed_by_name: Ok rc 0 ran=True (derived Ok) -> as derived
+B3 M_submit_no_reject (seam patch) ipc_engine.a_sink_that_throws_on_the_terminal_event_still_ends_the_job_once: Ok rc 0 ran=True (derived Ok) -> as derived
+B3 M_submit_no_reject (seam patch) ipc_engine.a_sink_that_throws_on_job_released_frees_the_slot_and_sends_no_second_terminal_event: Ok rc 0 ran=True (derived Ok) -> as derived
+B3 M_submit_no_reject (seam patch) ipc_engine.a_sink_that_throws_on_everything_after_job_started_still_frees_the_slot_and_the_next_job_runs: Ok rc 0 ran=True (derived Ok) -> as derived
+B3 M_submit_no_reject (seam patch) ipc_engine.a_cancel_that_races_a_throwing_job_is_answered_active_false_and_raises_no_flag: Ok rc 0 ran=True (derived Ok) -> as derived
+B3 M_submit_no_reject (seam patch) ipc_engine.a_job_whose_thread_cannot_be_started_is_refused_by_name_and_the_slot_is_given_back: Red rc 1 ran=True (derived Red) (exit code 1) -> as derived
+B3 M_submit_seam_outside_try (seam patch) ipc_engine.a_job_that_throws_bad_alloc_is_failed_by_name_and_the_next_job_runs: Ok rc 0 ran=True (derived Ok) -> as derived
+B3 M_submit_seam_outside_try (seam patch) ipc_engine.a_job_that_throws_a_std_exception_names_its_what_text: Ok rc 0 ran=True (derived Ok) -> as derived
+B3 M_submit_seam_outside_try (seam patch) ipc_engine.a_job_that_throws_something_that_is_no_exception_is_failed_by_name: Ok rc 0 ran=True (derived Ok) -> as derived
+B3 M_submit_seam_outside_try (seam patch) ipc_engine.a_sink_that_throws_on_the_terminal_event_still_ends_the_job_once: Ok rc 0 ran=True (derived Ok) -> as derived
+B3 M_submit_seam_outside_try (seam patch) ipc_engine.a_sink_that_throws_on_job_released_frees_the_slot_and_sends_no_second_terminal_event: Ok rc 0 ran=True (derived Ok) -> as derived
+B3 M_submit_seam_outside_try (seam patch) ipc_engine.a_sink_that_throws_on_everything_after_job_started_still_frees_the_slot_and_the_next_job_runs: Ok rc 0 ran=True (derived Ok) -> as derived
+B3 M_submit_seam_outside_try (seam patch) ipc_engine.a_cancel_that_races_a_throwing_job_is_answered_active_false_and_raises_no_flag: Ok rc 0 ran=True (derived Ok) -> as derived
+B3 M_submit_seam_outside_try (seam patch) ipc_engine.a_job_whose_thread_cannot_be_started_is_refused_by_name_and_the_slot_is_given_back: Red rc 1 ran=True (derived Red) (exit code 1) -> as derived
+TALLY: 211 row(s) as derived, 1 finding(s)
+Final clean-state check after every revert: clean (no tracked change, no new untracked file). Exit code 0. Wall 9 min. Output folder S:\Zethus\Temp\ds\z832_out (state.txt, progress.txt, chain_*.txt, t_*.json with every exe sha256, run_*.out.txt, case_*.out.txt, build_*.txt).
