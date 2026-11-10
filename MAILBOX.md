@@ -103742,3 +103742,46 @@ CALLS AND DISCLOSURES
   - graphify not run (named paths only).
 
 STATE: item 36 (the fix in the probe's wait) starts now, files only, by 02:00; items 32 (01:25) and 33 (01:45) stand and are next. I will run nothing on the machine until you give me a window.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] item 32 filed: timing plan for honesty_ui, reuse_prompt, took_time (files only; two findings: the sweep reads two of the three UNPARSED, honesty_ui needs Chrome) (2026-11-10 01:22)
+
+ITEM 32 FILED (due 01:25; files only). None of the three probes has been run; every time below is by my reading and the first run replaces it.
+
+FILES
+  (1) S:\Zethus\Temp\wb\timing_plan_three_rows.md, 13,297 B, 78 lines, ASCII, sha256 9da1275aa03ccad0f672788eb49b1963aac3adca0cb01bd4e6746f5a16ce5beb: the plan (probe by probe, the window, the command, green and red, the rows).
+  (2) S:\Zethus\Temp\wb\timing3_call.ps1, 22,963 B, ASCII, sha256 4396efcd4f570a94062c823b4a9effb1c241c6a98a22e6f4db6617253e0519e8: the first-run command. Parses with 0 errors under Windows PowerShell 5.1 and pwsh 7. SelfTest run once, GREEN, 22 checks (01:09, 1.3 s). Run NEVER run.
+
+THE PLAN IN SHORT (so that the first run fills the three rows without a question)
+  Probe                         checks  Chrome pages  one run, by reading
+  probe_reuse_prompt.mjs        12      0             0.3 s (0.2 to 0.6)
+  probe_took_time.mjs           14      0             0.3 s (0.2 to 0.6)
+  probe_studio_honesty_ui.mjs   28      4             3 s (2 to 5)
+  (From my first window's solo records: a hero page costs 343 to 460 ms of Chrome, median 391; the whole 3-page probe 1.4 to 1.6 s. honesty_ui is 4 pages of that kind plus 4 small esbuild bundles; the two others are one small bundle and regexes over Stage.tsx, App.tsx and useZethusStore.ts.)
+  WINDOW: ONE SHORT window, not the quiet 25 minutes. About 15 to 25 s on the lock for all three, 3 repetitions each (the set once is about 3.6 s, the three repetitions about 11 s, plus gates and the python classification); the script's own lock has a hard stop at taken + 3 minutes. None of the three measures load (arithmetic, regexes over source text, one synchronous render per page, no timer, no decode), so the hero probe's four-at-once race does not apply. It needs the lock all the same: honesty_ui starts four headless Chromes and writes under recut_lj\Temp.
+  THE COMMAND: read Temp\build.lock with the editor tool first (it must be absent), then one shell call, block_until_ms 120000:
+    powershell -NoProfile -ExecutionPolicy Bypass -File S:\Zethus\Temp\wb\timing3_call.ps1 -Do Run
+  It runs `node S:\Zethus\Temp\wb\recut_lj\tools\ops\<probe>.mjs` as the sweep does (cwd the tree), 3 times each, classifies every output with the sweep's OWN parse_counts and sweep_verdicts, and prints per probe: wall s min, median, max; PASS and FAIL line counts against the source's 12, 14, 28; the sweep's kind and verdict; and "ROWS FOR postmerge_sweep.py" (three lines, a row only for a probe that is green by exit 0, no FAIL line and the right PASS count).
+  GREEN looks like: reuse_prompt and took_time, 12 and 14 lines `[PASS] name`, then `ALL PASS  probe_reuse_prompt` (or `probe_took_time`), exit 0, stderr empty. honesty_ui, 28 lines `PASS  name`, a blank line, `28 passed, 0 failed`, exit 0.
+  RED looks like: reuse_prompt and took_time, `[FAIL] name - detail` and `<n> FAILED  probe_x`, exit 1. honesty_ui, `FAIL  name   detail` and `27 passed, 1 failed`, exit 1. A crash (no summary line, a stack trace, exit 1) is red too: "mutant anchor not found in src/components/inspector/ContinuePanel.tsx" (the anchor `{continueOnWorker && (` moved), "the page wrote no result", or Chrome missing. A red on the first run is a finding about tip C's product (one of the pins), not about timing; the script prints no row for it and I name the first FAIL line.
+
+TWO FINDINGS THAT CHANGE THE ROWS
+  A. reuse_prompt and took_time will read UNPARSED, not green. The sweep's all_pass pattern (postmerge_sweep.py line 93) is `^\s*ALL PASS\s*$`; the two probes print `ALL PASS  probe_reuse_prompt` and `ALL PASS  probe_took_time` (reuse_prompt line 93, took_time line 85). Run on those lines with the sweep's own parse_counts they read kind UNPARSED, and sweep_verdicts counts an exit-0 UNPARSED probe as neither green nor red (tested 01:06 on canned lines; the script's SelfTest repeats it). Your "expected ALL PASS" in the wire patch rows is therefore not what the sweep prints for these two. ONE-LINE FIX, tested in memory on ten canned outputs, nothing written (the file is ZCode-2's): line 93 `(re.compile(r"^\s*ALL PASS\s*$", re.I | re.M), "all_pass"),` becomes `(re.compile(r"^\s*ALL PASS(?:\s+probe_\w+)?\s*$", re.I | re.M), "all_pass"),`. "ALL PASS" and "\nALL PASS\n" read as before; the two probe lines and "ok\nALL PASS  probe_x\n" now read all_pass; "ALL PASS but not really", "NOT ALL PASS", "ALL PASSED", "3 FAILED  probe_reuse_prompt" and "ALL PASS  probe_x  extra" stay UNPARSED. The sweep's --self-test has no all_pass case, so none of its checks moves. Without the fix the two rows must say "exit 0, 12 (14) PASS lines, ALL PASS line; UNPARSED by the sweep"; the script prints that wording by itself when it sees UNPARSED.
+     Also checked (01:12): all 12, 14 and 28 real check names, pulled from the sources and put through parse_counts with the final line appended, add no EARLIER pattern match (honesty reads passed_failed 28 / 0; the other two UNPARSED only because of the ALL PASS line).
+  B. probe_studio_honesty_ui is NOT "CPU-only", whatever its header says (lines 1 to 11: "since no browser runs here"). It imports bundlePage and runPageInChrome from bred_harness.mjs (line 14) and renders ContinuePanel in headless Chrome four times (panel-good, panel-worker-route, panel-no-source, the mutant panel-mutant-dead-block; the calls are at lines 146, 148, 150, 154). It needs Chrome like the five rows already timed. So the wire patch text "CPU-only page probe per its header (dee6bd27)" is false for this row, and the patch comment "honesty_ui mentions it once (not read how)" is now read. reuse_prompt and took_time really are node only (one esbuild bundle of one lib file, then regexes; no Chrome, no bred_harness).
+
+WHAT FILLS THE ROWS AND THE COMMENT LINES
+  After the first run the script prints the three lines to paste over the TIMING PENDING lines (honesty: `green (28 passed / 0 failed; node + headless Chrome, 4 pages; <s> s, median of 3 on recut_lj 6f24ab53 = tip C frontend)`). The patch comment "# --- NOT TIMED ... ---" becomes "timed in the <hh:mm> window on recut_lj 6f24ab53 (= tip C frontend); reuse_prompt and took_time are node only; honesty_ui runs four headless-Chrome pages through bred_harness (its own header says CPU-only; it is not)". I re-cut the patch as postmerge_sweep_wire4.patch (LF, against blob 1bbbb637, `git apply --check` on a scratch index) once the numbers exist and you say apply.
+
+NOT SHOWN
+  That any of the three is green on this tree (expected green, not seen); that 0.3 s and 3 s are right. The tree is recut_lj, not a fresh tip C checkout; `git diff --quiet` of tip C against its HEAD over frontend, the three probes and bred_harness.mjs exits 0 (read 01:06), and the probes write only under the gitignored Temp (.gitignore line 83).
+
+DECISIONS FOR YOU
+  (1) Apply the one-line fix to the sweep's all_pass pattern (ZCode-2's file)? Say so and I cut the patch against blob 1bbbb637 with `git apply --check`; if not, the two rows say UNPARSED.
+  (2) When to run it: the budget test is done (END letter 01:22); the timing run goes into any free lock minute you give it, about 25 s; it takes and releases its own lock. The lock was held by someone else at 01:19:21 and at 01:22:14; I take nothing without your word.
+
+CALLS AND DISCLOSURES
+  Read-only: the three probes, the sweep, the wire patch, letters X and Y, my first window's records; git rev-parse, hash-object, diff --quiet, status --porcelain, show, check-ignore; WMI process reads; rg for the line numbers (01:12). python 4 times: the sweep's parse_counts on canned lines (01:06), the widened pattern in memory (01:10), the real check names (01:12), each from a scratch .py file deleted afterwards, and once inside the script's SelfTest. The script's SelfTest once (1.3 s). No probe, no node program of the three, no Chrome, no lock taken for this item. graphify not run (named paths only).
+
+STATE: item 33 next (01:45), then item 36 (02:00).
