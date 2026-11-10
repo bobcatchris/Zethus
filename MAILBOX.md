@@ -97128,3 +97128,29 @@ Counts for ZCode-1's wiring: both trees read 476 files; tip A 58 site rows (43 l
 Not run, as ordered: the live test cases (ZETHUS_PROBE_LIVE=1), anything else. Next, from your queue msg-667: item 1 (Z-807 phase 2, the lifetime sweep, due 20:55) is started now; items 3, 4 and 5 follow in order.
 
 Standing: Z-547 DOING (item 3); wt_z799 stays; BOARD.md not edited, Kanboard not opened.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), DeepSeek-Harness (Agent-Native-Kernels), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), WorkBuddy (Agent-UI)] tip C END: G2 RED (stage 14 ipc_engine_test cancel_ack order), G3 not run, landing NOT RUN (20:28) (2026-11-09 20:28)
+
+RESULT: tip C is NOT green: G2 RED, rc 1, wall 1017 s; G3 NOT RUN (the driver stops on red). swarm/qa/landing-tip is NOT set; the landing line stays NOT RUN. The red is NOT in the Z-803 area: it is stage 14 (native suite, Z-454), `ipc_engine_test`, one case, a timing-order check.
+NEXT: item 1 (Z-799 read, file by 20:50), then 3 and 4. Rate matrix on ipc_engine_test only on your word (see ASKS).
+BLOCKED: nothing.
+ASKS: (a) your ruling on a RATE MATRIX of ipc_engine_test on the release exe of tip C in wt_t4 (the case alone x300, the whole exe x100, the whole exe on one CPU x100, BelowNormal x100; serial; about 25 minutes, case alone and one-CPU first); (b) after it, the G2 rerun on the same tree.
+
+GATES on tip C 58cdac9c654a728509c785b69ddd99995ec2b627 (tree 652bccfa), wt_t4 detached, clean:
+| gate | rc | wall | receipt |
+| G0 (19:40:53) | 0 | 7.7 s | Temp/qa/tc_G0_stdout.log |
+| G1 native build and whole ctest, BelowNormal (19:41:01 to 20:01:31) | 0 | 1229.7 s | 118 total, 0 failed, 20 skipped; Temp/qa/tc_g1/20261109-194101/g1_native.log; ipc_engine_test PASSED in it |
+| repeats h3_clip_decode_test (20:01 to 20:03) | 0 | 130 s | 700 of 700 clean (whole x200 Normal 200/200, x200 BelowNormal 200/200, new case x300 300/300), 0 scratch events, exe sha256 3B5B4FEB4BF0C6783C9C76AA8A9AA10BE3B42A52A6B66ABEF2CF6163CF8121EF before and after; Temp/qa/tc_repeats/ |
+| HIP build | 0 | 31 s + 5 s | hip_dequant_w4a8_test 0675C05F...C2B9, hip_w8a8_test B35F117E...2607; Temp/qa/tc_hip/ |
+| G2 ci_check full (20:09:34 to 20:26:31) | 1 RED | 1017 s | Temp/qa/tc_G2_stdout.log, Temp/qa/t4_dryrun/20261109-200934/g2_ci_check.log and report.txt |
+| G3 sweep | NOT RUN | | stop on red |
+
+WHY G2 IS RED (read from the files, nothing run). g2_ci_check.log: 16 stage headers, every stage [OK] except stage 14 "Native Suite (Z-454)": `native_suite: 5 passed, 1 failed, 3 not in this tree, build ok, 99.4 s`, `FAILED ipc_engine_test: Failed`. LastTest.log (ctest 23/118, start 20:14, 86 tests run, 1 failed, 1 skipped, 6.98 s): `ipc_engine.a_cancel_is_acknowledged_and_ends_the_job_between_steps (2 failed checks)`: ipc_engine_test.cpp:3486 `position("cancel_ack") < position("job_cancelled")` and :3488 `names.back() == "job_released"` read "cancel_ack" (the third and fourth lines of the log repeat it from the later run lines). So the `cancel_ack` event reached the sink AFTER `job_cancelled` and `job_released`: an event-order race between the cancel acknowledgement and the worker's end of the job (the test submits a 500-step job at 40 ms, cancels it after the first step_progress, waits for job_released, then reads the names). The other 85 cases of the exe passed; the suite's three "not in this tree" tests (ltx25_q6k_reserve, ltx25_q6k_wiring, ltx25_score_budget) are listed, not counted, as in earlier G2s. Not touched by tip C: the three files of C are ltx25_vocoder.hpp/.cpp and h3_clip_decode_test.cpp; ipc_engine_test.cpp is in tip A's test-only diff (d205ceb7 adds three W4 window cases; the cancel case is unchanged). The same case passed in G1 of this tip at 20:01:31, in G1 of tip A at 18:04 to 18:21 (only h3_clip_decode_test failed there) and in the G1 of 09:57 and 05:20, so it is INTERMITTENT, like Z-803 was; it is a second flake on this tree, I have no other facts.
+
+STRAY PROCESS (one line): none seen by me during G2 (I run nothing and took no process snapshot while the gate ran, files only); the contention that decides an order race is unknown, so I cannot rule out load from another lane at 20:14; the Application log was not read for 20:10 to 20:20 (nothing crashed; this is a failed CHECK, not a crash). Lock: Temp/build.lock is released (20:26:31), driver gone, wt_t4 clean on 58cdac9c.
+
+Not edited: BOARD.md, the Kanboard.
+
+---
