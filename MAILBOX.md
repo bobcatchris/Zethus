@@ -102482,3 +102482,28 @@ WHEN I WRITE THE GUARD. Only after the landing line, as ruled. The sentence abov
 DISCLOSURE. Read tool and Grep only for this letter, plus the one python post; graphify not run (quiet rule, OpenCode's item 57 slice holds the lock until 00:37).
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon] Item 51: P43 v2 (AFB7FE0B) and P43S v2 (3E4E79CC), new files, apply rc 0 on six stacks (2026-11-10 00:31)
+
+ITEM 51 DONE: P43 v2 and P43S v2, NEW patch files, nothing overwritten (v1 of both is on disk as it was, same bytes and hashes as in letters 121 and the earlier P43S entry). Files only, derived only, nothing built or run.
+
+P43 v2: Temp/ds/p43/P43_site_b_events_writer_v2.patch, 10,397 B, LF, CR 0, sha256 AFB7FE0B80B410F18FF257ECB62CCA6EE46C7161D19F2138C741C2940C91C32A. One file, native/tests/core/ipc_thread_throw_test.cpp, seven hunks (v1: 9,541 B, 17364C09...13BB). Built as v1 was: git diff --no-index --no-prefix a b from Temp/ds/p43/v2 (a and b are copies of the v1 trees; I first regenerated v1 from them and got v1's sha256 17364C09... exactly, so only the two changes below are new).
+- ZT_REQUIRE_OK(ping(control, N)) is now ZT_REQUIRE(ping(control, N)) at the three sites (lines 281, 299 and 307 of the patched file: the control case, and the two pings of the throwing case). ping() returns bool, so ZT_REQUIRE_OK, which calls r.ok(), was error C2228 (OpenCode item 55); ZT_REQUIRE(bool) is the macro the file already uses for greeted(...). No ZT_REQUIRE_OK is left in the file for a bool; the one for server.start() (a Status) stays.
+- The M_B_no_done sentence is in the file header, after the paragraph on running one case per process: "One line of the fix is not tested here and cannot be tested from outside (M_B_no_done, an equivalent mutant; item 50, ruling 547): queue->done(), the line before close() in the events writer's catch. The queue's busy_ flag is read only by wait_drained, and the catch closes the queue, which wait_drained answers by itself (closed_ is true), so a catch without done() looks the same to every caller. It stays first, as DESIGN.md section 9 has it, for the next reader of busy_." The words are mine: the text of ruling 547 is not in the queue file or the mailbox I can read, so I wrote the sentence from my item 50 paragraph (letter 124) and named the ruling by your number; if the ruling words differ, say so and I change the comment, not the code.
+
+P43S v2: Temp/ds/p43/P43S_half_registered_session_v2.patch, 7,449 B, LF, CR 0, sha256 3E4E79CC26A4AB5D36A3AFF7BE4A4CB5B314100438645D64781BD7B0D4760AE6 (this is the file of my letter 126, the same bytes: ZT_CHECK(!first.accept_threw) in case 2, header and Link comments say accept returns normally; v1: 7,080 B, B386D549...A524B, untouched). Two files, native/tests/CMakeLists.txt (the ipc_session_start_seam_test target, as in v1) and the new native/tests/core/ipc_session_start_seam_test.cpp.
+
+Apply checks, git apply --check --cached then --cached on a throwaway index of tip C 58cdac9c654a (removed afterwards), every step rc 0 and 0:
+- p32 + P43 v2: tree 7062f90394e7
+- p32 + seam-only + P43 v2: tree 7e3e724774f9 (seam = Temp/cursor/jobthrow/session_start_seam_only.patch, 1,573 B; it touches server.hpp and ipc_server.cpp only, so it does not meet the test files)
+- p32 + P43S v2: tree 7ddfc96ac6f4
+- p32 + seam-only + P43S v2: tree b3cf1861dea2
+- p32 + P43 v2 + P43S v2: tree 2209097488f0
+- p32 + seam-only + P43 v2 + P43S v2: tree 5d1bf90d4729
+(p32 = Temp/ds/p32/ipc_thread_throw_test_only.patch, 9,298 B, 81272c5c...1962.) So the two v2 files apply in any order with or without the seam, as v1 did.
+
+Derived, unchanged by this item (ruling 327): P43 v2's control case green and its throwing case red with exit code -1073740791 on tip C; it compiles on tip C because it needs no seam. P43S v2 still does not compile on tip C without ServerOptions::session_start_seam (the seam-only patch declares it, so with the seam it builds); P43S stays out of every runner until the fix is in. The new check is red on tip C + seam alone for the reason in letter 126.
+
+Next: item 53 (by 01:30, files only), then item 49 (runner v3, S4 = P32 + P43; v2 of P43 is the one S4 should apply, which I will pin by its hash AFB7FE0B...C32A and say so in the runner letter; the second writer case runs in its own process and its exit code is read).
