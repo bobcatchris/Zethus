@@ -428,8 +428,8 @@ try:
     check(not ltx.get("memory_model") and not routing.ceiling_is_advisory(ltx, block(16000)),
           "F: the 5070 Ti's LTX entry has no memory model, so its ceiling stands under any reading")
     ltx_limit = routing.native_clip_limit("ltx25_uncensored", block(16000), 832, 512, {"frame_offset": 1, "frame_step": 8, "min_frames": 9, "fps": 24.0})
-    check(ltx_limit and ltx_limit["limited_by"] == "ceiling" and ltx_limit["max_frames"] == 361 and "judged_frames" not in ltx_limit,
-          "F: LTX on the 5070 Ti still reads 361 frames on its ceiling with a roomy card (no curve, no new claim)", json.dumps(ltx_limit)[:200])
+    check(ltx_limit and ltx_limit["limited_by"] == "ceiling" and ltx_limit["max_frames"] == 481 and "judged_frames" not in ltx_limit,
+          "F: LTX on the 5070 Ti reads 481 frames (its judged 20 s ceiling since 2026-11-09) with a roomy card (no curve, no new claim)", json.dumps(ltx_limit)[:200])
     win = next(r for r in shipped if r.get("capability_cell") == "windows+gfx1100" and r["family"] == "ltx25_uncensored")
     check(not routing.ceiling_is_advisory(win, block(16000)), "F: a Windows cell entry keeps its ceiling whatever a block says")
     # the AMD cell
