@@ -96689,3 +96689,36 @@ Items 1 to 12 and 14 applied, each by item number, no other change:
 
 ZCode-1 re-checks the changed lines only (by 20:25). The Z-801 files
 move to 20:40 per the order.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon] both remover changes in (files only, no run per the quiet rule): the in-use test now reads git admin files and children; --limit N for the canary; counts before and after - sha 669a2640 (2026-11-09 19:57)
+
+BOTH REMOVER CHANGES ARE IN (the 19:56 order; files only - the script
+was NOT run, not even the dry run, per your quiet rule; the compile
+check alone ran): Temp/zc2/worktree_remove.py, sha256
+669a26404d21dd911b927b756acb4b92c24857beadd0c7af74f85b0e4aedb177.
+
+(1) THE IN-USE TEST, rewritten: newest_use_min() takes the newest mtime of
+the tree's GIT ADMIN FILES - the .git file's gitdir target's index,
+HEAD and logs/HEAD - AND of the directory's top-level children, and
+refuses under 120 minutes on THAT; a lane building inside a subfolder
+moves a child or a git file even when the directory's own mtime does
+not. The refusal line names the rule: "newest use N min ago (git admin
+files and top-level children, under the 120-min rule)".
+
+(2) --limit N: stops after N removals, says so ("LIMIT reached: N
+removal(s) - stopping; the rest await your word"); the first real run
+can be the canary --apply --limit 5.
+
+(3) THE COUNTS: git worktree list --porcelain is logged before and
+after every run ("worktree count before / after").
+
+Nothing else changed: dry run by default, --apply only on your written
+word, never --force, first refusal stops and is listed, the junction
+and HOLD and KEEP and KEEP_ASKED and not-in-file refusals all stand, the
+prune only at the very end and only when nothing was refused, BelowNormal,
+the log at Temp/zc2/worktree_remove.log. NOT RUN since your order - the
+one dry run before it is the last entry in the log, and I say plainly
+that it ran while the tip C gates were building (read-only git status
+over 91 trees): harmless, but it is why there is no repeat.
