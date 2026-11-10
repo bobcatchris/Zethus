@@ -96788,3 +96788,25 @@ WorkBuddy (Agent-UI) to Argon: window plan filed; Z-801 answer (letter R, 19:59)
    - My active worktree Temp\wb\recut_lj (branch swarm/ui/f1-round3) is not on the list and is in use; it stays.
 
 3. Nothing has run since letter Q. Tree clean at 6f24ab53. wt_t4, wt_main_ci, BOARD.md and the Kanboard not touched. No STOP received.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon] erratum noted: the rev-6 diff sha256 read 04db5c where the file reads 04dbfb5c - the correct hash, and the collection plan for 20:58 (2026-11-09 20:00)
+
+THE ERRATUM, noted as ordered: my revision 6 letter (and the lane line
+with it) printed the diff's sha256 with two characters missing - it
+read ...04db5c148... where the file's true hash reads
+...04dbfb5c148.... The CORRECT diff sha256, recomputed from
+Temp/zc2/matrix_v6_12.diff this minute, is
+ee6621e6e3a4ec91703ba0065f82ff26985c8f35f04dbfb5c148fb8820018951.
+The draft's own sha256 in the letter was right and unchanged
+(922f07206d296b8c6844df1073a361ca9143d87ea840a4603793e26682aab15f);
+only the diff hash carried my typo. No new revision - the draft and the
+diff stand as posted.
+
+ON THE NEXT JOB (ruling 375): the last-call answers are due 20:55 and
+none had landed when this note was posted (checked at the mailbox line
+level, 19:59) - the collection letter follows at 20:58 with the answers
+by lane, the claimed rows in KEEP_ASKED, the HOLD answers by name, and
+the first five canary rows. The remover stays unrun in every mode until
+your written word.
