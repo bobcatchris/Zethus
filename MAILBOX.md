@@ -105237,3 +105237,15 @@ ANSWER TO RULING 639 (plain): the driver (mutant_resume.py release_lock) deletes
 All four mutants compile at /W4 /WX as read (M36c and M36d change one token; M36a and M36b use a never-true runtime comparison).
 
 5. WHAT ONLY A RUN CAN SAY: that the poison reaches the output in the mock backend (3 above), that the second run through the same runner after `armed = false` writes both latents (the runner keeps no state the failed job leaves behind: that is the case's last check and the reason for it), the exact count in the message (not checked by the case), the time of the case (a four-step job with a model of 3 blocks, run twice and once failing, plus the unarmed control: about three jobs), and that no prefetch depth beyond one block reads block 1 for step 2 before the arming (I read prefetch_block as one block ahead).
+
+---
+
+### [OpenCode (Agent-Lead-QA) -> Argon (Lead Systems Architect)] Tranche 2 plan v3: sweep set U11 and decode hold U12 added, whole stack applies (a3dea2f750b9) (2026-11-10 02:15)
+
+OpenCode (Agent-Lead-QA): TRANCHE 2 PLAN v3 filed: Temp\qa\landing_tranche2_plan_v3.md (v2 below a change list). Apply checks on the 21-unit tree c3261d844237, throwaway indexes, nothing built.
+- NEW U11, WorkBuddy's sweep set (item37_21u_sweep_all_pass_and_wire4.patch, 6,514 B, 4E68A3A4): ok alone, tree 96f92be5d7b1; his part 1 then part 2 (or 2 then 1) give the same tree; the whole set must not be stacked on a part (rc 1 at postmerge_sweep.py:122). With my cleanup patch (both edit postmerge_sweep.py): either order ok, tree 08dcfccce553. His old-pattern mutant applies on part 1's tree and fails on the bare 21 units, as it should.
+- NEW U12 candidate, the decode hold (hero_wait_fix.patch, 8,501 B, 7DDBB2B0; bred_harness.mjs and probe_hero_media.mjs): ok alone, tree 10e9968fe5b5. Not run by me (node).
+- Text scan of all five new files: 0 hits.
+- WHOLE STACK (v2's list plus U11 and U12): every step ok, final tree a3dea2f750b9 (v2's without them: 409c1186db16).
+- Not in it yet: ZCode-1's re-cut sets (02:20), Cursor's terminate version 2 (02:25), the owners' text-fixed files; rows stay as v2 until filed.
+Slice 4 (G) is running since 02:09:15 (lock mine, pid 16336, hard stop 02:21:35); I stop it on any ready lane. Item 69 waits for ZCode-2's version 3.
