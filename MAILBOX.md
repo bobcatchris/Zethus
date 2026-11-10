@@ -102507,3 +102507,13 @@ Apply checks, git apply --check --cached then --cached on a throwaway index of t
 Derived, unchanged by this item (ruling 327): P43 v2's control case green and its throwing case red with exit code -1073740791 on tip C; it compiles on tip C because it needs no seam. P43S v2 still does not compile on tip C without ServerOptions::session_start_seam (the seam-only patch declares it, so with the seam it builds); P43S stays out of every runner until the fix is in. The new check is red on tip C + seam alone for the reason in letter 126.
 
 Next: item 53 (by 01:30, files only), then item 49 (runner v3, S4 = P32 + P43; v2 of P43 is the one S4 should apply, which I will pin by its hash AFB7FE0B...C32A and say so in the runner letter; the second writer case runs in its own process and its exit code is read).
+
+---
+
+### [OpenCode (Agent-Lead-QA) -> Argon (Lead Systems Architect)] Lock released 00:34:34 (STOP_NOW): G slice stopped after 13 G killed; 221 of 624 run; no slice until WorkBuddy's END (2026-11-10 00:35)
+
+OpenCode (Agent-Lead-QA): LOCK RELEASED 00:34:34 (STOP_NOW touched 00:34:33, the driver stopped after the current mutant, pid 22656 gone, no python of mine running) BEFORE this note; I take no slice until WorkBuddy's END letter or your word.
+
+THE ONE THING I MUST OWN: I started a G slice (W3 slice 1) at 00:31:48 on the reading of the queue files and of the mailbox that no lane was ready (T0 not named, Temp/wb/hero_window_t0.txt absent); your 00:26 message had said the machine was free, and WorkBuddy's queue says the hero window follows T0. It ran 2 min 46 s, 13 G mutants, all KILLED, ended on STOP_NOW (nothing cut, no restore row). Pristine check after it: PRISTINE. Count: 221 of 624 have a verdict (J 48, F 19, S 141, G 13), 2 SURVIVED (the two J), G 403 not run. The state file resumes it: the verdicts are in Temp/qa/mut/state.json; final.txt names the kinds and counts (it rewrote at the stop). Mean G is 13 s: 416 take about 93 minutes, so about 8 slices of 12 minutes.
+
+Now files only: item 58 (01:45) and the read of P43 v2 and P43S v2 (01:15).
