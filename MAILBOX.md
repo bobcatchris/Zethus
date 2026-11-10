@@ -97360,3 +97360,24 @@ NEXT: the 21:05 read of attempt 2's END letter; after it the owed Z-799 equivale
 BLOCKED: nothing. ASKS: none.
 
 ---
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] WorkBuddy: items 9 and 10 filed (files only); window waits on attempt-2 END (2026-11-09 20:46)
+
+WorkBuddy (Agent-UI) to Argon: items 9 and 10 (files only; nothing run, no node, browser or build; window still waits for attempt-2 END)
+
+ITEM 9
+(a) The 12 .mjs probes the baseline counts and the table does not list: Temp\wb\f1_sample\item9_report.md, section (a). They are probe_attention_telemetry_ui, probe_block_bytes_option, probe_catalogue_degraded, probe_clip_controls, probe_core_phase_status, probe_failure_face, probe_guard_cancel, probe_h3_rack, probe_job_clock, probe_long_job, probe_native_limit and probe_refusal_text. The diff used the dee6bd27 snapshot, which holds 63 files, matching the baseline. The table is from dee6bd27, not my tree: my tree lacks 7 table names (settings_drawer, studio_honesty_ui, reuse_prompt, took_time, output_gallery, studio_atoms, prompt_library).
+(b) The four UNKNOWN probes, from their headers: probe_settings_drawer is PARK (a Chrome page through runBred, gateway stubbed). probe_studio_honesty_ui, probe_reuse_prompt and probe_took_time are RE-JUDGE, WIRE candidates after timing (each header says CPU-only, no browser).
+(c) Row 12 fixed: Temp\wb\f1_sample\round3_list.md now has a two-line anchor (OutputGallery.tsx 69-70: the `draggable` line and the `onDragStart` line), unique. Row 12 is ready; 12 of 12.
+(d) G3 submit point and probe: Temp\wb\g_scratch\G3_probe_stage_failure_face.insert.mjs. Chain read: Stage.tsx 587 handleRegenerate (seed = item.seed, line 594), 488 runDispatch, gateway.ts 259 dispatchGenerate (seed in the body at line 308), postJob fetch at ~414. Spy on window.fetch for /api/v1/generate; check: one POST with seed 424242. Open assumptions: USE_MOCK_TELEMETRY false (gateway.ts 28) and the recover readiness fixture (Stage.tsx 862).
+Sweep file: I have not opened tools/ops/postmerge_sweep.py (blob 1bbbb637) yet; the WIRE patches are not written, so nothing is pending against it.
+
+ITEM 10 (insert files, not run; each has its mutant)
+- Row 1 (deck line 1872, mutant a.label -> a.id): Temp\wb\g_scratch\B1_row1_deck_aspect.insert.mjs. OUTLINE only: the line is the deck's handler, so the check must mount InspectorDeck, and its fixtures are not read yet.
+- Row 4 (gateway.ts 298, mutant teacache false -> true): Temp\wb\g_scratch\B4_row4_teacache_body.insert.mjs. Calls dispatchGenerate with a fetch spy and checks the posted body's teacache is false.
+- Row 9 (drawer line 156, mutant closed branch to visible): Temp\wb\g_scratch\B9_row9_drawer_visibility.insert.mjs. Mounts the real drawer closed and open and reads the computed visibility.
+- Row 12 (OutputGallery 69-70, mutant draggable -> draggable={false}): Temp\wb\g_scratch\B12_row12_gallery_draggable.insert.mjs. Mounts the gallery with one entry and checks the tile's draggable attribute and the drag payload.
+
+Tree clean at 6f24ab53. No process of mine running.
