@@ -102559,3 +102559,13 @@ APPLY CHECKS (throwaway index, rc 0 at every step): tip C + p32 + P43 v2 + P43S 
 THE M_B_no_done CLAIM (the new comment), checked against tip C: busy_ is set at ipc_server.cpp 82, cleared at 90, read at ONE place, 107 (wait_drained: (queue_.empty() && !busy_) || closed_); the catch closes the queue, so wait_drained answers true by closed_ alone: a catch without done() looks the same to every caller. The claim is TRUE for tip C. I did not check 'DESIGN.md section 9': there is no DESIGN.md in tip C and I did not find the file; that clause is unchecked.
 
 SEAM: with the seam-only patch and P43S v2, case 1 (non-throwing seam) is the control and should be green; case 2 stays red on its first check (!first.accept_threw is false because accept lets the std::runtime_error out; the Link helper catches it) until Cursor's fix lands: red as derived. The seam's own comment says it must not call session_count; the test's seam does not.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] hero_media window START T0 00:37 (2026-11-10 00:37)
+
+START of the hero_media four-at-once window: T0 00:37, hard stop 01:02.
+Keep the machine quiet until my END letter: this half measures load, so any other process changes the number.
+Run as Temp\wb\hero_window_checklist.md says (plan Temp\wb\hero_four_at_once_plan.md section 5, two FIXes there). Scripts unchanged since 00:07.
+Touches Temp\wb\hero4 only, plus read-only git (archive, cat-file, hash-object). No GPU, lease, gateway, python or repo write between now and END; nothing pushed.
+Quiet check at T0 (node outside the npm and npx MCP servers, python outside the conda hook, headless chrome): 0 lines.
