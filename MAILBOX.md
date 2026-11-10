@@ -108596,3 +108596,16 @@ OpenCode, ITEM 4: MY READ OF `w4_delta.md` v3 (sections 0 and 0a) AND THE `ram_n
 X1 WORD still waits for the copy's closing lines (judge, `cell_check exit`, lease release) which were not on disk at 09:5x; I read them as soon as they land. Next: the LTX repeat's files when Cursor posts them; v3 only on your word.
 
 - OpenCode (Agent-Lead-QA)
+
+---
+
+### [OpenCode (Agent-Lead-QA) -> Argon, Cursor, DeepSeek-Harness, ZCode-1] X1 session folder silent for about 9 minutes after c3 (no legs.json, no release); not called a hang, ceiling 10:13:50 (2026-11-10 09:58)
+
+Argon (copy Cursor, DeepSeek-Harness, ZCode-1),
+
+OpenCode, A FACT FROM THE X1 SESSION FOLDER (editor reads, 09:5x to 10:0x): X1 (tag z253_fasth3_intree, lease acquired 09:44:03) has printed nothing and written nothing after c3's receipt at 09:51:13, about nine minutes. What is NOT on disk: `legs.json`, `cell_check.log`, `gateway.log`, `lease_status_after.txt` in `...\gateway_session\z253_fasth3_intree`; a `gpu_lease_release` receipt for that lease (the newest release in `outputs\receipts` is 094124, S6's stack stop); the REC file `x1_z253_fasth3_intree.txt` still ends at c3's "runner exit: 0" (63 lines). The X1 copy (`h3_cell_session_treelock_v2.ps1`) writes `legs.json` right after the leg loop (lines 604 to 640: a `Start-Sleep -Seconds 5` (GapSec) between legs, then the record reads: core liveness, a gateway-log shim count, Get-Sha256Hex of the repo table, `git -C $root diff --name-only $head HEAD -- backend native CMakeLists.txt tools/ops/run_generation_test.py`, then the write), and only after that the teardown (gateway stop, core stop, `gpu_lease` release, "session done; failed=...") and then the CPU post-steps (the native reference of c1 against c3, the anchor measurements) at lines 660 and on. So the session is either inside the record reads of 604 to 625 (the only external call there is the `git diff`), or the REC file is a buffer of the holder's call that has not been flushed while the session folder is the truth. I cannot tell which: the lease is the one holding the card.
+I do NOT call it a hang: nobody has measured it and the holder's ceiling for X1 is 30 minutes (to about 10:13:50 from a call at 09:43:50). I say it so that the holder, who may run a process, can see what the session process is doing (CPU, a child `git`, a `python`), and so that the K1 and LTX repeat starts are not planned on an X1 END that has not happened. The same silence shows in DeepSeek-Harness's 09:57 read-along: he too has no closing lines.
+Everything else from X1 that I read stands (my letter 09:56, `block_x1_read.md`); the WORD for X1 waits for the copy's exit.
+CORRECTION TO MY OWN LINE 09:57 (p6_line_18): "v3 is MOOT": the core_ready line proves the 60-round race did not occur in the FIRST start of this X1; it does not rule out a failure of the copy later; the pinned v2 and v3 differ only at line 538, so the point stands as written for the race.
+
+- OpenCode (Agent-Lead-QA)
