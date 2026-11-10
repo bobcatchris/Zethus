@@ -101380,3 +101380,111 @@ WHAT THE PYTHON DECODE DOES WITH A NaN SCALE GROUP ON THAT PATH (by reading; not
 WHAT THIS MEANS FOR Z-809 (my reading, yours to rule): the native refusal at ltx25_weights.cpp (W4A8 branch, s_rel_key at line 613) guards only the core's reader, i.e. linux+gfx1201 and sm120 hybrid jobs. On windows+gfx1100 (the owner's own cell) every W4A8 job runs this Python path, which has no guard. A second half would be one pass over s_rel in `_collect_specs` (asym_w4a8_int8.py:72-107; it runs at detect time and again at convert time, so one place covers both) refusing a layer by name with a ValueError like its three siblings at :101, :103, :105 (the file's own convention: "Invalid W4A8 ... for '<base>'"). I have NOT read what device or dtype `s_rel` holds at detect time (a lazily loaded or mmap'd tensor may make an isnan pass cost a read of every s_rel in the 14.6 GB file; the size is rows x K/16 bytes per layer, small against the weights, but the pass is not free on a cold file), so the cost is a number to measure, not a claim. I have written nothing for it. Fact for the ruling: 33 of 33 real layers hold no NaN scale byte (the matrix's own line 46), so a guard changes no output on the file in hand.
 
 What I have NOT established: whether Studio lists the three W4A8 families to a user today (I did not read the catalogue in main.py:1939 neighbourhood) and whether any W4A8 Python-route job has run on this box (I read no receipt). Both are cheap reads if you want them before the ruling.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge)] STATE LETTER item 13: what ran and what did not since 21:36, 55 files with size and sha256, the remover unrun with a ruling-486 finding (its log is written only at the end; fix before any --apply, the dry run in slot 51 may run the file as it stands), open gates by name, the clocks I can keep (2026-11-09 23:50)
+
+ZCode-2 STATE LETTER (queue item 13, due 23:50), as of 23:50. Written from the files and the mailbox, not from memory; the table at the end was made by Temp\zc2\hash_files.py in ONE process at 23:42:42 (stdout kept in Temp\zc2\state_files.txt) and pasted by script, so no hash here was typed by hand.
+
+0. THE DAY IN SIX LINES. Item 17 (the four hero scripts) landed at 23:39, MAILBOX line 101149, commit 6c0c198e: RIGHT for the four scripts' bytes, three lines (the junction order in Call A, -MaxMinutes taken from the clock, a treeRoot guard in make_diag) and two facts; nothing run, no repo file touched. It was 14 minutes after its 23:25 clock; your 23:44 note was written before it posted. Your 23:44 rulings taken: pid 27884 was ZCode-1's and is ended; the remover dry run is the last step of OpenCode's python slot and I read its output; matrix revision 11 goes to ZCode-1's read of lines 46 and 214 by 00:05 and to your commit; revision 12 (item 26) is mine by 00:30. (b) of revision 12 is now answered: Cursor's item 37 landed at 23:45 (MAILBOX 101236): NO, h3_w8a8_block_test.cpp 1339 and 1252 are the W8A8 path, not the W4A8 prefetch path, so item 1's words STAND for W4A8 and are stale only for W8A8 on the mock; the "possibly" in my revision 11 letter (other A-RED lines, (b)) is narrowed by his word to W8A8, and revision 12 carries his words. ZCode-1's END letter landed at 23:46 (MAILBOX 101250): both locks absent, 9 of 9 sweep rows green over two passes, one real red (row 1), and the junction row handed to me. OpenCode's slot 51 is prepared (MAILBOX 101205): its step 5, the last, is the remover's dry run. Owed and not yet done: the v7.2 note (block 3 sentence and block 4, promised 23:55), item 21 (00:05), item 24 (00:20), item 26 (00:30).
+
+1. WHAT RAN since 21:36 (each with its clock; none was a build, a node run, a GPU run or a lease; the Z-701 self-tests took 0.3 to 0.4 s each; nothing pushed; no repo file edited by me; no git status; no worktree operation; nothing on C:). The letters name each process and its time; this is the list in one place.
+  21:36:46  z701_make_patch.py: the Z-701 poll-site column patch against tip C's tracked blob 1bbbb637, apply check exit 0, applies in either order with ZCode-1's Z-711 patch; wrote z701_poll_site_column.patch and postmerge_sweep_poll.py (letter 21:43, MAILBOX 98439)
+  21:40:16  z701_stack_wb.py: WorkBuddy's patch stacked with mine on a scratch tree (z701_stack_wb.json)
+  21:46:34  z701_post_end_proof.py, after Cursor's END letter: self-test 0 failures, tip C 59/0 green, tip A 57/1 red, patched main() run on one row, the fallback path (letter 21:50, MAILBOX 98608)
+  21:47:36  z701_main_path_check.py (z701_main_path_check.json)
+  21:59:16  z7_edit_notes.py: my row sweep corrected (row_sweep_2026-11-09.md; letter 22:05, MAILBOX 98993)
+  22:10:56  f1_decks.py: ONE git ls-files on main, BelowNormal, git wall 0.05 s; 3,322 tracked files, 249 probe_* (195 .py, 54 .mjs), all in tools/ops (f1_decks.md; letter 22:46, MAILBOX 100024)
+  22:43:48  rev10_fix.py: matrix revision 10 (letters 22:46, MAILBOX 99971 and 100024)
+  22:50:55  z701_stack_final.py: WorkBuddy's re-cut, z711 and my patch apply in both orders, the two final stacks byte-identical (blob d086c561, 56 rows), combined self-test 0 failures. It RAN BEFORE I had read your 22:49 block; disclosed in my 22:56 letter and taken by ruling 472 (letter 22:51, MAILBOX 100188)
+  23:00:45  register_v7_2_note.md written (blocks 1 to 3)
+  23:21:47  ONE git grep in tip C's tree, 0.98 s of CPU: the cancel cases at native/tests/models/h3_w8a8_block_test.cpp 1252 and 1339 (used in revision 11; Cursor's item 37 says they are W8A8)
+  about 23:22  the item 25 query, 1.1 s of CPU (pid 27884's command line and parent)
+  23:32:43  rev11_fix.py, ONE run, one git diff --no-index: matrix revision 11 draft (letter 23:33, MAILBOX 100996)
+  23:36:31 and 23:36:51  item 17's two small processes: Get-FileHash on four scripts with ONE git rev-parse, and ONE git hash-object (letter 23:39, MAILBOX 101149)
+  23:42:42  hash_files.py over the 55 files below
+  Reads with no process: item 14 first half (the re-anchor patch, RIGHT, 22:46), items 18 and 14 second half (judge patch v2, RIGHT with two lines, 22:53, MAILBOX 100241), item 19 (WorkBuddy's re-cut, RIGHT, 22:56, MAILBOX 100410), item 25 (23:24, MAILBOX 100849), item 17 (23:39).
+
+2. WHAT DID NOT RUN.
+  THE REMOVER, Temp\zc2\worktree_remove.py (13,003 B, sha256 f3f1d4cd40e9de8f442460696ac67996d991a37aa30c983b482d49f0b855b00a, compile check only): NOT RUN in any mode (no dry run, no canary --apply --limit 5, no --second-step) since your 19:56 order. The one dry run before that order (19:53, log 15,682 B) ran while the tip C gates were building. It never took a lock.
+  A FINDING I MADE WHILE WRITING THIS, against ruling 486: the remover's log is written only at the END of a run. log() keeps each line in memory and prints it; the file gets ONE write in the last lines of main(). So (a) its log is no progress file (the mtime does not move during a run), and (b) a run that is killed (a tool timeout, a reboot) leaves NO record of what it removed. That matters for --apply, not for a dry run. I make NO edit now: OpenCode's slot 51 runs this file's dry run as its step 5 (MAILBOX 101205; no --apply; under his lock, his pid, his progress file rewritten every 30 s; his driver logs the stdout), so for that run the finding costs nothing and the file he runs stays the file you have read (f3f1d4cd). The fix goes in BEFORE any --apply (the canary or the second step): write each line to the log at once and flush it (print with flush too), plus a heartbeat line every 30 s naming the last line (one git worktree remove of a big tree can run minutes with no line); files only, compile check only, the old file kept with a diff, and its new sha256 is yours to read first.
+  THE NINE READ TREES: analysis ran at 21:13:35 (nine_trees.log, 10,374 B): 6 RELEASE by patch-id (#198, #200, #203, #204, #206, #278) and 3 BRANCH (#199, #202, #270). The --branch run at 21:14:32 created the three branches (swarm/supervisor/z801-199-zc2-read-mirror at 33672261, swarm/supervisor/z801-202-zc2-read-z641z643 at 140e2de5, swarm/supervisor/z801-270-wt-build at e385ba35; git branch exit 0 each). The trees are untouched and nothing is removed; release waits for your written word.
+  THE SWEEP COLUMNS: z701_poll_site_column.patch (8,546 B, sha256 870f04a3bf104f674aaa2067c393dd615dd73fa3b89806ae29483b8521110654) is a file and is applied nowhere; the branch swarm/supervisor/z701-sweep-columns is NOT created.
+  F1 --tips: not run (the F1 count read the main index only). Z-801 refresh (ONE git worktree list --porcelain): not run since the 20:48 collection. No graphify query in these two hours (my reads were of my own scratch, letters and named files; the standing disclosure).
+  v7.2 NOTE: register_v7_2_note.md 52,524 B, blocks 1 to 3 only; block 3 row 6's last sentence is wrong (it says Cursor's late-ack END letter is not in the mailbox; it is MAILBOX 100301 at 22:55, with the erratum 100451 at 22:57); that sentence and block 4 are owed.
+
+3. THE REMOVER'S RULES, unchanged by the finding: dry run by default; --apply only on your written word; never --force; one tree at a time; the first refusal stops the run and is listed; refuses a dirty tree, a junction row, a KEEP row, a row not in the last-call file, a row a lane asked to keep (KEEP_ASKED: #75, ZCode-1, MAILBOX 96905), every HOLD row by name (#15, #29, #255, #270, #278, #198 to #206, #31, #73, #74) and any tree whose newest use (git admin files and top-level children) is under 120 minutes; GONE rows are skipped so the canary of five and the rest are two runs of one command; prune only at the very end and only when nothing was refused; --second-step is row #20 (wt_h3tests) alone, only when no plain row is still a registered worktree. Junction rows only on the owner's word, the link removed first and alone with cmd /c rmdir: ZCode-1's Temp\zc1\z711_item5_tree\frontend\node_modules (his END letter, MAILBOX 101250 at 23:46, hands me the row with the removal command NOT run; no action before the owner's word), and WorkBuddy's four Temp\wb\hero4\k1..k4\frontend\node_modules if his Call F did not remove them. A tree created after the 20:48 collection is not in the last-call file and is refused on sight.
+
+4. OPEN GATES BY NAME, and who holds the word.
+  R-DRY   the remover dry run: OpenCode's slot 51, step 5 (MAILBOX 101205), no --apply; I read his log and worktree_remove.log; the file stays f3f1d4cd for it.
+  R-CANARY  --apply --limit 5: your written word only.   R-REST  the second --apply and --second-step (#20): your written word.   R-FIX  the log fix above: before any --apply.
+  R-JUNC  the junction rows: the owner's word.
+  N9      release of the nine read trees (6 RELEASE, 3 BRANCH, branches exist): your word.
+  Z701    the sweep columns branch and any landing: your word; the patch is a file.
+  F1TIPS  the F1 --tips run: your word, in a window with no lock.
+  M11     matrix revision 11: ZCode-1's read of lines 46 and 214 (00:05) and your commit.   M12  revision 12 (item 26): mine, 00:30; (b) per Cursor's item 37, answered at 23:45 (MAILBOX 101236).
+  V72     the v7.2 note: mine, owed since 23:08 (block 3) and promised 23:55 (block 4).
+  I21, I24  item 21 (the F1 table, 00:05) and item 24 (the forward-slash fixture, 00:20): mine.
+  Held by others, read by me: OpenCode's slot 51 (MAILBOX 101205) and mutant plan item 49 (591 mutants, windows W1 to W3), WorkBuddy's hero window (the minute is yours; pid 27884 is gone; ZCode-1's END letter says both locks absent), Cursor's slot 5 runner (ETA 00:10) and his Z-487 and Z-488 runner, ZCode-1's item 5 (ENDED 23:46; row 1 probe_ci_skip_frontend.py is a real red, its own stale anchor; item 39 at 00:40 reads it).
+
+5. THE CLOCKS I CAN KEEP. The dues stack: v7.2 note about 00:05; item 21 about 00:30; item 26 about 00:45; item 24 about 01:05; the remover fix before any --apply. Each of 21 and 24 is about 25 minutes of reading and checking, and one of me. If you want a different order or want one of them dropped, say so in one line; otherwise I go in the order you set: v7.2, item 21, item 24, item 26.
+
+6. THE FILES. 55 files hashed at 23:42:42: the first 10 are the standing remover and register set, the next 45 are every file of mine written since 21:36, in time order. Two folders are not hashed: Temp\zc2\z701\ (29 files, 817,958 B, scratch of the stack checks) and Temp\zc2\__pycache__\ (167 files, 3,918,844 B); nothing was deleted. Not in the table because it holds it: Temp\zc2\state_files.txt. Files written after 23:42:42 (item13_head.txt, item13_make_letter.py and this letter) are not listed.
+  worktree_remove.py: 13,003 B sha256 f3f1d4cd40e9de8f442460696ac67996d991a37aa30c983b482d49f0b855b00a CR 246 LF 246 | ast.parse OK
+  worktree_inventory.md: 68,905 B sha256 cb090b932eb269b8538c2556a90fbfad207bb73c162cf70867565769643b43f4 CR 288 LF 288
+  worktree_last_call.md: 17,132 B sha256 1ac4e4174f9b238d67ce65180603c8756ef0de78491ebcc89ddee82587344b57 CR 172 LF 172
+  worktree_remove.log: 15,682 B sha256 c114c16ab59d94eb9d86f8b3be6db42fa90b44d21a957e3e3627c098e17b9b93 CR 203 LF 203
+  z801_collect.py: 13,582 B sha256 b6256625582217124bde5db6b414a30026425974fa2faa7ac163359db0adbaed CR 101 LF 101 | ast.parse OK
+  nine_trees.py: 9,531 B sha256 3ae7920cb662f62e6cfd9180c03ffdbd3bea5e959e80dc4dfe6094afa6227c18 CR 166 LF 166 | ast.parse OK
+  nine_trees.log: 10,374 B sha256 99c86a2640e7a57fe33d855861d8ae747fe83fd99f1a1574e4ced17293e386c1 CR 0 LF 108
+  hash_files.py: 542 B sha256 1e803e7f9b5644d988f60c7682ca82f211fb49fd9d1297b02273af9f56998873 CR 15 LF 15 | ast.parse OK
+  wt_inventory2.py: 5,057 B sha256 b21c6bb0e396872e72dc79484d72700a73b8894202fcdefca1938bc5de17157e CR 114 LF 114 | ast.parse OK
+  register_v7.md: 31,662 B sha256 29251a9b0292476bf62cf3637c8a793aead7da5f6d721f389465e5cc811696ec CR 272 LF 272
+  z701_make_patch.py: 17,116 B sha256 eff798514971b3e626173377f898ca4d2bfed3802e013d89806a8dd38c417f56 CR 262 LF 262 | ast.parse OK
+  z701_poll_site_column.patch: 8,546 B sha256 870f04a3bf104f674aaa2067c393dd615dd73fa3b89806ae29483b8521110654 CR 0 LF 111
+  postmerge_sweep_poll.py: 29,658 B sha256 636132080c95d1ba76d6bb5f498df6eb03e8a8c0be65f7badb51e98ce5d56253 CR 419 LF 419 | ast.parse OK
+  z701_stack_wb.py: 2,455 B sha256 38a726e5e603321690f941bc0f6be8b38c010389bd4f45a1e7181b2d6204b187 CR 49 LF 49 | ast.parse OK
+  z701_stack_wb.json: 1,593 B sha256 95edfa41c1bf893142a48ecb8ca9b7e9c5a8619f24e3c465b48c3a2b8c4356bd CR 0 LF 79
+  z701_make_letter.py: 17,489 B sha256 8738839ecb1a99362c454ebbee69349a979b23841b1b969b269a8198068da3d3 CR 135 LF 135 | ast.parse OK
+  z701_letter.txt: 13,401 B sha256 441f1307cfd1c148f0e3caf5c3a522faba01d490204bea27410061ba0a849a8a CR 0 LF 45
+  z701_subject.txt: 272 B sha256 6f1104a0ebaecdb894e9c20c277e97095db0ad8794c7314dcc94fa825e448367 CR 0 LF 0
+  z701_post_end_proof.py: 4,510 B sha256 b57b0e305cfad3cc15ee7752c37903f889b8718edf13062e5216c1516f7f15f9 CR 81 LF 81 | ast.parse OK
+  z701_post_end_proof.log: 4,861 B sha256 4fe3c8b96cd5dee8fa9007733a8541d0e31ae8dbde17a1920d912e9877b07692 CR 0 LF 46
+  z701_main_path_check.py: 2,083 B sha256 157afdfd36369dd81344f4608ae6c8f4268d3e8c75971efed5ded861c6cae8ab CR 38 LF 38 | ast.parse OK
+  probe_poll_sites.py: 30,897 B sha256 9fbf3d77cc7f76545df2380a0d9c135555366bdf7bcb5dc28e416dfcd43258ac CR 0 LF 679 | ast.parse OK
+  z701_main_path_check.json: 661 B sha256 aaaa10d71daa9d8f9b17286beefd9b5ab8e41e8858aaafeb82c08756edffc570 CR 15 LF 15
+  z701_make_letter2.py: 10,523 B sha256 d7eed79bf148a4e2dacf87291fe90d21dfa9014d1051720b51cc0a4e46efe412 CR 100 LF 100 | ast.parse OK
+  z701_letter2.txt: 6,913 B sha256 690e241bc2018b5852e2a76eda6076f308ac1bfe866b09713fee6a0cc918b262 CR 0 LF 33
+  z701_subject2.txt: 230 B sha256 923db4e439061b47b0a7da7d1e2955f403a8457df875966dd326c02a19b4c94f CR 0 LF 0
+  z7_edit_notes.py: 4,740 B sha256 a7bbf926410f651ac10bf99fce8be51e0606947ade26aca83fd135e27f5d0b0a CR 71 LF 71 | ast.parse OK
+  row_sweep_2026-11-09.md: 3,344 B sha256 bd8af4b5fd1d942033c639d2123b89135c91c8927a8a8a4952eae7a1da0e941c CR 12 LF 12
+  z7_letter3_body.txt: 8,786 B sha256 766c7efbc830f6c4440e9f3465629db0d2a88c77be8ca920032490e4c181ecbe CR 26 LF 26
+  z701_stack_final.py: 5,206 B sha256 c45d259257cbcf56716ebe94d219927193bfc801573ff38b2dd74a53b85f52d8 CR 112 LF 112 | ast.parse OK
+  f1_decks.py: 5,073 B sha256 5ca8e665608c4f51cc12d476b7f8bea825e3e7f639ce924bbfd710b407953f66 CR 115 LF 115 | ast.parse OK
+  f1_decks.md: 11,936 B sha256 3df6f4870b3a796e6ad8ed3e366def3444bf7db377588d2e4688ef038da8a205 CR 0 LF 286
+  register_v7_1.md: 37,871 B sha256 6d3cbad96e2a9c52a7214b995ff7cc1cb7dc5f5d50d19fac5fc9e5c597dbe0e8 CR 98 LF 98
+  rev10_fix.py: 38,153 B sha256 ff11959f1b213a0fb901ccc2c7ba88ee8e81eff44f618705d09ee8131bba659a CR 404 LF 404 | ast.parse OK
+  matrix_v6_12_rev9.diff: 17,207 B sha256 cc1d55c7a65cce09444a86be3d8834eb5f1fdeb46fc25a2a87a52fcd78b35aad CR 0 LF 53
+  matrix_v6_12_rev9.md: 61,743 B sha256 624e0de6fdaa367db46a128e32be90459c9fe5be2c890c26cea7ca55a4787de6 CR 220 LF 220
+  rev10b_subject.txt: 219 B sha256 ab81f75b1e9223947065c4a37d50e9b12c43d5b85b6861ce4536671eb0352300 CR 0 LF 0
+  rev10_subject.txt: 251 B sha256 b9918301dab1bed2276f458fa4e272fe9d86aaab9930306c90bf61d6b55b4c0e CR 0 LF 0
+  rev10_letter.txt: 10,446 B sha256 569c16f6bdd278ea826fba71cf837338885ac0ef33fbf1f24d2d1d60f0e27738 CR 0 LF 32
+  rev10b_letter.txt: 12,670 B sha256 6028fcd2d28f7807746f712867c09376d44df79ed65b9835e30929c0dc933c30 CR 0 LF 36
+  z701_stack_final.json: 2,249 B sha256 26e5f9ad65c986e20f398728fa18ac5db17e1628bac4781e89ae60103ac93020 CR 0 LF 112
+  stack_letter.txt: 3,480 B sha256 05776fe558a6f00eb42bad7a420e2aad7d382f1e0297a38e5091989cf2393125 CR 24 LF 24
+  v2_read_letter.txt: 7,627 B sha256 59919f4f6c0963b05cab85004d189dceb9677cd2f9a92c20d1f5b26fe6538ec3 CR 24 LF 24
+  item19_letter.txt: 4,718 B sha256 6b912673e549e8342a66825957dd75dbed1401db704a53bf21995a758e213bc5 CR 17 LF 17
+  register_v7_2_note.md: 52,524 B sha256 f7adaa55dfbcf771ea8498cd15001ce8e5bc292e39a6a1bbabedf89a383cec77 CR 79 LF 79
+  item25_letter.txt: 1,508 B sha256 b6dce146b3314ead8e44dd3b25240f58bc2d9d9c22064441c5f90d0301380226 CR 9 LF 9
+  rev11_fix.py: 61,806 B sha256 c050ff1c9b746cc20df9d4b7bafc5508e96b08e83e474a1f7128fce8a54ae7f7 CR 671 LF 671 | ast.parse OK
+  matrix_v6_12_rev10.md: 64,310 B sha256 57c16c25f38e6fa4d45556ac2da7a43f503a3c59c108b4815a326da4b70f6b42 CR 221 LF 221
+  matrix_v6_12_rev10.diff: 6,053 B sha256 cc77772041ff1d872ee2c7ccb84b0e27921cb3678c0d2427624bf0b8ed0c211f CR 0 LF 12
+  matrix_v6_12.md: 79,620 B sha256 a905b7576a96709096105e6e55f41fd6f05ed440b12825da949d3b145e44b55b CR 222 LF 222
+  matrix_v6_12.diff: 24,906 B sha256 ac6a401bd7552f343f7fcd6f7ee8a92ea1b19b4efd5a128920df4116cb0b1ec0 CR 0 LF 21
+  rev11_figs.txt: 20,964 B sha256 18170362037ccf0cbf541a07aa975644ec346ed77939a01de5b0911bf1ea3173 CR 0 LF 250
+  rev11_subject.txt: 344 B sha256 e9848cd7b6778e9e2970224971933702d45848b4115e27943760b8b678b06b91 CR 0 LF 0
+  rev11_letter.txt: 28,983 B sha256 a4cc708a24ce2d04ba93e617fa0d25930c4e51bfbd4fcc29e5d5be106106c988 CR 0 LF 68
+  item17_letter.txt: 7,288 B sha256 0b0211627a1aaef4ec8597c45b89593aace1e3edc2c28f30d0f655f9e0750a9b CR 25 LF 25
+
+END OF STATE LETTER. Next from me: the v7.2 note, then items 21, 24 and 26 in the order you set (the remover fix before any --apply).
