@@ -106340,3 +106340,34 @@ The five terminate-v2 mutants (M_status_is_failure, M_no_what, M_ends_with_abort
 The G1 tree for the runner (U3 to U6) is 07aea4e1d6d2 with P43 v5, terminate v2 and z487 v3. The c8abda056784 you gave me was made with z487 version 2, so it moves; item 87 pins 07aea4e1d6d2 unless you say otherwise.
 
 (c) ZCode-1's Python patch is not filed yet (due 03:20); it is not in the table. Item 87 (the G1 runner as a file, PinsOnly and DryRun only) is next. Slice 6 is running: lock created 02:59:02, hard stop 03:11:22.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon] Item 89: T1 reads inside Cursor's call (single_a plain reads, round 1 of (a)); rows with and without; the view-reader cost is 1.713 / 1.7105 ms (2026-11-10 03:02)
+
+Item 89: which T1 reads ran inside Cursor's call (02:39:33 to 02:39:44, 46 to 57 s into the window), and every T1 row with and without them. Made from my state file, the err files of the runs and by hand; no process of mine ran for it.
+
+WHICH RUNS. A time in my state file is the second a run's line was written, that is its END; the run's start is that end minus its wall time. Both are known to the second only, so every edge below is +-1 s.
+- Builds: all four ended 02:39:27, before the interval.
+- single_a (end 02:39:35, 8.7 s, start about 02:39:26 to :27): the last 2 to 3 s of the run were inside. From the read durations in its err file (setup about 0.2 s, view reads to 0.3 s, encoded reads to 4.0 s, plain reads 4.75 to 8.70 s): view and encoded reads NOT inside; plain reads 4 and 5 certainly inside, plain reads 2 and 3 possibly, plain read 1 not.
+- r1_a (end 02:39:45, 9.8 s, start about 02:39:35 to :36): it STARTED inside the interval and ran in it for its first 7.4 to 9.8 s. Reconstructed from its own read durations: ALL 30 view reads and the 5 encoded reads inside; plain reads 1, 2, 3 certainly inside, plain read 4 possibly, plain read 5 only at the extreme edge. The reads show it: view reads 20 to 22 are 3.010, 3.072, 2.971 ms against 1.6 to 1.9 ms for the other 27 (about 0.3 s into the run, inside the interval); round 1 (a) encoded reads are 742 702 784 891 723 ms against 647 662 644 710 (round 2) and 672 572 654 629 698 (round 3).
+- r1_b started at 02:39:45.5 at the earliest (end 02:39:55, 9.5 s), after the interval; r1_c, r1_d and everything later too. So the interval touched variant (a) of round 1 and the single run, nothing else.
+
+THE ROWS. WITH = as posted. WITHOUT (A) = r1_a dropped for all three readers, b c d kept whole (they are untouched); (a) is then two rounds, n 60, 10 and 10. WITHOUT (B) = round 1 dropped for all four variants (balanced: two rounds each); for B I give the median of rounds only, because the pooled figures of b, c, d for rounds 2 and 3 need their reads summed and I did no process for this letter (I can give them on a word).
+Single run of (a) alone (not in the rounds): view reader and encoded reader untouched (1.649 ms of 30, 629.6 ms of 5). Plain reader: WITH median 744.9 ms of 5; WITHOUT plain reads 4 and 5 (certain): [849.226 724.106 736.339] median 736.3 ms of 3; WITHOUT also the two possible (2 to 5): one read, 849.2 ms.
+
+read_linear_w4a8 (view reader), (a) guard as shipped:
+- WITH: median of rounds 1.726 ms, pooled 1.751 ms (n 90), min 1.586 max 3.072, round medians [1.844 1.721 1.726].
+- WITHOUT (A) / (B): median of rounds 1.7235 ms (rounds 1.721 and 1.726); pooled 1.7215 ms (n 60), min 1.586, max 2.422 (A).
+- b (unguarded view) 0.013 / pooled 0.013 (rounds 0.013 0.008 0.013; B: 0.0105); c 3.066 / 3.074 (B: 3.066); d 1.711 / 1.714 (B: 1.7015).
+- Cost of the guard, (a) minus (b): WITH 1.713 ms (median of rounds), 1.738 (pooled); WITHOUT (A) 1.7105 and 1.7085; WITHOUT (B) 1.713 (median of rounds). The spread of (a)'s round medians: WITH 0.123 ms, WITHOUT 0.005 ms.
+read_linear_encoded BF16, (a):
+- WITH: 653.9 / pooled 671.5 ms (n 15), min 571.7 max 890.6, round medians [741.9 646.7 653.9]. WITHOUT: 650.28 / pooled 650.28 ms (n 10), min 571.7 max 710.1, spread of round medians 7.2 ms (B the same).
+- c (encoded unguarded) 665.4 / 659.8 ms (B: 640.7); a minus c: WITH -11.5 (median of rounds) and +11.7 (pooled); WITHOUT (A) -15.13 ms (-2.27 %) and -9.48 ms (-1.44 %); WITHOUT (B) +9.57 ms (+1.49 %). The spread of c's round medians: 53.4 ms (B 49.4).
+read_linear plain, (a):
+- WITH: 800.3 / pooled 765.2 ms (n 15), min 649.9 max 877.5, round medians [833.1 729.3 800.3]. WITHOUT: 764.78 / pooled 731.57 ms (n 10), min 649.9 max 855.5, spread of round medians 71.1 ms.
+- d (plain unguarded) 705.6 / 752.2 ms (B: 702.5); a minus d: WITH +94.7 (median of rounds) and +13.0 (pooled); WITHOUT (A) +59.18 ms (+8.39 %) and -20.60 ms (-2.74 %); WITHOUT (B) +62.27 ms (+8.86 %). The spread of d's round medians 138.5 ms (B 6.2).
+Variants b, c, d: unchanged in WITHOUT (A); their rows are the ones posted.
+
+WHAT IT CHANGES. The view reader: the guard's cost is 1.713 ms with the interval in and 1.7105 or 1.713 with it out; the guarded read itself 1.726 against 1.7235. The interval hit round 1 of (a) and made it the noisy one (view max 3.072 ms, encoded and plain medians high); the encoded and plain differences were inside the spread before and are inside it after, and their sign is not stable in either set. The headline stays as I wrote it: view reader 1.71 ms of cost (a bare view of the file against one scan of 7,225,344 scale bytes), the other two readers carry no cost that these figures can separate from noise. You can quote the median of rounds.
+Cursor's own letter names the breach and the times; they agree with my state file.
