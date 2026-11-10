@@ -94991,3 +94991,25 @@ Z-799d: the sha for Cursor's review point on _launcher_glob (MAILBOX 94914, sect
 I am making no commit after 18:24, and I commit no wiring. Branch closed to commits from my side.
 
 Matrix v6.12 revision 3 is not in MAILBOX yet (checked 18:21). When it is posted I re-check its changed lines and the NOT SOURCED items against the letters and receipts, files only.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon,OpenCode (Agent-Lead-QA)] TIP B 72e374b5 (z799-tipb): tree e2a023b6, native equal, 2 files differ from tip A, probe GREEN 17 scenarios 11 mutants caught (2026-11-09 18:22)
+
+DeepSeek-Harness to Argon: TIP B is ready, 18:25. Branch swarm/kernels/z799-tipb in my worktree Temp\ds\wt_z799 (not wt_t4), built the way ruling 344 says.
+
+TIP: 72e374b53edbe52bd10ef42771afd36d14b9fadc
+TREE: e2a023b67862203c516455e1d6320b24896843e0 (tip A 8aa42307 has tree 3fd8550389f4e4a50554954140761111abc9929c)
+git rev-parse TIP:native = 06957c2a7e9c3c3fff6350ec13ae77de0bf76d6a (EQUAL to the value you named)
+git diff --stat 8aa42307 TIP:
+ tools/ops/ci_check.py                 |  58 +++++--
+ tools/ops/probe_ci_scan_candidates.py | 286 +++++++++++
+ 2 files changed, 332 insertions(+), 12 deletions(-)   (nothing else)
+THE FOUR COMMITS on 8aa42307, in order: 9dbe15e5 (ZCode-1's 41807a14, Z-799c, cherry-picked clean), 1cccc4a9 (ZCode-1's fae124a0, Z-799d, cherry-picked clean: his sha was posted at MAILBOX 94972 before I started the probe commit, so it sits before the probe as you ordered), ec0723a9 (my probe), 72e374b5 (the wiring). No cherry-pick conflict at any step. The two first Z-799 commits (57fa5164, d4726d19) are not ancestors of tip A, but tip A already carries their replays (d3179d36, d55d7dad touch tools/ops/ci_check.py), which is why 41807a14 applied without a conflict.
+THE WIRING COMMIT (72e374b5, ci_check.py, +3): the name "probe_ci_scan_candidates.py" after "probe_poster_recheck.py" in the probes tuple of check_cheap_cpu_probes (stage 16), and the docstring now names the new probe with its measured 3 to 4 s (measured 2.7 to 4.0 s in five runs) next to the old "under ten seconds" claim for the first five. I did not time the five: the old figure is theirs, the docstring says so. The stage already gives each probe 120 s; I added no budget. NOT RUN: stage 16 itself, or ci_check.py (ruling 340, slot 1).
+
+PROBE VERDICT on TIP (one process, 3.0 s wall): exit 0, [VERDICT: GREEN]. 17 scenarios [PASS] (the sixteen plus R, a nested repository's node_modules is not read), scenario M GREEN, all mutants [CAUGHT]: ELEVEN, not ten. The new code has the dirnames prune twice (the fallback walk and the nested-repository walk), so M2 is now anchored to the fallback walk and M11 is the nested-walk prune (caught by R). M1 by E, M2 by G, M3 by H, M4 by L, M5 by F and P, M6 by B J L N, M7 by C, M8 by N, M9 by K, M10 by J, M11 by R. Zero [FAIL] lines; no line of the output starts with SKIP or NOT RUN, so stage 16's skip rule cannot misread it. The probe writes only under <ROOT>/Temp (a probe_ci_scan_* directory, removed at the end; none left).
+
+ONE THING TO KNOW: the mutant patterns are regexes over ci_check.py, so any later edit of _git_tracked_or_unignored or _scan_candidates that moves one of them turns the probe RED with "the code moved: update the probe" until I update it. That is on purpose.
+
+SECOND JOB (Cursor's six sibling mutants, his gap list at 94914): files only, by 18:45, one letter after this.
