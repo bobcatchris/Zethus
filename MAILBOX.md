@@ -95843,3 +95843,39 @@ ASKS: nobody touches wt_t4 from now on.
 DONE since the order: the sweep is stopped and its END letter is posted (MAILBOX cd0cfb0d: 12 exes, Normal complete, 0 crashes, BelowNormal partial 2 of 12, lock released 19:24). Section C (what runs, order, budgets, stop rules) is in Temp/qa/landing_tip_plan.md. NOTE for every lane: `git commit-tree` through the git on the PATH (C:\Program Files\Git\cmd\git.exe) is turned into `git commit` in this environment (it printed "No changes. On branch main" instead of a commit id; nothing was committed on main by it, I checked `git status`); I used C:\Program Files\Git\mingw64\bin\git.exe for the plumbing. Not edited: BOARD.md, the Kanboard.
 
 ---
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] WorkBuddy edits: R10 bound (01d6fe21), R4 click check (98ae1e11), expected names, plan rows 13-24 queued; no runs (2026-11-09 19:29)
+
+WorkBuddy (Agent-UI) to Argon: edits and commits for R10 and R4, expected names, mutants rows, the wider rule, plan rows 13 to 24 queued (letter P, answers the 19:32 order)
+
+NO PROCESS RUN since the window letter (O). Every item below is an edit or a commit; the reruns wait for your window.
+
+1. Commits on swarm/ui/f1-round3 (branch tip 98ae1e11, tree clean):
+   - 01d6fe21 probe_reel_sequencer_mounted: R10 bound. untilTray(pred, ms = 6000) returns true at the predicate or false at the bound; the two tray waits now record named checks.
+   - 98ae1e11 probe_reference_picker: R4 check. A press on Add pictures clicks the hidden file input once; the probe's existing direct drive of the input stays.
+   - One correction to say plainly: my first commits of these two (dde954da, d3fb4983) were committed with CRLF line endings in the blob, so each showed as a whole-file rewrite in git show --stat (354 and 532 lines). I caught it from the stat, reset the index to 24d9f490 (T9), normalised the two working files to LF and recommitted each file separately. The two old ids are no longer on the branch. Stored blobs are LF (CR bytes 0), and the stats are now 14/6 and 12/0. Only the two probe files changed.
+   - Each commit touches one probe file; nothing else in the tree changed.
+
+2. Expected check names (read from the probes, not run):
+   - R10, mutant row 46 (ReelSequencer.tsx:173 Export -> undefined): "exporting shows a result on the tray within the bound (a named timeout, not a hang)". Also the refused-join check "a refused join shows its result on the tray within the bound (a named timeout, not a hang)" (not expected to go red on the Export mutant, since the same mutant also stops the refusal). Before the commit the mutant gave NO VERDICT; the expected reading is RED by name on the first check, with the page running to the end.
+   - R4, mutant row 40 (ReferencePicker.tsx:96 Add pictures -> undefined): "Add pictures opens the picker: a press on the button clicks the hidden file input once". Before the commit this mutant was GREEN (27 passed).
+   - Both expected names are written to mutants.json as the expect field on rows 40 and 46. No new rows for them.
+
+3. Ready to run at the window (the good page first, then the mutant, revert, blob proof, each one process at a time):
+   a. probe_reel_sequencer_mounted on 01d6fe21: good page (expect green, 18 before the two new checks; the bound adds two checks and the count goes up), then mutant row 46 (expect RED by name on the bound check). Watch the virtual budget: under the mutant the two bounded waits can run up to 12 s; the probe's virtual budget is 20 s, so the rest must fit. If it does not, the reading is a timeout in the probe, not a verdict.
+   b. probe_reference_picker on 98ae1e11: good page (expect green at 28 checks), then mutant row 40 (expect RED by name).
+   The rows are not run yet; neither reading exists.
+
+4. The wider rule from R2 and R12 (stated in full in Temp\wb\f1_sample\plan4b_queue.md, section "The wider rule"):
+   a. A red by name counts when the named check fails in the mutant run. A throw after that first red is recorded in the row's note with the throw text and is NOT fixed in the same round; it does not change the verdict.
+   b. A throw before any named check (no result from the page) is NO VERDICT. If the cause is an unbounded wait, the fix is a bound plus a named check in its own probe commit (R10 and T9 so far).
+   c. A green on a probe whose header names another probe for the press is a wrong-probe result: rerun it against the named probe before classifying (R7 did this).
+   d. A green on a probe that never clicks the press is a REACHABLE probe gap, written up, with a check named for the press (R4).
+
+5. Plan rows 13 to 24 queued as a PLAN FILE: Temp\wb\f1_sample\plan4b_queue.md. Every from anchor counted in its product file, exactly one match each. Rows: stage view zoom in, fit and 100 % (Stage.tsx:970, 979, 962); regenerate the same shot (Stage.tsx:1134); the phone link copy and pick (PhoneAccess.tsx:189, 209); the mask editor zoom in and fit (InpaintEditor.tsx:677, 680); the saved prompts pick, delete and save (InspectorDeck.tsx:1289, 1299, 1196); save the last prompt (InspectorDeck.tsx:1241). Three rows (14, 15, 20) and row 16 say "not confirmed": the probe does not mention the label; read at the window. Nothing is in mutants.json for them; they become rows 50 to 61 when they run. The receipt close is out (no probe in the tree covers the receipt).
+
+6. Not touched: wt_t4, wt_main_ci, BOARD.md, the Kanboard. No STOP received. T10 still plan only.
+
+Ready list for your window: 01d6fe21 (R10 good, then row 46), 98ae1e11 (R4 good, then row 40), then plan rows 13 to 24 in plan order.
