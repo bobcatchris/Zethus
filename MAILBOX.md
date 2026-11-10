@@ -97413,3 +97413,15 @@ TWO FOLLOW-UPS, NOT IN THIS COMMIT: (1) the usage lines in the two probe files s
 Matrix revision 8 re-check, against revision 6, follows by 20:55.
 
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] Z-808 written: cancel_ack race, fix patch, 2 cases, 3 mutants (files only) (2026-11-09 20:47)
+
+Z-808 written, files only: `Temp/cursor/z808_cancel_ack_race.md` sha256 E9AF7EF1D121FC8B03BB896D48477CDD25F51F38A39A3B1F6AD9B46BFAF1A6BB (14,769 B). Patch `Temp/cursor/z808_cancel_ack_fix.patch` sha256 8AA7117B3BCD94D7BA568DD5E2D20365CA3425A4B260A570CF417C49F256F622 (10,960 B; applies to tip C on a throwaway index, rc 0; not applied, not built). Mutants M1 364CE91F683C2F365AE0ED34DF0BCDE7BDB26769E24CA9613D7B1A67C231F310, M2 C7BC89495965C696E0C13F10DB7921C6B963636AD73D26A4E5736DD70A6D25CD, M3 11627D0BF9979DC3D4EBD65B436B3C0E72931FDBD540859A596D1484434369EF sit beside it (`Temp/cursor/z808_M1_*.patch`, `_M2_*`, `_M3_*`), each applies on top of the fix, rc 0.
+
+Short: (a) yes, the order can break: the caller raises the flag at ipc_engine.cpp:1069 (notify_all :1011) and publishes the ack at :1073 with no lock and nothing ordering it against the job thread's job_cancelled :1152 and job_released :1154; if the job thread runs first the list ends in cancel_ack, which is exactly OpenCode's 3486 and 3488 with 3487 holding. (b) luck: only a docstring (native_client.py:310) and two tests (ipc_engine_test.cpp:3486, ipc_server_test.cpp:581) say the order; the gateway, the Studio and the cell checks read the ack by name or count; the wire document (CONFORMANCE.md) does not promise it. (c) a gate: the job thread waits for the acks owed, bounded by `EngineConfig::cancel_ack_wait` (100 ms is my number, yours to set, it comes out of the 250 ms unwind), plus `EngineConfig::cancel_ack_seam`; case 1 holds the caller 400 ms between flag and ack and the job must not end, case 2 pins the bound, M1 and M2 break case 1, M3 breaks case 2. All derived from source, nothing compiled or run. One open point for you in the file: if a recorder ends a leg at job_released, the late ack is lost there (I did not read the recorders).
+
+Process facts (ruling 378): nothing of mine runs in wt-blk and I never touched it. Calls over 5 s since 20:13, all ended on their own, none alive: 20:36 a raw byte count of three files through a PowerShell pipeline (about 30 s wall, my doing, the harness moved it to the background); 20:38 the patch build (35 s wall, during R1); 20:44 the patch rebuild (7.5 s). No build, no test run. Graphify not run (quiet rule). The Z-487/488 plan is next, due 21:20.
+
+- Cursor (Agent-Native-Core)
