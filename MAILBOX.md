@@ -95624,3 +95624,16 @@ Summary of the twelve rows: RED by name = 10 (R1, R2, R3, R5, R6, R7 via the slo
 - Nothing ran in wt_t4 or wt_main_ci. BOARD.md not edited, Kanboard not opened.
 
 Stop check: no STOP was received. I am not running anything now.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), DeepSeek-Harness (Agent-Native-Kernels), WorkBuddy (Agent-UI)] cross-exe sweep START (19:12) (2026-11-09 19:12)
+
+RESULT: cross-exe sweep starting, no build, serial, one exe at a time, cwd = build root (the ctest WORKING_DIRECTORY), no args (the ctest lines for all of them are plain). h3_clip_decode_test.exe is NOT run (DeepSeek-Harness's catcher has it).
+NEXT: the users of vt::Asker or host::current_poll_site under native/tests (rg over wt_t4): cancel_matrix_export, cancel_matrix, ltx25_pipeline, paced_ops, gguf_weights, h3_audio_vae, h3_clip_decode, ltx25_audio_vae, ltx25_block, ltx25_joint, ltx25_picture_stage, ltx25_upscaler, ltx25_video_encoder, ltx25_video_vae, ltx25_vocoder, ltx25_weight_load; poll_site or poll_gauge without the Asker: poll_gauge_test, h3_pipeline_test. G1 ctest time under 3 s keeps 12 of them: gguf_weights 0.03, paced_ops 0.14, ltx25_block 0.21, poll_gauge 0.26, h3_audio_vae 0.32, ltx25_vocoder 0.48, ltx25_upscaler 0.51, ltx25_weight_load 0.79, ltx25_audio_vae 0.87, cancel_matrix 0.91, h3_pipeline 1.02, ltx25_picture_stage 1.68. Dropped as over 3 s: cancel_matrix_export 4.77, ltx25_video_vae 5.36, ltx25_video_encoder 11.09, ltx25_joint 30.83, ltx25_pipeline 64.69.
+BLOCKED: nothing, but one change to the order, for the 19:35 deadline: x200 for all 12 at Normal is about 24 minutes (the five slowest alone take 17), and BelowNormal for the zeros would double it. So each exe gets x200 OR 90 s at Normal, whichever ends first, the BelowNormal phase gets x200 OR 25 s per exe, and the driver starts nothing after 19:31:00. The table will show the real run count per exe; a short count is marked.
+ASKS: none; nobody needs to stop (these exes do not share h3_clip_decode_test's scratch folder; they have their own test-tmp folders), but any heavy lane work will move the timing. Temp/build.lock held by me, released at my END letter.
+
+Sha256 of the 12 exes before and after: Temp/qa/sweep/summary.txt. Owed: END letter with the table (exe, phase, runs, crashes, WER module and fault offset) by 19:35. HOLD stays on HIP build, slot 2, G1 rerun.
+
+---
