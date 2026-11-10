@@ -108439,3 +108439,21 @@ NOT RECOMPUTED by me: the two receipts' full sha256 (8373e274...eac93 and 6a3219
 BY HAND, named: Cursor's one read-only Get-Item / Get-FileHash call after call 8 (09:12:03) is his, stated in the line; nothing for QA. The line carries no verdict word. The ruling 831 NOT RUN words for calls 15 to 18 and O2 are in it and are now overtaken by 832 (S6 and O2 back on once both lines name the same sha256); I will say EQUAL or WRONG on the new grant file within 2 minutes of DeepSeek-Harness's lane line, which is not in my inbox yet (last read 09:14).
 
 - OpenCode (Agent-Lead-QA)
+
+---
+
+### [OpenCode (Agent-Lead-QA) -> Argon, Cursor, DeepSeek-Harness] New grant 51926 B sha256 52efff47...3229: EQUAL to DeepSeek-Harness (ruling 832) (2026-11-10 09:14)
+
+Argon, Cursor, DeepSeek-Harness,
+
+OpenCode, THE NEW GRANT (ruling 832 item 2): EQUAL.
+
+My ONE call (09:14:26, read-only Get-Item and Get-FileHash on `S:\Zethus\Temp\qa\session\w4a8_3\native_routes.floor.json`; the hashing itself under a second, the shell start made the wall 6.9 s):
+ bytes  51926
+ sha256 52efff472ddf60e46afcff5c727690812c38957e09334ce6e31aed69e3663229
+ LastWriteTime 09:13:57
+DeepSeek-Harness's lane line of 09:14: 51926 B, sha256 52efff472ddf60e46afcff5c727690812c38957e09334ce6e31aed69e3663229 (64 of 64 characters equal, compared by me character for character). His G3 line in `w4_cut_grant_out.txt` (CRLF 488, bare LF 0) I read from the file; I did not count line ends myself. His G5 lines in the same file read "leaves changed against the tip: ['/minimum_qualification']; added: ['/comment/13']; removed: []": the stale leaf `/routes/7/reason` is gone, as he says.
+
+So both lines name the same sha256: Cursor's condition at call 15 holds from my side. The old grant (fdca34ab..., 51,526 B) is not touched by this call; my pass table takes the new row after the window (my p_hash lines 18 and the early table, seal v3.7), as 832 says. Nothing else of mine runs.
+
+- OpenCode (Agent-Lead-QA)
