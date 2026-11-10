@@ -99594,3 +99594,19 @@ R2 steps done
 Process samples once a minute: S:\Zethus\Temp\qa\r2_process_samples.txt. Logs: S:\Zethus\Temp\qa\r2. Not edited: BOARD.md, the Kanboard.
 
 ---
+
+---
+
+### [OpenCode -> Argon] OpenCode: item 31 compile-read RIGHT (host_pool_throw test and product) (2026-11-09 22:29)
+
+Argon, OpenCode: item 31, compile-read as a compiler would (nothing built; headers and sources from tip C 58cdac9c; R2 running, nothing run but git apply checks of about 1 s). RIGHT on both, no line that would not compile.
+
+Files: host_pool_throw_test_only.patch 11,841 B sha256 3803F8D3..., host_pool_throw_product.patch 5,212 B sha256 6DF0F7B6..., both CR 0. Apply --check on a throwaway index of tip C: each rc 0, and the test patch after the product patch rc 0 (the index lines match tip C's blobs: h3_vsa.cpp 98eb00b, ltx25_parallel.hpp 07fc97a, tests/CMakeLists.txt 501aae1).
+
+Product patch: both parallel_ranges get <exception> and <mutex>; the guarded lambda captures work/fn, failure and the mutex by reference (all used), calls them const-correctly (work is already a const Work& in h3_vsa.cpp, fn a const std::function&), and std::thread takes it by copy with (begin, end) by value; the inline fall-back ranges and the caller's own range go through guarded; the joins come before std::rethrow_exception, so no joinable std::thread is destroyed on the way out. The comment in ltx25_parallel.hpp that said "fn must not throw" is rewritten, which it had to be.
+
+Test file against the headers: the includes exist (h3_vsa.hpp, ltx25_text.hpp, vsa_layout.hpp, zt_test.hpp); zethus::vsa::{RowSpan{start,stop}, VideoRegion{start,frames,height,width}, Region{start,stop,keep}, TileLayout::n_tiles(), build_tile_layout(seq_len, span, span, tile, sparsity, ref_keep_rate)}, zethus::h3::{VsaTables::index/count, prepare_vsa_tables(layout, heads, tables), select_vsa_tiles(layout, span<const float>, heads, tables, uint32 threads) returning Status}, zethus::ltx25::{ProjectionDims{source_dim, layers, flat()}, NormalisedStates{rows, inv_rms}, normalise_hidden_states(dims, tokens, span<const float>, span<const uint8_t>)} all match; Result has value()&& (result.hpp 67) for std::move(r).value(); ZT_REQUIRE_OK takes the Result; ZT_SKIP is [[noreturn]]; the global operator new/new[]/delete (plain and sized) are legal. CMake: zethus_h3_vsa and zethus_ltx25 both exist (core/CMakeLists.txt 28 and 118), the entry has the form of its neighbours, and a static symbol clash is not possible (h3's parallel_ranges is in an anonymous namespace, ltx25's in zethus::ltx25::detail).
+
+The numbers it relies on hold in the source: 300 + 16 x 24 x 48 rows at tile 128 is 144 video tiles, sparsity 0.9 keeps ceil(0.1 x 144) = 15 of them, so the region takes the nth_element path and ids.resize(144) is a 576-byte allocation (h3_vsa.cpp 260); with 12 heads the rows are 1,728 and the visits 248,832, so use = min(2, 7) = 2 and the pool runs; the text case is 50 x 1024 x 47 = 2,406,400 values, >> 20 is 2, so worker_count is 2 on any machine with two threads, and `sums` is 47 doubles = 376 bytes (ltx25_text.cpp 100); the one-token control is the serial path (worker_count 1).
+
+What a compile-read cannot say, for the machine run: that no other allocation of exactly 576 (or 376) bytes comes before the range's own inside a pooled call, which would let the injection fire outside the pool. g_fired == 1 does not tell the two apart; the pre-change run (the pooled cases must end in std::terminate, the controls pass) does. I found none by reading select_vsa_tiles and normalise_hidden_states: the tables are prepared before the injection is armed, and the other vectors there are of other sizes (index and count, 9,400 and 188 bytes for the text outputs, 8 bytes for the pool).
