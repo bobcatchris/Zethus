@@ -1,22 +1,28 @@
-// Right inspector deck: everything that decides the next run, in one scrolling column (340 px, docked on a
-// window of 900 px or more, a drawer below that, a bottom sheet on a phone).
+// Right inspector deck: everything that decides the next run, in one compact column (340 px, docked on a window of
+// 900 px or more, a drawer below that, a bottom sheet on a phone).
 //
-// Prompt and negative prompt (Enter fires, Shift+Enter breaks the line), a photo to animate or repaint, the model
-// with its precision badges (BF16, FP8, INT8, W4A8, NVFP4-HQ), the format (aspect ratio, and for stills the quality tier,
-// Prompt+ and RGBA), the clip length on the checkpoint's own frame grid, the camera motion while a still is
-// conditioned, and the Generate button at the foot.
+// The layout is the owner's (msg-59 to msg-61): the pictures first, the long explanations behind a "?" (HelpTip), the
+// options a person rarely changes folded away, and only the controls the chosen model can use on screen. From the top:
+// the Images block (a photo to animate or repaint, the first and the last frame: ConditioningRack); the prompt (Enter
+// fires, Shift+Enter breaks the line; Prompt+, Advanced, the rewritten-prompt card; a negative prompt only for a model
+// that reads one); the option rows (Style, a multi-select that starts at none; Camera once a picture is there; LoRAs);
+// the Model (its engine tag, the precision badges BF16, FP8, INT8, W4A8, NVFP4-HQ, the mode, and the Steps - locked
+// where the model fixes the number); the Format (shape tiles that draw each frame to scale, the clip length on the
+// checkpoint's own frame grid, or for stills the quality tier, Prompt+ and RGBA); a closed "More settings" (guidance,
+// denoise, seed, attention, saved setups); and the Generate button at the foot, with a live "Step 3 of 8" line while a
+// job runs.
 //
 // The selected checkpoint decides the mode:
-// - Video checkpoint -> the five gfx1100 token-shape aspect chips and the length chips; a conditioning still shows
-//   at the top, camera motion steers the move, and the button dispatches Animate to Video or Generate.
-// - Image checkpoint -> Auto plus eight aspect chips, the Auto / 1K / 1.5K / 2K quality tiers, Prompt+ and RGBA,
-//   and a live "W x H" readout; the button mints a still whose explicit pixel shape is what the gateway receives.
+// - Video checkpoint -> the H3 frames as shape tiles (or the token-shape ratios) and the length chips; a conditioning
+//   still shows in the Images block, camera motion steers the move, and the button dispatches Animate to Video or Generate.
+// - Image checkpoint -> Auto plus eight ratios, the Auto / 1K / 1.5K / 2K quality tiers, Prompt+ and RGBA, and a live
+//   "W x H" readout; the button mints a still whose explicit pixel shape is what the gateway receives.
 // The Stage's Animate action (or selecting a completed still while in video mode) loads the conditioning slot;
 // Animate always runs on a video model. Generation mints a pending item in the session store and dispatches it
 // to the gateway; live telemetry and terminal job outcomes update the item from the shell, so the deck never
 // babysits a running job. The deck stays mounted while it is folded away, so those rules keep running.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { ComponentType } from "react";
+import type { ComponentType, CSSProperties } from "react";
 import {
   ArrowDown,
   ArrowLeft,
@@ -30,7 +36,9 @@ import {
   Image as ImageIcon,
   Loader2,
   Lock,
+  Minus,
   PanelRightClose,
+  Plus,
   RotateCcw,
   RotateCw,
   SlidersHorizontal,
@@ -45,7 +53,18 @@ import {
 import { ModelSelector } from "@/components/models/ModelSelector";
 import { ConditioningRack } from "@/components/inspector/ConditioningRack";
 import { LengthBox } from "@/components/inspector/LengthBox";
-import { describeNativeLimit, nativeLimitSeconds, readNativeLimit, type NativeLimit, type NativeLimitAsk } from "@/lib/nativeLimit";
+import { RunLine } from "@/components/inspector/RunLine";
+import { Dropdown } from "@/components/common/Dropdown";
+import { Fold } from "@/components/common/Fold";
+import { HelpTip } from "@/components/common/HelpTip";
+import {
+  describeNativeLimit,
+  lengthMovesToWorker,
+  nativeLimitSeconds,
+  readNativeLimit,
+  type NativeLimit,
+  type NativeLimitAsk,
+} from "@/lib/nativeLimit";
 import { PresetManager } from "@/components/inspector/PresetManager";
 import { applyPreset, captureConfig, type UserPreset } from "@/lib/presets";
 import { rackPayload } from "@/lib/conditioning";
@@ -55,10 +74,10 @@ import {
   cfgReadout,
   presetForRequest,
   recipeReadout,
+  recipeStepCount,
   stepsForRequest,
   stepsReadout,
 } from "@/lib/samplingChoice";
-import { AddPhotoButton } from "@/components/stage/AddPhotoButton";
 import {
   clipChoice,
   clipOptions,
@@ -78,14 +97,19 @@ import { attentionChipLabel, attentionHint, attentionRefusalNote, chosenAttentio
 import { enhanceWaitText, firstUseWarning } from "@/lib/enhanceProgress";
 import {
   CFG_REFUSAL,
-  GUIDES_REFUSAL,
   DENOISE_REFUSAL,
   NEGATIVE_REFUSAL,
   cameraMoveRefusal,
   coreFixedSampling,
+  routeIsCore,
   routeRefusesCameraMove,
   routeRefusesGuides,
+  routeRefusesLoras,
   routeFailsOnImages,
+  stepsFixedByModel,
+  stepsFixedReason,
+  takesGuidance,
+  takesNegativePrompt,
 } from "@/lib/routeLimits";
 import {
   canEnhance,
@@ -95,7 +119,7 @@ import {
 } from "@/lib/enhancedPrompt";
 import { dispatchEnhancePrompt, dispatchGenerate } from "@/lib/gateway";
 import { composeStyledNegative, composeStyledPrompt } from "@/lib/stylePresets";
-import { loraPayload } from "@/lib/lora";
+import { describeLoraStack, loraPayload } from "@/lib/lora";
 import { StyleMatrix } from "@/components/inspector/StyleMatrix";
 import { LoraDrawer } from "@/components/inspector/LoraDrawer";
 import { EnhancedPromptCard } from "@/components/inspector/EnhancedPromptCard";
@@ -121,7 +145,7 @@ import {
 import { useComposerStore } from "@/store/useComposerStore";
 import { useLoraStore } from "@/store/useLoraStore";
 import { useRackStore } from "@/store/useRackStore";
-import { useSettingsStore } from "@/store/useSettingsStore";
+import { SAMPLING_CEILING, useSettingsStore } from "@/store/useSettingsStore";
 import { useEngineStore } from "@/store/useEngineStore";
 import { useShellStore } from "@/store/useShellStore";
 import {
@@ -158,41 +182,77 @@ const MOTION_PILLS: MotionPillDef[] = [
   { id: "orbit_right", label: CAMERA_MOTION_LABELS.orbit_right, icon: Compass },
 ];
 
+/** The Steps stepper's range: one step to the most the gateway takes. */
+const STEPS_MIN = 1;
+const STEPS_MAX = SAMPLING_CEILING;
+
 /** Prompt well growth bounds (px): it grows with what is written, between the two. */
 const PROMPT_MIN_HEIGHT_PX = 96;
 const PROMPT_MAX_HEIGHT_PX = 280;
 
-/** Longest side of the chip's proportional wireframe, in px. */
-const CHIP_WIREFRAME_PX = 12;
+/**
+ * Shape tiles (owner msg-60/61: "make the formats more obvious as to the orientation"): each tile draws the frame to scale, so
+ * wide, tall and square can be told apart before reading a number. The three H3 frames share one scale (the 1280 wide frame is
+ * the longest side, drawn at H3_TILE_LONGEST_PX, so the small wide frame is drawn small); a row of plain ratios has no size,
+ * so each ratio draws its longest side at the compact size.
+ */
+const H3_TILE_LONGEST_PX = 46;
+const COMPACT_TILE_LONGEST_PX = 24;
 
-interface AspectChipProps {
-  label: string;
-  /** Proportions only (pixels or ratio parts): drives the wireframe. */
-  width: number;
-  height: number;
+/** The columns of a row of tiles: one a tile, up to five to a row. */
+function tileColumns(count: number): CSSProperties {
+  return { gridTemplateColumns: `repeat(${Math.min(Math.max(count, 1), 5)}, minmax(0, 1fr))` };
+}
+
+/** "Wide", "Wide small", "Tall": the name an H3 frame is read by - the largest frame of an orientation is named plainly. */
+const h3ShapeNames: Record<string, string> = (() => {
+  const names: Record<string, string> = {};
+  const seen = new Set<string>();
+  for (const preset of [...H3_SIZE_PRESETS].sort((a, b) => b.width * b.height - a.width * a.height)) {
+    const word = preset.width > preset.height ? "Wide" : preset.width < preset.height ? "Tall" : "Square";
+    names[preset.id] = seen.has(word) ? `${word} small` : word;
+    seen.add(word);
+  }
+  return names;
+})();
+
+interface ShapeTileProps {
+  /** The first line: a word ("Wide") or the ratio ("16:9"). */
+  name: string;
+  /** The second line: the pixels ("832×480"). */
+  sub?: string;
+  /** Proportions only (pixels or ratio parts): the frame is drawn to scale from them. */
+  width?: number;
+  height?: number;
+  /** Px per unit of width and height; without it the longest side is drawn at the compact size. */
+  scale?: number;
+  /** "Auto" has no shape of its own: a dashed square. */
+  auto?: boolean;
+  shape?: string;
   title: string;
   active: boolean;
   onSelect: () => void;
 }
 
-function AspectChip({ label, width, height, title, active, onSelect }: AspectChipProps) {
-  const scale = CHIP_WIREFRAME_PX / Math.max(width, height);
-  const boxW = Math.max(5, Math.round(width * scale));
-  const boxH = Math.max(5, Math.round(height * scale));
+function ShapeTile({ name, sub, width = 1, height = 1, scale, auto = false, shape, title, active, onSelect }: ShapeTileProps) {
+  const unit = scale ?? COMPACT_TILE_LONGEST_PX / Math.max(width, height);
+  const boxW = Math.max(6, Math.round(width * unit));
+  const boxH = Math.max(6, Math.round(height * unit));
   return (
     <button
       type="button"
-      aria-pressed={active}
+      role="radio"
+      aria-checked={active}
+      data-shape={shape}
       title={title}
       onClick={onSelect}
-      className={cn("tool", active && "on")}
+      className={cn("stile", active && "on")}
     >
-      <span
-        aria-hidden="true"
-        className={cn("rounded-[2px] border border-current", active ? "opacity-100" : "opacity-60")}
-        style={{ width: boxW, height: boxH }}
-      />
-      {label}
+      <span className="sbox" aria-hidden="true">
+        <span className={cn("srect", auto && "auto")} style={auto ? undefined : { width: boxW, height: boxH }} />
+      </span>
+      <span className="sname">{name}</span>
+      {sub && <span className="ssize">{sub}</span>}
     </button>
   );
 }
@@ -256,6 +316,7 @@ export function InspectorDeck({
 
   // --- Generation defaults ---
   const steps = useSettingsStore((s) => s.steps);
+  const setSteps = useSettingsStore((s) => s.setSteps);
   const cfgScale = useSettingsStore((s) => s.cfgScale);
   const setCfgScale = useSettingsStore((s) => s.setCfgScale);
   const denoisingStrength = useSettingsStore((s) => s.denoisingStrength);
@@ -367,6 +428,10 @@ export function InspectorDeck({
   const imageMode = mode === "image";
 
   const [showAdvancedPrompt, setShowAdvancedPrompt] = useState(false);
+  // The folds of the panel: the negative prompt (it also opens by itself while it holds text), the LoRA stack and "More settings"
+  const [negativeOpen, setNegativeOpen] = useState(false);
+  const [loraOpen, setLoraOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   const [isEnhancingPrompt, setIsEnhancingPrompt] = useState(false);
   // Z-387: how long the open rewrite has been waiting, and whether this session has run one before. Both are
   // the Studio's own facts; the gateway's bounds are not, which is why no line here names one.
@@ -550,31 +615,39 @@ export function InspectorDeck({
   const lengthEnvelope = lengthEnvelopeFor(family, limitSeconds);
 
   // The core refuses every camera move but "static" (routeLimits.ts, ipc_engine.cpp:455 and :530), so on a native
-  // or hybrid checkpoint the stored move is not sent and the pills say why: a move that fails the job after the
-  // queue wait is worse than no move at all.
+  // or hybrid checkpoint the stored move is not sent: a move that fails the job after the queue wait is worse than no
+  // move at all. The row is not drawn there (owner msg-59/60), and the engine tag's "?" says why.
   const moveRefused = routeRefusesCameraMove(selectedModel?.route ?? null);
-  const moveInEffect = moveRefused ? "static" : cameraMotion;
+  // The move steers a clip that starts from a picture: the rack's own first image, else the stage's still. A row that is not
+  // drawn sends the still camera and not the move it last held, so a move chosen for one clip never rides along on a text clip.
+  const firstImageUrl = rackStart ?? conditioning?.url ?? null;
+  const cameraShown = !imageMode && !moveRefused && firstImageUrl !== null;
+  const moveInEffect = cameraShown ? cameraMotion : "static";
   // The same validators refuse a guide other than 1.0, a partial denoise, and any negative conditioning at all
   // (routeLimits.ts, ipc_engine.cpp:499/:521/:526). A negative is the dangerous one: every shipped style appends
   // an avoidance clause, so a style on an H3 checkpoint used to send a negative and fail the job.
   const coreSampling = coreFixedSampling(selectedModel?.route ?? null);
-  // 0 = "the family's own recipe" on both routes (samplingChoice.ts), never the old hardcoded 1.0/8
-  const cfgInEffect = cfgForRequest(cfgScale, coreSampling ? coreSampling.cfg : null);
-  const denoiseInEffect = coreSampling ? coreSampling.denoisingStrength : denoisingStrength;
-  const negativeInEffect = (composed: string) => (coreSampling && !coreSampling.negative ? "" : composed);
-  // What the guidance row prints: the core's pinned 1.0, the user's own scale, or the family's own guidance from
-  // the catalogue (Z-184/D5: `family_catalog` publishes `defaults.cfg` beside `steps`, so the row can print the
-  // number a "no opinion" run applies instead of a bare "auto").
+  // What the family runs with when nobody chooses (Z-184/D5: `family_catalog` publishes `defaults.cfg` beside `steps`, so a
+  // row can print the number a "no opinion" run applies instead of a bare "auto").
   const familyRecipe = selectedModel?.engine_family
     ? familyDefaults[selectedModel.engine_family] ?? null
     : null;
+  // Which sampling controls this checkpoint can use (owner msg-59/60: a control it cannot use is not drawn). A control that is
+  // not drawn sends its default and not what it last held, so a negative prompt or a guidance scale left behind by another
+  // model never reaches a run that has no use for it. The route's own pins (core: guide 1.0, full denoise, no negative) still
+  // win where there is one.
+  const guidanceUsed = takesGuidance(selectedModel?.route ?? null, familyRecipe?.cfg ?? null);
+  const negativeUsed = takesNegativePrompt(selectedModel?.route ?? null, familyRecipe?.cfg ?? null);
+  // 0 = "the family's own recipe" on both routes (samplingChoice.ts), never the old hardcoded 1.0/8
+  const cfgInEffect = cfgForRequest(guidanceUsed ? cfgScale : null, coreSampling ? coreSampling.cfg : null);
+  const denoiseInEffect = coreSampling ? coreSampling.denoisingStrength : denoisingStrength;
+  const negativeInEffect = (composed: string) => (negativeUsed ? composed : "");
+  // What the guidance row prints: the core's pinned 1.0, the user's own scale, or the family's own guidance from the catalogue.
   const cfgShown = cfgReadout(cfgScale, coreSampling ? coreSampling.cfg : null, familyRecipe?.cfg ?? null);
   // Steps are the family's when the Studio has no choice of its own; the catalogue publishes each family's recipe
   // (useModelStore.familyDefaults <- GET /api/v1/families), so the progress bar has a denominator before the first
   // telemetry frame instead of waiting for it.
   const familyStepCount = familyRecipe?.steps ?? null;
-  const stepsShown = stepsReadout(steps, familyStepCount);
-  const runSteps = stepsForRequest(steps) || familyStepCount || 0;
   // The sampler and shift the family runs with, printed only where the legacy route really passes them
   // (`engine_bridge.py:1887`/`:1916`); on a native/hybrid checkpoint the core's own pipeline owns them.
   const recipeShown = recipeReadout(familyRecipe, coreSampling !== null);
@@ -584,6 +657,15 @@ export function InspectorDeck({
   const modeChoices = familyRecipe?.presets ?? [];
   const fastAvailable = modeChoices.includes("fast");
   const modeForRequest = presetForRequest(studioPreset, familyRecipe);
+  // The Steps row (owner msg-60/61): where the model fixes the count the row shows it with a lock and the request carries the model's
+  // own (`dispatchGenerate` applies the same rule, so a count left in the settings by another model never reaches it); elsewhere it is
+  // a stepper that starts from the number a run with no choice of its own would use - the Fast recipe's when Fast is on.
+  const stepsReason = stepsFixedReason(selectedModel?.route ?? null, selectedModel?.engine_family ?? null, familyRecipe?.solver ?? null);
+  const stepsFixed = stepsReason !== null;
+  const recipeSteps = recipeStepCount(familyStepCount, familyRecipe?.fastSteps ?? null, modeForRequest);
+  const stepsChosen = stepsFixed ? null : steps;
+  const stepsShown = stepsReadout(stepsChosen, recipeSteps);
+  const runSteps = stepsForRequest(stepsChosen) || recipeSteps || 0;
 
   // --- Saved presets (Z-166) ---
   // What the panel saves is what this run would ask for, read from the stores that own each field rather than
@@ -826,7 +908,17 @@ export function InspectorDeck({
           imageEndUrl: runImagesRefused ? null : rack.imageEndUrl,
         }
       : rack;
-    const runNegative = (composed: string) => (runCoreSampling && !runCoreSampling.negative ? "" : composed);
+    // what the checkpoint this run lands on uses of the sampling controls: the same rules as the row, read for that checkpoint
+    const runRecipe = runModel?.engine_family ? familyDefaults[runModel.engine_family] ?? null : null;
+    const runFamilyCfg = runRecipe?.cfg ?? null;
+    const runGuidanceUsed = takesGuidance(runModel?.route ?? null, runFamilyCfg);
+    const runNegative = (composed: string) => (takesNegativePrompt(runModel?.route ?? null, runFamilyCfg) ? composed : "");
+    // the step count the shot is drawn against: the model's own where it fixes it, else the Studio's choice, else the recipe's
+    const runStepsFixed = stepsFixedByModel(runModel?.route ?? null, runModel?.engine_family ?? null, runRecipe?.solver ?? null);
+    const runStepCount =
+      stepsForRequest(runStepsFixed ? null : steps) ||
+      recipeStepCount(runRecipe?.steps ?? null, runRecipe?.fastSteps ?? null, modeForRequest) ||
+      0;
     const runResolution = runShape ? `${runShape.width}x${runShape.height}` : null;
     // the engine's limit was read for the checkpoint that is selected; a run that lands on another one has its own rating only
     const runLimitSeconds = runModel?.model_id === selectedModelId ? limitSeconds : null;
@@ -854,7 +946,7 @@ export function InspectorDeck({
       parentId: conditioning.itemId,
       status: "generating",
       step: 0,
-      totalSteps: runSteps,
+      totalSteps: runStepCount,
       ...(modelId ? { modelId } : {}),
       ...(frames ? { frames } : {}),
       ...videoOptions,
@@ -871,7 +963,7 @@ export function InspectorDeck({
       seed: item.seed,
       // the same rule the negative follows two lines up: on a native/hybrid route the core takes a guide of 1.0
       // and a full denoise and refuses anything else (routeLimits.ts), so the drawer's scale is not sent there
-      cfg: cfgForRequest(cfgScale, runCoreSampling ? runCoreSampling.cfg : null),
+      cfg: cfgForRequest(runGuidanceUsed ? cfgScale : null, runCoreSampling ? runCoreSampling.cfg : null),
       denoisingStrength: runCoreSampling ? runCoreSampling.denoisingStrength : denoisingStrength,
       ...videoOptions,
       // a picture dropped in the rack's first-frame slot is image_start; the stage's still is the fallback - and
@@ -929,7 +1021,7 @@ export function InspectorDeck({
   const shapeReadout = shape
     ? `${imageAspect === AUTO_ASPECT ? "Auto " : ""}${shape.aspectLabel} · ${formatShape(shape.width, shape.height)}`
     : h3Shape
-      ? `${h3Shape.width} × ${h3Shape.height} · 16 px snap`
+      ? `${h3Shape.width} × ${h3Shape.height}`
       : videoPreset
         ? `${videoPreset.width} × ${videoPreset.height}`
         : null;
@@ -942,6 +1034,29 @@ export function InspectorDeck({
       : clip
         ? clipChoice(clip, clipSeconds, family, limitSeconds).frames
         : null;
+
+  // The Format row's one-line summary: the shape and, for a clip, the frames and seconds the run will ask for
+  const clipMeta =
+    !imageMode && clip !== null && snappedFrames !== null ? `${snappedFrames} f · ${(snappedFrames / clip.fps).toFixed(1)} s` : null;
+  const formatMeta = [shapeReadout, clipMeta].filter((part): part is string => part !== null).join(" · ");
+  // This clip is past what the engine takes of this model here, so the run goes to the older route (the one line that stays on the page)
+  const lengthPastEngine = !imageMode && lengthMovesToWorker(nativeLimit?.key === limitKey ? nativeLimit.limit : null, snappedFrames);
+
+  // Where this model runs, for the engine tag in the Model label (owner msg-60: kept until every model is native, M1-057)
+  const engineIsCore = routeIsCore(selectedModel?.route ?? null);
+  // The camera row's one value, and the LoRA row: shown for a model that takes adapters (or while a stack is held that a route
+  // refuses, so it is never hidden with something in it)
+  const cameraLabel = MOTION_PILLS.find((pill) => pill.id === moveInEffect)?.label ?? CAMERA_MOTION_LABELS.static;
+  const loraRefused = routeRefusesLoras(selectedModel?.route ?? null, selectedModel?.engine_family ?? null);
+  const loraShown = !loraRefused || loraStack.length > 0;
+  const loraForcedOpen = loraRefused && loraStack.length > 0;
+  // What the closed "More settings" row says: the numbers that matter before opening it
+  const moreSummary = [
+    guidanceUsed ? `cfg ${cfgShown.text}` : null,
+    seedLocked && seed !== null ? `seed ${seed}` : "seed random",
+  ]
+    .filter((part): part is string => part !== null)
+    .join(" · ");
 
   return (
     <aside
@@ -969,41 +1084,51 @@ export function InspectorDeck({
         </div>
 
         <div className="deck-body">
-          {/* Conditioning slot — the still the next Animate run starts from */}
-          {conditioning && (
-            <div className="target">
-              <div className="target-icon">
-                <img src={conditioning.url} alt="Conditioning still" draggable={false} />
-              </div>
-              <div className="target-text">
-                <span className="what">{conditioning.prompt || "Imported still"}</span>
-                <span className="sub">
-                  {mode === "image"
-                    ? "Reference photo - the next run is conditioned on this image"
-                    : "Conditioning still - the next run starts from this frame"}
-                </span>
-              </div>
-              <span className="spacer" />
-              <button
-                type="button"
-                onClick={() => {
-                  lastClearedRef.current = conditioning.itemId;
-                  setConditioning(null);
-                }}
-                title={mode === "image" ? "Clear the reference photo" : "Clear the conditioning still"}
-                aria-label={mode === "image" ? "Clear reference photo" : "Clear conditioning still"}
-                className="icon-btn sm shrink-0"
-              >
-                <X className="size-4" />
-              </button>
-            </div>
-          )}
+          {/* Images (owner msg-59): the first and last image and the control clip, one block at the top, with only the slots this
+              checkpoint can use. On a still checkpoint it is the one image to repaint. It replaces the stage-still card, the "add a
+              photo" row under the prompt and the rack that sat at the foot of the panel: same slots, one place. The stage's still
+              fills the first slot (Animate, or selecting a still), and clearing the slot forgets it until the selection moves. */}
+          <ConditioningRack
+            family={selectedModel?.engine_family ?? null}
+            frames={snappedFrames}
+            fps={clip?.fps ?? null}
+            clip={clip}
+            firstFrameUrl={conditioning?.url ?? null}
+            route={selectedModel?.route ?? null}
+            imageMode={imageMode}
+            onClearFirst={
+              conditioning
+                ? () => {
+                    lastClearedRef.current = conditioning.itemId;
+                    setConditioning(null);
+                  }
+                : null
+            }
+          />
 
           {/* Prompt and negative prompt */}
           <section className="deck-sec" aria-label="Prompt">
             <div className="deck-label">
               <label htmlFor="deck-prompt">Prompt</label>
+              <HelpTip label="About the prompt">
+                <p>
+                  Enter generates, Shift+Enter starts a new line. Prompt+ rewrites your text into a richer description
+                  before rendering. Advanced holds the prompt history and the saved prompts.
+                </p>
+              </HelpTip>
               <span className="spacer" />
+              {/* Prompt+ armed: what it will do and what it costs, before the run rather than after. The cost is the
+                  last rewrite this stage measured, when there is one: a fixed range went stale the moment the decode path
+                  changed (Z-155), and the engine times it anyway. Behind a "?" - it is a sentence, not a state. */}
+              {promptPlus && promptPlusState === "ready" && !rewrittenPrompt && (
+                <HelpTip label="About Prompt+">
+                  <p className="deck-note" role="status">
+                    Prompt+ will rewrite this before drawing. The rewrite is a language-model step of its own
+                    {lastRewriteSeconds !== null ? ` (the last one here took ${formatSeconds(lastRewriteSeconds)})` : ""}
+                    , and the shot shows what it wrote.
+                  </p>
+                </HelpTip>
+              )}
               {/* Prompt+ — rewrite the prompt before rendering */}
               {promptPlusState !== "none" && (
                 <button
@@ -1243,16 +1368,6 @@ export function InspectorDeck({
                 )}
               </div>
             )}
-            {/* Prompt+ armed: say what it will do and what it costs, before the run rather than after.
-                The cost is the last rewrite this stage measured, when there is one: a fixed range went
-                stale the moment the decode path changed (Z-155), and the engine times it anyway. */}
-            {promptPlus && promptPlusState === "ready" && !rewrittenPrompt && (
-              <p className="deck-note" role="status">
-                Prompt+ will rewrite this before drawing. The rewrite is a language-model step of its own
-                {lastRewriteSeconds !== null ? ` (the last one here took ${formatSeconds(lastRewriteSeconds)})` : ""}
-                , and the shot shows what it wrote.
-              </p>
-            )}
             {/* What Prompt+ wrote for the shot on the stage: the one thing the prompt field cannot show,
                 because the field keeps the words the user typed */}
             {rewrittenPrompt && (
@@ -1279,40 +1394,123 @@ export function InspectorDeck({
                 )}
               </div>
             )}
-            <div className="deck-label">
-              <label htmlFor="deck-negative">Negative prompt</label>
-            </div>
-            <textarea
-              id="deck-negative"
-              value={negativePrompt}
-              onChange={(e) => setNegativePrompt(e.target.value)}
-              placeholder="Styles and artifacts to avoid..."
-              rows={2}
-              aria-label="Negative prompt"
-              className="field"
-            />
-            {coreSampling !== null && (
-              <p className="deck-note" role="note">
-                This checkpoint runs on the native core, which has no negative conditioning: this text - and the
-                avoidance clause a style would add - is not sent. {NEGATIVE_REFUSAL}
-              </p>
+            {/* Negative prompt only where the model uses one (owner msg-59: "remove it if it is unsupported"). It is a fold: closed
+                while empty, open while it holds text, so a model that does use it costs one line until it is needed. */}
+            {negativeUsed && (
+              <Fold
+                title="Negative prompt"
+                open={negativeOpen || negativePrompt.trim() !== ""}
+                onToggle={() => setNegativeOpen((v) => !v)}
+                meta={negativePrompt.trim() === "" ? "empty" : undefined}
+                help={
+                  <HelpTip label="About the negative prompt">
+                    <p>Things to keep out of the picture. Only models that use a negative prompt show this box.</p>
+                  </HelpTip>
+                }
+              >
+                <textarea
+                  id="deck-negative"
+                  value={negativePrompt}
+                  onChange={(e) => setNegativePrompt(e.target.value)}
+                  placeholder="Styles and artifacts to avoid..."
+                  rows={2}
+                  aria-label="Negative prompt"
+                  className="field neg-field"
+                />
+              </Fold>
             )}
-            <div className="deck-row">
-              <AddPhotoButton variant="composer" />
-              <span className="deck-hint">Add a photo to animate or repaint (or drop one on the stage)</span>
-            </div>
           </section>
 
-          {/* Style matrix (Z-032): the curated aesthetic chips */}
-          <StyleMatrix />
+          {/* The option rows (owner msg-59: one line each). Style is always there (Z-032); Camera only for a clip that starts from a
+              picture on a route that takes a move; the LoRA stack (Z-031) only for a model that takes adapters, and it opens in place. */}
+          <section className="deck-sec" aria-label="Style and options">
+            <div className="opt-rows">
+              <StyleMatrix />
 
-          {/* LoRA stack (Z-031): up to three adapters, each with its own weight */}
-          <LoraDrawer />
+              {cameraShown && (
+                <div className="deck-row pair" data-camera-row>
+                  <div className="deck-label">
+                    <span>Camera</span>
+                    <HelpTip label="About the camera move">
+                      <p>
+                        Adds a camera move to a clip that starts from a picture. Models on the native engine have no camera
+                        move yet, so the row is not shown for them.
+                      </p>
+                    </HelpTip>
+                  </div>
+                  <Dropdown label="Camera motion" valueText={cameraLabel} empty={moveInEffect === "static"}>
+                    {(close) =>
+                      MOTION_PILLS.map((pill) => {
+                        const Icon = pill.icon;
+                        return (
+                          <button
+                            key={pill.id}
+                            type="button"
+                            role="option"
+                            aria-selected={moveInEffect === pill.id}
+                            title={`Camera motion: ${pill.label}`}
+                            className={cn("mi", moveInEffect === pill.id && "on")}
+                            onClick={() => {
+                              setCameraMotion(pill.id);
+                              close();
+                            }}
+                          >
+                            <Icon className="size-3.5" />
+                            {pill.label}
+                          </button>
+                        );
+                      })
+                    }
+                  </Dropdown>
+                </div>
+              )}
+
+              {loraShown && (
+                <Fold
+                  title="LoRA stack"
+                  open={loraForcedOpen || loraOpen}
+                  onToggle={() => setLoraOpen((v) => !v)}
+                  meta={describeLoraStack(loraStack)}
+                  help={
+                    <HelpTip label="About the LoRA stack">
+                      <p>Up to three adapters, each with its own weight. Shown only for models that take them.</p>
+                    </HelpTip>
+                  }
+                >
+                  <LoraDrawer headless />
+                </Fold>
+              )}
+            </div>
+          </section>
 
           {/* Model card, the checkpoint list behind it, and the precision badges */}
           <section className="deck-sec" aria-label="Model">
             <div className="deck-label">
               <span>Model</span>
+              <span className="spacer" />
+              {/* Where the job runs (owner msg-60: kept for now; it goes when every model and quant is native, M1-057) */}
+              {selectedModel && (
+                <>
+                  <span className="tag" data-engine-tag={engineIsCore ? "native" : "worker"} title="Where this model runs">
+                    {engineIsCore ? "Native engine" : "Old worker"}
+                  </span>
+                  <HelpTip label="Which engine runs this model">
+                    <p>
+                      Native engine: the C++ engine renders the job; Python only reads the text and decodes the picture and
+                      sound (that is what &ldquo;hybrid&rdquo; meant). Old worker: the whole job runs in Python; it is used by
+                      models with no native route yet and by a job that carries something the native route cannot take.
+                    </p>
+                    {engineIsCore && (
+                      <p data-engine-fixed>
+                        On the native engine these are fixed, so the page does not draw them: camera move, guidance (CFG),
+                        denoising strength, negative prompt and a control clip. The engine&rsquo;s own words:{" "}
+                        {cameraMoveRefusal(cameraMotion === "static" ? "pan_left" : cameraMotion)}. {CFG_REFUSAL}. {DENOISE_REFUSAL}.{" "}
+                        {NEGATIVE_REFUSAL}.
+                      </p>
+                    )}
+                  </HelpTip>
+                </>
+              )}
             </div>
             <button
               type="button"
@@ -1344,9 +1542,13 @@ export function InspectorDeck({
                 <ModelSelector fetchOnMount={false} />
               </div>
             )}
-            <div className="deck-label sub">
-              <span>Precision</span>
-            </div>
+            <div className="deck-row prec-row">
+              <span className="deck-meta">Precision</span>
+              <HelpTip label="About precision">
+                <p className="deck-note" data-precision-note="true">
+                  {PRECISION_NOTE}
+                </p>
+              </HelpTip>
             <div className="chips" role="group" aria-label="Precision">
               {badges.badges.map((badge) => (
                 <button
@@ -1380,18 +1582,21 @@ export function InspectorDeck({
                 </span>
               )}
             </div>
-            <p className="deck-note" data-precision-note="true">
-              {PRECISION_NOTE}
-            </p>
+            </div>
 
             {/* Fast & Quality (Z-187/D4): the gateway expands the mode before it routes, so this row sends a name
                 and never a recipe. Shown only where the family publishes `fast` - a one-choice row would be a
                 control that cannot do anything. */}
             {fastAvailable && (
-              <>
-                <div className="deck-label sub">
-                  <span>Mode</span>
-                </div>
+              <div className="deck-row prec-row">
+                <span className="deck-meta">Mode</span>
+                <HelpTip label="About Quality and Fast">
+                  <p className="deck-note" role="note" data-studio-mode-note={modeForRequest ?? "quality"}>
+                    {modeForRequest === "fast"
+                      ? `Fast applies ${familyName ?? "this family"}'s own fast recipe wherever you have not set a value of your own; anything you set yourself still wins, and the receipt names what it applied.`
+                      : `Quality is ${familyName ?? "this family"}'s base recipe: its own step count and no recipe adapters.`}
+                  </p>
+                </HelpTip>
                 <div className="chips" role="radiogroup" aria-label="Studio mode">
                   <button
                     type="button"
@@ -1418,41 +1623,116 @@ export function InspectorDeck({
                     Fast
                   </button>
                 </div>
-                <p className="deck-note" role="note" data-studio-mode-note={modeForRequest ?? "quality"}>
-                  {modeForRequest === "fast"
-                    ? `Fast applies ${familyName ?? "this family"}'s own fast recipe wherever you have not set a value of your own; anything you set yourself still wins, and the receipt names what it applied.`
-                    : `Quality is ${familyName ?? "this family"}'s base recipe: its own step count and no recipe adapters.`}
-                </p>
-              </>
+              </div>
+            )}
+
+            {/* Steps (owner msg-60/61): where the model fixes the count, the number with a lock; where it takes one, a stepper that starts
+                from the number a run with no choice of its own would use. The step the engine is on shows under Generate while a job runs. */}
+            {recipeSteps !== null && (
+              <div className="deck-row prec-row steps-row" data-steps-row={stepsFixed ? "fixed" : "free"}>
+                <span className="deck-meta">Steps</span>
+                <HelpTip label="About steps">
+                  <p className="deck-note" data-steps-note={stepsFixed ? "fixed" : "free"}>
+                    {stepsFixed
+                      ? stepsReason === "engine"
+                        ? `On the native engine ${familyName ?? "this model"} runs its own ${recipeSteps} steps. A count of your own is not offered there yet: no native run has shown it is honoured.`
+                        : `${familyName ?? "This model"} runs a fixed ${recipeSteps}-step schedule: it was built for that count, so it is not a setting here.`
+                      : stepsShown.auto
+                        ? `The model's own count is ${recipeSteps}. More steps take longer and rarely help; fewer are faster and rougher.`
+                        : `You set ${stepsShown.value}; the model's own count is ${recipeSteps}. Auto goes back to it.`}
+                  </p>
+                </HelpTip>
+                {stepsFixed ? (
+                  <span
+                    className="steps-fixed"
+                    title={stepsReason === "engine" ? "Fixed on the native engine for now" : "Fixed by the model"}
+                    data-steps-value={recipeSteps}
+                  >
+                    <Lock className="size-3" aria-hidden="true" />
+                    {recipeSteps}
+                  </span>
+                ) : (
+                  <div className="stepper" role="group" aria-label="Steps" data-steps-value={stepsShown.value}>
+                    <button
+                      type="button"
+                      className="tool sm"
+                      aria-label="Fewer steps"
+                      disabled={stepsShown.value <= STEPS_MIN}
+                      onClick={() => setSteps(Math.max(STEPS_MIN, stepsShown.value - 1))}
+                    >
+                      <Minus className="size-3" aria-hidden="true" />
+                    </button>
+                    <span className="stepval">{stepsShown.value}</span>
+                    <button
+                      type="button"
+                      className="tool sm"
+                      aria-label="More steps"
+                      disabled={stepsShown.value >= STEPS_MAX}
+                      onClick={() => setSteps(Math.min(STEPS_MAX, stepsShown.value + 1))}
+                    >
+                      <Plus className="size-3" aria-hidden="true" />
+                    </button>
+                    {!stepsShown.auto && (
+                      <button
+                        type="button"
+                        className="tool sm"
+                        title={`Use the model's own count (${recipeSteps})`}
+                        onClick={() => setSteps(null)}
+                      >
+                        auto
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
             )}
           </section>
 
-          {/* Saved setups (Z-166): name what is set up here, and put it back in one click */}
-          <PresetManager current={presetConfig} onApply={onApplyPreset} />
-
-          {/* Format: aspect ratio, and for stills the quality tier and RGBA */}
+          {/* Format: the shape and the length in one block (owner msg-60/61: shape tiles that draw the frame to scale). Aspect ratio
+              and, for stills, the quality tier and RGBA; for a clip, the length chips and the box beside them. */}
           <section className="deck-sec" aria-label="Format">
             <div className="deck-label">
               <span>Format</span>
+              {!imageMode && clip && snappedFrames !== null && (
+                <HelpTip label="About the format and the length">
+                  <p className="deck-note">
+                    {familyName ?? "This checkpoint"} renders {describeGrid(clip)}; this family is rated{" "}
+                    {ratedEnvelope.span}
+                    {lengthEnvelope.extendedTo !== undefined
+                      ? `, and the engine takes it up to ${lengthLabel(lengthEnvelope.extendedTo)} s on this card`
+                      : ""}
+                    . The chip names the length asked for; the clip runs the nearest count this grid allows. Longer clips
+                    take longer to render.
+                  </p>
+                  {nativeLimitText !== null && (
+                    <p className="deck-note" role="note" data-native-limit="true">
+                      {nativeLimitText}
+                    </p>
+                  )}
+                </HelpTip>
+              )}
               <span className="spacer" />
-              {shapeReadout && <span className="deck-meta">{shapeReadout}</span>}
+              {formatMeta && <span className="deck-meta">{formatMeta}</span>}
             </div>
             {imageMode ? (
               <>
-                <div role="radiogroup" aria-label="Aspect ratio" className="chips">
-                  <button
-                    type="button"
-                    aria-pressed={imageAspect === AUTO_ASPECT}
+                <div
+                  role="radiogroup"
+                  aria-label="Aspect ratio"
+                  className="shape-tiles compact"
+                  style={tileColumns(IMAGE_ASPECTS.length + 1)}
+                >
+                  <ShapeTile
+                    auto
+                    name="Auto"
                     title={AUTO_ASPECT_TITLE}
-                    onClick={() => setAspect(AUTO_ASPECT)}
-                    className={cn("tool", imageAspect === AUTO_ASPECT && "on")}
-                  >
-                    Auto
-                  </button>
+                    active={imageAspect === AUTO_ASPECT}
+                    onSelect={() => setAspect(AUTO_ASPECT)}
+                  />
                   {IMAGE_ASPECTS.map((a) => (
-                    <AspectChip
+                    <ShapeTile
                       key={a.label}
-                      label={a.label}
+                      name={a.label}
                       width={a.width}
                       height={a.height}
                       title={`${a.label} - ${a.description}`}
@@ -1502,37 +1782,46 @@ export function InspectorDeck({
                  family renders (both sides on the 16 px snap); 1:1, 4:3 and 2.39:1 are not offered because H3
                  has no preset for them and the request sends the shape, so an aspect chip could only have been
                  a claim the run would not keep. Same store as the run: one choice, one row. */
-              <div role="radiogroup" aria-label="Frame shape" className="chips">
+              <div
+                role="radiogroup"
+                aria-label="Frame shape"
+                className="shape-tiles"
+                style={tileColumns(H3_SIZE_PRESETS.length)}
+              >
                 {H3_SIZE_PRESETS.map((preset) => {
                   const active = preset.id === h3Shape?.id;
                   return (
-                    <button
+                    <ShapeTile
                       key={preset.id}
-                      type="button"
-                      role="radio"
-                      aria-checked={active}
-                      data-shape={preset.id}
+                      name={h3ShapeNames[preset.id] ?? preset.aspect}
+                      sub={preset.label.replace("x", "×")}
+                      width={preset.width}
+                      height={preset.height}
+                      scale={H3_TILE_LONGEST_PX / Math.max(...H3_SIZE_PRESETS.map((p) => Math.max(p.width, p.height)))}
+                      shape={preset.id}
+                      active={active}
                       title={`${preset.title} (${preset.aspect}, both sides a multiple of 16)`}
-                      onClick={() => {
+                      onSelect={() => {
                         setRackShape(preset.id);
                         // the composer's aspect follows the shape, so the shot's own label matches its pixels
                         setAspect(preset.aspect);
                       }}
-                      className={cn("tool", active && "on")}
-                    >
-                      {preset.label}
-                      <span className="chip-sub">{preset.aspect}</span>
-                    </button>
+                    />
                   );
                 })}
               </div>
             ) : (
               /* 1-click aspect chips: optimal gfx1100 token shapes (video) */
-              <div role="radiogroup" aria-label="Aspect ratio" className="chips">
+              <div
+                role="radiogroup"
+                aria-label="Aspect ratio"
+                className="shape-tiles compact"
+                style={tileColumns(ASPECT_RATIO_PRESETS.length)}
+              >
                 {ASPECT_RATIO_PRESETS.map((preset) => (
-                  <AspectChip
+                  <ShapeTile
                     key={preset.label}
-                    label={preset.label}
+                    name={preset.label}
                     width={preset.width}
                     height={preset.height}
                     title={`${preset.label} - ${preset.description} (${preset.width}x${preset.height})`}
@@ -1542,158 +1831,11 @@ export function InspectorDeck({
                 ))}
               </div>
             )}
-          </section>
 
-          {/* Guidance, Denoising, Seed & Attention */}
-          <section className="deck-sec" aria-label="Guidance and sampling">
-            <div className="deck-label">
-              <span>Guidance &amp; Noise</span>
-              <span className="spacer" />
-              <span className="deck-meta">CFG {cfgShown.text} · Denoise {denoiseInEffect.toFixed(2)}</span>
-            </div>
-            <div className="space-y-2">
-              <div className="space-y-1">
-                <div className="flex items-center justify-between text-[11px] text-[var(--text-2)]">
-                  <span>Guidance Scale (CFG)</span>
-                  {/* "auto" is a state, not a number: the family's own guidance (Wan 3.5, Sulphur 4.0, 1.0
-                      elsewhere). Clicking the readout gives the choice back once a scale has been picked. */}
-                  {cfgShown.auto || coreSampling !== null ? (
-                    <span className="font-mono text-[var(--text-1)]" title={coreSampling !== null
-                      ? "this route takes a guide of 1.0"
-                      : "the checkpoint family's own guidance"}>
-                      {cfgShown.text}
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setCfgScale(null)}
-                      title="Use the checkpoint family's own guidance"
-                      className="cursor-pointer font-mono text-[var(--text-1)] underline decoration-dotted underline-offset-2 hover:text-[var(--text-0)]"
-                    >
-                      {cfgShown.text}
-                    </button>
-                  )}
-                </div>
-                <input
-                  type="range"
-                  min={0.0}
-                  max={12.0}
-                  step={0.5}
-                  value={cfgInEffect}
-                  disabled={coreSampling !== null}
-                  onChange={(e) => setCfgScale(Number(e.target.value))}
-                  aria-label="Guidance scale (CFG)"
-                  className="h-1 w-full cursor-pointer rounded-full bg-secondary accent-primary"
-                />
-              </div>
-
-              <div className="space-y-1">
-                <div className="flex items-center justify-between text-[11px] text-[var(--text-2)]">
-                  <span>Denoising Strength</span>
-                  <span className="font-mono text-[var(--text-1)]">{denoiseInEffect.toFixed(2)}</span>
-                </div>
-                <input
-                  type="range"
-                  min={0.05}
-                  max={1.0}
-                  step={0.05}
-                  value={denoiseInEffect}
-                  disabled={coreSampling !== null}
-                  onChange={(e) => setDenoisingStrength(Number(e.target.value))}
-                  aria-label="Denoising strength"
-                  className="h-1 w-full cursor-pointer rounded-full bg-secondary accent-primary"
-                />
-              </div>
-            </div>
-
-            {coreSampling !== null && (
-              <p className="deck-note" role="note">
-                This checkpoint runs on the native core, which has one model call a step and no classifier-free
-                guidance: it takes a guide of 1.0 and a full denoise, and refuses anything else.{" "}
-                {CFG_REFUSAL} {DENOISE_REFUSAL}
-              </p>
-            )}
-
-            {recipeShown.text !== null && (
-              <p className="deck-note" role="note">
-                No choice runs this family&rsquo;s own sampler: {recipeShown.text}.
-              </p>
-            )}
-
-            <div className="deck-label sub mt-2">
-              <span>Seed</span>
-              <span className="spacer" />
-              <span className="deck-meta">{seedLocked ? "Locked" : "Randomize"}</span>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <input
-                type="number"
-                min={0}
-                max={2147483647}
-                placeholder="Random seed"
-                value={seed ?? ""}
-                onChange={(e) => setSeed(e.target.value === "" ? null : Math.max(0, parseInt(e.target.value, 10) || 0))}
-                className="field flex-1 font-mono text-xs"
-                aria-label="Seed"
-              />
-              <button
-                type="button"
-                className="tool sm"
-                title="Roll random seed"
-                onClick={() => setSeed(randomSeed())}
-              >
-                <Dice5 className="size-3.5" />
-              </button>
-              <button
-                type="button"
-                className={cn("tool sm", seedLocked && "on")}
-                title={seedLocked ? "Seed locked: will reuse across generations" : "Seed unlocked: randomizes each run"}
-                onClick={() => setSeedLocked(!seedLocked)}
-              >
-                {seedLocked ? <Lock className="size-3.5 text-amber-500" /> : <Unlock className="size-3.5" />}
-              </button>
-            </div>
-
-            <div className="deck-label sub mt-2">
-              <span>Attention Mode</span>
-            </div>
-            <div className="chips" role="radiogroup" aria-label="Attention backend">
-              {attentionModes().map((modeOpt) => {
-                // The family and the platform travel into the label: an LTX checkpoint's Auto must never read
-                // Veda (Z-389), and the chip is where the owner reads the selection.
-                const label = attentionChipLabel(modeOpt.id, family, attentionPlatform);
-                return (
-                  <button
-                    key={modeOpt.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={chosenAttentionId === modeOpt.id}
-                    aria-label={label}
-                    title={`${label} - ${attentionHint(modeOpt.id)}`}
-                    onClick={() => void setAttention(modeOpt.id)}
-                    className={cn("tool sm", chosenAttentionId === modeOpt.id && "on")}
-                  >
-                    {label}
-                  </button>
-                );
-              })}
-            </div>
-            {attentionRefusal !== null && (
-              <p className="deck-note" role="note" data-deck-attention-refused={chosenAttentionId}>
-                {attentionRefusal}
-              </p>
-            )}
-          </section>
-
-          {/* Length — how long the clip runs: seconds the director asks for, frames the engine renders */}
-          {!imageMode && clip && snappedFrames !== null && (
-            <section className="deck-sec" aria-label="Clip length">
-              <div className="deck-label">
-                <span>Length</span>
-                <span className="spacer" />
-                <span className="deck-meta">{describeClip(clip, snappedFrames)}</span>
-              </div>
-              <div role="radiogroup" aria-label="Clip length" className="chips">
+            {/* Length - how long the clip runs: seconds the director asks for, frames the engine renders. In the same block as the
+                shape (owner msg-59: "format and length in one block"); the chips, and the box that takes any length, on one row. */}
+            {!imageMode && clip && snappedFrames !== null && (
+              <div className="chips lenrow" role="radiogroup" aria-label="Clip length">
                 {clipOptions(clip, family, limitSeconds).map((option) => {
                   const active = option.frames === snappedFrames;
                   return (
@@ -1715,96 +1857,179 @@ export function InspectorDeck({
                     </button>
                   );
                 })}
+                <LengthBox
+                  clip={clip}
+                  family={family}
+                  frames={snappedFrames}
+                  limitSeconds={limitSeconds}
+                  onPick={(option) => {
+                    setClipSeconds(option.preset);
+                    // the rack's H3 chips are the same choice, so they follow the count the box picks
+                    setRackFrames(option.frames);
+                  }}
+                />
               </div>
-              <LengthBox
-                clip={clip}
-                family={family}
-                frames={snappedFrames}
-                limitSeconds={limitSeconds}
-                onPick={(option) => {
-                  setClipSeconds(option.preset);
-                  // the rack's H3 chips are the same choice, so they follow the count the box picks
-                  setRackFrames(option.frames);
-                }}
-              />
-              <p className="deck-note">
-                {familyName ?? "This checkpoint"} renders {describeGrid(clip)}; this family is rated{" "}
-                {ratedEnvelope.span}
-                {lengthEnvelope.extendedTo !== undefined
-                  ? `, and the engine takes it up to ${lengthLabel(lengthEnvelope.extendedTo)} s on this card`
-                  : ""}
-                . The chip names the length asked for; the clip runs the nearest count this grid allows. Longer clips
-                take longer to render.
+            )}
+
+            {/* the one line about length that stays on the page: this clip is past what the engine takes here, so it runs on the older route.
+                The sentence behind it, and the numbers, are under the "?" in the label. */}
+            {!imageMode && lengthPastEngine && (
+              <p className="deck-hint" role="status" data-native-limit-over>
+                This length runs on the old worker.
               </p>
-              {nativeLimitText !== null && (
-                <p className="deck-note" role="note" data-native-limit="true">
-                  {nativeLimitText}
-                </p>
-              )}
-            </section>
-          )}
+            )}
+          </section>
 
-          {/* Conditioning rack (Z-051): last frame, control clip, guide mode — what a video run follows */}
-          {!imageMode && (
-            <ConditioningRack
-              family={selectedModel?.engine_family ?? null}
-              frames={snappedFrames}
-              fps={clip?.fps ?? null}
-              clip={clip}
-              firstFrameUrl={conditioning?.url ?? null}
-              route={selectedModel?.route ?? null}
-            />
-          )}
-
-          {/* Camera motion pills — visible while a still is conditioned */}
-          {animating && (
-            <section className="deck-sec" aria-label="Camera motion">
-              <div className="deck-label">
-                <span>Camera motion</span>
-                {moveRefused && (
-                  <>
-                    <span className="spacer" />
-                    <span className="deck-meta">not on this route</span>
-                  </>
+          {/* More settings (owner msg-59/60): what most runs never touch, closed. Only the controls this checkpoint can use are in
+              it. A core route fixes the guidance, the denoising and the negative prompt, so those rows are not drawn there (the engine
+              tag's "?" says so); the seed, the attention backend and the saved setups are the same on every route. */}
+          <Fold
+            title="More settings"
+            open={moreOpen}
+            onToggle={() => setMoreOpen((v) => !v)}
+            meta={moreSummary}
+            help={
+              <HelpTip label="About more settings">
+                <p>Seed, attention and the other settings most runs never touch. Only controls this model can use are listed.</p>
+                {recipeShown.text !== null && (
+                  <p className="deck-note" role="note">
+                    No choice runs this family&rsquo;s own sampler: {recipeShown.text}.
+                  </p>
                 )}
+              </HelpTip>
+            }
+          >
+            {guidanceUsed && (
+              <div className="adv-row">
+                <div className="adv-top">
+                  <span>Guidance scale (CFG)</span>
+                  {/* "auto" is a state, not a number: the family's own guidance (Wan 3.5, Sulphur 4.0). Clicking the readout gives the
+                      choice back once a scale has been picked. */}
+                  {cfgShown.auto ? (
+                    <span className="mono" title="the checkpoint family's own guidance">
+                      {cfgShown.text}
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setCfgScale(null)}
+                      title="Use the checkpoint family's own guidance"
+                      className="mono reset"
+                    >
+                      {cfgShown.text}
+                    </button>
+                  )}
+                </div>
+                <input
+                  type="range"
+                  min={0.0}
+                  max={12.0}
+                  step={0.5}
+                  value={cfgInEffect}
+                  onChange={(e) => setCfgScale(Number(e.target.value))}
+                  aria-label="Guidance scale (CFG)"
+                  className="h-1 w-full cursor-pointer rounded-full bg-secondary accent-primary"
+                />
               </div>
-              <div role="radiogroup" aria-label="Camera motion" className="chips">
-                {MOTION_PILLS.map((pill) => {
-                  const isActive = moveInEffect === pill.id;
-                  const Icon = pill.icon;
+            )}
+
+            {coreSampling === null && (
+              <div className="adv-row">
+                <div className="adv-top">
+                  <span>Denoising strength</span>
+                  <span className="mono">{denoiseInEffect.toFixed(2)}</span>
+                </div>
+                <input
+                  type="range"
+                  min={0.05}
+                  max={1.0}
+                  step={0.05}
+                  value={denoiseInEffect}
+                  onChange={(e) => setDenoisingStrength(Number(e.target.value))}
+                  aria-label="Denoising strength"
+                  className="h-1 w-full cursor-pointer rounded-full bg-secondary accent-primary"
+                />
+              </div>
+            )}
+
+            <div className="adv-row">
+              <div className="adv-top">
+                <span>Seed</span>
+                <span className="deck-meta">{seedLocked ? "Locked" : "Randomize"}</span>
+              </div>
+              <div className="seed">
+                <input
+                  type="number"
+                  min={0}
+                  max={2147483647}
+                  placeholder="Random seed"
+                  value={seed ?? ""}
+                  onChange={(e) => setSeed(e.target.value === "" ? null : Math.max(0, parseInt(e.target.value, 10) || 0))}
+                  className="field seed-in"
+                  aria-label="Seed"
+                />
+                <button
+                  type="button"
+                  className="tool sm"
+                  title="Roll random seed"
+                  onClick={() => setSeed(randomSeed())}
+                >
+                  <Dice5 className="size-3.5" />
+                </button>
+                <button
+                  type="button"
+                  className={cn("tool sm", seedLocked && "on")}
+                  title={seedLocked ? "Seed locked: will reuse across generations" : "Seed unlocked: randomizes each run"}
+                  onClick={() => setSeedLocked(!seedLocked)}
+                >
+                  {seedLocked ? <Lock className="size-3.5 text-amber-500" /> : <Unlock className="size-3.5" />}
+                </button>
+              </div>
+            </div>
+
+            <div className="adv-row">
+              <div className="adv-top">
+                <span>Attention</span>
+              </div>
+              <div className="chips" role="radiogroup" aria-label="Attention backend">
+                {attentionModes().map((modeOpt) => {
+                  // The family and the platform travel into the label: an LTX checkpoint's Auto must never read
+                  // Veda (Z-389), and the chip is where the owner reads the selection.
+                  const label = attentionChipLabel(modeOpt.id, family, attentionPlatform);
                   return (
                     <button
-                      key={pill.id}
+                      key={modeOpt.id}
                       type="button"
-                      aria-pressed={isActive}
-                      disabled={moveRefused}
-                      title={
-                        moveRefused
-                          ? `The core refuses it: ${cameraMoveRefusal(pill.id)}`
-                          : `Camera motion: ${pill.label}`
-                      }
-                      onClick={() => setCameraMotion(pill.id)}
-                      className={cn("tool", isActive && "on")}
+                      role="radio"
+                      aria-checked={chosenAttentionId === modeOpt.id}
+                      aria-label={label}
+                      title={`${label} - ${attentionHint(modeOpt.id)}`}
+                      onClick={() => void setAttention(modeOpt.id)}
+                      className={cn("tool sm", chosenAttentionId === modeOpt.id && "on")}
                     >
-                      <Icon className="size-3.5" />
-                      {pill.label}
+                      {label}
                     </button>
                   );
                 })}
               </div>
-              {moveRefused && (
-                <p className="deck-note" role="note">
-                  {selectedModel?.model_id ?? "This checkpoint"} runs on the native core, which has no camera move:
-                  a move would fail the job after the queue wait, so the run asks for a still camera.{" "}
-                  {cameraMoveRefusal(cameraMotion)}
+              {attentionRefusal !== null && (
+                <p className="deck-note" role="note" data-deck-attention-refused={chosenAttentionId}>
+                  {attentionRefusal}
                 </p>
               )}
-            </section>
-          )}
+            </div>
+
+            {/* Saved setups (Z-166): name what is set up here, and put it back in one click */}
+            <PresetManager current={presetConfig} onApply={onApplyPreset} />
+          </Fold>
         </div>
 
         <div className="deck-foot">
           {hint && <span className="plan-hint">{hint}</span>}
+          {/* While a shot renders: the step it is on and the time left, here beside the button that stops it (owner msg-60/61) */}
+          {runningItem && (
+            <RunLine itemId={runningItem.id} step={runningItem.step ?? 0} totalSteps={runningItem.totalSteps ?? 0} />
+          )}
           {runningItem ? (
             /* the primary action of a running render: stop it, without unloading the model */
             <button

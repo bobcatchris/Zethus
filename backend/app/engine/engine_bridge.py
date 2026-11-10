@@ -873,6 +873,14 @@ def _family_presets(family: str) -> list[str]:
     return studio_presets.presets_for(family)
 
 
+def _family_fast_steps(family: str) -> int | None:
+    """The step count Fast applies where a request carries none (``studio_presets.FAMILY_PRESETS``), or None where the family has
+    no Fast recipe or the recipe leaves the count alone. The Studio's Steps row prints it, so a Fast run reads the number it uses."""
+    from . import studio_presets
+    steps = (studio_presets.FAMILY_PRESETS.get(family) or {}).get("fast", {}).get("steps")
+    return int(steps) if steps else None
+
+
 def family_catalog() -> list[dict]:
     return [{"family": key, "label": spec["label"], "kind": spec["kind"],
              "fps": spec["fps"], "steps": spec["steps"], "files": spec["files"],
@@ -882,6 +890,8 @@ def family_catalog() -> list[dict]:
              # does not have stays absent; attention always answers (the family auto or
              # the platform's). Torch-free: the gateway serves this directly.
              "presets": _family_presets(key),
+             # the count Fast applies where the request has none, beside the list of modes it belongs to (absent recipe: null)
+             "fast_steps": _family_fast_steps(key),
              "defaults": {"steps": spec["steps"],
                           **({"cfg": gen["guide_scale"]} if gen.get("guide_scale") is not None else {}),
                           **({"solver": gen["solver"]} if gen.get("solver") else {}),
@@ -4614,6 +4624,55 @@ def normalise_clip_duration(result, family: str | None, job: dict | None = None)
     return result
 
 
+def written_clip(out):
+    """The file a core's ``output_file`` names, found: as written when it is there, else (a core started with a relative output
+    directory) under the workspace, else by its name in the videos folder. A path that is nowhere comes back as written, so the
+    caller's message names what the core said."""
+    from pathlib import Path
+    path = Path(str(out))
+    if path.is_file():
+        return path
+    for guess in (config.WORKSPACE_ROOT / path, config.OUTPUTS_DIR / path.name):
+        if guess.is_file():
+            return guess
+    return path
+
+
+def convert_export(job: dict | None, result):
+    """M1-051: the export format of a native job, made here from the clip the core wrote.
+
+    The core writes H.264 (mp4) and is asked for nothing else (``ipc.export_format.core_format``). A request for a format the gateway
+    makes itself (ProRes) is answered from that file once the job is done, so the format no longer decides the route and a model with no
+    old-worker path (the 4-bit H3 families) can still export it. A result that already is in the wanted container is left alone: the H3
+    post-stage encodes the job's own format as it muxes. A conversion that fails ends the job by name and leaves the finished mp4 where it
+    is (its path is in the message): a clip is never handed back as another format than the one asked for."""
+    from pathlib import Path
+    from . import exporter
+    from .ipc import export_format
+    if not isinstance(result, dict) or not result:
+        return result
+    wanted = export_format.wanted(job)
+    out = result.get("output_file")
+    if wanted not in export_format.GATEWAY_FORMATS or not out:
+        return result
+    if Path(out).suffix.lower() == (".mov" if wanted == "prores" else ".mp4"):
+        return result
+    if not export_format.gateway_can_make(wanted):
+        raise RuntimeError(f"the clip is finished as {Path(out).name}, but this machine cannot make {wanted}: no ffmpeg was found")
+    started = time.perf_counter()
+    try:
+        info = exporter.transcode_clip(written_clip(out), wanted)
+    except BaseException as exc:
+        raise RuntimeError(f"the clip is finished as {out}, but making {wanted} from it failed: {exc}") from exc
+    done = Path(info["file"])
+    result.update({"output_file": info["file"], "file_size_bytes": info["bytes"], "codec": wanted,
+                   "video_url": f"/outputs/{done.parent.name}/{done.name}" if done.parent.name else f"/outputs/{done.name}",
+                   # the receipt says where the format came from: the engine wrote H.264 and this gateway made the other one from it
+                   "export_conversion": {"from": "h264", "to": wanted, "by": "gateway", "encode_s": info["encode_s"],
+                                         "wall_s": round(time.perf_counter() - started, 3)}})
+    return result
+
+
 def hybrid_component_routes(result, components, *, kept=()) -> dict:
     """The receipt's ``component_routes`` after a hybrid job: the core's own words, with every
     hybrid component on the worker's ``python_compatibility`` route, except a component the
@@ -4939,6 +4998,7 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
         out = Path(result["output_file"])
         # same URL shape the legacy path serves (/outputs/videos/<name>); the core writes under outputs/videos
         result["video_url"] = f"/outputs/{out.parent.name}/{out.name}" if out.parent.name else f"/outputs/{out.name}"
+    result = convert_export(job, result)     # M1-051: a format other than the core's H.264, made from the clip it wrote
     if result:
         # the attention that actually ran, on the terminal payload (Agent-UI 19:25):
         # job_started carries attention_resolved only while the session lives, so a

@@ -6,6 +6,7 @@ It stands in for the gateway on port 31100 (where the Vite dev server proxies):
                            "no pipeline yet" flags are exactly what the UI will see in production, plus
                            one synthetic image checkpoint (demo_image_ready, Prompt+ and RGBA "ready")
                            so the enabled paths can be tried (--no-demo hides it)
+* GET  /api/v1/families    the gateway's own family census (steps, guidance, solver, modes), over the same catalogue
 * POST /api/v1/generate    validated with the gateway's own GenerateRequest and its 501 refusal for
                            checkpoints without a pipeline; answers {"job_id", "status": "queued"}.
                            A repaint (mask_png + base_image_url) goes through the gateway's own check_inpaint
@@ -23,6 +24,13 @@ It stands in for the gateway on port 31100 (where the Vite dev server proxies):
 * POST /api/v1/upscale     the gateway's own request planning (mode, scale, input checks); fast4x is answered
                            with step_progress (tiles of a still, frames of a clip) and a Lanczos-resized PNG
                            or mp4 at the asked size (the real size limits apply)
+* GET  /api/v1/system/health  the gateway's health shape without a worker; with --card NAME it names an NVIDIA card of that
+                           name and answers the top bar's `?card=1` read with a STAND-IN reading (the numbers below, no driver is
+                           asked), so the "5070 Ti - 13.8 GB free" label can be seen on a page with no GPU
+* --core                   (with --card) answers as a gateway with a core connected on the CUDA card: each family's route is the route
+                           table's decision for that card, read against the capabilities the committed qualification files declare
+                           (native / hybrid / legacy badges, what a route takes), so the page can be looked at in the state a
+                           5070 Ti Studio shows
 * POST /api/v1/cancel      the studio's Stop: 404 for an unknown job id (as the gateway answers), otherwise the
                            running job stops at its next step and reports job_cancelled
 * GET  /outputs/stub/...   the fabricated result: a PNG at the requested WxH for image checkpoints
@@ -74,7 +82,33 @@ clients: set[WebSocket] = set()
 recorded: list[dict] = []
 active: dict = {"job": None, "cancel": None}
 settings = {"step_s": 0.3, "demo": True, "latents": True, "load_s": 0.0, "passes": 2, "phases": True,
-            "prompt_plus_fails": False}
+            "prompt_plus_fails": False, "card": None}
+
+# The stand-in card reading of --card: a 16 GB card with the desktop's share in use, as the gateway's `card` block words it
+# (`card_memory.describe`). Not a measurement; it exists so the top bar's label can be looked at without a GPU.
+STUB_CARD_TOTAL_MB, STUB_CARD_USED_MB, STUB_CARD_HEADROOM_MB = 16303, 2216, 512
+
+
+def connect_stub_core(device: str) -> int:
+    """--core: answer the catalogue as a gateway whose worker names `device` and whose core is connected on the CUDA card. The capability map
+    is what the committed qualification files declare for the CUDA cell (`model.<family>` for a family, the stage's own name for a stage),
+    the map a real core's handshake carries; the route of each family is then the route table's own decision (`engine_bridge._route_summary`).
+    Returns how many capabilities were declared."""
+    import time
+    from app.engine.ipc import routing
+    caps: dict[str, str] = {}
+    for path in sorted((ROOT / "native" / "qualification").rglob("*.json")):
+        try:
+            item = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        family, state = item.get("family"), item.get("state")
+        if item.get("backend") != "cuda" or not family or not state:
+            continue
+        caps[family if "." in family else f"model.{family}"] = state
+    routing._core_caps_cache = {"at": time.monotonic() + 10 ** 9, "capabilities": caps}      # a core that never goes away
+    gateway.state.hub.state["worker"] = {"gpu": device, "device": device, "backend": "cuda", "vendor": "NVIDIA", "hip": False}
+    return len(caps)
 
 # The unit counts the real engine reports around the denoising steps: the text encoder streams in as
 # 24 layers, the VAE decodes the clip in 9 tiles. Both count from 1 and must not move the develop curve.
@@ -227,6 +261,19 @@ def fabricate(job_id: str, kind: str | None, req) -> dict:
             "width": width, "height": height}
 
 
+def recipe_steps(req) -> int:
+    """The step count a request that names none runs with, as the engine reports it: the family's own count from the gateway's census
+    (`family_catalog`), or the Fast recipe's when the request asks for Fast. 8 for a checkpoint the census does not know."""
+    from app.engine import engine_bridge
+    entry = next((m for m in catalogue() if m.get("model_id") == req.model_id), None)
+    row = next((r for r in engine_bridge.family_catalog() if r["family"] == (entry or {}).get("engine_family")), None)
+    if row is None:
+        return 8
+    if (getattr(req, "preset", None) or "") == "fast" and row.get("fast_steps"):
+        return int(row["fast_steps"])
+    return int(row.get("steps") or 8)
+
+
 async def emit_progress(job_id: str, step: int, total: int, status: str, phase: str, pass_no: int,
                         step_s: float) -> None:
     """One step_progress event, shaped like the engine bridge's (status names what the counter counts)."""
@@ -263,7 +310,7 @@ async def run_job(job_id: str, req, kind: str | None) -> None:
                 await asyncio.sleep(LOAD_LAYER_S)
                 check_cancel()
                 await emit_progress(job_id, layer, LOAD_LAYERS, "loading", "Text encoder layers", -1, LOAD_LAYER_S)
-        base_total = max(1, req.steps)
+        base_total = max(1, req.steps or recipe_steps(req))
         scene, rng, frame_idx = preview_scene(*parse_resolution(req.resolution)), np.random.default_rng(7), 0
         for pass_no in range(settings["passes"]):
             # A second pass (two-stage models) refines the same picture and counts its own steps from 1.
@@ -312,16 +359,25 @@ async def cancel(req: gateway.CancelRequest):
     return {"status": "cancelled", "job_id": active["job"], "latency_ms": 1.0, "flag_set_ms": 1.0}
 
 
+@app.get("/api/v1/families")
+async def list_families():
+    """The gateway's own census of families (each one's steps, guidance, solver, modes), answered by the gateway's function over the stub's
+    catalogue: the page reads a family's own recipe from it (the Steps row, the Mode row, what a control may offer)."""
+    return await gateway.list_families()
+
+
 @app.get("/api/v1/models")
 async def list_models():
     return {"models": catalogue(), "ckpts_dir": str(config.CKPTS_DIR)}
 
 
 @app.get("/api/v1/system/health")
-async def system_health():
+async def system_health(card: bool = False):
     """The same shape as the gateway's health, without a worker: the studio polls this every few seconds
-    and previously logged a 404 each time, which drowned the console on stub runs."""
-    return {
+    and previously logged a 404 each time, which drowned the console on stub runs. `?card=1` is the top bar's read of the
+    card; it is answered only when the stub was started with --card, and then with a stand-in reading."""
+    named = settings["card"]
+    health = {
         "status": "ok",
         "backend_uptime_s": round(0.0, 1),
         "gpu": "stub",
@@ -331,10 +387,13 @@ async def system_health():
         "hardware_lock": "free",
         "worker_pid": None,
         "active_job_id": active["job"],
-        "hardware": {"vendor": "AMD", "backend": "rocm", "device": "AMD Radeon RX 7900 XTX",
-                     "total_vram_mb": config.VRAM_DEDICATED_CAP_MB,
-                     "vram_cap_mb": config.VRAM_DEDICATED_CAP_MB,
-                     "attention_modes": ["auto", "veda", "flash", "sage", "sdpa"]},
+        "hardware": ({"vendor": "NVIDIA", "backend": "cuda", "device": named,
+                      "total_vram_mb": STUB_CARD_TOTAL_MB, "vram_cap_mb": STUB_CARD_TOTAL_MB,
+                      "attention_modes": ["auto", "veda", "flash", "sage", "sdpa"]} if named else
+                     {"vendor": "AMD", "backend": "rocm", "device": "AMD Radeon RX 7900 XTX",
+                      "total_vram_mb": config.VRAM_DEDICATED_CAP_MB,
+                      "vram_cap_mb": config.VRAM_DEDICATED_CAP_MB,
+                      "attention_modes": ["auto", "veda", "flash", "sage", "sdpa"]}),
         "limits": {"vram_dedicated_cap_mb": config.VRAM_DEDICATED_CAP_MB,
                    "vram_shared_limit_mb": config.VRAM_SHARED_LIMIT_MB,
                    "vram_shared_floor_mb": config.VRAM_SHARED_FLOOR_MB,
@@ -346,6 +405,12 @@ async def system_health():
                    "attention_modes": list(config.ATTENTION_MODES),
                    "cancel_latency_budget_ms": config.CANCEL_LATENCY_BUDGET_MS},
     }
+    if card and named:
+        free = STUB_CARD_TOTAL_MB - STUB_CARD_USED_MB
+        health["card"] = {"source": "stub (stand-in, no driver asked)", "total_mb": STUB_CARD_TOTAL_MB, "used_mb": STUB_CARD_USED_MB,
+                          "free_mb": free, "engine_mb": 0, "worker_mb": None, "reclaimable_mb": 0, "others_mb": STUB_CARD_USED_MB,
+                          "headroom_mb": STUB_CARD_HEADROOM_MB, "budget_mb": free - STUB_CARD_HEADROOM_MB}
+    return health
 
 
 STUB_MARKER = "/outputs/stub/"
@@ -521,6 +586,11 @@ def main() -> None:
                         help="report denoising steps only (no loading layers, no VAE tiles)")
     parser.add_argument("--prompt-plus-fails", action="store_true",
                         help="Prompt+ cannot run: the job renders with the original prompt and reports why")
+    parser.add_argument("--core", action="store_true",
+                        help="route as a gateway with a core connected on the CUDA card (needs --card for the card's name)")
+    parser.add_argument("--card", default=None, metavar="NAME",
+                        help='name an NVIDIA card (for example "NVIDIA GeForce RTX 5070 Ti") and answer the top bar\'s ?card=1 read '
+                             "with a stand-in reading, so the free-memory label can be looked at without a GPU")
     args = parser.parse_args()
     settings["step_s"] = args.step_ms / 1000.0
     settings["demo"] = not args.no_demo
@@ -529,6 +599,11 @@ def main() -> None:
     settings["passes"] = max(1, args.passes)
     settings["phases"] = not args.no_phases
     settings["prompt_plus_fails"] = args.prompt_plus_fails
+    settings["card"] = args.card
+    if args.core:
+        if not args.card:
+            parser.error("--core needs --card NAME: the routes are read for that card")
+        print(f"core connected on {args.card}: {connect_stub_core(args.card)} capabilities declared", flush=True)
     print(f"UI stub gateway on http://127.0.0.1:{args.port}  (no GPU, no worker, no torch)", flush=True)
     uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
 

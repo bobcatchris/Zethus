@@ -189,6 +189,36 @@ def mux_audio(video_path: Path, wav_path: Path, out_path: Path) -> Path:
     return out_path
 
 
+def transcode_clip(src: Path, codec: str = "prores") -> dict:
+    """Make another export format from a finished clip (card M1-051): the native core writes H.264 (mp4) only, so a request for ProRes is
+    answered here, from that file, whatever model made it.
+
+    The video is re-encoded as ProRes 422 Standard (``prores_ks`` profile 2, 10-bit 4:2:2) into a .mov beside the source; the audio
+    stream, if the clip has one, is copied as it is (AAC) and the container's tags are kept. The clip is the H.264 clip's pictures, so
+    the ProRes file carries the H.264 encode's own loss: it is a different container and an editing-friendly codec, not a better picture.
+
+    On success the source mp4 is removed (a ProRes job leaves one file, as the old worker's did); on failure nothing is left half written
+    and the source stays where it was. Returns ``{"file", "bytes", "codec", "source", "encode_s"}``."""
+    if codec != "prores":
+        raise ValueError(f"the gateway makes ProRes from a clip, not {codec!r}")
+    src = Path(src)
+    if not src.is_file():
+        raise FileNotFoundError(f"the clip to convert is not there: {src}")
+    dst = src.with_suffix(".mov")
+    args = [find_ffmpeg(), "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i", str(src),
+            "-map", "0:v:0", "-map", "0:a?", "-map_metadata", "0",
+            "-c:v", "prores_ks", "-profile:v", "2", "-pix_fmt", "yuv422p10le", "-c:a", "copy", str(dst)]
+    started = time.perf_counter()
+    proc = subprocess.run(args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    if proc.returncode != 0:
+        dst.unlink(missing_ok=True)
+        raise RuntimeError(f"ffmpeg exited {proc.returncode} while making ProRes from {src.name}: "
+                           f"{proc.stderr.decode('utf-8', 'replace').strip()[:500]}")
+    encode_s = round(time.perf_counter() - started, 3)
+    src.unlink(missing_ok=True)
+    return {"file": str(dst), "bytes": dst.stat().st_size, "codec": codec, "source": str(src), "encode_s": encode_s}
+
+
 def probe_video(path: Path) -> dict:
     """``{"width", "height", "fps"}`` of an existing video file (fps is None when the container does not say)."""
     import re

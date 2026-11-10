@@ -135,9 +135,19 @@ check(
   patch.status === "error" && patch.failureKind === "core_disconnect" && patch.failure === Z100_ERROR,
   show(patch)
 );
+// Z-353 (2026-11-02) changed this rule: an ordinary failure keeps the engine's own sentence, tagged `engine_failure`, and the face prints it as the
+// detail line. It never marks the shot as a disconnect (no banner), and a `job_failed` with no words keeps the face it had.
 patch = m.failurePatchOf({ error: "CUDA out of memory. Tried to allocate 2.00 GiB" });
 check(
-  "every other failure is left exactly as it was (no kind, no message override)",
+  "every other failure keeps the engine's own sentence, tagged engine_failure, and is not a disconnect (Z-353)",
+  patch.status === "error" &&
+    patch.failureKind === "engine_failure" &&
+    patch.failure === "CUDA out of memory. Tried to allocate 2.00 GiB",
+  show(patch)
+);
+patch = m.failurePatchOf({});
+check(
+  "a failure that carries no words has no kind and no message (the face keeps what it had)",
   patch.status === "error" && patch.failureKind === undefined && patch.failure === undefined,
   show(patch)
 );

@@ -185,7 +185,9 @@ class CoreSource:
         pipeline = need(function_body(engine, "has_native_pipeline"), "has_native_pipeline (ipc_engine.cpp)")
         h3 = need(function_body(engine, "is_h3_family"), "is_h3_family (ipc_engine.cpp)")
         fast = need(function_body(engine, "is_fasth3_family"), "is_fasth3_family (ipc_engine.cpp)")
-        self.h3_families = set(literals(h3 or "")) | set(literals(fast or ""))
+        # the curve families (Eros and the two W4A8 exports) are named in their own function since the H3 table moved there
+        curve = need(function_body(engine, "is_curve_family"), "is_curve_family (ipc_engine.cpp)")
+        self.h3_families = set(literals(h3 or "")) | set(literals(fast or "")) | set(literals(curve or ""))
         self.pipeline_families = set(literals(pipeline or "")) | self.h3_families
         self.h3_body = need(function_body(engine, "validate_h3_job"), "validate_h3_job (ipc_engine.cpp)") or ""
         self.two_stage_body = need(function_body(engine, "validate_two_stage_job"), "validate_two_stage_job (ipc_engine.cpp)") or ""
@@ -729,9 +731,15 @@ def main() -> int:
             offer = {(o["family"], o["scope"]): o["ids"] for o in ui["offers"]}
             here = offer[("ltx25_distilled", "family")]
             say(f"the drawer's \"This model\" scope for ltx25_distilled offers {len(here)} of {len(adapters)} adapters")
+            # lib/lora.ts: a file directly in `loras/` has no folder, so it is "unknown" and is never filtered out; only a file in a
+            # folder that is made for ANOTHER family is kept away from this one.
+            def fits_here(rel: str) -> bool:
+                parts = [part for part in rel.lower().split("/") if part]
+                return rel.lower().startswith("loras/ltx2/") or (len(parts) == 2 and parts[0] in ("loras", "lora"))
             check("U3 \"This model\" never offers an adapter from a folder made for another family",
-                  all(a["relative_path"].lower().startswith(("loras/ltx2/",)) for a in adapters if a["model_id"] in set(here)),
-                  "an adapter outside loras/ltx2 is offered for ltx25_distilled")
+                  all(fits_here(a["relative_path"]) for a in adapters if a["model_id"] in set(here)),
+                  "an adapter from another family's folder is offered for ltx25_distilled: "
+                  + ", ".join(a["relative_path"] for a in adapters if a["model_id"] in set(here) and not fits_here(a["relative_path"])))
 
     # ---------------------------------------------------------------------------------------------- L, R
     door = None

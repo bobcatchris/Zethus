@@ -1,12 +1,20 @@
-// The conditioning rack (owner msg-010, Z-051; H3 slots and presets Z-133). What the clip starts from and
-// what it should follow:
+// The images block (owner msg-010, Z-051; H3 slots and presets Z-133; one block at the top of the panel, owner msg-59/60).
+// What the clip starts from and what it should follow:
 //
-//   First frame  - image_start. Normally the composer's conditioning slot (a still on the stage, a dropped
-//                  photo); a dropzone here overrides it, and clearing puts the composer's still back.
-//   Last frame   - image_end. A dropzone of its own: first-to-last-frame video (Wan FLF2V, MiniMax H3 FL2VA).
-//   Control clip - a video the browser samples into stills (motion, pose, depth); sent as `guide_frames`
+//   First image  - image_start. Normally the composer's conditioning slot (a still on the stage, a dropped
+//                  photo); a dropzone here overrides it, and clearing the slot clears both. On a still checkpoint
+//                  it is the only slot: the picture the next image is drawn from (Z-168).
+//   Last image   - image_end. A dropzone of its own: first-to-last-frame video (Wan FLF2V, MiniMax H3 FL2VA).
+//   Control      - a video the browser samples into stills (motion, pose, depth); sent as `guide_frames`
 //                  A dropped photo is already one still (Z-170): it goes as a single control frame, unsampled.
-//   Guide mode   - No control / Control image / Control with masked denoising (the wire's video_prompt_type)
+//   Control mode - No control / Control image / Control with masked denoising (the wire's video_prompt_type);
+//                  a row that appears once something is in the control slot, and lists what the model can do.
+//
+// A slot the selected checkpoint cannot use is not drawn (owner msg-59: "remove ... if it is unsupported"; msg-60 kept
+// the list of what the native engine cannot do yet on the board as parked cards), except while it still holds a
+// picture, so a picture left over from another model can be cleared. The notes that used to sit under the slots are
+// behind the "?" in the label; the one that matters before a run - a picture that moves the job to the old worker -
+// keeps a line of its own.
 //
 // The rack used to pin the H3 shape and length here too (Z-133). It does not any more (Z-163): those are the
 // inspector's own Format and Length rows, and a second copy of a control is a second thing that can disagree
@@ -19,11 +27,12 @@
 // silently ignore is refused here rather than looking accepted and doing nothing.
 import { useRef, type DragEvent as ReactDragEvent } from "react";
 import { ArrowLeftRight, Film, Flag, ImagePlus, Trash2, X } from "lucide-react";
+import { Dropdown } from "@/components/common/Dropdown";
+import { HelpTip } from "@/components/common/HelpTip";
 import {
   GUIDE_MODES,
   clampSampleCount,
   isStillImage,
-  rackSummary,
   sampleCountFor,
   sampleVideoFrames,
   type GuideMode,
@@ -65,6 +74,10 @@ export interface ConditioningRackProps {
    *  first or last frame on the two-stage one; the gateway moves a job with a frame to the Python worker (Z-411),
    *  so the frame slots stay on unless the route is forced native (Z-275). */
   route?: ModelRoute | null;
+  /** A still-image checkpoint: one slot, the picture the next image is drawn from (optional). */
+  imageMode?: boolean;
+  /** Called when the first image is cleared, so the deck can forget the stage's still that was filling it. */
+  onClearFirst?: (() => void) | null;
 }
 
 /** Read one dropped or picked picture into a data URL. */
@@ -77,7 +90,16 @@ function readPicture(file: File | undefined, done: (url: string) => void): void 
   reader.readAsDataURL(file);
 }
 
-export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = null, route = null }: ConditioningRackProps) {
+export function ConditioningRack({
+  family,
+  frames,
+  fps,
+  clip,
+  firstFrameUrl = null,
+  route = null,
+  imageMode = false,
+  onClearFirst = null,
+}: ConditioningRackProps) {
   const startUrl = useRackStore((s) => s.startUrl);
   const endUrl = useRackStore((s) => s.endUrl);
   const guideFrames = useRackStore((s) => s.guideFrames);
@@ -114,11 +136,13 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
   const startToWorker = routeMovesImagesToWorker(route, family, "start");
   const endToWorker = routeMovesImagesToWorker(route, family, "end");
   const takesFrames = takesEnd && !imagesRefused;
+  // A still checkpoint draws its next picture from one reference photo (Z-168): the first slot, and the only one.
+  const takesStart = imageMode || takesFrames;
   // what the pickers add to their tooltip when a frame moves the job off the core
   const workerTail = " - the job then runs on the Python worker";
   const startTail = startToWorker ? workerTail : firstFrameOnCore ? " - the C++ engine holds the clip's first frame at it" : "";
   const endTail = endToWorker ? workerTail : lastFrameOnCore ? " - the C++ engine guides the clip with it" : "";
-  // The family says which pipeline reads a guide; the route says whether the job can carry one. `h3_fl2va` and
+  // The family list says which pipeline reads a guide; the route says whether the job can carry one. `h3_fl2va` and
   // `ltx25_distilled` are both on the family list and both run on the core, which refuses guide frames outright
   // (routeLimits.ts, ipc_engine.cpp:479/:538) - so a control clip there is a job that fails after the queue wait.
   const guidesRefused = routeRefusesGuides(route);
@@ -131,7 +155,17 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
   const effectiveStart = startUrl ?? firstFrameUrl;
   const startOverridden = startUrl !== null;
   // the one note under the slots about where a clip with the pictures in them runs (null: nothing to say)
-  const frameNote = takesEnd ? rackFrameNote(route, family, { start: effectiveStart !== null, end: endUrl !== null }) : null;
+  const frameNote = takesEnd && !imageMode ? rackFrameNote(route, family, { start: effectiveStart !== null, end: endUrl !== null }) : null;
+
+  // Which slots are drawn: the ones this checkpoint can use, and any that still holds a picture.
+  const showStart = takesStart || effectiveStart !== null;
+  const showEnd = !imageMode && (takesFrames || endUrl !== null);
+  const showControl = !imageMode && (takesGuide || guideFrames.length > 0);
+  const columns = [showStart, showEnd, showControl].filter(Boolean).length;
+  const added = (effectiveStart !== null ? 1 : 0) + (showEnd && endUrl !== null ? 1 : 0) + (guideFrames.length > 0 ? 1 : 0);
+  // three slots share a row: short names; fewer: room for the full ones
+  const startName = imageMode ? "Image" : columns === 3 ? "First" : "First image";
+  const endName = columns === 3 ? "Last" : "Last image";
 
   const readClip = async (file: File | undefined) => {
     // The button is disabled when the family cannot take a guide, and a drop has to obey the same rule: the
@@ -166,9 +200,9 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
     event.preventDefault();
     event.stopPropagation();
     const file = event.dataTransfer.files?.[0];
-    // Same permission the button beside it carries (its disabled prop reads takesFrames): a drop is not a way
-    // around it.
-    if (!file || !takesFrames || !isStillImage(file)) return;
+    // Same permission the button beside it carries (its disabled prop reads takesStart / takesFrames): a drop is
+    // not a way around it.
+    if (!file || !(slot === "start" ? takesStart : takesFrames) || !isStillImage(file)) return;
     readPicture(file, slot === "start" ? setStart : setEnd);
   };
 
@@ -180,245 +214,284 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
     void readClip(file);
   };
 
+  if (columns === 0) return null;
+
+  // The modes this checkpoint can do with what is in the control slot; the picked one is always named.
+  const modes = GUIDE_MODES.filter((mode) => mode.id === "" || (mode.id === "VG" ? takesMasked : takesGuide));
+  const modeLabel = GUIDE_MODES.find((mode) => mode.id === guideMode)?.label ?? "No control";
+
   return (
-    <section className="deck-sec" aria-label="Conditioning rack">
+    <section className="deck-sec" aria-label="Images">
       <div className="deck-label">
-        <span>Conditioning rack</span>
+        <span>{imageMode ? "Image" : "Images"}</span>
+        <HelpTip label="About the images">
+          {imagesRefused && takesEnd && (
+            <p className="deck-note" role="note" data-rack-images-refused>
+              This checkpoint's route is forced to the native core's two-stage route, which takes no first or last frame:
+              a frame here would fail the job after the queue wait, so both slots are off. {imagesRefusal(family)}
+            </p>
+          )}
+
+          {(family === "h3_fasth3_omni" || family === "h3_fasth3_omni_w4a8") && takesFrames && (
+            <p className="deck-note" role="note" data-rack-omni-frames>
+              FastH3 Omni learned from reference pictures. A first or last frame on it is handed to the C++ engine as a
+              staged picture, and neither has been judged for quality on this card yet: look at the clip before you
+              trust it.
+            </p>
+          )}
+
+          {frameNote !== null && frameNote.where === "worker" && (
+            <p className="deck-note" role="note" data-rack-images-worker>
+              {frameNote.text}
+            </p>
+          )}
+
+          {frameNote !== null && frameNote.where === "core" && (
+            <p className="deck-note" role="note" data-rack-frames-core>
+              {frameNote.text}
+            </p>
+          )}
+
+          {guidesRefused && familyTakesGuide && (
+            <p className="deck-note" role="note" data-rack-guides-refused>
+              This checkpoint runs on the native core, which has no guide frames: a control clip would fail the job
+              after the queue wait, so the slot is off. {GUIDES_REFUSAL}
+            </p>
+          )}
+
+          <p className="deck-note">
+            {imageMode
+              ? "The picture the next image is drawn from. Leave it empty to make a new image from the prompt. You can also drop a picture on the stage."
+              : h3
+                ? "H3 takes 17n + 5 frames and sides that are multiples of 16. The frame and the length are chosen in Format below; this block conditions that frame, and 45 is not a count on this grid."
+                : guideFrames.length === 1
+                  ? "A dropped photo is one control frame: nothing is sampled, and the run sends that single still under the Control image mode."
+                  : guideFrames.length > 1
+                    ? "The clip is sampled into stills in this browser; the engine follows them, it does not re-read the video."
+                    : "First image comes from the stage's still or a dropped photo. A control clip is sampled into stills here, frame by frame."}
+          </p>
+        </HelpTip>
         <span className="spacer" />
-        {takesFrames && (effectiveStart !== null || endUrl !== null) && (
+        {takesFrames && !imageMode && (effectiveStart !== null || endUrl !== null) && (
           <button
             type="button"
             className="tool sm rack-swap"
-            title="Swap the first and last frame"
-            aria-label="Swap the first and last frame"
+            title="Swap the first and last image"
+            aria-label="Swap the first and last image"
             onClick={swap}
           >
             <ArrowLeftRight className="size-3" aria-hidden="true" />
           </button>
         )}
-        <span className="deck-meta">{rackSummary(endUrl, guideFrames, guideMode, startOverridden ? startUrl : null)}</span>
+        <span className="deck-meta">{added > 0 ? `${added} added` : imageMode ? "optional" : "none added"}</span>
       </div>
 
-      <div className="rack">
-        {/* First frame (image_start) */}
-        <div
-          className={cn("rack-slot", effectiveStart && "filled", startOverridden && "override")}
-          onDragOver={(e) => e.preventDefault()}
-          onDrop={dropOn("start")}
-        >
-          <button
-            type="button"
-            className="rack-pick"
-            disabled={!takesFrames}
-            title={
-              takesFrames
-                ? (startOverridden
-                    ? "Drop a picture here to replace the first frame (image_start)"
-                    : firstFrameUrl
-                      ? "The first frame comes from the stage's conditioning still; drop a picture here to use another"
-                      : "Drop a picture here to set the clip's first frame (image_start)") + startTail
-                : imagesRefused
-                  ? "This checkpoint's route is forced to the native core's two-stage route, which takes no first or last frame: the job would be refused"
-                  : "This checkpoint cannot take a first frame"
-            }
-            onClick={() => startInput.current?.click()}
+      <div className={cn("rack", columns === 3 && "three", columns === 1 && "one")}>
+        {/* First image (image_start) */}
+        {showStart && (
+          <div
+            className={cn("rack-slot", effectiveStart && "filled", startOverridden && "override")}
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={dropOn("start")}
           >
-            {effectiveStart ? <img src={effectiveStart} alt="First frame" /> : <ImagePlus className="size-4" aria-hidden="true" />}
-            <span>{effectiveStart ? "First frame" : "Add first frame"}</span>
-          </button>
-          {startOverridden && (
             <button
               type="button"
-              className="rack-clear"
-              title={firstFrameUrl ? "Clear the drop (the stage's still becomes the first frame again)" : "Clear the first frame"}
-              aria-label="Clear the first frame"
-              onClick={() => clearEnd("start")}
+              className="rack-pick"
+              disabled={!takesStart}
+              title={
+                takesStart
+                  ? (startOverridden
+                      ? "Drop a picture here to replace the first image (image_start)"
+                      : firstFrameUrl
+                        ? "The first image comes from the stage's still; drop a picture here to use another"
+                        : imageMode
+                          ? "Drop a picture here to repaint it, or leave it empty for a new image"
+                          : "Drop a picture here to set the clip's first image (image_start)") + startTail
+                  : imagesRefused
+                    ? "This checkpoint's route is forced to the native core's two-stage route, which takes no first or last frame: the job would be refused"
+                    : "This checkpoint cannot take a first image"
+              }
+              onClick={() => startInput.current?.click()}
             >
-              <X className="size-3.5" />
+              {effectiveStart ? <img src={effectiveStart} alt="First image" /> : <ImagePlus className="size-4" aria-hidden="true" />}
+              <span>{effectiveStart ? startName : imageMode ? "Add an image to repaint" : columns === 3 ? "First" : "Add first image"}</span>
             </button>
-          )}
-          <input
-            ref={startInput}
-            type="file"
-            accept="image/png,image/jpeg,image/webp"
-            hidden
-            onChange={(e) => {
-              readPicture(e.target.files?.[0], setStart);
-              e.currentTarget.value = "";
-            }}
-          />
-        </div>
+            {effectiveStart !== null && (
+              <button
+                type="button"
+                className="rack-clear"
+                title="Clear the first image"
+                aria-label="Clear the first image"
+                onClick={() => {
+                  clearEnd("start");
+                  onClearFirst?.();
+                }}
+              >
+                <X className="size-3.5" />
+              </button>
+            )}
+            <input
+              ref={startInput}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              hidden
+              onChange={(e) => {
+                readPicture(e.target.files?.[0], setStart);
+                e.currentTarget.value = "";
+              }}
+            />
+          </div>
+        )}
 
-        {/* Last frame (image_end) */}
-        <div
-          className={cn("rack-slot", endUrl && "filled")}
-          onDragOver={(e) => e.preventDefault()}
-          onDrop={dropOn("end")}
-        >
-          <button
-            type="button"
-            className="rack-pick"
-            disabled={!takesFrames}
-            title={
-              takesFrames
-                ? "Drop a picture here to set the clip's last frame (first-to-last-frame video)" + endTail
-                : imagesRefused
-                  ? "This checkpoint's route is forced to the native core's two-stage route, which takes no first or last frame: the job would be refused"
-                  : "This checkpoint cannot take a last frame; pick a family that does (Wan 2.2, MiniMax H3, LTX, Sulphur)"
-            }
-            onClick={() => endInput.current?.click()}
+        {/* Last image (image_end) */}
+        {showEnd && (
+          <div
+            className={cn("rack-slot", endUrl && "filled")}
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={dropOn("end")}
           >
-            {endUrl ? <img src={endUrl} alt="Last frame" /> : <Flag className="size-4" aria-hidden="true" />}
-            <span>{endUrl ? "Last frame" : "Add last frame"}</span>
-          </button>
-          {endUrl && (
             <button
               type="button"
-              className="rack-clear"
-              title="Clear the last frame"
-              aria-label="Clear the last frame"
-              onClick={() => clearEnd("end")}
+              className="rack-pick"
+              disabled={!takesFrames}
+              title={
+                takesFrames
+                  ? "Drop a picture here to set the clip's last image (first-to-last-image video)" + endTail
+                  : imagesRefused
+                    ? "This checkpoint's route is forced to the native core's two-stage route, which takes no first or last frame: the job would be refused"
+                    : "This checkpoint cannot take a last image; pick a family that does (Wan 2.2, MiniMax H3, LTX, Sulphur)"
+              }
+              onClick={() => endInput.current?.click()}
             >
-              <X className="size-3.5" />
+              {endUrl ? <img src={endUrl} alt="Last image" /> : <Flag className="size-4" aria-hidden="true" />}
+              <span>{endUrl ? endName : columns === 3 ? "Last" : "Add last image"}</span>
             </button>
-          )}
-          <input
-            ref={endInput}
-            type="file"
-            accept="image/png,image/jpeg,image/webp"
-            hidden
-            onChange={(e) => {
-              readPicture(e.target.files?.[0], setEnd);
-              e.currentTarget.value = "";
-            }}
-          />
-        </div>
+            {endUrl && (
+              <button
+                type="button"
+                className="rack-clear"
+                title="Clear the last image"
+                aria-label="Clear the last image"
+                onClick={() => clearEnd("end")}
+              >
+                <X className="size-3.5" />
+              </button>
+            )}
+            <input
+              ref={endInput}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              hidden
+              onChange={(e) => {
+                readPicture(e.target.files?.[0], setEnd);
+                e.currentTarget.value = "";
+              }}
+            />
+          </div>
+        )}
 
         {/* Control clip or image */}
-        <div
-          className={cn("rack-slot wide", guideFrames.length > 0 && "filled")}
-          onDragOver={(e) => e.preventDefault()}
-          onDrop={dropControl}
-        >
-          <button
-            type="button"
-            className="rack-pick"
-            disabled={!takesGuide || sampling}
-            title={
-              takesGuide
-                ? "Drop a clip or photo to control motion, pose, or depth"
-                : "This checkpoint cannot take a control clip or image"
-            }
-            onClick={() => guideInput.current?.click()}
+        {showControl && (
+          <div
+            className={cn("rack-slot", guideFrames.length > 0 && "filled")}
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={dropControl}
           >
-            {guideFrames.length > 0 ? (
-              <>
-                <img src={guideFrames[0]} alt="" />
-                {guideFrames.length === 1 && <span className="rack-chip">IMG</span>}
-              </>
-            ) : (
-              <Film className="size-4" aria-hidden="true" />
+            <button
+              type="button"
+              className="rack-pick"
+              disabled={!takesGuide || sampling}
+              title={
+                takesGuide
+                  ? guideFrames.length > 0
+                    ? `${guideName || (guideFrames.length === 1 ? "Control image" : "Control clip")} - ${guideFrames.length} ${guideFrames.length === 1 ? "image" : "frames"}. Drop another to replace it`
+                    : "Drop a clip or photo to control motion, pose, or depth"
+                  : "This checkpoint cannot take a control clip or image"
+              }
+              onClick={() => guideInput.current?.click()}
+            >
+              {guideFrames.length > 0 ? (
+                <>
+                  <img src={guideFrames[0]} alt="" />
+                  {guideFrames.length === 1 && <span className="rack-chip">IMG</span>}
+                </>
+              ) : (
+                <Film className="size-4" aria-hidden="true" />
+              )}
+              <span>
+                {sampling
+                  ? "Sampling..."
+                  : guideFrames.length > 0
+                    ? guideName || (guideFrames.length === 1 ? "Control image" : "Control clip")
+                    : "Control"}
+              </span>
+            </button>
+            {guideFrames.length > 0 && (
+              <button
+                type="button"
+                className="rack-clear"
+                title="Clear the control image or clip"
+                aria-label="Clear the control image or clip"
+                onClick={() => {
+                  setGuide([], "");
+                  setGuideMode("");
+                }}
+              >
+                <Trash2 className="size-3.5" />
+              </button>
             )}
-            <span>
-              {sampling
-                ? "Sampling..."
-                : guideFrames.length === 1
-                  ? `${guideName || "Control image"} · 1 image`
-                  : guideFrames.length > 1
-                    ? `${guideName || "Control clip"} · ${guideFrames.length} frames`
-                    : "Add control image or clip"}
-            </span>
-          </button>
-          {guideFrames.length > 0 && (
-            <button
-              type="button"
-              className="rack-clear"
-              title="Clear the control image or clip"
-              aria-label="Clear the control image or clip"
-              onClick={() => {
-                setGuide([], "");
-                setGuideMode("");
+            <input
+              ref={guideInput}
+              type="file"
+              accept="video/mp4,video/webm,video/quicktime,image/png,image/jpeg,image/webp"
+              hidden
+              onChange={(e) => {
+                void readClip(e.target.files?.[0]);
+                e.currentTarget.value = "";
               }}
-            >
-              <Trash2 className="size-3.5" />
-            </button>
-          )}
-          <input
-            ref={guideInput}
-            type="file"
-            accept="video/mp4,video/webm,video/quicktime,image/png,image/jpeg,image/webp"
-            hidden
-            onChange={(e) => {
-              void readClip(e.target.files?.[0]);
-              e.currentTarget.value = "";
-            }}
-          />
-        </div>
+            />
+          </div>
+        )}
       </div>
 
-      <div className="chips" role="radiogroup" aria-label="Guide mode">
-        {GUIDE_MODES.map((mode) => {
-          const disabled = mode.id === "" ? false : mode.id === "VG" ? !takesMasked : !takesGuide;
-          return (
-            <button
-              key={mode.id || "none"}
-              type="button"
-              role="radio"
-              aria-checked={guideMode === mode.id}
-              disabled={disabled || (mode.id !== "" && guideFrames.length === 0)}
-              title={disabled ? `${mode.label} is not available for this checkpoint` : mode.hint}
-              onClick={() => setGuideMode(mode.id as GuideMode)}
-              className={cn("tool sm", guideMode === mode.id && "on")}
-            >
-              {mode.label}
-            </button>
-          );
-        })}
-      </div>
-
-      {imagesRefused && takesEnd && (
-        <p className="deck-note" role="note" data-rack-images-refused>
-          This checkpoint's route is forced to the native core's two-stage route, which takes no first or last frame:
-          a frame here would fail the job after the queue wait, so both slots are off. {imagesRefusal(family)}
-        </p>
-      )}
-
-      {(family === "h3_fasth3_omni" || family === "h3_fasth3_omni_w4a8") && takesFrames && (
-        <p className="deck-note" role="note" data-rack-omni-frames>
-          FastH3 Omni learned from reference pictures. A first or last frame on it is handed to the C++ engine as a
-          staged picture, and neither has been judged for quality on this card yet: look at the clip before you
-          trust it.
-        </p>
-      )}
-
+      {/* a picture that moves the job to the old worker keeps a line of its own: it is the one note that changes what a run costs */}
       {frameNote !== null && frameNote.where === "worker" && (
-        <p className="deck-note" role="note" data-rack-images-worker>
-          {frameNote.text}
+        <p className="deck-hint" role="status" data-rack-moved>
+          This picture moves the job to the old worker.
         </p>
       )}
 
-      {frameNote !== null && frameNote.where === "core" && (
-        <p className="deck-note" role="note" data-rack-frames-core>
-          {frameNote.text}
-        </p>
+      {guideFrames.length > 0 && (
+        <div className="deck-row ctl" role="group" aria-label="Guide mode">
+          <span className="deck-meta">Control mode</span>
+          <Dropdown label="Control mode" valueText={modeLabel}>
+            {(close) =>
+              modes.map((mode) => (
+                <button
+                  key={mode.id || "none"}
+                  type="button"
+                  role="option"
+                  aria-selected={guideMode === mode.id}
+                  title={mode.hint}
+                  className={cn("mi", guideMode === mode.id && "on")}
+                  onClick={() => {
+                    setGuideMode(mode.id as GuideMode);
+                    close();
+                  }}
+                >
+                  {mode.label}
+                </button>
+              ))
+            }
+          </Dropdown>
+          <HelpTip label="About the control mode">
+            <p className="deck-note">
+              Lists only what this model can do with a control clip: no control, or a control image.
+              {takesMasked ? " Control with masked denoising is offered because this is one of the H3 models that can use it." : ""}
+            </p>
+          </HelpTip>
+        </div>
       )}
-
-      {guidesRefused && familyTakesGuide && (
-        <p className="deck-note" role="note" data-rack-guides-refused>
-          This checkpoint runs on the native core, which has no guide frames: a control clip would fail the job
-          after the queue wait, so the slot is off. {GUIDES_REFUSAL}
-        </p>
-      )}
-
-      <p className="deck-note">
-        {h3
-          ? "H3 takes 17n + 5 frames and sides that are multiples of 16. The frame and the length are chosen in Format and Length above; this rack conditions that frame, and 45 is not a count on this grid."
-          : guideFrames.length === 1
-            ? "A dropped photo is one control frame: nothing is sampled, and the run sends that single still under the Control image mode."
-            : guideFrames.length > 1
-              ? "The clip is sampled into stills in this browser; the engine follows them, it does not re-read the video."
-              : "First frame comes from the conditioning slot or a dropped photo. A control clip is sampled into stills here, frame by frame."}
-      </p>
     </section>
   );
 }

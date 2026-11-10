@@ -61,6 +61,7 @@ const {
   routeHoldsLastFrame, FIRST_FRAME_TO_WORKER_NOTE, FIRST_FRAME_ON_CORE_BASE, LAST_FRAME_ON_CORE_BASE, LAST_FRAME_ON_CORE_NOTE,
   BOTH_FRAMES_ON_CORE_NOTE, rackFrameNote,
   STYLE_PRESETS, composeStyledNegative,
+  takesGuidance, takesNegativePrompt, stepsFixedByModel, stepsFixedReason,
 } = m;
 
 let failures = 0;
@@ -106,6 +107,40 @@ console.log("\n# the values a core route accepts");
 check("a core route fixes the guide at 1.0 and the denoise at 1.0", show(coreFixedSampling({ mode: "hybrid" })) === show({ cfg: 1, denoisingStrength: 1, negative: false }));
 check("a legacy route fixes nothing", coreFixedSampling({ mode: "legacy" }) === null && coreFixedSampling(null) === null);
 
+console.log("\n# which sampling controls a model uses (owner msg-59, msg-60, msg-61: a control it cannot use is not drawn)");
+check("a core route takes no guidance and no negative prompt, whatever the family's guide is",
+  takesGuidance({ mode: "hybrid" }, 3.5) === false && takesGuidance({ mode: "native" }, 4) === false &&
+  takesNegativePrompt({ mode: "hybrid" }, 3.5) === false && takesNegativePrompt({ mode: "native" }, 4) === false);
+check("a worker family whose own guide is above 1.0 takes both (Wan 2.2 3.5, Sulphur 4.0, Qwen Image Base 4.0)",
+  [3.5, 4, 1.5].every((cfg) => takesGuidance({ mode: "legacy" }, cfg) === true && takesNegativePrompt({ mode: "legacy" }, cfg) === true));
+check("a worker family that runs at 1.0 reads neither (the distilled and few-step recipes)",
+  takesGuidance({ mode: "legacy" }, 1) === false && takesNegativePrompt({ mode: "legacy" }, 1) === false);
+check("a catalogue that has not named the guidance makes no claim, so the control stays",
+  [null, undefined, 0, -1, Number.NaN].every((cfg) => takesGuidance({ mode: "legacy" }, cfg) === true) && takesGuidance(null, undefined) === true);
+check("the negative follows the guidance exactly (it is the unconditional half of guidance)",
+  [null, 0, 1, 1.5, 3.5].every((cfg) => takesNegativePrompt({ mode: "legacy" }, cfg) === takesGuidance({ mode: "legacy" }, cfg)));
+
+console.log("\n# which models fix the step count (owner msg-60, msg-61: the Steps row is locked there)");
+check("a distilled or turbo solver fixes it, for the model's own sake",
+  stepsFixedReason({ mode: "legacy" }, "qwen_image", "distilled_8_steps_ancestral") === "model" &&
+  stepsFixedReason({ mode: "legacy" }, "qwen_image", "qwen21_turbo") === "model" && stepsFixedReason({ mode: "legacy" }, "sulphur", "distilled_8_steps_ancestral") === "model");
+check("FastH3 Omni fixes it by name: its PDD heads were distilled for exactly 8 steps",
+  stepsFixedReason({ mode: "hybrid" }, "h3_fasth3_omni", null) === "model" && stepsFixedReason({ mode: "hybrid" }, "h3_fasth3_omni_w4a8", null) === "model");
+check("an LTX family on a core route fixes it for the model's sake (locked sigma schedules); the same family on the worker only by its own name",
+  stepsFixedReason({ mode: "native" }, "ltx25_distilled", null) === "model" && stepsFixedReason({ mode: "hybrid" }, "ltx25_uncensored", null) === "model" &&
+  stepsFixedReason({ mode: "legacy" }, "ltx25_uncensored", null) === null);
+check("every other model on a core route is locked for the engine's sake until a native run shows a count of the user's honoured (the promise made with msg-61)",
+  ["h3_fl2va", "h3_eros", "h3_ref2va", "h3_fl2va_w4a8"].every((family) => stepsFixedReason({ mode: "hybrid" }, family, null) === "engine") &&
+  stepsFixedReason({ mode: "native" }, "wan22", "unipc") === "engine");
+check("the old worker takes a count of its own: Wan 2.2 and the base H3 families routed there",
+  stepsFixedReason({ mode: "legacy" }, "wan22", "unipc") === null && ["h3_fl2va", "h3_eros", "h3_ref2va"].every((family) => stepsFixedReason({ mode: "legacy" }, family, null) === null));
+check("the boolean is the reason being present", ["model", "engine", null].every((reason) => {
+  const probes = { model: [{ mode: "legacy" }, "qwen_image", "qwen21_turbo"], engine: [{ mode: "hybrid" }, "h3_eros", null], null: [{ mode: "legacy" }, "wan22", "unipc"] };
+  const [route, family, solver] = probes[reason];
+  return stepsFixedByModel(route, family, solver) === (reason !== null);
+}));
+check("an unpublished route and an unknown family make no claim", stepsFixedByModel(null, null, null) === false && stepsFixedByModel(undefined, undefined, undefined) === false);
+
 console.log("\n# why the negative guard is the important one");
 // Every shipped style appends an avoidance clause, so a style alone makes the negative non-empty. Without the
 // guard, picking any style on an H3 checkpoint staged negative conditioning and the core failed the job.
@@ -119,16 +154,24 @@ console.log("\n# the deck sends what the route takes");
 const deck = fs.readFileSync(path.join(frontend, "src", "components", "inspector", "InspectorDeck.tsx"), "utf8");
 // Z-184 (3e8c246) wrapped the same decision in cfgForRequest(slider, pinned): the route's pin still wins when there is one,
 // and "no choice" travels as 0. The pin below follows the real expression; probe_control_image_ui.mjs section 8 executes it.
-check("the guide sent is the route's, not the slider's", /cfg: cfgInEffect/.test(deck) && /const cfgInEffect = cfgForRequest\(cfgScale, coreSampling \? coreSampling\.cfg : null\)/.test(deck));
+check("the guide sent is the route's, not the slider's", /cfg: cfgInEffect/.test(deck) && /const cfgInEffect = cfgForRequest\(guidanceUsed \? cfgScale : null, coreSampling \? coreSampling\.cfg : null\)/.test(deck));
 check("the denoise sent is the route's", /denoisingStrength: denoiseInEffect/.test(deck) && /const denoiseInEffect = coreSampling \? coreSampling\.denoisingStrength : denoisingStrength/.test(deck));
 const guarded = (deck.match(/negativePrompt: (?:negativeInEffect|runNegative)\(styledNegative\)/g) ?? []).length;
 check("every dispatch sends the guarded negative", guarded === 5, String(guarded));
 check("an animate run guards by the checkpoint it lands on, not the selected one",
   (deck.match(/negativePrompt: runNegative\(styledNegative\)/g) ?? []).length === 2 &&
-  /const runNegative = \(composed: string\) => \(runCoreSampling && !runCoreSampling\.negative \? "" : composed\)/.test(deck));
+  /const runNegative = \(composed: string\) => \(takesNegativePrompt\(runModel\?\.route \?\? null, runFamilyCfg\) \? composed : ""\)/.test(deck) &&
+  /const runGuidanceUsed = takesGuidance\(runModel\?\.route \?\? null, runFamilyCfg\)/.test(deck) &&
+  /cfg: cfgForRequest\(runGuidanceUsed \? cfgScale : null, runCoreSampling \? runCoreSampling\.cfg : null\)/.test(deck));
+check("the negative sent is the guarded one: a model that reads none is sent none",
+  /const negativeInEffect = \(composed: string\) => \(negativeUsed \? composed : ""\)/.test(deck) &&
+  /const negativeUsed = takesNegativePrompt\(selectedModel\?\.route \?\? null, familyRecipe\?\.cfg \?\? null\)/.test(deck));
 check("no dispatch still sends the raw negative", !/negativePrompt: styledNegative,/.test(deck));
 check("the sliders show and carry the in-effect values", /value=\{cfgInEffect\}/.test(deck) && /value=\{denoiseInEffect\}/.test(deck));
-check("the sliders are disabled on a core route", (deck.match(/disabled=\{coreSampling !== null\}/g) ?? []).length === 2);
+check("the sliders are not drawn where the model or the route fixes the value (owner msg-59: remove what is unsupported)",
+  /\{guidanceUsed && \(\s*<div className="adv-row">/.test(deck) && /\{coreSampling === null && \(\s*<div className="adv-row">/.test(deck) &&
+  !/disabled=\{coreSampling !== null\}/.test(deck));
+check("the negative box is a fold drawn only for a model that reads a negative prompt", /\{negativeUsed && \(\s*<Fold\s+title="Negative prompt"/.test(deck));
 check("the panel says why, in the core's words", /CFG_REFUSAL/.test(deck) && /DENOISE_REFUSAL/.test(deck) && /NEGATIVE_REFUSAL/.test(deck));
 
 console.log("\n# guide frames (Z-273)");
@@ -190,10 +233,12 @@ check("the spelling follows the family's adapters, as the core's ternary does",
   imagesRefusal(null) === IMAGES_REFUSAL);
 
 check("the rack gates both frame slots on the family AND the route", /const takesFrames = takesEnd && !imagesRefused/.test(rack));
-check("both pick buttons carry the gate", (rack.match(/disabled=\{!takesFrames\}/g) ?? []).length === 2,
-  String((rack.match(/disabled=\{!takesFrames\}/g) ?? []).length));
-check("a drop on a frame slot obeys the same gate", /if \(!file \|\| !takesFrames \|\| !isStillImage\(file\)\) return/.test(rack));
-check("the swap hides with the slots", /\{takesFrames && \(effectiveStart !== null \|\| endUrl !== null\) && \(/.test(rack));
+check("both pick buttons carry the gate", (rack.match(/disabled=\{!takesStart\}/g) ?? []).length === 1 && (rack.match(/disabled=\{!takesFrames\}/g) ?? []).length === 1,
+  `${(rack.match(/disabled=\{!takesStart\}/g) ?? []).length} / ${(rack.match(/disabled=\{!takesFrames\}/g) ?? []).length}`);
+check("a drop on a frame slot obeys the same gate as its button (the first slot's is takesStart: a still checkpoint's reference photo or a frame)",
+  /const takesStart = imageMode \|\| takesFrames;/.test(rack) &&
+  /if \(!file \|\| !\(slot === "start" \? takesStart : takesFrames\) \|\| !isStillImage\(file\)\) return/.test(rack));
+check("the swap hides with the slots", /\{takesFrames && !imageMode && \(effectiveStart !== null \|\| endUrl !== null\) && \(/.test(rack));
 check("the rack says why the slots are off, in the core's words", /data-rack-images-refused/.test(rack) && /imagesRefusal\(family\)/.test(rack));
 
 check("the run drops the end frame on a route that refuses images",
@@ -260,7 +305,7 @@ check("the rack's note says the job runs on the worker", IMAGES_TO_WORKER_NOTE.i
 check("the rack offers the slots on a route that moves the job, and takes the note under them from the one chooser, which counts only the pictures in the slots",
   /const imagesRefused = routeFailsOnImages\(route, family\);/.test(rack) &&
   /const startToWorker = routeMovesImagesToWorker\(route, family, "start"\);/.test(rack) && /const endToWorker = routeMovesImagesToWorker\(route, family, "end"\);/.test(rack) &&
-  /const frameNote = takesEnd \? rackFrameNote\(route, family, \{ start: effectiveStart !== null, end: endUrl !== null \}\) : null;/.test(rack) &&
+  /const frameNote = takesEnd && !imageMode \? rackFrameNote\(route, family, \{ start: effectiveStart !== null, end: endUrl !== null \}\) : null;/.test(rack) &&
   /\{frameNote !== null && frameNote\.where === "worker" && \(\n\s+<p className="deck-note" role="note" data-rack-images-worker>\n\s+\{frameNote\.text\}/.test(rack) &&
   !/routeMovesImagesToWorker\(route, family\)/.test(rack));
 check("both pickers say in their tooltip what happens to the job: the worker for a picture that moves it, or that the core holds or guides with it",

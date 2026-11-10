@@ -523,8 +523,8 @@ check("the deck wires the limit in: the envelope, the chips, the box and the thr
     && /clipChoice\(runClip, clipSeconds, runModel\?\.engine_family \?\? null, runLimitSeconds\)/.test(deckSrc)
     && /nativeLimit\.key === limitKey \? nativeLimitSeconds\(nativeLimit\.limit, clip\.fps\)/.test(deckSrc));
 check("no hardcoded 45-frame chip in the rack", !/["'`]45f["'`]/.test(rackSrc) && !/frames:\s*45\b/.test(rackSrc));
-check("the rack has a first-frame slot (image_start)", /setStart/.test(rackSrc) && /First frame/.test(rackSrc));
-check("the rack has a last-frame slot (image_end)", /setEnd/.test(rackSrc) && /Last frame/.test(rackSrc));
+check("the rack has a first-image slot (image_start)", /setStart/.test(rackSrc) && /First image/.test(rackSrc));
+check("the rack has a last-image slot (image_end)", /setEnd/.test(rackSrc) && /Last image/.test(rackSrc));
 check("both slots accept a dropped picture", (rackSrc.match(/onDrop=\{dropOn\(/g) ?? []).length === 2);
 check("the rack offers a swap control", /onClick=\{swap\}/.test(rackSrc));
 check("each end clears on its own", /clearEnd\("start"\)/.test(rackSrc) && /clearEnd\("end"\)/.test(rackSrc));
@@ -555,8 +555,8 @@ check(
   /if \(!file \|\| !takesGuide\) return;/.test(rackSrc)
 );
 check(
-  "no last/first frame on a family that refuses one, by drop as well as by picker",
-  /if \(!file \|\| !takesFrames \|\| !isStillImage\(file\)\) return;/.test(rackSrc)
+  "no last/first frame on a family that refuses one, by drop as well as by picker (the first slot's permission is takesStart, the last slot's takesFrames)",
+  /if \(!file \|\| !\(slot === "start" \? takesStart : takesFrames\) \|\| !isStillImage\(file\)\) return;/.test(rackSrc)
 );
 check("one still is marked with an IMG chip", /guideFrames\.length === 1 && <span className="rack-chip">IMG<\/span>/.test(rackSrc));
 

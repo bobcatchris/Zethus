@@ -27,6 +27,8 @@ import threading
 import time
 from dataclasses import dataclass, field
 
+from . import export_format
+
 MANIFEST_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "native_routes.json")
 
 # plan section 2.3: passing one state does not imply a later one; ordering is
@@ -257,7 +259,8 @@ def job_inputs(job: dict | None) -> dict | None:
         "cfg": number("cfg") if job.get("cfg") else None,
         "denoising_strength": number("denoising_strength"),
         "camera_motion": str(job.get("camera_motion") or ""),
-        "format": str(job.get("format") or "h264"),
+        # M1-051: a format the gateway makes itself from the core's H.264 clip is, to the route, the core's own format
+        "format": export_format.core_format(job),
     }
 
 

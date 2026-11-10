@@ -12,8 +12,8 @@ Verifies:
    workflow. The studio sources and the dev scripts do not know it exists, the gateway serves the studio
    only when asked, the wrapper never restarts a running engine (Rule 1) and its build stays on S:.
    Static scan, no cargo needed. Passes trivially when src-tauri/ is absent.
-6. Frontend behaviour probes (Z-300): the node probes that pin the Studio's failure behaviour
-   (probe_catalogue_degraded, probe_block_bytes_option, probe_h3_rack, probe_attention_telemetry_ui)
+6. Frontend behaviour probes (Z-300): the node probes named in NODE_PROBES (the Studio's failure behaviour,
+   the route policy the compact inspector reads, the length hint, the job clock, the LoRA drawer ...)
    run as a gate, so a probe cannot rot ungated the way probe_attention_telemetry_ui once did.
    Each probe is judged on its exit code under a timeout; node is required (stage 1 needs it too).
 7. Undefined-name gate (Z-306): probe_undefined_names.py runs ruff's E9,F63,F7,F82 class over the
@@ -38,7 +38,9 @@ Verifies:
 13. Hybrid pre-stage (Z-458): probe_hybrid_prestage.py checks hybrid pre-staging, memory eviction, and gateway routing;
     probe_route_effective.py (owner msg-54) checks that the catalogue's route badge names what the core takes by default;
     probe_live_budget.py (owner msg-55) checks that a run is judged by the memory the card has free (the card reader, the estimate against
-    it, the guard's line and the report) and that the Windows rule and the entries with no memory model are untouched.
+    it, the guard's line and the report) and that the Windows rule and the entries with no memory model are untouched;
+    probe_export_conversion.py (card M1-051) checks that a ProRes request is made by the gateway from the core's H.264 clip and no longer
+    decides the route (it makes a real clip with ffmpeg and converts it; it skips when the machine has no ffmpeg).
 14. Native suite (Z-454): native_suite.py runs when native/ diff is non-empty.
 15. Gateway failure and visibility pins (Z-463): probe_failure_modes.py and probe_enhance_stage_visibility.py pin gateway failure modes and stage visibility without mutants; self-test mutant turns red; probe_shared_accounting.py (Z-508) runs first.
 
@@ -399,6 +401,18 @@ NODE_PROBES = (
     # request says, and does a finished clip play and download. Written for Z-348 and ungated until
     # Z-353, which is the difference between a probe and a comment.
     "probe_clip_controls.mjs",
+    # Owner msg-59 to msg-61 (the compact inspector): which controls a route may show, when Steps is the model's and when the engine's,
+    # what camera move, the control clip, the LoRA drawer, the engine tag and the enhanced prompt read from the route.
+    "probe_route_limits.mjs",
+    "probe_camera_motion.mjs",
+    "probe_engine_provenance.mjs",
+    "probe_inpaint_choice.mjs",
+    "probe_lora_drawer.mjs",
+    "probe_user_presets.mjs",
+    "probe_enhance_wait.mjs",
+    # The two older failure checks that rotted ungated: Z-353 and the failure face moved on, these two did not (2026-11-09)
+    "probe_ui_disconnect_recovery.mjs",
+    "probe_reattach_and_hud.mjs",
 )
 NODE_PROBE_TIMEOUT_S = 240
 
@@ -639,9 +653,11 @@ def check_hybrid_prestage():
     families whose jobs run native, because the route table was written before the core took the text, the clip
     decode and the pictures. It pins that the badge is the mode a job gets, and that a job's own routing is untouched.
 
-    Owner msg-55 (2026-11-09): probe_live_budget.py joins it - a run is judged by the memory the card has free, not by an assumed cap."""
+    Owner msg-55 (2026-11-09): probe_live_budget.py joins it - a run is judged by the memory the card has free, not by an assumed cap.
+
+    Card M1-051 (2026-11-09): probe_export_conversion.py joins it - the export format is the gateway's job, made from the core's H.264 clip."""
     print("\n--- [13/15] Hybrid Pre-stage (Z-458) ---")
-    for name in ("probe_hybrid_prestage.py", "probe_route_effective.py", "probe_live_budget.py"):
+    for name in ("probe_hybrid_prestage.py", "probe_route_effective.py", "probe_live_budget.py", "probe_export_conversion.py"):
         probe = ROOT / "tools" / "ops" / name
         if not probe.is_file():
             log(f"{name}: probe file missing (a renamed probe is a failure, not a skip)", ok=False)

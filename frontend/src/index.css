@@ -960,65 +960,7 @@
     }
   }
 
-  /* ---------- inspector parts shared by the deck: the conditioning still, icon buttons, chips ---------- */
-  /* what the prompt works on */
-  .target {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 8px 8px 8px 10px;
-    border: 1px solid var(--border);
-    border-radius: 14px;
-    background: var(--surface);
-    min-width: 0;
-  }
-
-  .target .spacer {
-    flex: 1;
-  }
-
-  .target-icon {
-    width: 40px;
-    height: 40px;
-    border-radius: 11px;
-    overflow: hidden;
-    background: var(--surface);
-    display: grid;
-    place-items: center;
-    color: var(--text-2);
-    flex: none;
-  }
-
-  .target-icon img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-    display: block;
-  }
-
-  .target-text {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-  }
-
-  .target-text .what {
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--text);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .target-text .sub {
-    font-size: 12px;
-    color: var(--text-3);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
+  /* ---------- inspector parts shared by the deck: icon buttons, chips ---------- */
   .icon-btn {
     width: 34px;
     height: 34px;
@@ -1111,10 +1053,10 @@
 
   /* the Length box: type any length inside the family's envelope */
   .length-box {
-    display: flex;
+    display: inline-flex;
     align-items: center;
-    gap: 8px;
-    margin-top: 8px;
+    gap: 6px;
+    margin-left: 2px;
   }
 
   .length-box-label {
@@ -1123,9 +1065,13 @@
   }
 
   .length-box-input.field {
-    width: 64px;
+    width: 54px;
+    height: 28px;
     flex: none;
-    text-align: right;
+    padding: 0 8px;
+    border-radius: 9px;
+    font-size: 12.5px;
+    text-align: center;
     font-variant-numeric: tabular-nums;
   }
 
@@ -1145,44 +1091,6 @@
 
   .tool.prec[data-state="absent"] {
     border-style: dashed;
-  }
-
-  /* the style matrix (Z-032): chips wrap on a narrow deck; an active one reads as pressed */
-  .style-grid {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-
-  .style-chip.on {
-    border-color: var(--border-2);
-    box-shadow: inset 0 0 0 1px var(--border-2);
-  }
-
-  .style-chip.none {
-    border-style: dashed;
-  }
-
-  .style-chip.none:disabled {
-    opacity: 0.42;
-    cursor: default;
-  }
-
-  .style-count {
-    font-size: 11px;
-    color: var(--text-3);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .style-note {
-    margin: 0;
-    font-size: 11px;
-    line-height: 1.4;
-    color: var(--text-3);
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
   }
 
   .popover {
@@ -3104,10 +3012,10 @@
   .deck-body {
     flex: 1;
     min-height: 0;
-    padding: 16px 16px 22px;
+    padding: 12px 16px 14px;
     display: flex;
     flex-direction: column;
-    gap: 22px;
+    gap: 12px;
     overflow-y: auto;
     overscroll-behavior: contain;
     scrollbar-width: thin;
@@ -3121,7 +3029,7 @@
   }
 
   .deck-label {
-    min-height: 24px;
+    min-height: 20px;
     display: flex;
     align-items: center;
     gap: 8px;
@@ -3133,10 +3041,12 @@
   }
 
   .deck-label.sub {
-    margin-top: 4px;
+    margin-top: 2px;
   }
 
   .deck-label .tool {
+    height: 22px;
+    font-size: 11px;
     letter-spacing: 0;
     text-transform: none;
     font-weight: 400;
@@ -3213,6 +3123,269 @@
     font-size: 11.5px;
     line-height: 1.35;
     color: var(--text-3);
+  }
+
+  /* "?" help icon (HelpTip): the long text of a control sits behind it. The tip is `position: fixed`, placed from the
+     icon's rectangle, so the deck's scrolling column cannot clip it. */
+  .help-wrap {
+    display: inline-flex;
+    align-items: center;
+    flex: none;
+    letter-spacing: 0;
+    text-transform: none;
+  }
+
+  .help {
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    width: 15px;
+    height: 15px;
+    padding: 0;
+    border: 1px solid var(--border-2);
+    border-radius: 50%;
+    background: var(--bg);
+    color: var(--text-3);
+    font: inherit;
+    font-size: 9.5px;
+    font-weight: 650;
+    line-height: 1;
+    letter-spacing: 0;
+    text-transform: none;
+    cursor: help;
+  }
+
+  .help:hover,
+  .help:focus-visible,
+  .help[aria-expanded="true"] {
+    color: var(--text);
+    border-color: var(--text-3);
+    outline: none;
+  }
+
+  .help-tip {
+    position: fixed;
+    z-index: 90;
+    width: 262px;
+    max-width: calc(100vw - 16px);
+    padding: 9px 11px;
+    border-radius: 10px;
+    background: var(--invert-bg);
+    color: var(--invert-text);
+    font-size: 11.5px;
+    font-weight: 400;
+    line-height: 1.45;
+    letter-spacing: 0;
+    text-align: left;
+    text-transform: none;
+    white-space: normal;
+    box-shadow: var(--shadow);
+    pointer-events: none;
+  }
+
+  .help-tip p {
+    margin: 0;
+  }
+
+  .help-tip p + p {
+    margin-top: 6px;
+  }
+
+  /* a dropdown (Dropdown): a button that opens a short list under it */
+  .sel-wrap {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+  }
+
+  .select {
+    width: 100%;
+    height: 30px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 0 10px;
+    border: 1px solid var(--border-2);
+    border-radius: 10px;
+    background: var(--bg);
+    color: var(--text);
+    font: inherit;
+    font-size: 12.5px;
+    letter-spacing: 0;
+    text-transform: none;
+    cursor: pointer;
+    transition: border-color 0.15s;
+  }
+
+  .select:hover:not(:disabled),
+  .select[aria-expanded="true"] {
+    border-color: var(--text-3);
+  }
+
+  .select:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+
+  .select .sel-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .select .sel-text.none {
+    color: var(--text-2);
+  }
+
+  .select svg {
+    flex: none;
+    color: var(--text-3);
+  }
+
+  .menu {
+    position: fixed;
+    z-index: 90;
+    overflow-y: auto;
+    padding: 6px;
+    border: 1px solid var(--border-2);
+    border-radius: 12px;
+    background: var(--bg);
+    box-shadow: var(--shadow);
+    letter-spacing: 0;
+    text-transform: none;
+  }
+
+  .mi {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    width: 100%;
+    height: 30px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: 8px;
+    background: none;
+    color: var(--text);
+    font: inherit;
+    font-size: 12.5px;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .mi:hover:not(:disabled),
+  .mi:focus-visible {
+    background: var(--surface);
+    outline: none;
+  }
+
+  .mi:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+
+  .mi .cb {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 15px;
+    height: 15px;
+    border: 1px solid var(--border-2);
+    border-radius: 4px;
+    color: var(--invert-text);
+  }
+
+  .mi.on .cb {
+    background: var(--invert-bg);
+    border-color: var(--invert-bg);
+  }
+
+  .mi-sub {
+    margin-left: auto;
+    color: var(--text-3);
+    font-size: 11px;
+  }
+
+  .mi-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-top: 4px;
+    padding: 6px 8px 2px;
+    border-top: 1px solid var(--border);
+    font-size: 11.5px;
+    color: var(--text-3);
+  }
+
+  /* a fold (Fold): a one-line row that opens its content in place - Negative prompt, More settings */
+  .acc-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 30px;
+    padding: 0 4px;
+    border-top: 1px solid var(--border);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text-3);
+  }
+
+  .acc {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    height: 30px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    letter-spacing: inherit;
+    text-transform: inherit;
+    cursor: pointer;
+  }
+
+  .acc:hover,
+  .acc[aria-expanded="true"] {
+    color: var(--text);
+  }
+
+  .acc-row .spacer {
+    flex: 1;
+  }
+
+  .acc-row .deck-meta {
+    max-width: 190px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .fold-body {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 4px 2px 2px;
+  }
+
+  /* a closed fold keeps its content in the page (hidden), and the display above would otherwise win over the hidden attribute */
+  .fold-body[hidden] {
+    display: none;
+  }
+
+  /* a labelled row: the label on the left, a control on the right (Style, Camera) */
+  .deck-row.pair {
+    gap: 12px;
+  }
+
+  .deck-row.pair > .deck-label {
+    flex: none;
+    width: 78px;
+    min-height: 0;
+    gap: 6px;
   }
 
   .field {
@@ -3304,8 +3477,8 @@
     flex: none;
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    padding: 12px 16px calc(14px + env(safe-area-inset-bottom));
+    gap: 7px;
+    padding: 10px 16px calc(14px + env(safe-area-inset-bottom));
     border-top: 1px solid var(--border);
     background: var(--bg);
   }
@@ -3316,7 +3489,7 @@
   }
 
   .generate {
-    height: 44px;
+    height: 42px;
     border: 0;
     border-radius: 13px;
     display: flex;
@@ -3713,7 +3886,7 @@
   .rack-pick {
     width: 100%;
     min-width: 0;
-    height: 46px;
+    height: 44px;
     display: flex;
     align-items: center;
     gap: 8px;
@@ -3805,17 +3978,310 @@
     color: var(--text-3);
   }
 
-  /* The second line of an H3 chip ("16:9", "0.9 s"): the count is the choice, the unit is the gloss */
-  .chip-sub {
-    margin-left: 5px;
+  /* The images block draws only the slots a model can use: three share a row, one takes the whole row (two is the
+     default grid). `minmax(0, 1fr)` keeps the 360 px budget: the tracks shrink to the container. */
+  .rack.three {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .rack.one {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .deck-row.ctl {
+    margin-top: 2px;
+  }
+
+  .deck-row.ctl .deck-meta {
+    flex: none;
+  }
+
+  /* the notes that sit behind a "?" are written for a light panel; on the tip's dark ground they take its colour */
+  .help-tip .deck-note {
+    color: inherit;
+    font-size: inherit;
+  }
+
+  /* ---------- the compact inspector (owner msg-59, msg-60, msg-61) ---------- */
+
+  /* one line per option: Style, Camera, the LoRA fold */
+  .opt-rows {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+
+  .opt-rows .acc-row {
+    min-height: 26px;
+    padding-left: 0;
+    border-top: 0;
+  }
+
+  .opt-rows .acc {
+    height: 26px;
+  }
+
+  /* the negative prompt: a short box, since most runs leave it empty */
+  .neg-field {
+    min-height: 0;
+    padding: 7px 10px;
+    font-size: 13px;
+    line-height: 1.4;
+  }
+
+  /* the engine tag next to "Model": where the job runs (kept until every model is native) */
+  .tag {
+    display: inline-flex;
+    align-items: center;
+    height: 18px;
+    padding: 0 7px;
+    border: 1px solid var(--border-2);
+    border-radius: 9px;
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    text-transform: none;
+    color: var(--text-2);
+  }
+
+  /* a label and its chips on one line: Precision, Mode, Steps */
+  .prec-row {
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .prec-row .deck-meta {
+    flex: none;
+  }
+
+  .prec-row .chips {
+    gap: 5px;
+  }
+
+  .prec-row .tool {
+    height: 26px;
+    padding: 0 9px;
+    font-size: 11.5px;
+  }
+
+  /* the Steps row: the number the model fixes (a lock), or a stepper where the worker takes one */
+  .steps-row {
+    gap: 8px;
+    align-items: center;
+  }
+
+  .steps-fixed {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 26px;
+    padding: 0 10px;
+    border-radius: 9px;
+    background: var(--surface);
+    color: var(--text);
     font-family: var(--font-mono);
-    font-size: 9px;
-    letter-spacing: 0;
+    font-size: 12.5px;
+    font-weight: 650;
+  }
+
+  .steps-fixed svg {
     color: var(--text-3);
   }
 
-  .tool.on .chip-sub {
+  .stepper {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .stepper .tool {
+    width: 26px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .stepval {
+    min-width: 34px;
+    text-align: center;
+    font-family: var(--font-mono);
+    font-size: 13px;
+    font-weight: 650;
+  }
+
+  /* shape tiles: each tile draws its frame to scale, so wide, tall and square read before any number does */
+  .shape-tiles {
+    display: grid;
+    gap: 8px;
+  }
+
+  .shape-tiles.compact {
+    gap: 6px;
+  }
+
+  .stile {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 1px;
+    padding: 6px 4px 5px;
+    border: 1px solid var(--border-2);
+    border-radius: 12px;
+    background: var(--bg);
     color: var(--text-2);
+    font: inherit;
+    cursor: pointer;
+    transition: border-color 0.15s;
+  }
+
+  .stile:hover {
+    border-color: var(--text-3);
+  }
+
+  .stile.on {
+    border-color: var(--text);
+    background: var(--surface);
+    color: var(--text);
+  }
+
+  .sbox {
+    display: grid;
+    place-items: center;
+    width: 100%;
+    height: 34px;
+    margin-bottom: 2px;
+  }
+
+  .shape-tiles.compact .sbox {
+    height: 28px;
+    margin-bottom: 0;
+  }
+
+  .srect {
+    display: block;
+    border: 2px solid currentColor;
+    border-radius: 3px;
+    background: var(--surface-2);
+  }
+
+  .srect.auto {
+    width: 22px;
+    height: 22px;
+    border-style: dashed;
+    background: none;
+  }
+
+  .sname {
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.2;
+  }
+
+  .shape-tiles.compact .sname {
+    font-size: 11px;
+  }
+
+  .ssize {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--text-3);
+  }
+
+  /* the length chips and the box that takes any length, on one row */
+  .lenrow {
+    align-items: center;
+    gap: 4px;
+  }
+
+  .lenrow .tool {
+    gap: 4px;
+    padding: 0 7px;
+    font-size: 11px;
+  }
+
+  /* More settings: one row per control */
+  .adv-row {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .adv-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11.5px;
+    color: var(--text-2);
+  }
+
+  .adv-top .mono {
+    font-family: var(--font-mono);
+    color: var(--text);
+  }
+
+  .adv-top .reset {
+    padding: 0;
+    border: 0;
+    background: none;
+    text-decoration: underline dotted;
+    text-underline-offset: 2px;
+    cursor: pointer;
+  }
+
+  .adv-top .reset:hover {
+    color: var(--text);
+  }
+
+  .seed {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .seed .seed-in {
+    flex: 1;
+    min-width: 0;
+    height: 28px;
+    padding: 0 10px;
+    border-radius: 9px;
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+  }
+
+  /* the foot while a job runs: the step it is on and the time left, above the Stop button */
+  .runline-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .runline {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    color: var(--text-2);
+  }
+
+  .runstep {
+    font-family: var(--font-mono);
+    font-weight: 650;
+    color: var(--text);
+  }
+
+  .runbar {
+    height: 4px;
+    border-radius: 2px;
+    background: var(--surface-2);
+    overflow: hidden;
+  }
+
+  .runbar i {
+    display: block;
+    height: 100%;
+    border-radius: 2px;
+    background: hsl(var(--primary));
+    transition: width 0.4s var(--ease);
   }
 
   /* Saved presets (Z-166): a name row, the list, and the import/export pair.

@@ -151,7 +151,8 @@ const server = http.createServer((req, res) => {
     else answer();
     return;
   }
-  if (req.url === "/api/v1/system/health") {
+  // the page's own poll asks for the card too (`?card=1`, owner msg-61); this gateway has no card to give and answers the same body
+  if (req.url === "/api/v1/system/health" || req.url === "/api/v1/system/health?card=1") {
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify(servedHealth));
     return;

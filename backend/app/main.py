@@ -1371,7 +1371,7 @@ def _evicted_vram_rule(worker_info: dict) -> bool:
 
 
 @app.get("/api/v1/system/health")
-async def system_health():
+async def system_health(card: bool = False):
     """Machine and engine state for the Studio and for agents reading receipts.
 
     **Dedicated VRAM - read `vram_dedicated_used_mb`.** It is the *effective* figure: the
@@ -1396,12 +1396,16 @@ async def system_health():
 
     **Spill.** `vram_shared_mb` remains the guard's reading and its acceptance value is
     exactly `0.0`; the raw and pinned components ride on the `vram` event, not here.
+
+    **The card, on request.** `?card=1` adds a `card` block: what the card has free at this minute and what holds the rest (owner
+    msg-61: the top bar reads "5070 Ti - 14.1 GB free"). It is read from the driver, so only the page's own poll asks for it (while its
+    tab is in view); a tool that reads the health never starts nvidia-smi. `null` where the card cannot be read.
     """
     worker_info = state.hub.state.get("worker") or {}
     vram = state.hub.state.get("last_vram") or {}
     applied = worker_info.get("settings") or {}
     execution = worker_info.get("execution") or {}   # native bridge (Z-060): what runs and where
-    return {
+    health = {
         "status": "ok" if state.worker_alive() else "degraded",
         "backend_uptime_s": round(time.time() - state.started_at, 1),
         "gpu": worker_info.get("gpu", "unknown"),
@@ -1468,6 +1472,27 @@ async def system_health():
                    "attention_modes": list(config.ATTENTION_MODES),
                    "cancel_latency_budget_ms": config.CANCEL_LATENCY_BUDGET_MS},
     }
+    if card:
+        health["card"] = await _card_now()
+    return health
+
+
+async def _card_now() -> dict | None:
+    """What the card has free right now, for the Studio's top bar (owner msg-61): the engine's own reading (``card_memory``: nvidia-smi on an
+    NVIDIA card, amdgpu's sysfs on an AMD one), the same one a job's start and a limits answer use, so the pill and the run cannot disagree.
+    The tool runs in a thread (it can take seconds) and through card_memory's two-second cache. ``total_mb``, ``used_mb``, ``free_mb``,
+    ``engine_mb`` (what this engine's own core holds), ``others_mb`` (the desktop and anything else) and ``budget_mb`` (what a run can have);
+    None where the card cannot be read (Windows, a hand-pinned cap, ZETHUS_LIVE_VRAM=0, no tool, two cards of one name)."""
+    from .engine import engine_bridge
+    worker_block = state.hub.state.get("worker")
+    if not worker_block:
+        return None
+    try:
+        hardware = await asyncio.to_thread(engine_bridge.with_live_card, worker_block, worker_pid=getattr(state.proc, "pid", None))
+    except Exception:                      # noqa: BLE001 - a reading that fails is no reading, never a failed health answer
+        return None
+    live = (hardware or {}).get("vram_live")
+    return dict(live) if isinstance(live, dict) else None
 
 
 @app.post("/api/v1/system/unload")

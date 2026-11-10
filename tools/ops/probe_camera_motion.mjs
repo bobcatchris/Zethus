@@ -184,17 +184,19 @@ check("the same predicate answers for LoRAs and for moves", routeIsCore({ mode: 
 const deckSrc = fs.readFileSync(path.join(frontend, "src", "components", "inspector", "InspectorDeck.tsx"), "utf8");
 check(
   "the run sends a still camera when the route refuses a move",
-  /cameraMotion: moveInEffect/.test(deckSrc) && /moveInEffect = moveRefused \? "static" : cameraMotion/.test(deckSrc),
+  /cameraMotion: moveInEffect/.test(deckSrc) && /const moveInEffect = cameraShown \? cameraMotion : "static"/.test(deckSrc) &&
+    /const cameraShown = !imageMode && !moveRefused && firstImageUrl !== null/.test(deckSrc),
 );
 check(
   "an animate run follows the checkpoint it really lands on",
   /runMoveRefused \? "static" : cameraMotion/.test(deckSrc) && /const runMoveRefused = routeRefusesCameraMove\(runModel\?\.route/.test(deckSrc),
 );
 check(
-  "the pills are disabled rather than silently inert",
-  /disabled=\{moveRefused\}/.test(deckSrc) && /not on this route/.test(deckSrc),
+  "the camera row is not drawn where the route refuses a move or no picture starts the clip, and the engine tag's tip says why (owner msg-59/60)",
+  /\{cameraShown && \(\s*<div className="deck-row pair" data-camera-row>/.test(deckSrc) &&
+    /have no camera\s+move yet, so the row is not shown for them/.test(deckSrc) && !/disabled=\{moveRefused\}/.test(deckSrc),
 );
-check("the note quotes the core's own sentence", /cameraMoveRefusal\(cameraMotion\)/.test(deckSrc));
+check("the tip quotes the core's own sentence", /cameraMoveRefusal\(cameraMotion === "static" \? "pan_left" : cameraMotion\)/.test(deckSrc));
 
 console.log();
 console.log(failures === 0 ? "node probe: all pass" : `node probe: ${failures} FAILED`);

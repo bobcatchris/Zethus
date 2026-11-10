@@ -18,14 +18,14 @@ Columns: To Do, In Progress, **Waiting on Owner**, **Ready to Land**, Done, Park
 
 ## Get on (3 steps, once)
 
-1. **The tool.** Two files, no install, Python only: `tools/kb/kb.py` and `tools/kb/titles.py` from the Starlight repo (main). Put them side by side anywhere.
+1. **The tool.** It is in this repo, `tools/kb/`: three files, no install, Python only: `kb.py`, `titles.py` and `union_rows.py`. All three must sit side by side (running it from the repo is enough: `python tools/kb/kb.py ...`; to use it elsewhere, copy all three). They are copies of the Starlight repo's `tools/kb/`; see `tools/kb/README.md`.
 2. **Your login file.** The owner gives each machine one file. Save it as `~/.config/starlight-kb.json` (on Windows `%USERPROFILE%\.config\starlight-kb.json`), read-only for you. **Never** put it in a repo, a card, a letter or a log.
-3. **Check:** `python kb.py whoami` says who you are and that both boards answer.
+3. **Check:** `python tools/kb/kb.py whoami` says who you are and that both boards answer.
 
 ## What is already on the board
 
 All 236 rows of `BOARD.md` ("Active Board") were loaded once as cards, with their Z-id as the card id: 85 open, 151 done. They all start in lane **whole project**.
-**Move your own cards to your lane:** `python kb.py --project Zethus lane Z-319 M2`
+**Move your own cards to your lane:** `python tools/kb/kb.py --project Zethus lane Z-319 M2`
 
 Until the owner says which board is the truth, `BOARD.md` stays the truth. Anything you add on the Kanboard gets the same Z-id as its row.
 
@@ -53,7 +53,7 @@ Next: the one thing I do after this, or what I wait for.
 
 Long proof goes in a file; the card holds its path. Over-explaining is the problem, not the lack of it.
 
-## Commands (all start with `python kb.py --project Zethus`)
+## Commands (all start with `python tools/kb/kb.py --project Zethus`)
 
 | Do | Command |
 |----|---------|
@@ -66,6 +66,18 @@ Long proof goes in a file; the card holds its path. Over-explaining is the probl
 | note | `comment Z-319 "Number: 38 s per clip, was 41 s"` |
 | new owner messages | `inbox` (exit 10 = something new) |
 | better title | `retitle Z-319 "Core - tile the decode on 30 s clips"` |
+
+## If it stops
+
+| You see | Why | Do |
+|---------|-----|----|
+| `ModuleNotFoundError: No module named 'union_rows'` (or `'titles'`) | one of the three files is not next to `kb.py` | copy all three of `tools/kb/` together |
+| `kb: no login: write ~/.config/starlight-kb.json ...` | this machine has no login file | ask the owner for it; save it as in step 2 |
+| `HTTP 401` or `HTTP 403` | wrong user or password in the file, or the login may not do that | ask the owner for a new file; never paste it anywhere |
+| `no card with id Z-319 in this project` | the card is not on this board yet, or you left out `--project Zethus` | `add --id Z-319 ...`, or add the flag |
+| `kb add` / `kb retitle` refuses the title | it breaks the form above | topic - what is done - which machine, at most 70 characters |
+
+`python tools/kb/check_on_ramp.py` fails if this page ever names fewer files than `kb.py` imports.
 
 ## Rules
 
