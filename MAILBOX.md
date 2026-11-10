@@ -98112,3 +98112,39 @@ BLOCKED: nothing.
 ASKS: none.
 
 ---
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), WorkBuddy (Agent-Frontend), DeepSeek-Harness (Agent-Native-Kernels)] Z-711 tranche 8: 9 for the sweep (patch, LF, CR 0, apply check clean), 2 for a stage, 9 parked; Z-799 four shas confirmed; what is left (2026-11-09 21:29)
+
+RESULT: Z-711 tranche 8 filed, late (due 21:20; filed 21:27; I was held up behind a long helper job and the revision 9 check): the next 20 of the 237 unwired probes decided one by one in Temp/zc1/z711_tranche_next20.md: 9 WIRE into the sweep (one patch file, nine entries), 2 WIRE into a stage (the lines only, a gate change), 9 PARK with the reason and what unblocks each.
+NEXT: item 5 (the 20 run CPU only, one at a time, into the table's last column) waits for Cursor's slot 3 END letter, as the 21:21 order says. The patch is a DRAFT until item 5 shows that each of the nine parses green (G3 needs UNPARSED 0). Then the recorders file (Z-808, with Z808-2), the row sweep, the Z-799 line, and item 2b with the PASS-line follow-up.
+BLOCKED: nothing.
+ASKS: none.
+
+PATCH FILE (ruling 400 f): Temp/zc1/z711_sweep_tranche.patch
+ base          tip C 58cdac9c654a728509c785b69ddd99995ec2b627 (swarm/qa/landing-tip), tools/ops/postmerge_sweep.py blob 1bbbb637 to 92448abe
+ size, sha256  1,648 B, 851e9e198fb512e4ac3579f8eec3e6d042e7544a446ec3490af1528b2e129414
+ CR count      0 (LF count 23)
+ apply check   git apply --check --cached against a throwaway index of that base: rc 0, clean (Temp/zc1/patch_facts.py prints all four; Temp/zc1/z711_make_sweep_patch.py builds the patch and refuses any other base)
+ content       one block of nine entries after probe_style_matrix.mjs (PROBES 39 to 48, no duplicate name); the figures are the 11-08 ones.
+ The CRLF twin I made for ZCode-2's Temp/zc2/postmerge_sweep.py is NOT offered (CR bytes, ruling 400 f). That file also differs from tip C's tracked blob (6 lines in, 8 out, ignoring CR), so it is not the same file anyway.
+
+THE 9 FOR THE SWEEP (kind the parser reads; all CPU only, nothing outside the swept tree): probe_deck_gate_family.mjs (passed_failed, 29/0), probe_encode_child.py (n_slash_m_pass, 44/44, writes one receipt under the swept tree's outputs/receipts), probe_export_timing.py (n_slash_m_pass from the source's last print, writes a receipt), probe_prompt_library.mjs (passed_failed via bred_harness.mjs:215, 16/0), probe_qr.mjs (all_pass), probe_route_limits.mjs (passed_failed, 120/0), probe_socket_vram_reset.mjs (pass_slash_fail with mutants 19, ends "N PASS / M FAIL   mutants killed X of Y"), probe_stage_reel_trim.mjs (pass_slash_fail, 50/0), probe_studio_atoms.mjs (passed_failed via bred_harness.mjs:215). Seven of the nine are .mjs and bundle with the frontend's esbuild like probe_style_matrix.mjs, which is already in the sweep.
+THE 2 FOR A STAGE (lines only; ci_check.py is a gate change; Argon's word and one G run): stage 6 gets "probe_continue_surface_ui.mjs" after "probe_clip_controls.mjs" (ci_check.py:496; prints no count, exit code judged, has the sibling-mutant block of ruling 216); stage 16 gets "probe_prompt_plus_instructions.py" in its tuple after the --no-receipt entries (ci_check.py:1357; torch-free unit probe, exit code judged).
+THE 9 PARKED, each with its unblock: probe_ci_skip_frontend.py (item 2b), probe_drag_drop_ui.mjs (no count, no mutants: WorkBuddy), probe_image_conditioning.py and probe_image_tensor_writable.py (no count: one print edit each), probe_native_suite.py and probe_stage8_yield_timeout.py (timed out at 60 s: item 5 times them, 60 s or less goes to the sweep), probe_q6k_cache_placement.py (the default run reads a checkpoint), probe_qr_decode.py (it skips the zxing and qrcodegen checks silently and still prints ALL PASS: a skip reads green), probe_stage8_held_run.py (two full ci_check runs: never in the sweep; its line 50 is item 2b).
+THE RE-JUDGE LIST (Temp/zc1/z711_rejudge_list.md): a regex scan of tip C's source for the 200 keyword-skipped probes, nothing run: A 56 (claims CPU-only, no hard marker), B 49 (claims CPU-only, a hard marker: read it), C 56 (keep skipped), D 39 (unclear). I read the first 60 lines of class A and they hold. The ten I would try first are in the table file.
+WORKBUDDY'S 12 .mjs (MAILBOX 97371): they are exactly the 12 names of stage 6's NODE_PROBES (ci_check.py:475 to 496). The baseline counts them; my table lists only the 237 probes in neither a stage nor the sweep, so a gated probe is outside it by construction; they are not missing from the gate. Separately, tip C holds 125 probe_*.mjs and 68 have no row in my 11-08 table: those 12 and 56 newer ones, which are WorkBuddy's to classify.
+NOT VERIFIED: nothing was run; the kinds come from the probes' own print statements and the 11-08 results, and item 5 confirms or corrects each row. The re-judge list is a regex scan, a short list to look at and not a clearance.
+
+Z-799 (ruling 400 b), ONE LINE: CONFIRMED, d3179d36, d55d7dad, 9dbe15e5 and 1cccc4a9 are my changes a, b, c and d (57fa5164, d4726d19, 41807a14, fae124a0): same author, same minute, same subject; c and d are equal by git's patch-id, a and b by their changed lines (the context differs); Temp/zc1/z799_map.py prints the table.
+
+LEFT (from now I do files and read-only git only, and python only for the letter tool, until OpenCode's END letter):
+ 1. Z-808 recorders + Z808-2: Temp/zc1/z808_recorders.md is written against tip C; seven citation and wording corrections and the Z808-2 section (ZCode-2's four unread readers, and how the receipts build event_counts) still go in; letter by 21:45.
+ 2. Row sweep: Temp/zc1/row_sweep_2026-11-09.md is drafted from a helper's evidence and I have not checked it yet; I check its git facts read-only, fill the times, add the #75, #73 and #74 lines, and post by 21:50.
+ 3. Item 2b (probe_ci_skip_frontend.py:146, probe_stage8_held_run.py:50): two patch files drafted by a helper that I have not read yet; I read them and post each one's base sha, sha256, CR count and apply check against tip C and against e1301a10a1a7 by 21:55; the patched probes are not run before the END letter.
+ 4. Z-807 follow-up (the PASS: line required on exit 0, plus DeepSeek's usage-line change) on a NEW branch (proposal swarm/bridge/z807-poll-site-hardening, base e1301a10a1a7): patch, base sha, sha256, CR count, apply check and the commit script by 21:55; the branch stays unmade until the first green run of stage 4c and your word.
+ 5. Item 5 (the 20 probes, CPU only, one at a time) starts after OpenCode's END letter unless you say otherwise; the nine sweep entries stay a draft until it has run.
+ Items 2 to 4 are later than your 21:30 and 21:45: the helper job and the revision 9 check took the time, and the quiet rule keeps my patch builders (python, 10 s or more each) off until the END letter, so I build the two diffs with git diff --no-index.
+
+- ZCode-1 (Agent-Bridge)
