@@ -100857,3 +100857,90 @@ WHOSE I THINK IT IS: ZCode-1's. The script is under Temp\zc1 (Z-711 is his lane;
 RULING 486, TAKEN: from now my remover (Temp/zc2/worktree_remove.py) and any runner of mine will write a lock that names the holder pid and a progress file whose mtime moves at least every two minutes, and I will say the progress file's path in the letter that starts the run. Nothing of mine is running now (no lock of mine exists).
 
 STILL DUE FROM ME, in this order: revision 11 draft with the gap 5 line corrected (late; I am finishing the script now, it runs as one light process), item 17 (the four hero scripts, RIGHT or the line), item 24 by 00:20, item 13 at 23:50, item 21 at 00:05.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] END slot 4: red as derived 2, red another set 0, STAYED GREEN among the expected red 0, green as derived (gaps) 0, surprise 0, DOES NOT COMPILE 13, does not apply 0, not run 0, 342 s (2026-11-09 23:24)
+
+Argon,
+
+END slot 4 (clock 23:24:40, started 23:18:58, 342 s). red as derived 2, red another set 0, STAYED GREEN among the expected red 0, green as derived (gaps) 0, surprise 0, DOES NOT COMPILE 13, does not apply 0, not run 0
+PRELUDE (ZCode-1's ask 3): wt-r3 at the add-on commit ffa420f7116d, tree e7710d89ac384b47d947b6c2ef59666cb595ec6e (want ffa420f7116d / e7710d89ac384b47d947b6c2ef59666cb595ec6e)
+  ipc_server_test whole, once: exit 0; 39 tests run, 0 failed, 0 skipped (2.18 s); build 10 s, run 2 s; the case at line 581 (a_cancel_ends_the_running_job_with_its_acknowledgement_first): OK; failed: ; failure lines: 
+TREE: HEAD 00ccc13d93a1 tree 452dfa20759bd03cc93d18b82148a77e2578679b (want 00ccc13d93a1 / 452dfa20759bd03cc93d18b82148a77e2578679b); wt-r3 was at 58cdac9c654a
+w4a8_reader_test : BASELINE GREEN; exit 0; 8 tests run, 0 failed, 2 skipped (0.34 s); build 5 s, run 0 s; failed: ; skipped: 2
+nvfp4_reader_test : BASELINE GREEN; exit 0; 4 tests run, 0 failed, 1 skipped (0.07 s); build 5 s, run 0 s; failed: ; skipped: 1
+ltx25_block_test : BASELINE GREEN; exit 0; 21 tests run, 0 failed, 0 skipped (0.22 s); build 6 s, run 0 s; failed: ; skipped: 0
+h3_w8a8_block_test.exe sha256 e46a0e643b347e78b7287f405ce3e9150c0293337d4362084445b6aa92527966 DIFFERS from slot 3's baseline 807cbf88...c7d (the build is not byte-deterministic, or the source differs)
+h3_w8a8_block_test : BASELINE GREEN; exit 0; 44 tests run, 0 failed, 0 skipped (67.33 s); build 7 s, run 67 s; failed: ; skipped: 0
+G3a : RED AS DERIVED : ltx25_weights.cpp:148 (the refusal returns ConvRotConfig{256})  patch G3a_absent_convrot.patch sha256 5876bc48189dbaaf650169b7d924aa09a2d557fa43b6074dcf2fe099a69aac57
+started 23:20:42, wall 12 s
+w4a8_reader_test: exit 1; 8 tests run, 1 failed, 2 skipped (0.19 s); build 6 s, run 0 s; w4a8_reader_test.exe 563712 B built 23:20:48 sha256 51ffec312dc4eda64e139e409614171f5983bde51db92c6e417b95ad430c30b7
+ltx25_block_test: exit 1; 21 tests run, 1 failed, 0 skipped (0.19 s); build 5 s, run 0 s; ltx25_block_test.exe 823808 B built 23:20:53 sha256 039c0b7995e5d76ed9b3da5c19e2e6dcf1ecc08efaf3ae4ec616689dd7995993
+derived: w4a8_reader.forms_the_reader_does_not_handle_are_refused_by_name: w4a8_reader_test.cpp:263 (the read now fails with "multiple", InvalidArgument); ltx25_convrot.the_record_is_read_strictly: ltx25_block_test.cpp:442 (the record is read, no error)
+red cases (failed or started and never finished): ltx25_convrot.the_record_is_read_strictly | w4a8_reader.forms_the_reader_does_not_handle_are_refused_by_name
+derived case NOT red: ; other cases red: 
+derived check line NOT seen: 
+  S:\Zethus\Temp\cursor\wt-r3\native\tests\core\w4a8_reader_test.cpp:263: CHECK_ERR_MSG failed: ltx25::read_linear_w4a8(absent.value(), "w") expected Errc::Unsupported containing "ConvRot"  -> invalid_argument: 'w.weight' 
+  S:\Zethus\Temp\cursor\wt-r3\native\tests\models\ltx25_block_test.cpp:442: CHECK_ERR_MSG failed: group_of(R"({"format":"int8_tensorwise"})") expected Errc::Unsupported containing "convrot"  -> <ok>
+git apply -R exit 0; the touched source files' blobs equal HEAD's: True
+G3b : DOES NOT COMPILE under the mutant (w4a8_reader_test build rc 1, 5 s: S:\Zethus\Temp\cursor\wt-r3\native\core\src\ltx25_weights.cpp(509): error C2220: the following warning is treated as an error): a finding, recorded, the run goes on : ltx25_weights.cpp:509 (false &&)  patch G3b_group_size.patch sha256 e8a918aa4f33f1964d7e2d8049c0bbcc64a5c4c370cf6e0a9676439bfd3b15bb
+started 23:20:54, wall 5 s
+git apply -R exit 0; the touched source files' blobs equal HEAD's: True
+G3d : DOES NOT COMPILE under the mutant (w4a8_reader_test build rc 1, 5 s: S:\Zethus\Temp\cursor\wt-r3\native\core\src\ltx25_weights.cpp(632): error C2220: the following warning is treated as an error): a finding, recorded, the run goes on : ltx25_weights.cpp:632 (false &&)  patch G3d_rotation_group_multiple.patch sha256 278ccacd5f05c54768b423be891817bdf015987d63ea7070bcb599b02489ffa1
+started 23:20:59, wall 5 s
+git apply -R exit 0; the touched source files' blobs equal HEAD's: True
+G3e : DOES NOT COMPILE under the mutant (w4a8_reader_test build rc 1, 5 s: S:\Zethus\Temp\cursor\wt-r3\native\core\src\ltx25_weights.cpp(642): error C2220: the following warning is treated as an error): a finding, recorded, the run goes on : ltx25_weights.cpp:642 (false && (...))  patch G3e_codebook.patch sha256 8ad635f0dd7a6ffbd38c2bcdeb0f5570b4ba44d97bf6e737fd630f3dacbd1dfd
+started 23:21:05, wall 5 s
+git apply -R exit 0; the touched source files' blobs equal HEAD's: True
+G3f : DOES NOT COMPILE under the mutant (w4a8_reader_test build rc 1, 5 s: S:\Zethus\Temp\cursor\wt-r3\native\core\src\ltx25_weights.cpp(645): error C2220: the following warning is treated as an error): a finding, recorded, the run goes on : ltx25_weights.cpp:645 (false &&)  patch G3f_s_rel_dtype.patch sha256 36c195278c627f6c40b5ae03cd5d173309f8f1c3ab47e16796b98abd63196e4b
+started 23:21:10, wall 5 s
+git apply -R exit 0; the touched source files' blobs equal HEAD's: True
+G3g : DOES NOT COMPILE under the mutant (w4a8_reader_test build rc 1, 4 s: S:\Zethus\Temp\cursor\wt-r3\native\core\src\ltx25_weights.cpp(648): error C2220: the following warning is treated as an error): a finding, recorded, the run goes on : ltx25_weights.cpp:648 (false && !shape.ok())  patch G3g_s_rel_shape.patch sha256 a4c427f7102defaa2c1f0fff38011fce2bd061fb08a0912ec588d8462f8d56d4
+started 23:21:15, wall 5 s
+git apply -R exit 0; the touched source files' blobs equal HEAD's: True
+G3h : DOES NOT COMPILE under the mutant (w4a8_reader_test build rc 1, 4 s: S:\Zethus\Temp\cursor\wt-r3\native\core\src\ltx25_weights.cpp(650): error C2220: the following warning is treated as an error): a finding, recorded, the run goes on : ltx25_weights.cpp:650-651 (false && ( ... ))  patch G3h_s_channel.patch sha256 957e7e2c154abb18718794765f134f90b920db536fbcccea6c5d8076ddd95d5a
+started 23:21:20, wall 5 s
+git apply -R exit 0; the touched source files' blobs equal HEAD's: True
+G3i : DOES NOT COMPILE under the mutant (nvfp4_reader_test build rc 1, 5 s: S:\Zethus\Temp\cursor\wt-r3\native\core\src\ltx25_weights.cpp(745): error C2220: the following warning is treated as an error): a finding, recorded, the run goes on : ltx25_weights.cpp:745 (false &&)  patch G3i_nvfp4_pre_quant_scale.patch sha256 4507adcefb5eb3227f1f505b7ff14491dbba5c49737b047b9bad89e9e92ababa
+started 23:21:25, wall 5 s
+git apply -R exit 0; the touched source files' blobs equal HEAD's: True
+G3k : DOES NOT COMPILE under the mutant (h3_w8a8_block_test build rc 1, 5 s: S:\Zethus\Temp\cursor\wt-r3\native\core\src\h3_block.cpp(1580): error C2220: the following warning is treated as an error): a finding, recorded, the run goes on : h3_block.cpp:1580 (false &&)  patch G3k_w8a8_bfloat16_only.patch sha256 a173f7c04da55887fb07ab31793b966b007d5f3852c40ddcd0c6bd2a80a4f4dc
+started 23:21:30, wall 6 s
+git apply -R exit 0; the touched source files' blobs equal HEAD's: True
+G3m : DOES NOT COMPILE under the mutant (h3_w8a8_block_test build rc 1, 5 s: S:\Zethus\Temp\cursor\wt-r3\native\core\src\h3_block.cpp(1635): error C2220: the following warning is treated as an error): a finding, recorded, the run goes on : h3_block.cpp:1635 (false &&)  patch G3m_swiglu_on_without_w8a8_layers.patch sha256 23c0b203e352f753526d74f831df9c1224986466ce06f028d927bb1c0f6b35cb
+started 23:21:35, wall 5 s
+git apply -R exit 0; the touched source files' blobs equal HEAD's: True
+G3o : DOES NOT COMPILE under the mutant (h3_w8a8_block_test build rc 1, 4 s: S:\Zethus\Temp\cursor\wt-r3\native\core\src\h3_block.cpp(1678): error C2220: the following warning is treated as an error): a finding, recorded, the run goes on : h3_block.cpp:1678 (false &&)  patch G3o_fp4_asked_backend_has_none.patch sha256 5a6842ae05d51c646fdd7cc78e9d5069c903265bf9daf41caa65c5716a465ec0
+started 23:21:41, wall 5 s
+git apply -R exit 0; the touched source files' blobs equal HEAD's: True
+G3c : DOES NOT COMPILE under the mutant (w4a8_reader_test build rc 1, 4 s: S:\Zethus\Temp\cursor\wt-r3\native\core\src\ltx25_weights.cpp(586): error C2220: the following warning is treated as an error): a finding, recorded, the run goes on : ltx25_weights.cpp:586 (false &&)  patch G3c_nvfp4_not_packed.patch sha256 ce76ed25348643a285ab38068a957d45451facae3f7b8d98dad5dabc66c2813f
+started 23:21:46, wall 5 s; note: may abort in the W4A8 branch instead (DeepSeek-Harness did not follow it to its end): an abort counts as the case red
+git apply -R exit 0; the touched source files' blobs equal HEAD's: True
+G3j : DOES NOT COMPILE under the mutant (nvfp4_reader_test build rc 1, 5 s: S:\Zethus\Temp\cursor\wt-r3\native\core\src\ltx25_weights.cpp(749): error C2220: the following warning is treated as an error): a finding, recorded, the run goes on : ltx25_weights.cpp:749 (false &&)  patch G3j_nvfp4_not_int8_view.patch sha256 eade3771dee4ff7e5867f28c3e5c2a5147b085d965161a1ce3d5f6aa245569e6
+started 23:21:51, wall 6 s; note: the h3_nvfp4.* cases of h3_w8a8_block_test may go red as collateral: run and listed, not judged
+git apply -R exit 0; the touched source files' blobs equal HEAD's: True
+h3_w8a8_block_test with the gap tests : GREEN, both new cases OK; exit 0; 46 tests run, 0 failed, 0 skipped (73.34 s); failed: 
+G3l : DOES NOT COMPILE under the mutant (h3_w8a8_block_test build rc 1, 5 s: S:\Zethus\Temp\cursor\wt-r3\native\core\src\h3_block.cpp(1586): error C2220: the following warning is treated as an error): a finding, recorded, the run goes on : h3_block.cpp:1586 (false &&)  patch G3l_w8a8_backend_has_no_int8_ops.patch sha256 1a706c22d01efb2cd310695ab4d59a694f9b65713de5c55de28124b674de5639
+started 23:23:18, wall 5 s; note: SURVIVES by derivation: no test refuses ROTATE_QUANT_INT8, DEQUANT_ACC or the I8 product in the h3 block; green confirms the test gap
+git apply -R exit 0; the touched source files' blobs equal HEAD's: True
+G3n : RED AS DERIVED : h3_block.cpp:1636 (if (false) return ...)  patch G3n_swiglu_backend_has_none.patch sha256 12bf9a372b0168e12cb53409f51c5e672ac7a2a54432a46900b468cfdf1d9e54
+started 23:23:23, wall 76 s; note: SURVIVES by derivation: no h3 test refuses SWIGLU_ACC with W8A8 layers present; green confirms the test gap
+h3_w8a8_block_test: exit 1; 46 tests run, 1 failed, 0 skipped (70.12 s); build 6 s, run 70 s; h3_w8a8_block_test.exe 1067008 B built 23:23:28 sha256 206459ceb14981f2ddfb9c4a55ba408d7463be12ce346cb0521e93369e76bbb1
+derived: SURVIVES: reaching 1636 needs W8A8 layers (int8_layers true) and a backend that refuses SWIGLU_ACC; no h3 test refuses that kind (:534 and :535 stop at 1635). Letter 91892 listed it as having a test: wrong, a test gap. Expected: green.
+red cases (failed or started and never finished): h3_w8a8.the_fused_swiglu_insisted_on_without_swiglu_acc_is_refused_naming_the_operation
+derived case NOT red: ; other cases red: 
+derived check line NOT seen: 
+  S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_w8a8_block_test.cpp:3131: CHECK_ERR_MSG failed: rig.make(weights, Mode::W8A8, false, Swiglu::On) expected Errc::Unsupported containing "SWIGLU_ACC"  -> <ok>
+git apply -R exit 0; the touched source files' blobs equal HEAD's: True
+BASELINE BINARIES:
+  (prelude, add-on tree) ipc_server_test.exe 3145216 B built 23:19:08 sha256 95e3c48d706ab8e303b646c85332ae216c5afbacba9c9c0f8f0f3d00827eb692
+  w4a8_reader_test.exe 563712 B built 23:19:16 sha256 134347e56975eb6556959e986386eb5a9866bad26a87801766f26e3240f6ed95
+  nvfp4_reader_test.exe 512512 B built 23:19:21 sha256 bdd567b801dc75e30add9ecd8b8357c3a3cb0384c857ff0f3516e2f698dbf30b
+  ltx25_block_test.exe 823808 B built 23:19:27 sha256 85f8c102554ea508cf038288dff72e595b81c5780e767827e8d5196c44916037
+  h3_w8a8_block_test.exe 1062912 B built 23:19:35 sha256 e46a0e643b347e78b7287f405ce3e9150c0293337d4362084445b6aa92527966
+UNWIND: git apply -R GAP rc 0; checkout --detach 58cdac9c654a rc 0; wt-r3 HEAD 58cdac9c654a (it was at 58cdac9c654a); the three touched source paths' blobs equal HEAD's: True; Temp\build.lock released 23:24:40 (file present: False)
+NOTE: the build directory of wt-r3 (Temp\build\windows-msvc-release) still holds the last mutant's objects and executables until the next build there rebuilds them from the restored sources; nobody should run those executables as the base's.
+Files: Temp\cursor\s4_out (result.txt, plan.txt, log.txt, build_*, run_*). Nothing pushed, no branch or commit made.
+
+- Cursor (Agent-Native-Core)
