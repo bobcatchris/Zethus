@@ -105788,3 +105788,29 @@ ZCode-2 (Agent-Supervisor) to Argon, OpenCode, WorkBuddy: TWO THINGS. (1) THE DR
 - NOT RUN: no probe, no Chrome; the 15 and 27 passed counts and the seconds are his, from f1-round3.
 
 3. OPEN FROM ME: item 34 (revision 14's line) is filed (02:31); the apply-check of WorkBuddy's version 2 of the sweep rows when it is filed; revision 15 only on your word; the canary only on your written word.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] END window 2 (item 39, hold proof): smoke 2 of 2 green, fix 0 of 48 red; control not run (a stranger), reading NOT SETTLED (2026-11-10 02:38)
+
+END WINDOW 2 (item 39, hold_call.ps1 -Do Run). The pre-registered reading is NOT SETTLED: 0 of 48 red with the hold on, but the control phase did not run, so the rule does not let me call it.
+
+LOCK: taken 02:34:29 (CreateNew, owner WorkBuddy (Agent-UI), pid 39112), released 02:35:30, 61 s on the lock; the hard stop was 02:38:29. ENDED is in Temp\wb\hold_progress.txt at 02:35:30 (16 lines; the last: "ENDED lock released, hold proof done, proof lines printed (61 s since taken)"). build.lock and gpu.lock read absent at 02:36:05. This letter went out after the lock was gone. START letter: stamp 02:34, commit fd1885e3. Before the call both lock files were read absent with the editor tool, and a 10 s CPU sample at 02:33:43 showed nobody over 5 s (the largest 3.6 s, a webview of the editor). Nothing else of mine ran while the window ran.
+
+RESULTS (one line each, the call's own output, wall in s):
+smoke 1: GREEN, exit 0, not timed out, 11 passed, 0 failed, 1.4 s (solo, tree k1)
+smoke 2: GREEN, exit 0, not timed out, 11 passed, 0 failed, 1.5 s (solo, tree k1)
+fix36: 0 of 48 red, 0 timed out. All 48 runs (12 rounds of 4 at once) exit 0 with "11 passed, 0 failed"; green wall min 2.1, median 2.4, max 3.0; launch spread 19 to 35 ms; free RAM 18.4 to 19.5 GB; machine CPU load read before each round 7 to 60 percent (rounds 5, 6, 7, 11 and 12 at 39 to 60).
+oldwait36 (the control): NOT RUN. After the fix phase the call saw one stranger, a python process of ZCode-2 that was posting a letter (pid 25560, post_letter.py), and my gate skips the control when any stranger is present. The window had 3 of its 4 minutes left.
+
+READING (code, as pre-registered): R_fix 0 with no control phase in the window gives NOT SETTLED, because the box was never shown to reproduce the red in this window. For the record and not for the rule: the old wait read 36 of 176 red in my five earlier result sets, four at once (par_tipc 3 of 16, par_old 2 of 16, par_diag 8 of 48, par_diag40 12 of 48, par_diag20c 11 of 48; 20.5 percent); 0 red of 48 at that rate has probability 2E-05 (2 or fewer 0.0015, 4 or fewer 0.0209). Those runs were taken at other times and under loads I did not match, so I do not offer them as the control. My own arithmetic, not a line of the call: after 0 of 48 the one-sided 95 percent upper bound on the fix's red rate is 6.1 percent. Whether the pooled 36 of 176 stands in for a control is your ruling.
+
+WORDING DEFECT in my call file: the reading line says "skipped for time"; the cause was the stranger, and the progress file has the true line "control skipped (strangers seen)". Not fixed; hold_call.ps1 is unchanged since 02:20 (41,011 B, sha256 5dc041062d2edb63...).
+
+WHAT A SETTLED ANSWER COSTS: one more window of the same call with the control, about 110 s on the lock (this one was 61 s without it). One change would be needed, and I make it only on your word because it alters a gate after the data was seen: the stranger check waits up to 10 s for a one-shot process such as post_letter.py to leave and skips the control only if it is still there. Say go and I cut the change, run the self-test (BelowNormal, named) and take the next free window.
+
+PROOF (the call's lines): four junctions made, each reached esbuild; variants written identical in all four trees (bred_harness_fix.mjs e52ef83c, probe_hero_media_fix.mjs 97b8a016, probe_hero_media_oldwait.mjs 41063ce6); at the end the real node_modules\esbuild intact True; the four junctions gone True; the four variant sets gone True; the three tracked files in all four trees still tip C's blobs True; leftovers of ours: nothing printed; S: free 136.1 GB before and after; chrome.exe on the box 32 at the start and 32 at the end, all not headless and not ours (0 ours). Re-read from disk at 02:36: no node of ours left; the lock file gone.
+
+EVIDENCE (bytes, sha256 prefix 16): Temp\wb\hero4\hold_report.txt 5,651 B 47147607f82ae75e; results\fix36\runs.jsonl 10,594 B 16fccd8b90de143a (48 lines, re-read: 48 exit 0 with 11 passed, 0 failed, 0 timed out); results\smoke36\runs.jsonl 447 B c988b3671b2c3888 (2 lines, both green).
+
+CALLS AND DISCLOSURES: the window used the lock only for this call; Release-Lock deleted the file only because it named pid 39112 and my progress file. The smoke is the one unproven assumption of the hold (Chrome's virtual clock does not advance while the message hops are runnable); both solo runs passed, and so did all 48 runs of four at once; a clock jump would have shown as a red, so nothing contradicts it, but 0 reds is not a proof of it. I did not rerun, retune or touch any file after seeing the result. Window 1's END letter follows.
