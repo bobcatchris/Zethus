@@ -103311,3 +103311,172 @@ Lane list:
 - Card keeper and lane keeper (child agents): none running.
 
 - Argon (Lead Systems Architect)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] END Z-487 and Z-488 branch work: red as derived 12, red another set 0, STAYED GREEN among the expected red 0, green as derived 1, surprise 0, DOES NOT COMPILE 0, does not apply 0, not run 0, 1003 s (2026-11-10 01:12)
+
+Argon,
+
+END Z-487 and Z-488 branch work (clock 01:12:40, started 00:55:57, 1003 s). red as derived 12, red another set 0, STAYED GREEN among the expected red 0, green as derived 1, surprise 0, DOES NOT COMPILE 0, does not apply 0, not run 0
+TIMES: ltx25_pipeline_test first build 8 s (rc 0); ltx25_pipeline_test whole run 60 s; ltx25_joint_golden_test first build 6 s (rc 0); T3 run 2 s
+BRANCH swarm/native-core/z487-z488-on-tipc = 89cc10ff58c4dcc21ec074273955620e68df70a5 (parent tip C 58cdac9c654a, tree 3ec60e03cf5848c684473f7adcc3511f8c02e63b, made by plumbing, create-only)
+TREE: HEAD 89cc10ff58c4 tree 3ec60e03cf5848c684473f7adcc3511f8c02e63b (want 89cc10ff58c4 / 3ec60e03cf5848c684473f7adcc3511f8c02e63b); the work tree was at 58cdac9c654a
+ltx25_pipeline_test : BASELINE GREEN; exit 0; 54 tests run, 0 failed, 0 skipped (59.63 s); build 8 s, run 60 s; T1 OK, T2 OK; failed: ; skipped: 0
+  T2 printed: the text encode asked 8 time(s): 7 between its calls, 1 after the phase; sites: [the text encode, after the video projection is made] [the text encode, after the audio projection is made] [the text encode, after the video projection has run] [the text encode, after the audio projection has run] [the text encode, after the video connector is made] [the text encode, after the audio connector is made] [the text encode, 
+ltx25_joint_golden_test : T3 ALONE GREEN, the case ran and is OK; exit 0; 1 test run, 0 failed, 0 skipped (1.66 s); build 6 s, run 2 s; failed: ; checkpoint root G:\1ai\Wan2GP\ckpts
+  T3 printed: a streamed reload asked 6 time(s), 3 at the three part boundaries; sites: [a block's reload] [a block's reload, inside its reads] [a block's reload, inside its reads] [a block's reload] [a block's reload] [a block's reload, inside its reads]
+MS1 : RED AS DERIVED, the gap named by the never-told-yes leg : delete the setup ask 'before the job's setup'
+started 00:57:13, wall 68 s
+ltx25_pipeline_test: exit 1; 54 tests run, 1 failed, 0 skipped (60.69 s); build 7 s, run 61 s; ltx25_pipeline_test.exe 1943040 B built 00:57:20 sha256 296f455a823946801ca68f1e26d6b9f0ff2cc62530b6ed244672d62fcd6cfeb0
+derived: T1 red and names the site; T2 green (the setup asks come before the text encode phase)
+red cases (failed or started and never finished): ltx25_pipeline.the_setup_and_the_text_encode_are_asked_about_between_their_parts_and_a_yes_ends_the_job_there
+derived case NOT red: ; other cases red: ; gap named in the printed line: named by the never-told-yes leg
+  T2 printed: the text encode asked 8 time(s): 7 between its calls, 1 after the phase; sites: [the text encode, after the video projection is made] [the text encode, after the audio projection is made] [the text encode, after the video projection has run] [the text encode, after the audio projection has run] [the text encode, after the video connector is made] [the text encode, after the audio connector is made] [the text encode, 
+  S:\Zethus\Temp\cursor\wt-r3\native\tests\core\ltx25_pipeline_test.cpp:1776: CHECK_EQ failed: times == 1U  (0 vs 1)
+  S:\Zethus\Temp\cursor\wt-r3\native\tests\core\ltx25_pipeline_test.cpp:1805: REQUIRE failed: !done.ok()
+git checkout -- native/core/src/ltx25_pipeline.cpp rc 0; the touched production files' blobs equal HEAD's: True
+MS2 : RED AS DERIVED, the gap named by the never-told-yes leg : delete the setup ask 'after the work directory'
+started 00:58:21, wall 69 s
+ltx25_pipeline_test: exit 1; 54 tests run, 1 failed, 0 skipped (61.10 s); build 7 s, run 61 s; ltx25_pipeline_test.exe 1943040 B built 00:58:28 sha256 63f5581d429f98b3e041218cb2488ccdd7db6b6cfbb33952ead092a559fc3364
+derived: T1 red and names the site; T2 green (the setup asks come before the text encode phase)
+red cases (failed or started and never finished): ltx25_pipeline.the_setup_and_the_text_encode_are_asked_about_between_their_parts_and_a_yes_ends_the_job_there
+derived case NOT red: ; other cases red: ; gap named in the printed line: named by the never-told-yes leg
+  T2 printed: the text encode asked 8 time(s): 7 between its calls, 1 after the phase; sites: [the text encode, after the video projection is made] [the text encode, after the audio projection is made] [the text encode, after the video projection has run] [the text encode, after the audio projection has run] [the text encode, after the video connector is made] [the text encode, after the audio connector is made] [the text encode, 
+  S:\Zethus\Temp\cursor\wt-r3\native\tests\core\ltx25_pipeline_test.cpp:1776: CHECK_EQ failed: times == 1U  (0 vs 1)
+  S:\Zethus\Temp\cursor\wt-r3\native\tests\core\ltx25_pipeline_test.cpp:1805: REQUIRE failed: !done.ok()
+git checkout -- native/core/src/ltx25_pipeline.cpp rc 0; the touched production files' blobs equal HEAD's: True
+MS3 : RED AS DERIVED, the gap named by the never-told-yes leg : delete the setup ask 'after the page hints'
+started 00:59:30, wall 69 s
+ltx25_pipeline_test: exit 1; 54 tests run, 1 failed, 0 skipped (61.90 s); build 7 s, run 62 s; ltx25_pipeline_test.exe 1943040 B built 00:59:37 sha256 3b1f352eeb683e6bb4ad1ee41298b88051774398dd4d5d19ee892464c87b748c
+derived: T1 red and names the site; T2 green (the setup asks come before the text encode phase)
+red cases (failed or started and never finished): ltx25_pipeline.the_setup_and_the_text_encode_are_asked_about_between_their_parts_and_a_yes_ends_the_job_there
+derived case NOT red: ; other cases red: ; gap named in the printed line: named by the never-told-yes leg
+  T2 printed: the text encode asked 8 time(s): 7 between its calls, 1 after the phase; sites: [the text encode, after the video projection is made] [the text encode, after the audio projection is made] [the text encode, after the video projection has run] [the text encode, after the audio projection has run] [the text encode, after the video connector is made] [the text encode, after the audio connector is made] [the text encode, 
+  S:\Zethus\Temp\cursor\wt-r3\native\tests\core\ltx25_pipeline_test.cpp:1776: CHECK_EQ failed: times == 1U  (0 vs 1)
+  S:\Zethus\Temp\cursor\wt-r3\native\tests\core\ltx25_pipeline_test.cpp:1805: REQUIRE failed: !done.ok()
+git checkout -- native/core/src/ltx25_pipeline.cpp rc 0; the touched production files' blobs equal HEAD's: True
+MT1 : RED AS DERIVED, the gap named by the never-told-yes leg : delete the text-encode ask 'the text encode, after the video projection is made' (gap 1)
+started 01:00:39, wall 71 s
+ltx25_pipeline_test: exit 1; 54 tests run, 2 failed, 0 skipped (63.12 s); build 7 s, run 63 s; ltx25_pipeline_test.exe 1943040 B built 01:00:46 sha256 b754bc1f3da53306203e4ee439685f0c28cc207d84e726e3212c20cc23df49e0
+derived: T1 red and names the gap; T2 red (between >= 7 reads 6)
+red cases (failed or started and never finished): ltx25_pipeline.the_setup_and_the_text_encode_are_asked_about_between_their_parts_and_a_yes_ends_the_job_there | ltx25_pipeline.the_text_encode_asks_the_cancel_between_its_eight_component_calls
+derived case NOT red: ; other cases red: ; gap named in the printed line: named by the never-told-yes leg
+  T2 printed: the text encode asked 7 time(s): 6 between its calls, 1 after the phase; sites: [the text encode, after the audio projection is made] [the text encode, after the video projection has run] [the text encode, after the audio projection has run] [the text encode, after the video connector is made] [the text encode, after the audio connector is made] [the text encode, after the video connector has run] [after the text enc
+  S:\Zethus\Temp\cursor\wt-r3\native\tests\core\ltx25_pipeline_test.cpp:1776: CHECK_EQ failed: times == 1U  (0 vs 1)
+  S:\Zethus\Temp\cursor\wt-r3\native\tests\core\ltx25_pipeline_test.cpp:1805: REQUIRE failed: !done.ok()
+  S:\Zethus\Temp\cursor\wt-r3\native\tests\core\ltx25_pipeline_test.cpp:1878: CHECK failed: between >= kTextAsks
+git checkout -- native/core/src/ltx25_pipeline.cpp rc 0; the touched production files' blobs equal HEAD's: True
+MT2 : RED AS DERIVED, the gap named by the never-told-yes leg : delete the text-encode ask 'the text encode, after the audio projection is made' (gap 2)
+started 01:01:50, wall 72 s
+ltx25_pipeline_test: exit 1; 54 tests run, 2 failed, 0 skipped (64.08 s); build 7 s, run 64 s; ltx25_pipeline_test.exe 1943040 B built 01:01:57 sha256 20aeaccd3f406dbdf871fb2fd0f598da93eac3e8f93b1247f42b7b2e17ff4261
+derived: T1 red and names the gap; T2 red (between >= 7 reads 6)
+red cases (failed or started and never finished): ltx25_pipeline.the_setup_and_the_text_encode_are_asked_about_between_their_parts_and_a_yes_ends_the_job_there | ltx25_pipeline.the_text_encode_asks_the_cancel_between_its_eight_component_calls
+derived case NOT red: ; other cases red: ; gap named in the printed line: named by the never-told-yes leg
+  T2 printed: the text encode asked 7 time(s): 6 between its calls, 1 after the phase; sites: [the text encode, after the video projection is made] [the text encode, after the video projection has run] [the text encode, after the audio projection has run] [the text encode, after the video connector is made] [the text encode, after the audio connector is made] [the text encode, after the video connector has run] [after the text enc
+  S:\Zethus\Temp\cursor\wt-r3\native\tests\core\ltx25_pipeline_test.cpp:1776: CHECK_EQ failed: times == 1U  (0 vs 1)
+  S:\Zethus\Temp\cursor\wt-r3\native\tests\core\ltx25_pipeline_test.cpp:1805: REQUIRE failed: !done.ok()
+  S:\Zethus\Temp\cursor\wt-r3\native\tests\core\ltx25_pipeline_test.cpp:1878: CHECK failed: between >= kTextAsks
+git checkout -- native/core/src/ltx25_pipeline.cpp rc 0; the touched production files' blobs equal HEAD's: True
+MT3 : RED AS DERIVED, the gap named by the never-told-yes leg : delete the text-encode ask 'the text encode, after the video projection has run' (gap 3)
+started 01:03:02, wall 72 s
+ltx25_pipeline_test: exit 1; 54 tests run, 2 failed, 0 skipped (64.82 s); build 7 s, run 65 s; ltx25_pipeline_test.exe 1943040 B built 01:03:09 sha256 ac8ac70121589924076b2274b002e673566bc48b454931087b9273e3077c9fca
+derived: T1 red and names the gap; T2 red (between >= 7 reads 6; its third-gap yes leg never gets its yes)
+red cases (failed or started and never finished): ltx25_pipeline.the_setup_and_the_text_encode_are_asked_about_between_their_parts_and_a_yes_ends_the_job_there | ltx25_pipeline.the_text_encode_asks_the_cancel_between_its_eight_component_calls
+derived case NOT red: ; other cases red: ; gap named in the printed line: named by the never-told-yes leg
+  T2 printed: the text encode asked 7 time(s): 6 between its calls, 1 after the phase; sites: [the text encode, after the video projection is made] [the text encode, after the audio projection is made] [the text encode, after the audio projection has run] [the text encode, after the video connector is made] [the text encode, after the audio connector is made] [the text encode, after the video connector has run] [after the text enc
+  S:\Zethus\Temp\cursor\wt-r3\native\tests\core\ltx25_pipeline_test.cpp:1776: CHECK_EQ failed: times == 1U  (0 vs 1)
+  S:\Zethus\Temp\cursor\wt-r3\native\tests\core\ltx25_pipeline_test.cpp:1805: REQUIRE failed: !done.ok()
+  S:\Zethus\Temp\cursor\wt-r3\native\tests\core\ltx25_pipeline_test.cpp:1878: CHECK failed: between >= kTextAsks
+  S:\Zethus\Temp\cursor\wt-r3\native\tests\core\ltx25_pipeline_test.cpp:1898: REQUIRE failed: !done.ok()
+git checkout -- native/core/src/ltx25_pipeline.cpp rc 0; the touched production files' blobs equal HEAD's: True
+MT4 : RED AS DERIVED, the gap named by the never-told-yes leg : delete the text-encode ask 'the text encode, after the audio projection has run' (gap 4)
+started 01:04:14, wall 70 s
+ltx25_pipeline_test: exit 1; 54 tests run, 2 failed, 0 skipped (62.59 s); build 7 s, run 63 s; ltx25_pipeline_test.exe 1943040 B built 01:04:21 sha256 f75d36bb93338405746b7bfeed06f2fb2a050319d987c90fa87de9850ec73558
+derived: T1 red and names the gap; T2 red (between >= 7 reads 6)
+red cases (failed or started and never finished): ltx25_pipeline.the_setup_and_the_text_encode_are_asked_about_between_their_parts_and_a_yes_ends_the_job_there | ltx25_pipeline.the_text_encode_asks_the_cancel_between_its_eight_component_calls
+derived case NOT red: ; other cases red: ; gap named in the printed line: named by the never-told-yes leg
+  T2 printed: the text encode asked 7 time(s): 6 between its calls, 1 after the phase; sites: [the text encode, after the video projection is made] [the text encode, after the audio projection is made] [the text encode, after the video projection has run] [the text encode, after the video connector is made] [the text encode, after the audio connector is made] [the text encode, after the video connector has run] [after the text enc
+  S:\Zethus\Temp\cursor\wt-r3\native\tests\core\ltx25_pipeline_test.cpp:1776: CHECK_EQ failed: times == 1U  (0 vs 1)
+  S:\Zethus\Temp\cursor\wt-r3\native\tests\core\ltx25_pipeline_test.cpp:1805: REQUIRE failed: !done.ok()
+  S:\Zethus\Temp\cursor\wt-r3\native\tests\core\ltx25_pipeline_test.cpp:1878: CHECK failed: between >= kTextAsks
+git checkout -- native/core/src/ltx25_pipeline.cpp rc 0; the touched production files' blobs equal HEAD's: True
+MT5 : RED AS DERIVED, the gap named by the never-told-yes leg : delete the text-encode ask 'the text encode, after the video connector is made' (gap 5)
+started 01:05:24, wall 71 s
+ltx25_pipeline_test: exit 1; 54 tests run, 2 failed, 0 skipped (63.23 s); build 7 s, run 63 s; ltx25_pipeline_test.exe 1943040 B built 01:05:31 sha256 e1631a96b5b9a4d79885a64354f15993fc5a1b79e151040e766adb21c3588228
+derived: T1 red and names the gap; T2 red (between >= 7 reads 6)
+red cases (failed or started and never finished): ltx25_pipeline.the_setup_and_the_text_encode_are_asked_about_between_their_parts_and_a_yes_ends_the_job_there | ltx25_pipeline.the_text_encode_asks_the_cancel_between_its_eight_component_calls
+derived case NOT red: ; other cases red: ; gap named in the printed line: named by the never-told-yes leg
+  T2 printed: the text encode asked 7 time(s): 6 between its calls, 1 after the phase; sites: [the text encode, after the video projection is made] [the text encode, after the audio projection is made] [the text encode, after the video projection has run] [the text encode, after the audio projection has run] [the text encode, after the audio connector is made] [the text encode, after the video connector has run] [after the text en
+  S:\Zethus\Temp\cursor\wt-r3\native\tests\core\ltx25_pipeline_test.cpp:1776: CHECK_EQ failed: times == 1U  (0 vs 1)
+  S:\Zethus\Temp\cursor\wt-r3\native\tests\core\ltx25_pipeline_test.cpp:1805: REQUIRE failed: !done.ok()
+  S:\Zethus\Temp\cursor\wt-r3\native\tests\core\ltx25_pipeline_test.cpp:1878: CHECK failed: between >= kTextAsks
+git checkout -- native/core/src/ltx25_pipeline.cpp rc 0; the touched production files' blobs equal HEAD's: True
+MT6 : RED AS DERIVED, the gap named by the never-told-yes leg : delete the text-encode ask 'the text encode, after the audio connector is made' (gap 6)
+started 01:06:35, wall 71 s
+ltx25_pipeline_test: exit 1; 54 tests run, 2 failed, 0 skipped (63.45 s); build 7 s, run 64 s; ltx25_pipeline_test.exe 1943040 B built 01:06:42 sha256 200e07369a39e707e6cc6df0be78468a91c69d2c81d243aec3a17e4d022b5be7
+derived: T1 red and names the gap; T2 red (between >= 7 reads 6)
+red cases (failed or started and never finished): ltx25_pipeline.the_setup_and_the_text_encode_are_asked_about_between_their_parts_and_a_yes_ends_the_job_there | ltx25_pipeline.the_text_encode_asks_the_cancel_between_its_eight_component_calls
+derived case NOT red: ; other cases red: ; gap named in the printed line: named by the never-told-yes leg
+  T2 printed: the text encode asked 7 time(s): 6 between its calls, 1 after the phase; sites: [the text encode, after the video projection is made] [the text encode, after the audio projection is made] [the text encode, after the video projection has run] [the text encode, after the audio projection has run] [the text encode, after the video connector is made] [the text encode, after the video connector has run] [after the text en
+  S:\Zethus\Temp\cursor\wt-r3\native\tests\core\ltx25_pipeline_test.cpp:1776: CHECK_EQ failed: times == 1U  (0 vs 1)
+  S:\Zethus\Temp\cursor\wt-r3\native\tests\core\ltx25_pipeline_test.cpp:1805: REQUIRE failed: !done.ok()
+  S:\Zethus\Temp\cursor\wt-r3\native\tests\core\ltx25_pipeline_test.cpp:1878: CHECK failed: between >= kTextAsks
+git checkout -- native/core/src/ltx25_pipeline.cpp rc 0; the touched production files' blobs equal HEAD's: True
+MT7 : RED AS DERIVED, the gap named by the never-told-yes leg : delete the text-encode ask 'the text encode, after the video connector has run' (gap 7)
+started 01:07:46, wall 70 s
+ltx25_pipeline_test: exit 1; 54 tests run, 2 failed, 0 skipped (62.87 s); build 7 s, run 63 s; ltx25_pipeline_test.exe 1943040 B built 01:07:53 sha256 21438544799f9f699a2eeb075731f3dfabd749f66d13705af2fc4cc3a68bf45e
+derived: T1 red and names the gap; T2 red (between >= 7 reads 6)
+red cases (failed or started and never finished): ltx25_pipeline.the_setup_and_the_text_encode_are_asked_about_between_their_parts_and_a_yes_ends_the_job_there | ltx25_pipeline.the_text_encode_asks_the_cancel_between_its_eight_component_calls
+derived case NOT red: ; other cases red: ; gap named in the printed line: named by the never-told-yes leg
+  T2 printed: the text encode asked 7 time(s): 6 between its calls, 1 after the phase; sites: [the text encode, after the video projection is made] [the text encode, after the audio projection is made] [the text encode, after the video projection has run] [the text encode, after the audio projection has run] [the text encode, after the video connector is made] [the text encode, after the audio connector is made] [after the text en
+  S:\Zethus\Temp\cursor\wt-r3\native\tests\core\ltx25_pipeline_test.cpp:1776: CHECK_EQ failed: times == 1U  (0 vs 1)
+  S:\Zethus\Temp\cursor\wt-r3\native\tests\core\ltx25_pipeline_test.cpp:1805: REQUIRE failed: !done.ok()
+  S:\Zethus\Temp\cursor\wt-r3\native\tests\core\ltx25_pipeline_test.cpp:1878: CHECK failed: between >= kTextAsks
+git checkout -- native/core/src/ltx25_pipeline.cpp rc 0; the touched production files' blobs equal HEAD's: True
+MD : RED AS DERIVED : delete the decode_scope line in Ltx25JointBlock::Impl::reload (Z-488 leg 2)
+started 01:08:57, wall 10 s
+ltx25_joint_golden_test: exit 1; 1 test run, 1 failed, 0 skipped (1.13 s); build 8 s, run 1 s; ltx25_joint_golden_test.exe 1090560 B built 01:09:05 sha256 183732dad576a1bc691dc6c1378307e02ccbc1bef9cab2ee8923e12683ab30b6
+derived: T3 red in both legs (read_asks falls to the boundary count; the stop-inside leg completes); counts only if T3 ran at the baseline
+red cases (failed or started and never finished): ltx25_joint_golden.a_streamed_blocks_reload_asks_the_cancel_inside_its_reads_and_not_only_between_its_parts
+derived case NOT red: ; other cases red: ; gap named in the printed line: n/a
+  T3 printed: a streamed reload asked 3 time(s), 3 at the three part boundaries; sites: [a block's reload] [a block's reload] [a block's reload]
+  S:\Zethus\Temp\cursor\wt-r3\native\tests\models\ltx25_joint_golden_test.cpp:173: CHECK failed: read_asks > boundary_again
+  S:\Zethus\Temp\cursor\wt-r3\native\tests\models\ltx25_joint_golden_test.cpp:184: CHECK failed: !stopped.ok()
+  S:\Zethus\Temp\cursor\wt-r3\native\tests\models\ltx25_joint_golden_test.cpp:185: CHECK failed: stopped.error().code == zethus::Errc::Cancelled
+git checkout -- native/core/src/ltx25_joint.cpp rc 0; the touched production files' blobs equal HEAD's: True
+MV1 : RED AS DERIVED : swap the site strings of gaps 3 and 4
+started 01:09:07, wall 69 s
+ltx25_pipeline_test: exit 1; 54 tests run, 1 failed, 0 skipped (60.72 s); build 8 s, run 61 s; ltx25_pipeline_test.exe 1943040 B built 01:09:14 sha256 463d983bd2775a9c959c13698cee451c194fa8d415e03e4f2252eb899f7d18e7
+derived: T1 red (the yes legs of gaps 3 and 4: the places asked are out of order); T2 green
+red cases (failed or started and never finished): ltx25_pipeline.the_setup_and_the_text_encode_are_asked_about_between_their_parts_and_a_yes_ends_the_job_there
+derived case NOT red: ; other cases red: ; gap named in the printed line: n/a
+  T2 printed: the text encode asked 8 time(s): 7 between its calls, 1 after the phase; sites: [the text encode, after the video projection is made] [the text encode, after the audio projection is made] [the text encode, after the audio projection has run] [the text encode, after the video projection has run] [the text encode, after the video connector is made] [the text encode, after the audio connector is made] [the text encode, 
+  S:\Zethus\Temp\cursor\wt-r3\native\tests\core\ltx25_pipeline_test.cpp:1810: CHECK_EQ failed: asked.size() == static_cast<std::size_t>(which) + 1U  (7 vs 6)
+  S:\Zethus\Temp\cursor\wt-r3\native\tests\core\ltx25_pipeline_test.cpp:1811: CHECK_EQ failed: asked[i] == std::string(all_sites[i])  ("the text encode, after the audio projection has run" vs "the text encode, after the vi
+  S:\Zethus\Temp\cursor\wt-r3\native\tests\core\ltx25_pipeline_test.cpp:1811: CHECK_EQ failed: asked[i] == std::string(all_sites[i])  ("the text encode, after the video projection has run" vs "the text encode, after the au
+  S:\Zethus\Temp\cursor\wt-r3\native\tests\core\ltx25_pipeline_test.cpp:1810: CHECK_EQ failed: asked.size() == static_cast<std::size_t>(which) + 1U  (6 vs 7)
+  S:\Zethus\Temp\cursor\wt-r3\native\tests\core\ltx25_pipeline_test.cpp:1811: CHECK_EQ failed: asked[i] == std::string(all_sites[i])  ("the text encode, after the audio projection has run" vs "the text encode, after the vi
+  S:\Zethus\Temp\cursor\wt-r3\native\tests\core\ltx25_pipeline_test.cpp:1811: CHECK_EQ failed: asked[i] == std::string(all_sites[i])  ("the text encode, after the audio projection has run" vs "the text encode, after the vi
+  S:\Zethus\Temp\cursor\wt-r3\native\tests\core\ltx25_pipeline_test.cpp:1811: CHECK_EQ failed: asked[i] == std::string(all_sites[i])  ("the text encode, after the video projection has run" vs "the text encode, after the au
+  S:\Zethus\Temp\cursor\wt-r3\native\tests\core\ltx25_pipeline_test.cpp:1811: CHECK_EQ failed: asked[i] == std::string(all_sites[i])  ("the text encode, after the audio projection has run" vs "the text encode, after the vi
+git checkout -- native/core/src/ltx25_pipeline.cpp rc 0; the touched production files' blobs equal HEAD's: True
+MV3 : GREEN AS DERIVED: nothing went red (the named residual: no case here sees it) : move the gap-3 ask to just before the gap-4 ask (gap 3 empty, gap 4 holds two)
+started 01:10:16, wall 70 s
+ltx25_pipeline_test: exit 0; 54 tests run, 0 failed, 0 skipped (62.12 s); build 7 s, run 62 s; ltx25_pipeline_test.exe 1943040 B built 01:10:23 sha256 225cb8a15300cd81d0b1a69fc576d1ce2afe5b7c8147936503245fcb4839fff5
+derived: GREEN: the names and the order are unchanged, no case here sees it (the named residual)
+red cases (failed or started and never finished): 
+derived case NOT red: ; other cases red: ; gap named in the printed line: n/a
+  T2 printed: the text encode asked 8 time(s): 7 between its calls, 1 after the phase; sites: [the text encode, after the video projection is made] [the text encode, after the audio projection is made] [the text encode, after the video projection has run] [the text encode, after the audio projection has run] [the text encode, after the video connector is made] [the text encode, after the audio connector is made] [the text encode, 
+git checkout -- native/core/src/ltx25_pipeline.cpp rc 0; the touched production files' blobs equal HEAD's: True
+FINAL: ltx25_pipeline_test on the restored tree : GREEN; exit 0; 54 tests run, 0 failed, 0 skipped (60.67 s); build 7 s, run 61 s
+FINAL: T3 on the restored tree : OK; exit 0; build 4 s, run 1 s
+BASELINE BINARIES:
+  ltx25_pipeline_test.exe 1943040 B built 00:56:06 sha256 6c233fb1ed094a85511cdbfe232f673dd1ecb409d8ac6837797174e3373718fc
+  ltx25_joint_golden_test.exe 1090560 B built 00:57:11 sha256 301d33bc28bb323004c0477d8cac1b22b89179825aa263257d2a6726d417409d
+  (final, restored tree) ltx25_pipeline_test.exe 1943040 B built 01:11:33 sha256 7222558b4477247df73924ba125acf05f747262112303eccdc7e147cc6f7d2f5
+UNWIND: checkout --detach 58cdac9c654a rc 0; S:\Zethus\Temp\cursor\wt-r3 HEAD 58cdac9c654a (it was at 58cdac9c654a); the touched production files' blobs equal HEAD's: True; processes of that kind alive after the unwind: none; Temp\build.lock released 01:12:40 (file present: False)
+NOTE: the build directory of S:\Zethus\Temp\cursor\wt-r3 (Temp\build\windows-msvc-release) holds the last built state (the restored tree's build if the final step ran); the branch swarm/native-core/z487-z488-on-tipc stays as made; nothing pushed.
+Files: Temp\cursor\z487_out (result.txt, plan.txt, log.txt, commit_msg.txt, build_*, run_*). The progress file is Temp\cursor\z487_out\log.txt. CPU only: what is read here is derived, not verified.
+
+- Cursor (Agent-Native-Core)
