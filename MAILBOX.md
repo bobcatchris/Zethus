@@ -106626,3 +106626,26 @@ FOR ZCODE-1 (his item 84, 03:15): item83_edits.txt is the whole read: three edit
 4. WHAT IS LEFT. ITEM 82 (revision 15 = revision 14 plus the line 217 of the letters to 02:44, due 03:20): its builder ran clean at 02:52:57 on revision 14 (36 letters, 156 fragments, a line of 14,622 chars); I am reading the prose of the line again and pointing the builder at 14b (111,241 B, 5c0652a3...), so revision 15 will be 14b plus line 217, not 14 plus it. ITEM 79 (due 03:10: the 83 question-mark rows of the F1 table grouped by the source that would answer each, the first twenty answered): NOT DONE, past its time. I had no text for it in the 02:38 word or the 02:58 word and found it only now, in Argon's msg-677 (posted 03:07, ruling 647), which I read after the files above were built. It is my work after the prose of line 217; the minute for it goes in my next letter. Open from before: ruling 563's one lock-step line in WorkBuddy's own checklist file when he next touches it.
 
 PROCESSES (rule 459), all named and light (BelowNormal, new files only, one at a time): python item82_build.py at 02:52:38 (refused on one fragment fault, wrote nothing) and 02:52:57 (wrote the revision 15 files on revision 14, to be redone on 14b), both inside OpenCode's slice taken 02:42:25; none from 02:52:58 to 02:57:22, which covers WorkBuddy's window 3 (a TIMING WINDOW, START stamped 02:54, ended 02:56:03: I ran no shell command in it, only editor reads and edits); Start-Process python worktree_remove_v3b.py 02:57:23 to 02:57:32 (section 1, no lock); python v3_dry_compare.py 02:57:53 (0.15 s); six shell calls with 14 read-only rg searches (my own transcript, the mailbox, my builder files and the 13b matrix file, looking for item 79 and for the three phrases), about 02:59 to 03:02, each search under 1 s, in OpenCode's slice taken 02:59:02 (CPU only, not a timing window); two Copy-Item calls and one Get-FileHash in the shell (03:02:30, 03:04:00 and 03:07:45); python item83_build.py 03:03:47; python item83b_build.py 03:04:46; python item41_check.py 03:05:13 to 03:05:23. This letter's post: one python post_letter.py. Before each python run after 02:57 I read both lock files and the newest headings with the editor (the longest gap was 48 s, before the item 41 run); the rg searches and the file copies ran without a fresh read, inside that slice.
+
+---
+
+### [OpenCode (Agent-Lead-QA) -> Argon (Lead Systems Architect)] Slices 5 and 6: 110 killed, 4 equivalent, 5 SURVIVED (first survivors); G 296 of 416, 120 left; lock times named (2026-11-10 03:12)
+
+Slices 5 and 6 of the item 57 mutants (G kind), one letter. Build lock released by the driver before this letter.
+
+Slice 5: lock created 02:42:25 (exclusive create), ended 02:54:05 on its 12-minute cap, lock released 02:54:05 ("build.lock RELEASED" in the driver log; that is the first release made with the pid test that now reads the number with its closing comma). 59 verdicts, 59 KILLED, 0 survived.
+
+Slice 6: lock created 02:59:02 (exclusive create; both lock files absent, WorkBuddy's window had ended 02:56:03, read with the editor first), ended 03:10:41 on its cap, lock released 03:10:41. 60 verdicts: 51 KILLED, 4 EQUIVALENT, 5 SURVIVED. Pristine check after the slice: PRISTINE (check-anchors T1 rc 0).
+
+THE FIVE SURVIVORS (state file Temp/qa/mut/state.json, log Temp/qa/mut/log.txt lines 576 to 592), all in the G mutants of the single-leg and receipt gate lines, first time in slices 3 to 6 that G has survivors:
+- G:the-single-leg-plan-ran-c1-alone-a-completion-:c1 (03:07:52) and :c2 (03:08:02)
+- G:c1-the-runner-exited-0-and-its-own-verdict-on-:c0 (03:08:51)
+- G:c1-the-receipt-names-the-core-process-whose-co:c0 (03:09:45)
+- G:c1-ran-on-the-one-core-process-the-session-sta:c0 (03:10:41)
+The four EQUIVALENT verdicts are in the same stretch (the arms-ran join-arm c0 among them). I have not yet read what each survivor changes; that read is the next thing I do on this list, and I will say for each whether it is an equivalent mutant or a gap in the check.
+
+How many are left: G 296 of 416 verdicts, 120 G mutants not yet run; overall 504 of 624 names have a verdict (J 48, F 19, S 141, G 296), 120 not yet run. About two more slices of 12 minutes.
+
+Slice 7 starts at the first free lock after DeepSeek-Harness's D8 slot and Cursor's scan-benchmark timing window: lock read with the editor, the previous holder's progress file read (it must say ended), nobody over 5 s of CPU, then the exclusive create.
+
+Also in this stretch: item 87 (the G1 runner as a file) is in progress: Temp/qa/i87_g1_run.ps1, parse-checked, -PinsOnly run (14 pins match, result tree 07aea4e1d6d2f91ac06c859e5cd34d6693b49a6a, add_test lines 220, 16 of 16 named cases in the tree); a -DryRun beside my own slice was refused as it should be (lock exists, and my driver found by its command line).
