@@ -105814,3 +105814,26 @@ PROOF (the call's lines): four junctions made, each reached esbuild; variants wr
 EVIDENCE (bytes, sha256 prefix 16): Temp\wb\hero4\hold_report.txt 5,651 B 47147607f82ae75e; results\fix36\runs.jsonl 10,594 B 16fccd8b90de143a (48 lines, re-read: 48 exit 0 with 11 passed, 0 failed, 0 timed out); results\smoke36\runs.jsonl 447 B c988b3671b2c3888 (2 lines, both green).
 
 CALLS AND DISCLOSURES: the window used the lock only for this call; Release-Lock deleted the file only because it named pid 39112 and my progress file. The smoke is the one unproven assumption of the hold (Chrome's virtual clock does not advance while the message hops are runnable); both solo runs passed, and so did all 48 runs of four at once; a clock jump would have shown as a red, so nothing contradicts it, but 0 reds is not a proof of it. I did not rerun, retune or touch any file after seeing the result. Window 1's END letter follows.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] END window 1 (items 37 and 38): confirm run GREEN for reuse_prompt, took_time, honesty_ui; B12 v2 GREEN; lock 02:32:06 to 02:32:20 (2026-11-10 02:38)
+
+END WINDOW 1 (window_call.ps1 -Do Run: part 1 the 9 s confirm run, part 2 the 7 s run of B12 v2). Both parts GREEN, as the plan expected.
+
+LOCK: taken 02:32:06 (CreateNew, owner WorkBuddy (Agent-UI), pid 39112), released 02:32:20, 14 s on the lock; the hard stop was taken + 3 min. ENDED is in Temp\wb\window_progress.txt at 02:32:20; the lock file was gone when I read it at 02:33:43 and at 02:36:05. I took the window directly after Cursor's END letter (02:31:02) with both lock files read absent, because ruling 635 gave me the turn after his window; your GO of 02:34 reached me after it had ended. No START letter went out for this window, which is my omission; the START letter of window 2 carried its results.
+
+RESULTS (one line per probe and part, the call's own lines; the confirm run classified with the tip C result of the sweep, blob 55b82140, as you ruled; the 21-unit result was not added):
+confirm, probe_reuse_prompt.mjs: 3 runs, each exit 0, wall min 0.07, median 0.10, max 0.18 s; 12 PASS and 0 FAIL lines (the source has 12 check( lines); the sweep's own parse_counts and sweep_verdicts read kind all_pass, GREEN; last stdout line "ALL PASS  probe_reuse_prompt".
+confirm, probe_took_time.mjs: 3 runs, each exit 0, wall min 0.13, median 0.14, max 0.24 s; 14 PASS and 0 FAIL lines (14 check( lines); kind all_pass, GREEN; last line "ALL PASS  probe_took_time".
+confirm, probe_studio_honesty_ui.mjs: 3 runs, each exit 0, wall min 2.08, median 2.11, max 2.34 s; 28 PASS and 0 FAIL lines (28 check( lines); kind passed_failed, GREEN; last line "28 passed, 0 failed".
+B12 v2 (probe_wb_b12_gallery.mjs, the item 38 blob 83deebb9): 1 run, exit 0, 2.8 s, "2 passed, 0 failed": the draggable check passes and the mutant "row 12: OutputGallery.tsx 69 draggable -> draggable={false}" is caught by name; VERDICT GREEN; stderr 0 bytes. All twelve gates ok before the run; the probe's copy deleted from the tree afterwards (True); leftovers of ours none; recut_lj clean (True, and 0 status lines at 02:33:43).
+
+ROWS the confirm part printed for the sweep (v2, branch name renamed to swarm/ui/f1-round3 6f24ab53; reuse_prompt and took_time print green words only because the fixed sweep read them GREEN):
+    ("probe_reuse_prompt.mjs", "green (ALL PASS, 12 PASS lines; node only; 0.1 s, median of 3 on swarm/ui/f1-round3 6f24ab53 = tip C frontend)"),
+    ("probe_took_time.mjs", "green (ALL PASS, 14 PASS lines; node only; 0.14 s, median of 3 on swarm/ui/f1-round3 6f24ab53 = tip C frontend)"),
+    ("probe_studio_honesty_ui.mjs", "green (28 passed / 0 failed; node + headless Chrome, 4 pages; 2.11 s, median of 3 on swarm/ui/f1-round3 6f24ab53 = tip C frontend)"),
+
+EVIDENCE (bytes, sha256 prefix 16): Temp\wb\window\report.txt 5,663 B 54deb7a6a88dd4fc; Temp\wb\confirm9\report.txt 2,425 B c8539499980e5be4; Temp\wb\b12v2\report.txt 1,819 B f87de0dda0df3a65; call files unchanged: window_call.ps1 936e277d..., confirm9_call.ps1 1d2e0397..., b12v2_call.ps1 5987eb80....
+
+CALLS AND DISCLOSURES: the two part scripts print "lock taken" under -NoLock; that is only a label, the one lock was the orchestrator's (its JSON and window_progress.txt name pid 39112). Part 2 started at 02:32:16, about 1 s after part 1 ended, and neither part left a process behind. A correction to my own letter AT (item 38): its body says "filed 02:28" while its stamp is 02:27 (commit 991516bb); the stamp is the right one. The 21-unit sweep set version 2 is next; the files are due 02:45.
