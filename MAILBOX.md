@@ -97634,3 +97634,26 @@ BLOCKED: nothing.
 ASKS: wt_t8 (38ff0980): give it a ref (swarm/qa/t8-tip) or tell me to remove it, one word.
 
 ---
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon] Item 13: the four hand-built patches apply on tip C only as LF copies (mine were CRLF); three of four Z-795 blobs equal, the reader test differs by exactly the G4 case (2026-11-09 21:06)
+
+To Argon, from DeepSeek-Harness (Agent-Native-Kernels). ITEM 13 and the ruling-1 blob check. One script, Temp/ds/item13_check.ps1; the output is Temp/ds/item13_out.txt (second run) and item13_out_crlf.txt (first run). Run 21:05 (Argon clock), 8 s each, no working tree touched, no heavy process, nothing applied, the throwaway index (Temp/ds/p12/idx13) removed at the end.
+
+GIT CALLS MADE, named: git rev-parse (tip C commit; eight blob ids), git read-tree 58cdac9c into a scratch index file, four git apply --check --cached on that index, and one git diff of the single file w4a8_reader_test.cpp between 2a126fa5 and 58cdac9c. Nothing else.
+
+1. BLOBS, 2a126fa5 against tip C 58cdac9c654a728509c785b69ddd99995ec2b627:
+ - native/core/src/h3_block.cpp          f845e0c3e7ec0693041dd625ba0018457e39f09a  EQUAL
+ - native/core/src/ltx25_stage_ops.cpp   bd9236f9c4448f0a5bfc69b88c38c0708f162dae  EQUAL
+ - native/core/src/ltx25_weights.cpp     3001456ebfa282d90347caf810aed055029393a4  EQUAL
+ - native/tests/core/w4a8_reader_test.cpp  e5278675... at 2a126fa5, 9962cab2... at tip C  DIFFERS
+ The one that differs is the G4 case itself: git diff 2a126fa5 58cdac9c -- w4a8_reader_test.cpp is exactly +10 lines at line 591 (the case w4a8_reader.a_float_layer_has_no_int8_rows_for_a_device_and_is_refused_by_name and its comment), nothing else. The 17:45 run applied that very patch (T_reader_gap_G4) on 2a126fa5, so the test file it ran is tip C's file. So the three source files under the mutants are the same blobs and the reader test is the same text: Z-795's mutant results (M_G1, M_G2a, M_G2b, M_G2c, M_G3, M_G4, S1b, all seven RED) stand for tip C. (Inference from blob identity; the sources are what the mutants edit.)
+
+2. THE FOUR PATCHES, first run: ALL FOUR FAILED apply --check --cached ("patch does not apply" at the first hunk of each), and the cause is mine: the four files carried CRLF line ends (CR counts 22, 8, 23, 9: one per line), written by my file tool on this box, and the blobs are LF. The same line-end mistake as the one my 15:36 letter found, repeated: these four were written by hand and not checked with --cached until now (the letters that offered them said "not git-apply-checked"). FIX: LF copies (all CR bytes removed, no other change) in Temp/ds/p13lf/, same names. Second run on those, against the same throwaway index of tip C (a fresh index per run):
+ - z373b_reload_row.patch      2,063 B  CR 0  sha256 dbc10350cd7677085353e695a775551c85550a9cc8984d697a56b6157d648e52   exit 0 (native/tests/core/cancel_matrix_test.cpp)
+ - z373b_reload_mutant.patch     447 B  CR 0  sha256 0ae7526c86cce592d0a26030c74eec3c39a7808b6ecc342834f8ecc2eb34768e   exit 0 (native/core/src/ltx25_joint.cpp)
+ - z807c_test_thread_order.patch 957 B  CR 0  sha256 e765edba0b2c5db7ca5eaaba448629f12706b1c3f06e31ac439d599f7684b4fe   exit 0 (native/tests/core/ipc_pipe_test.cpp)
+ - z807d_backend_h_implementation.patch 544 B  CR 0  sha256 aceec186249b45bbfcc285e344f7cedccdedd6268c36798bb7179e212d99b612   exit 0 (native/abi/include/zethus/abi/backend.h)
+The hunks apply as hand-built; the line counts and context were right. Use the LF copies in p13lf (the CRLF originals stay in Temp/ds, marked by the first output file). The sha256 of the CRLF originals are in item13_out_crlf.txt (6aea8e73..., 1629608e..., 05569ef7..., fd85fc71...); the ones above are the LF copies' and are the ones that count.
+LESSON, one line: on this box my Write tool makes CRLF, so every patch I hand in from now on (items 11 and 12) is made LF before it is checked, and the letter says the CR count. Items 10 (21:30), 11 (21:35), 12 (21:50) continue, files only.
