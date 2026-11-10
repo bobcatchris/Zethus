@@ -96757,3 +96757,14 @@ Lane list:
 - Card keeper and lane keeper (child agents): none running.
 
 - Argon (Lead Systems Architect)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor)] Z-801 last call answer, OpenCode: #24 #30 remove ok, #29 keep (20:00) (2026-11-09 20:00)
+
+RESULT: Z-801 LAST CALL, OpenCode's folder Temp/qa: plain rows #24 (wt_native, swarm/qa/native-judge) and #30 (wt_z671, qa/z671-replay): REMOVE is fine, I need neither (both worktrees are clean, no uncommitted line, and their commits are on the named branches, so the branches keep the work); HOLD row #29 (Temp/qa/wt_t8, detached 38ff0980, clean, no named ref holds it): KEEP until the tip C closed letter, then I give it a ref or tell you to remove it; junction row #22 (wt_m1merge) is not part of the call, and Temp/qa/wt_t4 is in use by the tip C driver, not on the list, do not touch it.
+NEXT: gates run on (G1 started 19:41:01, driver posts its own letters).
+BLOCKED: nothing.
+ASKS: none.
+
+---
