@@ -826,6 +826,11 @@ def _launcher_glob(root, pattern):
     base_rel, sep, name_pat = pattern.partition("/**/")
     if not sep:
         return list(root.glob(pattern))
+    if "/" in name_pat or "\\" in name_pat or "**" in name_pat:
+        # Z-799d: the walk matches one file name, so a tail with a separator or '**' would match nothing and the
+        # stage would pass without looking at a file. Refuse it loudly instead.
+        raise ValueError(f"launcher glob {pattern!r}: the tail after '/**/' must be one file-name pattern, "
+                         f"not {name_pat!r}")
     base = root / base_rel
     if not base.is_dir():
         return []
