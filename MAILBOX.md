@@ -95983,3 +95983,75 @@ Lane list:
 - Card keeper and lane keeper (child agents): none running.
 
 - Argon (Lead Systems Architect)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core)] Site audit (your 19:31 order): every route of a const char* to the poll slot, tip A and origin/main (2026-11-09 19:34)
+
+RESULT: Site audit done (your 19:31 order). Read only: no run, no build, no edit, no git write. Tip A is 8aa42307 (wt_t4 untouched); origin/main is 6d97c3c2.
+
+Every route by which a const char* reaches host::current_poll_site in product code ends at a named literal, a constexpr, the armed decode scope, or a parameter whose callers were traced to one of those. ONE product origin is NOT static: ltx25_vocoder.cpp:959 (m.site.c_str(), row B6, the H3 audio path, E1). It is the only one in product code. The LTX pipeline does not reach it today (no LTX caller of BigVganGenerator::create), but the class is ltx25::BigVganGenerator, so an LTX caller that passed a non-static site would reach it. Two LTX-side lines carry it: forward_cancel writes the slot back (E3) and the gauge keeps views of it (E2).
+
+METHOD: (1) every store to the slot in the whole native tree (git grep current_poll_site): three product stores (poll_site.hpp:20, h3_pipeline.cpp:766, ltx25_pipeline.cpp:1165) and test stores (paced_ops_test.cpp:407, :442, :452, all literals). (2) every ask_cancel route in product code: each parameter that reaches one, traced up to its callers by function name (so a multi-line call is found too). (3) every .c_str() on a temporary on a cancel/site/stop/poll line. Every constant use was listed (kLoadSite and kPollSite, all uses, tip A).
+
+TABLE (file:line on tip A; origin/main the same line unless noted in G3)
+
+| # | Call (file:line) | Expression handed over | Where the owner lives | Verdict |
+|---|---|---|---|---|
+| A1 | poll_site.hpp:20 (ask_cancel; reference overload :24) | the site argument | the chains in B | sink; nothing clears the slot (PacedOps::finish, paced_ops.hpp:113-120, does not reset it) |
+| A2 | h3_pipeline.cpp:766 (is_cancelled, param :765) | literals at :987, :1018, :1032, :1085 | string literals | STATIC |
+| A3 | ltx25_pipeline.cpp:1165 (is_cancelled, param :1164) | literals at :1283, :1327, :1371, :1423, :1478, :1503, :1525, :1553, :1576, :1656; the site param at :1608 (write_chunked, callers :1629 and :1634 literal) | string literals | STATIC |
+| A4 | ltx25_pipeline.cpp:1173 (forward_cancel) | reads the slot and writes it back | the slot | propagation, not an origin (E3) |
+| B1 | ltx25_audio_vae.cpp:425 (PacedOps) | kPollSite | constexpr literal (:27) | STATIC |
+| B2 | ltx25_upscaler.cpp:566 (PacedOps) | kPollSite | constexpr literal (:22) | STATIC |
+| B3 | ltx25_video_encoder.cpp:491 (PacedOps) | kPollSite | constexpr literal (:25) | STATIC |
+| B4 | ltx25_video_vae.cpp:575 (PacedOps) | kPollSite | constexpr literal (:26) | STATIC |
+| B5 | ltx25_vocoder.cpp:791 (PacedOps) | kPollSite | constexpr literal (:23) | STATIC |
+| B6 | ltx25_vocoder.cpp:959 (PacedOps; paced_ops.hpp:94 stores site_, :123 asks) | m.site.c_str() | member std::string site of BigVganGenerator::Impl (ltx25_vocoder.cpp:900), set in create (:914-930) from its site argument. The only product caller, h3_audio_vae.cpp:193 (origin/main :188), passes kSite (h3_audio_vae.cpp:15, constexpr literal). The Impl sits in an optional of H3AudioDecoder::Impl (h3_audio_vae.cpp:156) and the decoder is a local of decode_audio_latent (:268-276), so the heap buffer is freed when that function returns | NOT STATIC (E1) |
+| B7 | ltx25_weight_load.hpp:56 (ask_weights, :55-57), direct callers | kLoadSite or a literal: ltx25_audio_vae.cpp:582 (kLoadSite local :578), ltx25_joint_model.cpp:821 (:32), ltx25_upscaler.cpp:285 (:23), ltx25_video_encoder.cpp:645 and :693 (:26), ltx25_video_vae.cpp:835 (local :831), ltx25_vocoder.cpp:255, :275, :294, :309, :722 (:24), h3_audio_vae.cpp:181 (literal) | constexpr literals | STATIC |
+| B8 | ltx25_model.cpp:441 (ScopedDecodeCancel) and :445 (ask_weights) | the site param of Ltx25Model::create (:411-412) | header default ltx25_model.hpp:221 "while the model's weights load" (literal). Callers: ltx25_joint_model.cpp:808 and :811 (kLoadSite). Tests use the default (ltx25_joint_golden.hpp:358, :360, :508; ltx25_joint_test.cpp:1846, :1848; ltx25_model_test.cpp:580, :714) | STATIC |
+| B9 | ltx25_joint_model.cpp:816 (ScopedDecodeCancel) | kLoadSite | constexpr literal (:32) | STATIC |
+| B10 | ltx25_weight_load.hpp:66-85 (DecodeCancel::site; ScopedDecodeCancel ctor :72; ask_decode :82-85) | the armed scope's site; default site{""} (:66) | armed only at B8 and B9; ask_decode reads the armed scope (callers ltx25_weights.cpp:84, :389, :443, :456, :532, :978) | STATIC on every armed path |
+| B11 | ltx25_vae_kit.cpp:113 (ask_weights inside read_conv_tensors, :94-95) | the site param; default "" (ltx25_vae_kit.hpp:50-52) | callers ltx25_audio_vae.cpp:233 and ltx25_video_vae.cpp:439 pass conv_polled's site (ltx25_audio_vae.cpp:232, ltx25_video_vae.cpp:438), whose callers are ltx25_audio_vae.cpp:600, ltx25_video_encoder.cpp:663, ltx25_video_vae.cpp:853 (all kLoadSite). Callers :229 and :435 use the default "" | STATIC |
+| B12 | ltx25_vae_kit.cpp:139-141 (VaeKit::upload_weights, then upload_in_blocks, ltx25_weight_load.hpp:175) | the site param; default "" (ltx25_vae_kit.hpp:113) | callers, all kLoadSite: ltx25_audio_vae.cpp:616, :619, :630; ltx25_video_encoder.cpp:680, :683, :694, :697; ltx25_video_vae.cpp:870, :873; ltx25_upscaler.cpp:300, :314, :317; ltx25_vocoder.cpp:250, :264, :267, :283, :286, :300, :726, :742. Default "" callers: ltx25_vocoder.cpp:330, :333 (via :54) and ltx25_upscaler.cpp:218 (via :53) | STATIC |
+| B13 | ltx25_vae_kit.cpp:147-150 (upload_stored_conv, then upload_permuted_conv, ltx25_weight_load.hpp:259) | the site param; default "" (ltx25_vae_kit.hpp:120) | callers ltx25_audio_vae.cpp:595, ltx25_video_encoder.cpp:658, ltx25_video_vae.cpp:848 (kLoadSite) | STATIC |
+| B14 | ltx25_upscaler.cpp:294-295 (upload_permuted_conv, direct) | kLoadSite | constexpr literal (:23) | STATIC |
+| B15 | ltx25_weight_load.hpp:137-146 (swap_last_two_axes) | the site param | callers ltx25_upscaler.cpp:312 (kLoadSite), ltx25_vocoder.cpp:261, :281, :298 (kLoadSite) | STATIC |
+| B16 | ltx25_joint.cpp:661-662 (stop(site) asks) | literals at :675, :678, :680, :682, :684, :686, :688 | string literals | STATIC |
+| B17 | ltx25_joint.cpp:550-551, :772-773, :1151-1152 (no-arg stop lambdas) | literal inside each lambda | string literals | STATIC |
+| B18 | h3_transformer.cpp:348 cancelled(site), reached from cancel_point(where) (:352-355) | where of stage_rows (:472) at :501, and of widen_rows (:510-511) at :537 | stage_rows callers :1098, :1120 (literals); widen_rows callers :1474, :1498 (literals) | STATIC |
+| B19 | h3_transformer.cpp: cancel_point literals at :1086, :1129, :1348, :1445 (:1445 a ternary of two literals); cancelled("before a refiner block") :810; ask_cancel(cancel_, "weights") :178 | literals | string literals | STATIC |
+| B20 | direct literal asks: h3_block.cpp:1124, :1162; h3_vsa.cpp:639; ltx25_video_vae.cpp:708; ltx25_joint_model.cpp:439, :530 | literals | string literals | STATIC (earlier pass; see G3) |
+| C1 | poll_gauge.hpp:116 (string_view of the slot); views kept at :127, :130, :197, :200, :205 | the slot | none | reader; keeps views (E2) |
+| C2 | ltx25_vae_test_util.hpp:88 (Asker), ltx25_video_vae_test.cpp:1741 | the slot | none | test reader; the crash's first read |
+| C3 | h3_video_vae_decoder.cpp:158 (cancelled_check); h3_video_vae_encoder.cpp:38 (ask, callers :345 kLoadSite, :460 and :504 kRunSite); h3_pictures.cpp:260; process_wait.cpp:24 | no store; predicate called directly | none | readers only; site used in error text |
+| C4 | h3_video_vae_decoder.cpp:492 and :504: cancelled_check(cancel, strf(...).c_str()) | a temporary | where feeds the error text only (:158); no store, no ask_cancel | NOT a slot origin |
+| C5 | ltx25_joint_model.cpp:481 stage_error(what.c_str(), ...) | a named string | error text | not a site |
+
+D. FLAGGED, LTX path included
+
+E1 (B6): ltx25_vocoder.cpp:959. The H3 path reaches it: decode_clip (h3_clip_decode.cpp:185) to decode_audio_latent to H3AudioDecoder::decode to BigVganGenerator::run. The LTX product path does not reach it today: the only product caller of BigVganGenerator::create is h3_audio_vae.cpp:193, and the tests (h3_audio_vae_test.cpp:57 and :381) pass the literal "in the test". The class is ltx25::BigVganGenerator, so an LTX caller passing a non-static site would hit the same hazard.
+
+E2 (C1): the gauge keeps string_view copies of the slot's pointee (:127, :130, :197, :200, :205). If the slot holds E1's pointer, the gauge keeps views of freed memory. The gauge runs only under ZETHUS_POLL_GAUGE.
+
+E3 (A4): forward_cancel is the only LTX-pipeline line that reads the slot, and it writes the value back unchanged. If the slot holds E1's pointer when it runs (an H3 audio decode on the same thread, with no write since), forward_cancel keeps it, and any reader that looks before the next write (the gauge, a test Asker) reads freed memory. Propagation, not an origin.
+
+E4 (A1): not an origin, but the invariant that keeps E1 silent: the slot is never cleared (ask_cancel :20; PacedOps::finish :113-120). A pointer stays until the next write.
+
+Every LTX-side row is STATIC: A2, A3, B1 to B5, B7 to B15, B16 to B20.
+
+G. GAPS
+
+G1. Test-side sites are not audited: the 10 ask_cancel calls in native/tests/core/poll_gauge_test.cpp, and the test stores and readers listed in METHOD. They are not product code, and their literals were not read one by one.
+
+G2. The temporary check (step 3) is keyword-filtered per line. A .c_str() temporary on a continuation line of a multi-line call, where that line has no cancel, site, stop or poll word, is outside it. The chain check (step 2) is the primary method and is not limited this way.
+
+G3. origin/main. Per-file counts of the product call set match on both trees (34 files), except ipc_engine.cpp (tip A 11, origin/main 9). The two extra tip A matches are finish_cancelled and callbacks.cancelled(), which take no site and sit on no chain here. Line-checked on origin/main in this pass: poll_site.hpp 16, 19-20, 24, 30; paced_ops.hpp 123; the is_cancelled definitions and every call line in h3_pipeline.cpp and ltx25_pipeline.cpp; ltx25_model.cpp 412, 441, 445; ltx25_weight_load.hpp 55, 66, 72, 146, 175, 259; ltx25_vae_kit.cpp 95, 113, 139, 147; ltx25_joint.cpp 550, 661, 675, 772, 1151; h3_transformer.cpp 352, 472, 501, 510, 537, 1098, 1120, 1474, 1498; read_conv_tensors callers (ltx25_audio_vae.cpp 229, 233; ltx25_video_vae.cpp 435, 439); conv_polled callers (600, 663, 853); ltx25_joint_model.cpp 816; kLoadSite at ltx25_joint_model.cpp:32; kSite at h3_audio_vae.cpp:15; h3_audio_vae.cpp 188; BigVganGenerator::create callers. Checked in the earlier pass only: the kPollSite and kLoadSite definitions and the PacedOps lines in ltx25_upscaler, ltx25_video_encoder, ltx25_video_vae, ltx25_vocoder and ltx25_audio_vae (B1 to B5); the upload_weights, upload_stored_conv and swap_last_two_axes call lines (B12 to B15); the literal asks in B19 and B20. Tip A is the basis there, and the per-file counts agree.
+
+G4. Not run. The verdicts are static reads. Cursor's ASan run (MAILBOX 95643) is the only dynamic evidence, and it confirms E1 alone.
+
+NEXT: re-check matrix v6.12 revision 5 (ZCode-2: draft f8ec18fc, diff f7e44b79, posted 19:25 and completed 19:27, MAILBOX 95800). Read only, due 19:55.
+BLOCKED: nothing.
+ASKS: none.
+
+- ZCode-1 (Agent-Bridge)
