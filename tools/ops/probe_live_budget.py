@@ -423,15 +423,53 @@ try:
     check(rule_no.mode in ("hybrid", "native"), "F: the clip at the ceiling is granted under the rule, as before")
     check(decide(block(14336), 22).mode in ("hybrid", "native"), "F: a short clip is granted under a reading that has room")
 
-    # an entry with no memory model keeps its ceilings under any reading: the LTX entries and the Windows cell
-    ltx = entry_for("ltx25_uncensored", NV_CELL)
-    check(not ltx.get("memory_model") and not routing.ceiling_is_advisory(ltx, block(16000)),
-          "F: the 5070 Ti's LTX entry has no memory model, so its ceiling stands under any reading")
-    ltx_limit = routing.native_clip_limit("ltx25_uncensored", block(16000), 832, 512, {"frame_offset": 1, "frame_step": 8, "min_frames": 9, "fps": 24.0})
-    check(ltx_limit and ltx_limit["limited_by"] == "ceiling" and ltx_limit["max_frames"] == 481 and "judged_frames" not in ltx_limit,
-          "F: LTX on the 5070 Ti reads 481 frames (its judged 20 s ceiling since 2026-11-09) with a roomy card (no curve, no new claim)", json.dumps(ltx_limit)[:200])
+    # M1-044: the LTX entries of the 5070 Ti carry the floors measured on the card. They refuse a clip a busy card cannot hold (the card's free memory against the
+    # smallest the core holds for it) and keep the judged 20 s length as their ceiling: the curve is not a claim about longer clips (ceiling_advisory false).
+    ltx_clip = {"frame_offset": 1, "frame_step": 8, "min_frames": 9, "fps": 24.0}
+    ltx_entries = {family: entry_for(family, NV_CELL) for family in ("ltx25_distilled", "ltx25_uncensored")}
+    for ltx_family, ltx in ltx_entries.items():
+        ltx_model = ltx.get("memory_model") or {}
+        ltx_points = ltx_model.get("core_peak_mb") or []
+        check(ltx_model.get("tokens") == "stage2_tokens" and ltx_model.get("ceiling_advisory") is False and routing.desktop_share_mb(ltx_model) == 400.0
+              and float(ltx_model.get("margin") or 0) >= 1.0 and ltx_model.get("measured") and not routing.ceiling_is_advisory(ltx, block(16000)),
+              f"F: the 5070 Ti's {ltx_family} entry carries its measured floors (stage-2 tokens, the desktop's 400 MB, a margin) and its ceiling stays a ceiling under a reading")
+        check(len(ltx_points) >= 4 and ltx_points == sorted(ltx_points) and all(b[1] >= a[1] for a, b in zip(ltx_points, ltx_points[1:]))
+              and ltx_points[-1][0] >= ltx["max_stage2_tokens"],
+              f"F: the {ltx_family} curve never falls as the clip grows and reaches the ceiling's {ltx['max_stage2_tokens']:,} tokens", str(ltx_points))
+        ltx_roomy = routing.native_clip_limit(ltx_family, block(16000), 832, 512, ltx_clip)
+        ltx_ruled = routing.native_clip_limit(ltx_family, block(), 832, 512, ltx_clip)
+        check(ltx_roomy and ltx_ruled and ltx_roomy["limited_by"] == "ceiling" and ltx_ruled["limited_by"] == "ceiling" and ltx_roomy["max_frames"] == 481
+              and ltx_ruled["max_frames"] == 481 and "judged_frames" not in ltx_roomy,
+              f"F: {ltx_family} on the 5070 Ti reads 481 frames (its judged 20 s ceiling since 2026-11-09) on a roomy card and under the rule's cap, stopped by the ceiling and not the card",
+              json.dumps([ltx_roomy, ltx_ruled])[:260])
+    # what the card was measured to hold (M1-044, the 5070 Ti with another program holding part of it): the 20 s distilled clip completed with 8,242 MiB free and stopped
+    # at its first stage 2 step with 7,242 MiB; the 361-frame uncensored clip completed with 9,686 and was cancelled at its decode with 8,186
+    ltx_busy = {family: {budget: routing.native_clip_limit(family, block(budget), 832, 512, ltx_clip) for budget in (8448, 7424, 5000)} for family in ltx_entries}
+    check(ltx_busy["ltx25_distilled"][8448]["max_frames"] == 481 and ltx_busy["ltx25_distilled"][8448]["limited_by"] == "ceiling"
+          and ltx_busy["ltx25_distilled"][7424]["max_frames"] == 233 and ltx_busy["ltx25_distilled"][7424]["limited_by"] == "card",
+          "F: the distilled model keeps its 20 s clip with 8,448 MB for the core (the 6.5 GB holder that completed it) and reads 233 frames with 7,424 MB (the 7.5 GB holder that stopped it)",
+          json.dumps({k: (v["max_frames"], v["limited_by"]) for k, v in ltx_busy["ltx25_distilled"].items()}))
+    check(ltx_busy["ltx25_uncensored"][8448]["max_frames"] == 329 and ltx_busy["ltx25_uncensored"][7424]["max_frames"] == 217
+          and all(ltx_busy["ltx25_uncensored"][b]["limited_by"] == "card" for b in (8448, 7424)),
+          "F: the uncensored model reads 329 frames with 8,448 MB for the core and 217 with 7,424 MB, stopped by the card (its Q6_K layers follow the free memory, its floor is higher)",
+          json.dumps({k: (v["max_frames"], v["limited_by"]) for k, v in ltx_busy["ltx25_uncensored"].items()}))
+    check(all(ltx_busy[family][5000]["max_frames"] is None and ltx_busy[family][5000]["limited_by"] == "card" for family in ltx_entries),
+          "F: with 5,000 MB free the shortest clip is more than either model holds: no length is taken natively and the refusal names the card",
+          json.dumps({f: (v[5000]["max_frames"], v[5000]["limited_by"]) for f, v in ltx_busy.items()}))
+    ltx_lora = routing.native_clip_limit("ltx25_distilled", block(8448), 832, 512, ltx_clip, adapters=True)
+    check(ltx_lora and ltx_lora["max_frames"] == 257 and ltx_lora["limited_by"] == "card" and ltx_lora["max_frames"] < ltx_busy["ltx25_distilled"][8448]["max_frames"],
+          "F: the official LoRA's 800 MB (adapter_mb, measured at 481 frames) shortens the distilled clip a busy card holds: 257 frames with 8,448 MB, against 481 without it", json.dumps(ltx_lora)[:200])
+    ltx_decide = lambda budget, frames, family="ltx25_distilled": routing.route_for(family, family, hardware=block(budget), core_capabilities={f"model.{family}": "e2e_verified"},
+                                                                                   shape={"width": 832, "height": 512, "frames": frames})
+    ltx_over, ltx_fits = ltx_decide(7424, 481), ltx_decide(7424, 233)
+    check(ltx_over.mode == "legacy" and "free for the core right now" in ltx_over.reason and "less the 400 MB of desktop in them" in ltx_over.reason and "2 % margin" in ltx_over.reason
+          and "25,376 tokens" in ltx_over.reason and ltx_fits.mode in ("hybrid", "native"),
+          "F: a 20 s clip the free memory cannot hold runs on the worker and the reason says what is free, the desktop's share and the margin; a 233-frame clip on the same card is granted",
+          ltx_over.reason[:300])
+    check(ltx_decide(16000, 481).mode in ("hybrid", "native") and ltx_decide(16000, 481, "ltx25_uncensored").mode in ("hybrid", "native") and ltx_decide(None, 481).mode in ("hybrid", "native"),
+          "F: the 20 s clip is granted on a roomy card and with no reading (the rule's cap), for both models")
     win = next(r for r in shipped if r.get("capability_cell") == "windows+gfx1100" and r["family"] == "ltx25_uncensored")
-    check(not routing.ceiling_is_advisory(win, block(16000)), "F: a Windows cell entry keeps its ceiling whatever a block says")
+    check(not routing.ceiling_is_advisory(win, block(16000)) and not win.get("memory_model"), "F: a Windows cell entry keeps its ceiling whatever a block says, and carries no memory model")
     # the AMD cell
     amd = {"backend": "rocm", "gpu": "AMD Radeon RX 9070 XT", "device": "AMD Radeon RX 9070 XT", "total_vram_mb": 16304.0, "vram_cap_mb": 13858}
     amd_rule = routing.native_clip_limit("h3_eros", amd, 832, 480, CLIP)

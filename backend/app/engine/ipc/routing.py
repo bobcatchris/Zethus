@@ -137,8 +137,10 @@ def cap_source(hardware: dict | None) -> str | None:
 def ceiling_is_advisory(entry: dict, hardware: dict | None) -> bool:
     """True when an entry's H3 token ceiling (``max_h3_tokens``) is a record of how far its receipts reach and not a refusal: the entry carries a
     measured ``memory_model`` and the card has been read, so the estimate against what is free decides (owner msg-55). Without a reading, or
-    without a curve, the ceiling still refuses exactly as before."""
-    return bool(entry.get("memory_model")) and live_budget_mb(hardware) is not None
+    without a curve, the ceiling still refuses exactly as before. A model that says ``"ceiling_advisory": false`` keeps the ceiling a ceiling on a read card
+    too (M1-044: the LTX entries' curves are floors that refuse what a busy card cannot hold, and the judged 20 s length stays the longest clip they take)."""
+    model = entry.get("memory_model")
+    return bool(model) and model.get("ceiling_advisory", True) is not False and live_budget_mb(hardware) is not None
 
 
 def adapter_allowance_mb(model: dict, adapters: bool) -> float:

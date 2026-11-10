@@ -226,13 +226,14 @@ DecodeChoice plan_tiled_decode(const VideoDecoderPlan& plan, VideoExtent latent,
   }
   choice.fits = false;
   if (best_effort) {
-    // nothing passes the bound: name the candidate whose worst tile is smallest (the first of equals), judged against the element limit the operations index
+    // nothing passes the bound: name the candidate whose worst tile is smallest (the first of equals), judged against the element limit the operations index.
+    // A cut that leaves the worst tile as large as the whole decode (the halo each tile is fed is as long as the axis) saves nothing and costs the seams: not named.
     for (std::uint32_t split = 2; split <= 8; ++split) {
       for (int axis = 0; axis < 3; ++axis) {
         const std::optional<VideoTiling> tiling = candidate(split, axis);
         if (!tiling) continue;
         const std::optional<std::pair<std::uint64_t, std::uint32_t>> worst = worst_tile(*tiling, false);
-        if (!worst || worst->first > kVaeMaxElements) continue;
+        if (!worst || worst->first > kVaeMaxElements || worst->first >= choice.whole_peak) continue;
         if (!choice.tiling || worst->first < choice.tile_peak) {
           choice.tiling = *tiling;
           choice.tile_peak = worst->first;

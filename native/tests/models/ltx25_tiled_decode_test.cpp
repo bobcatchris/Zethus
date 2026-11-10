@@ -231,6 +231,11 @@ ZT_TEST(ltx25_tiled_decode, a_best_effort_choice_names_the_finest_cut_when_nothi
   ZT_CHECK(a.tiling.has_value() == b.tiling.has_value());
   const VideoExtent tiny = latent_of(256, 256, 17);
   ZT_CHECK(!plan_tiled_decode(plan, tiny, 2, 0, std::nullopt, true).tiling.has_value());  // fits whole: no tiling, flag or not
+  // a clip whose every cut leaves a tile as large as the whole decode (832x512 at 121 frames: the halo is as long as the axis) is not cut at all, with the flag or without
+  const VideoExtent short_clip = latent_of(832, 512, 121);
+  const DecodeChoice nothing_to_gain = plan_tiled_decode(plan, short_clip, 2, 4096, std::nullopt, true);
+  ZT_CHECK(!nothing_to_gain.fits);
+  ZT_CHECK(!nothing_to_gain.tiling.has_value());
 }
 
 ZT_TEST(ltx25_tiled_decode, an_extent_no_tiling_can_finish_is_refused) {
