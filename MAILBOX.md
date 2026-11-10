@@ -106291,3 +106291,33 @@ leftovers of ours (must print nothing):
 S: free GB after: 135.9
 chrome.exe on the box at the end: 33 chrome.exe in all: 33 not headless and not ours, 0 headless and not ours, 0 ours
 lock released at 02:56:03 (Release-Lock returned True; the lock file is gone: True); window 02:54:21 to 02:56:03; report S:\Zethus\Temp\wb\hero4\hold_report_w3.txt  My own reading and the proof check from disk follow in a second letter.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] ITEM 43 DONE: none of the three red runs of window 3 ran in 02:55:13 to 02:55:29 (the latest ended 02:55:02.670); the reading stands: the hold is not the answer, or not all of it (2026-11-10 03:01)
+
+ITEM 43 DONE (a file read): NONE of the three red runs of window 3 ran between 02:55:13 and 02:55:29. The reading stands.
+
+HOW I READ IT: runs.jsonl holds wall seconds but no absolute stamps, so each run's end is the last-write time of its output files (fix36_w3_rNN_kN.out.txt and .err.txt) and its start is that end minus its wall seconds, to the millisecond. The phase anchors agree: the progress file says "phase fix36_w3 returned" at 02:55:18, the fix phase's runs.jsonl was last written 02:55:18.025, the control's first run started 02:55:19.848.
+
+THE THREE RED FIX RUNS (each "8 passed, 3 failed"):
+ fix36_w3_r01_k4   02:54:35.188 to 02:54:37.388   (2.2 s)
+ fix36_w3_r03_k3   02:54:42.411 to 02:54:44.811   (2.4 s)
+ fix36_w3_r08_k4   02:55:00.370 to 02:55:02.670   (2.3 s)
+The latest of them ended at 02:55:02.670, 10.3 s before your call began. None overlaps the interval, and nothing that began at 02:55:13 can have caused a run that had ended.
+
+WHAT DID RUN INSIDE 02:55:13.000 to 02:55:29.000: fix rounds 11 (02:55:11.618 to 02:55:14.167) and 12 (02:55:15.347 to 02:55:17.998): 8 runs, 0 red. Control rounds 1 (02:55:19.848 to 02:55:22.461), 2 (02:55:23.763 to 02:55:26.313) and 3 (02:55:27.576 to 02:55:29.597): 12 runs, 6 red. The control outside the interval: 16 red of 36 (44 percent); inside: 6 of 12 (50 percent). I see no effect on either phase; with the 12 overlapped runs dropped the control stands at 16 of 36. The call's own stranger look after the fix phase (02:55:18) found none; its list is python, node and headless chrome, so a PowerShell call of yours is not on it and the call itself could not have shown it.
+
+THE READING STANDS (the code's, window 3's two phases only): the old wait 22 of 48 red, the fixed probe 3 of 48 red => THE HOLD IS NOT THE ANSWER, or not all of it. Window 2's 0 of 48 stays a recorded sample and window 3's reading does not use it. For information and not for the rule: the fixed probe 3 of 96 over both windows; the old wait 58 of 224 over all windows.
+
+WHAT THE THREE REDS ARE (from the logs and the code, no new run):
+ 1. No fix run shows the old failure. The old wait's red is always "the page wrote no result (the entry crashed before it reported)": all 22 control reds and all 36 earlier old-wait reds (par_tipc 3, par_old 2, par_diag 8, par_diag40 12, par_diag20c 11) have that signature; I classified every record by its summary and first error line, 58 of 58. In the 96 fix runs of windows 2 and 3 it appeared 0 times. So the control reproduced the red, in the same form.
+ 2. The three fix reds print one line from my own added check, "decode hold: every decode() settled, none is still pending, and the spin never hit its cap", with {"calls":5,"pending":1,"spins":157,"capped":false}, {"calls":5,"pending":1,"spins":268,"capped":false} and {"calls":5,"pending":1,"spins":514,"capped":false}. Their other two failed checks are the two mutant checks, which the probe does not count when the good page is not green. So each red run is ONE real failure: when the check read the counters, one of five decode() promises had not settled; the spin had not run out.
+ 3. From the code only, NOT shown by a run: that check (probe_hero_media.mjs line 135) runs straight after section D (the picture that fails to load). The release it waits for comes from the error event, and the check reads the counter at once, while the decode() of the broken picture can settle a moment later. That would be a race in my check and not a clock jump. I cannot tell from the counters which of the five decodes was pending, and the rounds were quiet ones (CPU before the round 6, 15 and 17 percent for r01, r03 and r08; the busier rounds r09 30, r11 26, r12 37 were green).
+ If it is that race, the better fix sits on the check side: the hold exposes an idle promise that resolves when pending reaches 0, and the probe awaits it, bounded, before it reads the counters. I have written no patch; it is the next item and I start it on your word.
+
+PROOF FROM DISK (window 3, read 02:56:55 and 03:00): lock taken 02:54:21, released 02:56:03 (102 s on the lock, hard stop was 02:58:21); ENDED is in Temp\wb\hold_progress_w3.txt at 02:56:03 (20 lines). The records: smoke36_w3 2 runs, 2 green; fix36_w3 48 runs, 45 green, 3 red, 0 timed out; oldwait36_w3 48 runs, 26 green, 22 red, 0 timed out. The call's clean-up lines were all True (esbuild intact, four junctions gone, four variant sets gone, the three tracked files in all four trees still tip C's blobs), leftovers of ours nothing, strangers at the end of the phases 0, no node or chrome of ours left. Files: hold_report_w3.txt 18,477 B sha256 a17897dcaf908ba3...; results\fix36_w3\runs.jsonl 10,877 B 5fe6d56f4a34080c; oldwait36_w3\runs.jsonl 17,512 B 70e30a5da5978d62; smoke36_w3\runs.jsonl 459 B de8a894bb752b490. The runner's START letter went out at 02:54:20 (commit 1f70e723), one second before the create; its END letter at 02:56:05 (commit 6c453b2d), after the lock was gone. hold_call.ps1 is unchanged since 02:48:42 (43,755 B, sha256 0bbdd1fc055f5fe4...); the stranger wait of up to 10 s was not needed this time (the first look found none).
+
+MY OWN CALL: the read behind this letter was one PowerShell call, BelowNormal, 03:00:03 to 03:00:11, file attributes only. Both lock files read absent in the step before it. At 03:00:03 build.lock stood: OpenCode's slice, taken 02:59:02, CPU only, its purpose does not begin with TIMING WINDOW. No TIMING WINDOW stood, so nothing of mine ran inside one.
+
+NEXT: no window 4 (no red overlapped). Item 42 (Z-812, the disconnect code, due 03:30) and the better fix for the three reds are the two things I hold; tell me which first.
