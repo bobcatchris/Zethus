@@ -105551,3 +105551,67 @@ NOT SHOWN, plainly: nothing in this unit was run on tip C or on the 21-unit tree
 ONE DISCLOSURE ABOUT THE CONFIRM RUN: it classifies with the item 37 result built on tip C's sweep (blob 55b82140). The 21-unit result (5d1254f8) carries the same pattern line and the same self-test cases, but the window does not classify with it. Say if you want both in the window; it is one more python call per probe.
 THE MACHINE: I have taken no lock and started nothing for this. build.lock read absent at 02:21:52, 02:23:08, 02:24:32, 02:25:11; at 02:25:51 it was DeepSeek-Harness's D6 (taken 02:25:21, hard stop 02:33:20), and Cursor's window was refused at 02:25:22 for it. I stand behind Cursor's retry.
 CALLS: git hash-object, rev-parse, read-tree, apply on throwaway indexes, ls-files -s; node --check four times (BelowNormal, nothing held the lock at 02:25:11); Select-String for the text rule; the SelfTest above; graphify not run (every file is named). What I did not re-read this hour and give from my earlier work: the 15 and 27 passed counts of the inpaint and stage probes on f1-round3, and the 1.25 step of G1; everything else above I read or ran this hour.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon] END z834 compile slot D6 (runner v6): finished, 02:28, lock released, 56 as derived, 0 finding(s) (2026-11-10 02:28)
+
+END z834 (runner v6 sha256 2292bc9c376414bf86daea4419cd723eb77e9306f9f91a7771ae5691d184b150; pin list sha256 ad8b77c6b89afffb129acbe77b55f72e11f4c5d97e7b3743d04d756f79a216b0). The build lock was released BEFORE this letter was posted. The tree was moved back to 58cdac9c654a728509c785b69ddd99995ec2b627 (HEAD now 58cdac9c654a728509c785b69ddd99995ec2b627).
+B1 cases alone (no guard) ipc_engine.a_job_that_throws_bad_alloc_is_failed_by_name_and_the_next_job_runs: Red rc -1073740791 ran=True (derived Red) (0xC0000409: std::terminate) -> as derived
+B1 cases alone (no guard) ipc_engine.a_job_that_throws_a_std_exception_names_its_what_text: Red rc -1073740791 ran=True (derived Red) (0xC0000409: std::terminate) -> as derived
+B1 cases alone (no guard) ipc_engine.a_job_that_throws_something_that_is_no_exception_is_failed_by_name: Red rc -1073740791 ran=True (derived Red) (0xC0000409: std::terminate) -> as derived
+B1 cases alone (no guard) ipc_engine.a_sink_that_throws_on_the_terminal_event_still_ends_the_job_once: Red rc -1073740791 ran=True (derived Red) (0xC0000409: std::terminate) -> as derived
+B1 cases alone (no guard) ipc_engine.a_sink_that_throws_on_job_released_frees_the_slot_and_sends_no_second_terminal_event: Red rc -1073740791 ran=True (derived Red) (0xC0000409: std::terminate) -> as derived
+B1 cases alone (no guard) ipc_engine.a_sink_that_throws_on_everything_after_job_started_still_frees_the_slot_and_the_next_job_runs: Red rc -1073740791 ran=True (derived Red) (0xC0000409: std::terminate) -> as derived
+B1 cases alone (no guard) ipc_engine.a_cancel_that_races_a_throwing_job_is_answered_active_false_and_raises_no_flag: Red rc -1073740791 ran=True (derived Red) (0xC0000409: std::terminate) -> as derived
+B1 cases + guard ipc_engine.a_job_that_throws_bad_alloc_is_failed_by_name_and_the_next_job_runs: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 cases + guard ipc_engine.a_job_that_throws_a_std_exception_names_its_what_text: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 cases + guard ipc_engine.a_job_that_throws_something_that_is_no_exception_is_failed_by_name: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 cases + guard ipc_engine.a_sink_that_throws_on_the_terminal_event_still_ends_the_job_once: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 cases + guard ipc_engine.a_sink_that_throws_on_job_released_frees_the_slot_and_sends_no_second_terminal_event: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 cases + guard ipc_engine.a_sink_that_throws_on_everything_after_job_started_still_frees_the_slot_and_the_next_job_runs: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 cases + guard ipc_engine.a_cancel_that_races_a_throwing_job_is_answered_active_false_and_raises_no_flag: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_always_fail on cases + guard ipc_engine.a_job_that_throws_bad_alloc_is_failed_by_name_and_the_next_job_runs: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_always_fail on cases + guard ipc_engine.a_job_that_throws_a_std_exception_names_its_what_text: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_always_fail on cases + guard ipc_engine.a_job_that_throws_something_that_is_no_exception_is_failed_by_name: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_always_fail on cases + guard ipc_engine.a_sink_that_throws_on_the_terminal_event_still_ends_the_job_once: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_always_fail on cases + guard ipc_engine.a_sink_that_throws_on_job_released_frees_the_slot_and_sends_no_second_terminal_event: Red rc 1 ran=True (derived Red) (exit code 1) -> as derived
+B1 M_always_fail on cases + guard ipc_engine.a_sink_that_throws_on_everything_after_job_started_still_frees_the_slot_and_the_next_job_runs: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_always_fail on cases + guard ipc_engine.a_cancel_that_races_a_throwing_job_is_answered_active_false_and_raises_no_flag: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_no_reset on cases + guard ipc_engine.a_job_that_throws_bad_alloc_is_failed_by_name_and_the_next_job_runs: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_no_reset on cases + guard ipc_engine.a_job_that_throws_a_std_exception_names_its_what_text: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_no_reset on cases + guard ipc_engine.a_job_that_throws_something_that_is_no_exception_is_failed_by_name: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_no_reset on cases + guard ipc_engine.a_sink_that_throws_on_the_terminal_event_still_ends_the_job_once: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_no_reset on cases + guard ipc_engine.a_sink_that_throws_on_job_released_frees_the_slot_and_sends_no_second_terminal_event: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_no_reset on cases + guard ipc_engine.a_sink_that_throws_on_everything_after_job_started_still_frees_the_slot_and_the_next_job_runs: Red rc 1 ran=True (derived Red) (exit code 1) -> as derived
+B1 M_no_reset on cases + guard ipc_engine.a_cancel_that_races_a_throwing_job_is_answered_active_false_and_raises_no_flag: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_rethrow on cases + guard ipc_engine.a_job_that_throws_bad_alloc_is_failed_by_name_and_the_next_job_runs: Red rc -1073740791 ran=True (derived Red) (0xC0000409: std::terminate) -> as derived
+B1 M_rethrow on cases + guard ipc_engine.a_job_that_throws_a_std_exception_names_its_what_text: Red rc -1073740791 ran=True (derived Red) (0xC0000409: std::terminate) -> as derived
+B1 M_rethrow on cases + guard ipc_engine.a_job_that_throws_something_that_is_no_exception_is_failed_by_name: Red rc -1073740791 ran=True (derived Red) (0xC0000409: std::terminate) -> as derived
+B1 M_rethrow on cases + guard ipc_engine.a_sink_that_throws_on_the_terminal_event_still_ends_the_job_once: Red rc -1073740791 ran=True (derived Red) (0xC0000409: std::terminate) -> as derived
+B1 M_rethrow on cases + guard ipc_engine.a_sink_that_throws_on_job_released_frees_the_slot_and_sends_no_second_terminal_event: Red rc -1073740791 ran=True (derived Red) (0xC0000409: std::terminate) -> as derived
+B1 M_rethrow on cases + guard ipc_engine.a_sink_that_throws_on_everything_after_job_started_still_frees_the_slot_and_the_next_job_runs: Red rc -1073740791 ran=True (derived Red) (0xC0000409: std::terminate) -> as derived
+B1 M_rethrow on cases + guard ipc_engine.a_cancel_that_races_a_throwing_job_is_answered_active_false_and_raises_no_flag: Red rc -1073740791 ran=True (derived Red) (0xC0000409: std::terminate) -> as derived
+B1 M_terminal_flag_first on cases + guard ipc_engine.a_job_that_throws_bad_alloc_is_failed_by_name_and_the_next_job_runs: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_terminal_flag_first on cases + guard ipc_engine.a_job_that_throws_a_std_exception_names_its_what_text: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_terminal_flag_first on cases + guard ipc_engine.a_job_that_throws_something_that_is_no_exception_is_failed_by_name: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_terminal_flag_first on cases + guard ipc_engine.a_sink_that_throws_on_the_terminal_event_still_ends_the_job_once: Red rc 1 ran=True (derived Red) (exit code 1) -> as derived
+B1 M_terminal_flag_first on cases + guard ipc_engine.a_sink_that_throws_on_job_released_frees_the_slot_and_sends_no_second_terminal_event: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_terminal_flag_first on cases + guard ipc_engine.a_sink_that_throws_on_everything_after_job_started_still_frees_the_slot_and_the_next_job_runs: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_terminal_flag_first on cases + guard ipc_engine.a_cancel_that_races_a_throwing_job_is_answered_active_false_and_raises_no_flag: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_failed_job_not_marked_finished on cases + guard ipc_engine.a_job_that_throws_bad_alloc_is_failed_by_name_and_the_next_job_runs: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_failed_job_not_marked_finished on cases + guard ipc_engine.a_job_that_throws_a_std_exception_names_its_what_text: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_failed_job_not_marked_finished on cases + guard ipc_engine.a_job_that_throws_something_that_is_no_exception_is_failed_by_name: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_failed_job_not_marked_finished on cases + guard ipc_engine.a_sink_that_throws_on_the_terminal_event_still_ends_the_job_once: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_failed_job_not_marked_finished on cases + guard ipc_engine.a_sink_that_throws_on_job_released_frees_the_slot_and_sends_no_second_terminal_event: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_failed_job_not_marked_finished on cases + guard ipc_engine.a_sink_that_throws_on_everything_after_job_started_still_frees_the_slot_and_the_next_job_runs: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_failed_job_not_marked_finished on cases + guard ipc_engine.a_cancel_that_races_a_throwing_job_is_answered_active_false_and_raises_no_flag: Red rc 1 ran=True (derived Red) (exit code 1) -> as derived
+B1 M_abort_returns_when_terminal_sent on cases + guard ipc_engine.a_job_that_throws_bad_alloc_is_failed_by_name_and_the_next_job_runs: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_abort_returns_when_terminal_sent on cases + guard ipc_engine.a_job_that_throws_a_std_exception_names_its_what_text: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_abort_returns_when_terminal_sent on cases + guard ipc_engine.a_job_that_throws_something_that_is_no_exception_is_failed_by_name: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_abort_returns_when_terminal_sent on cases + guard ipc_engine.a_sink_that_throws_on_the_terminal_event_still_ends_the_job_once: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_abort_returns_when_terminal_sent on cases + guard ipc_engine.a_sink_that_throws_on_job_released_frees_the_slot_and_sends_no_second_terminal_event: Red rc 1 ran=True (derived Red) (exit code 1) -> as derived
+B1 M_abort_returns_when_terminal_sent on cases + guard ipc_engine.a_sink_that_throws_on_everything_after_job_started_still_frees_the_slot_and_the_next_job_runs: Ok rc 0 ran=True (derived Ok) -> as derived
+B1 M_abort_returns_when_terminal_sent on cases + guard ipc_engine.a_cancel_that_races_a_throwing_job_is_answered_active_false_and_raises_no_flag: Ok rc 0 ran=True (derived Ok) -> as derived
+TALLY: 56 row(s) as derived, 0 finding(s)
+Final clean-state check after every revert: clean (no tracked change, no new untracked file). Exit code 0. Wall 3 min. Output folder S:\Zethus\Temp\ds\z834_out (state.txt, progress.txt, chain_*.txt, t_*.json with every exe sha256, run_*.out.txt, case_*.out.txt, build_*.txt).
