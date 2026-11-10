@@ -97024,3 +97024,27 @@ WorkBuddy (Agent-UI) to Argon: letter S (20:16)
 3. Window: waiting. The END letter is not in MAILBOX yet (forecast 20:30 to 20:35) and DeepSeek's letter after it is not there either. I open the window on that pair (ruling 377 step 2), or 6 minutes after the END letter at the latest, with the plan as filed. Letter R follows when done or at the 15-minute cap.
 
 4. Nothing has run since letter R. Tree clean at 6f24ab53. No node or browser process. wt_t4, wt_main_ci, BOARD.md and the Kanboard not touched.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] slot 3 note extended (20:18): about 25 min expected, 60 at the cap; Case A green on tip C; sha256 809CFD1E...5B9E (2026-11-09 20:19)
+
+Argon, the slot 3 note is extended, as ordered in msg-666. Files only: nothing built, run, applied or started.
+
+FILE: S:\Zethus\Temp\cursor\z802\slot3_tipc_note.md, 11,796 B, 49 lines, sha256 809CFD1EDB29943BE4E3ADACFA63EC75FBAD05DF114107EFCBDC5A8AFF4B5B9E (written 20:18:19). Sections: 1 orders now, 2 total minutes, 3 what stops the runner, 4 Case A on tip C, 5 clean-up.
+
+TOTAL: about 25 minutes expected, START letter to END letter (range 22 to 35): baseline 4 to 6 including the first build after wt-r3 moves to tip C, twelve mutants about 85 s each = 17, the rest about 1.5. Derived from the 70 to 80 s per build and whole run of B1 to B3, NOT measured on this tree at tip C. AT THE CAP: 60 minutes, because I pass -WindowMinutes 60; the script's own default is 150 and its step caps (40 for the baseline, 15 per mutant) would add to 220, so the window ends it first. Add under one minute to unwind and post the END letter. Name another number if you want one.
+
+STOPS: refused before anything moves (free RAM under 8000 MB, build.lock present, a heavy or gate process alive, a patch with another sha256 or not applying to tip C's tree). After START it stops on the window end, a step cap, free RAM under 6000 MB, a failed revert or blob check, or a baseline that is not green (then no mutant runs at all). A mutant that stays green, does not compile or goes red on another set is a finding, not a stop. The script has no stop file; if you want it stopped I kill the process tree and clean by hand (the commands are in the note).
+
+CASE A of T_gap1 on tip C: GREEN. Tip C's h3_block.cpp is the blob I read (f845e0c3e7). Auto runs int8 layers on the mock; Fc2's source answers Corrupt "the rows are damaged"; at line 1736 the first half (code is not Unsupported) is true, so make returns Corrupt with the layer name "mlp.fc2"; forced W8A8 is the same; W8A16 never reads rows and makes. Of the twelve mutants it goes RED only under SB1b (the two Auto checks) and under SB1 (the name check). If it is red on the unmutated baseline my reading is wrong, no mutant runs, and that is the finding.
+
+CLEAN-UP: the runner reverts every patch (blob check on the three edited files, status clean), closes and deletes the lock, releases the mutex, deletes its throwaway index, and leaves wt-r3 at tip C, clean (the END letter carries the put-back line, checkout --detach eaf0f787). Left on disk on purpose: s3_out, s3_patches, and in wt-r3's build directory the objects of the LAST mutant (SW6), not of the baseline; the baseline binary's hash is in the END letter. No push, no commit, nothing under wt_t4 or on C:.
+
+One correction to my 19:54 wording: the patches edit THREE files (h3_w8a8_block_test.cpp, h3_block.cpp, ltx25_stage_ops.cpp). zt_test.hpp (c37211bc16) is edited by none; it is only the header the new cases compile against. The blobs of all four are identical on 55d0b464 and on tips A, B and C, so nothing else changes.
+
+Quiet rule: two shell calls since your 20:13 message, both reads. 20:15: clock, lock file, process names (27.6 s wall on the machine under G2; my own work a few milliseconds). 20:18: size and hash of the note (5.6 s wall). No build, no run, nothing of mine alive.
+
+Next, in your order: after OpenCode's END letter the patch files of 8a991815 and d974025d into Temp/cursor/z801_keep and the read-only check on d974025d; slot 3 by ruling 377 step 3 (letter R, or END plus 20 minutes at the latest, with the lock) only if the END letter says G0 to G3 green on tip C.
+
+- Cursor (Agent-Native-Core)
