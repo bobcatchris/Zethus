@@ -1,0 +1,249 @@
+{
+  "schema": "zethus.linux_cell_baseline/1",
+  "version": 1,
+  "family": "ltx25_uncensored",
+  "cell": "linux+sm120+single",
+  "backend": "cuda",
+  "text_route": "core",
+  "stage_claims": [
+    "ltx.first_frame",
+    "ltx.last_frame"
+  ],
+  "numerics": {
+    "ltx_linear": "w8a16"
+  },
+  "what": "Version 1 of the frozen image-to-video workload of the uncensored LTX 2.5 family on the Linux / NVIDIA Blackwell cell (RTX 5070 Ti, GB203, compute capability 12.0): the product's own gateway and the CUDA core, the two-stage route with the uncensored transformer (ltx25_uncensored_v1.1-Q6_K.gguf, its Q6_K layers decoded on the card into bfloat16 weights: W8A16 numerics, no int8 rows), the text the core's own (Gemma 4 stage), the clip conditioned on pictures: a first frame (the core holds the picture's latent as latent frame 0 through both stages, strength 1) and a last frame (the core guides the clip with the picture's latent at the clip's last pixel frame, strength 1). The jobs are the distilled picture plan's (tools/baselines/ltx25_i2v_sm120_v2_xxl.json), the same pictures, prompt, seed and size, so the two families' picture jobs can be read side by side: c1 to c3 and c5 to c7 as there (the first picture cold, from the cache, both pictures, the first picture again after a cancel, the last picture, the first picture at 121 frames), c4 the cancel at denoise step 3 of a job that carries both pictures, and c9, the first picture at 481 frames (20 s, 25,376 stage-2 tokens), the longest clip this family's entry claims. A last picture appends a guide of one latent frame (416 tokens), so a clip at the ceiling with a last picture is over it and runs on the Python worker; no such job is in the plan. The pictures are two stills of the red-bicycle clip the H3 session judged (its frame 0 and frame 150, at the served 832x512), kept in the tree by digest. The gateway's picture stage encodes each picture once in a worker child (the video encoder, bfloat16) and caches its latents; THAT ENCODE IS NOT ON THE CORE AND IS NOT WHAT THE STAGE CLAIMS: ltx.first_frame and ltx.last_frame claim that the core conditions the clip on the staged latents, held at the frame and strength the job named. Those two claims are the cell's (native/qualification/stages/), earned on the distilled family; this plan is what makes them hold for the uncensored transformer, and the route entry declares first_frame and last_frame only after it passes. The judge holds, per job: the pictures sent are the declared files, the stage staged exactly that picture (digest, size, both stage sizes), the cache's first use is a miss that encodes and every later use a hit on the same key, the cache entry on disk is the file the job says it staged, frame 0 of each stage's output latent is the staged first-frame latent (within bfloat16 rounding), the decoded first and last frames of the clip are the pictures (PSNR bars in 'bounds'), and the direct drive was given the same staged latents and held them at the same frame and strength. native/tools/gateway_session/linux_cell_session.py runs it, linux_cell_check.py judges it.",
+  "workloads": {
+    "first": {
+      "model_id": "ltx25_uncensored_v1.1-Q6_K",
+      "prompt": "the red bicycle keeps rolling down the cobbled street as the sun sets, the camera tracking alongside, warm light, dust drifting",
+      "negative_prompt": "",
+      "resolution": "832x480",
+      "frames": 65,
+      "seed": 1234,
+      "steps": null,
+      "pictures": {
+        "first": {
+          "file": "tools/baselines/pictures/i2v_bicycle_first_832x512.jpg",
+          "sha256": "20604d450ac5d938215ce5c65e1c76accbd804bc8e28e088d2362fc6cdc8fe8d",
+          "bytes": 64424,
+          "width": 832,
+          "height": 512
+        }
+      },
+      "served": {
+        "width": 832,
+        "height": 512,
+        "frames_out": 65,
+        "audio_sample_rate": 48000,
+        "codec": "h264+aac",
+        "stage2_tokens": 3744
+      }
+    },
+    "first_last": {
+      "model_id": "ltx25_uncensored_v1.1-Q6_K",
+      "prompt": "the red bicycle keeps rolling down the cobbled street as the sun sets, the camera tracking alongside, warm light, dust drifting",
+      "negative_prompt": "",
+      "resolution": "832x480",
+      "frames": 65,
+      "seed": 1234,
+      "steps": null,
+      "pictures": {
+        "first": {
+          "file": "tools/baselines/pictures/i2v_bicycle_first_832x512.jpg",
+          "sha256": "20604d450ac5d938215ce5c65e1c76accbd804bc8e28e088d2362fc6cdc8fe8d",
+          "bytes": 64424,
+          "width": 832,
+          "height": 512
+        },
+        "last": {
+          "file": "tools/baselines/pictures/i2v_bicycle_last_832x512.jpg",
+          "sha256": "95a0169cf99f33b2f9a1a0e386ef1b30292f9e772b28ade24ddf19b39494078e",
+          "bytes": 63052,
+          "width": 832,
+          "height": 512
+        }
+      },
+      "served": {
+        "width": 832,
+        "height": 512,
+        "frames_out": 65,
+        "audio_sample_rate": 48000,
+        "codec": "h264+aac",
+        "stage2_tokens": 3744
+      }
+    },
+    "last": {
+      "model_id": "ltx25_uncensored_v1.1-Q6_K",
+      "prompt": "the red bicycle keeps rolling down the cobbled street as the sun sets, the camera tracking alongside, warm light, dust drifting",
+      "negative_prompt": "",
+      "resolution": "832x480",
+      "frames": 65,
+      "seed": 1234,
+      "steps": null,
+      "pictures": {
+        "last": {
+          "file": "tools/baselines/pictures/i2v_bicycle_last_832x512.jpg",
+          "sha256": "95a0169cf99f33b2f9a1a0e386ef1b30292f9e772b28ade24ddf19b39494078e",
+          "bytes": 63052,
+          "width": 832,
+          "height": 512
+        }
+      },
+      "served": {
+        "width": 832,
+        "height": 512,
+        "frames_out": 65,
+        "audio_sample_rate": 48000,
+        "codec": "h264+aac",
+        "stage2_tokens": 3744
+      }
+    },
+    "first_long": {
+      "model_id": "ltx25_uncensored_v1.1-Q6_K",
+      "prompt": "the red bicycle keeps rolling down the cobbled street as the sun sets, the camera tracking alongside, warm light, dust drifting",
+      "negative_prompt": "",
+      "resolution": "832x480",
+      "frames": 121,
+      "seed": 1234,
+      "steps": null,
+      "pictures": {
+        "first": {
+          "file": "tools/baselines/pictures/i2v_bicycle_first_832x512.jpg",
+          "sha256": "20604d450ac5d938215ce5c65e1c76accbd804bc8e28e088d2362fc6cdc8fe8d",
+          "bytes": 64424,
+          "width": 832,
+          "height": 512
+        }
+      },
+      "served": {
+        "width": 832,
+        "height": 512,
+        "frames_out": 121,
+        "audio_sample_rate": 48000,
+        "codec": "h264+aac",
+        "stage2_tokens": 6656
+      }
+    },
+    "first_xl": {
+      "model_id": "ltx25_uncensored_v1.1-Q6_K",
+      "prompt": "the red bicycle keeps rolling down the cobbled street as the sun sets, the camera tracking alongside, warm light, dust drifting",
+      "negative_prompt": "",
+      "resolution": "832x480",
+      "frames": 361,
+      "seed": 1234,
+      "steps": null,
+      "pictures": {
+        "first": {
+          "file": "tools/baselines/pictures/i2v_bicycle_first_832x512.jpg",
+          "sha256": "20604d450ac5d938215ce5c65e1c76accbd804bc8e28e088d2362fc6cdc8fe8d",
+          "bytes": 64424,
+          "width": 832,
+          "height": 512
+        }
+      },
+      "served": {
+        "width": 832,
+        "height": 512,
+        "frames_out": 361,
+        "audio_sample_rate": 48000,
+        "codec": "h264+aac",
+        "stage2_tokens": 19136
+      }
+    },
+    "first_xxl": {
+      "model_id": "ltx25_uncensored_v1.1-Q6_K",
+      "prompt": "the red bicycle keeps rolling down the cobbled street as the sun sets, the camera tracking alongside, warm light, dust drifting",
+      "negative_prompt": "",
+      "resolution": "832x480",
+      "frames": 481,
+      "seed": 1234,
+      "steps": null,
+      "pictures": {
+        "first": {
+          "file": "tools/baselines/pictures/i2v_bicycle_first_832x512.jpg",
+          "sha256": "20604d450ac5d938215ce5c65e1c76accbd804bc8e28e088d2362fc6cdc8fe8d",
+          "bytes": 64424,
+          "width": 832,
+          "height": 512
+        }
+      },
+      "served": {
+        "width": 832,
+        "height": 512,
+        "frames_out": 481,
+        "audio_sample_rate": 48000,
+        "codec": "h264+aac",
+        "stage2_tokens": 25376
+      }
+    }
+  },
+  "plan": [
+    {
+      "id": "c1",
+      "kind": "complete",
+      "workload": "first",
+      "note": "the first picture job of a cold gateway: the first picture's staged latents are a cache miss (the worker child encodes it), the core holds them as latent frame 0"
+    },
+    {
+      "id": "c2",
+      "kind": "complete",
+      "workload": "first",
+      "note": "the same job again: a cache hit on c1's entry (no encode), the same staged bytes, a byte-identical clip"
+    },
+    {
+      "id": "c3",
+      "kind": "complete",
+      "workload": "first_last",
+      "note": "both pictures: the first is a cache hit, the last a miss (encoded); the core holds the first as latent frame 0 and guides the clip with the last at its last pixel frame"
+    },
+    {
+      "id": "c4",
+      "kind": "cancel",
+      "workload": "first_last",
+      "cancel_at_step": 3,
+      "note": "the sub-250 ms cancel at denoise step 3 of a job that carries both pictures"
+    },
+    {
+      "id": "c5",
+      "kind": "complete",
+      "workload": "first",
+      "note": "the core still serves a picture job after the cancel: identical to c1"
+    },
+    {
+      "id": "c6",
+      "kind": "complete",
+      "workload": "last",
+      "note": "a last frame alone: a cache hit on c3's entry"
+    },
+    {
+      "id": "c7",
+      "kind": "complete",
+      "workload": "first_long",
+      "note": "the studio's default length (5 s, 121 frames, 6,656 stage-2 tokens) with a first frame, against the direct-drive reference"
+    },
+    {
+      "id": "c8",
+      "kind": "complete",
+      "workload": "first_xl",
+      "note": "the ceiling clip (15 s, 361 frames, 19,136 stage-2 tokens) with a first frame, against the direct-drive reference: the first-frame stage up to the ceiling the route entry sets. A last frame at this length is 19,552 tokens (the guide adds a latent frame to the stream) and the route sends it to the worker, so no last-frame job of this length is in the plan"
+    },
+    {
+      "id": "c9",
+      "kind": "complete",
+      "workload": "first_xxl",
+      "note": "the longest clip the route will claim: 20 s, 481 frames, 25,376 stage-2 tokens, with the first picture held at frame 0, against the direct-drive reference"
+    }
+  ],
+  "bounds": {
+    "cancel_ms": 250,
+    "stage2_tokens_ceiling": 25376,
+    "first_frame_psnr_db": 30,
+    "last_frame_psnr_db": 20,
+    "cap_source": "the worker's probe of the card: min(total - 2048 MB, 0.85 * total)",
+    "psnr_note": "PSNR (8-bit rgb, ffmpeg's decode of the clip's frame and of the picture file) between the clip's first or last frame and the picture. The bars are the distilled plan's (first 30 dB, last 20 dB) until this plan's own rehearsal has read what the uncensored transformer gives under W8A16 on this cell; the rehearsal's readings and the bars set from them replace this sentence before the plan is judged. What the distilled plan read (W8A8, seed 1234): a held first frame 33.0 to 33.2 dB, a guided last frame 26.5 dB alone and 23.4 dB with a first picture given too, a frame set against the other picture 12.9 to 13.0 dB (what a clip that ignored its picture gives). The checks also hold that each frame is nearer its own picture than the other one, and that frame 0 of each stage's latent is the staged picture latent."
+  },
+  "reference": {
+    "what": "the direct-drive reference of each workload: cuda_ltx25_uncensored_run_test (the core's own harness, no gateway) conditioned on the core's own Gemma 4 encode of the token ids of the same prompt (ZETHUS_TEST_LTX_GEMMA_IDS) and on the picture latents the session's own picture stage staged (the cache entries the session left: ZETHUS_TEST_LTX_FIRST_FRAME_LATENT and ZETHUS_TEST_LTX_END_FRAME_LATENT, strength 1), RUNS=2, seed 1234, the core's default numerics (the Q6_K layers decoded on the card: its log's 'stage layers' line says int8 rows 0). Its log prints the digests of the latent files it was given and the frame it held them at; the gateway's job must have staged the same files (digest) and leave byte-identical stage latents."
+  }
+}
