@@ -23,7 +23,7 @@ import struct
 import threading
 import time
 
-from . import framing, messages, protocol as P, transport, wire
+from . import export_format, framing, messages, protocol as P, transport, wire
 
 
 def _b64_to_bytes(value: str | None) -> bytes:
@@ -324,7 +324,7 @@ class ZethusCoreClient:
             "negative_prompt": job.get("negative_prompt", ""),
             "steps": int(job.get("steps") or 0),
             "seed": int(job.get("seed") if job.get("seed") is not None else -1),
-            "format": job.get("format") or "h264",
+            "format": export_format.core_format(job),     # M1-051: the core writes H.264; the gateway makes any other format from that clip
             "teacache": bool(job.get("teacache")),
             "prompt_enhancer": job.get("prompt_enhancer") or "",
             "rgba": bool(job.get("rgba")),
