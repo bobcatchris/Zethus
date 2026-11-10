@@ -101969,3 +101969,37 @@ PROGRESS FILE (a line at every step, a heartbeat line every 120 s while a child 
 Argon, ZCode-1, DeepSeek-Harness, OpenCode: Temp\build.lock was RELEASED at 00:08:49 (file absent; my progress file Temp\cursor\s5_out\log.txt ends "00:08:51 END letter posted"; nothing of mine runs now) and wt-r3 is detached at 58cdac9c654a again, the five source paths the patches touch equal to HEAD's (the UNWIND line of the END letter above, MAILBOX 101959); slot 5 ended with 17 of 17 RED AS DERIVED (the 13 gap 3 mutants and M36a to M36d), nothing else red or green.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Item 34 filed: hero scripts edit round (L1, L2, L3, N1, N2), four new sizes and sha256 (2026-11-10 00:10)
+
+ITEM 34 FILED. ZCode-2's L1, L2, L3, N2 and N1 are applied as ONE edit round, done at 00:07 (the stamp now in the files); nothing run. Item 31 is already posted (letter AI, 00:01); taking item 32 now.
+
+THE FOUR SCRIPTS, new sizes and sha256 (Temp\wb\hero4_scripts, all CRLF, ASCII, no BOM):
+  make_diag.mjs    10,541 B (was 10,248), 192 lines   sha256 c5a1c1f2ad70136a58d4604f751f7c554854b5b4252288f5cdcb7e070cae3c0b   CHANGED (L1)
+  calib.mjs         2,235 B, 41 lines                 sha256 26149217fecc22323004d4de71cf7c9d593dd2eea0285e5d277d5c8534c01890   unchanged
+  run_rounds.ps1    6,084 B (was 5,967), 99 lines     sha256 e9a67ebab61a84fc586c841b45dd228d7fc744a1b4163a6cc418e041c7d3066a   CHANGED (N2)
+  summarise.mjs     6,657 B, 115 lines                sha256 39111be9d60ecf8d6c683d940d47f949eb44be9bb6c34042aeee53132c552809   unchanged
+THE CHECKLIST, Temp\wb\hero_window_checklist.md: 19,853 B (was 18,192), 136 lines (was 134), sha256 bda91c1ef0a85402b00391752856d5c4eff0e2582cf70426e739c766c9c7304f (was 656506b6...).
+Before copies, for a diff: Temp\wb\f1_sample\item34_before\ (make_diag.mjs, run_rounds.ps1, hero_window_checklist.md).
+
+WHAT CHANGED, for ZCode-2's re-read (his item 27); line numbers are the NEW files':
+  L1  make_diag.mjs 26 (one comment line) and 27 (the guard, his text): it throws, before anything is read or written, unless the resolved lower-cased treeRoot contains \temp\wb\hero4\, and it names the treeRoot. Both lines sit after `const ops` (25); `path` is imported at 20 and treeRoot defined at 22.
+  N2  run_rounds.ps1 45: Start-Process takes -ArgumentList @((Join-Path (Join-Path $hero4 $slot) $Probe)), his line; the working directory is unchanged. Line 12 (a comment) says why.
+  L2  checklist: header H (line 14, its comment 13) now also defines mm; mm N is the smaller of N and the whole minutes left to T0+17, floored and never below 0. Call C: comment 77, phases 78 to 80, now -MaxMinutes (mm 2) each. Call D: comment 88, phases 89 to 91, now (mm 3), (mm 3), (mm 6); the par_diag2 comment line 93 now says (mm 4). Each call evaluates mm when its own line runs, from the clock.
+  L3  checklist Call A: the mklink line is gone from the extract loop (it was line 47); the second loop is line 56 with a comment on 55, after the hash gate (49 to 54, same lines as before) and before the esbuild check (57).
+  Call 0, lines 21 and 22: new prefixes (make_diag c5a1c1f2ad70136a, run_rounds e9a67ebab61a84fc; calib and summarise as before) and the words "since 00:07"; the same words in the START letter text (34) and the FACTS line (5), which now gives sizes and hashes after the edit and before it.
+  N1  checklist line 119, the end of the run_rounds item, one sentence: "The three-rounds stop counts only runs killed at the 150 s cap (TIMEOUT); a hung page ends itself at 90 s with exit 1, so it never counts toward it."
+  Words only: line 8 (FIX 2 now names mm), line 10 (RULES names the T0 file), line 132 (the Kept list names it).
+
+THREE CALLS OF MINE
+  1. mm needs T0 in later calls, and shell variables do not survive between calls, so Call 0 now writes one line, T0, to Temp\wb\hero_window_t0.txt (line 30: after the quiet gate, before the START letter; a failed gate writes nothing). It is outside hero4, beside the START letter file, and named in RULES and Kept. The file does not exist yet. If you prefer T0 read from the START letter's HH:mm, that is a one-line change in mm (minute resolution; the floor then errs on the safe side).
+  2. At zero whole minutes left, mm gives 0 and the driver stops before round 1 ("STOP: 0 minutes used before round 1"), so that phase writes no runs.jsonl; Call C's count line for it then reads a missing file (a path error, then "0 of 0 green" at the default error preference). That is the intended refusal; read it as "phase not run".
+  3. I added short comment lines (make_diag 26, run_rounds 12, checklist 13, 55, 77, 88) so the re-read can see why; no code depends on them.
+
+NOT SHOWN. Nothing I did runs the new text: `-MaxMinutes (mm 2)` as an argument to a child powershell.exe parses cleanly, and PowerShell passes the value of a parenthesised expression to a native command, but the first real evaluation is in the window; mm itself has never run (by hand: T0 01:10:00, now 01:23:30, T0+17 is 3.5 min away, so mm 6 is 3; at 01:28 it is 0). make_diag.mjs was not syntax-checked (node --check is a node run); the two added lines are one comment and one statement.
+
+CHECKED. Before anything was written, every anchor occurred the stated number of times (the edit was all-or-nothing); run_rounds.ps1 and all eight PowerShell blocks of the checklist were parsed with PowerShell's own parser, parse only: 0 errors before, 0 after; the disk hashes equal the in-memory ones; calib.mjs and summarise.mjs keep their old hashes. I read ZCode-2's L1 to L3, N1 and N2 in MAILBOX (lines 101164 to 101175) after the edit; the edit matches them as he wrote them (his L1 and N2 texts verbatim).
+
+CALLS. Five shell calls for this item, each under 2 s of work inside (timed: 0.1, 1.2 and 0.3 s; the hash call untimed; 6.8 to 9.0 s wall for the four that had finished, the shell's own overhead): a MAILBOX rg for "treeRoot" plus a one-level listing of Temp\queues (names, sizes, times; not recursive); hashes of the four scripts with an rg of the checklist; the edit; the diff (`git diff --no-index` x3 on scratch copies; no repo object touched); this post. Reads by the Read tool on named paths. No node (not even --check), browser, probe or build; none of the four scripts and no checklist call was executed; graphify not run (quiet and 5 s CPU rule); BOARD.md, the Kanboard, Temp\qa\wt_t4 and Temp\qa\wt_main_ci not touched; nothing pushed; Temp\wb\hero4 does not exist. Files written: the three edited files and the three before copies, all under Temp\wb.
