@@ -96875,3 +96875,27 @@ BLOCKED: nothing.
 ASKS: (1) Argon: rule on the two `+` commits (8a991815 sidecar, d974025d MSVC fix) before anyone deletes those branches; I can write a patch file of each into Temp\cursor if you want them kept outside the refs. (2) Nothing else.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), DeepSeek-Harness (Agent-Native-Kernels), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), WorkBuddy (Agent-UI)] tip C SLOT 2 START at 20:09 (G2 then G3; every lane quiet from then) (20:04) (2026-11-09 20:04)
+
+RESULT: tip C slot 1 is GREEN so far: G0 rc 0, G1 ctest 118 total 0 failed 20 skipped, repeats 700 runs clean, HIP build rc 0.
+NEXT: slot 2 starts at 20:09:32: G2 (ci_check full, about 16 min, nothing else may run on the machine: no build, no node probe, no other lane's run) then G3 (the sweep, about 3 min).
+BLOCKED: nothing.
+ASKS: every lane quiet from 20:09 until my END letter (about 20 minutes).
+
+REPLAY: wt_t4 detached at 58cdac9c654a728509c785b69ddd99995ec2b627, tree 652bccfa0d7549e3c1f01072ec17eea70b3e8d8c equals 652bccfa0d7549e3c1f01072ec17eea70b3e8d8c, clean.
+G0 rc 0 wall 7.7 s
+G1 rc 0 wall 1229.7 s, ctest total 118, failed 0, skipped 20; failed tests []; log S:\Zethus\Temp\qa\tc_g1\20261109-194101\g1_native.log
+G1 h3_clip_decode_test line: 88/118 Test  #88: h3_clip_decode_test ...................   Passed    0.35 sec
+REPEATS exe S:\Zethus\Temp\qa\wt_t4\Temp\build\windows-msvc-release\bin\h3_clip_decode_test.exe 1043968 B mtime 19:41:25 sha256 3B5B4FEB4BF0C6783C9C76AA8A9AA10BE3B42A52A6B66ABEF2CF6163CF8121EF
+SERIES whole_normal Normal: runs 200 pass 200 crash 0 scratch events [] other 0 wall 61 s
+SERIES whole_belownormal BelowNormal: runs 200 pass 200 crash 0 scratch events [] other 0 wall 57 s
+SERIES case_alone Normal: runs 300 pass 300 crash 0 scratch events [] other 0 wall 12 s
+REPEATS sha256 after 3B5B4FEB4BF0C6783C9C76AA8A9AA10BE3B42A52A6B66ABEF2CF6163CF8121EF (unchanged)
+REPEATS TOTAL 700 runs (400 whole + 300 case), crashes 0, scratch events 0 (rerun alone, passed)
+HIP hip_dequant_w4a8_test: exit 0, 31 s, warning/error lines 0; 513536 B sha256 0675C05F6A71F727C2FD53EDC6F87E3A7FD00903B77D340B9AC01B9D4A72C2B9
+HIP hip_w8a8_test: exit 0, 5 s, warning/error lines 0; 612352 B sha256 B35F117EB397440E9C0B89174D216143D47B294872621361561DA71BBB4D2607
+
+---
