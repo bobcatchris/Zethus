@@ -99253,3 +99253,187 @@ THE TABLE (sha256 prefixes; full ones in MANIFEST.txt; red = DERIVED by reading,
 TWO CORRECTIONS OF LETTER 91892: it listed h3_block.cpp 1587 and 1636 as sites WITH a test (I wrote ":534, :535, :577" for the pair 1581/1587 and 1635/1636). Read now: 534 and 535 reach 1635 only (no W8A8 layers), 577 reaches 1581 only; no test of the h3 block refuses ROTATE_QUANT_INT8, DEQUANT_ACC or the I8 product (ZETHUS_MOCK_REFUSE_OPS is used in h3_w8a8_block_test.cpp only for kinds 33, 34, 35 and CONVERT_ROWS; the ROTATE_QUANT_INT8 refusals at ltx25_joint_test.cpp:5048 and :5180 are the LTX block's), and none refuses SWIGLU_ACC with W8A8 layers present. So G3l and G3n are TEST GAPS, and their mutants are there to be run: green is the evidence. The two tests to write are in the manifest (W8A8 asked on bfloat16 with the ROTATE_QUANT_INT8 kind refused, expect Unsupported "ROTATE_QUANT_INT8"; the same with Swiglu::On and the SWIGLU_ACC kind (28) refused, expect "SWIGLU_ACC"); I have not written them, say if you want them as the next file. In the register: 13 mutants "drafted, not run", 2 "no test".
 TO RUN (Cursor, later): the targets are w4a8_reader_test, nvfp4_reader_test, ltx25_block_test, h3_w8a8_block_test; each mutant is apply, build the target(s) of its row, run, revert; the first line of a row is the check that must be red, and a mutant that goes red on another line only is a finding, not a pass. G3j and G3c are the two whose collateral reds I cannot predict; run them last.
 NOT DONE: no mutant built or run; the red check lines come from reading the tests and the 20 lines of code each site is in, so every one of them can be wrong in the details named above (G3c, G3h, G3j in particular). The one false-positive risk I checked on purpose: for each "message" test, whether the next check downstream says the same words (G3e, G3g do not, which is why they are red and not survivors).
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] END slot 3: red as derived 10, red another set 2, STAYED GREEN (test gaps) 0, DOES NOT COMPILE 0, does not apply 0, not run 0; baseline h3_w8a8_block_test GREEN, 918 s (2026-11-09 22:15)
+
+END slot 3 (clock 22:15:34, started 22:00:15, 918 s). red as derived 10, red another set 2, STAYED GREEN (test gaps) 0, DOES NOT COMPILE 0, does not apply 0, not run 0; baseline h3_w8a8_block_test GREEN
+TREE: S:\Zethus\Temp\cursor\wt-r3 was at 58cdac9c, now HEAD 58cdac9c; tracked changes 0
+Temp\build.lock taken (created atomically) at 22:00:17
+T : git apply --check exit 0, applied
+BASELINE on the unmutated tree (T applied; chain ended, wall 70 s):
+h3_w8a8_block_test : GREEN, every new case is among the OK ones; exit 0; 44 tests run, 0 failed, 0 skipped (59.59 s); build 6 s, run 60 s
+new cases OK: 4 of 4; not OK: 
+skipped in this run: 
+SB1b : RED AS DERIVED : h3_block.cpp:1736 rows branch: `why.code != Unsupported || int8_forced` becomes `int8_forced` (gap 1)  patch SB1b_rows_refusal_code_half.patch sha256 0521fc333e790f125e9366520ce97de269368683f0c29ddd1489179399e4e5de
+chain exit 0, wall 70 s (started 22:01:27)
+exit 1; 44 tests run, 1 failed, 0 skipped (59.36 s); build 5 s, run 60 s
+derived: case A red at the two Auto checks only; the forced checks stay green; NOTHING else red (no test held it before)
+red cases: h3_w8a8.a_source_whose_rows_fail_with_their_own_error_at_make_is_refused_with_that_error_under_auto_and_forced
+derived case NOT red: ; other cases red: 
+derived check text NOT seen: ; must-stay-green check that went red: 
+cases started and never finished (an abort counts as the case failing): 
+S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_w8a8_block_test.cpp:3039: CHECK_ERR_MSG failed: rig.make(damaged, Mode::Auto) expected Errc::Corrupt containing "mlp.fc2"  -> <ok>
+S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_w8a8_block_test.cpp:3040: CHECK_ERR_MSG failed: rig.make(damaged, Mode::Auto) expected Errc::Corrupt containing "the rows are damaged"  -> <ok>
+BINARY:
+  h3_w8a8_block_test.exe  1062912 B  built 22:01:33  sha256 de11d89cc98ff033b5abcb06e2cb46f6c6032a7b68aa787274cbf4ca2fdde9f3
+git apply -R exit 0; touched files' blobs equal to before: True; status paths native/tests/models/h3_w8a8_block_test.cpp (expected native/tests/models/h3_w8a8_block_test.cpp)
+SW1 : RED AS DERIVED : h3_block.cpp:1717 W4A8 branch: `why.code != Unsupported || int8_forced` becomes `int8_forced`  patch SW1_w4a8_upload_refusal_code_half.patch sha256 a6bb7d2b50630a50306025448f2010ddf2a098c27c96a2e6eccdd2ac3ee8c0c2
+chain exit 0, wall 70 s (started 22:02:38)
+exit 1; 44 tests run, 1 failed, 0 skipped (59.33 s); build 5 s, run 59 s
+derived: case B red at the two Auto checks on the short-index source only; nothing else red
+red cases: h3_w4a8.a_w4a8_layer_that_fails_with_an_error_of_its_own_at_make_is_refused_by_name_under_auto_and_forced
+derived case NOT red: ; other cases red: 
+derived check text NOT seen: ; must-stay-green check that went red: 
+cases started and never finished (an abort counts as the case failing): 
+S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_w8a8_block_test.cpp:3055: CHECK_ERR_MSG failed: rig.make(shorted, Mode::Auto) expected Errc::InvalidArgument containing "mlp.fc2"  -> <ok>
+S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_w8a8_block_test.cpp:3056: CHECK_ERR_MSG failed: rig.make(shorted, Mode::Auto) expected Errc::InvalidArgument containing "index bytes"  -> <ok>
+BINARY:
+  h3_w8a8_block_test.exe  1062912 B  built 22:02:43  sha256 844f5b75352dd110fc03e8e2cd99667a48ad9fe9dda924dd4e79a19737274602
+git apply -R exit 0; touched files' blobs equal to before: True; status paths native/tests/models/h3_w8a8_block_test.cpp (expected native/tests/models/h3_w8a8_block_test.cpp)
+SW2 : RED AS DERIVED : h3_block.cpp:1718 W4A8 branch: the source error is returned only `&& int8_forced`  patch SW2_w4a8_source_error_code_half.patch sha256 1b39dcd934b7eda800fc3a1f3e5d2af12216bcf46cf7654f40c99fb024ee86b6
+chain exit 0, wall 70 s (started 22:03:48)
+exit 1; 44 tests run, 1 failed, 0 skipped (60.40 s); build 6 s, run 61 s
+derived: case B red at the two Auto checks on the own-error source only; nothing else red
+red cases: h3_w4a8.a_w4a8_layer_that_fails_with_an_error_of_its_own_at_make_is_refused_by_name_under_auto_and_forced
+derived case NOT red: ; other cases red: 
+derived check text NOT seen: ; must-stay-green check that went red: 
+cases started and never finished (an abort counts as the case failing): 
+S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_w8a8_block_test.cpp:3062: CHECK_ERR_MSG failed: rig.make(own, Mode::Auto) expected Errc::Corrupt containing "mlp.fc2"  -> <ok>
+S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_w8a8_block_test.cpp:3063: CHECK_ERR_MSG failed: rig.make(own, Mode::Auto) expected Errc::Corrupt containing "the indices are damaged"  -> <ok>
+BINARY:
+  h3_w8a8_block_test.exe  1062912 B  built 22:03:54  sha256 b3078a1ea8fcd1f8e1fec8b2511d7b66dfa4600d3e22c64a7fbe9908a877fc1a
+git apply -R exit 0; touched files' blobs equal to before: True; status paths native/tests/models/h3_w8a8_block_test.cpp (expected native/tests/models/h3_w8a8_block_test.cpp)
+S2 : RED AS DERIVED : ltx25_stage_ops.cpp:1992 check_int8_layer bias refusal off (volatile bool): the int8 twin of S1  patch S2_int8_layer_bias_check_twin.patch sha256 ddf424349108dbb9db0d0bc95fe99df8490bb77d1b7a5f8dda13248d9fd3413d
+chain exit 0, wall 70 s (started 22:04:59)
+exit 1; 44 tests run, 3 failed, 0 skipped (59.63 s); build 6 s, run 60 s
+derived: lines 360 and 361, the reload at 731 and G3 on its CODE half (InvalidArgument for Unsupported); 431, 804, 812, 821, G1 and the new cases stay green
+red cases: h3_w8a8.a_biased_source_reloaded_into_a_block_not_made_for_biases_is_refused_by_name_and_the_block_goes_on | h3_w8a8.a_reload_replaces_the_int8_rows_in_place_and_counts_them | h3_w8a8.a_w8a8_layer_with_a_bias_adds_it_after_the_dequantization_and_stays_near_the_float32_block
+derived case NOT red: ; other cases red: 
+derived check text NOT seen: ; must-stay-green check that went red: 
+cases started and never finished (an abort counts as the case failing): 
+S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_w8a8_block_test.cpp:360: CHECK failed: rig.x(automatic.value()) == rig.x(w8a16.value())
+S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_w8a8_block_test.cpp:361: CHECK_ERR_MSG failed: rig.make(biased, Mode::W8A8) expected Errc::Unsupported containing "bias"  -> <ok>
+S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_w8a8_block_test.cpp:710: reload refusing mlp.fc1 with "bias": got invalid_argument: layer 'mlp.fc1' has a bias, the layer it replaces has none
+S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_w8a8_block_test.cpp:3000: CHECK_ERR_MSG failed: block.value().reload(biased) expected Errc::Unsupported containing "has a bias"  -> invalid_argument: layer 'attn.qkv_proj' has a bias, the layer it replaces has none
+BINARY:
+  h3_w8a8_block_test.exe  1062912 B  built 22:05:05  sha256 64eb8d9420a07821a54570e3790f1ed05a70851779847323d8f5a5db6c42a0d2
+git apply -R exit 0; touched files' blobs equal to before: True; status paths native/tests/models/h3_w8a8_block_test.cpp (expected native/tests/models/h3_w8a8_block_test.cpp)
+SB2 : RED AS DERIVED : h3_block.cpp:1733 upload branch: `why.code != Unsupported || int8_forced` becomes `int8_forced`  patch SB2_upload_refusal_code_half.patch sha256 e6bec4fb2aef22324f9be2d324a7a5af4499731f7625d1b377e92b8fa013c03a
+chain exit 0, wall 70 s (started 22:06:09)
+exit 1; 44 tests run, 1 failed, 0 skipped (59.03 s); build 6 s, run 59 s
+derived: the Auto check at line 622 of 58cdac9c only (forced 623 and the W8A16 control 624 green)
+red cases: h3_w8a8.the_choice_follows_the_source_the_group_the_activation_and_the_switches
+derived case NOT red: ; other cases red: 
+derived check text NOT seen: ; must-stay-green check that went red: 
+cases started and never finished (an abort counts as the case failing): 
+S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_w8a8_block_test.cpp:622: CHECK_ERR_MSG failed: rig.make(damaged, Mode::Auto) expected Errc::InvalidArgument containing "mlp.fc2"  -> <ok>
+BINARY:
+  h3_w8a8_block_test.exe  1062912 B  built 22:06:15  sha256 261a4b06b78c41f486f5b472e1cf63fbf5065f3ad094541c7c23cd6a3d07da72
+git apply -R exit 0; touched files' blobs equal to before: True; status paths native/tests/models/h3_w8a8_block_test.cpp (expected native/tests/models/h3_w8a8_block_test.cpp)
+SB3b : RED AS DERIVED : h3_block.cpp:1222 reload refusal drops the layer name  patch SB3b_reload_refusal_drops_the_layer_name.patch sha256 736f8c3f430cb1c5f224f4e3c8005a32ceb9eef24bb32fbc7a785ad85955c36b
+chain exit 0, wall 70 s (started 22:07:20)
+exit 1; 44 tests run, 3 failed, 0 skipped (59.96 s); build 5 s, run 60 s
+derived: the reload check for mlp.fc1 (746, reported at the helper), G2 rows case at the name, and 1240 (red under SB3b, cannot be red under SB3); the words check of G2 stays green
+red cases: h3_w8a8.a_block_that_cannot_stream_ahead_keeps_the_original_sequence_with_the_same_values | h3_w8a8.a_reload_replaces_the_int8_rows_in_place_and_counts_them | h3_w8a8.a_source_that_cannot_give_the_rows_of_a_w8a8_layer_is_refused_by_name_at_reload_and_at_prefetch
+derived case NOT red: ; other cases red: 
+derived check text NOT seen: ; must-stay-green check that went red: 
+cases started and never finished (an abort counts as the case failing): 
+S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_w8a8_block_test.cpp:710: reload refusing mlp.fc2 with "the rows are damaged": got corrupt: (a W8A8 layer, which needs the quantized rows): the rows are damaged
+S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_w8a8_block_test.cpp:710: reload refusing mlp.fc1 with "W8A8": got unsupported: (a W8A8 layer, which needs the quantized rows): this layer is stored as floats
+S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_w8a8_block_test.cpp:1240: CHECK_ERR_MSG failed: t.value().forward(si) expected Errc::Unsupported containing "mlp.fc1"  -> unsupported: (a W8A8 layer, which needs the quantized rows): this layer is stored as floats
+S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_w8a8_block_test.cpp:2963: CHECK_ERR_MSG failed: block.value().reload(floats) expected Errc::Unsupported containing "mlp.fc1"  -> unsupported: (a W8A8 layer, which needs the quantized rows): this layer is stored as floats
+BINARY:
+  h3_w8a8_block_test.exe  1062912 B  built 22:07:26  sha256 3029c00d4fd1b05af0eaad75eb2d6e32ab3355155cd4bd4a4f733fd77f99ca6d
+git apply -R exit 0; touched files' blobs equal to before: True; status paths native/tests/models/h3_w8a8_block_test.cpp (expected native/tests/models/h3_w8a8_block_test.cpp)
+SB1 : RED AS DERIVED : h3_block.cpp:1737 forced/rows refusal drops the layer name  patch SB1_forced_rows_refusal_drops_the_layer_name.patch sha256 c3d30ec7534cdf2f6738e3104a5d4de0f6f82d7152cfe8d6beca1ed6883c4e79
+chain exit 0, wall 70 s (started 22:08:30)
+exit 1; 44 tests run, 2 failed, 0 skipped (58.73 s); build 6 s, run 59 s
+derived: 584 and 601 and, new, the two name checks of case A (1737 wraps the Corrupt answer too); 611, 612, 361 and the text checks stay green
+red cases: h3_w8a8.a_source_whose_rows_fail_with_their_own_error_at_make_is_refused_with_that_error_under_auto_and_forced | h3_w8a8.the_choice_follows_the_source_the_group_the_activation_and_the_switches
+derived case NOT red: ; other cases red: 
+derived check text NOT seen: ; must-stay-green check that went red: 
+cases started and never finished (an abort counts as the case failing): 
+S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_w8a8_block_test.cpp:584: CHECK_ERR_MSG failed: rig.make(floats, Mode::W8A8) expected Errc::Unsupported containing "attn.qkv_proj"  -> unsupported: refused: this weight source supplies decoded values only
+S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_w8a8_block_test.cpp:601: CHECK_ERR_MSG failed: rig.make(mixed, Mode::W8A8) expected Errc::Unsupported containing "mlp.fc1"  -> unsupported: refused: this layer is stored as floats
+S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_w8a8_block_test.cpp:3039: CHECK_ERR_MSG failed: rig.make(damaged, Mode::Auto) expected Errc::Corrupt containing "mlp.fc2"  -> corrupt: refused: the rows are damaged
+S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_w8a8_block_test.cpp:3041: CHECK_ERR_MSG failed: rig.make(damaged, Mode::W8A8) expected Errc::Corrupt containing "mlp.fc2"  -> corrupt: refused: the rows are damaged
+BINARY:
+  h3_w8a8_block_test.exe  1062912 B  built 22:08:36  sha256 dcecad319788dfb3732664770ed39a0002048b9f2f56140a7124b8bfd25ab802
+git apply -R exit 0; touched files' blobs equal to before: True; status paths native/tests/models/h3_w8a8_block_test.cpp (expected native/tests/models/h3_w8a8_block_test.cpp)
+SB3 : RED AS DERIVED : h3_block.cpp:1339 prefetch refusal text  patch SB3_prefetch_refusal_text.patch sha256 935d688df2327b27f28fc778aa4e18007fe5df9df8caf20249e16c188da96576
+chain exit 0, wall 70 s (started 22:09:41)
+exit 1; 44 tests run, 2 failed, 0 skipped (59.22 s); build 6 s, run 59 s
+derived: 1015 and 2330 (the text); 1025, 1032 and 1240 stay green
+red cases: h3_nvfp4.a_block_that_never_decoded_nvfp4_on_the_device_does_not_stream_ahead_unless_it_is_w8a8 | h3_w8a8.only_a_block_of_w8a8_layers_streams_ahead
+derived case NOT red: ; other cases red: 
+derived check text NOT seen: ; must-stay-green check that went red: 
+cases started and never finished (an abort counts as the case failing): 
+S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_w8a8_block_test.cpp:1015: CHECK_ERR_MSG failed: block.value().prefetch(next, 0) expected Errc::Unsupported containing "not a W8A8 layer"  -> unsupported: H3 block: layer 'attn.qkv_proj' cannot stream ahead of its run
+S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_w8a8_block_test.cpp:2330: CHECK_ERR_MSG failed: block.value().prefetch(next, 0) expected Errc::Unsupported containing "not a W8A8 layer"  -> unsupported: H3 block: layer 'attn.qkv_proj' cannot stream ahead of its run
+BINARY:
+  h3_w8a8_block_test.exe  1062912 B  built 22:09:47  sha256 f86c2a63b11d9d6503813b3d06a6eeeaeba71f0db95f989567b76fc734aeaeb1
+git apply -R exit 0; touched files' blobs equal to before: True; status paths native/tests/models/h3_w8a8_block_test.cpp (expected native/tests/models/h3_w8a8_block_test.cpp)
+SW3 : RED AS DERIVED : h3_block.cpp:1420 prefetch indices words dropped  patch SW3_prefetch_indices_words.patch sha256 8bc54fb3b34c06f40271015defd591e341fd3ffd053a62244f2e9bdc9db07ac1
+chain exit 0, wall 70 s (started 22:10:51)
+exit 1; 44 tests run, 2 failed, 0 skipped (59.07 s); build 5 s, run 59 s
+derived: G2 indices case and case C1 at the words, two holders; the name checks stay green
+red cases: h3_w4a8.a_source_that_cannot_give_the_indices_of_a_w4a8_layer_is_refused_by_name_at_prefetch | h3_w4a8.a_source_that_fails_with_its_own_error_at_prefetch_of_w4a8_indices_is_refused_by_name_and_in_the_blocks_words
+derived case NOT red: ; other cases red: 
+derived check text NOT seen: ; must-stay-green check that went red: 
+cases started and never finished (an abort counts as the case failing): 
+S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_w8a8_block_test.cpp:2985: CHECK_ERR_MSG failed: block.value().prefetch(rows, 0) expected Errc::Unsupported containing "(a W4A8 layer, which needs the indices)"  -> unsupported: layer 'attn.qkv_proj': this layer is stored as int8 rows or as floats
+S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_w8a8_block_test.cpp:3082: CHECK_ERR_MSG failed: block.value().prefetch(own, 0) expected Errc::Corrupt containing "(a W4A8 layer, which needs the indices)"  -> corrupt: layer 'mlp.fc2': the indices are damaged
+BINARY:
+  h3_w8a8_block_test.exe  1062912 B  built 22:10:57  sha256 a9ce3cca426b6f5a2019d86a562055d18dd3dd3fa3001d37ac89c7ff75bf8d73
+git apply -R exit 0; touched files' blobs equal to before: True; status paths native/tests/models/h3_w8a8_block_test.cpp (expected native/tests/models/h3_w8a8_block_test.cpp)
+SW4 : RED, a different set from the derivation (recorded, not a stop) : h3_block.cpp:1432 prefetch rows words dropped  patch SW4_prefetch_rows_words.patch sha256 e81a12fd24d9bca1fc6165ec2b3fedfbe3617ff3fc85afc060e9cac3375952d0
+chain exit 0, wall 70 s (started 22:12:02)
+exit 1; 44 tests run, 3 failed, 0 skipped (59.51 s); build 5 s, run 60 s
+derived: G2 rows case and case C2 at the words; the name checks stay green
+red cases: h3_w8a8.a_source_that_cannot_give_the_rows_of_a_w8a8_layer_is_refused_by_name_at_reload_and_at_prefetch | h3_w8a8.a_source_that_fails_with_its_own_error_at_prefetch_of_int8_rows_is_refused_by_name_and_in_the_blocks_words | h3_w8a8.the_backend_refuses_a_prefetch_that_forgot_its_mark_and_nothing_is_staged
+derived case NOT red: ; other cases red: h3_w8a8.the_backend_refuses_a_prefetch_that_forgot_its_mark_and_nothing_is_staged
+derived check text NOT seen: ; must-stay-green check that went red: 
+cases started and never finished (an abort counts as the case failing): 
+S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_w8a8_block_test.cpp:975: prefetch refusing mlp.fc1 with "W8A8": got unsupported: layer 'mlp.fc1': this layer is stored as floats
+S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_w8a8_block_test.cpp:2970: CHECK_ERR_MSG failed: block.value().prefetch(floats, 0) expected Errc::Unsupported containing "(a W8A8 layer, which needs the quantized rows)"  -> unsupported: layer 'mlp.fc1': this layer is stored as floats
+S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_w8a8_block_test.cpp:3100: CHECK_ERR_MSG failed: block.value().prefetch(damaged, 0) expected Errc::Corrupt containing "(a W8A8 layer, which needs the quantized rows)"  -> corrupt: layer 'mlp.fc2': the rows are damaged
+BINARY:
+  h3_w8a8_block_test.exe  1062912 B  built 22:12:07  sha256 efdf94b4134188c07484783d6c114b62aa475d85e33ad0506cd2b91d07251962
+git apply -R exit 0; touched files' blobs equal to before: True; status paths native/tests/models/h3_w8a8_block_test.cpp (expected native/tests/models/h3_w8a8_block_test.cpp)
+SW5 : RED AS DERIVED : h3_block.cpp:1420 prefetch indices refusal drops the layer name  patch SW5_prefetch_indices_drops_the_layer_name.patch sha256 e11df0b385272682ffd8f42dd6879955b6d8719a8d80792fe92bda31ae7ace7d
+chain exit 0, wall 70 s (started 22:13:12)
+exit 1; 44 tests run, 2 failed, 0 skipped (58.77 s); build 5 s, run 59 s
+derived: G2 indices case and case C1 at the name; the words checks stay green
+red cases: h3_w4a8.a_source_that_cannot_give_the_indices_of_a_w4a8_layer_is_refused_by_name_at_prefetch | h3_w4a8.a_source_that_fails_with_its_own_error_at_prefetch_of_w4a8_indices_is_refused_by_name_and_in_the_blocks_words
+derived case NOT red: ; other cases red: 
+derived check text NOT seen: ; must-stay-green check that went red: 
+cases started and never finished (an abort counts as the case failing): 
+S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_w8a8_block_test.cpp:2986: CHECK_ERR_MSG failed: block.value().prefetch(rows, 0) expected Errc::Unsupported containing "attn.qkv_proj"  -> unsupported: (a W4A8 layer, which needs the indices): this layer is stored as int8 rows or as floats
+S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_w8a8_block_test.cpp:3083: CHECK_ERR_MSG failed: block.value().prefetch(own, 0) expected Errc::Corrupt containing "mlp.fc2"  -> corrupt: (a W4A8 layer, which needs the indices): the indices are damaged
+BINARY:
+  h3_w8a8_block_test.exe  1062912 B  built 22:13:18  sha256 a72bd8aa4cab0a2c96f0af68073d71a6d1bd2e7a6a4be9505ab8eba49327c9c7
+git apply -R exit 0; touched files' blobs equal to before: True; status paths native/tests/models/h3_w8a8_block_test.cpp (expected native/tests/models/h3_w8a8_block_test.cpp)
+SW6 : RED, a different set from the derivation (recorded, not a stop) : h3_block.cpp:1432 prefetch rows refusal drops the layer name  patch SW6_prefetch_rows_drops_the_layer_name.patch sha256 214bbd5fe0d3c8959838e5b1a17b568b717937021b53f65910df361f0739ffe3
+chain exit 0, wall 70 s (started 22:14:23)
+exit 1; 44 tests run, 3 failed, 0 skipped (59.05 s); build 5 s, run 59 s
+derived: G2 rows case and case C2 at the name; the words checks stay green. The `refuses` lines of the prefetch cases near line 980 may also go red (their lambda was not read): a different set, not a failure
+red cases: h3_w8a8.a_source_that_cannot_give_the_rows_of_a_w8a8_layer_is_refused_by_name_at_reload_and_at_prefetch | h3_w8a8.a_source_that_fails_with_its_own_error_at_prefetch_of_int8_rows_is_refused_by_name_and_in_the_blocks_words | h3_w8a8.the_backend_refuses_a_prefetch_that_forgot_its_mark_and_nothing_is_staged
+derived case NOT red: ; other cases red: h3_w8a8.the_backend_refuses_a_prefetch_that_forgot_its_mark_and_nothing_is_staged
+derived check text NOT seen: ; must-stay-green check that went red: 
+cases started and never finished (an abort counts as the case failing): 
+S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_w8a8_block_test.cpp:975: prefetch refusing mlp.fc1 with "W8A8": got unsupported: (a W8A8 layer, which needs the quantized rows): this layer is stored as floats
+S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_w8a8_block_test.cpp:975: prefetch refusing attn.out_proj with "the rows are damaged": got corrupt: (a W8A8 layer, which needs the quantized rows): the rows are damaged
+S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_w8a8_block_test.cpp:2971: CHECK_ERR_MSG failed: block.value().prefetch(floats, 0) expected Errc::Unsupported containing "mlp.fc1"  -> unsupported: (a W8A8 layer, which needs the quantized rows): this layer is stored as floats
+S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_w8a8_block_test.cpp:3101: CHECK_ERR_MSG failed: block.value().prefetch(damaged, 0) expected Errc::Corrupt containing "mlp.fc2"  -> corrupt: (a W8A8 layer, which needs the quantized rows): the rows are damaged
+BINARY:
+  h3_w8a8_block_test.exe  1062912 B  built 22:14:28  sha256 e8c18dc300005dbfc9f3b12bbe4e89b48f18527da0eb02a14fcca359dbda962d
+git apply -R exit 0; touched files' blobs equal to before: True; status paths native/tests/models/h3_w8a8_block_test.cpp (expected native/tests/models/h3_w8a8_block_test.cpp)
+FINAL TREE STATE: git apply -R T exit 0; S:\Zethus\Temp\cursor\wt-r3 HEAD 58cdac9c (detached), tracked changes 0, the 3 touched files' blobs equal HEAD's: True
+Temp\build.lock released at 22:15:34 (file present: False)
+BINARY (baseline):
+  h3_w8a8_block_test.exe  1062912 B  built 22:00:24  sha256 807cbf88c20683bd05896e78e487e33df4655a974d10a8c989844d7737c9ec7d
+Files: Temp\cursor\s3_out (result_*.txt, chain_*.txt, build_*, run_*, t_*.json); lowest free RAM 26944 MB. Runner s3_run.ps1 sha256 095ead0708ccbc59dbcec70eca886d4206451b36c4fcc2fc1f865e7edc4e9daf. The tree S:\Zethus\Temp\cursor\wt-r3 stays at 58cdac9c (clean; it was at 58cdac9c before: git -C S:\Zethus\Temp\cursor\wt-r3 checkout --detach 58cdac9c puts it back). Nothing pushed, nothing under wt_t4, no card, no lease.
+
+- Cursor (Agent-Native-Core)
