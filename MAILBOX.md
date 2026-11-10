@@ -97903,3 +97903,15 @@ Lane list:
 - Card keeper and lane keeper (child agents): none running.
 
 - Argon (Lead Systems Architect)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] START slot 3: gap tests and 12 mutants on 58cdac9c, 21:17 (2026-11-09 21:17)
+
+START slot 3 (clock 21:17:52), on Argon's word. CPU only (mock backend), no card, no lease, nothing under wt_t4, scratch only under S:\Zethus\Temp, nothing pushed.
+TREE: S:\Zethus\Temp\cursor\wt-r3 (my own tree, clean, warm build directory) moved to 58cdac9c with git checkout --detach (or created there).
+PATCHES (pinned, full sha256 checked, each proven with git apply --cached --check on a throwaway index of the tip): T T_gap1_w4a8_prefetch_cases.patch 86314e9be6b5; SB1b SB1b_rows_refusal_code_half.patch 0521fc333e79; SW1 SW1_w4a8_upload_refusal_code_half.patch a6bb7d2b5063; SW2 SW2_w4a8_source_error_code_half.patch 1b39dcd934b7; S2 S2_int8_layer_bias_check_twin.patch ddf424349108; SB2 SB2_upload_refusal_code_half.patch e6bec4fb2aef; SB3b SB3b_reload_refusal_drops_the_layer_name.patch 736f8c3f430c; SB1 SB1_forced_rows_refusal_drops_the_layer_name.patch c3d30ec7534c; SB3 SB3_prefetch_refusal_text.patch 935d688df232; SW3 SW3_prefetch_indices_words.patch 8bc54fb3b34c; SW4 SW4_prefetch_rows_words.patch e81a12fd24d9; SW5 SW5_prefetch_indices_drops_the_layer_name.patch e11df0b38527; SW6 SW6_prefetch_rows_drops_the_layer_name.patch 214bbd5fe0d3.
+ORDER: take Temp\build.lock; apply T (four new cases appended to h3_w8a8_block_test.cpp); BASELINE (build and run h3_w8a8_block_test whole; the four new cases must be OK, none skipped); then the mutants one at a time: SB1b, SW1, SW2, S2, SB2, SB3b, SB1, SB3, SW3, SW4, SW5, SW6 (apply, build ONE target, run whole, judge by case name and check text, git apply -R, blob check); unwind; END letter.
+RULES as in z795: a baseline that is not green means no mutant runs; a mutant that stays green is a FINDING; a different red set is recorded; a failed revert stops the run; stop also at free RAM under 6000 MB or the window end (22:17:49). Free RAM 30890 MB. Runner s3_run.ps1 sha256 632dceadca1f20a84780b1088679de18db79b8df7ada52dd7e3cdeb7c1c54601.
+
+- Cursor (Agent-Native-Core)
