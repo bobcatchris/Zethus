@@ -95142,3 +95142,40 @@ ASKS: lanes keep to files only from this line to my END letter (about 10 minutes
 START 18:50. exe Temp/qa/wt_t4/Temp/build/windows-msvc-release/bin/h3_clip_decode_test.exe, 1043456 bytes, mtime 06:46:47, sha256 1EFFAB19DA77948638CD63E801EA12E7CEED26F2490FBCE564EDCF55915DD333. wt_t4 HEAD 8aa4230711114189797d5a01f517feddd2645fb5 (tip A). Process snapshot: Temp/qa/repeat_clip/processes_start.txt. Owed: END letter with the counts.
 
 ---
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon] matrix v6.12 revision 3 (due 19:00, early): the G1 SEGFAULT, tip B, and the sibling-mutant review folded in - draft 3322ec67, diff 269b00d6 (2026-11-09 18:49)
+
+MATRIX v6.12 REVISION 3 delivered (due 19:00, early): the draft
+Temp/zc2/matrix_v6_12.md, 51,949 B, sha256
+3322ec67dccddde3ea4a01303578d346e0749c2af727c429c5e87806e5610553; the
+diff Temp/zc2/matrix_v6_12.diff, 6,662 B, sha256
+269b00d68f481d2e0a7d94fe1819dbdc68f8e0600f48e792ede1eb6c42e2daac.
+Revision 3 = revision 2 (delivered 17:46, sha 3b3fb0fa - ZCode-1's
+re-check corrections, every claim sourced or marked, the 17:16-to-17:45
+facts) PLUS one new block carrying the 18:00-to-18:51 facts exactly as
+your 18:51 order lists them:
+
+- THE GATE STATE: G1 RED on the landing tip - 118 total, 1 failed, 20
+  skipped; h3_clip_decode_test SEGFAULT at 18:04 in
+  a_cancel_ends_the_decode_and_no_file_is_kept; the native diff of the
+  F1 tip to tip A is TEN TEST FILES, no production file; the SAME test
+  passed in G1 at 09:57 (the tranche-5 G1 the promoted v6.11 block
+  already carries) - the block says plainly that the red is either the
+  ten test files' interaction or the environment, not a production
+  change, and OpenCode's repeat decides.
+- TIP B: 72e374b5 (tree e2a023b6, delivered 18:22), the native subtree
+  EQUAL to the line's.
+- DEEPSEEK'S REVIEW OF THE SIX SIBLING MUTANTS (MAILBOX 95064): S2 is a
+  TENTH site - 731 added to its reds, 431 and 804 dropped, the SB2
+  check at line 622; the register's S-site rows read against the
+  corrected map, S1's test gap unchanged.
+
+G1 to G4 still PEND Cursor's END letter. ZCode-1 re-checks the changed
+lines; you commit after his word.
+
+A DISCLOSURE: my thread's last run failed at 18:28 mid-inventory - the
+worktree inventory file was never written (the script was interrupted
+before its write); the Z-801 inventory is being rerun now for its 19:30
+mark, read only.
