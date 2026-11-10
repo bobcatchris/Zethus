@@ -42,7 +42,9 @@ Verifies:
     probe_export_conversion.py (card M1-051) checks that a ProRes request is made by the gateway from the core's H.264 clip and no longer
     decides the route (it makes a real clip with ffmpeg and converts it; it skips when the machine has no ffmpeg);
     probe_resident_budget.py --no-native (M1-043) checks the resident block bank's plan, including that a card with less free than the
-    rule's cap assumed gets a smaller bank (D4) and that a card with room, or no reading, plans as the rule does.
+    rule's cap assumed gets a smaller bank (D4) and that a card with room, or no reading, plans as the rule does;
+    probe_camera_move.py (M1-048) checks that a native route which declares the camera move takes it as words in the prompt the text stage reads, that
+    the core is never sent the move, and that every route which does not declare it still sends the move to the worker by name.
 14. Native suite (Z-454): native_suite.py runs when native/ diff is non-empty.
 15. Gateway failure and visibility pins (Z-463): probe_failure_modes.py and probe_enhance_stage_visibility.py pin gateway failure modes and stage visibility without mutants; self-test mutant turns red; probe_shared_accounting.py (Z-508) runs first.
 
@@ -660,10 +662,13 @@ def check_hybrid_prestage():
     Card M1-051 (2026-11-09): probe_export_conversion.py joins it - the export format is the gateway's job, made from the core's H.264 clip.
 
     M1-043 (2026-11-09): probe_resident_budget.py joins it, its Python half (--no-native, no receipt: the native leg is a build's, not CI's) -
-    section D4 pins that the LTX bank is planned against the card's free memory when that is below the rule's cap."""
+    section D4 pins that the LTX bank is planned against the card's free memory when that is below the rule's cap.
+
+    M1-048 (2026-11-09): probe_camera_move.py joins it - the camera move on the native route is words in the prompt, folded by the dispatch."""
     print("\n--- [13/15] Hybrid Pre-stage (Z-458) ---")
     for name, extra in (("probe_hybrid_prestage.py", []), ("probe_route_effective.py", []), ("probe_live_budget.py", []),
-                        ("probe_export_conversion.py", []), ("probe_resident_budget.py", ["--no-native", "--no-receipt"])):
+                        ("probe_export_conversion.py", []), ("probe_resident_budget.py", ["--no-native", "--no-receipt"]),
+                        ("probe_camera_move.py", [])):
         probe = ROOT / "tools" / "ops" / name
         if not probe.is_file():
             log(f"{name}: probe file missing (a renamed probe is a failure, not a skip)", ok=False)

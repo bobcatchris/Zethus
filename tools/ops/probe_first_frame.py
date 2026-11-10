@@ -159,10 +159,13 @@ def section_route() -> None:
         for label, extra, word in [("a last frame", {"image_end_b64": B64}, "last frame"), ("the stored last frame", {"image_end_path": "/outputs/b.png"}, "last frame"),
                                    ("a mask", {"mask_png": B64}, "mask"), ("a base image", {"base_image_url": "/outputs/x.png"}, "base image"),
                                    ("guide frames", {"guide_frames": [B64]}, "guide frames"), ("LoRAs", {"loras": [{"id": "a", "weight": 1}]}, "LoRAs"),
-                                   ("a cfg of 3.5", {"cfg": 3.5}, "cfg"), ("a webm export", {"format": "webm"}, "export format"),
-                                   ("a camera move", {"camera_motion": "pan_left"}, "camera move")]:
+                                   ("a cfg of 3.5", {"cfg": 3.5}, "cfg"), ("a webm export", {"format": "webm"}, "export format")]:
             got = decide({**picture, **extra}, claimed)
             check(f"{label} beside a first frame still goes to the worker, naming it", got.mode == "legacy" and word in got.reason, got.reason)
+        # M1-048: a camera move is the worker's no more on this cell: the route takes it as words in the prompt (probe_camera_move.py holds that), picture or not
+        moved = decide({**picture, "camera_motion": "pan_left"}, claimed)
+        check("a camera move beside a first frame stays on the engine, and the decision says the route holds both the picture and the move",
+              moved.mode == "hybrid" and moved.first_frame is True and moved.camera_motion is True, moved.reason)
         both = decide({**picture, "image_end_b64": B64}, claimed)
         check("a first and a last frame: the last is named (the first is the part the core takes)", "last frame" in both.reason and "first frame" not in both.reason, both.reason)
 

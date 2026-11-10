@@ -2096,6 +2096,33 @@ def camera_motion_prompt(prompt: str, motion: str | None) -> str:
     return f"{text}, {tokens}"
 
 
+def fold_camera_move(job: dict) -> dict:
+    """The job with its camera move folded into its prompt, for a native route that takes the move (``RouteDecision.camera_motion``, M1-048).
+
+    The move is conditioning, not a parameter (``camera_motion_prompt``): the old worker appends its words to the prompt before the text encoder reads it, and the
+    core has no camera input (``validate_two_stage_job`` and ``validate_h3_job`` refuse every move but static). A native route that takes the move does what the
+    worker does, at the one place every text stage reads from: the prompt the pre-stage tokenises or encodes (the core's own text stage, the worker's encoder,
+    the H3 encoders) already has the words in it, and the field the core would refuse is cleared, so the core is not told of a move it has no input for. An id
+    this build does not know is dropped, as the worker drops it (and cleared, so the core is not sent a word it would refuse). ``_camera_record`` keeps what was
+    typed, what was encoded and the words used, for the receipt (``stamp_camera_record``). A job with no move, or the still camera, is returned as it came."""
+    move = str(job.get("camera_motion") or "").strip().lower()
+    if not move or move == "static":
+        return job
+    typed = job.get("prompt") or ""
+    encoded = camera_motion_prompt(typed, move)
+    record = {"move": move, "words": CAMERA_MOTION_TOKENS.get(move), "applied": move in CAMERA_MOTION_TOKENS,
+              "prompt_typed": typed, "prompt_encoded": encoded, "already_in_prompt": move in CAMERA_MOTION_TOKENS and encoded == typed.strip() and bool(typed.strip())}
+    return {**job, "prompt": encoded, "camera_motion": "", "_camera_record": record}
+
+
+def stamp_camera_record(result, job: dict):
+    """M1-048: put the job's camera-move record on its result as ``camera_move`` when a native route folded one into the prompt. A job with no move leaves the
+    result as it was (the key is absent), and a result that is not a dict is returned untouched."""
+    if isinstance(result, dict) and job.get("_camera_record"):
+        result["camera_move"] = job["_camera_record"]
+    return result
+
+
 def _prompt_plus_stage(family: str, job: dict, prompt: str, seed: int, cancel_flag, emit, vram_sample,
                        cutout: bool = False) -> dict:
     """Run the Prompt+ stage when the job asked for it and the family has one.
@@ -4884,6 +4911,9 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
           **({"vram_budget": dict(hardware["vram_live"])} if isinstance(hardware, dict) and isinstance(hardware.get("vram_live"), dict) else {})})
     if decision.mode == "legacy":
         return None
+    # M1-048: a route that takes the camera move folds its words into the prompt here, before any text stage reads it, and the core is not told of it
+    if decision.camera_motion:
+        job = fold_camera_move(job)
     # Z-272: the core's geometry law, applied before anything expensive runs. The pre-stage is
     # 28-33 s of text-encoder work on these routes; a size the core will refuse must be known
     # before it, not after (Z-251's 18:18 leg paid the encode, then ipc_engine.cpp refused
@@ -5033,4 +5063,4 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
         # Z-426 / Z-436 (option A): attention_that_ran names the report it took; the Studio's pick is the last resort and a family whose
         # manifest declares its modes never gets a mode outside them.
         stamp_attention_record(result, family, staged)
-    return stamp_geometry_record(stamp_preset_record(result, job), job)
+    return stamp_camera_record(stamp_geometry_record(stamp_preset_record(result, job), job), job)

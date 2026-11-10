@@ -1,7 +1,8 @@
 // What a route refuses, in the core's own words (Z-177, Z-178; the LoRA gate is Z-179 item 4).
 //
 // The native and hybrid routes share one validator pair - `validate_two_stage_job` (the LTX and generic
-// two-stage path) and `validate_h3_job` (the MiniMax H3 path). Both refuse any camera move other than "static";
+// two-stage path) and `validate_h3_job` (the MiniMax H3 path). Both refuse any camera move other than "static"
+// (a route that publishes `camera_motion` never lets one reach them: the gateway has put the move into the prompt's words, M1-048);
 // only the two-stage path refuses a LoRA list *conditionally*, because Z-179 item 4 taught it to apply the
 // adapters a job names on the one family whose adapter naming is ported. The refusals are *failures*, not silent
 // drops: the job stops at the core, after the queue wait, with the sentence as its error.
@@ -61,9 +62,17 @@ export function routeRefusesLoras(
   return !LORA_TAKING_FAMILIES.has(family);
 }
 
-/** True when a camera move other than "static" would fail the job. */
-export function routeRefusesCameraMove(route: Pick<ModelRoute, "mode"> | null | undefined): boolean {
-  return routeIsCore(route);
+/**
+ * True when a camera move other than "static" would fail the job.
+ *
+ * Both validators refuse a move (`ipc_engine.cpp`), so a core route fails it unless the gateway has turned the move into words in the prompt
+ * first and kept it from the core - which is what a route's `camera_motion` says (M1-048: `routing.RouteDecision.camera_motion`,
+ * `engine_bridge.fold_camera_move`). A forced native route skips that step and publishes no such flag, so it still refuses.
+ */
+export function routeRefusesCameraMove(
+  route: Pick<ModelRoute, "mode" | "forced" | "camera_motion"> | null | undefined
+): boolean {
+  return routeIsCore(route) && (route?.camera_motion !== true || route?.forced === true);
 }
 
 /** The core's sentence for a move it will not take, with the move's id in it (as the core writes it). */

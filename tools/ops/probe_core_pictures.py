@@ -414,9 +414,16 @@ def section_route() -> None:
                   and decide(both, {**carried, routing.FIRST_FRAME_CAPABILITY: "e2e_verified", routing.LAST_FRAME_CAPABILITY: "e2e_verified"}, hardware=hardware).mode == "hybrid"
                   and decide(both, {**carried, routing.FIRST_FRAME_CAPABILITY: "e2e_verified"}, hardware=hardware).mode == "legacy")
             for label, extra, word in (("a mask", {"mask_png": B64}, "mask"), ("a base image", {"base_image_url": "/outputs/x.png"}, "base image"), ("guide frames", {"guide_frames": [B64]}, "guide frames"),
-                                       ("LoRAs", {"loras": [{"id": "a", "weight": 1}]}, "LoRAs"), ("a cfg of 3.5", {"cfg": 3.5}, "cfg"), ("a camera move", {"camera_motion": "pan_left"}, "camera move")):
+                                       ("LoRAs", {"loras": [{"id": "a", "weight": 1}]}, "LoRAs"), ("a cfg of 3.5", {"cfg": 3.5}, "cfg")):
                 got = decide({**both, **extra}, claimed, hardware=hardware)
                 check(f"{tag}: {label} beside the pictures still goes to the worker, naming it", got.mode == "legacy" and word in got.reason, got.reason)
+            # M1-048: a camera move follows the entry's own declaration (accepts.camera_motion): taken as words in the prompt where it says so, the worker's where it does not
+            declares = bool(next(e for e in json.loads(read(ROOT / "backend/app/engine/ipc/native_routes.json"))["routes"]
+                                 if e["family"] == "ltx25_distilled" and e.get("capability_cell") == cell)["accepts"].get("camera_motion"))
+            moved = decide({**both, "camera_motion": "pan_left"}, claimed, hardware=hardware)
+            check(f"{tag}: a camera move beside the pictures is " + ("taken (the entry declares it)" if declares else "still the worker's, naming it (the entry does not declare it)"),
+                  (moved.mode == "hybrid" and moved.camera_motion is True and moved.first_frame is True and moved.last_frame is True) if declares
+                  else (moved.mode == "legacy" and "camera move" in moved.reason), moved.reason)
             check(f"{tag}: a text-to-video job is decided as before (the picture stage changes nothing for it)",
                   decide({}, claimed, hardware=hardware).mode == "hybrid" and decide({}, claimed, hardware=hardware).reason == decide(None, claimed, hardware=hardware).reason)
 

@@ -172,6 +172,12 @@ export interface ModelRoute {
    * judged apart from `first_frame`; published only when true.
    */
   last_frame?: boolean;
+  /**
+   * True when the route takes a camera move (the entry's `accepts.camera_motion`, M1-048): the gateway puts the move into the words of the prompt
+   * before the text is read, as the old worker always did, and never tells the core of it, so a move does not fail the job here. Published only
+   * when true; every other core route refuses a move other than "static", and so does a forced native route (it skips the gateway's step).
+   */
+  camera_motion?: boolean;
 }
 
 /**

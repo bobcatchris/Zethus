@@ -427,7 +427,9 @@ def _refused_input(entry: dict, inputs: dict, first_frame: bool = False, last_fr
                 return name, f"a denoising strength of {value:g}", core
         elif name == "camera_motion":
             move = value.strip().lower()
-            if move and move != "static":
+            # a route that declares ``accepts.camera_motion`` takes the move as words: the dispatch folds them into the prompt every text stage reads and the core is
+            # never told of it (engine_bridge.fold_camera_move), so there is nothing here for the core to refuse
+            if move and move != "static" and not accepts.get("camera_motion"):
                 return name, f"the camera move '{move}'", f"the camera move '{move}' is not defined by this route"
         elif name == "format":
             if value and value not in ("mp4", "h264"):
@@ -489,6 +491,9 @@ class RouteDecision:
     first_frame: bool = False
     # the same for the last frame (last_frame_stage): the core guides the clip with it, and the request's end picture does not move the job to the worker
     last_frame: bool = False
+    # the route takes a camera move (the entry's ``accepts.camera_motion``, M1-048): the gateway puts the move's words into the prompt the text stage encodes, as the old
+    # worker does, and the core is not sent the move. The page reads it to draw the Director's row; published only when true, so every other route reads as it always did.
+    camera_motion: bool = False
 
     def as_dict(self) -> dict:
         out = {"mode": self.mode, "reason": self.reason, "forced": self.forced}
@@ -510,6 +515,8 @@ class RouteDecision:
             out["first_frame"] = True
         if self.last_frame:
             out["last_frame"] = True
+        if self.camera_motion:
+            out["camera_motion"] = True
         return out
 
 
@@ -1008,7 +1015,8 @@ def route_for(model_id: str, family: str | None, hardware: dict | None = None,
     return RouteDecision(mode=mode, reason=reason,
                          family=family, cell=cell, qualification=qualification,
                          manifest_path=manifest_path, hybrid_components=components,
-                         first_frame=first_frame, last_frame=last_frame)
+                         first_frame=first_frame, last_frame=last_frame,
+                         camera_motion=bool((entry.get("accepts") or {}).get("camera_motion")))
 
 
 # The core may spell a family with the hyphen form until its canonical alias

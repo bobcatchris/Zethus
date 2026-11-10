@@ -615,8 +615,9 @@ export function InspectorDeck({
   const lengthEnvelope = lengthEnvelopeFor(family, limitSeconds);
 
   // The core refuses every camera move but "static" (routeLimits.ts, ipc_engine.cpp:455 and :530), so on a native
-  // or hybrid checkpoint the stored move is not sent: a move that fails the job after the queue wait is worse than no
-  // move at all. The row is not drawn there (owner msg-59/60), and the engine tag's "?" says why.
+  // or hybrid checkpoint the stored move is not sent unless the route says it takes one (`route.camera_motion`, M1-048: the gateway
+  // turns the move into words in the prompt and the core never sees it): a move that fails the job after the queue wait is worse than no
+  // move at all. The row is not drawn where it is refused (owner msg-59/60), and the engine tag's "?" says why.
   const moveRefused = routeRefusesCameraMove(selectedModel?.route ?? null);
   // The move steers a clip that starts from a picture: the rack's own first image, else the stage's still. A row that is not
   // drawn sends the still camera and not the move it last held, so a move chosen for one clip never rides along on a text clip.
@@ -1433,8 +1434,10 @@ export function InspectorDeck({
                     <span>Camera</span>
                     <HelpTip label="About the camera move">
                       <p>
-                        Adds a camera move to a clip that starts from a picture. Models on the native engine have no camera
-                        move yet, so the row is not shown for them.
+                        Adds a camera move to a clip that starts from a picture. {engineIsCore
+                          ? "On the native engine the move is added to your prompt as words (for example \u201ccamera pushes in\u201d) before the text is read, so it steers the clip the way a sentence would, not along an exact path."
+                          : "The move is added to your prompt as words before the text is read."}{" "}
+                        Models the native engine cannot take a move for do not show this row.
                       </p>
                     </HelpTip>
                   </div>
@@ -1502,10 +1505,10 @@ export function InspectorDeck({
                     </p>
                     {engineIsCore && (
                       <p data-engine-fixed>
-                        On the native engine these are fixed, so the page does not draw them: camera move, guidance (CFG),
+                        On the native engine these are fixed, so the page does not draw them: {moveRefused ? "camera move, " : ""}guidance (CFG),
                         denoising strength, negative prompt and a control clip. The engine&rsquo;s own words:{" "}
-                        {cameraMoveRefusal(cameraMotion === "static" ? "pan_left" : cameraMotion)}. {CFG_REFUSAL}. {DENOISE_REFUSAL}.{" "}
-                        {NEGATIVE_REFUSAL}.
+                        {moveRefused ? `${cameraMoveRefusal(cameraMotion === "static" ? "pan_left" : cameraMotion)}. ` : ""}
+                        {CFG_REFUSAL}. {DENOISE_REFUSAL}. {NEGATIVE_REFUSAL}.
                       </p>
                     )}
                   </HelpTip>

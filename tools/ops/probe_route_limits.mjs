@@ -102,6 +102,9 @@ check("an unpublished route makes no claim", routeIsCore(null) === false && rout
 check("the LoRA and move predicates agree with it",
   routeRefusesLoras({ mode: "hybrid" }) === true && routeRefusesCameraMove({ mode: "hybrid" }) === true &&
   routeRefusesLoras({ mode: "legacy" }) === false && routeRefusesCameraMove({ mode: "legacy" }) === false);
+check("a route that publishes camera_motion takes the move (M1-048), a forced one does not, and a LoRA stack is not affected",
+  routeRefusesCameraMove({ mode: "hybrid", camera_motion: true }) === false && routeRefusesCameraMove({ mode: "hybrid", forced: true, camera_motion: true }) === true &&
+  routeRefusesLoras({ mode: "hybrid", camera_motion: true }) === true);
 
 console.log("\n# the values a core route accepts");
 check("a core route fixes the guide at 1.0 and the denoise at 1.0", show(coreFixedSampling({ mode: "hybrid" })) === show({ cfg: 1, denoisingStrength: 1, negative: false }));
@@ -351,7 +354,8 @@ check("the type declares the flag, and the gateway publishes it only when true",
   /first_frame\?: boolean;/.test(readSrc(path.join("frontend", "src", "types", "zethus.ts"))) &&
   /if self\.first_frame:\n\s+out\["first_frame"\] = True/.test(routing) &&
   /if self\.last_frame:\n\s+out\["last_frame"\] = True/.test(routing) &&
-  /hybrid_components=components,\n\s+first_frame=first_frame, last_frame=last_frame\)/.test(routing));
+  /hybrid_components=components,\n\s+first_frame=first_frame, last_frame=last_frame,\n\s+camera_motion=bool\(\(entry\.get\("accepts"\) or \{\}\)\.get\("camera_motion"\)\)\)/.test(routing) &&
+  /if self\.camera_motion:\n\s+out\["camera_motion"\] = True/.test(routing));
 check("the flag is the stage's own decision, made once from the route entry and the core's advertisement",
   /first_frame, first_frame_why = first_frame_stage\(entry, core_capabilities, minimum\)\n\s+last_frame, last_frame_why = last_frame_stage\(entry, core_capabilities, minimum\)\n\s+if inputs:/.test(routing) &&
   /if not \(\(entry or \{\}\)\.get\("accepts"\) or \{\}\)\.get\(flag\):/.test(routing) &&
@@ -424,10 +428,15 @@ check("the rack's tooltips and the chooser know the last frame's stage",
 check("the type declares the flag",
   /last_frame\?: boolean;/.test(readSrc(path.join("frontend", "src", "types", "zethus.ts"))));
 
-check("the shipped table lets exactly two entries hold a first frame: the distilled routes of the two Linux cells (the NVIDIA cell's, then the AMD cell's, which declares it ahead of its stage claims)",
-  show(shipped.routes.filter((r) => r.accepts && r.accepts.first_frame).map((r) => [r.family, r.capability_cell])) === show([["ltx25_distilled", "linux+sm120+single"], ["ltx25_distilled", "linux+gfx1201"]]));
-check("... and exactly those two hold a last frame (the Windows AMD cell's routes and numerics are untouched)",
-  show(shipped.routes.filter((r) => r.accepts && r.accepts.last_frame).map((r) => [r.family, r.capability_cell])) === show([["ltx25_distilled", "linux+sm120+single"], ["ltx25_distilled", "linux+gfx1201"]]));
+check("the shipped table lets exactly three entries hold a first frame: the distilled routes of the two Linux cells (the NVIDIA cell's, then the AMD cell's, which declares it ahead of its stage claims) and the uncensored route of the NVIDIA cell",
+  show(shipped.routes.filter((r) => r.accepts && r.accepts.first_frame).map((r) => [r.family, r.capability_cell])) ===
+    show([["ltx25_distilled", "linux+sm120+single"], ["ltx25_distilled", "linux+gfx1201"], ["ltx25_uncensored", "linux+sm120+single"]]));
+check("... and exactly those three hold a last frame (the Windows AMD cell's routes and numerics are untouched)",
+  show(shipped.routes.filter((r) => r.accepts && r.accepts.last_frame).map((r) => [r.family, r.capability_cell])) ===
+    show([["ltx25_distilled", "linux+sm120+single"], ["ltx25_distilled", "linux+gfx1201"], ["ltx25_uncensored", "linux+sm120+single"]]));
+check("exactly the NVIDIA cell's two LTX routes take a camera move (M1-048); no H3 route, no AMD cell and no Windows route declares it",
+  show(shipped.routes.filter((r) => r.accepts && r.accepts.camera_motion).map((r) => [r.family, r.capability_cell])) ===
+    show([["ltx25_distilled", "linux+sm120+single"], ["ltx25_uncensored", "linux+sm120+single"]]));
 
 check("the deck sends the frame unless the route would fail on it",
   /const imagesRefused = routeFailsOnImages\(selectedModel\?\.route \?\? null, selectedModel\?\.engine_family \?\? null\);/.test(deckForGuides) &&

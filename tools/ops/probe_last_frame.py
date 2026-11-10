@@ -162,10 +162,13 @@ def section_route() -> None:
         # what is still the worker's, picture or not
         for label, extra, word in [("a mask", {"mask_png": B64}, "mask"), ("a base image", {"base_image_url": "/outputs/x.png"}, "base image"),
                                    ("guide frames", {"guide_frames": [B64]}, "guide frames"), ("LoRAs", {"loras": [{"id": "a", "weight": 1}]}, "LoRAs"),
-                                   ("a cfg of 3.5", {"cfg": 3.5}, "cfg"), ("a webm export", {"format": "webm"}, "export format"),
-                                   ("a camera move", {"camera_motion": "pan_left"}, "camera move")]:
+                                   ("a cfg of 3.5", {"cfg": 3.5}, "cfg"), ("a webm export", {"format": "webm"}, "export format")]:
             got = decide({**end, **extra}, claimed)
             check(f"{label} beside a last frame still goes to the worker, naming it", got.mode == "legacy" and word in got.reason, got.reason)
+        # M1-048: a camera move is the worker's no more on this cell: the route takes it as words in the prompt (probe_camera_move.py holds that), picture or not
+        moved = decide({**end, "camera_motion": "pan_left"}, claimed)
+        check("a camera move beside a last frame stays on the engine, and the decision says the route holds both the picture and the move",
+              moved.mode == "hybrid" and moved.last_frame is True and moved.camera_motion is True, moved.reason)
 
         # the first frame's stage and the last frame's are two decisions
         check("a first and a last frame, both stages claimed, stay native", decide(start_end, both_claimed).mode == "hybrid"
