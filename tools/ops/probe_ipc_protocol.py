@@ -12,6 +12,15 @@ Proof for BOARD row Z-060 (docs/NATIVE_BACKEND_ARCHITECTURE_PLAN.md sections 3 a
                        stream (job_started / step_progress / vram / latent_frame /
                        job_completed / job_released), cancel under the 250 ms budget,
                        ping, settings, spec fidelity
+  C2. ack order      — a cancel_ack that lands between job_cancelled and job_released
+                       (a reordering mock subclass in this file, nothing changed in
+                       mock_core.py) is relayed by the leg, which ends at job_released;
+                       a client whose leg ends at the first lifecycle event loses it
+                       (mutant M_R1) (Z808-2b)
+  C3. stale ack      — a cancel_ack that comes AFTER job_released names a job that is gone
+                       and no leg of that job collects it; the next job's pump must not
+                       relay it (the client counts and logs it instead), and the same arm
+                       through a client with the filter removed does relay it (Z808-2c)
   D. guard rails     — wrong protocol major REJECTed, replayed sequence REJECTed,
                        foreign kind on the control channel REJECTed, payload CRC
                        refused, no-core connect raises NativeCoreUnavailable
@@ -410,6 +419,232 @@ def section_session() -> dict:
     except P.NativeCoreUnavailable as exc:
         check("session absent core -> NativeCoreUnavailable", True, str(exc)[:120])
     return {}
+
+
+# ---------------------------------------------------------------- C2. the ack between the terminal event and job_released (Z808-2b)
+def _reordering_mock_class():
+    """The mock core with its cancel_ack held until one job event is out and then published at once. By default that event is the job's
+    terminal one, so the order on the event channel is job_cancelled, cancel_ack, job_released (Z808-2b); with ``after_release=True``
+    it is job_released, so the order is job_cancelled, job_released, cancel_ack: the late ack of Z-808, which no leg of the finished
+    job sees (Z808-2c). The real core's late ack lands in either place.
+
+    The seam is this subclass, not a change to mock_core.py: the control thread's cancel_ack and the job thread's events all go through
+    ``_emit_event`` (mock_core.py), so one override orders them. The job thread waits (5 s at most) for the ack to be held before it
+    sends the event the ack follows, so which thread is ahead cannot change the order. A job's length is its own spec's ``steps``
+    (the mock takes one length per core), so a cancelled first job can be long and the job after it short."""
+    from app.engine.ipc import mock_core
+
+    class ReorderingMock(mock_core.MockZethusCore):
+        def __init__(self, *args, after_release: bool = False, **kwargs):
+            super().__init__(*args, **kwargs)
+            self._after_release = after_release
+            self._held_acks: list[dict] = []
+            self._ack_held = threading.Event()
+            self.acks_published = threading.Event()
+
+        def _on_generate(self, spec: dict, env: dict):
+            self.steps = int(spec.get("steps") or self.steps)
+            super()._on_generate(spec, env)
+
+        def _emit_event(self, event: dict):
+            kind = event.get("event")
+            if kind == "cancel_ack":
+                self._held_acks.append(event)
+                self._ack_held.set()
+                return
+            # the event the ack follows; a job that was not cancelled has no ack to wait for
+            if kind == ("job_released" if self._after_release else "job_cancelled") and self._cancel.is_set():
+                self._ack_held.wait(5.0)
+                super()._emit_event(event)
+                held, self._held_acks = self._held_acks, []
+                for ack in held:
+                    super()._emit_event(ack)
+                self.acks_published.set()
+                return
+            super()._emit_event(event)
+
+    return ReorderingMock
+
+
+def _client_copy_with_one_edit(tag: str, old: str, new: str):
+    """native_client.py with ONE counted text edit, loaded as a sibling of the real module (its relative imports resolve through the
+    real package); returns the copy's ZethusCoreClient. The anchor must occur exactly once, else this raises: a moved line is a red
+    check, not a skip."""
+    import importlib.util
+    from app.engine.ipc import native_client
+    src = Path(native_client.__file__).read_text(encoding="utf-8")
+    if src.count(old) != 1:
+        raise AssertionError(f"mutant {tag}: anchor {old!r} found {src.count(old)} times in native_client.py, not once")
+    name = f"{native_client.__name__}_{tag}"
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader=None))
+    mod.__package__ = native_client.__package__
+    sys.modules[name] = mod
+    exec(compile(src.replace(old, new), f"<{name}>", "exec"), mod.__dict__)
+    return mod.ZethusCoreClient
+
+
+def _mutant_client_m_r1():
+    """Mutant M_R1 of Z808-2b: terminal() is true on the first lifecycle event, so the leg ends before job_released (the documented
+    end, run_generate)."""
+    return _client_copy_with_one_edit(
+        "m_r1", 'return evt.get("job_id") == job_id and evt.get("event") == "job_released"',
+        'return evt.get("job_id") == job_id and evt.get("event") in (\n'
+        '                "job_completed", "job_failed", "job_cancelled", "job_rejected", "job_released")')
+
+
+def _mutant_client_no_filter():
+    """Mutant of Z808-2c: the job-id test of run_generate's relay is replaced by ``False``, so the next job's pump relays whatever is
+    first in the queue again. It needs the filter: on a client without it the anchor is not there and this raises."""
+    return _client_copy_with_one_edit("no_filter", "if other and other != job_id:", "if False:")
+
+
+def _ack_between_facts(client_cls, tag: str) -> dict:
+    """One job cancelled mid-run against the reordering mock, through ``client_cls``: the events its leg relayed, in order, and how
+    run_generate ended."""
+    ctl, evt = fresh_endpoints(tag)
+    mock = _reordering_mock_class()(ctl, evt, capabilities={"model.ltx25_distilled": "e2e_verified"}, steps=40, step_seconds=0.05)
+    mock.start()
+    time.sleep(0.2)
+    seen: list[dict] = []
+    ended = "returned normally"
+    client = None
+    cancel_flag = threading.Event()
+    timer = threading.Timer(0.06, cancel_flag.set)
+    try:
+        client = client_cls.connect(control_endpoint=ctl, event_endpoint=evt)
+        timer.start()
+        try:
+            client.run_generate({"job_id": "probe_ack_order", "model_id": "ltx25_distilled", "steps": 40, "resolution": "640x384"},
+                                emit=seen.append, cancel_flag=cancel_flag, timeout_s=30)
+        except Exception as exc:                       # JobCancelled is the expected end (the mutant's class carries the same name)
+            ended = type(exc).__name__
+    finally:
+        timer.cancel()
+        if client is not None:
+            client.close()
+        mock.stop()
+    return {"names": [e.get("event") for e in seen], "ended": ended}
+
+
+def _ack_between_ok(names: list) -> bool:
+    """job_cancelled, cancel_ack and job_released, each once and in that order: the leg relayed the ack that landed before its end."""
+    want = ("job_cancelled", "cancel_ack", "job_released")
+    return all(names.count(k) == 1 for k in want) and names.index(want[0]) < names.index(want[1]) < names.index(want[2])
+
+
+def section_ack_order() -> None:
+    """Z808-2b: a cancel_ack that lands between job_cancelled and job_released is relayed by the leg, which ends at job_released;
+    the arm goes red when the leg ends at the first lifecycle event instead (M_R1). The ack that lands AFTER job_released is the next
+    job's concern (Z808-2c), not this arm's."""
+    from app.engine.ipc.native_client import ZethusCoreClient
+    real = _ack_between_facts(ZethusCoreClient, "ackorder")
+    check("ack order: the cancelled leg ends in JobCancelled", real["ended"] == "JobCancelled", real["ended"])
+    check("ack order: cancel_ack between job_cancelled and job_released is relayed by the leg",
+          _ack_between_ok(real["names"]), "last events: " + ", ".join(str(n) for n in real["names"][-4:]))
+    mutant = _ack_between_facts(_mutant_client_m_r1(), "ackm1")
+    check("ack order mutant M_R1 (the leg ends at the first lifecycle event): the arm goes red",
+          mutant["names"][-1:] == ["job_cancelled"] and not _ack_between_ok(mutant["names"]),
+          "last events: " + ", ".join(str(n) for n in mutant["names"][-4:]))
+
+
+# ---------------------------------------------------------------- C3. a late ack of a finished job does not reach the next job (Z808-2c)
+def _stale_ack_facts(client_cls, tag: str) -> dict:
+    """Job 1 cancelled mid-run against the mock that publishes the ack AFTER job_released, then job 2 run to its end on the SAME client,
+    through ``client_cls``: what each job's emit callback was handed, whether the stale ack was waiting in the client's queue when
+    job 2 started, the client's count of dropped events, and what the client logged."""
+    import logging
+    first_id, next_id = "probe_stale_first", "probe_stale_next"
+
+    class Capture(logging.Handler):
+        def __init__(self):
+            super().__init__(logging.WARNING)
+            self.messages: list[str] = []
+
+        def emit(self, record):
+            self.messages.append(record.getMessage())
+
+    capture = Capture()
+    ipc_logger = logging.getLogger("app.engine.ipc")        # the real client's logger and the mutant copy's both sit below it
+    old_level = ipc_logger.level
+    ipc_logger.setLevel(logging.WARNING)
+    ipc_logger.addHandler(capture)
+    ctl, evt = fresh_endpoints(tag)
+    mock = _reordering_mock_class()(ctl, evt, capabilities={"model.ltx25_distilled": "e2e_verified"}, steps=40, step_seconds=0.05,
+                                    after_release=True)
+    mock.start()
+    time.sleep(0.2)
+    seen_first: list[dict] = []
+    seen_next: list[dict] = []
+    ended = {"first": "returned normally", "next": "returned normally"}
+    queued = False
+    dropped = None
+    client = None
+    cancel_flag = threading.Event()
+    timer = threading.Timer(0.06, cancel_flag.set)
+    try:
+        client = client_cls.connect(control_endpoint=ctl, event_endpoint=evt)
+        timer.start()
+        try:
+            client.run_generate({"job_id": first_id, "model_id": "ltx25_distilled", "steps": 40, "resolution": "640x384"},
+                                emit=seen_first.append, cancel_flag=cancel_flag, timeout_s=30)
+        except Exception as exc:                       # JobCancelled is the expected end (the mutant's class carries the same name)
+            ended["first"] = type(exc).__name__
+        # the ack follows job_released on the wire: wait until the mock has sent it and the client's reader has queued it, which is the
+        # state the next job's pump starts from
+        mock.acks_published.wait(5.0)
+        deadline = time.monotonic() + 5.0
+        while client._events.qsize() < 1 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        queued = client._events.qsize() >= 1
+        try:
+            client.run_generate({"job_id": next_id, "model_id": "ltx25_distilled", "steps": 2, "resolution": "640x384"},
+                                emit=seen_next.append, timeout_s=30)
+        except Exception as exc:
+            ended["next"] = type(exc).__name__
+        dropped = getattr(client, "dropped_foreign_events", None)
+    finally:
+        timer.cancel()
+        if client is not None:
+            client.close()
+        mock.stop()
+        ipc_logger.removeHandler(capture)
+        ipc_logger.setLevel(old_level)
+    return {"first_id": first_id, "next_id": next_id, "first": seen_first, "next": seen_next, "ended": ended, "queued": queued,
+            "dropped": dropped, "logged": list(capture.messages)}
+
+
+def _stale_ack_in(events: list, first_id: str) -> bool:
+    """True when the next job's stream carries the previous job's late ack: a cancel_ack, or any event that names the previous job."""
+    return any(e.get("event") == "cancel_ack" or e.get("job_id") == first_id for e in events)
+
+
+def section_stale_ack() -> None:
+    """Z808-2c: a cancel_ack that follows job_released names a job that is gone, and no leg of that job collects it; it waits in the
+    client's queue, and the NEXT job's pump would relay it into that job's stream. The pump drops it instead (counted, logged); the same
+    arm through a client with that filter removed relays it (the mutant). Needs the filter in native_client.py."""
+    from app.engine.ipc.native_client import ZethusCoreClient
+    real = _stale_ack_facts(ZethusCoreClient, "stale")
+    first_names = [e.get("event") for e in real["first"]]
+    next_names = [e.get("event") for e in real["next"]]
+    check("stale ack: job 1 is cancelled and its late cancel_ack waits in the client's queue when job 2 starts",
+          real["ended"]["first"] == "JobCancelled" and first_names[-1:] == ["job_released"] and "cancel_ack" not in first_names
+          and real["queued"],
+          f"job 1 ended {real['ended']['first']}, last events {first_names[-3:]}, queued {real['queued']}")
+    check("stale ack: job 2 runs to its end on the same client with only its own events",
+          real["ended"]["next"] == "returned normally" and next_names[-1:] == ["job_released"] and "job_completed" in next_names
+          and all(e.get("job_id") == real["next_id"] for e in real["next"]),
+          f"job 2 ended {real['ended']['next']}, {len(next_names)} events, last {next_names[-2:]}")
+    check("a_stale_cancel_ack_of_the_previous_job_is_not_relayed_into_the_next_job",
+          not _stale_ack_in(real["next"], real["first_id"]), f"job 2's events: {sorted(set(map(str, next_names)))}")
+    named = [m for m in real["logged"] if real["first_id"] in m]
+    check("stale ack: the client counted the drop once and logged it once, naming the event and both jobs",
+          real["dropped"] == 1 and len(named) == 1 and "cancel_ack" in named[0] and real["next_id"] in named[0],
+          f"dropped {real['dropped']}, logged {named}")
+    mutant = _stale_ack_facts(_mutant_client_no_filter(), "stalem")
+    check("stale ack mutant (the job-id filter removed): the stale ack reaches job 2 and nothing is counted",
+          mutant["queued"] and mutant["ended"]["next"] == "returned normally" and _stale_ack_in(mutant["next"], mutant["first_id"])
+          and not mutant["dropped"],
+          f"job 2's events: {sorted(set(str(e.get('event')) for e in mutant['next']))}, dropped {mutant['dropped']}")
 
 
 class _ReadTimeout(Exception):
@@ -949,6 +1184,8 @@ def main() -> int:
     section_framing()
     section_send_bound()
     section_session()
+    section_ack_order()
+    section_stale_ack()
     section_guards()
     section_regions()
     section_routing()

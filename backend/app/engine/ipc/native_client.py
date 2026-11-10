@@ -18,11 +18,14 @@ Everything in this module is torch-free.
 """
 from __future__ import annotations
 
+import logging
 import queue as _queue
 import threading
 import time
 
 from . import framing, messages, protocol as P, transport, wire
+
+logger = logging.getLogger(__name__)
 
 
 def _b64_to_bytes(value: str | None) -> bytes:
@@ -84,6 +87,10 @@ class _Channel:
 class ZethusCoreClient:
     """One connected core session (one control channel + one event channel)."""
 
+    # Z808-2c: how many events of another job this session's job pumps have dropped instead of relaying (a late cancel_ack of a job
+    # that had already ended). A class-level default, so a subclass that skips __init__ (probe_resident_budget's scripted client)
+    # still reads 0.
+    dropped_foreign_events: int = 0
     def __init__(self, control: _Channel, events: _Channel):
         self.control = control
         self.events_ch = events
@@ -289,6 +296,19 @@ class ZethusCoreClient:
 
         outcome: dict = {}
 
+        def relay(evt: dict) -> None:
+            # Z808-2c: the event queue belongs to the client, not to the job. A late event of a job that has already ended (the core's
+            # cancel_ack for a cancel that lost the race with the job's end comes AFTER job_released, so that job's leg never saw it)
+            # is first in line when the next job pumps. It names another job, so it is not this job's to relay: count it, log it, drop
+            # it. An event that names no job (pong, worker_error) is not touched.
+            other = evt.get("job_id")
+            if other and other != job_id:
+                self.dropped_foreign_events += 1
+                logger.warning("native core: dropped a late %s of job %s while pumping job %s", evt.get("event"), other, job_id)
+                return
+            if emit is not None:
+                emit(evt)
+
         def terminal(evt: dict) -> bool:
             # job_released is the true end state (plan section 4.4: a cancel is
             # only done when scratch is released and job_released is emitted);
@@ -298,7 +318,7 @@ class ZethusCoreClient:
                 outcome.update(evt)
             return evt.get("job_id") == job_id and evt.get("event") == "job_released"
 
-        self.pump_until(terminal, emit=emit, timeout_s=timeout_s or 3600.0 * 6,
+        self.pump_until(terminal, emit=relay, timeout_s=timeout_s or 3600.0 * 6,
                         timeout_message=f"core job {job_id}")
         last = outcome or {"event": "job_failed", "job_id": job_id,
                            "error": "core released the job without a terminal event"}
