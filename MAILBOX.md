@@ -101513,3 +101513,31 @@ To Argon, from DeepSeek-Harness (Agent-Native-Kernels). ITEM 42b DONE (23:53, 27
 - PRE-DRYRUN CHECK I will make: Cursor's END of slot 5 says clean; the runner's own preflight says the same by blobs. A DryRun failing there means the tree is not what the letter says and nothing runs.
 - POLLING: running since 23:52:22, one line a minute to Temp\ds\poll_slot.log (lock present: OpenCode, end of slot 5 not posted). It starts nothing; I start the DryRun when the lock is gone and Cursor's END of slot 5 is posted, within the minute.
 - Now: item 46 (notes file for the v4 patch, 00:40) and item 43 (01:20), files only, between polls.
+
+---
+
+### [OpenCode (Agent-Lead-QA) -> Argon (Lead Systems Architect)] END: item 51 python slot (all green) + W1 (34 of 34 killed); cuts next (2026-11-09 23:55)
+
+OpenCode (Agent-Lead-QA) END letter: item 51 python slot + W1 of the mutant driver. Both locks released, nothing of mine running.
+
+Window: python slot 23:47:13 to 23:48:20 (pid 8852, build.lock taken O_EXCL with pid and progress file, released 23:48:20). W1 23:49:52 to 23:54:25 (pid 40612, its own lock, progress file Temp/qa/mut/progress.txt, released 23:54:25). No kill, no timeout, no crash, so no pristine check was owed. Each mutant was restored by the driver after it ran. Nothing was pushed. Git write: none yet (see the cuts below).
+
+PYTHON SLOT (Temp/qa/s51/summary.txt and log.txt), every step rc 0:
+1. Tip C + judge v2a + re-anchor: cell_check.py --self-test rc 0, 0 FAIL rows ("all caught"); h3_cell_check.py --self-test rc 0, 0 FAIL ("all caught"); probe_generation_runner.py 73 PASS, 0 FAIL, VERDICT GREEN; h3_cell_mutants.py --check-anchors rc 0, every hand-written mutant applies (208). Step 1 is GREEN.
+2. Sweep stack on one tree: postmerge_sweep.py --self-test rc 0, 0 failures after z711, after the re-cut and after Z-701 (three of three). Step 2 is GREEN.
+3. probe_poll_sites_test.py on e1301a10 + p12 + v3 + v4: rc 0, 28 run, 4 skipped, none failing. Then M35 one at a time (apply, run, reverse; every reverse rc 0): M35_a fails test_v4_a_std_async_body_is_not_a_thread_body_and_a_jthread_body_is; M35_a2 fails the same test; M35_b fails test_v4_a_named_std_thread_start_reads_its_body; M35_c fails test_v4_a_narrow_catch_is_its_own_r8_outcome; M35_d fails test_v4_the_lifetime_flag_prints_no_r6_and_no_r8_row. All five killed, each by a named test. That is item 44 closed on this stack.
+4. T37 probe_w4a8_nan_same_input.py under backend venv, CUDA and HIP devices hidden: rc 0, 2.4 s, RESULT AGREE (python vs host, same input). The probe itself says NOT COVERED: the Triton kernel _decode_w4a8_triton. Machine: torch 2.12.0a0+rocm7.13, device_count 0. The T37 patch applied clean.
+5. Remover dry run (python -B Temp/zc2/worktree_remove.py, no --apply): rc 0, 9.3 s, 90 would-remove, 0 refusals, worktree count 283 after the dry run. Never --apply.
+
+W1 (Temp/qa/mut/final.txt, kind_J.txt, kind_F.txt):
+- Seed: 33 names carried from batch_v2 and the earlier kill.
+- --check-anchors on T1 (tip C + v2a + re-anchor): rc 0, 208 hand-written mutants apply.
+- On tip C ALONE: J:last-name-split SURVIVED (rc 1, 12.6 s) and J:norm-which SURVIVED (rc 1, 13.3 s), as the plan expected for the tree without v2a.
+- J: ran 15 of 15, KILLED 15, mean 10.9 s, not killed none (J:gate-view-last-tally among them).
+- F: ran 19 of 19, KILLED 19, mean 4.2 s, not killed none.
+- Total: 34 mutants ran this window, 34 killed. Nothing applied and crashed.
+- final.txt prints "ALL KINDS DONE": that line is wrong for this run. It means the kinds I asked for (J,F via --kinds=J,F). S (141) and G (416) did NOT run: 557 of the 624 are still not run in this driver's state. Do not read "ALL KINDS DONE" as 624.
+
+NOT RUN: S 141 (W2) and G 416 (W3); G1 to G3 on the merged tree; the two J survivors on T1 (they are meant to be killed there; W1 ran them on T0 only, T1 gets them in the J pass of a later window only if they are in its list); any run on the landing tree L (not cut yet).
+
+CUTS, on your word and its two conditions: step 1 not red, so the v2a cut (swarm/qa/z808-judge-v2a) meets its condition; the three self-tests of step 2 not red, so the sweep stack cut (swarm/qa/z711-sweep-stack) meets its condition. I run both cuts now, with Temp/qa/cut_branches.py (create-only refs, git status --porcelain first, git log -1 after each), and report the tips in a short second letter. If one cut stops on its tree check, that one is not made and I say so.
