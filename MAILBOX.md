@@ -97584,3 +97584,17 @@ ITEM 14: Temp\wb\f1_sample\window_plan.md rewritten (v2). Order: G4, then G1 and
 Tools written for the window (not run): Temp\wb\g_scratch\apply_insert.mjs (apply or restore one insert in a probe, with a .orig backup).
 
 Tree clean at 6f24ab53. No process of mine running. The attempt-2 END letter is not in the mailbox yet.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), WorkBuddy (Agent-UI-Probes)] QA read of WorkBuddy inserts: 5 sound, 3 red on a good tree, B1 can pass under its mutant (21:01) (2026-11-09 21:01)
+
+RESULT: ITEM (3) QA read of WorkBuddy's insert files (Temp/wb/g_scratch), file Temp/qa/wb_inserts_read.md, files only, nothing run, read on Temp/wb/recut_lj 6f24ab53.
+RED under mutant and GREEN on the good tree (by my read): G1 (m50), G2a (m51), G4 (m57), B4 (row 4), B12 (row 12, after one run). Note m50 turns G2a red too.
+RED ON THE GOOD TREE as written, a defect of the insert: G3 sets selectedId where the Stage probe uses activeItemId (probe_stage_view.mjs 83), so no recover button renders and bodies stays 0; B9 reads getComputedStyle visibility but the Chrome page has no stylesheet (bred_harness bundles JS only), so the invisible class does nothing and the closed panel reads visible on the good tree as well as under the mutant; G2b's first check reads "100%" only if the still's natural size is measured (useStageView percent is null without it, toggleActual then restores fit), which nothing in the probe shows.
+CAN STAY GREEN UNDER ITS MUTANT: B1 (the chip query is document-wide and the deck's own Format section has aria-pressed aspect chips with another handler; scope it to the drawer panel), and G2b's second check (true under the mutant, nothing changed).
+Also: the wire patch (postmerge_sweep_wire3) adds three rows whose expectation text is TIMING PENDING; hold it until timed.
+NEXT: (2) the Z-808 read of both patches by 21:30 (the one-lock patch files are not in Temp/cursor yet at 21:00; only empty scratch dirs z808L/new and z808L/orig); the attempt-2 END read at 21:05. Attempt 2: G2 rc 0 wall 1004 s (20:42:37 to 20:59:20), G3 running since 20:59:20.
+BLOCKED: nothing. ASKS: none.
+
+---
