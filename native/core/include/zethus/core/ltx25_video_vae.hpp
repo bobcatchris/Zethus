@@ -239,8 +239,12 @@ struct DecodeChoice {
 // against `peak_limit_bytes` as well (0: no bound), 4 bytes to an element as the decoder's activations are f32. `halo` is for a probe that asks what
 // the chooser said before the halo existed (VideoHalo{} feeds nothing beyond a tile): unset, the plan's own halo is used and the tiling returned
 // leaves VideoTiling::halo unset; given, the search and the tiling it returns both use it.
+//
+// `best_effort` (M1-044): when nothing passes the bound (the card has less room than even the finest tiling is judged to need), the choice still names the tiling with
+// the smallest worst tile (`tiling` engaged, `fits` false) instead of none, for the caller that would rather try the finest cut than the whole decode, which
+// cannot do better. The whole decode that fits, and every tiling that passes, are chosen exactly as without it.
 DecodeChoice plan_tiled_decode(const VideoDecoderPlan& plan, VideoExtent latent, std::uint32_t overlap = 2,
-                               std::uint64_t peak_limit_bytes = 0, std::optional<VideoHalo> halo = std::nullopt);
+                               std::uint64_t peak_limit_bytes = 0, std::optional<VideoHalo> halo = std::nullopt, bool best_effort = false);
 
 struct VideoDecodeResult {
   VideoExtent extent;                // the video: frames, height, width

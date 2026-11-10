@@ -850,6 +850,54 @@ ZT_TEST(ltx25_pipeline, a_job_the_decoder_cannot_hold_is_refused_from_the_reques
   ZT_CHECK_ERR_MSG(check_decode_fits(832, 512, 0), Errc::InvalidArgument, "zero axis");
 }
 
+// M1-044: the decode is planned against the memory the card has free when it starts. A roomy card gives the plan's own ceiling (so the answer is what it
+// was: the whole decode for every size that fits one), a card something else holds memory of gets a tiling that fits what is left, and the tiles do not
+// grow as the card fills.
+ZT_TEST(ltx25_pipeline, the_decode_is_planned_against_the_cards_free_memory) {
+  constexpr std::uint64_t kMiB = 1024ull * 1024ull;
+  constexpr std::uint64_t kCeiling = (20876ull - 1024ull) * kMiB;
+  ZT_CHECK_EQ(decode_peak_limit_bytes(0), kCeiling);              // unreadable: the ceiling stands
+  ZT_CHECK_EQ(decode_peak_limit_bytes(1ull << 40), kCeiling);     // a terabyte free is no more than the ceiling
+  ZT_CHECK(decode_peak_limit_bytes(12ull * 1024 * kMiB) < kCeiling);
+  ZT_CHECK(decode_peak_limit_bytes(1) >= 4);                      // never 0, which the chooser reads as no bound
+  ZT_CHECK(decode_peak_limit_bytes(512 * kMiB) >= 4);
+
+  const VideoDecoderPlan plan = ltx25_video_decoder_plan();
+  const VideoExtent latent = job_latent_extent(832, 512, 481);  // the 20 s clip: 1,639,186,432 elements in its largest tensor, 3,126 MiB in two bytes
+  const auto choose = [&](std::uint64_t free_mib) { return plan_tiled_decode(plan, latent, 2, decode_peak_limit_bytes(free_mib * kMiB)); };
+  // An idle 16 GB card, the decoder's weights on it (about 13.5 GB free): the whole decode, as it ran before this change.
+  const DecodeChoice idle = choose(13500);
+  ZT_CHECK(idle.fits);
+  ZT_CHECK(!idle.tiling.has_value());
+  ZT_CHECK_EQ(idle.whole_peak, plan.peak_elements(latent));
+  // The desktop's gigabyte and a half more on top of that: still the whole decode (it needs 3.1 tensors, 10.2 GB, and the card has 12).
+  ZT_CHECK(!choose(12000).tiling.has_value());
+  // 3.5 GB held by another program (about 10 GB free): the whole decode no longer fits, a tiling does, and the tile's largest tensor is under the bound.
+  const DecodeChoice held = choose(10000);
+  ZT_CHECK(held.fits);
+  ZT_CHECK(held.tiling.has_value());
+  ZT_CHECK(held.tiles >= 2);
+  ZT_CHECK(held.tile_peak * 4 <= decode_peak_limit_bytes(10000ull * kMiB));
+  ZT_CHECK(held.whole_peak * 4 > decode_peak_limit_bytes(10000ull * kMiB));
+  // The less the card has, the more tiles, never fewer, until nothing fits; and once nothing fits, less never does. With next to nothing no tiling is made
+  // and the choice says it does not fit.
+  std::uint32_t last_tiles = 0;
+  bool gave_up = false;
+  for (std::uint64_t free_mib = 16000; free_mib >= 2500; free_mib -= 500) {
+    const DecodeChoice step = choose(free_mib);
+    if (!step.fits) {
+      gave_up = true;
+      continue;
+    }
+    ZT_CHECK(!gave_up);
+    ZT_CHECK(step.tiles >= last_tiles);
+    last_tiles = step.tiles;
+  }
+  ZT_CHECK(last_tiles >= 3);  // 6 GB free is already three tiles or more
+  ZT_CHECK(!choose(800).fits);
+  ZT_CHECK(!choose(800).tiling.has_value());
+}
+
 ZT_TEST(ltx25_pipeline, the_noise_source_is_deterministic_and_continuous) {
   std::vector<float> a(100), b(100), c(100);
   PipelineRng(7).fill_gaussian(a);
@@ -3126,6 +3174,13 @@ ZT_TEST(ltx25_pipeline, a_tiled_decode_is_named_by_axis_tile_size_overlap_and_co
   ZT_CHECK(has_text(json, strf("\"latent\":{\"frames\":%u,\"height\":%u,\"width\":%u}", latent.frames, latent.height, latent.width)));
   ZT_CHECK(has_text(json, "\"whole_peak_elements\":" + std::to_string(facts.whole_peak_elements)));
   ZT_CHECK(has_text(json, "\"tile_peak_elements\":" + std::to_string(facts.tile_peak_elements)));
+  // M1-044: a decode planned with no reading of the card says so (zero), and one planned against a reading says what it had and the bound it was held to.
+  ZT_CHECK(has_text(json, "\"free_mb\":0,\"limit_mb\":0}"));
+  DecodeTilingFacts held = facts;
+  held.free_bytes = 4500ull * 1024ull * 1024ull + 12345ull;
+  held.limit_bytes = 3200ull * 1024ull * 1024ull;
+  ZT_CHECK(has_text(decode_tiling_json(held), "\"free_mb\":4500,\"limit_mb\":3200}"));
+  ZT_CHECK(has_text(decode_tiling_line(held), " free_mb=4500 limit_mb=3200"));
   // The log line says the same in one line.
   const std::string line = decode_tiling_line(facts);
   ZT_CHECK(has_text(line, "decode_tiling axis=frames tile=46 overlap=2 tiles=3 "));

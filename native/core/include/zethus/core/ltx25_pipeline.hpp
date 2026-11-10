@@ -391,6 +391,8 @@ struct DecodeTilingFacts {
   std::uint32_t tiles{0};                   // how many tiles (1 for a decode in one piece)
   std::uint64_t whole_peak_elements{0};     // the decoder plan's peak for the whole extent (0: not computed, the tiling gate was off)
   std::uint64_t tile_peak_elements{0};      // the largest tile's peak (0 for a decode in one piece)
+  std::uint64_t free_bytes{0};              // M1-044: what the card had free when the decode was planned, the decoder's weights on it (0: not read)
+  std::uint64_t limit_bytes{0};             // M1-044: the bound the plan was held to (decode_peak_limit_bytes of that reading; 0: the tiling gate was off)
 };
 
 // The facts of the choice the decode acted on, for this latent extent.
@@ -446,6 +448,11 @@ VideoExtent job_latent_extent(std::uint32_t width, std::uint32_t height, std::ui
 // (check_decode_geometry), made at the door instead of after the whole denoise. LimitExceeded names the size and the tensor that does not fit;
 // nothing is read and no device is touched. `frames` is the frame count the job runs with (not 0).
 Status check_decode_fits(std::uint32_t width, std::uint32_t height, std::uint32_t frames);
+
+// M1-044: the bound (the chooser's unit: bytes of the largest tensor at four bytes an element) a decode is planned against when the card has `free_bytes`
+// free with the decoder's weights already on it: the room the card has for the decode's working set (about three of the largest tensors, two bytes an
+// element, less a reserve), never above the ceiling the plan was drawn on. 0 free bytes means the card could not be read and gives that ceiling.
+std::uint64_t decode_peak_limit_bytes(std::uint64_t free_bytes);
 
 // Z-350: how long the mux of two raw streams of this many bytes may run before it counts as wedged, not slow: 30 s and the streams at 5 MiB/s, held between
 // 60 s and 30 min. The 721-frame clips measured 8 to 14 s for 0.7 to 0.9 GB over 398 receipts (about 65 MB/s), so the bound is about fifteen times the slowest.

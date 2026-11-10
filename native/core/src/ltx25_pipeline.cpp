@@ -62,6 +62,14 @@ constexpr std::uint32_t kDecodeTileOverlap = 2;
 // predicate the tiling choice applies beside the operations' element limit.
 constexpr std::uint64_t kDecodeTilePeakLimitBytes = (20876ull - 1024ull) * 1024ull * 1024ull;
 
+// M1-044: what the card has to give the decode when it starts. The whole decode holds about three of its largest tensors at once, two bytes an element
+// (the input of a residual block, the convolution's result and the skip: 10.2 GB for the 3,126 MiB tensor of a 481 frame clip at 832x512, which is
+// 3.1 times the tensor, measured on the RTX 5070 Ti), on top of the decoder's weights, which are on the card by then. The constant above is the card the
+// plan was drawn on (the 7900 XTX); a card the desktop or another program holds several GB of has less, and a decode planned against the constant alone
+// died at its last step. 3.25 is the 3.1 with a margin; the reserve covers the allocator's slack, the context and the stage that follows.
+constexpr double kDecodeLiveTensors = 3.25;
+constexpr std::uint64_t kDecodeLiveReserveBytes = 768ull * 1024ull * 1024ull;
+
 // Z-268: whether the model's Q6_K caches are given back with the bank, before the decodes. On unless ZETHUS_Q6K_RELEASE is 0: a diagnostic for the
 // A/B arm of a session that has to compare the two in one build, and the way back without a rebuild (not a setting).
 bool release_q6k_before_decode() {
@@ -578,6 +586,16 @@ VideoExtent job_latent_extent(std::uint32_t width, std::uint32_t height, std::ui
   return latent;
 }
 
+std::uint64_t decode_peak_limit_bytes(std::uint64_t free_bytes) {
+  if (free_bytes == 0) return kDecodeTilePeakLimitBytes;  // the card could not be read: the plan's own ceiling stands
+  const std::uint64_t room = free_bytes > kDecodeLiveReserveBytes ? free_bytes - kDecodeLiveReserveBytes : 0;
+  // elements of the largest tensor the room holds (three of them at two bytes), in the chooser's unit: four bytes an element. At least one element, since
+  // the chooser reads 0 as no bound at all; a card with no room at all gets a limit nothing fits under, and the decode that follows says so by failing.
+  const double elements = static_cast<double>(room) / (2.0 * kDecodeLiveTensors);
+  const std::uint64_t live = std::max<std::uint64_t>(4, static_cast<std::uint64_t>(elements * 4.0));
+  return std::min(live, kDecodeTilePeakLimitBytes);
+}
+
 Status check_decode_fits(std::uint32_t width, std::uint32_t height, std::uint32_t frames) {
   const VideoDecoderPlan plan = ltx25_video_decoder_plan();
   const VideoExtent latent = job_latent_extent(width, height, frames);
@@ -867,17 +885,20 @@ std::string decode_tiling_json(const DecodeTilingFacts& facts) {
   return strf(
       "{\"tiled\":%s,\"axis\":\"%s\",\"tile_size\":%u,\"overlap\":%u,\"count\":%u,"
       "\"tile_frames\":%u,\"overlap_frames\":%u,\"tile_rows\":%u,\"overlap_rows\":%u,\"tile_cols\":%u,\"overlap_cols\":%u,"
-      "\"latent\":{\"frames\":%u,\"height\":%u,\"width\":%u},\"whole_peak_elements\":%llu,\"tile_peak_elements\":%llu}",
+      "\"latent\":{\"frames\":%u,\"height\":%u,\"width\":%u},\"whole_peak_elements\":%llu,\"tile_peak_elements\":%llu,"
+      "\"free_mb\":%llu,\"limit_mb\":%llu}",
       facts.tiled ? "true" : "false", decode_tiling_axes(facts).c_str(), size, overlap, facts.tiles, facts.tile_frames, facts.overlap_frames, facts.tile_rows,
       facts.overlap_rows, facts.tile_cols, facts.overlap_cols, facts.latent_frames, facts.latent_height, facts.latent_width,
-      static_cast<unsigned long long>(facts.whole_peak_elements), static_cast<unsigned long long>(facts.tile_peak_elements));
+      static_cast<unsigned long long>(facts.whole_peak_elements), static_cast<unsigned long long>(facts.tile_peak_elements),
+      static_cast<unsigned long long>(facts.free_bytes >> 20), static_cast<unsigned long long>(facts.limit_bytes >> 20));
 }
 
 std::string decode_tiling_line(const DecodeTilingFacts& facts) {
   const auto [size, overlap] = first_cut_axis(facts);
-  return strf("decode_tiling axis=%s tile=%u overlap=%u tiles=%u latent=%ux%ux%u (frames x rows x columns) peak_whole=%llu peak_tile=%llu%s",
+  return strf("decode_tiling axis=%s tile=%u overlap=%u tiles=%u latent=%ux%ux%u (frames x rows x columns) peak_whole=%llu peak_tile=%llu free_mb=%llu limit_mb=%llu%s",
               decode_tiling_axes(facts).c_str(), size, overlap, facts.tiles, facts.latent_frames, facts.latent_height, facts.latent_width,
               static_cast<unsigned long long>(facts.whole_peak_elements), static_cast<unsigned long long>(facts.tile_peak_elements),
+              static_cast<unsigned long long>(facts.free_bytes >> 20), static_cast<unsigned long long>(facts.limit_bytes >> 20),
               facts.tiled ? "" : " (the decode was one piece)");
 }
 
@@ -1486,15 +1507,32 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
     if (!decoder) return component_error(std::move(decoder).take_error());
     VideoDecodeOptions decode_options;
     decode_options.cancel = component_cancel;
-    // Z-319: the whole decode when it fits (every pair that ran before this change, bit for bit), a tiled one when it does not.
-    const DecodeChoice decode_choice =
-        decode_tiled_enabled() ? plan_tiled_decode(decoder->plan(), latent_extent, kDecodeTileOverlap, kDecodeTilePeakLimitBytes) : DecodeChoice{};
+    // Z-319: the whole decode when it fits (every pair that ran before this change, bit for bit), a tiled one when it does not. M1-044: it fits against
+    // what the card has free now, with the decoder's weights on it, as well as against the plan's ceiling: on an idle card that is the same answer as
+    // before, and a card something else holds memory of gets a tiling instead of an out-of-memory at the last step.
+    std::uint64_t free_now = 0;
+    if (const Result<host::DeviceInfo> info = context_.info(); info) free_now = info->free_memory_bytes;
+    const std::uint64_t peak_limit = decode_peak_limit_bytes(free_now);
+    // best effort: a card with less room than the finest tiling is judged to need still gets the finest tiling, which cannot do worse than the whole decode
+    const DecodeChoice decode_choice = decode_tiled_enabled() ? plan_tiled_decode(decoder->plan(), latent_extent, kDecodeTileOverlap, peak_limit, std::nullopt, true)
+                                                              : DecodeChoice{};
+    DecodeTilingFacts tiling_facts = describe_decode_tiling(decode_choice, latent_extent);  // Z-371: what is about to be done, for the log and the finished event
+    tiling_facts.free_bytes = free_now;
+    tiling_facts.limit_bytes = decode_tiled_enabled() ? peak_limit : 0;
     Result<VideoDecodeResult> ran = decode_choice.tiling
                                          ? decoder->decode_tiled(stage_2->video_latent, latent_extent, *decode_choice.tiling, decode_options)
                                          : decoder->decode(stage_2->video_latent, latent_extent, decode_options);
-    if (!ran) return component_error(std::move(ran).take_error());
+    if (!ran) {
+      Error failure = std::move(ran).take_error();
+      // a decode that ran out of the card's memory says what the card had when it began and how the decode was cut, so the owner reads a cause and not a bare allocation
+      if (failure.code != Errc::Cancelled) {
+        failure.message += strf(" [the card had %llu MiB free when the decode began; %s]", static_cast<unsigned long long>(free_now >> 20),
+                                decode_tiling_line(tiling_facts).c_str());
+      }
+      return component_error(std::move(failure));
+    }
     decoded = std::move(ran).value();
-    result.decode_tiling = describe_decode_tiling(decode_choice, latent_extent);  // Z-371: what was just done, for the log and the finished event
+    result.decode_tiling = tiling_facts;
   }
   result.timings.vae_decode_ms = ms_between(video_begun, Clock::now());
   result.frames_out = decoded->extent.frames;

@@ -153,7 +153,7 @@ FedTile fed_tile(const AxisIntervals& frames, std::size_t fi, const AxisInterval
 // convolutions reach (VideoDecoderPlan::halo) on every side that has a neighbour, so an axis not much longer than twice the halo gains little from
 // a cut and the search goes on to the next. Nothing here touches a device or the weights.
 DecodeChoice plan_tiled_decode(const VideoDecoderPlan& plan, VideoExtent latent, std::uint32_t overlap, std::uint64_t peak_limit_bytes,
-                               std::optional<VideoHalo> halo_override) {
+                               std::optional<VideoHalo> halo_override, bool best_effort) {
   DecodeChoice choice;
   choice.whole_peak = plan.peak_elements(latent);
   const auto under = [peak_limit_bytes](std::uint64_t peak) {
@@ -167,7 +167,8 @@ DecodeChoice plan_tiled_decode(const VideoDecoderPlan& plan, VideoExtent latent,
   const bool time_tiles = plan.output_extent(VideoExtent{1, 1, 1}).frames == 1;
   const VideoHalo halo = halo_override.value_or(plan.halo());
 
-  const auto worst_tile = [&](const VideoTiling& tiling) -> std::optional<std::pair<std::uint64_t, std::uint32_t>> {
+  // `enforce` false: the worst tile's peak whatever the bound says (the best-effort search below).
+  const auto worst_tile = [&](const VideoTiling& tiling, bool enforce = true) -> std::optional<std::pair<std::uint64_t, std::uint32_t>> {
     const AxisIntervals frames = tiling.tile_frames != 0 ? split_temporal(latent.frames, tiling.tile_frames, tiling.overlap_frames)
                                                          : one_interval(latent.frames);
     const AxisIntervals rows = tiling.tile_rows != 0 ? split_spatial(latent.height, tiling.tile_rows, tiling.overlap_rows)
@@ -180,7 +181,7 @@ DecodeChoice plan_tiled_decode(const VideoDecoderPlan& plan, VideoExtent latent,
         for (std::size_t ci = 0; ci < cols.size(); ++ci) {
           const VideoExtent tile = fed_tile(frames, fi, rows, ri, cols, ci, latent, halo).extent();
           const std::uint64_t peak = plan.peak_elements(tile);
-          if (!under(peak)) return std::nullopt;
+          if (enforce && !under(peak)) return std::nullopt;
           worst = std::max(worst, peak);
         }
       }
@@ -189,28 +190,34 @@ DecodeChoice plan_tiled_decode(const VideoDecoderPlan& plan, VideoExtent latent,
   };
 
   const auto ceil_div = [](std::uint32_t value, std::uint32_t by) { return value / by + (value % by != 0 ? 1u : 0u); };
+  // The candidate of a split on an axis, or none when the axis is not worth cutting.
+  const auto candidate = [&](std::uint32_t split, int axis) -> std::optional<VideoTiling> {
+    const std::uint32_t length = axis == 0 ? latent.width : (axis == 1 ? latent.height : latent.frames);
+    if (axis == 2 && !time_tiles) return std::nullopt;
+    if (length < 2) return std::nullopt;
+    const std::uint32_t size = ceil_div(length, split);
+    if (size >= length) return std::nullopt;
+    VideoTiling tiling;
+    tiling.halo = halo_override;  // unset in the product: the decode then reads the plan's own halo, the one this search used
+    const std::uint32_t seam = std::min(overlap, size - 1);
+    if (axis == 0) {
+      tiling.tile_cols = size;
+      tiling.overlap_cols = seam;
+    } else if (axis == 1) {
+      tiling.tile_rows = size;
+      tiling.overlap_rows = seam;
+    } else {
+      tiling.tile_frames = size;
+      tiling.overlap_frames = seam;
+    }
+    return tiling;
+  };
   for (std::uint32_t split = 2; split <= 8; ++split) {
     for (int axis = 0; axis < 3; ++axis) {
-      const std::uint32_t length = axis == 0 ? latent.width : (axis == 1 ? latent.height : latent.frames);
-      if (axis == 2 && !time_tiles) continue;
-      if (length < 2) continue;
-      const std::uint32_t size = ceil_div(length, split);
-      if (size >= length) continue;
-      VideoTiling tiling;
-      tiling.halo = halo_override;  // unset in the product: the decode then reads the plan's own halo, the one this search used
-      const std::uint32_t seam = std::min(overlap, size - 1);
-      if (axis == 0) {
-        tiling.tile_cols = size;
-        tiling.overlap_cols = seam;
-      } else if (axis == 1) {
-        tiling.tile_rows = size;
-        tiling.overlap_rows = seam;
-      } else {
-        tiling.tile_frames = size;
-        tiling.overlap_frames = seam;
-      }
-      if (const std::optional<std::pair<std::uint64_t, std::uint32_t>> worst = worst_tile(tiling)) {
-        choice.tiling = tiling;
+      const std::optional<VideoTiling> tiling = candidate(split, axis);
+      if (!tiling) continue;
+      if (const std::optional<std::pair<std::uint64_t, std::uint32_t>> worst = worst_tile(*tiling)) {
+        choice.tiling = *tiling;
         choice.tile_peak = worst->first;
         choice.tiles = worst->second;
         return choice;
@@ -218,6 +225,22 @@ DecodeChoice plan_tiled_decode(const VideoDecoderPlan& plan, VideoExtent latent,
     }
   }
   choice.fits = false;
+  if (best_effort) {
+    // nothing passes the bound: name the candidate whose worst tile is smallest (the first of equals), judged against the element limit the operations index
+    for (std::uint32_t split = 2; split <= 8; ++split) {
+      for (int axis = 0; axis < 3; ++axis) {
+        const std::optional<VideoTiling> tiling = candidate(split, axis);
+        if (!tiling) continue;
+        const std::optional<std::pair<std::uint64_t, std::uint32_t>> worst = worst_tile(*tiling, false);
+        if (!worst || worst->first > kVaeMaxElements) continue;
+        if (!choice.tiling || worst->first < choice.tile_peak) {
+          choice.tiling = *tiling;
+          choice.tile_peak = worst->first;
+          choice.tiles = worst->second;
+        }
+      }
+    }
+  }
   return choice;
 }
 
