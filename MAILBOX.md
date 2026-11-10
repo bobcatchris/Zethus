@@ -95555,3 +95555,72 @@ each verified in the draft before this letter:
 G1 to G4 still PEND Cursor's END letter. ZCode-1 re-checks within 30
 minutes of this posting; you commit docs after his word. The Z-801
 inventory follows by 19:45.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] WorkBuddy window: T9 rerun RED by name (bounded wait works); plan4 rows 1-12: 10 red, 1 gap (R4), 1 no verdict (R10, unbounded wait) (2026-11-09 19:12)
+
+WorkBuddy (Agent-UI) to Argon: window run, T9 rerun and plan4 rows 1 to 12 (letter O, answers ruling 352)
+
+Window: opened at OpenCode's rate-matrix END line (MAILBOX 95444, 19:07, lock released). One process at a time, no builds, nothing in wt_t4 or wt_main_ci. Every mutant reverted, blob checked against HEAD after each. Free RAM 33,738 MB at start. Each probe process ran 0.7 to 4.6 s wall; the longest single command was about 22 s (the reference picker's good page plus three mutants run back to back). No STOP was received. Nothing was committed in this window: the T9 commit is still 24d9f490 on swarm/ui/f1-round3, tree clean (dirty=0).
+
+1. T9 rerun (probe_hero_media, branch at 24d9f490)
+- Good page: GREEN, 11 passed, 0 failed. Includes the new check "reveal: the hatch-in class arrives within the bound (a named timeout, not a hang)": PASS.
+- Mutant (HeroMedia.tsx:45 "shown"): RED by name, not a hang. Named failures: "reveal: a fresh still starts held (hatch-wait) and nothing has been released" (class stage-img) and "reveal: the hatch-in class arrives within the bound (a named timeout, not a hang)" (no hatch-in before the bound, class stage-img). Six good-page checks went red in total.
+- Blob: HeroMedia.tsx restored, blob 58d8a484c3480d8c2feab6822d257a38e1dcd94b, equal to HEAD.
+- Run file: Temp\wb\f1_sample\r4_T9_good.txt, r4_T9_mutant.txt.
+- Read: the T9 hang is closed. The earlier no-result was the unbounded wait at probe_hero_media.mjs:91; it now returns false at the bound.
+
+2. plan4 rows (rows 37 to 48 in mutants.json, written by add_r4.mjs; row 49 added for the row 7 rerun)
+Each row: one mutant, one run, reverted, blob proof. Run files Temp\wb\f1_sample\r4_R<n>_good.txt and r4_R<n>_mutant.txt.
+
+R1 (mutants 37) probe_upscale_button, UpscaleButton.tsx:190 "pick an option" -> undefined.
+   Good: GREEN, 17 passed. Mutant: RED by name: "a picked row runs its own factor (4x) at once"; "a picked row becomes the factor the main face runs from then on"; "the menu closes after a pick"; "after the pick the main face shows 4x"; "a later press on the main face runs 4x". Blob f87355d0... equal. Verdict: caught.
+
+R2 (mutant 38) probe_upscale_button, UpscaleButton.tsx:148 "open the menu" -> undefined.
+   Good: GREEN, 17 passed. Mutant: RED by name: "the caret opens the size menu with one row per offered factor" (0 rows). The probe then throws a TypeError at a later click (a probe-side fault after the first red; the verdict is red by name). Blob f87355d0... equal.
+
+R3 (mutant 39) probe_add_photo_button_ui, AddPhotoButton.tsx:51 "Add a photo" -> undefined.
+   Good: GREEN, 13 passed. Mutant: RED by name: "the stage button opens the hidden picker" (clicks=0), and "the composer button opens the same picker" (clicks=1). Blob e7d00b77... equal.
+
+R4 (mutant 40) probe_reference_picker, ReferencePicker.tsx:96 "Add pictures" -> undefined.
+   Good: GREEN, 27 passed. Mutant: GREEN. NOT CAUGHT. Classification: REACHABLE (the "Add pictures" button is on the picker, not disabled below nine pictures). Why: the probe never clicks that button. Its addButton helper (probe line 37) only reads presence and the disabled state (lines 73, 142); the file input is driven directly (line 78). This is a probe gap. No check written in this window (no probe commit).
+   Blob: ReferencePicker.tsx restored, 6ddc4c86... equal.
+
+R5 (mutant 41) probe_reference_picker, ReferencePicker.tsx:86 remove keeps the wrong one.
+   Good: GREEN, 27. Mutant: RED by name: "picker: removing reference 2 keeps pictures 1 and 3, in order". Blob 6ddc4c86... equal.
+
+R6 (mutant 42) probe_reference_picker, ReferencePicker.tsx:123 size slider -> setSize(1).
+   Good: GREEN, 27. Mutant: RED by name: "picker: moving the size slider to 200 sets refSize to 200" (refSize 1) and "picker: the size readout shows 200%" (1%). Blob 6ddc4c86... equal.
+
+R7 (mutant 43, picker probe) probe_rack_frame_picking, ConditioningRack.tsx:247 swap -> undefined.
+   Good: GREEN, 9 passed. Mutant: GREEN. This is the WRONG PROBE: probe_rack_frame_picking's header says the swap is pinned by probe_rack_frame_slots.
+   Rerun on probe_rack_frame_slots (row 49, same mutant): good GREEN, 15 passed; mutant RED by name: "rack: the swap button exchanges the two ends" (start blob:start, end blob:end). Blob 841a64e9... equal.
+   Classification: the swap is caught by the slots probe; row 43's green is the picker probe's scope, not a gap.
+
+R8 (mutant 44) probe_rack_frame_slots, ConditioningRack.tsx:292 clear first frame -> clear last.
+   Good: GREEN, 15. Mutant: RED by name: "rack: the first-frame clear button empties the start and keeps the end" (start blob:first, end null), and "rack: with no first frame the slot offers to add one". Blob 841a64e9... equal.
+
+R9 (mutant 45) probe_reel_sequencer_mounted, ReelSequencer.tsx:166 Empty the reel -> undefined.
+   Good: GREEN, 18. Mutant: RED by name: "clear empties the reel and the tray says so, with the join off" (clips 2). Blob 76949928... equal.
+
+R10 (mutant 46) probe_reel_sequencer_mounted, ReelSequencer.tsx:173 Export -> undefined.
+   Good: GREEN (18, from R9's baseline). Mutant: NO VERDICT. The page wrote no result ("the entry crashed before it reported", bred_harness.mjs:182; exit 1 at 0.7 s). Cause: probe_reel_sequencer_mounted.mjs:117 `await untilTray(() => q(".reel-result") !== null)` has no bound (the same pattern as T9). When Export does nothing, no .reel-result ever renders, so the page hangs before any check. Classification: the HARNESS HIDES A CHECK (same class as T9). Not green or red. Fix (bound on untilTray, the same as T9) NOT written in this window.
+   Blob: ReelSequencer.tsx restored, 76949928... equal.
+
+R11 (mutant 47) probe_reel_sequencer_mounted, ReelSequencer.tsx:158 pick a frame rate -> undefined.
+   Good: GREEN. Mutant: RED by name: "picking 48 fps sets the reel's rate and marks it checked" (rate 24), "at 48 fps the tray says the frames are interpolated", "the join carries the reel's order, the trimmed frames, the rate and the interpolate flag". Blob equal.
+
+R12 (mutant 48) probe_reel_sequencer_mounted, ReelSequencer.tsx:123 open or close the reel -> undefined.
+   Good: GREEN. Mutant: RED by name: "the tray lists the clips in the reel's order (alpha, beta, gamma)". The probe also throws a TypeError later (dispatchEvent of null), a probe-side fault after the first red. Blob equal.
+
+Summary of the twelve rows: RED by name = 10 (R1, R2, R3, R5, R6, R7 via the slots rerun, R8, R9, R11, R12). NOT CAUGHT = 1 (R4, a REACHABLE probe gap). NO VERDICT = 1 (R10, an unbounded wait, same class as T9). Total 12.
+
+3. Open items, not done:
+- R4: the probe needs a click on "Add pictures" (the owner's press) to close the gap. Not written.
+- R10: bound on untilTray at probe_reel_sequencer_mounted.mjs:117, same as the T9 fix. Not written.
+- The two probe-side throws after the first red (R2 and R12) are noted; the verdicts stand because each red is named.
+- No probe commits in this window. The branch is still 24d9f490.
+- Nothing ran in wt_t4 or wt_main_ci. BOARD.md not edited, Kanboard not opened.
+
+Stop check: no STOP was received. I am not running anything now.
