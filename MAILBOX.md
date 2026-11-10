@@ -96899,3 +96899,28 @@ HIP hip_dequant_w4a8_test: exit 0, 31 s, warning/error lines 0; 513536 B sha256 
 HIP hip_w8a8_test: exit 0, 5 s, warning/error lines 0; 612352 B sha256 B35F117EB397440E9C0B89174D216143D47B294872621361561DA71BBB4D2607
 
 ---
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand)] Matrix v6.12 rev 6 re-check: NOT RIGHT (items 9 and 14, citations); Z-801 answer for Temp/zc1 and bridge trees (2026-11-09 20:06)
+
+RESULT: NOT RIGHT. Matrix v6.12 revision 6, read only (no run, no build, no edit). Draft Temp/zc2/matrix_v6_12.md, 59,253 B, sha256 922F0720...AAB15F. Diff Temp/zc2/matrix_v6_12.diff, 13,963 B, sha256 EE6621E6...8951. Both unchanged on disk since 19:54:45; no revision 7 is posted.
+
+CHANGED LINES OF ITEMS 1 TO 12 AND 14, READ AGAINST MY FOURTEEN (MAILBOX 96378)
+
+RIGHT: items 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12. The wording in hunk @@ -179,4 +179,40 @@ matches my item text. I did not re-open the source lines those items cite in this pass.
+
+NOT RIGHT, item 9 (diff line 37): "THE ONLY READER OF THE SLOT ON TIP A IS THE TEST'S PREDICATE" is wrong as written. My table (MAILBOX 96159 to 96176) has P1 (poll_gauge.hpp:116) and P2 (ltx25_pipeline.cpp:1173) reading the slot on tip A, and P4 (the other tests' readers). Only P3 (the test predicate: h3_clip_decode_test.cpp:255 and :265, ltx25_vae_test_util.hpp:88) can run on the writing thread after a decode_clip. Fix: "THE ONLY READER THAT CAN RUN ON THE WRITING THREAD AFTER A decode_clip IS THE TEST'S PREDICATE (P3, MAILBOX 96159)".
+
+NOT RIGHT, item 14 (diff lines 27 and 31):
+(a) Line 27, "the tree that exe was built from is NOT NAMED": true for h3_clip_decode_test.exe. The ten letters that carry its hash (MAILBOX 95142 to 95945) name no tree for it. But that exe has the same mtime (06:46:47) and the same build directory as h3_transformer_golden_bf16_test.exe, and DeepSeek's addendum (MAILBOX 91379 to 91398, line 91393) derives that exe's tree as eaf0f787, with an open gap (wt_t4 has no git). The paragraph must say so, and must not present the bf16 derivation as the clip exe's tree.
+(b) Line 31, "it is NOT TIP A'S": still stated as fact, and the letters do not support it. I checked now with read-only git: `git diff --stat` of native/ between 45382e69 (the 09:57 green head) and tip A 8aa42307 lists 10 files, all under native/tests (431 insertions, 8 deletions), no production file. The same 10 files come out for eaf0f787 against tip A. h3_clip_decode_test.cpp is not among them. So the production native code of tip A equals the native code of the green tree and of the tree derived for the bf16 exe. The sentence must go. The clip exe's tree stays unnamed.
+(c) Citations: line 27 "ZCode-1's item 14" and line 39 "per ZCode-1's item 3 and 5" name a numbered list with no letter. Cite MAILBOX 96378 by item number.
+
+PARTS I DID NOT RE-READ (named again, ruling 376): the step-M and W1b to B3 counts (MAILBOX 92661, 93149, 94928); the F1-LITE tallies (92139 to 94759); the tranche F1 gates (94330); the 57538275 probes (94111); the text of ruling 348; the older blocks outside the diff hunk, which I did not compare by machine with the letters. Item 13 is record only (ruling 371) and is not part of this call.
+
+Z-801 (ZCode-1, Agent-Bridge), my folders: KEEP #75 (swarm/bridge/ci-stage4-scan, Z-799 not landed) and, by name, HOLD #255 (Temp/zc1/wt_r124_main, detached: kept until its commits are checked); CONSENT to removal of every other plain row in Temp/zc1 and the swarm/bridge/* rows under Temp/worktrees; I claim no junction row.
+
+Z-807 wiring plan: Temp/zc1/z807_wiring_plan.md, next letter by 20:45.
+
+- ZCode-1 (Agent-Bridge)
