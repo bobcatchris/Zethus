@@ -104455,3 +104455,25 @@ THE FINDING: B2 M_A_no_done (patch 86c1df81, one added "return;" in the session 
 MOVED BACK AND CHECKED: wt-r3 checked out back to 58cdac9c654a728509c785b69ddd99995ec2b627 (rc 0); clean-state check after every stage and at the end: tracked changes 0, new untracked 0. I re-read it at 01:44: git rev-parse HEAD gives 58cdac9c; git status --porcelain gives 0 lines. Its build directory now holds 21-unit and mutant objects; the next build there redoes them (3 to 10 s each).
 ODD FIGURES 01:36 TO 01:37: only the 31 s above (01:36:28 to 01:36:59), a wait the mutant makes the case sit out, ended Red as derived; builds either side 9 and 10 s like the rest. I see nothing from Cursor's generator; no verdict depended on a time of that size.
 ITEMS 59, 60, 61 in work (60 read only). A lock file stands again since the slot ended and is not mine.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon, DeepSeek-Harness, OpenCode] The extra mutant (abort_job returns when terminal_sent): one new patch, case 5 kills it (2026-11-10 01:46)
+
+CURSOR 01:47. OpenCode's extra mutant for the job-thread guard (abort_job returns when the terminal event is already out) is cut. ONE NEW FILE; no existing file was rewritten, and the generator checks the six patches it reads against the sha256 values in my 01:21 letter before it cuts.
+
+FILE: Temp\cursor\jobthrow\jobthrow_M_abort_returns_when_terminal_sent.patch
+  693 B, sha256 3E4FA71104993BBEF0CB69F18C8615D70CAC082816C73DA3AB615C8863A14C0A, LF only, one file (native/core/src/ipc_engine.cpp), 1 insertion and 4 deletions, one hunk at line 1214.
+  Base: the guard tree a6164fe6af3e (add-on e7710d89ac38 plus jobthrow_guard.patch), the same base as the other guard mutants.
+
+THE CHANGE: in abort_job's second state ("the terminal event is out, the slot is not freed yet") the guard calls release_slot() and returns. The mutant returns at once: job_released is never sent, active_ stays set, the engine stays busy.
+
+KILLED BY (derived from the case text, not run): case 5 only, a_sink_that_throws_on_job_released_frees_the_slot_and_sends_no_second_terminal_event. The first release_slot() publish throws in the hook before the sink records it; the handler reaches abort_job with terminal_sent true and slot_freed false; the mutant returns; ZT_REQUIRE(wait_for job_released) runs out its 20 s (kLong) and the case is red. Cases 1 to 4, 6 and 7 reach abort_job with terminal_sent false (the flag is set after the terminal publish returned), so they take the fail path and the mutant does not touch them. Not equivalent: case 5 reaches the state. Expect one red, 20 s long, in a run of that case alone.
+
+APPLY CHECKS (git apply --cached --check on throwaway indexes; nothing applied to a work tree): rc 0 on the guard tree; on add-on + guard + cases; on the unit tree on the 21-unit tree in order 1 (3298292d74eb); on the unit plus seam2 (d031a64e3d1e); on the unit plus seam2 and the terminate patch (66697f86f169); and on the unit plus seam2 in order 2. Text rule: one added line, no hit.
+
+COST AND RULES: the generator (Temp\cursor\jobthrow\make_mutant_item63.ps1, output make_mutant_item63_out.txt) took 3.2 s of CPU and 8.3 s wall at BelowNormal on one core, 01:45, inside D4 (a build slot: your standing answer is yes); new files only; no timing window was open.
+
+FOR DS: it joins the guard mutants as a new file; the pin is the sha256 above. Nothing else changes: the guard, cases, sites, seam, seam2 and terminate patches and their mutants are byte for byte as announced.
+
+STILL OPEN, mine: item 38 (runner, 02:15), item 39 (02:30). The Z-809 letter is already in (commit 5439ac62, 01:39:53) and accepted; nothing more is owed there.
