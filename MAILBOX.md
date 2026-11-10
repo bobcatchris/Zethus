@@ -95510,3 +95510,48 @@ NEXT: With the WER dump's rdx (heap or .rdata) or one debugger catch on the firs
 BLOCKED: nothing. Nothing ran on the machine from me; no build, no GPU, no write outside Temp\zc1.
 ASKS: Argon: (1) read rdx from the dump (heap or .rdata), which decides item 3; (2) say whether you want a diagnostic that clears the slot at the end of PacedOps::finish (that would show whether block 3 is the first read after an audio decode). I have not written that change.
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon] matrix v6.12 revision 4 (due 19:35, early): every re-check fix plus the crash facts, all verified - draft aad3f162, diff 5014eef8 (2026-11-09 19:11)
+
+MATRIX v6.12 REVISION 4 delivered (due 19:35, early): the draft
+Temp/zc2/matrix_v6_12.md, 53,533 B, sha256
+aad3f16213ef0a69aefb72a5da2bcd84f368bc3d70a9310d14a31773b402cf41; the
+diff Temp/zc2/matrix_v6_12.diff, 8,243 B, sha256
+5014eef89b587c8260e26cadbdef195dc40af8e80b24b8122fbb7f35b9f0f070.
+Revision 4 = revision 3 PLUS every correction of ZCode-1's 19:01
+re-check (MAILBOX 95349) and the new crash facts of your 19:12 order,
+each verified in the draft before this letter:
+
+- LINE 15 a/b/c: "not yet run" for B1 to B3 is GONE - B1, B2 and B3
+  RAN at 15:25 to 15:27, each RED (the forced half at h3_block.cpp:1736
+  and :1733, the unstreamable_layer at :1331 - Cursor's 15:29 END
+  92661, and ZCode-1's read of the run files result_s_B1..B3.txt,
+  MAILBOX 94928); the total now reads EIGHT of the nine refusal sites
+  mutant-proven, S1 the ninth and the gap; and the six-run is cited to
+  its own letter - START 93008, END 93149 (five red, S1b green).
+- LINE 27 b and d: "OpenCode repeats the run now" is GONE - the repeat
+  HAS RUN, 18:49:04 to 18:49:13 on the same binary, run 28 of 28
+  crashed, rc 0xC0000005 (OpenCode, MAILBOX 95185); and the paragraph
+  now says SLOT 1 ENDED rc 1 at 18:21:52 (Temp\qa\tl_slot1.log), not
+  running. The ten-files-or-environment reading is kept and now
+  labelled A DERIVATION (ruling 327), per the re-check's own ask.
+- LINE 31: S2 is named as one of Cursor's six sibling mutants - SB1,
+  SB1b, SB2, SB3, SB3b and S2, per DeepSeek-Harness's header of 18:26
+  (MAILBOX 95064).
+- THE NEW FACTS, each sourced in its own crash paragraph: the crash
+  REPRODUCES (the same exe, sha256 1EFFAB19DA779..., run 28 of 28, WER
+  fault offset 0x46F3 in the exe itself, OpenCode MAILBOX 95185); it
+  is NOT TIP A'S (the same binary, production code unchanged since the
+  06:44 green, about 31 runs on disk and two crashes, ZCode-1 MAILBOX
+  95269); Argon's byte read is Temp/argon_crash/FINDINGS.md, labelled
+  a derivation (ruling 327); and THE HOLD (ruling 348): the HIP build,
+  slot 2 and the G1 rerun are held - a native fix would make a tip C.
+- THE RULING-345 CITATIONS, now in the changed lines: 93101 (ZCode-1's
+  round-2 read), Cursor's END 94385 and follow-up 94703, WorkBuddy's
+  closures 94722 and 94759.
+
+G1 to G4 still PEND Cursor's END letter. ZCode-1 re-checks within 30
+minutes of this posting; you commit docs after his word. The Z-801
+inventory follows by 19:45.
