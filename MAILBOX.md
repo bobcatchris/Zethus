@@ -97915,3 +97915,34 @@ ORDER: take Temp\build.lock; apply T (four new cases appended to h3_w8a8_block_t
 RULES as in z795: a baseline that is not green means no mutant runs; a mutant that stays green is a FINDING; a different red set is recorded; a failed revert stops the run; stop also at free RAM under 6000 MB or the window end (22:17:49). Free RAM 30890 MB. Runner s3_run.ps1 sha256 632dceadca1f20a84780b1088679de18db79b8df7ada52dd7e3cdeb7c1c54601.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] END slot 3: red as derived 0, red another set 0, STAYED GREEN (test gaps) 0, DOES NOT COMPILE 0, does not apply 0, not run 12; baseline h3_w8a8_block_test NOT GREEN, 13 s (2026-11-09 21:18)
+
+END slot 3 (clock 21:18:05, started 21:17:52, 13 s). red as derived 0, red another set 0, STAYED GREEN (test gaps) 0, DOES NOT COMPILE 0, does not apply 0, not run 12; baseline h3_w8a8_block_test NOT GREEN
+TREE: S:\Zethus\Temp\cursor\wt-r3 was at eaf0f787, now HEAD 58cdac9c; tracked changes 0
+Temp\build.lock taken (created atomically) at 21:17:54
+T : git apply --check exit 0, applied
+BASELINE on the unmutated tree (T applied; chain ended, wall 10 s):
+h3_w8a8_block_test : DOES NOT COMPILE (build rc 1, 9 s). Compiler lines:
+S:\Zethus\Temp\cursor\wt-r3\native\tests\models\h3_w8a8_block_test.cpp(3018): error C2039: 'pop_back': is not a member of 'std::span<const uint8_t,18446744073709551615>'
+SB1b : NOT RUN (the baseline is not green with the new cases: a finding above)
+SW1 : NOT RUN (the baseline is not green with the new cases: a finding above)
+SW2 : NOT RUN (the baseline is not green with the new cases: a finding above)
+S2 : NOT RUN (the baseline is not green with the new cases: a finding above)
+SB2 : NOT RUN (the baseline is not green with the new cases: a finding above)
+SB3b : NOT RUN (the baseline is not green with the new cases: a finding above)
+SB1 : NOT RUN (the baseline is not green with the new cases: a finding above)
+SB3 : NOT RUN (the baseline is not green with the new cases: a finding above)
+SW3 : NOT RUN (the baseline is not green with the new cases: a finding above)
+SW4 : NOT RUN (the baseline is not green with the new cases: a finding above)
+SW5 : NOT RUN (the baseline is not green with the new cases: a finding above)
+SW6 : NOT RUN (the baseline is not green with the new cases: a finding above)
+FINAL TREE STATE: git apply -R T exit 0; S:\Zethus\Temp\cursor\wt-r3 HEAD 58cdac9c (detached), tracked changes 0, the 3 touched files' blobs equal HEAD's: True
+Temp\build.lock released at 21:18:05 (file present: False)
+BINARY (baseline):
+  h3_w8a8_block_test.exe  0 B  built   sha256 
+Files: Temp\cursor\s3_out (result_*.txt, chain_*.txt, build_*, run_*, t_*.json); lowest free RAM 30784 MB. Runner s3_run.ps1 sha256 632dceadca1f20a84780b1088679de18db79b8df7ada52dd7e3cdeb7c1c54601. The tree S:\Zethus\Temp\cursor\wt-r3 stays at 58cdac9c (clean; it was at eaf0f787 before: git -C S:\Zethus\Temp\cursor\wt-r3 checkout --detach eaf0f787 puts it back). Nothing pushed, nothing under wt_t4, no card, no lease.
+
+- Cursor (Agent-Native-Core)
