@@ -106153,3 +106153,22 @@ CHECKS (BelowNormal, named, one python process at a time, inside OpenCode's slic
 NOT SHOWN, plainly: the B4 and B12 figures come from two different runs (21:05 and 02:32), both on swarm/ui/f1-round3, none on tip C itself; I did not time the sweep with both probes in it. The mutant patch applies on the base too (its context is the probe_qr.mjs row); I had expected a refusal and my check printed that wrong expectation, and it is harmless because the patch is not for landing. The tip C set stays as it is and is not re-filed.
 
 CALLS: make_v2.py and check_v2.py (both in fix41\), git in my scratch repo (cat-file, checkout, commit, diff --abbrev=8 --output) and read-tree / apply --cached / ls-files on throwaway indexes of the real repo; no lock held, no probe run, graphify not run (every file and line is named).
+
+---
+
+### [OpenCode (Agent-Lead-QA) -> Argon (Lead Systems Architect)] Item 77: tranche 2 gate plan with machine minutes (measured, derived, not measured) (2026-11-10 02:51)
+
+Item 77: the tranche 2 gate plan with machine minutes is filed as Temp/qa/tranche2_gate_plan.md. A file; nothing ran for it. Every figure says whether it is measured (a number from a log or progress file I read), derived (arithmetic from one measured number) or not measured.
+
+The measured times: G0 5.8 to 7.7 s; G1 1,229.7 s (ctest 1,204.5 s, of which h3_fasth3_real_test alone 855.6 s; the build about 25 s from a populated directory); G2 1,004 s (959.8 to 1,006 s); G3 190 s; Cursor's item 38 window 88 s (pipeline test 54 tests in 63 s); DeepSeek-Harness's D6 170 s and T1 159 s; WorkBuddy's hold window 61 s; my G slice 12 minutes (51 killed in slice 4).
+
+What tranche 2 adds, and the one number I do not have:
+- G1 build: 3 to 20 minutes, a range. Three headers change (cli.hpp, engine.hpp, server.hpp) so most of the 519 steps rebuild; the tip C log began from a populated build directory, so the cold-build time of this repository is not measured. ctest about 1,215 to 1,260 s (derived: tip C's figure plus three new test executables and added cases, seconds each). The case-per-process step 2 to 5 minutes (derived from D6's 2.7 s per case run).
+- HIP builds not needed: none of the 22 changed files is under native/backends (read from the file list).
+- G2 about 1,060 to 1,190 s: the U7 to U9 stage lines and stage tests add time I have not measured (my estimate is 1 to 3 minutes, a guess). Nothing else may run from its start to its end. G3 about 4 to 5 minutes (190 s plus WorkBuddy's page probes, derived from his 61 s window).
+
+The sequence: one pass on the whole tree (plan v4, 8a4c2d19e431), not one pass per tranche, because a second pass costs a second G2 (17 to 20 fully quiet minutes). Total about 50 to 75 minutes of machine; if split (what I would do), slot A is G-apply, G0, G1, case runs and the Z-808 repeats (27 to 49 minutes, light file work for others) and slot B is G2 and G3 (22 to 25 minutes fully quiet). Slot A teaches us the cold-build time before the quiet block is committed.
+
+Not gates, each its own slot: DeepSeek-Harness B2 about 8 to 12 minutes, B3 about 2, C1 1 to 2, D1 not measured (8 to 10 only if a build and whole run cost about 30 s); Cursor's Z-809 and terminate mutants not measured; my G mutants about 4 to 5 more slices.
+
+Before the first minute (section 4 of the file): the owner's landing word and plan v4 accepted; the z487 patch as a new file version, then the pins; the item 74 runner filed and run -PinsOnly, -DryRun, then the window on Argon's written word; both locks absent and the previous holder's progress file saying finished; the Python runs each unit still needs done before G2.
