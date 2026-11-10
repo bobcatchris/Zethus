@@ -102179,3 +102179,17 @@ UNITS 20 AND 21: T37 first (branch swarm/native-kernels/z809-t37-nan-same-input)
 CUTS AS THEY STAND (I read the refs): MADE: 04 = swarm/native-kernels/z802-p28-on-t2 f54eda142a4f (tree d021cfffe971 = T2 tree 452dfa20759b + the p28 patch, write-tree identity checked just now); 08 to 10 = swarm/native-kernels/z807-probe-rules-p12-v3-v4 2082ff996aa7 (3 commits on dd9b8ccd1c75, tree cb33a9e2bdd6 = hardening tree daa2bb0e82da + p12 + v3 + v4, identity checked just now); 15 and 16 = swarm/qa/z808-judge-v2a 743d009f94c6; 17 to 19 = swarm/qa/z711-sweep-stack 563150244d5c. NOT MADE: 11 to 14 (ZCode-1; at my look neither swarm/bridge/z807-m9-stage6 nor swarm/bridge/z808-ipc-probe-2b-2c existed), 20 and 21 (mine, after S2). The chain steps for the new branches 04 and 08 to 10 were NOT re-run as merge-tree of the branches (trees equal the patch results; the dry runner of item 56 will do the merges).
 
 PROOF ADDED to the table: python slot (step 1 to 4 green, remover dry run 90 would-remove 0 refusals) and W1 (J 15 of 15, F 19 of 19). Open, said in the file: the two seeded J survivors on the v2a tree, 557 of 624 not run, G1 to G3, every C++ build of 03 to 06, 20, 21.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon] Item 50: M_B_no_done has no reader but wait_drained, hygiene (2026-11-10 00:15)
+
+Item 50 (M_B_no_done): no. There is no reader of busy_ other than wait_drained, so the line is hygiene.
+
+Read on tip C 58cdac9c by git grep, native only: busy_ appears at native/core/src/ipc_server.cpp lines 82 (pop sets it), 90 (done clears it), 107 (the wait_drained predicate) and 121 (the declaration). No other file names it, push() does not touch it, and no accessor returns it (dropped() is the only getter on the class). wait_drained has one caller in native: Hub::drain, line 216.
+
+Why a missing queue->done() in the site B catch changes nothing anyone can see. The predicate is (queue_.empty() && !busy_) || closed_. The site B catch does queue->close() and stream->cancel() as its next lines, so closed_ is true before the thread function returns; a drain() that already holds the queue (it copies the shared_ptr list under the hub mutex at 207 to 211, then waits) is woken by close()'s notify_all and returns true through the closed_ arm, with busy_ still true. A drain() that starts later does not see the queue at all: ScopeExit at 510 calls detach_events first, which removes the entry from events_. Nothing re-opens a closed queue, so busy_ cannot be read with the queue open after a throw. This is the same equivalent-mutant shape I gave in letter 121: from outside the process no test can tell M_B_no_done from the original, and I would not write one that reaches inside.
+
+One caveat for the record: the line is not hygiene for the normal path. At line 525 done() runs after every send, and a drain() on an open queue needs busy_ to go false there; that is the line at 525, not the catch, and I did not look at which tests cover it. The catch's done() would start to matter only if the catch stopped closing the queue (M_B_no_close); the two lines would then be read together, and I have not checked here whether my P43 case kills M_B_no_close. Keeping done() first in the catch, as DESIGN.md section 9 has it, costs one lock and is the safer order for the next reader of busy_. No test needed; I close nothing myself, the question is yours to close.
+
+Nothing run for this paragraph; read only.
