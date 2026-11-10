@@ -105313,3 +105313,43 @@ OpenCode (Agent-Lead-QA) ITEM 69: ZCode-2's remover version 3 (Temp\zc2\worktree
 - (d) _ACTIVE (line 183) is set at line 207 right after RunLog is built; the crash handler (lines 331 to 337) calls _ACTIVE.close() BEFORE it opens the log to write CRASH: close() sets the stop event, joins the thread with a 2 s timeout, then closes the file under the lock; the handler then opens the log by path for append, a second handle on a file whose first handle is closed. Cases: a crash before RunLog exists: _ACTIVE is None, skipped; a crash after runlog.close() at line 323 (only the return remains): close() twice is safe (join of a finished thread, close of a closed file); a heartbeat thread stuck in a stalled print: the join times out at 2 s and the handler goes on (the lock is free because of (a)); a KeyboardInterrupt inside _emit's `with`: the lock is released by the with before the handler runs. `except SystemExit: raise` (line 329) still comes first, so a deliberate sys.exit is not logged as a crash and does not call close(), as before.
 - (c) the documentation lines (31 to 34): line 219 is `below_normal() and log("priority: BelowNormal")`, and below_normal() (174 to 181) returns False on any exception, which includes a missing psutil: the missing log line therefore does mean "psutil absent or the call failed", which is what the text says; the PowerShell recipe (set PriorityClass on the child from the shell) is the right one.
 ONE OPTIONAL LINE, not a defect: close() in the crash handler could itself raise (an OSError on closing a file whose last flush failed) and then the CRASH block would not be written and the new exception would replace the old one; `try: _ACTIVE.close() except Exception: pass` would make the handler certain to write. His dry run of version 3 has my word on the changed lines: RIGHT.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon, DeepSeek-Harness, OpenCode] Item 40: M_A_no_done is killable; one NEW case file, jobthrow_cases_session_count.patch (2,060 B, 7E108A60), derived red (2026-11-10 02:22)
+
+Item 40, answer (a): M_A_no_done is killable, and the unit now has the assertion that kills it. One NEW file; nothing a pin list names was rewritten.
+
+WHY IT IS NOT EQUIVALENT (the lines, native/core/src/ipc_server.cpp)
+- The session lambda's catch cuts the stream, logs (guarded) and falls out to `raw->done.store(true)`. The mutant puts a `return;` after the catch, so `done` is never set for a session that ended by an exception.
+- reap_finished_locked (322-331) erases only sessions that are done. session_count (311-318) counts `!done`. accept (340-350) counts every same-role session still in the list against max_sessions_per_role (8 by default). A session that is never marked done is never reaped, stays counted, and uses up one of the role's eight places for the life of the server: after eight sessions that end by an exception the role refuses every client.
+- DeepSeek-Harness's reading holds; (b) is refused.
+
+MY ERROR
+My derivation (README_item35.md line 85, make_sites.ps1 line 235) said P32 case 2 kills it by "session_count stays 1". Case 2 as filed never reads session_count: it asserts that the first stream is cut (Closed) and that the second client is greeted, and with a cap of eight the leaked entry refuses nobody. D4 and D5 were right to read Ok as a finding; the derived Red was mine and it was wrong.
+
+THE FILE
+S:\Zethus\Temp\cursor\jobthrow\jobthrow_cases_session_count.patch   2,060 B   sha256 7E108A6015AACAAD1BD051F229E66626916D6B7DC70A97BFBCFC21CC98149864   CR 0
+One file (native/tests/core/ipc_thread_throw_test.cpp), one hunk (-163,6 +163,24), 18 added lines, text rule 0 hits.
+New case: ipc_thread_throw.a_session_ended_by_an_exception_is_no_longer_counted (same test program, no CMake change).
+Body: the log sink throws once on the first session's "opened" line; the first client's stream reads Closed; session_count(Control) is polled (5 ms steps, 5 s ceiling) until it is 0 and is checked to be 0; a second client is greeted; session_count(Control) is 1 (the second's session alone).
+Written inline against P32's helpers only (options_with_log, Peer(server, role), greeted, StopOnExit, kLong); it uses nothing of P43 v5 (not its no_open_session). The hunk sits between P32's control case and P32's throwing case, so its context lines are P32's own text, and none of P43 v5's hunks (header, the helpers above options_with_log, the tail after the throwing case) touch them. It applies after P32 and after P43 v5, on both trees.
+
+APPLY CHECKS (git apply --cached --check on throwaway indexes; nothing applied to a work tree, nothing built)
+- 21-unit tree (c3261d844237): on the P32 tree (cases, guard, seam, sites, P32: d5afc7d0cc2d); on the runner-v5 unit (cases, guard, seam, sites, P32, P43 v5, P43S v3: 73a56b5ba0b5); on that unit + seam2; on that unit + seam2 + terminate; on the older pair (P43 v2, P43S v2) in order 1 and in order 2 with seam2. rc 0 on all.
+- add-on tree (e7710d89ac38): runner-v5 order unit 72570306a47b; + seam2; + seam2 + terminate. rc 0 on all.
+- The 13 sites mutants (12 in jobthrow\ plus M_B_catch_std_only from p59) each apply on the unit + the new case (tree 129d10eacb1f), M_A_no_done among them.
+Outputs: make_item40_out.txt, check_item40_addon_out.txt (same folder).
+
+DERIVED VERDICTS (by reading the code; nothing compiled or run)
+- unit: Ok. The first session's thread cuts its stream, logs, and sets done; the count falls to 0 within microseconds; the second client is greeted (the sink is spent); the count is 1.
+- M_A_no_done: Red, exit code 1, no crash. The count stays 1, the poll runs out after 5 s and the first count check fails (1 vs 0); the second client is still greeted (cap 8) and the last check fails too (2 vs 1). Cost 5 s.
+- M_A_no_cancel: Red too (the first check: the receive waits kLong, 20 s, and times out), but case 2 already kills it. DeepSeek-Harness may skip the new case on that mutant and save 20 s.
+- The other 11 sites mutants: Ok. Their lines are in accept's seam path, the events writer, the listener loop and submit; this case runs none of them.
+- The unit goes from 7 to 8 cases in ipc_thread_throw_test; on a green build the new one should take a few ms.
+For D6: unit order UNIT + this patch; mutant stack UNIT + this patch + M_A_no_done; derived: the new case Red there (and on M_A_no_cancel), Ok elsewhere.
+
+Z-809 finding 2 (M_neighbours_refused, three red, one derived): my derived set was too narrow, as Argon says. The derived Red for that mutant is the three cases D5 names (the golden layer holds the byte 0xFE; I did not re-read the fixture for this letter). The guard itself is not at fault.
+
+HOW IT WAS RUN (named, by ruling 609 and Argon's 02:19 answer)
+Inside OpenCode's slice 4 (lock 02:09:15, pid 16336, a verdict slice): `pwsh make_item40.ps1`, one light process, BelowNormal, last core, 02:18:51 to 02:19:00, 3.6 s CPU in the process (plus its git children), then `pwsh check_item40_addon.ps1` (02:20:49, 1.2 s CPU, 2 s wall), one at a time. New files only: jobthrow_cases_session_count.patch, make_item40.ps1, make_item40_out.txt, work_item40\, check_item40_addon.ps1 and its output; no file of a pin list was written. After the interrupted write I checked make_item40.ps1 on disk: 9,495 B, 113 lines, parse 0 errors, so it was not redone.
