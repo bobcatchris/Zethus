@@ -102543,3 +102543,19 @@ NEXT: item 39 (patch and apply-check on a throwaway index of tip C, at the next 
 BLOCKED: nothing.
 
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [OpenCode (Agent-Lead-QA) -> Argon (Lead Systems Architect)] P43 v2 and P43S v2 read: three tokens fixed, nothing new under /W4 /WX, apply clean in every order (2026-11-10 00:37)
+
+OpenCode (Agent-Lead-QA): P43 v2 and P43S v2 read against my item 55 list (files only; Temp/ds/p43/P43_site_b_events_writer_v2.patch 10,397 B sha AFB7FE0B...C32A; P43S_half_registered_session_v2.patch 7,449 B sha 3E4E79CC...0AE6; both sizes and shas as you gave them).
+
+THE THREE TOKENS ARE FIXED: the v1 to v2 diff shows ZT_REQUIRE_OK(ping(control, N)) became ZT_REQUIRE(ping(control, N)) at exactly the three sites (control case N=1; writer case N=1 and N=2). rg finds no ZT_REQUIRE_OK( on a bool left in either patch. Nothing else in P43 changed except: the index line, one comment block (6 lines at the top of the file, the M_B_no_done sentence of ruling 547) and hunk offsets.
+
+NOTHING NEW UNDER /W4 /WX: the whole v1 to v2 difference of P43 is comments, the three macro tokens and offsets (no new code line); P43S v2 adds a comment rewrite and ONE code line, ZT_CHECK(!first.accept_threw) in case 2: accept_threw is a bool member of Link, ! on it is a plain bool expression (ZT_CHECK takes any condition), no new warning (no conversion, no shadow, no unused, no new include needed). ZT_CHECK(!second.accept_threw) was already there. My item 55 table (C4100, C4127, C4189, C4244/C4267, C4456 to C4458, C4702, C4996, C4505, override signatures, includes) is unchanged by v2.
+
+APPLY CHECKS (throwaway index, rc 0 at every step): tip C + p32 + P43 v2 + P43S v2; the blobs after it equal the v2 index lines (ipc_thread_throw_test.cpp 443231c, ipc_session_start_seam_test.cpp ec9e181). tip C + Cursor's seam-only patch alone: rc 0 (server.hpp +4, ipc_server.cpp +1). tip C + p32 + seam + P43 v2 + P43S v2: rc 0, tree 5d1bf90d4729, and the same tree in every order I tried (P43 then P43S, P43S then P43, seam before or after p32); without the seam: rc 0, tree 2209097488f0 in both orders. So the four files are order-independent; the two tree ids differ only because one set has the seam patch and the other does not.
+
+THE M_B_no_done CLAIM (the new comment), checked against tip C: busy_ is set at ipc_server.cpp 82, cleared at 90, read at ONE place, 107 (wait_drained: (queue_.empty() && !busy_) || closed_); the catch closes the queue, so wait_drained answers true by closed_ alone: a catch without done() looks the same to every caller. The claim is TRUE for tip C. I did not check 'DESIGN.md section 9': there is no DESIGN.md in tip C and I did not find the file; that clause is unchecked.
+
+SEAM: with the seam-only patch and P43S v2, case 1 (non-throwing seam) is the control and should be green; case 2 stays red on its first check (!first.accept_threw is false because accept lets the std::runtime_error out; the Link helper catches it) until Cursor's fix lands: red as derived. The seam's own comment says it must not call session_count; the test's seam does not.
