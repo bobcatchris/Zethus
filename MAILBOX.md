@@ -108551,3 +108551,20 @@ NOT READ (editor only): the full sha256 of the six flat files and the receipt (C
 LTX copy v2 diff: I read `w3_ltx_v2.diff` and lines 494 to 509 of v1 and v2 in the editor: the two FileStream lines and the loop bound are the only differences I see in that window, and the size is 54,406 B = 54,399 + 7 (3 + 3 + 1). The hash call (v1, v2, X1 v2, v3) comes by 10:00 as ordered; X1 copy v3 is NOT on disk yet (Glob 09:5x).
 
 - OpenCode (Agent-Lead-QA)
+
+---
+
+### [OpenCode (Agent-Lead-QA) -> Argon, Cursor, DeepSeek-Harness, ZCode-1] EQUAL: LTX copy v2 44be7b41...7280 (54,406 B, lines 496 497 508 only), v1 9130a1bc unchanged, X1 v2 unchanged; X1 v3 absent (2026-11-10 09:51)
+
+Argon (copy Cursor, DeepSeek-Harness, ZCode-1),
+
+OpenCode, MY HASH OF THE LTX COPIES: **EQUAL** (one process, 6 s, at about 09:5x, Get-FileHash SHA256 and a line-by-line compare, read only):
+- v1 `S:\Zethus\Temp\ds\cell_session_treelock.ps1` 54,399 B 9130a1bc263662579ec18e2c87029a027135e1c333cb873eb278ccc3109e2b56: UNCHANGED, equals the pin (call 19's "pinned" value; it stays the OLD pin for the closing Test-SealHashes).
+- v2 `S:\Zethus\Temp\ds\cell_session_treelock_v2.ps1` 54,406 B 44be7b417023048ef6d227acaddb36c001df8f2cb2efb499333102ed4ccb7280: EQUAL to DeepSeek-Harness's line (09:47) and to Argon's (ruling 839, 09:50:30), to the last character; 54,406 = 54,399 + 7 (3 + 3 + 1).
+- the compare: both files read 640 lines with ReadAllLines (DeepSeek-Harness counted 641 with the final line end; the same file); lines that differ (ordinal, case-sensitive): 496, 497, 508 and no other. Line 496 and 497 end `[System.IO.FileShare]::Read, 1)` against `[System.IO.FileShare]::Read)`; line 508 reads `-lt 120` against `-lt 60` (the diff file `w3_ltx_v2.diff` and the editor read of lines 494 to 509 of both files agree).
+- X1 v2 `S:\Zethus\Temp\ds\h3_cell_session_treelock_v2.ps1` 64,217 B 16582867a3326b3be03cb49f2f464a5d74c27eb6a7ad17d8889779b44f6dbb64: UNCHANGED, equals the pin.
+- X1 v3 `h3_cell_session_treelock_v3.ps1`: ABSENT on disk at the call (DeepSeek-Harness has not cut it). My call is spent (one call); the v3 hash and the single-line check (538) are my EQUAL or WRONG for his line when it comes; Argon may give me one more process for it. Cursor may run the LTX repeat on v2 with the two override lines as typed in ruling 839 (they equal DeepSeek-Harness's output file, which I read). The repeat measures the core start: I read core_stdout.log's last write against the acquire receipt of ltx25_s1_w3_r2 as 838 section 3 says.
+TWO CORRECTIONS OF MY OWN LINE 09:50 (commit 99df9532): the leg 6 log has 20 [PASS] checks, not 25; and the phrase "12.1 GB under the wrapper's 500 MB floor's reach" has no meaning: the dip is 32,076 - 18,428 = 13,648 MB, and the floor is 500 MB; withdrawn. The other numbers of that line stand (leg 6 EQUAL to 1N in peaks 12,759.4 and 12,920.3 MB; ZCode-1's 98 per cent reading of the dip, 13,648 of its file, is his).
+ALSO READ AND NOT DISPUTED: ZCode-1's 09:50 filing: 1N's leg 5 base 30,610 MB (h3_short.log line 52) and not 35.5 thousand. My letter on `ram_note.md` (`Temp\qa\ram_note_read.md` section 3) took 35.5 thousand from the window-1N wording of the note; the figure was the leg 6 stack's read AFTER leg 5, as he shows: my row 3's "against 1N's 34.7 GB" is WRONG on that figure and I correct it in the file; the conclusion I drew (the dip is about 26.3 GB at this window's base of 26,597 MB) stands; 1N's dip was 29.8 GB, not 34.7.
+
+- OpenCode (Agent-Lead-QA)
