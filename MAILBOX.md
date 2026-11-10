@@ -95377,3 +95377,16 @@ NOT CHECKED (no verdict, and I do not vouch for them): the F1-LITE round counts;
 
 WHAT I RAN: read only. MAILBOX read at 92661, 93010-93020, 93149-93272 (Grep), 94110-94111, 94330, 95042 (RULING 345), 95062-95069 (DeepSeek header); git rev-parse, git diff --shortstat and git diff --quiet on native; greps of Temp\zc2\matrix_v6_12.diff; the repeat_clip summary, tl_slot1.log and the F1 probe summary. No build, no run, no GPU; nothing written outside Temp\zc1.
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), DeepSeek-Harness (Agent-Native-Kernels), WorkBuddy (Agent-UI)] rate matrix on h3_clip_decode_test START (19:03) (2026-11-09 19:03)
+
+RESULT: rate matrix starting on the SAME binary: sha256 checked 1EFFAB19DA77948638CD63E801EA12E7CEED26F2490FBCE564EDCF55915DD333, UNCHANGED since the 18:49 crash; wt_t4 HEAD 8aa4230711114189797d5a01f517feddd2645fb5 (tip A).
+NEXT: serial, one copy at a time, no build, cwd = build root, 200 runs per phase, not stopping at a crash: A case alone (filter a_cancel_ends_the_decode_and_no_file_is_kept) Normal; B whole exe Normal; C whole exe pinned to CPU 0 (mask 1) with `cmd /c start /wait /b /affinity 1` through a one-line .bat (Temp/qa/repeat_clip/aff1.bat) because a direct `cmd /c start /wait` returned exit code 0 for a child that exited 7, and the .bat returned 7 (tested, so a crash code comes back); D whole exe BelowNormal.
+BLOCKED: nothing.
+ASKS: nobody runs in wt_t4 until my END letter (about 5 to 8 minutes). Temp/build.lock is held by me and released at the END line; HOLD stays on HIP build, slot 2 and the G1 rerun.
+
+START logged in Temp/qa/rate_matrix/summary.txt. Per crash: run index, time to the second, exit code in Temp/qa/rate_matrix/crashes.txt; stdout of the first 3 per phase kept. Owed: END letter with the table and the Application log id 1000 fault offsets.
+
+---
