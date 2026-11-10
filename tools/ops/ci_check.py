@@ -177,41 +177,67 @@ PROFILE_TUNING_KNOBS = (
 
 
 def _git_tracked_or_unignored(root):
-    """Paths git lists for the work tree at root (tracked, plus untracked and not ignored), relative to root.
+    """(listed, reason): the paths git lists for the work tree at root (tracked, plus untracked and not ignored),
+    relative to root; or None and the reason when that list is not used (no .git of its own: a synthetic tree, a
+    copy without git; git missing, not run, timed out or failing).
 
-    None when root has no .git of its own (a synthetic tree, a copy without git) or git does not answer.
+    Limits of the list (Z-799). --exclude-standard also reads the user's global excludes (core.excludesFile) and
+    .git/info/exclude, not only the .gitignore files: an UNTRACKED offender that one of those hides is not scanned.
+    A TRACKED offender is always scanned, and a clean CI checkout has no untracked ones. An untracked nested
+    repository or a submodule is listed as one directory entry ending in a slash, with no files under it;
+    _scan_candidates walks those.
     One git call only: a second one would cost the stage its time budget on this machine."""
     if not (root / ".git").exists():
-        return None
+        return None, "no .git at the scan root"
     try:
         out = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
                              capture_output=True, timeout=60)
-    except (OSError, subprocess.SubprocessError):
-        return None
+    except subprocess.TimeoutExpired:
+        return None, "git timed out after 60 s"
+    except FileNotFoundError:
+        return None, "git is not installed"
+    except OSError as error:
+        return None, f"git did not run ({error})"
     if out.returncode != 0:
-        return None
-    return [p for p in out.stdout.decode("utf-8", errors="replace").split("\0") if p]
+        return None, f"git exited {out.returncode}"
+    return [p for p in out.stdout.decode("utf-8", errors="replace").split("\0") if p], None
 
 
-def _scan_candidates(root, excludes):
+def _scan_candidates(root, excludes, say=None):
     """Files for the stage-4 last scan, as paths under root, never inside an excluded name (Z-799).
 
     In a git work tree this is git's own list (tracked, plus untracked and not ignored), so Temp, node_modules
     and the other ignored trees are never walked. Anywhere else (probe_profile_lock's synthetic tree under Temp,
-    a copy without git) it is a walk that prunes the excluded directory names before it descends."""
-    listed = _git_tracked_or_unignored(root)
+    a copy without git, a git that fails) it is a walk that prunes the excluded directory names before it
+    descends. say(line), when given, is called once with the reason git was not used, and once more when git's
+    list names paths the disk lacks (the stage prints both as notes)."""
+    listed, reason = _git_tracked_or_unignored(root)
     if listed is None:
+        if say is not None:
+            say(f"last scan walked the tree, not git's list: {reason}")
         listed = []
         for dirpath, dirnames, filenames in os.walk(root):
             dirnames[:] = [d for d in dirnames if d not in excludes]
             listed.extend(os.path.relpath(os.path.join(dirpath, name), root) for name in filenames)
     found = []
+    missing = []
     for rel in listed:
         if any(part in excludes for part in Path(rel).parts):
             continue
         path = root / rel
         if path.is_file():
             found.append(path)
+        elif path.is_dir():
+            # Z-799 hole: git lists an untracked nested repository or a submodule as one entry "sub/" with no files
+            # under it, and the old rglob read it. Walk it with the same prune as the fallback walk.
+            for dirpath, dirnames, filenames in os.walk(path):
+                dirnames[:] = [d for d in dirnames if d not in excludes]
+                found.extend(Path(dirpath) / name for name in filenames if name not in excludes)
+        else:
+            # git lists a path the disk no longer has (a deleted tracked file, a sparse tree): skipped, not a crash
+            missing.append(rel)
+    if missing and say is not None:
+        say(f"{len(missing)} path(s) git lists are missing on disk and were skipped (first: {missing[0]})")
     return found
 
 
@@ -315,7 +341,7 @@ def check_memory_profile():
         re.IGNORECASE)
     scan_excludes = {".git", "node_modules", "Temp", "outputs", "graphify-out", "dist",
                      "__pycache__", "graph-vault"}
-    for path in sorted(_scan_candidates(ROOT, scan_excludes)):
+    for path in sorted(_scan_candidates(ROOT, scan_excludes, say=lambda line: print(f"[NOTE] {line}"))):
         is_script = path.suffix.lower() in (".bat", ".cmd", ".ps1", ".sh")
         is_wrapper_rs = path.suffix.lower() == ".rs" and "src-tauri" in path.parts and "src" in path.parts
         if not (is_script or is_wrapper_rs):
