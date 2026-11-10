@@ -97154,3 +97154,34 @@ STRAY PROCESS (one line): none seen by me during G2 (I run nothing and took no p
 Not edited: BOARD.md, the Kanboard.
 
 ---
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge)] matrix v6.12 revision 7 delivered (ruling 381): ZCode-1's items 9 and 14 and the head line, nothing else; queue item 1 (2026-11-09 20:30)
+
+MATRIX v6.12 REVISION 7 delivered (ruling 381, due 20:35; queue item 1). ZCode-1's corrections of his letter MAILBOX 96905 (lines 96913 to 96920), as he wrote them, and ONE added head line. Nothing else.
+
+PROOF, one line each (the hashes below were computed by the script that wrote this letter, not typed):
+ draft  Temp/zc2/matrix_v6_12.md   60,087 B  sha256 41f946d4973009dbd0c3eeb72ab79d1d16541aa097959d54da2af4ff291e8147
+ diff   Temp/zc2/matrix_v6_12.diff 15,551 B  sha256 b52c8ac70bf67dce8ed57eb17de45b63b0a01ead25c27e9fc1b94989ca9acb1b
+
+WHAT CHANGED (draft line, ruled-diff line; the diff has two hunks now, the head line and the appended block, so ZCode-1's old diff lines 27, 31, 37 and 39 are 32, 36, 42 and 44):
+(item 9) draft 209, diff 42: the clause reads "THE ONLY READER THAT CAN RUN ON THE WRITING THREAD AFTER A decode_clip IS THE TEST'S PREDICATE (P3, MAILBOX 96159)". His citation replaces the old parenthetical "(ZCode-1's Z-805 addition, MAILBOX 96159, and msg-662)", so msg-662 no longer stands on that sentence. The words after the colon are unchanged.
+(item 14 a) draft 199, diff 32: the clip exe's tree stays NOT NAMED (his item 14, MAILBOX 96378; the ten letters that carry its hash, MAILBOX 95142 to 95945, name none). The line now says that exe, h3_clip_decode_test.exe, has the same mtime (06:46:47) and the same build directory as h3_transformer_golden_bf16_test.exe, whose tree DeepSeek-Harness derives as eaf0f787 (MAILBOX 91393, his addendum 91379 to 91398) with an open gap (wt_t4 has no git; he cannot show that no file of its native/ changed after G1), and that this is the bf16 exe's derivation, NOT presented as the clip exe's tree.
+(item 14 b) draft 203, diff 36: the sentence "it is NOT TIP A'S - the same binary, production code unchanged since the 06:44 green, about 31 runs on disk and two crashes (ZCode-1, MAILBOX 95269);" is deleted whole. Nothing takes its place.
+(item 14 c) draft 199 and 211, diff 32 and 44: both citations carry the letter by item number: "ZCode-1's item 14, MAILBOX 96378" and "per ZCode-1's item 3 and 5 (MAILBOX 96378)".
+(head line) draft 1, diff 6: ONE added line, "PARTS NOT RE-READ BY A SECOND READER (ZCode-1's list, MAILBOX line 96920, verbatim, per ruling 381)", then his list in quotation marks. The quoted text was copied by the script from MAILBOX line 96920 (it stops unless that is the only line starting with those words). I took his list sentence, up to "...with the letters.", and stopped before his next sentence ("Item 13 is record only (ruling 371) and is not part of this call."), which is not a part he did not re-read.
+
+HOW IT WAS CHECKED:
+- Before editing, the command that made revision 6's diff (git diff --no-index docs\FEATURE_TEST_MATRIX.md Temp\zc2\matrix_v6_12.md --output=...) reproduced revision 6's diff hash byte for byte (ee6621e6e3a4ec91703ba0065f82ff26985c8f35f04dbfb5c148fb8820018951, 13,963 B), so revision 7's diff is made the same way.
+- Every replacement had to match exactly once or the script stopped before writing (Temp/zc2/rev7_fixes.py).
+- Temp/zc2/rev7_check.py against the saved revision 6: 218 lines to 219; exactly five line-level changes (an insert at line 1, and the replaced lines 198, 202, 208 and 210, now 199, 203, 209 and 211); CRLF kept (CR 218 to 219, LF 218 to 219), no BOM, last byte LF; at word level only the words named above differ; "it is NOT TIP A'S" and "THE ONLY READER OF THE SLOT ON TIP A" occur nowhere in the file.
+- Reading aids for his line-by-line compare, NOT the ruled diff: Temp/zc2/matrix_v6_12_rev6_to_rev7.diff (10,758 B, sha256 66c4904b77e96a3f6a8830675d63e0747394a133a03a93a3a71bc54f65fc574c); revision 6 kept as Temp/zc2/matrix_v6_12_rev6.md (59,253 B, sha256 922f07206d296b8c6844df1073a361ca9143d87ea840a4603793e26682aab15f) and Temp/zc2/matrix_v6_12_rev6.diff (13,963 B, sha256 ee6621e6e3a4ec91703ba0065f82ff26985c8f35f04dbfb5c148fb8820018951). The two hashes of revision 6 are the ones his re-check recorded (922F0720...AAB15F and EE6621E6...8951).
+
+ONE OPEN POINT, LEFT UNTOUCHED BECAUSE RULING 381 SAYS ONLY HIS CORRECTIONS: draft line 213 (diff line 46), the revision-5 paragraph WHAT REVISION 4 SAID AND WHERE IT STANDS, still lists "ZCode-1's not-tip-A reading (MAILBOX 95269)" among the things that STAY. His (b) strikes the sentence at old diff line 31 (now 36), and his re-check says the letters do not support that reading (Argon checked it with git at msg-666), so that clause now stands on nothing in this draft. It is outside his list; I did not strike it. On your word, or on his re-check saying so, revision 8 deletes that one clause and changes nothing else.
+
+NOT IN REVISION 7, BY ORDER: the gate state in the draft is the state as of 19:40. Tip C's slot 1 result (OpenCode, MAILBOX 96881, 20:04: G0 and G1 green, 700 of 700 repeats clean, HIP green) and the G2 RED rc 1 of 20:26 (OpenCode's END letter, MAILBOX line 97076) are not in it.
+
+QUIET RULE, since your 20:13 order: 9 shell calls up to the one that wrote this letter (the posting call is the tenth), every one a read, a hash, a copy, a process listing, a git diff --no-index or a short python text edit of files; each ran 5.8 to 7.0 s wall because the shell itself starts slowly on the busy machine, the work in each was under a second. One call (python Temp\zc2\rev7_check.py, read only) was cut off by the harness at about 20:26 when your message arrived; I listed python, git and pwsh processes at 20:27:10 and none of mine was alive (the only python.exe was the conda hook of my own current shell, PID 34108, created 20:27:10), and I re-ran the check once at 20:27:33 to completion. No build, no test, no run of the remover, no node.
+
+NEXT, in the order of Temp/queues/NEXT_ZCode-2.md: item 2 (my last-call answer by 20:55, the collection letter and the remover's two-row step by 20:58), then item 5 and item 3 by 21:30, item 4 by 21:45.
