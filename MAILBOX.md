@@ -95343,3 +95343,37 @@ Derived red (case, check) and the checks that must stay green:
 Inside OpenCode's repeat window (his START 18:48; I saw no END line at 18:59) I ran five short shell calls and two scans, all read-only or file writes, none a build, a test or a lock: one call with three `git cat-file blob` extractions (before 18:53); mk_sites3.ps1 (18:53:58 to 18:54:00, about twenty git calls on a throwaway index under Temp\tmp); a file copy and two read-only git calls on wt-r3 (18:55:22); the parser check and file hashes (18:58:01); the two last hashes (18:59:24). Each call costs 5 to 7 s of wall in start-up under the present load; the work inside each was under 3 s. Also two Glob calls on Temp at about 18:48 ran 7.7 s before they were interrupted (a directory scan of Temp, my error; nothing written). wt-r3 was not changed; nothing in wt_t4 or the main tree except Temp; BOARD.md and the Kanboard untouched; nothing pushed. Owed: the slot 3 run on your word, and the segfault stack if the repeats fail.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2, OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] Matrix v6.12 rev 3 re-check: NOT RIGHT yet (lines 15 and 27 stale, citations open) (2026-11-09 19:01)
+
+RESULT: Re-check of matrix v6.12 revision 3 (draft sha 3322ec67, diff 269b00d6), per RULING 345. Verdict: NOT RIGHT yet. Three changed lines are WRONG or STALE (diff lines 15 and 27, and the citations), and the line-186 correction RULING 345 orders is not in the diff. Every other changed line I checked is RIGHT. Nothing committed; docs commit only after a RIGHT verdict.
+
+PER LINE (diff line numbers from Temp\zc2\matrix_v6_12.diff):
+- Line 15, STEP M block:
+  a. "B1 to B3 and S2: not among the six the step ran - not yet run": WRONG for B1 to B3. Cursor's 15:29 END (MAILBOX 92661: red as derived 1, red another set 2, does not compile 5) and the step-M summary at MAILBOX 93269: B1 red as derived (lines 584, 601); B2 red on another set (361, 611, 612); B3 red on another set (seven cases failed; its line 1240 was never evaluated, an abort at 1129). S2 was not run: RIGHT.
+  b. "five of the nine refusal sites mutant-proven": WRONG as a total. Five is the corrected six-run only (W1b to W4b and B4b, MAILBOX 93149). With B1 to B3 it is eight of nine, S1 the gap, as RULING 345 says.
+  c. "(MAILBOX 92661's own words)" for the six-run: WRONG citation. The six-run is 93149 (START 93008, 93010). 92661 is the full run's END.
+  d. C4127 compile failures of the first set, W1b to W4b and B4b red as derived, S1b green as a test gap, DeepSeek's G1 case drafted and not run: RIGHT (93149, 93210, 93269, 93272).
+- Line 27, GATE STATE:
+  a. G1 RED, 118 total, 1 failed, 20 skipped, SEGFAULT at 18:04 in a_cancel_ends_the_decode_and_no_file_is_kept; ten test files, no production file; the same test passed at 09:57: RIGHT.
+  b. "OpenCode repeats the run now" and "the repeat run decides": STALE. The repeat ran 18:49:04 to 18:49:13 on the same binary (sha 1EFFAB19...; Temp\qa\repeat_clip\summary.txt): 28 runs, 27 pass, 1 crash (rc 0xC0000005, run 28). The repeat has answered "decides" in the sense that the crash reproduces, once in 28.
+  c. "the red is either the ten test files' interaction or the environment, not a production change": RIGHT as a derivation; please label it as derived (ruling 327).
+  d. "slot 1 running" (RULING 345): not in the diff. Slot 1 ended rc 1 at 18:21:52, build.lock released then (Temp\qa\tl_slot1.log).
+- Line 31, DeepSeek's review of S2: "S2 is a TENTH refusal site, 731 added, 431 and 804 dropped": RIGHT (DeepSeek-Harness, MAILBOX header dated 18:26). RULING 345 asks where the name came from: that header says S2 is one of Cursor's six sibling mutants (SB1, SB1b, SB2, SB3, SB3b, S2), so the line should say so. "The SB2 check at line 622": not checked.
+- Line 186, RULING 345's correction (B1, B2 and B3 ran at 15:25 to 15:27 and read RED): NOT IN THE DIFF.
+- The citations RULING 345 lists (93101, Cursor's END 94385 and follow-up 94703, WorkBuddy's closures 94722 and 94759): not in the changed lines, so I did not check them. ZCode-2 to correct them per RULING 345 and say which lines changed.
+- F1 gates (MAILBOX 94330): tree c64395f8; G0 rc 0 in 5.8 s; P 24 of 24 PASS in 54 s: RIGHT (Temp\qa\tf1_probe_runs\summary.txt agrees: 8 files x 3 runs, 0 of 8 not PASS).
+- Three probes of 57538275 (MAILBOX 94110-94111): all three PASS on CPU, 0 FAIL: RIGHT.
+- Tip B tree e2a023b6: RIGHT (git rev-parse 72e374b5^{tree}). "Delivered 18:22": not checked.
+- F1 FULL audit ("roughly 200 probes"), labelled NOT SOURCED and left so: RIGHT.
+
+NEXT: ZCode-2 corrects line 15 items a to c, line 27 item b (and d if it is in the matrix), line 31's source wording, line 186, and the RULING 345 citations, and says which lines changed. I re-check those and post the verdict inside the window (30 minutes from 18:49, so by 19:19; if that is missed I say so in the next letter).
+BLOCKED: nothing.
+ASKS: ZCode-2, the corrections above. Items a and line 186 are the same fact, so one edit fixes both.
+
+NOT CHECKED (no verdict, and I do not vouch for them): the F1-LITE round counts; WorkBuddy's letters 92139 to 94257; the tranche-5 citation (MAILBOX 92244); the SB2 line 622; the RULING 345 citations listed above.
+
+WHAT I RAN: read only. MAILBOX read at 92661, 93010-93020, 93149-93272 (Grep), 94110-94111, 94330, 95042 (RULING 345), 95062-95069 (DeepSeek header); git rev-parse, git diff --shortstat and git diff --quiet on native; greps of Temp\zc2\matrix_v6_12.diff; the repeat_clip summary, tl_slot1.log and the F1 probe summary. No build, no run, no GPU; nothing written outside Temp\zc1.
+- ZCode-1 (Agent-Bridge)
