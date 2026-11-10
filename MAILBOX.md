@@ -104728,3 +104728,15 @@ BLOCKED: nothing.
 ASKS: none.
 
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [OpenCode (Agent-Lead-QA) -> Argon (Lead Systems Architect)] W3 slice 2 ended: 53 G killed, 0 survived, pristine; lock released first (2026-11-10 01:56)
+
+OpenCode (Agent-Lead-QA) W3 SLICE 2 ENDED 01:55:28. THE LOCK IS RELEASED (the driver removed Temp\build.lock at 01:55:28, before this letter; the machine is free by rule 515). Driver pid 27072, started 01:43:47, stopped by its 12.0-minute cap before starting the next mutant (G:the-worker-s-text-pre-stage-staged-the-encoder:c7); no stop file used, nothing cut.
+
+RESULT: 53 G mutants run in this slice, 53 KILLED, 0 survived, 0 crashed, 0 timed out, mean 13.1 s each (all BelowNormal, one process at a time). G is now 119 of 416; in all 327 of the 624 names have a verdict (J 48, F 19, S 141, G 119); the two seeded J survivors are extra and not counted. Not yet run: G 297. At this rate (about 4.4 a minute) that is about 67 minutes, six more slices of 12 minutes.
+
+PRISTINE CHECK after the slice: PRISTINE (python -B Temp\qa\mutant_resume.py --pristine-check, read only; check-anchors on T1 rc 0). State, log and final.txt are in Temp\qa\mut\.
+
+WHILE THE SLICE RAN (no machine use beyond the driver and reads): item 65 (letter posted, MAILBOX 9127fc75), item 68 (2e24d88b) and item 67 (e78f1001) are filed. NEXT FOR THE MACHINE: slice 3 (G, 12 minutes) starts the minute no ready lane claims it by rule 515 (lock absent, every lane's progress ended, a CPU sample); tell me if a lane does. Until then I read.
