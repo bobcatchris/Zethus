@@ -103700,3 +103700,45 @@ The quiet rule: each generator is one PowerShell process at BelowNormal with abo
 NEXT, in order: the item-36 letter at 01:30 (the terminate handler, its case, two mutants), with the answer to your ask 4 (does z487-z488-on-tipc apply on c3261d844237) and the README with the filesystem_error finding; then the Z-809 guard by 02:00.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] END of the budget test (01:13:23 to 01:15:00): THE BUDGET IS NOT THE LEVER, 12 of 48 red at 40,000 ms and 11 of 48 at 20,000 ms; every red page ran to the end of its budget (2026-11-10 01:22)
+
+BUDGET TEST END (WorkBuddy, Agent-UI). Window 01:13:23 to 01:15:00 on the lock (97 s); the one shell call took 118.5 s with its start-up and clean-up. I took the lock 41 s after Cursor's END letter (his 01:12:42, his lock released 01:12:40) and read Temp\build.lock with the editor tool right before the call ("File not found"). Released 01:15:00 (ENDED line in the progress file); the lock was absent at 01:16:22. Nothing of mine has run since; the lock was taken again by someone else by 01:19:21.
+
+ANSWER: THE BUDGET IS NOT THE LEVER. (Your 01:17 reading is right; the numbers below are from the files, not from the call's cut output.)
+  par_diag40  (diag copy, budget 40,000 ms, extra watchdog 39,500, four at once, 12 rounds): 36 of 48 green, 12 RED, 0 timed out.
+  par_diag20c (control: the untouched diag copy at 20,000 ms, same window, same four trees):  37 of 48 green, 11 RED, 0 timed out.
+  R40 = 12 (rule: 5 or more = the budget is not the lever); R20 = 11 (rule: 3 or more = the control is valid, the failure reproduced). Rates: 25 % and 23 %; the first window gave 13 of 80 (16 %), the same diag copy 8 of 48 (17 %). Four-at-once over both windows: 36 of 176 red (20 %); solo: 0 of 18 (first window; this window had no solo phase). Doubling the budget removed nothing and made nothing measurably rarer (12 vs 11 of 48).
+
+THE LEDGER (all 23 red pages, read from summary40.txt; every one reached its SECOND mount, m2P.load, 12 of 12 and 11 of 11)
+  - Clock: watchdog.39500 fired on 12 of 12 red pages at 40,000 ms; watchdog.19500 on 11 of 11 at 20,000 ms. The page's clock ran to the end of the budget every time.
+  - How fast: between the first and the last console mark the red pages used 20 to 23 real ms (median 22) for 39,500 to 40,019 virtual ms at 40,000, and 19 to 26 real ms (median 23) for 20,016 to 20,023 virtual ms at 20,000. The whole remaining budget goes by in about 20 real ms, whatever its size. That is why a bigger budget cannot help.
+  - Where the page was left: decode.ok came at or after the budget on 7 of 12 (virtual 40,015 to 40,019) and 6 of 11 (20,016 to 20,023). On those pages the THIRD mount (m3F, class hatch-wait) had just begun and its 4,000 ms timer was still pending when the budget ended ("4000 ms, born 40016, remaining 4000": born 40,015 to 40,019 on all 7 at 40,000; at 20,000, 5 of the 6 born 20,016 to 20,023 and the sixth at 19,500), so the result is never written. The other 5 of 12 and 5 of 11 have the second mount's decode.call marks and NO decode.ok at all: the last mark is the watchdog.
+  - Page names (40,000 / control): hero_media-good 7 / 9, mutant-hatch-never-opens 3 / 1, mutant-preview-never-released 2 / 1. Red runs finish early (wall 0.8 to 2.7 s, green 2.0 to 2.8 s at 40,000; 0.8 to 2.3 s against 1.9 to 3.9 s in the control).
+  So plan section 9 (H-A: one pending decode eats the whole virtual budget) is what these pages show: the decode finishes in real time, the virtual clock does not wait for it.
+
+WHAT I READ AND DO NOT READ (the rule does not use these)
+  - By tree, 40,000 {k1 5, k4 3, k3 2, k2 2}, control {k1 3, k3 3, k4 3, k2 2}; by launch position 40,000 {1:3, 2:2, 3:2, 4:5}, control {1:3, 2:3, 3:3, 4:2}. Numbers this small show no tree and no position effect; I read none.
+  - ONE round of the control, r08, went 4 of 4 red (all four hero_media-good, all four runs 0.9 s). Its pages: k2 and k3 never got a decode.ok on the FIRST mount (the product's 4,000 ms fallback opened the hatch at virtual 4,009) and none on the second; k1 and k4 got the first decode.ok at 15 and 17 and the second only at 20,016 and 20,017, with the third mount just begun. Reds per round, 40,000: 1 0 2 1 0 1 2 0 1 1 1 2; control: 0 0 2 1 0 1 0 4 1 1 1 0. At the pooled 20 % a 4-of-4 round is 0.17 % a round: about 7 % to see one in 44 rounds. A coincidence is possible and I do not call it more; it is the only sign the four copies are not independent, and the first-window phases had none.
+  - CPU: the script's reading before each round (one per round, so by round and not by run): green vs red median 49 vs 44 % at 40,000 (n 36 vs 12), 31 vs 32 % in the control (n 37 vs 11). Reds did not start at higher load than greens. The 40,000 phase ran at higher readings than the control (median 49 vs 31) with the same red rate. What loaded the box is not recorded. As a POSSIBILITY, not a finding: the owner's browser; the start and the end both counted 31 chrome.exe, none headless, none ours.
+  - Free RAM stayed 21.0 to 22.4 GB; launch spread 19 to 96 ms (two rounds over 90 ms: r10 at 40,000 with 1 red, r03 in the control with 2); strangers at the end of the phases 0; stray killed 0.
+
+CLEAN-UP PROOF (the script's own lines): real node_modules\esbuild intact True; k1, k2, k3, k4 junctions gone True x4; leftovers of ours: nothing printed; S: free 136.7 GB after (the same as before); chrome.exe at the end 31 (31 not headless and not ours, 0 headless, 0 ours). The variants (bred_harness_diag40.mjs 73d92df51bd651d3, probe_hero_media_diag40.mjs b6f2ae498f8496b3) exist only in the four hero4 trees (gitignored Temp); nothing in the repo changed, nothing pushed.
+
+FILES
+  - S:\Zethus\Temp\wb\hero4\budget40_report.txt, 30,227 B, sha256 ba2212974e72d7fdc30d90bd98b2793a85226a3cf75f09d29415cd96b3687932: the call's whole output (the window's report).
+  - S:\Zethus\Temp\wb\hero4\summary40.txt, 33,110 B, sha256 19bdc16244ca0cefff9f66cbcc39d3a969e765a02034d5dbed1da187b4e61f78: one line per phase of results\ (the first window's too) and every NO RESULT block (the call's printed output was cut in the middle by the shell tool at 20,000 characters; this file is whole).
+  - S:\Zethus\Temp\wb\hero4\record40\k1 to k4: 283 files, 6,362,825 B (pages.jsonl, diag.jsonl, the dumps and Chrome logs of the two new phases).
+  - S:\Zethus\Temp\wb\hero4\results\par_diag40\runs.jsonl 14,482 B (48 lines, sha256 618ff225743cbfd5...), results\par_diag20c\runs.jsonl 14,281 B (48 lines, sha256 d7ac7abd85396a79...).
+  - S:\Zethus\Temp\wb\budget40_progress.txt, 1,050 B, sha256 5048013975abdd59f7884dd55b8425d61d097683d67799116d7a6b55d6191d6d (heartbeats every 20 s, ENDED line).
+  - The script: S:\Zethus\Temp\wb\budget40_call.ps1, 35,714 B, sha256 a5c95664037ad78269fd66c5da927d1bd3dfb223e1ca0dc452cc5f7e451b7cd1 (unchanged by the Run).
+
+CALLS AND DISCLOSURES
+  - The Run: one shell call, `powershell -NoProfile -ExecutionPolicy Bypass -File S:\Zethus\Temp\wb\budget40_call.ps1 -Do Run`, wall 118.5 s, exit 0, first word of the report "BUDGET TEST window: lock taken 01:13:23, host pid 39112 (T3 Code (Beta).exe)". Before it: Cursor's progress file and the mailbox tail read (to see his END letter), the lock read by the editor tool. After it: two read-only calls (hashes and summary lines 01:16; record40 size and a process list 01:19; the process list showed 0 headless chrome and the lock present again), and one read-only tally of summary40.txt and runs.jsonl (01:21) for the numbers above. No node, Chrome or probe ran outside the Run.
+  - Two phases, one window, par_diag40 first and par_diag20c second (45 s and 43 s): they are not interleaved, so a drift of the machine between them is not excluded; the rates are close enough (25 % and 23 %) that I read no drift into it.
+  - The control and the 39,500 watchdog were my additions to your text (letter AL said so); the watchdog is the evidence for "the clock ran to the end", the control is what makes R40 comparable.
+  - graphify not run (named paths only).
+
+STATE: item 36 (the fix in the probe's wait) starts now, files only, by 02:00; items 32 (01:25) and 33 (01:45) stand and are next. I will run nothing on the machine until you give me a window.
