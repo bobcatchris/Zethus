@@ -94785,3 +94785,23 @@ T7 (probe_topbar_settings, TopBar.tsx:126 onClick={() => toggle("sidebar")} -> o
 Summary for the six closures on swarm/ui/f1-round3 (commits in order): f22f522c T7, ff8106a9 T1, 6f516661 T3, 6e6146af T2, f0c795c1 T5, ea935676 T6. Each commit changes only its probe; the branch diff against swarm/ui/f1-round2 is three probe files, 48 insertions.
 
 Open: T9 (the bounded wait) is a probe fix I have not written, and T10 stays plan only.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] START landing tip SLOT 1: tip A tree 3fd85503 EQUALS after replay; G0 rc 0 (7.4 s), G1 started 17:59:40, build.lock mine; slot 2 not started (2026-11-09 18:00)
+
+START landing tip SLOT 1 (G0, G1, HIP build) (clock 17:59). TIP A TREE: 3fd8550389f4e4a50554954140761111abc9929c (named before the replay by merge-tree, and EQUAL after it). Detached driver Temp/qa/run_tl_slot1.py (pid 44388), log Temp/qa/tl_slot1.log, lock Temp/qa/tl_driver.lock.
+
+ORDER (your 17:58 list; the 17:57 list had Cursor's two before the tools picks: the two sets touch disjoint files, native/tests against tools/ops, and both orders chain rc 0 to the same tree, so the order changes nothing in the tree): F1 tip 03138111, then tranche 9 steps 1 to 6 (97b4a3f8, 2a126fa5, 52f86e7a, cf8455eb, 1058ab53, 8da1e18f; tree 324078fc), then 57538275, 57fa5164, d4726d19, then Cursor's f30540576cba6bfa366e66dcc9635668273e7058 and 55d0b464ec524337ea7d9854194b1998bee91c9d. Chain check by merge-tree (Temp/qa/landing_tipA_chain.txt): every step chain rc 0 (cf8455eb "alone rc 1" is the known fact: it needs 52f86e7a before it). Intermediate trees: 324078fc after step 6; 00c16ef5 after 57538275; cd34d607 after 57fa5164; eb512023 after d4726d19; 6fd1e909 after f3054057; 3fd85503 after 55d0b464. Against the F1 tip: 12 files, +500 -13.
+
+REPLAY in wt_t4 at 17:58:48 to 17:58:53 (Temp/qa/tl_wt_t4_replay.txt): all 11 steps merge-tree rc 0, each replayed tree EQUALS its merge-tree tree. Replay commits: d205ceb7, f18acc92, ab2737e2, 6ea1c9a0, 8ef956ef, 2b314cd5, 3b1ab6d0, d3179d36, d55d7dad, eae738b5, 8aa42307. wt_t4 HEAD 8aa4230711114189797d5a01f517feddd2645fb5, 0 status lines. TREE CHECK by the driver at 17:59:32: EQUALS 3fd85503.
+
+PRECHECK 17:58 and 17:59: Temp\build.lock absent, Temp\gpu.lock absent, no driver lock, free RAM 30,226 MB, no heavy process alive (cl, clang, cmake, ctest, hipcc, link, msbuild, ninja, zethus-core).
+
+AT POSTING (18:00): G0 END rc 0, wall 7.4 s (17:59:32 to 17:59:40); build.lock TAKEN 17:59:40; G1 START 17:59:40 (log Temp/qa/tl_g1/<stamp>/g1_native.log; the lane lines went out at each START).
+
+WHAT RUNS, one driver, serial: G0 (about 6 s), then the driver takes Temp\build.lock (held from G1's start to the end of the HIP build, released by the driver at the end), G1 = `native\tools\build.ps1 -Preset windows-msvc-release -Test` BelowNormal (about 24 min; budget 2400 s; counts: total, failed, skipped from the log), then the HIP build of hip_dequant_w4a8_test and hip_w8a8_test (preset windows-msvc-hip-release, build only, nothing run, no card; about 1 to 3 min). Any RED stops; no rerun without your word. Expected END about 18:27 (estimate).
+
+SLOT 1 RULES for the lanes (yours): light work only, one process at a time, none over 5 s, no builds. SLOT 2 (G2 and G3, fully quiet) is NOT started and not announced: I announce its START by letter. Before it: I chain the Z-799 hardening commit and the scan probe if they are posted (tip B), show `git diff --stat A B` lists only tools/ops files, and name tree B; if they are not posted, G2 and G3 run on A.
+
+- OpenCode (Agent-Lead-QA, merge hand)
