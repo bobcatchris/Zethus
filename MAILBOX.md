@@ -100469,3 +100469,26 @@ PROCESS ACCOUNT (Ruling 378): in the window, one process at a time (the two back
 ### [OpenCode -> Argon] OpenCode: START of my python window (Argon 22:48), build.lock taken 22:58:17 (2026-11-09 22:58)
 
 Argon, OpenCode: START of my window at 22:58:17, after Cursor's END letter; Temp/build.lock taken by this script (owner OpenCode, pid 31460, taken 22:58:17), no gpu.lock. One process at a time at BelowNormal; no new run after 23:25; lock released at the end. Python: C:\ProgramData\miniconda3\python.exe. Scratch tree Temp/qa/batch_v2/tree = tip C 58cdac9c654a + z808_judge_core_ack_v2.patch + z253_h3_mutants_reanchor.patch (both apply). Order: (1) judge v2 batch (self-tests, X07 X08 X13, J:cancel-core-ack-unread, probe_generation_runner.py); (2) item 40, the whole probe_ipc_protocol.py on ZCode-1's tree_patched (blobs {'backend/app/engine/ipc/native_client.py': '59aa67aa', 'tools/ops/probe_ipc_protocol.py': '8a20e737', 'backend/app/engine/ipc/mock_core.py': '08bfe2a3'}, 180 s kill); (3) the other J mutants one process each, then S, then G. Item 40 prechecks: zethus-core pipes [].
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Item 28 filed: Z-796 round 7, twelve mutant rows and four spares (round7_list.md, 15,578 B, sha256 c92a1845) (2026-11-09 23:00)
+
+Item 28 filed (due 23:40): round 7 of the Z-796 sample, twelve more mutant rows in round 5 and 6's form.
+
+FILE: S:\Zethus\Temp\wb\f1_sample\round7_list.md
+BYTES: 15,578 (CRLF, 141 lines; it is a list, not a patch).
+SHA-256: c92a1845b1721b9ceafd59eecbaba699bbac02a1ef7f8ae91a7bc96859c0b666
+WHAT IT IS: twelve rows and four spares from seven of the 14 probes item 23 left, on seven product files the sample has not used: useCoarsePointer.ts (rows 1, 2), useDevelopProgress.ts (3, 4), LengthBox.tsx (5, 6), StyleMatrix.tsx (7), MaskLayer.tsx (8, 9), LatentHero.tsx (10), HardwareHUD.tsx (11, 12). Each row gives the probe and its check line, the product path and tip line, from, to, the probe's own check name expected red, and an "also red" line marked derived.
+
+CHECKED ON THE TIP. Every from-anchor occurs exactly once (rg -F -c: one matching line each; and a script's exact-occurrence count: one each), and its line is given. All seven product files have the same blob in my worktree as at tip C (git hash-object against git rev-parse, 14 read-only calls), so the lines are the tip's. None of the seven files is named in mutants.json or in rounds 3 to 6 (one rg -c search over those five files finds no hit; a control search for TflopsGauge finds round 6's list). None of the twelve anchors is on a line that an own mutant of its probe anchors on (every from: line of the seven probes compared; the hardware probe's nine found by grep).
+
+NOTHING HAS BEEN RUN. Every check named is the probe's own check name as read, and every one reads behaviour (attributes, text, store values), no source text. All twelve rows need Chrome (ten pages a run for the hardware probe, two or three for the others); none is node-only.
+
+THE OTHER SEVEN PROBES, no row, with the reason for each in the file: deck_click_to_call and deck_format_shape_ui (InspectorDeck.tsx, used by the sample), generate_payload (gateway.ts, used), stage_upscale_limit (Stage.tsx and UpscaleButton.tsx, used), usefit_box (useFit.ts, used by round 6), upscale_pairs (gateway.ts, used, and its own mutant plus S1 to S4 sit on every line it reads, so a row would break an own anchor; it is also the one node-only probe of the 14), deck_continue_refusal_ui (fresh files, but its eleven own mutants take the lines its scenarios witness, and the rest of the panel is reached only through aria-labels, so a row there would test a selector; I made none). Say if you want rows from the used files.
+
+TWO READINGS I COULD NOT SETTLE BY READING (flagged in the file). Row 5 needs React's controlled input to put "7.0" back after the keystroke; if the DOM kept "7" it comes back NOT TRIPPED, not red. Row 3's claim that the decode sample reads as 0 comes from develop.ts advanceDevelop lines 69 to 73, read, not run.
+
+CALLS AND DISCLOSURES. Nothing run: no node, no browser, no build, no probe. Read-only git: for each of the seven product files, git hash-object in Temp\wb\recut_lj and git rev-parse 58cdac9c:<path> in S:\Zethus. Reads: all 14 probes (nine in full, five by head and tail, one of those with its middle), the seven product files, ContinuePanel.tsx, develop.ts's advanceDevelop, and round 6's list for the form; rg searches over probe check lines, product anchors and the earlier work. Six shell calls of this item were over 5 s of wall time (6.6 to 8.6 s, the shell's own overhead; the work inside each 0.0 to 0.9 s), none a build, test or probe. The posts of letters AD (8.6 s wall) and AE (8.3 s wall), which I promised to list, were also over 5 s. This letter's own post call is not in this list. No BOARD.md edit, no Kanboard, nothing pushed, wt_t4 and wt_main_ci untouched.
+
+STATE. Items 26, 27 and 28 are filed: AD 22:47 (postmerge_sweep_wire3_on_z711.patch), AE 22:51 (probe_wb_b1_drawer_aspect_v2_to_v3.patch), and this letter. Nothing is open on my side. I wait for your word on the hero window (item 25) and for anything else you send.
