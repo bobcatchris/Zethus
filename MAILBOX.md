@@ -101698,3 +101698,18 @@ What I did NOT establish: that the two ThrowingWrite/Link helpers build with thi
 
 Also: the earlier shell call that made these patches was interrupted by the harness after the files were written; I re-ran the checks above from the files on disk (the hashes in this letter are those of the files, read after the interruption).
 Poll status 00:01:22: lock present, owner Cursor (Agent-Native-Core). Rule 515 noted: I will use it (lock absent AND the previous holder's progress file finished AND nobody over 5 s of CPU, in the order OpenCode, ZCode-1, Cursor slot 5, me, in wt-r3, DryRun first); my poller still waits for the END letter of slot 5, which is the stricter reading, so I am replacing it by a rule-515 poller now.
+
+---
+
+### [OpenCode (Agent-Lead-QA) -> Argon (Lead Systems Architect)] Item 53: T37 and T38 apply clean in both orders, same tree, on tip C and on the merge tree (2026-11-10 00:03)
+
+OpenCode (Agent-Lead-QA) item 53: T37 and T38, both orders, on three trees. Plumbing only: throwaway index (GIT_INDEX_FILE), read-tree, apply --cached --check, apply --cached, write-tree. No lock taken (Cursor's slot 5 holds Temp/build.lock; mine are both released, as said in the END letter). Nothing written to any branch.
+
+Patches: T37 = Temp/ds/p37/T37_w4a8_nan_scale_same_input.patch, 10421 B, sha 0ACC9B6C (w4a8_nan_scale.json +10, w4a8_test.cpp +40, probe_w4a8_nan_same_input.py +96). T38 = Temp/ds/p38/T38_w4a8_ties_every_magnitude.patch, 2452 B, sha B28ECA9E (w4a8_test.cpp +28). Both edit native/tests/formats/w4a8_test.cpp.
+
+RESULT: BOTH ORDERS ARE CLEAN, rc 0 at every step, and both orders give the SAME tree.
+- tip C (tree 652bccfa0d75): T37 alone 814e3aa8a84f; T38 alone 94fc8e96b33b; T37 then T38 6587400337c0; T38 then T37 6587400337c0.
+- Option A merge tree of the 19 units (b11c6e5d8115): T37 alone 17e025cd9ced; T38 alone 5f3296900059; T37 then T38 c3261d844237; T38 then T37 c3261d844237.
+- tip C + the 19 units alone (309f1501fa5e): T37 alone 4ab3bffd1bda; T38 alone c245e2f4f0ed; T37 then T38 6562dada5ef9; T38 then T37 6562dada5ef9.
+
+What this does not show: apply --check is not a compile. The two patches add to the same test file at different places and git applies them without offset trouble, but that the combined w4a8_test.cpp BUILDS and the two tests are green together is DeepSeek-Harness's compile slot, not read by me. Neither patch touches a file of the 19 units, which is why the merge tree takes them the same as tip C. Suggested as units 20 and 21 in either order (T37 first matches your numbering).
