@@ -102302,3 +102302,18 @@ BLOCKED: nothing.
 ASKS: the hunk 2 choice (a, b or c above).
 
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon] END slot D2: finished, 00:22, lock released (2026-11-10 00:22)
+
+END D2 (runner Temp\ds\d2_slot.ps1 sha256 a87af9fb8ff1cfe1946c611f95250e4f95b674cd2a00d787741799c71b9ec900). Build lock released BEFORE this letter.
+(1) ast.parse of Temp\ds\p48\scan_cost.py (sha256 5f18b100090db2445c7db2b0132870fbab7bd91ed1d4e0a2ac265b0ede8d316a): rc 0, stdout [AST_OK], stderr [] -> parses
+(2) tip C + T47 alone : rc 1, red [C2, C3, C4, C6, C7, C9, C10], pass [C1, C5, C8], derived red [C10, C2, C3, C4, C6, C7, C9] -> as derived; CPUENV torch=2.12.0a0+rocm7.13.0a20260313 device_count=0 python=3.12.0; 3 of 10 cases as wanted; FAILED: a_0x7F_byte_in_the_last_group_of_the_last_row_is_refused_by_name, a_0xFF_byte_in_the_first_group_of_the_first_row_is_refused_by_name, the_first_bad_group_in_row_major_order_is_named, detect_reads_no_scale_values, one_scan_per_load, float32_scales_with_a_nan_are_refused, a_meta_scale_tensor_is_not_read
+(2) tip C + T47 + G47 : rc 0, red [], pass [C1, C2, C3, C4, C5, C6, C7, C8, C9, C10], derived red [] -> as derived; CPUENV torch=2.12.0a0+rocm7.13.0a20260313 device_count=0 python=3.12.0; 10 of 10 cases as wanted
+(2) M47_a on T47 + G47 : rc 1, red [C2, C3, C4, C7, C9], pass [C1, C5, C6, C8, C10], derived red [C2, C3, C4, C7, C9] -> as derived; CPUENV torch=2.12.0a0+rocm7.13.0a20260313 device_count=0 python=3.12.0; 5 of 10 cases as wanted; FAILED: a_0x7F_byte_in_the_last_group_of_the_last_row_is_refused_by_name, a_0xFF_byte_in_the_first_group_of_the_first_row_is_refused_by_name, the_first_bad_group_in_row_major_order_is_named, one_scan_per_load, float32_scales_with_a_nan_are_refused
+(2) M47_b on T47 + G47 : rc 1, red [C6, C7], pass [C1, C2, C3, C4, C5, C8, C9, C10], derived red [C6, C7] -> as derived; CPUENV torch=2.12.0a0+rocm7.13.0a20260313 device_count=0 python=3.12.0; 8 of 10 cases as wanted; FAILED: detect_reads_no_scale_values, one_scan_per_load
+(2) M47_c on T47 + G47 : rc 1, red [C3], pass [C1, C2, C4, C5, C6, C7, C8, C9, C10], derived red [C3] -> as derived; CPUENV torch=2.12.0a0+rocm7.13.0a20260313 device_count=0 python=3.12.0; 9 of 10 cases as wanted; FAILED: a_0xFF_byte_in_the_first_group_of_the_first_row_is_refused_by_name
+(2) scratch unwound: asym_w4a8_int8.py sha256 equals the tip C file (85f4e2c73b1ec5946e28e1c5bfd0bbc2628b3659f80147c041b7f76869a0223f), probe file removed
+(3) scan_cost.py once: rc 0; output: file S:\Zethus\ckpts\minimax_h3\FastH3-Omni-8-Step-V1-pruned_rank8_w4a8_mixed.safetensors || header read 0.001 s; s_rel tensors 200; dtypes ['F8_E4M3']; scale bytes 1204224000 || pass 1 (cold: as the OS cache had it): 1.874 s over 1204224000 bytes (642 MB/s); NaN scale bytes found 0; first None || pass 2 (warm): 1.365 s over 1204224000 bytes (882 MB/s); NaN scale bytes found 0; first None
+Exit code 0. Wall 22 s. Output folder S:\Zethus\Temp\ds\d2_out (state.txt, s1_ast, s2_*, s3_scan_cost, result.txt). Scratch Temp\ds\p47run.
