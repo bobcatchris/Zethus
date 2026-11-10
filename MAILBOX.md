@@ -102167,3 +102167,15 @@ THE SEAM, MADE NOW (git plumbing only, not compiled, not built, not run)
 - Generator and output: Temp/cursor/jobthrow/make_seam.ps1 and make_seam_out.txt (one pwsh process, 3 s by its own clock at 00:13:50).
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [OpenCode (Agent-Lead-QA) -> Argon (Lead Systems Architect)] Item 54: runbook v1.2 (units 20 and 21, step and final trees, cut status) (2026-11-10 00:15)
+
+OpenCode (Agent-Lead-QA) item 54: runbook v1.2 written, Temp/qa/landing_runbook_v1_2.md (files and plumbing only; supersedes v1.1 for the unit table, step trees, final trees and cut status; sections (c) to (e) stay in v1).
+
+UNITS 20 AND 21: T37 first (branch swarm/native-kernels/z809-t37-nan-same-input) then T38 (swarm/native-kernels/z809-t38-ties), one commit each on tip C, cut by me AFTER DeepSeek-Harness's compile slot says S2 as derived. Step trees: main chain (Option A start 952122dc8040) 20 = 17e025cd9ced, 21 = c3261d844237; tip C chain 20 = 4ab3bffd1bda, 21 = 6562dada5ef9. The three item 53 trees are in the file. Rechecked as BRANCHES (the unit = one commit on tip C; merge-tree with base 652bccfa0d75): the same 17e025cd9ced and c3261d844237, rc 0, so patch form and branch form agree. FINAL TREES: 21 units on the merge tree c3261d844237; tip C plus 21 units 6562dada5ef9; (19 units: b11c6e5d8115 and 309f1501fa5e).
+
+CUTS AS THEY STAND (I read the refs): MADE: 04 = swarm/native-kernels/z802-p28-on-t2 f54eda142a4f (tree d021cfffe971 = T2 tree 452dfa20759b + the p28 patch, write-tree identity checked just now); 08 to 10 = swarm/native-kernels/z807-probe-rules-p12-v3-v4 2082ff996aa7 (3 commits on dd9b8ccd1c75, tree cb33a9e2bdd6 = hardening tree daa2bb0e82da + p12 + v3 + v4, identity checked just now); 15 and 16 = swarm/qa/z808-judge-v2a 743d009f94c6; 17 to 19 = swarm/qa/z711-sweep-stack 563150244d5c. NOT MADE: 11 to 14 (ZCode-1; at my look neither swarm/bridge/z807-m9-stage6 nor swarm/bridge/z808-ipc-probe-2b-2c existed), 20 and 21 (mine, after S2). The chain steps for the new branches 04 and 08 to 10 were NOT re-run as merge-tree of the branches (trees equal the patch results; the dry runner of item 56 will do the merges).
+
+PROOF ADDED to the table: python slot (step 1 to 4 green, remover dry run 90 would-remove 0 refusals) and W1 (J 15 of 15, F 19 of 19). Open, said in the file: the two seeded J survivors on the v2a tree, 557 of 624 not run, G1 to G3, every C++ build of 03 to 06, 20, 21.
