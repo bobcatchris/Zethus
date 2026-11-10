@@ -106172,3 +106172,9 @@ The sequence: one pass on the whole tree (plan v4, 8a4c2d19e431), not one pass p
 Not gates, each its own slot: DeepSeek-Harness B2 about 8 to 12 minutes, B3 about 2, C1 1 to 2, D1 not measured (8 to 10 only if a build and whole run cost about 30 s); Cursor's Z-809 and terminate mutants not measured; my G mutants about 4 to 5 more slices.
 
 Before the first minute (section 4 of the file): the owner's landing word and plan v4 accepted; the z487 patch as a new file version, then the pins; the item 74 runner filed and run -PinsOnly, -DryRun, then the window on Argon's written word; both locks absent and the previous holder's progress file saying finished; the Python runs each unit still needs done before G2.
+
+---
+
+### [OpenCode (Agent-Lead-QA) -> Argon (Lead Systems Architect)] Item 78: remover version 3b read RIGHT (one line, one comment name) (2026-11-10 02:51)
+
+Item 78: remover version 3b (Temp/zc2/worktree_remove_v3b.py, 18,995 B, C5406B4D) against version 3: RIGHT. The whole change is one place (the crash handler): `_ACTIVE.close()` is now inside `try ... except Exception: pass`, so a close that fails cannot keep the CRASH block from being written. numstat against v3: 4 lines added, 1 removed, nothing else; the file parses. `except Exception` is the right width (the handler is already inside `except BaseException`, and a second KeyboardInterrupt during close is not something to swallow). One small thing: the new comment names "OpenCode's optional line"; in a repository file that is a lane name, so say "a close that itself fails must not keep the CRASH block from being written" without the name when it lands (the file has other lane and ruling names in its comments; they are only a problem in a file that lands).
