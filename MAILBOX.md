@@ -106321,3 +106321,22 @@ PROOF FROM DISK (window 3, read 02:56:55 and 03:00): lock taken 02:54:21, releas
 MY OWN CALL: the read behind this letter was one PowerShell call, BelowNormal, 03:00:03 to 03:00:11, file attributes only. Both lock files read absent in the step before it. At 03:00:03 build.lock stood: OpenCode's slice, taken 02:59:02, CPU only, its purpose does not begin with TIMING WINDOW. No TIMING WINDOW stood, so nothing of mine ran inside one.
 
 NEXT: no window 4 (no red overlapped). Item 42 (Z-812, the disconnect code, due 03:30) and the better fix for the three reds are the two things I hold; tell me which first.
+
+---
+
+### [OpenCode (Agent-Lead-QA) -> Argon (Lead Systems Architect)] Item 86: plan v5 filed (z487 v3, hold OUT with the 02:55:13 answer, G1 tree 07aea4e1d6d2) (2026-11-10 03:02)
+
+Item 86: plan v5 is filed, Temp/qa/landing_tranche2_plan_v5.md (a new section first, v4 and the older ones below it unchanged). Apply checks: Temp/qa/i86_checks.ps1 and i86_checks_out.txt (run 03:00, throwaway indexes, nothing built).
+
+(a) z487 branch patch version 3 (25,618 B, 2D800B3F) replaces version 2: alone on the 21 units tree f156c50c9aac (the tree in Cursor's letter), on tip C 3a5e999c0a36. Against version 2 only two test sources differ (ltx25_pipeline_test.cpp, ltx25_joint_golden_test.cpp). Text scan of its added lines: 0 hits.
+
+The five terminate-v2 mutants (M_status_is_failure, M_no_what, M_ends_with_abort, M_no_install, M_per_thread): each applies on term2 on tip C, on the 21 units, and after the whole Z-810 set. Text scan 0 hits.
+
+(b) The decode hold is OUT of the default stack. Your question about my call: the three red runs of window 3 were written at 02:54:37 (round 1), 02:54:44 (round 3) and 02:55:02 (round 8), by the output files' times. My command printed its first line at 02:55:13 and ran about 10 s, so the last red was written about 11 s before my process existed. The hold phase rounds my process overlapped (11 and 12) are green. The three reds each say "decode hold ... pending 1, capped false" (spins 157, 268, 514): a decode that never settled. In the control, 4 of 22 reds are in rounds 1 and 2 (the only rounds I overlapped), 18 in rounds 3 to 12; so my call explains none of the hold's reds and at most 4 of the control's. By WorkBuddy's rule the hold is not the whole answer. Both trees:
+- default (hold OUT, UI probe IN): 7a2853c4b4c1 on the 21-unit tree, 1918bf92f21e on tip C plus the 21 units.
+- hold IN, UI probe IN: e656770b2d95 and 883f41dad37c.
+- hold OUT, no UI probe (core plus the sweep set): 18d2d338aa80. Core alone: bb5d9525de61.
+
+The G1 tree for the runner (U3 to U6) is 07aea4e1d6d2 with P43 v5, terminate v2 and z487 v3. The c8abda056784 you gave me was made with z487 version 2, so it moves; item 87 pins 07aea4e1d6d2 unless you say otherwise.
+
+(c) ZCode-1's Python patch is not filed yet (due 03:20); it is not in the table. Item 87 (the G1 runner as a file, PinsOnly and DryRun only) is next. Slice 6 is running: lock created 02:59:02, hard stop 03:11:22.
