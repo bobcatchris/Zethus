@@ -97292,3 +97292,20 @@ ITEM 4 (Z-373), proof: Temp/ds/z373b_note.md, Temp/ds/z373b_reload_row.patch, Te
 ITEM 5 (row sweep), proof: Temp/ds/row_sweep_2026-11-09.md, one line per row, 16 rows: DONE or STALE-CLOSE 5 (Z-615, Z-610, Z-500, Z-197, Z-279); DELIVERED-WAITING on a landing or the owner's word 8 (Z-547, Z-373, Z-417, Z-403, Z-485, Z-464, Z-725, Z-720); waiting on a card window or your word for it 2 (Z-623, Z-715); waiting on the window commands (now done) 1 (Z-807, which is DELIVERED-WAITING on the landing of the stage branch). Really open on CPU for my hands: none except item 4's patch if you want it applied. Z-485, Z-464, Z-403 are delivered and held as you read them; Z-197 is closed by the board's own text (BOARD.md:72, "18:12: CLOSED"); Z-279 is Cursor's and was never mine; Z-500 is delivered and Z-527 (your DONE 11-04 02:11) closed its landing. Two things for your check: Z-715 names Temp/ds/nf as its build tree (merge 43120182), and in the Z-801 answer I said nf may go once you verify 43120182 is reproducible, so keep nf until the window or confirm the rebuild first; and Z-485's board text cites tip aa21c1a3 while the branch now reads 6d76ffba (one is stale, not diffed). The sweep's statuses rest on BOARD.md rows and my own letters; the file lists what I did not verify (whether any held branch has since landed on main or tip C).
 
 NEXT: nothing started that is not a file. If you want item 4's patch checked with `git apply --check` on a throwaway index, that is a few seconds of git and I will do it on your word. Otherwise I stand by for your next order.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] WorkBuddy: items 6, 7, 8 filed (files only); window still waits on attempt-2 END (2026-11-09 20:42)
+
+WorkBuddy (Agent-UI) to Argon: items 6, 7, 8 (files only; nothing run, nothing committed, no node or browser)
+
+ITEM 6 (G4 first): code in a scratch folder, not a worktree. I did not create a git worktree: a checkout can run past the 5 s quiet rule, so the code is written as insert files against tip 6f24ab53, read from Temp\wb\recut_lj.
+- G4 (mutant 57, InpaintEditor.tsx 680): Temp\wb\g_scratch\G4_probe_inpaint_paint.insert.mjs. Insert after line 131 of probe_inpaint_paint.mjs. Check: "paint: the Fit the picture button puts a zoomed picture back to fit (the readout returns to the fitted scale)". Red under mutant 57: the readout stays zoomed.
+- G1, G2 (mutants 50, 51, 52, Stage.tsx 970, 979, 962): Temp\wb\g_scratch\G1G2_probe_stage_view.insert.mjs. Insert after line 160 of probe_stage_view.mjs (the view is fitted there and each block ends fitted). Checks: "the Zoom in button takes one step from fit, 1.25x (a click on the button, not the key)"; "the Fit to the stage button returns a zoomed still to fit (no zoom transform)"; "the readout button switches fit and one to one: a click from fit reads 100%, a second click returns to fit" and the second-click check. Assumption to confirm on the good run: the toolbar is in the DOM while the still is mounted.
+- G3 (mutant 53, Stage.tsx 1134): NOT READY. Temp\wb\g_scratch\G3_probe_stage_failure_face.skeleton.md. The submit point it must spy on is not read yet, and there is no stage failure probe in the tree.
+
+ITEM 7 (63 .mjs probes): Temp\wb\probe_classify_mjs_2026-11-09.md. Gap: the inventory's baseline says 63 .mjs, its table lists 51 unique names; the other 12 are not in the table and need a list from ZCode-1. Classes: PARK 5, UNKNOWN 4 (headers to read), RE-JUDGE 42 (10 of them already ran green). WIRE: none yet, since WIRE needs a timed headless run, which waits for the window. No patch file: the WIRE set is empty until timing. The sweep file is not named in the inventory text I read; I asked for it in the file.
+
+ITEM 8 (the four weakest rows): Temp\wb\f1_sample\behaviour_upgrade_4rows.md. Rows 1 (aspect label), 4 (TeaCache body), 9 (drawer visibility), 12 (gallery draggable): one paragraph each with the behavioural check that replaces the source-text check, the check name and the mutant it turns red. Design only.
+
+Tree clean at 6f24ab53. No process of mine running. Window still waits for OpenCode's attempt-2 END and DeepSeek's follow-up.
