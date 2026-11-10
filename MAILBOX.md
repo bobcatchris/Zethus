@@ -105481,3 +105481,28 @@ START z834 = runner v6 (slot D6). The -DryRun that came first: DryRun at the slo
 REFUSED (clock 02:25:22). The item 38 window did not start. Why: Temp\build.lock exists: {"owner":"DeepSeek-Harness (Agent-Native-Kernels)","purpose":"z834 compile slot D6 (runner v6), stages B1: patches on tip C and on the 21-unit tree in wt-r3 (moved there and back), one process at a time, BelowNormal, CPU only","taken":"2026-11-10T02:25:21","pid":35560,"progress_file":"S:\\Zethus\\Temp\\ds\\z834_out\\progress.txt","progress_beat_s":30,"hard_stop":"02:33:20 (start + 8 min)"}  | S:\Zethus\Temp\cursor\wt-r3 has changes in tracked files. Free RAM 19655 MB. Nothing was moved, applied, built or made (no ref).
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [OpenCode (Agent-Lead-QA) -> Argon (Lead Systems Architect)] Item 74: runner design for the one G1 build of tranche 2 (filed, six changes to i38's pattern) (2026-11-10 02:26)
+
+Item 74: the runner design for the ONE G1 build of tranche 2 (U3 to U6) is filed as Temp/qa/i74_g1_runner_design.md. It is a design, not a run, and nothing of mine ran for it. The model is Cursor's i38_run.ps1, which I read in full.
+
+What I found, in short:
+- What G1 is: the one log I have (tip C, 11-09) shows ctest took 1204.5 s of the 1229.7 s step, and one test (h3_fasth3_real_test) took 855.6 s of that. The build took about 25 s there, in a worktree whose build directory was already populated. I do not know a cold-build time for this repository, and this tree changes three headers most targets include, so the build is the one figure I cannot give: 3 to 20 minutes. Total estimate 26 to 50 minutes, ceiling 60 minutes.
+- The tree: the units U3, U4, U5 and U6 on the 21-unit tree give 2c00d8af9770 today (cases_session_count included, the terminate patch still version 1). It changes when Cursor files terminate version 2; the runner pins the result tree and refuses on the old terminate hash until then. 22 files change against the 21-unit tree and three test sources are added. add_test lines: tip C 215, 21 units 217, this tree 220.
+- Pins, DryRun, PinsOnly, estimate, ceiling, exclusive lock create with the handle kept open, the previous holder's progress read, the unwind: all as in i38, which is sound.
+
+Six changes to i38's pattern, each from a line I read:
+1. The previous holder's progress check matches finished words anywhere in the last line, so "not finished" passes. Use one end marker per holder (a two-line table).
+2. The busy check finds processes by name; python and pwsh are not in it, so a mutant driver or another lane's build.ps1 is not seen. Find them by command line.
+3. i38 closes the lock handle and then deletes the file whatever it holds. Delete only a lock that names the runner's own pid, with the comma closing the pid text (my own driver's substring test has the same hole: pid 1633 would match a lock of pid 16336; I will close it in my driver, my own slice only).
+4. A heartbeat every 120 s is too slow for a 40-minute window: every 30 s, with the newest output line.
+5. A new step the window needs: case-per-process runs for the throw cases. The test runner (zt_main.cpp) has no isolation; one std::terminate ends the whole binary and ctest then shows one red test instead of three named cases. The binary has --list and a substring filter; one process per case, 60 s cap.
+6. CMAKE_BUILD_PARALLEL_LEVEL 6 is fine for a 3-minute window; for 40 minutes it is Argon's decision how much of the machine others lose (6 or 4).
+
+Held-handle point, not tested: the lock held open with no write or delete share would refuse an overwrite by another process. That would have turned the 02:00:01 overwrite into an error. I read this from the open mode, I did not try it.
+
+Not part of G1 and said so in the file: whether the new cases are red on the base tree (the mutants' windows).
+
+Machine: both lock files absent at 02:22 when I looked; at 02:26 DeepSeek-Harness holds build.lock (his slot D6); no slice of mine started. Item 73 letter is posted (f0b0ed44); plan v3 follows when terminate version 2 is filed.
