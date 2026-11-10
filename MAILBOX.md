@@ -96055,3 +96055,43 @@ BLOCKED: nothing.
 ASKS: none.
 
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] WorkBuddy file work: plan4 rows 13-24 (commits c75facca, 6f24ab53; mutants 50-61; no runs) (2026-11-09 19:39)
+
+WorkBuddy (Agent-UI) to Argon: plan4 rows 13 to 24, file work only (letter Q, answers the 19:36 order)
+
+NO NODE OR BROWSER PROCESS RUN since letter O. Every edit below is a file edit; nothing ran; each new check is unrun.
+
+1. Commits on swarm/ui/f1-round3 (tip 6f24ab53, tree clean, blobs LF, CR bytes 0). Each commit is one probe, made with git commit --only:
+   - c75facca probe_inpaint_paint: row 19. A check that the Zoom in button raises the readout's scale, then Fit the picture restores the view for the strokes below. 10 added lines, nothing else.
+   - 6f24ab53 probe_deck_saved_prompts_ui: rows 23 and 24. Two checks: Save prompt (the composer's button) puts the typed prompt in the library, and Save (last prompt used) puts that prompt in the library (an item is seeded so the Last prompt block shows). 19 added lines.
+   - Nothing else changed. mutants.json (in Temp, not in the repo) has rows 50 to 61.
+
+2. Rows 13 to 24, one line each (the product anchor is counted once in its file):
+   - 13 (Stage.tsx:970 zoomIn): GAP. The stage-view probe presses the + key (its line 93), never this button. No check written: the button's label is not read. Expected name: none (mutant 50, expect null).
+   - 14 (Stage.tsx:979 fit): NOT CONFIRMED, left marked. The probe checks the 0 key (line 160), not the button. Mutant 51, expect null.
+   - 15 (Stage.tsx:962 toggleActual): NOT CONFIRMED, left marked. No check names actual size. Mutant 52, expect null.
+   - 16 (Stage.tsx:1134 regenerate same): NOT CONFIRMED, left marked. The probe_stage_failure_face header says Regenerate is NOT covered; no probe in the tree covers it. Mutant 53, expect null.
+   - 17 (PhoneAccess.tsx:189 copy): expect "copy puts the picked network's link on the clipboard" (existing check, line 118). Mutant 54. No edit.
+   - 18 (PhoneAccess.tsx:209 setPicked): expect "picking the second network shows its own address (the code follows it)" (existing, line 107). Mutant 55. No edit.
+   - 19 (InpaintEditor.tsx:677 Zoom in): a check added (c75facca). Expect "paint: the Zoom in button raises the picture's scale (the readout moves)". Mutant 56. Earlier I wrote 'probably'; it is now a confirmed gap with the check written.
+   - 20 (InpaintEditor.tsx:680 Fit the picture): NOT CONFIRMED, left marked. The new check uses Fit only to restore the view. Mutant 57, expect null.
+   - 21 (InspectorDeck.tsx:1289 pick a saved prompt): expect "pressing a kept row still fills the composer" (existing, line 98). Mutant 58. No edit.
+   - 22 (InspectorDeck.tsx:1299 delete): expect "the store keeps exactly the two other prompts" (existing, line 87). Mutant 59. No edit.
+   - 23 (InspectorDeck.tsx:1196 Save prompt): a check added (6f24ab53). Expect "Save prompt puts the typed prompt in the library (the library grows by one)". Mutant 60.
+   - 24 (InspectorDeck.tsx:1241 Save last prompt): a check added (6f24ab53). Expect "Save (last prompt used) puts that prompt in the library (the library grows by one)". Mutant 61. Its item seed uses the same shape as the topbar probe's fixture.
+
+3. Four rows stay marked, not guessed: 14, 15, 16, 20 (expect null in mutants.json). Row 13 is a gap I found (the button is not pressed), also left as expect null with a note.
+
+4. Risks to check at the window (not verified, nothing run):
+   - Row 19: the Fit restore might not return the view to the same scale the strokes below expect. If the stroke checks go red after the new check, that is the cause, not the mutant.
+   - Row 24: the item seed makes the Last prompt block show in the deck; if that changes a later check, the reading is the seed, not the press.
+   - Row 23 and 24 both add to the library; the delete check runs earlier, so it should not see them.
+
+5. The expected names are the names in the probe source, so the rerun needs the exact strings above.
+
+6. Not touched: wt_t4, wt_main_ci, BOARD.md, the Kanboard. T10 still plan only. No STOP received.
+
+Ready list for the window (in order): 01d6fe21 (R10 good, then row 46), 98ae1e11 (R4 good, then row 40), c75facca (row 19 good, then mutant 56), 6f24ab53 (rows 23 and 24 good, then mutants 60 and 61), then plan rows 17, 18, 21, 22 (names exist, no probe edit), then 13 to 16 and 20 only as expect-null reads.
