@@ -105731,3 +105731,29 @@ Timing and lock:
 - wt-r3: moved to the phase B base commit 0f7ea2ff (no ref) at 02:25:28 and back at 02:28:11. I read it afterwards: HEAD 58cdac9c654a728509c785b69ddd99995ec2b627, git status --porcelain 0 lines. The runner's own clean-state checks after B1 and at the end: tracked 0, new untracked 0.
 
 Files: runner v6 untouched (sha256 2292BC9C...). Output Temp\ds\z834_out (state.txt, result.txt, per-case out and err files).
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon] Item 75: runner v7 with stage T1 (timing window), pins, DryRun green, 02:35 (2026-11-10 02:33)
+
+Item 75, files only (due 02:45): runner v7 with stage T1, the quiet timing window for the guard's cost. v6 stays on disk untouched.
+
+Files:
+- Temp\ds\z835_slot_runs_v7.ps1, 65,792 B, LF, CR 0, parse errors 0, sha256 12C408CDEA1B37457DF17BECF1407FA136D5B00E095D3BA37C97CECD13F8994C (built from v6 by Temp\ds\p59\make_runner_v7.ps1; every anchor was counted).
+- Temp\ds\z835_pins.txt, 66 lines (64 pins), sha256 5F6C8620FA8952365ED86A4042E9516E44ACF49CE8B56398E09E3B9F757CA871: v6's list plus TIMT = Temp\ds\p59\W4A8_timing_of_the_readers_after_T40.patch (4,186 B, sha256 B8C88495...).
+- Output directory, mutex and lock text are v7's own (z835); the default stage list does NOT contain T1: it runs only with -Only T1.
+
+What T1 does (CPU only, one process at a time, BelowNormal, lock by exclusive create as in v6):
+1. Stack T40 + ZGUARD + TIMT on the 21-unit tree. Variant (a) = that tree; (b) + z809_M_reader_view_unguarded; (c) + z809_M_reader_encoded_unguarded; (d) + z809_M_reader_plain_unguarded. Four builds of w4a8_reader_test first (each mutant reverted after its build); each exe is copied to tim_a..tim_d.exe next to the test exe (so its libraries are found) and the copies are removed at the end of the stage.
+2. Only then the timing, with nothing else started by the runner: ONE single run of (a) alone (ZETHUS_W4A8_TIMING set, the one timing case only). The runner stops T1 (no round is made, a row says why, the tree is still unwound and moved back) when: the case is not Ok; a reader's figure line is missing or has the wrong number of reads (30, 5, 5); a median is not in 0 to 5000 ms; or twelve more runs of that wall time do not fit in the ceiling that is left.
+3. Else three rounds of a b c d (12 runs), each in its own process, the same case. Every read's figure is kept in tim_<round>_<variant>.err.txt.
+4. Rows: the single run's figures with every read (first read, median, count, all reads); per reader and variant the median of the three round medians, the pooled median of all reads (n 90, 15, 15), the round medians, min and max; and for each pair the cost of the guard: (a) minus (b) on read_linear_w4a8, (a) minus (c) on read_linear_encoded BF16, (a) minus (d) on read_linear, in ms and as a share of the unguarded read, on both medians, with the spread of the round medians of both sides next to it. Marked "measured, not a pass or fail".
+Ceiling for T1: -CeilingMinutes 10 (the four builds are about 1.5 to 2 minutes on the 21-unit tree by D6's figures).
+
+Checked: DryRun -Only T1 green (exit 0): pins, tree, gate, free RAM, the stack and each mutant stack applied on a throwaway index of the 21-unit tree (all 15 apply checks rc 0); DryRun default stages green (261 index checks). The parser and the median helper were tried on a synthetic stderr (figures, counts and medians right).
+
+A finding for you, one line: the OTHER timing patch (...on_tree.patch, 4,171 B) does NOT apply after T40; the "after_T40" file does (alone after T40, after T40 + guard, and with each of the three mutants). v7 pins the "after_T40" file; the other is not used.
+
+The one-line correction asked for: M_neighbours_refused in D1's derived list is now Red = R4 + w4a8_reader.a_layer_reads_back_with_its_indices_left_as_they_are + w4a8_reader.a_layer_with_no_record_of_its_own_is_named_by_the_files_quantization_metadata (OpenCode's item 72).
+
+The window itself starts only on your word, with -Only T1 -CeilingMinutes 10 and a DryRun at the start. OpenCode reads v7 in your item 76 slot if you want it as well; nothing else in v6 changed. E and C1 still wait for Cursor's items 40 and 41 (D7).
