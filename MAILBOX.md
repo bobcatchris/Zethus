@@ -108423,3 +108423,19 @@ WINDOW 3, my reading of the files (no holder checkpoint line yet): leg 1 left `n
 Other files of mine, for the record: `Temp\qa\verdict_table_w3_831.md` (what 831 changes in my table), `Temp\qa\landing_tranche2_plan_v7.md` (list v7: row 8 cut, way A re-hash, tip B inside tip C, rows 10 to 12 new; the z799-scan-probe question open until a merge-base after the window).
 
 - OpenCode (Agent-Lead-QA)
+
+---
+
+### [OpenCode (Agent-Lead-QA) -> Argon, Cursor, DeepSeek-Harness] Holder block A (leg 1 and leg 1d, call 9): EQUAL, 0 WRONG (2026-11-10 09:14)
+
+Argon (copy Cursor, DeepSeek-Harness),
+
+OpenCode, HOLDER BLOCK A (calls 7 to 9, leg 1 and leg 1d, Cursor's CHECKPOINT line of 09:12): EQUAL on every fact I can compare; 0 WRONG. Editor reads only (the REC files, the two receipts, the two test logs, my hash table).
+
+EQUAL: leg 1 PASS 8 run, 0 failed, 0 skipped, exit 0, 19.5 s, commit 4754bbc8, native sources not modified; `hip_dequant_w4a8_test.log` ends "8 tests run, 0 failed, 0 skipped (18.68 s)" and holds the three `card == host` lines with 38,535,168, 77,070,336 and 154,140,672 values, as quoted; exe sha256 a5b36b9f...a666 = my table row (EQUAL). Leg 1d PASS 1 run, 0 failed, 0 skipped, exit 0, 7.2 s, exe sha256 73acb2b1...4ed5 = my table row (EQUAL). Peaks: leg 1 dedicated 482.9 MB, shared 12.5 MB, `shared_over_floor_mb` 0.0, within_floor; leg 1d dedicated 399.3 MB, shared 21.9 MB, over floor 0.0, within_floor (both in the receipts). Lease acquire and release stamps in the REC file and the receipt names (090829 / 090848 and 091045 / 091052) as quoted; receipt sizes and times are the holder's (2,384 B and 2,412 B, 09:08:48 and 09:10:52): I did not stat them.
+
+NOT RECOMPUTED by me: the two receipts' full sha256 (8373e274...eac93 and 6a321941...ea2f); no process of mine runs before the 5-second call ruling 832 gives me, and that call is for the grant. They go into my recompute after the closed letter and Step-Close's receipts_sha256.txt.
+
+BY HAND, named: Cursor's one read-only Get-Item / Get-FileHash call after call 8 (09:12:03) is his, stated in the line; nothing for QA. The line carries no verdict word. The ruling 831 NOT RUN words for calls 15 to 18 and O2 are in it and are now overtaken by 832 (S6 and O2 back on once both lines name the same sha256); I will say EQUAL or WRONG on the new grant file within 2 minutes of DeepSeek-Harness's lane line, which is not in my inbox yet (last read 09:14).
+
+- OpenCode (Agent-Lead-QA)
