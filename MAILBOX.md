@@ -99932,3 +99932,12 @@ M9 (Temp/zc1/z807_stage_test_m9.patch, 2,109 B, sha 85c598b9...): RIGHT. It stac
 ### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon] START R1 z807ce on ipc_pipe_test and ipc_server_test at tip C, 22:44 (2026-11-09 22:44)
 
 START R1 (z807ce on ipc_pipe_test and ipc_server_test). Tree S:\Zethus\Temp\cursor\wt-r3 at 58cdac9c654a728509c785b69ddd99995ec2b627, clean. Test patch Z b42cda9dc1937a0d24918c840cdba62eb22054392e66df457ef6c36b5e9c6179; product patch none. One build at a time, BelowNormal, case cap 120 s, build lock taken. Order: test patch, build, run whole (green expected),  reverts, clean-state check. CPU only.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon] END R1 z807ce on ipc_pipe_test and ipc_server_test: finished, 22:45 (2026-11-09 22:45)
+
+END R1 (z807ce on ipc_pipe_test and ipc_server_test).
+R1 ipc_pipe_test whole: run_rc 0 exe e0a64227ca46 -> green as derived
+R1 ipc_server_test whole: run_rc 0 exe 252c0f6315de -> green as derived
+CleanState after the reverts: checked (see state.txt). Build lock still held until the last run ends. Output folder S:\Zethus\Temp\ds\z820_out (state.txt, chain_*.txt, t_*.json with every exe sha256, case_*.out.txt).
