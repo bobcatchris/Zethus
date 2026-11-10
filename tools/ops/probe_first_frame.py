@@ -108,9 +108,9 @@ def section_core_source() -> None:
           "(spec.image_start && !first_frame) || (spec.image_end && !last_frame) || spec.mask || spec.base_image || !spec.guide_frames.empty()" in two)
     shipped = json.loads(read(ROOT / "backend/app/engine/ipc/native_routes.json"))
     declared = {(e["family"], e.get("capability_cell")): bool((e.get("accepts") or {}).get("first_frame")) for e in shipped["routes"]}
-    check("only the distilled entries of the two Linux cells declare accepts.first_frame (the Windows cell's entry does not; the AMD cell's is declared ahead of its stage claim, "
+    check("only the distilled entries of the two Linux cells and the uncensored entry of the RTX 5070 Ti's declare accepts.first_frame (the Windows cell's entry does not; the AMD cell's is declared ahead of its stage claim, "
           "which its picture plan earns, and a job with a picture stays on the worker until the core's claim for the stage reaches the minimum)",
-          sorted(k for k, v in declared.items() if v) == [("ltx25_distilled", "linux+gfx1201"), ("ltx25_distilled", "linux+sm120+single")], str(sorted(k for k, v in declared.items() if v)))
+          sorted(k for k, v in declared.items() if v) == [("ltx25_distilled", "linux+gfx1201"), ("ltx25_distilled", "linux+sm120+single"), ("ltx25_uncensored", "linux+sm120+single")], str(sorted(k for k, v in declared.items() if v)))
     protocol = read(ROOT / "backend/app/engine/ipc/protocol.py")
     messages = read(ROOT / "backend/app/engine/ipc/messages.py")
     check("the stage adds no wire field of its own: it rides first_frame_latent, the 1.2 field the H3 route uses (the minors after 1.2 came with other stages)",

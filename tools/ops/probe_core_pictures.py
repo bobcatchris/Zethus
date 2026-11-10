@@ -171,8 +171,8 @@ def section_core_source() -> None:
           and pixels.FIRST_FRAME_PIXELS_FILE == "first_frame_pixels.safetensors" and pixels.END_FRAME_PIXELS_FILE == "end_frame_pixels.safetensors")
     shipped = json.loads(read(ROOT / "backend/app/engine/ipc/native_routes.json"))
     declared = {(e["family"], e.get("capability_cell")): (bool((e.get("accepts") or {}).get("first_frame")), bool((e.get("accepts") or {}).get("last_frame"))) for e in shipped["routes"]}
-    check("the two Linux cells' distilled entries declare both frames: the picture stage takes both pictures, so it needs both declared (no other entry does)",
-          sorted(k for k, v in declared.items() if v == (True, True)) == [("ltx25_distilled", "linux+gfx1201"), ("ltx25_distilled", "linux+sm120+single")]
+    check("the two Linux cells' distilled entries and the RTX 5070 Ti's uncensored entry declare both frames: the picture stage takes both pictures, so it needs both declared (no other entry does)",
+          sorted(k for k, v in declared.items() if v == (True, True)) == [("ltx25_distilled", "linux+gfx1201"), ("ltx25_distilled", "linux+sm120+single"), ("ltx25_uncensored", "linux+sm120+single")]
           and not any(v != (True, True) and any(v) for v in declared.values()), str(declared))
     # the file itself: the core's reader test reads a fixture the gateway's writer made (native/tools/picture_pixels_golden.py), from the formulas the tool states
     golden = _golden_tool()
