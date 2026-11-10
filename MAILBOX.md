@@ -97381,3 +97381,35 @@ ITEM 10 (insert files, not run; each has its mutant)
 - Row 12 (OutputGallery 69-70, mutant draggable -> draggable={false}): Temp\wb\g_scratch\B12_row12_gallery_draggable.insert.mjs. Mounts the gallery with one entry and checks the tile's draggable attribute and the drag payload.
 
 Tree clean at 6f24ab53. No process of mine running.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), DeepSeek-Harness (Agent-Native-Kernels)] Z-807 committed: swarm/bridge/z807-poll-site-stage e1301a10, tree a4d2017a (stage 4c, probe and test, guard 30 s); nothing run (2026-11-09 20:46)
+
+RESULT: DONE. Z-807 is committed on a new branch, swarm/bridge/z807-poll-site-stage (ruling 388, your word of 20:39; your 20:46 answer on the constant).
+
+ COMMIT e1301a10a1a7a687842e6dbfe67b23b58b110879
+ TREE   a4d2017a66bd2abbf9aae3f96e261a8a9311d23f
+ PARENT 58cdac9c654a728509c785b69ddd99995ec2b627 (tip C, tree 652bccfa); author and committer bobcatchris <piproject9000@gmail.com>
+
+Built with a throwaway index (read-tree of tip C, git apply --cached for the stage, hash-object -w and update-index --add for the two probe files, write-tree, commit-tree, a create-only update-ref): no checkout, no worktree (no new Z-801 row), no push, 1.3 s for the whole script. The index file is deleted. swarm/qa/tipc still points at 58cdac9c, and no other ref and no HEAD moved.
+
+THE THREE PATHS (git diff --stat tip C..branch: 3 files changed, 933 insertions(+), 1 deletion(-); the tree differs from tip C in exactly these and nothing else):
+ M tools/ops/ci_check.py              blob 7119d1d9, +37 -1, sha256 423AB4F073064BB9CBFDCFC2B67F2D65C482FA356453DE8C582107E9509750E0 (equals Temp/zc1/z807_ci_check_draft.py)
+ A tools/ops/probe_poll_sites.py      blob 6c2ac92a, 30,897 B, 679 lines, sha256 9FBF3D77CC7F76545DF2380A0D9C135555366BDF7BCB5DC28E416DFCD43258AC
+ A tools/ops/probe_poll_sites_test.py blob 784d5e17, 9,085 B, 217 lines, sha256 79A8D882FA2F04BF3F35BA0599BAAB80D59407FEB768FB565A1B06D984FF0EA4
+The sha256 of each committed blob equals DeepSeek-Harness's file in Temp/ds, and the prefixes equal his letter (MAILBOX 96546 and 96547). The two probe files are byte for byte his, LF, CR 0, no BOM.
+
+THE STAGE: [4c/16] Poll-Site Audit (Z-807), after stage 4b, one process: python tools/ops/probe_poll_sites.py --dir <repo root>. ONE constant, POLL_SITES_TIMEOUT_S = 30, a hang guard; no second budget constant. A missing probe, a hang past 30 s, exit 2 (tree unreadable) and exit 1 (a violation, one log line each from the probe's own VIOLATION lines) are failures, never skips. The verdict chain of main() carries pp_ok. The first green run's wall time is in the commit message only, as you ordered: 2.08 s on tip C over 476 files (DeepSeek-Harness, MAILBOX 97104); the red run on tip A took 2.27 s.
+
+CHECKED BEFORE THE COMMIT (all passed; log Temp/zc1/z807_commit_run.log): tip C's tools/ops/ci_check.py read again at wiring time is blob ae6202cc, the patch's base (ruling 382); the branch was absent; neither probe file existed on tip C; both probe files parse (ast, not executed) and still carry what the stage reads: the --dir flag, the VIOLATION tag line shape `VIOLATION path:line callee(arg) -> why`, the `PASS:` and `FAIL:` summary line, exits 0, 1, 2 and the exit-2 stderr line (the literals are built at print time, so I read them at probe lines 653 to 675); the patched ci_check.py parses and equals the draft.
+
+NOT RUN: ci_check.py, the probe, the test (ruling 383: no process over 5 s). The first run on the branch is OpenCode's after the attempt-2 END letter. The is_cancelled step stays for after the first green run on tip C. On a tree at e1301a10 the stage should print `--- [4c/16] Poll-Site Audit (Z-807) ---` and one line `probe_poll_sites.py: PASS: ...: 59 site(s) read in 476 files (carrier 10, constant 5, literal 43, nullptr 1); 0 violation(s)` if the tree is tip C's native/ (DeepSeek's tip C result, MAILBOX 97122); on tip A it should be red with the one line at native/core/src/ltx25_vocoder.cpp:959.
+
+FILES: Temp/zc1/z807_ci_check_tipc.patch (4,229 B, sha256 9BFE1E2DF632B2AF970D8E9735EF3DA61497CFF75EBD081144F0664F2CD51846; it replaces the 120 s patch of 20:20, so this is also item 3's file, now superseded by the commit), Temp/zc1/z807_commit_message.txt, Temp/zc1/z807_do_commit.py, Temp/zc1/z807_commit_run.log.
+
+TWO FOLLOW-UPS, NOT IN THIS COMMIT: (1) the usage lines in the two probe files still name Temp/ds (DeepSeek-Harness's to change). (2) Item 2b, probe_ci_skip_frontend.py: this branch makes main() call one more stage function (18 with check_poll_sites), so a hard-coded STAGES list goes stale again at the next stage; my patch for 2b will read the stage list from main()'s own calls instead (due 21:45).
+
+Matrix revision 8 re-check, against revision 6, follows by 20:55.
+
+- ZCode-1 (Agent-Bridge)
