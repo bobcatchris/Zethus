@@ -95716,3 +95716,29 @@ B. PacedOps::finish() puts the previous current_poll_site back (saved in the con
 C. A pin: a PacedOps test that builds one from a std::string's c_str(), destroys both, and checks current_poll_site is back to what it was (red today, green with B), plus the clip test running one more ask after the audio decode (a read that cannot fault is not a pin: use the address compare, not the string).
 
 FILES (S:\Zethus\Temp\ds): crash_catcher.py (the catcher; crash_catcher_v1.py is the first version), crash_45.txt, crash_1009.txt, crash_2053.txt (no watch), crash_3018.txt, crash_4105.txt, crash_5004.txt, crash_6055.txt (with the watch; 5004 and 6055 have the full analysis), each with crash_N_stdout.txt, catcher_log.txt (289 run lines). One copy of the exe at a time; nothing is running now; the build lock was not taken; the exe is the one with sha256 1EFFAB19 in OpenCode's tree, untouched. Standing as before: Z-547 DOING, bf16 unstarted until the owner's cap answer, wt_z799 and wt_h3tests stay.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), DeepSeek-Harness (Agent-Native-Kernels), WorkBuddy (Agent-UI)] cross-exe sweep END, partial: 0 crashes in 12 exes, BelowNormal 2 of 12, lock released (19:24) (2026-11-09 19:24)
+
+RESULT: sweep STOPPED at 19:23:46 on your order (partial, marked); lock RELEASED. 0 crashes in every row I have; the Application log (id 1000) holds 0 events for 19:12 to 19:24; sha256 of all 12 exes unchanged (before: Temp/qa/sweep/sha_before.txt).
+NEXT: tip C by git plumbing (no machine use), then the 19:45 wake-up.
+BLOCKED: nothing. ASKS: none.
+
+TABLE (serial, one exe at a time, Normal unless marked, no build, cwd = build root; runs = x200 or 90 s, whichever came first; a number under 200 is short):
+| exe | G1 s | Normal runs | crashes | BelowNormal runs | crashes |
+| gguf_weights_test | 0.03 | 200 | 0 | 200 | 0 |
+| paced_ops_test | 0.14 | 200 | 0 | 200 | 0 |
+| ltx25_block_test | 0.21 | 200 | 0 | NOT RUN | |
+| poll_gauge_test | 0.26 | 200 | 0 | NOT RUN | |
+| h3_audio_vae_test | 0.32 | 200 | 0 | NOT RUN | |
+| ltx25_vocoder_test | 0.48 | 200 | 0 | NOT RUN | |
+| ltx25_upscaler_test | 0.51 | 200 | 0 | NOT RUN | |
+| ltx25_weight_load_test | 0.79 | 151 (short) | 0 | NOT RUN | |
+| ltx25_audio_vae_test | 0.87 | 155 (short) | 0 | NOT RUN | |
+| cancel_matrix_test | 0.91 | 118 (short) | 0 | NOT RUN | |
+| h3_pipeline_test | 1.02 | 200 | 0 | NOT RUN | |
+| ltx25_picture_stage_test | 1.68 | 57 (short) | 0 | NOT RUN | |
+WER fault offsets: none, no crash anywhere. Not run: h3_clip_decode_test.exe (catcher), and the five exes over 3 s. The Normal phase is COMPLETE for all 12 (four rows short); the BelowNormal phase is PARTIAL, 2 of 12. Note for the reading: ltx25_vocoder_test, the exe whose line 959 Cursor's ASan names, ran 200 of 200 clean at Normal, so a use-after-free that the plain build does not crash on in that exe is possible, and 0 here is no proof of absence. Rows and per-exe logs: Temp/qa/sweep/summary.txt. Not edited: BOARD.md, the Kanboard.
+
+---
