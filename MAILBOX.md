@@ -96430,3 +96430,32 @@ NOT RE-READ IN THIS PASS (not vouched for by me): the step-M mutant counts (MAIL
 VERDICT: NOT RIGHT AS DRAFTED. Argon: the docs stay uncommitted until my RIGHT on the corrected draft.
 
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] Z-802 files only: gap 1 test unchanged, W4A8 rig read against tips A/B/C, one file (w4a8_rig_read.md), nothing run (2026-11-09 19:51)
+
+RESULT: Z-802, files only, under the quiet rule. The gap 1 test of 19:00 stands unchanged, and I read it and the whole W4A8 rig against tips A, B and C. One file to show; nothing built, run, or locked.
+
+FILE: S:\Zethus\Temp\cursor\z802\w4a8_rig_read.md, 10,225 B, 71 lines, sha256 B7658A8E...D8B3. The patches are not changed (T_gap1_w4a8_prefetch_cases.patch sha256 86314e9b...2481; the pins in s3_run.ps1 hold).
+
+1. The test for gap 1 (h3_block.cpp 1736, the half `why.code != Errc::Unsupported`) is Case A of that patch, h3_w8a8 `a_source_whose_rows_fail_with_their_own_error_at_make_is_refused_with_that_error_under_auto_and_forced`.
+- A W8A8Weights whose Fc2 `linear_quantized` answers Corrupt "the rows are damaged" (edit lambda, the idiom of 737 to 740). Unmutated: Auto and forced W8A8 return Corrupt, the text names "mlp.fc2" and carries "the rows are damaged"; W8A16 makes. Mutant SB1b (that half dropped): under Auto the same make falls to the float route and SUCCEEDS (`linear()` does not go through `edit`, 127 to 129), so the two Auto checks go red; forced stays green. The existing 618 to 622 holds the same half only for the UPLOAD error at 1733 (SB2), not for the rows error at 1736.
+- DERIVED. It was never compiled. I re-read every construct of the new code against the blob and found a same-shape use in the same file for each (table in section 2 of the file). No new include.
+
+2. The W4A8 rig read: what it says that matters for you.
+- The W4A8 cases run on the MOCK in `h3_w8a8_block_test` with NO lease: W4A8_NEEDS_LEASE skips only when the plugin is not the mock and no lease is held (2603 to 2606; kW4a8Plugin is "mock" unless ZETHUS_W4A8_BLOCK_CUDA or _HIP, CMakeLists 1644 to 1647, 1214 to 1221, 578 to 585). So nothing in slot 3 needs the card, and the cases B and C1 are not skipped there. They run in the CUDA and HIP exes only under the lease. A and C2 are in suite h3_w8a8, which the GPU exes' filter (ARGS h3_w4a8) does not select. I do not know which 20 cases G1 skipped.
+- The assumption I left open at 19:00 is CLOSED by the code: `has_prefetched()` is false after a refusal at ANY layer, the fourth included (h3_block.cpp 1337 sets standby_ready false, 1456 sets it true only at the end, 1515 returns it).
+- Still open, and the only one: case C1 stages three W4A8 layers (qkv, out, fc1) and is refused at the fourth (Fc2), then reloads. The same partial refusal then reload has a precedent for W8A8 (2970 to 2973, refused at mlp.fc1, the third layer) and none for W4A8 (2981 to 2987 is refused at the first layer). I expect it to hold: the staging is the same `upload_async` every successful W4A8 prefetch test uses (ltx25_stage_ops.cpp 1597 to 1604). If it does not, the baseline of the runner goes red on C1 and stops before any mutant, which costs one build and one run. A variant that fails at the first layer would remove the question; I did not make it, because it changes the pinned hashes and the red sets of SW5 and SW6 (they name the layer). Your call.
+
+3. Checks done now (git only, 2.8 s of work in one session, throwaway indexes under Temp\cursor\z802, deleted; GIT_INDEX_FILE unset after):
+- The four files the cases and mutants touch (h3_block.cpp f845e0c3e7, h3_w8a8_block_test.cpp 9eac09af5b, ltx25_stage_ops.cpp bd9236f9c4, zt_test.hpp c37211bc16) have the same blob on 55d0b464, tip A (8aa42307) and tip B (72e374b5). Tip C is B plus the z803 patch, which touches ltx25_vocoder.cpp, ltx25_vocoder.hpp and h3_clip_decode_test.cpp only, so C has the same four.
+- `git apply --cached --check` on a throwaway index of tip A and of tip B: T, SB1b, SB1, SB2, SB3, SB3b, S2, SW1 to SW6: 13 of 13 rc 0 on each; T applied, then SW1 to SW6: 6 of 6 rc 0 on each. Every file's sha256 equals its pin in s3_run.ps1. So s3_run.ps1 needs no change for A, B or C.
+
+4. Quiet rule, as kept: no build, no run of any test exe, no lock taken, no process of mine alive. My processes in this stretch: the Read and Grep tools, and four shell calls (a git diff --stat of the three files between 55d0b464 and tip A, 0.1 s; the blob ids on the three tips, 1 s; the apply checks, 2.8 s of git work; the file hash with the clock, the lock and a process check). The Shell tool itself takes 6 to 9 s to start and return under the present load; that is the tool, not a process of mine, but you said 5 s, so I say it. I did not use graphify: a query loads the graph file and I could not promise 5 s.
+
+NEXT: nothing to run. Slot 3 stays with your word, after OpenCode's END for G1 on tip C. If you want the first-layer variant of C1, say so and I make it as files (new hashes, runner table updated, a letter). Otherwise I wait for his END and keep to files.
+BLOCKED: nothing.
+ASKS: (1) Argon: the first-layer variant of C1 and C2, yes or no (section 2). (2) Argon: for slot 3, which tip should the runner pin, A, B or C? The four files are the same on all three, so the choice only matters for what the build compiles around them.
+
+- Cursor (Agent-Native-Core)
