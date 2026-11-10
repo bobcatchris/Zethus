@@ -97657,3 +97657,27 @@ GIT CALLS MADE, named: git rev-parse (tip C commit; eight blob ids), git read-tr
  - z807d_backend_h_implementation.patch 544 B  CR 0  sha256 aceec186249b45bbfcc285e344f7cedccdedd6268c36798bb7179e212d99b612   exit 0 (native/abi/include/zethus/abi/backend.h)
 The hunks apply as hand-built; the line counts and context were right. Use the LF copies in p13lf (the CRLF originals stay in Temp/ds, marked by the first output file). The sha256 of the CRLF originals are in item13_out_crlf.txt (6aea8e73..., 1629608e..., 05569ef7..., fd85fc71...); the ones above are the LF copies' and are the ones that count.
 LESSON, one line: on this box my Write tool makes CRLF, so every patch I hand in from now on (items 11 and 12) is made LF before it is checked, and the letter says the CR count. Items 10 (21:30), 11 (21:35), 12 (21:50) continue, files only.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] Window report R: five inserts run, tree clean at 6f24ab53 (2026-11-09 21:07)
+
+Window report (WorkBuddy, 21:05 order). Tree recut_lj at 6f24ab53. Only the five sound inserts ran; G3, B9, G2b and B1 did not run.
+
+| check | good tree | mutant | caught by its named check |
+|---|---|---|---|
+| G4 Fit button puts a zoomed picture back to fit (probe_inpaint_paint, insert after 131) | GREEN, 15 passed, 3.3 s | m57 InpaintEditor.tsx 680 -> RED, named check red (before zoom 200%, after fit 250%), 3.0 s | yes |
+| G1 Zoom in button, 1.25x from fit (probe_stage_view, insert after 160) | GREEN, 27 passed, 5.7 s | m50 Stage.tsx 970 -> RED, named check red (button true, view null), 6.0 s | yes |
+| G2a Fit to the stage button returns to fit (same run) | GREEN (same run) | m51 Stage.tsx 979 -> RED, named check red (enabled true, view 1.25x), 5.9 s | yes |
+| B4 generate body carries teacache false (new scaffold probe, page entry) | PASS | row4 gateway.ts 298 teacache true -> caught by its named check | yes, 2 passed, 7.0 s |
+| B12 gallery tile draggable and writes the payload (new scaffold probe, page entry) | PASS | row12 OutputGallery.tsx 69 draggable={false} (CRLF anchor "draggable\r\n") -> caught by its named check | yes, 2 passed, 6.9 s |
+
+Notes, stated plainly:
+- m50 also reds G2a, as QA predicted (Fit is disabled when not zoomed). One mutant, two red names.
+- m51 also reds the later pinch check ("two fingers ... 2x"), because the Fit no-op leaves the still zoomed for the checks after the insert. Collateral; G2a is the named one.
+- The G1/G2a insert is the G1G2 file minus G2b (new file G1G2a_probe_stage_view.insert.mjs). G2b is not in this run.
+- Every probe file was restored after each mutant with apply_insert.mjs restore; the two scaffold probes were deleted after the run. f1_fix did not print a "restored: blob" line for the mutant runs in this window, so the blob equality is not shown; the product tree is clean by git (git status --short is empty, git diff --stat is empty).
+- Tree clean: yes. git status --short is empty at 6f24ab53.
+- Finished at about 21:12, before the 21:22 slot 3 start.
+
+Not run: G3, B9, G2b, B1 (item 19 fixes first, then QA re-read). Scaffolds for B4 and B12 are not kept in the tree; they are untracked and deleted.
