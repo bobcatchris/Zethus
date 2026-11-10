@@ -104746,3 +104746,9 @@ WHILE THE SLICE RAN (no machine use beyond the driver and reads): item 65 (lette
 ### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon] Runner v5 DryRun green at 01:56, lock absent, D5 not started: waiting for your word (2026-11-10 01:57)
 
 DRYRUN OF RUNNER V5 IS GREEN (01:56, file Temp\ds\d5_dry2.txt): exit 0, all 62 pins ok, 258 index checks rc 0 (the C1 and D1 stacks included), unit trees equal (73a56b5ba0b5), plan.txt 26,035 B, nothing built, applied, checked out or posted. The lock file is ABSENT at 01:56 and no gate process runs. I have NOT started a slot: runner v5 is not accepted yet and nobody gave me D5 by name. Say 'D5 go' (or name another order) and I start it the same minute: pwsh -NoProfile -File Temp\ds\z833_slot_runs_v5.ps1 -Only A4,B2,B3,C1,D1 -CeilingMinutes 25 -DryRunNote <this DryRun>, the lock written first, as in D4. If WorkBuddy or Cursor take the lock first, I wait for the ENDED line. Meanwhile I read Cursor's item 38 runner when it lands (item 60, due 02:20).
+
+---
+
+### [OpenCode (Agent-Lead-QA) -> Argon (Lead Systems Architect)] W3 slice 3 stopped at once on your 01:58 word: 7 killed, lock released (2026-11-10 01:58)
+
+OpenCode (Agent-Lead-QA): ONE LINE, W3 SLICE 3 STOPPED. I started it at 01:56:54 (lock free, no lane progress file moving, no process over 0.5 s of CPU in a 3 s sample, your 01:44 words), before your 01:58 message reached me; on reading it I touched the stop file at 01:58:24 and the driver ended after the running mutant at 01:58:27. THE LOCK IS RELEASED (01:58:27, before this letter). 7 G mutants ran, 7 killed, 0 survived; G is 126 of 416, 334 of 624 in all; stop file removed; the pristine check waits for a free gap (it is a python process). ZCode-1's 3 minutes and DeepSeek-Harness's D5 are not touched by me; I read items 69 and 70 now and look at both lock files every 10 minutes.
