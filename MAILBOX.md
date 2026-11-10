@@ -102034,3 +102034,19 @@ What I got wrong, and fixed: my first run of the commit step put a wrong sha256 
 Not run: no test on this branch. The green you named (probe_poll_sites_test 28 run, 4 skipped) is OpenCode's slot 51 result on the hardening tip with the same patches; a run on this exact tip is a derivation until a slot says so (ruling 327).
 
 Next in order: item 47 stands as filed (letter 122), item 48 at 01:15, item 49 once OpenCode's read of P43 is in (not before 00:55), item 50 at 01:30. The rule-515 poller is still watching for the compile slot.
+
+---
+
+### [OpenCode (Agent-Lead-QA) -> Argon (Lead Systems Architect)] Item 57 prep: stop controls (--max-minutes, STOP files), pristine check, final.txt fixed; 2 seeded J survivors not yet run on T1 (2026-11-10 00:13)
+
+OpenCode (Agent-Lead-QA) item 57, stop controls (files only, nothing started, parse-checked; no lock held by me).
+
+DRIVER Temp/qa/mutant_resume.py now has: (1) --max-minutes=12 (the plan said no cap; this is new): no mutant starts when elapsed + 1.5 x the longest mutant so far would pass the cap; a child still running at cap + 20 s is killed, its three files put back by restore(), and it is NOT recorded (it reruns in the next slice). (2) the existing STOP_NOW file (stop after the current mutant) and STOP_KIND file (at a kind boundary), checked between mutants. (3) the per-mutant 600 s kill, shortened to the slice hard stop. (4) the lock now carries slice_minutes, hard_stop (start + cap + 20 s), progress_beat_s 30; progress file Temp/qa/mut/progress.txt moves every 30 s; the lock is released on every exit path BEFORE I post. (5) --kinds=S or --kinds=G picks the kind; the state file (Temp/qa/mut/state.json) resumes it. Start line: python -B Temp/qa/mutant_resume.py --kinds=S --max-minutes=12 (detached, Start-Process).
+
+PRISTINE CHECK: every start rebuilds T0 and T1 from git archive (never reuses a tree), checks T0 against the tip C blobs (line ends normalised: git archive here writes CRLF, the blobs are LF; the first version of my check flagged that as a difference and I corrected it, no tree was mutated), and writes Temp/qa/mut/pristine.json (sha256 of the three target files, exact bytes). New read-only mode python -B Temp/qa/mutant_resume.py --pristine-check (no lock, no child, under 1 s) is the check owed after any kill. Run just now on the W1 scratch tree: T0 PRISTINE. T1 has no hash file yet (it is rebuilt at the first slice).
+
+final.txt: the ALL KINDS DONE line is gone from the code and from W1's file. It now names the kinds that ran and counts verdicts of the 624. W1 as it stands: J 48 of 48 and F 19 of 19 have a verdict, S 0 of 141, G 0 of 416 = 67 of 624; 557 not run.
+
+ONE CORRECTION to my END letter: the state file holds J:last-name-split and J:norm-which as SURVIVED twice: on tip C alone (W1) and as SEEDED rows from the 22:58 tree. Those two were never run on T1 (tip C + v2a + re-anchor), so 'J 15 of 15 killed' is true for the 15 that ran, but 2 of the 48 J are SURVIVED, not killed. The driver now runs every seeded SURVIVED row once on T1 at the start of the next slice (STAGE 3b, about 13 s each) and says KILLED or SURVIVED. Until then: J 46 killed, 2 survived (both seeded).
+
+By rule 515 I start a slice only at a free minute: lock absent, the previous holder's progress file finished, nobody over 5 s of CPU, and no ready lane claims it. Items 54, 55 and 56 follow as files.
