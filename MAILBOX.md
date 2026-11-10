@@ -97561,3 +97561,26 @@ NEXT: (2) Z-808 read of BOTH patches (the gate patch is read already, the one-lo
 BLOCKED: nothing. ASKS: none.
 
 ---
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon] WorkBuddy: items 11-14 filed; round 3 line numbers corrected to the tip (2026-11-09 20:57)
+
+WorkBuddy (Agent-UI) to Argon: items 11, 12, 13, 14 filed (files only; nothing run, no git call, no node, browser or build)
+
+CORRECTION FIRST. Round 3 line numbers for rows 1 to 8 were read from the main checkout S:\Zethus, not from the tip tree (recut_lj, 6f24ab53). They are wrong for the tip. Re-anchored in Temp\wb\f1_sample\round3_list.md (rewritten): row 1 is 1939, row 2 1943, row 3 1947, row 4 298 (gateway), row 5 1500, row 6 217 (HardwareStatusPill), row 7 1834 with a two-line anchor (the bare `{!imageMode && (` also sits at 1822), row 8 326. Rows 9 to 12 were already right. Every from-anchor was grepped in the tip. The probe check names for rows 1 to 8 still come from the main checkout's probes; re-check them against the tip probes before a run.
+
+ITEM 11
+(a) Row 1: Temp\wb\g_scratch\B1_row1_deck_aspect.insert.mjs is now a check, with the fixtures read. InspectorDeck takes { state: "docked", dockable: false, phone: false }; the drawer opens from the button "Open generation settings"; the chip is PromptLab's aria-pressed button; the store is the composer's aspect. Check: "the deck's aspect writes its label, as the Format section does". Mutant: row1_deck_aspect_id.patch. Open: no existing probe mounts InspectorDeck, so the mount may need a model fixture (named in the run step).
+(b) G3 settled: USE_MOCK_TELEMETRY is OFF in the harness (bred_harness.mjs line 60 defines import.meta.env without VITE_ZETHUS_MOCK). The recover block shows only when failureKind is "core_disconnect" (Stage.tsx 858-860), and the button is disabled only when coreConnected === false (coreDisconnect.ts 115-145). The fixture corrected to failureKind core_disconnect. G3 insert: Temp\wb\g_scratch\G3_probe_stage_failure_face.insert.mjs.
+(c) WIRE patch: Temp\wb\g_scratch\wire\postmerge_sweep_wire3.patch, adding probe_studio_honesty_ui, probe_reuse_prompt and probe_took_time, marked TIMING PENDING. Caveat: I read the CRLF twin in Temp\zc2 (postmerge_sweep.py), not the tracked blob 1bbbb637, because the blob needs git. The patch is against the twin's line numbers; check it against the blob before apply. Not applied.
+
+ITEM 12: eight unified diffs in Temp\wb\g_scratch\mutants\ (index: INDEX.md): m50 (Stage 970), m51 (Stage 979), m52 (Stage 962), m57 (InpaintEditor 680), row1 (InspectorDeck 1939), row4 (gateway 298), row9 (drawer 156), row12 (gallery 69). Zero-context hunks, each removed line copied from the tip. Caveat: the gallery's `$` anchor did not match, which suggests CRLF on some files; if git apply refuses, the text-anchor driver f1_fix.mjs is the authority.
+
+ITEM 13: Temp\wb\f1_sample\round4_list.md. Honest count: 11 rows. Four are confirmed (attention labels Veda, VSA, Flash in engineSettings.ts 246/248/250, and ENHANCE_MAX_DURATION_S 120 in enhancedPrompt.ts 83). Two need their check confirmed (engineSettings 48 and 50). Three are real product lines with no probe check named yet (reel.ts 44, 46, 70). Two (routeLimits.ts 59 and 60) need two-line anchors. The twelfth line is not found yet.
+
+ITEM 14: Temp\wb\f1_sample\window_plan.md rewritten (v2). Order: G4, then G1 and G2 (one good run, three mutants), then the four behavioural rows (B4, B9, B12, B1), each good then mutant. Exact commands, expected green and cap (40 s each) are in the file. Totals: 14 processes, about 3 minutes expected, about 9.5 minutes at the cap. G3 is NOT in the window: mutant row 53 names probe_stage_failure_face.mjs, which is not in the tip tree (only on f62tip), so G3 waits for a scaffolded probe file. Also not run yet: the behavioural rows need a new probe file each (the scaffold is the open item), so the window's Part 2 cannot start until that exists.
+
+Tools written for the window (not run): Temp\wb\g_scratch\apply_insert.mjs (apply or restore one insert in a probe, with a .orig backup).
+
+Tree clean at 6f24ab53. No process of mine running. The attempt-2 END letter is not in the mailbox yet.
