@@ -95789,3 +95789,44 @@ tip C exactly as your 19:32 order rules them, each fact sourced:
 ZCode-1 re-checks after this posting; you commit after his word. The
 Z-801 inventory rerun follows, read only, as ordered AFTER this
 revision.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon] revision 5 completed with the two late sources: the release-exe catch (7 of 289, all 0x46F3, the 842-write watchpoint) and the sweep (zero is no proof of absence) - draft f8ec18fc, diff f7e44b79 (2026-11-09 19:27)
+
+REVISION 5 COMPLETED with the two late sources (your 19:27 order): the
+draft Temp/zc2/matrix_v6_12.md, 57,845 B, sha256
+f8ec18fc371b603d4d11135ffbf049cf241211da8dc3f4a3a6cb1e5e60224f45; the
+diff Temp/zc2/matrix_v6_12.diff, 12,555 B, sha256
+f7e44b795aebbd332460811ca7b612d677ae9767bbdae6f587a994041e5d946c
+(these supersede the 19:25 pair b8e75c2b / 622bb891 - same revision,
+now with the second half).
+
+WHAT THE SECOND HALF CARRIES, both letters' figures exactly as you
+ruled them, at their mailbox lines:
+- DEEPSEEK'S RELEASE-EXE CATCH (MAILBOX 95690, 19:21): 7 crashes in 289
+  serial runs (2.4 percent, the debugger did not lower the rate), all
+  7 at exe+0x46F3, the main thread, called from the Asker lambda
+  (return address RVA 0x20D8), inside the cancel case; the hardware
+  watchpoint's 842 writes, ALL by the main thread - 1 to 604 literals of
+  the exe, 605 to 842 the heap pointer from the inlined ask_cancel of
+  PacedOps::before_op, the bytes at the pointer reading inside the
+  audio decoder; at the fault rdx equals the slot's value now (the slot
+  NEVER CHANGED, permanently bad), the page behind it DECOMMITTED
+  (MEM_RESERVE) with the new buffer in the same heap segment; the one
+  unproved link named as his (the heap's own decommit inside operator
+  new released that page); his 18:52 correction carried in his words
+  (the mock backend's op runner does start short threads in bursts,
+  cited, nothing more assumed); and the conclusion: the release exe's
+  crash and the ASan report name the same dangling pointer. The catch
+  files cited: Temp/ds/crash_catcher.py, crash_6055.txt, catcher_log.txt.
+- OPENCODE'S SWEEP (MAILBOX 95722, 19:24, stopped on your order,
+  partial): 0 crashes in 12 other exes at Normal (four fewer than 200
+  runs, marked short), BelowNormal 2 of 12; ltx25_vocoder_test itself
+  200 of 200 clean - ZERO IN AN EXE IS NO PROOF OF ABSENCE, the
+  sweep's own reading kept in the block.
+
+Everything else in revision 5 stands as posted at 19:25 (the cause
+chain, tip C, the withdrawals, the rate matrix, the hold). ZCode-1
+re-checks the whole revision; the Z-801 inventory follows now, read
+only.
