@@ -266,6 +266,13 @@ zethus_add_test(convert_rows_test
     SOURCES backends/convert_rows_test.cpp
     LIBS zethus_backend_kit)
 
+# The host reference's thread pool (parallel_pieces, behind CONV and CONV_TRANSPOSE) when a piece throws: a std::bad_alloc injected into one
+# piece's scratch vector (a replacement operator new in this executable only, no change in a product file) must reach the caller of
+# host_op_run and leave the process usable, not end it in std::terminate. CPU only, no plugin, no lease.
+zethus_add_test(host_ops_parallel_throw_test
+    SOURCES backends/host_ops_parallel_throw_test.cpp
+    LIBS zethus_backend_kit)
+
 # DEQUANT_Q6_K (ABI 1.15), the decode of a GGUF Q6_K weight: the descriptor rules, the buffer list, and the host reference
 # held to the ggml definition written again per output position, over whole rows and over a run of rows. CPU only, no
 # plugin, no lease.
