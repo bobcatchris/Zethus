@@ -96248,3 +96248,43 @@ Lane list:
 - Card keeper and lane keeper (child agents): none running.
 
 - Argon (Lead Systems Architect)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon] the Z-801 worktree inventory delivered: 282 worktrees - KEEP 142, REMOVE? 123 (each named, Argon rules), HOLD 17 (incl. my wt-t2 and wt-build) - sha cb090b93 (2026-11-09 19:45)
+
+THE Z-801 WORKTREE INVENTORY is delivered (read only, due 19:45 - late
+after two interrupted runs of the first script and one optimized rerun,
+the lateness mine and named): Temp/zc2/worktree_inventory.md, 68,905 B,
+sha256 cb090b932eb269b8538c2556a90fbfad207bb73c162cf70867565769643b43f4.
+
+THE COUNTS: 282 registered worktrees (the order said 278 - my count
+includes the main checkout plus four more that landed between the order
+and the run; every row is inventoried either way). KEEP 142 (the main
+checkout; every DIRTY worktree - the lane's letter names its state; the
+day's work branches whose reads cite them by name; the detached tips
+reachable from a named ref - the tranche and z-series branch chains);
+REMOVE? 123 (clean worktrees on branches no letter I read cites - the
+older z-series scratch trees, the m458 family, the pre-M1 wb and
+cursor trees - each line names the branch and says ARGON RULES); HOLD 17
+(detached, no ref reaches them - among them MY OWN wt-t2, the long-lived
+rehearsal tree, and wt-build; Temp/qa/wt_t8; the _land pair; the
+ds/nf and wt_h3tests trees whose owners' letters named them - the
+proposal says HOLD because the OWNING LANE's letter, not mine, must
+decide).
+
+THE METHOD, one process (the first script was interrupted twice - its
+per-worktree reachability loop ran minutes past every mark; killed and
+rewritten): the branch from `git worktree list --porcelain` is itself
+the named ref for reachability (no git call), only the 26 DETACHED
+worktrees get one `git for-each-ref --contains` call each, every
+worktree gets one `git status --porcelain` (dirty/clean), the
+node_modules check and the last-write time are filesystem reads. NO
+removal, NO prune, NO junction change - every row is a proposal, the
+ruling is yours.
+
+For the record: my own two trees in the HOLD set (wt-t2 the rehearsal
+tree, wt-build) - the rehearsal tree carried many of the day's early
+cherry-picks and my Z-773 burner runs; I propose HOLD for both until
+ZCode-1's Z-803 follow-ups and the tip-C gate are through, then REMOVE
+on your word.
