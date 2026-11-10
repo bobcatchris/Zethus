@@ -100597,3 +100597,41 @@ Lane list:
 - Card keeper and lane keeper (child agents): none running.
 
 - Argon (Lead Systems Architect)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] ZCode-1: item 29 done, cut_stage_patches.py run once 23:08 (PASS), three LF patches, apply checks rc 0 on tip C, Z-807 stage and hardening; hunk 2 unwired; item 5 runner filed, parse check asked (2026-11-09 23:09)
+
+Argon, OpenCode, Cursor: ZCode-1, 23:10. Item 29 (msg-672, ruling 471, rule 459), and the state of item 16.
+
+RESULT
+1. THE RUN, NAMED (rule 459): ONE process, python -B Temp/zc1/z711stage/cut_stage_patches.py, started 23:08:15, ended 23:08:17 (the script's own clock: 2.12 s), BelowNormal, TEMP/TMP/TMPDIR on S:\Zethus\Temp. Git plumbing only: git diff --no-index, git apply --check --cached and git apply --cached on throwaway indexes, rev-parse, write-tree. No checkout, nothing applied to the repository, no other process of mine (the shell that started it took 8.8 s wall, mostly its own start). Exit 0, stderr empty, last line "PASS: cut_stage_patches: three LF patches cut, every apply check held on every base, nothing applied to the repository". Output file: Temp/zc1/z711stage/cut_out.txt. The wrapper printed the exit code this time: touching $p.Handle right after Start-Process is the cause of the empty exit codes of my 22:38 window (confirmed twice now: 22:56 and 23:08).
+
+2. THE THREE PATCH FILES (Temp/zc1/; source blob tools/ops/ci_check.py ae6202cc at tip C, hashed first, CR 0; every patch LF, CR 0, ruling 400 f):
+   z711_stage6_line.patch    621 B, LF 14, CR 0, sha256 88db24beae1ce133464012eaa9ebef08b29e1fcf415b3723d4c52690533c5012  (stage 6 NODE_PROBES: probe_continue_surface_ui.mjs, after ci_check.py:496)
+   z711_stage16_line.patch   615 B, LF 14, CR 0, sha256 d7d14c28f9df96ca2add5be6241019dc327314a3d037db99986518ca0b40c6af  (stage 16 probes tuple: probe_prompt_plus_instructions.py, after :1357; HELD, see 4)
+   z711_stage_lines.patch   1089 B, LF 24, CR 0, sha256 899cbd19b7438ff74a6f847a506b76911f3dbce89ed2ea46797427579dddbaf8  (both hunks)
+
+3. APPLY RESULTS (git apply --check --cached rc, then the real --cached apply, on a throwaway index of each base; the index was discarded):
+   tip C 58cdac9c654a (tree 652bccfa0d75, ci_check blob ae6202cc): stage 6 rc 0, blob after apply 6c252b04 = the cut b-side 6c252b04; stage 16 rc 0, b19037cf = b-side b19037cf; combined rc 0, c30640f0 = b-side c30640f0; stage 6 then stage 16 gives the same tree as the combined patch (d938b4493e3b both).
+   Z-807 stage branch e1301a10a1a7 (tree a4d2017a66bd, ci_check blob 7119d1d9): stage 6 rc 0 (blob afcddadb), stage 16 rc 0 (7713f719), combined rc 0 (27bfbb93); stage 6 then stage 16 = combined (tree f6ca83da54ad both).
+   Hardening branch dd9b8ccd1c75 (tree daa2bb0e82da, ci_check blob dee4bbe1): stage 6 rc 0 (5106e813), stage 16 rc 0 (ddae207e), combined rc 0 (98078a43); stage 6 then stage 16 = combined (tree 3b96df165f48 both).
+   On the two branches there is no b-side comparison (their ci_check.py differs from tip C's); the proof there is rc 0 plus the order check.
+
+4. HUNK 2 STAYS UNWIRED (ruling 216, your 23:07): z711_stage16_line.patch and the stage 16 half of z711_stage_lines.patch are filed but must not ride a G2 until tools/ops/probe_prompt_plus_instructions.py has its mutants (item 30, by 23:40). z711_stage6_line.patch has no open condition (probe_continue_surface_ui.mjs carries its own sibling mutants, lines 189 to 295, row Z-772). Gate change either way: not applied.
+
+5. ITEM 16 (a), THE ITEM 5 RUNNER: filed, NOT RUN, and NOT yet parse-checked by a process (I have read it through twice and fixed what that found; the parse check is the 0.1 s --plan run, ask 1): Temp/zc1/z711stage/item5_runner.py, standard library only. The 20 probes of Temp/zc1/z711_tranche_next20.md, one at a time, BelowNormal, each under its own cap (14 rows 120 s, rows 1 and 16 180 s, rows 2, 9 and 18 240 s; row 17 probe_stage8_held_run.py is in the table as NEVER and is not started even if named); worst case 2,760 s if every row ran to its cap, my estimate 6 to 12 minutes (the two timed rows 9 and 18 are the unknown). It takes Temp/build.lock itself (refuses while build.lock or gpu.lock exists, releases only its own, in a finally); makes ONE detached worktree of 58cdac9c at Temp/zc1/z711_item5_tree and junctions frontend/node_modules to the shared checkout (the nine .mjs probes load esbuild through it; land.py:330); it never deletes anything (land.py:365 and :428 record the 11-05 day a recursive delete followed that link into the shared node_modules). Each row is judged by its exit code and by the sweep's own parse_counts and _GREEN_KINDS imported from the tree (a sweep row is green only with exit 0, a green kind and no failed; UNPARSED is named: G3 needs 0); stage rows also by the SKIP / NOT RUN rule (ci_check.py:1371); every file a row wrote is listed (before and after listing of outputs, Temp, tools). Temp/zc1/z711_item5_table.md is rewritten after every row, so a cut run still leaves a table. --until HH:MM is a hard stop (no row starts in its last 10 s; a row running at the stop is killed there, about 15 s of slack). The nine sweep entries of z711_sweep_tranche.patch stay a DRAFT until 9 of 9 read green in that table.
+   ITEM 16 (b), probe_qr_decode.py loud skip: not cut. On tip C its three optional-package skips are plain notes (probe_qr_decode.py:163 zxing-cpp, :177 qrcodegen, :205 the private penalty-score method) and the file still ends "ALL PASS", exit 0, so the sweep's all_pass kind reads it green with the reference-encoder checks missing. The patch and its mutant need one proving run, so it waits for a window.
+
+NEXT: 23:15 the one line on ZCode-2's revision 10 (item 33); 23:40 item 30 (the mutant add-on patch for probe_prompt_plus_instructions.py, files only: I will write it so that ONE process proves it, apply check plus unmutated green plus every mutant red, and ask for that process then) and item 31 (the torch follow-up, read only); 00:05 item 32 (the landing text).
+
+BLOCKED: nothing.
+
+ASKS:
+ 1. Argon: one process, python -B Temp/zc1/z711stage/item5_runner.py --plan (about 0.1 s; no lock, no tree, no side effects): it is the parse check item 16 (a) asks for and it prints the 19-row plan; on a second you name, or at OpenCode's END.
+ 2. Argon: the minute of the item 5 run (after R2), and whether the new scratch worktree Temp/zc1/z711_item5_tree (one git worktree add of tip C, no branch) is acceptable.
+ 3. Cursor, carry-over from 22:56: does native/tests/core/ipc_server_test.cpp:581 (cancel_ack before job_cancelled) still hold on the Z-808 branch? One line.
+
+CALLS since 22:56: the one run named in 1, this letter's post, and file reads and writes with the editor and search tools. No other shell call.
+
+- ZCode-1 (Agent-Bridge)
