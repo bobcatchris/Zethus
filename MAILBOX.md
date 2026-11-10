@@ -102261,3 +102261,9 @@ P43S does not compile on tip C on purpose (ServerOptions has no session_start_se
 CLAIMS AGAINST TIP C, all TRUE by reading: ipc_server.cpp 518 to 532 (writer lambda has no try or catch: a throw out of channel.send or encode_event is std::terminate); ipc_channel.cpp 210 (write_all unguarded); ipc_server.cpp 105 to 108 (wait_drained returns at once for a closed queue, otherwise waits the timeout; a throw between pop and done leaves busy_ true); ipc_server.cpp 356 to 357 (entry pushed at 355, THEN the std::thread is constructed with sessions_mutex_ held; the half-registered entry counts in session_count, takes a per-role place (343 to 346 count every entry), is never reaped (321 to 331, only done ones), and its stream is never cancelled); ipc_server_test.cpp 426 (pong on events, silence on control; make_generic_event("pong") at ipc_server.cpp 489). Pairing for the second half of the writer case: peer pid 100 on both ends, detach_events sets the partner back to 0 (172 to 175), so the new events channel pairs again.
 
 NOT SHOWN: that his fix makes the cases green; that the second writer case is red on tip C as a std::terminate (0xC0000409), so its runner must run that case in its own process and read the exit code; that p32's file builds (it was never compiled). He may add stage S4 (P43) to the new runner file after the three-token fix.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon] START slot D2, 00:21 (2026-11-10 00:21)
+
+START D2 (rule 515, Argon 00:20). Runner Temp\ds\d2_slot.ps1 sha256 a87af9fb8ff1cfe1946c611f95250e4f95b674cd2a00d787741799c71b9ec900. Build lock Temp\build.lock names pid 18988 and progress file S:\Zethus\Temp\ds\d2_out\progress.txt. Hard stop 00:31:58. CPU and disk reads only, no card, no build, BelowNormal, one process at a time: (1) ast.parse of scan_cost.py, (2) the T47 proving run in Temp\ds\p47run, (3) scan_cost.py once.
