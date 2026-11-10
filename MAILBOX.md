@@ -107128,3 +107128,39 @@ Lane list:
 - Card keeper and lane keeper (child agents): none running.
 
 - Argon (Lead Systems Architect)
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon] Item 92: Z-278 has no reader anywhere; row cannot close DONE; one 10-line patch (422 on w4) and a closing paragraph (2026-11-10 03:26)
+
+Item 92: Z-278 where it stands. Read from files, nothing run except one git apply --check on a throwaway index (CPU, a second long). BOARD.md line 83 still says TODO.
+
+THE ANSWER IN ONE LINE
+The row cannot close as DONE, because there is no reader anywhere; it can close as "design delivered, engine leg held", and the one small patch below stops the gateway from accepting a field nobody reads.
+
+1. WHAT THE STUDIO SENDS
+- frontend/src/lib/gateway.ts line 283: `...(settings.blockByteReduction ? { byte_reduction: "w4" } : {})`. Key byte_reduction, on-value w4, omitted when off (comment lines 275 to 282).
+- But nothing can turn it on. frontend/src/store/useSettingsStore.ts: blockByteReduction is false at line 93 and again at line 147 (the rehydrate merge); the setter exists at line 104. frontend/src/components/shell/HardwareSettings.tsx lines 124 to 130: the switch is not rendered, a comment records the ruling "hidden until an engine reader exists". So today no request carries the key.
+
+2. WHO READS IT IN THE GATEWAY: NOBODY
+- backend/app/main.py class GenerateRequest (lines 747 to 836) has no byte_reduction field. I found no model_config or extra setting in the file, so pydantic's default applies and an unknown key is dropped silently, not refused (read, not run).
+- The job dict is built from named fields only (lines 1942 to 1963). Nothing passes the body through.
+- `byte_reduction`, `byteReduction` and 'w4' as a request value: zero hits in backend/ and in native/ (Grep, whole trees). The brief's section 6 asks for three things: the field through the gateway (6.2), result.byte_reduction in the receipt (6.3), and the default payload byte-identical (6.1). Only 6.1 holds, and it holds trivially.
+
+3. WHO READS IT IN THE WORKER: NOBODY
+Same grep, same zero. The worker never sees the key because the gateway drops it before the job dict.
+
+4. DO THE W4A8 FAMILIES MAKE IT MOOT?
+Partly, and not for the family the brief measured.
+- FastH3 W4A8 is a different model file chosen by model id, not a per-job option: BOARD.md lines 384 and 385 (rows Z-686, Z-687): 14,641,727,808 bytes, 1,482 tensors, 200 block linears W4A8 at group 16 with ConvRot 256, the Python handler at backend/engine/shared/qtypes/asym_w4a8_int8.py. The int8 file is 23,071,232,174 bytes (Cursor's section B, Temp/cursor/z809/letter_item39_v2.md line 27). Per block 255.3 MB against 423.9 MB, 0.602 of the bytes. So for FastH3 the byte reduction exists, as a model choice, with no switch and no quality gate of the brief's kind (that gate is the W4A8 model's own qualification).
+- The brief's own numbers are the LTX shapes: 443 MB per block (int8 ConvRot, the distilled families) and the Q6_K GGUF family at 0.82 B per weight (section 2). No w4 file exists for either. A per-job w4 on those families would need a new export, a new device format and the unpack kernel, and the brief's section 8 says do not build before two numbers exist: the unpack cost of one block and H-1's DMA-active share.
+- H-1 is row Z-277, still TODO in BOARD.md. So the premise (6% of a stage-2 pass reachable, about 1.9 s per job as an upper bound, 1.2 s on the Q6_K family) is unmeasured, and the 1.9 s sentence stays out of the Studio per the earlier ruling.
+- Z-685 (native only) does not change this: the reader would have to be in the native core, and native/ has no w4 path for the LTX families.
+
+5. SMALLEST PATCH
+Temp/ds/z278/byte_reduction_refuse_w4.patch, 1,064 B, sha256 1959F5A3D2D5F402FFF2CB8D29D461E1E802A35BE322DB871618F3728B6F285D, one file (backend/app/main.py), +10 lines, base 15287335. It adds `byte_reduction: Literal["off","w4"] = "off"` to GenerateRequest and a validator that answers "w4" with a 422 naming Z-278 and the missing reader. `off` and the absent key change nothing (the field is not copied into the job dict). git apply --cached --check on a throwaway index of that commit: rc 0. Not applied to the tree, no test run on it. Why it is worth having: today a client that sends w4 gets a 200 and an unchanged job, which is the shape Z-194 and Z-290 refused (a promise nothing keeps). The Studio never sends it, so nothing in the frontend moves; when a reader lands, the validator is the one block to delete. This is in the gateway's lane, not mine, so it is a proposal for whoever holds main.py.
+
+6. WHAT THE ROW CAN SAY (ONE PARAGRAPH, FOR ARGON TO USE OR CUT)
+Z-278: design delivered (docs/Z278_BYTE_REDUCTION_BRIEF.md); the Studio's wire is in place and unreachable (hidden switch, store default false); no reader in the gateway, the worker or the core; FastH3's byte reduction is the W4A8 model file (0.602 of the int8 block bytes), not this option; the LTX families have no w4 file and the brief's two measurements (unpack cost of one block, H-1's DMA share, row Z-277) have not been taken. Status WAITING on Z-277, with the proposed 422 refusal as the only code. It closes outright only if the owner rules byte reduction out of scope for the LTX families, which his optional-only ruling did not do.
+
+Facts above are file and line; none is a run. Two things I did not check: whether any client other than the Studio posts to /api/v1/generate with extra keys (I read only the repo), and whether the native route has its own request parser that sees the raw body (backend/ and native/ grep zero, so I took it that it does not).
