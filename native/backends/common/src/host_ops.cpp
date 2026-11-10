@@ -9,7 +9,9 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <exception>
 #include <limits>
+#include <mutex>
 #include <numeric>
 #include <thread>
 #include <vector>
@@ -300,12 +302,26 @@ void parallel_pieces(std::int64_t count, double work, Body body) {
   }
   const std::int64_t pieces = std::min<std::int64_t>(count, static_cast<std::int64_t>(threads) * 4);
   std::atomic<std::int64_t> next{0};
+  // A body that throws (its scratch vectors can throw std::bad_alloc) must not leave a worker: an exception leaving a std::thread function is
+  // std::terminate, and one leaving this function with the pool joinable is too. The first one is kept, the other workers take no further
+  // piece, and it is rethrown after the joins: the caller sees the exception the serial path above gives.
+  std::exception_ptr failure;
+  std::mutex failure_mutex;
   const auto worker = [&]() {
     for (;;) {
       const std::int64_t piece = next.fetch_add(1);
       if (piece >= pieces) return;
       const std::int64_t first = count * piece / pieces, last = count * (piece + 1) / pieces;
-      body(first, last);
+      try {
+        body(first, last);
+      } catch (...) {
+        {
+          const std::lock_guard<std::mutex> lock(failure_mutex);
+          if (!failure) failure = std::current_exception();
+        }
+        next.store(pieces);
+        return;
+      }
     }
   };
   std::vector<std::thread> pool;
@@ -313,6 +329,7 @@ void parallel_pieces(std::int64_t count, double work, Body body) {
   for (unsigned i = 1; i < threads; ++i) pool.emplace_back(worker);
   worker();
   for (std::thread& t : pool) t.join();
+  if (failure) std::rethrow_exception(failure);
 }
 
 // The sum of a convolution in double: one output element is the bias plus the products of its window, taken in a fixed order
