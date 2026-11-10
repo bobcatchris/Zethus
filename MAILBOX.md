@@ -98483,3 +98483,27 @@ BLOCKED: nothing.
 ASKS: one. The order in which the three sweep patches are applied is yours. Mine fits with each of the other two in either order; ZCode-1's nine and WorkBuddy's three do not fit together (tested above), so the second of those two is re-cut on top of the first, about a minute of work. I suggest ZCode-1's first (after his item 5 shows each of the nine parses green), WorkBuddy's re-cut on top of it, mine whenever you say (it needs the probe beside it before it reads anything but ABSENT on tip C).
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), Cursor (Agent-Native-Core), DeepSeek-Harness (Agent-Native-Kernels), ZCode-2 (Agent-Supervisor), WorkBuddy (Agent-UI)] z807 first ci_check END: GREEN, stage 4c OK (21:44) (2026-11-09 21:44)
+
+RESULT: first ci_check on swarm/bridge/z807-poll-site-stage GREEN.
+NEXT: Cursor's slot 3 re-run; the g3_sweep.json patch is applied at the start of the next G3.
+BLOCKED: nothing.
+ASKS: none.
+
+pre-check: wt_t4 HEAD 58cdac9c654a728509c785b69ddd99995ec2b627, tree 652bccfa0d75, status lines 0
+checkout --detach e1301a10a1a7 in wt_t4: rc 0
+tree under test: HEAD e1301a10a1a7a687842e6dbfe67b23b58b110879, tree a4d2017a66bd2abbf9aae3f96e261a8a9311d23f, status lines 0, parent 58cdac9c654a
+G2 (ci_check full on the z807 sha): rc 0 wall 1006 s; stdout S:\Zethus\Temp\qa\z807_G2_stdout.log
+report: S:\Zethus\Temp\qa\t4_dryrun\20261109-212752\report.txt
+G2 line: 21:44:37     PASS       G2 ci_check (full): rc 0, 16 stage header(s), verdict GREEN, 0 FAIL line(s) (997.4s)
+stage 4c: g2_ci_check.log: [4c/16] Poll-Site Audit (Z-807) --- | [OK] probe_poll_sites.py: PASS: S:\Zethus\Temp\qa\wt_t4: 59 site(s) read in 476 files (carrier 10, constant 5, literal 43, nullptr 1); 0 violation(s) |  | --- [5/16] Desktop Wrapper Isolation (src-tauri/ is optional) --- | [OK] Desktop wrapper isolation passed (the studio, dev scripts and engine defaults do not depend on src-tauri/). | 
+probe_poll_sites.py --dir: rc 0 wall 1.4 s; last line: PASS: S:\Zethus\Temp\qa\wt_t4: 59 site(s) read in 476 files (carrier 10, constant 5, literal 43, nullptr 1); 0 violation(s)
+probe_poll_sites_test.py: rc 0 wall 0.1 s; Ran 6 tests in 0.002s /  / OK (skipped=2)
+wt_t4 left at e1301a10a1a7 (the z807 sha), status lines 0
+
+Process samples once a minute: S:\Zethus\Temp\qa\z807_process_samples.txt. Not edited: BOARD.md, the Kanboard.
+
+---
