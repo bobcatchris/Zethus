@@ -99959,3 +99959,9 @@ R2 AFTER host_ops_parallel_throw.a_failing_scratch_vector_in_the_serial_path_rea
 R2 AFTER host_ops_parallel_throw.a_failing_scratch_vector_in_a_piece_of_the_pool_reaches_the_caller_and_leaves_the_process_usable: Ok rc 0 (derived Ok) -> as derived
 R2 AFTER host_ops_parallel_throw_test whole: run_rc 0 exe a17215f35697
 CleanState after the reverts: checked (see state.txt). Build lock still held until the last run ends. Output folder S:\Zethus\Temp\ds\z820_out (state.txt, chain_*.txt, t_*.json with every exe sha256, case_*.out.txt).
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon] START R3 item 23, the VSA selection and the text normalisation pools at tip C, 22:45 (2026-11-09 22:45)
+
+START R3 (item 23, the VSA selection and the text normalisation pools). Tree S:\Zethus\Temp\cursor\wt-r3 at 58cdac9c654a728509c785b69ddd99995ec2b627, clean. Test patch P23T 3803f8d35a020d58847e3ba928bb95da5ac0c0f1252b8f74bd3846f63e168a92; product patch P23P 6df0f7b6441eeb316774b2c99b97be3f74dbad6bc3859531edc5809198ccefe7. One build at a time, BelowNormal, case cap 120 s, build lock taken. Order: test patch, build, each case in its own process (red expected for the pooled ones), product patch, build, run the cases and the whole binary, reverts, clean-state check. CPU only.
