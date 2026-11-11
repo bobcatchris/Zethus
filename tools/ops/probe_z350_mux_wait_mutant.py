@@ -71,6 +71,19 @@ MUTANTS = [
         "    std::this_thread::sleep_for(std::chrono::milliseconds{policy.limit.count() > 0 ? policy.limit.count() : 50});\n"
         "    ++result.slices;\n",
     ),
+    # Restored after 536cb955 dropped it: Z-350 is the row where the cancel is asked BETWEEN slices, and a cancel that is only
+    # asked after the limit test is the pre-Z-350 shape with a door. The bounded guard case is what turns it red, not a hang.
+    Mutant(
+        "M03-cancel-checked-after-the-limit",
+        "the cancel is asked only after the limit test, so a wait that reaches the bound never hears it (the pre-Z-350 shape with a door)",
+        "    if (cancel != nullptr && (*cancel)()) {\n"
+        "      result.end = ProcessWaitEnd::Cancelled;\n"
+        "      result.waited_ms = elapsed_ms();\n"
+        "      return result;\n"
+        "    }\n"
+        "    if (policy.limit.count() > 0 &&\n",
+        "    if (policy.limit.count() > 0 &&\n",
+    ),
 ]
 
 
