@@ -3562,6 +3562,11 @@ def hybrid_prestage(job: dict, *, emit, encode=None, flush=None, staging_root=No
     ltx_route = family.startswith("ltx25")
     effective_negative = "" if ltx_route or _effective_guidance(job, family) <= 1.0 \
         else (job.get("negative_prompt") or "")
+    # HELD (owner option c, not on the assembly line): a non-empty negative this encoder blanks at guidance 1.0 is
+    # not applied, so the job record says so. The note rides the job's event stream (the pre-stage's note callable).
+    if not ltx_route and not effective_negative and (job.get("negative_prompt") or "") and note is not None:
+        note(f"{family}: the negative prompt is not applied at guidance {_effective_guidance(job, family):g} "
+             "(the encoder runs the positive prompt only; a guidance above 1.0 applies it)")
     # the cache key (Z-185 commit 2) rides the EFFECTIVE negative: two guidance-1.0 jobs
     # that differ only in an unread negative share one entry, and a guidance-3.5 job
     # with the same prompt gets its own (its staged bytes really do include the pass).
