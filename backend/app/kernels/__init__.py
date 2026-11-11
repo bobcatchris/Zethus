@@ -36,3 +36,24 @@ def native_module(kind: str):
             continue
     _native_cache[kind] = module
     return module
+
+
+def engine_native_module(kind: str):
+    """The same resolver, for the vendored engine's own imports (`shared.kernels.*`).
+
+    The vendored files used to import the binary by its literal file stem, which meant the
+    brand lived in a Python import line and a rebuild under another name needed a source
+    edit. Resolving by suffix here keeps the shipped artefacts free to be re-prefixed: the
+    engine package and this one share one directory, so the glob is the same and only the
+    module name the interpreter uses to load it differs."""
+    if kind in _native_cache:
+        return _native_cache[kind]
+    module = None
+    for path in sorted(_NATIVE_DIR.glob(f"*_{kind}.pyd")):
+        try:
+            module = importlib.import_module(f"shared.kernels.{path.stem}")
+            break
+        except Exception:
+            continue
+    _native_cache[kind] = module
+    return module

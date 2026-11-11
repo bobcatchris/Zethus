@@ -1,6 +1,6 @@
 # Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
 """Host side of the from-scratch HIP/WMMA VSA block-sparse attention for RDNA3 (kernel source: _diag/wmma_ext/vsa_sparse_rdna3.hip, built by
-_diag/wmma_ext/build_vsa.ps1 into the `wangp_vsa` extension; without the extension the Triton kernel of kernel.py simply stays in place).
+_diag/wmma_ext/build_vsa.ps1 into the `zethus_vsa` extension; without the extension the Triton kernel of kernel.py simply stays in place).
 
 `kernel.attend` (Triton) runs the selected key blocks at ~15 TFLOP/s effective on gfx1100: the per-(head, query block) index lists are
 gathered with indirect loads and the K tile is loaded transposed through LDS with a generic layout. The HIP kernel is the Veda WMMA
@@ -32,8 +32,9 @@ def _module():
     if not state["checked"]:
         state["checked"] = True
         try:
-            from shared.kernels import wangp_vsa
-            state["module"] = wangp_vsa if hasattr(wangp_vsa, "vsa_fwd") else None
+            from app.kernels import engine_native_module
+            module = engine_native_module("vsa")
+            state["module"] = module if module is not None and hasattr(module, "vsa_fwd") else None
         except Exception:
             state["module"] = None
     return state["module"]

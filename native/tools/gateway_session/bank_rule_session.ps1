@@ -188,7 +188,7 @@ foreach ($d in 'triton-cache', 'inductor-cache', 'miopen-db', 'miopen-cache') {
     $item = Get-Item (Join-Path $Worktree "Temp\$d") -Force -ErrorAction SilentlyContinue
     if (-not $item -or $item.LinkType -ne 'Junction') { Refuse 11 "Temp\$d in the worktree is not a junction to main's cache (New-Item -ItemType Junction -Path $Worktree\Temp\$d -Target $root\Temp\$d): a cold cache's first job dies in cl" }
 }
-foreach ($k in 'wangp_veda.pyd', 'wangp_vsa.pyd', 'wangp_wmma.pyd') {
+foreach ($k in 'zethus_veda.pyd', 'zethus_vsa.pyd', 'zethus_wmma.pyd') {
     if (-not (Test-Path (Join-Path $Worktree "backend\app\kernels\$k"))) { Refuse 11 "backend\app\kernels\$k is not in the worktree (copy it from $root\backend\app\kernels)" }
 }
 $pending = @(Get-ChildItem (Join-Path $root 'Temp\gpu_jobs\pending') -File -ErrorAction SilentlyContinue)

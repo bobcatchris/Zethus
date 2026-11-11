@@ -1,6 +1,6 @@
 # Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
 """Host side of the from-scratch HIP/WMMA Veda block-sparse attention for RDNA3 (kernel source: _diag/wmma_ext/veda_sparse_rdna3.hip, built by
-_diag/wmma_ext/build_veda.ps1 into the `wangp_veda` extension next to `wangp_wmma`; without the extension the Triton kernel simply stays in place).
+_diag/wmma_ext/build_veda.ps1 into the `zethus_veda` extension next to `zethus_wmma`; without the extension the Triton kernel simply stays in place).
 
 `sparse_bf16.attend` (Triton) runs the selected key tiles at ~49 TFLOP/s effective on gfx1100: the Triton AMD backend spills the K/V tiles through
 LDS with a generic layout and cannot keep Q^T in registers as the B operand of S^T = K Q^T. The HIP kernel is the dense flash kernel of
@@ -42,8 +42,9 @@ def _module():
     if not state["checked"]:
         state["checked"] = True
         try:
-            from shared.kernels import wangp_veda
-            state["module"] = wangp_veda if hasattr(wangp_veda, "veda_fwd") else None
+            from app.kernels import engine_native_module
+            module = engine_native_module("veda")
+            state["module"] = module if module is not None and hasattr(module, "veda_fwd") else None
         except Exception:
             state["module"] = None
     return state["module"]

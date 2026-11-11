@@ -61,7 +61,7 @@ Paths
     - rocm_veda_pool.py: the tile-order gather + TripPool of Q and K (`preprocess.gather_pool`) with the channel block as the fastest grid axis
       instead of the slowest: the same program, so the tiled copy and the pooled statistics are bit-identical (checked once per device), at 0.55
       ms per call instead of 1.0 (the shipped order fetches every 256-byte head row twice). `WGP_H3_VEDA_POOL=0` restores the shipped kernel.
-    - veda/sparse_hip.py (+ shared/kernels/wangp_veda.pyd, built by _diag/wmma_ext/build_veda.ps1): the same selected-tile attention on a
+    - veda/sparse_hip.py (+ shared/kernels/zethus_veda.pyd, built by _diag/wmma_ext/build_veda.ps1): the same selected-tile attention on a
       from-scratch HIP/WMMA kernel that repeats the rounding steps of the Triton kernel one for one, so its output is bit-identical to it (0
       differing elements over every launch of a 20-step run, `WGP_H3_VEDA_HIP_AUDIT=1`), at 0.70-0.73 of its time (3.75 against 5.3-5.4 ms for 14
       heads): 7.45 -> 7.22 s per step, launches of 14 heads. Only a bit-identical kernel can replace it: Veda picks the next layer's tiles by a

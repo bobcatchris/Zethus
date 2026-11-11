@@ -1,10 +1,10 @@
 param([switch]$Clean, [string]$Define = "")
-# Builds the Veda block-sparse attention extension (wangp_veda.pyd) next to the wangp_wmma one: same toolchain as build.ps1
-# (ROCm SDK hipcc inside wan2gp-env, MSVC cl/link, the base Python 3.12 headers and import library). `-Define "-DVS_BN=16"` passes
-# extra preprocessor flags to hipcc. The result is copied to shared/kernels/wangp_veda.pyd.
+# Builds the Veda block-sparse attention extension (zethus_veda.pyd) next to the zethus_wmma one: same toolchain as build.ps1
+# (ROCm SDK hipcc, MSVC cl/link, the base Python 3.12 headers and import library). `-Define "-DVS_BN=16"` passes
+# extra preprocessor flags to hipcc. The result is copied to shared/kernels/zethus_veda.pyd.
 $ErrorActionPreference = "Stop"
-$root = "G:\1ai\Wan2GP"
-$sp = "$root\wan2gp-env\Lib\site-packages"
+$root = "G:\1ai\Wan2GP" # REFERENCE_ENGINE: the build host's toolchain, not a product dependency
+$sp = "$root\wan2gp-env\Lib\site-packages" # REFERENCE_ENGINE: the build host's toolchain, not a product dependency
 $out = "$root\_diag\wmma_ext"
 $rocm = "$sp\_rocm_sdk_devel"
 $hipcc = "$rocm\bin\hipcc.exe"
@@ -19,7 +19,7 @@ $env:PATH = "$rocm\bin;$sp\_rocm_sdk_core\bin;$sp\_rocm_sdk_libraries_gfx110X_al
 $env:ROCM_HOME = $rocm
 $env:PYTORCH_ROCM_ARCH = "gfx1100"
 
-if ($Clean) { Remove-Item "$out\veda_sparse_rdna3.obj", "$out\module_veda.obj", "$out\wangp_veda.pyd" -ErrorAction SilentlyContinue }
+if ($Clean) { Remove-Item "$out\veda_sparse_rdna3.obj", "$out\module_veda.obj", "$out\zethus_veda.pyd" -ErrorAction SilentlyContinue }
 
 $devLibs = "C:\PROGRA~1\AMD\ROCm\6.4\amdgcn\bitcode"
 $src = "$out\veda_sparse_rdna3.hip"; $obj = "$out\veda_sparse_rdna3.obj"
@@ -37,7 +37,7 @@ Write-Output "[build] cl module_veda.cpp"
 if ($LASTEXITCODE -ne 0) { throw "cl failed ($LASTEXITCODE)" }
 
 Write-Output "[build] link"
-& link /nologo /DLL "/OUT:$out\wangp_veda.pyd" "$out\module_veda.obj" "$out\veda_sparse_rdna3.obj" "$pyLib" "$rocm\lib\amdhip64.lib" "/LIBPATH:$rocm\lib" "/LIBPATH:$pyInc\..\libs"
+& link /nologo /DLL "/OUT:$out\zethus_veda.pyd" "$out\module_veda.obj" "$out\veda_sparse_rdna3.obj" "$pyLib" "$rocm\lib\amdhip64.lib" "/LIBPATH:$rocm\lib" "/LIBPATH:$pyInc\..\libs"
 if ($LASTEXITCODE -ne 0) { throw "link failed ($LASTEXITCODE)" }
-Copy-Item "$out\wangp_veda.pyd" "$root\shared\kernels\wangp_veda.pyd" -Force
-Write-Output "[build] OK $out\wangp_veda.pyd -> shared\kernels\wangp_veda.pyd"
+Copy-Item "$out\zethus_veda.pyd" "$root\shared\kernels\zethus_veda.pyd" -Force
+Write-Output "[build] OK $out\zethus_veda.pyd -> shared\kernels\zethus_veda.pyd"

@@ -599,10 +599,11 @@ def _argon_epilogue_supported():
     if not (_kitchen_hip and _backend == "kitchen") or not _EPILOGUE_ENABLED:
         return False
     try:
-        from shared.kernels import wangp_wmma as _wmma
+        from app.kernels import engine_native_module
+        _wmma = engine_native_module("wmma")
     except Exception:
         return False
-    return hasattr(_wmma, "gemm_argon_v2_epi")
+    return _wmma is not None and hasattr(_wmma, "gemm_argon_v2_epi")
 
 
 def linear_with_gelu(module, x):
@@ -661,7 +662,10 @@ def _argon_linear(x, weight, scale, bias, convrot):
     m, k = x.shape
     n = weight.shape[0]
     try:
-        from shared.kernels import wangp_wmma as _wmma
+        from app.kernels import engine_native_module
+        _wmma = engine_native_module("wmma")
+        if _wmma is None:
+            raise ImportError("the wmma kernel extension is not loadable")
         x2d = x.contiguous()
         stream = torch._C._cuda_getCurrentRawStream(x.device.index)
         shared = _shared_quant

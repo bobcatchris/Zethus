@@ -1,6 +1,6 @@
 # Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
 """Host side of the from-scratch HIP/WMMA flash attention for RDNA3 (kernel source: _diag/wmma_ext/flash_rdna3.hip, shipped inside the
-`wangp_wmma` extension next to the Argon int8 GEMM).
+`zethus_wmma` extension next to the Argon int8 GEMM).
 
 Why it exists
 -------------
@@ -46,9 +46,10 @@ def _module():
     if not state["checked"]:
         state["checked"] = True
         try:
-            from shared.kernels import wangp_wmma
-            if hasattr(wangp_wmma, "fa_fwd"):
-                state["module"] = wangp_wmma
+            from app.kernels import engine_native_module
+            module = engine_native_module("wmma")
+            if module is not None and hasattr(module, "fa_fwd"):
+                state["module"] = module
         except Exception:
             state["module"] = None
     return state["module"]

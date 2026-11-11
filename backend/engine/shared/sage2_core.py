@@ -339,14 +339,12 @@ def sageattn_supports_attention_mask(device: torch.device | str | None = None, q
 
 def sageattn_rdna3_iu8_fastpath(qkv_list, tensor_layout="HND", sm_scale=None):
     try:
-        from .kernels import wangp_wmma
+        from app.kernels import engine_native_module
+        wmma = engine_native_module("wmma")
     except ImportError:
-        try:
-            import shared.kernels.wangp_wmma as wangp_wmma
-        except ImportError:
-            return None
+        return None
 
-    if not hasattr(wangp_wmma, "sage2_rdna3_iu8_attn"):
+    if wmma is None or not hasattr(wmma, "sage2_rdna3_iu8_attn"):
         return None
 
     q, k, v = qkv_list
@@ -399,7 +397,7 @@ def sageattn_rdna3_iu8_fastpath(qkv_list, tensor_layout="HND", sm_scale=None):
     out = torch.empty(b * h, n_q, d, dtype=torch.bfloat16, device=q.device)
     stream = torch.cuda.current_stream().cuda_stream
 
-    wangp_wmma.sage2_rdna3_iu8_attn(
+    wmma.sage2_rdna3_iu8_attn(
         q_i8_flat.data_ptr(), q_scale_flat.data_ptr(),
         k_i8_flat.data_ptr(), k_scale_flat.data_ptr(),
         vt_i8_flat.data_ptr(), v_scale_flat.data_ptr(),

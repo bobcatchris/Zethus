@@ -1,7 +1,7 @@
 param([switch]$Clean)
 $ErrorActionPreference = "Stop"
-$root = "G:\1ai\Wan2GP"
-$sp = "$root\wan2gp-env\Lib\site-packages"
+$root = "G:\1ai\Wan2GP" # REFERENCE_ENGINE: the build host's toolchain, not a product dependency
+$sp = "$root\wan2gp-env\Lib\site-packages" # REFERENCE_ENGINE: the build host's toolchain, not a product dependency
 $out = "$root\_diag\wmma_ext"
 $rocm = "$sp\_rocm_sdk_devel"
 $hipcc = "$rocm\bin\hipcc.exe"
@@ -67,7 +67,7 @@ Write-Output "[build] cl module.cpp"
 if ($LASTEXITCODE -ne 0) { throw "cl failed ($LASTEXITCODE)" }
 
 Write-Output "[build] link"
-& link /nologo /DLL "/OUT:$out\wangp_wmma.pyd" "$out\module.obj" "$out\gemm.obj" "$out\gemm_argon.obj" "$out\gemm_argon_v2.obj" "$out\fused_qknorm.obj" "$out\sage2_rdna3_iu8.obj" "$out\flash_rdna3.obj" "$pyLib" "$rocm\lib\amdhip64.lib" "/LIBPATH:$rocm\lib" "/LIBPATH:$pyInc\..\libs"
+& link /nologo /DLL "/OUT:$out\zethus_wmma.pyd" "$out\module.obj" "$out\gemm.obj" "$out\gemm_argon.obj" "$out\gemm_argon_v2.obj" "$out\fused_qknorm.obj" "$out\sage2_rdna3_iu8.obj" "$out\flash_rdna3.obj" "$pyLib" "$rocm\lib\amdhip64.lib" "/LIBPATH:$rocm\lib" "/LIBPATH:$pyInc\..\libs"
 if ($LASTEXITCODE -ne 0) { throw "link failed ($LASTEXITCODE)" }
-Write-Output "[build] OK $out\wangp_wmma.pyd"
+Write-Output "[build] OK $out\zethus_wmma.pyd"
 

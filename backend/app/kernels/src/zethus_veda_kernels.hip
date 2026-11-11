@@ -139,7 +139,7 @@ __device__ __forceinline__ float f32_of(uint16_t bits) {
   return __builtin_bit_cast(float, static_cast<uint32_t>(bits) << 16);
 }
 
-// The checkpoint's base 4x4 Hadamard, h4[r][c] = -1 when r + c == 3 and +1 otherwise (WanGP's form, not Sylvester).
+// The checkpoint's base 4x4 Hadamard, h4[r][c] = -1 when r + c == 3 and +1 otherwise (the checkpoint's form, not Sylvester).
 __device__ __forceinline__ int h4_sign(int row, int col) { return (row + col) == 3 ? -1 : 1; }
 
 // kron(kron(h4, h4), h4) / 8, the group-64 rotation the engine applies. Read as H[i][j] so an operand is

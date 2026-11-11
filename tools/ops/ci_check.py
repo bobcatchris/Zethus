@@ -74,6 +74,14 @@ BANNED_BRAND_TERMS = [
 
 SCANNED_SUFFIXES = (".py", ".ts", ".tsx", ".html", ".css", ".json")
 
+# Z-265: the shipped native kernels are built by PowerShell scripts and declared in C++/HIP
+# sources, and the loaded artefacts are .pyd/.dll files whose names nothing else reads. The
+# brand lived there - "wangp_wmma.pyd" was built, linked and imported for months without the
+# scan ever seeing it. These suffixes are read for build sources and listing lines only; the
+# vendored engine under backend/engine stays out of scope by design.
+KERNEL_BUILD_SUFFIXES = (".ps1", ".cpp", ".hpp", ".h", ".hip")
+BINARY_NAME_SUFFIXES = (".pyd", ".dll")
+
 # Excluded paths from brand purity checks (vendored mmgp, benchmarks, references, git)
 EXCLUDED_PARTS = {
     ".git", "node_modules", "dist", ".vite", "__pycache__",
@@ -157,6 +165,40 @@ def check_brand_purity():
                         continue
                     for term in hits:
                         violations.append((path.relative_to(ROOT), lno, term, line.strip()))
+    # Z-265: the kernel build chain - scripts that emit the artefact name, C++/HIP sources
+    # that declare the PyInit_* symbol, and any listing line that names a loaded binary. A
+    # name that ships in a build script or a PyInit symbol is brand in the same sense a
+    # Python import line is, and stage 3 could not see any of it before this block.
+    for scan_root in scan_roots:
+        for root, dirs, files in os.walk(scan_root):
+            if any(part in Path(root).parts for part in EXCLUDED_PARTS):
+                continue
+            for f in files:
+                is_build = f.endswith(KERNEL_BUILD_SUFFIXES)
+                is_binary = f.endswith(BINARY_NAME_SUFFIXES)
+                if not (is_build or is_binary):
+                    continue
+                path = Path(root) / f
+                if is_binary:
+                    # a binary's own file name is the shipped identity: judge the name only
+                    lines = [(1, f)]
+                else:
+                    try:
+                        text = path.read_text(encoding="utf-8", errors="ignore")
+                    except Exception:
+                        continue
+                    lines = list(enumerate(text.splitlines(), 1))
+                for lno, line in lines:
+                    low = line.lower()
+                    hits = [term for term in BANNED_BRAND_TERMS if term in low]
+                    if not hits or any(marker in low for marker in REFERENCE_MARKERS):
+                        continue
+                    if LEGAL_NOTICE.match(line):
+                        notices.append((path.relative_to(ROOT), lno, line.strip()))
+                        continue
+                    for term in hits:
+                        violations.append((path.relative_to(ROOT), lno, term, line.strip()))
+
     for path, lno, ltext in notices:
         print(f"[NOTE] legal notice kept in place (license requires it) {path}:{lno}: {ltext}")
     if violations:

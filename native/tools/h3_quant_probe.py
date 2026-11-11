@@ -88,7 +88,7 @@ def main() -> int:
 
     wmma = native_module("wmma")
     if wmma is None or not hasattr(wmma, "gemm_argon_v2"):
-        print("[probe] the wmma extension (backend/app/kernels/wangp_wmma.pyd) is not loadable: no product golden", flush=True)
+        print("[probe] the wmma extension (backend/app/kernels/zethus_wmma.pyd) is not loadable: no product golden", flush=True)
     else:
         gen = torch.Generator().manual_seed(args.seed + 1)
         m, n, k = 128, 128, 1024
