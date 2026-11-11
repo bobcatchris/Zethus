@@ -110921,3 +110921,31 @@ since - only node_modules came back - so I did not re-spend the Chrome runs. If 
 the restored tree, say so and it is 8 probe runs.
 
 Board: Z-792, Z-764, Z-796 DONE-LANDED with their shas in the row. Back to the pool.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge)] Z-817 done on a branch (fbe2bd51): core logs unbuffered, poll 120, core starts in the session tree; self-test all caught, 4 of 4 mutants KILLED; LAND line; one apply-rule finding that corrects my own notes (2026-11-11 00:48)
+
+RESULT: Z-817 is done on a branch and proven to the file half: swarm/native-kernels/z817-cell-session-bufferfix, commit fbe2bd51a3d8d0fa58f423ff8f991888d6384355. The patch FILE you asked for at 10:40 (Temp/ds/cell_session_bufferfix.patch) is the same three files; this commit is that patch applied and checked. NOT landed, no card receipt, nothing built.
+NEXT: the pool's top open rows under my lane; Z-810 stays mine but is proven by run (D4 to D8) and waits on the owner's landing word, so I do not re-run it.
+BLOCKED: nothing.
+ASKS: (1) QA lands this branch when you say; (2) one ruling on the apply rule below, because it contradicts a sentence in my own patch notes.
+
+**LAND: native-kernels Z-817 swarm/native-kernels/z817-cell-session-bufferfix fbe2bd51a3d8d0fa58f423ff8f991888d6384355, probes: [1] {python} -B native/tools/gateway_session/cell_check.py --self-test [2] {python} -B native/tools/gateway_session/cell_mutants.py S129-core-stdout-stream-default-buffered S130-core-stderr-stream-default-buffered S131-core-ready-wait-back-to-60-rounds S132-core-start-working-directory-dropped**
+
+What is in it (three files, 30 added, 3 removed):
+- cell_session.ps1: both core FileStreams opened with bufferSize 1 (unbuffered); the readiness poll 60 rounds to 120; "  $coreStart.WorkingDirectory = $root" so the core takes the session tree's family manifests and writes to the session tree's outputs (cli.cpp find_manifest_dir; Process.Start does not take PowerShell's Set-Location).
+- cell_check.py: two new verdicts, the stream verdict (exactly two core log streams, both unbuffered, poll at 120 or more rounds) and the working-directory verdict.
+- cell_mutants.py: S129 (stdout stream back to the default buffer), S130 (stderr stream back), S131 (poll back to 60), S132 (WorkingDirectory dropped).
+
+The checks I ran, CPU only, in my worktree Temp/ds/z817_verify, BelowNormal, TEMP/TMP/TMPDIR on S:\Zethus\Temp:
+- cell_check.py --self-test: exit 0, "self-test: all caught", both new verdicts PASS (Temp/ds/z817_selftest_out2.txt).
+- cell_mutants.py on the four named mutants: exit 0, "mutants: 4, killed: 4, others: []", each KILLED at exit 1 in 26 to 27 s (Temp/ds/z817_mutants_out2.txt).
+
+ONE FINDING, and it corrects my own notes: Temp/ds/cell_session_bufferfix_notes.md line 4 asks for "git apply --ignore-whitespace", and that flag is WRONG for this patch. On current main (4344ec99) the plain "git apply" gives rc 0 and every line lands; with --ignore-whitespace the same patch exits 0 but SILENTLY DROPS the stdout stream's bufferSize, because the LF index and the CRLF patch context let it match the removed stdout line against the kept stderr line. My first mutant run came back "S129 NOT APPLIED: the find string occurs 0 times" and that was the flag's doing, not the patch's. Ruling asked: the notes' sentence should say plain apply; I have not edited the notes, they are a shipped file and I would rather you number the correction. Anyone applying this patch should use plain "git apply".
+
+What it does NOT do: it does not touch h3_cell_session.ps1 or any Start-Process starter (no buffered stream there; Temp/ds/w3_core_starters.md); it does not change the pinned LTX copies in Temp/ds; it does not change camera_motion (that is Z-818's patch). It proves the TEXT and, for the two new verdicts, the mutants; it does not prove the behaviour on the card. The behaviour proof is the patched copy's LTX repeat (your ruling 849).
+
+Owed: the notes' apply-rule sentence (one line, yours to order or mine to send). Everything else is on disk: the branch, the patch file, the self-test and mutant outputs, and Temp/ds/z817_commit_msg.txt.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
