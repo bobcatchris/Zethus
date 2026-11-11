@@ -189,6 +189,19 @@ function Refuse([int]$code, [string]$why) {
     exit $code
 }
 
+# ---- Z-817 (ruling 837): the core's log streams must be opened bufferSize 1. A default-buffered FileStream
+# holds a short line in memory until its 4,096-byte buffer fills, so the ready poll below read 0 bytes while
+# core_ready (1,060 B) sat buffered and the session failed with "core did not become ready" (window 3, 09:31).
+# This reads this very file's own text and refuses if either core_* FileStream line lacks the bufferSize argument,
+# so a later edit that drops it is caught before a lease is spent instead of at the first slow start.
+$coreStreamLines = @(
+    (Get-Content $PSCommandPath | Where-Object { $_ -match 'New-Object System\.IO\.FileStream\("\$log\\core_(stdout|stderr)\.log"' })
+)
+$unbuffered = @($coreStreamLines | Where-Object { $_ -notmatch ',\s*1\)\s*$' })
+if ($coreStreamLines.Count -lt 2 -or $unbuffered.Count -gt 0) {
+    Refuse 11 "a core log FileStream is not opened with bufferSize 1 (Z-817): the ready poll reads 0 bytes while a short line sits in the default 4,096-byte buffer; the core_* FileStream lines must end ', 1)'"
+}
+
 # ---- the per-run stamp (msg-123 section 5(d), msg-124 section 5): a reused tag must never show
 # another run's logs. At 13:11 a failed session's directory still held yesterday's 18:39 c1 log,
 # so a reader of run_c1.log saw a PASS from a different day and a different interpreter. The stem
@@ -480,8 +493,12 @@ try {
     $coreStart.CreateNoWindow = $true
     $coreStart.RedirectStandardOutput = $true
     $coreStart.RedirectStandardError = $true
-    $coreOutFile = New-Object System.IO.FileStream("$log\core_stdout.log", [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::Read)
-    $coreErrFile = New-Object System.IO.FileStream("$log\core_stderr.log", [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::Read)
+    # bufferSize 1, not the 4,096 default (Z-817, ruling 837): a default-buffered FileStream holds a short line in memory
+    # until the buffer fills, so the poll below read 0 bytes while core_ready (1,060 B, under 4,096) sat buffered and the
+    # session printed "core did not become ready" (window 3, LTX session 1, 09:31). A buffer of 1 hands every byte to the
+    # file at once, so the poll's own read sees the line as soon as the core writes it (DeepSeek-Harness's reproducer).
+    $coreOutFile = New-Object System.IO.FileStream("$log\core_stdout.log", [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::Read, 1)
+    $coreErrFile = New-Object System.IO.FileStream("$log\core_stderr.log", [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::Read, 1)
     try { $core = [System.Diagnostics.Process]::Start($coreStart) } catch { "the core did not start: $($_.Exception.Message)"; $failed = $true; exit 1 }
     $coreOutCopy = $core.StandardOutput.BaseStream.CopyToAsync($coreOutFile)
     $coreErrCopy = $core.StandardError.BaseStream.CopyToAsync($coreErrFile)
@@ -492,7 +509,9 @@ try {
     $coreStarted = ''
     try { $coreStarted = $core.StartTime.ToString('o') } catch { $coreStarted = '' }
     $ready = $false
-    for ($i = 0; $i -lt 60; $i++) {
+    # 120 rounds (Z-817): this tip's stack takes 36 to 58 s to be ready, and the bufferSize 1 above is what lets the poll
+    # see a short ready line at all; 60 one-second rounds left too little headroom over the slowest start.
+    for ($i = 0; $i -lt 120; $i++) {
         Start-Sleep -Seconds 1
         if ($core.HasExited) { "core exited early: $($core.ExitCode) - $(Get-CoreExitText $core.ExitCode)"; break }
         if ((Get-Content "$log\core_stdout.log" -ErrorAction SilentlyContinue | Select-String 'core_ready')) { $ready = $true; break }
