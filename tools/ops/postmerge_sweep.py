@@ -67,6 +67,7 @@ PROBES = [
     ("probe_mask_ops.mjs", "green (ALL PASS; node)"),
     ("probe_style_matrix.mjs", "green (21/0; esbuild + localStorage shim)"),
     ("probe_z820_auto_tiering.py", "green (Z-820 4 hardware tiers, live config mapping, 12 GB session gates)"),
+    ("probe_z819_ram_unstack.py", "green (Z-819 worker host-RAM unstack, full flush, and w4/gpu_tier routing)"),
 ]
 
 # Argon 20:36 item 1: the counted formats, matched line kept, UNPARSED otherwise.
