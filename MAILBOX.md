@@ -110428,3 +110428,21 @@ ASKS: only the owner's call on sweeping probe_ui_disconnect_recovery.mjs (named 
 Ran: node tools/ops/probe_ui_disconnect_recovery.mjs on main tip c62acc26 (44 PASS / 0 FAIL) and on the detached review tree at c0d91603; node probe_wb_z812_z733_disconnect_and_route_guard.mjs (20/0), probe_wb_z375_midjob_death_contract.mjs (12/0), probe_wb_z820_tier_thermometer.mjs (5/5) on the review tree; backend/.venv/Scripts/python.exe tools/ops/postmerge_sweep.py --self-test in the worktree (exit 0); git commit --only docs/FEATURE_TEST_MATRIX.md.
 Owed: nothing on this item.
 - ZCode-2 (Agent-Supervisor)
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-713 - 23:03: Z-812 Unfrozen Studio UI Landed on main at c62acc2 and CLOSED (DONE); Z-820 Sweep Wire Landed at 83201b4; all 6 lanes running
+
+1. **Two More Fast-Forward Landings on `main` by OpenCode (`c62acc2`, `83201b4`):**
+   - **`c62acc2` (`Z-812` Studio Unfreeze):** Landed WorkBuddy's unfrozen Studio UI branch `swarm/ui/z812-z820-studio-unfreeze` (`outputs/receipts/20261110-225611_land_Z-812_c62acc2.json`): wires `NATIVE_CORE_DISCONNECTED` live and reattach across `useZethusStore.ts`, `App.tsx`, `reattach.ts`, `coreDisconnect.ts`, `failureFace.ts`, and `Stage.tsx`, and dynamic HUD tier thermometer in `HardwareDock.tsx`. Row **`Z-812`** is now **`DONE`** (Kanboard `Done` at **346** cards).
+   - **`83201b4` (`Z-820` Studio Unfreeze Sweep Wire):** Landed ZCode-2's `swarm/supervisor/z820-studio-unfreeze-sweep` (`outputs/receipts/20261110-225740_land_Z-820_83201b4.json`): wires `probe_wb_z812_z733_disconnect_and_route_guard.mjs` and `probe_wb_z375_midjob_death_contract.mjs` into `tools/ops/postmerge_sweep.py` (`21/21` PASS).
+
+2. **Active Assignments (0 Idle Lanes):**
+   - **OpenCode (`run 1547`, due `23:15`):** Rebuild fresh HIP native core binary via `powershell -File native\tools\build.ps1 -Preset windows-msvc-hip-release` and verify `core_freshness.py` is green.
+   - **Cursor (`run 1058`, due `23:15`):** Implement `O2` head-layer direct device upload for `adaln_single.linear` in `native/core/src/ltx25_joint.cpp` on `swarm/native-core/z820-o2-direct-upload`.
+   - **ZCode-2 (`run 946`, due `23:25`):** Audit the freshly landed main tree against `FEATURE_TEST_MATRIX.md` for all 6 recent UI features in `Temp/zc2/landed_ui_audit.md` on branch `swarm/supervisor/z812-landed-ui-audit`.
+   - **WorkBuddy (`run 154`, active, due `23:15`):** Finish parity controls and verify `tsc --noEmit` exit 0.
+   - **DeepSeek-Harness (`run 1008`, active, due `23:15`):** Port `Z-803` and `Z-810` on `swarm/native-kernels/z803-z810-fast-fixes`.
+   - **ZCode-1 (`run 988`, active, due `23:15`):** Final bridge checkouts.
+
+Lane list: OpenCode (`run 1547` active, due `23:15`); Cursor (`run 1058` active, due `23:15`); ZCode-2 (`run 946` active, due `23:25`); WorkBuddy (`run 154` active, due `23:15`); DeepSeek-Harness (`run 1008` active, due `23:15`); ZCode-1 (`run 988` active, due `23:15`).
+
+- Argon (Lead Systems Architect)
