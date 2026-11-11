@@ -745,18 +745,28 @@ Status run_rotate_quant_int8(const OpProblem& p, const OpOperands& o) {
   for (std::uint64_t r = 0; r < rows; ++r) {
     const std::uint16_t* source = x + r * cols;
     float amax = 1e-10f;
+    bool has_non_finite = false;
     for (std::uint64_t g = 0; g < cols; g += 256) {
       float* v = row.data() + g;
       for (std::uint64_t i = 0; i < 256; ++i) v[i] = bf16_to_f32(source[g + i]);
       rotate_group_256(v);
       for (std::uint64_t i = 0; i < 256; ++i) {
         v[i] = bf16_to_f32(f32_to_bf16(v[i]));
-        amax = std::max(amax, std::fabs(v[i]));
+        if (!std::isfinite(v[i])) {
+          has_non_finite = true;
+        } else {
+          amax = std::max(amax, std::fabs(v[i]));
+        }
       }
+    }
+    std::int8_t* target = q + r * cols;
+    if (has_non_finite) {
+      scale[r] = std::numeric_limits<float>::quiet_NaN();
+      std::fill_n(target, static_cast<std::size_t>(cols), static_cast<std::int8_t>(0));
+      continue;
     }
     scale[r] = amax * (1.0f / 127.0f);
     const float inverse = 127.0f * (1.0f / amax);
-    std::int8_t* target = q + r * cols;
     for (std::uint64_t c = 0; c < cols; ++c) {
       const float rounded = std::nearbyint(row[static_cast<std::size_t>(c)] * inverse);
       target[c] = static_cast<std::int8_t>(std::min(std::max(rounded, -128.0f), 127.0f));

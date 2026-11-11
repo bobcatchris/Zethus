@@ -529,3 +529,107 @@ ZT_TEST(hip_w8a8, what_the_two_operations_cost_at_the_packed_length_of_the_basel
   }
   std::printf("    DEQUANT_ACC per FastH3 step (qkv x3, gate, fc1 x2, out, fc2 per block over 50 blocks)  %.3f s\n", dequant_step);
 }
+
+ZT_TEST(hip_w8a8, r_nf_nan_and_infinity_device_conformance) {
+  if (!zt::gpu_lease_held()) ZT_SKIP("no GPU lease is held (ZETHUS_GPU_LEASE_HELD != 1)");
+
+  // Row 1a: 2 rows x 256 cols; Row 0 has x[5] = NaN, Row 1 clean.
+  {
+    std::vector<std::uint16_t> x(2 * 256, 0x3F80);
+    x[5] = 0x7FC0;
+    const Quantized got = device_rotate(x, 2, 256);
+    ZT_CHECK(std::isnan(got.scale[0]));
+    for (int c = 0; c < 256; ++c) ZT_CHECK_EQ(static_cast<int>(got.q[c]), 0);
+    ZT_CHECK(!std::isnan(got.scale[1]));
+    const Quantized solo = host_rotate(std::vector<std::uint16_t>(x.begin() + 256, x.end()), 1, 256);
+    ZT_CHECK_EQ(bits_of(got.scale[1]), bits_of(solo.scale[0]));
+    ZT_CHECK_EQ(std::memcmp(got.q.data() + 256, solo.q.data(), 256), 0);
+  }
+
+  // Row 1b: 1 row x 512 cols; NaN in group 0 only (x[5] = NaN), group 1 clean.
+  {
+    std::vector<std::uint16_t> x(512, 0x3F80);
+    x[5] = 0x7FC0;
+    const Quantized got = device_rotate(x, 1, 512);
+    ZT_CHECK(std::isnan(got.scale[0]));
+    for (int c = 0; c < 512; ++c) ZT_CHECK_EQ(static_cast<int>(got.q[c]), 0);
+  }
+
+  // Row 2a: 2 rows x 256 cols; Row 0 clean, Row 1 has +inf.
+  {
+    std::vector<std::uint16_t> x(2 * 256, 0x3F80);
+    x[256 + 9] = 0x7F80;
+    const Quantized got = device_rotate(x, 2, 256);
+    ZT_CHECK(!std::isnan(got.scale[0]));
+    ZT_CHECK(std::isnan(got.scale[1]));
+    for (int c = 0; c < 256; ++c) ZT_CHECK_EQ(static_cast<int>(got.q[256 + c]), 0);
+  }
+
+  // Row 2b: 1 row x 256 cols; +inf and -inf in one group.
+  {
+    std::vector<std::uint16_t> x(256, 0x3F80);
+    x[5] = 0x7F80;
+    x[9] = 0xFF80;
+    const Quantized got = device_rotate(x, 1, 256);
+    ZT_CHECK(std::isnan(got.scale[0]));
+    for (int c = 0; c < 256; ++c) ZT_CHECK_EQ(static_cast<int>(got.q[c]), 0);
+  }
+
+  // Row 2c: 1 row x 512 cols; group 0 clean, +inf in group 1 only.
+  {
+    std::vector<std::uint16_t> x(512, 0x3F80);
+    x[300] = 0x7F80;
+    const Quantized got = device_rotate(x, 1, 512);
+    ZT_CHECK(std::isnan(got.scale[0]));
+    for (int c = 0; c < 512; ++c) ZT_CHECK_EQ(static_cast<int>(got.q[c]), 0);
+  }
+
+  // Row 3: Control with 5 rows: [clean A, NaN row, clean B, +inf row, clean C].
+  {
+    Xorshift rng(42);
+    std::vector<std::uint16_t> x(5 * 256);
+    for (std::uint16_t& v : x) v = f32_to_bf16(rng.normal());
+    x[1 * 256 + 17] = 0x7FC0;
+    x[3 * 256 + 42] = 0x7F80;
+    const Quantized got = device_rotate(x, 5, 256);
+    ZT_CHECK(std::isnan(got.scale[1]));
+    ZT_CHECK(std::isnan(got.scale[3]));
+    for (int c = 0; c < 256; ++c) {
+      ZT_CHECK_EQ(static_cast<int>(got.q[1 * 256 + c]), 0);
+      ZT_CHECK_EQ(static_cast<int>(got.q[3 * 256 + c]), 0);
+    }
+    for (int r : {0, 2, 4}) {
+      const Quantized solo = host_rotate(std::vector<std::uint16_t>(x.begin() + r * 256, x.begin() + (r + 1) * 256), 1, 256);
+      ZT_CHECK_EQ(bits_of(got.scale[r]), bits_of(solo.scale[0]));
+      ZT_CHECK_EQ(std::memcmp(got.q.data() + r * 256, solo.q.data(), 256), 0);
+    }
+  }
+
+  // Row 5: Finite-x overflow row: |x| = 1.495e36 with sign0 pattern (intermediate sums overflow 3.4e38).
+  {
+    std::vector<std::uint16_t> x(256);
+    for (int i = 0; i < 256; ++i) {
+      constexpr int c[4] = {1, 1, 1, -1};
+      int s = 1;
+      for (int k = 0; k < 4; ++k) s *= c[(i >> (2 * k)) & 3];
+      x[i] = f32_to_bf16(1.495e36f * static_cast<float>(s));
+    }
+    const Quantized got = device_rotate(x, 1, 256);
+    ZT_CHECK(std::isnan(got.scale[0]));
+    for (int c = 0; c < 256; ++c) ZT_CHECK_EQ(static_cast<int>(got.q[c]), 0);
+  }
+
+  // Row 6: Wide kernel test (> 8192 columns, e.g. 10240 cols) to exercise zethus_rotate_quant_int8_bf16_f32_wide.
+  {
+    const std::int64_t cols = 10240;
+    std::vector<std::uint16_t> x(2 * cols, 0x3F80);
+    x[2 * 256 + 10] = 0x7FC0;
+    const Quantized got = device_rotate(x, 2, cols);
+    ZT_CHECK(std::isnan(got.scale[0]));
+    for (std::int64_t c = 0; c < cols; ++c) ZT_CHECK_EQ(static_cast<int>(got.q[c]), 0);
+    ZT_CHECK(!std::isnan(got.scale[1]));
+    const Quantized solo = host_rotate(std::vector<std::uint16_t>(x.begin() + cols, x.end()), 1, cols);
+    ZT_CHECK_EQ(bits_of(got.scale[1]), bits_of(solo.scale[0]));
+    ZT_CHECK_EQ(std::memcmp(got.q.data() + cols, solo.q.data(), static_cast<std::size_t>(cols)), 0);
+  }
+}

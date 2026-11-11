@@ -124,6 +124,19 @@ __device__ __forceinline__ float block_max(float value, float* lds) {
   return peak;
 }
 
+__device__ __forceinline__ bool block_any(bool value, float* lds) {
+  uint32_t* flags = reinterpret_cast<uint32_t*>(lds);
+  flags[threadIdx.x] = value ? 1u : 0u;
+  __syncthreads();
+  for (uint32_t half = kThreads / 2; half > 0; half >>= 1) {
+    if (threadIdx.x < half) flags[threadIdx.x] |= flags[threadIdx.x + half];
+    __syncthreads();
+  }
+  const bool any = flags[0] != 0u;
+  __syncthreads();
+  return any;
+}
+
 // -------------------------------------------------------------------------------------------------- operations
 
 // y = ((rms ? x / sqrt(mean(x^2) + eps) : x) * weight) * (scale or 1 + scale) + shift, per row of `cols`.
@@ -743,6 +756,7 @@ __device__ __forceinline__ void rotate_quant_int8(const void* x, void* q, void* 
     const uint16_t* in = source + static_cast<uint64_t>(row) * cols;
     const bool vector_loads = (reinterpret_cast<uintptr_t>(in) & 15u) == 0u;
     float peak = 0.0f;
+    uint32_t non_finite = 0u;
     for (uint32_t g0 = 0; g0 < groups; g0 += 16) {
       const uint32_t g = g0 + slot;
       const bool active = g < groups;  // the barriers below are reached by every thread; only the work is skipped
@@ -783,29 +797,46 @@ __device__ __forceinline__ void rotate_quant_int8(const void* x, void* q, void* 
         for (int k = 0; k < 16; ++k) {
           const uint16_t bits = round_bf16(v[k] * 0.0625f);  // the exact 1/16, then the one rounding to bf16
           row_lds[g * 256u + 16u * static_cast<uint32_t>(k) + t] = bits;
-          peak = fmaxf(peak, fabsf(__uint_as_float(static_cast<uint32_t>(bits) << 16)));
+          if ((bits & 0x7f80u) == 0x7f80u) {
+            non_finite = 1u;
+          } else {
+            peak = fmaxf(peak, fabsf(__uint_as_float(static_cast<uint32_t>(bits) << 16)));
+          }
         }
       }
       __syncthreads();  // the exchange is written again by the next sixteen groups
     }
-    const float amax = fmaxf(block_max(peak, lds), 1e-10f);  // the barrier inside makes every rotated value visible
-    if (threadIdx.x == 0) scales[row] = amax * (1.0f / 127.0f);
-    // 127 * (1 / amax), the correctly rounded division the host reference uses (zethus/abi/backend.h): the device multiplies by this, it does
-    // not divide each value.
-    const float inverse = 127.0f * (1.0f / amax);
+    const bool row_non_finite = block_any(non_finite != 0u, lds);
     int8_t* out = target + static_cast<uint64_t>(row) * cols;
     const bool word_stores = (reinterpret_cast<uintptr_t>(out) & 3u) == 0u;
-    for (uint32_t c = threadIdx.x * 4u; c < cols; c += kThreads * 4u) {
-      int values[4];
+    if (row_non_finite) {
+      if (threadIdx.x == 0) scales[row] = __uint_as_float(0x7fc00000u);
+      for (uint32_t c = threadIdx.x * 4u; c < cols; c += kThreads * 4u) {
+        if (word_stores) {
+          *reinterpret_cast<uint32_t*>(out + c) = 0u;
+        } else {
 #pragma unroll
-      for (int i = 0; i < 4; ++i) values[i] = quantize_value(__uint_as_float(static_cast<uint32_t>(row_lds[c + static_cast<uint32_t>(i)]) << 16), inverse);
-      if (word_stores) {
-        const uint32_t word = static_cast<uint32_t>(values[0] & 0xff) | (static_cast<uint32_t>(values[1] & 0xff) << 8) |
-                              (static_cast<uint32_t>(values[2] & 0xff) << 16) | (static_cast<uint32_t>(values[3] & 0xff) << 24);
-        *reinterpret_cast<uint32_t*>(out + c) = word;
-      } else {
+          for (int i = 0; i < 4; ++i) out[c + static_cast<uint32_t>(i)] = 0;
+        }
+      }
+    } else {
+      const float amax = fmaxf(block_max(peak, lds), 1e-10f);  // the barrier inside makes every rotated value visible
+      if (threadIdx.x == 0) scales[row] = amax * (1.0f / 127.0f);
+      // 127 * (1 / amax), the correctly rounded division the host reference uses (zethus/abi/backend.h): the device multiplies by this, it does
+      // not divide each value.
+      const float inverse = 127.0f * (1.0f / amax);
+      for (uint32_t c = threadIdx.x * 4u; c < cols; c += kThreads * 4u) {
+        int values[4];
 #pragma unroll
-        for (int i = 0; i < 4; ++i) out[c + static_cast<uint32_t>(i)] = static_cast<int8_t>(values[i]);
+        for (int i = 0; i < 4; ++i) values[i] = quantize_value(__uint_as_float(static_cast<uint32_t>(row_lds[c + static_cast<uint32_t>(i)]) << 16), inverse);
+        if (word_stores) {
+          const uint32_t word = static_cast<uint32_t>(values[0] & 0xff) | (static_cast<uint32_t>(values[1] & 0xff) << 8) |
+                                (static_cast<uint32_t>(values[2] & 0xff) << 16) | (static_cast<uint32_t>(values[3] & 0xff) << 24);
+          *reinterpret_cast<uint32_t*>(out + c) = word;
+        } else {
+#pragma unroll
+          for (int i = 0; i < 4; ++i) out[c + static_cast<uint32_t>(i)] = static_cast<int8_t>(values[i]);
+        }
       }
     }
     __syncthreads();  // the next row rewrites the row in LDS
