@@ -1316,4 +1316,47 @@ ZT_TEST(h3_pipeline, the_sparse_module_is_released_when_a_step_fails_or_the_job_
   }
 }
 
+// The per-step guard (h3_pipeline.cpp, after transformer.forward): a model that returns a value that is not finite (NaN or an infinity, in the video or the audio
+// velocity) ends the run at that step as Errc::Internal naming the step and the count, before the Euler update, writes no latent and leaves the runner usable.
+// The synthetic model's head bias is the poison: a NaN in final_layer.video_out's bias is one NaN per video token row, an infinity in final_layer.audio_out's bias is
+// one per audio row; the host forward carries them to the output unchanged.
+ZT_TEST(h3_pipeline, a_model_that_returns_a_value_that_is_not_finite_ends_the_run_at_that_step_with_no_latent) {
+  Rig rig;
+  const Scene scene = make_scene(rig.model.dims, 97);
+  const std::filesystem::path dir = fresh_dir("non_finite");
+  const StagedFiles files = stage_scene(dir / "staged", scene);
+  H3PipelineRunner runner = rig.runner();
+
+  LinearWeights& video_head = rig.model.layers.at("final_layer.video_out");
+  LinearWeights& audio_head = rig.model.layers.at("final_layer.audio_out");
+  ZT_REQUIRE(!video_head.bias.empty() && !audio_head.bias.empty());
+  const std::vector<float> video_bias = video_head.bias;
+  const std::vector<float> audio_bias = audio_head.bias;
+
+  // one poisoned value per token row: a video token is a 2 x 2 patch of the latent (24 x 4 = 96 values wide), an audio token one of kAudioChannels per latent
+  const std::size_t video_rows = static_cast<std::size_t>(scene.frames) * (scene.height / 2) * (scene.width / 2);
+  const std::size_t audio_rows = static_cast<std::size_t>(kAudioChannels) * scene.audio_latents;
+  const auto poisoned_run = [&](const char* label, const std::filesystem::path& out, std::size_t count) {
+    const Result<PipelineResult> got = runner.run(pipeline_job(files, 4, out), {});
+    ZT_CHECK_ERR_MSG(got, Errc::Internal, "step 1 of 4: the model returned " + std::to_string(count) + " value(s) that are not finite");
+    std::printf("  %s: %s\n", label, zt::error_text(got).c_str());
+    ZT_CHECK(!std::filesystem::exists(out / "video_latent.safetensors"));
+    ZT_CHECK(!std::filesystem::exists(out / "audio_latent.safetensors"));
+    ZT_CHECK(names_in(out).empty());  // not even a .part
+  };
+
+  video_head.bias[0] = std::numeric_limits<float>::quiet_NaN();
+  poisoned_run("a NaN in the video head", dir / "out_nan", video_rows);
+  video_head.bias = video_bias;
+
+  audio_head.bias[0] = std::numeric_limits<float>::infinity();
+  poisoned_run("an infinity in the audio head", dir / "out_inf", audio_rows);
+  audio_head.bias = audio_bias;
+
+  // the same runner, the bias back: the run goes through and writes both latents
+  Result<PipelineResult> after = runner.run(pipeline_job(files, 4, dir / "after"), {});
+  ZT_REQUIRE_OK(after);
+  ZT_CHECK(std::filesystem::exists(dir / "after" / "video_latent.safetensors"));
+  ZT_CHECK(std::filesystem::exists(dir / "after" / "audio_latent.safetensors"));
+}
 }  // namespace
