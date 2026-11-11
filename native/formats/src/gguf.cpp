@@ -548,6 +548,7 @@ Result<GgufFile> GgufFile::open(const std::filesystem::path& path, const GgufLim
 }
 
 Result<std::span<const std::byte>> GgufFile::tensor_bytes(const GgufTensorInfo& tensor) const {
+  if (!file_) return make_error(Errc::Internal, "the checkpoint mapping is closed; no tensor is read from it");
   const GgufTensorInfo* indexed = index_.find(tensor.name);
   if (indexed == nullptr || indexed->file_offset != tensor.file_offset || indexed->nbytes != tensor.nbytes) {
     return make_error(Errc::InvalidArgument, strf("tensor '%s' is not a tensor of %s", shown(tensor.name).c_str(),

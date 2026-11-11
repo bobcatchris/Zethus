@@ -151,7 +151,14 @@ class GgufFile {
  public:
   static Result<GgufFile> open(const std::filesystem::path& path, const GgufLimits& limits = {});
 
-  const std::filesystem::path& path() const noexcept { return file_->path(); }
+  // Z-819 O1 (Ruling 921): the mapping is given back before the object dies, as SafetensorsFile::close.
+  void close() noexcept { file_.reset(); }
+  bool closed() const noexcept { return file_ == nullptr; }
+
+  const std::filesystem::path& path() const noexcept {
+    static const std::filesystem::path empty;
+    return file_ ? file_->path() : empty;
+  }
   const GgufIndex& index() const noexcept { return index_; }
   std::shared_ptr<const MappedFile> mapping() const noexcept { return file_; }
 

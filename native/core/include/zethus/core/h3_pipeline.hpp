@@ -349,6 +349,10 @@ class H3PipelineRunner {
   H3PipelineRunner(host::Context& context, const TransformerDims& dims, TransformerWeights* weights, std::unique_ptr<Owned> owned,
                    SparseAttentionFactory sparse, BlockOptions block);
 
+  // Z-819 O1: the checkpoint each run's mapping comes from; the mapping itself is released at every run's denoise -> export
+  // boundary and re-opened here from this path at the next run (the runner is reusable; the mapping is per-run).
+  std::optional<std::filesystem::path> transformer_path_;
+
   host::Context* context_;
   TransformerDims dims_;
   TransformerWeights* weights_;

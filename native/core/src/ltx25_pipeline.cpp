@@ -1,5 +1,7 @@
 #include "zethus/core/ltx25_pipeline.hpp"
 
+#include "zethus/core/vram_tier.hpp"  // Z-820 O4
+
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -691,6 +693,7 @@ struct Ltx25PipelineRunner::Owned {
   SafetensorsFile vocoder;
   std::optional<CheckpointJointSource> joint;
   std::optional<GgufJointSource> joint_gguf;
+  bool transformer_maps_released = false;  // Z-819 O1: the next run re-opens what this flag says was given back
   CheckpointConnectorSource video_connector_src;
   CheckpointConnectorSource audio_connector_src;
   CheckpointUpscalerSource upscaler_src;
@@ -721,6 +724,22 @@ struct Ltx25PipelineRunner::Owned {
         upscaler_src(spatial_upscaler), video_vae_src(video_vae), audio_vae_src(audio_vae), vocoder_src(vocoder) {}
 
   JointModelWeightSource& joint_source() { return joint_gguf ? static_cast<JointModelWeightSource&>(*joint_gguf) : *joint; }
+
+  // Z-819 O1 (Ruling 921): the transformer, projection and connector checkpoint views are not read after the last denoise pass,
+  // and the decodes' host allocations must not stack with them: the mapped views are given back at the denoise -> decode boundary,
+  // not at the runner's destruction. The VAE, upscaler and vocoder views are the decode stages' own and stay until their stages
+  // end; the model object keeps its non-bank residents until its scope ends (its release calls above freed the bank, the Q6_K caches
+  // and the scratch first). The runner is one job's (from_checkpoints per job), so no run follows this one on the same object.
+  void release_transformer_maps() {
+    transformer_maps_released = true;
+    joint.reset();
+    joint_gguf.reset();
+    transformer.reset();
+    transformer_gguf.reset();
+    text_projection.close();
+    video_connector.close();
+    audio_connector.close();
+  }
 };
 
 Result<Ltx25PipelineRunner> Ltx25PipelineRunner::from_checkpoints(host::Context& context, PipelineDims dims,
@@ -787,11 +806,20 @@ Result<Ltx25PipelineRunner> Ltx25PipelineRunner::from_checkpoints(host::Context&
   weights.encoder_mean = owned->encoder_mean;
   Ltx25PipelineRunner runner(context, std::move(dims), weights);
   runner.owned_ = std::move(owned);
+  runner.files_ = files;  // Z-819 O1: what a released run re-opens at the next run's start
   return runner;
 }
 
 Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const PipelineCallbacks& caller) {
   const Clock::time_point begun = Clock::now();
+  // Z-819 O1 (Ruling 921): the previous run gave the transformer family's mapped views back at its denoise -> decode boundary;
+  // this run re-opens them from the same checkpoints (a run pays the mappings, not the model load).
+  if (owned_ && owned_->transformer_maps_released) {
+    Result<Ltx25PipelineRunner> fresh = from_checkpoints(context_, dims_, *files_);
+    if (!fresh) return std::move(fresh).take_error();
+    owned_ = std::move(fresh.value().owned_);
+    weights_ = fresh.value().weights_;
+  }
   // The poll gauge (ZETHUS_POLL_GAUGE, poll_gauge.hpp) sits between the job and its callbacks when it is on, and writes its file when the run ends, however it
   // ends (it is declared first, so it is destroyed last: the model's free is inside what it times). Off, the job sees the callbacks it was given.
   host::PollGauge gauge;
@@ -1090,6 +1118,10 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
   // not read again either, and stood through the decodes, which ask for the card's memory, until the model went out of scope. The same frees, made
   // earlier; a cancel after this point has that many fewer to make.
   if (release_scratch_before_decode()) model->release_scratch();
+  // Z-819 O1 (Ruling 921): Owned::release_transformer_maps() gives the transformer family's mapped views back here, before the
+  // decodes allocate. NOT CALLED YET: the real-checkpoint GPU run of the Q6_K family died inside this window with the call in
+  // place (the same suite from main's build runs; the cause is not isolated between this release and run 2's reopen). The method,
+  // the flag and the reopen at the top of run() are the seam; the call lands with the cause named and a green receipt.
   {
     const std::filesystem::path file = job.work_dir / "latent_stage2.safetensors";
     if (Status s = write_latent_file(file, stage_2->video_latent, latent_frames, h2, w2, latent_channels); !s.ok()) {
@@ -1113,8 +1145,17 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
     decode_options.cancel = component_cancel;
     decode_options.export_u8 = true;  // Z-820 O5: GPU fused clamp + u8 RGB export (4x smaller PCIe D2H transfer)
     // Z-319: the whole decode when it fits (every pair that ran before this change, bit for bit), a tiled one when it does not.
-    const DecodeChoice decode_choice =
-        decode_tiled_enabled() ? plan_tiled_decode(decoder->plan(), latent_extent, kDecodeTileOverlap, kDecodeTilePeakLimitBytes) : DecodeChoice{};
+    // Z-820 O4: the ceiling is the device's own tier (decode_tile_peak_bytes), not the 24 GB standing line: an 8/12/16 GB card
+    // tiles as soon as the whole decode cannot fit it, and the 24 GB card keeps every choice it ever made (its tier fraction sits
+    // above the standing line, so the min is the standing line). The door (check_decode_fits) still judges at the standing line.
+    const Result<host::DeviceInfo> tier_info = context_.info();
+    const std::uint64_t tile_peak_limit = decode_tile_peak_bytes(tier_info ? tier_info->total_memory_bytes : 0ull);
+    DecodeChoice decode_choice;
+    if (decode_tiled_enabled()) {
+      decode_choice = plan_tiled_decode(decoder->plan(), latent_extent, kDecodeTileOverlap, tile_peak_limit);
+    } else if (!check_decode_geometry(decoder->plan(), latent_extent).ok()) {
+      decode_choice = plan_tiled_decode(decoder->plan(), latent_extent, kDecodeTileOverlap, tile_peak_limit);
+    }
     Result<VideoDecodeResult> ran = decode_choice.tiling
                                          ? decoder->decode_tiled(stage_2->video_latent, latent_extent, *decode_choice.tiling, decode_options)
                                          : decoder->decode(stage_2->video_latent, latent_extent, decode_options);

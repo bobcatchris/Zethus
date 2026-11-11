@@ -763,8 +763,13 @@ void JobEngine::cancel(std::uint64_t requester, const std::string& job_id, const
 }
 
 Result<SettingsRequest> JobEngine::queue_settings(const SettingsRequest& request) {
-  if (request.memory_profile != 0 && request.memory_profile != 4) {
-    return make_error(Errc::Unsupported, strf("memory_profile %u is not supported: this core runs memory Profile 4 only", request.memory_profile));
+  // Z-820 O4: the profile ids the engine runs, not a Profile-4-only lock: 0 is the request's auto (the engine's own default per
+  // kind), 1 is the image profile, 2 and 4 are the video profiles (the standing set). The pipelines clamp their ceilings to the
+  // device's own tier (vram_tier.hpp decode_tile_peak_bytes), so a lower-tier card's request is admitted and tiled, not refused here.
+  if (request.memory_profile > 4) {
+    return make_error(
+        Errc::Unsupported,
+        strf("memory_profile %u is not a profile this core runs (0 auto, 1 image, 2 and 4 video)", request.memory_profile));
   }
   if (!request.attention.empty()) {
     return make_error(Errc::Unsupported, "attention backend selection is not implemented by this core (asked for '" + request.attention + "')");

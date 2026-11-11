@@ -636,7 +636,9 @@ Result<H3PipelineRunner> H3PipelineRunner::from_checkpoint(host::Context& contex
   if (!opened) return with_context(std::move(opened).take_error(), strf("transformer checkpoint '%s'", transformer.string().c_str()));
   auto owned = std::make_unique<Owned>(std::move(opened).value());
   TransformerWeights* weights = &owned->weights;
-  return H3PipelineRunner(context, dims, weights, std::move(owned), std::move(sparse), std::move(block));
+  H3PipelineRunner runner(context, dims, weights, std::move(owned), std::move(sparse), std::move(block));
+  runner.transformer_path_ = transformer;  // Z-819 O1: the next run re-opens the mapping from here
+  return runner;
 }
 
 bool H3PipelineRunner::has_sparse_attention() const noexcept { return static_cast<bool>(sparse_); }
@@ -665,6 +667,16 @@ Result<PipelineResult> H3PipelineRunner::run(const PipelineJob& job, const Pipel
       if (callbacks.vram) callbacks.vram(mb);
     }
   };
+
+  // Z-819 O1 (Ruling 921): the previous run dropped the transformer's mapped view at its denoise -> export boundary; this run
+  // re-opens it from the same checkpoint (a run pays the mapping, not the model load, and the staged text cache holds the text side).
+  if (!owned_ && transformer_path_ && !transformer_path_->empty()) {
+    Result<SafetensorsFile> reopened = SafetensorsFile::open(*transformer_path_);
+    if (!reopened)
+      return with_context(std::move(reopened).take_error(), strf("transformer checkpoint '%s'", transformer_path_->string().c_str()));
+    owned_ = std::make_unique<Owned>(std::move(reopened).value());
+    weights_ = &owned_->weights;
+  }
 
   // ---- the job against this runner, before anything is read or created
   if (weights_ == nullptr) return make_error(Errc::Internal, "the pipeline runner has no weight source");
@@ -970,6 +982,16 @@ Result<PipelineResult> H3PipelineRunner::run(const PipelineJob& job, const Pipel
   result.timings.denoise_ms = ms_between(denoise_begun, Clock::now());
   if (sparse) result.attention_report = sparse->report();
   if (is_cancelled("pipeline: after the denoise")) return cancel_error();
+
+  // Z-819 O1 (Ruling 921): the transformer checkpoint's mapped view is not read past the denoise, so the Owned (file and weights)
+  // is dropped here, before the export, instead of at the runner's destruction: the decode stages' host allocations never stack with
+  // the mapping. The runner is one job's (from_checkpoint per job), so no run follows this one on the same object; a cancel above
+  // has already returned with the mapping held and the destructor frees it. A runner over weights the caller owns (the synthetic
+  // models, a checkpoint the caller opened) has nothing mapped here and keeps its weight source.
+  if (owned_) {
+    owned_.reset();
+    weights_ = nullptr;  // re-opened from transformer_path_ at the next run
+  }
 
   // ---- export: the two latents, where the gateway's post-stage reads them
   phase("export");

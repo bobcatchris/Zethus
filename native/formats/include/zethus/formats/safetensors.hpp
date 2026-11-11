@@ -102,7 +102,15 @@ class SafetensorsFile {
  public:
   static Result<SafetensorsFile> open(const std::filesystem::path& path, const SafetensorsLimits& limits = {});
 
-  const std::filesystem::path& path() const noexcept { return file_->path(); }
+  // Z-819 O1 (Ruling 921): the mapping is given back before the object dies, so a stage's checkpoint view stops being resident the
+  // moment its stage ends instead of at the runner's destruction. Idempotent; every later tensor_bytes names the closed state.
+  void close() noexcept { file_.reset(); }
+  bool closed() const noexcept { return file_ == nullptr; }
+
+  const std::filesystem::path& path() const noexcept {
+    static const std::filesystem::path empty;
+    return file_ ? file_->path() : empty;
+  }
   const SafetensorsIndex& index() const noexcept { return index_; }
   std::shared_ptr<const MappedFile> mapping() const noexcept { return file_; }
 

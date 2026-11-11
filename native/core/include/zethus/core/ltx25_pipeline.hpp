@@ -302,6 +302,18 @@ std::chrono::milliseconds mux_time_limit(std::uint64_t raw_stream_bytes);
 Status run_mux_program(const std::string& program, const std::vector<std::string>& args, const std::function<bool()>* cancel = nullptr,
                        std::chrono::milliseconds limit = std::chrono::milliseconds{0});
 
+// The family's checkpoint files, one per component, resolved from the manifest by the caller.
+struct PipelineFiles {
+  std::filesystem::path transformer;
+  std::filesystem::path text_projection;
+  std::filesystem::path video_connector;
+  std::filesystem::path audio_connector;
+  std::filesystem::path spatial_upscaler;
+  std::filesystem::path video_vae;
+  std::filesystem::path audio_vae;
+  std::filesystem::path vocoder;
+};
+
 class Ltx25PipelineRunner {
  public:
   // From weight sources (a test's, or the checkpoint factory's below). `context` and `weights`
@@ -331,18 +343,9 @@ class Ltx25PipelineRunner {
   PipelineDims dims_;
   PipelineWeights weights_;
   std::unique_ptr<Owned> owned_;  // the checkpoint files and sources, when from_checkpoints made them
+  std::optional<PipelineFiles> files_;  // Z-819 O1: the checkpoints a released run re-opens at the next run's start
 };
 
-// The family's checkpoint files, one per component, resolved from the manifest by the caller.
-struct PipelineFiles {
-  std::filesystem::path transformer;
-  std::filesystem::path text_projection;
-  std::filesystem::path video_connector;
-  std::filesystem::path audio_connector;
-  std::filesystem::path spatial_upscaler;
-  std::filesystem::path video_vae;
-  std::filesystem::path audio_vae;
-  std::filesystem::path vocoder;
-};
+
 
 }  // namespace zethus::ltx25

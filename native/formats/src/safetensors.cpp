@@ -272,6 +272,7 @@ Result<SafetensorsFile> SafetensorsFile::open(const std::filesystem::path& path,
 }
 
 Result<std::span<const std::byte>> SafetensorsFile::tensor_bytes(const TensorInfo& tensor) const {
+  if (!file_) return make_error(Errc::Internal, "the checkpoint mapping is closed; no tensor is read from it");
   const TensorInfo* indexed = index_.find(tensor.name);
   if (indexed == nullptr || indexed->file_offset != tensor.file_offset || indexed->nbytes != tensor.nbytes) {
     return make_error(Errc::InvalidArgument, strf("tensor '%s' is not a tensor of %s", shown(tensor.name).c_str(),

@@ -1703,12 +1703,13 @@ ZT_TEST(ipc_engine, destroying_the_engine_cancels_its_job_and_returns) {
 
 // -------------------------------------------------------------------------------------------- settings
 
-ZT_TEST(ipc_engine, settings_are_checked_against_the_one_profile_this_core_runs) {
+ZT_TEST(ipc_engine, settings_take_the_profile_set_this_core_runs) {
   Fixture f(zt::rig::engine_config());
   ZT_CHECK_OK(f.engine.queue_settings(SettingsRequest{4, ""}));
+  ZT_CHECK_OK(f.engine.queue_settings(SettingsRequest{1, ""}));  // Z-820 O4: the image profile is a profile this core runs
+  ZT_CHECK_OK(f.engine.queue_settings(SettingsRequest{2, ""}));
   ZT_CHECK_OK(f.engine.queue_settings(SettingsRequest{0, ""}));  // nothing asked for
-  ZT_CHECK_ERR_MSG(f.engine.queue_settings(SettingsRequest{1, ""}), Errc::Unsupported, "Profile 4");
-  ZT_CHECK_ERR_MSG(f.engine.queue_settings(SettingsRequest{2, ""}), Errc::Unsupported, "Profile 4");
+  ZT_CHECK_ERR_MSG(f.engine.queue_settings(SettingsRequest{5, ""}), Errc::Unsupported, "not a profile this core runs");
   ZT_CHECK_ERR_MSG(f.engine.queue_settings(SettingsRequest{0, "sage"}), Errc::Unsupported, "attention");
 }
 
@@ -1745,7 +1746,7 @@ ZT_TEST(ipc_engine, a_queued_resident_budget_applies_to_the_next_job_only_and_is
   ZT_CHECK_EQ(both->memory_profile, 4u);
   ZT_CHECK_EQ(both->resident_budget_mb, 10500u);
   // a request this core refuses leaves what was queued as it was
-  ZT_CHECK_ERR_MSG(f.engine.queue_settings(SettingsRequest{1, "", 2048}), Errc::Unsupported, "Profile 4");
+  ZT_CHECK_ERR_MSG(f.engine.queue_settings(SettingsRequest{5, "", 2048}), Errc::Unsupported, "not a profile this core runs");
   (void)run_to_release(f, "job-1", zt::rig::generate_spec("mock", 1, 1));
   (void)run_to_release(f, "job-2", zt::rig::generate_spec("mock", 1, 1));
 

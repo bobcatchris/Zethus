@@ -154,6 +154,11 @@ zethus_add_test(ltx25_pipeline_plan_test
     SOURCES core/ltx25_pipeline_plan_test.cpp
     LIBS zethus_ltx25 zethus_models)
 
+# The Z-820 O4 tier ceiling: pure arithmetic, judged on the CPU (the pipeline applies it where the device is queried).
+zethus_add_test(vram_tier_test
+    SOURCES core/vram_tier_test.cpp
+    LIBS zethus_ltx25)
+
 # The pipeline runner (Z-111) on the mock plugin with synthetic weights: the staged-text contract,
 # the position formulas, the noise source, and one whole tiny run (text head, both sampler stages,
 # the upsample between them, both decoders, the vocoder, the ffmpeg mux). No checkpoint.
