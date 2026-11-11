@@ -38,6 +38,11 @@ param(
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)          # this tree
+# Z-264: nothing from the parent environment may leak into the stack. A PYTHONPATH left by another project's
+# shell can put ITS site-packages ahead of the venv's, PYTHONHOME can move the stdlib, and a stale VIRTUAL_ENV
+# names an environment that is not the one running. Scrubbed before the interpreter is resolved, so the pick
+# and the process agree; tools/ops/probe_venv_isolation.py pins these four names.
+foreach ($v in "PYTHONPATH","PYTHONHOME","VIRTUAL_ENV","PYTHONSTARTUP") { Remove-Item "Env:$v" -ErrorAction SilentlyContinue }
 # Interpreter chain, exactly as documented in backend\requirements.txt and the header above:
 #   1. ZETHUS_PYTHON                     an interpreter you name (your ROCm build)
 #   2. backend\.venv\Scripts\python.exe  the repo-local venv, the fresh-clone default

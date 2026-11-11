@@ -5,6 +5,15 @@ REM every dependency of requirements.txt are installed there.
 setlocal enabledelayedexpansion
 cd /d "%~dp0"
 
+REM Z-264: nothing from the parent environment may leak into the stack. A PYTHONPATH left by another
+REM project's shell can put ITS site-packages ahead of this venv's, PYTHONHOME can move the stdlib, and a
+REM stale VIRTUAL_ENV names an environment that is not the one running. Scrubbed before the venv is used;
+REM tools/ops/probe_venv_isolation.py pins these four names.
+set "PYTHONPATH="
+set "PYTHONHOME="
+set "VIRTUAL_ENV="
+set "PYTHONSTARTUP="
+
 set "ENV_PATH=%~dp0..\.venv"
 if not exist "%ENV_PATH%\Scripts\python.exe" set "ENV_PATH=%~dp0.venv"
 set "ZETHUS_PYTHON=%ENV_PATH%\Scripts\python.exe"

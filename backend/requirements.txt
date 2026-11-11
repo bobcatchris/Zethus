@@ -12,6 +12,14 @@
 #
 # The repository ships no interpreter and no machine path: a clean clone creates its own venv.
 #
+# Z-264: the stack runs on this venv and nothing else. ZETHUS_PYTHON names the repo's own interpreter (or, as a
+# bridge, a ROCm build you already have); backend\.venv is the target, not a fallback. Both launchers clear
+# PYTHONPATH, PYTHONHOME, VIRTUAL_ENV and PYTHONSTARTUP before resolving it, so a parent shell cannot put another
+# environment's packages ahead of the venv's, relocate the stdlib, or claim an environment is active.
+# tools/ops/probe_venv_isolation.py measures that (resolve order, the venv's sys.prefix and torch, the
+# PYTHONPATH leak reproduced and then removed); ci_check.py stage 10 runs it, so a launcher edit that loses the
+# scrub is red.
+#
 #   python -m venv backend\.venv
 #   backend\.venv\Scripts\python -m pip install -r backend\requirements.txt
 #

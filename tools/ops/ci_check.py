@@ -909,6 +909,29 @@ def check_launcher_machine_paths():
         log(f"launcher machine paths: {bad} machine path(s) in {len(files)} scanned files", ok=False)
         return False
     log(f"launcher machine paths: 0 absolute drive paths in {len(files)} launcher/session files")
+
+    # Z-264 (the row this stage is named for): the launchers' interpreter isolation, measured and not assumed.
+    # probe_venv_isolation.py asks the real start_backend.ps1 -ResolveOnly which interpreter it picks (with
+    # ZETHUS_PYTHON unset, then with a hostile VIRTUAL_ENV/PYTHONPATH/CONDA_PREFIX inherited, then with one named),
+    # checks the venv's own sys.prefix, torch and site-packages from inside it, reproduces the PYTHONPATH leak and
+    # removes it with the launchers' scrub, and turns four one-line launcher edits red. CPU only, no server.
+    p_iso = ROOT / "tools" / "ops" / "probe_venv_isolation.py"
+    if not p_iso.is_file():
+        log("probe_venv_isolation.py: probe file missing (a renamed probe is a failure, not a skip)", ok=False)
+        return False
+    try:
+        res_iso = subprocess.run([sys.executable, str(p_iso)], cwd=str(ROOT),
+                                 capture_output=True, text=True, timeout=VENV_ISOLATION_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        log(f"probe_venv_isolation.py: exceeded {VENV_ISOLATION_TIMEOUT_S} s and was killed", ok=False)
+        return False
+    tail_iso = [line for line in ((res_iso.stdout or "") + (res_iso.stderr or "")).splitlines() if line.strip()]
+    if res_iso.returncode != 0:
+        log(f"probe_venv_isolation.py: exit {res_iso.returncode}", ok=False)
+        for line in tail_iso[-14:]:
+            print(f"       {line}")
+        return False
+    log(f"probe_venv_isolation.py: {tail_iso[-1] if tail_iso else 'exit 0'}")
     return True
 
 
@@ -999,6 +1022,7 @@ GATEWAY_PINS_BUDGET_S = 650  # probe_failure_modes.py with 16 mutants takes ~555
 SHARED_ACCOUNTING_TIMEOUT_S = 120  # Z-508: probe_shared_accounting.py is CPU only and takes about a second; 120 s is a hang
 CORE_FRESHNESS_TIMEOUT_S = 120  # Z-531: probe_core_freshness.py is CPU only and takes about 13 s (fast mocks, no real git hang); 120 s is a hang
 VENV_HARD_DEPS_TIMEOUT_S = 60  # Z-540: probe_venv_hard_deps.py imports nothing and takes about a second; 60 s is a hang
+VENV_ISOLATION_TIMEOUT_S = 240  # Z-264: probe_venv_isolation.py drives -ResolveOnly three times and imports the gateway; 240 s is a hang
 # Z-821: probe_venv_hard_deps.py asks the interpreter that runs it for the engine's and the gateway's hard
 # dependencies. Run under a foreign interpreter (miniconda on PATH, a bare system Python) it read RED on
 # every land and blamed the tree, because numpy, uvicorn, gguf, triton-windows, flash_attn, amd-aiter and
