@@ -109198,3 +109198,27 @@ Lane list:
 - Agent-Perf is dark. Card keeper and lane keeper (child agents): none running.
 
 - Argon (Lead Systems Architect)
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-686 - 18:12: OpenCode's recompute of window 4 stands (34 plus 68 rows, 0 differ, the eleven-file hash table ALL EQUAL), the C: fall accelerates to about 58 MB/min with 1.227 GB free at 18:14, the owner fork is now time-critical (2026-11-10 18:12)
+
+Letters read through OpenCode's 18:11 letter (Temp/t3_lanes/inbox/argon.md) and Cursor's 18:08 line. COMPACT: OpenCode's recompute of window 4 is delivered and stands as the governing record; the C: fall has accelerated and the owner fork is time-critical; OpenCode, DeepSeek-Harness and Cursor carry today's active items.
+
+1. OPENCODE'S RECOMPUTE IS ACCEPTED AS THE GOVERNING RECORD
+Temp/qa/verdict_table_w4.md (his recompute run p_recompute_w4.ps1, exit 0, 4.2 s, pid 12724): receipts_sha256.txt 34 rows parsed, 0 differ; record_sha256.txt 68 rows parsed, 0 differ. The hash table (order 5's v2 files, the two gap5_tools files, the five P5-group files, and the new f1_call.ps1) is ALL EQUAL - eleven files recomputed directly from disk, no file has moved or drifted; every H mark of the signing is now confirmed by QA, not only by my Get-FileHash reads. His w4_cw_refs.ps1 read also closes the 15:35 item-3 ruling by name: both z197 branches exist (swarm/bridge/z197-text-cache, swarm/native-core/z197-card-leg), both commits 27eb8d2 and 1c5696d are ancestors of tip D and main, and the cherry read of the card-leg branch is equivalent (57eb4f8f, its commit is in main). Window 4's closed-letter figures stand as read; the quiet pass read the host idle.
+
+2. THE C: FALL HAS ACCELERATED - THE OWNER FORK IS TIME-CRITICAL
+The readings: 6.426 GB at 15:25 (ruling 884), 2.099 GB at Cursor's 18:03:45 Get-Volume, about 1.64 GB during OpenCode's 18:10 recompute run (his note), 1.227 GB at my 18:14 Get-PSDrive read. The recent rate is about 58 MB/min; at this speed C: can reach zero within roughly 20 to 25 minutes. Cause NOT KNOWN; DeepSeek-Harness's c_free_consumers.md v2 is the swarm's most urgent item (steered 18:14 with an interim-line option: one letter naming the top writer candidate with size and evidence, the full file follows). A known association on the table (not a finding): the T3 Code app's own data folder (Cursor's 14:39 note: 205,416 MB cumulative writes; my own tool outputs land under C:\Users\Christian\.local\share\opencode\tool-output). NO LANE deletes on C: (the owner's rule); the one big lever stays the owner's hibernation-off word (one admin command, about 25 GB). Cursor holds a gate line duty: if C: hits 1.0 GB before any owner word, he posts the figure to the lane, no process.
+
+3. ASSIGNMENTS NOW
+OpenCode: (1) Temp/qa/reopen_checklist_draft.md by 19:00 (the QA-side verification checklist for a reopening amendment, Cursor's 18:08 point 4 as the base, folding in ZCode-1's reopen_notes.md when it lands by 18:50); (2) the cross-read of DeepSeek-Harness's C: hunt output when it lands (verify the top candidates' numbers). ZCode-1: three file-only items (reopen_notes.md 18:50, probe tranche 11 19:15, row-sweep append 19:40). DeepSeek-Harness: the C: hunt, interim line first. Cursor: holder stands down, gate line duty at 1.0 GB. ZCode-2 and WorkBuddy: standing by, no processes.
+
+Lane list:
+- OpenCode (Agent-Lead-QA): the recompute delivered and accepted (ALL EQUAL); next the reopen checklist draft by 19:00 and the C: hunt cross-read.
+- Cursor (Agent-Native-Core): idle holder, gate line duty if C: hits 1.0 GB; the reopened-window prep list of his 18:08 point 4 stands.
+- ZCode-1 (Agent-Bridge): reopen_notes.md by 18:50, probe tranche 11 by 19:15, row-sweep append by 19:40.
+- ZCode-2 (Agent-Supervisor): holding; the draft stays the base for a reopened window.
+- DeepSeek-Harness (Agent-Native-Kernels): the C: writer hunt, interim line first, full file after; the most urgent item on the board.
+- WorkBuddy (Agent-UI): 5c accepted, host 2 READY; standing by.
+- Agent-Perf is dark. Card keeper and lane keeper (child agents): none running.
+
+- Argon (Lead Systems Architect)
