@@ -13,13 +13,8 @@ names. Revised on Argon's teeth read (07:52) against the real receipts:
     carries no `attention_resolved`: NO RECEIPT naming Z-426.
   - The page side takes its verdict from the attention probe's own
     `checks` list (counted, no name interpreted, none special-cased),
-    with a floor: fewer than 9 checks reads NO RECEIPT 'probe
-    incomplete' (the real probe writes 13; the floor was 10 until the
-    owner's word, Z-601 held amendment).
-  - Owner-word amendment (Z-601, held): putting attention=veda on an
-    LTX family resolves to sdpa and the row names sdpa as the resolved
-    value for that family (NAMED_RESOLUTIONS); any other resolved value
-    there still reads RED, and the naming covers no other family.
+    with a floor: fewer than 10 checks reads NO RECEIPT 'probe
+    incomplete' (the real probe writes 13).
 
 A PUT whose job receipt is missing reads NO RECEIPT; a PUT whose job
 failed never supports GREEN. No number is printed that code did not read.
@@ -27,6 +22,8 @@ failed never supports GREEN. No number is printed that code did not read.
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 
 from .context import Criterion, GateContext, GateResult, compute_gate_verdict
@@ -35,12 +32,19 @@ GATE = "G9"
 NAME = "Settings and labels"
 PRIORITY = "P1"
 
-MIN_CHECKS = 9
+MIN_CHECKS = 10
 
-# The owner's accepted resolutions (Z-601, held amendment): putting this
-# value on a job of this family kind honors the PUT when the job resolved
-# to the named value. Keyed (put value) -> {family kind: resolved value}.
-NAMED_RESOLUTIONS: dict[str, dict[str, str]] = {"veda": {"ltx": "sdpa"}}
+# Z-503: the floor is per family kind. The LTX page probe writes 13 checks; the H3 page probe writes 13 minus the five LTX-only checks plus one
+# H3-only check ("an H3 family that declares Veda shows no note") = 9, on every H3 page receipt ever written (065335, 090544, 231451). One floor of
+# 10 set from the LTX count made the H3 row read NO RECEIPT on every real receipt. A kind not named here keeps the LTX floor.
+MIN_CHECKS_BY_KIND = {"ltx": 10, "h3": 9}
+_MUTANT_PAGE_FLOOR = None        # the Z-503 mutant sets one floor for every kind
+
+
+def _page_floor(kind) -> int:
+    if _MUTANT_PAGE_FLOOR is not None:
+        return _MUTANT_PAGE_FLOOR
+    return MIN_CHECKS_BY_KIND.get(kind, MIN_CHECKS)
 
 
 def _is_page_receipt(r) -> bool:
@@ -89,22 +93,53 @@ def _core_memory_profile(data: dict) -> int | None:
 
 
 _MUTANT_ANY_NATIVE_IS_GREEN = False
+_MUTANT_ANY_MISMATCH_IS_REFUSAL = False
+
+MANIFEST_DIR = Path(__file__).resolve().parents[3] / "native" / "manifests"
 
 
-def _job_family_kind(job) -> str | None:
-    """The job's family kind for the named-resolution table: 'ltx' for any
-    LTX family (result.family ltx25_distilled, model ltx-2.5-...), else
-    the family string itself."""
-    fam = str((job.data.get("result") or {}).get("family")
-              or (job.data.get("request") or {}).get("model_id") or "").lower()
-    if "ltx" in fam:
-        return "ltx"
-    return fam or None
+def _declared_attention_modes(family) -> list[str] | None:
+    """The attention modes the family's native manifest declares (`attention_modes`), read from the tree now, or None.
+
+    The family is the receipt's own `result.family`; the manifest is the one whose `family` equals it. A family with no manifest, or a manifest with
+    no list, is None: the refusal rule below then does not apply and a mismatch stays RED."""
+    if not family:
+        return None
+    try:
+        for path in sorted(MANIFEST_DIR.glob("*.json")):
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data.get("family") == family:
+                modes = data.get("attention_modes")
+                if isinstance(modes, list) and modes and all(isinstance(m, str) for m in modes):
+                    return list(modes)
+                return None
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def _expected_refusal(job, want, got) -> str | None:
+    """Z-496 slice (owner decides after the W6 verdict): a PUT of a mode the family does not declare, followed by a job that ran the
+    family's declared mode as `engine_bridge.attention_that_ran` computes it, is the refusal the product documents, not a mismatch.
+
+    Returns the sentence naming what was read, or None when the rule does not apply (the row then judges the mismatch as before). All four
+    must hold, each read from the receipt or the tree: the family has a declared list; the PUT value is not in it; the result's
+    `attention_source` is "manifest" (the one source that names a declared fallback); and the mode that ran is that list's first entry
+    (`pick if pick in declared else declared[0]`, with `pick` the PUT value, which is not declared)."""
+    if _MUTANT_ANY_MISMATCH_IS_REFUSAL:
+        return f"mutant: any mismatch read as a refusal ({want} -> {got})"
+    res = job.data.get("result") or {}
+    declared = _declared_attention_modes(res.get("family"))
+    if not declared or want in declared or want == "auto":
+        return None
+    if res.get("attention_source") != "manifest" or got != declared[0]:
+        return None
+    return (f"{want} is not declared by {res.get('family')} (manifest attention_modes {declared}); "
+            f"the job ran {got} from the manifest, as the product's refusal rule says")
 
 
 def _override_criterion(w4, gens, put_key, result_key, name, missing_detail,
-                        auto_resolves=False, route_aware=False, newest_per_model=False,
-                        named_resolutions=None):
+                        auto_resolves=False, route_aware=False, newest_per_model=False, refusal_ok=False):
     """One override criterion, tied PUT -> followed_by_job_id -> result.
 
     With auto_resolves, a PUT of "auto" is satisfied by any concrete
@@ -147,6 +182,7 @@ def _override_criterion(w4, gens, put_key, result_key, name, missing_detail,
     worst = None  # None yet, then NO RECEIPT < GREEN < RED
     first_bad = None
     counted_pass = 0
+    refusals = 0      # Z-496 slice: PUTs of a mode the family does not declare that ran the declared mode; listed, never counted as a pass
 
     for put_r in puts:
         want = put_r.data["put"][put_key]
@@ -202,47 +238,32 @@ def _override_criterion(w4, gens, put_key, result_key, name, missing_detail,
                 parts.append(f"put {put_key}={want} -> native route verified by core: {result_key}={got}")
                 if worst is None:
                     worst = "GREEN"
-        if not (route_aware and is_native_or_hybrid):
-            named = (named_resolutions or {}).get(str(want))
-            honored = named.get(_job_family_kind(job)) if named else None
-            if honored is not None and got in (want, honored):
+        elif auto_resolves and want == "auto":
+            ok = got != "auto"
+            parts.append(f"put {put_key}={want} -> result.{result_key}={got}"
+                         + ("" if ok else " (not what was set)"))
+            if ok:
                 counted_pass += 1
-                if got == want:
-                    parts.append(f"put {put_key}={want} -> "
-                                 f"result.{result_key}={got}")
-                else:
-                    parts.append(f"put {put_key}={want} -> "
-                                 f"{_job_family_kind(job)} family: {got} "
-                                 f"is the resolved value this row names "
-                                 f"for that family (owner word, Z-601)")
                 if worst is None:
                     worst = "GREEN"
-            elif honored is not None:
-                parts.append(f"put {put_key}={want} -> {_job_family_kind(job)} "
-                             f"family resolved {got}; neither the PUT "
-                             f"value nor the named {honored}")
-                worst, first_bad = "RED", first_bad or job.filename
-            elif auto_resolves and want == "auto":
-                ok = got != "auto"
-                parts.append(f"put {put_key}={want} -> result.{result_key}={got}"
-                             + ("" if ok else " (not what was set)"))
-                if ok:
-                    counted_pass += 1
-                    if worst is None:
-                        worst = "GREEN"
-                else:
-                    worst, first_bad = "RED", first_bad or job.filename
             else:
-                ok = got == want
-                route_label = f"{mode} route honors setting: " if (ok and mode == "legacy") else ""
-                parts.append(f"put {put_key}={want} -> {route_label}result.{result_key}={got}"
-                             + ("" if ok else " (not what was set)"))
-                if ok:
-                    counted_pass += 1
-                    if worst is None:
-                        worst = "GREEN"
-                else:
-                    worst, first_bad = "RED", first_bad or job.filename
+                worst, first_bad = "RED", first_bad or job.filename
+        else:
+            ok = got == want
+            refusal = _expected_refusal(job, want, got) if (refusal_ok and not ok) else None
+            if refusal:
+                refusals += 1
+                parts.append(f"put {put_key}={want} -> expected refusal: {refusal}")
+                continue
+            route_label = f"{mode} route honors setting: " if (ok and mode == "legacy") else ""
+            parts.append(f"put {put_key}={want} -> {route_label}result.{result_key}={got}"
+                         + ("" if ok else " (not what was set)"))
+            if ok:
+                counted_pass += 1
+                if worst is None:
+                    worst = "GREEN"
+            else:
+                worst, first_bad = "RED", first_bad or job.filename
 
     if worst != "RED":
         if counted_pass == 0:
@@ -255,6 +276,9 @@ def _override_criterion(w4, gens, put_key, result_key, name, missing_detail,
             "The value that ran is not the value that was set (Z-436)"
             if worst == "RED" else
             ("no leg on a route that honors the setting" if route_aware and counted_pass == 0 else missing_detail))
+    if refusals:
+        note += (f"; {refusals} PUT(s) of a mode the family does not declare ran the manifest's mode and are listed as expected refusals, "
+                 "never counted as a match")
     return Criterion(name, bar, "; ".join(parts), worst or "NO RECEIPT",
                      first_bad or puts[-1].filename, note)
 
@@ -271,15 +295,17 @@ def judge(ctx: GateContext) -> dict:
     # -- the page side: verdict from the probe's own checks, with a floor -
     for group, group_name in ((ltx, "LTX"), (h3, "Veda-declaring")):
         crit_name = f"Attention page probe on an {group_name} family: its own checks all pass"
-        bar = "every entry in the receipt's checks list reads ok, at least 9 checks written"
+        bar = "every entry in the receipt's checks list reads ok, at least {floor} checks written"
         if not group:
             criteria.append(Criterion(
-                crit_name, bar, None, "NO RECEIPT", None,
+                crit_name, bar.format(floor=_page_floor("ltx" if group_name == "LTX" else "h3")), None, "NO RECEIPT", None,
                 f"No W4 attention page receipt on a {group_name} family at or after the freeze"))
             continue
         r = group[-1]
+        bar = bar.format(floor=_page_floor(_family_kind(r)))
+        floor = _page_floor(_family_kind(r))
         score = _checks_score(r)
-        if score is None or score[1] < MIN_CHECKS:
+        if score is None or score[1] < floor:
             criteria.append(Criterion(
                 crit_name, bar,
                 f"{score[1] if score else 0} checks written",
@@ -301,7 +327,7 @@ def judge(ctx: GateContext) -> dict:
         w4, gens, "attention", "attention_resolved",
         "Attention override takes effect and the receipt says what ran",
         "No attention_resolved on the receipt (Z-426: the legacy route carries none)",
-        auto_resolves=True, named_resolutions=NAMED_RESOLUTIONS))
+        auto_resolves=True, refusal_ok=True))
 
     verdict = compute_gate_verdict(criteria)
     reds = [c.name for c in criteria if c.verdict == "RED"]
@@ -348,7 +374,7 @@ def _put(filename, created, put, job_id, status=200):
 
 
 def _gen(filename, created, job_id, outcome="job_completed", profile=2, att="sage", mode="legacy",
-         transformer=None, core_profile=None, family=None):
+         transformer=None, core_profile=None):
     if transformer is None:
         transformer = "native" if mode in ("native", "hybrid") else "legacy"
     comp = {"transformer": transformer}
@@ -358,8 +384,6 @@ def _gen(filename, created, job_id, outcome="job_completed", profile=2, att="sag
         "execution_mode": mode,
         "component_routes": comp,
     }
-    if family is not None:
-        res["family"] = family
     if core_profile is not None:
         res["core_memory_profile"] = core_profile
     d = {
@@ -674,73 +698,6 @@ FIXTURES += [
     },
 ]
 
-# -- Z-601 held owner-word amendment: sdpa named for Veda-on-LTX, bar 9 --
-_PUT_VEDA = _put("20261103-081000_w4_settings_put.json", "2026-11-03T08:10:00Z",
-                 {"attention": "veda"}, "job_v1")
-FIXTURES += [
-    {
-        "name": "green_veda_on_ltx_resolves_the_named_sdpa",
-        "since": FREEZE_STAMP,
-        "receipts": [LTX, H3, PUT_P, PUT_A, GEN_P, GEN_A, _PUT_VEDA,
-                     _gen("20261103-081100_w6_g9_attention_veda_ltx.json",
-                          "2026-11-03T08:11:00Z", "job_v1", att="sdpa",
-                          mode="hybrid", family="ltx25_distilled")],
-        "expected_verdict": "GREEN",
-        "expected_text": ["the resolved value this row names"],
-        "description": "Z-601 (held, owner word): attention=veda PUT on an LTX family job that resolved sdpa reads honored - sdpa is the value the row names for that family (without the amendment this world reads RED)",
-    },
-    {
-        "name": "green_veda_on_ltx_actually_ran_veda",
-        "since": FREEZE_STAMP,
-        "receipts": [LTX, H3, PUT_P, PUT_A, GEN_P, GEN_A, _PUT_VEDA,
-                     _gen("20261103-081100_w6_g9_attention_veda_ltx.json",
-                          "2026-11-03T08:11:00Z", "job_v1", att="veda",
-                          mode="legacy", family="ltx25_distilled")],
-        "expected_verdict": "GREEN",
-        "description": "Z-601: an LTX job that actually ran the PUT value veda is honored as set (the W4 08:58 receipt's shape); the named sdpa is an accepted resolution, not the only one",
-    },
-    {
-        "name": "red_veda_on_ltx_resolves_something_else",
-        "since": FREEZE_STAMP,
-        "receipts": [LTX, H3, PUT_P, PUT_A, GEN_P, GEN_A, _PUT_VEDA,
-                     _gen("20261103-081100_w6_g9_attention_veda_ltx.json",
-                          "2026-11-03T08:11:00Z", "job_v1", att="flash",
-                          mode="hybrid", family="ltx25_distilled")],
-        "expected_verdict": "RED",
-        "description": "Z-601 mutant: the LTX job under a veda PUT resolved flash, not the named sdpa - the naming honors one value only",
-    },
-    {
-        "name": "red_veda_on_h3_resolves_sdpa_not_named_there",
-        "since": FREEZE_STAMP,
-        "receipts": [LTX, H3, PUT_P, PUT_A, GEN_P, GEN_A, _PUT_VEDA,
-                     _gen("20261103-081100_w6_g9_attention_veda_h3.json",
-                          "2026-11-03T08:11:00Z", "job_v1", att="sdpa",
-                          mode="hybrid", family="h3_eros")],
-        "expected_verdict": "RED",
-        "description": "Z-601 mutant: sdpa under a veda PUT on a non-LTX family - the naming covers LTX only, so this stays RED",
-    },
-    {
-        "name": "green_page_probe_nine_checks_all_ok",
-        "since": FREEZE_STAMP,
-        "receipts": [_page("20261103-080000_w4_g9_attention_ltx.json",
-                           "2026-11-03T08:00:00Z", "ltx",
-                           checks_ok=9, checks_total=9),
-                     H3, PUT_P, PUT_A, GEN_P, GEN_A],
-        "expected_verdict": "GREEN",
-        "description": "Z-601 (held, owner word): the page-probe floor is 9 checks; a 9-check all-ok probe counts (at the old floor of 10 this world reads NO RECEIPT)",
-    },
-    {
-        "name": "no_receipt_page_probe_eight_checks",
-        "since": FREEZE_STAMP,
-        "receipts": [_page("20261103-080000_w4_g9_attention_ltx.json",
-                           "2026-11-03T08:00:00Z", "ltx",
-                           checks_ok=8, checks_total=8),
-                     H3, PUT_P, PUT_A, GEN_P, GEN_A],
-        "expected_verdict": "NO RECEIPT",
-        "description": "Z-601 mutant: 8 checks still reads probe-incomplete - the lowered floor still bites",
-    },
-]
-
 
 def mutant_z436_any_native_value_is_green(ctx: GateContext) -> dict:
     """Mutant for Z-436: Naive route check where any native/hybrid value is GREEN.
@@ -756,3 +713,188 @@ def mutant_z436_any_native_value_is_green(ctx: GateContext) -> dict:
     finally:
         _MUTANT_ANY_NATIVE_IS_GREEN = orig
 
+
+
+# ---------------------------------------------------------------------------
+# Z-496 slice (ZCode-1, owner decides after the W6 verdict): a PUT of a mode the family does not declare reads as an expected refusal
+# ---------------------------------------------------------------------------
+def _gen_att(filename, created, job_id, family, att, source):
+    d = _gen(filename, created, job_id, att=att, mode="hybrid")
+    d["result"]["family"] = family
+    d["result"]["attention_source"] = source
+    return d
+
+
+_PUT_VEDA = _put("20261103-224738_w6_g9_attention_veda_ltx_settings_put.json", "2026-11-03T22:47:38Z", {"attention": "veda"}, "job_v1")
+_PUT_SDPA_OK = _put("20261103-224653_w6_g9_attention_sdpa_ltx_settings_put.json", "2026-11-03T22:46:53Z", {"attention": "sdpa"}, "job_s1")
+_GEN_SDPA_OK = _gen_att("20261103-224648_w6_g9_attention_sdpa_ltx_pass.json", "2026-11-03T22:46:48Z", "job_s1", "ltx25_distilled", "sdpa", "manifest")
+_W6_BASE = [LTX, H3, PUT_P, GEN_P]
+
+FIXTURES += [
+    {
+        "name": "green_put_of_an_undeclared_mode_reads_as_an_expected_refusal",
+        "since": FREEZE_STAMP,
+        "receipts": _W6_BASE + [_PUT_SDPA_OK, _GEN_SDPA_OK, _PUT_VEDA,
+                                _gen_att("20261103-224734_w6_g9_attention_veda_ltx_pass.json", "2026-11-03T22:47:34Z", "job_v1",
+                                         "ltx25_distilled", "sdpa", "manifest")],
+        "expected_verdict": "GREEN",
+        "expected_text": ["expected refusal", "never counted as a match"],
+        "description": "W6's real shape: veda PUT on LTX (manifest declares sdpa only), the job ran sdpa from the manifest; the sdpa PUT beside it matches. Read as a refusal, listed, not counted",
+    },
+    {
+        "name": "red_undeclared_mode_ran_a_different_mode_than_the_manifest_says",
+        "since": FREEZE_STAMP,
+        "receipts": _W6_BASE + [_PUT_SDPA_OK, _GEN_SDPA_OK, _PUT_VEDA,
+                                _gen_att("20261103-224734_w6_g9_attention_veda_ltx_pass.json", "2026-11-03T22:47:34Z", "job_v1",
+                                         "ltx25_distilled", "flash", "manifest")],
+        "expected_verdict": "RED",
+        "description": "veda is not declared by LTX and the job ran flash, which the manifest does not name: a real mismatch, still RED",
+    },
+    {
+        "name": "red_refusal_needs_the_manifest_source",
+        "since": FREEZE_STAMP,
+        "receipts": _W6_BASE + [_PUT_SDPA_OK, _GEN_SDPA_OK, _PUT_VEDA,
+                                _gen_att("20261103-224734_w6_g9_attention_veda_ltx_pass.json", "2026-11-03T22:47:34Z", "job_v1",
+                                         "ltx25_distilled", "sdpa", "studio")],
+        "expected_verdict": "RED",
+        "description": "the mode that ran is sdpa but the receipt does not say the manifest chose it (source studio): not read as a refusal",
+    },
+    {
+        "name": "red_a_declared_mode_that_ran_something_else_is_not_a_refusal",
+        "since": FREEZE_STAMP,
+        "receipts": _W6_BASE + [_PUT_SDPA_OK, _GEN_SDPA_OK,
+                                _put("20261103-224906_w6_g9_attention_flash_h3_settings_put.json", "2026-11-03T22:49:06Z", {"attention": "flash"}, "job_f1"),
+                                _gen_att("20261103-224900_w6_g9_attention_flash_h3_pass.json", "2026-11-03T22:49:00Z", "job_f1",
+                                         "h3_fl2va", "sdpa", "manifest")],
+        "expected_verdict": "RED",
+        "description": "h3_fl2va declares flash, so a flash PUT that ran sdpa is a mismatch, not a refusal",
+    },
+    {
+        "name": "red_an_unknown_family_has_no_manifest_to_refuse_by",
+        "since": FREEZE_STAMP,
+        "receipts": _W6_BASE + [_PUT_SDPA_OK, _GEN_SDPA_OK, _PUT_VEDA,
+                                _gen_att("20261103-224734_w6_g9_attention_veda_ltx_pass.json", "2026-11-03T22:47:34Z", "job_v1",
+                                         "no_such_family", "sdpa", "manifest")],
+        "expected_verdict": "RED",
+        "description": "no manifest names the family, so there is no declared list to read a refusal against: RED as before",
+    },
+    {
+        "name": "no_receipt_when_only_refusals_exist",
+        "since": FREEZE_STAMP,
+        "receipts": _W6_BASE + [_PUT_VEDA,
+                                _gen_att("20261103-224734_w6_g9_attention_veda_ltx_pass.json", "2026-11-03T22:47:34Z", "job_v1",
+                                         "ltx25_distilled", "sdpa", "manifest")],
+        "expected_verdict": "NO RECEIPT",
+        "expected_text": ["expected refusal"],
+        "description": "a refusal is listed and never counted: with no matching attention leg beside it the row has nothing to read GREEN on",
+    },
+]
+
+
+def mutant_z496_any_mismatch_is_a_refusal(ctx: GateContext) -> dict:
+    """Mutant for the Z-496 slice: every attention mismatch is read as an expected refusal (the rule's four conditions dropped).
+
+    Must turn the four RED fixtures of the slice (wrong mode ran, not the manifest source, a declared mode, an unknown family) GREEN."""
+    global _MUTANT_ANY_MISMATCH_IS_REFUSAL
+    orig = _MUTANT_ANY_MISMATCH_IS_REFUSAL
+    _MUTANT_ANY_MISMATCH_IS_REFUSAL = True
+    try:
+        return judge(ctx)
+    finally:
+        _MUTANT_ANY_MISMATCH_IS_REFUSAL = orig
+
+# ---------------------------------------------------------------------------
+# Z-503 slice (ZCode-1, offered 23:48, ordered by Argon msg-320 item 4a): the page floor per family kind
+# ---------------------------------------------------------------------------
+def _real_page_n(filename, created, kind, ok, total):
+    d = _page(filename, created, kind, checks_ok=ok, checks_total=total)
+    d["selected"] = {"model_id": "fixture", "family_label": kind}
+    d["family_kind"] = kind
+    return d
+
+
+_PAGE_LTX_13 = _real_page_n("20261103-210000_w6_page_ltx.json", "2026-11-03T21:00:00Z", "ltx", 13, 13)
+_PAGE_BASE = [PUT_P, PUT_A, GEN_P, GEN_A]
+
+FIXTURES += [
+    {
+        "name": "green_an_h3_page_of_nine_checks",
+        "since": FREEZE_STAMP,
+        "receipts": [_PAGE_LTX_13, _real_page_n("20261103-210100_w6_page_h3.json", "2026-11-03T21:01:00Z", "h3", 9, 9)] + _PAGE_BASE,
+        "expected_verdict": "GREEN",
+        "expected_text": ["9 of 9 checks ok", "at least 9 checks written"],
+        "description": "the real H3 probe's shape (9 checks, all ok) reads GREEN at the per-kind floor",
+    },
+    {
+        "name": "no_receipt_an_h3_page_of_five_checks",
+        "since": FREEZE_STAMP,
+        "receipts": [_PAGE_LTX_13, _real_page_n("20261103-210100_w6_page_h3.json", "2026-11-03T21:01:00Z", "h3", 5, 5)] + _PAGE_BASE,
+        "expected_verdict": "NO RECEIPT",
+        "expected_text": ["5 checks written", "probe incomplete"],
+        "description": "five H3 checks is below the H3 floor: the row has no receipt (never GREEN)",
+    },
+    {
+        "name": "no_receipt_an_h3_page_of_eight_checks",
+        "since": FREEZE_STAMP,
+        "receipts": [_PAGE_LTX_13, _real_page_n("20261103-210100_w6_page_h3.json", "2026-11-03T21:01:00Z", "h3", 8, 8)] + _PAGE_BASE,
+        "expected_verdict": "NO RECEIPT",
+        "expected_text": ["8 checks written"],
+        "description": "one under the H3 floor (9): no receipt",
+    },
+    {
+        "name": "red_an_h3_page_of_nine_checks_with_one_failing",
+        "since": FREEZE_STAMP,
+        "receipts": [_PAGE_LTX_13, _real_page_n("20261103-210100_w6_page_h3.json", "2026-11-03T21:01:00Z", "h3", 8, 9)] + _PAGE_BASE,
+        "expected_verdict": "RED",
+        "expected_text": ["8 of 9 checks ok"],
+        "description": "a full H3 page with a failing check is RED: the lower floor does not soften a failed check",
+    },
+    {
+        "name": "no_receipt_an_ltx_page_of_nine_checks_the_ltx_floor_is_unchanged",
+        "since": FREEZE_STAMP,
+        "receipts": [_real_page_n("20261103-210000_w6_page_ltx.json", "2026-11-03T21:00:00Z", "ltx", 9, 9),
+                     _real_page_n("20261103-210100_w6_page_h3.json", "2026-11-03T21:01:00Z", "h3", 9, 9)] + _PAGE_BASE,
+        "expected_verdict": "NO RECEIPT",
+        "expected_text": ["9 checks written", "at least 10 checks written"],
+        "description": "nine LTX checks is still below the LTX floor of 10",
+    },
+    {
+        "name": "green_an_ltx_page_of_ten_checks_the_ltx_floor_boundary",
+        "since": FREEZE_STAMP,
+        "receipts": [_real_page_n("20261103-210000_w6_page_ltx.json", "2026-11-03T21:00:00Z", "ltx", 10, 10),
+                     _real_page_n("20261103-210100_w6_page_h3.json", "2026-11-03T21:01:00Z", "h3", 9, 9)] + _PAGE_BASE,
+        "expected_verdict": "GREEN",
+        "expected_text": ["10 of 10 checks ok"],
+        "description": "ten LTX checks is exactly the floor and reads GREEN",
+    },
+    {
+        "name": "no_receipt_an_unnamed_kind_keeps_the_ltx_floor",
+        "since": FREEZE_STAMP,
+        "receipts": [_PAGE_LTX_13, _real_page_n("20261103-210100_w6_page_other.json", "2026-11-03T21:01:00Z", "wan", 9, 9)] + _PAGE_BASE,
+        "expected_verdict": "NO RECEIPT",
+        "expected_text": ["9 checks written"],
+        "description": "a kind the table does not name keeps the floor of 10: no new kind is let in by a missing key",
+    },
+]
+
+
+def mutant_z503_one_floor_of_nine(ctx: GateContext) -> dict:
+    """Mutant: one floor of 9 for every kind. Must turn the LTX nine-check fixture GREEN (and the unnamed-kind one)."""
+    global _MUTANT_PAGE_FLOOR
+    orig = _MUTANT_PAGE_FLOOR
+    _MUTANT_PAGE_FLOOR = 9
+    try:
+        return judge(ctx)
+    finally:
+        _MUTANT_PAGE_FLOOR = orig
+
+
+def mutant_z503_no_floor(ctx: GateContext) -> dict:
+    """Mutant: no floor at all. Must turn the H3 five- and eight-check fixtures and the LTX nine-check fixture GREEN."""
+    global _MUTANT_PAGE_FLOOR
+    orig = _MUTANT_PAGE_FLOOR
+    _MUTANT_PAGE_FLOOR = 0
+    try:
+        return judge(ctx)
+    finally:
+        _MUTANT_PAGE_FLOOR = orig
