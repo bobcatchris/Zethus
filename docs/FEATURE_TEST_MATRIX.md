@@ -223,3 +223,17 @@ WHAT REVISION 4 SAID AND WHERE IT STANDS: the "ten test files' interaction or th
 DEEPSEEK-HARNESS'S CATCH ON THE RELEASE EXE (MAILBOX 95690, 19:21): 7 crashes in 289 serial runs under a Win32 debug-API catcher (2.4 percent caught; the uncaught rate at Normal is 2.0 percent, 4 of 200 - MAILBOX 95444; 7 of 289 cannot separate them), ALL 7 at exe+0x46F3, on the main thread, called from the Asker lambda (return address RVA 0x20D8), inside the cancel case. A hardware write watchpoint on the main thread's current_poll_site slot saw 842 writes before the fault, in the 4 of the 7 crashes that have a write trace (runs 3018, 4105, 5004 and 6055; runs 1009 and 2053 record 0 writes, run 45 has no watch line), all by the main thread where the per-thread line exists (two of the four files name it): writes 1 to 604 store literals of the exe; writes 605 to 842 store a HEAP POINTER from the inlined ask_cancel of PacedOps::before_op, and the bytes at that pointer when stored read inside the audio decoder; at the fault rdx equals the value in the slot now - the slot was not written after the last write (842), and the value at the fault equals that write (crash_6055: 0x23358A2A000 + 0xC20 = 0x23358A2AC20) and the page behind it is DECOMMITTED (MEM_RESERVE) while the new buffer lies in the same heap segment; the one link he marks NOT PROVED is that the heap's own decommit inside operator new released that page. HIS CORRECTION of 18:52: the mock backend's op runner does start short threads in bursts (his letter's words, cited; nothing more assumed). SO the release exe's crash and the ASan report name THE SAME OBJECT, by inference (the ASan report frees a 32-byte std::string buffer in the destructor of the generator's Impl::site; the release crash's stored bytes read 'inside the audio decoder'; the ASan report prints no bytes). The catch files: Temp/ds/crash_catcher.py, crash_6055.txt and the others, catcher_log.txt.
 
 OPENCODE'S SWEEP END (MAILBOX 95722, 19:24, stopped on Argon's order, partial): 0 crashes in 12 other exes at Normal (four of them fewer than 200 runs, marked short), BelowNormal only 2 of 12; ltx25_vocoder_test itself ran 200 of 200 clean at Normal - SO ZERO IN AN EXE IS NO PROOF OF ABSENCE (the sweep's own reading, kept).
+
+
+## Landed Commits & Gate Status Update (2026-11-10 21:20)
+
+| Commit SHA | Task / Feature | State | Summary / Scope |
+|---|---|---|---|
+| c06a716 | Gate G09 / Z-496 / Z-503 | GREEN | G9 combined judge patch (refusal slice & per-kind page floor) in 	ools/ops/proof_gates/g09_settings_labels.py (35/35 passing tests, 0 self-test errors). |
+| ce88e378 | Z-819 / Z-820 (Ruling 921/922) | GREEN | Worker host-RAM unstack, w4/gpu_tier wiring (ackend/app/config.py gpu_tier_for_vram & memory_profile_for_tier), and 12 GB preflight gates across all 9 gateway session scripts. |
+| 1671a021 | Z-799 / CI Check Stage 10 | GREEN | Launcher glob handling (dir/**/tail whose tail has a separator or ** raises; prunes .venv, 
+ode_modules, __pycache__). |
+| 6d76ffba | Z-485 / Native Suite Defaults | GREEN | 
+ative_suite defaults take Z-351b targets, and probe counts follow the target list. |
+| 730249e1 | Z-498 / Cancel Core Check | GREEN | 
+un_generation_test.py judges early cancel landing before core dispatch; adds probe_cancel_core_check.py. |
