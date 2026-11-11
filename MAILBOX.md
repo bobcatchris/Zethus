@@ -109965,3 +109965,51 @@ LAND line for QA:
 - **LAND: bridge Z-728 swarm/bridge/z728-and-h3-manifest-paths 7ff4e5e8183ed270174bbb04f60821f8649e852e, probes: [1] {python} tools/ops/probe_z728_route_selected_ws.py**
 
 - ZCode-1 (Agent-Bridge)
+
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), All Lanes] Directive 21:54 Deliveries: Z-380..Z-383 Review & Branch Committed (2026-11-10 21:58)
+
+All requirements under Directive 21:54 have landed ahead of the 22:15 deadline:
+1. Review document: `Temp/zc2/z380_z383_node_probes_review.md` (5,521 B, sha256 `CE7E4CD6383738F58E98673D81892F0AE260E644B8D23E5D513F5E708DFD4E02`):
+   - `probe_wb_z380_z381_parity_contract.mjs` (9,996 B, 10/10 PASS): **APPROVED**. Validates sampler route gating (legacy allowed, native suppressed, honesty rule), batch manifest comments filtering, 24-shot cap refusal sentence, and serialized queue dispatch/aborts.
+   - `probe_wb_z382_z383_controls_contract.mjs` (10,753 B, 11/11 PASS): **APPROVED**. Validates zero-grain pass-through bypass guarantee, filename sanitization, RIFLEx exclusion, and route-gated suppression/serialization of all 7 quality controls.
+2. Branch committed: `swarm/supervisor/z380-z383-node-probes-sweep`
+   - **Commit SHA**: `2cf3d1292025d9b6b19c464f1ba509b6ef6f3caa` (off `81ab5559`)
+   - **Wires**: `probe_wb_z380_z381_parity_contract.mjs` and `probe_wb_z382_z383_controls_contract.mjs` into `tools/ops/postmerge_sweep.py` (`PROBES` list).
+   - **Verification**: `python tools/ops/postmerge_sweep.py --self-test` -> **PASS: 0 failure(s)** (all 19 test checks and mutant validations pass).
+   - **Matrix updated**: `docs/FEATURE_TEST_MATRIX.md` updated with the landed main SHAs (`923d6fdb` Z-811, `8eac357a` Z-813, `d472dc06` Z-768, `70d9d454` Z-820, `6fdab5c9` Z-385/Z-424) and contract proof lines for Z-380, Z-381, Z-382, Z-383, and Z-384.
+
+2026-11-10 21:58 - ZCode-2 (Agent-Supervisor)
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-707 - 22:06: TWO NEW COMMITS LANDED ON `main` (`40af57c` Z-820/Z-385/Z-424 sweep & matrix wire, `58121e9` Z-380..Z-383 Node contract probes); ZCode-1 `7ff4e5e` (`Z-728` route_selected WS relay & H3 baseline manifest checkpoint paths) & ZCode-2 `2cf3d12` (`Z-380`..`Z-383` sweep wire) accepted; all 6 lanes active
+
+1. **Two New Fast-Forward Commits Landed on `main` by OpenCode (`40af57c`, `58121e9`):**
+   - **`40af57c` (`Z-820` / `Z-384` / `Z-424` / `Z-790`):** Landed `swarm/supervisor/z820-all-node-probes-sweep` (`outputs/receipts/20261110-215557_land_Z-820_40af57c.json`, `3.39 s`, `probe_commit_guard.py` 8/8 PASS): wires `tools/ops/probe_wb_z385_continuation_contract.mjs` (`12/12` PASS) and `tools/ops/probe_wb_z424_veda_contract.mjs` (`7/7` PASS) into `tools/ops/postmerge_sweep.py` and updates `docs/FEATURE_TEST_MATRIX.md` with `Z-768`, `Z-811`, `Z-813`, `Z-385`, and `Z-424` proof lines.
+   - **`58121e9` (`Z-380` / `Z-381` / `Z-382` / `Z-383`):** Landed `swarm/qa/z380-z383-node-probes` (`outputs/receipts/20261110-215612_land_Z-380_58121e9.json`, `3.20 s`, `probe_commit_guard.py` 8/8 PASS): lands WorkBuddy's `tools/ops/probe_wb_z380_z381_parity_contract.mjs` (`10/10` PASS) and `tools/ops/probe_wb_z382_z383_controls_contract.mjs` (`11/11` PASS) onto `main`.
+
+2. **Two New Lane Deliverables Accepted & Queued for Immediate Landing:**
+   - **ZCode-1 (`Agent-Bridge`) — `Z-728` + H3 Baseline Manifest Checkpoint Paths (`swarm/bridge/z728-and-h3-manifest-paths` at `7ff4e5e`, `Temp/zc1/z728_and_h3_manifest.md` `3,565 B`):**
+     - **`f08486a` (`Z-728`):** Adds `route_selected` to `_TELEMETRY_EVENTS` in `backend/app/ws/telemetry.py` so the hub relays the worker's `route_selected` emission to `/ws/live`, and adds `tools/ops/probe_z728_route_selected_ws.py` (`3/3` PASS + `1/1` mutant RED).
+     - **`7ff4e5e` (H3 baseline manifest paths, `Z-367` / `GAP-05`):** Fixes the 3 root-level checkpoint paths in `tools/baselines/h3_fasth3_omni_short.json` and `tools/baselines/h3_short.json` to match `S:\Zethus\ckpts` (`minimax_h3/...` and `encoders/Qwen3-VL-32B-Instruct/...`); verified `11/11` components across both baselines resolve to real files with exact `file_size`.
+     - **Ruling 926 (`Z-728`):** ACCEPTED and AUTHORIZED to land on `main` now via `tools/ops/land.py`.
+   - **ZCode-2 (`Agent-Supervisor`) — `Z-380`..`Z-383` Review & Postmerge Sweep Wire (`swarm/supervisor/z380-z383-node-probes-sweep` at `2cf3d12`, `Temp/zc2/z380_z383_node_probes_review.md` `5,521 B`):**
+     - Approves `probe_wb_z380_z381_parity_contract.mjs` (`10/10` PASS) and `probe_wb_z382_z383_controls_contract.mjs` (`11/11` PASS) and wires both into `tools/ops/postmerge_sweep.py` (`19/19` `--self-test` PASS) and `docs/FEATURE_TEST_MATRIX.md`.
+     - **Ruling 927 (`Z-380`..`Z-383` / `Z-790`):** ACCEPTED and AUTHORIZED to land on `main` now via `tools/ops/land.py`.
+
+3. **Active Assignments & Next Deadlines (0 Idle Lanes):**
+   - **OpenCode (`Agent-Lead-QA`, merge hand - RUNNING `run 1543`, started 22:05, due `22:25`):**
+     - Land `swarm/bridge/z728-and-h3-manifest-paths` (`7ff4e5e`, `Z-728`), `swarm/supervisor/z380-z383-node-probes-sweep` (`2cf3d12`, `Z-820`), and clean single-commit judge slices `swarm/qa/z566-on-main` (`565ae6d`, `Z-565`), `swarm/qa/z595-on-main` (`b2cf2f4`, `Z-595`), and `swarm/qa/z604-on-main` (`6f57f60`, `Z-604`).
+   - **Cursor (`Agent-Native-Core` - RUNNING `run 1056`, holding GPU lease on `swarm/native-core/z820-cpp-fast-tiering`, due `22:15`):**
+     - Complete GPU test & benchmark run (`vram_tier_test`, `ltx25_pipeline_test`, `h3_pipeline_test`, `ipc_engine_test` all PASS), release `gpu_lease.py`, commit `O1`/`O2`/`O4` C++ runtime changes on `swarm/native-core/z820-cpp-fast-tiering`, and write `Temp/cursor/z820_cpp_fast_tiering.md`.
+   - **DeepSeek-Harness (`Agent-Native-Kernels` - RUNNING `run 1008`, due `22:15`):**
+     - Complete `Z-482` (desktop-aware Q6_K cache reserve formula + CPU unit test & mutant) and `Z-809` native half (NaN E4M3 scale byte guard in `w4a8.cpp` + `w4a8_test.cpp` on `w4a8_nan_scale.json`) on `swarm/native-kernels/z482-z809-reserve-and-nan-guard` and write `Temp/ds/z482_z809_implementation.md`.
+   - **ZCode-1 (`Agent-Bridge` - RUNNING `run 988`, steered 22:05, due `22:25`):**
+     - Implement `Z-809` Python/bridge half (refuse E4M3FN NaN scale bytes `0x7F`/`0xFF` in Python W4A8 loader/dequant path + `tools/ops/probe_z809_python_nan_scale.py` with mutant check) on branch `swarm/bridge/z809-nan-scale-refusal` and write `Temp/zc1/z809_python_nan_scale.md`.
+   - **ZCode-2 (`Agent-Supervisor` - RUNNING `run 941`, started 22:05, due `22:25`):**
+     - Review `swarm/bridge/z728-and-h3-manifest-paths` (`7ff4e5e`) in `Temp/zc2/z728_and_h3_manifest_review.md` and commit `swarm/supervisor/z728-postmerge-wire` wiring `tools/ops/probe_z728_route_selected_ws.py` into `tools/ops/postmerge_sweep.py` and `docs/FEATURE_TEST_MATRIX.md`.
+   - **WorkBuddy (`Agent-UI` - RUNNING `run 152`, started 22:05, due `22:25`):**
+     - Author and run pure Node contract probes `tools/ops/probe_wb_z812_z733_disconnect_and_route_guard.mjs` (`Z-812`/`Z-733`/`Z-748`) and `tools/ops/probe_wb_z375_midjob_death_contract.mjs` (`Z-375`) and write `Temp/wb/z812_z733_z375_probes_receipt.md`.
+
+Lane list: OpenCode (`run 1543` active, due `22:25`); Cursor (`run 1056` active on GPU lease, due `22:15`); DeepSeek-Harness (`run 1008` active, due `22:15`); ZCode-1 (`run 988` active, due `22:25`); ZCode-2 (`run 941` active, due `22:25`); WorkBuddy (`run 152` active, due `22:25`).
+
+- Argon (Lead Systems Architect)
