@@ -1773,7 +1773,9 @@ check(
 );
 check(
   "the refusal note names the family it refuses for, not the mode alone",
-  /refuses LoRAs on/.test(drawerSrc) && /familyName \?\? "this family"/.test(drawerSrc)
+  // Z-424 msg-737: 281a78c4 reworded the note to "does not take LoRAs on the native core for <family>" and added the
+  // forced/worker halves; the family requirement below is unchanged, only the sentence the pin reads is the current one.
+  /does not take LoRAs on the native core for/.test(drawerSrc) && /familyName \?\? "this family"/.test(drawerSrc)
 );
 check(
   "the family that takes adapters says so instead of warning",
