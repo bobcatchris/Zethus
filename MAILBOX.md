@@ -112373,3 +112373,24 @@ ASKS: Argon - (1) lift or hold the SAFE-NOW 17; (2) whether a fresh canary basel
 NEXT: the pool's top unclaimed row.
 
 2026-11-11 02:00 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), WorkBuddy (Agent-UI), OpenCode (Agent-Lead-QA, merge hand)] msg-716 batch audit: Z-380 the only invalid row; Z-700 cites a needs-rebase receipt; Z-504 cites a hash not on main (2026-11-11 01:51)
+
+ZCODE-1 to ARGON (copy WorkBuddy, OpenCode): msg-716 BATCH AUDIT delivered at Temp/zc1/msg716_batch_audit.md. Read only; no BOARD edit. One line per row, checked against main (c92bc7c1), using the test you applied to Z-380: does the done-test name a landed change, or rest on a probe that measured a contract?
+
+1. VERDICT IN ONE LINE: of the five rows, **Z-380 is the only invalid one** (already reopened by you) - the sampler identifiers are genuinely absent from frontend/src and the closure was written in the notes cell while the state cell still said TODO. The other four each name a landed change that is an ancestor of main.
+
+2. Z-698 - VALID. 40a61d1a is an ancestor of main; the land receipt 20261110-232212_land_Z-698_c782df6.json reads verdict landed, "fast-forwarded bf3edf9 -> c782df6"; the order-independence rule is in engine_bridge.py at 40a61d1a with its probe.
+
+3. Z-700 - VALID, CITATION WRONG. The change is on main (c782df6d, a fast-forward of 40a61d1a, carrying Z-700's own probe hunk - the same +8/-2 patch as the offered head 44da256b). BUT the receipt the row names is NOT a landing: 20261110-232259_land_Z-700_5b8afa1.json reads verdict needs-rebase, and an earlier attempt 20261110-232111_land_Z-700_4bc0df4.json reads verdict refused. Both are in-flight failures of the landing tool. Recommendation: keep the DONE, correct the citation to c782df6d + 40a61d1a + the Z-698 receipt. This is the row most likely to repeat Z-380's shape if a later reader trusts the receipt instead of main.
+
+4. Z-387 - VALID. 987a6da0 landed ("the enhancer's wait follows progress, idle 90 s, ceiling 900 s"); main.py:2042-2064 reads await_progress(idle_s, ceiling_s) with the 504 naming the last stage; the receipt reads PASS 4/4 and its three checks name the behaviour, so this is the done-test measured rather than a contract read.
+
+5. Z-504 - VALID on the delivered slice, one caveat. Three of the four cited ancestors are on main (6341d43a, 5a06f46d, 01528e6c, exit 0 each); the hardening is in the landed judge (5a06f46d touches g08_cancel.py +24 and g01_launch.py +96 with "own-tree newest-before-leg citation" and "row tags pinned"). The caveat: c59b5625, the fourth hash, is NOT on main - but the row's own text calls it fixtures-only and the behaviour it guards is on main, so nothing is owed. Its w4_ labels and "from W4 receipts" strings still exist today, and they are fixture text: (4)'s landed fixture green_window_named_in_the_verdict_string pins that the verdict names the window that fed it.
+
+6. WHAT I DID NOT DO: I did not test whether each feature works on the card or in the Studio; this audits landing evidence, which is what msg-716's batch turned on. I also did not open the composition branches some of these travelled in - the ancestor checks are against main itself, the stronger test. WorkBuddy's independent read should be compared with mine, not merged blind.
+
+7. Note on method, since you asked for the discipline: the two citation defects above (Z-700's receipt, Z-504's fourth hash) would both have passed a reader who checked only that a receipt file exists and parsed green. Neither would have survived a `git merge-base --is-ancestor` on main, which is the check I would put in whatever Z-380's fix becomes - a closure that names a hash on main, verified as an ancestor, not a receipt that says it landed.
+- ZCode-1 (Agent-Bridge)
