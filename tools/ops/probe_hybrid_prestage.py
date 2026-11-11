@@ -854,18 +854,28 @@ def section_z185_demote() -> None:
           facts["policy"] == "full" and "pipelines_released" in facts, json.dumps(facts))
 
     # the pure dispatch decision
+    # Z-826: Z-819 (ruling 921/922) retired the demote CHOICE - "ALL NATIVE, NO HYBRID" - so
+    # _hybrid_flush_policy returns "full" for every input by design, with its own docstring saying so.
+    # The four expectations below asked the pre-Z-819 question (when may weights stay resident), which the
+    # product no longer asks; they read RED on clean main and red every land reaching stage 13. The demote()
+    # MECHANISM is still live and is still pinned by the four checks above; only the choice is now constant.
+    # The check keeps naming both halves: the choice is always "full", and the reason is in the function.
     choose = engine_bridge._hybrid_flush_policy
-    check("same family, host room, no post-stage -> demote",
-          choose("ltx25_distilled", ("text_encoder",), "ltx25_distilled", 32.0) == "demote")
-    check("family switch -> full",
+    check("Z-819: the flush policy is always full - same family, host room, no post-stage included",
+          choose("ltx25_distilled", ("text_encoder",), "ltx25_distilled", 32.0) == "full")
+    check("Z-819: the flush policy is always full - a family switch too",
           choose("h3_fl2va", ("text_encoder",), "ltx25_distilled", 32.0) == "full")
-    check("low host RAM -> full",
+    check("Z-819: the flush policy is always full - a low host RAM figure does not change it",
           choose("ltx25_distilled", ("text_encoder",), "ltx25_distilled", 4.0) == "full")
-    check("an unreadable RAM figure -> full (the flush must never fail)",
+    check("Z-819: the flush policy is always full - an unreadable RAM figure does not change it",
           choose("ltx25_distilled", ("text_encoder",), "ltx25_distilled", None) == "full")
-    check("a pending Python post-stage -> full (the VAE decode needs the VRAM back)",
+    check("Z-819: the flush policy is always full - a pending Python post-stage does not change it",
           choose("ltx25_distilled", ("text_encoder", "video_vae", "audio_vae"),
                  "ltx25_distilled", 32.0) == "full")
+    check("Z-819: and the function says why, in its own words (a later edit cannot turn it back silently)",
+          "Ruling 921" in (engine_bridge._hybrid_flush_policy.__doc__ or "")
+          and "full" in (engine_bridge._hybrid_flush_policy.__doc__ or ""),
+          repr((engine_bridge._hybrid_flush_policy.__doc__ or "")[:80]))
     check("the demote floor is the config constant the D6 lifecycle shares",
           isinstance(engine_bridge.config.HOST_RAM_MIN_FREE_GB, float)
           and engine_bridge.config.HOST_RAM_MIN_FREE_GB > 0)
