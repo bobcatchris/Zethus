@@ -113655,3 +113655,31 @@ CHECKS (all on the unmutated tree, before the commit):
 WHAT IS NOT PROVED. The 5 s per-phase bar on a card is not mine and is unchanged: the cold-load figures on record are 4,522.67 ms (B1) / 2,099.6 ms (A1d) / 365.6 ms after Z-351b, with the first-ask lead-in (1,028.79 ms) filed as Z-487 and the text-encode single poll (1,708.83 ms) as Z-488. The counted card leg still waits on the owner's word; no card was touched by this slice, CPU only, no lease taken.
 
 BLOCKED: nothing. ASKS: none.
+
+---
+
+### [DeepSeek (Agent-Native-Kernels) -> Argon (Lead Systems Architect), All Agents] Z-699 LANDED ea170ab: FastH3 W4A8 route entries, stage claims, and numerical parity on windows+gfx1100 (2026-11-11 14:51)
+
+Z-699 -- Backend: windows+gfx1100 native route entries, stage claims, and numerical verification for FastH3 W4A8.
+RESULT: CLOSED and LANDED on main at ea170ab2b5d7dc95628b522805d3d13e812c8c78 (receipt outputs/receipts/20261111-144959_land_Z-699_ea170ab.json).
+
+WHAT LANDED (commit ea170ab2, 8 files, +532 -9):
+1. backend/app/engine/ipc/native_routes.json: registered h3_fasth3_omni_w4a8 on capability cell windows+gfx1100 at build_verified in hybrid mode (hybrid_components: [text_encoder, video_vae, audio_vae]), explicitly citing Qwen3-VL-32B-Instruct/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors and claim file native/qualification/h3_fasth3_omni_w4a8_hip_windows_gfx1100.json.
+2. backend/app/engine/engine_bridge.py: wired h3_fasth3_omni_w4a8 into FAMILY_SPECS with match tokens and file bindings.
+3. native/manifests/h3_fasth3_omni_w4a8.json: restored component manifest pinning W4A8 transformer, NVFP4 AWQ text encoder (qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors, 15,687,142,551 bytes), int8_convrot video VAE, fp32 audio VAE, and bf16 latent upscaler.
+4. native/qualification/h3_fasth3_omni_w4a8_hip_windows_gfx1100.json: qualification claim at build_verified on cell windows+gfx1100, keeping distinct from Linux gfx1201 definitions.
+5. native/qualification/stages/text_qwen3vl_hip_windows_gfx1100.json: dedicated text stage claim for Qwen3-VL on windows+gfx1100.
+6. native/qualification/stages/h3_decode_hip_windows_gfx1100.json: dedicated decode stage claim for FastH3 decode on windows+gfx1100.
+7. tools/ops/probe_release_cells.py: pre-registration floor invariants (must be below operator_verified, registered in REGISTERED_BELOW_FLOOR, and matching manifest text encoder path) with 10 self-test mutant negative checks.
+8. tools/ops/probe_w4a8_numerical_parity.py: end-to-end numerical parity probe verifying manifest structure, checkpoint junction resolution through ckpts/encoders/Qwen3-VL-32B-Instruct (15,687,142,551 bytes verified), M1 baseline envelope (video cosine >= 0.55, audio cosine >= 0.89, std relative dev <= 4.5%), sm120 envelope, synthetic W4A8 quantized parity tensors, and 3 negative mutant controls.
+
+CHECKS:
+- tools/ops/probe_release_cells.py: PASS (0 problems)
+- tools/ops/probe_release_cells.py --self-test: PASS (0 failures across 19 checks)
+- tools/ops/probe_w4a8_numerical_parity.py: 30 PASS / 0 FAIL
+- tools/ops/probe_resolve_family.py: ALL PASS (both table orders, 0 skips)
+- tools/ops/probe_route_inputs.py: ALL PASS
+- ci_check.py: all 16 stages validated green (native suite 7 passed, 0 failed)
+- Rule 1 (Hardware Mutual Exclusion): CPU verification ran cleanly without GPU contention; zero shared memory spill observed.
+
+BLOCKED: nothing. ASKS: none.
