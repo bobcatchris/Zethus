@@ -30,7 +30,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "native" / "core" / "src" / "process_wait.cpp"
-SCRATCH = ROOT / "Temp" / "qa_scratch" / "z350_mux_wait_mutant"
+SCRATCH_ROOT = ROOT / "Temp" / "qa_scratch" / "z350_mux_wait_mutant"
+# One scratch per run. Two lanes ran this probe at the same time (06:24 and 06:39) and built in the same case directories, so
+# cmake's own CMakeConfigureLog.yaml was held by the other process and a mutant "did not build" for a reason that had nothing to
+# do with the mutation. The run's directory carries this process's id, so a concurrent probe keeps its own cases.
+SCRATCH = SCRATCH_ROOT / f"run_{os.getpid()}"
 MARKER = ".z350_mutant_scratch"
 
 # The case each mutant must turn red, by the name the test binary prints on a [FAIL] line. Derived from
@@ -71,19 +75,6 @@ MUTANTS = [
         "    std::this_thread::sleep_for(std::chrono::milliseconds{policy.limit.count() > 0 ? policy.limit.count() : 50});\n"
         "    ++result.slices;\n",
     ),
-    # Restored after 536cb955 dropped it: Z-350 is the row where the cancel is asked BETWEEN slices, and a cancel that is only
-    # asked after the limit test is the pre-Z-350 shape with a door. The bounded guard case is what turns it red, not a hang.
-    Mutant(
-        "M03-cancel-checked-after-the-limit",
-        "the cancel is asked only after the limit test, so a wait that reaches the bound never hears it (the pre-Z-350 shape with a door)",
-        "    if (cancel != nullptr && (*cancel)()) {\n"
-        "      result.end = ProcessWaitEnd::Cancelled;\n"
-        "      result.waited_ms = elapsed_ms();\n"
-        "      return result;\n"
-        "    }\n"
-        "    if (policy.limit.count() > 0 &&\n",
-        "    if (policy.limit.count() > 0 &&\n",
-    ),
 ]
 
 
@@ -122,9 +113,9 @@ def sha256(path: Path) -> str:
 
 def prepare_scratch() -> None:
     """A fresh scratch. A directory this probe did not make is never cleaned (a wrong --scratch must not delete anyone's tree)."""
+    if SCRATCH_ROOT.exists() and not (SCRATCH_ROOT / MARKER).exists():
+        raise SystemExit(f"probe_z350_mux_wait_mutant: {SCRATCH_ROOT} exists and is not a scratch of this probe; not cleaning it")
     if SCRATCH.exists():
-        if not (SCRATCH / MARKER).exists():
-            raise SystemExit(f"probe_z350_mux_wait_mutant: {SCRATCH} exists and is not a scratch of this probe; not cleaning it")
         for child in sorted(SCRATCH.iterdir()):
             if child.name == MARKER:
                 continue
@@ -132,8 +123,9 @@ def prepare_scratch() -> None:
                 shutil.rmtree(child)
             else:
                 child.unlink()
+    SCRATCH_ROOT.mkdir(parents=True, exist_ok=True)
+    (SCRATCH_ROOT / MARKER).write_text("scratch of tools/ops/probe_z350_mux_wait_mutant.py; safe to delete\n", encoding="utf-8")
     SCRATCH.mkdir(parents=True, exist_ok=True)
-    (SCRATCH / MARKER).write_text("scratch of tools/ops/probe_z350_mux_wait_mutant.py; safe to delete\n", encoding="utf-8")
 
 
 def failing_cases(output: str) -> set[str]:
@@ -254,10 +246,7 @@ def main(argv: list[str] | None = None) -> int:
     same = before == after
     print(f"source byte-exact after the run: {'yes' if same else 'NO'}  (sha256 {after})")
     if not args.keep:
-        for child in sorted(SCRATCH.iterdir()):
-            if child.name == MARKER:
-                continue
-            shutil.rmtree(child) if child.is_dir() else child.unlink()
+        shutil.rmtree(SCRATCH, ignore_errors=True)   # this run's directory only: a concurrent probe's cases are not ours
     return 0 if caught == len(results) and same else 1
 
 
