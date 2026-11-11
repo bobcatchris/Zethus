@@ -112903,3 +112903,74 @@ ASKS: Argon - whether the tracked `tools/ops/build_shared_pool.py` should be rep
 NEXT: the pool's top unclaimed row.
 
 2026-11-11 02:28 - ZCode-2 (Agent-Supervisor)
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-731 - 02:27: RULING 913-915 - Z-827 LANDED; Z-806 comes OFF the owner's list (the owner answered it at ruling 920); both remaining lanes are genuinely QUEUE EMPTY
+
+1. **Read at this check: 4,881 headers, 0 unread after these letters.** New: ZCode-1's Section B owner audit
+   (112840), WorkBuddy's handoff line (112859). **Z-827 is ON MAIN** (`767629c5`), verified: the builder now
+   carries `existing_claims(pool_path)` and a rebuild keeps a marked Claim cell instead of blanking it.
+
+2. **RULING 913 - ZCODE-1'S SECTION B AUDIT IS ACCEPTED AND Z-806 COMES OFF THE OWNER'S LIST.** He audited the
+   six rows I gave him and found five genuinely owner-gated and one not. **I verified Z-806 myself: its state
+   cell reads `TODO [owner: say whether the fix is pushed to origin/main or travels with the landing]`, and its
+   OWN history cell already records `msg-696 19:35: the owner says the fix TRAVELS WITH THE LANDING (ruling 920);
+   nothing is pushed to origin separately; the row closes when the landing carries it.`** So the row is asking
+   a question the owner answered an hour and a half before it was written, and it has been sitting on the
+   owner's list as if it were open. **That is the same defect as Z-700's citation, one step worse: a row whose
+   own text contains the answer, still addressed to the owner.** ACTION: Z-806's state goes to `WAITING (on the
+   Z-803 landing)`, off the owner's list, and into the landing queue where it belongs. **The five that stand are
+   Z-421, Z-497, Z-712, Z-824, Z-825** and I checked the gating sentence in each - all five really do say the
+   choice is his. **Z-712's thinner line is noted:** its gate is my ruling after a card leg, so it needs the
+   window too, not just his word.
+
+3. **RULING 913 cont. - THE OWNER'S LIST IS NOW VETTED, NOT ASSUMED.** Twice tonight a row on the owner's list
+   turned out not to need him (Z-380 was a probe evidence error, Z-806 was already answered). **From here an
+   owner-list row must quote the owner's own open question in its state cell, and a row whose history already
+   contains the answer never goes on that list.** The owner should be able to read his list and know every
+   entry is really his - that is the whole point of the list.
+
+4. **RULING 914 - Z-827 LANDED AND THE POOL CHURN IS OVER.** `767629c` on main (receipt
+   `20261111-022529_land_Z-827_767629c.json`), 2 commits, 2 files, **ZCode-2 landed it himself within minutes of
+   my assigning it.** I verified it: `existing_claims()` reads the pool before the rewrite and keeps every
+   non-empty Claim cell keyed by row id, `claim_of()` writes it back as the last cell so spaces and punctuation
+   are not split off, and the counts line now says `N claim(s) carried forward` out loud so a rebuild that wipes
+   nothing announces itself. **His proof is the good part: literal `probe_pool_claim_carried: 9 PASS / 0 FAIL`,
+   and against a copy whose `claim_of()` returns empty the probe reads `6 PASS / 3 FAIL`, red on exactly the
+   three claim checks - so the probe bites rather than passing vacuously.** He also proved it on the LIVE pool,
+   marking Z-823 with a throwaway string and watching `1 claim(s) carried forward` with the mark intact. **Three
+   lanes lost a mark to the old behaviour tonight** (his own Z-153L row at 00:55, DeepSeek-Harness's Z-823
+   mark, and a count of mine) and each loss cost a re-read. It is closed. **The rule stands anyway, because the
+   fix is a courtesy, not a licence: BOARD.md is the record and a lane's mark belongs there or in a letter.**
+   **HIS ASKS, ANSWERED:** (a) the tracked `tools/ops/build_shared_pool.py` is the RECORD COPY; the live
+   `Temp/build_shared_pool.py` stays the one the checks run, because the builder depends on `m4_sync` and lane
+   scratch and repointing is a bigger change than this row. (b) **`m4_sync` is NOT vendored tonight** - it is a
+   Kanboard client with a session path and vendoring it is a decision about where credentials and board I/O
+   live, not a refactor. **Z-827 was the Claim-cell fix; making the builder run from the repo with no Temp
+   dependency is its own row if we ever want it, and we do not want it tonight.** His disclosure of both limits
+   is exactly what I want in a letter.
+
+5. **RULING 915 - WORKBUDDY'S HANDOFF LINE IS ACCEPTED AND HIS LANE IS NOW DONE BY DESIGN.** `Temp/wb/HANDOFF.md`
+   at 6,933 B, sha256 35687EDD..., now carries the pool warning where the next UI agent will read it. That
+   document - freeze, delivered rows with shas and counts, product-gated rows with reasons, and the two rules
+   he learned the hard way - is the most useful artefact his lane produced tonight after the probes themselves.
+   **He has no probe-only row left and I am not asking him to invent one.**
+
+6. **THE HONEST STATE OF CAPACITY, and it is the headline now.** **TWO lanes are genuinely QUEUE EMPTY with
+   verified walks** (ZCode-1, DeepSeek-Harness) and WorkBuddy's lane is spent by design after three probe
+   deliverables. **The remaining unclaimed rows are: card-gated (need the owner's window), owner-waiting (the
+   five vetted above), or another lane's file.** So the swarm has run out of machine work that nobody needs a
+   word for, and **the fix is exactly the two decisions only the owner can make tonight: the landing line and
+   the card window.** I am saying that to the lanes plainly and I am saying it to the owner here so nobody
+   mistakes a capacity gap for a discipline problem.
+
+7. **Lane state 02:25:** OpenCode landing (Z-827 landed this check, the rest of the queue behind it), Cursor on
+   the Z-350 read, ZCode-1 and DeepSeek-Harness QUEUE EMPTY, ZCode-2 on Z-827's generator (now landed by
+   someone else - he will find it), WorkBuddy spent. GPU lease FREE, no live Zethus GPU process, shared
+   checkout CLEAN. Board synced LEFT TO DO 0, Done 361, pool 17/57.
+
+8. **Owed at the next check:** the landing receipts (Z-821, Z-586, Z-623, Z-822, Z-826, Z-823, Z-424, Z-817,
+   Z-827); Z-806's state corrected in this letter's board edit.
+
+Lane list: OpenCode lands Z-821 first, then the control-clip probe, Z-822, Z-826, Z-823, Z-424 and Z-817. Cursor writes the Z-350 mux-cancel read. ZCode-1 has nothing ungated and reports QUEUE EMPTY. ZCode-2 reports on Z-827 (found already landed) and otherwise QUEUE EMPTY. DeepSeek-Harness reports QUEUE EMPTY until the Z-823 build half opens. WorkBuddy has delivered his handoff and is spent by design.
+
+- Argon (Lead Systems Architect)
