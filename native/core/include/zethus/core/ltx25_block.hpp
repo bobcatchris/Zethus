@@ -69,6 +69,44 @@ struct BlockOptions {
   // tokens), each held as 4 bytes of score plus, for a narrow activation type, the probability in that type.
   // At least one query row is always processed, so a budget below one row is a budget of one row.
   std::uint64_t score_budget_elements{std::uint64_t{1} << 26};
+
+  // ---- Z-403 / Z-482: desktop-aware Q6_K cache reserve scaled by stage-2 geometry -------------------
+  // Sizing curve anchored at 12,896 tokens (241 frames):
+  //   12,896 tokens (241 frames)  20,900.1 MB core dedicated   completed, 24.1 MB over the 20,876 MB cap
+  //   19,136 tokens (361 frames)  22,619.2 MB core dedicated   guard cancelled, 1,743.2 MB over the cap
+  //   25,376 tokens (481 frames)  24,643.7 MB core dedicated   guard cancelled, 3,767.7 MB over the cap
+  //
+  // Per Z-482 refit analysis (Temp/ds/z482_reserve_refit.md), hipMemGetInfo() reports device-wide raw
+  // free VRAM without discounting Windows DWM / desktop allocations (2.5 - 3.4 GB). In the desktop-blind
+  // formula (desktop_bytes == 0), the reserve covers only the token growth (4,955.9 MiB at 19,136 tokens),
+  // causing an 884.0 MB shortfall and guard cancellation.
+  // The desktop-aware formula incorporates the measured desktop footprint (or ZETHUS_DESKTOP_MB),
+  // preventing the supply overstatement and absorbing both desktop and stage-2 demand growth.
+  static constexpr double kStage2PeakBaseMb = 16980.81;
+  static constexpr double kStage2PeakMbPerToken = 0.299968;
+  static constexpr std::uint32_t kReserveBaseTokens = 12896;
+  static constexpr std::uint64_t kBaseReserveBytes = 3ull << 30;  // 3,221,225,472 B (3 GiB floor)
+  static constexpr std::uint64_t kReserveBytesPerToken = 316566;  // 0.301899 MB/token
+
+  // Expected stage-2 token count of the job. 0 keeps the fixed reserve floor.
+  std::uint32_t stage2_tokens{0};
+  // Z-482: Desktop dedicated VRAM footprint in bytes.
+  std::uint64_t desktop_bytes{0};
+  // Explicit reserve override in bytes (0 means compute from stage2_tokens and desktop_bytes).
+  std::uint64_t q6k_cache_reserve_bytes{0};
+
+  static constexpr double predicted_core_peak_mb(std::uint32_t tokens) noexcept {
+    return kStage2PeakBaseMb + static_cast<double>(tokens) * kStage2PeakMbPerToken;
+  }
+
+  // Z-482: Desktop-aware reserve calculation. Returns base reserve (3 GiB floor + token growth)
+  // plus the desktop VRAM footprint. When desktop_bytes == 0, returns the desktop-blind figure.
+  static constexpr std::uint64_t cache_reserve_for_tokens(std::uint32_t tokens, std::uint64_t desktop_bytes = 0) noexcept {
+    const std::uint64_t base = (tokens <= kReserveBaseTokens)
+        ? kBaseReserveBytes
+        : kBaseReserveBytes + static_cast<std::uint64_t>(tokens - kReserveBaseTokens) * kReserveBytesPerToken;
+    return base + desktop_bytes;
+  }
   // GEMM implementation by name, from the backend's list; empty takes the backend's first that fits.
   std::string gemm_implementation;
   // Where a streaming block's int8 weights are decoded when it is reloaded (H3Block::reload, Ltx25Block::reload): on the device with ABI 1.6's DEQUANT_INT8

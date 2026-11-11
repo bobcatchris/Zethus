@@ -12,6 +12,10 @@ zethus_add_test(formats_test
     SOURCES formats/formats_test.cpp
     LIBS zethus_formats)
 
+zethus_add_test(w4a8_test
+    SOURCES formats/w4a8_test.cpp
+    LIBS zethus_formats)
+
 # The GGUF reader and the ggml-exact Q6_K dequantizer: synthetic files, a hostile-header corpus, a
 # per-position oracle written independently of the production loop, and the real uncensored
 # checkpoint when it is present (skipped without it). Host code only.
@@ -764,6 +768,10 @@ zethus_add_test(ltx25_blockquant_test
 # one resident block, against the newest-slab rule Z-267 shipped; no device, no checkpoint.
 zethus_add_test(ltx25_q6k_pack_test
     SOURCES models/ltx25_q6k_pack_test.cpp
+    LIBS zethus_ltx25)
+
+zethus_add_test(ltx25_q6k_reserve_test
+    SOURCES models/ltx25_q6k_reserve_test.cpp
     LIBS zethus_ltx25)
 
 # The tiling choice a decode too large for one pass takes (Z-319): the four pairs Z-318 refuses are admitted by a tiling whose every tile

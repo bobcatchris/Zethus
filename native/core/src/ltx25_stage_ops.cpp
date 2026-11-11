@@ -500,8 +500,16 @@ std::uint64_t StageOps::q6k_cache_budget_bytes() {
     if (const char* text = std::getenv("ZETHUS_Q6K_CACHE_MB"); text != nullptr && *text != '\0') {
       budget = std::strtoull(text, nullptr, 10) << 20;
     } else if (Result<host::DeviceInfo> info = ctx->info(); info && info.value().free_memory_bytes > 0) {
-      constexpr std::uint64_t kReserveBytes = 3ull << 30;  // the dense weight workspace, activations, standby and heads
-      if (info.value().free_memory_bytes > kReserveBytes) budget = info.value().free_memory_bytes - kReserveBytes;
+      std::uint64_t desktop_bytes = options.desktop_bytes;
+      if (desktop_bytes == 0) {
+        if (const char* dt = std::getenv("ZETHUS_DESKTOP_MB"); dt != nullptr && *dt != '\0') {
+          desktop_bytes = std::strtoull(dt, nullptr, 10) << 20;
+        }
+      }
+      const std::uint64_t reserve = options.q6k_cache_reserve_bytes > 0
+                                        ? options.q6k_cache_reserve_bytes
+                                        : BlockOptions::cache_reserve_for_tokens(options.stage2_tokens, desktop_bytes);
+      if (info.value().free_memory_bytes > reserve) budget = info.value().free_memory_bytes - reserve;
     }
     q6k_cache_budget = budget;
   }

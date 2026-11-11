@@ -1,0 +1,10 @@
+{
+  "name": "nan_scales",
+  "rows": 2,
+  "cols": 64,
+  "codebook_b64": "AAAAwQAA4MAAAMDAAACgwAAAgMAAAEDAAAAAwAAAgL8AAAAAAACAPwAAAEAAAEBAAACAQAAAoEAAAMBAAADgQA==",
+  "packed_b64": "EDJUdpi63P4QMlR2mLrc/hAyVHaYutz+EDJUdpi63P5lh6nL7Q8hQ2WHqcvtDyFDZYepy+0PIUNlh6nL7Q8hQw==",
+  "scales_b64": "OH//OP84OH8=",
+  "host_int8_b64": "+Pn6+/z9/v8AAQIDBAUGBwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA+Pn6+/z9/v8AAQIDBAUGBwAAAAAAAAAAAAAAAAAAAAD9/v8AAQIDBAUGB/j5+vv8/f7/AAECAwQFBgf4+fr7/AAAAAAAAAAAAAAAAAAAAAA=",
+  "note": "One input for the host decode (native/formats/src/w4a8.cpp) and the repository Python decode (backend/engine/shared/qtypes/asym_w4a8_int8.py, _decode_w4a8_torch): two rows of 64 values, codebook entry i is i - 8, the indices of a row cycle through all 16 values (index at (row, col) is (col + 5 * row) mod 16, the even column in the low nibble), scale bytes 0x38 (1.0) except 0x7F and 0xFF, the two E4M3 NaN encodings, in the groups where the scales array says so. host_int8_b64 is what the HOST gives (a NaN scale zeroes its group of 16; every other group is index - 8): native/tests/formats/w4a8_test.cpp holds the host to it; native/tools/w4a8_nan_probe.py holds Python to it and says where Python differs."
+}
