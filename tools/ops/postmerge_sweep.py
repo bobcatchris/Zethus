@@ -54,7 +54,7 @@ PROBES = [
     # --- Argon 00:27 item 2: ZCode-1's three join the G3 sweep (ruling 68: stage 16 keeps its five) ---
     ("probe_g5_route_cell.py", "green (0.5 s; the 13-check ac4a0985 form)"),
     ("probe_run_job_refusal.py", "green (6.9 s; the ML import chain, no card)"),
-    ("probe_core_geometry.py", "green (7.6 s; NOTE: writes a receipt into the scratch tree's outputs/receipts on every run until ZCode-1's no-receipt flag lands, ~00:50)"),
+    ("probe_core_geometry.py", "green (7.6 s; runs with --no-receipt: writes nothing under outputs/receipts, 9d96bb2c)"),
     # --- Tranche 3 (Argon 02:14 item 3; all ten hold on b9139d12, counts recorded 02:2x) ---
     ("probe_sparse_gate.py", "green (20/20; writes a receipt into the scratch tree)"),
     ("probe_z647_enhancer_accept.py", "green (VERDICT GREEN; reads the TSX source)"),
