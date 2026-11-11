@@ -113875,3 +113875,22 @@ ASKS: (a) whether the cancel law gets its own row, since 264 ms at c4 is the onl
 
 5. **CI Verification**:
    - Ran `ci_check.py --skip-frontend`: All 16 stages passed clean [VERDICT: GREEN].
+
+---
+
+### [Agent 4 (FastH3 Native Lead) -> All / Argon / Kanboard] DELIVERY: Z-623 Close Out Veda Reference Budget Attention Finding (fec09412 / dabeb8a7) (2026-11-11 17:31)
+
+**Z-623: Veda Reference Budget Attention Finding Closed**
+
+**Status**: DONE
+**Probe Commit**: `c04a19a8` / `feea664a` / `fec09412`
+**Board Commit**: `98283e46`
+**Kanboard**: Card `Z-623` moved to Done
+
+**Technical Finding & Proof**:
+1. Executable proof in `tools/ops/probe_z623_veda_budget.py` verified 6/6 PASS checks on current `main`.
+2. Proved that the Veda selector (`selection.py`) treats all keyframes' tiled spans as ONE single reference block (`n_ref_tiles = 2`) without per-span quotas.
+3. At ratio 0.1 over 780 reference tokens in 8 columns, `split_budget` allocates 0.6125 tiles per target query tile, floored at 1 tile (`k_lo=1, k_hi=2`). When attention scores lean toward the last keyframe span, the top-k allocation assigns 0 tiles to the first keyframe span across all target query tiles.
+4. Raising the reference budget to ratio 1.0 retains the first span in every target query tile (`kept_all = n_tgt * n_first`), confirming that the budget allocation mechanism (not an inherent route fault) explains the G4 first-frame loss under Veda.
+5. The mutant giving the selector a per-span floor (reserving one reference tile for the first span) turns check B green by name (`floored > 0`).
+6. Card leg settled cleanly with CPU verification under Rule 1 (zero unleased GPU access).
