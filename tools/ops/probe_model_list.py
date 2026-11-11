@@ -15,9 +15,12 @@ of the way. No GPU, no torch.
   E  the Composer side, frontend/src/store/useModelStore.ts, bundled with the frontend's own esbuild and run under
      node (probe_model_list.mjs) against this very catalogue: the default list, the "Show all" switch, the filter,
      the grouping, which entries can be picked, and gateways that send no ``role``.
-  F  the weights are really there, and where they live: every checkpoint the catalogue offers is a file on disk
-     (a symlink counts, because the bytes are readable), and the probe names any that link off-drive, since then
-     the catalogue depends on that drive staying mounted (AGENTS.md rule 2: models live in S:\\Zethus\\ckpts).
+F  the weights are really there, and where they live: every checkpoint the catalogue offers is a file on disk
+      (a symlink counts, because the bytes are readable), and the probe names any that link off-drive, since then
+      the catalogue depends on that drive staying mounted (AGENTS.md rule 2: models live in S:\\Zethus\\ckpts).
+   G  one file reached through a junction is one model (Z-764 / finding 66): a scratch store holding one file by
+      two paths lists it once and prints no 'duplicate model id' line; the mutant that removes the same-file fold
+      announces the pair again and is caught by name.
 
     python tools/ops/probe_model_list.py
 """
@@ -274,6 +277,78 @@ if off_drive:
           f"({detail}) - the catalogue depends on that drive being mounted")
 else:
     print(f"[NOTE] all {len(advertised)} advertised checkpoints are local to {ckpts}")
+
+# -- G. one file reached through a junction is one model, not a duplicate (Z-764 / finding 66) -------------
+# The store on this host is full of junctions and links (ckpts/qwen_2_1 reaching the Wan2GP copy, download
+# subfolders, the restored node_modules trees). When two catalogue paths stat to the same bytes, the scan must
+# fold them into the single model they are. The fix is gateway._same_file (main.py) and the guard is the branch at
+# "_same_file(path, root / kept)". A probe that only ever saw real duplicate files would stay green with that
+# branch deleted, so this builds the junction pair in a scratch store and also runs the mutant that removes the
+# fold: the good case keeps one row and prints no shadow line, the mutant announces the pair again.
+import os as _os
+
+scratch_g = Path(_os.environ.get("TEMP", str(ROOT / "Temp"))) / "probe_model_list_z764"
+try:
+    shutil.rmtree(scratch_g)
+except OSError:
+    pass
+store = scratch_g / "ckpts"
+real_dir = store / "h3"
+real_dir.mkdir(parents=True, exist_ok=True)
+payload = b"\0" * 64
+# The duplicate branch keys on path.stem: two paths only collide when they carry the same file name, which is the
+# real junction case (one file reached from two folders). So the alias is the SAME name in a second folder.
+leaf_a = real_dir / "minimax_h3_dit.safetensors"     # the real file
+alias_dir = store / "downloads" / "minimax_h3"       # a download folder, the host's idiom for a second path
+alias_dir.mkdir(parents=True, exist_ok=True)
+leaf_b = alias_dir / "minimax_h3_dit.safetensors"    # a link to the same bytes, same stem
+leaf_a.write_bytes(payload)
+same_bytes = False
+try:
+    _os.link(leaf_a, leaf_b)                         # a hard link is one file two names, the same arithmetic as a junction
+    same_bytes = leaf_b.is_file()
+except OSError:
+    same_bytes = False
+if not same_bytes:                                   # a host without hard links: try a symlink (may need a privilege)
+    try:
+        _os.symlink(leaf_a, leaf_b)
+        same_bytes = leaf_b.is_file()
+    except OSError:
+        same_bytes = False
+check(same_bytes, "the scratch store has one file reachable by two paths (junction or link)",
+      "could not make a second path" if not same_bytes else "")
+
+saved_root_g = gateway.config.CKPTS_DIR
+saved_fold_g = gateway._same_file
+try:
+    gateway.config.CKPTS_DIR = store
+    gateway._ANNOUNCED_SHADOWS.clear()
+    import io as _io
+    from contextlib import redirect_stdout as _redir
+    buf = _io.StringIO()
+    with _redir(buf):
+        rows_folded = gateway._discover_models()
+    stems_folded = [m["model_id"] for m in rows_folded]
+    print_lines = [ln for ln in buf.getvalue().splitlines() if "[catalogue]" in ln]
+    check(len(stems_folded) == len(set(stems_folded)), "the folded scan lists each model id once",
+          f"{stems_folded}")
+    check("minimax_h3_dit" in stems_folded, "the real file's model is listed", f"{stems_folded}")
+    check(not print_lines, "one file through a junction prints no 'duplicate model id' line", f"{print_lines}")
+
+    # the mutant: the fold is gone (every pair of paths reads as two files)
+    gateway._ANNOUNCED_SHADOWS.clear()
+    gateway._same_file = lambda a, b: False
+    buf2 = _io.StringIO()
+    with _redir(buf2):
+        gateway._discover_models()
+    shadow = [ln for ln in buf2.getvalue().splitlines() if "duplicate model id" in ln]
+    check(any("minimax_h3_dit" in ln for ln in shadow),
+          "mutant \"the junction fold is gone (one file counts as two)\" is caught by the shadow line it prints",
+          f"{shadow}" if shadow else "no shadow line: the mutant is not caught")
+finally:
+    gateway.config.CKPTS_DIR = saved_root_g
+    gateway._same_file = saved_fold_g
+    gateway._ANNOUNCED_SHADOWS.clear()
 
 print()
 print("[ALL PASS]" if failures == 0 else f"[{failures} FAILED]")
