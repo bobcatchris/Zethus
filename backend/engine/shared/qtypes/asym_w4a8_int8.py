@@ -70,6 +70,33 @@ def _is_tensor_like(value):
     return value is not None and hasattr(value, "dtype") and hasattr(value, "shape") and hasattr(value, "ndim")
 
 
+def _refuse_nan_e4m3_scales(base: str, s_rel) -> None:
+    """Refuse a W4A8 scale carrying an E4M3FN NaN byte before any decode (Z-809, the Python half of the core's rule).
+
+    E4M3FN encodes NaN exactly as 0x7F (positive) or 0xFF (negative); the native core refuses a W4A8 layer whose
+    ``weight_s_rel`` carries one - "the layer is damaged and is not read" - because a NaN scale decodes the whole
+    group to NaN weights and silently poisons every output after it. This side refuses the same bytes with the same
+    words before decode: one uint8 view over the scale tensor, wherever the weights live, no values touched."""
+    if not _is_tensor_like(s_rel) or getattr(s_rel, "device", None) is not None and s_rel.device.type == "meta":
+        return
+    if s_rel.dtype == torch.float8_e4m3fn or s_rel.dtype == torch.uint8:
+        raw = s_rel if s_rel.dtype == torch.uint8 else s_rel.view(torch.uint8)
+        flat = raw.reshape(-1)
+        idx = ((flat == 0x7F) | (flat == 0xFF)).nonzero()
+        if idx.numel():
+            first = int(idx[0])
+            r, g = divmod(first, int(s_rel.shape[1]))
+            raise ValueError(f"the W4A8 layer '{base}' has a NaN E4M3 scale byte (0x{int(flat[first]):02X}) at row {r}, "
+                             f"group {g} of '{base}.weight_s_rel' (the first in row-major order): the layer is damaged and is not read")
+    elif s_rel.dtype.is_floating_point:
+        hits = torch.isnan(s_rel)
+        if bool(hits.any()):
+            idx = hits.nonzero()[0]
+            r, g = int(idx[0]), int(idx[1])
+            raise ValueError(f"the W4A8 layer '{base}' has a NaN scale at row {r}, group {g} of '{base}.weight_s_rel' "
+                             f"(the first in row-major order): the layer is damaged and is not read")
+
+
 def _collect_specs(state_dict, metadata=None):
     layers = _decode_metadata(metadata)
     specs = []
@@ -103,6 +130,7 @@ def _collect_specs(state_dict, metadata=None):
             raise ValueError(f"Invalid W4A8 grouping for '{base}': K={logical_k}, group={group_size}, ConvRot={convrot_group_size}")
         if correction is not None and tuple(correction.shape) != (logical_k // group_size, weight.shape[0]):
             raise ValueError(f"Invalid W4A8 correction shape for '{base}': {tuple(correction.shape)}")
+        _refuse_nan_e4m3_scales(base, s_rel)      # Z-809: a NaN E4M3 scale byte is refused before decode, as the core refuses it
         specs.append({"name": base, "weight": weight, "s_rel": s_rel, "s_channel": s_channel, "codebook": codebook,
                       "correction": correction, "group_size": group_size, "convrot_group_size": convrot_group_size})
     return specs
