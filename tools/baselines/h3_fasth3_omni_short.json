@@ -88,7 +88,7 @@
     "components": [
       {
         "id": "transformer",
-        "path": "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot.safetensors",
+        "path": "minimax_h3/FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot.safetensors",
         "rule": "H3_STRIP_WRAPPERS_PDD",
         "file_size": 23071232174,
         "tensor_count": 1082,
@@ -99,7 +99,7 @@
       },
       {
         "id": "text_encoder",
-        "path": "Qwen3-VL-32B-Instruct/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+        "path": "encoders/Qwen3-VL-32B-Instruct/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
         "rule": "H3_STRIP_TEXT_ENCODER_WRAPPER",
         "file_size": 15687142551,
         "tensor_count": 2054,
@@ -121,7 +121,7 @@
       },
       {
         "id": "audio_vae",
-        "path": "MiniMax-H3-audio_vae_fp32.safetensors",
+        "path": "minimax_h3/MiniMax-H3-audio_vae_fp32.safetensors",
         "rule": "H3_AUDIO_VAE_PREPROCESS",
         "file_size": 605429308,
         "tensor_count": 1087,
