@@ -72,6 +72,8 @@ PROBES = [
     ("probe_wb_z820_tier_thermometer.mjs", "green (5/5 PASS; dynamic safe/warning/cliff VRAM zones across 4 tiers)"),
     ("probe_wb_z385_continuation_contract.mjs", "green (12/12 PASS; continuation refusals, wired prefixes, clean wire serialization)"),
     ("probe_wb_z424_veda_contract.mjs", "green (7/7 PASS; chosenAttention, Option 2 honest SDPA on LTX, native Veda on H3)"),
+    ("probe_wb_z380_z381_parity_contract.mjs", "green (10/10 PASS; sampler route gating, honesty rule, 24-shot cap, queue runner)"),
+    ("probe_wb_z382_z383_controls_contract.mjs", "green (11/11 PASS; grain pass-through, filename sanitization, quality controls gating)"),
 ]
 
 # Argon 20:36 item 1: the counted formats, matched line kept, UNPARSED otherwise.

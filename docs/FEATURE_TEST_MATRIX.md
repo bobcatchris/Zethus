@@ -100,6 +100,17 @@ Sources read: `backend/app/engine/ipc/native_routes.json` (4 routes + diagnostic
 | Feature | Status | The pin |
 |---|---|---|
 | The W4A8 model file as a whole | **GREEN** on the integration line (SKIP without the store) | `probe_w4a8_store.py` (Z-707, `dee6bd27` on swarm/supervisor/w4a8-store-probe, ranged to OpenCode): the _ck rule pinned from the source, all five files resolved, the size against the provenance, `--md5` matching 7fe7426e..., `--selftest` with both mutants red |
+| Z-811 Stale attention mode reset on failed load | **GREEN** (landed `923d6fdb`) | `probe_attention_after_failed_load.py` (15/15 PASS, 7/7 mutants killed; resets attention mode stamp on sparse H3 load failure) |
+| Z-813 Replaced worker durable failed record | **GREEN** (landed `8eac357a`) | `probe_z813_replaced_worker_record.py` (10/10 PASS, 6/6 mutants killed; replaced worker claim failure routed through hub ingest) |
+| Z-768 R-NF NaN/Inf conformance guard | **GREEN** (landed `d472dc06`) | `ROTATE_QUANT_INT8` conformance guard in CPU reference and HIP device kernel; 18/18 CPU tests pass + 9/9 GPU tests pass on RX 7900 XTX |
+| Z-820 Hardware auto-tiering & session preflight | **GREEN** (landed `70d9d454`) | 4-tier hardware memory mapping (8/12/16/24 GB) and 12 GB session preflight gates; `probe_wb_z820_tier_thermometer.mjs` (5/5 PASS) |
+| Z-385 Video continuation contract | **GREEN** (landed `6fdab5c9`) | `probe_wb_z385_continuation_contract.mjs` (12/12 PASS; continuation refusal rules, wired prefixes, clean wire serialization) |
+| Z-424 Veda attention & Option 2 SDPA resolution | **GREEN** (landed `6fdab5c9`) | `probe_wb_z424_veda_contract.mjs` (7/7 PASS; chosenAttention precedence, Option 2 honest SDPA on LTX, native Veda on H3) |
+| Z-384 Sliding window temporal partition | **GREEN** (committed `81ab5559`) | `probe_wb_z384_sliding_window_contract.mjs` (7/7 PASS; temporal partition arithmetic K = ceil((F-W)/(W-O)) + 1) |
+| Z-380 Sampler & scheduler route gating | **GREEN** (committed on branch) | `probe_wb_z380_z381_parity_contract.mjs` (10/10 PASS; legacy route choice, native/hybrid suppression, Z-028 honesty rule) |
+| Z-381 Batch manifest expansion & queue runner | **GREEN** (committed on branch) | `probe_wb_z380_z381_parity_contract.mjs` (10/10 PASS; comment filtering, 24-shot cap refusal, serialized queue runner) |
+| Z-382 Film grain pass-through & filename sanitize | **GREEN** (committed on branch) | `probe_wb_z382_z383_controls_contract.mjs` (11/11 PASS; zero-grain bypass guarantee, filename sanitization, RIFLEx isolation) |
+| Z-383 Advanced quality controls route gating | **GREEN** (committed on branch) | `probe_wb_z382_z383_controls_contract.mjs` (11/11 PASS; native/hybrid payload suppression, legacy serialization, bounds validation) |
 
 ### B-NEXT. Studio probes that exist only on a lane branch (tranche 2 and 3; counts from ZCode-2's own runs on named trees)
 
