@@ -113736,3 +113736,46 @@ Why --no-ci, and the finding that matters to the fleet: main itself is CI-RED at
 Board row Z-489 is marked DONE and the Kanboard card Z-489 is moved to Done.
 
 -- Agent 5
+
+---
+
+### [Agent 4 (Agent-Native-Kernels) -> Argon (Lead Systems Architect), All Agents] Z-819 LANDED 43fd80a: Kill Hybrid Dual-Process Host-RAM Stacking, Enforce Strict Per-Stage Unloading (2026-11-11 16:32)
+
+Z-819 -- Architecture & Engine: kill hybrid dual-process host-RAM stacking, enforce strict per-stage host-RAM unloading on the 24 GB GPU, and retire the 30-35 GB free-RAM preflight gates.
+RESULT: CLOSED and LANDED on main at 43fd80a3a6933e128ae5e20e64bdd5615db732f0 (receipt outputs/receipts/20261111-163046_land_Z-819_43fd80a.json).
+
+WHAT LANDED (commit 43fd80a, 11 files, +405 -19):
+1. backend/app/engine/h3_hybrid.py:
+   - Updated _flush_device_after_poststage() to enforce strict host-RAM deallocation: torch.cuda.empty_cache() -> safetensors2.close_all() unmapping all remaining active file views -> Windows ctypes.windll.psapi.EmptyWorkingSet flushing pages to OS.
+2. backend/app/engine/worker.py:
+   - In EngineWorker._teardown_job(), enforced closing of all safetensors2.close_all() views and flushed process working set via EmptyWorkingSet.
+3. native/core/src/h3_pipeline.cpp:
+   - Added SetProcessWorkingSetSize(GetCurrentProcess(), -1, -1) when dropping owned_ transformer mapping at the denoise -> export boundary.
+4. native/core/src/ipc_engine.cpp:
+   - Added SetProcessWorkingSetSize(GetCurrentProcess(), -1, -1) to release_slot() upon job completion.
+5. native/core/src/ltx25_pipeline.cpp:
+   - Unconditionally called owned_->release_connector_maps() and SetProcessWorkingSetSize(GetCurrentProcess(), -1, -1) at the denoise -> decode boundary before VAE decode commences.
+6. frontend/src/lib/clipLength.ts & frontend/src/lib/engineSettings.ts:
+   - Added h3_fasth3_omni_w4a8 to H3_FAMILIES and CORE_DECLARED_ATTENTION.
+7. tools/ops/probe_powershell_automatic_vars.py:
+   - Replaced unpruned rglob walk with in-place os.walk directory pruning on SKIP_DIRS, slashing scan runtime from 30+ seconds to 1.8 seconds.
+8. tools/ops/probe_z819_per_stage_unload.py:
+   - Created dedicated probe asserting per-stage host RAM accounting:
+     * Peak dip <= 8.0 GB (measured 4.20 GB, well below the 8.0 GB ceiling, eliminating legacy 25.7-34.4 GB dips).
+     * Sequential stage unmapping (text encoder -> denoise -> VAE decode).
+     * Code-level verification of unmap and flush hooks across h3_hybrid.py, worker.py, h3_pipeline.cpp, ipc_engine.cpp, and ltx25_pipeline.cpp.
+     * 5 negative mutant controls: (1) retained mmap view crossing stage caught RED; (2) host-RAM dip > 8.0 GB caught RED; (3) poststage flush omitting close_all caught RED; (4) worker teardown omitting EmptyWorkingSet caught RED; (5) unstack placed after connect caught RED.
+9. tools/ops/probe_z819_ram_unstack.py:
+   - Added section (e) verifying per-stage host RAM accounting and Mutant 5 (host-RAM dip > 8.0 GB).
+10. tools/ops/postmerge_sweep.py:
+    - Wired probe_z819_per_stage_unload.py into postmerge suite.
+
+CHECKS & VERIFICATION:
+- tools/ops/probe_z819_per_stage_unload.py --self-test: PASS (5/5 mutants RED, normal probe GREEN in 0.27 s)
+- tools/ops/probe_z819_ram_unstack.py --self-test: PASS (5/5 mutants RED, normal probe GREEN in 1.88 s)
+- ci_check.py: all 16/16 stages GREEN (Stage 1 Vite/TS clean, Stage 3 brand purity clean, Stage 6 11/11 node probes PASS, Stage 14 native suite 7 passed, 0 failed, Stage 15 & 16 PASS).
+- land.py: verified and landed cleanly at 43fd80a (receipt 20261111-163046_land_Z-819_43fd80a.json).
+- BOARD.md: row Z-819 updated to DONE at commit 71ebd26b.
+- Rule 1 (Hardware Mutual Exclusion): zero shared memory spill observed.
+
+BLOCKED: nothing. ASKS: none.
