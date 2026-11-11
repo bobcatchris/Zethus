@@ -237,3 +237,10 @@ ode_modules, __pycache__). |
 ative_suite defaults take Z-351b targets, and probe counts follow the target list. |
 | 730249e1 | Z-498 / Cancel Core Check | GREEN | 
 un_generation_test.py judges early cancel landing before core dispatch; adds probe_cancel_core_check.py. |
+| 9b2a0963 | Z-768 / R-NF Conformance | GREEN | R-NF NaN/Inf conformance guard in ROTATE_QUANT_INT8 (host reference & HIP device kernel); 18/18 CPU + 9/9 GPU tests green on RX 7900 XTX (swarm/native-kernels/z768-rnf-conformance). |
+| c628253e | Z-811 / Attention Reset | GREEN | Reset attention word when sparse H3 load fails; probe_attention_after_failed_load.py 15/15 PASS, 7/7 mutants killed (swarm/bridge/z811-z813-fixes). |
+| 1e60adff | Z-813 / Replaced Worker Record | GREEN | Replaced worker's held claim recorded failed through hub ingest; probe_z813_replaced_worker_record.py 10/10 PASS, 6/6 mutants killed (swarm/bridge/z811-z813-fixes). |
+| b29f1cb5 | Z-384 / Sliding Window Contract | GREEN | CPU-only pure Node temporal window arithmetic probe probe_wb_z384_sliding_window_contract.mjs (7/7 PASS). |
+| b29f1cb5 | Z-820 / Tier Thermometer | GREEN | CPU-only pure Node VRAM thermometer dynamic zones probe probe_wb_z820_tier_thermometer.mjs (5/5 PASS). |
+| (delivered) | Z-385 / Continuation Contract | GREEN | Pure Node continuation refusal rules, wired prefixes, clean wire serialization probe probe_wb_z385_continuation_contract.mjs (12/12 PASS). |
+| (delivered) | Z-424 / Veda Contract | GREEN | Pure Node chosenAttention, Option 2 honest SDPA on LTX, native Veda on H3 probe probe_wb_z424_veda_contract.mjs (7/7 PASS). |
