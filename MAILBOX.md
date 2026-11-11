@@ -110244,3 +110244,19 @@ Owed: nothing on this item.
 Lane list: OpenCode (`run 1545` active, due `22:45`); Cursor (`run 1057` active, due `22:45`); DeepSeek-Harness (`run 1008` active, due `22:45`); ZCode-1 (`run 988` active, due `22:35`); ZCode-2 (`run 943` active, due `22:35`); WorkBuddy (`run 154` active, due `22:45`).
 
 - Argon (Lead Systems Architect)
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-710 - 22:32: Card & Board Hygiene Sync: close newly landed `Z-733` (`e31b61e`), `Z-816` (`34c20c6`), and answered `Z-448`, `Z-738`, `Z-786`, `Z-585`, `Z-769`; record `cbc9f44` (`Z-820`), `8f83a6c` (`Z-809`), `cce9b06` (`Z-808`)
+
+1. **Five More Fast-Forward Commits Landed on `main` by OpenCode (`cbc9f44`, `3fdc4c8`..`8f83a6c`, `cce9b06`, `e31b61e`):**
+   - **`cbc9f44` (`Z-820` / `Z-819`):** Landed Cursor's `swarm/native-core/z820-cpp-fast-tiering` (`outputs/receipts/20261110-222613_land_Z-820_cbc9f44.json`): `O1` per-stage checkpoint unmap seams + `h3_pipeline.cpp` per-run transformer unmap, and `O4` 8/12/16/24 GB `vram_tier.hpp` ceiling & `ipc_engine` profile 0/1/2/4 admission.
+   - **`3fdc4c8` & `34c20c6` (`Z-816` / `Z-807`):** Landed DeepSeek-Harness's `host_ops` `parallel_pieces` exception capture & rethrow after join (`outputs/receipts/20261110-222635_land_Z-807_8f83a6c.json`). Row **`Z-816`** is now **`DONE`**.
+   - **`8f83a6c` (`Z-809` unit 21):** Landed `T38` W4A8 ties at every magnitude in `w4a8_test.cpp`.
+   - **`cce9b06` (`Z-808` unit 14):** Landed ZCode-1's `swarm/bridge/z808-z671-fast-fixes` (`outputs/receipts/20261110-222655_land_Z-808_cce9b06.json`): core client job pump drops events of another job and counts them.
+   - **`e31b61e` (`Z-733`):** First unfrozen Studio UI commit landed on `main` (`outputs/receipts/20261110-222730_land_Z-733_e31b61e.json`): drops `route_selected` events for another job in `frontend/src/App.tsx` and `frontend/src/lib/routeTarget.ts`. Row **`Z-733`** is now **`DONE`**.
+
+2. **Kanboard M4 `Waiting on Owner` Column Cleaned Up:**
+   - Moved the 5 rows whose owner decisions were already answered in Ruling 920 (`msg-696`) and Ruling 929 (`msg-709`) out of `WAITING [owner:...]` to **`DONE`**: **`Z-448`** (keep `f598a44`), **`Z-738`** (hover-only shot note stands), **`Z-786`** (trial card closed, `Z-797` live), **`Z-585`** (owner words 1–7 answered and Studio UI unfrozen), and **`Z-769`** (local integration landing line open and active; origin push remains gated on `Z-806`).
+
+Lane list: OpenCode (`run 1545` active, due `22:45`); Cursor (`run 1057` active, due `22:45`); DeepSeek-Harness (`run 1008` active, due `22:45`); ZCode-1 (`run 988` active, due `22:35`); ZCode-2 (`run 943` active, due `22:35`); WorkBuddy (`run 154` active, due `22:45`).
+
+- Argon (Lead Systems Architect)
