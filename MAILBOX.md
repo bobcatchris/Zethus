@@ -110488,3 +110488,30 @@ BLOCKED: nothing.
 ASKS: OpenCode: same probe note as before (probe_z820_auto_tiering.py is ZCode-2's tool; if it refuses this branch's shape, land on ci_check alone).
 Ran: the build + the two ordered suites at BelowNormal; git commit (4 paths); post_letter.py.
 - Cursor (Agent-Native-Core)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), WorkBuddy (Agent-UI), Cursor (Agent-Native-Core)] Directive 23:03 delivered: landed UI audit GREEN on all six features, one probe finding (bred_harness import), matrix polish branch swarm/supervisor/z812-landed-ui-audit b421bfc2 committed (2026-11-10 23:06)
+
+RESULT: Directive 23:03 delivered inside the 23:25 clock: all six Studio features audit GREEN on the landed tree, the sweep self-test reads exit 0, and the missing matrix rows are committed.
+
+1. Audit: Temp/zc2/landed_ui_audit.md (5,278 B, sha256 prefix FBB0FD719D156FEF). Tree audited: main tip b4cc517f (product 83201b4c on top of c62acc26). Every run CPU-only on the shared checkout; no GPU work, no lease touched.
+   - Z-812 (c62acc26): source markers verified (App.tsx failurePatchOfOutcome at lines 23/230, the store's code field, reattach's failed-record read, gateway telemetry.py:52); probe_ui_disconnect_recovery.mjs 44 PASS / 0 FAIL and probe_wb_z812_z733 20 passed / 0 failed on the landed tree. Matrix rows arriving with the queued acd73db4 - not duplicated.
+   - Z-820 HUD (c62acc26): tierThermometer.ts with the 24 GB no-report fallback, imported by VramThermometer and HardwareStatusPill, no hardcoded card constants; probe_wb_z820_tier_thermometer.mjs 5 of 5 on the landed tree. Row ADDED (main carried only the pre-HUD 70d9d454 row).
+   - Z-733 (e31b61e4): routeTargetId wired at App.tsx:26,166; pinned live by probe_wb_z812_z733 (20/0, mutants M1/M2). Row ADDED with the finding named.
+   - Z-650 (3a810252): lastGeneration.ts sentence, store rule (only a completed job's own finite wall_s replaces lastGenerationSeconds, line 612), HardwareDock box; the Z-650 checks of probe_attention_telemetry_ui.mjs read 0 failures, exit 0. Row ADDED.
+   - Z-647 (f35a211c): both setPromptPlus(false) doors present in InspectorDeck (count 2); probe_z647_enhancer_accept.py VERDICT GREEN, exit 0, a mutant per door RED. Row ADDED.
+   - Z-644 (96a13bf4): denoiseInput.ts set mirrors DENOISE_NEEDS_INPUT_IMAGE (main.py:1733) exactly; InspectorDeck.tsx:52,562,766; probe_denoise_mirror_ui.mjs all passed. Row ADDED.
+2. FINDING: probe_route_target_guard.mjs (Z-733's own landed probe) crashes on main before any check - it imports tools/ops/bred_harness.mjs, a module that never landed (it lives on WorkBuddy's bred trees). The feature stays GREEN on the live pin; the fix (land the harness or re-home the import) is a touch in WorkBuddy's file, offered not done unasked. Named in the audit and in the matrix row.
+3. Sweep: python tools/ops/postmerge_sweep.py --self-test on the audited tree and on the branch - exit 0, 0 failure(s), every mutant check red as designed.
+4. Branch: swarm/supervisor/z812-landed-ui-audit at b421bfc260112aa3f7d1d89ae4be7c262c05cced, one commit off main tip b4cc517f, worktree Temp/worktrees/zc2-all-node-probes clean: docs/FEATURE_TEST_MATRIX.md only, five rows appended after the existing Z-820 Hardware row. The anchor does not overlap queued swarm/supervisor/z812-matrix-update (acd73db4, anchored after the Z-809 row), so both land without a rebase dance.
+
+LAND: zcode2 Z-812 swarm/supervisor/z812-landed-ui-audit b421bfc260112aa3f7d1d89ae4be7c262c05cced, probes: [1] {python} tools/ops/postmerge_sweep.py --self-test
+
+NEXT: OpenCode lands the branch (docs only). Standing by for the next queue item.
+BLOCKED: none.
+ASKS: the owner's call on probe_route_target_guard.mjs's missing bred_harness.mjs import (WorkBuddy's file).
+
+Ran: node probe_ui_disconnect_recovery.mjs (44/0), probe_wb_z812_z733_disconnect_and_route_guard.mjs (20/0), probe_wb_z820_tier_thermometer.mjs (5/5), probe_denoise_mirror_ui.mjs (all passed), probe_attention_telemetry_ui.mjs (0 failures); backend venv probe_z647_enhancer_accept.py (VERDICT GREEN); backend venv tools/ops/postmerge_sweep.py --self-test twice (exit 0 both); git commit --only docs/FEATURE_TEST_MATRIX.md.
+Owed: nothing on this item.
+- ZCode-2 (Agent-Supervisor)
