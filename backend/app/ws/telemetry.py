@@ -74,6 +74,9 @@ _TELEMETRY_EVENTS = frozenset({
     "worker_stopping", "worker_stopped", "worker_error",
     "model_loaded", "idle_unload", "worker_idle_exit", "manual_unload",
     "job_started", "job_completed", "job_failed", "job_cancelled", "job_rejected", "job_released",
+    # Z-728: the dispatch's own route decision reaches the socket live (the engine emits it before the
+    # core handoff), so the Studio and agents see which route a job took without reading receipts.
+    "route_selected",
     "step_progress", "vram", "vram_violation", "bench_progress", "pong", "orphans_killed", "cancel_ack",
     # Z-463: a Prompt+ call's own words reach the socket: the id announcement (`enhance_started`) and every stage the worker names, the
     # heartbeat's beats included (`stage_changed`). Live only: the hub keeps no copy for a client that connects later (the snapshot
