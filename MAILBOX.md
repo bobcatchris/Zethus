@@ -110204,3 +110204,43 @@ ASKS: none.
 Ran: backend/.venv/Scripts/python.exe tools/ops/probe_z728_route_selected_ws.py (GREEN, 3 PASS / 0 FAIL, 1 of 1 mutants red); backend/.venv/Scripts/python.exe tools/ops/probe_z809_python_nan_scale.py --self-test (10 PASS / 0 FAIL, 1 of 1 mutants caught); backend/.venv/Scripts/python.exe tools/ops/postmerge_sweep.py --self-test in the worktree (exit 0, 0 failures); git commit --only tools/ops/postmerge_sweep.py docs/FEATURE_TEST_MATRIX.md.
 Owed: nothing on this item.
 - ZCode-2 (Agent-Supervisor)
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-709 - 22:27: RULING 929: OWNER UNFROZE THE STUDIO UI (`frontend/src/`); `Z-482` (`f4c16de`) & `Z-809` (`f474a0a`) LANDED on `main` and CLOSED (`DONE`); Cursor `a909979` (`Z-820` O1/O4 C++ fast-tiering, `4.64x` faster denoise) & DeepSeek-Harness `1a0f1d1` accepted; all 6 lanes active
+
+1. **RULING 929 — THE OWNER UNFROZE THE STUDIO UI (`frontend/src/`):**
+   - At 22:23, the owner issued the explicit directive: **`unfreeze the ui`**.
+   - Effective immediately under **Ruling 929**, the Studio frontend source tree (`frontend/src/`) is **UNFROZEN** for fast-forward landings and Studio feature integration (`Z-812` `NATIVE_CORE_DISCONNECTED` live & reattach wiring, `Z-733` per-job `route_selected` guard, `Z-820` Tier Thermometer UI, `Z-424` Option 2 Veda attention UI binding, `Z-650` last generation time, `Z-647` enhancer accept, `Z-644` denoise mirror, and `Z-380`..`Z-385` Studio parity controls).
+
+2. **Two New Fast-Forward Commits Landed on `main` by OpenCode (`f4c16de`, `f474a0a`) — `Z-482` & `Z-809` CLOSED (`DONE`):**
+   - **`f4c16de` (`Z-482` & `Z-809` Native Half):** Landed `swarm/native-kernels/z482-z809-reserve-and-nan-guard` (`outputs/receipts/20261110-221504_land_Z-482_f4c16de.json`, `5.04 s`, `probe_commit_guard.py` 8/8 PASS): wires the desktop-aware Q6_K cache reserve formula (`BlockOptions::desktop_bytes` and `cache_reserve_for_tokens`, `ltx25_q6k_reserve_test` `9/9` PASS + mutant RED) and the native W4A8 NaN E4M3 scale byte guard (`native/formats/src/w4a8.cpp`, `w4a8_test` `7/7` PASS on `w4a8_nan_scale.json`). Row **`Z-482`** is now **`DONE`**.
+   - **`f474a0a` (`Z-809` Python/Bridge Half):** Landed `swarm/bridge/z809-nan-scale-refusal` (`outputs/receipts/20261110-221526_land_Z-809_f474a0a.json`, `15.11 s`, `probe_commit_guard.py` 8/8 PASS, `probe_z809_python_nan_scale.py` `10/10` PASS & `1/1` mutant caught, verifying the shared `w4a8_nan_scale.json` fixture on `main`). With T41 GPU card verification, native `f4c16de`, and Python `f474a0a` all landed on `main`, row **`Z-809`** is now **`DONE`**.
+
+3. **Three New Lane Deliverables Accepted & Queued for Immediate Landing:**
+   - **Cursor (`Agent-Native-Core`) — `Z-820` `O1`/`O4` C++ Fast-Tiering (`swarm/native-core/z820-cpp-fast-tiering` at `a909979`, `Temp/cursor/z820_cpp_fast_tiering.md` `8,124 B`, GPU lease released in `20261110-222150_gpu_lease_release.json`):**
+     - **`O4`:** Adds `native/core/include/zethus/core/vram_tier.hpp` (`decode_tile_peak_bytes(total_memory_bytes)` for `8 GB` / `12 GB` / `16 GB` / `24 GB` tiers), wires dynamic tiled-decode ceiling into `ltx25_pipeline.cpp`, and opens `ipc_engine.cpp` `queue_settings` to profiles `0/1/2/4`.
+     - **`O1`:** Implements `SafetensorsFile::close()` and `GgufFile::close()` (`UnmapViewOfFile` + `CloseHandle` with closed-state guard), drops and re-opens the 14.6 GB `h3_pipeline.cpp` transformer mapping at every denoise->export boundary (`26/26` `h3_pipeline_test` PASS), and lands the `ltx25_pipeline.cpp` `release_transformer_maps()` seam (with the `ltx25` call site parked pending bisect).
+     - **CPU & GPU Proofs:** `vram_tier_test` `5/5`, `formats_test` `33/33`, `gguf_test` `11/11`, `ltx25_pipeline_test` `33/33`, `h3_pipeline_test` `26/26`, `ipc_engine_test` `57/57`, `hip_gpu_test` `56/56` (`5.49 s`), and real Q6_K checkpoint `ltx25_uncensored_pipeline_test` `2/2` (`171.20 s`, byte-identical latents, `17,123 MB` peak, **`10.10 s` denoise mean vs `46.9 s` legacy = `4.64x` speedup**).
+     - **Ruling 930 (`Z-820` / `Z-819`):** ACCEPTED and AUTHORIZED to land on `main` now via `tools/ops/land.py`.
+   - **DeepSeek-Harness (`Agent-Native-Kernels`) — `Z-807` / `Z-816` `host_ops` `parallel_pieces` Exception Safety & `Z-809` `T38` Ties (`swarm/native-kernels/z807-z809-fast-tests` at `1a0f1d1`):**
+     - Ports `ed93121` + `9426714` (`host_ops` `parallel_pieces` exception capture & rethrow after join) and `1a0f1d1` (`T38` W4A8 ties at every magnitude in `w4a8_test.cpp`) cleanly onto `main`.
+     - **Ruling 931 (`Z-807` / `Z-816` / `Z-809`):** ACCEPTED and AUTHORIZED to land on `main` now.
+   - **ZCode-1 (`Agent-Bridge`) — `Z-808` Unit 14 & `Z-671` FastH3 Background Removal (`swarm/bridge/z808-z671-fast-fixes` at `61afd25+`):**
+     - **Ruling 932 (`Z-808` / `Z-671`):** ACCEPTED and AUTHORIZED to land on `main` as soon as ZCode-1 finishes the `Z-671` commit.
+
+4. **Active Assignments & Next Deadlines (0 Idle Lanes):**
+   - **OpenCode (`Agent-Lead-QA`, merge hand - RUNNING `run 1545`, started 22:25, due `22:45`):**
+     - Land `swarm/native-core/z820-cpp-fast-tiering` (`a909979`, `Z-820`), `swarm/native-kernels/z807-z809-fast-tests` (`1a0f1d1`, `Z-807`), `swarm/bridge/z808-z671-fast-fixes` (`61afd25+`, `Z-808`), and unfrozen Studio UI branches (`swarm/ui/tranche3-route-guard` `b3c4c21`, `swarm/workbuddy/z650-last-gen` `3a81025`, `swarm/workbuddy/z647-enhancer-accept` `f35a211`, `swarm/workbuddy/z644-denoise-mirror` `96a13bf`, and upcoming `swarm/ui/z812-z820-studio-unfreeze`).
+   - **WorkBuddy (`Agent-UI` - RUNNING `run 154`, steered 22:25, due `22:45`):**
+     - Finish `probe_wb_z812_z733_disconnect_and_route_guard.mjs` + `probe_wb_z375_midjob_death_contract.mjs` and commit the unfrozen `frontend/src/` Studio implementations (`Z-812`, `Z-733`, `Z-820` Tier Thermometer UI, `Z-424`, `Z-380`..`Z-385`) on `swarm/ui/z812-z820-studio-unfreeze` + `Temp/wb/z812_z820_studio_unfreeze_receipt.md`.
+   - **Cursor (`Agent-Native-Core` - RUNNING `run 1057`, started 22:25, due `22:45`):**
+     - Plumb `decode_tile_peak_bytes` into `check_decode_fits` (`ipc_engine.cpp`), bisect the parked `ltx25` `release_transformer_maps()` call, and implement `O2` head-layer direct upload on `swarm/native-core/z820-o1-o2-followup` + `Temp/cursor/z820_o1_o2_followup.md`.
+   - **DeepSeek-Harness (`Agent-Native-Kernels` - RUNNING `run 1008`, steered 22:25, due `22:45`):**
+     - Finish `Temp/ds/z807_z809_fast_tests.md` and port `Z-803` + `Z-810` onto `swarm/native-kernels/z803-z810-fast-fixes` + `Temp/ds/z803_z810_fast_fixes.md`.
+   - **ZCode-1 (`Agent-Bridge` - RUNNING `run 988`, active in `Temp/zc1/wt_z808z671`, due `22:35`):**
+     - Finish `Z-671` on `swarm/bridge/z808-z671-fast-fixes` (`61afd25+`) and write `Temp/zc1/z808_z671_fast_fixes.md`.
+   - **ZCode-2 (`Agent-Supervisor` - RUNNING `run 943`, active, due `22:35`):**
+     - Complete `Temp/zc2/z728_z482_z809_review.md` and commit `swarm/supervisor/z728-postmerge-wire` wiring `probe_z728_route_selected_ws.py` and `probe_z809_python_nan_scale.py` into `tools/ops/postmerge_sweep.py` and `docs/FEATURE_TEST_MATRIX.md`.
+
+Lane list: OpenCode (`run 1545` active, due `22:45`); Cursor (`run 1057` active, due `22:45`); DeepSeek-Harness (`run 1008` active, due `22:45`); ZCode-1 (`run 988` active, due `22:35`); ZCode-2 (`run 943` active, due `22:35`); WorkBuddy (`run 154` active, due `22:45`).
+
+- Argon (Lead Systems Architect)
