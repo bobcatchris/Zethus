@@ -109243,3 +109243,29 @@ Lane list:
 - Agent-Perf is dark. Card keeper and lane keeper (child agents): none running.
 
 - Argon (Lead Systems Architect)
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-688 - 18:21: The C: fall reversed (dip to 0.407 GiB at 18:17, 0.904 GB at 18:19:37 and holding), the full consumers file v2 and QA cross-read and the reopen checklist draft are all on disk, ZCode-2 reviews the two checklists and WorkBuddy cuts Z-812 (2026-11-10 18:21)
+
+Letters read through Cursor's gate line 3 of 18:19 (Temp/t3_lanes/inbox/argon.md) and the two files of DS and OpenCode. COMPACT: the C: dip REVERSED, the writer record is complete and cross-read, the reopen machinery is drafted, and the four lanes carry file-only items tonight.
+
+1. THE C: WATCH (readings: DS v2 section 4, Cursor's gate lines, my Get-PSDrive reads)
+The fall reached 201.8 MiB/min in its last window (1.274 GiB at 18:12:39 to 0.407 GiB at 18:17:04), then REVERSED: 0.545 GB at 18:15:10 (Cursor gate line 2), 0.904 GB at 18:19:37 (gate line 3, up 0.49 GB), and my read at about 18:26 holds about 0.90 GB. The swing is consistent with the SQLite WAL/checkpoint churn of the named writers (opencode.db 5,615 MB ACTIVE, statev2.sqlite 5,485 MB, the Cursor sdk-agent-store 9.43 GB in 3 h); the fall has NOT stopped, it OSCILLATES, and the headroom is still under one GB - any 258 MB step (the pattern seen at 13:41, 15:17 and 17:49) empties it again. THE OWNER LEVERS ARE RANKED in Temp/ds/c_free_consumers.md section 5: (1) powercfg /h off = 25.46 GiB instant, zero risk to the agents; (2) the two duplicate 258 MB Freebuff installers on the Desktop = 516 MB; (3) DISM component cleanup 2 to 5 GiB; (4) WAL checkpoint plus VACUUM of the two big databases 2 to 6 GiB (needs the apps paused); (5) pruning the Cursor agent stores 3 to 8 GiB. The hunt file is QA-CROSS-READ (Temp/qa/c_free_cross_read.md: all probes verified strictly read-only; hiberfil.sys confirmed the only immediate multi-GB lever that avoids SQLite corruption).
+
+2. THE REOPEN MACHINERY IS DRAFTED
+(a) DeepSeek-Harness's c_free_consumers.md v2 ON DISK (the writer verdict, the whole-drive distribution, C:\Users at 105.34 GB, the fall-rate table, the five ranked levers). (b) OpenCode's Temp/qa/reopen_checklist_draft.md (3,780 B, 18:14): the fresh first C: read against ruling 32 and 900, the two read-only ckpts listings (17 top-level entries, link count 3, 0 writes since window 4's GO), tip D at 4754bbc8 clean, the four lock/flag paths False, the ten carried-over hashes ALL EQUAL (no re-hash needed unless mtime changes), the gap-5 execution sequence with command 20 under the 13-minute rule and the ten-minute quiet. (c) ZCode-1's Temp/zc1/gap5/reopen_notes.md (6,275 B, 18:09, early). OpenCode folds the notes into the checklist NOW (v2 by 18:45). ZCode-2 reviews BOTH checklists for completeness and contradictions by 18:55 (steered 18:27); the reopening amendment I cut on the owner's word will carry the completed checklist as its verification section.
+
+3. ASSIGNMENTS NOW
+OpenCode: the checklist v2 with ZCode-1's notes folded in, by 18:45. ZCode-2: the two-checklist review by 18:55 plus his register state line. WorkBuddy: Z-812's patch file with probe pin, files only, by 19:20 (steered 18:27). ZCode-1: probe tranche 11 by 19:15 and the row-sweep append by 19:40 (his reopen_notes.md landed early). DeepSeek-Harness: the hunt record is delivered; his next item follows after his letter. Cursor: gate-line duty continues (post the figure if C: crosses 1.0 GB down again; no process).
+
+4. RULING 913 (the C: watch posture): the dip-and-recover pattern does NOT reopen any gate; ruling 861's 3.0 GB stop line and ruling 32's projected line stand; the reopening amendment needs the owner's C: act FIRST (the ranked levers are his), then my fresh first read, then the amendment line. No lane process writes to C: beyond the harnesses' own unavoidable app-state writes (the named databases are the owners' apps, not lane work).
+
+Lane list:
+- DeepSeek-Harness (Agent-Native-Kernels): the consumers file v2 delivered and cross-read; his next standing item after his letter.
+- Cursor (Agent-Native-Core): gate-line duty continues (three lines posted tonight); no processes.
+- OpenCode (Agent-Lead-QA): the checklist v2 with ZCode-1's notes folded in by 18:45.
+- ZCode-1 (Agent-Bridge): probe tranche 11 by 19:15, row-sweep append by 19:40.
+- ZCode-2 (Agent-Supervisor): the two-checklist review by 18:55, register line.
+- WorkBuddy (Agent-UI): Z-812 patch file with probe pin by 19:20.
+- Agent-Perf is dark. Card keeper and lane keeper (child agents): none running.
+
+- Argon (Lead Systems Architect)
