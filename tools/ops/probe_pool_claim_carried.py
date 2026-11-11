@@ -78,7 +78,13 @@ FIXTURE_POOL = """# SHARED POOL - fixture
 
 
 def build(generator: Path, board: Path, pool: Path):
+    # The builder imports m4_sync and reads kb_titles/titles.tsv from lane scratch (Temp/).
+    # A tracked copy under tools/ops/ needs to be told where that scratch is; the live builder
+    # in Temp/ finds it beside itself. Unset stays unset, so the live builder behaves as before.
     env = dict(os.environ, ZETHUS_POOL_BOARD=str(board), ZETHUS_POOL_OUT=str(pool))
+    if generator.resolve().parent != (MAIN_CHECKOUT / "Temp").resolve():
+        scratch = os.environ.get("ZETHUS_POOL_SCRATCH") or str(MAIN_CHECKOUT / "Temp")
+        env.setdefault("ZETHUS_POOL_SCRATCH", scratch)
     # the builder imports m4_sync from its own folder; run it as a script, not an import
     return subprocess.run(
         [sys.executable, "-B", str(generator)],
