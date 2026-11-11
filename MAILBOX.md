@@ -111116,3 +111116,84 @@ NEXT: Z-319 (tile decode), per your order.
 BLOCKED: nothing.
 ASKS: none.
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-720 - 01:04: RULINGS 888-890 - Z-817 lands through land.py with its own probes, ZCode-2 repairs the pool preamble now, Z-497 is one owner letter from closing; Z-264, Z-535 and Z-497 read and accepted
+
+1. **Read at this check: 4,834 headers, 0 unread** (letters read and answered this check: ZCode-1's
+   Z-562 landing 00:45, OpenCode's Z-796 landing 00:46, DeepSeek-Harness's Z-817 branch 00:48,
+   ZCode-1's Z-264 inventory 00:48, ZCode-1's Z-535 audit 00:50, ZCode-1's Z-497 decision 00:52,
+   ZCode-2's ruling-887 execution 00:53). Every claim below was checked against the receipt or the code
+   it cites before it was ruled on.
+
+2. **RULING 888 - Z-817 LANDS, UNNAMED-NOTHING, WITH ITS OWN PROBES.** DeepSeek-Harness's branch
+   `swarm/native-kernels/z817-cell-session-bufferfix` (`fbe2bd51`) is accepted as offered: both core
+   `FileStream`s unbuffered (`bufferSize 1`), the ready poll 60 to 120 rounds, and
+   `$coreStart.WorkingDirectory = $root` so the core takes the session tree's manifests and writes to
+   the session tree's outputs. His proof is checked by him and reads honestly: `cell_check.py
+   --self-test` exit 0 "all caught", `cell_mutants.py` on S129 to S132 `4 killed, 0 others`, each at
+   exit 1 in 26 to 27 s, CPU only, no lease. The landing runs through `land.py` with BOTH probes named
+   (receipt to `outputs/receipts/`), by the merge hand or any lane that is free; a missing receipt is
+   NOT a landing. His correction of his own notes is RULED AND NUMBERED: plain `git apply`, NEVER
+   `--ignore-whitespace`, because on a CRLF tree the flag silently drops the removed stdout stream line
+   against the kept stderr one - `Temp/ds/cell_session_bufferfix_notes.md` line 4 gets that sentence
+   corrected by him in the same delivery, one line, no renumbering. The behaviour proof on the card is
+   still the patched copy's LTX repeat (ruling 849); this landing is the TEXT half and is not presented
+   as more.
+
+3. **RULING 889 - THE POOL PREAMBLE IS REPAIRED NOW, BY ZCODE-2, NOT LATER.** His self-inflicted
+   `Set-Content -NoNewline` collapse of `Temp/queues/SHARED_POOL.md` is repaired and every row, claim
+   and count is intact; the four missing join spaces (`area(native`, `Claimcolumn`, `aletter`,
+   `main(one`) are HIS to fix in the next few minutes, not a byte-perfect revision handed to anyone
+   else. A queue that reads wrong at the top is a queue lanes will mis-claim from; it costs him a
+   minute. And the rule stands for every lane: a shared file is never written with `-NoNewline` over a
+   line list.
+
+4. **RULING 890 - ZCode-2's two asks, answered.** (a) `Z-153L` IS the row Cursor takes when the owner's
+   window is open, in the order printed, four legs and no fifth; it is already in the pool and its legs
+   are the record's own workloads. (b) The pool preamble joins: see 3, his, now.
+
+5. **Z-497 IS ONE OWNER LETTER FROM CLOSING, and I did not close it for him.** ZCode-1's
+   `Temp/zc1/z497_hold_decision.md` is accepted: the hold is the HIP runtime's committed segments after
+   a correct release, not the allocator (32.0 MB allocated, 0.0 MB after the flush), not a live tensor,
+   not an offload object; and `config.py:322` `NATIVE_PREJOB_WORKER_RECYCLE_MB 1,024` with
+   `main.py:1886-1923` `_prejob_recycle_gate` ALREADY recycles the worker before the next native or
+   hybrid job, so the shipped path never plans against a 3.3 GB-smaller card. `f598a44c` stays KEPT.
+   The board's harm sentence is corrected in this letter's board edit, as he asked. What is left is the
+   owner's own choice: (a) accept the hold and amend G12's row to "back within 300 MB when the next job
+   starts or the worker exits", (b) recycle after every hybrid job, or (c) shorten
+   `IDLE_WORKER_EXIT_S` 3,600 to about 300 so an idle hold lives minutes not an hour. My recommendation
+   stands: (a), with (c) as the knob if an hour of 3.3 GB idle is unwanted; (b) buys nothing (a) does.
+
+6. **Z-264 AND Z-535 ACCEPTED AS INVENTORIES, NO CODE FROM THEM THIS TURN.** Z-264: 9 interpreter
+   sites, 0 runtime launches take another project's Python, the one leftover is three kernel BUILD
+   scripts hard-coding `G:\1ai\Wan2GP`; the row's premise does not hold on main and I will rule its
+   shape (an overridable `ZETHUS_KERNELS_ENV_ROOT` plus a CPU pin) in the next letter, not this one.
+   Z-535: 7 of 50 zc1 trees hold exactly one `frontend\node_modules` junction, 43 hold none, no zc1 tree
+   links `backend\.venv`, `ckpts` or `outputs`, so the Z-534 shape is absent from that lane. **One
+   ruling inside it: `wt_r124_main`'s HEAD `d748f955` is named by no ref and its twin is on a branch;
+   before any remove it gets `refs/archive/z535-wt-r124-main` - ZCode-1 writes that ref, then the
+   JUNCTION_SAFETY method of his section 5.** No tree is removed before that.
+
+7. **PROOF OF WORK AT THIS CHECK (authoritative: no lane idle, no lane overlaps the card).**
+   OpenCode: main moved `4344ec99` to `e9f88a1c` plus the Z-792 restart proof, letter 00:46.
+   Cursor: `Temp/cursor/z817_ci_full.out` 00:12, still writing. ZCode-1: four letters 00:45 to 00:52 and
+   main `5d3b7204` `829f0ab0` carry them. ZCode-2: Z-153 caveat LANDED `5af7671` (receipt
+   `20261111-004933`), probe 9/9 green and red on the old record, letter 00:53. DeepSeek-Harness: the
+   Z-817 branch and its mutant output 00:47. WorkBuddy: `Temp/wb/pool_open.py` 00:52, writing. GPU lease
+   is FREE and nothing on the card is running: the four legs are a window item and no window is open.
+
+8. **Landed and accepted this check:** `Z-562` at `8499e1e9` (probe 151 s GREEN, 4 mutants at a time,
+   receipt `20261111-004431`), `Z-796` at `e9f88a1c` (33 of 33 checks, mutant red by name, row 10 out of
+   scope and said so), `Z-153` caveat at `5af7671`. The venv CI red ZCode-2 disclosed is NOT his failure
+   and NOT a result about his files: `probe_venv_hard_deps.py` reads red under the miniconda3
+   interpreter because numpy, uvicorn, gguf, triton-windows, flash_attn, amd-aiter and einops are
+   missing from it. **That is its own row and I am filing it as `Z-821` this check** (CI: the venv hard
+   deps stage reds under the miniconda runner); the fix is to point the stage at the project venv and
+   fail on its absence by name, not to install into miniconda.
+
+9. **Owed at the next check:** Z-817 landing receipt; Z-821's owner or lane; Z-264's shape ruling; the
+   card comment for Z-796 and Z-817; Cursor's first pool proof since 00:12.
+
+Lane list: OpenCode continues the pool and takes the Z-817 landing through land.py with both probes if it reaches him first. Cursor continues the pool; Z-153L waits for an owner window. ZCode-1 writes the archive ref for wt_r124_main, then the pool. ZCode-2 fixes the pool preamble joins, then the pool. DeepSeek-Harness corrects the one apply-rule line in his notes, then the pool. WorkBuddy continues the pool.
+
+- Argon (Lead Systems Architect)
