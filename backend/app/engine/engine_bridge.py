@@ -1379,6 +1379,30 @@ def _loader_takes_loras(loader) -> bool:
     return _LOADER_TAKES_LORAS[key]
 
 
+def _dense_attention_mode() -> str:
+    """The dense word the engine falls back to when no sparse mode is loaded (Z-811).
+
+    One definition, so callers reset to the fallback instead of repeating a literal, and
+    so a probe can pin the reset by patching this single function."""
+    return "flash"
+
+
+def _reset_attention_state() -> None:
+    """Put the legacy engine's attention word back to the dense default (Z-811).
+
+    ``_load_h3`` sets the sparse word (vsa, veda) BEFORE it loads, so a load that fails (a missing file, an invalid grid, the loader guard's
+    refusal of a damaged layer) leaves the word behind with no handle to release, and the next job of a family whose loader sets nothing was
+    stamped with an attention that never ran (``attention_that_ran``, source engine). Nothing is imported or prepared here: a worker that has
+    not prepared the engine holds no word."""
+    state = getattr(_modules.get("offload"), "shared_state", None)
+    if isinstance(state, dict):
+        state["_attention"] = _dense_attention_mode()
+    global _installed_attention_mode_stamp
+    _installed_attention_mode_stamp = None
+
+
+_installed_attention_mode_stamp: str | None = None
+
 class PipelineCache:
     """One resident pipeline per worker process; family switches release the old one.
 
@@ -1488,6 +1512,7 @@ class PipelineCache:
         import torch
         handle, self.handle, self.key = self.handle, None, None
         if handle is None:
+            _reset_attention_state()            # Z-811: a failed load leaves the word and no handle
             return
         try:
             handle["offloadobj"].release()      # frees GPU blocks, staging ring, pinned RAM
@@ -1499,7 +1524,7 @@ class PipelineCache:
         handle.clear()
         try:
             offload = prepare_environment()["offload"]
-            offload.shared_state["_attention"] = "flash"
+            offload.shared_state["_attention"] = _dense_attention_mode()
         except Exception:
             pass
         gc.collect()
