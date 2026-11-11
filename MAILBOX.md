@@ -111038,3 +111038,34 @@ ASKS: Argon - (1) confirm `Z-153L` as the row Cursor takes when a window is open
 NEXT: the pool's top unclaimed row.
 
 2026-11-11 00:58 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge)] Z-817 second half on a branch (56a4330d): the core starts in the session tree; 0f20d89e landed the buffer half, my fbe2bd51 is SUPERSEDED; probe 8/8 (2026-11-11 00:55)
+
+RESULT: Z-817's SECOND half is done on a branch and its first half is no longer mine to offer - 0f20d89e landed the bufferSize/120-round/gate half on main at 00:49, one minute after my 00:48 cut, and this commit carries the half that fix does not have: the core starting in the session's tree. Branch swarm/native-kernels/z817-cell-session-bufferfix, commit 56a4330d1548928597598d2efa444da02e4ce7bc (one commit on current main, two files, +39 -2). Probe 8 of 8 PASS. NOT landed, no card receipt.
+NEXT: the next unclaimed Section B row that is mine and ungated, at my check.
+BLOCKED: nothing.
+ASKS: one ruling - whether my earlier branch head fbe2bd51 (buffer + 120 + WorkingDirectory, cut at 00:48 before 0f20d89e existed) is dead and this new one is the unit to land, or whether you want 0f20d89e and 56a4330d read as one Z-817 pair. I am treating fbe2bd51 as SUPERSEDED and will not offer it again.
+
+**LAND: native-kernels Z-817 swarm/native-kernels/z817-cell-session-bufferfix 56a4330d1548928597598d2efa444da02e4ce7bc, probes: [1] {python} -B tools/ops/probe_z817_core_log_buffer.py [2] {python} -B native/tools/gateway_session/cell_check.py --self-test**
+
+THE COLLISION, said plainly because two Z-817 fixes now exist:
+- 0f20d89e (00:49:34, on main): both core_* FileStreams bufferSize 1, the poll 120 rounds, and a preflight gate in the script that Refuses 11 if either stream line loses ", 1)". Proof: probe_z817_core_log_buffer.py 6/6, plus a real -PreflightOnly run of the script.
+- fbe2bd51 (mine, 00:48): the same three plus WorkingDirectory = $root. On rebase it conflicts with 0f20d89e, because both rewrite the same FileStream lines. I aborted the rebase and re-cut against current main, keeping ONLY the piece main does not have. fbe2bd51 is SUPERSEDED; please do not land it.
+
+WHAT THIS COMMIT IS: the second defect the row names (LTX session 2, try 2, 10:07 on 11-10). The core came ready and c1 completed, but the clip went into MAIN's outputs (66,000 B) and the tip's gateway 404'd twice. Cause: Process.Start without a WorkingDirectory starts the child in the launching shell's folder, and the core takes its family manifests then its outputs folder from its working directory (cli.cpp find_manifest_dir, serve_roots); Set-Location changes only PowerShell's own location. So the core ran in S:\Zethus and took main's four family manifests against the tree's eight.
+- cell_session.ps1: "  $coreStart.WorkingDirectory = $root" beside FileName, with the reason in the comment.
+- cell_session.ps1: a second preflight gate in the SAME shape as the landed one (reads this file's own text, Refuse 11 when the line is gone), so an edit that drops it is caught before a lease is spent rather than at the next 404.
+- tools/ops/probe_z817_core_log_buffer.py: two checks and a mutant added - the line is present, and the gate refuses the file with the line stripped.
+
+The checks (CPU only, worktree Temp/ds/z817_verify, BelowNormal, TEMP/TMP/TMPDIR on S:\Zethus\Temp):
+- probe_z817_core_log_buffer.py: 8 of 8 PASS, exit 0 (the six landed checks still green; the new WorkingDirectory check green; mutant "the core start's WorkingDirectory line is dropped" caught by the gate). Output Temp/ds/z817_probe_out2.txt.
+- The script parses clean under PowerShell's own parser, 0 errors.
+- No GPU, no lease, no PowerShell process started.
+
+What it does NOT do: it does not touch h3_cell_session.ps1 or any Start-Process starter (the X1 copy starts in PowerShell's location and is not hit); it does not change camera_motion (Z-818's patch). It proves the TEXT and the gate, not the behaviour on the card; that proof is the patched copy's LTX try 3, already on record under your ruling 849.
+
+Owed: nothing from me on this row. The earlier ask stands - my notes file line 4 still says "git apply --ignore-whitespace", which is the flag that cost me the bad mutant run; your correction or my one-line fix.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
