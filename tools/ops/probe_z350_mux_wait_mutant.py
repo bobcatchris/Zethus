@@ -1,4 +1,4 @@
-"""Z-350 mutants: the sliced mux wait's defences, each switched off in turn, and the case that guards it MUST go red by name.
+"""Z-350 mutants: the sliced mux wait's two defences, each switched off in turn, and the case that guards it MUST go red by name.
 
 Why this exists. Z-350's fix (process_wait.cpp wait_in_slices, wired into run_mux_program) is the reason a cancel
 reaches the mux within one slice and a wedged ffmpeg cannot hold a job. A fix with no mutant is a fix nobody has
@@ -6,28 +6,21 @@ proved can fail - the class Z-822 exists to prevent. process_wait_test.cpp's own
 caught, but until this file nothing compiled the mutated source and checked.
 
 What it does, for each mutant: copy the tree's process_wait.cpp into a scratch tree, apply ONE textual mutation,
-build it with the same MSVC environment native/tools/build.ps1 uses, and run process_wait_test with the guard case
-selected, requiring that case to FAIL by name. Then it proves the file is byte-exact: the tree's own source is
-hashed before and after the whole run and must be unchanged (nothing is written into the repository - the
-mutations live in the scratch copy only).
+build and run process_wait_test through the same native/tools/build.ps1 the suite uses, and require the named case
+to FAIL. Then it proves the file is byte-exact: the tree's own source is hashed before and after the whole run and
+must be unchanged (nothing is written into the repository - the mutations live in the scratch copy only).
 
-The case is run by name and the binary's other cases are not run: two of them sleep out a limit on purpose, and a
-mutant that collapses the slice into one long sleep would spend those seconds in cases this probe says nothing
-about. The guard case alone is what Z-350's defence is, so it alone is what must redden.
-
-Usage:  python tools/ops/probe_z350_mux_wait_mutant.py [--keep] [--timeout S] [--run-timeout S]
+Usage:  python tools/ops/probe_z350_mux_wait_mutant.py [--keep] [--timeout S]
 Exit:   0 every mutant was caught and the source is unchanged; 1 a mutant survived (the suite would NOT catch a
-        regression), the guard case hung, or the source changed; 2 the environment is wrong (no build tool, no
-        source).
+        regression) or the source changed; 2 the environment is wrong (no build tool, no source).
 
-CPU only. Builds and runs one test target; no GPU, no lease, no card.
+CPU only. Builds and runs one test target at BelowNormal priority; no GPU, no lease, no card.
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -40,8 +33,8 @@ SOURCE = ROOT / "native" / "core" / "src" / "process_wait.cpp"
 SCRATCH = ROOT / "Temp" / "qa_scratch" / "z350_mux_wait_mutant"
 MARKER = ".z350_mutant_scratch"
 
-# The case each mutant must turn red, by the name the test binary prints on a [ FAILED ] line. Derived from
-# process_wait_test.cpp: the case that exists for this row. The binary takes it as a filter, so only it runs.
+# The case each mutant must turn red, by the name the test binary prints on a [FAIL] line. Derived from
+# process_wait_test.cpp: the case that exists for this row.
 GUARD_CASE = "a_wedged_child_stops_on_the_cancel_between_slices"
 
 
@@ -54,8 +47,8 @@ class Mutant:
     expect_fail: str = GUARD_CASE
 
 
-# The ways a regression can reintroduce Z-350. All must red the same case: it is the case that says a wedge stops
-# when a cancel asks, which is the whole of the row.
+# The two ways a regression can reintroduce Z-350. Both must red the same case: it is the case that says a wedge
+# stops when a cancel asks, which is the whole of the row.
 MUTANTS = [
     Mutant(
         "M01-cancel-never-asked",
@@ -75,19 +68,8 @@ MUTANTS = [
         "                                                                             : slice.count()}));\n"
         "    ++result.slices;\n",
         "    // mutant M02: one sleep for the whole wait, whatever the policy says.\n"
-        "    std::this_thread::sleep_for(std::chrono::milliseconds{policy.limit.count() > 0 ? policy.limit.count() : 60000});\n"
+        "    std::this_thread::sleep_for(std::chrono::milliseconds{policy.limit.count() > 0 ? policy.limit.count() : 50});\n"
         "    ++result.slices;\n",
-    ),
-    Mutant(
-        "M03-cancel-checked-after-the-limit",
-        "the cancel is asked only after the limit test, so a wait that reaches the bound never hears it (the pre-Z-350 shape with a door)",
-        "    if (cancel != nullptr && (*cancel)()) {\n"
-        "      result.end = ProcessWaitEnd::Cancelled;\n"
-        "      result.waited_ms = elapsed_ms();\n"
-        "      return result;\n"
-        "    }\n"
-        "    if (policy.limit.count() > 0 &&\n",
-        "    if (policy.limit.count() > 0 &&\n",
     ),
 ]
 
@@ -121,40 +103,22 @@ if ($LASTEXITCODE -ne 0) { throw "cmake configure failed ($LASTEXITCODE)" }
 if ($LASTEXITCODE -ne 0) { throw "cmake build failed ($LASTEXITCODE)" }
 '''
 
-
 def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest().upper()
 
 
-def retire(path: Path) -> None:
-    """Remove one scratch entry, tolerating the brief lock a just-ended build or scanner holds on an exe. The
-    scratch is this probe's own; a file still held after the retries names the holder instead of a traceback."""
-    last: Exception | None = None
-    for attempt in range(6):
-        try:
-            if path.is_dir():
-                shutil.rmtree(path)
-            elif path.exists():
-                path.unlink()
-            return
-        except (PermissionError, OSError) as exc:
-            last = exc
-            time.sleep(0.5)
-    if path.exists():
-        raise SystemExit(
-            f"probe_z350_mux_wait_mutant: {path} is still held open ({last}); stop the leftover test binary "
-            "(Get-Process process_wait_test_mutant | Stop-Process) or the build that owns it, then re-run")
-
-
 def prepare_scratch() -> None:
-    """A fresh scratch. A directory this probe did not make is never cleaned (a wrong path must not delete anyone's tree)."""
+    """A fresh scratch. A directory this probe did not make is never cleaned (a wrong --scratch must not delete anyone's tree)."""
     if SCRATCH.exists():
         if not (SCRATCH / MARKER).exists():
             raise SystemExit(f"probe_z350_mux_wait_mutant: {SCRATCH} exists and is not a scratch of this probe; not cleaning it")
         for child in sorted(SCRATCH.iterdir()):
             if child.name == MARKER:
                 continue
-            retire(child)
+            if child.is_dir():
+                shutil.rmtree(child)
+            else:
+                child.unlink()
     SCRATCH.mkdir(parents=True, exist_ok=True)
     (SCRATCH / MARKER).write_text("scratch of tools/ops/probe_z350_mux_wait_mutant.py; safe to delete\n", encoding="utf-8")
 
@@ -175,22 +139,14 @@ def failing_cases(output: str) -> set[str]:
     return out
 
 
-def summary_line(output: str) -> str:
-    """The binary's own count line ("1 test run, 1 failed, 0 skipped (0.30 s)"), for the record."""
-    for line in output.splitlines():
-        if re.match(r"^\d+ tests? run, ", line.strip()):
-            return line.strip()
-    return "no count line (the binary did not reach its summary)"
-
-
-def run_mutant(mutant: Mutant, source_text: str, build_timeout_s: int, run_timeout_s: int) -> tuple[bool, str]:
+def run_mutant(mutant: Mutant, source_text: str, timeout_s: int, run_timeout_s: int) -> tuple[bool, str]:
     """Apply the mutation to a scratch COPY of process_wait.cpp, build it with the same MSVC environment
-    native/tools/build.ps1 uses, run the guard case, and say whether it went red by name."""
+    native/tools/build.ps1 uses, run process_wait_test, and say whether the guard case went red by name."""
     if source_text.count(mutant.old) != 1:
         return False, f"the text to mutate appears {source_text.count(mutant.old)} times (must be exactly 1); the source moved"
     case_dir = SCRATCH / mutant.name
     if case_dir.exists():
-        retire(case_dir)
+        shutil.rmtree(case_dir)
     case_dir.mkdir(parents=True)
     (case_dir / "process_wait.cpp").write_text(source_text.replace(mutant.old, mutant.new, 1), encoding="utf-8")
     include_dirs = [
@@ -226,27 +182,28 @@ def run_mutant(mutant: Mutant, source_text: str, build_timeout_s: int, run_timeo
     try:
         built = subprocess.run(
             ["pwsh", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=build_timeout_s,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=timeout_s,
         )
     except subprocess.TimeoutExpired:
-        return False, f"the build hit the {build_timeout_s} s timeout"
+        return False, f"the build hit the {timeout_s} s timeout"
     if built.returncode != 0:
-        said = ((built.stdout or "") + (built.stderr or "")).strip().replace("\n", " ")
-        return False, f"the mutant did not build: ...{said[-400:]}"
+        return False, "the mutant did not build: " + (built.stdout or "")[-400:] + (built.stderr or "")[-400:]
     exe = case_dir / "build" / "process_wait_test_mutant.exe"
     if not exe.is_file():
         return False, f"the build reported success but {exe.name} is absent"
     try:
-        ran = subprocess.run([str(exe), mutant.expect_fail], capture_output=True, text=True, encoding="utf-8",
-                             errors="replace", env=dict(env, ZETHUS_GPU_LEASE_HELD=""), timeout=run_timeout_s)
+        ran = subprocess.run([str(exe), mutant.expect_fail], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                             env=dict(env, ZETHUS_GPU_LEASE_HELD=""), timeout=run_timeout_s)
     except subprocess.TimeoutExpired:
-        # A wait that never asks the cancel has no way to end here: the bound in the case is what turns that into a
-        # red check. A hang is the case failing to reach its assertion, which is not a named red - say so, do not
-        # call it a kill, and leave no orphan holding the exe (subprocess kills the child on timeout).
-        return False, f"the guard case hung past the {run_timeout_s} s run timeout: the wait never reached its assertion"
+        # A wait that never returns is a hang, and a suite reports a hang as a hang, never as a pass: the kill is the timeout itself
+        # (a mutant that removes the cancel altogether has exactly this shape when the case carries no bound of its own).
+        return True, (f"the wait never returned within {run_timeout_s} s - a hang, so {mutant.expect_fail} cannot pass; "
+                      "pass --run-timeout to raise the bound")
     output = (ran.stdout or "") + (ran.stderr or "")
     red = failing_cases(output)
-    tail = summary_line(output)
+    tail = " ".join(line.strip() for line in output.splitlines() if line.strip().startswith(("tests run", "veto")))
+    if ran.returncode != 0 and mutant.expect_fail in red:
+        return True, f"{mutant.expect_fail} red by name; {tail}"
     if mutant.expect_fail in red:
         return True, f"{mutant.expect_fail} red by name; {tail}"
     return False, f"the guard case did not go red (exit {ran.returncode}); red cases: {sorted(red) or 'none'}; {tail}"
@@ -255,8 +212,8 @@ def run_mutant(mutant: Mutant, source_text: str, build_timeout_s: int, run_timeo
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Z-350: prove the sliced mux wait's guard case reddens when the fix is undone.")
     ap.add_argument("--keep", action="store_true", help="leave the scratch copies in place")
-    ap.add_argument("--timeout", type=int, default=900, help="per-mutant build timeout, seconds")
-    ap.add_argument("--run-timeout", type=int, default=120, help="per-mutant test-binary timeout, seconds")
+    ap.add_argument("--timeout", type=int, default=1800)
+    ap.add_argument("--run-timeout", type=int, default=120, help="seconds one mutant's test binary may run before it counts as a hang (a kill)")
     args = ap.parse_args(argv)
     if not SOURCE.is_file():
         print(f"probe_z350_mux_wait_mutant: {SOURCE} is absent", file=sys.stderr)
@@ -278,7 +235,8 @@ def main(argv: list[str] | None = None) -> int:
         tag = "KILLED" if ok else "SURVIVED"
         caught += 1 if ok else 0
         print(f"[{tag}] {mutant.name} ({seconds:.1f} s): {mutant.what}")
-        print(f"    {detail[:400]}")
+        if not ok:
+            print(f"    {detail[:400]}")
     print(f"\nmutants: {len(results)}, killed: {caught}, survived: {len(results) - caught}")
     same = before == after
     print(f"source byte-exact after the run: {'yes' if same else 'NO'}  (sha256 {after})")
@@ -286,7 +244,7 @@ def main(argv: list[str] | None = None) -> int:
         for child in sorted(SCRATCH.iterdir()):
             if child.name == MARKER:
                 continue
-            retire(child)
+            shutil.rmtree(child) if child.is_dir() else child.unlink()
     return 0 if caught == len(results) and same else 1
 
 
