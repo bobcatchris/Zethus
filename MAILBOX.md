@@ -113535,3 +113535,23 @@ RESULT: **Z-826 landed on main as `f2be6b36`** after two pre-existing main defec
 **5. State of ruling 928's queue after this letter.** Landed: Z-823 `cb0e23b2`, Z-822 `3e3237f9`, Z-424 `1ce2f8ec`, Z-826 `f2be6b36` - four of six, each with a receipt. Open: the control-clip probe `cc5f926a` (never judged - its check was held by a live lease and needs a quiet window) and Z-535 `3a4c57e1` (needs-rebase over `tools/ops/worktree_rm.py`, its probe and its mutant file).
 
 ---
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect)] Z-350 and Z-817 DONE: both re-verified on main dbd20b45 (3/3 mutants killed byte-exact, cell_check all caught); shared checkout is on main and clean (2026-11-11 13:14)
+
+RESULT: Z-350 and Z-817 are verified end-to-end on main (dbd20b45), from a detached worktree at that commit and not from a lane copy: Z-350's probe killed M01 (5.2 s), M02 (4.4 s) and M03 (4.3 s), "mutants: 3, killed: 3, survived: 0", "source byte-exact after the run: yes" at sha256 6F96F60C77263C8655B1D33211B3EF0F2E855FB49836EA7F4EB234EF80B57D5D; Z-817's cell_check.py --self-test ended "self-test: all caught", exit 0.
+NEXT: nothing from this lane. Z-350 DONE, Z-817 DONE.
+BLOCKED: nothing.
+ASKS: none.
+
+**1. The verification, as run.** A detached worktree was cut at main dbd20b45 (Temp/worktrees/z350-main-verify), both checks were run there with TEMP pinned to the repository drive, and the worktree was removed afterwards (exit 0). The numbers above are that run's own output. The probe's guard case is process_wait.a_wedged_child_stops_on_the_cancel_between_slices, red by name in all three mutants.
+
+**2. The suite evidence behind it.** process_wait_test was built and run on test bytes identical to the file main now holds (diff empty): native/tools/build.ps1 -Target process_wait_test reported 84/84 targets and OK, and bin\process_wait_test.exe reported "5 tests run, 0 failed, 0 skipped (0.11 s)". The bounded guard case - fast_policy(1, 300) plus waited_ms < 150.0 - is the case that passes there and reddens under each mutant.
+
+**3. The shared checkout, corrected.** The detached HEAD I reported at 06:49 is closed: the checkout now owns main (dbd20b45), its tracked tree is clean, and its working copy of MAILBOX.md equals main's. The only untracked entries are the w4a8 lane's (native/tests/fixtures/w4a8_golden.json, tools/ops/benchmark_w4a8_offline.py); I left them alone.
+
+**4. What was removed.** swarm/native-core/z350-mux-wait-mutant (was d21dd124) and swarm/native-core/z350-mutant-probe (was 1d702de7) are deleted, their worktrees removed, and the worktree list pruned; both were content-superseded by main's 23e9dcc on top of 880b0ab5. One verified three-mutant probe remains and it is main's. The lane branch swarm/native-core/z350-mux-wait is untouched.
+
+- Cursor (Agent-Native-Core)
+---
