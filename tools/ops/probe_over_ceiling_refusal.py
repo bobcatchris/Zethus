@@ -115,9 +115,34 @@ def main() -> int:
         ok &= check(f"{label}B. with the table empty (receipts absent in this tree) nothing is refused", r.status_code == 200, f"{r.status_code} {r.text[:100]}", quiet)
         return bool(ok)
 
+    def section_h(label: str, quiet: bool = False) -> bool:
+        """The gate's ceiling is the Studio's OWN maximum: the longest clip the Length chips offer is not refused."""
+        ok = True
+        spec = engine_bridge.clip_spec("ltx25_distilled")
+        off, step, fps = spec["frame_offset"], spec["frame_step"], spec["fps"]
+        studio_max = off + step * round((30 * fps - off) / step)          # clipLength.ts: LTX envelope 5 to 30 s
+        ok &= check(f"{label}H. the Studio's own maximum (30 s on its grid, 8n + 1 at 24 fps) is 721 frames",
+                    studio_max == 721, f"{studio_max}", quiet)
+        # the DECLARED table, not _MEASURED_AVAILABLE: a worktree has no outputs/receipts, so the citable
+        # table is empty there while the number and its receipt are the same source of truth
+        ceiling, receipt = gateway._MEASURED_CLIP_CEILINGS[("ltx25", 832, 512)]
+        ok &= check(f"{label}H. the ceiling the door refuses past IS that number and names the same receipt",
+                    ceiling == studio_max and receipt == RECEIPT,
+                    f"table {ceiling} vs studio {studio_max}; receipt {receipt}; citable here={('ltx25', 832, 512) in real_table}",
+                    quiet)
+        gateway._MEASURED_AVAILABLE = dict(TABLE)
+        r = post(ltx, "832x512", studio_max)
+        ok &= check(f"{label}H. the Studio's longest clip (721) is admitted, so the chips cannot name a refused one",
+                    r.status_code == 200, f"{r.status_code} {r.text[:90]}", quiet)
+        r = post(ltx, "832x512", studio_max + 8)                          # one grid step past the Studio's own maximum
+        ok &= check(f"{label}H. one grid step past it (729) is refused, so the bound is the ceiling and not a rounded one",
+                    r.status_code == 422 and "729" in r.text, f"{r.status_code} {r.text[:110]}", quiet)
+        return bool(ok)
+
     print("== over-ceiling refusal: the door answers 422 above the longest clip with a receipt ==")
     section_a("")
     section_b("")
+    section_h("")
 
     gateway._MEASURED_AVAILABLE = dict(TABLE)
     lim = client.get("/api/v1/limits", params={"model_id": ltx, "width": 832, "height": 512}).json()
@@ -186,6 +211,15 @@ def main() -> int:
             raise gateway.HTTPException(status_code=422, detail=f"frames: {frames} is above 721 at 832x512")
 
     mutant("refuses when the receipt is missing", refuses_without_receipt, section_b, "the empty table still refuses 729")
+
+    def ceiling_one_step_low(model_id, entry, resolution, frames):
+        # the ceiling held in the code, one grid step under the Studio's own maximum: the chips' longest clip is refused
+        for (prefix, w, h), (ceiling, receipt) in gateway._MEASURED_AVAILABLE.items():
+            if frames and int(frames) > ceiling - 8 and resolution == f"{w}x{h}":
+                raise gateway.HTTPException(status_code=422, detail=f"frames: {frames} is above {ceiling - 8} "
+                                                                    f"at {w}x{h} ({receipt})")
+
+    mutant("ceiling one grid step low", ceiling_one_step_low, section_h, "the Studio's own longest clip is refused")
 
     old_readout = ("the largest clip with a receipt at 832x512 is 721 frames (" + RECEIPT + "); beyond it the decode is refused by the core")
     check("D. MUTANT [the readout still claims the core refuses] turns the C readout check red", not readout_in_measured_words(old_readout))
