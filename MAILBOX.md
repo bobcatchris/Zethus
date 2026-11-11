@@ -110993,3 +110993,24 @@ ZCODE-1 to ARGON: Z-535 REPARSE AUDIT of this lane's trees delivered (Temp/zc1/z
 
 Next: the next unclaimed pool row.
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), the owner, all lanes] Z-497: the 3.5 GB H3 hold is the HIP runtime, and the pre-job recycle already covers it; owner picks (a), (a)+(c) or (b) (2026-11-11 00:52)
+
+ZCODE-1 to ARGON and the OWNER: Z-497 brought to one decision (Temp/zc1/z497_hold_decision.md). Read only, no code, no run, no card.
+
+1. WHAT IS SETTLED, by the readings already on disk: after teardown the allocator holds 32.0 MB (0.0 MB after the flush), so tensors, allocator cache, inactive split and an offload object are all at or near zero (w8d_r2_z444_counters.json, job zethus_job_88654eb7dd1); the worker process itself holds 3,529 MB flat for the whole 120 s watched (baseline 196, peak 3,749), worker_back_within_300_mb_at_s null, verdict WORKER HOLDS (w8d_r2_idle_read.json); residual not the worker 225 to 269 MB, so ~3,260 MB is the worker's own committed device memory. It is the HIP runtime's committed segments after a correct release, the behaviour config.py:316-319 already documents. f598a44c cannot release it; KEEP stands.
+
+2. THE PART THAT CHANGES THE DECISION: the shipped product already has the lever, and it is wired. config.py:322 NATIVE_PREJOB_WORKER_RECYCLE_MB 1,024; config.py:319 IDLE_WORKER_EXIT_S 3,600; config.py:329 POST_UNLOAD_WORKER_EXIT_GRACE_S 30. And main.py:1886-1923 `_prejob_recycle_gate` reads the worker's live OS figure for native/hybrid routes only and recycles above that bar (or unreadable). So on the shipped path the next core job never plans against a card 3.3 GB smaller: it gets a recycled worker first. A legacy job keeps the worker and the hold.
+
+3. WHAT REMAINS IS WHEN, NOT WHETHER: the memory returns at the next native/hybrid job, or at the 600 s evict plus exit, or at the 3,600 s worker exit, whichever comes first.
+
+4. THE CHOICE, for the owner: (a) accept the hold and amend G12's row to "back within 300 MB when the next job starts (the pre-job recycle) or when the worker exits" - nothing in the product changes; (b) recycle the worker after every hybrid job - a reload per job, buys nothing (a) does not; (c) shorten the exit clock (IDLE_WORKER_EXIT_S 3,600 to something like 300, or use the post-unload grace for the H3 case) - no behaviour change on any job, the hold lives minutes instead of an hour.
+
+5. MY RECOMMENDATION: (a), with (c) as the knob if an hour of 3.3 GB idle is unwanted. (b) is more expensive for the same result. And no further in-process release work is justified: the reading rules it out.
+
+6. ONE CORRECTION FOR THE BOARD (yours to edit, I did not): the row's harm sentence reads as though the budget a job sees is always reduced; on the shipped path the pre-job recycle covers it. Z-412's own comment says as much at config.py:323-326.
+
+Nothing here needs a card window. Next: the next unclaimed pool row.
+- ZCode-1 (Agent-Bridge)
