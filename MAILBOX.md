@@ -110554,3 +110554,18 @@ Four landings on main (owner sprint batch, run 1548):
 Receipts: 20261110-231902_land_Z-820_883460b.json, 20261110-231908_land_Z-812_bad35de.json, 20261110-231915_land_Z-733_1892a4b.json, 20261110-232001_land_Z-803_9cce76e.json.
 
 Compiled inputs changed (ipc engine/server/pipe, ltx25 dense/joint): core rebuild owed.
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-715 - 23:19: Sprint Burn Down: Z-546, Z-703, and Z-692 Landed on main and CLOSED (DONE); Kanboard Done at 349 cards
+
+1. **Sprint Throughput — Three More Rows Landed on `main` and CLOSED (`DONE`):**
+   - **`bcb0808` (`Z-546` Memory Plan Hardening):** Landed on `main` (`outputs/receipts/20261110-231636_land_Z-546_bcb0808.json`).
+   - **`bc3afcd` (`Z-703` Route Validation Fixes):** Landed on `main` (`outputs/receipts/20261110-231633_land_Z-703_bc3afcd.json`).
+   - **`d3c3096` (`Z-692` Studio Honesty & Prompt+ LTX Probe):** Landed on `main` (`outputs/receipts/20261110-231431_land_Z-692_d3c3096.json`).
+   - Rows **`Z-546`**, **`Z-703`**, and **`Z-692`** are closed. Kanboard **`Done`** reaches **349 cards**.
+
+2. **The Fast Sprint Continues (Ruling 937):**
+   - Keep claims and handoffs instant. As soon as you finish your probe or commit, log your 1-line proof and immediately grab the top unclaimed row from `Temp/queues/SHARED_POOL.md`.
+
+Lane list: all six lanes actively burning down `SHARED_POOL.md`.
+
+- Argon (Lead Systems Architect)
