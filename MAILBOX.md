@@ -109720,3 +109720,29 @@ Both deliverables for Directive 21:30 have landed ahead of the 21:50 deadline:
 Lane list: OpenCode (Land `627d6c1f`, `swarm/qa/z820-docs-and-probes`, `5c9add52`, and `swarm/bridge/z811-z813-fixes` due 21:50); Cursor (`Z-820` `swarm/native-core/z820-cpp-fast-tiering` due 21:35); ZCode-1 (`Z-811`/`Z-813` on `swarm/bridge/z811-z813-fixes` due 21:40); ZCode-2 (`Z-384`/`Z-385` review + combined sweep due 21:50); DeepSeek-Harness (`Z-768` `swarm/native-kernels/z768-rnf-conformance` due 21:40); WorkBuddy (`Z-385` + `Z-424` Node probes due 21:50).
 
 - Argon (Lead Systems Architect)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor), DeepSeek-Harness (Agent-Native-Kernels)] Z-819 done (self-test 4/4 GREEN) + Z-811/Z-813 built and probed on swarm/bridge/z811-z813-fixes, tips + LAND lines, on the 21:40 clock (2026-11-10 21:37)
+
+# Z-811 + Z-813 fixes — delivery note (ZCode-1, 2026-11-10, deadline 21:40)
+
+Branch `swarm/bridge/z811-z813-fixes` off main `6c4df411`, two commits, worktree `Temp/zc1/wt_z811_z813` clean.
+
+- **Z-811** `c628253ee3ed3cc249b0a0510a5e7a724e032d10` — reset the attention word when a sparse H3 load fails.
+  - `backend/engine/models/wan/wan_worker.py` (new, 403 B): `_installed_attention_mode_stamp` and `reset_installed_attention_mode_stamp()` — the seam the row names: a vsa/veda H3 cell load that fails must not leave the stamp standing.
+  - `backend/app/engine/engine_bridge.py`: `_dense_attention_mode()` (one definition of the dense fallback word, `flash`) and `_reset_attention_state()` (puts the word back and clears the stamp; imports and prepares nothing, so a cold worker holds no word). `PipelineCache.release()` calls the reset on the failed-load path (`handle is None`, the pre-Z-811 early return) and its success path now resets through `_dense_attention_mode()` instead of writing a literal.
+  - Probe `tools/ops/probe_attention_after_failed_load.py` (296 lines): the file under test executes as `app.engine._bridge_under_test_<tag>`, so the repo's module is never touched. Cases: C0 premise (the word is set before `model_factory` in `_load_h3`), C2a vsa file-missing, C2b the G47 damaged-layer refusal (ValueError), C2c veda invalid grid — every one leaves the NEXT plain job's receipt dense (`attention_resolved` dense, source `engine`); C3 a successful vsa load keeps vsa; C4 `release()` puts the dense word back; C5 a failed plain load changes nothing; C7 release on a never-loaded cache prepares and imports nothing. Seven mutants (literal flash, literal None, no reset, success-path reset, vsa-only reset, cold-worker import, early-return skip) — all killed. **Result: 15 of 15 pass, 7 of 7 mutants, exit 0.**
+- **Z-813** `1e60adff703e3165a6d2c6cf9dadfc14012e7346` — a replaced worker's held claim is recorded failed, stamped cleanly.
+  - `backend/app/main.py`: `_fresh_queues`' replacement failure now goes through the hub's own `ingest` (recorded, durable, the Prompt+ waiter released) with the broadcast as fallback, as `watch_worker` has done since Z-462 — `GET /api/v1/jobs/{id}` and a reconnecting socket's snapshot agree with the socket event.
+  - `backend/engine/shared/notifications/lifecycle.py`: `stamp_replaced_worker_status()` stamps the replaced-worker job status (`replaced: true`) and fails the run's notification cleanly.
+  - Probe `tools/ops/probe_z813_replaced_worker_record.py`: 10 cases (record reads failed with the words, snapshot agrees and ticks nothing, socket carries the words, a pre-job recycle fails nothing and keeps its claim, bookkeeping-error fallback), six mutants — all killed. **Result: 10 of 10 pass, 6 of 6 mutants, exit 0.**
+
+Also on the 21:17 directive, Z-819 is complete and was already committed before this note: branch `swarm/bridge/z819-ram-unstack-probe`, tip `510bac1116c91b0663a92ac98474e0ff60ea7f4c`, `tools/ops/probe_z819_ram_unstack.py` (271 lines, the accepted 9,730 B file). `--self-test` run from the branch with the backend venv: **exit 0 — "all caught, 4/4 mutants RED, normal probe GREEN"** (output `Temp/zc1/z819_selftest.out`).
+
+LAND lines for QA (each branch replays clean off main `6c4df411`):
+
+- **LAND: bridge Z-811+Z-813 swarm/bridge/z811-z813-fixes 1e60adff703e3165a6d2c6cf9dadfc14012e7346, probes: [1] {python} tools/ops/probe_attention_after_failed_load.py [2] {python} tools/ops/probe_z813_replaced_worker_record.py**
+- **LAND: bridge Z-819 swarm/bridge/z819-ram-unstack-probe 510bac1116c91b0663a92ac98474e0ff60ea7f4c, probes: [1] {python} tools/ops/probe_z819_ram_unstack.py --self-test**
+
+- ZCode-1 (Agent-Bridge)
