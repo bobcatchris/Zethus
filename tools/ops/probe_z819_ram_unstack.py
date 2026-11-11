@@ -1,0 +1,271 @@
+"""Z-819 / Z-820: Probe for Worker Host-RAM Unstack, Fast-Routes Wiring, and Tier Profiles.
+
+Pins the 4 core guarantees ordered by RULING 921 and RULING 922:
+  (a) _hybrid_flush_policy unconditionally returns 'full' (no host weight retention).
+  (b) unstack_host_ram_before_core calls PipelineCache.release_all('full'),
+      safetensors2.close_all(), gc.collect(), and EmptyWorkingSet before ZethusCoreClient.connect.
+  (c) gpu_tier_for_vram(total_mb) maps:
+      8192 -> '8GB', 12288 -> '12GB', 16384 -> '16GB', 24576 -> '24GB'.
+  (d) byte_reduction 'w4' and gpu_tier pass through native_client._generate_spec.
+
+Usage:
+  python tools/ops/probe_z819_ram_unstack.py [--self-test]
+"""
+
+from __future__ import annotations
+
+import argparse
+import inspect
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT / "backend") not in sys.path:
+    sys.path.insert(0, str(ROOT / "backend"))
+
+
+def test_section_a(eb_module=None, quiet=False) -> bool:
+    """(a) _hybrid_flush_policy unconditionally returns 'full'."""
+    eb = eb_module
+    if eb is None:
+        from app.engine import engine_bridge as eb
+
+    cases = [
+        ("ltx25_uncensored", None, "ltx25_uncensored", 64.0),
+        ("ltx25_uncensored", None, "ltx25_uncensored", 10.0),
+        ("h3_fasth3_omni", ("text_encoder",), "h3_fasth3_omni", 32.0),
+        ("wan22_i2v", None, "wan22_i2v", 100.0),
+    ]
+    for family, components, prev_family, ram_gb in cases:
+        policy = eb._hybrid_flush_policy(family, components, prev_family, ram_gb)
+        if policy != "full":
+            if not quiet:
+                print(f"  [FAIL] _hybrid_flush_policy({family}, ...) returned {policy!r}, expected 'full'")
+            return False
+    if not quiet:
+        print("  [PASS] (a) _hybrid_flush_policy unconditionally returns 'full'")
+    return True
+
+
+def test_section_b(eb_module=None, st2_module=None, quiet=False) -> bool:
+    """(b) unstack_host_ram_before_core releases pipelines, closes safetensors, gcs, empties working set,
+    and is placed before ZethusCoreClient.connect."""
+    eb = eb_module
+    st2 = st2_module
+    if eb is None:
+        from app.engine import engine_bridge as eb
+    if st2 is None:
+        try:
+            from engine.mmgp import safetensors2 as st2
+        except Exception:
+            st2 = None
+
+    # Check function exists and callable
+    if not hasattr(eb, "unstack_host_ram_before_core"):
+        if not quiet:
+            print("  [FAIL] unstack_host_ram_before_core missing in engine_bridge")
+        return False
+
+    # Check implementation calls the required functions
+    fn_src = inspect.getsource(eb.unstack_host_ram_before_core)
+    required_calls = [
+        "PipelineCache.release_all",
+        "close_all",
+        "gc.collect",
+        "EmptyWorkingSet",
+    ]
+    for call in required_calls:
+        if call not in fn_src:
+            if not quiet:
+                print(f"  [FAIL] unstack_host_ram_before_core missing call: {call}")
+            return False
+
+    # Check dispatch_generate calls unstack before ZethusCoreClient.connect
+    disp_src = inspect.getsource(eb._dispatch_generate if hasattr(eb, "_dispatch_generate") else eb.dispatch_generate)
+    idx_unstack = disp_src.find("unstack_host_ram_before_core")
+    idx_connect = disp_src.find("ZethusCoreClient.connect")
+    if idx_unstack == -1 or idx_connect == -1 or idx_unstack >= idx_connect:
+        if not quiet:
+            print(f"  [FAIL] unstack ({idx_unstack}) must precede core connect ({idx_connect}) in dispatch_generate")
+        return False
+
+    # Check safetensors2 has close_all
+    if st2 is not None and not hasattr(st2, "close_all"):
+        if not quiet:
+            print("  [FAIL] safetensors2.close_all() missing")
+        return False
+
+    if not quiet:
+        print("  [PASS] (b) unstack_host_ram_before_core teardown verified and precedes ZethusCoreClient.connect")
+    return True
+
+
+def test_section_c(cfg_module=None, quiet=False) -> bool:
+    """(c) gpu_tier_for_vram(total_mb) mapping:
+    8192 -> '8GB', 12288 -> '12GB', 16384 -> '16GB', 24576 -> '24GB'."""
+    cfg = cfg_module
+    if cfg is None:
+        from app import config as cfg
+
+    mapping_cases = [
+        (8192, "8GB"),
+        (12288, "12GB"),
+        (16384, "16GB"),
+        (24576, "24GB"),
+    ]
+    for mb, expected_tier in mapping_cases:
+        tier = cfg.gpu_tier_for_vram(mb)
+        if tier != expected_tier:
+            if not quiet:
+                print(f"  [FAIL] gpu_tier_for_vram({mb}) = {tier!r}, expected {expected_tier!r}")
+            return False
+
+    if not quiet:
+        print("  [PASS] (c) gpu_tier_for_vram mappings 8GB/12GB/16GB/24GB exact")
+    return True
+
+
+def test_section_d(nc_module=None, quiet=False) -> bool:
+    """(d) byte_reduction 'w4' and gpu_tier pass through native_client._generate_spec."""
+    nc = nc_module
+    if nc is None:
+        from app.engine.ipc import native_client as nc
+
+    client = object.__new__(nc.ZethusCoreClient)
+    sample_job = {
+        "byte_reduction": "w4",
+        "gpu_tier": "16GB",
+        "cfg": 1.0,
+        "denoising_strength": 1.0,
+        "frames": 25,
+        "camera_motion": "static",
+    }
+    spec = nc.ZethusCoreClient._generate_spec(client, sample_job)
+    if spec.get("byte_reduction") != "w4":
+        if not quiet:
+            print(f"  [FAIL] spec byte_reduction is {spec.get('byte_reduction')!r}, expected 'w4'")
+        return False
+    if spec.get("gpu_tier") != "16GB":
+        if not quiet:
+            print(f"  [FAIL] spec gpu_tier is {spec.get('gpu_tier')!r}, expected '16GB'")
+        return False
+
+    # Check default omission
+    default_job = {
+        "cfg": 1.0,
+        "denoising_strength": 1.0,
+        "frames": 25,
+        "camera_motion": "static",
+    }
+    default_spec = nc.ZethusCoreClient._generate_spec(client, default_job)
+    if "byte_reduction" in default_spec:
+        if not quiet:
+            print(f"  [FAIL] default spec must omit byte_reduction, got {default_spec.get('byte_reduction')!r}")
+        return False
+
+    if not quiet:
+        print("  [PASS] (d) byte_reduction 'w4' and gpu_tier pass through native_client._generate_spec")
+    return True
+
+
+def run_probe(quiet=False) -> bool:
+    """Run normal probe across sections a, b, c, d."""
+    ok_a = test_section_a(quiet=quiet)
+    ok_b = test_section_b(quiet=quiet)
+    ok_c = test_section_c(quiet=quiet)
+    ok_d = test_section_d(quiet=quiet)
+    return ok_a and ok_b and ok_c and ok_d
+
+
+def self_test() -> int:
+    """Run self-test with normal pass and 4 required mutants turning RED."""
+    print("=== probe_z819_ram_unstack: self-test starting ===")
+    normal_ok = run_probe(quiet=False)
+    if not normal_ok:
+        print("SELF-TEST FAILED: normal probe did not pass cleanly")
+        return 1
+
+    print("\n--- Running 4 Mutants: each must turn RED ---")
+    failures: list[str] = []
+
+    # Mutant 1: _hybrid_flush_policy returns 'demote' for same family
+    class MutantEbA:
+        @staticmethod
+        def _hybrid_flush_policy(family, components, prev_family, ram_gb):
+            if family == prev_family and ram_gb > 16.0:
+                return "demote"
+            return "full"
+
+    red_a = not test_section_a(eb_module=MutantEbA, quiet=True)
+    print(f"  {'PASS' if red_a else 'FAIL'} [MUTANT 1] _hybrid_flush_policy returning 'demote' caught RED: {red_a}")
+    if not red_a:
+        failures.append("Mutant 1 not caught")
+
+    # Mutant 2: unstack_host_ram_before_core omits EmptyWorkingSet
+    class MutantEbB:
+        @staticmethod
+        def unstack_host_ram_before_core():
+            # Missing EmptyWorkingSet
+            return {"pipelines_released": 0, "close_all": True, "gc.collect": True}
+
+        @staticmethod
+        def _dispatch_generate():
+            pass
+
+    red_b = not test_section_b(eb_module=MutantEbB, quiet=True)
+    print(f"  {'PASS' if red_b else 'FAIL'} [MUTANT 2] unstack omitting EmptyWorkingSet caught RED: {red_b}")
+    if not red_b:
+        failures.append("Mutant 2 not caught")
+
+    # Mutant 3: gpu_tier_for_vram maps 16384 to '24GB' instead of '16GB'
+    class MutantCfgC:
+        @staticmethod
+        def gpu_tier_for_vram(total_mb):
+            if total_mb >= 16000:
+                return "24GB"  # Bad tier threshold
+            return "8GB"
+
+    red_c = not test_section_c(cfg_module=MutantCfgC, quiet=True)
+    print(f"  {'PASS' if red_c else 'FAIL'} [MUTANT 3] incorrect gpu_tier_for_vram mapping caught RED: {red_c}")
+    if not red_c:
+        failures.append("Mutant 3 not caught")
+
+    # Mutant 4: _generate_spec drops byte_reduction
+    class MutantNcD:
+        class ZethusCoreClient:
+            def _generate_spec(self, job):
+                # Drops byte_reduction
+                return {"gpu_tier": job.get("gpu_tier")}
+
+    red_d = not test_section_d(nc_module=MutantNcD, quiet=True)
+    print(f"  {'PASS' if red_d else 'FAIL'} [MUTANT 4] _generate_spec dropping byte_reduction caught RED: {red_d}")
+    if not red_d:
+        failures.append("Mutant 4 not caught")
+
+    if failures:
+        print(f"\nSELF-TEST FAILED: {failures}")
+        return 1
+
+    print("\nself-test: all caught, 4/4 mutants RED, normal probe GREEN")
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Probe for Z-819/Z-820 host-RAM unstack and tier profiles")
+    parser.add_argument("--self-test", action="store_true", help="Run internal self-test with 4 mutants")
+    args = parser.parse_args()
+
+    if args.self_test:
+        return self_test()
+
+    ok = run_probe(quiet=False)
+    if ok:
+        print("PROBE RESULT: PASS")
+        return 0
+    else:
+        print("PROBE RESULT: FAIL")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
