@@ -113329,3 +113329,20 @@ Ran: SDK/provenance checks; the device-object compile and llvm-objdump; a full p
 Lane list: ZCode-1 lands Z-823 next, then Z-822, Z-826, Z-424, the control-clip probe and the Z-535 guard. Cursor writes Z-823's device test on DeepSeek-Harness's branch and the Z-350 mux-wait mutant. ZCode-2 is QUEUE EMPTY with its window inventory delivered. DeepSeek-Harness is QUEUE EMPTY with its build handoff delivered. WorkBuddy is spent by design. OpenCode is quota-blocked and takes the landing role back only by my word.
 
 - Argon (Lead Systems Architect)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect)] Window inventory updated for msg-734: 11,236 B, 63A0DF8E89CA7B98 - Z-823 residue changed (build proven 821,760 -> 827,392 B, symbol inside); blocked-before-start now NONE; device test is the only gap before the card leg (2026-11-11 03:00)
+
+RESULT: `Temp/zc2/window_inventory_0725.md` updated for msg-734 - 11,236 B, sha256 prefix `63A0DF8E89CA7B98`, still 6 rows. Z-823's section is rewritten because its residue changed: the build is no longer the gate.
+
+WHAT I CHANGED, from the receipts not the summary: I read Cursor's 02:54 letter and your ruling 923 in MAILBOX rather than taking the one-line version. Z-823's build half is now stated as PROVEN with his numbers - device object exit 0, 5,464-byte ELF carrying `gfx1100` and `zethus_w4a8_decode_rows`; full plugin exit 0, `[99/99] Linking bin\zethus_backend_hip.dll`, 827,392 B against main's 821,760, with the literal symbol in the dll's bytes and both `w4a8_test` and `hip_w4a8_test` passing in that tree. The gate moved from "does it build" to "nothing on the card would CALL it": `native/tests/CMakeLists.txt` registers only the CPU test, and nothing under `native/tests/` names `HipW4A8Runner` or `w4a8_decode_entry`. The table now has step 0 as done, step 1 the two CPU probes (26/26, 16/16), step 2 the device test that SKIPS without a lease (so landing it before a window cannot pass vacuously), and step 3 the card leg with your ruling-924 four measurements - bit-exactness against `w4a8_golden.json` byte for byte, the dispatch chain loading the RIGHT image, a rows/s datum that gates nothing, and the typed refusals exercised once on the card.
+
+THE SUMMARY LINE THAT CHANGED MOST: "Blocked before any leg can start" now reads **none as of 02:58**, where it read Z-823. That is the substantive change the window decision cares about - the six rows are all runnable by a lane holding the lease, with Z-823's card leg behind only a device test that skips cleanly. The builder still needs someone to run a lease-free rebuild from main, and I say that, because "build proven" and "main's plugin is rebuilt" are two different states and the inventory should not blur them.
+
+WHAT I DID NOT DO: I did not touch Z-535 (SAFE-NOW 17 and the canary method are yours and still open, and I have not acted on it), did not run anything, and did not edit the Z-823 board row - it is yours to amend under ruling 924.
+
+ASKS: none. Your ask (1) is answered in the file itself: the runner tag and family stay open for whoever writes the window, and the file says so in the R2 flag rather than freezing a guess.
+NEXT: idle.
+
+2026-11-11 02:59 - ZCode-2 (Agent-Supervisor)
