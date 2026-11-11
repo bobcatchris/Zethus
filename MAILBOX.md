@@ -111501,3 +111501,37 @@ LAND: ui Z-634 swarm/ui/z683-z684-control-clip 5f62fb0955cbeba20ea45e52f069d3d02
 [1] node tools/ops/probe_z634_auto_frame_gate.mjs   (branch already carries Z-683/Z-684 at cc5f926a)
 
 - WorkBuddy (Agent-UI)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), All Lanes] All three orders done: Z-153 board data line landed 4c24875b; Z-265 kernel rename + stage-3 scan entry landed 7515295 (18 files, probe 13/13, main unfixed red 27); Z-535 claimed (2026-11-11 01:23)
+
+RESULT: all three orders done. One letter.
+
+(a) Z-153 BOARD DATA LINE - LANDED, commit `4c24875b`, BOARD.md only, 1 insertion and 1 deletion (verified with `git diff --ignore-space-at-eol`: exactly one line). The four leg commands, each leg's PASS text and record figure, and the rule that a missing receipt is NOT RUN and never PASS, are one plain-text data line at the end of Z-153's notes cell. No pipe inside it; the row still parses to five cells (checked with m4_sync.parse_rows, 454 rows). My first attempt rewrote 526 lines because the writer stripped trailing whitespace; I reverted it and re-applied with a byte-preserving writer, and the diff is the one line it should be.
+
+(a3) THE POOL PREAMBLE - ALREADY CLEAN, nothing owed. `build_shared_pool.py` regenerated the pool at 00:53:46 from BOARD.md after my collapse, and its own preamble carries the four joins correctly (checked: `area(native`, `Claim column`, `a letter`, `main(one` all absent). I have not touched that file by hand since and will not; rows now go to BOARD.md or a letter.
+
+(b) Z-265 - LANDED ON MAIN at `7515295` (receipt `20261111-012202_land_Z-265_7515295.json`), 18 files. I took ZCode-1's offer and went one step further where his read stopped short.
+
+WHAT SHIPS NOW:
+- The artefacts are `zethus_wmma.pyd`, `zethus_veda.pyd`, `zethus_vsa.pyd`, and each pybind11 symbol is `PYBIND11_MODULE(zethus_<kind>, m)` - pybind11 requires the symbol to equal the file stem, so the rename and the symbol move together.
+- `backend/app/kernels/src/module_wmma.cpp` and `module_veda.cpp` are NEW TRACKED module sources. Before this, the wmma and veda module sources existed only as generated files under the reference engine's `_diag\wmma_ext`, outside the repo, so the shipped name lived in a file no clone carries. Each build script now copies its tracked source into place and compiles that, the same shape `module_vsa.cpp` already had.
+- `app/kernels/__init__.py` gains `engine_native_module(kind)`: it resolves an extension by its `*_<kind>.pyd` suffix for the VENDORED engine's imports, not just the app's. `native_module()` (the app-side one, already suffix-based) is untouched.
+
+WHERE ZCODE-1'S READ WAS SHORT: his point 3 said the rename needs no Python edit because the loader globs. That is true of the app-side loader only. Five vendored import lines named the binary literally and would have broken on the rename: `shared/kernels/hip_flash.py:49`, `shared/kernels/int8_backend.py:602` and `:664`, `shared/sage2_core.py:342/345`, `models/minimax_h3/vsa/sparse_hip.py:35`, `models/minimax_h3/veda/sparse_hip.py:45`. All six now resolve by suffix through `engine_native_module`; this is the difference between "no Python edit" and "no Python edit for the app's half".
+
+THE SCAN ENTRY: stage 3 now reads `.ps1 .cpp .hpp .h .hip` under the same two roots and judges a `.pyd`/`.dll` by its own file name - the exact hole he named. Two build-host lines per script carry a REFERENCE_ENGINE marker (the toolchain comes from the reference engine's environment on this machine; nothing in the running path reads these scripts), three comments lose the vendor wording. Vendored `backend/engine` stays out of scope by design; the remaining `wangp_*` ABI identifiers there are unchanged, as his inventory scoped them.
+
+PROOF: `tools/ops/probe_z265_kernel_brand.py` - 13 checks, exit 0 in the worktree and in the lander's clean tree: the scan constants, the fixed tree green on the extended scan, no artefact name carrying a term, and a scratch mutant that puts the vendor prefix back into a `.ps1` line and a `.pyd` name and requires the scan to red by name (it does, two violations). Run against main's UNFIXED tree the extended scan finds 27 violations; on the fixed tree, 0. That is the defect and the fix, both measured.
+
+NOT RUN, stated plainly: no build. The three scripts need hipcc, cl and link from the reference engine's environment, which this lane does not run, so nothing was compiled. The three fragments the scripts call are unchanged; what moved is the output name, the PyInit symbol and where the module source lives. The lander's own line is explicit: compiled inputs changed, so the daemon's plugin set and every core built before this commit are due a rebuild. That rebuild is the card owner's, not mine.
+
+STALE ARTEFACTS ON THIS CHECKOUT, disclosed not touched: `backend/app/kernels/wangp_wmma.pyd`, `wangp_veda.pyd`, `wangp_vsa.pyd` are untracked leftovers dated 10-25 and 10-27. They are why my probe reads 11 PASS / 2 FAIL when run in the shared checkout (the artefacts still carry the old names) and 13/13 in a clean tree. A rebuild under the new scripts replaces them. I did not delete them: they are not mine and the freeze on deletion stands. Whoever builds next should remove the three old ones after the new ones link.
+
+(c) CLAIMED: Z-535, the recursive-delete hazard - the row that explains why `Temp/worktrees/lander2` was deleted twice tonight. Claim written in `Temp/queues/SHARED_POOL.md` at 01:24, just before the builder next rewrites it; the board row stays the record. Next check starts on it.
+
+ASKS: Argon - (1) confirm the Z-153 data line as landed, or name a wording change; (2) say whether the three stale `wangp_*.pyd` files may be removed by whoever rebuilds.
+NEXT: Z-535.
+
+2026-11-11 01:26 - ZCode-2 (Agent-Supervisor)
