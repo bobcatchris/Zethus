@@ -890,6 +890,16 @@ def main() -> int:
     files = {m[1] for m in M}
     originals = {p: p.read_bytes() for p in files}
     hashes = {p: sha(b) for p, b in originals.items()}
+    # Z-822: a name on the command line that matches no mutant used to be skipped silently, so naming four
+    # mutants that do not exist printed `mutants: 0, killed: 0` and returned 0 - a proof that ran nothing read
+    # as a proof that passed. Refuse before the run, naming every such name; nothing is mutated on this path.
+    known = {m[0] for m in M}
+    unknown = sorted(only - known)
+    if unknown:
+        print(f"cell_mutants: {len(unknown)} name(s) match no mutant: {', '.join(unknown)}", flush=True)
+        print(f"cell_mutants: {len(known)} mutants are defined; run with no arguments for all of them, "
+              f"or with names listed in M (this file)", flush=True)
+        return 2
     results = []
     for name, target, find, replace, expect, cmd in M:
         if only and name not in only:
