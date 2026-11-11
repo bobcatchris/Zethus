@@ -543,6 +543,65 @@ __device__ __forceinline__ void dequant_acc(const void* acc, const void* row_sca
   }
 }
 
+// ABI 1.17 / Z-278: DEQUANT_W4
+// 4-bit signed weights packed 2-per-byte (low nibble first), per-group scales (group_size typically 32 or 64).
+// Result is F32 or BF16.
+template <class A>
+__device__ __forceinline__ void dequant_w4(const void* q4, const void* scales, void* out,
+                                           uint32_t rows, uint32_t cols, uint32_t group_size) {
+  const uint8_t* packed = static_cast<const uint8_t*>(q4);
+  const float* s_ptr = static_cast<const float*>(scales);
+  const uint32_t total_elements = rows * cols;
+  const uint32_t packed_bytes = total_elements >> 1;
+  const uint32_t stride = gridDim.x * kThreads;
+  const uint32_t g_size = group_size > 0 ? group_size : 32u;
+
+  for (uint32_t byte_idx = blockIdx.x * kThreads + threadIdx.x; byte_idx < packed_bytes; byte_idx += stride) {
+    const uint8_t b = packed[byte_idx];
+    const uint32_t elem_idx = byte_idx << 1;
+
+    // Low nibble: first element (signed 4-bit)
+    int8_t v0 = static_cast<int8_t>(b & 0x0Fu);
+    if (v0 >= 8) v0 -= 16;
+
+    // High nibble: second element (signed 4-bit)
+    int8_t v1 = static_cast<int8_t>((b >> 4) & 0x0Fu);
+    if (v1 >= 8) v1 -= 16;
+
+    const float s0 = s_ptr[elem_idx / g_size];
+    const float s1 = s_ptr[(elem_idx + 1) / g_size];
+
+    A::store(out, elem_idx, static_cast<float>(v0) * s0);
+    A::store(out, elem_idx + 1, static_cast<float>(v1) * s1);
+  }
+}
+
+// O5 / Z-820: Fused GPU clamp + uint8 RGB export kernel with atomic non-finite count.
+// Converts float32 or bf16 decoded video pixels on the device directly into packed uint8_t RGB frames,
+// eliminating single-threaded CPU conversion loop and reducing D2H PCIe copy volume by 4x.
+template <class A>
+__device__ __forceinline__ void export_u8_rgb(const void* in, void* out, unsigned long long* non_finite_count, uint32_t count) {
+  uint8_t* out_rgb = static_cast<uint8_t*>(out);
+  const uint32_t stride = gridDim.x * kThreads;
+  unsigned long long local_bad = 0;
+
+  for (uint32_t i = blockIdx.x * kThreads + threadIdx.x; i < count; i += stride) {
+    const float v = A::load(in, i);
+    if (isnan(v) || isinf(v)) {
+      ++local_bad;
+      out_rgb[i] = 0;
+    } else {
+      const float scaled = (v + 1.0f) * 127.5f;
+      const float clamped = fminf(fmaxf(scaled, 0.0f), 255.0f);
+      out_rgb[i] = static_cast<uint8_t>(clamped);
+    }
+  }
+
+  if (local_bad > 0) {
+    atomicAdd(non_finite_count, local_bad);
+  }
+}
+
 // ABI 1.12, SWIGLU_ACC: the chain DEQUANT_ACC (the gate), DEQUANT_ACC (the value), SILU of the gate (ROW_NORM's SILU), MUL, in one pass over the two
 // int32 products. It rounds to the type of the activations where each of those stored its result (`A::round`), and each step is the one float32
 // operation it is in the chain: the scales multiply the converted sum one after the other, the sigmoid is the expression ROW_NORM's SILU evaluates,
@@ -963,6 +1022,26 @@ ZETHUS_DEQUANT_INT8(BF16, bf16)
 
 ZETHUS_DEQUANT_Q6_K(F32, f32)
 ZETHUS_DEQUANT_Q6_K(BF16, bf16)
+
+// ABI 1.17 / Z-278: DEQUANT_W4 entry points (float32 scales, result F32 or BF16)
+#define ZETHUS_DEQUANT_W4(A, an)                                                                                    \
+  ZETHUS_KERNEL void zethus_dequant_w4_##an##_f32(const void* q4, const void* scales, void* out,                    \
+                                                 uint32_t rows, uint32_t cols, uint32_t group_size) {              \
+    dequant_w4<A>(q4, scales, out, rows, cols, group_size);                                                        \
+  }
+
+ZETHUS_DEQUANT_W4(F32, f32)
+ZETHUS_DEQUANT_W4(BF16, bf16)
+
+// O5 / Z-820: EXPORT_U8_RGB entry points (float32 / bf16 -> packed uint8 RGB with atomic non-finite count)
+#define ZETHUS_EXPORT_U8_RGB(A, an)                                                                                 \
+  ZETHUS_KERNEL void zethus_export_u8_rgb_##an(const void* in, void* out, unsigned long long* non_finite_count,      \
+                                              uint32_t count) {                                                     \
+    export_u8_rgb<A>(in, out, non_finite_count, count);                                                             \
+  }
+
+ZETHUS_EXPORT_U8_RGB(F32, f32)
+ZETHUS_EXPORT_U8_RGB(BF16, bf16)
 
 // ABI 1.9: DEQUANT_ACC (float32 scales, the result F32 or BF16).
 #define ZETHUS_DEQUANT_ACC(A, an)                                                                                          \

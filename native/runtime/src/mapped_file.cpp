@@ -38,8 +38,9 @@ Error io_error(const std::filesystem::path& path, const char* what, unsigned lon
 
 Result<std::shared_ptr<const MappedFile>> MappedFile::open(const std::filesystem::path& path) {
   // Share mode READ only: a writer on the same file makes this open fail, which is the point.
+  // Z-819 / Z-820: FILE_FLAG_RANDOM_ACCESS hints cache manager to avoid speculative page-in of 20+ GB checkpoints.
   HANDLE file = ::CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-                              FILE_ATTRIBUTE_NORMAL, nullptr);
+                              FILE_ATTRIBUTE_NORMAL | FILE_FLAG_RANDOM_ACCESS, nullptr);
   if (file == INVALID_HANDLE_VALUE) return io_error(path, "cannot open", ::GetLastError());
 
   std::shared_ptr<MappedFile> out(new MappedFile());
@@ -59,10 +60,15 @@ Result<std::shared_ptr<const MappedFile>> MappedFile::open(const std::filesystem
 
   HANDLE mapping = ::CreateFileMappingW(file, nullptr, PAGE_READONLY, 0, 0, nullptr);
   if (mapping == nullptr) return io_error(path, "cannot create a file mapping for", ::GetLastError());
-  out->mapping_handle_ = mapping;
 
   void* view = ::MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
-  if (view == nullptr) return io_error(path, "cannot map", ::GetLastError());
+  const DWORD map_err = ::GetLastError();
+  // Z-819 / Z-820: Section handle closed immediately after view creation.
+  // Windows maintains the section object referenced by the active mapped view until UnmapViewOfFile,
+  // freeing kernel handle table entries immediately and dropping SectionObject pointers.
+  ::CloseHandle(mapping);
+  out->mapping_handle_ = nullptr;
+  if (view == nullptr) return io_error(path, "cannot map", map_err);
   out->data_ = static_cast<const std::byte*>(view);
   return std::shared_ptr<const MappedFile>(std::move(out));
 }

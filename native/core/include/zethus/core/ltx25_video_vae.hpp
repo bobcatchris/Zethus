@@ -190,6 +190,7 @@ class CheckpointVideoVaeSource final : public VideoVaeWeightSource {
 struct VideoDecodeOptions {
   bool capture_stages{false};  // return every step's output (the un-normalised latent first) in VideoDecodeResult::stages
   bool time_steps{false};      // synchronise after every step and report its wall time (a profile, at some cost)
+  bool export_u8{false};       // Z-820 O5: fused GPU float/bf16 -> uint8 RGB conversion + atomic non-finite check
   // The job's cancel predicate (null: nothing to ask), asked before every operation of the decode (host::PacedOps, paced_ops.hpp). A yes ends the decode
   // with Errc::Cancelled, nothing queued after it, and the decoder stays usable. Long convolutions are cut into pieces along their frames (bit for bit the
   // same result) so that none of them holds a cancel up; the device is held to about run_ahead_ms of queued work, so the one that is queued is short.
@@ -243,6 +244,8 @@ DecodeChoice plan_tiled_decode(const VideoDecoderPlan& plan, VideoExtent latent,
 struct VideoDecodeResult {
   VideoExtent extent;                // the video: frames, height, width
   std::vector<float> pixels;         // [frames, height, width, pixel_channels], float32
+  std::vector<std::uint8_t> pixels_u8;  // Z-820 O5: GPU fused clamp + u8 RGB (4x smaller PCIe transfer)
+  std::size_t non_finite_pixels{0};     // Z-820 O5: atomic non-finite count reduced on GPU
   // With capture: "unnorm", then every step's name in the plan ("conv_in", "u0", ..., "act", "conv_out", "final"), each [frames, height,
   // width, channels] of that step, float32.
   std::vector<BlockStage> stages;

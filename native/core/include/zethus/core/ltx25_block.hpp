@@ -60,6 +60,11 @@ struct BlockAccess;  // the one way into a block's implementation, for the code 
 inline constexpr std::uint32_t kMaxModulationRuns = 16;
 
 struct BlockOptions {
+  // Z-278 / Z-820 (O3): Optional streamed block byte reduction ('off' or 'w4').
+  // W4 halves video dense stream weights crossing PCIe (~205 MB/block vs ~410 MB) and dequantizes on-device.
+  enum class StreamByteReduction : std::uint8_t { Off, W4 };
+  StreamByteReduction stream_byte_reduction{StreamByteReduction::Off};
+
   // Upper bound on the elements of the attention score matrix held at once (heads * query rows * key
   // tokens), each held as 4 bytes of score plus, for a narrow activation type, the probability in that type.
   // At least one query row is always processed, so a budget below one row is a budget of one row.
