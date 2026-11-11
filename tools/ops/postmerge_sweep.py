@@ -74,6 +74,7 @@ PROBES = [
     ("probe_wb_z424_veda_contract.mjs", "green (7/7 PASS; chosenAttention, Option 2 honest SDPA on LTX, native Veda on H3)"),
     ("probe_wb_z380_z381_parity_contract.mjs", "green (10/10 PASS; sampler route gating, honesty rule, 24-shot cap, queue runner)"),
     ("probe_wb_z382_z383_controls_contract.mjs", "green (11/11 PASS; grain pass-through, filename sanitization, quality controls gating)"),
+    ("probe_z728_route_selected_ws.py", "green (Z-728: 3 PASS / 0 FAIL, 1 of 1 mutants red; route_selected relays to the socket)"),
 ]
 
 # Argon 20:36 item 1: the counted formats, matched line kept, UNPARSED otherwise.
