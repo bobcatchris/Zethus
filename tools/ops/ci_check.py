@@ -999,6 +999,39 @@ GATEWAY_PINS_BUDGET_S = 650  # probe_failure_modes.py with 16 mutants takes ~555
 SHARED_ACCOUNTING_TIMEOUT_S = 120  # Z-508: probe_shared_accounting.py is CPU only and takes about a second; 120 s is a hang
 CORE_FRESHNESS_TIMEOUT_S = 120  # Z-531: probe_core_freshness.py is CPU only and takes about 13 s (fast mocks, no real git hang); 120 s is a hang
 VENV_HARD_DEPS_TIMEOUT_S = 60  # Z-540: probe_venv_hard_deps.py imports nothing and takes about a second; 60 s is a hang
+# Z-821: probe_venv_hard_deps.py asks the interpreter that runs it for the engine's and the gateway's hard
+# dependencies. Run under a foreign interpreter (miniconda on PATH, a bare system Python) it read RED on
+# every land and blamed the tree, because numpy, uvicorn, gguf, triton-windows, flash_attn, amd-aiter and
+# einops are not in that interpreter. The dependency table describes THIS project's stack, so the probe is
+# asked under the project's own venv; when that venv is absent the stage fails BY NAME (the venv is the
+# subject, not the tree). backend/.venv/Scripts/python.exe is a launcher stub to the base interpreter on
+# Windows, so an explicit, absolute path is passed rather than the running one.
+# The venv is ONE per machine, not one per checkout: a lane's scratch worktree (Temp/worktrees/<name>) has no
+# backend/.venv of its own, and resolving it from this tree would report a missing venv on a healthy host. So the
+# project's venv is taken from the first of: the env override (a deliberate red, for a test), this tree when it
+# has one, then the shared main checkout the worktree belongs to (git's common dir names it).
+def _project_venv_python() -> Path:
+    override = os.environ.get("ZETHUS_CI_VENV_PYTHON")
+    if override:
+        return Path(override)
+    own = BACKEND / ".venv" / "Scripts" / "python.exe"
+    if own.is_file():
+        return own
+    # a linked worktree's git common dir lives in the main checkout's .git, i.e. <main>/backend/../.git
+    try:
+        common = subprocess.run(["git", "rev-parse", "--git-common-dir"], cwd=str(ROOT),
+                                capture_output=True, text=True, timeout=10).stdout.strip()
+        if common:
+            main_root = Path(common).resolve().parent
+            candidate = main_root / "backend" / ".venv" / "Scripts" / "python.exe"
+            if candidate.is_file():
+                return candidate
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return own                                       # absent everywhere: the stage's by-name refusal names this path
+
+
+PROJECT_VENV_PYTHON = _project_venv_python()
 
 
 BANK_COLD_ENCODE_TIMEOUT_S = 180  # Z-555: probe_bank_desktop_cold_encode.py (fake child, fake counter, mock core) takes about 9 to 12 s; 180 s is a hang
@@ -1142,7 +1175,8 @@ def check_gateway_pins():
     p0 = ROOT / "tools" / "ops" / "probe_shared_accounting.py"
     p3 = ROOT / "tools" / "ops" / "probe_core_freshness.py"
     p4 = ROOT / "tools" / "ops" / "probe_venv_hard_deps.py"
-    for p in (p0, p1, p2, p3, p4):
+    p5 = ROOT / "tools" / "ops" / "probe_ci_venv_interpreter.py"     # Z-821: the stage's own venv rule, so it cannot rot ungated
+    for p in (p0, p1, p2, p3, p4, p5):
         if not p.is_file():
             log(f"{p.name}: probe file missing (a renamed probe is a failure, not a skip)", ok=False)
             return False
@@ -1183,21 +1217,46 @@ def check_gateway_pins():
     # 0c. probe_venv_hard_deps.py (Z-540): its self-test (a name that does not exist reads red), then the interpreter that runs CI asked for every
     # hard dependency of the engine and the gateway by find_spec and importlib.metadata; imports nothing, CPU only. A leaf package with no
     # dist-info (flash_attn, aiter) is invisible to pip check and to RECORD, so nothing else says it is gone (Z-536).
+    # Z-821: the probe is asked under the PROJECT's venv, not the interpreter that happens to run CI. The table describes this
+    # project's stack, so a foreign interpreter (miniconda on PATH) has no numpy/uvicorn/gguf/triton/flash_attn/aiter/einops and
+    # read RED on every land, blaming the tree. When the venv is absent, the stage fails BY NAME: the venv is the subject.
+    if not PROJECT_VENV_PYTHON.is_file():
+        log(f"probe_venv_hard_deps.py: the project venv's interpreter is missing at "
+            f"{PROJECT_VENV_PYTHON.relative_to(ROOT)}; the dependency table describes that venv, so the check cannot run "
+            f"(restore backend/.venv; sources: docs/VENV_SOURCES.md)", ok=False)
+        return False
     try:
-        res4 = subprocess.run([sys.executable, str(p4), "--ci"], cwd=str(ROOT),
+        res4 = subprocess.run([str(PROJECT_VENV_PYTHON), str(p4), "--ci"], cwd=str(ROOT),
                               capture_output=True, text=True, timeout=VENV_HARD_DEPS_TIMEOUT_S)
     except subprocess.TimeoutExpired:
         log(f"probe_venv_hard_deps.py: exceeded {VENV_HARD_DEPS_TIMEOUT_S} s and was killed", ok=False)
         return False
     tail4 = [line for line in ((res4.stdout or "") + (res4.stderr or "")).splitlines() if line.strip()]
     if res4.returncode != 0:
-        log(f"probe_venv_hard_deps.py: exit {res4.returncode}", ok=False)
+        log(f"probe_venv_hard_deps.py: exit {res4.returncode} under {PROJECT_VENV_PYTHON.relative_to(ROOT)}", ok=False)
         for line in tail4[-12:]:
             print(f"       {line}")
         return False
     # Z-540b: a degrading dependency that is gone is a NOTE, and a NOTE nobody sees is not a NOTE: every one goes into the CI log
     for note in (ln for ln in tail4 if ln.lstrip().startswith("NOTE ")): print(f"       {note.strip()}")
     log(f"probe_venv_hard_deps.py: {tail4[-1] if tail4 else 'exit 0'}")
+
+    # 0c2. probe_ci_venv_interpreter.py (Z-821): the rule above, judged on source terms and by running the real probe under
+    # both kinds of interpreter (the project venv: GREEN; a foreign one: the false red Z-821 removes), plus a drive of the
+    # missing-venv refusal on a copy whose venv path points nowhere. Its own three mutants must each turn a check red.
+    try:
+        res5 = subprocess.run([sys.executable, str(p5)], cwd=str(ROOT),
+                              capture_output=True, text=True, timeout=VENV_HARD_DEPS_TIMEOUT_S * 4)
+    except subprocess.TimeoutExpired:
+        log(f"probe_ci_venv_interpreter.py: exceeded {VENV_HARD_DEPS_TIMEOUT_S * 4} s and was killed", ok=False)
+        return False
+    tail5 = [line for line in ((res5.stdout or "") + (res5.stderr or "")).splitlines() if line.strip()]
+    if res5.returncode != 0:
+        log(f"probe_ci_venv_interpreter.py: exit {res5.returncode}", ok=False)
+        for line in tail5[-12:]:
+            print(f"       {line}")
+        return False
+    log(f"probe_ci_venv_interpreter.py: {tail5[-1] if tail5 else 'exit 0'}")
 
     # 0d. probe_bank_desktop_cold_encode.py (Z-546, Z-555): the bank plan's desktop reading after a cold text encode; CPU only (fake child, fake counter, mock core).
     if not _check_bank_cold_encode_probe():
