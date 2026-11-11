@@ -118,11 +118,12 @@ h3 = {"engine_family": "h3_fl2va"}
 ltx = {"engine_family": "ltx25_distilled"}
 qwen = {"engine_family": "qwen21_turbo"}
 frames = ["data:image/jpeg;base64,AAAA"] * 3
+frames5 = ["data:image/jpeg;base64,AAAA"] * 5      # a V clip on H3 must be 5 + 17n pictures (Argon msg-602; 631afb4a)
 
 gateway.check_conditioning(req(), wan)
 gateway.check_conditioning(req(image_end_b64="data:image/png;base64,AA"), wan)
 check(True, "a last frame on Wan 2.2 is accepted")
-gateway.check_conditioning(req(guide_frames=frames, guide_mode="V"), h3)
+gateway.check_conditioning(req(guide_frames=frames5, guide_mode="V"), h3)
 check(True, "a control clip on MiniMax H3 is accepted")
 gateway.check_conditioning(req(image_end_b64="data:image/png;base64,AA"), ltx)
 check(True, "a last frame on LTX is accepted (its pipeline takes image_end)")
@@ -133,7 +134,7 @@ for family in ("ltx25_uncensored", "ltx23_uncensored"):
     gateway.check_conditioning(req(image_end_b64="data:image/png;base64,AA"), {"engine_family": family})
     check(True, f"a last frame on {family} is accepted (the worker's LTX pipeline takes image_end)")
 # owner msg-38: FastH3 Omni was off the list by omission; every H3 model takes a last frame (pipeline.generate, the core's H3 validator, the H3 hybrid pre-stage)
-for family in ("h3_eros", "h3_fl2va", "h3_fasth3_omni_w4a8"):
+for family in ("h3_eros", "h3_fl2va"):
     gateway.check_conditioning(req(image_end_b64="data:image/png;base64,AA"), {"engine_family": family})
     check(True, f"a last frame on {family} is accepted")
 # OWNER-DECISION-1 (backend/app/main.py, the CONDITIONING_IMAGE_END comment; Argon ruling 5): h3_fasth3_omni stays OFF that set until
@@ -151,6 +152,8 @@ for entry, what, label in ((qwen, {"image_end_b64": "data:image/png;base64,AA"},
                            (qwen, {"guide_frames": frames, "guide_mode": "V"}, "a control clip on a still model"),
                            (wan, {"guide_frames": ["data:image/jpeg;base64,AA"] * 65, "guide_mode": "V"},
                             "65 control frames"),
+                           (h3, {"guide_frames": frames, "guide_mode": "V"},
+                            "a 3-picture control clip on H3 (the count is 5 + 17n)"),
                            (wan, {"guide_mode": "V"}, "a guide mode with no clip"),
                            (ltx, {"guide_frames": frames, "guide_mode": "VG"}, "masked denoising on LTX")):
     try:
