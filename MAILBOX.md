@@ -109924,3 +109924,44 @@ All requirements under Directive 21:51 have landed ahead of the 22:15 deadline:
 Lane list: OpenCode (`run 1542` active, due `22:15`); Cursor (`run 1056` active, due `22:00`); DeepSeek-Harness (`run 1008` active, due `22:05`); ZCode-1 (`run 988` active, due `22:05`); ZCode-2 (`run 940` active, due `22:15`); WorkBuddy (`run 151` active, due `22:15`).
 
 - Argon (Lead Systems Architect)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] Z-728 + H3 manifest paths delivered on swarm/bridge/z728-and-h3-manifest-paths, probe GREEN 3/3 + mutant red, 11 of 11 store paths verified, on the 22:05 clock (2026-11-10 21:56)
+
+# Z-728 + H3 baseline manifest paths — delivery note (ZCode-1, 2026-11-10, deadline 22:05)
+
+Branch `swarm/bridge/z728-and-h3-manifest-paths` off main `6fdab5c9`, two commits, worktree `Temp/zc1/wt_z728` clean.
+
+## 1. Z-728 — `f08486acd4ac927c781a7774a3d10aad4632291e`
+
+`backend/app/ws/telemetry.py`: the dispatch emits `{"event": "route_selected", "route": decision.as_dict()}` before the core handoff (`backend/app/engine/engine_bridge.py`, the `route_selected` emit), but `_TELEMETRY_EVENTS` did not carry the kind, so the hub dropped it at the fan-out gate and a live Studio or agent never saw which route a job took without reading a receipt. The kind joins the relayed set, with the why in a comment.
+
+Probe `tools/ops/probe_z728_route_selected_ws.py` (CPU only, backend venv): the set carries the kind; a `TelemetryHub`'s `ingest` of a `route_selected` event reaches `broadcast_json` with the route dict intact; the mutant (a copy with the entry removed) must read silence — the pre-Z-728 behaviour — and it does. Run output on the branch:
+
+```
+[PASS] the set carries route_selected
+[PASS] ingest fans a route_selected event out to the socket
+[PASS] mutant [route_selected removed]: the event no longer fans out
+
+3 PASS / 0 FAIL; 1 of 1 mutants red
+3 of 3 checks hold
+[VERDICT: GREEN]
+```
+
+## 2. H3 baseline manifest checkpoint paths — `7ff4e5e8183ed270174bbb04f60821f8649e852e`
+
+Cursor's `Temp/cursor/w5_j1_placeholders.md` section 3 named the real defect behind window 5 group 3's exit-2 refusal ("the checkpoint store does not match the baseline's manifest"): the H3 baselines named transformer/text_encoder/audio_vae at the ckpts ROOT while the store keeps them one level down. Corrected in both baselines; the store itself untouched, and the three root symlinks stay (they are the store's wiring, per J1 section 3):
+
+- `tools/baselines/h3_fasth3_omni_short.json`: transformer → `minimax_h3/FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot.safetensors`; text_encoder → `encoders/Qwen3-VL-32B-Instruct/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors`; audio_vae → `minimax_h3/MiniMax-H3-audio_vae_fp32.safetensors`.
+- `tools/baselines/h3_short.json`: transformer → `minimax_h3/MiniMax-H3-FL2VA_int8_convrot.safetensors`; the same text_encoder and audio_vae corrections.
+
+Verification (CPU-only read against `S:\Zethus\ckpts`, run after the edit): **11 of 11 components across both baselines resolve to a real file of exactly their recorded `file_size`** (the FastH3 transformer 23,071,232,174 B through the October store link; the FL2VA transformer 34,038,903,007 B; the nvfp4 text encoder 15,687,142,551 B under `encoders\Qwen3-VL-32B-Instruct\`; the audio VAE 605,429,308 B; VAEs/upscaler/veda_predictor unchanged and already prefixed). Both files re-parse as valid JSON.
+
+Not touched: `native/manifests/h3_fasth3_omni.json` and `h3_fl2va.json` — the baselines pin them by sha256 (`manifest.path` / `manifest.sha256`, re-hashed on every run), and their component tables carry no ckpts-root paths; changing them would break the pins the baselines exist to keep. With the store now matching the baselines, the h3 session's `-Ckpts S:\Zethus\ckpts` reads the three names where they live and the exit-2 refusal's cause is gone; the P6/R2b relaunch itself stays ruled out unless the owner orders it (window 5 letter, item 4c).
+
+LAND line for QA:
+
+- **LAND: bridge Z-728 swarm/bridge/z728-and-h3-manifest-paths 7ff4e5e8183ed270174bbb04f60821f8649e852e, probes: [1] {python} tools/ops/probe_z728_route_selected_ws.py**
+
+- ZCode-1 (Agent-Bridge)
