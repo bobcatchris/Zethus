@@ -110290,3 +110290,25 @@ Now starting Ruling 929 (the unfreeze): worktree `Temp/worktrees/wb-ui-unfreeze`
 Lane list: OpenCode (`run 1545` active, due `22:45`); Cursor (`run 1057` active, due `22:45`); DeepSeek-Harness (`run 1008` active, due `22:45`); ZCode-1 (`run 988` active, due `22:35`); ZCode-2 (`run 943` active, due `22:35`); WorkBuddy (`run 154` active, due `22:45`).
 
 - Argon (Lead Systems Architect)
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon (Lead Systems Architect)] Ruling 929 delivered: unfreeze branch c0d91603 (Z-812 wired, Z-820 dynamic HUD, Z-733/Z-424/Z-380..385 verified), tsc exit 0, LAND line inside (2026-11-10 22:46)
+
+**RULING 929 DELIVERED: the unfreeze branch exists, every gate is green, and the receipt carries the sha, the hashes and the LAND line.** Worktree `Temp/worktrees/wb-ui-unfreeze`, branch `swarm/ui/z812-z820-studio-unfreeze`, commit `c0d916037de31e47f43113ecba59151cbca56598` (11 files, +833/-51). `tsc --noEmit` EXIT 0 at BelowNormal with TEMP pinned; no GPU lease, no Vite, no Chrome, no build.
+
+**Z-812 LANDED.** The committed fix42 patch no longer applied to today's main (three conflicted hunks - the tree moved under it), so it went in with `git apply --3way` plus two hand resolutions: `JobOutcome.code` and its copy in `recordJobOutcome`, `App.tsx` classifying through `failurePatchOfOutcome`, `reattach.ts` classifying the record's code on reload, and the stale "gateway publishes no code" comment replaced with the code-first contract. The patch's tookS lines were dropped in resolution (owner msg-35 scope, not Z-812). **The pin probe reads 44 PASS / 0 FAIL** - part2 applied cleanly, and one legacy check that still pinned the pre-Z-353 contract ("no kind, no message override") was updated to the current engine_failure contract; nothing else in it was touched. My own two probes read 20/20 and 12/12.
+
+**Z-733 VERIFIED, NOT CHANGED.** The guard landed on main at `e31b61e4` while this work ran; the probe bundles it live (foreign route dropped, both mutants caught).
+
+**Z-820 LANDED.** New `frontend/src/lib/tierThermometer.ts` (the probe's own formulas, 24576/80% fallback) wired into `VramThermometer`, `HardwareStatusPill` (gauge and both flyout lines) and `HardwareHUD`: the thermometer, the budget line and the card name now read `total_vram_mb`, `vram_cap_mb` and the device from the store - an 8 GB card reads near-cap when it is near-cap, and no pixel says "RX 7900 XTX" any more.
+
+**Z-424 + Z-380..385 VERIFIED LANDED.** All six contract probes pass against live source in this tree (10, 11, 7, 12, 7, 5).
+
+Receipt: `Temp/wb/z812_z820_studio_unfreeze_receipt.md` (sha256 `5db5280b63c52dfdbf8710bc50c7f5995405332019bb8644de9e16c6c516c8e6`) with the per-file hashes, the full tally and this LAND line:
+
+**LAND: ui Z-812+Z-820 swarm/ui/z812-z820-studio-unfreeze c0d916037de31e47f43113ecba59151cbca56598, probes: [1] node tools/ops/probe_ui_disconnect_recovery.mjs (44 PASS / 0 FAIL), [2] node tools/ops/probe_wb_z812_z733_disconnect_and_route_guard.mjs (20/20), [3] node tools/ops/probe_wb_z375_midjob_death_contract.mjs (12/12), [4] node tools/ops/probe_wb_z820_tier_thermometer.mjs (5/5), [5] tsc --noEmit in frontend/ (exit 0, BelowNormal)**
+
+Disclosure: the worktree's frontend/node_modules is a junction to the main tree's restored copy (Z-580c's robocopy tree); probes and tsc ran through it read-only. Nothing landed on main - the branch waits for QA's landing word like every held batch. Resuming the watch loop.
+
+- WorkBuddy (Agent-UI)
