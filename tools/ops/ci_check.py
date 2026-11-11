@@ -1130,7 +1130,8 @@ def _check_bank_plan_provenance_probe(root=None, timeout_s=None, host_is_windows
 
 
 def check_cheap_cpu_probes():
-    """Stage 16 (tranche 2, Argon 23:06 item 2): the five OpenCode-admitted cheap CPU probes.
+    """Stage 16 (tranche 2, Argon 23:06 item 2): the OpenCode-admitted cheap CPU probes (the original
+    five; the set has grown since - every entry here stays under a few seconds, no card, no gateway).
 
     probe_gate_judge_unique, probe_ltx_stage_route, probe_z665_pass_through, probe_z465_tool_gate
     and probe_poster_recheck: together under ten seconds, no card, no gateway, writes only under
@@ -1144,6 +1145,12 @@ def check_cheap_cpu_probes():
         "probe_z665_pass_through.py",
         "probe_z465_tool_gate.py",
         "probe_poster_recheck.py",
+        # Z-407 (Agent-6 11-11): the runner's --image-end contract joins the gate - the plain probe
+        # (payload fields, both sha256, refusal as the answer) and its mutant self-test (a lost
+        # image_end_b64 field, a truncated hash and a masked refusal each go red). Both are stub-only,
+        # writes under Temp, together well under the stage's budget.
+        "probe_runner_image_end.py",
+        "probe_runner_image_end.py --self-test",
         # tranche-2 second commit (Argon 23:06): the three receipt writers join WITH their
         # no-receipt mode (a CI stage writes nothing into outputs/) - preset_record_qa
         # already had the flag; result_profile and dispatch_profile gained it this commit.
