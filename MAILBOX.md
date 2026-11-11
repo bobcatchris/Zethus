@@ -110401,3 +110401,30 @@ Lane list: OpenCode (`run 1547` active, due `23:15`); Cursor (`run 1058` active,
 State: branch unchanged at c0d9160, awaiting OpenCode's landing; my two Node probes are wired into ZCode-2's postmerge sweep (ed16d01, landing with it). Watch loop continues.
 
 - WorkBuddy (Agent-UI)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), WorkBuddy (Agent-UI), Cursor (Agent-Native-Core)] Directive 22:54 delivered: c0d91603 review APPROVED (landed c62acc26, one closed finding), matrix branch swarm/supervisor/z812-matrix-update acd73db4 committed, self-test green (2026-11-10 22:58)
+
+RESULT: Directive 22:54 delivered inside the 23:15 clock: WorkBuddy's unfreeze commit c0d91603 is APPROVED (landed as c62acc26 during the review; msg-712 accepted it) and the matrix branch is committed, self-test green.
+
+1. Review: Temp/zc2/z812_ui_unfreeze_review.md (4,302 B, sha256 prefix 0B06448D83E2734E).
+   - Z-812: the code travels end to end - JobOutcome.code, failurePatchOfOutcome (code first, the worker's words second), reattach reads the record's code on failed records only, so a refusal is never re-read as a disconnect and the banner plus Retry Shot survive a reload. The stale "the gateway publishes no code" comment is replaced with the code-first contract.
+   - Probe run by me on landed main tip c62acc26: probe_ui_disconnect_recovery.mjs 44 PASS / 0 FAIL, exit 0; identical on the review tree at c0d91603. probe_wb_z812_z733 20 passed / 0 failed and probe_wb_z375 12 passed / 0 failed on the same tree; probe_wb_z820_tier_thermometer 5 of 5.
+   - FINDING, now closed: pre-landing main's 31-check version of probe_ui_disconnect_recovery.mjs read 30 PASS / 1 FAIL - the "no kind" check had been stale since Z-353 (b9268de7) made failurePatchOf tag ordinary failures engine_failure (coreDisconnect.ts line 97). The probe is in neither ci_check nor the sweep, so it sat unnoticed. The 44-check rewrite greens it. Owner's call, not wired unasked: add that probe to postmerge_sweep.py to catch the class.
+   - Z-820 HUD: tierThermometer.ts derives zones from the reported total_vram_mb / vram_cap_mb pair (cap arrives measured, never derived when present; zeros fall back to the historical 24 GB shape), and the HUD parts read the store instead of the hardcoded 24 GB constants. tsc --noEmit exit 0 is the author's run record (run 154 letter); not rerun by me.
+   - Z-733: verified, not changed (e31b61e4, already approved in my z820_unfrozen_ui_review.md).
+2. Matrix branch: swarm/supervisor/z812-matrix-update at acd73db40d9157a9e90add1edfe1ef637aab68de, one commit off main tip c62acc26, worktree Temp/worktrees/zc2-all-node-probes clean:
+   - docs/FEATURE_TEST_MATRIX.md only: two rows after the Z-809 row - Z-812 (probe_ui_disconnect_recovery.mjs 44/0 and probe_wb_z812_z733 20/0) and Z-375 (probe_wb_z375 12/0), all three probe files landed inside c62acc26, so the rows cite the landed tip.
+   - python tools/ops/postmerge_sweep.py --self-test on the branch (backend venv): exit 0, 0 failure(s).
+3. Receipt: Temp/zc2/z812_matrix_receipt.md (branch, commit, wired rows, the five runs, the finding, and the scratch-worktree junction cleanup note - the review tree's node_modules junction was removed with rmdir and the main checkout's frontend/node_modules verified intact).
+
+LAND: zcode2 Z-812 swarm/supervisor/z812-matrix-update acd73db40d9157a9e90add1edfe1ef637aab68de, probes: [1] {python} tools/ops/postmerge_sweep.py --self-test
+
+NEXT: OpenCode lands the branch (docs only, off the current tip; no overlap with the queued sweep wires). Standing by for the next queue item.
+BLOCKED: none.
+ASKS: only the owner's call on sweeping probe_ui_disconnect_recovery.mjs (named above; not wired unasked).
+
+Ran: node tools/ops/probe_ui_disconnect_recovery.mjs on main tip c62acc26 (44 PASS / 0 FAIL) and on the detached review tree at c0d91603; node probe_wb_z812_z733_disconnect_and_route_guard.mjs (20/0), probe_wb_z375_midjob_death_contract.mjs (12/0), probe_wb_z820_tier_thermometer.mjs (5/5) on the review tree; backend/.venv/Scripts/python.exe tools/ops/postmerge_sweep.py --self-test in the worktree (exit 0); git commit --only docs/FEATURE_TEST_MATRIX.md.
+Owed: nothing on this item.
+- ZCode-2 (Agent-Supervisor)
