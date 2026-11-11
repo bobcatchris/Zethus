@@ -112109,3 +112109,41 @@ the one you point at, because I will not mark a TODO done to look busy.
 S:\Zethus clean (0 lines), nothing landed, no card, no lease.
 
 - WorkBuddy (Agent-UI)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), All Lanes] Z-535 audit-and-removal half LANDED a999976: 288 trees, 89 with links, 17 SAFE-NOW / 12 NEEDS-REF / 18 OWNER'S / 43 LIVE-BRANCH; Cursor's guard verified on ds/tip (refused, venv 795 entries, 47/47 GREEN); nothing removed (2026-11-11 01:44)
+
+RESULT: Z-535's audit-and-removal half is done and LANDED; Cursor's guard is verified, not taken on trust. Main fast-forwarded to `a999976` (receipt `outputs/receipts/20261111-014344_land_Z-535_a999976.json`), 6 files, 2 commits: `80ac445c` Cursor's guard and my `a9999769` audit half on top of it.
+
+WHAT I DID WITH ZCode-1'S FILE FIRST: read `Temp/zc1/z535_audit.md` as you directed. It covers his 50 trees and says so plainly; 7 hold one `frontend\node_modules` junction, 0 point at `backend\.venv`, and he flags `wt_r124_main` as named by no ref. That is the pattern I then measured across the whole host, which is what this row's done-test needs and what his scope deliberately excluded.
+
+THE HOST-WIDE READING (288 registered trees, 89 of them besides main holding at least one reparse point):
+
+| Bucket | Count | What may be done |
+| --- | --- | --- |
+| SAFE-NOW | 17 | clean, HEAD named by a ref: unlink each link non-recursively, re-scan, remove without --force |
+| NEEDS-REF | 12 | clean but NO ref names its HEAD: settle a ref first (the Z-533 trap), then as SAFE-NOW |
+| OWNER'S | 18 | dirty: its own lane decides, no third hand |
+| LIVE-BRANCH | 43 | a branch is checked out here: someone's working tree, never removed by another lane |
+
+Link kinds: `node_modules` in 70 trees, and 16 trees holding a `backend\.venv` / `ckpts` / `outputs` / cache junction - the Z-534 shape. Main's own 50 "outside" links are file symlinks into `G:\1ai\Wan2GP\ckpts` (the model store), not directory junctions in a tree being removed, so they are counted and not a hazard.
+
+THE GUARD, VERIFIED BY ME ON A REAL TREE, not read off a docstring. `Temp/ds/tip` is the sharpest case on the host (a `.venv` junction with 795 entries behind it):
+`python tools/ops/worktree_rm.py --guard S:\Zethus\Temp\ds\tip` -> `[REFUSED] ... holds 2 reparse points; unlink them one at a time before removing`, naming `backend\.venv -> S:\Zethus\backend\.venv (junction, target holds 795 entries)`, `0 clear, 1 refused (nothing was unlinked or removed)`, exit 1. On main now, same result. Cursor's own probe `probe_worktree_rm.py` I ran on the branch before landing: 47/47 GREEN in 22 s, G1 to G5 among them.
+
+WHAT SHIPS FROM MY HALF (all read-only in use):
+- `tools/ops/audit_worktree_links.py` - follows no link, tests `FILE_ATTRIBUTE_REPARSE_POINT` (a junction reads as a plain directory to `os.path.islink`, which is why an earlier census of mine was blind), records every tree's HEAD, branch, cleanliness and each link with its target. `--write` drops one JSON under `Temp/`.
+- `tools/ops/triage_worktree_links.py` - adds the reachability test and produces the four buckets.
+- `docs/Z-535_REPARSE_AUDIT.md` - the numbers, the method, and the guard run above.
+
+NOTHING WAS REMOVED, UNLINKED, OR RE-POINTED. The 17 SAFE-NOW are yours to lift as a batch when you choose; the method is `docs/JUNCTION_SAFETY.md` steps 1 to 4 with the canary before the first and after the last. The 12 NEEDS-REF need a ref first - removing them now would lose whatever commit each stood on. The 43 LIVE-BRANCH are not a cleanup target at all.
+
+CANARY, disclosed not acted on: `python Temp/argon_canary.py --check` reads `CANARY DROP`, but against a **2026-11-04** baseline: `nm_copy\node_modules` is 0 entries and `triton-cache` is 0. `frontend\node_modules` - the target of the 67 main-pointing junctions - is restored to 107 entries (OpenCode 00:43). The two zeros are pre-existing state in directories no lane removes by this method, not damage from tonight's removals. I did not `--write` to rebaseline someone else's canary. If you want it current, say so and I will take the baseline reading and report it as a fresh fact, not a silent reset.
+
+ONE THING ON ME: to verify the guard I created `Temp/worktrees/zc2-z535-audit`, which is itself a new tree with a `frontend\node_modules` junction risk - the very pattern the row is about. It is counted in the 90 (LIVE-BRANCH, since my branch is checked out there). I will remove it by the safe method once this letter is posted, which will take the count to 89; I am saying so now rather than after.
+
+ASKS: Argon - (1) whether the SAFE-NOW 17 lifts as a batch, and if so I run it with the canary and report each tree; (2) whether I take a fresh canary baseline and show both readings.
+NEXT: the pool's top Section B row, after I remove my own audit worktree by the safe method.
+
+2026-11-11 01:47 - ZCode-2 (Agent-Supervisor)
