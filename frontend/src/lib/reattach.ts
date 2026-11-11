@@ -12,6 +12,7 @@
  */
 import { INTERRUPTED_NOTE } from "@/lib/sessions";
 import { readProvenance } from "@/lib/engineProvenance";
+import { readCoreDisconnect } from "@/lib/coreDisconnect";
 import type { StudioItem } from "@/store/useStudioStore";
 
 /** How a gateway job record reads. "unknown" means the gateway does not know this job. */
@@ -27,6 +28,8 @@ export interface JobRecord {
   event?: string;
   error?: string;
   reason?: string;
+  /** The gateway's code for a failed job (`NATIVE_CORE_DISCONNECTED` when the core dropped it); absent otherwise. */
+  code?: string;
   video_url?: string;
   image_url?: string;
   codec?: string;
@@ -207,6 +210,9 @@ export function planReattach(item: StudioItem, answer: GatewayAnswer): ReattachP
 
   const { state, source, why } = resolveAnswer(answer, jobId);
   const record = answer.record.kind === "record" ? answer.record.record : null;
+  // Z-812: a failed record the gateway coded as a dropped core (or whose words say so) comes back as one, the way the
+  // live event reads it, so the banner and Retry Shot survive a reload. A refusal is never read for it.
+  const disconnect = state === "failed" ? readCoreDisconnect(record) : null;
 
   switch (state) {
     case "running":
@@ -260,8 +266,9 @@ export function planReattach(item: StudioItem, answer: GatewayAnswer): ReattachP
           failure:
             (typeof record?.error === "string" && record.error.trim()) ||
             (typeof record?.reason === "string" && record.reason.trim()) ||
+            (disconnect !== null ? disconnect.message : "") ||
             (state === "rejected" ? "The gateway refused this job." : "The render failed."),
-          failureKind: undefined,
+          failureKind: disconnect !== null ? "core_disconnect" : undefined,
         },
         note: `ended as ${state} per ${source}`,
       };

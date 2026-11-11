@@ -87,6 +87,12 @@ export interface JobOutcome {
    */
   provenance: ShotProvenance | null;
   error: string | null;
+  /**
+   * The code the gateway stamped on a failed job's terminal event: `NATIVE_CORE_DISCONNECTED` when the core dropped
+   * the job (`failure_code` in backend/app/ws/telemetry.py). Null when the event carried none. The failure
+   * classifier reads it before it reads the words (lib/coreDisconnect.ts).
+   */
+  code: string | null;
   version: number;
 }
 
@@ -616,6 +622,7 @@ export const useZethusStore = create<ZethusState>()((set, get) => ({
         resultSize,
         provenance: mergeProvenance(announcedProvenance, readProvenance(raw)),
         error: typeof raw.error === "string" ? raw.error : null,
+        code: typeof raw.code === "string" ? raw.code : null,
         version: (state.jobOutcome?.version ?? 0) + 1,
       },
     }));

@@ -7,10 +7,12 @@
  * Python generator. A route that names the core with no reachable core raises `NativeCoreUnavailable`, which lands
  * the same way.
  *
- * The gateway publishes **no error code** for that yet, so the Studio cannot read `NATIVE_CORE_DISCONNECTED` off
- * the wire: it recognises the worker's own words, and will prefer an explicit `code` / `error_code` the moment one
- * exists (the constant is here so the two sides agree on the spelling). Everything about the classification is in
- * this module, so the banner, the retry gate and the probe cannot disagree about what a disconnect is.
+ * The gateway stamps `code: "NATIVE_CORE_DISCONNECTED"` on the `job_failed` event and on the job record when the
+ * failure text names a closed channel or a core that is not there (`failure_code` in backend/app/ws/telemetry.py).
+ * The Studio reads that code first and the worker's own words second, on both roads a failure arrives by: the live
+ * socket event (the store keeps the code on the job outcome and `failurePatchOfOutcome` reads it) and the job
+ * record a reload fetches (`planReattach`). Everything about the classification is in this module, so the banner,
+ * the retry gate and the probe cannot disagree about what a disconnect is.
  *
  * The retry rule is the other half: a retry is only offered once it can work. While the gateway reports the core
  * still down, the button waits; when the health poll reports it connected, the button arms itself. That is what
@@ -36,8 +38,12 @@ function text(value: unknown): string {
 }
 
 /**
- * The phrases the worker and the bridge use when the core is gone. They are matched against the failure text, not
- * against a category, because that text is the only thing the gateway sends today.
+ * The phrases the worker and the bridge use when the core is gone. They are matched against the failure text only
+ * when the event or the record carries no code: an explicit `code` (`NATIVE_CORE_DISCONNECTED`, stamped by
+ * `failure_code` in `backend/app/ws/telemetry.py` on the narrow word set) decides first, and this wider list is
+ * the fallback for an older gateway or an uncoded record. A refusal from a live core can also name the native
+ * core ("native core refused the decode: ..."), which is why the gateway's narrow list is the coding authority
+ * and this list must never be read as one.
  */
 const DISCONNECT_PATTERNS: ReadonlyArray<RegExp> = [
   /native[\s_-]?core/i,
@@ -89,6 +95,19 @@ export function failurePatchOf(raw: unknown): {
   // would render as a blank detail line under "Render failed".
   if (message === "") return { status: "error" };
   return { status: "error", failure: message, failureKind: "engine_failure" };
+}
+
+/**
+ * The patch a recorded job outcome puts on its shot: `failurePatchOf` over what the outcome kept of the terminal
+ * event, the worker's words and the code the gateway stamped on it (Z-812). The code is what lets a failure the
+ * gateway coded as a dropped core read as one even when its words are not in this module's list; without it the
+ * same words are an ordinary engine failure.
+ */
+export function failurePatchOfOutcome(outcome: {
+  error: string | null;
+  code: string | null;
+}): ReturnType<typeof failurePatchOf> {
+  return failurePatchOf({ error: outcome.error, code: outcome.code });
 }
 
 export interface RetryReadiness {

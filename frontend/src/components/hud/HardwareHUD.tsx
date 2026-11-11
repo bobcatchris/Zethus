@@ -25,7 +25,6 @@ import { useModelStore } from "@/store/useModelStore";
  * iteration sparkline — all fed live from `/ws/live`.
  */
 
-const GPU_NAME = "RX 7900 XTX";
 
 const CONNECTION_META: Record<ConnectionState, { label: string; dot: string; text: string }> = {
   open: { label: "LIVE", dot: "bg-telemetry-emerald animate-pulse", text: "text-[var(--hud-safe-text)]" },
@@ -198,6 +197,7 @@ export function HardwareHUD({ className }: { className?: string }) {
   // The three gauges draw the engine store's readings (Z-055): one place that knows both wire names, so the
   // thermometer, the spill badge and the roofline cannot disagree about which packet they came from.
   const metrics = useEngineStore((s) => s.metrics);
+  const hardware = useEngineStore((s) => s.settings?.hardware ?? null);
 
   const conn = CONNECTION_META[connection];
   const status = telemetry ? STATUS_META[telemetry.status] : null;
@@ -246,7 +246,7 @@ export function HardwareHUD({ className }: { className?: string }) {
             <div className="text-[11px] font-semibold uppercase tracking-widest text-foreground">
               Hardware
             </div>
-            <div className="font-mono text-[10px] text-muted-foreground">{GPU_NAME} · NAVI 31</div>
+            <div className="font-mono text-[10px] text-muted-foreground">{hardware?.device ?? "Card not reported yet"}</div>
           </div>
         </div>
         <span

@@ -3,6 +3,8 @@
 //   frontend/src/store/useEngineStore.ts  the model badge (LOADED / UNLOADED (IDLE) / WORKER EXITED)
 //   frontend/src/store/useZethusStore.ts  the load events the socket delivers (Z-099's idle_unload, Z-095's exit)
 //   frontend/src/store/useStudioStore.ts  the failure a shot keeps, and that a retry clears it
+//   frontend/src/lib/reattach.ts          what a reload makes of a failed job record (the gateway's code, Z-812)
+//   frontend/src/App.tsx                  the failed-shot effect, read as text because it is a React hook (Z-812)
 //
 // The failure text is the one Z-100 observed on the wire, and the health shape is what the gateway publishes today
 // (`native_routes.core_connected` measured, `native_core.connected` not wired - ZCode-2's Z-100 note).
@@ -48,6 +50,8 @@ await esbuild.build({
       'export * from "@/store/useEngineStore";',
       'export { useZethusStore } from "@/store/useZethusStore";',
       'export { useStudioStore, newStudioItemId } from "@/store/useStudioStore";',
+      'export { planReattach } from "@/lib/reattach";',
+      'export { INTERRUPTED_NOTE } from "@/lib/sessions";',
     ].join("\n"),
     resolveDir: path.join(frontend, "src"),
     loader: "ts",
@@ -137,8 +141,10 @@ check(
 );
 patch = m.failurePatchOf({ error: "CUDA out of memory. Tried to allocate 2.00 GiB" });
 check(
-  "every other failure is left exactly as it was (no kind, no message override)",
-  patch.status === "error" && patch.failureKind === undefined && patch.failure === undefined,
+  "every other failure keeps the engine's own words as the detail line, tagged engine_failure (Z-353)",
+  patch.status === "error" &&
+    patch.failure === "CUDA out of memory. Tried to allocate 2.00 GiB" &&
+    patch.failureKind === "engine_failure",
   show(patch)
 );
 check(
@@ -304,6 +310,112 @@ check(
   "a retry clears the failure and its kind, so the banner does not outlive the retry",
   item?.status === "generating" && item.failure === undefined && item.failureKind === undefined,
   show({ status: item?.status, kind: item?.failureKind })
+);
+
+// =============================================================================================================
+// 5b. The code the gateway stamps reaches the classifier: on the live event, and on a reload's job record (Z-812)
+// =============================================================================================================
+// Words this module's own list does not know, so that only the code can make them a disconnect.
+const UNLISTED_WORDS = "the decode helper stopped answering before the frame was done";
+// A missing function is a FAIL line below, not a crash: the pin has to be readable on a tree that lacks the wiring.
+const failurePatchOfOutcome = m.failurePatchOfOutcome ?? (() => null);
+check(
+  "control: those words alone are an ordinary failure to this classifier",
+  m.readCoreDisconnect({ error: UNLISTED_WORDS }) === null,
+  show(m.readCoreDisconnect({ error: UNLISTED_WORDS }))
+);
+
+// -- the live event: socket -> store -> the patch the shot keeps
+zethus.getState().ingestEvent({ event: "job_failed", job_id: "z812-coded", error: UNLISTED_WORDS, code: m.CORE_DISCONNECT_CODE });
+const coded = zethus.getState().jobOutcome;
+check(
+  "the store keeps the gateway's code on a failed job's outcome, beside the worker's words",
+  coded?.event === "job_failed" && coded.error === UNLISTED_WORDS && coded.code === m.CORE_DISCONNECT_CODE,
+  show(coded)
+);
+zethus.getState().ingestEvent({ event: "job_failed", job_id: "z812-plain", error: UNLISTED_WORDS });
+const plain = zethus.getState().jobOutcome;
+check("an event with no code keeps none", plain?.jobId === "z812-plain" && plain.code === null, show(plain));
+zethus.getState().ingestEvent({ event: "job_failed", job_id: "z812-odd", error: UNLISTED_WORDS, code: 7 });
+check(
+  "a code that is not text is not kept",
+  zethus.getState().jobOutcome?.jobId === "z812-odd" && zethus.getState().jobOutcome.code === null,
+  show(zethus.getState().jobOutcome)
+);
+check(
+  "the patch built from the coded outcome marks the shot a core disconnect and keeps the worker's words",
+  show(failurePatchOfOutcome(coded)) === show({ status: "error", failure: UNLISTED_WORDS, failureKind: "core_disconnect" }),
+  show(failurePatchOfOutcome(coded))
+);
+check(
+  "the same words without the code are an engine failure: the code is what decided",
+  show(failurePatchOfOutcome(plain)) === show({ status: "error", failure: UNLISTED_WORDS, failureKind: "engine_failure" }),
+  show(failurePatchOfOutcome(plain))
+);
+check(
+  "a coded outcome with no words still marks the shot, with the plain line",
+  (() => {
+    const patch = failurePatchOfOutcome({ error: null, code: m.CORE_DISCONNECT_CODE });
+    return patch?.failureKind === "core_disconnect" && typeof patch.failure === "string" && patch.failure.length > 0;
+  })(),
+  show(failurePatchOfOutcome({ error: null, code: m.CORE_DISCONNECT_CODE }))
+);
+
+// -- the failed-shot effect in App.tsx is a React hook, so it is read as text: it must hand over the whole outcome
+const appSource = fs.readFileSync(path.join(frontend, "src", "App.tsx"), "utf8");
+check(
+  "App.tsx builds a failed shot's patch from the whole outcome (words and code), not from the words alone",
+  /failurePatchOfOutcome\(\s*jobOutcome\s*\)/.test(appSource) &&
+    !/failurePatchOf\(\s*\{\s*error:\s*jobOutcome\.error\s*\}\s*\)/.test(appSource),
+  "App.tsx does not call failurePatchOfOutcome(jobOutcome)"
+);
+
+// -- a reload: the shot comes back from the job record, which carries the same code
+const reloadShot = {
+  id: "z812-shot",
+  type: "image",
+  url: "",
+  thumbnailUrl: "",
+  prompt: "a lighthouse in fog",
+  seed: 1,
+  aspectRatio: "16:9",
+  status: "error",
+  failure: m.INTERRUPTED_NOTE,
+  jobId: "z812-job",
+};
+const reloadPlan = (record) => m.planReattach(reloadShot, { active: { kind: "none" }, record: { kind: "record", record } });
+let reload = reloadPlan({ status: "failed", error: UNLISTED_WORDS, code: m.CORE_DISCONNECT_CODE });
+check(
+  "a reload reads the code off the job record: the shot comes back as a core disconnect, with the worker's words",
+  reload.action === "fail" && reload.patch.failureKind === "core_disconnect" && reload.patch.failure === UNLISTED_WORDS,
+  show(reload)
+);
+reload = reloadPlan({ status: "failed", error: UNLISTED_WORDS });
+check(
+  "control: a failed record with no code and unlisted words reads as the plain failure it always did",
+  reload.action === "fail" && reload.patch.failureKind === undefined && reload.patch.failure === UNLISTED_WORDS,
+  show(reload)
+);
+reload = reloadPlan({ status: "failed", code: m.CORE_DISCONNECT_CODE });
+check(
+  "a coded record with no words still comes back as a core disconnect, with the plain line",
+  reload.patch.failureKind === "core_disconnect" &&
+    typeof reload.patch.failure === "string" &&
+    reload.patch.failure.length > 0 &&
+    reload.patch.failure !== "The render failed.",
+  show(reload)
+);
+reload = reloadPlan({ status: "failed", error: Z100_ERROR });
+check(
+  "the same words read the same way on a reload as on the live event (the code is not the only road)",
+  reload.patch.failureKind === "core_disconnect" && reload.patch.failure === Z100_ERROR,
+  show(reload)
+);
+reload = reloadPlan({ status: "rejected", reason: "a job is already running", code: m.CORE_DISCONNECT_CODE });
+check(
+  "a refusal is not a dropped core, whatever code rides on it",
+  reload.patch.failureKind === undefined && reload.patch.failure === "a job is already running",
+  show(reload)
 );
 
 // =============================================================================================================

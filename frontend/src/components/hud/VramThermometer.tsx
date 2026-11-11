@@ -1,27 +1,24 @@
 import { cn, formatGb } from "@/lib/utils";
+import { computeScaleTicks, computeTierThresholds, evaluateDynamicZone, type TierThresholds, type VramZoneName } from "@/lib/tierThermometer";
+import { useEngineStore } from "@/store/useEngineStore";
 
 /**
- * Dedicated VRAM thermometer for the RX 7900 XTX (24 GB GDDR6).
+ * Dedicated VRAM thermometer, scaled to the card the worker actually found (Z-820).
  *
- * Zone contract (PRD §4.4 / §5.1):
- * - Emerald: 0 – 20.8 GB (21,280 MB) — Safe Operating Zone
- * - Amber:   20.8 – 21.8 GB (22,320 MB) — Tight Margin
- * - Crimson: > 21.8 GB — Danger Zone approaching the 22.8 GB WDDM cliff
+ * The zones come from the gateway's own figures (`total_vram_mb` / `vram_cap_mb`, lib/tierThermometer.ts):
+ * a 24 GB card reads 20.8 / 21.8 / 24.0 exactly as it always did, and an 8, 12 or 16 GB card reads its own
+ * cap, warning ceiling and physical size instead of a quarter of a 24 GB scale. Before the worker reports,
+ * the historical 24 GB shape stands (the probe pins that fallback).
  */
 
 export const MB_PER_GB = 1024;
+/** The fallback shape, used only while no hardware has been reported (Z-820 fallback invariance). */
 export const VRAM_TOTAL_MB = 24 * MB_PER_GB; // 24576 MB — full card
-export const VRAM_SAFE_MB = 21280; // 20.8 GB operating cap
+export const VRAM_SAFE_MB = 21280; // 20.8 GB operating cap (the fallback's own cap reads 80%)
 export const VRAM_WARN_MB = 22320; // 21.8 GB tight-margin ceiling
 export const VRAM_CLIFF_MB = 23347; // 22.8 GB WDDM paging cliff
 
-export type VramZone = "safe" | "warning" | "alarm";
-
-export function vramZone(dedicatedMb: number): VramZone {
-  if (dedicatedMb > VRAM_WARN_MB) return "alarm";
-  if (dedicatedMb > VRAM_SAFE_MB) return "warning";
-  return "safe";
-}
+export type VramZone = VramZoneName;
 
 const ZONE_STYLES: Record<VramZone, { bar: string; label: string; text: string }> = {
   safe: {
@@ -41,16 +38,26 @@ const ZONE_STYLES: Record<VramZone, { bar: string; label: string; text: string }
   },
 };
 
+/** The zones for a dedicated reading against whatever hardware the store has reported. */
+export function vramZone(dedicatedMb: number): VramZone {
+  const hardware = useEngineStore.getState().settings?.hardware ?? null;
+  return evaluateDynamicZone(dedicatedMb, computeTierThresholds(hardware?.total_vram_mb ?? 0, hardware?.vram_cap_mb ?? null));
+}
+
 interface VramThermometerProps {
   dedicatedMb: number;
   className?: string;
 }
 
 export function VramThermometer({ dedicatedMb, className }: VramThermometerProps) {
-  const zone = vramZone(dedicatedMb);
+  const hardware = useEngineStore((s) => s.settings?.hardware ?? null);
+  const thresholds: TierThresholds = computeTierThresholds(hardware?.total_vram_mb ?? 0, hardware?.vram_cap_mb ?? null);
+  const ticks = computeScaleTicks(thresholds);
+  const zone = evaluateDynamicZone(dedicatedMb, thresholds);
   const style = ZONE_STYLES[zone];
-  const pct = Math.min(100, Math.max(0, (dedicatedMb / VRAM_TOTAL_MB) * 100));
-  const marker = (mb: number) => `${(mb / VRAM_TOTAL_MB) * 100}%`;
+  const pct = Math.min(100, Math.max(0, (dedicatedMb / thresholds.total) * 100));
+  const marker = (mb: number) => `${(mb / thresholds.total) * 100}%`;
+  const gb = (mb: number) => (mb / MB_PER_GB).toFixed(1);
 
   return (
     <div className={cn("space-y-1.5", className)}>
@@ -60,7 +67,7 @@ export function VramThermometer({ dedicatedMb, className }: VramThermometerProps
         </span>
         <span className="font-mono text-xs text-foreground">
           {formatGb(dedicatedMb)}
-          <span className="text-muted-foreground"> / {formatGb(VRAM_TOTAL_MB)} GB</span>
+          <span className="text-muted-foreground"> / {formatGb(thresholds.total)} GB</span>
         </span>
       </div>
 
@@ -75,36 +82,36 @@ export function VramThermometer({ dedicatedMb, className }: VramThermometerProps
           style={{ width: `${pct}%` }}
         />
 
-        {/* 20.8 GB safe cap marker */}
+        {/* Safe cap marker: the engine's own budget for this card */}
         <div
           className="absolute -top-1 bottom-[-4px] w-px bg-telemetry-emerald/70"
-          style={{ left: marker(VRAM_SAFE_MB) }}
-          title="20.8 GB safe operating cap"
+          style={{ left: marker(thresholds.safeCap) }}
+          title={`${gb(thresholds.safeCap)} GB safe operating cap`}
         />
-        {/* 21.8 GB warning marker */}
+        {/* Warning marker */}
         <div
           className="absolute -top-1 bottom-[-4px] w-px bg-telemetry-amber/80"
-          style={{ left: marker(VRAM_WARN_MB) }}
-          title="21.8 GB tight-margin ceiling"
+          style={{ left: marker(thresholds.warningCeiling) }}
+          title={`${gb(thresholds.warningCeiling)} GB tight-margin ceiling`}
         />
-        {/* 22.8 GB WDDM cliff marker */}
+        {/* Cliff marker: just under the physical ceiling */}
         <div
           className="absolute -top-1 bottom-[-4px] w-px bg-telemetry-crimson/80"
-          style={{ left: marker(VRAM_CLIFF_MB) }}
-          title="22.8 GB WDDM paging cliff"
+          style={{ left: marker(thresholds.cliff) }}
+          title={`${gb(thresholds.cliff)} GB WDDM paging cliff`}
         />
       </div>
 
       {/* Scale */}
       <div className="relative h-3 font-mono text-[9px] text-muted-foreground/80">
-        <span className="absolute left-0">0</span>
-        <span className="absolute -translate-x-1/2 text-telemetry-emerald/90" style={{ left: marker(VRAM_SAFE_MB) }}>
-          20.8
+        <span className="absolute left-0">{ticks.min}</span>
+        <span className="absolute -translate-x-1/2 text-telemetry-emerald/90" style={{ left: marker(thresholds.safeCap) }}>
+          {ticks.safe}
         </span>
-        <span className="absolute -translate-x-1/2 text-telemetry-amber/90" style={{ left: marker(VRAM_WARN_MB) }}>
-          21.8
+        <span className="absolute -translate-x-1/2 text-telemetry-amber/90" style={{ left: marker(thresholds.warningCeiling) }}>
+          {ticks.warn}
         </span>
-        <span className="absolute right-0">24.0
+        <span className="absolute right-0">{ticks.total}
           <span className="sr-only">GB</span>
         </span>
       </div>

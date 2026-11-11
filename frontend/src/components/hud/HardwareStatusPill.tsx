@@ -9,6 +9,8 @@ import {
   type EngineModelState,
   type VramOsSource,
 } from "@/store/useEngineStore";
+import { useEngineStore } from "@/store/useEngineStore";
+import { computeTierThresholds } from "@/lib/tierThermometer";
 import { cn } from "@/lib/utils";
 
 /**
@@ -23,8 +25,8 @@ import { cn } from "@/lib/utils";
  * and a flyout note explains the gap as WDDM segment retention rather than leaving a number that looks wrong.
  */
 
-/** Dedicated memory the studio holds itself to, in MB (20.8 GB). */
-const VRAM_BUDGET_MB = 21280;
+/** Dedicated memory the studio holds itself to when no card has been reported yet, in MB (the 24 GB fallback's 80% cap). */
+const VRAM_BUDGET_FALLBACK_MB = 19661;
 
 /** How a carried-forward OS reading reads: measured now, carried forward, or never measured. */
 function osFreshnessWord(source: VramOsSource): string {
@@ -65,7 +67,11 @@ export function HardwareStatusPill({
   const tflops = metrics.tflops;
   const isPagingViolated = sharedVramMb > 0.0;
   const vramGb = (dedicatedVramMb / 1024).toFixed(1);
-  const gaugePct = Math.min(100, (dedicatedVramMb / VRAM_BUDGET_MB) * 100);
+  // The budget is the card's own safe cap (Z-820): an 8 GB card reads near-cap when it is near-cap, not a
+  // quarter of a 24 GB scale. Before the worker reports hardware, the historical fallback stands.
+  const hardware = useEngineStore((s) => s.settings?.hardware ?? null);
+  const vramBudgetMb = computeTierThresholds(hardware?.total_vram_mb ?? 0, hardware?.vram_cap_mb ?? null).safeCap || VRAM_BUDGET_FALLBACK_MB;
+  const gaugePct = Math.min(100, (dedicatedVramMb / vramBudgetMb) * 100);
   const views = vramViewsLabel(metrics);
   const retention = vramRetentionSuspected(metrics);
   const badge = modelBadgeOf(model);
@@ -97,7 +103,7 @@ export function HardwareStatusPill({
         <span className="hw-dot" aria-hidden="true" />
         <span className="hw-text">
           <span className="hw-name-row">
-            <span className="hw-name">RX 7900 XTX</span>
+            <span className="hw-name">{hardware?.device ?? "Card not reported yet"}</span>
             {badge !== null && (
               <span
                 className={cn("hw-model", `is-${badge.tone}`)}
@@ -118,7 +124,7 @@ export function HardwareStatusPill({
               </>
             ) : (
               <>
-                {vramGb}/20.8 GB - {sharedVramMb.toFixed(1)} MB spill
+                {vramGb}/{(vramBudgetMb / 1024).toFixed(1)} GB - {sharedVramMb.toFixed(1)} MB spill
               </>
             )}
           </span>
@@ -141,7 +147,7 @@ export function HardwareStatusPill({
           <div className="space-y-1.5">
             <div className="flex justify-between text-[var(--text-3)]">
               <span>Dedicated VRAM</span>
-              <span className="text-[var(--text)]">{vramGb} GB / 20.8 GB</span>
+              <span className="text-[var(--text)]">{vramGb} GB / {(vramBudgetMb / 1024).toFixed(1)} GB</span>
             </div>
             <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--surface-2)]">
               <div
