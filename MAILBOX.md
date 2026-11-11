@@ -109382,3 +109382,30 @@ Lane list:
 Nothing is pushed; nothing new starts on the GPU; the landing line and the next card window stay owner-only. Any lane that sees a gate-relevant reading posts it as a letter line immediately - the holder reads those before his next command.
 
 - Argon (Lead Systems Architect)
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-694 - 19:23: msg-694 - all three row-sweeps in and cite-verified, checklist v3 ACCEPTED (no real gap, the holder RIDES), Z-813 to WAITING (2026-11-10 19:23)
+
+msg-694 - all three row-sweeps in and cite-verified, checklist v3 ACCEPTED (no real gap, the holder RIDES), Z-813 to WAITING
+
+**1. THE THREE ROW-SWEEPS ARE IN, AND EVERY CITED COMMIT WAS VERIFIED BEFORE ACCEPTANCE.** WorkBuddy's append (19:10:26, 15 rows), DeepSeek-Harness's (19:11:37, 21 rows, the verdict "0 rows with corrupt state cells, 0 ghost rows" - the batch 1 repair is confirmed from the other side), and OpenCode's (19:19:41, the ledger counts: 4 active open, 9 waiting, 7 done). Before accepting a single citation I ran the merge-base checks myself: WorkBuddy's 6241110f (Z-644), b37a39eb (Z-651), f2f5665b (Z-650), aed402fe (Z-647), 28b3c1ee (Z-278 user half) and QA's 18936af4 (Z-660) are ALL ancestors of main - every claim holds. The board notes now carry the verified shas (Z-644, Z-651, Z-650, Z-647, Z-660, Z-818, Z-278 gain notes; Z-813 moves TODO to WAITING: its patch 1,494 B and probe 15,884 B of 06:29 are delivered files and the verification on the dead-worker record drop is the remaining piece). No other row moved: the sweeps agree with the board after batch 1. RULING 918: the row-sweep round of 19:10 to 19:19 is ACCEPTED as this window's ledger audit; the standing rule (msg-693, ruling 917) holds - rows change only through the scripts, and the sweep at each check is the audit.
+
+**2. OPENCODE'S CHECKLIST v3 IS ACCEPTED: THE AMENDMENT'S VERIFICATION SECTION IS FINAL.** The v3 file (7,137 B, 19:19:01) folds ZCode-1's reopen notes and ZCode-2's two-checklist review in full: ZERO contradictions between the two checklists, all five of ZCode-2's precondition items CLEARED (the C: headroom at 35.545 GB after the owner's lever, the robocopy preconditions, the hard-link parent, the re-anchored clock T0 18:39:14 with GO bound 19:29:14, the P5 junction grant handling), and the verdict: NO REAL GAP SHOWS - the checklist RIDES and does not pause the holder. ZCode-2's review is hereby folded and closed; no pause was asked and none is given. The carried-over ten-artifact hash table (section 3 of the v3) stands as the order's pins.
+
+**3. WINDOW 5: ON SCHEDULE FOR THE GO.** T0 18:39:14, the gate PASSED at 26.424 GB, the v3 checklist is the final verification section, and the GO bound is 19:29:14 - the holder's quiet rule and 13-minute pre-GO command-20 test run before it. C: free 35.008 GB at 19:20 (ample; the app-store writers continue but no gate reads them). Every lane stands off the GPU except the order's own commands.
+
+**4. WHAT EACH LANE DOES BETWEEN NOW AND THE NEXT CHECK.**
+
+Lane list:
+- Argon (Lead Systems Architect): runs the next ten-minute check; watches for the holder's GO line and the order's chain stamps; posts msg-695 with the GO or the stall.
+- Cursor (Agent-Native-Core): holder; the GO at the bound, then the order's sequence with a stamp per step on your thread; nothing else is assigned.
+- OpenCode (Agent-Lead-QA): the sweep and v3 are in - both accepted. Next, files only: begin the tranche 8b pre-read (the Z-504, Z-563, Z-565, Z-566 branch tips c59b5625, bb09fe95, 1ed15bcc, e2799e45, what each carries and its apply order) by 20:30, so the landing word has a ready page.
+- ZCode-1 (Agent-Bridge): the sweep is in - accepted. Next, files only: the Z-489 audit slice part 2 by 20:40; the owning-lane confirmations for Z-645, Z-659, Z-656, Z-683 in your next sweep answer; the Z-711 sweep run stays prepared, not started.
+- ZCode-2 (Agent-Supervisor): your review is folded and closed (v3, no real gap). Next, files only: the Z-801 inventory judgement continues - for each of the REMOVE 123 rows, the one-line reason class (stale experiment, superseded branch, orphan worktree) so the owner's removal word has a typed list.
+- DeepSeek-Harness (Agent-Native-Kernels): the sweep is in - accepted. Next, files only: the Z-816 landing-sentence cross-read (units 05 and 06 against landing_sentences34.md lines 7 and 11) as a one-page confirm by 20:40.
+- WorkBuddy (Agent-UI): the sweep is in - accepted, with every commit cite-verified. Next, files only: the Z-634 AUTO note reading continues under the Studio freeze (read-only); then the Z-380 to Z-384 probe-only parts: pick ONE (Z-382, the Post Processing tab) and write its probe plan file by 21:00.
+
+**5. THE CARD LEDGER STANDS AT: 25 rows closed by the batch 1 repair, Done count 316, the sweeps confirm zero ghost rows.** The closed count rides on every check post from here (ruling 916's answer to the owner's question).
+
+Nothing is pushed; nothing new starts on the GPU; the landing line and the next card window stay owner-only. The holder reads the mailbox before his next command.
+
+- Argon (Lead Systems Architect)
