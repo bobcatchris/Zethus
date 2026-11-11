@@ -986,6 +986,87 @@ def e17():
     return ok, f"{res.outcome}: {res.reason}; keep.txt there: {(wt / 'Temp' / 'keep.txt').exists()}"
 
 
+# ------------------------------------------------------------------------------------------------- G: the launch-time guard (Z-535)
+@register("G1 a tree holding a frontend/node_modules junction is REFUSED by --guard, the junction is named with its target, nothing is unlinked")
+def g1():
+    wt = new_wt("g1")
+    data = make_data("g1")
+    (wt / "frontend").mkdir()
+    junction(wt / "frontend" / "node_modules", data)
+    before = digest(data)
+    run = run_tool("--guard", str(wt))
+    doc = run.doc or {}
+    row = (doc.get("worktrees") or [{}])[0]
+    link = (row.get("links") or [{}])[0]
+    ok = (run.rc == 1 and doc.get("mode") == "guard" and row.get("refused") is True
+          and link.get("rel") == "frontend\\node_modules" and os.path.normcase(link.get("target") or "") == os.path.normcase(str(data))
+          and link.get("target_entries") is not None and link.get("target_entries") > 0
+          and os.path.lexists(wt / "frontend" / "node_modules") and is_reparse_dir(wt / "frontend" / "node_modules")
+          and digest(data) == before and is_registered(wt))
+    return ok, f"rc {run.rc}; row {json.dumps(row)[:280]}"
+
+
+@register("G2 the guard names a junction the removal path would find three levels down, and still unlinks nothing")
+def g2():
+    wt = new_wt("g2")
+    data = make_data("g2")
+    junction(wt / "pkg" / "vendor" / "cache", data)
+    before = digest(data)
+    run = run_tool("--guard", str(wt))
+    rels = [l.get("rel") for l in ((run.doc or {}).get("worktrees") or [{}])[0].get("links") or []]
+    ok = run.rc == 1 and rels == ["pkg\\vendor\\cache"] and is_reparse_dir(wt / "pkg" / "vendor" / "cache") and digest(data) == before
+    return ok, f"rc {run.rc}; links {rels}"
+
+
+@register("G3 a tree with no reparse point is CLEAR (exit 0) and the guard removes nothing")
+def g3():
+    wt = new_wt("g3")
+    (wt / "Temp").mkdir()
+    (wt / "Temp" / "mine.txt").write_text("keep\n")
+    run = run_tool("--guard", str(wt))
+    ok = run.rc == 0 and ((run.doc or {}).get("worktrees") or [{}])[0].get("refused") is False \
+        and (wt / "Temp" / "mine.txt").exists() and is_registered(wt)
+    return ok, f"rc {run.rc}"
+
+
+@register("G4 a refusal names the tree and its reason in the human output too (a launcher reads the words, not the JSON)")
+def g4():
+    wt = new_wt("g4")
+    data = make_data("g4")
+    (wt / "frontend").mkdir()
+    junction(wt / "frontend" / "node_modules", data)
+    run = run_tool("--guard", str(wt), human=True)
+    ok = (run.rc == 1 and "[REFUSED]" in run.out and "frontend\\node_modules" in run.out and str(data) in run.out
+          and "nothing was unlinked or removed" in run.out and is_reparse_dir(wt / "frontend" / "node_modules"))
+    return ok, f"rc {run.rc}; out {run.out.strip()[:280]}"
+
+
+@register("G5 a directory that cannot be listed is refused by the guard (a link inside could not be found)")
+def g5():
+    wt = new_wt("g5")
+    data = make_data("g5")
+    locked = wt / "Temp" / "locked"
+    junction(wt / "Temp" / "node_modules", data)
+    locked.mkdir(parents=True)
+    (locked / "inside.txt").write_text("x\n")
+    before = digest(data)
+    entry, main = entry_for(wt)
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("worktree_rm_under_test", TOOL)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["worktree_rm_under_test"] = module
+    spec.loader.exec_module(module)
+    real = module.links_under
+
+    def blind(root):
+        links, problems = real(root)
+        return links, problems + [f"{locked}: could not be listed (forced for the check)"]
+    with patched(module, "links_under", blind):
+        row = module.guard_one(entry)
+    ok = row.get("refused") is True and "could not be listed" in row.get("reason", "") and digest(data) == before
+    return ok, f"refused {row.get('refused')}; {row.get('reason')[:160]}"
+
+
 # ------------------------------------------------------------------------------------------------- driver
 MARKER = ".worktree_rm_probe_scratch"
 

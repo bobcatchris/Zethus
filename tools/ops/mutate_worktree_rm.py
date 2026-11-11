@@ -169,6 +169,20 @@ MUTANTS = [
       ("        if not args.json:\n            print(text, flush=True)", "        print(text, flush=True)")),
     m("M47-summary-without-target-count", "the one-line summary does not count the targets found intact",
       ("        kept = sum(1 for l in result.links if l.state == \"intact\")", "        kept = 0")),
+    # ---- the launch-time guard (Z-535)
+    m("M48-guard-never-refuses", "the guard reads the links and then says the tree is clear (the refusal is gone)",
+      ("    elif links:\n        row[\"refused\"] = True\n        row[\"reason\"] = f\"holds {len(links)} reparse point",
+       "    elif False:\n        row[\"refused\"] = True\n        row[\"reason\"] = f\"holds {len(links)} reparse point")),
+    m("M49-guard-does-not-name-the-link", "a refused guard drops the link rows, so the junction is not named",
+      ("    row[\"links\"] = [{\"rel\": l.rel, \"kind\": l.kind, \"target\": l.target, \"target_present\": l.target_present,",
+       "    row[\"links\"] = [] if False else []\n    _ = [{\"rel\": l.rel, \"kind\": l.kind, \"target\": l.target, \"target_present\": l.target_present,")),
+    m("M50-guard-unlinks-a-link", "the guard unlinks the link it refuses on (it must read only)",
+      ("    links, unreadable = links_under(entry.path)\n    row[\"links\"] = [{\"rel\": l.rel",
+       "    links, unreadable = links_under(entry.path)\n    [unlink_link(l.path) for l in links]\n    row[\"links\"] = [{\"rel\": l.rel")),
+    m("M51-guard-clear-exit-zero", "a refusing guard still exits 0 (a launcher would go on to remove)",
+      ("        code = 1 if refused or unknown else 0", "        code = 0")),
+    m("M52-guard-unreadable-ignored", "a directory the guard cannot list is not a refusal",
+      ("    if unreadable:\n        row[\"refused\"] = True", "    if False:\n        row[\"refused\"] = True")),
 ]
 
 

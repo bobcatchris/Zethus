@@ -3,6 +3,7 @@
 
     python tools/ops/worktree_rm.py z267-shard1 Temp/worktrees/z285-worktree-rm [--force] [--dry-run] [--json]
     python tools/ops/worktree_rm.py --audit [WORKTREE ...]
+    python tools/ops/worktree_rm.py --guard [WORKTREE ...]
 
 Why it exists. Git for Windows 2.50.1 follows a directory junction inside a worktree when it removes the tree, and empties what the
 junction points at, with `--force` and without it. The shared `Temp\\build` died that way on 2026-11-01 (03:52): a landed lane
@@ -36,6 +37,12 @@ refusal below has passed:
 `--audit` only reads: every registered worktree (or the ones named) with its branch or head, whether it is locked or its directory is
 gone, its uncommitted changes, and every link with where it points. Run it before removing anything by hand. The main worktree is
 listed and not scanned (the other worktrees live inside it).
+
+`--guard` is the launch-time refusal on its own (Z-535): it scans and changes nothing. It exits 1 and names every reparse point in
+each tree named, with the target it points at and what that target holds, so a caller that is about to delete a tree - a launcher, a
+cleanup script, a person - sees the junction BEFORE any removal runs. It exits 0 only for a tree with no reparse point at all, or for a
+tree that is not on disk. It never unlinks a link and never removes a tree: unlinking is the removal path's job (see step 5), done one
+link at a time with the target's fingerprint compared before and after. Exit 2 as above for a wrong repository or argument.
 
 Exit codes: 0 every worktree named was removed (with `--dry-run`: would be; with `--audit`: every name was a registered worktree), 1 one
 was refused or failed or left a target damaged (or a name is not a registered worktree), 2 the repository or the arguments are wrong. `--json` writes one document (schema `zethus.worktree_rm/1`) and nothing
@@ -562,6 +569,52 @@ def audit_one(entry: Worktree) -> dict:
     return row
 
 
+def guard_one(entry: Worktree) -> dict:
+    """The launch-time refusal (Z-535): reads only, unlinks nothing. `refused` is true when the tree holds a reparse point, or a
+    directory that could not be listed (a link inside it could not be found), or its root is itself a link."""
+    row = {"path": str(entry.path), "label": entry.label, "main": entry.is_main, "directory_present": entry.path.exists(),
+           "refused": False, "reason": "", "links": [], "problems": []}
+    if entry.is_main:
+        return row
+    if not entry.path.exists() and dir_link_kind(entry.path) is None:
+        return row                                     # its directory is already gone: nothing to walk into
+    if dir_link_kind(entry.path) is not None:
+        row["refused"], row["reason"] = True, "its root is itself a link; nothing removes through one"
+        return row
+    links, unreadable = links_under(entry.path)
+    row["links"] = [{"rel": l.rel, "kind": l.kind, "target": l.target, "target_present": l.target_present,
+                     "target_entries": (fingerprint(link_target_resolved(l)).count if l.target_present else None)} for l in links]
+    row["problems"] = unreadable
+    if unreadable:
+        row["refused"] = True
+        row["reason"] = f"{len(unreadable)} director{'y' if len(unreadable) == 1 else 'ies'} could not be listed, so a link inside could not be found: {unreadable[0]}"
+    elif links:
+        row["refused"] = True
+        row["reason"] = f"holds {len(links)} reparse point{'s' if len(links) != 1 else ''}; unlink {'them' if len(links) != 1 else 'it'} one at a time before removing"
+    return row
+
+
+def link_target_resolved(link: Link) -> str:
+    target = link.target
+    return target if os.path.isabs(target) else os.path.join(os.path.dirname(link.path), target)
+
+
+def guard_lines(row: dict) -> list[str]:
+    name = Path(row["path"]).name
+    if not row["directory_present"]:
+        return [f"[clear] {name}: not on disk, nothing to walk into"]
+    if row["main"]:
+        return [f"[clear] {name}: main worktree, not scanned"]
+    if not row["refused"]:
+        return [f"[clear] {name}: no reparse point"]
+    bits = [f"[REFUSED] {name} ({row['label']}): {row['reason']}"]
+    for link in row["links"]:
+        held = "" if link["target_entries"] is None else f", target holds {link['target_entries']} entries"
+        bits.append(f"    {link['rel']} -> {link['target'] or '?'}  ({link['kind']}{'' if link['target_present'] else ', target missing'}{held})")
+    bits.extend(f"    problem: {p}" for p in row["problems"])
+    return bits
+
+
 def audit_lines(row: dict) -> list[str]:
     name = Path(row["path"]).name
     bits = [row["label"]]
@@ -588,6 +641,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("worktrees", nargs="*", help="a worktree path, or a bare name under <main worktree>/Temp/worktrees/")
     parser.add_argument("--repo", default=str(DEFAULT_REPO), help="a worktree of the repository (default: the one this file is in)")
     parser.add_argument("--audit", action="store_true", help="read only: every registered worktree (or the ones named) with its links and changes")
+    parser.add_argument("--guard", action="store_true", help="read only, nothing unlinked: exit 1 and name every reparse point in the trees named (the launch-time refusal, Z-535)")
     parser.add_argument("--dry-run", action="store_true", help="say what would be unlinked and removed, change nothing")
     parser.add_argument("--force", action="store_true", help="remove a tree that has uncommitted or untracked changes (git's --force)")
     parser.add_argument("--json", action="store_true", help="one JSON document on stdout, nothing else")
@@ -600,7 +654,7 @@ def main(argv: list[str] | None = None) -> int:
         if not args.json:
             print(text, flush=True)
 
-    if not args.audit and not args.worktrees:
+    if not args.audit and not args.guard and not args.worktrees:
         print("worktree_rm: name at least one worktree (or use --audit)", file=sys.stderr)
         return 2
     repo = Path(args.repo)
@@ -623,10 +677,22 @@ def main(argv: list[str] | None = None) -> int:
         elif all(norm(entry.path) != norm(c.path) for c in chosen):
             chosen.append(entry)
 
-    report: dict = {"schema": SCHEMA, "repo": str(repo), "main_worktree": str(main_entry.path), "mode": "audit" if args.audit else ("dry-run" if args.dry_run else "remove"),
+    report: dict = {"schema": SCHEMA, "repo": str(repo), "main_worktree": str(main_entry.path), "mode": "guard" if args.guard else ("audit" if args.audit else ("dry-run" if args.dry_run else "remove")),
                     "force": args.force}
     code = 0
-    if args.audit:
+    if args.guard:
+        rows = [guard_one(e) for e in (chosen if args.worktrees else entries)]
+        report["worktrees"] = rows
+        report["unknown"] = unknown
+        for row in rows:
+            for line in guard_lines(row):
+                say(line)
+        for arg in unknown:
+            say(f"[unknown] {arg}: not a worktree registered with {repo}")
+        refused = sum(1 for row in rows if row["refused"])
+        say(f"worktree_rm guard: {len(rows) - refused} clear, {refused} refused (nothing was unlinked or removed)")
+        code = 1 if refused or unknown else 0
+    elif args.audit:
         rows = [audit_one(e) for e in (chosen if args.worktrees else entries)]
         report["worktrees"] = rows
         report["unknown"] = unknown
