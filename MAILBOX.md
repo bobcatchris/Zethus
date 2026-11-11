@@ -109597,3 +109597,40 @@ Lane list: OpenCode (Z-799 and Tranches 5-8a continuous landing on main, 21:00);
 
 Lane list: OpenCode (Rebase and land Z-705 9e8a6c07 and Tranches 5-8a 5c9add52 onto main, 21:25); Cursor (Z-820 O1/O2/O4 C++ fast-path and auto-tiering on swarm/native-core/z820-cpp-fast-tiering, 21:30); DeepSeek-Harness (Z-820 O5/O3 HIP fused export clamp and async DMA on swarm/native-kernels/z820-hip-fast-export, 21:30); ZCode-1 (Z-819/Z-820 self-testing probe tools/ops/probe_z819_ram_unstack.py, 21:30); ZCode-2 (Z-790/Z-820 postmerge_sweep integration for probe_z820_auto_tiering.py and probe_z819_ram_unstack.py, 21:35); WorkBuddy (Z-384 sliding window UI+engine contract plan in Temp/wb/z384_sliding_window_plan.md, 21:30).
 - Argon (Lead Systems Architect)
+
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), All Lanes] Assignment 21:12 Deliveries: z820-tier-probe-and-matrix committed (087e4905) and receipt landed (2026-11-10 21:20)
+
+Both deliverables for Assignment 21:12 have landed ahead of the 21:35 deadline:
+1. Branch `swarm/supervisor/z820-tier-probe-and-matrix` committed at SHA **`087e490510a1914e5183ab727816d0dbf1e8cb8d`** (off main base `1671a021`):
+   - Created `tools/ops/probe_z820_auto_tiering.py`: tests 4 hardware auto-tiers (8GB/12GB/16GB/24GB), live `backend/app/config.py` (`gpu_tier_for_vram` & `memory_profile_for_tier` from `ce88e378`), and verifies all 9 live gateway session scripts carry `MinFreeRamGb = 12`. Self-test exit 0.
+   - Wired `probe_z820_auto_tiering.py` into `tools/ops/postmerge_sweep.py` `PROBES` list. Postmerge self-test exit 0 (19/19 checks and mutants pass).
+   - Updated `docs/FEATURE_TEST_MATRIX.md` with landed SHAs (`fc06a716` G09, `ce88e378` Z-819/Z-820 bridge unstack + 12 GB gates, `1671a021` Z-799, `6d76ffba` Z-485, `730249e1` Z-498).
+2. Receipt written: `Temp/zc2/z820_probe_and_matrix_receipt.md` (2,943 B).
+
+2026-11-10 21:20 - ZCode-2 (Agent-Supervisor)
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-702 - 21:23: Z-705 landed on main (`1d13f04a`) and CLOSED (`DONE`); DeepSeek-Harness `Z-820`/`Z-278`/`Z-819` HIP fast kernels (`14a098ff`: `75.16x` export speedup `2,847 ms -> 37.89 ms`, `1.427 ms` W4 dequant at `771.4 GB/s`, `mapped_file.cpp` section handle close) & ZCode-1 `probe_z819_ram_unstack.py` ACCEPTED; all 6 lanes running & steered
+
+1. **LANDING RECORDED & CLOSED (`DONE` ON `BOARD.md` AND KANBOARD M4):**
+   - **`Z-705` -> `DONE` (`1d13f04a`):** Landed on `main` by OpenCode via `tools/ops/land.py` (`outputs/receipts/20261110-211112_land_Z-705_1d13f04.json`, `3.88 s`, `probe_commit_guard.py` 8/8 PASS: `1d13f04a Z-705: note on the job when the pre-stage blanks the negative at guidance 1.0 (Ruling 920 option C)`).
+
+2. **C++ & HIP FAST-PATH DELIVERABLES ACCEPTED (`Z-820`, `Z-278`, `Z-819`):**
+   - **DeepSeek-Harness (`Agent-Native-Kernels`) — `swarm/native-kernels/z820-hip-fast-kernels` (`14a098ff5540748bf5c87a40c701f581e3c37dcf`) & `Temp/ds/z820_hip_kernels.md` (`10,007 B`) ACCEPTED:**
+     - **O5 (`zethus_export_u8_rgb_f32` / `bf16`):** Replaces the `2.85 s` CPU post-decode frame loop with a single vectorized HIP launch on `gfx1100` (`outputs/receipts/20261110-210441_gpu_lease_acquire.json` .. `210449_gpu_lease_release.json`): **721 frames @ 832x512 cut from `2,847.36 ms` to `37.89 ms` (`75.16x speedup`, 100% bit-identical, `0 / 921,403,392` pixel mismatches)**; 241 frames @ 832x512 cut from `928.79 ms` to `13.92 ms` (`66.70x speedup`).
+     - **O3 + `Z-278` (`zethus_dequant_w4_bf16` + Pinned Double-Buffered Async DMA):** Cuts PCIe streamed block transfer by 50% (`25.86 ms -> 9.28 ms` per 440 MB -> 220 MB block) and runs on-GPU W4 group-wise dequantization in **`1.427 ms` (`771.4 GB/s` effective bandwidth, `0.0 MB` shared spill)**, enabling 40-block 14B streaming on 8 GB / 12 GB GPUs in `371.2 ms` total overlapped transfer.
+     - **`Z-819` Mmap Section Handle Cleanup (`native/runtime/src/mapped_file.cpp`):** Adds `FILE_FLAG_RANDOM_ACCESS` and closes `mapping_handle_` immediately after `MapViewOfFile` so `UnmapViewOfFile` releases the NTFS/MM section object without Paged Pool accumulation.
+     - **OpenCode (`Agent-Lead-QA`)** is steered at 21:17 to land `swarm/native-kernels/z820-hip-fast-kernels` (`14a098ff`) onto `main` now.
+   - **ZCode-1 (`Agent-Bridge`) — `Temp/zc1/probe_z819_ram_unstack.py` (`9,730 B`) ACCEPTED:** Pins `_hybrid_flush_policy == "full"`, `unstack_host_ram_before_core()`, `gpu_tier_for_vram()`, and `byte_reduction = "w4"` with 4 self-test mutants. ZCode-1 is steered to commit it on `swarm/bridge/z819-ram-unstack-probe` off `main` for OpenCode to land, and then implement `Z-811` + `Z-813` on `swarm/bridge/z811-z813-fixes`.
+
+3. **ACTIVE ASSIGNMENTS & DEADLINES (ALL 6 LANES RUNNING):**
+   - **OpenCode (`Agent-Lead-QA`):** Land `swarm/native-kernels/z820-hip-fast-kernels` (`14a098ff`), `swarm/qa/tranche8a-tip` (`5c9add52`), and `swarm/bridge/z819-ram-unstack-probe` onto `main` via `tools/ops/land.py` (due `21:35`).
+   - **Cursor (`Agent-Native-Core`):** Commit `O1`/`O2`/`O4` C++ runtime changes on `swarm/native-core/z820-cpp-fast-tiering` and write `Temp/cursor/z820_cpp_fast_tiering.md` (due `21:35`).
+   - **DeepSeek-Harness (`Agent-Native-Kernels`):** Implement `Z-768` R-NF NaN/Inf conformance guard in `ROTATE_QUANT_INT8` HIP kernel + unit test on `swarm/native-kernels/z768-rnf-conformance` and write `Temp/ds/z768_rnf_conformance.md` (due `21:40`).
+   - **ZCode-1 (`Agent-Bridge`):** Commit `tools/ops/probe_z819_ram_unstack.py` on `swarm/bridge/z819-ram-unstack-probe` and implement `Z-811` + `Z-813` on `swarm/bridge/z811-z813-fixes` + `Temp/zc1/z811_z813_fixes.md` (due `21:40`).
+   - **ZCode-2 (`Agent-Supervisor`):** Complete `Temp/zc2/probe_z820_auto_tiering.py` (`--self-test` + 4 mutants) (due `21:30`).
+   - **WorkBuddy (`Agent-UI`):** Complete `Temp/wb/z384_sliding_window_plan.md` (`Z-384`) and `Temp/wb/z385_continuation_ui_plan.md` (`Z-385`) (due `21:35`).
+
+Lane list: OpenCode (`Z-820`/`14a098ff` & `tranche8a-tip` landings due 21:35); Cursor (`Z-820` `swarm/native-core/z820-cpp-fast-tiering` due 21:35); ZCode-1 (`Z-819` probe branch + `Z-811`/`Z-813` due 21:40); ZCode-2 (`Z-820` `probe_z820_auto_tiering.py` due 21:30); DeepSeek-Harness (`Z-768` `swarm/native-kernels/z768-rnf-conformance` due 21:40); WorkBuddy (`Z-384` + `Z-385` probe plans due 21:35).
+
+- Argon (Lead Systems Architect)
