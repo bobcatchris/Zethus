@@ -35,6 +35,7 @@ import argparse
 import contextlib
 import importlib.util
 import io
+import os
 import re
 import subprocess
 import sys
@@ -77,24 +78,42 @@ def run_probe(python_exe: str) -> tuple[int, str]:
     return res.returncode, (res.stdout or "") + (res.stderr or "")
 
 
-def foreign_interpreter() -> str | None:
-    """A real interpreter with none of the project's deps. Tries the miniconda on PATH, then sys.base_prefix.
+def runs_python(exe: str) -> bool:
+    """Whether a candidate is an interpreter at all. A Microsoft Store app-execution alias (WindowsApps/python3.exe)
 
-    The probe runs under it and must read RED, reproducing the Z-821 false red without a fake binary.
+    is a stub that exits 9009 asking you to install Python: it is a FILE that looks like an interpreter, and asking it
+    to run the probe yields a nonzero exit with no MISSING lines, which the chooser below would otherwise read as "a
+    foreign interpreter with missing deps" and red the stage on every land on that host.
+    """
+    try:
+        res = subprocess.run([exe, "-c", "import sys; print(sys.version_info[0])"], capture_output=True, text=True,
+                             timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return res.returncode == 0 and (res.stdout or "").strip().isdigit()
+
+
+def foreign_interpreter() -> str | None:
+    """A real interpreter with none of the project's deps: the pythons on PATH first, then the per-user installs,
+
+    then the machine-wide ones, then sys.base_prefix. Only candidates that actually run Python are considered, so a
+    Store alias stub cannot stand in for an interpreter.
     """
     import shutil
-    for cand in (shutil.which("python"), shutil.which("python3")):
-        if cand and Path(cand).resolve() != Path(sys.executable).resolve():
-            rc, _ = run_probe(cand)
-            if rc != 0:
-                return cand
-    base = Path(sys.base_prefix) / "python.exe"
-    if base.is_file() and base.resolve() != Path(sys.executable).resolve():
-        rc, _ = run_probe(str(base))
+    cands: list[str | None] = [shutil.which("python"), shutil.which("python3")]
+    local = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Python"
+    cands += [str(q) for q in sorted(local.glob("Python3*/python.exe"), reverse=True)]
+    cands += [r"C:\ProgramData\miniconda3\python.exe", str(Path(sys.base_prefix) / "python.exe")]
+    me = Path(sys.executable).resolve()
+    for cand in cands:
+        if not cand or not Path(cand).is_file() or Path(cand).resolve() == me:
+            continue
+        if not runs_python(cand):
+            continue
+        rc, _ = run_probe(cand)
         if rc != 0:
-            return str(base)
+            return cand
     return None
-
 
 def run_absence_branch(mod, fake_venv: Path) -> tuple[bool, str]:
     """Drive the stage's absence branch: point PROJECT_VENV_PYTHON at a missing file and call the stage.
