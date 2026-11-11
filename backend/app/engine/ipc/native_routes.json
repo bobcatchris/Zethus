@@ -64,8 +64,8 @@
         "audio_vae"
       ],
       "accepts": {"kind": "h3_staged"},
-      "qualification": "e2e_verified",
-      "reason": "FastH3 Omni 8-step hybrid e2e proof on the frozen workload: first native gateway job judged PASS, h3_cell_check 89 checks / 0 failed, c1+c3 completions with byte-identical output latents, c2 cancel 86.0 ms against the 250 ms bound, judged shared spill 0.0 MB, peak 10,506.2 MB from the core's own counters under the 20,876 MB cap, Phase 3 gate 156/0 and 150/0 (receipt 20261101-111542_z253_h3_cell_check_pass.json; claim native/qualification/h3_fasth3_omni.json). Promotion by msg-119 on the owner's order; production_enabled still needs the soak mix (msg-097) and a vae_decode cancel under 250 ms on this cell's own receipts (msg-096 section 2)"
+      "qualification": "memory_verified",
+      "reason": "FastH3 Omni 8-step hybrid e2e proof on the frozen workload: first native gateway job judged PASS, h3_cell_check 89 checks / 0 failed, c1+c3 completions with byte-identical output latents, c2 cancel 86.0 ms against the 250 ms bound, judged shared spill 0.0 MB, peak 10,506.2 MB from the core's own counters under the 20,876 MB cap, Phase 3 gate 156/0 and 150/0 (receipt 20261101-111542_z253_h3_cell_check_pass.json; claim native/qualification/h3_fasth3_omni.json). memory_verified on windows+gfx1100 from Z-253: the three job receipts sample 51, 15 and 40 times at the 20,876 MB cap with a 10,349.3 MB peak dedicated and 0.0 MB judged shared spill, and the c2 cancel unwound in 0.086 s on ws_event. performance_qualified is NOT claimed (no two warm-ups plus five measured runs with the steady-at-start rule met) and production_enabled still needs the soak mix (msg-097) and a vae_decode cancel under 250 ms on this cell's own receipts (msg-096 section 2)"
     },
     {
       "family": "h3_fasth3_omni_w4a8",
