@@ -1055,8 +1055,15 @@ class GatewayState:
         self.pump_task = asyncio.create_task(self.hub.pump(self.evt_q, retire=self._pump_retire))
         if self.active_job_id and not self.recycling:
             job_id, self.active_job_id = self.active_job_id, None
-            await self.hub.broadcast_json({"event": "job_failed", "job_id": job_id, "ts": time.time(),
-                                           "error": "engine worker was replaced before the job finished"})
+            # Z-813: through the hub's own ingest, as watch_worker does since Z-462 and as every worker event goes: the job is RECORDED failed
+            # (so GET /api/v1/jobs/{id} and a reconnecting socket's snapshot agree with the socket), written to the durable record, and a
+            # Prompt+ call waiting on it is released. A bookkeeping error must not keep the socket from hearing it.
+            failed = {"event": "job_failed", "job_id": job_id, "ts": time.time(),
+                      "error": "engine worker was replaced before the job finished"}
+            try:
+                await self.hub.ingest(failed)
+            except Exception:
+                await self.hub.broadcast_json(failed)
 
     async def read_worker_vram_live(self, timeout_s: float | None = None) -> float | None:
         """Z-412 (a): what the worker process holds in dedicated VRAM RIGHT NOW (MB), or None.

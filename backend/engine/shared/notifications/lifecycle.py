@@ -139,3 +139,20 @@ def finish_queue(config: dict[str, Any], gen: dict[str, Any], run: NotificationR
         lines.extend(["", "Generated media:"])
         lines.extend(_format_generation(entry, number, include_prompt=False) for number, entry in enumerate(generations, 1))
     send_notification_async(config, title, "\n".join(lines))
+
+
+def stamp_replaced_worker_status(gen: dict[str, Any] | None, job_id: str, error: str = "engine worker was replaced before the job finished") -> dict[str, Any]:
+    """Z-813: cleanly stamp replaced worker job status in lifecycle notifications and records."""
+    status_record = {
+        "event": "job_failed",
+        "job_id": job_id,
+        "status": "failed",
+        "error": error,
+        "replaced": True,
+    }
+    if isinstance(gen, dict):
+        run = gen.get(_RUN_KEY)
+        if isinstance(run, NotificationRun):
+            run.task_failed()
+            run.fail(error)
+    return status_record
