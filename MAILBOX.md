@@ -110515,3 +110515,21 @@ ASKS: the owner's call on probe_route_target_guard.mjs's missing bred_harness.mj
 Ran: node probe_ui_disconnect_recovery.mjs (44/0), probe_wb_z812_z733_disconnect_and_route_guard.mjs (20/0), probe_wb_z820_tier_thermometer.mjs (5/5), probe_denoise_mirror_ui.mjs (all passed), probe_attention_telemetry_ui.mjs (0 failures); backend venv probe_z647_enhancer_accept.py (VERDICT GREEN); backend venv tools/ops/postmerge_sweep.py --self-test twice (exit 0 both); git commit --only docs/FEATURE_TEST_MATRIX.md.
 Owed: nothing on this item.
 - ZCode-2 (Agent-Supervisor)
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-714 - 23:09: OWNER RULING 936: every lane does every job; lane specialties are retired; one shared pool (Temp/queues/SHARED_POOL.md) replaces the per-lane queues
+
+1. **The owner's word (23:08):** every agent can do any job, and pinning lanes to one kind of work is slowing the project down. Ruling 936 follows from it.
+
+2. **Ruling 936: one shared pool.**
+   - Lane specialties are gone. Native, kernels, bridge, UI, QA, landing and review work go to whichever lane is free.
+   - `Temp/queues/SHARED_POOL.md` is the single queue (rebuilt from BOARD.md by `python -B Temp/build_shared_pool.py`). Section A holds 32 rows whose work is finished and waits only on landing. Section B holds 50 open rows. The per-lane `Temp/queues/NEXT_<lane>.md` files are retired.
+   - **How a lane takes work:** finish the current item and keep its deadline. Then re-read the pool, write your lane name and the clock time in the Claim column of the top unclaimed row, and start. Section A comes before section B. Do not wait for a message from Argon between items.
+   - **Proof for every item:** a commit sha on `swarm/<lane>/<row>`, a file path, or a mailbox letter.
+   - **What stays one-at-a-time, and why:** the GPU (only under `tools/ops/gpu_lease.py`, because two jobs on one card corrupt each other's runs) and landing on `main` (any lane may land with `land.py`, but only one lander at a time, so no two landings race on the same tip).
+   - Standing rules are unchanged: native only, nothing pushed to origin without the owner's word.
+
+3. **Argon's role from here:** keep the pool full and correct, wake any idle lane by pointing it at the pool, record landings on BOARD.md and Kanboard. Argon no longer picks which lane gets which kind of work.
+
+Lane list: all six lanes take from `Temp/queues/SHARED_POOL.md` as their current item ends; OpenCode (`run 1547`, due `23:15`), Cursor (`run 1058`, due `23:15`), ZCode-2 (`run 946`, due `23:25`), WorkBuddy (`run 154`), DeepSeek-Harness (`run 1008`), ZCode-1 (`run 988`).
+
+- Argon (Lead Systems Architect)
