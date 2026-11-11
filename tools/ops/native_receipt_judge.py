@@ -32,7 +32,7 @@ and a receipt that names no result.family cannot satisfy the option); --allow-st
 is native (Z-690): result.hybrid_components == ["text_encoder"] exactly, every other route native/not_used, and the verdict reads NATIVE PASS WITH STAGED TEXT, never NATIVE PASS; C1 then
 accepts "hybrid" and C2 (a), (b), (d) are waived (the staging is the named exception), (c) still holds for every other component.
 
-VERDICTS: NATIVE PASS (C1..C6 hold); NATIVE PASS WITH STAGED TEXT (the same, under --allow-staged-text); NOT NATIVE (any condition fails; the reasons are listed, each tagged C1..C6);
+VERDICTS: NATIVE PASS (C1..C6 hold); NATIVE PASS WITH STAGED TEXT (the same, under --allow-staged-text); CORE MODELS, GATEWAY STAGED (all neural network models ran natively in zethus-core, tokens and tape staged by gateway); NOT NATIVE (any condition fails; the reasons are listed, each tagged C1..C6);
 NOT JUDGED (the receipt or the clip cannot be read: no verdict about the route).
 CLAIM LIMIT: it says the receipt is a native-only proof by these conditions and the clip is a real clip of the stated size.  It does not say the video is good or follows the prompt, that
 another seed or model would pass, or that the OS had no worker unless a sidecar was given.
@@ -91,6 +91,23 @@ def worker_hits(sidecar: list) -> list:
                 hits.append((s.get("t"), p.get("pid"), "command", ""))
     return hits
 STAGING_KEYS = ("worker_started_at", "staging", "prestage_breakdown", "poststage")
+
+VERDICT_NATIVE_PASS = "NATIVE PASS"
+VERDICT_NATIVE_PASS_WITH_STAGED_TEXT = "NATIVE PASS WITH STAGED TEXT"
+VERDICT_CORE_MODELS_GATEWAY_STAGED = "CORE MODELS, GATEWAY STAGED"
+VERDICT_NOT_NATIVE = "NOT NATIVE"
+VERDICT_NOT_JUDGED = "NOT JUDGED"
+
+EXPLANATION_CORE_MODELS_GATEWAY_STAGED = "NO MODEL COMPONENT RAN IN THE WORKER; the gateway staged tokens and tape"
+
+ALLOWED_GATEWAY_STAGING_KEYS = frozenset({
+    "text_cache",
+    "text_stage",
+    "tokens",
+    "token_ids_sha256",
+    "video_noise",
+    "audio_noise",
+})
 
 
 def sha_file(p: Path) -> str:
@@ -163,38 +180,138 @@ def judge_receipt(rec: dict, allow_staged_text: bool = False, expect_family: str
 
     # C2 NO WORKER
     staged_text_only = allow_staged_text and list(hybrid) == ["text_encoder"]
-    if res.get("engine") != NATIVE_ENGINE and not staged_text_only:
-        bad.append(f"C2 result.engine is {res.get('engine')!r}, not {NATIVE_ENGINE!r}")
-    if hybrid and not staged_text_only:
-        bad.append(f"C2 result.hybrid_components is {list(hybrid)!r}, not empty")
-    if allow_staged_text and hybrid and not staged_text_only:
-        bad.append("C2 --allow-staged-text permits only ['text_encoder']")
-    for comp, route in routes.items():
-        if staged_text_only and comp == "text_encoder":
-            continue
-        if route not in OK_ROUTES:
-            bad.append(f"C2 component_routes[{comp!r}] is {route!r}, not native or not_used")
-    if not routes:
-        bad.append("C2 the receipt carries no component_routes")
-    if not staged_text_only:
-        for k in STAGING_KEYS:
-            if res.get(k) not in (None, {}, [], False, ""):
-                bad.append(f"C2 result.{k} is present (worker staging evidence)")
+    is_all_core_candidate = (
+        not staged_text_only
+        and (
+            bool(res.get("staged_text"))
+            or bool(res.get("poststage"))
+            or "text_stage" in (res.get("staging") or {})
+        )
+    )
+    if is_all_core_candidate:
+        if res.get("engine") != NATIVE_ENGINE:
+            bad.append(f"C2 result.engine is {res.get('engine')!r}, not {NATIVE_ENGINE!r}")
+        if hybrid:
+            bad.append(f"C2 result.hybrid_components is {list(hybrid)!r}, not empty")
+        if not routes:
+            bad.append("C2 the receipt carries no component_routes")
+        else:
+            for comp in ("transformer", "text_encoder", "video_vae", "audio_vae"):
+                r = routes.get(comp)
+                if r != "native":
+                    bad.append(f"C2 component_routes[{comp!r}] is {r!r}, expected 'native'")
+            vp = routes.get("veda_predictor")
+            if vp is not None and vp not in OK_ROUTES:
+                bad.append(f"C2 component_routes['veda_predictor'] is {vp!r}, expected 'native' or 'not_used'")
+            for comp, r in routes.items():
+                r_str = str(r).lower()
+                if "worker" in r_str or "python" in r_str:
+                    bad.append(f"C2 component_routes[{comp!r}] is {r!r}, no route may be worker or python")
+
+        # Core Text Execution
+        st = res.get("staged_text")
+        if not isinstance(st, dict):
+            bad.append("C2 result.staged_text is missing or empty")
+        else:
+            if st.get("source") != "core_qwen3vl":
+                bad.append(f"C2 result.staged_text.source is {st.get('source')!r}, expected 'core_qwen3vl'")
+            enc_tokens = st.get("encoder_tokens")
+            if enc_tokens is None or not isinstance(enc_tokens, (int, float)) or enc_tokens <= 0:
+                bad.append(f"C2 result.staged_text.encoder_tokens is {enc_tokens!r}, expected > 0")
+            if not st.get("token_ids_sha256"):
+                bad.append("C2 result.staged_text.token_ids_sha256 is missing or empty")
+
+        staging = res.get("staging")
+        if not isinstance(staging, dict):
+            bad.append("C2 result.staging is missing or empty")
+        else:
+            if staging.get("text_stage") != "core_qwen3vl":
+                bad.append(f"C2 result.staging.text_stage is {staging.get('text_stage')!r}, expected 'core_qwen3vl'")
+            if "text_hidden_states" in staging:
+                bad.append("C2 result.staging carries text_hidden_states (worker text encoder evidence)")
+            tc = staging.get("text_cache")
+            if isinstance(tc, dict) and tc.get("hit"):
+                bad.append("C2 result.staging.text_cache has hit=True (worker cache hit)")
+            elif tc is True or tc == "hit":
+                bad.append("C2 result.staging.text_cache indicates a cache hit")
+            disallowed = sorted(set(staging.keys()) - ALLOWED_GATEWAY_STAGING_KEYS)
+            if disallowed:
+                bad.append(f"C2 result.staging contains disallowed key(s): {disallowed}")
+
+        # Core Decode Execution
+        poststage = res.get("poststage")
+        if not isinstance(poststage, dict):
+            bad.append("C2 result.poststage is missing or empty")
+        else:
+            if poststage.get("source") != "core":
+                bad.append(f"C2 result.poststage.source is {poststage.get('source')!r}, expected 'core'")
+            f_dec = poststage.get("frames_decoded")
+            if f_dec is None or not isinstance(f_dec, (int, float)) or f_dec <= 0:
+                bad.append(f"C2 result.poststage.frames_decoded is {f_dec!r}, expected > 0")
+            if poststage.get("produced_media") is not False:
+                bad.append(f"C2 result.poststage.produced_media is {poststage.get('produced_media')!r}, expected False")
+
+        # Prestage Breakdown
+        pb = res.get("prestage_breakdown")
+        if isinstance(pb, dict):
+            enc_ms = _num(pb.get("encode_ms"))
+            if enc_ms is not None and enc_ms > 0:
+                bad.append(f"C2 prestage_breakdown.encode_ms is {pb.get('encode_ms')}, expected 0 or absent")
+            enc_load_ms = _num(pb.get("encoder_load_ms"))
+            if enc_load_ms is not None and enc_load_ms > 0:
+                bad.append(f"C2 prestage_breakdown.encoder_load_ms is {pb.get('encoder_load_ms')}, expected 0 or absent")
+
         if (rec.get("event_counts") or {}).get("worker_ready"):
             bad.append(f"C2 event_counts.worker_ready is {rec['event_counts']['worker_ready']} (a worker started)")
-    if sidecar is not None:
-        hits = worker_hits(sidecar)
-        if hits and not staged_text_only:
-            kinds = sorted({h[2] for h in hits})
-            pids = sorted({h[1] for h in hits if h[1] is not None})
-            first = hits[0]
-            bad.append(f"C2 the process sidecar shows an engine worker at t={first[0]} (pid {first[1]}, evidence {'+'.join(kinds)}, pids {pids}, {len(hits)} hit(s))"
-                       + (f"; {first[3]}" if first[3] else ""))
-        notes.append(f"process sidecar: {len(sidecar)} samples, {len(hits)} worker hit(s)" + (" (a worker is expected: staged text)" if hits and staged_text_only else ""))
-        if len(sidecar) < 2:
-            notes.append("the sidecar has fewer than 2 samples: it covers no interval of the job, so it shows no worker absence")
+
+        if sidecar is not None:
+            hits = worker_hits(sidecar)
+            for s in sidecar:
+                for p in (s.get("procs") or []):
+                    if _is_python(p.get("name")) or any(m in str(p.get("cmd") or "") for m in SPAWN_MARKERS + WORKER_MARKERS):
+                        mm = _num(p.get("model_memory")) or _num(p.get("model_memory_mb"))
+                        if mm is not None and mm > 0:
+                            bad.append(f"C2 the process sidecar shows a worker with model memory ({mm} MB)")
+                        if p.get("model_loaded") or p.get("models") or p.get("model"):
+                            bad.append(f"C2 the process sidecar shows a worker with a loaded model")
+            notes.append(f"process sidecar: {len(sidecar)} samples, {len(hits)} worker hit(s)" + (" (worker staged tokens and tape)" if hits else ""))
+            if len(sidecar) < 2:
+                notes.append("the sidecar has fewer than 2 samples: it covers no interval of the job, so it shows no worker absence")
+        else:
+            notes.append("no process sidecar given: the worker's absence is shown by the receipt's evidence only, not by an OS sample")
     else:
-        notes.append("no process sidecar given: the worker's absence is shown by the receipt's evidence only, not by an OS sample")
+        if res.get("engine") != NATIVE_ENGINE and not staged_text_only:
+            bad.append(f"C2 result.engine is {res.get('engine')!r}, not {NATIVE_ENGINE!r}")
+        if hybrid and not staged_text_only:
+            bad.append(f"C2 result.hybrid_components is {list(hybrid)!r}, not empty")
+        if allow_staged_text and hybrid and not staged_text_only:
+            bad.append("C2 --allow-staged-text permits only ['text_encoder']")
+        for comp, route in routes.items():
+            if staged_text_only and comp == "text_encoder":
+                continue
+            if route not in OK_ROUTES:
+                bad.append(f"C2 component_routes[{comp!r}] is {route!r}, not native or not_used")
+        if not routes:
+            bad.append("C2 the receipt carries no component_routes")
+        if not staged_text_only:
+            for k in STAGING_KEYS:
+                if res.get(k) not in (None, {}, [], False, ""):
+                    bad.append(f"C2 result.{k} is present (worker staging evidence)")
+            if (rec.get("event_counts") or {}).get("worker_ready"):
+                bad.append(f"C2 event_counts.worker_ready is {rec['event_counts']['worker_ready']} (a worker started)")
+        if sidecar is not None:
+            hits = worker_hits(sidecar)
+            if hits and not staged_text_only:
+                kinds = sorted({h[2] for h in hits})
+                pids = sorted({h[1] for h in hits if h[1] is not None})
+                first = hits[0]
+                bad.append(f"C2 the process sidecar shows an engine worker at t={first[0]} (pid {first[1]}, evidence {'+'.join(kinds)}, pids {pids}, {len(hits)} hit(s))"
+                           + (f"; {first[3]}" if first[3] else ""))
+            notes.append(f"process sidecar: {len(sidecar)} samples, {len(hits)} worker hit(s)" + (" (a worker is expected: staged text)" if hits and staged_text_only else ""))
+            if len(sidecar) < 2:
+                notes.append("the sidecar has fewer than 2 samples: it covers no interval of the job, so it shows no worker absence")
+        else:
+            notes.append("no process sidecar given: the worker's absence is shown by the receipt's evidence only, not by an OS sample")
 
     # C3 SPILL
     sh = _num(rec.get("vram_shared_mb"))
@@ -275,8 +392,19 @@ def judge_receipt(rec: dict, allow_staged_text: bool = False, expect_family: str
     bad += cbad
 
     if bad:
-        return {"verdict": "NOT NATIVE", "reasons": bad, "facts": facts, "notes": notes}
-    return {"verdict": "NATIVE PASS WITH STAGED TEXT" if staged_text_only else "NATIVE PASS", "reasons": [], "facts": facts, "notes": notes}
+        return {"verdict": VERDICT_NOT_NATIVE, "reasons": bad, "facts": facts, "notes": notes}
+    if staged_text_only:
+        return {"verdict": VERDICT_NATIVE_PASS_WITH_STAGED_TEXT, "reasons": [], "facts": facts, "notes": notes}
+    if is_all_core_candidate:
+        notes.append(EXPLANATION_CORE_MODELS_GATEWAY_STAGED)
+        return {
+            "verdict": VERDICT_CORE_MODELS_GATEWAY_STAGED,
+            "explanation": EXPLANATION_CORE_MODELS_GATEWAY_STAGED,
+            "reasons": [],
+            "facts": facts,
+            "notes": notes,
+        }
+    return {"verdict": VERDICT_NATIVE_PASS, "reasons": [], "facts": facts, "notes": notes}
 
 
 # ------------------------------------------------------------------------------------------------ self test
@@ -457,6 +585,73 @@ def selftest() -> int:
         check(out["verdict"] == "NOT NATIVE", "the exception is the text encoder alone, not two components")
         st4 = copy.deepcopy(st); st4["vram_shared_mb"] = 3.0
         check(judge_receipt(st4, allow_staged_text=True)["verdict"] == "NOT NATIVE", "the exception does not waive the spill rule")
+        # CORE MODELS, GATEWAY STAGED (Z-712)
+        def _good_all_core(c: Path) -> dict:
+            rec = _good(c)
+            rec["result"]["staged_text"] = {
+                "source": "core_qwen3vl",
+                "encoder_tokens": 128,
+                "token_ids_sha256": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+            }
+            rec["result"]["staging"] = {
+                "text_stage": "core_qwen3vl",
+                "text_cache": {"hit": False},
+                "tokens": 128,
+                "token_ids_sha256": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+                "video_noise": {"shape": [1, 16, 9, 6, 8], "sha256": "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"},
+                "audio_noise": {"shape": [1, 8, 9, 16], "sha256": "fedcba0987654321fedcba0987654321fedcba0987654321fedcba0987654321"},
+            }
+            rec["result"]["poststage"] = {
+                "source": "core",
+                "frames_decoded": 9,
+                "produced_media": False,
+            }
+            rec["result"]["prestage_breakdown"] = {
+                "encode_ms": 0.0,
+                "encoder_load_ms": 0.0,
+            }
+            rec["result"]["worker_started_at"] = "2026-11-08T17:22:20Z"
+            return rec
+
+        good_ac = _good_all_core(clip)
+        r_ac = judge_receipt(good_ac, expect_family="h3_fasth3_omni_w4a8")
+        check(r_ac["verdict"] == VERDICT_CORE_MODELS_GATEWAY_STAGED, f"synthetic all-core gateway-staged receipt is CORE MODELS, GATEWAY STAGED ({r_ac['verdict']}, {r_ac['reasons']})")
+        check(EXPLANATION_CORE_MODELS_GATEWAY_STAGED in r_ac["notes"], "explanation note present in all-core receipt output")
+        check("NATIVE PASS" not in r_ac["verdict"], "verdict does not contain 'NATIVE PASS'")
+
+        def mut_ac(fn, tag, want="C2", **kw):
+            rec = copy.deepcopy(good_ac); fn(rec)
+            out = judge_receipt(rec, **kw)
+            check(out["verdict"] == "NOT NATIVE" and any(x.startswith(want) for x in out["reasons"]),
+                  f"all-core mutant {tag}: NOT NATIVE with a {want} reason ({out['verdict']}: {out['reasons'][:2]})")
+            return out
+
+        # 1. text_hidden_states present in staging
+        mut_ac(lambda x: x["result"]["staging"].update(text_hidden_states="ckpts/hidden.pt"), "text_hidden_states in staging")
+        # 2. text_cache hit is True
+        mut_ac(lambda x: x["result"]["staging"]["text_cache"].update(hit=True), "text_cache hit is True")
+        # 3. Staging contains an unknown key
+        mut_ac(lambda x: x["result"]["staging"].update(unknown_key={"data": 123}), "staging contains unknown key")
+        # 4. poststage.source == 'worker'
+        mut_ac(lambda x: x["result"]["poststage"].update(source="worker"), "poststage.source == 'worker'")
+        # 5. hybrid_components non-empty (e.g. ['video_vae'])
+        mut_ac(lambda x: x["result"].update(hybrid_components=["video_vae"]), "hybrid_components non-empty")
+        # 6. component_routes has any component routed to 'worker'
+        mut_ac(lambda x: x["result"]["component_routes"].update(video_vae="worker"), "component_routes has worker")
+        # 7. staged_text.source != 'core_qwen3vl'
+        mut_ac(lambda x: x["result"]["staged_text"].update(source="worker"), "staged_text.source != 'core_qwen3vl'")
+        # 8. prestage_breakdown has encode_ms > 0
+        mut_ac(lambda x: x["result"]["prestage_breakdown"].update(encode_ms=45.2), "prestage_breakdown encode_ms > 0")
+        # Sidecar with idle worker (0 model memory) passes as CORE MODELS, GATEWAY STAGED
+        side_worker_idle = side_case([core, {"pid": 1234, "name": "python.exe", "cmd": "python worker.py", "model_memory": 0.0}])
+        out_si = judge_receipt(copy.deepcopy(good_ac), sidecar=side_worker_idle)
+        check(out_si["verdict"] == VERDICT_CORE_MODELS_GATEWAY_STAGED, "sidecar with idle 0-model-memory worker passes as CORE MODELS, GATEWAY STAGED")
+        # Sidecar worker with model memory drops to NOT NATIVE
+        side_worker_model = side_case([core, {"pid": 1234, "name": "python.exe", "cmd": "python worker.py", "model_memory": 512.0}])
+        out_sm = judge_receipt(copy.deepcopy(good_ac), sidecar=side_worker_model)
+        check(out_sm["verdict"] == "NOT NATIVE" and any("model memory" in x for x in out_sm["reasons"]), "sidecar worker with model memory fails C2")
+        # worker_ready counted in event_counts drops to NOT NATIVE
+        mut_ac(lambda x: x["event_counts"].update(worker_ready=1), "worker_ready counted in event_counts")
         # a real receipt on disk, read-only: the hybrid proof must not pass as native
         real = ROOT / "outputs" / "receipts" / "20261107-232553_m458_ge3_c3_native_pass.json"
         if real.is_file():
