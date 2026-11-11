@@ -1,0 +1,9 @@
+{
+  "schema": "zethus.qualification/1",
+  "family": "audio_vae.h3",
+  "state": "build_verified",
+  "backend": "hip",
+  "cell": "windows+gfx1100",
+  "receipts": [],
+  "note": "Pre-registration of the FastH3 / MiniMax H3 audio VAE vocoder stage on Windows+gfx1100 (RX 7900 XTX). Eliminates worker process dependency for audio decode."
+}

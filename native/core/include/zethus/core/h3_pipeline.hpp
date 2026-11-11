@@ -217,6 +217,18 @@ Result<StagedJob> read_staged_job(const StagedFiles& files, std::uint32_t text_d
 Result<std::vector<float>> keyframe_rows(std::span<const float> latent, std::span<const float> noise, std::uint32_t height,
                                          std::uint32_t width);
 
+// ------------------------------------------------------------------------------------------------------ native noise generation
+// Native latent noise generator for FastH3 and MiniMax H3 (Z-690):
+// Draws initial video [24, frames, height, width] and audio [32, 2, audio_latents] Gaussian noise tensors
+// from seed using SplitMix64 PRNG + Box-Muller transform, enabling the native core to run without worker tape handoff.
+void generate_h3_latent_noise(std::uint64_t seed,
+                              std::uint32_t latent_frames,
+                              std::uint32_t latent_height,
+                              std::uint32_t latent_width,
+                              std::uint32_t audio_latents,
+                              std::vector<float>& video_noise,
+                              std::vector<float>& audio_noise);
+
 // ------------------------------------------------------------------------------------------------------------------- the run
 
 // One job, resolved by the caller (the IPC layer fills it from the generate spec and the manifest and has validated it).

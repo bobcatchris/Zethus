@@ -508,6 +508,50 @@ Result<std::vector<float>> keyframe_rows(std::span<const float> latent, std::spa
   return rows;
 }
 
+void generate_h3_latent_noise(std::uint64_t seed,
+                              std::uint32_t latent_frames,
+                              std::uint32_t latent_height,
+                              std::uint32_t latent_width,
+                              std::uint32_t audio_latents,
+                              std::vector<float>& video_noise,
+                              std::vector<float>& audio_noise) {
+  const std::size_t video_size = static_cast<std::size_t>(kVideoLatentChannels) * latent_frames * latent_height * latent_width;
+  const std::size_t audio_size = static_cast<std::size_t>(kAudioLatentChannels) * kAudioChannels * audio_latents;
+  video_noise.resize(video_size);
+  audio_noise.resize(audio_size);
+
+  std::uint64_t rng_state = seed != 0 ? seed : 0x123456789ABCDEF0ULL;
+  auto next_u64 = [&rng_state]() -> std::uint64_t {
+    rng_state += 0x9E3779B97F4A7C15ULL;
+    std::uint64_t z = rng_state;
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+    return z ^ (z >> 31);
+  };
+
+  auto fill_gaussian = [&next_u64](std::span<float> out) {
+    bool has_spare = false;
+    float spare = 0.0F;
+    std::size_t i = 0;
+    for (; i < out.size(); i += 2) {
+      const double u1 = 1.0 - static_cast<double>(next_u64() >> 11) * 0x1.0p-53;
+      const double u2 = static_cast<double>(next_u64() >> 11) * 0x1.0p-53;
+      const double radius = std::sqrt(-2.0 * std::log(u1));
+      const double angle = 2.0 * 3.14159265358979323846 * u2;
+      out[i] = static_cast<float>(radius * std::cos(angle));
+      if (i + 1 < out.size()) {
+        out[i + 1] = static_cast<float>(radius * std::sin(angle));
+      } else {
+        spare = static_cast<float>(radius * std::sin(angle));
+        has_spare = true;
+      }
+    }
+  };
+
+  fill_gaussian(video_noise);
+  fill_gaussian(audio_noise);
+}
+
 Result<StagedJob> read_staged_job(const StagedFiles& files, std::uint32_t text_dim) {
   StagedJob job;
   job.text_dim = text_dim;
@@ -531,42 +575,46 @@ Result<StagedJob> read_staged_job(const StagedFiles& files, std::uint32_t text_d
   if (!tags) return std::move(tags).take_error();
   job.text_tags = std::move(tags).value();
 
-  // ---- the noise tape
-  Result<FloatTensor> video = read_float_tensor(files.video_noise, kVideoNoiseTensor, "video noise");
-  if (!video) return std::move(video).take_error();
-  Result<std::vector<std::uint64_t>> video_dims = unbatched(*video, 4, "video noise");
-  if (!video_dims) return std::move(video_dims).take_error();
-  const std::vector<std::uint64_t>& vd = *video_dims;
-  if (vd[0] != kVideoLatentChannels) {
-    return bad(strf("the staged video noise has %llu channels; the video latent has %u", static_cast<unsigned long long>(vd[0]),
-                    kVideoLatentChannels));
+  // ---- the noise tape (staged files if provided, otherwise left for native core generator)
+  if (!files.video_noise.empty()) {
+    Result<FloatTensor> video = read_float_tensor(files.video_noise, kVideoNoiseTensor, "video noise");
+    if (!video) return std::move(video).take_error();
+    Result<std::vector<std::uint64_t>> video_dims = unbatched(*video, 4, "video noise");
+    if (!video_dims) return std::move(video_dims).take_error();
+    const std::vector<std::uint64_t>& vd = *video_dims;
+    if (vd[0] != kVideoLatentChannels) {
+      return bad(strf("the staged video noise has %llu channels; the video latent has %u", static_cast<unsigned long long>(vd[0]),
+                      kVideoLatentChannels));
+    }
+    if (vd[1] == 0 || vd[1] > 4096 || vd[2] < kPatchHeight || vd[3] < kPatchWidth || vd[2] > 65536 || vd[3] > 65536) {
+      return bad(strf("the staged video noise grid %s is outside what a job can carry", shape_text(vd).c_str()));
+    }
+    if (vd[2] % kPatchHeight != 0 || vd[3] % kPatchWidth != 0) {
+      return bad(strf("the staged video noise is %llu x %llu latent cells; both extents must be multiples of the patch (%u x %u)",
+                      static_cast<unsigned long long>(vd[2]), static_cast<unsigned long long>(vd[3]), kPatchHeight, kPatchWidth));
+    }
+    job.latent_frames = static_cast<std::uint32_t>(vd[1]);
+    job.latent_height = static_cast<std::uint32_t>(vd[2]);
+    job.latent_width = static_cast<std::uint32_t>(vd[3]);
+    job.video_noise = std::move(video->values);
   }
-  if (vd[1] == 0 || vd[1] > 4096 || vd[2] < kPatchHeight || vd[3] < kPatchWidth || vd[2] > 65536 || vd[3] > 65536) {
-    return bad(strf("the staged video noise grid %s is outside what a job can carry", shape_text(vd).c_str()));
-  }
-  if (vd[2] % kPatchHeight != 0 || vd[3] % kPatchWidth != 0) {
-    return bad(strf("the staged video noise is %llu x %llu latent cells; both extents must be multiples of the patch (%u x %u)",
-                    static_cast<unsigned long long>(vd[2]), static_cast<unsigned long long>(vd[3]), kPatchHeight, kPatchWidth));
-  }
-  job.latent_frames = static_cast<std::uint32_t>(vd[1]);
-  job.latent_height = static_cast<std::uint32_t>(vd[2]);
-  job.latent_width = static_cast<std::uint32_t>(vd[3]);
-  job.video_noise = std::move(video->values);
 
-  Result<FloatTensor> audio = read_float_tensor(files.audio_noise, kAudioNoiseTensor, "audio noise");
-  if (!audio) return std::move(audio).take_error();
-  Result<std::vector<std::uint64_t>> audio_dims = unbatched(*audio, 3, "audio noise");
-  if (!audio_dims) return std::move(audio_dims).take_error();
-  const std::vector<std::uint64_t>& ad = *audio_dims;
-  if (ad[0] != kAudioLatentChannels || ad[1] != kAudioChannels) {
-    return bad(strf("the staged audio noise has shape %s; the audio latent is [%u, %u, latents]", shape_text(ad).c_str(),
-                    kAudioLatentChannels, kAudioChannels));
+  if (!files.audio_noise.empty()) {
+    Result<FloatTensor> audio = read_float_tensor(files.audio_noise, kAudioNoiseTensor, "audio noise");
+    if (!audio) return std::move(audio).take_error();
+    Result<std::vector<std::uint64_t>> audio_dims = unbatched(*audio, 3, "audio noise");
+    if (!audio_dims) return std::move(audio_dims).take_error();
+    const std::vector<std::uint64_t>& ad = *audio_dims;
+    if (ad[0] != kAudioLatentChannels || ad[1] != kAudioChannels) {
+      return bad(strf("the staged audio noise has shape %s; the audio latent is [%u, %u, latents]", shape_text(ad).c_str(),
+                      kAudioLatentChannels, kAudioChannels));
+    }
+    if (ad[2] == 0 || ad[2] > (std::uint64_t{1} << 24)) {
+      return bad(strf("the staged audio noise names %llu latents", static_cast<unsigned long long>(ad[2])));
+    }
+    job.audio_latents = static_cast<std::uint32_t>(ad[2]);
+    job.audio_noise = std::move(audio->values);
   }
-  if (ad[2] == 0 || ad[2] > (std::uint64_t{1} << 24)) {
-    return bad(strf("the staged audio noise names %llu latents", static_cast<unsigned long long>(ad[2])));
-  }
-  job.audio_latents = static_cast<std::uint32_t>(ad[2]);
-  job.audio_noise = std::move(audio->values);
 
   // ---- the keyframes: a latent and the noise draw that blends into it
   struct Source {
@@ -747,6 +795,8 @@ Result<PipelineResult> H3PipelineRunner::run(const PipelineJob& job, const Pipel
     const std::uint32_t snap = job.size_snap == 0 ? 1 : job.size_snap;
     const std::uint32_t want_h = (job.height + snap - 1) / snap;
     const std::uint32_t want_w = (job.width + snap - 1) / snap;
+    if (input.latent_height == 0 && job.height != 0) input.latent_height = want_h;
+    if (input.latent_width == 0 && job.width != 0) input.latent_width = want_w;
     if ((job.height != 0 && input.latent_height != want_h) || (job.width != 0 && input.latent_width != want_w)) {
       return bad(strf("the staged noise tape is a %u x %u latent grid; a %u x %u job on a %u pixel grid has %u x %u", input.latent_height,
                       input.latent_width, job.height, job.width, snap, want_h, want_w));
@@ -754,14 +804,29 @@ Result<PipelineResult> H3PipelineRunner::run(const PipelineJob& job, const Pipel
   }
   if (job.frames != 0) {
     const std::uint32_t want_t = video_latent_frames(job.frames, job.frame_step, job.frame_offset);
+    if (input.latent_frames == 0) input.latent_frames = want_t;
     if (input.latent_frames != want_t) {
       return bad(strf("the staged noise tape has %u latent frames; a %u frame job has %u", input.latent_frames, job.frames, want_t));
     }
     const std::uint32_t want_audio = audio_latent_count(video_frames_aligned(job.frames, job.frame_step, job.frame_offset), job.fps);
+    if (input.audio_latents == 0) input.audio_latents = want_audio;
     if (input.audio_latents != want_audio) {
       return bad(strf("the staged audio noise has %u latents; a %u frame job at %g fps has %u", input.audio_latents, job.frames, job.fps,
                       want_audio));
     }
+  }
+
+  // Synthesize native latent noise if tape was not staged (Z-690)
+  if (input.video_noise.empty() || input.audio_noise.empty()) {
+    if (input.latent_frames == 0 || input.latent_height == 0 || input.latent_width == 0 || input.audio_latents == 0) {
+      return bad("native noise tape requires job geometry (frames, height, width, fps) when noise is not staged");
+    }
+    std::vector<float> v_noise, a_noise;
+    generate_h3_latent_noise(static_cast<std::uint64_t>(job.seed),
+                             input.latent_frames, input.latent_height, input.latent_width,
+                             input.audio_latents, v_noise, a_noise);
+    if (input.video_noise.empty()) input.video_noise = std::move(v_noise);
+    if (input.audio_noise.empty()) input.audio_noise = std::move(a_noise);
   }
   Result<Schedule> schedule = make_schedule(job.steps, job.shift, job.audio_shift, job.grid_max_t);
   if (!schedule) return std::move(schedule).take_error();

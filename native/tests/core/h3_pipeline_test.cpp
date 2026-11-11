@@ -1359,4 +1359,38 @@ ZT_TEST(h3_pipeline, a_model_that_returns_a_value_that_is_not_finite_ends_the_ru
   ZT_CHECK(std::filesystem::exists(dir / "after" / "video_latent.safetensors"));
   ZT_CHECK(std::filesystem::exists(dir / "after" / "audio_latent.safetensors"));
 }
+
+ZT_TEST(h3_pipeline, native_latent_noise_generator_draws_reproducible_unscaled_noise) {
+  std::vector<float> v1, a1, v2, a2, v3, a3;
+  // Latent geometry: frames=2, height=16, width=16, audio_latents=10
+  generate_h3_latent_noise(42, 2, 16, 16, 10, v1, a1);
+  generate_h3_latent_noise(42, 2, 16, 16, 10, v2, a2);
+  generate_h3_latent_noise(99, 2, 16, 16, 10, v3, a3);
+
+  ZT_CHECK_EQ(v1.size(), static_cast<std::size_t>(kVideoLatentChannels) * 2 * 16 * 16);
+  ZT_CHECK_EQ(a1.size(), static_cast<std::size_t>(kAudioLatentChannels) * kAudioChannels * 10);
+  ZT_CHECK_EQ(v1.size(), v2.size());
+  ZT_CHECK_EQ(a1.size(), a2.size());
+
+  // Same seed produces identical draws
+  ZT_CHECK_EQ(std::memcmp(v1.data(), v2.data(), v1.size() * sizeof(float)), 0);
+  ZT_CHECK_EQ(std::memcmp(a1.data(), a2.data(), a1.size() * sizeof(float)), 0);
+
+  // Different seed produces different draws
+  ZT_CHECK(std::memcmp(v1.data(), v3.data(), v1.size() * sizeof(float)) != 0);
+  ZT_CHECK(std::memcmp(a1.data(), a3.data(), a1.size() * sizeof(float)) != 0);
+
+  // Values are finite and non-trivial
+  double sum_v = 0.0, sum_sq_v = 0.0;
+  for (float x : v1) {
+    ZT_REQUIRE(std::isfinite(x));
+    sum_v += x;
+    sum_sq_v += x * x;
+  }
+  const double mean_v = sum_v / v1.size();
+  const double var_v = sum_sq_v / v1.size() - mean_v * mean_v;
+  // Standard normal N(0, 1): mean near 0, variance near 1
+  ZT_CHECK(std::fabs(mean_v) < 0.1);
+  ZT_CHECK(std::fabs(var_v - 1.0) < 0.2);
+}
 }  // namespace
