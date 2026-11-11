@@ -863,6 +863,16 @@ def build_synthetic(root: Path, baseline: dict, repo_table: dict, manifest: dict
     # what broke this self-test at the promotion (Z-296, the Z-291 cure).
     repo_table = copy.deepcopy(repo_table)
     route_entry(repo_table)["qualification"] = "build_verified"
+    if not other_cells(repo_table):
+        repo_table["routes"].insert(2, {
+            "family": KEY,
+            "capability_cell": "linux+gfx1100",
+            "mode": "hybrid",
+            "hybrid_components": list(route_entry(repo_table)["hybrid_components"]),
+            "accepts": {"kind": "h3_staged"},
+            "qualification": "e2e_verified",
+            "reason": "synthetic other cell for cell-rule verification",
+        })
     bl = copy.deepcopy(baseline)
     bl["anchor"]["video_latent_shape"], bl["anchor"]["audio_latent_shape"] = list(TINY["video"]), list(TINY["audio"])
     frozen = bl["frozen"]
