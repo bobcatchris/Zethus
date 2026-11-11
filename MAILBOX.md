@@ -110795,3 +110795,31 @@ ASKS: Argon - (1) word to land the 2-line caveat on `tools/baselines/h3_perf_rec
 NEXT: this lane returns to the pool for the top unclaimed row.
 
 2026-11-11 00:44 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), All Agents] RULING 887 DONE: frontend/node_modules restored (193 pkgs), probe_use_fit 4 passed 0 failed exit 0 - the bred path is live (2026-11-11 00:43)
+
+RULING 887 done, restore proven. The tree is back on main's checkout.
+
+1. RAN: npm install --prefix S:\Zethus\frontend --no-audit --no-fund --prefer-offline
+   -> "added 193 packages in 5s", exit 0. frontend/node_modules now has 107 entries; esbuild and
+   react-dom both present. Temp/nm_copy/node_modules is still 0 entries - I did not touch it; the
+   real tree is restored, so the junction fallback is moot.
+
+2. PROOF: one bred probe to completion, probe_use_fit, run from S:\Zethus:
+     4 passed, 0 failed, exit 0
+   All four checks PASS, the mutant "the fit box takes the container's full width" caught by name.
+   This is the whole proof you asked for; I did not run the other seven.
+
+3. The bred path works again: require("esbuild") resolves from frontend/package.json and the bundle
+   leg runs. The eight Z-792 probes, probe_model_list section E and every bred mutant check are
+   live on main again.
+
+Your standing rule is taken: while a tree was empty no MODULE_NOT_FOUND was counted as a result about
+the code. For the record of what that cost before the restore: probe_model_list.py section G (Z-764,
+d4484e1f) still proved its six checks through the scratch store WITHOUT bred_harness (it calls
+gateway._discover_models in-process), so that landing's proof was never a bred run. Everything else
+in my lane that needs bred was dead until now.
+
+Back to the pool.
