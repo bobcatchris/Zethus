@@ -202,6 +202,16 @@ if ($coreStreamLines.Count -lt 2 -or $unbuffered.Count -gt 0) {
     Refuse 11 "a core log FileStream is not opened with bufferSize 1 (Z-817): the ready poll reads 0 bytes while a short line sits in the default 4,096-byte buffer; the core_* FileStream lines must end ', 1)'"
 }
 
+# ---- Z-817, third defect (the buffer script polling a growing core log): the core's logs are read through the bounded reader
+# (Read-LogTail), never whole. A Get-Content of the whole file re-reads from byte 0 every round as the core streams, and a read
+# landing while CopyToAsync writes can see a torn last line. Same shape as the gate above: this file's own text, refused before a
+# lease is spent rather than at the poll or at the stderr tail printed when the core is not ready.
+$pollLines = @(Get-Content $PSCommandPath | Where-Object { $_ -match 'Read-LogTail "\$log\\core_stdout\.log"' })
+$wholeLogLines = @(Get-Content $PSCommandPath | Where-Object { $_ -match 'Get-Content "\$log\\core_(stdout|stderr)\.log"' })
+if ($pollLines.Count -lt 2 -or $wholeLogLines.Count -gt 0) {
+    Refuse 11 "a core log is not read through the bounded reader (Z-817): the ready poll and the ready line must both come from Read-LogTail, and no Get-Content may read a core log whole (it re-reads from byte 0 as the log grows and can see a torn line)"
+}
+
 # ---- the per-run stamp (msg-123 section 5(d), msg-124 section 5): a reused tag must never show
 # another run's logs. At 13:11 a failed session's directory still held yesterday's 18:39 c1 log,
 # so a reader of run_c1.log saw a PASS from a different day and a different interpreter. The stem
@@ -294,6 +304,41 @@ function Get-Sha256Hex([string]$path) {
         $stream = [System.IO.File]::OpenRead($path)
         try { return ([BitConverter]::ToString($sha.ComputeHash($stream)) -replace '-', '').ToLower() } finally { $stream.Dispose() }
     } catch { return $null } finally { $sha.Dispose() }
+}
+
+function Read-LogTail([string]$path, [int]$maxBytes = 65536) {
+    # A bounded read of a log another process is still writing (Z-817, the third defect). Get-Content re-reads the whole file from
+    # byte 0 on every call, so the ready poll below grew with the log it watched, and a read landing while CopyToAsync writes can see a
+    # torn last line. This holds only the last $maxBytes (the window: an older line is out of the ring and is not matched), opens the
+    # file read-only with FileShare::ReadWrite (the writer holds it for writing, so FileShare::Read alone would be refused), reads to
+    # EOF once, and returns the COMPLETE lines in the window - a trailing line without its newline is the writer's current write and is
+    # not a line yet. Never throws: a log that is absent or unreadable is no lines.
+    $lines = @()
+    try {
+        $stream = New-Object System.IO.FileStream($path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+    } catch { return $lines }
+    try {
+        $length = $stream.Length
+        $from = [Math]::Max([int64]0, $length - $maxBytes)
+        $stream.Position = $from
+        $buffer = New-Object 'byte[]' ([int]($length - $from))
+        $read = 0
+        while ($read -lt $buffer.Length) {
+            $n = $stream.Read($buffer, $read, $buffer.Length - $read)
+            if ($n -le 0) { break }   # clean EOF for now: the writer has written nothing past what was read
+            $read += $n
+        }
+        if ($read -gt 0) {
+            $text = [System.Text.Encoding]::UTF8.GetString($buffer, 0, $read)
+            $all = @($text -split "`n")
+            # the element after the last newline is '' when the writer ended a line, or the line it is still writing: never a line
+            $lines = @($all | Select-Object -First ([Math]::Max(0, $all.Count - 1)))
+            # the window began mid-line: that first fragment is not a line either
+            if ($from -gt 0 -and $lines.Count -gt 0) { $lines = @($lines | Select-Object -Skip 1) }
+            $lines = @($lines | ForEach-Object { $_.TrimEnd("`r") })
+        }
+    } catch { $lines = @() } finally { $stream.Dispose() }
+    return $lines
 }
 
 # the route table: the gateway reads the repository's, or a provisional copy of it that differs in this family's entry only
@@ -514,10 +559,12 @@ try {
     for ($i = 0; $i -lt 120; $i++) {
         Start-Sleep -Seconds 1
         if ($core.HasExited) { "core exited early: $($core.ExitCode) - $(Get-CoreExitText $core.ExitCode)"; break }
-        if ((Get-Content "$log\core_stdout.log" -ErrorAction SilentlyContinue | Select-String 'core_ready')) { $ready = $true; break }
+        # the log is read through the bounded reader (Read-LogTail), never whole: a whole-file Get-Content on a log that grows as the
+        # core streams re-reads from byte 0 every round and can see a torn last line, and a line without its newline is not a line yet
+        if (@(Read-LogTail "$log\core_stdout.log" | Where-Object { $_ -match 'core_ready' }).Count -gt 0) { $ready = $true; break }
     }
-    if (-not $ready) { "core did not become ready"; Get-Content "$log\core_stderr.log" -Tail 10; $failed = $true; exit 1 }
-    (Get-Content "$log\core_stdout.log" | Select-String 'core_ready' | Select-Object -First 1).Line
+    if (-not $ready) { "core did not become ready"; @(Read-LogTail "$log\core_stderr.log" 8192 | Select-Object -Last 10); $failed = $true; exit 1 }
+    @(Read-LogTail "$log\core_stdout.log" | Where-Object { $_ -match 'core_ready' } | Select-Object -First 1)
     & "$bin\zethus-core.exe" --version 2>&1 | Select-Object -First 1
 
     # the route the gateway will choose, against the live core (CPU only): hybrid, or the session stops with nothing run
