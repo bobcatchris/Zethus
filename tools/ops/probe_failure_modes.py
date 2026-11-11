@@ -28,7 +28,10 @@ import argparse
 import asyncio
 import importlib.util
 import json
+from concurrent.futures import ThreadPoolExecutor
+import os
 import queue
+import re
 import shutil
 import socket
 import subprocess
@@ -684,12 +687,31 @@ def case_6(h: Harness) -> None:
         bool(snapshot) and not events_of(got, "stage_changed") and not events_of(got, "enhance_started"), f"late events {[g.get('event') for g in got]}")
 
 
-CASES = {"1": case_1, "2": case_2, "2b": case_2b, "2c": case_2c, "3": case_3, "4": case_4, "5": case_5, "6": case_6}
+def case_7(h: Harness) -> None:
+    """two children started in the same second get different record directories."""
+    t = int(time.time())
+    d1 = make_record_dir("mutant_a", pid=1001, t=t)
+    d2 = make_record_dir("mutant_b", pid=1002, t=t)
+    d3 = make_record_dir("mutant_a", pid=1003, t=t)
+    d4 = make_record_dir(None, pid=1001, t=t)
+    ok = len({d1, d2, d3, d4}) == 4
+    pin("7", "two children started in the same second get different record directories", ok, f"dirs: {[d.name for d in (d1, d2, d3, d4)]}")
+
+
+CASES = {"1": case_1, "2": case_2, "2b": case_2b, "2c": case_2c, "3": case_3, "4": case_4, "5": case_5, "6": case_6, "7": case_7}
+
+
+def make_record_dir(mutant: str | None, pid: int | None = None, t: int | None = None) -> Path:
+    p = os.getpid() if pid is None else pid
+    ts = int(time.time()) if t is None else t
+    m_tag = mutant if mutant else "clean"
+    safe_m = re.sub(r"[^\w\-]", "_", m_tag)
+    return ROOT / "Temp" / "proof" / f"z375_records_{ts}_{p}_{safe_m}"
 
 
 def run_cases(mutant: str | None) -> int:
     gateway = load_gateway(mutant)
-    store = ROOT / "Temp" / "proof" / f"z375_records_{int(time.time())}_{mutant is not None}"
+    store = make_record_dir(mutant)
     store.mkdir(parents=True, exist_ok=True)
     h = Harness(gateway, store)
     try:
@@ -710,6 +732,7 @@ def main() -> int:
     ap.add_argument("--strict", action="store_true", help="fail on every finding (red today, green once the gateway says it)")
     ap.add_argument("--mutant", default=None)
     ap.add_argument("--no-mutants", action="store_true")
+    ap.add_argument("--workers", type=int, default=4, help="concurrency for mutant children (default 4)")
     args = ap.parse_args()
     run_cases(args.mutant)
     red = [n for n, ok in PIN_RESULTS if not ok]
@@ -719,12 +742,21 @@ def main() -> int:
         print("RED CASES: " + ",".join(sorted({n.split('.')[0] for n in red})))
         return 1 if red else 0
     if not args.no_mutants:
-        print("\n-- mutants (the gateway's source edited, one child each; each must turn its named cases red)")
-        for name, (_, _, cases, why) in MUTANTS.items():
+        workers = getattr(args, "workers", 4)
+        print(f"\n-- mutants (the gateway's source edited, one child each, up to {workers} concurrent; each must turn its named cases red)")
+
+        def _run_one(item: tuple[str, tuple[str, list[tuple[str, str]], list[str], str]]):
+            name, (_, _, cases, why) = item
             proc = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--mutant", name], capture_output=True, text=True, timeout=180)
             line = next((ln for ln in proc.stdout.splitlines() if ln.startswith("RED CASES:")), "RED CASES: ")
             reds = set(filter(None, line.split(":", 1)[1].strip().split(",")))
             ok = proc.returncode == 1 and set(cases) <= reds
+            return name, why, cases, ok, reds
+
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            results = list(pool.map(_run_one, MUTANTS.items()))
+
+        for name, why, cases, ok, reds in results:
             pin("M", f"MUTANT [{name}: {why}] turns case {','.join(cases)} red", ok, f"red cases {sorted(reds)}")
         red = [n for n, ok in PIN_RESULTS if not ok]
     print(("ALL PINS HOLD" if not red else f"{len(red)} PIN(S) RED") + (f"; strict: {len(open_findings)} finding(s) open" if args.strict else ""))
