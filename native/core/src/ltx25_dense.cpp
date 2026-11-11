@@ -1,5 +1,7 @@
 #include "ltx25_dense.hpp"
 
+#include "ltx25_weight_load.hpp"  // Z-820 O2: weight_block_elements() and ask_weights()
+
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -75,6 +77,67 @@ Result<std::vector<float>> run_dense(host::Context& ctx, const std::string& gemm
   std::vector<std::byte> bytes(static_cast<std::size_t>(out_bytes));
   if (Status s = ctx.download(dst.value(), 0, bytes); !s.ok()) return std::move(s).take_error();
   return decode(act, bytes);
+}
+
+Result<Dense> upload_dense_encoded(host::Context& ctx, DType act, const std::string& what, const EncodedLinear& e,
+                                   std::uint64_t want_out, std::uint64_t want_in, const std::function<bool()>* cancel,
+                                   const char* site) {
+  if (e.storage != act) {
+    return make_error(Errc::Unsupported, strf("%s is stored as %s, not the activation's %s: there is no direct upload for it",
+                                              what.c_str(), dtype_name(e.storage), dtype_name(act)));
+  }
+  if (e.rotation_group != 0) {
+    return make_error(Errc::Unsupported, strf("%s carries a ConvRot rotation; the model's head layers are plain floating-point layers", what.c_str()));
+  }
+  const std::uint64_t element_bytes = dtype_size(e.storage);
+  if (e.weight_data().size() != want_out * want_in * element_bytes) {
+    return make_error(Errc::InvalidArgument, strf("%s holds %llu weight bytes, expected %llu", what.c_str(),
+                                                  static_cast<unsigned long long>(e.weight_data().size()),
+                                                  static_cast<unsigned long long>(want_out * want_in * element_bytes)));
+  }
+  if (e.bias.size() != want_out) {
+    return make_error(Errc::InvalidArgument, strf("%s has %llu bias values, expected %llu (every head layer has a bias)", what.c_str(),
+                                                  static_cast<unsigned long long>(e.bias.size()),
+                                                  static_cast<unsigned long long>(want_out)));
+  }
+  // the weight, straight from the mapping, a block at a time: no float32 staging copy, the cancel asked between blocks
+  Result<host::Buffer> weight = ctx.allocate(std::max<std::uint64_t>(e.weight_data().size(), 16));
+  if (!weight) {
+    Error err = std::move(weight).take_error();
+    err.message = what + ": " + err.message;
+    return err;
+  }
+  const std::span<const std::byte> bytes = e.weight_data();
+  const std::uint64_t block = std::max<std::uint64_t>(weight_block_elements(), 1) * element_bytes;
+  for (std::uint64_t at = 0; at < bytes.size(); at += block) {
+    if (at != 0) {
+      if (Status s = ask_weights(cancel, site); !s.ok()) return std::move(s).take_error();
+    }
+    const std::uint64_t count = std::min<std::uint64_t>(block, bytes.size() - at);
+    if (Status s = ctx.upload(weight.value(), at, bytes.subspan(static_cast<std::size_t>(at), static_cast<std::size_t>(count)));
+        !s.ok()) {
+      Error err = std::move(s).take_error();
+      err.message = what + ": " + err.message;
+      return err;
+    }
+  }
+  // the bias in the type the product is stored in: a narrow product sums it in before the one rounding; a float32 one adds it after.
+  Result<host::Buffer> bias = upload_values(ctx, act != DType::F32 ? act : kAux, e.bias);
+  if (!bias) {
+    Error err = std::move(bias).take_error();
+    err.message = what + " bias: " + err.message;
+    return err;
+  }
+  Dense dense;
+  dense.weight.emplace(std::move(weight).value());
+  if (act != DType::F32) {
+    dense.bias_act.emplace(std::move(bias).value());
+  } else {
+    dense.bias.emplace(std::move(bias).value());
+  }
+  dense.out = static_cast<std::uint32_t>(want_out);
+  dense.in = static_cast<std::uint32_t>(want_in);
+  return dense;
 }
 
 Result<Dense> upload_dense(host::Context& ctx, DType act, const std::string& what, const LinearWeights& w, std::uint64_t want_out,

@@ -387,6 +387,11 @@ class JointModelWeightSource {
   // A stream's own weights: its head layers, its output table, its blocks. Valid as long as the source.
   virtual ModelWeightSource& stream(Stream which) = 0;
   virtual Result<LinearWeights> cross_head_linear(Stream which, CrossHeadLinear slot) = 0;
+
+  // Z-820 O2: the same layer already in the activation's own float type, the weight bytes a view into the checkpoint's mapping
+  // (EncodedLinear::mapped) - nothing decoded, nothing staged on the host. A source that cannot offer it (a quantized file, a
+  // stored dtype that is not the activation) refuses, and the caller takes cross_head_linear's read path as main has it.
+  virtual Result<EncodedLinear> cross_head_linear_encoded(Stream which, CrossHeadLinear slot, DType storage);
   // The low-rank adapters that ride beside one of the cross AdaLN heads' layers, in stack order (see BlockWeightSource::adapters); none by
   // default.
   virtual Result<std::vector<LowRankFactors>> cross_head_adapters(Stream which, CrossHeadLinear slot);
@@ -405,6 +410,7 @@ class CheckpointJointSource final : public JointModelWeightSource {
 
   ModelWeightSource& stream(Stream which) override { return which == Stream::Video ? static_cast<ModelWeightSource&>(video_) : audio_; }
   Result<LinearWeights> cross_head_linear(Stream which, CrossHeadLinear slot) override;
+  Result<EncodedLinear> cross_head_linear_encoded(Stream which, CrossHeadLinear slot, DType storage) override;
   Result<std::unique_ptr<CrossWeightSource>> cross_block(std::uint32_t index) override;
   // The tensors under "model.diffusion_model.transformer_blocks.<index>." are queued on the source's helper threads (ZETHUS_LTX_PREFAULT: "0" has
   // no hints, a number names the threads). The threads are made with the first hint and joined with the source.
@@ -425,6 +431,7 @@ class GgufJointSource final : public JointModelWeightSource {
 
   ModelWeightSource& stream(Stream which) override { return which == Stream::Video ? static_cast<ModelWeightSource&>(video_) : audio_; }
   Result<LinearWeights> cross_head_linear(Stream which, CrossHeadLinear slot) override;
+  Result<EncodedLinear> cross_head_linear_encoded(Stream which, CrossHeadLinear slot, DType storage) override;
   Result<std::unique_ptr<CrossWeightSource>> cross_block(std::uint32_t index) override;
   // The tensors under "transformer_blocks.<index>." are queued on the source's helper threads, as the
   // checkpoint source's are (ZETHUS_LTX_PREFAULT governs both).

@@ -70,6 +70,16 @@ Result<std::vector<LowRankFactors>> JointModelWeightSource::cross_head_adapters(
   return std::vector<LowRankFactors>{};
 }
 
+// Z-820 O2: the default refuses - a source that cannot hand over its head layer in the activation's own type takes the read
+// path (cross_head_linear) as main has it.
+Result<EncodedLinear> JointModelWeightSource::cross_head_linear_encoded(Stream, CrossHeadLinear, DType) {
+  return make_error(Errc::Unsupported, "this weight source offers no direct view of its head layers");
+}
+
+Result<EncodedLinear> CheckpointJointSource::cross_head_linear_encoded(Stream which, CrossHeadLinear slot, DType storage) {
+  return read_linear_encoded(file_, std::string(kKeyPrefix) + cross_head_linear_name(which, slot), storage);
+}
+
 std::string cross_head_linear_name(Stream stream, CrossHeadLinear slot) {
   const std::string scale_shift = stream == Stream::Audio ? "av_ca_audio_scale_shift_adaln_single" : "av_ca_video_scale_shift_adaln_single";
   const std::string gate = stream == Stream::Audio ? "av_ca_v2a_gate_adaln_single" : "av_ca_a2v_gate_adaln_single";
@@ -88,6 +98,8 @@ Result<LinearWeights> CheckpointJointSource::cross_head_linear(Stream which, Cro
   return read_linear(file_, std::string(kKeyPrefix) + cross_head_linear_name(which, slot));
 }
 
+
+
 Result<std::unique_ptr<CrossWeightSource>> CheckpointJointSource::cross_block(std::uint32_t index) {
   return std::unique_ptr<CrossWeightSource>(std::make_unique<CheckpointCrossSource>(file_, index));
 }
@@ -96,6 +108,10 @@ Result<std::unique_ptr<CrossWeightSource>> CheckpointJointSource::cross_block(st
 
 Result<LinearWeights> GgufJointSource::cross_head_linear(Stream which, CrossHeadLinear slot) {
   return read_linear_gguf(file_, cross_head_linear_name(which, slot));
+}
+
+Result<EncodedLinear> GgufJointSource::cross_head_linear_encoded(Stream which, CrossHeadLinear slot, DType storage) {
+  return read_linear_encoded_gguf(file_, cross_head_linear_name(which, slot), storage);
 }
 
 Result<std::unique_ptr<CrossWeightSource>> GgufJointSource::cross_block(std::uint32_t index) {
@@ -806,15 +822,32 @@ Result<Ltx25JointModel> Ltx25JointModel::create(host::Context& context, const Jo
       if (Status s = detail::ask_weights(cancel, kLoadSite); !s.ok()) return std::move(s).take_error();   // before each layer is read (Z-351)
       const auto slot = static_cast<CrossHeadLinear>(i);
       const std::string what = strf("layer '%s'", cross_head_linear_name(which, slot).c_str());
-      Result<LinearWeights> layer = weights.cross_head_linear(which, slot);
-      if (!layer) {
-        Error e = std::move(layer).take_error();
-        e.message = what + ": " + e.message;
-        return e;
-      }
       const LayerShape want = expected_shape(slot, impl->stream_dims(which));
-      Result<detail::Dense> dense = detail::upload_dense(context, activation, what, layer.value(), want.out, want.in);
-      if (!dense) return std::move(dense).take_error();
+      // Z-820 O2: when the activation is the type the checkpoint stores the head layer in, the layer uploads from the checkpoint's
+      // own mapped bytes - no float32 decode of the 604 MB adaln_single.linear head, no host staging copy. Anything else (a source
+      // with no direct view, a stored dtype that is not the activation) takes the read path below, unchanged and bit-identical.
+      std::optional<detail::Dense> dense_holder;
+      if (activation == DType::BF16) {
+        Result<EncodedLinear> encoded = weights.cross_head_linear_encoded(which, slot, activation);
+        if (encoded) {
+          Result<detail::Dense> direct =
+              detail::upload_dense_encoded(context, activation, what, encoded.value(), want.out, want.in, cancel, kLoadSite);
+          if (!direct) return std::move(direct).take_error();
+          dense_holder.emplace(std::move(direct).value());
+        }
+      }
+      if (!dense_holder) {
+        Result<LinearWeights> layer = weights.cross_head_linear(which, slot);
+        if (!layer) {
+          Error e = std::move(layer).take_error();
+          e.message = what + ": " + e.message;
+          return e;
+        }
+        Result<detail::Dense> read = detail::upload_dense(context, activation, what, layer.value(), want.out, want.in);
+        if (!read) return std::move(read).take_error();
+        dense_holder.emplace(std::move(read).value());
+      }
+      detail::Dense& dense = dense_holder.value();
       // the adapters that ride beside the layer (none unless the weight source is given some)
       Result<std::vector<LowRankFactors>> adapters = weights.cross_head_adapters(which, slot);
       if (!adapters) {
@@ -822,8 +855,8 @@ Result<Ltx25JointModel> Ltx25JointModel::create(host::Context& context, const Jo
         e.message = what + " adapters: " + e.message;
         return e;
       }
-      if (Status s = detail::attach_dense_branches(context, activation, what, dense.value(), adapters.value()); !s.ok()) return std::move(s).take_error();
-      layers[i] = std::move(dense).value();
+      if (Status s = detail::attach_dense_branches(context, activation, what, dense, adapters.value()); !s.ok()) return std::move(s).take_error();
+      layers[i] = std::move(dense);
     }
   }
   return Ltx25JointModel(std::move(impl));

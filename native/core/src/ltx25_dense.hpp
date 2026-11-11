@@ -45,6 +45,15 @@ Result<std::vector<float>> run_dense(host::Context& ctx, const std::string& gemm
 // The layer as the weight source decoded it, checked against the shape it must have and uploaded; the host copy is the caller's to
 // drop. Every layer outside the blocks is a plain floating-point layer with a bias, anything else is refused. `what` names the
 // layer in messages ("layer 'adaln_single.linear'").
+// Z-820 O2: the layer already in the activation's own float type, its weight bytes mapped straight out of the checkpoint file:
+// the weight uploads from the mapping (a block at a time, the cancel asked between blocks as the block loader does), the float32
+// bias goes through the encode path as before, and the Dense is filled exactly as upload_dense fills it. The product is
+// bit-identical to the read path - BF16 -> float32 -> BF16 is the identity for a value the file stores as BF16 - with none of the
+// 604 MB of host staging a head layer's decode and re-encode took.
+Result<Dense> upload_dense_encoded(host::Context& ctx, DType act, const std::string& what, const EncodedLinear& e,
+                                   std::uint64_t want_out, std::uint64_t want_in, const std::function<bool()>* cancel = nullptr,
+                                   const char* site = nullptr);
+
 Result<Dense> upload_dense(host::Context& ctx, DType act, const std::string& what, const LinearWeights& w, std::uint64_t want_out,
                            std::uint64_t want_in);
 
