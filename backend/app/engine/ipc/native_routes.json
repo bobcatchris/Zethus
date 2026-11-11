@@ -25,8 +25,8 @@
         "text_encoder"
       ],
       "accepts": {"kind": "two_stage", "adapters": true},
-      "qualification": "e2e_verified",
-      "reason": "LTX 2.5 distilled native proof, 5 runs 640x384 17f, zero spill, <250ms cancel (receipt 20261029_z094_native_proof.json)"
+      "qualification": "memory_verified",
+      "reason": "LTX 2.5 distilled native proof, 5 runs 640x384 17f, zero spill, <250ms cancel (receipt 20261029_z094_native_proof.json); memory_verified on windows+gfx1100 from Z-250: every cited job that sampled memory reads the 20,876 MB cap with a 2,525.5 to 4,193.5 MB peak dedicated and 0.0 MB judged shared spill, the exit pass sampling 219 times at 100 ms, and the phase-2 exit cancel unwinding in 0.03 s; performance_qualified is NOT claimed (no two warm-ups plus five measured runs with the steady-at-start rule met) and production_enabled still needs the soak mix and a vae_decode cancel under 250 ms on this cell"
     },
     {
       "family": "ltx25_uncensored",
