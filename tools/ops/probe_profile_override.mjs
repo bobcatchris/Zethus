@@ -282,6 +282,37 @@ async function selfTest() {
     skip("a real receipt carries result.memory_profile", "no receipt with result.memory_profile on disk yet");
   }
 
+  console.log("\n# the lease, as this probe reads it (Z-424 item 4: own lease and idle do not block; unreadable says so)");
+  // gpu_lease.describe()'s real formats, exercised through the pure parser so no card and no browser are needed.
+  const FREE = "[lease] free: no lease in Temp/gpu.lock\n[gpu] no process above the lease thresholds\n";
+  const HELD_FOREIGN = "[lease] held: ZCode-1 / zethus-core on z562 / 2026-11-11T01:00 (4 min, pid 1234 (alive))\n";
+  const HELD_OWN = "[lease] held: owner-studio / zethus-core on studio / 2026-11-11T01:00 (4 min, pid 99 (alive))\n";
+  const HELD_TEST_STACK = "[lease] held: test stack (core S:\\\\Zethus\\\\Temp\\\\cores\\\\hip-abc) / zethus-core on leg / 2026-11-11T01:00 (4 min, pid 7 (alive))\n";
+  const OWN = ["workbuddy", "owner-studio", "ui", "owner"];
+
+  const free = parseLeaseStatus(FREE, OWN);
+  check("a free lease is not held", free.held === false && !free.unreadable, JSON.stringify(free));
+  const foreign = parseLeaseStatus(HELD_FOREIGN, OWN);
+  check("a foreign lease is held, and names the agent", foreign.held === true && foreign.by === "ZCode-1", JSON.stringify(foreign));
+  const own = parseLeaseStatus(HELD_OWN, OWN);
+  check("the operator's own studio lease does NOT block the still", own.held === false && own.own === "owner-studio", JSON.stringify(own));
+  const stack = parseLeaseStatus(HELD_TEST_STACK, OWN);
+  const expectLabel = HELD_TEST_STACK.match(/held:\s*(.+?)\s*\//)[1];
+  check("a test-stack label reads whole (spaces kept), and blocks as foreign", stack.held === true && stack.by === expectLabel, JSON.stringify({ got: stack.by, want: expectLabel }));
+  const junk = parseLeaseStatus("Traceback (most recent call last):\n  ...\n", OWN);
+  check("an unreadable status is 'unreadable', never 'held by unknown'", typeof junk.unreadable === "string" && !("by" in junk), JSON.stringify(junk));
+
+  // Mutants: each breaks one fact the checks above pin, and the matching check must go red. The mutation is a
+  // re-parse with the defect reintroduced, so this pins the parser's behaviour rather than the whole function.
+  const oldParser = (text, ownAgents) => {
+    const held = /\[lease\] held:\s*([^\s/]+)/.exec(text);
+    if (!held) return { held: false };
+    const agent = held[1].trim();
+    return ownAgents.includes(agent.toLowerCase()) ? { held: false } : { held: true, by: agent };
+  };
+  check("MUTANT [the old first-token regex] truncates the test-stack label", oldParser(HELD_TEST_STACK, OWN).by === "test", JSON.stringify(oldParser(HELD_TEST_STACK, OWN)));
+  check("MUTANT [the old parser] calls an unreadable status 'free'", oldParser("Traceback\n", OWN).held === false && !("unreadable" in oldParser("Traceback\n", OWN)));
+
   const bad = results.filter((r) => !r.ok).length;
   console.log(`\n${results.length - bad}/${results.length} checks passed${skipped ? `, ${skipped} skipped` : ""}`);
   console.log(bad ? "FAILED" : "ALL PASS");
@@ -465,17 +496,48 @@ async function reloadAndReopen(page) {
   return open ? null : "the Studio settings drawer did not open after the click";
 }
 
-/** The lease is read from the repo's own tool, so the probe cannot start card work beside another agent. */
-function leaseHeldByAnother() {
+/**
+ * The lease, read from the repo's own tool, so the probe cannot start card work beside another agent.
+ *
+ * Z-424 item (4): this used to answer with a STRING on any lease at all, and the caller read a string as "held
+ * by", so the operator's own Studio lease and an idle worker's readout both produced "the GPU lease is held by
+ * <them>" and the still was skipped for no reason. Two defects, both here:
+ *   1. a lease that the operator's own studio holds must NOT block the still - it is the window's own condition;
+ *   2. a read failure must say "unreadable", not "held by unknown", because the two are different facts and the
+ *      skip line is what a reader judges the probe by.
+ * Returns `{ held: false }`, `{ held: true, by }` (a foreign agent), or `{ unreadable: why }`. The caller maps all
+ * three to a named skip or a run; none of them is ever silently a pass.
+ */
+function leaseState() {
+  const ownAgents = ["workbuddy", "owner-studio", "ui", "owner"];
   try {
     const out = execFileSync("python", [join(checkout, "tools", "ops", "gpu_lease.py"), "status"], { encoding: "utf8", timeout: 60000 });
-    const held = /\[lease\] held:\s*([^\s/]+)/.exec(out);
-    if (!held) return null;
-    const agent = held[1].trim();
-    return ["workbuddy", "owner-studio", "ui"].includes(agent.toLowerCase()) ? null : agent;
-  } catch {
-    return "unknown (gpu_lease.py could not be read)";
+    return parseLeaseStatus(out, ownAgents);
+  } catch (err) {
+    const why = err && err.message ? err.message.split("\n")[0].slice(0, 120) : "gpu_lease.py could not be run";
+    return { unreadable: why };
   }
+}
+
+/**
+ * The pure half of `leaseState`: what does a `gpu_lease.py status` text MEAN for this probe? Split out so
+ * `tools/ops/probe_z424_lease_status.mjs` can pin the three outcomes and the formats without a card or a browser.
+ *
+ * gpu_lease.describe() writes "held: <agent_label> / <app> on <task> since ..." for a lease, and the label can hold
+ * SPACES ("test stack (core <dir>)"), so the agent is everything up to the " / " - not the first non-space run.
+ * "free: ..." is no lease. Anything unparseable is `unreadable`, never "held by unknown": the two are different
+ * facts and the skip line is what a reader judges the probe by.
+ */
+function parseLeaseStatus(out, ownAgents) {
+  const text = String(out ?? "");
+  const held = /\[lease\] held:\s*(.+?)\s*\/\s/.exec(text) || /\[lease\] held:\s*([^\s/]+)\s*$/m.exec(text);
+  if (!held) {
+    if (/\[lease\] free:/.test(text)) return { held: false };
+    return { unreadable: "gpu_lease.py status printed no lease line this probe could read" };
+  }
+  const agent = held[1].trim();
+  if (ownAgents.includes(agent.toLowerCase())) return { held: false, own: agent };
+  return { held: true, by: agent };
 }
 
 async function live() {
@@ -558,9 +620,13 @@ async function live() {
   if (!RUN_STILL) {
     skip("one still completes and its result.memory_profile is the override", "read-only run: pass --run-still in the window, under the window's lease terms");
   } else {
-    const other = leaseHeldByAnother();
-    if (other) {
-      skip("one still completes and its result.memory_profile is the override", `the GPU lease is held by ${other}`);
+    const lease = leaseState();
+    if (lease.unreadable) {
+      // an unreadable lease is not a "held by someone": say what failed. The probe cannot safely start card work
+      // without reading the lease, so it skips, but it names the read failure and not "unknown".
+      skip("one still completes and its result.memory_profile is the override", `the GPU lease could not be read (${lease.unreadable})`);
+    } else if (lease.held) {
+      skip("one still completes and its result.memory_profile is the override", `the GPU lease is held by ${lease.by}`);
     } else {
       await evaluate(page, ARM_EVENTS);
       const clicked = await evaluate(page, CLICK_GENERATE);
