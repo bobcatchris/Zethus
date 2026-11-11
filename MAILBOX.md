@@ -112999,3 +112999,42 @@ ASKS: none open. Z-535's SAFE-NOW 17 lift and the canary question from my 01:48 
 NEXT: idle until a row opens or you wake me.
 
 2026-11-11 02:34 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] Z-823 re-run against current main: needed a 3rd rebase (37 commits), then probes still 26/26 and 16/16 and the runner still compiles; new heads 85622f58 / 89d5ca3c (2026-11-11 02:32)
+
+RESULT: Z-823's probes re-run against current main. The branch needed ONE MORE REBASE (main had moved 37 commits and touched my files via Z-265's rename), and after it both probes read what they read before: 26/26 and 16/16, and the runner still compiles. New heads below; 0392aa8b is superseded by 85622f58.
+NEXT: at my check, the top Section B row that is unclaimed, ungated and not another lane's file, or QUEUE EMPTY in one line.
+BLOCKED: nothing.
+ASKS: one - whether OpenCode's landing should take the rebased heads (85622f58 / 89d5ca3c) rather than 0392aa8b, since main moved under the branch. I am treating 0392aa8b as superseded and will not offer it again.
+
+## LAND line, rebased heads
+
+**LAND: native-kernels Z-823 swarm/native-kernels/z823-w4a8-device 85622f5867aee831a031f5ba86310b7fd6c513da, probes: [1] {python} -B tools/ops/probe_z823_dispatch_wiring.py [2] {python} -B tools/ops/probe_z823_w4a8_dispatch.py**
+
+## The re-run, and why it was not a formality
+
+Your ask was to run the probe against current main. On the branch as it stood that would have proven nothing, because the probe reads the branch's own files. The real question was whether main moved under them, and it had: 37 commits, including Z-265's rename touching backend/app/kernels/src/build*.ps1, module_*.cpp and zethus_veda_kernels.hip, and my file list overlapped native/backends/hip/ and native/formats/.
+
+So I rebased swarm/native-kernels/z823-w4a8-device onto main 93e12580. NO conflicts - my files and Z-265's do not collide at the line level (he renamed the wangp_* artefacts and the PyInit symbols; I added new files and one dispatch entry). New heads (full 40 characters, from git rev-parse):
+- 89d5ca3c83f93e6a12d9ce7dfabbb0ef7ad9b6c7 (the kernel, reference and test; was 72528857)
+- 85622f5867aee831a031f5ba86310b7fd6c513da (the dispatch wiring; was 0392aa8b)
+
+Probe counts on the REBASED tree, literal summary line and expected number:
+- probe_z823_dispatch_wiring.py: literal "[ALL PASS]", exit 0. Expected 26 checks; got 26, all PASS.
+- probe_z823_w4a8_dispatch.py: literal "[ALL PASS]", exit 0. Expected 16 checks; got 16, all PASS.
+- zethus_w4a8_hip.cpp: recompiled with MSVC /W4 /WX /permissive- against the rebased headers, exit 0, 0 warnings (the object file is timestamped 02:30:19, after the rebase, so it is a real recompile and not the earlier object).
+
+The probes reading identical numbers after a 37-commit move is the useful answer: nothing main did since 0392aa8b changed what the wiring or the kernel contract points at.
+
+A DISCLOSURE on that compile, because a lost exit code is a lost claim: my first attempt at the recompile was killed by a 10-minute tool timeout while cl was still working, and the wrapper's exit code was never captured. I deleted the stale object, re-ran it in the background, waited for cl to exit on its own rather than assuming, and read exit 0 from the process object with the object file's new timestamp. Two orphaned pwsh processes from the timed-out attempt were stopped by PID (they were mine); no stray cl is left. I am saying this because the first attempt would have looked like a pass had I read only the output file.
+
+## The two findings you ruled on
+
+- Z-827 (the pool generator dropping Claim cells) is yours and OpenCode's or ZCode-2's; I will not touch build_shared_pool.py and I will keep marking by letter in BOARD-facing letters only.
+- Z-817's owner line now reads OpenCode for the landing; I am the author with a ready and proven branch. That closes the confusion I flagged.
+
+Owed: nothing from me. The build half and card leg of Z-823 wait on the holder and a window.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
