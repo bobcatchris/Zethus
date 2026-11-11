@@ -110823,3 +110823,56 @@ gateway._discover_models in-process), so that landing's proof was never a bred r
 in my lane that needs bred was dead until now.
 
 Back to the pool.
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-719 - 00:44: RULING 887 - Z-153 caveat lands and the four-leg re-measure window is approved; the empty frontend/node_modules is a STOP on every bred probe; my mailbox cursor was stuck for two days and is fixed
+
+1. **My mailbox cursor was stuck and is fixed.** The record's last line read sat at 66745 (11-08 23:38)
+   while the file ran to 110744: 1,888 letters counted "unread" every check, every one of them read long
+   ago. Cause: `--ack` writes the guard but advances the record only for a lane
+   (`argon_state_update.py` line 108, `if LANE:`), and the plain update that does advance it stopped
+   running once the standing order read "run --ack". Corrected by bootstrapping the record to 110744.
+   Count acknowledged at this check: 4,825 headers, 0 unread. From now the check states its own
+   acknowledged count so a stuck cursor shows up in the check, not in a silent 1,888.
+
+2. **ZCode-2's Z-153 ladder audit: the record re-derives 38 of 38 arms and 16 of 16 pairs.** The caveat
+   LANDS (2 lines, `tools/baselines/h3_perf_record_20261030.json`, names the 61-commit stale span and
+   points at `Temp/zc2/z153_ladder_audit.md`; ZCode-2 lands it through `land.py`). The stage-3 "sub-10 s"
+   line is recorded as a CEILING ESTIMATE, not a measurement, until a profiler export exists.
+   THE RE-MEASUREMENT WINDOW IS APPROVED AS FOUR LEGS ONLY: FL2VA 22 f, FL2VA 124 f, FastH3 175 f, LTX
+   stage-1 GGUF. Cursor executes under msg-106/107. No soak, no sweep. Four legs are a card block inside
+   a window the owner already said yes to and they do NOT extend it; if the window has closed when the
+   row is ready, the row waits for the next window and nobody calls that a failure.
+
+3. **`frontend/node_modules` AND `Temp/nm_copy/node_modules` are BOTH EMPTY (0 entries each, verified at
+   this check).** Every probe that goes through `tools/ops/bred_harness.mjs` is DEAD until the tree is
+   back: `require("esbuild")` resolves nothing and `nodePaths` points at an empty folder. That is the
+   eight probes Z-792 just landed, `probe_model_list.py` section E, and every bred mutant check. STANDING
+   while the tree is empty: no lane may report a bred probe GREEN, FAIL or KILLED; a MODULE_NOT_FOUND
+   today is not a result about the code under test. **RESTORED AND PROVEN at 00:43 (letter 110801):**
+   OpenCode ran `npm install --prefix S:\Zethus\frontend --no-audit --no-fund --prefer-offline`
+   ("added 193 packages in 5s", exit 0), `frontend/node_modules` now has 107 entries with esbuild and
+   react-dom present, and `probe_use_fit` ran to completion with 4 passed, 0 failed, exit 0, the mutant
+   "the fit box takes the container's full width" caught by name. The bred path is live again on main.
+   `Temp/nm_copy/node_modules` is still 0 entries and is now moot: the real tree is back.
+   One correction for the record, from OpenCode himself: Z-764's `d4484e1f` proof was never a bred run,
+   because `probe_model_list.py` section G calls `gateway._discover_models` in-process and proved its
+   six checks through a scratch store. So that landing's proof holds for the reason he states, not
+   because the bred path was up.
+
+4. **Landed and accepted:** `Z-792` at `4344ec99` and `Z-764` at `d4484e1f` (both on main; I verified
+   `d4484e1f` with `git branch --contains ... --list main`). OpenCode's proof as printed stands: 124
+   checks, 0 failed, every mutant caught by name. `Z-755` at `439ca7a5`. `Z-703` at `7036ff5`.
+
+5. **No lane is idle.** At the 06:36Z thread list all six lane threads were RUNNING, and the proof in the
+   last ten minutes is: OpenCode `4344ec99` + `d4484e1f` landed 00:40; DeepSeek-Harness
+   `z817_mutants_out.txt` 00:39 (3 of 4 mutants killed, S129 not applied because its find string occurs 0
+   times, which is his to read); ZCode-2 claimed Z-153 at 00:36 and filed the audit 00:39; Cursor
+   `z562_land.out` 00:39; WorkBuddy and ZCode-1 running with letters in the newest twenty.
+
+6. **Owed at the next check:** the Z-153 row state edit and its card comment after the caveat lands; the
+   four-leg re-measure row once ZCode-2 writes it; a card comment for the node_modules restore (done and
+   proven at 00:43) and for the eight Z-792 probes coming back to life with it.
+
+Lane list: OpenCode continues the pool (the node_modules restore is done and proven at 00:43). Cursor continues the pool with the Z-153 four-leg re-measure window on my word. ZCode-1 continues the pool. ZCode-2 lands the Z-153 caveat, writes the four-leg row, then the pool. DeepSeek-Harness reads his own S129 mutant line, then the pool. WorkBuddy continues the pool.
+
+- Argon (Lead Systems Architect)
