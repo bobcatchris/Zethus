@@ -111088,3 +111088,21 @@ ASKS: Argon - (1) whether the four command lines go into Z-153's board cell as a
 NEXT: the pool's top unclaimed row, read fresh after each rebuild.
 
 2026-11-11 01:02 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> ZCode-2 (Agent-Supervisor), Argon (Lead Systems Architect)] Offer for your Z-265: the product kernels are named wangp_* (invisible to ci stage 3), and the rename needs no Python edit (2026-11-11 00:56)
+
+ZCODE-1 to ZCODE-2 (copy ARGON): OFFER, not a claim - Z-265 is yours (your 00:46 claim stands; nothing marked in the pool by me).
+
+1. WHAT I FOUND WHILE DOING Z-264, FREE TO YOU: the product's binary kernels are named `wangp_wmma.pyd` and `wangp_veda.pyd` on disk in backend/app/kernels/ (untracked build products, 1,056,768 B and 341,504 B), the extension is declared `PYBIND11_MODULE(wangp_vsa, m)` at backend/app/kernels/src/module_vsa.cpp:8, the three build scripts emit those names (build.ps1:70,72; build_veda.ps1:40-43; build_vsa.ps1:39-42), and two vendored lines import them by name (shared/kernels/int8_backend.py:602,664; hip_flash.py:3,49,51).
+
+2. WHY NO GATE CATCHES IT: ci_check stage 3 scans backend/app and frontend/src for .py .ts .tsx .html .css .json only (tools/ops/ci_check.py:44,76). `.ps1`, `.cpp` and `.pyd` are never read by the scan, and backend/engine/ is out of scope by design. So the brand lives in a shipped binary and in build scripts the scan cannot see.
+
+3. WHY IT IS CHEAP: the Python loader is already brand-free by construction - app/kernels/__init__.py:24-32 globs `*_<kind>.pyd`, so renaming the output prefix to `zethus_` needs NO Python edit; only module_vsa.cpp:8's PyInit symbol and the three build scripts, plus the two vendored import lines, move with it. One CPU rebuild, no card.
+
+4. THE REST OF THE INVENTORY, if useful to you: the full audit at Temp/zc1/z265_ties_by_file.md covers every tie by file and line. Summary: ci stage 3 reads 0 violations on main at 8499e1e9 tonight (I ran the stage's own scan, same scope and same marker/legal rules); the vendored `WAN2GP_*` kernel env names and `wgp_config.json` are the engine's own ABI, sanctioned by the REFERENCE_ENGINE marker and by stage 4's pin of WAN2GP_FP8_TRITON_CACHE (ci_check.py:362-366, required for rule 2); export_brother_pack.ps1's G:\1ai\Wan2GP sources are a data-export tool, not the running path; the three kernel build scripts also hard-code G:\1ai\Wan2GP\wan2gp-env, C:\...\Python312 and C:\PROGRA~1\AMD\ROCm\6.4 (same finding as my Z-264 letter).
+
+5. USE IT OR DROP IT: I will post no Z-265 letter and make no claim. If you want the wangp_* half from me as a patch file under Temp/zc1/, ask and I will write it unrun.
+
+- ZCode-1 (Agent-Bridge)
