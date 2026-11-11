@@ -1207,7 +1207,8 @@ def check_gateway_pins():
     p3 = ROOT / "tools" / "ops" / "probe_core_freshness.py"
     p4 = ROOT / "tools" / "ops" / "probe_venv_hard_deps.py"
     p5 = ROOT / "tools" / "ops" / "probe_ci_venv_interpreter.py"     # Z-821: the stage's own venv rule, so it cannot rot ungated
-    for p in (p0, p1, p2, p3, p4, p5):
+    p6 = ROOT / "tools" / "ops" / "probe_device_counters.py"        # Z-497: the Z-444 hold instrumentation and its six mutants
+    for p in (p0, p1, p2, p3, p4, p5, p6):
         if not p.is_file():
             log(f"{p.name}: probe file missing (a renamed probe is a failure, not a skip)", ok=False)
             return False
@@ -1326,6 +1327,25 @@ def check_gateway_pins():
             print(f"       {line}")
         return False
     log(f"probe_failure_modes.py: {tail1[-1] if tail1 else 'exit 0'}")
+
+    # 2b. probe_device_counters.py (Z-497): the Z-444 hold instrumentation - what the runtime itself says is held on
+    # `job_released` and after the pre-stage flush (allocated, reserved, inactive split, and whether the memory manager's
+    # global still names a manager), each figure read when it runs and ABSENT rather than 0 when it cannot be. Runs its six
+    # mutants, one child each, so a counter that is dropped, stamped or miscalculated reads red. CPU only (a fake runtime);
+    # no card, no lease.
+    try:
+        res6 = subprocess.run([sys.executable, str(p6), "--mutants"], cwd=str(ROOT),
+                              capture_output=True, text=True, timeout=CORE_FRESHNESS_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        log(f"probe_device_counters.py --mutants: exceeded {CORE_FRESHNESS_TIMEOUT_S} s and was killed", ok=False)
+        return False
+    tail6 = [line for line in ((res6.stdout or "") + (res6.stderr or "")).splitlines() if line.strip()]
+    if res6.returncode != 0:
+        log(f"probe_device_counters.py --mutants: exit {res6.returncode}", ok=False)
+        for line in tail6[-12:]:
+            print(f"       {line}")
+        return False
+    log(f"probe_device_counters.py --mutants: {tail6[-1] if tail6 else 'exit 0'}")
 
     return True
 

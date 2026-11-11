@@ -2976,6 +2976,36 @@ class _PrestageSpan:
             self._clock.measured(self._name, (time.perf_counter() - self._started) * 1000.0)
 
 
+def device_counters(torch=None) -> dict:
+    """Z-444 instrumentation (read-only, no behavior change): what the runtime itself says is held on the device right now.
+
+    ``allocated_mb`` is live tensors (a reference still holds them), ``reserved_mb`` is the caching allocator's blocks (what
+    ``empty_cache()`` should have returned), ``inactive_split_mb`` is reserved space pinned by a live neighbour (fragmentation), and
+    ``last_offload_obj_is_none`` says whether the memory manager's module global still names a manager after its ``release()``.
+    Each key is read when this runs, from the runtime; a key that cannot be read is absent, not zero. Worker-side only (lazy imports)."""
+    out: dict = {}
+    try:
+        if torch is None:
+            import torch                                    # noqa: PLC0415
+        if not torch.cuda.is_available():
+            return {"cuda_available": False}
+        mb = 1024.0 * 1024.0
+        out["allocated_mb"] = round(torch.cuda.memory_allocated() / mb, 1)
+        out["reserved_mb"] = round(torch.cuda.memory_reserved() / mb, 1)
+        try:
+            stats = torch.cuda.memory_stats()
+            out["inactive_split_mb"] = round(stats["inactive_split_bytes.all.current"] / mb, 1)
+        except Exception:
+            pass
+    except Exception:
+        pass
+    import sys                                              # noqa: PLC0415 - stdlib, already loaded
+    manager = sys.modules.get("mmgp.offload")               # read it, never import it: a reading must not load a package,
+    if manager is not None:                                 # and a manager can only be alive if its module is loaded
+        out["last_offload_obj_is_none"] = getattr(manager, "last_offload_obj", None) is None
+    return out
+
+
 def _flush_worker_vram(note=None, policy: str = "full") -> dict:
     """Release the resident pipeline and flush VRAM, in the order the directive names.
     Torch is imported lazily: this runs in the worker process, never in the gateway.
@@ -3007,6 +3037,7 @@ def _flush_worker_vram(note=None, policy: str = "full") -> dict:
             facts["cache_emptied"] = True
     except Exception:
         pass
+    facts["device_after_flush"] = device_counters()           # Z-444: read once, after the flush, from the runtime
     return facts
 
 

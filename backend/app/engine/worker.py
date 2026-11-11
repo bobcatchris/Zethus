@@ -1401,8 +1401,13 @@ class EngineWorker:
             ctypes.windll.psapi.EmptyWorkingSet(h_proc)
         except Exception:
             pass
+        try:
+            device = engine_bridge.device_counters(self.torch())       # Z-497: read after the flush and the release, beside the OS column
+        except Exception:
+            device = {}
         self.lock.release()
-        self.emit({"event": "job_released", "job_id": job_id, "lock_released": True})
+        self.emit({"event": "job_released", "job_id": job_id, "lock_released": True,
+                   **({"device_after_teardown": device} if device else {})})
 
     # ---- main loop ----------------------------------------------------------
     def _command_listener(self, stop: threading.Event, jobs: _queue.Queue):
