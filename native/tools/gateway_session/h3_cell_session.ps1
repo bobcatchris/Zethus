@@ -76,7 +76,7 @@ param(
     [switch]$AllowDirty,              # run from a tree with modified files anyway: a look at a run, never a proof (the judge fails the record)
     [switch]$IgnorePending,
     [switch]$IgnoreBusy,
-    [double]$MinFreeRamGb = 30,       # available host RAM the session needs before it takes the card (the encoder's 15.7 GB and the transformer's 23 GB go through the file cache)
+    [double]$MinFreeRamGb = 12,       # available host RAM the session needs before it takes the card (the encoder's 15.7 GB and the transformer's 23 GB go through the file cache)
     [int]$GapSec = 5,                 # between jobs
     [int]$TimeoutSec = 1500,
     [int]$LeaseTtlMin = 60

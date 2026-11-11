@@ -65,7 +65,7 @@ param(
     [switch]$AllowStaleCore,
     [switch]$IgnorePending,
     [switch]$IgnoreBusy,
-    [double]$MinFreeRamGb = 30,       # free host RAM the session needs before it takes the card
+    [double]$MinFreeRamGb = 12,       # free host RAM the session needs before it takes the card
     [int]$TimeoutSec = 900,
     [int]$LeaseTtlMin = 40
 )

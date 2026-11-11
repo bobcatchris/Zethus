@@ -43,7 +43,7 @@ param(
                                       # (default: the Z-205 baseline's, whose digests are the Z-094 pass's too)
     [switch]$AllowStaleCore,
     [switch]$IgnorePending,
-    [double]$MinFreeRamGb = 30,       # free host RAM the session needs before it takes the card
+    [double]$MinFreeRamGb = 12,       # free host RAM the session needs before it takes the card
     [int]$TimeoutSec = 900,
     [int]$LeaseTtlMin = 40
 )

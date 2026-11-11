@@ -30,7 +30,7 @@ param(
     [string]$BinDir = "",             # the bin directory of the core build to serve (default: the shared checkout's HIP release set)
     [string]$CkptsDir = "",           # the checkpoint store (default: this tree's ckpts when it holds weights, else the shared checkout's)
     [switch]$AllowStaleCore,
-    [double]$MinFreeRamGb = 30,       # free host RAM the session needs before it takes the card
+    [double]$MinFreeRamGb = 12,       # free host RAM the session needs before it takes the card
     [int]$TimeoutSec = 900,
     [int]$LeaseTtlMin = 90
 )

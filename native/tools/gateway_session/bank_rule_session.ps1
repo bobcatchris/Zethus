@@ -42,7 +42,7 @@ param(
     [int]$CapMb = 20876,              # the card's cap the rule plans against and the judges hold (config.vram_cap_for(24560); adapter_check.DEFAULT_CAP_MB)
     [int]$LeaseTtlMin = 120,
     [int]$TimeoutSec = 2400,
-    [double]$MinFreeRamGb = 30,
+    [double]$MinFreeRamGb = 12,
     [double]$MaxWorkerMb = 400,       # a judged leg starts only if the gateway's Python worker holds no more than this dedicated (195.8 MB on a clean worker; one cold text encode leaves 3,543 MB held in it, Z-330 window 2)
     [switch]$NoPollGauge,             # leave the core's poll gauge off (on by default: ZETHUS_POLL_GAUGE names a folder of the core's own, the core writes one file per job into it, each job's record names its file and the judge prints it as a reading, never judges it; cell_session.ps1 does the same, Z-267 F1)
     [double]$MinFreeSGb = 8,

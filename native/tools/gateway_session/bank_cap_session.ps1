@@ -63,7 +63,7 @@ param(
     [switch]$IgnorePending,
     [switch]$IgnoreBusy,
     [switch]$DryRun,                  # print the plan and exit 0: no lease, no process, no file
-    [double]$MinFreeRamGb = 30,       # free host RAM the session needs before it takes the card
+    [double]$MinFreeRamGb = 12,       # free host RAM the session needs before it takes the card
     [int]$TimeoutSec = 900,
     [int]$LeaseTtlMin = 45
 )

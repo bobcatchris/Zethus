@@ -59,6 +59,36 @@ MEMORY_PROFILES = (1, 2, 4)
 MEMORY_PROFILE_DEFAULT = 4
 MEMORY_PROFILE_IMAGE_DEFAULT = 1
 MEMORY_PROFILE_VIDEO_DEFAULT = 4
+
+# --- Dynamic GPU Tier Profiles (Z-820 / CPP_FAST_OPTIMIZATION_PLAN.md) ---------------------
+GPU_TIERS = ("8GB", "12GB", "16GB", "24GB")
+GPU_TIER_DEFAULT = "24GB"
+
+def gpu_tier_for_vram(total_mb: float | int | None) -> str:
+    """Z-820: dynamic GPU tier mapping based on total dedicated VRAM."""
+    if total_mb is None:
+        return GPU_TIER_DEFAULT
+    mb = float(total_mb)
+    if mb >= 22000:
+        return "24GB"
+    elif mb >= 14000:
+        return "16GB"
+    elif mb >= 10000:
+        return "12GB"
+    else:
+        return "8GB"
+
+def memory_profile_for_tier(tier: str, kind: str = "video") -> int:
+    """Z-820: map GPU tier to memory profile."""
+    if tier == "24GB":
+        return 4
+    elif tier == "16GB":
+        return 4 if kind == "video" else 2
+    elif tier == "12GB":
+        return 2
+    else:
+        return 1
+
 MEMORY_PROFILE_LABELS = {
     1: "Profile 1 - everything resident (High RAM, High VRAM)",
     2: "Profile 2 - fast staging (High RAM, Low VRAM)",

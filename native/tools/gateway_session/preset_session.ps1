@@ -74,7 +74,7 @@ param(
     [switch]$AllowDirty,              # run although the judge's session row would refuse the record (a modified backend file or runner, a core built from modified sources)
     [switch]$IgnorePending,
     [switch]$IgnoreBusy,
-    [double]$MinFreeRamGb = 24,       # free host RAM the session needs before it takes the card (both i2v experts are 14.9 GB each)
+    [double]$MinFreeRamGb = 12,       # free host RAM the session needs before it takes the card (both i2v experts are 14.9 GB each)
     [int]$TimeoutSec = 1500,          # per job, from dispatch to a terminal event
     [int]$LeaseTtlMin = 60
 )

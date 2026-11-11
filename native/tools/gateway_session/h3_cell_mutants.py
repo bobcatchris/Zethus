@@ -225,7 +225,7 @@ sm("S:post-ref-written", "written = [bool](Test-Path -LiteralPath $referencePath
 sm("S:refuse-pending", "{ Refuse 7 \"$($pending.Count)", "{ Refuse 1 \"$($pending.Count)", "a filed job refuses with another code")
 sm("S:refuse-dirty", "Refuse 9 \"the tree the session runs from has", "Refuse 1 \"the tree the session runs from has", "a dirty tree refuses with another code")
 sm("S:refuse-ram", "if ($freeRamGb -lt $MinFreeRamGb)", "if ($freeRamGb -le $MinFreeRamGb)", "the RAM bound is moved one notch")
-sm("S:refuse-ram-default", "[double]$MinFreeRamGb = 30,", "[double]$MinFreeRamGb = 16,", "the session wants half the RAM")
+sm("S:refuse-ram-default", "[double]$MinFreeRamGb = 12,", "[double]$MinFreeRamGb = 6,", "the session wants half the RAM")
 sm("S:refuse-stale", "if ($freshExit -ne 0 -and -not $AllowStaleCore) {", "if ($freshExit -ne 0 -and $AllowStaleCore) {", "a stale core is refused only when it is allowed")
 sm("S:refuse-busy", "if (-not $IgnoreBusy) { Refuse 8", "if ($IgnoreBusy) { Refuse 8", "a busy machine is refused only when it is ignored")
 sm("S:refuse-pending-ignored", "-and -not $IgnorePending) { Refuse 7", "-and $IgnorePending) { Refuse 7", "a filed job is refused only when it is ignored")

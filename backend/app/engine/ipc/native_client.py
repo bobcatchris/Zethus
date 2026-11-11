@@ -227,7 +227,8 @@ class ZethusCoreClient:
         self._send_command("cancel", {"job_id": job_id, "reason": reason}, job_id=job_id)
 
     def send_settings(self, memory_profile: int | None = None, attention: str | None = None,
-                      resident_budget_mb: int | None = None) -> None:
+                      resident_budget_mb: int | None = None, gpu_tier: str | None = None,
+                      byte_reduction: str | None = None) -> None:
         """Queue session settings for the core's next job start (the core applies them there and then forgets them,
         so a sender repeats them for every job). Whatever is left None, or 0 for the budget, is not given."""
         body: dict = {}
@@ -241,6 +242,10 @@ class ZethusCoreClient:
             if not 0 < budget <= 0xFFFFFFFF:
                 raise ValueError(f"resident_budget_mb must be a whole number of MB from 1 to {0xFFFFFFFF}, got {resident_budget_mb!r}")
             body["resident_budget_mb"] = budget
+        if gpu_tier:
+            body["gpu_tier"] = str(gpu_tier)
+        if byte_reduction and byte_reduction != "off":
+            body["byte_reduction"] = str(byte_reduction)
         self._send_command("settings", body)
 
     def send_ping(self, nonce: int, emit=None, timeout_s: float = 10.0) -> dict:
@@ -271,8 +276,10 @@ class ZethusCoreClient:
         and the core streams every block of every pass."""
         spec = self._generate_spec(job)
         job_id = job.get("job_id") or messages.new_request_id()
-        if resident_budget_mb:
-            self.send_settings(resident_budget_mb=resident_budget_mb)
+        if resident_budget_mb or job.get("gpu_tier") or job.get("byte_reduction"):
+            self.send_settings(resident_budget_mb=resident_budget_mb,
+                               gpu_tier=job.get("gpu_tier"),
+                               byte_reduction=job.get("byte_reduction"))
         self._send_command("generate", spec, job_id=job_id)
         watcher = None
         if cancel_flag is not None:
@@ -399,6 +406,11 @@ class ZethusCoreClient:
             spec["attention_mode"] = str(job["attention_mode"])
         if job.get("attention_sparsity") is not None:
             spec["attention_sparsity"] = float(job["attention_sparsity"])
+        # Z-278 / Z-820: fast byte reduction and dynamic GPU tier
+        if job.get("byte_reduction") and job.get("byte_reduction") != "off":
+            spec["byte_reduction"] = str(job["byte_reduction"])
+        if job.get("gpu_tier"):
+            spec["gpu_tier"] = str(job["gpu_tier"])
         return spec
 
     # ---- event consumption ----------------------------------------------------

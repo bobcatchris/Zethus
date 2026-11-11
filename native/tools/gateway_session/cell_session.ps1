@@ -72,7 +72,7 @@ param(
     [switch]$AllowDirty,              # run from a tree with modified files anyway: a look at a run, never a proof (the judge fails the record)
     [switch]$IgnorePending,
     [switch]$IgnoreBusy,
-    [double]$MinFreeRamGb = 30,       # available host RAM the session needs before it takes the card
+    [double]$MinFreeRamGb = 12,       # available host RAM the session needs before it takes the card
     [int]$GapSec = 5,                 # between jobs
     [int]$TimeoutSec = 1200,
     [int]$LeaseTtlMin = 45

@@ -3191,19 +3191,62 @@ def _effective_guidance(job: dict, family: str) -> float:
 
 def _hybrid_flush_policy(family: str, hybrid_components, previous_family: str | None,
                          free_host_ram_gb: float | None) -> str:
-    """The flush policy a hybrid pre-stage runs before the core handoff (Z-185 commit 1).
+    """Under Ruling 921/922 (Z-819), NO HYBRID DUAL-PROCESS RAM STACKING is permitted.
+    Always return 'full' so host weights are never retained during core execution."""
+    return "full"
 
-    ``demote`` only for a same-family consecutive hybrid job with host room to keep the
-    weights and no Python post-stage pending (the VAE decode needs the worker's VRAM
-    back, and the plan's rule is the conservative one). Everything else - family switch,
-    memory pressure, an unreadable RAM figure, a post-stage on the route - is ``full``."""
-    if previous_family != family:
-        return "full"
-    if free_host_ram_gb is None or free_host_ram_gb < config.HOST_RAM_MIN_FREE_GB:
-        return "full"
-    if any(component in ("video_vae", "audio_vae") for component in (hybrid_components or ())):
-        return "full"
-    return "demote"
+def unstack_host_ram_before_core(note=None) -> dict:
+    """Z-819 (Ruling 921/922): complete teardown of Python worker host RAM before native core invocation.
+    
+    Tears down resident pipelines, closes all safetensors2 memory-mapped views,
+    forces Python garbage collection, empties CUDA/HIP caches, and flushes the process
+    working set via Windows EmptyWorkingSet so zero Python weights/contexts sit in host RAM
+    while zethus_native_core.exe executes.
+    """
+    facts = {"pipelines_released": 0, "safetensors_closed": False, "gc_collected": False, "working_set_emptied": False}
+    # 1. Release all resident pipeline models fully (no host weight retention)
+    try:
+        rel = PipelineCache.release_all("full")
+        facts["pipelines_released"] = rel.get("released", 0)
+    except Exception:
+        pass
+
+    # 2. Close all safetensors2 mmap handles and trackers
+    try:
+        from engine.mmgp import safetensors2
+        if hasattr(safetensors2, "close_all"):
+            safetensors2.close_all()
+            facts["safetensors_closed"] = True
+    except Exception:
+        pass
+
+    # 3. Python garbage collection
+    import gc
+    gc.collect()
+    facts["gc_collected"] = True
+
+    # 4. Empty GPU runtime caches if present
+    try:
+        import torch
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:
+        pass
+
+    # 5. Empty working set pages back to OS
+    try:
+        import ctypes
+        h_proc = ctypes.windll.kernel32.GetCurrentProcess()
+        if ctypes.windll.psapi.EmptyWorkingSet(h_proc):
+            facts["working_set_emptied"] = True
+    except Exception:
+        pass
+
+    if note:
+        note(f"unstack: pre-core host RAM teardown complete (pipelines={facts['pipelines_released']}, "
+             f"safetensors_closed={facts['safetensors_closed']}, working_set_emptied={facts['working_set_emptied']})")
+    return facts
+
 
 
 TEXT_STATE_LAYERS_PLUS_EMBED = 49          # the feature extractor's own num_layers_plus_embed
@@ -4045,6 +4088,8 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
     # rows larger than the adapter row (dwm): they are not in its sum, so they are named apart and never counted as
     # holders of the figure.
     bank_plan["desktop_rows_over_adapter"] = [dict(h) for h in (_reading.get("rows_over_adapter") or [])] if _reading else []
+    # Z-819 (Ruling 921/922): complete teardown of Python pre-stage worker host RAM before core runs
+    unstack_facts = unstack_host_ram_before_core()
     from .ipc import ZethusCoreClient
     connect_started = time.perf_counter()
     client = ZethusCoreClient.connect()

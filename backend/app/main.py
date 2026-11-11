@@ -822,6 +822,9 @@ class GenerateRequest(BaseModel):
         None,
         description="optional stacked LoRA adapters, up to 3: [{'id': ..., 'weight': ...}] with weight -1.0 to 2.0",
     )
+    # --- byte reduction & dynamic GPU tier (Z-278 / Z-820) ---
+    byte_reduction: str | None = Field(None, description="Z-278 / Z-820: optional byte reduction for streaming weights ('w4')")
+    gpu_tier: str | None = Field(None, description="Z-820: dynamic GPU tier profile override ('8GB', '12GB', '16GB', '24GB')")
 
     @model_validator(mode="after")
     def _resolution_grammar(self):
@@ -1924,6 +1927,10 @@ async def generate(req: GenerateRequest):
     check_step_cache(req, entry)                        # M458 Z-642: first_block on 10Eros only, a listed strength
     continue_source, continue_path = check_continuation(req, entry)     # M458 Z-646: the continuation source, or 422
     _refuse_over_ceiling(req.model_id, entry, req.resolution, req.frames)   # the limits readout's ceiling, before any worker or job
+    if req.byte_reduction and req.byte_reduction not in ("w4", "off"):
+        raise HTTPException(status_code=422, detail="byte_reduction must be 'w4' or omitted")
+    if req.gpu_tier and req.gpu_tier not in config.GPU_TIERS:
+        raise HTTPException(status_code=422, detail=f"gpu_tier must be one of {config.GPU_TIERS}")
     # Z-114: the adapter set is validated by the engine's own rule BEFORE a worker or a job
     # exists - at most 3, strengths in range, each a plain filename inside ckpts/loras.
     if req.loras:
@@ -1961,7 +1968,9 @@ async def generate(req: GenerateRequest):
                "camera_motion": req.camera_motion,
                # multi-lora stacking drawer (Z-031)
                "loras": [l.model_dump() for l in req.loras] if req.loras else None,
-               "preset": req.preset}
+               "preset": req.preset,
+               "byte_reduction": req.byte_reduction if (req.byte_reduction and req.byte_reduction != "off") else None,
+               "gpu_tier": req.gpu_tier}
         await _prejob_recycle_gate(job, entry)
     except BaseException:                   # a refusal, a failed recycle, or the caller going away
         if state.active_job_id == job_id:

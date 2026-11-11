@@ -29,6 +29,25 @@ all_tensors_are_read_only = False
 mmm = {}
 verboseLevel = 1
 
+def close_all() -> None:
+    """Z-819 (Ruling 921/922): explicitly close all registered mmap views and clear trackers."""
+    global mmm
+    for tracker in list(mmm.values()):
+        maps = getattr(tracker, "_maps", {})
+        for map_info in list(maps.values()):
+            wr = map_info.get("mmap")
+            if wr is not None:
+                obj = wr()
+                if obj is not None:
+                    try:
+                        obj.close()
+                    except Exception:
+                        pass
+        if hasattr(tracker, "_maps") and isinstance(tracker._maps, dict):
+            tracker._maps.clear()
+    mmm.clear()
+
+
 import weakref
 
 _map_to_dtype =  { 'BF16':  torch.bfloat16,  'U8': torch.uint8 , 'U16': torch.uint16, 'U32' : torch.uint32 , 'U64' : torch.uint64,

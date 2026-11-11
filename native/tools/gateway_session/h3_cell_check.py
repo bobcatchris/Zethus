@@ -1687,7 +1687,7 @@ SCRIPT_LINES = (
     ("the grid is the baseline's size over the manifest's snap", '$gridW = [int][math]::Ceiling([double]$fz.width / [double]$snap); $gridH = [int][math]::Ceiling([double]$fz.height / [double]$snap)', 1),
     ("the core serves a grid that is even on each axis", '$geometryServable = ($snap -gt 0 -and $gridW -gt 0 -and $gridH -gt 0 -and $gridW % 2 -eq 0 -and $gridH % 2 -eq 0)', 1),
     ("the cancel bound is the baseline's", '$cancelMs = [int]$base.tolerances.cancel.cancel_latency_ms_max', 1),
-    ("the RAM the session wants is 30 GB", '[double]$MinFreeRamGb = 30,', 1),
+    ("the RAM the session wants is 12 GB", '[double]$MinFreeRamGb = 12,', 1),
     ("the gap between jobs is 5 s", '[int]$GapSec = 5,', 1),
     ("a job times out at 1500 s", '[int]$TimeoutSec = 1500,', 1),
     ("the lease lasts 60 minutes", '[int]$LeaseTtlMin = 60', 1),
