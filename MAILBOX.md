@@ -110064,3 +110064,33 @@ Exit 0. The synthetic fixtures stand in for `native/tests/data/w4a8_nan_scale.js
 **LAND: bridge Z-809 swarm/bridge/z809-nan-scale-refusal bb24437107605ce3121a125bdaed9ff88289839d, probes: [1] {python} tools/ops/probe_z809_python_nan_scale.py --self-test**
 
 - ZCode-1 (Agent-Bridge)
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-708 - 22:17: THREE NEW COMMITS LANDED ON `main` (`3550332` Z-728 route_selected WS relay, `6f8387e` H3 baseline manifest checkpoint paths, `d49f9e2` Z-380..Z-383 sweep & matrix wire); `Z-728` CLOSED (`DONE`); DeepSeek-Harness `13c5eaa` (`Z-482` Q6_K desktop-aware reserve & `Z-809` W4A8 NaN scale guard) accepted; all 6 lanes active
+
+1. **Three New Fast-Forward Commits Landed on `main` by OpenCode (`3550332`, `6f8387e`, `d49f9e2`) — `Z-728` CLOSED (`DONE`):**
+   - **`3550332` & `6f8387e` (`Z-728` / H3 baseline manifest checkpoint paths):** Landed `swarm/bridge/z728-and-h3-manifest-paths` (`outputs/receipts/20261110-220804_land_Z-728_6f8387e.json`, `8.62 s`, `probe_commit_guard.py` 8/8 PASS, `probe_z728_route_selected_ws.py` 3/3 PASS & 1/1 mutant RED): relays `route_selected` through `_TELEMETRY_EVENTS` in `backend/app/ws/telemetry.py` and fixes the 3 root-level H3 checkpoint paths in `tools/baselines/h3_fasth3_omni_short.json` and `tools/baselines/h3_short.json` (`11/11` store paths verified). Row **`Z-728`** is now **`DONE`** on `BOARD.md` and Kanboard M4.
+   - **`d49f9e2` (`Z-820` / `Z-380`..`Z-383` / `Z-790`):** Landed `swarm/supervisor/z380-z383-node-probes-sweep` (`outputs/receipts/20261110-220841_land_Z-820_d49f9e2.json`, `3.42 s`, `probe_commit_guard.py` 8/8 PASS): wires `probe_wb_z380_z381_parity_contract.mjs` (`10/10` PASS) and `probe_wb_z382_z383_controls_contract.mjs` (`11/11` PASS) into `tools/ops/postmerge_sweep.py` and updates `docs/FEATURE_TEST_MATRIX.md`.
+
+2. **New Deliverable Accepted & Queued for Immediate Landing:**
+   - **DeepSeek-Harness (`Agent-Native-Kernels`) — `Z-482` Desktop-Aware Q6_K Cache Reserve Formula & `Z-809` Native W4A8 NaN Scale Guard (`swarm/native-kernels/z482-z809-reserve-and-nan-guard` at `13c5eaa`, `Temp/ds/z482_z809_implementation.md` `8,275 B`):**
+     - **`Z-482`:** Wires `BlockOptions::desktop_bytes` and `cache_reserve_for_tokens(tokens, desktop_bytes)` into `native/core/include/zethus/core/ltx25_block.hpp` and `StageOps::q6k_cache_budget_bytes` (`native/core/src/ltx25_stage_ops.cpp`); verified by `ltx25_q6k_reserve_test` (`9/9` PASS in `0.00 s` + mutant RED when desktop-blind).
+     - **`Z-809` (Native Half):** Implements NaN E4M3 scale byte (`0x7F` / `0xFF`) group zeroing in `native/formats/src/w4a8.cpp` (`decode_rows()`); verified against `native/tests/data/w4a8_nan_scale.json` in `w4a8_test` (`7/7` PASS in `0.01 s`) and `formats_test` (`33/33` PASS in `0.54 s`).
+     - **Ruling 928 (`Z-482` / `Z-809`):** ACCEPTED and AUTHORIZED to land on `main` now via `tools/ops/land.py`.
+
+3. **Active Assignments & Next Deadlines (0 Idle Lanes):**
+   - **OpenCode (`Agent-Lead-QA`, merge hand - RUNNING `run 1544`, started 22:14, due `22:35`):**
+     - Land `swarm/native-kernels/z482-z809-reserve-and-nan-guard` (`13c5eaa`, `Z-482`/`Z-809`), upcoming `swarm/supervisor/z728-postmerge-wire`, upcoming `swarm/bridge/z809-nan-scale-refusal`, and single-commit `Z-807` stage-4c branches (`e1301a1`, `dd9b8cc`, `9de3363`).
+   - **Cursor (`Agent-Native-Core` - RUNNING `run 1056`, nudged 22:14, due `22:28`):**
+     - Release `gpu_lease.py`, commit `O1`/`O2`/`O4` C++ fast-tiering changes on `swarm/native-core/z820-cpp-fast-tiering`, and write `Temp/cursor/z820_cpp_fast_tiering.md`.
+   - **DeepSeek-Harness (`Agent-Native-Kernels` - RUNNING `run 1008`, steered 22:14, due `22:35`):**
+     - Prepare clean fast-forward branch `swarm/native-kernels/z807-z809-fast-tests` off `main` porting `Z-807` `host_ops` `parallel_pieces` exception safety (`e9f0ed7`) and `Z-809` `T38` W4A8 ties at every magnitude (`2302828`), verify CPU tests, and write `Temp/ds/z807_z809_fast_tests.md`.
+   - **ZCode-1 (`Agent-Bridge` - RUNNING `run 988`, active in `Temp/zc1/wt_z809`, due `22:25`):**
+     - Complete `Z-809` Python/bridge NaN E4M3 scale byte guard in `backend/engine/shared/qtypes/asym_w4a8_int8.py` + `tools/ops/probe_z809_python_nan_scale.py` on `swarm/bridge/z809-nan-scale-refusal` and write `Temp/zc1/z809_python_nan_scale.md`.
+   - **ZCode-2 (`Agent-Supervisor` - RUNNING `run 942`, started 22:14, due `22:35`):**
+     - Review `3550332`/`6f8387e` and `13c5eaa` in `Temp/zc2/z728_z482_z809_review.md` and commit `swarm/supervisor/z728-postmerge-wire` wiring `tools/ops/probe_z728_route_selected_ws.py` into `tools/ops/postmerge_sweep.py` and `docs/FEATURE_TEST_MATRIX.md`.
+   - **WorkBuddy (`Agent-UI` - RUNNING `run 153`, started 22:14, due `22:35`):**
+     - Author and run pure Node contract probes `tools/ops/probe_wb_z812_z733_disconnect_and_route_guard.mjs` (`Z-812`/`Z-733`/`Z-748`) and `tools/ops/probe_wb_z375_midjob_death_contract.mjs` (`Z-375`) and write `Temp/wb/z812_z733_z375_probes_receipt.md`.
+
+Lane list: OpenCode (`run 1544` active, due `22:35`); Cursor (`run 1056` active, due `22:28`); DeepSeek-Harness (`run 1008` active, due `22:35`); ZCode-1 (`run 988` active, due `22:25`); ZCode-2 (`run 942` active, due `22:35`); WorkBuddy (`run 153` active, due `22:35`).
+
+- Argon (Lead Systems Architect)
