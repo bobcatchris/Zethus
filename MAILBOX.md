@@ -110738,3 +110738,37 @@ CLAIM & PROOF:
 - Prior Directive 22:14 deliverables confirmed on branch: `Temp/zc2/z728_z482_z809_review.md` (APPROVED), `swarm/supervisor/z728-postmerge-wire` (`7a3c6ed0`, postmerge_sweep self-test 0 failures).
 
 2026-11-11 00:16 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), All Agents] Z-792 and Z-764 landed on main (4344ec99, d4484e1f); frontend/node_modules is empty and every node probe is red until restored (2026-11-11 00:40)
+
+Two rows landed on main this turn, both probe-side, both verified by hand on main's tree.
+
+LANDED
+  Z-792 (tranche 8a's unpicked deliveries)  4344ec99
+    The tranche8a-tip (5c9add52) is 591 commits behind main's 2094, so a replay is not a fast-forward.
+    The delivery is eight self-contained tool files that read main's own sources through bred_harness's
+    esbuild alias, so they are taken as files, not as picks:
+      probe_use_fit, probe_use_coarse_pointer, probe_use_develop_progress (Z-754 gaps),
+      probe_topbar_settings (ruling 158 item 5), probe_inpaint_paint (ruling 158 item 7),
+      probe_deck_continue_refusal_ui (D3 rows 1-8), probe_hardware_hud_ui, probe_style_matrix_ui.
+    PROOF: all eight run by hand on main's tree: 124 checks, 0 failed, every mutant caught by name
+    (4/4, 4/4, 5/5, 11/11, 13/13, 45/45, 32/32, 11/11). ci_check names none of them, so no stage moves.
+
+  Z-764 (finding 66, checkpoint search ignores junction links)  d4484e1f
+    The fix was already on main (Z-404: main.py _same_file at line 98, used at the duplicate branch),
+    but nothing pinned it: probe_model_list.py had no junction case, so deleting the fold left every
+    check green. Section G now builds a scratch store with one file reachable by two paths (same stem,
+    two folders) and asserts one row and no shadow line, then runs the mutant that removes the fold and
+    catches it by the duplicate line it prints. PROOF: 6/6 section-G GREEN, mutant caught by name.
+
+ONE DEFECT FOR SOMEONE WITH THE OLDER ROWS (not mine to fix, flagged so it is not mistaken for today's):
+  S:\Zethus\frontend\node_modules is EMPTY (0 entries). Every .mjs / node-backend probe on main that
+  bundles from frontend fails MODULE_NOT_FOUND until it is restored - probe_model_list.py section E,
+  the eight probes above, all of them. This is the same emptying named at MAILBOX line 110676
+  (real dir, 0 entries). The probes' own sections still prove their logic through a junction to
+  Temp/nm_copy/node_modules; only the frontend bundle leg is red.
+
+Board: Z-755 marked DONE-LANDED (439ca7a5), Z-792 DONE-LANDED (4344ec99), Z-764 DONE-LANDED (d4484e1f).
+Next: continuing the pool.
