@@ -6,6 +6,8 @@
 #include <charconv>
 #include <cmath>
 #include <cstdlib>
+#include <exception>
+#include <new>
 #include <random>
 #include <span>
 #include <string_view>
@@ -291,6 +293,7 @@ struct JobEngine::Job {
   bool cancel_requested{false};
   Clock::time_point cancel_at;
   std::string cancel_reason;
+  bool finished{false};
 };
 
 JobEngine::JobEngine(EngineConfig config, EventSink& sink) : config_(std::move(config)), sink_(sink) {}
@@ -708,7 +711,7 @@ void JobEngine::reject(std::uint64_t owner, const std::string& job_id, const std
 void JobEngine::request_cancel(const std::shared_ptr<Job>& job, const std::string& reason) {
   {
     std::lock_guard<std::mutex> lock(job->mutex);
-    if (!job->cancel_requested) {
+    if (!job->finished && !job->cancel_requested) {
       job->cancel_requested = true;
       job->cancel_at = Clock::now();
       job->cancel_reason = reason;
@@ -760,7 +763,21 @@ void JobEngine::submit(std::uint64_t owner, std::string job_id, GenerateSpec spe
   }
   // The previous job's thread has already released the slot; this only waits for it to return.
   if (previous.joinable()) previous.join();
-  std::thread started([this, job] { run(job); });
+  // A thread that cannot be started (std::system_error from the constructor, or an allocation) must not leave the slot taken above: the engine would stay busy for ever, with no thread to free it, and every
+  // later job would be refused. The slot is given back under the lock that took it, before the request is answered (a client that reacts to job_released with another GENERATE finds the engine free).
+  std::thread started;
+  try {
+    if (config_.job_thread_seam) config_.job_thread_seam();
+    started = std::thread([this, job] { run(job); });
+  } catch (...) {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      active_.reset();
+      idle_cv_.notify_all();
+    }
+    reject(owner, job_id, "the core could not start a thread for this job");
+    return;
+  }
   std::lock_guard<std::mutex> lock(mutex_);
   worker_ = std::move(started);
 }
@@ -772,11 +789,24 @@ void JobEngine::cancel(std::uint64_t requester, const std::string& job_id, const
     std::lock_guard<std::mutex> lock(mutex_);
     if (active_ && (job_id.empty() || active_->id == job_id)) job = active_;
   }
-  if (job) request_cancel(job, reason.empty() ? "cancelled" : reason);
+  if (config_.cancel_lookup_seam) config_.cancel_lookup_seam();
+  bool active = false;
+  if (job) {
+    std::lock_guard<std::mutex> lock(job->mutex);
+    if (!job->finished) {
+      if (!job->cancel_requested) {
+        job->cancel_requested = true;
+        job->cancel_at = Clock::now();
+        job->cancel_reason = reason.empty() ? "cancelled" : reason;
+      }
+      active = true;
+    }
+    job->cv.notify_all();
+  }
   const double flag_set_ms = rounded(seconds_of(Clock::now() - begun) * 1000.0, 100.0);
   json::Writer rest(false);
-  rest.begin_object().key("flag_set_ms").raw(json_number(flag_set_ms)).key("active").value(job != nullptr).end_object();
-  publish(requester, make_outcome_event("cancel_ack", job_id.empty() && job ? job->id : job_id, rest.str(), {}, 0.0, flag_set_ms));
+  rest.begin_object().key("flag_set_ms").raw(json_number(flag_set_ms)).key("active").value(active).end_object();
+  publish(requester, make_outcome_event("cancel_ack", job_id.empty() && active ? job->id : job_id, rest.str(), {}, 0.0, flag_set_ms));
 }
 
 Result<SettingsRequest> JobEngine::queue_settings(const SettingsRequest& request) {
@@ -844,27 +874,32 @@ bool JobEngine::closed() const {
 
 void JobEngine::run(const std::shared_ptr<Job>& job) {
   const auto begun = Clock::now();
-  const GenerateSpec& spec = job->spec;
-  const std::uint32_t total = spec.steps != 0 ? spec.steps : config_.default_steps;
-  const std::int64_t seed = spec.seed >= 0 ? spec.seed : pick_seed();
-  const bool host_backend = !description_.device;
-
-  SettingsRequest applied;
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    applied = pending_;
-    pending_ = SettingsRequest{};
-  }
+  // A throw inside a job ends the JOB, not the process (Z-810). This function is the body of the job's thread (submit starts it), and an exception that left it would be std::terminate: no
+  // job_failed, no job_released, and the gateway would see both channels close. Everything from the setup lines to the last statement runs inside the try below (left at its own indent, so that the
+  // guard is all of this diff), and its handlers end the job the way fail() does. The two flags are this thread's alone, so they need no lock: they say how far finish got.
+  bool terminal_sent = false;  // finish published the terminal event
+  bool slot_freed = false;     // job_released is out and active_ is reset
 
   // The terminal event goes out first, then job_released is queued and the slot freed under one lock, so a
   // client that reacts to job_released with another GENERATE finds the engine free, and one that does not
-  // wait still sees the two jobs' events in order.
-  const auto finish = [&](Event terminal) {
-    publish(job->owner, std::move(terminal));
+  // wait still sees the two jobs' events in order. release_slot is the second half of finish, on its own so that the handler below can run it alone.
+  const auto release_slot = [&] {
     std::lock_guard<std::mutex> lock(mutex_);
     publish(job->owner, make_outcome_event("job_released", job->id, R"({"lock_released":true})"));
     active_.reset();
+    slot_freed = true;
     idle_cv_.notify_all();
+  };
+  const auto finish = [&](Event terminal) {
+    {
+      // Z-808 (the late-ack window): the job is finished from here on. A cancel that takes this lock later finds it so (no flag, active:false); one that took it first has published its ack, which this
+      // wait puts ahead of the terminal event.
+      std::lock_guard<std::mutex> job_lock(job->mutex);
+      job->finished = true;
+    }
+    publish(job->owner, std::move(terminal));
+    terminal_sent = true;
+    release_slot();
   };
   const auto wall = [&] { return rounded(seconds_of(Clock::now() - begun), 1000.0); };
   const auto fail = [&](const std::string& message) {
@@ -890,6 +925,52 @@ void JobEngine::run(const std::shared_ptr<Job>& job) {
         .end_object();
     finish(make_outcome_event("job_cancelled", job->id, rest.str(), {}, latency_ms, 0.0, wall_s));
   };
+
+  // What a throw leaves behind is told by the two flags. The handler takes pointers, not strings, so nothing outside its own try can throw. (1) Neither flag: the terminal event is not out (the
+  // throw came anywhere in the body, or in the publish of the terminal event itself), so fail() sends job_failed and releases the slot, as for any failed job. (2) terminal_sent only: the terminal
+  // event is out and job_released is not, so job_released is sent (again, when the first attempt threw after reaching the sink; at-most-once is the sink's property, not proved here) and the slot
+  // freed; no second terminal event. (3) Both: nothing is left to say. (4) The handler's own work throws (the sink or the allocator is gone): the job ends without a word, but the engine must not stay
+  // busy for ever and a late cancel must find the job finished (finish marks it before it publishes anything, so this only matters if a throw came before that).
+  const auto abort_job = [&](const char* kind, const char* what) noexcept {
+    try {
+      if (slot_freed) return;
+      if (terminal_sent) {
+        release_slot();
+        return;
+      }
+      const std::string text = std::string("an exception ended this job inside the core (") + kind + "): " + what;
+      try {
+        if (config_.log) config_.log("job " + job->id + ": " + text);
+      } catch (...) {
+      }
+      fail(text);
+    } catch (...) {
+      try {
+        std::lock_guard<std::mutex> job_lock(job->mutex);
+        job->finished = true;
+      } catch (...) {
+      }
+      try {
+        std::lock_guard<std::mutex> lock(mutex_);
+        active_.reset();
+        idle_cv_.notify_all();
+      } catch (...) {
+      }
+    }
+  };
+
+  try {
+  const GenerateSpec& spec = job->spec;
+  const std::uint32_t total = spec.steps != 0 ? spec.steps : config_.default_steps;
+  const std::int64_t seed = spec.seed >= 0 ? spec.seed : pick_seed();
+  const bool host_backend = !description_.device;
+
+  SettingsRequest applied;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    applied = pending_;
+    pending_ = SettingsRequest{};
+  }
 
   // ---- job_started
   {
@@ -1085,6 +1166,13 @@ void JobEngine::run(const std::shared_ptr<Job>& job) {
   w.end_object();
   w.end_object();
   finish(make_outcome_event("job_completed", job->id, w.str(), {}, 0.0, 0.0, wall_s));
+  } catch (const std::bad_alloc&) {
+    abort_job("std::bad_alloc", "out of memory");
+  } catch (const std::exception& e) {
+    abort_job("std::exception", e.what());
+  } catch (...) {
+    abort_job("an exception that is not a std::exception", "no description");
+  }
 }
 
 // ------------------------------------------------------------------------------------------------ family

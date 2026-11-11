@@ -12,9 +12,12 @@
 #include <functional>
 #include <iostream>
 #include <memory>
+#include <new>
 #include <optional>
 #include <set>
+#include <stdexcept>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -1890,4 +1893,220 @@ ZT_TEST(ipc_engine, the_native_routes_job_completed_carries_every_key_a_card_rea
     if (!named) std::cerr << "job_completed.result carries the unnamed key '" << member.key << "'\n";
     ZT_CHECK(named);
   }
+}
+
+// A throw inside a job ends the JOB, not the process (Z-810). Before the guard in JobEngine::run an exception that left the job's thread was std::terminate, so a case below that fails ends the whole
+// process: they are meant to be run ONE PER PROCESS (the zt binary takes a substring of "suite.name" as its filter). The faults go in through what the engine already calls on the job's thread: the runner seam of
+// the H3 route (a runner that throws), and a sink whose publish throws, or blocks and then throws, on a named event of a named job. CPU only, the mock backend.
+namespace {
+// A sink that calls the test's hook first, which may block or throw, and then records the event. An event the hook threw on is not recorded: the throw came before the sink took it.
+class HookSink final : public zethus::ipc::EventSink {
+ public:
+  HookSink(Collector& inner, std::function<void(const Event&)> hook) : inner_(inner), hook_(std::move(hook)) {}
+  void publish(std::uint64_t owner, Event event) override {
+    if (hook_) hook_(event);
+    inner_.publish(owner, std::move(event));
+  }
+
+ private:
+  Collector& inner_;
+  std::function<void(const Event&)> hook_;
+};
+
+// The H3 route with a runner that calls `fault` (which throws) on its first call only, and the rig's own runner after that; `calls` counts the calls.
+template <class Fault>
+void throw_in_the_runner(H3Rig& rig, std::atomic<int>& calls, Fault fault) {
+  const auto sane = rig.config.h3_runner;
+  rig.config.h3_runner = [sane, &calls, fault](host::Context& context, const std::filesystem::path& file) -> Result<h3::H3PipelineRunner> {
+    if (calls.fetch_add(1) == 0) fault();
+    return sane(context, file);
+  };
+}
+
+// The error text of the job_failed event of `job_id`; empty when there is none.
+std::string failure_text(const Collector& sink, std::string_view job_id) {
+  const std::optional<Event> failed = sink.find("job_failed", job_id);
+  if (!failed) return {};
+  const JobOutcome* o = outcome_body(*failed);
+  return o != nullptr ? o->error : std::string{};
+}
+}  // namespace
+
+// 1. An allocation fails inside the job (std::bad_alloc from the runner): the job is failed by name, the slot is free, and the next job on the same engine completes.
+ZT_TEST(ipc_engine, a_job_that_throws_bad_alloc_is_failed_by_name_and_the_next_job_runs) {
+  H3Rig rig = h3_rig("job_throw_alloc");
+  std::atomic<int> calls{0};
+  throw_in_the_runner(rig, calls, [] { throw std::bad_alloc(); });
+  const h3::StagedFiles files = h3_stage(rig, 31);
+  Fixture f(rig.config);
+  (void)run_to_release(f, "job-alloc", h3_spec(files, 2));
+  ZT_CHECK_EQ(f.sink.count("job_started", "job-alloc"), 1u);
+  ZT_CHECK_EQ(f.sink.count("job_failed", "job-alloc"), 1u);
+  ZT_CHECK_EQ(f.sink.count("job_completed", "job-alloc"), 0u);
+  ZT_CHECK_EQ(f.sink.count("job_released", "job-alloc"), 1u);
+  const std::string text = failure_text(f.sink, "job-alloc");
+  ZT_CHECK(contains(text, "std::bad_alloc"));
+  ZT_CHECK(contains(text, "out of memory"));
+  ZT_CHECK(f.engine.wait_idle(kLong));
+  ZT_CHECK(!f.engine.busy());
+  // the engine is as good as new: the next job runs on the rig's own runner and completes
+  (void)run_to_release(f, "job-after", h3_spec(files, 2));
+  ZT_CHECK_EQ(f.sink.count("job_completed", "job-after"), 1u);
+  ZT_CHECK(calls.load() >= 2);  // the runner seam was asked by both jobs
+}
+
+// 2. A std::exception inside the job: the job_failed text names what().
+ZT_TEST(ipc_engine, a_job_that_throws_a_std_exception_names_its_what_text) {
+  H3Rig rig = h3_rig("job_throw_std");
+  std::atomic<int> calls{0};
+  throw_in_the_runner(rig, calls, [] { throw std::runtime_error("boom in the runner"); });
+  const h3::StagedFiles files = h3_stage(rig, 33);
+  Fixture f(rig.config);
+  (void)run_to_release(f, "job-std", h3_spec(files, 2));
+  ZT_CHECK_EQ(f.sink.count("job_failed", "job-std"), 1u);
+  ZT_CHECK_EQ(f.sink.count("job_released", "job-std"), 1u);
+  ZT_CHECK(contains(failure_text(f.sink, "job-std"), "boom in the runner"));
+  ZT_CHECK(f.engine.wait_idle(kLong));
+  ZT_CHECK(!f.engine.busy());
+}
+
+// 3. Something that is no std::exception at all (an int): the job is failed by name all the same.
+ZT_TEST(ipc_engine, a_job_that_throws_something_that_is_no_exception_is_failed_by_name) {
+  H3Rig rig = h3_rig("job_throw_int");
+  std::atomic<int> calls{0};
+  throw_in_the_runner(rig, calls, [] { throw 42; });
+  const h3::StagedFiles files = h3_stage(rig, 34);
+  Fixture f(rig.config);
+  (void)run_to_release(f, "job-int", h3_spec(files, 2));
+  ZT_CHECK_EQ(f.sink.count("job_failed", "job-int"), 1u);
+  ZT_CHECK_EQ(f.sink.count("job_released", "job-int"), 1u);
+  ZT_CHECK(contains(failure_text(f.sink, "job-int"), "not a std::exception"));
+  ZT_CHECK(f.engine.wait_idle(kLong));
+  ZT_CHECK(!f.engine.busy());
+}
+
+// 4. The publish of the terminal event throws (the sink, the hub's queue): job_completed is not recorded, the job is ended with ONE job_failed and ONE job_released, and the slot is free.
+ZT_TEST(ipc_engine, a_sink_that_throws_on_the_terminal_event_still_ends_the_job_once) {
+  std::atomic<bool> thrown{false};
+  Collector inner;
+  HookSink sink(inner, [&thrown](const Event& event) {
+    if (event.job_id == "job-t" && event.name == "job_completed" && !thrown.exchange(true)) throw std::runtime_error("the sink failed on the terminal event");
+  });
+  JobEngine engine(zt::rig::engine_config(0ms), sink);
+  ZT_REQUIRE_OK(engine.prepare());
+  engine.submit(1, "job-t", zt::rig::generate_spec("mock", 3, 1));
+  ZT_REQUIRE(inner.wait_for("job_released", "job-t", kLong));
+  ZT_CHECK(thrown.load());
+  ZT_CHECK_EQ(inner.count("job_completed", "job-t"), 0u);  // the publish that threw recorded nothing
+  ZT_CHECK_EQ(inner.count("job_failed", "job-t"), 1u);
+  ZT_CHECK_EQ(inner.count("job_released", "job-t"), 1u);
+  ZT_CHECK(contains(failure_text(inner, "job-t"), "the sink failed on the terminal event"));
+  ZT_CHECK(engine.wait_idle(kLong));
+  ZT_CHECK(!engine.busy());
+}
+
+// 5. The publish of job_released throws, after the terminal event went out: the slot is freed, job_released is sent again, and NO second terminal event follows job_completed.
+ZT_TEST(ipc_engine, a_sink_that_throws_on_job_released_frees_the_slot_and_sends_no_second_terminal_event) {
+  std::atomic<bool> thrown{false};
+  Collector inner;
+  HookSink sink(inner, [&thrown](const Event& event) {
+    if (event.job_id == "job-r" && event.name == "job_released" && !thrown.exchange(true)) throw std::runtime_error("the sink failed on job_released");
+  });
+  JobEngine engine(zt::rig::engine_config(0ms), sink);
+  ZT_REQUIRE_OK(engine.prepare());
+  engine.submit(1, "job-r", zt::rig::generate_spec("mock", 3, 1));
+  ZT_REQUIRE(inner.wait_for("job_released", "job-r", kLong));
+  ZT_CHECK(thrown.load());
+  ZT_CHECK_EQ(inner.count("job_completed", "job-r"), 1u);
+  ZT_CHECK_EQ(inner.count("job_failed", "job-r"), 0u);  // the terminal event was out: no second one
+  ZT_CHECK_EQ(inner.count("job_released", "job-r"), 1u);
+  ZT_CHECK(engine.wait_idle(kLong));
+  ZT_CHECK(!engine.busy());
+}
+
+// 6. The sink throws on everything the job publishes after job_started, so the handler cannot say anything: the job ends without a word, but the engine is not left busy, and the next job runs.
+ZT_TEST(ipc_engine, a_sink_that_throws_on_everything_after_job_started_still_frees_the_slot_and_the_next_job_runs) {
+  std::atomic<bool> started{false};
+  std::atomic<bool> armed{true};
+  Collector inner;
+  HookSink sink(inner, [&](const Event& event) {
+    if (event.job_id != "job-s" || !armed.load()) return;
+    if (started.load()) throw std::runtime_error("the sink failed after job_started");
+    if (event.name == "job_started") started = true;
+  });
+  JobEngine engine(zt::rig::engine_config(0ms), sink);
+  ZT_REQUIRE_OK(engine.prepare());
+  engine.submit(1, "job-s", zt::rig::generate_spec("mock", 3, 1));
+  ZT_REQUIRE(engine.wait_idle(kLong));
+  ZT_CHECK(!engine.busy());
+  ZT_CHECK_EQ(inner.count("job_started", "job-s"), 1u);
+  ZT_CHECK_EQ(inner.count("job_failed", "job-s"), 0u);  // nothing could be said
+  ZT_CHECK_EQ(inner.count("job_released", "job-s"), 0u);
+  armed = false;
+  engine.submit(1, "job-next", zt::rig::generate_spec("mock", 3, 1));
+  ZT_REQUIRE(inner.wait_for("job_released", "job-next", kLong));
+  ZT_CHECK_EQ(inner.count("job_completed", "job-next"), 1u);
+  ZT_CHECK(engine.wait_idle(kLong));
+}
+
+// 7. The Z-808 guarantee through the abort path: a cancel that has found its job (the lookup seam parks the caller there) while the job throws and ends is answered active:false, raises no flag, and
+// no job_cancelled follows. The sink holds the job's first step_progress until the caller is parked, then throws, so the order is not left to the scheduler.
+ZT_TEST(ipc_engine, a_cancel_that_races_a_throwing_job_is_answered_active_false_and_raises_no_flag) {
+  std::atomic<bool> parked{false};
+  std::atomic<bool> release{false};
+  std::atomic<bool> thrown{false};
+  Collector inner;
+  HookSink sink(inner, [&](const Event& event) {
+    if (event.job_id != "job-x" || event.name != "step_progress" || thrown.exchange(true)) return;
+    const auto give_up = std::chrono::steady_clock::now() + kLong;
+    while (!parked.load() && std::chrono::steady_clock::now() < give_up) std::this_thread::sleep_for(1ms);  // the caller is inside the lookup seam: the job is still the engine's
+    throw std::runtime_error("the sink failed on the first step_progress");
+  });
+  EngineConfig config = zt::rig::engine_config(0ms);
+  config.cancel_lookup_seam = [&parked, &release] {
+    parked = true;
+    const auto give_up = std::chrono::steady_clock::now() + kLong;
+    while (!release.load() && std::chrono::steady_clock::now() < give_up) std::this_thread::sleep_for(1ms);
+  };
+  JobEngine engine(std::move(config), sink);
+  ZT_REQUIRE_OK(engine.prepare());
+  engine.submit(1, "job-x", zt::rig::generate_spec("mock", 10, 1));
+  std::thread caller([&engine] { engine.cancel(1, "job-x", "operator"); });
+  const bool ended = inner.wait_for("job_released", "job-x", kLong);  // the job threw and ended while the caller is parked
+  release = true;                                                     // always let the caller go: a failed check must not leave a thread behind
+  caller.join();
+  ZT_REQUIRE(ended);
+  ZT_CHECK_EQ(inner.count("job_failed", "job-x"), 1u);
+  ZT_CHECK_EQ(inner.count("job_cancelled", "job-x"), 0u);  // the flag was not raised for a job that had ended
+  ZT_CHECK_EQ(inner.count("cancel_ack", "job-x"), 1u);
+  const json::Value ack = outcome_of(inner, "cancel_ack", "job-x");
+  const json::Value* active = ack.find("active");
+  ZT_REQUIRE(active != nullptr && active->is_bool());
+  ZT_CHECK(!active->as_bool());
+  ZT_CHECK(engine.wait_idle(kLong));
+}
+
+// 8. The job's thread cannot be started (the seam throws once, where the std::thread constructor would): the slot taken for the job is given back, the job is refused by name with job_rejected and job_released,
+// the engine is not busy, and the next job starts its thread and completes. Without the give-back the engine would stay busy for ever behind a job that has no thread.
+ZT_TEST(ipc_engine, a_job_whose_thread_cannot_be_started_is_refused_by_name_and_the_slot_is_given_back) {
+  std::atomic<int> calls{0};
+  EngineConfig config = zt::rig::engine_config(0ms);
+  config.job_thread_seam = [&calls] {
+    if (calls.fetch_add(1) == 0) throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again), "cannot start a thread");
+  };
+  Collector inner;
+  JobEngine engine(std::move(config), inner);
+  ZT_REQUIRE_OK(engine.prepare());
+  engine.submit(1, "job-nt", zt::rig::generate_spec("mock", 3, 1));  // the refusal is answered on the caller's thread: nothing is left to wait for
+  ZT_CHECK_EQ(inner.names("job-nt"), (std::vector<std::string>{"job_rejected", "job_released"}));
+  const std::optional<Event> rejected = inner.find("job_rejected", "job-nt");
+  ZT_REQUIRE(rejected.has_value());
+  ZT_CHECK(contains(rejected->reason, "the core could not start a thread for this job"));
+  ZT_REQUIRE(!engine.busy());
+  // the engine is as good as new: the next job starts its thread and completes
+  engine.submit(1, "job-next", zt::rig::generate_spec("mock", 3, 1));
+  ZT_REQUIRE(inner.wait_for("job_released", "job-next", kLong));
+  ZT_CHECK_EQ(inner.count("job_completed", "job-next"), 1u);
+  ZT_CHECK_EQ(calls.load(), 2);  // the seam was asked once per job
+  ZT_CHECK(engine.wait_idle(kLong));
 }

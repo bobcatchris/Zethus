@@ -192,6 +192,22 @@ zethus_add_test(ipc_engine_fault_test
     LIBS zethus_ipc
     DEPENDS zethus_backend_mock)
 
+# The threads the core starts for itself when one of them ends in an exception: the pipe listener's (through the accept callback it calls)
+# and a session's (through the log sink it calls). Before the catch exists a failing case ends the process, so it is a program of its own, run
+# one case per process. CPU only, the mock backend.
+zethus_add_test(ipc_thread_throw_test
+    SOURCES core/ipc_thread_throw_test.cpp
+    LIBS zethus_ipc
+    DEPENDS zethus_backend_mock)
+
+# A session the server could not start (Server::accept, then the std::thread that runs it): the entry must leave the list, the client's stream must be
+# closed and the place freed. It needs ServerOptions::session_start_seam (written with the fix), so before the fix this target does NOT compile: it lands
+# together with the seam and not before. A program of its own so that ipc_thread_throw_test keeps building. CPU only, the mock backend.
+zethus_add_test(ipc_session_start_seam_test
+    SOURCES core/ipc_session_start_seam_test.cpp
+    LIBS zethus_ipc
+    DEPENDS zethus_backend_mock)
+
 # Sessions, pairing, ordering, back-pressure and abuse, over in-memory streams: every rule of the session layer
 # on every platform and under every sanitizer.
 zethus_add_test(ipc_server_test

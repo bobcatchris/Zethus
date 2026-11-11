@@ -22,6 +22,10 @@
 #include <string>
 #include <vector>
 
+#if defined(_WIN32)
+#include <windows.h>
+#endif
+
 #include "ltx25_vae_test_util.hpp"
 #include "zethus/core/ltx25_vocoder.hpp"
 #include "zethus/core/poll_site.hpp"
@@ -778,3 +782,24 @@ ZT_TEST(ltx25_vocoder, a_create_given_a_cancel_asks_before_what_it_loads_and_a_y
         {"", "4099", "97", "7", "2"});  // the biases of the transposed convolutions and the computed weights are a few elements: only a block of two cuts them
   }
 }
+
+#if defined(_WIN32)
+// Z-803. The place an audio decode's last ask names stays in host::current_poll_site after the decode's objects are gone, and the next ask that names no place
+// hands it to the predicate: so it must be a string literal (poll_site.hpp), never memory a decoder owned on the heap.
+ZT_TEST(ltx25_vocoder, z803_the_place_the_audio_decode_leaves_for_the_next_ask_is_a_literal) {
+  GateRig rig(DType::F32);
+  const std::vector<float> mel = make_mel(kGateFrames, rig.dims.mel_bins, 300);
+  const std::function<bool()> never = [] { return false; };
+  const char* const before = "";
+  host::current_poll_site = before;
+  Result<VocoderResult> run = rig.vocoder->run(mel, kGateFrames, false, &never, 0.0);
+  ZT_REQUIRE_OK(run);
+  const char* left = host::current_poll_site;
+  ZT_REQUIRE(left != nullptr && left != before);
+  ZT_CHECK_EQ(std::string(left), "inside the vocoder");
+  HMODULE image = nullptr;
+  const BOOL in_an_image = GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                              reinterpret_cast<LPCWSTR>(left), &image);
+  ZT_CHECK(in_an_image != FALSE);
+}
+#endif

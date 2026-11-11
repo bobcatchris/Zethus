@@ -354,10 +354,33 @@ void Server::accept(Role role, std::unique_ptr<ByteStream> stream) {
   session->stream = std::move(stream);
   Session* raw = session.get();
   sessions_.push_back(std::move(session));
-  raw->thread = std::thread([this, raw] {
-    run_session(*raw);
-    raw->done.store(true);
-  });
+  // The entry is in the list before its thread exists, so a session whose thread cannot be started (std::system_error from the constructor, or the test's seam) must not stay there: it would be counted for
+  // ever, use up one of max_sessions_per_role and hold a client that is never greeted nor cut. The entry is taken back out (the lock taken above is still held, so `raw` is the last element), the client's
+  // stream is cut, and accept returns normally: it runs on the listener's thread, and a session that could not start is that one connection's end, not the listener's.
+  try {
+    if (options_.session_start_seam) options_.session_start_seam();
+    raw->thread = std::thread([this, raw] {
+      // A throw out of a session (the log sink, an allocation, a handler) ends THAT session, not the process: its stream is cut so the client is not left waiting, and `done` is set either way, so
+      // reap_finished_locked takes the session and session_count stops counting it. The line the handler logs is guarded on its own: the sink is the likeliest thrower.
+      try {
+        run_session(*raw);
+      } catch (...) {
+        raw->stream->cancel();
+        try {
+          log(strf("session %llu ended by an exception; its connection is closed", static_cast<unsigned long long>(raw->id)));
+        } catch (...) {
+        }
+      }
+      raw->done.store(true);
+    });
+  } catch (...) {
+    raw->stream->cancel();
+    sessions_.pop_back();
+    try {
+      log(strf("%s connection refused: its session could not be started", role_name));
+    } catch (...) {
+    }
+  }
 }
 
 void Server::run_session(Session& session) {
@@ -516,18 +539,26 @@ void Server::run_events(Session& session) {
   if (!send_hello_ok(channel)) return;
 
   writer = std::thread([&channel, &queue, &session] {
-    Event event;
-    while (queue->pop(&event)) {
-      const std::vector<std::uint8_t> payload = encode_event(event);
-      FrameHeader header;
-      header.job_id = event.job_id;
-      const Status sent = channel.send(MessageKind::Event, payload, header);
-      queue->done();
-      if (!sent.ok()) {
-        session.stream->cancel();  // wakes the reader below
-        queue->close();
-        return;
+    // A throw on this thread (encode_event allocates, and a stream's write can throw) ends THIS session's events, not the process. The handler does what the failed-send branch below does, after saying
+    // that the event pop() handed out is done (it will never be written): the stream is cut, so the reader loop below wakes and the client sees the end, and the queue is closed.
+    try {
+      Event event;
+      while (queue->pop(&event)) {
+        const std::vector<std::uint8_t> payload = encode_event(event);
+        FrameHeader header;
+        header.job_id = event.job_id;
+        const Status sent = channel.send(MessageKind::Event, payload, header);
+        queue->done();
+        if (!sent.ok()) {
+          session.stream->cancel();  // wakes the reader below
+          queue->close();
+          return;
+        }
       }
+    } catch (...) {
+      queue->done();
+      session.stream->cancel();
+      queue->close();
     }
   });
 

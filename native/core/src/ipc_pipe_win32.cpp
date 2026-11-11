@@ -323,9 +323,21 @@ class WinListener final : public PipeListener {
       if (!GetNamedPipeClientProcessId(instance, &client_pid)) client_pid = 0;
       // The next instance first, so the name is never without a free one while the session is set up.
       HANDLE next = make_instance(false);
-      auto stream = std::make_unique<WinPipeStream>(instance, static_cast<std::uint64_t>(client_pid));
+      std::unique_ptr<WinPipeStream> stream;
+      try {
+        stream = std::make_unique<WinPipeStream>(instance, static_cast<std::uint64_t>(client_pid));
+      } catch (...) {
+        // No memory for the stream object: this connection is dropped (closing the connected instance is how its client sees the end) and the next instance, already made, serves the name.
+        CloseHandle(instance);
+        instance = next;
+        continue;
+      }
       instance = next;
-      on_accept_(std::move(stream));
+      try {
+        on_accept_(std::move(stream));
+      } catch (...) {
+        // The accept function failed: that one connection ends (a stream it did not take is destroyed on the way out, which closes the instance) and the loop goes on with the next instance.
+      }
     }
     if (instance != INVALID_HANDLE_VALUE) CloseHandle(instance);
     CloseHandle(connect_event);

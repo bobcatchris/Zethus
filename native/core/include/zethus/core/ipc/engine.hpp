@@ -119,6 +119,12 @@ struct EngineConfig {
   // step that cannot be stopped half way (a kernel sequence on a device), which is how every real job ends a cancel, and it exists so a
   // test can see what the server does with a job that ends well after the cancel was raised.
   std::chrono::milliseconds cancel_delay{0};
+  // Z-808, the late-ack window: called by cancel() on the CALLER's thread once the job is found, with no lock held, and before request_cancel takes the job's lock. A seam for tests, which hold the
+  // caller here while the job runs to its end, to show that a cancel that finds its job finished raises no flag and is answered active:false. Empty in production: nothing is called.
+  std::function<void()> cancel_lookup_seam;
+  // Z-810: called by submit() on the CALLER's thread, with no lock held, after the slot is taken for the job and just before the std::thread that runs it is constructed. A seam for tests, which throw from it
+  // to stand for a thread that cannot be started (std::system_error from the constructor), to show that the slot is given back and the job is refused by name. Empty in production: nothing is called.
+  std::function<void()> job_thread_seam;
   // MiniMax H3 (h3_fl2va). The sparse attention behind "veda" (and "auto"), when this build has one; empty means the dense routes
   // (flash, sdpa) only, and a job that asks for "veda" is refused by name instead of answered with flash.
   h3::SparseAttentionFactory h3_sparse_attention;

@@ -57,6 +57,10 @@ struct ServerOptions {
   std::chrono::milliseconds drain_timeout{1500};
   // One line per notable thing (sessions opening and closing, refusals). May be called from any thread.
   std::function<void(std::string_view)> log;
+  // A seam for tests; empty in production, where nothing is called. Server::accept calls it once for every session that passes the per-role limit: the session is
+  // already in the list and the list's lock is held, and the std::thread that runs it is about to be constructed. A test throws from it to make that start fail where
+  // the constructor would (std::system_error). It must not call back into the server: session_count takes the same lock.
+  std::function<void()> session_start_seam;
 };
 
 struct ServerCounters {
