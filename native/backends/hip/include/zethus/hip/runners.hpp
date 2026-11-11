@@ -54,4 +54,9 @@ std::span<const DeviceImage> attn_device_images() noexcept;
 // code object because they are their own module of the Veda work.
 std::span<const DeviceImage> veda_device_images() noexcept;
 
+// The W4A8 decode kernel (zethus_w4a8_kernels.hip): its own code object per architecture, like the attention and Veda
+// ones, because the decode is integer rounding and shares no flag or measurement with them. Reached through the
+// dispatch table (zethus/hip/dispatch.hpp) rather than looked up by a name built at the call site.
+std::span<const DeviceImage> w4a8_device_images() noexcept;
+
 }  // namespace zethus::hip

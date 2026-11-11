@@ -22,15 +22,19 @@ inline constexpr std::uint32_t kCodebookSize = 16; // entries of the codebook (f
 // is a multiple of kGroup and the layers are 64-wide at least). The runner picks 256 and falls back to 128, 64 or 16.
 inline constexpr std::uint32_t kDecodeThreads = 256;
 
+// The grid of one decode, in the shape zethus/hip/hip_context.hpp's three-dimensional launch takes (blocks_z and
+// shared_bytes are named so the runner passes them rather than defaulting them at the call site).
 struct LaunchPlan {
   std::uint32_t blocks_x{0};  // one per output row
   std::uint32_t blocks_y{1};
+  std::uint32_t blocks_z{1};
   std::uint32_t threads{kDecodeThreads};
+  std::uint32_t shared_bytes{0};
 };
 
 // One block per output row; a thread covers one column and strides by the block size.
 constexpr LaunchPlan decode_plan(std::uint32_t out_features) noexcept {
-  return LaunchPlan{out_features, 1u, kDecodeThreads};
+  return LaunchPlan{out_features, 1u, 1u, kDecodeThreads, 0u};
 }
 
 // The kernel's name, written the way the runner looks it up (module-loaded code, so the symbol is the extern "C" one).

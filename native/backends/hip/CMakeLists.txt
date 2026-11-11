@@ -164,6 +164,42 @@ add_custom_command(
     VERBATIM)
 set_property(GLOBAL PROPERTY ZETHUS_HIP_VEDA_IMAGES "${_zethus_veda_images_arg}")
 
+# ---- the W4A8 decode kernel (Z-823) -----------------------------------------------------------------------------
+# zethus_w4a8_kernels.hip compiled into its own code object per architecture. The decode is integer rounding (the
+# ties-to-even is done in integer arithmetic so no float flag can move it), it shares nothing with the ops, attention
+# or Veda kernels, and keeping it apart keeps its object and its measurements readable. Reached through the dispatch
+# table (zethus/hip/dispatch.hpp) by the symbol name in zethus_w4a8_args.h.
+set(_zethus_w4a8_source "${_zethus_kernels_src}/zethus_w4a8_kernels.hip")
+set(_zethus_w4a8_images "")
+set(_zethus_w4a8_image_files "")
+foreach(_zethus_arch IN LISTS ZETHUS_HIP_OFFLOAD_ARCH)
+  set(_zethus_w4a8_image "${CMAKE_CURRENT_BINARY_DIR}/zethus_w4a8_${_zethus_arch}.co")
+  add_custom_command(
+      OUTPUT "${_zethus_w4a8_image}"
+      COMMAND "${ZETHUS_HIP_CLANG}" -x hip "--offload-arch=${_zethus_arch}" --offload-device-only --no-gpu-bundle-output
+              -O3 -std=c++17 -ffp-contract=off "--rocm-path=${_zethus_hip_sdk}" -Wall -Wextra -Werror
+              -Wno-unused-parameter -Wno-unused-variable
+              -I${_zethus_kernels_src}
+              "${_zethus_w4a8_source}" -o "${_zethus_w4a8_image}"
+      DEPENDS "${_zethus_w4a8_source}" "${_zethus_kernels_src}/zethus_w4a8_args.h"
+      COMMENT "Compiling the HIP W4A8 decode kernel for ${_zethus_arch}"
+      VERBATIM)
+  list(APPEND _zethus_w4a8_images "${_zethus_arch}=${_zethus_w4a8_image}")
+  list(APPEND _zethus_w4a8_image_files "${_zethus_w4a8_image}")
+endforeach()
+list(JOIN _zethus_w4a8_images "|" _zethus_w4a8_images_arg)
+
+set(_zethus_w4a8_images_cpp "${CMAKE_CURRENT_BINARY_DIR}/zethus_w4a8_images.cpp")
+add_custom_command(
+    OUTPUT "${_zethus_w4a8_images_cpp}"
+    COMMAND "${CMAKE_COMMAND}" "-DIMAGES=${_zethus_w4a8_images_arg}" "-DOUTPUT=${_zethus_w4a8_images_cpp}"
+            "-DFUNCTION=w4a8_device_images" "-DSOURCE=zethus_w4a8_kernels.hip"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_device_images.cmake"
+    DEPENDS ${_zethus_w4a8_image_files} "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_device_images.cmake"
+    COMMENT "Embedding the HIP W4A8 decode kernel in the plugin"
+    VERBATIM)
+set_property(GLOBAL PROPERTY ZETHUS_HIP_W4A8_IMAGES "${_zethus_w4a8_images_arg}")
+
 # ---- the plugin ------------------------------------------------------------------------------------------------
 # The implementation is an object library so that the attention test can link the very same objects the DLL is made
 # of: the plugin exports one symbol (zethus_backend_get_api) and nothing else, by design, so a test that needs the
@@ -178,9 +214,11 @@ add_library(zethus_hip_impl OBJECT
     "${_zethus_kernels_src}/zethus_ops_hip.cpp"
     "${_zethus_kernels_src}/zethus_attn_hip.cpp"
     "${_zethus_kernels_src}/zethus_veda_hip.cpp"
+    "${_zethus_kernels_src}/zethus_w4a8_hip.cpp"
     "${_zethus_ops_images_cpp}"
     "${_zethus_attn_images_cpp}"
-    "${_zethus_veda_images_cpp}")
+    "${_zethus_veda_images_cpp}"
+    "${_zethus_w4a8_images_cpp}")
 target_include_directories(zethus_hip_impl PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 # The runner translates between the ABI's descriptor and the kernels' arguments; both headers are in-tree.
 target_include_directories(zethus_hip_impl PRIVATE "${_zethus_kernels_src}")
