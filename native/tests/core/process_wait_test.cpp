@@ -52,8 +52,10 @@ ZT_TEST(process_wait, an_exit_after_a_few_slices_is_still_an_exit_with_its_code)
 }
 
 ZT_TEST(process_wait, a_wedged_child_stops_on_the_cancel_between_slices) {
-  // The child never ends; the cancel says yes on its second ask. A wait that does not ask the cancel cannot return Cancelled, which is the
-  // mutant this case exists for (the unbounded wait of Z-350).
+  // The child never ends; the cancel says yes on its second ask, inside a wait bounded at 300 ms. A wait that does not ask the cancel
+  // cannot return Cancelled, which is the mutant this case exists for (the unbounded wait of Z-350). The bound is what makes that mutant a
+  // red case instead of a hang, and the latency below is what makes one sleep of the whole bound red too: a cancel read only after the
+  // bound has been slept through takes the bound, not a slice.
   int asks = 0;
   bool cancelled = false;
   int polls = 0;
@@ -66,11 +68,12 @@ ZT_TEST(process_wait, a_wedged_child_stops_on_the_cancel_between_slices) {
         ++polls;
         return std::nullopt;  // wedged
       },
-      &cancel, fast_policy());
+      &cancel, fast_policy(1, 300));
   ZT_CHECK(result.end == ProcessWaitEnd::Cancelled);
   ZT_CHECK(result.slices >= 1);   // it slept at least one slice before the cancel was seen
   ZT_CHECK(polls >= 2);
   ZT_CHECK(result.waited_ms >= 0.0);
+  ZT_CHECK(result.waited_ms < 150.0);  // two 1 ms slices: a cancel read between slices costs a slice, not the whole 300 ms bound
 }
 
 ZT_TEST(process_wait, a_wedged_child_without_a_cancel_ends_at_the_limit) {
