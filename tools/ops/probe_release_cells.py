@@ -103,6 +103,18 @@ UNCLAIMED_ROUTES: list[tuple[str, str, str]] = [
     ),
 ]
 
+# Pre-registrations: a route entry and a claim file BELOW the table's minimum qualification, for a (cell, family) the release does not claim.
+# The router skips an entry below the minimum (routing.py, `_rank(entry) < _rank(minimum)`), so such an entry routes nothing and promotes nothing;
+# the row here is what keeps it from arriving as a quiet JSON edit. A row is held to: a route entry for that pair below the minimum, a claim file
+# naming that pair at build_verified (the state a core claims where no file says more, so the file changes nothing a core advertises), and a pair
+# no row of CLAIMED_ROUTES also claims. Promotion = delete the row, write the claim row with the receipts that earn it,
+# and raise the entry and the file together; the probe's other rules then hold the promotion like any other. Withdrawal = delete the row, the entry
+# and the file.
+REGISTERED_BELOW_FLOOR: dict[tuple[str, str], str] = {
+    ("windows+gfx1100", "h3_fasth3_omni_w4a8"): "the W4A8 sibling of the Windows FastH3 default on the RX 7900 XTX: registered at build_verified, nothing judged, "
+                                                 "nothing run on this card, no clip qualified, the int8 family stays the Windows default (the gfx1201 and sm120 W4A8 claims are other platforms' evidence)",
+}
+
 # A reason shorter than this is treated as no reason: "n/a" and "-" are how a list stops saying anything.
 MIN_REASON = 24
 
@@ -120,7 +132,28 @@ def load_qualifications(directory: Path = QUALIFICATION) -> list[tuple[str, dict
     return out
 
 
-def check(routes_doc: dict, qualifications: list[tuple[str, dict]]) -> list[str]:
+def manifest_text_encoder(family: str, directory: Path | None = None) -> str | None:
+    """The text encoder file the family's manifest (native/manifests/<family>.json) names, or None when the manifest or the component is not there."""
+    path = (directory or ROOT / "native" / "manifests") / f"{family}.json"
+    if not path.is_file():
+        return None
+
+    def find(node):
+        if isinstance(node, dict):
+            if node.get("id") == "text_encoder" and isinstance(node.get("path"), str):
+                return node["path"]
+            node = list(node.values())
+        if isinstance(node, list):
+            for item in node:
+                hit = find(item)
+                if hit:
+                    return hit
+        return None
+
+    return find(json.loads(path.read_text(encoding="utf-8")))
+
+
+def check(routes_doc: dict, qualifications: list[tuple[str, dict]], text_files: dict[str, str] | None = None) -> list[str]:
     """Every problem with the claim, as sentences. Pure: the self-test feeds it mutated inputs."""
     problems: list[str] = []
 
@@ -131,6 +164,8 @@ def check(routes_doc: dict, qualifications: list[tuple[str, dict]]) -> list[str]
     for route in production:
         family = route.get("family", "<no family>")
         cell = route.get("capability_cell")
+        if (cell, family) in REGISTERED_BELOW_FLOOR:
+            continue
         if cell is None:
             problems.append(f"route {family} names no capability_cell (the claim cannot be checked)")
         elif cell != CLAIMED_CELL:
@@ -142,13 +177,16 @@ def check(routes_doc: dict, qualifications: list[tuple[str, dict]]) -> list[str]
     # 2. No qualification file may name another cell.
     for name, doc in qualifications:
         cell = doc.get("cell")
+        family = doc.get("family")
+        if (cell, family) in REGISTERED_BELOW_FLOOR:
+            continue
         if cell is None:
             problems.append(f"qualification {name} names no cell")
         elif cell != CLAIMED_CELL:
             problems.append(
                 f"qualification {name} qualifies {cell!r}, outside the claimed {CLAIMED_CELL!r}"
             )
-        if doc.get("family") is None:
+        if family is None:
             problems.append(f"qualification {name} names no family")
 
     # 3. The diagnostic exemption is by id and by section - never by a '*' wildcard.
@@ -166,13 +204,44 @@ def check(routes_doc: dict, qualifications: list[tuple[str, dict]]) -> list[str]
             problems.append(f"route {route.get('family')!r} claims every cell ('*') - no release claims all cells")
 
     # 4. The route table's families are exactly the claimed ones: a new family forces a row.
+    registered_families = {fam for (c, fam) in REGISTERED_BELOW_FLOOR if c == CLAIMED_CELL}
     families = {route.get("family") for route in production}
+    expected_families = set(CLAIMED_ROUTES) | registered_families
     missing = sorted(set(CLAIMED_ROUTES) - families)
-    extra = sorted(families - set(CLAIMED_ROUTES))
+    extra = sorted(families - expected_families)
     if missing:
         problems.append(f"claimed families with no route entry: {missing}")
     if extra:
         problems.append(f"route entries the release does not claim: {extra} (write the row, then the claim)")
+
+    # 4b. Pre-registrations below the floor: the entry is below the minimum (so it routes nothing),
+    # the claim file is build_verified, and the pair is not also in the claimed lists.
+    for (cell, family), what in REGISTERED_BELOW_FLOOR.items():
+        if cell == CLAIMED_CELL and family in CLAIMED_ROUTES:
+            problems.append(f"pair ({cell}, {family}) is both claimed and registered below floor")
+        entries = [r for r in production if r.get("family") == family and r.get("capability_cell") == cell]
+        if not entries:
+            problems.append(f"{family} on {cell} is registered below the minimum but has no route entry")
+        for route in entries:
+            qual = route.get("qualification")
+            if qual is None or qual not in LADDER:
+                problems.append(f"route {family} on {cell} has unknown qualification {qual!r}")
+            elif LADDER.index(qual) >= LADDER.index("operator_verified"):
+                problems.append(f"route {family} on {cell} is registered below the minimum but has qualification {qual!r} (must be below operator_verified)")
+        files = [doc for _, doc in qualifications if doc.get("family") == family and doc.get("cell") == cell]
+        if not files:
+            problems.append(f"{family} on {cell} is registered below the minimum but has no claim file naming that cell")
+        for doc in files:
+            if doc.get("state") != "build_verified":
+                problems.append(f"{family} is registered below the minimum on {cell} but its claim file reads {doc.get('state')!r}, not build_verified")
+        text_file = (text_files or {}).get(family) if text_files is not None else manifest_text_encoder(family)
+        if text_file:
+            for route in entries:
+                if text_file not in str(route.get("reason", "")):
+                    problems.append(f"the route entry of {family} on {cell} does not name its text encoder file {text_file!r} (the file its manifest names)")
+            for doc in files:
+                if text_file not in str(doc.get("note", "")):
+                    problems.append(f"the claim file of {family} on {cell} does not name its text encoder file {text_file!r} (the file its manifest names)")
 
     # 5. The unclaimed lists say something: a status and a reason of real length, and no overlap with the claim.
     for cell, status, reason in UNCLAIMED_CELLS:
@@ -197,11 +266,8 @@ def check(routes_doc: dict, qualifications: list[tuple[str, dict]]) -> list[str]
     if not any("Z-254" in reason for _, _, reason in UNCLAIMED_ROUTES):
         problems.append("the unclaimed routes do not name Z-254 (h3_fl2va x Veda sparse, not claimed)")
 
-    # 7. A route may not claim a state its own evidence file does not carry. The cell is the
-    #    claim; the state is read off the file. A route ahead of its file is a promotion with
-    #    no receipt behind it, which is the same failure as a promotion on an unclaimed cell -
-    #    silence doing the work of evidence - one step further in.
-    evidence = {doc.get("family"): doc.get("state") for _, doc in qualifications}
+    # 7. A route may not claim a state its own evidence file does not carry.
+    evidence = {doc.get("family"): doc.get("state") for _, doc in qualifications if doc.get("cell") == CLAIMED_CELL}
     for route in production:
         family = route.get("family")
         state = route.get("qualification")
@@ -210,7 +276,7 @@ def check(routes_doc: dict, qualifications: list[tuple[str, dict]]) -> list[str]
             continue
         file_state = evidence.get(family)
         if file_state is None:
-            continue  # a family with no qualification file is reported by the route-table checks
+            continue
         if file_state not in LADDER:
             problems.append(f"qualification for {family} reads {file_state!r}, which is not on the ladder")
             continue
@@ -229,6 +295,10 @@ def report(routes_doc: dict, qualifications: list[tuple[str, dict]]) -> None:
     for family, what in CLAIMED_ROUTES.items():
         print(f"  {family:22s} {what}")
     print(f"qualification files: {', '.join(name for name, _ in qualifications) or '(none)'}")
+
+    print("\n== registered below the minimum (routes nothing, claims nothing) ==")
+    for (cell, family), what in REGISTERED_BELOW_FLOOR.items():
+        print(f"  {family:22s} {cell}: {what}")
 
     print("\n== not claimed: capability cells ==")
     for cell, status, reason in UNCLAIMED_CELLS:
@@ -288,6 +358,55 @@ def self_test() -> int:
         if route.get("family") == "ltx25_uncensored":
             route["qualification"] = "production_enabled"
     expect("a route claiming above its evidence file goes red", check(over, quals), "above its own evidence")
+
+    # The pre-registrations: the pair of a row stays whole and below the claim, and a promotion cannot hide inside the row.
+    pre_cell, pre_family = next(iter(REGISTERED_BELOW_FLOOR))
+
+    def is_pre(route: dict) -> bool:
+        return route.get("family") == pre_family and route.get("capability_cell") == pre_cell
+
+    no_pre_route = json.loads(json.dumps(base))
+    no_pre_route["routes"] = [r for r in no_pre_route["routes"] if not is_pre(r)]
+    expect("a registered pair with no route entry goes red", check(no_pre_route, quals), "registered below the minimum")
+
+    no_pre_file = [(n, d) for n, d in quals if not (d.get("family") == pre_family and d.get("cell") == pre_cell)]
+    expect("a registered pair with no claim file goes red", check(base, no_pre_file), "no claim file naming that cell")
+
+    promoted_pre = json.loads(json.dumps(base))
+    for route in promoted_pre["routes"]:
+        if is_pre(route):
+            route["qualification"] = "e2e_verified"
+    expect("a registered entry raised without a claim row goes red", check(promoted_pre, quals), "must be below operator_verified")
+
+    raised_file = [(n, {**d, "state": "e2e_verified"}) if (d.get("family") == pre_family and d.get("cell") == pre_cell) else (n, d) for n, d in quals]
+    expect("a registered claim file above build_verified goes red", check(base, raised_file), "not build_verified")
+
+    unregistered = json.loads(json.dumps(base))
+    unregistered["routes"].append({"family": "wan22", "capability_cell": CLAIMED_CELL, "qualification": "build_verified"})
+    expect("a below-minimum entry no row names goes red", check(unregistered, quals), "does not claim")
+
+    manifest_text = manifest_text_encoder(pre_family)
+    print(f"{'PASS' if manifest_text else 'FAIL'}  the manifest of {pre_family} names a text encoder file ({manifest_text})")
+    if not manifest_text:
+        failures += 1
+    else:
+        no_text_in_reason = json.loads(json.dumps(base))
+        for route in no_text_in_reason["routes"]:
+            if is_pre(route):
+                route["reason"] = route["reason"].replace(manifest_text, "some encoder file")
+        expect("a registered entry whose reason does not name the manifest's text encoder goes red", check(no_text_in_reason, quals), "route entry of")
+        no_text_in_note = [(n, {**d, "note": d["note"].replace(manifest_text, "some encoder file")}) if (d.get("family") == pre_family and d.get("cell") == pre_cell)
+                           else (n, d) for n, d in quals]
+        expect("a registered claim whose note does not name the manifest's text encoder goes red", check(base, no_text_in_note), "claim file of")
+        expect("a manifest that names another text encoder than the entry and the claim goes red",
+               check(base, quals, text_files={pre_family: "Other-Encoder/other_text_encoder.safetensors"}), "does not name its text encoder file")
+        expect("a family whose manifest names no text encoder is not asked for one", [p for p in check(base, quals, text_files={}) if "text encoder" in p] or ["no problem"], "no problem")
+
+    CLAIMED_ROUTES[pre_family] = "a claim row for a registered pair"
+    try:
+        expect("a pair both claimed and registered goes red", check(base, quals), "both claimed and registered")
+    finally:
+        del CLAIMED_ROUTES[pre_family]
 
     return failures
 

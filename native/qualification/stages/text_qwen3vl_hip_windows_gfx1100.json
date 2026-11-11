@@ -1,0 +1,9 @@
+{
+  "schema": "zethus.qualification/1",
+  "family": "text.qwen3vl",
+  "state": "build_verified",
+  "backend": "hip",
+  "cell": "windows+gfx1100",
+  "receipts": [],
+  "note": "Pre-registration of the Qwen3-VL-32B NVFP4 text encoder stage on Windows+gfx1100 (RX 7900 XTX). Reads the weights from Qwen3-VL-32B-Instruct/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors through the junction ckpts/encoders/Qwen3-VL-32B-Instruct. Kept distinct from Linux gfx1201 definitions."
+}

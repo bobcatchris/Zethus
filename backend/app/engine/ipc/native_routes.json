@@ -66,6 +66,19 @@
       "accepts": {"kind": "h3_staged"},
       "qualification": "e2e_verified",
       "reason": "FastH3 Omni 8-step hybrid e2e proof on the frozen workload: first native gateway job judged PASS, h3_cell_check 89 checks / 0 failed, c1+c3 completions with byte-identical output latents, c2 cancel 86.0 ms against the 250 ms bound, judged shared spill 0.0 MB, peak 10,506.2 MB from the core's own counters under the 20,876 MB cap, Phase 3 gate 156/0 and 150/0 (receipt 20261101-111542_z253_h3_cell_check_pass.json; claim native/qualification/h3_fasth3_omni.json). Promotion by msg-119 on the owner's order; production_enabled still needs the soak mix (msg-097) and a vae_decode cancel under 250 ms on this cell's own receipts (msg-096 section 2)"
+    },
+    {
+      "family": "h3_fasth3_omni_w4a8",
+      "capability_cell": "windows+gfx1100",
+      "mode": "hybrid",
+      "hybrid_components": [
+        "text_encoder",
+        "video_vae",
+        "audio_vae"
+      ],
+      "accepts": {"kind": "h3_staged"},
+      "qualification": "build_verified",
+      "reason": "FastH3 Omni 8-step W4A8 (4-bit weights, 8-bit activations, the mixed export) on the RX 7900 XTX (windows+gfx1100) pre-registration, build_verified only: the entry names the cell and the hybrid split the family is built to (the same as the gfx1201 and sm120 entries; the core trims the three components per job from what it advertises) and is BELOW the minimum, so the gateway does not route to it and the Windows default stays the int8 family h3_fasth3_omni above. The text stage, wherever it runs (the worker in this hybrid split, or the core's own stage when it takes the job), reads the one encoder file every H3 family names, Qwen3-VL-32B-Instruct/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors (15,687,142,551 bytes and 2054 tensors, as native/manifests/h3_fasth3_omni_w4a8.json pins it; on this host it is reached through the junction ckpts/encoders/Qwen3-VL-32B-Instruct), not a new file. No job of this family has run on this card: nothing here is judged, no receipt exists, no clip length is qualified (so no max_h3_tokens) and no memory rule is written. It rises only on a gateway session of this cell judged PASS (a Windows counterpart of linux_h3_check, run on the 7900 XTX with the shared-spill guard of AGENTS.md rule 4 at 0.0 MB) and on the receipts that session writes; rollback = choose the int8 family's key, or delete this entry. Claim native/qualification/h3_fasth3_omni_w4a8_hip_windows_gfx1100.json"
     }
   ],
   "diagnostic_routes": [

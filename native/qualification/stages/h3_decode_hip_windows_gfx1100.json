@@ -1,0 +1,9 @@
+{
+  "schema": "zethus.qualification/1",
+  "family": "decode.h3",
+  "state": "build_verified",
+  "backend": "hip",
+  "cell": "windows+gfx1100",
+  "receipts": [],
+  "note": "Pre-registration of the MiniMax H3 video/audio VAE decode stage on Windows+gfx1100 (RX 7900 XTX). Kept distinct from Linux gfx1201 definitions."
+}

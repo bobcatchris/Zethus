@@ -1,0 +1,126 @@
+{
+  "schema": "zethus.native.manifest/1",
+  "family": "h3_fasth3_omni_w4a8",
+  "note": "Measured from the files present when the manifest was generated. It records structure (names, types, shapes, sizes), the key binding the loader applies, and the embedded config; it is not a licence or a provenance statement.",
+  "scheduler": "pdd_shifted_flow_8_steps_euler",
+  "sigmas": {
+    "stage_1": [
+      0.999,
+      0.9872470588235295,
+      0.9720000000000001,
+      0.9514285714285714,
+      0.9221538461538462,
+      0.8771707317073171,
+      0.7992,
+      0.6309473684210526,
+      0
+    ]
+  },
+  "shift": 12,
+  "audio_shift": 3,
+  "fps": 24,
+  "size_snap": 16,
+  "frame_formula": [
+    17,
+    5
+  ],
+  "frame_min": 22,
+  "audio_sample_rate": 32000,
+  "quant": {
+    "transformer": "w4a8",
+    "text_encoder": "nvfp4_awq",
+    "video_vae": "int8_convrot",
+    "audio_vae": "fp32",
+    "latent_upscaler": "bf16"
+  },
+  "min_abi": "1.20",
+  "backend_capabilities": [
+    "gemm",
+    "gemm.int8",
+    "op.row_norm",
+    "op.bias_add",
+    "op.softmax_rows",
+    "op.heads_split",
+    "op.heads_merge",
+    "op.add",
+    "op.gather_tiles",
+    "op.scatter_tiles",
+    "op.trip_pool",
+    "op.veda_sparse_attn",
+    "op.scatter_gated"
+  ],
+  "golden_workloads": [],
+  "attention_modes": [
+    "vsa"
+  ],
+  "cache_modes": [
+    "none"
+  ],
+  "components": [
+    {
+      "id": "transformer",
+      "path": "FastH3-Omni-8-Step-V1-pruned_rank8_w4a8_mixed.safetensors",
+      "rule": "H3_STRIP_WRAPPERS_PDD",
+      "file_size": 14641727808,
+      "tensor_count": 1482,
+      "tensor_table_sha256": "5af979c08e99aacdfc97d438724d833cadc205c3a05a8034d58477733770b0ad",
+      "binding_count": 1486,
+      "binding_table_sha256": "0a04908ef74a616c59fa844ffe5ab5f0847ee117c5853ed324158aa3d389c67d",
+      "skipped": 0,
+      "passthrough": false,
+      "config_sha256": ""
+    },
+    {
+      "id": "text_encoder",
+      "path": "Qwen3-VL-32B-Instruct/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+      "rule": "H3_STRIP_TEXT_ENCODER_WRAPPER",
+      "file_size": 15687142551,
+      "tensor_count": 2054,
+      "tensor_table_sha256": "e018a857ec8d622996be43e51b79e6f4142200cdf9b83323e9f16edc4bb326ea",
+      "binding_count": 2054,
+      "binding_table_sha256": "00f9f1ab9ca2d48886dde609641e1b31c2aa7179ba8cba0bde0fed130283ed95",
+      "skipped": 0,
+      "passthrough": false,
+      "config_sha256": ""
+    },
+    {
+      "id": "video_vae",
+      "path": "minimax_h3/minimax_h3_video_vae_int8_convrot.safetensors",
+      "rule": "H3_VIDEO_VAE_PREPROCESS",
+      "file_size": 2811065256,
+      "tensor_count": 850,
+      "tensor_table_sha256": "0945e45988f710c115afe5e1469659a203d2b26f0d36fecf0dee361429359346",
+      "binding_count": 848,
+      "binding_table_sha256": "385e728d388b9417b287e2f9492196cfb879262ffe0fb6d573d1263189a02db8",
+      "skipped": 2,
+      "passthrough": false,
+      "config_sha256": "603160dfd5464b11f13ffb3f25b2af9fd6b6a97732d2d8fad90cfbd877e7ebf4"
+    },
+    {
+      "id": "audio_vae",
+      "path": "MiniMax-H3-audio_vae_fp32.safetensors",
+      "rule": "H3_AUDIO_VAE_PREPROCESS",
+      "file_size": 605429308,
+      "tensor_count": 1087,
+      "tensor_table_sha256": "406e4307fb8baa4a526d4991516a2d3235a811cb5d3af84e21acdefc71b7989e",
+      "binding_count": 1087,
+      "binding_table_sha256": "addd1f9fbf45833c76cb20055901ebb7d2f99becefb1c69d366a047ea61c7403",
+      "skipped": 0,
+      "passthrough": false,
+      "config_sha256": ""
+    },
+    {
+      "id": "latent_upscaler",
+      "path": "minimax_h3/minimax_h3_latent_upscaler_3d_bf16.safetensors",
+      "rule": "IDENTITY",
+      "file_size": 690592992,
+      "tensor_count": 322,
+      "tensor_table_sha256": "c48b212360bd7bc796ae640a2f39a366395fe5f12e314b18aa401b895719b30a",
+      "binding_count": 322,
+      "binding_table_sha256": "ae68b1510e00921121b701d2d1d3c2cfd53f9edd5a719cd28366bbc8d4475827",
+      "skipped": 0,
+      "passthrough": false,
+      "config_sha256": ""
+    }
+  ]
+}
