@@ -666,13 +666,29 @@ def _geometry_of(job: dict, result: dict, spec: dict) -> dict:
 
 
 def _flush_device_after_poststage() -> None:
-    """Z-444: ``gc.collect()`` THEN ``torch.cuda.empty_cache()``, after the post-stage dropped its own references to the VAEs and the decoded
-    tensors (collecting first is what lets the cache return blocks whose owners were only reachable through a cycle)."""
+    """Z-444 / Z-819 (Ruling 921): post-stage teardown. gc.collect() -> empty_cache() -> close_all() -> EmptyWorkingSet.
+    Enforces strict per-stage host RAM unloading: VAE mmap views and working-set pages are freed immediately."""
+    import gc
     import torch
 
     gc.collect()
     if torch.cuda.is_available():
+        torch.cuda.synchronize()
         torch.cuda.empty_cache()
+
+    try:
+        from engine.mmgp import safetensors2
+        if hasattr(safetensors2, "close_all"):
+            safetensors2.close_all()
+    except Exception:
+        pass
+
+    try:
+        import ctypes
+        h_proc = ctypes.windll.kernel32.GetCurrentProcess()
+        ctypes.windll.psapi.EmptyWorkingSet(h_proc)
+    except Exception:
+        pass
 
 
 def h3_poststage(job: dict, result: dict, *, emit=None, load_vaes=None, finalize=None,

@@ -168,24 +168,37 @@ def test_section_d(nc_module=None, quiet=False) -> bool:
     return True
 
 
+def test_section_e(stage_sim=None, quiet=False) -> bool:
+    """(e) Strict per-stage host-RAM unloading and accounting: peak dip <= 8.0 GB bar."""
+    import importlib.util
+    probe_path = ROOT / "tools" / "ops" / "probe_z819_per_stage_unload.py"
+    spec = importlib.util.spec_from_file_location("probe_z819_per_stage_unload", probe_path)
+    if spec is None or spec.loader is None:
+        return False
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.test_per_stage_accounting(stage_sim=stage_sim, quiet=quiet)
+
+
 def run_probe(quiet=False) -> bool:
-    """Run normal probe across sections a, b, c, d."""
+    """Run normal probe across sections a, b, c, d, e."""
     ok_a = test_section_a(quiet=quiet)
     ok_b = test_section_b(quiet=quiet)
     ok_c = test_section_c(quiet=quiet)
     ok_d = test_section_d(quiet=quiet)
-    return ok_a and ok_b and ok_c and ok_d
+    ok_e = test_section_e(quiet=quiet)
+    return ok_a and ok_b and ok_c and ok_d and ok_e
 
 
 def self_test() -> int:
-    """Run self-test with normal pass and 4 required mutants turning RED."""
+    """Run self-test with normal pass and 5 required mutants turning RED."""
     print("=== probe_z819_ram_unstack: self-test starting ===")
     normal_ok = run_probe(quiet=False)
     if not normal_ok:
         print("SELF-TEST FAILED: normal probe did not pass cleanly")
         return 1
 
-    print("\n--- Running 4 Mutants: each must turn RED ---")
+    print("\n--- Running 5 Mutants: each must turn RED ---")
     failures: list[str] = []
 
     # Mutant 1: _hybrid_flush_policy returns 'demote' for same family
@@ -242,11 +255,18 @@ def self_test() -> int:
     if not red_d:
         failures.append("Mutant 4 not caught")
 
+    # Mutant 5: host-RAM dip exceeds 8.0 GB bar (14.5 GB)
+    mutant_sim_5 = [{"stage": "text_encoder", "alloc_gb": 14.5, "unmapped_before_next": True}]
+    red_e = not test_section_e(stage_sim=mutant_sim_5, quiet=True)
+    print(f"  {'PASS' if red_e else 'FAIL'} [MUTANT 5] host-RAM dip > 8.0 GB caught RED: {red_e}")
+    if not red_e:
+        failures.append("Mutant 5 not caught")
+
     if failures:
         print(f"\nSELF-TEST FAILED: {failures}")
         return 1
 
-    print("\nself-test: all caught, 4/4 mutants RED, normal probe GREEN")
+    print("\nself-test: all caught, 5/5 mutants RED, normal probe GREEN")
     return 0
 
 

@@ -50,19 +50,15 @@ SKIP_DIRS = {".git", "Temp", "node_modules", "outputs", "graphify-out", "graph-v
 
 
 def _files(roots, suffix: str):
+    import os
     for root in roots:
         if not root.is_dir():
             continue
-        for path in root.rglob(f"*{suffix}"):
-            try:
-                rel_parts = path.relative_to(ROOT).parts[:-1]
-            except ValueError:
-                rel_parts = path.parts[:-1]
-            # the skip test is on the path INSIDE the tree: a worktree lives under Temp, so the
-            # absolute path would carry "Temp" for every file and skip the whole scan
-            if any(part in SKIP_DIRS for part in rel_parts):
-                continue
-            yield path
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+            for fname in filenames:
+                if fname.endswith(suffix):
+                    yield Path(dirpath) / fname
 
 
 def scan(paths) -> list[tuple[str, int, str]]:

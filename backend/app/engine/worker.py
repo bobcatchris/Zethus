@@ -1389,6 +1389,18 @@ class EngineWorker:
                 torch.cuda.empty_cache()                        # scratchpad back to the driver, now
         except Exception:
             pass
+        try:
+            from engine.mmgp import safetensors2
+            if hasattr(safetensors2, "close_all"):
+                safetensors2.close_all()
+        except Exception:
+            pass
+        try:
+            import ctypes
+            h_proc = ctypes.windll.kernel32.GetCurrentProcess()
+            ctypes.windll.psapi.EmptyWorkingSet(h_proc)
+        except Exception:
+            pass
         self.lock.release()
         self.emit({"event": "job_released", "job_id": job_id, "lock_released": True})
 

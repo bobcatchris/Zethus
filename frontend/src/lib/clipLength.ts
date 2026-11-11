@@ -110,7 +110,7 @@ export const H3_FPS = 24;
  * would offer a lattice the run would round. `h3_fasth3_omni` joined with the Lead's 2026-10-29 19:30
  * dual-model directive (the 8-step VSA student): same grid, same 24 fps, no Veda predictor.
  */
-export const H3_FAMILIES: readonly string[] = ["h3_eros", "h3_fl2va", "h3_fasth3_omni"];
+export const H3_FAMILIES: readonly string[] = ["h3_eros", "h3_fl2va", "h3_fasth3_omni", "h3_fasth3_omni_w4a8"];
 
 /** True when `family` is one of the H3 families. */
 export function isH3Family(family: string | null | undefined): boolean {

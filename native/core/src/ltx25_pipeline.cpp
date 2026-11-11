@@ -1137,7 +1137,10 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
   }();
   if (owned_) {
     if (map_release == "transformer" || map_release == "all") owned_->release_transformer_source();
-    if (map_release == "connectors" || map_release == "all") owned_->release_connector_maps();
+    owned_->release_connector_maps();
+#if defined(_WIN32)
+    ::SetProcessWorkingSetSize(::GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
+#endif
   }
   {
     const std::filesystem::path file = job.work_dir / "latent_stage2.safetensors";

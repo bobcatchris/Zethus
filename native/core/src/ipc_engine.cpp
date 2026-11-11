@@ -22,6 +22,10 @@
 #include "zethus/runtime/paths.hpp"
 #include "zethus/runtime/strutil.hpp"
 
+#if defined(_WIN32)
+#include <windows.h>
+#endif
+
 namespace zethus::ipc {
 
 namespace {
@@ -889,6 +893,9 @@ void JobEngine::run(const std::shared_ptr<Job>& job) {
     active_.reset();
     slot_freed = true;
     idle_cv_.notify_all();
+#if defined(_WIN32)
+    ::SetProcessWorkingSetSize(::GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
+#endif
   };
   const auto finish = [&](Event terminal) {
     {

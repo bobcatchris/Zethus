@@ -24,6 +24,10 @@
 #include "zethus/runtime/sha256.hpp"
 #include "zethus/runtime/strutil.hpp"
 
+#if defined(_WIN32)
+#include <windows.h>
+#endif
+
 // Float32 arithmetic written in the order the engine's tensor operations do it, one rounding per operation. None of it may be contracted
 // into fused multiply-adds (x86-64's baseline has none, and the default MSVC, GCC and Clang builds emit none); the sampler golden
 // (native/tests/data/h3_sampler_golden.json) holds the results to a few ulps, which is torch's own spread between its scalar and
@@ -991,6 +995,9 @@ Result<PipelineResult> H3PipelineRunner::run(const PipelineJob& job, const Pipel
   if (owned_) {
     owned_.reset();
     weights_ = nullptr;  // re-opened from transformer_path_ at the next run
+#if defined(_WIN32)
+    ::SetProcessWorkingSetSize(::GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
+#endif
   }
 
   // ---- export: the two latents, where the gateway's post-stage reads them
