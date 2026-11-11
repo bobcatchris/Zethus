@@ -119,6 +119,7 @@ ltx = {"engine_family": "ltx25_distilled"}
 qwen = {"engine_family": "qwen21_turbo"}
 frames = ["data:image/jpeg;base64,AAAA"] * 3
 frames5 = ["data:image/jpeg;base64,AAAA"] * 5      # a V clip on H3 must be 5 + 17n pictures (Argon msg-602; 631afb4a)
+frames6 = ["data:image/jpeg;base64,AAAA"] * 6      # Z-375: >= 5 but NOT 5 + 17n - the count rule must refuse it too
 
 gateway.check_conditioning(req(), wan)
 gateway.check_conditioning(req(image_end_b64="data:image/png;base64,AA"), wan)
@@ -154,6 +155,8 @@ for entry, what, label in ((qwen, {"image_end_b64": "data:image/png;base64,AA"},
                             "65 control frames"),
                            (h3, {"guide_frames": frames, "guide_mode": "V"},
                             "a 3-picture control clip on H3 (the count is 5 + 17n)"),
+                           (h3, {"guide_frames": frames6, "guide_mode": "V"},
+                            "a 6-picture control clip on H3 (not 5 + 17n)"),
                            (wan, {"guide_mode": "V"}, "a guide mode with no clip"),
                            (ltx, {"guide_frames": frames, "guide_mode": "VG"}, "masked denoising on LTX")):
     try:
@@ -161,6 +164,16 @@ for entry, what, label in ((qwen, {"image_end_b64": "data:image/png;base64,AA"},
         check(False, f"{label} is refused")
     except gateway.HTTPException as exc:
         check(exc.status_code == 422, f"{label} is refused with 422", str(exc.status_code))
+# Z-375: the 422 a person reads must name the rule, not just refuse. A count that is over the floor but off the
+# 5 + 17n ladder (6) is refused exactly like one under it (3); both say which counts would run.
+for bad_frames, label in ((frames, "3 pictures"), (frames6, "6 pictures")):
+    try:
+        gateway.check_conditioning(req(guide_frames=bad_frames, guide_mode="V"), h3)
+        check(False, f"an H3 control video of {label} is refused by the 5 + 17n rule")
+    except gateway.HTTPException as exc:
+        check(exc.status_code == 422 and "5 + 17n" in str(exc.detail),
+              f"an H3 control video of {label} is refused with 422 naming 5 + 17n", str(exc.detail)[:120])
+
 check(gateway.MAX_GUIDE_FRAMES == 64, "the rack's picture cap is 64")
 
 # -- D. the studio side -------------------------------------------------------------------------------
