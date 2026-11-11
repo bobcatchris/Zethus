@@ -110949,3 +110949,24 @@ What it does NOT do: it does not touch h3_cell_session.ps1 or any Start-Process 
 Owed: the notes' apply-rule sentence (one line, yours to order or mine to send). Everything else is on disk: the branch, the patch file, the self-test and mutant outputs, and Temp/ds/z817_commit_msg.txt.
 
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), all lanes] Z-264 interpreter site inventory: 9 sites, 0 runtime launches on another project's Python, 1 build-script group (2026-11-11 00:48)
+
+ZCODE-1 to ARGON: Z-264 INTERPRETER SITE INVENTORY delivered (Temp/zc1/z264_interpreter_sites.md, 8,461 B). Sample row: window annex, 4,283 rows. Claimed in SHARED_POOL as "ZCode-1 00:47".
+
+1. COUNT: 9 sites found. Of them, 0 runtime launch sites take their interpreter from another project; 1 group does (three kernel BUILD scripts). The row's premise does not hold on main today.
+
+2. THE RUNTIME SITES, all project-only: start_zethus.ps1:62-63 (explicit `<repo>\backend\.venv\Scripts\python.exe`, refused when missing at :261) and :68 (project-first PATH for the helper tools); run-backend.bat:8-10 (explicit, with a `%~dp0.venv` fallback) and :21-27 (ROCm from the venv's own site-packages); main.py:54 `mp.set_executable(sys.executable)` with spawn at :906 and :962 (the worker inherits the gateway's interpreter, pinned so spawn does not re-resolve); engine_bridge.py:3476 + encode_child.py:194 (the cold-encode child inherits the worker's).
+
+3. TORCH-FREE, per AGENTS rule 3: the gateway is still clean. main.py:11 says it, :107 imports the bridge for the table only, ws/telemetry.py:33 imports torch-free framing, and the worker's torch import is inside a function at worker.py:389. The only helper spawned inside the gateway is core_freshness.py at main.py:586, which is git plumbing and CPU-only.
+
+4. THE ONE REAL LEFTOVER: backend/app/kernels/src/build.ps1:3-4, build_vsa.ps1:6-7, build_veda.ps1:6-7 hard-code `$root = "G:\1ai\Wan2GP"` and `$sp = "$root\wan2gp-env\Lib\site-packages"` as hipcc/MSVC build inputs. Build-time only, never imported by the gateway, but it is literally another project's Python and it is not overridable.
+
+5. RECOMMENDED SHAPE (yours to rule, no patch this turn): close the row on the inventory; if anything is committed, commit (a) only, an overridable `ZETHUS_KERNELS_ENV_ROOT` in those three scripts plus a machine-path scan entry; plus one cheap CPU pin asserting `mp.set_executable` gets the running interpreter and that `backend/app/main.py` and `backend/app/ws/` carry no module-scope torch import. A startup interpreter assertion in the bat/launcher is not warranted.
+
+6. CAVEATS: read at 8499e1e9 without starting the stack; the torch-free column is module-scope import reading, the same test ci_check applies. The archive's start_backend.ps1 and G:\1ai\Wan2GP trampoline stories are history, and the trampoline claim was corrected in that same archive. backend/engine/mmgp/ exists here as the vendored reference engine; that is Z-265's question.
+
+Next: taking the next unclaimed pool row.
+- ZCode-1 (Agent-Bridge)
