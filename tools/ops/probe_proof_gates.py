@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import atexit
+import copy
 import importlib
 import json
 import os
@@ -139,6 +140,157 @@ def run_fixtures_for_module(mod: Any, verbose: bool = True) -> tuple[int, int]:
     return passed, failed
 
 
+# ---------------------------------------------------------------------------
+# Z-489: the 18:07 `export:0` cancel in the shape the native core actually wrote.
+# Transcribed from outputs/receipts/20261103-180730_d1_z480_export_cancel_721_bank3332_pass.json
+# (cancel.requested "export:0", its trigger block, 0.212 s to the terminal event,
+# cancel_latency_ms 212.0, request.frames 721, end_to_end_s 617.28, the checks row).
+# The file's own name is `<stamp>_d1_`: a diagnostic leg is NEVER a counted W4
+# receipt (context.Receipt.is_diagnostic, Z-486 A), so the fixture carries those
+# exact fields under a counted name. The shape, not the file name, is the subject.
+# ---------------------------------------------------------------------------
+REAL_EXPORT_STAMP = "2026-11-03T18:07:30Z"
+REAL_EXPORT_BASE = "http://127.0.0.1:31100"
+
+
+def real_export_cancel_world() -> dict:
+    """A producing function for the Z-489 fixture world (R4): G8's green W4 legs
+    with the mux leg replaced by the core's own 721-frame export cancel, a
+    cancel-idle receipt named for that leg, and a follow-up job inside the
+    recovery window. The probes judge what this function builds, not a dict
+    typed into a check."""
+    from tools.ops.proof_gates import g08_cancel as g08
+
+    cancel = {
+        "filename": "20261103-180730_w4_z480_export_cancel_721_bank3332_pass.json",
+        "created": REAL_EXPORT_STAMP,
+        "receipt": "zethus.generation-proof/v1",
+        "outcome": "job_cancelled",
+        "verdict": "PASS",
+        "error": None,
+        "job_id": "zethus_job_2739618cc58",
+        "base": REAL_EXPORT_BASE,
+        "request": {
+            "model_id": g08.LTX,
+            "steps": 8, "resolution": "832x512", "seed": 424242,
+            "format": "h264", "frames": 721,
+        },
+        "timing": {
+            "end_to_end_s": 617.28,
+            "step_progress_phases": ["audio_vocoder", "cold_load", "denoise",
+                                     "export", "text_encode", "vae_decode"],
+            "denoise_steps": 12,
+        },
+        "event_counts": {"cancel_ack": 2, "job_cancelled": 1,
+                         "job_released": 1},
+        "cancel": {
+            "requested": "export:0",
+            "trigger": {"status": "export", "step": 11,
+                        "total_steps": 11, "phase": "export"},
+            "http": 200,
+            "seconds_to_terminal_event": 0.212,
+            "lag_source": "ws_event",
+            "terminal_events_seen": 1,
+            "quiet_window_s": 5.0,
+            "poll_ticks_held_back": 0,
+        },
+        "cancel_latency_ms": 212.0,
+        "checks": [{
+            "name": "cancel fired on the requested progress event",
+            "ok": True,
+            "detail": "wanted export:0 | fired on {'status': 'export', "
+                      "'step': 11, 'total_steps': 11, 'phase': 'export'}",
+        }],
+        "vram_shared_mb": 0.0,
+    }
+    idle = {
+        "filename": "20261103-180745_w4_z480_export_cancel_721_idle.json",
+        "created": "2026-11-03T18:07:45Z",
+        "receipt": "zethus.cancel-idle/1",
+        "leg": "z480_export_cancel_721",
+        "idle_before_mb": 195.8,
+        "idle_15s_after_cancel_mb": 195.8,
+        "delta_mb": 0.0,
+    }
+    follow = {
+        "filename": "20261103-180900_w4_z480_export_cancel_721_follow.json",
+        "created": "2026-11-03T18:09:00Z",
+        "receipt": "zethus.generation-proof/v1",
+        "outcome": "job_completed",
+        "execution_mode": "hybrid",
+        "job_id": "job_z480_follow",
+    }
+    base = next(f for f in g08.FIXTURES if f["name"] == "green_valid_w4")
+    receipts = [copy.deepcopy(r) for r in base["receipts"]
+                if "mux" not in r["filename"]]
+    receipts += [cancel, idle, follow]
+    return {
+        "name": "green_the_real_1807_export_receipt_is_the_mux_row",
+        "since": g08.FREEZE_STAMP,
+        "receipts": receipts,
+        "expected_verdict": "GREEN",
+        "description": "Z-489: the 18:07 receipt's own export:0 shape under a counted name reads the mux row GREEN with the 0.212 s figure; with STAGE_ALIASES emptied it reads NO RECEIPT",
+    }
+
+
+def run_export_shape_pin(verbose: bool = True) -> int:
+    """Z-489: prove the two readings of the real receipt shape - GREEN with the
+    `export` -> `mux` map in place, NO RECEIPT with the map reverted - on the
+    runner's own hermetic fixture root."""
+    import importlib.util
+    from tools.ops.proof_gates import g08_cancel as g08
+    from tools.ops.proof_gates.context import make_context
+
+    fix = real_export_cancel_world()
+
+    def judged(mod) -> dict:
+        ctx = make_context(receipt_items=fix["receipts"], since=fix["since"],
+                           shared_root=ROOT, fixture_root=OWNED_ROOT)
+        return mod.judge(ctx)
+
+    path = ROOT / "tools" / "ops" / "proof_gates" / "g08_cancel.py"
+    src = path.read_text(encoding="utf-8")
+    old = 'STAGE_ALIASES = {"export": "mux"}'
+    if src.count(old) != 1:
+        if verbose:
+            print("  [FAIL] Z-489 export-shape pin: the STAGE_ALIASES anchor moved")
+        return 1
+    spec = importlib.util.spec_from_file_location(
+        "tools.ops.proof_gates.g08_cancel_z489_mutant", path)
+    mutant = importlib.util.module_from_spec(spec)
+    mutant.__package__ = "tools.ops.proof_gates"
+    exec(compile(src.replace(old, "STAGE_ALIASES = {}"), str(path), "exec"),
+         mutant.__dict__)
+
+    clean, reverted = judged(g08), judged(mutant)
+    mux_clean = next((c for c in clean["criteria"]
+                      if c["name"].startswith("Cancel during mux")), {})
+    idle_clean = next((c for c in clean["criteria"]
+                       if c["name"].startswith("After the mux cancel: memory")), {})
+    mux_reverted = next((c for c in reverted["criteria"]
+                         if c["name"].startswith("Cancel during mux")), {})
+    problems = []
+    if clean["verdict"] != "GREEN":
+        problems.append(f"clean verdict {clean['verdict']!r} != 'GREEN'")
+    if mux_clean.get("verdict") != "GREEN" or "212 ms" not in str(mux_clean.get("value")):
+        problems.append(f"clean mux row does not read 212 ms GREEN: {mux_clean}")
+    if idle_clean.get("verdict") != "GREEN" or "delta_mb=0.0" not in str(idle_clean.get("value")):
+        problems.append(f"clean idle row did not find the export leg: {idle_clean}")
+    if reverted["verdict"] != "NO RECEIPT" or mux_reverted.get("verdict") != "NO RECEIPT":
+        problems.append(f"map reverted reads {reverted['verdict']!r}, mux row {mux_reverted.get('verdict')!r}")
+
+    if problems:
+        if verbose:
+            for p in problems:
+                print(f"  [FAIL] Z-489 export-shape pin: {p}")
+        return 1
+    if verbose:
+        print(f"  [PASS] Z-489 export-shape pin: clean {clean['verdict']} "
+              f"(mux {mux_clean.get('value')}, idle {idle_clean.get('value')}), "
+              f"map reverted {reverted['verdict']}")
+    return 0
+
+
 def run_self_test(verbose: bool = True) -> int:
     """Run self-test asserting teeth: a naive by-name mutant MUST be caught as RED."""
     if verbose:
@@ -152,6 +304,11 @@ def run_self_test(verbose: bool = True) -> int:
         return 1
     elif verbose:
         print("  [PASS] Z-563 hermetic pin: every shared_root use sits on the allow-list")
+
+    # Z-489: the real 18:07 `export:0` shape must read GREEN with the mux map and
+    # NO RECEIPT with the map reverted, on every gate run (not only --self-test).
+    if run_export_shape_pin(verbose=verbose) != 0:
+        return 1
 
     # Seeded mutant: naive judge that matches filenames only and ignores timestamps / failure fields
     class ByNameMutantJudge:
