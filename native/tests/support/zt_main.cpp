@@ -48,6 +48,7 @@ bool gpu_lease_held() {
 }  // namespace zt
 
 int main(int argc, char** argv) {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);  // a GPU run that dies keeps every line it printed (Ruling 929 bisect discipline)
   std::string filter;
   bool list_only = false;
   for (int i = 1; i < argc; ++i) {

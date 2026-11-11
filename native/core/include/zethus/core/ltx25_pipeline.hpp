@@ -27,6 +27,8 @@
 // one run at a time, as the job engine runs them.
 #pragma once
 
+#include "zethus/core/vram_tier.hpp"  // Z-820 O4: the door's default ceiling and the tier table
+
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -290,7 +292,8 @@ VideoExtent job_latent_extent(std::uint32_t width, std::uint32_t height, std::ui
 // Whether the video decoder can hold a job of this size, judged from the request alone: the geometry check the decode itself makes first
 // (check_decode_geometry), made at the door instead of after the whole denoise. LimitExceeded names the size and the tensor that does not fit;
 // nothing is read and no device is touched. `frames` is the frame count the job runs with (not 0).
-Status check_decode_fits(std::uint32_t width, std::uint32_t height, std::uint32_t frames);
+Status check_decode_fits(std::uint32_t width, std::uint32_t height, std::uint32_t frames,
+                         std::uint64_t tile_peak_bytes = kDecodeTilePeakStandingBytes);
 
 // Z-350: how long the mux of two raw streams of this many bytes may run before it counts as wedged, not slow: 30 s and the streams at 5 MiB/s, held between
 // 60 s and 30 min. The 721-frame clips measured 8 to 14 s for 0.7 to 0.9 GB over 398 receipts (about 65 MB/s), so the bound is about fifteen times the slowest.

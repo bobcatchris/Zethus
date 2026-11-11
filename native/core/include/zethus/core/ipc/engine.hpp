@@ -224,6 +224,10 @@ class JobEngine {
   EngineConfig config_;
   EventSink& sink_;
   std::optional<host::Plugin> plugin_;
+  mutable std::uint64_t cached_device_total_bytes_{0};  // Z-820 O4: the door's tier figure, queried once through the backend
+
+  // Z-820 O4: the device's total memory for the door's tier ceiling (0 when the backend cannot say; the standing line then).
+  std::uint64_t device_total_bytes() const;
   host::BackendDescription description_;
   zethus_gemm_desc workload_desc_{};
 

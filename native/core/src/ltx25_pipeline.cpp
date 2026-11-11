@@ -483,14 +483,17 @@ VideoExtent job_latent_extent(std::uint32_t width, std::uint32_t height, std::ui
   return latent;
 }
 
-Status check_decode_fits(std::uint32_t width, std::uint32_t height, std::uint32_t frames) {
+Status check_decode_fits(std::uint32_t width, std::uint32_t height, std::uint32_t frames, std::uint64_t tile_peak_bytes) {
   const VideoDecoderPlan plan = ltx25_video_decoder_plan();
   const VideoExtent latent = job_latent_extent(width, height, frames);
   const Status whole = check_decode_geometry(plan, latent);
   if (whole.ok()) return {};
   // Z-319: a pair the whole decode cannot finish is admitted when a tiling of it can, which is the same answer the decode call acts on.
+  // Z-820 O4: the ceiling is the caller's tier figure (the door call passes the device's own; the default is the standing line),
+  // so an 8/12/16 GB card's admission matches the ceiling its decode will tile under.
+  const std::uint64_t ceiling = tile_peak_bytes != 0 ? tile_peak_bytes : kDecodeTilePeakLimitBytes;
   if (decode_tiled_enabled()) {
-    const DecodeChoice choice = plan_tiled_decode(plan, latent, kDecodeTileOverlap, kDecodeTilePeakLimitBytes);
+    const DecodeChoice choice = plan_tiled_decode(plan, latent, kDecodeTileOverlap, ceiling);
     if (choice.fits && choice.tiling) return {};
   }
   return make_error(whole.error().code,
@@ -730,16 +733,22 @@ struct Ltx25PipelineRunner::Owned {
   // not at the runner's destruction. The VAE, upscaler and vocoder views are the decode stages' own and stay until their stages
   // end; the model object keeps its non-bank residents until its scope ends (its release calls above freed the bank, the Q6_K caches
   // and the scratch first). The runner is one job's (from_checkpoints per job), so no run follows this one on the same object.
-  void release_transformer_maps() {
+  void release_transformer_source() {
     transformer_maps_released = true;
     joint.reset();
     joint_gguf.reset();
     transformer.reset();
     transformer_gguf.reset();
+  }
+
+  void release_connector_maps() {
+    transformer_maps_released = true;
     text_projection.close();
     video_connector.close();
     audio_connector.close();
   }
+
+  void release_transformer_maps() { release_transformer_source(); release_connector_maps(); }
 };
 
 Result<Ltx25PipelineRunner> Ltx25PipelineRunner::from_checkpoints(host::Context& context, PipelineDims dims,
@@ -1118,10 +1127,18 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
   // not read again either, and stood through the decodes, which ask for the card's memory, until the model went out of scope. The same frees, made
   // earlier; a cancel after this point has that many fewer to make.
   if (release_scratch_before_decode()) model->release_scratch();
-  // Z-819 O1 (Ruling 921): Owned::release_transformer_maps() gives the transformer family's mapped views back here, before the
-  // decodes allocate. NOT CALLED YET: the real-checkpoint GPU run of the Q6_K family died inside this window with the call in
-  // place (the same suite from main's build runs; the cause is not isolated between this release and run 2's reopen). The method,
-  // the flag and the reopen at the top of run() are the seam; the call lands with the cause named and a green receipt.
+  // Z-819 O1 (Ruling 921): the boundary release returns gated for the bisect, so one run names its half: ZETHUS_Q6K_MAP_RELEASE
+  // "transformer" = the transformer's own source and file, "connectors" = the projection and the two connectors, "all" = both
+  // halves. Unset keeps the call parked (the shipped state; the red's cause is not named yet - the real-checkpoint Q6_K GPU run
+  // died inside this window with the call live, and the run 2 reopen is the other suspect the same gate can reach).
+  static const std::string map_release = [] {
+    const char* text = std::getenv("ZETHUS_Q6K_MAP_RELEASE");
+    return text != nullptr ? std::string(text) : std::string();
+  }();
+  if (owned_) {
+    if (map_release == "transformer" || map_release == "all") owned_->release_transformer_source();
+    if (map_release == "connectors" || map_release == "all") owned_->release_connector_maps();
+  }
   {
     const std::filesystem::path file = job.work_dir / "latent_stage2.safetensors";
     if (Status s = write_latent_file(file, stage_2->video_latent, latent_frames, h2, w2, latent_channels); !s.ok()) {

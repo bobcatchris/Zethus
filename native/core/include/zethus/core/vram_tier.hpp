@@ -10,10 +10,11 @@
 
 namespace zethus::ltx25 {
 
+inline constexpr std::uint64_t kDecodeTilePeakStandingBytes = (20876ull - 1024ull) * 1024ull * 1024ull;
+
 inline std::uint64_t decode_tile_peak_bytes(std::uint64_t total_memory_bytes) {
   constexpr std::uint64_t mib = 1024ull * 1024ull;
-  constexpr std::uint64_t standing = (20876ull - 1024ull) * mib;  // the 24 GB line: the peak-dedicated cap less its 1,024 MB headroom
-  if (total_memory_bytes == 0) return standing;
+  if (total_memory_bytes == 0) return kDecodeTilePeakStandingBytes;
   double frac = 0.85;  // 22 GB and above: the standing line governs (the min below)
   if (total_memory_bytes < 11ull * 1024ull * mib) {
     frac = 0.75;  // the 8 GB tier
@@ -22,7 +23,7 @@ inline std::uint64_t decode_tile_peak_bytes(std::uint64_t total_memory_bytes) {
   } else if (total_memory_bytes < 22ull * 1024ull * mib) {
     frac = 0.82;  // the 16 GB tier
   }
-  return std::min(standing, static_cast<std::uint64_t>(static_cast<double>(total_memory_bytes) * frac));
+  return std::min(kDecodeTilePeakStandingBytes, static_cast<std::uint64_t>(static_cast<double>(total_memory_bytes) * frac));
 }
 
 }  // namespace zethus::ltx25

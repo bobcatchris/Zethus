@@ -14,6 +14,7 @@
 #include "zethus/core/ipc/adapters.hpp"
 #include "zethus/core/ipc/trace.hpp"
 #include "zethus/core/ltx25_pipeline.hpp"
+#include "zethus/core/vram_tier.hpp"  // Z-820 O4: the door judges at the device's own tier
 #include "zethus/formats/json.hpp"
 #include "zethus/models/adapter_binding.hpp"
 #include "zethus/runtime/paths.hpp"
@@ -445,7 +446,8 @@ std::string check_family_adapters(const EngineConfig& config, const std::string&
 // it accepts; anything the route does not define is refused here rather than silently ignored in the run.
 
 // The two-stage LTX route.
-std::string validate_two_stage_job(const GenerateSpec& spec, const std::string& family, const models::Manifest* manifest) {
+std::string validate_two_stage_job(const GenerateSpec& spec, const std::string& family, const models::Manifest* manifest,
+                                   std::uint64_t device_total_bytes) {
   if (!spec.text_hidden_states || spec.text_hidden_states->path.empty()) {
     return "a " + family + " job runs the native pipeline from staged text: text_hidden_states must name the staged file";
   }
@@ -465,7 +467,9 @@ std::string validate_two_stage_job(const GenerateSpec& spec, const std::string& 
   // The decode of this size, judged here. A latent whose decoder tensor passes the element count the operations index is refused by its decode,
   // but only after the whole denoise has run (Z-318); the same rule, applied to the request, refuses it before any model is read. The frame
   // count the job runs with is the one it names, or the family's minimum when it names none.
-  if (const Status fits = ltx25::check_decode_fits(spec.width, spec.height, spec.frames != 0 ? spec.frames : frame_min); !fits.ok()) {
+  if (const Status fits = ltx25::check_decode_fits(spec.width, spec.height, spec.frames != 0 ? spec.frames : frame_min,
+                                                   device_total_bytes != 0 ? ltx25::decode_tile_peak_bytes(device_total_bytes) : 0);
+      !fits.ok()) {
     return fits.error().message;
   }
   if (spec.cfg != 0.0 && std::fabs(spec.cfg - 1.0) > 1e-9) {
@@ -617,6 +621,19 @@ std::string validate_h3_job(const GenerateSpec& spec, const models::Manifest* ma
 
 }  // namespace
 
+// Z-820 O4: the device's total memory, queried once through the engine's own backend and cached; 0 (a backend that admits no
+// query, a failure, or a backend that is not a device - the mock) leaves the door at the standing line, which is every behaviour
+// main ever had on that backend.
+std::uint64_t JobEngine::device_total_bytes() const {
+  if (!description_.device) return 0;
+  if (cached_device_total_bytes_ == 0 && plugin_) {
+    if (Result<host::Context> ctx = plugin_->create_context(0)) {
+      if (Result<host::DeviceInfo> info = ctx->info()) cached_device_total_bytes_ = info->total_memory_bytes;
+    }
+  }
+  return cached_device_total_bytes_;
+}
+
 std::string JobEngine::validate(const GenerateSpec& spec) const {
   if (spec.model_id.empty()) return "model_id is required";
   if (!resolve(config_, spec.model_id)) {
@@ -644,7 +661,7 @@ std::string JobEngine::validate(const GenerateSpec& spec) const {
         is_h3_family(found->family)
             ? validate_h3_job(spec, manifest, found->family,
                               static_cast<bool>(is_fasth3_family(found->family) ? config_.h3_vsa_attention : config_.h3_sparse_attention))
-            : validate_two_stage_job(spec, found->family, manifest);
+            : validate_two_stage_job(spec, found->family, manifest, device_total_bytes());
     if (!problem.empty()) return problem;
   }
   // The adapters (IPC 1.3). A family job whose family does not apply adapters was refused by its route above, as every conditioning the
