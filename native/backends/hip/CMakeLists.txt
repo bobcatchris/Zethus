@@ -249,6 +249,19 @@ target_compile_definitions(hip_veda_test PRIVATE
     ZETHUS_HIP_ATTN_IMAGES="${_zethus_attn_images_arg}"
     ZETHUS_HIP_OPS_IMAGES="${_zethus_ops_images_arg}")
 
+# The W4A8 device decode on the card (Z-823 build half, native/tests/backends/hip_w4a8_device_test.cpp). The kernel is
+# reached through the dispatch table (zethus/hip/dispatch.hpp) and its code object is this plugin's own, so the test
+# links zethus_hip_impl. It gates on the GPU lease and SKIPS without one, never passing vacuously, so it is safe to
+# land and run in CI before a card window; without a lease every case skips, exactly as hip_veda_test's do.
+zethus_add_test(hip_w4a8_device_test
+    SOURCES "${ZETHUS_REPO_ROOT}/native/tests/backends/hip_w4a8_device_test.cpp"
+    LIBS zethus_hip_impl zethus_backend_kit zethus_formats
+    DEPENDS zethus_backend_hip
+    SKIPPABLE
+    TIMEOUT 600)
+target_include_directories(hip_w4a8_device_test PRIVATE "${_zethus_kernels_src}")
+zethus_vendor_include(hip_w4a8_device_test "${ZETHUS_HIP_INCLUDE_DIR}")
+
 # FastH3's VSA provider against the engine's own layer, on the inputs the engine ran it with (Z-148, native/tests/core/h3_vsa_legacy_test.cpp). It
 # loads the plugin through the C ABI as the pipeline does, so it links no HIP object; it is registered here because the card case needs the HIP
 # plugin built (and a GPU lease: the two CPU cases run without). It reads what native/tools/gateway_session/h3_probe.ps1 writes under
