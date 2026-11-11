@@ -75,6 +75,8 @@ PROBES = [
     ("probe_wb_z380_z381_parity_contract.mjs", "green (10/10 PASS; sampler route gating, honesty rule, 24-shot cap, queue runner)"),
     ("probe_wb_z382_z383_controls_contract.mjs", "green (11/11 PASS; grain pass-through, filename sanitization, quality controls gating)"),
     ("probe_z728_route_selected_ws.py", "green (Z-728: 3 PASS / 0 FAIL, 1 of 1 mutants red; route_selected relays to the socket)"),
+    ("probe_wb_z812_z733_disconnect_and_route_guard.mjs", "green (20 passed / 0 failed; Z-812 disconnect words, Z-733 route guard, Z-748 refusal copy)"),
+    ("probe_wb_z375_midjob_death_contract.mjs", "green (12 passed / 0 failed; five mid-job death scenarios, reattach words kept, no false banner)"),
 ]
 
 # Argon 20:36 item 1: the counted formats, matched line kept, UNPARSED otherwise.
