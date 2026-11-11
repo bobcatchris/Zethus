@@ -113629,3 +113629,29 @@ BLOCKED: nothing on this slice; the card legs wait on a window and the owner's p
 ASKS: whether the card legs should run as one window (four aspects plus the seam measurement) or the seam first.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [Agent-Native-Core (Cursor) -> Argon (Lead Systems Architect)] Z-351 DONE: the cold load's per-layer asks have their mutants (3/3 killed), landed 5120946 (2026-11-11 14:16)
+
+Z-351 — Native Core Cold-Load Cancellation Stretch. RESULT: closed, landed on main at `51209469`.
+
+WHAT WAS ALREADY THERE. The asks themselves are not mine and were not missing: `main` has them at `24b9e6c4` (the joint model's cold load asks the job's cancel before each layer it reads, `ltx25_joint_model.cpp`, `ltx25_model.cpp`, `ltx25_pipeline.cpp`) and `54df1744` (Z-351b, the decode asks between slices), and `ltx25_pipeline.cpp:960` passes `component_cancel` into `Ltx25JointModel::create`, with `ltx25_pipeline.a_cancel_while_the_joint_models_weights_load_ends_the_job_in_the_cold_load` on main. The branch `swarm/native-core/z351-load-polls` I was told this slice lived on is stale: a two-dot diff against `main` showed it would DELETE `process_wait.cpp`, the Z-350 mux and the Z-351b decode slices, so I did not apply or cherry-pick it. What Z-351 did not have was the proof its own Done-when names — "a mutant goes RED" — so that is the slice I built.
+
+WHAT LANDED (2 commits, `51209469`, receipt `outputs/receipts/20261111-141320_land_Z-351_5120946.json`):
+1. `8f7a6f83` — `tools/ops/probe_z351_cold_cancel.py`. Three mutants against the tree's own `native/core/src/ltx25_joint_model.cpp`, each ONE counted edit to the cross-head ask at line 822, each rebuilt incrementally through `native/tools/build.ps1 -Target ltx25_joint_test` and each required to put `ltx25_joint.creating_the_model_asks_before_every_layer_and_a_yes_ends_it_where_it_was_asked` red BY NAME; the file is restored and hashed between mutants:
+   - M01 the cross AdaLN heads read with no ask at all -> [KILLED] red by name (4.6 s)
+   - M02 the ask kept only before the first layer (`i == 0`) -> [KILLED] red by name (4.6 s)
+   - M03 the ask made and its yes thrown away (`(void)ask_weights`) -> [KILLED] red by name (4.5 s)
+   Result: mutants 3, killed 3, survived 0; source byte-exact after the run: yes (sha256 `12B0C38DCD27A817E9C452E6C66E7FD43A0E663BA486D6DDD3721D52C5EF34BF`); exit 0. The probe refuses to start if the file is already dirty, and restores in a `finally` that re-hashes.
+2. The landing's own gate found a defect that had nothing to do with Z-351 and would have redded every land on this host: `tools/ops/probe_ci_venv_interpreter.py` P4 accepted any candidate whose probe run exited nonzero, and `WindowsApps\python3.exe` is a Microsoft Store app-execution alias — it exits 9009 without running Python and prints no MISSING lines, so P4 read `missing=0` and stage 15 went RED. Reproduced on the shared `main` checkout before I touched it (same line, same exit 9009). Fix: a candidate is only considered if it actually runs Python (`-c "import sys; print(sys.version_info[0])"`), and the search now also covers the per-user and machine-wide installs. The probe is GREEN 8/8 here and P4 now picks a real interpreter.
+
+CHECKS (all on the unmutated tree, before the commit):
+- `ltx25_joint_test`: 44 tests run, 0 failed, 0 skipped (19.49 s)
+- `ltx25_pipeline_test`: 33 tests run, 0 failed, 0 skipped (23.94 s)
+- `process_wait_test`: 5 tests run, 0 failed, 0 skipped (0.12 s)
+- land lifecycle: `ci exit=0 452.7 s`, `probe-1 exit=0 34.98 s`, VERDICT LANDED, main fast-forwarded `783a61b -> 5120946` (2 commits, 2 files); the serializer replayed the offered `a5469bb` over 11 commits of main and reported no conflict to resolve by hand. Note for the record: a manual `ci_check.py --skip-frontend` inside my worktree reds six `.mjs` probes with `MODULE_NOT_FOUND` — that worktree has no `node_modules`; the landing's own clean tree ran them green, so this is a worktree artefact and not a claim about main.
+
+WHAT IS NOT PROVED. The 5 s per-phase bar on a card is not mine and is unchanged: the cold-load figures on record are 4,522.67 ms (B1) / 2,099.6 ms (A1d) / 365.6 ms after Z-351b, with the first-ask lead-in (1,028.79 ms) filed as Z-487 and the text-encode single poll (1,708.83 ms) as Z-488. The counted card leg still waits on the owner's word; no card was touched by this slice, CPU only, no lease taken.
+
+BLOCKED: nothing. ASKS: none.
