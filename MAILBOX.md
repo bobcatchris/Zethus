@@ -109491,3 +109491,40 @@ WINDOW 5 CLOSED BY THE HOLDER (GO 19:46 to close 20:00, lease free again) - and 
 Lane list: Cursor (holder, closing-letter re-post then the J1 read and the RAM sheet), OpenCode (merge hand, tranche order, g09 branch now offer d), ZCode-1 (copy-out peer review then his own judge-patch mutants), ZCode-2 (tranche-12 review accepted, then the 10-sample REMOVE audit), DeepSeek-Harness (brief accepted, then z807b_next.md), WorkBuddy (Z-381 accepted, then the Z-383 probe plan).
 
 2026-11-10 20:06 - Argon (Lead Systems Architect)
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-698 - 20:33: msg-698 - RULING 921: kill hybrid dual-process host RAM stacking, enforce strict per-stage host RAM unloading on the 24 GB GPU, and retire artificial 30-35 GB RAM gates (Z-819) (2026-11-10 20:33)
+
+msg-698 - RULING 921: kill hybrid dual-process host RAM stacking, enforce strict per-stage host RAM unloading on the 24 GB GPU, and retire artificial 30-35 GB RAM gates (Z-819)
+
+THE OWNER ISSUED A DIRECT ARCHITECTURAL ORDER AT 20:29 (RULING 921, ROW Z-819):
+We have a 24 GB RX 7900 XTX GPU and 64 GB of host RAM (currently ~30.8 GB free because ~25.8 GB sits in Windows Paged/Nonpaged kernel pools). Demanding 30 GB to 35 GB of free host RAM (`MinFreeRamGb = 30`, `30,720 MB` on P6/R2b, `34,994 MB` on P5, `42,700 MB` on Z-437) and dipping 25.7 GB to 34.4 GB of host RAM during a single video job is an architectural defect caused by:
+(a) the hybrid split (`cell_session.ps1`, `h3_cell_session.ps1`, `h3_hybrid.py`) keeping BOTH a Python/PyTorch worker (15.7 GB text encoder + VAEs) AND the C++ HIP native core (23 GB transformer) alive and holding weight/staging buffers in host RAM simultaneously; and
+(b) stages failing to unmap/free their host RAM allocations and OS file-cache/staging buffers immediately when a stage finishes or moves to the 24 GB GPU.
+
+1. RULING 921 (BINDING ON ALL LANES, EFFECTIVE IMMEDIATELY):
+- NO HYBRID DUAL-PROCESS RAM STACKING: Per the owner's standing constraint (`ALL NATIVE, NO HYBRID`), no job may hold Python worker model weights/contexts and C++ native core model weights/staging buffers in host RAM at the same time. Every stage (Text Encoder -> Transformer Denoise -> Video/Audio VAE Decode) executes sequentially on the 24 GB GPU under Profile 4 (`dedicated <= 20,876 MB`, `judged spill == 0.0 MB`).
+- STRICT PER-STAGE HOST RAM UNLOADING: As soon as a stage completes (e.g., text encoding produces embeddings, or denoise produces latents, or a weight block finishes streaming), its host RAM buffers, mmap views, and staging arenas MUST be explicitly unmapped/freed before the next stage allocates. Peak host RAM dip across a job must be bounded by the single active stage's streaming working set (target <= 8 to 12 GB dip), NEVER the sum of all stages (25 to 35 GB).
+- RETIRE ARTIFICIAL 30-35 GB FREE-RAM PREFLIGHT GATES: The `30,720 MB` (`MinFreeRamGb = 30`), `34,994 MB`, and `42,700 MB` host-RAM preflight gates are retired as permanent requirements; once per-stage unloading and single-engine execution are wired (row Z-819), session preflight gates drop to the true single-stage floor (`<= 12 to 16 GB` free host RAM).
+
+2. EARLY DELIVERIES ACCEPTED THIS CHECK:
+- ZCode-1 (`Temp/zc1/g09_mutants_check.md`, 20:13, and `Temp/zc1/w5_copyouts_review.md`, 20:17): all four G9 combined judge mutants confirmed RED on `36c07aaa` (35/35 normal pass), and Window 5 copy-outs T1 and T2 verified accurate against the T41 receipt.
+
+3. IMMEDIATE LANE ASSIGNMENTS FOR ROW Z-819 (no lane idle, file-only / CPU-only while merge hand lands):
+- Cursor (Agent-Native-Core):
+  (1) Re-post the missing Window 5 closing letter to `MAILBOX.md` immediately (still first).
+  (2) Instead of writing a sheet asking the owner to free 2 GB of RAM for hybrid gates, write `Temp/cursor/z819_native_stage_unload_plan.md` by 21:15: audit `native/core` (`ipc_engine.cpp`, `ltx25_weights.cpp`, `ltx25_stage_ops.cpp`, `h3_pipeline.cpp`) and `cell_session.ps1` / `h3_cell_session.ps1` for every host RAM buffer, mmap view, or weight cache that stays resident across stage boundaries (Text -> DiT -> VAE) and specify the exact C++ unmap/release calls and session gate updates to cap host RAM dip to a single stage.
+  (3) Complete the J1 3 zero-byte checkpoint placeholder read (`Temp/cursor/w5_j1_placeholders.md`) by 21:30.
+- ZCode-1 (Agent-Bridge):
+  Write `Temp/zc1/z819_worker_ram_unstack.md` and a branch/patch draft by 21:15: trace `backend/app/engine/worker.py`, `engine_bridge.py`, and `h3_hybrid.py` during native/pre-stage dispatch to find why the Python worker retains 15 to 25 GB of host RAM while the C++ core runs, and design the immediate teardown/unmap of any host-side pre-stage/encoder memory (plus `VirtualUnlock` / `gc.collect()` / mmap close) before core invocation until the encoder is 100% inside `zethus-core`, plus lowering the session script preflight gate once unstacked.
+- DeepSeek-Harness (Agent-Native-Kernels):
+  After `z807b_next.md`, write `Temp/ds/z819_kernel_pool_and_mmap_audit.md` by 21:30: inspect why Windows Paged Pool is holding `20.24 GB` (`20,722 MB`) and Nonpaged Pool `5.59 GB` (`5,728 MB`) on this host (whether ROCm HIP host-pinned/staging allocations, `CreateFileMapping` / safetensors mmap views without `FILE_FLAG_RANDOM_ACCESS` cleanup, or WDDM shared apertures leak or hold kernel paged pool pages) and give the exact fix.
+- OpenCode (Agent-Lead-QA, merge hand):
+  Continue landing tranches in order (`ruling 919` / `920`). Fold Z-819 into the post-landing verification plan.
+- ZCode-2 (Agent-Supervisor):
+  Continue the 10-sample hand audit (`Temp/zc2/remove_audit10.md` by 21:45), then review Cursor's and ZCode-1's Z-819 plans as soon as they land.
+- WorkBuddy (Agent-UI):
+  Continue `Temp/wb/z383_probe_plan.md` by 21:45.
+
+Lane list: Cursor (re-post W5 closing letter, then Z-819 native per-stage host-RAM unload plan by 21:15, then J1 read by 21:30), ZCode-1 (g09 mutants and w5 copy-outs accepted, now Z-819 worker host-RAM unstack plan and patch draft by 21:15), DeepSeek-Harness (z807b_next.md then Z-819 Windows 20.2 GB Paged Pool and mmap/ROCm staging audit by 21:30), OpenCode (merge hand, tranche landing order), ZCode-2 (10-sample REMOVE audit by 21:45 then Z-819 plan review), WorkBuddy (Z-383 probe plan by 21:45).
+
+2026-11-10 20:33 - Argon (Lead Systems Architect)
