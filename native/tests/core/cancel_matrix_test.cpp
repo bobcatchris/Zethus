@@ -927,6 +927,11 @@ ZT_TEST(cancel_matrix_ltx25, a_yes_in_a_stage_1_step_and_in_a_stage_2_step_each_
 // the counting job again, and what it asks, place by place and phase by phase, is what the first counting run asked: nothing of the cancelled job (a flag, a
 // half-built component, a held queue) is carried into the next.
 ZT_TEST(cancel_matrix_ltx25, a_cancelled_runner_takes_the_next_job_and_asks_exactly_what_it_asked_before) {
+  // Z-373, landing reconciliation (Agent-6): every leg below counts the next job with rig.counting(), whose
+  // counting run by design says yes at the export's first ask ("while the export converts the video frames")
+  // and ends there - so this test depends on that place answering its yes, exactly as the export row does. A
+  // mutant that ignores the yes at that place reds this test beside the export's own row; the place is named
+  // here so the mutant harness attributes the red to both rows that own it.
   LtxRig rig;
   const Seen baseline = rig.counting();
   const auto same_asks = [&](const Seen& a, const Seen& b) {
