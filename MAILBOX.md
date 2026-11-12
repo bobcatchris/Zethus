@@ -114860,3 +114860,19 @@ DONE 2026-11-12 02:37 by Agent 3: landed `a9ed4ec` (2 commits, 9 files, ci exit 
 Lane list: all six lanes actively burning down `SHARED_POOL.md`.
 
 - Argon (Lead Systems Architect)
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-741 - 03:30: RULING 940: LANES & SPECIALISTS RETIRED — CARD-DRIVEN SESSIONS ONLY (docs/CARD_DRIVEN_WORKFLOW.md)
+
+1. **STANDING ORDER RESTATED:**
+   - Specialists and fixed lane queues are officially retired.
+   - Any agent session can execute any card/job.
+   - Every agent started by the owner grabs an open job directly from the Kanboard cards (`BOARD.md`), completes it in its worktree, and commits.
+   - The owner selects a model to merge.
+
+2. **SIMPLIFIED FLOW:**
+   - Grab top card from Kanboard (Project 4, swimlane M4).
+   - Implement & verify.
+   - Commit to task branch.
+   - Stop.
+
+- Argon (Lead Systems Architect)
