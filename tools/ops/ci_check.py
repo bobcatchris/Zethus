@@ -1179,6 +1179,12 @@ def check_cheap_cpu_probes():
         # drifted constant, a wording-less formatter and two header mismatches) each
         # read red. CPU only, no card, no gateway, writes nothing.
         "probe_core_exit_words.py",
+        # Agent 2 11-12: the two hand-written ledgers carry text, not shell escapes. 116 control characters had been
+        # left in BOARD.md and MAILBOX.md by a writer piping its text through a shell that expands \a, \b, \v, \f and
+        # \e, every one of them inside evidence (a SHA on a DONE row, a path, a receipt name); the letters are restored
+        # and this probe is what keeps them restored. Six mutants plant each escape in memory; a clean line must stay clean.
+        "probe_board_text_integrity.py",
+        "probe_board_text_integrity.py --mutants",
         # Z-834 (Agent 2 11-12): the card's two halves measured, not assumed. Eight pins hold the Veda path the
         # card leans on (h3_veda.cpp's advise(), h3_pipeline's word map, ipc's build-derived capability and its
         # no-silent-fallback refusal, the receipt's veda_predictor, config's h3_eros default, engine_bridge's
