@@ -2,13 +2,13 @@
 //
 //   node tools/ops/probe_control_clip.mjs
 //
-// Z-683 - "No control chip still sends a held clip". The rack's mode chip with id "" is "No control". The question
-//   is what leaves the browser when a clip is held and the mode is "": does the clip still travel as
-//   `guide_frames`/`input_frames`? The rule the code states (ConditioningRack.tsx:114-116, gateway.ts:321-323) is
-//   that a clip travels as `guide_frames` whenever frames are held and the family takes a guide at all; the MODE
-//   only picks the letter beside them. So on a guide-taking family a held clip under "No control" still sends
-//   its pictures, with the wire letter the empty mode resolves to. The probe states that measured behaviour and
-//   pins it, rather than asserting the title's reading - the title is a hunch, the code is the rule.
+// Z-683 - "No control chip still sends a held clip", RULED by Z-824 (the owner's word on that row, 11-11: a held
+//   clip must not leave the browser under "No control"). Until the ruling the wire sent a held clip under the
+//   empty mode with the letter it resolved to (the rule the code then stated, pinned by check 1); since the
+//   ruling rackPayload returns null for a held clip with no chosen mode (nothing on the wire, the pictures stay
+//   in the browser, the rack keeps them for a later mode pick), gateway.ts carries the belt (a clip travels only
+//   beside a chosen mode), and check 1 pins the silence. The end picture is not the clip: it still travels with
+//   the guide mode empty (check 1b).
 //
 // Z-684 - "FastH3 control clip too long for the 64-picture cap". `sampleCountFor` clamps a count to
 //   MAX_GUIDE_FRAMES (64), and `rackPayload` cuts the held array to 64. But on an H3 control family the gateway
@@ -101,35 +101,49 @@ const frames = Array.from({ length: 64 }, (_, i) => `data:image/jpeg;base64,AAAA
 const longClip = "data:video/mp4;base64,AAAA";
 
 // ---------------------------------------------------------------------------------------------------------------
-// Z-683: guide mode "No control" with a held clip.
+// Z-683 / Z-824: guide mode "No control" with a held clip.
 // ---------------------------------------------------------------------------------------------------------------
-console.log("== Z-683: the No control chip still sends a held clip ==");
+console.log("== Z-683, ruled by Z-824: the No control chip sends nothing ==");
 
 {
-  // The wire body builder's rule, restated from gateway.ts:321-323, is exercised through rackPayload: a held clip
-  // and the empty mode still produce guideFrames (the pictures travel), and the mode travels beside them.
+  // Z-824 (the owner's word on the row, 11-11): "No control" means the clip does not leave the browser.
+  // A held clip with the empty mode sends nothing, exactly as with no clip held (check 2's shape); the
+  // rack keeps the stills, so picking a mode sends them again.
   const p = lib.rackPayload(null, frames, "");
   check(
-    "1. a held clip under No control still yields guide frames on the wire (the pictures travel)",
-    p !== null && Array.isArray(p.guideFrames) && p.guideFrames.length === frames.length,
-    show(p && p.guideFrames && p.guideFrames.length)
+    "1. a held clip under No control sends nothing on the wire (payload null, the pictures stay in the browser)",
+    p === null,
+    show(p)
   );
+  // The end picture is not the clip: it still travels with the guide mode empty.
+  const endOnly = lib.rackPayload("data:image/png;base64,END", frames, "");
   check(
-    "1b. and the mode on the payload is the empty string (no control letter), not dropped to null",
-    p !== null && p.guideMode === "",
-    show(p && p.guideMode)
+    "1b. the end picture still travels under No control, with no frames and no letter beside it",
+    endOnly !== null && endOnly.imageEndUrl === "data:image/png;base64,END" && endOnly.guideFrames === null && endOnly.guideMode === "",
+    show(endOnly)
   );
-  // What gateway.ts writes beside those frames on a non-raw family: the empty store mode resolves to "V".
-  const wire = p !== null && p.guideFrames && p.guideFrames.length > 0 ? lib.wireGuideMode(p.guideMode) : null;
+  // An explicitly chosen mode keeps its clip: the wire letter for a travelling clip is "V" on a non-raw family.
+  const chosen = lib.rackPayload(null, frames, "V");
   check(
-    '1c. the wire letter for that empty mode is "V" (Control image), the gateway.ts rule, not ""',
-    wire === "V",
-    show(wire)
+    '1c. a held clip under an explicit V still travels, and its wire letter is "V"',
+    chosen !== null && Array.isArray(chosen.guideFrames) && chosen.guideFrames.length === frames.length && lib.wireGuideMode(chosen.guideMode) === "V",
+    show(chosen && chosen.guideFrames && chosen.guideFrames.length)
   );
 
   // The control number Z-683 actually worries about: with NO clip held, nothing at all is sent.
   const empty = lib.rackPayload(null, [], "");
   check("2. with no clip held and No control selected, nothing is sent (payload null)", empty === null, show(empty));
+
+  // The belt layer (Z-824): gateway.ts itself refuses to write guide fields beside the empty mode, so the wire
+  // stays silent even for a caller that bypasses the rack's payload. The pin is the gate line; any change to it -
+  // including dropping the empty-mode refusal - reds this check by construction.
+  const gatewaySrc = fs.readFileSync(path.join(frontend, "src", "lib", "gateway.ts"), "utf8").replace(/\r\n/g, "\n");
+  const guideGateCount = gatewaySrc.split('guideFrames.length > 0 && (call.guideMode === "V" || call.guideMode === "VG")').length - 1;
+  check(
+    "1g. gateway.ts sends a held clip only beside a chosen mode (the Z-824 belt on the wire builder)",
+    guideGateCount === 1,
+    `gate found ${guideGateCount} times`
+  );
 
   // And the family gate: a family that takes no guide cannot carry frames at all - the rack's takesGuide guard.
   // guideModesFor returns the full chip list for a non-raw family, so the gate is not visible there; what IS
@@ -246,16 +260,16 @@ function editLine(text, needle, replacement) {
 const mut1 = {
   labels: ["1"],
   fn: (m, local) => {
-    // The mutant makes rackPayload return no frames for the empty mode.
+    // The mutant resurrects the pre-Z-824 wire: a held clip under No control travels again.
     const p = m.rackPayload(null, frames, "");
-    local("1", p !== null && Array.isArray(p.guideFrames) && p.guideFrames.length === frames.length);
+    local("1", p === null);
   },
   overrides: {
     "conditioning.ts": (t) =>
       editLine(
         t,
-        "guideFrames: frames.length > 0 ? frames.slice(0, MAX_GUIDE_FRAMES) : null,",
-        'guideFrames: frames.length > 0 && guideMode !== "" ? frames.slice(0, MAX_GUIDE_FRAMES) : null,'
+        "const clipTravels = frames.length > 0 && guideMode !== \"\";",
+        "const clipTravels = frames.length > 0;"
       ),
   },
 };
@@ -272,8 +286,8 @@ const mut2 = {
     "conditioning.ts": (t) =>
       editLine(
         t,
-        "guideFrames: frames.length > 0 ? frames.slice(0, MAX_GUIDE_FRAMES) : null,",
-        "guideFrames: frames.length > 0 ? frames.slice(0, 1000) : null,"
+        "guideFrames: clipTravels ? frames.slice(0, MAX_GUIDE_FRAMES) : null,",
+        "guideFrames: clipTravels ? frames.slice(0, 1000) : null,"
       ),
   },
 };
@@ -315,7 +329,7 @@ for (const [i, mut] of [mut1, mut2, mut3, mut4].entries()) {
   };
   mut.fn(m, local);
   const red = mut.labels.some((l) => localFail.includes(l));
-  const name = ["M1 No-control suppresses the clip", "M2 the 64 clamp removed", "M3 64 taken as an H3 count", "M4 the H3 refusal never fires"][i];
+  const name = ["M1 No control sends the held clip again (the pre-Z-824 wire)", "M2 the 64 clamp removed", "M3 64 taken as an H3 count", "M4 the H3 refusal never fires"][i];
   console.log(`${red ? "KILLED" : "SURVIVED"}  ${name}${red ? "" : `   (green: ${mut.labels.join(", ")})`}`);
   if (!red) failures += 1;
   cleanup(mo);

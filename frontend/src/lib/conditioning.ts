@@ -150,12 +150,17 @@ export function rackPayload(
   guideMode: GuideMode
 ): RackPayload | null {
   const frames = guideFrames.filter((f) => typeof f === "string" && f.length > 0);
-  if (!imageEndUrl && frames.length === 0) return null;
+  // Z-824 (the owner's word on the row, 11-11): "No control" means the clip does not leave the browser.
+  // A held clip with no chosen mode sends nothing, exactly as with no clip held; the rack keeps the
+  // stills, so picking a mode sends them again. The end picture is not the clip: it still travels with
+  // the guide mode empty.
+  const clipTravels = frames.length > 0 && guideMode !== "";
+  if (!imageEndUrl && !clipTravels) return null;
   return {
     imageEndUrl,
-    guideFrames: frames.length > 0 ? frames.slice(0, MAX_GUIDE_FRAMES) : null,
+    guideFrames: clipTravels ? frames.slice(0, MAX_GUIDE_FRAMES) : null,
     // a mode without a clip means nothing: the engine refuses it, so it is dropped here
-    guideMode: frames.length > 0 ? guideMode : "",
+    guideMode: clipTravels ? guideMode : "",
   };
 }
 

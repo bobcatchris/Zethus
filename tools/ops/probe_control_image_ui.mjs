@@ -296,8 +296,8 @@ let body = await send({ guideFrames: ["data:image/jpeg;base64,AAAA"], guideMode:
 check('one control image travels as guide_frames with guide_mode "V"',
   same(body.guide_frames, ["data:image/jpeg;base64,AAAA"]) && body.guide_mode === "V", show({ guide_frames: body.guide_frames, guide_mode: body.guide_mode }));
 body = await send({ guideFrames: ["data:image/jpeg;base64,AAAA", "data:image/jpeg;base64,BBBB"], guideMode: "" });
-check('frames with no mode chosen still travel under "V" (a mode without a clip is the only thing refused)',
-  body.guide_mode === "V" && (body.guide_frames ?? []).length === 2, show(body.guide_mode));
+check('a held clip under No control sends nothing (Z-824: the clip does not leave the browser)',
+  !("guide_frames" in body) && !("guide_mode" in body), show(Object.keys(body)));
 body = await send({ guideFrames: ["data:image/jpeg;base64,AAAA"], guideMode: "VG" });
 check('the masked mode "VG" is preserved, not flattened to "V"', body.guide_mode === "VG", show(body.guide_mode));
 body = await send({ guideFrames: [], guideMode: "V" });
@@ -311,7 +311,8 @@ check("the last frame and the control image travel side by side",
 body = await send({ guideFrames: ["data:image/png;base64,EEEE"], guideMode: "VG", guideRaw: true });
 check('a raw-family clip under "VG" travels as "VG" (Raw Format)', body.guide_mode === "VG" && body.guide_frames?.length === 1, show(body.guide_mode));
 body = await send({ guideFrames: ["data:image/png;base64,EEEE"], guideMode: "", guideRaw: true });
-check('a raw-family clip with "No video process" travels as "" and never as "V"', body.guide_mode === "" && body.guide_frames?.length === 1, show(body.guide_mode));
+check('a raw-family clip with "No video process" sends nothing (Z-824: no chosen mode, no clip on the wire)',
+  !("guide_frames" in body) && !("guide_mode" in body), show(Object.keys(body)));
 body = await send({ guideFrames: ["data:image/png;base64,EEEE"], guideMode: "V", guideRaw: true });
 check('a stale "V" on a raw family is not sent (it would be a 422)', body.guide_mode !== "V", show(body.guide_mode));
 

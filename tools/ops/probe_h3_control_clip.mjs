@@ -119,9 +119,9 @@ function libPins(l) {
   return [
     ["FastH3 under V with a clip is constrained", l.h3ControlVideoActive("h3_fasth3_omni", "V", true) === true],
     ["FL2VA under V with a clip is constrained", l.h3ControlVideoActive("h3_fl2va", "V", true) === true],
-    ["the empty mode is V on the wire: FastH3 with a clip and an empty mode is constrained (the No control case)",
-      l.h3ControlVideoActive("h3_fasth3_omni", "", true) === true],
-    ["an undefined mode is V on the wire: FL2VA with a clip is constrained", l.h3ControlVideoActive("h3_fl2va", undefined, true) === true],
+    ["the empty mode sends nothing since Z-824: FastH3 with a clip and an empty mode is not constrained (the No control case)",
+      l.h3ControlVideoActive("h3_fasth3_omni", "", true) === false],
+    ["an undefined mode sends nothing since Z-824: FL2VA with a clip is not constrained", l.h3ControlVideoActive("h3_fl2va", undefined, true) === false],
     ["Eros under VG (its masked default) is not constrained: the gateway does not count VG",
       l.h3ControlVideoActive("h3_eros", "VG", true) === false],
     ["FastH3 under VG is not constrained", l.h3ControlVideoActive("h3_fasth3_omni", "VG", true) === false],
@@ -145,8 +145,8 @@ function libPins(l) {
     ["the sampling decision refuses a 5 s clip on FL2VA (120 pictures, before the clamp to 64)",
       typeof l.h3ControlSampleRefusal("h3_fl2va", "V", 5, 24) === "string"
       && l.h3ControlSampleRefusal("h3_fl2va", "V", 5, 24).includes("120 pictures")],
-    ["the sampling decision refuses on the empty mode (it is V on the wire)",
-      typeof l.h3ControlSampleRefusal("h3_fasth3_omni", "", 3, 24) === "string"],
+    ["the sampling decision does not refuse on the empty mode (under Z-824 the clip does not travel, so the count rule does not bind)",
+      l.h3ControlSampleRefusal("h3_fasth3_omni", "", 3, 24) === null],
     ["the sampling decision samples Eros under VG (the gateway does not count it)", l.h3ControlSampleRefusal("h3_eros", "VG", 3, 24) === null],
     ["the sampling decision samples a non-H3 family", l.h3ControlSampleRefusal("ltx25_distilled", "V", 3, 24) === null],
     // the advice names only the lengths this family's Length row offers that take the rule (Z-682 copy amendment, QA 14:28)
@@ -264,7 +264,7 @@ for (const [name, source, anchor, replacement] of sourceMutants) {
 // --- 7. the lib mutants: each lib, rebuilt with one change, must fail the value pins -------------------------------
 const libSrc = normal(fs.readFileSync(libPath, "utf8"));
 const libMutants = [
-  ["L1 the activation reads the store's raw V (the first form)", 'wireGuideMode(mode) === "V"', 'mode === "V"'],
+  ["L1 the activation consults the empty mode again (the pre-Z-824 wire: No control travelled as V)", '&& mode === "V"', '&& wireGuideMode(mode) === "V"'],
   ["L2 the wire mode maps the empty mode to VG", 'return mode === "VG" ? "VG" : "V";', 'return mode === "VG" || mode === "" ? "VG" : "V";'],
   ["L3 the chip decision ignores the count", "return controlVideoOn && !isH3ControlPictureCount(frames);", "return controlVideoOn && false;"],
   ["L4 the sampling decision never refuses", "  return isH3ControlPictureCount(count) ? null : refusalSentence(count, offered);", "  return null;"],

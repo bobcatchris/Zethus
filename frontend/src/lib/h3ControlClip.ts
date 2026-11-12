@@ -17,20 +17,22 @@ import { H3_FRAME_OFFSET, H3_FRAME_STEP } from "@/lib/clipLength";
 export const H3_CONTROL_VIDEO_FAMILIES: ReadonlySet<string> = new Set(["h3_fl2va", "h3_eros", "h3_fasth3_omni"]);
 
 /**
- * The guide mode the wire sends for a held control clip (gateway.ts: "VG" only when the store says VG, otherwise "V" on
- * these non-raw families, the empty mode included). The count rule follows the wire, not the store's raw letter.
+ * The guide mode the wire sends for a clip that travels (gateway.ts: "VG" only when the store says VG, otherwise "V").
+ * Under the Z-824 rule the empty mode ("No control") is not on the wire at all - a clip travels only beside a chosen
+ * mode - so this function is consulted for travelling clips only.
  */
 export function wireGuideMode(mode: string | null | undefined): "V" | "VG" {
   return mode === "VG" ? "VG" : "V";
 }
 
 /**
- * True when a held clip goes to the engine as a control video the gateway counts: an H3 control family, a clip held, and a
- * mode the wire sends as V (any mode but VG; the empty mode is V on the wire). The masked families default to VG (Z-676),
- * which the gateway does not count, so they are not constrained here.
+ * True when a held clip goes to the engine as a control video the gateway counts: an H3 control family, a clip held,
+ * and the mode explicitly V. The empty mode is excluded since Z-824 (the owner's word on the row): "No control"
+ * means the clip does not leave the browser, so there is nothing on the wire for the count rule to bind. The masked
+ * families default to VG (Z-676), which the gateway does not count, so they are not constrained here either.
  */
 export function h3ControlVideoActive(family: string | null | undefined, mode: string | null | undefined, held: boolean): boolean {
-  return held && typeof family === "string" && H3_CONTROL_VIDEO_FAMILIES.has(family) && wireGuideMode(mode) === "V";
+  return held && typeof family === "string" && H3_CONTROL_VIDEO_FAMILIES.has(family) && mode === "V";
 }
 
 /** True when `count` pictures is a control video the gateway takes: 5 + 17n, at least 5, at most the picture cap. */

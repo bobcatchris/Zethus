@@ -319,7 +319,9 @@ export async function dispatchGenerate(call: GenerateCall): Promise<boolean> {
     }
   }
   const guideFrames = (call.guideFrames ?? []).filter((frame) => frame.startsWith("data:image/"));
-  if (guideFrames.length > 0) {
+  // Z-824 (the belt to rackPayload's gate): a clip travels only beside a chosen mode - "V" or "VG".
+  // The empty mode ("No control") sends nothing, whatever reached this builder.
+  if (guideFrames.length > 0 && (call.guideMode === "V" || call.guideMode === "VG")) {
     body.guide_frames = guideFrames;
     // a raw-format family takes "" or "VG" (CONDITIONING_GUIDE_LETTERS): "V" there is a 422, so it is never sent
     body.guide_mode = call.guideRaw
