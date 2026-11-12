@@ -120,7 +120,7 @@ struct BlockWeights {
 
 // The full WanAttentionBlock forward (model.py:818), float32, single batch. x_in and x_out are S*dim
 // with S = f*h*w tokens; e is the shared time embedding [6, dim] (6*dim), to which this block's own
-// modulation is added and split into e0..e5 (model.py:876); context is the text encoder output
+// modulation is added and split into e0..e5 (model.py:876); context is the model text-projection output
 // [context_tokens, dim]. The residual stream is x_in copied, so x_in is not mutated.
 //
 //   self-attn:  xm = norm1(x)*(1+e1)+e0; q/k = RMSNorm(linear(xm)) over full dim, view [S,heads,hd],

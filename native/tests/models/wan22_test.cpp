@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "../formats/fixtures.hpp"
+#include "wan22_sampler_golden.hpp"
 #include "zethus/models/key_rules.hpp"
 #include "zethus/models/manifest.hpp"
 #include "zethus/models/wan22.hpp"
@@ -138,14 +139,11 @@ ZT_TEST(wan22_family, the_family_declares_the_engines_contract) {
   const ManifestFamilyFields f = wan22_family_fields();
   ZT_CHECK_EQ(f.scheduler, std::string("shifted_flow_16_steps_unipc"));
 
-  // sixteen steps over the shifted flow grid (shift 5): the vector starts at 1 and ends at 0, strictly descending
-  ZT_REQUIRE_EQ(f.stage_1_sigmas.size(), 17u);
-  ZT_CHECK(f.stage_1_sigmas.front() == 1.0);
-  ZT_CHECK(f.stage_1_sigmas.back() == 0.0);
-  for (std::size_t i = 1; i < f.stage_1_sigmas.size(); ++i) ZT_CHECK(f.stage_1_sigmas[i] < f.stage_1_sigmas[i - 1]);
-  for (std::size_t i = 0; i < f.stage_1_sigmas.size(); ++i) {
-    const double s = static_cast<double>(16 - i) / 16.0;
-    ZT_CHECK_NEAR(f.stage_1_sigmas[i], f.shift * s / (1.0 + (f.shift - 1.0) * s), 1e-15);
+  const auto& sigmas = wan22_sampler_golden::cases.front().sigmas;
+  ZT_REQUIRE_EQ(f.stage_1_sigmas.size(), sigmas.size());
+  for (std::size_t i = 0; i < sigmas.size(); ++i) {
+    ZT_CHECK(f.stage_1_sigmas[i] == static_cast<double>(sigmas[i]));
+    if (i > 0) ZT_CHECK(f.stage_1_sigmas[i] < f.stage_1_sigmas[i - 1]);
   }
   ZT_CHECK(f.stage_2_sigmas.empty());
   ZT_CHECK(f.stage_2_compact_sigmas.empty());

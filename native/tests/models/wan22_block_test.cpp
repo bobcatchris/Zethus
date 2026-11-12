@@ -1,7 +1,7 @@
 // The host reference math of a Wan 2.2 transformer block (Z-832, task: transformer block, math seam).
 // Each kernel is checked against an independent value: hand-computed float64 constants for the tiny
 // cases, and a numpy-generated rotary table for the real [44,42,42] head_dim-128 split. The full block
-// forward is checked end to end against a numpy float64 block reference (Temp/z832_block_golden.py):
+// forward is checked end to end against the NumPy float64 reference in native/tools/wan22_block_golden.py:
 // the weights come from an exact integer formula shared with that script, so only the 1024-float output
 // is baked here, and the float32 host path must land within rel L2 1e-4 of it.
 #include <array>
@@ -11,6 +11,7 @@
 #include <functional>
 #include <vector>
 
+#include "wan22_block_golden.hpp"
 #include "zethus/models/wan22_block.hpp"
 #include "zt_test.hpp"
 
@@ -81,7 +82,7 @@ wan22::BlockConfig make_cfg() {
   return c;
 }
 
-// The numpy float64 block output (Temp/z832_block_golden.out), rounded to float32. 4 tokens x 256 dim.
+// The independent NumPy float64 block output, rounded to float32. 4 tokens x 256 dim.
 constexpr std::array<float, 1024> kGolden = {
     -8.316312570e-01f, 5.775279964e-01f, 6.989951348e-02f, -7.993491687e-02f, 3.732190084e-01f, -4.256737271e-01f, 7.402917493e-02f, 6.354534807e-01f,
     -7.287179394e-01f, -1.114641068e-01f, 4.768503511e-01f, -1.100261970e+00f, 4.451827459e-01f, 3.094427203e-01f, -3.418498304e-01f, 3.713932368e-01f,
@@ -399,6 +400,28 @@ ZT_TEST(wan22_block, block_forward_matches_the_numpy_golden) {
 
   // The residual stream is a copy: x_in must come back untouched.
   for (std::size_t i = 0; i < x_in.size(); ++i) ZT_CHECK_EQ(x_in[i], x_copy[i]);
+}
+
+ZT_TEST(wan22_block, temporal_rope_and_shared_time_match_multiframe_goldens) {
+  const auto weights = make_block_weights();
+  const auto cfg = make_cfg();
+  const auto e = gen(6 * DIM, 28);
+  const auto context = gen(SC * DIM, 30);
+  for (const auto& golden : wan22_block_golden::cases) {
+    const auto [frames, height, width] = golden.grid;
+    const auto input = gen(static_cast<std::size_t>(frames) * height * width * DIM, 29);
+    std::vector<float> output(input.size());
+    ZT_REQUIRE_OK(wan22::block_forward(weights, cfg, input.data(), e.data(), context.data(), SC,
+                                      frames, height, width, output.data()));
+    ZT_REQUIRE_EQ(output.size(), golden.output.size());
+    double error = 0.0, norm = 0.0;
+    for (std::size_t i = 0; i < output.size(); ++i) {
+      const double difference = static_cast<double>(output[i]) - golden.output[i];
+      error += difference * difference;
+      norm += static_cast<double>(golden.output[i]) * golden.output[i];
+    }
+    ZT_CHECK_NEAR(std::sqrt(error / norm), 0.0, 1e-4);
+  }
 }
 
 ZT_TEST(wan22_block, block_forward_cancel_before_start_leaves_output_untouched) {

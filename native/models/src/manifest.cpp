@@ -17,6 +17,7 @@
 #include "zethus/models/h3.hpp"
 #include "zethus/models/ltx25.hpp"
 #include "zethus/models/wan22.hpp"
+#include "zethus/models/wan22_sampler.hpp"
 #include "zethus/runtime/paths.hpp"
 #include "zethus/runtime/sha256.hpp"
 #include "zethus/runtime/strutil.hpp"
@@ -802,7 +803,9 @@ ManifestFamilyFields h3_fasth3_omni_family_fields() {
 ManifestFamilyFields wan22_family_fields() {
   ManifestFamilyFields f;
   f.scheduler = "shifted_flow_16_steps_unipc";
-  f.stage_1_sigmas = shifted_flow_sigmas(16, 5.0);
+  const auto schedule = wan22::sampler_schedule();
+  for (const auto& step : *schedule) f.stage_1_sigmas.push_back(static_cast<double>(step.sigma));
+  f.stage_1_sigmas.push_back(0.0);
   f.shift = 5.0;
   f.fps = 16.0;
   f.size_snap = 16;
