@@ -1168,6 +1168,13 @@ def check_cheap_cpu_probes():
         # and the colour inside it, so a shipped zero cannot come back as a measurement. Four source mutants.
         "probe_z479_hud_readouts.py",
         "probe_z479_hud_readouts.py --mutants",
+        # Z-810 (Agent 5): the gateway's words for a dead core. The plain probe pins
+        # the exit-words table (3, 0xC0000409 signed and unsigned, the declared
+        # kExitTerminate 70), _with_exit_code's three branches and the cli.hpp header
+        # line, and its eight mutants (corrupted words, a lost key, a dropped mask, a
+        # drifted constant, a wording-less formatter and two header mismatches) each
+        # read red. CPU only, no card, no gateway, writes nothing.
+        "probe_core_exit_words.py",
     )
     failed = False
     for probe in probes:

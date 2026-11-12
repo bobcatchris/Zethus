@@ -22,10 +22,31 @@ import logging
 import queue as _queue
 import threading
 import time
+from typing import Callable
 
 from . import framing, messages, protocol as P, transport, wire
 
 logger = logging.getLogger(__name__)
+
+
+# Z-810: the core's exit statuses the gateway can name, and the words for each. A dead core used to leave
+# a bare number behind ("native core event channel closed (core exit code 3221226505)"); this table is
+# what the number means when the core is ended outside its own error paths:
+#   3           the C runtime's abort() status
+#   0xC0000409  Windows' fast-fail (STATUS_STACK_BUFFER_OVERRUN) - what an uncaught C++ exception ends
+#               with under /EHsc, or a failed stack check
+#   70          the terminate path's declared exit (cli.hpp's kExitTerminate)
+CORE_TERMINATE_EXIT_CODE = 70
+CORE_EXIT_WORDS: dict[int, str] = {
+    3: "the runtime's abort ended the core",
+    0xC0000409: "the runtime's fast-fail ended the core (an exception nothing caught, abort, or a failed stack check)",
+    CORE_TERMINATE_EXIT_CODE: "the core ended through std::terminate or abort() (an exception nothing caught, or an abort call)",
+}
+
+
+def core_exit_words(code: int) -> str:
+    """The words for a core exit code ('' when the table holds none); the signed and the unsigned spelling of a code give the same words."""
+    return CORE_EXIT_WORDS.get(int(code) & 0xFFFFFFFF, "")
 
 
 def _b64_to_bytes(value: str | None) -> bytes:
@@ -91,7 +112,11 @@ class ZethusCoreClient:
     # that had already ended). A class-level default, so a subclass that skips __init__ (probe_resident_budget's scripted client)
     # still reads 0.
     dropped_foreign_events: int = 0
-    def __init__(self, control: _Channel, events: _Channel):
+    # Z-810: how the core's exit code is read once a channel dies - a callable returning the code, or
+    # None when nobody here can read one (the death words then stay exactly as they are). A class-level
+    # default, so a subclass that skips __init__ (a scripted client) still reads None.
+    _exit_code: Callable[[], int] | None = None
+    def __init__(self, control: _Channel, events: _Channel, exit_code: Callable[[], int] | None = None):
         self.control = control
         self.events_ch = events
         self.capabilities: dict[str, str] = dict(events.peer_capabilities or {})
@@ -101,15 +126,22 @@ class ZethusCoreClient:
         self._closed = threading.Event()
         self._pump: threading.Thread | None = None
         self._control_error: BaseException | None = None
+        # Z-810: the exit-code reader this session was built with (None keeps the death words unchanged)
+        self._exit_code = exit_code
 
     # ---- connect / lifecycle ------------------------------------------------
     @classmethod
     def connect(cls, *, control_endpoint: str | None = None, event_endpoint: str | None = None,
                 timeout_s: float = 10.0, capabilities: dict[str, str] | None = None,
-                request_capabilities: list[str] | None = None) -> "ZethusCoreClient":
+                request_capabilities: list[str] | None = None,
+                exit_code: Callable[[], int] | None = None) -> "ZethusCoreClient":
         """Handshake both channels. Raises ``NativeCoreUnavailable`` when
         nothing answers, ``ProtocolError`` when the peer refuses or speaks the
-        wrong major version, or when a required capability is missing."""
+        wrong major version, or when a required capability is missing.
+
+        ``exit_code`` (Z-810) is how this session reads the core's exit code once a
+        channel dies: a callable returning the code (or None). The death words then
+        carry what the code says; the default None leaves the wording unchanged."""
         ctl_addr = control_endpoint or P.control_endpoint()
         evt_addr = event_endpoint or P.event_endpoint()
         try:
@@ -123,7 +155,7 @@ class ZethusCoreClient:
         except (FileNotFoundError, ConnectionRefusedError, OSError) as exc:
             control.close()
             raise P.NativeCoreUnavailable(f"no native core event channel on {evt_addr}: {exc}") from exc
-        client = cls(control, events)
+        client = cls(control, events, exit_code=exit_code)
         # the core may name itself with either key (CONFORMANCE.md section 6)
         client.peer = (client.capabilities.get("implementation")
                        or client.capabilities.get("engine_kind") or "zethus-core")
@@ -183,7 +215,10 @@ class ZethusCoreClient:
                 return
             except (framing.ConnectionClosed, OSError):
                 if not self._closed.is_set():
-                    self._push_event({"event": "worker_error", "error": "native core event channel closed"})
+                    # Z-810: the death words carry what the exit code says (a mapped status names the
+                    # death; no reader, or an unreadable code, leaves the sentence as it was)
+                    self._push_event({"event": "worker_error",
+                                      "error": self._with_exit_code("native core event channel closed")})
                 return
             if env.get("kind") != P.MESSAGE_KIND_EVENT:
                 continue
@@ -219,6 +254,22 @@ class ZethusCoreClient:
                 self._events.put_nowait(event)
             except (_queue.Empty, _queue.Full):
                 pass
+
+    # ---- the words for a dead core (Z-810) -----------------------------------
+    def _with_exit_code(self, words: str) -> str:
+        """``words`` plus what the core's exit code says. No reader at all leaves
+        the words standing; a reader that cannot produce a code says so, and a
+        code the table knows appends its words."""
+        if self._exit_code is None:
+            return words
+        try:
+            code = self._exit_code()
+        except Exception:
+            code = None
+        if code is None:
+            return f"{words} (core exit code not available)"
+        said = core_exit_words(code)
+        return f"{words} (core exit code {int(code)}{': ' + said if said else ''})"
 
     # ---- commands -----------------------------------------------------------
     def _send_command(self, body_field: str, body: dict, job_id: str = "") -> None:
