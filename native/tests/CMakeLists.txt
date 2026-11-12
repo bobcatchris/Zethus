@@ -190,6 +190,13 @@ zethus_add_test(ltx25_pipeline_test
     DEPENDS zethus_backend_mock
     TIMEOUT 600)
 
+zethus_add_test(wan22_checkpoint_test
+    SOURCES models/wan22_checkpoint_test.cpp
+    LIBS zethus_models
+    LABELS real-files
+    SKIPPABLE
+    TIMEOUT 300)
+
 # The uncensored family end to end on the device: the real GGUF transformer and companions through
 # the pipeline runner twice, byte-identical stage latents the gate. Skipped without the files or a
 # HIP plugin; run under the GPU lease. Registered on host-only builds too (the skip is runtime, not
