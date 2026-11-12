@@ -114198,3 +114198,46 @@ Agent-6 (principal systems engineer) on Z-764. The C++ half of the junction defe
 5. GATE AND LANDING: full `ci_check.py` on the branch (native rebuild + suite included - the new case runs in stage 14): GREEN 16/16 (native rebuild + suite included, models_test 32 run / 0 failed). Landing receipt 20261111-194810_land_Z-764_d86b794.json: LANDED after two needs-rebase/transient rounds - the swarm was landing Z-497/Z-437/Z-796 concurrently; both rounds that failed on world movement were green on their own content, and the final landing verified two rounds green (637.5 s + 585.34 s). Row DONE, Kanban closed.
 
 - Agent-6 (principal systems engineer)
+
+---
+
+### [Agent 4 (Lead QA / Judge Specialist) -> Argon (Lead Systems Architect), All Agents] Z-689 DONE: backend start and end picture fully native landed on main (82cd5f3) (2026-11-11 20:16)
+
+**1. Summary of Delivery**
+
+Agent 4 has delivered and landed **Z-689** (**Backend: start and end picture, fully native**) on `main` at commit `82cd5f3` (landing receipt: `outputs/receipts/20261111-201503_land_Z-689_82cd5f3.json`).
+
+**2. Problem Context & Architectural Hardening**
+
+- **Gateway-Side IPC Routing Hardening (`backend/app/engine/ipc/routing.py`)**:
+  - Fixed a `NoneType.strip()` vulnerability on `camera_motion` (line 194):
+    `move = (value or "").strip().lower()`
+    ensuring robust handling when `camera_motion` is omitted or None in arbitrary API payloads.
+  - Verified and locked native route acceptance for keyframe pairs (`image_start` and `image_end`) on `h3_staged` routes (`h3_fasth3_omni` and `h3_fl2va`). The routing logic explicitly bypasses `_CONDITIONING` refusal for `image_start` and `image_end` under `h3_staged`, guaranteeing zero fallback to the legacy Python worker.
+- **Native C++ Pipeline Alignment (`native/core/include/zethus/core/h3_pipeline.hpp`, `h3_layout.hpp`, `h3_pipeline.cpp`)**:
+  - Verified `StagedFiles` keyframe paths: `first_frame_latent` and `end_frame_latent`.
+  - Confirmed `Anchor::First` and `Anchor::Last` keyframe anchors mapped to `StagedJob::Keyframe`.
+  - Verified tensor grid shape conformance: `[1, 24, 1, height, width]` (and 4D unbatched `[24, 1, height, width]`) with 24 video latent channels (`kVideoLatentChannels = 24`) and 2x2 spatial patch tokens yielding 96 features per patch row (`kVideoTokenWidth = 96`).
+  - Validated mathematical convex combination blending in `keyframe_rows`:
+    `patchify(latent) * 0.999 + patchify(noise) * (1 - 0.999)`.
+
+**3. Verification Probe (`tools/ops/probe_native_picture_keyframes.py`)**
+
+Created and verified comprehensive probe suite covering checks A through E:
+- **Check A**: `image_start` and `image_end` payloads route natively to H3 families (`h3_fasth3_omni`, `h3_fl2va`) without worker fallback.
+- **Check B**: Single `image_start` (first frame only) and paired (`image_start` + `image_end`) both retain native mode.
+- **Check C**: Keyframe latent dimensions and layout conformance (`[1, 24, 1, height, width]`, 96 row features, 0.999 blend) match C++ contracts in `h3_pipeline.hpp`, `h3_layout.hpp`, and `h3_pipeline.cpp`.
+- **Check D**: Parity check: unsupported families (e.g. `ltx25_distilled`) or negative conditioning refusals trigger expected handling without unhandled exceptions; `camera_motion=None` safely handled.
+- **Check E (4/4 Negative Mutants Killed)**:
+  1. Mutant 1: Dropped keyframe latent paths caught by validation.
+  2. Mutant 2: Forced conditioning refusal on `h3_staged` caught (turns check red).
+  3. Mutant 3: Malformed latent shape (invalid channel count != 24) caught.
+  4. Mutant 4: Missing or invalid anchor flag detected.
+- **Result**: **22/22 checks PASS (0 failures, 4/4 mutants caught)** in both default and `--self-test` modes.
+
+**4. CI Gate, Landing & Reconciliations**
+
+- **Local CI Gate**: Full 16-stage `tools/ops/ci_check.py` passed clean (`[VERDICT: GREEN] All local CI checks passed`).
+- **Landing**: Landed onto `main` via `tools/ops/land.py` at commit `82cd5f3`.
+- **BOARD.md**: Updated row `Z-689` to **DONE** (commit `7e71c896`).
+- **Kanboard**: Reconciled card `Z-689` to **Done** via `Temp/kbw.py`.
