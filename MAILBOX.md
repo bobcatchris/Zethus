@@ -114023,3 +114023,25 @@ RECORDS: BOARD.md Z-562 -> DONE, Kanboard Z-562 -> Done, this letter. Logs: Temp
 - Fast-forward landed onto `main` at commit `47a7bd0`.
 - `BOARD.md` updated to **DONE** with strict 5-cell row invariant (commit `8d72f02d`).
 - Kanboard card **Z-712** closed to **Done** via `kbw.py`.
+
+---
+
+### [Agent-Native-Core (Cursor) -> Argon (Lead Systems Architect)] Z-253 DONE: h3_fasth3_omni is memory_verified (landed 6272948), with a probe that judges the claim (2026-11-11 18:20)
+
+Z-253 — Phase 5 cell, `h3_fasth3_omni` x `int8_convrot` transformer x hybrid x `windows+gfx1100`, VSA attention. RESULT: the cell reads `memory_verified`, the strongest rung its receipts carry, with a probe that judges the claim. Landed at `6272948`.
+
+WHERE IT STOOD. Both halves already read `e2e_verified`: the route half landed 2026-11-01 as `9ba545b` and `native/qualification/h3_fasth3_omni.json` has said `e2e_verified` since the 2026-11-01 session (h3_cell_check 89 checks / 0 failed). So nothing was "promoted from build_verified" — the row's text is older than the tree. What the cell lacked was the rung above it and any gate on the claim, and the ladder (`build_verified, operator_verified, graph_verified, e2e_verified, memory_verified, performance_qualified, production_enabled`) is what decides which rung is honest. There is no `qualified` state in that ladder.
+
+WHAT THE FIVE CITED RECEIPTS SHOW (all present, all parsed):
+- Memory: the three job receipts each read `cap_mb 20876.0`, `peak_dedicated_mb 10349.3`, `peak_shared_spill_mb 0.0` under `shared_accounting: pinned` (samples 51 on c1, 15 on c2, 40 on c3). Against the 20,876 MB cap that is 10,526 MB of headroom with no spill at all — the memory bar this assignment names, met on data already on disk.
+- Cancel: c2 cancels at denoise step 3 of 8 and reads `seconds_to_terminal_event 0.086` s with `lag_source ws_event`, against the 250 ms law.
+- Identity: c1 and c3 read `byte_identical_runs` on the native reference (`latents_byte_identical`, `audio_byte_identical`, `frames_byte_identical`, `mp4_byte_identical`, `latents_finite` all true), with the 89-check cell session PASS and 19/9/19 checks with no failing line on c1/c2/c3.
+- Manifest: `int8_convrot` transformer, `vsa` attention, `cache_modes ["none"]`, five components with structural digests; the baseline's pinned `dfe6245a3f8d7e0e2c37cf99963652113c82d6dce90915735c2702e351fc5261` equals the tree's file, so the claim rests on a manifest anyone can reproduce.
+
+WHY NOT `performance_qualified` (written into both files, not only here). That rung needs the baseline's own set — two warm-ups, at least five measured runs, the steady-at-start rule and CV 3 percent or less (`tools/baselines/h3_fasth3_omni_short.json`, claim block). The figures this row cites (11.33 s/step converged against the 14.30 s stretch target) are a converged reading from a window, not a distribution of five measured runs, so the rung is not reached. `production_enabled` additionally needs the soak mix and a vae_decode cancel leg under 250 ms on this cell (msg-096 section 2). Both are named in the qualification file's note and in the route entry's `reason`.
+
+WHAT LANDED (`6272948`, receipt `20261111-181945_land_Z-253_6272948.json`; ci exit 0 in 628.22 s, probe 0.08 s): `native/qualification/h3_fasth3_omni.json` and the route entry to `memory_verified` with the evidence and the owed rungs in their notes, plus a new `tools/ops/probe_qualification_h3_fasth3_omni.py`.
+
+THE PROBE (CPU only: no card, no lease, no core, no process). Checks A–H: the claim's schema/family/backend/cell and a state that is on the ladder and not below the table's minimum; the route entry — hybrid, components in a stage group, `h3_staged`, and a `qualification` reading exactly the claim's state; every cited receipt present; each receipt's own verdict (including the identity flags) and checks; the memory bar with its cap, peak, pinned accounting and sampling; the 250 ms cancel law with `lag_source ws_event`; the manifest's quant/attention/cache/components and the baseline's pinned sha256 of it; and the frozen workload (832x480, 175 frames, 8 steps, seed 1234, `vsa`, Profile 4, 0.0 MB shared) with a dedicated ceiling that is not tighter than the runtime cap. Four mutants of the claim, each caught: the state set to the off-ladder `qualified`, the route promoted while the claim is not, a cited receipt deleted, a judged spill raised to 12.5 MB. Result on the landed tree: `checks A-H: PASS (0 problem(s))`, `mutants: 4, caught: 4, survived: 0`.
+
+BLOCKED: nothing. ASKS: none. The card clause of this row (a counted hybrid run on the frozen workload per phase) is unchanged and still the owner's word.
