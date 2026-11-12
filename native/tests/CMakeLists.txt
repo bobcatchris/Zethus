@@ -16,6 +16,14 @@ zethus_add_test(w4a8_test
     SOURCES formats/w4a8_test.cpp
     LIBS zethus_formats)
 
+# The NVFP4 host decode (Z-834): the E2M1 table, the E4M3 scale byte, the cuBLAS scale swizzle, the nibble order, the
+# three output types, the split of rows, the refusals and a quantize/decode round trip, every expected value computed by
+# hand from the format's definition (no golden fixture is in the tree and no Eros checkpoint is here to cut one from).
+# Host code only, no HIP, no GPU, no checkpoint.
+zethus_add_test(nvfp4_test
+    SOURCES formats/nvfp4_test.cpp
+    LIBS zethus_formats)
+
 # The W4A8 DEVICE decode's CPU half (Z-823): the reference in zethus/hip/w4a8_reference.hpp against the host decoder on
 # every golden case, plus the three bit-exactness traps (low nibble first, ties-to-even, a NaN scale zeroing its group).
 # Host code only, no HIP, no GPU: the device case of this file is registered under ZETHUS_ENABLE_HIP in the HIP
