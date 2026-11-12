@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
+#include <set>
 #include <system_error>
 
 #include "zethus/formats/gguf.hpp"
@@ -592,11 +593,29 @@ std::optional<fs::path> locate_checkpoint(const fs::path& root, std::string_view
 
   const fs::path name = rel.filename();
   std::vector<fs::path> hits;
+  // Z-764 (finding 66): the walk follows junctions and directory symlinks. The store reaches weights
+  // through NTFS junctions to other volumes (ckpts/encoders -> G:), and without
+  // follow_directory_symlink MSVC's recursive_directory_iterator lists a junction as a directory but
+  // never descends into it, so weights that are present read as absent to the name search (the direct
+  // path above still resolves through a junction; only the discovery walk was blind). The flag admits
+  // cycles a junction loop can form, so the descent is guarded: a directory whose canonical path is
+  // already walked (two reparse points resolving to one target, or a junction back to an ancestor)
+  // is not entered again, and a directory whose canonical path cannot be resolved at all (an invalid
+  // reparse point) is listed but never descended into.
+  std::set<fs::path> descended;
   ec.clear();
-  fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec);
+  fs::recursive_directory_iterator it(root, fs::directory_options::follow_directory_symlink | fs::directory_options::skip_permission_denied, ec);
   const fs::recursive_directory_iterator end;
   for (; !ec && it != end; it.increment(ec)) {
     std::error_code entry_ec;
+    if (it->is_directory(entry_ec) && !entry_ec) {
+      std::error_code can_ec;
+      const fs::path resolved = fs::canonical(it->path(), can_ec);
+      if (can_ec || !descended.insert(fs::path{resolved}.make_preferred()).second) {
+        it.disable_recursion_pending();
+        if (can_ec) continue;  // unresolvable entry: its name can still be a file's, but never descend
+      }
+    }
     if (it->path().filename() == name && it->is_regular_file(entry_ec)) hits.push_back(it->path());
   }
   if (hits.empty()) return std::nullopt;

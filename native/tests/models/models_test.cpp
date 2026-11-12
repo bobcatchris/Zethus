@@ -6,6 +6,7 @@
 // family table. Tests that need the real checkpoints live in models_real_test.cpp.
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <fstream>
 #include <iterator>
 #include <map>
@@ -867,6 +868,69 @@ ZT_TEST(manifest, files_are_located_by_path_then_by_name) {
   ZT_CHECK(!locate_checkpoint(root, "nope.safetensors").has_value());
   ZT_CHECK(!locate_checkpoint(root / "no_such_root", "a.safetensors").has_value());
 }
+
+#ifdef _WIN32
+namespace {
+
+// mklink /J needs backslash paths and no trailing separators; the junction is a reparse point the
+// std::filesystem walk treats per directory_options::follow_directory_symlink (the Z-764 test below).
+bool make_junction(const std::filesystem::path& link, const std::filesystem::path& target) {
+  const std::string cmd = "cmd /c mklink /J \"" + link.string() + "\" \"" + target.string() + "\"";
+  return std::system(cmd.c_str()) == 0;
+}
+
+}  // namespace
+
+ZT_TEST(manifest, the_name_walk_follows_junctions_and_cuts_their_cycles) {
+  namespace fs = std::filesystem;
+  // The store shape this row is about: the junction target lives OUTSIDE the walked root (the repo's
+  // ckpts junctions point at G:), so the only path from the root to the weights goes through the
+  // junction - the unflagged walk has no other way in. That is why the target tree is a sibling.
+  const fs::path outside = zt::scratch_dir() / "ckpts_junction_outside";
+  const fs::path root = zt::scratch_dir() / "ckpts_junctions";
+  std::filesystem::remove_all(outside);
+  std::filesystem::remove_all(root);
+  std::filesystem::create_directories(outside / "deep");
+  std::filesystem::create_directories(root);
+  zt::write_file(outside / "deep" / "target.safetensors", fixtures::pattern(8, 7));
+
+  ZT_REQUIRE(make_junction(root / "aliased_store", outside));
+
+  // the direct path resolves through a junction (is_regular_file follows the reparse point) - this
+  // half worked before Z-764; it is pinned so the two halves of the function stay distinguishable
+  ZT_CHECK_EQ(locate_checkpoint(root, "aliased_store/deep/target.safetensors").value_or(fs::path{}),
+              root / "aliased_store" / "deep" / "target.safetensors");
+
+  // THE Z-764 FIX: the by-name discovery walk descends into the junction. The manifest names a path
+  // that misses directly, so the walk searches by file name - and the only copy lives behind the
+  // junction. Without follow_directory_symlink this returned nullopt (present weights read absent).
+  ZT_CHECK_EQ(locate_checkpoint(root, "aliased_store/no_such_dir/target.safetensors").value_or(fs::path{}),
+              root / "aliased_store" / "deep" / "target.safetensors");
+
+  // THE MUTANT PROOF, IN TEST: the identical walk WITHOUT the flag sees the junction as a directory
+  // entry but never descends - the file behind it does not exist for that walk, and here there is no
+  // second copy under the root that could hide the blindness. If a compiler or an STL update ever
+  // makes the unflagged walk follow junctions, this check goes red and tells the lane the mutant is
+  // no longer real and the discovery pin above no longer proves the flag load-bearing.
+  {
+    std::error_code ab_ec;
+    fs::recursive_directory_iterator ab_it(root, fs::directory_options::skip_permission_denied, ab_ec);
+    fs::recursive_directory_iterator ab_end;
+    bool mutant_sees_target = false;
+    for (; !ab_ec && ab_it != ab_end; ab_it.increment(ab_ec)) {
+      std::error_code file_ec;
+      if (ab_it->path().filename() == "target.safetensors" && ab_it->is_regular_file(file_ec)) mutant_sees_target = true;
+    }
+    ZT_CHECK(!mutant_sees_target);
+  }
+
+  // THE CYCLE: a junction back to an ancestor. The walk enters it (the flag says follow), the
+  // canonical-path dedup cuts the second descent, the function terminates and still answers.
+  ZT_REQUIRE(make_junction(root / "loop", root));
+  ZT_CHECK_EQ(locate_checkpoint(root, "loop/loop/deeper/target.safetensors").value_or(fs::path{}),
+              root / "aliased_store" / "deep" / "target.safetensors");
+}
+#endif
 
 ZT_TEST(manifest, verify_reports_each_component_separately) {
   const std::filesystem::path root = zt::scratch_dir() / "verify_root";
