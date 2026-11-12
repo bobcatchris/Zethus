@@ -1583,8 +1583,10 @@ ZT_TEST(ltx25_pipeline, a_cancel_while_the_joint_models_weights_load_ends_the_jo
   std::filesystem::create_directories(dir);
   ZT_REQUIRE(std::getenv("ZETHUS_POLL_GAUGE") == nullptr);
   const std::string_view site = "while the joint model's weights load";
-  // every layer the create reads is asked about first: the head's of each stream and the cross AdaLN heads of each
+  // every layer the create reads is asked about first: the head's of each stream and the cross AdaLN heads of each, plus the
+  // create's own entry ask (Z-487), which is named for the same site.
   const std::uint32_t layers = static_cast<std::uint32_t>(2 * kHeadLinearCount + 2 * kCrossHeadLinearCount);
+  const std::uint32_t load_asks = layers + 1;
 
   {
     // the asks the create makes, counted by cancelling at the ask that follows the cold load
@@ -1601,7 +1603,7 @@ ZT_TEST(ltx25_pipeline, a_cancel_while_the_joint_models_weights_load_ends_the_jo
     Result<PipelineResult> done = runner.run(job, callbacks);
     ZT_REQUIRE(!done.ok());
     ZT_CHECK(done.error().code == Errc::Cancelled);
-    ZT_CHECK_EQ(asked_here, layers);
+    ZT_CHECK_EQ(asked_here, load_asks);
   }
 
   {
