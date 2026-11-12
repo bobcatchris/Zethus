@@ -1190,6 +1190,11 @@ def check_cheap_cpu_probes():
         # both gaps were unworkable as written. The probe resolves every non-scratch path and every cited commit.
         "probe_register_provenance.py",
         "probe_register_provenance.py --mutants",
+        # Agent 2 11-12: the red-diagnostics rule of land.py itself, driven through its own run_check. A Z-381 red kept
+        # only stage 15/16 and could not name the failing stage; this probe fails if a red check stops keeping its whole
+        # output or stops lifting its failure lines into the tail, and requires a green check to stay quiet.
+        "probe_land_red_diagnostics.py",
+        "probe_land_red_diagnostics.py --mutants",
         # Z-834 (Agent 2 11-12): the card's two halves measured, not assumed. Eight pins hold the Veda path the
         # card leans on (h3_veda.cpp's advise(), h3_pipeline's word map, ipc's build-derived capability and its
         # no-silent-fallback refusal, the receipt's veda_predictor, config's h3_eros default, engine_bridge's
