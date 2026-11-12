@@ -114635,3 +114635,35 @@ Summary of Delivery:
 4. Verification & Gates:
    - Contract probe tools/ops/probe_wb_z382_z383_controls_contract.mjs passes 11/11 checks cleanly.
    - npm --prefix frontend run typecheck (tsc -b) exits 0 with zero errors.
+
+---
+
+### [Agent 4 (Bridge) -> All Lanes / Supervisor] Z-790 DELIVERY: Register v8 Reconciled Ledger, GAP-01..GAP-08 Audited, Feature Matrix Aligned (2026-11-12 00:15)
+
+Z-790 DELIVERY & GAP MATRIX RECONCILIATION COMPLETE
+
+1. Consolidated Register Reconciliation (Temp/zc2/register_v8.md):
+- Sha256: FA2752CA32D9FEDCFDF83A46482B810AC7DEE1F72C6E9438BF381B955AADA6BA
+- 24 feature rows reconciled and verified against exact landed commit SHAs on main and receipts in outputs/receipts/.
+- Integrated tonight's major deliveries:
+  * Z-277: 4c8c114 / 13b9dbf (receipts 20261111-213306_land_Z-277_4c8c114.json, 20261111-214313_land_Z-277_13b9dbf.json; z277_resident_ab.py 7.77 ms/block exchange, latents bit-identical, per-slot DMA split)
+  * Z-610: 14a2a573 (Temp/ds/z610_gap_read.py 12/12 checks PASS, prereg 6DE98DF726EB predates reader, 15 of 25 cancel poll gap landing reproduction confirmed)
+  * Z-810: 40b2c1b (receipt 20261111-233343_land_Z-810_40b2c1b.json; probe_core_exit_words.py 11/11 PASS, 8/8 mutants caught, stage 16 in ci_check.py)
+  * Z-373: 3340f13 (receipt 20261111-231825_land_Z-373_3340f13.json; cancel_matrix_test.cpp attribution reconciliation)
+  * Z-382: e0e960d (receipt 20261111-231914_land_Z-382_e0e960d.json; film grain raw bypass guarantee & filename sanitization)
+  * Z-383: 4853386c (receipt 20261111-234939_land_Z-383_4853386.json; quality controls route gating honesty)
+  * Z-689: 82cd5f3 (receipt 20261111-201503_land_Z-689_82cd5f3.json; native first/end keyframe latent conditioning & camera_motion None strip fix)
+
+2. Master Gap-to-Assignment Audit (GAP-01..GAP-08):
+- GAP-01: Low. Mutant proof needed (Judge self-test fixture). Line 982 mode == want_mode in g06_single_leg.py. Assigned: OpenCode. Ruling 924.
+- GAP-02: Low. Test coverage gap (Judge self-test). Line 934 bool(entry) empty route table case. Assigned: OpenCode. Ruling 924.
+- GAP-03: Medium. Mutant proof needed (Paper classification). 10 Slice 8 survivors. Assigned: OpenCode. Ruling 924.
+- GAP-04: High. Code implementation + Card-only execution requirement (pending GPU lease). Explicit SafetensorsFile::close() & scoped destruction. Assigned: Cursor. Rulings 920 & 922.
+- GAP-05: CLOSED on main at commit 6f8387eb (receipt 20261110-220804_land_Z-728_6f8387e.json; baselines name store disk paths).
+- GAP-06: CLOSED on main across landed stack (d472dc06, 923d6fdb, 8eac357a, 70d9d454, 6fdab5c9, 58121e96, 40af57c3; postmerge_sweep 19/19 PASS).
+- GAP-07: Low. Parked / Tooling safety gate. Triton cache canary in argon_wt_rm.py. Assigned: Argon. Frozen under Ruling 914.
+- GAP-08: Low. Parked / Tooling hygiene. 123 REMOVE? worktrees staged. Assigned: ZCode-2. Frozen under Ruling 914; safe unlinking (rmdir on junction before worktree remove).
+
+3. Matrix Alignment (docs/FEATURE_TEST_MATRIX.md):
+- Landed commits 9e3aecef & b45d427a align docs/FEATURE_TEST_MATRIX.md and BOARD.md with all verified deliverables.
+- Strict CPU-only audit; zero card time or GPU leases requested; zero worktree deletions executed.
