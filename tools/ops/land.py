@@ -104,6 +104,9 @@ from pathlib import Path
 SCHEMA = "zethus.land/1"
 DEFAULT_REPO = Path(__file__).resolve().parent.parent.parent
 TAIL_LINES = 25
+# What a red check's own words for a failure look like: ci_check's per-stage `[FAIL] <probe>: ...`, its `[VERDICT: RED]`, and a
+# python/pytest failure line. Lifted out of the full output into the tail so a trimmed receipt still names the stage (Z-834 follow-up).
+FAILURE_LINE = re.compile(r"\[FAIL\b|\bVERDICT: RED\b|^\s*FAILED\b|^\s*AssertionError\b|\bError:\s")
 # What a check's interpreter is judged by in the receipt (Z-233): the three packages whose absence or age has failed a landing.
 # Read from the installed metadata, so naming them imports nothing (no torch, no numpy).
 INTERPRETER_PACKAGES = ("numpy", "protobuf", "fastapi")
@@ -617,12 +620,40 @@ def run_check(name: str, cmd: str, cwd: Path, timeout_s: float, env: dict, pytho
         result["seconds"] = round(time.monotonic() - started, 2)
     lines = [ln.rstrip() for ln in (out or "").splitlines() if ln.strip()]
     result["tail"] = lines[-TAIL_LINES:]
+    result["output_lines"] = len(lines)
+    if not check_ok(result):
+        # Z-834 follow-up (Agent 2 11-12): a red check has to name its own stage. `tail` is the LAST TAIL_LINES lines, and
+        # on a 16-stage ci run those are stage 15/16 plus the verdict, so the stage that actually failed is cut off - a
+        # Z-381 landing went red tonight and its receipt could not say which stage. Keep the whole output in a file and lift
+        # the failure lines into the tail so they survive truncation wherever the receipt is read.
+        result["log"] = keep_full_log(cwd, name, out or "")
+        markers = [ln for ln in lines if FAILURE_LINE.search(ln)]
+        if markers:
+            result["failure_lines"] = markers[-5:]
+            result["tail"] = markers[-5:] + result["tail"]
     if not check_ok(result):
         for line in reversed(result["tail"]):          # the exception line is the last of the traceback, so the newest match is it
             if INTERPRETER_FAILURE.match(line.strip()):
                 result["interpreter_failure"] = line.strip()[:200]
                 break
     return result
+
+
+def keep_full_log(cwd: Path, name: str, text: str) -> str:
+    """Write a failed check's whole output under the repository's Temp (rule 2: never the system drive) and say where.
+
+    The name is the check's (ci, probe-1, ...) with one file per check, so the newest red run's stage is readable after the
+    receipt has been trimmed. A failed write is not allowed to turn a red check into a crash: the path says why."""
+    safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", name)[:40] or "check"
+    root = Path(__file__).resolve().parents[2] / "Temp" / "land_checks"
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        path = root / f"{safe}.log"
+        path.write_text(text, encoding="utf-8", errors="replace")
+        return str(path)
+    except OSError as exc:
+        return f"could not write the full log: {exc}"
+
 
 
 def check_ok(result: dict) -> bool:
