@@ -24,6 +24,7 @@
 #include <cstring>
 #include <filesystem>
 #include <functional>
+#include <limits>
 #include <span>
 #include <string>
 #include <vector>
@@ -128,6 +129,7 @@ std::vector<T> download(const host::Buffer& buffer, std::size_t count) {
 // ----------------------------------------------------------------------------------- the kernel's arithmetic, written again
 
 constexpr std::uint32_t kRms = ZETHUS_ROWNORM_RMS;
+constexpr std::uint32_t kL2Clamp = ZETHUS_ROWNORM_L2_CLAMP;
 constexpr std::uint32_t kWeight = ZETHUS_ROWNORM_WEIGHT;
 constexpr std::uint32_t kScale = ZETHUS_ROWNORM_SCALE;
 constexpr std::uint32_t kShift = ZETHUS_ROWNORM_SHIFT;
@@ -167,7 +169,7 @@ zethus_op_desc make_desc(const Case& c) {
   d.rows = c.rows;
   d.cols = c.cols;
   d.flags = c.flags;
-  d.eps = (c.flags & kRms) != 0u ? 1e-6 : 0.0;
+  d.eps = (c.flags & kL2Clamp) != 0u ? 1e-12 : (c.flags & kRms) != 0u ? 1e-6 : 0.0;
   return d;
 }
 
@@ -188,6 +190,18 @@ Inputs make_inputs(const Case& c, std::uint64_t seed) {
       if ((k + r) % 17 == 3) v *= 40.0f;       // outliers, as a transformer's activations have
       if ((k * 7 + r) % 23 == 5) v *= 1e-3f;   // and small ones
       if (r == 1) v = 0.0f;                     // a row of zeros: the epsilon alone decides its factor
+      if ((c.flags & kL2Clamp) != 0u) {
+        const float eps = static_cast<float>(make_desc(c).eps);
+        if (r == 2) v = k == 0 ? -eps * 0.25f : 0.0f;  // below the floor
+        if (r == 3) v = k == 0 ? eps : 0.0f;           // at the floor in F32 (BF16 sees its rounded input)
+        if (r == 4) v = k == 0 ? -eps * 2.0f : 0.0f;   // above the floor
+        if (r == 5 || r == 6) {
+          const float factor = r == 5 ? 0.99f : 1.01f;
+          v = (k % 2 == 0 ? 1.0f : -1.0f) * (eps / std::sqrt(static_cast<float>(c.cols))) * factor;
+        }
+        if (r == 7) v = k == 0 ? std::nextafter(eps, 0.0f) : 0.0f;
+        if (r == 8) v = k == 0 ? std::nextafter(eps, 2.0f * eps) : 0.0f;
+      }
       in.x[static_cast<std::size_t>(r * c.cols + k)] = round_to(c.bf16_act, v);
     }
   }
@@ -204,18 +218,23 @@ Inputs make_inputs(const Case& c, std::uint64_t seed) {
 
 // The words of y the kernel writes, as its arithmetic gives them: float32 throughout, one rounding to the storage type at the end.
 std::vector<std::uint32_t> expected_words(const Case& c, const Inputs& in) {
-  const float eps = static_cast<float>((c.flags & kRms) != 0u ? 1e-6 : 0.0);
+  const float eps = static_cast<float>(make_desc(c).eps);
   std::vector<std::uint32_t> out(in.x.size());
   for (std::int64_t r = 0; r < c.rows; ++r) {
     const float* row = in.x.data() + r * c.cols;
-    float inverse = 1.0f;
-    if ((c.flags & kRms) != 0u) {
+    float inverse = 1.0f, denominator = 1.0f;
+    if ((c.flags & (kRms | kL2Clamp)) != 0u) {
       const float total = tree_sum_of_squares(row, c.cols);
-      inverse = 1.0f / std::sqrt(total / static_cast<float>(c.cols) + eps);
+      if ((c.flags & kRms) != 0u) inverse = 1.0f / std::sqrt(total / static_cast<float>(c.cols) + eps);
+      else denominator = std::max(std::sqrt(total), eps);
     }
     for (std::int64_t k = 0; k < c.cols; ++k) {
       float v = row[k];
       if ((c.flags & kRms) != 0u) v *= inverse;
+      if ((c.flags & kL2Clamp) != 0u) {
+        v /= denominator;
+        v *= std::sqrt(static_cast<float>(c.cols));
+      }
       if ((c.flags & kWeight) != 0u) v *= in.weight[static_cast<std::size_t>(k)];
       if ((c.flags & kScale) != 0u) {
         const float s = in.scale[static_cast<std::size_t>(k)];
@@ -272,7 +291,23 @@ struct Scratch {
   host::Buffer shift{empty_buffer(static_cast<std::uint64_t>(kMaxCols) * 4)};
 };
 
-// Runs the case on the card and returns how many words of y differ from the arithmetic written again.
+// L2_CLAMP's sqrt/divide can differ across host libm and device arithmetic. Only the new flag gets this tolerance;
+// the existing RMS and elementwise tests still demand identical words.
+bool l2_word_close(const Case& c, std::uint32_t got, std::uint32_t want) {
+  if (got == want) return true;
+  if ((c.flags & kL2Clamp) == 0u) return false;
+  if (c.bf16_act) {
+    if ((got & 0x8000u) != (want & 0x8000u) || (got & 0x7fffu) >= 0x7f80u || (want & 0x7fffu) >= 0x7f80u) return false;
+    return got > want ? got - want <= 1u : want - got <= 1u;
+  }
+  float a, b;
+  std::memcpy(&a, &got, sizeof a);
+  std::memcpy(&b, &want, sizeof b);
+  if (!std::isfinite(a) || !std::isfinite(b)) return false;
+  return std::fabs(a - b) <= 8.0f * std::numeric_limits<float>::epsilon() * std::max(1.0f, std::fabs(b));
+}
+
+// Runs the case on the card and returns how many words fail the arithmetic written again.
 std::size_t run_case(Scratch& s, const Case& c, bool in_place, std::uint64_t seed) {
   const Inputs in = make_inputs(c, seed);
   upload_activations(s.x, c, in.x);
@@ -292,7 +327,7 @@ std::size_t run_case(Scratch& s, const Case& c, bool in_place, std::uint64_t see
   std::size_t wrong = 0;
   std::size_t first = want.size();
   for (std::size_t i = 0; i < want.size(); ++i) {
-    if (got[i] != want[i]) {
+    if (!l2_word_close(c, got[i], want[i])) {
       if (wrong == 0) first = i;
       ++wrong;
     }
@@ -371,6 +406,34 @@ ZT_TEST(hip_row_norm, every_width_and_flag_set_is_the_fixed_tree_to_the_bit) {
   }
   std::printf("    [hip_row_norm] %zu cases (27 widths from 1 to 5376, three row counts, three type pairs, five flag sets): %zu differ from the tree, %zu words\n",
               cases, wrong_cases, wrong_words);
+  ZT_CHECK_EQ(wrong_words, 0u);
+}
+
+// Run this executable normally for the wave path through 256 columns, and with ZETHUS_ROW_NORM_KERNEL=block
+// for the block path at the same widths. Wider rows always use the block path.
+ZT_TEST(hip_row_norm, l2_clamp_floor_and_boundary_widths_match_the_tree) {
+  if (!zt::gpu_lease_held()) ZT_SKIP("no GPU lease is held (ZETHUS_GPU_LEASE_HELD != 1)");
+  Scratch scratch;
+  std::size_t wrong_words = 0;
+  std::uint64_t seed = 832;
+  const std::uint32_t flags[] = {kL2Clamp, kL2Clamp | kWeight, kL2Clamp | kScale | kShift,
+                                kL2Clamp | kWeight | kScale | kPlusOne | kShift};
+  for (const std::int64_t cols : {1, 3, 96, 127, 128, 129, 255, 256, 257, 384, 513}) {
+    for (const bool bf16_act : {false, true}) {
+      for (const bool bf16_aux : {false, true}) {
+        for (const std::uint32_t f : flags) {
+          Case c;
+          c.rows = 9;  // zeros, tiny, exact/near floor, signed/mixed, and a ragged final wave block
+          c.cols = cols;
+          c.bf16_act = bf16_act;
+          c.bf16_aux = bf16_aux;
+          c.flags = f;
+          ZT_CHECK_OK(device().plugin.op_check(make_desc(c)));
+          for (const bool in_place : {false, true}) wrong_words += run_case(scratch, c, in_place, ++seed);
+        }
+      }
+    }
+  }
   ZT_CHECK_EQ(wrong_words, 0u);
 }
 

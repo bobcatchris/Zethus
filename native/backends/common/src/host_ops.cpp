@@ -98,22 +98,33 @@ Status run_row_norm(const OpProblem& p, const OpOperands& o) {
   if (p.has(ZETHUS_ROWNORM_SCALE)) scale = load_vector(p.aux_dtype, o.ptr[at++], cols);
   if (p.has(ZETHUS_ROWNORM_SHIFT)) shift = load_vector(p.aux_dtype, o.ptr[at++], cols);
   const bool rms = p.has(ZETHUS_ROWNORM_RMS);
+  const bool l2_clamp = p.has(ZETHUS_ROWNORM_L2_CLAMP);
+  const float sqrt_cols = l2_clamp ? std::sqrt(static_cast<float>(cols)) : 1.0f;
   const bool plus_one = p.has(ZETHUS_ROWNORM_SCALE_PLUS_ONE);
   const bool silu = p.has(ZETHUS_ROWNORM_SILU);
   std::vector<float> row(static_cast<std::size_t>(cols));
   for (std::int64_t r = 0; r < p.rows; ++r) {
     const std::uint64_t first = static_cast<std::uint64_t>(r) * cols;
     load_row(p.dtype, o.ptr[0], first, cols, row.data());
-    float inv = 1.0f;
-    if (rms) {
+    float inv = 1.0f, denominator = 1.0f;
+    if (rms || l2_clamp) {
       double sum = 0.0;
       for (float v : row) sum += static_cast<double>(v) * static_cast<double>(v);
-      const float mean = static_cast<float>(sum / static_cast<double>(cols));
-      inv = 1.0f / std::sqrt(mean + p.eps);
+      if (rms) {
+        const float mean = static_cast<float>(sum / static_cast<double>(cols));
+        inv = 1.0f / std::sqrt(mean + p.eps);
+      } else {
+        denominator = std::max(std::sqrt(static_cast<float>(sum)), p.eps);
+      }
     }
     for (std::size_t c = 0; c < row.size(); ++c) {
       float v = row[c];
       if (rms) v *= inv;
+      // Wan normalizes first, then multiplies by sqrt(C), then gamma: keep the float32 rounding points.
+      if (l2_clamp) {
+        v /= denominator;
+        v *= sqrt_cols;
+      }
       if (!weight.empty()) v *= weight[c];
       if (!scale.empty()) v *= plus_one ? 1.0f + scale[c] : scale[c];
       if (!shift.empty()) v += shift[c];

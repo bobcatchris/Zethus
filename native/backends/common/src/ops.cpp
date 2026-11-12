@@ -22,7 +22,7 @@ Result<DType> dtype_from_code(const char* field, std::int32_t code) {
 }
 
 constexpr std::uint32_t kRowNormFlags = ZETHUS_ROWNORM_RMS | ZETHUS_ROWNORM_WEIGHT | ZETHUS_ROWNORM_SCALE |
-                                        ZETHUS_ROWNORM_SHIFT | ZETHUS_ROWNORM_SCALE_PLUS_ONE | ZETHUS_ROWNORM_SILU;
+                                        ZETHUS_ROWNORM_SHIFT | ZETHUS_ROWNORM_SCALE_PLUS_ONE | ZETHUS_ROWNORM_SILU | ZETHUS_ROWNORM_L2_CLAMP;
 constexpr std::uint32_t kConvFlags = ZETHUS_CONV_BIAS | ZETHUS_CONV_REPLICATE_AXIS0 | ZETHUS_CONV_REPLICATE_AXIS1 |
                                      ZETHUS_CONV_REPLICATE_AXIS2;
 constexpr std::uint32_t kConvTransposeFlags = ZETHUS_CONV_TRANSPOSE_BIAS | ZETHUS_CONV_TRANSPOSE_REPLICATE_AXIS0 |
@@ -717,12 +717,15 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
 
   // Kind specific rules.
   const bool clamp = p.kind == OpKind::Clamp;
-  const bool wants_eps = (p.kind == OpKind::RowNorm && p.has(ZETHUS_ROWNORM_RMS)) || (head_rope && p.has(ZETHUS_HEAD_ROPE_NORM)) || clamp;
+  const bool l2_clamp = p.kind == OpKind::RowNorm && p.has(ZETHUS_ROWNORM_L2_CLAMP);
+  const bool wants_eps = (p.kind == OpKind::RowNorm && p.has(ZETHUS_ROWNORM_RMS)) || l2_clamp ||
+                         (head_rope && p.has(ZETHUS_HEAD_ROPE_NORM)) || clamp;
   const bool rotate_quant = p.kind == OpKind::RotateQuantInt8;  // scalar is the ConvRot group
   const bool wants_scalar = (p.kind == OpKind::HeadsMerge && p.has(ZETHUS_HEADS_MERGE_GATE)) || clamp || op_is_attention(p.kind) || tile_scores ||
                             rotate_quant;
   if (p.kind == OpKind::RowNorm) {
     if (p.flags == 0) return invalid("op: ROW_NORM with no flag would be a copy; it is rejected");
+    if (l2_clamp && p.has(ZETHUS_ROWNORM_RMS)) return invalid("op: ROW_NORM L2_CLAMP and RMS are mutually exclusive");
     if (p.has(ZETHUS_ROWNORM_SCALE_PLUS_ONE) && !p.has(ZETHUS_ROWNORM_SCALE)) {
       return invalid("op: ROW_NORM SCALE_PLUS_ONE needs SCALE");
     }
@@ -734,10 +737,11 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
   if (wants_eps) {
     auto eps = to_float32("eps", desc->eps);
     if (!eps) return std::move(eps).take_error();
+    if (l2_clamp && eps.value() <= 0.0f) return invalid(strf("op: ROW_NORM L2_CLAMP needs eps > 0 after conversion to float32 (got %g)", desc->eps));
     if (!clamp && eps.value() < 0.0f) return invalid(strf("op: eps must be >= 0 (got %g)", desc->eps));
     p.eps = eps.value();
   } else if (desc->eps != 0.0) {
-    return invalid(strf("op: %s without RMS does not use eps, it must be 0 (got %g)", kind_name, desc->eps));
+    return invalid(strf("op: %s without normalization does not use eps, it must be 0 (got %g)", kind_name, desc->eps));
   }
   if (wants_scalar) {
     auto scalar = to_float32("scalar", desc->scalar);
@@ -1141,6 +1145,7 @@ std::string describe_op(const OpProblem& p) {
   switch (p.kind) {
     case OpKind::RowNorm:
       note(p.has(ZETHUS_ROWNORM_RMS), "RMS");
+      note(p.has(ZETHUS_ROWNORM_L2_CLAMP), "L2_CLAMP");
       note(p.has(ZETHUS_ROWNORM_WEIGHT), "WEIGHT");
       note(p.has(ZETHUS_ROWNORM_SCALE), "SCALE");
       note(p.has(ZETHUS_ROWNORM_SCALE_PLUS_ONE), "SCALE_PLUS_ONE");

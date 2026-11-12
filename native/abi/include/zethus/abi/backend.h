@@ -1,5 +1,5 @@
 /*
- * Zethus backend plugin ABI, version 1.16.
+ * Zethus backend plugin ABI, version 1.17.
  *
  * A backend plugin is a shared library (zethus_backend_<name>.dll or libzethus_backend_<name>.so)
  * that exports exactly one symbol, zethus_backend_get_api. The host calls it with the ABI revision it
@@ -124,6 +124,8 @@
  *        entry appended to the function table and one bit on describe's flags (ZETHUS_BACKEND_FLAG_MEMORY_COUNTERS), so a host reads
  *        whether a backend counts without making a context. A backend that does not count answers ZETHUS_ERROR_UNSUPPORTED and
  *        writes nothing: a zero is never how it says so. The rules are in the block above the function table.
+ *   1.17 ROW_NORM L2_CLAMP, the Wan causal VAE's normalization: eps floors the L2 denominator, not an additive
+ *        epsilon in the mean of squares. No descriptor layout or function table change.
  */
 #ifndef ZETHUS_ABI_BACKEND_H
 #define ZETHUS_ABI_BACKEND_H
@@ -136,7 +138,7 @@ extern "C" {
 #endif
 
 #define ZETHUS_ABI_VERSION_MAJOR 1u
-#define ZETHUS_ABI_VERSION_MINOR 16u
+#define ZETHUS_ABI_VERSION_MINOR 17u
 
 #if defined(_WIN32)
 #define ZETHUS_EXPORT __declspec(dllexport)
@@ -389,6 +391,10 @@ typedef struct zethus_gemm_report {
  *                only when its flag is set. x and y are [rows, cols]; weight, scale, shift are [cols].
  *                  v = x
  *                  RMS:     v = v * (1 / sqrt(mean over the row of x^2 + eps)), eps >= 0
+ *                  L2_CLAMP: v = (x / max(sqrt(sum over the row of x*x), eps)) * sqrt(cols)     (ABI 1.17)
+ *                            eps > 0 after rounding to float32; mutually exclusive with RMS.
+ *                            eps floors the denominator, not its square, and is never added. The quotient,
+ *                            sqrt(cols) multiplication and WEIGHT multiplication round separately in float32.
  *                  WEIGHT:  v = v * weight[c]
  *                  SCALE:   v = v * scale[c], or v * (1 + scale[c]) with SCALE_PLUS_ONE
  *                  SHIFT:   v = v + shift[c]
@@ -969,6 +975,7 @@ enum {
   ZETHUS_ROWNORM_SHIFT = 1u << 3,
   ZETHUS_ROWNORM_SCALE_PLUS_ONE = 1u << 4,
   ZETHUS_ROWNORM_SILU = 1u << 5, /* ABI 1.2 */
+  ZETHUS_ROWNORM_L2_CLAMP = 1u << 6, /* ABI 1.17: eps is an L2 denominator floor, incompatible with RMS */
   ZETHUS_SOFTMAX_OUTPUT_AUX = 1u << 0,
   ZETHUS_HEADS_SPLIT_ROPE = 1u << 0,
   ZETHUS_HEADS_MERGE_GATE = 1u << 0,

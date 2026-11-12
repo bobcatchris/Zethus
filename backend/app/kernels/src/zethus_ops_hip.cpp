@@ -68,7 +68,7 @@ bool row_norm_uses_wave(const OpProblem& p) { return p.cols <= kRowNormWaveCols 
 // The kernels carry their own copies of the row-norm flag bits (they cannot include the ABI header).
 static_assert(ZETHUS_ROWNORM_RMS == (1u << 0) && ZETHUS_ROWNORM_WEIGHT == (1u << 1) && ZETHUS_ROWNORM_SCALE == (1u << 2) &&
                   ZETHUS_ROWNORM_SHIFT == (1u << 3) && ZETHUS_ROWNORM_SCALE_PLUS_ONE == (1u << 4) && ZETHUS_ROWNORM_SILU == (1u << 5) &&
-                  ZETHUS_HEAD_ROPE_NORM == (1u << 0) && ZETHUS_CONVERT_AFFINE == (1u << 0),
+                  ZETHUS_ROWNORM_L2_CLAMP == (1u << 6) && ZETHUS_HEAD_ROPE_NORM == (1u << 0) && ZETHUS_CONVERT_AFFINE == (1u << 0),
               "zethus_ops_kernels.hip mirrors these flag values");
 // ... and VSA_SELECT's limits (kSelectMaxRegions and kSelectMaxTiles there: the regions of its table and the tiles whose keys fit its LDS).
 static_assert(ZETHUS_VSA_SELECT_MAX_REGIONS == 8u && ZETHUS_VSA_SELECT_MAX_TILES == 1024u, "zethus_ops_kernels.hip mirrors these limits");

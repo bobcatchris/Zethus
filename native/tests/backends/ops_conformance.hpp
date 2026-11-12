@@ -38,6 +38,7 @@ inline constexpr std::uint32_t kNormScale = ZETHUS_ROWNORM_SCALE;
 inline constexpr std::uint32_t kNormShift = ZETHUS_ROWNORM_SHIFT;
 inline constexpr std::uint32_t kNormScalePlusOne = ZETHUS_ROWNORM_SCALE_PLUS_ONE;
 inline constexpr std::uint32_t kNormSilu = ZETHUS_ROWNORM_SILU;
+inline constexpr std::uint32_t kNormL2Clamp = ZETHUS_ROWNORM_L2_CLAMP;
 inline constexpr std::uint32_t kSplitRope = ZETHUS_HEADS_SPLIT_ROPE;
 inline constexpr std::uint32_t kMergeGate = ZETHUS_HEADS_MERGE_GATE;
 inline constexpr std::uint32_t kSoftmaxOutputAux = ZETHUS_SOFTMAX_OUTPUT_AUX;
@@ -321,21 +322,24 @@ inline std::vector<double> op_oracle(const OpSpec& s, const std::vector<std::vec
       if ((s.flags & kNormScale) != 0) scale = next++;
       if ((s.flags & kNormShift) != 0) shift = next++;
       const bool rms = (s.flags & kNormRms) != 0;
+      const bool l2_clamp = (s.flags & kNormL2Clamp) != 0;
       const bool plus_one = (s.flags & kNormScalePlusOne) != 0;
       const double eps = static_cast<double>(static_cast<float>(s.eps));  // the ABI rounds eps to float32
       for (std::uint64_t r = 0; r < rows; ++r) {
-        double inv = 1.0;
-        if (rms) {
+        double inv = 1.0, denominator = 1.0;
+        if (rms || l2_clamp) {
           double sum = 0.0;
           for (std::uint64_t c = 0; c < cols; ++c) {
             const double v = at(0, r * cols + c);
             sum += v * v;
           }
-          inv = 1.0 / std::sqrt(sum / static_cast<double>(cols) + eps);
+          if (rms) inv = 1.0 / std::sqrt(sum / static_cast<double>(cols) + eps);
+          else denominator = std::max(std::sqrt(sum), eps);
         }
         for (std::uint64_t c = 0; c < cols; ++c) {
           double v = at(0, r * cols + c);
           if (rms) v *= inv;
+          if (l2_clamp) v = (v / denominator) * std::sqrt(static_cast<double>(cols));
           if (weight != 0) v *= at(weight, c);
           if (scale != 0) v *= plus_one ? 1.0 + at(scale, c) : at(scale, c);
           if (shift != 0) v += at(shift, c);
@@ -626,11 +630,15 @@ inline bool same_value(double a, double b) { return (std::isnan(a) && std::isnan
 
 // Stages the operands, runs the operation and judges what came back. Never asserts, so a worker thread
 // could call it; the caller turns the outcome into checks.
-inline OpOutcome run_op(Fixture& f, const OpSpec& s) {
+inline OpOutcome run_op(Fixture& f, const OpSpec& s, const std::vector<std::vector<double>>* inputs = nullptr) {
   OpOutcome out;
   const std::vector<OpOperand> ops = op_operands(s);
   if (ops.empty()) {
     out.setup_error = "the spec names no known operation";
+    return out;
+  }
+  if (inputs != nullptr && inputs->size() != ops.size()) {
+    out.setup_error = "explicit inputs do not match the operand count";
     return out;
   }
   const std::size_t y_at = op_output_index(s);
@@ -642,7 +650,14 @@ inline OpOutcome run_op(Fixture& f, const OpSpec& s) {
     // The guards are NaN, which an int8 operand cannot hold: its guards are a value that would show in the result if a kernel read it.
     host[k].assign(as_size(s.offset + ops[k].elements + s.tail), ops[k].type == DType::I8 ? 99.0 : nan);
     if (ops[k].output) continue;
-    for (std::uint64_t i = 0; i < ops[k].elements; ++i) host[k][as_size(s.offset + i)] = round_to(ops[k].type, draw_value(rng, s.magnitude));
+    if (inputs != nullptr && (*inputs)[k].size() != as_size(ops[k].elements)) {
+      out.setup_error = std::string("explicit input size does not match ") + ops[k].name;
+      return out;
+    }
+    for (std::uint64_t i = 0; i < ops[k].elements; ++i) {
+      const double v = inputs != nullptr ? (*inputs)[k][as_size(i)] : draw_value(rng, s.magnitude);
+      host[k][as_size(s.offset + i)] = round_to(ops[k].type, v);
+    }
   }
   if (s.in_place) host[y_at] = host[0];
 
@@ -718,8 +733,8 @@ inline OpOutcome run_op(Fixture& f, const OpSpec& s) {
   return out;
 }
 
-inline void check_op(Fixture& f, const OpSpec& s) {
-  const OpOutcome r = run_op(f, s);
+inline void check_op(Fixture& f, const OpSpec& s, const std::vector<std::vector<double>>* inputs = nullptr) {
+  const OpOutcome r = run_op(f, s, inputs);
   const std::string where = "  [" + describe_op_spec(s) + "]";
   if (!r.setup_error.empty()) {
     ::zt::record_failure(__FILE__, __LINE__, r.setup_error + where);
@@ -834,6 +849,67 @@ inline void op_row_norm_eps(Fixture& f) {
         s.eps = eps;
         s.magnitude = magnitude;
         check_op(f, s);
+      }
+    }
+  }
+}
+
+// ABI 1.17: Wan's denominator floor, not RMS with an additive epsilon. Explicit inputs exercise both sides of the floor.
+inline void op_row_norm_l2_clamp(Fixture& f) {
+  const std::uint32_t combos[] = {kNormL2Clamp,
+                                  kNormL2Clamp | kNormWeight,
+                                  kNormL2Clamp | kNormScale,
+                                  kNormL2Clamp | kNormShift,
+                                  kNormL2Clamp | kNormSilu,
+                                  kNormL2Clamp | kNormScale | kNormShift,
+                                  kNormL2Clamp | kNormScale | kNormScalePlusOne | kNormShift,
+                                  kNormL2Clamp | kNormWeight | kNormScale | kNormShift,
+                                  kNormL2Clamp | kNormWeight | kNormScale | kNormScalePlusOne | kNormShift | kNormSilu};
+  const OpTypes types[] = {{DType::F32, DType::F32}, {DType::BF16, DType::BF16},
+                           {DType::BF16, DType::F32}, {DType::F32, DType::BF16}};
+  for (const OpTypes t : types) {
+    for (const std::int64_t cols : {1, 3, 96, 384}) {
+      // The dyadic eps also gives BF16 an exactly representable boundary input; 1e-12 is Wan's epsilon.
+      for (const double eps : {1e-12, std::ldexp(1.0, -40)}) {
+        for (const std::uint32_t flags : combos) {
+          const bool aux = (flags & (kNormWeight | kNormScale | kNormShift)) != 0;
+          OpSpec s = rows_cols(ZETHUS_OP_ROW_NORM, t.act, aux ? t.aux : DType::Invalid, {9, cols}, 832);
+          s.flags = flags;
+          s.eps = eps;
+          s.offset = 3;
+          s.tail = 5;
+          const auto ops = op_operands(s);
+          std::vector<std::vector<double>> inputs(ops.size());
+          inputs[0].resize(as_size(as_u64(s.rows * cols)), 0.0);
+          const double floor = static_cast<double>(static_cast<float>(eps));
+          const double unit = floor / std::sqrt(static_cast<double>(cols));
+          for (std::int64_t c = 0; c < cols; ++c) {
+            auto put = [&](std::int64_t r, double v) { inputs[0][as_size(as_u64(r * cols + c))] = v; };
+            const double sign = c % 2 == 0 ? -1.0 : 1.0;
+            put(1, c == 0 ? -floor * 1e-4 : 0.0);           // tiny, well below eps
+            put(2, sign * unit * 0.25);                     // mixed signs, below eps
+            put(3, c == 0 ? floor : 0.0);                   // exactly at eps
+            put(4, c == 0 ? -2.0 * floor : 0.0);            // above eps
+            put(5, sign * unit * 0.99);                     // dense rows immediately below/above eps
+            put(6, sign * unit * 1.01);
+            put(7, 0.375 * (static_cast<double>(c % 11) - 5.0));
+            put(8, c % 3 == 0 ? -0.75 : 0.125 * static_cast<double>(c % 7));
+          }
+          for (std::size_t k = 2; k < ops.size(); ++k) {
+            inputs[k].resize(as_size(ops[k].elements));
+            for (std::int64_t c = 0; c < cols; ++c) {
+              double v = 0.0;
+              if (std::strcmp(ops[k].name, "weight") == 0) v = (c % 2 == 0 ? -1.0 : 1.0) * (0.75 + 0.125 * (c % 7));
+              if (std::strcmp(ops[k].name, "scale") == 0) v = -0.5 + 0.125 * (c % 9);
+              if (std::strcmp(ops[k].name, "shift") == 0) v = 0.375 - 0.125 * (c % 5);
+              inputs[k][as_size(as_u64(c))] = v;
+            }
+          }
+          for (const bool in_place : {false, true}) {
+            s.in_place = in_place;
+            check_op(f, s, &inputs);
+          }
+        }
       }
     }
   }
@@ -1601,6 +1677,44 @@ inline void expect_op_rejected(Fixture& f, const zethus_op_desc& desc, std::span
 
 }  // namespace op_detail
 
+inline void op_row_norm_l2_rejects_invalid(Fixture& f) {
+  op_detail::Scratch s = op_detail::Scratch::make(f);
+  zethus_op_desc d = s.desc;
+  d.kind = ZETHUS_OP_ROW_NORM;
+  d.rows = 2;
+  d.cols = 3;
+  d.flags = kNormL2Clamp;
+  d.eps = 1e-12;
+  // Interior spans leave canaries on both sides. Every refusal must leave the entire x and y buffers untouched.
+  const host::BufferRef apart[] = {{&*s.x, sizeof(float)}, {&*s.y, sizeof(float)}};
+  const host::BufferRef in_place[] = {{&*s.x, sizeof(float)}, {&*s.x, sizeof(float)}};
+  auto reject = [&](const zethus_op_desc& bad, const char* what, const char* mentions) {
+    op_detail::expect_op_rejected(f, bad, apart, Errc::InvalidArgument, what, mentions);
+    s.expect_untouched(f, what);
+    op_detail::expect_op_rejected(f, bad, in_place, Errc::InvalidArgument, what, mentions);
+    s.expect_untouched(f, what);
+  };
+  for (const double eps : {0.0, -0.0, -1e-12, 1e-300, -1e-300,
+                           std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity(),
+                           -std::numeric_limits<double>::infinity(), 1e300}) {
+    zethus_op_desc bad = d;
+    bad.eps = eps;
+    reject(bad, "L2_CLAMP invalid eps", "eps");
+  }
+  zethus_op_desc bad = d;
+  bad.flags |= kNormRms;
+  reject(bad, "L2_CLAMP combined with RMS", "RMS");
+  bad = d;
+  bad.flags |= 1u << 7;
+  reject(bad, "L2_CLAMP unknown flag", "flag");
+  bad = d;
+  bad.flags |= kNormScalePlusOne;
+  reject(bad, "L2_CLAMP SCALE_PLUS_ONE without SCALE", "SCALE");
+  bad = d;
+  bad.aux_dtype = ZETHUS_DTYPE_F32;
+  reject(bad, "L2_CLAMP alone with unused aux dtype", "aux_dtype");
+}
+
 inline void op_run_rejects_invalid(Fixture& f) {
   using op_detail::expect_op_rejected;
   using op_detail::Scratch;
@@ -2016,7 +2130,22 @@ inline void op_check_rules(Fixture& f) {
   bad(ZETHUS_OP_ROW_NORM, "NaN eps", "eps", [](zethus_op_desc& d) { d.eps = std::numeric_limits<double>::quiet_NaN(); });
   bad(ZETHUS_OP_ROW_NORM, "infinite eps", "eps", [](zethus_op_desc& d) { d.eps = std::numeric_limits<double>::infinity(); });
   bad(ZETHUS_OP_ROW_NORM, "eps beyond float32", "eps", [](zethus_op_desc& d) { d.eps = 1e300; });
-  bad(ZETHUS_OP_ROW_NORM, "eps without RMS", "eps", [](zethus_op_desc& d) { d.flags = kNormWeight; d.eps = 1e-6; });
+  bad(ZETHUS_OP_ROW_NORM, "eps without RMS or L2_CLAMP", "eps", [](zethus_op_desc& d) { d.flags = kNormWeight; d.eps = 1e-6; });
+  bad(ZETHUS_OP_ROW_NORM, "RMS with L2_CLAMP", "RMS", [](zethus_op_desc& d) { d.flags |= kNormL2Clamp; });
+  for (const double eps : {0.0, -0.0, -1e-12, 1e-300, -1e-300,
+                           std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity(),
+                           -std::numeric_limits<double>::infinity(), 1e300}) {
+    bad(ZETHUS_OP_ROW_NORM, "L2_CLAMP invalid eps", "eps", [=](zethus_op_desc& d) {
+      d.flags = kNormL2Clamp;
+      d.aux_dtype = 0;
+      d.eps = eps;
+    });
+  }
+  bad(ZETHUS_OP_ROW_NORM, "L2_CLAMP unused aux dtype", "aux_dtype", [](zethus_op_desc& d) { d.flags = kNormL2Clamp; });
+  bad(ZETHUS_OP_ROW_NORM, "L2_CLAMP SCALE_PLUS_ONE without SCALE", "SCALE", [](zethus_op_desc& d) {
+    d.flags = kNormL2Clamp | kNormScalePlusOne;
+    d.aux_dtype = 0;
+  });
   bad(ZETHUS_OP_GELU_TANH, "eps on GELU_TANH", "eps", [](zethus_op_desc& d) { d.eps = 1e-6; });
   bad(ZETHUS_OP_HEADS_MERGE, "NaN scalar", "scalar", [](zethus_op_desc& d) { d.scalar = std::numeric_limits<double>::quiet_NaN(); });
   bad(ZETHUS_OP_HEADS_MERGE, "scalar beyond float32", "scalar", [](zethus_op_desc& d) { d.scalar = -1e300; });
@@ -2028,7 +2157,7 @@ inline void op_check_rules(Fixture& f) {
   bad(ZETHUS_OP_ADD, "ADD with an aux_dtype", "aux_dtype", [&](zethus_op_desc& d) { d.aux_dtype = f32; });
   bad(ZETHUS_OP_ADD, "ADD with zero rows", "rows", [](zethus_op_desc& d) { d.rows = 0; });
   bad(ZETHUS_OP_ADD, "ADD with zero cols", "cols", [](zethus_op_desc& d) { d.cols = 0; });
-  bad(ZETHUS_OP_ROW_NORM, "ROW_NORM flag bit 6", "flag", [](zethus_op_desc& d) { d.flags |= 1u << 6; });
+  bad(ZETHUS_OP_ROW_NORM, "ROW_NORM flag bit 7", "flag", [](zethus_op_desc& d) { d.flags |= 1u << 7; });
 
   // The geometry fields belong to CONV and DEPTH_TO_SPACE; any other operation leaves them 0.
   bad(ZETHUS_OP_GELU_TANH, "extent set on GELU_TANH", "geometry", [](zethus_op_desc& d) { d.extent[1] = 4; });
@@ -2518,6 +2647,17 @@ inline void op_check_rules(Fixture& f) {
     expect_check(f, d, kOk, "ROW_NORM RMS alone (no aux)");
     d.eps = 0.0;
     expect_check(f, d, kOk, "RMS with eps 0");
+    d.flags = kNormL2Clamp;
+    d.eps = 1e-12;
+    expect_check(f, d, kOk, "ROW_NORM L2_CLAMP alone (no aux)");
+    d.struct_size = ZETHUS_OP_DESC_SIZE_1_1;
+    expect_check(f, d, kOk, "L2_CLAMP with a 1.1 sized descriptor");
+    d.eps = static_cast<double>(std::numeric_limits<float>::denorm_min());
+    expect_check(f, d, kOk, "L2_CLAMP with smallest positive float32 eps");
+    d.eps = 1e-12;
+    d.flags |= kNormWeight | kNormScale | kNormScalePlusOne | kNormShift | kNormSilu;
+    d.aux_dtype = f32;
+    expect_check(f, d, kOk, "ROW_NORM L2_CLAMP with all affine flags and SILU");
     // Odd head_dim is fine without rotation.
     d = valid_desc(ZETHUS_OP_HEADS_SPLIT);
     d.flags = 0;
@@ -2672,6 +2812,8 @@ inline void op_run_without_a_context(Fixture& f) {
 #define ZT_CONFORMANCE_OP_DEVICE_CASES(X) \
   X(op_row_norm)                          \
   X(op_row_norm_eps)                      \
+  X(op_row_norm_l2_clamp)                 \
+  X(op_row_norm_l2_rejects_invalid)       \
   X(op_bias_add)                          \
   X(op_gelu_tanh)                         \
   X(op_softmax_rows)                      \

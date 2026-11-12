@@ -44,6 +44,7 @@ constexpr uint32_t kScale = 1u << 2;
 constexpr uint32_t kShift = 1u << 3;
 constexpr uint32_t kScalePlusOne = 1u << 4;
 constexpr uint32_t kSilu = 1u << 5;  // ABI 1.2: after the shift, v = v * sigmoid(v)
+constexpr uint32_t kL2Clamp = 1u << 6;  // ABI 1.17: divide by max(L2 norm, eps), then multiply by sqrt(cols)
 constexpr uint32_t kHeadRopeNorm = 1u << 0;  // ABI 1.11: HEAD_ROPE's flag, the head's RMS norm with a weight before the rotation
 constexpr uint32_t kConvertAffine = 1u << 0;  // ABI 1.14: CONVERT_ROWS' flag, x * factor[c] + shift[c] before the rounding to the result's type
 
@@ -139,24 +140,30 @@ __device__ __forceinline__ bool block_any(bool value, float* lds) {
 
 // -------------------------------------------------------------------------------------------------- operations
 
-// y = ((rms ? x / sqrt(mean(x^2) + eps) : x) * weight) * (scale or 1 + scale) + shift, per row of `cols`.
+// Normalize with RMS or L2_CLAMP, then weight, scale, shift and SILU, per row of `cols`.
 template <class A, class X>
 __device__ __forceinline__ void row_norm(const void* x, void* y, const void* weight, const void* scale, const void* shift, uint32_t cols,
                                          float eps, uint32_t flags, float* lds) {
   const uint32_t base = blockIdx.x * cols;
-  float inverse = 1.0f;
-  if ((flags & kRms) != 0u) {
+  float inverse = 1.0f, denominator = 1.0f;
+  const float sqrt_cols = (flags & kL2Clamp) != 0u ? sqrtf(static_cast<float>(cols)) : 1.0f;
+  if ((flags & (kRms | kL2Clamp)) != 0u) {
     float partial = 0.0f;
     for (uint32_t c = threadIdx.x; c < cols; c += kThreads) {
       const float v = A::load(x, base + c);
       partial += v * v;
     }
     const float total = block_sum(partial, lds);
-    inverse = 1.0f / sqrtf(total / static_cast<float>(cols) + eps);
+    if ((flags & kRms) != 0u) inverse = 1.0f / sqrtf(total / static_cast<float>(cols) + eps);
+    else denominator = fmaxf(sqrtf(total), eps);
   }
   for (uint32_t c = threadIdx.x; c < cols; c += kThreads) {
     float v = A::load(x, base + c);
     if ((flags & kRms) != 0u) v *= inverse;
+    if ((flags & kL2Clamp) != 0u) {
+      v /= denominator;  // Keep quotient, sqrt(C) and weight as separate float32 operations.
+      v *= sqrt_cols;
+    }
     if ((flags & kWeight) != 0u) v *= X::load(weight, c);
     if ((flags & kScale) != 0u) {
       const float s = X::load(scale, c);
@@ -197,8 +204,9 @@ __device__ __forceinline__ void row_norm_wave(const void* x, void* y, const void
     const uint32_t c = lane + kLanes * j;
     v[j] = c < cols ? A::load(x, base + c) : 0.0f;
   }
-  float inverse = 1.0f;
-  if ((flags & kRms) != 0u) {
+  float inverse = 1.0f, denominator = 1.0f;
+  const float sqrt_cols = (flags & kL2Clamp) != 0u ? sqrtf(static_cast<float>(cols)) : 1.0f;
+  if ((flags & (kRms | kL2Clamp)) != 0u) {
     float p[kSlots];
 #pragma unroll
     for (uint32_t j = 0; j < kSlots; ++j) p[j] = v[j] * v[j];
@@ -211,7 +219,8 @@ __device__ __forceinline__ void row_norm_wave(const void* x, void* y, const void
 #pragma unroll
     for (uint32_t half = kLanes / 2u; half > 0u; half >>= 1) total = total + __shfl_down(total, half, static_cast<int>(kLanes));
     total = __shfl(total, 0, static_cast<int>(kLanes));
-    inverse = 1.0f / sqrtf(total / static_cast<float>(cols) + eps);
+    if ((flags & kRms) != 0u) inverse = 1.0f / sqrtf(total / static_cast<float>(cols) + eps);
+    else denominator = fmaxf(sqrtf(total), eps);
   }
 #pragma unroll
   for (uint32_t j = 0; j < kSlots; ++j) {
@@ -219,6 +228,10 @@ __device__ __forceinline__ void row_norm_wave(const void* x, void* y, const void
     if (c >= cols) continue;
     float t = v[j];
     if ((flags & kRms) != 0u) t *= inverse;
+    if ((flags & kL2Clamp) != 0u) {
+      t /= denominator;
+      t *= sqrt_cols;
+    }
     if ((flags & kWeight) != 0u) t *= X::load(weight, c);
     if ((flags & kScale) != 0u) {
       const float s = X::load(scale, c);
