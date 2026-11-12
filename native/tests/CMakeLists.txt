@@ -67,6 +67,17 @@ zethus_add_test(ltx25_lora_factor_parity_test
     SOURCES models/ltx25_lora_factor_parity_test.cpp
     LIBS zethus_lora zethus_formats zethus_ltx25)
 
+# The FP8 (W8A16) weight path (Z-830): the E4M3/E5M2 decode against an independent ldexp oracle on every byte,
+# the comfy_quant format parser, a synthetic sulphur-style layer read to float32 and stored as F32/BF16/F16
+# (byte-identical to decode-then-encode), every refusal, and one real sulphur layer when the checkpoint is
+# present (skipped without it). Host code only: no HIP, no GPU.
+zethus_add_test(ltx25_fp8_weights_test
+    SOURCES models/ltx25_fp8_weights_test.cpp
+    LIBS zethus_ltx25 zethus_formats
+    LABELS real-files
+    SKIPPABLE
+    TIMEOUT 600)
+
 zethus_add_test(qualification_test
     SOURCES models/qualification_test.cpp
     LIBS zethus_models)

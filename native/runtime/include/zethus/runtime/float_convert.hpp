@@ -83,4 +83,30 @@ constexpr std::uint16_t f32_to_f16(float value) noexcept {
   return static_cast<std::uint16_t>(sign | h);
 }
 
+// float8_e4m3fn (OCP FP8): 1 sign, 4 exponent bits (bias 7), 3 mantissa bits. There is no infinity;
+// the two largest-magnitude patterns (0x7f, 0xff) are NaN and 0x7e/0xfe are +/-448. Subnormals at
+// exponent 0 are m * 2^-9. Decoding is exact: it forms the same binary32 the engine's Triton W8A16
+// kernel decodes in registers (backend/engine/shared/kernels/fp8_w8a16_triton.py, _decode_e4m3).
+constexpr float e4m3_to_f32(std::uint8_t v) noexcept {
+  const std::uint32_t sign = static_cast<std::uint32_t>(v & 0x80u) << 24;
+  const std::uint32_t exponent = (v >> 3) & 0x0fu;
+  const std::uint32_t mantissa = v & 0x07u;
+  if (exponent == 0x0fu && mantissa == 0x07u) return std::bit_cast<float>(sign | 0x7fc00000u);  // NaN, sign kept
+  if (exponent == 0) {
+    if (mantissa == 0) return std::bit_cast<float>(sign);  // signed zero
+    std::uint32_t e = 127u - 6u;  // the leading 1 sits at bit 3, so m * 2^-9 = 1.f * 2^(e-127)
+    std::uint32_t m = mantissa;
+    while ((m & 0x08u) == 0) {
+      m <<= 1;
+      --e;
+    }
+    return std::bit_cast<float>(sign | (e << 23) | ((m & 0x07u) << 20));
+  }
+  return std::bit_cast<float>(sign | ((exponent + 120u) << 23) | (mantissa << 20));
+}
+
+// float8_e5m2: 1 sign, 5 exponent bits, 2 mantissa bits - the upper byte of a binary16, so the half
+// conversion decodes it exactly (infinity and NaN included), as the engine's _decode_e5m2 does.
+constexpr float e5m2_to_f32(std::uint8_t v) noexcept { return f16_to_f32(static_cast<std::uint16_t>(v) << 8); }
+
 }  // namespace zethus

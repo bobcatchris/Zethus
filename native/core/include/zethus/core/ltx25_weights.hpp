@@ -9,8 +9,18 @@
 //   <name>.bias          BF16 [out]       optional
 //
 // and means  y = rotate(x) * (weight * scale)^T + bias,  where rotate multiplies every consecutive group of
-// `convrot_groupsize` input features by the orthonormal regular Hadamard matrix of that size. A layer that
-// is stored in a float type has no scale, no JSON and no rotation. Anything else is refused by name: the
+// `convrot_groupsize` input features by the orthonormal regular Hadamard matrix of that size.
+//
+// An FP8 (W8A16) linear layer in the sulphur / dev checkpoint is stored as four tensors:
+//
+//   <name>.weight        F8_E4M3 [out, in]  the quantized matrix (or F8_E5M2)
+//   <name>.weight_scale  F32     []         one per-tensor scale
+//   <name>.comfy_quant   U8      [n]        JSON: {"format": "float8_e4m3fn"} (or "float8_e5m2")
+//   <name>.bias          BF16    [out]      optional
+//
+// and means  y = x * (weight * scale)^T + bias,  with no rotation: each weight is float32(fp8) * float32(scale),
+// rounded once to the storage type, exactly the product the engine's Triton W8A16 kernel forms in registers.
+// A layer that is stored in a float type has no scale, no JSON and no rotation. Anything else is refused by name: the
 // loader never guesses at a layout it was not written for.
 //
 // Weights reach the block runner through a BlockWeightSource, one layer at a time, so a block never holds
@@ -215,6 +225,12 @@ struct ConvRotConfig {
 // be a power of four from 4 to 1024. Anything else is Errc::Unsupported (a valid file this loader does not
 // read) or Errc::Corrupt (JSON that is not what it claims to be); the message names the field.
 Result<ConvRotConfig> parse_convrot_config(std::string_view json_text);
+
+// Reads the JSON stored beside an FP8 weight: format "float8_e4m3fn" returns DType::F8E4M3,
+// "float8_e5m2" returns DType::F8E5M2. There is no rotation and no group size. Anything else is
+// Errc::Unsupported (a valid file this loader does not read) or Errc::Corrupt (JSON that is not what
+// it claims to be); the message names the field.
+Result<DType> parse_fp8_format(std::string_view json_text);
 
 // The orthonormal regular Hadamard matrix of a ConvRot group: the Kronecker power of
 //   [[1, 1, 1, -1], [1, 1, -1, 1], [1, -1, 1, 1], [-1, 1, 1, 1]]
