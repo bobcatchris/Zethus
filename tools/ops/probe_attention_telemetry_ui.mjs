@@ -187,7 +187,7 @@ check(
 check(
   "the note names the family on screen, and says which route takes the sparse path",
   lib.attentionResolutionNote(settings, "h3_fl2va") ===
-    "Auto resolves to Veda (Sparse) on h3_fl2va on the legacy route; the native core runs Flash (Dense) at every length until a visual-quality gate approves the sparse path.",
+    "Auto resolves to Veda (Sparse) on h3_fl2va on the legacy route (sparse execution requires ≥ 100 frames and passed sparse gates; with unengaged gates, the gateway falls back to Flash (Dense)); the native core runs Flash (Dense) at every length until a visual-quality gate approves the sparse path.",
   String(lib.attentionResolutionNote(settings, "h3_fl2va"))
 );
 check(

@@ -216,9 +216,10 @@ export function attentionHint(id: string): string {
     case "auto":
       return (
         "Each family's own best: Veda on MiniMax H3, VSA on FastH3 Omni, the platform's fused kernel everywhere " +
-        "else. The native core runs Flash (Dense) at every length until a visual-quality gate approves the sparse " +
-        "path - except FastH3 Omni, whose manifest declares no dense mode, so auto is its VSA there too. The " +
-        "shot's receipt says which ran."
+        "else. Sparse execution requires ≥ 100 frames and passed sparse attention gates; otherwise execution " +
+        "falls back to platform dense attention. The native core runs Flash (Dense) at every length until a " +
+        "visual-quality gate approves the sparse path - except FastH3 Omni, whose manifest declares no dense " +
+        "mode, so auto is its VSA there too. The shot's receipt says which ran."
       );
     case "veda":
       return "Learned sparse attention - MiniMax H3's own path, and the fastest of the four on this card.";
@@ -242,7 +243,13 @@ export const ATTENTION_FAMILY_AUTO: Readonly<Record<string, string>> = {
   h3_fasth3_omni: "vsa",
 };
 
-/** The backend the worker would pick for a family on this machine, as `config.attention_for` does. */
+/**
+ * The backend the worker would pick for a family on this machine under auto.
+ * Note: Under AUTO, this names the family's capable sparse mode (e.g. Veda/VSA), while sparse gateway
+ * execution requires meeting frame thresholds (≥ 100 frames) and passing SPARSE_ATTENTION_GATES;
+ * when gates are unengaged or frame count is below threshold, gateway execution falls back to platform
+ * dense/flash attention.
+ */
 export function resolveAttention(
   mode: string,
   family: string | null | undefined,
@@ -411,7 +418,7 @@ export function attentionResolutionNote(settings: EngineSettings, family?: strin
       return `Auto resolves to ${label} on ${family} on both routes: the legacy worker loads its sparse wiring, and the native core declares no dense mode for this family, so auto is ${label} there too.`;
     }
     return sparse === "veda" || sparse === "vsa"
-      ? `Auto resolves to ${label} on ${family} on the legacy route; the native core runs Flash (Dense) at every length until a visual-quality gate approves the sparse path.`
+      ? `Auto resolves to ${label} on ${family} on the legacy route (sparse execution requires ≥ 100 frames and passed sparse gates; with unengaged gates, the gateway falls back to Flash (Dense)); the native core runs Flash (Dense) at every length until a visual-quality gate approves the sparse path.`
       : `Auto resolves to ${label} on ${family}.`;
   }
   // No checkpoint, so there is no resolution for *this* selection to report: the table is what Auto does per
