@@ -373,12 +373,16 @@ def section_order_and_dispatch() -> None:
         from app.engine.ipc.native_client import ZethusCoreClient
         spec = ZethusCoreClient._generate_spec(ZethusCoreClient.__new__(ZethusCoreClient),
                                               {**job, **staged})
-        check("the handoff spec carries the staged refs, the camera preset and the LoRA "
+        # M1-060 (c108071d): a staged text handoff carries the move INSIDE the prompt tokens, so the
+        # core refuses any camera_motion but "static" on that route (ipc_engine.cpp 499-505:
+        # "the staged text carries no move"). The check reads the staged handoff, so its word is
+        # "static"; the raw preset is pinned on the unstaged path by probe_h3_camera_motion.py.
+        check("the handoff spec carries the staged refs, the staged route's camera word and the LoRA "
               "descriptors (path resolved into the store, rank/alpha deferred to the file)",
               spec.get("text_hidden_states", {}).get("path") == staged["text_hidden_states_path"]
               and spec.get("negative_text_hidden_states", {}).get("path")
               == staged["negative_text_hidden_states_path"]
-              and spec.get("camera_motion") == "zoomin"
+              and spec.get("camera_motion") == "static"
               and spec.get("loras") == [{"name": "x.safetensors", "strength": 0.8,
                                          "path": str(store / "x.safetensors"),
                                          "rank": 0, "alpha": 0}],
