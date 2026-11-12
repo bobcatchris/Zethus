@@ -7,6 +7,7 @@ add_library(zethus_models STATIC
     src/adapters.cpp
     src/binding.cpp
     src/digest.cpp
+    src/dit2d.cpp
     src/h3.cpp
     src/key_rules.cpp
     src/ltx25.cpp

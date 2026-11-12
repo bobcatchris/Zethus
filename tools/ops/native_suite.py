@@ -47,6 +47,9 @@ DEFAULT_TARGETS = (
     # a run could be green while the ask had been deleted - the Z-454 pattern, one layer down.
     "gguf_weights_test",
     "ltx25_block_test",
+    # Z-833's still-image family lane: the six 2D families' ids, schedules and 32-pixel grid against the
+    # engine's own table, and the plan rounding a request goes through. Host code only, a second to run.
+    "dit2d_test",
 )
 
 # The three that exist on main. `--require` makes a run in which one of them is missing a failure even without `--strict`: a renamed or deleted core test is otherwise only listed.

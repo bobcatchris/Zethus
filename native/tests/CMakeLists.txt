@@ -45,6 +45,13 @@ zethus_add_test(h3_test
     SOURCES models/h3_test.cpp
     LIBS zethus_models)
 
+# The still-image families of the native 2D lane (Z-833): the six FAMILY_SPECS keys with their schedules and their
+# 32-pixel grid, the plan arithmetic the engine's own rounding gives (down to the grid, the grid as the floor), and
+# the two refusals. Host code only, no checkpoint, no plugin.
+zethus_add_test(dit2d_test
+    SOURCES models/dit2d_test.cpp
+    LIBS zethus_models)
+
 # What a core claims for a family (models/qualification.hpp): the file format and its refusals, the binding to
 # the backend the evidence was earned on, the directory loader, and the repository's own claims checked against
 # the manifests they name and the receipts they cite.
