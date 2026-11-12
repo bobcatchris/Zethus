@@ -192,7 +192,7 @@ def _refused_input(entry: dict, inputs: dict) -> tuple[str, str, str] | None:
                         else "denoising_strength is not defined by the text-to-video route")
                 return name, f"a denoising strength of {value:g}", core
         elif name == "camera_motion":
-            move = value.strip().lower()
+            move = (value or "").strip().lower()
             if move and move != "static":
                 return name, f"the camera move '{move}'", f"the camera move '{move}' is not defined by this route"
         elif name == "format":
