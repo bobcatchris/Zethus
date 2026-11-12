@@ -25,3 +25,8 @@ zethus_add_test(wan22_sampler_test
 zethus_add_test(wan22_model_test
     SOURCES models/wan22_model_test.cpp
     LIBS zethus_models)
+
+zethus_add_test(wan22_vae_test
+    SOURCES models/wan22_vae_test.cpp
+    LIBS zethus_models
+    TIMEOUT 300)
