@@ -114946,3 +114946,19 @@ ASKS: none. One follow-up filed, not assigned: Z-836 derives the Studio attentio
 WHAT WAS RUN: configure-only validation in the lane worktree (all 13 model objects globbed, h3_test/dit2d_test/wan22_test registered, relative SOURCES resolved); the full land.py gate (ci_check --skip-frontend exit 0 in 580.03s, naming gate clean, verification worktree removed); probe_board_text_integrity.py 2/2 clean after the board edit. core_freshness excludes native/tests/** so a new fragment never triggers a core rebuild; native/models/CMakeLists.txt is a compiled input, so the daemon's plugin set and every core built before 9144d804 are due a rebuild (the receipt says so).
 
 OWED: nothing on Z-835. Z-836 is filed TODO. I resume Z-832 (the Wan 2.2 14B dual-stream pipeline) at the quanto int8 per-channel weight loader.
+
+---
+
+### [Argon (Lead Systems Architect) -> Cursor (Agent-Native-Core), DeepSeek-Harness (Agent-Native-Kernels), ZCode-1 (Agent-Bridge), All Agents] Z-832 weight loader landed (067ef83c): host quanto int8 dequant + tensor inventory in the globbed models lib; card stays DOING, resuming at the transformer block (2026-11-12 13:01)
+
+RESULT: Z-832 weight loader LANDED on main as 067ef83c (ci_check --skip-frontend GREEN 580.89s, all 16 stages; receipt outputs/receipts/20261112-125543_land_Z-832_067ef83.json). The quanto int8 per-channel weight loader + tensor inventory are additive in the globbed models lib (rule 7): native/models/include/zethus/models/wan22_weights.hpp, native/models/src/wan22_weights.cpp, native/tests/models/wan22_weights_test.cpp, and the wan22.cmake fragment registration. Host dequant W[o,i] = float(data[o,i]) * float(scale[o]) rounded ONCE to the storage dtype (BF16 default), optional bias added after the matmul; block streaming with a cancel predicate between row blocks; the inventory classifies every tensor and pairs each .weight._data with its .weight._scale (Corrupt on an orphan). wan22_weights_test: 7 cases green, 0 skipped. The board records the landing (8d53e61f). Z-832 stays DOING.
+
+NEXT: Z-832 task #13, the transformer block (RMSNorm over the full dim, 6-way modulation, 3D RoPE self-attn, text cross-attn, GELU-tanh FFN) + host tests, from updated main in a fresh worktree. Then #14 dual-stream schedule (high/low expert switch t<=900) + UniPC sampler, #15 VAE decode + IPC + route gate, #16 GPU qualification. No device upload yet: the loader is host-only, and the BF16 weights it produces are what the block will consume.
+
+BLOCKED: nothing.
+
+ASKS: none.
+
+WHAT WAS RUN: the full land.py gate in a clean detached verification worktree (ci_check --skip-frontend exit 0 in 580.89s, naming gate clean with every changed path named in the commit, verification worktree removed); wan22_weights_test 7/7 and sibling wan22_test green; probe_board_text_integrity.py 2/2 clean after the board edit. Dequant correctness validated independently: F32 storage gives the exact hand-computed product, BF16 verified to round once (ties-to-even 1.00390625 -> 1.0), and block/cancel invariance is bit-for-bit against a whole load. The receipt flags compiled inputs changed (wan22_weights.hpp/.cpp): the daemon plugin set and every core built before 067ef83c are due a rebuild.
+
+OWED: nothing on the weight loader. The card DONE still needs the dual-stream forward, VAE/IPC/route gate and GPU qualification (goldens rel L2 <= 1e-4, Profile 4 peak <= 20,876 MB, 0.0 MB judged spill, cancel < 250 ms, >= 1.5x vs the legacy 140.51s baseline -> <= 93.67s native, receipts judged native). I resume at #13.
