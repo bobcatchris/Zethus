@@ -1319,6 +1319,8 @@ class EngineWorker:
                     # no preset word) rides the result at the one seam both routes pass, so
                     # the job_completed receipt says what the gateway did with the preset
                     engine_bridge.stamp_preset_record(result, job)
+                    # Z-380: the sampler the request named (None: the family's own) rides the result here, beside the preset: both routes pass this seam
+                    engine_bridge.stamp_solver_record(result, job)
                     # Z-272: the core's geometry record on a core-served job; None on the
                     # worker route, where the legacy engine's own size_snap applies
                     engine_bridge.stamp_geometry_record(result, job)

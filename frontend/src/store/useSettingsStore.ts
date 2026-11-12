@@ -64,6 +64,12 @@ interface SettingsState {
    * The control is only shown for a family that publishes `fast`; `presetForRequest` refuses to send it elsewhere.
    */
   studioPreset: StudioPreset | null;
+  /**
+   * The sampler this run asks for, or null for the family's own (Z-380). The gateway accepts a name the family lists on
+   * its **legacy** route only (`engine_bridge.FAMILY_SOLVERS`), so `samplingChoice.serializeSamplerPayload` sends it only
+   * there: a core route runs its own sampler, and a leftover name from a legacy checkpoint never travels to it.
+   */
+  sampler: string | null;
   negativePrompt: string;
   /** Factor the Stage's Upscale button runs on a still (the last one picked from its menu). */
   upscaleScale: StillScale;
@@ -76,6 +82,7 @@ interface SettingsState {
   setSkipStepsStrength: (strength: number | null) => void;
   setBlockByteReduction: (enabled: boolean) => void;
   setStudioPreset: (preset: StudioPreset | null) => void;
+  setSampler: (sampler: string | null) => void;
   setNegativePrompt: (value: string) => void;
   setUpscaleScale: (scale: StillScale) => void;
 }
@@ -92,6 +99,7 @@ export const useSettingsStore = create<SettingsState>()(
       skipStepsStrength: null,
       blockByteReduction: false,
       studioPreset: null,
+      sampler: null,
       negativePrompt: DEFAULT_NEGATIVE_PROMPT,
       upscaleScale: DEFAULT_STILL_SCALE,
       setSteps: (steps) => set({ steps }),
@@ -103,6 +111,7 @@ export const useSettingsStore = create<SettingsState>()(
       setSkipStepsStrength: (skipStepsStrength) => set({ skipStepsStrength }),
       setBlockByteReduction: (enabled) => set({ blockByteReduction: enabled }),
       setStudioPreset: (studioPreset) => set({ studioPreset }),
+      setSampler: (sampler) => set({ sampler }),
       setNegativePrompt: (negativePrompt) => set({ negativePrompt }),
       setUpscaleScale: (upscaleScale) => set({ upscaleScale }),
     }),
@@ -141,6 +150,13 @@ export const useSettingsStore = create<SettingsState>()(
           cfgScale: storedSampling(saved.cfgScale),
           // a stored mode this build does not offer reads as "no choice", not as a mode to send
           studioPreset: saved.studioPreset === "fast" || saved.studioPreset === "quality" ? saved.studioPreset : null,
+          // Z-380: a stored sampler is a word this build may send only if it is one: a non-string (an edited file) reads
+          // as "no choice". Whether the *family* lists it is the gateway's check, and it answers 422 by name - which is
+          // the honest refusal a stale name deserves, rather than a value silently swapped for the family's own.
+          sampler:
+            typeof saved.sampler === "string" && saved.sampler.trim() !== "" && saved.sampler.length <= 64
+              ? saved.sampler.trim()
+              : null,
           // Same rule for the byte-reduction option: this build offers no control for it (msg-121 section 7), so a
           // stored `true` is a leftover from the build that did - it reads as off rather than spending the trade on
           // every job from a switch the user can no longer see. Revert this line with the panel's block.

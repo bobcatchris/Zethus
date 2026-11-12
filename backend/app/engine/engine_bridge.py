@@ -663,6 +663,30 @@ FAMILY_SPECS: dict[str, dict] = {
 }
 
 
+# Z-380: the samplers a family's legacy pipeline can be asked for, as (value, label) in the order the Studio lists them, the family's own
+# first. The values and labels are the engine handlers' own `sample_solvers` rows (minimax_h3_handler.py, wan_handler.py, qwen21_handler.py).
+# A name is listed only where the pipeline runs it from this call path at the request's own step count, with no companion adapter or profile.
+# Left out, each for its reason: LTX (a distilled checkpoint's sampler is fixed, and a dev checkpoint's res2s and distilled_8_steps run with
+# the distilled adapter the engine's own loader attaches, ltx2.py 1324 to 1347, which this worker does not attach); FastH3, Ref2VA and the other
+# fixed-schedule H3 files (Euler only); Wan's causvid and lcm (a distillation adapter's recipe); Qwen's qwen21_turbo, viggle_v02 and pruna
+# (fixed 8 or 4 to 6 step schedules) and both Turbo checkpoints (their own schedule: the engine calls every other sampler there an experiment).
+# A family with fewer than two names offers no choice: it publishes no list and the gateway refuses a name for it.
+_H3_SOLVERS = (("euler", "Euler"), ("res_multistep", "RES Multistep"), ("ralston_2s", "Ralston 2S (~2x slower)"))
+FAMILY_SOLVERS: dict[str, tuple[tuple[str, str], ...]] = {
+    "wan22": (("unipc", "unipc"), ("euler", "euler"), ("dpm++", "dpm++")),
+    "h3_fl2va": _H3_SOLVERS, "h3_eros": _H3_SOLVERS,
+    "qwen21_base": (("default", "FlowMatch Euler"), ("dpm++_karras", "DPM++ 2M Karras"), ("dpm++", "DPM++ 2M"), ("unipc", "UniPC")),
+}
+
+
+def solver_choices(family: str) -> list[dict]:
+    """Z-380: the samplers the Studio may offer for a family on the legacy route, as ``{"value", "label"}`` rows; ``[]`` when the
+    family has fewer than two (nothing to choose). The catalogue publishes this as ``defaults.solvers`` and the gateway checks a
+    request's ``solver`` against it. Torch-free, like the catalogue."""
+    names = FAMILY_SOLVERS.get(family, ())
+    return [{"value": value, "label": label} for value, label in names] if len(names) >= 2 else []
+
+
 # The three Krea 2 checkpoints share one pipeline class, one loader and one interrupt flag:
 # the Noct V4 merge, the distilled Turbo and the undistilled RAW.
 KREA_FAMILIES = ("krea_noct", "krea2_turbo", "krea2_raw")
@@ -722,6 +746,7 @@ def family_catalog() -> list[dict]:
              "defaults": {"steps": spec["steps"],
                           **({"cfg": gen["guide_scale"]} if gen.get("guide_scale") is not None else {}),
                           **({"solver": gen["solver"]} if gen.get("solver") else {}),
+                          **({"solvers": solvers} if solvers else {}),
                           **({"shift": gen["shift"]} if gen.get("shift") is not None else {}),
                           "attention": config.attention_for(key)},
              # Z-272/Z-273: the core's geometry grid for this family, in pixels a side
@@ -749,7 +774,8 @@ def family_catalog() -> list[dict]:
              # others stay none. Spectrum is not built on this path, so it is not published.
              "features": {"step_cache": "first_block" if key == "h3_eros" else "none"}}
             for key, spec in FAMILY_SPECS.items()
-            for gen in [spec.get("gen_defaults") or {}]]
+            for gen in [spec.get("gen_defaults") or {}]
+            for solvers in [solver_choices(key)]]
 
 
 # What a file under ckpts/ is to the engine (GET /api/v1/models -> role):
@@ -2193,6 +2219,13 @@ def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample,
     return result
 
 
+def _solver_for(job: dict, defaults: dict) -> str:
+    """Z-380: the sampler a legacy pipeline call runs: the one the request named (the gateway checked it against
+    :data:`FAMILY_SOLVERS` before a job existed), else the family's own. A request that names none runs exactly
+    what it ran before the key existed."""
+    return job.get("solver") or defaults["solver"]
+
+
 def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, stage: dict | None = None) -> dict:
     """Run one generation on a loaded family handle.
 
@@ -2373,7 +2406,7 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
                 prefix_frames_count=(cont_record or {}).get("continue_prefix_frames", 0),
                 image_end=end, input_frames=control, video_prompt_type=guide_mode,
                 width=width, height=height, frame_num=snap_frames(family, frames_requested),
-                batch_size=1, shift=defaults["shift"], sample_solver=defaults["solver"],
+                batch_size=1, shift=defaults["shift"], sample_solver=_solver_for(job, defaults),
                 sampling_steps=steps, guide_scale=guide_scale_val,
                 guide2_scale=guide_scale_val if defaults.get("guide2_scale") is not None else defaults.get("guide2_scale", 3.5),
                 switch_threshold=defaults["switch_threshold"],
@@ -2417,7 +2450,7 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
                 input_ref_images=ref_images, image_refs_relative_size=ref_size,     # Z-668: FastH3 only; None and 100 elsewhere
                 frame_num=snap_frames(family, frames_requested), height=height, width=width,
                 shift=defaults["shift"], sampling_steps=steps, seed=seed,
-                sample_solver=defaults["solver"], guide_phases=defaults["guide_phases"],
+                sample_solver=_solver_for(job, defaults), guide_phases=defaults["guide_phases"],
                 guide_scale=guide_scale_val, fps=int(spec["fps"]),
                 attention_sparsity=attention_sparsity_val,
                 input_video=cont, prefix_frames_count=(cont_record or {}).get("continue_prefix_frames", 0),
@@ -2455,7 +2488,7 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
                 sampling_steps=steps, frame_num=snap_frames(family, frames_requested),
                 height=height, width=width, fps=spec["fps"], seed=seed,
                 loras_selected=steer_paths, loras_slists=steer_slists,
-                sample_solver=defaults["solver"], guide_scale=guide_scale_val,
+                sample_solver=_solver_for(job, defaults), guide_scale=guide_scale_val,
                 guide_phases=defaults["guide_phases"],
                 alt_guide_scale=defaults.get("alt_guide_scale", 1.0),
                 alt_scale=defaults.get("alt_scale", 0.0),
@@ -2510,7 +2543,7 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
                 masked = {"input_ref_images": [image]}
             result = pipeline.generate(
                 input_prompt=rgba_prompt(prompt) if rgba else prompt, n_prompt=negative or None,
-                seed=seed, sampling_steps=steps, sample_solver=defaults["solver"],
+                seed=seed, sampling_steps=steps, sample_solver=_solver_for(job, defaults),
                 width=width, height=height, guide_scale=guide, batch_size=1, callback=callback,
                 set_progress_status=lambda _title: None,
                 custom_settings={"qwen21_kv_cache": "Disabled", "rgba": "Enabled" if rgba else "Disabled"},
@@ -3850,6 +3883,18 @@ def core_geometry(resolution, multiple: int) -> dict:
     return record
 
 
+def stamp_solver_record(result, job: dict):
+    """Z-380: put the sampler the request named on its result as ``solver``, on both routes.
+
+    ``None`` means the request named none and the family ran its own sampler, what every job ran before the key existed. A name is
+    the word the gateway checked against ``FAMILY_SOLVERS`` and handed the legacy pipeline as ``sample_solver``: a native or hybrid
+    job never carries one (``_dispatch_generate`` refuses it), so a name on a receipt is a sampler that ran on the worker route.
+    A result that is not a dict is returned untouched."""
+    if isinstance(result, dict):
+        result["solver"] = (job.get("solver") if isinstance(job, dict) else None) or None
+    return result
+
+
 def stamp_geometry_record(result, job: dict):
     """Z-272: put the job's core-geometry record on its result as ``geometry``.
 
@@ -4101,6 +4146,11 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
     emit({"event": "route_selected", "job_id": job.get("job_id"), "route": decision.as_dict()})
     if decision.mode == "legacy":
         return None
+    if job.get("solver"):
+        # Z-380: a sampler choice is the legacy pipelines' (sample_solver); the core runs the family's own sampler and would drop it without
+        # a trace. Refused here, before anything is staged, never run as if applied: the Studio offers the control on a legacy route only.
+        raise ValueError(f"solver {job['solver']!r} is a legacy-route choice: this job's route is {decision.mode}, which runs the family's own "
+                         "sampler; leave solver out")
     # Z-272: the core's geometry law, applied before anything expensive runs. The pre-stage is
     # 28-33 s of text-encoder work on these routes; a size the core will refuse must be known
     # before it, not after (Z-251's 18:18 leg paid the encode, then ipc_engine.cpp refused

@@ -56,10 +56,12 @@ import { applyPreset, captureConfig, type UserPreset } from "@/lib/presets";
 import { isRawGuideFamily, rackPayload, referenceFields } from "@/lib/conditioning";
 import { startFrameFor } from "@/lib/startFrame";
 import {
+  canChooseSampler,
   cfgForRequest,
   cfgReadout,
   presetForRequest,
   recipeReadout,
+  solverChoicesFor,
   stepsForRequest,
   stepsReadout,
 } from "@/lib/samplingChoice";
@@ -277,6 +279,8 @@ export function InspectorDeck({
   const steps = useSettingsStore((s) => s.steps);
   const cfgScale = useSettingsStore((s) => s.cfgScale);
   const setCfgScale = useSettingsStore((s) => s.setCfgScale);
+  const sampler = useSettingsStore((s) => s.sampler);
+  const setSampler = useSettingsStore((s) => s.setSampler);
   const denoisingStrength = useSettingsStore((s) => s.denoisingStrength);
   const setDenoisingStrength = useSettingsStore((s) => s.setDenoisingStrength);
   const seed = useSettingsStore((s) => s.seed);
@@ -582,6 +586,15 @@ export function InspectorDeck({
     ? familyDefaults[selectedModel.engine_family] ?? null
     : null;
   const cfgShown = cfgReadout(cfgScale, null, familyRecipe?.cfg ?? null);
+  // Z-380 (Studio Parity gap 1): the sampler is the legacy pipelines' `sample_solver`, so the control is offered only
+  // where a route applies it. A core route runs its own sampler, and drawing a dropdown there - or sending the name -
+  // would promise a choice the picture never takes (Z-028). No list from the family means no control either: a family
+  // with one sampler has nothing to choose.
+  const samplerChoices = solverChoicesFor(familyRecipe, selectedModel?.route ?? null);
+  const samplerOffered = canChooseSampler(selectedModel?.route ?? null) && samplerChoices.length > 1;
+  // a stored name this family does not list reads as "the family's own" here, so the select never shows a value the
+  // gateway would refuse; the store itself keeps the word, and the wire drops it on a core route
+  const samplerShown = sampler !== null && samplerChoices.some((c) => c.value === sampler) ? sampler : "";
   // Steps are the family's when the Studio has no choice of its own; the catalogue publishes each family's recipe
   // (useModelStore.familyDefaults <- GET /api/v1/families), so the progress bar has a denominator before the first
   // telemetry frame instead of waiting for it.
@@ -1721,6 +1734,31 @@ export function InspectorDeck({
                 />
               </div>
             </div>
+
+            {samplerOffered && (
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[11px] text-[var(--text-2)]">
+                  <span>Sampler</span>
+                  <span className="font-mono text-[var(--text-1)]" data-sampler-route="legacy">
+                    {samplerChoices.find((c) => c.value === samplerShown)?.label ?? "the family's own"}
+                  </span>
+                </div>
+                <select
+                  value={samplerShown}
+                  onChange={(e) => setSampler(e.target.value === "" ? null : e.target.value)}
+                  aria-label="Sampler"
+                  className="w-full cursor-pointer rounded-md border border-[var(--line)] bg-secondary px-2 py-1 text-[11px] text-[var(--text-1)]"
+                >
+                  {/* "no choice" is the family's own sampler: the word the gateway applies when the key is absent */}
+                  <option value="">the family&rsquo;s own</option>
+                  {samplerChoices.map((choice) => (
+                    <option key={choice.value} value={choice.value}>
+                      {choice.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             {samplingNote !== null && (
               <p className="deck-note" role="note" data-sampling-worker-route>

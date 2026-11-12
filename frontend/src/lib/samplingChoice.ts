@@ -21,6 +21,7 @@
  * up when a family's recipe changes.
  */
 
+import { routeIsCore } from "@/lib/routeLimits";
 import { parseStepCache, type StepCacheState } from "@/lib/stepCache";
 
 /** The one number both routes read as "the family's own recipe". */
@@ -51,6 +52,19 @@ export interface FamilyDefaults {
    * the field, which is why the mode control is hidden rather than shown with one choice.
    */
   presets: StudioPreset[];
+  /**
+   * The samplers this family's **legacy** pipeline can be asked for (`defaults.solvers` on the same row, Z-380).
+   * Empty on a family with fewer than two (nothing to choose) and on every core route, where the sampler is the
+   * core's own - so an empty list is the honest reason the control is not drawn, never a gap to fill in.
+   */
+  solvers: SolverChoice[];
+}
+
+/** One sampler a family's legacy pipeline runs, as `GET /api/v1/families` publishes it: the word the wire takes
+ *  (`value`, `engine_bridge.FAMILY_SOLVERS`) and the Studio's label for it. */
+export interface SolverChoice {
+  value: string;
+  label: string;
 }
 
 /** The two modes the gateway expands server-side (`studio_presets.presets_for`). */
@@ -81,6 +95,17 @@ export function parseFamilyDefaults(row: unknown): FamilyDefaults | null {
           .filter((p): p is StudioPreset => p === "quality" || p === "fast")
       )]
     : [];
+  // Z-380: the samplers the family lists, each a {value, label} row. A row without a usable `value` is not a name the
+  // wire takes, so it is dropped rather than offered; a missing `label` reads as the value itself.
+  const solvers: SolverChoice[] = Array.isArray(block.solvers)
+    ? (block.solvers as unknown[]).flatMap((row) => {
+        if (!row || typeof row !== "object") return [];
+        const r = row as Record<string, unknown>;
+        const value = text(r.value);
+        if (value === null) return [];
+        return [{ value, label: text(r.label) ?? value }];
+      })
+    : [];
   const defaults: FamilyDefaults = {
     steps: steps === null ? null : Math.round(steps),
     cfg: num(block.cfg),
@@ -89,6 +114,7 @@ export function parseFamilyDefaults(row: unknown): FamilyDefaults | null {
     attention: text(block.attention),
     stepCache: parseStepCache(features.step_cache),
     presets,
+    solvers,
   };
   // `attention` always answers, so it does not decide whether the row published a recipe; the four sampling
   // knobs do. A row that names none of them leaves the controls on a bare "auto" (the pre-Z-184 state).
@@ -209,6 +235,43 @@ export interface RecipeReadout {
  * the request carries none), so the catalogue's legacy figures would describe a route that is not running. The
  * same reason `cfgForRequest` pins 1.0 there - a figure the run does not use is worse than no figure.
  */
+/**
+ * Whether the Sampler control may be offered at all (Z-380): the legacy route hands the word to its pipeline as
+ * `sample_solver`, while a native or hybrid route runs the core's own sampler and would drop it without a trace (the
+ * gateway refuses such a job). A control that cannot change the picture is not drawn, and this is the one predicate the
+ * deck and the request builder both read.
+ */
+export function canChooseSampler(route: Parameters<typeof routeIsCore>[0]): boolean {
+  return !routeIsCore(route);
+}
+
+/**
+ * The samplers to offer for a family on this route: the family's own list on the legacy route, and none on a core
+ * route - where the sampler is the core's, so there is no list to show.
+ */
+export function solverChoicesFor(
+  defaults: FamilyDefaults | null | undefined,
+  route: Parameters<typeof routeIsCore>[0]
+): SolverChoice[] {
+  return routeIsCore(route) ? [] : defaults?.solvers ?? [];
+}
+
+/**
+ * The wire field a sampler choice travels as (Z-380): `{ solver }` on a route that applies it, `{}` everywhere else.
+ * "No choice" (`null`, `""`) sends nothing, so a job that names no sampler is byte-identical to the one this Studio
+ * sent before the key existed - and a leftover choice from a legacy model can never reach a core route, which is the
+ * honesty rule of Z-028 read at the last moment before the request leaves.
+ */
+export function serializeSamplerPayload(
+  solver: string | null | undefined,
+  route: Parameters<typeof routeIsCore>[0]
+): { solver?: string } {
+  if (routeIsCore(route)) return {};
+  if (typeof solver !== "string") return {};
+  const word = solver.trim();
+  return word === "" || word === "auto" ? {} : { solver: word };
+}
+
 export function recipeReadout(
   defaults: FamilyDefaults | null | undefined,
   onCore: boolean

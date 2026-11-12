@@ -784,6 +784,10 @@ class GenerateRequest(BaseModel):
     format: str = Field("h264", description="h264 (MP4, default) or prores (ProRes 422 .mov)")
     preset: str | None = Field(None, description="Z-187: 'fast' or 'quality' - expanded server-side into "
                                                 "the family's recipe (adapters, steps, cfg); None = quality")
+    # Z-380: the sampler the Studio's Sampler control picks: a word from the family's own list (GET /api/v1/families ->
+    # defaults.solvers). Absent = the family's own sampler (defaults.solver), what every request ran before this key.
+    # A name the family does not list is a 422 (check_solver); a native or hybrid route refuses it at dispatch.
+    solver: str | None = Field(None, max_length=64, description="Z-380: one of the family's defaults.solvers; None = the family's own sampler")
     image_b64: str | None = Field(None, description="optional base64 PNG/JPEG start frame (i2v families)")
     image_path: str | None = Field(None, description="optional start-frame path or /outputs/... URL")
     mask_png: str | None = Field(None, description="inpaint: PNG data URL, white = repaint, black = keep (needs "
@@ -1823,6 +1827,26 @@ def check_step_cache(req: GenerateRequest, entry: dict) -> None:
             + ", ".join(f"{s:g}" for s in STEP_CACHE_STRENGTHS)))
 
 
+def check_solver(req: GenerateRequest, entry: dict | None) -> None:
+    """Z-380: refuse (422, before a job exists) a sampler the family does not list; an absent solver is the family's own.
+
+    The list is ``engine_bridge.solver_choices``, the rows the catalogue publishes as ``defaults.solvers``. A family with
+    fewer than two names offers no choice, so any name for it is refused too: a choice the engine would not apply is
+    never accepted and dropped. Names are the published words, exact: another letter case or an empty word is a 422."""
+    if req.solver is None:
+        return
+    from .engine import engine_bridge
+    family = (entry or {}).get("engine_family") or engine_bridge.resolve_family(req.model_id)
+    offered = [row["value"] for row in engine_bridge.solver_choices(family or "")]
+    if not offered:
+        raise HTTPException(status_code=422, detail=(
+            f"{req.model_id} offers no sampler choice: it runs its own sampler; leave solver out"))
+    if req.solver not in offered:
+        raise HTTPException(status_code=422, detail=(
+            f"solver {req.solver!r} is not one of {req.model_id}'s samplers; pick one of: {', '.join(offered)}, "
+            "or leave solver out for its own"))
+
+
 # M458 Z-646 (msg-459): Continue Video runs on the H3 and LTX legs; the fold (msg-471) wires sulphur (its picture
 # already rides image_start) and wan22 (its picture rides input_video, so a picture with a continuation is refused).
 CONTINUE_WIRED_FAMILIES = ("h3_", "ltx", "sulphur", "wan22")
@@ -1932,6 +1956,7 @@ async def generate(req: GenerateRequest):
     check_image_refs(req, entry)                        # Z-668: the FastH3 reference picker is FastH3 only (422 elsewhere)
     check_denoise(req, entry)                           # M458 Z-644: text-to-video denoise below 1.0 is a 422 here
     check_step_cache(req, entry)                        # M458 Z-642: first_block on 10Eros only, a listed strength
+    check_solver(req, entry)                            # Z-380: a sampler the family lists, or a 422 here
     continue_source, continue_path = check_continuation(req, entry)     # M458 Z-646: the continuation source, or 422
     _refuse_over_ceiling(req.model_id, entry, req.resolution, req.frames)   # the limits readout's ceiling, before any worker or job
     if req.byte_reduction and req.byte_reduction not in ("w4", "off"):
@@ -1976,6 +2001,8 @@ async def generate(req: GenerateRequest):
                # multi-lora stacking drawer (Z-031)
                "loras": [l.model_dump() for l in req.loras] if req.loras else None,
                "preset": req.preset,
+               # Z-380: only a request that names a sampler carries the key: an absent choice leaves the job exactly as it was
+               **({"solver": req.solver} if req.solver else {}),
                "byte_reduction": req.byte_reduction if (req.byte_reduction and req.byte_reduction != "off") else None,
                "gpu_tier": req.gpu_tier}
         await _prejob_recycle_gate(job, entry)

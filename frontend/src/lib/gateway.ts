@@ -17,7 +17,7 @@ import { refusalKindOf } from "@/lib/failureFace";
 import type { ContinuationFields } from "@/lib/continuation";
 import { ratioOfLabel, videoShape } from "@/lib/imageShape";
 import type { ActiveJobRead, JobRecord, JobRecordRead } from "@/lib/reattach";
-import { cfgForRequest, stepsForRequest } from "@/lib/samplingChoice";
+import { cfgForRequest, serializeSamplerPayload, stepsForRequest } from "@/lib/samplingChoice";
 import { skipStepsFields, stepCacheStateFor } from "@/lib/stepCache";
 import { type QualityState, serializeQualityPayload } from "@/lib/routeLimits";
 import { useModelStore } from "@/store/useModelStore";
@@ -257,6 +257,10 @@ export async function dispatchGenerate(call: GenerateCall): Promise<boolean> {
   const family =
     (modelId ? models.models.find((m) => m.model_id === modelId)?.engine_family : null) ?? null;
   const stepCache = stepCacheStateFor(models.familyDefaults, family);
+  // Z-380: the route the checkpoint runs on, so the sampler travels only where it is applied. An unknown model id names
+  // no route, and `serializeSamplerPayload` reads a missing route as "not the legacy one" - the same answer the gateway
+  // would give after its own route decision, so nothing is sent that a route would refuse.
+  const route = modelId ? models.models.find((m) => m.model_id === modelId)?.route ?? null : null;
 
   const body: Record<string, unknown> = {
     model_id: modelId ?? "auto",
@@ -298,6 +302,9 @@ export async function dispatchGenerate(call: GenerateCall): Promise<boolean> {
     // "no mode" is left out too: the gateway reads an absent preset as the family's base recipe, so the key would
     // only be a claim the user never made
     ...(call.preset === "fast" || call.preset === "quality" ? { preset: call.preset } : {}),
+    // Z-380: the sampler the user picked, on the legacy route only (samplingChoice.ts `serializeSamplerPayload`). "No
+    // choice" sends nothing, which is the family's own sampler - what every request ran before the key existed.
+    ...serializeSamplerPayload(settings.sampler, route),
   };
 
   if (call.baseImageUrl) {
