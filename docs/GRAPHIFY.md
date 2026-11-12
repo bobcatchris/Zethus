@@ -24,10 +24,14 @@ $env:TEMP="S:\Zethus\Temp"; $env:TMP="S:\Zethus\Temp"; $env:TMPDIR="S:\Zethus\Te
 # 2. regenerate the report + communities (--no-label keeps it offline; drop it to LLM-name)
 & $GF cluster-only S:\Zethus --no-label --no-viz
 
-# 3. re-export the Obsidian vault
+# 3. re-export the Obsidian vault (delete the view file first - step 4 restores the tuned one)
+Remove-Item S:\Zethus\graph-vault\.obsidian\graph.json -Force -ErrorAction SilentlyContinue
 & $GF export obsidian --dir S:\Zethus\graph-vault
 
-# 4. re-export the standalone HTML graph
+# 4. re-apply the tuned graph view (source-tree groups + forces) and hand the file back
+python tools\ops\graph_view.py
+
+# 5. re-export the standalone HTML graph
 & $GF export html
 ```
 
@@ -42,18 +46,30 @@ Query without Obsidian:
 & $GF affected offload          # reverse traversal: what breaks if this changes
 ```
 
-## Current state (refreshed 2026-11-06 13:41 to 13:47 by ZCode-1, Z-659; first run 2026-10-25)
+## Current state (refreshed 2026-11-12 00:26 to 00:33 by Z-659; first run 2026-10-25)
 
 | | value |
 |---|---|
-| files in scope | 2,765 (2,733 cached or unchanged, 32 re-extracted, 0 deleted), code pass only (docs not yet in graph); the first run had 140 code and 8 docs |
-| nodes | **54,894** (2,277 at the first run) |
-| edges | **130,487** (4,580 at the first run); 92% EXTRACTED, 8% INFERRED |
-| communities | 1,295 (125 at the first run) |
-| vault notes | 55,692 (2,402 at the first run); the export pruned 513 notes for nodes that left the graph and skipped 497 pre-existing notes that its manifest does not own, so those 497 keep their older text (Z-659) |
-| top hubs | first run only: `Device` 114, `offload` 63, `Pool` 39, `cn()` 35, `_configure()` 32, `CUstream` 27, `EngineWorker` 23, `SafeTensorFile` 23, `AutoPreload` 21, `TelemetryHub` 20; the refreshed list is in `graphify-out/GRAPH_REPORT.md` (built on main at commit `4bdbc3e4`, the last code landing before the refresh) |
+| files in scope | last full-corpus report (2026-11-09): **2,873 files**, ~5,024,752 words, **97 unclassified** (code pass only, docs not yet in graph; first run had 140 code and 8 docs); the 2026-11-12 refresh was incremental (255 re-extracted, 2,640 cached/unchanged, 19 deleted) |
+| nodes | **57,290** (55,487 at the 2026-11-09 refresh; 2,277 at the first run) |
+| edges | **135,563** (131,761 at the 2026-11-09 refresh; 4,580 at the first run); 92% EXTRACTED, 8% INFERRED (avg confidence 0.89; 11,178 INFERRED edges) |
+| communities | **1,352** (1,387 at the 2026-11-09 refresh; 125 at the first run; 1,034 shown, 318 thin omitted) |
+| vault notes | **57,813** written by this run (the vault held ~56,169 .md files before this run, hand-written folders included); the export pruned **518** notes for nodes that left the graph and skipped **829** pre-existing notes it does not own (497 at the 2026-11-06 refresh), so those keep their older text (Z-659) |
+| token cost | 0 input / 0 output (AST-only `--code-only` pass; the docs markdown pass is still NOT YET DONE) |
 
-The tuned Obsidian view (filters, groups, repel and link distances) is not in `graph-vault/.obsidian/graph.json` after the export; the export rewrites that file, so re-apply it by hand in the Filters panel (Z-659, not yet done).
+The corpus is current with `main`: `graphify-out/graph.json` was written at 2026-11-12
+00:26 from commit `e68331a32a1883e7919ed17e3178078b5ad437b8` (`e68331a3`) - run
+`git rev-parse HEAD` and compare to check if the graph is stale. Run
+`graphify update .` after code changes (no API cost).
+
+The tuned Obsidian view (source-tree groups, filters, repel and link distances) is now
+durable: the refresh recipe deletes `graph-vault/.obsidian/graph.json` before the export
+(so the export writes fresh community colour groups) and then runs
+`python tools/ops/graph_view.py`, which prepends the source-tree groups, keeps the
+community groups behind them, applies the view settings and releases the view file from
+the export manifest so the next export leaves it alone.
+
+| top hubs | first run only: `Device` 114, `offload` 63, `Pool` 39, `cn()` 35, `_configure()` 32, `CUstream` 27, `EngineWorker` 23, `SafeTensorFile` 23, `AutoPreload` 21, `TelemetryHub` 20; the refreshed list is in `graphify-out/GRAPH_REPORT.md` (built on main at commit `e68331a3`, the close of the 2026-11-12 refresh) |
 
 Checked 2026-11-04 (Argon, Z-520): `graphify explain desktop_dedicated_mb` returns the node (`rocm_pacing.py` L362, degree 5, called by `_bank_desktop_mb` at `engine_bridge.py` L3473). `graphify affected rocm_pacing` with the bare name answers "No unique node match" because the name matches both the file and its community; use `graphify affected rocm_pacing.py`.
 
@@ -67,11 +83,18 @@ excluded.
 
 ## Obsidian caveats
 
-- `graphify export obsidian` **owns `.obsidian/graph.json`** and rewrites it on every
-  export, wiping the tuned graph view. Re-apply via the Filters panel (Groups) or by
-  pasting into `.obsidian/graph.json`'s `colorGroups`.
-  Current groups (regex, because the vault is FLAT — one note per symbol at the root,
-  so `path:` groups never match, and Obsidian's `[property:value]` search is an EXACT
+- `graphify export obsidian` **writes** `.obsidian/graph.json` with one generated
+  `tag:#community/...` colour group per community and nothing else; it rewrites that file
+  on every export while the vault manifest (`graph-vault/.graphify_obsidian_manifest.json`)
+  lists it as owned, which wiped the tuned graph view. The refresh recipe therefore removes
+  the file before exporting (step 3) and runs `python tools/ops/graph_view.py` after it
+  (step 4), which drops any source-tree group a previous run added, prepends the tuned
+  source-tree groups, applies the view settings and releases the view file from the
+  manifest, so the next export leaves the tuned file alone. `python tools/ops/graph_view.py
+  --check` verifies the tuned view without writing.
+
+  Tuned groups (regex, because the vault is FLAT — one note per symbol at the root, so
+  `path:` groups never match, and Obsidian's `[property:value]` search is an EXACT
   match, so only the regex form does a substring match on the `source_file:`
   frontmatter):
   - `/source_file: "backend/` — green
@@ -80,10 +103,15 @@ excluded.
 
   Plus `showOrphans: false`, `hideUnresolved: true`, `repelStrength: 12`,
   `linkDistance: 180`.
-- The vault is 54,977 notes (2,402 at the first run) — the note list is noisy (one note per symbol). Use the
+
+  The source-tree groups sit first, so they take precedence over the community colour
+  groups the tool keeps behind them; nodes outside those three trees keep their community
+  colour.
+- The vault is **57,813 notes** (2,402 at the first run) — the note list is noisy (one note per symbol). Use the
   **graph view** and the Canvas (`graph.canvas`) rather than browsing files.
 - Hand-written vault folders that exports do **not** touch: `architecture/`,
-  `logs/`, `inbox/`, `permanent/`, `templates/`.
+  `logs/`, `inbox/`, `permanent/`, `templates/`, plus the pre-existing root notes the
+  export skipped (829 this refresh, 497 at the 2026-11-06 refresh) keep their older text.
 - Vault lives on S: (`graph-vault/`, gitignored). Only Obsidian's own app cache lives
   on C: (`%APPDATA%/obsidian`).
 
