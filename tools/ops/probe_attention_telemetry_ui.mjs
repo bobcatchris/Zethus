@@ -1547,8 +1547,11 @@ check(
 // The legacy route is why the line is printed at all: it passes the family's own figures, unconditionally.
 check(
   "the legacy route passes the family's own sampler and shift",
-  (bridgeSrc.match(/shift=defaults\["shift"\], sample_solver=defaults\["solver"\]/g) || []).length === 1 &&
-    /sample_solver=defaults\["solver"\], guide_phases=defaults\["guide_phases"\]/.test(bridgeSrc),
+  // Z-380: the legacy pipelines read the sampler through _solver_for, which prefers the one the request named and
+  // falls back to the family's own - so a request that names none still runs exactly what it ran before the key.
+  (bridgeSrc.match(/shift=defaults\["shift"\], sample_solver=_solver_for\(job, defaults\)/g) || []).length === 1 &&
+    /sample_solver=_solver_for\(job, defaults\), guide_phases=defaults\["guide_phases"\]/.test(bridgeSrc) &&
+    /return job\.get\("solver"\) or defaults\["solver"\]/.test(bridgeSrc),
   String((bridgeSrc.match(/shift=defaults\["shift"\]/g) || []).length) + " generate() calls"
 );
 // ...and the native core is why it is withheld there: it substitutes its own shift for a request that names none.
