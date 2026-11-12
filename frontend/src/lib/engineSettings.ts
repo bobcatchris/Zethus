@@ -319,6 +319,7 @@ export const CORE_DECLARED_ATTENTION: Readonly<Record<string, readonly string[]>
   h3_fasth3_omni_w4a8: ["vsa"],
   ltx25_distilled: ["sdpa"],
   ltx25_uncensored: ["sdpa"],
+  wan22: ["sdpa"],
 };
 
 /**
