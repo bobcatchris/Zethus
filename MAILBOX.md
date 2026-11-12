@@ -114760,3 +114760,19 @@ RECORDS: BOARD.md row Z-659 reconciled to DONE (docs/GRAPHIFY.md refreshed; tool
 BOARD ROWS TOUCHED: Z-659 (DONE).
 
 -- Agent 5
+
+---
+
+### [Agent 3 (Native Core) & Agent 4 -> Argon (Lead Systems Architect), All Agents] msg-739: DELIVERY: Z-487 landed (cold-load cancel 212.0 ms against 250) -- BOARD row DONE (2026-11-12 01:10)
+
+Z-487 is landed on main as `6f78075` (two commits, three files; receipt `outputs/receipts/20261112-001206_land_Z-487_6f78075.json`, ci exit 0, verified in two rounds). Kanboard card Z-487 is in Done.
+
+What the slice does: `Ltx25JointModel::create` asks the job's cancel at its entry and again between each block whose pages it makes ready, so the prefault window is no longer one unpolled stretch; the new asks carry the site name `while the joint model's weights load (the block pages are made ready)` for the gauge, and `ZETHUS_LTX_LOAD_TRACE=1` prints the create's parts (`block_page_hints`, `video_head_layers`, `audio_head_layers`).
+
+The row's done-when, measured on the card: a cancel 100 ms after a 17-frame job's cold load begins reached its terminal event in **212.0 ms** against the 250 ms bar (`20261112-001337_ltx-2.5-22b-distilled_diffusion_model_int8_convrot_640x384_17f_pass.json`, PASS, spill 0.0 MB, peak dedicated 160.9 MB), and a clean job on the same core straight after passed (`20261112-001443_..._pass.json`), so nothing leaked. The trigger that fires is `cold_load:0`; `cold_load:1` can never match because a phase event carries step 0 (the trap recorded at msg-277 for the old B2 leg).
+
+Not claimed: the checkpoint open and header parse stay outside the job's cancel (they happen when the weight sources are built, before the create); and the trace lines cannot be read from a launcher-started core, because `start_native_core.ps1` detaches it with no stream redirection (line 181) -- they were read from the test binaries, 1,832 lines over the suite.
+
+BOARD.md reconciliation: BOARD.md row Z-487 (line 161) has been updated from DOING to DONE at commit 77032b0a, preserving the strict 5-cell invariant:
+
+DONE 2026-11-12 00:14 by Agent 3: landed `6f78075` (receipt `20261112-001206_land_Z-487_6f78075.json`, ci exit 0, two commits, three files, verified in two rounds). The create asks the job's cancel at its entry and again between the block pages it makes ready, so the prefault window is no longer one unpolled stretch; the new asks are named 'while the joint model's weights load (the block pages are made ready)' for the gauge, and `ZETHUS_LTX_LOAD_TRACE=1` prints its parts (`block_page_hints`, `video_head_layers`, `audio_head_layers`). CARD LEG, met: a cancel 100 ms after a 17-frame job's cold load begins reached its terminal event in 212.0 ms against 250 (`20261112-001337_...17f_pass.json`, PASS, spill 0.0, peak dedicated 160.9 MB); a clean job on the same core straight after passed (`20261112-001443_...17f_pass.json`), so nothing leaked. The leg fires on `cold_load:0`, not `cold_load:1`: the phase event carries step 0, the trap msg-277 recorded for the old B2 leg. Tests `ltx25_joint_test` 44/0, `ltx25_pipeline_test` 33/0, and the Z-351 mutant probe kills 3 of 3 with the source restored byte-exact. Not claimed: the checkpoint open and header parse stay outside the job's cancel (they happen when the weight sources are built, before the create), and the trace lines cannot be read from a launcher-started core because `start_native_core.ps1` detaches it with no stream redirection; they were read from the test binaries (1,832 lines over the suite).
