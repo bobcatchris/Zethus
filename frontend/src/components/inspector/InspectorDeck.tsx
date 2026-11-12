@@ -89,6 +89,9 @@ import {
   routeRefusesCameraMove,
   routeRefusesGuides,
   routeRefusesImages,
+  routeRefusesQuality,
+  type QualityState,
+  DEFAULT_QUALITY_STATE,
   negativeNotUsed,
   NEGATIVE_NOT_USED_NOTE,
   promptPlusRunsOnWorker,
@@ -346,6 +349,7 @@ export function InspectorDeck({
   // loaded checkpoint; the rack shows the route note instead. The strips below stay for a run with no family named.
   const guidesRefused = routeRefusesGuides(selectedModel?.route ?? null, selectedModel?.engine_family ?? null);
   const imagesRefused = routeRefusesImages(selectedModel?.route ?? null, selectedModel?.engine_family ?? null);
+  const qualityRefused = routeRefusesQuality(selectedModel?.route ?? null);
   const rackForRun = rack
     ? {
         ...rack,
@@ -394,6 +398,10 @@ export function InspectorDeck({
   const [enhanceDraft, setEnhanceDraft] = useState<EnhanceDraft | null>(null);
   const [enhanceSavedNote, setEnhanceSavedNote] = useState<string | null>(null);
   const [savePromptStatus, setSavePromptStatus] = useState<string | null>(null);
+  const [qualityState, setQualityState] = useState<QualityState>(DEFAULT_QUALITY_STATE);
+  const updateQuality = useCallback(<K extends keyof QualityState>(key: K, val: QualityState[K]) => {
+    setQualityState((prev) => ({ ...prev, [key]: val }));
+  }, []);
   const { prompts: savedPrompts, savePrompt, deletePrompt } = usePromptStore();
 
   const lastUsedPrompt =
@@ -754,6 +762,7 @@ export function InspectorDeck({
         denoisingStrength: denoiseInEffect,
         ...(startImage ? { imageStartUrl: startImage.url } : {}),
         ...options,
+        ...(qualityRefused ? {} : { quality: qualityState }),
       });
       return true;
     }
@@ -798,6 +807,7 @@ export function InspectorDeck({
       ...(rackForRun ? { imageEndUrl: rackForRun.imageEndUrl, guideFrames: rackForRun.guideFrames, guideMode: rackForRun.guideMode, guideRaw: isRawGuideFamily(family) } : {}),
       ...referenceFields(selectedModel?.engine_family ?? null, rackRefs, rackRefSize, imagesRefused),
       continuation: continuationFields(continueChoice),
+      ...(qualityRefused ? {} : { quality: qualityState }),
     });
     return true;
   };
@@ -826,6 +836,7 @@ export function InspectorDeck({
     // decided from the *selected* checkpoint, and an animate run switches the model out from under it (Z-169)
     const runGuidesRefused = routeRefusesGuides(runModel?.route ?? null, runModel?.engine_family ?? null);
     const runImagesRefused = routeRefusesImages(runModel?.route ?? null, runModel?.engine_family ?? null);
+    const runQualityRefused = routeRefusesQuality(runModel?.route ?? null);
     // Z-646: refused before the item exists when the gateway would refuse it; an animate run sends the still as its
     // first frame, so H3 refuses a continuation here unless the route takes no images at all
     const runContinue = useContinuationStore.getState();
@@ -891,6 +902,7 @@ export function InspectorDeck({
       ...(runRack ? { imageEndUrl: runRack.imageEndUrl, guideFrames: runRack.guideFrames, guideMode: runRack.guideMode, guideRaw: isRawGuideFamily(runModel?.engine_family) } : {}),
       ...referenceFields(runModel?.engine_family ?? null, rackRefs, rackRefSize, runImagesRefused),
       continuation: continuationFields(runContinue),
+      ...(runQualityRefused ? {} : { quality: qualityState }),
     });
     return true;
   };
@@ -1716,6 +1728,159 @@ export function InspectorDeck({
               </p>
             )}
           </section>
+
+          {/* Z-383 Advanced Quality Controls (Studio Parity Gap 4 of 5): route-gated honesty */}
+          {!qualityRefused && (
+            <section className="deck-sec" aria-label="Quality controls">
+              <div className="deck-label">
+                <span>Advanced Quality</span>
+                <span className="spacer" />
+                <span className="deck-meta">Legacy route controls</span>
+              </div>
+              <div className="space-y-2">
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px] text-[var(--text-2)]">
+                    <span>Perturbation</span>
+                    <span className="font-mono text-[var(--text-1)]">{(qualityState.perturbation ?? 0).toFixed(2)}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.0}
+                    max={1.0}
+                    step={0.05}
+                    value={qualityState.perturbation ?? 0}
+                    onChange={(e) => updateQuality("perturbation", Number(e.target.value))}
+                    aria-label="Perturbation"
+                    className="h-1 w-full cursor-pointer rounded-full bg-secondary accent-primary"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px] text-[var(--text-2)]">
+                    <span>Uncertainty Threshold</span>
+                    <span className="font-mono text-[var(--text-1)]">{(qualityState.uncertainty_threshold ?? 0).toFixed(2)}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.0}
+                    max={1.0}
+                    step={0.05}
+                    value={qualityState.uncertainty_threshold ?? 0}
+                    onChange={(e) => updateQuality("uncertainty_threshold", Number(e.target.value))}
+                    aria-label="Uncertainty threshold"
+                    className="h-1 w-full cursor-pointer rounded-full bg-secondary accent-primary"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px] text-[var(--text-2)]">
+                    <span>Extra Frames</span>
+                    <span className="font-mono text-[var(--text-1)]">{qualityState.extra_frames ?? 0}f</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={16}
+                    step={1}
+                    value={qualityState.extra_frames ?? 0}
+                    onChange={(e) => updateQuality("extra_frames", parseInt(e.target.value, 10) || 0)}
+                    aria-label="Extra frames"
+                    className="h-1 w-full cursor-pointer rounded-full bg-secondary accent-primary"
+                  />
+                </div>
+
+                <div className="deck-label sub mt-2">
+                  <span>Guiding &amp; Refinement</span>
+                </div>
+                <div className="flex items-center gap-1.5 pt-1">
+                  <button
+                    type="button"
+                    aria-pressed={Boolean(qualityState.cfg_star)}
+                    onClick={() => updateQuality("cfg_star", !qualityState.cfg_star)}
+                    className={cn("tool sm", qualityState.cfg_star && "on")}
+                    title="CFG-star quality guidance"
+                  >
+                    CFG*
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={Boolean(qualityState.apg)}
+                    onClick={() => updateQuality("apg", !qualityState.apg)}
+                    className={cn("tool sm", qualityState.apg && "on")}
+                    title="APG (Adaptive Projected Guidance)"
+                  >
+                    APG
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={Boolean(qualityState.self_refiner)}
+                    onClick={() => updateQuality("self_refiner", !qualityState.self_refiner)}
+                    className={cn("tool sm", qualityState.self_refiner && "on")}
+                    title="Self-Refiner post-pass"
+                  >
+                    Self-Refiner
+                  </button>
+                </div>
+
+                <div className="deck-label sub mt-2">
+                  <span>Step Range</span>
+                  <span className="spacer" />
+                  <span className="deck-meta">
+                    {qualityState.step_range ? `${qualityState.step_range[0]} – ${qualityState.step_range[1]}` : "Full schedule"}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    placeholder="Start"
+                    value={qualityState.step_range ? qualityState.step_range[0] : ""}
+                    onChange={(e) => {
+                      const val = e.target.value === "" ? null : Math.max(0, parseInt(e.target.value, 10) || 0);
+                      if (val === null) {
+                        updateQuality("step_range", null);
+                      } else {
+                        const end = qualityState.step_range ? qualityState.step_range[1] : Math.max(val, 20);
+                        updateQuality("step_range", [val, Math.max(val, end)]);
+                      }
+                    }}
+                    className="field flex-1 font-mono text-xs"
+                    aria-label="Step range start"
+                  />
+                  <span className="text-xs text-[var(--text-3)]">&ndash;</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    placeholder="End"
+                    value={qualityState.step_range ? qualityState.step_range[1] : ""}
+                    onChange={(e) => {
+                      const val = e.target.value === "" ? null : Math.max(0, parseInt(e.target.value, 10) || 0);
+                      if (val === null) {
+                        updateQuality("step_range", null);
+                      } else {
+                        const start = qualityState.step_range ? qualityState.step_range[0] : 0;
+                        updateQuality("step_range", [Math.min(start, val), val]);
+                      }
+                    }}
+                    className="field flex-1 font-mono text-xs"
+                    aria-label="Step range end"
+                  />
+                  {qualityState.step_range && (
+                    <button
+                      type="button"
+                      className="tool sm"
+                      title="Reset step range"
+                      onClick={() => updateQuality("step_range", null)}
+                    >
+                      Reset
+                    </button>
+                  )}
+                </div>
+              </div>
+            </section>
+          )}
 
           {/* Length — how long the clip runs: seconds the director asks for, frames the engine renders */}
           {!imageMode && clip && snappedFrames !== null && (

@@ -19,6 +19,7 @@ import { ratioOfLabel, videoShape } from "@/lib/imageShape";
 import type { ActiveJobRead, JobRecord, JobRecordRead } from "@/lib/reattach";
 import { cfgForRequest, stepsForRequest } from "@/lib/samplingChoice";
 import { skipStepsFields, stepCacheStateFor } from "@/lib/stepCache";
+import { type QualityState, serializeQualityPayload } from "@/lib/routeLimits";
 import { useModelStore } from "@/store/useModelStore";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import { useStudioStore } from "@/store/useStudioStore";
@@ -141,6 +142,10 @@ export interface GenerateCall {
    * recipe. The gateway expands it before routing - adapters, and a step count only where this request has none.
    */
   preset?: "fast" | "quality" | null;
+  /**
+   * Z-383 Quality Controls: advanced knobs for legacy routes (routeRefusesQuality).
+   */
+  quality?: QualityState | null;
 }
 
 export interface ActiveJobLink {
@@ -334,6 +339,11 @@ export async function dispatchGenerate(call: GenerateCall): Promise<boolean> {
   if (call.imageRefsRelativeSize !== undefined) body.image_refs_relative_size = call.imageRefsRelativeSize;
 
   if (call.continuation) Object.assign(body, call.continuation);
+
+  const selectedModel = (modelId ? models.models.find((m) => m.model_id === modelId) : null) ?? null;
+  const qualityPayload = serializeQualityPayload(call.quality, selectedModel?.route);
+  Object.assign(body, qualityPayload);
+
   return postJob("/api/v1/generate", body, call.itemId);
 }
 
