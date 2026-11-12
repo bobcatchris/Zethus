@@ -48,6 +48,8 @@ enum class OpKind : std::int32_t {
   VsaSelect = ZETHUS_OP_VSA_SELECT,
   ConvertRows = ZETHUS_OP_CONVERT_ROWS,
   DequantQ6K = ZETHUS_OP_DEQUANT_Q6_K,
+  DivRows = ZETHUS_OP_DIV_ROWS,
+  FiniteRows = ZETHUS_OP_FINITE_ROWS,
 };
 
 // The tile-order operations of ABI 1.5 (the Veda module's movement and pooling of the packed sequence), and SCATTER_GATED

@@ -10,7 +10,7 @@
 #define ZT_ABI_ASSERT(cond) _Static_assert(cond, #cond)
 
 ZT_ABI_ASSERT(sizeof(void*) == 8);
-ZT_ABI_ASSERT(ZETHUS_ABI_VERSION_MAJOR == 1u && ZETHUS_ABI_VERSION_MINOR == 17u);
+ZT_ABI_ASSERT(ZETHUS_ABI_VERSION_MAJOR == 1u && ZETHUS_ABI_VERSION_MINOR == 18u);
 
 ZT_ABI_ASSERT(sizeof(zethus_error) == 320);
 ZT_ABI_ASSERT(offsetof(zethus_error, status) == 4);
@@ -205,6 +205,13 @@ ZT_ABI_ASSERT(offsetof(zethus_context_memory, frees) == 32);
 ZT_ABI_ASSERT(sizeof(zethus_backend_description) == 280); /* describe did not grow: the flag lives in the bits it already had */
 
 ZT_ABI_ASSERT(ZETHUS_ROWNORM_L2_CLAMP == (1u << 6));
+ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 19 * 8);
+ZT_ABI_ASSERT(sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
+
+/* ---- 1.18: two kinds in the existing descriptor, no table append or layout change ---- */
+ZT_ABI_ASSERT(ZETHUS_OP_DIV_ROWS == 32 && ZETHUS_OP_DIV_ROWS == ZETHUS_OP_DEQUANT_Q6_K + 1);
+ZT_ABI_ASSERT(ZETHUS_OP_FINITE_ROWS == 33 && ZETHUS_OP_FINITE_ROWS == ZETHUS_OP_DIV_ROWS + 1);
+ZT_ABI_ASSERT(ZETHUS_DTYPE_F32 == 1 && ZETHUS_DTYPE_I32 == 9);
 ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 19 * 8);
 ZT_ABI_ASSERT(sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
 

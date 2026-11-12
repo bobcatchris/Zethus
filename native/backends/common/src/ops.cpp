@@ -74,6 +74,8 @@ bool op_uses_aux(OpKind kind, std::uint32_t flags) noexcept {
     case OpKind::TileScores: return false;  // the weights are bf16 by definition, and there are no tables
     case OpKind::DequantQ6K: return false;  // ABI 1.15: the Q6_K blocks carry their own scales, so no tensor is an aux one
     case OpKind::VsaSelect: return true;    // ABI 1.13: the region table and the selection table are I32
+    case OpKind::DivRows: return true;      // ABI 1.18: the F32 column divisors
+    case OpKind::FiniteRows: return true;   // ABI 1.18: the I32 row flags
     case OpKind::ConvertRows: return true;  // ABI 1.14: the type of the source (dtype is the type of the result)
     case OpKind::HeadRope: return (flags & ZETHUS_HEAD_ROPE_NORM) != 0;  // ABI 1.11: the norm's weight; cos and sin have the type of x
     case OpKind::FlashAttn: return false;
@@ -488,6 +490,8 @@ const char* op_kind_name(OpKind kind) noexcept {
     case OpKind::VsaSelect: return "VSA_SELECT";
     case OpKind::ConvertRows: return "CONVERT_ROWS";
     case OpKind::DequantQ6K: return "DEQUANT_Q6_K";
+    case OpKind::DivRows: return "DIV_ROWS";
+    case OpKind::FiniteRows: return "FINITE_ROWS";
   }
   return "unknown";
 }
@@ -511,8 +515,8 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
   }
   // 19, the hole between the two attention kinds and 1.5, is SCATTER_GATED since 1.8; 23, which 1.6 left free, is TILE_SCORES since
   // 1.7; 25 and 26 are ROTATE_QUANT_INT8 and DEQUANT_ACC since 1.9, 27 is HEAD_ROPE since 1.11, 28 SWIGLU_ACC since 1.12, 29 VSA_SELECT
-  // since 1.13, 30 CONVERT_ROWS since 1.14 and 31 DEQUANT_Q6_K since 1.15. Nothing above 31 is assigned.
-  if (desc->kind > ZETHUS_OP_DEQUANT_Q6_K) {
+  // since 1.13, 30 CONVERT_ROWS since 1.14, 31 DEQUANT_Q6_K since 1.15, and 32 DIV_ROWS / 33 FINITE_ROWS since 1.18.
+  if (desc->kind > ZETHUS_OP_FINITE_ROWS) {
     return make_error(Errc::Unsupported, strf("op: kind %d is not an operation this backend knows", static_cast<int>(desc->kind)));
   }
 
@@ -651,6 +655,15 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
   if (p.kind == OpKind::TileScores && p.dtype != DType::F32) {
     return make_error(Errc::Unsupported, strf("op: TILE_SCORES takes F32 features and writes F32 scores; %s is not something its kernels compute",
                                               dtype_name(p.dtype)));
+  }
+
+  // ABI 1.18: the division's vector is F32, the finite reduction's metadata is I32.
+  if (p.kind == OpKind::DivRows || p.kind == OpKind::FiniteRows) {
+    const DType aux = p.kind == OpKind::DivRows ? DType::F32 : DType::I32;
+    if (p.dtype != DType::F32 || p.aux_dtype != aux) {
+      return make_error(Errc::Unsupported, strf("op: %s requires dtype F32 and aux_dtype %s (got %s / %s)", kind_name,
+                                                dtype_name(aux), dtype_name(p.dtype), dtype_name(p.aux_dtype)));
+    }
   }
 
   // Extents: the ones the operation uses are at least 1, the others are 0.
@@ -843,6 +856,17 @@ Result<std::vector<OpBuffer>> op_buffers(const OpProblem& p) {
       if (p.has(ZETHUS_ROWNORM_SHIFT)) {
         if (Status s = add(buffer("shift", p.aux_dtype, {cols}, false, -1)); !s.ok()) return std::move(s).take_error();
       }
+      break;
+    }
+    case OpKind::DivRows: {
+      if (Status s = add(buffer("x", p.dtype, {rows, cols}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("y", p.dtype, {rows, cols}, true, 0)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("divisor", p.aux_dtype, {cols}, false, -1)); !s.ok()) return std::move(s).take_error();
+      break;
+    }
+    case OpKind::FiniteRows: {
+      if (Status s = add(buffer("x", p.dtype, {rows, cols}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("flags", p.aux_dtype, {rows}, true, -1)); !s.ok()) return std::move(s).take_error();
       break;
     }
     case OpKind::BiasAdd: {

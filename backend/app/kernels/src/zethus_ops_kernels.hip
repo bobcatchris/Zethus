@@ -140,6 +140,28 @@ __device__ __forceinline__ bool block_any(bool value, float* lds) {
 
 // -------------------------------------------------------------------------------------------------- operations
 
+// ABI 1.18: a correctly rounded division at every element, even under the ops image's default
+// contraction setting. __fdiv_rn prevents lowering x / d to x * rounded_reciprocal(d).
+__device__ __forceinline__ void div_rows(const void* x, void* y, const void* divisor, uint32_t count, uint32_t cols) {
+  for (uint32_t i = blockIdx.x * kThreads + threadIdx.x; i < count; i += gridDim.x * kThreads) {
+    F32::store(y, i, __fdiv_rn(F32::load(x, i), F32::load(divisor, i % cols)));
+  }
+}
+
+// A fixed-size per-row tree, with strided column reads at any width. No output initialization or atomics;
+// only thread zero writes a row, once. The final barrier in block_any also makes LDS reuse safe.
+__device__ __forceinline__ void finite_rows(const void* x, void* flags, uint32_t rows, uint32_t cols, float* lds) {
+  for (uint32_t r = blockIdx.x; r < rows; r += gridDim.x) {
+    bool bad = false;
+    for (uint32_t c = threadIdx.x; c < cols; c += kThreads) {
+      const uint32_t bits = __float_as_uint(F32::load(x, r * cols + c));
+      bad |= (bits & 0x7f800000u) == 0x7f800000u;
+    }
+    const bool any = block_any(bad, lds);
+    if (threadIdx.x == 0) static_cast<int32_t*>(flags)[r] = any ? 0 : 1;
+  }
+}
+
 // Normalize with RMS or L2_CLAMP, then weight, scale, shift and SILU, per row of `cols`.
 template <class A, class X>
 __device__ __forceinline__ void row_norm(const void* x, void* y, const void* weight, const void* scale, const void* shift, uint32_t cols,
@@ -921,6 +943,15 @@ __device__ __forceinline__ void vsa_select(const void* scores_in, const void* re
 // ------------------------------------------------------------------------------------------------ entry points
 
 #define ZETHUS_KERNEL extern "C" __global__ __launch_bounds__(256)
+
+ZETHUS_KERNEL void zethus_div_rows_f32_f32(const void* x, void* y, const void* divisor, uint32_t count, uint32_t cols) {
+  div_rows(x, y, divisor, count, cols);
+}
+
+ZETHUS_KERNEL void zethus_finite_rows_f32_i32(const void* x, void* flags, uint32_t rows, uint32_t cols) {
+  __shared__ float lds[kThreads];
+  finite_rows(x, flags, rows, cols, lds);
+}
 
 #define ZETHUS_ROW_NORM(A, an, X, xn)                                                                                      \
   ZETHUS_KERNEL void zethus_row_norm_##an##_##xn(const void* x, void* y, const void* weight, const void* scale, const void* shift, \

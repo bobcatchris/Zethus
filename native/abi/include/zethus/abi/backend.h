@@ -1,5 +1,5 @@
 /*
- * Zethus backend plugin ABI, version 1.17.
+ * Zethus backend plugin ABI, version 1.18.
  *
  * A backend plugin is a shared library (zethus_backend_<name>.dll or libzethus_backend_<name>.so)
  * that exports exactly one symbol, zethus_backend_get_api. The host calls it with the ABI revision it
@@ -126,6 +126,8 @@
  *        writes nothing: a zero is never how it says so. The rules are in the block above the function table.
  *   1.17 ROW_NORM L2_CLAMP, the Wan causal VAE's normalization: eps floors the L2 denominator, not an additive
  *        epsilon in the mean of squares. No descriptor layout or function table change.
+ *   1.18 DIV_ROWS (kind 32), literal float32 per-column division, and FINITE_ROWS (kind 33), device row-finite
+ *        metadata. No descriptor layout or function table change.
  */
 #ifndef ZETHUS_ABI_BACKEND_H
 #define ZETHUS_ABI_BACKEND_H
@@ -138,7 +140,7 @@ extern "C" {
 #endif
 
 #define ZETHUS_ABI_VERSION_MAJOR 1u
-#define ZETHUS_ABI_VERSION_MINOR 17u
+#define ZETHUS_ABI_VERSION_MINOR 18u
 
 #if defined(_WIN32)
 #define ZETHUS_EXPORT __declspec(dllexport)
@@ -912,6 +914,26 @@ typedef struct zethus_gemm_report {
  *                exactly the rows a call over all of them gives. For a scale that is not finite the bits of the result
  *                are the backend's. out may overlap no other buffer; blocks is not written.
  */
+/*
+ * ABI 1.18. Both operations use rows and cols of at least 1, dtype and aux_dtype of the existing 1.1 descriptor.
+ * flags, eps, scalar, heads, head_dim, reserved and every unused geometry, attention and Veda field are 0.
+ * Recognized but unsupported types are well formed and answer UNSUPPORTED; unknown dtype codes are malformed.
+ * Buffer extents and the existing 32-bit element-index limit are checked before execution. No host fallback.
+ *
+ * DIV_ROWS      dtype F32, aux_dtype F32 only. Buffers in call order: x F32[rows,cols], y F32[rows,cols],
+ *               divisor F32[cols]. y[r,c] = x[r,c] / divisor[c], one literal IEEE float32 division rounded to
+ *               nearest even, including signed zero and subnormals. NOT multiplication by a reciprocal,
+ *               reassociation, fast division or FMA. Finite results are bit-exact across host and device;
+ *               zero and nonfinite operands follow IEEE (NaN payloads unspecified). Callers validate finite,
+ *               nonzero divisors and may use FINITE_ROWS to check dynamic values. y may be exactly x, never
+ *               divisor; partial overlap and every other output/input overlap are rejected.
+ *
+ * FINITE_ROWS   dtype F32, aux_dtype I32 only. Buffers: x F32[rows,cols], flags I32[rows]. Writes each entire
+ *               row's flag once: 1 if every element is finite, 0 if any element is NaN or infinity. Signed
+ *               zeros and subnormals are finite. Input unchanged; output overlaps no input. No initialization
+ *               required, no atomics to the output and no full-activation download: callers may download this
+ *               metadata after synchronization. Arbitrary positive widths, including 1 and 4096+, are supported.
+ */
 typedef int32_t zethus_op_kind;
 
 enum {
@@ -959,7 +981,10 @@ enum {
   /* ABI 1.14 */
   ZETHUS_OP_CONVERT_ROWS = 30,
   /* ABI 1.15 */
-  ZETHUS_OP_DEQUANT_Q6_K = 31
+  ZETHUS_OP_DEQUANT_Q6_K = 31,
+  /* ABI 1.18 */
+  ZETHUS_OP_DIV_ROWS = 32,
+  ZETHUS_OP_FINITE_ROWS = 33
 };
 
 /* VSA_SELECT's limits: the regions its table holds and the tiles of one call (the sparse attention runs at most 512, so this is not the

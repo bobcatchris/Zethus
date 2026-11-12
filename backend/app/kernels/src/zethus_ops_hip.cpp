@@ -70,6 +70,8 @@ static_assert(ZETHUS_ROWNORM_RMS == (1u << 0) && ZETHUS_ROWNORM_WEIGHT == (1u <<
                   ZETHUS_ROWNORM_SHIFT == (1u << 3) && ZETHUS_ROWNORM_SCALE_PLUS_ONE == (1u << 4) && ZETHUS_ROWNORM_SILU == (1u << 5) &&
                   ZETHUS_ROWNORM_L2_CLAMP == (1u << 6) && ZETHUS_HEAD_ROPE_NORM == (1u << 0) && ZETHUS_CONVERT_AFFINE == (1u << 0),
               "zethus_ops_kernels.hip mirrors these flag values");
+static_assert(ZETHUS_OP_DIV_ROWS == 32 && ZETHUS_OP_FINITE_ROWS == 33, "ABI 1.18 sampler operation codes");
+
 // ... and VSA_SELECT's limits (kSelectMaxRegions and kSelectMaxTiles there: the regions of its table and the tiles whose keys fit its LDS).
 static_assert(ZETHUS_VSA_SELECT_MAX_REGIONS == 8u && ZETHUS_VSA_SELECT_MAX_TILES == 1024u, "zethus_ops_kernels.hip mirrors these limits");
 
@@ -127,6 +129,8 @@ std::string kernel_name(const OpProblem& p) {
     case OpKind::DequantQ6K: return strf("zethus_dequant_q6_k_%s_f32", activation);    // ABI 1.15: the scales are inside the blocks, the result `activation`
     case OpKind::DequantAcc: return strf("zethus_dequant_acc_%s_f32", activation);    // ABI 1.9: the scales are F32, the result `activation`
     case OpKind::SwigluAcc: return strf("zethus_swiglu_acc_%s_f32", activation);      // ABI 1.12: the same
+    case OpKind::DivRows: return "zethus_div_rows_f32_f32";
+    case OpKind::FiniteRows: return "zethus_finite_rows_f32_i32";
     case OpKind::VsaSelect: return "zethus_vsa_select_f32";                            // ABI 1.13: F32 scores and I32 tables, one kernel
     case OpKind::ConvertRows:                                                          // ABI 1.14: named for the source's type and the result's
       return strf("zethus_convert_rows_%s_to_%s", storage_name(p.aux_dtype), activation);
@@ -206,6 +210,12 @@ class HipOpRunner final : public backend::OpRunner {
         return enqueue(ctx, function.value(), rows, static_cast<const void*>(o.ptr[0]), o.ptr[1], weight, scale, shift, cols, p.eps,
                        flags);
       }
+      case OpKind::DivRows:
+        return enqueue(ctx, function.value(), blocks_for(elements), static_cast<const void*>(o.ptr[0]), o.ptr[1],
+                       static_cast<const void*>(o.ptr[2]), elements, cols);
+      case OpKind::FiniteRows:
+        return enqueue(ctx, function.value(), static_cast<std::uint32_t>(std::min<std::uint64_t>(rows, kMaxBlocks)),
+                       static_cast<const void*>(o.ptr[0]), o.ptr[1], rows, cols);
       case OpKind::BiasAdd:
         return enqueue(ctx, function.value(), blocks_for(elements), static_cast<const void*>(o.ptr[0]), o.ptr[1],
                        static_cast<const void*>(o.ptr[2]), elements, cols);
@@ -394,13 +404,19 @@ class HipOpRunner final : public backend::OpRunner {
   // Everything static that decides whether the kernels cover the request, and the operation's buffers (so run() can
   // check the operand count it was given against them).
   static Result<std::vector<backend::OpBuffer>> plan(const OpProblem& p) {
+    if (p.kind == OpKind::DivRows || p.kind == OpKind::FiniteRows) {
+      const DType aux = p.kind == OpKind::DivRows ? DType::F32 : DType::I32;
+      if (p.dtype != DType::F32 || p.aux_dtype != aux) {
+        return make_error(Errc::Unsupported, "DIV_ROWS and FINITE_ROWS require F32 activations and their declared auxiliary type");
+      }
+    }
     if (storage_name(p.dtype) == nullptr) {
       return make_error(Errc::Unsupported, strf("the HIP operation kernels store tensors as F32 or BF16; %s is not one of them (%s). "
                                                 "Nothing is converted behind the caller's back.",
                                                 dtype_name(p.dtype), describe_op_text(p).c_str()));
     }
     // (VSA_SELECT's aux type is I32, its tables; validate_op_desc admitted nothing else.)
-    if (backend::op_uses_aux(p.kind, p.flags) && p.kind != OpKind::VsaSelect && storage_name(p.aux_dtype) == nullptr) {
+    if (backend::op_uses_aux(p.kind, p.flags) && p.kind != OpKind::VsaSelect && p.kind != OpKind::FiniteRows && storage_name(p.aux_dtype) == nullptr) {
       return make_error(Errc::Unsupported, strf("the HIP operation kernels store vectors and outputs as F32 or BF16; %s is not one of them (%s). "
                                                 "Nothing is converted behind the caller's back.",
                                                 dtype_name(p.aux_dtype), describe_op_text(p).c_str()));

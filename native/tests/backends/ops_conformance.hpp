@@ -16,6 +16,7 @@
 #pragma once
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -126,6 +127,8 @@ inline const char* op_label(zethus_op_kind kind) {
     case ZETHUS_OP_SWIGLU_ACC: return "SWIGLU_ACC";
     case ZETHUS_OP_VSA_SELECT: return "VSA_SELECT";
     case ZETHUS_OP_CONVERT_ROWS: return "CONVERT_ROWS";
+    case ZETHUS_OP_DIV_ROWS: return "DIV_ROWS";
+    case ZETHUS_OP_FINITE_ROWS: return "FINITE_ROWS";
     default: return "?";
   }
 }
@@ -202,6 +205,15 @@ inline std::vector<OpOperand> op_operands(const OpSpec& s) {
       if ((s.flags & kNormWeight) != 0) aux("weight", cols);
       if ((s.flags & kNormScale) != 0) aux("scale", cols);
       if ((s.flags & kNormShift) != 0) aux("shift", cols);
+      break;
+    case ZETHUS_OP_DIV_ROWS:
+      act("x", rows * cols, false);
+      act("y", rows * cols, true);
+      aux("divisor", cols);
+      break;
+    case ZETHUS_OP_FINITE_ROWS:
+      act("x", rows * cols, false);
+      v.push_back({"flags", s.aux, rows, true});
       break;
     case ZETHUS_OP_BIAS_ADD:
       act("x", rows * cols, false);
@@ -315,6 +327,23 @@ inline std::vector<double> op_oracle(const OpSpec& s, const std::vector<std::vec
   std::vector<double> y;
   const std::uint64_t rows = as_u64(s.rows), cols = as_u64(s.cols), heads = as_u64(s.heads), d = as_u64(s.head_dim);
   switch (s.kind) {
+    case ZETHUS_OP_DIV_ROWS:
+      y.resize(as_size(rows * cols));
+      for (std::uint64_t i = 0; i < rows * cols; ++i) {
+        // Independent literal float32 oracle; volatile prevents a compiler from hoisting reciprocals.
+        volatile float x = static_cast<float>(at(0, i));
+        volatile float divisor = static_cast<float>(at(2, i % cols));
+        y[as_size(i)] = x / divisor;
+      }
+      break;
+    case ZETHUS_OP_FINITE_ROWS:
+      y.assign(as_size(rows), 1.0);
+      for (std::uint64_t r = 0; r < rows; ++r) {
+        for (std::uint64_t c = 0; c < cols; ++c) {
+          if (!std::isfinite(at(0, r * cols + c))) y[as_size(r)] = 0.0;
+        }
+      }
+      break;
     case ZETHUS_OP_ROW_NORM: {
       y.resize(as_size(rows * cols));
       std::size_t next = 2, weight = 0, scale = 0, shift = 0;
@@ -648,7 +677,7 @@ inline OpOutcome run_op(Fixture& f, const OpSpec& s, const std::vector<std::vect
   std::vector<std::vector<double>> host(ops.size());
   for (std::size_t k = 0; k < ops.size(); ++k) {
     // The guards are NaN, which an int8 operand cannot hold: its guards are a value that would show in the result if a kernel read it.
-    host[k].assign(as_size(s.offset + ops[k].elements + s.tail), ops[k].type == DType::I8 ? 99.0 : nan);
+    host[k].assign(as_size(s.offset + ops[k].elements + s.tail), (ops[k].type == DType::I8 || ops[k].type == DType::I32) ? 99.0 : nan);
     if (ops[k].output) continue;
     if (inputs != nullptr && (*inputs)[k].size() != as_size(ops[k].elements)) {
       out.setup_error = std::string("explicit input size does not match ") + ops[k].name;
@@ -721,7 +750,10 @@ inline OpOutcome run_op(Fixture& f, const OpSpec& s, const std::vector<std::vect
         const double expected = want[i - as_size(s.offset)];
         // DEPTH_TO_SPACE only moves elements and DEQUANT_INT8 (ABI 1.6) is one defined product: both are judged exactly.
         const bool exact = s.kind == ZETHUS_OP_DEPTH_TO_SPACE || s.kind == ZETHUS_OP_DEQUANT_INT8;
-        const bool good = exact ? same_value(got[i], expected) : op_close(out_type, got[i], expected, scale, spec_terms(s));
+        const bool sampler = s.kind == ZETHUS_OP_DIV_ROWS || s.kind == ZETHUS_OP_FINITE_ROWS;
+        const bool sampler_good = std::isnan(expected) ? std::isnan(got[i]) :
+            std::bit_cast<std::uint32_t>(static_cast<float>(got[i])) == std::bit_cast<std::uint32_t>(static_cast<float>(expected));
+        const bool good = sampler ? sampler_good : exact ? same_value(got[i], expected) : op_close(out_type, got[i], expected, scale, spec_terms(s));
         if (!good) note(strf("y[%zu] = %.9g, expected %.9g", i - as_size(s.offset), got[i], expected));
       } else if (!same_value(got[i], host[k][i])) {
         note(strf("%s: element %zu (%s) changed from %.9g to %.9g", ops[k].name, i,
@@ -2481,11 +2513,11 @@ inline void op_check_rules(Fixture& f) {
     d.kind = 99;
     expect_check(f, d, kUnsupportedStatus, "an unknown kind", "kind");
     // 1.4 assigned 17 and 18 (the attention operations) and left 19, which 1.8 gave to SCATTER_GATED; 1.5 assigned 20 to 22, 1.6 took 24
-    // and left 23, which 1.7 gave to TILE_SCORES; 1.9 took 25 and 26, 1.11 took 27, 1.12 took 28, 1.13 took 29, 1.14 took 30 and 1.15 took 31.
-    // Nothing above 31 is assigned, so the first kind nothing owns is 32.
-    d.kind = ZETHUS_OP_DEQUANT_Q6_K + 1;
+    // and left 23, which 1.7 gave to TILE_SCORES; 1.9 took 25 and 26, 1.11 took 27, 1.12 took 28, 1.13 took 29, 1.14 took 30, 1.15 took 31
+    // and 1.18 took 32 and 33. Nothing above 33 is assigned, so the first kind nothing owns is 34.
+    d.kind = ZETHUS_OP_FINITE_ROWS + 1;
     expect_check(f, d, kUnsupportedStatus, "the kind past the last assigned one", "kind");
-    d.kind = ZETHUS_OP_DEQUANT_Q6_K + 1000;
+    d.kind = ZETHUS_OP_FINITE_ROWS + 1000;
     expect_check(f, d, kUnsupportedStatus, "a kind far past the last assigned one", "kind");
     // VSA_SELECT reads F32 scores and I32 tables, among at most ZETHUS_VSA_SELECT_MAX_TILES tiles: a well formed descriptor with another type
     // or more tiles is not malformed, only not done.
@@ -2803,11 +2835,207 @@ inline void op_run_without_a_context(Fixture& f) {
   }
 }
 
+// ABI 1.18: exact division (including the rounding boundary a reciprocal removes) and row metadata.
+static_assert(ZETHUS_OP_DIV_ROWS == 32 && ZETHUS_OP_FINITE_ROWS == 33);
+
+inline void op_div_rows(Fixture& f) {
+  const float tiny = std::numeric_limits<float>::denorm_min();
+  const float big = std::numeric_limits<float>::max();
+  const float inf = std::numeric_limits<float>::infinity();
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  const float values[] = {7.0f, -7.0f, 0.0f, -0.0f, tiny, -tiny, 3 * tiny, -3 * tiny,
+                          std::numeric_limits<float>::min(), big, -big, 1e-30f, -1e30f, inf, -inf, nan};
+  const float divisors[] = {3.0f, -3.0f, 7.0f, -0.7f, 1.25f, -2.0f, 0.0f, -0.0f, tiny, big, inf, -inf, nan};
+  volatile float seven = 7.0f, three = 3.0f;
+  volatile float inverse = 1.0f / three;
+  ZT_CHECK(std::bit_cast<std::uint32_t>(seven / three) != std::bit_cast<std::uint32_t>(seven * inverse));
+  for (const std::int64_t cols : {1, 3, 127, 128, 129, 255, 256, 257, 4096, 4097}) {
+    for (const bool in_place : {false, true}) {
+      OpSpec s = rows_cols(ZETHUS_OP_DIV_ROWS, DType::F32, DType::F32, {17, cols}, 1);
+      s.offset = 3;
+      s.tail = 5;
+      s.in_place = in_place;
+      std::vector<std::vector<double>> in(3);
+      in[0].resize(as_size(as_u64(s.rows * cols)));
+      in[2].resize(as_size(as_u64(cols)));
+      for (std::int64_t c = 0; c < cols; ++c) {
+        in[2][as_size(as_u64(c))] = divisors[c % 13];
+        for (std::int64_t r = 0; r < s.rows; ++r) in[0][as_size(as_u64(r * cols + c))] = values[(r + c) % 16];
+      }
+      check_op(f, s, &in);
+      // All-finite operands with variable non-power-of-two divisors; exercises finite bits independently of classifications.
+      for (std::int64_t c = 0; c < cols; ++c) {
+        in[2][as_size(as_u64(c))] = c % 2 == 0 ? 3.0f + static_cast<float>(c % 11) * 0.1f : -0.7f;
+        for (std::int64_t r = 0; r < s.rows; ++r) in[0][as_size(as_u64(r * cols + c))] = values[(r + c) % 13];
+      }
+      check_op(f, s, &in);
+    }
+  }
+}
+
+inline void op_finite_rows(Fixture& f) {
+  const double tiny = std::numeric_limits<float>::denorm_min();
+  const double finite[] = {0.0, -0.0, tiny, -tiny, std::numeric_limits<float>::max(), -1.0};
+  for (const std::int64_t cols : {1, 3, 127, 128, 129, 255, 256, 257, 4096, 4097}) {
+    // At most 66 rows per call: one bad value at EVERY column, including strided reads and tails,
+    // plus one all-finite and one all-nonfinite row in each batch. No quadratic-sized live allocation.
+    for (std::int64_t first = 0; first < cols; first += 64) {
+      const std::int64_t count = std::min<std::int64_t>(64, cols - first);
+      OpSpec s = rows_cols(ZETHUS_OP_FINITE_ROWS, DType::F32, DType::I32, {count + 2, cols}, 1);
+      s.offset = 3;
+      s.tail = 5;
+      std::vector<std::vector<double>> in(2);
+      in[0].resize(as_size(as_u64(s.rows * cols)));
+      for (std::size_t i = 0; i < in[0].size(); ++i) in[0][i] = finite[i % 6];
+      for (std::int64_t r = 1; r <= count; ++r) {
+        in[0][as_size(as_u64(r * cols + first + r - 1))] = r % 3 == 0 ? std::numeric_limits<double>::quiet_NaN() :
+            r % 3 == 1 ? std::numeric_limits<double>::infinity() : -std::numeric_limits<double>::infinity();
+      }
+      for (std::int64_t c = 0; c < cols; ++c) in[0][as_size(as_u64((count + 1) * cols + c))] = std::numeric_limits<double>::quiet_NaN();
+      check_op(f, s, &in);
+      // Reverse the pattern so no row can pass by retaining an initialized or previous flag.
+      for (std::int64_t r = 0; r < s.rows; ++r) {
+        for (std::int64_t c = 0; c < cols; ++c) in[0][as_size(as_u64(r * cols + c))] = finite[c % 6];
+        if (r == 0 || r == s.rows - 1) in[0][as_size(as_u64(r * cols + cols - 1))] = std::numeric_limits<double>::infinity();
+      }
+      check_op(f, s, &in);
+    }
+  }
+}
+
+inline void op_sampler_check_rules(Fixture& f) {
+  using op_detail::expect_check;
+  for (const zethus_op_kind kind : {ZETHUS_OP_DIV_ROWS, ZETHUS_OP_FINITE_ROWS}) {
+    zethus_op_desc d = host::make_op_desc();
+    d.kind = kind;
+    d.dtype = ZETHUS_DTYPE_F32;
+    d.aux_dtype = kind == ZETHUS_OP_DIV_ROWS ? ZETHUS_DTYPE_F32 : ZETHUS_DTYPE_I32;
+    d.rows = 2;
+    d.cols = 3;
+    expect_check(f, d, kOk, op_label(kind));
+    auto short_desc = d;
+    short_desc.struct_size = ZETHUS_OP_DESC_SIZE_1_1;
+    expect_check(f, short_desc, kOk, "sampler op in the frozen 1.1 layout");
+    for (const zethus_dtype type : {ZETHUS_DTYPE_F16, ZETHUS_DTYPE_BF16, ZETHUS_DTYPE_F64, ZETHUS_DTYPE_I32}) {
+      auto bad = d;
+      bad.dtype = type;
+      expect_check(f, bad, kUnsupportedStatus, "sampler activation type");
+      if (type != d.aux_dtype) {
+        bad = d;
+        bad.aux_dtype = type;
+        expect_check(f, bad, kUnsupportedStatus, "sampler auxiliary type");
+      }
+    }
+    const auto reject = [&](const std::function<void(zethus_op_desc&)>& edit) {
+      auto bad = d;
+      edit(bad);
+      expect_check(f, bad, kInvalidArg, "sampler malformed descriptor");
+    };
+    for (const int type : {0, -1, 99}) {
+      reject([=](zethus_op_desc& b) { b.dtype = type; });
+      reject([=](zethus_op_desc& b) { b.aux_dtype = type; });
+    }
+    for (const std::uint32_t flag : {1u, 64u, 0x80000000u}) reject([=](zethus_op_desc& b) { b.flags = flag; });
+    for (const double value : {1.0, -1.0, std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity()}) {
+      reject([=](zethus_op_desc& b) { b.eps = value; });
+      reject([=](zethus_op_desc& b) { b.scalar = value; });
+    }
+    for (const std::int64_t value : {0, -1}) {
+      reject([=](zethus_op_desc& b) { b.rows = value; });
+      reject([=](zethus_op_desc& b) { b.cols = value; });
+    }
+    reject([](zethus_op_desc& b) { b.heads = 1; });
+    reject([](zethus_op_desc& b) { b.head_dim = 1; });
+    reject([](zethus_op_desc& b) { b.reserved = 1; });
+    reject([](zethus_op_desc& b) { b.struct_size = ZETHUS_OP_DESC_SIZE_1_1 - 1; });
+    const std::size_t fields[] = {offsetof(zethus_op_desc, channels_in), offsetof(zethus_op_desc, channels_out), offsetof(zethus_op_desc, groups),
+        offsetof(zethus_op_desc, attn_batch), offsetof(zethus_op_desc, attn_key_rows), offsetof(zethus_op_desc, attn_row_stride),
+        offsetof(zethus_op_desc, attn_index_head_stride), offsetof(zethus_op_desc, attn_index_query_stride), offsetof(zethus_op_desc, attn_head_group),
+        offsetof(zethus_op_desc, veda_head_first), offsetof(zethus_op_desc, veda_tile_slots), offsetof(zethus_op_desc, veda_row_stride),
+        offsetof(zethus_op_desc, veda_out_stride), offsetof(zethus_op_desc, veda_video_tiles)};
+    for (const std::size_t offset : fields) reject([=](zethus_op_desc& b) {
+      const std::int64_t one = 1;
+      std::memcpy(reinterpret_cast<std::byte*>(&b) + offset, &one, sizeof(one));
+    });
+    for (int axis = 0; axis < 3; ++axis) {
+      reject([=](zethus_op_desc& b) { b.extent[axis] = 1; });
+      reject([=](zethus_op_desc& b) { b.kernel[axis] = 1; });
+      reject([=](zethus_op_desc& b) { b.stride[axis] = 1; });
+      reject([=](zethus_op_desc& b) { b.dilation[axis] = 1; });
+      reject([=](zethus_op_desc& b) { b.pad_before[axis] = 1; });
+      reject([=](zethus_op_desc& b) { b.pad_after[axis] = 1; });
+    }
+    auto huge = d;
+    huge.rows = 1;
+    huge.cols = 0x80000000ll;
+    expect_check(f, huge, kUnsupportedStatus, "sampler 32-bit indexing limit");
+    reject([](zethus_op_desc& b) { b.rows = std::numeric_limits<std::int64_t>::max(); b.cols = 3; });
+    reject([](zethus_op_desc& b) { b.rows = std::numeric_limits<std::int64_t>::max(); b.cols = 1; });
+  }
+  auto unknown = host::make_op_desc();
+  unknown.kind = ZETHUS_OP_FINITE_ROWS + 1;
+  expect_check(f, unknown, kUnsupportedStatus, "first unassigned sampler opcode");
+}
+
+inline void op_sampler_rejects_aliases(Fixture& f) {
+  op_detail::Scratch s = op_detail::Scratch::make(f);
+  for (const zethus_op_kind kind : {ZETHUS_OP_DIV_ROWS, ZETHUS_OP_FINITE_ROWS}) {
+    auto d = host::make_op_desc();
+    d.kind = kind;
+    d.dtype = ZETHUS_DTYPE_F32;
+    d.aux_dtype = kind == ZETHUS_OP_DIV_ROWS ? ZETHUS_DTYPE_F32 : ZETHUS_DTYPE_I32;
+    d.rows = 2;
+    d.cols = 3;
+    const bool divide = kind == ZETHUS_OP_DIV_ROWS;
+    const auto reject = [&](std::vector<host::BufferRef> refs, Errc code = Errc::InvalidArgument) {
+      op_detail::expect_op_rejected(f, d, refs, code, "sampler refused operands", nullptr);
+      s.expect_untouched(f, "sampler refused operands");
+    };
+    std::vector<host::BufferRef> refs = {{&*s.x, 4}, {&*s.x, divide ? 8u : 4u}};
+    if (divide) refs.push_back({&*s.y, 4});
+    reject(refs);  // partial DIV y/x or exact FINITE flags/x
+    refs[1] = {&*s.x, 8};
+    reject(refs);  // partial overlap
+    if (divide) {
+      refs[1] = {&*s.y, 4};
+      reject(refs);  // output/divisor overlap
+      refs[1] = {&*s.y, 8};
+      reject(refs);  // partial output/divisor overlap
+    }
+    refs = {{&*s.x, 4}, {&*s.y, 4}};
+    if (divide) refs.push_back({&*s.x, 4});  // read/read alias is legal, only the bad offsets below are rejected
+    auto bad = refs;
+    bad[0].offset_bytes = 2;
+    reject(bad);
+    bad = refs;
+    bad[1].offset_bytes = 2;
+    reject(bad);
+    bad = refs;
+    bad[0].offset_bytes = op_detail::Scratch::kElements * 4 - 4;
+    reject(bad);
+    bad = refs;
+    bad[1].offset_bytes = op_detail::Scratch::kElements * 4 - 4;
+    reject(bad);
+    if (divide) {
+      bad = refs;
+      bad[2].offset_bytes = op_detail::Scratch::kElements * 4 - 4;
+      reject(bad);
+    }
+    bad = refs;
+    bad.pop_back();
+    reject(bad);
+    bad = refs;
+    bad.push_back({&*s.x, 4});
+    reject(bad);
+  }
+}
+
 // ---------------------------------------------------------------------------------------------- lists
 
 #define ZT_CONFORMANCE_OP_STATIC_CASES(X) \
   X(op_check_rules)                       \
-  X(op_run_without_a_context)
+  X(op_run_without_a_context)             \
+  X(op_sampler_check_rules)
 
 #define ZT_CONFORMANCE_OP_DEVICE_CASES(X) \
   X(op_row_norm)                          \
@@ -2837,6 +3065,9 @@ inline void op_run_without_a_context(Fixture& f) {
   X(op_dequant_int8_edges)                \
   X(op_offsets_and_guards)                \
   X(op_block_shapes)                      \
-  X(op_run_rejects_invalid)
+  X(op_run_rejects_invalid)               \
+  X(op_div_rows)                          \
+  X(op_finite_rows)                       \
+  X(op_sampler_rejects_aliases)
 
 }  // namespace zethus::conformance

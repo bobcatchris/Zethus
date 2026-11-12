@@ -377,6 +377,14 @@ if(ZETHUS_ENABLE_HIP)
       TIMEOUT 600)
   target_compile_definitions(wan22_hip_transformer_test PRIVATE ZETHUS_WAN22_HIP_TRANSFORMER=1)
 
+  zethus_add_test(wan22_hip_vae_test
+      SOURCES models/wan22_device_vae_test.cpp
+      LIBS zethus_wan22_block
+      DEPENDS zethus_backend_hip
+      GPU
+      TIMEOUT 600)
+  target_compile_definitions(wan22_hip_vae_test PRIVATE ZETHUS_WAN22_HIP_VAE=1)
+
   # Z-279 (plan A.3 H-3): what a bank block's decode costs on this card with nothing else running - the traffic-only
   # component of H-1's `d`, so a larger measured figure names contention rather than the kernel. A benchmark: skipped
   # unless ZETHUS_DECODE_BENCH=1, like the flash and VSA benches.
@@ -483,6 +491,16 @@ if(ZETHUS_ENABLE_HIP)
   zethus_add_test(hip_convert_rows_test
       SOURCES backends/hip_convert_rows_test.cpp
       LIBS zethus_backend_host zethus_formats
+      DEPENDS zethus_backend_hip
+      GPU
+      TIMEOUT 900)
+
+  # DIV_ROWS and FINITE_ROWS (ABI 1.18) on the card, held to the definition to the bit: literal float32 division (not reciprocal
+  # multiplication) and per-row finite flags, every width from 1 to 4097 columns, in-place and out-of-place, zeros of both signs,
+  # denormals, infinities and NaNs, guard bytes at odd offsets. Skipped (exit 77) unless the lease-gated runner holds the lease.
+  zethus_add_test(hip_sampler_ops_test
+      SOURCES backends/hip_sampler_ops_test.cpp
+      LIBS zethus_backend_host
       DEPENDS zethus_backend_hip
       GPU
       TIMEOUT 900)

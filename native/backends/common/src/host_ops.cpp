@@ -554,6 +554,18 @@ bool host_ops_dtype_supported(DType type) noexcept {
 }
 
 Status host_ops_supports(const OpProblem& p) {
+  if (p.kind == OpKind::DivRows || p.kind == OpKind::FiniteRows) {
+    const DType aux = p.kind == OpKind::DivRows ? DType::F32 : DType::I32;
+    if (p.dtype != DType::F32 || p.aux_dtype != aux) {
+      return make_error(Errc::Unsupported, "DIV_ROWS and FINITE_ROWS require F32 activations and their declared auxiliary type");
+    }
+    auto buffers = op_buffers(p);
+    if (!buffers) return std::move(buffers).take_error();
+    if (op_max_elements(buffers.value()) > kOpInt32Elements) {
+      return make_error(Errc::Unsupported, "DIV_ROWS and FINITE_ROWS exceed the 32-bit element-index limit");
+    }
+    return {};
+  }
   if (p.kind == OpKind::DequantInt8) {  // int8 in, float32 scales, the result in any of the three float types (validate_op_desc checked)
     return {};
   }
@@ -1012,6 +1024,29 @@ Status run_attention(const OpProblem& p, const OpOperands& o) {
   return host_veda_sparse_attn(g, t, e);
 }
 
+// The literal divide is a single float32 operation, not a precomputed reciprocal. Precise host builds
+// preserve its rounding, signed zeros and gradual underflow (as the independent ABI conformance oracle).
+Status run_div_rows(const OpProblem& p, const OpOperands& o) {
+  const auto* x = static_cast<const float*>(o.ptr[0]);
+  auto* y = static_cast<float*>(o.ptr[1]);
+  const auto* divisor = static_cast<const float*>(o.ptr[2]);
+  for (std::int64_t r = 0; r < p.rows; ++r) {
+    for (std::int64_t c = 0; c < p.cols; ++c) y[r * p.cols + c] = x[r * p.cols + c] / divisor[c];
+  }
+  return {};
+}
+
+Status run_finite_rows(const OpProblem& p, const OpOperands& o) {
+  const auto* x = static_cast<const float*>(o.ptr[0]);
+  auto* flags = static_cast<std::int32_t*>(o.ptr[1]);
+  for (std::int64_t r = 0; r < p.rows; ++r) {
+    bool finite = true;
+    for (std::int64_t c = 0; c < p.cols; ++c) finite = std::isfinite(x[r * p.cols + c]) && finite;
+    flags[r] = finite ? 1 : 0;
+  }
+  return {};
+}
+
 Status host_op_run(const OpProblem& p, const OpOperands& o) {
   if (Status supported = host_ops_supports(p); !supported.ok()) return supported;
   for (std::size_t i = 0; i < o.count; ++i) {
@@ -1049,6 +1084,8 @@ Status host_op_run(const OpProblem& p, const OpOperands& o) {
     case OpKind::SwigluAcc: return run_swiglu_acc(p, o);
     case OpKind::VsaSelect: return run_vsa_select(p, o);
     case OpKind::ConvertRows: return run_convert_rows(p, o);
+    case OpKind::DivRows: return run_div_rows(p, o);
+    case OpKind::FiniteRows: return run_finite_rows(p, o);
   }
   return make_error(Errc::Unsupported, strf("the host reference has no implementation of %s", describe_op(p).c_str()));
 }
