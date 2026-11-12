@@ -73,3 +73,22 @@ place that applies the result. The single permitted override remains `pinnedMemo
 Profile 1 is `HighRAM_HighVRAM` and Profile 4 is `LowRAM_LowVRAM`; `python tools/ops/ci_check.py`
 enforces this statically (stage 4), and the `pinnedMemory=False` override exists because Windows
 books pinned host RAM as shared GPU memory (rule 4).
+
+## 7. Adding a model family means adding files, not editing shared registration lists
+
+Register a new family by dropping files into globbed locations, so parallel lanes stop colliding
+on a central list and `land.py` can auto-replay instead of forcing a manual rebase (the churn
+Z-832/833/834 hit on `native/tests/CMakeLists.txt`):
+
+- **Native model source** — `native/models/src/<family>.cpp`; `native/models/CMakeLists.txt` globs
+  `src/*.cpp` (`CONFIGURE_DEPENDS`). Never hand-edit a source list.
+- **Family host test** — `native/tests/families/<family>.cmake`, one `zethus_add_test` call with
+  `SOURCES` relative to `native/tests/`; `native/tests/CMakeLists.txt` globs and includes
+  `families/*.cmake` at its foot. Only homogeneous per-family host tests are fragments; the
+  heterogeneous suite (GPU, sanitizer, fault, real-file benches) stays central.
+- **Manifest** — `native/manifests/<family>.json` (already per-family).
+
+The Studio attention table (`frontend/src/lib/engineSettings.ts`, `CORE_DECLARED_ATTENTION`) is still
+hand-mirrored from the manifests and pinned both ways by `probe_attention_telemetry_ui.mjs`; deriving
+it from the manifests is a follow-up. Until then, a family shipping a manifest with `attention_modes`
+adds its row there too.

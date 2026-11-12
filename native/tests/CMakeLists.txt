@@ -46,19 +46,7 @@ zethus_add_test(models_test
     SOURCES models/models_test.cpp
     LIBS zethus_models)
 
-# The MiniMax H3 FL2VA family: its key rules (replayed against cases the reference functions produced), its file
-# table against the engine's, its section 7.3 declarations, the family registry the manifest tools use, and a
-# manifest seeded from and verified against a synthetic six-file set.
-zethus_add_test(h3_test
-    SOURCES models/h3_test.cpp
-    LIBS zethus_models)
-
-# The still-image families of the native 2D lane (Z-833): the six FAMILY_SPECS keys with their schedules and their
-# 32-pixel grid, the plan arithmetic the engine's own rounding gives (down to the grid, the grid as the floor), and
-# the two refusals. Host code only, no checkpoint, no plugin.
-zethus_add_test(dit2d_test
-    SOURCES models/dit2d_test.cpp
-    LIBS zethus_models)
+# Per-family host tests are drop-in fragments under families/*.cmake (Z-835), included at the foot of this file.
 
 # The Wan 2.2 Image2Video 14B family (Z-832): its component and file tables against the engine's, the identity
 # key rules every component is bound with, its section 7.3 declarations, the family registry the manifest tools
@@ -1310,3 +1298,12 @@ zethus_add_test(models_real_test
     LABELS real-files
     SKIPPABLE
     TIMEOUT 900)
+
+# ---- per-family host test fragments (Z-835) ------------------------------------------------------
+# A new family adds families/<family>.cmake (a zethus_add_test call, SOURCES relative to native/tests/) instead of
+# editing the central list, so lanes stop colliding here. include() keeps this dir as CMAKE_CURRENT_SOURCE_DIR;
+# CONFIGURE_DEPENDS re-globs on a new fragment. The heterogeneous suite above stays central.
+file(GLOB ZETHUS_FAMILY_TEST_FRAGMENTS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/families/*.cmake")
+foreach(_zethus_family_fragment IN LISTS ZETHUS_FAMILY_TEST_FRAGMENTS)
+  include("${_zethus_family_fragment}")
+endforeach()
