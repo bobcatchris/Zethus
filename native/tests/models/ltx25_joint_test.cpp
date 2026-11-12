@@ -1788,6 +1788,10 @@ ZT_TEST(ltx25_joint, creating_the_model_asks_before_every_layer_and_a_yes_ends_i
   const JointDims dims = small_joint();
   host::Context ctx = plugin_context();
   const std::uint32_t layers = static_cast<std::uint32_t>(2 * kHeadLinearCount + 2 * kCrossHeadLinearCount);
+  // Z-487: the create also asks once at its entry, and once between the block pages it makes ready (BlockOptions::prefault_blocks, 8 by
+  // default, never more than the model's blocks).
+  const std::uint32_t hints = std::min<std::uint32_t>(dims.video.layers, BlockOptions{}.prefault_blocks);
+  const std::uint32_t asks = 1 + hints + layers;
 
   {
     RandomJoint weights(dims, 351);
@@ -1800,10 +1804,15 @@ ZT_TEST(ltx25_joint, creating_the_model_asks_before_every_layer_and_a_yes_ends_i
     };
     Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, DType::F32, weights, {}, &never);
     ZT_REQUIRE_OK(model);
-    ZT_CHECK_EQ(asked, layers);
-    for (const std::string& place : places) ZT_CHECK_EQ(place, std::string("while the joint model's weights load"));
+    ZT_CHECK_EQ(asked, asks);
+    std::uint32_t hints_named = 0;
+    for (const std::string& place : places) {
+      if (place == "while the joint model's weights load (the block pages are made ready)") ++hints_named;
+      else ZT_CHECK_EQ(place, std::string("while the joint model's weights load"));
+    }
+    ZT_CHECK_EQ(hints_named, hints);  // one per hint, and the rest are the per-layer asks
   }
-  for (std::uint32_t k = 1; k <= layers; ++k) {
+  for (std::uint32_t k = 1; k <= asks; ++k) {
     RandomJoint weights(dims, 351);
     std::uint32_t asked = 0;
     const JointCancelFn yes_at_k = [&asked, k] { return ++asked == k; };

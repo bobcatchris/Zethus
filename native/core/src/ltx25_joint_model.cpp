@@ -3,7 +3,9 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <optional>
 #include <span>
@@ -30,6 +32,22 @@ constexpr std::size_t stream_index(Stream s) noexcept { return s == Stream::Audi
 
 // Where the create asks the job's cancel (poll_site.hpp), worded as the components' are ("while the vocoder's weights load"): the gauge names the place.
 constexpr const char* kLoadSite = "while the joint model's weights load";
+// Z-487: the same place, named for the stretch the block-page hints take. A cancel that lands while the pages are being made ready is
+// answered between two blocks now, and the gauge says so by this name rather than folding it into the whole create.
+constexpr const char* kHintSite = "while the joint model's weights load (the block pages are made ready)";
+
+// Z-487: the parts a cancel has to cross before the first layer is read, one line each, gated by ZETHUS_LTX_LOAD_TRACE=1 (a diagnostic:
+// inert without it, and additive to every receipt). The cold load used to be a single unnamed second of host work.
+void trace_load(const char* part, double ms) {
+  const char* gate = std::getenv("ZETHUS_LTX_LOAD_TRACE");
+  if (gate == nullptr || *gate == '\0' || std::strcmp(gate, "0") == 0) return;
+  std::fprintf(stderr, "[ltx25] load_trace %s=%.3fms\n", part, ms);
+  std::fflush(stderr);
+}
+
+double ms_between(std::chrono::steady_clock::time_point from, std::chrono::steady_clock::time_point to) {
+  return std::chrono::duration<double, std::milli>(to - from).count();
+}
 
 Error stage_error(const char* stage, Error e) {
   e.message = strf("LTX 2.5 joint model, %s: %s", stage, e.message.c_str());
@@ -803,15 +821,31 @@ Result<Ltx25JointModel> Ltx25JointModel::create(host::Context& context, const Jo
   impl->act = activation;
   impl->options = options;
   impl->source = &weights;
+  // Z-487: the create asks before it does anything, and again between the block pages it makes ready. The hints are queued on the source's
+  // helper threads, block by block, so a block is the stretch a cancel waits for here rather than the whole window.
+  if (Status s = detail::ask_weights(cancel, kLoadSite); !s.ok()) return std::move(s).take_error();
+  const auto hints_began = std::chrono::steady_clock::now();
   // The first blocks' pages are made ready while the heads' layers are read, and the job's setup goes on after.
-  if (const std::uint32_t window = impl->prefault_window(); window != 0) impl->hint_blocks(window);
+  const std::uint32_t window = impl->prefault_window();
+  const std::uint32_t hinted_upto = std::min(window, dims.video.layers);  // hint_blocks stops at the model's blocks
+  if (window != 0) {
+    for (std::uint32_t upto = 1; upto <= hinted_upto; ++upto) {
+      impl->hint_blocks(upto);
+      if (Status s = detail::ask_weights(cancel, kHintSite); !s.ok()) return std::move(s).take_error();
+    }
+  }
+  trace_load("block_page_hints", ms_between(hints_began, std::chrono::steady_clock::now()));
 
+  const auto video_began = std::chrono::steady_clock::now();
   Result<Ltx25Model> video = Ltx25Model::create(context, dims.video, activation, weights.stream(Stream::Video), options, cancel, kLoadSite);
   if (!video) return stage_error("video stream", std::move(video).take_error());
   impl->video.emplace(std::move(video).value());
+  trace_load("video_head_layers", ms_between(video_began, std::chrono::steady_clock::now()));
+  const auto audio_began = std::chrono::steady_clock::now();
   Result<Ltx25Model> audio = Ltx25Model::create(context, dims.audio, activation, weights.stream(Stream::Audio), options, cancel, kLoadSite);
   if (!audio) return stage_error("audio stream", std::move(audio).take_error());
   impl->audio.emplace(std::move(audio).value());
+  trace_load("audio_head_layers", ms_between(audio_began, std::chrono::steady_clock::now()));
 
   // the cross AdaLN heads' layers, one at a time: decode, convert, upload, drop the host copy (Z-351b: each layer's decode asks the cancel between slices)
   const detail::ScopedDecodeCancel decode_scope(cancel, kLoadSite);
