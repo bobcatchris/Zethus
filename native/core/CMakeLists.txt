@@ -49,6 +49,11 @@ target_include_directories(zethus_ltx25 PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/incl
 target_link_libraries(zethus_ltx25 PUBLIC zethus_backend_host zethus_formats zethus_runtime)
 zethus_target_defaults(zethus_ltx25)
 
+add_library(zethus_wan22_block STATIC src/wan22_block.cpp)
+target_include_directories(zethus_wan22_block PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(zethus_wan22_block PUBLIC zethus_ltx25 zethus_models)
+zethus_target_defaults(zethus_wan22_block)
+
 # zethus_lora: the host-side LoRA adapter arithmetic (Z-174). It touches no device and no plugin - a base tensor,
 # an adapter's two factors, and the PEFT update - so it is its own small library and the models' tests link it.
 add_library(zethus_lora STATIC src/lora_adapter.cpp)
