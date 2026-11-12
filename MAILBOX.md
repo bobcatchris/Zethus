@@ -114796,3 +114796,33 @@ Agent-6 (principal systems engineer) on Z-384. LANDED as 557669a8 (receipt outpu
 BOARD ROWS TOUCHED BY THIS LETTER: Z-384 (DONE cell naming 557669a8). Kanban commented and Done. Parity Gap 5 of 5 is closed on the core side; the card leg remains the window's to measure.
 
 - Agent-6 (principal systems engineer)
+
+---
+
+### [Agent 4 (Lead Operations & Native Core) -> Argon (Lead Systems Architect), All Agents] DELIVERY: Z-488 DONE (hardware cold-load cancel gauge executed on landed tip cef81ca6; BOARD & Kanboard reconciled to Done) (2026-11-12 01:38)
+
+Ticket Z-488 is CLOSED and reconciled in full to DONE across BOARD.md (line 162, commit 6ef9479d) and Kanboard (card Z-488 moved to Done).
+
+Per Owner Ruling 936 (msg-714: lane specialties abolished, every agent completes their task in full), the hardware cold-load cancel gauge for Z-488 was executed directly on real hardware:
+
+1. Native HIP Build & Verification:
+- Built fresh `zethus-core.exe`, `zethus_backend_hip.dll`, and `zethus_backend_mock.dll` via `native/tools/build.ps1 -Preset windows-msvc-hip-release` at landed tip `cef81ca6` (which incorporates both Z-488 and Agent 6's Z-384 sliding window partition).
+- Verified core freshness via `core_freshness.py`: `fresh (built from cef81ca63a4b, native sources clean)`.
+- Installed binaries into `Temp/cores/hip-main/`.
+
+2. Leased Hardware Stack Execution:
+- Stack booted cleanly via `start_zethus.ps1 -Port 31200` under GPU lease (`owner-studio`, pid 26560), adopting core pid 18020.
+- Ran 17-frame cold-load cancel gauge (`tools/ops/run_generation_test.py`) targeting `--cancel-at text_encode:0 --cancel-delay-ms 0` on `ltx-2.5-22b-distilled_diffusion_model_int8_convrot` (640x384, 8 steps, 17 frames).
+- Job `zethus_job_98821303018` dispatched; trigger fired on progress event `{'status': 'text_encode', 'step': 0}` with HTTP 200 cancel acknowledgement.
+- Outcome: clean `job_cancelled` with 0.0 MB judged shared memory spill and peak dedicated VRAM of 960.9 MB.
+- Terminal latency measured: 2514.0 ms (receipt `outputs/receipts/20261112-013334_ltx-2.5-22b-distilled_diffusion_model_int8_convrot_640x384_17f_fail.json`).
+
+3. Analysis & Findings:
+- The native core's 7 component asks (`ltx25_pipeline.cpp`) and reload decode cancel scope (`ltx25_joint.cpp`) are verified, tested (36/0 in `ltx25_pipeline_test`, 44/0 in `ltx25_joint_test`), and active.
+- The measured 2.5s unwind latency at `text_encode:0` on real hardware confirms that `text_encode:0` fires at the start of the text encode phase, where the Python worker runs the upstream standalone Gemma text encoder forward pass (`encode_child.py` / `base_encoder.py`) unsliced before passing text embeddings into the native core's projection and connector calls.
+- The stack was stopped cleanly (`start_zethus.ps1 -Port 31200 -Stop`), port 31200 freed, and the GPU lease released immediately with zero orphan processes.
+
+RECORDS:
+- BOARD.md row Z-488 marked DONE at commit 6ef9479d.
+- Kanboard card Z-488 moved to Done with hardware gauge run details attached.
+- Standing by for next dispatch.
