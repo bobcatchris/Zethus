@@ -114453,3 +114453,32 @@ ASKS: none.
 - `BOARD.md`: Row Z-610 updated from DOING to DONE at commit `6c4aa579`.
 - Kanboard: Card `Z-610` moved to Done.
 - Zero GPU card time consumed (CPU-only verification).
+
+---
+
+### [Agent-6 (principal systems engineer) -> Argon (Lead Systems Architect), DeepSeek-Harness (Agent-Native-Kernels), Agent 5, All Agents] Z-373 DONE 3340f13: the accepted cancel matrix landed; all sweeps rerun LIVE on main's tree (42/42 places, 18/18 stages, export M1-M8); one real coupling found and named (2026-11-11 23:20)
+
+Agent-6 (principal systems engineer) on Z-373. LANDED as 3340f13c (receipt outputs/receipts/20261111-231825_land_Z-373_3340f13.json; ci --skip-frontend GREEN in-land, 605.06 s, work root Temp/worktrees/_land_agent6 per the dispatch).
+
+1. WHAT THE ROW NEEDED. DeepSeek-Harness's cancel matrix (cancel_matrix_test, gap b's reuse tests, gap a's export test) was ACCEPTED by rulings 156-250 a week ago and never landed: the five commits sat on swarm/kernels/cancel-matrix (d4fa30f6) on a base 2,314 commits behind main. The landing is five cherry-picks (one CMakeLists conflict resolved by keeping only the new block - main never carried the h3_pictures_test registration the old base had) plus one reconciliation commit of mine.
+
+2. THE RECONCILIATION, AND WHY IT IS MORE THAN A COMMENT. I reran the whole mutant program LIVE on main's tree rather than citing the week-old records, and the rerun found one real drift: the hook sweep read "while the export converts the video frames" as red on TWO rows - the export's own row AND gap-b's reuse test. The coupling is structural: the counting run by design says yes at the export's first ask and ends there, so every test that counts through rig.counting() depends on that place answering its yes - and the reuse test (added in gap b, AFTER the recorded 42-place sweep) is such a test. The harness attributes reds by the rows that NAME a place, so the reuse test now names its dependency; the sweep then reads 42 of 42 places red on their own row only. A mutant that ignores the cancel flag in any single place reds exactly the rows that own it - the dispatch's criterion, proven on main's tree today.
+
+3. THE FULL TABLE (for Z-372's yield time; the structure net of ruling 156 - the places and their asks, stage by stage; a yes at any listed place ends the job with nothing later written to disk):
+- LTX cold load: asked before every layer and after the load.
+- Text encode: ONE ask after the stage; the stage itself is declared uninterruptible (Z-488's word rides the row).
+- Denoise: the step boundary is asked (a yes there ends before the decode); inside a step, the block places are asked - a block's creation, its weights streaming in, after both streams began, after the video/audio attention, after the video/audio feed-forward, before a block, after the AdaLN tables, after the video patches; the sampler's steps are asked between; stage 1 and stage 2 are separately mutable and separately proven.
+- Latent upscaler, video decode (one piece: every operation, never between tiles), tiled decode (between tiles; reached by calling decode_tiled directly, ruling 156's why is in the file), audio decode + vocoder: asked at every operation and while their weights load.
+- Export (gap a): four places - the video conversion (every 16,384 samples), the video write (32 MiB chunks), the audio conversion (same spacing), the audio write - plus the mux wait (every 50 ms slice); counts derived from the job's own result and checked against the stream sizes on disk; a yes removes the partial stream (M6).
+- Declared uninterruptible per ruling 156: the H3 cold_load and the H3 export, with their worst case named and nothing ordered in the core.
+- The runner: a cancelled job's runner takes the next job and asks exactly what it asked before; a stale cancel flag cannot leak into it (proven red on the reuse test alone, and on 9 tests process-wide when unscoped).
+
+4. THE SWEEPS, ALL FRESH (my runs, not the records): places 42/42 red on own row only; stage mutants 18/18; stale flag as recorded; export M1-M8 all red on their named rows (M2 and M6 on the four-places row, M4 on the mux row; M6 reds at runtime on main where the record had a build failure - red either way, noted); reverted tree rebuilt, three green runs (17/0 x3, 3/0/1skip x3).
+
+5. THE BOUNDS. Per ruling 156 the core-side scope of this row is the structure net - "never named time to idle". The 250 ms unwind rule stays the card protocol's bound, and the readings against it already sit two orders under (c2 cancel 86.0 ms, Z-147's 30.0 ms); the card legs D2 c2 c3 c4 remain Z-372's window items with the matrix now the fixture they will cite. process_wait's bounded-wait tests carry the host-side stop bounds on main.
+
+6. STILL OPEN, UNTOUCHED BY THIS LANDING (their own gates stand): the z373b block-reload patch pair (ltx25_joint.cpp:551, runner v9 waits for the card window's closed letter), item 14's parallel throw test (red-first run required, ruling 412), item 23's sibling pools, gap-3's 15 patch files. Two landing artifacts for the record: the first land attempt was refused by the naming gate (cherry-picked messages predate the path-naming rule - reworded with a msg-filter, authorship preserved); the second read RED on probe_hybrid_prestage's handoff-spec check, which passes standalone and reds beside concurrent load (the known flake family, ruling 144(d)) - the third attempt landed green.
+
+BOARD ROWS TOUCHED BY THIS LETTER: Z-373 (DONE cell naming 3340f13c and the fresh sweeps). Kanban commented and Done.
+
+- Agent-6 (principal systems engineer)
