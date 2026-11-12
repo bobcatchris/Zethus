@@ -79,6 +79,53 @@ std::vector<float> fetch(host::Context& ctx, const host::Buffer& b, std::size_t 
   return out;
 }
 
+struct QuantoFixture {
+  model::BlockWeights dense = weights();
+  std::array<std::vector<std::int8_t>, 10> data;
+  std::array<std::vector<float>, 10> scales;
+
+  explicit QuantoFixture(int offset = 0) {
+    auto ls = linears();
+    for (std::size_t i = 0; i < ls.size(); ++i) {
+      auto& l = *ls[i];
+      data[i].resize(l.weight.size());
+      scales[i].resize(l.out);
+      for (std::size_t row = 0; row < l.out; ++row) {
+        scales[i][row] = bf16_to_f32(f32_to_bf16(0.0037f * static_cast<float>(row % 7 + 1)));
+        for (std::size_t col = 0; col < l.in; ++col) {
+          const auto at = row * l.in + col;
+          data[i][at] = static_cast<std::int8_t>(static_cast<int>((at * 13 + i * 7 + static_cast<std::size_t>(offset)) % 31) - 15);
+          l.weight[at] = bf16_to_f32(f32_to_bf16(static_cast<float>(data[i][at]) * scales[i][row]));
+        }
+      }
+    }
+    for (auto& v : dense.modulation) v += static_cast<float>(offset) / 100.0f;
+  }
+
+  std::array<model::LinearWeights*, 10> linears() {
+    return {&dense.self_q, &dense.self_k, &dense.self_v, &dense.self_o, &dense.cross_q, &dense.cross_k,
+            &dense.cross_v, &dense.cross_o, &dense.ffn_up, &dense.ffn_down};
+  }
+
+  device::QuantoBlockView view() {
+    device::QuantoBlockView out;
+    const auto ls = linears();
+    for (std::size_t i = 0; i < ls.size(); ++i)
+      out.linears[i] = {ls[i]->out, ls[i]->in, data[i], scales[i], ls[i]->bias};
+    out.parameters = {dense.self_norm_q.weight, dense.self_norm_k.weight, dense.norm3.weight, dense.norm3.bias,
+                      dense.cross_norm_q.weight, dense.cross_norm_k.weight, dense.modulation};
+    return out;
+  }
+};
+
+struct FailDequant : host::OpGate {
+  Status before_op(const zethus_op_desc& d) override {
+    if (d.kind == ZETHUS_OP_DEQUANT_INT8) return make_error(Errc::Unsupported, "test backend quanto decode refusal");
+    return {};
+  }
+  Status after_op(const zethus_op_desc&) override { return {}; }
+};
+
 struct FailGelu : host::OpGate {
   Status before_op(const zethus_op_desc& d) override {
     if (d.kind == ZETHUS_OP_GELU_TANH) return make_error(Errc::Unsupported, "test backend GELU refusal");
@@ -316,4 +363,133 @@ ZT_TEST(wan22_device_block, ungated_cross_attention_and_raw_residual_gates) {
   out = block->forward(x,e,c); ZT_REQUIRE_OK(out);
   ZT_REQUIRE_OK(model::block_forward(w,config(),x.data(),e.data(),c.data(),C,g.frames,g.height,g.width,oracle.data()));
   compare(out.value(),oracle,1e-4);
+}
+
+ZT_TEST(wan22_device_block, quanto_device_decode_rounds_to_bf16_before_f32_gemm) {
+  auto ctx = test_context();
+  QuantoFixture fixture;
+  const device::BlockGeometry g{2,2,2,C};
+  const auto x = gen(token_count(g)*D,29), e = gen(6*D,28), c = gen(C*D,30);
+  for (const auto type : {DType::F32, DType::BF16}) {
+    device::BlockOptions options; options.activation = type;
+    auto block = device::Wan22Block::create_quantized(ctx, fixture.view(), config(), g, options);
+    ZT_REQUIRE_OK(block);
+    auto out = block->forward(x,e,c); ZT_REQUIRE_OK(out);
+    auto reference = device::Wan22Block::create(ctx,fixture.dense,config(),g,options); ZT_REQUIRE_OK(reference);
+    auto expected = reference->forward(x,e,c); ZT_REQUIRE_OK(expected);
+    ZT_CHECK(out.value() == expected.value());
+    if (type == DType::F32) {
+      std::vector<float> oracle(x.size());
+      ZT_REQUIRE_OK(model::block_forward(fixture.dense,config(),x.data(),e.data(),c.data(),C,g.frames,g.height,g.width,oracle.data()));
+      compare(out.value(),oracle,1e-4);
+    }
+  }
+}
+
+ZT_TEST(wan22_device_block, quanto_prefetch_overlaps_current_block_and_reuses_allocations) {
+  auto ctx = test_context();
+  QuantoFixture first, second(1), third(2);
+  const device::BlockGeometry g{2,2,2,C};
+  const auto x = gen(token_count(g)*D,29), e = gen(6*D,28), c = gen(C*D,30);
+  auto block = device::Wan22Block::create_quantized(ctx,first.view(),config(),g); ZT_REQUIRE_OK(block);
+  auto xb = upload(ctx,x), eb = upload(ctx,e), cb = upload(ctx,c);
+  auto out0 = upload(ctx,std::vector<float>(x.size(),123)), out1 = upload(ctx,std::vector<float>(x.size(),123));
+  auto out2 = upload(ctx,std::vector<float>(x.size(),123));
+  const auto allocations = ctx.allocation_stats().allocations;
+  auto mark = ctx.mark(); ZT_REQUIRE_OK(mark);
+  ZT_REQUIRE_OK(block->forward_device({&xb,0},{&eb,0},{&cb,0},{&out0,0}));
+  ZT_REQUIRE_OK(block->prefetch_quantized(second.view(),mark.value()));
+  ZT_REQUIRE_OK(block->activate_prefetched());
+  mark = ctx.mark(); ZT_REQUIRE_OK(mark);
+  ZT_REQUIRE_OK(block->forward_device({&xb,0},{&eb,0},{&cb,0},{&out1,0}));
+  ZT_REQUIRE_OK(block->prefetch_quantized(third.view(),mark.value()));
+  ZT_REQUIRE_OK(block->activate_prefetched());
+  ZT_REQUIRE_OK(block->forward_device({&xb,0},{&eb,0},{&cb,0},{&out2,0}));
+  ZT_CHECK_EQ(ctx.allocation_stats().allocations,allocations);
+  const std::array<QuantoFixture*,3> fixtures{&first,&second,&third};
+  const std::array<const host::Buffer*,3> outputs{&out0,&out1,&out2};
+  for (std::size_t i = 0; i < fixtures.size(); ++i) {
+    std::vector<float> oracle(x.size());
+    ZT_REQUIRE_OK(model::block_forward(fixtures[i]->dense,config(),x.data(),e.data(),c.data(),C,g.frames,g.height,g.width,oracle.data()));
+    compare(fetch(ctx,*outputs[i],x.size()),oracle,1e-4);
+  }
+}
+
+ZT_TEST(wan22_device_block, quanto_invalid_views_refuse_before_allocation_or_partial_refill) {
+  auto ctx = test_context();
+  QuantoFixture fixture;
+  const device::BlockGeometry g{1,2,2,C};
+  const auto allocations = ctx.allocation_stats().allocations;
+  for (int bad = 0; bad < 5; ++bad) {
+    auto view = fixture.view();
+    switch (bad) {
+      case 0: view.linears[9].data = view.linears[9].data.first(1); break;
+      case 1: view.linears[9].scale = view.linears[9].scale.first(1); break;
+      case 2: view.parameters[6] = view.parameters[6].first(1); break;
+      case 3: view.linears[1].out = 1; break;
+      case 4: view.linears[0].bias = view.linears[0].bias.first(1); break;
+    }
+    ZT_CHECK_ERR(device::Wan22Block::create_quantized(ctx,view,config(),g),Errc::InvalidArgument);
+  }
+  fixture.scales[0][0] = std::numeric_limits<float>::infinity();
+  ZT_CHECK_ERR(device::Wan22Block::create_quantized(ctx,fixture.view(),config(),g),Errc::InvalidArgument);
+  fixture.scales[0][0] = 0x1.fep127f;
+  ZT_CHECK_ERR(device::Wan22Block::create_quantized(ctx,fixture.view(),config(),g),Errc::InvalidArgument);
+  fixture.scales[0][0] = 0;
+  ZT_CHECK_ERR(device::Wan22Block::create_quantized(ctx,fixture.view(),config(),g,{},[]{return true;}),Errc::Cancelled);
+  ZT_CHECK_EQ(ctx.allocation_stats().allocations,allocations);
+  auto block = device::Wan22Block::create_quantized(ctx,fixture.view(),config(),g); ZT_REQUIRE_OK(block);
+  const auto x = gen(token_count(g)*D,29), e = gen(6*D,28), c = gen(C*D,30);
+  auto before = block->forward(x,e,c); ZT_REQUIRE_OK(before);
+  auto bad = fixture.view(); bad.linears[0].bias = {};
+  ZT_CHECK_ERR(block->prefetch_quantized(bad),Errc::InvalidArgument);
+  auto after = block->forward(x,e,c); ZT_REQUIRE_OK(after);
+  ZT_CHECK(before.value() == after.value());
+  ZT_REQUIRE_OK(block->prefetch_quantized(fixture.view()));
+  ZT_CHECK_ERR(block->prefetch_quantized(fixture.view()),Errc::InvalidArgument);
+  ZT_CHECK_ERR(block->refill(fixture.dense),Errc::InvalidArgument);
+  ZT_REQUIRE_OK(block->activate_prefetched());
+}
+
+ZT_TEST(wan22_device_block, quanto_cancelled_prefetch_keeps_current_weights_and_recovers) {
+  auto ctx = test_context();
+  QuantoFixture first, next(2);
+  const device::BlockGeometry g{1,2,2,C};
+  auto block = device::Wan22Block::create_quantized(ctx,first.view(),config(),g); ZT_REQUIRE_OK(block);
+  const auto x = gen(token_count(g)*D,29), e = gen(6*D,28), c = gen(C*D,30);
+  auto expected = block->forward(x,e,c); ZT_REQUIRE_OK(expected);
+  int polls = 0;
+  ZT_REQUIRE_OK(block->prefetch_quantized(next.view(),0,[&]{++polls;return false;}));
+  ZT_REQUIRE_OK(block->activate_prefetched());
+  ZT_REQUIRE_OK(block->prefetch_quantized(first.view()));
+  ZT_REQUIRE_OK(block->activate_prefetched());
+  for (int stop = 1; stop <= polls; ++stop) {
+    int count = 0;
+    ZT_CHECK_ERR(block->prefetch_quantized(next.view(),0,[&]{return ++count == stop;}),Errc::Cancelled);
+    ZT_CHECK_ERR(block->activate_prefetched(),Errc::InvalidArgument);
+    auto unchanged = block->forward(x,e,c); ZT_REQUIRE_OK(unchanged);
+    ZT_CHECK(unchanged.value() == expected.value());
+  }
+  ZT_REQUIRE_OK(block->prefetch_quantized(next.view()));
+  ZT_REQUIRE_OK(block->activate_prefetched());
+  auto changed = block->forward(x,e,c); ZT_REQUIRE_OK(changed);
+  ZT_CHECK(relative(changed.value(),expected.value()) > 1e-3);
+}
+
+ZT_TEST(wan22_device_block, quanto_failed_activation_disables_forward_until_complete_refill) {
+  auto ctx = test_context();
+  QuantoFixture fixture;
+  const device::BlockGeometry g{1,2,2,C};
+  auto block = device::Wan22Block::create_quantized(ctx,fixture.view(),config(),g); ZT_REQUIRE_OK(block);
+  ZT_REQUIRE_OK(block->prefetch_quantized(fixture.view()));
+  FailDequant gate;
+  auto* previous = ctx.set_op_gate(&gate);
+  auto status = block->activate_prefetched();
+  ctx.set_op_gate(previous);
+  ZT_CHECK_ERR_MSG(status,Errc::Unsupported,"test backend quanto decode refusal");
+  const auto x = gen(token_count(g)*D,29), e = gen(6*D,28), c = gen(C*D,30);
+  ZT_CHECK_ERR(block->forward(x,e,c),Errc::InvalidArgument);
+  ZT_REQUIRE_OK(block->prefetch_quantized(fixture.view()));
+  ZT_REQUIRE_OK(block->activate_prefetched());
+  ZT_REQUIRE_OK(block->forward(x,e,c));
 }

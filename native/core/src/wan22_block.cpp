@@ -51,6 +51,29 @@ Status check_weights(const BlockWeights& w, const models::wan22::BlockConfig& c)
   return {};
 }
 
+bool finite(std::span<const float> values) {
+  return std::all_of(values.begin(), values.end(), [](float value) { return std::isfinite(value); });
+}
+
+Status check_quantized(const QuantoBlockView& w, const models::wan22::BlockConfig& c) {
+  if (c.dim > 5120 || c.ffn_dim > 13824) return invalid("quanto dimensions exceed Wan 14B");
+  for (std::size_t i = 0; i < w.linears.size(); ++i) {
+    const auto& l = w.linears[i];
+    const auto out = i == 8 ? c.ffn_dim : c.dim;
+    const auto in = i == 9 ? c.ffn_dim : c.dim;
+    if (l.out != out || l.in != in || l.data.size() != std::uint64_t{out} * in || l.scale.size() != out ||
+        (!l.bias.empty() && l.bias.size() != out) || !finite(l.scale) || !finite(l.bias))
+      return invalid("quanto linear shape, scales or bias mismatch");
+    if (std::any_of(l.scale.begin(), l.scale.end(), [](float scale) { return std::abs(scale) > 0x1.fep127f / 128.0f; }))
+      return invalid("quanto row scale can overflow BF16 weights");
+  }
+  for (std::size_t i = 0; i < w.parameters.size(); ++i) {
+    if (w.parameters[i].size() != std::uint64_t{c.dim} * (i == 6 ? 6 : 1) || !finite(w.parameters[i]))
+      return invalid("quanto norm/modulation shape or values mismatch");
+  }
+  return {};
+}
+
 ltx25::BlockOptions stage_options(const BlockOptions& o) {
   ltx25::BlockOptions s;
   s.score_budget_elements = o.score_budget_elements;
@@ -92,6 +115,13 @@ struct Wan22Block::Impl : StageOps {
   bool ready{false};
   std::vector<LinearDevice> weights;
   std::vector<host::Buffer> params;
+  struct QuantoStandby {
+    std::optional<host::Buffer> data, scale, bias;
+  };
+  std::array<QuantoStandby, 10> quanto_standby;
+  std::array<std::optional<host::Buffer>, 7> parameter_standby;
+  std::optional<host::Buffer> quanto_bf16;
+  bool prefetched{false};
   // Only fixed-geometry buffers; no allocation during forward_device.
   enum Slot : std::size_t { X, Norm, Wide, Mean, Time, Context, Q, K, V, Qh, Kh, Vh, Scores, Probs, Ctxh, Core, Out, Up, Swap, Count };
   std::array<std::optional<host::Buffer>, Count> scratch;
@@ -117,6 +147,10 @@ struct Wan22Block::Impl : StageOps {
       if (!b) return std::move(b).take_error();
       params.push_back(std::move(b).value());
     }
+    return initialize_scratch();
+  }
+
+  Status initialize_scratch() {
     const std::uint64_t D = config.dim, T = tokens, Kmax = std::max<std::uint64_t>(T, geometry.context_tokens);
     const auto score = std::max(score_rows(T, T) * T, score_rows(T, geometry.context_tokens) * geometry.context_tokens) * heads;
     const std::array<std::uint64_t, Count> elements = {
@@ -164,7 +198,124 @@ struct Wan22Block::Impl : StageOps {
     return {};
   }
 
+  Status initialize_quantized(const QuantoBlockView& w, const std::function<bool()>& cancel) {
+    std::uint64_t largest = 0;
+    for (const auto& l : w.linears) {
+      if (auto s = checkpoint(cancel); !s) return s;
+      const auto elements = std::uint64_t{l.out} * l.in;
+      auto b = ctx->allocate(elements * act_bytes());
+      if (!b) return std::move(b).take_error();
+      LinearDevice d{std::move(b).value(), std::nullopt, std::nullopt, l.out, l.in, 0};
+      if (auto s = attach_bias(d, "Wan quanto projection", std::vector<float>(l.bias.begin(), l.bias.end())); !s) return s;
+      weights.push_back(std::move(d));
+      largest = std::max(largest, elements);
+    }
+    for (const auto values : w.parameters) {
+      auto b = upload_new(DType::F32, values);
+      if (!b) return std::move(b).take_error();
+      params.push_back(std::move(b).value());
+    }
+    if (act == DType::F32) {
+      auto b = ctx->allocate(largest * dtype_size(DType::BF16));
+      if (!b) return std::move(b).take_error();
+      quanto_bf16.emplace(std::move(b).value());
+    }
+    if (auto s = initialize_scratch(); !s) return s;
+    ready = false;
+    if (auto s = prefetch_quantized(w, 0, cancel); !s) return s;
+    if (auto s = activate_prefetched(); !s) return s;
+    return ctx->synchronize();
+  }
+
+  Status upload_quantized_bytes(const host::Buffer& dst, std::span<const std::byte> bytes,
+                                 std::uint64_t after_mark, const std::function<bool()>& cancel) {
+    constexpr std::size_t chunk_bytes = 16ull << 20;
+    for (std::size_t offset = 0; offset < bytes.size(); offset += chunk_bytes) {
+      if (auto s = checkpoint(cancel); !s) return s;
+      const auto piece = bytes.subspan(offset, std::min(chunk_bytes, bytes.size() - offset));
+      if (auto s = ctx->upload_async(dst, offset, piece, after_mark); !s) return s;
+    }
+    return {};
+  }
+
+  Status prefetch_quantized(const QuantoBlockView& w, std::uint64_t after_mark, const std::function<bool()>& cancel) {
+    if (prefetched) return invalid("an unactivated quanto prefetch is already waiting");
+    if (auto s = check_quantized(w, config); !s) return s;
+    for (std::size_t i = 0; i < w.linears.size(); ++i) {
+      if (weights[i].bias.has_value() != !w.linears[i].bias.empty()) return invalid("quanto refill changes bias presence");
+    }
+    if (after_mark == 0) {
+      if (auto s = ctx->synchronize(); !s) return s;
+    }
+    if (act == DType::F32 && !quanto_bf16) {
+      std::uint64_t largest = 0;
+      for (const auto& l : w.linears) largest = std::max(largest, std::uint64_t{l.out} * l.in);
+      auto b = ctx->allocate(largest * dtype_size(DType::BF16));
+      if (!b) return std::move(b).take_error();
+      quanto_bf16.emplace(std::move(b).value());
+    }
+    for (std::size_t i = 0; i < w.linears.size(); ++i) {
+      const auto& l = w.linears[i];
+      auto& set = quanto_standby[i];
+      for (const auto& entry : {std::pair{&set.data, static_cast<std::uint64_t>(l.data.size())},
+                                std::pair{&set.scale, static_cast<std::uint64_t>(l.scale.size_bytes())},
+                                std::pair{&set.bias, static_cast<std::uint64_t>(l.bias.size_bytes())}}) {
+        if (!*entry.first && entry.second != 0) {
+          auto b = ctx->allocate(entry.second);
+          if (!b) return std::move(b).take_error();
+          entry.first->emplace(std::move(b).value());
+        }
+      }
+      if (auto s = upload_quantized_bytes(*set.data, std::as_bytes(l.data), after_mark, cancel); !s) return s;
+      if (auto s = upload_quantized_bytes(*set.scale, std::as_bytes(l.scale), after_mark, cancel); !s) return s;
+      if (set.bias) {
+        if (auto s = upload_quantized_bytes(*set.bias, std::as_bytes(l.bias), after_mark, cancel); !s) return s;
+      }
+    }
+    for (std::size_t i = 0; i < w.parameters.size(); ++i) {
+      auto& buffer = parameter_standby[i];
+      if (!buffer) {
+        auto b = ctx->allocate(w.parameters[i].size_bytes());
+        if (!b) return std::move(b).take_error();
+        buffer.emplace(std::move(b).value());
+      }
+      if (auto s = upload_quantized_bytes(*buffer, std::as_bytes(w.parameters[i]), after_mark, cancel); !s) return s;
+    }
+    if (auto s = checkpoint(cancel); !s) return s;
+    prefetched = true;
+    return {};
+  }
+
+  Status activate_prefetched() {
+    if (!prefetched) return invalid("no complete quanto prefetch is waiting");
+    prefetched = false;
+    if (auto s = ctx->fence_uploads(); !s) return s;
+    ready = false;
+    for (std::size_t i = 0; i < weights.size(); ++i) {
+      auto& layer = weights[i];
+      auto& set = quanto_standby[i];
+      const auto& target = act == DType::F32 ? *quanto_bf16 : layer.weight;
+      auto d = op_desc(ZETHUS_OP_DEQUANT_INT8, DType::BF16, layer.out, layer.in);
+      d.aux_dtype = ltx25::detail::code(DType::F32);
+      if (auto s = run_op(d, {{&*set.data, 0}, {&*set.scale, 0}, {&target, 0}}); !s) return s;
+      // Quanto materializes BF16 weights even when the GEMM later consumes F32.
+      if (act == DType::F32) {
+        if (auto s = convert_rows({&target, 0}, DType::BF16, {&layer.weight, 0}, DType::F32, layer.out, layer.in); !s) return s;
+      }
+      if (layer.bias) {
+        layer.bias.swap(set.bias);
+        if (layer.bias_act) {
+          if (auto s = convert_rows({&*layer.bias, 0}, DType::F32, {&*layer.bias_act, 0}, act, 1, layer.out); !s) return s;
+        }
+      }
+    }
+    for (std::size_t i = 0; i < params.size(); ++i) std::swap(params[i], *parameter_standby[i]);
+    ready = true;
+    return {};
+  }
+
   Status refill(const BlockWeights& w) {
+    if (prefetched) return invalid("cannot refill while a quanto prefetch is waiting");
     if (auto s = check_weights(w, config); !s) return s;
     const auto ls = layers(w);
     for (std::size_t i = 0; i < ls.size(); ++i) {
@@ -323,6 +474,32 @@ Result<Wan22Block> Wan22Block::create(host::Context& context, const BlockWeights
   auto impl = std::make_unique<Impl>(context, config, geometry, options);
   if (auto s = impl->initialize(weights); !s) return std::move(s).take_error();
   return Wan22Block(std::move(impl));
+}
+
+Result<Wan22Block> Wan22Block::create_quantized(host::Context& context, const QuantoBlockView& weights,
+                                               models::wan22::BlockConfig config, BlockGeometry geometry, BlockOptions options,
+                                               const std::function<bool()>& cancel) {
+  if (auto s = check_geometry(config, geometry, options); !s) return std::move(s).take_error();
+  if (auto s = check_quantized(weights, config); !s) return std::move(s).take_error();
+  if (cancel && cancel()) return make_error(Errc::Cancelled, "Wan quanto block: cancelled before allocation");
+  auto impl = std::make_unique<Impl>(context, config, geometry, options);
+  if (auto s = impl->initialize_quantized(weights, cancel); !s) return std::move(s).take_error();
+  return Wan22Block(std::move(impl));
+}
+
+Status Wan22Block::prefetch_quantized(const QuantoBlockView& weights, std::uint64_t after_mark,
+                                     const std::function<bool()>& cancel) {
+  if (!impl_) return invalid("moved-from block");
+  auto status = impl_->prefetch_quantized(weights, after_mark, cancel);
+  if (!status) (void)impl_->ctx->synchronize();
+  return status;
+}
+
+Status Wan22Block::activate_prefetched() {
+  if (!impl_) return invalid("moved-from block");
+  auto status = impl_->activate_prefetched();
+  if (!status) (void)impl_->ctx->synchronize();
+  return status;
 }
 
 Status Wan22Block::refill(const BlockWeights& weights) {

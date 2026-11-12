@@ -1,6 +1,7 @@
 // Wan 2.2 14B transformer block composed entirely from existing backend ABI operations.
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -25,6 +26,18 @@ struct BlockOptions {
   std::string gemm_implementation;                 // empty: backend selection, including F32 LayerNorm GEMMs
 };
 
+struct QuantoLinearView {
+  std::uint32_t out{0}, in{0};
+  std::span<const std::int8_t> data;
+  std::span<const float> scale;
+  std::span<const float> bias;
+};
+
+struct QuantoBlockView {
+  std::array<QuantoLinearView, 10> linears;  // self q/k/v/o, cross q/k/v/o, FFN up/down
+  std::array<std::span<const float>, 7> parameters;  // self q/k norm, norm3 weight/bias, cross q/k norm, modulation
+};
+
 // Owns weights and fixed-geometry scratch. Context must outlive the block; calls are serial on its driving thread.
 // No host compute fallback. BF16 is a numerical path, not a device/performance qualification.
 class Wan22Block {
@@ -32,6 +45,13 @@ class Wan22Block {
   static Result<Wan22Block> create(host::Context& context, const models::wan22::BlockWeights& weights,
                                     models::wan22::BlockConfig config = {}, BlockGeometry geometry = {},
                                     BlockOptions options = {});
+  static Result<Wan22Block> create_quantized(host::Context& context, const QuantoBlockView& weights,
+                                            models::wan22::BlockConfig config = {}, BlockGeometry geometry = {},
+                                            BlockOptions options = {}, const std::function<bool()>& cancel = {});
+  // after_mark covers the previous activation; standby reuse waits for its decode and the older block's readers.
+  Status prefetch_quantized(const QuantoBlockView& weights, std::uint64_t after_mark = 0,
+                            const std::function<bool()>& cancel = {});
+  Status activate_prefetched();
   Wan22Block(Wan22Block&&) noexcept;
   Wan22Block& operator=(Wan22Block&&) noexcept;
   Wan22Block(const Wan22Block&) = delete;
