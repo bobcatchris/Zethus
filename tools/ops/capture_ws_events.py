@@ -24,7 +24,7 @@ import time
 from pathlib import Path
 
 from websockets.asyncio.client import connect
-from websockets.exceptions import ConnectionClosed
+from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 
 async def capture(url: str, out_path: Path, duration_s: float, wanted: set[str] | None) -> int:
@@ -46,12 +46,13 @@ async def capture(url: str, out_path: Path, duration_s: float, wanted: set[str] 
                         kind = evt.get("event")
                         if wanted is not None and kind not in wanted:
                             continue
-                        fh.write(json.dumps({"event": kind, "job_id": evt.get("job_id"),
-                                             "family": evt.get("family"), "reason": evt.get("reason"),
-                                             "note": evt.get("note"), "idle_s": evt.get("idle_s"),
-                                             "ts": evt.get("ts", time.time())}, default=str) + "\n")
+                        fh.write(json.dumps({**evt, "ts": evt.get("ts", time.time())}, default=str) + "\n")  # the whole event (Z-725: route_selected carries its decision under `route`)
                         fh.flush()
                         count += 1
+        except InvalidStatus as exc:      # the server answered the upgrade with an HTTP status (404: the path is not the socket, or the gateway is not up yet)
+            print(f"[capture] attempt {attempts}: {url} answered HTTP {exc.response.status_code} instead of a WebSocket; "
+                  f"retrying in 2 s until the window ends ({count} events so far)", file=sys.stderr)
+            time.sleep(2)
         except (ConnectionClosed, OSError, asyncio.InvalidStateError) as exc:
             print(f"[capture] attempt {attempts}: disconnected after {count} events ({exc}); reconnecting",
                   file=sys.stderr)
