@@ -4,3 +4,9 @@
 zethus_add_test(wan22_test
     SOURCES models/wan22_test.cpp
     LIBS zethus_models)
+
+# The quanto int8 weight loader (Z-832): per-output-channel dequant, the bias read after, block streaming
+# with a cancel, the refusals of a broken pair or a foreign layout, and the tensor inventory. Host code only.
+zethus_add_test(wan22_weights_test
+    SOURCES models/wan22_weights_test.cpp
+    LIBS zethus_models)
