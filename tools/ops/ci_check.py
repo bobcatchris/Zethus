@@ -1179,6 +1179,14 @@ def check_cheap_cpu_probes():
         # drifted constant, a wording-less formatter and two header mismatches) each
         # read red. CPU only, no card, no gateway, writes nothing.
         "probe_core_exit_words.py",
+        # Z-834 (Agent 2 11-12): the card's two halves measured, not assumed. Eight pins hold the Veda path the
+        # card leans on (h3_veda.cpp's advise(), h3_pipeline's word map, ipc's build-derived capability and its
+        # no-silent-fallback refusal, the receipt's veda_predictor, config's h3_eros default, engine_bridge's
+        # predictor-file gate) and print the open manifest / route-entry / FP4 gaps; six mutants each have to
+        # turn their own pin red. Then Z-623's Veda reference-budget finding (1.9 s, CPU, no card).
+        "probe_z834_eros_native_scope.py",
+        "probe_z834_eros_native_scope.py --mutants",
+        "probe_z623_veda_budget.py",
     )
     failed = False
     for probe in probes:
