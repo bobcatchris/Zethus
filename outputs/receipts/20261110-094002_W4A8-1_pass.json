@@ -1,0 +1,976 @@
+{
+  "receipt": "zethus.generation-proof/v1",
+  "created": "2026-11-10T09:40:02",
+  "base": "http://127.0.0.1:31100",
+  "gpu": "AMD Radeon RX 7900 XTX",
+  "torch": "2.12.0a0+rocm7.13.0a20260313",
+  "rocm_hip": "7.2.0",
+  "request": {
+    "model_id": "FastH3-Omni-8-Step-V1-pruned_rank8_w4a8_mixed",
+    "prompt": "a red bicycle rolling down a cobbled street at sunset, brass bell ringing twice, camera tracking alongside, warm rim light, fine dust in the air",
+    "negative_prompt": "",
+    "steps": 8,
+    "resolution": "832x480",
+    "seed": 1234,
+    "format": "h264",
+    "frames": 22,
+    "camera_motion": "static"
+  },
+  "job_id": "zethus_job_36442d89cc4",
+  "outcome": "job_completed",
+  "error": null,
+  "timing": {
+    "end_to_end_s": 60.02,
+    "dispatch_to_started_s": 1.47,
+    "first_step_after_dispatch_s": 2.11,
+    "denoise_span_s": 43.81,
+    "step_times_s": [
+      11.56167,
+      1.62221,
+      1.622229,
+      1.606553,
+      1.582555,
+      1.587501,
+      1.599598,
+      1.588158
+    ],
+    "raw_step_times_ms": [],
+    "steady_step_ms": null,
+    "first_step_ms": null,
+    "first_denoise_step_after_dispatch_s": 23.02,
+    "denoise_steps_span_s": 22.77,
+    "denoise_step_times_s": [
+      null,
+      11.56167,
+      1.62221,
+      1.622229,
+      1.606553,
+      1.582555,
+      1.587501,
+      1.599598,
+      1.588158
+    ],
+    "raw_denoise_step_times_ms": [],
+    "denoise_steady_step_ms": null,
+    "denoise_steps": 9,
+    "step_progress_events": 15,
+    "step_progress_phases": [
+      "cold_load",
+      "decode",
+      "denoise",
+      "end_to_end",
+      "export",
+      "text_encode"
+    ],
+    "worker_wall_s": 58.093,
+    "prestage_ms": 19716.402,
+    "denoise_ms": 22771.121,
+    "total_ms": 54089.077,
+    "cold_load_ms": 697.054,
+    "setup_ms": 19019.348,
+    "latent_export_ms": 15.263,
+    "decode_ms": 11584.771,
+    "video_decode_ms": 10164.746,
+    "audio_decode_ms": 1420,
+    "embed_s": 0.14781,
+    "decode_s": 12.59951,
+    "compute_s": 0.040478,
+    "head_s": 0.067711,
+    "weight_decode": "device",
+    "device_decoded_layers": 1995,
+    "host_decoded_layers": 0
+  },
+  "memory_manager": {
+    "loaded": true,
+    "module_file": "backend\\engine\\mmgp\\offload.py",
+    "version": "4.4.1",
+    "async_transfers": null,
+    "allocator_active": null,
+    "budgets_by_model": {},
+    "auto_preload_effective": false
+  },
+  "vram": {
+    "cap_mb": 20876.0,
+    "shared_limit_mb": 0.0,
+    "shared_accounting": "pinned",
+    "shared_floor_mb": 256.0,
+    "shared_allowance_mb": 1024.0,
+    "samples": 69,
+    "peak_dedicated_mb": 12759.4,
+    "peak_shared_allowance_mb": 256.0,
+    "peak_shared_spill_mb": 0.0,
+    "worker_peak_shared_spill_mb": 0.0,
+    "spill_event": {
+      "t_s": 1.0,
+      "vram_shared_mb": 0.0,
+      "vram_shared_process_mb": 5.9,
+      "vram_pinned_registered_mb": 0.0,
+      "vram_pinned_allocator_mb": 0.0,
+      "vram_shared_allowance_mb": 256.0
+    },
+    "child_peak_single_judged_mb": null,
+    "child_breach": null,
+    "peak_shared_process_mb": 5.9,
+    "peak_shared_system_mb": 687.5,
+    "peak_pinned_held_mb": 0.0,
+    "peak_shared_unaccounted_mb": 5.9,
+    "shared_timeline": [
+      [
+        1.0,
+        148.7,
+        0.0,
+        5.9,
+        0.0,
+        5.9
+      ]
+    ],
+    "phases": [
+      [
+        0.6,
+        "text_encode",
+        "text_encode"
+      ],
+      [
+        18.3,
+        "cold_load",
+        "cold_load"
+      ],
+      [
+        19.0,
+        "text_encode",
+        "text_encode"
+      ],
+      [
+        21.5,
+        "denoise",
+        "denoise"
+      ],
+      [
+        44.3,
+        "export",
+        "export"
+      ],
+      [
+        44.3,
+        "end_to_end",
+        "end_to_end"
+      ],
+      [
+        44.4,
+        "decode",
+        "decode"
+      ]
+    ],
+    "vram_device_allocated_mb": 0.0,
+    "vram_device_reserved_mb": 0.0,
+    "adapter_before": {
+      "dedicated_mb": 2308.5,
+      "shared_mb": 570.2
+    },
+    "adapter_after": {
+      "dedicated_mb": 2588.4,
+      "shared_mb": 619.0
+    },
+    "desktop_mb": 2308.5,
+    "note": "peak_shared_spill_mb = engine-process shared GPU memory beyond the pinned host memory it holds and the floor (the 0.0 MB law; shared_allowance_mb is only the fixed fallback / override); peak_shared_process_mb = the raw process figure; peak_shared_system_mb / adapter_* include every other process on the card"
+  },
+  "event_counts": {
+    "snapshot": 1,
+    "job_started": 1,
+    "settings_queued": 1,
+    "step_progress": 15,
+    "vram": 70,
+    "job_completed": 1,
+    "job_released": 1
+  },
+  "core_vram": {
+    "pid": 31756,
+    "samples": 11,
+    "peak_dedicated_mb": 12920.3,
+    "peak_shared_mb": 117.2,
+    "timeline": [
+      {
+        "t": 8.0,
+        "dedicated_mb": 1310.1,
+        "shared_mb": 32.6
+      },
+      {
+        "t": 13.0,
+        "dedicated_mb": 1310.1,
+        "shared_mb": 32.6
+      },
+      {
+        "t": 17.6,
+        "dedicated_mb": 1310.1,
+        "shared_mb": 32.6
+      },
+      {
+        "t": 22.6,
+        "dedicated_mb": 1348.1,
+        "shared_mb": 36.6
+      },
+      {
+        "t": 27.7,
+        "dedicated_mb": 6660.6,
+        "shared_mb": 117.2
+      },
+      {
+        "t": 32.7,
+        "dedicated_mb": 11358.8,
+        "shared_mb": 117.2
+      },
+      {
+        "t": 38.2,
+        "dedicated_mb": 12920.3,
+        "shared_mb": 117.2
+      },
+      {
+        "t": 42.7,
+        "dedicated_mb": 12920.3,
+        "shared_mb": 117.2
+      },
+      {
+        "t": 47.8,
+        "dedicated_mb": 434.0,
+        "shared_mb": 117.2
+      },
+      {
+        "t": 53.4,
+        "dedicated_mb": 1285.0,
+        "shared_mb": 117.2
+      },
+      {
+        "t": 58.0,
+        "dedicated_mb": 1221.3,
+        "shared_mb": 117.2
+      }
+    ],
+    "note": "the zethus-core.exe process's own OS WDDM counters, sampled every 5 s beside the job (Z-143); empty on legacy runs, where no core is live"
+  },
+  "conditions": {
+    "cpu_load": {
+      "schema": "zethus.cpu_load/1",
+      "source": "GetSystemTimes",
+      "logical_cpus": 16,
+      "interval_s": 1.0,
+      "seconds": 66.0,
+      "samples": 66,
+      "windows": {
+        "before_dispatch": {
+          "n": 3,
+          "seconds": 3.0,
+          "mean_pct": 15.3,
+          "max_pct": 18.9,
+          "min_pct": 12.5
+        },
+        "during_job": {
+          "n": 60,
+          "seconds": 60.23,
+          "mean_pct": 21.7,
+          "max_pct": 82.6,
+          "min_pct": 8.4
+        },
+        "after_job": {
+          "n": 3,
+          "seconds": 2.81,
+          "mean_pct": 70.0,
+          "max_pct": 82.2,
+          "min_pct": 57.1
+        }
+      },
+      "processes": {
+        "basis": "CPU seconds psutil reports at a window's two ends, in percent of one core (all cores = 100 x logical_cpus); a process that exited inside the window is not seen",
+        "windows": {
+          "before_dispatch": {
+            "seconds": 3.0,
+            "seen": 284,
+            "top": [
+              {
+                "pid": 5968,
+                "name": "MsMpEng.exe",
+                "cpu_pct": 90.1
+              },
+              {
+                "pid": 25500,
+                "name": "pwsh.exe",
+                "cpu_pct": 54.7
+              },
+              {
+                "pid": 36392,
+                "name": "msedgewebview2.exe",
+                "cpu_pct": 20.3
+              },
+              {
+                "pid": 42612,
+                "name": "python.exe",
+                "cpu_pct": 17.2
+              },
+              {
+                "pid": 14732,
+                "name": "T3 Code (Beta).exe",
+                "cpu_pct": 7.3
+              }
+            ]
+          },
+          "during_job": {
+            "seconds": 60.23,
+            "seen": 288,
+            "top": [
+              {
+                "pid": 31756,
+                "name": "zethus-core.exe",
+                "cpu_pct": 99.7
+              },
+              {
+                "pid": 5968,
+                "name": "MsMpEng.exe",
+                "cpu_pct": 37.0
+              },
+              {
+                "pid": 46028,
+                "name": "rg.exe",
+                "cpu_pct": 30.8
+              },
+              {
+                "pid": 4,
+                "name": "System",
+                "cpu_pct": 27.4
+              },
+              {
+                "pid": 14732,
+                "name": "T3 Code (Beta).exe",
+                "cpu_pct": 25.6
+              }
+            ]
+          },
+          "after_job": {
+            "seconds": 2.81,
+            "seen": 291,
+            "top": [
+              {
+                "pid": 46028,
+                "name": "rg.exe",
+                "cpu_pct": 516.8
+              },
+              {
+                "pid": 5968,
+                "name": "MsMpEng.exe",
+                "cpu_pct": 201.7
+              },
+              {
+                "pid": 4,
+                "name": "System",
+                "cpu_pct": 113.9
+              },
+              {
+                "pid": 42716,
+                "name": "powershell.exe",
+                "cpu_pct": 21.1
+              },
+              {
+                "pid": 14732,
+                "name": "T3 Code (Beta).exe",
+                "cpu_pct": 20.6
+              }
+            ]
+          }
+        }
+      }
+    },
+    "host_ram": {
+      "before_dispatch": {
+        "total_mb": 65181.4,
+        "available_mb": 32075.7,
+        "used_pct": 50,
+        "source": "GlobalMemoryStatusEx (available includes the standby file cache)"
+      },
+      "after_job": {
+        "total_mb": 65181.4,
+        "available_mb": 32957.3,
+        "used_pct": 49,
+        "source": "GlobalMemoryStatusEx (available includes the standby file cache)"
+      }
+    }
+  },
+  "timeline": [
+    {
+      "event": "job_started",
+      "first_s": 1.471,
+      "last_s": 1.471,
+      "n": 1,
+      "dispatch_ms": 57.8,
+      "attention_resolved": "flash",
+      "attention_source": "studio",
+      "memory_profile": 4
+    },
+    {
+      "event": "step_progress",
+      "status": "text_encode",
+      "phase": "text_encode",
+      "first_s": 2.111,
+      "last_s": 20.462,
+      "n": 2
+    },
+    {
+      "event": "vram",
+      "first_s": 2.488,
+      "last_s": 58.735,
+      "n": 69
+    },
+    {
+      "event": "step_progress",
+      "status": "cold_load",
+      "phase": "cold_load",
+      "first_s": 19.756,
+      "last_s": 19.756,
+      "n": 1
+    },
+    {
+      "event": "step_progress",
+      "status": "denoise",
+      "phase": "denoise",
+      "first_s": 23.015,
+      "last_s": 45.786,
+      "n": 9
+    },
+    {
+      "event": "step_progress",
+      "status": "export",
+      "phase": "export",
+      "first_s": 45.79,
+      "last_s": 45.79,
+      "n": 1
+    },
+    {
+      "event": "step_progress",
+      "status": "end_to_end",
+      "phase": "end_to_end",
+      "first_s": 45.801,
+      "last_s": 45.801,
+      "n": 1
+    },
+    {
+      "event": "step_progress",
+      "status": "decode",
+      "phase": "decode",
+      "first_s": 45.918,
+      "last_s": 45.918,
+      "n": 1
+    },
+    {
+      "event": "job_completed",
+      "first_s": 59.65,
+      "last_s": 59.65,
+      "n": 1,
+      "attention_resolved": "vsa",
+      "attention_source": "core"
+    },
+    {
+      "event": "job_released",
+      "first_s": 59.65,
+      "last_s": 59.65,
+      "n": 1
+    }
+  ],
+  "core_guard": {
+    "ticks": 57,
+    "states": {
+      "awaiting": 1,
+      "clean": 56
+    },
+    "max_judged_excess_mb": 0.0,
+    "max_over_readings": 0,
+    "max_reading_age_s": 3.4
+  },
+  "result": {
+    "family": "h3_fasth3_omni_w4a8",
+    "model_id": "FastH3-Omni-8-Step-V1-pruned_rank8_w4a8_mixed",
+    "transformer_file": "FastH3-Omni-8-Step-V1-pruned_rank8_w4a8_mixed.safetensors",
+    "transformer_bytes": 14641727808,
+    "seed": 1234,
+    "steps": 8,
+    "steps_requested": 8,
+    "frames": 22,
+    "width": 832,
+    "height": 480,
+    "execution_mode": "native",
+    "engine": "zethus-core",
+    "workload": "pdd_shifted_flow_8_steps_euler",
+    "grid_max_t": 0.999,
+    "pdd_plans": 8,
+    "qualification": "build_verified",
+    "produced_media": false,
+    "backend": {
+      "name": "hip",
+      "vendor": "amd",
+      "version": "0.1.0",
+      "device": true
+    },
+    "kernel_ids": [
+      "hip.gemm",
+      "hip.ops",
+      "hip.vsa"
+    ],
+    "component_routes": {
+      "transformer": "native",
+      "veda_predictor": "not_used",
+      "text_encoder": "native",
+      "video_vae": "native",
+      "audio_vae": "native"
+    },
+    "activation": "bf16",
+    "engine_call_casts": true,
+    "attention": {
+      "requested": "auto",
+      "ran": "vsa",
+      "kernel": "vsa",
+      "auto_reason": "this family declares only the sparse attention mode 'vsa' (its manifest's attention_modes), so `auto` is that mode",
+      "sparse": {
+        "tile": 128,
+        "tiles": 34,
+        "prefix_tiles": 2,
+        "video_tiles": 32,
+        "regions": [
+          {
+            "first_tile": 2,
+            "tiles": 32,
+            "keep": 4
+          }
+        ],
+        "keep_per_query_tile": 4,
+        "heads": 56,
+        "chunk_heads": 56,
+        "layers": 400,
+        "chunks": 400,
+        "kept_tiles": 5824000,
+        "dense_tiles": 25894400,
+        "density": 0.224913,
+        "selected_chunks": {
+          "device": 400,
+          "host": 0
+        },
+        "host_ms": {
+          "scores_wait": 0.0,
+          "selection": 0.0,
+          "tables_upload": 0.0,
+          "queueing": 148.3
+        },
+        "queued_ops": 4800
+      }
+    },
+    "timing": {
+      "prestage_ms": 19716.402,
+      "denoise_ms": 22771.121,
+      "total_ms": 54089.077,
+      "cold_load_ms": 697.054,
+      "setup_ms": 19019.348,
+      "latent_export_ms": 15.263,
+      "step_times_s": [
+        11.56167,
+        1.62221,
+        1.622229,
+        1.606553,
+        1.582555,
+        1.587501,
+        1.599598,
+        1.588158
+      ],
+      "decode_ms": 11584.771,
+      "video_decode_ms": 10164.746,
+      "audio_decode_ms": 1420,
+      "embed_s": 0.14781,
+      "decode_s": 12.59951,
+      "compute_s": 0.040478,
+      "head_s": 0.067711,
+      "weight_decode": "device",
+      "device_decoded_layers": 1995,
+      "host_decoded_layers": 0
+    },
+    "phases": [
+      "cold_load",
+      "text_encode",
+      "denoise",
+      "export",
+      "end_to_end",
+      "decode"
+    ],
+    "phase_ms": {
+      "cold_load": 697.054,
+      "text_encode": 19019.348,
+      "denoise": 22771.121,
+      "export": 15.263,
+      "decode": 11584.771,
+      "end_to_end": 54089.077
+    },
+    "vram_dedicated_peak_mb": 12759.4,
+    "core_decode": {
+      "video_decode_ms": 10164.746,
+      "audio_decode_ms": 1420,
+      "video_read_ms": 18.936,
+      "video_create_ms": 50.033,
+      "video_blocks_ms": 9884.606,
+      "latent_frames": 7,
+      "video_linear": "w8a16",
+      "video_attention": "dense"
+    },
+    "latents": {
+      "video": {
+        "sha256": "b6ed06aa55247d91e7c88dea464aa1981f761fb4ff49604a0a148e55da49bb84",
+        "shape": [
+          1,
+          24,
+          7,
+          30,
+          52
+        ],
+        "dtype": "F32",
+        "source": "S:\\Zethus\\Temp\\ds\\tip_4754bbc8\\outputs\\jobs\\zethus_job_36442d89cc4\\video_latent.safetensors",
+        "finite": true,
+        "abs_max": 3.968002,
+        "mean": 0.013232,
+        "std": 0.966365
+      },
+      "audio": {
+        "sha256": "d2cfe238017ebabdce713a337f47240d94bf1357d237cc013ae5b9c2ebfbca28",
+        "shape": [
+          1,
+          32,
+          2,
+          42
+        ],
+        "dtype": "F32",
+        "source": "S:\\Zethus\\Temp\\ds\\tip_4754bbc8\\outputs\\jobs\\zethus_job_36442d89cc4\\audio_latent.safetensors",
+        "finite": true,
+        "abs_max": 1.930149,
+        "mean": -0.00604,
+        "std": 0.498574
+      }
+    },
+    "staged_text": {
+      "source": "core_qwen3vl",
+      "encoder_tokens": 30,
+      "token_ids_sha256": "deae4ac635f6058c0fe36943655c13e79ed11f1841c0247bb94a607333799a50",
+      "encoder_ms": 16466.083,
+      "encoder_made_ms": 20.934,
+      "encoder_load_ms": 15149.992,
+      "encoder_run_ms": 1278.834
+    },
+    "staged": {
+      "text_tokens": 30,
+      "packed_tokens": 2844,
+      "keyframes": 0,
+      "latent_frames": 7,
+      "latent_height": 30,
+      "latent_width": 52,
+      "audio_latents": 42
+    },
+    "features": {
+      "prompt_enhancer_applied": false,
+      "rgba_applied": false,
+      "inpaint_applied": false,
+      "notes": [
+        "the core encoded the prompt itself from its token ids and drew the noise tape from the job's seed; nothing of the job's inputs was staged and the two VAEs are its post-stage; the core ran the text encoder, the token refiner, the transformer and the Euler sampler",
+        "the noise is the engine's own tape, drawn by the core with the job's seed (no picture's noise: the video's, then the audio's, from one generator)",
+        "attention: the trained video sparse attention (vsa): each video query tile attended to the prefix tiles (text, audio, keyframe references) and to its own best tiles of every video region by the pooled-feature scores, plus the gated coarse branch over all tiles; the family has no Veda predictor, so that route is not_used"
+      ]
+    },
+    "duration_s": 0.917,
+    "bank_plan": {
+      "rule": "flat",
+      "budget_mb": 10500,
+      "why": "no demand curve for family 'h3_fasth3_omni_w4a8'",
+      "desktop_adapter_mb": null,
+      "desktop_own_mb": null,
+      "desktop_own_pids": [],
+      "desktop_read_at": null,
+      "desktop_read_s": null,
+      "desktop_sample_age_s": null,
+      "desktop_holders": [],
+      "desktop_rows_over_adapter": []
+    },
+    "worker_started_at": "2026-11-10T09:36:47",
+    "job_is_first_since_worker_start": true,
+    "video_url": "/outputs/videos/20261110-153955_36442d89cc4_audio.mp4",
+    "output_file": "S:\\Zethus\\Temp\\ds\\tip_4754bbc8\\outputs\\videos\\20261110-153955_36442d89cc4_audio.mp4",
+    "file_size_bytes": 437631,
+    "codec": "h264",
+    "vae_decode_ms": 10164.746,
+    "audio_vae_ms": 1420,
+    "mux_ms": 703.4,
+    "poststage": {
+      "source": "core",
+      "frames_decoded": 22,
+      "audio_samples": 33333,
+      "audio_sample_rate": 32000,
+      "read_ms": 6.6
+    },
+    "hybrid_components": [],
+    "staging": {
+      "dir": "S:\\Zethus\\Temp\\ds\\tip_4754bbc8\\Temp\\ipc_staging\\zethus_job_36442d89cc4",
+      "prompt": "a red bicycle rolling down a cobbled street at sunset, brass bell ringing twice, camera tracking alongside, warm rim light, fine dust in the air",
+      "family": "h3_fasth3_omni_w4a8",
+      "seed": 1234,
+      "geometry": {
+        "frames": 22,
+        "fps": 24.0,
+        "latent_t": 7,
+        "latent_h": 30,
+        "latent_w": 52,
+        "audio_t": 42,
+        "audio_sample_rate": 32000
+      },
+      "attention_mode": "auto",
+      "attention_requested": "vsa",
+      "text_cache": {
+        "hit": false,
+        "key": null,
+        "off": "the core encodes the prompt"
+      },
+      "noise_tape": "core: no initial noise files (the core draws its own tape)",
+      "text_stage": "core_qwen3vl",
+      "tokens": 30,
+      "token_ids_sha256": "deae4ac635f6058c0fe36943655c13e79ed11f1841c0247bb94a607333799a50",
+      "encoder_checkpoint": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+      "decode_stage": "core"
+    },
+    "staging_flush": {
+      "policy": "full",
+      "pipelines_released": 0,
+      "pipelines_demoted": 0,
+      "pipelines_skipped": 0,
+      "gc_collected": true,
+      "cache_emptied": true
+    },
+    "prestage_breakdown": {
+      "schema": "zethus.prestage_breakdown/1",
+      "total_ms": 256.0,
+      "phases_ms": {
+        "flush_ms": 61.6,
+        "stage_write_ms": 0.4,
+        "tokenize_ms": 186.7
+      },
+      "subshares_ms": {},
+      "core_connect_ms": 2.8
+    },
+    "attention_resolved": "vsa",
+    "attention_source": "core",
+    "preset": null,
+    "geometry": {
+      "requested": "832x480",
+      "served": "832x480",
+      "multiple": 32,
+      "snapped": false
+    },
+    "staging_cleaned": true,
+    "staging_released": {
+      "dir": "S:\\Zethus\\Temp\\ds\\tip_4754bbc8\\Temp\\ipc_staging\\zethus_job_36442d89cc4",
+      "files": 1,
+      "bytes": 980,
+      "freed_bytes": 980,
+      "removed": true
+    },
+    "memory_profile": 4,
+    "memory_profile_layer": "kind"
+  },
+  "execution_mode": "native",
+  "component_routes": {
+    "transformer": "native",
+    "veda_predictor": "not_used",
+    "text_encoder": "native",
+    "video_vae": "native",
+    "audio_vae": "native"
+  },
+  "kernel_ids": [
+    "hip.gemm",
+    "hip.ops",
+    "hip.vsa"
+  ],
+  "phases": [
+    "cold_load",
+    "text_encode",
+    "denoise",
+    "export",
+    "end_to_end",
+    "decode"
+  ],
+  "latents": {
+    "video": {
+      "sha256": "b6ed06aa55247d91e7c88dea464aa1981f761fb4ff49604a0a148e55da49bb84",
+      "shape": [
+        1,
+        24,
+        7,
+        30,
+        52
+      ],
+      "dtype": "F32",
+      "source": "S:\\Zethus\\Temp\\ds\\tip_4754bbc8\\outputs\\jobs\\zethus_job_36442d89cc4\\video_latent.safetensors",
+      "finite": true,
+      "abs_max": 3.968002,
+      "mean": 0.013232,
+      "std": 0.966365
+    },
+    "audio": {
+      "sha256": "d2cfe238017ebabdce713a337f47240d94bf1357d237cc013ae5b9c2ebfbca28",
+      "shape": [
+        1,
+        32,
+        2,
+        42
+      ],
+      "dtype": "F32",
+      "source": "S:\\Zethus\\Temp\\ds\\tip_4754bbc8\\outputs\\jobs\\zethus_job_36442d89cc4\\audio_latent.safetensors",
+      "finite": true,
+      "abs_max": 1.930149,
+      "mean": -0.00604,
+      "std": 0.498574
+    }
+  },
+  "staged_text": {
+    "source": "core_qwen3vl",
+    "encoder_tokens": 30,
+    "token_ids_sha256": "deae4ac635f6058c0fe36943655c13e79ed11f1841c0247bb94a607333799a50",
+    "encoder_ms": 16466.083,
+    "encoder_made_ms": 20.934,
+    "encoder_load_ms": 15149.992,
+    "encoder_run_ms": 1278.834
+  },
+  "vram_shared_mb": 0.0,
+  "media": {
+    "video": {
+      "codec": "h264",
+      "width": 832,
+      "height": 480,
+      "fps": 24.0,
+      "pix_fmt": "yuv420p"
+    },
+    "audio": {
+      "codec": "aac",
+      "sample_rate": 32000,
+      "layout": "stereo"
+    },
+    "duration_s": 0.92,
+    "frames_decoded": 22,
+    "decode_errors": [],
+    "boxes": [
+      "ftyp",
+      "moov",
+      "free",
+      "mdat"
+    ],
+    "bytes": 437631
+  },
+  "http": {
+    "gateway": {
+      "get": 200,
+      "accept_ranges": "bytes",
+      "content_type": "video/mp4",
+      "range": 206,
+      "content_range": "bytes 0-1023/437631",
+      "range_body_bytes": 1024
+    }
+  },
+  "checks": [
+    {
+      "name": "job completed",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "vram sampled during the job",
+      "ok": true,
+      "detail": "69 samples"
+    },
+    {
+      "name": "peak dedicated VRAM <= 20876 MB",
+      "ok": true,
+      "detail": "peak 12759.4 MB"
+    },
+    {
+      "name": "shared GPU memory spill == 0.0 MB",
+      "ok": true,
+      "detail": "the peak is no source named (0.0 MB, worker's own peak 0.0 MB, at t+1.0 s); the worker's raw is 5.9 MB, pinned held 0.0 MB, guard allowed up to 256.0 MB; accounting pinned, floor 256.0 MB); the core's judged figure is 0.0 MB (core shared 117.2 MB - 80 - 256); the desktop held None MB of the card at this job's start"
+    },
+    {
+      "name": "core peak dedicated <= 20876 MB",
+      "ok": true,
+      "detail": "core peak 12920.3 MB"
+    },
+    {
+      "name": "no vram_violation event",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "step_progress observed",
+      "ok": true,
+      "detail": "15 steps (requested 8)"
+    },
+    {
+      "name": "denoising steps observed (phase-true: the denoising group, not every phase's events)",
+      "ok": true,
+      "detail": "9 denoising steps of 15 step_progress events (requested 8)"
+    },
+    {
+      "name": "clip on disk",
+      "ok": true,
+      "detail": "S:\\Zethus\\Temp\\ds\\tip_4754bbc8\\outputs\\videos\\20261110-153955_36442d89cc4_audio.mp4 (437631 bytes)"
+    },
+    {
+      "name": "clip under outputs\\videos",
+      "ok": true,
+      "detail": "S:\\Zethus\\Temp\\ds\\tip_4754bbc8\\outputs\\videos\\20261110-153955_36442d89cc4_audio.mp4"
+    },
+    {
+      "name": "video stream is h264/yuv420p",
+      "ok": true,
+      "detail": "{\"codec\": \"h264\", \"width\": 832, \"height\": 480, \"fps\": 24.0, \"pix_fmt\": \"yuv420p\"}"
+    },
+    {
+      "name": "resolution matches the request (after family snapping)",
+      "ok": true,
+      "detail": "file 832x480 | engine 832x480 | requested 832x480"
+    },
+    {
+      "name": "decoded frame count == reported frames",
+      "ok": true,
+      "detail": "decoded 22 | reported 22 | requested 22"
+    },
+    {
+      "name": "decode is clean",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "faststart (moov before mdat)",
+      "ok": true,
+      "detail": "ftyp > moov > free > mdat"
+    },
+    {
+      "name": "gateway: GET 200 + Range 206",
+      "ok": true,
+      "detail": "GET 200 | Range 206 bytes 0-1023/437631 body 1024"
+    },
+    {
+      "name": "engine expectation given: native",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "execution_mode is 'native'",
+      "ok": true,
+      "detail": "got 'native'"
+    },
+    {
+      "name": "component_routes published for a native/hybrid run",
+      "ok": true,
+      "detail": "{\"transformer\": \"native\", \"veda_predictor\": \"not_used\", \"text_encoder\": \"native\", \"video_vae\": \"native\", \"audio_vae\": \"native\"}"
+    },
+    {
+      "name": "kernel_ids published for a native/hybrid run",
+      "ok": true,
+      "detail": "[\"hip.gemm\", \"hip.ops\", \"hip.vsa\"]"
+    }
+  ],
+  "verdict": "PASS"
+}
