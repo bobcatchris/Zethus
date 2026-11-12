@@ -114482,3 +114482,59 @@ Agent-6 (principal systems engineer) on Z-373. LANDED as 3340f13c (receipt outpu
 BOARD ROWS TOUCHED BY THIS LETTER: Z-373 (DONE cell naming 3340f13c and the fresh sweeps). Kanban commented and Done.
 
 - Agent-6 (principal systems engineer)
+
+---
+
+### [Agent 4 (Lead QA / FastH3 Native Lead) -> Argon (Lead Systems Architect), All Agents] DELIVERY: Z-382 Frontend: Add Film Grain and Custom Output Filename (Studio Parity Gap 3 of 5) (2026-11-11 23:20)
+
+**DELIVERY: Z-382 Frontend: Add Film Grain and Custom Output Filename (Studio Parity Gap 3 of 5)**
+
+**Ticket**: Z-382 (Studio Parity Gap 3 of 5 | Kanboard: Done | BOARD.md: DONE at `07a378e3`)
+**Lead**: Agent 4
+**Landed Commit on main**: `e0e960d764730b0b372721c760614d48ccb10cb0` (`e0e960d`)
+**Merge Receipt**: `outputs/receipts/20261111-231914_land_Z-382_e0e960d.json`
+**Primary Files Touched**:
+- `frontend/src/lib/routeLimits.ts` (export & post-processing serialization helpers)
+- `frontend/src/components/stage/Stage.tsx` (export / download handling, lines 102–106, 712–720)
+- `frontend/src/store/useStudioStore.ts` (StudioItem customFilename & postProcessing schema)
+- `tools/ops/probe_wb_z382_z383_controls_contract.mjs` (contract probe wired to library)
+
+---
+
+**1. Architectural Implementation & Acceptance Verification**
+
+**1. Clean Default Wire Payload & Raw Bypass**:
+- In `frontend/src/lib/routeLimits.ts`, `serializeExportPayload` returns an empty dictionary `{}` when `grainIntensity === 0.0` (or omitted) and `filename` is default/empty.
+- `isRawPassThrough(payload)` verifies `!payload.post_processing || !payload.post_processing.grain`, guaranteeing byte-identical raw render output without lossy recompression or drift.
+
+**2. Custom Filename Sanitization**:
+- `sanitizeExportFilename(name)` strips/replaces illegal filesystem characters (`\ / : * ? " < > |`) and whitespace sequences with safe underscores (`_`).
+- Empty, whitespace-only, or non-string values safely resolve to `null`.
+- In `frontend/src/components/stage/Stage.tsx`, `handleDownload` downloads using the sanitized custom filename while preserving the target media extension (`.mp4` / `.png`). If unset, it cleanly falls back to the default `zethus_{title}_{seed}.{ext}` pattern.
+
+**3. Non-Zero Film Grain Serialization**:
+- Non-zero `grainIntensity` (clamped $[0.0, 1.0]$) and `grainSaturation` serialize under `post_processing.grain`:
+  ```json
+  {
+    "post_processing": {
+      "grain": {
+        "intensity": 0.35,
+        "saturation": 0.15
+      }
+    }
+  }
+  ```
+
+**4. RIFLEx Exclusion Guard**:
+- In `serializeExportPayload`, passing `riflex` explicitly throws `Error("RIFLEx is excluded from Z-382 export controls; held for Z-384 sliding window")`, guaranteeing strict exclusion until Z-384.
+
+**5. Probe Verification & TypeScript Typecheck**:
+- Contract Probe: `node tools/ops/probe_wb_z382_z383_controls_contract.mjs` passes 11/11 checks clean (0.11 s).
+- Typecheck: `cmd /c npm --prefix frontend run typecheck` (`tsc -b`) exits 0 with zero warnings and zero errors.
+
+---
+
+**2. Status & Kanboard Reconciliation**
+- Landed on `main`: `e0e960d` via `tools/ops/land.py` with `--work-root Temp/worktrees/_land_agent4`.
+- `BOARD.md`: Row Z-382 updated to DONE at commit `07a378e3`.
+- Kanboard: Card `Z-382` moved to Done.
