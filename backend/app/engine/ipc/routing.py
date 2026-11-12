@@ -170,6 +170,9 @@ def _refused_input(entry: dict, inputs: dict) -> tuple[str, str, str] | None:
             continue
         if name == "loras" and adapters:
             continue
+        # M1-060: H3 families accept camera motion when folded into prompt text prior to text encoding
+        if name == "camera_motion" and (staged_frames or kind in ("h3_staged", "h3_direct")):
+            continue
         value = inputs.get(name)
         if name in _CONDITIONING:
             if not value:

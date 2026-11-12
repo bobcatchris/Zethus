@@ -840,9 +840,9 @@ def section_h3(eb) -> None:
         return [{"anchor": "first", "latent": np.zeros((1, 24, 1, 30, 52), "<f4"), "shape": (1, 24, 1, 30, 52),
                  "timestep": h3_hybrid.VISUAL_COND_TIMESTEP, "presentation": presentation}]
 
-    def run(job_id: str, prompt: str, seed: int, presentation):
+    def run(job_id: str, prompt: str, seed: int, presentation, camera_motion: str = ""):
         job = {"job_id": job_id, "model_id": H3_MODEL, "prompt": prompt, "resolution": "832x480", "frames": 22,
-               "steps": 8, "seed": seed}
+               "steps": 8, "seed": seed, "camera_motion": camera_motion}
         staged = h3_hybrid.h3_prestage(job, emit=None, encode=encode, draw=draw, flush=flush,
                                        conditions=conditions(presentation), staging_root=root)
         context = retry(lambda: staging.read_safetensors(staged["text_hidden_states_path"]))["hidden_states"]
@@ -874,6 +874,13 @@ def section_h3(eb) -> None:
           hit_of(s5) and len(encodes) == 3 and key_of(s5) == key_of(s1)
           and np.array_equal(retry(lambda: staging.read_safetensors(s5["text_hidden_states_path"]))["hidden_states"],
                              context1))
+    s6, context6, _ = run("d_h3_f", "a lantern festival", 11, dark, "pan_left")
+    check("D7 a changed camera move on H3 misses and encodes its own context (key carries camera move)",
+          not hit_of(s6) and len(encodes) == 4 and key_of(s6) != key_of(s1))
+    s7, context7, _ = run("d_h3_g", "a lantern festival", 55, dark, "pan_left")
+    check("D8 the same camera move on H3 hits and reuses the staged text",
+          hit_of(s7) and len(encodes) == 4 and key_of(s7) == key_of(s6)
+          and np.array_equal(context7, context6))
 
 
 # --- E. observations -------------------------------------------------------------------------------------------

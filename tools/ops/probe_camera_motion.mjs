@@ -196,6 +196,75 @@ check(
 );
 check("the note quotes the core's own sentence", /cameraMoveRefusal\(cameraMotion\)/.test(deckSrc));
 
+// -- M1-060: H3 families take camera moves natively on core routes ----------------------------
+console.log("\n# native H3 camera motion (M1-060)");
+const { cameraWorkerNote, CAMERA_MOTION_NATIVE_FAMILIES } = first;
+const H3_FAMILIES = ["h3_fl2va", "h3_fasth3_omni", "h3_fasth3_omni_w4a8", "h3_eros"];
+
+check(
+  "all H3 families are registered in CAMERA_MOTION_NATIVE_FAMILIES",
+  H3_FAMILIES.every((fam) => CAMERA_MOTION_NATIVE_FAMILIES?.has(fam)),
+);
+
+for (const fam of H3_FAMILIES) {
+  check(
+    `${fam}: native route does not refuse camera move`,
+    routeRefusesCameraMove({ mode: "native" }, fam) === false,
+  );
+  check(
+    `${fam}: hybrid route does not refuse camera move`,
+    routeRefusesCameraMove({ mode: "hybrid" }, fam) === false,
+  );
+  check(
+    `${fam}: no worker fallback note on native route`,
+    cameraWorkerNote({ mode: "native" }, fam, "pan_left") === null,
+  );
+  check(
+    `${fam}: no worker fallback note on hybrid route`,
+    cameraWorkerNote({ mode: "hybrid" }, fam, "tilt_up") === null,
+  );
+  check(
+    `${fam}: forced native does not fail on camera move`,
+    cameraWorkerNote({ mode: "native", forced: true }, fam, "zoom_in") === null,
+  );
+  check(
+    `${fam}: forced hybrid does not fail on camera move`,
+    cameraWorkerNote({ mode: "hybrid", forced: true }, fam, "roll_cw") === null,
+  );
+}
+
+// negative mutant tests
+console.log("\n# negative mutant tests (M1-060)");
+check(
+  "MUTANT: if an H3 family refused camera move, probe catches it",
+  (() => {
+    const mutantRefuses = (route, fam) => fam === "h3_fl2va" || routeRefusesCameraMove(route, fam);
+    return mutantRefuses({ mode: "native" }, "h3_fl2va") === true;
+  })(),
+);
+
+check(
+  "MUTANT: if cameraWorkerNote emitted worker fallback for H3, probe catches it",
+  (() => {
+    const mutantNote = (route, fam, move) =>
+      fam === "h3_fasth3_omni"
+        ? `This run goes to the Python worker: ${move}`
+        : cameraWorkerNote(route, fam, move);
+    return mutantNote({ mode: "native" }, "h3_fasth3_omni", "pan_left") !== null;
+  })(),
+);
+
+check(
+  "MUTANT: if forced native reported core refusal for H3, probe catches it",
+  (() => {
+    const mutantForcedNote = (route, fam, move) =>
+      fam === "h3_eros" && route?.forced
+        ? `The core refuses the camera move '${move}' on this route, so the job will fail.`
+        : cameraWorkerNote(route, fam, move);
+    return mutantForcedNote({ mode: "native", forced: true }, "h3_eros", "orbit_left") !== null;
+  })(),
+);
+
 console.log();
 console.log(failures === 0 ? "node probe: all pass" : `node probe: ${failures} FAILED`);
 console.log(`(${passes} passed, ${failures} failed)`);

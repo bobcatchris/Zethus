@@ -396,7 +396,12 @@ class ZethusCoreClient:
         if job.get("negative_text_hidden_states_path"):
             spec["negative_text_hidden_states"] = {"path": job["negative_text_hidden_states_path"]}
         if job.get("camera_motion"):
-            spec["camera_motion"] = str(job["camera_motion"])
+            # M1-060: when text hidden states are staged, the prompt has already folded the move tokens;
+            # the core expects "static" (or empty) so validate_h3_job / validate_two_stage_job accepts the spec.
+            if job.get("text_hidden_states_path"):
+                spec["camera_motion"] = "static"
+            else:
+                spec["camera_motion"] = str(job["camera_motion"])
         if job.get("loras"):
             # v1.3 (Z-175): the descriptor carries the absolute file resolve_loras
             # picked, so the core inspects the file the gateway validated instead of

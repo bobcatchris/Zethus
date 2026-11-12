@@ -253,9 +253,9 @@ def _encode_prompt_worker(job: dict, note=None, items=()) -> dict:
 
     from . import engine_bridge
 
-    prompt = job.get("prompt") or ""
+    prompt = engine_bridge.camera_motion_prompt(job.get("prompt") or "", job.get("camera_motion"))
     cache = next((c for c in engine_bridge.PipelineCache._instances
-                  if c.key in (H3_FAMILY, "h3_fasth3_omni") and c.handle), None)
+                  if (c.key in (H3_FAMILY, "h3_fasth3_omni", "h3_fasth3_omni_w4a8", "h3_eros") or c.key.startswith("h3_")) and c.handle), None)
     if cache is not None:
         handle = cache.ensure(cache.key, note)
         pipeline = handle.get("pipeline") or {}
@@ -381,7 +381,7 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
     # the same checkpoints for both (Qwen3-VL encoder, the two VAEs), so the fl2va
     # spec's file names serve both
     family = engine_bridge.resolve_family(job.get("model_id") or "") or H3_FAMILY
-    if family not in (H3_FAMILY, "h3_fasth3_omni"):
+    if not (family in (H3_FAMILY, "h3_fasth3_omni", "h3_fasth3_omni_w4a8", "h3_eros") or family.startswith("h3_")):
         family = H3_FAMILY
     spec = engine_bridge.FAMILY_SPECS.get(family) or engine_bridge.FAMILY_SPECS[H3_FAMILY]
     width, height = resolution_of(job, spec)
@@ -409,6 +409,7 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
     cache_on = engine_bridge._text_cache_enabled()
     cache_key = engine_bridge._text_cache_key(
         family, job.get("prompt") or "", "",
+        camera_motion=job.get("camera_motion") or "",
         presentations=[entry["presentation"] for entry in staged_conditions])
     cache_dir = engine_bridge._text_cache_dir(staging_root if staging_root is not None
                                               else config.WORKSPACE_ROOT, family, cache_key)

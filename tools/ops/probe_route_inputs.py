@@ -220,6 +220,8 @@ def core_would_refuse(family: str, name: str, value) -> bool:
     if name == "denoising_strength":
         return value is not None and float(value) != 0.0 and abs(float(value) - 1.0) > 1e-9
     if name == "camera_motion":
+        if kind in ("h3_staged", "h3_direct"):
+            return False
         return value.strip().lower() not in ("", "static")
     if name == "format":
         return (value or "h264") not in ("mp4", "h264")
@@ -270,6 +272,8 @@ check(distilled_i2v.mode == "legacy" and "first frame" in distilled_i2v.reason a
       "C: the W2 failure, an image-to-video job on the distilled route, now routes legacy with the reason", distilled_i2v.reason[:170])
 check(decide("h3_fl2va", {"image_b64": B64, "image_end_b64": B64}).mode == "hybrid",
       "C: an H3 job with a first and last frame keeps the native route (its staged keyframes)")
+check(decide("h3_fl2va", {"camera_motion": "pan_left"}).mode == "hybrid",
+      "C: an H3 job with a camera move keeps the native route (prompt-folded move)")
 check(decide("ltx25_distilled", {"loras": [{"id": "a", "weight": 1}]}).mode == "hybrid"
       and decide("ltx25_uncensored", {"loras": [{"id": "a", "weight": 1}]}).mode == "legacy",
       "C: LoRAs stay native on the distilled route (adapters ported) and go to the worker on the uncensored one")

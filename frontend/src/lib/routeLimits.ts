@@ -62,6 +62,17 @@ export function routeRefusesLoras(
 }
 
 /**
+ * The families whose native/hybrid route executes camera motion natively by folding motion
+ * tokens into the prompt text prior to text encoding (M1-060).
+ */
+export const CAMERA_MOTION_NATIVE_FAMILIES: ReadonlySet<string> = new Set([
+  "h3_fl2va",
+  "h3_fasth3_omni",
+  "h3_fasth3_omni_w4a8",
+  "h3_eros",
+]);
+
+/**
  * True when a camera move other than "static" would fail the job.
  *
  * Z-665 pin gap 2/2 (msg-513: the rule the guides and frames follow): a named family is not refused. The backend routes
@@ -81,8 +92,8 @@ export function routeRefusesCameraMove(
 
 /**
  * The note a run shows when a camera move goes to the Python worker on a core route (Z-411): the move is appended to the
- * prompt there. Null when the move is "static", the route takes it natively, or the family is not named (then the
- * refusal stands and the pills say so).
+ * prompt there. Null when the move is "static", the route takes it natively (H3 families via prompt folding),
+ * or the family is not named (then the refusal stands and the pills say so).
  */
 export function cameraWorkerNote(
   route: Pick<ModelRoute, "mode" | "forced"> | null | undefined,
@@ -91,6 +102,8 @@ export function cameraWorkerNote(
 ): string | null {
   if (!routeIsCore(route) || family === null || family === undefined || family === "") return null;
   if (move === "" || move === "static") return null;
+  // M1-060: H3 families take camera moves natively on core routes (motion tokens folded in staged text).
+  if (CAMERA_MOTION_NATIVE_FAMILIES.has(family)) return null;
   // Forced native: the core refuses a camera move other than static (ipc_engine.cpp:716 two-stage, :867 H3), so the job fails.
   if (route?.forced === true) return `The core refuses the camera move '${move}' on this route, so the job will fail.`;
   return `This run goes to the Python worker, not the native core: the camera move '${move}' is appended to the prompt there, which is how the worker reads a move (Z-411).`;
