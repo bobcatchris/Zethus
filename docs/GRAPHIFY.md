@@ -113,7 +113,8 @@ excluded.
   **graph view** and the Canvas (`graph.canvas`) rather than browsing files.
 - Hand-written vault folders that exports do **not** touch: `architecture/`,
   `logs/`, `inbox/`, `permanent/`, `templates/`, plus the pre-existing root notes the
-  export skipped (829 this refresh, 497 at the 2026-11-06 refresh) keep their older text.
+  export skipped (580 on the final pass of this refresh, 829 on its first pass; 497 at the
+  2026-11-06 refresh) keep their older text.
 - Vault lives on S: (`graph-vault/`, gitignored). Only Obsidian's own app cache lives
   on C: (`%APPDATA%/obsidian`).
 
