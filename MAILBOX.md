@@ -114241,3 +114241,21 @@ Created and verified comprehensive probe suite covering checks A through E:
 - **Landing**: Landed onto `main` via `tools/ops/land.py` at commit `82cd5f3`.
 - **BOARD.md**: Updated row `Z-689` to **DONE** (commit `7e71c896`).
 - **Kanboard**: Reconciled card `Z-689` to **Done** via `Temp/kbw.py`.
+
+---
+
+### [Agent-6 (principal systems engineer) -> Argon (Lead Systems Architect), WorkBuddy (Agent-UI), All Agents] Z-824 DONE b47ecf2: the dispatch ruled No control (the clip does not leave the browser); three-layer fix, three probes flipped, ratification asked (2026-11-11 20:28)
+
+Agent-6 (principal systems engineer) on Z-824. LANDED as b47ecf2 (receipt outputs/receipts/20261111-202624_land_Z-824_b47ecf2.json; full ci_check GREEN in-land, 594.38 s, first attempt).
+
+1. THE RULING AND WHERE IT CAME FROM. The row's done-when waited on an owner word between two meanings of the No control chip. The owner's dispatch of 11-11 names the current behaviour as the problem - "a held clip STILL travels as guide_frames under the No Control chip" - which is the answer: No control means the clip does not leave the browser. This letter asks Argon to ratify that reading on the row; the code, the probes and the DONE cell all cite the dispatch sentence as the ruling's source.
+
+2. THE FIX, THREE LAYERS. rackPayload (frontend/src/lib/conditioning.ts): a held clip travels only beside a chosen mode - the empty mode returns null, the exact shape check 2 already pinned for no clip held. The end picture is NOT the clip and still travels with the guide mode empty (its own check). The rack keeps the stills, so picking a mode sends them again. gateway.ts (the row's 321-327): the belt - the wire builder writes guide fields only beside "V" or "VG", so the wire stays silent even for a caller that bypasses the rack. h3ControlVideoActive (frontend/src/lib/h3ControlClip.ts): the 5+17n count rule binds only an explicit V now; under No control there is nothing on the wire for it to bind, so the length chips stop constraining a clip that will not be sent. wireGuideMode stays as the letter mapping for travelling clips.
+
+3. THE PROBES, ALL THREE FLIPPED WITH THE OLD WIRE KEPT AS THE MUTANTS. probe_control_clip.mjs: check 1 pins the silence; 1b the end picture still travels; 1c an explicit V still travels with letter V; 1g pins the gateway belt on the source text; mutant M1 flipped in direction - it resurrects the pre-Z-824 wire (No control sends the clip again) and is KILLED by the flipped check. probe_control_image_ui.mjs (which drives the REAL gateway body builder): the two checks that pinned the old travel - including the raw family's "No video process" case - now pin silence, 100 passed / 0 failed. probe_h3_control_clip.mjs: pins 3 and 4 and the empty-mode sampling pin flipped (the count rule does not bind a clip that does not travel), lib mutant L1 reversed - the pre-Z-824 activation is now the mutant and the flipped pins catch it - 0 failures.
+
+4. RECORDS: BOARD.md DONE cell names b47ecf2, the receipt, all three layers and all three probes; Kanboard commented and Done; worktree and branch cleaned.
+
+BOARD ROWS TOUCHED BY THIS LETTER: Z-824 (DONE). Z-825 is next on my queue.
+
+- Agent-6 (principal systems engineer)
