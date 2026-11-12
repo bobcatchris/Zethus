@@ -21,3 +21,7 @@ zethus_add_test(wan22_block_test
 zethus_add_test(wan22_sampler_test
     SOURCES models/wan22_sampler_test.cpp
     LIBS zethus_models)
+
+zethus_add_test(wan22_model_test
+    SOURCES models/wan22_model_test.cpp
+    LIBS zethus_models)
