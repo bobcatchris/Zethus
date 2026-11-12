@@ -259,7 +259,7 @@ def cmd_list(kb: Kb, a) -> int:
             continue
         if not a.all and not a.state and col == "Done":
             continue
-        print(f"{t.get('reference') or '#' + t['id']:>8}  {lane:<13} {col:<12} {t['title'][:100]}")
+        print(f"{t.get('reference') or ('#' + str(t['id'])):>8}  {lane:<13} {col:<12} {t['title'][:100]}")
         n += 1
     print(f"-- {n} cards")
     return 0
@@ -503,7 +503,7 @@ def cmd_lint_titles(kb: Kb, a) -> int:
         why = titles.lint(re.sub(r"^[A-Z]-\d{3}[a-z]?: ", "", t["title"]))
         if why:
             bad += 1
-            print(f"{t.get('reference') or '#' + t['id']:>8}  {t['title'][:70]}   <- {'; '.join(why)}")
+            print(f"{t.get('reference') or ('#' + str(t['id'])):>8}  {t['title'][:70]}   <- {'; '.join(why)}")
     print(f"{bad} cards with a title that is hard to read")
     return 10 if bad else 0
 
