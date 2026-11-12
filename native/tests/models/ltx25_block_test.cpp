@@ -754,10 +754,10 @@ ZT_TEST(ltx25_weights, a_layer_the_loader_does_not_understand_is_refused_by_name
     };
     ZT_CHECK_ERR_MSG(read_layer(t, LinearSlot::Attn1Q, "source_float_with_record.safetensors"), Errc::Unsupported, "quantization record");
   }
-  // a type the loader does not read, a rank that is not a matrix, a bias of the wrong length
+  // an FP8 weight without its per-tensor scale, a rank that is not a matrix, a bias of the wrong length
   {
     std::vector<TensorSpec> t = {{std::string(kPrefix) + "attn1.to_q.weight", "F8_E4M3", {4, 16}, std::vector<std::uint8_t>(64, 0)}};
-    ZT_CHECK_ERR_MSG(read_layer(t, LinearSlot::Attn1Q, "source_fp8.safetensors"), Errc::Unsupported, "F8_E4M3");
+    ZT_CHECK_ERR_MSG(read_layer(t, LinearSlot::Attn1Q, "source_fp8_no_scale.safetensors"), Errc::Corrupt, "weight_scale");
   }
   {
     std::vector<TensorSpec> t = {{std::string(kPrefix) + "attn1.to_q.weight", "F32", {64}, f32_bytes(std::vector<float>(64, 1.0F))}};
