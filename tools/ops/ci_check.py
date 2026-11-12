@@ -1157,6 +1157,12 @@ def check_cheap_cpu_probes():
         "probe_result_profile.py --no-receipt",
         "probe_dispatch_profile.py --no-receipt",
         "probe_preset_record_qa.py --no-receipt",
+        # Z-437 (Agent 5): the G4 first-frame finding settlement. CPU-only: it
+        # cites the live file:line call path, pins the legacy W4 evidence in the
+        # tracked plan and pack, and reproduces Veda's pooled reference-budget
+        # starvation on invented CPU scores with a source mutant. No card, no
+        # gateway, no hybrid or legacy re-run.
+        "probe_z437_h3_eros_first_last.py",
     )
     failed = False
     for probe in probes:
