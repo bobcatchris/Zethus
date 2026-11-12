@@ -1185,6 +1185,11 @@ def check_cheap_cpu_probes():
         # and this probe is what keeps them restored. Six mutants plant each escape in memory; a clean line must stay clean.
         "probe_board_text_integrity.py",
         "probe_board_text_integrity.py --mutants",
+        # Agent 2 11-12: a ledger a worker picks work from has to cite things that open. The Z-790 register named
+        # tools/ops/proof_gates/g06_single_leg.py as the judge behind GAP-01 and GAP-02, and no ref ever had that file, so
+        # both gaps were unworkable as written. The probe resolves every non-scratch path and every cited commit.
+        "probe_register_provenance.py",
+        "probe_register_provenance.py --mutants",
         # Z-834 (Agent 2 11-12): the card's two halves measured, not assumed. Eight pins hold the Veda path the
         # card leans on (h3_veda.cpp's advise(), h3_pipeline's word map, ipc's build-derived capability and its
         # no-silent-fallback refusal, the receipt's veda_predictor, config's h3_eros default, engine_bridge's

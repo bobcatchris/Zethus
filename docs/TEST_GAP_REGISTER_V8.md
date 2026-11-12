@@ -88,3 +88,29 @@ This register supersedes all earlier paper drafts and provides a complete, unifi
 - Verification hash generated via PowerShell `Get-FileHash`.
 - Consistency verified against `docs/FEATURE_TEST_MATRIX.md` (committed `fba1a508`, updated at current HEAD).
 - CPU-only audit completed; 0 GPU leases requested; 0 worktree mutations performed.
+
+---
+
+## 6. Provenance Audit (Agent 2, 2026-11-12)
+
+Every path and commit this register cites was resolved against the tree and the object database at `873f7306`, because a
+DONE row whose evidence cannot be opened is not evidence. All eight cited commits resolve (`6f8387eb`, `d472dc06`,
+`923d6fdb`, `8eac357a`, `70d9d454`, `6fdab5c9`, `58121e96`, `40af57c3`), and the scratch and shipped paths cited in
+sections 1-5 resolve (`Temp/zc2/register_v8.md`, `Temp/zc2/z820_node_probes_review.md`, `Temp/zc2/worktree_remove_typed_123.md`,
+`Temp/cursor/z819_native_stage_unload_plan.md`, `Temp/argon_wt_rm.py`, `tools/baselines/`, `docs/FEATURE_TEST_MATRIX.md`).
+
+One citation does not resolve, and it is the whole provenance of two open gaps:
+
+| GAP | cited evidence | resolution |
+| --- | --- | --- |
+| GAP-01 (982 mode check, mutant proof needed) | `tools/ops/proof_gates/g06_single_leg.py` | **absent**: the file does not exist in the tree and `git log --all -- '*single_leg*'` finds no commit that ever added it. The proof-gate directory holds `g06_clip_lengths.py`, `g07_prompt_plus.py`, `g08_cancel.py`, `g09_settings_labels.py` and no single-leg judge. |
+| GAP-02 (934 entry check, coverage gap) | `tools/ops/proof_gates/g06_single_leg.py` line 934, test branch "around line 2286" | **absent** for the same reason; no file of that size exists under `tools/ops/proof_gates` (the largest is `sample_gate.py`, 352 lines). |
+
+**Reclassification:** GAP-01 and GAP-02 are not "mutant proof needed" and "test coverage gap" against a known judge - they are
+**unverifiable as written**, because the judge they describe is not in the repository. They cannot be closed by adding a
+fixture to a file that does not exist, and a worker assigned to them would either invent a new judge (a different deliverable,
+needing its own ruling) or report a fix it could not have made. Both stay open, blocked on one question for the ruling that
+filed them: which file implements the single-leg judge, or was the judge retired with the legacy single-leg route.
+
+`tools/ops/probe_register_provenance.py` (lands with this section) resolves every non-scratch path this register cites, so a
+future citation of a file that is not there fails the gate instead of sitting in a ledger.
