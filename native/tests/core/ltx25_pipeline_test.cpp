@@ -2360,3 +2360,68 @@ ZT_TEST(ltx25_pipeline, the_result_fields_a_card_reads_are_the_ones_the_run_meas
   ZT_CHECK(t.cold_load_ms + t.text_encode_ms <= t.total_ms + 1.0);
   ZT_CHECK(t.prestage_ms() > 0.0);
 }
+
+// ---- Z-488 leg 1: the text encode asks the cancel between its eight component calls.
+//
+// The phase builds and runs eight components in a row - the video projection and the audio projection, each created and then run, then the
+// video connector and the audio connector, each created and then run - and at d019eaf6 it held ONE ask, the pipeline's own after the phase.
+// Cursor's full cold-load gauge read 2,111.9 ms between two asks in it, so a cancel that arrived while the text was being encoded waited out
+// the rest of the phase. Seven asks now separate the eight calls. This case counts the asks the phase makes at their own site and then
+// answers one at the fourth, which is the second form of the same defect: a phase with one ask cannot be answered early at all.
+//
+// What it cannot see: a timing (it counts asks, not milliseconds) and the length of one call - a projection create that costs a second is the
+// gap's own length, and only the gauge on a card reads that. Nor does it see whether the CORE asks again after a cancel has been answered:
+// the first leg is never told yes.
+ZT_TEST(ltx25_pipeline, the_text_encode_asks_the_cancel_between_its_eight_component_calls) {
+  RunFixture fixture;
+  host::Context ctx = mock_context();
+  Result<SafetensorsFile> projection = SafetensorsFile::open(fixture.projection_file);
+  ZT_REQUIRE_OK(projection);
+  Ltx25PipelineRunner runner(ctx, fixture.dims, fixture.weights(*projection));
+  const StagedText text = staged_tiny_text();
+  const std::vector<float> sigmas_1{1.0F, 0.5F, 0.0F};
+  const std::vector<float> sigmas_2{0.85F, 0.0F};
+  const auto site_now = []() {
+    return host::current_poll_site != nullptr ? std::string_view(host::current_poll_site) : std::string_view();
+  };
+  constexpr std::string_view kTextSite = "between the text encode's steps";
+
+  // Never told yes: every ask the phase makes is counted, and the ones at the phase's own site are counted apart.
+  {
+    PipelineJob job = tiny_job(text, sigmas_1, sigmas_2, "z488_text_encode_counted");
+    std::filesystem::remove_all(job.work_dir);
+    std::vector<std::string> phase_order;
+    std::uint32_t in_phase = 0, at_site = 0;
+    PipelineCallbacks callbacks;
+    callbacks.phase = [&phase_order](const char* name) { phase_order.emplace_back(name); };
+    callbacks.cancelled = [&phase_order, &in_phase, &at_site, &site_now] {
+      if (phase_order.empty() || phase_order.back() != "text_encode") return false;
+      ++in_phase;
+      if (site_now() == kTextSite) ++at_site;
+      return false;
+    };
+    const Result<PipelineResult> done = runner.run(job, callbacks);
+    ZT_REQUIRE_OK(done);
+    if (at_site != 7) std::printf("the text encode asked at its own site %u time(s) of %u ask(s) in the phase\n", at_site, in_phase);
+    // eight component calls, an ask after each of the first seven; the eighth is followed by the phase's own ask, a different site
+    ZT_CHECK_EQ(at_site, 7u);
+  }
+
+  // And a yes inside the phase ends the job there, in that phase, rather than being held to the phase's end.
+  {
+    PipelineJob job = tiny_job(text, sigmas_1, sigmas_2, "z488_text_encode_cancel");
+    std::filesystem::remove_all(job.work_dir);
+    std::vector<std::string> phase_order;
+    std::uint32_t in_phase = 0;
+    PipelineCallbacks callbacks;
+    callbacks.phase = [&phase_order](const char* name) { phase_order.emplace_back(name); };
+    callbacks.cancelled = [&phase_order, &in_phase] {
+      if (phase_order.empty() || phase_order.back() != "text_encode") return false;
+      return ++in_phase >= 4;
+    };
+    const Result<PipelineResult> done = runner.run(job, callbacks);
+    ZT_REQUIRE(!done.ok());
+    ZT_CHECK(done.error().code == Errc::Cancelled);
+    ZT_CHECK(!phase_order.empty() && phase_order.back() == "text_encode");  // ended in the phase, not after the denoise
+  }
+}

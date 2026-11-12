@@ -36,6 +36,7 @@
 #include "zethus/runtime/float_convert.hpp"
 #include "zethus/runtime/strutil.hpp"
 #include "zt_test.hpp"
+#include "../../core/src/ltx25_weight_load.hpp"  // Z-488: the ask a decoder makes inside a layer's read
 
 using namespace zethus;
 using namespace zethus::ltx25;
@@ -4583,5 +4584,78 @@ ZT_TEST(ltx25_joint, a_model_whose_adapters_are_refused_says_which_layer_and_whi
     Adapters adapters;
     adapters.add(block_layer_module(kLayers - 1, Stream::Audio, LinearSlot::FfIn), block_shape(LinearSlot::FfOut, dims.audio.block), 2, 1.0, 4);
     refused(adapters, "ff.net.0.proj");
+  }
+}
+
+// ---- Z-488 leg 2: a block's reload asks the cancel INSIDE its own reads, not only between its parts.
+//
+// The seam: `Ltx25JointBlock::prefetch` -> `Impl::reload(video, audio, cross, cancel)` writes one block's layers into the block's standby
+// buffers. At d019eaf6 it asked at three places only - before the video stream's reload, after it, and after the audio stream's - and the
+// reads between them are the long call: Cursor's full cold-load gauge read 1,521.2 ms in the first block's read. The reads go through
+// ltx25_weights.cpp, which asks `detail::ask_decode()` between slices, and that ask does NOTHING unless a scope is installed on the thread
+// (ScopedDecodeCancel, which the two model creates install and a reload did not).
+//
+// The source here is a spy over a RandomBlock that makes the same ask a real decoder makes. So the count below is the ask the reads make
+// when a scope is in force, and zero when it is not - which is what makes this a test of the reload's seam rather than of its source, and
+// why the in-memory sources alone (whose linear_quantized never enters ltx25_weights.cpp) could not reach it.
+//
+// What it cannot see: that the slices are short enough for the 250 ms law (that needs a gauge on a card), the Q6_K path, and the cost of
+// the scope itself.
+class AskingBlock final : public BlockWeightSource {
+ public:
+  explicit AskingBlock(BlockWeightSource& inner) : inner_(inner) {}
+  Result<LinearWeights> linear(LinearSlot slot) override {
+    if (Status s = detail::ask_decode(); !s.ok()) return std::move(s).take_error();
+    return inner_.linear(slot);
+  }
+  Result<EncodedLinear> linear_encoded(LinearSlot slot, DType storage) override {
+    if (Status s = detail::ask_decode(); !s.ok()) return std::move(s).take_error();
+    return inner_.linear_encoded(slot, storage);
+  }
+  Result<std::vector<float>> vector(VectorSlot slot) override { return inner_.vector(slot); }
+
+ private:
+  BlockWeightSource& inner_;
+};
+
+ZT_TEST(ltx25_joint, a_blocks_reload_asks_the_cancel_inside_its_reads_and_not_only_between_its_parts) {
+  const JointShape shape = small_shape();
+  host::Context ctx = plugin_context();
+  RandomBlock va(shape.video, 61, false), vb(shape.video, 71, false);
+  RandomBlock aa(shape.audio, 62, true), ab(shape.audio, 72, true);
+  RandomCross ca(shape.video, shape.audio, shape.cross, 63), cb(shape.video, shape.audio, shape.cross, 73);
+  AskingBlock reading_vb(vb), reading_ab(ab);
+  constexpr std::string_view kInside = "a block's reload, inside its reads";
+  const auto site_now = []() {
+    return host::current_poll_site != nullptr ? std::string_view(host::current_poll_site) : std::string_view();
+  };
+
+  // Never told yes: the asks at the part boundaries and the asks inside the reads are counted apart, by exact site name.
+  {
+    Result<Ltx25JointBlock> made = Ltx25JointBlock::create(ctx, shape.video, shape.audio, shape.cross, DType::F32, va, aa, ca);
+    ZT_REQUIRE_OK(made);
+    std::uint32_t inside = 0, boundaries = 0;
+    const std::function<bool()> count = [&inside, &boundaries, &site_now]() {
+      const std::string_view site = site_now();
+      if (site == kInside) {
+        ++inside;
+      } else if (site == "a block's reload") {
+        ++boundaries;
+      }
+      return false;
+    };
+    ZT_REQUIRE_OK(made.value().reload(reading_vb, reading_ab, cb, &count));
+    ZT_CHECK_EQ(boundaries, 3u);  // the asks the reload made before this change, and still makes, at its three part boundaries
+    if (inside == 0) std::printf("the reload made %u ask(s) at its parts and none inside its reads\n", boundaries);
+    ZT_CHECK(inside > 0);  // the reads asked: the scope is in force, and every slice is a place a cancel is read
+  }
+
+  // And a yes inside the reads ends the reload as cancelled, although every boundary ask is answered no: the form a job actually meets - a
+  // cancel that arrives while a block is streaming in used to wait for the block's three parts to end.
+  {
+    Result<Ltx25JointBlock> again = Ltx25JointBlock::create(ctx, shape.video, shape.audio, shape.cross, DType::F32, va, aa, ca);
+    ZT_REQUIRE_OK(again);
+    const std::function<bool()> yes_inside = [&site_now]() { return site_now() == kInside; };
+    ZT_CHECK_ERR(again.value().reload(reading_vb, reading_ab, cb, &yes_inside), Errc::Cancelled);
   }
 }

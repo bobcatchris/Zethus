@@ -17,6 +17,7 @@ CPU only, no GPU, no lease: the runtime is a fake object. Run with `backend\\.ve
 
 from __future__ import annotations
 
+import os
 import sys
 import types
 from pathlib import Path
@@ -156,13 +157,29 @@ def run_mutants() -> int:
     argparse.ArgumentParser()                           # keeps linters from reading stdlib imports as unused
     red: list[str] = []
     for name, (_, _, expect) in MUTANTS.items():
-        proc = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--mutant", name],
-                              capture_output=True, text=True, timeout=180)
-        fails = [ln for ln in proc.stdout.splitlines() if ln.startswith("[FAIL]")]
+        # The child imports torch through engine_bridge, and its C extensions initializing a device driver under concurrent CI load
+        # are one way it dies before it has read anything; this probe's runtime is a fake, so the child is told there is no device to
+        # find and the driver is never loaded. That alone does not stop the death (Z-488, measured 2026-11-12: 4 of 12 `--mutant
+        # flush-without-the-read` children and 6 of 14 bare runs still exited on an access violation, 0 FAIL lines, so a mutant used to
+        # read as "survived" when its process had crashed). The one stack captured is in unittest.mock building a child mock during a
+        # garbage collection, called from worker.py's teardown: a death in the probe, not the check's answer. So a native crash is
+        # never read as a verdict - it is re-run, and a mutant counts as killed only when a child exits 1 with the FAIL line its own
+        # edit should produce. A mutant whose child crashes on every attempt is reported as a crash, never as killed.
+        child_env = dict(os.environ, CUDA_VISIBLE_DEVICES="", HIP_VISIBLE_DEVICES="", ROCR_VISIBLE_DEVICES="")
+        attempts: list[int] = []
+        for _ in range(6):                              # a crash costs a re-run; six in a row is reported as a crash, not a survival
+            proc = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--mutant", name],
+                                  capture_output=True, text=True, timeout=180, env=child_env)
+            fails = [ln for ln in proc.stdout.splitlines() if ln.startswith("[FAIL]")]
+            attempts.append(proc.returncode)
+            if proc.returncode in (0, 1):               # a verdict: 1 the checks ran and something failed, 0 that nothing did
+                break
         hit = any(ln.startswith(f"[FAIL] {expect}") for ln in fails)
         ok = proc.returncode == 1 and hit
+        reruns = f", {len(attempts)} attempts ({len(attempts) - 1} crash re-run(s))" if len(attempts) > 1 else ""
+        crashed = "" if proc.returncode in (0, 1) else f"; the child crashed on every attempt (exits {attempts})"
         print(f"[{'PASS' if ok else 'FAIL'}] MUTANT [{name}] turns {expect} red - exit {proc.returncode}, "
-              f"{len(fails)} FAIL line(s)" + ("" if hit else f"; {expect} did not fail"))
+              f"{len(fails)} FAIL line(s)" + ("" if hit else f"; {expect} did not fail") + reruns + crashed)
         if not ok:
             red.append(name)
     print("")

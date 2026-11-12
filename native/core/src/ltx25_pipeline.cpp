@@ -969,32 +969,42 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
   const Clock::time_point text_begun = Clock::now();
   std::vector<float> video_context, audio_context;
   {
+    // Z-488 leg 1: the phase's eight component calls are separated by an ask each, so a cancel that arrives while the text is being
+    // encoded is read at the next gap instead of at the phase's end (the phase had ONE ask, the pipeline's own after it, and Cursor's
+    // full cold-load gauge read 2,111.9 ms between two asks in it). A yes ends the job here, in this phase, as the job's own cancel.
     // Each stream's projection layer goes to the card from the mapped file as it is stored (bfloat16 in a bfloat16 file): no 3 GB float32 copy
     // of the video layer, and none of the audio's 1.5 GB, are formed and encoded again.
     Result<Ltx25TextProjection> video_projection = Ltx25TextProjection::create(
         context_, dims_.video_projection, job.activation, *weights_.text_projection_file, Stream::Video);
     if (!video_projection) return std::move(video_projection).take_error();
+    if (is_cancelled("between the text encode's steps")) return cancel_error();
     Result<Ltx25TextProjection> audio_projection = Ltx25TextProjection::create(
         context_, dims_.audio_projection, job.activation, *weights_.text_projection_file, Stream::Audio);
     if (!audio_projection) return std::move(audio_projection).take_error();
+    if (is_cancelled("between the text encode's steps")) return cancel_error();
     Result<ProjectionResult> video_features =
         video_projection->run(job.text->tokens, job.text->hidden, job.text->mask);
     if (!video_features) return std::move(video_features).take_error();
+    if (is_cancelled("between the text encode's steps")) return cancel_error();
     Result<ProjectionResult> audio_features =
         audio_projection->run(job.text->tokens, job.text->hidden, job.text->mask);
     if (!audio_features) return std::move(audio_features).take_error();
+    if (is_cancelled("between the text encode's steps")) return cancel_error();
     Result<Ltx25Connector> video_connector =
         Ltx25Connector::create(context_, dims_.video_connector, job.activation, *weights_.video_connector);
     if (!video_connector) return std::move(video_connector).take_error();
+    if (is_cancelled("between the text encode's steps")) return cancel_error();
     Result<Ltx25Connector> audio_connector =
         Ltx25Connector::create(context_, dims_.audio_connector, job.activation, *weights_.audio_connector);
     if (!audio_connector) return std::move(audio_connector).take_error();
+    if (is_cancelled("between the text encode's steps")) return cancel_error();
     ConnectorInputs video_in;
     video_in.tokens = job.text->tokens;
     video_in.features = video_features->features;
     video_in.mask = job.text->mask;
     Result<ConnectorResult> video_out = video_connector->run(video_in);
     if (!video_out) return std::move(video_out).take_error();
+    if (is_cancelled("between the text encode's steps")) return cancel_error();
     ConnectorInputs audio_in;
     audio_in.tokens = job.text->tokens;
     audio_in.features = audio_features->features;

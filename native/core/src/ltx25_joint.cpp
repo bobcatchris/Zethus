@@ -11,6 +11,7 @@
 #include "ltx25_block_impl.hpp"
 #include "ltx25_device.hpp"
 #include "ltx25_stage_ops.hpp"
+#include "ltx25_weight_load.hpp"
 #include "zethus/core/poll_site.hpp"
 #include "zethus/runtime/strutil.hpp"
 
@@ -496,6 +497,12 @@ Status Ltx25JointBlock::Impl::reload(BlockWeightSource& video_weights, BlockWeig
   if (Status s = stop(); !s.ok()) return s;
   // from here the block's own layers are being replaced: a refusal or a cancel anywhere below leaves it unsettled until a reload completes
   weights_unsettled = true;
+  // Z-488 leg 2: the reads of the block's own layers ask the cancel between slices (ltx25_weight_load.hpp), under a site of their
+  // own so that the three asks at the part boundaries and the asks inside the reads can be told apart. Until this scope a reload's
+  // layer reads were one call each with no ask inside (ScopedDecodeCancel was built by the two creates and nowhere else), and the
+  // first block of a streamed run is the 1,521.2 ms gap in Cursor's full cold-load gauge. A cancel inside a read leaves the block
+  // unsettled, exactly as one at a part boundary does.
+  const detail::ScopedDecodeCancel decode_scope(cancel, "a block's reload, inside its reads");
   if (Status s = video.reload(video_weights); !s.ok()) return joint_error("video stream", std::move(s).take_error());
   if (Status s = stop(); !s.ok()) return s;
   if (Status s = audio.reload(audio_weights); !s.ok()) return joint_error("audio stream", std::move(s).take_error());
