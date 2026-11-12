@@ -138,6 +138,7 @@ Result<const HipRuntime*> load_hip_runtime() {
   ZETHUS_RESOLVE(*table, event_destroy, "hipEventDestroy");
   ZETHUS_RESOLVE(*table, event_record, "hipEventRecord");
   ZETHUS_RESOLVE(*table, event_synchronize, "hipEventSynchronize");
+  ZETHUS_RESOLVE(*table, event_elapsed_time, "hipEventElapsedTime");
   ZETHUS_RESOLVE(*table, stream_wait_event, "hipStreamWaitEvent");
   ZETHUS_RESOLVE(*table, mem_get_info, "hipMemGetInfo");
   ZETHUS_RESOLVE(*table, runtime_get_version, "hipRuntimeGetVersion");

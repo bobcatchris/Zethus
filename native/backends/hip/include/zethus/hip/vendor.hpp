@@ -53,6 +53,8 @@ struct HipRuntime {
   hipError_t (*event_destroy)(hipEvent_t) = nullptr;
   hipError_t (*event_record)(hipEvent_t, hipStream_t) = nullptr;
   hipError_t (*event_synchronize)(hipEvent_t) = nullptr;
+  // Z-277 / plan A.3 H-1: the device half of the exchange, read off two timing events on the copy stream.
+  hipError_t (*event_elapsed_time)(float*, hipEvent_t, hipEvent_t) = nullptr;
   hipError_t (*stream_wait_event)(hipStream_t, hipEvent_t, unsigned int) = nullptr;
   hipError_t (*mem_get_info)(std::size_t*, std::size_t*) = nullptr;
   hipError_t (*runtime_get_version)(int*) = nullptr;

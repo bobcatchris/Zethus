@@ -389,6 +389,15 @@ Status HipContext::ensure_copy_path() {
       return fail(e, "hipEventCreateWithFlags");
     }
   }
+  // Z-277: each staging slot times its own device span. Timing on (flags 0): these are read, not used for ordering.
+  for (StagingSlot& slot : staging_) {
+    for (hipEvent_t* event : {&slot.dma_began, &slot.dma_ended}) {
+      if (const hipError_t e = hip_.event_create_with_flags(event, 0); e != hipSuccess) {
+        *event = nullptr;
+        return fail(e, "hipEventCreateWithFlags");
+      }
+    }
+  }
   open_slot_ = 0;
   open_fill_ = 0;
   staging_open_ = false;
@@ -400,6 +409,10 @@ Status HipContext::open_next_staging_slot() {
   if (staging_open_) {
     // Closing the slot being filled: the event goes behind every copy queued on the copy stream so far, which includes each copy that reads it.
     StagingSlot& closing = staging_[open_slot_];
+    // Z-277: the slot's pair ends behind its last copy and before `done`, so waiting on `done` covers it too.
+    if (closing.dma_ended != nullptr && closing.dma_open) {
+      if (const hipError_t e = hip_.event_record(closing.dma_ended, copy_stream_); e != hipSuccess) return hip_failure(hip_, e, "hipEventRecord");
+    }
     if (const hipError_t e = hip_.event_record(closing.done, copy_stream_); e != hipSuccess) return hip_failure(hip_, e, "hipEventRecord");
     closing.in_flight = true;
     open_slot_ = (open_slot_ + 1) % kStagingSlots;
@@ -409,9 +422,15 @@ Status HipContext::open_next_staging_slot() {
   if (slot.in_flight) {
     if (const hipError_t e = hip_.event_synchronize(slot.done); e != hipSuccess) return hip_failure(hip_, e, "hipEventSynchronize");
     slot.in_flight = false;
+    read_slot_dma(slot);  // both of this slot's events are behind the `done` just waited for
   }
   open_fill_ = 0;
   staging_open_ = true;
+  // Z-277: the pair opens before this slot's first copy is queued, so the span is the slot's own work.
+  if (slot.dma_began != nullptr && slot.dma_ended != nullptr) {
+    if (const hipError_t e = hip_.event_record(slot.dma_began, copy_stream_); e != hipSuccess) return hip_failure(hip_, e, "hipEventRecord");
+    slot.dma_open = true;
+  }
   return {};
 }
 
@@ -489,8 +508,12 @@ Status HipContext::drain_copy_stream() {
   if (const hipError_t e = hip_.stream_synchronize(copy_stream_); e != hipSuccess) {
     return hip_failure(hip_, e, "hipStreamSynchronize");
   }
-  // Nothing is in flight: no slot is being read, and the one being filled starts over.
-  for (StagingSlot& slot : staging_) slot.in_flight = false;
+  // Nothing is in flight: no slot is being read, and the one being filled starts over. The sync above also completed
+  // every slot's pair, so they are read here before the ring is reused.
+  for (StagingSlot& slot : staging_) {
+    read_slot_dma(slot);
+    slot.in_flight = false;
+  }
   open_fill_ = 0;
   return {};
 }
@@ -498,15 +521,44 @@ Status HipContext::drain_copy_stream() {
 // Z-277 / plan A.3 H-1: one line, on stderr, when the context goes away, carrying the host side of the asynchronous
 // uploads it made - the `q_stage` the Z-188 frame could not name. Gated by ZETHUS_HIP_COPY_STATS=1 so a session asks for
 // it and every other run stays silent; additive, no ABI change, and it reports only what copy_stats() holds.
+// Z-277: one measured span per staging slot. The caller may only reach this after that slot's `done` event has synced, and the
+// pair was recorded before `done`, so both ends are complete: the reading is elapsed device time, not a queue estimate. A span the
+// runtime refuses is counted in dma_dropped rather than added as zero, which is what makes under-sampling visible on the line.
+void HipContext::read_slot_dma(StagingSlot& slot) noexcept {
+  if (!slot.dma_open) return;
+  slot.dma_open = false;
+  if (slot.dma_began == nullptr || slot.dma_ended == nullptr) return;
+  float elapsed_ms = 0.0f;
+  if (hip_.event_elapsed_time(&elapsed_ms, slot.dma_began, slot.dma_ended) == hipSuccess && elapsed_ms >= 0.0f) {
+    copy_stats_.dma_ns += static_cast<std::uint64_t>(static_cast<double>(elapsed_ms) * 1.0e6);
+    ++copy_stats_.dma_slots;
+  } else {
+    ++copy_stats_.dma_dropped;
+  }
+}
+
 void HipContext::report_copy_stats() const noexcept {
   const CopyStats& s = copy_stats_;
   if (s.calls == 0) return;
-  std::fprintf(stderr,
-               "[hip] copy_stats calls=%llu bytes=%llu memcpy_ns=%llu mark_wait_ns=%llu slot_opens=%llu slots_in_flight_peak=%u\n",
-               static_cast<unsigned long long>(s.calls), static_cast<unsigned long long>(s.bytes),
-               static_cast<unsigned long long>(s.memcpy_ns), static_cast<unsigned long long>(s.mark_wait_ns),
-               static_cast<unsigned long long>(s.slot_opens), s.slots_in_flight_peak);
+  // Z-277: stderr as before, and the same line appended to a file when the gate names one. A detached core has no
+  // captured stderr, so a session that means to read these counters sets ZETHUS_HIP_COPY_STATS to a path instead of 1.
+  char line[640];
+  std::snprintf(line, sizeof(line),
+                "[hip] copy_stats calls=%llu bytes=%llu memcpy_ns=%llu dma_ns=%llu dma_slots=%llu dma_dropped=%llu mark_wait_ns=%llu slot_opens=%llu slots_in_flight_peak=%u\n",
+                static_cast<unsigned long long>(s.calls), static_cast<unsigned long long>(s.bytes),
+                static_cast<unsigned long long>(s.memcpy_ns), static_cast<unsigned long long>(s.dma_ns),
+                static_cast<unsigned long long>(s.dma_slots), static_cast<unsigned long long>(s.dma_dropped),
+                static_cast<unsigned long long>(s.mark_wait_ns),
+                static_cast<unsigned long long>(s.slot_opens), s.slots_in_flight_peak);
+  std::fputs(line, stderr);
   std::fflush(stderr);
+  if (const char* gate = std::getenv("ZETHUS_HIP_COPY_STATS"); gate != nullptr && *gate != '\0' &&
+      std::strcmp(gate, "0") != 0 && std::strcmp(gate, "1") != 0) {
+    if (std::FILE* file = std::fopen(gate, "a"); file != nullptr) {
+      std::fputs(line, file);
+      std::fclose(file);
+    }
+  }
 }
 
 void HipContext::destroy_copy_path() noexcept {
@@ -516,6 +568,9 @@ void HipContext::destroy_copy_path() noexcept {
     *event = nullptr;
   }
   for (StagingSlot& slot : staging_) {
+    read_slot_dma(slot);  // the stream was synchronized above: any open pair is complete
+    if (slot.dma_began != nullptr) (void)hip_.event_destroy(slot.dma_began);
+    if (slot.dma_ended != nullptr) (void)hip_.event_destroy(slot.dma_ended);
     if (slot.done != nullptr) (void)hip_.event_destroy(slot.done);
     if (slot.host != nullptr) (void)hip_.host_free(slot.host);
     slot = StagingSlot{};

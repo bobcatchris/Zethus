@@ -126,6 +126,11 @@ class HipContext final : public backend::DeviceContext {
     void* host{nullptr};
     hipEvent_t done{nullptr};  // recorded on the copy stream when the slot was closed: behind every copy that reads `host`
     bool in_flight{false};     // closed, and its last use may still be read by the DMA engine
+    // Z-277: this slot's own device pair. Began is recorded when the slot opens, ended when it closes and before
+    // `done`, so the two are complete by the time `done` syncs - which is the only place the pair is read.
+    hipEvent_t dma_began{nullptr};
+    hipEvent_t dma_ended{nullptr};
+    bool dma_open{false};      // the pair is recorded and waiting for the read that follows `done`
   };
   struct MarkEvent {
     std::uint64_t token{0};
@@ -158,6 +163,9 @@ class HipContext final : public backend::DeviceContext {
     std::uint64_t bytes{0};            // bytes they moved
     std::uint64_t memcpy_ns{0};        // the host memcpy into the staging slots
     std::uint64_t mark_wait_ns{0};      // the stream_wait_event queued behind the caller's mark
+    std::uint64_t dma_ns{0};            // Z-277: the device DMA the copies took, from GPU events on the copy stream
+    std::uint64_t dma_slots{0};         // Z-277: slot pairs read (each a complete begin..end span)
+    std::uint64_t dma_dropped{0};       // Z-277: pairs the runtime would not time: an unmeasured span, never a zero
     std::uint64_t slot_opens{0};       // staging slots opened (a copy opens one when the open one is full)
     std::uint32_t slots_in_flight_peak{0};  // the most slots the DMA engine held at once
   };
@@ -171,6 +179,9 @@ class HipContext final : public backend::DeviceContext {
   hipEvent_t fence_event_{nullptr};      // recorded on the copy stream by fence_uploads, waited for by the compute stream
   hipEvent_t tail_event_{nullptr};       // an event for a mark the context has forgotten: everything queued so far
   MarkEvent mark_events_[kMarkMemory];   // indexed by token % kMarkMemory
+  // Z-277 / plan A.3 H-1: the device half of the copies, timed per staging slot with two GPU events and read only once that
+  // slot's `done` event has synced (memcpy_ns is the host half). See read_slot_dma in hip_context.cpp.
+  void read_slot_dma(StagingSlot& slot) noexcept;
   RocblasHandle rocblas_{};
   HipblasHandle hipblas_{};
   std::string architecture_;  // of this device, read the first time device code is needed
