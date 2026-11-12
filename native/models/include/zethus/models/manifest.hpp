@@ -110,6 +110,14 @@ ManifestFamilyFields h3_fl2va_family_fields();
 // manifest records the family and the file is what states its own training contract.
 ManifestFamilyFields h3_fasth3_omni_family_fields();
 
+// The section 7.3 fields of Wan 2.2 Image2Video 14B: one stage on the engine's shifted flow schedule (shift 5
+// over the family's 16 default steps, the UniPC solver), the rate, snap and frame grid of its family table, and
+// no audio stream (the family denoises video only, so audio_shift and audio_sample_rate are not declared). The
+// two experts and the text encoder are quanto int8 weight-only checkpoints. golden_workloads is empty: the
+// family has no goldens of its own yet, so it cannot be qualified past build_verified, and the manifest says so
+// instead of naming goldens that do not exist. seed_wan22 writes them.
+ManifestFamilyFields wan22_family_fields();
+
 struct Manifest {
   std::string schema = kManifestSchema;
   std::string family;
@@ -182,6 +190,11 @@ Result<Manifest> seed_h3_fl2va(const std::filesystem::path& root, bool with_file
 // with the pruned PDD transformer.
 Result<Manifest> seed_h3_fasth3_omni(const std::filesystem::path& root, bool with_file_digest,
                                      const ProgressFn& progress = {});
+
+// Measures the three Wan 2.2 Image2Video 14B files under root (see wan22.hpp): the two experts and the text
+// encoder. The VAE is loaded separately and is not part of this set.
+Result<Manifest> seed_wan22(const std::filesystem::path& root, bool with_file_digest,
+                            const ProgressFn& progress = {});
 
 enum class Verdict { Match, Mismatch, Missing, Failed };
 

@@ -1,0 +1,102 @@
+{
+  "schema": "zethus.native.manifest/1",
+  "family": "wan22",
+  "note": "Measured from the files present when the manifest was generated. It records structure (names, types, shapes, sizes), the key binding the loader applies, and the embedded config; it is not a licence or a provenance statement.",
+  "scheduler": "shifted_flow_16_steps_unipc",
+  "sigmas": {
+    "stage_1": [
+      1,
+      0.9868421052631579,
+      0.9722222222222222,
+      0.9558823529411765,
+      0.9375,
+      0.9166666666666666,
+      0.8928571428571429,
+      0.8653846153846154,
+      0.8333333333333334,
+      0.7954545454545454,
+      0.75,
+      0.6944444444444444,
+      0.625,
+      0.5357142857142857,
+      0.4166666666666667,
+      0.25,
+      0
+    ]
+  },
+  "shift": 5,
+  "fps": 16,
+  "size_snap": 16,
+  "frame_formula": [
+    4,
+    1
+  ],
+  "frame_min": 5,
+  "audio_sample_rate": 0,
+  "quant": {
+    "high": "quanto_int8",
+    "low": "quanto_int8",
+    "text_encoder": "quanto_int8"
+  },
+  "min_abi": "1.16",
+  "backend_capabilities": [
+    "gemm",
+    "gemm.int8",
+    "op.row_norm",
+    "op.bias_add",
+    "op.softmax_rows",
+    "op.heads_split",
+    "op.heads_merge",
+    "op.add",
+    "op.conv",
+    "op.flash_attn"
+  ],
+  "golden_workloads": [],
+  "attention_modes": [
+    "sdpa"
+  ],
+  "cache_modes": [
+    "none"
+  ],
+  "components": [
+    {
+      "id": "high",
+      "path": "wan2.2_image2video_14B_high_quanto_mbf16_int8.safetensors",
+      "rule": "IDENTITY",
+      "file_size": 14904660417,
+      "tensor_count": 2295,
+      "tensor_table_sha256": "67e0acaa05e04a0bf7162c1d5cbcedfa91605010132dfc85030d840dcabdec57",
+      "binding_count": 2295,
+      "binding_table_sha256": "b5893311a2d6ae92365cafa444374f63f079862c1b6f6ddcda8db3d6ed1d905b",
+      "skipped": 0,
+      "passthrough": false,
+      "config_sha256": ""
+    },
+    {
+      "id": "low",
+      "path": "wan2.2_image2video_14B_low_quanto_mbf16_int8.safetensors",
+      "rule": "IDENTITY",
+      "file_size": 14904660417,
+      "tensor_count": 2295,
+      "tensor_table_sha256": "67e0acaa05e04a0bf7162c1d5cbcedfa91605010132dfc85030d840dcabdec57",
+      "binding_count": 2295,
+      "binding_table_sha256": "b5893311a2d6ae92365cafa444374f63f079862c1b6f6ddcda8db3d6ed1d905b",
+      "skipped": 0,
+      "passthrough": false,
+      "config_sha256": ""
+    },
+    {
+      "id": "text_encoder",
+      "path": "umt5-xxl/models_t5_umt5-xxl-enc-quanto_int8.safetensors",
+      "rule": "IDENTITY",
+      "file_size": 6733337738,
+      "tensor_count": 818,
+      "tensor_table_sha256": "9455bb451af9e61255aac67905f77a99aac2abb828a0d5fd0e9eed56ef924793",
+      "binding_count": 818,
+      "binding_table_sha256": "49f4000f4253d02c4538800744d6bf32862d41567e349322ded444bba752c513",
+      "skipped": 0,
+      "passthrough": false,
+      "config_sha256": ""
+    }
+  ]
+}

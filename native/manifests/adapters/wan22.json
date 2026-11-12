@@ -1,0 +1,8 @@
+{
+  "schema": "zethus.native.adapters/1",
+  "family": "wan22",
+  "lora_compatible": true,
+  "strength_range": [-1.0, 2.0],
+  "max_stack": 3,
+  "note": "Wan 2.2 Image2Video 14B takes LoRA adapters (the gateway attaches them through _load_wan22): any rank up to the descriptor limit, because an adapter's rank is the file's to state and not a list the core can hold it to; the strength range and the stack depth are the gateway's own (engine_bridge LORA_STRENGTH_RANGE, MAX_LORAS). A declaration of what the family can take; this core's native route does not apply adapters yet and refuses them by name."
+}

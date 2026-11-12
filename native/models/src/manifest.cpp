@@ -16,6 +16,7 @@
 #include "zethus/models/binding.hpp"
 #include "zethus/models/h3.hpp"
 #include "zethus/models/ltx25.hpp"
+#include "zethus/models/wan22.hpp"
 #include "zethus/runtime/paths.hpp"
 #include "zethus/runtime/sha256.hpp"
 #include "zethus/runtime/strutil.hpp"
@@ -786,6 +787,37 @@ ManifestFamilyFields h3_fasth3_omni_family_fields() {
   return f;
 }
 
+// Wan 2.2's section 7.3 declarations, from the engine's family table (backend/app/engine/engine_bridge.py
+// FAMILY_SPECS["wan22"]: 16 fps, snap 16, frames 4 k + 1, 16 steps, shift 5, the UniPC solver, two guide phases
+// with the expert switch at timestep 900) and the files' own quantization (quanto int8, weight-only). The schedule
+// is the shifted flow grid at the family's default step count; the shift is a parameter, not a fixed table, because
+// a job chooses its own step count. The frame minimum is the grid's first step above the offset (4 * 1 + 1 = 5).
+//
+// There is no audio stream: the family denoises video only, so audio_shift and audio_sample_rate stay 0 (not
+// declared). golden_workloads is empty for the reason the other new families' is: none exists yet, and the manifest
+// does not name goldens that do not. backend_capabilities names the operators the native transformer will run on
+// (the dense building blocks the LTX and H3 transformers share, int8 gemm for the quanto weights, and the fused
+// dense attention its self- and cross-attention use); the operators only Wan uses besides (its 3D rotary embedding)
+// are named by their conformance cases when the forward pass adds them. The attention mode is the dense composition.
+ManifestFamilyFields wan22_family_fields() {
+  ManifestFamilyFields f;
+  f.scheduler = "shifted_flow_16_steps_unipc";
+  f.stage_1_sigmas = shifted_flow_sigmas(16, 5.0);
+  f.shift = 5.0;
+  f.fps = 16.0;
+  f.size_snap = 16;
+  f.frame_formula = {4, 1};
+  f.frame_min = 5;
+  f.quant = {{"high", "quanto_int8"}, {"low", "quanto_int8"}, {"text_encoder", "quanto_int8"}};
+  f.min_abi = "1.16";
+  f.backend_capabilities = {"gemm",           "gemm.int8",      "op.row_norm",    "op.bias_add",
+                            "op.softmax_rows", "op.heads_split", "op.heads_merge", "op.add",
+                            "op.conv",         "op.flash_attn"};
+  f.attention_modes = {"sdpa"};
+  f.cache_modes = {"none"};
+  return f;
+}
+
 // ----------------------------------------------------------------------------------------- the families
 
 namespace {
@@ -875,15 +907,34 @@ std::vector<FamilyComponent> h3_fasth3_component_list() {
   return out;
 }
 
-constexpr std::array<std::string_view, 4> kKnownFamilies = {"ltx25_distilled", "h3_fl2va", "h3_fasth3_omni", "ltx25_uncensored"};
+FileList wan22_file_list() {
+  FileList out;
+  for (const wan22::FileSpec& f : wan22::files()) out.emplace_back(f.id, f.path);
+  return out;
+}
+
+const KeyRule* wan22_rule(std::string_view id) {
+  const wan22::ComponentSpec* c = wan22::find_component(id);
+  return c != nullptr ? &wan22::rule_for(c->component) : nullptr;
+}
+
+std::vector<FamilyComponent> wan22_component_list() {
+  std::vector<FamilyComponent> out;
+  for (const wan22::ComponentSpec& c : wan22::components()) out.push_back({c.id, c.rule, c.shipped});
+  return out;
+}
+
+constexpr std::array<std::string_view, 5> kKnownFamilies = {"ltx25_distilled", "h3_fl2va", "h3_fasth3_omni", "ltx25_uncensored",
+                                                            "wan22"};
 
 const FamilyKit* kit_for(std::string_view family) {
-  static const std::array<FamilyKit, 4> kits{{
+  static const std::array<FamilyKit, 5> kits{{
       {kKnownFamilies[0], &ltx25_distilled_family_fields, &ltx25_file_list, &ltx25_rule, &ltx25_component_list},
       {kKnownFamilies[1], &h3_fl2va_family_fields, &h3_file_list, &h3_rule, &h3_component_list},
       {kKnownFamilies[2], &h3_fasth3_omni_family_fields, &h3_fasth3_file_list, &h3_fasth3_rule, &h3_fasth3_component_list},
       {kKnownFamilies[3], &ltx25_uncensored_family_fields, &ltx25_uncensored_file_list, &ltx25_uncensored_rule,
        &ltx25_uncensored_component_list},
+      {kKnownFamilies[4], &wan22_family_fields, &wan22_file_list, &wan22_rule, &wan22_component_list},
   }};
   const std::string_view key = canonical_family(family);
   for (const FamilyKit& kit : kits) {
@@ -956,6 +1007,10 @@ Result<Manifest> seed_h3_fl2va(const fs::path& root, bool with_file_digest, cons
 
 Result<Manifest> seed_h3_fasth3_omni(const fs::path& root, bool with_file_digest, const ProgressFn& progress) {
   return seed_manifest("h3_fasth3_omni", root, with_file_digest, progress);
+}
+
+Result<Manifest> seed_wan22(const fs::path& root, bool with_file_digest, const ProgressFn& progress) {
+  return seed_manifest("wan22", root, with_file_digest, progress);
 }
 
 std::vector<ComponentVerdict> verify_manifest(const Manifest& manifest, const fs::path& root, bool with_file_digest,

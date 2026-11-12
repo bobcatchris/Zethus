@@ -60,6 +60,13 @@ zethus_add_test(dit2d_test
     SOURCES models/dit2d_test.cpp
     LIBS zethus_models)
 
+# The Wan 2.2 Image2Video 14B family (Z-832): its component and file tables against the engine's, the identity
+# key rules every component is bound with, its section 7.3 declarations, the family registry the manifest tools
+# use, and a manifest seeded from and verified against a synthetic three-file set. Host code only.
+zethus_add_test(wan22_test
+    SOURCES models/wan22_test.cpp
+    LIBS zethus_models)
+
 # What a core claims for a family (models/qualification.hpp): the file format and its refusals, the binding to
 # the backend the evidence was earned on, the directory loader, and the repository's own claims checked against
 # the manifests they name and the receipts they cite.
