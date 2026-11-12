@@ -299,27 +299,37 @@ export function HardwareHUD({ className }: { className?: string }) {
                   {status.label}
                 </span>
               )}
-              <ReadoutRow
-                icon={Cpu}
-                label="CU Occupancy"
-                value={`${Math.round(telemetry.cu_occupancy_pct)}%`}
-                barPct={telemetry.cu_occupancy_pct}
-                barClass="bg-telemetry-cyan"
-              />
-              <ReadoutRow
-                icon={Thermometer}
-                label="GPU Temp"
-                value={`${telemetry.gpu_temp_c.toFixed(0)}°C`}
-                barPct={(telemetry.gpu_temp_c / 110) * 100}
-                barClass={cn(
-                  telemetry.gpu_temp_c > 90
-                    ? "bg-telemetry-crimson"
-                    : telemetry.gpu_temp_c > 75
-                      ? "bg-telemetry-amber"
-                      : "bg-telemetry-emerald"
-                )}
-                valueClass={tempClass(telemetry.gpu_temp_c)}
-              />
+              {/* Z-479: nothing in backend/app, backend/engine/worker or native/core writes these two
+                  fields (probe_studio_wire.py Finding F; only the dev simulator fills them), so an
+                  unconditional readout printed 0 % and 0 C on every real job - a hole dressed as a
+                  measurement. A field is drawn only when it carries a real reading, and the bar, the
+                  value and its colour all live inside the guard so no zero can reach the screen.
+                  probe_z479_hud_readouts.py gates this. */}
+              {telemetry.cu_occupancy_pct != null && telemetry.cu_occupancy_pct > 0 && (
+                <ReadoutRow
+                  icon={Cpu}
+                  label="CU Occupancy"
+                  value={`${Math.round(telemetry.cu_occupancy_pct)}%`}
+                  barPct={telemetry.cu_occupancy_pct}
+                  barClass="bg-telemetry-cyan"
+                />
+              )}
+              {telemetry.gpu_temp_c != null && telemetry.gpu_temp_c > 0 && (
+                <ReadoutRow
+                  icon={Thermometer}
+                  label="GPU Temp"
+                  value={`${telemetry.gpu_temp_c.toFixed(0)}°C`}
+                  barPct={(telemetry.gpu_temp_c / 110) * 100}
+                  barClass={cn(
+                    telemetry.gpu_temp_c > 90
+                      ? "bg-telemetry-crimson"
+                      : telemetry.gpu_temp_c > 75
+                        ? "bg-telemetry-amber"
+                        : "bg-telemetry-emerald"
+                  )}
+                  valueClass={tempClass(telemetry.gpu_temp_c)}
+                />
+              )}
             </div>
           </div>
 

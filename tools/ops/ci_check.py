@@ -1163,6 +1163,11 @@ def check_cheap_cpu_probes():
         # starvation on invented CPU scores with a source mutant. No card, no
         # gateway, no hybrid or legacy re-run.
         "probe_z437_h3_eros_first_last.py",
+        # Z-479 (Agent 2 11-11): the HUD's two unwritten readouts stay hidden. Reads the guard out of
+        # HardwareHUD.tsx, evaluates it against 0 / absent / a real reading, and requires the label, the value
+        # and the colour inside it, so a shipped zero cannot come back as a measurement. Four source mutants.
+        "probe_z479_hud_readouts.py",
+        "probe_z479_hud_readouts.py --mutants",
     )
     failed = False
     for probe in probes:
