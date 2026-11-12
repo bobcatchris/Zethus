@@ -62,6 +62,7 @@ CLAIMED_ROUTES = {
     "ltx25_uncensored": "q6_k_gguf transformer, dense attention (Z-251)",
     "h3_fl2va": "int8_convrot transformer, dense flash attention (Z-252)",
     "h3_fasth3_omni": "int8_convrot transformer, VSA attention (Z-253)",
+    "h3_fasth3_omni_w4a8": "w4a8 transformer, VSA attention (Z-687)",
 }
 
 # The one diagnostic route, exempt by id. Never consulted for production (Z-072).
@@ -86,9 +87,9 @@ UNCLAIMED_ROUTES: list[tuple[str, str, str]] = [
         "claims FL2VA as dense flash (Z-252) and this cell's receipts do not exist",
     ),
     (
-        "any transformer quant other than int8_convrot and q6_k_gguf",
+        "any transformer quant other than int8_convrot, q6_k_gguf and w4a8",
         "not claimed",
-        "no receipts: bf16, fp8, nvfp4_hq, q8_0, q4_k_m and int8_quanto have not been run on a claimed cell",
+        "no receipts: bf16, fp8, nvfp4_hq, q8_0, q4_k_m and int8_quanto have not been run on a claimed cell (w4a8 is claimed by Z-687 on the W4A8-1 workload: 832x480, 22 frames, 8 steps)",
     ),
     (
         "any family with no entry in native_routes.json",
@@ -111,8 +112,9 @@ UNCLAIMED_ROUTES: list[tuple[str, str, str]] = [
 # and raise the entry and the file together; the probe's other rules then hold the promotion like any other. Withdrawal = delete the row, the entry
 # and the file.
 REGISTERED_BELOW_FLOOR: dict[tuple[str, str], str] = {
-    ("windows+gfx1100", "h3_fasth3_omni_w4a8"): "the W4A8 sibling of the Windows FastH3 default on the RX 7900 XTX: registered at build_verified, nothing judged, "
-                                                 "nothing run on this card, no clip qualified, the int8 family stays the Windows default (the gfx1201 and sm120 W4A8 claims are other platforms' evidence)",
+    # Empty since Z-687 promoted the one row this table ever held: h3_fasth3_omni_w4a8 on windows+gfx1100 rose to
+    # e2e_verified on three native card receipts, became a CLAIMED_ROUTES row, and the row here was deleted as the
+    # rule above requires. The mechanism and its self-test stay, because the next pre-registration arrives the same way.
 }
 
 # A reason shorter than this is treated as no reason: "n/a" and "-" are how a list stops saying anything.
@@ -360,53 +362,72 @@ def self_test() -> int:
     expect("a route claiming above its evidence file goes red", check(over, quals), "above its own evidence")
 
     # The pre-registrations: the pair of a row stays whole and below the claim, and a promotion cannot hide inside the row.
-    pre_cell, pre_family = next(iter(REGISTERED_BELOW_FLOOR))
+    # Z-687 promoted the only real row this table held, so the rule is proven here on a fixture pair the test inserts and
+    # removes itself: a rule whose last subject was promoted has to keep holding when the next row arrives.
+    pre_cell, pre_family = CLAIMED_CELL, "pre_registration_fixture"
+    fixture_encoder = "Fixture-Encoder/fixture_text_encoder.safetensors"
+    fixture_route = {"family": pre_family, "capability_cell": pre_cell, "mode": "hybrid",
+                     "hybrid_components": ["text_encoder"], "accepts": {"kind": "h3_staged"},
+                     "qualification": "build_verified",
+                     "reason": f"a fixture registered below the minimum; its text encoder is {fixture_encoder}"}
+    fixture_doc = {"schema": "zethus.qualification/1", "family": pre_family, "state": "build_verified",
+                   "backend": "hip", "cell": pre_cell, "receipts": [],
+                   "note": f"a fixture registered below the minimum; its text encoder is {fixture_encoder}"}
+    pre_base = json.loads(json.dumps(base))
+    pre_base["routes"].append(fixture_route)
+    pre_quals = list(quals) + [("fixture_claim.json", fixture_doc)]
+    pre_text = {pre_family: fixture_encoder}
+    REGISTERED_BELOW_FLOOR[(pre_cell, pre_family)] = "self-test fixture: a row and nothing else"
+    try:
+        def is_pre(route: dict) -> bool:
+            return route.get("family") == pre_family and route.get("capability_cell") == pre_cell
 
-    def is_pre(route: dict) -> bool:
-        return route.get("family") == pre_family and route.get("capability_cell") == pre_cell
+        expect("a whole registered pair reads green",
+               [p for p in check(pre_base, pre_quals, pre_text) if pre_family in p] or ["no problem"], "no problem")
 
-    no_pre_route = json.loads(json.dumps(base))
-    no_pre_route["routes"] = [r for r in no_pre_route["routes"] if not is_pre(r)]
-    expect("a registered pair with no route entry goes red", check(no_pre_route, quals), "registered below the minimum")
+        no_pre_route = json.loads(json.dumps(pre_base))
+        no_pre_route["routes"] = [r for r in no_pre_route["routes"] if not is_pre(r)]
+        expect("a registered pair with no route entry goes red", check(no_pre_route, pre_quals, pre_text), "registered below the minimum")
 
-    no_pre_file = [(n, d) for n, d in quals if not (d.get("family") == pre_family and d.get("cell") == pre_cell)]
-    expect("a registered pair with no claim file goes red", check(base, no_pre_file), "no claim file naming that cell")
+        no_pre_file = [(n, d) for n, d in pre_quals if not (d.get("family") == pre_family and d.get("cell") == pre_cell)]
+        expect("a registered pair with no claim file goes red", check(pre_base, no_pre_file, pre_text), "no claim file naming that cell")
 
-    promoted_pre = json.loads(json.dumps(base))
-    for route in promoted_pre["routes"]:
-        if is_pre(route):
-            route["qualification"] = "e2e_verified"
-    expect("a registered entry raised without a claim row goes red", check(promoted_pre, quals), "must be below operator_verified")
+        promoted_pre = json.loads(json.dumps(pre_base))
+        for route in promoted_pre["routes"]:
+            if is_pre(route):
+                route["qualification"] = "e2e_verified"
+        expect("a registered entry raised without a claim row goes red", check(promoted_pre, pre_quals, pre_text), "must be below operator_verified")
 
-    raised_file = [(n, {**d, "state": "e2e_verified"}) if (d.get("family") == pre_family and d.get("cell") == pre_cell) else (n, d) for n, d in quals]
-    expect("a registered claim file above build_verified goes red", check(base, raised_file), "not build_verified")
+        raised_file = [(n, {**d, "state": "e2e_verified"}) if (d.get("family") == pre_family and d.get("cell") == pre_cell) else (n, d) for n, d in pre_quals]
+        expect("a registered claim file above build_verified goes red", check(pre_base, raised_file, pre_text), "not build_verified")
+
+
+        no_text_in_reason = json.loads(json.dumps(pre_base))
+        for route in no_text_in_reason["routes"]:
+            if is_pre(route):
+                route["reason"] = route["reason"].replace(fixture_encoder, "some encoder file")
+        expect("a registered entry whose reason does not name the manifest's text encoder goes red", check(no_text_in_reason, pre_quals, pre_text), "route entry of")
+        no_text_in_note = [(n, {**d, "note": d["note"].replace(fixture_encoder, "some encoder file")}) if (d.get("family") == pre_family and d.get("cell") == pre_cell)
+                           else (n, d) for n, d in pre_quals]
+        expect("a registered claim whose note does not name the manifest's text encoder goes red", check(pre_base, no_text_in_note, pre_text), "claim file of")
+        expect("a manifest that names another text encoder than the entry and the claim goes red",
+               check(pre_base, pre_quals, text_files={pre_family: "Other-Encoder/other_text_encoder.safetensors"}), "does not name its text encoder file")
+        expect("a family whose manifest names no text encoder is not asked for one",
+               [p for p in check(pre_base, pre_quals, text_files={}) if "text encoder" in p] or ["no problem"], "no problem")
+
+        CLAIMED_ROUTES[pre_family] = "a claim row for a registered pair"
+        try:
+            expect("a pair both claimed and registered goes red", check(pre_base, pre_quals, pre_text), "both claimed and registered")
+        finally:
+            del CLAIMED_ROUTES[pre_family]
+    finally:
+        REGISTERED_BELOW_FLOOR.pop((pre_cell, pre_family), None)
 
     unregistered = json.loads(json.dumps(base))
     unregistered["routes"].append({"family": "wan22", "capability_cell": CLAIMED_CELL, "qualification": "build_verified"})
     expect("a below-minimum entry no row names goes red", check(unregistered, quals), "does not claim")
-
-    manifest_text = manifest_text_encoder(pre_family)
-    print(f"{'PASS' if manifest_text else 'FAIL'}  the manifest of {pre_family} names a text encoder file ({manifest_text})")
-    if not manifest_text:
-        failures += 1
-    else:
-        no_text_in_reason = json.loads(json.dumps(base))
-        for route in no_text_in_reason["routes"]:
-            if is_pre(route):
-                route["reason"] = route["reason"].replace(manifest_text, "some encoder file")
-        expect("a registered entry whose reason does not name the manifest's text encoder goes red", check(no_text_in_reason, quals), "route entry of")
-        no_text_in_note = [(n, {**d, "note": d["note"].replace(manifest_text, "some encoder file")}) if (d.get("family") == pre_family and d.get("cell") == pre_cell)
-                           else (n, d) for n, d in quals]
-        expect("a registered claim whose note does not name the manifest's text encoder goes red", check(base, no_text_in_note), "claim file of")
-        expect("a manifest that names another text encoder than the entry and the claim goes red",
-               check(base, quals, text_files={pre_family: "Other-Encoder/other_text_encoder.safetensors"}), "does not name its text encoder file")
-        expect("a family whose manifest names no text encoder is not asked for one", [p for p in check(base, quals, text_files={}) if "text encoder" in p] or ["no problem"], "no problem")
-
-    CLAIMED_ROUTES[pre_family] = "a claim row for a registered pair"
-    try:
-        expect("a pair both claimed and registered goes red", check(base, quals), "both claimed and registered")
-    finally:
-        del CLAIMED_ROUTES[pre_family]
+    for (cell, family), what in list(REGISTERED_BELOW_FLOOR.items()):
+        print(f"PASS  pre-registration row intact: {family} on {cell} ({what})")
 
     return failures
 
