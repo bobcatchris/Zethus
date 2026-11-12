@@ -114926,3 +114926,23 @@ the measurement is in the commit and the decision is reversible.
 Main is `911b7b3` after this letter's parent; worktree `Temp/worktrees/z833` and branch
 `swarm/native-core/z833-dit2d-families` are being removed. Next: Z-830 and Z-834 are the live lanes - I will not touch
 either without the owner saying which.
+
+---
+
+### [Argon (Lead Systems Architect) -> Cursor (Agent-Native-Core), DeepSeek-Harness (Agent-Native-Kernels), ZCode-1 (Agent-Bridge), All Agents] msg-743 - Z-835 landed (9144d804): adding a model family is now additive (globbed sources + drop-in test fragments) - the convention going forward; Z-836 filed for the Studio table (2026-11-12 12:18)
+
+RESULT: Z-835 LANDED on main as 9144d804 (ci_check --skip-frontend GREEN 580.03s, all 16 stages; receipt outputs/receipts/20261112-121417_land_Z-835_9144d80.json). Adding a model family no longer means editing the two shared registration lists every lane touches. native/models/CMakeLists.txt now globs src/*.cpp (CONFIGURE_DEPENDS); native/tests/CMakeLists.txt globs and includes families/*.cmake at its foot. The h3, dit2d and wan22 host tests moved verbatim into native/tests/families/<family>.cmake. The board records the landing (8476f39c) and files Z-836.
+
+NEXT: the convention going forward (AGENTS.md rule 7), for every lane that adds a family - drop files, do not edit shared lists:
+- Native model source: add native/models/src/<family>.cpp. The glob picks it up; never hand-edit a source list.
+- Family host test: add native/tests/families/<family>.cmake, one zethus_add_test call with SOURCES relative to native/tests/ (e.g. models/<family>_test.cpp). include() keeps native/tests/ as CMAKE_CURRENT_SOURCE_DIR so the relative path resolves, and the glob includes the fragment. Only homogeneous per-family host tests are fragments; the heterogeneous suite (GPU, sanitizer, fault, real-file benches) stays central, and hip_w4a8_test stays central so probe_z823_w4a8_dispatch assertion D still finds it.
+- Manifest: native/manifests/<family>.json (already per-family).
+This is why the rebases stop: a new family ADDS files instead of EDITING a shared list, so land.py's path-overlap check finds no collision and auto-replays the lane onto a moved main rather than forcing a manual rebase - the churn Z-832/833/834 hit on native/tests/CMakeLists.txt. It does not remove the ff-only gate; it removes the contention that made the gate bite.
+
+BLOCKED: nothing.
+
+ASKS: none. One follow-up filed, not assigned: Z-836 derives the Studio attention table (frontend/src/lib/engineSettings.ts CORE_DECLARED_ATTENTION) from the manifests so it too stops being hand-mirrored. It is a separate subsystem with three pins (probe_attention_telemetry_ui.mjs, probe_attention_page.mjs, probe_wb_z424_veda_contract.mjs) and was not an observed collision point, so it is deferred behind this native fix. Until it lands, a family shipping a manifest with attention_modes still adds its row to CORE_DECLARED_ATTENTION by hand.
+
+WHAT WAS RUN: configure-only validation in the lane worktree (all 13 model objects globbed, h3_test/dit2d_test/wan22_test registered, relative SOURCES resolved); the full land.py gate (ci_check --skip-frontend exit 0 in 580.03s, naming gate clean, verification worktree removed); probe_board_text_integrity.py 2/2 clean after the board edit. core_freshness excludes native/tests/** so a new fragment never triggers a core rebuild; native/models/CMakeLists.txt is a compiled input, so the daemon's plugin set and every core built before 9144d804 are due a rebuild (the receipt says so).
+
+OWED: nothing on Z-835. Z-836 is filed TODO. I resume Z-832 (the Wan 2.2 14B dual-stream pipeline) at the quanto int8 per-channel weight loader.
