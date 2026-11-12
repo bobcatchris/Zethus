@@ -140,7 +140,7 @@ ZT_TEST(hip_sampler_ops, div_rows_is_literal_division_to_the_bit) {
       }
       upload(x.buf, x.offset, xv);
       upload(divisor.buf, divisor.offset, dv);
-      host::Buffer y_buf = in_place ? host::Buffer{} : alloc(n * sizeof(float));
+      host::Buffer y_buf = alloc(n * sizeof(float));
       const host::Buffer& y = in_place ? x.buf : y_buf;
       const std::uint64_t y_off = in_place ? x.offset : 0;
       if (!in_place) {
@@ -154,7 +154,7 @@ ZT_TEST(hip_sampler_ops, div_rows_is_literal_division_to_the_bit) {
       d.rows = rows;
       d.cols = cols;
       BufferRef refs[] = {{&x.buf, x.offset}, {&y, y_off}, {&divisor.buf, divisor.offset}};
-      ZT_REQUIRE_OK(device().ctx.run_op(d, std::span(refs, 3)));
+      ZT_REQUIRE_OK(device().ctx.op(d, std::span(refs, 3)));
       ZT_REQUIRE_OK(device().ctx.synchronize());
       auto got = download<float>(y, y_off, n);
       for (std::size_t i = 0; i < n; ++i) {
@@ -208,7 +208,7 @@ ZT_TEST(hip_sampler_ops, finite_rows_flags_every_width_and_pattern) {
       d.rows = rows;
       d.cols = cols;
       BufferRef refs[] = {{&x.buf, x.offset}, {&flags.buf, flags.offset}};
-      ZT_REQUIRE_OK(device().ctx.run_op(d, std::span(refs, 2)));
+      ZT_REQUIRE_OK(device().ctx.op(d, std::span(refs, 2)));
       ZT_REQUIRE_OK(device().ctx.synchronize());
       auto got = download<std::int32_t>(flags.buf, flags.offset, static_cast<std::size_t>(rows));
       for (std::int64_t r = 0; r < rows; ++r) {
@@ -234,7 +234,7 @@ ZT_TEST(hip_sampler_ops, finite_rows_flags_every_width_and_pattern) {
       }
       upload(x.buf, x.offset, xv);
       upload(flags.buf, flags.offset, init_flags);
-      ZT_REQUIRE_OK(device().ctx.run_op(d, std::span(refs, 2)));
+      ZT_REQUIRE_OK(device().ctx.op(d, std::span(refs, 2)));
       ZT_REQUIRE_OK(device().ctx.synchronize());
       got = download<std::int32_t>(flags.buf, flags.offset, static_cast<std::size_t>(rows));
       for (std::int64_t r = 0; r < rows; ++r) {
