@@ -911,6 +911,156 @@ ZT_TEST(ipc_engine, a_manifest_for_a_family_with_no_native_pipeline_is_catalogue
   ZT_CHECK(!f.engine.busy());
 }
 
+namespace {
+
+EngineConfig wan22_config() {
+  EngineConfig config = zt::rig::engine_config();
+  models::Manifest manifest;
+  manifest.family = "wan22";
+  manifest.family_fields = models::wan22_family_fields();
+  config.manifests.push_back(std::move(manifest));
+  return config;
+}
+
+GenerateSpec wan22_spec() {
+  GenerateSpec spec = zt::rig::generate_spec("wan22", 16, 7);
+  spec.width = 16;
+  spec.height = 16;
+  spec.frames = 5;
+  spec.cfg = 3.5;
+  spec.denoising_strength = 1.0;
+  spec.camera_motion = "static";
+  spec.format = "h264";
+  spec.attention_mode = "sdpa";
+  PayloadRef image;
+  image.path = "staged-image.safetensors";
+  spec.image_start = image;
+  PayloadRef text;
+  text.path = "staged-token-ids.safetensors";
+  spec.text_hidden_states = text;
+  return spec;
+}
+
+}  // namespace
+
+ZT_TEST(ipc_engine, a_wan22_i2v_job_reaches_the_closed_route_without_opening_checkpoints) {
+  const char* route = std::getenv("ZETHUS_WAN22_ROUTE");
+  const std::string before = route != nullptr ? route : "";
+  set_environment("ZETHUS_WAN22_ROUTE", "");
+  Fixture f(wan22_config());
+  const auto names = run_to_release(f, "wan22-closed", wan22_spec());
+  set_environment("ZETHUS_WAN22_ROUTE", before);
+
+  ZT_CHECK_EQ(names, (std::vector<std::string>{"job_started", "job_failed", "job_released"}));
+  const auto failed = f.sink.find("job_failed", "wan22-closed");
+  ZT_REQUIRE(failed.has_value());
+  const JobOutcome* body = outcome_body(*failed);
+  ZT_REQUIRE(body != nullptr);
+  ZT_CHECK(contains(body->error, "route is closed until GPU qualification"));
+  ZT_CHECK(!f.sink.find("job_completed", "wan22-closed"));
+  ZT_CHECK(!f.engine.busy());
+}
+
+ZT_TEST(ipc_engine, wan22_defaults_and_guidance_do_not_use_the_distilled_two_stage_rules) {
+  const char* route = std::getenv("ZETHUS_WAN22_ROUTE");
+  const std::string before = route != nullptr ? route : "";
+  set_environment("ZETHUS_WAN22_ROUTE", "");
+  Fixture f(wan22_config());
+  auto spec = wan22_spec();
+  spec.steps = 0;
+  spec.frames = 0;
+  spec.cfg = 0.0;
+  spec.denoising_strength = 0.0;
+  spec.attention_mode = "auto";
+  spec.camera_motion.clear();
+  spec.format.clear();
+  const auto names = run_to_release(f, "wan22-defaults", spec);
+  spec.width = 80;
+  spec.height = 48;
+  spec.cfg = 7.0;
+  spec.frames = 9;
+  spec.attention_mode.clear();
+  const auto guided = run_to_release(f, "wan22-guided", spec);
+  set_environment("ZETHUS_WAN22_ROUTE", before);
+  const std::vector<std::string> expected{"job_started", "job_failed", "job_released"};
+  ZT_CHECK_EQ(names, expected);
+  ZT_CHECK_EQ(guided, expected);
+  for (const char* id : {"wan22-defaults", "wan22-guided"}) {
+    const auto failed = f.sink.find("job_failed", id);
+    ZT_REQUIRE(failed.has_value());
+    const JobOutcome* body = outcome_body(*failed);
+    ZT_REQUIRE(body != nullptr);
+    ZT_CHECK(contains(body->error, "route is closed until GPU qualification"));
+  }
+}
+
+ZT_TEST(ipc_engine, wan22_diagnostic_override_refuses_unimplemented_settings_instead_of_ignoring_them) {
+  const char* route = std::getenv("ZETHUS_WAN22_ROUTE");
+  const std::string before = route != nullptr ? route : "";
+  set_environment("ZETHUS_WAN22_ROUTE", "open");
+  Fixture f(wan22_config());
+  const auto profile = f.engine.queue_settings(SettingsRequest{1, {}, 0});
+  const auto first = run_to_release(f, "wan22-profile", wan22_spec());
+  const auto bank = f.engine.queue_settings(SettingsRequest{4, {}, 1024});
+  const auto second = run_to_release(f, "wan22-bank", wan22_spec());
+  set_environment("ZETHUS_WAN22_ROUTE", before);
+  ZT_REQUIRE_OK(profile);
+  ZT_REQUIRE_OK(bank);
+  const std::vector<std::string> expected{"job_started", "job_failed", "job_released"};
+  ZT_CHECK_EQ(first, expected);
+  ZT_CHECK_EQ(second, expected);
+  for (const auto& item : {std::pair{"wan22-profile", "Profile 4"}, std::pair{"wan22-bank", "resident bank budget"}}) {
+    const auto failed = f.sink.find("job_failed", item.first);
+    ZT_REQUIRE(failed.has_value());
+    const JobOutcome* body = outcome_body(*failed);
+    ZT_REQUIRE(body != nullptr);
+    ZT_CHECK(contains(body->error, item.second));
+  }
+}
+
+ZT_TEST(ipc_engine, wan22_refuses_missing_inputs_invalid_geometry_and_unimplemented_controls_before_start) {
+  Fixture f(wan22_config());
+  using Change = std::function<void(GenerateSpec&)>;
+  const std::vector<std::pair<Change, std::string>> cases{
+      {[](GenerateSpec& s) { s.text_hidden_states.reset(); }, "text_hidden_states"},
+      {[](GenerateSpec& s) { s.text_hidden_states->path.clear(); }, "text_hidden_states"},
+      {[](GenerateSpec& s) { s.image_start.reset(); }, "image_start"},
+      {[](GenerateSpec& s) { s.image_start->path.clear(); }, "image_start"},
+      {[](GenerateSpec& s) { s.width = 0; }, "multiples of 16"},
+      {[](GenerateSpec& s) { s.height = 17; }, "multiples of 16"},
+      {[](GenerateSpec& s) { s.frames = 1; }, "frame count"},
+      {[](GenerateSpec& s) { s.frames = 6; }, "frame count"},
+      {[](GenerateSpec& s) { s.steps = 8; }, "locked schedule"},
+      {[](GenerateSpec& s) { s.cfg = std::nan(""); }, "cfg"},
+      {[](GenerateSpec& s) { s.cfg = 101.0; }, "cfg"},
+      {[](GenerateSpec& s) { s.denoising_strength = 0.5; }, "denoising_strength"},
+      {[](GenerateSpec& s) { s.negative_text_hidden_states = s.text_hidden_states; }, "negative prompt"},
+      {[](GenerateSpec& s) { s.negative_prompt = "blur"; }, "negative prompt"},
+      {[](GenerateSpec& s) { s.image_end = s.image_start; }, "conditioning inputs"},
+      {[](GenerateSpec& s) { s.mask = s.image_start; }, "conditioning inputs"},
+      {[](GenerateSpec& s) { s.base_image = s.image_start; }, "conditioning inputs"},
+      {[](GenerateSpec& s) { s.guide_frames.push_back(*s.image_start); }, "conditioning inputs"},
+      {[](GenerateSpec& s) { s.loras.emplace_back(); }, "conditioning inputs"},
+      {[](GenerateSpec& s) { s.initial_video_noise = s.image_start; }, "conditioning inputs"},
+      {[](GenerateSpec& s) { s.camera_motion = "pan"; }, "camera move"},
+      {[](GenerateSpec& s) { s.format = "gif"; }, "mp4"},
+      {[](GenerateSpec& s) { s.attention_mode = "flash"; }, "attention"},
+      {[](GenerateSpec& s) { s.attention_sparsity = 0.5F; }, "attention_sparsity"},
+      {[](GenerateSpec& s) { s.attention_sparsity = std::nanf(""); }, "attention_sparsity"},
+      {[](GenerateSpec& s) { s.teacache = true; }, "teacache"},
+      {[](GenerateSpec& s) { s.rgba = true; }, "RGB"}};
+  for (std::size_t i = 0; i < cases.size(); ++i) {
+    auto spec = wan22_spec();
+    cases[i].first(spec);
+    const std::string id = "wan22-reject-" + std::to_string(i);
+    ZT_CHECK_EQ(run_to_release(f, id, spec), (std::vector<std::string>{"job_rejected", "job_released"}));
+    const auto rejected = f.sink.find("job_rejected", id);
+    ZT_REQUIRE(rejected.has_value());
+    ZT_CHECK(contains(rejected->reason, cases[i].second));
+  }
+  ZT_CHECK(!f.engine.busy());
+}
+
 // ------------------------------------------------------------------------------------------------------- the H3 route
 
 namespace {

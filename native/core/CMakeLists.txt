@@ -57,7 +57,8 @@ add_library(zethus_wan22_block STATIC
     src/wan22_vae.cpp
     src/wan22_vae_encoder.cpp
     src/wan22_text.cpp
-    src/wan22_device_sampler.cpp)
+    src/wan22_device_sampler.cpp
+    src/wan22_pipeline.cpp)
 target_include_directories(zethus_wan22_block PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(zethus_wan22_block PUBLIC zethus_ltx25 zethus_models)
 zethus_target_defaults(zethus_wan22_block)
@@ -117,7 +118,7 @@ else()
   target_sources(zethus_ipc PRIVATE src/ipc_pipe_stub.cpp src/os_gpu_memory_stub.cpp)
 endif()
 target_include_directories(zethus_ipc PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(zethus_ipc PUBLIC zethus_backend_host zethus_ltx25 zethus_h3 zethus_h3_veda zethus_h3_vsa zethus_models zethus_formats
+target_link_libraries(zethus_ipc PUBLIC zethus_backend_host zethus_ltx25 zethus_wan22_block zethus_h3 zethus_h3_veda zethus_h3_vsa zethus_models zethus_formats
                                         zethus_runtime zethus_build_info Threads::Threads)
 zethus_target_defaults(zethus_ipc)
 

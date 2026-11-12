@@ -14,7 +14,7 @@ Output, one line each:
   native_suite: exit <n>
 Exit: the number of failures, at most 255. A failed build is every named target failed ("not run: the build failed"), so it exits with the number of targets and never with 0.
 A named target the tree does not have (Z-403's three until that branch lands) is listed and not counted; `--strict` counts it, which is what a tree that is supposed to have
-them runs with. `--require` (bare: ipc_engine_test, ltx25_pipeline_test, ltx25_joint_test, the three on main) fails a run in which one of those is missing even without `--strict`, so a core
+them runs with. `--require` (bare: ipc_engine_test, ltx25_pipeline_test, ltx25_joint_test, wan22_pipeline_test) fails a run in which one of those is missing even without `--strict`, so a core
 test that was renamed or deleted cannot read as a clean run; QA's stage uses it until the slice and Z-403 have landed and `--strict` after. A target that ctest ran and reported anything but Passed is a failure (Failed, Timeout, Not Run, Exception, and Skipped in strict mode).
 """
 from __future__ import annotations
@@ -50,10 +50,11 @@ DEFAULT_TARGETS = (
     # Z-833's still-image family lane: the six 2D families' ids, schedules and 32-pixel grid against the
     # engine's own table, and the plan rounding a request goes through. Host code only, a second to run.
     "dit2d_test",
+    "wan22_pipeline_test",
 )
 
-# The three that exist on main. `--require` makes a run in which one of them is missing a failure even without `--strict`: a renamed or deleted core test is otherwise only listed.
-DEFAULT_REQUIRED = ("ipc_engine_test", "ltx25_pipeline_test", "ltx25_joint_test")
+# Missing required targets fail even without --strict; renamed core tests must not silently disappear.
+DEFAULT_REQUIRED = ("ipc_engine_test", "ltx25_pipeline_test", "ltx25_joint_test", "wan22_pipeline_test")
 
 MAX_EXIT = 255
 

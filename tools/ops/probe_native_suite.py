@@ -29,6 +29,7 @@ PASS = {
     "ltx25_pipeline_test": "24/92 Test #24: ltx25_pipeline_test ...................   Passed   23.61 sec",
     "process_wait_test": "16/92 Test #16: process_wait_test .....................   Passed    0.16 sec",
     "ltx25_joint_test": "57/92 Test #57: ltx25_joint_test ......................   Passed   19.28 sec",
+    "wan22_pipeline_test": "120/122 Test #120: wan22_pipeline_test ...............   Passed    0.44 sec",
 }
 Z403_PASS = {
     "ltx25_q6k_reserve_test": "70/95 Test #70: ltx25_q6k_reserve_test ................   Passed    0.30 sec",
@@ -59,6 +60,7 @@ def log(overrides: dict[str, str] | None = None, drop: tuple[str, ...] = (), z40
         rows.update(Z403_PASS)
     if z351b:
         rows.update(Z351B_PASS)
+        rows["dit2d_test"] = "108/122 Test #108: dit2d_test ...........................   Passed    0.01 sec"
     rows.update(overrides or {})
     for name in drop:
         rows.pop(name, None)
@@ -103,8 +105,8 @@ def cases(script: Path) -> list[tuple[str, bool, str]]:
     with_absent = total - len(PASS)        # four of them in PASS, so the rest are absent from a bare log
 
     rc, text = run(script, log())
-    out.append((f"four green and {with_absent} absent: exit 0, the {with_absent} listed and not counted",
-                rc == 0 and f"4 passed, 0 failed, {with_absent} not in this tree, build ok" in text
+    out.append((f"{len(PASS)} green and {with_absent} absent: exit 0, the {with_absent} listed and not counted",
+                rc == 0 and f"{len(PASS)} passed, 0 failed, {with_absent} not in this tree, build ok" in text
                 and text.count("NOT IN THIS TREE") == with_absent, f"exit {rc}, absent {with_absent}"))
 
     # The z403 log carries SEVEN of the nine defaults green; the two Z-351b tests exist in the tree but are not
@@ -136,7 +138,7 @@ def cases(script: Path) -> list[tuple[str, bool, str]]:
 
     rc, text = run(script, log({"ipc_engine_test": "19/92 Test #19: ipc_engine_test .......................***Failed    3.35 sec"}))
     out.append(("one Failed (main's old ipc_engine_test): exit 1 and its name on its own line",
-                rc == 1 and "FAILED ipc_engine_test: Failed" in text and "3 passed, 1 failed" in text, f"exit {rc}"))
+                rc == 1 and "FAILED ipc_engine_test: Failed" in text and f"{len(PASS) - 1} passed, 1 failed" in text, f"exit {rc}"))
 
     rc, text = run(script, log({"ipc_engine_test": "19/92 Test #19: ipc_engine_test .......................***Failed    3.35 sec",
                                 "ltx25_pipeline_test": "24/92 Test #24: ltx25_pipeline_test ...................***Failed   21.91 sec"}))
@@ -171,10 +173,15 @@ def cases(script: Path) -> list[tuple[str, bool, str]]:
     rc, text = run(script, log(), "--targets", "ipc_engine_test,process_wait_test")
     out.append(("--targets narrows the run: two named, two passed, exit 0", rc == 0 and "2 passed, 0 failed, 0 not in this tree" in text, f"exit {rc}"))
 
-    # --require: the three core tests that exist on main must be in the tree, strict or not.
+    rc, text = run(script, log(drop=("wan22_pipeline_test",)), "--require")
+    out.append(("the Wan pipeline is a default and its disappearance fails --require",
+                "wan22_pipeline_test" in defaults_list(script) and rc == 1
+                and "FAILED wan22_pipeline_test: required test not in this tree" in text,
+                f"exit {rc}"))
+
     rc, text = run(script, log(), "--require")
-    out.append((f"--require with the three present: exit 0, the {with_absent} others still only listed",
-                rc == 0 and f"4 passed, 0 failed, {with_absent} not in this tree" in text
+    out.append((f"--require with the core tests present: exit 0, the {with_absent} others still only listed",
+                rc == 0 and f"{len(PASS)} passed, 0 failed, {with_absent} not in this tree" in text
                 and text.count("NOT IN THIS TREE") == with_absent, f"exit {rc}, absent {with_absent}"))
     rc, text = run(script, log(drop=("ltx25_joint_test",)))
     out.append(("without --require a vanished core test is only listed: exit 0", rc == 0 and "NOT IN THIS TREE ltx25_joint_test" in text, f"exit {rc}"))
@@ -274,9 +281,11 @@ MUTANTS = (
     # caught by the blockquant half alone and would leave "gguf_weights_test is missing" unexercised (Cursor's
     # note 2 - the old single mutant was labelled "blockquant" but dropped `ltx25_block_test`, so the int8 half
     # was never dropped alone). Two mutants, each named for the target it removes.
-    ("Z-351b's int8 target ltx25_block_test is dropped from the defaults", '    "gguf_weights_test",\n    "ltx25_block_test",\n)', '    "gguf_weights_test",\n)'),
-    ("Z-351b's Q6_K target gguf_weights_test is dropped from the defaults", '    "gguf_weights_test",\n    "ltx25_block_test",\n)', '    "ltx25_block_test",\n)'),
-    ("both Z-351b targets are dropped from the defaults", '    "gguf_weights_test",\n    "ltx25_block_test",\n)', ')'),
+    ("Z-351b's int8 target ltx25_block_test is dropped from the defaults", '    "ltx25_block_test",\n', ''),
+    ("Z-351b's Q6_K target gguf_weights_test is dropped from the defaults", '    "gguf_weights_test",\n', ''),
+    ("both Z-351b targets are dropped from the defaults", '    "gguf_weights_test",\n    "ltx25_block_test",\n', ''),
+    ("the Wan pipeline is dropped from the defaults", '    "wan22_pipeline_test",\n', ''),
+    ("the Wan pipeline is no longer required", ', "wan22_pipeline_test")', ')'),
     ("the limit kills the driver and leaves its children", '["taskkill", "/F", "/T", "/PID", str(proc.pid)]', '["taskkill", "/F", "/PID", str(proc.pid)]'),
     # The help sentence is what drifted for a day; a mutant puts the stale literal back so the new case is
     # load-bearing rather than decoration.

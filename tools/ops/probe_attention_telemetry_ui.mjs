@@ -1489,15 +1489,15 @@ check(
   "the python engine reads 0 guidance as the family's default",
   /guide_scale_val = float\(job\.get\("cfg"\)\) if job\.get\("cfg"\) is not None and float\(job\.get\("cfg"\)\) > 0 else defaults\.get\("guide_scale"/.test(bridgeSrc)
 );
-// The native core: 0 passes both schedule guards, and the run substitutes the family's default count.
+// Zero passes each family's schedule guard and takes its default count.
 const ipcSrc = readSrc(path.join(root, "native", "core", "src", "ipc_engine.cpp"));
 check(
   "the native core reads 0 steps as the family's own",
   /spec\.steps != 0 \? spec\.steps : config_\.default_steps/.test(ipcSrc)
 );
 check(
-  "both of the core's schedule guards let 0 through",
-  (ipcSrc.match(/spec\.steps != 0 &&/g) || []).length === 2,
+  "all three of the core's schedule guards let 0 through",
+  (ipcSrc.match(/spec\.steps != 0 &&/g) || []).length === 3,
   String((ipcSrc.match(/spec\.steps != 0 &&/g) || []).length)
 );
 // Z-184 closed the reason the Studio could not simply omit the key: the gateway's
@@ -1804,7 +1804,7 @@ check(
   /engines ignore it/.test(bridgeSrc) && /never reads job\["teacache"\]/.test(bridgeSrc)
 );
 
-// The core: the field is decoded, and nothing downstream of the decoder names it.
+// Wan refuses the unsupported flag; no native inference path applies it.
 const teacacheWireSrc = readSrc(path.join(root, "native", "core", "src", "ipc_messages.cpp"));
 check(
   "the core decodes tag 12 into a bool",
@@ -1821,9 +1821,19 @@ const walkCore = (dir) => {
 walkCore(path.join(root, "native", "core", "src"));
 const coreMentions = coreTeacacheFiles.filter((f) => /teacache/i.test(readSrc(f)));
 check(
-  "no file in native/core/src reads the decoded field",
-  coreMentions.length === 1 && path.basename(coreMentions[0]) === "ipc_messages.cpp",
+  "only the decoder and the Wan validator name the legacy cache flag",
+  coreMentions.length === 2 &&
+    coreMentions.some((f) => path.basename(f) === "ipc_messages.cpp") &&
+    coreMentions.some((f) => path.basename(f) === "ipc_engine.cpp"),
   show(coreMentions.map((f) => path.relative(root, f)))
+);
+const wanValidatorStart = ipcSrc.indexOf("std::string validate_wan22_job(");
+const wanValidator = ipcSrc.slice(wanValidatorStart, ipcSrc.indexOf("\n}  // namespace", wanValidatorStart));
+const wanCacheRefusal = 'if (spec.teacache) return "teacache is not defined by the wan22 route";';
+check(
+  "Wan refuses TeaCache before start and no native inference path applies it",
+  wanValidatorStart >= 0 && wanValidator.includes(wanCacheRefusal) &&
+    !/teacache/i.test(ipcSrc.replace(wanCacheRefusal, ""))
 );
 // The legacy worker: the job dict carries the key, and the loader never reads it. Comment lines are stripped
 // first, so the catalogue's own note about the gap cannot satisfy this check.

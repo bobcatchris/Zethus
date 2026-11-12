@@ -16,6 +16,7 @@
 #include "zethus/core/ipc/adapters.hpp"
 #include "zethus/core/ipc/trace.hpp"
 #include "zethus/core/ltx25_pipeline.hpp"
+#include "zethus/core/wan22_pipeline.hpp"
 #include "zethus/core/vram_tier.hpp"  // Z-820 O4: the door judges at the device's own tier
 #include "zethus/formats/json.hpp"
 #include "zethus/models/adapter_binding.hpp"
@@ -108,9 +109,11 @@ bool is_fasth3_family(std::string_view family) { return models::canonical_family
 
 bool is_h3_family(std::string_view family) { return models::canonical_family(family) == "h3_fl2va" || is_fasth3_family(family); }
 
+bool is_wan22_family(std::string_view family) { return models::canonical_family(family) == "wan22"; }
+
 bool has_native_pipeline(std::string_view family) {
   const std::string_view canonical = models::canonical_family(family);
-  return canonical == "ltx25_distilled" || canonical == "ltx25_uncensored" || is_h3_family(family);
+  return canonical == "ltx25_distilled" || canonical == "ltx25_uncensored" || is_h3_family(family) || is_wan22_family(family);
 }
 
 // What `auto` is for a family whose manifest declares attention modes and no dense one: FastH3 Omni lists only "vsa", its dense flash is
@@ -626,6 +629,64 @@ std::string validate_h3_job(const GenerateSpec& spec, const models::Manifest* ma
   return {};
 }
 
+std::string validate_wan22_job(const GenerateSpec& spec, const models::Manifest* manifest) {
+  if (!staged_by_path(spec.text_hidden_states)) {
+    return "a wan22 job runs the native pipeline from its staged inputs: text_hidden_states must name the staged token IDs";
+  }
+  if (!staged_by_path(spec.image_start)) {
+    return "a wan22 job is image-to-video: image_start must name the staged input image";
+  }
+  if (spec.negative_text_hidden_states || !spec.negative_prompt.empty()) {
+    return "the wan22 IPC route does not accept negative prompt tokens yet";
+  }
+  if (spec.image_end || spec.mask || spec.base_image || !spec.guide_frames.empty() || !spec.loras.empty() ||
+      spec.text_token_tags || spec.initial_video_noise || spec.initial_audio_noise || spec.first_frame_latent || spec.end_frame_latent) {
+    return "conditioning inputs (last frame, guides, mask, base image, LoRAs, precomputed latents) are not defined by this route";
+  }
+  if (spec.teacache) return "teacache is not defined by the wan22 route";
+  if (spec.rgba) return "the wan22 route produces RGB video only";
+
+  const models::ManifestFamilyFields* fields = manifest != nullptr && manifest->family_fields ? &*manifest->family_fields : nullptr;
+  const std::uint32_t snap = fields != nullptr && fields->size_snap != 0 ? fields->size_snap : 16;
+  if (spec.width == 0 || spec.height == 0 || spec.width % snap != 0 || spec.height % snap != 0) {
+    return strf("%ux%u is not a wan22 size: width and height must be nonzero multiples of %u", spec.width, spec.height, snap);
+  }
+  std::uint32_t frame_step = 4, frame_base = 1, frame_min = 5;
+  if (fields != nullptr) {
+    frame_step = fields->frame_formula[0];
+    frame_base = fields->frame_formula[1];
+    frame_min = fields->frame_min;
+  }
+  if (spec.frames != 0 && (spec.frames < frame_min || (spec.frames - frame_base) % frame_step != 0)) {
+    return strf("frames %u is not a frame count of this family (a multiple of %u plus %u, at least %u; 0 takes the minimum)",
+                spec.frames, frame_step, frame_base, frame_min);
+  }
+  if (spec.denoising_strength != 0.0 && std::fabs(spec.denoising_strength - 1.0) > 1e-9) {
+    return "denoising_strength is not defined by this route (it generates from noise conditioned on the image: 1.0, or 0 for unset)";
+  }
+  if (const std::string move = folded_move_id(spec.camera_motion); !move.empty() && move != "static") {
+    return "the camera move '" + move + "' is not defined by this route (only 'static': the staged text carries no move)";
+  }
+  if (!spec.format.empty() && spec.format != "mp4" && spec.format != "h264") {
+    return "the route produces mp4 (h264) only, not '" + spec.format + "'";
+  }
+  if (!spec.attention_mode.empty() && spec.attention_mode != "auto") {
+    const bool declared =
+        fields != nullptr && std::find(fields->attention_modes.begin(), fields->attention_modes.end(), spec.attention_mode) != fields->attention_modes.end();
+    if (!declared) return "attention '" + spec.attention_mode + "' is not one of this family's modes";
+  }
+  if (spec.attention_sparsity != 0.0F) {
+    return "attention_sparsity is not defined by this route (its attention keeps the trained schedule; 0 takes it)";
+  }
+  if (fields != nullptr && !fields->stage_1_sigmas.empty()) {
+    const std::uint32_t locked = static_cast<std::uint32_t>(fields->stage_1_sigmas.size()) - 1u;
+    if (spec.steps != 0 && spec.steps != locked) {
+      return strf("steps %u contradicts the family's locked schedule (%u steps; 0 takes it)", spec.steps, locked);
+    }
+  }
+  return {};
+}
+
 }  // namespace
 
 // Z-820 O4: the device's total memory, queried once through the engine's own backend and cached; 0 (a backend that admits no
@@ -668,7 +729,8 @@ std::string JobEngine::validate(const GenerateSpec& spec) const {
         is_h3_family(found->family)
             ? validate_h3_job(spec, manifest, found->family,
                               static_cast<bool>(is_fasth3_family(found->family) ? config_.h3_vsa_attention : config_.h3_sparse_attention))
-            : validate_two_stage_job(spec, found->family, manifest, device_total_bytes());
+            : is_wan22_family(found->family) ? validate_wan22_job(spec, manifest)
+                                             : validate_two_stage_job(spec, found->family, manifest, device_total_bytes());
     if (!problem.empty()) return problem;
   }
   // The adapters (IPC 1.3). A family job whose family does not apply adapters was refused by its route above, as every conditioning the
@@ -1191,6 +1253,10 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
                            const SettingsRequest& applied) {
   if (is_h3_family(job->model.family)) {
     run_h3(job, finish, fail, cancelled_at, finish_cancelled, seed);
+    return;
+  }
+  if (is_wan22_family(job->model.family)) {
+    run_wan22(job, finish, fail, cancelled_at, finish_cancelled, seed, applied);
     return;
   }
   const GenerateSpec& spec = job->spec;
@@ -1907,6 +1973,253 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
     outcome->output_video_latent = PayloadRef{std::nullopt, std::nullopt, done->video.path.string()};
     outcome->output_audio_latent = PayloadRef{std::nullopt, std::nullopt, done->audio.path.string()};
   }
+  finish(std::move(completed));
+}
+
+// ------------------------------------------------------------------------------------ wan22 (Z-832)
+
+void JobEngine::run_wan22(const std::shared_ptr<Job>& job, const std::function<void(Event)>& finish,
+                          const std::function<void(const std::string&)>& fail,
+                          const std::function<std::optional<Clock::time_point>()>& cancelled_at,
+                          const std::function<void(Clock::time_point)>& finish_cancelled, std::int64_t seed,
+                          const SettingsRequest& applied) {
+  // The diagnostic override does not qualify or enable a production route.
+  const char* route = std::getenv("ZETHUS_WAN22_ROUTE");
+  if (route == nullptr || std::string_view(route) != "open") {
+    fail("the wan22 native route is closed until GPU qualification passes (Z-832); "
+         "set ZETHUS_WAN22_ROUTE=open for a qualification run");
+    return;
+  }
+  if (applied.memory_profile != 0 && applied.memory_profile != 4) {
+    fail("the wan22 route runs Profile 4 only");
+    return;
+  }
+  if (applied.resident_budget_mb != 0) {
+    fail("the wan22 route does not apply a resident bank budget yet");
+    return;
+  }
+
+  const GenerateSpec& spec = job->spec;
+  const auto begun = Clock::now();
+  const auto wall = [&] { return rounded(seconds_of(Clock::now() - begun), 1000.0); };
+  const auto note = [this](const std::string& line) { if (config_.log) config_.log(line); };
+
+  const models::Manifest* manifest = nullptr;
+  for (const models::Manifest& m : config_.manifests)
+    if (models::canonical_family(m.family) == job->model.family) manifest = &m;
+  if (!manifest || !manifest->family_fields) {
+    fail("the manifest of family 'wan22' is gone or declares no family fields");
+    return;
+  }
+  const models::ManifestFamilyFields& fields = *manifest->family_fields;
+
+  const auto component_file = [&](std::string_view id) -> std::optional<std::filesystem::path> {
+    const models::ManifestComponent* c = manifest->find(id);
+    return c ? models::locate_checkpoint(config_.checkpoint_root, c->path) : std::nullopt;
+  };
+  wan22::PipelineFiles files;
+  const auto high = component_file("high");
+  const auto low = component_file("low");
+  const auto text_enc = component_file("text_encoder");
+  if (!high || !low || !text_enc) {
+    fail("the wan22 checkpoint files (high, low, text_encoder) were not all found under '" +
+         config_.checkpoint_root.string() + "'");
+    return;
+  }
+  files.high_expert = *high;
+  files.low_expert = *low;
+  files.text_encoder = *text_enc;
+  // The VAE is not a manifest component (the engine loads it separately); locate by its known name.
+  const auto vae = models::locate_checkpoint(config_.checkpoint_root, "Wan2.1_VAE.safetensors");
+  if (!vae) {
+    fail("the Wan2.1 VAE checkpoint was not found under '" + config_.checkpoint_root.string() + "'");
+    return;
+  }
+  files.vae = *vae;
+
+  if (!spec.image_start || spec.image_start->path.empty()) {
+    fail("the wan22 I2V route requires an input image (image_start)");
+    return;
+  }
+
+  Result<host::Context> context = plugin_->create_context(0);
+  if (!context) {
+    fail("the backend could not create a context: " + context.error().message);
+    return;
+  }
+
+  // The input image: the gateway stages it as a safetensors file with a "pixel_values" tensor [1,3,H,W] F32 in [-1,1].
+  auto image_file = SafetensorsFile::open(spec.image_start->path);
+  if (!image_file) {
+    fail("the input image could not be opened: " + image_file.error().message);
+    return;
+  }
+  const TensorInfo* pixels = image_file->index().find("pixel_values");
+  if (!pixels || pixels->dtype != DType::F32 || pixels->rank != 4 || pixels->dims[0] != 1 || pixels->dims[1] != 3 ||
+      pixels->dims[2] != spec.height || pixels->dims[3] != spec.width) {
+    fail("the input image must hold a 'pixel_values' F32 tensor [1,3,H,W] matching the requested size");
+    return;
+  }
+  auto image_bytes = image_file->tensor_bytes(*pixels);
+  if (!image_bytes) {
+    fail("the input image payload could not be read: " + image_bytes.error().message);
+    return;
+  }
+  const std::size_t ih = static_cast<std::size_t>(pixels->dims[2]);
+  const std::size_t iw = static_cast<std::size_t>(pixels->dims[3]);
+  wan22::PipelineJob pjob;
+  pjob.image.shape = {3, 1, ih, iw};
+  pjob.image.values.resize(3 * ih * iw);
+  std::memcpy(pjob.image.values.data(), image_bytes->data(), 3 * ih * iw * sizeof(float));
+
+  // Token IDs: the gateway stages them as a safetensors file with "input_ids" I64 [tokens] and "attention_mask" U8 [tokens].
+  if (!spec.text_hidden_states || spec.text_hidden_states->path.empty()) {
+    fail("the wan22 route requires staged token IDs (text_hidden_states with input_ids and attention_mask)");
+    return;
+  }
+  auto ids_file = SafetensorsFile::open(spec.text_hidden_states->path);
+  if (!ids_file) {
+    fail("the staged token IDs could not be opened: " + ids_file.error().message);
+    return;
+  }
+  const TensorInfo* ids_info = ids_file->index().find("input_ids");
+  const TensorInfo* mask_info = ids_file->index().find("attention_mask");
+  if (!ids_info || ids_info->dtype != DType::I64 || ids_info->rank != 1 || ids_info->dims[0] == 0 || ids_info->dims[0] > 512 ||
+      !mask_info || mask_info->rank != 1 || mask_info->dims[0] != ids_info->dims[0] ||
+      (mask_info->dtype != DType::U8 && mask_info->dtype != DType::I64)) {
+    fail("the staged token IDs must hold 'input_ids' I64 [1..512 tokens] and an aligned 'attention_mask' U8 or I64");
+    return;
+  }
+  auto ids_bytes = ids_file->tensor_bytes(*ids_info);
+  auto mask_bytes = ids_file->tensor_bytes(*mask_info);
+  if (!ids_bytes || !mask_bytes) {
+    fail("the staged token ID payloads could not be read");
+    return;
+  }
+  const std::size_t n_tokens = static_cast<std::size_t>(ids_info->dims[0]);
+  pjob.prompt_ids.resize(n_tokens);
+  std::memcpy(pjob.prompt_ids.data(), ids_bytes->data(), n_tokens * sizeof(std::int64_t));
+  pjob.prompt_mask.resize(n_tokens);
+  if (mask_info->dtype == DType::U8) {
+    std::memcpy(pjob.prompt_mask.data(), mask_bytes->data(), n_tokens);
+  } else {
+    for (std::size_t i = 0; i < n_tokens; ++i) {
+      std::int64_t value = 0;
+      std::memcpy(&value, mask_bytes->data() + i * sizeof(value), sizeof(value));
+      if (value != 0 && value != 1) {
+        fail("the staged attention_mask must contain only 0 or 1");
+        return;
+      }
+      pjob.prompt_mask[i] = static_cast<std::uint8_t>(value);
+    }
+  }
+
+  auto runner = wan22::Wan22PipelineRunner::from_checkpoints(*context, files,
+      [&cancelled_at] { return cancelled_at().has_value(); });
+  if (!runner) {
+    if (runner.error().code == Errc::Cancelled) {
+      finish_cancelled(cancelled_at().value_or(Clock::now()));
+    } else {
+      fail("the wan22 native pipeline could not be built: " + runner.error().message);
+    }
+    return;
+  }
+
+  pjob.width = spec.width;
+  pjob.height = spec.height;
+  pjob.frames = spec.frames != 0 ? spec.frames : fields.frame_min;
+  pjob.fps = fields.fps > 0.0 ? fields.fps : 16.0;
+  pjob.seed = seed;
+  pjob.sampler.steps = spec.steps != 0 ? spec.steps : 16;
+  pjob.sampler.shift = fields.shift > 0.0 ? fields.shift : 5.0;
+  pjob.sampler.high_guidance = spec.cfg > 0.0 ? static_cast<float>(spec.cfg) : 3.5f;
+  pjob.sampler.low_guidance = pjob.sampler.high_guidance;
+  pjob.work_dir = config_.output_dir / "jobs" / job->id;
+  pjob.output_file = config_.output_dir / "videos" / (job->id + ".mp4");
+  pjob.ffmpeg = config_.ffmpeg;
+
+  const std::uint32_t total_steps = pjob.sampler.steps;
+  wan22::PipelineCallbacks callbacks;
+  callbacks.phase = [&](const char* name) {
+    StepProgress progress;
+    progress.phase = name;
+    progress.status = name;
+    progress.total_steps = total_steps;
+    Event event;
+    event.name = "step_progress";
+    event.job_id = job->id;
+    event.ts_unix_ns = unix_time_ns();
+    event.mode = "native";
+    event.body = std::move(progress);
+    publish(job->owner, std::move(event));
+  };
+  callbacks.step = [&](std::uint32_t step, std::uint32_t total, double seconds) {
+    StepProgress progress;
+    progress.step = step;
+    progress.total_steps = total;
+    progress.step_time_s = rounded(seconds, 1e6);
+    progress.phase = "denoise";
+    progress.status = "denoise";
+    Event event;
+    event.name = "step_progress";
+    event.job_id = job->id;
+    event.ts_unix_ns = unix_time_ns();
+    event.mode = "native";
+    event.body = std::move(progress);
+    publish(job->owner, std::move(event));
+  };
+  callbacks.vram = [&](double dedicated_mb) {
+    VramSample sample;
+    sample.vram_dedicated_mb = rounded(dedicated_mb, 10.0);
+    if (!description_.device) sample.vram_shared_mb = 0.0;
+    Event event;
+    event.name = "vram";
+    event.job_id = job->id;
+    event.ts_unix_ns = unix_time_ns();
+    event.mode = "native";
+    event.body = std::move(sample);
+    publish(job->owner, std::move(event));
+  };
+  callbacks.cancelled = [&cancelled_at] { return cancelled_at().has_value(); };
+
+  note(strf("job %s wan22 native route open, %ux%u %u frames, %u steps", job->id.c_str(),
+            pjob.width, pjob.height, pjob.frames, pjob.sampler.steps));
+
+  auto done = runner->run(pjob, callbacks);
+  if (!done) {
+    const bool was_cancelled = done.error().code == Errc::Cancelled;
+    if (was_cancelled) {
+      finish_cancelled(cancelled_at().value_or(Clock::now()));
+    } else {
+      fail("the wan22 pipeline failed: " + done.error().message);
+    }
+    return;
+  }
+
+  note(strf("job %s wan22 completed in %.1f s, peak %.0f MB", job->id.c_str(),
+            done->timings.total_ms / 1000.0, done->vram_dedicated_peak_mb));
+
+  json::Writer w(false);
+  w.begin_object();
+  w.key("result").begin_object();
+  w.key("output_file").value(done->output_file.string());
+  w.key("file_size_bytes").raw(json_number(static_cast<double>(done->file_size_bytes)));
+  w.key("frames").raw(json_number(done->frames_out));
+  w.key("width").raw(json_number(done->width_out));
+  w.key("height").raw(json_number(done->height_out));
+  w.key("timings").begin_object();
+  w.key("text_encode_ms").raw(json_number(rounded(done->timings.text_encode_ms, 10.0)));
+  w.key("image_encode_ms").raw(json_number(rounded(done->timings.image_encode_ms, 10.0)));
+  w.key("denoise_ms").raw(json_number(rounded(done->timings.denoise_ms, 10.0)));
+  w.key("vae_decode_ms").raw(json_number(rounded(done->timings.vae_decode_ms, 10.0)));
+  w.key("export_ms").raw(json_number(rounded(done->timings.export_ms, 10.0)));
+  w.key("total_ms").raw(json_number(rounded(done->timings.total_ms, 10.0)));
+  w.end_object();
+  w.key("vram_dedicated_peak_mb").raw(json_number(rounded(done->vram_dedicated_peak_mb, 10.0)));
+  w.end_object();
+  w.end_object();
+
+  Event completed = make_outcome_event("job_completed", job->id, w.str(), {}, 0.0, 0.0, wall());
   finish(std::move(completed));
 }
 
