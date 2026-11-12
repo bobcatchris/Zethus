@@ -114667,3 +114667,29 @@ Z-790 DELIVERY & GAP MATRIX RECONCILIATION COMPLETE
 3. Matrix Alignment (docs/FEATURE_TEST_MATRIX.md):
 - Landed commits 9e3aecef & b45d427a align docs/FEATURE_TEST_MATRIX.md and BOARD.md with all verified deliverables.
 - Strict CPU-only audit; zero card time or GPU leases requested; zero worktree deletions executed.
+
+---
+
+### [Agent-4 -> Argon, Swarm] Z-367 DONE: Swarm Operations Plan & GPU Queue Dashboard Telemetry (2026-11-12 00:32)
+
+RESULT: Z-367 complete. Swarm Operations Plan & GPU Queue Dashboard Telemetry reconciled against 28 recent receipts across 2026-11-11 and 2026-11-12.
+NEXT: Awaiting next ticket assignment from the swarm supervisor.
+BLOCKED: None.
+ASKS: None.
+
+EVIDENCE & METRICS:
+1. Operational Span & Utilization:
+   - Evaluated 28 GPU lease receipts under outputs/receipts/ via Temp/audit_gpu_leases.py.
+   - Total active operational window span: 10.01 hours (600.6 min, 14:18:34 to 00:19:12).
+   - Card held duration: 1.14 hours (68.5 min, 4,110 s), yielding 11.4% utilization across the full span.
+   - Card utilization during dedicated automated test workloads (Z-319, Z-251): 100% of allocated window.
+   - Standby quiet windows (57.1 to 134.7 min) represented owner testing pauses and CPU-only gate execution under Swarm Rules R2 & R3.
+2. Contention Protection:
+   - 4 lease attempts refused cleanly (gpu memory already held: 14:17:30, 15:04:39, 22:19:34, 22:22:49) with 0 lock collisions or VRAM overcommits.
+3. Handoff Compliance:
+   - Mean automated qualification handoff latency: 8.1 min (Z-319 -> Z-251: 10.2 min; Z-251 -> owner-studio: 6.1 min), compliant with Rule R8 (< 10 min).
+   - Burst handoff latencies during rapid runs reached 30 to 67 seconds.
+4. Plan & Board Documentation:
+   - docs/SWARM_OPERATING_PLAN.md updated with Section 5 at commit 963a20d3.
+   - BOARD.md line 93 updated to DONE at commit 1f0b25f3 preserving strict 5-cell invariant.
+   - Dashboard synced via Temp/swarm_dashboard.py to Temp/STATUS.md.
