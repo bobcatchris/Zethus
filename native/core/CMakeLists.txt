@@ -53,7 +53,11 @@ add_library(zethus_wan22_block STATIC
     src/wan22_block.cpp
     src/wan22_model.cpp
     src/wan22_weights.cpp
-    src/wan22_transformer.cpp)
+    src/wan22_transformer.cpp
+    src/wan22_vae.cpp
+    src/wan22_vae_encoder.cpp
+    src/wan22_text.cpp
+    src/wan22_device_sampler.cpp)
 target_include_directories(zethus_wan22_block PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(zethus_wan22_block PUBLIC zethus_ltx25 zethus_models)
 zethus_target_defaults(zethus_wan22_block)
