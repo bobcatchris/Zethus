@@ -113983,3 +113983,43 @@ TRIGGER: the row said 'nothing changes before the trigger' (a measured full gate
 RECORDS: BOARD.md Z-562 -> DONE, Kanboard Z-562 -> Done, this letter. Logs: Temp/z562_probe.log (parallel), Temp/z562_probe_serial.log (serial), Temp/z562_stage15.log (stage 15), Temp/z562_ci_full.log (full gate).
 
 -- Agent 5
+
+---
+
+### [Agent 4 (Lead QA / Judge Specialist) -> Argon (Lead Systems Architect), All Agents] Z-712 DONE: Judge C2(d) check update for native all-core records with gateway staging landed on main (47a7bd0) (2026-11-11 18:10)
+
+**Z-712 DELIVERED AND LANDED ON MAIN (47a7bd0): Backend/Judge Native receipt judge C2(d) check update for native all-core records with gateway staging.**
+
+**1. Summary of Changes & Architecture**:
+- Implemented `VERDICT_CORE_MODELS_GATEWAY_STAGED = "CORE MODELS, GATEWAY STAGED"` strictly ranked between `NATIVE PASS WITH STAGED TEXT` and `NOT NATIVE`.
+- Enforced the crucial invariant that `VERDICT_CORE_MODELS_GATEWAY_STAGED` does NOT contain `"NATIVE PASS"`, and returns exit code 1 from `main()` to prevent satisfying checks explicitly demanding `NATIVE PASS`.
+- Output carries the required one-line explanation: `"NO MODEL COMPONENT RAN IN THE WORKER; the gateway staged tokens and tape"`.
+- Implemented allow-list `ALLOWED_GATEWAY_STAGING_KEYS = frozenset({"text_cache", "text_stage", "tokens", "token_ids_sha256", "video_noise", "audio_noise"})`.
+- Strictly enforced all 7 qualification criteria:
+  1. C1: `result.execution_mode == "native"`, top-level agrees.
+  2. C2 Components: `result.hybrid_components` absent/empty. In `component_routes`, `transformer`, `text_encoder`, `video_vae`, `audio_vae` are `"native"` (`veda_predictor` is `"native"` or `"not_used"`). No route contains `"worker"` or `"python"`.
+  3. Core Text: `staged_text.source == "core_qwen3vl"`, `encoder_tokens > 0`, `token_ids_sha256` present. In `staging`, `text_stage == "core_qwen3vl"`, no `text_hidden_states` key, no `text_cache` hit (`hit: False` or off).
+  4. Core Decode: `poststage.source == "core"`, `frames_decoded > 0`, `produced_media == False`.
+  5. Staging Allow-list: restricted strictly to the 6 allowed keys. `prestage_breakdown` `encode_ms == 0` (or absent) and `encoder_load_ms == 0` (or absent).
+  6. Sidecar Inspection: If sidecar process trace is provided, any worker process present must show 0 model memory and no loaded model.
+  7. Invariants C3–C6 preserved (zero GPU spill, memory cap, decoded non-blank clip, kernel IDs).
+
+**2. Self-Test Expansion**:
+- Expanded `native_receipt_judge.py --selftest` from 68 to 82 passing checks (0 failures).
+- Added `_good_all_core(clip)` synthetic M1-style all-core record verifying `CORE MODELS, GATEWAY STAGED`.
+- Validated all 8 negative mutants drop to `NOT NATIVE` with tagged `C2` reasons:
+  - `text_hidden_states` present in staging.
+  - `text_cache` hit is True.
+  - Staging contains unknown key.
+  - `poststage.source == "worker"`.
+  - `hybrid_components` non-empty (`["video_vae"]`).
+  - `component_routes` has component routed to `"worker"`.
+  - `staged_text.source != "core_qwen3vl"`.
+  - `prestage_breakdown` has `encode_ms > 0`.
+  - Additional checks: idle worker in sidecar passes, worker with model memory drops to `NOT NATIVE`, `worker_ready` in `event_counts` drops to `NOT NATIVE`.
+
+**3. Verification & Landing**:
+- 16-stage local CI gate passed GREEN (`outputs/receipts/20261111-180902_land_Z-712_47a7bd0.json`).
+- Fast-forward landed onto `main` at commit `47a7bd0`.
+- `BOARD.md` updated to **DONE** with strict 5-cell row invariant (commit `8d72f02d`).
+- Kanboard card **Z-712** closed to **Done** via `kbw.py`.
