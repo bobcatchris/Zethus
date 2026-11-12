@@ -44,6 +44,7 @@
 #include "zethus/core/ltx25_joint.hpp"
 #include "zethus/core/ltx25_joint_sampler.hpp"
 #include "zethus/core/ltx25_text.hpp"
+#include "zethus/core/sliding_window.hpp"  // Z-384: the long-clip sliding window partition, the seam blend and its metric
 #include "zethus/core/ltx25_upscaler.hpp"
 #include "zethus/core/ltx25_video_vae.hpp"
 #include "zethus/core/ltx25_vocoder.hpp"
@@ -269,6 +270,9 @@ struct PipelineResult {
   std::uint32_t resident_budget_mb{0};
   std::uint32_t blocks_resident{0};
   double vram_resident_blocks_mb{0.0};
+  // Z-384: how the run partitioned a long clip into overlapping sliding windows (or did not: a clip
+  // within the single-pass limit records one window and no seam), with the worst seam's rel_l2.
+  SlidingWindowFacts sliding_window;
 };
 
 // What a finished job records about a latent file it left behind, so that two runs can be held

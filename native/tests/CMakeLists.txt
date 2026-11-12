@@ -1002,6 +1002,15 @@ zethus_add_test(cancel_matrix_test
     LIBS zethus_ltx25 zethus_h3 zethus_models
     DEPENDS zethus_backend_mock
     TIMEOUT 600)
+
+# Z-384: the sliding window partition, the seam blend and the seam metric (Studio Parity Gap 5 of 5).
+# Pure arithmetic over synthetic lattents: the partition formula the contract probe pins, the single-pass
+# invariance, Z-319's rel_l2 instrument on anchored and hard-cut seams, the raised-cosine blend. No
+# checkpoint, no GPU, no ffmpeg. The end-to-end shape runs in ltx25_pipeline_test.
+zethus_add_test(sliding_window_test
+    SOURCES core/sliding_window_test.cpp
+    LIBS zethus_ltx25
+    TIMEOUT 120)
 # The cancel matrix's export rows (Z-373 gap a): the four places of the export phase and the mux's wait, counted from the streams' sizes, no ffmpeg (a program that cannot be started, and a two-second script for the wait).
 zethus_add_test(cancel_matrix_export_test
     SOURCES core/cancel_matrix_export_test.cpp

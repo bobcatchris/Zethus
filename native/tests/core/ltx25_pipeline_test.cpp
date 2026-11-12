@@ -2425,3 +2425,80 @@ ZT_TEST(ltx25_pipeline, the_text_encode_asks_the_cancel_between_its_eight_compon
     ZT_CHECK(!phase_order.empty() && phase_order.back() == "text_encode");  // ended in the phase, not after the denoise
   }
 }
+// Z-384: a long clip (here: forced by the env's small limit) runs stage 2 once per sliding window,
+// the receipt's facts name the partition, and the seam between the windows is measured. The clip is
+// the rig's 17 frames = 3 latent frames; a limit of 2 latent frames with a 2-latent-frame window and
+// 1 latent frame of overlap partitions it into two windows over one shared latent frame.
+ZT_TEST(ltx25_pipeline, a_long_clip_runs_stage_2_as_overlapping_windows_and_the_result_names_them) {
+  RunFixture fixture;
+  host::Context ctx = mock_context();
+  Result<SafetensorsFile> projection = SafetensorsFile::open(fixture.projection_file);
+  ZT_REQUIRE_OK(projection);
+  Ltx25PipelineRunner runner(ctx, fixture.dims, fixture.weights(*projection));
+  const StagedText text = staged_tiny_text();
+  _putenv("ZETHUS_SLIDING_WINDOW_LIMIT=2");
+  _putenv("ZETHUS_SLIDING_WINDOW_FRAMES=2");
+  _putenv("ZETHUS_SLIDING_WINDOW_OVERLAP=1");
+  PipelineJob job;
+  job.width = 64;
+  job.height = 64;
+  job.frames = 17;  // 3 latent frames: over the forced limit of 2
+  job.fps = 24.0;
+  job.seed = 11;
+  const std::vector<float> sigmas_1{1.0F, 0.5F, 0.0F};
+  const std::vector<float> sigmas_2{0.85F, 0.0F};
+  job.stage_1_sigmas = sigmas_1;
+  job.stage_2_sigmas = sigmas_2;
+  job.text = &text;
+  job.activation = DType::F32;
+  job.work_dir = zt::scratch_dir() / "pipeline_run_sliding_windows";
+  job.output_file = job.work_dir / "out.mp4";
+  Result<PipelineResult> done = runner.run(job, PipelineCallbacks{});
+  _putenv("ZETHUS_SLIDING_WINDOW_LIMIT=");
+  _putenv("ZETHUS_SLIDING_WINDOW_FRAMES=");
+  _putenv("ZETHUS_SLIDING_WINDOW_OVERLAP=");
+  ZT_REQUIRE_OK(done);
+  ZT_CHECK(done->sliding_window.partitioned);
+  ZT_CHECK_EQ(done->sliding_window.window_count, 2u);
+  ZT_CHECK_EQ(done->sliding_window.latent_frames, 3u);
+  ZT_CHECK_EQ(done->sliding_window.window_frames, 2u);
+  ZT_CHECK_EQ(done->sliding_window.overlap_frames, 1u);
+  ZT_CHECK_EQ(done->sliding_window.stride, 1u);
+  ZT_CHECK(done->sliding_window.seam_rel_l2 >= 0.0);
+  ZT_CHECK(done->sliding_window.seam_rel_l2 <= 1.0);
+  // the receipt's own key carries the facts (the same JSON the finished event writes)
+  const std::string json = sliding_window_json(done->sliding_window);
+  ZT_CHECK(json.find("\"partitioned\":true") != std::string::npos);
+  ZT_CHECK(json.find("\"window_count\":2") != std::string::npos);
+  ZT_CHECK(json.find("\"seam_rel_l2\"") != std::string::npos);
+}
+// and a clip within the single-pass limit runs whole: one window, no seam, the receipt says so
+// (the plan's P1.0 pin, on the result's own facts).
+ZT_TEST(ltx25_pipeline, a_short_clip_runs_one_window_and_the_result_says_unchanged) {
+  RunFixture fixture;
+  host::Context ctx = mock_context();
+  Result<SafetensorsFile> projection = SafetensorsFile::open(fixture.projection_file);
+  ZT_REQUIRE_OK(projection);
+  Ltx25PipelineRunner runner(ctx, fixture.dims, fixture.weights(*projection));
+  const StagedText text = staged_tiny_text();
+
+  PipelineJob job;
+  job.width = 64;
+  job.height = 64;
+  job.frames = 9;  // 2 latent frames, under the 31-latent-frame default limit
+  job.fps = 24.0;
+  job.seed = 12;
+  const std::vector<float> sigmas_1{1.0F, 0.5F, 0.0F};
+  const std::vector<float> sigmas_2{0.85F, 0.0F};
+  job.stage_1_sigmas = sigmas_1;
+  job.stage_2_sigmas = sigmas_2;
+  job.text = &text;
+  job.activation = DType::F32;
+  job.work_dir = zt::scratch_dir() / "pipeline_run_single_pass";
+  job.output_file = job.work_dir / "out.mp4";
+  Result<PipelineResult> done = runner.run(job, PipelineCallbacks{});
+  ZT_REQUIRE_OK(done);
+  ZT_CHECK(!done->sliding_window.partitioned);
+  ZT_CHECK_EQ(done->sliding_window.window_count, 1u);
+  ZT_CHECK_EQ(done->sliding_window.seam_rel_l2, 0.0);
+}

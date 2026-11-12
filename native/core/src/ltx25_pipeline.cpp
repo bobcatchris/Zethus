@@ -103,6 +103,27 @@ constexpr std::size_t kExportWriteChunkBytes = 32u << 20u;
 // In 64 bits, so that a request judged before its limits are looked at cannot wrap.
 std::uint64_t round_up_64(std::uint64_t v) { return (v + 63) / 64 * 64; }
 
+// Z-384: the sliding window's shape, in stage-2 latent frames (one latent frame is 8 output frames). The
+// defaults are the parity plan's: a clip longer than 241 output frames (31 latent frames) is a long clip,
+// windows of 16 latent frames with 2 latent frames of overlap. The tests force small values.
+std::uint32_t sliding_window_limit_frames() {
+  const char* text = std::getenv("ZETHUS_SLIDING_WINDOW_LIMIT");
+  const unsigned long parsed = text != nullptr ? std::strtoul(text, nullptr, 10) : 0ul;
+  return parsed != 0ul ? static_cast<std::uint32_t>(parsed) : 31u;
+}
+
+std::uint32_t sliding_window_frames_count() {
+  const char* text = std::getenv("ZETHUS_SLIDING_WINDOW_FRAMES");
+  const unsigned long parsed = text != nullptr ? std::strtoul(text, nullptr, 10) : 0ul;
+  return parsed != 0ul ? static_cast<std::uint32_t>(parsed) : 16u;
+}
+
+std::uint32_t sliding_window_overlap_count() {
+  const char* text = std::getenv("ZETHUS_SLIDING_WINDOW_OVERLAP");
+  const unsigned long parsed = text != nullptr ? std::strtoul(text, nullptr, 10) : 0ul;
+  return parsed != 0ul ? static_cast<std::uint32_t>(parsed) : 2u;
+}
+
 std::uint32_t audio_latent_frames(std::uint32_t frames, double fps) {
   // AudioLatentShape.from_video_pixel_shape: round(duration * 25), Python's round (half to even).
   return static_cast<std::uint32_t>(std::nearbyint((static_cast<double>(frames) / fps) * 25.0));
@@ -920,8 +941,18 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
   const std::uint32_t audio_frames = audio_latent_frames(job.frames, job.fps);
   const std::uint32_t video_tokens_1 = latent_frames * h1 * w1;
   const std::uint32_t video_tokens_2 = latent_frames * h2 * w2;
+  // Z-384: a long clip's stage 2 runs once per sliding window, so the progress total scales by the
+  // window count (the per-window step count is the stage's own; stage 1 stays whole).
+  const std::uint32_t sliding_limit = sliding_window_limit_frames();
+  const std::uint32_t sliding_window = sliding_window_frames_count();
+  const std::uint32_t sliding_overlap = sliding_window_overlap_count();
+  const bool sliding_partitioned =
+      latent_frames > sliding_limit && sliding_window < latent_frames && sliding_window > sliding_overlap;
+  const SlidingWindowPlan sliding_plan =
+      sliding_partitioned ? plan_sliding_windows(latent_frames, sliding_window, sliding_overlap) : SlidingWindowPlan{};
+  const std::uint32_t sliding_windows = sliding_partitioned ? sliding_plan.window_count : 1u;
   const std::uint32_t total_steps =
-      static_cast<std::uint32_t>(job.stage_1_sigmas.size() - 1 + job.stage_2_sigmas.size() - 1);
+      static_cast<std::uint32_t>(job.stage_1_sigmas.size() - 1 + sliding_windows * (job.stage_2_sigmas.size() - 1));
   sample_vram();
 
   std::error_code fs_ec;
@@ -1117,15 +1148,101 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
   }
 
   // Stage 2: the upsampled latent and the carried-over audio, each re-noised at the first sigma.
+  // Z-384: a long clip runs stage 2 once per sliding window (the reference's own long-video shape,
+  // wgp.py:13721). Window 0 is noised from the upsampled latent as a whole run's is; every later
+  // window's overlap head is anchored on the accumulated latent's blended tail (the continuation
+  // anchor), the window denoises on its own positions with the time axis shifted to its place, the
+  // seam is measured with Z-319's rel_l2 instrument before the blend, and the blend (a raised-cosine
+  // ramp across the overlap) stitches the window into the accumulated latent. The facts ride the
+  // result; the receipt's "sliding_window" carries them (the Z-371 pattern).
   const float stage_2_scale = job.stage_2_sigmas.front();
-  const std::vector<float> video_state_2 =
-      noised_state(Layout{video_tokens_2, latent_channels}, *upscaled_out, stage_2_scale);
-  const std::vector<float> audio_state_2 =
-      noised_state(Layout{audio_frames, audio_channels}, stage_1->audio_latent, stage_2_scale);
-  Result<JointSamplerResult> stage_2 =
-      run_stage(job.stage_2_sigmas, StepRule::Euler, video_state_2, audio_state_2, positions_2, video_tokens_2, 2,
-                static_cast<std::uint32_t>(job.stage_1_sigmas.size() - 1));
-  if (!stage_2) return std::move(stage_2).take_error();
+  const std::uint32_t stage_2_steps = static_cast<std::uint32_t>(job.stage_2_sigmas.size() - 1);
+  const std::uint32_t stage_2_step_base = static_cast<std::uint32_t>(job.stage_1_sigmas.size() - 1);
+  const std::size_t frame_floats_2 = static_cast<std::size_t>(h2) * w2 * latent_channels;
+  Result<JointSamplerResult> stage_2 = JointSamplerResult{};
+  if (!sliding_partitioned) {
+    const std::vector<float> video_state_2 =
+        noised_state(Layout{video_tokens_2, latent_channels}, *upscaled_out, stage_2_scale);
+    const std::vector<float> audio_state_2 =
+        noised_state(Layout{audio_frames, audio_channels}, stage_1->audio_latent, stage_2_scale);
+    stage_2 = run_stage(job.stage_2_sigmas, StepRule::Euler, video_state_2, audio_state_2, positions_2, video_tokens_2,
+                        2, stage_2_step_base);
+    if (!stage_2) return std::move(stage_2).take_error();
+    result.sliding_window = SlidingWindowFacts{false, job.frames, latent_frames, latent_frames, 0u, latent_frames,
+                                               1u, 0.0};
+  } else {
+    JointSamplerResult acc;
+    acc.video_latent.assign(static_cast<std::size_t>(video_tokens_2) * latent_channels, 0.0F);
+    acc.audio_latent.assign(static_cast<std::size_t>(audio_frames) * audio_channels, 0.0F);
+    double worst_seam = 0.0;
+    for (const SlidingWindowSlice& win : sliding_plan.windows) {
+      const std::uint32_t lw = win.length;
+      const std::uint32_t tokens_w = lw * h2 * w2;
+      // the window's clean video content: the upsampled latent's frames; a later window's overlap head is the
+      // accumulated latent's blended tail (the continuation anchor), so the two windows' seam starts close.
+      std::vector<float> clean_w(static_cast<std::size_t>(tokens_w) * latent_channels);
+      for (std::uint32_t f = 0; f < lw; ++f) {
+        const std::size_t src = static_cast<std::size_t>(win.start + f) * frame_floats_2;
+        std::copy_n(upscaled_out->begin() + static_cast<std::ptrdiff_t>(src), frame_floats_2,
+                    clean_w.begin() + static_cast<std::ptrdiff_t>(static_cast<std::size_t>(f) * frame_floats_2));
+      }
+      if (win.overlap_frames > 0u) {
+        const std::size_t anchor_floats = static_cast<std::size_t>(win.overlap_frames) * frame_floats_2;
+        const std::size_t acc_tail = (static_cast<std::size_t>(win.start) * frame_floats_2) - anchor_floats;
+        std::copy_n(acc.video_latent.begin() + static_cast<std::ptrdiff_t>(acc_tail),
+                    static_cast<std::ptrdiff_t>(anchor_floats), clean_w.begin());
+      }
+      const std::vector<float> video_state_2 = noised_state(Layout{tokens_w, latent_channels}, clean_w, stage_2_scale);
+      // the audio lane stays whole: the joint model's audio path is sized by the full extent (its
+      // tokens do not slice with the video's windows), and audio is the small stream. Every window
+      // denoises the same whole audio state and the last window's answer is the run's audio.
+      const std::vector<float> audio_state_2 =
+          noised_state(Layout{audio_frames, audio_channels}, stage_1->audio_latent, stage_2_scale);
+      // the window's positions: the same function over the window's frames, with the time axis carried to
+      // the window's place (the clamp in the formula is inactive from the second latent frame on, so the
+      // shift is exact; the first window is the whole run's own head and needs no shift).
+      std::vector<float> positions_w = video_token_positions(lw, h2, w2, job.fps);
+      if (win.start > 0u) {
+        const double shift = static_cast<double>(win.start) * 8.0 / static_cast<double>(job.fps);
+        for (std::size_t t = 0; t < tokens_w; ++t) {
+          positions_w[(0 * tokens_w + t) * 2 + 0] += static_cast<float>(shift);
+          positions_w[(0 * tokens_w + t) * 2 + 1] += static_cast<float>(shift);
+        }
+      }
+      Result<JointSamplerResult> ran = run_stage(job.stage_2_sigmas, StepRule::Euler, video_state_2, audio_state_2,
+                                                 positions_w, tokens_w, 2, stage_2_step_base + win.index * stage_2_steps);
+      if (!ran) return std::move(ran).take_error();
+      acc.audio_latent = ran->audio_latent;  // the audio is whole in every window; the last answer is the run's
+      // the seam, measured before the blend: the accumulated latent's overlap tail against the window's
+      // denoised head, in Z-319's instrument. The blend (raised cosine) stitches the window in.
+      if (win.overlap_frames > 0u) {
+        const std::size_t seam_floats = static_cast<std::size_t>(win.overlap_frames) * frame_floats_2;
+        const std::size_t acc_tail = (static_cast<std::size_t>(win.start) * frame_floats_2) - seam_floats;
+        worst_seam = std::max(worst_seam, seam_rel_l2(
+            std::span<const float>(acc.video_latent).subspan(acc_tail, seam_floats),
+            std::span<const float>(ran->video_latent).subspan(0, seam_floats)));
+        for (std::uint32_t f = 0; f < win.overlap_frames; ++f) {
+          const std::size_t dst = (static_cast<std::size_t>(win.start) + f) * frame_floats_2;
+          const std::size_t src = static_cast<std::size_t>(f) * frame_floats_2;
+          blend_overlap(std::span<const float>(acc.video_latent).subspan(dst, frame_floats_2),
+                        std::span<const float>(ran->video_latent).subspan(src, frame_floats_2),
+                        std::span<float>(acc.video_latent).subspan(dst, frame_floats_2));
+        }
+      }
+      // stitch the window's new frames (window 0: everything)
+      const std::uint32_t new_start = win.start + win.overlap_frames;
+      for (std::uint32_t f = win.overlap_frames; f < lw; ++f) {
+        const std::size_t dst = static_cast<std::size_t>(new_start + (f - win.overlap_frames)) * frame_floats_2;
+        std::copy_n(ran->video_latent.begin() + static_cast<std::ptrdiff_t>(static_cast<std::size_t>(f) * frame_floats_2),
+                    frame_floats_2, acc.video_latent.begin() + static_cast<std::ptrdiff_t>(dst));
+      }
+    }
+    worst_seam = worst_seam > 1.0 ? 1.0 : worst_seam;
+    result.sliding_window = SlidingWindowFacts{true, job.frames, latent_frames, sliding_plan.window,
+                                               sliding_plan.overlap, sliding_plan.stride,
+                                               sliding_plan.window_count, worst_seam};
+    *stage_2 = std::move(acc);
+  }
   // the last pass is done: the resident bank is given back before the decodes, which need the card (the model runs no more passes)
   note_bank();
   model->release_bank();

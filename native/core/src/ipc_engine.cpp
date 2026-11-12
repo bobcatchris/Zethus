@@ -1396,6 +1396,8 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
     // Z-334: the mux's two input streams the run deleted, for a reader of the log (the receipts do not carry it: the files are simply not there).
     // Z-371: how the video decode was cut, in the session log (the finished event carries the same facts as "decode_tiling").
     if (done) note(strf("job %s %s", job->id.c_str(), ltx25::decode_tiling_line(done->decode_tiling).c_str()));
+    // Z-384: how a long clip was partitioned into sliding windows (the finished event carries the same facts).
+    if (done) note(strf("job %s %s", job->id.c_str(), ltx25::sliding_window_line(done->sliding_window).c_str()));
     if (done && done->raw_streams_freed_bytes != 0) {
       note(strf("job %s streams_deleted bytes=%llu (frames.rgb24 and audio.s16le, the mux's inputs; ZETHUS_KEEP_JOB_FRAMES=1 keeps them)", job->id.c_str(),
                 static_cast<unsigned long long>(done->raw_streams_freed_bytes)));
@@ -1455,6 +1457,7 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
   w.key("audio_sample_rate").value(fields.audio_sample_rate);
   // Z-371: the tiling the video decode used (axis, tile size, overlap, count), so a receipt names where a clip's seams are.
   w.key("decode_tiling").raw(ltx25::decode_tiling_json(done->decode_tiling));
+  w.key("sliding_window").raw(ltx25::sliding_window_json(done->sliding_window));
   w.key("backend").begin_object();
   w.key("name").value(config_.backend);
   w.key("vendor").value(description_.vendor);
