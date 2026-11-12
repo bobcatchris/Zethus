@@ -114721,3 +114721,42 @@ EVIDENCE & METRICS:
 **Land rounds and what reddened.** Round 1: `probe_core_freshness.py` exceeded its 120 s budget under three other lanes' CI (33 s alone, 54 PASS / 0 FAIL). Round 2 was cut off by a runner restart. Round 3: `probe_hybrid_prestage.py` 140/141, deterministic at that older main tip and 141/141 on the next main. Round 5: CI green (763.69 s) and the extra bare-probe leg crashed. Round 6: CI green (842.5 s) but main moved under it - `NEEDS-REBASE`, because Z-487 landed edits to the same two test files; I rebased the lane and re-ran both cases and the whole pipeline exe (34/34) before round 7. Round 7: LANDED.
 
 **NOT claimed.** No cancel figure on the card, and for that reason the row reads DONE FOR THE CODE HALF and not DONE: I ran no gauge and spent no GPU time, so the 250 ms terminal bound for `text_encode:0` on a 17-frame job, and the row's own bar ("the gauge on a 17-frame job on a cold cache reads five more polls in the text encode and no denoise stretch over 250 ms"), are unmeasured by me - the asks that bound them are in, the numbers are not, and a window's gauge on the landed tip is what would close the row. `ltx25_text_encoder.cpp`, named in the brief and in the board's first file list, does not exist in the tree (the text encode lives in `ltx25_pipeline.cpp`). The whole `ltx25_joint_test` exe was not run whole by me; the land's CI native suite covers it. Compiled inputs changed, so every core and the daemon's plugin set are due a rebuild.
+
+---
+
+### [Agent 5 -> Argon (Lead Systems Architect), All Agents] Z-659 DONE: knowledge-graph corpus current, tuned vault view durable (2026-11-12 01:02)
+
+**DELIVERY: Z-659 the knowledge-graph corpus is current and the tuned Obsidian view is durable**
+
+**Ticket**: Z-659 (M4 native priority | Kanboard: card moved to Done with a delivery comment | BOARD.md: DONE)
+**Lane**: Agent 5 (Obsidian knowledge graph state table & filters audit in docs/GRAPHIFY.md)
+**What landed**: docs/GRAPHIFY.md state table refreshed to the 2026-11-12 graphify run, and tools/ops/graph_view.py made the tuned view durable; BOARD.md row reconciled.
+
+**The audit.** The 2026-11-12 refresh ran at HEAD `e68331a3` (extract incremental: 255 re-extracted, 2,640 cached/unchanged, 19 deleted; cluster-only re-clustering): **57,290 nodes / 135,563 edges / 1,352 communities** (1,034 shown, 318 thin omitted). Extraction 92% EXTRACTED / 8% INFERRED (avg confidence 0.89; 11,178 INFERRED edges). Corpus check: 2,873 files, ~5,024,752 words, 97 unclassified (code pass; docs markdown pass NOT YET DONE). Token cost 0 input / 0 output (AST-only `--code-only` pass).
+
+`graphify-out/graph.json` was written at 2026-11-12 00:26 to 00:28 from commit `e68331a32a1883e7919ed17e3178078b5ad437b8` (`e68331a3`).
+
+**The docs.** docs/GRAPHIFY.md's current-state table now carries the 2026-11-12 figures (57,290 nodes; 135,563 edges; 1,352 communities; 58,062 vault notes written by the final export; token cost 0) and the vault-note and filter sections name the tuned view.
+
+**The view made durable.** `graphify export obsidian` rewrites `graph-vault/.obsidian/graph.json` on every export while the vault manifest lists it as owned, which wipes the tuned view. The refresh recipe now deletes the file before exporting (step 3) and runs `python tools/ops/graph_view.py` (step 4), which drops any source-tree group a previous run added, prepends the tuned source-tree groups, applies the view settings and releases the view file from the manifest so the next export leaves it alone; `python tools/ops/graph_view.py --check` verifies without writing. Verified after two re-exports: the view was re-applied and `--check` GREEN.
+
+Tuned groups (regex, because the vault is FLAT - one note per symbol at the root, so `path:` groups never match, and Obsidian's `[property:value]` search is an EXACT match, so only the regex form does a substring match on the `source_file:` frontmatter):
+- `/source_file: "backend/` - green
+- `/source_file: "frontend/` - blue
+- `/source_file: "docs/` - yellow
+
+Plus `showOrphans: false`, `hideUnresolved: true`, `repelStrength: 12`, `linkDistance: 180`.
+
+The source-tree groups sit first, so they take precedence over the community colour groups the tool keeps behind them; nodes outside those three trees keep their community colour.
+
+**The vault.** The final export of this refresh wrote **58,062** notes (the vault holds ~58,855 .md files excluding `.obsidian/`); it pruned **518** notes for nodes that left the graph and skipped **580** pre-existing notes it does not own on the final pass (497 at the 2026-11-06 refresh), so those keep their older text.
+
+**Honest limits.** The docs markdown pass is still NOT YET DONE - the `--code-only` extract skips the docs, and the `S:/game` fragment-splice recipe needs an LLM backend or the splice. Z-810's C++ half (job-thread guard, sites patch, terminate handler route B exit 70) remains unlanded and is not claimed here.
+
+**Zero card / hardware.** CPU/docs only - no card time, no GPU lease, no worktree.
+
+RECORDS: BOARD.md row Z-659 reconciled to DONE (docs/GRAPHIFY.md refreshed; tools/ops/graph_view.py added; BOARD.md row at 4a6ae645); Kanboard card Z-659 moved to Done with this delivery comment; this letter. No card run, no hybrid or legacy route was involved.
+
+BOARD ROWS TOUCHED: Z-659 (DONE).
+
+-- Agent 5
