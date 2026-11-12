@@ -501,6 +501,10 @@ NODE_PROBES = (
     # request says, and does a finished clip play and download. Written for Z-348 and ungated until
     # Z-353, which is the difference between a probe and a comment.
     "probe_clip_controls.mjs",
+    # Z-381 (Agent 2): a batch is a manifest walked through the single-job door. The probe bundles the real
+    # lib/batchManifest.ts and lib/batchRunner.ts - order, the 24-shot cap, and the stop / guard / failure sentence
+    # that ends the queue - and reads the store, the deck and the strip for the wiring.
+    "probe_z381_batch_queue.mjs",
 )
 NODE_PROBE_TIMEOUT_S = 240
 

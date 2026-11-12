@@ -19,6 +19,7 @@ import {
 import { useComposerStore } from "@/store/useComposerStore";
 import { useRackStore } from "@/store/useRackStore";
 import { useSettingsStore } from "@/store/useSettingsStore";
+import type { BatchShot } from "@/lib/batchManifest";
 
 // Decline HMR so store edits reload cleanly instead of leaving the React tree
 // subscribed to a stale store instance (see useLayoutStore.ts).
@@ -164,6 +165,20 @@ export function randomSeed(): number {
   return Math.floor(Math.random() * 2 ** 31);
 }
 
+/**
+ * The batch in flight (Z-381): its shots, the one being sent, and the sentence it stopped with. A batch holds no
+ * second dispatch path - every shot goes through the same single-job door in order - so this is only what the
+ * stage has to say while the queue works.
+ */
+export interface StudioBatch {
+  shots: BatchShot[];
+  /** 1-based position of the shot in flight. */
+  index: number;
+  total: number;
+  /** The words the batch stopped with; null while it runs and after a clean finish. */
+  sentence: string | null;
+}
+
 interface StudioStoreState {
   /** The session on the stage. */
   sessionId: string;
@@ -174,6 +189,16 @@ interface StudioStoreState {
   activeItemId: string | null;
   /** The other sessions, newest first. The one on the stage is not in here. */
   sessions: Session[];
+  /** The batch queue in flight, or null (M1-381: one shot at a time, in order). */
+  batch: StudioBatch | null;
+  /** Open a batch: its shots and the first position. Nothing is dispatched here. */
+  startBatch: (shots: BatchShot[]) => void;
+  /** Move the queue to a shot (1-based). */
+  setBatchPosition: (index: number) => void;
+  /** End the batch with its own sentence (the guard's, the stop's, or the finish line). */
+  haltBatch: (sentence: string) => void;
+  /** Take the strip off the stage; a running queue is left alone. */
+  clearBatch: () => void;
 
   selectItem: (id: string) => void;
   addItem: (item: StudioItem) => void;
@@ -227,6 +252,22 @@ export const useStudioStore = create<StudioStoreState>()(
       items: [],
       activeItemId: null,
       sessions: [],
+      batch: null,
+
+      startBatch: (shots) =>
+        set({ batch: { shots: [...shots], index: shots.length > 0 ? 1 : 0, total: shots.length, sentence: null } }),
+
+      setBatchPosition: (index) =>
+        set((state) =>
+          state.batch === null
+            ? state
+            : { batch: { ...state.batch, index: Math.min(Math.max(1, Math.round(index)), state.batch.total) } }
+        ),
+
+      haltBatch: (sentence) =>
+        set((state) => (state.batch === null ? state : { batch: { ...state.batch, sentence } })),
+
+      clearBatch: () => set({ batch: null }),
 
       selectItem: (id) => {
         if (get().items.some((item) => item.id === id)) {

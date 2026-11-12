@@ -105,6 +105,9 @@ import {
   type EnhanceDraft,
 } from "@/lib/enhancedPrompt";
 import { dispatchEnhancePrompt, dispatchGenerate } from "@/lib/gateway";
+import { BatchStrip } from "@/components/stage/BatchStrip";
+import { batchPromptLines, expandBatchManifest } from "@/lib/batchManifest";
+import { batchOutcomeSentence, runBatch, type BatchSettlement } from "@/lib/batchRunner";
 import { composeStyledNegative, composeStyledPrompt } from "@/lib/stylePresets";
 import { loraPayload } from "@/lib/lora";
 import { StyleMatrix } from "@/components/inspector/StyleMatrix";
@@ -585,6 +588,9 @@ export function InspectorDeck({
   const familyStepCount = familyRecipe?.steps ?? null;
   const stepsShown = stepsReadout(steps, familyStepCount);
   const runSteps = stepsForRequest(steps) || familyStepCount || 0;
+  // Z-381: a prompt list is one prompt per line, and the batch button appears once there is more than one shot
+  // to run - the ordinary single-shot submit below is untouched.
+  const batchLines = batchPromptLines(prompt).length;
   // The sampler and shift the family runs with, printed only where the legacy route really passes them
   // (`engine_bridge.py:1887`/`:1916`); on a native/hybrid checkpoint the core's own pipeline owns them.
   const recipeShown = recipeReadout(familyRecipe, routeIsCore(selectedModel?.route ?? null));
@@ -705,18 +711,54 @@ export function InspectorDeck({
   };
 
   /**
+   * Resolve when a minted shot has settled, in the store's own words: it finished, it was stopped, the guard
+   * stopped it (Z-307), or it failed. The batch runner waits on this rather than on the dispatch, which answers
+   * when the gateway accepts the job (Z-381).
+   */
+  const waitSettled = (itemId: string): Promise<BatchSettlement> =>
+    new Promise((resolve) => {
+      const read = (): BatchSettlement | null => {
+        const item = useStudioStore.getState().itemById(itemId);
+        if (!item || item.status === "generating") return null;
+        if (item.status === "cancelled") return { kind: "cancelled" };
+        if (item.failureKind === "vram_violation") return { kind: "guard", frames: item.frames ?? null };
+        if (item.status === "error") return { kind: "failed", detail: item.failure ?? null };
+        return { kind: "completed" };
+      };
+      const now = read();
+      if (now !== null) {
+        resolve(now);
+        return;
+      }
+      const unsubscribe = useStudioStore.subscribe(() => {
+        const settled = read();
+        if (settled !== null) {
+          unsubscribe();
+          resolve(settled);
+        }
+      });
+    });
+
+  /**
    * Generate: mint a generating item (a still for image checkpoints, a clip
    * for video ones), then dispatch it. Stills carry their explicit pixel
    * shape both on the item and on the wire. Returns whether a run started.
    */
-  const handleGenerate = (): boolean => {
-    const typed = prompt.trim();
-    if (!typed || !runnable) return false;
+  const handleGenerate = (promptOverride?: string, seedOverride?: number): string | null => {
+    const typed = (promptOverride ?? prompt).trim();
+    if (!typed || !runnable) return null;
     // The style chips augment what the engine receives; the field keeps the typed words (Z-032).
     const text = composeStyledPrompt(typed, styleIds);
     const styledNegative = composeStyledNegative(negativePrompt, styleIds);
-    const runSeed = seedLocked && seed !== null && seed >= 0 ? seed : randomSeed();
-    if (!seedLocked) {
+    // a batch shot carries its own seed (Z-381): a locked sweep walks seed, seed + 1, ... and the Studio's own
+    // field is left as the user set it, so the next manual run does not inherit a shot's seed
+    const runSeed =
+      seedOverride !== undefined && seedOverride !== null
+        ? seedOverride
+        : seedLocked && seed !== null && seed >= 0
+          ? seed
+          : randomSeed();
+    if (seedOverride === undefined && !seedLocked) {
       setSeed(runSeed);
     }
     const base = {
@@ -764,7 +806,7 @@ export function InspectorDeck({
         ...options,
         ...(qualityRefused ? {} : { quality: qualityState }),
       });
-      return true;
+      return item.id;
     }
     // the length travels as the frame count the chips name, already on the checkpoint's own grid
     const frames = rackFrameCount ?? (clip ? clipChoice(clip, clipSeconds, family).frames : undefined);
@@ -774,9 +816,9 @@ export function InspectorDeck({
     const startImage = imagesRefused ? null : startFrameFor(rackStart, conditioning?.url);
     // Z-646: the continue choice is refused here, before a clip exists, when the gateway would refuse it
     const continueChoice = useContinuationStore.getState();
-    if (continuationRefusal(continueChoice, family, Boolean(startImage))) return false;
+    if (continuationRefusal(continueChoice, family, Boolean(startImage))) return null;
     // M458 Z-644 mirror (msg-475): the partial denoise the run would send, refused without a picture before it exists
-    if (denoiseRefusal(denoiseInEffect, family, Boolean(startImage))) return false;
+    if (denoiseRefusal(denoiseInEffect, family, Boolean(startImage))) return null;
     const videoOptions = {
       ...(promptPlus && promptPlusState === "ready" ? { promptEnhancer: true } : {}),
     };
@@ -809,7 +851,41 @@ export function InspectorDeck({
       continuation: continuationFields(continueChoice),
       ...(qualityRefused ? {} : { quality: qualityState }),
     });
-    return true;
+    return item.id;
+  };
+
+  /**
+   * Run the prompt list as a batch (Z-381): the shots go through `handleGenerate` - the same single-job door a
+   * click uses - one at a time, each waiting for the one before it to settle. A stop, a guard spill or a failure
+   * ends the batch with that shot's own sentence; nothing after it is sent.
+   */
+  const runBatchList = async () => {
+    const expanded = expandBatchManifest({
+      mode: "prompt_list",
+      promptListText: prompt,
+      seed: seed ?? 0,
+      seedLocked,
+    });
+    if (!expanded.ok) {
+      // the refusal is the manifest's own sentence, shown where the queue would be
+      useStudioStore.getState().startBatch([{ prompt: expanded.refusal, seed: 0 }]);
+      return;
+    }
+    useStudioStore.getState().startBatch(expanded.shots);
+    let current: string | null = null;
+    const outcome = await runBatch(expanded.shots, {
+      start: async (shot, index) => {
+        useStudioStore.getState().setBatchPosition(index);
+        current = handleGenerate(shot.prompt, shot.seed);
+        return current !== null;
+      },
+      settled: async () => (current === null ? { kind: "failed", detail: null } : waitSettled(current)),
+      stillWanted: () => useStudioStore.getState().batch !== null,
+    });
+    const sentence = batchOutcomeSentence(outcome, expanded.shots.length);
+    useStudioStore.getState().haltBatch(
+      sentence ?? (outcome.finished ? `Batch finished: ${expanded.shots.length} shots` : "The batch did not finish.")
+    );
   };
 
   /** Animate to Video: branch the conditioned still into a video run. Returns whether a run started. */
@@ -2005,7 +2081,18 @@ export function InspectorDeck({
         </div>
 
         <div className="deck-foot">
+          <BatchStrip className="mb-2 w-full" />
           {hint && <span className="plan-hint">{hint}</span>}
+          {batchLines > 1 && !runningItem && (
+            <button
+              type="button"
+              onClick={() => void runBatchList()}
+              title={`Run ${batchLines} prompts one after another through the single-job door`}
+              className="generate"
+            >
+              Run {batchLines} shots
+            </button>
+          )}
           {runningItem ? (
             /* the primary action of a running render: stop it, without unloading the model */
             <button
