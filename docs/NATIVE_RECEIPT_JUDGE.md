@@ -51,6 +51,14 @@ CLI:  --criteria | --selftest | --receipt R [--allow-staged-text] [--expect-mode
 
 The native proof runner writes, beside each native receipt, a JSON list of `{"t": ..., "procs": [{"pid": ..., "name": ..., "cmd": ...}], "registered_workers": [pid, ...]}`, one read-only process-table sample every 2 to 5 seconds during the job (`native/tools/gateway_session/proc_sidecar.py`, branch `swarm/cursor/native-proc-sidecar` `8a991815`). `--sidecar` reads that shape. Without a sidecar the judge can show the worker's absence only as evidence in the receipt, never as an OS fact, and says so.
 
+## C2(d) gateway staging allowlist (Z-730)
+
+The C2(d) all-core rule was widened at Z-730 after it read NOT NATIVE on real receipts that carried every key the rule was written to test. `result.staging` may now carry, beside the six keys the all-core design writes (`text_stage`, `text_cache`, `tokens`, `token_ids_sha256`, `video_noise`, `audio_noise`), the gateway's own job and routing metadata: `dir`, `prompt`, `family`, `seed`, `geometry`, `attention_mode`, `attention_requested`, `encoder_checkpoint`, `decode_stage`, `noise_tape`. Every other key is still refused, and `text_hidden_states` stays refused because it is the worker text encoder's own output and not an envelope fact. `result.poststage.produced_media` may be `False` or absent: the core writes the clip itself and does not stamp the field on every receipt, so its absence is no evidence of a worker.
+
+The CLI's exit code now counts `CORE MODELS, GATEWAY STAGED` as a pass (before Z-730 it read only `NATIVE PASS*`, so a granted verdict exited 1 and any caller reading the status read it as a failure).
+
+Evidence for the change: the three W4A8-1 receipts (`outputs/receipts/20261110-054801_W4A8-1_pass.json`, `20261110-094002_W4A8-1_pass.json`, `20261110-110749_W4A8-1_pass.json`) and the int8 family's own Z-253 receipts all carry this shape. Their clips are tracked in `outputs/videos/` so the judge can decode them in any checkout. All three W4A8-1 receipts read `CORE MODELS, GATEWAY STAGED` with zero reasons after the change, and `tools/ops/probe_qualification_h3_fasth3_omni_w4a8.py` holds that verdict as its check I.
+
 ## Limits
 
 1. No real fully native receipt exists on disk to test against (the newest 400 receipts hold only hybrid and legacy modes). The field names come from the real hybrid receipt and from `mock_core.py`, so the first real native receipt may need a one-line fix, which OpenCode makes and re-hashes. (OpenCode, 19:19)

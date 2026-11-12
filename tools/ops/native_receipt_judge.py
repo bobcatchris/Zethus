@@ -27,6 +27,11 @@ THE CONDITIONS (every one must hold; the first that fails is reported with ALL t
   C5 MEDIA       the clip named by result.output_file exists, decodes, has result.frames frames at result.width x result.height, is not blank (mean luma >= 8) and has picture in it
                  (frame std >= 4, and the frames are not all identical).  The receipt's own verdict is PASS and none of its own checks[] is ok:false.
   C6 KERNELS     result.kernel_ids is non-empty (the core ran a kernel; a receipt with none did not run a model).
+C2(d) ALLOWED GATEWAY STAGING (Z-730): result.staging may carry the six keys the all-core design writes (text_stage, text_cache, tokens, token_ids_sha256,
+video_noise, audio_noise) plus the gateway's own job and routing metadata (dir, prompt, family, seed, geometry, attention_mode, attention_requested,
+encoder_checkpoint, decode_stage, noise_tape).  Any other key is refused, and text_hidden_states stays refused: that is the worker text encoder's own
+output, not an envelope fact.  result.poststage.produced_media may be False or absent (None): the core writes the clip itself and does not always stamp
+the field, so its absence is no evidence of a worker.
 Options: --expect-family F (result.family, the family the CORE says it ran, must equal F, e.g. h3_fasth3_omni_w4a8 for the Z-686 switch; R4: the request's model name is what was asked, result.family is what ran,
 and a receipt that names no result.family cannot satisfy the option); --allow-staged-text names the ONE worker piece Argon allowed until the H3 text encoder
 is native (Z-690): result.hybrid_components == ["text_encoder"] exactly, every other route native/not_used, and the verdict reads NATIVE PASS WITH STAGED TEXT, never NATIVE PASS; C1 then
@@ -97,6 +102,9 @@ VERDICT_NATIVE_PASS_WITH_STAGED_TEXT = "NATIVE PASS WITH STAGED TEXT"
 VERDICT_CORE_MODELS_GATEWAY_STAGED = "CORE MODELS, GATEWAY STAGED"
 VERDICT_NOT_NATIVE = "NOT NATIVE"
 VERDICT_NOT_JUDGED = "NOT JUDGED"
+# the verdicts that mean the receipt is a pass; the CLI's exit code reads this tuple (Z-730: CORE MODELS, GATEWAY STAGED
+# was added as a verdict at Z-712 but the exit code still read only NATIVE PASS, so a granted verdict exited 1)
+PASSING_VERDICTS = (VERDICT_NATIVE_PASS, VERDICT_NATIVE_PASS_WITH_STAGED_TEXT, VERDICT_CORE_MODELS_GATEWAY_STAGED)
 
 EXPLANATION_CORE_MODELS_GATEWAY_STAGED = "NO MODEL COMPONENT RAN IN THE WORKER; the gateway staged tokens and tape"
 
@@ -107,6 +115,19 @@ ALLOWED_GATEWAY_STAGING_KEYS = frozenset({
     "token_ids_sha256",
     "video_noise",
     "audio_noise",
+    # Gateway job and routing metadata (harmless envelope facts; not model executions).  Z-730: the gateway writes these
+    # beside the staging keys, so an allowlist cut against a synthetic fixture refused its own receipts (the int8 family's
+    # Z-253 receipts and the W4A8 family's three W4A8-1 receipts carry them).
+    "dir",
+    "prompt",
+    "family",
+    "seed",
+    "geometry",
+    "attention_mode",
+    "attention_requested",
+    "encoder_checkpoint",
+    "decode_stage",
+    "noise_tape",
 })
 
 
@@ -248,8 +269,8 @@ def judge_receipt(rec: dict, allow_staged_text: bool = False, expect_family: str
             f_dec = poststage.get("frames_decoded")
             if f_dec is None or not isinstance(f_dec, (int, float)) or f_dec <= 0:
                 bad.append(f"C2 result.poststage.frames_decoded is {f_dec!r}, expected > 0")
-            if poststage.get("produced_media") is not False:
-                bad.append(f"C2 result.poststage.produced_media is {poststage.get('produced_media')!r}, expected False")
+            if poststage.get("produced_media") not in (False, None):
+                bad.append(f"C2 result.poststage.produced_media is {poststage.get('produced_media')!r}, expected False or None")
 
         # Prestage Breakdown
         pb = res.get("prestage_breakdown")
@@ -618,6 +639,27 @@ def selftest() -> int:
         check(r_ac["verdict"] == VERDICT_CORE_MODELS_GATEWAY_STAGED, f"synthetic all-core gateway-staged receipt is CORE MODELS, GATEWAY STAGED ({r_ac['verdict']}, {r_ac['reasons']})")
         check(EXPLANATION_CORE_MODELS_GATEWAY_STAGED in r_ac["notes"], "explanation note present in all-core receipt output")
         check("NATIVE PASS" not in r_ac["verdict"], "verdict does not contain 'NATIVE PASS'")
+        # Z-730: the shape the gateway actually writes must be admitted (the six staging keys plus its own envelope facts, no poststage.produced_media)
+        good_real = _good_all_core(clip)
+        good_real["result"]["staging"].update({
+            "dir": "outputs/videos", "prompt": "a red fox in the snow", "family": "h3_fasth3_omni_w4a8", "seed": 1234,
+            "geometry": {"width": 832, "height": 480, "frames": 22}, "attention_mode": "vsa", "attention_requested": "vsa",
+            "encoder_checkpoint": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors", "decode_stage": "core", "noise_tape": {"seed": 1234},
+        })
+        good_real["result"]["poststage"].pop("produced_media")      # the gateway does not stamp the field on every receipt
+        out_real = judge_receipt(good_real, expect_family="h3_fasth3_omni_w4a8")
+        check(out_real["verdict"] == VERDICT_CORE_MODELS_GATEWAY_STAGED,
+              f"Z-730: gateway metadata in staging and no poststage.produced_media are CORE MODELS, GATEWAY STAGED ({out_real['verdict']}: {out_real['reasons'][:2]})")
+        rec_pm = copy.deepcopy(good_real); rec_pm["result"]["poststage"]["produced_media"] = True
+        out_pm = judge_receipt(rec_pm)
+        check(out_pm["verdict"] == "NOT NATIVE" and any("produced_media" in x for x in out_pm["reasons"]),
+              "a core poststage that says it produced the media is NOT NATIVE")
+        rec_hs = copy.deepcopy(good_real); rec_hs["result"]["staging"]["text_hidden_states"] = "ckpts/hidden.pt"
+        out_hs = judge_receipt(rec_hs)
+        check(out_hs["verdict"] == "NOT NATIVE" and any("text_hidden_states" in x for x in out_hs["reasons"]),
+              "Z-730: text_hidden_states is still refused under the widened allowlist")
+        check(VERDICT_CORE_MODELS_GATEWAY_STAGED in PASSING_VERDICTS,
+              "the CLI's exit code counts CORE MODELS, GATEWAY STAGED as a pass (it exited 1 before Z-730)")
 
         def mut_ac(fn, tag, want="C2", **kw):
             rec = copy.deepcopy(good_ac); fn(rec)
@@ -698,7 +740,7 @@ def main() -> int:
     print(s)
     if a.out:
         Path(a.out).write_text(s, encoding="utf-8")
-    return 0 if out["verdict"].startswith("NATIVE PASS") else 1
+    return 0 if out["verdict"] in PASSING_VERDICTS else 1
 
 
 if __name__ == "__main__":

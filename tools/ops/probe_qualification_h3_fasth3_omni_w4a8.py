@@ -1,4 +1,4 @@
-"""Z-687: the h3_fasth3_omni_w4a8 x w4a8 x hybrid x windows+gfx1100 cell, judged from the receipts it cites.
+"""Z-687/Z-730: the h3_fasth3_omni_w4a8 x w4a8 x hybrid x windows+gfx1100 cell, judged from the receipts it cites.
 
 Why this exists. The cell's route entry and its claim file both read `build_verified`, and the receipts that prove the
 model actually ran on this card sat in a scratch tree where nothing in git named them. `backend/app/engine/ipc/routing.py`
@@ -7,8 +7,8 @@ performance_qualified, production_enabled - and docs/NATIVE_BACKEND_ARCHITECTURE
 rung means, so a promotion has to name a rung and be held to it. This file holds the e2e rung to the three native jobs:
 a fixed-seed output completed on the gates the receipts themselves carry.
 
-What it checks (CPU only: no card, no lease, no core, no process, and the judge's own verdict is deliberately not
-consulted - see H and the note about the Z-712 C2(d) rule below):
+What it checks (CPU only: no card, no lease, no core, no process; and since Z-730 the tree's own judge is the rung's last
+word, so it is read from this tree and its verdict is check I):
   A  the claim: schema, family against its own file name, backend, cell, a state on the ladder, not below the floor.
   B  the route entry: present for the family and cell, hybrid, every hybrid_component in the pre- or post-stage group,
      the h3_staged kind, and a `qualification` reading exactly the claim's state.
@@ -31,30 +31,38 @@ consulted - see H and the note about the Z-712 C2(d) rule below):
      (same transformer bytes, size, frames, steps, seed), and the frozen baseline file may be absent - the soak plan
      carries this cell as a proposed row - but if it is absent the claim may not name it, and if it is present its
      manifest pin must equal the file in the tree and its frozen block must equal the receipts' workload.
+  I  the judge, read from this tree (tools/ops/native_receipt_judge.py), must rule CORE MODELS, GATEWAY STAGED on every
+     cited receipt with no reason attached. That is the memory rung's own test - the gateway staged the text and the tape
+     and every neural network ran in the core - and it is what Z-730's C2(d) widening is for.
 
-Then four mutants of the claim (temp copies only; the tree is never edited), each of which must be caught:
+Then six mutants (temp copies only; the tree is never edited), each of which must be caught:
   M01 the state set to an off-ladder name ("qualified")        -> A
-  M02 the route promoted while the claim is not                -> B
+  M02 the route promoted past the claim                        -> B
   M03 one cited receipt deleted                               -> C
   M04 a receipt's judged spill raised to 12.5 MB              -> E
+  M05 a receipt's poststage.produced_media raised to True     -> I (the judge refuses a core decode that says it made the clip)
+  M06 a receipt's staging given text_hidden_states            -> I (the worker text encoder's own output is refused)
 
-On the judge, plainly: tools/ops/native_receipt_judge.py at 47a7bd0b (the Z-712 C2(d) all-core rule) reads NOT NATIVE
-on these receipts for two shape reasons - `result.staging contains disallowed key(s)` for the gateway metadata keys
-(dir, prompt, family, seed, geometry, noise_tape, decode_stage, attention_*) and `result.poststage.produced_media is
-None`. Every key that rule asks for is present (text_stage, tokens, token_ids_sha256, text_cache), and the int8
-family's own Z-253 receipts carry the same shape, so the rule refuses the tree's accepted evidence too: this probe
-checks the evidence the rule was written to test, not the rule's current key list. That is why the claim stops at
-e2e_verified and the judge's admissibility is what memory_verified is owed.
+On the judge, plainly: at 47a7bd0b (the Z-712 C2(d) all-core rule) it read NOT NATIVE on these receipts for two shape
+reasons - `result.staging contains disallowed key(s)` for the gateway's own metadata (dir, prompt, family, seed,
+geometry, noise_tape, decode_stage, attention_mode, attention_requested, encoder_checkpoint) and
+`result.poststage.produced_media is None`. Every key the rule was written to test was present (text_stage, tokens,
+token_ids_sha256, text_cache) and no worker started, and the int8 family's own Z-253 receipts carry the same shape, so
+the rule refused the tree's accepted evidence rather than a job. Z-730 widened the allowlist to those envelope keys and
+admitted an absent produced_media (the core writes the clip itself and does not always stamp the field), while keeping
+text_hidden_states and every key the gateway did not write refused. The judge now rules CORE MODELS, GATEWAY STAGED on
+all three, and I is the check that holds it there.
 
     python tools/ops/probe_qualification_h3_fasth3_omni_w4a8.py                 checks, then the mutants
     python tools/ops/probe_qualification_h3_fasth3_omni_w4a8.py --selftest      the same, named explicitly
     python tools/ops/probe_qualification_h3_fasth3_omni_w4a8.py --no-mutants
-    python tools/ops/probe_qualification_h3_fasth3_omni_w4a8.py --state e2e_verified   exit 0 only at that rung
+    python tools/ops/probe_qualification_h3_fasth3_omni_w4a8.py --state memory_verified   exit 0 only at that rung
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import sys
 from pathlib import Path
@@ -70,9 +78,11 @@ CAP_MB = 20876.0
 SHARED_LIMIT_MB = 0.0
 CANCEL_LAW_S = 0.250
 CELL = "windows+gfx1100"
-STATE = "e2e_verified"
+STATE = "memory_verified"
 MIN_SAMPLES = 40
 MIN_RECEIPTS = 3
+JUDGE = ROOT / "tools" / "ops" / "native_receipt_judge.py"
+JUDGE_VERDICT = "CORE MODELS, GATEWAY STAGED"
 TRANSFORMER_FILE = "FastH3-Omni-8-Step-V1-pruned_rank8_w4a8_mixed.safetensors"
 TRANSFORMER_BYTES = 14641727808
 FROZEN = {"width": 832, "height": 480, "frames": 22, "steps": 8, "seed": 1234,
@@ -240,6 +250,25 @@ def workload_ok(name: str, receipt: dict) -> list[str]:
     return problems
 
 
+def judge_gate(receipts: dict[str, dict]) -> list[str]:
+    """I: the tree's own judge, read from this tree, has to grant the rung on every receipt it is given."""
+    if not JUDGE.is_file():
+        return [f"I the judge {JUDGE.relative_to(ROOT)} is not in the tree"]
+    spec = importlib.util.spec_from_file_location("_zethus_native_receipt_judge", JUDGE)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    problems: list[str] = []
+    for name, receipt in receipts.items():
+        out = module.judge_receipt(receipt, expect_family=FAMILY, expect_transformer_file=TRANSFORMER_FILE,
+                                   expect_transformer_bytes=TRANSFORMER_BYTES)
+        if out.get("verdict") != JUDGE_VERDICT:
+            problems.append(f"I {name}: the judge reads {out.get('verdict')!r}, not {JUDGE_VERDICT!r} "
+                            f"({'; '.join(out.get('reasons') or [])[:300]})")
+        elif out.get("reasons"):
+            problems.append(f"I {name}: the judge grants the rung with reasons attached: {out['reasons'][:3]}")
+    return problems
+
+
 def validate(claim: dict, routes: dict, manifest: dict, claim_path: Path, receipts: dict[str, dict],
              missing: list[str], baseline: dict | None, manifest_sha: str) -> list[str]:
     problems: list[str] = []
@@ -304,6 +333,10 @@ def validate(claim: dict, routes: dict, manifest: dict, claim_path: Path, receip
             problems.append(f"E {name}: {problem}")
         for problem in workload_ok(name, receipt):
             problems.append(f"F {name}: {problem}")
+
+    # I - the tree's judge grants the rung (guarded on the count so a missing receipt reads as C, not as a judge failure)
+    if len(receipts) >= MIN_RECEIPTS:
+        problems.extend(judge_gate(receipts))
 
     cancel_seen = False
     for name, receipt in receipts.items():
@@ -413,8 +446,8 @@ def run_mutants(claim, routes, manifest, receipts, missing, baseline, manifest_s
 
     caught("M01 the state set to an off-ladder name ('qualified')",
            claim_edit=lambda c: c.__setitem__("state", "qualified"))
-    caught("M02 the route promoted while the claim is not",
-           routes_edit=lambda r: [e.__setitem__("qualification", "memory_verified")
+    caught("M02 the route promoted past the claim",
+           routes_edit=lambda r: [e.__setitem__("qualification", "performance_qualified")
                                   for e in r.get("routes") or [] if e.get("family") == FAMILY],
            claim_edit=lambda c: c.__setitem__("state", STATE))
     caught("M03 one cited receipt deleted",
@@ -429,6 +462,24 @@ def run_mutants(claim, routes, manifest, receipts, missing, baseline, manifest_s
             edited[name] = copy
         return edited, mm
     caught("M04 a receipt's judged spill raised to 12.5 MB", receipts_edit=spill)
+
+    def produced_media(rr, mm):
+        edited = {}
+        for name, receipt in rr.items():
+            copy = json.loads(json.dumps(receipt))
+            copy.setdefault("result", {}).setdefault("poststage", {})["produced_media"] = True
+            edited[name] = copy
+        return edited, mm
+    caught("M05 a receipt's poststage.produced_media raised to True", receipts_edit=produced_media)
+
+    def hidden_states(rr, mm):
+        edited = {}
+        for name, receipt in rr.items():
+            copy = json.loads(json.dumps(receipt))
+            copy.setdefault("result", {}).setdefault("staging", {})["text_hidden_states"] = "ckpts/hidden.pt"
+            edited[name] = copy
+        return edited, mm
+    caught("M06 a receipt's staging given text_hidden_states", receipts_edit=hidden_states)
     return out
 
 
@@ -451,7 +502,7 @@ def main(argv: list[str]) -> int:
     print(f"manifest sha256: {manifest_sha}")
     for problem in problems:
         print(f"  [FAIL] {problem}")
-    print(f"checks A-H: {'PASS' if not problems else 'RED'} ({len(problems)} problem(s))")
+    print(f"checks A-I: {'PASS' if not problems else 'RED'} ({len(problems)} problem(s))")
     if args.state is not None and state != args.state:
         print(f"  [FAIL] the cell reads {state!r}, not the {args.state!r} the caller requires")
         problems = problems + ["state"]
@@ -464,7 +515,7 @@ def main(argv: list[str]) -> int:
     if mutants:
         caught = sum(1 for _n, ok, _d in mutants if ok)
         print(f"mutants: {len(mutants)}, caught: {caught}, survived: {len(mutants) - caught}")
-    print(f"Z-687 qualification self-test: {'GREEN' if not failed else 'RED'} "
+    print(f"Z-730 qualification self-test: {'GREEN' if not failed else 'RED'} "
           f"({len(problems)} problem(s), {sum(1 for _n, ok, _d in mutants if not ok)} surviving mutant(s))")
     return 1 if failed else 0
 
