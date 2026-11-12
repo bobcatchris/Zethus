@@ -341,3 +341,174 @@ export function imagesRefusal(family?: string | null): string {
 
 /** The core's sentence for a refused frame, in the spelling every family but `ltx25_distilled` gets. */
 export const IMAGES_REFUSAL = imagesRefusal(null);
+
+// ===========================================================================
+// Z-382 Export & Post-Processing Contract Helpers (Studio Parity Gap 3 of 5)
+// ===========================================================================
+
+/**
+ * Sanitizes a custom export filename against illegal filesystem characters.
+ * Illegal path characters (\ / : * ? " < > |) and whitespace sequences are replaced with underscores.
+ * Returns null if the result is empty or whitespace-only.
+ */
+export function sanitizeExportFilename(name: string | null | undefined): string | null {
+  if (!name || typeof name !== "string") return null;
+  const trimmed = name.trim();
+  if (trimmed === "") return null;
+  const sanitized = trimmed.replace(/[\/:*?"<>|]/g, "_").replace(/\s+/g, "_");
+  return sanitized.length > 0 ? sanitized : null;
+}
+
+export interface ExportPayloadOptions {
+  grainIntensity?: number;
+  grainSaturation?: number;
+  filename?: string | null;
+  riflex?: unknown;
+}
+
+export interface ExportPayload {
+  filename?: string;
+  post_processing?: {
+    grain: {
+      intensity: number;
+      saturation: number;
+    };
+  };
+}
+
+/**
+ * Serializes export and post-processing parameters for the generation / export request.
+ * Strictly excludes RIFLEx until Z-384 sliding window.
+ * When grainIntensity is 0.0, post_processing.grain is omitted to guarantee raw pass-through.
+ */
+export function serializeExportPayload({
+  grainIntensity = 0.0,
+  grainSaturation = 0.0,
+  filename = null,
+  riflex = undefined,
+}: ExportPayloadOptions = {}): ExportPayload {
+  // RIFLEx guard: strictly reject or drop until Z-384
+  if (riflex !== undefined && riflex !== null) {
+    throw new Error("RIFLEx is excluded from Z-382 export controls; held for Z-384 sliding window");
+  }
+
+  const payload: ExportPayload = {};
+  const cleanFilename = sanitizeExportFilename(filename);
+  if (cleanFilename) {
+    payload.filename = cleanFilename;
+  }
+
+  const intensity = Number.isFinite(grainIntensity)
+    ? Math.max(0.0, Math.min(1.0, grainIntensity))
+    : 0.0;
+  const saturation = Number.isFinite(grainSaturation)
+    ? Math.max(0.0, Math.min(1.0, grainSaturation))
+    : 0.0;
+
+  if (intensity > 0.0) {
+    payload.post_processing = {
+      grain: {
+        intensity,
+        saturation,
+      },
+    };
+  }
+
+  return payload;
+}
+
+/**
+ * Determines whether raw pass-through is used (byte-identical raw render).
+ */
+export function isRawPassThrough(payload: ExportPayload): boolean {
+  return !payload.post_processing || !payload.post_processing.grain;
+}
+
+// ===========================================================================
+// Z-383 Quality Controls Contract Helpers (Route-Gated Honesty)
+// ===========================================================================
+
+export interface QualityState {
+  perturbation?: number;
+  cfg_star?: boolean;
+  apg?: boolean;
+  self_refiner?: boolean;
+  step_range?: [number, number] | null;
+  extra_frames?: number;
+  uncertainty_threshold?: number;
+}
+
+export const DEFAULT_QUALITY_STATE: Readonly<Required<QualityState>> = Object.freeze({
+  perturbation: 0.0,
+  cfg_star: false,
+  apg: false,
+  self_refiner: false,
+  step_range: null,
+  extra_frames: 0,
+  uncertainty_threshold: 0.0,
+});
+
+/**
+ * Route-gated quality predicate: Native and Hybrid routes refuse advanced quality controls.
+ */
+export function routeRefusesQuality(route: Pick<ModelRoute, "mode"> | null | undefined): boolean {
+  return routeIsCore(route);
+}
+
+/**
+ * Validates and serializes the 7 quality knobs.
+ * On native/hybrid routes, all 7 knobs are stripped (honesty rule).
+ */
+export function serializeQualityPayload(
+  qualityState: QualityState | null | undefined,
+  route: Pick<ModelRoute, "mode"> | null | undefined
+): Record<string, unknown> {
+  if (routeRefusesQuality(route)) {
+    return {};
+  }
+
+  const state = { ...DEFAULT_QUALITY_STATE, ...qualityState };
+  const payload: Record<string, unknown> = {};
+
+  // 1. perturbation [0.0 - 1.0]
+  if (typeof state.perturbation === "number" && state.perturbation > 0.0) {
+    payload.perturbation = Math.max(0.0, Math.min(1.0, state.perturbation));
+  }
+
+  // 2. cfg_star (boolean)
+  if (state.cfg_star === true) {
+    payload.cfg_star = true;
+  }
+
+  // 3. apg (boolean)
+  if (state.apg === true) {
+    payload.apg = true;
+  }
+
+  // 4. self_refiner (boolean)
+  if (state.self_refiner === true) {
+    payload.self_refiner = true;
+  }
+
+  // 5. step_range [start, end]
+  if (Array.isArray(state.step_range) && state.step_range.length === 2) {
+    const [start, end] = state.step_range;
+    if (start > end) {
+      throw new Error(`step_range start (${start}) cannot exceed end (${end})`);
+    }
+    payload.step_range = [Math.max(0, Math.trunc(start)), Math.max(0, Math.trunc(end))];
+  }
+
+  // 6. extra_frames [0 - 16]
+  if (typeof state.extra_frames === "number" && state.extra_frames > 0) {
+    payload.extra_frames = Math.max(0, Math.min(16, Math.trunc(state.extra_frames)));
+  }
+
+  // 7. uncertainty_threshold [0.0 - 1.0]
+  if (typeof state.uncertainty_threshold === "number" && state.uncertainty_threshold > 0.0) {
+    payload.uncertainty_threshold = Math.max(0.0, Math.min(1.0, state.uncertainty_threshold));
+  }
+
+  return payload;
+}
+

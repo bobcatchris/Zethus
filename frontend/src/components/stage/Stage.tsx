@@ -69,6 +69,7 @@ import {
 import { geometryNote, type CoreGeometry } from "@/lib/geometryOutcome";
 import { focusPrompt } from "@/lib/promptFocus";
 import { longestEdge, upscaleLabel } from "@/lib/upscaleChoice";
+import { sanitizeExportFilename } from "@/lib/routeLimits";
 import { useDevelopProgress } from "@/lib/useDevelopProgress";
 import { useFit } from "@/lib/useFit";
 import { useShellMode } from "@/lib/useShell";
@@ -104,6 +105,8 @@ function shapeOfItem(item: StudioItem): { width: number; height: number } {
  * `zethus_{title}_{seed}.mp4` / `.png`.
  */
 function downloadStem(item: StudioItem): string {
+  const custom = sanitizeExportFilename(item.customFilename || item.filename);
+  if (custom) return custom;
   const stem = (item.prompt || item.id)
     .replace(/[\\/:*?"<>|]/g, " ")
     .trim()
@@ -709,9 +712,11 @@ export function Stage({ className }: { className?: string }) {
     if (!activeItem?.url) return;
     const anchor = document.createElement("a");
     anchor.href = activeItem.url;
-    anchor.download = `zethus_${downloadStem(activeItem)}_${activeItem.seed}.${
-      activeItem.type === "video" ? "mp4" : "png"
-    }`;
+    const ext = activeItem.type === "video" ? "mp4" : "png";
+    const custom = sanitizeExportFilename(activeItem.customFilename || activeItem.filename);
+    anchor.download = custom
+      ? (custom.toLowerCase().endsWith(`.${ext}`) ? custom : `${custom}.${ext}`)
+      : `zethus_${downloadStem(activeItem)}_${activeItem.seed}.${ext}`;
     anchor.rel = "noopener";
     document.body.appendChild(anchor);
     anchor.click();

@@ -81,6 +81,16 @@ export interface StudioItem {
    */
   geometry?: CoreGeometry;
   cameraMotion?: string;
+  /** Custom export filename stem (Z-382). Sanitized upon export/download. */
+  customFilename?: string;
+  filename?: string;
+  /** Post-processing parameters applied or requested for this item (Z-382). */
+  postProcessing?: {
+    grain?: {
+      intensity: number;
+      saturation: number;
+    };
+  };
   /** Item this one was branched from (animate / inpaint / continue / upscale). */
   parentId?: string;
   /** Set on an enlargement of `parentId`: its size is the enlarged picture's (never a shape to render at),

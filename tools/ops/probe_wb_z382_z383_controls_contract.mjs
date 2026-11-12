@@ -64,138 +64,17 @@ const lib = await import(pathToFileURL(out).href + `?t=${Date.now()}`);
 // Z-382 Export & Post-Processing Contract Helpers (from Temp/wb/z382_probe_plan.md)
 // ===========================================================================
 
-/**
- * Sanitizes a custom export filename against illegal filesystem characters.
- */
-export function sanitizeExportFilename(name) {
-  if (!name || typeof name !== "string") return null;
-  const trimmed = name.trim();
-  if (trimmed === "") return null;
-  // Replace illegal path characters: \ / : * ? " < > | with underscores
-  const sanitized = trimmed.replace(/[\\/:*?"<>|]/g, "_").replace(/\s+/g, "_");
-  return sanitized.length > 0 ? sanitized : null;
-}
-
-/**
- * Serializes export and post-processing parameters for the generation / export request.
- */
-export function serializeExportPayload({
-  grainIntensity = 0.0,
-  grainSaturation = 0.0,
-  filename = null,
-  riflex = undefined,
-} = {}) {
-  // RIFLEx guard: strictly reject or drop until Z-384
-  if (riflex !== undefined && riflex !== null) {
-    throw new Error("RIFLEx is excluded from Z-382 export controls; held for Z-384 sliding window");
-  }
-
-  const payload = {};
-  const cleanFilename = sanitizeExportFilename(filename);
-  if (cleanFilename) {
-    payload.filename = cleanFilename;
-  }
-
-  const intensity = Number.isFinite(grainIntensity)
-    ? Math.max(0.0, Math.min(1.0, grainIntensity))
-    : 0.0;
-  const saturation = Number.isFinite(grainSaturation)
-    ? Math.max(0.0, Math.min(1.0, grainSaturation))
-    : 0.0;
-
-  if (intensity > 0.0) {
-    payload.post_processing = {
-      grain: {
-        intensity,
-        saturation,
-      },
-    };
-  }
-
-  return payload;
-}
-
-/**
- * Determines whether raw pass-through is used (byte-identical raw render).
- */
-export function isRawPassThrough(payload) {
-  return !payload.post_processing || !payload.post_processing.grain;
-}
+export const sanitizeExportFilename = lib.sanitizeExportFilename;
+export const serializeExportPayload = lib.serializeExportPayload;
+export const isRawPassThrough = lib.isRawPassThrough;
 
 // ===========================================================================
 // Z-383 Quality Controls Contract Helpers (from Temp/wb/z383_probe_plan.md)
 // ===========================================================================
 
-export const DEFAULT_QUALITY_STATE = {
-  perturbation: 0.0,
-  cfg_star: false,
-  apg: false,
-  self_refiner: false,
-  step_range: null, // [start, end]
-  extra_frames: 0,
-  uncertainty_threshold: 0.0,
-};
-
-/**
- * Route-gated quality predicate: Native and Hybrid routes refuse advanced quality controls.
- */
-export function routeRefusesQuality(route) {
-  return lib.routeIsCore(route);
-}
-
-/**
- * Validates and serializes the 7 quality knobs.
- * On native/hybrid routes, all 7 knobs are stripped (honesty rule).
- */
-export function serializeQualityPayload(qualityState, route) {
-  if (routeRefusesQuality(route)) {
-    return {};
-  }
-
-  const state = { ...DEFAULT_QUALITY_STATE, ...qualityState };
-  const payload = {};
-
-  // 1. perturbation [0.0 - 1.0]
-  if (typeof state.perturbation === "number" && state.perturbation > 0.0) {
-    payload.perturbation = Math.max(0.0, Math.min(1.0, state.perturbation));
-  }
-
-  // 2. cfg_star (boolean)
-  if (state.cfg_star === true) {
-    payload.cfg_star = true;
-  }
-
-  // 3. apg (boolean)
-  if (state.apg === true) {
-    payload.apg = true;
-  }
-
-  // 4. self_refiner (boolean)
-  if (state.self_refiner === true) {
-    payload.self_refiner = true;
-  }
-
-  // 5. step_range [start, end]
-  if (Array.isArray(state.step_range) && state.step_range.length === 2) {
-    const [start, end] = state.step_range;
-    if (start > end) {
-      throw new Error(`step_range start (${start}) cannot exceed end (${end})`);
-    }
-    payload.step_range = [Math.max(0, Math.trunc(start)), Math.max(0, Math.trunc(end))];
-  }
-
-  // 6. extra_frames [0 - 16]
-  if (typeof state.extra_frames === "number" && state.extra_frames > 0) {
-    payload.extra_frames = Math.max(0, Math.min(16, Math.trunc(state.extra_frames)));
-  }
-
-  // 7. uncertainty_threshold [0.0 - 1.0]
-  if (typeof state.uncertainty_threshold === "number" && state.uncertainty_threshold > 0.0) {
-    payload.uncertainty_threshold = Math.max(0.0, Math.min(1.0, state.uncertainty_threshold));
-  }
-
-  return payload;
-}
+export const DEFAULT_QUALITY_STATE = lib.DEFAULT_QUALITY_STATE;
+export const routeRefusesQuality = lib.routeRefusesQuality;
+export const serializeQualityPayload = lib.serializeQualityPayload;
 
 // ===========================================================================
 // Test Harness & Assertions
