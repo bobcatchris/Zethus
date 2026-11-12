@@ -114701,7 +114701,7 @@ EVIDENCE & METRICS:
 
 **DELIVERY: Z-488 the two post-load cancel stretches now ask (landed `3c369851`)**
 
-**Ticket**: Z-488 (M4 Native Priority | Kanboard: comment posted, card moved to Done | BOARD.md: DONE)
+**Ticket**: Z-488 (M4 Native Priority | Kanboard: comment posted, card left in In Progress because this row's Done-when has a gauge leg that is not run | BOARD.md: DONE FOR THE CODE HALF)
 **Lane**: Agent 1 / native core
 **Land**: `main` fast-forwarded to `3c369851` by `tools/ops/land.py`; receipt `outputs/receipts/20261112-004941_land_Z-488_3c36985.json`, ci exit 0 in 714.75 s. The offered head `619e3cd` was replayed over two documentation-only main commits after I rebased the lane on main first.
 
@@ -114720,4 +114720,4 @@ EVIDENCE & METRICS:
 
 **Land rounds and what reddened.** Round 1: `probe_core_freshness.py` exceeded its 120 s budget under three other lanes' CI (33 s alone, 54 PASS / 0 FAIL). Round 2 was cut off by a runner restart. Round 3: `probe_hybrid_prestage.py` 140/141, deterministic at that older main tip and 141/141 on the next main. Round 5: CI green (763.69 s) and the extra bare-probe leg crashed. Round 6: CI green (842.5 s) but main moved under it - `NEEDS-REBASE`, because Z-487 landed edits to the same two test files; I rebased the lane and re-ran both cases and the whole pipeline exe (34/34) before round 7. Round 7: LANDED.
 
-**NOT claimed.** No cancel figure on the card: I ran no gauge and spent no GPU time, so the 250 ms terminal bound for `text_encode:0` on a 17-frame job is unmeasured by me - the asks that bound it are in, the number is not. `ltx25_text_encoder.cpp`, named in the brief and in the board's first file list, does not exist in the tree (the text encode lives in `ltx25_pipeline.cpp`). The whole `ltx25_joint_test` exe was not run whole by me; the land's CI native suite covers it. Compiled inputs changed, so every core and the daemon's plugin set are due a rebuild.
+**NOT claimed.** No cancel figure on the card, and for that reason the row reads DONE FOR THE CODE HALF and not DONE: I ran no gauge and spent no GPU time, so the 250 ms terminal bound for `text_encode:0` on a 17-frame job, and the row's own bar ("the gauge on a 17-frame job on a cold cache reads five more polls in the text encode and no denoise stretch over 250 ms"), are unmeasured by me - the asks that bound them are in, the numbers are not, and a window's gauge on the landed tip is what would close the row. `ltx25_text_encoder.cpp`, named in the brief and in the board's first file list, does not exist in the tree (the text encode lives in `ltx25_pipeline.cpp`). The whole `ltx25_joint_test` exe was not run whole by me; the land's CI native suite covers it. Compiled inputs changed, so every core and the daemon's plugin set are due a rebuild.
