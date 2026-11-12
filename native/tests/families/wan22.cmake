@@ -10,3 +10,10 @@ zethus_add_test(wan22_test
 zethus_add_test(wan22_weights_test
     SOURCES models/wan22_weights_test.cpp
     LIBS zethus_models)
+
+# The transformer block's host reference math (Z-832): RMSNorm, LayerNorm, GELU(tanh), the 3D RoPE table
+# and rotation, exact scaled dot-product attention and the linear, each against an independent value, then
+# the whole block forward against a numpy float64 golden (rel L2 <= 1e-4) and its between-stage cancel. Host only.
+zethus_add_test(wan22_block_test
+    SOURCES models/wan22_block_test.cpp
+    LIBS zethus_models)
