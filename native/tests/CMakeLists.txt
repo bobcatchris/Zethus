@@ -369,6 +369,14 @@ if(ZETHUS_ENABLE_HIP)
       TIMEOUT 300)
   target_compile_definitions(wan22_hip_model_test PRIVATE ZETHUS_WAN22_HIP_MODEL=1)
 
+  zethus_add_test(wan22_hip_transformer_test
+      SOURCES models/wan22_transformer_test.cpp
+      LIBS zethus_wan22_block
+      DEPENDS zethus_backend_hip
+      GPU
+      TIMEOUT 600)
+  target_compile_definitions(wan22_hip_transformer_test PRIVATE ZETHUS_WAN22_HIP_TRANSFORMER=1)
+
   # Z-279 (plan A.3 H-3): what a bank block's decode costs on this card with nothing else running - the traffic-only
   # component of H-1's `d`, so a larger measured figure names contention rather than the kernel. A benchmark: skipped
   # unless ZETHUS_DECODE_BENCH=1, like the flash and VSA benches.

@@ -1,0 +1,54 @@
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <span>
+#include <vector>
+
+#include "zethus/core/wan22_model.hpp"
+#include "zethus/formats/safetensors.hpp"
+#include "zethus/models/wan22.hpp"
+
+namespace zethus::wan22 {
+
+using Component = models::wan22::Component;
+
+// Two expert-global models, one streamed quantized block. Keeps both file mappings alive;
+// raw I8 weights are borrowed, never expanded on the host. All required headers of BOTH
+// experts are checked before any payload read or device allocation. F32 activations only.
+// Context must remain at a fixed address and outlive this object. Calls are serial on its
+// driving thread. This runtime does not choose the expert or implement a sampler/VAE.
+class Wan22Transformer {
+ public:
+  static Result<Wan22Transformer> create(host::Context& context, const SafetensorsFile& high,
+                                         const SafetensorsFile& low, ModelConfig config,
+                                         ModelGrid grid, BlockOptions options = {},
+                                         const std::function<bool()>& cancel = {});
+  Wan22Transformer(Wan22Transformer&&) noexcept;
+  Wan22Transformer& operator=(Wan22Transformer&&) noexcept;
+  Wan22Transformer(const Wan22Transformer&) = delete;
+  Wan22Transformer& operator=(const Wan22Transformer&) = delete;
+  ~Wan22Transformer();
+
+  // Same layouts/publication contract as Wan22Model: [patch_tokens,144] packed input,
+  // [text_tokens,text_dim] padded RAW text, [patch_tokens,64] output patches (all F32).
+  // Explicit High/Low is respected even across the sampler's timestep boundary. Cancel
+  // leaves output unchanged and drains work; success must be synchronized before reading.
+  Status forward_device(Component expert, host::BufferRef packed_input,
+                        host::BufferRef padded_raw_text, std::int64_t timestep,
+                        host::BufferRef output, const std::function<bool()>& cancel = {});
+
+  // Channel-major [36,frames,height,width] input; text may be shorter than text_tokens.
+  // Returns channel-major [16,frames,height,width]. Padding is before text projection.
+  Result<std::vector<float>> forward(Component expert, std::span<const float> input,
+                                     std::span<const float> raw_text, std::int64_t timestep,
+                                     const std::function<bool()>& cancel = {});
+
+ private:
+  struct Impl;
+  explicit Wan22Transformer(std::unique_ptr<Impl> impl);
+  std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace zethus::wan22
