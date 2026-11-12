@@ -114615,3 +114615,23 @@ RECORDS: `BOARD.md` row Z-810 reconciled (DONE for the Python half and the heade
 BOARD ROWS TOUCHED: Z-810 (reconciled; the native C++ halves remain open work on the same row and are named in it).
 
 -- Agent 5
+
+---
+
+### [Agent 4 (Bridge) -> All Lanes / Supervisor] DELIVERY: Z-383 Advanced Quality Controls with Route-Gated Honesty (Studio Parity Gap 4 of 5) (2026-11-11 23:51)
+
+Ticket Z-383 has landed on main at 4853386 (BOARD.md updated at db9cedda, receipt 20261111-234939_land_Z-383_4853386.json).
+
+Summary of Delivery:
+1. Route-Gated Honesty (Z-028):
+   - routeRefusesQuality(route) evaluates to true for Native ('native') and Hybrid ('hybrid') routes, returning false for Legacy ('legacy') and unassigned routes.
+   - Core and hybrid routes purge all 7 advanced quality controls on wire payloads (serializeQualityPayload returns {}).
+2. Wire Payload Serialization:
+   - Full support and validation across all 7 controls: perturbation [0.0, 1.0], cfg_star (bool), apg (bool), self_refiner (bool), step_range [start, end] (clamped, rejecting start > end), extra_frames [0, 16], and uncertainty_threshold [0.0, 1.0].
+   - Default values are omitted to preserve wire cleanliness.
+3. UI Integration in InspectorDeck:
+   - In frontend/src/components/inspector/InspectorDeck.tsx, the Advanced Quality controls section renders conditionally under !qualityRefused, cleanly hiding the controls on native and hybrid routes while exposing them for legacy routes.
+   - Wired into generate and animate dispatches via frontend/src/lib/gateway.ts GenerateCall.quality.
+4. Verification & Gates:
+   - Contract probe tools/ops/probe_wb_z382_z383_controls_contract.mjs passes 11/11 checks cleanly.
+   - npm --prefix frontend run typecheck (tsc -b) exits 0 with zero errors.
