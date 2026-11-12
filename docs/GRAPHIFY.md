@@ -54,11 +54,11 @@ Query without Obsidian:
 | nodes | **57,290** (55,487 at the 2026-11-09 refresh; 2,277 at the first run) |
 | edges | **135,563** (131,761 at the 2026-11-09 refresh; 4,580 at the first run); 92% EXTRACTED, 8% INFERRED (avg confidence 0.89; 11,178 INFERRED edges) |
 | communities | **1,352** (1,387 at the 2026-11-09 refresh; 125 at the first run; 1,034 shown, 318 thin omitted) |
-| vault notes | **57,813** written by this run (the vault held ~56,169 .md files before this run, hand-written folders included); the export pruned **518** notes for nodes that left the graph and skipped **829** pre-existing notes it does not own (497 at the 2026-11-06 refresh), so those keep their older text (Z-659) |
+| vault notes | **58,062** written by the final export of this refresh (the vault holds **58,855** .md notes excluding `.obsidian/`; 2,402 at the first run); the export pruned **518** notes for nodes that left the graph and skipped **580** pre-existing notes it does not own on the final pass (**829** at the 2026-11-06 refresh), so those keep their older text (Z-659) |
 | token cost | 0 input / 0 output (AST-only `--code-only` pass; the docs markdown pass is still NOT YET DONE) |
 
 The corpus is current with `main`: `graphify-out/graph.json` was written at 2026-11-12
-00:26 from commit `e68331a32a1883e7919ed17e3178078b5ad437b8` (`e68331a3`) - run
+00:26 to 00:28 from commit `e68331a32a1883e7919ed17e3178078b5ad437b8` (`e68331a3`) - run
 `git rev-parse HEAD` and compare to check if the graph is stale. Run
 `graphify update .` after code changes (no API cost).
 
@@ -107,7 +107,9 @@ excluded.
   The source-tree groups sit first, so they take precedence over the community colour
   groups the tool keeps behind them; nodes outside those three trees keep their community
   colour.
-- The vault is **57,813 notes** (2,402 at the first run) — the note list is noisy (one note per symbol). Use the
+- The vault is **58,062 notes** written by the export (the vault holds **58,855** .md notes
+  excluding `.obsidian/`; 2,402 at the first run) — the note list is noisy (one note per
+  symbol). Use the
   **graph view** and the Canvas (`graph.canvas`) rather than browsing files.
 - Hand-written vault folders that exports do **not** touch: `architecture/`,
   `logs/`, `inbox/`, `permanent/`, `templates/`, plus the pre-existing root notes the
