@@ -1,6 +1,6 @@
-"""Build Temp/queues/SHARED_POOL.md: one queue for every lane (owner ruling 936, 23:08 on 11-10).
+"""Build Temp/queues/SHARED_POOL.md: one queue for every agent (owner ruling 940, 2026-11-12; lanes retired, card-driven).
 
-Any lane takes the top unclaimed item, whatever its area. Order: rows waiting only on landing first
+Any agent takes the top unclaimed item, whatever its area. Order: rows waiting only on landing first
 (finished work that is not on main yet), then the open TODO/WAITING backlog. Rows waiting on the owner
 and parked/held/deferred rows are left out.
 """
@@ -84,13 +84,13 @@ CLAIMS = existing_claims(path)
 carried = 0
 
 out = [
-    "# SHARED POOL - one queue for all six lanes (owner ruling 936, 2026-11-10 23:08)",
+    "# SHARED POOL - one queue for every agent (owner ruling 940, 2026-11-12; lanes retired, card-driven)",
     "",
-    "Every lane can do every job. When you finish an item, take the TOP unclaimed item below, whatever its area",
-    "(native, kernels, bridge, UI, QA, tests). Claim it first: put your lane name and the clock time in the Claim",
-    "column of this file, then work. Leave proof (commit sha on a swarm/<lane>/<topic> branch, a file path, or a",
+    "Every agent can do every job. When you finish an item, take the TOP unclaimed item below, whatever its area",
+    "(native, kernels, bridge, UI, QA, tests). Claim it first: put your agent name and the clock time in the Claim",
+    "column of this file, then work. Leave proof (commit sha on a task branch, a file path, or a",
     "letter). Two shared resources stay one-at-a-time: the GPU (tools/ops/gpu_lease.py) and landing on main",
-    "(one lander at a time through land.py; any lane may land).",
+    "(one lander at a time through land.py; the owner designates the merge).",
     "",
     f"## A. Finished work waiting to land on main ({len(land)})",
     "",
