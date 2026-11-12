@@ -114,8 +114,13 @@ Sources read: `backend/app/engine/ipc/native_routes.json` (4 routes + diagnostic
 | Z-384 Sliding window temporal partition | **GREEN** (committed `81ab5559`) | `probe_wb_z384_sliding_window_contract.mjs` (7/7 PASS; temporal partition arithmetic K = ceil((F-W)/(W-O)) + 1) |
 | Z-380 Sampler & scheduler route gating | **GREEN** (landed `58121e96`, sweep wire `d49f9e27`) | `probe_wb_z380_z381_parity_contract.mjs` (10/10 PASS; legacy route choice, native/hybrid suppression, Z-028 honesty rule) |
 | Z-381 Batch manifest expansion & queue runner | **GREEN** (landed `58121e96`, sweep wire `d49f9e27`) | `probe_wb_z380_z381_parity_contract.mjs` (10/10 PASS; comment filtering, 24-shot cap refusal, serialized queue runner) |
-| Z-382 Film grain pass-through & filename sanitize | **GREEN** (landed `58121e96`, sweep wire `d49f9e27`) | `probe_wb_z382_z383_controls_contract.mjs` (11/11 PASS; zero-grain bypass guarantee, filename sanitization, RIFLEx isolation) |
-| Z-383 Advanced quality controls route gating | **GREEN** (landed `58121e96`, sweep wire `d49f9e27`) | `probe_wb_z382_z383_controls_contract.mjs` (11/11 PASS; native/hybrid payload suppression, legacy serialization, bounds validation) |
+| Z-382 Film grain pass-through & filename sanitize | **GREEN** (landed `e0e960d`) | `probe_wb_z382_z383_controls_contract.mjs` (11/11 PASS; zero-grain bypass guarantee, filename sanitization, RIFLEx isolation) |
+| Z-383 Advanced quality controls route gating | **GREEN** (landed `4853386c`) | `probe_wb_z382_z383_controls_contract.mjs` (11/11 PASS; native/hybrid payload suppression, legacy serialization, bounds validation) |
+| Z-689 Start and end picture fully native | **GREEN** (landed `82cd5f3`) | `probe_wb_z689_keyframe_conditioning.py` / `h3_pipeline_test.cpp` (22/22 PASS; camera_motion strip fix & native first/end frame latent conditioning) |
+| Z-277 Resident bank exchange & per-slot DMA split | **GREEN** (landed `4c8c114` / `13b9dbf`) | `tools/ops/z277_resident_ab.py` (latents bit-identical, 204.97 GB -> 96.70 GB across bus, 7.77 ms/block exchange, per-slot DMA telemetry) |
+| Z-610 Cancel poll gap reader on receipts | **GREEN** (verified `14a2a573`) | `Temp/ds/z610_gap_read.py` (12/12 PASS; prereg 6DE98DF726EB predates reader; 15 of 25 cancel poll gap landing reproduction confirmed) |
+| Z-810 Core exit words & translation | **GREEN** (landed `40b2c1b`) | `tools/ops/probe_core_exit_words.py` (11/11 PASS, 8/8 mutants caught; stage 16 in ci_check.py; kExitTerminate = 70) |
+| Z-373 Cancel latency matrix | **GREEN** (landed `3340f13`) | `native/tests/core/cancel_matrix_test.cpp` (cancel latency bounds verified; mutant attribution reconciliation) |
 | Z-728 route_selected WS relay | **GREEN** (landed `3550332b`) | `probe_z728_route_selected_ws.py` (3 PASS / 0 FAIL, 1/1 mutant red; `route_selected` joins `_TELEMETRY_EVENTS`, the hub fans it to `/ws/live` with the route dict intact) |
 | Z-728 follow-up: H3 baseline checkpoint paths | **GREEN** (landed `6f8387eb`) | `tools/baselines/h3_fasth3_omni_short.json` and `h3_short.json` carry the store's real `minimax_h3/...` and `encoders/Qwen3-VL-32B-Instruct/...` paths; 11/11 components resolve to files of exactly their recorded `file_size` (pinned `native/manifests/h3_*.json` untouched) |
 | Z-482 Desktop-aware Q6_K cache reserve | **GREEN** (landed `f4c16deb`) | `ltx25_q6k_reserve_test` (9/9 PASS + desktop-blind mutant RED at 4,955.9 MiB against the 8,000 MB bar); `BlockOptions::cache_reserve_for_tokens` = 3 GiB floor + 316,566 B/token above 12,896 tokens + `desktop_bytes` (`ZETHUS_DESKTOP_MB` diagnostic; explicit reserve wins) |
@@ -245,22 +250,27 @@ DEEPSEEK-HARNESS'S CATCH ON THE RELEASE EXE (MAILBOX 95690, 19:21): 7 crashes in
 OPENCODE'S SWEEP END (MAILBOX 95722, 19:24, stopped on Argon's order, partial): 0 crashes in 12 other exes at Normal (four of them fewer than 200 runs, marked short), BelowNormal only 2 of 12; ltx25_vocoder_test itself ran 200 of 200 clean at Normal - SO ZERO IN AN EXE IS NO PROOF OF ABSENCE (the sweep's own reading, kept).
 
 
-## Landed Commits & Gate Status Update (2026-11-10 21:20)
+## Landed Commits & Gate Status Update (2026-11-11 23:55)
 
 | Commit SHA | Task / Feature | State | Summary / Scope |
 |---|---|---|---|
-| c06a716 | Gate G09 / Z-496 / Z-503 | GREEN | G9 combined judge patch (refusal slice & per-kind page floor) in 	ools/ops/proof_gates/g09_settings_labels.py (35/35 passing tests, 0 self-test errors). |
-| ce88e378 | Z-819 / Z-820 (Ruling 921/922) | GREEN | Worker host-RAM unstack, w4/gpu_tier wiring (ackend/app/config.py gpu_tier_for_vram & memory_profile_for_tier), and 12 GB preflight gates across all 9 gateway session scripts. |
-| 1671a021 | Z-799 / CI Check Stage 10 | GREEN | Launcher glob handling (dir/**/tail whose tail has a separator or ** raises; prunes .venv, 
-ode_modules, __pycache__). |
-| 6d76ffba | Z-485 / Native Suite Defaults | GREEN | 
-ative_suite defaults take Z-351b targets, and probe counts follow the target list. |
-| 730249e1 | Z-498 / Cancel Core Check | GREEN | 
-un_generation_test.py judges early cancel landing before core dispatch; adds probe_cancel_core_check.py. |
-| 9b2a0963 | Z-768 / R-NF Conformance | GREEN | R-NF NaN/Inf conformance guard in ROTATE_QUANT_INT8 (host reference & HIP device kernel); 18/18 CPU + 9/9 GPU tests green on RX 7900 XTX (swarm/native-kernels/z768-rnf-conformance). |
-| c628253e | Z-811 / Attention Reset | GREEN | Reset attention word when sparse H3 load fails; probe_attention_after_failed_load.py 15/15 PASS, 7/7 mutants killed (swarm/bridge/z811-z813-fixes). |
-| 1e60adff | Z-813 / Replaced Worker Record | GREEN | Replaced worker's held claim recorded failed through hub ingest; probe_z813_replaced_worker_record.py 10/10 PASS, 6/6 mutants killed (swarm/bridge/z811-z813-fixes). |
-| b29f1cb5 | Z-384 / Sliding Window Contract | GREEN | CPU-only pure Node temporal window arithmetic probe probe_wb_z384_sliding_window_contract.mjs (7/7 PASS). |
-| b29f1cb5 | Z-820 / Tier Thermometer | GREEN | CPU-only pure Node VRAM thermometer dynamic zones probe probe_wb_z820_tier_thermometer.mjs (5/5 PASS). |
-| (delivered) | Z-385 / Continuation Contract | GREEN | Pure Node continuation refusal rules, wired prefixes, clean wire serialization probe probe_wb_z385_continuation_contract.mjs (12/12 PASS). |
-| (delivered) | Z-424 / Veda Contract | GREEN | Pure Node chosenAttention, Option 2 honest SDPA on LTX, native Veda on H3 probe probe_wb_z424_veda_contract.mjs (7/7 PASS). |
+| fc06a716 | Gate G09 / Z-496 / Z-503 | GREEN | G9 combined judge patch (refusal slice & per-kind page floor) in tools/ops/proof_gates/g09_settings_labels.py (35/35 passing tests, 0 self-test errors). |
+| ce88e378 | Z-819 / Z-820 (Ruling 921/922) | GREEN | Worker host-RAM unstack, w4/gpu_tier wiring (backend/app/config.py gpu_tier_for_vram & memory_profile_for_tier), and 12 GB preflight gates across all 9 gateway session scripts. |
+| 1671a021 | Z-799 / CI Check Stage 10 | GREEN | Launcher glob handling (dir/**/tail whose tail has a separator or ** raises; prunes .venv, node_modules, __pycache__). |
+| 6d76ffba | Z-485 / Native Suite Defaults | GREEN | native_suite defaults take Z-351b targets, and probe counts follow the target list. |
+| 730249e1 | Z-498 / Cancel Core Check | GREEN | run_generation_test.py judges early cancel landing before core dispatch; adds probe_cancel_core_check.py. |
+| d472dc06 | Z-768 / R-NF Conformance | GREEN | R-NF NaN/Inf conformance guard in ROTATE_QUANT_INT8 (host reference & HIP device kernel); 18/18 CPU + 9/9 GPU tests green on RX 7900 XTX (receipt 20261110-214916_land_Z-768_d472dc0.json). |
+| 923d6fdb | Z-811 / Attention Reset | GREEN | Reset attention word when sparse H3 load fails; probe_attention_after_failed_load.py 15/15 PASS, 7/7 mutants killed (receipt 20261110-214753_land_Z-811_8eac357.json). |
+| 8eac357a | Z-813 / Replaced Worker Record | GREEN | Replaced worker's held claim recorded failed through hub ingest; probe_z813_replaced_worker_record.py 10/10 PASS, 6/6 mutants killed (receipt 20261110-214753_land_Z-811_8eac357.json). |
+| 70d9d454 | Z-384 / Sliding Window Contract | GREEN | CPU-only pure Node temporal window arithmetic probe probe_wb_z384_sliding_window_contract.mjs (7/7 PASS; receipt 20261110-214933_land_Z-820_70d9d45.json). |
+| 70d9d454 | Z-820 / Tier Thermometer | GREEN | CPU-only pure Node VRAM thermometer dynamic zones probe probe_wb_z820_tier_thermometer.mjs (5/5 PASS; HUD scaling commit c62acc26). |
+| 6fdab5c9 | Z-385 / Continuation Contract | GREEN | Pure Node continuation refusal rules, wired prefixes, clean wire serialization probe probe_wb_z385_continuation_contract.mjs (12/12 PASS; receipt 20261110-214956_land_Z-385_6fdab5c.json). |
+| 6fdab5c9 | Z-424 / Veda Contract | GREEN | Pure Node chosenAttention, Option 2 honest SDPA on LTX, native Veda on H3 probe probe_wb_z424_veda_contract.mjs (7/7 PASS; receipt 20261110-214956_land_Z-385_6fdab5c.json). |
+| 40af57c3 | Z-790 / Sweep Wire | GREEN | tools/ops/postmerge_sweep.py wires all Node probes into unified sweep (19/19 self-test PASS; receipt 20261110-215530_land_Z-820_81ab555.json). |
+| 82cd5f3 | Z-689 / Native Conditioning | GREEN | Native first/end keyframe conditioning for H3; fixed camera_motion strip bug (22/22 checks PASS; receipt 20261111-201503_land_Z-689_82cd5f3.json). |
+| 4c8c114 | Z-277 / Resident Bank DMA | GREEN | Per-slot DMA timing & staging split; z277_resident_ab.py verified (receipts 20261111-213306_land_Z-277_4c8c114.json, 20261111-214313_land_Z-277_13b9dbf.json). |
+| 14a2a573 | Z-610 / Cancel Poll Gap Reader | GREEN | Cancel mechanism verified on disk receipts; Temp/ds/z610_gap_read.py (12/12 PASS, 15/25 landing reproduction confirmed). |
+| 40b2c1b | Z-810 / Exit Translation | GREEN | Gateway words for dead zethus-core & exit translation; probe_core_exit_words.py 11/11 PASS (receipt 20261111-233343_land_Z-810_40b2c1b.json). |
+| 3340f13 | Z-373 / Cancel Latency Matrix | GREEN | Cancel latency bounds and mutant attribution reconciliation; cancel_matrix_test.cpp (receipt 20261111-231825_land_Z-373_3340f13.json). |
+| e0e960d | Z-382 / Film Grain & Sanitization | GREEN | Film grain zero-grain bypass & custom output filename sanitization; probe 11/11 PASS (receipt 20261111-231914_land_Z-382_e0e960d.json). |
+| 4853386c | Z-383 / Quality Controls Gating | GREEN | Advanced quality controls route gating (honest suppression on native/hybrid routes); probe 11/11 PASS (receipt 20261111-234939_land_Z-383_4853386.json). |
