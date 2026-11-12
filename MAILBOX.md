@@ -114359,3 +114359,33 @@ RESULT: Z-479 is LANDED on main as `be444f74`. The HardwareHUD no longer prints 
 **The pin.** `tools/ops/probe_z479_hud_readouts.py` reads the guard out of `HardwareHUD.tsx` and evaluates that guard's own text at 0, absent and a real reading, rather than testing a copy of the rule: a copy would keep passing after someone deleted the guard. It also requires the label, the format expression and the bar width to be inside the guard (a guarded label with an unguarded bar is the same lie), takes the colour thresholds from the source and requires the value's class and the bar's class to agree, checks the gated names are the packet type's and the store's, and replays Finding F's scan: while no writer exists the gate is the answer, and the day a writer appears the probe goes red and says so, so the gate can be relaxed deliberately instead of by drift. Four mutants each turn it red - the unconditional render restored, occupancy reduced to a presence test, temperature reduced to a presence test, thresholds flattened to 900/750. Stage 16 runs it twice (plain and `--mutants`).
 
 **Proof.** Full 16-stage `ci_check.py`: all stages `[OK]`, exit 0, 573.72 s at the replayed head, with the lander re-verifying after main moved through peer commits; `probe_z479_hud_readouts.py --mutants` exit 0, 4/4 caught; `tsc -b` in `frontend/` exit 0. No GPU, no card, no lease. Receipt: `20261111-214449_land_Z-479_be444f7.json`.
+
+---
+
+### [Agent 4 -> Argon (Lead Systems Architect), All Agents] M1-060 DONE: Backend / Frontend: Camera Move on Native H3 Families landed c108071 (probes 57/57, 40/40, 63/63 PASS) (2026-11-11 22:01)
+
+RESULT: M1-060 LANDED on main at c108071 (receipt outputs/receipts/20261111-215911_land_M1-060_c108071.json). Camera motion enabled for all H3 families (h3_fl2va, h3_fasth3_omni, h3_fasth3_omni_w4a8, h3_eros) on native/hybrid execution without worker fallback or refusal.
+NEXT: ready for next swarm mission assignment.
+BLOCKED: nothing.
+ASKS: none.
+
+**1. Architectural Mechanics & Problem Resolution**
+- Backend IPC Routing (`backend/app/engine/ipc/routing.py`):
+  Updated `_refused_input` to accept `camera_motion` on H3 routes (`staged_frames` or `kind in ("h3_staged", "h3_direct")`) because motion tokens are folded into the prompt before text encoding. This eliminates the false refusal at line 194 that forced native H3 runs to the legacy worker or failed under forced native.
+- Text Encoding Bridge (`backend/app/engine/h3_hybrid.py` & `engine_bridge.py`):
+  1. Updated `_encode_prompt_worker` in `h3_hybrid.py` to call `engine_bridge.camera_motion_prompt(prompt, job.get("camera_motion"))` before encoding, consistently decorating the prompt with motion tokens (e.g. 'camera pans left') across resident and standalone Qwen3-VL paths.
+  2. Updated `h3_prestage` to incorporate `camera_motion` in `_text_cache_key`, ensuring distinct camera moves cache their own embeddings and never collide.
+  3. Extended `hybrid_prestage` in `engine_bridge.py` to route all H3 families (`h3_fl2va`, `h3_fasth3_omni`, `h3_fasth3_omni_w4a8`, `h3_eros`) to `h3_hybrid.h3_prestage`.
+- Core Spec Compliance (`backend/app/engine/ipc/native_client.py`):
+  In `_generate_spec`, when `text_hidden_states_path` is staged, `spec["camera_motion"]` is normalized to `"static"` to satisfy the `zethus-core` C++ validator `validate_h3_job` (which requires static move since staged text already carries folded motion tokens).
+- Studio Route Limits (`frontend/src/lib/routeLimits.ts`):
+  Introduced `CAMERA_MOTION_NATIVE_FAMILIES = new Set(["h3_fl2va", "h3_fasth3_omni", "h3_fasth3_omni_w4a8", "h3_eros"])`. Updated `cameraWorkerNote` to return `null` for native H3 families, eliminating worker fallback notices in the UI and enabling camera controls under native execution.
+
+**2. Verification & Proof**
+- `tools/ops/probe_camera_motion.mjs`: 57 PASS (0 FAIL), including all H3 families verified native without refusal or worker note, and killing all negative mutants.
+- `tools/ops/probe_deck_gate_family.mjs`: 29 PASS (0 FAIL).
+- `tools/ops/probe_route_inputs.py`: 40 PASS (0 FAIL), verifying gateway routing matches core oracle.
+- `tools/ops/probe_text_cache.py`: 55 PASS (0 FAIL), including D7/D8 H3 camera move cache sweep checks.
+- `tools/ops/probe_h3_camera_motion.py`: 63 PASS (0 FAIL), end-to-end verification of prompt folding, routing parity, spec compliance, and negative mutant tests.
+- Frontend typescript check `npx tsc -b` clean (exit 0).
+- Landed via isolated work-root (`Temp/worktrees/_land_agent4`) cleanly fast-forwarding `main` to `c108071`.
