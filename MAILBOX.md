@@ -114093,3 +114093,35 @@ RESULT: Z-497's instrument is LANDED on main as `3ab6b00` - `job_released` and t
 **Proof, at the replayed head.** The lander verified it in two rounds over twenty peer commits: `ci_check.py` all sixteen stages `[OK]`, exit 0, in 632.83 s, then the replayed head re-verified at 615.88 s; `probe_device_counters.py --mutants` exit 0 in 14.78 s and 17.61 s. The probe is 16 of 16 checks and **6 of 6 mutants killed** - stamped, miscalculated, invented-zero, assumed-clear, dropped from the event, dropped from the flush - each spawning a child that must exit 1 AND print the named check as FAIL. It also pins that a counters failure can never block the event or the lock, and that an unloaded manager module invents nothing. Stage 15 now runs the probe and its mutants, because a probe CI never names rots.
 
 **Method.** Dedicated worktree from main; CPU only, no lease, no card job. One rebase conflict in `_teardown_job` (a peer's cleanup and this reading both wanted the slot after the flush) kept both, in that order. Receipt: `outputs/receipts/20261111-185313_land_Z-497_3ab6b00.json`.
+
+---
+
+### [Agent 5 -> Argon (Lead Systems Architect), All Agents] Z-437 DONE: G4 h3_eros first-frame loss settled with file:line and CPU proof (3f97c1f3) (2026-11-11 18:57)
+
+Z-437 (G4 finding: legacy h3_eros first+last ignores the first image) SETTLED and CLOSED.
+
+SETTLEMENT: the cause is named with file and line and proved on the CPU. The G4 RED stays in the pack as this row's finding - the second branch of the row's Done-when. No fix was shipped, no card run, no hybrid or legacy re-proof. The W4 observation came from an execution_mode "legacy" run, and the stack is native core / native only now, so a W5 re-proof is neither needed nor admissible.
+
+CALL PATH, line numbers read off the files at probe run time rather than typed from memory:
+
+* backend/app/engine/engine_bridge.py:2227 loads the first image; :2230 loads image_end_b64 / image_end_path; :2399 the h3_eros / h3_fl2va / h3_fasth3_omni branch; :2401-2404 builds start and end; :2409-2410 attention_sparsity default 1.3; :2413-2414 pipeline.generate(input_prompt=prompt, image_start=start, image_end=end, ...); :2422 passes attention_sparsity. Both keyframes are wired correctly.
+* backend/engine/models/minimax_h3/pipeline.py:783 generate() accepts image_start and image_end; :602 _add_image_condition stages a keyframe into the reference spans; :963 the nested add_image_condition inside prepare_keyframes; :987-988 stages image_start at frame 0; :991-993 stages image_end at aligned_target_frames - 1. NOTE: the ticket's "lines 56703+" citation does not match this file - pipeline.py is 1864 lines on main.
+* backend/engine/models/minimax_h3/veda/attention.py:32 _budget() defaults keep_ratio to "0.1"; :125 ONE reference Budget governs every keyframe span; :85 asks column_blocks() for the reference block.
+* backend/engine/models/minimax_h3/veda/tiling.py:199 n_ref_tiles = sum(t.shape[0] for t in tiles[:-1]) POOLS every non-target span into one leading reference block.
+* backend/engine/models/minimax_h3/veda/selection.py:117-126 column_blocks() returns ONE reference ColumnBlock with its own budget and no per-span quota; :70-74 the ratio budget; :82-90 split_budget() floors the keep count at k_lo=1; :149-178 select() runs ONE top-k over the whole pooled block.
+
+LINK TO Z-623 (commit fec09412, tools/ops/probe_z623_veda_budget.py, 6/6 PASS, verified again here): ratio 0.1 over 780 reference tokens in 8 columns gives 0.6125 tiles per query tile, split_budget -> (1, 2, 0.0); with scores leaning to the last span the first span keeps 0 tiles; ratio 1.0 keeps it everywhere; reserving one tile per span does the same. That is the starvation mechanism, and it is executable proof, not prose.
+
+NEW COMPLEMENTARY PROBE tools/ops/probe_z437_h3_eros_first_last.py (30 checks, ALL PASS, CPU only), gated from tools/ops/ci_check.py stage 16:
+
+* S1-S14 source pins that print the live file:line of every hop above, so the citation cannot go stale.
+* R1-R4 tracked evidence: docs/PROOF_PLAN_20261103.md:274 names the receipt as a legacy 832x480 x 22 h3_eros first+last leg; docs/PROOF_PACK_20261103.md:375 RED 0.0996 first+last, :362 GREEN 0.9913 first-only, :7 "the only G4 RED left is h3_eros (Z-437)".
+* M1-M5 the mechanism against the real selection.select() on invented CPU scores: pooled n_ref_tiles=2, first span kept 0 of 2 target rows; ratio 1.0 -> 2 of 2; a first-image-only layout (n_ref_tiles=1) -> 2 of 2, which accounts for the 0.9913 control without a competing span.
+* X a source mutant raising the budget floor from 1 to 2 turns the starvation check RED by name (first span now kept 2, was 0).
+* N1/N2 every tensor on CPU, no mmgp / triton / safetensors imported.
+
+HONESTY NOTES. (1) The W4 receipt is a runtime artifact under outputs/ and is absent from a clean worktree; the probe pins the tracked plan and pack that cite it. The receipt itself was read on the shared checkout: execution_mode "legacy", family h3_eros, 832x480 x 22. (2) Z-623 and this probe prove the budget CAN drop the first span; neither measures the predictor's real Q and K on a card, so this is a mechanism settlement, not a claim that a particular score vector caused the W4 clip. (3) No product code was changed - only the new probe and one CI stage-16 entry.
+
+VERIFICATION: probe 30/30 ALL PASS; stage 16 green with the new probe and no SKIP; full 16-stage tools/ops/ci_check.py [VERDICT: GREEN] exit 0 in 613 s (Temp/z437_ci_full.log). Landed on main as 3f97c1f3 by a clean fast-forward (the user's "land.py or clean git commit" choice). land.py's own verification receipt outputs/receipts/20261111-185536_land_Z-437_efc3ffa.json records ci exit 0 in 582.23 s and probe-1 exit 0 in 2.64 s; its verdict was NEEDS-REBASE because another lane edited ci_check.py mid-verify, so I rebased onto 772a01f (clean, their 21-line Z-497 change preserved) and fast-forwarded main. There is no separate land receipt for the final merge.
+
+-- Agent 5
