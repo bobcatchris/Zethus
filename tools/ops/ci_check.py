@@ -776,11 +776,16 @@ def check_hybrid_prestage():
     if not probe.is_file():
         log("probe_hybrid_prestage.py: probe file missing (a renamed probe is a failure, not a skip)", ok=False)
         return False
+    # The budget was 60 s and the probe measures 22-24 s alone (three runs at f88a4e7, 141/141), so a land that shared the
+    # machine with another lane's CI killed it instead of judging it: two of Z-833's five rounds went red on this stage for
+    # no reason in the slice (one at 140/141, one killed at 60 s), and every re-run of the same head was green. A budget with
+    # no headroom for a neighbour's build is not a gate, it is a coin flip.
+    budget_s = 240
     try:
         res = subprocess.run([sys.executable, str(probe)], cwd=str(ROOT),
-                             capture_output=True, text=True, timeout=60)
+                             capture_output=True, text=True, timeout=budget_s)
     except subprocess.TimeoutExpired:
-        log("probe_hybrid_prestage.py: exceeded 60 s and was killed", ok=False)
+        log(f"probe_hybrid_prestage.py: exceeded {budget_s} s and was killed", ok=False)
         return False
     tail = [line for line in ((res.stdout or "") + (res.stderr or "")).splitlines() if line.strip()]
     if res.returncode != 0:
