@@ -72,9 +72,10 @@ def is_closed(t: dict) -> bool:
 def load_config() -> dict:
     cfg: dict = {}
     if os.path.exists(CONFIG):
-        mode = os.stat(CONFIG).st_mode & 0o077
-        if mode:
-            raise KbError(f"{CONFIG} is readable by others (chmod 600 it): it holds a password")
+        if os.name != "nt":
+            mode = os.stat(CONFIG).st_mode & 0o077
+            if mode:
+                raise KbError(f"{CONFIG} is readable by others (chmod 600 it): it holds a password")
         cfg = json.load(open(CONFIG, encoding="utf-8"))
     cfg["url"] = os.environ.get("KB_URL", cfg.get("url", ""))
     cfg["user"] = os.environ.get("KB_USER", cfg.get("user", ""))
