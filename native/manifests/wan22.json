@@ -38,18 +38,25 @@
     "low": "quanto_int8",
     "text_encoder": "quanto_int8"
   },
-  "min_abi": "1.16",
+  "min_abi": "1.18",
   "backend_capabilities": [
     "gemm",
-    "gemm.int8",
     "op.row_norm",
     "op.bias_add",
+    "op.gelu_tanh",
     "op.softmax_rows",
     "op.heads_split",
     "op.heads_merge",
+    "op.gated_residual",
     "op.add",
+    "op.depth_to_space",
     "op.conv",
-    "op.flash_attn"
+    "op.conv_transpose",
+    "op.mul",
+    "op.convert_rows",
+    "op.dequant_int8",
+    "op.div_rows",
+    "op.finite_rows"
   ],
   "golden_workloads": [],
   "attention_modes": [

@@ -796,10 +796,12 @@ ManifestFamilyFields h3_fasth3_omni_family_fields() {
 //
 // There is no audio stream: the family denoises video only, so audio_shift and audio_sample_rate stay 0 (not
 // declared). golden_workloads is empty for the reason the other new families' is: none exists yet, and the manifest
-// does not name goldens that do not. backend_capabilities names the operators the native transformer will run on
-// (the dense building blocks the LTX and H3 transformers share, int8 gemm for the quanto weights, and the fused
-// dense attention its self- and cross-attention use); the operators only Wan uses besides (its 3D rotary embedding)
-// are named by their conformance cases when the forward pass adds them. The attention mode is the dense composition.
+// does not name goldens that do not. backend_capabilities names what the implemented F32 pipeline runs, no more:
+// the dense building blocks the LTX and H3 transformers share, DEQUANT_INT8 (the quanto int8 pairs decode on the
+// device into BF16/F32 weights, so no int8 GEMM is asked of the backend), the conv stack of the causal VAEs
+// (CONV, CONV_TRANSPOSE, DEPTH_TO_SPACE) and the ABI 1.18 row operations DIV_ROWS and FINITE_ROWS the VAE
+// de-scaling and the sampler's finite guards use - hence min_abi 1.18. The attention is the dense composition
+// (heads split, score GEMMs, softmax, merge), not a fused flash_attn kernel.
 ManifestFamilyFields wan22_family_fields() {
   ManifestFamilyFields f;
   f.scheduler = "shifted_flow_16_steps_unipc";
@@ -812,10 +814,12 @@ ManifestFamilyFields wan22_family_fields() {
   f.frame_formula = {4, 1};
   f.frame_min = 5;
   f.quant = {{"high", "quanto_int8"}, {"low", "quanto_int8"}, {"text_encoder", "quanto_int8"}};
-  f.min_abi = "1.16";
-  f.backend_capabilities = {"gemm",           "gemm.int8",      "op.row_norm",    "op.bias_add",
-                            "op.softmax_rows", "op.heads_split", "op.heads_merge", "op.add",
-                            "op.conv",         "op.flash_attn"};
+  f.min_abi = "1.18";
+  f.backend_capabilities = {"gemm",           "op.row_norm",      "op.bias_add",       "op.gelu_tanh",
+                            "op.softmax_rows", "op.heads_split",   "op.heads_merge",    "op.gated_residual",
+                            "op.add",          "op.depth_to_space", "op.conv",          "op.conv_transpose",
+                            "op.mul",          "op.convert_rows",  "op.dequant_int8",   "op.div_rows",
+                            "op.finite_rows"};
   f.attention_modes = {"sdpa"};
   f.cache_modes = {"none"};
   return f;

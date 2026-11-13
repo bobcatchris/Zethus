@@ -156,14 +156,23 @@ ZT_TEST(wan22_family, the_family_declares_the_engines_contract) {
   ZT_CHECK((f.frame_formula == std::array<std::uint32_t, 2>{4, 1}));
   ZT_CHECK_EQ(f.frame_min, 5u);
   ZT_CHECK_EQ(f.audio_sample_rate, 0u);
-  ZT_CHECK_EQ(f.min_abi, std::string("1.16"));
+  ZT_CHECK_EQ(f.min_abi, std::string("1.18"));  // DIV_ROWS and FINITE_ROWS: the VAE de-scaling and the finite guards
   ZT_CHECK((f.attention_modes == std::vector<std::string>{"sdpa"}));
   ZT_CHECK((f.cache_modes == std::vector<std::string>{"none"}));
   ZT_CHECK(f.golden_workloads.empty());  // none exists yet: the family cannot be qualified past build_verified
+  // what the implemented F32 pipeline runs, value for value: the dense blocks, the device int8 decode
+  // (so no gemm.int8), the causal-VAE conv stack, and the ABI 1.18 row operations
+  const std::vector<std::string> wanted{"gemm",           "op.row_norm",      "op.bias_add",       "op.gelu_tanh",
+                                        "op.softmax_rows", "op.heads_split",   "op.heads_merge",    "op.gated_residual",
+                                        "op.add",          "op.depth_to_space", "op.conv",          "op.conv_transpose",
+                                        "op.mul",          "op.convert_rows",  "op.dequant_int8",   "op.div_rows",
+                                        "op.finite_rows"};
+  ZT_CHECK(f.backend_capabilities == wanted);
   const auto offers = [&f](const char* capability) {
     return std::find(f.backend_capabilities.begin(), f.backend_capabilities.end(), capability) != f.backend_capabilities.end();
   };
-  ZT_CHECK(offers("gemm") && offers("gemm.int8") && offers("op.flash_attn") && offers("op.conv") && offers("op.row_norm"));
+  ZT_CHECK(!offers("gemm.int8"));      // the quanto int8 pairs decode on the device into BF16/F32 weights
+  ZT_CHECK(!offers("op.flash_attn"));  // the attention is the dense composition, not a fused kernel
 
   // the quantization of the three components it loads, in file order, all quanto int8 weight-only
   const std::span<const wan22::FileSpec> files = wan22::files();
@@ -201,7 +210,7 @@ ZT_TEST(wan22_family, the_family_declares_the_engines_contract) {
   ZT_CHECK(back->family_fields->quant == f.quant);
   ZT_CHECK(back->family_fields->shift == 5.0 && back->family_fields->audio_shift == 0.0);
   ZT_CHECK(back->family_fields->attention_modes == f.attention_modes);
-  ZT_CHECK_EQ(back->family_fields->min_abi, std::string("1.16"));
+  ZT_CHECK_EQ(back->family_fields->min_abi, std::string("1.18"));
 }
 
 ZT_TEST(wan22_family, the_registry_binds_the_family_with_its_own_rules) {
@@ -219,6 +228,30 @@ ZT_TEST(wan22_family, the_registry_binds_the_family_with_its_own_rules) {
   ZT_CHECK(component_rule("wan22", "vocoder") == nullptr);  // not this family's
   ZT_CHECK(component_rule("wan22", "transformer") == nullptr);
   ZT_CHECK(component_rule("nonsense", "high") == nullptr);
+}
+
+ZT_TEST(wan22_family, the_committed_manifest_declares_what_the_seeder_writes) {
+  const Result<Manifest> m = load_manifest(repo_file("native/manifests/wan22.json"));
+  ZT_REQUIRE_OK(m);
+  ZT_CHECK_EQ(m->family, std::string("wan22"));
+  ZT_REQUIRE(m->family_fields.has_value());
+  const ManifestFamilyFields& f = m->family_fields.value();
+  const ManifestFamilyFields seeded = wan22_family_fields();
+  ZT_CHECK_EQ(f.scheduler, seeded.scheduler);
+  ZT_CHECK(f.stage_1_sigmas == seeded.stage_1_sigmas);
+  ZT_CHECK(f.stage_2_sigmas.empty() && f.stage_2_compact_sigmas.empty());
+  ZT_CHECK(f.shift == seeded.shift && f.audio_shift == 0.0);
+  ZT_CHECK(f.fps == seeded.fps);
+  ZT_CHECK_EQ(f.size_snap, seeded.size_snap);
+  ZT_CHECK(f.frame_formula == seeded.frame_formula);
+  ZT_CHECK_EQ(f.frame_min, seeded.frame_min);
+  ZT_CHECK_EQ(f.audio_sample_rate, 0u);
+  ZT_CHECK(f.quant == seeded.quant);
+  ZT_CHECK_EQ(f.min_abi, seeded.min_abi);
+  ZT_CHECK(f.backend_capabilities == seeded.backend_capabilities);
+  ZT_CHECK(f.golden_workloads.empty());  // no golden yet: the family cannot be qualified past build_verified
+  ZT_CHECK(f.attention_modes == seeded.attention_modes);
+  ZT_CHECK(f.cache_modes == seeded.cache_modes);
 }
 
 // ----------------------------------------------------------------------------------- a synthetic set
