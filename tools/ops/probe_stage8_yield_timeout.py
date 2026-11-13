@@ -67,27 +67,71 @@ def test_paused_reporting(scratch: Path) -> None:
             os.environ.pop("ZETHUS_GPU_YIELD_FILE", None)
 
 
-def test_command_excluding_yield() -> None:
+def _run_command_with_paused_zero_mutant(cmd: list[str], cwd: Path | str, timeout_s: float, **popen_kw) -> subprocess.CompletedProcess:
+    """The one-line mutant of gpu_yield.run_command_excluding_yield where paused = 0.0."""
+    from tools.ops.gpu_yield import yield_paused_seconds
+    t0 = time.monotonic()
+    p0 = yield_paused_seconds()
+    if popen_kw.get("capture_output"):
+        popen_kw.pop("capture_output")
+        popen_kw["stdout"] = subprocess.PIPE
+        popen_kw["stderr"] = subprocess.PIPE
+    if "text" not in popen_kw and "universal_newlines" not in popen_kw:
+        popen_kw["text"] = True
+
+    proc = subprocess.Popen(cmd, cwd=str(cwd), **popen_kw)
+    while True:
+        try:
+            stdout, stderr = proc.communicate(timeout=0.25)
+            return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+        except subprocess.TimeoutExpired:
+            paused = 0.0  # MUTANT: deleted pause growth subtraction
+            running_s = (time.monotonic() - t0) - paused
+            if running_s > timeout_s:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+                stdout, stderr = proc.communicate()
+                raise subprocess.TimeoutExpired(cmd, timeout_s, output=stdout, stderr=stderr)
+
+
+def test_command_excluding_yield(scratch: Path) -> None:
     print("Test 2: run_command_excluding_yield timeout logic")
     from tools.ops.gpu_yield import run_command_excluding_yield
 
     # Clean env
     old_sim = os.environ.pop("ZETHUS_GPU_YIELD_SIMULATED_PAUSE_S", None)
+    old_file = os.environ.pop("ZETHUS_GPU_YIELD_FILE", None)
     try:
         # A: Quick command succeeds within timeout
         cmd_quick = [sys.executable, "-c", "import sys; sys.exit(0)"]
         res = run_command_excluding_yield(cmd_quick, cwd=ROOT, timeout_s=5.0)
         check("quick command exits 0", res.returncode == 0)
 
-        # B: Command with simulated 600s suspension does NOT time out
-        # We simulate a 600s suspension while the command runs for 0.2s under a 2.0s budget
-        os.environ["ZETHUS_GPU_YIELD_SIMULATED_PAUSE_S"] = "600.0"
-        cmd_sleep = [sys.executable, "-c", "import time; time.sleep(0.2)"]
-        res_sleep = run_command_excluding_yield(cmd_sleep, cwd=ROOT, timeout_s=2.0)
-        check("command with 600s simulated pause exits 0", res_sleep.returncode == 0)
+        # B: Command with pause growing during execution does NOT time out (Z-573)
+        # We start with 0s paused; the command takes ~0.7s under a 0.4s budget, but during
+        # execution the yield file is updated with paused_s=10.0, so running_s <= 0.4s.
+        yield_file = scratch / "gpu_yield_growth.json"
+        yield_file.write_text(json.dumps({"paused_s": 0.0}), encoding="utf-8")
+        os.environ["ZETHUS_GPU_YIELD_FILE"] = str(yield_file)
+        os.environ.pop("ZETHUS_GPU_YIELD_SIMULATED_PAUSE_S", None)
+
+        child_code = (
+            "import time, json, os\n"
+            "time.sleep(0.1)\n"
+            "p = os.environ['ZETHUS_GPU_YIELD_FILE']\n"
+            "with open(p, 'w', encoding='utf-8') as f:\n"
+            "    json.dump({'paused_s': 10.0}, f)\n"
+            "time.sleep(0.6)\n"
+        )
+        cmd_sleep = [sys.executable, "-c", child_code]
+        res_sleep = run_command_excluding_yield(cmd_sleep, cwd=ROOT, timeout_s=0.4)
+        check("command with growing pause exits 0", res_sleep.returncode == 0)
 
         # C: Mutant verification: true timeout is still enforced when running seconds exceed budget
         os.environ["ZETHUS_GPU_YIELD_SIMULATED_PAUSE_S"] = "0.0"
+        os.environ.pop("ZETHUS_GPU_YIELD_FILE", None)
         cmd_timeout = [sys.executable, "-c", "import time; time.sleep(2.0)"]
         timed_out = False
         try:
@@ -95,11 +139,25 @@ def test_command_excluding_yield() -> None:
         except subprocess.TimeoutExpired:
             timed_out = True
         check("MUTANT true running timeout is caught", timed_out)
+
+        # D: Mutant verification: the one-line mutant `paused = 0.0` times out when pause growth is ignored (Z-573)
+        yield_file.write_text(json.dumps({"paused_s": 0.0}), encoding="utf-8")
+        os.environ["ZETHUS_GPU_YIELD_FILE"] = str(yield_file)
+        timed_out_mutant = False
+        try:
+            _run_command_with_paused_zero_mutant(cmd_sleep, cwd=ROOT, timeout_s=0.4)
+        except subprocess.TimeoutExpired:
+            timed_out_mutant = True
+        check("MUTANT paused = 0.0 times out when wall time exceeds budget", timed_out_mutant)
     finally:
         if old_sim is not None:
             os.environ["ZETHUS_GPU_YIELD_SIMULATED_PAUSE_S"] = old_sim
         else:
             os.environ.pop("ZETHUS_GPU_YIELD_SIMULATED_PAUSE_S", None)
+        if old_file is not None:
+            os.environ["ZETHUS_GPU_YIELD_FILE"] = old_file
+        else:
+            os.environ.pop("ZETHUS_GPU_YIELD_FILE", None)
 
 
 def test_probe_runner_live_drive_runs() -> None:
@@ -135,7 +193,7 @@ def main() -> int:
     scratch.mkdir(parents=True, exist_ok=True)
     try:
         test_paused_reporting(scratch)
-        test_command_excluding_yield()
+        test_command_excluding_yield(scratch)
         test_probe_runner_live_drive_runs()
         print("ALL PASS")
         return 0
