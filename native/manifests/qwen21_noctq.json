@@ -30,14 +30,12 @@
     {
       "id": "transformer",
       "path": "NoctQ_V4_int8_convrot.safetensors",
-      "rule": "identity",
-      "shipped": true
+      "rule": "identity"
     },
     {
       "id": "text_encoder",
       "path": "Qwen3-VL-8B-Instruct/Qwen3-VL-8B-Instruct_bf16.safetensors",
-      "rule": "identity",
-      "shipped": true
+      "rule": "identity"
     }
   ]
 }
