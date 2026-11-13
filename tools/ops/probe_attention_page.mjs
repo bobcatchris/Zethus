@@ -161,8 +161,8 @@ async function selfTest() {
   console.log("\n# the Auto label, family by family (Z-389: an LTX Auto must never read Veda)");
   for (const family of families) {
     const auto = m.attentionChipLabel("auto", family, "flash");
-    const isLtx = family.startsWith("ltx");
-    if (isLtx) {
+    const hasSparse = disk[family]?.some((x) => x === "veda" || x === "vsa") && (m.ATTENTION_FAMILY_AUTO[family] !== undefined);
+    if (!hasSparse) {
       check(`${family}: Auto does not name Veda`, !/veda/i.test(auto), auto);
       check(`${family}: Auto does not name VSA`, !/\bvsa\b/i.test(auto), auto);
     } else {
@@ -202,7 +202,8 @@ async function selfTest() {
   );
   for (const family of families) {
     const clamped = m.HYBRID_CLAMP_FAMILIES instanceof Set ? m.HYBRID_CLAMP_FAMILIES.has(family) : false;
-    check(`${family}: ${clamped ? "clamps" : "does not clamp"} its sparse picks`, clamped === family.startsWith("h3"), `HYBRID_CLAMP_FAMILIES has it: ${clamped}`);
+    const expected = family === "h3_fl2va" || family === "h3_fasth3_omni";
+    check(`${family}: ${clamped ? "clamps" : "does not clamp"} its sparse picks`, clamped === expected, `HYBRID_CLAMP_FAMILIES has it: ${clamped}`);
   }
 
   console.log("\n# the markup the selectors hang on");

@@ -19,6 +19,7 @@
 // No browser, no GPU, no gateway. Exit code 0 = every check passed.
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
+import { execFileSync } from "node:child_process";
 import path from "node:path";
 import fs from "node:fs";
 
@@ -415,6 +416,34 @@ check(
       ([family, modes]) => sorted(modes) === sorted(manifestModes[family])
     ),
   `panel=${show(lib.CORE_DECLARED_ATTENTION)} manifests=${show(manifestModes)}`
+);
+
+// Z-836: CORE_DECLARED_ATTENTION is derived from native/manifests/*.json via codegen
+const engineSettingsSrc = readSrc(path.join(frontend, "src", "lib", "engineSettings.ts"));
+check(
+  "engineSettings.ts derives CORE_DECLARED_ATTENTION from declaredAttention.generated (Z-836)",
+  /export\s*\{\s*CORE_DECLARED_ATTENTION\s*\}\s*;/.test(engineSettingsSrc) &&
+    /from\s*"\.\/declaredAttention\.generated"/.test(engineSettingsSrc),
+  "engineSettings.ts must re-export CORE_DECLARED_ATTENTION from declaredAttention.generated"
+);
+
+const codegenScript = path.join(frontend, "scripts", "generate_declared_attention.mjs");
+check("the codegen script exists on disk (Z-836)", fs.existsSync(codegenScript));
+const checkRun = execFileSync(process.execPath, [codegenScript, "--check"], { encoding: "utf8" });
+check("the generated declared-attention file is up to date (--check clean)", checkRun.includes("is up to date"), checkRun);
+
+// Z-836 dynamic property: a new family's manifest appears in the Studio table without hand-editing engineSettings.ts
+const codegenMod = await import(pathToFileURL(codegenScript).href);
+const syntheticFamily = "z836_synthetic_family";
+const syntheticModes = ["flash", "sdpa"];
+const testGenerated = codegenMod.formatDeclaredAttentionSource({
+  ...manifestModes,
+  [syntheticFamily]: syntheticModes,
+});
+check(
+  "codegen derives new family attention_modes automatically without hand-editing engineSettings (Z-836)",
+  testGenerated.includes(`${syntheticFamily}: ["flash", "sdpa"],`),
+  testGenerated
 );
 const hybridPy = readSrc(path.join(root, "backend", "app", "engine", "h3_hybrid.py"));
 // The pin is written against the rule, not the identifier: `89da6de` renamed the local to `mode` while moving
