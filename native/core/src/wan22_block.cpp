@@ -106,7 +106,66 @@ Status check_ref(host::BufferRef r, std::uint64_t elements, DType type) {
     return invalid("device buffer extent/offset mismatch");
   return {};
 }
+Status check_slice(host::BufferRef r, std::uint64_t bytes) {
+  const std::uint64_t required = std::max<std::uint64_t>(bytes, 1);
+  if (r.buffer == nullptr || r.buffer->raw() == 0 || r.offset_bytes > r.buffer->size_bytes() ||
+      required > r.buffer->size_bytes() - r.offset_bytes)
+    return invalid("resident slice extent/offset mismatch");
+  return {};
+}
+
+constexpr std::uint64_t kResidentSliceAlign = 256;
+
+std::uint64_t align_resident_slice(std::uint64_t offset) noexcept {
+  return (offset + kResidentSliceAlign - 1) & ~(kResidentSliceAlign - 1);
+}
+
+template <class OnSlice>
+std::uint64_t visit_resident_slices(const QuantoBlockView& w, std::uint64_t start, OnSlice&& fn) {
+  std::uint64_t cursor = start;
+  auto take = [&](std::uint64_t bytes) -> std::uint64_t {
+    cursor = align_resident_slice(cursor);
+    const std::uint64_t at = cursor;
+    cursor += std::max<std::uint64_t>(bytes, 1);
+    return at;
+  };
+  for (std::size_t i = 0; i < w.linears.size(); ++i) {
+    const QuantoLinearView& l = w.linears[i];
+    fn(0, i, take(l.data.size()));
+    fn(1, i, take(l.scale.size() * sizeof(float)));
+    if (!l.bias.empty()) fn(2, i, take(l.bias.size() * sizeof(float)));
+  }
+  for (std::size_t p = 0; p < w.parameters.size(); ++p) {
+    fn(3, p, take(w.parameters[p].size() * sizeof(float)));
+  }
+  return align_resident_slice(cursor);
+}
 }  // namespace
+
+std::uint64_t resident_quanto_bytes(const QuantoBlockView& w) {
+  return visit_resident_slices(w, 0, [](int, std::size_t, std::uint64_t) {});
+}
+
+Result<std::uint64_t> bind_resident_quanto(const QuantoBlockView& w, const host::Buffer& arena,
+                                           std::uint64_t offset_bytes, ResidentQuanto& into) {
+  if (arena.raw() == 0 || offset_bytes % kResidentSliceAlign != 0 || offset_bytes > arena.size_bytes())
+    return invalid("invalid resident arena or slice alignment");
+  const std::uint64_t needed = resident_quanto_bytes(w);
+  if (needed > arena.size_bytes() - offset_bytes) return invalid("resident arena is too small for block payload");
+  into.data.assign(w.linears.size(), {});
+  into.scale.assign(w.linears.size(), {});
+  into.bias.assign(w.linears.size(), {});
+  into.params.assign(w.parameters.size(), {});
+  into.populated = false;
+  into.needs_fence = false;
+  return visit_resident_slices(w, offset_bytes, [&](int kind, std::size_t idx, std::uint64_t slice_offset) {
+    const host::BufferRef ref{&arena, slice_offset};
+    if (kind == 0) into.data[idx] = ref;
+    else if (kind == 1) into.scale[idx] = ref;
+    else if (kind == 2) into.bias[idx] = ref;
+    else into.params[idx] = ref;
+  });
+}
 
 struct Wan22Block::Impl : StageOps {
   models::wan22::BlockConfig config;
@@ -227,13 +286,14 @@ struct Wan22Block::Impl : StageOps {
     return ctx->synchronize();
   }
 
-  Status upload_quantized_bytes(const host::Buffer& dst, std::span<const std::byte> bytes,
+  Status upload_quantized_bytes(host::BufferRef dst, std::span<const std::byte> bytes,
                                  std::uint64_t after_mark, const std::function<bool()>& cancel) {
+    if (dst.buffer == nullptr || dst.buffer->raw() == 0) return invalid("missing quantized upload destination buffer");
     constexpr std::size_t chunk_bytes = 16ull << 20;
     for (std::size_t offset = 0; offset < bytes.size(); offset += chunk_bytes) {
       if (auto s = checkpoint(cancel); !s) return s;
       const auto piece = bytes.subspan(offset, std::min(chunk_bytes, bytes.size() - offset));
-      if (auto s = ctx->upload_async(dst, offset, piece, after_mark); !s) return s;
+      if (auto s = ctx->upload_async(*dst.buffer, dst.offset_bytes + offset, piece, after_mark); !s) return s;
     }
     return {};
   }
@@ -266,10 +326,10 @@ struct Wan22Block::Impl : StageOps {
           entry.first->emplace(std::move(b).value());
         }
       }
-      if (auto s = upload_quantized_bytes(*set.data, std::as_bytes(l.data), after_mark, cancel); !s) return s;
-      if (auto s = upload_quantized_bytes(*set.scale, std::as_bytes(l.scale), after_mark, cancel); !s) return s;
+      if (auto s = upload_quantized_bytes({&*set.data, 0}, std::as_bytes(l.data), after_mark, cancel); !s) return s;
+      if (auto s = upload_quantized_bytes({&*set.scale, 0}, std::as_bytes(l.scale), after_mark, cancel); !s) return s;
       if (set.bias) {
-        if (auto s = upload_quantized_bytes(*set.bias, std::as_bytes(l.bias), after_mark, cancel); !s) return s;
+        if (auto s = upload_quantized_bytes({&*set.bias, 0}, std::as_bytes(l.bias), after_mark, cancel); !s) return s;
       }
     }
     for (std::size_t i = 0; i < w.parameters.size(); ++i) {
@@ -279,7 +339,7 @@ struct Wan22Block::Impl : StageOps {
         if (!b) return std::move(b).take_error();
         buffer.emplace(std::move(b).value());
       }
-      if (auto s = upload_quantized_bytes(*buffer, std::as_bytes(w.parameters[i]), after_mark, cancel); !s) return s;
+      if (auto s = upload_quantized_bytes({&*buffer, 0}, std::as_bytes(w.parameters[i]), after_mark, cancel); !s) return s;
     }
     if (auto s = checkpoint(cancel); !s) return s;
     prefetched = true;
@@ -310,6 +370,88 @@ struct Wan22Block::Impl : StageOps {
       }
     }
     for (std::size_t i = 0; i < params.size(); ++i) std::swap(params[i], *parameter_standby[i]);
+    ready = true;
+    return {};
+  }
+
+  Status stage_resident(const QuantoBlockView& w, ResidentQuanto& into, std::uint64_t after_mark,
+                        const std::function<bool()>& cancel) {
+    if (auto s = check_quantized(w, config); !s) return s;
+    for (std::size_t i = 0; i < w.linears.size(); ++i) {
+      if (weights[i].bias.has_value() != !w.linears[i].bias.empty())
+        return invalid("resident stage changes bias presence");
+    }
+    if (after_mark == 0) {
+      if (auto s = ctx->synchronize(); !s) return s;
+    }
+    into.populated = false;
+    into.needs_fence = false;
+    if (!into.data.empty() || !into.params.empty()) {
+      if (into.data.size() != w.linears.size() || into.scale.size() != w.linears.size() ||
+          into.bias.size() != w.linears.size() || into.params.size() != w.parameters.size())
+        return invalid("resident slot layout does not match this payload");
+      for (std::size_t i = 0; i < w.linears.size(); ++i) {
+        if (auto s = check_slice(into.data[i], w.linears[i].data.size()); !s) return s;
+        if (auto s = check_slice(into.scale[i], w.linears[i].scale.size() * sizeof(float)); !s) return s;
+        if (!w.linears[i].bias.empty()) {
+          if (auto s = check_slice(into.bias[i], w.linears[i].bias.size() * sizeof(float)); !s) return s;
+        }
+      }
+      for (std::size_t p = 0; p < w.parameters.size(); ++p) {
+        if (auto s = check_slice(into.params[p], w.parameters[p].size() * sizeof(float)); !s) return s;
+      }
+    } else {
+      // Standalone callers that pass an empty ResidentQuanto get one contiguous block arena.
+      auto arena = ctx->allocate(resident_quanto_bytes(w));
+      if (!arena) return std::move(arena).take_error();
+      into.arena.emplace(std::move(arena).value());
+      auto bound = bind_resident_quanto(w, *into.arena, 0, into);
+      if (!bound) return std::move(bound).take_error();
+    }
+    for (std::size_t i = 0; i < w.linears.size(); ++i) {
+      const auto& l = w.linears[i];
+      if (auto s = upload_quantized_bytes(into.data[i], std::as_bytes(l.data), after_mark, cancel); !s) return s;
+      if (auto s = upload_quantized_bytes(into.scale[i], std::as_bytes(l.scale), after_mark, cancel); !s) return s;
+      if (!l.bias.empty()) {
+        if (auto s = upload_quantized_bytes(into.bias[i], std::as_bytes(l.bias), after_mark, cancel); !s) return s;
+      }
+    }
+    for (std::size_t p = 0; p < w.parameters.size(); ++p) {
+      if (auto s = upload_quantized_bytes(into.params[p], std::as_bytes(w.parameters[p]), after_mark, cancel); !s)
+        return s;
+    }
+    into.populated = true;
+    into.needs_fence = true;
+    return {};
+  }
+
+  Status activate_resident(ResidentQuanto& from) {
+    if (!from.populated) return invalid("the resident payload is not staged");
+    if (from.needs_fence) {
+      if (auto s = ctx->fence_uploads(); !s) return s;
+      from.needs_fence = false;
+    }
+    ready = false;
+    for (std::size_t i = 0; i < weights.size(); ++i) {
+      auto& layer = weights[i];
+      const auto& target = act == DType::F32 ? *quanto_bf16 : layer.weight;
+      auto d = op_desc(ZETHUS_OP_DEQUANT_INT8, DType::BF16, layer.out, layer.in);
+      d.aux_dtype = ltx25::detail::code(DType::F32);
+      if (auto s = run_op(d, {from.data[i], from.scale[i], {&target, 0}}); !s) return s;
+      if (act == DType::F32) {
+        if (auto s = convert_rows({&target, 0}, DType::BF16, {&layer.weight, 0}, DType::F32, layer.out, layer.in); !s) return s;
+      }
+      if (layer.bias) {
+        if (auto s = convert_rows(from.bias[i], DType::F32, {&*layer.bias, 0}, DType::F32, 1, layer.out); !s) return s;
+        if (layer.bias_act) {
+          if (auto s = convert_rows({&*layer.bias, 0}, DType::F32, {&*layer.bias_act, 0}, act, 1, layer.out); !s) return s;
+        }
+      }
+    }
+    for (std::size_t i = 0; i < params.size(); ++i) {
+      const std::uint64_t elements = params[i].size_bytes() / sizeof(float);
+      if (auto s = convert_rows(from.params[i], DType::F32, {&params[i], 0}, DType::F32, 1, elements); !s) return s;
+    }
     ready = true;
     return {};
   }
@@ -498,6 +640,21 @@ Status Wan22Block::prefetch_quantized(const QuantoBlockView& weights, std::uint6
 Status Wan22Block::activate_prefetched() {
   if (!impl_) return invalid("moved-from block");
   auto status = impl_->activate_prefetched();
+  if (!status) (void)impl_->ctx->synchronize();
+  return status;
+}
+
+Status Wan22Block::stage_resident(const QuantoBlockView& weights, ResidentQuanto& into, std::uint64_t after_mark,
+                                  const std::function<bool()>& cancel) {
+  if (!impl_) return invalid("moved-from block");
+  auto status = impl_->stage_resident(weights, into, after_mark, cancel);
+  if (!status) (void)impl_->ctx->synchronize();
+  return status;
+}
+
+Status Wan22Block::activate_resident(ResidentQuanto& from) {
+  if (!impl_) return invalid("moved-from block");
+  auto status = impl_->activate_resident(from);
   if (!status) (void)impl_->ctx->synchronize();
   return status;
 }

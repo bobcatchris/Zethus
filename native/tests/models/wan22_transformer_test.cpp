@@ -143,7 +143,7 @@ std::vector<float> fetch(host::Context& ctx, host::BufferRef ref, std::size_t n)
   ZT_REQUIRE_OK(ctx.download(*ref.buffer, ref.offset_bytes, std::as_writable_bytes(std::span(out))));
   return out;
 }
-void compare(std::span<const float> actual, std::span<const float> expected) {
+void compare(std::span<const float> actual, std::span<const float> expected, double tolerance = 1e-4) {
   ZT_REQUIRE_EQ(actual.size(), expected.size());
   double error = 0, norm = 0;
   for (std::size_t i = 0; i < actual.size(); ++i) {
@@ -152,7 +152,7 @@ void compare(std::span<const float> actual, std::span<const float> expected) {
     error += delta * delta;
     norm += static_cast<double>(expected[i]) * expected[i];
   }
-  ZT_CHECK_NEAR(std::sqrt(error / std::max(norm, 1e-30)), 0, 1e-4);
+  ZT_CHECK_NEAR(std::sqrt(error / std::max(norm, 1e-30)), 0, tolerance);
 }
 std::vector<float> pack(std::span<const float> input, wan::ModelGrid g) {
   std::vector<float> out(input.size());
@@ -249,6 +249,24 @@ struct GateScope {
   GateScope(host::Context& c, host::OpGate& gate) : ctx(c), previous(c.set_op_gate(&gate)) {}
   ~GateScope() { ctx.set_op_gate(previous); }
 };
+// Forces the transformer's streamed standby path for the tests that pin its pending-prefetch
+// semantics; the resident cache is the default everywhere else.
+struct ResidentOff {
+  ResidentOff() {
+#ifdef _WIN32
+    _putenv_s("ZETHUS_WAN22_RESIDENT", "0");
+#else
+    setenv("ZETHUS_WAN22_RESIDENT", "0", 1);
+#endif
+  }
+  ~ResidentOff() {
+#ifdef _WIN32
+    _putenv_s("ZETHUS_WAN22_RESIDENT", "");
+#else
+    unsetenv("ZETHUS_WAN22_RESIDENT");
+#endif
+  }
+};
 }  // namespace
 
 ZT_TEST(wan22_transformer, both_experts_all_indices_raw_padding_cpu_and_dense_bit_parity) {
@@ -288,6 +306,37 @@ ZT_TEST(wan22_transformer, both_experts_all_indices_raw_padding_cpu_and_dense_bi
     ZT_CHECK(input == values(36 * pixels(g), 401));
   }
   ZT_CHECK_EQ(ctx.allocation_stats().live_buffers, 0u);
+}
+
+ZT_TEST(wan22_transformer, the_resident_cache_serves_repeats_and_the_switch_from_the_same_buffers) {
+  auto ctx = context();
+  const auto c = config(1);
+  const wan::ModelGrid g{2, 2, 4};
+  auto high = open_set(tensors(c, 101)), low = open_set(tensors(c, 307));
+  auto runtime = device::Wan22Transformer::create(ctx, high, low, c, g);
+  ZT_REQUIRE_OK(runtime);
+  const auto decided = runtime->resident_stats();
+  ZT_CHECK(decided.resident_active);  // the mock's 4 GB capacity holds the tiny payload plus margin
+  ZT_CHECK(decided.resident_bytes > 0);
+  const auto allocations = ctx.allocation_stats().allocations;
+  const auto input = values(36 * pixels(g), 401);
+  const auto raw = values(c.text_dim * 2, 409);
+  auto first = runtime->forward(Component::High, input, raw, 900);
+  ZT_REQUIRE_OK(first);
+  auto repeat = runtime->forward(Component::High, input, raw, 900);
+  ZT_REQUIRE_OK(repeat);
+  ZT_CHECK(*first == *repeat);  // the repeat is served from the resident cache, identical bytes
+  auto switched = runtime->forward(Component::Low, input, raw, 901);
+  ZT_REQUIRE_OK(switched);
+  auto back = runtime->forward(Component::High, input, raw, 900);
+  ZT_REQUIRE_OK(back);
+  ZT_CHECK(*first == *back);  // the switch re-uploaded into the same buffers, identical bytes
+  ZT_CHECK(*first != *switched);
+  const auto stats = runtime->resident_stats();
+  ZT_CHECK_EQ(stats.streamed_activations, 0u);  // every activation decoded from the cache
+  ZT_CHECK(stats.resident_activations >= 3ull * c.blocks);
+  // no forward-time allocation - not at first use, not at the expert switch
+  ZT_CHECK_EQ(ctx.allocation_stats().allocations, allocations);
 }
 
 ZT_TEST(wan22_transformer, device_packed_layout_offsets_aliasing_and_no_forward_allocations) {
@@ -380,13 +429,12 @@ ZT_TEST(wan22_transformer, all_config_grid_and_f32_bounds_precede_header_lookup)
       case 24: o.score_budget_elements = 2; break;
       case 25: o.score_budget_elements = 0x80000000ull; break;
       case 26: o.activation = DType::F16; break;
-      case 27: o.activation = DType::BF16; break;
+      case 27: o.activation = DType::I8; break;
       case 28: g.height = 0; break;
       case 29: c.block.eps = std::numeric_limits<float>::infinity(); break;
       case 30: c.block.dim = std::numeric_limits<std::uint32_t>::max(); break;
     }
-    ZT_CHECK_ERR(device::Wan22Transformer::create(ctx, empty, empty, c, g, o),
-                 bad == 27 ? Errc::Unsupported : Errc::InvalidArgument);
+    ZT_CHECK_ERR(device::Wan22Transformer::create(ctx, empty, empty, c, g, o), Errc::InvalidArgument);
     ZT_CHECK_EQ(ctx.allocation_stats().allocations, 0u);
   }
   auto moved = std::move(ctx);
@@ -458,6 +506,7 @@ ZT_TEST(wan22_transformer, create_cancellation_many_positions_no_retained_callba
 }
 
 ZT_TEST(wan22_transformer, every_device_cancel_poll_pending_prefetch_same_and_other_expert_retries) {
+  const ResidentOff streamed;  // this test pins the standby stream's pending semantics
   auto ctx = context(); const auto c = config(1); const wan::ModelGrid g{1, 2, 2};
   auto high = open_set(tensors(c, 101)), low = open_set(tensors(c, 307));
   auto m = device::Wan22Transformer::create(ctx, high, low, c, g); ZT_REQUIRE_OK(m);
@@ -573,6 +622,8 @@ ZT_TEST(wan22_transformer, invalid_components_host_and_device_inputs_never_publi
 }
 
 ZT_TEST(wan22_transformer, forty_blocks_only_increase_host_metadata_not_device_allocations) {
+  const ResidentOff streamed;  // pins the streamed executor's allocation property; the budgeted
+                               // resident cache (the default) holds one payload per block by design
   auto ctx = context(); auto c = config(); const wan::ModelGrid g{1, 2, 2};
   std::uint64_t count = 0, bytes = 0;
   for (const auto blocks : {2u, 40u}) {
@@ -639,4 +690,25 @@ ZT_TEST(wan22_transformer, explicit_cpu_unipc_composition_uses_schedule_boundary
   const auto expected = sample(false), actual = sample(true);
   compare(actual, expected);
   ZT_CHECK_EQ(ctx.allocation_stats().allocations, allocations);
+}
+
+ZT_TEST(wan22_transformer, mixed_bf16_blocks_and_expert_switches_match_reference_closely) {
+  auto ctx = context(); const auto c = config(); const wan::ModelGrid g{1, 2, 4};
+  auto high = open_set(tensors(c, 101)), low = open_set(tensors(c, 307));
+  device::BlockOptions opts;
+  opts.activation = DType::BF16;
+  auto runtime = device::Wan22Transformer::create(ctx, high, low, c, g, opts); ZT_REQUIRE_OK(runtime);
+  const auto stats = runtime->resident_stats();
+  ZT_CHECK(stats.resident_active);
+  ZT_CHECK(stats.resident_bytes > 0);
+  const auto allocations = ctx.allocation_stats().allocations;
+  const auto input = values(36 * pixels(g), 727), text = values(2 * c.text_dim, 733);
+  for (const auto expert : {Component::High, Component::High, Component::Low, Component::Low}) {
+    auto actual = runtime->forward(expert, input, text, 900); ZT_REQUIRE_OK(actual);
+    const auto& file = expert == Component::High ? high : low;
+    compare(*actual, cpu(file, file, c, g, input, text, 900), 2e-2);
+  }
+  ZT_CHECK_EQ(ctx.allocation_stats().allocations, allocations);
+  ZT_CHECK_EQ(runtime->resident_stats().streamed_activations, 0u);
+  ZT_CHECK(runtime->resident_stats().resident_activations >= 4u);
 }

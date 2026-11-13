@@ -47,9 +47,8 @@ Status check_geometry(const ModelConfig& c, const ModelGrid& g, const BlockOptio
     return invalid("device extent exceeds 2^31-1 elements");
   if (o.score_budget_elements < std::uint64_t{b.num_heads} * keys || o.score_budget_elements > kMaxElements)
     return invalid("score budget must fit one query row and be <= 2^31-1");
-  if (o.activation == DType::BF16)
-    return make_error(Errc::Unsupported, "Wan 2.2 model: mixed-type BF16 time/head path is not implemented");
-  if (o.activation != DType::F32) return invalid("activation must be F32");
+  if (o.activation != DType::F32 && o.activation != DType::BF16)
+    return invalid("activation must be F32 or BF16");
   return {};
 }
 Status check_weights(const ModelWeights& w, const ModelConfig& c) {
@@ -85,11 +84,13 @@ struct Wan22Model::Impl : StageOps {
   ModelGrid grid, patch_grid;
   ModelDeviceBlockFn block;
   std::uint64_t tokens;
+  DType block_act;
   std::vector<LinearDevice> weights;
   std::optional<host::Buffer> head_modulation, mean_column, ones_row, head_ones;
   enum Slot : std::size_t {
     Packed, RawText, Sinusoid, TimeHidden, E, TimeActivated, Time, TextHidden, Context,
-    X, Next, Wide, Mean, Norm, HeadTable, Patches, Published, HostPacked, HostText, Count
+    X, Next, Wide, Mean, Norm, HeadTable, Patches, Published, HostPacked, HostText,
+    BlockX, BlockNext, BlockContext, Count
   };
   std::array<std::optional<host::Buffer>, Count> scratch;
   std::vector<float> packed_host, text_host, patches_host;
@@ -97,7 +98,7 @@ struct Wan22Model::Impl : StageOps {
   Impl(host::Context& ctx, ModelConfig c, ModelGrid g, ModelDeviceBlockFn fn, const BlockOptions& o)
       : StageOps(ctx, DType::F32, stage_options(o), c.block.num_heads, 128, c.block.eps, "Wan 2.2 model"),
         config(c), grid(g), patch_grid{g.frames, g.height / 2, g.width / 2}, block(std::move(fn)),
-        tokens(std::uint64_t{g.frames} * (g.height / 2) * (g.width / 2)) {}
+        tokens(std::uint64_t{g.frames} * (g.height / 2) * (g.width / 2)), block_act(o.activation) {}
   ~Impl() { (void)ctx->synchronize(); }
   const host::Buffer& buf(Slot s) const { return *scratch[s]; }
 
@@ -110,13 +111,21 @@ struct Wan22Model::Impl : StageOps {
       weights.push_back(std::move(device));
     }
     const std::uint64_t d = config.block.dim, t = tokens, n = config.text_tokens;
-    const std::array<std::uint64_t, Count> elements{
+    const std::array<std::uint64_t, BlockX> elements{
         t * 144, n * config.text_dim, config.frequency_dim, d, d, d, 6 * d, n * d, n * d,
         t * d, t * d, t * d, t, t * d, 2 * d, t * 64, t * 64, t * 144, n * config.text_dim};
-    for (std::size_t i = 0; i < Count; ++i) {
+    for (std::size_t i = 0; i < BlockX; ++i) {
       auto b = ctx->allocate(std::max<std::uint64_t>(elements[i] * sizeof(float), 16));
       if (!b) return std::move(b).take_error();
       scratch[i].emplace(std::move(b).value());
+    }
+    if (block_act == DType::BF16) {
+      for (const auto& [slot_id, count] : {std::pair{BlockX, t * d}, std::pair{BlockNext, t * d},
+                                           std::pair{BlockContext, n * d}}) {
+        auto b = ctx->allocate(std::max<std::uint64_t>(count * dtype_size(DType::BF16), 16));
+        if (!b) return std::move(b).take_error();
+        scratch[slot_id].emplace(std::move(b).value());
+      }
     }
     for (const auto& pair : {
              std::pair{&head_modulation, w.head_modulation},
@@ -182,12 +191,30 @@ struct Wan22Model::Impl : StageOps {
     if (auto s = linear(weights[5], buf(TextHidden), config.text_tokens, buf(Context), DType::F32); !s) return s;
     if (auto s = checkpoint(cancel); !s) return s;
     if (auto s = linear(weights[0], buf(Packed), tokens, buf(X), DType::F32); !s) return s;
-    Slot current = X, next = Next;
+    const bool bf16_blocks = block_act == DType::BF16;
+    const Slot context_slot = bf16_blocks ? BlockContext : Context;
+    Slot current = bf16_blocks ? BlockX : X;
+    Slot next = bf16_blocks ? BlockNext : Next;
+    if (bf16_blocks) {
+      if (auto s = convert_rows({&buf(Context), 0}, DType::F32, {&buf(BlockContext), 0}, DType::BF16,
+                                config.text_tokens, config.block.dim); !s)
+        return s;
+      if (auto s = convert_rows({&buf(X), 0}, DType::F32, {&buf(BlockX), 0}, DType::BF16,
+                                tokens, config.block.dim); !s)
+        return s;
+    }
     for (std::uint32_t index = 0; index < config.blocks; ++index) {
       if (auto s = checkpoint(cancel); !s) return s;
-      if (auto s = block(index, patch_grid, {&buf(current), 0}, {&buf(Time), 0}, {&buf(Context), 0}, {&buf(next), 0}, cancel); !s)
+      if (auto s = block(index, patch_grid, {&buf(current), 0}, {&buf(Time), 0}, {&buf(context_slot), 0},
+                         {&buf(next), 0}, cancel); !s)
         return s;
       std::swap(current, next);
+    }
+    if (bf16_blocks) {
+      if (auto s = convert_rows({&buf(current), 0}, DType::BF16, {&buf(X), 0}, DType::F32,
+                                tokens, config.block.dim); !s)
+        return s;
+      current = X;
     }
     if (auto s = checkpoint(cancel); !s) return s;
     if (auto s = centered_norm(buf(current)); !s) return s;

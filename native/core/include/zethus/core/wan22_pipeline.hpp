@@ -77,6 +77,7 @@ struct PipelineResult {
   std::uint32_t height_out{0};
   PipelineTimings timings;
   double vram_dedicated_peak_mb{0.0};
+  Wan22Transformer::ResidentStats resident;
 };
 
 class Wan22PipelineRunner {

@@ -21,6 +21,15 @@ using Component = models::wan22::Component;
 // driving thread. This runtime does not choose the expert or implement a sampler/VAE.
 class Wan22Transformer {
  public:
+  // What the resident cache did (Z-832): device-resident quantized payloads for the active
+  // expert when the card's free memory holds them, the streamed standby otherwise.
+  struct ResidentStats {
+    std::uint64_t resident_activations{0};
+    std::uint64_t streamed_activations{0};
+    std::uint64_t resident_bytes{0};  // the payload the cache would hold, whether or not active
+    bool resident_active{false};
+  };
+
   static Result<Wan22Transformer> create(host::Context& context, const SafetensorsFile& high,
                                          const SafetensorsFile& low, ModelConfig config,
                                          ModelGrid grid, BlockOptions options = {},
@@ -30,6 +39,8 @@ class Wan22Transformer {
   Wan22Transformer(const Wan22Transformer&) = delete;
   Wan22Transformer& operator=(const Wan22Transformer&) = delete;
   ~Wan22Transformer();
+
+  ResidentStats resident_stats() const;
 
   // Same layouts/publication contract as Wan22Model: [patch_tokens,144] packed input,
   // [text_tokens,text_dim] padded RAW text, [patch_tokens,64] output patches (all F32).

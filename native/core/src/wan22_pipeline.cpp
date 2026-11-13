@@ -244,7 +244,7 @@ Result<PipelineResult> Wan22PipelineRunner::run(const PipelineJob& job, const Pi
   {
     ModelConfig model_config = impl_->config.model;
     BlockOptions block_opts;
-    block_opts.activation = DType::F32;
+    block_opts.activation = DType::BF16;
 
     auto transformer = Wan22Transformer::create(*impl_->ctx, impl_->high, impl_->low,
                                                 model_config, grid, block_opts, caller.cancelled);
@@ -356,6 +356,7 @@ Result<PipelineResult> Wan22PipelineRunner::run(const PipelineJob& job, const Pi
                                         std::as_writable_bytes(std::span<float>(final_latent))); !s)
       return std::move(s).take_error();
     if (Status s = impl_->ctx->synchronize(); !s) return std::move(s).take_error();
+    result.resident = transformer->resident_stats();
   }
   result.timings.denoise_ms = ms_between(denoise_begun, Clock::now());
   sample_vram();

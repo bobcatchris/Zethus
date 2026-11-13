@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
+#include <cstring>
 #include <optional>
 #include <utility>
 
@@ -43,9 +45,8 @@ Status check_geometry(const ModelConfig& c, const ModelGrid& g, const BlockOptio
     return invalid("device extent exceeds 2^31-1 elements");
   if (o.score_budget_elements < std::uint64_t{b.num_heads} * keys || o.score_budget_elements > kMaxElements)
     return invalid("score budget must fit one query row and be <= 2^31-1");
-  if (o.activation == DType::BF16)
-    return make_error(Errc::Unsupported, "Wan 2.2 transformer: F32 only; mixed-type BF16 model is not implemented");
-  if (o.activation != DType::F32) return invalid("activation must be F32");
+  if (o.activation != DType::F32 && o.activation != DType::BF16)
+    return invalid("activation must be F32 or BF16");
   return {};
 }
 }  // namespace
@@ -60,6 +61,16 @@ struct Wan22Transformer::Impl {
   std::array<std::vector<MappedQuantoBlock>, 2> views;
   std::optional<Wan22Block> block;
   std::array<std::optional<Wan22Model>, 2> models;
+  // The resident cache (Z-832): one contiguous device arena holding slices for the active
+  // expert's quantized payload across all block indices, reused on expert switch with zero
+  // per-slice allocations/frees so cancellation teardown stays fast. Every later activation
+  // (both CFG legs, every step) decodes directly from device memory.
+  std::optional<host::Buffer> resident_arena;
+  std::vector<ResidentQuanto> resident;
+  std::optional<Component> resident_expert;
+  bool resident_usable{false};
+  std::uint64_t resident_total_bytes{0};
+  std::uint64_t resident_activations{0}, streamed_activations{0};
   struct Identity {
     Component expert;
     std::uint32_t index;
@@ -70,6 +81,39 @@ struct Wan22Transformer::Impl {
   Impl(host::Context& context, ModelConfig c, ModelGrid g) : ctx(&context), config(c), grid(g) {}
   ~Impl() { (void)ctx->synchronize(); }
 
+  Status initialize_resident() {
+    // One block's standby stream per evaluation is the whole reason this exists: with the
+    // cache the host->device traffic of a step drops from ~2x the expert bytes to zero. The
+    // budget keeps a margin for the decode workspace and activations on top of the payload;
+    // a card that cannot hold it keeps the streamed behaviour unchanged. ZETHUS_WAN22_RESIDENT=0
+    // is the diagnostic kill switch. A failed allocation leaves resident_usable false.
+    if (const char* gate = std::getenv("ZETHUS_WAN22_RESIDENT"); gate != nullptr && std::strcmp(gate, "0") == 0)
+      return {};
+    std::uint64_t total_bytes = 0;
+    for (const MappedQuantoBlock& view : views[0]) total_bytes += resident_quanto_bytes(view.view());
+    constexpr std::uint64_t kMarginBytes = 2ull << 30;
+    auto info = ctx->info();
+    if (!info || info->total_memory_bytes == 0) return {};
+    if (info->free_memory_bytes < total_bytes + kMarginBytes) return {};
+    auto arena = ctx->allocate(total_bytes);
+    if (!arena) return {};
+    resident_arena.emplace(std::move(arena).value());
+    resident.resize(config.blocks);
+    std::uint64_t cursor = 0;
+    for (std::uint32_t b = 0; b < config.blocks; ++b) {
+      auto next = bind_resident_quanto(views[0][b].view(), *resident_arena, cursor, resident[b]);
+      if (!next) {
+        resident.clear();
+        resident_arena.reset();
+        return {};
+      }
+      cursor = *next;
+    }
+    resident_total_bytes = total_bytes;
+    resident_usable = true;
+    return {};
+  }
+
   Status activate() {
     const auto next = *pending;
     // The block consumes its pending bit even on activation failure. Invalidate our
@@ -78,6 +122,7 @@ struct Wan22Transformer::Impl {
     current.reset();
     if (auto s = block->activate_prefetched(); !s) return s;
     current = next;
+    ++streamed_activations;
     return {};
   }
 
@@ -96,6 +141,31 @@ struct Wan22Transformer::Impl {
       if (auto s = activate(); !s) return s;
     }
     if (current && *current == wanted) return {};
+    if (resident_usable) {
+      if (resident_expert != wanted.expert) {
+        // The switch re-uploads into the same arena behind this mark; older decodes that
+        // read the previous expert's bytes are covered exactly as the standby stream's were.
+        resident_expert = wanted.expert;
+        for (ResidentQuanto& cached : resident) {
+          cached.populated = false;
+          cached.needs_fence = false;
+        }
+      }
+      if (auto s = checkpoint(cancel); !s) return s;
+      auto& cached = resident[wanted.index];
+      if (!cached.populated) {
+        auto mark = ctx->mark();
+        if (!mark) return std::move(mark).take_error();
+        // Wait for any compute prior to this block activation, then upload asynchronously.
+        if (auto s = block->stage_resident(views[slot(wanted.expert)][wanted.index].view(), cached, *mark, cancel); !s)
+          return s;
+      }
+      current.reset();  // never run partially decoded weights
+      if (auto s = block->activate_resident(cached); !s) return s;
+      current = wanted;
+      ++resident_activations;
+      return {};
+    }
     // Covers the most recent decode and any older standby readers. Also works after
     // a failed activation: all weights are reloaded before forward is enabled again.
     auto mark = ctx->mark();
@@ -112,12 +182,18 @@ struct Wan22Transformer::Impl {
       return invalid("block callback index/grid mismatch");
     if (auto s = ensure({expert, index}, cancel); !s) return s;
     // AFTER activation/decode, BEFORE current forward. The standby's older readers
-    // and decode are covered, but current forward does not read that standby. Queue
-    // current compute before staging the next block: pinned-slot waits must not hold
-    // up the submission of the very computation the copy is meant to overlap.
+    // and decode are covered, but current forward does not read that standby or next resident slice.
+    // Queue current compute before staging the next block so pinned-slot waits do not stall submission.
     auto mark = ctx->mark();
     if (!mark) return std::move(mark).take_error();
     if (auto s = block->forward_device(x, time, text, out, cancel); !s) return s;
+    if (resident_usable) {
+      if (!resident_expert) resident_expert = expert;
+      if (index + 1 < config.blocks && *resident_expert == expert && !resident[index + 1].populated) {
+        return block->stage_resident(views[slot(expert)][index + 1].view(), resident[index + 1], *mark, cancel);
+      }
+      return {};
+    }
     if (index + 1 < config.blocks) return prefetch({expert, index + 1}, *mark, cancel);
     return {};  // no speculative next-call or next-expert prefetch
   }
@@ -127,6 +203,16 @@ Wan22Transformer::Wan22Transformer(std::unique_ptr<Impl> impl) : impl_(std::move
 Wan22Transformer::Wan22Transformer(Wan22Transformer&&) noexcept = default;
 Wan22Transformer& Wan22Transformer::operator=(Wan22Transformer&&) noexcept = default;
 Wan22Transformer::~Wan22Transformer() = default;
+
+Wan22Transformer::ResidentStats Wan22Transformer::resident_stats() const {
+  if (!impl_) return {};
+  ResidentStats out;
+  out.resident_activations = impl_->resident_activations;
+  out.streamed_activations = impl_->streamed_activations;
+  out.resident_bytes = impl_->resident_total_bytes;
+  out.resident_active = impl_->resident_usable;
+  return out;
+}
 
 Result<Wan22Transformer> Wan22Transformer::create(host::Context& context, const SafetensorsFile& high,
                                                    const SafetensorsFile& low, ModelConfig config,
@@ -156,6 +242,7 @@ Result<Wan22Transformer> Wan22Transformer::create(host::Context& context, const 
     }
   }
   const BlockGeometry geometry{grid.frames, grid.height / 2, grid.width / 2, config.text_tokens};
+  if (auto s = impl->initialize_resident(); !s) return std::move(s).take_error();
   auto block = Wan22Block::create_quantized(context, impl->views[0][0].view(), config.block, geometry, options, cancel);
   if (!block) return std::move(block).take_error();
   impl->block.emplace(std::move(block).value());

@@ -115,11 +115,13 @@ std::vector<float> output_patches(std::span<const float> latent, wan::ModelGrid 
 device::BlockOptions options(wan::ModelGrid g) {
   device::BlockOptions o; o.score_budget_elements = 2*std::max<std::uint64_t>(pixels(g)/4,5); return o;
 }
-device::ModelDeviceBlockFn blocks(host::Context& ctx, wan::ModelGrid g) {
+device::ModelDeviceBlockFn blocks(host::Context& ctx, wan::ModelGrid g, DType act = DType::F32) {
   auto owned = std::make_shared<std::vector<device::Wan22Block>>();
+  auto o = options(g);
+  o.activation = act;
   for (std::uint32_t i = 0; i < config().blocks; ++i) {
     auto b = device::Wan22Block::create(ctx,block_weights(),config().block,
-                                       {g.frames,g.height/2,g.width/2,5},options(g)); ZT_REQUIRE_OK(b);
+                                       {g.frames,g.height/2,g.width/2,5},o); ZT_REQUIRE_OK(b);
     owned->push_back(std::move(b).value());
   }
   return [owned,g](std::uint32_t index, const wan::ModelGrid& p, auto x, auto e, auto c, auto out, const auto& cancel) -> Status {
@@ -404,12 +406,15 @@ ZT_TEST(wan22_device_model, unsupported_operations_and_after_queue_cancellation_
   ZT_CHECK_EQ(ctx.allocation_stats().allocations,allocations);
 }
 
-ZT_TEST(wan22_device_model, bf16_is_explicitly_unsupported_and_move_ownership_drains_scratch) {
+ZT_TEST(wan22_device_model, bf16_blocks_run_mixed_type_and_move_ownership_drains_scratch) {
   auto ctx = test_context(); const auto& golden = wan22_model_golden::cases[0]; const auto g = grid(golden);
-  auto callback = blocks(ctx,g); auto o = options(g); o.activation = DType::BF16;
-  const auto allocations = ctx.allocation_stats().allocations;
-  ZT_CHECK_ERR_MSG(device::Wan22Model::create(ctx,model_weights(),config(),g,callback,o),Errc::Unsupported,"mixed-type BF16");
-  ZT_CHECK_EQ(ctx.allocation_stats().allocations,allocations);
+  {
+    auto bf16_cb = blocks(ctx,g,DType::BF16); auto o = options(g); o.activation = DType::BF16;
+    auto m = device::Wan22Model::create(ctx,model_weights(),config(),g,bf16_cb,o); ZT_REQUIRE_OK(m);
+    auto result = m->forward(gen(36*pixels(g),47),gen(24,48),0); ZT_REQUIRE_OK(result);
+    compare(*result,golden.output,2e-2);
+  }
+  auto callback = blocks(ctx,g);
   {
     auto m = device::Wan22Model::create(ctx,model_weights(),config(),g,callback); ZT_REQUIRE_OK(m);
     auto moved = std::move(m).value();

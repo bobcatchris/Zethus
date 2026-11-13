@@ -184,6 +184,11 @@ ZT_TEST(wan22_real, the_full_14b_pipeline_runs_the_legacy_geometry) {
     std::printf("[wan22-real] step %zu %.3f s\n", i + 1, step_seconds[i]);
   std::printf("[wan22-real] legacy baseline 140.51 s; this run %.2f s (%.2fx)\n", t.total_ms / 1000.0,
               140.51 / (t.total_ms / 1000.0));
+  std::printf("[wan22-real] resident active=%d bytes=%llu activations=%llu streamed=%llu\n",
+              result->resident.resident_active ? 1 : 0,
+              static_cast<unsigned long long>(result->resident.resident_bytes),
+              static_cast<unsigned long long>(result->resident.resident_activations),
+              static_cast<unsigned long long>(result->resident.streamed_activations));
 
   const std::vector<std::string> expected{"text_encode", "image_encode", "denoise", "vae_decode", "export", "done"};
   ZT_CHECK_EQ(phases.size(), expected.size());
