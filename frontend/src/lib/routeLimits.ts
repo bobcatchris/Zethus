@@ -164,7 +164,18 @@ export function coreRefusedSampling(
   const cfg = run.cfg;
   if (cfg !== null && cfg !== undefined && cfg !== 0 && Math.abs(cfg - 1) > 1e-9) out.push(cfgRefusalFor(family));
   const denoise = run.denoisingStrength;
-  if (denoise !== null && denoise !== undefined && denoise !== 0 && Math.abs(denoise - 1) > 1e-9) out.push(DENOISE_REFUSAL);
+  const denoiseSupported =
+    family !== null &&
+    family !== undefined &&
+    (family.startsWith("ltx") ||
+      family === "sulphur" ||
+      family.startsWith("h3") ||
+      family.startsWith("qwen21") ||
+      family.startsWith("krea") ||
+      family.startsWith("wan"));
+  if (!denoiseSupported && denoise !== null && denoise !== undefined && denoise !== 0 && Math.abs(denoise - 1) > 1e-9) {
+    out.push(DENOISE_REFUSAL);
+  }
   return out;
 }
 

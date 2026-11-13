@@ -507,13 +507,22 @@ std::string validate_two_stage_job(const GenerateSpec& spec, const std::string& 
   // This route generates from noise. The gateway sends denoising_strength 1.0 on every job (a full denoise,
   // its request default) and 0 means unset: both are that. A partial strength would start from an input
   // clip, which the route does not define.
-  if (spec.denoising_strength != 0.0 && std::fabs(spec.denoising_strength - 1.0) > 1e-9) {
+  if (!std::isfinite(spec.denoising_strength) || spec.denoising_strength < 0.0 || spec.denoising_strength > 1.0) {
+    return "denoising_strength must be a number from 0 to 1";
+  }
+  if (!spec.base_image && spec.denoising_strength != 0.0 && std::fabs(spec.denoising_strength - 1.0) > 1e-9) {
     return "denoising_strength is not defined by the text-to-video route (it generates from noise: 1.0, or 0 for unset)";
+  }
+  if (spec.base_image) {
+    const bool has_bytes = spec.base_image->inline_bytes.has_value() && !spec.base_image->inline_bytes->empty();
+    if (spec.base_image->path.empty() && !has_bytes) {
+      return "base_image was provided but carries no path or inline bytes";
+    }
   }
   // A family whose adapter naming is ported applies the adapters a job names (JobEngine::validate judges them against the family's
   // declaration and binds them to its transformer); every other family refuses them here, as it refuses the rest of what it does not define.
   const bool takes_adapters = models::adapter_naming_known(family);
-  if (spec.image_start || spec.image_end || spec.mask || spec.base_image || !spec.guide_frames.empty() ||
+  if (spec.image_start || spec.image_end || spec.mask || !spec.guide_frames.empty() ||
       (!spec.loras.empty() && !takes_adapters)) {
     return takes_adapters ? "conditioning inputs (images, guides, mask) are not defined by this route"
                           : "conditioning inputs (images, guides, mask, LoRAs) are not defined by this route";
@@ -582,8 +591,14 @@ std::string validate_h3_job(const GenerateSpec& spec, const models::Manifest* ma
   if (spec.negative_text_hidden_states) {
     return "negative conditioning is not defined by this route (its guide is fixed at 1.0: one model call per step)";
   }
-  if (spec.mask || spec.base_image || !spec.guide_frames.empty() || !spec.loras.empty()) {
+  if (spec.mask || !spec.guide_frames.empty() || !spec.loras.empty()) {
     return "conditioning inputs (guides, mask, base image, LoRAs) are not defined by this route";
+  }
+  if (spec.base_image) {
+    const bool has_bytes = spec.base_image->inline_bytes.has_value() && !spec.base_image->inline_bytes->empty();
+    if (spec.base_image->path.empty() && !has_bytes) {
+      return "base_image was provided but carries no path or inline bytes";
+    }
   }
 
   const models::ManifestFamilyFields* fields = manifest != nullptr && manifest->family_fields ? &*manifest->family_fields : nullptr;
@@ -602,7 +617,10 @@ std::string validate_h3_job(const GenerateSpec& spec, const models::Manifest* ma
   if (spec.cfg != 0.0 && std::fabs(spec.cfg - 1.0) > 1e-9) {
     return "cfg must be 1.0 for this route (no classifier-free guidance: one model call per step); 0 takes the route's guide";
   }
-  if (spec.denoising_strength != 0.0 && std::fabs(spec.denoising_strength - 1.0) > 1e-9) {
+  if (!std::isfinite(spec.denoising_strength) || spec.denoising_strength < 0.0 || spec.denoising_strength > 1.0) {
+    return "denoising_strength must be a number from 0 to 1";
+  }
+  if (!spec.base_image && spec.denoising_strength != 0.0 && std::fabs(spec.denoising_strength - 1.0) > 1e-9) {
     return "denoising_strength is not defined by this route (it generates from the staged noise: 1.0, or 0 for unset)";
   }
   if (const std::string move = folded_move_id(spec.camera_motion); !move.empty() && move != "static") {
@@ -1431,6 +1449,10 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
   pjob.text = &text.value();
   if (negative_text) pjob.negative_text = &*negative_text;
   pjob.cfg = spec.cfg > 0.0 ? static_cast<float>(spec.cfg) : (job->model.family == "sulphur" ? 4.0f : 1.0f);
+  pjob.denoising_strength = spec.denoising_strength > 0.0 ? static_cast<float>(spec.denoising_strength) : 1.0f;
+  if (spec.base_image && !spec.base_image->path.empty()) {
+    pjob.base_image_latent = spec.base_image->path;
+  }
   pjob.activation = DType::BF16;
   pjob.work_dir = config_.output_dir / "jobs" / job->id;
   pjob.output_file = config_.output_dir / "videos" / (job->id + ".mp4");
@@ -1769,7 +1791,11 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
   pjob.staged.text_token_tags = spec.text_token_tags->path;
   pjob.staged.video_noise = spec.initial_video_noise->path;
   pjob.staged.audio_noise = spec.initial_audio_noise->path;
-  if (staged_by_path(spec.first_frame_latent)) pjob.staged.first_frame_latent = spec.first_frame_latent->path;
+  if (staged_by_path(spec.first_frame_latent)) {
+    pjob.staged.first_frame_latent = spec.first_frame_latent->path;
+  } else if (staged_by_path(spec.base_image)) {
+    pjob.staged.first_frame_latent = spec.base_image->path;
+  }
   if (staged_by_path(spec.end_frame_latent)) pjob.staged.end_frame_latent = spec.end_frame_latent->path;
   for (const PayloadRef& ref : spec.image_refs) {
     if (staged_by_path(ref)) pjob.staged.image_refs.push_back(ref.path);
@@ -1782,7 +1808,11 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
   pjob.seed = seed;
   // The top of the schedule's grid is the manifest's first sigma: 1 for FL2VA, FastH3 Omni's 0.999 (the checkpoint's grid_max_t). The staged
   // noise is the unscaled draw; the run scales it, as the engine does.
-  pjob.grid_max_t = fields.stage_1_sigmas.empty() ? 1.0 : fields.stage_1_sigmas.front();
+  double base_grid_max = fields.stage_1_sigmas.empty() ? 1.0 : fields.stage_1_sigmas.front();
+  if (spec.denoising_strength > 0.0 && spec.denoising_strength < 1.0) {
+    base_grid_max *= spec.denoising_strength;
+  }
+  pjob.grid_max_t = base_grid_max;
   // `auto` for a family that declares no dense mode is the family's own sparse mode (auto_for_family); the receipt keeps what was asked.
   const h3::AttentionChoice auto_resolved = *attention == h3::AttentionChoice::Auto ? auto_for_family(fields) : h3::AttentionChoice::Auto;
   pjob.attention = auto_resolved != h3::AttentionChoice::Auto ? auto_resolved : *attention;

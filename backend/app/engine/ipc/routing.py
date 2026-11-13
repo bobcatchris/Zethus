@@ -21,6 +21,7 @@ Torch-free: the manifest read and the decision are plain file + dict work.
 from __future__ import annotations
 
 import json
+import math
 import os
 import sys
 import threading
@@ -171,6 +172,8 @@ def _refused_input(entry: dict, inputs: dict) -> tuple[str, str, str] | None:
     family = entry.get("family", "")
     takes_cfg = accepts.get("cfg") or family == "sulphur" or kind in ("wan22", "dit2d")
     takes_negative = accepts.get("negative") or family == "sulphur" or kind in ("wan22", "dit2d")
+    takes_base_image = bool(accepts.get("base_image")) or kind in ("two_stage", "h3_staged", "dit2d", "wan22")
+    takes_denoise = bool(accepts.get("denoising_strength")) or kind in ("two_stage", "h3_staged", "dit2d", "wan22")
     for name in order:
         if name in ("image_start", "image_end") and staged_frames:
             continue
@@ -182,6 +185,8 @@ def _refused_input(entry: dict, inputs: dict) -> tuple[str, str, str] | None:
         value = inputs.get(name)
         if name in _CONDITIONING:
             if not value:
+                continue
+            if name == "base_image" and takes_base_image:
                 continue
             core = ("conditioning inputs (guides, mask, base image, LoRAs) are not defined by this route" if kind == "h3_staged"
                     else "conditioning inputs (images, guides, mask) are not defined by this route" if adapters
@@ -199,10 +204,13 @@ def _refused_input(entry: dict, inputs: dict) -> tuple[str, str, str] | None:
             elif value is not None and value < 0.0:
                 return name, f"a cfg of {value:g}", "cfg cannot be negative"
         elif name == "denoising_strength":
-            if value is not None and value != 0.0 and abs(value - 1.0) > 1e-9:
-                core = ("denoising_strength is not defined by this route" if staged_frames
-                        else "denoising_strength is not defined by the text-to-video route")
-                return name, f"a denoising strength of {value:g}", core
+            if not takes_denoise:
+                if value is not None and value != 0.0 and abs(value - 1.0) > 1e-9:
+                    core = ("denoising_strength is not defined by this route" if staged_frames
+                            else "denoising_strength is not defined by the text-to-video route")
+                    return name, f"a denoising strength of {value:g}", core
+            elif value is not None and (value < 0.0 or value > 1.0 or not math.isfinite(value)):
+                return name, f"a denoising strength of {value:g}", "denoising_strength must be a number from 0 to 1"
         elif name == "camera_motion":
             move = (value or "").strip().lower()
             if move and move != "static":

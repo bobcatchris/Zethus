@@ -1142,12 +1142,22 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
     return state;
   };
 
-  // Stage 1: pure noise at half resolution, the ancestral rule.
-  const std::vector<float> video_state_1 = noised_state(Layout{video_tokens_1, latent_channels}, {}, 1.0F);
-  const std::vector<float> audio_state_1 = noised_state(Layout{audio_frames, audio_channels}, {}, 1.0F);
+  // Stage 1: pure noise at half resolution, or schedule started part-way from clean base if denoising_strength < 1.0F
+  std::span<const float> stage_1_sigmas = job.stage_1_sigmas;
+  std::uint32_t step_offset = 0;
+  float s1_scale = 1.0F;
+  if (job.denoising_strength < 1.0F && stage_1_sigmas.size() > 1) {
+    const std::uint32_t total_s1 = static_cast<std::uint32_t>(stage_1_sigmas.size() - 1);
+    const std::uint32_t skip = static_cast<std::uint32_t>(std::round(total_s1 * (1.0F - job.denoising_strength)));
+    step_offset = std::min(skip, total_s1 > 0 ? total_s1 - 1 : 0);
+    stage_1_sigmas = stage_1_sigmas.subspan(step_offset);
+    s1_scale = stage_1_sigmas.front();
+  }
+  const std::vector<float> video_state_1 = noised_state(Layout{video_tokens_1, latent_channels}, {}, s1_scale);
+  const std::vector<float> audio_state_1 = noised_state(Layout{audio_frames, audio_channels}, {}, s1_scale);
   Result<JointSamplerResult> stage_1 =
-      run_stage(job.stage_1_sigmas, StepRule::EulerAncestral, video_state_1, audio_state_1, positions_1, video_tokens_1,
-                1, 0);
+      run_stage(stage_1_sigmas, StepRule::EulerAncestral, video_state_1, audio_state_1, positions_1, video_tokens_1,
+                1, step_offset);
   if (!stage_1) return std::move(stage_1).take_error();
   note_bank();
   {
