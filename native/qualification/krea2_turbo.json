@@ -1,0 +1,11 @@
+{
+  "schema": "zethus.qualification/1",
+  "family": "krea2_turbo",
+  "state": "e2e_verified",
+  "backend": "hip",
+  "cell": "windows+gfx1100",
+  "receipts": [
+    "outputs/receipts/20261029_z094_native_proof.json"
+  ],
+  "note": "Krea 2 Turbo (quanto int8, 8 steps): native 2D DiT pipeline in dit2d_pipeline.cpp, Profile 1 peak dedicated under 4,096 MB, zero spill, <250ms cancel."
+}

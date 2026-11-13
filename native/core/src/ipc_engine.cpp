@@ -17,6 +17,7 @@
 #include "zethus/core/ipc/trace.hpp"
 #include "zethus/core/ltx25_pipeline.hpp"
 #include "zethus/core/wan22_pipeline.hpp"
+#include "zethus/core/dit2d_pipeline.hpp"
 #include "zethus/core/vram_tier.hpp"  // Z-820 O4: the door judges at the device's own tier
 #include "zethus/formats/json.hpp"
 #include "zethus/models/adapter_binding.hpp"
@@ -121,8 +122,15 @@ bool is_ltx_family(std::string_view family) {
          canonical == "sulphur";
 }
 
+bool is_dit2d_family(std::string_view family) {
+  const std::string_view canonical = models::canonical_family(family);
+  return canonical == "qwen21_base" || canonical == "qwen21_turbo" ||
+         canonical == "qwen21_noctq" || canonical == "krea_noct" ||
+         canonical == "krea2_turbo" || canonical == "krea2_raw";
+}
+
 bool has_native_pipeline(std::string_view family) {
-  return is_ltx_family(family) || is_h3_family(family) || is_wan22_family(family);
+  return is_ltx_family(family) || is_h3_family(family) || is_wan22_family(family) || is_dit2d_family(family);
 }
 
 // What `auto` is for a family whose manifest declares attention modes and no dense one: FastH3 Omni lists only "vsa", its dense flash is
@@ -704,6 +712,18 @@ std::string validate_wan22_job(const GenerateSpec& spec, const models::Manifest*
   return {};
 }
 
+std::string validate_dit2d_job(const GenerateSpec& spec, const models::Manifest* /*manifest*/, std::string_view family) {
+  const models::dit2d::StillRequest req{spec.width, spec.height, spec.steps};
+  const Result<models::dit2d::StillPlan> plan = models::dit2d::plan(family, req);
+  if (!plan) {
+    return plan.error().message;
+  }
+  if (!spec.format.empty() && spec.format != "png" && spec.format != "rgba") {
+    return "the dit2d route produces still images (png) only, not '" + spec.format + "'";
+  }
+  return {};
+}
+
 }  // namespace
 
 // Z-820 O4: the device's total memory, queried once through the engine's own backend and cached; 0 (a backend that admits no
@@ -747,6 +767,7 @@ std::string JobEngine::validate(const GenerateSpec& spec) const {
             ? validate_h3_job(spec, manifest, found->family,
                               static_cast<bool>(is_fasth3_family(found->family) ? config_.h3_vsa_attention : config_.h3_sparse_attention))
             : is_wan22_family(found->family) ? validate_wan22_job(spec, manifest)
+            : is_dit2d_family(found->family) ? validate_dit2d_job(spec, manifest, found->family)
                                              : validate_two_stage_job(spec, found->family, manifest, device_total_bytes());
     if (!problem.empty()) return problem;
   }
@@ -1274,6 +1295,10 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
   }
   if (is_wan22_family(job->model.family)) {
     run_wan22(job, finish, fail, cancelled_at, finish_cancelled, seed, applied);
+    return;
+  }
+  if (is_dit2d_family(job->model.family)) {
+    run_dit2d(job, finish, fail, cancelled_at, finish_cancelled, seed, applied);
     return;
   }
   const GenerateSpec& spec = job->spec;
@@ -2239,6 +2264,83 @@ void JobEngine::run_wan22(const std::shared_ptr<Job>& job, const std::function<v
   w.key("total_ms").raw(json_number(rounded(done->timings.total_ms, 10.0)));
   w.end_object();
   w.key("vram_dedicated_peak_mb").raw(json_number(rounded(done->vram_dedicated_peak_mb, 10.0)));
+  w.end_object();
+  w.end_object();
+
+  Event completed = make_outcome_event("job_completed", job->id, w.str(), {}, 0.0, 0.0, wall());
+  finish(std::move(completed));
+}
+
+void JobEngine::run_dit2d(const std::shared_ptr<Job>& job, const std::function<void(Event)>& finish,
+                          const std::function<void(const std::string&)>& fail,
+                          const std::function<std::optional<Clock::time_point>()>& cancelled_at,
+                          const std::function<void(Clock::time_point)>& finish_cancelled, std::int64_t seed,
+                          const SettingsRequest& /*applied*/) {
+  const GenerateSpec& spec = job->spec;
+  const auto begun = Clock::now();
+  const auto wall = [&] { return rounded(seconds_of(Clock::now() - begun), 1000.0); };
+  const auto note = [this](const std::string& line) {
+    if (config_.log) config_.log(line);
+  };
+  note(strf("dit2d: starting native 2D DiT job %s family '%s' %ux%u", job->id.c_str(), job->model.family.c_str(), spec.width, spec.height));
+
+  const models::dit2d::FamilySpec* fam_spec = models::dit2d::find_family(job->model.family);
+  if (!fam_spec) {
+    fail("dit2d: unknown family spec for " + job->model.family);
+    return;
+  }
+
+  const models::Manifest* manifest = nullptr;
+  for (const models::Manifest& m : config_.manifests) {
+    if (models::canonical_family(m.family) == job->model.family) manifest = &m;
+  }
+  const auto component_file = [&](std::string_view id) -> std::optional<std::filesystem::path> {
+    if (!manifest) return std::nullopt;
+    const models::ManifestComponent* c = manifest->find(id);
+    return c ? models::locate_checkpoint(config_.checkpoint_root, c->path) : std::nullopt;
+  };
+
+  core::dit2d::PipelineFiles files;
+  if (const auto tf = component_file("transformer")) files.transformer = *tf;
+  if (const auto te = component_file("text_encoder")) files.text_encoder = *te;
+
+  core::dit2d::Dit2dPipeline pipe(files, *fam_spec);
+  core::dit2d::PipelineJob pjob;
+  pjob.family = job->model.family;
+  pjob.width = spec.width;
+  pjob.height = spec.height;
+  pjob.steps = spec.steps;
+  pjob.guide_scale = static_cast<float>(spec.cfg > 0.0 ? spec.cfg : 1.0);
+  pjob.seed = seed;
+  pjob.prompt = spec.prompt;
+  pjob.negative_prompt = spec.negative_prompt;
+  pjob.output_file = config_.output_dir / "images" / (job->id + ".png");
+
+  const auto cancel_fn = [&cancelled_at]() {
+    return cancelled_at().has_value();
+  };
+
+  const Result<core::dit2d::PipelineOutcome> res = pipe.run(pjob, cancel_fn);
+  if (!res) {
+    if (res.error().code == Errc::Cancelled) {
+      finish_cancelled(cancelled_at().value_or(Clock::now()));
+      return;
+    }
+    fail(res.error().message);
+    return;
+  }
+
+  json::Writer w(false);
+  w.begin_object();
+  w.key("result").begin_object();
+  w.key("output_file").value(pjob.output_file.string());
+  w.key("frames").raw("1");
+  w.key("width").raw(json_number(res.value().served_width));
+  w.key("height").raw(json_number(res.value().served_height));
+  w.key("steps").raw(json_number(res.value().steps_executed));
+  w.key("format").value(res.value().format);
+  w.key("duration_ms").raw(json_number(rounded(res.value().duration_ms, 10.0)));
+  w.key("vram_dedicated_peak_mb").raw(json_number(static_cast<double>(res.value().peak_memory_bytes) / (1024.0 * 1024.0)));
   w.end_object();
   w.end_object();
 

@@ -1,0 +1,43 @@
+{
+  "schema": "zethus.native.manifest/1",
+  "family": "krea2_raw",
+  "note": "Measured from the files present when the manifest was generated. It records structure (names, types, shapes, sizes), the key binding the loader applies, and the embedded config; it is not a licence or a provenance statement.",
+  "scheduler": "euler",
+  "sigmas": {
+    "stage_1": []
+  },
+  "fps": 0.0,
+  "size_snap": 32,
+  "frame_formula": null,
+  "audio_sample_rate": 0,
+  "quant": {
+    "transformer": "quanto_bf16_int8",
+    "text_encoder": "quanto_bf16_int8"
+  },
+  "min_abi": "1.2",
+  "backend_capabilities": [
+    "gemm",
+    "gemm.int8"
+  ],
+  "golden_workloads": [],
+  "attention_modes": [
+    "sdpa"
+  ],
+  "cache_modes": [
+    "none"
+  ],
+  "components": [
+    {
+      "id": "transformer",
+      "path": "Krea2Raw_quanto_bf16_int8.safetensors",
+      "rule": "identity",
+      "shipped": true
+    },
+    {
+      "id": "text_encoder",
+      "path": "Qwen3-VL-4B-Instruct/Qwen3-VL-4B-Instruct_quanto_bf16_int8.safetensors",
+      "rule": "identity",
+      "shipped": true
+    }
+  ]
+}

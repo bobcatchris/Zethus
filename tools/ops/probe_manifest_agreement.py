@@ -87,7 +87,10 @@ def main() -> int:
             check(f"{manifest_path.name} parses", False, str(exc))
             continue
         manifest_family = manifest.get("family")
-        family = engine_bridge.resolve_family(manifest_family) or manifest_family
+        if manifest_family in engine_bridge.FAMILY_SPECS:
+            family = manifest_family
+        else:
+            family = engine_bridge.resolve_family(manifest_family) or manifest_family
         if family not in engine_bridge.FAMILY_SPECS:
             check(f"{manifest_family}: a family the gateway knows", False,
                   f"not in FAMILY_SPECS (keys: {len(engine_bridge.FAMILY_SPECS)})")
@@ -139,7 +142,11 @@ def main() -> int:
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        family = engine_bridge.resolve_family(manifest.get("family")) or manifest.get("family")
+        manifest_family = manifest.get("family")
+        if manifest_family in engine_bridge.FAMILY_SPECS:
+            family = manifest_family
+        else:
+            family = engine_bridge.resolve_family(manifest_family) or manifest_family
         if family not in engine_bridge.FAMILY_SPECS:
             continue
         declared = [field for field in SECTION_73 if field in manifest]

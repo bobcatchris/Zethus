@@ -1,0 +1,43 @@
+{
+  "schema": "zethus.native.manifest/1",
+  "family": "qwen21_turbo",
+  "note": "Measured from the files present when the manifest was generated. It records structure (names, types, shapes, sizes), the key binding the loader applies, and the embedded config; it is not a licence or a provenance statement.",
+  "scheduler": "qwen21_turbo",
+  "sigmas": {
+    "stage_1": []
+  },
+  "fps": 0.0,
+  "size_snap": 32,
+  "frame_formula": null,
+  "audio_sample_rate": 0,
+  "quant": {
+    "transformer": "int8_convrot",
+    "text_encoder": "bf16"
+  },
+  "min_abi": "1.2",
+  "backend_capabilities": [
+    "gemm",
+    "gemm.int8"
+  ],
+  "golden_workloads": [],
+  "attention_modes": [
+    "sdpa"
+  ],
+  "cache_modes": [
+    "none"
+  ],
+  "components": [
+    {
+      "id": "transformer",
+      "path": "qwen-image-2.1-turbo-int8-convrot.safetensors",
+      "rule": "identity",
+      "shipped": true
+    },
+    {
+      "id": "text_encoder",
+      "path": "Qwen3-VL-8B-Instruct/Qwen3-VL-8B-Instruct_bf16.safetensors",
+      "rule": "identity",
+      "shipped": true
+    }
+  ]
+}

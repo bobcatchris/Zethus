@@ -122,6 +122,14 @@ ManifestFamilyFields h3_fasth3_omni_family_fields();
 // instead of naming goldens that do not exist. seed_wan22 writes them.
 ManifestFamilyFields wan22_family_fields();
 
+// The section 7.3 fields of the 6 still-image DiT 2D families (Z-833).
+ManifestFamilyFields qwen21_base_family_fields();
+ManifestFamilyFields qwen21_turbo_family_fields();
+ManifestFamilyFields qwen21_noctq_family_fields();
+ManifestFamilyFields krea_noct_family_fields();
+ManifestFamilyFields krea2_turbo_family_fields();
+ManifestFamilyFields krea2_raw_family_fields();
+
 struct Manifest {
   std::string schema = kManifestSchema;
   std::string family;
@@ -211,6 +219,30 @@ Result<Manifest> seed_ltx23_uncensored(const std::filesystem::path& root, bool w
 // Measures the nine Sulphur Dev 22B files under root (FP8 mixed transformer).
 Result<Manifest> seed_sulphur(const std::filesystem::path& root, bool with_file_digest,
                               const ProgressFn& progress = {});
+
+// Measures the two Qwen 2.1 Base files under root (Z-833).
+Result<Manifest> seed_qwen21_base(const std::filesystem::path& root, bool with_file_digest,
+                                  const ProgressFn& progress = {});
+
+// Measures the two Qwen 2.1 Turbo files under root (Z-833).
+Result<Manifest> seed_qwen21_turbo(const std::filesystem::path& root, bool with_file_digest,
+                                   const ProgressFn& progress = {});
+
+// Measures the two Qwen 2.1 Noct-Q files under root (Z-833).
+Result<Manifest> seed_qwen21_noctq(const std::filesystem::path& root, bool with_file_digest,
+                                   const ProgressFn& progress = {});
+
+// Measures the two Krea Noct files under root (Z-833).
+Result<Manifest> seed_krea_noct(const std::filesystem::path& root, bool with_file_digest,
+                                const ProgressFn& progress = {});
+
+// Measures the two Krea 2 Turbo files under root (Z-833).
+Result<Manifest> seed_krea2_turbo(const std::filesystem::path& root, bool with_file_digest,
+                                  const ProgressFn& progress = {});
+
+// Measures the two Krea 2 Raw files under root (Z-833).
+Result<Manifest> seed_krea2_raw(const std::filesystem::path& root, bool with_file_digest,
+                                const ProgressFn& progress = {});
 
 enum class Verdict { Match, Mismatch, Missing, Failed };
 

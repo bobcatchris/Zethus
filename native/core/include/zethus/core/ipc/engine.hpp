@@ -230,6 +230,12 @@ class JobEngine {
                  const std::function<std::optional<std::chrono::steady_clock::time_point>()>& cancelled_at,
                  const std::function<void(std::chrono::steady_clock::time_point)>& finish_cancelled, std::int64_t seed,
                  const SettingsRequest& applied);
+  // The dit2d path of run_family: Qwen 2.1 and Krea 2 still images (Z-833).
+  void run_dit2d(const std::shared_ptr<Job>& job, const std::function<void(Event)>& finish,
+                 const std::function<void(const std::string&)>& fail,
+                 const std::function<std::optional<std::chrono::steady_clock::time_point>()>& cancelled_at,
+                 const std::function<void(std::chrono::steady_clock::time_point)>& finish_cancelled, std::int64_t seed,
+                 const SettingsRequest& applied);
   std::string validate(const GenerateSpec& spec) const;
   void request_cancel(const std::shared_ptr<Job>& job, const std::string& reason);
 

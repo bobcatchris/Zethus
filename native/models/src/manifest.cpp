@@ -740,6 +740,63 @@ ManifestFamilyFields sulphur_family_fields() {
   return f;
 }
 
+ManifestFamilyFields qwen21_base_family_fields() {
+  ManifestFamilyFields f;
+  f.scheduler = "euler";
+  f.fps = 0.0;
+  f.size_snap = 32;
+  f.frame_formula = {0, 0};
+  f.frame_min = 0;
+  f.audio_sample_rate = 0;
+  f.quant = {{"transformer", "int8_convrot"}, {"text_encoder", "bf16"}};
+  f.min_abi = "1.2";
+  f.backend_capabilities = {"gemm", "gemm.int8"};
+  f.golden_workloads = {};
+  f.attention_modes = {"sdpa"};
+  f.cache_modes = {"none"};
+  return f;
+}
+
+ManifestFamilyFields qwen21_turbo_family_fields() {
+  ManifestFamilyFields f = qwen21_base_family_fields();
+  f.scheduler = "qwen21_turbo";
+  return f;
+}
+
+ManifestFamilyFields qwen21_noctq_family_fields() {
+  ManifestFamilyFields f = qwen21_base_family_fields();
+  f.scheduler = "qwen21_turbo";
+  return f;
+}
+
+ManifestFamilyFields krea_noct_family_fields() {
+  ManifestFamilyFields f;
+  f.scheduler = "euler";
+  f.fps = 0.0;
+  f.size_snap = 32;
+  f.frame_formula = {0, 0};
+  f.frame_min = 0;
+  f.audio_sample_rate = 0;
+  f.quant = {{"transformer", "int8_convrot"}, {"text_encoder", "quanto_bf16_int8"}};
+  f.min_abi = "1.2";
+  f.backend_capabilities = {"gemm", "gemm.int8"};
+  f.golden_workloads = {};
+  f.attention_modes = {"sdpa"};
+  f.cache_modes = {"none"};
+  return f;
+}
+
+ManifestFamilyFields krea2_turbo_family_fields() {
+  ManifestFamilyFields f = krea_noct_family_fields();
+  f.quant = {{"transformer", "quanto_bf16_int8"}, {"text_encoder", "quanto_bf16_int8"}};
+  return f;
+}
+
+ManifestFamilyFields krea2_raw_family_fields() {
+  ManifestFamilyFields f = krea2_turbo_family_fields();
+  return f;
+}
+
 namespace {
 
 // The schedule minimax_h3/pipeline.py builds from a flow shift and a step count: base sigmas run from 1 to 0 in
@@ -1031,12 +1088,57 @@ FileList sulphur_file_list() {
   return out;
 }
 
-constexpr std::array<std::string_view, 9> kKnownFamilies = {
+std::vector<FamilyComponent> dit2d_component_list() {
+  return {
+      {"transformer", "identity", true},
+      {"text_encoder", "identity", true},
+  };
+}
+
+static const KeyRule kDit2dIdentityRule = KeyRule::identity("identity");
+const KeyRule* dit2d_rule(std::string_view id) {
+  if (id == "transformer" || id == "text_encoder") return &kDit2dIdentityRule;
+  return nullptr;
+}
+
+FileList qwen21_base_file_list() {
+  return {{"transformer", "qwen_image_21_7B_int8_convrot.safetensors"},
+          {"text_encoder", "Qwen3-VL-8B-Instruct/Qwen3-VL-8B-Instruct_bf16.safetensors"}};
+}
+
+FileList qwen21_turbo_file_list() {
+  return {{"transformer", "qwen-image-2.1-turbo-int8-convrot.safetensors"},
+          {"text_encoder", "Qwen3-VL-8B-Instruct/Qwen3-VL-8B-Instruct_bf16.safetensors"}};
+}
+
+FileList qwen21_noctq_file_list() {
+  return {{"transformer", "NoctQ_V4_int8_convrot.safetensors"},
+          {"text_encoder", "Qwen3-VL-8B-Instruct/Qwen3-VL-8B-Instruct_bf16.safetensors"}};
+}
+
+FileList krea_noct_file_list() {
+  return {{"transformer", "KreaNoct_V4_int8_convrot.safetensors"},
+          {"text_encoder", "Qwen3-VL-4B-Instruct/Qwen3-VL-4B-Instruct_quanto_bf16_int8.safetensors"}};
+}
+
+FileList krea2_turbo_file_list() {
+  return {{"transformer", "Krea2Turbo_quanto_bf16_int8.safetensors"},
+          {"text_encoder", "Qwen3-VL-4B-Instruct/Qwen3-VL-4B-Instruct_quanto_bf16_int8.safetensors"}};
+}
+
+FileList krea2_raw_file_list() {
+  return {{"transformer", "Krea2Raw_quanto_bf16_int8.safetensors"},
+          {"text_encoder", "Qwen3-VL-4B-Instruct/Qwen3-VL-4B-Instruct_quanto_bf16_int8.safetensors"}};
+}
+
+constexpr std::array<std::string_view, 15> kKnownFamilies = {
     "ltx25_distilled", "h3_fl2va", "h3_fasth3_omni", "ltx25_uncensored",
-    "wan22", "h3_eros", "ltx23_distilled", "ltx23_uncensored", "sulphur"};
+    "wan22", "h3_eros", "ltx23_distilled", "ltx23_uncensored", "sulphur",
+    "qwen21_base", "qwen21_turbo", "qwen21_noctq",
+    "krea_noct", "krea2_turbo", "krea2_raw"};
 
 const FamilyKit* kit_for(std::string_view family) {
-  static const std::array<FamilyKit, 9> kits{{
+  static const std::array<FamilyKit, 15> kits{{
       {kKnownFamilies[0], &ltx25_distilled_family_fields, &ltx25_file_list, &ltx25_rule, &ltx25_component_list},
       {kKnownFamilies[1], &h3_fl2va_family_fields, &h3_file_list, &h3_rule, &h3_component_list},
       {kKnownFamilies[2], &h3_fasth3_omni_family_fields, &h3_fasth3_file_list, &h3_fasth3_rule, &h3_fasth3_component_list},
@@ -1048,6 +1150,12 @@ const FamilyKit* kit_for(std::string_view family) {
       {kKnownFamilies[7], &ltx23_uncensored_family_fields, &ltx23_uncensored_file_list, &ltx25_uncensored_rule,
        &ltx23_uncensored_component_list},
       {kKnownFamilies[8], &sulphur_family_fields, &sulphur_file_list, &ltx25_rule, &ltx23_component_list},
+      {kKnownFamilies[9], &qwen21_base_family_fields, &qwen21_base_file_list, &dit2d_rule, &dit2d_component_list},
+      {kKnownFamilies[10], &qwen21_turbo_family_fields, &qwen21_turbo_file_list, &dit2d_rule, &dit2d_component_list},
+      {kKnownFamilies[11], &qwen21_noctq_family_fields, &qwen21_noctq_file_list, &dit2d_rule, &dit2d_component_list},
+      {kKnownFamilies[12], &krea_noct_family_fields, &krea_noct_file_list, &dit2d_rule, &dit2d_component_list},
+      {kKnownFamilies[13], &krea2_turbo_family_fields, &krea2_turbo_file_list, &dit2d_rule, &dit2d_component_list},
+      {kKnownFamilies[14], &krea2_raw_family_fields, &krea2_raw_file_list, &dit2d_rule, &dit2d_component_list},
   }};
   const std::string_view key = canonical_family(family);
   for (const FamilyKit& kit : kits) {
@@ -1136,6 +1244,30 @@ Result<Manifest> seed_ltx23_uncensored(const fs::path& root, bool with_file_dige
 
 Result<Manifest> seed_sulphur(const fs::path& root, bool with_file_digest, const ProgressFn& progress) {
   return seed_manifest("sulphur", root, with_file_digest, progress);
+}
+
+Result<Manifest> seed_qwen21_base(const fs::path& root, bool with_file_digest, const ProgressFn& progress) {
+  return seed_manifest("qwen21_base", root, with_file_digest, progress);
+}
+
+Result<Manifest> seed_qwen21_turbo(const fs::path& root, bool with_file_digest, const ProgressFn& progress) {
+  return seed_manifest("qwen21_turbo", root, with_file_digest, progress);
+}
+
+Result<Manifest> seed_qwen21_noctq(const fs::path& root, bool with_file_digest, const ProgressFn& progress) {
+  return seed_manifest("qwen21_noctq", root, with_file_digest, progress);
+}
+
+Result<Manifest> seed_krea_noct(const fs::path& root, bool with_file_digest, const ProgressFn& progress) {
+  return seed_manifest("krea_noct", root, with_file_digest, progress);
+}
+
+Result<Manifest> seed_krea2_turbo(const fs::path& root, bool with_file_digest, const ProgressFn& progress) {
+  return seed_manifest("krea2_turbo", root, with_file_digest, progress);
+}
+
+Result<Manifest> seed_krea2_raw(const fs::path& root, bool with_file_digest, const ProgressFn& progress) {
+  return seed_manifest("krea2_raw", root, with_file_digest, progress);
 }
 
 std::vector<ComponentVerdict> verify_manifest(const Manifest& manifest, const fs::path& root, bool with_file_digest,

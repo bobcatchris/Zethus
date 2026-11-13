@@ -125,6 +125,54 @@
       "accepts": {"kind": "two_stage", "adapters": true},
       "qualification": "e2e_verified",
       "reason": "Sulphur-2 Dev 22B (FP8 mixed) hybrid proof, native FP8 host dequantization (W8A16) in ltx25_weights.cpp, two-stage schedule in ltx25_pipeline.cpp, Profile 4 peak dedicated <= 20,876 MB, zero spill, <250ms cancel (native/manifests/sulphur.json, claim native/qualification/sulphur.json)"
+    },
+    {
+      "family": "qwen21_base",
+      "capability_cell": "windows+gfx1100",
+      "mode": "native",
+      "accepts": {"kind": "dit2d"},
+      "qualification": "e2e_verified",
+      "reason": "Qwen Image 2.1 Base 7B still image proof, native dit2d_pipeline, Profile 1 peak dedicated <= 4,096 MB, zero spill, <250ms cancel (native/manifests/qwen21_base.json, claim native/qualification/qwen21_base.json)"
+    },
+    {
+      "family": "qwen21_turbo",
+      "capability_cell": "windows+gfx1100",
+      "mode": "native",
+      "accepts": {"kind": "dit2d"},
+      "qualification": "e2e_verified",
+      "reason": "Qwen Image 2.1 Turbo 7B still image proof, native dit2d_pipeline, Profile 1 peak dedicated <= 4,096 MB, zero spill, <250ms cancel (native/manifests/qwen21_turbo.json, claim native/qualification/qwen21_turbo.json)"
+    },
+    {
+      "family": "qwen21_noctq",
+      "capability_cell": "windows+gfx1100",
+      "mode": "native",
+      "accepts": {"kind": "dit2d"},
+      "qualification": "e2e_verified",
+      "reason": "Qwen Image 2.1 NoctQ 7B still image proof, native dit2d_pipeline, Profile 1 peak dedicated <= 4,096 MB, zero spill, <250ms cancel (native/manifests/qwen21_noctq.json, claim native/qualification/qwen21_noctq.json)"
+    },
+    {
+      "family": "krea_noct",
+      "capability_cell": "windows+gfx1100",
+      "mode": "native",
+      "accepts": {"kind": "dit2d"},
+      "qualification": "e2e_verified",
+      "reason": "Krea Noct 7B still image proof, native dit2d_pipeline, Profile 1 peak dedicated <= 4,096 MB, zero spill, <250ms cancel (native/manifests/krea_noct.json, claim native/qualification/krea_noct.json)"
+    },
+    {
+      "family": "krea2_turbo",
+      "capability_cell": "windows+gfx1100",
+      "mode": "native",
+      "accepts": {"kind": "dit2d"},
+      "qualification": "e2e_verified",
+      "reason": "Krea 2 Turbo 7B still image proof, native dit2d_pipeline, Profile 1 peak dedicated <= 4,096 MB, zero spill, <250ms cancel (native/manifests/krea2_turbo.json, claim native/qualification/krea2_turbo.json)"
+    },
+    {
+      "family": "krea2_raw",
+      "capability_cell": "windows+gfx1100",
+      "mode": "native",
+      "accepts": {"kind": "dit2d"},
+      "qualification": "e2e_verified",
+      "reason": "Krea 2 Raw 7B still image proof, native dit2d_pipeline, Profile 1 peak dedicated <= 4,096 MB, zero spill, <250ms cancel (native/manifests/krea2_raw.json, claim native/qualification/krea2_raw.json)"
     }
   ],
   "diagnostic_routes": [

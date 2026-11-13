@@ -99,6 +99,11 @@ target_include_directories(zethus_h3_vsa PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/inc
 target_link_libraries(zethus_h3_vsa PUBLIC zethus_h3 zethus_backend_host zethus_formats zethus_runtime Threads::Threads)
 zethus_target_defaults(zethus_h3_vsa)
 
+add_library(zethus_dit2d STATIC src/dit2d_pipeline.cpp)
+target_include_directories(zethus_dit2d PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(zethus_dit2d PUBLIC zethus_models zethus_runtime)
+zethus_target_defaults(zethus_dit2d)
+
 add_library(zethus_ipc STATIC
     src/ipc_wire.cpp
     src/ipc_messages.cpp
@@ -119,7 +124,7 @@ else()
   target_sources(zethus_ipc PRIVATE src/ipc_pipe_stub.cpp src/os_gpu_memory_stub.cpp)
 endif()
 target_include_directories(zethus_ipc PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(zethus_ipc PUBLIC zethus_backend_host zethus_ltx25 zethus_wan22_block zethus_h3 zethus_h3_veda zethus_h3_vsa zethus_models zethus_formats
+target_link_libraries(zethus_ipc PUBLIC zethus_backend_host zethus_ltx25 zethus_wan22_block zethus_h3 zethus_h3_veda zethus_h3_vsa zethus_dit2d zethus_models zethus_formats
                                         zethus_runtime zethus_build_info Threads::Threads)
 zethus_target_defaults(zethus_ipc)
 
