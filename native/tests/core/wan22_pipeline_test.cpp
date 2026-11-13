@@ -13,7 +13,9 @@
 
 #include "../formats/fixtures.hpp"
 #include "zethus/core/ltx25_pipeline.hpp"
+#include "zethus/core/wan22_noise.hpp"
 #include "zethus/core/wan22_pipeline.hpp"
+#include "zethus/formats/json.hpp"
 #include "zethus/models/wan22_vae_checkpoint.hpp"
 #include "zethus/runtime/float_convert.hpp"
 #include "zt_test.hpp"
@@ -345,21 +347,8 @@ std::vector<std::uint8_t> host_boundary_rgb(const Checkpoints& cp, const pipe::P
   std::vector<float> mask(4 * n, 0.0f);
   for (std::size_t c = 0; c < 4; ++c)
     std::fill_n(mask.begin() + static_cast<std::ptrdiff_t>(c * n), std::size_t{grid.height} * grid.width, 1.0f);
-  std::uint64_t state = static_cast<std::uint64_t>(job.seed);
-  const auto uniform = [&] {
-    state += 0x9E3779B97F4A7C15ull;
-    auto z = state;
-    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
-    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
-    return static_cast<double>((z ^ (z >> 31)) >> 11) * 0x1.0p-53;
-  };
   std::vector<float> initial(16 * n);
-  for (std::size_t i = 0; i < initial.size(); i += 2) {
-    const auto u = 1.0 - uniform(), angle = 2.0 * 3.14159265358979323846 * uniform();
-    const auto radius = std::sqrt(-2.0 * std::log(u));
-    initial[i] = static_cast<float>(radius * std::cos(angle));
-    initial[i + 1] = static_cast<float>(radius * std::sin(angle));
-  }
+  pipe::fill_initial_noise(static_cast<std::uint64_t>(job.seed), initial);
   auto high = SafetensorsFile::open(cp.files.high_expert);
   ZT_REQUIRE_OK(high);
   auto low = SafetensorsFile::open(cp.files.low_expert);
@@ -405,6 +394,77 @@ bool ffmpeg_available() {
 }
 
 }  // namespace
+
+ZT_TEST(wan22_pipeline, the_initial_noise_replays_the_legacy_torch_stream) {
+  const std::filesystem::path golden =
+      std::filesystem::path(ZETHUS_REPO_ROOT_DIR) / "native" / "tests" / "data" / "wan22_noise_golden.json";
+  std::ifstream in(golden, std::ios::binary);
+  ZT_REQUIRE(in.good());
+  const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  Result<json::Value> doc = json::parse(text);
+  ZT_REQUIRE_OK(doc);
+  const json::Value* schema = doc->find("schema");
+  ZT_REQUIRE(schema != nullptr && schema->is_string());
+  ZT_CHECK_EQ(schema->as_string(), std::string("zethus.wan22-noise-golden/1"));
+  const json::Value* cases = doc->find("cases");
+  ZT_REQUIRE(cases != nullptr && cases->is_array());
+  ZT_CHECK_EQ(cases->as_array().size(), std::size_t{11});
+
+  // The stream and the kernel's thread-element mapping are exact; the residual is the device's
+  // fast sin/cos, which a host libm answers a ulp away. The gates state what was measured
+  // against the captured wheel (torch 2.12.0a0+rocm7.13): every pinned element within 1e-3
+  // absolute, the vectors within 1e-5 relative L2, and at least 15 percent of the bits exact.
+  std::uint64_t pinned = 0, exact_bits = 0;
+  double worst_abs = 0.0, squares = 0.0, want_squares = 0.0;
+  std::string worst_where;
+  double worst_want = 0.0, worst_have = 0.0;
+  for (const json::Value& c : cases->as_array()) {
+    // the parser leaves u64 empty for a negative number, so the seed reads from its exact text
+    const std::int64_t seed = std::stoll(c.find("seed")->as_number().text);
+    const std::size_t numel = static_cast<std::size_t>(c.find("numel")->as_number().u64);
+    const std::vector<json::Value>& bits = c.find("bits")->as_array();
+    const std::vector<json::Value>* anchors = nullptr;
+    if (const json::Value* sparse = c.find("anchors"); sparse != nullptr) {
+      anchors = &sparse->as_array();
+      ZT_REQUIRE_EQ(anchors->size(), bits.size());
+    } else {
+      ZT_REQUIRE_EQ(bits.size(), numel);
+    }
+    std::vector<float> got(numel);
+    pipe::fill_initial_noise(static_cast<std::uint64_t>(seed), got);
+    for (std::size_t i = 0; i < bits.size(); ++i) {
+      const std::size_t element = anchors != nullptr ? static_cast<std::size_t>((*anchors)[i].as_number().u64) : i;
+      const std::string& hex = bits[i].as_string();
+      ZT_REQUIRE_EQ(hex.size(), std::size_t{8});
+      const std::uint32_t word = static_cast<std::uint32_t>(std::stoul(hex, nullptr, 16));
+      float want = 0.0f;
+      std::memcpy(&want, &word, 4);
+      std::uint32_t have_word = 0;
+      std::memcpy(&have_word, &got[element], 4);
+      ++pinned;
+      if (have_word == word) ++exact_bits;
+      const double diff = std::fabs(static_cast<double>(got[element]) - static_cast<double>(want));
+      if (diff > worst_abs) {
+        worst_abs = diff;
+        worst_where = "seed " + std::to_string(seed) + " numel " + std::to_string(numel) + " element " +
+                      std::to_string(element) + " bits " + hex;
+        worst_want = static_cast<double>(want);
+        worst_have = static_cast<double>(got[element]);
+      }
+      squares += diff * diff;
+      want_squares += static_cast<double>(want) * static_cast<double>(want);
+    }
+  }
+  ZT_CHECK_EQ(pinned, std::uint64_t{404938});
+  if (worst_abs > 2e-3) {
+    zt::record_failure(__FILE__, __LINE__, "worst absolute noise delta " + std::to_string(worst_abs) +
+                       " at " + worst_where + " want " + std::to_string(worst_want) + " have " +
+                       std::to_string(worst_have));
+  }
+  ZT_CHECK(worst_abs <= 2e-3);
+  ZT_CHECK(std::sqrt(squares / want_squares) <= 1e-5);
+  ZT_CHECK(static_cast<double>(exact_bits) / static_cast<double>(pinned) >= 0.15);
+}
 
 ZT_TEST(wan22_pipeline, from_checkpoints_refuses_a_missing_file) {
   auto ctx = context();

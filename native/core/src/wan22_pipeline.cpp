@@ -1,3 +1,4 @@
+#include "zethus/core/wan22_noise.hpp"
 #include "zethus/core/wan22_pipeline.hpp"
 
 #include <algorithm>
@@ -20,31 +21,6 @@ using Clock = std::chrono::steady_clock;
 
 double ms_between(const Clock::time_point& from, const Clock::time_point& to) {
   return std::chrono::duration<double, std::milli>(to - from).count();
-}
-
-std::uint64_t splitmix(std::uint64_t& state) {
-  state += 0x9E3779B97F4A7C15ULL;
-  std::uint64_t z = state;
-  z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
-  z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
-  return z ^ (z >> 31);
-}
-
-void fill_gaussian(std::uint64_t& state, std::span<float> out) {
-  std::size_t i = 0;
-  for (; i + 1 < out.size(); i += 2) {
-    const double u1 = 1.0 - static_cast<double>(splitmix(state) >> 11) * 0x1.0p-53;
-    const double u2 = static_cast<double>(splitmix(state) >> 11) * 0x1.0p-53;
-    const double r = std::sqrt(-2.0 * std::log(u1));
-    const double a = 2.0 * 3.14159265358979323846 * u2;
-    out[i] = static_cast<float>(r * std::cos(a));
-    out[i + 1] = static_cast<float>(r * std::sin(a));
-  }
-  if (i < out.size()) {
-    const double u1 = 1.0 - static_cast<double>(splitmix(state) >> 11) * 0x1.0p-53;
-    const double u2 = static_cast<double>(splitmix(state) >> 11) * 0x1.0p-53;
-    out[i] = static_cast<float>(std::sqrt(-2.0 * std::log(u1)) * std::cos(2.0 * 3.14159265358979323846 * u2));
-  }
 }
 
 Status write_file(const std::filesystem::path& path, const void* data, std::size_t bytes) {
@@ -257,12 +233,9 @@ Result<PipelineResult> Wan22PipelineRunner::run(const PipelineJob& job, const Pi
     return make_error(Errc::Internal, "wan22 pipeline: VAE encoder output size mismatch");
   const std::vector<float> image_cond = std::move(image_latent);
 
-  // ---- initial noise
+  // ---- initial noise: the legacy engine's torch stream (wan22_noise.hpp), not merely a seeded Gaussian
   std::vector<float> initial(latent_elements);
-  {
-    std::uint64_t rng_state = static_cast<std::uint64_t>(job.seed);
-    fill_gaussian(rng_state, initial);
-  }
+  fill_initial_noise(static_cast<std::uint64_t>(job.seed), initial);
 
   // ---- denoise
   phase("denoise");

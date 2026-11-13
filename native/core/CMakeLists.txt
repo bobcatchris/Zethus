@@ -58,6 +58,7 @@ add_library(zethus_wan22_block STATIC
     src/wan22_vae_encoder.cpp
     src/wan22_text.cpp
     src/wan22_device_sampler.cpp
+    src/wan22_noise.cpp
     src/wan22_pipeline.cpp)
 target_include_directories(zethus_wan22_block PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(zethus_wan22_block PUBLIC zethus_ltx25 zethus_models)
