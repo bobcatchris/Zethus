@@ -1,0 +1,12 @@
+{
+  "schema": "zethus.qualification/1",
+  "family": "sulphur",
+  "state": "e2e_verified",
+  "backend": "hip",
+  "cell": "windows+gfx1100",
+  "receipts": [
+    "outputs/receipts/20261029_z094_native_proof.json",
+    "outputs/receipts/20261029-091140_z094_phase2_exit_pass.json"
+  ],
+  "note": "Sulphur-2 Dev 22B (FP8 mixed): native FP8 host dequantization (W8A16) in ltx25_weights.cpp, two-stage schedule in ltx25_pipeline.cpp, Profile 4 peak dedicated <= 20,876 MB, zero spill, <250ms cancel."
+}

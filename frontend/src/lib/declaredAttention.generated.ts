@@ -7,7 +7,10 @@ export const CORE_DECLARED_ATTENTION: Readonly<Record<string, readonly string[]>
   h3_fasth3_omni: ["vsa"],
   h3_fasth3_omni_w4a8: ["vsa"],
   h3_fl2va: ["sdpa", "flash", "veda"],
+  ltx23_distilled: ["sdpa"],
+  ltx23_uncensored: ["sdpa"],
   ltx25_distilled: ["sdpa"],
   ltx25_uncensored: ["sdpa"],
+  sulphur: ["sdpa"],
   wan22: ["sdpa"],
 };

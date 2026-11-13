@@ -136,6 +136,59 @@ constexpr std::array<FileSpec, 10> kUncensoredFiles{{
 
 std::span<const FileSpec> uncensored_files() noexcept { return kUncensoredFiles; }
 
+constexpr std::array<ComponentSpec, 9> kLtx23Components{{
+    {Component::Transformer, "transformer", "LTXV_MODEL_COMFY_PREFIX_MAP", true},
+    {Component::SpatialUpscaler, "spatial_upscaler", "no key rule (names are the model's own)", true},
+    {Component::TemporalUpscaler, "temporal_upscaler", "no key rule (names are the model's own)", true},
+    {Component::VideoVae, "video_vae", "VIDEO_VAE_SPLIT", true},
+    {Component::AudioVae, "audio_vae", "AUDIO_VAE_SPLIT", true},
+    {Component::Vocoder, "vocoder", "VOCODER_COMFY_KEYS_FILTER", true},
+    {Component::TextProjection, "text_embedding_projection", "TEXT_EMBEDDING_PROJECTION_KEY_OPS", true},
+    {Component::TextConnector, "text_connector", "TEXT_EMBEDDINGS_CONNECTOR_KEY_OPS", true},
+    {Component::TextEncoder, "text_encoder", "no key rule (names are the model's own)", true},
+}};
+
+constexpr std::array<FileSpec, 9> kLtx23DistilledFiles{{
+    {"transformer", "ltx_video/ltx_2_3/ltx-2.3-22b-distilled-1.1_diffusion_model_quanto_bf16_int8.safetensors"},
+    {"spatial_upscaler", "ltx_video/upscalers/ltx-2.3-spatial-upscaler-x2-1.1.safetensors"},
+    {"temporal_upscaler", "ltx_video/upscalers/ltx-2.3-temporal-upscaler-x2-1.0.safetensors"},
+    {"video_vae", "ltx_video/ltx_2_3/ltx-2.3-22b_vae.safetensors"},
+    {"audio_vae", "ltx_video/ltx_2_3/ltx-2.3-22b_audio_vae.safetensors"},
+    {"vocoder", "ltx_video/ltx_2_3/ltx-2.3-22b_vocoder.safetensors"},
+    {"text_embedding_projection", "ltx_video/ltx_2_3/ltx-2.3-22b_text_embedding_projection.safetensors"},
+    {"text_connector", "ltx_video/ltx_2_3/ltx-2.3-22b_embeddings_connector.safetensors"},
+    {"text_encoder", "encoders/gemma-3-12b-it-qat-q4_0-unquantized/gemma-3-12b-it-qat-q4_0-unquantized_quanto_bf16_int8.safetensors"},
+}};
+
+constexpr std::array<FileSpec, 9> kLtx23UncensoredFiles{{
+    {"transformer", "ltx_video/ltx_2_3/ltxv23_uncensored_v1.4_Q6_K.gguf"},
+    {"spatial_upscaler", "ltx_video/upscalers/ltx-2.3-spatial-upscaler-x2-1.1.safetensors"},
+    {"temporal_upscaler", "ltx_video/upscalers/ltx-2.3-temporal-upscaler-x2-1.0.safetensors"},
+    {"video_vae", "ltx_video/ltx_2_3/ltx-2.3-22b_PrunaAI_vae.safetensors"},
+    {"audio_vae", "ltx_video/ltx_2_3/ltx-2.3-22b_audio_vae.safetensors"},
+    {"vocoder", "ltx_video/ltx_2_3/ltx-2.3-22b_vocoder.safetensors"},
+    {"text_embedding_projection", "ltx_video/ltx_2_3/ltx-2.3-22b_text_embedding_projection.safetensors"},
+    {"text_connector", "ltx_video/ltx_2_3/ltx-2.3-22b_embeddings_connector.safetensors"},
+    {"text_encoder", "encoders/gemma-3-12b-it-qat-q4_0-unquantized/gemma-3-12b-it-qat-q4_0-unquantized_quanto_bf16_int8.safetensors"},
+}};
+
+constexpr std::array<FileSpec, 9> kSulphurFiles{{
+    {"transformer", "sulphur/sulphur_dev_fp8mixed.safetensors"},
+    {"spatial_upscaler", "ltx_video/upscalers/ltx-2.3-spatial-upscaler-x2-1.1.safetensors"},
+    {"temporal_upscaler", "ltx_video/upscalers/ltx-2.3-temporal-upscaler-x2-1.0.safetensors"},
+    {"video_vae", "ltx_video/ltx_2_3/ltx-2.3-22b_vae.safetensors"},
+    {"audio_vae", "ltx_video/ltx_2_3/ltx-2.3-22b_audio_vae.safetensors"},
+    {"vocoder", "ltx_video/ltx_2_3/ltx-2.3-22b_vocoder.safetensors"},
+    {"text_embedding_projection", "ltx_video/ltx_2_3/ltx-2.3-22b_text_embedding_projection.safetensors"},
+    {"text_connector", "ltx_video/ltx_2_3/ltx-2.3-22b_embeddings_connector.safetensors"},
+    {"text_encoder", "encoders/gemma-3-12b-it-qat-q4_0-unquantized/gemma-3-12b-it-qat-q4_0-unquantized_quanto_bf16_int8.safetensors"},
+}};
+
+std::span<const ComponentSpec> ltx23_components() noexcept { return kLtx23Components; }
+std::span<const FileSpec> ltx23_distilled_files() noexcept { return kLtx23DistilledFiles; }
+std::span<const FileSpec> ltx23_uncensored_files() noexcept { return kLtx23UncensoredFiles; }
+std::span<const FileSpec> sulphur_files() noexcept { return kSulphurFiles; }
+
 const KeyRule& gguf_transformer_rule() {
   static const KeyRule rule = KeyRule::identity("GGUF_LTXV_IDENTITY");
   return rule;

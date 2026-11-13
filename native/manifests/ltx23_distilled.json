@@ -1,0 +1,191 @@
+{
+  "schema": "zethus.native.manifest/1",
+  "family": "ltx23_distilled",
+  "note": "Measured from the files present when the manifest was generated. It records structure (names, types, shapes, sizes), the key binding the loader applies, and the embedded config; it is not a licence or a provenance statement.",
+  "scheduler": "distilled_8_steps_ancestral",
+  "sigmas": {
+    "stage_1": [
+      1,
+      0.99375,
+      0.9875,
+      0.98125,
+      0.975,
+      0.909375,
+      0.725,
+      0.421875,
+      0
+    ],
+    "stage_2": [
+      0.85,
+      0.725,
+      0.4219,
+      0
+    ],
+    "stage_2_compact": [
+      0.909375,
+      0.725,
+      0.421875,
+      0
+    ]
+  },
+  "fps": 24,
+  "size_snap": 32,
+  "frame_formula": [
+    8,
+    1
+  ],
+  "frame_min": 17,
+  "audio_sample_rate": 48000,
+  "quant": {
+    "transformer": "quanto_bf16_int8",
+    "spatial_upscaler": "bf16",
+    "temporal_upscaler": "bf16",
+    "video_vae": "bf16",
+    "audio_vae": "bf16",
+    "vocoder": "bf16",
+    "text_embedding_projection": "bf16",
+    "text_connector": "bf16",
+    "text_encoder": "quanto_bf16_int8"
+  },
+  "min_abi": "1.2",
+  "backend_capabilities": [
+    "gemm",
+    "gemm.int8",
+    "op.row_norm",
+    "op.bias_add",
+    "op.gelu_tanh",
+    "op.softmax_rows",
+    "op.heads_split",
+    "op.heads_merge",
+    "op.gated_residual",
+    "op.add",
+    "op.depth_to_space",
+    "op.conv"
+  ],
+  "golden_workloads": [],
+  "attention_modes": [
+    "sdpa"
+  ],
+  "cache_modes": [
+    "none"
+  ],
+  "components": [
+    {
+      "id": "transformer",
+      "path": "ltx_video/ltx_2_3/ltx-2.3-22b-distilled-1.1_diffusion_model_quanto_bf16_int8.safetensors",
+      "rule": "LTXV_MODEL_COMFY_PREFIX_MAP",
+      "file_size": 19447662615,
+      "tensor_count": 9082,
+      "tensor_table_sha256": "239718500d5c60ee846dc507e0db9887c0d7252a2c716143ae779d86bb416a60",
+      "binding_count": 9082,
+      "binding_table_sha256": "83371801419bd220307641b7e5ca17495039f650f785cb8892bdf5b87feb1a57",
+      "skipped": 0,
+      "passthrough": true,
+      "config_sha256": ""
+    },
+    {
+      "id": "spatial_upscaler",
+      "path": "ltx_video/upscalers/ltx-2.3-spatial-upscaler-x2-1.1.safetensors",
+      "rule": "IDENTITY",
+      "file_size": 995743560,
+      "tensor_count": 72,
+      "tensor_table_sha256": "9bfcb6f6b7c130a0b3e081ede052d3ecfd2a29a0a05109295c784ad0443c6040",
+      "binding_count": 72,
+      "binding_table_sha256": "60f58751bef858e8a9a96cf9b49841c82449f42bdbb1094abef5cca8550b6b3b",
+      "skipped": 0,
+      "passthrough": false,
+      "config_sha256": "643826c3dc22a3627768ee4245554ee9aad293f3f7746e1bd486c92ec1b8b03d"
+    },
+    {
+      "id": "temporal_upscaler",
+      "path": "ltx_video/upscalers/ltx-2.3-temporal-upscaler-x2-1.0.safetensors",
+      "rule": "IDENTITY",
+      "file_size": 261944000,
+      "tensor_count": 72,
+      "tensor_table_sha256": "57fe4408a9c8baffc733b14042a9512961851a6811f69935a18fecce5955b4a0",
+      "binding_count": 72,
+      "binding_table_sha256": "60f58751bef858e8a9a96cf9b49841c82449f42bdbb1094abef5cca8550b6b3b",
+      "skipped": 0,
+      "passthrough": false,
+      "config_sha256": "3835f1f41144bb96252779d1511373fc8e14d4a9fffff605a27fa500e9f8ac02"
+    },
+    {
+      "id": "video_vae",
+      "path": "ltx_video/ltx_2_3/ltx-2.3-22b_vae.safetensors",
+      "rule": "VIDEO_VAE_SPLIT",
+      "file_size": 1452263226,
+      "tensor_count": 170,
+      "tensor_table_sha256": "9f92dab6323b91716b5e223ed9c4f94d5a816b3fe46571b31d7339cff7e83081",
+      "binding_count": 172,
+      "binding_table_sha256": "b321603b7adad0043255f947bd47243e4691be8463d9289634f97ee0b6eae6f0",
+      "skipped": 0,
+      "passthrough": false,
+      "config_sha256": "1b4e22e77a19873b58f4c4247c2f43d86cbea345d9ea4b8a8870cd8cbe61f2cd"
+    },
+    {
+      "id": "audio_vae",
+      "path": "ltx_video/ltx_2_3/ltx-2.3-22b_audio_vae.safetensors",
+      "rule": "AUDIO_VAE_SPLIT",
+      "file_size": 106538084,
+      "tensor_count": 102,
+      "tensor_table_sha256": "10ac9388275943f5765f8d7466e7cb5ac579d214087faa645348a0d19c06cf2c",
+      "binding_count": 104,
+      "binding_table_sha256": "4a7e62e0a749539a74b1ceec7311ede324d024318616e5e4131ed737ac270ef3",
+      "skipped": 0,
+      "passthrough": false,
+      "config_sha256": "1b4e22e77a19873b58f4c4247c2f43d86cbea345d9ea4b8a8870cd8cbe61f2cd"
+    },
+    {
+      "id": "vocoder",
+      "path": "ltx_video/ltx_2_3/ltx-2.3-22b_vocoder.safetensors",
+      "rule": "VOCODER_COMFY_KEYS_FILTER",
+      "file_size": 258347744,
+      "tensor_count": 1227,
+      "tensor_table_sha256": "674a15c5313af2dd511d926724f1c105a829a1239038f8619f84d7c001457276",
+      "binding_count": 1227,
+      "binding_table_sha256": "769802e8c404f0c04923b9b325cbb1f8ce6a1f44df050d2f67b5c33985f208ee",
+      "skipped": 0,
+      "passthrough": false,
+      "config_sha256": "1b4e22e77a19873b58f4c4247c2f43d86cbea345d9ea4b8a8870cd8cbe61f2cd"
+    },
+    {
+      "id": "text_embedding_projection",
+      "path": "ltx_video/ltx_2_3/ltx-2.3-22b_text_embedding_projection.safetensors",
+      "rule": "TEXT_EMBEDDING_PROJECTION_KEY_OPS",
+      "file_size": 2312151888,
+      "tensor_count": 4,
+      "tensor_table_sha256": "7bc3c947676669b6521f5b35be6dea211c6bb5fd3dd9213feb207837e9e00fad",
+      "binding_count": 4,
+      "binding_table_sha256": "d268f616415b9dbb370e7e9facf80bf8575fd995d19ec82cedeaf12db4318f29",
+      "skipped": 0,
+      "passthrough": false,
+      "config_sha256": "1b4e22e77a19873b58f4c4247c2f43d86cbea345d9ea4b8a8870cd8cbe61f2cd"
+    },
+    {
+      "id": "text_connector",
+      "path": "ltx_video/ltx_2_3/ltx-2.3-22b_embeddings_connector.safetensors",
+      "rule": "TEXT_EMBEDDINGS_CONNECTOR_KEY_OPS",
+      "file_size": 4032404584,
+      "tensor_count": 258,
+      "tensor_table_sha256": "182b5ef3317516a0681b373fb9ef84d57eccff2c178ed41a1d313d2f0906775e",
+      "binding_count": 258,
+      "binding_table_sha256": "2a45afd9d702c4cbef02523a990b5319a5fd50e498395fd2cc8957c0c2359f40",
+      "skipped": 0,
+      "passthrough": false,
+      "config_sha256": "1b4e22e77a19873b58f4c4247c2f43d86cbea345d9ea4b8a8870cd8cbe61f2cd"
+    },
+    {
+      "id": "text_encoder",
+      "path": "encoders/gemma-3-12b-it-qat-q4_0-unquantized/gemma-3-12b-it-qat-q4_0-unquantized_quanto_bf16_int8.safetensors",
+      "rule": "IDENTITY",
+      "file_size": 13210647730,
+      "tensor_count": 2559,
+      "tensor_table_sha256": "871ab1540878b15bab46ff89c6c79b7434e2fe9bfdefbe17b9bd8351fbfe5d06",
+      "binding_count": 2559,
+      "binding_table_sha256": "316fdaa2dfc1b6979e2af544680e6bf65d6a9b0f27a0da0b64d6f88371057640",
+      "skipped": 0,
+      "passthrough": false,
+      "config_sha256": ""
+    }
+  ]
+}

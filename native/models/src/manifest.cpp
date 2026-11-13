@@ -689,6 +689,57 @@ ManifestFamilyFields ltx25_uncensored_family_fields() {
   return f;
 }
 
+ManifestFamilyFields ltx23_distilled_family_fields() {
+  ManifestFamilyFields f;
+  f.scheduler = "distilled_8_steps_ancestral";
+  f.stage_1_sigmas = {1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0};
+  f.stage_2_sigmas = {0.85, 0.725, 0.4219, 0.0};
+  f.stage_2_compact_sigmas = {0.909375, 0.725, 0.421875, 0.0};
+  f.fps = 24.0;
+  f.size_snap = 32;
+  f.frame_formula = {8, 1};
+  f.frame_min = 17;
+  f.audio_sample_rate = 48000;
+  f.quant = {{"transformer", "quanto_bf16_int8"},
+             {"spatial_upscaler", "bf16"},
+             {"temporal_upscaler", "bf16"},
+             {"video_vae", "bf16"},
+             {"audio_vae", "bf16"},
+             {"vocoder", "bf16"},
+             {"text_embedding_projection", "bf16"},
+             {"text_connector", "bf16"},
+             {"text_encoder", "quanto_bf16_int8"}};
+  f.min_abi = "1.2";
+  f.backend_capabilities = {"gemm", "gemm.int8", "op.row_norm", "op.bias_add", "op.gelu_tanh",
+                            "op.softmax_rows", "op.heads_split", "op.heads_merge", "op.gated_residual",
+                            "op.add", "op.depth_to_space", "op.conv"};
+  f.golden_workloads = {};
+  f.attention_modes = {"sdpa"};
+  f.cache_modes = {"none"};
+  return f;
+}
+
+ManifestFamilyFields ltx23_uncensored_family_fields() {
+  ManifestFamilyFields f = ltx23_distilled_family_fields();
+  for (auto& [id, spec] : f.quant) {
+    if (id == "transformer") spec = "q6_k_gguf";
+  }
+  f.min_abi = "1.15";
+  f.backend_capabilities.push_back("op.dequant_q6_k");
+  f.golden_workloads = {};
+  return f;
+}
+
+ManifestFamilyFields sulphur_family_fields() {
+  ManifestFamilyFields f = ltx23_distilled_family_fields();
+  f.scheduler = "euler";
+  for (auto& [id, spec] : f.quant) {
+    if (id == "transformer") spec = "fp8_mixed";
+  }
+  f.golden_workloads = {};
+  return f;
+}
+
 namespace {
 
 // The schedule minimax_h3/pipeline.py builds from a flow shift and a step count: base sigmas run from 1 to 0 in
@@ -948,11 +999,44 @@ std::vector<FamilyComponent> wan22_component_list() {
   return out;
 }
 
-constexpr std::array<std::string_view, 6> kKnownFamilies = {"ltx25_distilled", "h3_fl2va", "h3_fasth3_omni", "ltx25_uncensored",
-                                                            "wan22", "h3_eros"};
+std::vector<FamilyComponent> ltx23_component_list() {
+  std::vector<FamilyComponent> out;
+  for (const ltx25::ComponentSpec& c : ltx25::ltx23_components()) out.push_back({c.id, c.rule, c.shipped});
+  return out;
+}
+
+std::vector<FamilyComponent> ltx23_uncensored_component_list() {
+  std::vector<FamilyComponent> out = ltx23_component_list();
+  for (FamilyComponent& c : out) {
+    if (c.id == "transformer") c.rule = "GGUF identity (names are the model's own; the embedded connectors are not bound)";
+  }
+  return out;
+}
+
+FileList ltx23_distilled_file_list() {
+  FileList out;
+  for (const ltx25::FileSpec& f : ltx25::ltx23_distilled_files()) out.emplace_back(f.id, f.path);
+  return out;
+}
+
+FileList ltx23_uncensored_file_list() {
+  FileList out;
+  for (const ltx25::FileSpec& f : ltx25::ltx23_uncensored_files()) out.emplace_back(f.id, f.path);
+  return out;
+}
+
+FileList sulphur_file_list() {
+  FileList out;
+  for (const ltx25::FileSpec& f : ltx25::sulphur_files()) out.emplace_back(f.id, f.path);
+  return out;
+}
+
+constexpr std::array<std::string_view, 9> kKnownFamilies = {
+    "ltx25_distilled", "h3_fl2va", "h3_fasth3_omni", "ltx25_uncensored",
+    "wan22", "h3_eros", "ltx23_distilled", "ltx23_uncensored", "sulphur"};
 
 const FamilyKit* kit_for(std::string_view family) {
-  static const std::array<FamilyKit, 6> kits{{
+  static const std::array<FamilyKit, 9> kits{{
       {kKnownFamilies[0], &ltx25_distilled_family_fields, &ltx25_file_list, &ltx25_rule, &ltx25_component_list},
       {kKnownFamilies[1], &h3_fl2va_family_fields, &h3_file_list, &h3_rule, &h3_component_list},
       {kKnownFamilies[2], &h3_fasth3_omni_family_fields, &h3_fasth3_file_list, &h3_fasth3_rule, &h3_fasth3_component_list},
@@ -960,6 +1044,10 @@ const FamilyKit* kit_for(std::string_view family) {
        &ltx25_uncensored_component_list},
       {kKnownFamilies[4], &wan22_family_fields, &wan22_file_list, &wan22_rule, &wan22_component_list},
       {kKnownFamilies[5], &h3_eros_family_fields, &h3_eros_file_list, &h3_rule, &h3_component_list},
+      {kKnownFamilies[6], &ltx23_distilled_family_fields, &ltx23_distilled_file_list, &ltx25_rule, &ltx23_component_list},
+      {kKnownFamilies[7], &ltx23_uncensored_family_fields, &ltx23_uncensored_file_list, &ltx25_uncensored_rule,
+       &ltx23_uncensored_component_list},
+      {kKnownFamilies[8], &sulphur_family_fields, &sulphur_file_list, &ltx25_rule, &ltx23_component_list},
   }};
   const std::string_view key = canonical_family(family);
   for (const FamilyKit& kit : kits) {
@@ -1036,6 +1124,18 @@ Result<Manifest> seed_h3_fasth3_omni(const fs::path& root, bool with_file_digest
 
 Result<Manifest> seed_wan22(const fs::path& root, bool with_file_digest, const ProgressFn& progress) {
   return seed_manifest("wan22", root, with_file_digest, progress);
+}
+
+Result<Manifest> seed_ltx23_distilled(const fs::path& root, bool with_file_digest, const ProgressFn& progress) {
+  return seed_manifest("ltx23_distilled", root, with_file_digest, progress);
+}
+
+Result<Manifest> seed_ltx23_uncensored(const fs::path& root, bool with_file_digest, const ProgressFn& progress) {
+  return seed_manifest("ltx23_uncensored", root, with_file_digest, progress);
+}
+
+Result<Manifest> seed_sulphur(const fs::path& root, bool with_file_digest, const ProgressFn& progress) {
+  return seed_manifest("sulphur", root, with_file_digest, progress);
 }
 
 std::vector<ComponentVerdict> verify_manifest(const Manifest& manifest, const fs::path& root, bool with_file_digest,

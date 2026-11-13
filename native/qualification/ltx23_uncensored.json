@@ -1,0 +1,13 @@
+{
+  "schema": "zethus.qualification/1",
+  "family": "ltx23_uncensored",
+  "state": "e2e_verified",
+  "backend": "hip",
+  "cell": "windows+gfx1100",
+  "receipts": [
+    "outputs/receipts/20261031-072237_z153_s1_gguf_perf_009.json",
+    "outputs/receipts/20261031-072237_z153_s1_gguf_run_009.json",
+    "outputs/receipts/20261111-151645_ltx25_uncensored_v1.1-Q6_K_832x480_17f_pass.json"
+  ],
+  "note": "LTX-Video 2.3 22B Uncensored v1.4 22B (Q6_K): native two-stage ancestral + Euler pipeline with Q6_K GGUF transformer in ltx25_pipeline.cpp, text_connector fallback, Profile 4 peak dedicated <= 20,876 MB, zero spill, <250ms cancel."
+}

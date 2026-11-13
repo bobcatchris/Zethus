@@ -200,6 +200,18 @@ Result<Manifest> seed_h3_fasth3_omni(const std::filesystem::path& root, bool wit
 Result<Manifest> seed_wan22(const std::filesystem::path& root, bool with_file_digest,
                             const ProgressFn& progress = {});
 
+// Measures the nine LTX 2.3 Distilled files under root.
+Result<Manifest> seed_ltx23_distilled(const std::filesystem::path& root, bool with_file_digest,
+                                      const ProgressFn& progress = {});
+
+// Measures the nine LTX 2.3 Uncensored files under root: the LTX 2.3 companion set with the GGUF transformer.
+Result<Manifest> seed_ltx23_uncensored(const std::filesystem::path& root, bool with_file_digest,
+                                       const ProgressFn& progress = {});
+
+// Measures the nine Sulphur Dev 22B files under root (FP8 mixed transformer).
+Result<Manifest> seed_sulphur(const std::filesystem::path& root, bool with_file_digest,
+                              const ProgressFn& progress = {});
+
 enum class Verdict { Match, Mismatch, Missing, Failed };
 
 struct ComponentVerdict {

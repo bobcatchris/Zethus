@@ -114,9 +114,15 @@ bool is_h3_family(std::string_view family) {
 
 bool is_wan22_family(std::string_view family) { return models::canonical_family(family) == "wan22"; }
 
-bool has_native_pipeline(std::string_view family) {
+bool is_ltx_family(std::string_view family) {
   const std::string_view canonical = models::canonical_family(family);
-  return canonical == "ltx25_distilled" || canonical == "ltx25_uncensored" || is_h3_family(family) || is_wan22_family(family);
+  return canonical == "ltx25_distilled" || canonical == "ltx25_uncensored" ||
+         canonical == "ltx23_distilled" || canonical == "ltx23_uncensored" ||
+         canonical == "sulphur";
+}
+
+bool has_native_pipeline(std::string_view family) {
+  return is_ltx_family(family) || is_h3_family(family) || is_wan22_family(family);
 }
 
 // What `auto` is for a family whose manifest declares attention modes and no dense one: FastH3 Omni lists only "vsa", its dense flash is
@@ -1318,7 +1324,10 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
       {"vocoder", &files.vocoder},
   }};
   for (const auto& [id, slot] : wanted) {
-    const std::optional<std::filesystem::path> file = component_file(id);
+    std::optional<std::filesystem::path> file = component_file(id);
+    if (!file && (std::string_view(id) == "video_connector" || std::string_view(id) == "audio_connector")) {
+      file = component_file("text_connector");
+    }
     if (!file) {
       fail(std::string("the checkpoint of component '") + id + "' was not found under '" +
            config_.checkpoint_root.string() + "'");

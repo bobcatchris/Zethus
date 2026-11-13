@@ -54,6 +54,12 @@ std::span<const FileSpec> distilled_files() noexcept;
 // files, as the reference recipe does.
 std::span<const FileSpec> uncensored_files() noexcept;
 
+// LTX 2.3 and sulphur components and file sets
+std::span<const ComponentSpec> ltx23_components() noexcept;
+std::span<const FileSpec> ltx23_distilled_files() noexcept;
+std::span<const FileSpec> ltx23_uncensored_files() noexcept;
+std::span<const FileSpec> sulphur_files() noexcept;
+
 // Built once; the reference is valid for the life of the program.
 const KeyRule& rule_for(Component c);
 // The GGUF transformer's key rule: identity. It exists so a manifest can name the binding the
