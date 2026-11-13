@@ -6,7 +6,9 @@
 #include <chrono>
 #include <cmath>
 #include <csignal>
+#include <cstdio>
 #include <cstdlib>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -1394,7 +1396,31 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
   return kExitOk;
 }
 
+// Runs on the thread that was aborted. The default terminate handler ends in abort(), and abort() raises SIGABRT on the calling thread whenever a handler is installed, whatever the abort behaviour says (the runtime's abort.cpp); the one action for SIGABRT
+// is global (signal.cpp), so this speaks for every thread. The runtime puts SIGABRT back to its default before it calls the handler; it is done here too, so that nothing below can bring the process back into this function.
+// The line is written with stdio from a buffer on the stack. The exception is read with the rethrow-and-catch idiom, its text copied before the catch ends (the exception object may be a copy that dies with the catch). When terminate was called for an
+// exception that left a noexcept function (std::thread's entry point is one) the exception is current here only if the runtime keeps it current on this stack; the first case of terminate_report_test is what asks the runtime. When no exception is current,
+// the line says that no exception is current.
+void report_the_abort(int) {
+  std::signal(SIGABRT, SIG_DFL);
+  char what[512] = "no exception is current";
+  if (const std::exception_ptr active = std::current_exception()) {
+    try {
+      std::rethrow_exception(active);
+    } catch (const std::exception& e) {
+      std::snprintf(what, sizeof what, "%s", e.what());
+    } catch (...) {
+      std::snprintf(what, sizeof what, "an exception that is not a std::exception");
+    }
+  }
+  std::fprintf(stderr, "[core] terminate: %s; the core ends here with exit code %d (the last GENERATE line above names the job it was last asked to run)\n", what, kExitTerminate);
+  std::fflush(stderr);
+  std::_Exit(kExitTerminate);
+}
+
 }  // namespace
+
+void install_terminate_report() noexcept { std::signal(SIGABRT, report_the_abort); }
 
 int run(const std::vector<std::string>& args, std::ostream& out, std::ostream& err) {
   if (args.empty() || args[0] == "help" || args[0] == "--help" || args[0] == "-h") {

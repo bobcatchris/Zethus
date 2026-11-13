@@ -30,6 +30,11 @@ inline constexpr int kExitUsage = 2;
 // gateway's exit words (backend/app/engine/ipc/native_client.py, CORE_EXIT_WORDS) can name the number.
 inline constexpr int kExitTerminate = 70;
 
+// The last word of the process (Z-810). Once installed, a process that ends through std::terminate or abort() puts one line on stderr (the core's log) and ends with kExitTerminate, on whatever thread it ends: the line names the exception that
+// is current on the aborted thread, or says that none is. It is ONE process-wide route, SIGABRT, installed once: std::set_terminate keeps its handler per thread on this runtime, so a handler installed in main would not speak for a std::thread. Without it the process
+// ends with the runtime's own status (0xC0000409) and no word. It takes none of the core's locks and starts no thread, because it runs wherever the process was aborted. main installs it first thing; a test installs it in a child.
+void install_terminate_report() noexcept;
+
 // args excludes the program name and is UTF-8.
 int run(const std::vector<std::string>& args, std::ostream& out, std::ostream& err);
 

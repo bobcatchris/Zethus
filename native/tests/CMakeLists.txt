@@ -127,6 +127,12 @@ zethus_add_test(cli_test
     LIBS zethus_cli
     DEPENDS zethus_backend_mock)
 
+# Z-810: the core's last word. A process that ends through std::terminate or abort() says why on stderr and ends with its own exit status (cli::install_terminate_report): the cases run this program again as a child with the handler
+# installed, once with an exception thrown on a thread that nothing catches and once with an abort on a thread, and read what the child wrote and the status it ended with. CPU only: no engine, no backend, no plugin.
+zethus_add_test(terminate_report_test
+    SOURCES core/terminate_report_test.cpp
+    LIBS zethus_cli)
+
 # Z-350: the sliced process wait, with a seeded child - an exit on the first check, an exit after a few, a wedge that a cancel ends between
 # slices, a wedge that ends at the limit, and the old unbounded shape still returning on an exit. CPU only, no process started.
 zethus_add_test(process_wait_test
