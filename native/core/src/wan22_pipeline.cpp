@@ -1,6 +1,7 @@
 #include "zethus/core/wan22_pipeline.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <fstream>
@@ -287,37 +288,81 @@ Result<PipelineResult> Wan22PipelineRunner::run(const PipelineJob& job, const Pi
       return std::move(s).take_error();
     if (Status s = impl_->ctx->synchronize(); !s) return std::move(s).take_error();
 
+    const std::uint64_t positions = std::uint64_t{lat_t} * spatial;
+    const std::uint64_t patch_rows = std::uint64_t{lat_t} * (lat_h / 2);
+    const std::uint64_t patch_columns = lat_w / 2;
+    auto joined = impl_->ctx->allocate(36 * positions * sizeof(float));
+    if (!joined) return std::move(joined).take_error();
+    auto layout_scratch = impl_->ctx->allocate(36 * positions * sizeof(float));
+    if (!layout_scratch) return std::move(layout_scratch).take_error();
+    auto packed = impl_->ctx->allocate(36 * positions * sizeof(float));
+    if (!packed) return std::move(packed).take_error();
+    auto patches = impl_->ctx->allocate(latent_elements * sizeof(float));
+    if (!patches) return std::move(patches).take_error();
+    if (Status s = impl_->ctx->upload(*joined, latent_elements * sizeof(float),
+                                     std::as_bytes(std::span<const float>(mask))); !s)
+      return std::move(s).take_error();
+    if (Status s = impl_->ctx->upload(*joined, (latent_elements + mask.size()) * sizeof(float),
+                                     std::as_bytes(std::span<const float>(image_cond))); !s)
+      return std::move(s).take_error();
+    positive_text.resize(static_cast<std::size_t>(model_config.text_tokens) * model_config.text_dim, 0.0f);
+    negative_text.resize(positive_text.size(), 0.0f);
+    auto positive_buf = impl_->ctx->allocate(positive_text.size() * sizeof(float));
+    if (!positive_buf) return std::move(positive_buf).take_error();
+    auto negative_buf = impl_->ctx->allocate(negative_text.size() * sizeof(float));
+    if (!negative_buf) return std::move(negative_buf).take_error();
+    if (Status s = impl_->ctx->upload(*positive_buf, 0, std::as_bytes(std::span<const float>(positive_text))); !s)
+      return std::move(s).take_error();
+    if (Status s = impl_->ctx->upload(*negative_buf, 0, std::as_bytes(std::span<const float>(negative_text))); !s)
+      return std::move(s).take_error();
+
+    const auto transpose = [&](zethus_op_kind kind, std::uint64_t rows, std::uint64_t heads,
+                               std::uint64_t width, host::BufferRef src, host::BufferRef dst,
+                               const std::function<bool()>& cancel) -> Status {
+      if (cancel && cancel()) return cancel_error();
+      auto desc = host::make_op_desc();
+      desc.kind = kind;
+      desc.dtype = ZETHUS_DTYPE_F32;
+      desc.rows = static_cast<std::int64_t>(rows);
+      desc.heads = static_cast<std::int64_t>(heads);
+      desc.head_dim = static_cast<std::int64_t>(width);
+      const std::array refs{src, dst};
+      return impl_->ctx->op(desc, refs);
+    };
+    const host::BufferRef joined_ref{&*joined, 0}, scratch_ref{&*layout_scratch, 0}, packed_ref{&*packed, 0};
     const std::uint32_t total_steps = job.sampler.steps;
-    std::vector<float> host_latent(latent_elements);
-    std::vector<float> packed_input(36ull * lat_t * spatial);
     auto step_begun = Clock::now();
 
     DeviceCallbacks callbacks;
     callbacks.denoise = [&](const SamplerStep& step, bool negative, host::BufferRef latent,
                             host::BufferRef velocity, const std::function<bool()>& cancel) -> Status {
-      if (cancel && cancel()) return make_error(Errc::Cancelled, "wan22 pipeline: cancelled in denoise");
-      // Download current latent
-      if (Status s = impl_->ctx->download(*latent.buffer, latent.offset_bytes,
-                                          std::as_writable_bytes(std::span<float>(host_latent))); !s)
-        return std::move(s).take_error();
-      if (Status s = impl_->ctx->synchronize(); !s) return std::move(s).take_error();
-      // Prepare I2V input: [noisy(16) | mask(4) | image(16)] channel-major
-      std::copy(host_latent.begin(), host_latent.end(), packed_input.begin());
-      std::copy(mask.begin(), mask.end(), packed_input.begin() + static_cast<std::ptrdiff_t>(latent_elements));
-      std::copy(image_cond.begin(), image_cond.end(),
-                packed_input.begin() + static_cast<std::ptrdiff_t>(latent_elements + mask.size()));
-      // Transformer forward
-      const auto& text = negative ? negative_text : positive_text;
-      auto vel = transformer->forward(step.expert, packed_input, text, step.timestep, cancel);
-      if (!vel) return std::move(vel).take_error();
-      if (vel->size() != latent_elements)
-        return make_error(Errc::Internal, "wan22 pipeline: transformer output size mismatch");
-      // Upload velocity
-      if (Status s = impl_->ctx->upload(*velocity.buffer, velocity.offset_bytes,
-                                        std::as_bytes(std::span<const float>(*vel))); !s)
-        return std::move(s).take_error();
-      if (Status s = impl_->ctx->synchronize(); !s) return std::move(s).take_error();
-      return {};
+      if (cancel && cancel()) return cancel_error();
+      auto copy = host::make_op_desc();
+      copy.kind = ZETHUS_OP_CONVERT_ROWS;
+      copy.dtype = copy.aux_dtype = ZETHUS_DTYPE_F32;
+      copy.rows = 16;
+      copy.cols = static_cast<std::int64_t>(positions);
+      const std::array refs{latent, joined_ref};
+      if (Status s = impl_->ctx->op(copy, refs); !s) return s;
+      if (Status s = transpose(ZETHUS_OP_HEADS_MERGE, positions / 2, 36, 2,
+                               joined_ref, scratch_ref, cancel); !s) return s;
+      // Three whole-tensor transposes swap the middle axes [A,B,C,D] -> [A,C,B,D].
+      if (Status s = transpose(ZETHUS_OP_HEADS_SPLIT, patch_rows, 2 * patch_columns * 36, 2,
+                               scratch_ref, packed_ref, cancel); !s) return s;
+      if (Status s = transpose(ZETHUS_OP_HEADS_SPLIT, 2, patch_columns * 36 * patch_rows, 2,
+                               packed_ref, scratch_ref, cancel); !s) return s;
+      if (Status s = transpose(ZETHUS_OP_HEADS_SPLIT, patch_columns * 36, patch_rows, 4,
+                               scratch_ref, packed_ref, cancel); !s) return s;
+      const host::BufferRef text{negative ? &*negative_buf : &*positive_buf, 0};
+      if (Status s = transformer->forward_device(step.expert, packed_ref, text, step.timestep,
+                                                  {&*patches, 0}, cancel); !s) return s;
+      if (Status s = transpose(ZETHUS_OP_HEADS_SPLIT, patch_rows, patch_columns * 2, 32,
+                               {&*patches, 0}, scratch_ref, cancel); !s) return s;
+      if (Status s = transpose(ZETHUS_OP_HEADS_SPLIT, patch_columns, 2 * patch_rows, 32,
+                               scratch_ref, packed_ref, cancel); !s) return s;
+      if (Status s = transpose(ZETHUS_OP_HEADS_SPLIT, 2, patch_rows, patch_columns * 32,
+                               packed_ref, scratch_ref, cancel); !s) return s;
+      return transpose(ZETHUS_OP_HEADS_SPLIT, positions, 16, 1, scratch_ref, velocity, cancel);
     };
     callbacks.progress = [&](const SamplerStep& step, host::BufferRef) {
       const auto now = Clock::now();

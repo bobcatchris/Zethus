@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -277,7 +278,13 @@ Checkpoints make_checkpoints(const std::string& tag) {
   return cp;
 }
 host::Context context() {
-  auto p = host::Plugin::load(host::plugin_path(ZETHUS_BIN_DIR, "mock"));
+#ifdef ZETHUS_WAN22_HIP_PIPELINE
+  if (!zt::gpu_lease_held()) ZT_SKIP("no GPU lease is held");
+  const char* backend = "hip";
+#else
+  const char* backend = "mock";
+#endif
+  auto p = host::Plugin::load(host::plugin_path(ZETHUS_BIN_DIR, backend));
   ZT_REQUIRE_OK(p);
   auto c = p->create_context();
   ZT_REQUIRE_OK(c);
@@ -301,6 +308,94 @@ pipe::PipelineJob tiny_job(const std::string& tag) {
   job.output_file = zt::scratch_dir() / (tag + ".mp4");
   return job;
 }
+std::vector<std::uint8_t> host_boundary_rgb(const Checkpoints& cp, const pipe::PipelineJob& job) {
+  auto ctx = context();
+  auto text_file = SafetensorsFile::open(cp.files.text_encoder);
+  ZT_REQUIRE_OK(text_file);
+  pipe::TextOptions opts;
+  opts.tokens = cp.config.model.text_tokens;
+  auto text = pipe::Wan22TextEncoder::create(ctx, std::make_shared<const SafetensorsFile>(*text_file), cp.config.text, opts);
+  ZT_REQUIRE_OK(text);
+  const auto encode_text = [&](std::vector<std::int64_t> ids, std::vector<std::uint8_t> mask) {
+    ids.resize(opts.tokens, 0);
+    mask.resize(opts.tokens, 0);
+    auto encoded = text->encode(ids, mask);
+    ZT_REQUIRE_OK(encoded);
+    return std::move(encoded).value();
+  };
+  const auto positive = encode_text(job.prompt_ids, job.prompt_mask);
+  const auto negative = job.negative_ids.empty()
+      ? std::vector<float>(opts.tokens * cp.config.model.text_dim, 0.0f)
+      : encode_text(job.negative_ids, job.negative_mask);
+  const wan::ModelGrid grid{(job.frames - 1) / 4 + 1, job.height / 8, job.width / 8};
+  const auto n = std::size_t{grid.frames} * grid.height * grid.width;
+  wan::VaeTensor rgb{{3, job.frames, job.height, job.width}, std::vector<float>(3ull * job.frames * job.height * job.width)};
+  const auto pixels = std::size_t{job.height} * job.width;
+  for (std::size_t c = 0; c < 3; ++c)
+    std::copy_n(job.image.values.begin() + static_cast<std::ptrdiff_t>(c * pixels), pixels,
+                rgb.values.begin() + static_cast<std::ptrdiff_t>(c * job.frames * pixels));
+  auto vae_file = SafetensorsFile::open(cp.files.vae);
+  ZT_REQUIRE_OK(vae_file);
+  auto encoder_weights = wan::load_vae_encoder_weights(*vae_file, cp.config.vae);
+  ZT_REQUIRE_OK(encoder_weights);
+  auto encoder = pipe::Wan22VaeEncoder::create(ctx, *encoder_weights, cp.config.vae, rgb.shape);
+  ZT_REQUIRE_OK(encoder);
+  auto image = encoder->encode(rgb);
+  ZT_REQUIRE_OK(image);
+  std::vector<float> mask(4 * n, 0.0f);
+  for (std::size_t c = 0; c < 4; ++c)
+    std::fill_n(mask.begin() + static_cast<std::ptrdiff_t>(c * n), std::size_t{grid.height} * grid.width, 1.0f);
+  std::uint64_t state = static_cast<std::uint64_t>(job.seed);
+  const auto uniform = [&] {
+    state += 0x9E3779B97F4A7C15ull;
+    auto z = state;
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+    return static_cast<double>((z ^ (z >> 31)) >> 11) * 0x1.0p-53;
+  };
+  std::vector<float> initial(16 * n);
+  for (std::size_t i = 0; i < initial.size(); i += 2) {
+    const auto u = 1.0 - uniform(), angle = 2.0 * 3.14159265358979323846 * uniform();
+    const auto radius = std::sqrt(-2.0 * std::log(u));
+    initial[i] = static_cast<float>(radius * std::cos(angle));
+    initial[i + 1] = static_cast<float>(radius * std::sin(angle));
+  }
+  auto high = SafetensorsFile::open(cp.files.high_expert);
+  ZT_REQUIRE_OK(high);
+  auto low = SafetensorsFile::open(cp.files.low_expert);
+  ZT_REQUIRE_OK(low);
+  auto transformer = pipe::Wan22Transformer::create(ctx, *high, *low, cp.config.model, grid);
+  ZT_REQUIRE_OK(transformer);
+  auto sampler = pipe::Wan22DeviceSampler::create(ctx, job.sampler, initial.size());
+  ZT_REQUIRE_OK(sampler);
+  pipe::DeviceCallbacks callbacks;
+  callbacks.denoise = [&](const wan::SamplerStep& step, bool neg, host::BufferRef latent,
+                          host::BufferRef velocity, const std::function<bool()>&) -> Status {
+    std::vector<float> input(36 * n);
+    ZT_REQUIRE_OK(ctx.download(*latent.buffer, latent.offset_bytes,
+                               std::as_writable_bytes(std::span(input).first(16 * n))));
+    std::copy(mask.begin(), mask.end(), input.begin() + static_cast<std::ptrdiff_t>(16 * n));
+    std::copy(image->values.begin(), image->values.end(), input.begin() + static_cast<std::ptrdiff_t>(20 * n));
+    auto output = transformer->forward(step.expert, input, neg ? negative : positive, step.timestep);
+    ZT_REQUIRE_OK(output);
+    return ctx.upload(*velocity.buffer, velocity.offset_bytes, std::as_bytes(std::span<const float>(*output)));
+  };
+  auto latent = sampler->run(initial, callbacks);
+  ZT_REQUIRE_OK(latent);
+  auto decoder_weights = wan::load_vae_decoder_weights(*vae_file, cp.config.vae);
+  ZT_REQUIRE_OK(decoder_weights);
+  auto decoder = pipe::Wan22VaeDecoder::create(ctx, *decoder_weights, cp.config.vae, {16, grid.frames, grid.height, grid.width});
+  ZT_REQUIRE_OK(decoder);
+  auto decoded = decoder->decode({{16, grid.frames, grid.height, grid.width}, std::move(latent).value()});
+  ZT_REQUIRE_OK(decoded);
+  std::vector<std::uint8_t> expected(decoded->values.size());
+  const auto positions = decoded->shape.t * decoded->shape.h * decoded->shape.w;
+  for (std::size_t p = 0; p < positions; ++p)
+    for (std::size_t c = 0; c < 3; ++c)
+      expected[3 * p + c] = static_cast<std::uint8_t>(std::clamp((decoded->values[c * positions + p] + 1.0f) * 127.5f, 0.0f, 255.0f));
+  return expected;
+}
+
 bool ffmpeg_available() {
 #ifdef _WIN32
   return std::system("ffmpeg -version >NUL 2>&1") == 0;
@@ -438,6 +533,91 @@ ZT_TEST(wan22_pipeline, the_same_seed_muxes_identical_bytes) {
   std::error_code ec;
   std::filesystem::remove(first.output_file, ec);
   std::filesystem::remove(second.output_file, ec);
+}
+
+ZT_TEST(wan22_pipeline, device_boundary_matches_host_rgb_on_nonsquare_multiframe_grids) {
+  if (!ffmpeg_available()) ZT_SKIP("ffmpeg is not on this machine");
+  auto cp = make_checkpoints("wan22_pipe_boundary");
+  for (std::uint32_t variant = 0; variant < 2; ++variant) {
+    auto job = tiny_job("wan22_pipe_boundary_" + std::to_string(variant));
+    job.width = variant == 0 ? 32 : 48;
+    job.height = variant == 0 ? 48 : 32;
+    job.frames = variant == 0 ? 9 : 5;
+    job.seed += variant;
+    job.image.shape = {3, 1, job.height, job.width};
+    job.image.values = ramp(3ull * job.height * job.width, 31 + variant, 0.4f);
+    if (variant == 1) {
+      job.negative_ids.clear();
+      job.negative_mask.clear();
+      job.sampler.high_guidance = job.sampler.low_guidance = 1.0f;
+    }
+    const auto expected = host_boundary_rgb(cp, job);
+    auto ctx = context();
+    auto runner = pipe::Wan22PipelineRunner::from_checkpoints(ctx, cp.files, {}, cp.config);
+    ZT_REQUIRE_OK(runner);
+    std::uint64_t allocations = 0;
+    bool exporting = false;
+    std::vector<std::uint8_t> actual;
+    pipe::PipelineCallbacks callbacks;
+    callbacks.step = [&](std::uint32_t step, std::uint32_t, double) {
+      if (step == 1) allocations = ctx.allocation_stats().allocations;
+      else ZT_CHECK_EQ(ctx.allocation_stats().allocations, allocations);
+    };
+    callbacks.phase = [&](const char* phase) { exporting = std::string(phase) == "export"; };
+    callbacks.cancelled = [&] {
+      if (exporting && actual.empty()) {
+        std::ifstream in(job.work_dir / "frames.rgb24", std::ios::binary);
+        actual.assign(std::istreambuf_iterator<char>(in), {});
+      }
+      return false;
+    };
+    ZT_REQUIRE_OK(runner->run(job, callbacks));
+    ZT_CHECK_EQ(actual.size(), expected.size());
+    ZT_CHECK(actual == expected);
+    ZT_CHECK_EQ(ctx.allocation_stats().live_bytes, 0u);
+    std::error_code ec;
+    std::filesystem::remove(job.output_file, ec);
+  }
+}
+
+ZT_TEST(wan22_pipeline, cancelled_layout_drains_and_the_runner_can_retry) {
+  if (!ffmpeg_available()) ZT_SKIP("ffmpeg is not on this machine");
+  auto cp = make_checkpoints("wan22_pipe_layout_cancel");
+  auto ctx = context();
+  auto runner = pipe::Wan22PipelineRunner::from_checkpoints(ctx, cp.files, {}, cp.config);
+  ZT_REQUIRE_OK(runner);
+  struct Gate : host::OpGate {
+    bool after;
+    std::uint32_t packs{0};
+    explicit Gate(bool a) : after(a) {}
+    bool input_pack(const zethus_op_desc& d) const {
+      return d.kind == ZETHUS_OP_HEADS_MERGE && d.heads == 36 && d.head_dim == 2;
+    }
+    Status before_op(const zethus_op_desc& d) override {
+      if (!after && input_pack(d) && ++packs == 2)
+        return make_error(Errc::Cancelled, "layout before-op cancellation");
+      return {};
+    }
+    Status after_op(const zethus_op_desc& d) override {
+      if (after && input_pack(d) && ++packs == 2)
+        return make_error(Errc::Cancelled, "layout after-op cancellation");
+      return {};
+    }
+  };
+  auto job = tiny_job("wan22_pipe_layout_cancel");
+  for (bool after : {false, true}) {
+    Gate gate(after);
+    auto* previous = ctx.set_op_gate(&gate);
+    auto cancelled = runner->run(job, {});
+    ctx.set_op_gate(previous);
+    ZT_CHECK_ERR(cancelled, Errc::Cancelled);
+    ZT_CHECK_EQ(gate.packs, 2u);
+    ZT_CHECK_EQ(ctx.allocation_stats().live_bytes, 0u);
+    ZT_REQUIRE_OK(runner->run(job, {}));
+    ZT_CHECK_EQ(ctx.allocation_stats().live_bytes, 0u);
+  }
+  std::error_code ec;
+  std::filesystem::remove(job.output_file, ec);
 }
 
 ZT_TEST(wan22_pipeline, a_cancel_before_the_denoise_ends_cancelled) {
