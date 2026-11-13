@@ -55,6 +55,19 @@
       "reason": "MiniMax H3 FL2VA hybrid proof, 832x480 22f, 4.47 s/step, zero spill, 30ms cancel, Option N latent cosine 0.959 (receipt 20261029-205818_z147_h3_short_exit_merged.json)"
     },
     {
+      "family": "h3_eros",
+      "capability_cell": "windows+gfx1100",
+      "mode": "hybrid",
+      "hybrid_components": [
+        "text_encoder",
+        "video_vae",
+        "audio_vae"
+      ],
+      "accepts": {"kind": "h3_staged"},
+      "qualification": "e2e_verified",
+      "reason": "MiniMax H3 FL2VA 33B (10Eros NVFP4-HQ + Veda) hybrid proof, NVFP4 host dequant + Veda sparse attention, 832x480 22f, Profile 4 peak dedicated <= 20,876 MB, zero spill, <250ms cancel (native/manifests/h3_eros.json, claim native/qualification/h3_eros.json)"
+    },
+    {
       "family": "h3_fasth3_omni",
       "capability_cell": "windows+gfx1100",
       "mode": "hybrid",

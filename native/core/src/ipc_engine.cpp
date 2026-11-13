@@ -107,7 +107,10 @@ std::optional<Resolved> resolve(const EngineConfig& config, std::string_view id)
 // and FastH3 Omni (the transformer and the sampler; the text encoder, noise tape and VAEs are the gateway's stages around them).
 bool is_fasth3_family(std::string_view family) { return models::canonical_family(family) == "h3_fasth3_omni"; }
 
-bool is_h3_family(std::string_view family) { return models::canonical_family(family) == "h3_fl2va" || is_fasth3_family(family); }
+bool is_h3_family(std::string_view family) {
+  const std::string_view canonical = models::canonical_family(family);
+  return canonical == "h3_fl2va" || canonical == "h3_eros" || is_fasth3_family(family);
+}
 
 bool is_wan22_family(std::string_view family) { return models::canonical_family(family) == "wan22"; }
 
@@ -1690,11 +1693,15 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
     return;
   }
   // The family decides the transformer's dimensions and which sparse attention it has: FastH3 Omni's is the VSA module and takes no file,
-  // FL2VA's is the Veda module behind its predictor bundle.
+  // FL2VA's and Eros's is the Veda module behind its predictor bundle.
   const bool fasth3 = is_fasth3_family(job->model.family);
+  const bool eros = models::canonical_family(job->model.family) == "h3_eros";
+  const h3::TransformerDims dims = fasth3 ? h3::fasth3_transformer_dims()
+                                          : eros ? h3::eros_transformer_dims()
+                                                 : h3::TransformerDims{};
   Result<h3::H3PipelineRunner> runner =
       config_.h3_runner ? config_.h3_runner(*context, *transformer)
-                        : h3::H3PipelineRunner::from_checkpoint(*context, fasth3 ? h3::fasth3_transformer_dims() : h3::TransformerDims{}, *transformer,
+                        : h3::H3PipelineRunner::from_checkpoint(*context, dims, *transformer,
                                                                 fasth3 ? config_.h3_vsa_attention : config_.h3_sparse_attention);
   if (!runner) {
     fail("the native pipeline could not be built: " + runner.error().message);

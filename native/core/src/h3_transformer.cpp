@@ -1519,6 +1519,16 @@ TransformerDims fasth3_transformer_dims() {
   return dims;
 }
 
+TransformerDims eros_transformer_dims() {
+  TransformerDims dims;
+  dims.block.time_dim = 16;
+  dims.adaln_curve_grid = 4097;
+  dims.pdd_steps = 0;
+  dims.pdd_sampler_steps = 0;
+  dims.attention_gate = false;
+  return dims;
+}
+
 H3Transformer::H3Transformer(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 H3Transformer::H3Transformer(H3Transformer&&) noexcept = default;
 H3Transformer& H3Transformer::operator=(H3Transformer&&) noexcept = default;

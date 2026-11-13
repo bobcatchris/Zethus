@@ -100,6 +100,10 @@ ManifestFamilyFields ltx25_uncensored_family_fields();
 // family's file, loaded with it, and a manifest pins every file the family loads.
 ManifestFamilyFields h3_fl2va_family_fields();
 
+// The section 7.3 fields of MiniMax H3 FL2VA 33B (10Eros NVFP4-HQ + Veda): 20 steps Euler with NVFP4 transformer
+// and Veda sparse attention.
+ManifestFamilyFields h3_eros_family_fields();
+
 // The section 7.3 fields of MiniMax H3 FastH3 Omni, the 8-step VSA student: one stage on the engine's own FastH3
 // schedule (minimax_h3/pipeline.py: the shifted flow schedule, shift 12 over eight even steps, the whole grid then
 // scaled by the checkpoint's grid_max_t of 0.999, so the first noise level is 0.999 and the initial noise is scaled

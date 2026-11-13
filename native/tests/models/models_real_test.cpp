@@ -607,3 +607,58 @@ ZT_TEST(real_fasth3, the_committed_manifest_declares_the_checkpoints_contract) {
     ZT_CHECK_EQ(c.binding_count, c.tensor_count - c.skipped + (c.id == "transformer" ? 4u : 0u));
   }
 }
+
+ZT_TEST(real_eros, the_committed_manifest_matches_every_file) {
+  for (const h3::FileSpec& f : h3::eros_files()) {
+    if (!locate_checkpoint(root(), f.path)) {
+      ZT_SKIP("'" + std::string(f.path) + "' is not under " + path_to_utf8(root()) + " (set ZETHUS_CKPTS_DIR)");
+    }
+  }
+  const Result<Manifest> m = load_manifest(repo_file("native/manifests/h3_eros.json"));
+  ZT_REQUIRE_OK(m);
+  ZT_CHECK_EQ(m->family, "h3_eros");
+  ZT_REQUIRE(m->components.size() == h3::eros_files().size());
+  for (const h3::FileSpec& f : h3::eros_files()) {
+    const ManifestComponent* c = m->find(f.id);
+    ZT_REQUIRE(c != nullptr);
+    ZT_CHECK_EQ(c->path, f.path);
+  }
+
+  for (const ComponentVerdict& v : verify_manifest(*m, root(), false)) {
+    if (v.verdict != Verdict::Match) {
+      std::string why;
+      for (const std::string& p : v.problems) why += "\n    " + p;
+      zt::record_failure(__FILE__, __LINE__, "component " + v.id + " does not match the manifest:" + why);
+    }
+  }
+}
+
+ZT_TEST(real_eros, the_committed_manifest_declares_the_checkpoints_contract) {
+  const Result<Manifest> m = load_manifest(repo_file("native/manifests/h3_eros.json"));
+  ZT_REQUIRE_OK(m);
+  ZT_REQUIRE(m->family_fields.has_value());
+  const ManifestFamilyFields& f = m->family_fields.value();
+  ZT_CHECK_EQ(f.scheduler, std::string("shifted_flow_20_steps_euler"));
+  ZT_REQUIRE_EQ(f.stage_1_sigmas.size(), 21u);  // twenty steps
+  ZT_CHECK(f.shift == 12.0 && f.audio_shift == 3.0);
+  ZT_CHECK(f.fps == 24.0);
+  ZT_CHECK_EQ(f.size_snap, 16u);
+  ZT_CHECK((f.frame_formula == std::array<std::uint32_t, 2>{17, 5}));
+  ZT_CHECK_EQ(f.frame_min, 22u);
+  ZT_CHECK_EQ(f.audio_sample_rate, 32000u);
+  ZT_CHECK_EQ(f.quant.size(), m->components.size());
+  ZT_CHECK_EQ(f.min_abi, std::string("1.4"));
+  ZT_CHECK((f.attention_modes == std::vector<std::string>{"sdpa", "flash", "veda"}));
+  const ManifestFamilyFields seeded = h3_eros_family_fields();
+  ZT_CHECK(seeded.scheduler == f.scheduler && seeded.stage_1_sigmas == f.stage_1_sigmas && seeded.fps == f.fps &&
+           seeded.shift == f.shift && seeded.audio_shift == f.audio_shift && seeded.min_abi == f.min_abi &&
+           seeded.quant == f.quant && seeded.golden_workloads == f.golden_workloads &&
+           seeded.backend_capabilities == f.backend_capabilities && seeded.attention_modes == f.attention_modes &&
+           seeded.cache_modes == f.cache_modes);
+  for (const ManifestComponent& c : m->components) {
+    ZT_CHECK(!c.passthrough);
+    ZT_CHECK_EQ(c.skipped, c.id == "video_vae" ? 2u : 0u);
+    ZT_CHECK_EQ(c.binding_count, c.tensor_count - c.skipped);
+  }
+}
+

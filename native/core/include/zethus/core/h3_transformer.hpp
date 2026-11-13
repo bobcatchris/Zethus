@@ -84,6 +84,10 @@ struct TransformerDims {
 // ("adaln_curve_grid", "fasth3_inference") says the same; a file that disagrees fails on the first tensor shape it is asked for, by name.
 TransformerDims fasth3_transformer_dims();
 
+// 10Eros Max H3 FL2VA NVFP4-HQ transformer (Z-834): the base model's block and counts with the AdaLN curve table
+// in place of the time embedder (grid 4097, time_dim 16), dense output heads (no PDD stacks), and standard attention.
+TransformerDims eros_transformer_dims();
+
 // The weights of the transformer by the checkpoint's names. A layer outside the blocks is read by its stem ("video_patch_proj",
 // "audio_patch_proj", "condition_proj", "time_embedder.proj_in", "time_embedder.proj_out", "final_layer.adaln_proj.linear",
 // "final_layer.video_out", "final_layer.audio_out") and decoded to float32 with its bias; a vector by its key

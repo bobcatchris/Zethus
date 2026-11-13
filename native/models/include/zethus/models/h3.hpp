@@ -52,6 +52,7 @@ struct FileSpec {
   std::string_view path;
 };
 std::span<const FileSpec> fl2va_files() noexcept;
+std::span<const FileSpec> eros_files() noexcept;
 
 // Built once; the reference is valid for the life of the program.
 const KeyRule& rule_for(Component c);

@@ -50,6 +50,7 @@ FAMILIES = {
     # family -> (the model id the studio sends, the pixel frames of the family's reference workload, the legacy anchor the latents are
     #            compared with ("" = h3_latent_compare.py's own default, the Z-143 dump), the line printed under the step times)
     "h3_fl2va": ("MiniMax-H3-FL2VA_int8_convrot", 22, "", "the gate's dense-flash ceiling is 10.54 s, converged 7.47 s"),
+    "h3_eros": ("10Eros_Max_H3_FL2VA-NVFP4-HQ", 22, "", "the gate's dense-flash ceiling is 10.54 s, converged 7.47 s"),
     "h3_fasth3_omni": ("FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot", 175, "Temp/golden/h3_fasth3_omni_short_latents.pt",
                        "the legacy VSA anchor converged at 14.2958 s/step (tools/baselines/h3_fasth3_omni_short.json)"),
 }

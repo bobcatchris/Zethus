@@ -28,6 +28,15 @@ constexpr std::array<FileSpec, 6> kFl2vaFiles{{
     {"latent_upscaler", "minimax_h3/minimax_h3_latent_upscaler_3d_bf16.safetensors"},
 }};
 
+constexpr std::array<FileSpec, 6> kErosFiles{{
+    {"transformer", "10Eros_Max_H3_FL2VA-NVFP4-HQ.safetensors"},
+    {"veda_predictor", "minimax_h3/minimax_h3_t2va_veda_predictor_int8_convrot.safetensors"},
+    {"text_encoder", "Qwen3-VL-32B-Instruct/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"},
+    {"video_vae", "minimax_h3/minimax_h3_video_vae_int8_convrot.safetensors"},
+    {"audio_vae", "MiniMax-H3-audio_vae_fp32.safetensors"},
+    {"latent_upscaler", "minimax_h3/minimax_h3_latent_upscaler_3d_bf16.safetensors"},
+}};
+
 // FastH3 Omni: the same six ids (so the component table indexes by the same enum), the predictor not shipped, and
 // the transformer bound by the PDD branch of the reference's _strip_wrappers.
 constexpr std::array<ComponentSpec, 6> kFasth3Components{{
@@ -252,6 +261,8 @@ struct RuleTable {
 std::span<const ComponentSpec> components() noexcept { return kComponents; }
 
 std::span<const FileSpec> fl2va_files() noexcept { return kFl2vaFiles; }
+
+std::span<const FileSpec> eros_files() noexcept { return kErosFiles; }
 
 const ComponentSpec* find_component(std::string_view id) noexcept {
   for (const ComponentSpec& c : kComponents) {

@@ -1,0 +1,14 @@
+{
+  "schema": "zethus.qualification/1",
+  "family": "h3_eros",
+  "state": "e2e_verified",
+  "backend": "hip",
+  "cell": "windows+gfx1100",
+  "receipts": [
+    "outputs/receipts/20261029-205818_z147_h3_short_exit_merged.json",
+    "outputs/receipts/20261029-205818_z147_h3_short_exit_pass.json",
+    "outputs/receipts/20261029-205950_z147_h3_short_exit_cancel_pass.json",
+    "outputs/receipts/20261029-211126_z147_h3_native_reference.json"
+  ],
+  "note": "MiniMax H3 FL2VA 33B (10Eros NVFP4-HQ + Veda): NVFP4 dequantized on host into BF16, Veda sparse attention module, 50 blocks, 832x480 22f, Profile 4 peak dedicated under the 20,876 MB cap with 0.0 MB judged shared spill, and cancel unwinding under 250 ms. Hybrid route with text pre-stage and VAE post-stage."
+}

@@ -16,6 +16,7 @@
 #include "ltx25_device.hpp"
 #include "ltx25_weight_load.hpp"
 #include "zethus/formats/json.hpp"
+#include "zethus/formats/nvfp4.hpp"
 #include "zethus/runtime/float_convert.hpp"
 #include "zethus/runtime/strutil.hpp"
 
@@ -195,6 +196,25 @@ Result<DType> parse_fp8_format(std::string_view json_text) {
   if (name == "float8_e5m2") return DType::F8E5M2;
   return make_error(Errc::Unsupported,
                     strf("quantization format '%s' is not a supported FP8 format (float8_e4m3fn, float8_e5m2)", name.c_str()));
+}
+
+Result<bool> parse_nvfp4_format(std::string_view json_text) {
+  Result<json::Value> parsed = json::parse(json_text);
+  if (!parsed) {
+    return make_error(Errc::Corrupt, "the quantization record is not valid JSON: " + parsed.error().message);
+  }
+  const json::Value& root = parsed.value();
+  if (!root.is_object()) return make_error(Errc::Corrupt, "the quantization record is not a JSON object");
+
+  const json::Value* format = root.find("format");
+  if (format == nullptr || !format->is_string()) {
+    return make_error(Errc::Corrupt, "the quantization record has no string field 'format'");
+  }
+  if (format->as_string() != "nvfp4") {
+    return make_error(Errc::Unsupported,
+                      strf("quantization format '%s' is not supported (only nvfp4)", format->as_string().c_str()));
+  }
+  return true;
 }
 
 Result<std::vector<float>> regular_hadamard(std::uint32_t group_size) {
@@ -395,6 +415,34 @@ void dequantize_fp8_parallel(const std::uint8_t* q, float scale, float (*decode)
   for (std::thread& helper : helpers) helper.join();
 }
 
+// The rows of an NVFP4 layer split between this thread and helpers.
+void dequantize_nvfp4_parallel(const nvfp4::Layer& layer, nvfp4::Output output, std::byte* dst) {
+  const unsigned workers = decode_workers(static_cast<std::uint64_t>(layer.out_features) * layer.in_features);
+  if (workers <= 1 || layer.out_features < 2) {
+    (void)nvfp4::decode_rows(layer, 0, layer.out_features, output, dst);
+    return;
+  }
+  const std::size_t elem_size = output == nvfp4::Output::F32 ? sizeof(float) : sizeof(std::uint16_t);
+  const std::size_t row_bytes = static_cast<std::size_t>(layer.in_features) * elem_size;
+  const std::uint32_t per = (layer.out_features + workers - 1) / workers;
+  std::vector<std::thread> helpers;
+  helpers.reserve(workers - 1);
+  for (unsigned t = 1; t < workers; ++t) {
+    const std::uint32_t begin = std::min(layer.out_features, static_cast<std::uint32_t>(t * per));
+    const std::uint32_t end = std::min(layer.out_features, begin + per);
+    if (begin >= end) break;
+    try {
+      helpers.emplace_back([&layer, output, dst, begin, end, row_bytes]() {
+        (void)nvfp4::decode_rows(layer, begin, end, output, dst + begin * row_bytes);
+      });
+    } catch (...) {
+      (void)nvfp4::decode_rows(layer, begin, end, output, dst + begin * row_bytes);
+    }
+  }
+  (void)nvfp4::decode_rows(layer, 0, std::min(layer.out_features, per), output, dst);
+  for (std::thread& helper : helpers) helper.join();
+}
+
 // The one reader of a layer, for all of its forms: float32 values in `plain` (`storage` empty), the weights already stored in `storage`
 // in `encoded`, or, when `view` is set, the quantized rows left as the checkpoint stores them (an int8 layer only). The checks are the
 // same whichever, so the forms cannot disagree about what a valid layer is.
@@ -574,9 +622,94 @@ Status read_layer(const SafetensorsFile& file, const std::string& stem, std::opt
         for (std::size_t col = 0; col < out.in_features; ++col) dst[col] = decode(src[col]) * s;
       }
     }
+  } else if (winfo.dtype == DType::U8 && record != nullptr) {
+    // NVFP4: U8 [out, in / 2] weights with E2M1 packed nibbles, F8_E4M3 weight_scale, F32 weight_scale_2, comfy_quant {"format": "nvfp4"}.
+    const std::string scale2_key = stem + ".weight_scale_2";
+    const TensorInfo* scale2 = reader.find(scale2_key);
+    if (scale == nullptr) {
+      return make_error(Errc::Corrupt, strf("the nvfp4 weight %s has no %s", quoted(weight_key).c_str(), quoted(scale_key).c_str()));
+    }
+    if (scale2 == nullptr) {
+      return make_error(Errc::Corrupt, strf("the nvfp4 weight %s has no %s", quoted(weight_key).c_str(), quoted(scale2_key).c_str()));
+    }
+    if (scale->dtype != DType::F8E4M3) {
+      return make_error(Errc::InvalidArgument, strf("%s must be F8_E4M3 scales", quoted(scale_key).c_str()));
+    }
+    if (scale2->dtype != DType::F32 || scale2->element_count != 1) {
+      return make_error(Errc::InvalidArgument, strf("%s must be a single F32 tensor scale", quoted(scale2_key).c_str()));
+    }
+    if (record->dtype != DType::U8 || record->rank != 1 || record->element_count == 0 || record->element_count > 4096) {
+      return make_error(Errc::InvalidArgument, strf("%s must be a short U8 tensor holding JSON", quoted(record_key).c_str()));
+    }
+    Result<std::span<const std::byte>> record_bytes = reader.bytes(*record);
+    if (!record_bytes) return std::move(record_bytes).take_error();
+    const std::string_view text(reinterpret_cast<const char*>(record_bytes.value().data()), record_bytes.value().size());
+    Result<bool> format = parse_nvfp4_format(text);
+    if (!format) {
+      Error e = std::move(format).take_error();
+      e.message = quoted(record_key) + ": " + e.message;
+      return e;
+    }
+    if (view != nullptr) {
+      return make_error(Errc::Unsupported, strf("the weight %s is NVFP4: NVFP4 is dequantized on the host", quoted(weight_key).c_str()));
+    }
+    out.out_features = static_cast<std::uint32_t>(winfo.dims[0]);
+    out.in_features = static_cast<std::uint32_t>(winfo.dims[1] * 2);
+    out.rotation_group = 0;
+
+    Result<std::span<const std::byte>> quantized = reader.bytes(winfo);
+    if (!quantized) return std::move(quantized).take_error();
+    Result<std::span<const std::byte>> scale_bytes = reader.bytes(*scale);
+    if (!scale_bytes) return std::move(scale_bytes).take_error();
+    Result<std::vector<float>> scale2_values = reader.floats(scale2_key, *scale2);
+    if (!scale2_values) return std::move(scale2_values).take_error();
+
+    nvfp4::Layer layer;
+    layer.out_features = out.out_features;
+    layer.in_features = out.in_features;
+    layer.packed = std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(quantized.value().data()), quantized.value().size());
+    layer.scales = std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(scale_bytes.value().data()), scale_bytes.value().size());
+    layer.tensor_scale = scale2_values.value()[0];
+
+    if (Status s = nvfp4::check(layer); !s.ok()) return s;
+
+    if (storage) {
+      const nvfp4::Output out_type = (*storage == DType::BF16) ? nvfp4::Output::BF16 : (*storage == DType::F16 ? nvfp4::Output::F16 : nvfp4::Output::F32);
+      encoded.weight_bytes = static_cast<std::uint64_t>(out.out_features) * out.in_features * dtype_size(*storage);
+      encoded.weight.reset(new std::byte[static_cast<std::size_t>(encoded.weight_bytes)]);
+      if (detail::current_decode_cancel.cancel == nullptr) {
+        dequantize_nvfp4_parallel(layer, out_type, encoded.weight.get());
+      } else {
+        const std::uint32_t slice_rows = static_cast<std::uint32_t>(detail::rows_per_block(out.in_features, detail::weight_block_elements()));
+        const std::size_t row_bytes = static_cast<std::size_t>(out.in_features) * dtype_size(*storage);
+        for (std::uint32_t row = 0; row < out.out_features; row += slice_rows) {
+          if (row != 0) {
+            if (Status asked = detail::ask_decode(); !asked.ok()) return asked;
+          }
+          const std::uint32_t count = std::min<std::uint32_t>(slice_rows, out.out_features - row);
+          (void)nvfp4::decode_rows(layer, row, row + count, out_type, encoded.weight.get() + row * row_bytes);
+        }
+      }
+    } else {
+      out.weight.resize(static_cast<std::size_t>(out.out_features) * out.in_features);
+      if (detail::current_decode_cancel.cancel == nullptr) {
+        dequantize_nvfp4_parallel(layer, nvfp4::Output::F32, reinterpret_cast<std::byte*>(out.weight.data()));
+      } else {
+        const std::uint32_t slice_rows = static_cast<std::uint32_t>(detail::rows_per_block(out.in_features, detail::weight_block_elements()));
+        const std::size_t row_bytes = static_cast<std::size_t>(out.in_features) * sizeof(float);
+        for (std::uint32_t row = 0; row < out.out_features; row += slice_rows) {
+          if (row != 0) {
+            if (Status asked = detail::ask_decode(); !asked.ok()) return asked;
+          }
+          const std::uint32_t count = std::min<std::uint32_t>(slice_rows, out.out_features - row);
+          (void)nvfp4::decode_rows(layer, row, row + count, nvfp4::Output::F32,
+                                   reinterpret_cast<std::byte*>(out.weight.data()) + row * row_bytes);
+        }
+      }
+    }
   } else {
     if (scale != nullptr || record != nullptr) {
-      return make_error(Errc::Unsupported, strf("the %s weight %s carries a quantization record; only int8 ConvRot and FP8 weights are read",
+      return make_error(Errc::Unsupported, strf("the %s weight %s carries a quantization record; only int8 ConvRot, FP8, and NVFP4 weights are read",
                                                 dtype_name(winfo.dtype), quoted(weight_key).c_str()));
     }
     if (view != nullptr) {

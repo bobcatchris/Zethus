@@ -3,6 +3,7 @@
 // To regenerate, run `npm run codegen`.
 
 export const CORE_DECLARED_ATTENTION: Readonly<Record<string, readonly string[]>> = {
+  h3_eros: ["sdpa", "flash", "veda"],
   h3_fasth3_omni: ["vsa"],
   h3_fasth3_omni_w4a8: ["vsa"],
   h3_fl2va: ["sdpa", "flash", "veda"],

@@ -751,6 +751,23 @@ ManifestFamilyFields h3_fl2va_family_fields() {
   return f;
 }
 
+ManifestFamilyFields h3_eros_family_fields() {
+  ManifestFamilyFields f = h3_fl2va_family_fields();
+  f.quant = {{"transformer", "nvfp4"},        {"veda_predictor", "int8_convrot"}, {"text_encoder", "nvfp4_awq"},
+             {"video_vae", "int8_convrot"},   {"audio_vae", "fp32"},              {"latent_upscaler", "bf16"}};
+  f.backend_capabilities = {"gemm",           "gemm.nvfp4",      "op.row_norm", "op.bias_add",
+                            "op.softmax_rows", "op.heads_split", "op.heads_merge", "op.add",
+                            "op.conv",         "op.flash_attn",  "op.veda_sparse_attn"};
+  f.cache_modes = {"first_block", "none"};
+  return f;
+}
+
+std::vector<std::pair<std::string_view, std::string_view>> h3_eros_file_list() {
+  std::vector<std::pair<std::string_view, std::string_view>> out;
+  for (const auto& f : h3::eros_files()) out.emplace_back(f.id, f.path);
+  return out;
+}
+
 // FastH3 Omni's section 7.3 declarations. The clip grid, snap, rates and the two flow shifts are the engine's family
 // table (engine_bridge.py FAMILY_SPECS["h3_fasth3_omni"]: 24 fps, snap 16, frames 17 k + 5, shift 12, audio shift 3,
 // 8 steps, one guide phase, Euler) and the reference's own audio constant; the schedule is minimax_h3/pipeline.py's
@@ -931,17 +948,18 @@ std::vector<FamilyComponent> wan22_component_list() {
   return out;
 }
 
-constexpr std::array<std::string_view, 5> kKnownFamilies = {"ltx25_distilled", "h3_fl2va", "h3_fasth3_omni", "ltx25_uncensored",
-                                                            "wan22"};
+constexpr std::array<std::string_view, 6> kKnownFamilies = {"ltx25_distilled", "h3_fl2va", "h3_fasth3_omni", "ltx25_uncensored",
+                                                            "wan22", "h3_eros"};
 
 const FamilyKit* kit_for(std::string_view family) {
-  static const std::array<FamilyKit, 5> kits{{
+  static const std::array<FamilyKit, 6> kits{{
       {kKnownFamilies[0], &ltx25_distilled_family_fields, &ltx25_file_list, &ltx25_rule, &ltx25_component_list},
       {kKnownFamilies[1], &h3_fl2va_family_fields, &h3_file_list, &h3_rule, &h3_component_list},
       {kKnownFamilies[2], &h3_fasth3_omni_family_fields, &h3_fasth3_file_list, &h3_fasth3_rule, &h3_fasth3_component_list},
       {kKnownFamilies[3], &ltx25_uncensored_family_fields, &ltx25_uncensored_file_list, &ltx25_uncensored_rule,
        &ltx25_uncensored_component_list},
       {kKnownFamilies[4], &wan22_family_fields, &wan22_file_list, &wan22_rule, &wan22_component_list},
+      {kKnownFamilies[5], &h3_eros_family_fields, &h3_eros_file_list, &h3_rule, &h3_component_list},
   }};
   const std::string_view key = canonical_family(family);
   for (const FamilyKit& kit : kits) {

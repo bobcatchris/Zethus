@@ -652,12 +652,13 @@ ZT_TEST(h3_family, fasth3_omni_declares_the_checkpoints_own_contract) {
 
 ZT_TEST(h3_family, the_registry_names_what_the_manifest_tools_can_measure) {
   const std::span<const std::string_view> known = known_families();
-  ZT_REQUIRE_EQ(known.size(), 5u);
+  ZT_REQUIRE_EQ(known.size(), 6u);
   ZT_CHECK_EQ(std::string(known[0]), std::string("ltx25_distilled"));
   ZT_CHECK_EQ(std::string(known[1]), std::string("h3_fl2va"));
   ZT_CHECK_EQ(std::string(known[2]), std::string("h3_fasth3_omni"));
   ZT_CHECK_EQ(std::string(known[3]), std::string("ltx25_uncensored"));
   ZT_CHECK_EQ(std::string(known[4]), std::string("wan22"));
+  ZT_CHECK_EQ(std::string(known[5]), std::string("h3_eros"));
   for (const std::string_view key : known) ZT_CHECK(!family_components(key).empty());
 
   ZT_CHECK_EQ(family_components("wan22").size(), 3u);  // the two experts and the text encoder (Z-832)
