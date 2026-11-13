@@ -3853,6 +3853,59 @@ CORE_SIZE_SNAP = {
 }
 
 
+def _native_wan22_prestage(job: dict, cancel_flag=None) -> dict:
+    import html
+
+    import ftfy
+    import numpy as np
+    import regex
+    from tokenizers import Tokenizer
+
+    from .ipc import staging
+
+    started = time.perf_counter()
+    job_id = job.get("job_id") or "unnamed"
+    if not isinstance(job_id, str) or not staging._plain_name(job_id):
+        raise ValueError("native Wan staging requires a single-directory job ID")
+    if cancel_flag is not None and cancel_flag.is_set():
+        raise GenerationCancelled("cancelled before native Wan input staging")
+    width, height = (int(part) for part in job["resolution"].lower().split("x"))
+    image = _load_image_bytes(job.get("image_b64"), job.get("image_path"))
+    if image is None:
+        raise ValueError("native Wan image-to-video requires a start picture")
+    tokenizer_path = next((Path(root) / "umt5-xxl" / "tokenizer.json"
+                           for root in checkpoint_search_roots()
+                           if (Path(root) / "umt5-xxl" / "tokenizer.json").is_file()), None)
+    if tokenizer_path is None:
+        raise FileNotFoundError("native Wan tokenizer missing: umt5-xxl/tokenizer.json")
+    tokenizer = Tokenizer.from_file(str(tokenizer_path))
+    tokenizer.enable_truncation(max_length=512)
+    tokenizer.enable_padding(length=512, pad_id=0, pad_token="<pad>")
+    texts = [regex.sub(r"\s+", " ", html.unescape(html.unescape(ftfy.fix_text(text))).strip()).strip()
+             for text in (job.get("prompt") or "", job.get("negative_prompt") or "")]
+    encoded = tokenizer.encode_batch(texts, add_special_tokens=True)
+    pixels = np.asarray(image.resize((width, height)), dtype=np.float32) / np.float32(127.5) - np.float32(1.0)
+    if cancel_flag is not None and cancel_flag.is_set():
+        raise GenerationCancelled("cancelled during native Wan input staging")
+    directory = staging.stage_dir(config.WORKSPACE_ROOT, job_id)
+    positive = staging.write_safetensors(directory / "prompt_ids.safetensors",
+        {"input_ids": encoded[0].ids, "attention_mask": encoded[0].attention_mask}, dtype="I64")
+    negative = staging.write_safetensors(directory / "negative_ids.safetensors",
+        {"input_ids": encoded[1].ids, "attention_mask": encoded[1].attention_mask}, dtype="I64")
+    picture = staging.write_safetensors(directory / "image_start.safetensors",
+        {"pixel_values": pixels.transpose(2, 0, 1)[None]}, dtype="F32")
+    if cancel_flag is not None and cancel_flag.is_set():
+        raise GenerationCancelled("cancelled after native Wan input staging")
+    total_ms = round((time.perf_counter() - started) * 1000.0, 1)
+    return {"text_hidden_states_path": positive["path"],
+            "negative_text_hidden_states_path": negative["path"],
+            "image_start_path": picture["path"],
+            "staging": {"dir": str(directory), "files": [positive, negative, picture],
+                        "positive_tokens": sum(encoded[0].attention_mask),
+                        "negative_tokens": sum(encoded[1].attention_mask)},
+            "prestage_breakdown": {"total_ms": total_ms, "phases_ms": {"native_inputs": total_ms}}}
+
+
 def _resolution_pair(resolution) -> tuple[int, int]:
     """(width, height) of a ``WxH`` string, ``(0, 0)`` when it is not one. The door (Z-246)
     holds the API grammar; a direct dispatch caller is not required to pass through it."""
@@ -4163,7 +4216,18 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
         if geometry["snapped"]:
             job["resolution"] = geometry["served"]
         job["_geometry"] = geometry
+    if family == "wan22":
+        width, height = _resolution_pair(job.get("resolution"))
+        if width and height:
+            served_width, served_height = served_size(family, width, height)
+            served = f"{served_width}x{served_height}"
+            job["_geometry"] = {"requested": job["resolution"], "served": served,
+                                "multiple": 16, "snapped": (served_width, served_height) != (width, height)}
+            job["resolution"] = served
     staged = {}
+    if decision.mode == "native" and family == "wan22":
+        staged = _native_wan22_prestage(job, cancel_flag)
+        job = {**job, **staged}
     if decision.mode == "hybrid":
         # the text encoder stays here; everything downstream runs on the core. The staged
         # states and the VRAM flush happen BEFORE the handoff (Z-110).
@@ -4277,6 +4341,9 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
                                          "core_connect_ms": core_connect_ms}}
     elif result is not None:
         result["core_connect_ms"] = core_connect_ms
+        if family == "wan22":
+            result["staging"] = staged["staging"]
+            result["prestage_breakdown"] = staged["prestage_breakdown"]
     if result and not result.get("video_url") and result.get("output_file"):
         from pathlib import Path
         out = Path(result["output_file"])

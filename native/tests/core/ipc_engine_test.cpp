@@ -938,6 +938,8 @@ GenerateSpec wan22_spec() {
   PayloadRef text;
   text.path = "staged-token-ids.safetensors";
   spec.text_hidden_states = text;
+  text.path = "staged-negative-ids.safetensors";
+  spec.negative_text_hidden_states = text;
   return spec;
 }
 
@@ -979,6 +981,7 @@ ZT_TEST(ipc_engine, wan22_defaults_and_guidance_do_not_use_the_distilled_two_sta
   spec.height = 48;
   spec.cfg = 7.0;
   spec.frames = 9;
+  spec.negative_prompt = "blur";
   spec.attention_mode.clear();
   const auto guided = run_to_release(f, "wan22-guided", spec);
   set_environment("ZETHUS_WAN22_ROUTE", before);
@@ -1034,8 +1037,8 @@ ZT_TEST(ipc_engine, wan22_refuses_missing_inputs_invalid_geometry_and_unimplemen
       {[](GenerateSpec& s) { s.cfg = std::nan(""); }, "cfg"},
       {[](GenerateSpec& s) { s.cfg = 101.0; }, "cfg"},
       {[](GenerateSpec& s) { s.denoising_strength = 0.5; }, "denoising_strength"},
-      {[](GenerateSpec& s) { s.negative_text_hidden_states = s.text_hidden_states; }, "negative prompt"},
-      {[](GenerateSpec& s) { s.negative_prompt = "blur"; }, "negative prompt"},
+      {[](GenerateSpec& s) { s.negative_text_hidden_states.reset(); }, "negative_text_hidden_states"},
+      {[](GenerateSpec& s) { s.negative_text_hidden_states->path.clear(); }, "negative_text_hidden_states"},
       {[](GenerateSpec& s) { s.image_end = s.image_start; }, "conditioning inputs"},
       {[](GenerateSpec& s) { s.mask = s.image_start; }, "conditioning inputs"},
       {[](GenerateSpec& s) { s.base_image = s.image_start; }, "conditioning inputs"},
@@ -1058,6 +1061,63 @@ ZT_TEST(ipc_engine, wan22_refuses_missing_inputs_invalid_geometry_and_unimplemen
     ZT_REQUIRE(rejected.has_value());
     ZT_CHECK(contains(rejected->reason, cases[i].second));
   }
+  ZT_CHECK(!f.engine.busy());
+}
+
+ZT_TEST(ipc_engine, wan22_reads_both_staged_token_payloads_before_checkpoint_construction) {
+  const auto root = zt::scratch_dir() / "wan22_ipc_inputs";
+  auto config = wan22_config();
+  config.checkpoint_root = root;
+  auto& manifest = config.manifests.back();
+  for (const char* id : {"high", "low", "text_encoder"}) {
+    const auto name = std::string(id) + ".safetensors";
+    zt::adapter_fixture::write_safetensors(root / name, {});
+    manifest.components.push_back(models::ManifestComponent{id, name});
+  }
+  zt::adapter_fixture::write_safetensors(root / "Wan2.1_VAE.safetensors", {});
+  const auto image = zt::adapter_fixture::write_safetensors(root / "image.safetensors",
+      {{"pixel_values", "F32", {1, 3, 16, 16}, {}}});
+  const auto tokens = [&](const std::string& name, const std::string& dtype, std::int64_t mask) {
+    const std::uint64_t mask_bytes = dtype == "I64" ? 8 : 1;
+    std::string header = "{\"input_ids\":{\"dtype\":\"I64\",\"shape\":[1],\"data_offsets\":[0,8]},"
+        "\"attention_mask\":{\"dtype\":\"" + dtype + "\",\"shape\":[1],\"data_offsets\":[8," +
+        std::to_string(8 + mask_bytes) + "]}}";
+    const std::uint64_t length = header.size();
+    std::vector<std::uint8_t> blob(8 + length + 8 + mask_bytes, 0);
+    std::memcpy(blob.data(), &length, 8);
+    std::memcpy(blob.data() + 8, header.data(), header.size());
+    const std::int64_t id = 1;
+    std::memcpy(blob.data() + 8 + length, &id, 8);
+    std::memcpy(blob.data() + 16 + length, &mask, static_cast<std::size_t>(mask_bytes));
+    zt::write_file(root / name, std::span<const std::uint8_t>(blob));
+    return text_of(root / name);
+  };
+  const auto positive = tokens("positive.safetensors", "I64", 1);
+  const std::vector<std::pair<std::string, std::string>> cases{
+      {tokens("negative_u8.safetensors", "U8", 1), "native pipeline could not be built"},
+      {tokens("negative_i64.safetensors", "I64", 1), "native pipeline could not be built"},
+      {tokens("negative_bad_u8.safetensors", "U8", 2), "attention_mask must contain only 0 or 1"},
+      {tokens("negative_bad_i64.safetensors", "I64", 2), "attention_mask must contain only 0 or 1"},
+      {tokens("negative_bad_type.safetensors", "I8", 1), "attention_mask' U8 or I64"},
+      {text_of(root / "missing.safetensors"), "staged token IDs could not be opened"}};
+  const char* route = std::getenv("ZETHUS_WAN22_ROUTE");
+  const std::string before = route != nullptr ? route : "";
+  set_environment("ZETHUS_WAN22_ROUTE", "open");
+  Fixture f(std::move(config));
+  std::vector<std::string> errors;
+  for (std::size_t i = 0; i < cases.size(); ++i) {
+    auto spec = wan22_spec();
+    spec.image_start->path = text_of(image);
+    spec.text_hidden_states->path = positive;
+    spec.negative_text_hidden_states->path = cases[i].first;
+    const auto id = "wan22-input-file-" + std::to_string(i);
+    run_to_release(f, id, spec);
+    const auto failed = f.sink.find("job_failed", id);
+    const JobOutcome* body = failed ? outcome_body(*failed) : nullptr;
+    errors.push_back(body ? body->error : "no failure was published");
+  }
+  set_environment("ZETHUS_WAN22_ROUTE", before);
+  for (std::size_t i = 0; i < cases.size(); ++i) ZT_CHECK(contains(errors[i], cases[i].second));
   ZT_CHECK(!f.engine.busy());
 }
 

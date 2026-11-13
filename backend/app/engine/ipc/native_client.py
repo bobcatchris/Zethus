@@ -422,7 +422,9 @@ class ZethusCoreClient:
             spec["frames"] = int(job["frames"])
         # conditioning payloads: bytes inline when the request carries them, a store path
         # (or /outputs URL) reference when the core can read the file itself
-        if job.get("image_b64"):
+        if job.get("image_start_path"):
+            spec["image_start"] = {"path": job["image_start_path"]}
+        elif job.get("image_b64"):
             spec["image_start"] = {"inline_bytes": _b64_to_bytes(job["image_b64"])}
         elif job.get("image_path"):
             spec["image_start"] = {"path": job["image_path"]}
@@ -449,7 +451,8 @@ class ZethusCoreClient:
         if job.get("camera_motion"):
             # M1-060: when text hidden states are staged, the prompt has already folded the move tokens;
             # the core expects "static" (or empty) so validate_h3_job / validate_two_stage_job accepts the spec.
-            if job.get("text_hidden_states_path"):
+            from ..engine_bridge import resolve_family
+            if job.get("text_hidden_states_path") and resolve_family(job.get("model_id") or "") != "wan22":
                 spec["camera_motion"] = "static"
             else:
                 spec["camera_motion"] = str(job["camera_motion"])

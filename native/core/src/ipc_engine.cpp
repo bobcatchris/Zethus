@@ -636,8 +636,8 @@ std::string validate_wan22_job(const GenerateSpec& spec, const models::Manifest*
   if (!staged_by_path(spec.image_start)) {
     return "a wan22 job is image-to-video: image_start must name the staged input image";
   }
-  if (spec.negative_text_hidden_states || !spec.negative_prompt.empty()) {
-    return "the wan22 IPC route does not accept negative prompt tokens yet";
+  if (!staged_by_path(spec.negative_text_hidden_states)) {
+    return "a wan22 job requires negative_text_hidden_states with token IDs, including an encoded empty negative prompt";
   }
   if (spec.image_end || spec.mask || spec.base_image || !spec.guide_frames.empty() || !spec.loras.empty() ||
       spec.text_token_tags || spec.initial_video_noise || spec.initial_audio_noise || spec.first_frame_latent || spec.end_frame_latent) {
@@ -2042,12 +2042,6 @@ void JobEngine::run_wan22(const std::shared_ptr<Job>& job, const std::function<v
     return;
   }
 
-  Result<host::Context> context = plugin_->create_context(0);
-  if (!context) {
-    fail("the backend could not create a context: " + context.error().message);
-    return;
-  }
-
   // The input image: the gateway stages it as a safetensors file with a "pixel_values" tensor [1,3,H,W] F32 in [-1,1].
   auto image_file = SafetensorsFile::open(spec.image_start->path);
   if (!image_file) {
@@ -2072,46 +2066,48 @@ void JobEngine::run_wan22(const std::shared_ptr<Job>& job, const std::function<v
   pjob.image.values.resize(3 * ih * iw);
   std::memcpy(pjob.image.values.data(), image_bytes->data(), 3 * ih * iw * sizeof(float));
 
-  // Token IDs: the gateway stages them as a safetensors file with "input_ids" I64 [tokens] and "attention_mask" U8 [tokens].
-  if (!spec.text_hidden_states || spec.text_hidden_states->path.empty()) {
-    fail("the wan22 route requires staged token IDs (text_hidden_states with input_ids and attention_mask)");
-    return;
-  }
-  auto ids_file = SafetensorsFile::open(spec.text_hidden_states->path);
-  if (!ids_file) {
-    fail("the staged token IDs could not be opened: " + ids_file.error().message);
-    return;
-  }
-  const TensorInfo* ids_info = ids_file->index().find("input_ids");
-  const TensorInfo* mask_info = ids_file->index().find("attention_mask");
-  if (!ids_info || ids_info->dtype != DType::I64 || ids_info->rank != 1 || ids_info->dims[0] == 0 || ids_info->dims[0] > 512 ||
-      !mask_info || mask_info->rank != 1 || mask_info->dims[0] != ids_info->dims[0] ||
-      (mask_info->dtype != DType::U8 && mask_info->dtype != DType::I64)) {
-    fail("the staged token IDs must hold 'input_ids' I64 [1..512 tokens] and an aligned 'attention_mask' U8 or I64");
-    return;
-  }
-  auto ids_bytes = ids_file->tensor_bytes(*ids_info);
-  auto mask_bytes = ids_file->tensor_bytes(*mask_info);
-  if (!ids_bytes || !mask_bytes) {
-    fail("the staged token ID payloads could not be read");
-    return;
-  }
-  const std::size_t n_tokens = static_cast<std::size_t>(ids_info->dims[0]);
-  pjob.prompt_ids.resize(n_tokens);
-  std::memcpy(pjob.prompt_ids.data(), ids_bytes->data(), n_tokens * sizeof(std::int64_t));
-  pjob.prompt_mask.resize(n_tokens);
-  if (mask_info->dtype == DType::U8) {
-    std::memcpy(pjob.prompt_mask.data(), mask_bytes->data(), n_tokens);
-  } else {
+  const auto read_tokens = [](const PayloadRef& ref, std::vector<std::int64_t>& ids,
+                              std::vector<std::uint8_t>& mask) -> Status {
+    auto file = SafetensorsFile::open(ref.path);
+    if (!file) return make_error(Errc::InvalidArgument, "the staged token IDs could not be opened: " + file.error().message);
+    const TensorInfo* ids_info = file->index().find("input_ids");
+    const TensorInfo* mask_info = file->index().find("attention_mask");
+    if (!ids_info || ids_info->dtype != DType::I64 || ids_info->rank != 1 || ids_info->dims[0] == 0 || ids_info->dims[0] > 512 ||
+        !mask_info || mask_info->rank != 1 || mask_info->dims[0] != ids_info->dims[0] ||
+        (mask_info->dtype != DType::U8 && mask_info->dtype != DType::I64)) {
+      return make_error(Errc::InvalidArgument,
+          "the staged token IDs must hold 'input_ids' I64 [1..512 tokens] and an aligned 'attention_mask' U8 or I64");
+    }
+    auto ids_bytes = file->tensor_bytes(*ids_info);
+    auto mask_bytes = file->tensor_bytes(*mask_info);
+    if (!ids_bytes || !mask_bytes)
+      return make_error(Errc::InvalidArgument, "the staged token ID payloads could not be read");
+    const std::size_t n_tokens = static_cast<std::size_t>(ids_info->dims[0]);
+    ids.resize(n_tokens);
+    std::memcpy(ids.data(), ids_bytes->data(), n_tokens * sizeof(std::int64_t));
+    mask.resize(n_tokens);
     for (std::size_t i = 0; i < n_tokens; ++i) {
       std::int64_t value = 0;
-      std::memcpy(&value, mask_bytes->data() + i * sizeof(value), sizeof(value));
-      if (value != 0 && value != 1) {
-        fail("the staged attention_mask must contain only 0 or 1");
-        return;
-      }
-      pjob.prompt_mask[i] = static_cast<std::uint8_t>(value);
+      if (mask_info->dtype == DType::U8) value = static_cast<std::uint8_t>(mask_bytes->data()[i]);
+      else std::memcpy(&value, mask_bytes->data() + i * sizeof(value), sizeof(value));
+      if (value != 0 && value != 1)
+        return make_error(Errc::InvalidArgument, "the staged attention_mask must contain only 0 or 1");
+      mask[i] = static_cast<std::uint8_t>(value);
     }
+    return {};
+  };
+  if (Status s = read_tokens(*spec.text_hidden_states, pjob.prompt_ids, pjob.prompt_mask); !s) {
+    fail(s.error().message);
+    return;
+  }
+  if (Status s = read_tokens(*spec.negative_text_hidden_states, pjob.negative_ids, pjob.negative_mask); !s) {
+    fail(s.error().message);
+    return;
+  }
+  Result<host::Context> context = plugin_->create_context(0);
+  if (!context) {
+    fail("the backend could not create a context: " + context.error().message);
+    return;
   }
 
   auto runner = wan22::Wan22PipelineRunner::from_checkpoints(*context, files,

@@ -78,6 +78,157 @@ def gateway_probe_settled(gateway) -> None:
         time.sleep(0.02)
 
 
+def wan22_staging_probe() -> None:
+    import base64
+    import io
+    import subprocess
+    import threading
+
+    import numpy as np
+    from PIL import Image, ImageOps
+    from tokenizers import Tokenizer, models, pre_tokenizers, processors
+
+    from app.engine import engine_bridge
+    from app.engine.ipc import staging, ZethusCoreClient
+
+    fixture = ROOT / "Temp" / "wan22_dispatch_fixture" / "umt5-xxl"
+    fixture.mkdir(parents=True, exist_ok=True)
+    tokenizer = Tokenizer(models.WordLevel({"<pad>": 0, "</s>": 1, "<unk>": 2,
+        "a": 3, "red": 4, "kite": 5, "&": 6}, unk_token="<unk>"))
+    tokenizer.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
+    tokenizer.post_processor = processors.TemplateProcessing(single="$A </s>", special_tokens=[("</s>", 1)])
+    tokenizer.save(str(fixture / "tokenizer.json"))
+    old_roots = engine_bridge.checkpoint_search_roots
+    old_force = os.environ.get("ZETHUS_FORCE_ROUTE")
+    engine_bridge.checkpoint_search_roots = lambda: [str(fixture.parent)]
+    pixels = np.arange(9 * 5 * 4, dtype=np.uint8).reshape(5, 9, 4)
+    picture = Image.fromarray(pixels)
+    buf = io.BytesIO()
+    picture.save(buf, format="PNG")
+    job = {"job_id": "wan22_dispatch_probe", "model_id": "wan2.2_image2video_14B_high_quanto_mbf16_int8",
+           "prompt": "  a\nred   kite &amp;amp;  ", "negative_prompt": "", "resolution": "19x34",
+           "steps": 16, "frames": 5, "image_b64": base64.b64encode(buf.getvalue()).decode("ascii")}
+    try:
+        served = {**job, "resolution": "16x32"}
+        staged = engine_bridge._native_wan22_prestage(served)
+        positive = staging.read_safetensors(staged["text_hidden_states_path"])
+        negative = staging.read_safetensors(staged["negative_text_hidden_states_path"])
+        actual = staging.read_safetensors(staged["image_start_path"])["pixel_values"]
+        expected = np.asarray(picture.convert("RGB").resize((16, 32)), dtype=np.float32) / np.float32(127.5) - np.float32(1.0)
+        child = subprocess.run([sys.executable, "-c",
+            "import json,sys; sys.path.insert(0,sys.argv[1]); from app.engine import engine_bridge; "
+            "assert 'torch' not in sys.modules; engine_bridge.checkpoint_search_roots=lambda:[sys.argv[2]]; "
+            "engine_bridge._native_wan22_prestage(json.loads(sys.stdin.read())); assert 'torch' not in sys.modules",
+            str(BACKEND), str(fixture.parent)], input=json.dumps(served), text=True, capture_output=True, timeout=30)
+        check("Wan staging is torch-free in a fresh interpreter", child.returncode == 0, child.stderr[-300:])
+        check("Wan cleaned prompt IDs and fixed padding are exact",
+              positive["input_ids"].tolist() == [3, 4, 5, 6, 1] + [0] * 507
+              and positive["attention_mask"].tolist() == [1] * 5 + [0] * 507)
+        check("Wan empty negative is encoded EOS, not zero hidden states",
+              negative["input_ids"].tolist() == [1] + [0] * 511
+              and negative["attention_mask"].tolist() == [1] + [0] * 511)
+        check("Wan RGB resize/normalization stages exact F32 NCHW",
+              actual.shape == (1, 3, 32, 16) and actual.dtype == np.dtype("<f4")
+              and np.array_equal(actual, expected.transpose(2, 0, 1)[None]))
+        client = object.__new__(ZethusCoreClient)
+        spec = client._generate_spec({**served, **staged, "camera_motion": "pan"})
+        check("Wan wire uses staged image ahead of original inline bytes and preserves unsupported camera",
+              spec["image_start"] == {"path": staged["image_start_path"]}
+              and spec["negative_text_hidden_states"] == {"path": staged["negative_text_hidden_states_path"]}
+              and spec["camera_motion"] == "pan")
+        staging.remove_stage_dir(ROOT, job["job_id"])
+        long_stage = engine_bridge._native_wan22_prestage({**served, "prompt": " ".join(["red"] * 700),
+                                                         "negative_prompt": "kite"})
+        long_ids = staging.read_safetensors(long_stage["text_hidden_states_path"])
+        nonempty_negative = staging.read_safetensors(long_stage["negative_text_hidden_states_path"])
+        check("Wan truncation keeps EOS and nonempty negative IDs are staged",
+              long_ids["input_ids"].tolist() == [4] * 511 + [1]
+              and long_ids["attention_mask"].tolist() == [1] * 512
+              and nonempty_negative["input_ids"].tolist() == [5, 1] + [0] * 510)
+        staging.remove_stage_dir(ROOT, job["job_id"])
+
+        jpeg = io.BytesIO()
+        exif = picture.getexif()
+        exif[274] = 6
+        picture.convert("RGB").save(jpeg, format="JPEG", exif=exif)
+        oriented = {**served, "image_b64": base64.b64encode(jpeg.getvalue()).decode("ascii")}
+        orientation_stage = engine_bridge._native_wan22_prestage(oriented)
+        with Image.open(io.BytesIO(jpeg.getvalue())) as decoded:
+            upright = ImageOps.exif_transpose(decoded).convert("RGB").resize((16, 32))
+            expected_orientation = np.asarray(upright, dtype=np.float32) / np.float32(127.5) - np.float32(1.0)
+        check("Wan staging keeps EXIF-tagged pictures upright",
+              np.array_equal(staging.read_safetensors(orientation_stage["image_start_path"])["pixel_values"],
+                             expected_orientation.transpose(2, 0, 1)[None]))
+        staging.remove_stage_dir(ROOT, job["job_id"])
+        for bad in ({**served, "job_id": "../escape"}, {**served, "image_b64": "", "image_path": None}):
+            try:
+                engine_bridge._native_wan22_prestage(bad)
+                check("Wan invalid staging input refuses before handoff", False)
+            except ValueError:
+                check("Wan invalid staging input refuses before handoff", True)
+        cancel = threading.Event()
+        cancel.set()
+        try:
+            engine_bridge._native_wan22_prestage(served, cancel)
+            check("Wan cancelled input staging refuses before writes", False)
+        except engine_bridge.GenerationCancelled:
+            check("Wan cancelled input staging refuses before writes", not staging.stage_dir(ROOT, job["job_id"]).exists())
+
+        os.environ["ZETHUS_FORCE_ROUTE"] = "native"
+        mock = mock_core.MockZethusCore(P.control_endpoint(), P.event_endpoint(),
+            capabilities={"model.wan22": "build_verified"}, steps=1, step_seconds=0.03)
+        received = {}
+        original = mock._on_generate
+        def capture(wire, env):
+            received.update(wire)
+            received["negative_ids"] = staging.read_safetensors(wire["negative_text_hidden_states"]["path"])["input_ids"].tolist()
+            original(wire, env)
+        mock._on_generate = capture
+        mock.start()
+        try:
+            result = engine_bridge.dispatch_generate(dict(job), emit=lambda event: None, hardware=HARDWARE)
+            check("Wan native dispatch stages snapped inputs before real mock IPC handoff",
+                  received.get("width") == 16 and received.get("height") == 32
+                  and received.get("negative_ids") == [1] + [0] * 511
+                  and received.get("image_start", {}).get("path", "").endswith("image_start.safetensors"),
+                  json.dumps({k: received.get(k) for k in ("width", "height", "image_start", "negative_ids")})[:250])
+            check("Wan native receipt names staging and cleans it after release",
+                  result["staging"]["negative_tokens"] == 1 and result["staging_cleaned"] is True
+                  and result["prestage_breakdown"]["total_ms"] >= 0
+                  and not staging.stage_dir(ROOT, job["job_id"]).exists())
+        finally:
+            mock.stop()
+        try:
+            engine_bridge.dispatch_generate(dict(job), emit=lambda event: None, hardware=HARDWARE)
+            check("Wan failed connection cleans staged inputs", False)
+        except P.NativeCoreUnavailable:
+            check("Wan failed connection cleans staged inputs", not staging.stage_dir(ROOT, job["job_id"]).exists())
+        cancel.clear()
+        original_write = staging.write_safetensors
+        def cancel_after_write(*args, **kwargs):
+            written = original_write(*args, **kwargs)
+            cancel.set()
+            return written
+        staging.write_safetensors = cancel_after_write
+        try:
+            engine_bridge.dispatch_generate(dict(job), emit=lambda event: None, hardware=HARDWARE, cancel_flag=cancel)
+            check("Wan cancellation after staging writes cleans all files", False)
+        except engine_bridge.GenerationCancelled:
+            check("Wan cancellation after staging writes cleans all files", not staging.stage_dir(ROOT, job["job_id"]).exists())
+        finally:
+            staging.write_safetensors = original_write
+        os.environ["ZETHUS_FORCE_ROUTE"] = "legacy"
+        result = engine_bridge.dispatch_generate(dict(job), emit=lambda event: None, hardware=HARDWARE)
+        check("Wan legacy dispatch neither tokenizes nor stages", result is None and not staging.stage_dir(ROOT, job["job_id"]).exists())
+    finally:
+        staging.remove_stage_dir(ROOT, job["job_id"])
+        engine_bridge.checkpoint_search_roots = old_roots
+        if old_force is None:
+            os.environ.pop("ZETHUS_FORCE_ROUTE", None)
+        else:
+            os.environ["ZETHUS_FORCE_ROUTE"] = old_force
+
+
 def main() -> int:
     started = time.time()
     print("== Z-102 native dispatch probe (no FORCE_ROUTE) ==")
@@ -260,6 +411,7 @@ def main() -> int:
         in_force = os.path.basename(os.environ["ZETHUS_NATIVE_ROUTES"])
         check("health names the manifest in force, not the canonical file (session override)",
               summary.get("manifest") == in_force, f"{summary.get('manifest')} vs {in_force}")
+        wan22_staging_probe()
     finally:
         engine_bridge.generate = original_generate
         os.environ.pop("ZETHUS_NATIVE_ROUTES", None)

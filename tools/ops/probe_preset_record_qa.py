@@ -107,15 +107,50 @@ class _FakeClientFactory:
         return _FakeClient()
 
 
+_NATIVE_FIXTURE: tuple[str, str] | None = None
+
+
+def _native_wan_inputs() -> tuple[str, str]:
+    """(a fixture root holding umt5-xxl/tokenizer.json, a tiny PNG's base64).
+
+    Since Z-832 the native Wan leg pre-stages its inputs inside _dispatch_generate: an
+    image-to-video job without a start picture is refused at the gateway, and the tokenizer is
+    looked up under checkpoint_search_roots. The preset record is what this probe pins, so the
+    native edge gets a hermetic tokenizer and a real (tiny) image rather than a weakened gate."""
+    global _NATIVE_FIXTURE
+    if _NATIVE_FIXTURE is None:
+        import base64
+        import io
+
+        import numpy as np
+        from PIL import Image
+        from tokenizers import Tokenizer, models, pre_tokenizers, processors
+
+        fixture = SCRATCH / "native_inputs" / "umt5-xxl"
+        fixture.mkdir(parents=True, exist_ok=True)
+        tokenizer = Tokenizer(models.WordLevel({"<pad>": 0, "</s>": 1, "<unk>": 2}, unk_token="<unk>"))
+        tokenizer.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
+        tokenizer.post_processor = processors.TemplateProcessing(single="$A </s>", special_tokens=[("</s>", 1)])
+        tokenizer.save(str(fixture / "tokenizer.json"))
+        buf = io.BytesIO()
+        Image.fromarray(np.zeros((4, 4, 3), dtype=np.uint8)).save(buf, format="PNG")
+        _NATIVE_FIXTURE = (str(fixture.parent), base64.b64encode(buf.getvalue()).decode("ascii"))
+    return _NATIVE_FIXTURE
+
+
 def dispatch_native(job: dict):
     """One native _dispatch_generate against a fake core client; returns (result, raised)."""
     from app.engine import engine_bridge, ipc as engine_ipc
 
     real_resolve, real_route, real_client = engine_bridge.resolve_loras, engine_bridge.route_for, engine_ipc.ZethusCoreClient
+    fixture_root, image_b64 = _native_wan_inputs()
+    real_roots = engine_bridge.checkpoint_search_roots
+    job.setdefault("image_b64", image_b64)
     try:
         engine_bridge.resolve_loras = _fake_resolver
         engine_bridge.route_for = lambda *a, **kw: _Decision("native")
         engine_ipc.ZethusCoreClient = _FakeClientFactory
+        engine_bridge.checkpoint_search_roots = lambda: [fixture_root]
         try:
             return engine_bridge._dispatch_generate(job, emit=lambda e: None,
                                                     core_capabilities={"model.wan22": "e2e_verified"}), None
@@ -124,7 +159,15 @@ def dispatch_native(job: dict):
     finally:
         engine_bridge.resolve_loras, engine_bridge.route_for = real_resolve, real_route
         engine_ipc.ZethusCoreClient = real_client
+        engine_bridge.checkpoint_search_roots = real_roots
         engine_bridge.set_pending_loras([])
+        # the outer dispatch_generate releases a job's staging; this probe drives the inner
+        # seam, so it releases what the native leg staged itself
+        from app import config as _config
+        from app.engine.ipc import staging as _staging
+        job_id = job.get("job_id")
+        if isinstance(job_id, str) and _staging._plain_name(job_id):
+            _staging.remove_stage_dir(_config.WORKSPACE_ROOT, job_id)
 
 
 def wan_job(**kw) -> dict:
