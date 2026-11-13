@@ -393,6 +393,17 @@ if(ZETHUS_ENABLE_HIP)
       TIMEOUT 600)
   target_compile_definitions(wan22_hip_pipeline_test PRIVATE ZETHUS_WAN22_HIP_PIPELINE=1)
 
+  # Z-832: the full 14B qualification leg - the real checkpoints, the legacy baseline geometry,
+  # the Profile 4 ceiling, the muxed video and the cancel law. Skips without the files or lease.
+  zethus_add_test(wan22_hip_real_pipeline_test
+      SOURCES core/wan22_pipeline_real_test.cpp
+      LIBS zethus_wan22_block
+      DEPENDS zethus_backend_hip
+      GPU
+      LABELS real-files
+      TIMEOUT 1800)
+  target_compile_definitions(wan22_hip_real_pipeline_test PRIVATE ZETHUS_WAN22_HIP_REAL=1)
+
   # Z-279 (plan A.3 H-3): what a bank block's decode costs on this card with nothing else running - the traffic-only
   # component of H-1's `d`, so a larger measured figure names contention rather than the kernel. A benchmark: skipped
   # unless ZETHUS_DECODE_BENCH=1, like the flash and VSA benches.
