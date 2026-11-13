@@ -765,7 +765,7 @@ ZT_TEST(h3_pipeline, a_job_the_runner_cannot_run_is_refused_before_anything_is_r
   refuses("collapsing shifts", [](PipelineJob& j) { j.steps = 8; j.shift = 1e30; }, Errc::InvalidArgument, "collapses a different number");
   refuses("a missing staged file", [](PipelineJob& j) { j.staged.audio_noise = j.staged.audio_noise.parent_path() / "gone.safetensors"; }, std::nullopt,
           "audio noise");
-  refuses("an unnamed staged file", [](PipelineJob& j) { j.staged.video_noise.clear(); }, Errc::InvalidArgument, "video noise file is not named");
+  refuses("an unnamed staged file", [](PipelineJob& j) { j.staged.text_hidden_states.clear(); }, Errc::InvalidArgument, "text hidden states file is not named");
   // the runner is as usable after its refusals as before them
   Result<PipelineResult> fine = runner.run(pipeline_job(files, 2, dir / "out_fine"), {});
   ZT_CHECK_OK(fine);
