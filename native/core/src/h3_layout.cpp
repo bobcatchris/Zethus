@@ -143,8 +143,22 @@ Result<PackedLayout> build_packed_layout(const LayoutSpec& spec) {
     condition_frames += k.latent_frames;
   }
 
+  std::uint64_t ref_video_rows = 0;
+  for (std::size_t i = 0; i < spec.image_refs.size(); ++i) {
+    const ImageRef& ref = spec.image_refs[i];
+    if (ref.latent_height == 0 || ref.latent_width == 0) {
+      return make_error(Errc::InvalidArgument, strf("H3 layout: reference image %zu has empty latent grid", i));
+    }
+    if (ref.latent_height % kPatchHeight != 0 || ref.latent_width % kPatchWidth != 0) {
+      return make_error(Errc::InvalidArgument, strf("H3 layout: reference image %zu grid %ux%u is not a multiple of %ux%u patch",
+                                                    i, ref.latent_height, ref.latent_width, kPatchHeight, kPatchWidth));
+    }
+    ref_video_rows += static_cast<std::uint64_t>(ref.latent_height / kPatchHeight) * (ref.latent_width / kPatchWidth);
+  }
+
   const std::uint64_t text_rows = spec.text_tags.size();
-  const std::uint64_t condition_rows = condition_frames * rows_per_frame;
+  const std::uint64_t keyframe_rows = condition_frames * rows_per_frame;
+  const std::uint64_t condition_rows = keyframe_rows + ref_video_rows;
   const std::uint64_t audio_rows = static_cast<std::uint64_t>(spec.audio_latents) * kAudioChannels;
   const std::uint64_t video_rows = static_cast<std::uint64_t>(spec.latent_frames) * rows_per_frame;
   const std::uint64_t tokens = text_rows + condition_rows + audio_rows + video_rows;
@@ -178,7 +192,8 @@ Result<PackedLayout> build_packed_layout(const LayoutSpec& spec) {
   const std::vector<double> full_width = axis_from_sqrt_area(spec.latent_width, kPatchWidth, sqrt_area);
   const std::size_t grid_h = full_height.size(), grid_w = full_width.size();
 
-  const double target_origin = static_cast<double>(out.text_rows);  // float(text_len) + 0, there being no history anchor
+  // Python build_ref2va_packed_sequence: time_cursor starts at text_len and advances 1.0 per reference image
+  const double target_origin = static_cast<double>(out.text_rows) + static_cast<double>(spec.image_refs.size());
   const std::vector<double> target_times = video_t_grid(spec.latent_frames, target_origin, spec.video_time_scale);
 
   const auto write_frame_rows = [&](std::uint32_t first_row, double time) {
@@ -213,6 +228,27 @@ Result<PackedLayout> build_packed_layout(const LayoutSpec& spec) {
     }
   }
 
+  // Multi-reference images (FastH3 Omni): time increments by 1.0 starting at text_len
+  double ref_time = static_cast<double>(out.text_rows);
+  for (const ImageRef& ref : spec.image_refs) {
+    const double sqrt_area_ref = std::sqrt(static_cast<double>(ref.latent_height) * static_cast<double>(ref.latent_width));
+    const std::vector<double> ref_h = axis_from_sqrt_area(ref.latent_height, kPatchHeight, sqrt_area_ref);
+    const std::vector<double> ref_w = axis_from_sqrt_area(ref.latent_width, kPatchWidth, sqrt_area_ref);
+    const std::size_t rh = ref_h.size(), rw = ref_w.size();
+    std::uint32_t row = cursor;
+    for (std::size_t h = 0; h < rh; ++h) {
+      for (std::size_t w = 0; w < rw; ++w, ++row) {
+        double* p = pos + static_cast<std::size_t>(row) * kRopeAxes;
+        p[0] = ref_time;
+        p[1] = ref_h[h];
+        p[2] = ref_w[w];
+        out.token_tags[row] = static_cast<std::uint8_t>(kModalityVideo);
+      }
+    }
+    cursor += static_cast<std::uint32_t>(rh * rw);
+    ref_time += 1.0;
+  }
+
   // _fill_audio_positions: the target's audio latents, each channel's run in time order; the width axis is the canvas's first column for
   // the first channel and its last for the second
   const double audio_origin = target_origin + spec.audio_time_offset;
@@ -241,6 +277,12 @@ VedaLayout build_veda_layout(const LayoutSpec& spec, const PackedLayout& layout)
   std::uint32_t cursor = layout.condition_video_start;
   for (const Keyframe& k : spec.keyframes) {
     out.references.push_back({cursor, k.latent_frames, height, width});
+    cursor += out.references.back().rows();
+  }
+  for (const ImageRef& ref : spec.image_refs) {
+    const std::uint32_t ref_h = ref.latent_height / kPatchHeight;
+    const std::uint32_t ref_w = ref.latent_width / kPatchWidth;
+    out.references.push_back({cursor, 1, ref_h, ref_w});
     cursor += out.references.back().rows();
   }
   out.target = {layout.video_start, spec.latent_frames, height, width};

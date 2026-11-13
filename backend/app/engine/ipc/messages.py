@@ -105,6 +105,7 @@ REGISTRY: dict[str, dict[int, tuple[str, str]]] = {
         29: ("attention_sparsity", "d"),
         30: ("first_frame_latent", "m:PayloadRef"),
         31: ("end_frame_latent", "m:PayloadRef"),
+        32: ("image_refs", "*m:PayloadRef"),
     },
     "LoraSpec": {
         1: ("name", "s"),

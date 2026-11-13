@@ -214,6 +214,7 @@ std::vector<std::uint8_t> encode_generate_spec(const GenerateSpec& s) {
   w.put_string(28, s.attention_mode).put_float(29, s.attention_sparsity);
   if (s.first_frame_latent.has_value()) w.put_message(30, encode_payload_ref(*s.first_frame_latent));
   if (s.end_frame_latent.has_value()) w.put_message(31, encode_payload_ref(*s.end_frame_latent));
+  for (const PayloadRef& ref : s.image_refs) w.put_message(32, encode_payload_ref(ref));
   return std::move(w).take();
 }
 
@@ -264,6 +265,13 @@ Result<GenerateSpec> decode_generate_spec(std::span<const std::uint8_t> bytes) {
       case 29: return take(wire::as_float(f), &out.attention_sparsity);
       case 30: return take_message(f, decode_payload_ref, &out.first_frame_latent);
       case 31: return take_message(f, decode_payload_ref, &out.end_frame_latent);
+      case 32: {
+        if (out.image_refs.size() >= 9) return corrupt("more than 9 image references");
+        PayloadRef ref;
+        Status taken = take_message(f, decode_payload_ref, &ref);
+        if (taken) out.image_refs.push_back(std::move(ref));
+        return taken;
+      }
       default: return {};
     }
   });

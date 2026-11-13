@@ -481,6 +481,14 @@ class ZethusCoreClient:
             spec["first_frame_latent"] = {"path": job["first_frame_latent_path"]}
         if job.get("end_frame_latent_path"):
             spec["end_frame_latent"] = {"path": job["end_frame_latent_path"]}
+        # Z-831: FastH3 Omni multi-reference image conditioning (up to 9 reference images)
+        ref_paths = job.get("image_ref_latent_paths") or [
+            job[f"reference_image_{i}_latent_path"]
+            for i in range(10)
+            if job.get(f"reference_image_{i}_latent_path")
+        ]
+        if ref_paths:
+            spec["image_refs"] = [{"path": p} for p in ref_paths]
         if job.get("attention_mode"):
             spec["attention_mode"] = str(job["attention_mode"])
         if job.get("attention_sparsity") is not None:

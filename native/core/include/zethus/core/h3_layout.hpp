@@ -54,6 +54,12 @@ struct Keyframe {
   std::optional<double> timestep;
 };
 
+// Z-831: FastH3 Omni multi-reference image conditioning (up to 9 reference images).
+struct ImageRef {
+  std::uint32_t latent_height{0};
+  std::uint32_t latent_width{0};
+};
+
 struct LayoutSpec {
   std::vector<std::uint8_t> text_tags;  // one per text token: kModalityVideo, kModalityText or kModalityAudio
   // The target video's latent grid, before the patches: frames, height, width. Height and width are multiples of the patch's.
@@ -62,6 +68,7 @@ struct LayoutSpec {
   std::uint32_t latent_width{0};
   std::uint32_t audio_latents{0};
   std::vector<Keyframe> keyframes;
+  std::vector<ImageRef> image_refs;
   // 24 / fps: how far a latent frame's time axis advances per frame relative to 24 fps.
   double video_time_scale{1.0};
   double audio_time_offset{0.0};

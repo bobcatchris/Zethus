@@ -289,23 +289,71 @@ def _frames_view(video):
     return video.squeeze(0) if getattr(video, "dim", lambda: 0)() == 5 else video
 
 
+def _resolve_canvas(width, height, short_edge, max_pixels=None):
+    ratio = width / height
+    if ratio >= 1.0:
+        target_w, target_h = short_edge * ratio, float(short_edge)
+    else:
+        target_w, target_h = float(short_edge), short_edge / ratio
+    if max_pixels is not None and target_w * target_h > max_pixels:
+        scale = math.sqrt(max_pixels / (target_w * target_h))
+        target_w, target_h = target_w * scale, target_h * scale
+    return max(32, round(target_h / 32) * 32), max(32, round(target_w / 32) * 32)
+
+
+def _to_pil(frame):
+    from PIL import Image
+    import numpy as np
+    import torch
+    if isinstance(frame, Image.Image):
+        return frame.convert("RGB")
+    if torch.is_tensor(frame):
+        if frame.ndim == 4:
+            frame = frame[:, 0]
+        array = frame.permute(1, 2, 0).add(1.0).mul_(127.5).round_().clamp_(0, 255).byte().cpu().numpy()
+        return Image.fromarray(array)
+    return Image.fromarray(np.asarray(frame).astype(np.uint8)).convert("RGB")
+
+
+def _pil_to_video(image):
+    import numpy as np
+    import torch
+    return torch.from_numpy(np.asarray(image).copy()).permute(2, 0, 1).float().div_(127.5).sub_(1.0).unsqueeze(1)
+
+
+def _prepare_image_reference(image, target_width: int, target_height: int, image_refs_relative_size: float = 100.0):
+    """Z-831: Prepare reference image by resizing to match pixel budget under image_refs_relative_size."""
+    if image is None:
+        return None
+    from PIL import Image
+    image = _to_pil(image)
+    ratio = image.width / image.height
+    pixel_budget = target_width * target_height * image_refs_relative_size / 100.0
+    target_h, target_w = _resolve_canvas(*image.size, math.sqrt(pixel_budget / max(ratio, 1.0 / ratio)))
+    if image.size != (target_w, target_h):
+        image = image.resize((target_w, target_h), Image.Resampling.LANCZOS)
+    return _pil_to_video(image)
+
+
 def encode_conditioning_latents(job: dict, *, height: int, width: int, note=None) -> list[dict]:
-    """The rack's ``image_start`` / ``image_end`` as the reference conditions them.
+    """The rack's ``image_start`` / ``image_end`` and ``image_refs`` as the reference conditions them.
 
     Mirrors ``_add_image_condition`` (pipeline.py L602-615): the picture is resized
     to the target grid, encoded with the video VAE's ``encode_condition`` (the
     normalized latent, ``[1, 24, 1, latent_h, latent_w]`` fp32), and shown to the
     prompt encoder as a presentation item. The noise-aug draw itself happens in
     :func:`draw_initial_noise` - the shapes returned here lead the tape, in the
-    reference's order (first frame, then end frame).
+    reference's order (first frame, then end frame, followed by reference images).
 
     Only callable inside the worker (torch + the VAE); returns [] for a T2V job."""
     import torch
 
     from . import engine_bridge
 
+    image_refs = job.get("image_refs") or []
     if job.get("image_b64") is None and job.get("image_path") is None \
-            and job.get("image_end_b64") is None and job.get("image_end_path") is None:
+            and job.get("image_end_b64") is None and job.get("image_end_path") is None \
+            and not image_refs:
         return []
     note = note or (lambda _message: None)
     engine_bridge.prepare_environment()
@@ -330,6 +378,26 @@ def encode_conditioning_latents(job: dict, *, height: int, width: int, note=None
                                "shape": tuple(latent.shape),
                                "timestep": VISUAL_COND_TIMESTEP,
                                "presentation": _qwen_frames(_frames_view(video).clone()).numpy()})
+        # Z-831: FastH3 Omni multi-reference images (up to 9 reference images)
+        if image_refs:
+            rel_size = float(job.get("image_refs_relative_size") or 100.0)
+            for idx, ref_item in enumerate(image_refs[:9]):
+                image = engine_bridge._load_image_bytes(ref_item, None) if isinstance(ref_item, (str, bytes)) else ref_item
+                if image is None:
+                    continue
+                video = _prepare_image_reference(image, width, height, rel_size)
+                if video is None:
+                    continue
+                video = video.unsqueeze(0)  # (1, 3, 1, H, W)
+                with torch.no_grad():
+                    latent = vaes["video_vae"].encode_condition(video, vaes["encode_device"]).cpu()
+                conditions.append({
+                    "anchor": f"ref_{idx}",
+                    "latent": latent.detach().to(torch.float32).numpy(),
+                    "shape": tuple(latent.shape),
+                    "timestep": VISUAL_COND_TIMESTEP,
+                    "presentation": _qwen_frames(_frames_view(video).clone()).numpy(),
+                })
     finally:
         vaes["release"]()
     return conditions
@@ -398,9 +466,14 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
                 job, height=height, width=width, note=note)
     expected_cond = (1, 24, 1, *latent_grid(height, width))
     for entry in staged_conditions:
-        if tuple(entry["latent"].shape) != expected_cond:
-            raise RuntimeError(f"{H3_FAMILY}: a conditioning latent has shape "
-                               f"{entry['latent'].shape}, expected {expected_cond}")
+        if entry.get("anchor") in ("first", "end"):
+            if tuple(entry["latent"].shape) != expected_cond:
+                raise RuntimeError(f"{H3_FAMILY}: a conditioning latent has shape "
+                                   f"{entry['latent'].shape}, expected {expected_cond}")
+        else:
+            if tuple(entry["latent"].shape[:3]) != (1, 24, 1):
+                raise RuntimeError(f"{H3_FAMILY}: a reference image latent has shape "
+                                   f"{entry['latent'].shape}, expected (1, 24, 1, ...)")
 
     # the prompt-hash staged-text cache (Z-185 commit 2): the context and the token tags
     # depend on the prompt and the conditioning presentation shown to the encoder - never
@@ -511,19 +584,31 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
         # so the core builds the condition rows with no RNG of its own; the timestep and
         # anchor ride in the manifest (both default to the VISUAL_COND_TIMESTEP weight)
         drawn = noises.get("condition_noises") or []
+        ref_paths = []
         for index, entry in enumerate(staged_conditions):
             tensors = {"latent": np.ascontiguousarray(entry["latent"], dtype="<f4")}
             if index < len(drawn):
                 tensors["cond_noise"] = np.ascontiguousarray(drawn[index], dtype="<f4")
-            field = ("first_frame_latent_path" if entry["anchor"] == "first"
-                     else "end_frame_latent_path")
+            if entry["anchor"] == "first":
+                field = "first_frame_latent_path"
+                name = "first_frame_latent"
+            elif entry["anchor"] == "end":
+                field = "end_frame_latent_path"
+                name = "end_frame_latent"
+            else:
+                field = f"reference_image_{index}_latent_path"
+                name = f"reference_image_{index}_latent"
             write = staging.write_safetensors(
-                directory / f"{entry['anchor']}_frame_latent.safetensors", tensors)
+                directory / f"{name}.safetensors", tensors)
             staged[field] = write["path"]
-            staged["staging"][f"{entry['anchor']}_frame_latent"] = {
+            if entry["anchor"].startswith("ref_"):
+                ref_paths.append(write["path"])
+            staged["staging"][name] = {
                 "anchor": entry["anchor"], "timestep": entry.get("timestep", VISUAL_COND_TIMESTEP),
                 "shape": list(entry["latent"].shape), "sha256": write["sha256"],
                 "bytes": write["bytes"]}
+        if ref_paths:
+            staged["image_ref_latent_paths"] = ref_paths
     (directory / "manifest.json").write_text(json.dumps(
         {"job_id": job_id, **staged["staging"]}, indent=2), encoding="utf-8")
     clock.measured("stage_write", (time.perf_counter() - stage_started) * 1000.0)

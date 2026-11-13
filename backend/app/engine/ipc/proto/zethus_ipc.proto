@@ -151,6 +151,7 @@ message GenerateSpec {
   float      attention_sparsity   = 29;  // 0 = the trained schedule; a fraction overrides it (diagnostic)
   PayloadRef first_frame_latent   = 30;  // image_start conditioning, encoded to latent space by the pre-stage
   PayloadRef end_frame_latent     = 31;  // image_end conditioning, likewise
+  repeated PayloadRef image_refs  = 32;  // multi-reference image conditioning (up to 9 reference images)
 }
 
 message LoraSpec {

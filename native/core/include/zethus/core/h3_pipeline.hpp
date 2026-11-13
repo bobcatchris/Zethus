@@ -184,6 +184,7 @@ struct StagedFiles {
   std::filesystem::path audio_noise;          // "audio_noise": F32 [1, 32, 2, audio latents]
   std::filesystem::path first_frame_latent;   // empty = no first keyframe; "latent" and "cond_noise": F32 [1, 24, 1, height, width]
   std::filesystem::path end_frame_latent;     // empty = no last keyframe; likewise
+  std::vector<std::filesystem::path> image_refs;  // Z-831: FastH3 Omni up to 9 reference images: "latent" and optionally "cond_noise"
 };
 
 // The staged job, read, checked and canonicalised: tensors in float32 in the layouts the transformer takes.
@@ -204,6 +205,13 @@ struct StagedJob {
     std::vector<float> rows;                  // [rows per frame, 96]
   };
   std::vector<Keyframe> keyframes;
+  // Z-831: FastH3 Omni reference images in presentation order
+  struct ImageRef {
+    std::uint32_t height{0};
+    std::uint32_t width{0};
+    std::vector<float> rows;                  // [(height/2)*(width/2), 96]
+  };
+  std::vector<ImageRef> image_refs;
 };
 
 // Reads and checks the staged files against the model's `text_dim`. What it refuses, each by name: a missing file or tensor, a dtype

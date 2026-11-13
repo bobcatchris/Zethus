@@ -555,6 +555,14 @@ std::string validate_h3_job(const GenerateSpec& spec, const models::Manifest* ma
   if (spec.image_end && !staged_by_path(spec.end_frame_latent)) {
     return "image_end is conditioned through its staged latent (end_frame_latent), which this job does not carry";
   }
+  if (spec.image_refs.size() > 9) {
+    return "FastH3 Omni accepts at most 9 reference images";
+  }
+  for (std::size_t i = 0; i < spec.image_refs.size(); ++i) {
+    if (!staged_by_path(spec.image_refs[i])) {
+      return strf("reference image %zu must name the staged file", i);
+    }
+  }
   if (spec.negative_text_hidden_states) {
     return "negative conditioning is not defined by this route (its guide is fixed at 1.0: one model call per step)";
   }
@@ -1715,6 +1723,9 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
   pjob.staged.audio_noise = spec.initial_audio_noise->path;
   if (staged_by_path(spec.first_frame_latent)) pjob.staged.first_frame_latent = spec.first_frame_latent->path;
   if (staged_by_path(spec.end_frame_latent)) pjob.staged.end_frame_latent = spec.end_frame_latent->path;
+  for (const PayloadRef& ref : spec.image_refs) {
+    if (staged_by_path(ref)) pjob.staged.image_refs.push_back(ref.path);
+  }
   const std::uint32_t schedule_steps = fields.stage_1_sigmas.size() > 1 ? static_cast<std::uint32_t>(fields.stage_1_sigmas.size()) - 1u : 0u;
   pjob.steps = spec.steps != 0 ? spec.steps : (schedule_steps != 0 ? schedule_steps : config_.default_steps);
   pjob.shift = fields.shift > 0.0 ? fields.shift : h3::kDefaultVideoShift;

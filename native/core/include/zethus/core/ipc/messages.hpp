@@ -189,6 +189,7 @@ struct GenerateSpec {
   float attention_sparsity{0.0F};                  // 0 = the trained schedule; a fraction overrides its start (diagnostic)
   std::optional<PayloadRef> first_frame_latent;    // F32 {latent, cond_noise} [1, 24, 1, latent_h, latent_w]: image_start
   std::optional<PayloadRef> end_frame_latent;      // likewise: image_end
+  std::vector<PayloadRef> image_refs;              // Z-831: FastH3 multi-reference image conditioning (up to 9 reference images)
 };
 
 struct CancelCmd {

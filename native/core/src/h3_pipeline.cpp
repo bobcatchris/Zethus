@@ -379,6 +379,12 @@ LayoutSpec layout_spec_of(const StagedJob& input, double fps) {
     entry.latent_frames = 1;
     spec.keyframes.push_back(entry);
   }
+  for (const StagedJob::ImageRef& ref : input.image_refs) {
+    ImageRef entry;
+    entry.latent_height = ref.height;
+    entry.latent_width = ref.width;
+    spec.image_refs.push_back(entry);
+  }
   return spec;
 }
 
@@ -653,6 +659,57 @@ Result<StagedJob> read_staged_job(const StagedFiles& files, std::uint32_t text_d
     keyframe.anchor = source.anchor;
     keyframe.rows = std::move(rows).value();
     job.keyframes.push_back(std::move(keyframe));
+  }
+
+  // ---- reference images: up to 9 reference images in FastH3 Omni (Z-831)
+  for (std::size_t i = 0; i < files.image_refs.size(); ++i) {
+    const std::filesystem::path& ref_path = files.image_refs[i];
+    if (ref_path.empty()) continue;
+    const std::string latent_role = strf("reference image %zu latent", i);
+    Result<FloatTensor> latent = read_float_tensor(ref_path, kKeyframeLatentTensor, latent_role.c_str());
+    if (!latent) return std::move(latent).take_error();
+    Result<std::vector<std::uint64_t>> dims = unbatched(*latent, 4, latent_role.c_str());
+    if (!dims) return std::move(dims).take_error();
+    const std::vector<std::uint64_t>& d = *dims;
+    if (d[0] != kVideoLatentChannels || d[1] != 1 || d[2] < kPatchHeight || d[3] < kPatchWidth ||
+        d[2] % kPatchHeight != 0 || d[3] % kPatchWidth != 0) {
+      return bad(strf("the staged %s has shape %s; extents must be multiples of %u x %u", latent_role.c_str(),
+                      shape_text(latent->shape).c_str(), kPatchHeight, kPatchWidth));
+    }
+    const std::uint32_t ref_h = static_cast<std::uint32_t>(d[2]);
+    const std::uint32_t ref_w = static_cast<std::uint32_t>(d[3]);
+
+    Result<FloatTensor> noise = read_float_tensor(ref_path, kKeyframeNoiseTensor, "reference noise draw");
+    std::vector<float> noise_values;
+    if (noise) {
+      noise_values = std::move(noise->values);
+    } else {
+      const std::size_t noise_count = static_cast<std::size_t>(kVideoLatentChannels) * ref_h * ref_w;
+      noise_values.resize(noise_count);
+      std::uint64_t rng = 0x517cc1b727220a95ULL + 0x6a09e667f3bcc908ULL * i;
+      auto next_u64 = [&rng]() -> std::uint64_t {
+        rng += 0x9E3779B97F4A7C15ULL;
+        std::uint64_t z = rng;
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+        return z ^ (z >> 31);
+      };
+      for (std::size_t j = 0; j < noise_count; j += 2) {
+        const double u1 = 1.0 - static_cast<double>(next_u64() >> 11) * 0x1.0p-53;
+        const double u2 = static_cast<double>(next_u64() >> 11) * 0x1.0p-53;
+        const double radius = std::sqrt(-2.0 * std::log(u1));
+        const double angle = 2.0 * 3.14159265358979323846 * u2;
+        noise_values[j] = static_cast<float>(radius * std::cos(angle));
+        if (j + 1 < noise_count) noise_values[j + 1] = static_cast<float>(radius * std::sin(angle));
+      }
+    }
+    Result<std::vector<float>> rows = keyframe_rows(latent->values, noise_values, ref_h, ref_w);
+    if (!rows) return std::move(rows).take_error();
+    StagedJob::ImageRef ref_entry;
+    ref_entry.height = ref_h;
+    ref_entry.width = ref_w;
+    ref_entry.rows = std::move(rows).value();
+    job.image_refs.push_back(std::move(ref_entry));
   }
   return job;
 }
@@ -962,6 +1019,9 @@ Result<PipelineResult> H3PipelineRunner::run(const PipelineJob& job, const Pipel
   std::vector<float> condition_rows;
   for (const StagedJob::Keyframe& keyframe : input.keyframes) {
     condition_rows.insert(condition_rows.end(), keyframe.rows.begin(), keyframe.rows.end());
+  }
+  for (const StagedJob::ImageRef& ref : input.image_refs) {
+    condition_rows.insert(condition_rows.end(), ref.rows.begin(), ref.rows.end());
   }
   inputs.text_states = input.text_states;
   inputs.condition_rows = condition_rows;

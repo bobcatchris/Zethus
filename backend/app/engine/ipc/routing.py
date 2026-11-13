@@ -155,12 +155,11 @@ def _refused_input(entry: dict, inputs: dict) -> tuple[str, str, str] | None:
     """(input, what it carries, what the core says) for the first input this route entry does not take, or None.
 
     An entry with no ``accepts`` declaration takes none of the inputs: a job that carries one runs on the worker."""
-    # Z-668 (Argon msg-528/530): the FastH3 reference pictures are not a field of any core validator, so no native or hybrid
-    # route can take them. The core would drop them without a trace, so the job runs on the worker instead. Named first:
-    # the core never reads the field, so there is no core order to follow.
-    if inputs.get("image_refs"):
-        return "image_refs", INPUT_LABELS["image_refs"], "reference pictures (image_refs) are not defined by this route"
     accepts = entry.get("accepts") or {}
+    # Z-668 / Z-831: reference pictures (image_refs) are accepted by FastH3 Omni routes declaring accepts.image_refs.
+    # When not accepted by the route, refuse so the job runs on worker instead.
+    if inputs.get("image_refs") and not accepts.get("image_refs"):
+        return "image_refs", INPUT_LABELS["image_refs"], "reference pictures (image_refs) are not defined by this route"
     kind = accepts.get("kind")
     order = ROUTE_INPUT_ORDER.get(kind) or ROUTE_INPUT_ORDER["two_stage"]
     adapters = bool(accepts.get("adapters"))

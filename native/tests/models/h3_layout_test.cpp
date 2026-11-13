@@ -388,6 +388,62 @@ ZT_TEST(h3_layout, a_layout_that_is_not_a_job_is_refused_by_name) {
   bad = good;
   bad.keyframes = {{Anchor::Last, 1, 0, 1.5}};
   ZT_CHECK_ERR_MSG(build_packed_layout(bad), Errc::InvalidArgument, "outside [0, 1]");
+
+  // Bad image_refs
+  bad = good;
+  bad.image_refs = {{0, 4}};
+  ZT_CHECK_ERR_MSG(build_packed_layout(bad), Errc::InvalidArgument, "empty latent grid");
+  bad = good;
+  bad.image_refs = {{4, 5}};
+  ZT_CHECK_ERR_MSG(build_packed_layout(bad), Errc::InvalidArgument, "not a multiple of 2x2 patch");
+}
+
+ZT_TEST(h3_layout, multi_reference_image_layout_advances_time_and_builds_veda_references) {
+  LayoutSpec spec;
+  spec.text_tags = {1, 1, 1, 1};  // 4 text tokens
+  spec.latent_frames = 2;
+  spec.latent_height = 4;
+  spec.latent_width = 4;  // 2x2 = 4 rows per frame
+  spec.audio_latents = 2;  // 2 latents * 2 channels = 4 audio rows
+  // 2 image references:
+  // ref 0: 4x4 -> (4/2)*(4/2) = 4 rows
+  // ref 1: 4x4 -> 4 rows
+  spec.image_refs = {{4, 4}, {4, 4}};
+
+  Result<PackedLayout> built = build_packed_layout(spec);
+  ZT_REQUIRE_OK(built);
+  const PackedLayout& l = built.value();
+
+  // tokens: 4 (text) + 8 (ref images) + 4 (audio) + 8 (target video) = 24 tokens
+  ZT_CHECK_EQ(l.text_rows, 4u);
+  ZT_CHECK_EQ(l.condition_video_rows, 8u);
+  ZT_CHECK_EQ(l.audio_rows, 4u);
+  ZT_CHECK_EQ(l.video_rows, 8u);
+  ZT_CHECK_EQ(l.tokens, 24u);
+
+  // Reference 0: time = 4.0
+  ZT_CHECK_EQ(l.position_ids[4 * 3 + 0], 4.0);
+  ZT_CHECK_EQ(l.position_ids[7 * 3 + 0], 4.0);
+
+  // Reference 1: time = 5.0
+  ZT_CHECK_EQ(l.position_ids[8 * 3 + 0], 5.0);
+  ZT_CHECK_EQ(l.position_ids[11 * 3 + 0], 5.0);
+
+  // Target origin should be 4 + 2 = 6.0
+  // Audio origin should start at 6.0
+  ZT_CHECK_EQ(l.position_ids[12 * 3 + 0], 6.0);
+  // Target video frame 0 should start at 6.0
+  ZT_CHECK_EQ(l.position_ids[16 * 3 + 0], 6.0);
+
+  // Veda layout check
+  const VedaLayout veda = build_veda_layout(spec, l);
+  ZT_CHECK_EQ(veda.references.size(), 2u);
+  ZT_CHECK_EQ(veda.references[0].first, 4u);
+  ZT_CHECK_EQ(veda.references[0].rows(), 4u);
+  ZT_CHECK_EQ(veda.references[1].first, 8u);
+  ZT_CHECK_EQ(veda.references[1].rows(), 4u);
+  ZT_CHECK_EQ(veda.target.first, 16u);
+  ZT_CHECK_EQ(veda.target.rows(), 8u);
 }
 
 ZT_TEST(h3_layout, the_numpy_pieces_follow_numpys_order_of_operations) {
