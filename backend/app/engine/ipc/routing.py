@@ -100,6 +100,10 @@ ROUTE_INPUT_ORDER = {
                   "camera_motion", "format", "teacache", "step_cache", "continue_video", "continue_truncate"),
     "h3_staged": ("negative", "mask", "base_image", "guide_frames", "loras", "cfg", "denoising_strength", "camera_motion", "format",
                   "teacache", "step_cache", "continue_video", "continue_truncate"),
+    "wan22": ("image_end", "mask", "base_image", "guide_frames", "loras", "denoising_strength", "camera_motion", "format",
+              "teacache", "step_cache", "continue_video", "continue_truncate"),
+    "dit2d": ("image_start", "image_end", "mask", "base_image", "guide_frames", "loras", "denoising_strength", "camera_motion",
+              "format", "teacache", "step_cache", "continue_video", "continue_truncate"),
 }
 # M458 Z-642: step_cache is not in the core's wire message at all (a first-block cache runs on the legacy H3 path only),
 # so a native or hybrid route would send nothing and drop it without a trace; the route refuses it.
@@ -164,6 +168,9 @@ def _refused_input(entry: dict, inputs: dict) -> tuple[str, str, str] | None:
     order = ROUTE_INPUT_ORDER.get(kind) or ROUTE_INPUT_ORDER["two_stage"]
     adapters = bool(accepts.get("adapters"))
     staged_frames = kind == "h3_staged"
+    family = entry.get("family", "")
+    takes_cfg = accepts.get("cfg") or family == "sulphur" or kind in ("wan22", "dit2d")
+    takes_negative = accepts.get("negative") or family == "sulphur" or kind in ("wan22", "dit2d")
     for name in order:
         if name in ("image_start", "image_end") and staged_frames:
             continue
@@ -182,12 +189,15 @@ def _refused_input(entry: dict, inputs: dict) -> tuple[str, str, str] | None:
             return name, INPUT_LABELS[name], core
         if name == "negative":
             # the H3 validator's own sentence (ipc_engine.cpp:542); the two-stage order does not carry this name at all
-            if value:
+            if value and not takes_negative and kind == "h3_staged":
                 return name, INPUT_LABELS[name], "negative conditioning is not defined by this route (its guide is fixed at 1.0: one model call per step)"
         if name == "cfg":
-            if value is not None and abs(value - 1.0) > 1e-9:
-                core = ("cfg must be 1.0 for this route" if staged_frames else "cfg must be 1.0 for the distilled route")
-                return name, f"a cfg of {value:g}", core
+            if not takes_cfg:
+                if value is not None and abs(value - 1.0) > 1e-9:
+                    core = ("cfg must be 1.0 for this route" if staged_frames else "cfg must be 1.0 for the distilled route")
+                    return name, f"a cfg of {value:g}", core
+            elif value is not None and value < 0.0:
+                return name, f"a cfg of {value:g}", "cfg cannot be negative"
         elif name == "denoising_strength":
             if value is not None and value != 0.0 and abs(value - 1.0) > 1e-9:
                 core = ("denoising_strength is not defined by this route" if staged_frames
@@ -198,8 +208,9 @@ def _refused_input(entry: dict, inputs: dict) -> tuple[str, str, str] | None:
             if move and move != "static":
                 return name, f"the camera move '{move}'", f"the camera move '{move}' is not defined by this route"
         elif name == "format":
-            if value and value not in ("mp4", "h264"):
-                return name, f"the export format '{value}'", f"the route produces mp4 (h264) only, not '{value}'"
+            allowed = ("png", "rgba") if kind == "dit2d" else ("mp4", "h264")
+            if value and value not in allowed:
+                return name, f"the export format '{value}'", f"the route produces {allowed[0]} only, not '{value}'"
         elif name == "teacache":
             if value:
                 return name, INPUT_LABELS[name], "the native core decodes teacache into its job spec and no path reads it"

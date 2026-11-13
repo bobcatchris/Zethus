@@ -206,6 +206,27 @@ JointVelocityFn joint_model_velocity(Ltx25JointModel& model, const JointStepCont
     if (!run.ok()) return std::move(run).take_error();
     if (observer) observer(info, run.value());
     JointResult forward = std::move(run).value();
+
+    if (context.has_negative && context.cfg > 1.0f && !context.negative_video_context.empty()) {
+      JointInputs neg_inputs = inputs;
+      neg_inputs.video.context_tokens = context.negative_context_tokens;
+      neg_inputs.video.context = context.negative_video_context;
+      neg_inputs.audio.context_tokens = context.negative_context_tokens;
+      neg_inputs.audio.context = context.negative_audio_context;
+
+      Result<JointResult> neg_run = model.run(neg_inputs, context.capture_stages, cancel);
+      if (!neg_run.ok()) return std::move(neg_run).take_error();
+      JointResult neg_forward = std::move(neg_run).value();
+
+      const float cfg = context.cfg;
+      for (std::size_t i = 0; i < forward.video_velocity.size(); ++i) {
+        forward.video_velocity[i] = neg_forward.video_velocity[i] + cfg * (forward.video_velocity[i] - neg_forward.video_velocity[i]);
+      }
+      for (std::size_t i = 0; i < forward.audio_velocity.size(); ++i) {
+        forward.audio_velocity[i] = neg_forward.audio_velocity[i] + cfg * (forward.audio_velocity[i] - neg_forward.audio_velocity[i]);
+      }
+    }
+
     return JointVelocities{std::move(forward.video_velocity), std::move(forward.audio_velocity)};
   };
 }

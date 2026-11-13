@@ -155,6 +155,8 @@ struct PipelineJob {
   std::span<const float> stage_1_sigmas;
   std::span<const float> stage_2_sigmas;
   const StagedText* text{nullptr};
+  const StagedText* negative_text{nullptr};
+  float cfg{1.0f};
   DType activation{DType::BF16};
   std::filesystem::path work_dir;     // the latent frames of this job, and the mux's two input streams until the mux has succeeded (Z-334: ZETHUS_KEEP_JOB_FRAMES=1 keeps them)
   std::filesystem::path output_file;  // the mux's destination

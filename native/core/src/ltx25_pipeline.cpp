@@ -999,6 +999,7 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
   phase("text_encode");
   const Clock::time_point text_begun = Clock::now();
   std::vector<float> video_context, audio_context;
+  std::vector<float> neg_video_context, neg_audio_context;
   {
     // Z-488 leg 1: the phase's eight component calls are separated by an ask each, so a cancel that arrives while the text is being
     // encoded is read at the next gap instead of at the phase's end (the phase had ONE ask, the pipeline's own after it, and Cursor's
@@ -1044,6 +1045,32 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
     if (!audio_out) return std::move(audio_out).take_error();
     video_context = std::move(video_out->out);
     audio_context = std::move(audio_out->out);
+
+    if (job.negative_text && job.cfg > 1.0f) {
+      Result<ProjectionResult> neg_video_features =
+          video_projection->run(job.negative_text->tokens, job.negative_text->hidden, job.negative_text->mask);
+      if (!neg_video_features) return std::move(neg_video_features).take_error();
+      if (is_cancelled("between the text encode's steps")) return cancel_error();
+      Result<ProjectionResult> neg_audio_features =
+          audio_projection->run(job.negative_text->tokens, job.negative_text->hidden, job.negative_text->mask);
+      if (!neg_audio_features) return std::move(neg_audio_features).take_error();
+      if (is_cancelled("between the text encode's steps")) return cancel_error();
+      ConnectorInputs neg_video_in;
+      neg_video_in.tokens = job.negative_text->tokens;
+      neg_video_in.features = neg_video_features->features;
+      neg_video_in.mask = job.negative_text->mask;
+      Result<ConnectorResult> neg_video_out = video_connector->run(neg_video_in);
+      if (!neg_video_out) return std::move(neg_video_out).take_error();
+      if (is_cancelled("between the text encode's steps")) return cancel_error();
+      ConnectorInputs neg_audio_in;
+      neg_audio_in.tokens = job.negative_text->tokens;
+      neg_audio_in.features = neg_audio_features->features;
+      neg_audio_in.mask = job.negative_text->mask;
+      Result<ConnectorResult> neg_audio_out = audio_connector->run(neg_audio_in);
+      if (!neg_audio_out) return std::move(neg_audio_out).take_error();
+      neg_video_context = std::move(neg_video_out->out);
+      neg_audio_context = std::move(neg_audio_out->out);
+    }
   }
   result.timings.text_encode_ms = ms_between(text_begun, Clock::now());
   sample_vram();
@@ -1071,6 +1098,11 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
     step_context.audio_context_tokens = job.text->tokens;
     step_context.audio_positions = positions_audio;
     step_context.audio_context = audio_context;
+    step_context.has_negative = (job.negative_text != nullptr && job.cfg > 1.0f);
+    step_context.cfg = job.cfg;
+    step_context.negative_context_tokens = job.negative_text ? job.negative_text->tokens : 0;
+    step_context.negative_video_context = neg_video_context;
+    step_context.negative_audio_context = neg_audio_context;
     JointSamplerCallbacks sampler_callbacks;
     // The job's cancel predicate is polled inside the forward as well as between steps, so a
     // cancel lands within a stage of the block that is running when it arrives.

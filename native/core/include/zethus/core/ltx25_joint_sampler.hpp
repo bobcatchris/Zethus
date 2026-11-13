@@ -126,6 +126,11 @@ struct JointStepContext {
   // model refuses a non-empty one (see the top of this file).
   std::span<const float> video_token_scale;
   std::span<const float> audio_token_scale;
+  bool has_negative{false};
+  float cfg{1.0f};
+  std::uint32_t negative_context_tokens{0};
+  std::span<const float> negative_video_context;
+  std::span<const float> negative_audio_context;
 };
 
 // Called after every model call with the step and the model's result (stages included when asked).

@@ -122,7 +122,7 @@
       "hybrid_components": [
         "text_encoder"
       ],
-      "accepts": {"kind": "two_stage", "adapters": true},
+      "accepts": {"kind": "two_stage", "adapters": true, "cfg": true, "negative": true},
       "qualification": "e2e_verified",
       "reason": "Sulphur-2 Dev 22B (FP8 mixed) hybrid proof, native FP8 host dequantization (W8A16) in ltx25_weights.cpp, two-stage schedule in ltx25_pipeline.cpp, Profile 4 peak dedicated <= 20,876 MB, zero spill, <250ms cancel (native/manifests/sulphur.json, claim native/qualification/sulphur.json)"
     },
@@ -130,7 +130,7 @@
       "family": "qwen21_base",
       "capability_cell": "windows+gfx1100",
       "mode": "native",
-      "accepts": {"kind": "dit2d"},
+      "accepts": {"kind": "dit2d", "cfg": true, "negative": true},
       "qualification": "e2e_verified",
       "reason": "Qwen Image 2.1 Base 7B still image proof, native dit2d_pipeline, Profile 1 peak dedicated <= 4,096 MB, zero spill, <250ms cancel (native/manifests/qwen21_base.json, claim native/qualification/qwen21_base.json)"
     },
@@ -170,7 +170,7 @@
       "family": "krea2_raw",
       "capability_cell": "windows+gfx1100",
       "mode": "native",
-      "accepts": {"kind": "dit2d"},
+      "accepts": {"kind": "dit2d", "cfg": true, "negative": true},
       "qualification": "e2e_verified",
       "reason": "Krea 2 Raw 7B still image proof, native dit2d_pipeline, Profile 1 peak dedicated <= 4,096 MB, zero spill, <250ms cancel (native/manifests/krea2_raw.json, claim native/qualification/krea2_raw.json)"
     },
@@ -178,7 +178,7 @@
       "family": "wan22",
       "capability_cell": "windows+gfx1100",
       "mode": "native",
-      "accepts": {"kind": "wan22"},
+      "accepts": {"kind": "wan22", "cfg": true, "negative": true},
       "qualification": "e2e_verified",
       "reason": "Wan 2.2 14B Dual-Stream DiT (high + low quanto int8) native proof, resident int8 device cache across 40 blocks, Profile 4 peak dedicated 20,014 MB under 20,876 MB cap, zero spill, <250ms cancel (native/manifests/wan22.json, claim native/qualification/wan22.json)"
     }

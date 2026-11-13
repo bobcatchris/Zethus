@@ -499,7 +499,9 @@ std::string validate_two_stage_job(const GenerateSpec& spec, const std::string& 
       !fits.ok()) {
     return fits.error().message;
   }
-  if (spec.cfg != 0.0 && std::fabs(spec.cfg - 1.0) > 1e-9) {
+  if (family == "sulphur") {
+    if (spec.cfg < 0.0) return "cfg cannot be negative";
+  } else if (spec.cfg != 0.0 && std::fabs(spec.cfg - 1.0) > 1e-9) {
     return "cfg must be 1.0 for the distilled route (its guide is fixed); 0 takes the route's guide";
   }
   // This route generates from noise. The gateway sends denoising_strength 1.0 on every job (a full denoise,
@@ -721,6 +723,7 @@ std::string validate_dit2d_job(const GenerateSpec& spec, const models::Manifest*
   if (!spec.format.empty() && spec.format != "png" && spec.format != "rgba") {
     return "the dit2d route produces still images (png) only, not '" + spec.format + "'";
   }
+  if (spec.cfg < 0.0) return "cfg cannot be negative";
   return {};
 }
 
@@ -1371,6 +1374,15 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
     fail("the staged text: " + text.error().message);
     return;
   }
+  std::optional<ltx25::StagedText> negative_text;
+  if (spec.negative_text_hidden_states && !spec.negative_text_hidden_states->path.empty()) {
+    Result<ltx25::StagedText> neg = ltx25::read_staged_text(spec.negative_text_hidden_states->path);
+    if (!neg) {
+      fail("the negative staged text: " + neg.error().message);
+      return;
+    }
+    negative_text = std::move(neg).value();
+  }
 
   // The job's adapters, opened before the backend is touched: the files the gateway resolved, bound to the family's transformer, held (mapped)
   // for the whole run and applied as low-rank branches beside the layers. They were judged at the door; a file that changed since is refused here.
@@ -1417,6 +1429,8 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
   pjob.stage_1_sigmas = stage_1_sigmas;
   pjob.stage_2_sigmas = stage_2_sigmas;
   pjob.text = &text.value();
+  if (negative_text) pjob.negative_text = &*negative_text;
+  pjob.cfg = spec.cfg > 0.0 ? static_cast<float>(spec.cfg) : (job->model.family == "sulphur" ? 4.0f : 1.0f);
   pjob.activation = DType::BF16;
   pjob.work_dir = config_.output_dir / "jobs" / job->id;
   pjob.output_file = config_.output_dir / "videos" / (job->id + ".mp4");
