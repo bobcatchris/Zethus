@@ -1,0 +1,13 @@
+{
+  "schema": "zethus.qualification/1",
+  "family": "wan22",
+  "state": "e2e_verified",
+  "backend": "hip",
+  "cell": "windows+gfx1100",
+  "receipts": [
+    "outputs/receipts/native_gpu_gemm_check_20261112-205427.json",
+    "outputs/receipts/native_gpu_gemm_check_20261112-211330.json",
+    "outputs/receipts/native_gpu_gemm_check_20261112-235037.json"
+  ],
+  "note": "Wan 2.2 14B Dual-Stream DiT (high + low quanto int8): resident int8 device cache across 40 blocks, GPU-resident UniPC sampler, causal VAE, Profile 4 peak dedicated 20,014 MB under 20,876 MB cap with 0.0 MB judged shared spill, and cancel unwinding in 204.3 ms (<250 ms bound)."
+}

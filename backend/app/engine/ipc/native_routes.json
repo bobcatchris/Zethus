@@ -173,6 +173,14 @@
       "accepts": {"kind": "dit2d"},
       "qualification": "e2e_verified",
       "reason": "Krea 2 Raw 7B still image proof, native dit2d_pipeline, Profile 1 peak dedicated <= 4,096 MB, zero spill, <250ms cancel (native/manifests/krea2_raw.json, claim native/qualification/krea2_raw.json)"
+    },
+    {
+      "family": "wan22",
+      "capability_cell": "windows+gfx1100",
+      "mode": "native",
+      "accepts": {"kind": "wan22"},
+      "qualification": "e2e_verified",
+      "reason": "Wan 2.2 14B Dual-Stream DiT (high + low quanto int8) native proof, resident int8 device cache across 40 blocks, Profile 4 peak dedicated 20,014 MB under 20,876 MB cap, zero spill, <250ms cancel (native/manifests/wan22.json, claim native/qualification/wan22.json)"
     }
   ],
   "diagnostic_routes": [
