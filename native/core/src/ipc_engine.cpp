@@ -1971,6 +1971,23 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
     fail("the backend could not create a context: " + context.error().message);
     return;
   }
+  ltx25::BlockOptions block_options;
+  if (config_.gpu_memory) {
+    const Result<host::DeviceInfo> info = context->info();
+    const std::optional<OsGpuMemory> os = config_.gpu_memory->read();
+    if (info && info->total_memory_bytes > 0 && os && os->local_budget_mb > 0.0) {
+      const std::uint64_t budget_bytes = static_cast<std::uint64_t>(os->local_budget_mb * (1024.0 * 1024.0));
+      if (info->total_memory_bytes > budget_bytes) {
+        std::uint64_t desktop = info->total_memory_bytes - budget_bytes;
+        // DXGI local.Budget subtracts the OS/WDDM reserve (~15% on a 24 GiB card), not the desktop
+        // compositor and other processes sharing that budget; leave desktop headroom when budget is high.
+        if (budget_bytes > (info->total_memory_bytes * 3) / 4) {
+          desktop += std::min<std::uint64_t>(std::uint64_t{3584} << 20, budget_bytes / 6);
+        }
+        block_options.desktop_bytes = desktop;
+      }
+    }
+  }
   // The family decides the transformer's dimensions and which sparse attention it has: FastH3 Omni's is the VSA module and takes no file,
   // FL2VA's and Eros's is the Veda module behind its predictor bundle.
   const bool fasth3 = is_fasth3_family(job->model.family);
@@ -1981,7 +1998,8 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
   Result<h3::H3PipelineRunner> runner =
       config_.h3_runner ? config_.h3_runner(*context, *transformer)
                         : h3::H3PipelineRunner::from_checkpoint(*context, dims, *transformer,
-                                                                fasth3 ? config_.h3_vsa_attention : config_.h3_sparse_attention);
+                                                                fasth3 ? config_.h3_vsa_attention : config_.h3_sparse_attention,
+                                                                std::move(block_options));
   if (!runner) {
     fail("the native pipeline could not be built: " + runner.error().message);
     return;

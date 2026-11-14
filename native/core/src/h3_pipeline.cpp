@@ -960,6 +960,56 @@ Result<PipelineResult> H3PipelineRunner::run(const PipelineJob& job, const Pipel
   SparseJobGuard sparse_job;
   TransformerOptions options;
   options.block = block_;
+  if (options.block.q6k_cache_reserve_bytes == 0) {
+    std::uint64_t desktop_bytes = options.block.desktop_bytes;
+    if (desktop_bytes == 0) {
+      if (const char* dt = std::getenv("ZETHUS_DESKTOP_MB"); dt != nullptr && *dt != '\0') {
+        desktop_bytes = std::strtoull(dt, nullptr, 10) << 20;
+      }
+    }
+    const std::uint64_t nv = static_cast<std::uint64_t>(input.latent_frames) *
+                             (input.latent_height / kPatchHeight) *
+                             (input.latent_width / kPatchWidth);
+    const std::uint64_t na = static_cast<std::uint64_t>(input.audio_latents) * kAudioChannels;
+    const Result<PackedLayout> packed = build_packed_layout(layout_spec_of(input, job.fps));
+    const std::uint64_t T = packed ? static_cast<std::uint64_t>(packed->tokens) : (nv + na + input.text_tokens);
+    const std::uint64_t D = dims_.block.hidden;
+    const std::uint64_t in = dims_.block.inner();
+    const std::uint64_t F = dims_.block.ffn;
+    const std::uint64_t act_b = dtype_size(job.activation);
+    const std::uint64_t widen_b = job.activation != DType::F32 ? sizeof(float) : 0ULL;
+    // Block 0 reload() locks q6k_cache_budget_bytes() inside Qkv before the remaining linears,
+    // standby buffers, j.hidden, H3Block::scratch, attention scratch, and embed/final_layer slots are allocated.
+    const std::uint64_t hidden_bytes = T * D * act_b;
+    const std::uint64_t block_weights_and_standby =
+        D * in + 2 * F * D + D * F + (dims_.attention_gate ? in * D : 0) + (std::uint64_t{256} << 20);
+    const std::uint64_t block_scratch_bytes =
+        (2 * D + 5 * in + F) * T * act_b +
+        std::max(T * F * act_b, T * F + std::min<std::uint64_t>(T, 4096) * F * sizeof(float) * 2);
+    std::uint64_t attn_scratch_bytes = 0;
+    if (choice == AttentionChoice::Flash) {
+      attn_scratch_bytes = 3 * T * in * act_b;
+    } else if (choice == AttentionChoice::Dense) {
+      attn_scratch_bytes = 2 * T * in * act_b + (std::uint64_t{256} << 20);
+    } else {
+      const std::uint64_t padded_rows = ((T + 127) / 128) * 128;
+      const std::uint64_t tiled_max =
+          std::min<std::uint64_t>(std::uint64_t{256} << 20, dims_.block.heads * padded_rows * dims_.block.head_dim * act_b);
+      attn_scratch_bytes = 5 * tiled_max + std::min<std::uint64_t>(std::uint64_t{128} << 20, T * 4096);
+    }
+    constexpr std::uint64_t kHeadChunkRows = 4096;
+    const std::uint64_t nv_chunk = std::min(nv, kHeadChunkRows);
+    const std::uint64_t na_chunk = std::min(na, kHeadChunkRows);
+    const std::uint64_t final_layer_bytes =
+        (nv_chunk + na_chunk) * D * (act_b + widen_b) +
+        nv_chunk * D * sizeof(float) +
+        nv_chunk * kVideoTokenWidth * sizeof(float);
+    const std::uint64_t runtime_reserve =
+        hidden_bytes + block_weights_and_standby + block_scratch_bytes + attn_scratch_bytes +
+        final_layer_bytes + (std::uint64_t{1536} << 20);
+    options.block.q6k_cache_reserve_bytes =
+        std::max(ltx25::BlockOptions::kBaseReserveBytes, runtime_reserve) + desktop_bytes;
+  }
   options.cancel = callbacks.cancelled;
   options.engine_call_casts = job.engine_call_casts;
   if (!job.tap_dir.empty()) {

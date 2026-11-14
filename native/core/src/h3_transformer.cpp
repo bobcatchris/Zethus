@@ -394,7 +394,6 @@ struct H3Transformer::Impl {
   Status prefetch_block(std::uint32_t index, std::uint64_t after_mark, StepTimings& timings);
   Status activate_block(std::uint32_t index, StepTimings& timings);
   Status check_plans(const StepInputs& step) const;
-  Result<std::vector<float>> run_head(int which, const host::Buffer& source, std::uint64_t rows, std::span<const double> plan);
   Status final_layer(Job& j, std::span<const float> temb, std::uint32_t rows, std::uint32_t audio_row, std::uint32_t video_row, const StepInputs& step,
                      StepOutputs& out);
   Result<StepOutputs> forward(const StepInputs& step);
@@ -1077,24 +1076,35 @@ Result<StepOutputs> H3Transformer::Impl::forward(const StepInputs& step) {
     if (!tokens) return std::move(tokens).take_error();
     host::trace_mark("emb_patch");
     if (Status s = cancel_point("after the video patches"); !s.ok()) return std::move(s).take_error();
-    Result<const host::Buffer*> embeds = linear32_device(*video_patch, tokens.value(), layout.video_rows);
-    if (!embeds) return wrap("video embedding", std::move(embeds).take_error());
-    host::trace_mark("emb_gemm");
-    if (convert) {
-      if (Status s = ops.convert_rows({embeds.value(), 0}, DType::F32, {&*j.hidden, layout.video_start * row_bytes()}, act, layout.video_rows, D);
-          !s.ok()) {
-        return wrap("video embedding", std::move(s).take_error());
+    constexpr std::uint64_t kEmbedChunkRows = 4096;
+    std::vector<float> kept_video;
+    if (!convert && options.observe) kept_video.resize(static_cast<std::size_t>(layout.video_rows * D));
+    for (std::uint64_t row = 0; row < layout.video_rows; row += kEmbedChunkRows) {
+      const std::uint64_t chunk = std::min<std::uint64_t>(kEmbedChunkRows, layout.video_rows - row);
+      const std::span<const float> slice(tokens.value().data() + row * kVideoTokenWidth, static_cast<std::size_t>(chunk * kVideoTokenWidth));
+      Result<const host::Buffer*> embeds = linear32_device(*video_patch, slice, chunk);
+      if (!embeds) return wrap("video embedding", std::move(embeds).take_error());
+      if (row == 0) host::trace_mark("emb_gemm");
+      if (convert) {
+        if (Status s = ops.convert_rows({embeds.value(), 0}, DType::F32, {&*j.hidden, (layout.video_start + row) * row_bytes()}, act, chunk, D);
+            !s.ok()) {
+          return wrap("video embedding", std::move(s).take_error());
+        }
+      } else {
+        std::vector<float> chunk_kept;
+        if (Status s = stage_rows(j, layout.video_start + row, *embeds.value(), chunk, "with video embeddings on the host",
+                                  options.observe ? &chunk_kept : nullptr);
+            !s.ok()) {
+          return std::move(s).take_error();
+        }
+        if (options.observe) std::memcpy(kept_video.data() + row * D, chunk_kept.data(), chunk_kept.size() * sizeof(float));
       }
+    }
+    if (convert) {
       host::trace_mark("emb_converted");
     } else {
-      std::vector<float> kept;  // the observer's copy, made only for an observer
-      if (Status s = stage_rows(j, layout.video_start, *embeds.value(), layout.video_rows, "with video embeddings on the host",
-                                options.observe ? &kept : nullptr);
-          !s.ok()) {
-        return std::move(s).take_error();
-      }
       host::trace_mark("emb_staged");
-      if (Status s = note("video_embeds", kept); !s.ok()) return std::move(s).take_error();
+      if (Status s = note("video_embeds", kept_video); !s.ok()) return std::move(s).take_error();
     }
   }
   {
@@ -1333,30 +1343,6 @@ Status H3Transformer::Impl::check_plans(const StepInputs& step) const {
   return {};
 }
 
-// One output head on rows that are already on the device (float32). A plain head is one Linear. A PDD head (MiniMaxH3ParallelHead.forward) is
-// the base Linear plus a second float32 Linear of the same rows by the plan's fusion of the deltas, the two products added.
-Result<std::vector<float>> H3Transformer::Impl::run_head(int which, const host::Buffer& source, std::uint64_t rows, std::span<const double> plan) {
-  Result<std::vector<float>> values = head32(which == 0 ? *audio_head : *video_head, source, rows);
-  if (!values || plan.empty()) return values;
-  if (Status s = cancel_point("between a head's two products"); !s.ok()) return std::move(s).take_error();
-
-  const PddHead& stack = which == 0 ? *audio_pdd : *video_pdd;
-  Result<PddFused> fused = fuse_pdd_head(stack, plan);
-  if (!fused) return std::move(fused).take_error();
-  LinearWeights delta;
-  delta.out_features = stack.out_features;
-  delta.in_features = stack.in_features;
-  delta.weight = std::move(fused.value().weight);
-  delta.bias = std::move(fused.value().bias);
-  Result<LinearDevice> device = ops32.upload_layer(which == 0 ? "audio PDD heads, fused" : "video PDD heads, fused", delta, delta.out_features, delta.in_features);
-  if (!device) return std::move(device).take_error();
-  Result<std::vector<float>> extra = head32(device.value(), source, rows);
-  if (!extra) return extra;
-  if (extra.value().size() != values.value().size()) return make_error(Errc::Internal, "H3 transformer: the fused PDD head's rows do not match the base head's");
-  for (std::size_t i = 0; i < values.value().size(); ++i) values.value()[i] += extra.value()[i];
-  return values;
-}
-
 Status H3Transformer::Impl::final_layer(Job& j, std::span<const float> temb, std::uint32_t rows, std::uint32_t audio_row, std::uint32_t video_row,
                                         const StepInputs& step, StepOutputs& out) {
   const std::uint64_t D = hidden_width();
@@ -1429,6 +1415,7 @@ Status H3Transformer::Impl::final_layer(Job& j, std::span<const float> temb, std
     std::uint64_t first, rows, scale_row;
     const char* what;
   };
+  constexpr std::uint64_t kHeadChunkRows = 4096;
   const Head heads[] = {{&slots.norm_a, &slots.norm32_a, j.layout.audio_start, Na, 1, "audio head"},
                         {&slots.norm_v, &slots.norm32_v, j.layout.video_start, Nv, 3, "video head"}};
   const std::span<const double> plans[2] = {step.plan_audio, step.plan_video};
@@ -1436,67 +1423,100 @@ Status H3Transformer::Impl::final_layer(Job& j, std::span<const float> temb, std
   for (int h = 0; h < 2; ++h) {
     const Head& head = heads[h];
     if (Status s = cancel_point(h == 0 ? "before the audio head" : "before the video head"); !s.ok()) return s;
-    Result<const host::Buffer*> norm = ensure(*head.norm, head.rows * row_bytes());
-    if (!norm) return wrap(head.what, std::move(norm).take_error());
-    zethus_op_desc d = ops.op_desc(ZETHUS_OP_ROW_NORM, act, head.rows, D);
-    d.aux_dtype = code(kAux);
-    d.eps = static_cast<double>(dims.final_norm_eps);
-    const host::Buffer* source = norm.value();
-    if (curves) {
-      // The engine's norm_modulate with a float32 modulation: the norm rounded to the activation type, taken to float32, then
-      // x * (1 + scale) + shift as three float32 operations (mul_ then add_). The device op rounds once and fuses; the host does it as the
-      // engine does, on the downloaded rows, and the float32 result is the head's input as it is.
-      d.flags = ZETHUS_ROWNORM_RMS | ZETHUS_ROWNORM_WEIGHT;
-      if (Status s = ops.run_op(d, {{&*j.hidden, head.first * row_bytes()}, {norm.value(), 0}, {&*final_norm, 0}}); !s.ok()) {
-        return wrap(head.what, std::move(s).take_error());
-      }
-      host::trace_mark("head_norm", static_cast<std::uint32_t>(h));
-      Result<const host::Buffer*> staged = ensure(*head.norm32, head.rows * D * sizeof(float));
-      if (!staged) return wrap(head.what, std::move(staged).take_error());
-      if (convert) {
-        const BufferRef factor{affine, static_cast<std::uint64_t>(2 * h) * D * kAuxBytes};
-        const BufferRef shift{affine, static_cast<std::uint64_t>(2 * h + 1) * D * kAuxBytes};
-        if (Status s = ops.convert_rows({norm.value(), 0}, act, {staged.value(), 0}, DType::F32, head.rows, D, &factor, &shift); !s.ok()) {
+    const LinearDevice& base_head = h == 0 ? *audio_head : *video_head;
+    std::optional<LinearDevice> pdd_device;
+    std::vector<float> host_factor;
+    const float* host_shift = nullptr;
+    if (curves && !convert) {
+      host_shift = modulation.data() + (head.scale_row - 1) * D;
+      const float* scale = modulation.data() + head.scale_row * D;
+      host_factor.resize(D);
+      for (std::uint64_t c = 0; c < D; ++c) host_factor[c] = 1.0F + scale[c];
+    }
+    outputs[h].reserve(static_cast<std::size_t>(head.rows * base_head.out));
+    for (std::uint64_t r = 0; r < head.rows; r += kHeadChunkRows) {
+      const std::uint64_t chunk = std::min<std::uint64_t>(kHeadChunkRows, head.rows - r);
+      Result<const host::Buffer*> norm = ensure(*head.norm, chunk * row_bytes());
+      if (!norm) return wrap(head.what, std::move(norm).take_error());
+      zethus_op_desc d = ops.op_desc(ZETHUS_OP_ROW_NORM, act, chunk, D);
+      d.aux_dtype = code(kAux);
+      d.eps = static_cast<double>(dims.final_norm_eps);
+      const host::Buffer* source = norm.value();
+      if (curves) {
+        // The engine's norm_modulate with a float32 modulation: the norm rounded to the activation type, taken to float32, then
+        // x * (1 + scale) + shift as three float32 operations (mul_ then add_). The device op rounds once and fuses; the host does it as the
+        // engine does, on the downloaded rows, and the float32 result is the head's input as it is.
+        d.flags = ZETHUS_ROWNORM_RMS | ZETHUS_ROWNORM_WEIGHT;
+        if (Status s = ops.run_op(d, {{&*j.hidden, (head.first + r) * row_bytes()}, {norm.value(), 0}, {&*final_norm, 0}}); !s.ok()) {
           return wrap(head.what, std::move(s).take_error());
         }
-      } else {
-        const float* shift = modulation.data() + (head.scale_row - 1) * D;
-        const float* scale = modulation.data() + head.scale_row * D;
-        std::vector<float> factor(D);
-        for (std::uint64_t c = 0; c < D; ++c) factor[c] = 1.0F + scale[c];
-        if (Status s = widen_rows(*norm.value(), *staged.value(), head.rows, factor.data(), shift, "with a head's rows on the host"); !s.ok()) {
-          return s;
-        }
-      }
-      host::trace_mark("head_widen", static_cast<std::uint32_t>(h));
-      source = staged.value();
-    } else {
-      d.flags = ZETHUS_ROWNORM_RMS | ZETHUS_ROWNORM_WEIGHT | ZETHUS_ROWNORM_SCALE | ZETHUS_ROWNORM_SCALE_PLUS_ONE | ZETHUS_ROWNORM_SHIFT;
-      if (Status s = ops.run_op(d, {{&*j.hidden, head.first * row_bytes()},
-                                    {norm.value(), 0},
-                                    {&*final_norm, 0},
-                                    {mod, head.scale_row * D * kAuxBytes},
-                                    {mod, (head.scale_row - 1) * D * kAuxBytes}});
-          !s.ok()) {
-        return wrap(head.what, std::move(s).take_error());
-      }
-      if (act != DType::F32) {
-        // the engine takes the narrow normalized rows to float32 before the float32 head
-        Result<const host::Buffer*> staged = ensure(*head.norm32, head.rows * D * sizeof(float));
+        if (r == 0) host::trace_mark("head_norm", static_cast<std::uint32_t>(h));
+        Result<const host::Buffer*> staged = ensure(*head.norm32, chunk * D * sizeof(float));
         if (!staged) return wrap(head.what, std::move(staged).take_error());
         if (convert) {
-          if (Status s = ops.convert_rows({norm.value(), 0}, act, {staged.value(), 0}, DType::F32, head.rows, D); !s.ok()) {
+          const BufferRef factor{affine, static_cast<std::uint64_t>(2 * h) * D * kAuxBytes};
+          const BufferRef shift{affine, static_cast<std::uint64_t>(2 * h + 1) * D * kAuxBytes};
+          if (Status s = ops.convert_rows({norm.value(), 0}, act, {staged.value(), 0}, DType::F32, chunk, D, &factor, &shift); !s.ok()) {
             return wrap(head.what, std::move(s).take_error());
           }
-        } else if (Status s = widen_rows(*norm.value(), *staged.value(), head.rows, nullptr, nullptr, "with a head's rows on the host"); !s.ok()) {
-          return s;
+        } else {
+          if (Status s = widen_rows(*norm.value(), *staged.value(), chunk, host_factor.data(), host_shift, "with a head's rows on the host"); !s.ok()) {
+            return s;
+          }
         }
+        if (r == 0) host::trace_mark("head_widen", static_cast<std::uint32_t>(h));
         source = staged.value();
+      } else {
+        d.flags = ZETHUS_ROWNORM_RMS | ZETHUS_ROWNORM_WEIGHT | ZETHUS_ROWNORM_SCALE | ZETHUS_ROWNORM_SCALE_PLUS_ONE | ZETHUS_ROWNORM_SHIFT;
+        if (Status s = ops.run_op(d, {{&*j.hidden, (head.first + r) * row_bytes()},
+                                      {norm.value(), 0},
+                                      {&*final_norm, 0},
+                                      {mod, head.scale_row * D * kAuxBytes},
+                                      {mod, (head.scale_row - 1) * D * kAuxBytes}});
+            !s.ok()) {
+          return wrap(head.what, std::move(s).take_error());
+        }
+        if (act != DType::F32) {
+          // the engine takes the narrow normalized rows to float32 before the float32 head
+          Result<const host::Buffer*> staged = ensure(*head.norm32, chunk * D * sizeof(float));
+          if (!staged) return wrap(head.what, std::move(staged).take_error());
+          if (convert) {
+            if (Status s = ops.convert_rows({norm.value(), 0}, act, {staged.value(), 0}, DType::F32, chunk, D); !s.ok()) {
+              return wrap(head.what, std::move(s).take_error());
+            }
+          } else if (Status s = widen_rows(*norm.value(), *staged.value(), chunk, nullptr, nullptr, "with a head's rows on the host"); !s.ok()) {
+            return s;
+          }
+          source = staged.value();
+        }
       }
+      Result<std::vector<float>> values = head32(base_head, *source, chunk);
+      if (!values) return wrap(head.what, std::move(values).take_error());
+      if (!plans[h].empty()) {
+        if (!pdd_device) {
+          if (Status s = cancel_point("between a head's two products"); !s.ok()) return wrap(head.what, std::move(s).take_error());
+          const PddHead& stack = h == 0 ? *audio_pdd : *video_pdd;
+          Result<PddFused> fused = fuse_pdd_head(stack, plans[h]);
+          if (!fused) return wrap(head.what, std::move(fused).take_error());
+          LinearWeights delta;
+          delta.out_features = stack.out_features;
+          delta.in_features = stack.in_features;
+          delta.weight = std::move(fused.value().weight);
+          delta.bias = std::move(fused.value().bias);
+          Result<LinearDevice> device =
+              ops32.upload_layer(h == 0 ? "audio PDD heads, fused" : "video PDD heads, fused", delta, delta.out_features, delta.in_features);
+          if (!device) return wrap(head.what, std::move(device).take_error());
+          pdd_device.emplace(std::move(device).value());
+        }
+        Result<std::vector<float>> extra = head32(*pdd_device, *source, chunk);
+        if (!extra) return wrap(head.what, std::move(extra).take_error());
+        if (extra.value().size() != values.value().size()) {
+          return wrap(head.what, make_error(Errc::Internal, "H3 transformer: the fused PDD head's rows do not match the base head's"));
+        }
+        for (std::size_t i = 0; i < values.value().size(); ++i) values.value()[i] += extra.value()[i];
+      }
+      outputs[h].insert(outputs[h].end(), values.value().begin(), values.value().end());
     }
-    Result<std::vector<float>> values = run_head(h, *source, head.rows, plans[h]);
-    if (!values) return wrap(head.what, std::move(values).take_error());
-    outputs[h] = std::move(values).value();
     host::trace_mark("head_gemm", static_cast<std::uint32_t>(h));
   }
   if (Status s = note("audio_rows", outputs[0]); !s.ok()) return s;

@@ -245,18 +245,125 @@ def encode_prompt_standalone(prompt: str, items=(), note=None) -> dict:
             torch.cuda.empty_cache()
 
 
+def _run_h3_child(request: dict, *, job_id: str | None, note=None, prefix: str, timeout_s: float = 300.0,
+                  work_dir=None) -> dict:
+    """Run an H3 pre-stage step in a short-lived child process so ROCm/HIP segments die with it."""
+    import os as _os
+    import sys as _sys
+    import tempfile as _tempfile
+    from pathlib import Path
+    from . import encode_child as _child
+    from . import engine_bridge
+
+    work = Path(work_dir) if work_dir is not None else Path(_tempfile.mkdtemp(prefix=prefix))
+    try:
+        result = _child.run_child(
+            request, python=_sys.executable, cwd=Path(__file__).resolve().parents[2],
+            env=dict(_os.environ), request_path=work / "request.json",
+            result_path=work / "result.json", log_path=work / "child.log",
+            timeout_s=timeout_s)
+    except _child.EncodeChildFailed as exc:
+        if job_id and getattr(exc, "spill", None):
+            _child.merge_child_spill(job_id, exc.spill)
+        raise engine_bridge.HybridStagingRefused(str(exc)) from exc
+    engine_bridge._record_child_exit(job_id)
+    spill = result.get("spill") or {}
+    if job_id:
+        _child.merge_child_spill(job_id, spill)
+    if note is not None:
+        if spill.get("samples"):
+            note(f"hybrid: cold {prefix.strip('_')} in a child, peak shared {spill.get('peak_shared_process_mb')} MB "
+                 f"over {spill.get('samples')} samples (source {spill.get('source')})")
+        else:
+            note("hybrid: cold encode in a child reported NO spill samples - the guard cannot see this encode")
+    shutil.rmtree(work, ignore_errors=True)
+    return result
+
+
+def _encode_prompt_via_child(prompt: str, items=(), note=None, *, job_id: str | None = None) -> dict:
+    import tempfile as _tempfile
+    from pathlib import Path
+    import numpy as np
+
+    work = Path(_tempfile.mkdtemp(prefix="z343_h3_prompt_"))
+    serialized_items = []
+    for idx, item in enumerate(items or ()):
+        frames = item.get("frames") if hasattr(item, "get") else None
+        if frames is not None:
+            if hasattr(frames, "detach"):
+                arr = frames.detach().to("cpu").numpy()
+            else:
+                arr = np.asarray(frames)
+            frames_path = work / f"item_{idx}.npy"
+            np.save(frames_path, arr, allow_pickle=False)
+            serialized_items.append({"type": item.get("type", "image"), "frames_path": str(frames_path)})
+        else:
+            serialized_items.append(item)
+    request = {"kind": "h3_prompt", "family": H3_FAMILY, "prompt": prompt, "items": serialized_items}
+    return _run_h3_child(request, job_id=job_id, note=note, prefix="z343_h3_prompt_",
+                         timeout_s=300.0, work_dir=work)
+
+
+def _has_image_conditioning(job: dict) -> bool:
+    return bool(
+        job.get("image_b64") is not None
+        or job.get("image_path") is not None
+        or job.get("image_end_b64") is not None
+        or job.get("image_end_path") is not None
+        or (job.get("image_refs") or [])
+    )
+
+
+def _serialize_image_ref(item) -> str:
+    import base64
+    import io
+    if isinstance(item, str):
+        return item
+    if isinstance(item, bytes):
+        return "data:image/png;base64," + base64.b64encode(item).decode("ascii")
+    buf = io.BytesIO()
+    _to_pil(item).save(buf, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def _encode_conditioning_via_child(job: dict, *, height: int, width: int, note=None) -> list[dict]:
+    if not _has_image_conditioning(job):
+        return []
+    safe_job = {
+        "image_b64": job.get("image_b64"),
+        "image_path": job.get("image_path"),
+        "image_end_b64": job.get("image_end_b64"),
+        "image_end_path": job.get("image_end_path"),
+        "image_refs_relative_size": job.get("image_refs_relative_size"),
+        "image_refs": [_serialize_image_ref(r) for r in (job.get("image_refs") or [])[:9]],
+    }
+    request = {"kind": "h3_conditioning", "family": H3_FAMILY, "height": int(height),
+               "width": int(width), "job": safe_job}
+    result = _run_h3_child(request, job_id=job.get("job_id"), note=note, prefix="z343_h3_cond_",
+                           timeout_s=180.0)
+    conditions = []
+    for item in result.get("items") or ():
+        conditions.append({
+            "anchor": item["anchor"],
+            "latent": result[item["latent_key"]],
+            "shape": tuple(item["shape"]),
+            "timestep": item["timestep"],
+            "presentation": result[item["presentation_key"]],
+        })
+    return conditions
+
+
 def _encode_prompt_worker(job: dict, note=None, items=()) -> dict:
     """The real encoder path: reuse the resident pipeline's own Qwen3-VL when one is
-    loaded (either H3 family - the encoder checkpoint is the same file), else load
-    standalone. Only callable inside the worker (torch + the reference engine)."""
-    import torch
-
+    loaded (either H3 family - the encoder checkpoint is the same file), else run in a
+    short-lived child process so ROCm/HIP segments die with the child."""
     from . import engine_bridge
 
     prompt = engine_bridge.camera_motion_prompt(job.get("prompt") or "", job.get("camera_motion"))
     cache = next((c for c in engine_bridge.PipelineCache._instances
                   if c.handle and c.key and (c.key in (H3_FAMILY, "h3_fasth3_omni", "h3_fasth3_omni_w4a8", "h3_eros") or c.key.startswith("h3_"))), None)
     if cache is not None:
+        import torch
         handle = cache.ensure(cache.key, note)
         pipeline = handle.get("pipeline") or {}
         encoder = getattr(pipeline, "text_encoder", None)
@@ -269,7 +376,7 @@ def _encode_prompt_worker(job: dict, note=None, items=()) -> dict:
         # the encoder is already resident here, so its load share is zero
         return {"context": context.detach().to("cpu"), "token_tags": tags.detach().to("cpu"),
                 "prompt": prompt, "family": cache.key, "encoder_load_ms": 0.0}
-    return encode_prompt_standalone(prompt, items, note)
+    return _encode_prompt_via_child(prompt, items, note, job_id=job.get("job_id"))
 
 
 # --- first / last frame conditioning (Z-128) ----------------------------------------------
@@ -462,7 +569,7 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
         staged_conditions = conditions
     else:
         with clock.span("conditioning"):
-            staged_conditions = encode_conditioning_latents(
+            staged_conditions = _encode_conditioning_via_child(
                 job, height=height, width=width, note=note)
     expected_cond = (1, 24, 1, *latent_grid(height, width))
     for entry in staged_conditions:

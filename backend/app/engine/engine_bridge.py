@@ -3526,6 +3526,15 @@ def pop_child_spill(job_id: str | None) -> dict | None:
 _CHILD_EXITED_AT: dict[str, float] = {}      # job_id -> time.monotonic() of the cold encode child's end (Z-546); taken once by the dispatch, bounded below
 _CHILD_EXITED_KEEP = 8
 
+
+def _record_child_exit(job_id: str | None) -> None:
+    """Stamp normal cold-encode child exit for desktop settle in _dispatch_generate (Z-546)."""
+    if not job_id:
+        return
+    _CHILD_EXITED_AT[job_id] = time.monotonic()
+    while len(_CHILD_EXITED_AT) > _CHILD_EXITED_KEEP:
+        _CHILD_EXITED_AT.pop(next(iter(_CHILD_EXITED_AT)))
+
 # Z-547: the two worker stamps a receipt needs to tell a cold plan from a warm one without arithmetic on timings.
 _BANK_PLANS_MADE = 0
 _WORKER_STARTED_AT = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime())
@@ -3567,10 +3576,7 @@ def _encode_text_via_child(family: str, prompt: str, negative: str, note=None, j
         if job_id and getattr(exc, "spill", None):
             _child.record_child_spill(job_id, exc.spill)     # Z-409: a breach receipt shows the figures its error names
         raise HybridStagingRefused(str(exc)) from exc
-    if job_id:                                                # Z-546: this job ran a cold child, and it ended NORMALLY now; the bank plan's desktop reading settles after it
-        _CHILD_EXITED_AT[job_id] = time.monotonic()           # Z-556: not in a `finally`: a child that failed raises above and its job never reaches a plan, so a stamp would only
-        while len(_CHILD_EXITED_AT) > _CHILD_EXITED_KEEP:     # wait for a later dispatch of the same job id, which would settle (four reads, about 4.5 s) for a child that ran no more
-            _CHILD_EXITED_AT.pop(next(iter(_CHILD_EXITED_AT)))
+    _record_child_exit(job_id)                                # Z-546: ended NORMALLY now; Z-556: not in a `finally`
 
     spill = result.get("spill") or {}
     if job_id:

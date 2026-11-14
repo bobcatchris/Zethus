@@ -239,6 +239,36 @@ def record_child_spill(job_id: str, spill: dict) -> None:
         _CHILD_SPILL.pop(next(iter(_CHILD_SPILL)))
 
 
+def merge_child_spill(job_id: str, spill: dict) -> None:
+    """Combine multiple child spills for the same job (e.g. H3 conditioning + prompt children)."""
+    if not job_id:
+        return
+    existing = _CHILD_SPILL.get(job_id)
+    if not existing:
+        record_child_spill(job_id, spill)
+        return
+    spill = dict(spill or {})
+    merged = {
+        "peak_shared_process_mb": max(float(existing.get("peak_shared_process_mb") or 0.0),
+                                      float(spill.get("peak_shared_process_mb") or 0.0)),
+        "peak_judged_mb": max(judged_peak_of(existing), judged_peak_of(spill)),
+        "peak_single_judged_mb": max(float(existing.get("peak_single_judged_mb") or 0.0),
+                                     float(spill.get("peak_single_judged_mb") or 0.0)),
+        "peak_dedicated_mb": max(float(existing.get("peak_dedicated_mb") or 0.0),
+                                 float(spill.get("peak_dedicated_mb") or 0.0)),
+        "samples": int(existing.get("samples") or 0) + int(spill.get("samples") or 0),
+        "source": spill.get("source") or existing.get("source") or "text-encode child",
+    }
+    if spill.get("breach") or existing.get("breach"):
+        merged["breach"] = True
+        for key in ("pinned_registered_mb", "pinned_allocator_mb", "floor_mb", "previous_judged_mb", "streak"):
+            if spill.get(key) is not None:
+                merged[key] = spill[key]
+            elif existing.get(key) is not None:
+                merged[key] = existing[key]
+    record_child_spill(job_id, merged)
+
+
 def pop_child_spill(job_id: str) -> dict | None:
     """Take the child's spill for this job, once: the fold must not count it twice."""
     return _CHILD_SPILL.pop(job_id, None) if job_id else None
@@ -427,6 +457,65 @@ def _mb(value) -> str:
     return "n/a" if value is None else f"{float(value):.1f} MB"
 
 
+def _run_h3_conditioning_child(request: dict, note) -> dict:
+    from . import h3_hybrid
+    conditions = h3_hybrid.encode_conditioning_latents(
+        request.get("job") or {},
+        height=int(request["height"]),
+        width=int(request["width"]),
+        note=note,
+    )
+    staged: dict = {"items": []}
+    for idx, entry in enumerate(conditions):
+        latent_key = f"cond_{idx}_latent"
+        pres_key = f"cond_{idx}_presentation"
+        staged[latent_key] = entry["latent"]
+        staged[pres_key] = entry["presentation"]
+        staged["items"].append({
+            "anchor": entry["anchor"],
+            "shape": list(entry["shape"]),
+            "timestep": entry["timestep"],
+            "latent_key": latent_key,
+            "presentation_key": pres_key,
+        })
+    return staged
+
+
+def _run_h3_prompt_child(request: dict, note) -> dict:
+    import numpy as np
+    import torch
+    from . import h3_hybrid
+
+    items = []
+    for item in request.get("items") or ():
+        frames_path = item.get("frames_path")
+        if frames_path:
+            frames = np.load(frames_path, allow_pickle=False)
+            items.append({"type": item.get("type", "image"), "frames": frames})
+        else:
+            items.append(item)
+    out = h3_hybrid.encode_prompt_standalone(request.get("prompt") or "", items=items, note=note)
+    context = out["context"]
+    tags = out["token_tags"]
+    if hasattr(context, "detach"):
+        context = context.detach().to("cpu")
+        context_arr = context.view(torch.uint16).numpy() if context.dtype == torch.bfloat16 else context.float().numpy()
+    else:
+        context_arr = np.asarray(context)
+    if hasattr(tags, "detach"):
+        tags_arr = tags.detach().to("cpu").long().numpy()
+    else:
+        tags_arr = np.asarray(tags)
+    return {
+        "context": context_arr,
+        "token_tags": tags_arr,
+        "prompt": out.get("prompt"),
+        "family": out.get("family"),
+        "encoder_load_ms": out.get("encoder_load_ms"),
+        "timings": {"encoder_load_ms": out.get("encoder_load_ms")},
+    }
+
+
 def child_main(argv: list[str]) -> int:
     """The child: encode, sample, write the result. Runs only inside the spawned process."""
     if len(argv) < 2:
@@ -439,10 +528,16 @@ def child_main(argv: list[str]) -> int:
     sampler = _SpillSampler(breach_path=result_path.parent / BREACH_FILE)
     sampler.start()
     started = time.perf_counter()
+    note = lambda message: print(message, flush=True)
+    kind = request.get("kind") or "text_encode"
     try:
-        staged = engine_bridge._encode_text_only(
-            request["family"], request.get("prompt") or "", request.get("negative") or "",
-            lambda message: print(message, flush=True))
+        if kind == "h3_conditioning":
+            staged = _run_h3_conditioning_child(request, note)
+        elif kind == "h3_prompt":
+            staged = _run_h3_prompt_child(request, note)
+        else:
+            staged = engine_bridge._encode_text_only(
+                request["family"], request.get("prompt") or "", request.get("negative") or "", note)
     finally:
         sampler.stop()
         if sampler.samples == 0:

@@ -144,16 +144,63 @@ Result<std::vector<float>> CheckpointBlockSource::vector(VectorSlot slot) {
 // ---------------------------------------------------------------------------------------------- RoPE tables
 
 struct RopeTables::Impl {
+  host::Context* ctx{nullptr};
   std::uint32_t tokens{0};
+  std::uint32_t heads{0};
+  std::uint32_t head_dim{0};
   std::uint32_t pairs{0};
   std::uint32_t inner{0};
   DType act{DType::F32};
-  std::optional<host::Buffer> cos_ext;  // [tokens, inner]: the token's cos of angle i at channels i and i + pairs of every head, 1 elsewhere
-  std::optional<host::Buffer> sin_ext;  // the same for sin, 0 elsewhere
-  std::optional<host::Buffer> swap;     // [head_dim, head_dim]: x . swap puts -x[i + pairs] at channel i and x[i] at channel i + pairs, 0 elsewhere
+  mutable std::vector<float> cos_angles;
+  mutable std::vector<float> sin_angles;
+  mutable std::optional<host::Buffer> cos_ext;  // [tokens, inner]: the token's cos of angle i at channels i and i + pairs of every head, 1 elsewhere
+  mutable std::optional<host::Buffer> sin_ext;  // the same for sin, 0 elsewhere
+  mutable std::optional<host::Buffer> swap;     // [head_dim, head_dim]: x . swap puts -x[i + pairs] at channel i and x[i] at channel i + pairs, 0 elsewhere
   // ABI 1.11's HEAD_ROPE reads the angles themselves, [tokens, pairs] in the activation type: the same roundings of the same floats as the
   // expanded tables hold, in pairs / inner of their bytes (the expanded ones are [tokens, inner] each).
   std::optional<host::Buffer> cos_compact, sin_compact;
+
+  Status ensure_expanded() const {
+    if (cos_ext && sin_ext && swap) return {};
+    const std::uint64_t d = head_dim, p = pairs, in = inner, T = tokens;
+    std::vector<float> c(static_cast<std::size_t>(T * in), 1.0F), s(static_cast<std::size_t>(T * in), 0.0F);
+    for (std::uint64_t t = 0; t < T; ++t) {
+      for (std::uint64_t h = 0; h < heads; ++h) {
+        const std::uint64_t base = t * in + h * d;
+        for (std::uint64_t i = 0; i < p; ++i) {
+          const float cv = cos_angles[static_cast<std::size_t>(t * p + i)];
+          const float sv = sin_angles[static_cast<std::size_t>(t * p + i)];
+          c[static_cast<std::size_t>(base + i)] = cv;
+          c[static_cast<std::size_t>(base + p + i)] = cv;
+          s[static_cast<std::size_t>(base + i)] = sv;
+          s[static_cast<std::size_t>(base + p + i)] = sv;
+        }
+      }
+    }
+    std::vector<float> sw(static_cast<std::size_t>(d * d), 0.0F);
+    for (std::uint64_t i = 0; i < p; ++i) {
+      sw[static_cast<std::size_t>((i + p) * d + i)] = -1.0F;  // channel i receives -x[i + pairs]
+      sw[static_cast<std::size_t>(i * d + (i + p))] = 1.0F;   // channel i + pairs receives x[i]
+    }
+    struct Item {
+      std::optional<host::Buffer>* slot;
+      const std::vector<float>* values;
+    };
+    const Item items[] = {{&cos_ext, &c}, {&sin_ext, &s}, {&swap, &sw}};
+    for (const Item& item : items) {
+      if (*item.slot) continue;
+      Result<host::Buffer> buffer = upload_values(*ctx, act, *item.values);
+      if (!buffer) {
+        Error e = std::move(buffer).take_error();
+        e.message = "H3 RoPE tables: " + e.message;
+        return e;
+      }
+      item.slot->emplace(std::move(buffer).value());
+    }
+    std::vector<float>().swap(cos_angles);
+    std::vector<float>().swap(sin_angles);
+    return {};
+  }
 };
 
 RopeTables::RopeTables(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
@@ -183,38 +230,21 @@ Result<RopeTables> RopeTables::create(host::Context& context, const BlockDims& d
                                                   static_cast<unsigned long long>(angles), cos.size(), sin.size()));
   }
 
-  const std::uint64_t inner = dims.inner();
-  const std::uint64_t d = dims.head_dim, p = dims.rope_pairs;
-  std::vector<float> c(static_cast<std::size_t>(tokens * inner), 1.0F), s(static_cast<std::size_t>(tokens * inner), 0.0F);
-  for (std::uint64_t t = 0; t < tokens; ++t) {
-    for (std::uint64_t h = 0; h < dims.heads; ++h) {
-      const std::uint64_t base = t * inner + h * d;
-      for (std::uint64_t i = 0; i < p; ++i) {
-        const float cv = cos[static_cast<std::size_t>(t * p + i)], sv = sin[static_cast<std::size_t>(t * p + i)];
-        c[static_cast<std::size_t>(base + i)] = cv;
-        c[static_cast<std::size_t>(base + p + i)] = cv;
-        s[static_cast<std::size_t>(base + i)] = sv;
-        s[static_cast<std::size_t>(base + p + i)] = sv;
-      }
-    }
-  }
-  std::vector<float> swap(static_cast<std::size_t>(d * d), 0.0F);
-  for (std::uint64_t i = 0; i < p; ++i) {
-    swap[static_cast<std::size_t>((i + p) * d + i)] = -1.0F;  // channel i receives -x[i + pairs]
-    swap[static_cast<std::size_t>(i * d + (i + p))] = 1.0F;   // channel i + pairs receives x[i]
-  }
-
   auto impl = std::make_unique<Impl>();
+  impl->ctx = &context;
   impl->tokens = tokens;
+  impl->heads = dims.heads;
+  impl->head_dim = dims.head_dim;
   impl->pairs = dims.rope_pairs;
   impl->inner = dims.inner();
   impl->act = activation;
+  impl->cos_angles.assign(cos.begin(), cos.end());
+  impl->sin_angles.assign(sin.begin(), sin.end());
   struct Item {
     std::optional<host::Buffer>* slot;
     const std::vector<float>* values;
   };
-  const std::vector<float> compact_cos(cos.begin(), cos.end()), compact_sin(sin.begin(), sin.end());
-  const Item items[] = {{&impl->cos_ext, &c}, {&impl->sin_ext, &s}, {&impl->swap, &swap}, {&impl->cos_compact, &compact_cos}, {&impl->sin_compact, &compact_sin}};
+  const Item items[] = {{&impl->cos_compact, &impl->cos_angles}, {&impl->sin_compact, &impl->sin_angles}};
   for (const Item& item : items) {
     Result<host::Buffer> buffer = upload_values(context, activation, *item.values);
     if (!buffer) {
@@ -291,6 +321,7 @@ struct H3Block::Impl : StageOps {
   Result<std::vector<float>> fetch(const host::Buffer& buffer, std::uint64_t elements, DType type);
 
   Status ensure_scratch(std::uint32_t tokens, std::uint32_t temb_rows);
+  Status ensure_x(std::uint64_t tokens);
   Status ensure_sw(std::uint64_t tokens);
   Status ensure_u(std::uint64_t tokens);
   Status ensure_gate(std::uint64_t tokens);
@@ -405,6 +436,7 @@ Status H3Block::Impl::heads_merge(const host::Buffer& x, const host::Buffer& y, 
 }
 
 Status H3Block::Impl::apply_rope(const host::Buffer& t, const RopeTables::Impl& rope, std::uint64_t tokens) {
+  if (Status s = rope.ensure_expanded(); !s.ok()) return s;
   if (Status s = ensure_sw(tokens); !s.ok()) return s;
   const std::uint64_t in = inner();
   // sw = t . swap, over every head's row of head_dim channels: the rotated halves exchanged, one of them negated
@@ -478,6 +510,14 @@ Result<std::vector<float>> H3Block::Impl::fetch(const host::Buffer& buffer, std:
   return decode(type, bytes);
 }
 
+Status H3Block::Impl::ensure_x(std::uint64_t tokens) {
+  if (scratch.x) return {};
+  Result<host::Buffer> buffer = ctx->allocate(std::max<std::uint64_t>(tokens * dims.hidden * act_bytes(), 16));
+  if (!buffer) return std::move(buffer).take_error();
+  scratch.x.emplace(std::move(buffer).value());
+  return {};
+}
+
 Status H3Block::Impl::ensure_sw(std::uint64_t tokens) {
   if (scratch.sw) return {};
   Result<host::Buffer> buffer = ctx->allocate(std::max<std::uint64_t>(tokens * inner() * act_bytes(), 16));
@@ -503,10 +543,10 @@ Status H3Block::Impl::ensure_gate(std::uint64_t tokens) {
 }
 
 Status H3Block::Impl::ensure_scratch(std::uint32_t tokens, std::uint32_t temb_rows) {
-  if (scratch.x && scratch.tokens == tokens && scratch.temb_rows == temb_rows) return {};
+  if (scratch.n && scratch.tokens == tokens && scratch.temb_rows == temb_rows) return {};
   rotation.valid = false;
   // A run that keeps the residual stream on the device ends without a wait, so work may still be queued on the buffers about to go.
-  if (scratch.x) {
+  if (scratch.n) {
     if (Status s = ctx->synchronize(); !s.ok()) return s;
   }
   Scratch fresh;
@@ -521,7 +561,6 @@ Status H3Block::Impl::ensure_scratch(std::uint32_t tokens, std::uint32_t temb_ro
     std::uint64_t bytes;
   };
   const Item items[] = {
-      {&fresh.x, T * D * a},
       {&fresh.n, T * D * a},
       {&fresh.q, T * in * a},
       {&fresh.k, T * in * a},
@@ -834,6 +873,7 @@ Status H3Block::Impl::begin(const BlockInputs& in) {
   if (in.hidden != nullptr) {
     stream = in.hidden;
   } else {
+    ZB_TRY("scratch buffers", ensure_x(in.tokens));
     stream = &*s.x;
     ZB_TRY("upload x", upload_into(*s.x, act, in.x));
   }
