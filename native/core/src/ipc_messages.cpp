@@ -350,6 +350,38 @@ Result<PingCmd> decode_ping(std::span<const std::uint8_t> bytes) {
   return out;
 }
 
+std::vector<std::uint8_t> encode_enhance_prompt(const EnhancePromptSpec& c) {
+  wire::Writer w;
+  w.put_string(1, c.prompt).put_string(2, c.mode);
+  if (c.image) w.put_message(3, encode_payload_ref(*c.image));
+  w.put_int(4, c.seed).put_string(5, c.family).put_string(6, c.generation_kind);
+  return std::move(w).take();
+}
+
+Result<EnhancePromptSpec> decode_enhance_prompt(std::span<const std::uint8_t> bytes) {
+  EnhancePromptSpec out;
+  Status st = for_each_field(bytes, [&](const wire::Field& f) -> Status {
+    switch (f.number) {
+      case 1: return take(wire::as_string(f), &out.prompt);
+      case 2: return take(wire::as_string(f), &out.mode);
+      case 3: {
+        Result<std::span<const std::uint8_t>> body = wire::as_message(f);
+        if (!body) return std::move(body).take_error();
+        Result<PayloadRef> ref = decode_payload_ref(*body);
+        if (!ref) return std::move(ref).take_error();
+        out.image = std::move(ref).value();
+        return {};
+      }
+      case 4: return take(wire::as_i64(f), &out.seed);
+      case 5: return take(wire::as_string(f), &out.family);
+      case 6: return take(wire::as_string(f), &out.generation_kind);
+      default: return {};
+    }
+  });
+  if (!st) return std::move(st).take_error();
+  return out;
+}
+
 // ---------------------------------------------------------------------------------------------- events
 
 std::vector<std::uint8_t> encode_step_progress(const StepProgress& s) {
@@ -648,6 +680,8 @@ std::vector<std::uint8_t> encode_command(const Command& m) {
     w.put_message(2, encode_cancel(*cancel));
   } else if (const auto* settings = std::get_if<SettingsCmd>(&m.body)) {
     w.put_message(3, encode_settings(*settings));
+  } else if (const auto* enhance = std::get_if<EnhancePromptSpec>(&m.body)) {
+    w.put_message(5, encode_enhance_prompt(*enhance));
   } else if (const auto* shutdown = std::get_if<ShutdownCmd>(&m.body)) {
     w.put_message(7, encode_shutdown(*shutdown));
   } else if (const auto* ping = std::get_if<PingCmd>(&m.body)) {
@@ -684,6 +718,12 @@ Result<Command> decode_command(std::span<const std::uint8_t> bytes) {
         out.body = std::move(v).value();
         return {};
       }
+      case 5: {
+        Result<EnhancePromptSpec> v = decode_enhance_prompt(*body);
+        if (!v) return std::move(v).take_error();
+        out.body = std::move(v).value();
+        return {};
+      }
       case 7: {
         Result<ShutdownCmd> v = decode_shutdown(*body);
         if (!v) return std::move(v).take_error();
@@ -696,7 +736,7 @@ Result<Command> decode_command(std::span<const std::uint8_t> bytes) {
         out.body = std::move(v).value();
         return {};
       }
-      default:  // upscale, enhance_prompt, benchmark
+      default:  // upscale, benchmark
         out.body = UnimplementedCommand{f.number};
         return {};
     }

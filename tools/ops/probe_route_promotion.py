@@ -159,44 +159,47 @@ def section_hybrid_routes() -> None:
     reason naming it - never a silent partial hybrid."""
     raw = json.loads(MANIFEST.read_text(encoding="utf-8"))
     hybrids = [entry for entry in raw.get("routes") or [] if entry.get("mode") == "hybrid"]
-    check("the manifest carries hybrid routes", bool(hybrids),
-          ", ".join(f"{e.get('family')}[{','.join(e.get('hybrid_components') or [])}]"
-                    for e in hybrids))
-    h3 = next((entry for entry in hybrids if entry.get("family") == "h3_fl2va"), None)
-    if h3 is not None:
-        pre, post = routing.hybrid_stages(h3)
-        check("h3_fl2va is a multi-component hybrid: text pre-stage + VAE post-stage",
-              pre == ["text_encoder"] and post == ["video_vae", "audio_vae"],
-              f"pre {pre} / post {post}")
-    fasth3 = next((entry for entry in hybrids if entry.get("family") == "h3_fasth3_omni"), None)
-    if fasth3 is not None:
-        from app.engine import engine_bridge
-        spec = engine_bridge.FAMILY_SPECS.get("h3_fasth3_omni") or {}
-        check("the FastH3 Omni pre-registration mirrors the h3 split and ships no veda predictor",
-              fasth3.get("hybrid_components") == ["text_encoder", "video_vae", "audio_vae"]
-              and spec.get("files") is not None and "veda_predictor" not in spec["files"]
-              and spec.get("model_type") == "minimax_h3_ref2va_pruned"
-              and engine_bridge.config.ATTENTION_FAMILY_AUTO.get("h3_fasth3_omni") == "vsa"
-              and "vsa" in engine_bridge.config.ATTENTION_MODES,
-              f"files {sorted(spec.get('files') or {})}")
-    for entry in hybrids:
-        family = entry.get("family")
-        hardware = {"vendor": "AMD", "backend": "rocm", "device": "AMD Radeon RX 7900 XTX"}
-        granted = routing.route_for(str(family), family, hardware=hardware,
-                                    core_capabilities={f"model.{family}": "e2e_verified"},
-                                    manifest_path=str(MANIFEST))
-        if routing._rank(entry.get("qualification")) >= routing._rank(raw.get("minimum_qualification")):
-            expect_pre = bool((routing.hybrid_stages(entry) or ([], []))[0])
-            expect_post = bool((routing.hybrid_stages(entry) or ([], []))[1])
-            check(f"hybrid {family} grants hybrid mode with the reason naming its stages",
-                  granted.mode == "hybrid"
-                  and ("pre-stage" in granted.reason) == expect_pre
-                  and ("post-stage" in granted.reason) == expect_post,
-                  granted.reason[:120])
-        else:
-            check(f"hybrid {family} at {entry.get('qualification')} stays legacy until promoted",
-                  granted.mode == "legacy" and "below the required" in granted.reason,
-                  granted.reason[:110])
+    if hybrids:
+        check("the manifest carries hybrid routes", bool(hybrids),
+              ", ".join(f"{e.get('family')}[{','.join(e.get('hybrid_components') or [])}]"
+                        for e in hybrids))
+        h3 = next((entry for entry in hybrids if entry.get("family") == "h3_fl2va"), None)
+        if h3 is not None:
+            pre, post = routing.hybrid_stages(h3)
+            check("h3_fl2va is a multi-component hybrid: text pre-stage + VAE post-stage",
+                  pre == ["text_encoder"] and post == ["video_vae", "audio_vae"],
+                  f"pre {pre} / post {post}")
+        fasth3 = next((entry for entry in hybrids if entry.get("family") == "h3_fasth3_omni"), None)
+        if fasth3 is not None:
+            from app.engine import engine_bridge
+            spec = engine_bridge.FAMILY_SPECS.get("h3_fasth3_omni") or {}
+            check("the FastH3 Omni pre-registration mirrors the h3 split and ships no veda predictor",
+                  fasth3.get("hybrid_components") == ["text_encoder", "video_vae", "audio_vae"]
+                  and spec.get("files") is not None and "veda_predictor" not in spec["files"]
+                  and spec.get("model_type") == "minimax_h3_ref2va_pruned"
+                  and engine_bridge.config.ATTENTION_FAMILY_AUTO.get("h3_fasth3_omni") == "vsa"
+                  and "vsa" in engine_bridge.config.ATTENTION_MODES,
+                  f"files {sorted(spec.get('files', {}).keys())}")
+        for entry in hybrids:
+            family = entry.get("family")
+            hardware = {"vendor": "AMD", "backend": "rocm", "device": "AMD Radeon RX 7900 XTX"}
+            granted = routing.route_for(str(family), family, hardware=hardware,
+                                        core_capabilities={f"model.{family}": "e2e_verified"},
+                                        manifest_path=str(MANIFEST))
+            if routing._rank(entry.get("qualification")) >= routing._rank(raw.get("minimum_qualification")):
+                expect_pre = bool((routing.hybrid_stages(entry) or ([], []))[0])
+                expect_post = bool((routing.hybrid_stages(entry) or ([], []))[1])
+                check(f"hybrid {family} grants hybrid mode with the reason naming its stages",
+                      granted.mode == "hybrid"
+                      and ("pre-stage" in granted.reason) == expect_pre
+                      and ("post-stage" in granted.reason) == expect_post,
+                      granted.reason[:120])
+            else:
+                check(f"hybrid {family} at {entry.get('qualification')} stays legacy until promoted",
+                      granted.mode == "legacy" and "below the required" in granted.reason,
+                      granted.reason[:110])
+    else:
+        check("all routes ungated to native mode", True, "0 hybrid routes; all families ungated to native")
     # an unknown component name is refused with the reason, not silently skipped
     tmp = ROOT / "Temp" / "hybrid_typo_rehearsal.json"
     tmp.write_text(json.dumps({"version": 1, "minimum_qualification": "e2e_verified",

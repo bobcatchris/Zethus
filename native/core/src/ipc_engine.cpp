@@ -18,6 +18,7 @@
 #include "zethus/core/ltx25_pipeline.hpp"
 #include "zethus/core/wan22_pipeline.hpp"
 #include "zethus/core/dit2d_pipeline.hpp"
+#include "zethus/core/qwen9b_text.hpp"
 #include "zethus/core/vram_tier.hpp"  // Z-820 O4: the door judges at the device's own tier
 #include "zethus/formats/json.hpp"
 #include "zethus/models/adapter_binding.hpp"
@@ -240,7 +241,11 @@ constexpr double kGemmFlops = 2.0 * static_cast<double>(kDim) * static_cast<doub
 
 bool gpu_lease_held() {
   const char* value = std::getenv("ZETHUS_GPU_LEASE_HELD");
-  return value != nullptr && std::string_view(value) == "1";
+  if (!value) return false;
+  std::string_view v(value);
+  while (!v.empty() && (v.front() == ' ' || v.front() == '\t')) v.remove_prefix(1);
+  while (!v.empty() && (v.back() == ' ' || v.back() == '\t' || v.back() == '\r' || v.back() == '\n')) v.remove_suffix(1);
+  return v == "1" || v == "true" || v == "TRUE";
 }
 
 std::int64_t pick_seed() {
@@ -387,8 +392,8 @@ Capabilities JobEngine::capabilities() const {
   add("backend.version", description_.version);
   add("workload", "protocol_conformance");
   add("produces_media", "false");
-  add("commands", "generate,cancel,settings,ping,shutdown");
-  add("unsupported_commands", "upscale,enhance_prompt,benchmark");
+  add("commands", "generate,cancel,settings,enhance_prompt,ping,shutdown");
+  add("unsupported_commands", "upscale,benchmark");
   add("conformance_model_ids", "mock,conformance");
   for (const models::Manifest& manifest : config_.manifests) {
     const std::string family(models::canonical_family(manifest.family));
@@ -905,6 +910,187 @@ void JobEngine::submit(std::uint64_t owner, std::string job_id, GenerateSpec spe
   }
   std::lock_guard<std::mutex> lock(mutex_);
   worker_ = std::move(started);
+}
+
+void JobEngine::submit_enhance_prompt(std::uint64_t owner, std::string job_id, EnhancePromptSpec spec) {
+  if (job_id.empty()) job_id = new_job_id();
+  if (!plugin_) {
+    reject(owner, job_id, "the engine has no backend loaded");
+    return;
+  }
+  if (spec.prompt.empty()) {
+    reject(owner, job_id, "prompt is required for prompt enhancement");
+    return;
+  }
+
+  auto job = std::make_shared<Job>();
+  job->id = job_id;
+  job->owner = owner;
+  job->accepted_at = Clock::now();
+
+  std::thread previous;
+  std::string holder;
+  bool closed = false;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (closed_) {
+      closed = true;
+    } else if (active_) {
+      holder = active_->id;
+    } else {
+      active_ = job;
+      previous = std::move(worker_);
+    }
+  }
+  if (closed) {
+    reject(owner, job_id, "the core is stopping and takes no new job");
+    return;
+  }
+  if (!holder.empty()) {
+    reject(owner, job_id, "one job runs at a time and job " + holder + " holds the engine");
+    return;
+  }
+  if (previous.joinable()) previous.join();
+
+  std::thread started;
+  try {
+    started = std::thread([this, job, spec = std::move(spec)]() mutable {
+      run_enhance_prompt(job, std::move(spec));
+    });
+  } catch (...) {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      active_.reset();
+      idle_cv_.notify_all();
+    }
+    reject(owner, job_id, "the core could not start a thread for this job");
+    return;
+  }
+  std::lock_guard<std::mutex> lock(mutex_);
+  worker_ = std::move(started);
+}
+
+void JobEngine::run_enhance_prompt(const std::shared_ptr<Job>& job, EnhancePromptSpec spec) {
+  const auto begun = Clock::now();
+  bool terminal_sent = false;
+  bool slot_freed = false;
+
+  const auto release_slot = [&] {
+    if (!slot_freed) {
+      slot_freed = true;
+      publish(job->owner, make_outcome_event("job_released", job->id, R"({"lock_released":true})"));
+      std::lock_guard<std::mutex> lock(mutex_);
+      active_.reset();
+      idle_cv_.notify_all();
+    }
+  };
+
+  const auto finish = [&](Event terminal) {
+    {
+      std::lock_guard<std::mutex> job_lock(job->mutex);
+      job->finished = true;
+    }
+    publish(job->owner, std::move(terminal));
+    terminal_sent = true;
+    release_slot();
+  };
+
+  const auto wall = [&] { return rounded(seconds_of(Clock::now() - begun), 1000.0); };
+
+  const auto fail = [&](const std::string& message) {
+    const double wall_s = wall();
+    json::Writer rest(false);
+    rest.begin_object().key("error").value(message).key("wall_s").raw(json_number(wall_s)).end_object();
+    finish(make_outcome_event("job_failed", job->id, rest.str(), message, 0.0, 0.0, wall_s));
+  };
+
+  const auto finish_cancelled = [&](Clock::time_point flagged) {
+    const double wall_s = wall();
+    const double latency_ms = rounded(seconds_of(Clock::now() - flagged) * 1000.0, 100.0);
+    json::Writer rest(false);
+    rest.begin_object()
+        .key("cancel_latency_ms").raw(json_number(latency_ms))
+        .key("wall_s").raw(json_number(wall_s))
+        .key("reason").value(job->cancel_reason)
+        .end_object();
+    finish(make_outcome_event("job_cancelled", job->id, rest.str(), {}, latency_ms, 0.0, wall_s));
+  };
+
+  try {
+    {
+      json::Writer w(false);
+      w.begin_object();
+      w.key("dispatch_ms").raw(json_number(rounded(seconds_of(begun - job->accepted_at) * 1000.0, 10.0)));
+      w.key("kind").value("enhance_prompt");
+      w.key("execution_mode").value("native");
+      w.key("engine").value("zethus-core");
+      w.key("backend").value(config_.backend);
+      w.end_object();
+      publish(job->owner, make_outcome_event("job_started", job->id, w.str()));
+    }
+
+    std::filesystem::path qwen_dir = config_.checkpoint_root / "encoders" / "Qwen3_5_9B_Abliterated";
+    std::error_code ec;
+    if (!std::filesystem::is_directory(qwen_dir, ec)) {
+      qwen_dir = config_.checkpoint_root / "Qwen3_5_9B_Abliterated";
+    }
+
+    auto cancel_fn = [job]() -> bool {
+      std::lock_guard<std::mutex> lock(job->mutex);
+      return job->cancel_requested;
+    };
+
+    if (cancel_fn()) {
+      finish_cancelled(job->cancel_at);
+      return;
+    }
+
+    auto qwen_res = core::qwen9b::Qwen9bEngine::load(qwen_dir, nullptr, cancel_fn);
+    if (!qwen_res) {
+      fail("failed to load Qwen 9B prompt enhancer: " + qwen_res.error().message);
+      return;
+    }
+    auto qwen = std::move(qwen_res).value();
+
+    auto on_progress = [this, job](std::uint32_t step, std::uint32_t total, std::string_view stage) {
+      Event p;
+      p.name = "step_progress";
+      p.job_id = job->id;
+      p.ts_unix_ns = unix_time_ns();
+      p.mode = "native";
+      StepProgress sp;
+      sp.step = step;
+      sp.total_steps = total;
+      sp.phase = std::string(stage);
+      sp.status = std::string(stage);
+      p.body = std::move(sp);
+      publish(job->owner, std::move(p));
+    };
+
+    auto enhance_res = qwen->enhance_prompt(spec.prompt, spec.mode, spec.family, spec.generation_kind, spec.seed, on_progress, cancel_fn);
+    if (!enhance_res) {
+      if (cancel_fn()) {
+        finish_cancelled(job->cancel_at);
+      } else {
+        fail("enhance_prompt failed: " + enhance_res.error().message);
+      }
+      return;
+    }
+
+    const double wall_s = wall();
+    json::Writer result_w(false);
+    result_w.begin_object();
+    result_w.key("text").value(enhance_res->text);
+    result_w.key("seconds").raw(json_number(enhance_res->duration_seconds));
+    result_w.key("tokens_generated").value(enhance_res->tokens_generated);
+    result_w.end_object();
+
+    finish(make_outcome_event("job_completed", job->id, result_w.str(), {}, 0.0, 0.0, wall_s));
+  } catch (const std::exception& e) {
+    fail(std::string("enhance_prompt exception: ") + e.what());
+  } catch (...) {
+    fail("enhance_prompt exception: unknown");
+  }
 }
 
 void JobEngine::cancel(std::uint64_t requester, const std::string& job_id, const std::string& reason) {

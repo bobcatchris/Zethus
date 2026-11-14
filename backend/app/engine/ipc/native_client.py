@@ -382,6 +382,54 @@ class ZethusCoreClient:
             raise JobRejected(job_id, last.get("reason") or last.get("error") or "rejected by core")
         raise JobFailed(job_id, last.get("error") or "generation failed on the native core")
 
+    def run_enhance_prompt(self, job: dict, *, emit=None, cancel_flag=None,
+                           timeout_s: float | None = None) -> dict:
+        """Send ``enhance_prompt`` and relay events until the job terminates."""
+        job_id = job.get("job_id") or messages.new_request_id()
+        spec = {
+            "prompt": str(job.get("prompt") or ""),
+            "mode": str(job.get("mode") or "cinematic"),
+            "image": None,
+            "seed": int(job.get("seed") or 42),
+            "family": str(job.get("family") or "qwen21_turbo"),
+            "generation_kind": str(job.get("generation_kind") or "image"),
+        }
+        self._send_command("enhance_prompt", spec, job_id=job_id)
+        watcher = None
+        if cancel_flag is not None:
+            watcher = threading.Thread(target=self._cancel_watcher,
+                                       args=(job_id, cancel_flag), daemon=True)
+            watcher.start()
+
+        outcome: dict = {}
+
+        def relay(evt: dict) -> None:
+            other = evt.get("job_id")
+            if other and other != job_id:
+                self.dropped_foreign_events += 1
+                return
+            if emit is not None:
+                emit(evt)
+
+        def terminal(evt: dict) -> bool:
+            if evt.get("job_id") == job_id and evt.get("event") in (
+                    "job_completed", "job_failed", "job_cancelled", "job_rejected"):
+                outcome.update(evt)
+            return evt.get("job_id") == job_id and evt.get("event") == "job_released"
+
+        self.pump_until(terminal, emit=relay, timeout_s=timeout_s or 900.0,
+                        timeout_message=f"core enhance_prompt job {job_id}")
+        last = outcome or {"event": "job_failed", "job_id": job_id,
+                           "error": "core released the job without a terminal event"}
+        kind = last.get("event")
+        if kind == "job_completed":
+            return dict(last.get("result") or {})
+        if kind == "job_cancelled":
+            raise JobCancelled(job_id, last.get("cancel_latency_ms"))
+        if kind == "job_rejected":
+            raise JobRejected(job_id, last.get("reason") or last.get("error") or "rejected by core")
+        raise JobFailed(job_id, last.get("error") or "enhance_prompt failed on the native core")
+
     def _cancel_watcher(self, job_id: str, cancel_flag: threading.Event):
         """Wake when the gateway's cancel plumbing sets the flag, and put the
         cancel command straight onto the idle control channel (the pump keeps

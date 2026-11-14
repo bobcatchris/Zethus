@@ -177,7 +177,7 @@ $outputsRoot = Join-Path $repo "outputs"
 if ($Backend -ne "mock" -and -not (Test-Path -LiteralPath $ckptsRoot -PathType Container)) {
     throw "the checkpoint root '$ckptsRoot' is not a directory; the core would refuse to start on it (set ZETHUS_CKPTS_DIR to the directory that holds the checkpoints)"
 }
-$cliArgs = @("serve", "--pipe-base", $PipeBase, "--backend", $Backend, "--plugin-dir", $PluginDir, "--ckpts", "`"$ckptsRoot`"", "--outputs", "`"$outputsRoot`"")
+$cliArgs = @("serve", "--pipe-base", $PipeBase, "--backend", $Backend, "--plugin-dir", $PluginDir, "--ckpts", $ckptsRoot, "--outputs", $outputsRoot)
 $proc = Start-Process -FilePath $exe -ArgumentList $cliArgs -WorkingDirectory $repo -PassThru -WindowStyle Hidden
 Write-Host "[start] $exe $($cliArgs -join ' ') (pid $($proc.Id), scratch $scratch)"
 

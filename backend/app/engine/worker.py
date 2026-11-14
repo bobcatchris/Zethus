@@ -750,6 +750,25 @@ class EngineWorker:
             return self._enhance_prompt_body(job, flag, beat)
 
     def _enhance_prompt_body(self, job: dict, flag: threading.Event, beat: "_ProgressHeartbeat") -> dict:
+        prompt = job.get("prompt", "")
+        try:
+            from .ipc import ZethusCoreClient
+            client = ZethusCoreClient.connect(timeout_s=0.5)
+            commands = client.peer_capabilities.get("commands", "").split(",")
+            if "enhance_prompt" in commands:
+                try:
+                    res = client.run_enhance_prompt(job, emit=self.emit, cancel_flag=flag)
+                    return {
+                        "text": res.get("text", prompt),
+                        "seconds": res.get("seconds", 0.0),
+                        "tokens": res.get("tokens_generated", 0),
+                    }
+                finally:
+                    client.close()
+            client.close()
+        except Exception:
+            pass
+
         import io
         import base64
         from PIL import Image

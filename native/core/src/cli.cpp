@@ -1006,18 +1006,24 @@ ServeRoots serve_roots(const std::string& ckpts_flag, const std::string& ckpts_e
   if (manifest_dir && manifest_dir->filename() == "manifests" && manifest_dir->parent_path().filename() == "native") {
     repository = manifest_dir->parent_path().parent_path();
   }
+  const auto unquote = [](std::string s) -> std::string {
+    while (s.size() >= 2 && ((s.front() == '"' && s.back() == '"') || (s.front() == '\'' && s.back() == '\''))) {
+      s = s.substr(1, s.size() - 2);
+    }
+    return s;
+  };
   if (!ckpts_flag.empty()) {
-    roots.checkpoints = absolute_or_same(path_from_utf8(ckpts_flag));
+    roots.checkpoints = absolute_or_same(path_from_utf8(unquote(ckpts_flag)));
     roots.checkpoints_from = "--ckpts";
   } else if (!ckpts_env.empty()) {
-    roots.checkpoints = absolute_or_same(path_from_utf8(ckpts_env));
+    roots.checkpoints = absolute_or_same(path_from_utf8(unquote(ckpts_env)));
     roots.checkpoints_from = "ZETHUS_CKPTS_DIR";
   } else if (repository) {
     roots.checkpoints = *repository / "ckpts";
     roots.checkpoints_from = "the repository of " + path_to_utf8(*manifest_dir);
   }
   if (!outputs_flag.empty()) {
-    roots.outputs = absolute_or_same(path_from_utf8(outputs_flag));
+    roots.outputs = absolute_or_same(path_from_utf8(unquote(outputs_flag)));
     roots.outputs_from = "--outputs";
   } else if (repository) {
     roots.outputs = *repository / "outputs";

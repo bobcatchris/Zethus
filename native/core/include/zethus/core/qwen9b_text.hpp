@@ -1,0 +1,90 @@
+// Qwen 9B unified text encoder and prompt enhancer for native pipelines.
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "zethus/core/backend_host.hpp"
+#include "zethus/formats/dtype.hpp"
+#include "zethus/formats/safetensors.hpp"
+#include "zethus/runtime/result.hpp"
+
+namespace zethus::core::qwen9b {
+
+struct Qwen9bConfig {
+  std::uint32_t vocab_size{248320};
+  std::uint32_t hidden_size{4096};
+  std::uint32_t intermediate_size{12288};
+  std::uint32_t num_layers{32};
+  std::uint32_t num_heads{16};
+  std::uint32_t num_key_value_heads{4};
+  float eps{1e-6F};
+};
+
+struct TextEmbedding {
+  std::vector<float> values;       // [tokens, hidden_size] in row-major order
+  std::uint32_t tokens{0};
+  std::uint32_t hidden_size{4096};
+};
+
+struct EnhanceOutcome {
+  std::string text;
+  double duration_seconds{0.0};
+  std::uint32_t tokens_generated{0};
+};
+
+using ProgressCallback = std::function<void(std::uint32_t step, std::uint32_t total, std::string_view stage)>;
+using CancelFn = std::function<bool()>;
+
+class Qwen9bEngine {
+ public:
+  static Result<std::shared_ptr<Qwen9bEngine>> load(const std::filesystem::path& checkpoint_dir,
+                                                    host::Context* context = nullptr,
+                                                    const CancelFn& cancel = {});
+
+  Qwen9bEngine(Qwen9bConfig config, std::filesystem::path checkpoint_dir, host::Context* context);
+  ~Qwen9bEngine();
+
+  Qwen9bEngine(const Qwen9bEngine&) = delete;
+  Qwen9bEngine& operator=(const Qwen9bEngine&) = delete;
+
+  // Encodes prompt text into normalized 4096-dim token embeddings
+  Result<TextEmbedding> encode_text(std::string_view prompt,
+                                    std::uint32_t max_tokens = 512,
+                                    const CancelFn& cancel = {});
+
+  // Encodes pre-tokenized token IDs into 4096-dim token embeddings
+  Result<TextEmbedding> encode_ids(std::span<const std::int64_t> ids,
+                                   std::span<const std::uint8_t> attention_mask = {},
+                                   const CancelFn& cancel = {});
+
+  // Autoregressively rewrites prompt using the Qwen 9B instruction templates
+  Result<EnhanceOutcome> enhance_prompt(std::string_view prompt,
+                                        std::string_view mode,
+                                        std::string_view family,
+                                        std::string_view generation_kind,
+                                        std::int64_t seed = 42,
+                                        const ProgressCallback& on_progress = {},
+                                        const CancelFn& cancel = {});
+
+  const Qwen9bConfig& config() const noexcept { return config_; }
+
+ private:
+  struct Impl;
+  Qwen9bConfig config_;
+  std::filesystem::path checkpoint_dir_;
+  host::Context* context_{nullptr};
+  std::unique_ptr<Impl> impl_;
+};
+
+// Formats prompt enhancement instructions for specific model family and kind
+std::string format_instructions(std::string_view family, std::string_view kind, bool is_i2v = false, bool has_image = false);
+
+}  // namespace zethus::core::qwen9b

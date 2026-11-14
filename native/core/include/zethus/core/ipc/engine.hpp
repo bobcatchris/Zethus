@@ -182,6 +182,7 @@ class JobEngine {
   // Starts the job on its own thread and returns at once. A request that cannot run (busy, unknown model, a
   // value out of range) is answered with job_rejected then job_released on the same events path, never silently.
   void submit(std::uint64_t owner, std::string job_id, GenerateSpec spec);
+  void submit_enhance_prompt(std::uint64_t owner, std::string job_id, EnhancePromptSpec spec);
 
   // Raises the cancel flag of the running job `job_id` (any job when `job_id` is empty) and publishes
   // cancel_ack for `requester`. The job answers with job_cancelled and job_released from its own thread.
@@ -236,6 +237,7 @@ class JobEngine {
                  const std::function<std::optional<std::chrono::steady_clock::time_point>()>& cancelled_at,
                  const std::function<void(std::chrono::steady_clock::time_point)>& finish_cancelled, std::int64_t seed,
                  const SettingsRequest& applied);
+  void run_enhance_prompt(const std::shared_ptr<Job>& job, EnhancePromptSpec spec);
   std::string validate(const GenerateSpec& spec) const;
   void request_cancel(const std::shared_ptr<Job>& job, const std::string& reason);
 

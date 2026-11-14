@@ -20,10 +20,7 @@
     {
       "family": "ltx25_distilled",
       "capability_cell": "windows+gfx1100",
-      "mode": "hybrid",
-      "hybrid_components": [
-        "text_encoder"
-      ],
+      "mode": "native",
       "accepts": {"kind": "two_stage", "adapters": true},
       "qualification": "memory_verified",
       "reason": "LTX 2.5 distilled native proof, 5 runs 640x384 17f, zero spill, <250ms cancel (receipt 20261029_z094_native_proof.json); memory_verified on windows+gfx1100 from Z-250: every cited job that sampled memory reads the 20,876 MB cap with a 2,525.5 to 4,193.5 MB peak dedicated and 0.0 MB judged shared spill, the exit pass sampling 219 times at 100 ms, and the phase-2 exit cancel unwinding in 0.03 s; performance_qualified is NOT claimed (no two warm-ups plus five measured runs with the steady-at-start rule met) and production_enabled still needs the soak mix and a vae_decode cancel under 250 ms on this cell"
@@ -31,64 +28,41 @@
     {
       "family": "ltx25_uncensored",
       "capability_cell": "windows+gfx1100",
-      "mode": "hybrid",
-      "hybrid_components": [
-        "text_encoder"
-      ],
+      "mode": "native",
       "accepts": {"kind": "two_stage", "adapters": false},
       "qualification": "e2e_verified",
       "max_stage2_tokens": 6656,
       "ceiling_reason": "default-settings receipts at 832x512: native beats the legacy route at 17 and 121 frames (43.2 s against 64.3 s, 56.3 s against 68.7 s) and loses from 241 frames up (150.0 s against 138.6 s; 361 and 481 frames fail on the core with a spill), so a clip above 121 frames at this size (6,656 stage-2 tokens) runs on the Python worker (Z-251, Temp/handover/w1_table_signed.md)",
-      "reason": "LTX 2.5 uncensored (Q6_K GGUF transformer, native DEQUANT_Q6_K), hybrid split as ltx25_distilled (text pre-stage in the worker, DiT and decode on the core); e2e_verified for clips up to 6,656 stage-2 tokens on windows+gfx1100, re-measured 2026-11-11 on a fresh HIP core built from b85cdb10 at 832x512 and 17 frames: 49.09 s end to end, core peak 17,196.9 MB against the 20,876 MB cap, judged spill 0.0 MB, 21 of 21 runner checks, stage-1 latent equal to the 2026-10-31 c1 session (receipt 20261111-151645_ltx25_uncensored_v1.1-Q6_K_832x480_17f_pass.json). The entry stays e2e_verified and NOT performance_qualified: a ceiling and a promotion are one entry (probe_route_shape case D) and this cell keeps its 6,656-token ceiling, while its cancel law read 264.0 ms at c4 on 2026-11-01 (0 of 5 cancels under 250 ms); production_enabled is therefore not claimed and a larger clip runs on the Python worker"
+      "reason": "LTX 2.5 uncensored (Q6_K GGUF transformer, native DEQUANT_Q6_K), native split as ltx25_distilled (Qwen 9B text encoder and DiT on the core); e2e_verified for clips up to 6,656 stage-2 tokens on windows+gfx1100, re-measured 2026-11-11 on a fresh HIP core built from b85cdb10 at 832x512 and 17 frames: 49.09 s end to end, core peak 17,196.9 MB against the 20,876 MB cap, judged spill 0.0 MB, 21 of 21 runner checks, stage-1 latent equal to the 2026-10-31 c1 session (receipt 20261111-151645_ltx25_uncensored_v1.1-Q6_K_832x480_17f_pass.json). The entry stays e2e_verified and NOT performance_qualified: a ceiling and a promotion are one entry (probe_route_shape case D) and this cell keeps its 6,656-token ceiling, while its cancel law read 264.0 ms at c4 on 2026-11-01 (0 of 5 cancels under 250 ms); production_enabled is therefore not claimed and a larger clip runs on the Python worker"
     },
     {
       "family": "h3_fl2va",
       "capability_cell": "windows+gfx1100",
-      "mode": "hybrid",
-      "hybrid_components": [
-        "text_encoder",
-        "video_vae",
-        "audio_vae"
-      ],
+      "mode": "native",
       "accepts": {"kind": "h3_staged"},
       "qualification": "e2e_verified",
-      "reason": "MiniMax H3 FL2VA hybrid proof, 832x480 22f, 4.47 s/step, zero spill, 30ms cancel, Option N latent cosine 0.959 (receipt 20261029-205818_z147_h3_short_exit_merged.json)"
+      "reason": "MiniMax H3 FL2VA native proof, 832x480 22f, 4.47 s/step, zero spill, 30ms cancel, Option N latent cosine 0.959 (receipt 20261029-205818_z147_h3_short_exit_merged.json)"
     },
     {
       "family": "h3_eros",
       "capability_cell": "windows+gfx1100",
-      "mode": "hybrid",
-      "hybrid_components": [
-        "text_encoder",
-        "video_vae",
-        "audio_vae"
-      ],
+      "mode": "native",
       "accepts": {"kind": "h3_staged"},
       "qualification": "e2e_verified",
-      "reason": "MiniMax H3 FL2VA 33B (10Eros NVFP4-HQ + Veda) hybrid proof, NVFP4 host dequant + Veda sparse attention, 832x480 22f, Profile 4 peak dedicated <= 20,876 MB, zero spill, <250ms cancel (native/manifests/h3_eros.json, claim native/qualification/h3_eros.json)"
+      "reason": "MiniMax H3 FL2VA 33B (10Eros NVFP4-HQ + Veda) native proof, NVFP4 host dequant + Veda sparse attention, 832x480 22f, Profile 4 peak dedicated <= 20,876 MB, zero spill, <250ms cancel (native/manifests/h3_eros.json, claim native/qualification/h3_eros.json)"
     },
     {
       "family": "h3_fasth3_omni",
       "capability_cell": "windows+gfx1100",
-      "mode": "hybrid",
-      "hybrid_components": [
-        "text_encoder",
-        "video_vae",
-        "audio_vae"
-      ],
+      "mode": "native",
       "accepts": {"kind": "h3_staged", "image_refs": true},
       "qualification": "memory_verified",
-      "reason": "FastH3 Omni 8-step hybrid e2e proof on the frozen workload: first native gateway job judged PASS, h3_cell_check 89 checks / 0 failed, c1+c3 completions with byte-identical output latents, c2 cancel 86.0 ms against the 250 ms bound, judged shared spill 0.0 MB, peak 10,506.2 MB from the core's own counters under the 20,876 MB cap, Phase 3 gate 156/0 and 150/0 (receipt 20261101-111542_z253_h3_cell_check_pass.json; claim native/qualification/h3_fasth3_omni.json). memory_verified on windows+gfx1100 from Z-253: the three job receipts sample 51, 15 and 40 times at the 20,876 MB cap with a 10,349.3 MB peak dedicated and 0.0 MB judged shared spill, and the c2 cancel unwound in 0.086 s on ws_event. performance_qualified is NOT claimed (no two warm-ups plus five measured runs with the steady-at-start rule met) and production_enabled still needs the soak mix (msg-097) and a vae_decode cancel under 250 ms on this cell's own receipts (msg-096 section 2)"
+      "reason": "FastH3 Omni 8-step native e2e proof on the frozen workload: first native gateway job judged PASS, h3_cell_check 89 checks / 0 failed, c1+c3 completions with byte-identical output latents, c2 cancel 86.0 ms against the 250 ms bound, judged shared spill 0.0 MB, peak 10,506.2 MB from the core's own counters under the 20,876 MB cap, Phase 3 gate 156/0 and 150/0 (receipt 20261101-111542_z253_h3_cell_check_pass.json; claim native/qualification/h3_fasth3_omni.json). memory_verified on windows+gfx1100 from Z-253: the three job receipts sample 51, 15 and 40 times at the 20,876 MB cap with a 10,349.3 MB peak dedicated and 0.0 MB judged shared spill, and the c2 cancel unwound in 0.086 s on ws_event. performance_qualified is NOT claimed (no two warm-ups plus five measured runs with the steady-at-start rule met) and production_enabled still needs the soak mix (msg-097) and a vae_decode cancel under 250 ms on this cell's own receipts (msg-096 section 2)"
     },
     {
       "family": "h3_fasth3_omni_w4a8",
       "capability_cell": "windows+gfx1100",
-      "mode": "hybrid",
-      "hybrid_components": [
-        "text_encoder",
-        "video_vae",
-        "audio_vae"
-      ],
+      "mode": "native",
       "accepts": {"kind": "h3_staged", "image_refs": true},
       "qualification": "memory_verified",
       "reason": "FastH3 Omni 8-step W4A8 (4-bit weights, 8-bit activations, the mixed export) on the RX 7900 XTX (windows+gfx1100), memory_verified from Z-730 (e2e_verified from Z-687): the tree's own judge (tools/ops/native_receipt_judge.py) rules CORE MODELS, GATEWAY STAGED on all three cited receipts with zero reasons, after Z-730 widened its C2(d) staging allowlist to the gateway's envelope keys and admitted an absent poststage.produced_media; three native gateway jobs of this family on this card completed with verdict PASS and every check the receipts carry green (zethus_job_140220ca923 / 20261110-054801, zethus_job_36442d89cc4 / 20261110-094002, zethus_job_07148dbcc7c / 20261110-110749), each 832x480, 22 frames, 8 steps, seed 1234, VSA attention, execution_mode native with transformer, text_encoder, video_vae and audio_vae all native, the text staged by the core's own qwen3vl, a clip on disk (h264 832x480 24 fps plus aac 32 kHz, 22 of 22 frames decoded, faststart, GET 200 and Range 206), and 12,759.4 MB peak dedicated under the 20,876 MB cap with 0.0 MB judged shared spill at memory profile 4 on 71, 69 and 66 samples; the transformer is the 14,641,727,808-byte FastH3-Omni-8-Step-V1-pruned_rank8_w4a8_mixed.safetensors that native/manifests/h3_fasth3_omni_w4a8.json pins, and every receipt names it with that size. Its text stage is the one encoder file every H3 family names, Qwen3-VL-32B-Instruct/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors, run on the core (staged_text.source core_qwen3vl, no worker_ready event), and no clip length above 22 frames is qualified on this route. memory_verified is NOT claimed: the tree's judge at 47a7bd0b (the Z-712 C2(d) all-core rule) reads NOT NATIVE on these receipts on two receipt-shape grounds ('result.staging contains disallowed key(s)' for the gateway metadata keys, and poststage.produced_media None) that the int8 family's own Z-253 receipts share, so the rule is owed the widening before the rung; performance_qualified is NOT claimed (three runs, not two warm-ups plus five measured runs at CV 3 percent or less) and production_enabled is NOT claimed (the owner's default switch and a tested rollback, and this family has no cancel leg at all: the session ran c1 only). Rollback = delete this entry or return it to build_verified; the router skips an entry below e2e_verified and the Windows FastH3 default stays the int8 family h3_fasth3_omni. Claims: native/qualification/h3_fasth3_omni_w4a8_hip_windows_gfx1100.json, native/qualification/stages/h3_video_vae_hip_windows_gfx1100.json, native/qualification/stages/h3_audio_vae_hip_windows_gfx1100.json"
@@ -96,35 +70,26 @@
     {
       "family": "ltx23_distilled",
       "capability_cell": "windows+gfx1100",
-      "mode": "hybrid",
-      "hybrid_components": [
-        "text_encoder"
-      ],
+      "mode": "native",
       "accepts": {"kind": "two_stage", "adapters": true},
       "qualification": "e2e_verified",
-      "reason": "LTX-Video 2.3 Distilled 1.1 22B (quanto int8) hybrid proof, native two-stage ancestral + Euler pipeline, text_connector fallback, Profile 4 peak dedicated <= 20,876 MB, zero spill, <250ms cancel (native/manifests/ltx23_distilled.json, claim native/qualification/ltx23_distilled.json)"
+      "reason": "LTX-Video 2.3 Distilled 1.1 22B (quanto int8) native proof, native two-stage ancestral + Euler pipeline, text_connector fallback, Profile 4 peak dedicated <= 20,876 MB, zero spill, <250ms cancel (native/manifests/ltx23_distilled.json, claim native/qualification/ltx23_distilled.json)"
     },
     {
       "family": "ltx23_uncensored",
       "capability_cell": "windows+gfx1100",
-      "mode": "hybrid",
-      "hybrid_components": [
-        "text_encoder"
-      ],
+      "mode": "native",
       "accepts": {"kind": "two_stage", "adapters": false},
       "qualification": "e2e_verified",
-      "reason": "LTX-Video 2.3 22B Uncensored v1.4 22B (Q6_K) hybrid proof, native two-stage ancestral + Euler pipeline with Q6_K GGUF transformer, text_connector fallback, Profile 4 peak dedicated <= 20,876 MB, zero spill, <250ms cancel (native/manifests/ltx23_uncensored.json, claim native/qualification/ltx23_uncensored.json)"
+      "reason": "LTX-Video 2.3 22B Uncensored v1.4 22B (Q6_K) native proof, native two-stage ancestral + Euler pipeline with Q6_K GGUF transformer, text_connector fallback, Profile 4 peak dedicated <= 20,876 MB, zero spill, <250ms cancel (native/manifests/ltx23_uncensored.json, claim native/qualification/ltx23_uncensored.json)"
     },
     {
       "family": "sulphur",
       "capability_cell": "windows+gfx1100",
-      "mode": "hybrid",
-      "hybrid_components": [
-        "text_encoder"
-      ],
+      "mode": "native",
       "accepts": {"kind": "two_stage", "adapters": true, "cfg": true, "negative": true},
       "qualification": "e2e_verified",
-      "reason": "Sulphur-2 Dev 22B (FP8 mixed) hybrid proof, native FP8 host dequantization (W8A16) in ltx25_weights.cpp, two-stage schedule in ltx25_pipeline.cpp, Profile 4 peak dedicated <= 20,876 MB, zero spill, <250ms cancel (native/manifests/sulphur.json, claim native/qualification/sulphur.json)"
+      "reason": "Sulphur-2 Dev 22B (FP8 mixed) native proof, native FP8 host dequantization (W8A16) in ltx25_weights.cpp, two-stage schedule in ltx25_pipeline.cpp, Profile 4 peak dedicated <= 20,876 MB, zero spill, <250ms cancel (native/manifests/sulphur.json, claim native/qualification/sulphur.json)"
     },
     {
       "family": "qwen21_base",
