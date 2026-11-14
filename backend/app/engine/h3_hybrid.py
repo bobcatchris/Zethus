@@ -255,7 +255,7 @@ def _encode_prompt_worker(job: dict, note=None, items=()) -> dict:
 
     prompt = engine_bridge.camera_motion_prompt(job.get("prompt") or "", job.get("camera_motion"))
     cache = next((c for c in engine_bridge.PipelineCache._instances
-                  if (c.key in (H3_FAMILY, "h3_fasth3_omni", "h3_fasth3_omni_w4a8", "h3_eros") or c.key.startswith("h3_")) and c.handle), None)
+                  if c.handle and c.key and (c.key in (H3_FAMILY, "h3_fasth3_omni", "h3_fasth3_omni_w4a8", "h3_eros") or c.key.startswith("h3_"))), None)
     if cache is not None:
         handle = cache.ensure(cache.key, note)
         pipeline = handle.get("pipeline") or {}
