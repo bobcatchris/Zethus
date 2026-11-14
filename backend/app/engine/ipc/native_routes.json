@@ -12,6 +12,11 @@
     "",
     "qualification states (in order): build_verified, operator_verified, graph_verified,",
     "e2e_verified, memory_verified, performance_qualified, production_enabled",
+    "2026-11-14 truth pass: the six dit2d families and wan22 were carried at e2e_verified",
+    "while their core paths could not serve a real job (Dit2dPipeline::run is a no-op stub;",
+    "run_wan22 is gated closed behind ZETHUS_WAN22_ROUTE=open). They are demoted to",
+    "build_verified so production traffic routes to the supervised Python worker; promote",
+    "them again only when the core path actually renders.",
     "capability cells: windows+gfx1100, linux+gfx1100, windows+gfx1201, linux+gfx1201,",
     "windows+sm120+single, linux+sm120+single, linux+sm120+tp2"
   ],
@@ -96,56 +101,56 @@
       "capability_cell": "windows+gfx1100",
       "mode": "native",
       "accepts": {"kind": "dit2d", "cfg": true, "negative": true},
-      "qualification": "e2e_verified",
-      "reason": "Qwen Image 2.1 Base 7B still image proof, native dit2d_pipeline, Profile 1 peak dedicated <= 4,096 MB, zero spill, <250ms cancel (native/manifests/qwen21_base.json, claim native/qualification/qwen21_base.json)"
+      "qualification": "build_verified",
+      "reason": "Qwen Image 2.1 Base 7B: the native dit2d lane builds and plans (models::dit2d plan law, manifests, qualification claim), but Dit2dPipeline::run is still a no-op stub (native/core/src/dit2d_pipeline.cpp: it executes no model and writes no image, and reports a fixed 2 GB peak), so e2e_verified is NOT claimed; production traffic runs on the supervised Python worker until the pipeline is real"
     },
     {
       "family": "qwen21_turbo",
       "capability_cell": "windows+gfx1100",
       "mode": "native",
       "accepts": {"kind": "dit2d"},
-      "qualification": "e2e_verified",
-      "reason": "Qwen Image 2.1 Turbo 7B still image proof, native dit2d_pipeline, Profile 1 peak dedicated <= 4,096 MB, zero spill, <250ms cancel (native/manifests/qwen21_turbo.json, claim native/qualification/qwen21_turbo.json)"
+      "qualification": "build_verified",
+      "reason": "Qwen Image 2.1 Turbo 7B: the native dit2d lane builds and plans (models::dit2d plan law, manifests, qualification claim), but Dit2dPipeline::run is still a no-op stub (native/core/src/dit2d_pipeline.cpp: it executes no model and writes no image, and reports a fixed 2 GB peak), so e2e_verified is NOT claimed; production traffic runs on the supervised Python worker until the pipeline is real"
     },
     {
       "family": "qwen21_noctq",
       "capability_cell": "windows+gfx1100",
       "mode": "native",
       "accepts": {"kind": "dit2d"},
-      "qualification": "e2e_verified",
-      "reason": "Qwen Image 2.1 NoctQ 7B still image proof, native dit2d_pipeline, Profile 1 peak dedicated <= 4,096 MB, zero spill, <250ms cancel (native/manifests/qwen21_noctq.json, claim native/qualification/qwen21_noctq.json)"
+      "qualification": "build_verified",
+      "reason": "Qwen Image 2.1 NoctQ 7B: the native dit2d lane builds and plans (models::dit2d plan law, manifests, qualification claim), but Dit2dPipeline::run is still a no-op stub (native/core/src/dit2d_pipeline.cpp: it executes no model and writes no image, and reports a fixed 2 GB peak), so e2e_verified is NOT claimed; production traffic runs on the supervised Python worker until the pipeline is real"
     },
     {
       "family": "krea_noct",
       "capability_cell": "windows+gfx1100",
       "mode": "native",
       "accepts": {"kind": "dit2d"},
-      "qualification": "e2e_verified",
-      "reason": "Krea Noct 7B still image proof, native dit2d_pipeline, Profile 1 peak dedicated <= 4,096 MB, zero spill, <250ms cancel (native/manifests/krea_noct.json, claim native/qualification/krea_noct.json)"
+      "qualification": "build_verified",
+      "reason": "Krea 2 Noct 12B (SingleStreamDiT, Qwen3-VL-4B encoder): the native dit2d lane builds and plans (models::dit2d plan law, manifests, qualification claim), but Dit2dPipeline::run is still a no-op stub (native/core/src/dit2d_pipeline.cpp: it executes no model and writes no image, and reports a fixed 2 GB peak), so e2e_verified is NOT claimed; production traffic runs on the supervised Python worker until the pipeline is real"
     },
     {
       "family": "krea2_turbo",
       "capability_cell": "windows+gfx1100",
       "mode": "native",
       "accepts": {"kind": "dit2d"},
-      "qualification": "e2e_verified",
-      "reason": "Krea 2 Turbo 7B still image proof, native dit2d_pipeline, Profile 1 peak dedicated <= 4,096 MB, zero spill, <250ms cancel (native/manifests/krea2_turbo.json, claim native/qualification/krea2_turbo.json)"
+      "qualification": "build_verified",
+      "reason": "Krea 2 Turbo 12B (SingleStreamDiT, Qwen3-VL-4B encoder): the native dit2d lane builds and plans (models::dit2d plan law, manifests, qualification claim), but Dit2dPipeline::run is still a no-op stub (native/core/src/dit2d_pipeline.cpp: it executes no model and writes no image, and reports a fixed 2 GB peak), so e2e_verified is NOT claimed; production traffic runs on the supervised Python worker until the pipeline is real"
     },
     {
       "family": "krea2_raw",
       "capability_cell": "windows+gfx1100",
       "mode": "native",
       "accepts": {"kind": "dit2d", "cfg": true, "negative": true},
-      "qualification": "e2e_verified",
-      "reason": "Krea 2 Raw 7B still image proof, native dit2d_pipeline, Profile 1 peak dedicated <= 4,096 MB, zero spill, <250ms cancel (native/manifests/krea2_raw.json, claim native/qualification/krea2_raw.json)"
+      "qualification": "build_verified",
+      "reason": "Krea 2 RAW 12B (SingleStreamDiT, Qwen3-VL-4B encoder): the native dit2d lane builds and plans (models::dit2d plan law, manifests, qualification claim), but Dit2dPipeline::run is still a no-op stub (native/core/src/dit2d_pipeline.cpp: it executes no model and writes no image, and reports a fixed 2 GB peak), so e2e_verified is NOT claimed; production traffic runs on the supervised Python worker until the pipeline is real"
     },
     {
       "family": "wan22",
       "capability_cell": "windows+gfx1100",
       "mode": "native",
       "accepts": {"kind": "wan22", "cfg": true, "negative": true},
-      "qualification": "e2e_verified",
-      "reason": "Wan 2.2 14B Dual-Stream DiT (high + low quanto int8) native proof, resident int8 device cache across 40 blocks, Profile 4 peak dedicated 20,014 MB under 20,876 MB cap, zero spill, <250ms cancel (native/manifests/wan22.json, claim native/qualification/wan22.json)"
+      "qualification": "build_verified",
+      "reason": "Wan 2.2 14B Dual-Stream DiT (high + low quanto int8): the native pipeline builds (resident int8 device cache, Wan22PipelineRunner, qualification claim native/qualification/wan22.json), but JobEngine::run_wan22 refuses every production job behind the ZETHUS_WAN22_ROUTE=open gate (ipc_engine.cpp Z-832: GPU qualification only, one env var), so e2e_verified is NOT claimed for production; traffic runs on the supervised Python worker until the route opens"
     }
   ],
   "diagnostic_routes": [

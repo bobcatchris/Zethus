@@ -56,11 +56,13 @@
     "op.convert_rows",
     "op.dequant_int8",
     "op.div_rows",
-    "op.finite_rows"
+    "op.finite_rows",
+    "op.flash_attn"
   ],
   "golden_workloads": [],
   "attention_modes": [
-    "sdpa"
+    "sdpa",
+    "flash"
   ],
   "cache_modes": [
     "none"

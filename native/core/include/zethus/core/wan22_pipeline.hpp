@@ -47,6 +47,9 @@ struct PipelineJob {
   double fps{16.0};
   std::int64_t seed{0};
   SamplerConfig sampler;
+  // The attention the denoise runs, the family manifest's attention_modes name the values: "auto" takes the runner's qualified default
+  // (FLASH_ATTN, refused as an error when the backend cannot), "sdpa" the score/softmax/merge composition.
+  std::string attention{"auto"};
   std::filesystem::path work_dir;
   std::filesystem::path output_file;
   std::string ffmpeg{"ffmpeg"};
@@ -75,6 +78,8 @@ struct PipelineResult {
   std::uint32_t frames_out{0};
   std::uint32_t width_out{0};
   std::uint32_t height_out{0};
+  // The attention the denoise actually ran: "flash" or "sdpa".
+  std::string attention_ran;
   PipelineTimings timings;
   double vram_dedicated_peak_mb{0.0};
   Wan22Transformer::ResidentStats resident;

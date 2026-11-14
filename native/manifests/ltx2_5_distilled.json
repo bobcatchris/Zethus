@@ -26,9 +26,9 @@
     "text_encoder": "int8_convrot"
   },
   "min_abi": "1.2",
-  "backend_capabilities": ["gemm", "gemm.int8", "op.row_norm", "op.bias_add", "op.gelu_tanh", "op.softmax_rows", "op.heads_split", "op.heads_merge", "op.gated_residual", "op.add", "op.depth_to_space", "op.conv"],
+  "backend_capabilities": ["gemm", "gemm.int8", "op.row_norm", "op.bias_add", "op.gelu_tanh", "op.softmax_rows", "op.heads_split", "op.heads_merge", "op.gated_residual", "op.add", "op.depth_to_space", "op.conv", "op.flash_attn"],
   "golden_workloads": ["ltx25_block", "ltx25_transformer", "ltx25_connector", "ltx25_sampler", "ltx25_pass", "ltx25_audio", "ltx25_joint", "ltx25_joint_chain", "ltx25_joint_second_pass", "ltx25_video_vae", "ltx25_audio_vae"],
-  "attention_modes": ["sdpa"],
+  "attention_modes": ["sdpa", "flash"],
   "cache_modes": ["none"],
   "components": [
     {

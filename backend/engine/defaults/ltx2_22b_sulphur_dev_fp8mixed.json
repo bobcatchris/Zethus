@@ -6,7 +6,7 @@
         "recommended_settings": {
             "summary": "Flash attention · Profile 4 · dev two-stage pipeline, 30 steps · 1280x720 · 241 frames",
             "details": [
-                "**Attention:** `flash`. `auto` resolves to Sage on ROCm, which measured 3-6x slower than Flash.",
+                "**Attention:** `flash`. `auto` resolves to the same WMMA flash kernel on ROCm, so pick either.",
                 "**Offload profile:** 4 - required to keep the 22B fp8 checkpoint within 24 GB.",
                 "**Steps:** 30 for the dev two-stage pipeline; enable the `ltx-2.3-22b-distilled-lora-384-1.1` LoRA for an 8-step fast mode.",
                 "**Resolution:** 1280x720 at 241 frames (24 fps, ~10 s). 832x480 at 121 frames is the quick test preset.",

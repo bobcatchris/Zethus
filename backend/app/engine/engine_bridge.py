@@ -467,11 +467,11 @@ FAMILY_SPECS: dict[str, dict] = {
         "features": {"prompt_enhancer": "ready", "rgba": "none", "inpaint": "none"},
     },
     "qwen21_noctq": {
-        "label": "Qwen Image 2.1 Turbo Noct-Q 7B (int8 ConvRot, 8 steps)",
+        "label": "Qwen Image 2.1 Noct-Q 7B (int8 ConvRot, 25 steps)",
         "matches": ("noctq_v4_int8_convrot", "qwen_image_21_7b_noctq"),
         "kind": "image",
         "fps": 0.0,
-        "steps": 8,
+        "steps": 25,
         "size_snap": 32,
         "frame_formula": None,
         "files": {
@@ -480,7 +480,7 @@ FAMILY_SPECS: dict[str, dict] = {
             # file when the encoder file carries no 'visual.' keys, which the text-only 4B file (Krea's encoder) never does (Z-432)
             "text_encoder": QWEN21_ENCODER,
         },
-        "gen_defaults": {"solver": "qwen21_turbo", "guide_scale": 1.0},
+        "gen_defaults": {"solver": "default", "guide_scale": 3.0},
         "features": {"prompt_enhancer": "ready", "rgba": "ready", "inpaint": "ready"},
     },
     "ltx25_distilled": {
@@ -676,6 +676,7 @@ FAMILY_SOLVERS: dict[str, tuple[tuple[str, str], ...]] = {
     "wan22": (("unipc", "unipc"), ("euler", "euler"), ("dpm++", "dpm++")),
     "h3_fl2va": _H3_SOLVERS, "h3_eros": _H3_SOLVERS,
     "qwen21_base": (("default", "FlowMatch Euler"), ("dpm++_karras", "DPM++ 2M Karras"), ("dpm++", "DPM++ 2M"), ("unipc", "UniPC")),
+    "qwen21_noctq": (("default", "FlowMatch Euler"), ("dpm++_karras", "DPM++ 2M Karras"), ("dpm++", "DPM++ 2M"), ("unipc", "UniPC")),
 }
 
 

@@ -8,7 +8,7 @@
         "recommended_settings": {
             "summary": "Flash attention · Profile 4 · Qwen 2.1 Turbo solver, 8 steps, CFG 1 · 1024x1024",
             "details": [
-                "**Attention:** `flash`. `auto` resolves to Sage on ROCm, which measured 3-6x slower (up to 33 s/it vs 3.3 s/it with Flash).",
+                "**Attention:** `flash`. `auto` resolves to the same WMMA flash kernel on ROCm, so pick either.",
                 "**Offload profile:** 4 (24 GB AMD). Profile 3 saturates VRAM and stalls the desktop.",
                 "**Sampler:** Qwen Image 2.1 Turbo at 8 steps and CFG 1.0 - the checkpoint's fixed 8-sigma schedule; other solvers are experiments.",
                 "**Negative prompt:** blank (ignored at CFG 1).",

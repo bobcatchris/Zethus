@@ -683,11 +683,11 @@ ManifestFamilyFields ltx25_distilled_family_fields() {
   f.min_abi = "1.2";
   f.backend_capabilities = {"gemm",       "gemm.int8",   "op.row_norm",     "op.bias_add",  "op.gelu_tanh",
                             "op.softmax_rows", "op.heads_split", "op.heads_merge", "op.gated_residual",
-                            "op.add",     "op.depth_to_space", "op.conv"};
+                            "op.add",     "op.depth_to_space", "op.conv", "op.flash_attn"};
   f.golden_workloads = {"ltx25_block",     "ltx25_transformer", "ltx25_connector", "ltx25_sampler", "ltx25_pass",
                         "ltx25_audio",     "ltx25_joint",       "ltx25_joint_chain", "ltx25_joint_second_pass",
                         "ltx25_video_vae", "ltx25_audio_vae"};
-  f.attention_modes = {"sdpa"};
+  f.attention_modes = {"sdpa", "flash"};
   f.cache_modes = {"none"};
   return f;
 }
@@ -731,9 +731,9 @@ ManifestFamilyFields ltx23_distilled_family_fields() {
   f.min_abi = "1.2";
   f.backend_capabilities = {"gemm", "gemm.int8", "op.row_norm", "op.bias_add", "op.gelu_tanh",
                             "op.softmax_rows", "op.heads_split", "op.heads_merge", "op.gated_residual",
-                            "op.add", "op.depth_to_space", "op.conv"};
+                            "op.add", "op.depth_to_space", "op.conv", "op.flash_attn"};
   f.golden_workloads = {};
-  f.attention_modes = {"sdpa"};
+  f.attention_modes = {"sdpa", "flash"};
   f.cache_modes = {"none"};
   return f;
 }
@@ -752,6 +752,19 @@ ManifestFamilyFields ltx23_uncensored_family_fields() {
 ManifestFamilyFields sulphur_family_fields() {
   ManifestFamilyFields f = ltx23_distilled_family_fields();
   f.scheduler = "euler";
+  // The dev two-stage schedule, not the distilled 8+3 it used to inherit: the dev checkpoint runs its
+  // stage 1 over the LTX2Scheduler's own 30-step grid (ltx_pipelines/ti2vid_two_stages.py 336, no latent,
+  // so the shift anchor is MAX_SHIFT_ANCHOR and the schedule is a fixed list; terminal 0.1 stretch), and
+  // stage 2 keeps the LTX-2.3-class distilled refine sigmas (DISTILLED_8_STEPS_STAGE_2_SIGMA_VALUES).
+  // validate_two_stage_job therefore admits steps 30 (stage 1) and 33 (30 + 3), and run_ltx runs both.
+  f.stage_1_sigmas = {1.0, 0.99495697021484375, 0.98960304260253906, 0.98390841484069824,
+                      0.97783952951431274, 0.97135818004608154, 0.96442121267318726, 0.9569782018661499,
+                      0.94897204637527466, 0.94033640623092651, 0.93099385499954224, 0.92085379362106323,
+                      0.90980982780456543, 0.89773523807525635, 0.88447880744934082, 0.86985796689987183,
+                      0.85365068912506104, 0.83558410406112671, 0.81531858444213867, 0.79242682456970215,
+                      0.76636278629302979, 0.73641800880432129, 0.70165622234344482, 0.66081333160400391,
+                      0.61214065551757813, 0.55314785242080688, 0.48016375303268433, 0.38754081726074219,
+                      0.26612043380737305, 0.10000002384185791, 0.0};
   for (auto& [id, spec] : f.quant) {
     if (id == "transformer") spec = "fp8_mixed";
   }
@@ -784,7 +797,7 @@ ManifestFamilyFields qwen21_turbo_family_fields() {
 
 ManifestFamilyFields qwen21_noctq_family_fields() {
   ManifestFamilyFields f = qwen21_base_family_fields();
-  f.scheduler = "qwen21_turbo";
+  f.scheduler = "euler";
   return f;
 }
 
@@ -963,8 +976,8 @@ ManifestFamilyFields wan22_family_fields() {
                             "op.softmax_rows", "op.heads_split",   "op.heads_merge",    "op.gated_residual",
                             "op.add",          "op.depth_to_space", "op.conv",          "op.conv_transpose",
                             "op.mul",          "op.convert_rows",  "op.dequant_int8",   "op.div_rows",
-                            "op.finite_rows"};
-  f.attention_modes = {"sdpa"};
+                            "op.finite_rows",  "op.flash_attn"};
+  f.attention_modes = {"sdpa", "flash"};
   f.cache_modes = {"none"};
   return f;
 }

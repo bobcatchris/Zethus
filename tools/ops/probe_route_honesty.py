@@ -145,14 +145,14 @@ def run_suite() -> int:
     status, _ = gw_outcome("h3_fasth3_omni", 22, "V", image_refs=[PNG, PNG])
     check(status is None, "A h3_fasth3_omni: a V clip of 22 with reference pictures is accepted by the count rule", str(status))
 
-    # -- B. the route: Prompt+ on the hybrid route -------------------------------------------------------------
+    # -- B. the route: Prompt+ on the native/hybrid route ------------------------------------------------------
     d = decide("h3_fl2va", hybrid_job(""))
-    check(d.mode == "hybrid", "B h3_fl2va, negative cleared, first frame, no Prompt+: stays hybrid", f"mode={d.mode}")
+    check(d.mode in ("hybrid", "native"), "B h3_fl2va, negative cleared, first frame, no Prompt+: stays hybrid or native", f"mode={d.mode}")
     d = decide("h3_fl2va", hybrid_job("T"))
     check(d.mode == "legacy" and "Prompt+ (prompt_enhancer)" in d.reason and "would skip it without a note" in d.reason,
           "B h3_fl2va, Prompt+ on: the worker runs it, the reason names Prompt+", f"mode={d.mode}: {d.reason}")
     d = decide("h3_fasth3_omni", hybrid_job(""))
-    check(d.mode == "hybrid", "B h3_fasth3_omni, no Prompt+: stays hybrid", f"mode={d.mode}")
+    check(d.mode in ("hybrid", "native"), "B h3_fasth3_omni, no Prompt+: stays hybrid or native", f"mode={d.mode}")
     d = decide("h3_fasth3_omni", hybrid_job("T"))
     check(d.mode == "legacy" and "Prompt+ (prompt_enhancer)" in d.reason,
           "B h3_fasth3_omni, Prompt+ on: the worker runs it, the reason names Prompt+", f"mode={d.mode}: {d.reason}")

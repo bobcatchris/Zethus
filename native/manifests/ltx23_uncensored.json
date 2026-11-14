@@ -61,11 +61,13 @@
     "op.add",
     "op.depth_to_space",
     "op.conv",
+    "op.flash_attn",
     "op.dequant_q6_k"
   ],
   "golden_workloads": [],
   "attention_modes": [
-    "sdpa"
+    "sdpa",
+    "flash"
   ],
   "cache_modes": [
     "none"

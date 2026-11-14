@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <numbers>
 #include <optional>
 #include <utility>
 
@@ -78,6 +79,7 @@ ltx25::BlockOptions stage_options(const BlockOptions& o) {
   ltx25::BlockOptions s;
   s.score_budget_elements = o.score_budget_elements;
   s.gemm_implementation = o.gemm_implementation;
+  s.flash_attn = o.flash_attn;
   return s;
 }
 
@@ -182,7 +184,7 @@ struct Wan22Block::Impl : StageOps {
   std::optional<host::Buffer> quanto_bf16;
   bool prefetched{false};
   // Only fixed-geometry buffers; no allocation during forward_device.
-  enum Slot : std::size_t { X, Norm, Wide, Mean, Time, Context, Q, K, V, Qh, Kh, Vh, Scores, Probs, Ctxh, Core, Out, Up, Swap, Count };
+  enum Slot : std::size_t { X, Norm, Wide, Mean, Time, Context, Q, K, V, Qh, Kh, Vh, Scores, Probs, Ctxh, Core, Out, Up, Swap, Vt, Count };
   std::array<std::optional<host::Buffer>, Count> scratch;
   std::optional<host::Buffer> mean_column, ones_row, exchange, cos_ext, sin_ext;
 
@@ -251,6 +253,20 @@ struct Wan22Block::Impl : StageOps {
     // StageOps' BF16 biased GEMM otherwise lazily allocates its column of ones on the first projection.
     if (act != DType::F32) {
       if (auto s = ensure_ones(Kmax); !s) return s;
+    }
+    if (options.flash_attn) {
+      // The kernel's transposed copy of the values ([heads, 128, keys rounded up to 64], bf16) and a fail-closed probe: a block asked for
+      // FLASH_ATTN the backend cannot run refuses to exist, it does not fall back to the composition.
+      if (auto s = probe_flash_attn(); !s) return s;
+      if (flash_support != StageOps::FlashSupport::Yes)
+        return make_error(Errc::Unsupported,
+                          strf("Wan 2.2 block: flash_attn is a bf16 operation on heads of 128, and the backend cannot run it here (%s, "
+                               "probe %s)",
+                               act == DType::BF16 ? "bfloat16" : "float32", flash_support == StageOps::FlashSupport::No ? "no" : "unknown"));
+      const std::uint64_t vt = heads * 128 * ((Kmax + 63) / 64 * 64) * sizeof(std::uint16_t);
+      auto b = ctx->allocate(std::max<std::uint64_t>(vt, 16));
+      if (!b) return std::move(b).take_error();
+      scratch[Vt].emplace(std::move(b).value());
     }
     if (auto s = ctx->synchronize(); !s) return s;
     ready = true;
@@ -539,6 +555,21 @@ struct Wan22Block::Impl : StageOps {
     if (self) {
       if (auto s = rope(buf(Q)); !s) return s;
       if (auto s = rope(buf(K)); !s) return s;
+    }
+    if (options.flash_attn) {
+      // ABI 1.4's FLASH_ATTN in place of the split, the score GEMMs, the softmax, the values and the merge. The rope'd q and k already
+      // stand token-major [rows, heads * 128] (the kernel's layout), so the kernel reads them where they are; plain merge semantics, no
+      // LTX attention gate.
+      if (auto s = checkpoint(cancel); !s) return s;
+      auto d = op_desc(ZETHUS_OP_FLASH_ATTN, act, T, 0);
+      d.heads = heads;
+      d.head_dim = 128;
+      // exp2 instead of exp: the scale carries log2(e), computed in double and rounded to float32 once (the ABI's rule)
+      d.scalar = static_cast<float>(std::numbers::log2e / std::sqrt(128.0));
+      d.attn_batch = 1;
+      d.attn_key_rows = Tk;
+      if (auto s = run_op(d, {{&buf(Q), 0}, {&buf(K), 0}, {&buf(V), 0}, {&buf(Core), 0}, {&buf(Vt), 0}}); !s) return s;
+      return linear(weights[base + 3], buf(Core), T, buf(Out), act);
     }
     if (auto s = heads_split(buf(Q), buf(Qh), T, nullptr, nullptr); !s) return s;
     if (auto s = heads_split(buf(K), buf(Kh), Tk, nullptr, nullptr); !s) return s;

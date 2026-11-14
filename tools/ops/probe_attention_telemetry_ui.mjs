@@ -500,7 +500,7 @@ check(
 // never set `_attention`, so on an LTX family every pick but SDPA is a request the engine drops while the panel
 // showed it as a setting. Two things kept the note silent: the table carried no LTX row, and the veda/vsa clamp
 // exemption was read family-blind although `wire_attention_mode` lives in the H3 hybrid path.
-console.log("\n== Z-390: an LTX family declares SDPA only, and the note says so ==");
+console.log("\n== Z-390: an LTX family declares SDPA and Flash only, and the note says so ==");
 check(
   "the veda/vsa clamp is scoped to the families that run it, not to attention in general",
   show([...lib.HYBRID_CLAMP_FAMILIES].sort()) === show([...lib.H3_VALIDATOR_FAMILIES].sort()),
@@ -508,21 +508,23 @@ check(
 );
 for (const family of ["ltx25_distilled", "ltx25_uncensored"]) {
   check(
-    `${family} refuses Veda, VSA, Flash and Sage: its manifest declares SDPA only`,
-    ["veda", "vsa", "flash", "sage"].every((m) => lib.attentionModeRefused(family, m) === true),
-    show(["veda", "vsa", "flash", "sage"].map((m) => [m, lib.attentionModeRefused(family, m)]))
+    `${family} refuses Veda, VSA and Sage: its manifest declares SDPA and Flash only`,
+    ["veda", "vsa", "sage"].every((m) => lib.attentionModeRefused(family, m) === true),
+    show(["veda", "vsa", "sage"].map((m) => [m, lib.attentionModeRefused(family, m)]))
   );
   check(
-    `${family} still offers Auto and its own SDPA`,
-    lib.attentionModeRefused(family, "auto") === false && lib.attentionModeRefused(family, "sdpa") === false
+    `${family} still offers Auto, SDPA and Flash`,
+    lib.attentionModeRefused(family, "auto") === false &&
+      lib.attentionModeRefused(family, "sdpa") === false &&
+      lib.attentionModeRefused(family, "flash") === false
   );
 }
 const ltxNote = lib.attentionRefusalNote("ltx25_uncensored", "veda");
 check(
-  "the note on an LTX family names the family and the dense mode it declares",
+  "the note on an LTX family names the family and the dense modes it declares",
   typeof ltxNote === "string" &&
     /ltx25_uncensored/.test(ltxNote) &&
-    /SDPA only/.test(ltxNote) &&
+    /SDPA, Flash \(Dense\) only/.test(ltxNote) &&
     /cannot run it there/.test(ltxNote),
   String(ltxNote)
 );
@@ -1638,8 +1640,9 @@ check(
 
 // Z-187/D4: the Studio's mode is a *name* the gateway expands, so the Studio holds no recipe numbers - and it must
 // not send a mode the family does not publish, because the gateway refuses an unknown preset at the door. Measured
-// on the publication rule itself (backend/app/engine/studio_presets.py, torch-free): fast for wan22, sulphur and
-// h3_eros; quality only for ltx25_distilled, h3_fl2va and qwen21_base.
+// on the publication rule itself (backend/app/engine/studio_presets.py, torch-free): fast for wan22 and
+// h3_eros; quality only for sulphur (its distilled LoRA left the weight store, so its fast recipe went with it),
+// ltx25_distilled, h3_fl2va and qwen21_base.
 const wanModes = lib.parseFamilyDefaults({ family: "wan22", steps: 16, defaults: { steps: 16 }, presets: ["fast", "quality"] });
 const ltxModes = lib.parseFamilyDefaults({ family: "ltx25_distilled", steps: 20, defaults: { steps: 20 }, presets: ["quality"] });
 check(
@@ -1680,12 +1683,13 @@ check(
 );
 
 // The Mode note is a promise about what the gateway will do, and the drawer cannot know a recipe's content: the
-// catalogue publishes the preset *names* (`presets`), never what one carries. Measured 2026-10-31 against
-// `studio_presets.FAMILY_PRESETS`: three fast recipes, and two of them (`sulphur`, `h3_eros`) are a step count with
-// no `loras` key at all - expanded with no opinion they return steps 8, cfg None, 0 adapters, where wan22 returns
-// steps 4, cfg 1.0, 2 adapters. The note used to say Fast "attaches <family>'s own recipe adapters", which on those
-// two families promised an adapter the gateway never attaches. Read the table as text: this probe is CPU-only and
-// has no interpreter, and the pin is about which recipes carry adapters, not about their values.
+// catalogue publishes the preset *names* (`presets`), never what one carries. Measured 2026-11-14 against
+// `studio_presets.FAMILY_PRESETS`: two fast recipes, and one of them (`h3_eros`) is a step count with
+// no `loras` key at all - expanded with no opinion it returns steps 8, cfg None, 0 adapters, where wan22 returns
+// steps 4, cfg 1.0, 2 adapters. (Sulphur's steps-only recipe was removed: the distilled LoRA it pinned the steps
+// for is not in the weight store.) The note used to say Fast "attaches <family>'s own recipe adapters", which on
+// the steps-only family promised an adapter the gateway never attaches. Read the table as text: this probe is
+// CPU-only and has no interpreter, and the pin is about which recipes carry adapters, not about their values.
 const presetSrc = readSrc(path.join(root, "backend", "app", "engine", "studio_presets.py"));
 const tableSrc = presetSrc.slice(presetSrc.indexOf("FAMILY_PRESETS"), presetSrc.indexOf("PRESET_NAMES ="));
 const familyAt = [...tableSrc.matchAll(/^ {4}"(\w+)": \{/gm)].map((m) => ({ name: m[1], at: m.index }));
@@ -1695,7 +1699,7 @@ const fastRecipes = familyAt.map((f, i) => {
 });
 check(
   "the fast recipes are not all adapter recipes, so the drawer may not promise one",
-  fastRecipes.length === 3 && fastRecipes.filter((r) => !r.adapters).length === 2,
+  fastRecipes.length === 2 && fastRecipes.filter((r) => !r.adapters).length === 1,
   `${fastRecipes.length} fast recipe(s): ${fastRecipes.map((r) => `${r.family}${r.adapters ? " +adapters" : " steps-only"}`).join(", ")}`
 );
 const fastNote = (deckSrc187.match(/modeForRequest === "fast"\s*\?\s*`([^`]*)`/) ?? [])[1] ?? "";

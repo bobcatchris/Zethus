@@ -30,11 +30,6 @@ FAMILY_PRESETS: dict[str, dict[str, dict]] = {
                            {"name": "wan2.2_i2v_A14b_low_noise_lora_rank64_lightx2v_4step_1022.safetensors",
                             "strength": 1.0}]},
     },
-    "sulphur": {
-        # the checkpoint is its own 8-step distilled recipe (distilled_8_steps_ancestral
-        # is already the family solver); fast pins the step count to the distilled one
-        "fast": {"steps": 8},
-    },
     "h3_eros": {
         # Fast8: the community 8-step profile of the same Eros checkpoint - 8 Euler steps
         # at the family's shift, no distilled weights and no adapters (plan §6.3 row 3;

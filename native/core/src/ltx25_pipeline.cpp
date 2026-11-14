@@ -985,6 +985,14 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
   BlockOptions model_options;
   model_options.resident_bank_bytes = static_cast<std::uint64_t>(job.resident_budget_mb) << 20;
   result.resident_budget_mb = job.resident_budget_mb;
+  // The attention the job asked for. "auto" is the composition (SDPA): the family's stage latents are anchored byte-identical to it, and
+  // a kernel that is right only to bf16 resolution would break the anchor. "flash" insists: the blocks refuse to exist when the backend
+  // cannot (probe_flash_attn, an F32 activation, or a capture), never a silent fall back. An unknown name was refused by the IPC layer's
+  // validation; this check keeps the pipeline honest on its own too.
+  if (job.attention != "auto" && job.attention != "flash")
+    return make_error(Errc::InvalidArgument, strf("ltx25 pipeline: unknown attention '%s' (auto or flash)", job.attention.c_str()));
+  model_options.flash_attn = job.attention == "flash";
+  result.attention_ran = model_options.flash_attn ? "flash" : "sdpa";
   ExitStamp exit_stamp(context_, callbacks);  // Z-267: destroyed after the model, so it can say what freeing the model cost
   // Z-351: the create asks the job's cancel before each layer, so a cancel in the cold load is seen there and not at the end of it; what the create
   // calls a cancel is the job's own, as for every component below.

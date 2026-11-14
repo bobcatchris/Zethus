@@ -10,13 +10,13 @@ namespace zethus::models::dit2d {
 
 namespace {
 
-// engine_bridge.py FAMILY_SPECS, in its own order: qwen21_base 40 steps, qwen21_turbo 8, qwen21_noctq 8,
+// engine_bridge.py FAMILY_SPECS, in its own order: qwen21_base 40 steps, qwen21_turbo 8, qwen21_noctq 25,
 // krea_noct 8, krea2_turbo 8, krea2_raw 52 (the undistilled vendor checkpoint). Every one is kind "image" and
 // every one is served on the same 32-pixel grid.
 constexpr std::array<FamilySpec, 6> kFamilies{{
     {Family::Qwen21Base, "qwen21_base", 40, 32},
     {Family::Qwen21Turbo, "qwen21_turbo", 8, 32},
-    {Family::Qwen21NoctQ, "qwen21_noctq", 8, 32},
+    {Family::Qwen21NoctQ, "qwen21_noctq", 25, 32},
     {Family::KreaNoct, "krea_noct", 8, 32},
     {Family::Krea2Turbo, "krea2_turbo", 8, 32},
     {Family::Krea2Raw, "krea2_raw", 52, 32},

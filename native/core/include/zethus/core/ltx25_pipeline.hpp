@@ -173,6 +173,10 @@ struct PipelineJob {
   // bank, BlockOptions::resident_bank_bytes; the SETTINGS command's resident_budget_mb). 0: none, every pass streams every block. The bank is given
   // back before the decode.
   std::uint32_t resident_budget_mb{0};
+  // The attention the blocks run, the family manifest's attention_modes name the values: "auto" takes the qualified composition (SDPA), "flash"
+  // the fused kernel (an F32 activation or a backend the probe refuses makes the block, and so the job, an error). The family's stage latents
+  // are anchored byte-identical to the composition, so only an explicit "flash" runs it.
+  std::string attention{"auto"};
 };
 
 // What the plugin holds on the device at one moment of a run (Z-268): the plugin's own count of the device memory it was asked for (ABI 1.16,
@@ -277,6 +281,8 @@ struct PipelineResult {
   // Z-384: how the run partitioned a long clip into overlapping sliding windows (or did not: a clip
   // within the single-pass limit records one window and no seam), with the worst seam's rel_l2.
   SlidingWindowFacts sliding_window;
+  // The attention the denoise ran: "sdpa" (the composition, what "auto" resolves to) or "flash".
+  std::string attention_ran;
 };
 
 // What a finished job records about a latent file it left behind, so that two runs can be held

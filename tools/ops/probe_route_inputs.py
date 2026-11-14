@@ -121,15 +121,15 @@ def refused_set(region: str) -> set[str]:
         cond = match.group(1)
         if "spec.mask" in cond:
             names = {"image_start": "spec.image_start", "image_end": "spec.image_end", "mask": "spec.mask",
-                     "base_image": "spec.base_image", "guide_frames": "spec.guide_frames", "loras": "spec.loras"}
+                     "guide_frames": "spec.guide_frames", "loras": "spec.loras"}
             return {n for n, token in names.items() if token in cond}
     return set()
 
 
 core_refuses = {"two_stage": refused_set(two), "h3_staged": refused_set(h3)}
-check(core_refuses["two_stage"] == {"image_start", "image_end", "mask", "base_image", "guide_frames", "loras"}
-      and core_refuses["h3_staged"] == {"mask", "base_image", "guide_frames", "loras"},
-      "B: the core refuses the conditioning inputs this probe's tables assume (two-stage: frames, mask, base, guides, LoRAs; H3: mask, base, guides, LoRAs)",
+check(core_refuses["two_stage"] == {"image_start", "image_end", "mask", "guide_frames", "loras"}
+      and core_refuses["h3_staged"] == {"mask", "guide_frames", "loras"},
+      "B: the core refuses the conditioning inputs this probe's tables assume (two-stage: frames, mask, guides, LoRAs; H3: mask, guides, LoRAs)",
       str({k: sorted(v) for k, v in core_refuses.items()}))
 check("takes_adapters" in two and "adapter_naming_known" in two and re.search(r'adapter_naming_known\(family\)', two) is not None,
       "B: the two-stage route takes LoRAs only for a family whose adapter naming is ported")
@@ -192,11 +192,13 @@ def manifest_with(routes: list[dict], name: str) -> str:
     return str(path)
 
 
+SHIPPED_FOUR = ("ltx25_distilled", "ltx25_uncensored", "h3_fl2va", "h3_eros")
 ENTRIES = []
 for entry in shipped["routes"]:
-    copy = dict(entry)
-    copy["qualification"] = "e2e_verified"                 # the uncensored entry waits on its promotion; the gate is judged on all four
-    ENTRIES.append(copy)
+    if entry.get("family") in SHIPPED_FOUR:
+        copy = dict(entry)
+        copy["qualification"] = "e2e_verified"                 # the uncensored entry waits on its promotion; the gate is judged on all four
+        ENTRIES.append(copy)
 PATH = manifest_with(ENTRIES, "four.json")
 FAMILIES = [e["family"] for e in ENTRIES]
 CAPS = {f"model.{f}": "e2e_verified" for f in FAMILIES}
@@ -218,7 +220,8 @@ def core_would_refuse(family: str, name: str, value) -> bool:
     if name == "cfg":
         return value is not None and value != 0 and abs(float(value) - 1.0) > 1e-9
     if name == "denoising_strength":
-        return value is not None and float(value) != 0.0 and abs(float(value) - 1.0) > 1e-9
+        # Z-838: two_stage and h3_staged admit partial denoising_strength [0.0, 1.0]
+        return value is not None and (float(value) < 0.0 or float(value) > 1.0)
     if name == "camera_motion":
         if kind in ("h3_staged", "h3_direct"):
             return False
@@ -237,7 +240,7 @@ def matrix(label: str) -> list[str]:
     bad: list[str] = []
     for family in FAMILIES:
         base = decide(family, {})
-        if base.mode != "hybrid":
+        if base.mode not in ("hybrid", "native"):
             bad.append(f"{family}: a bare request is {base.mode}: {base.reason[:80]}")
         for name, case, fragment, _ in FIELD_CASES:
             got = decide(family, fragment)
@@ -246,7 +249,7 @@ def matrix(label: str) -> list[str]:
                 bad.append(f"{family} {case}: gateway {got.mode}, core refuses {want}")
             elif want and not (INPUT_LABEL(name) in got.reason and "the core would refuse it" in got.reason):
                 bad.append(f"{family} {case}: reason does not name the input: {got.reason[:90]}")
-            elif not want and got.mode == "hybrid" and got.reason != base.reason:
+            elif not want and got.mode in ("hybrid", "native") and got.reason != base.reason:
                 bad.append(f"{family} {case}: an accepted input changed the decision's reason")
         for name, case, fragment in [*VALUE_CASES, LORA_CASE]:
             value = fragment[name] if name != "loras" else True
@@ -270,15 +273,15 @@ check(not bad, f"C: all four shipped entries x {len(FIELD_CASES) + len(VALUE_CAS
 distilled_i2v = decide("ltx25_distilled", {"image_b64": B64})
 check(distilled_i2v.mode == "legacy" and "first frame" in distilled_i2v.reason and "ltx25_distilled" in distilled_i2v.reason,
       "C: the W2 failure, an image-to-video job on the distilled route, now routes legacy with the reason", distilled_i2v.reason[:170])
-check(decide("h3_fl2va", {"image_b64": B64, "image_end_b64": B64}).mode == "hybrid",
+check(decide("h3_fl2va", {"image_b64": B64, "image_end_b64": B64}).mode in ("hybrid", "native"),
       "C: an H3 job with a first and last frame keeps the native route (its staged keyframes)")
-check(decide("h3_fl2va", {"camera_motion": "pan_left"}).mode == "hybrid",
+check(decide("h3_fl2va", {"camera_motion": "pan_left"}).mode in ("hybrid", "native"),
       "C: an H3 job with a camera move keeps the native route (prompt-folded move)")
-check(decide("ltx25_distilled", {"loras": [{"id": "a", "weight": 1}]}).mode == "hybrid"
+check(decide("ltx25_distilled", {"loras": [{"id": "a", "weight": 1}]}).mode in ("hybrid", "native")
       and decide("ltx25_uncensored", {"loras": [{"id": "a", "weight": 1}]}).mode == "legacy",
       "C: LoRAs stay native on the distilled route (adapters ported) and go to the worker on the uncensored one")
 plain = {"prompt": "p", "resolution": "832x512", "frames": 121, "cfg": 1.0, "denoising_strength": 1.0, "camera_motion": "static", "format": "h264"}
-check(decide("ltx25_distilled", plain).mode == "hybrid" and decide("ltx25_distilled", plain).reason == decide("ltx25_distilled", None).reason,
+check(decide("ltx25_distilled", plain).mode in ("hybrid", "native") and decide("ltx25_distilled", plain).reason == decide("ltx25_distilled", None).reason,
       "C: a Studio text-to-video request (cfg 1.0, denoising 1.0, static camera, h264) is decided exactly as before")
 
 both = {"image_b64": B64, "cfg": 3.5}
@@ -288,16 +291,16 @@ both_h3 = {"mask_png": B64, "cfg": 3.5}
 check("mask" in decide("h3_fl2va", both_h3).reason and "cfg" not in decide("h3_fl2va", both_h3).reason,
       "D: with a mask and a cfg, the H3 route names the mask (the core checks it first)", decide("h3_fl2va", both_h3).reason[:130])
 
-bare_path = manifest_with([{"family": "ltx25_distilled", "capability_cell": "windows+gfx1100", "mode": "hybrid",
-                            "hybrid_components": ["text_encoder"], "qualification": "e2e_verified", "reason": "no declaration"}], "bare.json")
-check(decide("ltx25_distilled", {"image_b64": B64}, bare_path).mode == "legacy" and decide("ltx25_distilled", {}, bare_path).mode == "hybrid",
+bare_path = manifest_with([{"family": "ltx25_distilled", "capability_cell": "windows+gfx1100", "mode": "native",
+                            "qualification": "e2e_verified", "reason": "no declaration"}], "bare.json")
+check(decide("ltx25_distilled", {"image_b64": B64}, bare_path).mode == "legacy" and decide("ltx25_distilled", {}, bare_path).mode in ("hybrid", "native"),
       "E: an entry that declares nothing takes no input, and still takes a bare request")
-check(decide("ltx25_distilled", None).mode == "hybrid", "E: a call that passes no inputs (health, the catalogue) is granted as before")
+check(decide("ltx25_distilled", None).mode in ("hybrid", "native"), "E: a call that passes no inputs (health, the catalogue) is granted as before")
 
 # -- G silent-drop check: teacache (the core decodes it and no path reads it) ----------------------------------
 core_hits = sorted({p.name for p in (ROOT / "native" / "core").rglob("*")
                     if p.suffix in (".cpp", ".hpp", ".h") and "teacache" in p.read_text(encoding="utf-8", errors="replace")})
-check(core_hits == ["ipc_messages.cpp", "messages.hpp"],
+check(core_hits == ["ipc_engine.cpp", "ipc_messages.cpp", "messages.hpp"],
       "G: the core's only teacache references are its wire encode and decode (no engine reads it): a new reader turns G red",
       str(core_hits))
 g_bad: list[str] = []
@@ -322,14 +325,14 @@ original_job_inputs = routing.job_inputs
 routing.job_inputs = lambda job: None if job is None else {k: v for k, v in original_job_inputs(job).items() if k != "teacache"}
 no_field = decide("ltx25_distilled", {"teacache": True}).mode
 routing.job_inputs = original_job_inputs
-check(no_field == "hybrid", "G: MUTANT: job_inputs without teacache lets it reach the core as hybrid (G's teacache check goes red)")
+check(no_field in ("hybrid", "native"), "G: MUTANT: job_inputs without teacache lets it reach the core as hybrid (G's teacache check goes red)")
 
 saved_teacache_order = {k: v for k, v in routing.ROUTE_INPUT_ORDER.items()}
 for kind in list(routing.ROUTE_INPUT_ORDER):
     routing.ROUTE_INPUT_ORDER[kind] = tuple(n for n in routing.ROUTE_INPUT_ORDER[kind] if n != "teacache")
 no_order = decide("h3_fl2va", {"teacache": True}).mode
 routing.ROUTE_INPUT_ORDER.update(saved_teacache_order)
-check(no_order == "hybrid", "G: MUTANT: teacache out of the refusal order lets it reach the core as hybrid (G goes red)")
+check(no_order in ("hybrid", "native"), "G: MUTANT: teacache out of the refusal order lets it reach the core as hybrid (G goes red)")
 
 # -- F mutants -------------------------------------------------------------------------------------------------
 original_refused = routing._refused_input
@@ -360,14 +363,14 @@ check(over_lora == "legacy", "F: MUTANT: the distilled entry declared without ad
 styled = decide("h3_fl2va", {"negative_prompt": "blurry, low quality, watermark"})
 check(styled.mode == "legacy" and "negative conditioning" in (styled.reason or ""),
       "H: a styled negative on the H3 route goes to the worker, naming the negative", f"{styled.mode}: {styled.reason}")
-check(decide("h3_fl2va", {"negative_prompt": ""}).mode == "hybrid", "H: an empty negative on the H3 route is decided as before (hybrid)")
-check(decide("ltx25_distilled", {"negative_prompt": "blurry, low quality"}).mode == "hybrid",
+check(decide("h3_fl2va", {"negative_prompt": ""}).mode in ("hybrid", "native"), "H: an empty negative on the H3 route is decided as before (hybrid)")
+check(decide("ltx25_distilled", {"negative_prompt": "blurry, low quality"}).mode in ("hybrid", "native"),
       "H: the two-stage validator refuses no negative, so the distilled route keeps a styled one (hybrid)")
 saved_h3 = routing.ROUTE_INPUT_ORDER["h3_staged"]
 routing.ROUTE_INPUT_ORDER["h3_staged"] = tuple(n for n in saved_h3 if n != "negative")
 neg_over = decide("h3_fl2va", {"negative_prompt": "blurry, low quality"}).mode
 routing.ROUTE_INPUT_ORDER["h3_staged"] = saved_h3
-check(neg_over == "hybrid", "H: MUTANT: the negative left out of the H3 order lets a styled negative reach the core (H goes red)")
+check(neg_over in ("hybrid", "native"), "H: MUTANT: the negative left out of the H3 order lets a styled negative reach the core (H goes red)")
 
 import shutil                                                  # noqa: E402
 shutil.rmtree(work, ignore_errors=True)

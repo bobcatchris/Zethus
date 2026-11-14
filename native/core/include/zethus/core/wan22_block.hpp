@@ -25,6 +25,10 @@ struct BlockOptions {
   DType activation{DType::F32};
   std::uint64_t score_budget_elements{8ull << 20};  // hard bound, across heads; at least one query row
   std::string gemm_implementation;                 // empty: backend selection, including F32 LayerNorm GEMMs
+  // ABI 1.4's FLASH_ATTN in the block's attention, in place of the score GEMMs, softmax and merge (ltx25::BlockOptions::flash_attn
+  // carries the same rule). The chain here is already token-major, so the kernel reads the rope'd q and k where they stand; false, the
+  // default, is the qualified composition, and true insists on bf16 heads of 128 that the backend probed able.
+  bool flash_attn{false};
 };
 
 struct QuantoLinearView {

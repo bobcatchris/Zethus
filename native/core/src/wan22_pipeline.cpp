@@ -245,6 +245,11 @@ Result<PipelineResult> Wan22PipelineRunner::run(const PipelineJob& job, const Pi
     ModelConfig model_config = impl_->config.model;
     BlockOptions block_opts;
     block_opts.activation = DType::BF16;
+    // The attention the job asked for: "auto" is the qualified FLASH_ATTN (a backend that cannot run it makes the block, and so the
+    // job, an error), "sdpa" the composition. An unknown name is refused here, where the job is checked.
+    if (job.attention != "auto" && job.attention != "sdpa" && job.attention != "flash")
+      return make_error(Errc::InvalidArgument, strf("wan22 pipeline: unknown attention '%s' (auto, sdpa or flash)", job.attention.c_str()));
+    block_opts.flash_attn = job.attention != "sdpa";
 
     auto transformer = Wan22Transformer::create(*impl_->ctx, impl_->high, impl_->low,
                                                 model_config, grid, block_opts, caller.cancelled);
@@ -357,6 +362,9 @@ Result<PipelineResult> Wan22PipelineRunner::run(const PipelineJob& job, const Pi
       return std::move(s).take_error();
     if (Status s = impl_->ctx->synchronize(); !s) return std::move(s).take_error();
     result.resident = transformer->resident_stats();
+    // What the denoise ran (the transformer is the only consumer of the block options): "flash" when the blocks were made for
+    // FLASH_ATTN, "sdpa" for the composition. A flash job that reached this line ran flash: the blocks refuse to exist otherwise.
+    result.attention_ran = block_opts.flash_attn ? "flash" : "sdpa";
   }
   result.timings.denoise_ms = ms_between(denoise_begun, Clock::now());
   sample_vram();

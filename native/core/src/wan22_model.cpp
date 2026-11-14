@@ -28,6 +28,7 @@ ltx25::BlockOptions stage_options(const BlockOptions& o) {
   ltx25::BlockOptions s;
   s.score_budget_elements = o.score_budget_elements;
   s.gemm_implementation = o.gemm_implementation;
+  s.flash_attn = o.flash_attn;
   return s;
 }
 Status check_geometry(const ModelConfig& c, const ModelGrid& g, const BlockOptions& o) {

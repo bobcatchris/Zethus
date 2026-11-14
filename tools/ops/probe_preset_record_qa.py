@@ -7,9 +7,11 @@ shapes. This one walks the edges a receipt will actually meet, torch-free, no co
      is not a string is refused, not coerced silently; the refusals reach the dispatch and leave
      the job untouched (no steps set, no record, no route emitted)
   F  the request's opinions at their exact edges: steps 0 and cfg 0.0 are "no opinion" (the
-     recipe wins), one opinion kept while the other is set, the steps-only families (sulphur,
-     h3_eros), and a steps-only recipe whose value the request already holds (applied: false -
-     the recipe contributed nothing, and the record says so)
+      recipe wins), one opinion kept while the other is set, the steps-only family (h3_eros),
+      a steps-only recipe whose value the request already holds (applied: false - the recipe
+      contributed nothing, and the record says so), and a family whose fast recipe was removed
+      (sulphur: its distilled LoRA is not in the weight store, so 8 undistilled steps collapse
+      detail; the gate refuses fast instead of running it)
   G  the merged adapter set the profile is handed: the recipe pair plus one user adapter is the
      cap (MAX_LORAS 3); one more is refused; a traversal name is refused; an out-of-range
      strength is refused - all against the real resolver, pointed at a scratch store
@@ -224,16 +226,30 @@ def section_opinions() -> None:
           job.get("steps") == 4 and job.get("cfg") == 3.5 and rec.get("steps") == 4 and rec.get("cfg") is None
           and any("3.5 kept" in n for n in rec.get("notes", [])), json.dumps(rec))
     from app.engine import studio_presets as sp
-    exp = sp.expand_preset("sulphur", "fast", {"steps": None, "cfg": None})
+    exp = sp.expand_preset("h3_eros", "fast", {"steps": None, "cfg": None})
     rec = sp.expansion_record("fast", exp)
-    check("F[sulphur] a steps-only recipe records steps 8, no adapters, no cfg, one note",
+    check("F[h3_eros] a steps-only recipe records steps 8, no adapters, no cfg, one note",
           rec == {"name": "fast", "applied": True, "notes": ["preset fast: steps 8"], "loras": [], "steps": 8, "cfg": None},
           json.dumps(rec))
-    exp = sp.expand_preset("sulphur", "fast", {"steps": 8, "cfg": None})
+    exp = sp.expand_preset("h3_eros", "fast", {"steps": 8, "cfg": None})
     rec = sp.expansion_record("fast", exp)
-    check("F[sulphur, request already at 8] the recipe contributed nothing: applied false, steps null, the note says kept",
+    check("F[h3_eros, request already at 8] the recipe contributed nothing: applied false, steps null, the note says kept",
           rec["applied"] is False and rec["steps"] is None and rec["notes"] == ["preset fast: steps 8 kept (request had its own)"],
           json.dumps(rec))
+    # sulphur's fast recipe is gone (the distilled LoRA it pinned the steps for is not in the
+    # weight store; 8 steps on the undistilled checkpoint collapse detail): the gate refuses the
+    # mode instead of silently running the collapsed schedule.
+    exp, rec, raised = None, None, None
+    try:
+        exp = sp.expand_preset("sulphur", "fast", {"steps": None, "cfg": None})
+        rec = sp.expansion_record("fast", exp)
+    except ValueError as error:
+        raised = error
+    check("F[sulphur] no fast recipe is published: the gate refuses the mode, naming what is published (quality)",
+          exp is None and rec is None and raised is not None
+          and "no fast recipe" in str(raised) and "published: quality" in str(raised), str(raised))
+    check("F[sulphur] publishes quality only",
+          sp.presets_for("sulphur") == ["quality"], json.dumps(sp.presets_for("sulphur")))
     exp = sp.expand_preset("h3_eros", "fast", {"steps": None, "cfg": 7.0})
     rec = sp.expansion_record("fast", exp)
     check("F[h3_eros] a family whose recipe has no cfg: the request's cfg is not the recipe's business (record cfg null, no cfg note)",

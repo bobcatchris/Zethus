@@ -1047,7 +1047,7 @@ ZT_TEST(ipc_engine, wan22_refuses_missing_inputs_invalid_geometry_and_unimplemen
       {[](GenerateSpec& s) { s.initial_video_noise = s.image_start; }, "conditioning inputs"},
       {[](GenerateSpec& s) { s.camera_motion = "pan"; }, "camera move"},
       {[](GenerateSpec& s) { s.format = "gif"; }, "mp4"},
-      {[](GenerateSpec& s) { s.attention_mode = "flash"; }, "attention"},
+      {[](GenerateSpec& s) { s.attention_mode = "sage"; }, "attention"},
       {[](GenerateSpec& s) { s.attention_sparsity = 0.5F; }, "attention_sparsity"},
       {[](GenerateSpec& s) { s.attention_sparsity = std::nanf(""); }, "attention_sparsity"},
       {[](GenerateSpec& s) { s.teacache = true; }, "teacache"},

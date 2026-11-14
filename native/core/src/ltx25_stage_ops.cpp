@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <numbers>
 #include <string_view>
 #include <utility>
 
@@ -157,6 +158,31 @@ Status StageOps::probe_head_rope(std::uint32_t pairs) {
   return ctx->synchronize();
 }
 
+Status StageOps::probe_flash_attn() {
+  if (flash_support != FlashSupport::Unknown) return {};
+  flash_support = FlashSupport::No;
+  if (act != DType::BF16) return {};  // the operation is a bf16 one; an F32 stage keeps the dense composition
+  // One query row against one key row over this stage's heads: what the backend limits is the type and the head width, the rows are a loop.
+  const auto make = [this](std::uint64_t bytes) { return ctx->allocate(std::max<std::uint64_t>(bytes, 16)); };
+  const std::uint64_t row = static_cast<std::uint64_t>(heads) * head_dim * sizeof(std::uint16_t);
+  const std::uint64_t vt = static_cast<std::uint64_t>(heads) * head_dim * 64 * sizeof(std::uint16_t);
+  std::array<Result<host::Buffer>, 5> scratch = {make(row), make(row), make(row), make(row), make(vt)};
+  for (const Result<host::Buffer>& buffer : scratch) {
+    if (!buffer) return Status(Error(buffer.error()));
+  }
+  zethus_op_desc d = op_desc(ZETHUS_OP_FLASH_ATTN, DType::BF16, 1, 0);
+  d.heads = heads;
+  d.head_dim = head_dim;
+  // exp2 instead of exp: the scale carries log2(e), computed in double and rounded to float32 once (the ABI's rule)
+  d.scalar = static_cast<float>(std::numbers::log2e / std::sqrt(static_cast<double>(head_dim)));
+  d.attn_batch = 1;
+  d.attn_key_rows = 1;
+  if (run_op(d, {{&*scratch[0], 0}, {&*scratch[1], 0}, {&*scratch[2], 0}, {&*scratch[3], 0}, {&*scratch[4], 0}}).ok())
+    flash_support = FlashSupport::Yes;
+  // the probe's work is queued on the stream and reads the scratch about to go
+  return ctx->synchronize();
+}
+
 Status StageOps::bias_add(const host::Buffer& x, DType type, std::uint64_t rows, std::uint64_t cols, const host::Buffer& bias) {
   zethus_op_desc d = op_desc(ZETHUS_OP_BIAS_ADD, type, rows, cols);
   d.aux_dtype = code(kAux);
@@ -179,6 +205,13 @@ Status StageOps::heads_split(const host::Buffer& x, const host::Buffer& y, std::
     d.aux_dtype = code(kAux);
     return run_op(d, {{&x, 0}, {&y, 0}, {cos, 0}, {sin, 0}});
   }
+  return run_op(d, {{&x, 0}, {&y, 0}});
+}
+
+Status StageOps::heads_merge(const host::Buffer& x, const host::Buffer& y, std::uint64_t tokens) {
+  zethus_op_desc d = op_desc(ZETHUS_OP_HEADS_MERGE, act, tokens, 0);
+  d.heads = heads;
+  d.head_dim = head_dim;
   return run_op(d, {{&x, 0}, {&y, 0}});
 }
 
@@ -1524,6 +1557,12 @@ Status StageOps::ensure_attention(AttentionScratch& scratch, std::uint64_t q_tok
     if (!probs) return std::move(probs).take_error();
     fresh.probs.emplace(std::move(probs).value());
   }
+  if (options.flash_attn && d == 128 && act == DType::BF16) {
+    // FLASH_ATTN's transposed copy of the values: [heads, head_dim, keys rounded up to 64], bf16.
+    Result<host::Buffer> vt = ctx->allocate(std::max<std::uint64_t>(H * d * ((key_max + 63) / 64 * 64) * sizeof(std::uint16_t), 16));
+    if (!vt) return std::move(vt).take_error();
+    fresh.vt.emplace(std::move(vt).value());
+  }
   scratch = std::move(fresh);
   return {};
 }
@@ -1555,6 +1594,32 @@ Status StageOps::attention(const AttentionPlan& p, AttentionScratch& s, std::vec
   if (capture) ZB_TRY("capture query norm", take(*capture, named("qn"), *s.qlin, T * in, act));
   ZB_TRY("key norm", rms_weighted(*s.klin, Tk, in, *p.k_norm));
   if (capture) ZB_TRY("capture key norm", take(*capture, named("kn"), *s.klin, Tk * in, act));
+
+  if (options.flash_attn && head_dim == 128 && act == DType::BF16 && capture == nullptr) {
+    if (flash_support == FlashSupport::Unknown) ZB_TRY("flash support probe", probe_flash_attn());
+    if (flash_support == FlashSupport::Yes) {
+      if (p.q_cos != nullptr && p.q_sin != nullptr) {
+        ZB_TRY("query rope round trip", heads_split(*s.qlin, *s.qh, T, p.q_cos, p.q_sin));
+        ZB_TRY("query rope round trip", heads_merge(*s.qh, *s.qlin, T));
+      }
+      if (p.k_cos != nullptr && p.k_sin != nullptr) {
+        ZB_TRY("key rope round trip", heads_split(*s.klin, *s.kh, Tk, p.k_cos, p.k_sin));
+        ZB_TRY("key rope round trip", heads_merge(*s.kh, *s.klin, Tk));
+      }
+      zethus_op_desc flash = op_desc(ZETHUS_OP_FLASH_ATTN, act, T, 0);
+      flash.heads = heads;
+      flash.head_dim = head_dim;
+      // exp2 instead of exp: the scale carries log2(e), computed in double and rounded to float32 once (the ABI's rule)
+      flash.scalar = static_cast<float>(std::numbers::log2e / std::sqrt(static_cast<double>(d)));
+      flash.attn_batch = 1;
+      flash.attn_key_rows = Tk;
+      ZB_TRY("flash attention", run_op(flash, {{&*s.qlin, 0}, {&*s.klin, 0}, {&*s.vlin, 0}, {&*s.core, 0}, {&*s.vt, 0}}));
+      ZB_TRY("attention gate", heads_split(*s.core, *s.ctxh, T, nullptr, nullptr));
+      ZB_TRY("heads merge", heads_merge_gated(*s.ctxh, *s.core, T, *s.gate));
+      ZB_TRY("output projection", linear(lo, *s.core, T, *p.result, act));
+      return {};
+    }
+  }
   ZB_TRY("query heads", heads_split(*s.qlin, *s.qh, T, p.q_cos, p.q_sin));
   ZB_TRY("key heads", heads_split(*s.klin, *s.kh, Tk, p.k_cos, p.k_sin));
   ZB_TRY("value heads", heads_split(*s.vlin, *s.vh, Tk, nullptr, nullptr));

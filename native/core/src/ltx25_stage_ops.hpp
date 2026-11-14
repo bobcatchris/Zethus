@@ -154,11 +154,19 @@ class StageOps {
   enum class HeadRopeSupport : std::uint8_t { Unknown, Yes, No };
   HeadRopeSupport head_rope_support{HeadRopeSupport::Unknown};
   Status probe_head_rope(std::uint32_t pairs);
+  // Whether the backend has FLASH_ATTN (ABI 1.4) for bf16 heads of this stage's width: unknown until probe_flash_attn has asked. It asks
+  // with one small operation (one query row against one key row) on scratch buffers whose contents it does not set, and never fails because
+  // the operation is missing, only when the scratch cannot be allocated. An F32 stage never asks: the operation is a bf16 one.
+  enum class FlashSupport : std::uint8_t { Unknown, Yes, No };
+  FlashSupport flash_support{FlashSupport::Unknown};
+  Status probe_flash_attn();
   Status bias_add(const host::Buffer& x, DType type, std::uint64_t rows, std::uint64_t cols, const host::Buffer& bias);
   Status gelu(const host::Buffer& x, std::uint64_t rows, std::uint64_t cols);
   // [tokens, heads * head_dim] to head-major [heads, tokens, head_dim], with split RoPE when `cos` and `sin` (float32, [heads, tokens,
   // head_dim / 2]) are given.
   Status heads_split(const host::Buffer& x, const host::Buffer& y, std::uint64_t tokens, const host::Buffer* cos, const host::Buffer* sin);
+  // y[t, h*d + i] = x[h, t, i]: the plain transpose, without the gate.
+  Status heads_merge(const host::Buffer& x, const host::Buffer& y, std::uint64_t tokens);
   // y[t, h*d + i] = x[h, t, i] * 2 * sigmoid(gate[t, h])
   Status heads_merge_gated(const host::Buffer& x, const host::Buffer& y, std::uint64_t tokens, const host::Buffer& gate);
   // x = x + a * gate over `rows` rows of `cols` from row `row0`, the gate being row `gate_row` (`cols` wide) of the float32 table `vec`.
@@ -460,6 +468,8 @@ class StageOps {
     std::uint64_t q_tokens{0};
     std::uint64_t key_tokens{0};
     std::optional<host::Buffer> qlin, klin, vlin, qh, kh, vh, gate, scores, probs, ctxh, core;
+    // FLASH_ATTN's transposed copy of v ([heads, 128, keys rounded up to 64], bf16): made only when the stage runs the kernel, empty otherwise.
+    std::optional<host::Buffer> vt;
   };
   Status ensure_attention(AttentionScratch& scratch, std::uint64_t q_tokens, std::uint64_t key_tokens);
 
@@ -486,7 +496,9 @@ class StageOps {
   // q, k, v = projections; q and k normalised over every head with a learned weight and rotated; softmax(q k^T / sqrt(head_dim)) v,
   // each head scaled by 2 * sigmoid(gate logit); the output projection into plan.result. With `capture` the stages come back
   // ("q_proj<tag>", "k_proj<tag>", "v_proj<tag>", "gate_logits<tag>", "qn<tag>", "kn<tag>", "qr<tag>" and "kr<tag>" when the queries are
-  // rotated, "probs<tag>", "core<tag>", "a<tag>").
+  // rotated, "probs<tag>", "core<tag>", "a<tag>"). With BlockOptions::flash_attn the composition's middle (scores, softmax, values, merge)
+  // is one FLASH_ATTN over the token-major projections instead; the capture path always runs the composition (and flash with a capture is
+  // an error, named, never silently dense).
   Status attention(const AttentionPlan& plan, AttentionScratch& scratch, std::vector<BlockStage>* capture);
 };
 

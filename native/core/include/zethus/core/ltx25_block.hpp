@@ -200,6 +200,14 @@ struct BlockOptions {
   // The bound applies to a forward that has a cancel to ask and is never put on one that has not. A drain costs the device one launch bubble, a few hundred
   // microseconds, about one percent of a block at the default; the weights, and so the velocities, are the same bits.
   double run_ahead_ms{-1.0};
+
+  // ABI 1.4's FLASH_ATTN in the attention of a StageOps block (the LTX blocks, and Wan 2.2's through its own stage_options): the fused
+  // dense kernel in place of the dense composition (heads split, the score GEMMs, the softmax, the merge). The operation is bf16 on heads
+  // of 128 and agrees with the composition to bf16 resolution - the accumulation order is the backend's (zethus/abi/backend.h 1.4) - so
+  // false, the default, is the qualified composition and a block created with true insists: when the activation is not bf16, the head width
+  // is not 128, the run captures stages (a capture reads the probability matrix the kernel does not produce) or the backend answers
+  // Unsupported (probe_flash_attn asks at create), create fails and nothing runs.
+  bool flash_attn{false};
 };
 
 struct BlockInputs {

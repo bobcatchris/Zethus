@@ -557,6 +557,15 @@ std::string validate_two_stage_job(const GenerateSpec& spec, const std::string& 
                   stage_1_steps, total_steps - stage_1_steps);
     }
   }
+  // The same rule the wan22 route applies (validate_wan22_job): an explicit attention must be one the family's manifest declares;
+  // "auto" and empty take the route's qualified default.
+  if (!spec.attention_mode.empty() && spec.attention_mode != "auto") {
+    const bool declared =
+        manifest != nullptr && manifest->family_fields &&
+        std::find(manifest->family_fields->attention_modes.begin(), manifest->family_fields->attention_modes.end(),
+                  spec.attention_mode) != manifest->family_fields->attention_modes.end();
+    if (!declared) return "attention '" + spec.attention_mode + "' is not one of this family's modes";
+  }
   return {};
 }
 
@@ -1645,6 +1654,8 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
   pjob.ffmpeg = config_.ffmpeg;
   pjob.adapters = adapters.get();
   pjob.resident_budget_mb = applied.resident_budget_mb;
+  // The attention the gateway declared for the family (validated against the manifest's attention_modes in validate_two_stage_job).
+  pjob.attention = spec.attention_mode.empty() ? std::string("auto") : spec.attention_mode;
   {
     std::error_code ec;
     std::filesystem::create_directories(pjob.output_file.parent_path(), ec);
@@ -2415,6 +2426,8 @@ void JobEngine::run_wan22(const std::shared_ptr<Job>& job, const std::function<v
   pjob.work_dir = config_.output_dir / "jobs" / job->id;
   pjob.output_file = config_.output_dir / "videos" / (job->id + ".mp4");
   pjob.ffmpeg = config_.ffmpeg;
+  // The attention the gateway declared for the family (validated against the manifest's attention_modes in validate_wan22_job).
+  pjob.attention = spec.attention_mode.empty() ? std::string("auto") : spec.attention_mode;
 
   const std::uint32_t total_steps = pjob.sampler.steps;
   wan22::PipelineCallbacks callbacks;
@@ -2493,6 +2506,8 @@ void JobEngine::run_wan22(const std::shared_ptr<Job>& job, const std::function<v
   w.key("export_ms").raw(json_number(rounded(done->timings.export_ms, 10.0)));
   w.key("total_ms").raw(json_number(rounded(done->timings.total_ms, 10.0)));
   w.end_object();
+  // What the denoise ran, so the gateway's attention_that_ran receipt can name the core (the manifest only declares).
+  w.key("attention_ran").value(done->attention_ran);
   w.key("vram_dedicated_peak_mb").raw(json_number(rounded(done->vram_dedicated_peak_mb, 10.0)));
   w.end_object();
   w.end_object();

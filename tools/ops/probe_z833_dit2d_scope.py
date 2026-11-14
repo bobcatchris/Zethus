@@ -8,7 +8,8 @@ P3: ipc_engine.cpp admits all 6 families in has_native_pipeline and routes them 
 P4: manifest kit_for knows all 6 dit2d families.
 P5: native manifests exist for all 6 families under native/manifests/.
 P6: qualification records exist for all 6 families under native/qualification/.
-P7: native_routes.json carries routes for all 6 families on windows+gfx1100.
+P7: native_routes.json carries routes for all 6 families on windows+gfx1100 at build_verified
+    (Dit2dPipeline::run is a no-op stub, so e2e_verified there would route traffic into it).
 P8: probe_manifest_agreement passes cleanly across all families.
 
 Run:
@@ -130,17 +131,26 @@ def p7_native_routes() -> tuple[bool, str]:
         return False, "native_routes.json missing"
     try:
         data = json.loads(routes_file.read_text(encoding="utf-8"))
-        found = {
-            r["family"]
-            for r in data.get("routes", [])
-            if r.get("capability_cell") == "windows+gfx1100"
-        }
+        found = {}
+        for r in data.get("routes", []):
+            if r.get("capability_cell") == "windows+gfx1100":
+                found[r.get("family")] = r
         for fam in DIT2D_FAMILIES:
             if fam not in found:
                 return False, f"missing route for {fam}"
+        # Truth pass 2026-11-14: Dit2dPipeline::run is still a no-op stub (it executes no model and
+        # writes no image, and reports a fixed 2 GB peak), so e2e_verified on a dit2d route would
+        # route real traffic into the stub. The honest state is build_verified.
+        for fam in DIT2D_FAMILIES:
+            state = found[fam].get("qualification")
+            if state != "build_verified":
+                return False, (
+                    f"{fam} route qualification is {state}, not the honest build_verified "
+                    "(Dit2dPipeline::run is a no-op stub: no model, no image, fixed 2 GB peak)"
+                )
     except Exception as e:
         return False, f"native_routes.json invalid: {e}"
-    return True, "all 6 families routed in native_routes.json"
+    return True, "all 6 dit2d families routed at build_verified (stub-honest state)"
 
 
 def p8_manifest_agreement() -> tuple[bool, str]:
