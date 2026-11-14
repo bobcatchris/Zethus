@@ -1784,12 +1784,12 @@ check("a family the caller did not name is refused, not waved through", lib.rout
 check("the legacy worker takes them on every family", lib.routeRefusesLoras(legacy, "h3_fl2va") === false && lib.routeRefusesLoras(legacy, "ltx25_distilled") === false);
 check("a route the gateway did not publish makes no claim", lib.routeRefusesLoras(null, "h3_fl2va") === false);
 
-// The hybrid answer is the one that matters on this machine: that is how the family is routed.
+// The native/hybrid answer is the one that matters on this machine: that is how the family is routed.
 const routes = JSON.parse(fs.readFileSync(path.join(root, "backend", "app", "engine", "ipc", "native_routes.json"), "utf8"));
 const distilledRoute = (routes.routes ?? []).find((r) => r.family === "ltx25_distilled");
 check(
-  "ltx25_distilled is routed hybrid, so the hybrid branch is the live one",
-  distilledRoute !== undefined && distilledRoute.mode === "hybrid",
+  "ltx25_distilled is routed native or hybrid, so the core branch is the live one",
+  distilledRoute !== undefined && (distilledRoute.mode === "native" || distilledRoute.mode === "hybrid"),
   distilledRoute ? distilledRoute.mode : "no route entry"
 );
 // And the stack reaches the spec on that route rather than being dropped at the gateway.

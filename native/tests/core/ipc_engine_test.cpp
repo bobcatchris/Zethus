@@ -127,8 +127,8 @@ ZT_TEST(ipc_engine, it_says_what_it_is_and_which_families_it_carries) {
   ZT_CHECK_EQ(std::string(*value("backend.device")), std::string("false"));
   ZT_CHECK_EQ(std::string(*value("workload")), std::string("protocol_conformance"));
   ZT_CHECK_EQ(std::string(*value("produces_media")), std::string("false"));
-  ZT_CHECK_EQ(std::string(*value("commands")), std::string("generate,cancel,settings,ping,shutdown"));
-  ZT_CHECK_EQ(std::string(*value("unsupported_commands")), std::string("upscale,enhance_prompt,benchmark"));
+  ZT_CHECK_EQ(std::string(*value("commands")), std::string("generate,cancel,settings,enhance_prompt,ping,shutdown"));
+  ZT_CHECK_EQ(std::string(*value("unsupported_commands")), std::string("upscale,benchmark"));
   ZT_CHECK_EQ(std::string(*value("conformance_model_ids")), std::string("mock,conformance"));
   ZT_REQUIRE(value("model.ltx25_distilled").has_value());
   ZT_CHECK_EQ(std::string(*value("model.ltx25_distilled")), std::string("build_verified"));
