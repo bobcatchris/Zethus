@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "zethus/backend/adapter.hpp"
+#include "zethus/hip/dispatch.hpp"
 #include "zethus/hip/hip_context.hpp"
 #include "zethus/hip/runners.hpp"
 #include "zethus/runtime/strutil.hpp"
@@ -51,6 +52,19 @@ class HipBackend final : public backend::Backend {
   // description's ZETHUS_BACKEND_FLAG_MEMORY_COUNTERS is set and the host may ask.
   bool counts_device_memory() const noexcept override { return true; }
 
+  Status w4a8_decode(backend::DeviceContext& context, const backend::W4a8DecodeOperands& operands) override {
+    W4A8DecodeProblem problem;
+    problem.packed = operands.packed;
+    problem.scales = operands.scales;
+    problem.codebook = operands.codebook;
+    problem.out = operands.out;
+    problem.out_features = operands.out_features;
+    problem.in_features = operands.in_features;
+    problem.row_begin = 0;
+    problem.row_end = operands.out_features;
+    return HipW4A8Runner{}.decode(static_cast<HipContext&>(context), problem);
+  }
+
   Result<std::unique_ptr<backend::DeviceContext>> create_context(const backend::ContextOptions& options) override {
     auto ctx = HipContext::create(options.device_ordinal);
     if (!ctx) return std::move(ctx).take_error();
@@ -69,4 +83,11 @@ class HipBackend final : public backend::Backend {
 extern "C" ZETHUS_EXPORT zethus_status zethus_backend_get_api(uint32_t abi_major, uint32_t abi_minor,
                                                               const zethus_backend_api** out, zethus_error* err) {
   return zethus::backend::serve_get_api<zethus::hip::HipBackend>(abi_major, abi_minor, out, err);
+}
+
+extern "C" ZETHUS_EXPORT zethus_status zethus_backend_w4a8_decode(
+    zethus_context* ctx, const zethus_buffer_ref* packed, const zethus_buffer_ref* scales,
+    const zethus_buffer_ref* codebook, const zethus_buffer_ref* out, std::uint32_t out_features,
+    std::uint32_t in_features, zethus_error* err) {
+  return zethus::backend::dispatch_w4a8_decode(ctx, packed, scales, codebook, out, out_features, in_features, err);
 }

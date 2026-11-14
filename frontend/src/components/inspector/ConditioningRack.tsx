@@ -50,6 +50,7 @@ const GUIDE_FAMILIES = new Set([
   "h3_eros",
   "h3_fl2va",
   "h3_fasth3_omni",
+  "h3_fasth3_omni_w4a8",
   "ltx25_distilled",
   "ltx23_distilled",
   "ltx25_uncensored",
@@ -410,7 +411,7 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
       )}
 
       {/* Z-669: FastH3 is not declared for spatial outpainting, so its control clip is stretched to the resolution (the true reason) */}
-      {family === "h3_fasth3_omni" && guideFrames.length > 0 && (
+      {(family === "h3_fasth3_omni" || family === "h3_fasth3_omni_w4a8") && guideFrames.length > 0 && (
         <p className="deck-note" role="note" data-rack-h3-outpaint>
           FastH3 Omni has no spatial outpainting: a control clip of another shape is stretched to the selected resolution.
         </p>

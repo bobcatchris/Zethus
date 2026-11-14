@@ -14,7 +14,7 @@ import { MAX_GUIDE_FRAMES } from "@/lib/conditioning";
 import { H3_FRAME_OFFSET, H3_FRAME_STEP } from "@/lib/clipLength";
 
 /** The families whose gateway counts a control video's pictures (backend/app/main.py `H3_VIDEO_COUNT_FAMILIES`). */
-export const H3_CONTROL_VIDEO_FAMILIES: ReadonlySet<string> = new Set(["h3_fl2va", "h3_eros", "h3_fasth3_omni"]);
+export const H3_CONTROL_VIDEO_FAMILIES: ReadonlySet<string> = new Set(["h3_fl2va", "h3_eros", "h3_fasth3_omni", "h3_fasth3_omni_w4a8"]);
 
 /**
  * The guide mode the wire sends for a clip that travels (gateway.ts: "VG" only when the store says VG, otherwise "V").

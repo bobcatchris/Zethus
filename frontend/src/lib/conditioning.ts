@@ -102,7 +102,7 @@ export function sampleCountFor(seconds: number, fps: number): number {
 // -----------------------------------------------------------------------------------------------------------
 
 /** The families whose handler takes reference pictures. Mirrors the gateway's REFERENCE_FAMILIES. */
-export const REFERENCE_FAMILIES: ReadonlySet<string> = new Set(["h3_fasth3_omni"]);
+export const REFERENCE_FAMILIES: ReadonlySet<string> = new Set(["h3_fasth3_omni", "h3_fasth3_omni_w4a8"]);
 /** At most this many reference pictures: the H3 pipeline's own limit. Mirrors the gateway's MAX_IMAGE_REFS. */
 export const MAX_IMAGE_REFS = 9;
 /** The handler's declared range for the picture size, as a percent of the output. */

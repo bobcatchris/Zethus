@@ -849,4 +849,48 @@ Status check_requested_revision(std::uint32_t abi_major, std::uint32_t abi_minor
   return {};
 }
 
+zethus_status dispatch_w4a8_decode(zethus_context* ctx, const zethus_buffer_ref* packed, const zethus_buffer_ref* scales,
+                                   const zethus_buffer_ref* codebook, const zethus_buffer_ref* out,
+                                   std::uint32_t out_features, std::uint32_t in_features, zethus_error* err) noexcept {
+  return guarded(err, [&]() -> Status {
+    auto box = lookup_context(ctx);
+    if (!box) return std::move(box).take_error();
+    if (state().backend == nullptr) return make_error(Errc::Internal, "w4a8_decode: backend is not initialized");
+    if (out_features == 0 || in_features == 0 || (in_features % 16) != 0) {
+      return invalid(strf("w4a8_decode: invalid shape (%u x %u); out_features > 0 and in_features must be a non-zero multiple of 16",
+                          static_cast<unsigned>(out_features), static_cast<unsigned>(in_features)));
+    }
+    const std::uint64_t packed_bytes = static_cast<std::uint64_t>(out_features) * (in_features / 2);
+    const std::uint64_t scale_bytes = static_cast<std::uint64_t>(out_features) * (in_features / 16);
+    const std::uint64_t out_bytes = static_cast<std::uint64_t>(out_features) * in_features;
+    auto op_packed = resolve_operand(*box.value(), packed, "w4a8_decode", "packed", Extent{packed_bytes, packed_bytes}, DType::U8);
+    if (!op_packed) return std::move(op_packed).take_error();
+    auto op_scales = resolve_operand(*box.value(), scales, "w4a8_decode", "scales", Extent{scale_bytes, scale_bytes}, DType::U8);
+    if (!op_scales) return std::move(op_scales).take_error();
+    auto op_book = resolve_operand(*box.value(), codebook, "w4a8_decode", "codebook", Extent{16, 64}, DType::F32);
+    if (!op_book) return std::move(op_book).take_error();
+    auto op_out = resolve_operand(*box.value(), out, "w4a8_decode", "out", Extent{out_bytes, out_bytes}, DType::I8);
+    if (!op_out) return std::move(op_out).take_error();
+    if (overlaps(op_out.value(), op_packed.value()) || overlaps(op_out.value(), op_scales.value()) ||
+        overlaps(op_out.value(), op_book.value())) {
+      return invalid("w4a8_decode: output overlaps an input buffer");
+    }
+    BufferRecord* used[4] = {op_packed.value().record, op_scales.value().record, op_book.value().record, op_out.value().record};
+    const char* const roles[4] = {"packed", "scales", "codebook", "out"};
+    for (int i = 0; i < 4; ++i) {
+      if (Status pending = check_not_pending(*used[i], "w4a8_decode", roles[i]); !pending.ok()) return pending;
+    }
+    W4a8DecodeOperands operands;
+    operands.packed = op_packed.value().ptr;
+    operands.scales = op_scales.value().ptr;
+    operands.codebook = op_book.value().ptr;
+    operands.out = op_out.value().ptr;
+    operands.out_features = out_features;
+    operands.in_features = in_features;
+    if (Status s = backend().w4a8_decode(*box.value()->device, operands); !s.ok()) return s;
+    note_use(*box.value(), used, 4);
+    return {};
+  });
+}
+
 }  // namespace zethus::backend

@@ -208,9 +208,10 @@ check(
 // The mirror of `auto_for_family` reads the manifests: only FastH3 has nowhere dense to fall. If a manifest gains
 // a dense mode, this table and the note go stale together, so the probe pins the table against the files.
 check(
-  "the native-auto table names only the family whose manifest declares no dense mode",
-  JSON.stringify(Object.keys(lib.NATIVE_AUTO_SPARSE)) === JSON.stringify(["h3_fasth3_omni"]) &&
-    lib.NATIVE_AUTO_SPARSE.h3_fasth3_omni === "vsa",
+  "the native-auto table names only the families whose manifest declares no dense mode",
+  JSON.stringify(Object.keys(lib.NATIVE_AUTO_SPARSE)) === JSON.stringify(["h3_fasth3_omni", "h3_fasth3_omni_w4a8"]) &&
+    lib.NATIVE_AUTO_SPARSE.h3_fasth3_omni === "vsa" &&
+    lib.NATIVE_AUTO_SPARSE.h3_fasth3_omni_w4a8 === "vsa",
   JSON.stringify(lib.NATIVE_AUTO_SPARSE)
 );
 check(
@@ -254,7 +255,8 @@ const bridgePy = readSrc(path.join(root, "backend", "app", "engine", "engine_bri
 check(
   "the loader forces vsa for the FastH3 student, as the panel's table says",
   /if fasth3:\s*\n\s*offload\.shared_state\["_attention"\] = "vsa"/.test(bridgePy) &&
-    JSON.stringify(Object.entries(lib.ATTENTION_CHOICE_FORCED)) === JSON.stringify([["h3_fasth3_omni", "vsa"]]),
+    JSON.stringify(Object.entries(lib.ATTENTION_CHOICE_FORCED)) ===
+      JSON.stringify([["h3_fasth3_omni", "vsa"], ["h3_fasth3_omni_w4a8", "vsa"]]),
   JSON.stringify(lib.ATTENTION_CHOICE_FORCED)
 );
 check(

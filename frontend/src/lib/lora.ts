@@ -91,7 +91,7 @@ export function loraFolder(model: ModelInfo | null | undefined): string | null {
 export const LORA_FOLDERS: Readonly<Record<string, readonly string[]>> = {
   krea2: ["krea_noct"],
   ltx2: ["ltx23_distilled", "ltx23_uncensored", "ltx25_distilled", "ltx25_uncensored"],
-  minimax_h3: ["h3_eros", "h3_fl2va", "h3_fasth3_omni"],
+  minimax_h3: ["h3_eros", "h3_fl2va", "h3_fasth3_omni", "h3_fasth3_omni_w4a8"],
   qwen21: ["qwen21_base", "qwen21_turbo"],
   wan: ["wan22"],
   wan_i2v: ["wan22"],

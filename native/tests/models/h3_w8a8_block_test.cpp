@@ -21,7 +21,10 @@
 //   * the transformer that does it (TransformerOptions::prefetch_blocks), on a FastH3-shaped synthetic model: a step is the serial step
 //     bit for bit, every block but the first is switched to ahead, a block that cannot stream ahead (a float layer, W8A16) and the
 //     diagnostic variable keep the original sequence with the same values, and a cancel at any point of a step leaves a transformer whose next
-//     step is the serial one.
+//     step is the serial one;
+//   * W4A8 layers (ABI 1.20, the h3_w4a8 suite at the end): a block whose four big layers are stored as 4-bit indices, E4M3 group scales, a
+//     codebook and row scales is the W8A8 block of the int8 rows those decode to, to the bit, made, reloaded and streamed ahead (indices
+//     decoded at the activation; with and without the resident cache), and a backend that declines DEQUANT_W4A8 has the host form the same rows.
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -41,6 +44,7 @@
 #include "zethus/core/h3_block.hpp"
 #include "zethus/core/h3_transformer.hpp"
 #include "zethus/core/ltx25_weights.hpp"
+#include "zethus/formats/w4a8.hpp"
 #include "h3_reference.hpp"
 #include "h3_synthetic.hpp"
 #include "zethus/runtime/float_convert.hpp"
@@ -1993,3 +1997,311 @@ ZT_TEST(h3_w8a8, the_weights_are_told_which_blocks_come_a_window_ahead_of_the_on
 }
 
 }  // namespace
+
+// ------------------------------------------------------------------------------------------------------ W4A8 layers (ABI 1.20)
+
+// The layers of a block as a W4A8 checkpoint stores them: two 4-bit indices to a byte, an E4M3 scale per 16 values, a 16-entry codebook and a float32 scale per output row (ConvRot
+// group 256) for qkv, out, fc1 and fc2; the AdaLN layer and the vectors are SyntheticWeights'. `as_rows` is the same model as an int8 checkpoint would store it: the rows the indices
+// decode to (formats/w4a8's host decode, the definition every backend is held to) and the row scales, offered through linear_quantized and nothing else, which is the reference
+// the W4A8 block must be, to the bit.
+class W4a8Weights final : public BlockWeightSource {
+ public:
+  W4a8Weights(const BlockDims& d, std::uint64_t seed, bool as_rows = false) : as_rows_(as_rows), base_(d, seed) {
+    Lcg rng(seed * 31 + 17);
+    for (const LinearSlot slot : {LinearSlot::Qkv, LinearSlot::Out, LinearSlot::Fc1, LinearSlot::Fc2}) {
+      const Shape sh = shape_of(slot, d);
+      Stored& st = stored_[index_of(slot)];
+      st.out = sh.out;
+      st.in = sh.in;
+      st.packed.resize(static_cast<std::size_t>(sh.out) * sh.in / 2);
+      for (std::uint8_t& b : st.packed) b = static_cast<std::uint8_t>(std::clamp(std::lround(rng.next() * 127.5 + 127.5), 0L, 255L));
+      st.scales.resize(static_cast<std::size_t>(sh.out) * sh.in / 16);
+      for (std::uint8_t& b : st.scales) {
+        // a normal E4M3 value of either sign (never the format's NaN): 2^-4 .. 2^2 times 1 .. 1.875
+        const auto sign = static_cast<std::uint32_t>(rng.next() < 0.0 ? 1 : 0);
+        const auto e = static_cast<std::uint32_t>(3 + std::min(6L, std::lround((rng.next() * 0.5 + 0.5) * 6.99)));
+        const auto m = static_cast<std::uint32_t>(std::min(7L, std::lround((rng.next() * 0.5 + 0.5) * 7.99)));
+        b = static_cast<std::uint8_t>((sign << 7) | (e << 3) | m);
+      }
+      st.book.resize(w4a8::kCodebookSize);
+      for (std::size_t k = 0; k < st.book.size(); ++k) st.book[k] = static_cast<float>((static_cast<double>(k) - 7.5) * 9.0 + rng.next() * 2.0);  // reaches the clamp at +-127
+      st.channel.resize(sh.out);
+      for (float& v : st.channel) v = static_cast<float>((0.5 + 0.5 * std::fabs(rng.next())) * 1.6 / (std::sqrt(static_cast<double>(sh.in)) * 64.0));
+      w4a8::Layer layer;
+      layer.out_features = sh.out;
+      layer.in_features = sh.in;
+      layer.packed = st.packed;
+      layer.scales = st.scales;
+      layer.codebook = st.book;
+      st.rows.resize(static_cast<std::size_t>(sh.out) * sh.in);
+      if (!w4a8::decode_rows(layer, 0, sh.out, st.rows.data()).ok()) zt::fatal(__FILE__, __LINE__, "the host decode of a synthetic W4A8 layer failed");
+    }
+  }
+
+  Result<LinearWeights> linear(LinearSlot slot) override {
+    if (slot == LinearSlot::Adaln || slot == LinearSlot::Gate) return base_.linear(slot);
+    const Stored& st = stored_[index_of(slot)];
+    LinearWeights w;
+    w.out_features = st.out;
+    w.in_features = st.in;
+    w.rotation_group = 256;
+    w.weight.resize(st.rows.size());
+    for (std::size_t r = 0; r < st.out; ++r) {
+      for (std::size_t c = 0; c < st.in; ++c) w.weight[r * st.in + c] = static_cast<float>(st.rows[r * st.in + c]) * st.channel[r];
+    }
+    return w;
+  }
+  Result<ltx25::QuantizedLinear> linear_quantized(LinearSlot slot) override {
+    ++rows_asked;
+    if (!as_rows_ || slot == LinearSlot::Adaln || slot == LinearSlot::Gate) return make_error(Errc::Unsupported, "this layer is stored as W4A8 indices, or as floats");
+    const Stored& st = stored_[index_of(slot)];
+    ltx25::QuantizedLinear w;
+    w.out_features = st.out;
+    w.in_features = st.in;
+    w.rotation_group = 256;
+    w.q = st.rows;
+    w.scale = st.channel;
+    return w;
+  }
+  Result<ltx25::W4a8Linear> linear_w4a8(LinearSlot slot) override {
+    ++asked;
+    if (as_rows_ || slot == LinearSlot::Adaln || slot == LinearSlot::Gate) return make_error(Errc::Unsupported, "this layer is stored as int8 rows or as floats");
+    const Stored& st = stored_[index_of(slot)];
+    ltx25::W4a8Linear w;
+    w.out_features = st.out;
+    w.in_features = st.in;
+    w.rotation_group = 256;
+    w.packed = st.packed;
+    w.scales = st.scales;
+    w.codebook = st.book;
+    w.channel_scale = st.channel;
+    return w;
+  }
+  Result<std::vector<float>> vector(VectorSlot slot) override { return base_.vector(slot); }
+
+  int asked{0};
+  int rows_asked{0};
+
+ private:
+  struct Stored {
+    std::uint32_t out{0}, in{0};
+    std::vector<std::uint8_t> packed, scales;
+    std::vector<float> book, channel;
+    std::vector<std::int8_t> rows;
+  };
+  bool as_rows_;
+  SyntheticWeights base_;
+  std::array<Stored, kLinearSlotCount> stored_;
+};
+
+// One block run on the FastH3 path (the modulation comes with the run) over `weights`, from the same input every time.
+struct W4a8Run {
+  std::vector<float> out;
+  H3Block::WeightDecodeCounts counts;
+};
+
+W4a8Run run_streaming_block(Rig& rig, H3Block& block) {
+  const Sequence& s = rig.seq;
+  Result<RopeTables> rope = RopeTables::create(rig.ctx, rig.dims, rig.act, s.tokens, s.cos, s.sin);
+  ZT_REQUIRE_OK(rope);
+  const std::vector<float> modulation = make_modulation(rig.dims, static_cast<std::size_t>(s.temb_rows) * kModalities, 73);
+  host::Buffer hidden = upload_stream(rig.ctx, s.x);
+  BlockInputs in;
+  in.tokens = s.tokens;
+  in.modulation = modulation;
+  in.segments = s.segments;
+  in.rope = &rope.value();
+  in.attention = Attention::Dense;
+  in.hidden = &hidden;
+  ZT_REQUIRE_OK(block.run(in, false));
+  W4a8Run result;
+  result.out = read_stream(rig.ctx, hidden, static_cast<std::size_t>(s.tokens) * rig.dims.hidden);
+  result.counts = block.weight_decode_counts();
+  return result;
+}
+
+ZT_TEST(h3_w4a8, a_w4a8_block_is_the_w8a8_block_of_its_decoded_rows_to_the_bit) {
+  const BlockDims d = w8a8_dims();
+  W4a8Weights indices(d, 100), rows(d, 100, /*as_rows=*/true);  // the same seed: the same layers
+  Rig rig(DType::BF16);
+  Result<H3Block> from_indices = make_streaming_block(rig, indices, Mode::Auto);
+  Result<H3Block> from_rows = make_streaming_block(rig, rows, Mode::Auto);
+  ZT_REQUIRE_OK(from_indices);
+  ZT_REQUIRE_OK(from_rows);
+  ZT_CHECK_EQ(indices.asked, 4);       // qkv, out, fc1, fc2 asked for their indices once
+  ZT_CHECK_EQ(indices.rows_asked, 0);  // and nothing asked for rows: the layers were W4A8 ones
+  ZT_CHECK(rows.rows_asked >= 4);
+  const W4a8Run a = run_streaming_block(rig, from_indices.value());
+  const W4a8Run b = run_streaming_block(rig, from_rows.value());
+  ZT_CHECK(a.out == b.out);
+  ZT_CHECK(a.out != rig.seq.x);
+  // the same again: nothing is left over from the run before
+  const W4a8Run again = run_streaming_block(rig, from_indices.value());
+  ZT_CHECK(again.out == a.out);
+
+  // a reload from the indices (the layers exist: the rows are formed in their buffers) is the made block too, and counts its layers as int8 ones
+  Result<H3Block> reloaded = make_streaming_block(rig, indices, Mode::Auto);
+  ZT_REQUIRE_OK(reloaded);
+  W4a8Weights other(d, 101), other_rows(d, 101, true);
+  ZT_REQUIRE_OK(reloaded.value().reload(other));
+  Result<H3Block> reference = make_streaming_block(rig, other_rows, Mode::Auto);
+  ZT_REQUIRE_OK(reference);
+  const W4a8Run r = run_streaming_block(rig, reloaded.value());
+  const W4a8Run want = run_streaming_block(rig, reference.value());
+  ZT_CHECK(r.out == want.out);
+  ZT_CHECK(r.out != a.out);  // another set of layers is another block
+  ZT_CHECK_EQ(r.counts.int8_layers, 4u);
+  ZT_CHECK_EQ(r.counts.device_layers, 4u);
+  ZT_CHECK_EQ(r.counts.host_layers, 0u);
+  // and back: the rows the first reload left are replaced, whole
+  ZT_REQUIRE_OK(reloaded.value().reload(indices));
+  ZT_CHECK(run_streaming_block(rig, reloaded.value()).out == a.out);
+}
+
+ZT_TEST(h3_w4a8, a_backend_that_declines_the_decode_has_the_host_form_the_same_rows) {
+  const BlockDims d = w8a8_dims();
+  W4a8Weights indices(d, 102), rows(d, 102, true);
+  Rig rig(DType::BF16);
+  Result<H3Block> reference = make_streaming_block(rig, rows, Mode::Auto);
+  ZT_REQUIRE_OK(reference);
+  const W4a8Run want = run_streaming_block(rig, reference.value());
+  {
+    EnvVariable refuse("ZETHUS_MOCK_REFUSE_OPS", "35");  // DEQUANT_W4A8
+    Result<H3Block> made = make_streaming_block(rig, indices, Mode::Auto);
+    ZT_REQUIRE_OK(made);
+    ZT_CHECK(run_streaming_block(rig, made.value()).out == want.out);
+    W4a8Weights next(d, 103), next_rows(d, 103, true);
+    ZT_REQUIRE_OK(made.value().reload(next));
+    Result<H3Block> next_reference = make_streaming_block(rig, next_rows, Mode::Auto);
+    ZT_REQUIRE_OK(next_reference);
+    ZT_CHECK(run_streaming_block(rig, made.value()).out == run_streaming_block(rig, next_reference.value()).out);
+    // a layer that declines is not streamed ahead (the host's rows have no standby), and says so
+    ZT_CHECK_ERR_MSG(made.value().prefetch(indices, 0), Errc::Unsupported, "DEQUANT_W4A8");
+  }
+}
+
+ZT_TEST(h3_w4a8, a_chain_streamed_ahead_is_the_reloaded_chain_bit_for_bit) {
+  const BlockDims d = w8a8_dims();
+  constexpr std::size_t kBlocks = 5;
+  const auto make_sources = [&]() {
+    std::vector<W4a8Weights> sources;
+    for (std::size_t i = 0; i < kBlocks; ++i) sources.emplace_back(d, 110 + i);
+    return sources;
+  };
+  Rig rig(DType::BF16);
+  const Sequence& s = rig.seq;
+  Result<RopeTables> rope = RopeTables::create(rig.ctx, rig.dims, rig.act, s.tokens, s.cos, s.sin);
+  ZT_REQUIRE_OK(rope);
+  const std::vector<float> modulation = make_modulation(d, static_cast<std::size_t>(s.temb_rows) * kModalities, 74);
+  const std::size_t elements = static_cast<std::size_t>(s.tokens) * d.hidden;
+
+  BlockInputs in;
+  in.tokens = s.tokens;
+  in.modulation = modulation;
+  in.segments = s.segments;
+  in.rope = &rope.value();
+  in.attention = Attention::Dense;
+
+  struct Chain {
+    std::vector<float> out;
+    H3Block::WeightDecodeCounts counts;
+    std::uint32_t prefetched{0};
+  };
+  // The transformer's order: block 0 is made from its indices, block i + 1 is queued behind the run of block i with the mark taken after the run of block i - 1, and block i is
+  // switched to by the fence (its indices are decoded there, on the compute stream).
+  const auto chain = [&](std::vector<W4a8Weights>& sources, bool ahead) {
+    Result<H3Block> block = make_streaming_block(rig, sources[0], Mode::Auto);
+    ZT_REQUIRE_OK(block);
+    ZT_CHECK(block.value().can_prefetch());
+    host::Buffer hidden = upload_stream(rig.ctx, s.x);
+    in.hidden = &hidden;
+    Chain result;
+    std::uint64_t before = 0;
+    for (std::size_t i = 0; i < kBlocks; ++i) {
+      if (i > 0) {
+        if (ahead) {
+          ZT_REQUIRE(block.value().has_prefetched());
+          ZT_REQUIRE_OK(block.value().activate_prefetched());
+          ++result.prefetched;
+        } else {
+          ZT_REQUIRE_OK(block.value().reload(sources[i]));
+        }
+      }
+      ZT_REQUIRE_OK(block.value().run(in, false));
+      if (ahead && i + 1 < kBlocks) {
+        Result<std::uint64_t> mark = rig.ctx.mark();
+        ZT_REQUIRE_OK(mark);
+        ZT_REQUIRE_OK(block.value().prefetch(sources[i + 1], before));
+        ZT_CHECK(block.value().has_prefetched());
+        before = mark.value();
+      }
+    }
+    result.out = read_stream(rig.ctx, hidden, elements);
+    result.counts = block.value().weight_decode_counts();
+    in.hidden = nullptr;
+    return result;
+  };
+
+  // with no resident cache every layer's indices wait in the layer's standby buffers; with one they are copied once and named
+  for (const char* cache_mb : {"0", "64"}) {
+    EnvVariable cache("ZETHUS_Q6K_CACHE_MB", cache_mb);
+    std::vector<W4a8Weights> serial_sources = make_sources(), ahead_sources = make_sources();
+    const Chain serial = chain(serial_sources, false);
+    const Chain streamed = chain(ahead_sources, true);
+    ZT_CHECK(serial.out == streamed.out);  // the same blocks on the same values: not a bit apart
+    ZT_CHECK(serial.out != s.x);
+    ZT_CHECK_EQ(streamed.prefetched, static_cast<std::uint32_t>(kBlocks - 1));
+    ZT_CHECK_EQ(streamed.counts.int8_layers, 4u * (kBlocks - 1));
+    ZT_CHECK_EQ(serial.counts.int8_layers, 4u * (kBlocks - 1));
+    ZT_CHECK_EQ(streamed.counts.device_layers, serial.counts.device_layers);
+    ZT_CHECK_EQ(streamed.counts.host_layers, serial.counts.host_layers);
+    // a second pass over the same sources (the next step of a job) takes the indices from the cache, where there is one, and changes nothing
+    const Chain again = chain(ahead_sources, true);
+    ZT_CHECK(again.out == streamed.out);
+  }
+
+  // and it is the chain of the int8 rows those layers decode to, through the W8A8 path that was there
+  {
+    EnvVariable cache("ZETHUS_Q6K_CACHE_MB", "0");
+    std::vector<W4a8Weights> indices = make_sources();
+    const Chain from_indices = chain(indices, true);
+    std::vector<W4a8Weights> rows;
+    for (std::size_t i = 0; i < kBlocks; ++i) rows.emplace_back(d, 110 + i, true);
+    const auto rows_chain = [&]() {
+      Result<H3Block> block = make_streaming_block(rig, rows[0], Mode::Auto);
+      ZT_REQUIRE_OK(block);
+      host::Buffer hidden = upload_stream(rig.ctx, s.x);
+      in.hidden = &hidden;
+      for (std::size_t i = 0; i < kBlocks; ++i) {
+        if (i > 0) ZT_REQUIRE_OK(block.value().reload(rows[i]));
+        ZT_REQUIRE_OK(block.value().run(in, false));
+      }
+      std::vector<float> out = read_stream(rig.ctx, hidden, elements);
+      in.hidden = nullptr;
+      return out;
+    };
+    ZT_CHECK(rows_chain() == from_indices.out);
+    // the chain is sensitive to the weights it is given: another set in the middle is another stream
+    std::swap(indices[1], indices[2]);
+    ZT_CHECK(chain(indices, true).out != from_indices.out);
+  }
+}
+
+ZT_TEST(h3_w4a8, a_layer_of_a_streamed_block_that_changes_its_form_is_refused_by_name_and_the_block_recovers) {
+  const BlockDims d = w8a8_dims();
+  W4a8Weights indices(d, 120), next(d, 121), rows(d, 122, true);
+  Rig rig(DType::BF16);
+  Result<H3Block> block = make_streaming_block(rig, indices, Mode::Auto);
+  ZT_REQUIRE_OK(block);
+  ZT_REQUIRE_OK(block.value().prefetch(next, 0));  // the second set is made: W4A8 layers have no place in it
+  ZT_REQUIRE_OK(block.value().activate_prefetched());
+  // the same block reloaded with int8 rows (a layer that was W4A8 now holds rows) and then asked to stream ahead: the layer has no place in the set that was made
+  ZT_REQUIRE_OK(block.value().reload(rows));
+  ZT_CHECK_ERR_MSG(block.value().prefetch(rows, 0), Errc::Unsupported, "second set");
+  ZT_CHECK(!block.value().has_prefetched());
+  // and back to indices: it streams again
+  ZT_REQUIRE_OK(block.value().reload(indices));
+  ZT_REQUIRE_OK(block.value().prefetch(next, 0));
+  ZT_CHECK(block.value().has_prefetched());
+}
+

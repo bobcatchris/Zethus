@@ -65,6 +65,7 @@ _AUX_MARKERS = ("vae", "wav2vec", "upscale", "align", "clip", "tokenizer", "embe
 # checkpoints as BF16 that are not (Wan 2.2 and LTX 2.3 int8, Sulphur fp8) - Z-035.
 _QUANT_PATTERNS = (
     ("NVFP4-HQ", ("nvfp4",)),
+    ("W4A8", ("w4a8",)),
     ("int8_convrot", ("int8_convrot", "convrot")),
     ("fp8", ("fp8",)),
     ("int8", ("int8", "quanto")),      # quanto = int8 linears over bf16 norms/embeddings
@@ -1701,8 +1702,8 @@ def check_inpaint(req: GenerateRequest, entry: dict | None) -> None:
 # accepted and does nothing is worse than one that says which checkpoints can use it.
 CONDITIONING_IMAGE_END = {"wan22", "h3_eros", "h3_fl2va", "ltx25_distilled", "ltx23_distilled", "sulphur",
                           "ltx25_uncensored", "ltx23_uncensored"}     # Z-673: the uncensored pair's worker takes an end frame (msg-529)
-CONDITIONING_GUIDE = {"wan22", "h3_eros", "h3_fl2va", "h3_fasth3_omni", "ltx25_distilled", "ltx23_distilled",
-                      "ltx25_uncensored", "ltx23_uncensored", "sulphur"}
+CONDITIONING_GUIDE = {"wan22", "h3_eros", "h3_fl2va", "h3_fasth3_omni", "h3_fasth3_omni_w4a8", "ltx25_distilled",
+                      "ltx23_distilled", "ltx25_uncensored", "ltx23_uncensored", "sulphur"}
 CONDITIONING_GUIDE_MASKED = {"h3_eros", "h3_fl2va"}      # builds its own masks; the others need a mask path
 # The control letters each guide family takes (M458 Z-643): a letter outside the family's set is a 422. The uncensored
 # LTX pair offers No Video Process ("") and Raw Format ("VG") and no transfer letter, because this tree has no pose,
@@ -1719,7 +1720,7 @@ MAX_GUIDE_FRAMES = 64
 # that count before a job exists, names the count and the rule, and never snaps the user's pictures. FastH3 (h3_fasth3_omni)
 # runs the same reference path (Ref2VA reference_mode; pipeline video_references, L943 and L1042-1049, into L1069), so it is in
 # the set too; the reference-picture budget in the handler does not change the count rule.
-H3_VIDEO_COUNT_FAMILIES = frozenset({"h3_fl2va", "h3_eros", "h3_fasth3_omni"})
+H3_VIDEO_COUNT_FAMILIES = frozenset({"h3_fl2va", "h3_eros", "h3_fasth3_omni", "h3_fasth3_omni_w4a8"})
 
 
 def h3_video_count_ok(count: int) -> bool:
@@ -1729,7 +1730,7 @@ def h3_video_count_ok(count: int) -> bool:
 
 # Z-668 (Argon msg-528/530): FastH3 is the one family whose handler loads reference_mode=True (minimax_h3_ref2va_pruned, the
 # pdd Ref2VA student). The pipeline takes at most 9 reference pictures (pipeline.py: 9 images, 3 videos, 3 audio clips).
-REFERENCE_FAMILIES = frozenset({"h3_fasth3_omni"})
+REFERENCE_FAMILIES = frozenset({"h3_fasth3_omni", "h3_fasth3_omni_w4a8"})
 MAX_IMAGE_REFS = 9
 # M458 Z-644 (Argon msg-459 ruling 2): on this family a denoise below 1.0 is the first-frame strength, so without a
 # picture there is nothing for it to act on. It is refused (422), never silently ignored. The two uncensored LTX families

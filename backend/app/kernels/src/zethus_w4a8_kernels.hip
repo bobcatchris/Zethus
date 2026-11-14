@@ -58,7 +58,7 @@ __device__ __forceinline__ int rint_even(float x) {
   const uint32_t exponent = (magnitude >> 23) & 0xFF;
   const uint32_t mantissa = magnitude & 0x7FFFFFu;
   if (exponent == 0) {
-    // |x| < 1: rounds to 0 except exactly 0.5, which ties to even (0).
+    // subnormal |x| < 2^-126: always rounds to 0.
     return 0;
   }
   const int shift = 150 - static_cast<int>(exponent);  // bits of the mantissa that fall below the point
@@ -66,7 +66,7 @@ __device__ __forceinline__ int rint_even(float x) {
   if (shift <= 0) {
     return sign * static_cast<int>(value << (-shift));
   }
-  if (shift >= 24) {
+  if (shift > 24) {
     return 0;
   }
   const uint32_t kept = value >> shift;

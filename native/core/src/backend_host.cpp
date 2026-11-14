@@ -20,9 +20,14 @@ namespace zethus::host {
 
 namespace detail {
 
+using W4a8DecodeFn = zethus_status (*)(zethus_context*, const zethus_buffer_ref*, const zethus_buffer_ref*,
+                                      const zethus_buffer_ref*, const zethus_buffer_ref*, std::uint32_t,
+                                      std::uint32_t, zethus_error*);
+
 struct PluginImpl {
   DynLib library;
   const zethus_backend_api* api{nullptr};
+  W4a8DecodeFn w4a8_decode{nullptr};
   std::filesystem::path path;
 };
 
@@ -375,6 +380,9 @@ Result<Plugin> Plugin::load(const std::filesystem::path& absolute_path) {
   auto impl = std::make_shared<detail::PluginImpl>();
   impl->library = std::move(library).value();
   impl->api = api;
+  if (auto w4a8 = impl->library.symbol_as<detail::W4a8DecodeFn>("zethus_backend_w4a8_decode"); w4a8.ok()) {
+    impl->w4a8_decode = w4a8.value();
+  }
   impl->path = absolute_path;
   return Plugin(std::move(impl));
 }
@@ -663,6 +671,32 @@ Status Context::op(const zethus_op_desc& desc, std::span<const BufferRef> buffer
     profile.add(op_label(desc), profile_seconds_since(begun), 0);
   }
   if (gate != nullptr && status.ok()) status = gate->after_op(desc);
+  return status;
+}
+
+Status Context::w4a8_decode(const BufferRef& packed, const BufferRef& scales, const BufferRef& codebook, const BufferRef& out,
+                            std::uint32_t out_features, std::uint32_t in_features) {
+  if (raw() == nullptr) return moved_from("the context");
+  if (state_->plugin->w4a8_decode == nullptr) {
+    return make_error(Errc::Unsupported, "this backend does not implement W4A8 weight decoding");
+  }
+  if (packed.buffer == nullptr || scales.buffer == nullptr || codebook.buffer == nullptr || out.buffer == nullptr) {
+    return make_error(Errc::InvalidArgument, "w4a8_decode: an operand has no buffer");
+  }
+  const zethus_buffer_ref r_packed{packed.buffer->raw(), packed.buffer->base_offset() + packed.offset_bytes};
+  const zethus_buffer_ref r_scales{scales.buffer->raw(), scales.buffer->base_offset() + scales.offset_bytes};
+  const zethus_buffer_ref r_book{codebook.buffer->raw(), codebook.buffer->base_offset() + codebook.offset_bytes};
+  const zethus_buffer_ref r_out{out.buffer->raw(), out.buffer->base_offset() + out.offset_bytes};
+  OpProfile& profile = op_profile();
+  const ProfileClock::time_point begun = profile.on() ? ProfileClock::now() : ProfileClock::time_point{};
+  Status status = call_abi("w4a8_decode", [&](zethus_error* err) {
+    return state_->plugin->w4a8_decode(raw(), &r_packed, &r_scales, &r_book, &r_out, out_features, in_features, err);
+  });
+  if (profile.on() && status.ok()) {
+    status = synchronize();
+    profile.add(strf("op dequant_w4a8 rows=%u cols=%u", static_cast<unsigned>(out_features), static_cast<unsigned>(in_features)),
+                profile_seconds_since(begun), 0);
+  }
   return status;
 }
 

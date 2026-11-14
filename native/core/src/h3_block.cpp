@@ -129,6 +129,14 @@ Result<ltx25::QuantizedLinear> CheckpointBlockSource::linear_quantized(LinearSlo
   return ltx25::read_linear_quantized(file_, prefix_ + linear_slot_name(slot));
 }
 
+Result<ltx25::W4a8Linear> BlockWeightSource::linear_w4a8(LinearSlot) {
+  return make_error(Errc::Unsupported, "this weight source supplies decoded values only");
+}
+
+Result<ltx25::W4a8Linear> CheckpointBlockSource::linear_w4a8(LinearSlot slot) {
+  return ltx25::read_linear_w4a8(file_, prefix_ + linear_slot_name(slot));
+}
+
 Result<std::vector<float>> CheckpointBlockSource::vector(VectorSlot slot) {
   return ltx25::read_vector(file_, prefix_ + vector_slot_name(slot));
 }
@@ -308,6 +316,16 @@ struct H3Block::Impl : StageOps {
   std::optional<LinearSlot> unstreamable_layer() const;
   // Whether prefetch and activate_prefetched leave the layer in slot `i` where it is: the AdaLN layer, while it is skipped.
   bool adaln_left_alone(std::size_t i) const noexcept { return adaln_skipped && i == index_of(LinearSlot::Adaln); }
+  // The mark after the last create, reload or activate_prefetched decodes, so the next prefetch's copies into the resident cache and standby
+  // buffers wait until those decodes are finished reading them.
+  std::uint64_t activation_mark{0};
+  // Some layer of the block holds int8 rows that were formed on the device from W4A8 indices (ABI 1.20).
+  bool any_w4a8() const noexcept {
+    for (const std::optional<LinearDevice>& layer : linears) {
+      if (layer && layer->w4a8) return true;
+    }
+    return false;
+  }
 
   // H3Block::adaln_tables: silu of a time embedding, rounded to the activation type, and then the AdaLN linear into `out` (float32). The run's
   // own AdaLN is this, on the run's scratch; the tables are this, on scratch of their own (grown to the largest embedding asked for).
@@ -1078,6 +1096,24 @@ Status H3Block::Impl::reload(BlockWeightSource& weights) {
     const LayerShape shape = expected_shape(slot, dims);
 
     if (linears[i]->int8) {
+      // A layer the source stores as W4A8 indices (ABI 1.20): they go up as they are and zethus_backend_w4a8_decode forms the int8 rows in the
+      // layer's buffer (or the host does, where the backend declines); the layer stays a W8A8 layer. A layer stored another way (the source says
+      // Unsupported) goes on to the rows below.
+      {
+        Result<W4a8Linear> w4a8 = weights.linear_w4a8(slot);
+        if (w4a8.ok()) {
+          if (Status s = refill_w4a8_layer(*linears[i], what, w4a8.value(), shape.out, shape.in); !s.ok()) return s;  // names the layer itself
+          ++decoded.device_layers;
+          ++decoded.int8_layers;
+          continue;
+        }
+        if (w4a8.error().code != Errc::Unsupported) {
+          Error e = std::move(w4a8).take_error();
+          e.message = what + ": " + e.message;
+          return e;
+        }
+        linears[i]->w4a8 = false;  // the rows this layer holds from here on are not formed from indices
+      }
       // A W8A8 layer: the int8 rows and the scales go up as they are, nothing is decoded. The buffers hold int8, so a source that cannot supply
       // the quantized rows now cannot supply this layer at all, and there is nothing to fall back to.
       Result<QuantizedLinear> quantized = weights.linear_quantized(slot);
@@ -1145,6 +1181,12 @@ Status H3Block::Impl::reload(BlockWeightSource& weights) {
     }
   }
   if (!adaln_skipped) adaln_stale = false;  // every layer, the AdaLN one included, is this block's
+  if (any_w4a8()) {
+    // the decodes this reload queued read the resident cache's arenas and its scratch: what a prefetch's copies into those wait for
+    Result<std::uint64_t> mark = ctx->mark();
+    if (!mark) return stage_error("reload", std::move(mark).take_error());
+    activation_mark = mark.value();
+  }
   return {};
 }
 
@@ -1174,7 +1216,7 @@ Status H3Block::Impl::prefetch(BlockWeightSource& weights, std::uint64_t after_m
     for (std::size_t i = 0; i < kLinearSlotCount; ++i) {
       // a layer that is not a W8A8 layer has no place in the second set: only the AdaLN layer can be one here, with the block's streaming ahead
       // allowed because it is skipped (unstreamable_layer), and it never changes places
-      if (!linears[i] || !linears[i]->int8) {
+      if (!linears[i] || !linears[i]->int8 || linears[i]->w4a8) {  // (a W4A8 layer waits in its own standby: indices decoded at activation)
         standby_linears.emplace_back(std::nullopt);
         continue;
       }
@@ -1200,6 +1242,23 @@ Status H3Block::Impl::prefetch(BlockWeightSource& weights, std::uint64_t after_m
     const auto slot = static_cast<LinearSlot>(i);
     const std::string what = strf("layer '%s'", linear_slot_name(slot));
     const LayerShape shape = expected_shape(slot, dims);
+    if (linears[i]->w4a8) {
+      // the indices go up as they are, behind the later of the two marks (the decodes of the activation read the standby buffers)
+      Result<W4a8Linear> w4a8 = weights.linear_w4a8(slot);
+      if (!w4a8) {
+        Error e = std::move(w4a8).take_error();
+        e.message = what + " (a W4A8 layer, which needs the indices): " + e.message;
+        return e;
+      }
+      if (Status s = prefetch_w4a8_layer(*linears[i], what, w4a8.value(), shape.out, shape.in, std::max(after_mark, activation_mark));
+          !s.ok()) {
+        return s;
+      }
+      continue;
+    }
+    if (!standby_linears[i]) {
+      return make_error(Errc::Unsupported, what + ": the layer was made from W4A8 indices and now holds int8 rows, which have no place in the second set of the block that was prefetched");
+    }
     Result<QuantizedLinear> quantized = weights.linear_quantized(slot);
     if (!quantized) {
       Error e = std::move(quantized).take_error();
@@ -1236,20 +1295,38 @@ Status H3Block::Impl::activate_prefetched() {
   if (Status s = ctx->fence_uploads(); !s.ok()) return stage_error("activate_prefetched", std::move(s).take_error());
   // every layer changes places but the AdaLN one while it is skipped: that one stays where it is, holding what an earlier block left (a reload that
   // reads it, or a prefetch of a block that is not skipped, brings it back)
+  ltx25::WeightDecodeCounts plain;
   for (std::size_t i = 0; i < kLinearSlotCount; ++i) {
-    if (!adaln_left_alone(i)) std::swap(linears[i], standby_linears[i]);
+    if (!linears[i] || adaln_left_alone(i)) continue;
+    if (linears[i]->int8 && !linears[i]->w4a8) {
+      if (!standby_linears[i]) {
+        return stage_error("activate_prefetched", make_error(Errc::Internal, "a W8A8 layer has no second set to switch to"));
+      }
+      std::swap(linears[i], standby_linears[i]);
+      continue;
+    }
+    const auto slot = static_cast<LinearSlot>(i);
+    if (Status s = activate_layer(*linears[i], strf("layer '%s'", linear_slot_name(slot)), plain, false); !s.ok()) return s;
   }
   if (adaln_skipped && linears[index_of(LinearSlot::Adaln)]) adaln_stale = true;
   if (!adaln_skipped) adaln_stale = false;  // every layer, the AdaLN one included, is the prefetched block's
   std::swap(vectors, standby_vectors);
   standby_ready = false;
   rotation.valid = false;
-  std::uint64_t layers = 0;
-  for (std::size_t i = 0; i < kLinearSlotCount; ++i) {
-    if (linears[i] && !adaln_left_alone(i)) ++layers;
+  if (any_w4a8()) {
+    // the decodes queued above read the standby buffers and resident cache: what the next prefetch's copies wait for
+    Result<std::uint64_t> mark = ctx->mark();
+    if (!mark) return stage_error("activate_prefetched", std::move(mark).take_error());
+    activation_mark = mark.value();
   }
-  decoded.device_layers += layers;  // the same count a reload gives a block of W8A8 layers
-  decoded.int8_layers += layers;
+  std::uint64_t layers = 0, from_indices = 0;
+  for (std::size_t i = 0; i < kLinearSlotCount; ++i) {
+    if (!linears[i] || !linears[i]->int8 || adaln_left_alone(i)) continue;
+    ++(linears[i]->w4a8 ? from_indices : layers);
+  }
+  decoded.device_layers += layers + plain.device_layers;  // the same count a reload gives a block of W8A8 layers
+  decoded.int8_layers += layers + from_indices;
+  decoded.host_layers += plain.host_layers;
   return {};
 }
 
@@ -1392,6 +1469,23 @@ Result<H3Block> H3Block::create(host::Context& context, const BlockDims& dims, D
     const std::string what = strf("layer '%s'", linear_slot_name(slot));
     const LayerShape want = expected_shape(slot, dims);
     if (int8_layers && slot != LinearSlot::Adaln) {
+      // a layer the source stores as W4A8 indices (ABI 1.20): they go up as they are and the int8 rows of a W8A8 layer are formed from them on the device
+      {
+        Result<W4a8Linear> w4a8 = weights.linear_w4a8(slot);
+        if (w4a8.ok()) {
+          Result<LinearDevice> made = impl->upload_w4a8_layer(what, w4a8.value(), want.out, want.in);
+          if (made) {
+            impl->linears.push_back(std::move(made).value());
+            continue;
+          }
+          Error why = std::move(made).take_error();  // upload_w4a8_layer names the layer
+          if (why.code != Errc::Unsupported || int8_forced) return why;
+        } else if (w4a8.error().code != Errc::Unsupported) {
+          Error e = std::move(w4a8).take_error();
+          e.message = what + ": " + e.message;
+          return e;
+        }
+      }
       // the int8 rows as the checkpoint stores them, uploaded as they are; a layer the source or the operations cannot take runs W8A16
       Result<QuantizedLinear> quantized = weights.linear_quantized(slot);
       if (quantized) {
@@ -1445,6 +1539,12 @@ Result<H3Block> H3Block::create(host::Context& context, const BlockDims& dims, D
   for (const std::optional<LinearDevice>& layer : impl->linears) {
     if (!layer || layer->int8) continue;  // a W8A8 layer rotates inside ROTATE_QUANT_INT8
     if (Status s = impl->ensure_hadamard(layer->group); !s.ok()) return std::move(s).take_error();
+  }
+  if (impl->any_w4a8()) {
+    // the decodes queued above read the resident cache's arenas and the shared scratches: what the first prefetch's copies into those wait for
+    Result<std::uint64_t> mark = context.mark();
+    if (!mark) return std::move(mark).take_error();
+    impl->activation_mark = mark.value();
   }
   return H3Block(std::move(impl));
 }

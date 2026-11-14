@@ -11,6 +11,7 @@
 #include <string_view>
 #include <utility>
 
+#include "zethus/formats/w4a8.hpp"
 #include "zethus/runtime/strutil.hpp"
 
 namespace zethus::ltx25::detail {
@@ -1050,6 +1051,61 @@ Status StageOps::prefetch_layer(LinearDevice& device, const std::string& what, s
   return {};
 }
 
+Status StageOps::prefetch_w4a8_layer(LinearDevice& device, const std::string& what, const W4a8Linear& w, std::uint32_t want_out, std::uint32_t want_in,
+                                     std::uint64_t after_mark) {
+  if (w4a8_decode == DeviceDecode::No) {
+    return make_error(Errc::Unsupported, "the backend has no DEQUANT_W4A8");
+  }
+  if (!w.bias.empty() || device.bias) {
+    return make_error(Errc::Unsupported, what + ": a W4A8 layer with a bias is reloaded in place; it is not streamed ahead");
+  }
+  if (Status s = check_w4a8_layer(what, w, want_out, want_in); !s.ok()) return s;
+  if (!device.int8 || !device.wscale) {
+    return make_error(Errc::InvalidArgument, what + ": the layer it replaces is not a W8A8 layer");
+  }
+  if (Status s = check_target(device, what, w.out_features, w.in_features, w.rotation_group, false); !s.ok()) return s;
+  const auto fail = [&what](Status s) {
+    Error e = std::move(s).take_error();
+    e.message = what + ": " + e.message;
+    return e;
+  };
+  LinearDevice::Standby& standby = device.standby;
+
+  // The two large byte runs: into the resident cache where they fit (a run already there costs nothing), else into the layer's standby buffers, which the first prefetch makes and
+  // a larger layer replaces. They are read by the decode of the activation, so the mark the caller gives is the one taken after that activation.
+  const auto stage = [&](std::span<const std::byte> bytes, std::optional<host::Buffer>& buffer, std::optional<std::size_t>& cached) -> Status {
+    Result<std::optional<std::size_t>> resident = q6k_cache_stage_async(bytes, after_mark);
+    if (!resident) return Status(std::move(resident).take_error());
+    if (resident.value().has_value()) {
+      cached = resident.value();
+      return {};
+    }
+    cached.reset();
+    if (!buffer || buffer->size_bytes() < bytes.size()) {
+      Result<host::Buffer> made = allocate_standby(bytes.size(), BankUse::Private);
+      if (!made) return Status(std::move(made).take_error());
+      buffer.emplace(std::move(made).value());
+    }
+    return ctx->upload_async(*buffer, 0, bytes, after_mark);
+  };
+  if (Status s = stage(std::as_bytes(w.packed), standby.w4a8_codes, standby.w4a8_codes_cache); !s.ok()) return fail(std::move(s));
+  if (Status s = stage(std::as_bytes(w.scales), standby.w4a8_scales, standby.w4a8_scales_cache); !s.ok()) return fail(std::move(s));
+  if (!standby.w4a8_book) {
+    Result<host::Buffer> made = allocate_standby(std::max<std::uint64_t>(w4a8::kCodebookSize * kAuxBytes, 16), BankUse::Private);
+    if (!made) return fail(Status(std::move(made).take_error()));
+    standby.w4a8_book.emplace(std::move(made).value());
+  }
+  if (!standby.scale) {
+    Result<host::Buffer> made = allocate_standby(std::max<std::uint64_t>(static_cast<std::uint64_t>(w.out_features) * kAuxBytes, 16), BankUse::Private);
+    if (!made) return fail(Status(std::move(made).take_error()));
+    standby.scale.emplace(std::move(made).value());
+  }
+  if (Status s = ctx->upload_async(*standby.w4a8_book, 0, std::as_bytes(std::span<const float>(w.codebook)), after_mark); !s.ok()) return fail(std::move(s));
+  if (Status s = ctx->upload_async(*standby.scale, 0, std::as_bytes(std::span<const float>(w.channel_scale)), after_mark); !s.ok()) return fail(std::move(s));
+  standby.kind = LinearDevice::Standby::Kind::W4a8;
+  return {};
+}
+
 Status StageOps::activate_layer(LinearDevice& device, const std::string& what, WeightDecodeCounts& counts, bool keep) {
   LinearDevice::Standby& standby = device.standby;
   const auto fail = [&what](Status s) {
@@ -1059,6 +1115,9 @@ Status StageOps::activate_layer(LinearDevice& device, const std::string& what, W
   };
   if (keep && standby.kind == LinearDevice::Standby::Kind::BlockQuant) {
     return make_error(Errc::Internal, what + ": a layer waiting as Q6_K blocks cannot be kept by the resident bank");
+  }
+  if (keep && standby.kind == LinearDevice::Standby::Kind::W4a8) {
+    return make_error(Errc::Internal, what + ": a layer waiting as W4A8 indices cannot be kept by the resident bank");
   }
   switch (standby.kind) {
     case LinearDevice::Standby::Kind::None:
@@ -1090,6 +1149,33 @@ Status StageOps::activate_layer(LinearDevice& device, const std::string& what, W
       ++counts.device_layers;
       break;
     }
+    case LinearDevice::Standby::Kind::W4a8: {
+      // The indices and the group scales sit in the standby buffers or in the resident cache; the int8 rows are formed in the layer's own buffer, and the row scales the product
+      // reads are swapped in (the layer's own become the standby's, to be filled by the prefetch after next).
+      if (!device.int8 || !device.wscale || !standby.scale || !standby.w4a8_book) {
+        return make_error(Errc::Internal, what + ": a W4A8 standby was activated on a layer that is not a W8A8 layer, or one of its buffers is missing");
+      }
+      const auto place = [](const std::optional<host::Buffer>& buffer, const std::optional<std::size_t>& cached, const StageOps& ops) {
+        if (cached) return ops.q6k_cache_ref(*cached);
+        if (buffer) return BufferRef{&*buffer, 0};
+        return BufferRef{nullptr, 0};
+      };
+      const BufferRef codes = place(standby.w4a8_codes, standby.w4a8_codes_cache, *this);
+      const BufferRef group_scales = place(standby.w4a8_scales, standby.w4a8_scales_cache, *this);
+      if (codes.buffer == nullptr || group_scales.buffer == nullptr) {
+        return make_error(Errc::Internal, what + ": the layer was activated and its standby holds no W4A8 indices or scales");
+      }
+      if (Status ran = ctx->w4a8_decode(codes, group_scales, {&*standby.w4a8_book, 0}, {&device.weight, 0}, device.out, device.in);
+          !ran.ok()) {
+        return fail(std::move(ran));
+      }
+      std::swap(*device.wscale, *standby.scale);
+      standby.w4a8_codes_cache.reset();
+      standby.w4a8_scales_cache.reset();
+      w4a8_decode = DeviceDecode::Yes;
+      ++counts.device_layers;
+      break;
+    }
     case LinearDevice::Standby::Kind::Encoded:
       std::swap(device.weight, *standby.weight);
       ++counts.host_layers;
@@ -1114,7 +1200,9 @@ void StageOps::deactivate_layer(LinearDevice& device) {
 
 std::uint64_t StageOps::standby_bytes(const LinearDevice::Standby& standby) noexcept {
   std::uint64_t bytes = 0;
-  for (const std::optional<host::Buffer>* buffer : {&standby.q, &standby.scale, &standby.weight, &standby.blocks, &standby.bias, &standby.bias_act}) {
+  for (const std::optional<host::Buffer>* buffer :
+       {&standby.q, &standby.scale, &standby.weight, &standby.blocks, &standby.w4a8_codes, &standby.w4a8_scales, &standby.w4a8_book,
+        &standby.bias, &standby.bias_act}) {
     if (*buffer) bytes += (*buffer)->size_bytes();
   }
   for (const LinearDevice::Branch& branch : standby.branches) {
@@ -1239,6 +1327,126 @@ Status StageOps::ensure_acc2(std::uint64_t elements) {
   if (!buffer) return std::move(buffer).take_error();
   acc2.emplace(std::move(buffer).value());
   acc2_bytes = need;
+  return {};
+}
+
+// ------------------------------------------------------------------------------------------------------ W4A8 layers (ABI 1.20)
+
+Status StageOps::check_w4a8_layer(const std::string& what, const W4a8Linear& w, std::uint32_t want_out, std::uint32_t want_in) const {
+  if (w.out_features != want_out || w.in_features != want_in) {
+    return make_error(Errc::InvalidArgument, strf("%s is [%u, %u], the block's dimensions need [%u, %u]", what.c_str(), w.out_features,
+                                                  w.in_features, want_out, want_in));
+  }
+  const std::uint64_t packed_bytes = static_cast<std::uint64_t>(w.out_features) * (w.in_features / 2);
+  const std::uint64_t scale_bytes = static_cast<std::uint64_t>(w.out_features) * (w.in_features / w4a8::kGroup);
+  if (w.in_features % w4a8::kGroup != 0 || w.packed.size() != packed_bytes || w.scales.size() != scale_bytes) {
+    return make_error(Errc::InvalidArgument, strf("%s holds %llu index bytes and %llu group-scale bytes for [%u, %u], expected %llu and %llu", what.c_str(),
+                                                  static_cast<unsigned long long>(w.packed.size()),
+                                                  static_cast<unsigned long long>(w.scales.size()), w.out_features, w.in_features,
+                                                  static_cast<unsigned long long>(packed_bytes), static_cast<unsigned long long>(scale_bytes)));
+  }
+  if (w.codebook.size() != w4a8::kCodebookSize || w.channel_scale.size() != w.out_features) {
+    return make_error(Errc::InvalidArgument, strf("%s holds %llu codebook entries and %llu row scales, expected %u and %u", what.c_str(),
+                                                  static_cast<unsigned long long>(w.codebook.size()),
+                                                  static_cast<unsigned long long>(w.channel_scale.size()), w4a8::kCodebookSize, w.out_features));
+  }
+  if (!w.bias.empty()) {
+    return make_error(Errc::Unsupported, strf("%s has a bias, and a W8A8 layer has none", what.c_str()));
+  }
+  if (w.rotation_group != 256) {
+    return make_error(Errc::Unsupported, strf("%s has ConvRot group %u, the W8A8 operations are for 256", what.c_str(), w.rotation_group));
+  }
+  if (w.in_features % w.rotation_group != 0) {
+    return make_error(Errc::InvalidArgument, strf("%s has %u input features, not a multiple of its ConvRot group %u", what.c_str(),
+                                                  w.in_features, w.rotation_group));
+  }
+  return {};
+}
+
+Status StageOps::form_w4a8_rows(const W4a8Linear& w, const host::Buffer& rows) {
+  if (w4a8_decode != DeviceDecode::No) {
+    // The indices and the group scales decode from the resident cache where they sit in it (or fit into it now: the cache of the Q6_K path, with the same budget);
+    // what does not fit goes through the two scratches, which hold the largest layer so far.
+    const auto stage = [&](std::span<const std::byte> bytes, std::optional<host::Buffer>& scratch, std::uint64_t& scratch_bytes) -> Result<BufferRef> {
+      Result<BufferRef> resident = q6k_cache_stage(bytes);
+      if (!resident) return std::move(resident).take_error();
+      if (resident.value().buffer != nullptr) return resident.value();
+      if (!scratch || scratch_bytes < bytes.size()) {
+        Result<host::Buffer> grown = ctx->allocate(std::max<std::uint64_t>(bytes.size(), 16));
+        if (!grown) return std::move(grown).take_error();
+        scratch.emplace(std::move(grown).value());
+        scratch_bytes = bytes.size();
+      }
+      if (Status s = ctx->upload(*scratch, 0, bytes); !s.ok()) return std::move(s).take_error();
+      return BufferRef{&*scratch, 0};
+    };
+    Result<BufferRef> codes = stage(std::as_bytes(w.packed), dequant_q, dequant_q_bytes);
+    if (!codes) return Status(std::move(codes).take_error());
+    Result<BufferRef> group_scales = stage(std::as_bytes(w.scales), dequant_scale, dequant_scale_bytes);
+    if (!group_scales) return Status(std::move(group_scales).take_error());
+    if (!w4a8_book) {
+      Result<host::Buffer> made = ctx->allocate(std::max<std::uint64_t>(w4a8::kCodebookSize * kAuxBytes, 16));
+      if (!made) return Status(std::move(made).take_error());
+      w4a8_book.emplace(std::move(made).value());
+    }
+    if (Status s = ctx->upload(*w4a8_book, 0, std::as_bytes(std::span<const float>(w.codebook))); !s.ok()) return s;
+    Status ran = ctx->w4a8_decode(codes.value(), group_scales.value(), {&*w4a8_book, 0}, {&rows, 0}, w.out_features, w.in_features);
+    if (ran.ok()) {
+      w4a8_decode = DeviceDecode::Yes;
+      return {};
+    }
+    if (ran.error().code != Errc::Unsupported) return ran;
+    // declined (nothing written): the host decode below forms the same bytes
+    if (w4a8_decode == DeviceDecode::Unknown) w4a8_decode = DeviceDecode::No;
+  }
+  w4a8::Layer layer;
+  layer.out_features = w.out_features;
+  layer.in_features = w.in_features;
+  layer.packed = w.packed;
+  layer.scales = w.scales;
+  layer.codebook = w.codebook;
+  std::vector<std::int8_t> decoded(static_cast<std::size_t>(w.out_features) * w.in_features);
+  if (Status s = w4a8::decode_rows(layer, 0, w.out_features, decoded.data()); !s.ok()) return s;
+  return ctx->upload(rows, 0, std::as_bytes(std::span<const std::int8_t>(decoded)));
+}
+
+Result<LinearDevice> StageOps::upload_w4a8_layer(const std::string& what, const W4a8Linear& w, std::uint32_t want_out, std::uint32_t want_in) {
+  if (Status s = check_w4a8_layer(what, w, want_out, want_in); !s.ok()) return std::move(s).take_error();
+  const auto fail = [&what](Error e) {
+    e.message = what + ": " + e.message;
+    return e;
+  };
+  Result<host::Buffer> weight = ctx->allocate(std::max<std::uint64_t>(static_cast<std::uint64_t>(w.out_features) * w.in_features, 16));
+  if (!weight) return fail(std::move(weight).take_error());
+  Result<host::Buffer> scales = ctx->allocate(std::max<std::uint64_t>(static_cast<std::uint64_t>(w.out_features) * kAuxBytes, 16));
+  if (!scales) return fail(std::move(scales).take_error());
+  if (Status s = ctx->upload(scales.value(), 0, std::as_bytes(std::span<const float>(w.channel_scale))); !s.ok()) return fail(std::move(s).take_error());
+  LinearDevice device{std::move(weight).value(), std::nullopt, std::nullopt, w.out_features, w.in_features, w.rotation_group};
+  device.wscale.emplace(std::move(scales).value());
+  device.int8 = true;
+  device.w4a8 = true;
+  if (Status s = form_w4a8_rows(w, device.weight); !s.ok()) return fail(std::move(s).take_error());
+  return device;
+}
+
+Status StageOps::refill_w4a8_layer(LinearDevice& device, const std::string& what, const W4a8Linear& w, std::uint32_t want_out, std::uint32_t want_in) {
+  if (Status s = check_w4a8_layer(what, w, want_out, want_in); !s.ok()) return s;
+  if (!device.int8 || !device.wscale || device.out != w.out_features || device.in != w.in_features || device.group != w.rotation_group) {
+    return make_error(Errc::InvalidArgument, strf("%s is [%u, %u] with ConvRot group %u, the W8A8 buffers it replaces hold [%u, %u] with group %u%s", what.c_str(),
+                                                  w.out_features, w.in_features, w.rotation_group, device.out, device.in, device.group,
+                                                  device.int8 ? "" : " (the layer is not a W8A8 layer)"));
+  }
+  if (device.bias) {
+    return make_error(Errc::InvalidArgument, strf("%s has no bias, the layer it replaces has one", what.c_str()));
+  }
+  const auto fail = [&what](Status s) {
+    Error e = std::move(s).take_error();
+    e.message = what + ": " + e.message;
+    return e;
+  };
+  if (Status s = ctx->upload(*device.wscale, 0, std::as_bytes(std::span<const float>(w.channel_scale))); !s.ok()) return fail(std::move(s));
+  if (Status s = form_w4a8_rows(w, device.weight); !s.ok()) return fail(std::move(s));
+  device.w4a8 = true;
   return {};
 }
 

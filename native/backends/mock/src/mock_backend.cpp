@@ -38,6 +38,7 @@
 #include "zethus/backend/host_gemm.hpp"
 #include "zethus/backend/host_ops.hpp"
 #include "zethus/build_info.hpp"
+#include "zethus/formats/w4a8.hpp"
 #include "zethus/runtime/strutil.hpp"
 
 namespace {
@@ -359,6 +360,21 @@ class MockBackend final : public Backend {
     return std::unique_ptr<DeviceContext>(new MockContext(faults_enabled_));
   }
 
+  Status w4a8_decode(DeviceContext&, const W4a8DecodeOperands& operands) override {
+    if (mock_refuses_op(35)) {
+      return make_error(Errc::Unsupported, "the mock backend was told not to have DEQUANT_W4A8 (ZETHUS_MOCK_REFUSE_OPS)");
+    }
+    w4a8::Layer layer;
+    layer.out_features = operands.out_features;
+    layer.in_features = operands.in_features;
+    layer.packed = std::span<const std::uint8_t>(static_cast<const std::uint8_t*>(operands.packed),
+                                                 static_cast<std::size_t>(operands.out_features) * (operands.in_features / 2));
+    layer.scales = std::span<const std::uint8_t>(static_cast<const std::uint8_t*>(operands.scales),
+                                                 static_cast<std::size_t>(operands.out_features) * (operands.in_features / 16));
+    layer.codebook = std::span<const float>(static_cast<const float*>(operands.codebook), w4a8::kCodebookSize);
+    return w4a8::decode_rows(layer, 0, operands.out_features, static_cast<std::int8_t*>(operands.out));
+  }
+
  private:
   std::vector<std::unique_ptr<GemmRunner>> runners_;
   std::vector<GemmRunner*> ptrs_;
@@ -371,4 +387,11 @@ class MockBackend final : public Backend {
 extern "C" ZETHUS_EXPORT zethus_status zethus_backend_get_api(uint32_t abi_major, uint32_t abi_minor,
                                                               const zethus_backend_api** out, zethus_error* err) {
   return zethus::backend::serve_get_api<MockBackend>(abi_major, abi_minor, out, err);
+}
+
+extern "C" ZETHUS_EXPORT zethus_status zethus_backend_w4a8_decode(
+    zethus_context* ctx, const zethus_buffer_ref* packed, const zethus_buffer_ref* scales,
+    const zethus_buffer_ref* codebook, const zethus_buffer_ref* out, std::uint32_t out_features,
+    std::uint32_t in_features, zethus_error* err) {
+  return zethus::backend::dispatch_w4a8_decode(ctx, packed, scales, codebook, out, out_features, in_features, err);
 }

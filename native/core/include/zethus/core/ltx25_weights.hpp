@@ -140,6 +140,20 @@ struct BlockQuantLinear {
   std::vector<float> bias;            // float32; empty when the layer has none
 };
 
+// One W4A8 layer as a ComfyUI checkpoint stores it (quantization format "asym_w4a8_int8", group 16): two 4-bit indices per byte
+// (`packed`), E4M3 group scales (`scales`), a 16-entry float32 codebook, and one float32 scale per output row (`channel_scale`).
+// Decoding forms an int8 ConvRot weight (zethus/formats/w4a8.hpp). `packed` and `scales` must not outlive the file they were read from.
+struct W4a8Linear {
+  std::uint32_t out_features{0};
+  std::uint32_t in_features{0};
+  std::uint32_t rotation_group{0};          // ConvRot group size
+  std::span<const std::uint8_t> packed;     // [out_features, in_features / 2], two 4-bit indices per byte (low nibble first)
+  std::span<const std::uint8_t> scales;     // [out_features, in_features / 16], F8_E4M3 group scales
+  std::vector<float> codebook;              // [16] float32 codebook entries
+  std::vector<float> channel_scale;         // [out_features] float32 row scales
+  std::vector<float> bias;                  // float32; empty when the layer has none
+};
+
 // One low-rank adapter's factors for one linear layer (Z-179): the layer's output gets `factor * B (A x)` added, A being [rank, in_features] and B
 // [out_features, rank], both row-major, stored as `storage` (F32, F16 or BF16: what the adapter file holds). The layer's own weight is never
 // touched: a quantized layer stays quantized, and the adapter is a parallel branch computed from the layer's input in the activation type (an
@@ -207,6 +221,9 @@ class BlockWeightSource {
   // Errc::Unsupported, because a source of safetensors or decoded values has no Q6_K blocks; so is a layer that is not
   // a Q6_K one. The caller then reads linear_encoded, as it always did.
   virtual Result<BlockQuantLinear> linear_blockquant(LinearSlot slot);
+  // The layer as a ComfyUI W4A8 checkpoint stores it (W4a8Linear), for a device that forms the int8 rows itself; Errc::Unsupported
+  // where the source or layer is not W4A8.
+  virtual Result<W4a8Linear> linear_w4a8(LinearSlot slot);
   virtual Result<std::vector<float>> vector(VectorSlot slot) = 0;
   // The low-rank adapters that ride beside the layer, in stack order (empty: none, which is what a source that knows nothing of adapters
   // answers). Each is added to the layer's output as a parallel branch; see LowRankFactors. A source that wraps another (ltx25_adapters.hpp)
@@ -252,6 +269,9 @@ Result<EncodedLinear> read_linear_encoded(const SafetensorsFile& file, const std
 // The same layer left as the checkpoint stores it (QuantizedLinear), under the same checks. A layer that is not an int8 ConvRot one has
 // nothing to decode on a device: that is Errc::Unsupported, and the caller reads it with read_linear_encoded as before.
 Result<QuantizedLinear> read_linear_quantized(const SafetensorsFile& file, const std::string& stem);
+// The same layer left as a W4A8 checkpoint stores it (W4a8Linear): two 4-bit indices to a byte, E4M3 group scales, a 16-entry
+// codebook and one float32 scale per row. Errc::Unsupported where the layer is not W4A8.
+Result<W4a8Linear> read_linear_w4a8(const SafetensorsFile& file, const std::string& stem);
 Result<std::vector<float>> read_vector(const SafetensorsFile& file, const std::string& key);
 // The GGUF forms of the same reads, by the same stem rules (a Q6_K layer decoded ggml-exactly, a float layer read as it
 // is, anything else refused by name).
@@ -274,6 +294,7 @@ class CheckpointBlockSource final : public BlockWeightSource {
   Result<LinearWeights> linear(LinearSlot slot) override;
   Result<EncodedLinear> linear_encoded(LinearSlot slot, DType storage) override;
   Result<QuantizedLinear> linear_quantized(LinearSlot slot) override;
+  Result<W4a8Linear> linear_w4a8(LinearSlot slot) override;
   Result<std::vector<float>> vector(VectorSlot slot) override;
 
  private:

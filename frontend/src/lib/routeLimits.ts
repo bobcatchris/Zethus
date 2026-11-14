@@ -246,7 +246,7 @@ export const GUIDES_REFUSAL =
  * `is_fasth3_family`'s own family (`:99`); this is that set, written down, and `probe_route_limits.mjs` derives
  * it back out of the source so a third H3 family cannot be added without this list being updated.
  */
-export const H3_VALIDATOR_FAMILIES: ReadonlySet<string> = new Set(["h3_fl2va", "h3_fasth3_omni"]);
+export const H3_VALIDATOR_FAMILIES: ReadonlySet<string> = new Set(["h3_fl2va", "h3_fasth3_omni", "h3_fasth3_omni_w4a8"]);
 
 /**
  * True when a first or last frame (`image_start` / `image_end`) would fail the job.

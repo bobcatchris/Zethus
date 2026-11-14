@@ -1152,7 +1152,7 @@ def _load_h3(family: str, load_note, loras=None) -> dict:
     # distillation schedule PDD_NUM_STEPS/PDD_BLOCK_SIZE (32/4 - the "8" of the 8-step
     # student is the Euler SAMPLING step count, which gen_defaults carries), and
     # vsa=True from the model_def's fasth3 flag
-    fasth3 = family == "h3_fasth3_omni"
+    fasth3 = family in ("h3_fasth3_omni", "h3_fasth3_omni_w4a8")
     # Argon / ZCode-1: set offload.shared_state["_attention"] to match the loaded sparse wiring
     # so the Python worker actually runs the sparse Triton kernels (vsa/veda) rather than falling back to flash
     offload = prepare_environment()["offload"]
@@ -1403,6 +1403,7 @@ _LOADERS = {
     "ltx25_uncensored": lambda note, *a, **kw: _load_ltx("ltx25_uncensored", note, *a, **kw),
     "ltx23_uncensored": lambda note, *a, **kw: _load_ltx("ltx23_uncensored", note, *a, **kw),
     "h3_fasth3_omni": lambda note, *a, **kw: _load_h3("h3_fasth3_omni", note, *a, **kw),
+    "h3_fasth3_omni_w4a8": lambda note, *a, **kw: _load_h3("h3_fasth3_omni_w4a8", note, *a, **kw),
     "qwen21_noctq": lambda note, *a, **kw: _load_qwen21("qwen21_noctq", note, *a, **kw),
     "ltx25_distilled": lambda note, *a, **kw: _load_ltx("ltx25_distilled", note, *a, **kw),
     "ltx23_distilled": lambda note, *a, **kw: _load_ltx("ltx23_distilled", note, *a, **kw),
@@ -1644,7 +1645,7 @@ def _h3_reference_inputs(job: dict, family: str):
     """Z-668 (Argon msg-528/530): the FastH3 reference picker. Returns the reference pictures the Ref2VA pipeline takes as
     ``input_ref_images`` and their rescale (``image_refs_relative_size``, 50 to 400; 100 when the job omits it). Every other
     family gets ``(None, 100)``, the pipeline's own defaults, so their call is the same as before this picker."""
-    if family != "h3_fasth3_omni":
+    if family not in ("h3_fasth3_omni", "h3_fasth3_omni_w4a8"):
         return None, 100
     pictures = [picture for picture in (_load_image_bytes(payload, None) for payload in (job.get("image_refs") or []))
                 if picture is not None]
@@ -1930,7 +1931,7 @@ _PREVIEW_TABLES = {
     "wan22": ("wan", "i2v_2_2"),
     "h3_eros": ("minimax_h3", None), "h3_fl2va": ("minimax_h3", None),
     "ltx25_uncensored": ("ltx2", "ltx2_22B"), "ltx23_uncensored": ("ltx2", "ltx2_22B"),
-    "h3_fasth3_omni": ("minimax_h3", None),
+    "h3_fasth3_omni": ("minimax_h3", None), "h3_fasth3_omni_w4a8": ("minimax_h3", None),
     "ltx25_distilled": ("ltx2", "ltx2_22B"), "ltx23_distilled": ("ltx2", "ltx2_22B"), "sulphur": ("ltx2", "ltx2_22B"),
     "krea_noct": ("qwen", None), "krea2_turbo": ("qwen", None), "krea2_raw": ("qwen", None),
 }
@@ -3850,7 +3851,7 @@ def stamp_preset_record(result, job: dict):
 # route without an entry here is left to the core's own refusal.
 CORE_SIZE_SNAP = {
     "ltx25_distilled": 64, "ltx25_uncensored": 64,
-    "h3_fl2va": 32, "h3_fasth3_omni": 32,
+    "h3_fl2va": 32, "h3_fasth3_omni": 32, "h3_fasth3_omni_w4a8": 32,
 }
 
 

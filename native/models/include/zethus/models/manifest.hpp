@@ -114,6 +114,10 @@ ManifestFamilyFields h3_eros_family_fields();
 // manifest records the family and the file is what states its own training contract.
 ManifestFamilyFields h3_fasth3_omni_family_fields();
 
+// The section 7.3 fields of the W4A8 export of MiniMax H3 FastH3 Omni: FastH3 Omni's schedule and grid with the
+// transformer carried as W4A8 indices (min_abi 1.20).
+ManifestFamilyFields h3_fasth3_omni_w4a8_family_fields();
+
 // The section 7.3 fields of Wan 2.2 Image2Video 14B: one stage on the engine's shifted flow schedule (shift 5
 // over the family's 16 default steps, the UniPC solver), the rate, snap and frame grid of its family table, and
 // no audio stream (the family denoises video only, so audio_shift and audio_sample_rate are not declared). The
@@ -202,6 +206,10 @@ Result<Manifest> seed_h3_fl2va(const std::filesystem::path& root, bool with_file
 // with the pruned PDD transformer.
 Result<Manifest> seed_h3_fasth3_omni(const std::filesystem::path& root, bool with_file_digest,
                                      const ProgressFn& progress = {});
+
+// Measures the five MiniMax H3 FastH3 Omni W4A8 files under root (see h3.hpp).
+Result<Manifest> seed_h3_fasth3_omni_w4a8(const std::filesystem::path& root, bool with_file_digest,
+                                          const ProgressFn& progress = {});
 
 // Measures the three Wan 2.2 Image2Video 14B files under root (see wan22.hpp): the two experts and the text
 // encoder. The VAE is loaded separately and is not part of this set.

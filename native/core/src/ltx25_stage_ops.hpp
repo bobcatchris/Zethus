@@ -45,6 +45,10 @@ struct LinearDevice {
   // int8_product instead of the GEMM of the activation type.
   std::optional<host::Buffer> wscale{};  // `{}` so that the layers built from a weight alone, `LinearDevice{weight, ..., group}`, are complete
   bool int8{false};                      // aggregates under GCC's -Wmissing-field-initializers
+  // A W8A8 layer whose int8 rows are formed on the device from 4-bit indices (StageOps::refill_w4a8_layer, zethus_backend_w4a8_decode) rather
+  // than copied: it waits for its block in the layer's own standby (Standby::Kind::W4a8: the indices, the group scales, the codebook and the
+  // row scales, decoded into `weight` at the activation), not in a second set of int8 layers.
+  bool w4a8{false};
 
   // A low-rank adapter beside the layer (Z-179, StageOps::add_branches): the layer's output gets `factor * B (A x)` added, A being [rank, in] and B
   // [out, rank] in the activation type, x the layer's input as the layer received it (not its ConvRot rotation, not its int8 quantization). The
@@ -56,8 +60,13 @@ struct LinearDevice {
   // DEQUANT_INT8 forms the weight in `weight` from them when the layer is activated; any other layer waits as the weight itself (Encoded), in
   // the activation type, and the buffer is swapped with `weight`. Either way the biases are swapped with the layer's.
   struct Standby {
-    enum class Kind : std::uint8_t { None, Quantized, Encoded, BlockQuant };
+    enum class Kind : std::uint8_t { None, Quantized, Encoded, BlockQuant, W4a8 };
     Kind kind{Kind::None};
+    // W4a8: the layer's packed 4-bit indices ([out, in / 2] bytes), group scales ([out, in / 16] E4M3 bytes) and 16-entry codebook wait (in
+    // these buffers, or named in the resident cache), with the row scales in `scale`; w4a8_decode forms the int8 rows in `weight` from them
+    // when the layer is activated, and `scale` is swapped with `wscale`.
+    std::optional<host::Buffer> w4a8_codes, w4a8_scales, w4a8_book;
+    std::optional<std::size_t> w4a8_codes_cache, w4a8_scales_cache;
     std::optional<host::Buffer> q;       // Quantized: the int8 rows, [out, in]
     std::optional<host::Buffer> scale;   // Quantized: their float32 scales, [out]
     std::optional<host::Buffer> weight;  // Encoded: the weight in the activation type, as `weight` holds it
@@ -241,6 +250,8 @@ class StageOps {
   DeviceDecode device_decode{DeviceDecode::Unknown};
   // The same question for DEQUANT_Q6_K (refill_blockquant_layer, probe_q6k_decode).
   DeviceDecode q6k_decode{DeviceDecode::Unknown};
+  // And for zethus_backend_w4a8_decode (form_w4a8_rows, prefetch_w4a8_layer).
+  DeviceDecode w4a8_decode{DeviceDecode::Unknown};
 
   // The resident Q6_K cache: the blocks of the layers this stage has decoded, kept on the device as they are (210 bytes
   // per 256 weights) so a later forward of the same checkpoint decodes them again without the upload. An entry is
@@ -350,6 +361,10 @@ class StageOps {
                         const std::function<Result<BlockQuantLinear>()>& blockquant,
                         const std::function<Result<QuantizedLinear>()>& quantized, const std::function<Result<EncodedLinear>()>& encoded,
                         std::uint64_t after_mark);
+  // The indices and group scales of a W4A8 layer queued into the standby buffers (or the resident cache) after `after_mark`, to be decoded by
+  // zethus_backend_w4a8_decode when activate_layer runs.
+  Status prefetch_w4a8_layer(LinearDevice& device, const std::string& what, const W4a8Linear& w, std::uint32_t want_out, std::uint32_t want_in,
+                             std::uint64_t after_mark);
   // `keep`: the activation of a set the resident bank holds (Z-188). The set stays what it is, ready to be activated again: the DEQUANT_INT8 reads
   // its rows and scales and leaves them (the weight is formed in the layer's own buffer, as always), the buffers that are swapped in (an encoded
   // weight, the biases, the adapters' factors) are swapped, not consumed, and `deactivate_layer` swaps them back. A layer waiting as Q6_K blocks
@@ -408,6 +423,13 @@ class StageOps {
   Result<LinearDevice> upload_int8_layer(const std::string& what, const QuantizedLinear& w, std::uint32_t want_out, std::uint32_t want_in);
   // The same bytes written into the buffers of a W8A8 layer of the same shape (streaming blocks through one set of buffers).
   Status refill_int8_layer(LinearDevice& device, const std::string& what, const QuantizedLinear& w, std::uint32_t want_out, std::uint32_t want_in);
+  // W4A8 (ABI 1.20): two 4-bit indices to a byte, E4M3 group scales, a 16-entry codebook and one float32 scale per row, decoded into the layer's
+  // int8 weight buffer on the device (or on the host when the backend declines zethus_backend_w4a8_decode).
+  std::optional<host::Buffer> w4a8_book;
+  Status check_w4a8_layer(const std::string& what, const W4a8Linear& w, std::uint32_t want_out, std::uint32_t want_in) const;
+  Status form_w4a8_rows(const W4a8Linear& w, const host::Buffer& rows);
+  Result<LinearDevice> upload_w4a8_layer(const std::string& what, const W4a8Linear& w, std::uint32_t want_out, std::uint32_t want_in);
+  Status refill_w4a8_layer(LinearDevice& device, const std::string& what, const W4a8Linear& w, std::uint32_t want_out, std::uint32_t want_in);
   // ABI 1.10, weights that stream while the stage computes: the buffers of a W8A8 layer shaped like `like` and nothing in them yet, and the
   // refill queued on the plugin's copy stream (the call returns before the copy is done, and the source is free at once). The copy begins
   // after the work `after_mark` stands for; the layer is not used until the context's fence_uploads (or a synchronize).

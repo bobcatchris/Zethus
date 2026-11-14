@@ -143,7 +143,9 @@ const char* kind_name(BindKind kind) noexcept {
 
 std::string_view adapter_component(std::string_view family) noexcept {
   const std::string_view key = canonical_family(family);
-  if (key == "ltx25_distilled" || key == "h3_fl2va" || key == "h3_fasth3_omni") return "transformer";
+  if (key == "ltx25_distilled" || key == "h3_fl2va" || key == "h3_fasth3_omni" || key == "h3_fasth3_omni_w4a8") {
+    return "transformer";
+  }
   return {};
 }
 
@@ -210,6 +212,10 @@ Result<std::vector<FamilyModule>> family_adapter_modules(std::string_view family
     }
   } else if (key == "h3_fasth3_omni") {
     for (const h3::FileSpec& f : h3::fasth3_omni_files()) {
+      if (f.id == component) path = f.path;
+    }
+  } else if (key == "h3_fasth3_omni_w4a8") {
+    for (const h3::FileSpec& f : h3::fasth3_omni_w4a8_files()) {
       if (f.id == component) path = f.path;
     }
   }

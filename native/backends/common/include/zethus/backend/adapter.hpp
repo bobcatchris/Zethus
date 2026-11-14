@@ -134,6 +134,15 @@ class OpRunner {
   virtual Status run(DeviceContext& context, const OpProblem& problem, const OpOperands& operands) = 0;
 };
 
+struct W4a8DecodeOperands {
+  const void* packed{nullptr};
+  const void* scales{nullptr};
+  const void* codebook{nullptr};
+  void* out{nullptr};
+  std::uint32_t out_features{0};
+  std::uint32_t in_features{0};
+};
+
 class Backend {
  public:
   virtual ~Backend() = default;
@@ -145,6 +154,12 @@ class Backend {
   // Static, like describe(): no vendor runtime call. The default is false, and the flag and the answer are one claim: the adapter refuses a
   // context that declines under a set flag, and answers Unsupported to context_memory whatever a context could say under a clear one.
   virtual bool counts_device_memory() const noexcept { return false; }
+  // Optional W4A8 weight-index decode entry point (side-channel export zethus_backend_w4a8_decode, outside the frozen ABI 1.18 table).
+  virtual Status w4a8_decode(DeviceContext& context, const W4a8DecodeOperands& operands) {
+    (void)context;
+    (void)operands;
+    return make_error(Errc::Unsupported, "this backend does not implement W4A8 weight decoding");
+  }
   // The first call that may touch the vendor runtime.
   virtual Result<std::unique_ptr<DeviceContext>> create_context(const ContextOptions& options) = 0;
 };
@@ -172,5 +187,10 @@ zethus_status serve_get_api(std::uint32_t abi_major, std::uint32_t abi_minor, co
     return {};
   });
 }
+
+// Adapter-validated dispatch for the optional W4A8 decode export (zethus_backend_w4a8_decode).
+zethus_status dispatch_w4a8_decode(zethus_context* ctx, const zethus_buffer_ref* packed, const zethus_buffer_ref* scales,
+                                   const zethus_buffer_ref* codebook, const zethus_buffer_ref* out,
+                                   std::uint32_t out_features, std::uint32_t in_features, zethus_error* err) noexcept;
 
 }  // namespace zethus::backend

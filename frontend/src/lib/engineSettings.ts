@@ -241,6 +241,7 @@ export const ATTENTION_FAMILY_AUTO: Readonly<Record<string, string>> = {
   h3_eros: "veda",
   h3_fl2va: "veda",
   h3_fasth3_omni: "vsa",
+  h3_fasth3_omni_w4a8: "vsa",
 };
 
 /**
@@ -280,6 +281,7 @@ export function platformAttention(hardware: HardwareInfo | null): string {
  */
 export const NATIVE_AUTO_SPARSE: Readonly<Record<string, string>> = {
   h3_fasth3_omni: "vsa",
+  h3_fasth3_omni_w4a8: "vsa",
 };
 
 /**
@@ -292,6 +294,7 @@ export const NATIVE_AUTO_SPARSE: Readonly<Record<string, string>> = {
  */
 export const ATTENTION_CHOICE_FORCED: Readonly<Record<string, string>> = {
   h3_fasth3_omni: "vsa",
+  h3_fasth3_omni_w4a8: "vsa",
 };
 
 /** Families whose legacy loader takes the sparse path only when the choice is exactly Veda (see above). */
@@ -330,7 +333,7 @@ export const HYBRID_CLAMPED_ATTENTION: readonly string[] = ["veda", "vsa"];
  * chips an LTX family cannot run, which is the defect the row was filed for. The probe pins this set against
  * `H3_VALIDATOR_FAMILIES` so a family that gains the clamp has to be added here.
  */
-export const HYBRID_CLAMP_FAMILIES: ReadonlySet<string> = new Set(["h3_fl2va", "h3_fasth3_omni"]);
+export const HYBRID_CLAMP_FAMILIES: ReadonlySet<string> = new Set(["h3_fl2va", "h3_fasth3_omni", "h3_fasth3_omni_w4a8"]);
 
 /**
  * True when this family's core declares no such mode and nothing clamps the choice before it, so picking it

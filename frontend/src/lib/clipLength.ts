@@ -288,7 +288,7 @@ export const DEFAULT_ENVELOPE: LengthEnvelope = {
 
 /** The envelope a family is rated for. Unknown and still families get the default. */
 export function lengthEnvelopeFor(family: string | null | undefined): LengthEnvelope {
-  if (family === "h3_fasth3_omni") return H3_FAST_ENVELOPE;
+  if (family === "h3_fasth3_omni" || family === "h3_fasth3_omni_w4a8") return H3_FAST_ENVELOPE;
   if (family === "h3_fl2va" || family === "h3_eros") return H3_ENVELOPE;
   if (typeof family === "string" && family.startsWith("ltx")) return LTX_ENVELOPE;
   return DEFAULT_ENVELOPE;

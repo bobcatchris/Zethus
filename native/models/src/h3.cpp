@@ -58,6 +58,14 @@ constexpr std::array<FileSpec, 5> kFasth3Files{{
     {"latent_upscaler", "minimax_h3/minimax_h3_latent_upscaler_3d_bf16.safetensors"},
 }};
 
+constexpr std::array<FileSpec, 5> kFasth3W4a8Files{{
+    {"transformer", "FastH3-Omni-8-Step-V1-pruned_rank8_w4a8_mixed.safetensors"},
+    {"text_encoder", "Qwen3-VL-32B-Instruct/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"},
+    {"video_vae", "minimax_h3/minimax_h3_video_vae_int8_convrot.safetensors"},
+    {"audio_vae", "MiniMax-H3-audio_vae_fp32.safetensors"},
+    {"latent_upscaler", "minimax_h3/minimax_h3_latent_upscaler_3d_bf16.safetensors"},
+}};
+
 bool starts_with(std::string_view s, std::string_view p) noexcept {
   return s.size() >= p.size() && s.compare(0, p.size(), p) == 0;
 }
@@ -288,6 +296,8 @@ const ComponentSpec* find_fasth3_component(std::string_view id) noexcept {
 }
 
 std::span<const FileSpec> fasth3_omni_files() noexcept { return kFasth3Files; }
+
+std::span<const FileSpec> fasth3_omni_w4a8_files() noexcept { return kFasth3W4a8Files; }
 
 const KeyRule& fasth3_rule_for(Component c) {
   static const KeyRule pdd = KeyRule::function("H3_STRIP_WRAPPERS_PDD", &strip_wrappers_pdd);

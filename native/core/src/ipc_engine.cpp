@@ -107,7 +107,11 @@ std::optional<Resolved> resolve(const EngineConfig& config, std::string_view id)
 // job for it is refused for that reason rather than run through another family's pipeline. Both families a manifest
 // describes today have one: the LTX 2.5 distilled two-stage pipeline and, since IPC 1.2, the two MiniMax H3 families, FL2VA
 // and FastH3 Omni (the transformer and the sampler; the text encoder, noise tape and VAEs are the gateway's stages around them).
-bool is_fasth3_family(std::string_view family) { return models::canonical_family(family) == "h3_fasth3_omni"; }
+// FastH3 Omni, in either of its files: the int8 ConvRot one and the W4A8 one (one student: the same blocks, PDD heads, VSA attention and sampler).
+bool is_fasth3_family(std::string_view family) {
+  const std::string_view canonical = models::canonical_family(family);
+  return canonical == "h3_fasth3_omni" || canonical == "h3_fasth3_omni_w4a8";
+}
 
 bool is_h3_family(std::string_view family) {
   const std::string_view canonical = models::canonical_family(family);

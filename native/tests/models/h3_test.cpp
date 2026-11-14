@@ -652,13 +652,14 @@ ZT_TEST(h3_family, fasth3_omni_declares_the_checkpoints_own_contract) {
 
 ZT_TEST(h3_family, the_registry_names_what_the_manifest_tools_can_measure) {
   const std::span<const std::string_view> known = known_families();
-  ZT_REQUIRE_EQ(known.size(), 6u);
+  ZT_REQUIRE_EQ(known.size(), 16u);
   ZT_CHECK_EQ(std::string(known[0]), std::string("ltx25_distilled"));
   ZT_CHECK_EQ(std::string(known[1]), std::string("h3_fl2va"));
   ZT_CHECK_EQ(std::string(known[2]), std::string("h3_fasth3_omni"));
   ZT_CHECK_EQ(std::string(known[3]), std::string("ltx25_uncensored"));
   ZT_CHECK_EQ(std::string(known[4]), std::string("wan22"));
   ZT_CHECK_EQ(std::string(known[5]), std::string("h3_eros"));
+  ZT_CHECK_EQ(std::string(known[15]), std::string("h3_fasth3_omni_w4a8"));
   for (const std::string_view key : known) ZT_CHECK(!family_components(key).empty());
 
   ZT_CHECK_EQ(family_components("wan22").size(), 3u);  // the two experts and the text encoder (Z-832)
@@ -751,6 +752,24 @@ void write_fasth3_transformer(const std::filesystem::path& root, bool with_dense
 }
 
 }  // namespace
+
+ZT_TEST(h3_family, fasth3_omni_w4a8_is_its_own_family_with_its_w4a8_transformer) {
+  const std::span<const h3::FileSpec> fast = h3::fasth3_omni_w4a8_files();
+  ZT_REQUIRE_EQ(fast.size(), 5u);
+  ZT_CHECK_EQ(std::string(fast[0].path), std::string("FastH3-Omni-8-Step-V1-pruned_rank8_w4a8_mixed.safetensors"));
+  for (std::size_t i = 1; i < fast.size(); ++i) ZT_CHECK_EQ(std::string(fast[i].path), std::string(h3::fasth3_omni_files()[i].path));
+  const ManifestFamilyFields fast_fields = h3_fasth3_omni_w4a8_family_fields();
+  ZT_CHECK(fast_fields.attention_modes == h3_fasth3_omni_family_fields().attention_modes);
+  ZT_REQUIRE(!fast_fields.quant.empty());
+  ZT_CHECK_EQ(fast_fields.quant.front().second, std::string("w4a8"));
+  ZT_CHECK_EQ(fast_fields.min_abi, std::string("1.20"));
+  ZT_CHECK(component_rule("h3_fasth3_omni_w4a8", "transformer") == component_rule("h3_fasth3_omni", "transformer"));
+  ZT_CHECK(component_rule("h3_fasth3_omni_w4a8", "veda_predictor") == nullptr);
+  const std::vector<FamilyComponent> fast_list = family_components("h3_fasth3_omni_w4a8");
+  ZT_REQUIRE_EQ(fast_list.size(), 6u);
+  for (std::size_t i = 0; i < fast_list.size(); ++i) ZT_CHECK_EQ(fast_list[i].shipped, i != 1);
+  ZT_CHECK_EQ(std::string(canonical_family("h3_fasth3_omni_w4a8")), std::string("h3_fasth3_omni_w4a8"));
+}
 
 ZT_TEST(h3_family, a_synthetic_file_set_seeds_and_verifies) {
   const std::filesystem::path root = zt::scratch_dir() / "h3_set";

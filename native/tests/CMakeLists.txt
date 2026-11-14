@@ -81,6 +81,13 @@ zethus_add_test(ltx25_fp8_weights_test
     SKIPPABLE
     TIMEOUT 600)
 
+zethus_add_test(w4a8_reader_test
+    SOURCES core/w4a8_reader_test.cpp
+    LIBS zethus_ltx25 zethus_formats
+    LABELS real-files
+    SKIPPABLE
+    TIMEOUT 600)
+
 zethus_add_test(qualification_test
     SOURCES models/qualification_test.cpp
     LIBS zethus_models)

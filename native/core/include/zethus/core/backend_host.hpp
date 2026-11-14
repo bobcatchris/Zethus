@@ -202,6 +202,9 @@ class Context {
   // Enqueues one operation (ABI 1.1). `buffers` are the operation's buffers in the order the ABI lists them. With a gate installed (below) it is
   // asked before the operation is queued and told after.
   Status op(const zethus_op_desc& desc, std::span<const BufferRef> buffers);
+  // Optional W4A8 weight-index decode via plugin side-channel export (zethus_backend_w4a8_decode).
+  Status w4a8_decode(const BufferRef& packed, const BufferRef& scales, const BufferRef& codebook, const BufferRef& out,
+                     std::uint32_t out_features, std::uint32_t in_features);
 
   // Installs `gate` on this context (null removes it) and returns the one it replaces. The context does not own the gate: whoever installs one
   // removes it, or puts the one it replaced back, before the gate is destroyed (PacedOps does, in its destructor). A moved-from context has none.

@@ -70,6 +70,8 @@ std::span<const ComponentSpec> fasth3_components() noexcept;
 const ComponentSpec* find_fasth3_component(std::string_view id) noexcept;
 // Five files, in the order engine_bridge.py's FAMILY_SPECS["h3_fasth3_omni"] lists them.
 std::span<const FileSpec> fasth3_omni_files() noexcept;
+// The W4A8 export of FastH3 Omni: the same five files with the W4A8 transformer in place of the int8 one.
+std::span<const FileSpec> fasth3_omni_w4a8_files() noexcept;
 // The transformer's rule is the PDD one ("H3_STRIP_WRAPPERS_PDD"); every other component is bound by the very
 // rule object FL2VA binds it with, because the two families load the same files.
 const KeyRule& fasth3_rule_for(Component c);

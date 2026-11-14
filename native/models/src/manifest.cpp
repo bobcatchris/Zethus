@@ -945,6 +945,14 @@ ManifestFamilyFields h3_fasth3_omni_family_fields() {
   return f;
 }
 
+ManifestFamilyFields h3_fasth3_omni_w4a8_family_fields() {
+  ManifestFamilyFields f = h3_fasth3_omni_family_fields();
+  f.quant.front().second = "w4a8";
+  f.min_abi = "1.20";
+  f.backend_capabilities.push_back("op.dequant_w4a8");
+  return f;
+}
+
 // Wan 2.2's section 7.3 declarations, from the engine's family table (backend/app/engine/engine_bridge.py
 // FAMILY_SPECS["wan22"]: 16 fps, snap 16, frames 4 k + 1, 16 steps, shift 5, the UniPC solver, two guide phases
 // with the expert switch at timestep 900) and the files' own quantization (quanto int8, weight-only). The schedule
@@ -1058,6 +1066,12 @@ FileList h3_fasth3_file_list() {
   return out;
 }
 
+FileList h3_fasth3_w4a8_file_list() {
+  FileList out;
+  for (const h3::FileSpec& f : h3::fasth3_omni_w4a8_files()) out.emplace_back(f.id, f.path);
+  return out;
+}
+
 // A component FastH3 does not ship (the predictor) has no rule: nothing is bound with it, and a manifest naming it
 // fails verification with "no key rule" rather than being bound by the other family's.
 const KeyRule* h3_fasth3_rule(std::string_view id) {
@@ -1163,14 +1177,14 @@ FileList krea2_raw_file_list() {
           {"text_encoder", "Qwen3-VL-4B-Instruct/Qwen3-VL-4B-Instruct_quanto_bf16_int8.safetensors"}};
 }
 
-constexpr std::array<std::string_view, 15> kKnownFamilies = {
+constexpr std::array<std::string_view, 16> kKnownFamilies = {
     "ltx25_distilled", "h3_fl2va", "h3_fasth3_omni", "ltx25_uncensored",
     "wan22", "h3_eros", "ltx23_distilled", "ltx23_uncensored", "sulphur",
     "qwen21_base", "qwen21_turbo", "qwen21_noctq",
-    "krea_noct", "krea2_turbo", "krea2_raw"};
+    "krea_noct", "krea2_turbo", "krea2_raw", "h3_fasth3_omni_w4a8"};
 
 const FamilyKit* kit_for(std::string_view family) {
-  static const std::array<FamilyKit, 15> kits{{
+  static const std::array<FamilyKit, 16> kits{{
       {kKnownFamilies[0], &ltx25_distilled_family_fields, &ltx25_file_list, &ltx25_rule, &ltx25_component_list},
       {kKnownFamilies[1], &h3_fl2va_family_fields, &h3_file_list, &h3_rule, &h3_component_list},
       {kKnownFamilies[2], &h3_fasth3_omni_family_fields, &h3_fasth3_file_list, &h3_fasth3_rule, &h3_fasth3_component_list},
@@ -1188,6 +1202,8 @@ const FamilyKit* kit_for(std::string_view family) {
       {kKnownFamilies[12], &krea_noct_family_fields, &krea_noct_file_list, &dit2d_rule, &dit2d_component_list},
       {kKnownFamilies[13], &krea2_turbo_family_fields, &krea2_turbo_file_list, &dit2d_rule, &dit2d_component_list},
       {kKnownFamilies[14], &krea2_raw_family_fields, &krea2_raw_file_list, &dit2d_rule, &dit2d_component_list},
+      {kKnownFamilies[15], &h3_fasth3_omni_w4a8_family_fields, &h3_fasth3_w4a8_file_list, &h3_fasth3_rule,
+       &h3_fasth3_component_list},
   }};
   const std::string_view key = canonical_family(family);
   for (const FamilyKit& kit : kits) {
@@ -1260,6 +1276,10 @@ Result<Manifest> seed_h3_fl2va(const fs::path& root, bool with_file_digest, cons
 
 Result<Manifest> seed_h3_fasth3_omni(const fs::path& root, bool with_file_digest, const ProgressFn& progress) {
   return seed_manifest("h3_fasth3_omni", root, with_file_digest, progress);
+}
+
+Result<Manifest> seed_h3_fasth3_omni_w4a8(const fs::path& root, bool with_file_digest, const ProgressFn& progress) {
+  return seed_manifest("h3_fasth3_omni_w4a8", root, with_file_digest, progress);
 }
 
 Result<Manifest> seed_wan22(const fs::path& root, bool with_file_digest, const ProgressFn& progress) {

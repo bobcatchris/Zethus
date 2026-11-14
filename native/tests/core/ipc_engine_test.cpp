@@ -1188,6 +1188,17 @@ H3Rig fasth3_rig(const std::string& name, bool with_vsa = true) {
   manifest.components.push_back(transformer);
   rig.config.manifests.push_back(manifest);
   zt::write_file(rig.root / "checkpoints" / transformer.path, std::vector<std::uint8_t>(16, 0));
+
+  models::Manifest w4a8_manifest;
+  w4a8_manifest.family = "h3_fasth3_omni_w4a8";
+  w4a8_manifest.family_fields = models::h3_fasth3_omni_w4a8_family_fields();
+  models::ManifestComponent w4a8_transformer;
+  w4a8_transformer.id = "transformer";
+  w4a8_transformer.path = "FastH3-Omni-8-Step-V1-pruned_rank8_w4a8_mixed.safetensors";
+  w4a8_manifest.components.push_back(w4a8_transformer);
+  rig.config.manifests.push_back(w4a8_manifest);
+  zt::write_file(rig.root / "checkpoints" / w4a8_transformer.path, std::vector<std::uint8_t>(16, 0));
+
   rig.config.checkpoint_root = rig.root / "checkpoints";
 
   rig.model = std::make_shared<h3::ref::SyntheticModel>(gated_small_model());
@@ -1496,6 +1507,12 @@ ZT_TEST(ipc_engine, fasth3_is_advertised_with_its_vsa_attention_and_only_with_it
     ZT_CHECK_EQ(std::string(*find_capability(caps, "attention.h3_fasth3_omni")), std::string("auto,vsa"));  // the family's one mode
     ZT_CHECK_EQ(f.engine.resolve_family("h3_fasth3_omni"), std::string("h3_fasth3_omni"));
     ZT_CHECK_EQ(f.engine.resolve_family("FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot"), std::string("h3_fasth3_omni"));
+    ZT_REQUIRE(find_capability(caps, "model.h3_fasth3_omni_w4a8").has_value());
+    ZT_CHECK_EQ(std::string(*find_capability(caps, "model.h3_fasth3_omni_w4a8")), std::string("build_verified"));
+    ZT_REQUIRE(find_capability(caps, "attention.h3_fasth3_omni_w4a8").has_value());
+    ZT_CHECK_EQ(std::string(*find_capability(caps, "attention.h3_fasth3_omni_w4a8")), std::string("auto,vsa"));
+    ZT_CHECK_EQ(f.engine.resolve_family("h3_fasth3_omni_w4a8"), std::string("h3_fasth3_omni_w4a8"));
+    ZT_CHECK_EQ(f.engine.resolve_family("FastH3-Omni-8-Step-V1-pruned_rank8_w4a8_mixed"), std::string("h3_fasth3_omni_w4a8"));
   }
   {
     // a core without the module does not carry the family (its one attention is VSA): no model, no attention, and a job for it is refused
