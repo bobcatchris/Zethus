@@ -291,6 +291,9 @@ struct H3Block::Impl : StageOps {
   Result<std::vector<float>> fetch(const host::Buffer& buffer, std::uint64_t elements, DType type);
 
   Status ensure_scratch(std::uint32_t tokens, std::uint32_t temb_rows);
+  Status ensure_sw(std::uint64_t tokens);
+  Status ensure_u(std::uint64_t tokens);
+  Status ensure_gate(std::uint64_t tokens);
   Status ensure_dense(std::uint32_t tokens);
   Status ensure_flash(std::uint32_t tokens);
   Status dense_attention(std::uint64_t tokens, std::vector<BlockStage>* capture);
@@ -402,6 +405,7 @@ Status H3Block::Impl::heads_merge(const host::Buffer& x, const host::Buffer& y, 
 }
 
 Status H3Block::Impl::apply_rope(const host::Buffer& t, const RopeTables::Impl& rope, std::uint64_t tokens) {
+  if (Status s = ensure_sw(tokens); !s.ok()) return s;
   const std::uint64_t in = inner();
   // sw = t . swap, over every head's row of head_dim channels: the rotated halves exchanged, one of them negated
   GemmShape g;
@@ -443,6 +447,7 @@ Status H3Block::Impl::project_qkv(const BufferRef& input, std::uint64_t tokens) 
 }
 
 Status H3Block::Impl::project_fc1(const BufferRef& input, std::uint64_t tokens) {
+  if (Status s = ensure_u(tokens); !s.ok()) return s;
   const std::uint64_t F = dims.ffn, D = dims.hidden;
   const LinearDevice& fc1 = layer(LinearSlot::Fc1);
   const host::Buffer* outputs[2] = {&*scratch.g, &*scratch.u};
@@ -473,6 +478,30 @@ Result<std::vector<float>> H3Block::Impl::fetch(const host::Buffer& buffer, std:
   return decode(type, bytes);
 }
 
+Status H3Block::Impl::ensure_sw(std::uint64_t tokens) {
+  if (scratch.sw) return {};
+  Result<host::Buffer> buffer = ctx->allocate(std::max<std::uint64_t>(tokens * inner() * act_bytes(), 16));
+  if (!buffer) return std::move(buffer).take_error();
+  scratch.sw.emplace(std::move(buffer).value());
+  return {};
+}
+
+Status H3Block::Impl::ensure_u(std::uint64_t tokens) {
+  if (scratch.u) return {};
+  Result<host::Buffer> buffer = ctx->allocate(std::max<std::uint64_t>(tokens * dims.ffn * act_bytes(), 16));
+  if (!buffer) return std::move(buffer).take_error();
+  scratch.u.emplace(std::move(buffer).value());
+  return {};
+}
+
+Status H3Block::Impl::ensure_gate(std::uint64_t tokens) {
+  if (scratch.gate) return {};
+  Result<host::Buffer> buffer = ctx->allocate(std::max<std::uint64_t>(tokens * inner() * act_bytes(), 16));
+  if (!buffer) return std::move(buffer).take_error();
+  scratch.gate.emplace(std::move(buffer).value());
+  return {};
+}
+
 Status H3Block::Impl::ensure_scratch(std::uint32_t tokens, std::uint32_t temb_rows) {
   if (scratch.x && scratch.tokens == tokens && scratch.temb_rows == temb_rows) return {};
   rotation.valid = false;
@@ -497,11 +526,9 @@ Status H3Block::Impl::ensure_scratch(std::uint32_t tokens, std::uint32_t temb_ro
       {&fresh.q, T * in * a},
       {&fresh.k, T * in * a},
       {&fresh.v, T * in * a},
-      {&fresh.sw, T * in * a},
       {&fresh.core, (T + 1) * in * a},  // one row more than the sequence: the sparse attention's scatter parks padding slots in it
       {&fresh.delta, T * D * a},
       {&fresh.g, T * F * a},
-      {&fresh.u, T * F * a},
       {&fresh.ada, R * kAdaChunks * kModalities * D * kAuxBytes},
       {&fresh.temb, R * dims.time_dim * a},
   };
@@ -509,11 +536,6 @@ Status H3Block::Impl::ensure_scratch(std::uint32_t tokens, std::uint32_t temb_ro
     Result<host::Buffer> buffer = ctx->allocate(std::max<std::uint64_t>(item.bytes, 16));
     if (!buffer) return std::move(buffer).take_error();
     item.slot->emplace(std::move(buffer).value());
-  }
-  if (gated) {  // the product of the gate layer, [T, inner]: what a VSA provider reads beside q, k and v
-    Result<host::Buffer> buffer = ctx->allocate(std::max<std::uint64_t>(T * in * a, 16));
-    if (!buffer) return std::move(buffer).take_error();
-    fresh.gate.emplace(std::move(buffer).value());
   }
   // The scratch of the layers' inputs: a layer that rotates by GEMM needs the rotation buffer, a W8A8 layer the quantized activation, its row
   // scales and the int32 sums of its products (of one chunk of rows, with int8_chunk_rows) and no rotation buffer at all.
@@ -938,6 +960,7 @@ Status H3Block::Impl::attention_phase(const BlockInputs& in, bool capture, Block
   // the gate layer has the group of the qkv layer), before q and k are normalised in place. The capture above only read buffers.
   gate_ready = in.attention == Attention::Provided && in.provider != nullptr && in.provider->wants_gate();
   if (gate_ready) {
+    ZB_TRY("gate scratch", ensure_gate(T));
     ZB_TRY("gate projection", linear(layer(LinearSlot::Gate), *s.n, T, *s.gate, act));
     if (capture) ZB_TRY("capture gate", take(result.stages, "gate", *s.gate, T * inn, act));
   }
@@ -1396,6 +1419,8 @@ Result<H3Block> H3Block::create(host::Context& context, const BlockDims& dims, D
     }
     if (const char* text = std::getenv("ZETHUS_H3_INT8_CHUNK_ROWS"); text != nullptr && *text != '\0') {
       impl->int8_chunk_rows = std::strtoull(text, nullptr, 10);
+    } else {
+      impl->int8_chunk_rows = 4096;
     }
     if (mode == Mode::W8A8 && activation != DType::BF16) {
       return make_error(Errc::Unsupported, strf("H3 block: W8A8 layers need bfloat16 activations, not %s", dtype_name(activation)));
