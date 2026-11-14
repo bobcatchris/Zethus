@@ -13,7 +13,7 @@ from tqdm import tqdm
 from transformers import AutoTokenizer, Qwen2VLImageProcessorFast, Qwen2VLProcessor
 from transformers.processing_utils import ProcessorMixin
 
-from mmgp import offload, runtime
+from mmgp import offload, quant_router, runtime
 from shared.utils import files_locator as fl
 from shared.utils.gguf_mapping import has_standard_gguf_tensor_names, remap_state_dict_triplet
 from shared.utils.text_encoder_cache import TextEncoderCache
@@ -27,6 +27,7 @@ from .krea2_mmdit import SingleStreamDiT, config_from_diffusers
 
 _TEXT_ENCODER_SELECT_LAYERS = (2, 5, 8, 11, 14, 17, 20, 23, 26, 29, 32, 35)
 _DEFAULT_NEGATIVE_PROMPT = ""
+_VISION_FILENAME = "Qwen3-VL-4B-Instruct_vision_bf16.safetensors"
 _TRANSFORMER_CONFIG_PATH = os.path.join(os.path.dirname(__file__), "configs", "krea2_transformer_config.json")
 _TRANSFORMER_STATE_DICT_PREFIX = "model.diffusion_model."
 
@@ -130,14 +131,24 @@ class Qwen3VLConditioner(torch.nn.Module):
 
     @torch.inference_mode()
     def forward(self, text: list[str], device, images=None):
-        self.qwen.language_model._interrupt = getattr(self, "_interrupt", False)
-        if getattr(self, "_interrupt", False):
+        interrupted = getattr(self, "_interrupt", False)
+        self.qwen.language_model._interrupt = interrupted
+        if hasattr(self.qwen, "visual"):
+            self.qwen.visual._interrupt = interrupted
+        if interrupted:
             return None, None
         input_ids, mask, position_ids, prefix_idx, inputs = self._tokenize(text, device=device, images=images)
         inputs_embeds = visual_pos_masks = deepstack_visual_embeds = None
         if images is not None:
+            if not hasattr(self.qwen, "visual"):
+                raise RuntimeError(
+                    "Krea 2 image conditioning requires the Qwen3-VL vision encoder "
+                    f"({_VISION_FILENAME}), which is not loaded."
+                )
             image_grid_thw = inputs["image_grid_thw"]
             image_embeds, deepstack_visual_embeds = self.qwen.visual(inputs["pixel_values"].to(self.qwen.visual.dtype), grid_thw=image_grid_thw)
+            if image_embeds is None:
+                return None, None
             inputs_embeds = self.qwen.language_model.embed_tokens(input_ids)
             visual_pos_masks = input_ids == self.qwen.config.image_token_id
             inputs_embeds = inputs_embeds.masked_scatter(visual_pos_masks.unsqueeze(-1).expand_as(inputs_embeds), image_embeds.to(inputs_embeds.dtype))
@@ -671,7 +682,39 @@ def _build_krea2_text_encoder_preprocessor(text_config):
     return preprocess_state_dict
 
 
-def _load_text_encoder(text_encoder_filename, config_path, dtype, with_vision=False):
+def _vision_prefix_in_file(filename):
+    keys, _ = quant_router.load_metadata_state_dict(filename)
+    if any(key.startswith("visual.") for key in keys):
+        return "visual"
+    if any(key.startswith("model.visual.") for key in keys):
+        return "model.visual"
+    return None
+
+
+def _resolve_vision_source(text_encoder_filename, text_encoder_folder=None):
+    prefix = _vision_prefix_in_file(text_encoder_filename)
+    if prefix is not None:
+        return text_encoder_filename, prefix
+    sibling = os.path.join(os.path.dirname(text_encoder_filename), _VISION_FILENAME)
+    candidates = [sibling]
+    if text_encoder_folder:
+        located = fl.locate_file(os.path.join(text_encoder_folder, _VISION_FILENAME), error_if_none=False)
+        if located is not None:
+            candidates.append(located)
+    for candidate in candidates:
+        if candidate and os.path.isfile(candidate):
+            return candidate, _vision_prefix_in_file(candidate) or "visual"
+    return None, None
+
+
+def _load_text_encoder(
+    text_encoder_filename,
+    config_path,
+    dtype,
+    with_vision=False,
+    vision_filename=None,
+    vision_prefix="visual",
+):
     register_qwen3_vl_config()
     config = Qwen3VLConfig.from_json_file(config_path)
     with init_empty_weights(include_buffers=True):
@@ -687,11 +730,19 @@ def _load_text_encoder(text_encoder_filename, config_path, dtype, with_vision=Fa
         preprocess_sd=_build_krea2_text_encoder_preprocessor(config.text_config),
     )
     runtime.lookup_on_cpu(text_encoder.language_model.embed_tokens)  # the 0.7 GB token table stays in RAM: mmgp looks up the prompt's rows on the CPU
-    if with_vision:  # the shared checkpoint holds the vision tower beside the language model
+    if with_vision:
+        if vision_filename is None:
+            vision_filename, resolved_prefix = _resolve_vision_source(text_encoder_filename)
+            if resolved_prefix is not None:
+                vision_prefix = resolved_prefix
+        if vision_filename is None:
+            raise FileNotFoundError(
+                f"Unable to locate Qwen3-VL vision weights in '{text_encoder_filename}' or '{_VISION_FILENAME}'."
+            )
         offload.load_model_data(
             text_encoder.visual,
-            text_encoder_filename,
-            modelPrefix="visual",
+            vision_filename,
+            modelPrefix=vision_prefix,
             writable_tensors=False,
             default_dtype=dtype,
         )
@@ -726,7 +777,16 @@ class model_factory:
         text_encoder_folder = model_def["text_encoder_folder"]
         text_encoder_config_path = fl.locate_file(os.path.join(text_encoder_folder, "config.json"))
         edit = base_model_type in ("krea2_raw_edit", "krea2_turbo_edit")
-        text_encoder = _load_text_encoder(text_encoder_filename, text_encoder_config_path, dtype, with_vision=edit)
+        vision_filename, vision_prefix = _resolve_vision_source(text_encoder_filename, text_encoder_folder)
+        with_vision = edit or (vision_filename is not None)
+        text_encoder = _load_text_encoder(
+            text_encoder_filename,
+            text_encoder_config_path,
+            dtype,
+            with_vision=with_vision,
+            vision_filename=vision_filename,
+            vision_prefix=vision_prefix or "visual",
+        )
         tokenizer_config = fl.locate_file(os.path.join(text_encoder_folder, "tokenizer_config.json"))
         fl.locate_file(os.path.join(text_encoder_folder, "tokenizer.json"))
         fl.locate_file(os.path.join(text_encoder_folder, "chat_template.jinja"))
@@ -876,8 +936,12 @@ class model_factory:
             self.pipeline._interrupt = value
             self.pipeline.encoder._interrupt = value
             self.pipeline.encoder.qwen.language_model._interrupt = value
+            if hasattr(self.pipeline.encoder.qwen, "visual"):
+                self.pipeline.encoder.qwen.visual._interrupt = value
         if hasattr(self, "transformer"):
             self.transformer._interrupt = value
             self.transformer.txtfusion._interrupt = value
         if hasattr(self, "text_encoder"):
             self.text_encoder.language_model._interrupt = value
+            if hasattr(self.text_encoder, "visual"):
+                self.text_encoder.visual._interrupt = value
