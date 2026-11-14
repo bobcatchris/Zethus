@@ -1732,6 +1732,29 @@ def _image_tensor(image, width: int, height: int, frame: bool):
     return arr.unsqueeze(1) if frame else arr
 
 
+def _qwen21_ref_image(image, width: int, height: int):
+    """Align a Qwen Image 2.1 reference image to its 32-pixel patch/VAE grid.
+
+    Qwen3-VL's processor requires both dimensions to be multiples of
+    ``patch_size * merge_size`` (32 px), and Qwen Image 2.1's VAE requires
+    multiples of 16 px. Matches the reference ``fit_into_canvas=0, block_size=32``
+    pixel-budget scaling: preserves the image's aspect ratio at roughly the target
+    canvas pixel area, snapped to multiples of 32 (minimum 32 px).
+    """
+    import math
+    from PIL import Image
+    src_w, src_h = image.size
+    if src_w <= 0 or src_h <= 0:
+        return image
+    target_area = max(32, int(width)) * max(32, int(height))
+    scale = math.sqrt(target_area / (src_w * src_h))
+    new_w = max(32, round(src_w * scale / 32) * 32)
+    new_h = max(32, round(src_h * scale / 32) * 32)
+    if (new_w, new_h) == (src_w, src_h):
+        return image
+    return image.resize((new_w, new_h), resample=Image.Resampling.LANCZOS)
+
+
 H3_OUTPAINT_FAMILIES = frozenset({"h3_eros", "h3_fl2va"})    # Z-669: FastH3 is not declared (msg-528)
 H3_OUTPAINT_GUIDE_MODES = frozenset({"V", "VG"})             # the control letters the Studio sends with a clip (H3 and LTX)
 LTX_OUTPAINT_FAMILIES = frozenset({"ltx25_distilled", "ltx23_distilled", "ltx25_uncensored", "ltx23_uncensored", "sulphur"})   # Z-670 (msg-542, amended msg-546): the four LTX families and sulphur (V on the gateway list)
@@ -2259,7 +2282,8 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
     if seed < 0:
         import random
         seed = random.randint(0, 2 ** 31 - 1)
-    image = _load_image_bytes(job.get("image_b64"), job.get("image_path"))
+    image = _load_image_bytes(job.get("image_b64"), job.get("image_path"),
+                              keep_alpha=handle["family"].startswith("qwen21"))
     # The conditioning rack (owner msg-010): a last frame, and a guide clip the studio sampled into pictures.
     # Both stay optional; a family that cannot use one refuses the request at the gateway before a job exists.
     end_image = _load_image_bytes(job.get("image_end_b64"), job.get("image_end_path"))
@@ -2542,6 +2566,7 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
                           "input_masks": torch.from_numpy(repaint.cells).unsqueeze(0).unsqueeze(0),
                           "denoising_strength": denoise_strength_val, "masking_strength": 1.0, "model_mode": 0}
             elif image is not None:
+                image = _qwen21_ref_image(image, width, height)
                 masked = {"input_ref_images": [image]}
             result = pipeline.generate(
                 input_prompt=rgba_prompt(prompt) if rgba else prompt, n_prompt=negative or None,
