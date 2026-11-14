@@ -620,6 +620,43 @@ ZT_TEST(manifest, half_declared_or_wrong_family_fields_are_refused) {
   ZT_CHECK_ERR_MSG(parse_manifest(mutated("\"size_snap\": 32", "\"size_snap\": 0")), Errc::Corrupt, "size_snap");
 }
 
+ZT_TEST(manifest, still_image_family_declares_null_frame_formula_zero_fps_and_empty_sigmas) {
+  Manifest img;
+  img.family = "qwen21_base";
+  img.family_fields = qwen21_base_family_fields();
+  ManifestComponent tf;
+  tf.id = "transformer";
+  tf.path = "qwen.safetensors";
+  tf.rule = "identity";
+  tf.file_size = 100;
+  tf.tensor_count = 1;
+  tf.tensor_table_sha256 = std::string(64, 'a');
+  tf.binding_count = 1;
+  tf.binding_table_sha256 = std::string(64, 'b');
+  img.components.push_back(tf);
+  ManifestComponent te = tf;
+  te.id = "text_encoder";
+  te.path = "te.safetensors";
+  img.components.push_back(te);
+
+  const std::string text = manifest_to_json(img);
+  ZT_CHECK(text.find("\"frame_formula\": null") != std::string::npos);
+  const Result<Manifest> back = parse_manifest(text);
+  ZT_REQUIRE_OK(back);
+  ZT_REQUIRE(back->family_fields.has_value());
+  ZT_CHECK(back->family_fields->fps == 0.0);
+  ZT_CHECK((back->family_fields->frame_formula == std::array<std::uint32_t, 2>{0, 0}));
+  ZT_CHECK(back->family_fields->stage_1_sigmas.empty());
+  ZT_CHECK_EQ(manifest_to_json(*back), text);
+
+  // A still-image manifest with a non-zero fps is still rejected
+  std::string bad_fps = text;
+  const std::size_t at = bad_fps.find("\"fps\": 0");
+  ZT_REQUIRE(at != std::string::npos);
+  bad_fps.replace(at, std::string("\"fps\": 0").size(), "\"fps\": 24");
+  ZT_CHECK_ERR_MSG(parse_manifest(bad_fps), Errc::Corrupt, "fps");
+}
+
 ZT_TEST(manifest, a_family_that_runs_one_stage_declares_no_second_one) {
   Manifest one_stage = sample_manifest();
   one_stage.family_fields->stage_2_sigmas.clear();

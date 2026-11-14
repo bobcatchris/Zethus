@@ -30,12 +30,29 @@
     {
       "id": "transformer",
       "path": "Krea2Turbo_quanto_bf16_int8.safetensors",
-      "rule": "identity"
+      "rule": "identity",
+      "file_size": 0,
+      "tensor_count": 0,
+      "tensor_table_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "binding_count": 0,
+      "binding_table_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "skipped": 0,
+      "passthrough": false,
+      "config_sha256": ""
     },
     {
       "id": "text_encoder",
       "path": "Qwen3-VL-4B-Instruct/Qwen3-VL-4B-Instruct_quanto_bf16_int8.safetensors",
-      "rule": "identity"
+      "rule": "identity",
+      "file_size": 4414016811,
+      "tensor_count": 1154,
+      "tensor_table_sha256": "0796426cc5c322e6c766e6247893a29baa6d68d5ead348be50dcabff28d30b20",
+      "binding_count": 1154,
+      "binding_table_sha256": "1e219a6ce2c3c8e7a84f2717eaeb6409bfa745226ca4a552e754827b6476a27e",
+      "skipped": 0,
+      "passthrough": false,
+      "config_sha256": ""
     }
-  ]
+  ],
+  "frame_min": 0
 }

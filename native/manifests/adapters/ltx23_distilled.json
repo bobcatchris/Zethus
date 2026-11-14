@@ -1,0 +1,11 @@
+{
+  "schema": "zethus.native.adapters/1",
+  "family": "ltx23_distilled",
+  "lora_compatible": true,
+  "strength_range": [
+    -1.0,
+    2.0
+  ],
+  "max_stack": 3,
+  "note": "LTX-Video 2.3 Distilled 1.1 22B accepts LoRA adapters as low-rank branches beside the transformer layers (strength_range [-1.0, 2.0], max_stack 3)."
+}

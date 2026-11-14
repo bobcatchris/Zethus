@@ -181,7 +181,8 @@ Result<ManifestComponent> parse_component(const json::Value& v, std::size_t inde
 
 // --------------------------------------------------------------------------------- the family fields
 
-Result<std::vector<double>> sigma_vector(const json::Value& sigmas, std::string_view key, bool required) {
+Result<std::vector<double>> sigma_vector(const json::Value& sigmas, std::string_view key, bool required,
+                                         bool allow_empty = false) {
   const std::string where = "sigmas";
   const json::Value* v = sigmas.find(key);
   if (v == nullptr) {
@@ -196,6 +197,7 @@ Result<std::vector<double>> sigma_vector(const json::Value& sigmas, std::string_
     }
     out.push_back(entry.as_number().f64);
   }
+  if (allow_empty && out.empty()) return out;
   if (out.size() < 2) return bad(where, "field '" + std::string(key) + "' needs at least a first and a last sigma");
   if (!(out.front() > 0.0) || out.back() != 0.0) {
     return bad(where, "field '" + std::string(key) + "' must start above zero and end at zero");
@@ -245,11 +247,35 @@ Result<ManifestFamilyFields> parse_family_fields(const json::Value& root, const 
   { ZT_TRY_ASSIGN(x, Fields(root, "document", {}).text("scheduler")); f.scheduler = x; }
   if (f.scheduler.empty()) return bad("document", "field 'scheduler' is empty");
 
+  const Fields top(root, "document", {});
+  bool is_image = false;
+  {
+    const json::Value* v = root.find("frame_formula");
+    if (v != nullptr && v->is_null()) {
+      is_image = true;
+      f.frame_formula = {0, 0};
+    } else {
+      if (v == nullptr || !v->is_array() || v->as_array().size() != 2) {
+        return bad("document", "field 'frame_formula' is not a pair [a, b] (frames = a * k + b)");
+      }
+      for (std::size_t i = 0; i < 2; ++i) {
+        const json::Value& entry = v->as_array()[i];
+        if (!entry.is_number() || !entry.as_number().fits_u64 || entry.as_number().u64 > 0xFFFFFFFFull) {
+          return bad("document", "field 'frame_formula' holds a value that is not a non-negative integer");
+        }
+        f.frame_formula[i] = static_cast<std::uint32_t>(entry.as_number().u64);
+      }
+      if (f.frame_formula[0] == 0) {
+        return bad("document", "field 'frame_formula' must count at least one frame per step");
+      }
+    }
+  }
+
   const json::Value* sigmas = root.find("sigmas");
   if (sigmas == nullptr || !sigmas->is_object()) return bad("document", "field 'sigmas' is missing or not an object");
   const Fields sig_fields(*sigmas, "sigmas", {"stage_1", "stage_2", "stage_2_compact"});
   if (Status s = sig_fields.finish(); !s) return s.error();
-  { ZT_TRY_ASSIGN(x, sigma_vector(*sigmas, "stage_1", true)); f.stage_1_sigmas = x; }
+  { ZT_TRY_ASSIGN(x, sigma_vector(*sigmas, "stage_1", true, is_image)); f.stage_1_sigmas = x; }
   // A family that runs one stage declares no second one; the shorter variant is of the second stage, so it
   // needs it.
   { ZT_TRY_ASSIGN(x, sigma_vector(*sigmas, "stage_2", false)); f.stage_2_sigmas = x; }
@@ -258,7 +284,6 @@ Result<ManifestFamilyFields> parse_family_fields(const json::Value& root, const 
     return bad("sigmas", "field 'stage_2_compact' is the shorter variant of 'stage_2', which is missing");
   }
 
-  const Fields top(root, "document", {});
   // The flow shifts the vectors were derived from, when the family's schedule is a shifted one. The audio
   // stream's is the counterpart of the video stream's, so it cannot be declared alone.
   if (root.find("shift") != nullptr) {
@@ -273,23 +298,13 @@ Result<ManifestFamilyFields> parse_family_fields(const json::Value& root, const 
     f.audio_shift = x;
   }
   { ZT_TRY_ASSIGN(x, top.real("fps")); f.fps = x; }
-  if (!(f.fps > 0.0)) return bad("document", "field 'fps' must be above zero");
+  if (is_image) {
+    if (f.fps != 0.0) return bad("document", "field 'fps' must be 0 for a still-image family (frame_formula is null)");
+  } else {
+    if (!(f.fps > 0.0)) return bad("document", "field 'fps' must be above zero");
+  }
   { ZT_TRY_ASSIGN(x, top.count("size_snap")); f.size_snap = x; }
   if (f.size_snap == 0) return bad("document", "field 'size_snap' must be at least 1");
-  {
-    const json::Value* v = root.find("frame_formula");
-    if (v == nullptr || !v->is_array() || v->as_array().size() != 2) {
-      return bad("document", "field 'frame_formula' is not a pair [a, b] (frames = a * k + b)");
-    }
-    for (std::size_t i = 0; i < 2; ++i) {
-      const json::Value& entry = v->as_array()[i];
-      if (!entry.is_number() || !entry.as_number().fits_u64 || entry.as_number().u64 > 0xFFFFFFFFull) {
-        return bad("document", "field 'frame_formula' holds a value that is not a non-negative integer");
-      }
-      f.frame_formula[i] = static_cast<std::uint32_t>(entry.as_number().u64);
-    }
-  }
-  if (f.frame_formula[0] == 0) return bad("document", "field 'frame_formula' must count at least one frame per step");
   if (root.find("frame_min") != nullptr) { ZT_TRY_ASSIGN(x, top.count("frame_min")); f.frame_min = x; }
   { ZT_TRY_ASSIGN(x, top.count("audio_sample_rate")); f.audio_sample_rate = x; }
 
@@ -420,10 +435,14 @@ std::string manifest_to_json(const Manifest& manifest) {
     if (f.audio_shift != 0.0) w.key("audio_shift").raw(json_number(f.audio_shift));
     w.key("fps").raw(json_number(f.fps));
     w.key("size_snap").value(static_cast<std::uint64_t>(f.size_snap));
-    w.key("frame_formula").begin_array();
-    w.value(static_cast<std::uint64_t>(f.frame_formula[0]));
-    w.value(static_cast<std::uint64_t>(f.frame_formula[1]));
-    w.end_array();
+    if (f.frame_formula[0] == 0 && f.frame_formula[1] == 0) {
+      w.key("frame_formula").null();
+    } else {
+      w.key("frame_formula").begin_array();
+      w.value(static_cast<std::uint64_t>(f.frame_formula[0]));
+      w.value(static_cast<std::uint64_t>(f.frame_formula[1]));
+      w.end_array();
+    }
     w.key("frame_min").value(static_cast<std::uint64_t>(f.frame_min));
     w.key("audio_sample_rate").value(static_cast<std::uint64_t>(f.audio_sample_rate));
     w.key("quant").begin_object();

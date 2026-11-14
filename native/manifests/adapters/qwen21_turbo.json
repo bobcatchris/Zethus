@@ -1,0 +1,11 @@
+{
+  "schema": "zethus.native.adapters/1",
+  "family": "qwen21_turbo",
+  "lora_compatible": true,
+  "strength_range": [
+    -1.0,
+    2.0
+  ],
+  "max_stack": 3,
+  "note": "Qwen Image 2.1 Turbo 7B (int8 ConvRot) accepts LoRA adapters on the gateway route (strength_range [-1.0, 2.0], max_stack 3); the native dit2d route does not apply adapters yet."
+}

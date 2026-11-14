@@ -1,0 +1,11 @@
+{
+  "schema": "zethus.native.adapters/1",
+  "family": "h3_eros",
+  "lora_compatible": true,
+  "strength_range": [
+    -1.0,
+    2.0
+  ],
+  "max_stack": 3,
+  "note": "MiniMax H3 FL2VA 33B (10Eros NVFP4-HQ + Veda) accepts LoRA adapters on the gateway route (strength_range [-1.0, 2.0], max_stack 3); the native route does not apply adapters yet."
+}

@@ -9,6 +9,7 @@
   "fps": 0.0,
   "size_snap": 32,
   "frame_formula": null,
+  "frame_min": 0,
   "audio_sample_rate": 0,
   "quant": {
     "transformer": "int8_convrot",
@@ -30,12 +31,28 @@
     {
       "id": "transformer",
       "path": "qwen-image-2.1-turbo-int8-convrot.safetensors",
-      "rule": "identity"
+      "rule": "identity",
+      "file_size": 7256828688,
+      "tensor_count": 521,
+      "tensor_table_sha256": "da0e0459e672a1bf9bd0597a7f37a7cd028eb26f03c2b300006c58c6aadc67ea",
+      "binding_count": 521,
+      "binding_table_sha256": "5a9e7e8fde2968a2f9ed458fca223d515d23c3ecbbc05b0684b67645e2fddd49",
+      "skipped": 0,
+      "passthrough": false,
+      "config_sha256": ""
     },
     {
       "id": "text_encoder",
       "path": "Qwen3-VL-8B-Instruct/Qwen3-VL-8B-Instruct_bf16.safetensors",
-      "rule": "identity"
+      "rule": "identity",
+      "file_size": 16289676320,
+      "tensor_count": 749,
+      "tensor_table_sha256": "eb2d012c8ecc8de7d05012a966c6af0300db672099dcdfaaac788c5c0e884f88",
+      "binding_count": 749,
+      "binding_table_sha256": "0a90872a44ceb754d44af4b04370127175d55e6ac2af922d53b9084d48b2bad8",
+      "skipped": 0,
+      "passthrough": false,
+      "config_sha256": ""
     }
   ]
 }
