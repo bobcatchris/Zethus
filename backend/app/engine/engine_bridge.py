@@ -2539,21 +2539,52 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
             # base model type (it forces CFG 1 and its own schedule) and "raw" from the same field (it
             # keeps the CFG the request asked for)
             extra_img = {}
+            notes = list(stage.get("notes") or [])
             if image is not None:
-                extra_img = {"input_frames": image, "input_ref_images": [image], "video_prompt_type": "I"}
+                # In-context reference token concatenation (`input_ref_images` / `video_prompt_type="I"`)
+                # adds frame-1 latents alongside the target canvas and requires a Krea 2 Edit/Style/Control
+                # LoRA; on base/Noct checkpoints without an edit adapter it overlays the source image over
+                # the generated frame, so ordinary runs use flow-matching img2img (`input_frames` + strength).
+                attached = list(job.get("_attached_loras") or [])
+                has_edit_lora = any(
+                    any(tag in str(entry.get("name") or entry.get("id") or entry.get("path") or "").lower()
+                        for tag in ("edit", "style_reference", "controlnet", "pose_control"))
+                    for entry in attached
+                )
+                if has_edit_lora:
+                    extra_img = {
+                        "input_frames": image,
+                        "input_ref_images": [image],
+                        "video_prompt_type": "I",
+                        "denoising_strength": denoise_strength_val,
+                    }
+                else:
+                    effective_denoise = denoise_strength_val
+                    if effective_denoise >= 1.0:
+                        effective_denoise = 0.75
+                        notes.append(
+                            "Krea 2 image-to-image: denoising strength defaulted to 0.75 "
+                            "(lower Denoise keeps more of the source image)"
+                        )
+                    extra_img = {
+                        "input_frames": image,
+                        "denoising_strength": effective_denoise,
+                    }
             result = pipeline.generate(
                 seed=seed, input_prompt=prompt, n_prompt=negative or None,
                 sampling_steps=steps, width=width, height=height,
                 guide_scale=guide_scale_val, callback=callback,
                 **extra_img,
             )
+            if result is None:
+                raise GenerationCancelled()
             x = result.get("x") if isinstance(result, dict) else result
             return _with_raw_steps({"frames": _to_frame_list(x), "fps": 0.0, "audio": None,
                     "audio_sample_rate": None, "family": family, "seed": seed,
                     "width": width, "height": height,
                     "prompt_enhancer_applied": stage["applied"],
                     "prompt_used": prompt if stage["applied"] else None,
-                    "prompt_enhancer_seconds": stage["seconds"], "notes": list(stage.get("notes") or [])})
+                    "prompt_enhancer_seconds": stage["seconds"], "notes": notes})
         if family.startswith("qwen21"):
             guide = guide_scale_val
             masked = {}

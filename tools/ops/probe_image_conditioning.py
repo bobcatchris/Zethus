@@ -71,11 +71,13 @@ check("conditioning banner distinguishes reference photo vs start frame",
       "Reference photo - the next run is conditioned on this image" in deck_src and
       "Conditioning still - the next run starts from this frame" in deck_src)
 
-# 5. Inspect Krea 2 vision tower resolution for image-conditioned runs (krea_noct, krea2_turbo, krea2_raw)
+# 5. Inspect Krea 2 image conditioning (img2img without Edit LoRA vs reference tokens with Edit LoRA) and vision tower loading
 krea_path = REPO_ROOT / "backend" / "engine" / "models" / "krea2" / "krea2_main.py"
 krea_src = krea_path.read_text(encoding="utf-8")
-check("engine_bridge passes input_ref_images for krea2 when image is present",
-      'extra_img = {"input_frames": image, "input_ref_images": [image], "video_prompt_type": "I"}' in eb_src)
+check("engine_bridge separates Krea 2 img2img (input_frames + denoising_strength) from Edit-LoRA input_ref_images",
+      '"input_frames": image' in eb_src and
+      '"denoising_strength": effective_denoise' in eb_src and
+      "has_edit_lora" in eb_src)
 check("krea2_main loads vision tower when vision weights exist even for non-edit base_model_type",
       "with_vision = edit or (vision_filename is not None)" in krea_src and
       "Qwen3-VL-4B-Instruct_vision_bf16.safetensors" in krea_src and

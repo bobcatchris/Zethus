@@ -406,7 +406,8 @@ class Krea2Pipeline:
         outpainting_mask_latents = None
         image_mask_rebuilt = None
         first_step = 0
-        if source_image is not None and image_mask is not None:
+        masked_steps = 0
+        if source_image is not None:
             source_latents = self._encode_image_to_latents(source_image if source_crop is None else source_crop, width, height, device, dtype, resize_to_target=source_crop is None)
             if source_latents.shape[0] == 1 and batch_size > 1:
                 source_latents = source_latents.expand(batch_size, -1, -1, -1).contiguous()
@@ -416,22 +417,26 @@ class Krea2Pipeline:
                 source_canvas_latents[..., source_top:source_top + source_latents.shape[-2], source_left:source_left + source_latents.shape[-1]] = source_latents
                 source_latents = source_canvas_latents
             original_image_latents = _pack_image_latents(source_latents, patch)
-            image_mask_latents, image_mask_rebuilt = self._build_inpaint_mask(image_mask, width, height, align, device)
-            if outpainting_mask is not None:
-                outpainting_mask_latents, outpainting_mask_rebuilt = self._build_inpaint_mask(outpainting_mask, width, height, align, device)
-                image_mask_latents = torch.maximum(image_mask_latents, outpainting_mask_latents)
-                image_mask_rebuilt = torch.maximum(image_mask_rebuilt, outpainting_mask_rebuilt)
             randn = x.clone()
-            if model_mode_int in (2, 3, 4, 5):
-                from shared.lanpaint import LanPaint
+            if image_mask is not None:
+                image_mask_latents, image_mask_rebuilt = self._build_inpaint_mask(image_mask, width, height, align, device)
+                if outpainting_mask is not None:
+                    outpainting_mask_latents, outpainting_mask_rebuilt = self._build_inpaint_mask(outpainting_mask, width, height, align, device)
+                    image_mask_latents = torch.maximum(image_mask_latents, outpainting_mask_latents)
+                    image_mask_rebuilt = torch.maximum(image_mask_rebuilt, outpainting_mask_rebuilt)
+                if model_mode_int in (2, 3, 4, 5):
+                    from shared.lanpaint import LanPaint
 
-                lanpaint_steps = {2: 2, 3: 5, 4: 10, 5: 15}.get(model_mode_int, 5)
-                lanpaint_proc = LanPaint(NSteps=lanpaint_steps, Lambda=16.0, StepSize=0.2, Beta=1.0, Friction=15.0, IS_FLUX=False, IS_FLOW=True, overdamped_fallback=True)
-                denoising_strength = 1.0
-                masking_strength = 1.0
+                    lanpaint_steps = {2: 2, 3: 5, 4: 10, 5: 15}.get(model_mode_int, 5)
+                    lanpaint_proc = LanPaint(NSteps=lanpaint_steps, Lambda=16.0, StepSize=0.2, Beta=1.0, Friction=15.0, IS_FLUX=False, IS_FLOW=True, overdamped_fallback=True)
+                    denoising_strength = 1.0
+                    masking_strength = 1.0
+                masked_steps = math.ceil(len(ts[:-1]) * masking_strength)
             if denoising_strength < 1.0:
-                first_step = int(len(ts[:-1]) * (1.0 - denoising_strength))
-            masked_steps = math.ceil(len(ts[:-1]) * masking_strength)
+                if image_mask is None and len(ts[:-1]) >= 2:
+                    first_step = max(1, min(len(ts[:-1]) - 1, round(len(ts[:-1]) * (1.0 - float(denoising_strength)))))
+                else:
+                    first_step = min(int(len(ts[:-1]) * (1.0 - denoising_strength)), max(0, len(ts[:-1]) - 1))
             latent_noise_factor = ts[first_step]
             if outpainting_mask_latents is None:
                 img = original_image_latents * (1.0 - latent_noise_factor) + randn * latent_noise_factor
