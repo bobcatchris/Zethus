@@ -289,6 +289,16 @@ zethus_add_test(tokenizer_test
     SKIPPABLE
     TIMEOUT 300)
 
+# Z-839 Step 1c.1: the native outward spatial-outpainting placement. Pure-host unit cases (the no-op
+# rules, the legacy shrink path vs the outward expand path, the probe's A1 geometry) always run; parity
+# holds every field of every case bit-for-bit against the committed golden (tests/data/outpaint_parity.json,
+# from tools/ops/gen_outpaint_parity.py over engine_bridge._outpaint_placement). The golden is committed,
+# so this always runs. Host code only (zethus_media), no GPU, a second to run.
+zethus_add_test(outpaint_test
+    SOURCES core/outpaint_test.cpp
+    LIBS zethus_media zethus_formats
+    TIMEOUT 120)
+
 # ---- backend plugins ----------------------------------------------------------------------------
 # The plugin-side kit on its own: status mapping, bounded error records, handle tables, descriptor rules.
 zethus_add_test(backend_kit_test

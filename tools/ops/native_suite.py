@@ -60,6 +60,10 @@ DEFAULT_TARGETS = (
     # every token ID bit-for-bit against the committed golden on the real Qwen tokenizer.json files (skipped
     # without ckpts). Host code only (zethus_tokenizers), a second to run.
     "tokenizer_test",
+    # Z-839 Step 1c.1: the native outward spatial-outpainting placement. Pure-host unit cases always run;
+    # parity holds every field bit-for-bit against the committed golden (no ckpts needed). Host code only
+    # (zethus_media), a second to run.
+    "outpaint_test",
 )
 
 # Missing required targets fail even without --strict; renamed core tests must not silently disappear.
