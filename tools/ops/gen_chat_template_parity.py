@@ -37,11 +37,12 @@ def ckpts_root() -> Path:
 
 # name -> (encoder dir, template file). The template file is chat_template.jinja (raw),
 # chat_template.json ({"chat_template": "..."}), or tokenizer_config.json (embedded chat_template).
-# Increment 1: Gemma 3. Increment 2: Qwen3-VL (non-tools shapes). Later: Qwen3.5, Gemma 4.
+# Increment 1: Gemma 3. Increment 2: Qwen3-VL. Increment 3: Qwen3.5. Increment 4: Gemma 4.
 SPECS = [
     ("gemma3_12b", "encoders/gemma-3-12b-it-qat-q4_0-unquantized", "chat_template.json"),
     ("qwen3_vl_4b", "encoders/Qwen3-VL-4B-Instruct", "chat_template.jinja"),
     ("qwen3_5_9b", "encoders/Qwen3_5_9B_Abliterated", "chat_template.jinja"),
+    ("gemma4_12b", "encoders/gemma4-12b-ltx-v1", "chat_template.jinja"),
 ]
 
 
@@ -154,7 +155,69 @@ def qwen3_5_battery() -> list[dict]:
     ]
 
 
-BATTERIES = {"gemma3_12b": gemma3_battery, "qwen3_vl_4b": qwen3_vl_battery, "qwen3_5_9b": qwen3_5_battery}
+def gemma4_battery() -> list[dict]:
+    # Gemma 4 exercises the inc4 engine additions: range() pre-scans, block-set capture
+    # ({% set captured_content %}...{% endset %}), optional-else ternary (',' if not loop.last),
+    # dictsort (case-insensitive key order), map('upper'), recursive macros (format_parameters /
+    # format_argument self-call), and default(x, true). Tools carry nested OBJECT/ARRAY parameters
+    # (recursion), a type:[...] list (map), enum/nullable, and a response declaration.
+    weather_tool = {"type": "function", "function": {"name": "get_weather", "description": "Get weather",
+                    "parameters": {"type": "object", "properties": {"city": {"type": "string", "description": "City name"}},
+                                   "required": ["city"]}}}
+    nested_tool = {"type": "function", "function": {"name": "search", "description": "Search things",
+                   "parameters": {"type": "object", "properties": {
+                       "address": {"type": "object", "description": "Mailing address",
+                                   "properties": {"street": {"type": "string"}, "zip": {"type": "string"}},
+                                   "required": ["street"]},
+                       "people": {"type": "array", "description": "People list",
+                                  "items": {"type": "object", "properties": {"name": {"type": "string", "description": "Name"}},
+                                            "required": ["name"]}},
+                       "tags": {"type": "array", "items": {"type": ["string", "null"]}},
+                       "mode": {"type": "string", "enum": ["fast", "slow"], "nullable": True, "description": "Mode"}},
+                       "required": ["address", "people"]}}}
+    resp_tool = {"type": "function", "function": {"name": "lookup", "description": "Lookup",
+                 "parameters": {"type": "object", "properties": {"q": {"type": "string"}}, "required": ["q"]},
+                 "response": {"description": "The result", "type": "object"}}}
+    return [
+        {"messages": [{"role": "user", "content": "Hello"}], "add_generation_prompt": True},
+        {"messages": [{"role": "user", "content": "Hello"}], "add_generation_prompt": False},
+        {"messages": [{"role": "system", "content": "You are helpful."}, {"role": "user", "content": "Hi"}], "add_generation_prompt": True},
+        {"messages": [{"role": "system", "content": "You are helpful."}, {"role": "user", "content": "Hi"}], "add_generation_prompt": False},
+        {"messages": [{"role": "user", "content": "Hi"}, {"role": "assistant", "content": "Hello!"}, {"role": "user", "content": "Bye"}], "add_generation_prompt": True},
+        {"messages": [{"role": "user", "content": "café naïve 中文 😀"}], "add_generation_prompt": True},
+        {"messages": [{"role": "user", "content": ""}], "add_generation_prompt": True},
+        {"messages": [{"role": "user", "content": "Hello"}], "add_generation_prompt": True, "extra": {"enable_thinking": True}},
+        {"messages": [{"role": "user", "content": "Hello"}], "add_generation_prompt": True, "extra": {"enable_thinking": False}},
+        {"messages": [{"role": "user", "content": "Q"}, {"role": "assistant", "content": "A", "reasoning_content": "because"}], "add_generation_prompt": True},
+        {"messages": [{"role": "user", "content": "Q"}, {"role": "assistant", "content": "A", "reasoning": "because"}], "add_generation_prompt": True},
+        {"messages": [{"role": "user", "content": "Q"}, {"role": "assistant", "content": "before<|channel>thought\nsecret<channel|>after"}], "add_generation_prompt": True},
+        {"messages": [{"role": "user", "content": [{"type": "text", "text": "Look"}, {"type": "image"}, {"type": "audio"}, {"type": "video"}]}], "add_generation_prompt": True},
+        {"messages": [{"role": "system", "content": [{"type": "text", "text": "Sys."}]}, {"role": "user", "content": "Q"}], "add_generation_prompt": True},
+        {"messages": [{"role": "user", "content": "Hi"}], "add_generation_prompt": True, "extra": {"tools": [weather_tool]}},
+        {"messages": [{"role": "user", "content": "Hi"}], "add_generation_prompt": True, "extra": {"tools": [nested_tool]}},
+        {"messages": [{"role": "user", "content": "Hi"}], "add_generation_prompt": True, "extra": {"tools": [nested_tool, weather_tool]}},
+        {"messages": [{"role": "user", "content": "Hi"}], "add_generation_prompt": True, "extra": {"tools": [resp_tool]}},
+        {"messages": [{"role": "user", "content": "Hi"}], "add_generation_prompt": True, "extra": {"enable_thinking": True, "tools": [weather_tool]}},
+        {"messages": [{"role": "user", "content": "Do it"},
+                      {"role": "assistant", "content": "", "tool_calls": [{"type": "function", "id": "c1", "function": {"name": "search", "arguments": {"nested": {"a": 1, "b": [True, None, "x"]}, "flag": False, "count": 3}}}]},
+                      {"role": "tool", "content": "done", "tool_call_id": "c1", "name": "search"},
+                      {"role": "user", "content": "Thanks"}], "add_generation_prompt": True},
+        {"messages": [{"role": "user", "content": "Hi"},
+                      {"role": "assistant", "content": "", "tool_responses": [{"name": "", "response": {"z": 1, "a": 2}}]},
+                      {"role": "user", "content": "ok"}], "add_generation_prompt": True},
+        {"messages": [{"role": "user", "content": "Hi"},
+                      {"role": "assistant", "content": "", "tool_responses": [{"name": "echo", "response": "plain"}]},
+                      {"role": "user", "content": "ok"}], "add_generation_prompt": True},
+        {"messages": [{"role": "user", "content": "Q"},
+                      {"role": "assistant", "content": "", "reasoning_content": "think", "tool_calls": [{"type": "function", "id": "c1", "function": {"name": "get_weather", "arguments": {"city": "Paris"}}}]},
+                      {"role": "tool", "content": "Sunny", "tool_call_id": "c1", "name": "get_weather"},
+                      {"role": "user", "content": "more"}], "add_generation_prompt": True, "extra": {"preserve_thinking": True}},
+        {"messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "x.png"}}, {"type": "text", "text": "Describe"}]}], "add_generation_prompt": True},
+    ]
+
+
+BATTERIES = {"gemma3_12b": gemma3_battery, "qwen3_vl_4b": qwen3_vl_battery, "qwen3_5_9b": qwen3_5_battery,
+             "gemma4_12b": gemma4_battery}
 
 
 def main() -> int:

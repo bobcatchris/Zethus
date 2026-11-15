@@ -544,8 +544,7 @@ class ExprParser {
       auto c = mkexpr(Expr::Kind::Conditional);
       c->then_e = std::move(e);
       c->cond = or_expr();
-      if (!eat_kw("else")) fail("expected 'else' in conditional expression");
-      c->else_e = ternary();
+      if (eat_kw("else")) c->else_e = ternary();
       return c;
     }
     return e;
@@ -689,7 +688,12 @@ class ExprParser {
   }
   ExprPtr primary() {
     const Tok& tk = peek();
-    if (tk.kind == TokKind::String) { advance(); auto e = mkexpr(Expr::Kind::Literal); e->value = Value::string(tk.text); return e; }
+    if (tk.kind == TokKind::String) {
+      advance();
+      std::string val = tk.text;
+      while (peek().kind == TokKind::String) val += advance().text;  // Jinja implicit adjacent-string concat
+      auto e = mkexpr(Expr::Kind::Literal); e->value = Value::string(val); return e;
+    }
     if (tk.kind == TokKind::Int) { advance(); auto e = mkexpr(Expr::Kind::Literal); e->value = Value::integer(tk.ival); return e; }
     if (tk.kind == TokKind::Float) { advance(); auto e = mkexpr(Expr::Kind::Literal); e->value = Value::floating(tk.fval); return e; }
     if (tk.kind == TokKind::Ident) {
@@ -894,6 +898,13 @@ class TemplateParser {
     } else {
       s->target = std::move(target);
     }
+    if (p.at_end()) {
+      // Block capture: {% set x %} ... {% endset %} renders the body to a string.
+      s->body = parse_body({"endset"});
+      if (pos_ >= n_.size() || first_word(n_[pos_].content) != "endset") fail("expected endset");
+      ++pos_;
+      return s;
+    }
     p.expect("=");
     // value is the remainder
     std::string val_src = rest_after_eq(rest);
@@ -1059,7 +1070,7 @@ class Evaluator {
   }
 
   void exec_set(const Stmt& s, Context& ctx) {
-    Value v = eval(*s.expr, ctx);
+    Value v = s.expr ? eval(*s.expr, ctx) : Value::string(capture_body(s.body, ctx));
     if (s.target->kind == Expr::Kind::Ident) {
       ctx.set(s.target->name, std::move(v));
     } else if (s.target->kind == Expr::Kind::Attr) {
@@ -1069,6 +1080,15 @@ class Evaluator {
     } else {
       fail("unsupported set target");
     }
+  }
+
+  std::string capture_body(const Body& body, Context& ctx) {
+    Context sub;
+    std::string out;
+    sub.out = &out;
+    sub.scopes = ctx.scopes;
+    exec_body(body, sub);
+    return out;
   }
 
   void exec_macro(const Stmt& s, Context& ctx) {
@@ -1105,6 +1125,14 @@ class Evaluator {
     std::string out;
     mctx.out = &out;
     mctx.scopes = m.closure;
+    // A macro is bound at the root scope only after its closure snapshot is taken, so it cannot see
+    // itself or later siblings there. Refresh macro bindings from the caller's live root scope to
+    // support recursion and mutual recursion (format_parameters / format_argument).
+    if (!ctx.scopes.empty() && !mctx.scopes.empty()) {
+      Dict& croot = mctx.scopes.front();
+      for (const auto& kv : ctx.scopes.front())
+        if (kv.second.kind == Value::Kind::Macro) dict_set(croot, kv.first, kv.second);
+    }
     Dict param_scope;
     for (std::size_t k = 0; k < m.params.size(); ++k) {
       Value v = Value::undefined();
@@ -1117,7 +1145,6 @@ class Evaluator {
     }
     mctx.scopes.push_back(std::move(param_scope));
     exec_body(*m.body, mctx);
-    (void)ctx;
     return Value::string(out);
   }
 
@@ -1136,7 +1163,10 @@ class Evaluator {
       case Expr::Kind::Test: return eval_test(e, ctx);
       case Expr::Kind::Binary: return eval_binary(e, ctx);
       case Expr::Kind::Unary: return eval_unary(e, ctx);
-      case Expr::Kind::Conditional: return truthy(eval(*e.cond, ctx)) ? eval(*e.then_e, ctx) : eval(*e.else_e, ctx);
+      case Expr::Kind::Conditional: {
+        if (truthy(eval(*e.cond, ctx))) return eval(*e.then_e, ctx);
+        return e.else_e ? eval(*e.else_e, ctx) : Value::undefined();
+      }
       case Expr::Kind::ListLit: {
         List l;
         for (const auto& it : e.items) l.push_back(eval(*it, ctx));
@@ -1268,6 +1298,18 @@ class Evaluator {
         std::string msg = args.empty() ? "template error" : to_str(args[0]);
         fail(msg);
       }
+      if (name == "range") {
+        std::int64_t start = 0, stop = 0, step = 1;
+        if (args.size() == 1) stop = args[0].i;
+        else if (args.size() == 2) { start = args[0].i; stop = args[1].i; }
+        else if (args.size() == 3) { start = args[0].i; stop = args[1].i; step = args[2].i; }
+        else fail("range: expected 1 to 3 arguments");
+        if (step == 0) fail("range: step must not be zero");
+        List out;
+        if (step > 0) for (std::int64_t k = start; k < stop; k += step) out.push_back(Value::integer(k));
+        else for (std::int64_t k = start; k > stop; k += step) out.push_back(Value::integer(k));
+        return Value::make_list(std::move(out));
+      }
       if (Value* v = ctx.find(name)) {
         if (v->kind == Value::Kind::Macro) return call_macro(*v->macro, args, kwargs, ctx);
       }
@@ -1371,7 +1413,10 @@ class Evaluator {
     Value v = eval(*e.obj, ctx);
     std::vector<Value> args;
     for (const auto& a : e.items) args.push_back(eval(*a, ctx));
-    const std::string& f = e.name;
+    return apply_filter(e.name, std::move(v), args, ctx);
+  }
+
+  Value apply_filter(const std::string& f, Value v, const std::vector<Value>& args, Context& ctx) {
     if (f == "trim") return Value::string(strip_ws(to_str(v)));
     if (f == "string") return Value::string(to_str(v));
     if (f == "safe") return v;
@@ -1385,8 +1430,9 @@ class Evaluator {
     }
     if (f == "list") return Value::make_list(to_iterable(v));
     if (f == "default") {
-      bool use_default = v.is_undefined();
-      if (!use_default && !args.empty() && args[0].kind == Value::Kind::Bool && args[0].b) use_default = !truthy(v);
+      // Jinja default(default_value='', boolean=False): the boolean flag is the SECOND argument.
+      bool boolean = args.size() > 1 && args[1].kind == Value::Kind::Bool && args[1].b;
+      bool use_default = v.is_undefined() || (boolean && !truthy(v));
       if (use_default) return args.empty() ? Value::string("") : args[0];
       return v;
     }
@@ -1395,6 +1441,33 @@ class Evaluator {
       return dict_method(*v.dict, "items", {});
     }
     if (f == "tojson") return Value::string(tojson(v));
+    if (f == "dictsort") {
+      if (v.kind != Value::Kind::Dict) fail("dictsort: expected a mapping");
+      bool case_sensitive = !args.empty() && args[0].kind == Value::Kind::Bool && args[0].b;
+      std::string by = args.size() > 1 ? to_str(args[1]) : "key";
+      if (by != "key") fail("dictsort: only by='key' is supported");
+      const Dict& d = *v.dict;
+      std::vector<std::size_t> idx(d.size());
+      for (std::size_t k = 0; k < idx.size(); ++k) idx[k] = k;
+      auto key_of = [&](std::size_t k) { return case_sensitive ? d[k].first : lower_ascii(d[k].first); };
+      std::stable_sort(idx.begin(), idx.end(), [&](std::size_t a, std::size_t b) { return key_of(a) < key_of(b); });
+      List out;
+      for (std::size_t k : idx) {
+        List pair;
+        pair.push_back(Value::string(d[k].first));
+        pair.push_back(d[k].second);
+        out.push_back(Value::make_list(std::move(pair)));
+      }
+      return Value::make_list(std::move(out));
+    }
+    if (f == "map") {
+      if (args.empty() || args[0].kind != Value::Kind::String) fail("map: expected a filter name");
+      std::string fname = args[0].s;
+      std::vector<Value> fargs(args.begin() + 1, args.end());
+      List out;
+      for (const auto& it : to_iterable(v)) out.push_back(apply_filter(fname, it, fargs, ctx));
+      return Value::make_list(std::move(out));
+    }
     fail("unsupported filter '" + f + "'");
   }
 

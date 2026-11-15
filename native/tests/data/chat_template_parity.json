@@ -2394,6 +2394,1921 @@
      ]
     }
    ]
+  },
+  {
+   "name": "gemma4_12b",
+   "encoder": "encoders/gemma4-12b-ltx-v1",
+   "template": "chat_template.jinja",
+   "tokenizer": "encoders/gemma4-12b-ltx-v1/tokenizer.json",
+   "cases": [
+    {
+     "messages": [
+      {
+       "role": "user",
+       "content": "Hello"
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": true,
+      "bos_token": "<bos>",
+      "eos_token": "<eos>",
+      "unk_token": "<unk>",
+      "pad_token": "<pad>"
+     },
+     "rendered": "<bos><|turn>user\nHello<turn|>\n<|turn>model\n<|channel>thought\n<channel|>",
+     "ids": [
+      2,
+      105,
+      2364,
+      107,
+      9259,
+      106,
+      107,
+      105,
+      4368,
+      107,
+      100,
+      45518,
+      107,
+      101
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "user",
+       "content": "Hello"
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": false,
+      "bos_token": "<bos>",
+      "eos_token": "<eos>",
+      "unk_token": "<unk>",
+      "pad_token": "<pad>"
+     },
+     "rendered": "<bos><|turn>user\nHello<turn|>\n",
+     "ids": [
+      2,
+      105,
+      2364,
+      107,
+      9259,
+      106,
+      107
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "system",
+       "content": "You are helpful."
+      },
+      {
+       "role": "user",
+       "content": "Hi"
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": true,
+      "bos_token": "<bos>",
+      "eos_token": "<eos>",
+      "unk_token": "<unk>",
+      "pad_token": "<pad>"
+     },
+     "rendered": "<bos><|turn>system\nYou are helpful.<turn|>\n<|turn>user\nHi<turn|>\n<|turn>model\n<|channel>thought\n<channel|>",
+     "ids": [
+      2,
+      105,
+      9731,
+      107,
+      3048,
+      659,
+      11045,
+      236761,
+      106,
+      107,
+      105,
+      2364,
+      107,
+      10979,
+      106,
+      107,
+      105,
+      4368,
+      107,
+      100,
+      45518,
+      107,
+      101
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "system",
+       "content": "You are helpful."
+      },
+      {
+       "role": "user",
+       "content": "Hi"
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": false,
+      "bos_token": "<bos>",
+      "eos_token": "<eos>",
+      "unk_token": "<unk>",
+      "pad_token": "<pad>"
+     },
+     "rendered": "<bos><|turn>system\nYou are helpful.<turn|>\n<|turn>user\nHi<turn|>\n",
+     "ids": [
+      2,
+      105,
+      9731,
+      107,
+      3048,
+      659,
+      11045,
+      236761,
+      106,
+      107,
+      105,
+      2364,
+      107,
+      10979,
+      106,
+      107
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "user",
+       "content": "Hi"
+      },
+      {
+       "role": "assistant",
+       "content": "Hello!"
+      },
+      {
+       "role": "user",
+       "content": "Bye"
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": true,
+      "bos_token": "<bos>",
+      "eos_token": "<eos>",
+      "unk_token": "<unk>",
+      "pad_token": "<pad>"
+     },
+     "rendered": "<bos><|turn>user\nHi<turn|>\n<|turn>model\nHello!<turn|>\n<|turn>user\nBye<turn|>\n<|turn>model\n<|channel>thought\n<channel|>",
+     "ids": [
+      2,
+      105,
+      2364,
+      107,
+      10979,
+      106,
+      107,
+      105,
+      4368,
+      107,
+      9259,
+      236888,
+      106,
+      107,
+      105,
+      2364,
+      107,
+      98874,
+      106,
+      107,
+      105,
+      4368,
+      107,
+      100,
+      45518,
+      107,
+      101
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "user",
+       "content": "café naïve 中文 😀"
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": true,
+      "bos_token": "<bos>",
+      "eos_token": "<eos>",
+      "unk_token": "<unk>",
+      "pad_token": "<pad>"
+     },
+     "rendered": "<bos><|turn>user\ncafé naïve 中文 😀<turn|>\n<|turn>model\n<|channel>thought\n<channel|>",
+     "ids": [
+      2,
+      105,
+      2364,
+      107,
+      123125,
+      236859,
+      120362,
+      17346,
+      237364,
+      163543,
+      106,
+      107,
+      105,
+      4368,
+      107,
+      100,
+      45518,
+      107,
+      101
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "user",
+       "content": ""
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": true,
+      "bos_token": "<bos>",
+      "eos_token": "<eos>",
+      "unk_token": "<unk>",
+      "pad_token": "<pad>"
+     },
+     "rendered": "<bos><|turn>user\n<turn|>\n<|turn>model\n<|channel>thought\n<channel|>",
+     "ids": [
+      2,
+      105,
+      2364,
+      107,
+      106,
+      107,
+      105,
+      4368,
+      107,
+      100,
+      45518,
+      107,
+      101
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "user",
+       "content": "Hello"
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": true,
+      "enable_thinking": true,
+      "bos_token": "<bos>",
+      "eos_token": "<eos>",
+      "unk_token": "<unk>",
+      "pad_token": "<pad>"
+     },
+     "rendered": "<bos><|turn>system\n<|think|>\n<turn|>\n<|turn>user\nHello<turn|>\n<|turn>model\n",
+     "ids": [
+      2,
+      105,
+      9731,
+      107,
+      98,
+      107,
+      106,
+      107,
+      105,
+      2364,
+      107,
+      9259,
+      106,
+      107,
+      105,
+      4368,
+      107
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "user",
+       "content": "Hello"
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": true,
+      "enable_thinking": false,
+      "bos_token": "<bos>",
+      "eos_token": "<eos>",
+      "unk_token": "<unk>",
+      "pad_token": "<pad>"
+     },
+     "rendered": "<bos><|turn>user\nHello<turn|>\n<|turn>model\n<|channel>thought\n<channel|>",
+     "ids": [
+      2,
+      105,
+      2364,
+      107,
+      9259,
+      106,
+      107,
+      105,
+      4368,
+      107,
+      100,
+      45518,
+      107,
+      101
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "user",
+       "content": "Q"
+      },
+      {
+       "role": "assistant",
+       "content": "A",
+       "reasoning_content": "because"
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": true,
+      "bos_token": "<bos>",
+      "eos_token": "<eos>",
+      "unk_token": "<unk>",
+      "pad_token": "<pad>"
+     },
+     "rendered": "<bos><|turn>user\nQ<turn|>\n<|turn>model\n<|channel>thought\nbecause\n<channel|>A<turn|>\n<|turn>model\n<|channel>thought\n<channel|>",
+     "ids": [
+      2,
+      105,
+      2364,
+      107,
+      236935,
+      106,
+      107,
+      105,
+      4368,
+      107,
+      100,
+      45518,
+      107,
+      26315,
+      107,
+      101,
+      236776,
+      106,
+      107,
+      105,
+      4368,
+      107,
+      100,
+      45518,
+      107,
+      101
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "user",
+       "content": "Q"
+      },
+      {
+       "role": "assistant",
+       "content": "A",
+       "reasoning": "because"
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": true,
+      "bos_token": "<bos>",
+      "eos_token": "<eos>",
+      "unk_token": "<unk>",
+      "pad_token": "<pad>"
+     },
+     "rendered": "<bos><|turn>user\nQ<turn|>\n<|turn>model\n<|channel>thought\nbecause\n<channel|>A<turn|>\n<|turn>model\n<|channel>thought\n<channel|>",
+     "ids": [
+      2,
+      105,
+      2364,
+      107,
+      236935,
+      106,
+      107,
+      105,
+      4368,
+      107,
+      100,
+      45518,
+      107,
+      26315,
+      107,
+      101,
+      236776,
+      106,
+      107,
+      105,
+      4368,
+      107,
+      100,
+      45518,
+      107,
+      101
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "user",
+       "content": "Q"
+      },
+      {
+       "role": "assistant",
+       "content": "before<|channel>thought\nsecret<channel|>after"
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": true,
+      "bos_token": "<bos>",
+      "eos_token": "<eos>",
+      "unk_token": "<unk>",
+      "pad_token": "<pad>"
+     },
+     "rendered": "<bos><|turn>user\nQ<turn|>\n<|turn>model\nbeforeafter<turn|>\n<|turn>model\n<|channel>thought\n<channel|>",
+     "ids": [
+      2,
+      105,
+      2364,
+      107,
+      236935,
+      106,
+      107,
+      105,
+      4368,
+      107,
+      15849,
+      9900,
+      106,
+      107,
+      105,
+      4368,
+      107,
+      100,
+      45518,
+      107,
+      101
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "user",
+       "content": [
+        {
+         "type": "text",
+         "text": "Look"
+        },
+        {
+         "type": "image"
+        },
+        {
+         "type": "audio"
+        },
+        {
+         "type": "video"
+        }
+       ]
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": true,
+      "bos_token": "<bos>",
+      "eos_token": "<eos>",
+      "unk_token": "<unk>",
+      "pad_token": "<pad>"
+     },
+     "rendered": "<bos><|turn>user\nLook<|image|><|audio|><|video|><turn|>\n<|turn>model\n<|channel>thought\n<channel|>",
+     "ids": [
+      2,
+      105,
+      2364,
+      107,
+      13908,
+      258880,
+      258881,
+      258884,
+      106,
+      107,
+      105,
+      4368,
+      107,
+      100,
+      45518,
+      107,
+      101
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "system",
+       "content": [
+        {
+         "type": "text",
+         "text": "Sys."
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "content": "Q"
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": true,
+      "bos_token": "<bos>",
+      "eos_token": "<eos>",
+      "unk_token": "<unk>",
+      "pad_token": "<pad>"
+     },
+     "rendered": "<bos><|turn>system\nSys. <turn|>\n<|turn>user\nQ<turn|>\n<|turn>model\n<|channel>thought\n<channel|>",
+     "ids": [
+      2,
+      105,
+      9731,
+      107,
+      57867,
+      236761,
+      236743,
+      106,
+      107,
+      105,
+      2364,
+      107,
+      236935,
+      106,
+      107,
+      105,
+      4368,
+      107,
+      100,
+      45518,
+      107,
+      101
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "user",
+       "content": "Hi"
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": true,
+      "tools": [
+       {
+        "type": "function",
+        "function": {
+         "name": "get_weather",
+         "description": "Get weather",
+         "parameters": {
+          "type": "object",
+          "properties": {
+           "city": {
+            "type": "string",
+            "description": "City name"
+           }
+          },
+          "required": [
+           "city"
+          ]
+         }
+        }
+       }
+      ],
+      "bos_token": "<bos>",
+      "eos_token": "<eos>",
+      "unk_token": "<unk>",
+      "pad_token": "<pad>"
+     },
+     "rendered": "<bos><|turn>system\n<|tool>declaration:get_weather{description:<|\"|>Get weather<|\"|>,parameters:{properties:{city:{description:<|\"|>City name<|\"|>,type:<|\"|>STRING<|\"|>}},required:[<|\"|>city<|\"|>],type:<|\"|>OBJECT<|\"|>}}<tool|><turn|>\n<|turn>user\nHi<turn|>\n<|turn>model\n<|channel>thought\n<channel|>",
+     "ids": [
+      2,
+      105,
+      9731,
+      107,
+      46,
+      163688,
+      236787,
+      828,
+      236779,
+      19323,
+      236782,
+      7777,
+      236787,
+      52,
+      3407,
+      7606,
+      52,
+      236764,
+      19031,
+      29616,
+      15921,
+      29616,
+      13319,
+      29616,
+      7777,
+      236787,
+      52,
+      17698,
+      1463,
+      52,
+      236764,
+      2084,
+      236787,
+      52,
+      35410,
+      52,
+      5237,
+      15979,
+      24845,
+      52,
+      13319,
+      52,
+      1604,
+      2084,
+      236787,
+      52,
+      60688,
+      52,
+      1807,
+      47,
+      106,
+      107,
+      105,
+      2364,
+      107,
+      10979,
+      106,
+      107,
+      105,
+      4368,
+      107,
+      100,
+      45518,
+      107,
+      101
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "user",
+       "content": "Hi"
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": true,
+      "tools": [
+       {
+        "type": "function",
+        "function": {
+         "name": "search",
+         "description": "Search things",
+         "parameters": {
+          "type": "object",
+          "properties": {
+           "address": {
+            "type": "object",
+            "description": "Mailing address",
+            "properties": {
+             "street": {
+              "type": "string"
+             },
+             "zip": {
+              "type": "string"
+             }
+            },
+            "required": [
+             "street"
+            ]
+           },
+           "people": {
+            "type": "array",
+            "description": "People list",
+            "items": {
+             "type": "object",
+             "properties": {
+              "name": {
+               "type": "string",
+               "description": "Name"
+              }
+             },
+             "required": [
+              "name"
+             ]
+            }
+           },
+           "tags": {
+            "type": "array",
+            "items": {
+             "type": [
+              "string",
+              "null"
+             ]
+            }
+           },
+           "mode": {
+            "type": "string",
+            "enum": [
+             "fast",
+             "slow"
+            ],
+            "nullable": true,
+            "description": "Mode"
+           }
+          },
+          "required": [
+           "address",
+           "people"
+          ]
+         }
+        }
+       }
+      ],
+      "bos_token": "<bos>",
+      "eos_token": "<eos>",
+      "unk_token": "<unk>",
+      "pad_token": "<pad>"
+     },
+     "rendered": "<bos><|turn>system\n<|tool>declaration:search{description:<|\"|>Search things<|\"|>,parameters:{properties:{address:{description:<|\"|>Mailing address<|\"|>,properties:{street:{type:<|\"|>STRING<|\"|>},zip:{type:<|\"|>STRING<|\"|>}},required:[<|\"|>street<|\"|>],type:<|\"|>OBJECT<|\"|>},mode:{description:<|\"|>Mode<|\"|>,enum:[<|\"|>fast<|\"|>,<|\"|>slow<|\"|>],nullable:true,type:<|\"|>STRING<|\"|>},people:{description:<|\"|>People list<|\"|>,items:{properties:{name:{description:<|\"|>Name<|\"|>,type:<|\"|>STRING<|\"|>}},required:[<|\"|>name<|\"|>],type:<|\"|>OBJECT<|\"|>},type:<|\"|>ARRAY<|\"|>},tags:{items:{type:[<|\"|>STRING<|\"|>,<|\"|>NULL<|\"|>]},type:<|\"|>ARRAY<|\"|>}},required:[<|\"|>address<|\"|>,<|\"|>people<|\"|>],type:<|\"|>OBJECT<|\"|>}}<tool|><turn|>\n<|turn>user\nHi<turn|>\n<|turn>model\n<|channel>thought\n<channel|>",
+     "ids": [
+      2,
+      105,
+      9731,
+      107,
+      46,
+      163688,
+      236787,
+      2305,
+      236782,
+      7777,
+      236787,
+      52,
+      8980,
+      2432,
+      52,
+      236764,
+      19031,
+      29616,
+      15921,
+      29616,
+      7720,
+      29616,
+      7777,
+      236787,
+      52,
+      236792,
+      16711,
+      3421,
+      52,
+      236764,
+      15921,
+      29616,
+      30419,
+      29616,
+      2084,
+      236787,
+      52,
+      35410,
+      52,
+      1263,
+      15905,
+      29616,
+      2084,
+      236787,
+      52,
+      35410,
+      52,
+      5237,
+      15979,
+      24845,
+      52,
+      30419,
+      52,
+      1604,
+      2084,
+      236787,
+      52,
+      60688,
+      52,
+      1263,
+      9074,
+      29616,
+      7777,
+      236787,
+      52,
+      6746,
+      52,
+      236764,
+      24626,
+      24845,
+      52,
+      8970,
+      52,
+      236764,
+      52,
+      52807,
+      52,
+      1604,
+      35951,
+      236787,
+      3397,
+      236764,
+      2084,
+      236787,
+      52,
+      35410,
+      52,
+      1263,
+      21991,
+      29616,
+      7777,
+      236787,
+      52,
+      18370,
+      1694,
+      52,
+      236764,
+      7633,
+      29616,
+      15921,
+      29616,
+      1201,
+      29616,
+      7777,
+      236787,
+      52,
+      1567,
+      52,
+      236764,
+      2084,
+      236787,
+      52,
+      35410,
+      52,
+      5237,
+      15979,
+      24845,
+      52,
+      1201,
+      52,
+      1604,
+      2084,
+      236787,
+      52,
+      60688,
+      52,
+      1263,
+      2084,
+      236787,
+      52,
+      48832,
+      52,
+      1263,
+      19112,
+      29616,
+      7633,
+      29616,
+      2084,
+      24845,
+      52,
+      35410,
+      52,
+      236764,
+      52,
+      14057,
+      52,
+      59117,
+      2084,
+      236787,
+      52,
+      48832,
+      52,
+      5237,
+      15979,
+      24845,
+      52,
+      7720,
+      52,
+      236764,
+      52,
+      21991,
+      52,
+      1604,
+      2084,
+      236787,
+      52,
+      60688,
+      52,
+      1807,
+      47,
+      106,
+      107,
+      105,
+      2364,
+      107,
+      10979,
+      106,
+      107,
+      105,
+      4368,
+      107,
+      100,
+      45518,
+      107,
+      101
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "user",
+       "content": "Hi"
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": true,
+      "tools": [
+       {
+        "type": "function",
+        "function": {
+         "name": "search",
+         "description": "Search things",
+         "parameters": {
+          "type": "object",
+          "properties": {
+           "address": {
+            "type": "object",
+            "description": "Mailing address",
+            "properties": {
+             "street": {
+              "type": "string"
+             },
+             "zip": {
+              "type": "string"
+             }
+            },
+            "required": [
+             "street"
+            ]
+           },
+           "people": {
+            "type": "array",
+            "description": "People list",
+            "items": {
+             "type": "object",
+             "properties": {
+              "name": {
+               "type": "string",
+               "description": "Name"
+              }
+             },
+             "required": [
+              "name"
+             ]
+            }
+           },
+           "tags": {
+            "type": "array",
+            "items": {
+             "type": [
+              "string",
+              "null"
+             ]
+            }
+           },
+           "mode": {
+            "type": "string",
+            "enum": [
+             "fast",
+             "slow"
+            ],
+            "nullable": true,
+            "description": "Mode"
+           }
+          },
+          "required": [
+           "address",
+           "people"
+          ]
+         }
+        }
+       },
+       {
+        "type": "function",
+        "function": {
+         "name": "get_weather",
+         "description": "Get weather",
+         "parameters": {
+          "type": "object",
+          "properties": {
+           "city": {
+            "type": "string",
+            "description": "City name"
+           }
+          },
+          "required": [
+           "city"
+          ]
+         }
+        }
+       }
+      ],
+      "bos_token": "<bos>",
+      "eos_token": "<eos>",
+      "unk_token": "<unk>",
+      "pad_token": "<pad>"
+     },
+     "rendered": "<bos><|turn>system\n<|tool>declaration:search{description:<|\"|>Search things<|\"|>,parameters:{properties:{address:{description:<|\"|>Mailing address<|\"|>,properties:{street:{type:<|\"|>STRING<|\"|>},zip:{type:<|\"|>STRING<|\"|>}},required:[<|\"|>street<|\"|>],type:<|\"|>OBJECT<|\"|>},mode:{description:<|\"|>Mode<|\"|>,enum:[<|\"|>fast<|\"|>,<|\"|>slow<|\"|>],nullable:true,type:<|\"|>STRING<|\"|>},people:{description:<|\"|>People list<|\"|>,items:{properties:{name:{description:<|\"|>Name<|\"|>,type:<|\"|>STRING<|\"|>}},required:[<|\"|>name<|\"|>],type:<|\"|>OBJECT<|\"|>},type:<|\"|>ARRAY<|\"|>},tags:{items:{type:[<|\"|>STRING<|\"|>,<|\"|>NULL<|\"|>]},type:<|\"|>ARRAY<|\"|>}},required:[<|\"|>address<|\"|>,<|\"|>people<|\"|>],type:<|\"|>OBJECT<|\"|>}}<tool|><|tool>declaration:get_weather{description:<|\"|>Get weather<|\"|>,parameters:{properties:{city:{description:<|\"|>City name<|\"|>,type:<|\"|>STRING<|\"|>}},required:[<|\"|>city<|\"|>],type:<|\"|>OBJECT<|\"|>}}<tool|><turn|>\n<|turn>user\nHi<turn|>\n<|turn>model\n<|channel>thought\n<channel|>",
+     "ids": [
+      2,
+      105,
+      9731,
+      107,
+      46,
+      163688,
+      236787,
+      2305,
+      236782,
+      7777,
+      236787,
+      52,
+      8980,
+      2432,
+      52,
+      236764,
+      19031,
+      29616,
+      15921,
+      29616,
+      7720,
+      29616,
+      7777,
+      236787,
+      52,
+      236792,
+      16711,
+      3421,
+      52,
+      236764,
+      15921,
+      29616,
+      30419,
+      29616,
+      2084,
+      236787,
+      52,
+      35410,
+      52,
+      1263,
+      15905,
+      29616,
+      2084,
+      236787,
+      52,
+      35410,
+      52,
+      5237,
+      15979,
+      24845,
+      52,
+      30419,
+      52,
+      1604,
+      2084,
+      236787,
+      52,
+      60688,
+      52,
+      1263,
+      9074,
+      29616,
+      7777,
+      236787,
+      52,
+      6746,
+      52,
+      236764,
+      24626,
+      24845,
+      52,
+      8970,
+      52,
+      236764,
+      52,
+      52807,
+      52,
+      1604,
+      35951,
+      236787,
+      3397,
+      236764,
+      2084,
+      236787,
+      52,
+      35410,
+      52,
+      1263,
+      21991,
+      29616,
+      7777,
+      236787,
+      52,
+      18370,
+      1694,
+      52,
+      236764,
+      7633,
+      29616,
+      15921,
+      29616,
+      1201,
+      29616,
+      7777,
+      236787,
+      52,
+      1567,
+      52,
+      236764,
+      2084,
+      236787,
+      52,
+      35410,
+      52,
+      5237,
+      15979,
+      24845,
+      52,
+      1201,
+      52,
+      1604,
+      2084,
+      236787,
+      52,
+      60688,
+      52,
+      1263,
+      2084,
+      236787,
+      52,
+      48832,
+      52,
+      1263,
+      19112,
+      29616,
+      7633,
+      29616,
+      2084,
+      24845,
+      52,
+      35410,
+      52,
+      236764,
+      52,
+      14057,
+      52,
+      59117,
+      2084,
+      236787,
+      52,
+      48832,
+      52,
+      5237,
+      15979,
+      24845,
+      52,
+      7720,
+      52,
+      236764,
+      52,
+      21991,
+      52,
+      1604,
+      2084,
+      236787,
+      52,
+      60688,
+      52,
+      1807,
+      47,
+      46,
+      163688,
+      236787,
+      828,
+      236779,
+      19323,
+      236782,
+      7777,
+      236787,
+      52,
+      3407,
+      7606,
+      52,
+      236764,
+      19031,
+      29616,
+      15921,
+      29616,
+      13319,
+      29616,
+      7777,
+      236787,
+      52,
+      17698,
+      1463,
+      52,
+      236764,
+      2084,
+      236787,
+      52,
+      35410,
+      52,
+      5237,
+      15979,
+      24845,
+      52,
+      13319,
+      52,
+      1604,
+      2084,
+      236787,
+      52,
+      60688,
+      52,
+      1807,
+      47,
+      106,
+      107,
+      105,
+      2364,
+      107,
+      10979,
+      106,
+      107,
+      105,
+      4368,
+      107,
+      100,
+      45518,
+      107,
+      101
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "user",
+       "content": "Hi"
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": true,
+      "tools": [
+       {
+        "type": "function",
+        "function": {
+         "name": "lookup",
+         "description": "Lookup",
+         "parameters": {
+          "type": "object",
+          "properties": {
+           "q": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "q"
+          ]
+         },
+         "response": {
+          "description": "The result",
+          "type": "object"
+         }
+        }
+       }
+      ],
+      "bos_token": "<bos>",
+      "eos_token": "<eos>",
+      "unk_token": "<unk>",
+      "pad_token": "<pad>"
+     },
+     "rendered": "<bos><|turn>system\n<|tool>declaration:lookup{description:<|\"|>Lookup<|\"|>,parameters:{properties:{q:{type:<|\"|>STRING<|\"|>}},required:[<|\"|>q<|\"|>],type:<|\"|>OBJECT<|\"|>},response:{description:<|\"|>The result<|\"|>,type:<|\"|>OBJECT<|\"|>}}<tool|><turn|>\n<|turn>user\nHi<turn|>\n<|turn>model\n<|channel>thought\n<channel|>",
+     "ids": [
+      2,
+      105,
+      9731,
+      107,
+      46,
+      163688,
+      236787,
+      48656,
+      236782,
+      7777,
+      236787,
+      52,
+      79115,
+      52,
+      236764,
+      19031,
+      29616,
+      15921,
+      29616,
+      236809,
+      29616,
+      2084,
+      236787,
+      52,
+      35410,
+      52,
+      5237,
+      15979,
+      24845,
+      52,
+      236809,
+      52,
+      1604,
+      2084,
+      236787,
+      52,
+      60688,
+      52,
+      1263,
+      6275,
+      29616,
+      7777,
+      236787,
+      52,
+      818,
+      1354,
+      52,
+      236764,
+      2084,
+      236787,
+      52,
+      60688,
+      52,
+      1807,
+      47,
+      106,
+      107,
+      105,
+      2364,
+      107,
+      10979,
+      106,
+      107,
+      105,
+      4368,
+      107,
+      100,
+      45518,
+      107,
+      101
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "user",
+       "content": "Hi"
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": true,
+      "enable_thinking": true,
+      "tools": [
+       {
+        "type": "function",
+        "function": {
+         "name": "get_weather",
+         "description": "Get weather",
+         "parameters": {
+          "type": "object",
+          "properties": {
+           "city": {
+            "type": "string",
+            "description": "City name"
+           }
+          },
+          "required": [
+           "city"
+          ]
+         }
+        }
+       }
+      ],
+      "bos_token": "<bos>",
+      "eos_token": "<eos>",
+      "unk_token": "<unk>",
+      "pad_token": "<pad>"
+     },
+     "rendered": "<bos><|turn>system\n<|think|>\n<|tool>declaration:get_weather{description:<|\"|>Get weather<|\"|>,parameters:{properties:{city:{description:<|\"|>City name<|\"|>,type:<|\"|>STRING<|\"|>}},required:[<|\"|>city<|\"|>],type:<|\"|>OBJECT<|\"|>}}<tool|><turn|>\n<|turn>user\nHi<turn|>\n<|turn>model\n",
+     "ids": [
+      2,
+      105,
+      9731,
+      107,
+      98,
+      107,
+      46,
+      163688,
+      236787,
+      828,
+      236779,
+      19323,
+      236782,
+      7777,
+      236787,
+      52,
+      3407,
+      7606,
+      52,
+      236764,
+      19031,
+      29616,
+      15921,
+      29616,
+      13319,
+      29616,
+      7777,
+      236787,
+      52,
+      17698,
+      1463,
+      52,
+      236764,
+      2084,
+      236787,
+      52,
+      35410,
+      52,
+      5237,
+      15979,
+      24845,
+      52,
+      13319,
+      52,
+      1604,
+      2084,
+      236787,
+      52,
+      60688,
+      52,
+      1807,
+      47,
+      106,
+      107,
+      105,
+      2364,
+      107,
+      10979,
+      106,
+      107,
+      105,
+      4368,
+      107
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "user",
+       "content": "Do it"
+      },
+      {
+       "role": "assistant",
+       "content": "",
+       "tool_calls": [
+        {
+         "type": "function",
+         "id": "c1",
+         "function": {
+          "name": "search",
+          "arguments": {
+           "nested": {
+            "a": 1,
+            "b": [
+             true,
+             null,
+             "x"
+            ]
+           },
+           "flag": false,
+           "count": 3
+          }
+         }
+        }
+       ]
+      },
+      {
+       "role": "tool",
+       "content": "done",
+       "tool_call_id": "c1",
+       "name": "search"
+      },
+      {
+       "role": "user",
+       "content": "Thanks"
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": true,
+      "bos_token": "<bos>",
+      "eos_token": "<eos>",
+      "unk_token": "<unk>",
+      "pad_token": "<pad>"
+     },
+     "rendered": "<bos><|turn>user\nDo it<turn|>\n<|turn>model\n<|tool_call>call:search{count:3,flag:false,nested:{a:1,b:[true,null,<|\"|>x<|\"|>]}}<tool_call|><|tool_response>response:search{value:<|\"|>done<|\"|>}<tool_response|><turn|>\n<|turn>user\nThanks<turn|>\n<|turn>model\n<|channel>thought\n<channel|>",
+     "ids": [
+      2,
+      105,
+      2364,
+      107,
+      6294,
+      625,
+      106,
+      107,
+      105,
+      4368,
+      107,
+      48,
+      6639,
+      236787,
+      2305,
+      236782,
+      2861,
+      236787,
+      236800,
+      236764,
+      16213,
+      236787,
+      4530,
+      236764,
+      103895,
+      29616,
+      236746,
+      236787,
+      236770,
+      236764,
+      236763,
+      24845,
+      3397,
+      236764,
+      6455,
+      236764,
+      52,
+      236781,
+      52,
+      236842,
+      1807,
+      49,
+      50,
+      6275,
+      236787,
+      2305,
+      236782,
+      2394,
+      236787,
+      52,
+      18450,
+      52,
+      236783,
+      51,
+      106,
+      107,
+      105,
+      2364,
+      107,
+      12879,
+      106,
+      107,
+      105,
+      4368,
+      107,
+      100,
+      45518,
+      107,
+      101
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "user",
+       "content": "Hi"
+      },
+      {
+       "role": "assistant",
+       "content": "",
+       "tool_responses": [
+        {
+         "name": "",
+         "response": {
+          "z": 1,
+          "a": 2
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "content": "ok"
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": true,
+      "bos_token": "<bos>",
+      "eos_token": "<eos>",
+      "unk_token": "<unk>",
+      "pad_token": "<pad>"
+     },
+     "rendered": "<bos><|turn>user\nHi<turn|>\n<|turn>model\n<|tool_response>response:unknown{a:2,z:1}<tool_response|><turn|>\n<|turn>user\nok<turn|>\n<|turn>model\n<|channel>thought\n<channel|>",
+     "ids": [
+      2,
+      105,
+      2364,
+      107,
+      10979,
+      106,
+      107,
+      105,
+      4368,
+      107,
+      50,
+      6275,
+      236787,
+      20774,
+      236782,
+      236746,
+      236787,
+      236778,
+      236764,
+      236802,
+      236787,
+      236770,
+      236783,
+      51,
+      106,
+      107,
+      105,
+      2364,
+      107,
+      680,
+      106,
+      107,
+      105,
+      4368,
+      107,
+      100,
+      45518,
+      107,
+      101
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "user",
+       "content": "Hi"
+      },
+      {
+       "role": "assistant",
+       "content": "",
+       "tool_responses": [
+        {
+         "name": "echo",
+         "response": "plain"
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "content": "ok"
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": true,
+      "bos_token": "<bos>",
+      "eos_token": "<eos>",
+      "unk_token": "<unk>",
+      "pad_token": "<pad>"
+     },
+     "rendered": "<bos><|turn>user\nHi<turn|>\n<|turn>model\n<|tool_response>response:echo{value:<|\"|>plain<|\"|>}<tool_response|><turn|>\n<|turn>user\nok<turn|>\n<|turn>model\n<|channel>thought\n<channel|>",
+     "ids": [
+      2,
+      105,
+      2364,
+      107,
+      10979,
+      106,
+      107,
+      105,
+      4368,
+      107,
+      50,
+      6275,
+      236787,
+      17454,
+      236782,
+      2394,
+      236787,
+      52,
+      30448,
+      52,
+      236783,
+      51,
+      106,
+      107,
+      105,
+      2364,
+      107,
+      680,
+      106,
+      107,
+      105,
+      4368,
+      107,
+      100,
+      45518,
+      107,
+      101
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "user",
+       "content": "Q"
+      },
+      {
+       "role": "assistant",
+       "content": "",
+       "reasoning_content": "think",
+       "tool_calls": [
+        {
+         "type": "function",
+         "id": "c1",
+         "function": {
+          "name": "get_weather",
+          "arguments": {
+           "city": "Paris"
+          }
+         }
+        }
+       ]
+      },
+      {
+       "role": "tool",
+       "content": "Sunny",
+       "tool_call_id": "c1",
+       "name": "get_weather"
+      },
+      {
+       "role": "user",
+       "content": "more"
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": true,
+      "preserve_thinking": true,
+      "bos_token": "<bos>",
+      "eos_token": "<eos>",
+      "unk_token": "<unk>",
+      "pad_token": "<pad>"
+     },
+     "rendered": "<bos><|turn>user\nQ<turn|>\n<|turn>model\n<|channel>thought\nthink\n<channel|><|tool_call>call:get_weather{city:<|\"|>Paris<|\"|>}<tool_call|><|tool_response>response:get_weather{value:<|\"|>Sunny<|\"|>}<tool_response|><turn|>\n<|turn>user\nmore<turn|>\n<|turn>model\n<|channel>thought\n<channel|>",
+     "ids": [
+      2,
+      105,
+      2364,
+      107,
+      236935,
+      106,
+      107,
+      105,
+      4368,
+      107,
+      100,
+      45518,
+      107,
+      36345,
+      107,
+      101,
+      48,
+      6639,
+      236787,
+      828,
+      236779,
+      19323,
+      236782,
+      13319,
+      236787,
+      52,
+      50429,
+      52,
+      236783,
+      49,
+      50,
+      6275,
+      236787,
+      828,
+      236779,
+      19323,
+      236782,
+      2394,
+      236787,
+      52,
+      118538,
+      52,
+      236783,
+      51,
+      106,
+      107,
+      105,
+      2364,
+      107,
+      5576,
+      106,
+      107,
+      105,
+      4368,
+      107,
+      100,
+      45518,
+      107,
+      101
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "user",
+       "content": [
+        {
+         "type": "image_url",
+         "image_url": {
+          "url": "x.png"
+         }
+        },
+        {
+         "type": "text",
+         "text": "Describe"
+        }
+       ]
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": true,
+      "bos_token": "<bos>",
+      "eos_token": "<eos>",
+      "unk_token": "<unk>",
+      "pad_token": "<pad>"
+     },
+     "rendered": "<bos><|turn>user\n<|image|>Describe<turn|>\n<|turn>model\n<|channel>thought\n<channel|>",
+     "ids": [
+      2,
+      105,
+      2364,
+      107,
+      258880,
+      82858,
+      106,
+      107,
+      105,
+      4368,
+      107,
+      100,
+      45518,
+      107,
+      101
+     ]
+    }
+   ]
   }
  ]
 }
