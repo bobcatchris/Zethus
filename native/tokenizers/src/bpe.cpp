@@ -1,5 +1,6 @@
 #include "zethus/tokenizers/bpe.hpp"
 
+#include <cstdio>
 #include <limits>
 #include <utility>
 
@@ -17,6 +18,12 @@ std::string merge_key(std::string_view a, std::string_view b) {
   return k;
 }
 
+std::string byte_token(unsigned char b) {
+  char buf[8];
+  std::snprintf(buf, sizeof buf, "<0x%02X>", static_cast<unsigned int>(b));
+  return buf;
+}
+
 }  // namespace
 
 std::vector<std::int64_t> BpeModel::encode_word(std::u32string_view word) const {
@@ -25,7 +32,13 @@ std::vector<std::int64_t> BpeModel::encode_word(std::u32string_view word) const 
   for (const char32_t c : word) {
     std::string s;
     unicode::encode_utf8_cp(c, s);
-    syms.push_back(std::move(s));
+    if (config_.byte_fallback && vocab_.find(s) == vocab_.end()) {
+      // A character absent from the vocab becomes its UTF-8 bytes as <0xNN> tokens. No merge rule
+      // touches these, so they pass through the merge loop unchanged (verified against HF).
+      for (const unsigned char b : s) syms.push_back(byte_token(b));
+    } else {
+      syms.push_back(std::move(s));
+    }
   }
 
   while (syms.size() >= 2) {
@@ -43,11 +56,24 @@ std::vector<std::int64_t> BpeModel::encode_word(std::u32string_view word) const 
     syms.erase(syms.begin() + static_cast<std::ptrdiff_t>(best_pos + 1));
   }
 
+  std::int64_t unk_id = -1;
+  if (!config_.unk_token.empty()) {
+    const auto it = vocab_.find(config_.unk_token);
+    if (it != vocab_.end()) unk_id = it->second;
+  }
+
   std::vector<std::int64_t> ids;
   ids.reserve(syms.size());
+  bool prev_unk = false;
   for (const auto& s : syms) {
     const auto it = vocab_.find(s);
-    if (it != vocab_.end()) ids.push_back(it->second);
+    if (it != vocab_.end()) {
+      ids.push_back(it->second);
+      prev_unk = false;
+    } else if (unk_id >= 0) {
+      if (!(config_.fuse_unk && prev_unk)) ids.push_back(unk_id);
+      prev_unk = true;
+    }
   }
   return ids;
 }

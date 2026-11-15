@@ -137,4 +137,31 @@ std::vector<std::u32string> split_qwen(std::u32string_view text, bool marks_in_w
   return out;
 }
 
+std::vector<std::u32string> split_merged_with_previous(std::u32string_view text, std::u32string_view pattern) {
+  std::vector<std::u32string> out;
+  if (text.empty()) return out;
+  if (pattern.empty()) {
+    out.emplace_back(text);
+    return out;
+  }
+  std::u32string cur;
+  std::size_t start = 0;
+  std::size_t i = 0;
+  while (i < text.size()) {
+    if (i + pattern.size() <= text.size() && text.compare(i, pattern.size(), pattern) == 0) {
+      cur.append(text.substr(start, i - start));
+      cur.append(pattern);
+      out.push_back(std::move(cur));
+      cur.clear();
+      i += pattern.size();
+      start = i;
+    } else {
+      ++i;
+    }
+  }
+  cur.append(text.substr(start));
+  if (!cur.empty() || out.empty()) out.push_back(std::move(cur));
+  return out;
+}
+
 }  // namespace zethus::tokenizers

@@ -33,6 +33,14 @@ struct AddedToken {
   bool normalized{false};
 };
 
+// One normalizer step. Replace carries a literal String pattern (Gemma maps " " to U+2581); Regex
+// patterns are refused until a sub-increment implements them, never approximated.
+struct NormStep {
+  enum Kind { NFC, NFKC, Replace } kind{NFC};
+  std::u32string pattern;
+  std::u32string content;
+};
+
 Result<std::string> read_file(const std::filesystem::path& p) {
   std::ifstream f(p, std::ios::binary);
   if (!f) return make_error(Errc::Io, "tokenizer: cannot open " + p.string());
@@ -46,21 +54,93 @@ std::int64_t num_to_i64(const j::Number& n) {
   return static_cast<std::int64_t>(n.f64);
 }
 
+std::u32string replace_literal(std::u32string_view s, std::u32string_view pattern, std::u32string_view content) {
+  if (pattern.empty()) return std::u32string(s);
+  std::u32string out;
+  out.reserve(s.size());
+  std::size_t i = 0;
+  while (i < s.size()) {
+    if (i + pattern.size() <= s.size() && s.compare(i, pattern.size(), pattern) == 0) {
+      out.append(content);
+      i += pattern.size();
+    } else {
+      out.push_back(s[i]);
+      ++i;
+    }
+  }
+  return out;
+}
+
+Result<std::vector<NormStep>> parse_normalizer(const j::Value& nz) {
+  if (!nz.is_object()) return make_error(Errc::Corrupt, "tokenizer: normalizer not an object");
+  const j::Value* ty = nz.find("type");
+  if (!ty || !ty->is_string()) return make_error(Errc::Corrupt, "tokenizer: normalizer missing type");
+  const std::string& t = ty->as_string();
+  std::vector<NormStep> out;
+  if (t == "Sequence") {
+    const j::Value* seq = nz.find("normalizers");
+    if (!seq || !seq->is_array()) return make_error(Errc::Corrupt, "tokenizer: Sequence normalizers missing");
+    for (const auto& el : seq->as_array()) {
+      auto sub = parse_normalizer(el);
+      if (!sub) return std::move(sub).take_error();
+      out.insert(out.end(), sub->begin(), sub->end());
+    }
+    return out;
+  }
+  NormStep step;
+  if (t == "NFC") {
+    step.kind = NormStep::NFC;
+  } else if (t == "NFKC") {
+    step.kind = NormStep::NFKC;
+  } else if (t == "Replace") {
+    step.kind = NormStep::Replace;
+    const j::Value* pat = nz.find("pattern");
+    if (!pat || !pat->is_object()) return make_error(Errc::Corrupt, "tokenizer: Replace pattern missing");
+    const j::Value* str = pat->find("String");
+    if (!str || !str->is_string())
+      return make_error(Errc::Unsupported, "tokenizer: only Replace String pattern implemented");
+    step.pattern = unicode::decode_utf8(str->as_string());
+    const j::Value* content = nz.find("content");
+    if (!content || !content->is_string()) return make_error(Errc::Corrupt, "tokenizer: Replace content missing");
+    step.content = unicode::decode_utf8(content->as_string());
+  } else {
+    return make_error(Errc::Unsupported, "tokenizer: normalizer '" + t + "' not implemented");
+  }
+  out.push_back(std::move(step));
+  return out;
+}
+
 }  // namespace
 
 struct Tokenizer::Impl {
-  enum class Norm { None, NFC, NFKC };
-  Norm norm{Norm::None};
+  std::vector<NormStep> norm;
+
+  enum class PreTok { Qwen, GemmaSplit } pretok{PreTok::Qwen};
   bool marks_in_word{false};
+  std::u32string split_pattern;  // GemmaSplit literal pattern
+
   BpeModel bpe;
+
+  // TemplateProcessing single-sequence template: special tokens interleaved with the encoded text (A).
+  struct TplPart {
+    bool special{false};
+    std::int64_t id{0};
+  };
+  bool has_template{false};
+  std::vector<TplPart> single;
+
   std::vector<AddedToken> added;
 
   std::u32string normalize(std::u32string_view cps) const {
-    switch (norm) {
-      case Norm::NFC: return unicode::normalize_nfc(cps);
-      case Norm::NFKC: return unicode::normalize_nfkc(cps);
-      default: return std::u32string(cps);
+    std::u32string s(cps);
+    for (const auto& step : norm) {
+      switch (step.kind) {
+        case NormStep::NFC: s = unicode::normalize_nfc(s); break;
+        case NormStep::NFKC: s = unicode::normalize_nfkc(s); break;
+        case NormStep::Replace: s = replace_literal(s, step.pattern, step.content); break;
+      }
     }
+    return s;
   }
 };
 
@@ -86,66 +166,83 @@ Result<Tokenizer> Tokenizer::from_file(const std::filesystem::path& path) {
   Tokenizer tk;
   Impl& impl = *tk.impl_;
 
-  // normalizer
+  // normalizer: NFC (Qwen), Replace (Gemma), or a Sequence of these. Absent/null is the identity.
   if (const j::Value* nz = root.find("normalizer"); nz && !nz->is_null()) {
-    if (!nz->is_object()) return make_error(Errc::Corrupt, "tokenizer: normalizer not an object");
-    const j::Value* ty = nz->find("type");
-    if (!ty || !ty->is_string()) return make_error(Errc::Corrupt, "tokenizer: normalizer missing type");
-    const std::string& t = ty->as_string();
-    if (t == "NFC") impl.norm = Impl::Norm::NFC;
-    else if (t == "NFKC") impl.norm = Impl::Norm::NFKC;
-    else return make_error(Errc::Unsupported, "tokenizer: normalizer '" + t + "' not implemented");
+    auto steps = parse_normalizer(*nz);
+    if (!steps) return std::move(steps).take_error();
+    impl.norm = std::move(*steps);
   }
 
-  // pre_tokenizer: Sequence[Split(Qwen regex, Isolated, invert=false), ByteLevel]
+  // pre_tokenizer: Qwen Sequence[Split(Qwen regex, Isolated), ByteLevel], or Gemma Split(String,
+  // MergedWithPrevious). Metaspace (UMT5) lands in a later sub-increment.
   {
     const j::Value* pt = root.find("pre_tokenizer");
     if (!pt || pt->is_null()) return make_error(Errc::Unsupported, "tokenizer: missing pre_tokenizer");
     if (!pt->is_object()) return make_error(Errc::Corrupt, "tokenizer: pre_tokenizer not an object");
     const j::Value* ty = pt->find("type");
-    if (!ty || !ty->is_string() || ty->as_string() != "Sequence")
-      return make_error(Errc::Unsupported, "tokenizer: only Sequence pre_tokenizer implemented");
-    const j::Value* seq = pt->find("pretokenizers");
-    if (!seq || !seq->is_array() || seq->as_array().size() != 2)
-      return make_error(Errc::Unsupported, "tokenizer: expected a 2-stage pre_tokenizer");
-    const auto& arr = seq->as_array();
+    if (!ty || !ty->is_string()) return make_error(Errc::Corrupt, "tokenizer: pre_tokenizer missing type");
+    const std::string& ptype = ty->as_string();
 
-    const j::Value& s = arr[0];
-    const j::Value* st = s.find("type");
-    if (!st || !st->is_string() || st->as_string() != "Split")
-      return make_error(Errc::Unsupported, "tokenizer: pre_tokenizer[0] must be Split");
-    const j::Value* pat = s.find("pattern");
-    if (!pat || !pat->is_object()) return make_error(Errc::Corrupt, "tokenizer: Split pattern missing");
-    const j::Value* rx = pat->find("Regex");
-    if (!rx || !rx->is_string())
-      return make_error(Errc::Unsupported, "tokenizer: only the Qwen Split regex is implemented");
-    if (rx->as_string() == kQwenSplitPattern) {
-      impl.marks_in_word = false;
-    } else if (rx->as_string() == kQwen35SplitPattern) {
-      impl.marks_in_word = true;
+    if (ptype == "Sequence") {
+      const j::Value* seq = pt->find("pretokenizers");
+      if (!seq || !seq->is_array() || seq->as_array().size() != 2)
+        return make_error(Errc::Unsupported, "tokenizer: expected a 2-stage pre_tokenizer");
+      const auto& arr = seq->as_array();
+
+      const j::Value& s = arr[0];
+      const j::Value* st = s.find("type");
+      if (!st || !st->is_string() || st->as_string() != "Split")
+        return make_error(Errc::Unsupported, "tokenizer: pre_tokenizer[0] must be Split");
+      const j::Value* pat = s.find("pattern");
+      if (!pat || !pat->is_object()) return make_error(Errc::Corrupt, "tokenizer: Split pattern missing");
+      const j::Value* rx = pat->find("Regex");
+      if (!rx || !rx->is_string())
+        return make_error(Errc::Unsupported, "tokenizer: only the Qwen Split regex is implemented");
+      if (rx->as_string() == kQwenSplitPattern) {
+        impl.marks_in_word = false;
+      } else if (rx->as_string() == kQwen35SplitPattern) {
+        impl.marks_in_word = true;
+      } else {
+        return make_error(Errc::Unsupported, "tokenizer: only the Qwen Split regex is implemented");
+      }
+      const j::Value* beh = s.find("behavior");
+      if (beh && beh->is_string() && beh->as_string() != "Isolated")
+        return make_error(Errc::Unsupported, "tokenizer: Split behavior must be Isolated");
+      const j::Value* inv = s.find("invert");
+      if (inv && inv->is_bool() && inv->as_bool())
+        return make_error(Errc::Unsupported, "tokenizer: invert Split not implemented");
+
+      const j::Value& b = arr[1];
+      const j::Value* bt = b.find("type");
+      if (!bt || !bt->is_string() || bt->as_string() != "ByteLevel")
+        return make_error(Errc::Unsupported, "tokenizer: pre_tokenizer[1] must be ByteLevel");
+      const j::Value* aps = b.find("add_prefix_space");
+      if (aps && aps->is_bool() && aps->as_bool())
+        return make_error(Errc::Unsupported, "tokenizer: ByteLevel add_prefix_space not implemented");
+      const j::Value* ur = b.find("use_regex");
+      if (ur && ur->is_bool() && ur->as_bool())
+        return make_error(Errc::Unsupported, "tokenizer: ByteLevel use_regex not implemented");
+      impl.pretok = Impl::PreTok::Qwen;
+    } else if (ptype == "Split") {
+      const j::Value* pat = pt->find("pattern");
+      if (!pat || !pat->is_object()) return make_error(Errc::Corrupt, "tokenizer: Split pattern missing");
+      const j::Value* str = pat->find("String");
+      if (!str || !str->is_string())
+        return make_error(Errc::Unsupported, "tokenizer: only the String Split pattern is implemented");
+      impl.split_pattern = unicode::decode_utf8(str->as_string());
+      const j::Value* beh = pt->find("behavior");
+      if (!beh || !beh->is_string() || beh->as_string() != "MergedWithPrevious")
+        return make_error(Errc::Unsupported, "tokenizer: only MergedWithPrevious Split behavior implemented");
+      const j::Value* inv = pt->find("invert");
+      if (inv && inv->is_bool() && inv->as_bool())
+        return make_error(Errc::Unsupported, "tokenizer: invert Split not implemented");
+      impl.pretok = Impl::PreTok::GemmaSplit;
     } else {
-      return make_error(Errc::Unsupported, "tokenizer: only the Qwen Split regex is implemented");
+      return make_error(Errc::Unsupported, "tokenizer: pre_tokenizer '" + ptype + "' not implemented");
     }
-    const j::Value* beh = s.find("behavior");
-    if (beh && beh->is_string() && beh->as_string() != "Isolated")
-      return make_error(Errc::Unsupported, "tokenizer: Split behavior must be Isolated");
-    const j::Value* inv = s.find("invert");
-    if (inv && inv->is_bool() && inv->as_bool())
-      return make_error(Errc::Unsupported, "tokenizer: invert Split not implemented");
-
-    const j::Value& b = arr[1];
-    const j::Value* bt = b.find("type");
-    if (!bt || !bt->is_string() || bt->as_string() != "ByteLevel")
-      return make_error(Errc::Unsupported, "tokenizer: pre_tokenizer[1] must be ByteLevel");
-    const j::Value* aps = b.find("add_prefix_space");
-    if (aps && aps->is_bool() && aps->as_bool())
-      return make_error(Errc::Unsupported, "tokenizer: ByteLevel add_prefix_space not implemented");
-    const j::Value* ur = b.find("use_regex");
-    if (ur && ur->is_bool() && ur->as_bool())
-      return make_error(Errc::Unsupported, "tokenizer: ByteLevel use_regex not implemented");
   }
 
-  // model: BPE
+  // model: BPE (Qwen plain; Gemma SentencePiece with byte_fallback/fuse_unk/unk_token).
   {
     const j::Value* m = root.find("model");
     if (!m || !m->is_object()) return make_error(Errc::Corrupt, "tokenizer: model missing");
@@ -156,17 +253,26 @@ Result<Tokenizer> Tokenizer::from_file(const std::filesystem::path& path) {
       const j::Value* v = m->find(key);
       return v && v->is_bool() && v->as_bool();
     };
-    if (flag("fuse_unk") || flag("byte_fallback") || flag("ignore_merges"))
-      return make_error(Errc::Unsupported, "tokenizer: BPE fuse_unk/byte_fallback/ignore_merges not implemented");
     auto nonempty = [&](const char* key) {
       const j::Value* v = m->find(key);
       return v && v->is_string() && !v->as_string().empty();
     };
+    if (flag("ignore_merges"))
+      return make_error(Errc::Unsupported, "tokenizer: BPE ignore_merges not implemented");
     if (nonempty("continuing_subword_prefix") || nonempty("end_of_word_suffix"))
       return make_error(Errc::Unsupported, "tokenizer: BPE subword prefix/suffix not implemented");
+    const j::Value* drop = m->find("dropout");
+    if (drop && !drop->is_null())
+      return make_error(Errc::Unsupported, "tokenizer: BPE dropout not implemented");
+
+    BpeConfig cfg;
+    cfg.byte_fallback = flag("byte_fallback");
+    cfg.fuse_unk = flag("fuse_unk");
     const j::Value* unk = m->find("unk_token");
-    if (unk && !unk->is_null())
-      return make_error(Errc::Unsupported, "tokenizer: BPE unk_token not implemented");
+    if (unk && !unk->is_null()) {
+      if (!unk->is_string()) return make_error(Errc::Corrupt, "tokenizer: BPE unk_token not a string");
+      cfg.unk_token = unk->as_string();
+    }
 
     const j::Value* vocab = m->find("vocab");
     if (!vocab || !vocab->is_object()) return make_error(Errc::Corrupt, "tokenizer: BPE vocab missing");
@@ -205,18 +311,50 @@ Result<Tokenizer> Tokenizer::from_file(const std::filesystem::path& path) {
       key += b;
       mmap.emplace(std::move(key), rank++);
     }
-    impl.bpe = BpeModel(std::move(vmap), std::move(mmap));
+    impl.bpe = BpeModel(std::move(vmap), std::move(mmap), std::move(cfg));
   }
 
-  // post_processor: ByteLevel (adds nothing on encode) or absent.
+  // post_processor: ByteLevel (adds nothing on encode) or TemplateProcessing (Gemma BOS / UMT5 EOS).
   if (const j::Value* pp = root.find("post_processor"); pp && !pp->is_null()) {
     if (!pp->is_object()) return make_error(Errc::Corrupt, "tokenizer: post_processor not an object");
     const j::Value* ty = pp->find("type");
-    if (!ty || !ty->is_string() || ty->as_string() != "ByteLevel")
-      return make_error(Errc::Unsupported, "tokenizer: only ByteLevel post_processor implemented");
+    if (!ty || !ty->is_string()) return make_error(Errc::Corrupt, "tokenizer: post_processor missing type");
+    const std::string& pptype = ty->as_string();
+    if (pptype == "ByteLevel") {
+      // adds no special tokens on encode
+    } else if (pptype == "TemplateProcessing") {
+      const j::Value* special = pp->find("special_tokens");
+      const j::Value* single = pp->find("single");
+      if (!single || !single->is_array())
+        return make_error(Errc::Corrupt, "tokenizer: TemplateProcessing single missing");
+      for (const auto& part : single->as_array()) {
+        if (!part.is_object()) return make_error(Errc::Corrupt, "tokenizer: template part not an object");
+        if (const j::Value* sp = part.find("SpecialToken"); sp && sp->is_object()) {
+          const j::Value* name = sp->find("id");
+          if (!name || !name->is_string()) return make_error(Errc::Corrupt, "tokenizer: SpecialToken id missing");
+          const j::Value* entry = special && special->is_object() ? special->find(name->as_string()) : nullptr;
+          if (!entry || !entry->is_object())
+            return make_error(Errc::Corrupt, "tokenizer: special_tokens entry missing for " + name->as_string());
+          const j::Value* ids = entry->find("ids");
+          if (!ids || !ids->is_array() || ids->as_array().size() != 1 || !ids->as_array()[0].is_number())
+            return make_error(Errc::Unsupported, "tokenizer: special token must map to exactly one id");
+          impl.single.push_back({true, num_to_i64(ids->as_array()[0].as_number())});
+        } else if (const j::Value* sq = part.find("Sequence"); sq && sq->is_object()) {
+          const j::Value* seqid = sq->find("id");
+          if (!seqid || !seqid->is_string() || seqid->as_string() != "A")
+            return make_error(Errc::Unsupported, "tokenizer: only Sequence A in the single template");
+          impl.single.push_back({false, 0});
+        } else {
+          return make_error(Errc::Corrupt, "tokenizer: template part must be SpecialToken or Sequence");
+        }
+      }
+      impl.has_template = true;
+    } else {
+      return make_error(Errc::Unsupported, "tokenizer: post_processor '" + pptype + "' not implemented");
+    }
   }
 
-  // added_tokens (matched literally, longest first; Qwen's are all normalized=false).
+  // added_tokens (matched literally, longest first; Qwen's and Gemma's are all normalized=false).
   if (const j::Value* at = root.find("added_tokens"); at && !at->is_null()) {
     if (!at->is_array()) return make_error(Errc::Corrupt, "tokenizer: added_tokens not an array");
     for (const auto& el : at->as_array()) {
@@ -238,7 +376,6 @@ Result<Tokenizer> Tokenizer::from_file(const std::filesystem::path& path) {
 }
 
 Result<Encoding> Tokenizer::encode(std::string_view text, bool add_special_tokens) const {
-  (void)add_special_tokens;  // Qwen's ByteLevel post-processor adds no special tokens.
   const Impl& impl = *impl_;
   const std::u32string raw = unicode::decode_utf8(text);
   Encoding enc;
@@ -247,9 +384,16 @@ Result<Encoding> Tokenizer::encode(std::string_view text, bool add_special_token
   auto flush_run = [&]() {
     if (run.empty()) return;
     const std::u32string norm = impl.normalize(run);
-    for (const auto& piece : split_qwen(norm, impl.marks_in_word)) {
-      const auto ids = impl.bpe.encode_word(to_byte_level(piece));
-      enc.ids.insert(enc.ids.end(), ids.begin(), ids.end());
+    if (impl.pretok == Impl::PreTok::Qwen) {
+      for (const auto& piece : split_qwen(norm, impl.marks_in_word)) {
+        const auto ids = impl.bpe.encode_word(to_byte_level(piece));
+        enc.ids.insert(enc.ids.end(), ids.begin(), ids.end());
+      }
+    } else {
+      for (const auto& piece : split_merged_with_previous(norm, impl.split_pattern)) {
+        const auto ids = impl.bpe.encode_word(piece);
+        enc.ids.insert(enc.ids.end(), ids.begin(), ids.end());
+      }
     }
     run.clear();
   };
@@ -276,6 +420,20 @@ Result<Encoding> Tokenizer::encode(std::string_view text, bool add_special_token
     }
   }
   flush_run();
+
+  // TemplateProcessing wraps the whole encoded sequence (A) with special tokens when requested.
+  if (add_special_tokens && impl.has_template) {
+    std::vector<std::int64_t> out;
+    out.reserve(enc.ids.size() + impl.single.size());
+    for (const auto& part : impl.single) {
+      if (part.special) {
+        out.push_back(part.id);
+      } else {
+        out.insert(out.end(), enc.ids.begin(), enc.ids.end());
+      }
+    }
+    enc.ids = std::move(out);
+  }
   return enc;
 }
 

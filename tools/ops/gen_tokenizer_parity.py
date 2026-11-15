@@ -32,13 +32,16 @@ def ckpts_root() -> Path:
 
 
 # name -> tokenizer.json path relative to the checkpoint root. Step 1b.1 covers the Qwen families
-# (Qwen3-VL shares one tokenizer across 4B/8B/32B; Qwen3.5 uses the marks-in-word Split regex). Gemma3,
-# Gemma4 and UMT5 are added in later 1b sub-increments.
+# (Qwen3-VL shares one tokenizer across 4B/8B/32B; Qwen3.5 uses the marks-in-word Split regex). Step 1b.2
+# adds Gemma 3/4 SentencePiece BPE (Replace " "->U+2581, byte_fallback/fuse_unk, TemplateProcessing BOS).
+# UMT5 is added in a later 1b sub-increment.
 SPECS = [
     ("qwen3_vl_4b", "encoders/Qwen3-VL-4B-Instruct/tokenizer.json"),
     ("qwen3_vl_32b", "encoders/Qwen3-VL-32B-Instruct/tokenizer.json"),
     ("qwen3_5_9b", "encoders/Qwen3_5_9B_Abliterated/tokenizer.json"),
     ("qwen3_5_4b", "encoders/Qwen3_5_4B_Abliterated/tokenizer.json"),
+    ("gemma3_12b", "encoders/gemma-3-12b-it-qat-q4_0-unquantized/tokenizer.json"),
+    ("gemma4_12b", "encoders/gemma4-12b-ltx-v1/tokenizer.json"),
 ]
 
 # ASCII, Unicode (CJK/Cyrillic/Greek/Hangul/emoji/ligatures/fullwidth/combining marks), punctuation,
@@ -128,6 +131,25 @@ BATTERY = [
     "q\u0301r noncomposing acute",
     "a\u0327b noncomposing cedilla",
     "x\u0301\u0302y stacked marks",
+    # Gemma SentencePiece: chat/special tags (added tokens for Gemma 3, literal text elsewhere), the
+    # TemplateProcessing BOS, the U+2581 metaspace, and byte_fallback for characters absent from vocab.
+    "<bos>Hello<eos>",
+    "<start_of_turn>user\nHi<end_of_turn>",
+    "<start_of_turn>model\nSure<end_of_turn>",
+    "a<bos>b",
+    "<pad><unk><mask>",
+    "<start_of_image>image<end_of_image>",
+    "\u2581",
+    "hello\u2581world",
+    "\u2581leading metaspace",
+    "a\u00A0b",
+    "\u0000null\u0000",
+    "\u0080control",
+    "nbsp\u00A0tail",
+    "mix\u2581\u4e2d\u6587\u2581abc",
+    "<bos>",
+    "<eos>",
+    "text<end_of_turn>",
 ]
 
 

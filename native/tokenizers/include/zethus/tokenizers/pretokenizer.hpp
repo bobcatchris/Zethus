@@ -20,4 +20,10 @@ namespace zethus::tokenizers {
 
 std::vector<std::u32string> split_qwen(std::u32string_view text, bool marks_in_word = false);
 
+// The Gemma SentencePiece Split: Split(pattern=String(" "), behavior=MergedWithPrevious, invert=false).
+// Each occurrence of the literal pattern is attached to the end of the preceding piece. Gemma's Replace
+// normalizer turns every space into U+2581 first, so in practice this yields the whole string as one
+// piece; the literal split is implemented faithfully regardless. Pieces stay in raw unicode space.
+std::vector<std::u32string> split_merged_with_previous(std::u32string_view text, std::u32string_view pattern);
+
 }  // namespace zethus::tokenizers

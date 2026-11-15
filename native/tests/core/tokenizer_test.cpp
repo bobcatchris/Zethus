@@ -1,6 +1,8 @@
 // The native tokenizer (Z-839 Step 1b). Two layers:
 //   * pure-host unit cases that always run (the ByteLevel map, the Qwen Split scanner on both regex
-//     variants, the BPE merge loop on a tiny vocab, and the loader's refusals) — no checkpoint needed;
+//     variants, the Gemma literal Split, the BPE merge loop and byte_fallback/fuse_unk on tiny vocabs,
+//     a synthetic Gemma Replace/Split/TemplateProcessing pipeline, and the loader's refusals) — no
+//     checkpoint needed;
 //   * hf_parity, which reads the committed golden (native/tests/data/tokenizer_parity.json, written by
 //     tools/ops/gen_tokenizer_parity.py from HF tokenizers) and the real tokenizer.json files under
 //     ckpts/, encodes natively, and holds every token ID bit-for-bit. Skipped (exit 77) without the files.
@@ -112,6 +114,25 @@ ZT_TEST(tokenizer, split_qwen35) {
   ZT_CHECK_EQ(split_join(U"a\u0327b", true), u8(U"aÌ§b"));
 }
 
+ZT_TEST(tokenizer, split_gemma) {
+  // Gemma Split(String " ", MergedWithPrevious): each delimiter attaches to the preceding piece. After
+  // the Replace normalizer there are no spaces left, so the whole string is one piece.
+  auto join = [](std::u32string_view text, std::u32string_view pat) {
+    std::u32string out;
+    const auto pieces = tk::split_merged_with_previous(text, pat);
+    for (std::size_t i = 0; i < pieces.size(); ++i) {
+      if (i) out += U'|';
+      out += pieces[i];
+    }
+    return tk::unicode::encode_utf8(out);
+  };
+  ZT_CHECK_EQ(join(U"a b c", U" "), u8(U"a |b |c"));
+  ZT_CHECK_EQ(join(U"a  b", U" "), u8(U"a | |b"));
+  ZT_CHECK_EQ(join(U"hello\u2581world", U" "), u8(U"hello\u2581world"));
+  ZT_CHECK_EQ(join(U"abc", U" "), u8(U"abc"));
+  ZT_CHECK_EQ(join(U"", U" "), std::string(""));
+}
+
 ZT_TEST(tokenizer, bpe_merge) {
   std::unordered_map<std::string, std::int64_t> vocab = {
       {"a", 0}, {"b", 1}, {"c", 2}, {"ab", 3}, {"bc", 4}, {"abc", 5}, {"aa", 6}};
@@ -133,6 +154,74 @@ ZT_TEST(tokenizer, bpe_merge) {
   // Ties break leftmost: aaa -> aa + a, not a + aa.
   ZT_CHECK_EQ(bpe.encode_word(U"aaa"), (std::vector<std::int64_t>{6, 0}));
   ZT_CHECK_EQ(bpe.encode_word(U""), (std::vector<std::int64_t>{}));
+}
+
+ZT_TEST(tokenizer, bpe_byte_fallback) {
+  // SentencePiece byte_fallback: a character absent from the vocab becomes its UTF-8 bytes as <0xNN>
+  // tokens before merging (verified against HF: U+00E9 -> <0xC3><0xA9>). No merge rule touches them.
+  std::unordered_map<std::string, std::int64_t> vocab = {
+      {"a", 0}, {"b", 1}, {"ab", 2}, {"<0xC3>", 10}, {"<0xA9>", 11}, {"<0x00>", 12}, {"<unk>", 99}};
+  std::unordered_map<std::string, std::int64_t> merges;
+  std::string k = "a";
+  k.push_back('\0');
+  k += "b";
+  merges.emplace(std::move(k), 0);
+  tk::BpeConfig cfg;
+  cfg.byte_fallback = true;
+  cfg.fuse_unk = true;
+  cfg.unk_token = "<unk>";
+  tk::BpeModel bpe(std::move(vocab), std::move(merges), cfg);
+  ZT_CHECK_EQ(bpe.encode_word(U"ab"), (std::vector<std::int64_t>{2}));
+  ZT_CHECK_EQ(bpe.encode_word(U"é"), (std::vector<std::int64_t>{10, 11}));
+  ZT_CHECK_EQ(bpe.encode_word(U"aé"), (std::vector<std::int64_t>{0, 10, 11}));
+  // Explicit length: a u32string_view built from the U"\u0000" literal alone would truncate at the null.
+  ZT_CHECK_EQ(bpe.encode_word(std::u32string_view(U"\u0000", 1)), (std::vector<std::int64_t>{12}));
+
+  // fuse_unk collapses a run of symbols still absent after merging into one unk (verified against HF).
+  std::unordered_map<std::string, std::int64_t> v2 = {{"a", 0}, {"<unk>", 99}};
+  tk::BpeConfig cfg2;
+  cfg2.byte_fallback = false;
+  cfg2.fuse_unk = true;
+  cfg2.unk_token = "<unk>";
+  tk::BpeModel bpe2(std::move(v2), {}, cfg2);
+  ZT_CHECK_EQ(bpe2.encode_word(U"xyz"), (std::vector<std::int64_t>{99}));
+  ZT_CHECK_EQ(bpe2.encode_word(U"xya"), (std::vector<std::int64_t>{99, 0}));
+  ZT_CHECK_EQ(bpe2.encode_word(U"a"), (std::vector<std::int64_t>{0}));
+}
+
+ZT_TEST(tokenizer, gemma_pipeline) {
+  // A synthetic Gemma-shaped tokenizer.json exercises the whole SentencePiece path host-only: Replace
+  // " "->U+2581, Split MergedWithPrevious, BPE byte_fallback/fuse_unk, TemplateProcessing BOS. Expected
+  // IDs were confirmed against HF tokenizers loading this exact file.
+  const fs::path p = zt::scratch_dir() / "tiny_gemma.json";
+  write_text(p, R"JSON({
+    "normalizer": {"type":"Replace","pattern":{"String":" "},"content":"▁"},
+    "pre_tokenizer": {"type":"Split","pattern":{"String":" "},"behavior":"MergedWithPrevious","invert":false},
+    "model": {"type":"BPE","dropout":null,"unk_token":"<unk>","continuing_subword_prefix":null,
+      "end_of_word_suffix":null,"fuse_unk":true,"byte_fallback":true,"ignore_merges":false,
+      "vocab": {"<unk>":0,"<bos>":1,"▁":2,"h":3,"i":4,"▁i":5,"<0xC3>":6,"<0xA9>":7},
+      "merges": [["▁","i"]]},
+    "post_processor": {"type":"TemplateProcessing",
+      "single":[{"SpecialToken":{"id":"<bos>","type_id":0}},{"Sequence":{"id":"A","type_id":0}}],
+      "pair":[], "special_tokens":{"<bos>":{"id":"<bos>","ids":[1],"tokens":["<bos>"]}}},
+    "added_tokens": [
+      {"id":0,"content":"<unk>","normalized":false,"special":true,"single_word":false,"lstrip":false,"rstrip":false},
+      {"id":1,"content":"<bos>","normalized":false,"special":true,"single_word":false,"lstrip":false,"rstrip":false}]
+  })JSON");
+  auto loaded = tk::Tokenizer::from_file(p);
+  ZT_REQUIRE_OK(loaded);
+  auto ids = [&](const char* s, bool sp) {
+    auto e = loaded->encode(s, sp);
+    ZT_REQUIRE_OK(e);
+    return e->ids;
+  };
+  ZT_CHECK_EQ(ids("hi", true), (std::vector<std::int64_t>{1, 3, 4}));
+  ZT_CHECK_EQ(ids("hi", false), (std::vector<std::int64_t>{3, 4}));
+  ZT_CHECK_EQ(ids(" hi", true), (std::vector<std::int64_t>{1, 2, 3, 4}));
+  ZT_CHECK_EQ(ids("é", true), (std::vector<std::int64_t>{1, 6, 7}));
+  ZT_CHECK_EQ(ids("<bos>", true), (std::vector<std::int64_t>{1, 1}));
+  ZT_CHECK_EQ(ids("<bos>", false), (std::vector<std::int64_t>{1}));
+  ZT_CHECK_EQ(ids("i i", true), (std::vector<std::int64_t>{1, 4, 5}));
 }
 
 ZT_TEST(tokenizer, loader_refusals) {
@@ -165,6 +254,15 @@ ZT_TEST(tokenizer, loader_refusals) {
                         R"({"type":"Split","pattern":{"Regex":"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+"},"behavior":"Isolated","invert":false},)"
                         R"({"type":"ByteLevel","add_prefix_space":false,"use_regex":false}]},)"
                         R"("model":{"type":"Unigram","vocab":[]}})"),
+               Errc::Unsupported);
+  // A Replace normalizer with a Regex pattern is refused until a sub-increment implements it.
+  ZT_CHECK_ERR(load_str("replace_regex.json",
+                        R"({"normalizer":{"type":"Replace","pattern":{"Regex":" {2,}"},"content":" "},)"
+                        R"("pre_tokenizer":{"type":"Split","pattern":{"String":" "},"behavior":"MergedWithPrevious","invert":false}})"),
+               Errc::Unsupported);
+  // A single Split whose behavior is not MergedWithPrevious is refused, not approximated.
+  ZT_CHECK_ERR(load_str("split_isolated.json",
+                        R"({"pre_tokenizer":{"type":"Split","pattern":{"String":" "},"behavior":"Isolated","invert":false}})"),
                Errc::Unsupported);
 }
 
