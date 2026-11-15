@@ -116,6 +116,7 @@ def main() -> int:
 
         # ---- C. the load -------------------------------------------------------------------
         captured: dict = {}
+        loaded_calls: list = []
 
         class FakeOffload:
             def profile(self, pipe, **kwargs):
@@ -123,22 +124,34 @@ def main() -> int:
                 return type("O", (), {"release": lambda self: None,
                                       "unload_all": lambda self: None})()
 
+            def load_loras_into_model(self, model, lora_path, lora_multi=None, **kwargs):
+                loaded_calls.append({"model": model, "paths": list(lora_path),
+                                     "scales": list(lora_multi or []), **kwargs})
+                model._loras_errors = []
+                return list(lora_path)
+
         original_prepare = engine_bridge.prepare_environment
         original_torch = sys.modules.get("torch")
         sys.modules.setdefault("torch", type("T", (), {"bfloat16": "bf16"}))
         engine_bridge.prepare_environment = lambda: {"offload": FakeOffload()}
         try:
-            engine_bridge._profile_pipe({"transformer": object()}, good)
-            check("_profile_pipe hands the profile the adapter paths and scales",
-                  captured.get("loras") == [{"path": good[0]["path"], "scale": 0.8},
-                                            {"path": good[1]["path"], "scale": -0.5}],
-                  json.dumps(captured.get("loras"))[:140])
+            dummy_transformer = type("M", (), {})()
+            engine_bridge._profile_pipe({"transformer": dummy_transformer}, good)
+            check("_profile_pipe hooks the transformer module and loads adapter paths and scales",
+                  captured.get("loras") == ["transformer"]
+                  and len(loaded_calls) == 1
+                  and loaded_calls[0]["paths"] == [good[0]["path"], good[1]["path"]]
+                  and loaded_calls[0]["scales"] == [0.8, -0.5]
+                  and loaded_calls[0]["activate_all_loras"] is True,
+                  json.dumps({"loras_hook": captured.get("loras"), "loaded": loaded_calls}, default=str)[:180])
             check("the hardcoded loras=None is gone (no adapters still means None)",
                   captured.get("loras") is not None)
             captured.clear()
-            engine_bridge._profile_pipe({"transformer": object()}, [])
-            check("a job with no adapters still profiles with loras=None",
-                  captured.get("loras") is None, str(captured.get("loras")))
+            loaded_calls.clear()
+            engine_bridge._profile_pipe({"transformer": dummy_transformer}, [])
+            check("a job with no adapters still profiles with loras=None and skips load_loras_into_model",
+                  captured.get("loras") is None and not loaded_calls,
+                  str(captured.get("loras")))
         finally:
             engine_bridge.prepare_environment = original_prepare
             if original_torch is None:
@@ -313,24 +326,34 @@ def main() -> int:
                {"name": "style_a.safetensors", "strength": 0.8, "path": "x/style_a.safetensors"}]     # not in name order
         want = [{"name": "style_b.safetensors", "strength": 0.3}, {"name": "style_a.safetensors", "strength": 0.8}]
         seen_kwargs: dict = {}
+        seen_loads: list = []
 
         def plain_profile(pipe, **kwargs):              # the memory manager's call: it writes nothing on the object it returns
             seen_kwargs.update(kwargs)
             return _Profile()
 
+        def plain_load_loras(model, lora_path, lora_multi=None, **_kwargs):
+            seen_loads.append((list(lora_path), list(lora_multi or [])))
+            model._loras_errors = []
+            return list(lora_path)
+
         class _TorchWithDtype(_FakeTorchE):
             bfloat16 = "bf16"
 
-        engine_bridge.prepare_environment = lambda: {"offload": types.SimpleNamespace(profile=plain_profile)}
+        engine_bridge.prepare_environment = lambda: {
+            "offload": types.SimpleNamespace(profile=plain_profile, load_loras_into_model=plain_load_loras)
+        }
         sys.modules["torch"] = _TorchWithDtype
         try:
-            site = engine_bridge._profile_pipe({"transformer": object()}, loras=two)
+            site = engine_bridge._profile_pipe({"transformer": type("M", (), {})()}, loras=two)
         finally:
             engine_bridge.prepare_environment = lambda: {"offload": types.SimpleNamespace()}
             sys.modules["torch"] = _FakeTorchE
         check("_profile_pipe leaves the attach-site record on the profile it returns: the set it handed over, in order, name and strength",
-              getattr(site, "_loras_applied", None) == want and [a["scale"] for a in (seen_kwargs.get("loras") or [])] == [0.3, 0.8],
-              json.dumps(getattr(site, "_loras_applied", None)))
+              getattr(site, "_loras_applied", None) == want
+              and seen_kwargs.get("loras") == ["transformer"]
+              and seen_loads == [(["x/style_b.safetensors", "x/style_a.safetensors"], [0.3, 0.8])],
+              json.dumps({"applied": getattr(site, "_loras_applied", None), "loads": seen_loads}))
 
         def stamped_result(handle, request_loras, family_result=None):
             """What the real generate() returns for `handle`, the family body stubbed to return `family_result`."""

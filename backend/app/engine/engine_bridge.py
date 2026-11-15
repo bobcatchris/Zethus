@@ -1059,7 +1059,7 @@ def _lora_signature() -> str:
     return ",".join(f"{entry['name']}:{entry['strength']:g}" for entry in _pending_loras)
 
 
-def _profile_pipe(pipe: dict, loras=None):
+def _profile_pipe(pipe: dict, loras=None, model_type: str | None = None):
     """The engine's one memory profile: Profile 4 (LowRAM_LowVRAM), exactly as the memory manager ships it.
 
     Owner rule (MAILBOX msg-004): every family, generation and test runs on Profile 4. Its offload
@@ -1075,17 +1075,46 @@ def _profile_pipe(pipe: dict, loras=None):
 
     The remaining arguments are plumbing, not profile choices: the checkpoints arrive quantized,
     nothing is compiled and compute runs in bf16. ``loras`` is the job's validated adapter set
-    (Z-114): the profile attaches them at load time, which is why a LoRA change reloads."""
+    (Z-114): the profile hooks the transformer module(s) and loads the adapters at load time,
+    which is why a LoRA change reloads."""
     import torch
     offload = prepare_environment()["offload"]
-    adapters = [{"path": entry["path"], "scale": entry["strength"]} for entry in (loras or [])]
+    lora_entries = list(loras or [])
+    lora_targets = [name for name in ("transformer", "transformer2") if name in pipe]
+    hook_targets = lora_targets if (lora_entries and lora_targets) else None
     profile = offload.profile(pipe, profile_no=config.MEMORY_PROFILE, pinnedMemory=False,
-                              quantizeTransformer=False, compile=False, loras=(adapters or None),
+                              quantizeTransformer=False, compile=False, loras=hook_targets,
                               convertWeightsFloatTo=torch.bfloat16)
+    if hook_targets:
+        lora_paths = [entry["path"] for entry in lora_entries]
+        lora_multi = [float(entry["strength"]) for entry in lora_entries]
+        resolved_model_type = model_type or ""
+        for target in hook_targets:
+            model = pipe[target]
+            split_map = getattr(model, "split_linear_modules_map", None)
+            preprocess_fn = (
+                (lambda sd, m=model, mt=resolved_model_type: m.preprocess_loras(mt, sd))
+                if hasattr(model, "preprocess_loras")
+                else None
+            )
+            loaded = offload.load_loras_into_model(
+                model,
+                lora_paths,
+                lora_multi=lora_multi,
+                activate_all_loras=True,
+                split_linear_modules_map=split_map,
+                preprocess_sd=preprocess_fn,
+            )
+            errors = getattr(model, "_loras_errors", None) or []
+            if errors:
+                detail = "; ".join(f"{Path(p).name}: {msg}" for p, msg in errors)
+                raise RuntimeError(f"Failed to load LoRA into {target}: {detail}")
+            if len(loaded) != len(lora_paths):
+                raise RuntimeError(f"Loaded {len(loaded)} of {len(lora_paths)} LoRA(s) into {target}")
     # Z-215: the set the profile was actually given rides on the object it returns, so
     # "were the adapters attached" is answered from the attach site, not reconstructed.
     profile._loras_applied = [{"name": entry["name"], "strength": entry["strength"]}
-                              for entry in (loras or [])]
+                              for entry in lora_entries]
     return profile
 
 
@@ -1123,7 +1152,7 @@ def _load_wan22(load_note, loras=None) -> dict:
     load_note("wan22: high + low 14B transformers")
     pipe = {"transformer": pipeline.model, "transformer2": pipeline.model2,
             "text_encoder": pipeline.text_encoder.model, "vae": pipeline.vae.model}
-    offloadobj = _profile_pipe(pipe, loras)
+    offloadobj = _profile_pipe(pipe, loras, model_type="i2v_2_2")
     return {"family": "wan22", "pipeline": pipeline, "pipe": pipe, "offloadobj": offloadobj,
             "interrupt": lambda: setattr(pipeline, "_interrupt", True)}
 
@@ -1186,7 +1215,7 @@ def _load_h3(family: str, load_note, loras=None) -> dict:
             "text_encoder": pipeline.text_encoder.language_model,
             "vision_encoder": pipeline.text_encoder.visual,
             "latent_upscaler": pipeline.latent_upscaler}
-    offloadobj = _profile_pipe(pipe, loras)
+    offloadobj = _profile_pipe(pipe, loras, model_type=model_type)
     return {"family": family, "pipeline": pipeline, "pipe": pipe, "offloadobj": offloadobj,
             "interrupt": lambda: setattr(pipeline, "_interrupt", True)}
 
@@ -1334,7 +1363,7 @@ def _load_ltx(family: str, load_note, loras=None) -> dict:
         pipe["audio_embeddings_connector"] = pipeline.text_embeddings_connector.audio_embeddings_connector
     elif getattr(pipeline, "text_embeddings_connector", None) is not None:
         pipe["text_embeddings_connector"] = pipeline.text_embeddings_connector
-    offloadobj = _profile_pipe(pipe, loras)
+    offloadobj = _profile_pipe(pipe, loras, model_type=variant["model_type"])
     # The guarded modules come from the `pipe` dict, which already holds the right objects for both
     # layouts (2.5: separate video/audio connectors, 2.3 and Sulphur: one text connector); the compute
     # dtype is the one the pipeline was built with (bf16).
@@ -1372,7 +1401,7 @@ def _load_krea(family: str, load_note, loras=None) -> dict:
             "vae": pipeline.vae}
     if getattr(pipeline.text_encoder, "visual", None) is not None:
         pipe["vision_encoder"] = pipeline.text_encoder.visual
-    offloadobj = _profile_pipe(pipe, loras)
+    offloadobj = _profile_pipe(pipe, loras, model_type=spec["model_type"])
     return {"family": family, "pipeline": pipeline, "pipe": pipe, "offloadobj": offloadobj,
             "interrupt": lambda: setattr(pipeline.pipeline, "_interrupt", True)}
 
@@ -1391,7 +1420,7 @@ def _load_qwen21(family: str, load_note, loras=None) -> dict:
         text_encoder_filename=_ck(spec["files"]["text_encoder"]),
         quantizeTransformer=False, VAE_dtype=torch.bfloat16)
     pipe = {name: part for name, part in components.items() if isinstance(part, torch.nn.Module)}
-    offloadobj = _profile_pipe(pipe, loras)
+    offloadobj = _profile_pipe(pipe, loras, model_type="qwen_image_21_7B")
     return {"family": family, "pipeline": pipeline, "pipe": pipe, "offloadobj": offloadobj,
             "interrupt": lambda: setattr(pipeline, "_interrupt", True)}
 
