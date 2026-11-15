@@ -9,7 +9,7 @@ P4: manifest kit_for knows all 6 dit2d families.
 P5: native manifests exist for all 6 families under native/manifests/.
 P6: qualification records exist for all 6 families under native/qualification/.
 P7: native_routes.json carries routes for all 6 families on windows+gfx1100 at build_verified
-    (Dit2dPipeline::run is a no-op stub, so e2e_verified there would route traffic into it).
+    (Dit2dPipeline::run refuses with Errc::Unsupported, so e2e_verified there would route traffic into a stub).
 P8: probe_manifest_agreement passes cleanly across all families.
 
 Run:
@@ -138,15 +138,15 @@ def p7_native_routes() -> tuple[bool, str]:
         for fam in DIT2D_FAMILIES:
             if fam not in found:
                 return False, f"missing route for {fam}"
-        # Truth pass 2026-11-14: Dit2dPipeline::run is still a no-op stub (it executes no model and
-        # writes no image, and reports a fixed 2 GB peak), so e2e_verified on a dit2d route would
-        # route real traffic into the stub. The honest state is build_verified.
+        # Truth pass 2026-11-14 (Z-839 Step 1a): Dit2dPipeline::run executes no model and writes no
+        # image; it returns Errc::Unsupported rather than fabricating an outcome, so e2e_verified on a
+        # dit2d route would route real traffic into a stub. The honest state is build_verified.
         for fam in DIT2D_FAMILIES:
             state = found[fam].get("qualification")
             if state != "build_verified":
                 return False, (
                     f"{fam} route qualification is {state}, not the honest build_verified "
-                    "(Dit2dPipeline::run is a no-op stub: no model, no image, fixed 2 GB peak)"
+                    "(Dit2dPipeline::run refuses: no model, no image, Errc::Unsupported)"
                 )
     except Exception as e:
         return False, f"native_routes.json invalid: {e}"

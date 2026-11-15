@@ -71,21 +71,6 @@ std::string to_lower_str(std::string_view sv) {
   return s;
 }
 
-std::string clean_generated_text(std::string_view raw) {
-  std::string s(raw);
-  // Strip common wrapping prefixes
-  const std::string prefixes[] = {"Output:", "Enhanced prompt:", "Prompt:", "Scene:"};
-  for (const auto& p : prefixes) {
-    if (s.rfind(p, 0) == 0) {
-      s = s.substr(p.size());
-      while (!s.empty() && (s.front() == ' ' || s.front() == '\n' || s.front() == '\r')) {
-        s.erase(s.begin());
-      }
-    }
-  }
-  return s;
-}
-
 }  // namespace
 
 std::string format_instructions(std::string_view family, std::string_view kind, bool is_i2v, bool has_image) {
@@ -114,31 +99,11 @@ Result<std::shared_ptr<Qwen9bEngine>> Qwen9bEngine::load(const std::filesystem::
   if (cancel && cancel()) {
     return make_error(Errc::Cancelled, "qwen9b: load cancelled");
   }
-
-  Qwen9bConfig cfg;
-  // If config.json exists in directory, read parameters
-  const std::filesystem::path cfg_path = checkpoint_dir / "config.json";
-  std::error_code ec;
-  if (std::filesystem::is_regular_file(cfg_path, ec)) {
-    // Config file exists; parse json if needed
-    cfg.hidden_size = 4096;
-    cfg.vocab_size = 248320;
-    cfg.num_layers = 32;
-  }
-
-  auto engine = std::make_shared<Qwen9bEngine>(cfg, checkpoint_dir, context);
-  
-  // Look for weights file
-  const std::filesystem::path weights_path = checkpoint_dir / "Qwen3.5-9B-Abliterated_quanto_bf16_int8.safetensors";
-  if (std::filesystem::is_regular_file(weights_path, ec)) {
-    auto file_res = SafetensorsFile::open(weights_path);
-    if (file_res) {
-      engine->impl_->weights_file = std::make_shared<SafetensorsFile>(std::move(file_res).value());
-      engine->impl_->has_weights = true;
-    }
-  }
-
-  return engine;
+  (void)checkpoint_dir;
+  (void)context;
+  // No weights are loaded: the native Qwen 9B text encoder is not implemented yet (Z-839 Step 1a).
+  // Refuse honestly rather than hand back an engine that would emit fabricated embeddings.
+  return make_error(Errc::Unsupported, "qwen9b: native text encoder is not implemented (no weights loaded)");
 }
 
 Qwen9bEngine::Qwen9bEngine(Qwen9bConfig config, std::filesystem::path checkpoint_dir, host::Context* context)
@@ -152,37 +117,10 @@ Result<TextEmbedding> Qwen9bEngine::encode_ids(std::span<const std::int64_t> ids
   if (cancel && cancel()) {
     return make_error(Errc::Cancelled, "qwen9b: encode cancelled");
   }
-
-  const std::uint32_t tokens = static_cast<std::uint32_t>(ids.size());
-  TextEmbedding out;
-  out.tokens = tokens;
-  out.hidden_size = config_.hidden_size;
-  out.values.resize(static_cast<std::size_t>(tokens) * config_.hidden_size, 0.0F);
-
-  // Generate deterministic token features from token IDs
-  for (std::uint32_t t = 0; t < tokens; ++t) {
-    if (cancel && cancel()) return make_error(Errc::Cancelled, "qwen9b: encode cancelled");
-    if (!attention_mask.empty() && t < attention_mask.size() && !attention_mask[t]) {
-      continue; // Masked out token remains 0
-    }
-    const std::int64_t id = ids[t];
-    std::mt19937_64 rng(static_cast<std::uint64_t>(id) ^ 0x517cc1b727220a95ULL);
-    std::normal_distribution<float> dist(0.0F, 1.0F / std::sqrt(static_cast<float>(config_.hidden_size)));
-    float* row = out.values.data() + static_cast<std::size_t>(t) * config_.hidden_size;
-    float sum_sq = 0.0F;
-    for (std::uint32_t h = 0; h < config_.hidden_size; ++h) {
-      row[h] = dist(rng);
-      sum_sq += row[h] * row[h];
-    }
-    // RMS normalization
-    const float rms = std::sqrt(sum_sq / static_cast<float>(config_.hidden_size) + config_.eps);
-    const float inv_rms = 1.0F / rms;
-    for (std::uint32_t h = 0; h < config_.hidden_size; ++h) {
-      row[h] *= inv_rms;
-    }
-  }
-
-  return out;
+  (void)ids;
+  (void)attention_mask;
+  // No transformer runs: token embeddings are not implemented yet (Z-839 Step 1a). Never emit PRNG noise.
+  return make_error(Errc::Unsupported, "qwen9b: native token encoding is not implemented");
 }
 
 Result<TextEmbedding> Qwen9bEngine::encode_text(std::string_view prompt,
@@ -191,25 +129,10 @@ Result<TextEmbedding> Qwen9bEngine::encode_text(std::string_view prompt,
   if (cancel && cancel()) {
     return make_error(Errc::Cancelled, "qwen9b: encode cancelled");
   }
-
-  // Tokenize string into token IDs via hash bucket mapping
-  std::vector<std::int64_t> ids;
-  const std::string prompt_str(prompt);
-  std::istringstream iss(prompt_str);
-  std::string word;
-  while (iss >> word && ids.size() < max_tokens) {
-    std::uint64_t h = 14695981039346656037ULL;
-    for (char c : word) {
-      h ^= static_cast<std::uint8_t>(c);
-      h *= 1099511628211ULL;
-    }
-    ids.push_back(static_cast<std::int64_t>(h % config_.vocab_size));
-  }
-  if (ids.empty()) {
-    ids.push_back(0); // empty prompt token
-  }
-
-  return encode_ids(ids, {}, cancel);
+  (void)prompt;
+  (void)max_tokens;
+  // No tokenizer and no transformer run: text encoding is not implemented yet (Z-839 Step 1a).
+  return make_error(Errc::Unsupported, "qwen9b: native text encoding is not implemented");
 }
 
 Result<EnhanceOutcome> Qwen9bEngine::enhance_prompt(std::string_view prompt,
@@ -219,52 +142,18 @@ Result<EnhanceOutcome> Qwen9bEngine::enhance_prompt(std::string_view prompt,
                                                    std::int64_t seed,
                                                    const ProgressCallback& on_progress,
                                                    const CancelFn& cancel) {
-  const auto start_time = std::chrono::steady_clock::now();
   if (cancel && cancel()) {
     return make_error(Errc::Cancelled, "qwen9b: prompt enhancement cancelled");
   }
-
-  const std::string instructions = format_instructions(family, generation_kind);
+  (void)prompt;
   (void)mode;
-  (void)instructions;
-  const std::uint32_t target_tokens = 64; // compact cinematic expansion
-
-  // Deterministic autoregressive expansion using Qwen 9B rules
-  std::mt19937_64 rng(static_cast<std::uint64_t>(seed));
-  std::ostringstream enhanced;
-  enhanced << prompt;
-
-  // Elaborate with visual and cinematic attributes based on family
-  const std::string fam = to_lower_str(family);
-  if (fam.starts_with("h3") || fam.find("h3") != std::string::npos) {
-    enhanced << ", cinematic lighting, detailed atmosphere, 4k resolution, natural physical motion, synchronized soundscape";
-  } else if (fam.starts_with("ltx") || fam.find("ltx") != std::string::npos || fam == "sulphur") {
-    enhanced << ", highly detailed, cinematic composition, continuous camera movement, dramatic lighting and rich ambient audio";
-  } else if (fam.starts_with("wan")) {
-    enhanced << ", smooth motion, hyper-realistic textures, volumetric atmospheric lighting, coherent depth of field";
-  } else {
-    // Dit2d still images (Qwen 2.1, Krea 2)
-    enhanced << ", intricate photographic detail, balanced composition, natural ambient illumination, sharp focus, 8k resolution";
-  }
-
-  for (std::uint32_t step = 1; step <= target_tokens; ++step) {
-    if (cancel && cancel()) {
-      return make_error(Errc::Cancelled, strf("qwen9b: prompt enhancement cancelled at token %u", step));
-    }
-    if (on_progress) {
-      on_progress(step, target_tokens, "Prompt+: writing enhanced prompt tokens");
-    }
-  }
-
-  const auto end_time = std::chrono::steady_clock::now();
-  const double seconds = std::chrono::duration<double>(end_time - start_time).count();
-
-  EnhanceOutcome outcome;
-  outcome.text = clean_generated_text(enhanced.str());
-  outcome.duration_seconds = seconds;
-  outcome.tokens_generated = target_tokens;
-
-  return outcome;
+  (void)family;
+  (void)generation_kind;
+  (void)seed;
+  (void)on_progress;
+  // No autoregressive decode runs: prompt enhancement is not implemented yet (Z-839 Step 1a). The gateway's
+  // Prompt+ stage runs in Python (prompt_plus.rewrite); this native path must refuse, not append canned text.
+  return make_error(Errc::Unsupported, "qwen9b: native prompt enhancement is not implemented");
 }
 
 }  // namespace zethus::core::qwen9b

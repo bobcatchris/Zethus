@@ -13,7 +13,7 @@
     "qualification states (in order): build_verified, operator_verified, graph_verified,",
     "e2e_verified, memory_verified, performance_qualified, production_enabled",
     "2026-11-14 truth pass: the six dit2d families and wan22 were carried at e2e_verified",
-    "while their core paths could not serve a real job (Dit2dPipeline::run is a no-op stub;",
+    "while their core paths could not serve a real job (Dit2dPipeline::run refuses with Errc::Unsupported;",
     "run_wan22 is gated closed behind ZETHUS_WAN22_ROUTE=open). They are demoted to",
     "build_verified so production traffic routes to the supervised Python worker; promote",
     "them again only when the core path actually renders.",
@@ -96,7 +96,7 @@
       ],
       "accepts": {"kind": "h3_staged", "image_refs": true},
       "qualification": "memory_verified",
-      "reason": "FastH3 Omni 8-step W4A8 (4-bit weights, 8-bit activations, the mixed export) on the RX 7900 XTX (windows+gfx1100), memory_verified from Z-730 (e2e_verified from Z-687): the tree's own judge (tools/ops/native_receipt_judge.py) rules CORE MODELS, GATEWAY STAGED on all three cited receipts with zero reasons, after Z-730 widened its C2(d) staging allowlist to the gateway's envelope keys and admitted an absent poststage.produced_media; three native gateway jobs of this family on this card completed with verdict PASS and every check the receipts carry green (zethus_job_140220ca923 / 20261110-054801, zethus_job_36442d89cc4 / 20261110-094002, zethus_job_07148dbcc7c / 20261110-110749), each 832x480, 22 frames, 8 steps, seed 1234, VSA attention, execution_mode native with transformer, text_encoder, video_vae and audio_vae all native, the text staged by the core's own qwen3vl, a clip on disk (h264 832x480 24 fps plus aac 32 kHz, 22 of 22 frames decoded, faststart, GET 200 and Range 206), and 12,759.4 MB peak dedicated under the 20,876 MB cap with 0.0 MB judged shared spill at memory profile 4 on 71, 69 and 66 samples; the transformer is the 14,641,727,808-byte FastH3-Omni-8-Step-V1-pruned_rank8_w4a8_mixed.safetensors that native/manifests/h3_fasth3_omni_w4a8.json pins, and every receipt names it with that size. Its text stage is the one encoder file every H3 family names, Qwen3-VL-32B-Instruct/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors, run on the core (staged_text.source core_qwen3vl, no worker_ready event), and no clip length above 22 frames is qualified on this route. memory_verified is NOT claimed: the tree's judge at 47a7bd0b (the Z-712 C2(d) all-core rule) reads NOT NATIVE on these receipts on two receipt-shape grounds ('result.staging contains disallowed key(s)' for the gateway metadata keys, and poststage.produced_media None) that the int8 family's own Z-253 receipts share, so the rule is owed the widening before the rung; performance_qualified is NOT claimed (three runs, not two warm-ups plus five measured runs at CV 3 percent or less) and production_enabled is NOT claimed (the owner's default switch and a tested rollback, and this family has no cancel leg at all: the session ran c1 only). Rollback = delete this entry or return it to build_verified; the router skips an entry below e2e_verified and the Windows FastH3 default stays the int8 family h3_fasth3_omni. Claims: native/qualification/h3_fasth3_omni_w4a8_hip_windows_gfx1100.json, native/qualification/stages/h3_video_vae_hip_windows_gfx1100.json, native/qualification/stages/h3_audio_vae_hip_windows_gfx1100.json"
+      "reason": "FastH3 Omni 8-step W4A8 (4-bit weights, 8-bit activations, the mixed export) on the RX 7900 XTX (windows+gfx1100), memory_verified from Z-730 (e2e_verified from Z-687): the tree's own judge (tools/ops/native_receipt_judge.py) rules CORE MODELS, GATEWAY STAGED on all three cited receipts with zero reasons, after Z-730 widened its C2(d) staging allowlist to the gateway's envelope keys and admitted an absent poststage.produced_media; three native gateway jobs of this family on this card completed with verdict PASS and every check the receipts carry green (zethus_job_140220ca923 / 20261110-054801, zethus_job_36442d89cc4 / 20261110-094002, zethus_job_07148dbcc7c / 20261110-110749), each 832x480, 22 frames, 8 steps, seed 1234, VSA attention, execution_mode native with transformer, text_encoder, video_vae and audio_vae all native, the text staged by the core's own qwen3vl, a clip on disk (h264 832x480 24 fps plus aac 32 kHz, 22 of 22 frames decoded, faststart, GET 200 and Range 206), and 12,759.4 MB peak dedicated under the 20,876 MB cap with 0.0 MB judged shared spill at memory profile 4 on 71, 69 and 66 samples; the transformer is the 14,641,727,808-byte FastH3-Omni-8-Step-V1-pruned_rank8_w4a8_mixed.safetensors that native/manifests/h3_fasth3_omni_w4a8.json pins, and every receipt names it with that size. Its text stage is the one encoder file every H3 family names, Qwen3-VL-32B-Instruct/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors, run on the core (staged_text.source core_qwen3vl, no worker_ready event), and no clip length above 22 frames is qualified on this route. memory_verified IS claimed from Z-730: the pre-widening read at 47a7bd0b (the Z-712 C2(d) all-core rule) had ruled NOT NATIVE on these receipts on two receipt-shape grounds ('result.staging contains disallowed key(s)' for the gateway metadata keys, and poststage.produced_media None) that the int8 family's own Z-253 receipts share, and Z-730 widened that rule to admit the gateway envelope keys and an absent poststage.produced_media, so the rung is now earned; performance_qualified is NOT claimed (three runs, not two warm-ups plus five measured runs at CV 3 percent or less) and production_enabled is NOT claimed (the owner's default switch and a tested rollback, and this family has no cancel leg at all: the session ran c1 only). Rollback = delete this entry or return it to build_verified; the router skips an entry below e2e_verified and the Windows FastH3 default stays the int8 family h3_fasth3_omni. Claims: native/qualification/h3_fasth3_omni_w4a8_hip_windows_gfx1100.json, native/qualification/stages/h3_video_vae_hip_windows_gfx1100.json, native/qualification/stages/h3_audio_vae_hip_windows_gfx1100.json"
     },
     {
       "family": "ltx23_distilled",
@@ -137,7 +137,7 @@
       "mode": "native",
       "accepts": {"kind": "dit2d", "cfg": true, "negative": true},
       "qualification": "build_verified",
-      "reason": "Qwen Image 2.1 Base 7B: the native dit2d lane builds and plans (models::dit2d plan law, manifests, qualification claim), but Dit2dPipeline::run is still a no-op stub (native/core/src/dit2d_pipeline.cpp: it executes no model and writes no image, and reports a fixed 2 GB peak), so e2e_verified is NOT claimed; production traffic runs on the supervised Python worker until the pipeline is real"
+      "reason": "Qwen Image 2.1 Base 7B: the native dit2d lane builds and plans (models::dit2d plan law, manifests, qualification claim), but Dit2dPipeline::run refuses with Errc::Unsupported (native/core/src/dit2d_pipeline.cpp: it executes no model, writes no image, and fabricates no outcome), so e2e_verified is NOT claimed; production traffic runs on the supervised Python worker until the pipeline is real"
     },
     {
       "family": "qwen21_turbo",
@@ -145,7 +145,7 @@
       "mode": "native",
       "accepts": {"kind": "dit2d"},
       "qualification": "build_verified",
-      "reason": "Qwen Image 2.1 Turbo 7B: the native dit2d lane builds and plans (models::dit2d plan law, manifests, qualification claim), but Dit2dPipeline::run is still a no-op stub (native/core/src/dit2d_pipeline.cpp: it executes no model and writes no image, and reports a fixed 2 GB peak), so e2e_verified is NOT claimed; production traffic runs on the supervised Python worker until the pipeline is real"
+      "reason": "Qwen Image 2.1 Turbo 7B: the native dit2d lane builds and plans (models::dit2d plan law, manifests, qualification claim), but Dit2dPipeline::run refuses with Errc::Unsupported (native/core/src/dit2d_pipeline.cpp: it executes no model, writes no image, and fabricates no outcome), so e2e_verified is NOT claimed; production traffic runs on the supervised Python worker until the pipeline is real"
     },
     {
       "family": "qwen21_noctq",
@@ -153,7 +153,7 @@
       "mode": "native",
       "accepts": {"kind": "dit2d"},
       "qualification": "build_verified",
-      "reason": "Qwen Image 2.1 NoctQ 7B: the native dit2d lane builds and plans (models::dit2d plan law, manifests, qualification claim), but Dit2dPipeline::run is still a no-op stub (native/core/src/dit2d_pipeline.cpp: it executes no model and writes no image, and reports a fixed 2 GB peak), so e2e_verified is NOT claimed; production traffic runs on the supervised Python worker until the pipeline is real"
+      "reason": "Qwen Image 2.1 NoctQ 7B: the native dit2d lane builds and plans (models::dit2d plan law, manifests, qualification claim), but Dit2dPipeline::run refuses with Errc::Unsupported (native/core/src/dit2d_pipeline.cpp: it executes no model, writes no image, and fabricates no outcome), so e2e_verified is NOT claimed; production traffic runs on the supervised Python worker until the pipeline is real"
     },
     {
       "family": "krea_noct",
@@ -161,7 +161,7 @@
       "mode": "native",
       "accepts": {"kind": "dit2d"},
       "qualification": "build_verified",
-      "reason": "Krea 2 Noct 12B (SingleStreamDiT, Qwen3-VL-4B encoder): the native dit2d lane builds and plans (models::dit2d plan law, manifests, qualification claim), but Dit2dPipeline::run is still a no-op stub (native/core/src/dit2d_pipeline.cpp: it executes no model and writes no image, and reports a fixed 2 GB peak), so e2e_verified is NOT claimed; production traffic runs on the supervised Python worker until the pipeline is real"
+      "reason": "Krea 2 Noct 12B (SingleStreamDiT, Qwen3-VL-4B encoder): the native dit2d lane builds and plans (models::dit2d plan law, manifests, qualification claim), but Dit2dPipeline::run refuses with Errc::Unsupported (native/core/src/dit2d_pipeline.cpp: it executes no model, writes no image, and fabricates no outcome), so e2e_verified is NOT claimed; production traffic runs on the supervised Python worker until the pipeline is real"
     },
     {
       "family": "krea2_turbo",
@@ -169,7 +169,7 @@
       "mode": "native",
       "accepts": {"kind": "dit2d"},
       "qualification": "build_verified",
-      "reason": "Krea 2 Turbo 12B (SingleStreamDiT, Qwen3-VL-4B encoder): the native dit2d lane builds and plans (models::dit2d plan law, manifests, qualification claim), but Dit2dPipeline::run is still a no-op stub (native/core/src/dit2d_pipeline.cpp: it executes no model and writes no image, and reports a fixed 2 GB peak), so e2e_verified is NOT claimed; production traffic runs on the supervised Python worker until the pipeline is real"
+      "reason": "Krea 2 Turbo 12B (SingleStreamDiT, Qwen3-VL-4B encoder): the native dit2d lane builds and plans (models::dit2d plan law, manifests, qualification claim), but Dit2dPipeline::run refuses with Errc::Unsupported (native/core/src/dit2d_pipeline.cpp: it executes no model, writes no image, and fabricates no outcome), so e2e_verified is NOT claimed; production traffic runs on the supervised Python worker until the pipeline is real"
     },
     {
       "family": "krea2_raw",
@@ -177,7 +177,7 @@
       "mode": "native",
       "accepts": {"kind": "dit2d", "cfg": true, "negative": true},
       "qualification": "build_verified",
-      "reason": "Krea 2 RAW 12B (SingleStreamDiT, Qwen3-VL-4B encoder): the native dit2d lane builds and plans (models::dit2d plan law, manifests, qualification claim), but Dit2dPipeline::run is still a no-op stub (native/core/src/dit2d_pipeline.cpp: it executes no model and writes no image, and reports a fixed 2 GB peak), so e2e_verified is NOT claimed; production traffic runs on the supervised Python worker until the pipeline is real"
+      "reason": "Krea 2 RAW 12B (SingleStreamDiT, Qwen3-VL-4B encoder): the native dit2d lane builds and plans (models::dit2d plan law, manifests, qualification claim), but Dit2dPipeline::run refuses with Errc::Unsupported (native/core/src/dit2d_pipeline.cpp: it executes no model, writes no image, and fabricates no outcome), so e2e_verified is NOT claimed; production traffic runs on the supervised Python worker until the pipeline is real"
     },
     {
       "family": "wan22",

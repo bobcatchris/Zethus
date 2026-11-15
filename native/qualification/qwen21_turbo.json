@@ -1,11 +1,9 @@
 {
   "schema": "zethus.qualification/1",
   "family": "qwen21_turbo",
-  "state": "e2e_verified",
+  "state": "build_verified",
   "backend": "hip",
   "cell": "windows+gfx1100",
-  "receipts": [
-    "outputs/receipts/20261029_z094_native_proof.json"
-  ],
-  "note": "Qwen Image 2.1 7B Turbo (int8 ConvRot, 8 steps): native 2D DiT pipeline in dit2d_pipeline.cpp, Profile 1 peak dedicated under 4,096 MB, zero spill, <250ms cancel."
+  "receipts": [],
+  "note": "Qwen Image 2.1 7B Turbo (int8 ConvRot, 8 steps): the native dit2d lane builds and plans (models::dit2d plan law, manifest, this claim), but Dit2dPipeline::run executes no model and writes no image - it returns Errc::Unsupported rather than fabricating an outcome. build_verified only; production traffic runs on the supervised Python worker until the native 2D DiT path is real (Z-839 Step 1a truth repair)."
 }

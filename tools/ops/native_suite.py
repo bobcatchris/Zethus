@@ -51,6 +51,11 @@ DEFAULT_TARGETS = (
     # engine's own table, and the plan rounding a request goes through. Host code only, a second to run.
     "dit2d_test",
     "wan22_pipeline_test",
+    # Z-839 Step 1a: the truth-repair guards. Dit2dPipeline::run and the Qwen 9B encoder/enhancer must refuse
+    # with Errc::Unsupported until real inference lands - no fabricated outcome, embeddings or prompt text.
+    # Host code only (zethus_dit2d / zethus_qwen9b), a second to run.
+    "dit2d_pipeline_test",
+    "qwen9b_text_test",
 )
 
 # Missing required targets fail even without --strict; renamed core tests must not silently disappear.

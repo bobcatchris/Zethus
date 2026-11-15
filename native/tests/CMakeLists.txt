@@ -272,6 +272,12 @@ zethus_add_test(ipc_pipe_test
     DEPENDS zethus_backend_mock
     TIMEOUT 120)
 
+# Z-839 Step 1a: the native Qwen 9B text encoder / prompt enhancer refuses with Errc::Unsupported until real
+# inference lands (no PRNG embeddings, no hash tokens, no canned prompt text). Host code only.
+zethus_add_test(qwen9b_text_test
+    SOURCES core/qwen9b_text_test.cpp
+    LIBS zethus_qwen9b)
+
 # ---- backend plugins ----------------------------------------------------------------------------
 # The plugin-side kit on its own: status mapping, bounded error records, handle tables, descriptor rules.
 zethus_add_test(backend_kit_test
