@@ -18,6 +18,7 @@
 #include "zethus/formats/json.hpp"
 #include "zethus/tokenizers/bpe.hpp"
 #include "zethus/tokenizers/byte_level.hpp"
+#include "zethus/tokenizers/jinja.hpp"
 #include "zethus/tokenizers/pretokenizer.hpp"
 #include "zethus/tokenizers/tokenizer.hpp"
 #include "zethus/tokenizers/unicode.hpp"
@@ -447,4 +448,151 @@ ZT_TEST(tokenizer, hf_parity) {
   }
   if (ran_specs == 0) ZT_SKIP("no spec tokenizer present under " + root.string());
   std::printf("[hf_parity] %d specs, %d cases compared bit-for-bit\n", ran_specs, total_cases);
+}
+
+// ------------------------------------------------------------------ chat templates (Z-840 Step 1b.4)
+
+ZT_TEST(tokenizer, chat_template_basic) {
+  auto ct = tk::ChatTemplate::from_string(
+      "{{- bos -}}{%- for m in messages -%}{%- if m.role == 'user' -%}<u>{{- m.content | trim -}}</u>{%- endif -%}{%- endfor -%}");
+  ZT_REQUIRE_OK(ct);
+  j::Value msgs = j::Value::make_array({
+      j::Value::make_object({{"role", j::Value::make_string("user")}, {"content", j::Value::make_string(" hi ")}}),
+      j::Value::make_object({{"role", j::Value::make_string("assistant")}, {"content", j::Value::make_string("x")}}),
+  });
+  j::Value ctx = j::Value::make_object({{"bos", j::Value::make_string("<b>")}});
+  auto out = ct->render(msgs, ctx);
+  ZT_REQUIRE_OK(out);
+  ZT_CHECK_EQ(*out, std::string("<b><u>hi</u>"));
+}
+
+ZT_TEST(tokenizer, chat_template_loop) {
+  auto ct = tk::ChatTemplate::from_string(
+      "{%- for m in messages -%}{{ loop.index0 }}:{{ 'A' if loop.first else 'B' }};{%- endfor -%}");
+  ZT_REQUIRE_OK(ct);
+  j::Value msgs = j::Value::make_array({j::Value::make_string("a"), j::Value::make_string("b")});
+  j::Value ctx = j::Value::make_object({});
+  auto out = ct->render(msgs, ctx);
+  ZT_REQUIRE_OK(out);
+  ZT_CHECK_EQ(*out, std::string("0:A;1:B;"));
+}
+
+ZT_TEST(tokenizer, chat_template_namespace) {
+  auto ct = tk::ChatTemplate::from_string(
+      "{%- set ns = namespace(n=0) -%}{%- for m in messages -%}{%- set ns.n = ns.n + 1 -%}{%- endfor -%}{{ ns.n }}");
+  ZT_REQUIRE_OK(ct);
+  j::Value msgs = j::Value::make_array({j::Value::make_string("a"), j::Value::make_string("b"), j::Value::make_string("c")});
+  auto out = ct->render(msgs, j::Value::make_object({}));
+  ZT_REQUIRE_OK(out);
+  ZT_CHECK_EQ(*out, std::string("3"));
+}
+
+ZT_TEST(tokenizer, chat_template_slice) {
+  auto ct = tk::ChatTemplate::from_string("{{ messages[1:] | length }}:{{ messages[::-1] | length }}");
+  ZT_REQUIRE_OK(ct);
+  j::Value msgs = j::Value::make_array({j::Value::make_string("a"), j::Value::make_string("b"), j::Value::make_string("c")});
+  auto out = ct->render(msgs, j::Value::make_object({}));
+  ZT_REQUIRE_OK(out);
+  ZT_CHECK_EQ(*out, std::string("2:3"));
+}
+
+ZT_TEST(tokenizer, chat_template_refusals) {
+  auto boom = tk::ChatTemplate::from_string("{{ raise_exception('boom') }}");
+  ZT_REQUIRE_OK(boom);
+  auto out = boom->render(j::Value::make_array({}), j::Value::make_object({}));
+  ZT_CHECK_ERR(out, Errc::Unsupported);
+
+  auto bad = tk::ChatTemplate::from_string("{% filter upper %}x{% endfilter %}");
+  ZT_CHECK_ERR(bad, Errc::Unsupported);
+}
+
+ZT_TEST(tokenizer, chat_template_parity) {
+  const fs::path fixture_path = repo_file("native/tests/data/chat_template_parity.json");
+  if (!fs::is_regular_file(fixture_path)) ZT_SKIP("chat parity fixture absent: " + fixture_path.string());
+
+  j::ParseLimits limits;
+  limits.max_depth = 64;
+  auto parsed = j::parse(read_text(fixture_path), limits);
+  ZT_REQUIRE_OK(parsed);
+  const j::Value* specs = parsed->find("specs");
+  ZT_REQUIRE(specs != nullptr && specs->is_array());
+
+  const fs::path root = ckpts_root();
+  int ran_specs = 0;
+  int total_cases = 0;
+  for (const auto& spec : specs->as_array()) {
+    const j::Value* name = spec.find("name");
+    const j::Value* encoder = spec.find("encoder");
+    const j::Value* tmpl = spec.find("template");
+    const j::Value* rel = spec.find("tokenizer");
+    const j::Value* cases = spec.find("cases");
+    ZT_REQUIRE(name && name->is_string() && encoder && encoder->is_string());
+    ZT_REQUIRE(tmpl && tmpl->is_string() && rel && rel->is_string() && cases && cases->is_array());
+    const std::string spec_name = name->as_string();
+
+    const fs::path tmpl_path = root / fs::path(encoder->as_string()) / fs::path(tmpl->as_string());
+    const fs::path tok_path = root / fs::path(rel->as_string());
+    if (!fs::is_regular_file(tmpl_path) || !fs::is_regular_file(tok_path)) {
+      std::printf("[chat_parity] spec %s skipped: template or tokenizer absent\n", spec_name.c_str());
+      continue;
+    }
+    auto ct = tk::ChatTemplate::from_file(tmpl_path);
+    if (!ct) {
+      ::zt::record_failure(__FILE__, __LINE__, "spec " + spec_name + " template load failed: " + ct.error().message);
+      continue;
+    }
+    auto loaded = tk::Tokenizer::from_file(tok_path);
+    if (!loaded) {
+      ::zt::record_failure(__FILE__, __LINE__, "spec " + spec_name + " tokenizer load failed: " + loaded.error().message);
+      continue;
+    }
+    ++ran_specs;
+    int ci = 0;
+    for (const auto& c : cases->as_array()) {
+      const j::Value* messages = c.find("messages");
+      const j::Value* kwargs = c.find("kwargs");
+      const j::Value* rendered = c.find("rendered");
+      const j::Value* ids = c.find("ids");
+      ZT_REQUIRE(messages && messages->is_array() && kwargs && kwargs->is_object());
+      ZT_REQUIRE(rendered && rendered->is_string() && ids && ids->is_array());
+      auto out = ct->render(*messages, *kwargs);
+      if (!out) {
+        ::zt::record_failure(__FILE__, __LINE__,
+                             "chat spec " + spec_name + " case " + std::to_string(ci) + " render error: " + out.error().message);
+        ++ci;
+        continue;
+      }
+      ++total_cases;
+      if (*out != rendered->as_string()) {
+        ::zt::record_failure(__FILE__, __LINE__,
+                             "chat render mismatch spec=" + spec_name + " case=" + std::to_string(ci) +
+                                 " exp=[" + rendered->as_string() + "] got=[" + *out + "]");
+      }
+      auto enc = loaded->encode(*out, false);
+      if (!enc) {
+        ::zt::record_failure(__FILE__, __LINE__,
+                             "chat spec " + spec_name + " case " + std::to_string(ci) + " encode error: " + enc.error().message);
+        ++ci;
+        continue;
+      }
+      const auto& got = enc->ids;
+      const auto& exp = ids->as_array();
+      bool same = got.size() == exp.size();
+      if (same) {
+        for (std::size_t i = 0; i < got.size(); ++i) {
+          if (!exp[i].is_number() || got[i] != num_i64(exp[i].as_number())) { same = false; break; }
+        }
+      }
+      if (!same) {
+        std::vector<std::int64_t> exp_ids;
+        for (const auto& e : exp) if (e.is_number()) exp_ids.push_back(num_i64(e.as_number()));
+        ::zt::record_failure(__FILE__, __LINE__,
+                             "chat ids mismatch spec=" + spec_name + " case=" + std::to_string(ci) +
+                                 " exp=[" + ids_str(exp_ids) + "] got=[" + ids_str(got) + "]");
+      }
+      ++ci;
+    }
+  }
+  if (ran_specs == 0) ZT_SKIP("no chat spec present under " + root.string());
+  std::printf("[chat_parity] %d specs, %d cases rendered + encoded bit-for-bit\n", ran_specs, total_cases);
 }

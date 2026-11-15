@@ -1,0 +1,487 @@
+{
+ "specs": [
+  {
+   "name": "gemma3_12b",
+   "encoder": "encoders/gemma-3-12b-it-qat-q4_0-unquantized",
+   "template": "chat_template.json",
+   "tokenizer": "encoders/gemma-3-12b-it-qat-q4_0-unquantized/tokenizer.json",
+   "cases": [
+    {
+     "messages": [
+      {
+       "role": "user",
+       "content": "Hello"
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": false,
+      "bos_token": "<bos>",
+      "eos_token": "<eos>",
+      "unk_token": "<unk>",
+      "pad_token": "<pad>"
+     },
+     "rendered": "<bos><start_of_turn>user\nHello<end_of_turn>\n",
+     "ids": [
+      2,
+      105,
+      2364,
+      107,
+      9259,
+      106,
+      107
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "user",
+       "content": "Hello"
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": true,
+      "bos_token": "<bos>",
+      "eos_token": "<eos>",
+      "unk_token": "<unk>",
+      "pad_token": "<pad>"
+     },
+     "rendered": "<bos><start_of_turn>user\nHello<end_of_turn>\n<start_of_turn>model\n",
+     "ids": [
+      2,
+      105,
+      2364,
+      107,
+      9259,
+      106,
+      107,
+      105,
+      4368,
+      107
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "user",
+       "content": "a courier stops in the rain"
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": true,
+      "bos_token": "<bos>",
+      "eos_token": "<eos>",
+      "unk_token": "<unk>",
+      "pad_token": "<pad>"
+     },
+     "rendered": "<bos><start_of_turn>user\na courier stops in the rain<end_of_turn>\n<start_of_turn>model\n",
+     "ids": [
+      2,
+      105,
+      2364,
+      107,
+      236746,
+      80228,
+      20627,
+      528,
+      506,
+      6927,
+      106,
+      107,
+      105,
+      4368,
+      107
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "system",
+       "content": "You are helpful."
+      },
+      {
+       "role": "user",
+       "content": "Hi"
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": true,
+      "bos_token": "<bos>",
+      "eos_token": "<eos>",
+      "unk_token": "<unk>",
+      "pad_token": "<pad>"
+     },
+     "rendered": "<bos><start_of_turn>user\nYou are helpful.\n\nHi<end_of_turn>\n<start_of_turn>model\n",
+     "ids": [
+      2,
+      105,
+      2364,
+      107,
+      3048,
+      659,
+      11045,
+      236761,
+      108,
+      10979,
+      106,
+      107,
+      105,
+      4368,
+      107
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "system",
+       "content": "You are helpful."
+      },
+      {
+       "role": "user",
+       "content": "Hi"
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": false,
+      "bos_token": "<bos>",
+      "eos_token": "<eos>",
+      "unk_token": "<unk>",
+      "pad_token": "<pad>"
+     },
+     "rendered": "<bos><start_of_turn>user\nYou are helpful.\n\nHi<end_of_turn>\n",
+     "ids": [
+      2,
+      105,
+      2364,
+      107,
+      3048,
+      659,
+      11045,
+      236761,
+      108,
+      10979,
+      106,
+      107
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "user",
+       "content": "Hi"
+      },
+      {
+       "role": "assistant",
+       "content": "Hello!"
+      },
+      {
+       "role": "user",
+       "content": "Bye"
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": true,
+      "bos_token": "<bos>",
+      "eos_token": "<eos>",
+      "unk_token": "<unk>",
+      "pad_token": "<pad>"
+     },
+     "rendered": "<bos><start_of_turn>user\nHi<end_of_turn>\n<start_of_turn>model\nHello!<end_of_turn>\n<start_of_turn>user\nBye<end_of_turn>\n<start_of_turn>model\n",
+     "ids": [
+      2,
+      105,
+      2364,
+      107,
+      10979,
+      106,
+      107,
+      105,
+      4368,
+      107,
+      9259,
+      236888,
+      106,
+      107,
+      105,
+      2364,
+      107,
+      98874,
+      106,
+      107,
+      105,
+      4368,
+      107
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "user",
+       "content": "  padded  "
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": true,
+      "bos_token": "<bos>",
+      "eos_token": "<eos>",
+      "unk_token": "<unk>",
+      "pad_token": "<pad>"
+     },
+     "rendered": "<bos><start_of_turn>user\npadded<end_of_turn>\n<start_of_turn>model\n",
+     "ids": [
+      2,
+      105,
+      2364,
+      107,
+      125433,
+      106,
+      107,
+      105,
+      4368,
+      107
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "user",
+       "content": "café naïve 中文 😀"
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": true,
+      "bos_token": "<bos>",
+      "eos_token": "<eos>",
+      "unk_token": "<unk>",
+      "pad_token": "<pad>"
+     },
+     "rendered": "<bos><start_of_turn>user\ncafé naïve 中文 😀<end_of_turn>\n<start_of_turn>model\n",
+     "ids": [
+      2,
+      105,
+      2364,
+      107,
+      123125,
+      236859,
+      120362,
+      17346,
+      237364,
+      163543,
+      106,
+      107,
+      105,
+      4368,
+      107
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "user",
+       "content": ""
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": true,
+      "bos_token": "<bos>",
+      "eos_token": "<eos>",
+      "unk_token": "<unk>",
+      "pad_token": "<pad>"
+     },
+     "rendered": "<bos><start_of_turn>user\n<end_of_turn>\n<start_of_turn>model\n",
+     "ids": [
+      2,
+      105,
+      2364,
+      107,
+      106,
+      107,
+      105,
+      4368,
+      107
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "user",
+       "content": [
+        {
+         "type": "text",
+         "text": "Describe this."
+        }
+       ]
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": true,
+      "bos_token": "<bos>",
+      "eos_token": "<eos>",
+      "unk_token": "<unk>",
+      "pad_token": "<pad>"
+     },
+     "rendered": "<bos><start_of_turn>user\nDescribe this.<end_of_turn>\n<start_of_turn>model\n",
+     "ids": [
+      2,
+      105,
+      2364,
+      107,
+      82858,
+      672,
+      236761,
+      106,
+      107,
+      105,
+      4368,
+      107
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "user",
+       "content": [
+        {
+         "type": "text",
+         "text": "Describe"
+        },
+        {
+         "type": "image"
+        },
+        {
+         "type": "text",
+         "text": "please"
+        }
+       ]
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": true,
+      "bos_token": "<bos>",
+      "eos_token": "<eos>",
+      "unk_token": "<unk>",
+      "pad_token": "<pad>"
+     },
+     "rendered": "<bos><start_of_turn>user\nDescribe<start_of_image>please<end_of_turn>\n<start_of_turn>model\n",
+     "ids": [
+      2,
+      105,
+      2364,
+      107,
+      82858,
+      255999,
+      40970,
+      106,
+      107,
+      105,
+      4368,
+      107
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "system",
+       "content": [
+        {
+         "type": "text",
+         "text": "Sys."
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "content": "Q"
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": true,
+      "bos_token": "<bos>",
+      "eos_token": "<eos>",
+      "unk_token": "<unk>",
+      "pad_token": "<pad>"
+     },
+     "rendered": "<bos><start_of_turn>user\nSys.\n\nQ<end_of_turn>\n<start_of_turn>model\n",
+     "ids": [
+      2,
+      105,
+      2364,
+      107,
+      57867,
+      236761,
+      108,
+      236935,
+      106,
+      107,
+      105,
+      4368,
+      107
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "user",
+       "content": "line1\nline2"
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": true,
+      "bos_token": "<bos>",
+      "eos_token": "<eos>",
+      "unk_token": "<unk>",
+      "pad_token": "<pad>"
+     },
+     "rendered": "<bos><start_of_turn>user\nline1\nline2<end_of_turn>\n<start_of_turn>model\n",
+     "ids": [
+      2,
+      105,
+      2364,
+      107,
+      1257,
+      236770,
+      107,
+      1257,
+      236778,
+      106,
+      107,
+      105,
+      4368,
+      107
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "user",
+       "content": "a<bos>b<start_of_turn>c"
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": true,
+      "bos_token": "<bos>",
+      "eos_token": "<eos>",
+      "unk_token": "<unk>",
+      "pad_token": "<pad>"
+     },
+     "rendered": "<bos><start_of_turn>user\na<bos>b<start_of_turn>c<end_of_turn>\n<start_of_turn>model\n",
+     "ids": [
+      2,
+      105,
+      2364,
+      107,
+      236746,
+      2,
+      236763,
+      105,
+      236755,
+      106,
+      107,
+      105,
+      4368,
+      107
+     ]
+    }
+   ]
+  }
+ ]
+}
