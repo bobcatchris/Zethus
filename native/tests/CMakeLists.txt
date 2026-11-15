@@ -299,6 +299,15 @@ zethus_add_test(outpaint_test
     LIBS zethus_media zethus_formats
     TIMEOUT 120)
 
+# The bit-exact media geometry (Z-841 Step 1c.2 increment 1): the eight EXIF orientation transforms and
+# the Qwen2.1 32px grid dimension arithmetic, held pixel-for-pixel and integer-for-integer against the
+# committed golden (tests/data/media_geometry_parity.json, from tools/ops/gen_media_geometry_parity.py
+# over PIL ImageOps.exif_transpose and engine_bridge._qwen21_ref_image). Host code only, no GPU.
+zethus_add_test(media_geometry_test
+    SOURCES core/media_geometry_test.cpp
+    LIBS zethus_media zethus_formats
+    TIMEOUT 120)
+
 # ---- backend plugins ----------------------------------------------------------------------------
 # The plugin-side kit on its own: status mapping, bounded error records, handle tables, descriptor rules.
 zethus_add_test(backend_kit_test

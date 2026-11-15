@@ -64,6 +64,10 @@ DEFAULT_TARGETS = (
     # parity holds every field bit-for-bit against the committed golden (no ckpts needed). Host code only
     # (zethus_media), a second to run.
     "outpaint_test",
+    # Z-841 Step 1c.2 increment 1: the bit-exact media geometry (EXIF orientation transforms + Qwen2.1
+    # grid dims). Pure-host unit cases always run; parity holds every pixel byte and dimension
+    # bit-for-bit against the committed golden. Host code only (zethus_media), a second to run.
+    "media_geometry_test",
 )
 
 # Missing required targets fail even without --strict; renamed core tests must not silently disappear.
