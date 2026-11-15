@@ -278,6 +278,17 @@ zethus_add_test(qwen9b_text_test
     SOURCES core/qwen9b_text_test.cpp
     LIBS zethus_qwen9b)
 
+# Z-839 Step 1b: the native tokenizer. Pure-host unit cases (ByteLevel map, both Qwen Split regex variants,
+# the BPE merge loop, the loader's refusals) always run; hf_parity holds every token ID bit-for-bit against
+# the committed golden (tests/data/tokenizer_parity.json, from tools/ops/gen_tokenizer_parity.py) on the real
+# tokenizer.json files under ckpts/. Skipped without the files. Host code only, no GPU.
+zethus_add_test(tokenizer_test
+    SOURCES core/tokenizer_test.cpp
+    LIBS zethus_tokenizers
+    LABELS real-files
+    SKIPPABLE
+    TIMEOUT 300)
+
 # ---- backend plugins ----------------------------------------------------------------------------
 # The plugin-side kit on its own: status mapping, bounded error records, handle tables, descriptor rules.
 zethus_add_test(backend_kit_test
