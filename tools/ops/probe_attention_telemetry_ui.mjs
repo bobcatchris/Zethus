@@ -1468,7 +1468,7 @@ check(
     lib.startFrameFor("", "") === null &&
     lib.startFrameFor("   ", undefined) === null
 );
-check("both branches resolve the start frame through that rule", (deckSrc.match(/startFrameFor\(rackStart, conditioning\?\.url\)/g) || []).length === 2);
+check("every start-frame resolution goes through that rule (the two generation branches and the outpaint preview)", (deckSrc.match(/startFrameFor\(rackStart, conditioning\?\.url\)/g) || []).length === 3);
 check("neither branch hands the rule the stage's item as a third source", !/startFrameFor\([^)]*activeItem/.test(deckSrc));
 check("both branches send the rule's own url as image_start", (deckSrc.match(/imageStartUrl: startImage\.url/g) || []).length === 2);
 check(
@@ -1481,12 +1481,13 @@ check(
   animateBlock.indexOf("selectVideoModel()") >= 0 && animateBlock.indexOf("selectVideoModel()") < animateBlock.indexOf("setConditioning({")
 );
 check(
-  "the engine still reads a reference image on the Krea image path",
-  /if image is not None:\s*\n\s*extra_img = \{"input_frames": image, "input_ref_images": \[image\]/.test(bridgeSrc)
+  "the engine conditions on the image on the Krea path (edit-LoRA ref tokens, else flow-matching img2img)",
+  /if has_edit_lora:\s*\n\s*extra_img = \{\s*\n\s*"input_frames": image,\s*\n\s*"input_ref_images": \[image\]/.test(bridgeSrc)
+    && /effective_denoise = denoise_strength_val[\s\S]*?extra_img = \{\s*\n\s*"input_frames": image,\s*\n\s*"denoising_strength": effective_denoise/.test(bridgeSrc)
 );
 check(
-  "the engine still reads a reference image on the Qwen Image path",
-  /elif image is not None:\s*\n\s*masked = \{"input_ref_images": \[image\]\}/.test(bridgeSrc)
+  "the engine still reads a reference image on the Qwen Image path (aligned to the grid first)",
+  /elif image is not None:\s*\n\s*image = _qwen21_ref_image\(image, width, height\)\s*\n\s*masked = \{"input_ref_images": \[image\]\}/.test(bridgeSrc)
 );
 // The panel says "the next run is conditioned on this image" on every image checkpoint, so every runnable
 // image family has to be one of the two branches above - a new family would make that sentence false.

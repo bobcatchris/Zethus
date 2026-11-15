@@ -406,7 +406,7 @@ def main() -> int:
                 return None
             text = match.group(0)
             if mutated:
-                block = re.search(r"^    if job_id:  [^\n]*Z-546[^\n]*\n(?:        [^\n]*\n)+", text, re.M)
+                block = re.search(r"^    _record_child_exit\(job_id\)[^\n]*Z-546[^\n]*\n", text, re.M)
                 if block is None:
                     raise ValueError("stamp block not found")
                 moved = "    finally:\n" + "".join("    " + line + "\n" for line in block.group(0).splitlines())

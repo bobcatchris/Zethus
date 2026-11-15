@@ -1,7 +1,7 @@
 """Z-665 pass-through A: the LTX generate() is handed the attached adapters, and the job record names the factor.
 
 CPU only, torch-free. It runs the bridge's helpers and the engine's own pipeline functions (loaded from their
-files), and pins the call sites by AST and text: the one pipeline.generate() that takes loras_selected, the record
+files), and pins the call sites by AST and text: the LTX pipeline.generate() fed by steer_paths, the record
 merge into the LTX return, and the receipt path. Exit 0 = ALL PASS.
 """
 from __future__ import annotations
@@ -129,9 +129,16 @@ def main() -> int:
                  if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "generate"
                  and isinstance(n.func.value, ast.Name) and n.func.value.id == "pipeline"
                  and any(k.arg == "loras_selected" for k in n.keywords)]
-    check("D1 exactly one pipeline.generate() call takes loras_selected (the LTX branch)",
-          len(gen_calls) == 1, f"found {len(gen_calls)}")
-    kw = {k.arg: k.value for k in gen_calls[0].keywords} if len(gen_calls) == 1 else {}
+    # The LTX branch is the call fed by ltx_adapter_steering's steer_paths. Since the all-model LoRA wiring
+    # (de057931) the H3 branch also passes loras_selected (from lora_paths), so the LTX pass-through is pinned
+    # by its steering source, not by being the only call that names adapters: a lost, renamed or duplicated
+    # steer_paths call still reads red here.
+    ltx_calls = [n for n in gen_calls
+                 if any(k.arg == "loras_selected" and isinstance(k.value, ast.Name) and k.value.id == "steer_paths"
+                        for k in n.keywords)]
+    check("D1 exactly one pipeline.generate() is fed loras_selected=steer_paths (the LTX branch)",
+          len(ltx_calls) == 1, f"found {len(ltx_calls)} of {len(gen_calls)} adapter-taking call(s)")
+    kw = {k.arg: k.value for k in ltx_calls[0].keywords} if len(ltx_calls) == 1 else {}
     check("D2 loras_selected is fed by steer_paths",
           isinstance(kw.get("loras_selected"), ast.Name) and kw["loras_selected"].id == "steer_paths")
     check("D3 loras_slists is fed by steer_slists",
