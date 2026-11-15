@@ -7,6 +7,7 @@
 #include "zethus/tokenizers/jinja.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -214,6 +215,48 @@ Value from_json(const json::Value& j) {
     }
   }
   return Value::undefined();
+}
+
+// Python json.dumps(x, ensure_ascii=False, indent=None, separators=None, sort_keys=False) — the exact
+// serialization HF's overridden tojson filter produces. json::escape already matches Python's string
+// escaping (short escapes, lowercase \u00xx for control chars, raw unicode/DEL); separators are ", "
+// and ": ", and object keys keep insertion order (sort_keys=False).
+std::string tojson(const Value& v) {
+  switch (v.kind) {
+    case Value::Kind::Undefined:
+    case Value::Kind::None: return "null";
+    case Value::Kind::Bool: return v.b ? "true" : "false";
+    case Value::Kind::Int: return std::to_string(v.i);
+    case Value::Kind::Float: {
+      char buf[64];
+      auto r = std::to_chars(buf, buf + sizeof(buf), v.f);
+      std::string s(buf, r.ptr);
+      if (s.find_first_of(".eE") == std::string::npos) s += ".0";  // Python keeps a fractional marker
+      return s;
+    }
+    case Value::Kind::String: return "\"" + json::escape(v.s) + "\"";
+    case Value::Kind::List: {
+      std::string out = "[";
+      for (std::size_t k = 0; k < v.list->size(); ++k) {
+        if (k) out += ", ";
+        out += tojson((*v.list)[k]);
+      }
+      return out + "]";
+    }
+    case Value::Kind::Dict: {
+      std::string out = "{";
+      bool first = true;
+      for (const auto& kv : *v.dict) {
+        if (!first) out += ", ";
+        first = false;
+        out += "\"" + json::escape(kv.first) + "\": " + tojson(kv.second);
+      }
+      return out + "}";
+    }
+    case Value::Kind::Namespace:
+    case Value::Kind::Macro: fail("tojson: unsupported value");
+  }
+  return "null";
 }
 
 // ---------------------------------------------------------------------------------------------- AST
@@ -1252,16 +1295,16 @@ class Evaluator {
       std::string suf = arg_str(0, "");
       return Value::boolean(s.size() >= suf.size() && s.compare(s.size() - suf.size(), suf.size(), suf) == 0);
     }
-    if (m == "strip") return Value::string(strip_ws(s));
-    if (m == "lstrip") {
-      auto cps = un::decode_utf8(s); std::size_t b = 0;
-      while (b < cps.size() && un::is_whitespace(cps[b])) ++b;
-      return Value::string(un::encode_utf8(std::u32string_view(cps.data() + b, cps.size() - b)));
-    }
-    if (m == "rstrip") {
-      auto cps = un::decode_utf8(s); std::size_t e = cps.size();
-      while (e > 0 && un::is_whitespace(cps[e - 1])) --e;
-      return Value::string(un::encode_utf8(std::u32string_view(cps.data(), e)));
+    if (m == "strip" || m == "lstrip" || m == "rstrip") {
+      // Python str.strip([chars]): with chars, strip only that codepoint set; without, strip whitespace.
+      const bool has_chars = !args.empty() && args[0].kind != Value::Kind::None && args[0].kind != Value::Kind::Undefined;
+      const std::u32string set = has_chars ? un::decode_utf8(to_str(args[0])) : std::u32string();
+      auto cps = un::decode_utf8(s);
+      auto in_set = [&](char32_t c) { return has_chars ? set.find(c) != std::u32string::npos : un::is_whitespace(c); };
+      std::size_t b = 0, e = cps.size();
+      if (m != "rstrip") while (b < e && in_set(cps[b])) ++b;
+      if (m != "lstrip") while (e > b && in_set(cps[e - 1])) --e;
+      return Value::string(un::encode_utf8(std::u32string_view(cps.data() + b, e - b)));
     }
     if (m == "upper") return Value::string(upper_ascii(s));
     if (m == "lower") return Value::string(lower_ascii(s));
@@ -1351,6 +1394,7 @@ class Evaluator {
       if (v.kind != Value::Kind::Dict) fail("items: expected a mapping");
       return dict_method(*v.dict, "items", {});
     }
+    if (f == "tojson") return Value::string(tojson(v));
     fail("unsupported filter '" + f + "'");
   }
 
@@ -1366,6 +1410,8 @@ class Evaluator {
     else if (t == "defined") r = v.kind != Value::Kind::Undefined;
     else if (t == "sequence") r = v.kind == Value::Kind::List || v.kind == Value::Kind::String;
     else if (t == "boolean") r = v.kind == Value::Kind::Bool;
+    else if (t == "true") r = v.kind == Value::Kind::Bool && v.b;
+    else if (t == "false") r = v.kind == Value::Kind::Bool && !v.b;
     else if (t == "number") r = v.kind == Value::Kind::Int || v.kind == Value::Kind::Float;
     else fail("unsupported test '" + t + "'");
     return Value::boolean(e.negated ? !r : r);

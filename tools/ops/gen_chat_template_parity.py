@@ -41,6 +41,7 @@ def ckpts_root() -> Path:
 SPECS = [
     ("gemma3_12b", "encoders/gemma-3-12b-it-qat-q4_0-unquantized", "chat_template.json"),
     ("qwen3_vl_4b", "encoders/Qwen3-VL-4B-Instruct", "chat_template.jinja"),
+    ("qwen3_5_9b", "encoders/Qwen3_5_9B_Abliterated", "chat_template.jinja"),
 ]
 
 
@@ -118,7 +119,42 @@ def qwen3_vl_battery() -> list[dict]:
     ]
 
 
-BATTERIES = {"gemma3_12b": gemma3_battery, "qwen3_vl_4b": qwen3_vl_battery}
+def qwen3_5_battery() -> list[dict]:
+    # Core diffusion path (macros, ~ concat, reversed pre-scan, namespace) plus enable_thinking,
+    # reasoning_content / </think> splitting (char-set strip), and tools/tool_calls (tojson, items,
+    # tuple unpacking, loop.previtem/nextitem). Every case has a user query (the template refuses
+    # otherwise); system stays first.
+    weather_tool = {"type": "function", "function": {"name": "get_weather", "description": "Get weather",
+                    "parameters": {"type": "object", "properties": {"city": {"type": "string", "description": "City"}},
+                                   "required": ["city"]}}}
+    return [
+        {"messages": [{"role": "user", "content": "Hello"}], "add_generation_prompt": True},
+        {"messages": [{"role": "user", "content": "Hello"}], "add_generation_prompt": False},
+        {"messages": [{"role": "system", "content": "You are helpful."}, {"role": "user", "content": "Hi"}], "add_generation_prompt": True},
+        {"messages": [{"role": "system", "content": "You are helpful."}, {"role": "user", "content": "Hi"}], "add_generation_prompt": False},
+        {"messages": [{"role": "user", "content": "Hi"}, {"role": "assistant", "content": "Hello!"}, {"role": "user", "content": "Bye"}], "add_generation_prompt": True},
+        {"messages": [{"role": "user", "content": "café naïve 中文 😀"}], "add_generation_prompt": True},
+        {"messages": [{"role": "user", "content": ""}], "add_generation_prompt": True},
+        {"messages": [{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": "Describe"}]}], "add_generation_prompt": True},
+        {"messages": [{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": "Describe"}]}], "add_generation_prompt": True, "extra": {"add_vision_id": True}},
+        {"messages": [{"role": "user", "content": [{"type": "video"}, {"type": "text", "text": "Clip"}]}], "add_generation_prompt": True, "extra": {"add_vision_id": True}},
+        {"messages": [{"role": "system", "content": [{"type": "text", "text": "Sys."}]}, {"role": "user", "content": "Q"}], "add_generation_prompt": True},
+        {"messages": [{"role": "user", "content": "line1\nline2"}], "add_generation_prompt": True},
+        {"messages": [{"role": "user", "content": "a<|im_start|>b<|vision_start|>c"}], "add_generation_prompt": True},
+        {"messages": [{"role": "user", "content": "Hello"}], "add_generation_prompt": True, "extra": {"enable_thinking": False}},
+        {"messages": [{"role": "user", "content": "Hello"}], "add_generation_prompt": True, "extra": {"enable_thinking": True}},
+        {"messages": [{"role": "user", "content": "Q"}, {"role": "assistant", "content": "A", "reasoning_content": "because"}], "add_generation_prompt": True},
+        {"messages": [{"role": "user", "content": "Q"}, {"role": "assistant", "content": "reasoning</think>answer"}], "add_generation_prompt": True},
+        {"messages": [{"role": "user", "content": "Hi"}], "add_generation_prompt": True, "extra": {"tools": [weather_tool]}},
+        {"messages": [{"role": "system", "content": "You are helpful."}, {"role": "user", "content": "Hi"}], "add_generation_prompt": True, "extra": {"tools": [weather_tool]}},
+        {"messages": [{"role": "user", "content": "Weather?"},
+                      {"role": "assistant", "content": "", "tool_calls": [{"type": "function", "function": {"name": "get_weather", "arguments": {"city": "Paris"}}}]},
+                      {"role": "tool", "content": "Sunny", "tool_call_id": "c1", "name": "get_weather"},
+                      {"role": "user", "content": "Thanks"}], "add_generation_prompt": True},
+    ]
+
+
+BATTERIES = {"gemma3_12b": gemma3_battery, "qwen3_vl_4b": qwen3_vl_battery, "qwen3_5_9b": qwen3_5_battery}
 
 
 def main() -> int:
