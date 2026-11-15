@@ -984,9 +984,9 @@ class MiniMaxH3Pipeline:
                 if history_frames is not None:
                     self._add_video_history(prepare_stage_video(history_frames), stage_latents, stage_keyframes)
                 add_image_condition(prepare_stage_video(continuation[:, -1:]), 0)
-            elif image_start is not None and not audio_from_control_video:
+            elif image_start is not None and not audio_from_control_video and outpainting_mask is None:
                 add_image_condition(prepare_stage_video(image_start), 0)
-            elif injected_start is not None:
+            elif injected_start is not None and outpainting_mask is None:
                 add_image_condition(prepare_injected_frame(injected_start), 0)
             if image_end is not None and not audio_from_control_video:
                 if image_end_frame_position is None:

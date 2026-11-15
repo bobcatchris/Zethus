@@ -17,17 +17,19 @@
 //
 // The rack says what the selected checkpoint can take before the run, so a control that a family would
 // silently ignore is refused here rather than looking accepted and doing nothing.
-import { useRef, useState, type DragEvent as ReactDragEvent } from "react";
+import { useEffect, useRef, useState, type DragEvent as ReactDragEvent } from "react";
 import { ArrowLeftRight, Film, Flag, ImagePlus, Trash2, X } from "lucide-react";
 import {
   clampSampleCount,
+  computeOutpaintPreview,
   controlLetterFor,
   guideModesFor,
   isRawGuideFamily,
   isStillImage,
   rackSummary,
   sampleCountFor,
-  sampleVideoFrames,
+  sampleVideoClip,
+  takesOutpaint,
   type GuideMode,
 } from "@/lib/conditioning";
 import { clipOptions, isH3Family } from "@/lib/clipLength";
@@ -36,6 +38,7 @@ import type { ModelRoute } from "@/types/zethus";
 import type { ClipSpec } from "@/types/zethus";
 import { useRackStore } from "@/store/useRackStore";
 import { ReferencePicker } from "./ReferencePicker";
+import { SpatialOutpaintPanel } from "./SpatialOutpaintPanel";
 import { fileFromItemDrag, readItemDrag } from "@/lib/itemDrag";
 import { cn } from "@/lib/utils";
 import { h3ControlSampleRefusal } from "@/lib/h3ControlClip";
@@ -71,6 +74,9 @@ export interface ConditioningRackProps {
   /** The checkpoint's route. The core takes neither a control clip nor a first or last frame on a two-stage route, so
    *  the backend sends those jobs to the Python worker with the reason named (Z-411); the rack shows that note. */
   route?: ModelRoute | null;
+  /** Selected output width & height before spatial outpaint expansion (defaults 832x480). */
+  selectedWidth?: number;
+  selectedHeight?: number;
 }
 
 /** Read one dropped or picked picture into a data URL. */
@@ -83,12 +89,25 @@ function readPicture(file: File | undefined, done: (url: string) => void): void 
   reader.readAsDataURL(file);
 }
 
-export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = null, route = null }: ConditioningRackProps) {
+export function ConditioningRack({
+  family,
+  frames,
+  fps,
+  clip,
+  firstFrameUrl = null,
+  route = null,
+  selectedWidth = 832,
+  selectedHeight = 480,
+}: ConditioningRackProps) {
   const startUrl = useRackStore((s) => s.startUrl);
   const endUrl = useRackStore((s) => s.endUrl);
   const guideFrames = useRackStore((s) => s.guideFrames);
   const guideMode = useRackStore((s) => s.guideMode);
   const guideName = useRackStore((s) => s.guideName);
+  const guideSourceSize = useRackStore((s) => s.guideSourceSize);
+  const outpaintEnabled = useRackStore((s) => s.outpaintEnabled);
+  const outpaintFitAspect = useRackStore((s) => s.outpaintFitAspect);
+  const outpaintMargins = useRackStore((s) => s.outpaintMargins);
   const sampling = useRackStore((s) => s.sampling);
   const setStart = useRackStore((s) => s.setStart);
   const setEnd = useRackStore((s) => s.setEnd);
@@ -96,12 +115,28 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
   const clearEnd = useRackStore((s) => s.clearEnd);
   const setGuide = useRackStore((s) => s.setGuide);
   const setGuideMode = useRackStore((s) => s.setGuideMode);
+  const setGuideSourceSize = useRackStore((s) => s.setGuideSourceSize);
   const setSampling = useRackStore((s) => s.setSampling);
   const endInput = useRef<HTMLInputElement>(null);
   const startInput = useRef<HTMLInputElement>(null);
   const guideInput = useRef<HTMLInputElement>(null);
   // Z-682: why the last clip was not sampled (the count the gateway would refuse), shown under the rack; null when none
   const [clipRefusal, setClipRefusal] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (guideFrames.length === 0 || guideSourceSize !== null) return;
+    let active = true;
+    const probe = new Image();
+    probe.onload = () => {
+      if (active && probe.naturalWidth > 0 && probe.naturalHeight > 0) {
+        setGuideSourceSize([probe.naturalWidth, probe.naturalHeight]);
+      }
+    };
+    probe.src = guideFrames[0];
+    return () => {
+      active = false;
+    };
+  }, [guideFrames, guideSourceSize, setGuideSourceSize]);
 
   const takesEnd = family !== null && END_FAMILIES.has(family);
   // The family list says which pipelines condition on a first or last frame. The route no longer refuses one for a
@@ -117,6 +152,19 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
   const takesGuide = familyTakesGuide && !guidesRefused;
   const takesMasked = family !== null && MASKED_FAMILIES.has(family);
   const h3 = isH3Family(family);
+  const outpaintSupported = takesOutpaint(family) && guideFrames.length > 0 && (guideMode === "V" || guideMode === "VG");
+  const outpaintPreview = outpaintSupported
+    ? computeOutpaintPreview({
+        family,
+        guideMode,
+        sourceSize: guideSourceSize,
+        selectedWidth,
+        selectedHeight,
+        enabled: outpaintEnabled,
+        fitAspect: outpaintFitAspect,
+        margins: outpaintMargins,
+      })
+    : null;
 
   // The first frame the run will really use: the rack's own drop, else the composer's conditioning still.
   const effectiveStart = startUrl ?? firstFrameUrl;
@@ -140,6 +188,14 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
           if (dataUrl) {
             setGuide([dataUrl], file.name);
             setGuideMode(controlLetterFor(family));
+            setGuideSourceSize(null);
+            const probe = new Image();
+            probe.onload = () => {
+              if (probe.naturalWidth > 0 && probe.naturalHeight > 0) {
+                setGuideSourceSize([probe.naturalWidth, probe.naturalHeight]);
+              }
+            };
+            probe.src = dataUrl;
           }
         });
         return;
@@ -154,10 +210,11 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
         return;
       }
       const count = sampleCountFor(seconds, fps ?? 24);
-      const sampled = await sampleVideoFrames(file, clampSampleCount(count));
+      const { frames: sampled, sourceSize } = await sampleVideoClip(file, clampSampleCount(count));
       if (sampled.length > 0) {
         setGuide(sampled, file.name);
         setGuideMode(controlLetterFor(family));
+        setGuideSourceSize(sourceSize);
       }
     } finally {
       setSampling(false);
@@ -361,6 +418,7 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
               onClick={() => {
                 setGuide([], "");
                 setGuideMode("");
+                setGuideSourceSize(null);
               }}
             >
               <Trash2 className="size-3.5" />
@@ -400,6 +458,10 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
           );
         })}
       </div>
+
+      {outpaintSupported && (
+        <SpatialOutpaintPanel sourceSize={guideSourceSize} preview={outpaintPreview} />
+      )}
 
       {/* Z-668: FastH3's reference pictures (its own picker; it shows for that family alone) */}
       <ReferencePicker family={family} disabled={imagesRefused} route={route} />

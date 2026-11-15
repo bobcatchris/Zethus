@@ -88,7 +88,7 @@ check(not [m["model_id"] for m in checkpoints.values() if m["kind"] == "lora"] a
       "no checkpoint and no raw file is called a LoRA")
 # the folder is what tags an adapter (describe_model reads the file's top directory), so the two sets must be the same one: an
 # adapter the catalogue stopped tagging would pass every check above as a raw file, and the drawer would lose it
-in_lora_folder = {m["model_id"] for m in models if m["family"] in ("loras", "lora") and eb.resolve_family(m["model_id"]) is None}
+in_lora_folder = {m["model_id"] for m in models if m["family"] in ("loras", "lora")}
 if not in_lora_folder:
     print("[NOTE] no LoRA adapters on this install: the folder rule below has nothing to bind")
 check(in_lora_folder == set(loras),

@@ -121,7 +121,7 @@ def main() -> int:
           "G the H3 pipeline.generate call passes outpainting_dims once, from the placement")
     check(src.count("_h3_outpaint_placement(") == 2 and "def _h3_outpaint_placement(" in src,
           "G the placement helper is defined once and called only from the H3 branch")
-    check("quantize_margins=32)" in src[src.index("def _h3_outpaint_placement("):src.index("def _h3_canvas_tensor(")],
+    check("quantize_margins=32" in src[src.index("def _h3_outpaint_placement("):src.index("def _h3_canvas_tensor(")],
           "H the bridge's placement quantises like the pipeline (quantize_margins=32, block size 1)")
     check("get_outpainting_frame_location(height, width, dims, 1, quantize_margins=32)" in pipe,
           "H the pipeline's own helper uses the same call (block size 1, quantize_margins=32)")
@@ -137,7 +137,7 @@ def main() -> int:
 
     print("section 3: the Studio note (source pins)")
     rack = (ROOT / "frontend" / "src" / "components" / "inspector" / "ConditioningRack.tsx").read_text(encoding="utf-8")
-    check('family === "h3_fasth3_omni" && guideFrames.length > 0' in rack and "data-rack-h3-outpaint" in rack,
+    check('(family === "h3_fasth3_omni" || family === "h3_fasth3_omni_w4a8") && guideFrames.length > 0' in rack and "data-rack-h3-outpaint" in rack,
           "K the FastH3 note shows only for FastH3 with a control clip attached")
     check("FastH3 Omni has no spatial outpainting: a control clip of another shape is stretched to the selected resolution."
           in rack, "K the note names the true reason: no spatial outpainting, the clip is stretched")

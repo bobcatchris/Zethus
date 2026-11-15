@@ -173,8 +173,10 @@ def main() -> int:
 
     print("section 3: source pins (text)")
     ltx_start = src.index("if family.startswith(\"ltx\") or family == \"sulphur\":")
-    ltx_block = src[ltx_start:ltx_start + 3000]
-    check("placement = _ltx_outpaint_placement(guide_frames, family, guide_mode, width, height, selected_size)" in ltx_block,
+    ltx_end = src.index("if family in (\"krea_noct\",", ltx_start)
+    ltx_block = src[ltx_start:ltx_end]
+    ltx_compact = " ".join(ltx_block.split())
+    check("placement = _ltx_outpaint_placement( guide_frames, family, guide_mode, width, height, selected_size," in ltx_compact,
           "I the LTX branch computes the placement from the selected size")
     check(ltx_block.index("placement = _ltx_outpaint_placement(") < ltx_block.index("start = _h3_canvas_tensor(image, width, height, placement)"),
           "I the placement comes before the start picture that uses it")

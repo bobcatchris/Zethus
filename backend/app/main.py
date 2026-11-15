@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import math
 import multiprocessing as mp
 import os
 from pathlib import Path
@@ -805,11 +806,28 @@ class GenerateRequest(BaseModel):
                                                              "pictures (data URLs), at most 64")
     guide_mode: Literal["", "V", "VG"] = Field("", description="'' = no control video, 'V' = control image/video, "
                                                                "'VG' = control with masked denoising (H3 builds its own masks)")
+    outpaint_enabled: bool | None = Field(
+        None,
+        description="spatial outpainting enable toggle: None/True = enabled when applicable, False = disabled",
+    )
+    outpaint_margins: list[float] | None = Field(
+        None,
+        description="spatial outpainting margins/weights [top, bottom, left, right] as percentages (0..200)",
+    )
+    outpaint_fit_aspect: bool | None = Field(
+        None,
+        description="spatial outpainting mode: None/True = fit target aspect ratio outward, False = manual margin %",
+    )
     # --- FastH3 reference picker (Z-668): the pictures its Ref2VA handler takes ("Use Reference Images"), and their size as a
     # percent of the output (the handler's own range, 50 to 400; 100 is its default). FastH3 only; any other family is a 422. ---
     image_refs: list[str] | None = Field(None, description="FastH3 reference pictures (data URLs), at most 9")
     image_refs_relative_size: int | None = Field(None, ge=50, le=400, description="the reference pictures' size as a percent "
                                                                                   "of the output, 50 to 400; the studio sends 100 on every FastH3 job")
+    # --- Krea 2 Edit / Style Reference / Pose Control conditioning ---
+    krea_ref_images: list[str] | None = Field(None, description="Krea 2 Edit/Style reference pictures (data URLs or /outputs/... paths), at most 2")
+    krea_ref_mode: Literal["", "KI", "I"] = Field("", description="Krea 2 reference alignment: 'KI' = keep frame 1 layout, 'I' = fit all")
+    krea_pose_image: str | None = Field(None, description="Krea 2 Pose Control image (photo or OpenPose map, data URL or /outputs/... path)")
+    krea_pose_mode: Literal["", "PV", "V"] = Field("", description="Krea 2 pose mode: 'PV' = extract DWPose skeleton, 'V' = raw OpenPose map")
     # --- continuation (M458 Z-646: Continue Video and Continue Last Video; ZCode-2 reference sections 2, 3, 6) ---
     continue_video_b64: str | None = Field(None, description="a video to continue (base64 or data URL); its last frames anchor the new clip")
     continue_video_path: str | None = Field(None, description="a video to continue: a path or /outputs/... URL under the outputs folder")
@@ -841,6 +859,20 @@ class GenerateRequest(BaseModel):
         repaint = bool(self.mask_png or self.base_image_url)
         width, height = parse_resolution(self.resolution, step=not repaint)
         self.resolution = f"{width}x{height}"
+        if self.outpaint_margins is not None:
+            if len(self.outpaint_margins) != 4:
+                raise ValueError(
+                    f"outpaint_margins must have 4 entries [top, bottom, left, right], got {len(self.outpaint_margins)}"
+                )
+            cleaned: list[float] = []
+            for value in self.outpaint_margins:
+                num = float(value)
+                if not math.isfinite(num) or num < 0.0 or num > 200.0:
+                    raise ValueError(
+                        f"outpaint_margins entries must be finite percentages in 0..200, got {value!r}"
+                    )
+                cleaned.append(num)
+            self.outpaint_margins = cleaned
         return self
 
 
@@ -1793,6 +1825,58 @@ def check_image_refs(req: GenerateRequest, entry: dict) -> None:
         raise HTTPException(status_code=422, detail="a reference picture travels as an image data URL (data:image/...)")
 
 
+KREA_CONDITIONING_FAMILIES = frozenset({"krea_noct", "krea2_turbo", "krea2_raw"})
+MAX_KREA_REF_IMAGES = 2
+
+
+def _krea_image_valid(value: str) -> bool:
+    return isinstance(value, str) and (value.startswith("data:image/") or value.startswith("/outputs/"))
+
+
+def check_krea_conditioning(req: GenerateRequest, entry: dict) -> None:
+    """Refuse Krea 2 Edit/Style/Pose conditioning on non-Krea families or with invalid inputs (422)."""
+    if (
+        not req.krea_ref_images
+        and not req.krea_ref_mode
+        and not req.krea_pose_image
+        and not req.krea_pose_mode
+    ):
+        return
+    family = (entry or {}).get("engine_family")
+    if family not in KREA_CONDITIONING_FAMILIES:
+        able = sorted(KREA_CONDITIONING_FAMILIES)
+        raise HTTPException(
+            status_code=422,
+            detail=f"{req.model_id} takes no Krea Edit/Style/Pose conditioning; pick one of: {', '.join(able)}",
+        )
+    refs = req.krea_ref_images or []
+    if len(refs) > MAX_KREA_REF_IMAGES:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Krea 2 takes at most {MAX_KREA_REF_IMAGES} reference images, got {len(refs)}",
+        )
+    if req.krea_ref_mode and not refs:
+        raise HTTPException(
+            status_code=422,
+            detail="krea_ref_mode requires at least one image in krea_ref_images",
+        )
+    if req.krea_pose_mode and not req.krea_pose_image:
+        raise HTTPException(
+            status_code=422,
+            detail="krea_pose_mode requires krea_pose_image",
+        )
+    if any(not _krea_image_valid(picture) for picture in refs):
+        raise HTTPException(
+            status_code=422,
+            detail="Krea reference images must be data:image/... URLs or /outputs/... paths",
+        )
+    if req.krea_pose_image and not _krea_image_valid(req.krea_pose_image):
+        raise HTTPException(
+            status_code=422,
+            detail="krea_pose_image must be a data:image/... URL or /outputs/... path",
+        )
+
+
 def check_denoise(req: GenerateRequest, entry: dict) -> None:
     """M458 Z-644: refuse a denoise below 1.0 on text-to-video for the families that name it (422, before a job exists)."""
     family = (entry or {}).get("engine_family")
@@ -1955,6 +2039,7 @@ async def generate(req: GenerateRequest):
         await asyncio.to_thread(check_inpaint, req, entry)          # decodes two pictures: keep it off the event loop
     check_conditioning(req, entry)
     check_image_refs(req, entry)                        # Z-668: the FastH3 reference picker is FastH3 only (422 elsewhere)
+    check_krea_conditioning(req, entry)                 # Krea 2 Edit / Style / Pose conditioning
     check_denoise(req, entry)                           # M458 Z-644: text-to-video denoise below 1.0 is a 422 here
     check_step_cache(req, entry)                        # M458 Z-642: first_block on 10Eros only, a listed strength
     check_solver(req, entry)                            # Z-380: a sampler the family lists, or a 422 here
@@ -1995,8 +2080,13 @@ async def generate(req: GenerateRequest):
                # conditioning rack (Z-051)
                "image_end_b64": req.image_end_b64, "image_end_path": req.image_end_path,
                "guide_frames": req.guide_frames, "guide_mode": req.guide_mode,
+               "outpaint_enabled": req.outpaint_enabled, "outpaint_margins": req.outpaint_margins,
+               "outpaint_fit_aspect": req.outpaint_fit_aspect,
                 # FastH3 reference picker (Z-668)
                 "image_refs": req.image_refs, "image_refs_relative_size": req.image_refs_relative_size,
+               # Krea 2 Edit / Style / Pose conditioning
+               "krea_ref_images": req.krea_ref_images, "krea_ref_mode": req.krea_ref_mode,
+               "krea_pose_image": req.krea_pose_image, "krea_pose_mode": req.krea_pose_mode,
                # camera director (Z-028)
                "camera_motion": req.camera_motion,
                # multi-lora stacking drawer (Z-031)

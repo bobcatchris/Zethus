@@ -592,7 +592,9 @@ export const useZethusStore = create<ZethusState>()((set, get) => ({
     const width = Number(result.width);
     const height = Number(result.height);
     const resultSize =
-      (result.mode === "fast4x" || features?.inpaintApplied === true) && width > 0 && height > 0
+      (result.mode === "fast4x" || features?.inpaintApplied === true || result.outpaint_applied === true) &&
+      width > 0 &&
+      height > 0
         ? { width, height }
         : null;
     const jobId = typeof raw.job_id === "string" ? raw.job_id : "";

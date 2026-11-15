@@ -81,6 +81,7 @@ INPUT_LABELS = {
     "base_image": "a base image",
     "guide_frames": "guide frames",
     "image_refs": "reference pictures (image_refs)",
+    "krea_conditioning": "Krea conditioning (edit/style/pose)",
     "loras": "LoRAs",
     "negative": "a negative conditioning (negative_prompt)",
     "prompt_enhancer": "Prompt+ (prompt_enhancer)",
@@ -139,6 +140,10 @@ def job_inputs(job: dict | None) -> dict | None:
         "guide_frames": bool(job.get("guide_frames")),
         # Z-668: the FastH3 reference pictures are not a core field (see _refused_input)
         "image_refs": bool(job.get("image_refs")),
+        "krea_conditioning": bool(
+            job.get("krea_ref_images") or job.get("krea_ref_mode")
+            or job.get("krea_pose_image") or job.get("krea_pose_mode")
+        ),
         "loras": bool(job.get("loras")),
         # Z-665 (msg-512): the H3 validator refuses any non-empty negative (ipc_engine.cpp:541); the pre-stage encodes it
         # as negative_text_hidden_states whenever negative_prompt is non-empty (engine_bridge.py, the negative_pair path).
@@ -165,6 +170,12 @@ def _refused_input(entry: dict, inputs: dict) -> tuple[str, str, str] | None:
     # When not accepted by the route, refuse so the job runs on worker instead.
     if inputs.get("image_refs") and not accepts.get("image_refs"):
         return "image_refs", INPUT_LABELS["image_refs"], "reference pictures (image_refs) are not defined by this route"
+    if inputs.get("krea_conditioning") and not accepts.get("krea_conditioning"):
+        return (
+            "krea_conditioning",
+            INPUT_LABELS["krea_conditioning"],
+            "Krea Edit/Style/Pose conditioning is not defined by this route",
+        )
     kind = accepts.get("kind")
     order = ROUTE_INPUT_ORDER.get(kind) or ROUTE_INPUT_ORDER["two_stage"]
     adapters = bool(accepts.get("adapters"))

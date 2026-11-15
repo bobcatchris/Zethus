@@ -122,10 +122,24 @@ export interface GenerateCall {
    * under "" or "VG" as chosen, never under the control-image letter "V" that the other families take.
    */
   guideRaw?: boolean;
+  /** Spatial outpainting toggle for control clips/images (default true on supported families). */
+  outpaintEnabled?: boolean;
+  /** Spatial outpainting mode: true = Fit to Aspect (+ weights), false = Manual (%) margins. */
+  outpaintFitAspect?: boolean;
+  /** Spatial outpainting [top, bottom, left, right] margins (0-200). */
+  outpaintMargins?: [number, number, number, number];
   /** FastH3 reference picker (Z-668): the reference pictures as data URLs, at most 9. Absent on every other family. */
   imageRefs?: string[] | null;
   /** FastH3 reference picker (Z-668): the pictures' size as a percent of the output, 50 to 400 (100 by default). */
   imageRefsRelativeSize?: number;
+  /** Krea 2 Edit/Style reference images (up to 2). */
+  kreaRefImages?: string[] | null;
+  /** Krea 2 reference alignment mode ("KI" = keep frame 1 layout, "I" = fit all). */
+  kreaRefMode?: "KI" | "I";
+  /** Krea 2 Pose Control image (photo or OpenPose map). */
+  kreaPoseImage?: string | null;
+  /** Krea 2 Pose mode ("PV" = extract DWPose skeleton, "V" = raw pose map). */
+  kreaPoseMode?: "PV" | "V";
   /**
    * The Director's camera move for this run (Z-028): "static", "pan_left", "zoom_in", "roll_cw", ...
    * The engine turns it into prompt tokens / conditioning for the family that can follow it.
@@ -339,11 +353,34 @@ export async function dispatchGenerate(call: GenerateCall): Promise<boolean> {
     body.guide_mode = call.guideRaw
       ? (call.guideMode === "VG" ? "VG" : "")
       : (call.guideMode === "VG" ? "VG" : "V");
+    if (call.outpaintEnabled !== undefined) body.outpaint_enabled = call.outpaintEnabled;
+    if (call.outpaintFitAspect !== undefined) body.outpaint_fit_aspect = call.outpaintFitAspect;
+    if (call.outpaintMargins !== undefined) body.outpaint_margins = call.outpaintMargins;
   }
 
   // the FastH3 reference picker (Z-668): the pictures travel as data URLs, and the size travels on every FastH3 job
   if (call.imageRefs && call.imageRefs.length > 0) body.image_refs = call.imageRefs;
   if (call.imageRefsRelativeSize !== undefined) body.image_refs_relative_size = call.imageRefsRelativeSize;
+
+  // Krea 2 Edit / Style Reference / Pose Control conditioning
+  if (call.kreaRefImages && call.kreaRefImages.length > 0) {
+    const resolvedRefs: string[] = [];
+    for (const refUrl of call.kreaRefImages) {
+      const sendable = await toSendableImage(refUrl);
+      if (sendable) resolvedRefs.push(sendable);
+    }
+    if (resolvedRefs.length > 0) {
+      body.krea_ref_images = resolvedRefs;
+      body.krea_ref_mode = call.kreaRefMode ?? "KI";
+    }
+  }
+  if (call.kreaPoseImage) {
+    const sendablePose = await toSendableImage(call.kreaPoseImage);
+    if (sendablePose) {
+      body.krea_pose_image = sendablePose;
+      body.krea_pose_mode = call.kreaPoseMode ?? "PV";
+    }
+  }
 
   if (call.continuation) Object.assign(body, call.continuation);
 

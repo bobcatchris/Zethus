@@ -812,6 +812,9 @@ def describe_model(model_id: str, folder: str) -> dict:
     where a job for it runs today (native core or the supervised Python worker) with the reason (plan
     section 3.4: the health and model endpoints expose the route and reason).
     """
+    if folder in ("loras", "lora"):
+        return {"kind": "lora", "engine_family": None, "runnable": True, "role": ROLE_LORA,
+                "features": dict(_FEATURES_NONE), "clip": None, "route": None}
     key = resolve_family(model_id)
     if key is not None:
         spec = FAMILY_SPECS[key]
@@ -826,9 +829,6 @@ def describe_model(model_id: str, folder: str) -> dict:
                 # Z-113: per-component provenance from the native manifest (absent when the
                 # family has none - older responses omit the key and consumers must cope)
                 "components": family_components(key)}
-    if folder in ("loras", "lora"):
-        return {"kind": "lora", "engine_family": None, "runnable": True, "role": ROLE_LORA,
-                "features": dict(_FEATURES_NONE), "clip": None, "route": None}
     hint = FOLDER_HINTS.get(folder)
     if hint is not None:
         return {"kind": hint["kind"], "engine_family": None, "runnable": False, "role": ROLE_RAW,
@@ -1723,6 +1723,31 @@ def _load_image_bytes(image_b64: str | None, image_path: str | None, keep_alpha:
     return image.convert("RGBA" if keep_alpha and transparent else "RGB")
 
 
+def _load_ref_image(value: str):
+    """Decode a data URL or /outputs/... path into an RGB PIL image."""
+    if str(value).startswith("data:"):
+        return _load_image_bytes(value, None)
+    return _load_image_bytes(None, value)
+
+
+def _build_loras_slists(attached: list, steps: int, *, nb_phases: int = 1, model_switch_phase: int = 1):
+    """Build ``(loras_selected, loras_slists)`` for attached adapters, or ``(None, None)`` when empty."""
+    if not attached:
+        return None, None
+    from shared.utils.loras_mutipliers import parse_loras_multipliers
+    from . import studio_presets
+    _nums, loras_slists, _error = parse_loras_multipliers(
+        studio_presets.loras_multipliers_string(attached),
+        len(attached),
+        steps,
+        nb_phases=nb_phases,
+        model_switch_phase=model_switch_phase,
+    )
+    if _error:
+        raise ValueError(f"loras multipliers: {_error}")
+    return [str(entry["path"]) for entry in attached], loras_slists
+
+
 def _image_tensor(image, width: int, height: int, frame: bool):
     """PIL image -> normalized float tensor: (3, H, W), or (3, 1, H, W) when frame."""
     import numpy as np
@@ -1758,61 +1783,261 @@ def _qwen21_ref_image(image, width: int, height: int):
 H3_OUTPAINT_FAMILIES = frozenset({"h3_eros", "h3_fl2va"})    # Z-669: FastH3 is not declared (msg-528)
 H3_OUTPAINT_GUIDE_MODES = frozenset({"V", "VG"})             # the control letters the Studio sends with a clip (H3 and LTX)
 LTX_OUTPAINT_FAMILIES = frozenset({"ltx25_distilled", "ltx23_distilled", "ltx25_uncensored", "ltx23_uncensored", "sulphur"})   # Z-670 (msg-542, amended msg-546): the four LTX families and sulphur (V on the gateway list)
+QWEN21_OUTPAINT_FAMILIES = frozenset({"qwen21_turbo", "qwen21_base", "qwen21_noctq"})
 LTX_OUTPAINT_ADAPTER = "ltx-2.3-22b-ic-lora-outpaint.safetensors"   # the outpaint IC-LoRA the pipeline takes (LTX2_OUTPAINTING_METHOD = 1)
 
 
-def _h3_outpaint_placement(guide_frames, family: str, guide_mode: str, width: int, height: int):
+OUTPAINT_MAX_EDGE = 1920
+OUTPAINT_MAX_AREA = 1920 * 1088  # ~1080p pixel budget ceiling for GPU safety
+QWEN21_OUTPAINT_MAX_EDGE = 2560
+QWEN21_OUTPAINT_MAX_AREA = 2048 * 2048
+OUTPAINT_ASPECT_TOLERANCE = 0.03
+
+
+def _round_half_up_grid(value: float, grid: int, minimum: int) -> int:
+    import math
+    snapped = int(math.floor(value / grid + 0.5)) * grid
+    return max(minimum, snapped)
+
+
+def _h3_outpaint_placement(
+    guide_frames,
+    family: str,
+    guide_mode: str,
+    width: int,
+    height: int,
+    *,
+    outpaint_enabled: bool | None = None,
+    outpaint_fit_aspect: bool | None = None,
+    outpaint_margins=None,
+    expand_outward: bool = False,
+):
     """Z-669: where a control clip sits on the spatial-outpainting canvas, or None when nothing is expanded.
 
-    Spatial outpainting is always on for the FL2VA-block families with a control clip. The clip keeps its own aspect
-    inside a canvas of the selected resolution: the margins are ``resolve_outpainting_dims`` (the arithmetic that turns
-    a target ratio into margins), and the inner box is ``get_outpainting_frame_location`` with the pipeline's own
-    quantisation (``pipeline._outpainting_frame_location``), so the bridge and the pipeline agree on every pixel.
-    None when the family or the letter is not on the list, when there is no clip, or when the clip already has the
-    target aspect: then the job is exactly what it was before Z-669."""
+    Uses ``quantize_margins=32`` to match H3's ``pipeline._outpainting_frame_location`` pixel-for-pixel.
+    When called from generation dispatch (``expand_outward=True`` or explicit outpaint options), expands the
+    canvas outward around the control clip/image instead of shrinking the control image down."""
     if family not in H3_OUTPAINT_FAMILIES:
         return None
-    return _outpaint_placement(guide_frames, guide_mode, width, height, quantize_margins=32)
+    return _outpaint_placement(
+        guide_frames,
+        guide_mode,
+        width,
+        height,
+        quantize_margins=32,
+        grid_snap=int(FAMILY_SPECS[family]["size_snap"]),
+        outpaint_enabled=outpaint_enabled,
+        outpaint_fit_aspect=outpaint_fit_aspect,
+        outpaint_margins=outpaint_margins,
+        expand_outward=expand_outward,
+    )
 
 
-def _ltx_outpaint_placement(guide_frames, family: str, guide_mode: str, width: int, height: int, selected=None):
-    """Z-670 (msg-542): where an LTX control clip sits on the outpainting canvas, or None. The four LTX families and sulphur (msg-546), quantised
-    at 0: the LTX pipeline reads its inner rect with ``get_outpainting_frame_location`` and no quantisation
-    (``inpainting._get_outpainting_inner_rect``), so the bridge must too. ``selected`` is the size the user picked, before the
-    family's grid snap (``served_size``): the expansion is decided against it, so a clip at the selected aspect is not expanded
-    (the render grid stretches it exactly as it does today), and the canvas is the served size the pipeline renders at."""
+def _ltx_outpaint_placement(
+    guide_frames,
+    family: str,
+    guide_mode: str,
+    width: int,
+    height: int,
+    selected=None,
+    *,
+    outpaint_enabled: bool | None = None,
+    outpaint_fit_aspect: bool | None = None,
+    outpaint_margins=None,
+    expand_outward: bool = False,
+):
+    """Z-670: where an LTX control clip sits on the outpainting canvas, or None. Quantises at 0 to match
+    ``inpainting._get_outpainting_inner_rect``."""
     if family not in LTX_OUTPAINT_FAMILIES:
         return None
-    return _outpaint_placement(guide_frames, guide_mode, width, height, quantize_margins=0, selected=selected)
+    return _outpaint_placement(
+        guide_frames,
+        guide_mode,
+        width,
+        height,
+        quantize_margins=0,
+        selected=selected,
+        grid_snap=LTX_STAGE_GRID,
+        outpaint_enabled=outpaint_enabled,
+        outpaint_fit_aspect=outpaint_fit_aspect,
+        outpaint_margins=outpaint_margins,
+        expand_outward=expand_outward,
+    )
 
 
-def _outpaint_placement(guide_frames, guide_mode: str, width: int, height: int, quantize_margins: int, selected=None):
-    """The margins and the inner box, shared by the H3 (Z-669) and LTX (Z-670) paths. None when the letter is not V or VG,
-    when there is no clip, when the selected size already has the clip's aspect, or when the canvas already has it."""
+def _qwen21_outpaint_placement(
+    image,
+    family: str,
+    width: int,
+    height: int,
+    selected=None,
+    *,
+    outpaint_enabled: bool | None = None,
+    outpaint_fit_aspect: bool | None = None,
+    outpaint_margins=None,
+    repaint=None,
+):
+    """Spatial outpainting placement for Qwen Image 2.1 (Red Canvas pipeline).
+
+    Uses ``quantize_margins=32`` and ``grid_snap=32`` to match
+    ``models.qwen21.pipeline.crop_outpainting_source`` (``OUTPAINTING_ALIGNMENT = 32``)."""
+    if family not in QWEN21_OUTPAINT_FAMILIES or image is None or repaint is not None:
+        return None
+    placement = _outpaint_placement(
+        [image],
+        "V",
+        width,
+        height,
+        quantize_margins=32,
+        selected=selected,
+        grid_snap=32,
+        max_edge=QWEN21_OUTPAINT_MAX_EDGE,
+        max_area=QWEN21_OUTPAINT_MAX_AREA,
+        outpaint_enabled=outpaint_enabled,
+        outpaint_fit_aspect=outpaint_fit_aspect,
+        outpaint_margins=outpaint_margins,
+        expand_outward=True,
+    )
+    if placement is None:
+        return None
+    inner_h, inner_w = placement["inner"]
+    if min(inner_h, inner_w) < 32:
+        return None
+    return placement
+
+
+def _qwen21_outpaint_canvas(image, width: int, height: int, placement):
+    """Prepare the (width, height) PIL image with ``image`` placed at the inner box so
+    ``qwen21.pipeline.crop_outpainting_source`` extracts the aligned crop cleanly."""
+    from PIL import Image
+    inner_height, inner_width = placement["inner"]
+    top, left = placement["top"], placement["left"]
+    mode = "RGBA" if image.mode == "RGBA" else "RGB"
+    fill = (0, 0, 0, 255) if mode == "RGBA" else (0, 0, 0)
+    canvas = Image.new(mode, (width, height), fill)
+    resized = image.convert(mode).resize((inner_width, inner_height), resample=Image.Resampling.LANCZOS)
+    canvas.paste(resized, (left, top))
+    return canvas
+
+
+def _outpaint_placement(
+    guide_frames,
+    guide_mode: str,
+    width: int,
+    height: int,
+    quantize_margins: int,
+    selected=None,
+    *,
+    grid_snap: int = 16,
+    max_edge: int = OUTPAINT_MAX_EDGE,
+    max_area: int = OUTPAINT_MAX_AREA,
+    outpaint_enabled: bool | None = None,
+    outpaint_fit_aspect: bool | None = None,
+    outpaint_margins=None,
+    expand_outward: bool = False,
+):
+    """Compute spatial outpainting margins, expanded canvas size, and inner box."""
+    import math
     from shared.utils.utils import get_outpainting_frame_location, resolve_outpainting_dims
+    if outpaint_enabled is False:
+        return None
     if guide_mode not in H3_OUTPAINT_GUIDE_MODES or not guide_frames:
         return None
     source_width, source_height = guide_frames[0].size
-    if selected is not None and not any(resolve_outpainting_dims(source_height, source_width, [0.0, 0.0, 0.0, 0.0], f"{selected[0]}:{selected[1]}")):
+    if source_width <= 0 or source_height <= 0:
         return None
-    dims = [float(v) for v in resolve_outpainting_dims(source_height, source_width, [0.0, 0.0, 0.0, 0.0], f"{width}:{height}")]
-    if not any(dims):
+
+    raw_margins = [min(200.0, max(0.0, float(v))) for v in (outpaint_margins or (0.0, 0.0, 0.0, 0.0))]
+    if len(raw_margins) != 4:
+        raw_margins = [0.0, 0.0, 0.0, 0.0]
+
+    use_outward = bool(
+        expand_outward
+        or outpaint_enabled is not None
+        or outpaint_fit_aspect is not None
+        or outpaint_margins is not None
+    )
+    if not use_outward:
+        if selected is not None and not any(resolve_outpainting_dims(source_height, source_width, [0.0, 0.0, 0.0, 0.0], f"{selected[0]}:{selected[1]}")):
+            return None
+        dims = [float(v) for v in resolve_outpainting_dims(source_height, source_width, [0.0, 0.0, 0.0, 0.0], f"{width}:{height}")]
+        if not any(dims):
+            return None
+        inner_height, inner_width, top, left = get_outpainting_frame_location(height, width, dims, 1, quantize_margins=quantize_margins)
+        return {"dims": dims, "inner": (inner_height, inner_width), "top": top, "left": left, "width": width, "height": height}
+
+    fit_aspect = True if outpaint_fit_aspect is None else bool(outpaint_fit_aspect)
+    if fit_aspect:
+        aspect_ref = selected if selected is not None else (width, height)
+        if not any(raw_margins) and aspect_ref[0] > 0 and aspect_ref[1] > 0:
+            src_ratio = source_width / source_height
+            tgt_ratio = aspect_ref[0] / aspect_ref[1]
+            if abs(src_ratio - tgt_ratio) / tgt_ratio <= OUTPAINT_ASPECT_TOLERANCE:
+                return None
+        dims = [float(v) for v in resolve_outpainting_dims(source_height, source_width, raw_margins, f"{aspect_ref[0]}:{aspect_ref[1]}")]
+    else:
+        dims = raw_margins
+    if not any(v > 0.0 for v in dims):
         return None
-    inner_height, inner_width, top, left = get_outpainting_frame_location(height, width, dims, 1, quantize_margins=quantize_margins)
-    return {"dims": dims, "inner": (inner_height, inner_width), "top": top, "left": left}
+
+    raw_h = source_height * (100.0 + dims[0] + dims[1]) / 100.0
+    raw_w = source_width * (100.0 + dims[2] + dims[3]) / 100.0
+    raw_area = raw_w * raw_h
+    if raw_area <= 0.0:
+        return None
+    target_area = max(1, int(width) * int(height))
+    edge_limit = max(int(max_edge), int(width), int(height))
+    area_limit = max(target_area, int(max_area))
+    scale = 1.0
+    if raw_area < target_area:
+        scale = math.sqrt(target_area / raw_area)
+    if max(raw_w * scale, raw_h * scale) > edge_limit or (raw_area * scale * scale) > area_limit:
+        scale = min(
+            scale if raw_area < target_area else 1.0,
+            edge_limit / max(raw_w, raw_h),
+            math.sqrt(area_limit / raw_area),
+        )
+    snap = max(16, int(grid_snap))
+    min_side = max(64, snap)
+    out_w = min(edge_limit, _round_half_up_grid(raw_w * scale, snap, min_side))
+    out_h = min(edge_limit, _round_half_up_grid(raw_h * scale, snap, min_side))
+    while out_w * out_h > area_limit and (out_w > min_side or out_h > min_side):
+        if out_w >= out_h and out_w > min_side:
+            out_w -= snap
+        else:
+            out_h -= snap
+
+    inner_height, inner_width, top, left = get_outpainting_frame_location(out_h, out_w, dims, 1, quantize_margins=quantize_margins)
+    if inner_height >= out_h and inner_width >= out_w:
+        return None
+    return {"dims": dims, "inner": (inner_height, inner_width), "top": top, "left": left, "width": out_w, "height": out_h}
 
 
 def _ltx_outpaint_adapter(job: dict, family: str) -> list[dict]:
-    """Z-670: the outpaint IC-LoRA the job takes when the LTX expansion applies, else []. It is decided with the same placement
-    the generate call takes (the clip's first picture, the selected size and the served size), so the adapter is attached
-    exactly when the expansion is. Dispatch runs in the worker, which imports torch, so the pipeline's own arithmetic runs."""
+    """Z-670: the outpaint IC-LoRA the job takes when the LTX expansion applies, else []."""
     guides = [b64 for b64 in (job.get("guide_frames") or []) if b64]
     guide_mode = (job.get("guide_mode") or "").strip().upper()
     if family not in LTX_OUTPAINT_FAMILIES or not guides or guide_mode not in H3_OUTPAINT_GUIDE_MODES:
         return []
+    if job.get("outpaint_enabled") is False:
+        return []
     selected = tuple(int(v) for v in (job.get("resolution") or "1280x720").lower().split("x", 1))
     width, height = served_size(family, *selected)
-    if _ltx_outpaint_placement([_load_image_bytes(guides[0], None)], family, guide_mode, width, height, selected) is None:
+    if (
+        _ltx_outpaint_placement(
+            [_load_image_bytes(guides[0], None)],
+            family,
+            guide_mode,
+            width,
+            height,
+            selected,
+            outpaint_enabled=job.get("outpaint_enabled"),
+            outpaint_fit_aspect=job.get("outpaint_fit_aspect"),
+            outpaint_margins=job.get("outpaint_margins"),
+            expand_outward=True,
+        )
+        is None
+    ):
         return []
     return [{"name": LTX_OUTPAINT_ADAPTER, "strength": 1.0}]
 
@@ -2456,7 +2681,19 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
                     "prompt_enhancer_seconds": stage["seconds"], "notes": list(stage.get("notes") or []),
                     **(cont_record or {})})
         if family in ("h3_eros", "h3_fl2va", "h3_fasth3_omni") or family.startswith("h3_"):
-            placement = _h3_outpaint_placement(guide_frames, family, guide_mode, width, height)     # Z-669: always-on expansion, or none
+            placement = _h3_outpaint_placement(
+                guide_frames,
+                family,
+                guide_mode,
+                width,
+                height,
+                outpaint_enabled=job.get("outpaint_enabled"),
+                outpaint_fit_aspect=job.get("outpaint_fit_aspect"),
+                outpaint_margins=job.get("outpaint_margins"),
+                expand_outward=True,
+            )     # Z-669: outward expansion, or none
+            if placement is not None:
+                width, height = placement["width"], placement["height"]
             start = None
             if image is not None:
                 start = _h3_canvas_tensor(image, width, height, placement) if placement is not None else _image_tensor(image, width, height, frame=False)
@@ -2469,6 +2706,10 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
             attention_sparsity_val = float(attention_sparsity_val) if attention_sparsity_val is not None else 1.3
             _apply_step_cache(pipeline, job, steps)     # M458 Z-642: the Skip Steps first-block cache, or none
             cont, cont_record = continuation_prefix(job, family, width, height)     # M458 Z-646: the prefix, or none
+            attached = list(job.get("_attached_loras") or [])
+            lora_paths, loras_slists = _build_loras_slists(
+                attached, steps, nb_phases=defaults["guide_phases"], model_switch_phase=1
+            )
             result = pipeline.generate(
                 input_prompt=prompt, image_start=start, image_end=end,
                 input_frames=control, video_prompt_type=guide_mode,
@@ -2479,6 +2720,7 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
                 sample_solver=_solver_for(job, defaults), guide_phases=defaults["guide_phases"],
                 guide_scale=guide_scale_val, fps=int(spec["fps"]),
                 attention_sparsity=attention_sparsity_val,
+                loras_selected=lora_paths, loras_slists=loras_slists,
                 input_video=cont, prefix_frames_count=(cont_record or {}).get("continue_prefix_frames", 0),
                 callback=callback,
             )
@@ -2488,6 +2730,7 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
             return _with_raw_steps({"frames": _to_frame_list(x), "fps": spec["fps"], "audio": audio,
                     "audio_sample_rate": spec.get("audio_sample_rate"), "family": family,
                     "seed": seed, "width": width, "height": height,
+                    "outpaint_applied": placement is not None,
                     "attention_sparsity": attention_sparsity_val,
                     "prompt_enhancer_applied": stage["applied"],
                     "prompt_used": prompt if stage["applied"] else None,
@@ -2495,7 +2738,20 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
                     **step_record, **(cont_record or {}),
                     **(job.get("_reference_record") or {})})     # Z-671 (msg-568): FastH3 only; absent on every other family
         if family.startswith("ltx") or family == "sulphur":
-            placement = _ltx_outpaint_placement(guide_frames, family, guide_mode, width, height, selected_size)     # Z-670: the expansion, or none
+            placement = _ltx_outpaint_placement(
+                guide_frames,
+                family,
+                guide_mode,
+                width,
+                height,
+                selected_size,
+                outpaint_enabled=job.get("outpaint_enabled"),
+                outpaint_fit_aspect=job.get("outpaint_fit_aspect"),
+                outpaint_margins=job.get("outpaint_margins"),
+                expand_outward=True,
+            )     # Z-670: outward expansion, or none
+            if placement is not None:
+                width, height = placement["width"], placement["height"]
             start = None
             if image is not None:
                 start = _h3_canvas_tensor(image, width, height, placement) if placement is not None else _image_tensor(image, width, height, frame=False)
@@ -2529,6 +2785,7 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
             return _with_raw_steps({"frames": _to_frame_list(x), "fps": spec["fps"], "audio": audio,
                     "audio_sample_rate": spec.get("audio_sample_rate"), "family": family,
                     "seed": seed, "width": width, "height": height,
+                    "outpaint_applied": placement is not None,
                     "prompt_enhancer_applied": stage["applied"],
                     "prompt_used": prompt if stage["applied"] else None,
                     "prompt_enhancer_seconds": stage["seconds"], "notes": list(stage.get("notes") or []),
@@ -2540,12 +2797,35 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
             # keeps the CFG the request asked for)
             extra_img = {}
             notes = list(stage.get("notes") or [])
-            if image is not None:
+            attached = list(job.get("_attached_loras") or [])
+            _, loras_slists = _build_loras_slists(attached, steps)
+            raw_refs = [r for r in (job.get("krea_ref_images") or []) if r]
+            ref_mode = (job.get("krea_ref_mode") or "").strip().upper()
+            raw_pose = job.get("krea_pose_image")
+            pose_mode = (job.get("krea_pose_mode") or "").strip().upper()
+            if raw_refs or raw_pose:
+                krea_refs = []
+                if raw_pose:
+                    pose_img = _load_ref_image(raw_pose)
+                    if pose_mode != "V":
+                        from .krea_pose import extract_openpose
+                        pose_img = extract_openpose(pose_img, width, height)
+                    krea_refs.append(pose_img)
+                for ref_src in raw_refs:
+                    krea_refs.append(_load_ref_image(ref_src))
+                vpt = "KI" if raw_pose else (ref_mode if ref_mode in ("KI", "I") else "KI")
+                extra_img = {
+                    "input_ref_images": krea_refs,
+                    "video_prompt_type": vpt,
+                    "denoising_strength": denoise_strength_val,
+                }
+                if image is not None:
+                    extra_img["input_frames"] = image
+            elif image is not None:
                 # In-context reference token concatenation (`input_ref_images` / `video_prompt_type="I"`)
                 # adds frame-1 latents alongside the target canvas and requires a Krea 2 Edit/Style/Control
                 # LoRA; on base/Noct checkpoints without an edit adapter it overlays the source image over
                 # the generated frame, so ordinary runs use flow-matching img2img (`input_frames` + strength).
-                attached = list(job.get("_attached_loras") or [])
                 has_edit_lora = any(
                     any(tag in str(entry.get("name") or entry.get("id") or entry.get("path") or "").lower()
                         for tag in ("edit", "style_reference", "controlnet", "pose_control"))
@@ -2573,7 +2853,7 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
             result = pipeline.generate(
                 seed=seed, input_prompt=prompt, n_prompt=negative or None,
                 sampling_steps=steps, width=width, height=height,
-                guide_scale=guide_scale_val, callback=callback,
+                guide_scale=guide_scale_val, loras_slists=loras_slists, callback=callback,
                 **extra_img,
             )
             if result is None:
@@ -2587,6 +2867,19 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
                     "prompt_enhancer_seconds": stage["seconds"], "notes": notes})
         if family.startswith("qwen21"):
             guide = guide_scale_val
+            attached = list(job.get("_attached_loras") or [])
+            _, loras_slists = _build_loras_slists(attached, steps)
+            placement = _qwen21_outpaint_placement(
+                image,
+                family,
+                width,
+                height,
+                selected=selected_size,
+                outpaint_enabled=job.get("outpaint_enabled"),
+                outpaint_fit_aspect=job.get("outpaint_fit_aspect"),
+                outpaint_margins=job.get("outpaint_margins"),
+                repaint=repaint,
+            )
             masked = {}
             if repaint is not None:
                 # The pipeline's own masked denoising: every step the cells outside the mask are put back to the
@@ -2596,13 +2889,18 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
                 masked = {"input_frames": torch.from_numpy(repaint.guide).permute(2, 0, 1).unsqueeze(1),
                           "input_masks": torch.from_numpy(repaint.cells).unsqueeze(0).unsqueeze(0),
                           "denoising_strength": denoise_strength_val, "masking_strength": 1.0, "model_mode": 0}
+            elif placement is not None:
+                width, height = placement["width"], placement["height"]
+                canvas = _qwen21_outpaint_canvas(image, width, height, placement)
+                masked = {"input_ref_images": [canvas], "outpainting_dims": placement["dims"]}
             elif image is not None:
                 image = _qwen21_ref_image(image, width, height)
                 masked = {"input_ref_images": [image]}
             result = pipeline.generate(
                 input_prompt=rgba_prompt(prompt) if rgba else prompt, n_prompt=negative or None,
                 seed=seed, sampling_steps=steps, sample_solver=_solver_for(job, defaults),
-                width=width, height=height, guide_scale=guide, batch_size=1, callback=callback,
+                width=width, height=height, guide_scale=guide, batch_size=1,
+                loras_slists=loras_slists, callback=callback,
                 set_progress_status=lambda _title: None,
                 custom_settings={"qwen21_kv_cache": "Disabled", "rgba": "Enabled" if rgba else "Disabled"},
                 **masked)
@@ -2625,6 +2923,7 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
                     "audio_sample_rate": None, "family": family, "seed": seed,
                     "width": width, "height": height, "rgba_applied": rgba,
                     "inpaint_applied": repaint is not None,
+                    "outpaint_applied": placement is not None,
                     "prompt_enhancer_applied": stage["applied"],
                     "prompt_used": prompt if stage["applied"] else None,
                     "prompt_enhancer_seconds": stage["seconds"], "notes": notes})

@@ -137,6 +137,53 @@ export function referenceFields(
   return { imageRefs: pictures.length > 0 ? pictures : null, imageRefsRelativeSize: clamped };
 }
 
+// -----------------------------------------------------------------------------------------------------------
+// Krea 2 Edit / Style Reference / Pose Control conditioning
+// -----------------------------------------------------------------------------------------------------------
+
+/** Krea 2 image families that support in-context reference images and OpenPose control. */
+export const KREA_FAMILIES: ReadonlySet<string> = new Set(["krea_noct", "krea2_turbo", "krea2_raw"]);
+/** Up to two reference images for Krea 2 (slot 1 canvas/subject + slot 2 style/identity). */
+export const MAX_KREA_REFS = 2;
+
+export type KreaRefMode = "KI" | "I";
+export type KreaPoseMode = "PV" | "V";
+
+/** True when the checkpoint family takes Krea 2 Edit / Style / Pose conditioning. */
+export function takesKreaConditioning(family: string | null | undefined): boolean {
+  return typeof family === "string" && KREA_FAMILIES.has(family);
+}
+
+function isKreaImageRef(value: string | null | undefined): value is string {
+  return (
+    typeof value === "string" &&
+    (value.startsWith("data:image/") || value.startsWith("/outputs/") || value.startsWith("blob:"))
+  );
+}
+
+/** Build the Krea conditioning wire fields for dispatchGenerate, or {} when absent/not Krea. */
+export function kreaConditioningFields(
+  family: string | null | undefined,
+  refImages: readonly string[],
+  refMode: KreaRefMode,
+  poseImage: string | null,
+  poseMode: KreaPoseMode
+): {
+  kreaRefImages?: string[];
+  kreaRefMode?: KreaRefMode;
+  kreaPoseImage?: string;
+  kreaPoseMode?: KreaPoseMode;
+} {
+  if (!takesKreaConditioning(family)) return {};
+  const refs = refImages.filter((r) => isKreaImageRef(r)).slice(0, MAX_KREA_REFS);
+  const pose = isKreaImageRef(poseImage) ? poseImage : null;
+  if (refs.length === 0 && !pose) return {};
+  return {
+    ...(refs.length > 0 ? { kreaRefImages: refs, kreaRefMode: refMode } : {}),
+    ...(pose ? { kreaPoseImage: pose, kreaPoseMode: poseMode } : {}),
+  };
+}
+
 /** What the rack will send, or null when it is empty. */
 export interface RackPayload {
   imageEndUrl: string | null;
@@ -228,7 +275,10 @@ export function rackSummary(
  * Sample `file` into `count` evenly spaced JPEG stills (data URLs). Browser-only: it seeks a hidden
  * `<video>` and draws each frame onto a canvas. Resolves to [] when the file cannot be decoded.
  */
-export async function sampleVideoFrames(file: File, count: number): Promise<string[]> {
+export async function sampleVideoClip(
+  file: File,
+  count: number
+): Promise<{ frames: string[]; sourceSize: [number, number] | null }> {
   const wanted = clampSampleCount(count);
   const url = URL.createObjectURL(file);
   const video = document.createElement("video");
@@ -241,7 +291,7 @@ export async function sampleVideoFrames(file: File, count: number): Promise<stri
       video.onerror = () => resolve(false);
       window.setTimeout(() => resolve(video.videoWidth > 0), 8000);
     });
-    if (!ready || video.videoWidth === 0) return [];
+    if (!ready || video.videoWidth === 0) return { frames: [], sourceSize: null };
     const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 1;
     const canvas = document.createElement("canvas");
     const longest = 512; // the control frame is resized anyway; keep the payload small
@@ -249,10 +299,9 @@ export async function sampleVideoFrames(file: File, count: number): Promise<stri
     canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
     canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
     const ctx = canvas.getContext("2d");
-    if (!ctx) return [];
+    if (!ctx) return { frames: [], sourceSize: null };
     const frames: string[] = [];
     for (let i = 0; i < wanted; i += 1) {
-      // the last sample sits just before the end, which some decoders refuse to seek to
       const at = Math.min(duration - 0.02, (duration * i) / wanted);
       const seeked = await new Promise<boolean>((resolve) => {
         const done = () => resolve(true);
@@ -264,11 +313,314 @@ export async function sampleVideoFrames(file: File, count: number): Promise<stri
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
       frames.push(canvas.toDataURL("image/jpeg", 0.8));
     }
-    return frames;
+    return {
+      frames,
+      sourceSize: frames.length > 0 ? [canvas.width, canvas.height] : null,
+    };
   } catch {
-    return [];
+    return { frames: [], sourceSize: null };
   } finally {
     URL.revokeObjectURL(url);
     video.src = "";
   }
+}
+
+export async function sampleVideoFrames(file: File, count: number): Promise<string[]> {
+  const { frames } = await sampleVideoClip(file, count);
+  return frames;
+}
+
+// -----------------------------------------------------------------------------------------------------------
+// Spatial outpainting canvas math (mirrors backend engine_bridge._outpaint_placement pixel-for-pixel)
+// -----------------------------------------------------------------------------------------------------------
+
+export const H3_OUTPAINT_FAMILIES: ReadonlySet<string> = new Set(["h3_eros", "h3_fl2va"]);
+export const LTX_OUTPAINT_FAMILIES: ReadonlySet<string> = new Set([
+  "ltx25_distilled",
+  "ltx23_distilled",
+  "ltx25_uncensored",
+  "ltx23_uncensored",
+  "sulphur",
+]);
+export const QWEN21_OUTPAINT_FAMILIES: ReadonlySet<string> = new Set([
+  "qwen21_turbo",
+  "qwen21_base",
+  "qwen21_noctq",
+]);
+
+export type OutpaintMargins = [number, number, number, number];
+
+export const DEFAULT_OUTPAINT_MARGINS: OutpaintMargins = [0, 0, 0, 0];
+export const OUTPAINT_MAX_EDGE = 1920;
+export const OUTPAINT_MAX_AREA = 1920 * 1088;
+export const QWEN21_OUTPAINT_MAX_EDGE = 2560;
+export const QWEN21_OUTPAINT_MAX_AREA = 2048 * 2048;
+export const OUTPAINT_ASPECT_TOLERANCE = 0.03;
+
+export function takesOutpaint(family: string | null | undefined): boolean {
+  if (!family) return false;
+  return (
+    H3_OUTPAINT_FAMILIES.has(family) ||
+    LTX_OUTPAINT_FAMILIES.has(family) ||
+    QWEN21_OUTPAINT_FAMILIES.has(family)
+  );
+}
+
+export function clampOutpaintValue(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.min(200, Math.max(0, Math.round(value * 10) / 10));
+}
+
+export function clampOutpaintMargins(margins: readonly number[]): OutpaintMargins {
+  return [
+    clampOutpaintValue(margins[0] ?? 0),
+    clampOutpaintValue(margins[1] ?? 0),
+    clampOutpaintValue(margins[2] ?? 0),
+    clampOutpaintValue(margins[3] ?? 0),
+  ];
+}
+
+export function servedVideoSize(
+  family: string | null | undefined,
+  width: number,
+  height: number
+): { width: number; height: number } {
+  const snapDown = (v: number, snap: number) => Math.max(snap, Math.floor(v / snap) * snap);
+  if (family && QWEN21_OUTPAINT_FAMILIES.has(family)) {
+    return {
+      width: snapDown(width, 32),
+      height: snapDown(height, 32),
+    };
+  }
+  if (family && LTX_OUTPAINT_FAMILIES.has(family)) {
+    const w32 = snapDown(width, 32);
+    const h32 = snapDown(height, 32);
+    return {
+      width: Math.ceil(w32 / 64) * 64,
+      height: Math.ceil(h32 / 64) * 64,
+    };
+  }
+  return {
+    width: snapDown(width, 16),
+    height: snapDown(height, 16),
+  };
+}
+
+function splitOutpaintingPadding(total: number, beforeWeight: number, afterWeight: number): [number, number] {
+  if (total <= 0) return [0, 0];
+  let before: number;
+  if (beforeWeight === 0 && afterWeight === 0) {
+    before = Math.floor(total / 2);
+  } else if (beforeWeight === 0) {
+    before = 0;
+  } else if (afterWeight === 0) {
+    before = total;
+  } else {
+    before = Math.round((total * beforeWeight) / (beforeWeight + afterWeight));
+  }
+  before = Math.max(0, Math.min(total, Math.trunc(before)));
+  return [before, total - before];
+}
+
+function resolveOutpaintingDims(
+  frameHeight: number,
+  frameWidth: number,
+  margins: OutpaintMargins,
+  targetWidth: number,
+  targetHeight: number,
+  fitAspect: boolean
+): OutpaintMargins {
+  const [top, bottom, left, right] = margins.map((v) => Math.max(0, v)) as OutpaintMargins;
+  if (!fitAspect || targetWidth <= 0 || targetHeight <= 0 || frameHeight <= 0 || frameWidth <= 0) {
+    return [top, bottom, left, right];
+  }
+  const targetRatio = targetWidth / targetHeight;
+  const sourceRatio = frameWidth / frameHeight;
+  if (sourceRatio < targetRatio) {
+    const totalPadding = Math.max(0, Math.round(frameHeight * targetRatio - frameWidth));
+    const [leftPad, rightPad] = splitOutpaintingPadding(totalPadding, left, right);
+    return [0, 0, (100 * leftPad) / frameWidth, (100 * rightPad) / frameWidth];
+  }
+  if (sourceRatio > targetRatio) {
+    const totalPadding = Math.max(0, Math.round(frameWidth / targetRatio - frameHeight));
+    const [topPad, bottomPad] = splitOutpaintingPadding(totalPadding, top, bottom);
+    return [(100 * topPad) / frameHeight, (100 * bottomPad) / frameHeight, 0, 0];
+  }
+  return [0, 0, 0, 0];
+}
+
+function quantizeOutpaintingAxis(before: number, inner: number, total: number, quantum: number): [number, number] {
+  if (quantum <= 1) return [inner, before];
+  let qBefore = Math.max(0, Math.trunc(Math.round(before / quantum) * quantum));
+  let qAfter = Math.max(0, Math.trunc(Math.round((total - before - inner) / quantum) * quantum));
+  const minInner = total >= quantum ? quantum : 1;
+  const overflow = qBefore + qAfter + minInner - total;
+  if (overflow > 0) {
+    const trim = Math.ceil(overflow / quantum) * quantum;
+    if (qAfter >= qBefore) {
+      qAfter = Math.max(0, qAfter - trim);
+    } else {
+      qBefore = Math.max(0, qBefore - trim);
+    }
+  }
+  return [total - qBefore - qAfter, qBefore];
+}
+
+function getOutpaintingFrameLocation(
+  finalHeight: number,
+  finalWidth: number,
+  dims: OutpaintMargins,
+  quantizeMargins: number
+): [number, number, number, number] {
+  const [top, bottom, left, right] = dims;
+  const rawHeight = Math.trunc(finalHeight / ((100 + top + bottom) / 100));
+  let innerHeight = rawHeight;
+  const extraHeight = rawHeight - innerHeight;
+
+  const rawWidth = Math.trunc(finalWidth / ((100 + left + right) / 100));
+  let innerWidth = rawWidth;
+  const extraWidth = rawWidth - innerWidth;
+
+  let marginTop = Math.trunc((top / (100 + top + bottom)) * finalHeight);
+  if (extraHeight !== 0 && top + bottom !== 0) {
+    marginTop += Math.trunc((top / (top + bottom)) * extraHeight);
+  }
+  if (marginTop + innerHeight > finalHeight || bottom === 0) {
+    marginTop = finalHeight - innerHeight;
+  }
+
+  let marginLeft = Math.trunc((left / (100 + left + right)) * finalWidth);
+  if (extraWidth !== 0 && left + right !== 0) {
+    marginLeft += Math.trunc((left / (left + right)) * extraWidth);
+  }
+  if (marginLeft + innerWidth > finalWidth || right === 0) {
+    marginLeft = finalWidth - innerWidth;
+  }
+
+  if (quantizeMargins > 1) {
+    [innerHeight, marginTop] = quantizeOutpaintingAxis(marginTop, innerHeight, finalHeight, quantizeMargins);
+    [innerWidth, marginLeft] = quantizeOutpaintingAxis(marginLeft, innerWidth, finalWidth, quantizeMargins);
+  }
+  return [innerHeight, innerWidth, marginTop, marginLeft];
+}
+
+function roundHalfUpGrid(value: number, grid: number, minimum: number): number {
+  const snapped = Math.floor(value / grid + 0.5) * grid;
+  return Math.max(minimum, snapped);
+}
+
+export interface OutpaintPreview {
+  applied: boolean;
+  reason: string | null;
+  dims: OutpaintMargins;
+  outputWidth: number;
+  outputHeight: number;
+  innerWidth: number;
+  innerHeight: number;
+  top: number;
+  left: number;
+}
+
+export function computeOutpaintPreview(params: {
+  family: string | null | undefined;
+  guideMode: GuideMode;
+  sourceSize: [number, number] | null;
+  selectedWidth: number;
+  selectedHeight: number;
+  enabled: boolean;
+  fitAspect: boolean;
+  margins: OutpaintMargins;
+}): OutpaintPreview | null {
+  const { family, guideMode, sourceSize, selectedWidth, selectedHeight, enabled, fitAspect, margins } = params;
+  if (!takesOutpaint(family)) return null;
+  const isQwen21 = family ? QWEN21_OUTPAINT_FAMILIES.has(family) : false;
+  if (!isQwen21 && guideMode !== "V" && guideMode !== "VG") return null;
+  if (!sourceSize) return null;
+  const [srcW, srcH] = sourceSize;
+  if (srcW <= 0 || srcH <= 0) return null;
+
+  const served = servedVideoSize(family, selectedWidth, selectedHeight);
+  const noop = (reason: string): OutpaintPreview => ({
+    applied: false,
+    reason,
+    dims: [0, 0, 0, 0],
+    outputWidth: served.width,
+    outputHeight: served.height,
+    innerWidth: served.width,
+    innerHeight: served.height,
+    top: 0,
+    left: 0,
+  });
+
+  if (!enabled) return noop("Disabled");
+
+  const rawMargins = clampOutpaintMargins(margins);
+  if (fitAspect) {
+    const anyWeights = rawMargins.some((v) => v > 0);
+    if (!anyWeights && selectedWidth > 0 && selectedHeight > 0) {
+      const srcRatio = srcW / srcH;
+      const tgtRatio = selectedWidth / selectedHeight;
+      if (Math.abs(srcRatio - tgtRatio) / tgtRatio <= OUTPAINT_ASPECT_TOLERANCE) {
+        return noop("Source already matches target aspect");
+      }
+    }
+  }
+
+  const dims = resolveOutpaintingDims(srcH, srcW, rawMargins, selectedWidth, selectedHeight, fitAspect);
+  if (!dims.some((v) => v > 0)) {
+    return noop(fitAspect ? "Source already matches target aspect" : "Set margins above 0% to expand");
+  }
+
+  const rawH = (srcH * (100 + dims[0] + dims[1])) / 100;
+  const rawW = (srcW * (100 + dims[2] + dims[3])) / 100;
+  const rawArea = rawW * rawH;
+  if (rawArea <= 0) return noop("Invalid source dimensions");
+
+  const baseMaxEdge = isQwen21 ? QWEN21_OUTPAINT_MAX_EDGE : OUTPAINT_MAX_EDGE;
+  const baseMaxArea = isQwen21 ? QWEN21_OUTPAINT_MAX_AREA : OUTPAINT_MAX_AREA;
+  const targetArea = Math.max(1, served.width * served.height);
+  const edgeLimit = Math.max(baseMaxEdge, served.width, served.height);
+  const areaLimit = Math.max(targetArea, baseMaxArea);
+  let scale = 1;
+  if (rawArea < targetArea) {
+    scale = Math.sqrt(targetArea / rawArea);
+  }
+  if (Math.max(rawW * scale, rawH * scale) > edgeLimit || rawArea * scale * scale > areaLimit) {
+    scale = Math.min(
+      rawArea < targetArea ? scale : 1,
+      edgeLimit / Math.max(rawW, rawH),
+      Math.sqrt(areaLimit / rawArea)
+    );
+  }
+
+  const isLtx = family ? LTX_OUTPAINT_FAMILIES.has(family) : false;
+  const grid = isLtx ? 64 : isQwen21 ? 32 : 16;
+  const quantize = isLtx ? 0 : 32;
+  const minSide = Math.max(64, grid);
+  let outW = Math.min(edgeLimit, roundHalfUpGrid(rawW * scale, grid, minSide));
+  let outH = Math.min(edgeLimit, roundHalfUpGrid(rawH * scale, grid, minSide));
+  while (outW * outH > areaLimit && (outW > minSide || outH > minSide)) {
+    if (outW >= outH && outW > minSide) {
+      outW -= grid;
+    } else {
+      outH -= grid;
+    }
+  }
+
+  const [innerH, innerW, top, left] = getOutpaintingFrameLocation(outH, outW, dims, quantize);
+  if ((innerH >= outH && innerW >= outW) || (isQwen21 && Math.min(innerH, innerW) < 32)) {
+    return noop("Margins round below minimum grid step");
+  }
+
+  return {
+    applied: true,
+    reason: null,
+    dims,
+    outputWidth: outW,
+    outputHeight: outH,
+    innerWidth: innerW,
+    innerHeight: innerH,
+    top,
+    left,
+  };
 }

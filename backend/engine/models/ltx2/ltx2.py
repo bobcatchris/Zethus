@@ -1570,6 +1570,20 @@ class LTX2:
                 # merge_conditioning_and_guide = has_prefix_frames and any_outpainting
                 continuous_conditioning_and_guide = has_prefix_frames and any_outpainting
                 skip_first_guide_latent = has_prefix_frames and (not is_start_image_only) and not (merge_conditioning_and_guide or continuous_conditioning_and_guide)
+                if any_outpainting and LTX2_OUTPAINTING_METHOD == 1:
+                    for _ctrl_tensor in (input_frames, input_frames2):
+                        _ctrl_rect = None if _ctrl_tensor is None else _get_outpainting_inner_rect(_ctrl_tensor.shape[-2], _ctrl_tensor.shape[-1], outpainting_dims)
+                        if _ctrl_rect is not None:
+                            _top, _bottom, _left, _right = _ctrl_rect
+                            _border_val = 0 if _ctrl_tensor.dtype == torch.uint8 else -1.0
+                            if _top > 0:
+                                _ctrl_tensor[..., :_top, :] = _border_val
+                            if _bottom < _ctrl_tensor.shape[-2]:
+                                _ctrl_tensor[..., _bottom:, :] = _border_val
+                            if _left > 0:
+                                _ctrl_tensor[..., _top:_bottom, :_left] = _border_val
+                            if _right < _ctrl_tensor.shape[-1]:
+                                _ctrl_tensor[..., _top:_bottom, _right:] = _border_val
                 if requested_outpaint_gamma_roundtrip:
                     control_tensor = input_frames if input_frames is not None else input_frames2
                     control_rect = None if control_tensor is None else _get_outpainting_inner_rect(control_tensor.shape[-2], control_tensor.shape[-1], outpainting_dims)
@@ -1695,7 +1709,8 @@ class LTX2:
                 if extra_list is not None:
                     extra_list.append(entry)
 
-        if image_start is None:
+        skip_start_latent_outpaint = bool(any_outpainting and (input_frames is not None or input_frames2 is not None) and not alpha_gen)
+        if image_start is None or skip_start_latent_outpaint:
             _append_prefix_entries(images, images_stage2)
         else:
             entry = (image_start, _to_latent_index(0, latent_stride), input_video_strength, "lanczos")

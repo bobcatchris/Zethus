@@ -3872,3 +3872,82 @@
     color: var(--danger, #f87171);
   }
 
+  /* Spatial Outpainting controls inside ConditioningRack (360 px safe via minmax(0, 1fr) + min-width: 0) */
+  .outpaint-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface);
+    min-width: 0;
+  }
+
+  .outpaint-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .outpaint-title {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--text-2);
+    white-space: nowrap;
+  }
+
+  .outpaint-head .spacer {
+    flex: 1;
+  }
+
+  .outpaint-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 5px;
+    min-width: 0;
+  }
+
+  .outpaint-cell {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .outpaint-cell span {
+    font-size: 10px;
+    color: var(--text-3);
+  }
+
+  .outpaint-input {
+    width: 100%;
+    min-width: 0;
+    height: 26px;
+    padding: 0 6px;
+    border: 1px solid var(--border-2);
+    border-radius: 7px;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    outline: none;
+  }
+
+  .outpaint-input:focus {
+    border-color: var(--text-3);
+  }
+
+  .outpaint-readout {
+    margin: 0;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    line-height: 1.35;
+    color: var(--text-2);
+    font-variant-numeric: tabular-nums;
+  }
+

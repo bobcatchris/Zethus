@@ -1,5 +1,12 @@
 import { create } from "zustand";
-import type { GuideMode } from "@/lib/conditioning";
+import {
+  DEFAULT_OUTPAINT_MARGINS,
+  clampOutpaintMargins,
+  type GuideMode,
+  type KreaPoseMode,
+  type KreaRefMode,
+  type OutpaintMargins,
+} from "@/lib/conditioning";
 
 // Decline HMR so store edits reload cleanly (see useLayoutStore.ts).
 if (import.meta.hot) {
@@ -38,6 +45,14 @@ interface RackState {
   guideMode: GuideMode;
   /** The clip's name, for the panel ("dance.mp4"). */
   guideName: string;
+  /** Pixel dimensions [width, height] of the control image/clip as read by the engine, for outpaint canvas sizing. */
+  guideSourceSize: [number, number] | null;
+  /** Spatial Outpainting enabled flag (default true). */
+  outpaintEnabled: boolean;
+  /** Spatial Outpainting mode: true = automatic Fit-to-Aspect (+ optional weights), false = Manual (%) margins. */
+  outpaintFitAspect: boolean;
+  /** Spatial Outpainting [top, bottom, left, right] margins (0-200; % in manual mode, padding weights in fit-aspect mode). */
+  outpaintMargins: OutpaintMargins;
   /** True while the browser is sampling a clip. */
   sampling: boolean;
   /** H3 shape preset id ("832x480"), or null to leave the inspector's own shape alone. */
@@ -48,6 +63,14 @@ interface RackState {
   refImages: string[];
   /** The reference pictures' size as a percent of the output, 50 to 400; 100 is the handler's own default (Z-668). */
   refSize: number;
+  /** Krea 2 Edit/Style reference images as data URLs (0 to 2). */
+  kreaRefImages: string[];
+  /** Krea 2 reference alignment mode: "KI" (edit/canvas keep) or "I" (style/ref fitted). */
+  kreaRefMode: KreaRefMode;
+  /** Krea 2 Pose Control image (source photo or OpenPose map). */
+  kreaPoseImage: string | null;
+  /** Krea 2 Pose extraction mode: "PV" (extract DWPose skeleton) or "V" (raw pose map). */
+  kreaPoseMode: KreaPoseMode;
   setStart: (url: string | null) => void;
   setEnd: (url: string | null) => void;
   /** Exchange the two ends. Neither file is re-read; the slots just trade places. */
@@ -56,6 +79,10 @@ interface RackState {
   clearEnd: (slot: "start" | "end") => void;
   setGuide: (frames: string[], name: string) => void;
   setGuideMode: (mode: GuideMode) => void;
+  setGuideSourceSize: (size: [number, number] | null) => void;
+  setOutpaintEnabled: (enabled: boolean) => void;
+  setOutpaintFitAspect: (fitAspect: boolean) => void;
+  setOutpaintMargins: (margins: OutpaintMargins) => void;
   setSampling: (on: boolean) => void;
   /** Pick an H3 shape by preset id; null clears the choice. */
   setShape: (id: string | null) => void;
@@ -63,6 +90,10 @@ interface RackState {
   setFrames: (frames: number | null) => void;
   setRefImages: (urls: string[]) => void;
   setRefSize: (size: number) => void;
+  setKreaRefImages: (urls: string[]) => void;
+  setKreaRefMode: (mode: KreaRefMode) => void;
+  setKreaPoseImage: (url: string | null) => void;
+  setKreaPoseMode: (mode: KreaPoseMode) => void;
   clear: () => void;
 }
 
@@ -85,11 +116,19 @@ export const useRackStore = create<RackState>()((set, get) => ({
   guideFrames: [],
   guideMode: "",
   guideName: "",
+  guideSourceSize: null,
+  outpaintEnabled: true,
+  outpaintFitAspect: true,
+  outpaintMargins: [...DEFAULT_OUTPAINT_MARGINS] as OutpaintMargins,
   sampling: false,
   shape: null,
   frames: null,
   refImages: [],
   refSize: 100,
+  kreaRefImages: [],
+  kreaRefMode: "KI",
+  kreaPoseImage: null,
+  kreaPoseMode: "PV",
   setStart: (startUrl) => set({ startUrl }),
   setEnd: (endUrl) => set({ endUrl }),
   swap: () => {
@@ -102,11 +141,19 @@ export const useRackStore = create<RackState>()((set, get) => ({
   },
   setGuide: (guideFrames, guideName) => set({ guideFrames, guideName }),
   setGuideMode: (guideMode) => set({ guideMode }),
+  setGuideSourceSize: (guideSourceSize) => set({ guideSourceSize }),
+  setOutpaintEnabled: (outpaintEnabled) => set({ outpaintEnabled }),
+  setOutpaintFitAspect: (outpaintFitAspect) => set({ outpaintFitAspect }),
+  setOutpaintMargins: (margins) => set({ outpaintMargins: clampOutpaintMargins(margins) }),
   setSampling: (sampling) => set({ sampling }),
   setShape: (shape) => set({ shape }),
   setFrames: (frames) => set({ frames }),
   setRefImages: (refImages) => set({ refImages }),
   setRefSize: (refSize) => set({ refSize }),
+  setKreaRefImages: (kreaRefImages) => set({ kreaRefImages }),
+  setKreaRefMode: (kreaRefMode) => set({ kreaRefMode }),
+  setKreaPoseImage: (kreaPoseImage) => set({ kreaPoseImage }),
+  setKreaPoseMode: (kreaPoseMode) => set({ kreaPoseMode }),
   clear: () =>
     set({
       startUrl: null,
@@ -114,10 +161,18 @@ export const useRackStore = create<RackState>()((set, get) => ({
       guideFrames: [],
       guideName: "",
       guideMode: "",
+      guideSourceSize: null,
+      outpaintEnabled: true,
+      outpaintFitAspect: true,
+      outpaintMargins: [...DEFAULT_OUTPAINT_MARGINS] as OutpaintMargins,
       sampling: false,
       shape: null,
       frames: null,
       refImages: [],
       refSize: 100,
+      kreaRefImages: [],
+      kreaRefMode: "KI",
+      kreaPoseImage: null,
+      kreaPoseMode: "PV",
     }),
 }));

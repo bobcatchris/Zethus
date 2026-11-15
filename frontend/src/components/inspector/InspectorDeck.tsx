@@ -48,12 +48,14 @@ import { StudioSettingsDrawer } from "@/components/studio/StudioSettingsDrawer";
 import { ASPECT_RATIOS } from "@/components/prompt/PromptLab";
 import { ConditioningRack } from "@/components/inspector/ConditioningRack";
 import { ContinuePanel } from "@/components/inspector/ContinuePanel";
+import { KreaConditioningPanel } from "@/components/inspector/KreaConditioningPanel";
+import { SpatialOutpaintPanel } from "@/components/inspector/SpatialOutpaintPanel";
 import { continuationFields, continuationRefusal } from "@/lib/continuation";
 import { denoiseRefusal } from "@/lib/denoiseInput";
 import { useContinuationStore } from "@/store/useContinuationStore";
 import { PresetManager } from "@/components/inspector/PresetManager";
 import { applyPreset, captureConfig, type UserPreset } from "@/lib/presets";
-import { isRawGuideFamily, rackPayload, referenceFields } from "@/lib/conditioning";
+import { computeOutpaintPreview, isRawGuideFamily, kreaConditioningFields, rackPayload, referenceFields, takesOutpaint } from "@/lib/conditioning";
 import { startFrameFor } from "@/lib/startFrame";
 import {
   canChooseSampler,
@@ -106,7 +108,7 @@ import {
   enhanceDurationSeconds,
   type EnhanceDraft,
 } from "@/lib/enhancedPrompt";
-import { dispatchEnhancePrompt, dispatchGenerate } from "@/lib/gateway";
+import { dispatchEnhancePrompt, dispatchGenerate, resolutionForAspect } from "@/lib/gateway";
 import { BatchStrip } from "@/components/stage/BatchStrip";
 import { batchPromptLines, expandBatchManifest } from "@/lib/batchManifest";
 import { batchOutcomeSentence, runBatch, type BatchSettlement } from "@/lib/batchRunner";
@@ -265,6 +267,10 @@ export function InspectorDeck({
   const rackStart = useRackStore((s) => s.startUrl);
   const rackGuide = useRackStore((s) => s.guideFrames);
   const rackMode = useRackStore((s) => s.guideMode);
+  const guideSourceSize = useRackStore((s) => s.guideSourceSize);
+  const outpaintEnabled = useRackStore((s) => s.outpaintEnabled);
+  const outpaintFitAspect = useRackStore((s) => s.outpaintFitAspect);
+  const outpaintMargins = useRackStore((s) => s.outpaintMargins);
   const rackShapeId = useRackStore((s) => s.shape);
   const rackFrames = useRackStore((s) => s.frames);
   const setRackFrames = useRackStore((s) => s.setFrames);
@@ -274,6 +280,10 @@ export function InspectorDeck({
   // rack payload (rackPayload is null), and its pictures must still travel.
   const rackRefs = useRackStore((s) => s.refImages);
   const rackRefSize = useRackStore((s) => s.refSize);
+  const kreaRefImages = useRackStore((s) => s.kreaRefImages);
+  const kreaRefMode = useRackStore((s) => s.kreaRefMode);
+  const kreaPoseImage = useRackStore((s) => s.kreaPoseImage);
+  const kreaPoseMode = useRackStore((s) => s.kreaPoseMode);
 
   // --- Generation defaults ---
   const steps = useSettingsStore((s) => s.steps);
@@ -553,6 +563,57 @@ export function InspectorDeck({
   // the rack's length must be a count this checkpoint's grid renders as-is, or it is ignored
   const rackFrameCount =
     h3Run && rackFrames !== null && clip !== null && isOnClipGrid(clip, rackFrames) ? rackFrames : null;
+  const [imageSourceSize, setImageSourceSize] = useState<[number, number] | null>(null);
+  const imageConditioningUrl =
+    imageMode && takesOutpaint(family)
+      ? (startFrameFor(rackStart, conditioning?.url)?.url ?? null)
+      : null;
+  useEffect(() => {
+    if (!imageConditioningUrl) {
+      setImageSourceSize(null);
+      return;
+    }
+    let cancelled = false;
+    const probe = new Image();
+    probe.onload = () => {
+      if (!cancelled && probe.naturalWidth > 0 && probe.naturalHeight > 0) {
+        setImageSourceSize([probe.naturalWidth, probe.naturalHeight]);
+      }
+    };
+    probe.onerror = () => {
+      if (!cancelled) setImageSourceSize(null);
+    };
+    probe.src = imageConditioningUrl;
+    return () => {
+      cancelled = true;
+    };
+  }, [imageConditioningUrl]);
+
+  const selectedTargetWidth = h3Shape ? h3Shape.width : (videoPreset?.width ?? 832);
+  const selectedTargetHeight = h3Shape ? h3Shape.height : (videoPreset?.height ?? 480);
+  const outpaintPreview = imageMode
+    ? takesOutpaint(family) && shape && imageSourceSize
+      ? computeOutpaintPreview({
+          family,
+          guideMode: "V",
+          sourceSize: imageSourceSize,
+          selectedWidth: shape.width,
+          selectedHeight: shape.height,
+          enabled: outpaintEnabled,
+          fitAspect: outpaintFitAspect,
+          margins: outpaintMargins,
+        })
+      : null
+    : computeOutpaintPreview({
+        family,
+        guideMode: rackForRun?.guideFrames ? rackForRun.guideMode : "",
+        sourceSize: guideSourceSize,
+        selectedWidth: selectedTargetWidth,
+        selectedHeight: selectedTargetHeight,
+        enabled: outpaintEnabled,
+        fitAspect: outpaintFitAspect,
+        margins: outpaintMargins,
+      });
 
   // Z-665 pin gap 2/2 (msg-513): the core refuses every camera move but "static" (routeLimits.ts, ipc_engine.cpp:455
   // and :530), but the backend routes a move to the worker with the reason named, and the worker appends it (Z-411). So
@@ -791,6 +852,19 @@ export function InspectorDeck({
       const resolved = resolveImageShape(imageAspect, tier, typed);
       // the rack's first frame, else the slot: a cleared slot means a text-only still (Z-169)
       const startImage = startFrameFor(rackStart, conditioning?.url);
+      const imageOutpaint =
+        takesOutpaint(family) && startImage
+          ? computeOutpaintPreview({
+              family,
+              guideMode: "V",
+              sourceSize: imageSourceSize,
+              selectedWidth: resolved.width,
+              selectedHeight: resolved.height,
+              enabled: outpaintEnabled,
+              fitAspect: outpaintFitAspect,
+              margins: outpaintMargins,
+            })
+          : null;
       // an option only travels when the checkpoint can run it right now
       const options = {
         ...(promptPlus && promptPlusState === "ready" ? { promptEnhancer: true } : {}),
@@ -799,9 +873,11 @@ export function InspectorDeck({
       const item: StudioItem = {
         ...base,
         type: "image",
-        aspectRatio: resolved.aspectLabel,
-        width: resolved.width,
-        height: resolved.height,
+        aspectRatio: imageOutpaint?.applied
+          ? `${imageOutpaint.outputWidth}:${imageOutpaint.outputHeight}`
+          : resolved.aspectLabel,
+        width: imageOutpaint?.applied ? imageOutpaint.outputWidth : resolved.width,
+        height: imageOutpaint?.applied ? imageOutpaint.outputHeight : resolved.height,
         ...(startImage ? { thumbnailUrl: startImage.url } : {}),
         ...options,
       };
@@ -816,6 +892,16 @@ export function InspectorDeck({
         cfg: cfgInEffect,
         denoisingStrength: denoiseInEffect,
         ...(startImage ? { imageStartUrl: startImage.url } : {}),
+        ...(startImage && takesOutpaint(family)
+          ? { outpaintEnabled, outpaintFitAspect, outpaintMargins }
+          : {}),
+        ...kreaConditioningFields(
+          selectedModel?.engine_family ?? null,
+          kreaRefImages,
+          kreaRefMode,
+          kreaPoseImage,
+          kreaPoseMode
+        ),
         ...options,
         ...(qualityRefused ? {} : { quality: qualityState }),
       });
@@ -826,7 +912,12 @@ export function InspectorDeck({
     // the rack's first frame, else the slot: a cleared slot means text-to-video (Z-169). On a route whose core
     // validator refuses images there is no first frame to send, so the run would be text-to-video. Z-411: a named family
     // is not refused here; the frame goes to the Python worker and the rack's note says so (routeLimits.ts).
-    const startImage = imagesRefused ? null : startFrameFor(rackStart, conditioning?.url);
+    // When spatial outpainting is active with only the stage's implicit still (rackStart === null), omit auto
+    // imageStartUrl so full-frame borders aren't locked; explicit First frame drops still travel and have borders bypassed on backend.
+    const startImage =
+      imagesRefused || (outpaintPreview?.applied && rackStart === null)
+        ? null
+        : startFrameFor(rackStart, conditioning?.url);
     // Z-646: the continue choice is refused here, before a clip exists, when the gateway would refuse it
     const continueChoice = useContinuationStore.getState();
     if (continuationRefusal(continueChoice, family, Boolean(startImage))) return null;
@@ -838,8 +929,14 @@ export function InspectorDeck({
     const item: StudioItem = {
       ...base,
       type: "video",
-      aspectRatio: rackShape?.aspect ?? videoAspect,
-      ...(rackShape ? { width: rackShape.width, height: rackShape.height } : {}),
+      aspectRatio: outpaintPreview?.applied
+        ? `${outpaintPreview.outputWidth}:${outpaintPreview.outputHeight}`
+        : (rackShape?.aspect ?? videoAspect),
+      ...(outpaintPreview?.applied
+        ? { width: outpaintPreview.outputWidth, height: outpaintPreview.outputHeight }
+        : rackShape
+          ? { width: rackShape.width, height: rackShape.height }
+          : {}),
       ...(startImage ? { thumbnailUrl: startImage.url } : {}),
       ...(frames ? { frames } : {}),
       ...videoOptions,
@@ -859,7 +956,17 @@ export function InspectorDeck({
       ...(frames ? { frames } : {}),
       // the rack's first frame, or the slot's still, is image_start; with neither the run is text-to-video
       ...(startImage ? { imageStartUrl: startImage.url } : {}),
-      ...(rackForRun ? { imageEndUrl: rackForRun.imageEndUrl, guideFrames: rackForRun.guideFrames, guideMode: rackForRun.guideMode, guideRaw: isRawGuideFamily(family) } : {}),
+      ...(rackForRun
+        ? {
+            imageEndUrl: rackForRun.imageEndUrl,
+            guideFrames: rackForRun.guideFrames,
+            guideMode: rackForRun.guideMode,
+            guideRaw: isRawGuideFamily(family),
+            ...(rackForRun.guideFrames && takesOutpaint(family)
+              ? { outpaintEnabled, outpaintFitAspect, outpaintMargins }
+              : {}),
+          }
+        : {}),
       ...referenceFields(selectedModel?.engine_family ?? null, rackRefs, rackRefSize, imagesRefused),
       continuation: continuationFields(continueChoice),
       ...(qualityRefused ? {} : { quality: qualityState }),
@@ -942,6 +1049,20 @@ export function InspectorDeck({
         }
       : rack;
     const runResolution = runShape ? `${runShape.width}x${runShape.height}` : null;
+    const runBaseAspect = runShape?.aspect ?? conditioning.aspectRatio;
+    const runBaseTarget = runShape
+      ? { width: runShape.width, height: runShape.height }
+      : resolutionForAspect(conditioning.aspectRatio);
+    const runOutpaintPreview = computeOutpaintPreview({
+      family: runModel?.engine_family ?? null,
+      guideMode: runRack?.guideFrames ? runRack.guideMode : "",
+      sourceSize: guideSourceSize,
+      selectedWidth: runBaseTarget.width,
+      selectedHeight: runBaseTarget.height,
+      enabled: outpaintEnabled,
+      fitAspect: outpaintFitAspect,
+      margins: outpaintMargins,
+    });
     const frames = (runH3 ? rackFrameCount : null) ?? (runClip ? clipChoice(runClip, clipSeconds, runModel?.engine_family ?? null).frames : undefined);
     const runSeed = seedLocked && seed !== null && seed >= 0 ? seed : randomSeed();
     if (!seedLocked) {
@@ -958,8 +1079,14 @@ export function InspectorDeck({
       prompt: text,
       negativePrompt: styledNegative,
       seed: runSeed,
-      aspectRatio: runShape?.aspect ?? conditioning.aspectRatio,
-      ...(runShape ? { width: runShape.width, height: runShape.height } : {}),
+      aspectRatio: runOutpaintPreview?.applied
+        ? `${runOutpaintPreview.outputWidth}:${runOutpaintPreview.outputHeight}`
+        : runBaseAspect,
+      ...(runOutpaintPreview?.applied
+        ? { width: runOutpaintPreview.outputWidth, height: runOutpaintPreview.outputHeight }
+        : runShape
+          ? { width: runShape.width, height: runShape.height }
+          : {}),
       cameraMotion: runMoveRefused ? "static" : cameraMotion,
       parentId: conditioning.itemId,
       status: "generating",
@@ -977,7 +1104,7 @@ export function InspectorDeck({
       cameraMotion: runMoveRefused ? "static" : cameraMotion,
       loras: loraPayload(loraStack),
       preset: modeForRequest,
-      ...(runResolution ? { resolution: runResolution } : { aspectRatio: item.aspectRatio }),
+      ...(runResolution ? { resolution: runResolution } : { aspectRatio: runBaseAspect }),
       seed: item.seed,
       // Z-665 (msg-512): the drawer's values travel on every route; a value the core refuses routes the job to the worker
       cfg: cfgForRequest(cfgScale, null),
@@ -988,7 +1115,17 @@ export function InspectorDeck({
       ...(runImagesRefused ? {} : { imageStartUrl: rackStart ?? conditioning.url }),
       ...(modelId ? { modelId } : {}),
       ...(frames ? { frames } : {}),
-      ...(runRack ? { imageEndUrl: runRack.imageEndUrl, guideFrames: runRack.guideFrames, guideMode: runRack.guideMode, guideRaw: isRawGuideFamily(runModel?.engine_family) } : {}),
+      ...(runRack
+        ? {
+            imageEndUrl: runRack.imageEndUrl,
+            guideFrames: runRack.guideFrames,
+            guideMode: runRack.guideMode,
+            guideRaw: isRawGuideFamily(runModel?.engine_family),
+            ...(runRack.guideFrames && takesOutpaint(runModel?.engine_family ?? null)
+              ? { outpaintEnabled, outpaintFitAspect, outpaintMargins }
+              : {}),
+          }
+        : {}),
       ...referenceFields(runModel?.engine_family ?? null, rackRefs, rackRefSize, runImagesRefused),
       continuation: continuationFields(runContinue),
       ...(runQualityRefused ? {} : { quality: qualityState }),
@@ -1569,6 +1706,11 @@ export function InspectorDeck({
               <span>Format</span>
               <span className="spacer" />
               {shapeReadout && <span className="deck-meta">{shapeReadout}</span>}
+              {outpaintPreview?.applied && (
+                <span className="deck-meta" data-format-outpaint-readout>
+                  {" · "}outpaint {outpaintPreview.outputWidth} × {outpaintPreview.outputHeight}
+                </span>
+              )}
             </div>
             {imageMode ? (
               <>
@@ -2045,6 +2187,18 @@ export function InspectorDeck({
             </section>
           )}
 
+          {/* Krea 2 Edit, Style Reference & Pose Control */}
+          {imageMode && (
+            <KreaConditioningPanel family={selectedModel?.engine_family ?? null} />
+          )}
+
+          {/* Spatial outpainting for image models that support it (Qwen Image 2.1) when a still is attached */}
+          {imageMode && takesOutpaint(family) && imageConditioningUrl && (
+            <section className="deck-sec" aria-label="Spatial outpainting">
+              <SpatialOutpaintPanel sourceSize={imageSourceSize} preview={outpaintPreview} />
+            </section>
+          )}
+
           {/* Conditioning rack (Z-051): last frame, control clip, guide mode — what a video run follows */}
           {!imageMode && (
             <ConditioningRack
@@ -2054,6 +2208,8 @@ export function InspectorDeck({
               clip={clip}
               firstFrameUrl={conditioning?.url ?? null}
               route={selectedModel?.route ?? null}
+              selectedWidth={selectedTargetWidth}
+              selectedHeight={selectedTargetHeight}
             />
           )}
 
