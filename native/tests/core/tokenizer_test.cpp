@@ -21,6 +21,7 @@
 #include "zethus/tokenizers/pretokenizer.hpp"
 #include "zethus/tokenizers/tokenizer.hpp"
 #include "zethus/tokenizers/unicode.hpp"
+#include "zethus/tokenizers/unigram.hpp"
 #include "zt_test.hpp"
 
 namespace fs = std::filesystem;
@@ -224,6 +225,102 @@ ZT_TEST(tokenizer, gemma_pipeline) {
   ZT_CHECK_EQ(ids("i i", true), (std::vector<std::int64_t>{1, 4, 5}));
 }
 
+ZT_TEST(tokenizer, split_merged_with_next) {
+  // The mirror of MergedWithPrevious: each delimiter STARTS a piece. Used by Metaspace on U+2581.
+  auto join = [](std::u32string_view text, std::u32string_view pat) {
+    std::u32string out;
+    const auto pieces = tk::split_merged_with_next(text, pat);
+    for (std::size_t i = 0; i < pieces.size(); ++i) {
+      if (i) out += U'|';
+      out += pieces[i];
+    }
+    return tk::unicode::encode_utf8(out);
+  };
+  ZT_CHECK_EQ(join(U"a,b,c", U","), u8(U"a|,b|,c"));
+  ZT_CHECK_EQ(join(U"a,,b", U","), u8(U"a|,|,b"));
+  ZT_CHECK_EQ(join(U",a", U","), u8(U",a"));
+  ZT_CHECK_EQ(join(U"abc", U","), u8(U"abc"));
+  ZT_CHECK_EQ(join(U"", U","), std::string(""));
+}
+
+ZT_TEST(tokenizer, split_metaspace) {
+  // UMT5 Metaspace: replace " "->U+2581, prepend one U+2581 unless already leading, split MergedWithNext.
+  auto join = [](std::u32string_view text, bool prefix) {
+    std::u32string out;
+    const auto pieces = tk::split_metaspace(text, U"\u2581", prefix);
+    for (std::size_t i = 0; i < pieces.size(); ++i) {
+      if (i) out += U'|';
+      out += pieces[i];
+    }
+    return tk::unicode::encode_utf8(out);
+  };
+  ZT_CHECK_EQ(join(U"hello world", true), u8(U"\u2581hello|\u2581world"));
+  ZT_CHECK_EQ(join(U"hello ", true), u8(U"\u2581hello|\u2581"));
+  ZT_CHECK_EQ(join(U" leading", true), u8(U"\u2581leading"));  // already leading after replace: no prepend
+  ZT_CHECK_EQ(join(U"a \u2581 b", true), u8(U"\u2581a|\u2581|\u2581|\u2581b"));
+  ZT_CHECK_EQ(join(U" ", true), u8(U"\u2581"));
+  ZT_CHECK_EQ(join(U"", true), std::string(""));
+  ZT_CHECK_EQ(join(U"abc", false), u8(U"abc"));  // no prefix, no spaces: one raw piece
+}
+
+ZT_TEST(tokenizer, unigram_viterbi) {
+  // A tiny Unigram vocab exercises the Viterbi segmentation and the unk-run fusion directly. Scores are
+  // log-probs; unk_score = min(-2) - 10 = -12. ids are the vocab indices used here.
+  std::unordered_map<std::string, tk::UnigramModel::Entry> vocab = {
+      {"\u2581", {4, -1.0}}, {"a", {5, -2.0}}, {"b", {6, -2.0}},
+      {"\u2581a", {7, -0.5}}, {"ab", {8, -1.0}}, {"\u2581ab", {9, -0.2}}};
+  tk::UnigramModel uni(std::move(vocab), /*unk_id=*/3, /*unk_score=*/-12.0);
+  ZT_CHECK_EQ(uni.encode_word(U"\u2581ab"), (std::vector<std::int64_t>{9}));   // longest best-score token
+  ZT_CHECK_EQ(uni.encode_word(U"\u2581a"), (std::vector<std::int64_t>{7}));
+  ZT_CHECK_EQ(uni.encode_word(U"\u2581b"), (std::vector<std::int64_t>{4, 6}));  // no "▁b" token
+  ZT_CHECK_EQ(uni.encode_word(U"\u2581"), (std::vector<std::int64_t>{4}));
+  ZT_CHECK_EQ(uni.encode_word(U"\u2581zz"), (std::vector<std::int64_t>{4, 3}));  // "zz" unk run -> one unk
+  ZT_CHECK_EQ(uni.encode_word(U"\u2581a\t\tb"), (std::vector<std::int64_t>{7, 3, 6}));  // unk run mid-piece
+  ZT_CHECK_EQ(uni.encode_word(U""), (std::vector<std::int64_t>{}));
+}
+
+ZT_TEST(tokenizer, umt5_pipeline) {
+  // A synthetic UMT5-shaped tokenizer.json exercises the whole Unigram path host-only: Replace-regex
+  // " {2,}"->" " normalizer, Metaspace pre-tokenizer, Unigram Viterbi with unk-run fusion, and
+  // TemplateProcessing EOS. Expected IDs were confirmed against HF tokenizers loading this exact file.
+  const fs::path p = zt::scratch_dir() / "tiny_umt5.json";
+  write_text(p, R"JSON({
+    "normalizer": {"type":"Sequence","normalizers":[{"type":"Replace","pattern":{"Regex":" {2,}"},"content":" "}]},
+    "pre_tokenizer": {"type":"Metaspace","replacement":"▁","add_prefix_space":true},
+    "model": {"type":"Unigram","unk_id":3,"byte_fallback":false,
+      "vocab":[["<pad>",0.0],["</s>",0.0],["<s>",0.0],["<unk>",0.0],
+               ["▁",-1.0],["a",-2.0],["b",-2.0],["▁a",-0.5],["ab",-1.0],["▁ab",-0.2]]},
+    "post_processor": {"type":"TemplateProcessing",
+      "single":[{"Sequence":{"id":"A","type_id":0}},{"SpecialToken":{"id":"</s>","type_id":0}}],
+      "pair":[], "special_tokens":{"</s>":{"id":"</s>","ids":[1],"tokens":["</s>"]}}},
+    "added_tokens": [
+      {"id":0,"content":"<pad>","normalized":false,"special":true,"single_word":false,"lstrip":false,"rstrip":false},
+      {"id":1,"content":"</s>","normalized":false,"special":true,"single_word":false,"lstrip":false,"rstrip":false},
+      {"id":2,"content":"<s>","normalized":false,"special":true,"single_word":false,"lstrip":false,"rstrip":false},
+      {"id":3,"content":"<unk>","normalized":false,"special":true,"single_word":false,"lstrip":false,"rstrip":false}]
+  })JSON");
+  auto loaded = tk::Tokenizer::from_file(p);
+  ZT_REQUIRE_OK(loaded);
+  auto ids = [&](const char* s, bool sp) {
+    auto e = loaded->encode(s, sp);
+    ZT_REQUIRE_OK(e);
+    return e->ids;
+  };
+  ZT_CHECK_EQ(ids("ab", true), (std::vector<std::int64_t>{9, 1}));
+  ZT_CHECK_EQ(ids("a", true), (std::vector<std::int64_t>{7, 1}));
+  ZT_CHECK_EQ(ids("a b", true), (std::vector<std::int64_t>{7, 4, 6, 1}));
+  ZT_CHECK_EQ(ids("a  b", true), (std::vector<std::int64_t>{7, 4, 6, 1}));  // collapse 2 spaces
+  ZT_CHECK_EQ(ids("z", true), (std::vector<std::int64_t>{4, 3, 1}));
+  ZT_CHECK_EQ(ids("zz", true), (std::vector<std::int64_t>{4, 3, 1}));  // unk run fused
+  ZT_CHECK_EQ(ids("z z", true), (std::vector<std::int64_t>{4, 3, 4, 3, 1}));
+  ZT_CHECK_EQ(ids("a\t\tb", true), (std::vector<std::int64_t>{7, 3, 6, 1}));
+  ZT_CHECK_EQ(ids("</s>", true), (std::vector<std::int64_t>{1, 1}));  // added token + template EOS
+  ZT_CHECK_EQ(ids("a</s>b", true), (std::vector<std::int64_t>{7, 1, 4, 6, 1}));
+  ZT_CHECK_EQ(ids("", true), (std::vector<std::int64_t>{1}));
+  ZT_CHECK_EQ(ids(" ", true), (std::vector<std::int64_t>{4, 1}));
+  ZT_CHECK_EQ(ids("ab", false), (std::vector<std::int64_t>{9}));  // no EOS without special tokens
+}
+
 ZT_TEST(tokenizer, loader_refusals) {
   const fs::path dir = zt::scratch_dir();
   auto load_str = [&](const std::string& name, const std::string& body) {
@@ -248,17 +345,27 @@ ZT_TEST(tokenizer, loader_refusals) {
                         R"({"type":"Split","pattern":{"Regex":"foo"},"behavior":"Isolated","invert":false},)"
                         R"({"type":"ByteLevel","add_prefix_space":false,"use_regex":false}]}})"),
                Errc::Unsupported);
-  // A non-BPE model is refused.
-  ZT_CHECK_ERR(load_str("unigram.json",
+  // A model other than BPE/Unigram is refused.
+  ZT_CHECK_ERR(load_str("wordpiece.json",
                         R"({"normalizer":{"type":"NFC"},"pre_tokenizer":{"type":"Sequence","pretokenizers":[)"
                         R"({"type":"Split","pattern":{"Regex":"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+"},"behavior":"Isolated","invert":false},)"
                         R"({"type":"ByteLevel","add_prefix_space":false,"use_regex":false}]},)"
-                        R"("model":{"type":"Unigram","vocab":[]}})"),
+                        R"("model":{"type":"WordPiece","vocab":{}}})"),
                Errc::Unsupported);
-  // A Replace normalizer with a Regex pattern is refused until a sub-increment implements it.
+  // Only the exact " {2,}"->" " Replace regex is implemented; a near-miss regex is refused, not approximated.
   ZT_CHECK_ERR(load_str("replace_regex.json",
-                        R"({"normalizer":{"type":"Replace","pattern":{"Regex":" {2,}"},"content":" "},)"
+                        R"({"normalizer":{"type":"Replace","pattern":{"Regex":" {3,}"},"content":" "},)"
                         R"("pre_tokenizer":{"type":"Split","pattern":{"String":" "},"behavior":"MergedWithPrevious","invert":false}})"),
+               Errc::Unsupported);
+  // Unigram byte_fallback is not implemented (UMT5 sets it false).
+  ZT_CHECK_ERR(load_str("unigram_bf.json",
+                        R"({"pre_tokenizer":{"type":"Metaspace","replacement":"▁","add_prefix_space":true},)"
+                        R"("model":{"type":"Unigram","unk_id":0,"byte_fallback":true,"vocab":[["a",-1.0]]}})"),
+               Errc::Unsupported);
+  // Metaspace prepend_scheme other than "first" is refused.
+  ZT_CHECK_ERR(load_str("metaspace_scheme.json",
+                        R"({"pre_tokenizer":{"type":"Metaspace","replacement":"▁","prepend_scheme":"always"},)"
+                        R"("model":{"type":"Unigram","unk_id":0,"vocab":[["a",-1.0]]}})"),
                Errc::Unsupported);
   // A single Split whose behavior is not MergedWithPrevious is refused, not approximated.
   ZT_CHECK_ERR(load_str("split_isolated.json",

@@ -34,7 +34,7 @@ def ckpts_root() -> Path:
 # name -> tokenizer.json path relative to the checkpoint root. Step 1b.1 covers the Qwen families
 # (Qwen3-VL shares one tokenizer across 4B/8B/32B; Qwen3.5 uses the marks-in-word Split regex). Step 1b.2
 # adds Gemma 3/4 SentencePiece BPE (Replace " "->U+2581, byte_fallback/fuse_unk, TemplateProcessing BOS).
-# UMT5 is added in a later 1b sub-increment.
+# Step 1b.3 adds UMT5-XXL Unigram (Replace-regex " {2,}"->" ", Metaspace, Viterbi, TemplateProcessing EOS).
 SPECS = [
     ("qwen3_vl_4b", "encoders/Qwen3-VL-4B-Instruct/tokenizer.json"),
     ("qwen3_vl_32b", "encoders/Qwen3-VL-32B-Instruct/tokenizer.json"),
@@ -42,6 +42,7 @@ SPECS = [
     ("qwen3_5_4b", "encoders/Qwen3_5_4B_Abliterated/tokenizer.json"),
     ("gemma3_12b", "encoders/gemma-3-12b-it-qat-q4_0-unquantized/tokenizer.json"),
     ("gemma4_12b", "encoders/gemma4-12b-ltx-v1/tokenizer.json"),
+    ("umt5_xxl", "encoders/umt5-xxl/tokenizer.json"),
 ]
 
 # ASCII, Unicode (CJK/Cyrillic/Greek/Hangul/emoji/ligatures/fullwidth/combining marks), punctuation,
@@ -150,6 +151,22 @@ BATTERY = [
     "<bos>",
     "<eos>",
     "text<end_of_turn>",
+    # UMT5 Unigram: the Replace-regex " {2,}"->" " normalizer (collapse space runs), Metaspace edges, the
+    # Viterbi unk run (consecutive unknown chars fuse to one <unk>), and the UMT5 special/extra-id tokens.
+    "a b  c   d    e",
+    "a\tb",
+    "\t",
+    "a\nb\nc",
+    "ab\n\ncd",
+    "a\u0000\u0000b",
+    "</s>",
+    "<pad>",
+    "<unk>",
+    "<s>",
+    "a</s>b",
+    "<extra_id_0>",
+    "x<extra_id_5>y",
+    "a\u2581b",
 ]
 
 

@@ -26,4 +26,14 @@ std::vector<std::u32string> split_qwen(std::u32string_view text, bool marks_in_w
 // piece; the literal split is implemented faithfully regardless. Pieces stay in raw unicode space.
 std::vector<std::u32string> split_merged_with_previous(std::u32string_view text, std::u32string_view pattern);
 
+// The mirror of split_merged_with_previous: each occurrence of the literal pattern STARTS a piece
+// (MergedWithNext). Used by the UMT5 Metaspace pre-tokenizer on the U+2581 replacement.
+std::vector<std::u32string> split_merged_with_next(std::u32string_view text, std::u32string_view pattern);
+
+// The UMT5 Metaspace pre-tokenizer (replacement="▁", add_prefix_space=true): replace every U+0020 with
+// the replacement, prepend one replacement unless the text already starts with it, then split
+// MergedWithNext on the replacement. Empty input yields no pieces. Pieces stay in raw unicode space.
+std::vector<std::u32string> split_metaspace(std::u32string_view text, std::u32string_view replacement,
+                                            bool add_prefix_space);
+
 }  // namespace zethus::tokenizers

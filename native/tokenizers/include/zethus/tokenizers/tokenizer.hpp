@@ -1,9 +1,9 @@
 // The native tokenizer (Z-839 Step 1b). Loads an HF tokenizer.json and reproduces the encode pipeline
 // (normalize -> extract added tokens -> pre-tokenize -> model -> post-process) bit-for-bit. Covers the
-// Qwen3-VL / Qwen3.5 family (NFC, Qwen Split + ByteLevel, plain BPE) and Gemma 3/4 SentencePiece (Replace
-// " "->U+2581, Split MergedWithPrevious, BPE with byte_fallback/fuse_unk, TemplateProcessing BOS).
-// Unsupported configurations refuse with Errc::Unsupported rather than emit wrong IDs. UMT5
-// (Unigram/Metaspace) lands in a later 1b sub-increment.
+// Qwen3-VL / Qwen3.5 family (NFC, Qwen Split + ByteLevel, plain BPE), Gemma 3/4 SentencePiece (Replace
+// " "->U+2581, Split MergedWithPrevious, BPE with byte_fallback/fuse_unk, TemplateProcessing BOS), and
+// UMT5 (Replace-regex " {2,}"->" ", Metaspace, Unigram Viterbi, TemplateProcessing EOS). Unsupported
+// configurations refuse with Errc::Unsupported rather than emit wrong IDs.
 #pragma once
 
 #include <cstdint>

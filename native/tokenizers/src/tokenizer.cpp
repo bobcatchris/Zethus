@@ -1,5 +1,6 @@
 #include "zethus/tokenizers/tokenizer.hpp"
 
+#include <algorithm>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -11,6 +12,7 @@
 #include "zethus/tokenizers/byte_level.hpp"
 #include "zethus/tokenizers/pretokenizer.hpp"
 #include "zethus/tokenizers/unicode.hpp"
+#include "zethus/tokenizers/unigram.hpp"
 
 namespace zethus::tokenizers {
 namespace {
@@ -33,10 +35,11 @@ struct AddedToken {
   bool normalized{false};
 };
 
-// One normalizer step. Replace carries a literal String pattern (Gemma maps " " to U+2581); Regex
-// patterns are refused until a sub-increment implements them, never approximated.
+// One normalizer step. Replace carries a literal String pattern (Gemma maps " " to U+2581).
+// CollapseSpaces is the one implemented Regex pattern, UMT5's " {2,}"->" " (collapse runs of 2+ spaces);
+// any other Regex is refused, never approximated.
 struct NormStep {
-  enum Kind { NFC, NFKC, Replace } kind{NFC};
+  enum Kind { NFC, NFKC, Replace, CollapseSpaces } kind{NFC};
   std::u32string pattern;
   std::u32string content;
 };
@@ -71,6 +74,24 @@ std::u32string replace_literal(std::u32string_view s, std::u32string_view patter
   return out;
 }
 
+// UMT5's Replace regex " {2,}"->" ": a run of two or more U+0020 becomes one space; a lone space is
+// unchanged. Collapsing every run of spaces to one is equivalent (a run of one stays one).
+std::u32string collapse_spaces(std::u32string_view s) {
+  std::u32string out;
+  out.reserve(s.size());
+  std::size_t i = 0;
+  while (i < s.size()) {
+    if (s[i] == U' ') {
+      while (i < s.size() && s[i] == U' ') ++i;
+      out.push_back(U' ');
+    } else {
+      out.push_back(s[i]);
+      ++i;
+    }
+  }
+  return out;
+}
+
 Result<std::vector<NormStep>> parse_normalizer(const j::Value& nz) {
   if (!nz.is_object()) return make_error(Errc::Corrupt, "tokenizer: normalizer not an object");
   const j::Value* ty = nz.find("type");
@@ -93,16 +114,21 @@ Result<std::vector<NormStep>> parse_normalizer(const j::Value& nz) {
   } else if (t == "NFKC") {
     step.kind = NormStep::NFKC;
   } else if (t == "Replace") {
-    step.kind = NormStep::Replace;
     const j::Value* pat = nz.find("pattern");
     if (!pat || !pat->is_object()) return make_error(Errc::Corrupt, "tokenizer: Replace pattern missing");
-    const j::Value* str = pat->find("String");
-    if (!str || !str->is_string())
-      return make_error(Errc::Unsupported, "tokenizer: only Replace String pattern implemented");
-    step.pattern = unicode::decode_utf8(str->as_string());
     const j::Value* content = nz.find("content");
     if (!content || !content->is_string()) return make_error(Errc::Corrupt, "tokenizer: Replace content missing");
-    step.content = unicode::decode_utf8(content->as_string());
+    const j::Value* str = pat->find("String");
+    const j::Value* rx = pat->find("Regex");
+    if (str && str->is_string()) {
+      step.kind = NormStep::Replace;
+      step.pattern = unicode::decode_utf8(str->as_string());
+      step.content = unicode::decode_utf8(content->as_string());
+    } else if (rx && rx->is_string() && rx->as_string() == " {2,}" && content->as_string() == " ") {
+      step.kind = NormStep::CollapseSpaces;
+    } else {
+      return make_error(Errc::Unsupported, "tokenizer: only Replace String and the \" {2,}\"->\" \" regex implemented");
+    }
   } else {
     return make_error(Errc::Unsupported, "tokenizer: normalizer '" + t + "' not implemented");
   }
@@ -115,11 +141,15 @@ Result<std::vector<NormStep>> parse_normalizer(const j::Value& nz) {
 struct Tokenizer::Impl {
   std::vector<NormStep> norm;
 
-  enum class PreTok { Qwen, GemmaSplit } pretok{PreTok::Qwen};
+  enum class PreTok { Qwen, GemmaSplit, Metaspace } pretok{PreTok::Qwen};
   bool marks_in_word{false};
   std::u32string split_pattern;  // GemmaSplit literal pattern
+  std::u32string metaspace_repl;  // Metaspace replacement (U+2581 for UMT5)
+  bool metaspace_prefix{false};   // Metaspace add_prefix_space
 
+  enum class ModelKind { Bpe, Unigram } model_kind{ModelKind::Bpe};
   BpeModel bpe;
+  UnigramModel unigram;
 
   // TemplateProcessing single-sequence template: special tokens interleaved with the encoded text (A).
   struct TplPart {
@@ -138,6 +168,7 @@ struct Tokenizer::Impl {
         case NormStep::NFC: s = unicode::normalize_nfc(s); break;
         case NormStep::NFKC: s = unicode::normalize_nfkc(s); break;
         case NormStep::Replace: s = replace_literal(s, step.pattern, step.content); break;
+        case NormStep::CollapseSpaces: s = collapse_spaces(s); break;
       }
     }
     return s;
@@ -237,6 +268,16 @@ Result<Tokenizer> Tokenizer::from_file(const std::filesystem::path& path) {
       if (inv && inv->is_bool() && inv->as_bool())
         return make_error(Errc::Unsupported, "tokenizer: invert Split not implemented");
       impl.pretok = Impl::PreTok::GemmaSplit;
+    } else if (ptype == "Metaspace") {
+      const j::Value* repl = pt->find("replacement");
+      if (!repl || !repl->is_string()) return make_error(Errc::Corrupt, "tokenizer: Metaspace replacement missing");
+      impl.metaspace_repl = unicode::decode_utf8(repl->as_string());
+      const j::Value* scheme = pt->find("prepend_scheme");
+      if (scheme && scheme->is_string() && scheme->as_string() != "first")
+        return make_error(Errc::Unsupported, "tokenizer: Metaspace prepend_scheme other than first not implemented");
+      const j::Value* aps = pt->find("add_prefix_space");
+      impl.metaspace_prefix = aps && aps->is_bool() && aps->as_bool();
+      impl.pretok = Impl::PreTok::Metaspace;
     } else {
       return make_error(Errc::Unsupported, "tokenizer: pre_tokenizer '" + ptype + "' not implemented");
     }
@@ -247,71 +288,105 @@ Result<Tokenizer> Tokenizer::from_file(const std::filesystem::path& path) {
     const j::Value* m = root.find("model");
     if (!m || !m->is_object()) return make_error(Errc::Corrupt, "tokenizer: model missing");
     const j::Value* ty = m->find("type");
-    if (!ty || !ty->is_string() || ty->as_string() != "BPE")
-      return make_error(Errc::Unsupported, "tokenizer: only the BPE model is implemented");
-    auto flag = [&](const char* key) {
-      const j::Value* v = m->find(key);
-      return v && v->is_bool() && v->as_bool();
-    };
-    auto nonempty = [&](const char* key) {
-      const j::Value* v = m->find(key);
-      return v && v->is_string() && !v->as_string().empty();
-    };
-    if (flag("ignore_merges"))
-      return make_error(Errc::Unsupported, "tokenizer: BPE ignore_merges not implemented");
-    if (nonempty("continuing_subword_prefix") || nonempty("end_of_word_suffix"))
-      return make_error(Errc::Unsupported, "tokenizer: BPE subword prefix/suffix not implemented");
-    const j::Value* drop = m->find("dropout");
-    if (drop && !drop->is_null())
-      return make_error(Errc::Unsupported, "tokenizer: BPE dropout not implemented");
+    if (!ty || !ty->is_string()) return make_error(Errc::Corrupt, "tokenizer: model missing type");
+    const std::string& mtype = ty->as_string();
+    if (mtype == "BPE") {
+      auto flag = [&](const char* key) {
+        const j::Value* v = m->find(key);
+        return v && v->is_bool() && v->as_bool();
+      };
+      auto nonempty = [&](const char* key) {
+        const j::Value* v = m->find(key);
+        return v && v->is_string() && !v->as_string().empty();
+      };
+      if (flag("ignore_merges"))
+        return make_error(Errc::Unsupported, "tokenizer: BPE ignore_merges not implemented");
+      if (nonempty("continuing_subword_prefix") || nonempty("end_of_word_suffix"))
+        return make_error(Errc::Unsupported, "tokenizer: BPE subword prefix/suffix not implemented");
+      const j::Value* drop = m->find("dropout");
+      if (drop && !drop->is_null())
+        return make_error(Errc::Unsupported, "tokenizer: BPE dropout not implemented");
 
-    BpeConfig cfg;
-    cfg.byte_fallback = flag("byte_fallback");
-    cfg.fuse_unk = flag("fuse_unk");
-    const j::Value* unk = m->find("unk_token");
-    if (unk && !unk->is_null()) {
-      if (!unk->is_string()) return make_error(Errc::Corrupt, "tokenizer: BPE unk_token not a string");
-      cfg.unk_token = unk->as_string();
-    }
-
-    const j::Value* vocab = m->find("vocab");
-    if (!vocab || !vocab->is_object()) return make_error(Errc::Corrupt, "tokenizer: BPE vocab missing");
-    std::unordered_map<std::string, std::int64_t> vmap;
-    vmap.reserve(vocab->as_object().size());
-    for (const auto& mem : vocab->as_object()) {
-      if (!mem.value.is_number()) return make_error(Errc::Corrupt, "tokenizer: vocab id not a number");
-      vmap.emplace(mem.key, num_to_i64(mem.value.as_number()));
-    }
-
-    const j::Value* merges = m->find("merges");
-    if (!merges || !merges->is_array()) return make_error(Errc::Corrupt, "tokenizer: BPE merges missing");
-    std::unordered_map<std::string, std::int64_t> mmap;
-    mmap.reserve(merges->as_array().size());
-    std::int64_t rank = 0;
-    for (const auto& el : merges->as_array()) {
-      std::string a;
-      std::string b;
-      if (el.is_array()) {
-        const auto& pair = el.as_array();
-        if (pair.size() != 2 || !pair[0].is_string() || !pair[1].is_string())
-          return make_error(Errc::Corrupt, "tokenizer: merge pair malformed");
-        a = pair[0].as_string();
-        b = pair[1].as_string();
-      } else if (el.is_string()) {
-        const std::string& s = el.as_string();
-        const auto sp = s.find(' ');
-        if (sp == std::string::npos) return make_error(Errc::Corrupt, "tokenizer: merge string malformed");
-        a = s.substr(0, sp);
-        b = s.substr(sp + 1);
-      } else {
-        return make_error(Errc::Corrupt, "tokenizer: merge entry malformed");
+      BpeConfig cfg;
+      cfg.byte_fallback = flag("byte_fallback");
+      cfg.fuse_unk = flag("fuse_unk");
+      const j::Value* unk = m->find("unk_token");
+      if (unk && !unk->is_null()) {
+        if (!unk->is_string()) return make_error(Errc::Corrupt, "tokenizer: BPE unk_token not a string");
+        cfg.unk_token = unk->as_string();
       }
-      std::string key = a;
-      key.push_back('\0');
-      key += b;
-      mmap.emplace(std::move(key), rank++);
+
+      const j::Value* vocab = m->find("vocab");
+      if (!vocab || !vocab->is_object()) return make_error(Errc::Corrupt, "tokenizer: BPE vocab missing");
+      std::unordered_map<std::string, std::int64_t> vmap;
+      vmap.reserve(vocab->as_object().size());
+      for (const auto& mem : vocab->as_object()) {
+        if (!mem.value.is_number()) return make_error(Errc::Corrupt, "tokenizer: vocab id not a number");
+        vmap.emplace(mem.key, num_to_i64(mem.value.as_number()));
+      }
+
+      const j::Value* merges = m->find("merges");
+      if (!merges || !merges->is_array()) return make_error(Errc::Corrupt, "tokenizer: BPE merges missing");
+      std::unordered_map<std::string, std::int64_t> mmap;
+      mmap.reserve(merges->as_array().size());
+      std::int64_t rank = 0;
+      for (const auto& el : merges->as_array()) {
+        std::string a;
+        std::string b;
+        if (el.is_array()) {
+          const auto& pair = el.as_array();
+          if (pair.size() != 2 || !pair[0].is_string() || !pair[1].is_string())
+            return make_error(Errc::Corrupt, "tokenizer: merge pair malformed");
+          a = pair[0].as_string();
+          b = pair[1].as_string();
+        } else if (el.is_string()) {
+          const std::string& s = el.as_string();
+          const auto sp = s.find(' ');
+          if (sp == std::string::npos) return make_error(Errc::Corrupt, "tokenizer: merge string malformed");
+          a = s.substr(0, sp);
+          b = s.substr(sp + 1);
+        } else {
+          return make_error(Errc::Corrupt, "tokenizer: merge entry malformed");
+        }
+        std::string key = a;
+        key.push_back('\0');
+        key += b;
+        mmap.emplace(std::move(key), rank++);
+      }
+      impl.bpe = BpeModel(std::move(vmap), std::move(mmap), std::move(cfg));
+      impl.model_kind = Impl::ModelKind::Bpe;
+    } else if (mtype == "Unigram") {
+      const j::Value* bf = m->find("byte_fallback");
+      if (bf && bf->is_bool() && bf->as_bool())
+        return make_error(Errc::Unsupported, "tokenizer: Unigram byte_fallback not implemented");
+      const j::Value* vocab = m->find("vocab");
+      if (!vocab || !vocab->is_array()) return make_error(Errc::Corrupt, "tokenizer: Unigram vocab missing");
+      std::unordered_map<std::string, UnigramModel::Entry> vmap;
+      vmap.reserve(vocab->as_array().size());
+      double min_score = 0.0;
+      std::int64_t idx = 0;
+      for (const auto& el : vocab->as_array()) {
+        if (!el.is_array()) return make_error(Errc::Corrupt, "tokenizer: Unigram vocab entry not an array");
+        const auto& pair = el.as_array();
+        if (pair.size() != 2 || !pair[0].is_string() || !pair[1].is_number())
+          return make_error(Errc::Corrupt, "tokenizer: Unigram vocab entry malformed");
+        const double score = pair[1].as_number().f64;
+        vmap.emplace(pair[0].as_string(), UnigramModel::Entry{idx, score});
+        min_score = std::min(min_score, score);
+        ++idx;
+      }
+      std::int64_t unk_id = -1;
+      const j::Value* unk = m->find("unk_id");
+      if (unk && !unk->is_null()) {
+        if (!unk->is_number()) return make_error(Errc::Corrupt, "tokenizer: Unigram unk_id not a number");
+        unk_id = num_to_i64(unk->as_number());
+      }
+      // HF's Unigram unk penalty is min_score - 10; an unknown character has no alternative segmentation.
+      impl.unigram = UnigramModel(std::move(vmap), unk_id, min_score - 10.0);
+      impl.model_kind = Impl::ModelKind::Unigram;
+    } else {
+      return make_error(Errc::Unsupported, "tokenizer: model '" + mtype + "' not implemented");
     }
-    impl.bpe = BpeModel(std::move(vmap), std::move(mmap), std::move(cfg));
   }
 
   // post_processor: ByteLevel (adds nothing on encode) or TemplateProcessing (Gemma BOS / UMT5 EOS).
@@ -384,16 +459,24 @@ Result<Encoding> Tokenizer::encode(std::string_view text, bool add_special_token
   auto flush_run = [&]() {
     if (run.empty()) return;
     const std::u32string norm = impl.normalize(run);
-    if (impl.pretok == Impl::PreTok::Qwen) {
-      for (const auto& piece : split_qwen(norm, impl.marks_in_word)) {
-        const auto ids = impl.bpe.encode_word(to_byte_level(piece));
-        enc.ids.insert(enc.ids.end(), ids.begin(), ids.end());
+    std::vector<std::u32string> pieces;
+    switch (impl.pretok) {
+      case Impl::PreTok::Qwen: pieces = split_qwen(norm, impl.marks_in_word); break;
+      case Impl::PreTok::GemmaSplit: pieces = split_merged_with_previous(norm, impl.split_pattern); break;
+      case Impl::PreTok::Metaspace:
+        pieces = split_metaspace(norm, impl.metaspace_repl, impl.metaspace_prefix);
+        break;
+    }
+    for (const auto& piece : pieces) {
+      std::vector<std::int64_t> ids;
+      if (impl.model_kind == Impl::ModelKind::Unigram) {
+        ids = impl.unigram.encode_word(piece);
+      } else if (impl.pretok == Impl::PreTok::Qwen) {
+        ids = impl.bpe.encode_word(to_byte_level(piece));
+      } else {
+        ids = impl.bpe.encode_word(piece);
       }
-    } else {
-      for (const auto& piece : split_merged_with_previous(norm, impl.split_pattern)) {
-        const auto ids = impl.bpe.encode_word(piece);
-        enc.ids.insert(enc.ids.end(), ids.begin(), ids.end());
-      }
+      enc.ids.insert(enc.ids.end(), ids.begin(), ids.end());
     }
     run.clear();
   };

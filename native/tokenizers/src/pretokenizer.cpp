@@ -164,4 +164,44 @@ std::vector<std::u32string> split_merged_with_previous(std::u32string_view text,
   return out;
 }
 
+std::vector<std::u32string> split_merged_with_next(std::u32string_view text, std::u32string_view pattern) {
+  std::vector<std::u32string> out;
+  if (text.empty()) return out;
+  if (pattern.empty()) {
+    out.emplace_back(text);
+    return out;
+  }
+  std::size_t start = 0;
+  std::size_t i = 0;
+  while (i < text.size()) {
+    if (i + pattern.size() <= text.size() && text.compare(i, pattern.size(), pattern) == 0) {
+      if (i > start) out.emplace_back(text.substr(start, i - start));
+      start = i;
+      i += pattern.size();
+    } else {
+      ++i;
+    }
+  }
+  if (start < text.size()) out.emplace_back(text.substr(start));
+  return out;
+}
+
+std::vector<std::u32string> split_metaspace(std::u32string_view text, std::u32string_view replacement,
+                                            bool add_prefix_space) {
+  if (text.empty()) return {};
+  std::u32string s;
+  s.reserve(text.size());
+  for (const char32_t c : text) {
+    if (c == U' ') {
+      s.append(replacement);
+    } else {
+      s.push_back(c);
+    }
+  }
+  if (add_prefix_space && !replacement.empty() && s.compare(0, replacement.size(), replacement) != 0) {
+    s.insert(0, replacement);
+  }
+  return split_merged_with_next(s, replacement);
+}
+
 }  // namespace zethus::tokenizers
