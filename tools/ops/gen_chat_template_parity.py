@@ -2,10 +2,16 @@
 
 The native Jinja-subset engine (native/tokenizers/jinja) must reproduce HF apply_chat_template's
 rendered prompt bit-for-bit, and the existing native tokenizer must then encode it to the same IDs.
-This script is the reference side: it loads each family's real tokenizer with HF AutoTokenizer and
-calls apply_chat_template (the truest reference, including HF's special-token injection), capturing
-both the rendered string (tokenize=False) and the IDs (tokenize=True). The host ctest reads the
-committed golden, renders natively, and compares the string then the IDs.
+This script is the reference side: it loads each family's real tokenizer and calls apply_chat_template
+(the truest reference, including HF's special-token injection), capturing both the rendered string
+(tokenize=False) and the IDs (tokenize=True). The host ctest reads the committed golden, renders
+natively, and compares the string then the IDs.
+
+Loading: AutoTokenizer.from_pretrained is preferred. Some shipped configs trip transformers (Qwen3-VL
+sets extra_special_tokens to a list, which raises AttributeError), so those fall back to
+PreTrainedTokenizerFast built from the raw tokenizer.json (the same encode pipeline gen_tokenizer_parity
+validates) with the chat template and special tokens read explicitly from disk. Both paths render with
+HF's Jinja environment and encode with the same tokenizer.json, so the reference is identical.
 
 The golden is committed; refresh by hand when a spec or the battery changes. Checkpoints resolve
 through ZETHUS_CKPTS_DIR or <repo>/ckpts (same convention as gen_tokenizer_parity.py).
@@ -29,12 +35,45 @@ def ckpts_root() -> Path:
     return ROOT / "ckpts"
 
 
-# name -> (encoder dir, template file). The template file is chat_template.jinja, chat_template.json
-# ({"chat_template": "..."}), or tokenizer_config.json (embedded chat_template).
-# Increment 1: Gemma 3. Later increments add Qwen3-VL, Qwen3.5, Gemma 4.
+# name -> (encoder dir, template file). The template file is chat_template.jinja (raw),
+# chat_template.json ({"chat_template": "..."}), or tokenizer_config.json (embedded chat_template).
+# Increment 1: Gemma 3. Increment 2: Qwen3-VL (non-tools shapes). Later: Qwen3.5, Gemma 4.
 SPECS = [
     ("gemma3_12b", "encoders/gemma-3-12b-it-qat-q4_0-unquantized", "chat_template.json"),
+    ("qwen3_vl_4b", "encoders/Qwen3-VL-4B-Instruct", "chat_template.jinja"),
 ]
+
+
+def read_template(enc_path: Path, tmpl_file: str) -> str:
+    p = enc_path / tmpl_file
+    text = p.read_text(encoding="utf-8")
+    if p.suffix == ".json":
+        return json.loads(text)["chat_template"]
+    return text
+
+
+def load_tokenizer(enc_path: Path, tmpl_file: str):
+    from transformers import AutoTokenizer
+
+    try:
+        return AutoTokenizer.from_pretrained(str(enc_path)), "auto"
+    except Exception:
+        # Configs transformers cannot parse (e.g. Qwen3-VL extra_special_tokens list): build the fast
+        # tokenizer straight from tokenizer.json and inject the template + special tokens from disk.
+        from tokenizers import Tokenizer
+        from transformers import PreTrainedTokenizerFast
+
+        cfg = json.loads((enc_path / "tokenizer_config.json").read_text(encoding="utf-8"))
+        tok = Tokenizer.from_file(str(enc_path / "tokenizer.json"))
+        tk = PreTrainedTokenizerFast(
+            tokenizer_object=tok,
+            chat_template=read_template(enc_path, tmpl_file),
+            bos_token=cfg.get("bos_token"),
+            eos_token=cfg.get("eos_token"),
+            unk_token=cfg.get("unk_token"),
+            pad_token=cfg.get("pad_token"),
+        )
+        return tk, "fast-fallback"
 
 
 def gemma3_battery() -> list[dict]:
@@ -56,17 +95,38 @@ def gemma3_battery() -> list[dict]:
     ]
 
 
-BATTERIES = {"gemma3_12b": gemma3_battery}
+def qwen3_vl_battery() -> list[dict]:
+    # Non-tools shapes the diffusion text-encoder path and the gate exercise: namespace vision counts,
+    # dict membership ('image' in content), loop.first/index0, system/user/assistant turns.
+    return [
+        {"messages": [{"role": "user", "content": "Hello"}], "add_generation_prompt": True},
+        {"messages": [{"role": "user", "content": "Hello"}], "add_generation_prompt": False},
+        {"messages": [{"role": "system", "content": "You are helpful."}, {"role": "user", "content": "Hi"}], "add_generation_prompt": True},
+        {"messages": [{"role": "system", "content": "You are helpful."}, {"role": "user", "content": "Hi"}], "add_generation_prompt": False},
+        {"messages": [{"role": "user", "content": "Hi"}, {"role": "assistant", "content": "Hello!"}, {"role": "user", "content": "Bye"}], "add_generation_prompt": True},
+        {"messages": [{"role": "user", "content": "café naïve 中文 😀"}], "add_generation_prompt": True},
+        {"messages": [{"role": "user", "content": ""}], "add_generation_prompt": True},
+        {"messages": [{"role": "user", "content": [{"type": "text", "text": "Describe this."}]}], "add_generation_prompt": True},
+        {"messages": [{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": "Describe"}]}], "add_generation_prompt": True},
+        {"messages": [{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": "Describe"}]}], "add_generation_prompt": True, "extra": {"add_vision_id": True}},
+        {"messages": [{"role": "user", "content": [{"type": "image"}, {"type": "image"}, {"type": "text", "text": "Both"}]}], "add_generation_prompt": True, "extra": {"add_vision_id": True}},
+        {"messages": [{"role": "user", "content": [{"type": "video"}, {"type": "text", "text": "Clip"}]}], "add_generation_prompt": True, "extra": {"add_vision_id": True}},
+        {"messages": [{"role": "user", "content": [{"image": "x.png"}, {"type": "text", "text": "Legacy"}]}], "add_generation_prompt": True},
+        {"messages": [{"role": "system", "content": [{"type": "text", "text": "Sys."}]}, {"role": "user", "content": "Q"}], "add_generation_prompt": True},
+        {"messages": [{"role": "user", "content": "line1\nline2"}], "add_generation_prompt": True},
+        {"messages": [{"role": "user", "content": "a<|im_start|>b<|vision_start|>c"}], "add_generation_prompt": True},
+    ]
+
+
+BATTERIES = {"gemma3_12b": gemma3_battery, "qwen3_vl_4b": qwen3_vl_battery}
 
 
 def main() -> int:
-    from transformers import AutoTokenizer
-
     root = ckpts_root()
     specs = []
     for name, enc_dir, tmpl_file in SPECS:
         enc_path = root / enc_dir
-        tk = AutoTokenizer.from_pretrained(str(enc_path))
+        tk, how = load_tokenizer(enc_path, tmpl_file)
         cases = []
         for shape in BATTERIES[name]():
             messages = shape["messages"]
@@ -83,7 +143,7 @@ def main() -> int:
             cases.append({"messages": messages, "kwargs": kwargs, "rendered": rendered, "ids": ids})
         specs.append({"name": name, "encoder": enc_dir, "template": tmpl_file,
                       "tokenizer": f"{enc_dir}/tokenizer.json", "cases": cases})
-        print(f"  {name}: {len(cases)} cases")
+        print(f"  {name} [{how}]: {len(cases)} cases")
         for c in cases[:2]:
             print(f"    rendered={c['rendered']!r}")
     OUT.parent.mkdir(parents=True, exist_ok=True)

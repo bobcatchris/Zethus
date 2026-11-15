@@ -482,6 +482,576 @@
      ]
     }
    ]
+  },
+  {
+   "name": "qwen3_vl_4b",
+   "encoder": "encoders/Qwen3-VL-4B-Instruct",
+   "template": "chat_template.jinja",
+   "tokenizer": "encoders/Qwen3-VL-4B-Instruct/tokenizer.json",
+   "cases": [
+    {
+     "messages": [
+      {
+       "role": "user",
+       "content": "Hello"
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": true,
+      "eos_token": "<|im_end|>",
+      "pad_token": "<|endoftext|>"
+     },
+     "rendered": "<|im_start|>user\nHello<|im_end|>\n<|im_start|>assistant\n",
+     "ids": [
+      151644,
+      872,
+      198,
+      9707,
+      151645,
+      198,
+      151644,
+      77091,
+      198
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "user",
+       "content": "Hello"
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": false,
+      "eos_token": "<|im_end|>",
+      "pad_token": "<|endoftext|>"
+     },
+     "rendered": "<|im_start|>user\nHello<|im_end|>\n",
+     "ids": [
+      151644,
+      872,
+      198,
+      9707,
+      151645,
+      198
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "system",
+       "content": "You are helpful."
+      },
+      {
+       "role": "user",
+       "content": "Hi"
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": true,
+      "eos_token": "<|im_end|>",
+      "pad_token": "<|endoftext|>"
+     },
+     "rendered": "<|im_start|>system\nYou are helpful.<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n",
+     "ids": [
+      151644,
+      8948,
+      198,
+      2610,
+      525,
+      10950,
+      13,
+      151645,
+      198,
+      151644,
+      872,
+      198,
+      13048,
+      151645,
+      198,
+      151644,
+      77091,
+      198
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "system",
+       "content": "You are helpful."
+      },
+      {
+       "role": "user",
+       "content": "Hi"
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": false,
+      "eos_token": "<|im_end|>",
+      "pad_token": "<|endoftext|>"
+     },
+     "rendered": "<|im_start|>system\nYou are helpful.<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n",
+     "ids": [
+      151644,
+      8948,
+      198,
+      2610,
+      525,
+      10950,
+      13,
+      151645,
+      198,
+      151644,
+      872,
+      198,
+      13048,
+      151645,
+      198
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "user",
+       "content": "Hi"
+      },
+      {
+       "role": "assistant",
+       "content": "Hello!"
+      },
+      {
+       "role": "user",
+       "content": "Bye"
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": true,
+      "eos_token": "<|im_end|>",
+      "pad_token": "<|endoftext|>"
+     },
+     "rendered": "<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\nHello!<|im_end|>\n<|im_start|>user\nBye<|im_end|>\n<|im_start|>assistant\n",
+     "ids": [
+      151644,
+      872,
+      198,
+      13048,
+      151645,
+      198,
+      151644,
+      77091,
+      198,
+      9707,
+      0,
+      151645,
+      198,
+      151644,
+      872,
+      198,
+      1359,
+      68,
+      151645,
+      198,
+      151644,
+      77091,
+      198
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "user",
+       "content": "café naïve 中文 😀"
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": true,
+      "eos_token": "<|im_end|>",
+      "pad_token": "<|endoftext|>"
+     },
+     "rendered": "<|im_start|>user\ncafé naïve 中文 😀<|im_end|>\n<|im_start|>assistant\n",
+     "ids": [
+      151644,
+      872,
+      198,
+      924,
+      58858,
+      94880,
+      586,
+      72858,
+      16744,
+      90316,
+      151645,
+      198,
+      151644,
+      77091,
+      198
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "user",
+       "content": ""
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": true,
+      "eos_token": "<|im_end|>",
+      "pad_token": "<|endoftext|>"
+     },
+     "rendered": "<|im_start|>user\n<|im_end|>\n<|im_start|>assistant\n",
+     "ids": [
+      151644,
+      872,
+      198,
+      151645,
+      198,
+      151644,
+      77091,
+      198
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "user",
+       "content": [
+        {
+         "type": "text",
+         "text": "Describe this."
+        }
+       ]
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": true,
+      "eos_token": "<|im_end|>",
+      "pad_token": "<|endoftext|>"
+     },
+     "rendered": "<|im_start|>user\nDescribe this.<|im_end|>\n<|im_start|>assistant\n",
+     "ids": [
+      151644,
+      872,
+      198,
+      74785,
+      419,
+      13,
+      151645,
+      198,
+      151644,
+      77091,
+      198
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "user",
+       "content": [
+        {
+         "type": "image"
+        },
+        {
+         "type": "text",
+         "text": "Describe"
+        }
+       ]
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": true,
+      "eos_token": "<|im_end|>",
+      "pad_token": "<|endoftext|>"
+     },
+     "rendered": "<|im_start|>user\n<|vision_start|><|image_pad|><|vision_end|>Describe<|im_end|>\n<|im_start|>assistant\n",
+     "ids": [
+      151644,
+      872,
+      198,
+      151652,
+      151655,
+      151653,
+      74785,
+      151645,
+      198,
+      151644,
+      77091,
+      198
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "user",
+       "content": [
+        {
+         "type": "image"
+        },
+        {
+         "type": "text",
+         "text": "Describe"
+        }
+       ]
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": true,
+      "add_vision_id": true,
+      "eos_token": "<|im_end|>",
+      "pad_token": "<|endoftext|>"
+     },
+     "rendered": "<|im_start|>user\nPicture 1: <|vision_start|><|image_pad|><|vision_end|>Describe<|im_end|>\n<|im_start|>assistant\n",
+     "ids": [
+      151644,
+      872,
+      198,
+      24669,
+      220,
+      16,
+      25,
+      220,
+      151652,
+      151655,
+      151653,
+      74785,
+      151645,
+      198,
+      151644,
+      77091,
+      198
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "user",
+       "content": [
+        {
+         "type": "image"
+        },
+        {
+         "type": "image"
+        },
+        {
+         "type": "text",
+         "text": "Both"
+        }
+       ]
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": true,
+      "add_vision_id": true,
+      "eos_token": "<|im_end|>",
+      "pad_token": "<|endoftext|>"
+     },
+     "rendered": "<|im_start|>user\nPicture 1: <|vision_start|><|image_pad|><|vision_end|>Picture 2: <|vision_start|><|image_pad|><|vision_end|>Both<|im_end|>\n<|im_start|>assistant\n",
+     "ids": [
+      151644,
+      872,
+      198,
+      24669,
+      220,
+      16,
+      25,
+      220,
+      151652,
+      151655,
+      151653,
+      24669,
+      220,
+      17,
+      25,
+      220,
+      151652,
+      151655,
+      151653,
+      20629,
+      151645,
+      198,
+      151644,
+      77091,
+      198
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "user",
+       "content": [
+        {
+         "type": "video"
+        },
+        {
+         "type": "text",
+         "text": "Clip"
+        }
+       ]
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": true,
+      "add_vision_id": true,
+      "eos_token": "<|im_end|>",
+      "pad_token": "<|endoftext|>"
+     },
+     "rendered": "<|im_start|>user\nVideo 1: <|vision_start|><|video_pad|><|vision_end|>Clip<|im_end|>\n<|im_start|>assistant\n",
+     "ids": [
+      151644,
+      872,
+      198,
+      10724,
+      220,
+      16,
+      25,
+      220,
+      151652,
+      151656,
+      151653,
+      20935,
+      151645,
+      198,
+      151644,
+      77091,
+      198
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "user",
+       "content": [
+        {
+         "image": "x.png"
+        },
+        {
+         "type": "text",
+         "text": "Legacy"
+        }
+       ]
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": true,
+      "eos_token": "<|im_end|>",
+      "pad_token": "<|endoftext|>"
+     },
+     "rendered": "<|im_start|>user\n<|vision_start|><|image_pad|><|vision_end|>Legacy<|im_end|>\n<|im_start|>assistant\n",
+     "ids": [
+      151644,
+      872,
+      198,
+      151652,
+      151655,
+      151653,
+      77415,
+      151645,
+      198,
+      151644,
+      77091,
+      198
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "system",
+       "content": [
+        {
+         "type": "text",
+         "text": "Sys."
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "content": "Q"
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": true,
+      "eos_token": "<|im_end|>",
+      "pad_token": "<|endoftext|>"
+     },
+     "rendered": "<|im_start|>system\nSys.<|im_end|>\n<|im_start|>user\nQ<|im_end|>\n<|im_start|>assistant\n",
+     "ids": [
+      151644,
+      8948,
+      198,
+      32792,
+      13,
+      151645,
+      198,
+      151644,
+      872,
+      198,
+      48,
+      151645,
+      198,
+      151644,
+      77091,
+      198
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "user",
+       "content": "line1\nline2"
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": true,
+      "eos_token": "<|im_end|>",
+      "pad_token": "<|endoftext|>"
+     },
+     "rendered": "<|im_start|>user\nline1\nline2<|im_end|>\n<|im_start|>assistant\n",
+     "ids": [
+      151644,
+      872,
+      198,
+      1056,
+      16,
+      198,
+      1056,
+      17,
+      151645,
+      198,
+      151644,
+      77091,
+      198
+     ]
+    },
+    {
+     "messages": [
+      {
+       "role": "user",
+       "content": "a<|im_start|>b<|vision_start|>c"
+      }
+     ],
+     "kwargs": {
+      "add_generation_prompt": true,
+      "eos_token": "<|im_end|>",
+      "pad_token": "<|endoftext|>"
+     },
+     "rendered": "<|im_start|>user\na<|im_start|>b<|vision_start|>c<|im_end|>\n<|im_start|>assistant\n",
+     "ids": [
+      151644,
+      872,
+      198,
+      64,
+      151644,
+      65,
+      151652,
+      66,
+      151645,
+      198,
+      151644,
+      77091,
+      198
+     ]
+    }
+   ]
   }
  ]
 }
