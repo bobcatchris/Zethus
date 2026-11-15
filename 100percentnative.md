@@ -1,246 +1,200 @@
 # 100% Native C++ Handoff & Execution Plan (`100percentnative`)
 
-**Date:** 2026-11-14  
-**Repo:** `S:/Zethus` (`main` at `551eb201` + uncommitted spatial-outpaint & Krea2 UI/bridge fixes)  
-**Target:** Eliminate the Python inference worker (`worker.py` / PyTorch / MMGP / Comfy-Kitchen / Triton) completely. Every tokenizer, text/vision encoder, DiT, VAE, vocoder, LoRA loader, image/mask/outpaint preprocessor, sampler, and media exporter runs **100% in C++20 / HIP / CUDA** inside [`zethus-core`](S:/Zethus/native/core/CMakeLists.txt) and its plugin DLLs — modeled after the pure-C/C++ architecture proven in [`leejet/stable-diffusion.cpp`](https://github.com/leejet/stable-diffusion.cpp).  
-**Primary GPU Baseline:** AMD Radeon RX 7900 XTX (`windows+gfx1100`, 24 GB VRAM, WDDM 3.2, `20,876 MB` Profile 4 cap, `0.0 MB` judged shared spill) + NVIDIA (`cuda`, `sm_120`) + lower-tier GPUs (8 / 12 / 16 GB VRAM).
+**Date:** 2026-11-14 (re-verified against HEAD `de057931`, clean working tree)
+**Repo:** `S:/Zethus` (`main`; the spatial-outpaint / Krea2 conditioning / all-model LoRA work this plan depends on is **landed**: `0ac8e40e`, `de057931`, `551eb201`, `59041732`).
+**Target:** Eliminate the Python inference worker (`worker.py` / PyTorch / MMGP / Comfy-Kitchen / Triton) completely. Every tokenizer, text/vision encoder, DiT, VAE, vocoder, LoRA loader, image/mask/outpaint preprocessor, sampler, and media exporter runs **100% in C++20 / HIP / CUDA** inside [`zethus-core`](S:/Zethus/native/core/CMakeLists.txt) and its plugin DLLs.
+**Primary GPU Baseline:** AMD Radeon RX 7900 XTX (`windows+gfx1100`, 24 GB VRAM, WDDM 3.2, `20,876 MB` standing dedicated cap, `0.0 MB` judged shared spill) + NVIDIA (`cuda`, `sm_120`) + lower-tier GPUs (8 / 12 / 16 GB VRAM).
 
-> **No-BS Rule:** Previous docs ([`docs/ALL_MODELS_NATIVE_PLAN.md`](S:/Zethus/docs/ALL_MODELS_NATIVE_PLAN.md)) and commits (`9050e3ea`) left broken stubs and optimistic prose behind. Every claim below is verified against actual files on disk on `2026-11-14`. Nothing counts as "native" until C++ loads real weights, executes real tensor math on GPU, writes real `.png`/`.mp4` media, passes golden parity + cancel `< 250 ms` + `0.0 MB` spill, and passes [`tools/ops/native_receipt_judge.py`](S:/Zethus/tools/ops/native_receipt_judge.py) with **zero Python worker involvement**.
+> **No-BS Rule:** Previous docs ([`docs/ALL_MODELS_NATIVE_PLAN.md`](S:/Zethus/docs/ALL_MODELS_NATIVE_PLAN.md)) and commits (`9050e3ea`, `63568411`) left broken stubs and optimistic prose behind. Nothing counts as "native" until C++ loads real weights, executes real tensor math on GPU, writes real `.png`/`.mp4` media, passes golden parity + cancel `< 250 ms` + `0.0 MB` judged spill, and passes [`tools/ops/native_receipt_judge.py`](S:/Zethus/tools/ops/native_receipt_judge.py) with **zero Python worker involvement**.
+>
+> **Board state:** cards `Z-830`–`Z-838` are **all DONE** — but several of their "DONE" claims are stubs or false receipts (§1.3). This plan does not "finish" those cards; it files **new** follow-up cards from `Z-839` in the **M4 lane** and repairs the truth they left behind. The build order (§4 / §6) is a strict dependency chain; every family-closing step banks a 100% native family.
 
 ---
 
 ## 1. Ground-Truth Audit: Where Zethus Actually Stands Today
 
-**0 out of 16 model families run 100% in C++ end-to-end.**  
-Source of truth: [`backend/app/engine/ipc/native_routes.json`](S:/Zethus/backend/app/engine/ipc/native_routes.json) (corrected by the `2026-11-14` truth pass) and [`native/core/src/`](S:/Zethus/native/core/CMakeLists.txt).
+**0 out of 16 model families run 100% in C++ end-to-end on `main`.**
+Source of truth: [`backend/app/engine/ipc/native_routes.json`](S:/Zethus/backend/app/engine/ipc/native_routes.json) (2026-11-14 truth pass) and [`native/core/src/`](S:/Zethus/native/core/CMakeLists.txt).
 
 ### 1.1 Per-Family Truth Table (`windows+gfx1100`)
 
-| Family | `native_routes.json` State | Execution Mode Today | Real C++ Components Already Built | Still Running in Python / Stubbed / Missing |
+| Family | Route State | Execution Mode Today | Real C++ Components Already Built | Still Running in Python / Stubbed / Missing |
 | :--- | :--- | :--- | :--- | :--- |
-| `ltx25_distilled` | `memory_verified` | `hybrid` | LTX DiT, text proj & connectors ([`ltx25_text.cpp`](S:/Zethus/native/core/src/ltx25_text.cpp)), upscaler, video VAE, audio VAE, vocoder, LoRA branches ([`ltx25_adapters.cpp`](S:/Zethus/native/core/src/ltx25_adapters.cpp)), FFmpeg mux | **Gemma 4 12B text encoder + tokenizer** (`hybrid_components: ["text_encoder"]`); `"auto"` attention uses `sdpa` instead of `flash`; I2V/FL2V/mask/guide/outpaint/camera conditioning rejected or Python-only |
-| `ltx25_uncensored` | `e2e_verified` (`<= 6,656` stage-2 tokens) | `hybrid` (legacy above 121f @ 832x512) | Same as `ltx25_distilled` + native `DEQUANT_Q6_K` GGUF transformer | **Gemma 4 12B text encoder + tokenizer**; fails/spills above 121f @ 832x512; cancel measured `264 ms` (`> 250 ms` limit); no LoRA route accepted |
-| `ltx23_distilled` | `e2e_verified` | `hybrid` | Shared [`ltx25_pipeline.cpp`](S:/Zethus/native/core/src/ltx25_pipeline.cpp) two-stage + ConvRot INT8 | **Gemma 3 12B text encoder + tokenizer** (`text_encoder` staged by Python) |
-| `ltx23_uncensored` | `e2e_verified` | `hybrid` | Shared `ltx25_pipeline` + GGUF `Q6_K` | **Gemma 3 12B text encoder + tokenizer** (`text_encoder` staged by Python) |
-| `sulphur` | `e2e_verified` | `hybrid` | Shared `ltx25_pipeline` + FP8 host-dequant (`W8A16`) in [`ltx25_weights.cpp`](S:/Zethus/native/core/src/ltx25_weights.cpp) | **Gemma 3 12B text encoder + tokenizer**; host FP8 dequant instead of GPU kernel; missing native conditioning |
-| `h3_fl2va` | `e2e_verified` | `hybrid` | H3 DiT ([`h3_transformer.cpp`](S:/Zethus/native/core/src/h3_transformer.cpp)), PDD, Veda sparse attn ([`h3_veda.cpp`](S:/Zethus/native/core/src/h3_veda.cpp)), `FLASH_ATTN` | **Qwen3-VL-32B text/vision encoder**, **noise tape**, **keyframe VAE encode**, **H3 Video VAE decode**, **H3 Audio VAE decode**, **FFmpeg mux** all in Python |
-| `h3_eros` | `e2e_verified` | `hybrid` | H3 DiT + NVFP4 host dequant + Veda sparse attn | Same 3 Python components (`text_encoder`, `video_vae`, `audio_vae`) + NVFP4 dequant runs on host CPU instead of GPU |
-| `h3_fasth3_omni` | `memory_verified` | `hybrid` | H3 DiT + VSA sparse attn ([`h3_vsa.cpp`](S:/Zethus/native/core/src/h3_vsa.cpp)) + multi-ref latent packing | Same 3 Python components (`text_encoder`, `video_vae`, `audio_vae`) + Python ref-image encoding |
-| `h3_fasth3_omni_w4a8` | `memory_verified` | `hybrid` | H3 DiT + native HIP W4A8 kernel ([`zethus_w4a8_kernels.hip`](S:/Zethus/backend/app/kernels/src/zethus_w4a8_kernels.hip)) + VSA | Same `hybrid_components` in [`native_routes.json`](S:/Zethus/backend/app/engine/ipc/native_routes.json#L91-L96); no C++ `qwen3vl` or H3 VAEs in `native/core` on `main`; missing cancel leg (`<= 22f` only) |
-| `wan22` | `build_verified` (demoted) | **Legacy Python** | [`wan22_pipeline.cpp`](S:/Zethus/native/core/src/wan22_pipeline.cpp), 40-block dual-expert DiT, UMT5 forward ([`wan22_text.cpp`](S:/Zethus/native/core/src/wan22_text.cpp)), Wan VAE enc/dec, Philox noise, `FLASH_ATTN` wired | **Gated closed** by `ZETHUS_WAN22_ROUTE=open` in [`ipc_engine.cpp:2302`](S:/Zethus/native/core/src/ipc_engine.cpp#L2302-L2306); still requires Python to stage `input_ids`/`attention_mask` (no C++ SentencePiece) & `pixel_values` `[1,3,H,W]` safetensors; GPU window (`<= 93.67 s`) in [`handoff.md`](S:/Zethus/handoff.md) pending; lacks T2V/LoRAs/outpaint |
-| `qwen21_base` | `build_verified` (demoted) | **Legacy Python** | Only [`models::dit2d::plan`](S:/Zethus/native/models/src/dit2d.cpp) (dimension snap + step count) & manifest metadata | **100% NO-OP STUB** ([`dit2d_pipeline.cpp`](S:/Zethus/native/core/src/dit2d_pipeline.cpp#L15-L55)) — no weights, no Qwen3-VL-8B, no Qwen 2.1 DiT, no Qwen VAE, no PNG output |
-| `qwen21_turbo` | `build_verified` (demoted) | **Legacy Python** | Same (`plan` only) | **100% NO-OP STUB** |
-| `qwen21_noctq` | `build_verified` (demoted) | **Legacy Python** | Same (`plan` only) | **100% NO-OP STUB** |
-| `krea_noct` | `build_verified` (demoted) | **Legacy Python** | Same (`plan` only) | **100% NO-OP STUB** — no Qwen3-VL-4B text/vision, no `SingleStreamDiT`, no Wan2.1 VAE, no Edit/Style/Pose LoRAs, no flow img2img |
-| `krea2_turbo` | `build_verified` (demoted) | **Legacy Python** | Same (`plan` only) | **100% NO-OP STUB** |
-| `krea2_raw` | `build_verified` (demoted) | **Legacy Python** | Same (`plan` only) | **100% NO-OP STUB** |
+| `ltx25_distilled` | `memory_verified` | `hybrid` | LTX DiT, text proj & connectors ([`ltx25_text.cpp`](S:/Zethus/native/core/src/ltx25_text.cpp)), upscaler, video VAE, audio VAE, vocoder, LoRA branches ([`ltx25_adapters.cpp`](S:/Zethus/native/core/src/ltx25_adapters.cpp)), FFmpeg mux | **Gemma 4 12B encoder + tokenizer** (`hybrid_components: ["text_encoder"]`); `auto` attention is SDPA (byte-identical anchor, §1.2.4); native route **rejects** I2V/FL2V/mask/guide/outpaint/camera ([`ipc_engine.cpp:534-544`](S:/Zethus/native/core/src/ipc_engine.cpp#L534)) |
+| `ltx25_uncensored` | `e2e_verified` (`<= 6,656` stage-2 tokens) | `hybrid` (legacy above 121f @ 832x512) | Same + native `DEQUANT_Q6_K` GGUF transformer | **Gemma 4 12B encoder + tokenizer**; fails/spills above 121f @ 832x512; cancel measured `264 ms` (`> 250 ms`); `accepts.adapters=false` (no LoRA route) |
+| `ltx23_distilled` | `e2e_verified` | `hybrid` | Shared [`ltx25_pipeline.cpp`](S:/Zethus/native/core/src/ltx25_pipeline.cpp) two-stage + ConvRot INT8 | **Gemma 3 12B encoder + tokenizer** (`text_encoder` staged by Python) |
+| `ltx23_uncensored` | `e2e_verified` | `hybrid` | Shared `ltx25_pipeline` + GGUF `Q6_K` | **Gemma 3 12B encoder + tokenizer** |
+| `sulphur` | `e2e_verified` | `hybrid` | Shared `ltx25_pipeline` + FP8 host-dequant (`W8A16`) in [`ltx25_weights.cpp`](S:/Zethus/native/core/src/ltx25_weights.cpp) | **Gemma 3 12B encoder + tokenizer**; host FP8 dequant instead of GPU kernel; missing native conditioning |
+| `h3_fl2va` | `e2e_verified` | `hybrid` | H3 DiT ([`h3_transformer.cpp`](S:/Zethus/native/core/src/h3_transformer.cpp)), PDD, Veda sparse attn ([`h3_veda.cpp`](S:/Zethus/native/core/src/h3_veda.cpp)), `FLASH_ATTN` | **Qwen3-VL-32B encoder**, **noise tape**, **keyframe VAE encode**, **H3 Video VAE decode**, **H3 Audio VAE decode**, **FFmpeg mux** all in Python |
+| `h3_eros` | `e2e_verified` | `hybrid` | H3 DiT + NVFP4 **host** dequant + Veda (Z-834 DONE, `752497e9`) | Same 3 Python components + NVFP4 dequant on host CPU instead of GPU |
+| `h3_fasth3_omni` | `memory_verified` | `hybrid` | H3 DiT + VSA sparse attn ([`h3_vsa.cpp`](S:/Zethus/native/core/src/h3_vsa.cpp)) + multi-ref latent packing + audio lane (Z-831 DONE, `6eb0842a`) | Same 3 Python components + Python ref-image encoding |
+| `h3_fasth3_omni_w4a8` | `memory_verified` | `hybrid` | H3 DiT + native HIP W4A8 kernel ([`zethus_w4a8_kernels.hip`](S:/Zethus/backend/app/kernels/src/zethus_w4a8_kernels.hip)) + VSA | Same `hybrid_components`; **no C++ `qwen3vl` or H3 VAEs in `native/core` on `main`** — its cited all-core receipts ran on the external tip `Temp/ds/tip`, not `main` (§1.3); no cancel leg (`<= 22f` only) |
+| `wan22` | `build_verified` (re-demoted) | **Legacy Python** (gate closed) | [`wan22_pipeline.cpp`](S:/Zethus/native/core/src/wan22_pipeline.cpp), 40-block dual-expert DiT, UMT5 forward ([`wan22_text.cpp`](S:/Zethus/native/core/src/wan22_text.cpp)), Wan VAE enc/dec, Philox noise, `FLASH_ATTN`, resident INT8 cache, GPU UniPC sampler — **Z-832 DONE (`39294709`), GPU window PASSED** | Gated closed by `ZETHUS_WAN22_ROUTE=open` ([`ipc_engine.cpp:2302`](S:/Zethus/native/core/src/ipc_engine.cpp#L2302)); still requires Python-staged `input_ids`/`attention_mask` (no C++ SentencePiece) & `pixel_values` `[1,3,H,W]`; lacks T2V/LoRAs/outpaint |
+| `qwen21_base` | `build_verified` (demoted) | **Legacy Python** | Only [`models::dit2d::plan`](S:/Zethus/native/models/src/dit2d.cpp) (dimension snap + step count) & manifest metadata | **100% NO-OP STUB** ([`dit2d_pipeline.cpp:16-54`](S:/Zethus/native/core/src/dit2d_pipeline.cpp#L16)) — no weights, no Qwen3-VL-8B, no Qwen 2.1 DiT, no Qwen VAE, no PNG. **Qualification claim falsely `e2e_verified`** (§1.3) |
+| `qwen21_turbo` | `build_verified` (demoted) | **Legacy Python** | Same (`plan` only) | **100% NO-OP STUB** + false claim |
+| `qwen21_noctq` | `build_verified` (demoted) | **Legacy Python** | Same (`plan` only) | **100% NO-OP STUB** + false claim |
+| `krea_noct` | `build_verified` (demoted) | **Legacy Python** | Same (`plan` only) | **100% NO-OP STUB** — no Qwen3-VL-4B text/vision, no `SingleStreamDiT`, no Wan2.1 VAE, no Edit/Style/Pose LoRAs, no flow img2img + false claim |
+| `krea2_turbo` | `build_verified` (demoted) | **Legacy Python** | Same (`plan` only) | **100% NO-OP STUB** + false claim |
+| `krea2_raw` | `build_verified` (demoted) | **Legacy Python** | Same (`plan` only) | **100% NO-OP STUB** + false claim |
 
 ### 1.2 Explicit Stubs & Misleading Artifacts That Must Be Replaced (Not Built On)
 
-1. **`Dit2dPipeline::run` ([`native/core/src/dit2d_pipeline.cpp:15-55`](S:/Zethus/native/core/src/dit2d_pipeline.cpp#L15-L55)):**  
-   Loops `0..plan.steps` checking `cancel()`, computes zero tensors, writes no PNG file, and returns a hardcoded `peak_memory_bytes = 2 GB`.
-2. **`Qwen9bEngine` ([`native/core/src/qwen9b_text.cpp:125-268`](S:/Zethus/native/core/src/qwen9b_text.cpp#L125-L268)):**  
-   - Opens `Qwen3.5-9B-Abliterated_quanto_bf16_int8.safetensors` as a handle (`weights_file`) and **never reads a single tensor from it**.  
-   - `encode_text()` hashes whitespace-delimited words via FNV-1a (`% vocab_size`) and `encode_ids()` fills output embeddings using `std::mt19937_64` normal noise!  
-   - `enhance_prompt()` **does not run any neural network** — it literally concatenates static strings (`", cinematic lighting, detailed atmosphere..."`).  
-   - **Architectural bug in commit `9050e3ea`:** Even if `Qwen9bEngine` ran real Qwen3.5-9B weights, a single 9B LLM **cannot** replace each DiT's native text encoder. Every model family's cross-attention / token-refiner expects embeddings from its own trained encoder (`Gemma 4 12B`, `Gemma 3 12B`, `Qwen3-VL-32B`, `Qwen3-VL-8B`, `Qwen3-VL-4B`, `UMT5-XXL`). Qwen3.5-9B is ONLY for **Prompt+ (`enhance_prompt`)**.
-3. **Stage Qualification Pre-Registrations ([`native/qualification/stages/*.json`](S:/Zethus/native/qualification/stages/text_qwen3vl_hip_windows_gfx1100.json)):**  
-   `text_qwen3vl_hip_windows_gfx1100.json`, `h3_video_vae_hip_windows_gfx1100.json`, and `h3_audio_vae_hip_windows_gfx1100.json` all sit at `build_verified` with `"receipts": []`. Neither Qwen3-VL nor H3 Video/Audio VAE exists in `native/core/src/` on `main` (prior Z-730 receipts came from an external integration tip `Temp/ds/tip`, not `main`).
-4. **LTX `"auto"` Attention Path ([`native/core/src/ltx25_pipeline.cpp:994`](S:/Zethus/native/core/src/ltx25_pipeline.cpp#L994)):**  
-   `model_options.flash_attn = job.attention == "flash";` — when the UI/gateway sends `"auto"`, LTX 2.5/2.3/Sulphur still falls back to unfused `heads_split -> score GEMM -> softmax_rows -> values GEMM -> heads_merge` SDPA (whereas [`wan22_pipeline.cpp:252`](S:/Zethus/native/core/src/wan22_pipeline.cpp#L252) defaults `"auto"` to `FLASH_ATTN`).
-5. **Pre/Post-Processing Still Trapped in Python:**  
-   - Base64/PNG/JPEG/WebP image decoding, alpha preservation, aspect-ratio resize, **spatial outpainting outward canvas expansion** (`_outpaint_canvas_and_mask`), inpaint mask processing, and DWPose skeleton extraction ([`backend/app/engine/krea_pose.py`](S:/Zethus/backend/app/engine/krea_pose.py)) all live in Python.  
-   - Hybrid IPC staging writes multi-hundred-MB `.safetensors` files to `Temp/ipc_staging/` between Python and `zethus-core` ([`backend/app/engine/ipc/staging.py`](S:/Zethus/backend/app/engine/ipc/staging.py)).
+1. **`Dit2dPipeline::run` ([`dit2d_pipeline.cpp:16-54`](S:/Zethus/native/core/src/dit2d_pipeline.cpp#L16)):** loops `0..plan.steps` checking `cancel()`, computes no tensors, writes no PNG, returns hardcoded `peak_memory_bytes = 2 GB`. Z-833 (`63568411`) marked this DONE; it is a stub-DONE.
+2. **`Qwen9bEngine` ([`qwen9b_text.cpp:111-268`](S:/Zethus/native/core/src/qwen9b_text.cpp#L111)):** opens `Qwen3.5-9B-Abliterated_quanto_bf16_int8.safetensors` and **never reads a tensor** (lines 132-139), hardcoding `hidden_size=4096, vocab_size=248320, num_layers=32`; `encode_text()` hashes whitespace words via FNV-1a (`% vocab_size`, lines 200-207); `encode_ids()` fills embeddings with `std::mt19937_64` normal noise (lines 169-183); `enhance_prompt()` runs **no network**, concatenating static strings (lines 233-248). **Architectural bug in `9050e3ea`:** a single 9B LLM cannot replace each DiT's trained encoder — every family's cross-attention expects its own (`Gemma 4/3 12B`, `Qwen3-VL-32B/8B/4B`, `UMT5-XXL`). Qwen3.5-9B is ONLY for **Prompt+ (`enhance_prompt`)**.
+3. **Stage pre-registrations ([`native/qualification/stages/`](S:/Zethus/native/qualification/stages/text_qwen3vl_hip_windows_gfx1100.json)):** `text_qwen3vl`, `h3_video_vae`, `h3_audio_vae`, `h3_decode` all sit at `build_verified` with `"receipts": []`. No Qwen3-VL or H3 VAE implementation exists in `native/core/src/` on `main` (only `native/models/src/h3.cpp` mentions `qwen3vl`, as manifest metadata). Prior Z-730 all-core receipts came from the external tip `Temp/ds/tip`, not `main`.
+4. **LTX `auto` attention ([`ltx25_pipeline.cpp:994`](S:/Zethus/native/core/src/ltx25_pipeline.cpp#L994)):** `model_options.flash_attn = job.attention == "flash";` — `auto` falls back to unfused SDPA **on purpose**: the family's stage latents are anchored **byte-identical** to the SDPA composition and flash is only bf16-accurate (comment lines 988-991). [`wan22_pipeline.cpp:252`](S:/Zethus/native/core/src/wan22_pipeline.cpp#L252) defaults `auto` to flash because *its* goldens were qualified that way. Keep `auto=sdpa` for LTX unless goldens are explicitly re-blessed for flash.
+5. **Pre/Post-processing trapped in Python:** base64/PNG/JPEG/WebP decode, alpha preservation, aspect resize, **outward spatial outpainting** ([`_outpaint_placement`](S:/Zethus/backend/app/engine/engine_bridge.py#L1952) + `_h3_outpaint_placement` / `_ltx_outpaint_placement` / `_qwen21_outpaint_placement` / `_qwen21_outpaint_canvas`, lines 1832-2045), inpaint masks, DWPose ([`krea_pose.py`](S:/Zethus/backend/app/engine/krea_pose.py)); hybrid IPC staging writes multi-hundred-MB `text_hidden_states.safetensors` to `Temp/ipc_staging/` ([`staging.py`](S:/Zethus/backend/app/engine/ipc/staging.py)).
+
+### 1.3 Qualification-Claim Truth (separate from route truth)
+
+The route file and the claim files disagree; both must be repaired in Step 1:
+
+- **Six false dit2d claims:** `qwen21_base/turbo/noctq`, `krea_noct`, `krea2_turbo/raw` are `e2e_verified` in [`native/qualification/`](S:/Zethus/native/qualification/qwen21_base.json) citing `20261029_z094_native_proof.json` — an **ltx25-short video** receipt (Z-094, 640x384 17f), not a still-image proof. Their pipeline is a no-op stub. **Demote all six to `build_verified`, `receipts: []`, with a stub note.** Never promote a family on another family's receipt.
+- **`wan22.json` is legitimate:** `e2e_verified`, 3 real `native_gpu_gemm_check_*` receipts. The Z-832 GPU window ran 2026-11-12 and read **PASS** ([`native_gpu_gemm_check_20261112-235037.json`](S:/Zethus/outputs/receipts/native_gpu_gemm_check_20261112-235037.json): peak dedicated **20,014 MB**, raw shared **117.3 MB** < 256 MiB floor → judged spill 0.0, cancel **204.3 ms**). **Do not rerun it.** The route was re-demoted only because the env gate still closes production; Step 2 re-opens it on a fresh end-to-end `NATIVE PASS` receipt.
+- **`h3_fasth3_omni_w4a8`:** route `memory_verified` stands under the current judge (the Z-730 staging allowlist landed: `ALLOWED_GATEWAY_STAGING_KEYS`, `poststage.produced_media` `False`/`None` accepted), but its cited receipts ran on `Temp/ds/tip` with a core `qwen3vl` + native H3 VAEs **not on `main`** — not reproducible here until Steps 4/5 land them. The route reason's "NOT NATIVE / owed widening" sentence is stale; reword it when next touched.
 
 ---
 
-## 2. Why `stable-diffusion.cpp` Works — And Our Exact C++ Target Architecture
+## 2. Architecture Decision: Option 2 — Unified Zethus ABI (committed)
 
-The user cited [`leejet/stable-diffusion.cpp`](https://github.com/leejet/stable-diffusion.cpp) because it proves the exact thesis: **one C/C++ runtime can execute modern flow-matching DiTs (including Krea 2 + Qwen3-VL-4B + Wan 2.1 VAE + INT8 ConvRot + Qwen-Image + Flux + Wan2.2 + LoRAs) directly on HIP/ROCm, CUDA, Vulkan, and CPU with zero Python, zero PyTorch, and tiny RAM/VRAM overhead.**
+**Build everything missing directly on `zethus::host::Context` + ABI 1.18+. Do not vendor `ggml` / `stable-diffusion.cpp`.**
 
-### 2.1 Architecture Decision: Keep the ABI + Custom RDNA3 Video Kernels, Adopt `ggml` / `stable-diffusion.cpp` Patterns for Everything Missing
+Rationale:
+- **Our checkpoints are `.safetensors` in `int8_convrot`, `quanto_bf16_int8`, `nvfp4_awq`** — they match the kernels we already have (`gemm_argon_v2`, `ROTATE_QUANT_INT8`, `DEQUANT_INT8`, `DEQUANT_Q6_K`, `flash_rdna3`, `zethus_w4a8_kernels`), **not GGUF**. Vendoring ggml means a second weight format and a second quant path for no gain.
+- **A second ggml allocator beside `zethus::host::Context` risks VRAM fragmentation and WDDM shared spill** under the `20,876 MB` cap. One allocator, one resident-budget/tier arithmetic, one DXGI-accounted pool is the only way to keep judged spill at `0.0 MB` deterministically.
+- The hard RDNA3 WDDM problems are already solved in `native/` (`zethus_backend_hip.dll`, `zethus_ltx25`, `zethus_h3`, `zethus_wan22_block`): flash/veda/vsa attention, W4A8, sub-250 ms cooperative cancel. Reuse them; extend the ABI for the missing ops.
 
-Do **not** throw away the working C++/HIP code in `native/` (`zethus_backend_hip.dll`, `zethus_ltx25`, `zethus_h3`, `zethus_wan22_block`) — it already solves the hardest RDNA3 WDDM problems (`flash_rdna3.hip`, `veda_sparse_rdna3.hip`, `vsa_sparse_rdna3.hip`, `zethus_w4a8_kernels.hip`, `DEQUANT_Q6_K`, `ROTATE_QUANT_INT8`, `DEQUANT_ACC`, `SWIGLU_ACC`, sub-250 ms cooperative cancel). Instead, unify `zethus-core` into a **single zero-Python C++ inference engine** using one of two clean C++ paths for the missing frontends and 2D DiTs:
+**ABI Rule:** Keep [`backend.h`](S:/Zethus/native/abi/include/zethus/abi/backend.h) (C ABI **1.18**, verified) backwards-compatible — `struct_size` bump only when adding ops (`CONV_2D`, `RMS_NORM_QKV`, `NVFP4_DEQUANT`, `FP8_DEQUANT`, `CLIP_U8_EXPORT`); never break ABI 1.0–1.18 structs. New encoders/VAEs/2D DiTs are built from the existing op set (`gemm`, `gemm.int8`, `op.flash_attn`, `op.conv`, `op.row_norm`, `op.head_rope`, `op.swiglu_acc`) plus these additions.
 
-- **ABI Rule:** Keep [`native/abi/include/zethus/abi/backend.h`](S:/Zethus/native/abi/include/zethus/abi/backend.h) (C ABI v1.18) backwards-compatible (`struct_size` bump only if adding ops like `CONV_2D`, `RMS_NORM_QKV`, `NVFP4_DEQUANT`, `FP8_DEQUANT`, `CLIP_U8_EXPORT` — never break existing ABI 1.0–1.18 structs).
-- **Recommended Strategy (`sd.cpp`-style C++20 self-contained runtime inside `native/`):**
-  1. **Native C++ Tokenizers (`native/tokenizers/`):** Pure C++20 BPE (`tokenizer.json` HuggingFace JSON / Tiktoken / Qwen2-VL byte-level BPE) + SentencePiece Unigram (`tokenizer.model` protobuf parser / `spiece.model` for Gemma 3, Gemma 4, UMT5). Zero Python `transformers` / `sentencepiece`.
-  2. **Native C++ Image & Mask Processing (`native/media/`):** Header-only `stb_image.h` + `stb_image_write.h` + `stb_image_resize2.h` (or `libpng`/`libwebp` + `ffmpeg` subprocess/libav) for PNG/JPEG/WebP encode/decode, RGBA alpha handling, Lanczos/Bicubic resize, **spatial outpainting outward expansion**, mask feathering/inversion, and raw H264/AAC muxing.
-  3. **Native C++ Pose Extraction (`native/vision/`):** Either C++ ONNX Runtime (`onnxruntime.dll` C API — zero Python) for DWPose `yolox_l` + `dw-ll_ucoco_384` OR lightweight `ggml` inference of DWPose weights.
-  4. **Native C++ Encoders & 2D DiTs (`native/core/` + `native/backends/`):**
-     - **Option 1 (Fastest path for `dit2d` + Qwen3-VL / Gemma, exact `stable-diffusion.cpp` parity):** Vendor/link a clean C++ static library (`ggml` + `ggml-hip` / `ggml-cuda` OR `stable-diffusion.cpp` core graph modules wrapped behind [`Dit2dPipeline`](S:/Zethus/native/core/src/dit2d_pipeline.cpp) and a shared `TextEncoderRegistry`) so `krea2` (`SingleStreamDiT` + `Qwen3-VL-4B` + `Wan2.1 VAE` + `int8_convrot` + Edit/Style/Pose LoRAs), `qwen21` (`QwenImage21Transformer2DModel` + `Qwen3-VL-8B` + `qwen_vae`), `gemma3/4`, and `qwen3.5-9b` run immediately in C++ with battle-tested `.gguf` and `.safetensors` loaders — while strictly enforcing Zethus's `poll_site` cancel checks between blocks/steps and DXGI/HIP VRAM budget accounting so shared spill stays `0.0 MB`.
-     - **Option 2 (Unified Zethus ABI path):** Implement `Qwen3VLModel`, `GemmaModel`, `Qwen9bTransformer`, `SingleStreamDiT` (`krea2`), `QwenImage21DiT`, and `H3VideoVae`/`H3AudioVae` directly on `zethus::host::Context` + ABI 1.18 ops (`gemm`, `gemm.int8`, `op.flash_attn`, `op.conv`, `op.row_norm`, `op.head_rope`, `op.swiglu_acc`).
-     - **Pragmatic Hybrid (Best engineering trade-off):** Use **Option 2** for H3 VAEs + Wan 2.2 + LTX 2.3/2.5 (where 80–95% of the C++/HIP code and custom RDNA3 kernels already live in `native/core/`), and either **Option 1 (`ggml`/GGUF engine embedded cleanly behind C++ interfaces)** or **Option 2** for **Gemma 3/4, Qwen3-VL 4B/8B/32B, Qwen3.5-9B Prompt+, and `Dit2dPipeline` (Krea 2 + Qwen 2.1)** — with a single hard constraint: **0 lines of Python in inference, 0 `.safetensors` staging files between processes, 100% C++ execution inside `zethus-core`.**
-
-### 2.2 End-State Runtime Topology (Zero Python Inference)
+### 2.1 End-State Runtime Topology (Zero Python Inference)
 
 ```
 Before (Today — Hybrid/Python):
   Studio UI -> FastAPI (main.py) -> worker.py (PyTorch/MMGP) -> staging/*.safetensors -> zethus-core.exe -> staging/*.safetensors -> worker.py (VAE/FFmpeg)
 
 After (100% Native C++):
-  Studio UI -> Thin Gateway (HTTP/WS, or C++ Crow/cpp-httplib server) -> zethus-core.exe (Named Pipe / Direct C++ Process)
-                                                                            ├── native/tokenizers (BPE / SentencePiece)
-                                                                            ├── native/media (stb_image / outpaint / ffmpeg)
-                                                                            ├── native/vision (DWPose C++ / Qwen3-VL Vision)
-                                                                            ├── text_encoders (Gemma 3/4, Qwen3-VL 4B/8B/32B, UMT5, Qwen3.5-9B Prompt+)
-                                                                            ├── pipelines (LTX2.3/2.5/Sulphur, H3/FastH3/Eros, Wan2.2, Krea2, Qwen2.1)
-                                                                            ├── LoRA runtime stack (all families, ConvRot/INT8/BF16/FP8/W4A8/Q6_K)
-                                                                            └── zethus_backend_hip.dll / zethus_backend_cuda.dll (RDNA3 WMMA, FlashAttn, VSA, Veda, W4A8)
+  Studio UI -> Thin Gateway (HTTP/WS, torch-free) -> zethus-core.exe (Named Pipe)
+                                                     ├── native/tokenizers (BPE / SentencePiece)
+                                                     ├── native/media (stb_image / outpaint / ffmpeg)
+                                                     ├── native/vision (DWPose C++ / Qwen3-VL Vision)
+                                                     ├── text_encoders (Gemma 3/4, Qwen3-VL 4B/8B/32B, UMT5, Qwen3.5-9B Prompt+)
+                                                     ├── pipelines (LTX2.3/2.5/Sulphur, H3/FastH3/Eros, Wan2.2, Krea2, Qwen2.1)
+                                                     ├── LoRA runtime stack (all families, ConvRot/INT8/BF16/FP8/W4A8/Q6_K)
+                                                     └── zethus_backend_hip.dll / zethus_backend_cuda.dll
 ```
 
-- `backend/app/engine/worker.py`, `backend/engine/`, `backend/app/engine/ipc/staging.py`, and PyTorch/MMGP/Triton/Comfy-Kitchen **are deleted from the runtime path** once all 16 families qualify at `memory_verified`+.
-- FastAPI (`backend/app/main.py`) remains strictly torch-free as a lightweight HTTP/WebSocket job & asset server (or is optionally replaced later by a C++ HTTP/WS server if desired — zero inference happens in Python either way).
+- `worker.py`, `backend/engine/`, `staging.py`, `h3_hybrid.py`, `offload.py`, and PyTorch/MMGP/Triton/Comfy-Kitchen **leave the runtime path** once all 16 families qualify at `memory_verified`+ with `NATIVE PASS` receipts.
+- FastAPI (`backend/app/main.py`) stays strictly torch-free (AGENTS.md rule 3) as a thin HTTP/WS job & asset server.
+- **Port before delete:** the outpaint placement arithmetic, LoRA loading (`load_loras_into_model`), and profile composition (`_profile_pipe`) in [`engine_bridge.py`](S:/Zethus/backend/app/engine/engine_bridge.py) must have C++ equivalents (Steps 1/6/7) before the Python is removed.
 
 ---
 
-## 3. Existing Kernel & Hardware Foundation (`gfx1100` RX 7900 XTX & Lower-Tier GPUs)
+## 3. Existing Kernel & Hardware Foundation
 
-Verified HIP kernels already in [`backend/app/kernels/src/`](S:/Zethus/native/backends/hip/CMakeLists.txt):
-- **Attention:** [`flash_rdna3.hip`](S:/Zethus/backend/app/kernels/src/flash_rdna3.hip) (WMMA `16x16x16` dense FlashAttention, `head_dim=128`, `bf16`, `-ffp-contract=off`), [`vsa_sparse_rdna3.hip`](S:/Zethus/backend/app/kernels/src/vsa_sparse_rdna3.hip) (FastH3 Omni VSA), [`veda_sparse_rdna3.hip`](S:/Zethus/backend/app/kernels/src/veda_sparse_rdna3.hip) (H3 Veda sparse + `zethus_veda_kernels.hip` gather/scatter/pool).
-- **GEMM / Quant:** [`gemm_argon_v2.hip`](S:/Zethus/backend/app/kernels/src/gemm_argon_v2.hip) (RDNA3 INT8 WMMA), `rocBLAS`/`hipBLASLt` BF16/FP16/I8 GEMM, [`zethus_w4a8_kernels.hip`](S:/Zethus/backend/app/kernels/src/zethus_w4a8_kernels.hip) (`W4A8` mixed), [`zethus_ops_kernels.hip`](S:/Zethus/backend/app/kernels/src/zethus_ops_kernels.hip) (`DEQUANT_INT8`, `DEQUANT_Q6_K`, `ROTATE_QUANT_INT8`, `DEQUANT_ACC`, `SWIGLU_ACC`, `HEAD_ROPE`, `ROW_NORM` incl. `L2_CLAMP`, `CONVERT_ROWS`, `DIV_ROWS`, `FINITE_ROWS`), [`zethus_conv_kernels.hpp`](S:/Zethus/backend/app/kernels/src/zethus_conv_kernels.hpp) (2D/3D causal conv + `CONV_TRANSPOSE`).
+Verified HIP kernels in [`backend/app/kernels/src/`](S:/Zethus/native/backends/hip/CMakeLists.txt):
+- **Attention:** [`flash_rdna3.hip`](S:/Zethus/backend/app/kernels/src/flash_rdna3.hip) (WMMA `16x16x16`, `head_dim=128`, bf16, `-ffp-contract=off`), [`vsa_sparse_rdna3.hip`](S:/Zethus/backend/app/kernels/src/vsa_sparse_rdna3.hip), [`veda_sparse_rdna3.hip`](S:/Zethus/backend/app/kernels/src/veda_sparse_rdna3.hip) + `zethus_veda_kernels.hip`.
+- **GEMM / Quant:** [`gemm_argon_v2.hip`](S:/Zethus/backend/app/kernels/src/gemm_argon_v2.hip) (RDNA3 INT8 WMMA), rocBLAS/hipBLASLt, [`zethus_w4a8_kernels.hip`](S:/Zethus/backend/app/kernels/src/zethus_w4a8_kernels.hip), [`zethus_ops_kernels.hip`](S:/Zethus/backend/app/kernels/src/zethus_ops_kernels.hip) (`DEQUANT_INT8`, `DEQUANT_Q6_K`, `ROTATE_QUANT_INT8`, `DEQUANT_ACC`, `SWIGLU_ACC`, `HEAD_ROPE`, `ROW_NORM`/`L2_CLAMP`, `CONVERT_ROWS`, `DIV_ROWS`, `FINITE_ROWS`), [`zethus_conv_kernels.hpp`](S:/Zethus/backend/app/kernels/src/zethus_conv_kernels.hpp) (2D/3D causal conv + `CONV_TRANSPOSE`).
 
 ### Hardware Laws (Do Not Violate)
-1. **RDNA3 (`gfx1100`) WMMA ISA:** Hardware matrix cores exist for **FP16, BF16, INT8, INT4** only. **Zero native FP8 or FP4 tensor cores** — FP8 and NVFP4 checkpoints (`sulphur`, `h3_eros`, NVFP4 Qwen3-VL) MUST dequantize to BF16/FP16 cleanly on device (or use INT8/W4A8).
-2. **VRAM & Spill Law:** Dedicated VRAM peak `<= 20,876 MB` on 24 GB `gfx1100`, **0.0 MB judged shared GPU memory spill** (via OS DXGI `os_gpu_memory_win32.cpp` + plugin `context_memory`).
-3. **Auto-Tiering Law (`Z-820 O4`):** Scale `resident_bank_bytes`, `kDecodeTilePeakLimitBytes`, and 2-slot block streaming automatically for **8 GB / 12 GB / 16 GB / 24 GB** cards (`vram_tier.hpp`).
-4. **Cancel Law:** Every stage (including text encoding, cold load, denoise, tiled VAE decode, vocoder, PNG/FFmpeg export) must poll `cancel()` every `<= 100 ms` and unwind in **`< 250 ms`**.
+1. **RDNA3 WMMA ISA:** matrix cores for **FP16, BF16, INT8, INT4** only. **No native FP8/FP4 tensor cores** — FP8/NVFP4 checkpoints (`sulphur`, `h3_eros`, NVFP4 Qwen3-VL) MUST dequantize to BF16/FP16 on device (or use INT8/W4A8).
+2. **VRAM & Spill:** dedicated peak `<= 20,876 MB` on 24 GB `gfx1100`; **0.0 MB judged shared spill**. Judged spill = process shared GPU memory − pinned host memory − 256 MiB floor ([`config.py:386-399`](S:/Zethus/backend/app/config.py#L386), [`shared_accounting.py`](S:/Zethus/backend/app/engine/shared_accounting.py)). Profile 4's pinned staging slots (0.6–1.2 GB raw shared) are **not** spill; a GPU allocation parked in shared memory counts in full and cancels the job. `ZETHUS_SHARED_ALLOWANCE_MB` is diagnostic, not a setting.
+3. **Profiles are the memory manager's own (AGENTS.md rule 6):** precedence = user override → model stated default → kind split (**image 1, video 4**). Labels: **1 = everything resident (High RAM/High VRAM), 2 = fast staging, 4 = safe streaming (Low RAM/Low VRAM)** ([`config.py:92`](S:/Zethus/backend/app/config.py#L92)). Cards `< 20 GB` default images to 4 (`set_vram_cap_from_total`). Z-820 tier arithmetic: [`config.memory_profile_for_tier`](S:/Zethus/backend/app/config.py#L81) + decode-tile ceiling [`vram_tier.hpp`](S:/Zethus/native/core/include/zethus/core/vram_tier.hpp) (`kDecodeTilePeakStandingBytes`); the **resident bank** follows `config.py`'s Z-330 geometry rule (`NATIVE_RESIDENT_BUDGET_MB` + demand curve), not the tier header. Only `pinnedMemory=False` may be overridden. `ci_check.py` stage 4 enforces this statically. **Never re-tune a profile layout.**
+4. **Cancel:** every stage (text encode, cold load, denoise, tiled VAE decode, vocoder, PNG/FFmpeg export) polls `cancel()` every `<= 100 ms` and unwinds in **`< 250 ms`**.
 
 ---
 
-## 4. Phased Execution Roadmap (Every Component, File, and Gate)
+## 4. Phased Execution Roadmap (strict dependency chain)
 
-### Phase 0 — Clean Truth & Infrastructure Prerequisites
-1. **Remove fake stubs cleanly:**
-   - Gut the PRNG/string-append logic in [`native/core/src/qwen9b_text.cpp`](S:/Zethus/native/core/src/qwen9b_text.cpp) and the no-op loop in [`native/core/src/dit2d_pipeline.cpp`](S:/Zethus/native/core/src/dit2d_pipeline.cpp); failing loudly with `Errc::Unsupported` until real inference lands is mandatory — never ship fake outputs.
-2. **Shared C++ Tokenizers (`native/tokenizers/`):**
-   - Implement `BpeTokenizer` (reads HF `tokenizer.json` + `tokenizer_config.json` + `special_tokens_map.json`, chat-template formatter for Qwen3-VL / Gemma 3 / Gemma 4 / Qwen3.5) and `SentencePieceTokenizer` (`spiece.model` / `tokenizer.model` for Gemma 3/4 and UMT5-XXL).
-   - **Unit gate:** Token IDs match HuggingFace `transformers` / `AutoTokenizer` **100% bit-for-bit** on ASCII, Unicode, punctuation, dialogue tags, and `<|vision_start|>`/`<|image_pad|>` prompts across all 5 tokenizer specs.
-3. **Shared C++ Image / Outpaint / Media Kit (`native/media/`):**
-   - Add PNG/JPEG/WebP decode & RGBA encode (`stb_image` + `stb_image_write` + `stb_image_resize2`), EXIF orientation normalization, 16px/32px grid alignment, and **exact C++ port of outward spatial outpainting** (preserve aspect ratio, place source on target canvas with user scale/offset, generate exact soft/binary outpaint mask + alpha preservation — matching the logic verified in `probe_spatial_outpaint_expansion.py`).
-   - Add C++ `DWPose` runner (via `onnxruntime` C API on CPU/DirectML/ROCm or `ggml`) replacing [`backend/app/engine/krea_pose.py`](S:/Zethus/backend/app/engine/krea_pose.py).
-4. **IPC Protocol Evolution (`zethus_ipc.proto` / `ipc_messages.cpp`):**
-   - Make `text_hidden_states`, `text_token_tags`, `initial_video_noise`, `initial_audio_noise`, `first_frame_latent`, `end_frame_latent`, `image_refs`, and `image_start` **optional** when raw prompt / raw image paths / base64 bytes are supplied, so `zethus-core` runs standalone from CLI (`zethus-core generate ...`) and via gateway with **zero Python pre-staging**.
+> **One chain, seven steps.** Each step depends on the prior; each family-closing step banks a 100% native family (running total in §6). File each as a **new card from `Z-839`** in the **M4 lane only** (AGENTS.md rule 8 — this host is `m4-agent`). Each card lands one increment: local commit, full `ci_check` green, receipts on disk, Kanboard comment in the same session. §6 is the same order as a dependency table — they do not diverge.
 
----
+### Step 1 — Truth Repair & Shared Frontend Libs (Phase 0; no family closes yet)
+- **Kill the fake stubs:** replace the PRNG/string-append logic in [`qwen9b_text.cpp`](S:/Zethus/native/core/src/qwen9b_text.cpp) and the no-op loop in [`dit2d_pipeline.cpp`](S:/Zethus/native/core/src/dit2d_pipeline.cpp) with explicit `Errc::Unsupported` until real inference lands. Never ship fake outputs.
+- **Repair false claims (§1.3):** demote the six dit2d qualification claims to `build_verified`, `receipts: []`, stub note; reword the stale `h3_fasth3_omni_w4a8` route reason. Leave `wan22.json` (legitimate) alone.
+- **`native/tokenizers/`:** `SentencePieceTokenizer` (`spiece.model`/`tokenizer.model` for Gemma 3/4, UMT5-XXL) + `BpeTokenizer` (HF `tokenizer.json` + `tokenizer_config.json` + `special_tokens_map.json`, chat templates for Qwen3-VL / Gemma 3/4 / Qwen3.5). **Gate:** token IDs match HF `AutoTokenizer` **bit-for-bit** on ASCII, Unicode, punctuation, dialogue tags, `<|vision_start|>`/`<|image_pad|>` across all 5 specs.
+- **`native/media/`:** `stb_image` + `stb_image_write` + `stb_image_resize2` for PNG/JPEG/WebP + RGBA, EXIF orientation, 16px/32px grid alignment, and an **exact C++ port of outward spatial outpainting** matching [`_outpaint_placement`](S:/Zethus/backend/app/engine/engine_bridge.py#L1952) and passing [`probe_spatial_outpaint_expansion.py`](S:/Zethus/tools/ops/probe_spatial_outpaint_expansion.py) (TS↔Python pixel-for-pixel placement, VRAM clamp, Frame-0 borders unlocked).
+- **IPC evolution ([`zethus_ipc.proto`](S:/Zethus/backend/app/engine/ipc/proto/zethus_ipc.proto) / [`ipc_messages.cpp`](S:/Zethus/native/core/src/ipc_messages.cpp)):** make `text_hidden_states`, `text_token_tags`, `initial_video_noise`, `initial_audio_noise`, `first_frame_latent`, `end_frame_latent`, `image_refs`, `image_start` **optional** when raw prompt / image paths / base64 bytes are supplied, so `zethus-core generate ...` runs standalone with zero Python pre-staging.
+- **Additive registration (AGENTS.md rule 7):** new model sources drop into `native/models/src/<family>.cpp` (globbed), host tests into `native/tests/families/<family>.cmake`, manifests into `native/manifests/<family>.json`. The Studio attention table is **generated** from manifests ([`declaredAttention.generated.ts`](S:/Zethus/frontend/src/lib/declaredAttention.generated.ts), Z-836) — no hand-edit. (AGENTS.md rule 8's "hand-mirrored" paragraph is stale; refresh it.)
 
-### Phase 1 — Universal Text, Vision & Prompt+ Engines in C++ (`Gemma 3/4`, `Qwen3-VL 4B/8B/32B`, `Qwen3.5-9B`)
+### Step 2 — Wan 2.2 100% Native (first full family closure; +1 → 1/16)
+The GPU window **passed** (§1.3) — **do not rerun the Z-832 resident GEMM window.**
+- Wire `SentencePieceTokenizer` (UMT5) + `native/media` decode/resize into [`run_wan22`](S:/Zethus/native/core/src/ipc_engine.cpp#L2296), replacing Python-staged `input_ids`/`pixel_values`.
+- Add LoRA attachment (`lora_adapter.cpp`→`Wan22Transformer`), T2V/TI2V (when `image_start` omitted), `image_end`, outward outpaint.
+- Remove the `ZETHUS_WAN22_ROUTE=open` gate; capture a **fresh end-to-end `NATIVE PASS` receipt**; promote `wan22` to `mode: native`, `hybrid_components: []`.
+- **Gates:** golden rel L2 `<= 1e-4`, e2e `<= 93.67 s` (≥1.5× vs legacy 140.51 s), cancel `< 250 ms`, peak `<= 20,876 MB`, judged spill 0.0 ([`handoff.md`](S:/Zethus/handoff.md)).
 
-Every family fails to be 100% C++ until its actual trained text/vision encoder runs in C++ and emits exact hidden states before freeing 100% of encoder VRAM/host-mmap pages (`O1` scoped lifetime).
+### Step 3 — LTX 2.3 / 2.5 / Sulphur 100% Native (+5 → 6/16)
+- Build `GemmaEncoder` (Gemma 3 12B `gemma-3-12b-it-qat-q4_0-unquantized_quanto_bf16_int8.safetensors` + Gemma 4 12B `gemma4-12b-ltx-v1_int8_convrot.safetensors`) **on the Zethus ABI**; feed multi-layer hidden states `[tokens, 3840, layers]` **in-memory** to [`Ltx25TextProjection`](S:/Zethus/native/core/src/ltx25_text.cpp), eliminating `text_hidden_states.safetensors`.
+- Complete `CPP_FAST_OPTIMIZATION_PLAN` **O1–O5**: scope-drop `Ltx25JointModel` before `vae_decode`, zero-copy BF16 upload, async pinned DMA + `w4` byte reduction, GPU float→uint8 export, **GPU FP8 `W8A16`/`W8A8` dequant for sulphur**; drop `ltx25_uncensored`'s `264 ms` cancel under `250 ms` and break past the `6,656`-token ceiling without spill.
+- Wire C++ I2V/FL2V/`guide_frames`/outpaint/camera LoRA tokens into `ipc_engine.cpp` + `ltx25_pipeline.cpp` (currently rejected at [`ipc_engine.cpp:534`](S:/Zethus/native/core/src/ipc_engine.cpp#L534)).
+- **Keep `auto=sdpa`** as the byte-identical default unless goldens are explicitly re-blessed for flash (§1.2.4). **Build on Z-837 (CFG/negative) and Z-838 (strength/base_image), already landed.**
+- **Gate:** projected `video_context`+`audio_context` rel L2 `<= 1e-3` vs `encode_child.py`; remove `hybrid_components: ["text_encoder"]` on all 5; `NATIVE PASS`.
 
-1. **Real `Qwen3.5-9B` Prompt+ (`native/core/src/qwen9b_text.cpp`):**
-   - Implement real Gated-DeltaNet / GQA transformer blocks (`Quanto bf16/int8` or `GGUF` weights from `Qwen3.5-9B-Abliterated_quanto_bf16_int8.safetensors`), KV cache, streaming token emission to `on_progress`, greedy/top-p sampling, and vision input support for I2V captioning.
-   - **Gate:** Real autoregressive token generation matching `Qwen3.5-9B` logits/text quality, `< 250 ms` cancel mid-generation, `<= 12 GB` VRAM, zero memory left after unload.
-2. **Real `Qwen3-VL` (`4B`, `8B`, `32B` + Vision Tower):**
-   - Implement unified `Qwen3VLRunner` supporting:
-     - `Qwen3-VL-4B-Instruct` (text + `vision_bf16`) -> **Krea 2** (`krea_noct`, `krea2_turbo`, `krea2_raw`)
-     - `Qwen3-VL-8B-Instruct` (text + vision) -> **Qwen Image 2.1** (`qwen21_base`, `qwen21_turbo`, `qwen21_noctq`)
-     - `Qwen3-VL-32B-Instruct` (`qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors` with GPU/block-wise NVFP4/AWQ dequant) -> **MiniMax H3** (`h3_fl2va`, `h3_eros`, `h3_fasth3_omni`, `h3_fasth3_omni_w4a8`)
-   - **Gate:** Hidden-state cosine similarity `>= 0.999` (rel L2 `<= 1e-3`) vs PyTorch reference on both text-only and multimodal image+text prompts; Peak VRAM `<= 20,876 MB` (even for 32B AWQ via layer-streaming/NVFP4).
-3. **Real `Gemma 3 12B` & `Gemma 4 12B` (`ltx23_*`, `sulphur`, `ltx25_*`):**
-   - Implement `GemmaEncoder` supporting `gemma-3-12b-it-qat` (`int8`/BF16) and `gemma4-12b-ltx-v1_int8_convrot.safetensors`, extracting multi-layer hidden states (`[tokens, 3840, layers]`) and feeding them directly in-memory to [`Ltx25TextProjection`](S:/Zethus/native/core/src/ltx25_text.cpp) — eliminating the 770 MB safetensors disk write/read round-trip.
-   - **Gate:** Projected `video_context` + `audio_context` rel L2 `<= 1e-3` vs Python `encode_child.py`; complete removal of `hybrid_components: ["text_encoder"]` on LTX 2.3/2.5/Sulphur.
+### Step 4 — Unified Qwen Backbone (Qwen3VLRunner 4B/8B/32B + Qwen9bEngine + device DEQUANT_NVFP4)
+- Implement the **shared Qwen transformer/vision blocks on the Zethus ABI** once, parameterized for `Qwen3-VL-4B` (Krea2), `Qwen3-VL-8B` (Qwen Image 2.1), `Qwen3-VL-32B` (H3, `qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors`).
+- Add the **device `DEQUANT_NVFP4` HIP/CUDA kernel** (E2M1 + block-16 E4M3/BF16 scales, [`nvfp4.hpp`](S:/Zethus/native/formats/include/zethus/formats/nvfp4.hpp)) so the 32B AWQ encoder and `h3_eros` stream compressed 4-bit blocks over PCIe instead of host-dequantizing 14 GB.
+- Replace the [`qwen9b_text.cpp`](S:/Zethus/native/core/src/qwen9b_text.cpp) Prompt+ stub with real Qwen3.5-9B inference (read architecture from the checkpoint `config.json`, KV cache, streaming tokens, greedy/top-p).
+- **Asset note:** weights resolve through `config.CKPTS_DIR` (falls back to the reference store). Krea2's vision tower is the separate `Qwen3-VL-4B-Instruct_vision_bf16.safetensors` ([`krea2_main.py:30`](S:/Zethus/backend/engine/models/krea2/krea2_main.py#L30)); Qwen2.1's vision is the 8B encoder's `.visual`. No silent downloads — a missing asset needs the owner's word.
+- **Gates:** hidden-state cosine `>= 0.999` (rel L2 `<= 1e-3`) vs PyTorch on text-only and image+text; peak `<= 20,876 MB` for 32B via layer-streaming/NVFP4 (the tip's w4a8 receipts peaked 12,759 MB with core qwen3vl — existence proof, not reproducible on `main` yet); Prompt+ `< 250 ms` cancel, `<= 12 GB`, zero memory after unload.
 
----
+### Step 5 — MiniMax H3 100% Native (+4 → 10/16; finish H3 before dit2d)
+The H3 DiTs already work in C++ (Z-831 audio lane + multi-ref, Z-834 eros manifest + host NVFP4 + Veda are DONE). Land the remaining components:
+- **In-core noise + keyframe prep:** generate video/audio Gaussian noise inside `H3PipelineRunner` (zero Python noise tape); C++ `H3VideoVaeEncoder` for `image_start`/`image_end`/up-to-9 `image_refs` + outpaint canvas from decoded buffers.
+- **`H3VideoVae`** (`minimax_h3_video_vae_int8_convrot.safetensors`/fp16): 3D causal VAE encode + tiled spatial/temporal decode on ABI `CONV`/`DEPTH_TO_SPACE`/`ROW_NORM`/`W8A8` (`<= 20,876 MB`, 0.0 spill); optional `minimax_h3_latent_upscaler_3d_bf16.safetensors`.
+- **`H3AudioVae`** (`MiniMax-H3-audio_vae_fp32.safetensors`): 32 kHz stereo → `audio.s16le` → **C++ FFmpeg mux** (h264+aac, faststart), matching `ltx25_pipeline.cpp`.
+- **H3 LoRAs:** `lora_adapter.cpp`→`H3Transformer`.
+- Wire **Step 4's** Qwen3-VL-32B hidden states + token tags + device `DEQUANT_NVFP4`; promote all 4 H3 routes to `mode: native`, `hybrid_components: []`, `execution_mode: native`, `produced_media: true` on `NATIVE PASS`.
 
-### Phase 2 — Close Wan 2.2 (`wan22`) & LTX Family (`ltx23_*`, `ltx25_*`, `sulphur`) to 100% Native C++
+### Step 6 — Real Dit2dPipeline (+6 → 16/16)
+Build the 2D DiTs **on the Zethus ABI** (no ggml). Re-earn the six demoted claims with real still-image receipts.
+- **`SingleStreamDiT` (Krea2, 12B,** `int8_convrot`/`quanto`, RoPE + AdaLN**)** and **`QwenImage21DiT` (Qwen 2.1, 7B,** `int8_convrot`/`quanto_bf16_int8`/FP8**)**.
+- **Wan2.1 2D VAE:** reuse [`wan22_vae.cpp`](S:/Zethus/native/core/src/wan22_vae.cpp) at `T=1` (`Wan2.1_VAE.safetensors`) + Real/HD variants `krea2_real_vae_fp32.safetensors` / `krea2_hd_vae_fp32.safetensors` + upscale `Wan2.1_VAE_upscale2x_imageonly_real_v1.safetensors` ([`vae_variants.py`](S:/Zethus/backend/engine/models/qwen/vae_variants.py)).
+- **`QwenVae`** (`qwen_vae.safetensors` + `qwen_vae_config.json`, 16-ch causal) with RGBA alpha + 32px grid (`59041732`); **C++ DWPose** replacing [`krea_pose.py`](S:/Zethus/backend/app/engine/krea_pose.py).
+- Wire **Step 4's** Qwen3-VL-4B/8B + Edit/Style/Pose LoRAs (`krea2_general_edit_v2`, `krea2_identity_edit_v2`, `krea2_style_reference`, `krea2_turbo_openpose_controlnet`) with `KI`/`I` ref-token concat (`frame_no=1`), `PV`/`V` pose; maskless flow-matching img2img + sliced timesteps (`denoising_strength` 1.0→0.75 default), masked inpaint + outward outpaint, batch, CFG (`krea2_raw`), NAG, Turbo 8 / NoctQ 25 / Base 40 schedules, LoRA stacking (`loras` + `loras_multipliers`), PNG/WebP to `outputs/images/`.
+- **Memory:** stills run **Profile 1** (everything resident) under the **intended `<= 4,096 MB` peak ceiling** Z-833 set — re-earned with real receipts, not the stub's hardcoded 2 GB; auto-tier per `config` on 8/12/16 GB cards. `0.0 MB` judged spill; `< 250 ms` cancel.
 
-1. **Wan 2.2 (`Z-832` Closure -> `memory_verified`):**
-   - Resolve the resident-INT8 GPU window (`S:/Zethus/Temp/z832_resident_gpu_window.log`) against the `<= 93.67 s` gate.
-   - Replace Python-staged `input_ids` and `pixel_values` in [`JobEngine::run_wan22`](S:/Zethus/native/core/src/ipc_engine.cpp#L2296-L2420) with `SentencePieceTokenizer` (UMT5) + `native/media` image decode/resize.
-   - Add LoRA adapter attachment (`lora_adapter.cpp` into `Wan22Transformer`), T2V / TI2V (when `image_start` omitted), `image_end`, and spatial outpaint support.
-   - Remove the `ZETHUS_WAN22_ROUTE=open` gate and promote `wan22` (`mode: "native"`, `hybrid_components: []`) in `native_routes.json`.
-2. **LTX 2.3 / 2.5 / Sulphur 100% Native Closure:**
-   - Wire Phase 1's C++ `GemmaEncoder` directly into [`ltx25_pipeline.cpp`](S:/Zethus/native/core/src/ltx25_pipeline.cpp) (`hybrid_components: []`).
-   - Switch `"auto"` attention at [`ltx25_pipeline.cpp:994`](S:/Zethus/native/core/src/ltx25_pipeline.cpp#L994) to use `FLASH_ATTN` on BF16 (matching Wan 2.2 and RDNA3 throughput, unless deterministic exact-SDPA test flag is passed).
-   - Finish `CPP_FAST_OPTIMIZATION_PLAN` optimizations `O1`–`O5` (scope-drop `Ltx25JointModel` before `vae_decode`, zero-copy BF16 upload, async pinned DMA + `w4` byte reduction, GPU `float -> uint8` export, FP8 `W8A16`/`W8A8` GPU dequant kernel for `sulphur`) so `ltx25_uncensored` drops its `264 ms` cancel `< 250 ms` and breaks past the `6,656`-token (`121f`) ceiling without spill.
-   - Wire C++ I2V (`image_start`), FL2V (`image_end`), `guide_frames` (IC-LoRA conditioning with downscale factor), spatial outpaint, and camera motion LoRA tokens directly inside `ipc_engine.cpp` + `ltx25_pipeline.cpp`.
-
----
-
-### Phase 3 — Real C++ `Dit2dPipeline` (Krea 2 + Qwen Image 2.1 — All 6 Still-Image Families)
-
-Replace the no-op [`Dit2dPipeline::run`](S:/Zethus/native/core/src/dit2d_pipeline.cpp) with real C++/HIP/CUDA inference (either cleanly porting/wrapping [`stable-diffusion.cpp`](https://github.com/leejet/stable-diffusion.cpp)'s `Krea2`/`QwenImage` GGML graphs or implementing directly on Zethus's `backend.h` ABI + `FLASH_ATTN` + `ROTATE_QUANT_INT8`):
-
-1. **Krea 2 (`krea_noct`, `krea2_turbo`, `krea2_raw`):**
-   - `SingleStreamDiT` (12B, `int8_convrot` + `quanto` support, RoPE + AdaLN + single/dual token stream).
-   - Connected to Phase 1's `Qwen3-VL-4B` (text + optional `Qwen3-VL-4B-Instruct_vision_bf16` for reference/edit tokens).
-   - **Wan 2.1 2D VAE** (`Wan2.1_VAE.safetensors`, `T=1` — already shareable with [`wan22_vae.cpp`](S:/Zethus/native/core/src/wan22_vae.cpp) / [`wan22_vae_encoder.cpp`](S:/Zethus/native/core/src/wan22_vae_encoder.cpp), plus Krea 2 Real/HD decoder variants `krea2_real_vae_fp32.safetensors`, `krea2_hd_vae_fp32.safetensors`).
-   - Full conditioning parity with [`engine_bridge.py`](S:/Zethus/backend/app/engine/engine_bridge.py) & `551eb201`:
-     - Maskless img2img: flow-matching latent mix + sliced timesteps (`denoising_strength=1.0 -> 0.75` default when non-LoRA img2img).
-     - Masked inpainting + spatial outpainting outward canvas/mask.
-     - Edit/Style/Pose LoRAs (`krea2_general_edit_v2`, `krea2_identity_edit_v2`, `krea2_style_reference`, `krea2_turbo_openpose_controlnet`) with `KI`/`I` reference token concatenation (`frame_no=1`) and C++ DWPose (`PV`) / raw pose (`V`).
-     - Batch size, CFG (`krea2_raw`), NAG, Turbo 8-step schedule, PNG/WebP write to `outputs/images/`.
-2. **Qwen Image 2.1 (`qwen21_base`, `qwen21_turbo`, `qwen21_noctq`):**
-   - `QwenImage21Transformer2DModel` (7B, `int8_convrot` / `quanto_bf16_int8` / `FP8`).
-   - Connected to Phase 1's `Qwen3-VL-8B`.
-   - `qwen_vae.safetensors` (`qwen_vae_config.json`, 16-ch 2D/3D causal VAE encoder + decoder) with RGBA alpha preservation & 32px grid alignment (`59041732`).
-   - Dynamic resolution timestep shifting, Turbo 8-step / NoctQ 25-step / Base 40-step schedules, CFG + negative prompt, LoRA stacking (`loras` + `loras_multipliers`), img2img, inpaint, and spatial outpaint.
-3. **Memory Target:** Profile 1 (`<= 4 GB` resident / strict layer streaming on 8 GB GPUs) and Profile 4 fast-resident on 16–24 GB GPUs; `0.0 MB` spill; `< 250 ms` cancel.
-
----
-
-### Phase 4 — MiniMax H3 100% Native (`h3_fl2va`, `h3_eros`, `h3_fasth3_omni`, `h3_fasth3_omni_w4a8`)
-
-Eliminate all three `hybrid_components` (`text_encoder`, `video_vae`, `audio_vae`) on all 4 H3 families:
-
-1. **In-Core Noise, Frame & Multi-Ref Prep:**
-   - Generate initial video & audio Gaussian noise inside `H3PipelineRunner` (zero Python noise tape).
-   - Use C++ `H3VideoVaeEncoder` to encode `image_start`, `image_end`, and up to 9 `image_refs` (`Ref2VA`) + spatial outpaint canvas directly from decoded PNG/JPEG buffers.
-2. **C++ `H3VideoVaeDecoder` (`minimax_h3_video_vae_int8_convrot.safetensors` / `fp16`):**
-   - Implement the H3 3D causal video VAE in `native/core/` (`zethus_h3_vae`) using existing ABI 1.2 `CONV` / `DEPTH_TO_SPACE` / `ROW_NORM` / `W8A8` ops + tiled spatial/temporal decoding (`<= 20,876 MB` dedicated VRAM, `0.0 MB` spill).
-   - Implement optional `minimax_h3_latent_upscaler_3d_bf16.safetensors` in C++.
-3. **C++ `H3AudioVaeDecoder` (`MiniMax-H3-audio_vae_fp32.safetensors`):**
-   - Implement H3 32 kHz stereo audio VAE decoder in C++ -> `audio.s16le`, followed by direct C++ `ffmpeg` mux (`h264 + aac`, `faststart`), matching `ltx25_pipeline.cpp`.
-4. **Device NVFP4 Kernel (`h3_eros` + `Qwen3-VL-32B`):**
-   - Add `DEQUANT_NVFP4` (E2M1 + block-16 E4M3/BF16 scales, matching `native/formats/nvfp4.hpp`) as a HIP/CUDA kernel (`zethus_ops_kernels.hip`) so `10Eros_Max_H3_FL2VA-NVFP4-HQ.safetensors` and `qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors` stream compressed 4-bit blocks over PCIe instead of host-CPU dequantizing 14 GB tensors.
-5. **LoRA Support + Conditioning Parity:**
-   - Wire `lora_adapter.cpp` into `H3Transformer` (unlocking all H3 LoRAs natively).
-   - Connect Phase 1's `Qwen3-VL-32B` hidden states + token tags directly to `H3PipelineRunner` and flip `native_routes.json` to `mode: "native"`, `hybrid_components: []`, `execution_mode: "native"`, `produced_media: true`.
-
----
-
-### Phase 5 — Decommission Python Inference Completely
-
-Once all 16 families + Prompt+ hold `>= memory_verified` receipts in `native_routes.json` with `mode: "native"` and `hybrid_components: []`:
-
-1. **Kill `worker.py` & Legacy `backend/engine/`:**
-   - Remove `EngineWorker` (`backend/app/engine/worker.py`), legacy PyTorch dispatch in `backend/app/engine/engine_bridge.py`, `backend/app/engine/ipc/staging.py`, and vendored `backend/engine/` Python model code.
-   - Keep `backend/app/main.py` / `ws/` strictly as a thin, zero-ML HTTP/WebSocket job & model-catalog proxy talking to `zethus-core.exe` over named pipes (or replace with a pure C++ gateway binary if desired).
-2. **Unified Model Discovery & LoRA Registry in C++:**
-   - Move `ckpts/` + `ckpts/loras/` metadata discovery and preset JSON loading into `zethus_models` so `zethus-core --list-models` / IPC `settings` reports exact families, LoRAs, and capabilities directly.
-3. **Single-Command Launch:**
-   - `zethus-core.exe --backend hip` serves all 16 model families, Prompt+, LoRAs, outpainting, inpainting, img2img, pose control, and 4x MOSR upscaling (`4xNomos2_hq_mosr.safetensors` in C++) with zero `.venv` or ROCm-PyTorch dependency.
+### Step 7 — Decommission Python Worker
+Once all 16 families + Prompt+ hold `>= memory_verified` with `NATIVE PASS` (zero staging):
+- Delete `EngineWorker` ([`worker.py`](S:/Zethus/backend/app/engine/worker.py)), [`staging.py`](S:/Zethus/backend/app/engine/ipc/staging.py), `h3_hybrid.py`, `offload.py`, legacy dispatch in `engine_bridge.py`, and vendored `backend/engine/`. Keep `main.py`/`ws/` as a thin torch-free proxy (AGENTS.md rule 3).
+- **Unified discovery & LoRA registry in C++:** move `ckpts/` + `ckpts/loras/` metadata + preset JSON into `zethus_models` so `zethus-core --list-models` / IPC `settings` reports families, LoRAs, capabilities directly.
+- **Single-command launch:** `zethus-core.exe --backend hip` serves all 16 families, Prompt+, LoRAs, outpaint/inpaint/img2img, pose control, and 4x MOSR upscaling (`4xNomos2_hq_mosr.safetensors`, [`ckpts/upscalers/`](S:/Zethus/ckpts/upscalers/4xNomos2_hq_mosr.safetensors)) with zero `.venv` / ROCm-PyTorch dependency.
 
 ---
 
 ## 5. Non-Negotiable Acceptance Gates (Per PR / Card / Family)
 
-No family moves above `build_verified` in [`native_routes.json`](S:/Zethus/backend/app/engine/ipc/native_routes.json) until **every** gate below passes on disk:
+No family moves above `build_verified` until **every** gate passes on disk:
 
-1. **Zero-Stub Verification:** Weight file bytes are actually mmap'd and read by tensor name; output files (`.png` or `h264+aac` `.mp4`) exist on disk, decode cleanly, and are non-trivial (`std > 0`, finite).
-2. **Numerical Parity:**
-   - Tokenizers: `100%` exact token ID match vs reference.
-   - Text/Vision encoders & VAEs: rel L2 `<= 1e-3` (BF16/INT8) or `<= 1e-4` (FP32) vs golden tensors.
-   - Single-step DiT & full denoised latent: cosine `>= 0.99` (dense/flash), VSA/Veda within family parity floor.
-3. **VRAM & Zero-Spill Gate (`gfx1100`):**
-   - `os_gpu_memory` + `context_memory` sampled every `100 ms`.
-   - Profile 4 peak dedicated `<= 20,876 MB` (Profile 1 stills `<= 4,096 MB` / auto-tier limits on 8/12/16 GB GPUs).
-   - Judged shared spill **`0.0 MB`** across all phases (`cold_load`, `text_encode`, `denoise`, `vae_decode`, `audio_vocoder`, `export`).
-4. **Latency & Cancellation Gate:**
-   - Warm runs CV `<= 3%` (2 warm-ups + 5 measured runs for `performance_qualified`).
-   - Cooperative cancel unwinds in **`< 250 ms`** during text encode, cold load, denoise, and tiled VAE decode.
-5. **CI & Receipt Judge Gate:**
-   - `python tools/ops/ci_check.py` green (including `native/abi/include/zethus/abi/backend.h` ABI rules and brand-purity checks).
-   - `python tools/ops/native_receipt_judge.py` rules **`NATIVE`** (not hybrid, zero `worker_ready`, zero staged `.safetensors`).
+1. **Zero-Stub:** weight bytes actually mmap'd and read by tensor name; output `.png`/`.mp4` exists, decodes, non-trivial (`std > 0`, finite). A claim never cites another family's receipt (§1.3).
+2. **Numerical parity:** tokenizers 100% exact IDs; encoders/VAEs rel L2 `<= 1e-3` (BF16/INT8) or `<= 1e-4` (FP32); **family golden gates are rel L2 `<= 1e-4`** (Z-830/831/832/834 done-when); single-step DiT & denoised latent cosine `>= 0.99`, VSA/Veda within family floor. Changing an attention default requires re-blessing its anchors (§1.2.4).
+3. **VRAM & zero-spill (`gfx1100`):** `os_gpu_memory` + `context_memory` sampled every 100 ms; Profile 4 peak `<= 20,876 MB`, Profile 1 stills `<= 4,096 MB` (auto-tier on smaller cards); **judged** shared spill `0.0 MB` across `cold_load`/`text_encode`/`denoise`/`vae_decode`/`audio_vocoder`/`export` (pinned-host subtraction per §3.2).
+4. **Latency & cancel:** warm CV `<= 3%` (2 warm-ups + 5 measured) for `performance_qualified`; cooperative cancel `< 250 ms` in text encode, cold load, denoise, tiled VAE decode.
+5. **CI & receipt judge:** `python tools/ops/ci_check.py` green (ABI rules, brand purity, stage-4 profile law); [`native_receipt_judge.py`](S:/Zethus/tools/ops/native_receipt_judge.py) verdict ladder — migration rung `NATIVE PASS WITH STAGED TEXT` / `CORE MODELS, GATEWAY STAGED`, **end target `NATIVE PASS`** (C1–C6, zero `worker_ready`, zero staged `.safetensors`).
+6. **Process gates:** GPU work only under `gpu_lease.py` (acquire `--min-dedicated-mb 3000`, release `--agent`); **never rerun a passing window** — its receipt stands; DONE requires a real local commit + receipts/tests on disk; full `ci_check` green before each landing; Kanboard card synced in the same session.
 
 ---
 
-## 6. Immediate Next Build Order (Recommended Critical Path)
+## 6. Build Order & Dependency Chain (mirrors §4 exactly)
 
-1. **Finish `Z-832` (`wan22`):** Judge `S:/Zethus/Temp/z832_resident_gpu_window.log` -> wire C++ UMT5 SentencePiece + PNG decode (`stb_image`) -> ungate `ZETHUS_WAN22_ROUTE=open`. (**Fastest win: Wan 2.2 becomes Zethus's first 100% end-to-end C++ video family.**)
-2. **Build `native/tokenizers/` + `native/media/` (with outward spatial outpainting & `stb_image`)** as shared C++20 libraries linked by all pipelines.
-3. **Replace [`Dit2dPipeline`](S:/Zethus/native/core/src/dit2d_pipeline.cpp) stub (`Z-833`):** Wire real C++ `Qwen3-VL-4B/8B` + `Krea 2` + `Qwen 2.1` + `Wan2.1/Qwen` 2D VAEs + Edit/Style/Pose LoRAs (following [`leejet/stable-diffusion.cpp`](https://github.com/leejet/stable-diffusion.cpp)) so all 6 still-image families drop Python completely.
-4. **Implement C++ `Gemma 3/4 12B` + fix LTX `"auto" -> flash_attn` + `O1–O5`:** Eliminates Python from all 5 LTX/Sulphur families.
-5. **Implement C++ `Qwen3-VL-32B`, `H3VideoVae`, `H3AudioVae`, & `DEQUANT_NVFP4` (`Z-831`/`Z-834`):** Eliminates Python from all 4 H3 families.
-6. **Replace [`qwen9b_text.cpp`](S:/Zethus/native/core/src/qwen9b_text.cpp) stub** with real `Qwen3.5-9B` inference and **delete `worker.py`**.
+Strict chain — each step needs the prior; family-closing steps bank a 100% native family:
+
+| Step | Card | Depends on | Closes | Running native total |
+| :--- | :--- | :--- | :--- | :--- |
+| 1 | Z-839 | — | Truth repair + `native/tokenizers` + `native/media` (no family yet) | 0/16 |
+| 2 | Z-840 | 1 (UMT5 tokenizer + media) | `wan22` | 1/16 |
+| 3 | Z-841 | 1 (tokenizer/media); GemmaEncoder | `ltx23_distilled`, `ltx23_uncensored`, `ltx25_distilled`, `ltx25_uncensored`, `sulphur` | 6/16 |
+| 4 | Z-842 | 1 (ABI ops); device NVFP4 | Qwen backbone (4B/8B/32B) + Prompt+ (enables 5 & 6) | 6/16 |
+| 5 | Z-843 | 4 (Qwen3-VL-32B + NVFP4); H3 VAEs | `h3_fl2va`, `h3_eros`, `h3_fasth3_omni`, `h3_fasth3_omni_w4a8` | 10/16 |
+| 6 | Z-844 | 4 (Qwen3-VL-4B/8B); 2 (wan22_vae T=1); 1 (DWPose/media) | `qwen21_base/turbo/noctq`, `krea_noct`, `krea2_turbo/raw` | 16/16 |
+| 7 | Z-845 | 2–6 all `NATIVE PASS` | Decommission Python worker | 16/16 |
+
+Card ids are provisional (next free is `Z-839`); assign at filing in the M4 lane. **Critical path:** Step 1 gates everything; Step 4 gates both H3 (5) and stills (6). Wan 2.2 (2) is the cheapest first full win because its GPU window already passed.
+
+---
+
+## 7. Working Rules & Lane Ownership (binding on every agent)
+
+- **AGENTS.md is law:** gateway stays torch-free (rule 3); judged shared spill stays 0.0 (rule 4); profiles are the memory manager's own (rule 6); additive family registration (rule 7); **M4 lane only on this host** (rule 8 — never claim/move/modify M1/M2/M3 cards).
+- **Workflow:** work the board continuously — pick a card, finish it, **commit locally to `main` (never push)**, pick the next. **No subagents** (explore inline / SearchWorkspace). One increment per landing; stage only reviewed files by name; full `ci_check` green before each landing; **receipts/tests on disk before DONE**; Kanboard Now/Number/Next comment in the same session (`python tools/kb/kb.py --project Zethus`; login file never in the repo).
+- **GPU:** only under `gpu_lease.py`; never fabricate receipts; **never rerun a passing window** (rerun only on a material change — new commit, stale attribution, a red).
+- **Scratch:** never write to `C:` — pin under `S:\Zethus\Temp\`.
+- **Honest reporting:** a stub is not DONE; a claim citing another family's receipt is false; say plainly what is measured vs inferred. Repair the truth (Step 1) before building on it.
