@@ -1,0 +1,41 @@
+{
+    "model": {
+        "name": "Krea 2 Noct Uncensored V4",
+        "architecture": "krea2_turbo",
+        "description": "Krea 2 Turbo-based uncensored photoreal merge (Noct V4, Noctaluna) in int8_convrot. Explicit prompts work out of the box; 8 steps, cfg 1, euler, no negative prompt.",
+        "recommended_settings": {
+            "summary": "Flash attention · Profile 4 · 8 steps · CFG 1 · FlowMatch Euler · 1024x1024",
+            "details": [
+                "**Attention:** `flash`. `auto` resolves to Sage on ROCm, which measured 11-33 s/it versus 3.1 s/it with Flash.",
+                "**Offload profile:** 4 (24 GB AMD); profile 3 saturates VRAM and stalls the desktop.",
+                "**Sampler:** FlowMatch Euler, 8 steps, CFG 1, empty negative prompt (the Krea 2 Turbo schedule).",
+                "**Resolution:** 1024x1024, the training resolution; 8 steps take about one minute at 3.1 s/it.",
+                "**TeaCache:** optional, kept out of this recommendation - a controlled test showed no gain at 8 steps."
+            ]
+        },
+        "URLs": [
+            "https://huggingface.co/Noctaluna/Krea2-Noct-Uncensored/resolve/main/KreaNoct_V4_int8_convrot.safetensors"
+        ],
+        "guide_custom_choices_image": {
+            "choices": [
+                ["No Control Image", ""],
+                ["Control Image", "V"],
+                ["Control Image with Masked Denoising", "VG"]
+            ],
+            "letters_filter": "V",
+            "default": "",
+            "label": "Control Image Process",
+            "visible": true
+        }
+    },
+    "prompt": "an amateur phone photograph of a woman in her twenties with long brown hair sitting on worn wooden farmhouse stairs, knees together, one hand on the banister, morning sun from a small window laying a bright square of light across the steps, a basket of folded linen below her, full body from the bottom of the stairs, natural skin",
+    "negative_prompt": "",
+    "batch_size": 1,
+    "denoising_strength": 1.0,
+    "masking_strength": 1.0,
+    "num_inference_steps": 8,
+    "guidance_scale": 1,
+    "override_attention": "flash",
+    "override_profile": 4,
+    "resolution": "1024x1024"
+}

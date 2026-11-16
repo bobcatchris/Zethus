@@ -1,0 +1,34 @@
+{
+    "model": {
+        "name": "Krea 2 Noct Style Reference",
+        "architecture": "krea2_turbo_edit",
+        "description": "Style transfer on the uncensored Noct V4 photoreal merge (Krea 2 Turbo base, int8_convrot), using Ostris' Krea 2 Style Reference LoRA and the Qwen3-VL vision encoder. Supply one or two Reference Images: the model applies their palette, lighting, texture and rendering style to a new image described by the prompt. No trigger word is needed.",
+        "recommended_settings": {
+            "summary": "Flash attention · Profile 4 · Style Reference LoRA 1.0 · 8 steps · CFG 0 · 1024x1024",
+            "details": [
+                "**Attention:** `flash`. `auto` resolves to Sage on ROCm, which measured 3-6x slower than Flash.",
+                "**Offload profile:** 4 (24 GB AMD); profile 3 saturates VRAM and stalls the desktop.",
+                "**Sampler:** 8 steps at CFG 0 with the Style Reference LoRA preloaded at strength 1.",
+                "**Inputs:** one or two Reference Images in `I` mode; they supply style only. The prompt supplies the new subject and composition.",
+                "**Tips:** keep backgrounds in the style reference (disable background removal); combine a style reference with a separate General Edit or Identity Edit run for subject edits.",
+                "**Resolution:** 1024x1024."
+            ]
+        },
+        "URLs": "krea2_noct_uncensored_v4",
+        "loras": ["https://huggingface.co/ostris/krea2_turbo_style_reference/resolve/main/krea2_style_reference.safetensors"],
+        "loras_multipliers": [1]
+    },
+    "prompt": "a white yeti with horns reading a leather-bound book, sitting in a snowy pine forest, natural light, in the style of the reference image",
+    "negative_prompt": "",
+    "video_prompt_type": "I",
+    "image_mode": 1,
+    "model_mode": 0,
+    "batch_size": 1,
+    "denoising_strength": 1.0,
+    "remove_background_images_ref": 0,
+    "num_inference_steps": 8,
+    "guidance_scale": 0,
+    "override_attention": "flash",
+    "override_profile": 4,
+    "resolution": "1024x1024"
+}

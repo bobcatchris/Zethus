@@ -1,0 +1,28 @@
+{
+    "model": {
+        "name": "LTX-2 2.3 Uncensored v1.4 GGUF Q6_K 22B",
+        "architecture": "ltx2_22B",
+        "description": "The LTX-2.3 Uncensored v1.4 finetune by ChrisColeTech, GGUF Q6_K quantized (22B). Local checkpoint; same architecture as the distilled 22B models.",
+        "recommended_settings": {
+            "summary": "Flash attention — Profile 4 — distilled pipeline, 8 steps — 1280x720 — 241 frames",
+            "details": [
+                "**Attention:** `flash`. Native hip_flash kernel on ROCm.",
+                "**Offload profile:** 4 - keeps the 22B GGUF checkpoint within 24 GB.",
+                "**Steps:** 8 (distilled pipeline).",
+                "**Resolution:** 1280x720 at 241 frames (24 fps, ~10 s); 832x480 at 121 frames for quick tests.",
+                "**Quantization:** GGUF Q6_K weights are dequantized to dense weights once and cached; `WGP_GGUF_DENSE_CACHE=0` disables the cache."
+            ]
+        },
+        "URLs": [
+            "https://huggingface.co/DeepBeepMeep/LTX-Video-2.3/resolve/main/ltxv23_uncensored_v1.4_Q6_K.gguf"
+        ],
+        "preload_URLs": "ltx2_22B_distilled",
+        "ltx2_pipeline": "distilled"
+    },
+    "prompt": "A warm sunny backyard. The camera starts in a tight cinematic close-up of a woman and a man in their 30s, facing each other with serious expressions. The woman, emotional and dramatic, says softly, \"That's it... Dad's lost it. And we've lost Dad.\"The man exhales, slightly annoyed: \"Stop being so dramatic, Jess.\"A beat. He glances aside, then mutters defensively, \"He's just having fun.\"The camera slowly pans right, revealing the grandfather in the garden wearing enormous butterfly wings, waving his arms in the air like he's trying to take off.He shouts, \"Wheeeew!\" as he flaps his wings with full commitment.The woman covers face, on the verge of tears. The tone is deadpan, absurd, and quietly tragic.",
+    "num_inference_steps": 8,
+    "video_length": 241,
+    "resolution": "1280x720",
+    "override_attention": "flash",
+    "override_profile": 4
+}

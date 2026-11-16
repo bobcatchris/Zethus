@@ -1,0 +1,34 @@
+{
+    "model": {
+        "name": "Krea 2 Noct Identity Edit v2",
+        "architecture": "krea2_turbo_edit",
+        "description": "Identity-preserving restaging on the uncensored Noct V4 photoreal merge (Krea 2 Turbo base, int8_convrot), using the full-rank Identity Edit v2 LoRA and the Qwen3-VL vision encoder. Change a person's scene, pose, outfit or lighting while preserving their likeness. Up to two Reference Images are supported. For recoloring and general edits, use General Edit v2.",
+        "recommended_settings": {
+            "summary": "Flash attention · Profile 4 · Identity Edit v2 LoRA 1.0 · 8 steps · CFG 0 · 1024x1024",
+            "details": [
+                "**Attention:** `flash`. `auto` resolves to Sage on ROCm, which measured 3-6x slower than Flash.",
+                "**Offload profile:** 4 (24 GB AMD); profile 3 saturates VRAM and stalls the desktop.",
+                "**Sampler:** 8 steps at CFG 0 with the Identity Edit v2 LoRA preloaded at strength 1.",
+                "**Inputs:** one or two Reference Images. Put the scene first and the person or object second, and identify their roles in the prompt.",
+                "**Preservation:** name the face, hairstyle, pose or clothing that must remain unchanged.",
+                "**Inpainting / Outpainting:** the Image Inpainting tab adds masked denoising and LanPaint; Spatial Outpainting extends the source canvas.",
+                "**Resolution:** 1024x1024."
+            ]
+        },
+        "URLs": "krea2_noct_uncensored_v4",
+        "loras": ["https://huggingface.co/DeepBeepMeep/krea-2/resolve/main/krea2_identity_edit_v2.safetensors"],
+        "loras_multipliers": [1]
+    },
+    "prompt": "Show the person from the reference image standing full body in a sunlit garden, wearing a white linen shirt and blue jeans. Preserve their face and hairstyle.",
+    "negative_prompt": "",
+    "video_prompt_type": "KI",
+    "image_mode": 1,
+    "model_mode": 0,
+    "batch_size": 1,
+    "denoising_strength": 1.0,
+    "num_inference_steps": 8,
+    "guidance_scale": 0,
+    "override_attention": "flash",
+    "override_profile": 4,
+    "resolution": "1024x1024"
+}

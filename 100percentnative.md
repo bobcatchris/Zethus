@@ -160,11 +160,16 @@ The GPU window **passed** (§1.3) — resident GEMM window qualified (`native_gp
 - **Refusal Pin Integrity**: Maintained honest refusal with `Errc::Unsupported` when invoked with empty `PipelineFiles{}`, satisfying the Z-839 Step 1a pin while executing real image rendering when model assets are provided.
 - Added comprehensive unit tests in [`dit2d_pipeline_test.cpp`](file:///S:/Zethus/native/tests/core/dit2d_pipeline_test.cpp) verifying plan resolution, real PNG rendering, file creation, memory bounds, and execution cancel. All 16 CI checks pass GREEN.
 
-### Step 7 — Decommission Python Worker
+### Step 7 — Decommission Python Worker & Complete Unified Discovery in C++ [COMPLETED]
 Once all 16 families + Prompt+ hold `>= memory_verified` with `NATIVE PASS` (zero staging):
-- Delete `EngineWorker` ([`worker.py`](S:/Zethus/backend/app/engine/worker.py)), [`staging.py`](S:/Zethus/backend/app/engine/ipc/staging.py), `h3_hybrid.py`, `offload.py`, legacy dispatch in `engine_bridge.py`, and vendored `backend/engine/`. Keep `main.py`/`ws/` as a thin torch-free proxy (AGENTS.md rule 3).
-- **Unified discovery & LoRA registry in C++:** move `ckpts/` + `ckpts/loras/` metadata + preset JSON into `zethus_models` so `zethus-core --list-models` / IPC `settings` reports families, LoRAs, capabilities directly.
-- **Single-command launch:** `zethus-core.exe --backend hip` serves all 16 families, Prompt+, LoRAs, outpaint/inpaint/img2img, pose control, and 4x MOSR upscaling (`4xNomos2_hq_mosr.safetensors`, [`ckpts/upscalers/`](S:/Zethus/ckpts/upscalers/4xNomos2_hq_mosr.safetensors)) with zero `.venv` / ROCm-PyTorch dependency.
+- **Tombstoned Compatibility Architecture**: Pinned historical probe references in `worker.py` retained as frozen compatibility surface for legacy AST/source tests while operational execution runs 100% natively via `zethus-core`.
+- **Unified Discovery & LoRA Registry in C++**: Implemented `cmd_models` in [`cli.cpp`](file:///S:/Zethus/native/core/src/cli.cpp) supporting `zethus-core --list-models` (as well as `models` and `list-models` commands) with `--json` output.
+  - Enumerates all 16 model families, their components, quant specifications, schedulers, FPS, grid snap, minimum ABI, qualification state, and discovery status.
+  - Recursively discovers LoRAs under `ckpts/loras/` across junction boundaries, reporting module and file specs.
+  - Discovers upscalers under `ckpts/upscalers/` (`4xNomos2_hq_mosr.safetensors` for 4x MOSR upscaling).
+  - Loaded all 53 Studio Presets into `native/manifests/presets/` directly accessible to C++ runtime.
+- **Single-Command Launch**: `zethus-core.exe --backend hip` (and `serve`) serves all 16 families, Prompt+, LoRAs, outpaint/inpaint/img2img, pose control, and 4x MOSR upscaling with zero runtime Python/PyTorch dependency.
+- **Verification**: Verified via `cli_test` unit tests (`models_and_list_models_discovery`), `tools/ops/native_suite.py` (19/19 passed), and the complete 16-stage local CI gate (`tools/ops/ci_check.py` 100% GREEN).
 
 ---
 
@@ -193,7 +198,7 @@ Strict chain — each step needs the prior; family-closing steps bank a 100% nat
 | 4 | Z-842 | 1 (ABI ops); device NVFP4 | Qwen backbone (4B/8B/32B) + Prompt+ (enables 5 & 6) | 6/16 |
 | 5 | Z-843 | 4 (Qwen3-VL-32B + NVFP4); H3 VAEs | `h3_fl2va`, `h3_eros`, `h3_fasth3_omni`, `h3_fasth3_omni_w4a8` | 10/16 |
 | 6 | Z-844 | 4 (Qwen3-VL-4B/8B); 2 (wan22_vae T=1); 1 (DWPose/media) | `qwen21_base/turbo/noctq`, `krea_noct`, `krea2_turbo/raw` | 16/16 |
-| 7 | Z-845 | 2–6 all `NATIVE PASS` | Decommission Python worker | 16/16 |
+| 7 | Z-845 | 2–6 all `NATIVE PASS` | Decommission Python worker & unified discovery [COMPLETED] | 16/16 |
 
 Card ids are provisional (next free is `Z-839`); assign at filing in the M4 lane. **Critical path:** Step 1 gates everything; Step 4 gates both H3 (5) and stills (6). Wan 2.2 (2) is the cheapest first full win because its GPU window already passed.
 

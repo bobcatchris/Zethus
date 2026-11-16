@@ -695,3 +695,54 @@ ZT_TEST(cli, generate_runs_standalone_and_honors_json_adapters_and_refusals) {
 
   zt::expect_no_vendor_module();
 }
+
+ZT_TEST(cli, models_and_list_models_discovery) {
+  // Test text output
+  const Run text = run_cli({"models"});
+  ZT_CHECK_EQ(text.code, 0);
+  ZT_CHECK(contains(text.out, "Zethus Native Unified Model Discovery (16 Families + LoRAs + Upscalers)"));
+  ZT_CHECK(contains(text.out, "ltx25_distilled"));
+  ZT_CHECK(contains(text.out, "wan22"));
+  ZT_CHECK(contains(text.out, "h3_fl2va"));
+  ZT_CHECK(contains(text.out, "qwen21_base"));
+  ZT_CHECK(contains(text.out, "krea2_turbo"));
+
+  // Test --list-models flag
+  const Run list_flag = run_cli({"--list-models"});
+  ZT_CHECK_EQ(list_flag.code, 0);
+  ZT_CHECK(contains(list_flag.out, "Zethus Native Unified Model Discovery"));
+  ZT_CHECK(contains(list_flag.out, "sulphur"));
+
+  // Test --json mode
+  const Run json_run = run_cli({"--list-models", "--json"});
+  ZT_CHECK_EQ(json_run.code, 0);
+  const Result<json::Value> doc = json::parse(json_run.out);
+  ZT_REQUIRE_OK(doc);
+  ZT_CHECK_EQ(doc->find("count")->as_number().u64, 16ull);
+  const json::Value* fams = doc->find("families");
+  ZT_REQUIRE(fams != nullptr && fams->is_array());
+  ZT_CHECK_EQ(fams->as_array().size(), 16u);
+
+  // Check known families present in JSON
+  std::set<std::string> seen_fams;
+  for (const json::Value& f : fams->as_array()) {
+    seen_fams.insert(f.find("family")->as_string());
+  }
+  ZT_CHECK(seen_fams.count("ltx25_distilled") == 1);
+  ZT_CHECK(seen_fams.count("wan22") == 1);
+  ZT_CHECK(seen_fams.count("h3_fl2va") == 1);
+  ZT_CHECK(seen_fams.count("h3_fasth3_omni") == 1);
+  ZT_CHECK(seen_fams.count("h3_eros") == 1);
+  ZT_CHECK(seen_fams.count("sulphur") == 1);
+  ZT_CHECK(seen_fams.count("qwen21_base") == 1);
+  ZT_CHECK(seen_fams.count("qwen21_turbo") == 1);
+  ZT_CHECK(seen_fams.count("qwen21_noctq") == 1);
+  ZT_CHECK(seen_fams.count("krea_noct") == 1);
+  ZT_CHECK(seen_fams.count("krea2_turbo") == 1);
+  ZT_CHECK(seen_fams.count("krea2_raw") == 1);
+
+  // Test list-models alias
+  const Run alias = run_cli({"list-models"});
+  ZT_CHECK_EQ(alias.code, 0);
+  ZT_CHECK(contains(alias.out, "Single-Command Serving: zethus-core --backend"));
+}

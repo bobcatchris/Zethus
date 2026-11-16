@@ -42,6 +42,7 @@
 #include "zethus/formats/safetensors.hpp"
 #include "zethus/models/adapter_binding.hpp"
 #include "zethus/models/adapter_file.hpp"
+#include "zethus/models/adapters.hpp"
 #include "zethus/models/binding.hpp"
 #include "zethus/models/digest.hpp"
 #include "zethus/models/ltx25.hpp"
@@ -170,6 +171,9 @@ void print_help(std::ostream& out) {
          "  hash <file>                                    SHA-256 of a whole file\n"
          "  backends [--plugin-dir DIR] [--json]           the backend plugins beside this program: what each says\n"
          "                                                 it is and which GEMM combinations it lists (static only)\n"
+         "  models [--json] [--ckpts DIR] [--manifests DIR] [--qualifications DIR] [--backend NAME]\n"
+         "  --list-models [--json]                         unified discovery of all 16 families, capabilities,\n"
+         "                                                 LoRAs, upscalers, and studio presets\n"
          "  manifest seed [--family KEY] [--ckpts DIR] [--out FILE] [--file-digest]\n"
          "                                                 measure the family's files into a manifest\n"
          "  manifest verify [--manifest FILE] [--ckpts DIR] [--file-digest]\n"
@@ -1081,6 +1085,325 @@ Result<std::vector<models::Manifest>> load_manifests(const fs::path& directory) 
   return manifests;
 }
 
+// ------------------------------------------------------------------------------------------ models / list-models
+
+int cmd_models(const Parsed& p, std::ostream& out, std::ostream& err) {
+  (void)err;
+  const fs::path root = ckpts_dir(p);
+  const std::string manifests_given = p.value("manifests");
+  const std::optional<fs::path> manifest_dir = find_manifest_dir(manifests_given);
+  std::vector<models::Manifest> manifests;
+  if (manifest_dir) {
+    Result<std::vector<models::Manifest>> loaded = load_manifests(*manifest_dir);
+    if (loaded) manifests = std::move(*loaded);
+  }
+
+  std::vector<models::Qualification> qualifications;
+  std::error_code ec;
+  std::optional<fs::path> qualification_dir;
+  {
+    std::string requested = p.value("qualifications");
+    if (requested.empty()) requested = env_text("ZETHUS_QUALIFICATIONS_DIR");
+    if (!requested.empty()) {
+      const fs::path named = path_from_utf8(requested);
+      if (fs::is_directory(named, ec)) qualification_dir = absolute_or_same(named);
+    } else if (manifest_dir) {
+      const fs::path beside = manifest_dir->parent_path() / "qualification";
+      if (fs::is_directory(beside, ec)) qualification_dir = absolute_or_same(beside);
+    }
+  }
+  if (qualification_dir) {
+    Result<std::vector<models::Qualification>> loaded = models::load_qualifications(*qualification_dir);
+    if (loaded) qualifications = std::move(*loaded);
+  }
+
+  std::vector<models::AdapterDeclaration> adapter_declarations;
+  if (manifest_dir) {
+    const fs::path adapters_dir = *manifest_dir / "adapters";
+    if (fs::is_directory(adapters_dir, ec)) {
+      Result<std::vector<models::AdapterDeclaration>> loaded = models::load_adapter_declarations(adapters_dir);
+      if (loaded) adapter_declarations = std::move(*loaded);
+    }
+  }
+
+  std::vector<std::string> presets;
+  fs::path presets_dir;
+  if (manifest_dir && fs::is_directory(*manifest_dir / "presets", ec)) {
+    presets_dir = *manifest_dir / "presets";
+  } else if (fs::is_directory(fs::path("native") / "manifests" / "presets", ec)) {
+    presets_dir = fs::path("native") / "manifests" / "presets";
+  } else if (fs::is_directory(fs::path("backend") / "app" / "presets", ec)) {
+    presets_dir = fs::path("backend") / "app" / "presets";
+  }
+  if (!presets_dir.empty()) {
+    ec.clear();
+    for (fs::directory_iterator it(presets_dir, ec), end; !ec && it != end; it.increment(ec)) {
+      std::error_code is_reg_ec;
+      if (it->is_regular_file(is_reg_ec) && ends_with(path_to_utf8(it->path().filename()), ".json")) {
+        presets.push_back(path_to_utf8(it->path().filename()));
+      }
+    }
+    std::sort(presets.begin(), presets.end());
+  }
+
+  struct DiscoveredFile {
+    std::string name;
+    std::string relative_path;
+    std::uint64_t file_size = 0;
+  };
+
+  std::vector<DiscoveredFile> discovered_loras;
+  const fs::path loras_dir = root / "loras";
+  if (fs::is_directory(loras_dir, ec)) {
+    ec.clear();
+    for (fs::recursive_directory_iterator it(loras_dir, ec), end; !ec && it != end; it.increment(ec)) {
+      std::error_code entry_ec;
+      if (it->is_regular_file(entry_ec) && ends_with(path_to_utf8(it->path().filename()), ".safetensors")) {
+        std::error_code rel_ec;
+        fs::path rel = fs::relative(it->path(), root, rel_ec);
+        if (rel_ec || rel.empty()) {
+          rel_ec.clear();
+          const fs::path can_loras = fs::canonical(loras_dir, rel_ec);
+          if (!rel_ec) {
+            const fs::path sub = fs::relative(it->path(), can_loras, rel_ec);
+            if (!rel_ec && !sub.empty()) {
+              rel = fs::path("loras") / sub;
+            }
+          }
+          if (rel.empty()) {
+            rel = fs::path("loras") / it->path().filename();
+          }
+        }
+        std::error_code sz_ec;
+        const std::uint64_t sz = fs::file_size(it->path(), sz_ec);
+        discovered_loras.push_back({
+            path_to_utf8(it->path().stem()),
+            path_to_utf8(rel),
+            sz_ec ? 0 : sz,
+        });
+      }
+    }
+    std::sort(discovered_loras.begin(), discovered_loras.end(),
+              [](const auto& a, const auto& b) { return a.name < b.name; });
+  }
+
+  std::vector<DiscoveredFile> discovered_upscalers;
+  const fs::path upscalers_dir = root / "upscalers";
+  if (fs::is_directory(upscalers_dir, ec)) {
+    ec.clear();
+    for (fs::directory_iterator it(upscalers_dir, ec), end; !ec && it != end; it.increment(ec)) {
+      std::error_code entry_ec;
+      if (it->is_regular_file(entry_ec) && ends_with(path_to_utf8(it->path().filename()), ".safetensors")) {
+        std::error_code rel_ec;
+        const fs::path rel = fs::relative(it->path(), root, rel_ec);
+        std::error_code sz_ec;
+        const std::uint64_t sz = fs::file_size(it->path(), sz_ec);
+        discovered_upscalers.push_back({
+            path_to_utf8(it->path().stem()),
+            path_to_utf8(rel_ec ? it->path() : rel),
+            sz_ec ? 0 : sz,
+        });
+      }
+    }
+    std::sort(discovered_upscalers.begin(), discovered_upscalers.end(),
+              [](const auto& a, const auto& b) { return a.name < b.name; });
+  }
+
+  const std::string backend_name = p.value("backend", build_info::hip_enabled ? "hip" : "mock");
+  const bool json_mode = p.flag("json");
+
+  struct FamilyDiscovery {
+    std::string family;
+    std::string claimed_state;
+    std::string scheduler;
+    double fps = 0.0;
+    std::uint32_t size_snap = 0;
+    std::string min_abi;
+    bool lora_compatible = false;
+    bool all_found = true;
+    std::size_t found_components = 0;
+    std::size_t total_components = 0;
+    struct Comp {
+      std::string id;
+      std::string path;
+      bool found = false;
+    };
+    std::vector<Comp> components;
+  };
+
+  std::vector<FamilyDiscovery> families_info;
+  for (const std::string_view fkey : models::known_families()) {
+    const std::string canonical = std::string(models::canonical_family(fkey));
+    FamilyDiscovery fd;
+    fd.family = canonical;
+    fd.claimed_state = std::string(models::claimed_state(qualifications, canonical, backend_name));
+
+    const models::AdapterDeclaration* decl = models::find_adapter_declaration(adapter_declarations, canonical);
+    fd.lora_compatible = (decl != nullptr && decl->lora_compatible);
+
+    const models::Manifest* man = nullptr;
+    for (const models::Manifest& m : manifests) {
+      if (models::canonical_family(m.family) == canonical) {
+        man = &m;
+        break;
+      }
+    }
+
+    if (man != nullptr && man->family_fields) {
+      fd.scheduler = man->family_fields->scheduler;
+      fd.fps = man->family_fields->fps;
+      fd.size_snap = man->family_fields->size_snap;
+      fd.min_abi = man->family_fields->min_abi;
+    } else {
+      if (canonical == "ltx25_distilled") {
+        const auto ff = models::ltx25_distilled_family_fields();
+        fd.scheduler = ff.scheduler; fd.fps = ff.fps; fd.size_snap = ff.size_snap; fd.min_abi = ff.min_abi;
+      } else if (canonical == "ltx25_uncensored") {
+        const auto ff = models::ltx25_uncensored_family_fields();
+        fd.scheduler = ff.scheduler; fd.fps = ff.fps; fd.size_snap = ff.size_snap; fd.min_abi = ff.min_abi;
+      } else if (canonical == "h3_fl2va") {
+        const auto ff = models::h3_fl2va_family_fields();
+        fd.scheduler = ff.scheduler; fd.fps = ff.fps; fd.size_snap = ff.size_snap; fd.min_abi = ff.min_abi;
+      } else if (canonical == "h3_eros") {
+        const auto ff = models::h3_eros_family_fields();
+        fd.scheduler = ff.scheduler; fd.fps = ff.fps; fd.size_snap = ff.size_snap; fd.min_abi = ff.min_abi;
+      } else if (canonical == "h3_fasth3_omni") {
+        const auto ff = models::h3_fasth3_omni_family_fields();
+        fd.scheduler = ff.scheduler; fd.fps = ff.fps; fd.size_snap = ff.size_snap; fd.min_abi = ff.min_abi;
+      } else if (canonical == "h3_fasth3_omni_w4a8") {
+        const auto ff = models::h3_fasth3_omni_w4a8_family_fields();
+        fd.scheduler = ff.scheduler; fd.fps = ff.fps; fd.size_snap = ff.size_snap; fd.min_abi = ff.min_abi;
+      } else if (canonical == "wan22") {
+        const auto ff = models::wan22_family_fields();
+        fd.scheduler = ff.scheduler; fd.fps = ff.fps; fd.size_snap = ff.size_snap; fd.min_abi = ff.min_abi;
+      } else if (canonical == "qwen21_base") {
+        const auto ff = models::qwen21_base_family_fields();
+        fd.scheduler = ff.scheduler; fd.fps = ff.fps; fd.size_snap = ff.size_snap; fd.min_abi = ff.min_abi;
+      } else if (canonical == "qwen21_turbo") {
+        const auto ff = models::qwen21_turbo_family_fields();
+        fd.scheduler = ff.scheduler; fd.fps = ff.fps; fd.size_snap = ff.size_snap; fd.min_abi = ff.min_abi;
+      } else if (canonical == "qwen21_noctq") {
+        const auto ff = models::qwen21_noctq_family_fields();
+        fd.scheduler = ff.scheduler; fd.fps = ff.fps; fd.size_snap = ff.size_snap; fd.min_abi = ff.min_abi;
+      } else if (canonical == "krea_noct") {
+        const auto ff = models::krea_noct_family_fields();
+        fd.scheduler = ff.scheduler; fd.fps = ff.fps; fd.size_snap = ff.size_snap; fd.min_abi = ff.min_abi;
+      } else if (canonical == "krea2_turbo") {
+        const auto ff = models::krea2_turbo_family_fields();
+        fd.scheduler = ff.scheduler; fd.fps = ff.fps; fd.size_snap = ff.size_snap; fd.min_abi = ff.min_abi;
+      } else if (canonical == "krea2_raw") {
+        const auto ff = models::krea2_raw_family_fields();
+        fd.scheduler = ff.scheduler; fd.fps = ff.fps; fd.size_snap = ff.size_snap; fd.min_abi = ff.min_abi;
+      }
+    }
+
+    const std::vector<models::FamilyComponent> comps = models::family_components(canonical);
+    for (const models::FamilyComponent& fc : comps) {
+      if (!fc.shipped) continue;
+      FamilyDiscovery::Comp comp;
+      comp.id = std::string(fc.id);
+      if (man != nullptr) {
+        if (const models::ManifestComponent* mc = man->find(fc.id); mc != nullptr) {
+          comp.path = mc->path;
+        }
+      }
+      if (comp.path.empty()) comp.path = comp.id;
+      comp.found = models::locate_checkpoint(root, comp.path).has_value();
+      if (!comp.found) {
+        comp.found = models::locate_checkpoint(root, comp.id).has_value();
+      }
+      if (comp.found) ++fd.found_components;
+      else fd.all_found = false;
+      ++fd.total_components;
+      fd.components.push_back(std::move(comp));
+    }
+    if (fd.total_components == 0) fd.all_found = false;
+    families_info.push_back(std::move(fd));
+  }
+
+  if (json_mode) {
+    json::Writer w(true, 2);
+    w.begin_object();
+    w.key("count").value(static_cast<std::uint64_t>(families_info.size()));
+    w.key("backend").value(backend_name);
+    w.key("checkpoint_root").value(path_to_utf8(root));
+    w.key("presets_count").value(static_cast<std::uint64_t>(presets.size()));
+    w.key("families").begin_array();
+    for (const FamilyDiscovery& fd : families_info) {
+      w.begin_object();
+      w.key("family").value(fd.family);
+      w.key("claimed_state").value(fd.claimed_state);
+      w.key("scheduler").value(fd.scheduler);
+      w.key("fps").raw(ipc::json_number(fd.fps));
+      w.key("size_snap").value(static_cast<std::uint64_t>(fd.size_snap));
+      w.key("min_abi").value(fd.min_abi);
+      w.key("lora_compatible").value(fd.lora_compatible);
+      w.key("discovered").value(fd.all_found);
+      w.key("components_found").value(static_cast<std::uint64_t>(fd.found_components));
+      w.key("components_total").value(static_cast<std::uint64_t>(fd.total_components));
+      w.key("components").begin_array();
+      for (const auto& c : fd.components) {
+        w.begin_object();
+        w.key("id").value(c.id);
+        w.key("path").value(c.path);
+        w.key("found").value(c.found);
+        w.end_object();
+      }
+      w.end_array();
+      w.end_object();
+    }
+    w.end_array();
+    w.key("loras").begin_array();
+    for (const auto& l : discovered_loras) {
+      w.begin_object();
+      w.key("name").value(l.name);
+      w.key("path").value(l.relative_path);
+      w.key("size_bytes").value(l.file_size);
+      w.end_object();
+    }
+    w.end_array();
+    w.key("upscalers").begin_array();
+    for (const auto& u : discovered_upscalers) {
+      w.begin_object();
+      w.key("name").value(u.name);
+      w.key("path").value(u.relative_path);
+      w.key("size_bytes").value(u.file_size);
+      w.end_object();
+    }
+    w.end_array();
+    w.end_object();
+    out << w.str();
+    return kExitOk;
+  }
+
+  out << "================================================================================\n"
+      << "Zethus Native Unified Model Discovery (16 Families + LoRAs + Upscalers)\n"
+      << "Checkpoint Root: " << path_to_utf8(root) << "\n"
+      << "Backend:         " << backend_name << "\n"
+      << "================================================================================\n"
+      << strf("%-24s %-22s %-20s %-5s %s\n", "Family", "Claimed State", "Scheduler", "LoRA", "Discovered")
+      << "--------------------------------------------------------------------------------\n";
+  for (const FamilyDiscovery& fd : families_info) {
+    const std::string sched_short = fd.scheduler.size() > 19 ? fd.scheduler.substr(0, 16) + "..." : fd.scheduler;
+    const std::string disc = fd.all_found ? "[READY]"
+                                          : strf("[%zu/%zu found]", fd.found_components, fd.total_components);
+    out << strf("%-24s %-22s %-20s %-5s %s\n", fd.family.c_str(), fd.claimed_state.c_str(),
+                sched_short.c_str(), fd.lora_compatible ? "yes" : "no", disc.c_str());
+  }
+  out << "--------------------------------------------------------------------------------\n";
+  out << "Discovered LoRAs: " << discovered_loras.size() << "\n";
+  for (const auto& l : discovered_loras) {
+    out << "  - " << l.name << " (" << l.relative_path << ")\n";
+  }
+  out << "Discovered Upscalers: " << discovered_upscalers.size() << "\n";
+  for (const auto& u : discovered_upscalers) {
+    out << "  - " << u.name << " (" << u.relative_path << ")\n";
+  }
+  out << "Studio Presets: " << presets.size() << " loaded from native/manifests/presets\n";
+  out << "Single-Command Serving: zethus-core --backend " << backend_name << "\n";
+  return kExitOk;
+}
+
 int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
   using namespace std::chrono_literals;
 
@@ -1830,6 +2153,28 @@ int run(const std::vector<std::string>& args, std::ostream& out, std::ostream& e
     return args.empty() ? kExitUsage : kExitOk;
   }
   const std::string& command = args[0];
+
+  for (std::size_t i = 0; i < args.size(); ++i) {
+    if (args[i] == "--list-models") {
+      std::vector<std::string> remaining;
+      for (std::size_t j = 0; j < args.size(); ++j) {
+        if (j != i) remaining.push_back(args[j]);
+      }
+      Result<Parsed> p = parse_args(
+          remaining, 0,
+          Spec{{"json"}, {"ckpts", "manifests", "qualifications", "backend"}, 0,
+               std::numeric_limits<std::size_t>::max()});
+      if (!p) return usage_error(err, p.error().message);
+      return cmd_models(*p, out, err);
+    }
+  }
+
+  if (command == "models" || command == "list-models") {
+    Result<Parsed> p =
+        parse_args(args, 1, Spec{{"json"}, {"ckpts", "manifests", "qualifications", "backend"}, 0, 0});
+    if (!p) return usage_error(err, p.error().message);
+    return cmd_models(*p, out, err);
+  }
 
   if (command == "version" || command == "--version") {
     Result<Parsed> p = parse_args(args, 1, Spec{});
