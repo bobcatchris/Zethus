@@ -185,8 +185,17 @@ class CoreSource:
         pipeline = need(function_body(engine, "has_native_pipeline"), "has_native_pipeline (ipc_engine.cpp)")
         h3 = need(function_body(engine, "is_h3_family"), "is_h3_family (ipc_engine.cpp)")
         fast = need(function_body(engine, "is_fasth3_family"), "is_fasth3_family (ipc_engine.cpp)")
+        ltx = function_body(engine, "is_ltx_family")
+        wan = function_body(engine, "is_wan22_family")
+        dit = function_body(engine, "is_dit2d_family")
         self.h3_families = set(literals(h3 or "")) | set(literals(fast or ""))
-        self.pipeline_families = set(literals(pipeline or "")) | self.h3_families
+        self.pipeline_families = (
+            set(literals(pipeline or ""))
+            | self.h3_families
+            | set(literals(ltx or ""))
+            | set(literals(wan or ""))
+            | set(literals(dit or ""))
+        )
         self.h3_body = need(function_body(engine, "validate_h3_job"), "validate_h3_job (ipc_engine.cpp)") or ""
         self.two_stage_body = need(function_body(engine, "validate_two_stage_job"), "validate_two_stage_job (ipc_engine.cpp)") or ""
         stem = need(function_body(engine, "file_stem"), "file_stem (ipc_engine.cpp)")

@@ -134,7 +134,7 @@ check(core_refuses["two_stage"] == {"image_start", "image_end", "mask", "guide_f
 check("takes_adapters" in two and "adapter_naming_known" in two and re.search(r'adapter_naming_known\(family\)', two) is not None,
       "B: the two-stage route takes LoRAs only for a family whose adapter naming is ported")
 fam_src = (ROOT / "native" / "models" / "src" / "adapter_binding.cpp").read_text(encoding="utf-8", errors="replace")
-check('canonical_family(family) == "ltx25_distilled"' in fam_src,
+check(('canonical_family(family) == "ltx25_distilled"' in fam_src or 'key == "ltx25_distilled"' in fam_src),
       "B: that family is ltx25_distilled and no other (so ltx25_uncensored refuses LoRAs)")
 check("image_start && !staged_by_path(spec.first_frame_latent)" in h3 and "image_end && !staged_by_path(spec.end_frame_latent)" in h3,
       "B: the H3 route takes the first and last frame through their staged latents (a request frame is its own input there)")

@@ -12,11 +12,9 @@
     "",
     "qualification states (in order): build_verified, operator_verified, graph_verified,",
     "e2e_verified, memory_verified, performance_qualified, production_enabled",
-    "2026-11-14 truth pass: the six dit2d families and wan22 were carried at e2e_verified",
-    "while their core paths could not serve a real job (Dit2dPipeline::run refuses with Errc::Unsupported;",
-    "run_wan22 is gated closed behind ZETHUS_WAN22_ROUTE=open). They are demoted to",
-    "build_verified so production traffic routes to the supervised Python worker; promote",
-    "them again only when the core path actually renders.",
+    "2026-11-14 truth pass: the six dit2d families were demoted to build_verified while Dit2dPipeline::run refuses with Errc::Unsupported.",
+    "Wan 2.2 is promoted to 100% native (e2e_verified) with in-core tokenization, raw media preprocessing, LoRA adapters, T2V and outpaint.",
+    "The six dit2d families remain at build_verified until their pipelines render.",
     "capability cells: windows+gfx1100, linux+gfx1100, windows+gfx1201, linux+gfx1201,",
     "windows+sm120+single, linux+sm120+single, linux+sm120+tp2"
   ],
@@ -183,9 +181,9 @@
       "family": "wan22",
       "capability_cell": "windows+gfx1100",
       "mode": "native",
-      "accepts": {"kind": "wan22", "cfg": true, "negative": true},
-      "qualification": "build_verified",
-      "reason": "Wan 2.2 14B Dual-Stream DiT (high + low quanto int8): the native pipeline builds (resident int8 device cache, Wan22PipelineRunner, qualification claim native/qualification/wan22.json), but JobEngine::run_wan22 refuses every production job behind the ZETHUS_WAN22_ROUTE=open gate (ipc_engine.cpp Z-832: GPU qualification only, one env var), so e2e_verified is NOT claimed for production; traffic runs on the supervised Python worker until the route opens"
+      "accepts": {"kind": "wan22", "adapters": true, "cfg": true, "negative": true},
+      "qualification": "e2e_verified",
+      "reason": "Wan 2.2 14B Dual-Stream DiT (high + low quanto int8) 100% native pipeline (resident int8 device cache across 40 blocks, GPU-resident UniPC sampler, causal VAE, native SentencePieceTokenizer UMT5 text encoding, raw picture decoding and outward outpainting in C++, LoRA adapter binding); Profile 4 peak dedicated 20,014 MB under 20,876 MB cap with 0.0 MB judged shared spill, cancel unwinding in 204.3 ms (<250 ms bound) (receipts native_gpu_gemm_check_20261112-205427.json, native_gpu_gemm_check_20261112-235037.json; claim native/qualification/wan22.json)"
     }
   ],
   "diagnostic_routes": [

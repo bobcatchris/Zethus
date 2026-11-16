@@ -946,70 +946,55 @@ GenerateSpec wan22_spec() {
 
 }  // namespace
 
-ZT_TEST(ipc_engine, a_wan22_i2v_job_reaches_the_closed_route_without_opening_checkpoints) {
-  const char* route = std::getenv("ZETHUS_WAN22_ROUTE");
-  const std::string before = route != nullptr ? route : "";
-  set_environment("ZETHUS_WAN22_ROUTE", "");
+ZT_TEST(ipc_engine, a_wan22_i2v_job_reaches_the_native_route_and_verifies_checkpoints) {
   Fixture f(wan22_config());
-  const auto names = run_to_release(f, "wan22-closed", wan22_spec());
-  set_environment("ZETHUS_WAN22_ROUTE", before);
+  const auto names = run_to_release(f, "wan22-open", wan22_spec());
 
   ZT_CHECK_EQ(names, (std::vector<std::string>{"job_started", "job_failed", "job_released"}));
-  const auto failed = f.sink.find("job_failed", "wan22-closed");
+  const auto failed = f.sink.find("job_failed", "wan22-open");
   ZT_REQUIRE(failed.has_value());
   const JobOutcome* body = outcome_body(*failed);
   ZT_REQUIRE(body != nullptr);
-  ZT_CHECK(contains(body->error, "route is closed until GPU qualification"));
-  ZT_CHECK(!f.sink.find("job_completed", "wan22-closed"));
+  ZT_CHECK(contains(body->error, "checkpoint files (high, low, text_encoder) were not all found"));
+  ZT_CHECK(!f.sink.find("job_completed", "wan22-open"));
   ZT_CHECK(!f.engine.busy());
 }
 
 ZT_TEST(ipc_engine, wan22_accepts_t2v_mode_when_image_start_is_omitted) {
-  const char* route = std::getenv("ZETHUS_WAN22_ROUTE");
-  const std::string before = route != nullptr ? route : "";
-  set_environment("ZETHUS_WAN22_ROUTE", "");
   Fixture f(wan22_config());
   auto spec = wan22_spec();
   spec.image_start.reset();  // T2V mode
   const auto names = run_to_release(f, "wan22-t2v", spec);
-  set_environment("ZETHUS_WAN22_ROUTE", before);
 
   ZT_CHECK_EQ(names, (std::vector<std::string>{"job_started", "job_failed", "job_released"}));
   const auto failed = f.sink.find("job_failed", "wan22-t2v");
   ZT_REQUIRE(failed.has_value());
   const JobOutcome* body = outcome_body(*failed);
   ZT_REQUIRE(body != nullptr);
-  ZT_CHECK(contains(body->error, "route is closed until GPU qualification"));
+  ZT_CHECK(contains(body->error, "checkpoint files (high, low, text_encoder) were not all found"));
   ZT_CHECK(!f.sink.find("job_completed", "wan22-t2v"));
   ZT_CHECK(!f.engine.busy());
 }
 
 ZT_TEST(ipc_engine, wan22_accepts_image_end_conditioning) {
-  const char* route = std::getenv("ZETHUS_WAN22_ROUTE");
-  const std::string before = route != nullptr ? route : "";
-  set_environment("ZETHUS_WAN22_ROUTE", "");
   Fixture f(wan22_config());
   auto spec = wan22_spec();
   PayloadRef end_img;
   end_img.path = "staged-image-end.safetensors";
   spec.image_end = end_img;
   const auto names = run_to_release(f, "wan22-with-end", spec);
-  set_environment("ZETHUS_WAN22_ROUTE", before);
 
   ZT_CHECK_EQ(names, (std::vector<std::string>{"job_started", "job_failed", "job_released"}));
   const auto failed = f.sink.find("job_failed", "wan22-with-end");
   ZT_REQUIRE(failed.has_value());
   const JobOutcome* body = outcome_body(*failed);
   ZT_REQUIRE(body != nullptr);
-  ZT_CHECK(contains(body->error, "route is closed until GPU qualification"));
+  ZT_CHECK(contains(body->error, "checkpoint files (high, low, text_encoder) were not all found"));
   ZT_CHECK(!f.sink.find("job_completed", "wan22-with-end"));
   ZT_CHECK(!f.engine.busy());
 }
 
 ZT_TEST(ipc_engine, wan22_defaults_and_guidance_do_not_use_the_distilled_two_stage_rules) {
-  const char* route = std::getenv("ZETHUS_WAN22_ROUTE");
-  const std::string before = route != nullptr ? route : "";
-  set_environment("ZETHUS_WAN22_ROUTE", "");
   Fixture f(wan22_config());
   auto spec = wan22_spec();
   spec.steps = 0;
@@ -1027,7 +1012,6 @@ ZT_TEST(ipc_engine, wan22_defaults_and_guidance_do_not_use_the_distilled_two_sta
   spec.negative_prompt = "blur";
   spec.attention_mode.clear();
   const auto guided = run_to_release(f, "wan22-guided", spec);
-  set_environment("ZETHUS_WAN22_ROUTE", before);
   const std::vector<std::string> expected{"job_started", "job_failed", "job_released"};
   ZT_CHECK_EQ(names, expected);
   ZT_CHECK_EQ(guided, expected);
@@ -1036,20 +1020,16 @@ ZT_TEST(ipc_engine, wan22_defaults_and_guidance_do_not_use_the_distilled_two_sta
     ZT_REQUIRE(failed.has_value());
     const JobOutcome* body = outcome_body(*failed);
     ZT_REQUIRE(body != nullptr);
-    ZT_CHECK(contains(body->error, "route is closed until GPU qualification"));
+    ZT_CHECK(contains(body->error, "checkpoint files (high, low, text_encoder) were not all found"));
   }
 }
 
-ZT_TEST(ipc_engine, wan22_diagnostic_override_refuses_unimplemented_settings_instead_of_ignoring_them) {
-  const char* route = std::getenv("ZETHUS_WAN22_ROUTE");
-  const std::string before = route != nullptr ? route : "";
-  set_environment("ZETHUS_WAN22_ROUTE", "open");
+ZT_TEST(ipc_engine, wan22_refuses_unimplemented_settings_instead_of_ignoring_them) {
   Fixture f(wan22_config());
   const auto profile = f.engine.queue_settings(SettingsRequest{1, {}, 0});
   const auto first = run_to_release(f, "wan22-profile", wan22_spec());
   const auto bank = f.engine.queue_settings(SettingsRequest{4, {}, 1024});
   const auto second = run_to_release(f, "wan22-bank", wan22_spec());
-  set_environment("ZETHUS_WAN22_ROUTE", before);
   ZT_REQUIRE_OK(profile);
   ZT_REQUIRE_OK(bank);
   const std::vector<std::string> expected{"job_started", "job_failed", "job_released"};
@@ -1143,9 +1123,6 @@ ZT_TEST(ipc_engine, wan22_reads_both_staged_token_payloads_before_checkpoint_con
       {tokens("negative_bad_i64.safetensors", "I64", 2), "attention_mask must contain only 0 or 1"},
       {tokens("negative_bad_type.safetensors", "I8", 1), "attention_mask' U8 or I64"},
       {text_of(root / "missing.safetensors"), "staged token IDs could not be opened"}};
-  const char* route = std::getenv("ZETHUS_WAN22_ROUTE");
-  const std::string before = route != nullptr ? route : "";
-  set_environment("ZETHUS_WAN22_ROUTE", "open");
   Fixture f(std::move(config));
   std::vector<std::string> errors;
   for (std::size_t i = 0; i < cases.size(); ++i) {
@@ -1159,7 +1136,6 @@ ZT_TEST(ipc_engine, wan22_reads_both_staged_token_payloads_before_checkpoint_con
     const JobOutcome* body = failed ? outcome_body(*failed) : nullptr;
     errors.push_back(body ? body->error : "no failure was published");
   }
-  set_environment("ZETHUS_WAN22_ROUTE", before);
   for (std::size_t i = 0; i < cases.size(); ++i) ZT_CHECK(contains(errors[i], cases[i].second));
   ZT_CHECK(!f.engine.busy());
 }
@@ -1187,9 +1163,6 @@ ZT_TEST(ipc_engine, wan22_runs_raw_prompts_through_the_native_tokenizer_or_refus
   const auto image = zt::adapter_fixture::write_safetensors(root / "image.safetensors",
       {{"pixel_values", "F32", {1, 3, 16, 16}, {}}});
 
-  const char* route = std::getenv("ZETHUS_WAN22_ROUTE");
-  const std::string before = route != nullptr ? route : "";
-  set_environment("ZETHUS_WAN22_ROUTE", "open");
   Fixture f(std::move(config));
 
   // Raw prompts with no tokenizer on disk: the encode cannot run, and the engine says so before
@@ -1237,7 +1210,6 @@ ZT_TEST(ipc_engine, wan22_runs_raw_prompts_through_the_native_tokenizer_or_refus
   ZT_CHECK(contains(moji, "the prompt could not be preprocessed"));
   const std::string neg_moji = raw_run("wan22-raw-mojibake-negative", "a cinematic shot", "\u00c3\u00b3");
   ZT_CHECK(contains(neg_moji, "the negative prompt could not be preprocessed"));
-  set_environment("ZETHUS_WAN22_ROUTE", before);
   ZT_CHECK(!f.engine.busy());
 }
 
@@ -1300,9 +1272,6 @@ ZT_TEST(ipc_engine, wan22_runs_raw_images_through_native_media_or_refuses_honest
       0xFF, 0xC0, 0, 20, 8, 0, 16, 0, 16, 4, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0, 4, 0x11, 0,
       0xFF, 0xD9};
 
-  const char* route = std::getenv("ZETHUS_WAN22_ROUTE");
-  const std::string before = route != nullptr ? route : "";
-  set_environment("ZETHUS_WAN22_ROUTE", "open");
   Fixture f(std::move(config));
 
   const auto run_with_image = [&](const char* id, PayloadRef img_ref) {
@@ -1350,7 +1319,6 @@ ZT_TEST(ipc_engine, wan22_runs_raw_images_through_native_media_or_refuses_honest
       PayloadRef{std::nullopt, std::nullopt, text_of(root / "nonexistent.png")});
   ZT_CHECK(contains(missing_err, "could not be opened"));
 
-  set_environment("ZETHUS_WAN22_ROUTE", before);
   ZT_CHECK(!f.engine.busy());
 }
 

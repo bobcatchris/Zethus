@@ -2352,13 +2352,6 @@ void JobEngine::run_wan22(const std::shared_ptr<Job>& job, const std::function<v
                           const std::function<std::optional<Clock::time_point>()>& cancelled_at,
                           const std::function<void(Clock::time_point)>& finish_cancelled, std::int64_t seed,
                           const SettingsRequest& applied) {
-  // The diagnostic override does not qualify or enable a production route.
-  const char* route = std::getenv("ZETHUS_WAN22_ROUTE");
-  if (route == nullptr || std::string_view(route) != "open") {
-    fail("the wan22 native route is closed until GPU qualification passes (Z-832); "
-         "set ZETHUS_WAN22_ROUTE=open for a qualification run");
-    return;
-  }
   if (applied.memory_profile != 0 && applied.memory_profile != 4) {
     fail("the wan22 route runs Profile 4 only");
     return;

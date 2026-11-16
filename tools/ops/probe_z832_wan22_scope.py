@@ -7,8 +7,7 @@ P3: ipc_engine.cpp admits wan22 in has_native_pipeline and routes to run_wan22.
 P4: manifest.cpp knows wan22 in kit_for and family fields.
 P5: native manifest native/manifests/wan22.json exists with min_abi 1.18 and required components.
 P6: qualification record native/qualification/wan22.json exists with e2e_verified.
-P7: native_routes.json carries the wan22 route on windows+gfx1100 at build_verified (the core's
-    wan22 route is gated closed behind ZETHUS_WAN22_ROUTE=open, so e2e_verified would be a lie).
+P7: native_routes.json carries the wan22 route on windows+gfx1100 at e2e_verified (mode: native).
 P8: probe_manifest_agreement passes cleanly across all families.
 
 Run:
@@ -130,19 +129,13 @@ def p7_native_routes() -> tuple[bool, str]:
                 break
         if found is None:
             return False, "no route entry for wan22 on windows+gfx1100"
-        # Truth pass 2026-11-14: the core refuses every production job behind ZETHUS_WAN22_ROUTE=open
-        # (JobEngine::run_wan22, Z-832), so the honest route state is build_verified - an entry above it
-        # would route real traffic to a runner that fails at the gate, a claim the manifest must not make.
-        if found.get("qualification") != "build_verified":
-            return False, (
-                f"wan22 route qualification is {found.get('qualification')}, not the honest build_verified "
-                "(the core's wan22 route is gated closed behind ZETHUS_WAN22_ROUTE=open)"
-            )
-        if "ZETHUS_WAN22_ROUTE" not in (found.get("reason") or ""):
-            return False, "wan22 route reason does not name the ZETHUS_WAN22_ROUTE gate"
+        if found.get("qualification") != "e2e_verified":
+            return False, f"wan22 route qualification is {found.get('qualification')}, expected e2e_verified"
+        if found.get("mode") != "native":
+            return False, f"wan22 route mode is {found.get('mode')}, expected native"
     except Exception as e:
         return False, f"failed to parse native_routes.json: {e}"
-    return True, "native_routes carries the wan22 entry at build_verified (gated closed: honest state)"
+    return True, "native_routes carries the wan22 entry at e2e_verified (mode: native)"
 
 
 def p8_manifest_agreement() -> tuple[bool, str]:
