@@ -68,6 +68,9 @@ DEFAULT_TARGETS = (
     # grid dims). Pure-host unit cases always run; parity holds every pixel byte and dimension
     # bit-for-bit against the committed golden. Host code only (zethus_media), a second to run.
     "media_geometry_test",
+    # Z-841 Step 1c.2 increment 2: PNG/JPEG/WebP decode & encode, EXIF header extraction, resize
+    # filters, data-URL/base64, grid snap, and outpaint canvas composition against committed PIL golden.
+    "media_image_test",
 )
 
 # Missing required targets fail even without --strict; renamed core tests must not silently disappear.

@@ -308,6 +308,14 @@ zethus_add_test(media_geometry_test
     LIBS zethus_media zethus_formats
     TIMEOUT 120)
 
+# Native media codecs, EXIF tag extraction, resizing, and outpaint canvas (Z-841 Step 1c.2 increment 2):
+# PNG/JPEG/WebP decode & encode, EXIF 1-8 orientation, data-URL/base64, grid snap, CHW float32, and
+# tolerance-gated parity against tests/data/media_image_parity.json. Host code only, no GPU.
+zethus_add_test(media_image_test
+    SOURCES core/media_image_test.cpp
+    LIBS zethus_media zethus_formats
+    TIMEOUT 120)
+
 # ---- backend plugins ----------------------------------------------------------------------------
 # The plugin-side kit on its own: status mapping, bounded error records, handle tables, descriptor rules.
 zethus_add_test(backend_kit_test
