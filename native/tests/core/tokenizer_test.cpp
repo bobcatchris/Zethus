@@ -20,6 +20,7 @@
 #include "zethus/tokenizers/byte_level.hpp"
 #include "zethus/tokenizers/jinja.hpp"
 #include "zethus/tokenizers/pretokenizer.hpp"
+#include "zethus/tokenizers/prompt_clean.hpp"
 #include "zethus/tokenizers/tokenizer.hpp"
 #include "zethus/tokenizers/unicode.hpp"
 #include "zethus/tokenizers/unigram.hpp"
@@ -78,7 +79,233 @@ std::string ids_str(const std::vector<std::int64_t>& ids) {
   return s;
 }
 
+std::string clean_ok(std::string_view raw) {
+  auto cleaned = tk::clean_wan_prompt(raw);
+  ZT_REQUIRE_OK(cleaned);
+  return *cleaned;
+}
+
 }  // namespace
+
+// ------------------------------------------------------------------ prompt cleaning (Z-842 increment 2a)
+
+ZT_TEST(tokenizer, prompt_clean_fixers) {
+  // clean_wan_prompt replays the gateway's Wan staging line (engine_bridge._native_wan22_prestage):
+  // the ftfy fix_text fixer subset, then the double stdlib HTML unescape, strip, and whitespace
+  // collapse. Expected outputs verified against the reference chain on this interpreter.
+  ZT_CHECK_EQ(clean_ok("P&amp;EACUTE;REZ &lt;hero&gt;"), u8(U"P\u00c9REZ <hero>"));
+  ZT_CHECK_EQ(clean_ok("this&notin that &copy 2026"), u8(U"this\u00acin that \u00a9 2026"));
+  ZT_CHECK_EQ(clean_ok("P&#62;&#x2019;s tale &#0; &#13;"), u8(U"P>'s tale \ufffd"));
+  ZT_CHECK_EQ(clean_ok("\u201chere\u2019s \ufb02ubberi\ufb01c\u201d"), std::string("\"here's flubberific\""));
+  ZT_CHECK_EQ(clean_ok("\uff2c\uff2f\uff35\uff24\u3000\uff2e\uff2f\uff29\uff33\uff25\uff33"), std::string("LOUD NOISES"));
+  ZT_CHECK_EQ(clean_ok("a\r\nb\u2028c\u2029d"), std::string("a b c d"));
+  ZT_CHECK_EQ(clean_ok("e\u0301xpression cafe\u0301 \ufb01n\ufb02"), u8(U"\u00e9xpression caf\u00e9 finfl"));
+  // Built with an explicit length: both const char* and const char32_t* lose everything after an
+  // embedded NUL when they decay into a (string)_view.
+  const char32_t control_raw[] = U"keep this\u0000\u0008\u000b\u001c\u001f\u007f keep that\u206a\u206f\ufeff";
+  ZT_CHECK_EQ(clean_ok(tk::unicode::encode_utf8(
+                  std::u32string_view(control_raw, std::size(control_raw) - 1))),
+              std::string("keep this keep that"));
+  ZT_CHECK_EQ(clean_ok("\x1b[36;44mI'm blue\x1b[0m, da ba dee \x1b[0mda ba doo"),
+               std::string("I'm blue, da ba dee da ba doo"));
+  ZT_CHECK_EQ(clean_ok("  a  b\t c  "), std::string("a b c"));
+  ZT_CHECK_EQ(clean_ok(""), std::string(""));
+  // unescape_html "auto" is global across segments: the '<' in the first disables the ftfy HTML
+  // unescape for every later segment too, while the double stdlib unescape still applies.
+  ZT_CHECK_EQ(clean_ok("<b>bold</b> dream &amp; &copy; 2026 &lt;tag&gt;"),
+              u8(U"<b>bold</b> dream & \u00a9 2026 <tag>"));
+  ZT_CHECK_EQ(clean_ok("first <b>line</b>\nsecond &amp; line &quot;quoted&quot;"),
+              std::string("first <b>line</b> second & line \"quoted\""));
+}
+
+ZT_TEST(tokenizer, prompt_clean_refusals) {
+  // The honest fix_encoding boundary: mojibake the reference would repair through ftfy's fix_encoding
+  // (and any C1 control, which BADNESS_RE matches standalone) refuses instead of being approximated.
+  ZT_CHECK_ERR(tk::clean_wan_prompt("\u00c3\u00a9"), Errc::Unsupported);                 // Ã©
+  ZT_CHECK_ERR(tk::clean_wan_prompt("\u00e2\u0153\u009d No problems"), Errc::Unsupported);  // âœ” No problems
+  ZT_CHECK_ERR(tk::clean_wan_prompt("\u00c3\u00a9\u00c3\u00a8\u00c2"), Errc::Unsupported);  // Ã©Ã¨Â
+  ZT_CHECK_ERR(tk::clean_wan_prompt("\u00e2\u20ac\u0153quoted\u00e2\u20ac\u009d"), Errc::Unsupported);
+  ZT_CHECK_ERR(tk::clean_wan_prompt("voil\u00c3 le travail"), Errc::Unsupported);
+  ZT_CHECK_ERR(tk::clean_wan_prompt("a\u0085b"), Errc::Unsupported);        // raw C1
+  ZT_CHECK_ERR(tk::clean_wan_prompt("caf\u0085 latte"), Errc::Unsupported);
+  ZT_CHECK_ERR(tk::clean_wan_prompt("&macr;\\_(\u00e3\u0083\u0084)_/&macr;"), Errc::Unsupported);
+  ZT_CHECK_ERR(tk::clean_wan_prompt("\u0432\u0402\u2122 \u2014 \u0432\u0402\u044c"), Errc::Unsupported);
+  ZT_CHECK_ERR(tk::clean_wan_prompt("\u00d8\u00a7\u00d9\u201e\u00d8\u00a7\u00d9\u2026 \u00d8\u00b4\u00d8"),
+               Errc::Unsupported);
+  // Clean text passes: accented prose, CJK, emoji, decomposed marks.
+  ZT_CHECK(!tk::mojibake_suspected("caf\u00e9 na\u00efve r\u00e9sum\u00e9 \u2014 \u00e8\u00e9\u00ea"));
+  ZT_CHECK(!tk::mojibake_suspected(u8(U"\u4e2d\u6587\U0001f600 \u65e5\u672c\u8a9e")));
+  ZT_CHECK(!tk::mojibake_suspected("e\u0301xpression"));
+  ZT_CHECK(!tk::mojibake_suspected("   \n\t "));
+  // Refusal flags agree in both directions on the same inputs.
+  ZT_CHECK(tk::mojibake_suspected("\u00c3\u00a9"));
+  ZT_CHECK(tk::mojibake_suspected("a\u0085b"));
+}
+
+ZT_TEST(tokenizer, prompt_clean_badness_corpus) {
+  // The committed corpus (tools/ops/gen_prompt_clean_tables.py, 12,113 cases) replayed through the
+  // C++ matcher: every entry's expected is_bad must match mojibake_suspected exactly.
+  const fs::path fixture_path = repo_file("native/tests/data/prompt_clean_badness.json");
+  if (!fs::is_regular_file(fixture_path)) ZT_SKIP("badness corpus absent: " + fixture_path.string());
+
+  j::ParseLimits limits;
+  limits.max_depth = 64;
+  auto parsed = j::parse(read_text(fixture_path), limits);
+  ZT_REQUIRE_OK(parsed);
+  const j::Value* cases = parsed->find("cases");
+  ZT_REQUIRE(cases != nullptr && cases->is_array());
+  int compared = 0;
+  int ci = 0;
+  for (const auto& c : cases->as_array()) {
+    const j::Value* t = c.find("t");
+    const j::Value* bad = c.find("bad");
+    ZT_REQUIRE(t != nullptr && t->is_string());
+    ZT_REQUIRE(bad != nullptr && bad->is_bool());
+    if (tk::mojibake_suspected(t->as_string()) != bad->as_bool()) {
+      ::zt::record_failure(__FILE__, __LINE__,
+                           "badness corpus mismatch at " + std::to_string(ci) + ": " + t->as_string());
+    }
+    ++compared;
+    ++ci;
+  }
+  ZT_REQUIRE(compared > 0);
+  std::printf("[badness] %d corpus cases matched\n", compared);
+}
+
+ZT_TEST(tokenizer, wan22_inputs_parity) {
+  // The staging-input golden (tools/ops/gen_wan22_inputs_parity.py): clean_wan_prompt must reproduce
+  // the reference chain's cleaned strings and refusals; with umt5-xxl/tokenizer.json under ckpts/ the
+  // staged token IDs and attention masks must also match bit-for-bit. The string half needs no
+  // checkpoints and always runs; the IDs half is skipped without the tokenizer.
+  const fs::path fixture_path = repo_file("native/tests/data/wan22_inputs_parity.json");
+  if (!fs::is_regular_file(fixture_path)) ZT_SKIP("wan22 parity fixture absent: " + fixture_path.string());
+
+  j::ParseLimits limits;
+  limits.max_depth = 64;
+  auto parsed = j::parse(read_text(fixture_path), limits);
+  ZT_REQUIRE_OK(parsed);
+  const j::Value* cases = parsed->find("cases");
+  ZT_REQUIRE(cases != nullptr && cases->is_array());
+
+  const fs::path tok_path = ckpts_root() / "umt5-xxl" / "tokenizer.json";
+  tk::Tokenizer tokenizer;
+  bool have_tokenizer = false;
+  if (fs::is_regular_file(tok_path)) {
+    auto loaded = tk::Tokenizer::from_file(tok_path);
+    ZT_REQUIRE_OK(loaded);
+    tokenizer = std::move(*loaded);
+    have_tokenizer = true;
+  } else {
+    std::printf("[wan22_inputs_parity] %s absent: comparing cleaned strings and refusals only\n",
+                tok_path.string().c_str());
+  }
+
+  int compared_sides = 0;
+  int compared_ids = 0;
+  int ci = 0;
+  for (const auto& c : cases->as_array()) {
+    const j::Value* name = c.find("name");
+    const j::Value* ptext = c.find("prompt_text");
+    const j::Value* ntext = c.find("negative_text");
+    const j::Value* sides[2] = {c.find("prompt"), c.find("negative")};
+    const j::Value* texts[2] = {ptext, ntext};
+    ZT_REQUIRE(name != nullptr && name->is_string());
+    ZT_REQUIRE(ptext != nullptr && ptext->is_string() && ntext != nullptr && ntext->is_string());
+    ZT_REQUIRE(sides[0] != nullptr && sides[0]->is_object());
+    ZT_REQUIRE(sides[1] != nullptr && sides[1]->is_object());
+    const std::string case_name = name->as_string();
+
+    for (int s = 0; s < 2; ++s) {
+      const j::Value* refuse = sides[s]->find("refuse");
+      ZT_REQUIRE(refuse != nullptr && refuse->is_bool());
+      const std::string label = case_name + (s == 0 ? ".prompt" : ".negative");
+      auto cleaned = tk::clean_wan_prompt(texts[s]->as_string());
+      if (refuse->as_bool()) {
+        if (cleaned) {
+          ::zt::record_failure(__FILE__, __LINE__,
+                               label + ": expected a refusal, native cleaned to [" + *cleaned + "]");
+          continue;
+        }
+        ++compared_sides;
+        continue;
+      }
+      if (!cleaned) {
+        ::zt::record_failure(__FILE__, __LINE__,
+                             label + ": unexpected refusal: " + cleaned.error().message);
+        continue;
+      }
+      const j::Value* want = sides[s]->find("cleaned");
+      ZT_REQUIRE(want != nullptr && want->is_string());
+      if (*cleaned != want->as_string()) {
+        ::zt::record_failure(__FILE__, __LINE__, label + ": cleaned mismatch exp=[" + want->as_string() +
+                                                      "] got=[" + *cleaned + "]");
+        continue;
+      }
+      ++compared_sides;
+
+      const j::Value* want_ids = sides[s]->find("ids");
+      const j::Value* want_mask = sides[s]->find("mask");
+      if (want_ids == nullptr) continue;  // golden generated without a tokenizer
+      ZT_REQUIRE(want_ids->is_array() && want_mask != nullptr && want_mask->is_array());
+      if (!have_tokenizer) continue;
+      auto enc = tokenizer.encode(*cleaned, /*add_special_tokens=*/true);
+      if (!enc) {
+        ::zt::record_failure(__FILE__, __LINE__, label + ": encode error: " + enc.error().message);
+        continue;
+      }
+      // HF truncation(max_length=512) truncates the content before the template tail is appended, so
+      // an overlong input keeps the first 511 pieces plus the final special token (the golden's
+      // truncated case ends with the template EOS at index 511). Mirrors run_wan22's raw path.
+      std::size_t n = enc->ids.size();
+      if (n > 512) {
+        const std::int64_t tail = enc->ids.back();
+        enc->ids.resize(511);
+        enc->ids.push_back(tail);
+        n = 512;
+      }
+      // ...and enable_padding(length=512, pad_id=0) pads, as the pipeline's normalize() does for the
+      // unpadded ids the raw path stores.
+      enc->ids.resize(512, 0);
+      std::vector<std::uint8_t> mask(512, 0);
+      for (std::size_t i = 0; i < n; ++i) mask[i] = 1;
+      const auto& exp_ids = want_ids->as_array();
+      const auto& exp_mask = want_mask->as_array();
+      bool same = exp_ids.size() == enc->ids.size() && exp_mask.size() == mask.size();
+      if (same) {
+        for (std::size_t i = 0; i < enc->ids.size() && same; ++i) {
+          if (!exp_ids[i].is_number() || enc->ids[i] != num_i64(exp_ids[i].as_number())) same = false;
+        }
+        for (std::size_t i = 0; i < mask.size() && same; ++i) {
+          if (!exp_mask[i].is_number() || mask[i] != num_i64(exp_mask[i].as_number())) same = false;
+        }
+      }
+      if (!same) {
+        const auto head = [](const std::vector<std::int64_t>& v) {
+          const std::size_t n = std::min<std::size_t>(8, v.size());
+          return ids_str(std::vector<std::int64_t>(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(n)));
+        };
+        std::vector<std::int64_t> exp_head;
+        for (std::size_t i = 0; i < exp_ids.size() && i < 8; ++i) {
+          if (exp_ids[i].is_number()) exp_head.push_back(num_i64(exp_ids[i].as_number()));
+        }
+        ::zt::record_failure(__FILE__, __LINE__,
+                             label + ": ids/mask mismatch: exp " + std::to_string(exp_ids.size()) + " ids, got " +
+                                 std::to_string(enc->ids.size()) + "; exp head=[" + head(exp_head) +
+                                 "] got head=[" + head(enc->ids) + "]");
+        continue;
+      }
+      ++compared_ids;
+    }
+    ++ci;
+  }
+  ZT_REQUIRE(compared_sides > 0);
+  if (!have_tokenizer) {
+    std::printf("[wan22_inputs_parity] %d cleaned sides compared, IDs skipped (no tokenizer)\n", compared_sides);
+    return;
+  }
+  std::printf("[wan22_inputs_parity] %d cleaned sides, %d id+mask sides compared bit-for-bit\n",
+              compared_sides, compared_ids);
+}
 
 ZT_TEST(tokenizer, byte_level_map) {
   // The GPT-2 table: printable bytes map to themselves; the rest to 256+n in byte order. Compared as

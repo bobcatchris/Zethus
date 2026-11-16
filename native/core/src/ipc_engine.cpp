@@ -24,6 +24,8 @@
 #include "zethus/models/adapter_binding.hpp"
 #include "zethus/runtime/paths.hpp"
 #include "zethus/runtime/strutil.hpp"
+#include "zethus/tokenizers/prompt_clean.hpp"
+#include "zethus/tokenizers/tokenizer.hpp"
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -698,14 +700,16 @@ std::string validate_h3_job(const GenerateSpec& spec, const models::Manifest* ma
 }
 
 std::string validate_wan22_job(const GenerateSpec& spec, const models::Manifest* manifest) {
-  if (!staged_by_path(spec.text_hidden_states)) {
-    return "a wan22 job runs the native pipeline from its staged inputs: text_hidden_states must name the staged token IDs";
+  if (staged_by_path(spec.text_hidden_states)) {
+    if (!staged_by_path(spec.negative_text_hidden_states)) {
+      return "a wan22 job requires negative_text_hidden_states with token IDs, including an encoded empty negative prompt";
+    }
+  } else if (staged_by_path(spec.negative_text_hidden_states)) {
+    return "a wan22 job stages its token IDs in pairs: stage both text_hidden_states and "
+           "negative_text_hidden_states, or send the raw prompts and let the native tokenizer encode both";
   }
   if (!staged_by_path(spec.image_start)) {
     return "a wan22 job is image-to-video: image_start must name the staged input image";
-  }
-  if (!staged_by_path(spec.negative_text_hidden_states)) {
-    return "a wan22 job requires negative_text_hidden_states with token IDs, including an encoded empty negative prompt";
   }
   if (spec.image_end || spec.mask || spec.base_image || !spec.guide_frames.empty() || !spec.loras.empty() ||
       spec.text_token_tags || spec.initial_video_noise || spec.initial_audio_noise || spec.first_frame_latent || spec.end_frame_latent) {
@@ -2436,13 +2440,53 @@ void JobEngine::run_wan22(const std::shared_ptr<Job>& job, const std::function<v
     }
     return {};
   };
-  if (Status s = read_tokens(*spec.text_hidden_states, pjob.prompt_ids, pjob.prompt_mask); !s) {
-    fail(s.error().message);
-    return;
-  }
-  if (Status s = read_tokens(*spec.negative_text_hidden_states, pjob.negative_ids, pjob.negative_mask); !s) {
-    fail(s.error().message);
-    return;
+  if (staged_by_path(spec.text_hidden_states)) {
+    if (Status s = read_tokens(*spec.text_hidden_states, pjob.prompt_ids, pjob.prompt_mask); !s) {
+      fail(s.error().message);
+      return;
+    }
+    if (Status s = read_tokens(*spec.negative_text_hidden_states, pjob.negative_ids, pjob.negative_mask); !s) {
+      fail(s.error().message);
+      return;
+    }
+  } else {
+    // Raw prompts (Z-842 increment 2a): the Wan staging preprocessing and the UMT5 encode, native.
+    const auto tokenizer_file = models::locate_checkpoint(config_.checkpoint_root, "umt5-xxl/tokenizer.json");
+    if (!tokenizer_file) {
+      fail("the UMT5 tokenizer (umt5-xxl/tokenizer.json) was not found under '" +
+           config_.checkpoint_root.string() + "'");
+      return;
+    }
+    auto tokenizer = tokenizers::Tokenizer::from_file(*tokenizer_file);
+    if (!tokenizer) {
+      fail("the UMT5 tokenizer could not be loaded: " + tokenizer.error().message);
+      return;
+    }
+    const auto fill_tokens = [&](const std::string& raw, std::vector<std::int64_t>& ids,
+                                 std::vector<std::uint8_t>& mask, const char* which) -> bool {
+      auto cleaned = tokenizers::clean_wan_prompt(raw);
+      if (!cleaned) {
+        fail(std::string(which) + " could not be preprocessed: " + cleaned.error().message);
+        return false;
+      }
+      auto encoded = tokenizer->encode(*cleaned, /*add_special_tokens=*/true);
+      if (!encoded) {
+        fail(std::string(which) + " could not be tokenized: " + encoded.error().message);
+        return false;
+      }
+      // HF truncation(max_length=512) truncates the content before the template tail is appended, so
+      // an overlong prompt keeps the first 511 pieces plus the final special token.
+      if (encoded->ids.size() > 512) {
+        const std::int64_t tail = encoded->ids.back();
+        encoded->ids.resize(511);
+        encoded->ids.push_back(tail);
+      }
+      ids = std::move(encoded->ids);
+      mask.assign(ids.size(), 1);
+      return true;
+    };
+    if (!fill_tokens(spec.prompt, pjob.prompt_ids, pjob.prompt_mask, "the prompt")) return;
+    if (!fill_tokens(spec.negative_prompt, pjob.negative_ids, pjob.negative_mask, "the negative prompt")) return;
   }
   Result<host::Context> context = plugin_->create_context(0);
   if (!context) {

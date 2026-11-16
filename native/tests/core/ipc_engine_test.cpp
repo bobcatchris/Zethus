@@ -1121,6 +1121,83 @@ ZT_TEST(ipc_engine, wan22_reads_both_staged_token_payloads_before_checkpoint_con
   ZT_CHECK(!f.engine.busy());
 }
 
+ZT_TEST(ipc_engine, wan22_runs_raw_prompts_through_the_native_tokenizer_or_refuses_honestly) {
+  // Z-842 increment 2a: with no staged token IDs the engine preprocesses both raw prompts itself (the
+  // Wan staging preprocessing and the UMT5 encode) and refuses mojibake it would have to approximate.
+  const auto root = zt::scratch_dir() / "wan22_ipc_raw_prompts";
+  {
+    // A rerun over a previous run's scratch would find the copied tokenizer and change what the
+    // first block observes; the case owns a fresh root every time.
+    std::error_code ignored;
+    std::filesystem::remove_all(root, ignored);
+    std::filesystem::create_directories(root);
+  }
+  auto config = wan22_config();
+  config.checkpoint_root = root;
+  auto& manifest = config.manifests.back();
+  for (const char* id : {"high", "low", "text_encoder"}) {
+    const auto name = std::string(id) + ".safetensors";
+    zt::adapter_fixture::write_safetensors(root / name, {});
+    manifest.components.push_back(models::ManifestComponent{id, name});
+  }
+  zt::adapter_fixture::write_safetensors(root / "Wan2.1_VAE.safetensors", {});
+  const auto image = zt::adapter_fixture::write_safetensors(root / "image.safetensors",
+      {{"pixel_values", "F32", {1, 3, 16, 16}, {}}});
+
+  const char* route = std::getenv("ZETHUS_WAN22_ROUTE");
+  const std::string before = route != nullptr ? route : "";
+  set_environment("ZETHUS_WAN22_ROUTE", "open");
+  Fixture f(std::move(config));
+
+  // Raw prompts with no tokenizer on disk: the encode cannot run, and the engine says so before
+  // building the pipeline.
+  {
+    auto spec = wan22_spec();
+    spec.image_start->path = text_of(image);
+    spec.text_hidden_states.reset();
+    spec.negative_text_hidden_states.reset();
+    run_to_release(f, "wan22-raw-no-tokenizer", spec);
+    const auto failed = f.sink.find("job_failed", "wan22-raw-no-tokenizer");
+    ZT_REQUIRE(failed.has_value());
+    const JobOutcome* body = outcome_body(*failed);
+    ZT_REQUIRE(body != nullptr);
+    ZT_CHECK(contains(body->error, "umt5-xxl/tokenizer.json"));
+  }
+
+  // With the real UMT5 tokenizer under the checkpoint root: a clean raw prompt passes validation and
+  // reaches the pipeline construction (which fails on the mock backend); mojibake refuses first.
+  const std::filesystem::path repo_tokenizer =
+      std::filesystem::path(ZETHUS_REPO_ROOT_DIR) / "ckpts" / "umt5-xxl" / "tokenizer.json";
+  if (!std::filesystem::is_regular_file(repo_tokenizer)) {
+    ZT_SKIP("umt5-xxl/tokenizer.json absent under the repo's ckpts/");
+  }
+  std::filesystem::create_directories(root / "umt5-xxl");
+  std::filesystem::copy_file(repo_tokenizer, root / "umt5-xxl" / "tokenizer.json",
+                             std::filesystem::copy_options::overwrite_existing);
+  const auto raw_run = [&](const char* id, const char* prompt, const char* negative) {
+    auto spec = wan22_spec();
+    spec.image_start->path = text_of(image);
+    spec.text_hidden_states.reset();
+    spec.negative_text_hidden_states.reset();
+    spec.prompt = prompt;
+    spec.negative_prompt = negative;
+    run_to_release(f, id, spec);
+    const auto failed = f.sink.find("job_failed", id);
+    ZT_REQUIRE(failed.has_value());
+    const JobOutcome* body = outcome_body(*failed);
+    ZT_REQUIRE(body != nullptr);
+    return body->error;
+  };
+  const std::string clean = raw_run("wan22-raw-clean", "a cinematic drone shot over a foggy pine forest", "");
+  ZT_CHECK(contains(clean, "native pipeline could not be built"));
+  const std::string moji = raw_run("wan22-raw-mojibake", "\u00c3\u00a9", "");
+  ZT_CHECK(contains(moji, "the prompt could not be preprocessed"));
+  const std::string neg_moji = raw_run("wan22-raw-mojibake-negative", "a cinematic shot", "\u00c3\u00b3");
+  ZT_CHECK(contains(neg_moji, "the negative prompt could not be preprocessed"));
+  set_environment("ZETHUS_WAN22_ROUTE", before);
+  ZT_CHECK(!f.engine.busy());
+}
+
 // ------------------------------------------------------------------------------------------------------- the H3 route
 
 namespace {
