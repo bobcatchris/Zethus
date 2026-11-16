@@ -19,6 +19,7 @@
 #include <span>
 
 #include "zethus/backend/adapter.hpp"
+#include "zethus/formats/dtype.hpp"
 #include "zethus/hip/hip_context.hpp"
 #include "zethus/hip/runners.hpp"
 #include "zethus_w4a8_args.h"
@@ -79,7 +80,7 @@ struct Nvfp4DecodeProblem {
   std::uint32_t in_features{0};
   std::uint32_t row_begin{0};
   std::uint32_t row_end{0};
-  backend::DType output_dtype{backend::DType::BF16};
+  DType output_dtype{DType::BF16};
 };
 
 class HipNvfp4Runner final {

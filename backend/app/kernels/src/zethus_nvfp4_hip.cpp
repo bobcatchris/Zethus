@@ -64,8 +64,8 @@ Status HipNvfp4Runner::decode(HipContext& base, const Nvfp4DecodeProblem& p) {
   int row_end = static_cast<int>(p.row_end);
   int in_features = static_cast<int>(p.in_features);
   int out_dtype = 1;  // BF16 default
-  if (p.output_dtype == backend::DType::F32) out_dtype = 0;
-  else if (p.output_dtype == backend::DType::F16) out_dtype = 2;
+  if (p.output_dtype == DType::F32) out_dtype = 0;
+  else if (p.output_dtype == DType::F16) out_dtype = 2;
 
   float tensor_scale = p.tensor_scale;
   const auto* packed = static_cast<const std::uint8_t*>(p.packed);
