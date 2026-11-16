@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <exception>
+#include <fstream>
 #include <new>
 #include <random>
 #include <span>
@@ -21,6 +22,7 @@
 #include "zethus/core/qwen9b_text.hpp"
 #include "zethus/core/vram_tier.hpp"  // Z-820 O4: the door judges at the device's own tier
 #include "zethus/formats/json.hpp"
+#include "zethus/media/image.hpp"
 #include "zethus/models/adapter_binding.hpp"
 #include "zethus/runtime/paths.hpp"
 #include "zethus/runtime/strutil.hpp"
@@ -441,6 +443,23 @@ bool has_payload_ref(const PayloadRef& ref) {
   return !ref.path.empty() || has_bytes || ref.region.has_value();
 }
 
+Result<std::vector<std::uint8_t>> read_file_bytes(const std::filesystem::path& path) {
+  std::ifstream in(path, std::ios::binary | std::ios::ate);
+  if (!in.is_open()) {
+    return make_error(Errc::NotFound, "cannot open '" + path.string() + "'");
+  }
+  const auto sz = in.tellg();
+  if (sz < 0) {
+    return make_error(Errc::Io, "failed to stat '" + path.string() + "'");
+  }
+  in.seekg(0, std::ios::beg);
+  std::vector<std::uint8_t> bytes(static_cast<std::size_t>(sz));
+  if (!bytes.empty() && !in.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()))) {
+    return make_error(Errc::Io, "read failed on '" + path.string() + "'");
+  }
+  return bytes;
+}
+
 // Text from a request as it may appear in a refusal: at most 64 bytes, cut at a character boundary (an event's JSON must stay valid UTF-8).
 std::string shown(std::string_view text) {
   constexpr std::size_t kLimit = 64;
@@ -708,8 +727,8 @@ std::string validate_wan22_job(const GenerateSpec& spec, const models::Manifest*
     return "a wan22 job stages its token IDs in pairs: stage both text_hidden_states and "
            "negative_text_hidden_states, or send the raw prompts and let the native tokenizer encode both";
   }
-  if (!staged_by_path(spec.image_start)) {
-    return "a wan22 job is image-to-video: image_start must name the staged input image";
+  if (!spec.image_start || !has_payload_ref(*spec.image_start)) {
+    return "a wan22 job is image-to-video: image_start must provide the input image";
   }
   if (spec.image_end || spec.mask || spec.base_image || !spec.guide_frames.empty() || !spec.loras.empty() ||
       spec.text_token_tags || spec.initial_video_noise || spec.initial_audio_noise || spec.first_frame_latent || spec.end_frame_latent) {
@@ -2381,34 +2400,82 @@ void JobEngine::run_wan22(const std::shared_ptr<Job>& job, const std::function<v
   }
   files.vae = *vae;
 
-  if (!spec.image_start || spec.image_start->path.empty()) {
+  if (!spec.image_start || !has_payload_ref(*spec.image_start)) {
     fail("the wan22 I2V route requires an input image (image_start)");
     return;
   }
 
-  // The input image: the gateway stages it as a safetensors file with a "pixel_values" tensor [1,3,H,W] F32 in [-1,1].
-  auto image_file = SafetensorsFile::open(spec.image_start->path);
-  if (!image_file) {
-    fail("the input image could not be opened: " + image_file.error().message);
-    return;
-  }
-  const TensorInfo* pixels = image_file->index().find("pixel_values");
-  if (!pixels || pixels->dtype != DType::F32 || pixels->rank != 4 || pixels->dims[0] != 1 || pixels->dims[1] != 3 ||
-      pixels->dims[2] != spec.height || pixels->dims[3] != spec.width) {
-    fail("the input image must hold a 'pixel_values' F32 tensor [1,3,H,W] matching the requested size");
-    return;
-  }
-  auto image_bytes = image_file->tensor_bytes(*pixels);
-  if (!image_bytes) {
-    fail("the input image payload could not be read: " + image_bytes.error().message);
-    return;
-  }
-  const std::size_t ih = static_cast<std::size_t>(pixels->dims[2]);
-  const std::size_t iw = static_cast<std::size_t>(pixels->dims[3]);
   wan22::PipelineJob pjob;
-  pjob.image.shape = {3, 1, ih, iw};
-  pjob.image.values.resize(3 * ih * iw);
-  std::memcpy(pjob.image.values.data(), image_bytes->data(), 3 * ih * iw * sizeof(float));
+  const PayloadRef& image_ref = *spec.image_start;
+  const bool has_inline = image_ref.inline_bytes.has_value() && !image_ref.inline_bytes->empty();
+  const bool looks_safetensors = !image_ref.path.empty() &&
+                                 image_ref.path.size() >= 12 &&
+                                 image_ref.path.compare(image_ref.path.size() - 12, 12, ".safetensors") == 0;
+
+  if (!has_inline && looks_safetensors) {
+    // The legacy staged input image: the gateway stages it as a safetensors file with a "pixel_values" tensor [1,3,H,W] F32 in [-1,1].
+    auto image_file = SafetensorsFile::open(image_ref.path);
+    if (!image_file) {
+      fail("the input image could not be opened: " + image_file.error().message);
+      return;
+    }
+    const TensorInfo* pixels = image_file->index().find("pixel_values");
+    if (!pixels || pixels->dtype != DType::F32 || pixels->rank != 4 || pixels->dims[0] != 1 || pixels->dims[1] != 3 ||
+        pixels->dims[2] != spec.height || pixels->dims[3] != spec.width) {
+      fail("the input image must hold a 'pixel_values' F32 tensor [1,3,H,W] matching the requested size");
+      return;
+    }
+    auto image_bytes = image_file->tensor_bytes(*pixels);
+    if (!image_bytes) {
+      fail("the input image payload could not be read: " + image_bytes.error().message);
+      return;
+    }
+    const std::size_t ih = static_cast<std::size_t>(pixels->dims[2]);
+    const std::size_t iw = static_cast<std::size_t>(pixels->dims[3]);
+    pjob.image.shape = {3, 1, ih, iw};
+    pjob.image.values.resize(3 * ih * iw);
+    std::memcpy(pjob.image.values.data(), image_bytes->data(), 3 * ih * iw * sizeof(float));
+  } else {
+    // Raw image payload (PNG, JPEG, WebP, etc.): read bytes if by path, then decode, resize, normalize through native/media.
+    std::vector<std::uint8_t> bytes_buf;
+    std::span<const std::uint8_t> raw_bytes;
+    if (has_inline) {
+      raw_bytes = *image_ref.inline_bytes;
+    } else {
+      auto read_res = read_file_bytes(image_ref.path);
+      if (!read_res) {
+        fail("the input image could not be opened: " + read_res.error().message);
+        return;
+      }
+      bytes_buf = std::move(*read_res);
+      raw_bytes = bytes_buf;
+    }
+
+    auto resample_mode = media::pil_staging_resample(raw_bytes);
+    if (!resample_mode) {
+      fail("the input picture could not be preprocessed: " + resample_mode.error().message);
+      return;
+    }
+    auto decoded = media::decode_image_bytes(raw_bytes, /*keep_alpha=*/false);
+    if (!decoded) {
+      fail("the input image could not be decoded: " + decoded.error().message);
+      return;
+    }
+    auto resized = (*resample_mode == media::PilResample::Nearest)
+                       ? media::resize_rgba_pil_nearest(decoded->image, spec.width, spec.height)
+                       : media::resize_rgba_pil_bicubic(decoded->image, spec.width, spec.height);
+    if (!resized) {
+      fail("the input image could not be resized: " + resized.error().message);
+      return;
+    }
+    auto chw = media::rgba_to_chw_f32(*resized, /*include_alpha=*/false);
+    if (!chw) {
+      fail("the input image could not be normalized: " + chw.error().message);
+      return;
+    }
+    pjob.image.shape = {3, 1, spec.height, spec.width};
+    pjob.image.values = std::move(*chw);
+  }
 
   const auto read_tokens = [](const PayloadRef& ref, std::vector<std::int64_t>& ids,
                               std::vector<std::uint8_t>& mask) -> Status {

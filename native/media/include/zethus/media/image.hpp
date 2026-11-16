@@ -59,6 +59,43 @@ GridDims snap_grid_dims(int width, int height, int grid = 16, int min_side = 16)
 Result<RgbaImage> resize_rgba(const RgbaImage& src, int dst_w, int dst_h,
                               ResizeFilter filter = ResizeFilter::Bicubic);
 
+// PNG IHDR fields the Wan staging chain needs to mirror PIL's mode behavior: bit depth 16 loads
+// as modes ("I;16" family) with no bit-exact 8-bit counterpart here, and palette (color type 3)
+// or 1-bit grayscale (color type 0, bit depth 1) resize with NEAREST, not the default filter.
+struct PngHeaderInfo {
+  bool valid = false;  // false when the bytes are not a PNG or the IHDR is malformed/absent
+  int color_type = 0;  // 0 gray, 2 RGB, 3 palette, 4 gray+alpha, 6 RGBA
+  int bit_depth = 0;   // 1, 2, 4, 8, or 16
+};
+
+PngHeaderInfo png_header_info(std::span<const std::uint8_t> bytes) noexcept;
+
+// True when the JPEG should be refused by the exact staging chain: 4-component SOF (CMYK/YCCK) or
+// an Adobe APP14 marker (PIL's CMYK->RGB conversion has no counterpart in this port).
+bool jpeg_is_cmyk(std::span<const std::uint8_t> bytes) noexcept;
+
+// Which PIL resample the exact staging chain applies to these picture bytes: BICUBIC for the
+// regular 8-bit sources (RGB, RGBA, L, LA, WebP, JPEG), NEAREST for the palette / 1-bit grayscale
+// PNGs that PIL loads as "P"/"1" modes (index-space nearest). A 16-bit PNG (PIL "I;16") or a CMYK
+// JPEG refuses: PIL's own load path for them has no bit-exact 8-bit counterpart in this port.
+enum class PilResample { Bicubic, Nearest };
+
+Result<PilResample> pil_staging_resample(std::span<const std::uint8_t> bytes);
+
+// Bit-exact PIL Image.resize (Pillow 11.3.0 Resample.c, BICUBIC, on the RGB channels; the alpha
+// byte is ignored and written as 255, matching convert("RGB") before the reference resize):
+// per-axis double coefficients (bicubic a=-0.5, support 2*max(scale,1)) normalized to sum 1,
+// quantized to INT32 with 22 fractional bits (round-half-away on positive, toward zero on
+// negative), two passes (horizontal then vertical), each pass seeded with 2^21 and closed with an
+// arithmetic-shift + clamp. Identity dimensions on an axis skip that pass (a byte copy).
+Result<RgbaImage> resize_rgba_pil_bicubic(const RgbaImage& src, int dst_w, int dst_h);
+
+// PIL's NEAREST resize as the reference applies it to "P" and "1"-mode sources: per axis
+// dst(x) = src[floor((x + 0.5) * in/out)] in double arithmetic, verified empirically against
+// Pillow 11.3.0 (P resize works in index space; NEAREST in color space is identical because the
+// palette expansion is exact). Alpha byte ignored, output alpha 255. Identity dims copy through.
+Result<RgbaImage> resize_rgba_pil_nearest(const RgbaImage& src, int dst_w, int dst_h);
+
 // Exact C++ counterpart of engine_bridge._qwen21_ref_image: aligns to 32px target-area grid
 // via qwen21_grid_dims and resizes with Lanczos-3 when dimensions change.
 Result<RgbaImage> align_qwen21_ref_rgba(const RgbaImage& src, int target_w, int target_h);

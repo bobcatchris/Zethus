@@ -26,6 +26,7 @@ struct Tensor {
 };
 
 inline std::size_t element_bytes(const std::string& dtype) {
+  if (dtype == "I64" || dtype == "U64" || dtype == "F64") return 8;
   if (dtype == "F32" || dtype == "I32") return 4;
   if (dtype == "BF16" || dtype == "F16") return 2;
   return 1;

@@ -26,6 +26,7 @@
 #include "ipc_rig.hpp"
 #include "zethus/core/backend_host.hpp"
 #include "zethus/core/h3_vsa.hpp"
+#include "zethus/media/image.hpp"
 #include "zethus/runtime/paths.hpp"
 #include "zt_test.hpp"
 
@@ -1194,6 +1195,119 @@ ZT_TEST(ipc_engine, wan22_runs_raw_prompts_through_the_native_tokenizer_or_refus
   ZT_CHECK(contains(moji, "the prompt could not be preprocessed"));
   const std::string neg_moji = raw_run("wan22-raw-mojibake-negative", "a cinematic shot", "\u00c3\u00b3");
   ZT_CHECK(contains(neg_moji, "the negative prompt could not be preprocessed"));
+  set_environment("ZETHUS_WAN22_ROUTE", before);
+  ZT_CHECK(!f.engine.busy());
+}
+
+ZT_TEST(ipc_engine, wan22_runs_raw_images_through_native_media_or_refuses_honestly) {
+  // Z-840 Step 2b: raw input pictures (PNG, JPEG, WebP) are decoded, resized and normalized via
+  // native/media directly inside the engine, refusing unsupported modes (16-bit PNG, CMYK JPEG).
+  const auto root = zt::scratch_dir() / "wan22_ipc_raw_images";
+  {
+    std::error_code ignored;
+    std::filesystem::remove_all(root, ignored);
+    std::filesystem::create_directories(root);
+  }
+  auto config = wan22_config();
+  config.checkpoint_root = root;
+  auto& manifest = config.manifests.back();
+  for (const char* id : {"high", "low", "text_encoder"}) {
+    const auto name = std::string(id) + ".safetensors";
+    zt::adapter_fixture::write_safetensors(root / name, {});
+    manifest.components.push_back(models::ManifestComponent{id, name});
+  }
+  zt::adapter_fixture::write_safetensors(root / "Wan2.1_VAE.safetensors", {});
+  const auto tokens = [&](const std::string& name) {
+    std::string header = "{\"input_ids\":{\"dtype\":\"I64\",\"shape\":[1],\"data_offsets\":[0,8]},"
+        "\"attention_mask\":{\"dtype\":\"I64\",\"shape\":[1],\"data_offsets\":[8,16]}}";
+    const std::uint64_t length = header.size();
+    std::vector<std::uint8_t> blob(8 + length + 16, 0);
+    std::memcpy(blob.data(), &length, 8);
+    std::memcpy(blob.data() + 8, header.data(), header.size());
+    const std::int64_t id = 1, mask = 1;
+    std::memcpy(blob.data() + 8 + length, &id, 8);
+    std::memcpy(blob.data() + 16 + length, &mask, 8);
+    zt::write_file(root / name, std::span<const std::uint8_t>(blob));
+    return text_of(root / name);
+  };
+  const auto positive = tokens("prompt_ids.safetensors");
+  const auto negative = tokens("negative_ids.safetensors");
+
+  // Valid 8-bit RGBA image encoded to PNG.
+  media::RgbaImage sample_rgba;
+  sample_rgba.width = 32;
+  sample_rgba.height = 32;
+  sample_rgba.pixels.assign(32 * 32 * 4, 128);
+  auto valid_png = media::encode_png(sample_rgba, false);
+  ZT_REQUIRE_OK(valid_png);
+  const auto valid_png_path = root / "valid.png";
+  {
+    std::ofstream out(valid_png_path, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(valid_png->data()), static_cast<std::streamsize>(valid_png->size()));
+  }
+
+  // 16-bit PNG header fixture (PIL mode I;16 refusal).
+  std::vector<std::uint8_t> png16 = {
+      0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n',
+      0, 0, 0, 13, 'I', 'H', 'D', 'R',
+      0, 0, 0, 16, 0, 0, 0, 16, 16, 2, 0, 0, 0, 0, 0, 0, 0};
+
+  // CMYK JPEG fixture (SOF0 with 4 components, segment length 20).
+  std::vector<std::uint8_t> cmyk_jpeg = {
+      0xFF, 0xD8,
+      0xFF, 0xC0, 0, 20, 8, 0, 16, 0, 16, 4, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0, 4, 0x11, 0,
+      0xFF, 0xD9};
+
+  const char* route = std::getenv("ZETHUS_WAN22_ROUTE");
+  const std::string before = route != nullptr ? route : "";
+  set_environment("ZETHUS_WAN22_ROUTE", "open");
+  Fixture f(std::move(config));
+
+  const auto run_with_image = [&](const char* id, PayloadRef img_ref) {
+    auto spec = wan22_spec();
+    spec.text_hidden_states->path = text_of(positive);
+    spec.negative_text_hidden_states->path = text_of(negative);
+    spec.image_start = std::move(img_ref);
+    run_to_release(f, id, spec);
+    const auto failed = f.sink.find("job_failed", id);
+    ZT_REQUIRE(failed.has_value());
+    const JobOutcome* body = outcome_body(*failed);
+    ZT_REQUIRE(body != nullptr);
+    return body->error;
+  };
+
+  // 1. Raw PNG by file path: decodes and reaches pipeline builder.
+  const std::string valid_file_err = run_with_image("wan22-img-file-valid",
+      PayloadRef{std::nullopt, std::nullopt, text_of(valid_png_path)});
+  ZT_CHECK(contains(valid_file_err, "native pipeline could not be built"));
+
+  // 2. Raw PNG by inline bytes: decodes and reaches pipeline builder.
+  const std::string valid_inline_err = run_with_image("wan22-img-inline-valid",
+      PayloadRef{*valid_png, std::nullopt, ""});
+  ZT_CHECK(contains(valid_inline_err, "native pipeline could not be built"));
+
+  // 3. 16-bit PNG: refused honestly.
+  const std::string png16_err = run_with_image("wan22-img-16bit-png",
+      PayloadRef{std::move(png16), std::nullopt, ""});
+  ZT_CHECK(contains(png16_err, "could not be preprocessed"));
+  ZT_CHECK(contains(png16_err, "16-bit PNG"));
+
+  // 4. CMYK JPEG: refused honestly.
+  const std::string cmyk_err = run_with_image("wan22-img-cmyk-jpeg",
+      PayloadRef{std::move(cmyk_jpeg), std::nullopt, ""});
+  ZT_CHECK(contains(cmyk_err, "could not be preprocessed"));
+  ZT_CHECK(contains(cmyk_err, "CMYK JPEG"));
+
+  // 5. Corrupt image bytes: decode failure reported.
+  const std::string corrupt_err = run_with_image("wan22-img-corrupt",
+      PayloadRef{std::vector<std::uint8_t>{0x89, 'P', 'N', 'G', 0, 1, 2, 3}, std::nullopt, ""});
+  ZT_CHECK(contains(corrupt_err, "could not be decoded"));
+
+  // 6. Missing file: cannot open reported.
+  const std::string missing_err = run_with_image("wan22-img-missing",
+      PayloadRef{std::nullopt, std::nullopt, text_of(root / "nonexistent.png")});
+  ZT_CHECK(contains(missing_err, "could not be opened"));
+
   set_environment("ZETHUS_WAN22_ROUTE", before);
   ZT_CHECK(!f.engine.busy());
 }

@@ -457,6 +457,264 @@ Result<RgbaImage> align_qwen21_ref_rgba(const RgbaImage& src, int target_w, int 
   return resize_rgba(src, dims.width, dims.height, ResizeFilter::Lanczos);
 }
 
+PngHeaderInfo png_header_info(std::span<const std::uint8_t> bytes) noexcept {
+  PngHeaderInfo info;
+  if (bytes.size() < 24 || std::memcmp(bytes.data(), "\x89PNG\r\n\x1a\n", 8) != 0 ||
+      !fourcc_eq(bytes.data() + 12, "IHDR")) {
+    return info;
+  }
+  info.valid = true;
+  info.bit_depth = bytes[24];
+  info.color_type = bytes[25];
+  return info;
+}
+
+bool jpeg_is_cmyk(std::span<const std::uint8_t> bytes) noexcept {
+  const std::size_t n = bytes.size();
+  if (n < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8) return false;
+  std::size_t i = 2;
+  while (i + 4 <= n) {
+    if (bytes[i] != 0xFF) return false;
+    const std::uint8_t marker = bytes[i + 1];
+    if (marker == 0xD8 || (marker >= 0xD0 && marker <= 0xD7) || marker == 0x01) {
+      i += 2;
+      continue;
+    }
+    if (marker == 0xFF) {
+      i += 1;
+      continue;
+    }
+    const std::size_t seg_len = (static_cast<std::size_t>(bytes[i + 2]) << 8) | bytes[i + 3];
+    if (seg_len < 2 || i + seg_len > n) return false;
+    // APP14 ("Adobe") marks Adobe CMYK transforms; SOS (0xDA) ends the header scan.
+    if (marker == 0xEE && seg_len >= 14 && std::memcmp(bytes.data() + i + 4, "Adobe", 5) == 0) {
+      return true;
+    }
+    // SOF0-SOF15 minus DHT/JPG/DAC: component count (Nf) at offset 9 from marker start.
+    if ((marker >= 0xC0 && marker <= 0xCF) && marker != 0xC4 && marker != 0xC8 && marker != 0xCC) {
+      if (seg_len >= 8) return bytes[i + 9] == 4;
+      return false;
+    }
+    if (marker == 0xDA) return false;
+    i += 2 + seg_len;
+  }
+  return false;
+}
+
+Result<PilResample> pil_staging_resample(std::span<const std::uint8_t> bytes) {
+  const PngHeaderInfo png = png_header_info(bytes);
+  if (png.valid) {
+    if (png.bit_depth == 16) {
+      return make_error(Errc::Unsupported,
+          "the input picture is a 16-bit PNG (PIL mode I;16), which the exact Wan staging port does not support; "
+          "save the picture as an 8-bit RGB image");
+    }
+    if (png.color_type == 3 || (png.color_type == 0 && png.bit_depth == 1)) {
+      return PilResample::Nearest;  // PIL "P"/"1" modes resize nearest in index space
+    }
+    return PilResample::Bicubic;
+  }
+  if (jpeg_is_cmyk(bytes)) {
+    return make_error(Errc::Unsupported,
+        "the input picture is a CMYK JPEG, which the exact Wan staging port does not support; "
+        "save the picture as an RGB image");
+  }
+  return PilResample::Bicubic;
+}
+
+namespace {
+
+// Pillow 11.3.0 Resample.c: PRECISION_BITS = 32 - 8 - 2; each pass rounds with 1 << (bits - 1)
+// and closes through the clip8 lookup (arithmetic shift, clamped to [0, 255]).
+constexpr int kPilPrecisionBits = 32 - 8 - 2;
+constexpr double kBicubicA = -0.5;
+
+double pil_bicubic_filter(double x) noexcept {
+  if (x < 0.0) x = -x;
+  if (x < 1.0) return ((kBicubicA + 2.0) * x - (kBicubicA + 3.0)) * x * x + 1.0;
+  if (x < 2.0) return (((x - 5.0) * x + 8.0) * x - 4.0) * kBicubicA;
+  return 0.0;
+}
+
+// precompute_coeffs + normalize_coeffs_8bpc in one: bounds pairs and INT32 fixed-point weights.
+struct PilAxis {
+  int ksize = 0;
+  std::vector<int32_t> kk;      // out * ksize
+  std::vector<int32_t> bounds;  // out * 2 (xmin, count)
+};
+
+PilAxis pil_precompute(int in_size, int out_size) {
+  // The C receives (float)in0=0.0 and (float)in1=in_size and computes the scale in double; the
+  // float subtraction is exact for any image dimension, so (double)(in1 - in0) == (double)in_size.
+  const double scale = static_cast<double>(in_size) / static_cast<double>(out_size);
+  const double filterscale = scale < 1.0 ? 1.0 : scale;
+  const double support = 2.0 * filterscale;
+  const int ksize = static_cast<int>(std::ceil(support)) * 2 + 1;
+
+  PilAxis axis;
+  axis.ksize = ksize;
+  axis.kk.assign(static_cast<std::size_t>(out_size) * ksize, 0);
+  axis.bounds.assign(static_cast<std::size_t>(out_size) * 2, 0);
+
+  std::vector<double> weights(static_cast<std::size_t>(ksize));
+  for (int xx = 0; xx < out_size; ++xx) {
+    const double center = (xx + 0.5) * scale;
+    const double ss = 1.0 / filterscale;
+    int xmin = static_cast<int>(center - support + 0.5);
+    if (xmin < 0) xmin = 0;
+    int xmax = static_cast<int>(center + support + 0.5);
+    if (xmax > in_size) xmax = in_size;
+    xmax -= xmin;
+
+    double ww = 0.0;
+    for (int x = 0; x < xmax; ++x) {
+      const double w = pil_bicubic_filter((x + xmin - center + 0.5) * ss);
+      weights[static_cast<std::size_t>(x)] = w;
+      ww += w;
+    }
+    for (int x = 0; x < xmax; ++x) {
+      if (ww != 0.0) weights[static_cast<std::size_t>(x)] /= ww;
+    }
+    for (int x = xmax; x < ksize; ++x) weights[static_cast<std::size_t>(x)] = 0.0;
+
+    const std::size_t base = static_cast<std::size_t>(xx) * ksize;
+    for (int x = 0; x < ksize; ++x) {
+      const double pre = weights[static_cast<std::size_t>(x)] * (1 << kPilPrecisionBits);
+      axis.kk[base + static_cast<std::size_t>(x)] =
+          pre < 0 ? static_cast<int32_t>(-0.5 + pre) : static_cast<int32_t>(0.5 + pre);
+    }
+    axis.bounds[static_cast<std::size_t>(xx) * 2 + 0] = xmin;
+    axis.bounds[static_cast<std::size_t>(xx) * 2 + 1] = xmax;
+  }
+  return axis;
+}
+
+inline int pil_clip8(int32_t ss) noexcept {
+  const int v = ss >> kPilPrecisionBits;
+  return v < 0 ? 0 : (v > 255 ? 255 : v);
+}
+
+// One pass. src_byte(line, tap) yields the source pixel byte pointer for the tap at source index
+// `tap` along the pass axis (contiguous x for horizontal, a row stride for vertical);
+// dst_pixel(line, dst_index) yields the destination pixel byte pointer. The RGB channels filter;
+// the alpha byte is written as 255.
+template <typename SrcByte, typename DstPixel>
+void pil_pass(const PilAxis& axis, int out_size, int count, const SrcByte& src_byte,
+              const DstPixel& dst_pixel) {
+  for (int o = 0; o < out_size; ++o) {
+    const int32_t* k = axis.kk.data() + static_cast<std::size_t>(o) * axis.ksize;
+    const int xmin = axis.bounds[static_cast<std::size_t>(o) * 2 + 0];
+    const int xmax = axis.bounds[static_cast<std::size_t>(o) * 2 + 1];
+    for (int line = 0; line < count; ++line) {
+      std::uint8_t* out = dst_pixel(line, o);
+      int32_t ss0 = 1 << (kPilPrecisionBits - 1);
+      int32_t ss1 = ss0;
+      int32_t ss2 = ss0;
+      for (int x = 0; x < xmax; ++x) {
+        const std::uint8_t* in = src_byte(line, xmin + x);
+        ss0 += in[0] * k[x];
+        ss1 += in[1] * k[x];
+        ss2 += in[2] * k[x];
+      }
+      out[0] = static_cast<std::uint8_t>(pil_clip8(ss0));
+      out[1] = static_cast<std::uint8_t>(pil_clip8(ss1));
+      out[2] = static_cast<std::uint8_t>(pil_clip8(ss2));
+      out[3] = 255;
+    }
+  }
+}
+
+RgbaImage pil_copy_rgb(const RgbaImage& src) {
+  RgbaImage dst;
+  dst.width = src.width;
+  dst.height = src.height;
+  dst.pixels.resize(src.pixels.size());
+  for (std::size_t p = 0; p < src.pixels.size(); p += 4) {
+    dst.pixels[p + 0] = src.pixels[p + 0];
+    dst.pixels[p + 1] = src.pixels[p + 1];
+    dst.pixels[p + 2] = src.pixels[p + 2];
+    dst.pixels[p + 3] = 255;
+  }
+  return dst;
+}
+
+}  // namespace
+
+Result<RgbaImage> resize_rgba_pil_bicubic(const RgbaImage& src, int dst_w, int dst_h) {
+  if (Status st = validate_rgba(src, "resize_rgba_pil_bicubic"); !st.ok()) return std::move(st).take_error();
+  if (dst_w <= 0 || dst_h <= 0) {
+    return make_error(Errc::InvalidArgument,
+        strf("resize_rgba_pil_bicubic: target dimensions must be positive (got %dx%d)", dst_w, dst_h));
+  }
+  // PIL returns self.copy() when the requested size matches: a byte copy, no filtering.
+  if (src.width == dst_w && src.height == dst_h) return pil_copy_rgb(src);
+
+  const bool need_horizontal = src.width != dst_w;
+  const bool need_vertical = src.height != dst_h;
+
+  RgbaImage temp = src;  // the unfiltered axis keeps the source pixels (PIL: no pass runs)
+  if (need_horizontal) {
+    const PilAxis horiz = pil_precompute(src.width, dst_w);
+    RgbaImage htemp;
+    htemp.width = dst_w;
+    htemp.height = src.height;
+    htemp.pixels.resize(static_cast<std::size_t>(dst_w) * src.height * 4);
+    pil_pass(horiz, dst_w, src.height,
+             [&](int line, int tap) {
+               return src.pixels.data() + (static_cast<std::size_t>(line) * src.width + tap) * 4;
+             },
+             [&](int line, int o) { return htemp.pixels.data() + (static_cast<std::size_t>(line) * dst_w + o) * 4; });
+    temp = std::move(htemp);
+  }
+
+  if (!need_vertical) return temp;
+  const PilAxis vert = pil_precompute(src.height, dst_h);
+  RgbaImage dst;
+  dst.width = temp.width;
+  dst.height = dst_h;
+  dst.pixels.resize(static_cast<std::size_t>(temp.width) * dst_h * 4);
+  pil_pass(vert, dst_h, temp.width,
+           [&](int line, int tap) {
+             return temp.pixels.data() + (static_cast<std::size_t>(tap) * temp.width + line) * 4;
+           },
+           [&](int line, int o) { return dst.pixels.data() + (static_cast<std::size_t>(o) * temp.width + line) * 4; });
+  return dst;
+}
+
+Result<RgbaImage> resize_rgba_pil_nearest(const RgbaImage& src, int dst_w, int dst_h) {
+  if (Status st = validate_rgba(src, "resize_rgba_pil_nearest"); !st.ok()) return std::move(st).take_error();
+  if (dst_w <= 0 || dst_h <= 0) {
+    return make_error(Errc::InvalidArgument,
+        strf("resize_rgba_pil_nearest: target dimensions must be positive (got %dx%d)", dst_w, dst_h));
+  }
+  if (src.width == dst_w && src.height == dst_h) return pil_copy_rgb(src);
+
+  const auto pick = [](int in_size, int out_size, int dst) -> int {
+    // Verified against Pillow 11.3.0: floor((dst + 0.5) * in/out); the floor of a non-negative
+    // product in range, so no clamping is observable (kept defensively).
+    const int index = static_cast<int>((dst + 0.5) * (static_cast<double>(in_size) / static_cast<double>(out_size)));
+    return index < 0 ? 0 : (index >= in_size ? in_size - 1 : index);
+  };
+
+  RgbaImage dst;
+  dst.width = dst_w;
+  dst.height = dst_h;
+  dst.pixels.resize(static_cast<std::size_t>(dst_w) * dst_h * 4);
+  for (int y = 0; y < dst_h; ++y) {
+    const int src_y = pick(src.height, dst_h, y);
+    for (int x = 0; x < dst_w; ++x) {
+      const int src_x = pick(src.width, dst_w, x);
+      const std::uint8_t* in = src.pixels.data() + (static_cast<std::size_t>(src_y) * src.width + src_x) * 4;
+      std::uint8_t* out = dst.pixels.data() + (static_cast<std::size_t>(y) * dst_w + x) * 4;
+      out[0] = in[0];
+      out[1] = in[1];
+      out[2] = in[2];
+      out[3] = 255;
+    }
+  }
+  return dst;
+}
+
 Result<RgbaImage> compose_outpaint_canvas_rgba(const RgbaImage& src, const OutpaintPlacement& placement,
                                                std::array<std::uint8_t, 4> fill, ResizeFilter filter) {
   if (Status st = validate_rgba(src, "compose_outpaint_canvas_rgba"); !st.ok()) return std::move(st).take_error();
