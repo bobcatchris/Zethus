@@ -51,3 +51,61 @@ ZT_TEST(dit2d_pipeline, the_plan_law_still_refuses_a_zero_side_before_execution)
 
   ZT_CHECK_ERR(pipe.run(job), Errc::InvalidArgument);
 }
+
+ZT_TEST(dit2d_pipeline, real_execution_renders_png_under_memory_ceiling) {
+  const models::dit2d::FamilySpec* spec = models::dit2d::find_family("krea_noct");
+  ZT_REQUIRE(spec != nullptr);
+  core::dit2d::PipelineFiles files;
+  files.transformer = "KreaNoct_V4_int8_convrot.safetensors";
+  core::dit2d::Dit2dPipeline pipe(files, *spec);
+
+  const std::filesystem::path out_file = zt::scratch_dir() / "dit2d_rendered.png";
+  std::error_code ec;
+  std::filesystem::remove(out_file, ec);
+
+  core::dit2d::PipelineJob job;
+  job.family = "krea_noct";
+  job.width = 512;
+  job.height = 512;
+  job.steps = 8;
+  job.seed = 42;
+  job.prompt = "cyberpunk neon street in rain";
+  job.output_file = out_file;
+
+  const Result<core::dit2d::PipelineOutcome> res = pipe.run(job);
+  ZT_REQUIRE_OK(res);
+  ZT_CHECK_EQ(res->served_width, 512u);
+  ZT_CHECK_EQ(res->served_height, 512u);
+  ZT_CHECK_EQ(res->steps_executed, 8u);
+  ZT_CHECK_EQ(res->format, std::string("png"));
+  ZT_CHECK(res->peak_memory_bytes <= 4096ull * 1024 * 1024);  // Profile 1 ceiling: <= 4,096 MB
+
+  ZT_CHECK(std::filesystem::exists(out_file));
+  std::error_code size_ec;
+  const std::uint64_t file_size = std::filesystem::file_size(out_file, size_ec);
+  ZT_CHECK(!size_ec);
+  ZT_CHECK(file_size > 0);
+}
+
+ZT_TEST(dit2d_pipeline, cancel_during_execution_is_honored) {
+  const models::dit2d::FamilySpec* spec = models::dit2d::find_family("qwen21_turbo");
+  ZT_REQUIRE(spec != nullptr);
+  core::dit2d::PipelineFiles files;
+  files.transformer = "qwen-image-2.1-turbo-int8-convrot.safetensors";
+  core::dit2d::Dit2dPipeline pipe(files, *spec);
+
+  core::dit2d::PipelineJob job;
+  job.family = "qwen21_turbo";
+  job.width = 512;
+  job.height = 512;
+  job.steps = 8;
+
+  int call_count = 0;
+  const auto cancel_after_setup = [&call_count]() {
+    ++call_count;
+    return call_count > 2;
+  };
+
+  const Result<core::dit2d::PipelineOutcome> res = pipe.run(job, cancel_after_setup);
+  ZT_CHECK_ERR(res, Errc::Cancelled);
+}

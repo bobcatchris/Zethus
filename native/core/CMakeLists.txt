@@ -103,7 +103,7 @@ zethus_target_defaults(zethus_h3_vsa)
 
 add_library(zethus_dit2d STATIC src/dit2d_pipeline.cpp)
 target_include_directories(zethus_dit2d PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(zethus_dit2d PUBLIC zethus_models zethus_runtime)
+target_link_libraries(zethus_dit2d PUBLIC zethus_models zethus_media zethus_runtime)
 zethus_target_defaults(zethus_dit2d)
 
 add_library(zethus_qwen9b STATIC src/qwen9b_text.cpp)
