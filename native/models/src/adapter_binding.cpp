@@ -9,6 +9,7 @@
 #include "zethus/models/key_rules.hpp"
 #include "zethus/models/ltx25.hpp"
 #include "zethus/models/manifest.hpp"
+#include "zethus/models/wan22.hpp"
 #include "zethus/runtime/paths.hpp"
 #include "zethus/runtime/strutil.hpp"
 
@@ -60,7 +61,7 @@ constexpr std::string_view kLtxTextPath[] = {
     "embeddings_connector.",      "video_embeddings_connector.", "audio_embeddings_connector.",
 };
 
-std::string replace_all(std::string text, std::string_view from, const std::string& to) {
+std::string replace_all(std::string text, std::string_view from, std::string_view to) {
   if (from.empty()) return text;
   std::string out;
   out.reserve(text.size());
@@ -69,7 +70,7 @@ std::string replace_all(std::string text, std::string_view from, const std::stri
     const std::size_t hit = text.find(from, at);
     if (hit == std::string::npos) break;
     out.append(text, at, hit - at);
-    out += to;
+    out.append(to.data(), to.size());
     at = hit + from.size();
   }
   out.append(text, at, std::string::npos);
@@ -109,6 +110,83 @@ LtxName ltx_name(std::string_view raw) {
   return out;
 }
 
+struct WanName {
+  std::string name;
+  bool skipped{false};
+};
+
+WanName wan_name(std::string_view raw) {
+  std::string_view view = strip_once(raw, "model.");
+  view = strip_once(view, "diffusion_model.");
+  view = strip_once(view, "transformer.");
+  std::string name(view);
+
+  if (name.find(".default.") != std::string::npos) {
+    name = replace_all(std::move(name), ".default.", ".");
+  }
+  if (ends_with(name, ".default")) {
+    name.erase(name.size() - 8);
+  }
+
+  if (starts_with(name, "lora_unet_")) {
+    constexpr std::pair<std::string_view, std::string_view> top_level_repl[] = {
+        {"lora_unet__head_head", "head.head"},
+        {"lora_unet_head_head", "head.head"},
+        {"lora_unet__img_emb", "img_emb"},
+        {"lora_unet_img_emb", "img_emb"},
+        {"lora_unet__text_embedding", "text_embedding"},
+        {"lora_unet_text_embedding", "text_embedding"},
+        {"lora_unet__time_embedding", "time_embedding"},
+        {"lora_unet_time_embedding", "time_embedding"},
+        {"lora_unet__time_projection", "time_projection"},
+        {"lora_unet_time_projection", "time_projection"},
+    };
+    for (const auto& [src, tgt] : top_level_repl) {
+      if (starts_with(name, src)) {
+        name.replace(0, src.size(), tgt);
+        break;
+      }
+    }
+    if (starts_with(name, "lora_unet__blocks_")) {
+      name.replace(0, std::string_view("lora_unet__blocks_").size(), "blocks.");
+    } else if (starts_with(name, "lora_unet_blocks_")) {
+      name.replace(0, std::string_view("lora_unet_blocks_").size(), "blocks.");
+    }
+
+    constexpr std::pair<std::string_view, std::string_view> sub_repl[] = {
+        {"_cross_attn_", ".cross_attn."},
+        {"_self_attn_", ".self_attn."},
+        {"_ffn_", ".ffn."},
+    };
+    for (const auto& [src, tgt] : sub_repl) {
+      name = replace_all(std::move(name), src, tgt);
+    }
+  }
+
+  // Diffusers to_q / to_k / to_v / to_out normalization
+  if (ends_with(name, ".to_q")) {
+    name = name.substr(0, name.size() - 5) + ".q";
+  } else if (ends_with(name, ".to_k")) {
+    name = name.substr(0, name.size() - 5) + ".k";
+  } else if (ends_with(name, ".to_v")) {
+    name = name.substr(0, name.size() - 5) + ".v";
+  } else if (ends_with(name, ".to_out.0")) {
+    name = name.substr(0, name.size() - 9) + ".o";
+  } else if (ends_with(name, ".to_out")) {
+    name = name.substr(0, name.size() - 7) + ".o";
+  }
+
+  WanName out;
+  if (name.find("cross_attn.k_img") != std::string::npos ||
+      name.find("cross_attn.v_img") != std::string::npos ||
+      starts_with(name, "img_emb") ||
+      name.find("img_emb.") != std::string::npos) {
+    out.skipped = true;
+  }
+  out.name = std::move(name);
+  return out;
+}
+
 using ModuleIndex = std::map<std::string_view, const FamilyModule*>;
 
 const FamilyModule* find_module(const ModuleIndex& index, const std::string& name) {
@@ -116,6 +194,10 @@ const FamilyModule* find_module(const ModuleIndex& index, const std::string& nam
   if (ends_with(name, ".to_out")) {
     const auto first = index.find(name + ".0");
     if (first != index.end()) return first->second;
+  }
+  if (name == "time_projection.0") {
+    const auto hit = index.find("time_projection.1");
+    if (hit != index.end()) return hit->second;
   }
   const auto exact = index.find(name);
   return exact == index.end() ? nullptr : exact->second;
@@ -146,10 +228,16 @@ std::string_view adapter_component(std::string_view family) noexcept {
   if (key == "ltx25_distilled" || key == "h3_fl2va" || key == "h3_fasth3_omni" || key == "h3_fasth3_omni_w4a8") {
     return "transformer";
   }
+  if (key == "wan22") {
+    return "high";
+  }
   return {};
 }
 
-bool adapter_naming_known(std::string_view family) noexcept { return canonical_family(family) == "ltx25_distilled"; }
+bool adapter_naming_known(std::string_view family) noexcept {
+  const std::string_view key = canonical_family(family);
+  return key == "ltx25_distilled" || key == "wan22";
+}
 
 Result<std::vector<FamilyModule>> component_modules(std::string_view family, std::string_view component_id,
                                                     const std::filesystem::path& file) {
@@ -173,6 +261,12 @@ Result<std::vector<FamilyModule>> component_modules(std::string_view family, std
     const std::vector<std::uint64_t> dims(tensor.dims.begin(), tensor.dims.begin() + tensor.rank);
     if (ends_with(mapping.target, ".weight")) {
       const std::string module = mapping.target.substr(0, mapping.target.size() - std::string_view(".weight").size());
+      FamilyModule& entry = by_name[module];
+      entry.name = module;
+      entry.weight_dtype = tensor.dtype;
+      entry.weight_dims = dims;
+    } else if (ends_with(mapping.target, ".weight._data")) {
+      const std::string module = mapping.target.substr(0, mapping.target.size() - std::string_view(".weight._data").size());
       FamilyModule& entry = by_name[module];
       entry.name = module;
       entry.weight_dtype = tensor.dtype;
@@ -218,6 +312,10 @@ Result<std::vector<FamilyModule>> family_adapter_modules(std::string_view family
     for (const h3::FileSpec& f : h3::fasth3_omni_w4a8_files()) {
       if (f.id == component) path = f.path;
     }
+  } else if (key == "wan22") {
+    for (const wan22::FileSpec& f : wan22::files()) {
+      if (f.id == component) path = f.path;
+    }
   }
   if (path.empty()) {
     return make_error(Errc::Internal, "family '" + std::string(key) + "' lists no file for its component '" + std::string(component) + "'");
@@ -261,17 +359,28 @@ Result<AdapterBinding> bind_adapter(const AdapterFileInfo& info, std::string_vie
     return std::string(kind_name(kind)) + " '" + spelled + "' is not one of the model's modules; it is likely this adapter was made for another model";
   };
 
+  const bool is_wan = (key == "wan22");
   for (const AdapterModuleInfo& module : info.modules) {
     ModuleBinding bound;
     bound.kind = BindKind::LowRank;
     bound.module = module.name;
-    const LtxName normal = ltx_name(module.name);
-    if (normal.text_path) {
+    std::string normal_name;
+    bool skip = false;
+    if (is_wan) {
+      const WanName normal = wan_name(module.name);
+      normal_name = normal.name;
+      skip = normal.skipped;
+    } else {
+      const LtxName normal = ltx_name(module.name);
+      normal_name = normal.name;
+      skip = normal.text_path;
+    }
+    if (skip) {
       bound.fate = BindFate::Skipped;
-      bound.target = normal.name;
-    } else if (const FamilyModule* target = find_module(index, normal.name); target == nullptr) {
+      bound.target = normal_name;
+    } else if (const FamilyModule* target = find_module(index, normal_name); target == nullptr) {
       bound.fate = BindFate::Missing;
-      bound.target = normal.name;
+      bound.target = normal_name;
       problem(missing_text(bound.kind, module.name));
     } else {
       bound.target = target->name;
@@ -295,13 +404,23 @@ Result<AdapterBinding> bind_adapter(const AdapterFileInfo& info, std::string_vie
     ModuleBinding bound;
     bound.kind = delta.bias ? BindKind::BiasDelta : BindKind::WeightDelta;
     bound.module = delta.module;
-    const LtxName normal = ltx_name(delta.module);
-    if (normal.text_path) {
+    std::string normal_name;
+    bool skip = false;
+    if (is_wan) {
+      const WanName normal = wan_name(delta.module);
+      normal_name = normal.name;
+      skip = normal.skipped;
+    } else {
+      const LtxName normal = ltx_name(delta.module);
+      normal_name = normal.name;
+      skip = normal.text_path;
+    }
+    if (skip) {
       bound.fate = BindFate::Skipped;
-      bound.target = normal.name;
-    } else if (const FamilyModule* target = find_module(index, normal.name); target == nullptr) {
+      bound.target = normal_name;
+    } else if (const FamilyModule* target = find_module(index, normal_name); target == nullptr) {
       bound.fate = BindFate::Missing;
-      bound.target = normal.name;
+      bound.target = normal_name;
       problem(missing_text(bound.kind, delta.module));
     } else {
       bound.target = target->name;

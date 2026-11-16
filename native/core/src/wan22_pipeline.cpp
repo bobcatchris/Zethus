@@ -122,20 +122,37 @@ Result<PipelineResult> Wan22PipelineRunner::run(const PipelineJob& job, const Pi
     return make_error(Errc::InvalidArgument, "wan22 pipeline: width and height must be multiples of 16");
   if (job.prompt_ids.empty())
     return make_error(Errc::InvalidArgument, "wan22 pipeline: no prompt tokens");
-  if (job.image.shape.c != 3 || job.image.shape.t != 1)
-    return make_error(Errc::InvalidArgument, "wan22 pipeline: input image must be [3,1,H,W]");
-  if (job.image.shape.h != job.height || job.image.shape.w != job.width)
-    return make_error(Errc::InvalidArgument, "wan22 pipeline: input image size does not match the job");
   if (!std::isfinite(job.fps) || job.fps <= 0.0 || job.fps > 1000.0)
     return make_error(Errc::InvalidArgument, "wan22 pipeline: fps must be finite and in (0,1000]");
   const std::uint64_t image_pixels = std::uint64_t{job.width} * job.height;
   if (image_pixels > Wan22VaeEncoderOptions{}.max_tensor_elements / 3 / job.frames)
     return make_error(Errc::LimitExceeded, "wan22 pipeline: conditioning RGB exceeds the VAE tensor limit");
-  if (job.image.values.size() != 3 * image_pixels)
-    return make_error(Errc::InvalidArgument, "wan22 pipeline: input image storage does not match its shape");
-  for (float value : job.image.values)
-    if (!std::isfinite(value) || value < -1.0f || value > 1.0f)
-      return make_error(Errc::InvalidArgument, "wan22 pipeline: input image must be finite in [-1,1]");
+
+  const bool has_start = job.has_image_start || !job.image.values.empty();
+  const bool has_end = job.has_image_end && !job.image_end.values.empty();
+
+  if (has_start) {
+    if (job.image.shape.c != 3 || job.image.shape.t != 1)
+      return make_error(Errc::InvalidArgument, "wan22 pipeline: input image must be [3,1,H,W]");
+    if (job.image.shape.h != job.height || job.image.shape.w != job.width)
+      return make_error(Errc::InvalidArgument, "wan22 pipeline: input image size does not match the job");
+    if (job.image.values.size() != 3 * image_pixels)
+      return make_error(Errc::InvalidArgument, "wan22 pipeline: input image storage does not match its shape");
+    for (float value : job.image.values)
+      if (!std::isfinite(value) || value < -1.0f || value > 1.0f)
+        return make_error(Errc::InvalidArgument, "wan22 pipeline: input image must be finite in [-1,1]");
+  }
+  if (has_end) {
+    if (job.image_end.shape.c != 3 || job.image_end.shape.t != 1)
+      return make_error(Errc::InvalidArgument, "wan22 pipeline: end image must be [3,1,H,W]");
+    if (job.image_end.shape.h != job.height || job.image_end.shape.w != job.width)
+      return make_error(Errc::InvalidArgument, "wan22 pipeline: end image size does not match the job");
+    if (job.image_end.values.size() != 3 * image_pixels)
+      return make_error(Errc::InvalidArgument, "wan22 pipeline: end image storage does not match its shape");
+    for (float value : job.image_end.values)
+      if (!std::isfinite(value) || value < -1.0f || value > 1.0f)
+        return make_error(Errc::InvalidArgument, "wan22 pipeline: end image must be finite in [-1,1]");
+  }
 
   const std::uint32_t lat_t = (job.frames - 1) / 4 + 1;
   const std::uint32_t lat_h = job.height / 8;
@@ -202,15 +219,25 @@ Result<PipelineResult> Wan22PipelineRunner::run(const PipelineJob& job, const Pi
   phase("image_encode");
   const Clock::time_point image_begun = Clock::now();
   std::vector<float> image_latent;
-  {
+  if (has_start || has_end) {
     models::wan22::VaeTensor conditioning;
     conditioning.shape = {3, job.frames, job.height, job.width};
     conditioning.values.resize(static_cast<std::size_t>(3 * image_pixels * job.frames), 0.0f);
     const std::size_t pixels_per_frame = static_cast<std::size_t>(image_pixels);
     // Causal encoding of padded RGB is not equivalent to padding a one-frame latent.
-    for (std::size_t channel = 0; channel < 3; ++channel)
-      std::copy_n(job.image.values.begin() + static_cast<std::ptrdiff_t>(channel * pixels_per_frame), pixels_per_frame,
-                  conditioning.values.begin() + static_cast<std::ptrdiff_t>(channel * job.frames * pixels_per_frame));
+    if (has_start) {
+      for (std::size_t channel = 0; channel < 3; ++channel) {
+        std::copy_n(job.image.values.begin() + static_cast<std::ptrdiff_t>(channel * pixels_per_frame), pixels_per_frame,
+                    conditioning.values.begin() + static_cast<std::ptrdiff_t>(channel * job.frames * pixels_per_frame));
+      }
+    }
+    if (has_end) {
+      const std::size_t last_frame_idx = job.frames - 1;
+      for (std::size_t channel = 0; channel < 3; ++channel) {
+        std::copy_n(job.image_end.values.begin() + static_cast<std::ptrdiff_t>(channel * pixels_per_frame), pixels_per_frame,
+                    conditioning.values.begin() + static_cast<std::ptrdiff_t>((channel * job.frames + last_frame_idx) * pixels_per_frame));
+      }
+    }
     auto encoder = Wan22VaeEncoder::create(*impl_->ctx, impl_->vae_enc_weights, impl_->config.vae, conditioning.shape,
                                            impl_->vae_scale);
     if (!encoder) return std::move(encoder).take_error();
@@ -219,6 +246,8 @@ Result<PipelineResult> Wan22PipelineRunner::run(const PipelineJob& job, const Pi
     if (!encoded) return std::move(encoded).take_error();
     image_latent = std::move(encoded->values);
     sample_vram();
+  } else {
+    image_latent.assign(latent_elements, 0.0f);
   }
   result.timings.image_encode_ms = ms_between(image_begun, Clock::now());
   sample_vram();
@@ -227,8 +256,15 @@ Result<PipelineResult> Wan22PipelineRunner::run(const PipelineJob& job, const Pi
   // ---- prepare I2V conditioning: mask [4,T,H,W] and image [16,T,H,W]
   const std::size_t spatial = static_cast<std::size_t>(lat_h) * lat_w;
   std::vector<float> mask(4ull * lat_t * spatial, 0.0f);
-  for (std::size_t channel = 0; channel < 4; ++channel)
-    std::fill_n(mask.begin() + static_cast<std::ptrdiff_t>(channel * lat_t * spatial), spatial, 1.0f);
+  if (has_start) {
+    for (std::size_t channel = 0; channel < 4; ++channel)
+      std::fill_n(mask.begin() + static_cast<std::ptrdiff_t>(channel * lat_t * spatial), spatial, 1.0f);
+  }
+  if (has_end) {
+    const std::size_t last_lat_t = lat_t - 1;
+    for (std::size_t channel = 0; channel < 4; ++channel)
+      std::fill_n(mask.begin() + static_cast<std::ptrdiff_t>((channel * lat_t + last_lat_t) * spatial), spatial, 1.0f);
+  }
   if (image_latent.size() != latent_elements)
     return make_error(Errc::Internal, "wan22 pipeline: VAE encoder output size mismatch");
   const std::vector<float> image_cond = std::move(image_latent);

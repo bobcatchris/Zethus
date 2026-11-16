@@ -1,5 +1,7 @@
 #include "zethus/core/ipc/adapters.hpp"
 
+#include <algorithm>
+#include <array>
 #include <optional>
 #include <utility>
 
@@ -11,6 +13,35 @@ namespace zethus::ipc {
 
 const std::vector<std::string>& ltx25_adapter_layers() {
   static const std::vector<std::string> names = ltx25::adapter_module_names(ltx25::JointDims{});
+  return names;
+}
+
+const std::vector<std::string>& wan22_adapter_layers() {
+  static const std::vector<std::string> names = [] {
+    std::vector<std::string> list;
+    list.reserve(407);
+    list.push_back("head.head");
+    list.push_back("patch_embedding");
+    list.push_back("text_embedding.0");
+    list.push_back("text_embedding.2");
+    list.push_back("time_embedding.0");
+    list.push_back("time_embedding.2");
+    list.push_back("time_projection.1");
+
+    constexpr std::array<const char*, 10> suffixes{
+        "self_attn.q", "self_attn.k", "self_attn.v", "self_attn.o",
+        "cross_attn.q", "cross_attn.k", "cross_attn.v", "cross_attn.o",
+        "ffn.0", "ffn.2"
+    };
+    for (std::uint32_t b = 0; b < 40; ++b) {
+      const std::string prefix = "blocks." + std::to_string(b) + ".";
+      for (const char* s : suffixes) {
+        list.push_back(prefix + s);
+      }
+    }
+    std::sort(list.begin(), list.end());
+    return list;
+  }();
   return names;
 }
 
@@ -54,7 +85,9 @@ Result<std::unique_ptr<StackAdapterProvider>> open_job_adapters(std::string_view
                                                                 const std::vector<LoraSpec>& loras, const models::AdapterDeclaration* declared) {
   Result<std::vector<models::AdapterRequest>> requests = adapter_requests(loras);
   if (!requests) return std::move(requests).take_error();
-  Result<models::AdapterStack> stack = models::AdapterStack::open(family, checkpoint_root, requests.value(), declared, ltx25_adapter_layers());
+  const std::string_view canon = models::canonical_family(family);
+  const std::vector<std::string>& layers = (canon == "wan22") ? wan22_adapter_layers() : ltx25_adapter_layers();
+  Result<models::AdapterStack> stack = models::AdapterStack::open(family, checkpoint_root, requests.value(), declared, layers);
   if (!stack) return std::move(stack).take_error();
   return std::make_unique<StackAdapterProvider>(std::move(stack).value());
 }

@@ -305,7 +305,44 @@ ZT_TEST(adapter_binding, a_family_whose_naming_is_not_ported_says_so) {
   }
   ZT_CHECK(adapter_naming_known("ltx25_distilled"));
   ZT_CHECK(adapter_naming_known("ltx2_5_distilled"));
+  ZT_CHECK(adapter_naming_known("wan22"));
   ZT_CHECK(!adapter_naming_known("h3_fl2va"));
+}
+
+ZT_TEST(adapter_binding, wan22_adapter_naming_maps_diffusers_and_kohya_and_skips_incompatible_layers) {
+  const std::vector<FamilyModule> targets = {
+      linear("blocks.0.self_attn.q", 5120, 5120),
+      linear("blocks.1.cross_attn.k", 5120, 5120),
+      linear("blocks.2.self_attn.v", 5120, 5120),
+      linear("blocks.3.self_attn.o", 5120, 5120),
+      linear("blocks.4.ffn.0", 13824, 5120),
+  };
+
+  AdapterFileInfo info;
+  // 1. Direct/PEFT spelling with diffusion_model prefix
+  info.modules.push_back(factor_pair("diffusion_model.blocks.0.self_attn.q", 8, 5120, 5120));
+  // 2. Kohya lora_unet spelling
+  info.modules.push_back(factor_pair("lora_unet_blocks_1_cross_attn_k", 8, 5120, 5120));
+  // 3. Diffusers .to_v spelling
+  info.modules.push_back(factor_pair("transformer.blocks.2.self_attn.to_v", 8, 5120, 5120));
+  // 4. Diffusers .to_out.0 spelling
+  info.modules.push_back(factor_pair("blocks.3.self_attn.to_out.0", 8, 5120, 5120));
+  // 5. Kohya ffn spelling
+  info.modules.push_back(factor_pair("lora_unet_blocks_4_ffn_0", 8, 5120, 13824));
+  // 6. Dropped I2V conditioning layers (cross_attn.k_img, img_emb)
+  info.modules.push_back(factor_pair("diffusion_model.blocks.0.cross_attn.k_img", 8, 5120, 5120));
+  info.modules.push_back(factor_pair("lora_unet_img_emb_proj", 8, 5120, 5120));
+  // 7. Strip .default.
+  info.modules.push_back(factor_pair("diffusion_model.blocks.0.self_attn.q.default", 8, 5120, 5120));
+
+  Result<AdapterBinding> bound = bind_adapter(info, "wan22", targets);
+  ZT_REQUIRE_OK(bound);
+  const AdapterBinding& b = bound.value();
+  ZT_CHECK_EQ(b.bound, std::size_t{6});
+  ZT_CHECK_EQ(b.skipped, std::size_t{2});
+  ZT_CHECK_EQ(b.missing, std::size_t{0});
+  ZT_CHECK_EQ(b.mismatched, std::size_t{0});
+  ZT_CHECK(check_adapter_binding(b).empty());
 }
 
 ZT_TEST(adapter_binding, a_component_file_is_read_through_its_key_rule) {

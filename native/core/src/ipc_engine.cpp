@@ -23,6 +23,7 @@
 #include "zethus/core/vram_tier.hpp"  // Z-820 O4: the door judges at the device's own tier
 #include "zethus/formats/json.hpp"
 #include "zethus/media/image.hpp"
+#include "zethus/media/outpaint.hpp"
 #include "zethus/models/adapter_binding.hpp"
 #include "zethus/runtime/paths.hpp"
 #include "zethus/runtime/strutil.hpp"
@@ -726,13 +727,18 @@ std::string validate_wan22_job(const GenerateSpec& spec, const models::Manifest*
   } else if (staged_by_path(spec.negative_text_hidden_states)) {
     return "a wan22 job stages its token IDs in pairs: stage both text_hidden_states and "
            "negative_text_hidden_states, or send the raw prompts and let the native tokenizer encode both";
+  } else if (spec.prompt.empty()) {
+    return "a wan22 job requires staged text_hidden_states or a prompt";
   }
-  if (!spec.image_start || !has_payload_ref(*spec.image_start)) {
-    return "a wan22 job is image-to-video: image_start must provide the input image";
+  if (spec.image_start && !has_payload_ref(*spec.image_start)) {
+    return "image_start was provided with neither path nor inline bytes";
   }
-  if (spec.image_end || spec.mask || spec.base_image || !spec.guide_frames.empty() || !spec.loras.empty() ||
+  if (spec.image_end && !has_payload_ref(*spec.image_end)) {
+    return "image_end was provided with neither path nor inline bytes";
+  }
+  if (spec.mask || spec.base_image || !spec.guide_frames.empty() ||
       spec.text_token_tags || spec.initial_video_noise || spec.initial_audio_noise || spec.first_frame_latent || spec.end_frame_latent) {
-    return "conditioning inputs (last frame, guides, mask, base image, LoRAs, precomputed latents) are not defined by this route";
+    return "conditioning inputs (guides, mask, base image, precomputed latents) are not defined by this route";
   }
   if (spec.teacache) return "teacache is not defined by the wan22 route";
   if (spec.rgba) return "the wan22 route produces RGB video only";
@@ -2400,43 +2406,46 @@ void JobEngine::run_wan22(const std::shared_ptr<Job>& job, const std::function<v
   }
   files.vae = *vae;
 
-  if (!spec.image_start || !has_payload_ref(*spec.image_start)) {
-    fail("the wan22 I2V route requires an input image (image_start)");
-    return;
+  std::unique_ptr<StackAdapterProvider> adapters;
+  if (!spec.loras.empty()) {
+    Result<std::unique_ptr<StackAdapterProvider>> opened =
+        open_job_adapters(job->model.family, config_.checkpoint_root, spec.loras,
+                          models::find_adapter_declaration(config_.adapters, job->model.family));
+    if (!opened) {
+      fail("the adapters could not be opened: " + opened.error().message);
+      return;
+    }
+    adapters = std::move(opened).value();
   }
 
-  wan22::PipelineJob pjob;
-  const PayloadRef& image_ref = *spec.image_start;
-  const bool has_inline = image_ref.inline_bytes.has_value() && !image_ref.inline_bytes->empty();
-  const bool looks_safetensors = !image_ref.path.empty() &&
-                                 image_ref.path.size() >= 12 &&
-                                 image_ref.path.compare(image_ref.path.size() - 12, 12, ".safetensors") == 0;
+  const auto decode_picture = [&](const PayloadRef& image_ref, std::uint32_t target_w, std::uint32_t target_h,
+                                  const std::string& guide_mode, const char* label) -> Result<models::wan22::VaeTensor> {
+    const bool has_inline = image_ref.inline_bytes.has_value() && !image_ref.inline_bytes->empty();
+    const bool looks_safetensors = !image_ref.path.empty() &&
+                                   image_ref.path.size() >= 12 &&
+                                   image_ref.path.compare(image_ref.path.size() - 12, 12, ".safetensors") == 0;
 
-  if (!has_inline && looks_safetensors) {
-    // The legacy staged input image: the gateway stages it as a safetensors file with a "pixel_values" tensor [1,3,H,W] F32 in [-1,1].
-    auto image_file = SafetensorsFile::open(image_ref.path);
-    if (!image_file) {
-      fail("the input image could not be opened: " + image_file.error().message);
-      return;
+    if (!has_inline && looks_safetensors) {
+      auto image_file = SafetensorsFile::open(image_ref.path);
+      if (!image_file) {
+        return make_error(Errc::InvalidArgument, std::string(label) + " could not be opened: " + image_file.error().message);
+      }
+      const TensorInfo* pixels = image_file->index().find("pixel_values");
+      if (!pixels || pixels->dtype != DType::F32 || pixels->rank != 4 || pixels->dims[0] != 1 || pixels->dims[1] != 3 ||
+          pixels->dims[2] != target_h || pixels->dims[3] != target_w) {
+        return make_error(Errc::InvalidArgument, std::string(label) + " must hold a 'pixel_values' F32 tensor [1,3,H,W] matching the requested size");
+      }
+      auto image_bytes = image_file->tensor_bytes(*pixels);
+      if (!image_bytes) {
+        return make_error(Errc::InvalidArgument, std::string(label) + " payload could not be read: " + image_bytes.error().message);
+      }
+      models::wan22::VaeTensor out;
+      out.shape = {3, 1, target_h, target_w};
+      out.values.resize(3 * target_h * target_w);
+      std::memcpy(out.values.data(), image_bytes->data(), 3 * target_h * target_w * sizeof(float));
+      return out;
     }
-    const TensorInfo* pixels = image_file->index().find("pixel_values");
-    if (!pixels || pixels->dtype != DType::F32 || pixels->rank != 4 || pixels->dims[0] != 1 || pixels->dims[1] != 3 ||
-        pixels->dims[2] != spec.height || pixels->dims[3] != spec.width) {
-      fail("the input image must hold a 'pixel_values' F32 tensor [1,3,H,W] matching the requested size");
-      return;
-    }
-    auto image_bytes = image_file->tensor_bytes(*pixels);
-    if (!image_bytes) {
-      fail("the input image payload could not be read: " + image_bytes.error().message);
-      return;
-    }
-    const std::size_t ih = static_cast<std::size_t>(pixels->dims[2]);
-    const std::size_t iw = static_cast<std::size_t>(pixels->dims[3]);
-    pjob.image.shape = {3, 1, ih, iw};
-    pjob.image.values.resize(3 * ih * iw);
-    std::memcpy(pjob.image.values.data(), image_bytes->data(), 3 * ih * iw * sizeof(float));
-  } else {
-    // Raw image payload (PNG, JPEG, WebP, etc.): read bytes if by path, then decode, resize, normalize through native/media.
+
     std::vector<std::uint8_t> bytes_buf;
     std::span<const std::uint8_t> raw_bytes;
     if (has_inline) {
@@ -2444,8 +2453,7 @@ void JobEngine::run_wan22(const std::shared_ptr<Job>& job, const std::function<v
     } else {
       auto read_res = read_file_bytes(image_ref.path);
       if (!read_res) {
-        fail("the input image could not be opened: " + read_res.error().message);
-        return;
+        return make_error(Errc::InvalidArgument, std::string(label) + " could not be opened: " + read_res.error().message);
       }
       bytes_buf = std::move(*read_res);
       raw_bytes = bytes_buf;
@@ -2453,28 +2461,72 @@ void JobEngine::run_wan22(const std::shared_ptr<Job>& job, const std::function<v
 
     auto resample_mode = media::pil_staging_resample(raw_bytes);
     if (!resample_mode) {
-      fail("the input picture could not be preprocessed: " + resample_mode.error().message);
-      return;
+      return make_error(Errc::InvalidArgument, std::string(label) + " could not be preprocessed: " + resample_mode.error().message);
     }
     auto decoded = media::decode_image_bytes(raw_bytes, /*keep_alpha=*/false);
     if (!decoded) {
-      fail("the input image could not be decoded: " + decoded.error().message);
-      return;
+      return make_error(Errc::InvalidArgument, std::string(label) + " could not be decoded: " + decoded.error().message);
     }
-    auto resized = (*resample_mode == media::PilResample::Nearest)
-                       ? media::resize_rgba_pil_nearest(decoded->image, spec.width, spec.height)
-                       : media::resize_rgba_pil_bicubic(decoded->image, spec.width, spec.height);
-    if (!resized) {
-      fail("the input image could not be resized: " + resized.error().message);
-      return;
+
+    media::RgbaImage final_rgba;
+    bool outpainted = false;
+    if (!guide_mode.empty()) {
+      media::OutpaintRequest req;
+      req.source_width = decoded->image.width;
+      req.source_height = decoded->image.height;
+      req.guide_mode = guide_mode;
+      req.width = static_cast<int>(target_w);
+      req.height = static_cast<int>(target_h);
+      req.grid_snap = 16;
+      req.expand_outward = true;
+      auto placement = media::outpaint_placement(req);
+      if (placement) {
+        auto canvas = media::compose_outpaint_canvas_rgba(decoded->image, *placement, {127, 127, 127, 255});
+        if (!canvas) {
+          return make_error(Errc::InvalidArgument, std::string(label) + " outpaint canvas composition failed: " + canvas.error().message);
+        }
+        final_rgba = std::move(*canvas);
+        outpainted = true;
+      }
     }
-    auto chw = media::rgba_to_chw_f32(*resized, /*include_alpha=*/false);
+    if (!outpainted) {
+      auto resized = (*resample_mode == media::PilResample::Nearest)
+                         ? media::resize_rgba_pil_nearest(decoded->image, static_cast<int>(target_w), static_cast<int>(target_h))
+                         : media::resize_rgba_pil_bicubic(decoded->image, static_cast<int>(target_w), static_cast<int>(target_h));
+      if (!resized) {
+        return make_error(Errc::InvalidArgument, std::string(label) + " could not be resized: " + resized.error().message);
+      }
+      final_rgba = std::move(*resized);
+    }
+
+    auto chw = media::rgba_to_chw_f32(final_rgba, /*include_alpha=*/false);
     if (!chw) {
-      fail("the input image could not be normalized: " + chw.error().message);
+      return make_error(Errc::InvalidArgument, std::string(label) + " could not be normalized: " + chw.error().message);
+    }
+    models::wan22::VaeTensor out;
+    out.shape = {3, 1, target_h, target_w};
+    out.values = std::move(*chw);
+    return out;
+  };
+
+  wan22::PipelineJob pjob;
+  if (spec.image_start && has_payload_ref(*spec.image_start)) {
+    auto img = decode_picture(*spec.image_start, spec.width, spec.height, spec.guide_mode, "the input image");
+    if (!img) {
+      fail(img.error().message);
       return;
     }
-    pjob.image.shape = {3, 1, spec.height, spec.width};
-    pjob.image.values = std::move(*chw);
+    pjob.image = std::move(*img);
+    pjob.has_image_start = true;
+  }
+  if (spec.image_end && has_payload_ref(*spec.image_end)) {
+    auto img = decode_picture(*spec.image_end, spec.width, spec.height, spec.guide_mode, "the end image");
+    if (!img) {
+      fail(img.error().message);
+      return;
+    }
+    pjob.image_end = std::move(*img);
+    pjob.has_image_end = true;
   }
 
   const auto read_tokens = [](const PayloadRef& ref, std::vector<std::int64_t>& ids,
@@ -2656,6 +2708,7 @@ void JobEngine::run_wan22(const std::shared_ptr<Job>& job, const std::function<v
   w.key("frames").raw(json_number(done->frames_out));
   w.key("width").raw(json_number(done->width_out));
   w.key("height").raw(json_number(done->height_out));
+  write_family_adapters(w, spec.loras, adapters ? &adapters->stack() : nullptr);
   w.key("timings").begin_object();
   w.key("text_encode_ms").raw(json_number(rounded(done->timings.text_encode_ms, 10.0)));
   w.key("image_encode_ms").raw(json_number(rounded(done->timings.image_encode_ms, 10.0)));
@@ -2667,6 +2720,9 @@ void JobEngine::run_wan22(const std::shared_ptr<Job>& job, const std::function<v
   // What the denoise ran, so the gateway's attention_that_ran receipt can name the core (the manifest only declares).
   w.key("attention_ran").value(done->attention_ran);
   w.key("vram_dedicated_peak_mb").raw(json_number(rounded(done->vram_dedicated_peak_mb, 10.0)));
+  w.key("features").begin_object();
+  write_loras_applied(w, spec.loras, adapters ? &adapters->stack() : nullptr);
+  w.end_object();
   w.end_object();
   w.end_object();
 

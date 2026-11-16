@@ -36,7 +36,10 @@ struct PipelineConfig {
 
 struct PipelineJob {
   // Channels-first [3,1,H,W], finite in [-1,1].
+  bool has_image_start{false};
   models::wan22::VaeTensor image;
+  bool has_image_end{false};
+  models::wan22::VaeTensor image_end;
   std::vector<std::int64_t> prompt_ids;
   std::vector<std::uint8_t> prompt_mask;
   std::vector<std::int64_t> negative_ids;

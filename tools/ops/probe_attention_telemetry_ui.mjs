@@ -1746,16 +1746,19 @@ const bindingSrc = readSrc(path.join(root, "native", "models", "src", "adapter_b
 const manifestSrc = readSrc(path.join(root, "native", "models", "src", "manifest.cpp"));
 
 // The predicate the core gates on, read from its definition rather than assumed.
-const naming = /bool adapter_naming_known\([^)]*\)[^{]*\{\s*return canonical_family\(family\) == "([a-z0-9_]+)"/.exec(bindingSrc);
-check("the core's adapter predicate was found", naming !== null, naming ? "" : "adapter_binding.cpp: adapter_naming_known");
-const coreTakes = naming === null ? null : naming[1];
+const namingBlock = /bool adapter_naming_known\([^)]*\)[^{]*\{([\s\S]*?)\}/.exec(bindingSrc);
+check("the core's adapter predicate was found", namingBlock !== null, namingBlock ? "" : "adapter_binding.cpp: adapter_naming_known");
+const coreFamilies = namingBlock
+  ? [...namingBlock[1].matchAll(/==\s*"([a-z0-9_]+)"/g)].map((m) => m[1]).sort()
+  : [];
+const uiFamilies = [...lib.LORA_TAKING_FAMILIES].filter((f) => f !== "ltx2_5_distilled").sort();
 check(
   "the UI's allow-list is the core's own predicate, not a longer one",
-  coreTakes !== null && [...lib.LORA_TAKING_FAMILIES].filter((f) => f !== "ltx2_5_distilled").join(",") === coreTakes,
-  `core: ${coreTakes} · ui: ${show([...lib.LORA_TAKING_FAMILIES])}`
+  coreFamilies.length > 0 && uiFamilies.join(",") === coreFamilies.join(","),
+  `core: ${coreFamilies.join(",")} · ui: ${uiFamilies.join(",")}`
 );
 const alias = /static constexpr Alias kAliases\[\]\s*=\s*\{\{"([a-z0-9_]+)",\s*"([a-z0-9_]+)"\}\}/.exec(manifestSrc);
-check("canonical_family folds exactly one alias onto it", alias !== null && alias[2] === coreTakes, alias ? alias[0] : "no alias table");
+check("canonical_family folds exactly one alias onto it", alias !== null && coreFamilies.includes(alias[2]), alias ? alias[0] : "no alias table");
 check(
   "...and the UI accepts the alias the core folds",
   alias !== null && lib.LORA_TAKING_FAMILIES.has(alias[1]),

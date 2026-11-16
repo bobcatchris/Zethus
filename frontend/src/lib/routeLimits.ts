@@ -41,7 +41,7 @@ export function routeIsCore(route: Pick<ModelRoute, "mode"> | null | undefined):
  * (`native/models/src/manifest.cpp:612`). Exactly one family today, and the set is deliberately an allow-list:
  * a family this build has never heard of is refused, which is what the core does with it too.
  */
-export const LORA_TAKING_FAMILIES: ReadonlySet<string> = new Set(["ltx25_distilled", "ltx2_5_distilled"]);
+export const LORA_TAKING_FAMILIES: ReadonlySet<string> = new Set(["ltx25_distilled", "ltx2_5_distilled", "wan22"]);
 
 /**
  * True when a non-empty LoRA stack would fail the job. A route the gateway did not publish makes no claim.

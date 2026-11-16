@@ -23,6 +23,9 @@ namespace zethus::ipc {
 // The model's layers an adapter can address, sorted (ltx25::adapter_module_names of the production shape).
 const std::vector<std::string>& ltx25_adapter_layers();
 
+// The Wan 2.2 model's layers an adapter can address, sorted (400 block linears and 7 global linears).
+const std::vector<std::string>& wan22_adapter_layers();
+
 // The descriptors of a job as the models layer takes them. The gateway resolves a name to its file and the core does not guess at the store, so
 // a descriptor with no path is refused.
 Result<std::vector<models::AdapterRequest>> adapter_requests(const std::vector<LoraSpec>& loras);

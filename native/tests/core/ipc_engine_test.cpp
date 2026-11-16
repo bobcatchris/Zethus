@@ -964,6 +964,48 @@ ZT_TEST(ipc_engine, a_wan22_i2v_job_reaches_the_closed_route_without_opening_che
   ZT_CHECK(!f.engine.busy());
 }
 
+ZT_TEST(ipc_engine, wan22_accepts_t2v_mode_when_image_start_is_omitted) {
+  const char* route = std::getenv("ZETHUS_WAN22_ROUTE");
+  const std::string before = route != nullptr ? route : "";
+  set_environment("ZETHUS_WAN22_ROUTE", "");
+  Fixture f(wan22_config());
+  auto spec = wan22_spec();
+  spec.image_start.reset();  // T2V mode
+  const auto names = run_to_release(f, "wan22-t2v", spec);
+  set_environment("ZETHUS_WAN22_ROUTE", before);
+
+  ZT_CHECK_EQ(names, (std::vector<std::string>{"job_started", "job_failed", "job_released"}));
+  const auto failed = f.sink.find("job_failed", "wan22-t2v");
+  ZT_REQUIRE(failed.has_value());
+  const JobOutcome* body = outcome_body(*failed);
+  ZT_REQUIRE(body != nullptr);
+  ZT_CHECK(contains(body->error, "route is closed until GPU qualification"));
+  ZT_CHECK(!f.sink.find("job_completed", "wan22-t2v"));
+  ZT_CHECK(!f.engine.busy());
+}
+
+ZT_TEST(ipc_engine, wan22_accepts_image_end_conditioning) {
+  const char* route = std::getenv("ZETHUS_WAN22_ROUTE");
+  const std::string before = route != nullptr ? route : "";
+  set_environment("ZETHUS_WAN22_ROUTE", "");
+  Fixture f(wan22_config());
+  auto spec = wan22_spec();
+  PayloadRef end_img;
+  end_img.path = "staged-image-end.safetensors";
+  spec.image_end = end_img;
+  const auto names = run_to_release(f, "wan22-with-end", spec);
+  set_environment("ZETHUS_WAN22_ROUTE", before);
+
+  ZT_CHECK_EQ(names, (std::vector<std::string>{"job_started", "job_failed", "job_released"}));
+  const auto failed = f.sink.find("job_failed", "wan22-with-end");
+  ZT_REQUIRE(failed.has_value());
+  const JobOutcome* body = outcome_body(*failed);
+  ZT_REQUIRE(body != nullptr);
+  ZT_CHECK(contains(body->error, "route is closed until GPU qualification"));
+  ZT_CHECK(!f.sink.find("job_completed", "wan22-with-end"));
+  ZT_CHECK(!f.engine.busy());
+}
+
 ZT_TEST(ipc_engine, wan22_defaults_and_guidance_do_not_use_the_distilled_two_stage_rules) {
   const char* route = std::getenv("ZETHUS_WAN22_ROUTE");
   const std::string before = route != nullptr ? route : "";
@@ -1028,7 +1070,7 @@ ZT_TEST(ipc_engine, wan22_refuses_missing_inputs_invalid_geometry_and_unimplemen
   const std::vector<std::pair<Change, std::string>> cases{
       {[](GenerateSpec& s) { s.text_hidden_states.reset(); }, "text_hidden_states"},
       {[](GenerateSpec& s) { s.text_hidden_states->path.clear(); }, "text_hidden_states"},
-      {[](GenerateSpec& s) { s.image_start.reset(); }, "image_start"},
+      {[](GenerateSpec& s) { s.image_start = PayloadRef{}; }, "image_start"},
       {[](GenerateSpec& s) { s.image_start->path.clear(); }, "image_start"},
       {[](GenerateSpec& s) { s.width = 0; }, "multiples of 16"},
       {[](GenerateSpec& s) { s.height = 17; }, "multiples of 16"},
@@ -1040,11 +1082,11 @@ ZT_TEST(ipc_engine, wan22_refuses_missing_inputs_invalid_geometry_and_unimplemen
       {[](GenerateSpec& s) { s.denoising_strength = 0.5; }, "denoising_strength"},
       {[](GenerateSpec& s) { s.negative_text_hidden_states.reset(); }, "negative_text_hidden_states"},
       {[](GenerateSpec& s) { s.negative_text_hidden_states->path.clear(); }, "negative_text_hidden_states"},
-      {[](GenerateSpec& s) { s.image_end = s.image_start; }, "conditioning inputs"},
+      {[](GenerateSpec& s) { s.image_end = PayloadRef{}; }, "image_end"},
       {[](GenerateSpec& s) { s.mask = s.image_start; }, "conditioning inputs"},
       {[](GenerateSpec& s) { s.base_image = s.image_start; }, "conditioning inputs"},
       {[](GenerateSpec& s) { s.guide_frames.push_back(*s.image_start); }, "conditioning inputs"},
-      {[](GenerateSpec& s) { s.loras.emplace_back(); }, "conditioning inputs"},
+      {[](GenerateSpec& s) { s.loras.emplace_back(); }, "adapter"},
       {[](GenerateSpec& s) { s.initial_video_noise = s.image_start; }, "conditioning inputs"},
       {[](GenerateSpec& s) { s.camera_motion = "pan"; }, "camera move"},
       {[](GenerateSpec& s) { s.format = "gif"; }, "mp4"},
