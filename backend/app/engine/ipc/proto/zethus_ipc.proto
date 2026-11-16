@@ -133,17 +133,14 @@ message GenerateSpec {
   PayloadRef base_image    = 18;  // inpaint: the picture the mask covers
   string prompt_enhancer   = 19;  // "" | "T"
   bool   rgba              = 20;
-  // v1.1 (Z-110): the hybrid text pre-stage stages the text encoder's hidden states to
-  // disk and references them here; the core runs everything downstream natively.
+  // v1.1 (Z-110) / v1.2 (Z-131): hybrid pre-stage tensor refs. All PayloadRef fields on
+  // GenerateSpec (including image_start and 21..32) are wire-optional: hybrid routes require
+  // their staged tensors until native text/vision/VAE pipelines land, whereas native routes and
+  // standalone `zethus-core generate` run directly from raw `prompt` and raw image PayloadRefs.
   PayloadRef text_hidden_states          = 21;
   PayloadRef negative_text_hidden_states = 22;
   string     camera_motion               = 23;  // the Studio's motion preset id
   repeated LoraSpec loras                = 24;
-  // v1.2 (Z-131): the H3 FL2VA pre-stage. The gateway encodes the prompt with the
-  // standalone Qwen3-VL-32B encoder and draws the initial noise on the CPU under the
-  // fixed seed (models/minimax_h3/pipeline.py), stages all four tensors, then hands the
-  // core the references; the core runs the 2 token-refiner blocks, the 50-block DiT and
-  // the Veda predictor. All seven tags are new, so a 1.1 core ignores them.
   PayloadRef text_token_tags      = 25;  // int32 tags per text token, aligned to text_hidden_states
   PayloadRef initial_video_noise   = 26;  // F32 [1, 24, latent_t, latent_h, latent_w], the CPU noise tape
   PayloadRef initial_audio_noise   = 27;  // F32 [1, 128, audio_t], unpack_audio'd, same generator stream

@@ -2337,3 +2337,65 @@ ZT_TEST(ipc_engine, a_job_whose_thread_cannot_be_started_is_refused_by_name_and_
   ZT_CHECK_EQ(calls.load(), 2);  // the seam was asked once per job
   ZT_CHECK(engine.wait_idle(kLong));
 }
+
+ZT_TEST(ipc_engine, dit2d_accepts_optional_raw_payload_refs_and_refuses_empty_ones) {
+  models::Manifest dit2d_manifest;
+  dit2d_manifest.family = "krea2_turbo";
+  EngineConfig config = zt::rig::engine_config();
+  config.manifests = {dit2d_manifest};
+  Fixture f(std::move(config));
+
+  const auto base_spec = []() {
+    GenerateSpec spec;
+    spec.model_id = "krea2_turbo";
+    spec.prompt = "a red apple on a wooden table";
+    spec.width = 512;
+    spec.height = 512;
+    spec.steps = 4;
+    spec.seed = 11;
+    return spec;
+  };
+
+  // Optional raw PayloadRefs (inline_bytes, path, shared region) with NO pre-staged text_hidden_states or noise
+  // pass validation and reach Dit2dPipeline::run (which currently returns Errc::Unsupported "not implemented").
+  {
+    GenerateSpec spec = base_spec();
+    spec.image_start = PayloadRef{std::vector<std::uint8_t>{1, 2, 3, 4}, std::nullopt, ""};
+    spec.mask = PayloadRef{std::nullopt, std::nullopt, "mask.png"};
+    spec.base_image = PayloadRef{std::nullopt, SharedRegion{"shm_base", 0, 16}, ""};
+    spec.image_refs = {PayloadRef{std::nullopt, std::nullopt, "ref1.png"}};
+    const std::vector<std::string> events = run_to_release(f, "dit2d-raw-ok", std::move(spec));
+    ZT_CHECK_EQ(events, (std::vector<std::string>{"job_started", "job_failed", "job_released"}));
+    ZT_CHECK(contains(failure_text(f.sink, "dit2d-raw-ok"), "not implemented"));
+  }
+
+  // Empty PayloadRef structs on image_start, image_end, mask, base_image, image_refs[0] are rejected.
+  const struct {
+    const char* id;
+    std::function<void(GenerateSpec&)> mutate;
+    const char* expected;
+  } bad_cases[] = {
+      {"dit2d-empty-start", [](GenerateSpec& s) { s.image_start = PayloadRef{}; }, "image_start was provided"},
+      {"dit2d-empty-end", [](GenerateSpec& s) { s.image_end = PayloadRef{}; }, "image_end was provided"},
+      {"dit2d-empty-mask", [](GenerateSpec& s) { s.mask = PayloadRef{}; }, "mask was provided"},
+      {"dit2d-empty-base", [](GenerateSpec& s) { s.base_image = PayloadRef{}; }, "base_image was provided"},
+      {"dit2d-empty-ref0", [](GenerateSpec& s) { s.image_refs.push_back(PayloadRef{}); }, "reference image 0 was provided"},
+      {"dit2d-too-many-refs",
+       [](GenerateSpec& s) {
+         for (int i = 0; i < 10; ++i) {
+           s.image_refs.push_back(PayloadRef{std::nullopt, std::nullopt, "ref_" + std::to_string(i) + ".png"});
+         }
+       },
+       "at most 9 reference images"},
+  };
+  for (const auto& c : bad_cases) {
+    GenerateSpec spec = base_spec();
+    c.mutate(spec);
+    const std::vector<std::string> events = run_to_release(f, c.id, std::move(spec));
+    ZT_CHECK_EQ(events, (std::vector<std::string>{"job_rejected", "job_released"}));
+    const std::optional<Event> rejected = f.sink.find("job_rejected", c.id);
+    ZT_REQUIRE(rejected.has_value());
+    ZT_CHECK(contains(rejected->reason, c.expected));
+  }
+  ZT_CHECK(f.engine.wait_idle(kLong));
+}

@@ -171,6 +171,14 @@ ZT_TEST(cli, usage_errors_exit_2_and_name_the_problem) {
            {"backends", "--nonsense"},
            {"backends", "--json=1"},
            {"backends", "--plugin-dir"},
+           {"generate"},
+           {"generate", "--model"},
+           {"generate", "--model", "mock", "--nonsense"},
+           {"generate", "--model", "mock", "--steps", "abc"},
+           {"generate", "--model", "mock", "--cfg", "nan"},
+           {"generate", "--model", "mock", "--lora", "foo:notanumber"},
+           {"generate", "--model", "mock", "--json=1"},
+           {"generate", "--model", "mock", "extra"},
        }) {
     const Run r = run_cli(args);
     ZT_CHECK_EQ(r.code, zethus::cli::kExitUsage);
@@ -583,5 +591,107 @@ ZT_TEST(cli, backends_by_default_lists_every_plugin_built_beside_the_program_and
   }
   ZT_CHECK(listed == std::set<std::string>(built.begin(), built.end()));
   ZT_CHECK(listed.count("mock") == 1);
+  zt::expect_no_vendor_module();
+}
+
+ZT_TEST(cli, generate_runs_standalone_and_honors_json_adapters_and_refusals) {
+  const std::filesystem::path plugins = plugin_dir_with_mock("cli_generate_mock");
+  const std::filesystem::path empty_manifests = zt::scratch_dir() / "cli_generate_empty_manifests";
+  std::filesystem::remove_all(empty_manifests);
+  std::filesystem::create_directories(empty_manifests);
+
+  // 1. Standalone mock generation with --json --quiet exits 0 and emits valid JSON outcome.
+  {
+    const Run r = run_cli({"generate", "--model", "mock", "--steps", "2", "--seed", "42", "--prompt", "hello",
+                           "--plugin-dir", path_to_utf8(plugins), "--manifests", path_to_utf8(empty_manifests), "--json", "--quiet"});
+    ZT_CHECK_EQ(r.code, zethus::cli::kExitOk);
+    ZT_CHECK(r.err.empty());
+    const Result<json::Value> doc = json::parse(r.out);
+    ZT_REQUIRE_OK(doc);
+    ZT_CHECK_EQ(doc->find("status")->as_string(), std::string("completed"));
+    ZT_CHECK_EQ(doc->find("event")->as_string(), std::string("job_completed"));
+    ZT_CHECK_EQ(doc->find("model")->as_string(), std::string("mock"));
+    ZT_CHECK_EQ(doc->find("backend")->as_string(), std::string("mock"));
+    const json::Value* outcome = doc->find("outcome");
+    ZT_REQUIRE(outcome != nullptr && outcome->is_object());
+    ZT_REQUIRE(outcome->find("result") != nullptr && outcome->find("result")->is_object());
+  }
+
+  // 2. Repeatable --lora (both name:strength and Windows drive-letter path without breaking on ':') + --image-start.
+  {
+    const Run r = run_cli({"generate", "--model", "mock", "--steps", "2", "--seed", "7",
+                           "--lora", "foo.safetensors:0.75", "--lora", R"(S:\loras\bar.safetensors)",
+                           "--image-start", "/tmp/a.png", "--plugin-dir", path_to_utf8(plugins),
+                           "--manifests", path_to_utf8(empty_manifests), "--json", "--quiet"});
+    ZT_CHECK_EQ(r.code, zethus::cli::kExitOk);
+    const Result<json::Value> doc = json::parse(r.out);
+    ZT_REQUIRE_OK(doc);
+    const json::Value* outcome = doc->find("outcome");
+    ZT_REQUIRE(outcome != nullptr);
+    const json::Value* result = outcome->find("result");
+    ZT_REQUIRE(result != nullptr);
+    const json::Value* adapters = result->find("adapters");
+    ZT_REQUIRE(adapters != nullptr && adapters->is_array());
+    ZT_REQUIRE_EQ(adapters->as_array().size(), 2u);
+    ZT_CHECK_EQ(adapters->as_array()[0].find("name")->as_string(), std::string("foo.safetensors"));
+    ZT_CHECK_NEAR(adapters->as_array()[0].find("strength")->as_number().f64, 0.75, 1e-9);
+    ZT_CHECK_EQ(adapters->as_array()[1].find("name")->as_string(), std::string("bar.safetensors"));
+    ZT_CHECK_EQ(adapters->as_array()[1].find("path")->as_string(), std::string(R"(S:\loras\bar.safetensors)"));
+    ZT_CHECK_NEAR(adapters->as_array()[1].find("strength")->as_number().f64, 1.0, 1e-9);
+  }
+
+  // 3. Unknown model is rejected with exit 1.
+  {
+    const Run r = run_cli({"generate", "--model", "nonexistent", "--plugin-dir", path_to_utf8(plugins),
+                           "--manifests", path_to_utf8(empty_manifests), "--json", "--quiet"});
+    ZT_CHECK_EQ(r.code, zethus::cli::kExitFailure);
+    const Result<json::Value> doc = json::parse(r.out);
+    ZT_REQUIRE_OK(doc);
+    ZT_CHECK_EQ(doc->find("status")->as_string(), std::string("rejected"));
+    ZT_CHECK(contains(doc->find("error")->as_string(), "unknown model"));
+  }
+
+  // 4. Invalid --profile 5 fails settings validation with exit 1.
+  {
+    const Run r = run_cli({"generate", "--model", "mock", "--profile", "5", "--plugin-dir", path_to_utf8(plugins),
+                           "--manifests", path_to_utf8(empty_manifests), "--quiet"});
+    ZT_CHECK_EQ(r.code, zethus::cli::kExitFailure);
+    ZT_CHECK(contains(r.err, "error:"));
+    ZT_CHECK(r.out.empty());
+  }
+
+  // 5. Carried manifest family refuses missing pre-staged text cleanly via exit 1.
+  {
+    const std::filesystem::path ckpts = zt::scratch_dir() / "cli_generate_ltx_ckpts";
+    const std::filesystem::path manifests = zt::scratch_dir() / "cli_generate_ltx_manifests";
+    const std::filesystem::path outputs = zt::scratch_dir() / "cli_generate_ltx_outputs";
+    std::filesystem::remove_all(ckpts);
+    std::filesystem::remove_all(manifests);
+    std::filesystem::remove_all(outputs);
+    std::filesystem::create_directories(ckpts);
+    std::filesystem::create_directories(manifests);
+    std::filesystem::create_directories(outputs);
+    const std::filesystem::path sample = ckpts / "t.safetensors";
+    zt::write_file(sample, fixtures::build_file({make_tensor("diffusion_model.w", DType::F32, {4}, 1)}, {{"config", "{}"}}));
+    Result<models::ManifestComponent> comp =
+        models::measure_component("transformer", "t.safetensors", sample, models::ltx25::rule_for(models::ltx25::Component::Transformer), false);
+    ZT_REQUIRE_OK(comp);
+    models::Manifest m;
+    m.family = "ltx25_distilled";
+    m.components.push_back(*comp);
+    const std::string mtext = models::manifest_to_json(m);
+    zt::write_file(manifests / "ltx25_distilled.json",
+                   std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(mtext.data()), mtext.size()));
+
+    const Run r = run_cli({"generate", "--model", "ltx25_distilled", "--steps", "2", "--plugin-dir", path_to_utf8(plugins),
+                           "--manifests", path_to_utf8(manifests), "--ckpts", path_to_utf8(ckpts),
+                           "--outputs", path_to_utf8(outputs), "--json", "--quiet"});
+    ZT_CHECK_EQ(r.code, zethus::cli::kExitFailure);
+    const Result<json::Value> doc = json::parse(r.out);
+    ZT_REQUIRE_OK(doc);
+    ZT_CHECK_EQ(doc->find("status")->as_string(), std::string("rejected"));
+    ZT_CHECK(contains(doc->find("error")->as_string(), "staged text"));
+  }
+
   zt::expect_no_vendor_module();
 }

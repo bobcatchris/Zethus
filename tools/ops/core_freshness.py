@@ -49,6 +49,7 @@ COMPILED_INPUTS = (
     ":(glob)native/**/*.cpp", ":(glob)native/**/*.hpp", ":(glob)native/**/*.h", ":(glob)native/**/*.c",
     ":(glob)native/**/*.hip", ":(glob)native/**/*.cu", ":(glob)native/**/*.cuh",
     ":(glob)native/**/*.cmake", ":(glob)native/**/*.in", ":(glob)native/**/CMakeLists.txt",
+    ":(glob)native/**/*.am", ":(glob)native/**/*.ac", ":(glob)native/**/*.rc",
     ":(glob)backend/app/kernels/src/**",
     ":(glob)CMakeLists.txt", ":(glob)CMakePresets.json",
     ":(exclude,glob)native/tests/**", ":(exclude,glob)native/tools/**",   # separate executables (native/tools/CMakeLists.txt: "build products beside the tests")

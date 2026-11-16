@@ -5,12 +5,14 @@
 #include <charconv>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -32,6 +34,7 @@
 #include "zethus/core/backend_host.hpp"
 #include "zethus/core/h3_veda.hpp"
 #include "zethus/core/h3_vsa.hpp"
+#include "zethus/core/ipc/engine.hpp"
 #include "zethus/core/ipc/os_gpu_memory.hpp"
 #include "zethus/core/ipc/pipe.hpp"
 #include "zethus/core/ipc/server.hpp"
@@ -56,12 +59,18 @@ namespace fs = std::filesystem;
 struct Parsed {
   std::vector<std::string> positional;
   std::map<std::string, std::string> values;
+  std::map<std::string, std::vector<std::string>> multi_values;
   std::set<std::string> flags;
 
   bool flag(const std::string& name) const { return flags.count(name) != 0; }
   std::string value(const std::string& name, const std::string& fallback = {}) const {
     const auto it = values.find(name);
     return it == values.end() ? fallback : it->second;
+  }
+  const std::vector<std::string>& multi(const std::string& name) const {
+    static const std::vector<std::string> kEmpty;
+    const auto it = multi_values.find(name);
+    return it == multi_values.end() ? kEmpty : it->second;
   }
 };
 
@@ -70,6 +79,7 @@ struct Spec {
   std::set<std::string> valued;
   std::size_t min_positional = 0;
   std::size_t max_positional = 0;
+  std::set<std::string> multi_valued{};
 };
 
 Result<Parsed> parse_args(const std::vector<std::string>& args, std::size_t from, const Spec& spec) {
@@ -98,6 +108,12 @@ Result<Parsed> parse_args(const std::vector<std::string>& args, std::size_t from
         inline_value = args[++i];
       }
       p.values[name] = inline_value;
+    } else if (spec.multi_valued.count(name)) {
+      if (!has_inline) {
+        if (i + 1 >= args.size()) return make_error(Errc::InvalidArgument, "option '--" + name + "' needs a value");
+        inline_value = args[++i];
+      }
+      p.multi_values[name].push_back(inline_value);
     } else {
       return make_error(Errc::InvalidArgument, "unknown option '--" + name + "'");
     }
@@ -158,6 +174,13 @@ void print_help(std::ostream& out) {
          "                                                 measure the family's files into a manifest\n"
          "  manifest verify [--manifest FILE] [--ckpts DIR] [--file-digest]\n"
          "                                                 compare the files with a manifest\n"
+         "  generate --model ID [--prompt TEXT] [--negative TEXT] [--width N] [--height N] [--frames N]\n"
+         "           [--steps N] [--seed N] [--cfg F] [--denoising-strength F] [--format FMT] [--attention MODE]\n"
+         "           [--camera-motion ID] [--rgba] [--image-start PATH] [--image-end PATH] [--base-image PATH]\n"
+         "           [--mask PATH] [--image-ref PATH ...] [--lora SPEC ...] [--profile N] [--resident-budget-mb N]\n"
+         "           [--backend NAME] [--gemm-impl NAME] [--plugin-dir DIR] [--manifests DIR]\n"
+         "           [--qualifications DIR] [--ckpts DIR] [--outputs DIR] [--step-delay-ms N] [--json] [--quiet]\n"
+         "                                                 run one generation standalone without the gateway\n"
          "  serve [--pipe-base NAME] [--backend NAME] [--gemm-impl NAME] [--plugin-dir DIR] [--manifests DIR]\n"
          "        [--qualifications DIR] [--ckpts DIR] [--outputs DIR] [--step-delay-ms N] [--max-frame-mb N]\n"
          "        [--max-sessions N] [--quiet]\n"
@@ -1403,6 +1426,378 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
   return kExitOk;
 }
 
+// ---------------------------------------------------------------------------------------- generate
+
+Result<std::int64_t> parse_signed(std::string_view text, std::string_view what) {
+  std::int64_t value = 0;
+  const char* end = text.data() + text.size();
+  const auto parsed = std::from_chars(text.data(), end, value);
+  if (text.empty() || parsed.ec != std::errc{} || parsed.ptr != end) {
+    return make_error(Errc::InvalidArgument,
+                      strf("%.*s must be an integer, got '%.*s'", static_cast<int>(what.size()), what.data(),
+                           static_cast<int>(text.size()), text.data()));
+  }
+  return value;
+}
+
+Result<double> parse_finite_double(std::string_view text, std::string_view what) {
+  if (text.empty()) {
+    return make_error(Errc::InvalidArgument,
+                      strf("%.*s must be a finite number, got ''", static_cast<int>(what.size()), what.data()));
+  }
+  const std::string copy(text);
+  char* end = nullptr;
+  const double value = std::strtod(copy.c_str(), &end);
+  if (end != copy.c_str() + copy.size() || !std::isfinite(value)) {
+    return make_error(Errc::InvalidArgument,
+                      strf("%.*s must be a finite number, got '%.*s'", static_cast<int>(what.size()), what.data(),
+                           static_cast<int>(text.size()), text.data()));
+  }
+  return value;
+}
+
+Result<ipc::LoraSpec> parse_lora_arg(std::string_view raw) {
+  if (raw.empty()) {
+    return make_error(Errc::InvalidArgument, "--lora must not be empty (use NAME_OR_PATH[:STRENGTH])");
+  }
+  std::string_view target = raw;
+  double strength = 1.0;
+  const std::size_t colon = raw.rfind(':');
+  // Do not treat a Windows drive prefix ('C:\...') as a target:strength separator.
+  if (colon != std::string_view::npos && (colon == 0 || colon > 1)) {
+    target = raw.substr(0, colon);
+    if (target.empty()) {
+      return make_error(Errc::InvalidArgument, "--lora target must not be empty (use NAME_OR_PATH[:STRENGTH])");
+    }
+    const Result<double> parsed_strength = parse_finite_double(raw.substr(colon + 1), "--lora strength");
+    if (!parsed_strength) return parsed_strength.error();
+    strength = *parsed_strength;
+  }
+  ipc::LoraSpec spec;
+  spec.strength = strength;
+  if (target.find('/') != std::string_view::npos || target.find('\\') != std::string_view::npos) {
+    spec.path = std::string(target);
+    spec.name = path_to_utf8(path_from_utf8(target).filename());
+    if (spec.name.empty()) spec.name = spec.path;
+  } else {
+    spec.name = std::string(target);
+  }
+  return spec;
+}
+
+class CliEventSink final : public ipc::EventSink {
+ public:
+  CliEventSink(bool stream_progress, std::ostream& err) : stream_progress_(stream_progress), err_(err) {}
+
+  void publish(std::uint64_t /*owner*/, ipc::Event event) override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (stream_progress_) {
+      if (const auto* sp = std::get_if<ipc::StepProgress>(&event.body)) {
+        if (sp->step > 0 && sp->total_steps > 0) {
+          err_ << "[generate] " << (sp->phase.empty() ? "step" : sp->phase) << " " << sp->step << "/" << sp->total_steps;
+          if (sp->step_time_s) err_ << strf(" (%.2fs)", *sp->step_time_s);
+          err_ << "\n";
+          err_.flush();
+        }
+      }
+    }
+    if (event.name == "job_completed" || event.name == "job_failed" || event.name == "job_cancelled" ||
+        event.name == "job_rejected") {
+      terminal_ = event;
+    }
+    if (event.name == "job_released") {
+      released_ = true;
+      cv_.notify_all();
+    }
+  }
+
+  void wait_released() {
+    std::unique_lock<std::mutex> lock(mutex_);
+    cv_.wait(lock, [&] { return released_; });
+  }
+
+  std::optional<ipc::Event> terminal() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return terminal_;
+  }
+
+ private:
+  bool stream_progress_;
+  std::ostream& err_;
+  mutable std::mutex mutex_;
+  std::condition_variable cv_;
+  bool released_{false};
+  std::optional<ipc::Event> terminal_;
+};
+
+int cmd_generate(const Parsed& p, std::ostream& out, std::ostream& err) {
+  const std::string model = p.value("model");
+  if (model.empty()) return usage_error(err, "generate needs --model <id>");
+
+  const Result<std::uint64_t> delay = option_whole(p, "step-delay-ms", 0, 0, 60000);
+  if (!delay) return usage_error(err, delay.error().message);
+  const Result<std::uint64_t> width = option_whole(p, "width", 0, 0, std::numeric_limits<std::uint32_t>::max());
+  if (!width) return usage_error(err, width.error().message);
+  const Result<std::uint64_t> height = option_whole(p, "height", 0, 0, std::numeric_limits<std::uint32_t>::max());
+  if (!height) return usage_error(err, height.error().message);
+  const Result<std::uint64_t> frames = option_whole(p, "frames", 0, 0, std::numeric_limits<std::uint32_t>::max());
+  if (!frames) return usage_error(err, frames.error().message);
+  const Result<std::uint64_t> steps = option_whole(p, "steps", 0, 0, std::numeric_limits<std::uint32_t>::max());
+  if (!steps) return usage_error(err, steps.error().message);
+  const Result<std::uint64_t> profile = option_whole(p, "profile", 0, 0, std::numeric_limits<std::uint32_t>::max());
+  if (!profile) return usage_error(err, profile.error().message);
+  const Result<std::uint64_t> resident_budget = option_whole(p, "resident-budget-mb", 0, 0, std::numeric_limits<std::uint32_t>::max());
+  if (!resident_budget) return usage_error(err, resident_budget.error().message);
+
+  ipc::GenerateSpec spec;
+  spec.model_id = model;
+  spec.prompt = p.value("prompt");
+  spec.negative_prompt = p.value("negative");
+  spec.width = static_cast<std::uint32_t>(*width);
+  spec.height = static_cast<std::uint32_t>(*height);
+  spec.frames = static_cast<std::uint32_t>(*frames);
+  spec.steps = static_cast<std::uint32_t>(*steps);
+  if (p.values.count("seed") != 0) {
+    const Result<std::int64_t> seed = parse_signed(p.value("seed"), "--seed");
+    if (!seed) return usage_error(err, seed.error().message);
+    spec.seed = *seed;
+  }
+  if (p.values.count("cfg") != 0) {
+    const Result<double> cfg = parse_finite_double(p.value("cfg"), "--cfg");
+    if (!cfg) return usage_error(err, cfg.error().message);
+    spec.cfg = *cfg;
+  }
+  if (p.values.count("denoising-strength") != 0) {
+    const Result<double> strength = parse_finite_double(p.value("denoising-strength"), "--denoising-strength");
+    if (!strength) return usage_error(err, strength.error().message);
+    spec.denoising_strength = *strength;
+  }
+  spec.format = p.value("format");
+  spec.attention_mode = p.value("attention");
+  spec.camera_motion = p.value("camera-motion");
+  spec.rgba = p.flag("rgba");
+
+  const auto optional_path_ref = [&](const std::string& name, std::optional<ipc::PayloadRef>& target) -> Result<bool> {
+    if (p.values.count(name) == 0) return true;
+    const std::string val = p.value(name);
+    if (val.empty()) return make_error(Errc::InvalidArgument, "option '--" + name + "' must not be empty");
+    target = ipc::PayloadRef{std::nullopt, std::nullopt, val};
+    return true;
+  };
+  for (const auto& [flag, dst] : std::vector<std::pair<std::string, std::optional<ipc::PayloadRef>*>>{
+           {"image-start", &spec.image_start},
+           {"image-end", &spec.image_end},
+           {"base-image", &spec.base_image},
+           {"mask", &spec.mask},
+           {"text-hidden-states", &spec.text_hidden_states},
+           {"negative-text-hidden-states", &spec.negative_text_hidden_states},
+           {"text-token-tags", &spec.text_token_tags},
+           {"initial-video-noise", &spec.initial_video_noise},
+           {"initial-audio-noise", &spec.initial_audio_noise},
+           {"first-frame-latent", &spec.first_frame_latent},
+           {"end-frame-latent", &spec.end_frame_latent},
+       }) {
+    if (const Result<bool> ok = optional_path_ref(flag, *dst); !ok) return usage_error(err, ok.error().message);
+  }
+  for (const std::string& ref_path : p.multi("image-ref")) {
+    if (ref_path.empty()) return usage_error(err, "option '--image-ref' must not be empty");
+    spec.image_refs.push_back(ipc::PayloadRef{std::nullopt, std::nullopt, ref_path});
+  }
+  for (const std::string& lora_arg : p.multi("lora")) {
+    const Result<ipc::LoraSpec> parsed_lora = parse_lora_arg(lora_arg);
+    if (!parsed_lora) return usage_error(err, parsed_lora.error().message);
+    spec.loras.push_back(*parsed_lora);
+  }
+
+  const std::string plugin_given = p.value("plugin-dir");
+  const fs::path plugin_dir = plugin_given.empty() ? executable_dir() : path_from_utf8(plugin_given);
+  std::error_code ec;
+  if (plugin_dir.empty() || !fs::is_directory(plugin_dir, ec)) {
+    return fail(err, make_error(Errc::NotFound, "'" + path_to_utf8(plugin_dir) + "' is not a directory (name the plugin directory with --plugin-dir)"));
+  }
+
+  std::vector<models::Manifest> manifests;
+  const std::string manifests_given = p.value("manifests");
+  const std::optional<fs::path> manifest_dir = find_manifest_dir(manifests_given);
+  if (manifest_dir) {
+    Result<std::vector<models::Manifest>> loaded = load_manifests(*manifest_dir);
+    if (!loaded) return fail(err, loaded.error());
+    manifests = std::move(loaded).value();
+  } else if (!manifests_given.empty()) {
+    return fail(err, make_error(Errc::NotFound, "'" + manifests_given + "' is not a directory"));
+  }
+  std::vector<std::string> families;
+  for (const models::Manifest& m : manifests) families.push_back(std::string(models::canonical_family(m.family)));
+
+  std::vector<models::Qualification> qualifications;
+  std::optional<fs::path> qualification_dir;
+  {
+    std::string requested = p.value("qualifications");
+    if (requested.empty()) requested = env_text("ZETHUS_QUALIFICATIONS_DIR");
+    if (!requested.empty()) {
+      const fs::path named = path_from_utf8(requested);
+      if (!fs::is_directory(named, ec)) return fail(err, make_error(Errc::NotFound, "'" + requested + "' is not a directory"));
+      qualification_dir = absolute_or_same(named);
+    } else if (manifest_dir) {
+      const fs::path beside = manifest_dir->parent_path() / "qualification";
+      if (fs::is_directory(beside, ec)) qualification_dir = absolute_or_same(beside);
+    }
+  }
+  if (qualification_dir) {
+    Result<std::vector<models::Qualification>> loaded = models::load_qualifications(*qualification_dir);
+    if (!loaded) return fail(err, loaded.error());
+    qualifications = std::move(loaded).value();
+    for (const models::Qualification& q : qualifications) {
+      const std::string_view claimed = models::canonical_family(q.family);
+      if (std::find(families.begin(), families.end(), claimed) == families.end()) {
+        return fail(err, make_error(Errc::InvalidArgument,
+                                    "the claim for the family '" + q.family + "' in '" + path_to_utf8(*qualification_dir) +
+                                        "' names a family that no manifest here carries"));
+      }
+    }
+  }
+
+  std::vector<models::AdapterDeclaration> adapter_declarations;
+  if (manifest_dir) {
+    const fs::path adapters_dir = *manifest_dir / "adapters";
+    if (fs::is_directory(adapters_dir, ec)) {
+      Result<std::vector<models::AdapterDeclaration>> loaded = models::load_adapter_declarations(adapters_dir);
+      if (!loaded) return fail(err, loaded.error());
+      adapter_declarations = std::move(loaded).value();
+      for (const models::AdapterDeclaration& declared : adapter_declarations) {
+        const std::string_view named = models::canonical_family(declared.family);
+        if (std::find(families.begin(), families.end(), named) == families.end()) {
+          return fail(err, make_error(Errc::InvalidArgument,
+                                      "the adapter declaration for the family '" + declared.family + "' in '" + path_to_utf8(adapters_dir) +
+                                          "' names a family that no manifest here carries"));
+        }
+      }
+    }
+  }
+
+  const bool quiet = p.flag("quiet");
+  const bool json_mode = p.flag("json");
+  ipc::EngineConfig engine_config;
+  engine_config.plugin_dir = absolute_or_same(plugin_dir);
+  engine_config.backend = p.value("backend", "mock");
+  engine_config.gemm_implementation = p.value("gemm-impl");
+  engine_config.step_delay = std::chrono::milliseconds(static_cast<long long>(*delay));
+  engine_config.manifests = std::move(manifests);
+  engine_config.qualifications = std::move(qualifications);
+  engine_config.adapters = std::move(adapter_declarations);
+  const ServeRoots roots = serve_roots(p.value("ckpts"), env_text("ZETHUS_CKPTS_DIR"), p.value("outputs"), manifest_dir);
+  if (engine_config.backend != "mock") {
+    if (roots.checkpoints_from.empty()) {
+      return usage_error(err, "a '" + engine_config.backend + "' generate has no checkpoint root: pass --ckpts DIR or set ZETHUS_CKPTS_DIR (the working directory is not used)");
+    }
+    if (roots.outputs_from.empty()) {
+      return usage_error(err, "a '" + engine_config.backend + "' generate has no outputs directory: pass --outputs DIR (the working directory is not used)");
+    }
+    if (!fs::is_directory(roots.checkpoints, ec)) {
+      return fail(err, make_error(Errc::NotFound, "the checkpoint root '" + path_to_utf8(roots.checkpoints) + "' (" + roots.checkpoints_from + ") is not a directory"));
+    }
+  }
+  engine_config.checkpoint_root = roots.checkpoints_from.empty() ? models::checkpoint_root(fs::current_path()) : roots.checkpoints;
+  engine_config.output_dir = roots.outputs_from.empty() ? fs::path("outputs") : roots.outputs;
+  const std::string ffmpeg_given = env_text("ZETHUS_FFMPEG");
+  engine_config.ffmpeg = ffmpeg_given.empty() ? "ffmpeg" : ffmpeg_given;
+  engine_config.gpu_memory = ipc::OsGpuMemoryReader::open();
+  for (const models::Manifest& m : engine_config.manifests) {
+    const std::string_view canonical = models::canonical_family(m.family);
+    if (canonical == "h3_fl2va") {
+      if (const models::ManifestComponent* predictor = m.find("veda_predictor"); predictor != nullptr) {
+        if (const std::optional<fs::path> bundle = models::locate_checkpoint(engine_config.checkpoint_root, predictor->path)) {
+          engine_config.h3_sparse_attention = h3::make_veda_factory(*bundle, h3::VedaOptions{});
+        }
+      }
+    } else if (canonical == "h3_fasth3_omni" || canonical == "h3_fasth3_omni_w4a8") {
+      engine_config.h3_vsa_attention = h3::make_vsa_factory(h3::VsaOptions{});
+    }
+  }
+  const auto log_mutex = std::make_shared<std::mutex>();
+  if (!quiet && !json_mode) {
+    engine_config.log = [&err, log_mutex](std::string_view line) {
+      const std::lock_guard<std::mutex> lock(*log_mutex);
+      err << "[core] " << line << "\n";
+      err.flush();
+    };
+  }
+
+  const std::string backend_name = engine_config.backend;
+  CliEventSink sink(!quiet && !json_mode, err);
+  ipc::JobEngine engine(std::move(engine_config), sink);
+  if (Status prepared = engine.prepare(); !prepared.ok()) {
+    return fail(err, prepared.error());
+  }
+  if (*profile != 0 || *resident_budget != 0) {
+    ipc::SettingsRequest req;
+    req.memory_profile = static_cast<std::uint32_t>(*profile);
+    req.resident_budget_mb = static_cast<std::uint32_t>(*resident_budget);
+    const Result<ipc::SettingsRequest> queued = engine.queue_settings(req);
+    if (!queued) return fail(err, queued.error());
+  }
+
+  const std::string job_id = ipc::new_job_id();
+  engine.submit(1, job_id, spec);
+  sink.wait_released();
+  (void)engine.wait_idle(std::chrono::seconds(60));
+
+  const std::optional<ipc::Event> term = sink.terminal();
+  if (!term) return fail(err, make_error(Errc::Io, "job ended without a terminal outcome"));
+
+  const auto* outcome = std::get_if<ipc::JobOutcome>(&term->body);
+  const bool completed = term->name == "job_completed";
+  const std::string status_word = term->name == "job_completed"  ? "completed"
+                                  : term->name == "job_rejected" ? "rejected"
+                                  : term->name == "job_cancelled" ? "cancelled"
+                                                                  : "failed";
+  std::string error_msg;
+  if (!completed) {
+    if (outcome != nullptr && !outcome->error.empty()) error_msg = outcome->error;
+    else if (!term->reason.empty()) error_msg = term->reason;
+    else error_msg = term->name;
+  }
+
+  if (json_mode) {
+    json::Writer w(true, 2);
+    w.begin_object();
+    w.key("status").value(status_word);
+    w.key("event").value(term->name);
+    w.key("job_id").value(term->job_id);
+    w.key("model").value(spec.model_id);
+    w.key("backend").value(backend_name);
+    if (!term->mode.empty()) w.key("mode").value(term->mode);
+    if (outcome != nullptr) {
+      w.key("wall_s").raw(ipc::json_number(outcome->wall_s));
+      if (!outcome->result_json.empty()) w.key("outcome").raw(outcome->result_json);
+      if (outcome->output_video_latent && !outcome->output_video_latent->path.empty()) {
+        w.key("output_video_latent").value(outcome->output_video_latent->path);
+      }
+      if (outcome->output_audio_latent && !outcome->output_audio_latent->path.empty()) {
+        w.key("output_audio_latent").value(outcome->output_audio_latent->path);
+      }
+    }
+    if (!completed) w.key("error").value(error_msg);
+    w.end_object();
+    out << w.str();
+    return completed ? kExitOk : kExitFailure;
+  }
+
+  if (!completed) {
+    err << "error: " << status_word << ": " << error_msg << "\n";
+    return kExitFailure;
+  }
+  out << "status:   " << status_word << "\n"
+      << "job_id:   " << term->job_id << "\n"
+      << "model:    " << spec.model_id << "\n"
+      << "backend:  " << backend_name << "\n";
+  if (outcome != nullptr) {
+    out << "wall_s:   " << ipc::json_number(outcome->wall_s) << "\n";
+    if (!outcome->result_json.empty()) out << "outcome:  " << outcome->result_json << "\n";
+  }
+  return kExitOk;
+}
+
 // Runs on the thread that was aborted. The default terminate handler ends in abort(), and abort() raises SIGABRT on the calling thread whenever a handler is installed, whatever the abort behaviour says (the runtime's abort.cpp); the one action for SIGABRT
 // is global (signal.cpp), so this speaks for every thread. The runtime puts SIGABRT back to its default before it calls the handler; it is done here too, so that nothing below can bring the process back into this function.
 // The line is written with stdio from a buffer on the stack. The exception is read with the rethrow-and-catch idiom, its text copied before the catch ends (the exception object may be a copy that dies with the catch). When terminate was called for an
@@ -1470,6 +1865,21 @@ int run(const std::vector<std::string>& args, std::ostream& out, std::ostream& e
     Result<Parsed> p = parse_args(args, 1, Spec{{"json"}, {"plugin-dir"}, 0, 0});
     if (!p) return usage_error(err, p.error().message);
     return cmd_backends(*p, out, err);
+  }
+  if (command == "generate") {
+    Result<Parsed> p = parse_args(
+        args, 1,
+        Spec{{"rgba", "json", "quiet"},
+             {"model", "prompt", "negative", "width", "height", "frames", "steps", "seed", "cfg", "denoising-strength",
+              "format", "attention", "camera-motion", "image-start", "image-end", "base-image", "mask",
+              "text-hidden-states", "negative-text-hidden-states", "text-token-tags", "initial-video-noise",
+              "initial-audio-noise", "first-frame-latent", "end-frame-latent", "profile", "resident-budget-mb",
+              "backend", "gemm-impl", "plugin-dir", "manifests", "qualifications", "ckpts", "outputs", "step-delay-ms"},
+             0,
+             0,
+             {"image-ref", "lora"}});
+    if (!p) return usage_error(err, p.error().message);
+    return cmd_generate(*p, out, err);
   }
   if (command == "serve") {
     Result<Parsed> p = parse_args(

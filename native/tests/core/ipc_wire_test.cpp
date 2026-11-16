@@ -766,8 +766,22 @@ ZT_TEST(ipc_messages, the_other_commands_round_trip_and_unimplemented_ones_keep_
   ZT_REQUIRE_OK(ping_back);
   ZT_CHECK_EQ(std::get<PingCmd>(ping_back->body).nonce, std::numeric_limits<std::uint64_t>::max());
 
-  // upscale (4), enhance_prompt (5) and benchmark (6) arrive with bodies this core does not parse.
-  for (std::uint32_t field : {4u, 5u, 6u}) {
+  Command enhance;
+  enhance.body = EnhancePromptSpec{"a rainy alley", "prompt+", PayloadRef{std::nullopt, std::nullopt, "ref.png"}, 99, "krea2_turbo", "image"};
+  const Result<Command> enhance_back = decode_command(encode_command(enhance));
+  ZT_REQUIRE_OK(enhance_back);
+  ZT_REQUIRE(std::holds_alternative<EnhancePromptSpec>(enhance_back->body));
+  const auto& enh = std::get<EnhancePromptSpec>(enhance_back->body);
+  ZT_CHECK_EQ(enh.prompt, std::string("a rainy alley"));
+  ZT_CHECK_EQ(enh.mode, std::string("prompt+"));
+  ZT_REQUIRE(enh.image.has_value());
+  ZT_CHECK_EQ(enh.image->path, std::string("ref.png"));
+  ZT_CHECK_EQ(enh.seed, 99);
+  ZT_CHECK_EQ(enh.family, std::string("krea2_turbo"));
+  ZT_CHECK_EQ(enh.generation_kind, std::string("image"));
+
+  // upscale (4) and benchmark (6) arrive with bodies this core does not parse.
+  for (std::uint32_t field : {4u, 6u}) {
     wire::Writer w;
     w.put_message(field, wire::Writer().put_string(1, "anything"));
     const Result<Command> other = decode_command(w.bytes());

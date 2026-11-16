@@ -93,7 +93,7 @@ Z-832/833/834 hit on `native/tests/CMakeLists.txt`):
 This host is machine **M4** (`windows+gfx1100`, AMD Radeon RX 7900 XTX 24 GB, `m4-agent`).
 Agents working on this machine must **only** claim, move, or modify Kanboard cards and tasks assigned to the **M4** lane. Never touch, claim, or advance cards belonging to other machine lanes (`M1`, `M2`, `M3`, etc.).
 
-The Studio attention table (`frontend/src/lib/engineSettings.ts`, `CORE_DECLARED_ATTENTION`) is still
-hand-mirrored from the manifests and pinned both ways by `probe_attention_telemetry_ui.mjs`; deriving
-it from the manifests is a follow-up. Until then, a family shipping a manifest with `attention_modes`
-adds its row there too.
+- **Studio attention table** — auto-generated from `native/manifests/*.json` into
+  `frontend/src/lib/declaredAttention.generated.ts` (`CORE_DECLARED_ATTENTION`) via
+  `npm run codegen` (`frontend/scripts/generate_declared_attention.mjs`, verified with `--check`
+  and `probe_attention_telemetry_ui.mjs`). Never hand-edit `declaredAttention.generated.ts`.

@@ -434,6 +434,11 @@ namespace {
 
 bool staged_by_path(const std::optional<PayloadRef>& ref) { return ref && !ref->path.empty(); }
 
+bool has_payload_ref(const PayloadRef& ref) {
+  const bool has_bytes = ref.inline_bytes.has_value() && !ref.inline_bytes->empty();
+  return !ref.path.empty() || has_bytes || ref.region.has_value();
+}
+
 // Text from a request as it may appear in a refusal: at most 64 bytes, cut at a character boundary (an event's JSON must stay valid UTF-8).
 std::string shown(std::string_view text) {
   constexpr std::size_t kLimit = 64;
@@ -760,6 +765,26 @@ std::string validate_dit2d_job(const GenerateSpec& spec, const models::Manifest*
     return "the dit2d route produces still images (png) only, not '" + spec.format + "'";
   }
   if (spec.cfg < 0.0) return "cfg cannot be negative";
+  if (spec.image_start && !has_payload_ref(*spec.image_start)) {
+    return "image_start was provided but carries no path, inline bytes, or shared region";
+  }
+  if (spec.image_end && !has_payload_ref(*spec.image_end)) {
+    return "image_end was provided but carries no path, inline bytes, or shared region";
+  }
+  if (spec.mask && !has_payload_ref(*spec.mask)) {
+    return "mask was provided but carries no path, inline bytes, or shared region";
+  }
+  if (spec.base_image && !has_payload_ref(*spec.base_image)) {
+    return "base_image was provided but carries no path, inline bytes, or shared region";
+  }
+  if (spec.image_refs.size() > 9) {
+    return "dit2d accepts at most 9 reference images";
+  }
+  for (std::size_t i = 0; i < spec.image_refs.size(); ++i) {
+    if (!has_payload_ref(spec.image_refs[i])) {
+      return strf("reference image %zu was provided but carries no path, inline bytes, or shared region", i);
+    }
+  }
   return {};
 }
 

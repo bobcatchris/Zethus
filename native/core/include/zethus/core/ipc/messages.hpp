@@ -172,16 +172,13 @@ struct GenerateSpec {
   std::optional<PayloadRef> base_image;
   std::string prompt_enhancer;
   bool rgba{false};
-  // 1.1: the hybrid text pre-stage. The gateway runs the text encoder, stages its hidden states to disk and
-  // references them here; the core runs everything downstream. The negative states are absent when the job
-  // has no negative conditioning.
+  // 1.1 / 1.2 hybrid pre-stage fields. All PayloadRef fields (including image_start and fields 21..32)
+  // are wire-optional: hybrid routes require staged tensors until native text/vision/VAE pipelines land,
+  // whereas native routes and standalone `zethus-core generate` run from raw prompt and image PayloadRefs.
   std::optional<PayloadRef> text_hidden_states;
   std::optional<PayloadRef> negative_text_hidden_states;
   std::string camera_motion;  // the Studio's motion preset id; empty = none
   std::vector<LoraSpec> loras;
-  // 1.2: the H3 hybrid route (backend/app/engine/h3_hybrid.py). The gateway encodes the prompt, draws the CPU noise tape with the
-  // job's seed and stages every input of the denoise loop; the core runs the token refiner, the 50-block DiT and the sampler, and
-  // answers with the two final latents (JobOutcome 7 and 8).
   std::optional<PayloadRef> text_token_tags;       // I32 [1, text tokens], aligned to text_hidden_states
   std::optional<PayloadRef> initial_video_noise;   // F32 [1, 24, latent_t, latent_h, latent_w]
   std::optional<PayloadRef> initial_audio_noise;   // F32 [1, 32, 2, audio_t]

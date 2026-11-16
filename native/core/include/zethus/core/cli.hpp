@@ -10,9 +10,10 @@
 //   zethus-core components
 //   zethus-core backends [--plugin-dir <dir>] [--json]
 //   zethus-core serve [--pipe-base <name>] [--backend <name>] [--plugin-dir <dir>] [--manifests <dir>] ...
+//   zethus-core generate --model <id> [--prompt <text>] [--backend <name>] [--plugin-dir <dir>] ...
 //
 // Exit status: 0 success, 1 the operation failed or found a difference, 2 the command line is wrong, 70 the terminate path.
-// Only `serve` creates a backend context. A backend that runs on an accelerator is refused there unless the GPU
+// Only `serve` and `generate` create a backend context. A backend that runs on an accelerator is refused there unless the GPU
 // lease is held (ZETHUS_GPU_LEASE_HELD=1); every other command touches no GPU and loads no vendor runtime.
 #pragma once
 
