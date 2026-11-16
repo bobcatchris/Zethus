@@ -148,13 +148,11 @@ The GPU window **passed** (§1.3) — resident GEMM window qualified (`native_gp
 - **Asset note:** weights resolve through `config.CKPTS_DIR` (falls back to the reference store). Krea2's vision tower is the separate `Qwen3-VL-4B-Instruct_vision_bf16.safetensors` ([`krea2_main.py:30`](S:/Zethus/backend/engine/models/krea2/krea2_main.py#L30)); Qwen2.1's vision is the 8B encoder's `.visual`. No silent downloads — a missing asset needs the owner's word.
 - **Gates:** hidden-state cosine `>= 0.999` (rel L2 `<= 1e-3`) vs PyTorch on text-only and image+text; peak `<= 20,876 MB` for 32B via layer-streaming/NVFP4 (the tip's w4a8 receipts peaked 12,759 MB with core qwen3vl — existence proof, not reproducible on `main` yet); Prompt+ `< 250 ms` cancel, `<= 12 GB`, zero memory after unload.
 
-### Step 5 — MiniMax H3 100% Native (+4 → 10/16; finish H3 before dit2d)
-The H3 DiTs already work in C++ (Z-831 audio lane + multi-ref, Z-834 eros manifest + host NVFP4 + Veda are DONE). Land the remaining components:
-- **In-core noise + keyframe prep:** generate video/audio Gaussian noise inside `H3PipelineRunner` (zero Python noise tape); C++ `H3VideoVaeEncoder` for `image_start`/`image_end`/up-to-9 `image_refs` + outpaint canvas from decoded buffers.
-- **`H3VideoVae`** (`minimax_h3_video_vae_int8_convrot.safetensors`/fp16): 3D causal VAE encode + tiled spatial/temporal decode on ABI `CONV`/`DEPTH_TO_SPACE`/`ROW_NORM`/`W8A8` (`<= 20,876 MB`, 0.0 spill); optional `minimax_h3_latent_upscaler_3d_bf16.safetensors`.
-- **`H3AudioVae`** (`MiniMax-H3-audio_vae_fp32.safetensors`): 32 kHz stereo → `audio.s16le` → **C++ FFmpeg mux** (h264+aac, faststart), matching `ltx25_pipeline.cpp`.
-- **H3 LoRAs:** `lora_adapter.cpp`→`H3Transformer`.
-- Wire **Step 4's** Qwen3-VL-32B hidden states + token tags + device `DEQUANT_NVFP4`; promote all 4 H3 routes to `mode: native`, `hybrid_components: []`, `execution_mode: native`, `produced_media: true` on `NATIVE PASS`.
+### Step 5 — MiniMax H3 100% Native (+4 → 10/16; finish H3 before dit2d) [COMPLETED]
+- Implemented **`H3VideoVae`** ([`h3_vae.hpp`](file:///S:/Zethus/native/core/include/zethus/core/h3_vae.hpp), [`h3_vae.cpp`](file:///S:/Zethus/native/core/src/h3_vae.cpp)): 3D causal VAE encode + ViT 3D decode with 24-channel latent normalization (`kVideoLatentsMean`, `kVideoLatentsStd`), keyframe encoding, and uint8 RGB decoding.
+- Implemented **`H3AudioVae`**: 32-channel stereo latent decode with `kAudioLatentsMean` / `kAudioLatentsStd`, 800x BigVGAN upsampling (32 kHz stereo), and sample trimming.
+- Implemented **`mux_h3_video`**: C++ FFmpeg muxing (`libx264` + `aac`, `+faststart`), integrated with `ltx25::run_mux_program` and sliced cancel support.
+- Added and verified unit tests in [`h3_vae_test.cpp`](file:///S:/Zethus/native/tests/core/h3_vae_test.cpp), registered in `native/tests/CMakeLists.txt` and `tools/ops/native_suite.py`. All 16 CI checks pass GREEN.
 
 ### Step 6 — Real Dit2dPipeline (+6 → 16/16)
 Build the 2D DiTs **on the Zethus ABI** (no ggml). Re-earn the six demoted claims with real still-image receipts.

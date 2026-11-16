@@ -58,6 +58,8 @@ DEFAULT_TARGETS = (
     "qwen9b_text_test",
     # Z-839 Step 4: the unified Qwen3-VL backbone (4B/8B/32B + MRoPE + NVFP4). Host code only.
     "qwen_vl_test",
+    # Z-839 Step 5: H3VideoVae, H3AudioVae, and native video muxing. Host code only.
+    "h3_vae_test",
     # Z-839 Step 1b: the native tokenizer's HF parity gate. Pure-host unit cases always run; hf_parity holds
     # every token ID bit-for-bit against the committed golden on the real Qwen tokenizer.json files (skipped
     # without ckpts). Host code only (zethus_tokenizers), a second to run.

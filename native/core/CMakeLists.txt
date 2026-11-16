@@ -80,7 +80,8 @@ add_library(zethus_h3 STATIC
     src/h3_pdd.cpp
     src/h3_block.cpp
     src/h3_transformer.cpp
-    src/h3_pipeline.cpp)
+    src/h3_pipeline.cpp
+    src/h3_vae.cpp)
 target_include_directories(zethus_h3 PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include" PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(zethus_h3 PUBLIC zethus_ltx25 zethus_backend_host zethus_formats zethus_runtime)
 zethus_target_defaults(zethus_h3)

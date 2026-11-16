@@ -283,6 +283,13 @@ zethus_add_test(qwen_vl_test
     SOURCES core/qwen_vl_test.cpp
     LIBS zethus_qwen_vl)
 
+# Z-839 Step 5: H3VideoVae, H3AudioVae, and native video muxing. Host code only.
+zethus_add_test(h3_vae_test
+    SOURCES core/h3_vae_test.cpp
+    LIBS zethus_h3 zethus_backend_host
+    DEPENDS zethus_backend_mock
+    TIMEOUT 120)
+
 # Z-839 Step 1b: the native tokenizer. Pure-host unit cases (ByteLevel map, both Qwen Split regex variants,
 # the BPE merge loop, the loader's refusals) always run; hf_parity holds every token ID bit-for-bit against
 # the committed golden (tests/data/tokenizer_parity.json, from tools/ops/gen_tokenizer_parity.py) on the real
