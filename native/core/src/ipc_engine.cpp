@@ -16,6 +16,7 @@
 
 #include "zethus/core/ipc/adapters.hpp"
 #include "zethus/core/ipc/trace.hpp"
+#include "zethus/core/gemma_text.hpp"
 #include "zethus/core/ltx25_pipeline.hpp"
 #include "zethus/core/wan22_pipeline.hpp"
 #include "zethus/core/dit2d_pipeline.hpp"
@@ -1640,13 +1641,77 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
     return;
   }
 
-  Result<ltx25::StagedText> text = ltx25::read_staged_text(spec.text_hidden_states->path);
-  if (!text) {
-    fail("the staged text: " + text.error().message);
+  Result<host::Context> context = plugin_->create_context(0);
+  if (!context) {
+    fail("the backend could not create a context: " + context.error().message);
     return;
   }
+
+  ltx25::StagedText staged_text_holder;
   std::optional<ltx25::StagedText> negative_text;
-  if (spec.negative_text_hidden_states && !spec.negative_text_hidden_states->path.empty()) {
+  const ltx25::StagedText* text_ptr = nullptr;
+
+  bool text_loaded = false;
+  if (spec.text_hidden_states->path != "in_memory" && spec.text_hidden_states->path != "native") {
+    Result<ltx25::StagedText> text = ltx25::read_staged_text(spec.text_hidden_states->path);
+    if (text) {
+      staged_text_holder = std::move(text).value();
+      text_ptr = &staged_text_holder;
+      text_loaded = true;
+    }
+  }
+
+  if (!text_loaded) {
+    if (!spec.prompt.empty()) {
+      std::optional<std::filesystem::path> te_path = component_file("text_encoder");
+      if (!te_path) {
+        fail("the checkpoint of component 'text_encoder' was not found under '" + config_.checkpoint_root.string() + "'");
+        return;
+      }
+      std::filesystem::path tok_path = te_path->parent_path() / "tokenizer.json";
+      if (!std::filesystem::exists(tok_path)) {
+        tok_path = config_.checkpoint_root / "encoders" / (job->model.family.find("25") != std::string::npos ? "gemma4-12b-ltx-v1" : "gemma-3-12b-it-qat-q4_0-unquantized") / "tokenizer.json";
+      }
+      auto tok = tokenizers::Tokenizer::from_file(tok_path.string());
+      if (!tok) {
+        fail("failed to load tokenizer from '" + tok_path.string() + "': " + tok.error().message);
+        return;
+      }
+      auto sf = SafetensorsFile::open(te_path->string());
+      if (!sf) {
+        fail("failed to open text_encoder checkpoint '" + te_path->string() + "': " + sf.error().message);
+        return;
+      }
+      const auto cancel_fn = [&]() -> bool { return cancelled_at().has_value(); };
+      auto encoder = ltx25::GemmaEncoder::create(*context, *sf, {}, cancel_fn);
+      if (!encoder) {
+        fail("failed to build GemmaEncoder: " + encoder.error().message);
+        return;
+      }
+      auto enc_res = encoder->encode_prompt(spec.prompt, *tok, cancel_fn);
+      if (!enc_res) {
+        fail("failed to encode prompt: " + enc_res.error().message);
+        return;
+      }
+      staged_text_holder = std::move(enc_res).value();
+      text_ptr = &staged_text_holder;
+      text_loaded = true;
+
+      if (!spec.negative_prompt.empty()) {
+        auto neg_enc_res = encoder->encode_prompt(spec.negative_prompt, *tok, cancel_fn);
+        if (!neg_enc_res) {
+          fail("failed to encode negative prompt: " + neg_enc_res.error().message);
+          return;
+        }
+        negative_text = std::move(neg_enc_res).value();
+      }
+    } else {
+      fail("the staged text: could not open '" + spec.text_hidden_states->path + "' and no prompt provided");
+      return;
+    }
+  }
+
+  if (!negative_text && spec.negative_text_hidden_states && !spec.negative_text_hidden_states->path.empty()) {
     Result<ltx25::StagedText> neg = ltx25::read_staged_text(spec.negative_text_hidden_states->path);
     if (!neg) {
       fail("the negative staged text: " + neg.error().message);
@@ -1668,11 +1733,6 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
     adapters = std::move(opened).value();
   }
 
-  Result<host::Context> context = plugin_->create_context(0);
-  if (!context) {
-    fail("the backend could not create a context: " + context.error().message);
-    return;
-  }
   Result<ltx25::Ltx25PipelineRunner> runner =
       ltx25::Ltx25PipelineRunner::from_checkpoints(*context, ltx25::PipelineDims{}, files);
   if (!runner) {
@@ -1699,15 +1759,24 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
   pjob.seed = seed;
   pjob.stage_1_sigmas = stage_1_sigmas;
   pjob.stage_2_sigmas = stage_2_sigmas;
-  pjob.text = &text.value();
+  pjob.text = text_ptr;
   if (negative_text) pjob.negative_text = &*negative_text;
   pjob.cfg = spec.cfg > 0.0 ? static_cast<float>(spec.cfg) : (job->model.family == "sulphur" ? 4.0f : 1.0f);
   pjob.denoising_strength = spec.denoising_strength > 0.0 ? static_cast<float>(spec.denoising_strength) : 1.0f;
-  if (spec.base_image && !spec.base_image->path.empty()) {
-    pjob.base_image_latent = spec.base_image->path;
+  pjob.work_dir = config_.output_dir / "jobs" / job->id;
+  if (spec.base_image) {
+    if (!spec.base_image->path.empty()) {
+      pjob.base_image_latent = spec.base_image->path;
+    } else if (spec.base_image->inline_bytes.has_value() && !spec.base_image->inline_bytes->empty()) {
+      auto tmp_img_path = pjob.work_dir / "base_image.safetensors";
+      std::error_code ec;
+      std::filesystem::create_directories(pjob.work_dir, ec);
+      std::ofstream out(tmp_img_path, std::ios::binary);
+      out.write(reinterpret_cast<const char*>(spec.base_image->inline_bytes->data()), spec.base_image->inline_bytes->size());
+      pjob.base_image_latent = tmp_img_path;
+    }
   }
   pjob.activation = DType::BF16;
-  pjob.work_dir = config_.output_dir / "jobs" / job->id;
   pjob.output_file = config_.output_dir / "videos" / (job->id + ".mp4");
   pjob.ffmpeg = config_.ffmpeg;
   pjob.adapters = adapters.get();
@@ -1922,14 +1991,14 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
   w.end_object();
   w.key("staged_text").begin_object();
   w.key("hidden_states").begin_object();
-  w.key("shape").begin_array().value(text->tokens).value(ltx25::kTextSourceDim).value(ltx25::kTextLayers).end_array();
-  w.key("staged_rows").value(text->real_tokens);
+  w.key("shape").begin_array().value(text_ptr->tokens).value(ltx25::kTextSourceDim).value(ltx25::kTextLayers).end_array();
+  w.key("staged_rows").value(text_ptr->real_tokens);
   w.key("all_finite").value(true);
-  w.key("abs_max").raw(json_number(static_cast<double>(text->abs_max)));
+  w.key("abs_max").raw(json_number(static_cast<double>(text_ptr->abs_max)));
   w.end_object();
   w.key("attention_mask").begin_object();
-  w.key("tokens").value(text->tokens);
-  w.key("prompt_tokens").value(static_cast<std::uint64_t>(std::count(text->mask.begin(), text->mask.end(), std::uint8_t{1})));
+  w.key("tokens").value(text_ptr->tokens);
+  w.key("prompt_tokens").value(static_cast<std::uint64_t>(std::count(text_ptr->mask.begin(), text_ptr->mask.end(), std::uint8_t{1})));
   w.end_object();
   w.end_object();
   write_family_adapters(w, spec.loras, adapters ? &adapters->stack() : nullptr);

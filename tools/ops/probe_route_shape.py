@@ -102,13 +102,13 @@ try:
           "D: the ceiling and the promotion are one entry (the key and the qualification go in together)", str(unc_entry.get("qualification")))
     check(routing.stage2_tokens(832, 512, 121) == 6656 and routing.stage2_tokens(832, 512, 129) == 7072,
           "D: 121 frames at 832x512 is exactly the ceiling, 129 frames is 7,072 tokens")
-    check(all(shipped_unc(f).mode == "hybrid" for f in (17, 121)), "D: the shipped uncensored entry routes 17 and 121 frames hybrid")
+    check(all(shipped_unc(f).mode == "native" for f in (17, 121)), "D: the shipped uncensored entry routes 17 and 121 frames native")
     over129, over481 = shipped_unc(129), shipped_unc(481)
     check(over129.mode == "legacy" and over481.mode == "legacy" and "6,656" in over129.reason and "7,072" in over129.reason,
           "D: 129 and 481 frames run on the worker, the reason names the clip, its tokens and the ceiling", over129.reason[:130])
-    check(routing.route_for("ltx25_uncensored", "ltx25_uncensored", hardware=HW, core_capabilities=CAPS).mode == "hybrid",
+    check(routing.route_for("ltx25_uncensored", "ltx25_uncensored", hardware=HW, core_capabilities=CAPS).mode == "native",
           "D: a call with no shape (the catalogue) is granted")
-    check(dist.mode == "hybrid", "D: the shipped distilled entry still routes hybrid at 721 frames", dist.reason[:70])
+    check(dist.mode == "native", "D: the shipped distilled entry still routes native at 721 frames", dist.reason[:70])
 
     # -- F (mutants) --------------------------------------------------------------------------------------
     tight = manifest(12895)

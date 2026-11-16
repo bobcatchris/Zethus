@@ -44,9 +44,10 @@ add_library(zethus_ltx25 STATIC
     src/ltx25_sampler.cpp
     src/ltx25_joint_sampler.cpp
     src/ltx25_pipeline.cpp
+    src/gemma_text.cpp
     src/process_wait.cpp)
 target_include_directories(zethus_ltx25 PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(zethus_ltx25 PUBLIC zethus_backend_host zethus_formats zethus_runtime)
+target_link_libraries(zethus_ltx25 PUBLIC zethus_backend_host zethus_formats zethus_runtime zethus_tokenizers)
 zethus_target_defaults(zethus_ltx25)
 
 add_library(zethus_wan22_block STATIC

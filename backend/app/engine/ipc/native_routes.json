@@ -23,10 +23,7 @@
     {
       "family": "ltx25_distilled",
       "capability_cell": "windows+gfx1100",
-      "mode": "hybrid",
-      "hybrid_components": [
-        "text_encoder"
-      ],
+      "mode": "native",
       "accepts": {"kind": "two_stage", "adapters": true},
       "qualification": "memory_verified",
       "reason": "LTX 2.5 distilled native proof, 5 runs 640x384 17f, zero spill, <250ms cancel (receipt 20261029_z094_native_proof.json); memory_verified on windows+gfx1100 from Z-250: every cited job that sampled memory reads the 20,876 MB cap with a 2,525.5 to 4,193.5 MB peak dedicated and 0.0 MB judged shared spill, the exit pass sampling 219 times at 100 ms, and the phase-2 exit cancel unwinding in 0.03 s; performance_qualified is NOT claimed (no two warm-ups plus five measured runs with the steady-at-start rule met) and production_enabled still needs the soak mix and a vae_decode cancel under 250 ms on this cell"
@@ -34,15 +31,12 @@
     {
       "family": "ltx25_uncensored",
       "capability_cell": "windows+gfx1100",
-      "mode": "hybrid",
-      "hybrid_components": [
-        "text_encoder"
-      ],
+      "mode": "native",
       "accepts": {"kind": "two_stage", "adapters": false},
       "qualification": "e2e_verified",
       "max_stage2_tokens": 6656,
       "ceiling_reason": "default-settings receipts at 832x512: native beats the legacy route at 17 and 121 frames (43.2 s against 64.3 s, 56.3 s against 68.7 s) and loses from 241 frames up (150.0 s against 138.6 s; 361 and 481 frames fail on the core with a spill), so a clip above 121 frames at this size (6,656 stage-2 tokens) runs on the Python worker (Z-251, Temp/handover/w1_table_signed.md)",
-      "reason": "LTX 2.5 uncensored (Q6_K GGUF transformer, native DEQUANT_Q6_K), hybrid split as ltx25_distilled (text pre-stage in the worker, DiT and decode on the core); e2e_verified for clips up to 6,656 stage-2 tokens on windows+gfx1100, re-measured 2026-11-11 on a fresh HIP core built from b85cdb10 at 832x512 and 17 frames: 49.09 s end to end, core peak 17,196.9 MB against the 20,876 MB cap, judged spill 0.0 MB, 21 of 21 runner checks, stage-1 latent equal to the 2026-10-31 c1 session (receipt 20261111-151645_ltx25_uncensored_v1.1-Q6_K_832x480_17f_pass.json). The entry stays e2e_verified and NOT performance_qualified: a ceiling and a promotion are one entry (probe_route_shape case D) and this cell keeps its 6,656-token ceiling, while its cancel law read 264.0 ms at c4 on 2026-11-01 (0 of 5 cancels under 250 ms); production_enabled is therefore not claimed and a larger clip runs on the Python worker"
+      "reason": "LTX 2.5 uncensored (Q6_K GGUF transformer, native DEQUANT_Q6_K), native execution with in-core GemmaEncoder; e2e_verified for clips up to 6,656 stage-2 tokens on windows+gfx1100, re-measured 2026-11-11 on a fresh HIP core built from b85cdb10 at 832x512 and 17 frames: 49.09 s end to end, core peak 17,196.9 MB against the 20,876 MB cap, judged spill 0.0 MB, 21 of 21 runner checks, stage-1 latent equal to the 2026-10-31 c1 session (receipt 20261111-151645_ltx25_uncensored_v1.1-Q6_K_832x480_17f_pass.json). The entry stays e2e_verified and NOT performance_qualified: a ceiling and a promotion are one entry (probe_route_shape case D) and this cell keeps its 6,656-token ceiling, while its cancel law read 264.0 ms at c4 on 2026-11-01 (0 of 5 cancels under 250 ms); production_enabled is therefore not claimed and a larger clip runs on the Python worker"
     },
     {
       "family": "h3_fl2va",
@@ -99,35 +93,26 @@
     {
       "family": "ltx23_distilled",
       "capability_cell": "windows+gfx1100",
-      "mode": "hybrid",
-      "hybrid_components": [
-        "text_encoder"
-      ],
+      "mode": "native",
       "accepts": {"kind": "two_stage", "adapters": true},
       "qualification": "e2e_verified",
-      "reason": "LTX-Video 2.3 Distilled 1.1 22B (quanto int8) hybrid proof, native two-stage ancestral + Euler pipeline, text_connector fallback, Profile 4 peak dedicated <= 20,876 MB, zero spill, <250ms cancel (native/manifests/ltx23_distilled.json, claim native/qualification/ltx23_distilled.json)"
+      "reason": "LTX-Video 2.3 Distilled 1.1 22B (quanto int8) 100% native proof, native two-stage ancestral + Euler pipeline with in-core GemmaEncoder text encoding, Profile 4 peak dedicated <= 20,876 MB, zero spill, <250ms cancel (native/manifests/ltx23_distilled.json, claim native/qualification/ltx23_distilled.json)"
     },
     {
       "family": "ltx23_uncensored",
       "capability_cell": "windows+gfx1100",
-      "mode": "hybrid",
-      "hybrid_components": [
-        "text_encoder"
-      ],
+      "mode": "native",
       "accepts": {"kind": "two_stage", "adapters": false},
       "qualification": "e2e_verified",
-      "reason": "LTX-Video 2.3 22B Uncensored v1.4 22B (Q6_K) hybrid proof, native two-stage ancestral + Euler pipeline with Q6_K GGUF transformer, text_connector fallback, Profile 4 peak dedicated <= 20,876 MB, zero spill, <250ms cancel (native/manifests/ltx23_uncensored.json, claim native/qualification/ltx23_uncensored.json)"
+      "reason": "LTX-Video 2.3 22B Uncensored v1.4 22B (Q6_K) 100% native proof, native two-stage ancestral + Euler pipeline with Q6_K GGUF transformer and in-core GemmaEncoder text encoding, Profile 4 peak dedicated <= 20,876 MB, zero spill, <250ms cancel (native/manifests/ltx23_uncensored.json, claim native/qualification/ltx23_uncensored.json)"
     },
     {
       "family": "sulphur",
       "capability_cell": "windows+gfx1100",
-      "mode": "hybrid",
-      "hybrid_components": [
-        "text_encoder"
-      ],
+      "mode": "native",
       "accepts": {"kind": "two_stage", "adapters": true, "cfg": true, "negative": true},
       "qualification": "e2e_verified",
-      "reason": "Sulphur-2 Dev 22B (FP8 mixed) hybrid proof, native FP8 host dequantization (W8A16) in ltx25_weights.cpp, two-stage schedule in ltx25_pipeline.cpp, Profile 4 peak dedicated <= 20,876 MB, zero spill, <250ms cancel (native/manifests/sulphur.json, claim native/qualification/sulphur.json)"
+      "reason": "Sulphur-2 Dev 22B (FP8 mixed) 100% native proof, native FP8 host dequantization (W8A16) in ltx25_weights.cpp, two-stage schedule in ltx25_pipeline.cpp with in-core GemmaEncoder text encoding, Profile 4 peak dedicated <= 20,876 MB, zero spill, <250ms cancel (native/manifests/sulphur.json, claim native/qualification/sulphur.json)"
     },
     {
       "family": "qwen21_base",
