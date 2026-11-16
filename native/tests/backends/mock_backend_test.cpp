@@ -24,6 +24,7 @@
 #include "gemm_conformance_cases.hpp"
 #include "memory_counter_conformance.hpp"
 #include "ops_conformance.hpp"
+#include "zethus/formats/nvfp4.hpp"
 
 using namespace zethus;
 using namespace zethus::conformance;
@@ -647,3 +648,43 @@ ZT_TEST(mock_memory_counting, destroying_a_context_ends_its_counters_and_a_new_o
   ZT_CHECK_EQ(m.value().peak_bytes, std::uint64_t{0});
   ZT_CHECK_EQ(m.value().allocations, std::uint64_t{0});
 }
+
+ZT_TEST(mock_nvfp4, nvfp4_decode_through_context_matches_host_reference) {
+  Fixture f = Fixture::make(mock_plugin(), true);
+  host::Context& ctx = f.ctx();
+
+  // Create test layer: 2 rows x 16 cols
+  // packed: 2 * 8 = 16 bytes
+  std::vector<std::uint8_t> packed(16, 0x12);  // code 1 (0.5), code 2 (1.0)
+  // scales: 512 bytes (1 tile: 128 rows x 4 groups)
+  std::vector<std::uint8_t> scales(512, 0);
+  scales[0] = 0x38;  // E4M3 scale 1.0 (sign 0, exp 7, mant 0 -> 1.0 * 2^0 = 1.0)
+  scales[nvfp4::scale_offset(1, 0, 1)] = 0x38;
+
+  auto b_packed = ctx.allocate(packed.size());
+  ZT_REQUIRE_OK(b_packed);
+  auto b_scales = ctx.allocate(scales.size());
+  ZT_REQUIRE_OK(b_scales);
+  // out: 2 rows * 16 cols * 2 bytes (BF16) = 64 bytes
+  auto b_out = ctx.allocate(64);
+  ZT_REQUIRE_OK(b_out);
+
+  ZT_REQUIRE_OK(ctx.upload(b_packed.value(), 0, std::as_bytes(std::span(packed))));
+  ZT_REQUIRE_OK(ctx.upload(b_scales.value(), 0, std::as_bytes(std::span(scales))));
+
+  ZT_REQUIRE_OK(ctx.nvfp4_decode(b_packed.value(), b_scales.value(), 1.0F, b_out.value(), 2, 16, ZETHUS_DTYPE_BF16));
+
+
+  std::vector<std::uint16_t> out(32, 0);
+  ZT_REQUIRE_OK(ctx.download(b_out.value(), 0, std::as_writable_bytes(std::span(out))));
+
+  // Code 1 is 0.5 -> BF16 0x3F00
+  // Code 2 is 1.0 -> BF16 0x3F80
+  for (int r = 0; r < 2; ++r) {
+    for (int c = 0; c < 16; c += 2) {
+      ZT_CHECK_EQ(out[r * 16 + c], 0x3F00u);
+      ZT_CHECK_EQ(out[r * 16 + c + 1], 0x3F80u);
+    }
+  }
+}
+

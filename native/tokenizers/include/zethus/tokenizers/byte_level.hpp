@@ -11,8 +11,13 @@
 namespace zethus::tokenizers {
 
 char32_t byte_to_char(unsigned char b);
+unsigned char char_to_byte(char32_t c);
 
 // A unicode piece -> its UTF-8 bytes -> the byte-level unicode space (one char per byte).
 std::u32string to_byte_level(std::u32string_view text);
+
+// Byte-level unicode space -> UTF-8 byte string.
+std::string from_byte_level(std::u32string_view text);
+
 
 }  // namespace zethus::tokenizers

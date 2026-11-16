@@ -893,4 +893,56 @@ zethus_status dispatch_w4a8_decode(zethus_context* ctx, const zethus_buffer_ref*
   });
 }
 
+zethus_status dispatch_nvfp4_decode(zethus_context* ctx, const zethus_buffer_ref* packed, const zethus_buffer_ref* scales,
+                                    float tensor_scale, const zethus_buffer_ref* out,
+                                    std::uint32_t out_features, std::uint32_t in_features,
+                                    zethus_dtype output_dtype, zethus_error* err) noexcept {
+  return guarded(err, [&]() -> Status {
+    auto box = lookup_context(ctx);
+    if (!box) return std::move(box).take_error();
+    if (state().backend == nullptr) return make_error(Errc::Internal, "nvfp4_decode: backend is not initialized");
+    if (out_features == 0 || in_features == 0 || (in_features % 16) != 0) {
+      return invalid(strf("nvfp4_decode: invalid shape (%u x %u); out_features > 0 and in_features must be a non-zero multiple of 16",
+                          static_cast<unsigned>(out_features), static_cast<unsigned>(in_features)));
+    }
+    const std::uint64_t packed_bytes = static_cast<std::uint64_t>(out_features) * (in_features / 2);
+    const std::uint64_t tile_rows = (static_cast<std::uint64_t>(out_features) + 127u) / 128u;
+    const std::uint64_t k_tiles = (static_cast<std::uint64_t>(in_features) + 63u) / 64u;
+    const std::uint64_t scale_bytes = tile_rows * k_tiles * 512u;
+
+    DType out_dt = static_cast<DType>(output_dtype);
+    std::size_t elem_size = dtype_size(out_dt);
+    if (elem_size == 0) return invalid("nvfp4_decode: invalid output dtype");
+    const std::uint64_t out_bytes = static_cast<std::uint64_t>(out_features) * in_features * elem_size;
+
+    auto op_packed = resolve_operand(*box.value(), packed, "nvfp4_decode", "packed", Extent{packed_bytes, packed_bytes}, DType::U8);
+    if (!op_packed) return std::move(op_packed).take_error();
+    auto op_scales = resolve_operand(*box.value(), scales, "nvfp4_decode", "scales", Extent{scale_bytes, scale_bytes}, DType::U8);
+    if (!op_scales) return std::move(op_scales).take_error();
+    auto op_out = resolve_operand(*box.value(), out, "nvfp4_decode", "out", Extent{out_bytes, out_bytes}, out_dt);
+    if (!op_out) return std::move(op_out).take_error();
+
+    if (overlaps(op_out.value(), op_packed.value()) || overlaps(op_out.value(), op_scales.value())) {
+      return invalid("nvfp4_decode: output overlaps an input buffer");
+    }
+    BufferRecord* used[3] = {op_packed.value().record, op_scales.value().record, op_out.value().record};
+    const char* const roles[3] = {"packed", "scales", "out"};
+    for (int i = 0; i < 3; ++i) {
+      if (Status pending = check_not_pending(*used[i], "nvfp4_decode", roles[i]); !pending.ok()) return pending;
+    }
+    Nvfp4DecodeOperands operands;
+    operands.packed = op_packed.value().ptr;
+    operands.scales = op_scales.value().ptr;
+    operands.tensor_scale = tensor_scale;
+    operands.out = op_out.value().ptr;
+    operands.out_features = out_features;
+    operands.in_features = in_features;
+    operands.output_dtype = out_dt;
+    if (Status s = backend().nvfp4_decode(*box.value()->device, operands); !s.ok()) return s;
+    note_use(*box.value(), used, 3);
+    return {};
+  });
+}
+
 }  // namespace zethus::backend
+

@@ -200,6 +200,38 @@ add_custom_command(
     VERBATIM)
 set_property(GLOBAL PROPERTY ZETHUS_HIP_W4A8_IMAGES "${_zethus_w4a8_images_arg}")
 
+# ---- the NVFP4 decode kernel ------------------------------------------------------------------------------------
+set(_zethus_nvfp4_source "${_zethus_kernels_src}/zethus_nvfp4_kernels.hip")
+set(_zethus_nvfp4_images "")
+set(_zethus_nvfp4_image_files "")
+foreach(_zethus_arch IN LISTS ZETHUS_HIP_OFFLOAD_ARCH)
+  set(_zethus_nvfp4_image "${CMAKE_CURRENT_BINARY_DIR}/zethus_nvfp4_${_zethus_arch}.co")
+  add_custom_command(
+      OUTPUT "${_zethus_nvfp4_image}"
+      COMMAND "${ZETHUS_HIP_CLANG}" -x hip "--offload-arch=${_zethus_arch}" --offload-device-only --no-gpu-bundle-output
+              -O3 -std=c++17 -ffp-contract=off "--rocm-path=${_zethus_hip_sdk}" -Wall -Wextra -Werror
+              -Wno-unused-parameter -Wno-unused-variable
+              -I${_zethus_kernels_src}
+              "${_zethus_nvfp4_source}" -o "${_zethus_nvfp4_image}"
+      DEPENDS "${_zethus_nvfp4_source}" "${_zethus_kernels_src}/zethus_nvfp4_args.h"
+      COMMENT "Compiling the HIP NVFP4 decode kernel for ${_zethus_arch}"
+      VERBATIM)
+  list(APPEND _zethus_nvfp4_images "${_zethus_arch}=${_zethus_nvfp4_image}")
+  list(APPEND _zethus_nvfp4_image_files "${_zethus_nvfp4_image}")
+endforeach()
+list(JOIN _zethus_nvfp4_images "|" _zethus_nvfp4_images_arg)
+
+set(_zethus_nvfp4_images_cpp "${CMAKE_CURRENT_BINARY_DIR}/zethus_nvfp4_images.cpp")
+add_custom_command(
+    OUTPUT "${_zethus_nvfp4_images_cpp}"
+    COMMAND "${CMAKE_COMMAND}" "-DIMAGES=${_zethus_nvfp4_images_arg}" "-DOUTPUT=${_zethus_nvfp4_images_cpp}"
+            "-DFUNCTION=nvfp4_device_images" "-DSOURCE=zethus_nvfp4_kernels.hip"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_device_images.cmake"
+    DEPENDS ${_zethus_nvfp4_image_files} "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_device_images.cmake"
+    COMMENT "Embedding the HIP NVFP4 decode kernel in the plugin"
+    VERBATIM)
+set_property(GLOBAL PROPERTY ZETHUS_HIP_NVFP4_IMAGES "${_zethus_nvfp4_images_arg}")
+
 # ---- the plugin ------------------------------------------------------------------------------------------------
 # The implementation is an object library so that the attention test can link the very same objects the DLL is made
 # of: the plugin exports one symbol (zethus_backend_get_api) and nothing else, by design, so a test that needs the
@@ -215,10 +247,14 @@ add_library(zethus_hip_impl OBJECT
     "${_zethus_kernels_src}/zethus_attn_hip.cpp"
     "${_zethus_kernels_src}/zethus_veda_hip.cpp"
     "${_zethus_kernels_src}/zethus_w4a8_hip.cpp"
+    "${_zethus_kernels_src}/zethus_nvfp4_hip.cpp"
+
     "${_zethus_ops_images_cpp}"
     "${_zethus_attn_images_cpp}"
     "${_zethus_veda_images_cpp}"
-    "${_zethus_w4a8_images_cpp}")
+    "${_zethus_w4a8_images_cpp}"
+    "${_zethus_nvfp4_images_cpp}")
+
 target_include_directories(zethus_hip_impl PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 # The runner translates between the ABI's descriptor and the kernels' arguments; both headers are in-tree.
 target_include_directories(zethus_hip_impl PRIVATE "${_zethus_kernels_src}")

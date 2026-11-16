@@ -24,12 +24,18 @@ using W4a8DecodeFn = zethus_status (*)(zethus_context*, const zethus_buffer_ref*
                                       const zethus_buffer_ref*, const zethus_buffer_ref*, std::uint32_t,
                                       std::uint32_t, zethus_error*);
 
+using Nvfp4DecodeFn = zethus_status (*)(zethus_context*, const zethus_buffer_ref*, const zethus_buffer_ref*,
+                                        float, const zethus_buffer_ref*, std::uint32_t,
+                                        std::uint32_t, zethus_dtype, zethus_error*);
+
 struct PluginImpl {
   DynLib library;
   const zethus_backend_api* api{nullptr};
   W4a8DecodeFn w4a8_decode{nullptr};
+  Nvfp4DecodeFn nvfp4_decode{nullptr};
   std::filesystem::path path;
 };
+
 
 struct ContextState {
   std::shared_ptr<const PluginImpl> plugin;
@@ -383,7 +389,11 @@ Result<Plugin> Plugin::load(const std::filesystem::path& absolute_path) {
   if (auto w4a8 = impl->library.symbol_as<detail::W4a8DecodeFn>("zethus_backend_w4a8_decode"); w4a8.ok()) {
     impl->w4a8_decode = w4a8.value();
   }
+  if (auto nvfp4 = impl->library.symbol_as<detail::Nvfp4DecodeFn>("zethus_backend_nvfp4_decode"); nvfp4.ok()) {
+    impl->nvfp4_decode = nvfp4.value();
+  }
   impl->path = absolute_path;
+
   return Plugin(std::move(impl));
 }
 
@@ -699,6 +709,35 @@ Status Context::w4a8_decode(const BufferRef& packed, const BufferRef& scales, co
   }
   return status;
 }
+
+Status Context::nvfp4_decode(const BufferRef& packed, const BufferRef& scales, float tensor_scale, const BufferRef& out,
+                            std::uint32_t out_features, std::uint32_t in_features,
+                            zethus_dtype output_dtype) {
+  if (raw() == nullptr) return moved_from("the context");
+
+  if (state_->plugin->nvfp4_decode == nullptr) {
+    return make_error(Errc::Unsupported, "this backend does not implement NVFP4 weight decoding");
+  }
+  if (packed.buffer == nullptr || scales.buffer == nullptr || out.buffer == nullptr) {
+    return make_error(Errc::InvalidArgument, "nvfp4_decode: an operand has no buffer");
+  }
+  const zethus_buffer_ref r_packed{packed.buffer->raw(), packed.buffer->base_offset() + packed.offset_bytes};
+  const zethus_buffer_ref r_scales{scales.buffer->raw(), scales.buffer->base_offset() + scales.offset_bytes};
+  const zethus_buffer_ref r_out{out.buffer->raw(), out.buffer->base_offset() + out.offset_bytes};
+  OpProfile& profile = op_profile();
+  const ProfileClock::time_point begun = profile.on() ? ProfileClock::now() : ProfileClock::time_point{};
+  Status status = call_abi("nvfp4_decode", [&](zethus_error* err) {
+    return state_->plugin->nvfp4_decode(raw(), &r_packed, &r_scales, tensor_scale, &r_out, out_features, in_features,
+                                        static_cast<zethus_dtype>(output_dtype), err);
+  });
+  if (profile.on() && status.ok()) {
+    status = synchronize();
+    profile.add(strf("op dequant_nvfp4 rows=%u cols=%u", static_cast<unsigned>(out_features), static_cast<unsigned>(in_features)),
+                profile_seconds_since(begun), 0);
+  }
+  return status;
+}
+
 
 OpGate* Context::set_op_gate(OpGate* gate) noexcept {
   if (state_ == nullptr) return nullptr;

@@ -42,9 +42,10 @@ const DispatchEntry& w4a8_decode_entry() {
 }
 
 std::span<const DispatchEntry> hip_dispatch_table() {
-  static const DispatchEntry entries[] = {w4a8_decode_entry()};
+  static const DispatchEntry entries[] = {w4a8_decode_entry(), nvfp4_decode_entry()};
   return entries;
 }
+
 
 Status HipW4A8Runner::check(const W4A8DecodeProblem& p) {
   if (p.packed == nullptr || p.scales == nullptr || p.codebook == nullptr || p.out == nullptr) {

@@ -56,6 +56,8 @@ DEFAULT_TARGETS = (
     # Host code only (zethus_dit2d / zethus_qwen9b), a second to run.
     "dit2d_pipeline_test",
     "qwen9b_text_test",
+    # Z-839 Step 4: the unified Qwen3-VL backbone (4B/8B/32B + MRoPE + NVFP4). Host code only.
+    "qwen_vl_test",
     # Z-839 Step 1b: the native tokenizer's HF parity gate. Pure-host unit cases always run; hf_parity holds
     # every token ID bit-for-bit against the committed golden on the real Qwen tokenizer.json files (skipped
     # without ckpts). Host code only (zethus_tokenizers), a second to run.

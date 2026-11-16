@@ -65,6 +65,20 @@ class HipBackend final : public backend::Backend {
     return HipW4A8Runner{}.decode(static_cast<HipContext&>(context), problem);
   }
 
+  Status nvfp4_decode(backend::DeviceContext& context, const backend::Nvfp4DecodeOperands& operands) override {
+    Nvfp4DecodeProblem problem;
+    problem.packed = operands.packed;
+    problem.scales = operands.scales;
+    problem.tensor_scale = operands.tensor_scale;
+    problem.out = operands.out;
+    problem.out_features = operands.out_features;
+    problem.in_features = operands.in_features;
+    problem.row_begin = 0;
+    problem.row_end = operands.out_features;
+    problem.output_dtype = operands.output_dtype;
+    return HipNvfp4Runner{}.decode(static_cast<HipContext&>(context), problem);
+  }
+
   Result<std::unique_ptr<backend::DeviceContext>> create_context(const backend::ContextOptions& options) override {
     auto ctx = HipContext::create(options.device_ordinal);
     if (!ctx) return std::move(ctx).take_error();
@@ -91,3 +105,11 @@ extern "C" ZETHUS_EXPORT zethus_status zethus_backend_w4a8_decode(
     std::uint32_t in_features, zethus_error* err) {
   return zethus::backend::dispatch_w4a8_decode(ctx, packed, scales, codebook, out, out_features, in_features, err);
 }
+
+extern "C" ZETHUS_EXPORT zethus_status zethus_backend_nvfp4_decode(
+    zethus_context* ctx, const zethus_buffer_ref* packed, const zethus_buffer_ref* scales,
+    float tensor_scale, const zethus_buffer_ref* out, std::uint32_t out_features,
+    std::uint32_t in_features, zethus_dtype output_dtype, zethus_error* err) {
+  return zethus::backend::dispatch_nvfp4_decode(ctx, packed, scales, tensor_scale, out, out_features, in_features, output_dtype, err);
+}
+

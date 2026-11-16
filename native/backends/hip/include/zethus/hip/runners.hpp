@@ -59,4 +59,8 @@ std::span<const DeviceImage> veda_device_images() noexcept;
 // dispatch table (zethus/hip/dispatch.hpp) rather than looked up by a name built at the call site.
 std::span<const DeviceImage> w4a8_device_images() noexcept;
 
+// The NVFP4 decode kernel (zethus_nvfp4_kernels.hip): its own code object per architecture.
+std::span<const DeviceImage> nvfp4_device_images() noexcept;
+
 }  // namespace zethus::hip
+

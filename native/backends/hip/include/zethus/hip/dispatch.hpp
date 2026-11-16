@@ -67,4 +67,26 @@ class HipW4A8Runner final {
   Status decode(HipContext& ctx, const W4A8DecodeProblem& problem);
 };
 
-}  // namespace zethus::hip
+// The NVFP4 decode's entry.
+const DispatchEntry& nvfp4_decode_entry();
+
+struct Nvfp4DecodeProblem {
+  const void* packed{nullptr};
+  const void* scales{nullptr};
+  float tensor_scale{1.0F};
+  void* out{nullptr};
+  std::uint32_t out_features{0};
+  std::uint32_t in_features{0};
+  std::uint32_t row_begin{0};
+  std::uint32_t row_end{0};
+  backend::DType output_dtype{backend::DType::BF16};
+};
+
+class HipNvfp4Runner final {
+ public:
+  static Status check(const Nvfp4DecodeProblem& problem);
+
+  Status decode(HipContext& ctx, const Nvfp4DecodeProblem& problem);
+};
+
+}  // namespace zethus::hip

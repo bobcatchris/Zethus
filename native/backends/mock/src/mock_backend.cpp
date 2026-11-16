@@ -38,6 +38,7 @@
 #include "zethus/backend/host_gemm.hpp"
 #include "zethus/backend/host_ops.hpp"
 #include "zethus/build_info.hpp"
+#include "zethus/formats/nvfp4.hpp"
 #include "zethus/formats/w4a8.hpp"
 #include "zethus/runtime/strutil.hpp"
 
@@ -375,6 +376,24 @@ class MockBackend final : public Backend {
     return w4a8::decode_rows(layer, 0, operands.out_features, static_cast<std::int8_t*>(operands.out));
   }
 
+  Status nvfp4_decode(DeviceContext&, const Nvfp4DecodeOperands& operands) override {
+    if (mock_refuses_op(36)) {
+      return make_error(Errc::Unsupported, "the mock backend was told not to have DEQUANT_NVFP4 (ZETHUS_MOCK_REFUSE_OPS)");
+    }
+    nvfp4::Layer layer;
+    layer.out_features = operands.out_features;
+    layer.in_features = operands.in_features;
+    layer.packed = std::span<const std::uint8_t>(static_cast<const std::uint8_t*>(operands.packed),
+                                                 static_cast<std::size_t>(operands.out_features) * (operands.in_features / 2));
+    layer.scales = std::span<const std::uint8_t>(static_cast<const std::uint8_t*>(operands.scales),
+                                                 nvfp4::scale_storage_bytes(operands.out_features, operands.in_features));
+    layer.tensor_scale = operands.tensor_scale;
+    nvfp4::Output out_type = nvfp4::Output::BF16;
+    if (operands.output_dtype == DType::F32) out_type = nvfp4::Output::F32;
+    else if (operands.output_dtype == DType::F16) out_type = nvfp4::Output::F16;
+    return nvfp4::decode_rows(layer, 0, operands.out_features, out_type, static_cast<std::byte*>(operands.out));
+  }
+
  private:
   std::vector<std::unique_ptr<GemmRunner>> runners_;
   std::vector<GemmRunner*> ptrs_;
@@ -395,3 +414,11 @@ extern "C" ZETHUS_EXPORT zethus_status zethus_backend_w4a8_decode(
     std::uint32_t in_features, zethus_error* err) {
   return zethus::backend::dispatch_w4a8_decode(ctx, packed, scales, codebook, out, out_features, in_features, err);
 }
+
+extern "C" ZETHUS_EXPORT zethus_status zethus_backend_nvfp4_decode(
+    zethus_context* ctx, const zethus_buffer_ref* packed, const zethus_buffer_ref* scales,
+    float tensor_scale, const zethus_buffer_ref* out, std::uint32_t out_features,
+    std::uint32_t in_features, zethus_dtype output_dtype, zethus_error* err) {
+  return zethus::backend::dispatch_nvfp4_decode(ctx, packed, scales, tensor_scale, out, out_features, in_features, output_dtype, err);
+}
+

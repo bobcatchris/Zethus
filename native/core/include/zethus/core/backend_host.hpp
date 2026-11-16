@@ -143,7 +143,11 @@ class Plugin {
 struct BufferRef {
   const Buffer* buffer{nullptr};
   std::uint64_t offset_bytes{0};
+  BufferRef() = default;
+  BufferRef(const Buffer& b, std::uint64_t offset = 0) noexcept : buffer(&b), offset_bytes(offset) {}
+  BufferRef(const Buffer* b, std::uint64_t offset = 0) noexcept : buffer(b), offset_bytes(offset) {}
 };
+
 
 // A caller's hold on the operations a context is asked to queue (Context::op; GEMMs and transfers are not operations in this sense). The convolutional
 // components (the VAEs, the vocoder, the upscaler) run on nothing else, and they cannot ask whether the job was cancelled between two of them without
@@ -205,6 +209,12 @@ class Context {
   // Optional W4A8 weight-index decode via plugin side-channel export (zethus_backend_w4a8_decode).
   Status w4a8_decode(const BufferRef& packed, const BufferRef& scales, const BufferRef& codebook, const BufferRef& out,
                      std::uint32_t out_features, std::uint32_t in_features);
+  // Optional NVFP4 weight decode via plugin side-channel export (zethus_backend_nvfp4_decode).
+  Status nvfp4_decode(const BufferRef& packed, const BufferRef& scales, float tensor_scale, const BufferRef& out,
+                      std::uint32_t out_features, std::uint32_t in_features,
+                      zethus_dtype output_dtype = ZETHUS_DTYPE_BF16);
+
+
 
   // Installs `gate` on this context (null removes it) and returns the one it replaces. The context does not own the gate: whoever installs one
   // removes it, or puts the one it replaced back, before the gate is destroyed (PacedOps does, in its destructor). A moved-from context has none.

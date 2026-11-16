@@ -278,6 +278,11 @@ zethus_add_test(qwen9b_text_test
     SOURCES core/qwen9b_text_test.cpp
     LIBS zethus_qwen9b)
 
+# Z-839 Step 4: the unified Qwen3-VL backbone (4B/8B/32B + MRoPE + NVFP4). Host code only.
+zethus_add_test(qwen_vl_test
+    SOURCES core/qwen_vl_test.cpp
+    LIBS zethus_qwen_vl)
+
 # Z-839 Step 1b: the native tokenizer. Pure-host unit cases (ByteLevel map, both Qwen Split regex variants,
 # the BPE merge loop, the loader's refusals) always run; hf_parity holds every token ID bit-for-bit against
 # the committed golden (tests/data/tokenizer_parity.json, from tools/ops/gen_tokenizer_parity.py) on the real

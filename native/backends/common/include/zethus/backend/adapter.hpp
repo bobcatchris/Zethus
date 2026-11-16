@@ -143,6 +143,16 @@ struct W4a8DecodeOperands {
   std::uint32_t in_features{0};
 };
 
+struct Nvfp4DecodeOperands {
+  const void* packed{nullptr};
+  const void* scales{nullptr};
+  float tensor_scale{1.0F};
+  void* out{nullptr};
+  std::uint32_t out_features{0};
+  std::uint32_t in_features{0};
+  DType output_dtype{DType::BF16};
+};
+
 class Backend {
  public:
   virtual ~Backend() = default;
@@ -160,6 +170,13 @@ class Backend {
     (void)operands;
     return make_error(Errc::Unsupported, "this backend does not implement W4A8 weight decoding");
   }
+  // Optional NVFP4 weight decode entry point (side-channel export zethus_backend_nvfp4_decode, outside the frozen ABI 1.18 table).
+  virtual Status nvfp4_decode(DeviceContext& context, const Nvfp4DecodeOperands& operands) {
+    (void)context;
+    (void)operands;
+    return make_error(Errc::Unsupported, "this backend does not implement NVFP4 weight decoding");
+  }
+
   // The first call that may touch the vendor runtime.
   virtual Result<std::unique_ptr<DeviceContext>> create_context(const ContextOptions& options) = 0;
 };
@@ -192,5 +209,12 @@ zethus_status serve_get_api(std::uint32_t abi_major, std::uint32_t abi_minor, co
 zethus_status dispatch_w4a8_decode(zethus_context* ctx, const zethus_buffer_ref* packed, const zethus_buffer_ref* scales,
                                    const zethus_buffer_ref* codebook, const zethus_buffer_ref* out,
                                    std::uint32_t out_features, std::uint32_t in_features, zethus_error* err) noexcept;
+
+// Adapter-validated dispatch for the optional NVFP4 decode export (zethus_backend_nvfp4_decode).
+zethus_status dispatch_nvfp4_decode(zethus_context* ctx, const zethus_buffer_ref* packed, const zethus_buffer_ref* scales,
+                                    float tensor_scale, const zethus_buffer_ref* out,
+                                    std::uint32_t out_features, std::uint32_t in_features,
+                                    zethus_dtype output_dtype, zethus_error* err) noexcept;
+
 
 }  // namespace zethus::backend
