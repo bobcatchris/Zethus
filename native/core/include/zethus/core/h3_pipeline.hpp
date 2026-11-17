@@ -242,6 +242,14 @@ void generate_h3_latent_noise(std::uint64_t seed,
 // One job, resolved by the caller (the IPC layer fills it from the generate spec and the manifest and has validated it).
 struct PipelineJob {
   StagedFiles staged;
+  // A native-only family can supply the encoder's output and its own noise tape directly. When set, no staged file is read;
+  // `staged` is ignored. This is the in-memory handoff used by the 100% in-core PH3 image route.
+  std::optional<StagedJob> native_input;
+  // A family with a pinned sigma ladder (P-H3 Image's manual 8-step Euler schedule) supplies it here instead of the shift-based schedule.
+  std::optional<Schedule> native_schedule;
+  // False keeps the final latents in PipelineResult::video_latent / audio_latent; true writes the two safetensors files the
+  // gateway's H3 post-stage reads. Native-only families decode in-core and leave this false.
+  bool export_latents{true};
   std::uint32_t steps{0};
   double shift{kDefaultVideoShift};
   double audio_shift{kDefaultAudioShift};
@@ -322,6 +330,9 @@ struct LatentFacts {
 struct PipelineResult {
   LatentFacts video;
   LatentFacts audio;
+  // Populated when PipelineJob::export_latents is false: [24, frames, height, width] and [32, 2, latents] float32, in that order.
+  std::vector<float> video_latent;
+  std::vector<float> audio_latent;
   PipelineTimings timings;
   std::vector<double> step_seconds;       // the wall time of each model call, in order
   double vram_dedicated_peak_mb{0.0};     // total minus free device memory, the peak the run sampled

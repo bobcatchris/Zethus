@@ -1107,7 +1107,9 @@ Result<StepOutputs> H3Transformer::Impl::forward(const StepInputs& step) {
       if (Status s = note("video_embeds", kept_video); !s.ok()) return std::move(s).take_error();
     }
   }
-  {
+  // A still-image family has no audio stream: its packed layout has zero audio rows, so there is no audio patch to project. The
+  // final audio head likewise has zero rows and contributes an empty velocity vector.
+  if (layout.audio_rows != 0) {
     Result<std::vector<float>> tokens = pack_audio(audio_latent, A);
     if (!tokens) return std::move(tokens).take_error();
     // On the device the audio's tokens go up behind the video's product and its rounding (one stream: the upload waits for them).

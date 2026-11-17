@@ -304,4 +304,31 @@ const KeyRule& fasth3_rule_for(Component c) {
   return c == Component::Transformer ? pdd : rule_for(c);
 }
 
+constexpr std::array<FileSpec, 4> kPh3Files{{
+    {"transformer", "ph3_image/p-h3-image_w4a16.safetensors"},
+    {"text_encoder", "ph3_image/p-h3-image_text_encoder_int8_convrot.safetensors"},
+    {"video_vae", "ph3_image/p-h3-image_vae_int8_convrot.safetensors"},
+    {"audio_vae", "MiniMax-H3-audio_vae_fp32.safetensors"},
+}};
+
+constexpr std::array<ComponentSpec, 6> kPh3Components{{
+    {Component::Transformer, "transformer", "_strip_wrappers", true},
+    {Component::VedaPredictor, "veda_predictor", "_strip_wrappers", false},
+    {Component::TextEncoder, "text_encoder", "_strip_text_encoder_wrapper", true},
+    {Component::VideoVae, "video_vae", "_load_video_vae preprocess", true},
+    {Component::AudioVae, "audio_vae", "_load_audio_vae preprocess", true},
+    {Component::LatentUpscaler, "latent_upscaler", "IDENTITY", false},
+}};
+
+std::span<const FileSpec> ph3_files() noexcept { return kPh3Files; }
+
+std::span<const ComponentSpec> ph3_components() noexcept { return kPh3Components; }
+
+const ComponentSpec* find_ph3_component(std::string_view id) noexcept {
+  for (const ComponentSpec& c : kPh3Components) {
+    if (c.id == id) return &c;
+  }
+  return nullptr;
+}
+
 }  // namespace zethus::models::h3

@@ -193,34 +193,41 @@ def _encoder_items(items) -> list:
 
 
 # --- prompt encode (the pre-stage's text half) --------------------------------------------
-def encode_prompt_standalone(prompt: str, items=(), note=None) -> dict:
+def encode_prompt_standalone(prompt: str, items=(), note=None, family: str = H3_FAMILY) -> dict:
     """Standalone Qwen3-VL-32B encode for the hybrid pre-stage on a fresh worker.
 
     Loads only the text encoder (``nvfp4_awq``, the Eros pairing both H3 variants
     share) from the family's spec, runs the same ``encode(prompt, items, device,
     dtype)`` the pipeline's ``_encode_prompt`` runs (pipeline.py L525-533), and
     returns the hidden state and per-token tags exactly as the token refiner
-    consumes them. Mirrors the Z-136 standalone Gemma pattern."""
+    consumes them. Mirrors the Z-136 standalone Gemma pattern. ``ph3_image`` names
+    its own 4B encoder and folds the connector into the returned context."""
     import torch
 
     from .. import config
     from . import engine_bridge
 
     note = note or (lambda _message: None)
-    spec = engine_bridge.FAMILY_SPECS[H3_FAMILY]
+    family = family if family in engine_bridge.FAMILY_SPECS else H3_FAMILY
+    spec = engine_bridge.FAMILY_SPECS[family]
     qwen_file = engine_bridge._ck(spec["files"]["text_encoder"])
+    ph3_image = family == "ph3_image"
     # the load-vs-run split the prestage breakdown names (Z-112 item 4): on a fresh
-    # worker the 14.61 GiB encoder load is the cost, on a warm one the encode is
+    # worker the encoder load is the cost, on a warm one the encode is
     load_started = time.perf_counter()
     engine_bridge.prepare_environment()
-    config.set_profile_for_kind(spec.get("kind", "video"), H3_FAMILY)
+    config.set_profile_for_kind(spec.get("kind", "video"), family)
     from models.minimax_h3.minimax_h3_main import _load_text_encoder  # noqa: PLC0415
 
-    note(f"{H3_FAMILY}: Qwen3-VL-32B text encoder (standalone load)")
+    note(f"{family}: Qwen3-VL text encoder (standalone load)")
     previous_device = torch.get_default_device()
     torch.set_default_device(None)
     try:
-        encoder = _load_text_encoder(qwen_file, torch.bfloat16)
+        if ph3_image:
+            encoder = _load_text_encoder(qwen_file, torch.bfloat16,
+                                         config_folder=engine_bridge.QWEN3_VL_4B_FOLDER, ph3_image=True)
+        else:
+            encoder = _load_text_encoder(qwen_file, torch.bfloat16)
     finally:
         torch.set_default_device(previous_device)
     encoder.eval().requires_grad_(False)
@@ -233,7 +240,7 @@ def encode_prompt_standalone(prompt: str, items=(), note=None) -> dict:
         if torch.cuda.is_available():
             torch.cuda.synchronize()
         return {"context": context.detach().to("cpu"), "token_tags": tags.detach().to("cpu"),
-                "prompt": prompt, "family": H3_FAMILY, "encoder_load_ms": encoder_load_ms}
+                "prompt": prompt, "family": family, "encoder_load_ms": encoder_load_ms}
     finally:
         try:
             offload.release()
@@ -280,7 +287,8 @@ def _run_h3_child(request: dict, *, job_id: str | None, note=None, prefix: str, 
     return result
 
 
-def _encode_prompt_via_child(prompt: str, items=(), note=None, *, job_id: str | None = None) -> dict:
+def _encode_prompt_via_child(prompt: str, items=(), note=None, *, job_id: str | None = None,
+                             family: str = H3_FAMILY) -> dict:
     import tempfile as _tempfile
     from pathlib import Path
     import numpy as np
@@ -299,7 +307,7 @@ def _encode_prompt_via_child(prompt: str, items=(), note=None, *, job_id: str | 
             serialized_items.append({"type": item.get("type", "image"), "frames_path": str(frames_path)})
         else:
             serialized_items.append(item)
-    request = {"kind": "h3_prompt", "family": H3_FAMILY, "prompt": prompt, "items": serialized_items}
+    request = {"kind": "h3_prompt", "family": family, "prompt": prompt, "items": serialized_items}
     return _run_h3_child(request, job_id=job_id, note=note, prefix="z343_h3_prompt_",
                          timeout_s=300.0, work_dir=work)
 
@@ -326,7 +334,8 @@ def _serialize_image_ref(item) -> str:
     return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
 
 
-def _encode_conditioning_via_child(job: dict, *, height: int, width: int, note=None) -> list[dict]:
+def _encode_conditioning_via_child(job: dict, *, height: int, width: int, note=None,
+                                   family: str = H3_FAMILY) -> list[dict]:
     if not _has_image_conditioning(job):
         return []
     safe_job = {
@@ -337,7 +346,7 @@ def _encode_conditioning_via_child(job: dict, *, height: int, width: int, note=N
         "image_refs_relative_size": job.get("image_refs_relative_size"),
         "image_refs": [_serialize_image_ref(r) for r in (job.get("image_refs") or [])[:9]],
     }
-    request = {"kind": "h3_conditioning", "family": H3_FAMILY, "height": int(height),
+    request = {"kind": "h3_conditioning", "family": family, "height": int(height),
                "width": int(width), "job": safe_job}
     result = _run_h3_child(request, job_id=job.get("job_id"), note=note, prefix="z343_h3_cond_",
                            timeout_s=180.0)
@@ -353,6 +362,17 @@ def _encode_conditioning_via_child(job: dict, *, height: int, width: int, note=N
     return conditions
 
 
+def _job_family(job: dict) -> str:
+    """The family a job runs as: its own resolved family when it is an H3 one, else FL2VA."""
+    from . import engine_bridge
+
+    family = engine_bridge.resolve_family(job.get("model_id") or "") or H3_FAMILY
+    if family != "ph3_image" and not (family in (H3_FAMILY, "h3_fasth3_omni", "h3_fasth3_omni_w4a8", "h3_eros")
+                                      or family.startswith("h3_")):
+        family = H3_FAMILY
+    return family
+
+
 def _encode_prompt_worker(job: dict, note=None, items=()) -> dict:
     """The real encoder path: reuse the resident pipeline's own Qwen3-VL when one is
     loaded (either H3 family - the encoder checkpoint is the same file), else run in a
@@ -360,8 +380,11 @@ def _encode_prompt_worker(job: dict, note=None, items=()) -> dict:
     from . import engine_bridge
 
     prompt = engine_bridge.camera_motion_prompt(job.get("prompt") or "", job.get("camera_motion"))
-    cache = next((c for c in engine_bridge.PipelineCache._instances
-                  if c.handle and c.key and (c.key in (H3_FAMILY, "h3_fasth3_omni", "h3_fasth3_omni_w4a8", "h3_eros") or c.key.startswith("h3_"))), None)
+    # every H3 family shares the 32B encoder, so a resident one is reusable - except for
+    # ph3_image, whose 4B encoder and connector are its own
+    cache = None if _job_family(job) == "ph3_image" else next(
+        (c for c in engine_bridge.PipelineCache._instances
+         if c.handle and c.key and (c.key in (H3_FAMILY, "h3_fasth3_omni", "h3_fasth3_omni_w4a8", "h3_eros") or c.key.startswith("h3_"))), None)
     if cache is not None:
         import torch
         handle = cache.ensure(cache.key, note)
@@ -376,7 +399,8 @@ def _encode_prompt_worker(job: dict, note=None, items=()) -> dict:
         # the encoder is already resident here, so its load share is zero
         return {"context": context.detach().to("cpu"), "token_tags": tags.detach().to("cpu"),
                 "prompt": prompt, "family": cache.key, "encoder_load_ms": 0.0}
-    return _encode_prompt_via_child(prompt, items, note, job_id=job.get("job_id"))
+    return _encode_prompt_via_child(prompt, items, note, job_id=job.get("job_id"),
+                                    family=_job_family(job))
 
 
 # --- first / last frame conditioning (Z-128) ----------------------------------------------
@@ -442,7 +466,8 @@ def _prepare_image_reference(image, target_width: int, target_height: int, image
     return _pil_to_video(image)
 
 
-def encode_conditioning_latents(job: dict, *, height: int, width: int, note=None) -> list[dict]:
+def encode_conditioning_latents(job: dict, *, height: int, width: int, note=None,
+                                family: str = H3_FAMILY) -> list[dict]:
     """The rack's ``image_start`` / ``image_end`` and ``image_refs`` as the reference conditions them.
 
     Mirrors ``_add_image_condition`` (pipeline.py L602-615): the picture is resized
@@ -464,7 +489,7 @@ def encode_conditioning_latents(job: dict, *, height: int, width: int, note=None
         return []
     note = note or (lambda _message: None)
     engine_bridge.prepare_environment()
-    vaes = load_standalone_vaes(note)
+    vaes = load_standalone_vaes(note, family=family)
     from models.minimax_h3.pipeline import _qwen_frames  # noqa: PLC0415
 
     conditions: list[dict] = []
@@ -555,9 +580,7 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
     # default and the manifest's family field; the staged components themselves are
     # the same checkpoints for both (Qwen3-VL encoder, the two VAEs), so the fl2va
     # spec's file names serve both
-    family = engine_bridge.resolve_family(job.get("model_id") or "") or H3_FAMILY
-    if not (family in (H3_FAMILY, "h3_fasth3_omni", "h3_fasth3_omni_w4a8", "h3_eros") or family.startswith("h3_")):
-        family = H3_FAMILY
+    family = _job_family(job)
     spec = engine_bridge.FAMILY_SPECS.get(family) or engine_bridge.FAMILY_SPECS[H3_FAMILY]
     width, height = resolution_of(job, spec)
     fps = float(spec.get("fps") or 24.0)
@@ -570,7 +593,7 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
     else:
         with clock.span("conditioning"):
             staged_conditions = _encode_conditioning_via_child(
-                job, height=height, width=width, note=note)
+                job, height=height, width=width, note=note, family=family)
     expected_cond = (1, 24, 1, *latent_grid(height, width))
     for entry in staged_conditions:
         if entry.get("anchor") in ("first", "end"):
@@ -760,20 +783,22 @@ def _checked_states(states: dict) -> dict:
 
 
 # --- the standalone VAEs (post-stage) ------------------------------------------------------
-def load_standalone_vaes(note=None):
+def load_standalone_vaes(note=None, family: str = H3_FAMILY):
     """The H3 video VAE (bf16 compute, int8 ConvRot checkpoint) and audio VAE (fp32)
     loaded standalone under the video profile (Profile 4 split default, rule 6) -
     only these two models, never the 34 GB transformer. Returns them with a
-    ``release()`` that lets the memory manager go and flushes VRAM."""
+    ``release()`` that lets the memory manager go and flushes VRAM. ``ph3_image``
+    loads its single-frame video VAE (no temporal compression)."""
     import torch
 
     from .. import config
     from . import engine_bridge
 
     note = note or (lambda _message: None)
-    spec = engine_bridge.FAMILY_SPECS[H3_FAMILY]
+    family = family if family in engine_bridge.FAMILY_SPECS else H3_FAMILY
+    spec = engine_bridge.FAMILY_SPECS[family]
     engine_bridge.prepare_environment()
-    config.set_profile_for_kind(spec.get("kind", "video"), H3_FAMILY)
+    config.set_profile_for_kind(spec.get("kind", "video"), family)
     from models.minimax_h3 import minimax_h3_main  # noqa: PLC0415
 
     video_name = spec["files"]["video_vae"]
@@ -783,10 +808,11 @@ def load_standalone_vaes(note=None):
         split_candidates += (minimax_h3_main.VIDEO_VAE_INT8_FILE,
                              minimax_h3_main.VIDEO_VAE_LIGHT_INT8_FILE,
                              minimax_h3_main.X2_VAE_INT8_FILE)
-    note(f"{H3_FAMILY}: standalone video VAE + audio VAE (post-stage, "
+    note(f"{family}: standalone video VAE + audio VAE (post-stage, "
          f"profile {config.MEMORY_PROFILE_VIDEO_DEFAULT})")
     video_vae = minimax_h3_main._load_video_vae(engine_bridge._ck(video_name),
-                                                video_name in split_candidates)
+                                                video_name in split_candidates,
+                                                ph3_image=family == "ph3_image")
     audio_vae = minimax_h3_main._load_audio_vae(engine_bridge._ck(spec["files"]["audio_vae"]))
     offload = engine_bridge._profile_pipe({"video_vae": video_vae, "audio_vae": audio_vae}, None)
 
@@ -913,48 +939,56 @@ def h3_poststage(job: dict, result: dict, *, emit=None, load_vaes=None, finalize
     from .ipc import staging
 
     job_id = job.get("job_id") or result.get("job_id") or "unnamed"
+    family = _job_family(job)
+    spec = engine_bridge.FAMILY_SPECS[family]
+    image_family = spec.get("kind") == "image"
     video_ref = result.get("output_video_latent") or {}
     audio_ref = result.get("output_audio_latent") or {}
     video_path, audio_path = video_ref.get("path"), audio_ref.get("path")
-    if not (video_path and audio_path):
-        raise RuntimeError(f"{H3_FAMILY}: the hybrid route promises a video/audio VAE "
-                           "post-stage but the core returned "
-                           f"output_video_latent={video_ref} output_audio_latent={audio_ref}")
+    if not (video_path and (audio_path or image_family)):
+        raise RuntimeError(f"{family}: the hybrid route promises a VAE post-stage but the core "
+                           f"returned output_video_latent={video_ref} output_audio_latent={audio_ref}")
     note = None if emit is None else (lambda message: emit({"event": "model_load",
                                                             "job_id": job_id, "phase": message}))
-    spec = engine_bridge.FAMILY_SPECS[H3_FAMILY]
     geometry = _geometry_of(job, result, spec)
     frames = int(geometry["frames"])
     video = _read_latent(video_path, ("video_latent", "latent", "video"))
-    audio = _read_latent(audio_path, ("audio_latent", "latent", "audio"))
+    audio = None if image_family else _read_latent(audio_path, ("audio_latent", "latent", "audio"))
     expected_video = (1, 24, int(geometry["latent_t"]), int(geometry["latent_h"]),
                       int(geometry["latent_w"]))
     expected_audio = (1, 32, 2, int(geometry["audio_t"]))
     if tuple(video.shape) != expected_video:
-        raise RuntimeError(f"{H3_FAMILY}: the core's video latent has shape {tuple(video.shape)}, "
+        raise RuntimeError(f"{family}: the core's video latent has shape {tuple(video.shape)}, "
                            f"the staged geometry says {expected_video}")
-    if tuple(audio.shape)[-1] != expected_audio[-1] or audio.size != math.prod(expected_audio):
-        raise RuntimeError(f"{H3_FAMILY}: the core's audio latent has shape {tuple(audio.shape)}, "
+    if audio is not None and (tuple(audio.shape)[-1] != expected_audio[-1]
+                              or audio.size != math.prod(expected_audio)):
+        raise RuntimeError(f"{family}: the core's audio latent has shape {tuple(audio.shape)}, "
                            f"the staged geometry says {expected_audio}")
 
-    vaes = (load_vaes or load_standalone_vaes)(note)
+    vaes = (load_vaes(note) if load_vaes is not None else load_standalone_vaes(note, family=family))
     try:
         started = time.perf_counter()
         decoded_video = vaes["video_vae"].decode(
             torch.from_numpy(np.array(video)).to(vaes["video_vae"]._model_dtype),
             "truncate")[0, :, :frames]
         vae_decode_ms = round((time.perf_counter() - started) * 1000.0, 1)
-        started = time.perf_counter()
-        decoded_audio = vaes["audio_vae"].decode(torch.from_numpy(np.array(audio)))[0]  # (2, samples)
-        audio_vae_ms = round((time.perf_counter() - started) * 1000.0, 1)
+        decoded_audio = None
+        audio_vae_ms = None
+        if audio is not None:
+            started = time.perf_counter()
+            decoded_audio = vaes["audio_vae"].decode(torch.from_numpy(np.array(audio)))[0]  # (2, samples)
+            audio_vae_ms = round((time.perf_counter() - started) * 1000.0, 1)
     finally:
         vaes["release"]()
-    # the pipeline's audio trim: the decoder's target span plus the tail the AAC end
-    # needs (pipeline.py L1785-1787, L1804-1805), then sample-major for the exporter
-    tail_samples = round(H3_AUDIO_TAIL_LATENTS * AUDIO_SAMPLE_RATE / AUDIO_LATENT_FPS)
-    target_samples = round(frames / float(geometry["fps"]) * AUDIO_SAMPLE_RATE)
-    decoded_audio = decoded_audio[..., :target_samples + tail_samples]
-    audio_np = decoded_audio[:, :target_samples + tail_samples].transpose(0, 1).float().cpu().numpy()
+    if decoded_audio is not None:
+        # the pipeline's audio trim: the decoder's target span plus the tail the AAC end
+        # needs (pipeline.py L1785-1787, L1804-1805), then sample-major for the exporter
+        tail_samples = round(H3_AUDIO_TAIL_LATENTS * AUDIO_SAMPLE_RATE / AUDIO_LATENT_FPS)
+        target_samples = round(frames / float(geometry["fps"]) * AUDIO_SAMPLE_RATE)
+        decoded_audio = decoded_audio[..., :target_samples + tail_samples]
+        audio_np = decoded_audio[:, :target_samples + tail_samples].transpose(0, 1).float().cpu().numpy()
+    else:
+        audio_np = None
 
     started = time.perf_counter()
     frames_list = engine_bridge._to_frame_list(decoded_video)
@@ -963,9 +997,13 @@ def h3_poststage(job: dict, result: dict, *, emit=None, load_vaes=None, finalize
     # The decoded video is now frames_list and the audio is audio_np: drop the device references, then flush once more, gc before empty_cache.
     decoded_video = decoded_audio = vaes = None
     _flush_device_after_poststage()
-    codec = job.get("format") if job.get("format") in ("h264", "prores") else "h264"
-    info = (finalize or exporter.finalize)(job_id, frames_list, float(geometry["fps"]), codec,
-                                           audio=audio_np, sample_rate=AUDIO_SAMPLE_RATE)
+    finalize_fn = finalize or exporter.finalize
+    if image_family:
+        info = finalize_fn(job_id, frames_list, 0.0, "png")
+    else:
+        codec = job.get("format") if job.get("format") in ("h264", "prores") else "h264"
+        info = finalize_fn(job_id, frames_list, float(geometry["fps"]), codec,
+                           audio=audio_np, sample_rate=AUDIO_SAMPLE_RATE)
     mux_ms = round((time.perf_counter() - started) * 1000.0, 1)
 
     out = {**result}
@@ -974,21 +1012,33 @@ def h3_poststage(job: dict, result: dict, *, emit=None, load_vaes=None, finalize
     # dump hashes its tensors (sha256 over the raw contiguous little-endian data),
     # so a byte-identical native run lands on the pinned anchor digest and one
     # reader serves both shapes (latents.video.sha256)
-    out["latents"] = {"video": _latent_digest_block(video, video_path),
-                      "audio": _latent_digest_block(audio, audio_path)}
+    out["latents"] = {"video": _latent_digest_block(video, video_path)}
+    if audio is not None:
+        out["latents"]["audio"] = _latent_digest_block(audio, audio_path)
     out.pop("output_video_latent", None)
     out.pop("output_audio_latent", None)
     routes = dict(out.get("component_routes") or {})
     routes["video_vae"] = "python_compatibility"
-    routes["audio_vae"] = "python_compatibility"
-    out.update({"video_url": info["url"], "output_file": info["file"],
-                "file_size_bytes": info["bytes"], "frames": info["frames"],
-                "duration_s": info["duration_s"], "codec": info.get("codec", codec),
-                "vae_decode_ms": vae_decode_ms, "audio_vae_ms": audio_vae_ms,
-                "mux_ms": mux_ms, "component_routes": routes,
-                "poststage": {"frames_decoded": info["frames"],
-                              "audio_samples": int(audio_np.shape[0]),
-                              "audio_sample_rate": AUDIO_SAMPLE_RATE}})
+    if audio is not None:
+        routes["audio_vae"] = "python_compatibility"
+    if image_family:
+        out.update({"image_url": info["url"], "output_file": info["file"],
+                    "file_size_bytes": info["bytes"], "frames": info["frames"],
+                    "duration_s": 0.0, "codec": info.get("codec", "png"),
+                    "vae_decode_ms": vae_decode_ms, "mux_ms": mux_ms,
+                    "component_routes": routes,
+                    "poststage": {"frames_decoded": info["frames"],
+                                  "audio_samples": 0, "audio_sample_rate": None}})
+        out.pop("video_url", None)
+    else:
+        out.update({"video_url": info["url"], "output_file": info["file"],
+                    "file_size_bytes": info["bytes"], "frames": info["frames"],
+                    "duration_s": info["duration_s"], "codec": info.get("codec", codec),
+                    "vae_decode_ms": vae_decode_ms, "audio_vae_ms": audio_vae_ms,
+                    "mux_ms": mux_ms, "component_routes": routes,
+                    "poststage": {"frames_decoded": info["frames"],
+                                  "audio_samples": int(audio_np.shape[0]),
+                                  "audio_sample_rate": AUDIO_SAMPLE_RATE}})
     root = staging_root if staging_root is not None else config.WORKSPACE_ROOT
     directory = staging.stage_dir(root, job_id)
     if Path(str(video_path)).resolve().parent == directory.resolve():

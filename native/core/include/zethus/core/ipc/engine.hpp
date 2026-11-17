@@ -225,6 +225,11 @@ class JobEngine {
               const std::function<void(const std::string&)>& fail,
               const std::function<std::optional<std::chrono::steady_clock::time_point>()>& cancelled_at,
               const std::function<void(std::chrono::steady_clock::time_point)>& finish_cancelled, std::int64_t seed);
+  // The 100% in-core ph3_image path: in-core text encoder, native H3 transformer with its pinned ladder, in-core PH3 VAE and PNG writer.
+  void run_ph3_image(const std::shared_ptr<Job>& job, const std::function<void(Event)>& finish,
+                     const std::function<void(const std::string&)>& fail,
+                     const std::function<std::optional<std::chrono::steady_clock::time_point>()>& cancelled_at,
+                     const std::function<void(std::chrono::steady_clock::time_point)>& finish_cancelled, std::int64_t seed);
   // The wan22 path of run_family: I2V through the native dual-expert pipeline. Route CLOSED until qualified.
   void run_wan22(const std::shared_ptr<Job>& job, const std::function<void(Event)>& finish,
                  const std::function<void(const std::string&)>& fail,

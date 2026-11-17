@@ -1273,6 +1273,9 @@ int cmd_models(const Parsed& p, std::ostream& out, std::ostream& err) {
       } else if (canonical == "h3_fasth3_omni_w4a8") {
         const auto ff = models::h3_fasth3_omni_w4a8_family_fields();
         fd.scheduler = ff.scheduler; fd.fps = ff.fps; fd.size_snap = ff.size_snap; fd.min_abi = ff.min_abi;
+      } else if (canonical == "ph3_image") {
+        const auto ff = models::ph3_image_family_fields();
+        fd.scheduler = ff.scheduler; fd.fps = ff.fps; fd.size_snap = ff.size_snap; fd.min_abi = ff.min_abi;
       } else if (canonical == "wan22") {
         const auto ff = models::wan22_family_fields();
         fd.scheduler = ff.scheduler; fd.fps = ff.fps; fd.size_snap = ff.size_snap; fd.min_abi = ff.min_abi;

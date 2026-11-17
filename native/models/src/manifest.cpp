@@ -953,6 +953,30 @@ ManifestFamilyFields h3_fasth3_omni_w4a8_family_fields() {
   return f;
 }
 
+ManifestFamilyFields ph3_image_family_fields() {
+  ManifestFamilyFields f;
+  f.scheduler = "manual_8_steps_euler";
+  f.stage_1_sigmas = {1.0, 0.984753, 0.967905, 0.951688, 0.925372, 0.881923, 0.810083, 0.528718, 0.0};
+  f.shift = 1.0;
+  f.audio_shift = 1.0;
+  f.fps = 24.0;
+  f.size_snap = 32;
+  f.frame_formula = {1, 0};
+  f.frame_min = 1;
+  f.audio_sample_rate = 32000;
+  f.quant = {{"transformer", "w4a8"},
+             {"text_encoder", "int8_convrot"},
+             {"video_vae", "int8_convrot"},
+             {"audio_vae", "fp32"}};
+  f.min_abi = "1.20";
+  f.backend_capabilities = {"gemm",           "gemm.int8",      "op.row_norm",      "op.bias_add",
+                            "op.softmax_rows", "op.heads_split", "op.heads_merge",   "op.add",
+                            "op.conv",        "op.dequant_w4a8"};
+  f.attention_modes = {"sdpa", "flash"};
+  f.cache_modes = {"none"};
+  return f;
+}
+
 // Wan 2.2's section 7.3 declarations, from the engine's family table (backend/app/engine/engine_bridge.py
 // FAMILY_SPECS["wan22"]: 16 fps, snap 16, frames 4 k + 1, 16 steps, shift 5, the UniPC solver, two guide phases
 // with the expert switch at timestep 900) and the files' own quantization (quanto int8, weight-only). The schedule
@@ -1085,6 +1109,23 @@ std::vector<FamilyComponent> h3_fasth3_component_list() {
   return out;
 }
 
+FileList ph3_file_list() {
+  FileList out;
+  for (const h3::FileSpec& f : h3::ph3_files()) out.emplace_back(f.id, f.path);
+  return out;
+}
+
+const KeyRule* ph3_rule(std::string_view id) {
+  const h3::ComponentSpec* c = h3::find_ph3_component(id);
+  return c != nullptr && c->shipped ? &h3::rule_for(c->component) : nullptr;
+}
+
+std::vector<FamilyComponent> ph3_component_list() {
+  std::vector<FamilyComponent> out;
+  for (const h3::ComponentSpec& c : h3::ph3_components()) out.push_back({c.id, c.rule, c.shipped});
+  return out;
+}
+
 FileList wan22_file_list() {
   FileList out;
   for (const wan22::FileSpec& f : wan22::files()) out.emplace_back(f.id, f.path);
@@ -1177,14 +1218,14 @@ FileList krea2_raw_file_list() {
           {"text_encoder", "Qwen3-VL-4B-Instruct/Qwen3-VL-4B-Instruct_quanto_bf16_int8.safetensors"}};
 }
 
-constexpr std::array<std::string_view, 16> kKnownFamilies = {
+constexpr std::array<std::string_view, 17> kKnownFamilies = {
     "ltx25_distilled", "h3_fl2va", "h3_fasth3_omni", "ltx25_uncensored",
     "wan22", "h3_eros", "ltx23_distilled", "ltx23_uncensored", "sulphur",
     "qwen21_base", "qwen21_turbo", "qwen21_noctq",
-    "krea_noct", "krea2_turbo", "krea2_raw", "h3_fasth3_omni_w4a8"};
+    "krea_noct", "krea2_turbo", "krea2_raw", "h3_fasth3_omni_w4a8", "ph3_image"};
 
 const FamilyKit* kit_for(std::string_view family) {
-  static const std::array<FamilyKit, 16> kits{{
+  static const std::array<FamilyKit, 17> kits{{
       {kKnownFamilies[0], &ltx25_distilled_family_fields, &ltx25_file_list, &ltx25_rule, &ltx25_component_list},
       {kKnownFamilies[1], &h3_fl2va_family_fields, &h3_file_list, &h3_rule, &h3_component_list},
       {kKnownFamilies[2], &h3_fasth3_omni_family_fields, &h3_fasth3_file_list, &h3_fasth3_rule, &h3_fasth3_component_list},
@@ -1204,6 +1245,7 @@ const FamilyKit* kit_for(std::string_view family) {
       {kKnownFamilies[14], &krea2_raw_family_fields, &krea2_raw_file_list, &dit2d_rule, &dit2d_component_list},
       {kKnownFamilies[15], &h3_fasth3_omni_w4a8_family_fields, &h3_fasth3_w4a8_file_list, &h3_fasth3_rule,
        &h3_fasth3_component_list},
+      {kKnownFamilies[16], &ph3_image_family_fields, &ph3_file_list, &ph3_rule, &ph3_component_list},
   }};
   const std::string_view key = canonical_family(family);
   for (const FamilyKit& kit : kits) {

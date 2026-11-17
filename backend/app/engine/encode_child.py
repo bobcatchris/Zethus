@@ -464,6 +464,7 @@ def _run_h3_conditioning_child(request: dict, note) -> dict:
         height=int(request["height"]),
         width=int(request["width"]),
         note=note,
+        family=request.get("family") or h3_hybrid.H3_FAMILY,
     )
     staged: dict = {"items": []}
     for idx, entry in enumerate(conditions):
@@ -494,7 +495,8 @@ def _run_h3_prompt_child(request: dict, note) -> dict:
             items.append({"type": item.get("type", "image"), "frames": frames})
         else:
             items.append(item)
-    out = h3_hybrid.encode_prompt_standalone(request.get("prompt") or "", items=items, note=note)
+    out = h3_hybrid.encode_prompt_standalone(request.get("prompt") or "", items=items, note=note,
+                                             family=request.get("family") or h3_hybrid.H3_FAMILY)
     context = out["context"]
     tags = out["token_tags"]
     if hasattr(context, "detach"):

@@ -76,4 +76,8 @@ std::span<const FileSpec> fasth3_omni_w4a8_files() noexcept;
 // rule object FL2VA binds it with, because the two families load the same files.
 const KeyRule& fasth3_rule_for(Component c);
 
+std::span<const FileSpec> ph3_files() noexcept;
+std::span<const ComponentSpec> ph3_components() noexcept;
+const ComponentSpec* find_ph3_component(std::string_view id) noexcept;
+
 }  // namespace zethus::models::h3

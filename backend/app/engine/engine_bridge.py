@@ -302,6 +302,7 @@ def _ck(name: str) -> str:
 
 
 QWEN21_ENCODER = "Qwen3-VL-8B-Instruct/Qwen3-VL-8B-Instruct_bf16.safetensors"   # shared by both Qwen Image 2.1 checkpoints
+QWEN3_VL_4B_FOLDER = "Qwen3-VL-4B-Instruct"   # config + tokenizer of the P-H3 image text encoder
 
 FAMILY_SPECS: dict[str, dict] = {
     "wan22": {
@@ -465,6 +466,26 @@ FAMILY_SPECS: dict[str, dict] = {
         "model_type": "minimax_h3_ref2va_pruned",
         "audio_sample_rate": 32000,
         "features": {"prompt_enhancer": "ready", "rgba": "none", "inpaint": "none"},
+    },
+    "ph3_image": {
+        "label": "P-H3 Image (W4A16, 8 steps)",
+        "matches": ("p-h3-image_w4a16", "ph3_image", "p-h3-image"),
+        "kind": "image",
+        "fps": 24.0,
+        "steps": 8,
+        "size_snap": 32,
+        "frame_formula": (1, 0),
+        "files": {
+            "transformer": "ph3_image/p-h3-image_w4a16.safetensors",
+            "text_encoder": "ph3_image/p-h3-image_text_encoder_int8_convrot.safetensors",
+            "video_vae": "ph3_image/p-h3-image_vae_int8_convrot.safetensors",
+            "audio_vae": "MiniMax-H3-audio_vae_fp32.safetensors",
+        },
+        "gen_defaults": {"shift": 1.0, "audio_shift": 1.0, "solver": "euler",
+                         "guide_scale": 1.0, "guide_phases": 1},
+        "model_type": "minimax_h3_fl2va_pruned",
+        "audio_sample_rate": 32000,
+        "features": {"prompt_enhancer": "none", "rgba": "none", "inpaint": "none"},
     },
     "qwen21_noctq": {
         "label": "Qwen Image 2.1 Noct-Q 7B (int8 ConvRot, 25 steps)",
@@ -1433,6 +1454,7 @@ _LOADERS = {
     "ltx23_uncensored": lambda note, *a, **kw: _load_ltx("ltx23_uncensored", note, *a, **kw),
     "h3_fasth3_omni": lambda note, *a, **kw: _load_h3("h3_fasth3_omni", note, *a, **kw),
     "h3_fasth3_omni_w4a8": lambda note, *a, **kw: _load_h3("h3_fasth3_omni_w4a8", note, *a, **kw),
+    "ph3_image": lambda note, *a, **kw: _load_h3("ph3_image", note, *a, **kw),
     "qwen21_noctq": lambda note, *a, **kw: _load_qwen21("qwen21_noctq", note, *a, **kw),
     "ltx25_distilled": lambda note, *a, **kw: _load_ltx("ltx25_distilled", note, *a, **kw),
     "ltx23_distilled": lambda note, *a, **kw: _load_ltx("ltx23_distilled", note, *a, **kw),
@@ -4038,7 +4060,7 @@ def hybrid_prestage(job: dict, *, emit, encode=None, flush=None, staging_root=No
     # the same Qwen3-VL text encoder, token tags and CPU noise tape, staged by
     # h3_hybrid for the FL2VA route and the FastH3 Omni route alike. A fasth3 job
     # falling through to the Z-110 text-only path would stage the wrong material.
-    if family in ("h3_fl2va", "h3_fasth3_omni", "h3_fasth3_omni_w4a8", "h3_eros") or (family and family.startswith("h3_")):
+    if family in ("h3_fl2va", "h3_fasth3_omni", "h3_fasth3_omni_w4a8", "h3_eros", "ph3_image") or (family and family.startswith("h3_")):
         from . import h3_hybrid
         return h3_hybrid.h3_prestage(job, emit=emit, encode=encode, flush=flush,
                                      conditions=conditions, staging_root=staging_root,
@@ -4241,7 +4263,7 @@ def stamp_preset_record(result, job: dict):
 # route without an entry here is left to the core's own refusal.
 CORE_SIZE_SNAP = {
     "ltx25_distilled": 64, "ltx25_uncensored": 64,
-    "h3_fl2va": 32, "h3_fasth3_omni": 32, "h3_fasth3_omni_w4a8": 32,
+    "h3_fl2va": 32, "h3_fasth3_omni": 32, "h3_fasth3_omni_w4a8": 32, "ph3_image": 32,
 }
 
 
@@ -4739,8 +4761,12 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
     if result and not result.get("video_url") and result.get("output_file"):
         from pathlib import Path
         out = Path(result["output_file"])
-        # same URL shape the legacy path serves (/outputs/videos/<name>); the core writes under outputs/videos
-        result["video_url"] = f"/outputs/{out.parent.name}/{out.name}" if out.parent.name else f"/outputs/{out.name}"
+        url = f"/outputs/{out.parent.name}/{out.name}" if out.parent.name else f"/outputs/{out.name}"
+        # The core writes native stills under outputs/images; serve them as images, not clips.
+        if out.parent.name == "images" or result.get("codec") in ("png", "rgba"):
+            result["image_url"] = url
+        else:
+            result["video_url"] = url
     if result:
         # the attention that actually ran, on the terminal payload (Agent-UI 19:25):
         # job_started carries attention_resolved only while the session lives, so a

@@ -106,6 +106,8 @@ ROUTE_INPUT_ORDER = {
               "teacache", "step_cache", "continue_video", "continue_truncate"),
     "dit2d": ("image_start", "image_end", "mask", "base_image", "guide_frames", "loras", "denoising_strength", "camera_motion",
               "format", "teacache", "step_cache", "continue_video", "continue_truncate"),
+    "ph3_image": ("negative", "image_start", "image_end", "mask", "base_image", "guide_frames", "loras", "cfg",
+                  "denoising_strength", "camera_motion", "format", "teacache", "step_cache", "continue_video", "continue_truncate"),
 }
 # M458 Z-642: step_cache is not in the core's wire message at all (a first-block cache runs on the legacy H3 path only),
 # so a native or hybrid route would send nothing and drop it without a trace; the route refuses it.
@@ -227,7 +229,7 @@ def _refused_input(entry: dict, inputs: dict) -> tuple[str, str, str] | None:
             if move and move != "static":
                 return name, f"the camera move '{move}'", f"the camera move '{move}' is not defined by this route"
         elif name == "format":
-            allowed = ("png", "rgba") if kind == "dit2d" else ("mp4", "h264")
+            allowed = ("png", "rgba") if kind in ("dit2d", "ph3_image") else ("mp4", "h264")
             if value and value not in allowed:
                 return name, f"the export format '{value}'", f"the route produces {allowed[0]} only, not '{value}'"
         elif name == "teacache":

@@ -5,6 +5,7 @@ import functools
 import hashlib
 import math
 import os
+from collections import OrderedDict
 
 import numpy as np
 import torch
@@ -367,6 +368,39 @@ def _pil_to_video(image):
     return torch.from_numpy(np.asarray(image).copy()).permute(2, 0, 1).float().div_(127.5).sub_(1.0).unsqueeze(1)
 
 
+class _ReferenceEncodeCache:
+    def __init__(self, max_size_mb=256):
+        self._limit = int(max_size_mb * 1024 * 1024)
+        self._entries = OrderedDict()
+        self._size = 0
+
+    @property
+    def enabled(self):
+        return self._limit > 0
+
+    def get(self, key):
+        entry = self._entries.get(key)
+        if entry is not None:
+            self._entries.move_to_end(key)
+            return entry[0]
+        return None
+
+    def put(self, key, value):
+        if self._limit <= 0 or not torch.is_tensor(value):
+            return
+        size = value.numel() * value.element_size()
+        if size > self._limit:
+            return
+        previous = self._entries.pop(key, None)
+        if previous is not None:
+            self._size -= previous[1]
+        self._entries[key] = (value, size)
+        self._size += size
+        while self._entries and self._size > self._limit:
+            _, (_, dropped) = self._entries.popitem(last=False)
+            self._size -= dropped
+
+
 class MiniMaxH3Pipeline:
     refinement_api = "masked_video_sigma_v1"
 
@@ -402,6 +436,7 @@ class MiniMaxH3Pipeline:
         self.dialogue_whisper = None
         self.dtype = dtype
         self.text_encoder_cache = TextEncoderCache()
+        self.reference_encode_cache = _ReferenceEncodeCache()
         self._shared_offloadobj = None
         self._private_offloadobj = None
         self._interrupt = False
@@ -535,9 +570,22 @@ class MiniMaxH3Pipeline:
     def _configure_tiling(self, _tile_size):
         self.vae.enable_tiling(tile_sample_min_height=256, tile_sample_min_width=256)
 
-    def _encode_video(self, video, keep_all_latents=False):
+    def _encode_video(self, video, keep_all_latents=False, cache=False):
         self._check_abort()
-        return self.vae.encode_condition(video.unsqueeze(0), self.device, keep_all_latents=keep_all_latents).cpu()
+        cache = cache and self.reference_encode_cache.enabled
+        key = None
+        if cache:
+            digest = hashlib.sha256()
+            digest.update(b"video-all" if keep_all_latents else b"video-clips")
+            self._update_tensor_digest(digest, video)
+            key = digest.digest()
+            cached = self.reference_encode_cache.get(key)
+            if cached is not None:
+                return cached
+        latent = self.vae.encode_condition(video.unsqueeze(0), self.device, keep_all_latents=keep_all_latents).cpu()
+        if cache:
+            self.reference_encode_cache.put(key, latent)
+        return latent
 
     def _waveform(self, waveform, sample_rate):
         if waveform is None:
@@ -595,16 +643,29 @@ class MiniMaxH3Pipeline:
             waveforms.append(waveform)
         return waveforms
 
-    def _encode_audio(self, waveform):
+    def _encode_audio(self, waveform, cache=False):
         self._check_abort()
-        return self.audio_vae.encode(waveform.to(device=self.device, dtype=torch.float32)).cpu()
+        cache = cache and self.reference_encode_cache.enabled
+        key = None
+        if cache:
+            digest = hashlib.sha256()
+            digest.update(b"audio")
+            self._update_tensor_digest(digest, waveform)
+            key = digest.digest()
+            cached = self.reference_encode_cache.get(key)
+            if cached is not None:
+                return cached
+        latent = self.audio_vae.encode(waveform.to(device=self.device, dtype=torch.float32)).cpu()
+        if cache:
+            self.reference_encode_cache.put(key, latent)
+        return latent
 
     def _add_image_condition(self, image, frame_index, presentation, visual_latents, keyframes, anchor=None, timestep=None):
         video = _as_video(image)
         if video is None:
             return
         video = video[:, :1]
-        latent = self._encode_video(video)
+        latent = self._encode_video(video, cache=True)
         presentation.append({"type": "image", "frames": _qwen_frames(video.clone())})
         visual_latents.append(latent)
         keyframe = {"anchor": anchor or ("first" if frame_index == 0 else "last"), "latent_frame_count": latent.shape[2]}
@@ -616,7 +677,7 @@ class MiniMaxH3Pipeline:
 
     def _add_video_history(self, video, visual_latents, keyframes):
         with control_video_encoding():  # show VAE tile progress for videos, never for images
-            latent = self._encode_video(video, keep_all_latents=True)
+            latent = self._encode_video(video, keep_all_latents=True, cache=True)
         visual_latents.append(latent)
         keyframes.append({"anchor": "history", "latent_frame_count": latent.shape[2]})
 
@@ -639,7 +700,7 @@ class MiniMaxH3Pipeline:
         video = self._prepare_image_reference(image, target_width, target_height, image_refs_relative_size)
         if video is None:
             return
-        latent = self._encode_video(video)
+        latent = self._encode_video(video, cache=True)
         if self.fixed_prompt is None:
             presentation.append({"type": "image", "frames": _qwen_frames(video.clone())})
         visual_latents.append(latent)
@@ -666,8 +727,8 @@ class MiniMaxH3Pipeline:
         if video.shape[1] < 5 or (video.shape[1] - 5) % 17:
             raise ValueError(f"MiniMax H3 reference videos must contain 17n+5 preprocessed frames, got {video.shape[1]}")
         with control_video_encoding():
-            latent = self._encode_video(video)
-        audio_latent = self._encode_audio(soundtrack) if soundtrack is not None else None
+            latent = self._encode_video(video, cache=True)
+        audio_latent = self._encode_audio(soundtrack, cache=True) if soundtrack is not None else None
         if audio_latent is not None:
             presentation.append({"type": "audio"})
             audio_latents.append(audio_latent)
@@ -687,7 +748,7 @@ class MiniMaxH3Pipeline:
     def _add_audio_reference(self, waveform, presentation, audio_latents, refs):
         if waveform is None:
             return
-        latent = self._encode_audio(waveform)
+        latent = self._encode_audio(waveform, cache=True)
         presentation.append({"type": "audio"})
         audio_latents.append(latent)
         refs.append({"kind": "audio", "ref_audio_t": latent.shape[-1]})

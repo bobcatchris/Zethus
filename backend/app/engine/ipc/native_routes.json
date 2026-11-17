@@ -169,6 +169,14 @@
       "accepts": {"kind": "wan22", "adapters": true, "cfg": true, "negative": true},
       "qualification": "e2e_verified",
       "reason": "Wan 2.2 14B Dual-Stream DiT (high + low quanto int8) 100% native pipeline (resident int8 device cache across 40 blocks, GPU-resident UniPC sampler, causal VAE, native SentencePieceTokenizer UMT5 text encoding, raw picture decoding and outward outpainting in C++, LoRA adapter binding); Profile 4 peak dedicated 20,014 MB under 20,876 MB cap with 0.0 MB judged shared spill, cancel unwinding in 204.3 ms (<250 ms bound) (receipts native_gpu_gemm_check_20261112-205427.json, native_gpu_gemm_check_20261112-235037.json; claim native/qualification/wan22.json)"
+    },
+    {
+      "family": "ph3_image",
+      "capability_cell": "windows+gfx1100",
+      "mode": "native",
+      "accepts": {"kind": "ph3_image"},
+      "qualification": "build_verified",
+      "reason": "P-H3 Image W4A16 has an in-core text encoder, an in-core temporal-1 VAE and a native PNG export in zethus-core, but the family stays below the gateway's e2e_verified promotion line until the first real native image job is receipted"
     }
   ],
   "diagnostic_routes": [
@@ -178,6 +186,13 @@
       "capability_cell": "*",
       "qualification": "build_verified",
       "reason": "mock-core differential A/B (Z-072 diagnostic route; consulted only while ZETHUS_FORCE_ROUTE is set, never a production route)"
+    },
+    {
+      "route_id": "ph3-image-diagnostic-v1",
+      "family": "ph3_image",
+      "capability_cell": "windows+gfx1100",
+      "qualification": "build_verified",
+      "reason": "P-H3 Image W4A16 diagnostic native route; consulted only while ZETHUS_FORCE_ROUTE=ph3-image-diagnostic-v1, never a production route"
     }
   ]
 }

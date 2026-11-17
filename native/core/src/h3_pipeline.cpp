@@ -714,6 +714,57 @@ Result<StagedJob> read_staged_job(const StagedFiles& files, std::uint32_t text_d
   return job;
 }
 
+// A native-only caller has already encoded the text and drawn its own noise. Check the in-memory job just as thoroughly as the staged
+// one before any device work: no file I/O, but the same dimensions, token tags and finite values are still a contract of the runner.
+Result<StagedJob> check_native_job(const StagedJob& supplied, std::uint32_t text_dim) {
+  StagedJob in = supplied;
+  in.text_dim = text_dim;
+  if (in.text_tokens == 0 || in.text_tokens > kMaxTextTokens) return bad("the native text names no tokens, or too many");
+  if (in.text_states.size() != static_cast<std::size_t>(in.text_tokens) * text_dim) {
+    return bad("the native text states do not fill [tokens, text_dim]");
+  }
+  if (in.text_tags.size() != in.text_tokens) return bad("the native text tags are not one per token");
+  for (const std::uint8_t tag : in.text_tags) {
+    if (tag > 2) return bad("a native text tag is not 0 (video), 1 (text) or 2 (audio)");
+  }
+  for (const float value : in.text_states) {
+    if (!(std::fabs(value) <= kFloatMax)) return bad("the native text states contain a value that is not finite");
+  }
+  if (in.latent_frames == 0 || in.latent_height == 0 || in.latent_width == 0) {
+    return bad("the native noise tape needs latent frames and a latent grid");
+  }
+  if (in.latent_height % kPatchHeight != 0 || in.latent_width % kPatchWidth != 0) {
+    return bad("the native latent grid is not a multiple of the H3 patch");
+  }
+  const std::size_t video_count = static_cast<std::size_t>(kVideoLatentChannels) * in.latent_frames * in.latent_height * in.latent_width;
+  if (in.video_noise.size() != video_count) return bad("the native video noise does not fill [24, frames, height, width]");
+  for (const float value : in.video_noise) {
+    if (!(std::fabs(value) <= kFloatMax)) return bad("the native video noise contains a value that is not finite");
+  }
+  const std::size_t audio_count = static_cast<std::size_t>(kAudioLatentChannels) * kAudioChannels * in.audio_latents;
+  if (in.audio_noise.size() != audio_count) return bad("the native audio noise does not fill [32, 2, latents]");
+  for (const float value : in.audio_noise) {
+    if (!(std::fabs(value) <= kFloatMax)) return bad("the native audio noise contains a value that is not finite");
+  }
+  return in;
+}
+
+// A pinned ladder (P-H3 Image) is already exact float32; only the sampler's preconditions are checked here.
+Result<Schedule> check_explicit_schedule(const Schedule& supplied) {
+  if (supplied.video.size() < 2 || supplied.video.size() != supplied.audio.size()) {
+    return bad("an explicit H3 schedule needs equal video and audio ladders of at least two points");
+  }
+  if (supplied.video.back() != 0.0F || supplied.audio.back() != 0.0F) return bad("an explicit H3 schedule must end at zero");
+  for (std::size_t i = 0; i + 1 < supplied.video.size(); ++i) {
+    if (!(supplied.video[i] > supplied.video[i + 1]) || !(supplied.audio[i] > supplied.audio[i + 1]) ||
+        !(supplied.video[i] > 0.0F) || !(supplied.audio[i] > 0.0F) ||
+        !(std::fabs(supplied.video[i]) <= kFloatMax) || !(std::fabs(supplied.audio[i]) <= kFloatMax)) {
+      return bad(strf("an explicit H3 schedule is not descending and positive at point %zu", i));
+    }
+  }
+  return supplied;
+}
+
 // -------------------------------------------------------------------------------------------------------------------- the runner
 
 struct H3PipelineRunner::Owned {
@@ -789,7 +840,7 @@ Result<PipelineResult> H3PipelineRunner::run(const PipelineJob& job, const Pipel
 
   // ---- the job against this runner, before anything is read or created
   if (weights_ == nullptr) return make_error(Errc::Internal, "the pipeline runner has no weight source");
-  if (job.steps == 0) return bad("the job asks for no sampling steps");
+  if (job.steps == 0 && !job.native_schedule) return bad("the job asks for no sampling steps");
   if (!std::isfinite(job.fps) || job.fps <= 0.0) return bad("the job's frame rate must be finite and positive");
   if (!std::isfinite(job.grid_max_t) || !(job.grid_max_t > 0.0 && job.grid_max_t <= 1.0)) {
     return bad(strf("grid_max_t must be a number above 0 and at most 1, not %g", job.grid_max_t));
@@ -845,7 +896,8 @@ Result<PipelineResult> H3PipelineRunner::run(const PipelineJob& job, const Pipel
 
   // ---- the staged inputs, all of them, before the first byte reaches a device
   const Clock::time_point staged_begun = Clock::now();
-  Result<StagedJob> staged = read_staged_job(job.staged, dims_.text_dim);
+  Result<StagedJob> staged = job.native_input ? check_native_job(*job.native_input, dims_.text_dim)
+                                              : read_staged_job(job.staged, dims_.text_dim);
   if (!staged) return std::move(staged).take_error();
   StagedJob& input = *staged;
   if (job.height != 0 || job.width != 0) {
@@ -874,8 +926,9 @@ Result<PipelineResult> H3PipelineRunner::run(const PipelineJob& job, const Pipel
   }
 
   // Synthesize native latent noise if tape was not staged (Z-690)
-  if (input.video_noise.empty() || input.audio_noise.empty()) {
-    if (input.latent_frames == 0 || input.latent_height == 0 || input.latent_width == 0 || input.audio_latents == 0) {
+  if (input.video_noise.empty() || (input.audio_latents != 0 && input.audio_noise.empty())) {
+    if (input.latent_frames == 0 || input.latent_height == 0 || input.latent_width == 0 ||
+        (input.audio_latents != 0 && input.audio_noise.empty() && job.frames == 0)) {
       return bad("native noise tape requires job geometry (frames, height, width, fps) when noise is not staged");
     }
     std::vector<float> v_noise, a_noise;
@@ -885,7 +938,8 @@ Result<PipelineResult> H3PipelineRunner::run(const PipelineJob& job, const Pipel
     if (input.video_noise.empty()) input.video_noise = std::move(v_noise);
     if (input.audio_noise.empty()) input.audio_noise = std::move(a_noise);
   }
-  Result<Schedule> schedule = make_schedule(job.steps, job.shift, job.audio_shift, job.grid_max_t);
+  Result<Schedule> schedule = job.native_schedule ? check_explicit_schedule(*job.native_schedule)
+                                                  : make_schedule(job.steps, job.shift, job.audio_shift, job.grid_max_t);
   if (!schedule) return std::move(schedule).take_error();
   const std::uint32_t steps = schedule->steps();
   // The PDD plan of each step and stream: the share of the step's sigma interval that each fine interval of the heads' grid covers, made
@@ -938,7 +992,7 @@ Result<PipelineResult> H3PipelineRunner::run(const PipelineJob& job, const Pipel
   std::filesystem::path out_dir = job.output_dir;
   if (out_dir.empty()) out_dir = job.staged.text_hidden_states.parent_path();
   if (out_dir.empty()) out_dir = ".";
-  {
+  if (job.export_latents) {
     std::error_code ec;
     std::filesystem::create_directories(out_dir, ec);
     if (ec) return make_error(Errc::Io, strf("cannot create the output directory '%s': %s", out_dir.string().c_str(), ec.message().c_str()));
@@ -1180,12 +1234,17 @@ Result<PipelineResult> H3PipelineRunner::run(const PipelineJob& job, const Pipel
   const Clock::time_point export_begun = Clock::now();
   const std::vector<std::uint64_t> video_shape{1, kVideoLatentChannels, input.latent_frames, input.latent_height, input.latent_width};
   const std::vector<std::uint64_t> audio_shape{1, kAudioLatentChannels, kAudioChannels, input.audio_latents};
-  Result<LatentFacts> video_facts = write_latent(out_dir / std::string(kVideoLatentFile), kVideoLatentTensor, video_shape, video);
-  if (!video_facts) return std::move(video_facts).take_error();
-  Result<LatentFacts> audio_facts = write_latent(out_dir / std::string(kAudioLatentFile), kAudioLatentTensor, audio_shape, audio);
-  if (!audio_facts) return std::move(audio_facts).take_error();
-  result.video = std::move(video_facts).value();
-  result.audio = std::move(audio_facts).value();
+  if (job.export_latents) {
+    Result<LatentFacts> video_facts = write_latent(out_dir / std::string(kVideoLatentFile), kVideoLatentTensor, video_shape, video);
+    if (!video_facts) return std::move(video_facts).take_error();
+    Result<LatentFacts> audio_facts = write_latent(out_dir / std::string(kAudioLatentFile), kAudioLatentTensor, audio_shape, audio);
+    if (!audio_facts) return std::move(audio_facts).take_error();
+    result.video = std::move(video_facts).value();
+    result.audio = std::move(audio_facts).value();
+  } else {
+    result.video_latent = std::move(video);
+    result.audio_latent = std::move(audio);
+  }
   result.timings.export_ms = ms_between(export_begun, Clock::now());
   sample_vram();
 

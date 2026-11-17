@@ -33,7 +33,10 @@ except Exception:  # pragma: no cover
 try:
     import triton
     import triton.language as tl
-    from triton.language.extra.cuda import libdevice as tl_libdevice
+    if getattr(torch.version, "hip", None) is not None:
+        from triton.language.extra.hip import libdevice as tl_libdevice
+    else:
+        from triton.language.extra.cuda import libdevice as tl_libdevice
 
     _TRITON_AVAILABLE = True
 except Exception:  # pragma: no cover
@@ -216,8 +219,8 @@ if _TRITON_AVAILABLE:
         else:
             low_value = (low - 8).to(tl.float32)
             high_value = (high - 8).to(tl.float32)
-        low_value = tl.maximum(tl.minimum(tl_libdevice.rint(low_value * scale), 127.0), -127.0).to(tl.int8)
-        high_value = tl.maximum(tl.minimum(tl_libdevice.rint(high_value * scale), 127.0), -127.0).to(tl.int8)
+        low_value = tl.maximum(tl.minimum(tl_libdevice.nearbyint(low_value * scale), 127.0), -127.0).to(tl.int8)
+        high_value = tl.maximum(tl.minimum(tl_libdevice.nearbyint(high_value * scale), 127.0), -127.0).to(tl.int8)
         tl.store(output + row_offsets[:, None] * stride_on + (2 * byte_offsets)[None, :] * stride_ok, low_value, mask=mask)
         tl.store(output + row_offsets[:, None] * stride_on + (2 * byte_offsets + 1)[None, :] * stride_ok, high_value, mask=mask)
 
@@ -269,12 +272,31 @@ def _workspace_rows(k, n):
 
 
 def _kernel_backend(device):
-    if not _TRITON_AVAILABLE or device.type != "cuda" or torch.version.cuda is None:
+    if not _TRITON_AVAILABLE or device.type != "cuda":
         return None
     from shared.kernels import quanto_int8_triton
 
     with torch.cuda.device(device):
         return quanto_int8_triton if quanto_int8_triton.is_available(device) else None
+
+
+_ARGON = None
+_ARGON_CHECKED = False
+
+
+def _argon_gemm():
+    global _ARGON, _ARGON_CHECKED
+    if not _ARGON_CHECKED:
+        _ARGON_CHECKED = True
+        try:
+            from app.kernels import native_module
+
+            module = native_module("wmma")
+            if module is not None and hasattr(module, "gemm_argon_v2"):
+                _ARGON = module
+        except Exception:
+            pass
+    return _ARGON
 
 
 def _note_kernel(chunk_rows):
@@ -347,7 +369,21 @@ def _w4a8_rows(prepared, weight, bias, first, last):
         s_rel = weight._s_rel[start:end]
         if backend is not None:
             decoded = _decode_w4a8_triton(qdata, s_rel, weight._codebook, weight._group_size, workspace[:end - start])
-            backend.scaled_int8_mm(activation, decoded, activation_scale, weight._s_channel[start:end], out_dtype=dtype, out=tile)
+            w_scale = weight._s_channel[start:end]
+            argon = _argon_gemm()
+            done = False
+            if argon is not None and dtype == torch.bfloat16 and k % 64 == 0 and activation.is_contiguous() and decoded.is_contiguous():
+                ws = w_scale if w_scale.is_contiguous() else w_scale.contiguous()
+                gemm_out = torch.empty((rows, end - start), dtype=dtype, device=activation.device)
+                try:
+                    argon.gemm_argon_v2(activation.data_ptr(), decoded.data_ptr(), gemm_out.data_ptr(),
+                                        activation_scale.data_ptr(), ws.data_ptr(), rows, end - start, k, 44)
+                    tile.copy_(gemm_out)
+                    done = True
+                except Exception:
+                    pass
+            if not done:
+                backend.scaled_int8_mm(activation, decoded, activation_scale, w_scale, out_dtype=dtype, out=tile)
         else:
             decoded = _decode_w4a8_torch(qdata, s_rel, weight._codebook, weight._group_size)
             accum = _portable_int_mm(activation, decoded)

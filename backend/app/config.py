@@ -157,6 +157,7 @@ MODEL_STATED_PROFILE_SOURCES = {
     "h3_fl2va": None,         # minimax_h3_fl2va.json states no profile
     "h3_fasth3_omni": None,   # minimax_h3_ref2va_pruned.json states no profile
     "h3_fasth3_omni_w4a8": None,   # minimax_h3_ref2va_pruned.json states no profile
+    "ph3_image": None,             # p-h3-image_w4a16: native image family, no override profile
     "ltx25_uncensored": ("ltx2_25_22B_uncensored_q6_k", "override_profile"),
     "ltx23_uncensored": ("ltx2_22b_uncensored_q6_k", "override_profile"),
     "ltx25_distilled": ("ltx2_25_22B_distilled", "override_profile"),
@@ -219,7 +220,7 @@ ATTENTION_LABELS = {
     "sage": "Sage - quantized attention (needs its own runtime)",
     "sdpa": "SDPA - PyTorch's portable fallback",
 }
-ATTENTION_FAMILY_AUTO = {"h3_eros": "veda", "h3_fl2va": "veda", "h3_fasth3_omni": "vsa", "h3_fasth3_omni_w4a8": "vsa"}
+ATTENTION_FAMILY_AUTO = {"h3_eros": "veda", "h3_fl2va": "veda", "h3_fasth3_omni": "vsa", "h3_fasth3_omni_w4a8": "vsa", "ph3_image": "flash"}
 # The modes each family's manifest DECLARES (``attention_modes`` in native/manifests/<family>.json).
 # The core's H3 validator refuses an explicit mode outside the family's own list, by name
 # (``ipc_engine.cpp:558-566``), so the hybrid path must never hand it one. Z-290: the Studio offers
@@ -231,6 +232,7 @@ ATTENTION_FAMILY_MODES = {
     "h3_fasth3_omni": ("vsa",),
     "h3_fasth3_omni_w4a8": ("vsa",),
     "h3_fl2va": ("sdpa", "flash", "veda"),
+    "ph3_image": ("sdpa", "flash"),
 }
 _ATTENTION = ATTENTION_DEFAULT
 # What the platform can run, filled in by the worker once it has probed the card (the gateway never

@@ -1,0 +1,114 @@
+{
+  "schema": "zethus.native.manifest/1",
+  "family": "ph3_image",
+  "note": "Measured from the files present when the manifest was generated. It records structure (names, types, shapes, sizes), the key binding the loader applies, and the embedded config; it is not a licence or a provenance statement.",
+  "scheduler": "manual_8_steps_euler",
+  "sigmas": {
+    "stage_1": [
+      1,
+      0.984753,
+      0.967905,
+      0.951688,
+      0.925372,
+      0.881923,
+      0.810083,
+      0.528718,
+      0
+    ]
+  },
+  "shift": 1,
+  "audio_shift": 1,
+  "fps": 24,
+  "size_snap": 32,
+  "frame_formula": [
+    1,
+    0
+  ],
+  "frame_min": 1,
+  "audio_sample_rate": 32000,
+  "quant": {
+    "transformer": "w4a8",
+    "text_encoder": "int8_convrot",
+    "video_vae": "int8_convrot",
+    "audio_vae": "fp32"
+  },
+  "min_abi": "1.20",
+  "backend_capabilities": [
+    "gemm",
+    "gemm.int8",
+    "op.row_norm",
+    "op.bias_add",
+    "op.softmax_rows",
+    "op.heads_split",
+    "op.heads_merge",
+    "op.add",
+    "op.conv",
+    "op.dequant_w4a8"
+  ],
+  "golden_workloads": [],
+  "attention_modes": [
+    "sdpa",
+    "flash"
+  ],
+  "cache_modes": [
+    "none"
+  ],
+  "components": [
+    {
+      "id": "transformer",
+      "path": "ph3_image/p-h3-image_w4a16.safetensors",
+      "rule": "H3_STRIP_WRAPPERS",
+      "file_size": 13362074768,
+      "tensor_count": 1284,
+      "tensor_table_sha256": "a70db8b51006cd59dcd3b9d0c1d76c30a50d51a0a8e31131cadc952c2557bef5",
+      "binding_count": 1284,
+      "binding_table_sha256": "1ed551d01cfeeef4b0003b7b6531d157907c917f643bc1c82d5b8ca2667d6f08",
+      "skipped": 0,
+      "passthrough": false,
+      "config_sha256": "",
+      "file_sha256": "de9fcb943a389f33d9cb008f08083033717e8d910dde99acc97bae6139894873"
+    },
+    {
+      "id": "text_encoder",
+      "path": "ph3_image/p-h3-image_text_encoder_int8_convrot.safetensors",
+      "rule": "H3_STRIP_TEXT_ENCODER_WRAPPER",
+      "file_size": 5120870504,
+      "tensor_count": 1225,
+      "tensor_table_sha256": "d657b927826663751521965bd4bcae5741dc5b01818406cbde50227e01714a9e",
+      "binding_count": 1225,
+      "binding_table_sha256": "59020a35390c106d58759395d2dfe2bd623bd23ca5e91650ac84b05b851ee899",
+      "skipped": 0,
+      "passthrough": false,
+      "config_sha256": "",
+      "file_sha256": "fb42c9ff0597e61729475d0b48b69b591ffe06d0b442a79dde22b14fadbe1c0f"
+    },
+    {
+      "id": "video_vae",
+      "path": "ph3_image/p-h3-image_vae_int8_convrot.safetensors",
+      "rule": "H3_VIDEO_VAE_PREPROCESS",
+      "file_size": 3146996440,
+      "tensor_count": 849,
+      "tensor_table_sha256": "4c1600a8610abe8329adc2b3b568307ba6b42a3d2cef2b30a22567d6d44164be",
+      "binding_count": 847,
+      "binding_table_sha256": "173056ae265e8c55be2906982528f0fafee4cb5ae538b0a69a48381aee93952c",
+      "skipped": 2,
+      "passthrough": false,
+      "config_sha256": "",
+      "file_sha256": "583e0d43354b6b833aa9a0815a5fac831b1ef6d0c19a7eaa0616980a3dab5ffe"
+    },
+    {
+      "id": "audio_vae",
+      "path": "MiniMax-H3-audio_vae_fp32.safetensors",
+      "rule": "H3_AUDIO_VAE_PREPROCESS",
+      "file_size": 605429308,
+      "tensor_count": 1087,
+      "tensor_table_sha256": "406e4307fb8baa4a526d4991516a2d3235a811cb5d3af84e21acdefc71b7989e",
+      "binding_count": 1087,
+      "binding_table_sha256": "addd1f9fbf45833c76cb20055901ebb7d2f99becefb1c69d366a047ea61c7403",
+      "skipped": 0,
+      "passthrough": false,
+      "config_sha256": "",
+      "file_sha256": "37dddc2f3e6d5d5139d823d5ea283bbf304dadcb885b1ccda818aa13dade5ea2"
+    }
+  ]
+}

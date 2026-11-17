@@ -1,0 +1,242 @@
+#include "zethus/core/ph3_pipeline.hpp"
+
+#include <algorithm>
+#include <charconv>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <utility>
+
+#include "zethus/core/h3_transformer.hpp"
+#include "zethus/core/ph3_text.hpp"
+#include "zethus/core/ph3_vae.hpp"
+#include "zethus/media/image.hpp"
+
+namespace zethus::core::ph3 {
+namespace {
+
+using Clock = std::chrono::steady_clock;
+
+double ms_between(const Clock::time_point& from, const Clock::time_point& to) {
+  return std::chrono::duration<double, std::milli>(to - from).count();
+}
+
+Error fail(const std::string& message) { return make_error(Errc::Internal, message); }
+
+// The offline parity harness: ZETHUS_PH3_DEBUG_DIR has a native run leave the text states, the seeded noise and the final
+// latent behind as raw float32, ZETHUS_PH3_SIGMAS replaces the pinned ladder (a two-point ladder makes a one-model-call run),
+// and ZETHUS_PH3_SKIP_VAE stops after the transformer so a diagnostic run never pays the decode.
+void dump_f32(const char* dir, const char* name, const float* values, std::size_t count) {
+  std::error_code ec;
+  std::filesystem::create_directories(dir, ec);
+  std::ofstream out(std::filesystem::path(dir) / name, std::ios::binary | std::ios::trunc);
+  out.write(reinterpret_cast<const char*>(values), static_cast<std::streamsize>(count * sizeof(float)));
+}
+
+std::vector<double> env_sigmas() {
+  const char* text = std::getenv("ZETHUS_PH3_SIGMAS");
+  if (text == nullptr || *text == '\0') return {};
+  std::vector<double> parsed;
+  std::string_view rest(text);
+  while (!rest.empty()) {
+    const std::size_t comma = rest.find(',');
+    const std::string token(rest.substr(0, comma));
+    rest = comma == std::string_view::npos ? std::string_view{} : rest.substr(comma + 1);
+    parsed.push_back(std::stod(token));
+  }
+  return parsed;
+}
+
+}  // namespace
+
+Result<Ph3ImageResult> generate_image(host::Context& context, const Ph3ImageFiles& files, const Ph3ImageJob& job,
+                                      const Ph3Callbacks& callbacks) {
+  const auto begun = Clock::now();
+  Ph3ImageResult result;
+  const auto cancelled = [&callbacks] { return callbacks.cancelled && callbacks.cancelled(); };
+  const auto phase = [&callbacks](const char* name) {
+    if (callbacks.phase) callbacks.phase(name);
+  };
+
+  if (job.prompt.empty()) return make_error(Errc::InvalidArgument, "ph3_image needs a nonempty prompt");
+  const std::vector<double> ladder_override = env_sigmas();
+  const std::vector<double>& sigmas = ladder_override.empty() ? job.sigmas : ladder_override;
+  const char* debug_dir = std::getenv("ZETHUS_PH3_DEBUG_DIR");
+  const bool skip_vae = std::getenv("ZETHUS_PH3_SKIP_VAE") != nullptr;
+  if (sigmas.size() < 2) return make_error(Errc::InvalidArgument, "ph3_image needs the model's pinned sigma ladder");
+  if (job.size_snap == 0) return make_error(Errc::InvalidArgument, "ph3_image's size snap cannot be zero");
+  const std::uint32_t latent_h = (job.height + job.size_snap - 1) / job.size_snap;
+  const std::uint32_t latent_w = (job.width + job.size_snap - 1) / job.size_snap;
+  if (latent_h == 0 || latent_w == 0) return make_error(Errc::InvalidArgument, "ph3_image needs a nonzero width and height");
+  if (latent_h % 2 != 0 || latent_w % 2 != 0) {
+    return make_error(Errc::InvalidArgument, "ph3_image needs a latent grid with even extents (the H3 patch is 2x2)");
+  }
+  if (job.attention == h3::AttentionChoice::Veda || job.attention == h3::AttentionChoice::Vsa) {
+    return make_error(Errc::Unsupported, "ph3_image declares only the dense 'sdpa' and 'flash' attention modes");
+  }
+  if (job.attention == h3::AttentionChoice::Flash && job.activation != DType::BF16) {
+    return make_error(Errc::Unsupported, "ph3_image attention 'flash' runs on bfloat16 activations; ask for 'sdpa'");
+  }
+
+  // ---- text: the 4B Qwen3-VL encoder and its P-H3 connector, both in this process.
+  phase("ph3_text_encode");
+  const Clock::time_point text_begun = Clock::now();
+  auto text_result = Ph3TextEncoder::load(files.text_encoder, files.tokenizer, files.config, cancelled);
+  if (!text_result) return std::move(text_result).take_error();
+  auto encoder = std::move(text_result).value();
+  auto encoded = encoder->encode(job.prompt, cancelled);
+  if (!encoded) return std::move(encoded).take_error();
+  if (cancelled()) return make_error(Errc::Cancelled, "ph3_image text encode cancelled");
+  result.text_tokens = encoded->num_tokens;
+  result.text_encode_ms = ms_between(text_begun, Clock::now());
+  if (debug_dir != nullptr) dump_f32(debug_dir, "ph3_text_f32.bin", encoded->hidden_states.data(), encoded->hidden_states.size());
+  encoder.reset();  // the 5 GB encoder has no further part in this job
+
+  h3::StagedJob input;
+  input.text_dim = 5120;
+  input.text_tokens = encoded->num_tokens;
+  input.text_states = std::move(encoded->hidden_states);
+  input.text_tags = encoded->tags;
+  input.latent_frames = 1;
+  input.latent_height = latent_h;
+  input.latent_width = latent_w;
+  input.audio_latents = 0;
+  h3::generate_h3_latent_noise(static_cast<std::uint64_t>(job.seed), input.latent_frames, input.latent_height, input.latent_width,
+                               input.audio_latents, input.video_noise, input.audio_noise);
+  if (cancelled()) return make_error(Errc::Cancelled, "ph3_image noise draw cancelled");
+  if (debug_dir != nullptr) dump_f32(debug_dir, "ph3_noise_f32.bin", input.video_noise.data(), input.video_noise.size());
+
+  h3::Schedule schedule;
+  schedule.video.reserve(sigmas.size());
+  for (const double sigma : sigmas) {
+    if (!std::isfinite(sigma)) return make_error(Errc::InvalidArgument, "ph3_image's sigma ladder holds a non-finite value");
+    schedule.video.push_back(static_cast<float>(sigma));
+  }
+  schedule.audio = schedule.video;
+
+  // ---- transformer: PH3 uses the Eros-shaped H3 transformer (50 blocks, 4097x16 AdaLN curve, dense heads), with no sparse module.
+  // The image checkpoint's token refiner is its final norm alone: no refiner blocks exist to read, so none may run.
+  h3::TransformerDims dims = h3::eros_transformer_dims();
+  dims.refiner_blocks = 0;
+  Result<h3::H3PipelineRunner> runner = h3::H3PipelineRunner::from_checkpoint(context, dims, files.transformer, {}, {});
+  if (!runner) return std::move(runner).take_error();
+
+  h3::PipelineJob pjob;
+  pjob.native_input = std::move(input);
+  pjob.native_schedule = std::move(schedule);
+  pjob.export_latents = false;
+  pjob.steps = static_cast<std::uint32_t>(sigmas.size()) - 1u;
+  pjob.shift = 1.0;
+  pjob.audio_shift = 1.0;
+  pjob.fps = 24.0;
+  pjob.grid_max_t = 1.0;
+  pjob.seed = job.seed;
+  pjob.attention = job.attention;
+  pjob.activation = job.activation;
+  pjob.engine_call_casts = job.engine_call_casts;
+  // The H3 video run's own diagnostics, honoured here as well: ZETHUS_H3_TAPS=<directory> writes the first model call's tensors, and
+  // ZETHUS_H3_TAP_BLOCKS=0,1,49 names the blocks whose output is kept.
+  if (const char* taps = std::getenv("ZETHUS_H3_TAPS"); taps != nullptr && *taps != '\0') {
+    pjob.tap_dir = std::filesystem::path(taps);
+    if (const char* listed = std::getenv("ZETHUS_H3_TAP_BLOCKS"); listed != nullptr && *listed != '\0') {
+      std::string_view rest(listed);
+      while (!rest.empty()) {
+        const std::size_t comma = rest.find(',');
+        const std::string_view item = rest.substr(0, comma);
+        std::uint32_t block = 0;
+        const auto parsed = std::from_chars(item.data(), item.data() + item.size(), block);
+        if (item.empty() || parsed.ec != std::errc{} || parsed.ptr != item.data() + item.size()) {
+          return make_error(Errc::InvalidArgument, "ZETHUS_H3_TAP_BLOCKS is not a comma list of block numbers");
+        }
+        pjob.tap_blocks.push_back(block);
+        rest = comma == std::string_view::npos ? std::string_view{} : rest.substr(comma + 1);
+      }
+    }
+  }
+  // No staged geometry checks: the in-memory input already carries the grid, and PH3 has no audio stream.
+
+  h3::PipelineCallbacks runner_callbacks;
+  runner_callbacks.phase = callbacks.phase;
+  runner_callbacks.step = callbacks.step;
+  runner_callbacks.vram = callbacks.vram;
+  runner_callbacks.cancelled = callbacks.cancelled;
+  Result<h3::PipelineResult> done = runner->run(pjob, runner_callbacks);
+  if (!done) return std::move(done).take_error();
+  const std::size_t wanted_latent = static_cast<std::size_t>(24) * latent_h * latent_w;
+  if (done->video_latent.size() != wanted_latent) {
+    return fail("the PH3 transformer returned " + std::to_string(done->video_latent.size()) + " latent values, expected " +
+                std::to_string(wanted_latent));
+  }
+  result.steps = done->steps;
+  result.packed_tokens = done->packed_tokens;
+  result.latent_height = latent_h;
+  result.latent_width = latent_w;
+  result.attention = done->attention;
+  result.kernel = done->kernel;
+  result.attention_note = done->attention_note;
+  result.denoise_ms = done->timings.denoise_ms;
+  result.vram_dedicated_peak_mb = done->vram_dedicated_peak_mb;
+
+  // ---- the temporal-1 PH3 VAE. It is loaded only after the transformer's mapped weights have been released by the runner.
+  if (debug_dir != nullptr) dump_f32(debug_dir, "ph3_final_latent_f32.bin", done->video_latent.data(), done->video_latent.size());
+  if (skip_vae) {
+    result.total_ms = ms_between(begun, Clock::now());
+    phase("end_to_end");
+    return result;
+  }
+  phase("ph3_vae_decode");
+  const Clock::time_point vae_begun = Clock::now();
+  auto vae = Ph3VideoVae::load(files.video_vae, cancelled);
+  if (!vae) return std::move(vae).take_error();
+  auto rgb = (*vae)->decode(done->video_latent, 1, latent_h, latent_w, cancelled);
+  if (!rgb) return std::move(rgb).take_error();
+  if (cancelled()) return make_error(Errc::Cancelled, "ph3_image VAE decode cancelled");
+  const std::uint32_t out_w = latent_w * 16;
+  const std::uint32_t out_h = latent_h * 16;
+  if (rgb->size() != static_cast<std::size_t>(3) * out_w * out_h) {
+    return fail("the PH3 VAE returned " + std::to_string(rgb->size()) + " bytes, expected " +
+                std::to_string(static_cast<std::size_t>(3) * out_w * out_h));
+  }
+  result.vae_decode_ms = ms_between(vae_begun, Clock::now());
+
+  media::RgbaImage image;
+  image.width = static_cast<int>(out_w);
+  image.height = static_cast<int>(out_h);
+  image.pixels.resize(static_cast<std::size_t>(out_w) * out_h * 4);
+  for (std::size_t pixel = 0; pixel < static_cast<std::size_t>(out_w) * out_h; ++pixel) {
+    const std::size_t src = pixel * 3;
+    const std::size_t dst = pixel * 4;
+    image.pixels[dst] = (*rgb)[src];
+    image.pixels[dst + 1] = (*rgb)[src + 1];
+    image.pixels[dst + 2] = (*rgb)[src + 2];
+    image.pixels[dst + 3] = 255;
+  }
+
+  // ---- the media file is written here, in C++, by the same native media library the other image families use.
+  phase("image_export");
+  const Clock::time_point export_begun = Clock::now();
+  if (job.output_file.empty()) return make_error(Errc::InvalidArgument, "ph3_image needs an output file");
+  std::error_code ec;
+  std::filesystem::create_directories(job.output_file.parent_path(), ec);
+  if (ec) return make_error(Errc::Io, "cannot create the PH3 output directory: " + ec.message());
+  auto written = media::write_image_file(job.output_file, image, 95, false, false);
+  if (!written) return std::move(written).take_error();
+  const std::uint64_t bytes = std::filesystem::file_size(job.output_file, ec);
+  if (ec) return make_error(Errc::Io, "the PH3 image file could not be measured: " + ec.message());
+  result.export_ms = ms_between(export_begun, Clock::now());
+  result.output_file = job.output_file;
+  result.file_size_bytes = bytes;
+  result.width_out = out_w;
+  result.height_out = out_h;
+  result.total_ms = ms_between(begun, Clock::now());
+  phase("end_to_end");
+  return result;
+}
+
+}  // namespace zethus::core::ph3

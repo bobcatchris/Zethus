@@ -16,7 +16,7 @@ from .convrot_layout import get_convrot_layout
 from .latent_upscaler import MiniMaxH3LatentUpscaler
 from .pipeline import MiniMaxH3Pipeline
 from . import rocm_tuning, rocm_vae
-from .text_encoder import MiniMaxH3TextEncoder, load_h3_qwen_config
+from .text_encoder import MiniMaxH3TextEncoder, PH3ImageTextEncoder, load_h3_qwen_config
 from .transformer import MiniMaxH3Model, get_linear_split_map
 from .video_vae import MiniMaxH3VideoVAE, get_video_vae_linear_split_map, group_qkv_rows
 from .viggle import load_fixed_prompt
@@ -223,30 +223,41 @@ def _load_transformer(filename, dtype, qkv_splitting=True, qkv_layout="interleav
     return transformer
 
 
-def _load_text_encoder(filename, dtype):
-    config_path = fl.locate_file(os.path.join(TEXT_ENCODER_FOLDER, "config.json"))
-    config = load_h3_qwen_config(config_path)
+def _load_ph3_text_connector(text_encoder, filename):
+    connector = text_encoder.text_connector
+    with safe_open(filename, framework="pt", device="cpu") as handle:
+        for name, parameter in connector.named_parameters():
+            parameter.data = handle.get_tensor("text_connector." + name).clone()
+    connector.requires_grad_(False)
+
+
+def _load_text_encoder(filename, dtype, config_folder=None, ph3_image=False):
+    config_path = fl.locate_file(os.path.join(config_folder or TEXT_ENCODER_FOLDER, "config.json"))
+    config = load_h3_qwen_config(config_path, num_layers=None if ph3_image else 50)
     with init_empty_weights(include_buffers=True):
-        text_encoder = MiniMaxH3TextEncoder(config)
+        text_encoder = PH3ImageTextEncoder(config) if ph3_image else MiniMaxH3TextEncoder(config)
     text_encoder.visual.rotary_pos_emb.reset_inv_freq()
     text_encoder.language_model.rotary_emb.reset_inv_freq()
     text_encoder.requires_grad_(False)
     offload.load_model_data(text_encoder, filename, writable_tensors=False, default_dtype=dtype,
                             preprocess_sd=_strip_text_encoder_wrapper, ignore_unused_weights=True)
+    if ph3_image:
+        _load_ph3_text_connector(text_encoder, fl.locate_file(filename))
     runtime.lookup_on_cpu(text_encoder.language_model.embed_tokens)  # the 1.5 GB token table stays in RAM: mmgp looks up the prompt's rows on the CPU
     text_encoder.set_tokenizer(os.path.dirname(config_path))
     text_encoder.eval().requires_grad_(False)
     return text_encoder
 
 
-def _load_video_vae(filename, qkv_splitting=True, upsampling=False):
+def _load_video_vae(filename, qkv_splitting=True, upsampling=False, ph3_image=False):
     lightvae = filename in (VIDEO_VAE_LIGHT_FILE, VIDEO_VAE_LIGHT_INT8_FILE)
     filename = fl.locate_file(filename)
     dtype = quant_router.load_metadata_state_dict(filename)[0]["encoder.conv_in.weight"].dtype
     dtype = torch.float16 if dtype == torch.float32 else dtype  # checkpoint-native FP16/BF16; FP32 wastes VRAM for little precision
     print(f"Loading MiniMax H3 Video VAE '{filename}'...")
     with init_empty_weights(include_buffers=False):
-        vae = MiniMaxH3VideoVAE(upsampling=upsampling, decoder_num_layers=12 if lightvae else 36)
+        vae = MiniMaxH3VideoVAE(upsampling=upsampling, decoder_num_layers=12 if lightvae else 36,
+                                temporal_downsample_factors=(1, 1, 1, 1, 1, 1) if ph3_image else None)
     split_map = get_video_vae_linear_split_map() if qkv_splitting else None
     if split_map is not None:
         offload.split_linear_modules(vae, split_map)
@@ -258,6 +269,10 @@ def _load_video_vae(filename, qkv_splitting=True, upsampling=False):
                 state_dict["_" + name] = state_dict.pop(name)
             else:
                 state_dict.pop(name, None)
+        if ph3_image and "decoder.mask_token" not in state_dict:
+            # The single-frame VAE carries no learned mask token; its registered buffer stays zeros.
+            probe = state_dict.get("decoder.register_tokens")
+            state_dict["decoder.mask_token"] = torch.zeros(1, 1, 2048, dtype=probe.dtype if probe is not None else dtype)
         if upsampling:
             # B32 consumes source RGB encoder features and is not part of latent decoding.
             for name in [key for key in state_dict if key.startswith("detail_b32.")]:

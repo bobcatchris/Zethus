@@ -283,6 +283,13 @@ zethus_add_test(qwen_vl_test
     SOURCES core/qwen_vl_test.cpp
     LIBS zethus_qwen_vl)
 
+zethus_add_test(ph3_parity_test
+    SOURCES core/ph3_parity_test.cpp
+    LIBS zethus_h3 zethus_tokenizers
+    LABELS real-files
+    SKIPPABLE
+    TIMEOUT 900)
+
 # Z-839 Step 5: H3VideoVae, H3AudioVae, and native video muxing. Host code only.
 zethus_add_test(h3_vae_test
     SOURCES core/h3_vae_test.cpp

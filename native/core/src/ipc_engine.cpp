@@ -21,6 +21,7 @@
 #include "zethus/core/wan22_pipeline.hpp"
 #include "zethus/core/dit2d_pipeline.hpp"
 #include "zethus/core/qwen9b_text.hpp"
+#include "zethus/core/ph3_pipeline.hpp"
 #include "zethus/core/vram_tier.hpp"  // Z-820 O4: the door judges at the device's own tier
 #include "zethus/formats/json.hpp"
 #include "zethus/media/image.hpp"
@@ -124,6 +125,9 @@ bool is_h3_family(std::string_view family) {
   return canonical == "h3_fl2va" || canonical == "h3_eros" || is_fasth3_family(family);
 }
 
+// P-H3 Image is an H3-shaped transformer, but not a staged H3 job: this family has its own 100% in-core route.
+bool is_ph3_family(std::string_view family) { return models::canonical_family(family) == "ph3_image"; }
+
 bool is_wan22_family(std::string_view family) { return models::canonical_family(family) == "wan22"; }
 
 bool is_ltx_family(std::string_view family) {
@@ -141,7 +145,7 @@ bool is_dit2d_family(std::string_view family) {
 }
 
 bool has_native_pipeline(std::string_view family) {
-  return is_ltx_family(family) || is_h3_family(family) || is_wan22_family(family) || is_dit2d_family(family);
+  return is_ltx_family(family) || is_h3_family(family) || is_ph3_family(family) || is_wan22_family(family) || is_dit2d_family(family);
 }
 
 // What `auto` is for a family whose manifest declares attention modes and no dense one: FastH3 Omni lists only "vsa", its dense flash is
@@ -720,6 +724,56 @@ std::string validate_h3_job(const GenerateSpec& spec, const models::Manifest* ma
   return {};
 }
 
+// P-H3 Image is a 100% in-core image route: the gateway stages nothing, and no Python engine component takes part. A staged tensor
+// arriving here means a caller tried to force the old hybrid envelope onto this family, so the job is refused by named field.
+std::string validate_ph3_image_job(const GenerateSpec& spec, const models::Manifest* manifest) {
+  for (const auto* staged : {&spec.text_hidden_states, &spec.negative_text_hidden_states, &spec.text_token_tags,
+                             &spec.initial_video_noise, &spec.initial_audio_noise, &spec.first_frame_latent, &spec.end_frame_latent}) {
+    if (staged->has_value()) return "ph3_image is 100% in-core: pre-staged tensors are not accepted by this route";
+  }
+  if (!spec.image_refs.empty()) {
+    return "reference images are not yet defined by the native ph3_image route (the in-core text encoder does not take Qwen vision items)";
+  }
+  if (spec.image_start || spec.image_end || spec.mask || spec.base_image || !spec.guide_frames.empty() || !spec.loras.empty()) {
+    return "conditioning inputs (images, guides, mask, base image, LoRAs) are not defined by this route";
+  }
+  if (!spec.negative_prompt.empty() || spec.negative_text_hidden_states) {
+    return "negative conditioning is not defined by this route (the image model has one 8-step guide phase)";
+  }
+  if (spec.prompt.empty()) return "a prompt is required";
+  if (spec.teacache || spec.rgba) return "teacache and RGBA export are not defined by this route";
+  if (const std::string move = folded_move_id(spec.camera_motion); !move.empty() && move != "static") {
+    return "the camera move '" + move + "' is not defined by a still-image route";
+  }
+  if (!spec.format.empty() && spec.format != "png") return "the ph3_image route produces PNG stills only, not '" + spec.format + "'";
+  if (spec.frames != 0 && spec.frames != 1) return "frames must be 1 (or 0 for the family default) on a still-image route";
+  if (spec.cfg != 0.0 && std::fabs(spec.cfg - 1.0) > 1e-9) return "cfg must be 1.0 for this route (no classifier-free guidance); 0 takes it";
+  if (!std::isfinite(spec.denoising_strength) || (spec.denoising_strength != 0.0 && std::fabs(spec.denoising_strength - 1.0) > 1e-9)) {
+    return "denoising_strength must be 0 (unset) or 1 on this route";
+  }
+  const models::ManifestFamilyFields* fields = manifest != nullptr && manifest->family_fields ? &*manifest->family_fields : nullptr;
+  if (fields == nullptr) return "the ph3_image manifest declares no family fields";
+  if (spec.steps != 0 && fields->stage_1_sigmas.size() > 1) {
+    const std::uint32_t locked = static_cast<std::uint32_t>(fields->stage_1_sigmas.size()) - 1u;
+    if (spec.steps != locked) return strf("steps %u contradicts this family's pinned %u-step ladder (0 takes it)", spec.steps, locked);
+  }
+  const std::uint32_t snap = fields->size_snap != 0 ? fields->size_snap : 32;
+  if (spec.width == 0 || spec.height == 0) return strf("width and height are required; both sides snap to %u", snap);
+  const std::uint32_t latent_w = (spec.width + snap - 1) / snap;
+  const std::uint32_t latent_h = (spec.height + snap - 1) / snap;
+  if (latent_w % 2 != 0 || latent_h % 2 != 0) {
+    return strf("%ux%u gives a %ux%u latent grid; both extents must be even (the H3 patch is 2x2)", spec.width, spec.height, latent_w,
+                latent_h);
+  }
+  const Result<h3::AttentionChoice> choice = h3::parse_attention_choice(spec.attention_mode);
+  if (!choice) return choice.error().message;
+  const std::string name = h3::attention_choice_name(*choice);
+  if (name != "auto" && name != "sdpa" && name != "flash") {
+    return "attention '" + name + "' is not one of ph3_image's modes (sdpa, flash)";
+  }
+  return {};
+}
+
 std::string validate_wan22_job(const GenerateSpec& spec, const models::Manifest* manifest) {
   if (staged_by_path(spec.text_hidden_states)) {
     if (!staged_by_path(spec.negative_text_hidden_states)) {
@@ -857,7 +911,8 @@ std::string JobEngine::validate(const GenerateSpec& spec) const {
       if (models::canonical_family(m.family) == found->family) manifest = &m;
     }
     const std::string problem =
-        is_h3_family(found->family)
+        is_ph3_family(found->family) ? validate_ph3_image_job(spec, manifest)
+        : is_h3_family(found->family)
             ? validate_h3_job(spec, manifest, found->family,
                               static_cast<bool>(is_fasth3_family(found->family) ? config_.h3_vsa_attention : config_.h3_sparse_attention))
             : is_wan22_family(found->family) ? validate_wan22_job(spec, manifest)
@@ -1564,6 +1619,10 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
                            const std::function<std::optional<Clock::time_point>()>& cancelled_at,
                            const std::function<void(Clock::time_point)>& finish_cancelled, std::int64_t seed,
                            const SettingsRequest& applied) {
+  if (is_ph3_family(job->model.family)) {
+    run_ph3_image(job, finish, fail, cancelled_at, finish_cancelled, seed);
+    return;
+  }
   if (is_h3_family(job->model.family)) {
     run_h3(job, finish, fail, cancelled_at, finish_cancelled, seed);
     return;
@@ -2412,6 +2471,229 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
     outcome->output_audio_latent = PayloadRef{std::nullopt, std::nullopt, done->audio.path.string()};
   }
   finish(std::move(completed));
+}
+
+void JobEngine::run_ph3_image(const std::shared_ptr<Job>& job, const std::function<void(Event)>& finish,
+                              const std::function<void(const std::string&)>& fail,
+                              const std::function<std::optional<Clock::time_point>()>& cancelled_at,
+                              const std::function<void(Clock::time_point)>& finish_cancelled, std::int64_t seed) {
+  const GenerateSpec& spec = job->spec;
+  const auto begun = Clock::now();
+  const auto wall = [&] { return rounded(seconds_of(Clock::now() - begun), 1000.0); };
+
+  const models::Manifest* manifest = nullptr;
+  for (const models::Manifest& m : config_.manifests) {
+    if (models::canonical_family(m.family) == job->model.family) manifest = &m;
+  }
+  if (manifest == nullptr || !manifest->family_fields) {
+    fail("the ph3_image manifest is gone or declares no family fields");
+    return;
+  }
+  const models::ManifestFamilyFields& fields = *manifest->family_fields;
+  const auto component_file = [&](std::string_view id) -> std::optional<std::filesystem::path> {
+    const models::ManifestComponent* component = manifest->find(id);
+    return component != nullptr ? models::locate_checkpoint(config_.checkpoint_root, component->path) : std::nullopt;
+  };
+  const auto transformer = component_file("transformer");
+  const auto text_encoder = component_file("text_encoder");
+  const auto video_vae = component_file("video_vae");
+  const auto tokenizer = models::locate_checkpoint(config_.checkpoint_root, "Qwen3-VL-4B-Instruct/tokenizer.json");
+  const auto text_config = models::locate_checkpoint(config_.checkpoint_root, "Qwen3-VL-4B-Instruct/config.json");
+  if (!transformer || !text_encoder || !video_vae || !tokenizer || !text_config) {
+    fail("a ph3_image checkpoint is missing under '" + config_.checkpoint_root.string() +
+         "' (transformer, text_encoder, video_vae, or the Qwen3-VL-4B tokenizer/config)");
+    return;
+  }
+
+  core::ph3::Ph3ImageFiles files;
+  files.transformer = *transformer;
+  files.text_encoder = *text_encoder;
+  files.tokenizer = *tokenizer;
+  files.config = *text_config;
+  files.video_vae = *video_vae;
+
+  const Result<h3::AttentionChoice> asked = h3::parse_attention_choice(spec.attention_mode);
+  if (!asked) {
+    fail(asked.error().message);
+    return;
+  }
+  DType activation = DType::BF16;
+  if (const char* requested = std::getenv("ZETHUS_H3_ACTIVATION"); requested != nullptr && *requested != '\0') {
+    const std::string_view named(requested);
+    if (named == "f32" || named == "F32") {
+      activation = DType::F32;
+    } else if (named != "bf16" && named != "BF16") {
+      fail("ZETHUS_H3_ACTIVATION is '" + std::string(named) + "'; it is bf16 (the default) or f32");
+      return;
+    }
+  }
+  h3::AttentionChoice attention = *asked;
+  if (attention == h3::AttentionChoice::Auto) attention = activation == DType::F32 ? h3::AttentionChoice::Dense : h3::AttentionChoice::Flash;
+  if (attention == h3::AttentionChoice::Flash && activation != DType::BF16) {
+    fail("attention 'flash' runs on bfloat16 activations; ask for 'sdpa'");
+    return;
+  }
+
+  core::ph3::Ph3ImageJob job_spec;
+  job_spec.prompt = spec.prompt;
+  job_spec.width = spec.width;
+  job_spec.height = spec.height;
+  job_spec.size_snap = fields.size_snap != 0 ? fields.size_snap : 32;
+  job_spec.sigmas.assign(fields.stage_1_sigmas.begin(), fields.stage_1_sigmas.end());
+  job_spec.seed = seed;
+  job_spec.attention = attention;
+  job_spec.activation = activation;
+  job_spec.engine_call_casts = true;
+  if (const char* casts = std::getenv("ZETHUS_H3_ENGINE_CASTS"); casts != nullptr && *casts != '\0') {
+    const std::string_view named(casts);
+    if (named == "0") {
+      job_spec.engine_call_casts = false;
+    } else if (named != "1") {
+      fail("ZETHUS_H3_ENGINE_CASTS is '" + std::string(named) + "'; it is 1 (the default) or 0");
+      return;
+    }
+  }
+  job_spec.output_file = config_.output_dir / "images" / (job->id + ".png");
+
+  Result<host::Context> context = plugin_->create_context(0);
+  if (!context) {
+    fail("the backend could not create a context: " + context.error().message);
+    return;
+  }
+
+  const auto publish_progress = [&](std::uint32_t step, std::uint32_t total, std::uint32_t pass_no, const char* phase_name,
+                                    std::optional<double> step_s) {
+    StepProgress progress;
+    progress.step = step;
+    progress.total_steps = total;
+    progress.step_time_s = step_s;
+    progress.phase = phase_name;
+    progress.status = phase_name;
+    progress.pass_no = pass_no;
+    Event event;
+    event.name = "step_progress";
+    event.job_id = job->id;
+    event.ts_unix_ns = unix_time_ns();
+    event.mode = "native";
+    event.body = std::move(progress);
+    publish(job->owner, std::move(event));
+  };
+  std::uint32_t current_step = 0;
+  std::uint32_t current_total = job_spec.sigmas.size() > 1 ? static_cast<std::uint32_t>(job_spec.sigmas.size()) - 1u : 0u;
+  core::ph3::Ph3Callbacks callbacks;
+  callbacks.phase = [&](const char* name) { publish_progress(current_step, current_total, 1, name, std::nullopt); };
+  callbacks.step = [&](std::uint32_t step, std::uint32_t total, std::uint32_t pass_no, double seconds) {
+    current_step = step;
+    current_total = total;
+    publish_progress(step, total, pass_no, "denoise", rounded(seconds, 1e6));
+  };
+  callbacks.vram = [&](double dedicated_mb) {
+    VramSample sample;
+    sample.vram_dedicated_mb = rounded(dedicated_mb, 10.0);
+    if (!description_.device) sample.vram_shared_mb = 0.0;
+    Event event;
+    event.name = "vram";
+    event.job_id = job->id;
+    event.ts_unix_ns = unix_time_ns();
+    event.mode = "native";
+    event.body = std::move(sample);
+    publish(job->owner, std::move(event));
+  };
+  callbacks.cancelled = [&cancelled_at] { return cancelled_at().has_value(); };
+
+  Result<core::ph3::Ph3ImageResult> done = core::ph3::generate_image(*context, files, job_spec, callbacks);
+  if (!done) {
+    if (done.error().code == Errc::Cancelled) {
+      finish_cancelled(cancelled_at().value_or(Clock::now()));
+      return;
+    }
+    fail("the native ph3_image pipeline failed: " + done.error().message);
+    return;
+  }
+  const core::ph3::Ph3ImageResult& result = *done;
+
+  json::Writer w(false);
+  w.begin_object();
+  w.key("wall_s").raw(json_number(wall()));
+  w.key("result").begin_object();
+  w.key("family").value(job->model.family);
+  w.key("model_id").value(spec.model_id);
+  w.key("seed").value(seed);
+  w.key("steps").value(result.steps);
+  w.key("frames").value(1);
+  w.key("width").value(spec.width);
+  w.key("height").value(spec.height);
+  w.key("width_out").value(result.width_out);
+  w.key("height_out").value(result.height_out);
+  w.key("execution_mode").value("native");
+  w.key("engine").value("zethus-core");
+  w.key("workload").value(fields.scheduler);
+  w.key("qualification").value(qualification_for(job->model.family));
+  w.key("produced_media").value(true);
+  w.key("output_file").value(result.output_file.string());
+  w.key("video_url").null();
+  w.key("image_url").null();
+  w.key("file_size_bytes").value(result.file_size_bytes);
+  w.key("codec").value("png");
+  w.key("duration_s").raw(json_number(wall()));
+  w.key("backend").begin_object();
+  w.key("name").value(config_.backend);
+  w.key("vendor").value(description_.vendor);
+  w.key("version").value(description_.version);
+  w.key("device").value(description_.device);
+  w.end_object();
+  w.key("kernel_ids").begin_array().value(config_.backend + ".gemm").value(config_.backend + ".ops").value(config_.backend + "." + result.kernel)
+      .end_array();
+  w.key("component_routes").begin_object();
+  w.key("text_encoder").value("native");
+  w.key("transformer").value("native");
+  w.key("video_vae").value("native");
+  w.key("audio_vae").value("not_used");
+  w.key("noise").value("native");
+  w.key("media_export").value("native");
+  w.end_object();
+  w.key("activation").value(activation == DType::F32 ? "f32" : "bf16");
+  w.key("engine_call_casts").value(job_spec.engine_call_casts && activation == DType::BF16);
+  w.key("attention").begin_object();
+  w.key("requested").value(h3::attention_choice_name(*asked));
+  w.key("ran").value(h3::attention_choice_name(result.attention));
+  w.key("kernel").value(result.kernel);
+  if (!result.attention_note.empty()) w.key("auto_reason").value(result.attention_note);
+  w.end_object();
+  w.key("timing").begin_object();
+  w.key("text_encode_ms").raw(json_number(rounded(result.text_encode_ms, 1000.0)));
+  w.key("denoise_ms").raw(json_number(rounded(result.denoise_ms, 1000.0)));
+  w.key("vae_decode_ms").raw(json_number(rounded(result.vae_decode_ms, 1000.0)));
+  w.key("export_ms").raw(json_number(rounded(result.export_ms, 1000.0)));
+  w.key("total_ms").raw(json_number(rounded(result.total_ms, 1000.0)));
+  w.end_object();
+  w.key("phases").begin_array();
+  for (const char* name : {"ph3_text_encode", "cold_load", "text_encode", "denoise", "ph3_vae_decode", "image_export", "end_to_end"}) {
+    w.value(name);
+  }
+  w.end_array();
+  w.key("vram_dedicated_peak_mb").raw(json_number(rounded(result.vram_dedicated_peak_mb, 10.0)));
+  if (!description_.device) w.key("vram_shared_mb").raw("0.0");
+  w.key("staged").begin_object();
+  w.key("text_tokens").value(result.text_tokens);
+  w.key("packed_tokens").value(result.packed_tokens);
+  w.key("latent_frames").value(1);
+  w.key("latent_height").value(result.latent_height);
+  w.key("latent_width").value(result.latent_width);
+  w.end_object();
+  w.key("features").begin_object();
+  w.key("prompt_enhancer_applied").value(false);
+  w.key("rgba_applied").value(false);
+  w.key("inpaint_applied").value(false);
+  w.key("notes").begin_array();
+  w.value("100% in-core: the Qwen3-VL-4B PH3 text encoder, the seeded noise draw, the H3 transformer, the PH3 VAE and the PNG writer all "
+          "ran in zethus-core; no gateway pre-stage or post-stage took part");
+  w.value("the eight model calls used the checkpoint's pinned manual sigma ladder, not the H3 shift-based schedule");
+  w.end_array();
+  w.end_object();
+  w.end_object();
+  w.end_object();
+  finish(make_outcome_event("job_completed", job->id, w.str(), {}, 0.0, 0.0, wall()));
 }
 
 // ------------------------------------------------------------------------------------ wan22 (Z-832)

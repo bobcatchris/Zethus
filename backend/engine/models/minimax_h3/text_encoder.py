@@ -1,6 +1,8 @@
 """Qwen3-VL conditioning used by MiniMax H3."""
 
+import json
 import math
+import os
 
 import torch
 import torch.nn as nn
@@ -18,6 +20,10 @@ VISION_END = 151653
 IMAGE_PAD = 151655
 VIDEO_PAD = 151656
 TEXT_PAD = 151643
+# The layers of the P-H3 4B encoder its connector reads (0-based, the output of the named layer) and
+# the width the connector projects the five stacked states onto.
+PH3_IMAGE_CONNECTOR_LAYERS = (12, 18, 24, 30)
+PH3_IMAGE_TEXT_DIM = 5120
 
 
 class _RawHiddenState(nn.Module):
@@ -25,9 +31,10 @@ class _RawHiddenState(nn.Module):
         return hidden_states[0] if isinstance(hidden_states, list) else hidden_states
 
 
-def load_h3_qwen_config(config_path):
+def load_h3_qwen_config(config_path, num_layers=50):
     config = Qwen3VLConfig.from_json_file(config_path)
-    config.text_config.num_hidden_layers = 50
+    if num_layers is not None:
+        config.text_config.num_hidden_layers = num_layers
     config.text_config.use_cache = False
     config.vision_config.out_hidden_size = config.text_config.hidden_size
     return config
@@ -92,12 +99,13 @@ def _mrope_positions(visuals, seq_len, device):
 class MiniMaxH3TextEncoder(nn.Module):
     """Qwen3-VL-32B truncated after language layer 50, without final RMSNorm."""
 
-    def __init__(self, config):
+    def __init__(self, config, raw_hidden_state=True):
         super().__init__()
         self.config = config
         self.visual = Qwen3VLVisionModel(config.vision_config)
         self.language_model = Qwen3VLTextModel(config.text_config)
-        self.language_model.norm = _RawHiddenState()
+        if raw_hidden_state:
+            self.language_model.norm = _RawHiddenState()
         self.tokenizer = None
         self._interrupt = False
 
@@ -114,7 +122,15 @@ class MiniMaxH3TextEncoder(nn.Module):
             self.language_model._interrupt = self._abort
 
     def set_tokenizer(self, tokenizer_path):
-        self.tokenizer = AutoTokenizer.from_pretrained(tokenizer_path, trust_remote_code=False)
+        kwargs = {}
+        try:
+            with open(os.path.join(tokenizer_path, "tokenizer_config.json"), encoding="utf-8") as handle:
+                extra = json.load(handle).get("extra_special_tokens")
+        except (OSError, ValueError):
+            extra = None
+        if isinstance(extra, list):
+            kwargs["extra_special_tokens"] = {}
+        self.tokenizer = AutoTokenizer.from_pretrained(tokenizer_path, trust_remote_code=False, **kwargs)
 
     def _token_ids(self, text):
         if self.tokenizer is None:
@@ -154,7 +170,7 @@ class MiniMaxH3TextEncoder(nn.Module):
         add_text(prompt)
         return entries or [TEXT_PAD]
 
-    def encode(self, prompt, items, device, dtype):
+    def _run_language_model(self, prompt, items, device, mid_layers=None):
         entries = self._presentation(prompt, items)
         token_ids = []
         visual_specs = []
@@ -209,10 +225,52 @@ class MiniMaxH3TextEncoder(nn.Module):
         self.language_model._interrupt = self._interrupt
         with text_encoding_progress(self.language_model.layers):
             output = self.language_model(inputs_embeds=embeds, position_ids=positions, visual_pos_masks=visual_mask if visuals else None,
-                                         deepstack_visual_embeds=deepstack, use_cache=False)
+                                         deepstack_visual_embeds=deepstack, use_cache=False,
+                                         return_mid_results_layers=list(mid_layers) if mid_layers else None)
+        return output, tags
+
+    def encode(self, prompt, items, device, dtype):
+        output, tags = self._run_language_model(prompt, items, device)
         if output.last_hidden_state is None:
             raise GenerationInterrupted
         return output.last_hidden_state.to(dtype), tags
+
+
+class PH3ImageTextConnector(nn.Module):
+    """The five stacked Qwen3-VL-4B states mapped onto the P-H3 image model's 5120-wide conditioning."""
+
+    def __init__(self, in_channels, out_channels=PH3_IMAGE_TEXT_DIM):
+        super().__init__()
+        self.input_mean = nn.Parameter(torch.zeros(in_channels), requires_grad=False)
+        self.input_std = nn.Parameter(torch.ones(in_channels), requires_grad=False)
+        self.proj = nn.Linear(in_channels, out_channels, bias=False)
+        self.output_mean = nn.Parameter(torch.zeros(out_channels), requires_grad=False)
+        self.output_std = nn.Parameter(torch.ones(out_channels), requires_grad=False)
+        self.sink_embedding = nn.Parameter(torch.zeros(out_channels), requires_grad=False)
+
+    def forward(self, stack):
+        dtype = stack.dtype
+        x = stack.movedim(1, 2).flatten(2)
+        x = (x - self.input_mean.to(dtype)) / self.input_std.to(dtype)
+        x = F.linear(x, self.proj.weight.to(dtype))
+        x = self.output_mean.to(dtype) + x * self.output_std.to(dtype)
+        sink = self.sink_embedding.to(dtype).expand(x.shape[0], 1, -1)
+        return torch.cat([sink, x[:, 1:]], dim=1)
+
+
+class PH3ImageTextEncoder(MiniMaxH3TextEncoder):
+    """Qwen3-VL-4B read at four mid layers plus the normed last layer, then projected to 5120."""
+
+    def __init__(self, config):
+        super().__init__(config, raw_hidden_state=False)
+        self.text_connector = PH3ImageTextConnector(len(PH3_IMAGE_CONNECTOR_LAYERS) * config.text_config.hidden_size + config.text_config.hidden_size)
+
+    def encode(self, prompt, items, device, dtype):
+        output, tags = self._run_language_model(prompt, items, device, mid_layers=PH3_IMAGE_CONNECTOR_LAYERS)
+        if output.last_hidden_state is None or output.mid_results is None:
+            raise GenerationInterrupted
+        stack = torch.stack([*output.mid_results, output.last_hidden_state], dim=1)
+        return self.text_connector(stack).to(dtype), tags
 
 
 __all__ = ["MiniMaxH3TextEncoder", "load_h3_qwen_config"]

@@ -18,6 +18,7 @@
       "description": "MSVC with Ninja. Run inside a vcvars64 environment (native/tools/build.ps1 does this).",
       "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" },
       "cacheVariables": {
+        "CMAKE_C_COMPILER": "cl",
         "CMAKE_CXX_COMPILER": "cl"
       }
     },
