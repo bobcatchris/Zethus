@@ -7,6 +7,7 @@
 #include <span>
 #include <vector>
 
+#include "zethus/core/backend_host.hpp"
 #include "zethus/runtime/result.hpp"
 
 namespace zethus::core::ph3 {
@@ -28,8 +29,11 @@ struct Ph3VaeConfig {
 
 class Ph3VideoVae {
  public:
+  // A context present selects the device decode: the transformer runs on the GPU in spatial tiles (the reference's
+  // 256-pixel tiles with 64-pixel overlaps), the host path stays for the parity harness.
   static Result<std::unique_ptr<Ph3VideoVae>> load(const std::filesystem::path& checkpoint_path,
-                                                   const std::function<bool()>& cancel = {});
+                                                   const std::function<bool()>& cancel = {},
+                                                   host::Context* context = nullptr);
 
   virtual ~Ph3VideoVae() = default;
 

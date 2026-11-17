@@ -3,9 +3,13 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <string>
 #include <vector>
 
+#include "ltx25_device.hpp"
+#include "ltx25_parallel.hpp"
+#include "ltx25_stage_ops.hpp"
 #include "zethus/core/ltx25_weights.hpp"
 
 namespace zethus::core::ph3 {
@@ -139,28 +143,33 @@ Volume conv3d(const Volume& input, const std::vector<float>& weight, const std::
   out.h = (padded.h - kernel_t) / stride_s + 1;
   out.w = (padded.w - kernel_t) / stride_s + 1;
   out.data.assign(static_cast<std::size_t>(out.c) * out.t * out.h * out.w, 0.0F);
-  for (std::uint32_t oc = 0; oc < out_channels; ++oc) {
-    for (std::uint32_t t = 0; t < out.t; ++t) {
-      for (std::uint32_t y = 0; y < out.h; ++y) {
-        for (std::uint32_t x = 0; x < out.w; ++x) {
-          double sum = bias.empty() ? 0.0 : static_cast<double>(bias[oc]);
-          const std::size_t base = static_cast<std::size_t>(oc) * input.c * kernel_t * kernel_t * kernel_t;
-          for (std::uint32_t ic = 0; ic < input.c; ++ic) {
-            for (std::uint32_t kt = 0; kt < kernel_t; ++kt) {
-              for (std::uint32_t ky = 0; ky < kernel_t; ++ky) {
-                for (std::uint32_t kx = 0; kx < kernel_t; ++kx) {
-                  const std::size_t wi = base + (((static_cast<std::size_t>(ic) * kernel_t + kt) * kernel_t + ky) * kernel_t + kx);
-                  sum += static_cast<double>(padded.at(ic, t * stride_t + kt, y * stride_s + ky, x * stride_s + kx)) *
-                         static_cast<double>(weight[wi]);
+  // One output channel per range: each accumulator's order is the single thread's, so the bytes do not depend on the workers.
+  const unsigned workers = ltx25::detail::worker_count(static_cast<std::uint64_t>(out_channels) * out.t * out.h * out.w);
+  const auto compute = [&](std::size_t begin, std::size_t end) {
+    for (std::size_t oc = begin; oc < end; ++oc) {
+      for (std::uint32_t t = 0; t < out.t; ++t) {
+        for (std::uint32_t y = 0; y < out.h; ++y) {
+          for (std::uint32_t x = 0; x < out.w; ++x) {
+            double sum = bias.empty() ? 0.0 : static_cast<double>(bias[oc]);
+            const std::size_t base = oc * input.c * kernel_t * kernel_t * kernel_t;
+            for (std::uint32_t ic = 0; ic < input.c; ++ic) {
+              for (std::uint32_t kt = 0; kt < kernel_t; ++kt) {
+                for (std::uint32_t ky = 0; ky < kernel_t; ++ky) {
+                  for (std::uint32_t kx = 0; kx < kernel_t; ++kx) {
+                    const std::size_t wi = base + (((static_cast<std::size_t>(ic) * kernel_t + kt) * kernel_t + ky) * kernel_t + kx);
+                    sum += static_cast<double>(padded.at(ic, t * stride_t + kt, y * stride_s + ky, x * stride_s + kx)) *
+                           static_cast<double>(weight[wi]);
+                  }
                 }
               }
             }
+            out.at(static_cast<std::uint32_t>(oc), t, y, x) = static_cast<float>(sum);
           }
-          out.at(oc, t, y, x) = static_cast<float>(sum);
         }
       }
     }
-  }
+  };
+  ltx25::detail::parallel_ranges(out_channels, workers, compute);
   return out;
 }
 
@@ -168,14 +177,19 @@ void group_norm_silu(Volume& volume, const std::vector<float>& weight, const std
                      std::uint32_t groups, float eps) {
   const std::uint32_t per_group = volume.c / groups;
   const std::size_t spatial = static_cast<std::size_t>(volume.h) * volume.w;
-  for (std::uint32_t t = 0; t < volume.t; ++t) {
-    for (std::uint32_t g = 0; g < groups; ++g) {
+  // One (frame, group) pair per range: each pair reads and writes only its own channels.
+  const std::size_t pairs = static_cast<std::size_t>(volume.t) * groups;
+  const unsigned workers = ltx25::detail::worker_count(pairs * per_group * spatial);
+  const auto compute = [&](std::size_t begin, std::size_t end) {
+    for (std::size_t pair = begin; pair < end; ++pair) {
+      const std::uint32_t t = static_cast<std::uint32_t>(pair / groups);
+      const std::uint32_t g = static_cast<std::uint32_t>(pair % groups);
       double sum = 0.0;
       double sum_sq = 0.0;
       for (std::uint32_t c = 0; c < per_group; ++c) {
         const std::uint32_t cc = g * per_group + c;
-        for (std::uint32_t i = 0; i < spatial; ++i) {
-          const float value = volume.at(cc, t, i / volume.w, i % volume.w);
+        for (std::size_t i = 0; i < spatial; ++i) {
+          const float value = volume.at(cc, t, static_cast<std::uint32_t>(i / volume.w), static_cast<std::uint32_t>(i % volume.w));
           sum += value;
           sum_sq += static_cast<double>(value) * value;
         }
@@ -186,7 +200,7 @@ void group_norm_silu(Volume& volume, const std::vector<float>& weight, const std
       const float inv = static_cast<float>(1.0 / std::sqrt(var + eps));
       for (std::uint32_t c = 0; c < per_group; ++c) {
         const std::uint32_t cc = g * per_group + c;
-        for (std::uint32_t i = 0; i < spatial; ++i) {
+        for (std::size_t i = 0; i < spatial; ++i) {
           const std::uint32_t y = static_cast<std::uint32_t>(i / volume.w);
           const std::uint32_t x = static_cast<std::uint32_t>(i % volume.w);
           float value = (volume.at(cc, t, y, x) - static_cast<float>(mean)) * inv;
@@ -195,7 +209,8 @@ void group_norm_silu(Volume& volume, const std::vector<float>& weight, const std
         }
       }
     }
-  }
+  };
+  ltx25::detail::parallel_ranges(pairs, workers, compute);
 }
 
 struct ConvLayer {
@@ -232,7 +247,7 @@ struct VaeDecoderBlock {
 };
 
 struct Ph3VideoVaeImpl final : Ph3VideoVae {
-  explicit Ph3VideoVaeImpl(std::shared_ptr<const SafetensorsFile> file) : file_(std::move(file)) {}
+  explicit Ph3VideoVaeImpl(std::shared_ptr<const SafetensorsFile> file, host::Context* context) : file_(std::move(file)), ctx_(context) {}
 
   Result<void> init(const std::function<bool()>& cancel) {
     if (cancel && cancel()) return make_error(Errc::Cancelled, "ph3 vae load cancelled");
@@ -293,9 +308,8 @@ struct Ph3VideoVaeImpl final : Ph3VideoVae {
     return {};
   }
 
-  void linear_rot(const ltx25::LinearWeights& w, std::span<const float> in, std::span<float> out) {
+  void linear_rot(const ltx25::LinearWeights& w, std::span<const float> in, std::span<float> out, std::span<float> rot_scratch) {
     if (w.rotation_group != 0) {
-      if (rot_scratch_.size() != in.size()) rot_scratch_.resize(in.size());
       for (std::size_t base = 0; base < in.size(); base += w.rotation_group) {
         for (std::uint32_t r = 0; r < w.rotation_group; ++r) {
           double sum = 0.0;
@@ -303,12 +317,561 @@ struct Ph3VideoVaeImpl final : Ph3VideoVae {
             sum += static_cast<double>(in[base + c]) *
                    static_cast<double>(hadamard_[static_cast<std::size_t>(c) * w.rotation_group + r]);
           }
-          rot_scratch_[base + r] = static_cast<float>(sum);
+          rot_scratch[base + r] = static_cast<float>(sum);
         }
       }
-      in = rot_scratch_;
+      in = rot_scratch.first(in.size());
     }
     linear(w, in, out);
+  }
+
+  // ----------------------------------------------------------------------------------------------- the device decode
+  //
+  // The same arithmetic as the host path, run on the GPU through the LTX 2.5 stage operations. Every linear's
+  // checkpoint weight carries the ConvRot rotation; rotate_into applies it to an activation once (the stage's own
+  // group matrix, one batched product over the 256-wide groups), and the part products of the fused qkv and w1
+  // weights read the rotated rows directly. q and k's per-head RMS norm and the VAE's per-channel split-half rope
+  // follow the H3 block's exchange-matrix composition (h3_block.cpp's apply_rope): t = t * cos + (t . swap) * sin,
+  // with the tables expanded to every head's channels. The attention is the dense definition: heads split, float32
+  // scores, softmax (its probabilities emitted in bf16 through ZETHUS_SOFTMAX_OUTPUT_AUX, the H3 block's narrow
+  // path), the values product, heads merge. The reference blocks' per-channel scales (scale1/scale2) fold into the
+  // rows of the out-projection and second FFN weights at upload, so both residuals are plain adds; the final
+  // LayerNorm is the centered rows' RMS norm (x - mean = x . (I - 1/dim)) with its bias folded into proj_out. The
+  // still's seventeen repetitions of the latent decode in the reference's spatial tiles (16 latent cells, 4 of
+  // overlap) with linear cross-fade, and temporal frame 0 is kept, exactly as the host path does.
+  struct DeviceWeights {
+    std::vector<ltx25::detail::LinearDevice> qkv, out, w1, w2;
+    std::vector<host::Buffer> norm1, norm2;
+    std::optional<ltx25::detail::LinearDevice> embedder;  // post_quant_conv composed into x_embedder
+    std::optional<ltx25::detail::LinearDevice> proj_out;  // the final LayerNorm's bias folded in
+    std::optional<host::Buffer> norm_out_weight;          // [dim], float32
+    std::optional<host::Buffer> center;                   // [dim, dim] bf16: x - mean = x . (I - 1/dim)
+    std::optional<host::Buffer> swap;                     // [head_dim, head_dim] bf16: the rope half-exchange
+    std::optional<host::Buffer> suffix;                   // [register_tokens + 1, dim] bf16: registers and the zero row
+  };
+  struct DeviceScratch {
+    std::optional<host::Buffer> hidden, normed, rot, q, k, v, qh, kh, vh, ctxh, ctx, branch, g, u, out, sw, cos_ext, sin_ext, probs, scores;
+    std::optional<host::Buffer> cells, suffix_ones;  // [tokens, latent_channels]; [register_tokens + 1, dim] of ones
+    std::uint64_t tokens{0};
+  };
+  host::Context* ctx_{nullptr};
+  std::optional<DeviceWeights> device_;
+  DeviceScratch scratch_;
+  std::unique_ptr<ltx25::detail::StageOps> ops_;
+
+  static constexpr DType kVaeAct = DType::BF16;
+  static constexpr std::uint64_t kActBytes = 2;  // bf16
+
+  Status init_device() {
+    if (device_) return {};
+    if (ctx_ == nullptr) return make_error(Errc::Internal, "the PH3 VAE device decode needs a context");
+    const std::uint32_t D = config_.dim;
+    ops_ = std::make_unique<ltx25::detail::StageOps>(*ctx_, kVaeAct, ltx25::BlockOptions{}, config_.heads, config_.head_dim,
+                                                     config_.norm_eps, "PH3 VAE decoder");
+    if (Status s = ops_->ensure_hadamard(256); !s.ok()) return s;
+    if (ops_->hadamard.find(256) == ops_->hadamard.end()) {
+      return make_error(Errc::Internal, "the stage holds no 256-wide Hadamard for the VAE's ConvRot groups");
+    }
+    DeviceWeights weights;
+
+    // post_quant_conv (a 1x1x1 conv over the latent channels) composed with x_embedder: one [dim, channels] layer.
+    {
+      const std::uint32_t C = config_.latent_channels;
+      ltx25::LinearWeights folded;
+      folded.out_features = x_embedder_.out_features;
+      folded.in_features = C;
+      folded.rotation_group = 0;
+      folded.weight.assign(static_cast<std::size_t>(folded.out_features) * C, 0.0F);
+      folded.bias.assign(folded.out_features, 0.0F);
+      for (std::uint32_t o = 0; o < folded.out_features; ++o) {
+        double bias = x_embedder_.bias.empty() ? 0.0 : x_embedder_.bias[o];
+        for (std::uint32_t c = 0; c < C; ++c) {
+          bias += static_cast<double>(x_embedder_.weight[static_cast<std::size_t>(o) * C + c]) * post_quant_.bias[c];
+        }
+        folded.bias[o] = static_cast<float>(bias);
+        for (std::uint32_t i = 0; i < C; ++i) {
+          double acc = 0.0;
+          for (std::uint32_t c = 0; c < C; ++c) {
+            acc += static_cast<double>(x_embedder_.weight[static_cast<std::size_t>(o) * C + c]) *
+                   post_quant_.weight[static_cast<std::size_t>(c) * C + i];
+          }
+          folded.weight[static_cast<std::size_t>(o) * C + i] = static_cast<float>(acc);
+        }
+      }
+      Result<ltx25::detail::LinearDevice> made = ops_->upload_layer("PH3 VAE x_embedder", folded, folded.out_features, C);
+      if (!made) return std::move(made).take_error();
+      weights.embedder.emplace(std::move(made).value());
+    }
+    // the final LayerNorm's bias folds into proj_out's: W.(h + b) = W.h + W.b
+    {
+      ltx25::LinearWeights proj = proj_out_;
+      for (std::uint32_t o = 0; o < proj.out_features; ++o) {
+        double bias = proj.bias.empty() ? 0.0 : proj.bias[o];
+        for (std::uint32_t d = 0; d < proj.in_features; ++d) {
+          bias += static_cast<double>(proj.weight[static_cast<std::size_t>(o) * proj.in_features + d]) * norm_out_bias_[d];
+        }
+        proj.bias.assign(proj.out_features, 0.0F);
+        proj.bias[o] = static_cast<float>(bias);
+      }
+      Result<ltx25::detail::LinearDevice> made = ops_->upload_layer("PH3 VAE proj_out", proj, proj.out_features, proj.in_features);
+      if (!made) return std::move(made).take_error();
+      weights.proj_out.emplace(std::move(made).value());
+      Result<host::Buffer> weight = ops_->upload_new(ltx25::detail::kAux, norm_out_weight_);
+      if (!weight) return std::move(weight).take_error();
+      weights.norm_out_weight.emplace(std::move(weight).value());
+    }
+    {
+      std::vector<float> center(static_cast<std::size_t>(D) * D);
+      for (std::uint32_t i = 0; i < D; ++i) {
+        for (std::uint32_t j = 0; j < D; ++j) center[static_cast<std::size_t>(i) * D + j] = (i == j ? 1.0F : 0.0F) - 1.0F / D;
+      }
+      Result<host::Buffer> made = ops_->upload_new(kVaeAct, center);
+      if (!made) return std::move(made).take_error();
+      weights.center.emplace(std::move(made).value());
+    }
+    {
+      const std::uint32_t d = config_.head_dim, pairs = config_.rotary_dim / 2;
+      std::vector<float> swap(static_cast<std::size_t>(d) * d, 0.0F);
+      for (std::uint32_t i = 0; i < pairs; ++i) {
+        swap[static_cast<std::size_t>(i + pairs) * d + i] = -1.0F;
+        swap[static_cast<std::size_t>(i) * d + (i + pairs)] = 1.0F;
+      }
+      Result<host::Buffer> made = ops_->upload_new(kVaeAct, swap);
+      if (!made) return std::move(made).take_error();
+      weights.swap.emplace(std::move(made).value());
+    }
+    {
+      std::vector<float> suffix(registers_);
+      suffix.resize(static_cast<std::size_t>(config_.register_tokens + 1) * D, 0.0F);
+      Result<host::Buffer> made = ops_->upload_new(kVaeAct, suffix);
+      if (!made) return std::move(made).take_error();
+      weights.suffix.emplace(std::move(made).value());
+    }
+
+    weights.qkv.reserve(decoder_.size());
+    weights.out.reserve(decoder_.size());
+    weights.w1.reserve(decoder_.size());
+    weights.w2.reserve(decoder_.size());
+    weights.norm1.reserve(decoder_.size());
+    weights.norm2.reserve(decoder_.size());
+    for (std::size_t layer = 0; layer < decoder_.size(); ++layer) {
+      const VaeDecoderBlock& block = decoder_[layer];
+      const std::string what = "PH3 VAE block " + std::to_string(layer);
+      const auto upload_scaled = [&](const ltx25::LinearWeights& base, const std::vector<float>& scale,
+                                     const char* name) -> Result<ltx25::detail::LinearDevice> {
+        ltx25::LinearWeights scaled = base;
+        for (std::uint32_t r = 0; r < scaled.out_features; ++r) {
+          const float factor = scale[r];
+          if (!scaled.bias.empty()) scaled.bias[r] *= factor;
+          for (std::uint32_t c = 0; c < scaled.in_features; ++c) {
+            scaled.weight[static_cast<std::size_t>(r) * scaled.in_features + c] *= factor;
+          }
+        }
+        return ops_->upload_layer(what + " " + name, scaled, scaled.out_features, scaled.in_features);
+      };
+      {
+        Result<ltx25::detail::LinearDevice> made = ops_->upload_layer(what + " qkv", block.qkv, block.qkv.out_features, block.qkv.in_features);
+        if (!made) return std::move(made).take_error();
+        weights.qkv.push_back(std::move(made).value());
+      }
+      {
+        Result<ltx25::detail::LinearDevice> made = upload_scaled(block.out, block.scale1, "out");
+        if (!made) return std::move(made).take_error();
+        weights.out.push_back(std::move(made).value());
+      }
+      {
+        Result<ltx25::detail::LinearDevice> made = ops_->upload_layer(what + " w1", block.w1, block.w1.out_features, block.w1.in_features);
+        if (!made) return std::move(made).take_error();
+        weights.w1.push_back(std::move(made).value());
+      }
+      {
+        Result<ltx25::detail::LinearDevice> made = upload_scaled(block.w2, block.scale2, "w2");
+        if (!made) return std::move(made).take_error();
+        weights.w2.push_back(std::move(made).value());
+      }
+      {
+        Result<host::Buffer> n1 = ops_->upload_new(ltx25::detail::kAux, block.norm1);
+        if (!n1) return std::move(n1).take_error();
+        weights.norm1.push_back(std::move(n1).value());
+        Result<host::Buffer> n2 = ops_->upload_new(ltx25::detail::kAux, block.norm2);
+        if (!n2) return std::move(n2).take_error();
+        weights.norm2.push_back(std::move(n2).value());
+      }
+    }
+    if (Status s = ctx_->synchronize(); !s.ok()) return s;
+    device_.emplace(std::move(weights));
+    return {};
+  }
+
+  Status ensure_scratch(std::uint64_t tokens) {
+    if (scratch_.tokens == tokens) return {};
+    if (scratch_.tokens != 0) {
+      if (Status s = ctx_->synchronize(); !s.ok()) return s;  // queued work may still read the buffers about to go
+    }
+    const std::uint32_t D = config_.dim;
+    const std::uint32_t in = config_.heads * config_.head_dim;
+    const std::uint32_t F = config_.ffn_inner;
+    const std::uint64_t score_rows =
+        std::min<std::uint64_t>(tokens == 0 ? 1 : tokens, std::max<std::uint64_t>(1, (std::uint64_t{32} << 20) / (tokens * sizeof(float))));
+    struct Item {
+      std::optional<host::Buffer>* slot;
+      std::uint64_t bytes;
+    };
+    const Item items[] = {
+        {&scratch_.hidden, tokens * D * kActBytes},   {&scratch_.normed, tokens * D * kActBytes},
+        {&scratch_.rot, tokens * std::max<std::uint64_t>(std::max(D, in), F) * kActBytes}, {&scratch_.q, tokens * in * kActBytes},
+        {&scratch_.k, tokens * in * kActBytes},       {&scratch_.v, tokens * in * kActBytes},
+        {&scratch_.qh, static_cast<std::uint64_t>(config_.heads) * tokens * config_.head_dim * kActBytes},
+        {&scratch_.kh, static_cast<std::uint64_t>(config_.heads) * tokens * config_.head_dim * kActBytes},
+        {&scratch_.vh, static_cast<std::uint64_t>(config_.heads) * tokens * config_.head_dim * kActBytes},
+        {&scratch_.ctxh, static_cast<std::uint64_t>(config_.heads) * tokens * config_.head_dim * kActBytes},
+        {&scratch_.ctx, tokens * in * kActBytes},     {&scratch_.branch, tokens * D * kActBytes},
+        {&scratch_.g, tokens * F * kActBytes},        {&scratch_.u, tokens * F * kActBytes},
+        {&scratch_.out, tokens * D * kActBytes},      {&scratch_.sw, tokens * in * kActBytes},
+        {&scratch_.cos_ext, tokens * in * kActBytes}, {&scratch_.sin_ext, tokens * in * kActBytes},
+        {&scratch_.probs, static_cast<std::uint64_t>(config_.heads) * score_rows * tokens * kActBytes},
+        {&scratch_.scores, static_cast<std::uint64_t>(config_.heads) * score_rows * tokens * sizeof(float)},
+        {&scratch_.cells, tokens * config_.latent_channels * kActBytes},
+    };
+    for (const Item& item : items) {
+      Result<host::Buffer> buffer = ctx_->allocate(std::max<std::uint64_t>(item.bytes, 16));
+      if (!buffer) return std::move(buffer).take_error();
+      item.slot->emplace(std::move(buffer).value());
+    }
+    if (scratch_.suffix_ones) {
+      if (Status s = ctx_->synchronize(); !s.ok()) return s;
+    }
+    {
+      std::vector<float> ones(static_cast<std::size_t>(config_.register_tokens + 1) * D, 1.0F);
+      Result<host::Buffer> made = ops_->upload_new(kVaeAct, ones);
+      if (!made) return std::move(made).take_error();
+      scratch_.suffix_ones.emplace(std::move(made).value());
+    }
+    if (Status s = ops_->ensure_rot(tokens * D); !s.ok()) return s;
+    scratch_.tokens = tokens;
+    return {};
+  }
+
+  // dst = the ConvRot rotation of src: one product against the block-diagonal Hadamard of the width (the same
+  // matrix the stage holds per 256-wide group, copied along the diagonal; a batch of column slices is not a shape
+  // the GEMM runner takes).
+  Status rotate_into(const host::Buffer& src, const host::Buffer& dst, std::uint64_t tokens, std::uint32_t cols) {
+    const auto found = rotation_matrices_.find(cols);
+    if (found == rotation_matrices_.end()) {
+      const host::Buffer& group = ops_->hadamard.at(256);
+      if (Status s = ctx_->synchronize(); !s.ok()) return s;  // the group's values are read back below
+      std::vector<std::byte> raw(static_cast<std::size_t>(256) * 256 * kActBytes);
+      if (Status s = ctx_->download(group, 0, std::span<std::byte>(raw.data(), raw.size())); !s.ok()) return s;
+      const std::vector<float> block = ltx25::detail::decode(kVaeAct, raw);
+      std::vector<float> full(static_cast<std::size_t>(cols) * cols, 0.0F);
+      for (std::uint32_t g = 0; g < cols / 256; ++g) {
+        for (std::uint32_t i = 0; i < 256; ++i) {
+          for (std::uint32_t j = 0; j < 256; ++j) {
+            full[static_cast<std::size_t>(g * 256 + i) * cols + g * 256 + j] = block[static_cast<std::size_t>(i) * 256 + j];
+          }
+        }
+      }
+      Result<host::Buffer> made = ops_->upload_new(kVaeAct, full);
+      if (!made) return std::move(made).take_error();
+      rotation_matrices_.emplace(cols, std::move(made).value());
+    }
+    ltx25::detail::GemmShape g;
+    g.m = static_cast<std::int64_t>(tokens);
+    g.n = cols;
+    g.k = cols;
+    g.trans_b = false;
+    g.a = g.b = g.c = kVaeAct;
+    g.lda = g.ldb = g.ldc = static_cast<std::int64_t>(cols);
+    return ops_->gemm(g, {&src, 0}, {&rotation_matrices_.at(cols), 0}, {&dst, 0});
+  }
+  std::map<std::uint32_t, host::Buffer> rotation_matrices_;
+
+  // One row block of a fused (qkv or gate+up) weight: out = input . weight[part * rows, :]^T.
+  Status linear_part(const ltx25::detail::LinearDevice& layer, const host::Buffer& input, std::uint64_t tokens,
+                     std::uint32_t part_rows, std::uint32_t part, const host::Buffer& dst) {
+    ltx25::detail::GemmShape g;
+    g.m = static_cast<std::int64_t>(tokens);
+    g.n = static_cast<std::int64_t>(part_rows);
+    g.k = static_cast<std::int64_t>(layer.in);
+    g.trans_b = true;
+    g.a = g.b = g.c = kVaeAct;
+    g.lda = g.ldb = static_cast<std::int64_t>(layer.in);
+    g.ldc = static_cast<std::int64_t>(part_rows);
+    return ops_->gemm(g, {&input, 0}, {&layer.weight, static_cast<std::uint64_t>(part) * part_rows * layer.in * kActBytes}, {&dst, 0});
+  }
+
+  Status norm_into(const host::Buffer& src, const host::Buffer& dst, std::uint64_t rows, std::uint32_t cols,
+                   const host::Buffer* weight) {
+    zethus_op_desc d = ops_->op_desc(ZETHUS_OP_ROW_NORM, kVaeAct, rows, cols);
+    d.flags = ZETHUS_ROWNORM_RMS | (weight == nullptr ? 0 : ZETHUS_ROWNORM_WEIGHT);
+    if (weight != nullptr) d.aux_dtype = ltx25::detail::code(ltx25::detail::kAux);
+    d.eps = static_cast<double>(config_.norm_eps);
+    const std::initializer_list<ltx25::detail::BufferRef> refs = weight == nullptr
+        ? std::initializer_list<ltx25::detail::BufferRef>{{&src, 0}, {&dst, 0}}
+        : std::initializer_list<ltx25::detail::BufferRef>{{&src, 0}, {&dst, 0}, {weight, 0}};
+    return ops_->run_op(d, refs);
+  }
+
+  // The VAE rope: per-channel tables (the two halves of a pair rotate with their own frequencies), applied as the H3
+  // block's exchange-matrix composition: t = t * cos + (t . swap) * sin over every head's channels.
+  Status apply_vae_rope(const host::Buffer& t, std::uint64_t tokens) {
+    const std::uint64_t in = config_.heads * config_.head_dim;
+    ltx25::detail::GemmShape g;
+    g.m = static_cast<std::int64_t>(tokens * config_.heads);
+    g.n = config_.head_dim;
+    g.k = config_.head_dim;
+    g.a = g.b = g.c = kVaeAct;
+    g.lda = g.ldb = g.ldc = config_.head_dim;
+    if (Status s = ops_->gemm(g, {&t, 0}, {&*device_->swap, 0}, {&*scratch_.sw, 0}); !s.ok()) return s;
+    zethus_op_desc mul = ops_->op_desc(ZETHUS_OP_MUL, kVaeAct, tokens, in);
+    if (Status s = ops_->run_op(mul, {{&t, 0}, {&*scratch_.cos_ext, 0}, {&t, 0}}); !s.ok()) return s;
+    if (Status s = ops_->run_op(mul, {{&*scratch_.sw, 0}, {&*scratch_.sin_ext, 0}, {&*scratch_.sw, 0}}); !s.ok()) return s;
+    zethus_op_desc add = ops_->op_desc(ZETHUS_OP_ADD, kVaeAct, tokens, in);
+    return ops_->run_op(add, {{&t, 0}, {&*scratch_.sw, 0}, {&t, 0}});
+  }
+
+  // The dense attention of one block, the H3 block's own composition with the softmax's probabilities in bf16.
+  Status attend(std::uint64_t tokens) {
+    const std::uint64_t T = tokens, H = config_.heads, d = config_.head_dim;
+    zethus_op_desc split = ops_->op_desc(ZETHUS_OP_HEADS_SPLIT, kVaeAct, T, 0);
+    split.heads = config_.heads;
+    split.head_dim = config_.head_dim;
+    if (Status s = ops_->run_op(split, {{&*scratch_.q, 0}, {&*scratch_.qh, 0}}); !s.ok()) return s;
+    if (Status s = ops_->run_op(split, {{&*scratch_.k, 0}, {&*scratch_.kh, 0}}); !s.ok()) return s;
+    if (Status s = ops_->run_op(split, {{&*scratch_.v, 0}, {&*scratch_.vh, 0}}); !s.ok()) return s;
+
+    const std::uint64_t score_rows = scratch_.probs->size_bytes() / (H * tokens * kActBytes);
+    const double scale = 1.0 / std::sqrt(static_cast<double>(d));
+    for (std::uint64_t q0 = 0; q0 < T; q0 += score_rows) {
+      const std::uint64_t rows = std::min(score_rows, T - q0);
+      ltx25::detail::GemmShape scores;
+      scores.m = static_cast<std::int64_t>(rows);
+      scores.n = static_cast<std::int64_t>(T);
+      scores.k = static_cast<std::int64_t>(d);
+      scores.batch = static_cast<std::int64_t>(H);
+      scores.trans_b = true;
+      scores.a = scores.b = kVaeAct;
+      scores.c = DType::F32;
+      scores.lda = scores.ldb = static_cast<std::int64_t>(d);
+      scores.ldc = static_cast<std::int64_t>(T);
+      scores.stride_a = static_cast<std::int64_t>(T * d);
+      scores.stride_b = static_cast<std::int64_t>(T * d);
+      scores.stride_c = static_cast<std::int64_t>(rows * T);
+      scores.alpha = scale;
+      if (Status s = ops_->gemm(scores, {&*scratch_.qh, q0 * d * kActBytes}, {&*scratch_.kh, 0}, {&*scratch_.scores, 0}); !s.ok()) {
+        return s;
+      }
+      zethus_op_desc softmax = ops_->op_desc(ZETHUS_OP_SOFTMAX_ROWS, DType::F32, H * rows, T);
+      softmax.flags = ZETHUS_SOFTMAX_OUTPUT_AUX;
+      softmax.aux_dtype = ltx25::detail::code(kVaeAct);
+      if (Status s = ops_->run_op(softmax, {{&*scratch_.scores, 0}, {&*scratch_.probs, 0}}); !s.ok()) return s;
+      ltx25::detail::GemmShape values;
+      values.m = static_cast<std::int64_t>(rows);
+      values.n = static_cast<std::int64_t>(d);
+      values.k = static_cast<std::int64_t>(T);
+      values.batch = static_cast<std::int64_t>(H);
+      values.a = values.b = values.c = kVaeAct;
+      values.lda = static_cast<std::int64_t>(T);
+      values.ldb = static_cast<std::int64_t>(d);
+      values.ldc = static_cast<std::int64_t>(d);
+      values.stride_a = static_cast<std::int64_t>(rows * T);
+      values.stride_b = static_cast<std::int64_t>(T * d);
+      values.stride_c = static_cast<std::int64_t>(T * d);
+      if (Status s = ops_->gemm(values, {&*scratch_.probs, 0}, {&*scratch_.vh, 0}, {&*scratch_.ctxh, q0 * d * kActBytes}); !s.ok()) {
+        return s;
+      }
+    }
+    zethus_op_desc merge = ops_->op_desc(ZETHUS_OP_HEADS_MERGE, kVaeAct, T, 0);
+    merge.heads = config_.heads;
+    merge.head_dim = config_.head_dim;
+    return ops_->run_op(merge, {{&*scratch_.ctxh, 0}, {&*scratch_.ctx, 0}});
+  }
+
+  // One tile of seventeen repeated latent frames: cells [tokens, 24] on the host, the projected patch rows
+  // [tokens, 768] land in `out` (float32 is proj_out's product type; the download is the caller's).
+  Status decode_tile(std::uint64_t tokens, std::span<const float> rope_cos, std::span<const float> rope_sin,
+                     std::span<const float> tile_cells) {
+    const std::uint32_t D = config_.dim;
+    const std::uint32_t in = config_.heads * config_.head_dim;
+    const std::uint32_t F = config_.ffn_inner;
+    const std::uint64_t suffix_rows = config_.register_tokens + 1;
+    if (Status s = ensure_scratch(tokens); !s.ok()) return s;
+    if (Status s = ops_->upload_into(*scratch_.cells, kVaeAct, tile_cells); !s.ok()) return s;
+    if (Status s = ops_->linear(*device_->embedder, *scratch_.cells, tokens, *scratch_.hidden, kVaeAct); !s.ok()) return s;
+    // the register tokens and the zero row: suffix * ones written over the hidden's tail
+    zethus_op_desc place = ops_->op_desc(ZETHUS_OP_MUL, kVaeAct, suffix_rows, D);
+    if (Status s = ops_->run_op(place, {{&*device_->suffix, 0}, {&*scratch_.suffix_ones, 0},
+                                        {&*scratch_.hidden, (tokens - suffix_rows) * D * kActBytes}}); !s.ok()) return s;
+    {
+      std::vector<float> cos_e(static_cast<std::size_t>(tokens) * in, 1.0F), sin_e(static_cast<std::size_t>(tokens) * in, 0.0F);
+      for (std::uint64_t t = 0; t < tokens; ++t) {
+        for (std::uint32_t h = 0; h < config_.heads; ++h) {
+          const std::uint64_t base = t * in + h * config_.head_dim;
+          for (std::uint32_t i = 0; i < config_.rotary_dim; ++i) {
+            cos_e[static_cast<std::size_t>(base + i)] = rope_cos[static_cast<std::size_t>(t) * config_.rotary_dim * 2 + i];
+            sin_e[static_cast<std::size_t>(base + i)] = rope_sin[static_cast<std::size_t>(t) * config_.rotary_dim * 2 + i];
+          }
+        }
+      }
+      if (Status s = ops_->upload_into(*scratch_.cos_ext, kVaeAct, cos_e); !s.ok()) return s;
+      if (Status s = ops_->upload_into(*scratch_.sin_ext, kVaeAct, sin_e); !s.ok()) return s;
+    }
+
+    for (std::size_t layer = 0; layer < decoder_.size(); ++layer) {
+      if (Status s = norm_into(*scratch_.hidden, *scratch_.normed, tokens, D, &device_->norm1[layer]); !s.ok()) return s;
+      if (Status s = rotate_into(*scratch_.normed, *scratch_.rot, tokens, D); !s.ok()) return s;
+      const std::uint32_t inner = in;
+      if (Status s = linear_part(device_->qkv[layer], *scratch_.rot, tokens, inner, 0, *scratch_.q); !s.ok()) return s;
+      if (Status s = linear_part(device_->qkv[layer], *scratch_.rot, tokens, inner, 1, *scratch_.k); !s.ok()) return s;
+      if (Status s = linear_part(device_->qkv[layer], *scratch_.rot, tokens, inner, 2, *scratch_.v); !s.ok()) return s;
+      if (Status s = norm_into(*scratch_.q, *scratch_.q, tokens * config_.heads, config_.head_dim, nullptr); !s.ok()) return s;
+      if (Status s = norm_into(*scratch_.k, *scratch_.k, tokens * config_.heads, config_.head_dim, nullptr); !s.ok()) return s;
+      if (Status s = apply_vae_rope(*scratch_.q, tokens); !s.ok()) return s;
+      if (Status s = apply_vae_rope(*scratch_.k, tokens); !s.ok()) return s;
+      if (Status s = attend(tokens); !s.ok()) return s;
+      if (Status s = rotate_into(*scratch_.ctx, *scratch_.rot, tokens, in); !s.ok()) return s;
+      if (Status s = linear_part(device_->out[layer], *scratch_.rot, tokens, D, 0, *scratch_.branch); !s.ok()) return s;
+      zethus_op_desc add = ops_->op_desc(ZETHUS_OP_ADD, kVaeAct, tokens, D);
+      if (Status s = ops_->run_op(add, {{&*scratch_.hidden, 0}, {&*scratch_.branch, 0}, {&*scratch_.hidden, 0}}); !s.ok()) return s;
+      if (Status s = norm_into(*scratch_.hidden, *scratch_.normed, tokens, D, &device_->norm2[layer]); !s.ok()) return s;
+      if (Status s = rotate_into(*scratch_.normed, *scratch_.rot, tokens, D); !s.ok()) return s;
+      if (Status s = linear_part(device_->w1[layer], *scratch_.rot, tokens, F, 0, *scratch_.g); !s.ok()) return s;
+      if (Status s = linear_part(device_->w1[layer], *scratch_.rot, tokens, F, 1, *scratch_.u); !s.ok()) return s;
+      zethus_op_desc silu = ops_->op_desc(ZETHUS_OP_ROW_NORM, kVaeAct, tokens, F);
+      silu.flags = ZETHUS_ROWNORM_SILU;
+      if (Status s = ops_->run_op(silu, {{&*scratch_.g, 0}, {&*scratch_.g, 0}}); !s.ok()) return s;
+      zethus_op_desc mul = ops_->op_desc(ZETHUS_OP_MUL, kVaeAct, tokens, F);
+      if (Status s = ops_->run_op(mul, {{&*scratch_.g, 0}, {&*scratch_.u, 0}, {&*scratch_.g, 0}}); !s.ok()) return s;
+      if (Status s = rotate_into(*scratch_.g, *scratch_.rot, tokens, F); !s.ok()) return s;
+      if (Status s = linear_part(device_->w2[layer], *scratch_.rot, tokens, D, 0, *scratch_.out); !s.ok()) return s;
+      if (Status s = ops_->run_op(add, {{&*scratch_.hidden, 0}, {&*scratch_.out, 0}, {&*scratch_.hidden, 0}}); !s.ok()) return s;
+    }
+
+    // the final LayerNorm: centred = hidden . (I - 1/dim), then the RMS norm with the weight, then proj_out
+    {
+      ltx25::detail::GemmShape g;
+      g.m = static_cast<std::int64_t>(tokens);
+      g.n = D;
+      g.k = D;
+      g.trans_b = false;
+      g.a = g.b = g.c = kVaeAct;
+      g.lda = g.ldb = g.ldc = D;
+      if (Status s = ops_->gemm(g, {&*scratch_.hidden, 0}, {&*device_->center, 0}, {&*scratch_.normed, 0}); !s.ok()) return s;
+      if (Status s = norm_into(*scratch_.normed, *scratch_.normed, tokens, D, &*device_->norm_out_weight); !s.ok()) return s;
+      if (Status s = rotate_into(*scratch_.normed, *scratch_.rot, tokens, D); !s.ok()) return s;
+      if (Status s = ops_->linear(*device_->proj_out, *scratch_.rot, tokens, *scratch_.out, DType::F32); !s.ok()) return s;
+    }
+    return ctx_->synchronize();
+  }
+
+  Result<std::vector<std::uint8_t>> decode_device(std::span<const float> latent, std::uint32_t latent_height,
+                                                  std::uint32_t latent_width, const std::function<bool()>& cancel) {
+    if (Status s = init_device(); !s.ok()) return std::move(s).take_error();
+    const std::uint32_t C = config_.latent_channels;
+    const std::uint32_t patch = config_.patch_size;
+    const std::uint32_t out_h = latent_height * patch;
+    const std::uint32_t out_w = latent_width * patch;
+    std::vector<float> canvas(static_cast<std::size_t>(3) * out_h * out_w, 0.0F);
+    std::vector<float> weights(static_cast<std::size_t>(out_h) * out_w, 0.0F);
+
+    // the reference's tiles: 16 latent cells with 4 of overlap (256 and 64 pixels)
+    constexpr std::uint32_t kTile = 16, kOverlap = 4;
+    const std::uint32_t step = kTile - kOverlap;
+    std::vector<std::uint32_t> rows, cols;
+    for (std::uint32_t at = 0; at + kOverlap < latent_height || at == 0; at += step) {
+      std::uint32_t begin = at;
+      if (begin + kTile > latent_height) begin = latent_height > kTile ? latent_height - kTile : 0;
+      if (!rows.empty() && rows.back() >= begin) break;
+      rows.push_back(begin);
+      if (begin + kTile >= latent_height) break;
+    }
+    for (std::uint32_t at = 0; at + kOverlap < latent_width || at == 0; at += step) {
+      std::uint32_t begin = at;
+      if (begin + kTile > latent_width) begin = latent_width > kTile ? latent_width - kTile : 0;
+      if (!cols.empty() && cols.back() >= begin) break;
+      cols.push_back(begin);
+      if (begin + kTile >= latent_width) break;
+    }
+
+    for (const std::uint32_t y0 : rows) {
+      for (const std::uint32_t x0 : cols) {
+        if (cancel && cancel()) return make_error(Errc::Cancelled, "ph3 vae decode cancelled");
+        const std::uint32_t th = std::min(kTile, latent_height - y0);
+        const std::uint32_t tw = std::min(kTile, latent_width - x0);
+        const std::uint64_t tokens = static_cast<std::uint64_t>(17) * th * tw + config_.register_tokens + 1;
+        std::vector<float> cells(static_cast<std::size_t>(tokens) * C);
+        for (std::uint32_t t = 0; t < 17; ++t) {
+          for (std::uint32_t y = 0; y < th; ++y) {
+            for (std::uint32_t x = 0; x < tw; ++x) {
+              const std::size_t cell = (static_cast<std::size_t>(t) * th + y) * tw + x;
+              for (std::uint32_t c = 0; c < C; ++c) {
+                const float value = latent[(static_cast<std::size_t>(c) * latent_height + y0 + y) * latent_width + x0 + x];
+                cells[cell * C + c] = value * latent_std_[c] + latent_mean_[c];
+              }
+            }
+          }
+        }
+        std::vector<float> rope_cos, rope_sin;
+        build_rotary(17, th, tw, config_.register_tokens + 1, rope_cos, rope_sin);
+        if (Status s = decode_tile(tokens, rope_cos, rope_sin, cells); !s.ok()) return std::move(s).take_error();
+        std::vector<float> projected(static_cast<std::size_t>(tokens) * 3 * patch * patch);
+        if (Status s = ctx_->download(*scratch_.out, 0, std::span<std::byte>(reinterpret_cast<std::byte*>(projected.data()),
+                                                                              projected.size() * sizeof(float)));
+            !s.ok()) return std::move(s).take_error();
+        // temporal frame 0 of the tile, cross-faded into the canvas
+        const std::uint32_t pixel_rows = th * patch, pixel_cols = tw * patch;
+        std::vector<float> tile(static_cast<std::size_t>(3) * pixel_rows * pixel_cols);
+        for (std::uint32_t y = 0; y < th; ++y) {
+          for (std::uint32_t x = 0; x < tw; ++x) {
+            const std::size_t cell = static_cast<std::size_t>(y) * tw + x;
+            for (std::uint32_t p = 0; p < patch; ++p) {
+              for (std::uint32_t qq = 0; qq < patch; ++qq) {
+                for (std::uint32_t c = 0; c < 3; ++c) {
+                  const std::size_t pi = ((static_cast<std::size_t>(c) * pixel_rows + y * patch + p) * pixel_cols) + x * patch + qq;
+                  tile[pi] = projected[cell * (3 * patch * patch) + (c * patch + p) * patch + qq];
+                }
+              }
+            }
+          }
+        }
+        for (std::uint32_t y = 0; y < pixel_rows; ++y) {
+          const std::uint32_t global_y = y0 * patch + y;
+          const float wy = [&] {
+            const std::uint32_t from_top = y0 == 0 ? patch : y;
+            const std::uint32_t from_bottom = (y0 + th >= latent_height) ? patch : pixel_rows - y;
+            return std::min({1.0F, from_top / static_cast<float>(kOverlap * patch), from_bottom / static_cast<float>(kOverlap * patch)});
+          }();
+          for (std::uint32_t x = 0; x < pixel_cols; ++x) {
+            const std::uint32_t global_x = x0 * patch + x;
+            const float wx = [&] {
+              const std::uint32_t from_left = x0 == 0 ? patch : x;
+              const std::uint32_t from_right = (x0 + tw >= latent_width) ? patch : pixel_cols - x;
+              return std::min({1.0F, from_left / static_cast<float>(kOverlap * patch), from_right / static_cast<float>(kOverlap * patch)});
+            }();
+            const float w = wy * wx;
+            const std::size_t canvas_at = static_cast<std::size_t>(global_y) * out_w + global_x;
+            weights[canvas_at] += w;
+            for (std::uint32_t c = 0; c < 3; ++c) {
+              canvas[(static_cast<std::size_t>(c) * out_h + global_y) * out_w + global_x] += w * tile[(static_cast<std::size_t>(c) * pixel_rows + y) * pixel_cols + x];
+            }
+          }
+        }
+      }
+    }
+
+    std::vector<std::uint8_t> rgb(static_cast<std::size_t>(3) * out_h * out_w);
+    const auto convert = [&](std::size_t begin, std::size_t end) {
+      for (std::size_t i = begin; i < end; ++i) {
+        const std::uint32_t c = static_cast<std::uint32_t>(i / (static_cast<std::size_t>(out_h) * out_w));
+        const std::size_t pixel = i % (static_cast<std::size_t>(out_h) * out_w);
+        const float weight = weights[pixel] > 0.0F ? weights[pixel] : 1.0F;
+        float value = canvas[i] / weight * kImageStd[c] + kImageMean[c];
+        value = std::min(1.0F, std::max(0.0F, value));
+        rgb[i] = static_cast<std::uint8_t>(std::lround(value * 255.0F));
+      }
+    };
+    ltx25::detail::parallel_ranges(rgb.size(), ltx25::detail::worker_count(rgb.size()), convert);
+    return rgb;
   }
 
   Result<std::vector<std::uint8_t>> decode(std::span<const float> latent,
@@ -324,6 +887,11 @@ struct Ph3VideoVaeImpl final : Ph3VideoVae {
       return make_error(Errc::InvalidArgument, "ph3 vae latent buffer has the wrong size");
     }
     if (cancel && cancel()) return make_error(Errc::Cancelled, "ph3 vae decode cancelled");
+    if (ctx_ != nullptr && latent_frames == 1 && std::getenv("ZETHUS_PH3_VAE_HOST") == nullptr) {
+      // the still's decode on the device; the temporal path (and the parity harness, or ZETHUS_PH3_VAE_HOST) keeps
+      // the host arithmetic
+      return decode_device(latent, latent_height, latent_width, cancel);
+    }
 
     const std::uint32_t out_t = latent_frames == 1 ? 17 : latent_frames;
     Volume encoded;
@@ -348,18 +916,22 @@ struct Ph3VideoVaeImpl final : Ph3VideoVae {
     const std::uint32_t seq = out_t * latent_height * latent_width;
     const std::uint32_t total = seq + config_.register_tokens + 1;
     std::vector<float> hidden(static_cast<std::size_t>(total) * config_.dim, 0.0F);
-    std::vector<float> token(config_.latent_channels);
-    std::vector<float> projected(config_.dim);
-    for (std::uint32_t token_index = 0; token_index < seq; ++token_index) {
-      const std::uint32_t c = token_index % latent_width;
-      const std::uint32_t y = (token_index / latent_width) % latent_height;
-      const std::uint32_t t = token_index / (latent_width * latent_height);
-      for (std::uint32_t ch = 0; ch < config_.latent_channels; ++ch) {
-        token[ch] = conditioned.at(ch, t, y, c);
-      }
-      linear(x_embedder_, token, projected);
-      std::memcpy(hidden.data() + static_cast<std::size_t>(token_index) * config_.dim, projected.data(),
-                  config_.dim * sizeof(float));
+    {
+      const auto embed = [&](std::size_t begin, std::size_t end) {
+        std::vector<float> token(config_.latent_channels);
+        std::vector<float> projected(config_.dim);
+        for (std::size_t token_index = begin; token_index < end; ++token_index) {
+          const std::uint32_t c = static_cast<std::uint32_t>(token_index) % latent_width;
+          const std::uint32_t y = (static_cast<std::uint32_t>(token_index) / latent_width) % latent_height;
+          const std::uint32_t t = static_cast<std::uint32_t>(token_index) / (latent_width * latent_height);
+          for (std::uint32_t ch = 0; ch < config_.latent_channels; ++ch) {
+            token[ch] = conditioned.at(ch, t, y, c);
+          }
+          linear(x_embedder_, token, projected);
+          std::memcpy(hidden.data() + token_index * config_.dim, projected.data(), config_.dim * sizeof(float));
+        }
+      };
+      ltx25::detail::parallel_ranges(seq, ltx25::detail::worker_count(static_cast<std::uint64_t>(seq) * config_.dim), embed);
     }
     std::memcpy(hidden.data() + static_cast<std::size_t>(seq) * config_.dim, registers_.data(),
                 registers_.size() * sizeof(float));
@@ -369,13 +941,10 @@ struct Ph3VideoVaeImpl final : Ph3VideoVae {
     build_rotary(out_t, latent_height, latent_width, config_.register_tokens + 1, cos, sin);
 
     const std::uint32_t inner = config_.heads * config_.head_dim;
-    std::vector<float> norm_buf(config_.dim);
-    std::vector<float> qkv(3 * inner);
-    std::vector<float> attn_out(inner);
-    std::vector<float> branch(config_.dim);
-    std::vector<float> branch2(config_.dim);
-    std::vector<float> w1_out(decoder_[0].w1.out_features);
-    std::vector<float> w2_out(config_.dim);
+    // The transformer decode is compute-bound, not the memory-bound decode the helper's one-thread-per-megabyte rule
+    // sizes for: scale the element count so every configured worker is taken.
+    const unsigned token_workers =
+        ltx25::detail::worker_count(static_cast<std::uint64_t>(total) * config_.dim * (2 * inner + 4 * config_.ffn_inner));
 
     for (std::uint32_t layer = 0; layer < decoder_.size(); ++layer) {
       const auto& block = decoder_[layer];
@@ -383,11 +952,17 @@ struct Ph3VideoVaeImpl final : Ph3VideoVae {
       std::vector<float> q(static_cast<std::size_t>(total) * inner);
       std::vector<float> k(static_cast<std::size_t>(total) * inner);
       std::vector<float> v(static_cast<std::size_t>(total) * inner);
-      for (std::uint32_t s = 0; s < total; ++s) {
-        float* row = hidden.data() + static_cast<std::size_t>(s) * config_.dim;
+      // One token per range: every output below belongs to exactly one token's row, and each row's arithmetic is the
+      // single thread's, so the decoded bytes do not depend on the worker count.
+      const auto project = [&](std::size_t begin, std::size_t end) {
+        std::vector<float> norm_buf(config_.dim);
+        std::vector<float> rot_scratch(config_.dim);
+        std::vector<float> qkv(3 * inner);
+        for (std::size_t s = begin; s < end; ++s) {
+        float* row = hidden.data() + s * config_.dim;
         rms_norm(std::span<const float>(row, config_.dim), block.norm1, config_.norm_eps, norm_buf);
-        linear_rot(block.qkv, norm_buf, qkv);
-        const std::uint32_t row_offset = s * inner;
+        linear_rot(block.qkv, norm_buf, qkv, rot_scratch);
+        const std::size_t row_offset = s * inner;
         for (std::uint32_t head = 0; head < config_.heads; ++head) {
           const std::uint32_t base = head * config_.head_dim;
           for (std::uint32_t d = 0; d < config_.head_dim; ++d) {
@@ -400,7 +975,7 @@ struct Ph3VideoVaeImpl final : Ph3VideoVae {
           rms_norm(std::span<const float>(k.data() + row_offset + base, config_.head_dim), {}, config_.norm_eps,
                    std::span<float>(k.data() + row_offset + base, config_.head_dim));
           const std::uint32_t half = config_.rotary_dim / 2;
-          const std::uint32_t rotary_offset = s * (config_.rotary_dim * 2);
+          const std::size_t rotary_offset = s * (config_.rotary_dim * 2);
           for (std::uint32_t d = 0; d < half; ++d) {
             const float a = q[row_offset + base + d];
             const float b = q[row_offset + base + d + half];
@@ -414,14 +989,23 @@ struct Ph3VideoVaeImpl final : Ph3VideoVae {
                 kb * cos[rotary_offset + d + half] + ka * sin[rotary_offset + d + half];
           }
         }
-      }
+        }
+      };
+      ltx25::detail::parallel_ranges(total, token_workers, project);
       const float scale = 1.0F / std::sqrt(static_cast<float>(config_.head_dim));
-      for (std::uint32_t s = 0; s < total; ++s) {
+      const auto attend = [&](std::size_t begin, std::size_t end) {
+        std::vector<float> attn_out(inner);
+        std::vector<float> branch(config_.dim);
+        std::vector<float> norm_buf(config_.dim);
+        std::vector<float> rot_scratch(std::max<std::size_t>(config_.dim, config_.ffn_inner));
+        std::vector<float> w1_out(decoder_[0].w1.out_features);
+        std::vector<float> w2_out(config_.dim);
+        std::vector<float> scores(total);
+        for (std::size_t s = begin; s < end; ++s) {
         std::fill(attn_out.begin(), attn_out.end(), 0.0F);
         for (std::uint32_t head = 0; head < config_.heads; ++head) {
-          std::vector<float> scores(total);
           for (std::uint32_t j = 0; j < total; ++j) {
-            const float* qh = q.data() + (static_cast<std::size_t>(s) * inner) + head * config_.head_dim;
+            const float* qh = q.data() + (s * inner) + head * config_.head_dim;
             const float* kh = k.data() + (static_cast<std::size_t>(j) * inner) + head * config_.head_dim;
             double dot = 0.0;
             for (std::uint32_t d = 0; d < config_.head_dim; ++d) dot += static_cast<double>(qh[d]) * kh[d];
@@ -441,59 +1025,71 @@ struct Ph3VideoVaeImpl final : Ph3VideoVae {
             for (std::uint32_t d = 0; d < config_.head_dim; ++d) out_head[d] += weight * vh[d];
           }
         }
-        linear_rot(block.out, attn_out, branch);
-        float* hrow = hidden.data() + static_cast<std::size_t>(s) * config_.dim;
+        linear_rot(block.out, attn_out, branch, rot_scratch);
+        float* hrow = hidden.data() + s * config_.dim;
         for (std::uint32_t d = 0; d < config_.dim; ++d) hrow[d] += branch[d] * block.scale1[d];
         rms_norm(std::span<const float>(hrow, config_.dim), block.norm2, config_.norm_eps, norm_buf);
-        linear_rot(block.w1, norm_buf, w1_out);
+        linear_rot(block.w1, norm_buf, w1_out, rot_scratch);
         for (std::uint32_t i = 0; i < config_.ffn_inner; ++i) w1_out[i] = silu(w1_out[i]) * w1_out[i + config_.ffn_inner];
-        linear_rot(block.w2, std::span<const float>(w1_out.data(), config_.ffn_inner), w2_out);
+        linear_rot(block.w2, std::span<const float>(w1_out.data(), config_.ffn_inner), w2_out, rot_scratch);
         for (std::uint32_t d = 0; d < config_.dim; ++d) hrow[d] += w2_out[d] * block.scale2[d];
-      }
+        }
+      };
+      ltx25::detail::parallel_ranges(total, token_workers, attend);
     }
 
     std::vector<float> pixels(static_cast<std::size_t>(3) * out_t * (latent_height * config_.patch_size) *
                               (latent_width * config_.patch_size));
     const std::uint32_t out_h = latent_height * config_.patch_size;
     const std::uint32_t out_w = latent_width * config_.patch_size;
-    std::vector<float> layer_norm_out(config_.dim);
-    std::vector<float> proj(config_.patch_size * config_.patch_size * 3);
-    for (std::uint32_t s = 0; s < seq; ++s) {
-      float* row = hidden.data() + static_cast<std::size_t>(s) * config_.dim;
-      double mean = 0.0;
-      double sum_sq = 0.0;
-      for (std::uint32_t d = 0; d < config_.dim; ++d) {
-        mean += row[d];
-        sum_sq += static_cast<double>(row[d]) * row[d];
-      }
-      mean /= config_.dim;
-      const double var = sum_sq / config_.dim - mean * mean;
-      const float inv = static_cast<float>(1.0 / std::sqrt(var + config_.norm_eps));
-      for (std::uint32_t d = 0; d < config_.dim; ++d) {
-        layer_norm_out[d] = (row[d] - static_cast<float>(mean)) * inv * norm_out_weight_[d] + norm_out_bias_[d];
-      }
-      linear(proj_out_, layer_norm_out, proj);
-      const std::uint32_t t = s / (latent_height * latent_width);
-      const std::uint32_t y = (s / latent_width) % latent_height;
-      const std::uint32_t x = s % latent_width;
-      for (std::uint32_t p = 0; p < config_.patch_size; ++p) {
-        for (std::uint32_t q = 0; q < config_.patch_size; ++q) {
-          for (std::uint32_t c = 0; c < 3; ++c) {
-            const std::size_t pi = (((static_cast<std::size_t>(c) * out_t + t) * out_h + y * config_.patch_size + p) *
-                                        out_w +
-                                    x * config_.patch_size + q);
-            pixels[pi] = proj[(c * config_.patch_size + p) * config_.patch_size + q];
+    {
+      const auto finish = [&](std::size_t begin, std::size_t end) {
+        std::vector<float> layer_norm_out(config_.dim);
+        std::vector<float> proj(config_.patch_size * config_.patch_size * 3);
+        for (std::size_t s = begin; s < end; ++s) {
+          float* row = hidden.data() + s * config_.dim;
+          double mean = 0.0;
+          double sum_sq = 0.0;
+          for (std::uint32_t d = 0; d < config_.dim; ++d) {
+            mean += row[d];
+            sum_sq += static_cast<double>(row[d]) * row[d];
+          }
+          mean /= config_.dim;
+          const double var = sum_sq / config_.dim - mean * mean;
+          const float inv = static_cast<float>(1.0 / std::sqrt(var + config_.norm_eps));
+          for (std::uint32_t d = 0; d < config_.dim; ++d) {
+            layer_norm_out[d] = (row[d] - static_cast<float>(mean)) * inv * norm_out_weight_[d] + norm_out_bias_[d];
+          }
+          linear(proj_out_, layer_norm_out, proj);
+          const std::uint32_t t = static_cast<std::uint32_t>(s) / (latent_height * latent_width);
+          const std::uint32_t y = (static_cast<std::uint32_t>(s) / latent_width) % latent_height;
+          const std::uint32_t x = static_cast<std::uint32_t>(s) % latent_width;
+          for (std::uint32_t p = 0; p < config_.patch_size; ++p) {
+            for (std::uint32_t q = 0; q < config_.patch_size; ++q) {
+              for (std::uint32_t c = 0; c < 3; ++c) {
+                const std::size_t pi = (((static_cast<std::size_t>(c) * out_t + t) * out_h + y * config_.patch_size + p) *
+                                            out_w +
+                                        x * config_.patch_size + q);
+                pixels[pi] = proj[(c * config_.patch_size + p) * config_.patch_size + q];
+              }
+            }
           }
         }
-      }
+      };
+      ltx25::detail::parallel_ranges(seq, ltx25::detail::worker_count(static_cast<std::uint64_t>(seq) * config_.dim), finish);
     }
 
     std::vector<std::uint8_t> rgb(pixels.size());
-    for (std::size_t i = 0; i < pixels.size(); ++i) {
-      const std::uint32_t c = static_cast<std::uint32_t>(i / (static_cast<std::size_t>(out_t) * out_h * out_w));
-      float value = pixels[i] * kImageStd[c] + kImageMean[c];
-      value = std::min(1.0F, std::max(0.0F, value));
-      rgb[i] = static_cast<std::uint8_t>(std::lround(value * 255.0F));
+    {
+      const auto convert = [&](std::size_t begin, std::size_t end) {
+        for (std::size_t i = begin; i < end; ++i) {
+          const std::uint32_t c = static_cast<std::uint32_t>(i / (static_cast<std::size_t>(out_t) * out_h * out_w));
+          float value = pixels[i] * kImageStd[c] + kImageMean[c];
+          value = std::min(1.0F, std::max(0.0F, value));
+          rgb[i] = static_cast<std::uint8_t>(std::lround(value * 255.0F));
+        }
+      };
+      ltx25::detail::parallel_ranges(pixels.size(), ltx25::detail::worker_count(pixels.size()), convert);
     }
     if (latent_frames == 1) {
       std::vector<std::uint8_t> still(static_cast<std::size_t>(3) * out_h * out_w);
@@ -670,7 +1266,6 @@ struct Ph3VideoVaeImpl final : Ph3VideoVae {
   std::vector<float> latent_mean_;
   std::vector<float> latent_std_;
   std::vector<float> hadamard_;
-  std::vector<float> rot_scratch_;
   ConvLayer post_quant_;
   ltx25::LinearWeights x_embedder_;
   ltx25::LinearWeights proj_out_;
@@ -690,11 +1285,11 @@ struct Ph3VideoVaeImpl final : Ph3VideoVae {
 }  // namespace
 
 Result<std::unique_ptr<Ph3VideoVae>> Ph3VideoVae::load(const std::filesystem::path& checkpoint_path,
-                                                       const std::function<bool()>& cancel) {
+                                                       const std::function<bool()>& cancel, host::Context* context) {
   auto opened = SafetensorsFile::open(checkpoint_path);
   if (!opened) return make_error(Errc::NotFound, "cannot open " + checkpoint_path.string());
   auto file = std::make_shared<SafetensorsFile>(std::move(opened).value());
-  auto impl = std::make_unique<Ph3VideoVaeImpl>(file);
+  auto impl = std::make_unique<Ph3VideoVaeImpl>(file, context);
   if (auto status = impl->init(cancel); !status) return std::move(status).take_error();
   return std::unique_ptr<Ph3VideoVae>(std::move(impl));
 }

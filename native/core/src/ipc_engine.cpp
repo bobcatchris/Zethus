@@ -758,9 +758,12 @@ std::string validate_ph3_image_job(const GenerateSpec& spec, const models::Manif
     if (spec.steps != locked) return strf("steps %u contradicts this family's pinned %u-step ladder (0 takes it)", spec.steps, locked);
   }
   const std::uint32_t snap = fields->size_snap != 0 ? fields->size_snap : 32;
-  if (spec.width == 0 || spec.height == 0) return strf("width and height are required; both sides snap to %u", snap);
-  const std::uint32_t latent_w = (spec.width + snap - 1) / snap;
-  const std::uint32_t latent_h = (spec.height + snap - 1) / snap;
+  if (spec.width == 0 || spec.height == 0) return strf("width and height are required; both sides are multiples of %u", snap);
+  if (spec.width % snap != 0 || spec.height % snap != 0) {
+    return strf("width and height must be multiples of %u (got %ux%u)", snap, spec.width, spec.height);
+  }
+  const std::uint32_t latent_w = spec.width / 16;
+  const std::uint32_t latent_h = spec.height / 16;
   if (latent_w % 2 != 0 || latent_h % 2 != 0) {
     return strf("%ux%u gives a %ux%u latent grid; both extents must be even (the H3 patch is 2x2)", spec.width, spec.height, latent_w,
                 latent_h);

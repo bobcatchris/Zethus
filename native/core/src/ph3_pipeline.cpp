@@ -71,8 +71,14 @@ Result<Ph3ImageResult> generate_image(host::Context& context, const Ph3ImageFile
   const bool skip_vae = std::getenv("ZETHUS_PH3_SKIP_VAE") != nullptr;
   if (sigmas.size() < 2) return make_error(Errc::InvalidArgument, "ph3_image needs the model's pinned sigma ladder");
   if (job.size_snap == 0) return make_error(Errc::InvalidArgument, "ph3_image's size snap cannot be zero");
-  const std::uint32_t latent_h = (job.height + job.size_snap - 1) / job.size_snap;
-  const std::uint32_t latent_w = (job.width + job.size_snap - 1) / job.size_snap;
+  // The request's sides are multiples of the snap (32) and the VAE's spatial compression is 16: one latent cell a 16x16 pixel
+  // block, so an N-px side asks for an N/16 latent extent (even for the H3 transformer's 2x2 patch).
+  if (job.height % job.size_snap != 0 || job.width % job.size_snap != 0) {
+    return make_error(Errc::InvalidArgument,
+                      strf("ph3_image needs width and height in multiples of %u (got %ux%u)", job.size_snap, job.width, job.height));
+  }
+  const std::uint32_t latent_h = job.height / 16;
+  const std::uint32_t latent_w = job.width / 16;
   if (latent_h == 0 || latent_w == 0) return make_error(Errc::InvalidArgument, "ph3_image needs a nonzero width and height");
   if (latent_h % 2 != 0 || latent_w % 2 != 0) {
     return make_error(Errc::InvalidArgument, "ph3_image needs a latent grid with even extents (the H3 patch is 2x2)");
@@ -85,12 +91,24 @@ Result<Ph3ImageResult> generate_image(host::Context& context, const Ph3ImageFile
   }
 
   // ---- text: the 4B Qwen3-VL encoder and its P-H3 connector, both in this process.
+  // The reference workflow presents the request as "Aspect ratio: W:H\nRequest: <prompt>" (the PH3 image model's own conditioning
+  // carries the ratio); ZETHUS_PH3_RAW_PROMPT=1 hands the prompt through untouched.
+  std::string presentation = job.prompt;
+  if (std::getenv("ZETHUS_PH3_RAW_PROMPT") == nullptr) {
+    std::uint32_t a = job.width != 0 ? job.width : 1, b = job.height != 0 ? job.height : 1;
+    while (b != 0) {
+      const std::uint32_t remainder = a % b;
+      a = b;
+      b = remainder;
+    }
+    presentation = "Aspect ratio: " + std::to_string(job.width / a) + ":" + std::to_string(job.height / a) + "\nRequest: " + job.prompt;
+  }
   phase("ph3_text_encode");
   const Clock::time_point text_begun = Clock::now();
   auto text_result = Ph3TextEncoder::load(files.text_encoder, files.tokenizer, files.config, cancelled);
   if (!text_result) return std::move(text_result).take_error();
   auto encoder = std::move(text_result).value();
-  auto encoded = encoder->encode(job.prompt, cancelled);
+  auto encoded = encoder->encode(presentation, cancelled);
   if (!encoded) return std::move(encoded).take_error();
   if (cancelled()) return make_error(Errc::Cancelled, "ph3_image text encode cancelled");
   result.text_tokens = encoded->num_tokens;
@@ -106,7 +124,7 @@ Result<Ph3ImageResult> generate_image(host::Context& context, const Ph3ImageFile
   input.latent_frames = 1;
   input.latent_height = latent_h;
   input.latent_width = latent_w;
-  input.audio_latents = 0;
+  input.audio_latents = 2;  // the still's two audio latents: the AV sequence the finetune was trained on
   h3::generate_h3_latent_noise(static_cast<std::uint64_t>(job.seed), input.latent_frames, input.latent_height, input.latent_width,
                                input.audio_latents, input.video_noise, input.audio_noise);
   if (cancelled()) return make_error(Errc::Cancelled, "ph3_image noise draw cancelled");
@@ -184,6 +202,19 @@ Result<Ph3ImageResult> generate_image(host::Context& context, const Ph3ImageFile
   result.vram_dedicated_peak_mb = done->vram_dedicated_peak_mb;
 
   // ---- the temporal-1 PH3 VAE. It is loaded only after the transformer's mapped weights have been released by the runner.
+  // ZETHUS_PH3_LATENT_FILE (a diagnostic): decode a float32 latent from disk instead of the one just denoised, so the
+  // native VAE can be held against the offline reference's product.
+  if (const char* latent_file = std::getenv("ZETHUS_PH3_LATENT_FILE"); latent_file != nullptr && *latent_file != '\0') {
+    std::ifstream in(latent_file, std::ios::binary);
+    if (!in) return make_error(Errc::Io, std::string("cannot open ZETHUS_PH3_LATENT_FILE '") + latent_file + "'");
+    std::vector<char> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::vector<float>& foreign = done->video_latent;
+    foreign.resize(bytes.size() / sizeof(float));
+    if (foreign.size() != wanted_latent) {
+      return fail("the latent file holds " + std::to_string(foreign.size()) + " values, expected " + std::to_string(wanted_latent));
+    }
+    std::memcpy(foreign.data(), bytes.data(), bytes.size());
+  }
   if (debug_dir != nullptr) dump_f32(debug_dir, "ph3_final_latent_f32.bin", done->video_latent.data(), done->video_latent.size());
   if (skip_vae) {
     result.total_ms = ms_between(begun, Clock::now());
@@ -192,7 +223,7 @@ Result<Ph3ImageResult> generate_image(host::Context& context, const Ph3ImageFile
   }
   phase("ph3_vae_decode");
   const Clock::time_point vae_begun = Clock::now();
-  auto vae = Ph3VideoVae::load(files.video_vae, cancelled);
+  auto vae = Ph3VideoVae::load(files.video_vae, cancelled, &context);
   if (!vae) return std::move(vae).take_error();
   auto rgb = (*vae)->decode(done->video_latent, 1, latent_h, latent_w, cancelled);
   if (!rgb) return std::move(rgb).take_error();
