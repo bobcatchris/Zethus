@@ -292,10 +292,15 @@ def _note_fallback(device):
 
 
 def _portable_int_mm(a_int8, b_int8):
-    # cuBLASLt INT8 GEMMs need more than 16 rows, rows of both operands aligned to 16 bytes and the weight read column-major
+    # cuBLASLt INT8 GEMMs need more than 16 rows, rows of both operands aligned to 16 bytes and the weight read column-major.
+    # On ROCm/HIP (torch_hip.dll on Windows), at::cuda::_int_mm is an unmapped entry point that crashes with 0xC0000005.
     rows, k = a_int8.shape
-    if a_int8.device.type == "cpu" or (a_int8.device.type == "cuda" and rows > 16 and k % 16 == 0 and b_int8.shape[0] % 16 == 0):
-        return torch._int_mm(a_int8, b_int8.t())
+    is_hip = getattr(torch.version, "hip", None) is not None
+    if not is_hip and (a_int8.device.type == "cpu" or (a_int8.device.type == "cuda" and rows > 16 and k % 16 == 0 and b_int8.shape[0] % 16 == 0)):
+        try:
+            return torch._int_mm(a_int8, b_int8.t())
+        except Exception:
+            pass
     return torch.nn.functional.linear(a_int8.to(torch.float32), b_int8.to(torch.float32))
 
 
