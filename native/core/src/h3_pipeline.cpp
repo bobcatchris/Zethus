@@ -950,14 +950,22 @@ Result<PipelineResult> H3PipelineRunner::run(const PipelineJob& job, const Pipel
       return bad(strf("the shift pair collapses the schedule to %u steps; this model's PDD heads were distilled for exactly %u", steps,
                       dims_.pdd_sampler_steps));
     }
-    Result<std::vector<std::vector<double>>> video_plans =
-        pdd_sampling_plans_for_sigmas(schedule->video, job.shift, dims_.pdd_steps, job.grid_max_t);
-    if (!video_plans) return with_context(std::move(video_plans).take_error(), "the video PDD plans");
-    Result<std::vector<std::vector<double>>> audio_plans =
-        pdd_sampling_plans_for_sigmas(schedule->audio, job.audio_shift, dims_.pdd_steps, job.grid_max_t);
-    if (!audio_plans) return with_context(std::move(audio_plans).take_error(), "the audio PDD plans");
-    plans_video = std::move(video_plans).value();
-    plans_audio = std::move(audio_plans).value();
+    if (job.native_pdd_plans) {
+      if (job.native_pdd_plans->size() != steps) return bad("the explicit PDD plans do not match the schedule's step count");
+      plans_video = *job.native_pdd_plans;
+      if (dims_.has_audio) plans_audio = *job.native_pdd_plans;
+    } else {
+      Result<std::vector<std::vector<double>>> video_plans =
+          pdd_sampling_plans_for_sigmas(schedule->video, job.shift, dims_.pdd_steps, job.grid_max_t);
+      if (!video_plans) return with_context(std::move(video_plans).take_error(), "the video PDD plans");
+      plans_video = std::move(video_plans).value();
+      if (dims_.has_audio) {
+        Result<std::vector<std::vector<double>>> audio_plans =
+            pdd_sampling_plans_for_sigmas(schedule->audio, job.audio_shift, dims_.pdd_steps, job.grid_max_t);
+        if (!audio_plans) return with_context(std::move(audio_plans).take_error(), "the audio PDD plans");
+        plans_audio = std::move(audio_plans).value();
+      }
+    }
     result.pdd_plans = steps;
   }
   result.grid_max_t = job.grid_max_t;
@@ -1174,7 +1182,7 @@ Result<PipelineResult> H3PipelineRunner::run(const PipelineJob& job, const Pipel
     step_inputs.sigma_audio = schedule->audio[step];
     if (!plans_video.empty()) {
       step_inputs.plan_video = plans_video[step];
-      step_inputs.plan_audio = plans_audio[step];
+      if (!plans_audio.empty()) step_inputs.plan_audio = plans_audio[step];  // an image-only model has no audio plan
     }
     Result<StepOutputs> out = transformer.forward(step_inputs);
     host::trace_mark("pipe_forward", step);

@@ -116,6 +116,18 @@ Result<Ph3ImageResult> generate_image(host::Context& context, const Ph3ImageFile
   if (debug_dir != nullptr) dump_f32(debug_dir, "ph3_text_f32.bin", encoded->hidden_states.data(), encoded->hidden_states.size());
   encoder.reset();  // the 5 GB encoder has no further part in this job
 
+  // Two checkpoints share this path: P-H3-Image (Pruna, rank-16 curve grid 4097, plain head, two audio latents)
+  // and MiniMax-H3-Image (Comfy-Org / PotatoForge W4A4, rank-8 curve grid 1025, six PDD heads, no audio). The
+  // transformer's AdaLN curve rank tells them apart; the VAE detects its own geometry from its weights.
+  bool is_w4a4 = false;
+  {
+    auto tf = SafetensorsFile::open(files.transformer);
+    if (tf) {
+      const TensorInfo* curve = tf.value().index().find("adaln_t_table");
+      if (curve != nullptr && curve->rank == 2 && curve->dims[1] == 8) is_w4a4 = true;
+    }
+  }
+
   h3::StagedJob input;
   input.text_dim = 5120;
   input.text_tokens = encoded->num_tokens;
@@ -124,7 +136,7 @@ Result<Ph3ImageResult> generate_image(host::Context& context, const Ph3ImageFile
   input.latent_frames = 1;
   input.latent_height = latent_h;
   input.latent_width = latent_w;
-  input.audio_latents = 2;  // the still's two audio latents: the AV sequence the finetune was trained on
+  input.audio_latents = is_w4a4 ? 0 : 2;  // P-H3 still spans two audio latents; MiniMax-H3-Image has none
   h3::generate_h3_latent_noise(static_cast<std::uint64_t>(job.seed), input.latent_frames, input.latent_height, input.latent_width,
                                input.audio_latents, input.video_noise, input.audio_noise);
   if (cancelled()) return make_error(Errc::Cancelled, "ph3_image noise draw cancelled");
@@ -141,7 +153,14 @@ Result<Ph3ImageResult> generate_image(host::Context& context, const Ph3ImageFile
   // ---- transformer: PH3 uses the Eros-shaped H3 transformer (50 blocks, 4097x16 AdaLN curve, dense heads), with
   // no sparse module. The checkpoint carries the token refiner's two blocks (token_refiner.blocks.0/.1, beside the
   // blocks.N.* tensors the header listings usually fold away), and the reference runs them over the text rows.
-  const h3::TransformerDims dims = h3::eros_transformer_dims();
+  h3::TransformerDims dims = h3::eros_transformer_dims();
+  if (is_w4a4) {
+    dims.block.time_dim = 8;
+    dims.adaln_curve_grid = 1025;
+    dims.pdd_steps = 6;
+    dims.pdd_sampler_steps = 6;
+    dims.has_audio = false;
+  }
   Result<h3::H3PipelineRunner> runner = h3::H3PipelineRunner::from_checkpoint(context, dims, files.transformer, {}, {});
   if (!runner) return std::move(runner).take_error();
 
@@ -149,6 +168,13 @@ Result<Ph3ImageResult> generate_image(host::Context& context, const Ph3ImageFile
   pjob.native_input = std::move(input);
   pjob.native_schedule = std::move(schedule);
   pjob.export_latents = false;
+  if (is_w4a4) {
+    // the ladder is the checkpoint's PDD grid, so step i fuses head i alone (a one-hot plan)
+    const std::size_t n_steps = sigmas.size() - 1;
+    std::vector<std::vector<double>> plans(n_steps, std::vector<double>(dims.pdd_steps, 0.0));
+    for (std::size_t i = 0; i < n_steps && i < dims.pdd_steps; ++i) plans[i][i] = 1.0;
+    pjob.native_pdd_plans = std::move(plans);
+  }
   // The WanGP head's velocity and the Euler update already match ComfyUI's sampler: ComfyUI negates the head
   // output and steps x += (sigma_next - sigma) * v, which equals this route's x += (sigma - sigma_next) * v_ours
   // (measured against ComfyUI's own model calls: cos -0.99992, the negation). The default +1 sign is correct.

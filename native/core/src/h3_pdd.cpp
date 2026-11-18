@@ -73,7 +73,7 @@ Result<std::vector<std::vector<double>>> pdd_sampling_plans_for_sigmas(std::span
 }
 
 Result<PddHead> make_pdd_head(std::span<const float> stacked_weight, std::span<const float> stacked_bias, std::uint32_t num_steps,
-                              std::uint32_t out_features, std::uint32_t in_features) {
+                              std::uint32_t out_features, std::uint32_t in_features, bool relative_heads) {
   if (num_steps < 2 || out_features == 0 || in_features == 0) {
     return make_error(Errc::InvalidArgument, strf("PDD head: %u heads of %u x %u is not a head stack", num_steps, out_features, in_features));
   }
@@ -94,10 +94,12 @@ Result<PddHead> make_pdd_head(std::span<const float> stacked_weight, std::span<c
   for (std::uint32_t n = 1; n < num_steps; ++n) {
     const float* src = stacked_weight.data() + static_cast<std::size_t>(n) * per_head;
     float* dst = head.delta_weight.data() + static_cast<std::size_t>(n - 1) * per_head;
-    for (std::size_t i = 0; i < per_head; ++i) dst[i] = src[i] - head.base_weight[i];
+    // relative_heads: the stack already holds deltas against head 0 (ComfyUI exports add them to the base at
+    // inference); otherwise the stack holds absolute heads (WanGP) and the delta is head n minus head 0.
+    for (std::size_t i = 0; i < per_head; ++i) dst[i] = relative_heads ? src[i] : src[i] - head.base_weight[i];
     const float* bsrc = stacked_bias.data() + static_cast<std::size_t>(n) * out_features;
     float* bdst = head.delta_bias.data() + static_cast<std::size_t>(n - 1) * out_features;
-    for (std::uint32_t o = 0; o < out_features; ++o) bdst[o] = bsrc[o] - head.base_bias[o];
+    for (std::uint32_t o = 0; o < out_features; ++o) bdst[o] = relative_heads ? bsrc[o] : bsrc[o] - head.base_bias[o];
   }
   return head;
 }

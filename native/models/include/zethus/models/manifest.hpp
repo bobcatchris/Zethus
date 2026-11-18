@@ -119,6 +119,7 @@ ManifestFamilyFields h3_fasth3_omni_family_fields();
 ManifestFamilyFields h3_fasth3_omni_w4a8_family_fields();
 
 ManifestFamilyFields ph3_image_family_fields();
+ManifestFamilyFields minimax_h3_image_family_fields();
 
 // The section 7.3 fields of Wan 2.2 Image2Video 14B: one stage on the engine's shifted flow schedule (shift 5
 // over the family's 16 default steps, the UniPC solver), the rate, snap and frame grid of its family table, and

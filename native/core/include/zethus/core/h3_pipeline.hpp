@@ -247,6 +247,10 @@ struct PipelineJob {
   std::optional<StagedJob> native_input;
   // A family with a pinned sigma ladder (P-H3 Image's manual 8-step Euler schedule) supplies it here instead of the shift-based schedule.
   std::optional<Schedule> native_schedule;
+  // Explicit per-step PDD fusion plans (each a pdd_steps-vector summing to 1). When set, used verbatim instead of
+  // overlapping the schedule with the uniform shifted grid - for a checkpoint distilled on its own non-uniform grid
+  // (MiniMax-H3-Image), whose sampler ladder is that grid, so step i takes head i (a one-hot plan).
+  std::optional<std::vector<std::vector<double>>> native_pdd_plans;
   // False keeps the final latents in PipelineResult::video_latent / audio_latent; true writes the two safetensors files the
   // gateway's H3 post-stage reads. Native-only families decode in-core and leave this false.
   bool export_latents{true};

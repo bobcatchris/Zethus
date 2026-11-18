@@ -3,8 +3,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <atomic>
-#include <fstream>
 #include <functional>
 #include <string>
 #include <vector>
@@ -37,6 +35,9 @@ Result<std::vector<float>> read_float_tensor(const SafetensorsFile& file, const 
     for (std::size_t i = 0; i < count; ++i) {
       out[i] = std::bit_cast<float>(static_cast<std::uint32_t>(src[i]) << 16);
     }
+  } else if (info->dtype == DType::F16) {
+    const auto* src = reinterpret_cast<const std::uint16_t*>(bytes->data());
+    for (std::size_t i = 0; i < count; ++i) out[i] = f16_to_f32(src[i]);
   } else {
     return make_error(Errc::Unsupported, "unsupported dtype for " + key);
   }
@@ -60,8 +61,8 @@ void linear(const ltx25::LinearWeights& w, std::span<const float> in, std::span<
   }
 }
 
-void regroup_qkv(ltx25::LinearWeights& w) {
-  constexpr std::uint32_t kHeads = 32;
+void regroup_qkv(ltx25::LinearWeights& w, std::uint32_t heads) {
+  const std::uint32_t kHeads = heads;
   constexpr std::uint32_t kHeadDim = 64;
   if (w.out_features != 3 * kHeads * kHeadDim) return;
   std::vector<float> weight(w.weight.size());
@@ -256,17 +257,50 @@ struct Ph3VideoVaeImpl final : Ph3VideoVae {
     auto hadamard = ltx25::regular_hadamard(256);
     if (!hadamard) return std::move(hadamard).take_error();
     hadamard_ = std::move(hadamard).value();
-    auto mean = ltx25::read_vector(*file_, "latents_mean");
-    auto stddev = ltx25::read_vector(*file_, "latents_std");
-    if (!mean || !stddev) return make_error(Errc::NotFound, "latent normalization tensors missing");
-    latent_mean_ = std::move(mean).value();
-    latent_std_ = std::move(stddev).value();
-
     auto x_embedder = ltx25::read_linear(*file_, "decoder.x_embedder");
     auto proj_out = ltx25::read_linear(*file_, "decoder.proj_out");
     if (!x_embedder || !proj_out) return make_error(Errc::NotFound, "VAE decoder projections missing");
     x_embedder_ = std::move(x_embedder).value();
     proj_out_ = std::move(proj_out).value();
+
+    // Detect the decoder geometry from the weights: the P-H3 VAE is 2048-wide / 32 heads / 36 blocks / 3D rope,
+    // the MiniMax-H3-Image VAE is 1024-wide / 16 heads / 24 blocks / 2D rope. head_dim is 64 for both.
+    config_.dim = x_embedder_.out_features;
+    config_.head_dim = 64;
+    {
+      auto qkv0 = ltx25::read_linear(*file_, "decoder.transformer_blocks.0.attn.to_qkv");
+      auto w10 = ltx25::read_linear(*file_, "decoder.transformer_blocks.0.ff.w1");
+      if (!qkv0 || !w10) return make_error(Errc::NotFound, "VAE decoder block 0 missing");
+      config_.heads = qkv0.value().out_features / 3 / config_.head_dim;
+      config_.ffn_inner = w10.value().out_features / 2;
+      config_.rope_dims = (config_.dim == 1024) ? 2 : 3;
+      config_.rotary_dim = config_.head_dim * 3 / 4;  // rope_dim_ratio 0.75: 48 for 64-wide heads (both VAEs)
+      if (config_.rope_dims == 2) config_.rotary_dim = config_.head_dim / 2;  // 2D rope covers half the head (32)
+      std::uint32_t count = 0;
+      while (file_->index().find("decoder.transformer_blocks." + std::to_string(count) + ".attn.to_qkv.weight") != nullptr) ++count;
+      config_.layers = count;
+    }
+
+    auto mean = ltx25::read_vector(*file_, "latents_mean");
+    auto stddev = ltx25::read_vector(*file_, "latents_std");
+    if (mean && stddev) {
+      latent_mean_ = std::move(mean).value();
+      latent_std_ = std::move(stddev).value();
+    } else {
+      // the image VAE file omits them; the H3 latent normalization is the same shared constant
+      latent_mean_ = {0.858090341091156f, -0.9606591463088989f, 1.0661640167236328f, -0.5090325474739075f,
+                      -0.2727581858634949f, -1.3675414323806763f, -0.2553254961967468f, -0.26907554268836975f,
+                      -0.5376840829849243f, -0.0464097298681736f, 0.6657370328903198f, 0.19690127670764923f,
+                      -0.5460608005523682f, -0.4035342037677765f, -0.23683024942874908f, 0.25928452610969543f,
+                      -0.30133944749832153f, 0.211341992020607f, -1.1206848621368408f, 0.3581933379173279f,
+                      -0.04225143790245056f, 0.2604829967021942f, 0.22864092886447906f, 0.7056031823158264f};
+      latent_std_ = {1.222377419471741f, 1.276726365089417f, 1.683177471160889f, 1.754945516586304f,
+                     1.563621640205383f, 2.194143533706665f, 0.965313792228699f, 1.056988596916199f,
+                     0.841948926448822f, 0.772995293140411f, 1.895593762397766f, 0.946841835975647f,
+                     0.799680948257446f, 0.449889004230499f, 0.719739973545075f, 0.693629324436188f,
+                     2.961095094680786f, 2.769419908523560f, 3.049618482589722f, 2.108805418014527f,
+                     3.276226282119751f, 3.162735700607300f, 2.281681299209595f, 2.612784385681153f};
+    }
     auto post_weight = read_float_tensor(*file_, "post_quant_conv.weight");
     auto post_bias = read_float_tensor(*file_, "post_quant_conv.bias");
     if (!post_weight || !post_bias) return make_error(Errc::NotFound, "post_quant_conv tensors missing");
@@ -292,7 +326,7 @@ struct Ph3VideoVaeImpl final : Ph3VideoVae {
       auto w2 = ltx25::read_linear(*file_, prefix + ".ff.w2");
       if (!qkv || !out || !w1 || !w2) return make_error(Errc::NotFound, "VAE decoder block weights missing");
       block.qkv = std::move(qkv).value();
-      regroup_qkv(block.qkv);
+      regroup_qkv(block.qkv, config_.heads);
       block.out = std::move(out).value();
       block.w1 = std::move(w1).value();
       block.w2 = std::move(w2).value();
@@ -530,7 +564,8 @@ struct Ph3VideoVaeImpl final : Ph3VideoVae {
         {&scratch_.ctxh, static_cast<std::uint64_t>(config_.heads) * tokens * config_.head_dim * kActBytes},
         {&scratch_.ctx, tokens * in * kActBytes},     {&scratch_.branch, tokens * D * kActBytes},
         {&scratch_.g, tokens * F * kActBytes},        {&scratch_.u, tokens * F * kActBytes},
-        {&scratch_.out, tokens * D * kActBytes},      {&scratch_.sw, tokens * in * kActBytes},
+        {&scratch_.out, tokens * std::max<std::uint64_t>(D * kActBytes, 3 * config_.patch_size * config_.patch_size * sizeof(float))},
+        {&scratch_.sw, tokens * in * kActBytes},
         {&scratch_.cos_ext, tokens * in * kActBytes}, {&scratch_.sin_ext, tokens * in * kActBytes},
         {&scratch_.probs, static_cast<std::uint64_t>(config_.heads) * score_rows * tokens * kActBytes},
         {&scratch_.scores, static_cast<std::uint64_t>(config_.heads) * score_rows * tokens * sizeof(float)},
@@ -698,23 +733,6 @@ struct Ph3VideoVaeImpl final : Ph3VideoVae {
     const std::uint32_t in = config_.heads * config_.head_dim;
     const std::uint32_t F = config_.ffn_inner;
     const std::uint64_t suffix_rows = config_.register_tokens + 1;
-    // the VAE bisection harness: ZETHUS_PH3_VAE_DEBUG=<dir> leaves the tile's stages behind as float32
-    static std::atomic<std::uint32_t> dump_calls{0};
-    const std::uint32_t dump_call = dump_calls.fetch_add(1);
-    const char* debug_dir = (std::getenv("ZETHUS_PH3_VAE_DEBUG") != nullptr && dump_call == 0) ? "first" : nullptr;
-    auto dump = [&](const char* name, const host::Buffer& buffer, std::uint64_t rows, std::uint32_t cols, DType type) {
-      if (debug_dir == nullptr) return;
-      const char* debug_env = std::getenv("ZETHUS_PH3_VAE_DEBUG");
-      debug_dir = debug_env;
-      const std::uint64_t elements = rows * cols;
-      std::vector<std::byte> bytes(elements * dtype_size(type));
-      if (!ctx_->download(buffer, 0, std::span<std::byte>(bytes.data(), bytes.size())).ok()) return;
-      std::vector<float> values = ltx25::detail::decode(type, bytes);
-      std::error_code ec;
-      std::filesystem::create_directories(debug_dir, ec);
-      std::ofstream out(std::filesystem::path(debug_dir) / (std::string(name) + ".bin"), std::ios::binary | std::ios::trunc);
-      out.write(reinterpret_cast<const char*>(values.data()), static_cast<std::streamsize>(values.size() * sizeof(float)));
-    };
     if (Status s = ensure_scratch(tokens); !s.ok()) return s;
     if (Status s = ops_->upload_into(*scratch_.cells, kVaeAct, tile_cells); !s.ok()) return s;
     if (Status s = ops_->linear(*device_->embedder, *scratch_.cells, tokens, *scratch_.hidden, kVaeAct); !s.ok()) return s;
@@ -743,36 +761,47 @@ struct Ph3VideoVaeImpl final : Ph3VideoVae {
       if (Status s = ops_->upload_into(*scratch_.sin_ext, kVaeAct, sin_e); !s.ok()) return s;
     }
 
-    dump("vae_embed", *scratch_.hidden, tokens, D, kVaeAct);
+    // ConvRot rotation applies only to layers whose weight carries it (group != 0): the P-H3 VAE's int8 ConvRot
+    // blocks rotate, the MiniMax-H3-Image VAE's plain fp16 blocks do not.
+    auto rotated = [&](const host::Buffer& src, const ltx25::detail::LinearDevice& layer, std::uint32_t cols,
+                       const host::Buffer*& out) -> Status {
+      if (layer.group == 0) { out = &src; return {}; }
+      if (Status s = rotate_into(src, *scratch_.rot, tokens, cols); !s.ok()) return s;
+      out = &*scratch_.rot;
+      return {};
+    };
     for (std::size_t layer = 0; layer < decoder_.size(); ++layer) {
       if (Status s = norm_into(*scratch_.hidden, *scratch_.normed, tokens, D, &device_->norm1[layer]); !s.ok()) return s;
-      if (Status s = rotate_into(*scratch_.normed, *scratch_.rot, tokens, D); !s.ok()) return s;
       const std::uint32_t inner = in;
-      if (Status s = linear_part(device_->qkv[layer], *scratch_.rot, tokens, inner, 0, *scratch_.q); !s.ok()) return s;
-      if (Status s = linear_part(device_->qkv[layer], *scratch_.rot, tokens, inner, 1, *scratch_.k); !s.ok()) return s;
-      if (Status s = linear_part(device_->qkv[layer], *scratch_.rot, tokens, inner, 2, *scratch_.v); !s.ok()) return s;
+      const host::Buffer* qkv_in = nullptr;
+      if (Status s = rotated(*scratch_.normed, device_->qkv[layer], D, qkv_in); !s.ok()) return s;
+      if (Status s = linear_part(device_->qkv[layer], *qkv_in, tokens, inner, 0, *scratch_.q); !s.ok()) return s;
+      if (Status s = linear_part(device_->qkv[layer], *qkv_in, tokens, inner, 1, *scratch_.k); !s.ok()) return s;
+      if (Status s = linear_part(device_->qkv[layer], *qkv_in, tokens, inner, 2, *scratch_.v); !s.ok()) return s;
       if (Status s = norm_into(*scratch_.q, *scratch_.q, tokens * config_.heads, config_.head_dim, nullptr); !s.ok()) return s;
       if (Status s = norm_into(*scratch_.k, *scratch_.k, tokens * config_.heads, config_.head_dim, nullptr); !s.ok()) return s;
       if (Status s = apply_vae_rope(*scratch_.q, tokens); !s.ok()) return s;
       if (Status s = apply_vae_rope(*scratch_.k, tokens); !s.ok()) return s;
       if (Status s = attend(tokens); !s.ok()) return s;
-      if (Status s = rotate_into(*scratch_.ctx, *scratch_.rot, tokens, in); !s.ok()) return s;
-      if (Status s = linear_part(device_->out[layer], *scratch_.rot, tokens, D, 0, *scratch_.branch); !s.ok()) return s;
+      const host::Buffer* out_in = nullptr;
+      if (Status s = rotated(*scratch_.ctx, device_->out[layer], in, out_in); !s.ok()) return s;
+      if (Status s = linear_part(device_->out[layer], *out_in, tokens, D, 0, *scratch_.branch); !s.ok()) return s;
       zethus_op_desc add = ops_->op_desc(ZETHUS_OP_ADD, kVaeAct, tokens, D);
       if (Status s = ops_->run_op(add, {{&*scratch_.hidden, 0}, {&*scratch_.branch, 0}, {&*scratch_.hidden, 0}}); !s.ok()) return s;
       if (Status s = norm_into(*scratch_.hidden, *scratch_.normed, tokens, D, &device_->norm2[layer]); !s.ok()) return s;
-      if (Status s = rotate_into(*scratch_.normed, *scratch_.rot, tokens, D); !s.ok()) return s;
-      if (Status s = linear_part(device_->w1[layer], *scratch_.rot, tokens, F, 0, *scratch_.g); !s.ok()) return s;
-      if (Status s = linear_part(device_->w1[layer], *scratch_.rot, tokens, F, 1, *scratch_.u); !s.ok()) return s;
+      const host::Buffer* w1_in = nullptr;
+      if (Status s = rotated(*scratch_.normed, device_->w1[layer], D, w1_in); !s.ok()) return s;
+      if (Status s = linear_part(device_->w1[layer], *w1_in, tokens, F, 0, *scratch_.g); !s.ok()) return s;
+      if (Status s = linear_part(device_->w1[layer], *w1_in, tokens, F, 1, *scratch_.u); !s.ok()) return s;
       zethus_op_desc silu = ops_->op_desc(ZETHUS_OP_ROW_NORM, kVaeAct, tokens, F);
       silu.flags = ZETHUS_ROWNORM_SILU;
       if (Status s = ops_->run_op(silu, {{&*scratch_.g, 0}, {&*scratch_.g, 0}}); !s.ok()) return s;
       zethus_op_desc mul = ops_->op_desc(ZETHUS_OP_MUL, kVaeAct, tokens, F);
       if (Status s = ops_->run_op(mul, {{&*scratch_.g, 0}, {&*scratch_.u, 0}, {&*scratch_.g, 0}}); !s.ok()) return s;
-      if (Status s = rotate_into(*scratch_.g, *scratch_.rot, tokens, F); !s.ok()) return s;
-      if (Status s = linear_part(device_->w2[layer], *scratch_.rot, tokens, D, 0, *scratch_.out); !s.ok()) return s;
+      const host::Buffer* w2_in = nullptr;
+      if (Status s = rotated(*scratch_.g, device_->w2[layer], F, w2_in); !s.ok()) return s;
+      if (Status s = linear_part(device_->w2[layer], *w2_in, tokens, D, 0, *scratch_.out); !s.ok()) return s;
       if (Status s = ops_->run_op(add, {{&*scratch_.hidden, 0}, {&*scratch_.out, 0}, {&*scratch_.hidden, 0}}); !s.ok()) return s;
-      if (layer == 0) dump("vae_block0", *scratch_.hidden, tokens, D, kVaeAct);
     }
 
     // the final LayerNorm: centred = hidden . (I - 1/dim), then the RMS norm with the weight, then proj_out
@@ -789,8 +818,6 @@ struct Ph3VideoVaeImpl final : Ph3VideoVae {
       // proj_out is a plain (non-ConvRot) layer: its input is the normed rows, not a rotated copy
       if (Status s = ops_->linear(*device_->proj_out, *scratch_.normed, tokens, *scratch_.out, DType::F32); !s.ok()) return s;
     }
-    dump("vae_normout", *scratch_.normed, tokens, D, kVaeAct);
-    dump("vae_proj", *scratch_.out, tokens, 3 * config_.patch_size * config_.patch_size, DType::F32);
     return ctx_->synchronize();
   }
 
@@ -1285,12 +1312,15 @@ struct Ph3VideoVaeImpl final : Ph3VideoVae {
     const std::uint32_t pairs = config_.rotary_dim / 2;  // 24
     cos.assign(static_cast<std::size_t>(seq) * pairs, 0.0F);
     sin.assign(static_cast<std::size_t>(seq) * pairs, 0.0F);
+    const float h_coord = 2.0F * ((static_cast<float>(0) + 0.5F) / height) - 1.0F;  // placeholder, per-token below
+    (void)h_coord;
     for (std::uint32_t s = 0; s < seq; ++s) {
-      const float position[3] = {
-          kPh3FramePosition,
-          2.0F * ((static_cast<float>(s / width) + 0.5F) / height) - 1.0F,
-          2.0F * ((static_cast<float>(s % width) + 0.5F) / width) - 1.0F,
-      };
+      const float hh = 2.0F * ((static_cast<float>(s / width) + 0.5F) / height) - 1.0F;
+      const float ww = 2.0F * ((static_cast<float>(s % width) + 0.5F) / width) - 1.0F;
+      // 3D (P-H3): axes (t fixed, h, w); 2D (MiniMax-H3-Image): axes (h, w), no time
+      const float position[3] = {config_.rope_dims == 2 ? hh : kPh3FramePosition,
+                                 config_.rope_dims == 2 ? ww : hh,
+                                 ww};
       for (std::uint32_t p = 0; p < pairs; ++p) {
         const std::uint32_t axis = p / 8;
         const double inv = 1.0 / std::pow(config_.rope_theta, static_cast<double>(p % 8) / 8.0);

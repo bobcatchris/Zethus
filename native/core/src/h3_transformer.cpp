@@ -1,6 +1,7 @@
 #include "zethus/core/h3_transformer.hpp"
 
 #include <algorithm>
+#include <cstdio>
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -379,7 +380,7 @@ struct H3Transformer::Impl {
   std::vector<float> curve_embedding(std::span<const float> timesteps) const;
   Result<std::vector<float>> block_modulation(std::uint32_t index, std::span<const float> temb, std::size_t timesteps);
   Result<LinearDevice> upload_small(StageOps& stage, const char* stem, std::uint32_t out, std::uint32_t in);
-  Result<PddHead> load_pdd_head(const char* stem, std::uint32_t out);
+  Result<PddHead> load_pdd_head(const char* stem, std::uint32_t out, const char* fallback = nullptr);
   Status load_resident();
   Status refine_text(Job& j, std::span<const float> states);
   Status begin_job(const JobInputs& in);
@@ -613,20 +614,28 @@ Result<std::vector<float>> H3Transformer::Impl::embed_time(std::span<const float
 // ----------------------------------------------------------------------------------------------- resident weights
 
 // The stacked heads of "<stem>.weight" [steps, out, hidden] and "<stem>.bias" [steps, out], as a base head and deltas against it.
-Result<PddHead> H3Transformer::Impl::load_pdd_head(const char* stem, std::uint32_t out) {
+Result<PddHead> H3Transformer::Impl::load_pdd_head(const char* stem, std::uint32_t out, const char* fallback) {
+  // WanGP checkpoints name the stack "pdd_heads.video_out"; ComfyUI exports (MiniMax-H3-Image) name the same
+  // stacked head "final_layer.video_out". make_pdd_head splits either identically (head 0 base, the rest deltas).
+  const char* used = stem;
   Result<std::vector<float>> weight = weights->vector(strf("%s.weight", stem));
+  if (!weight && fallback != nullptr) {
+    used = fallback;
+    weight = weights->vector(strf("%s.weight", fallback));
+  }
   if (!weight) {
     Error e = std::move(weight).take_error();
-    e.message = strf("vector '%s.weight': %s", stem, e.message.c_str());
+    e.message = strf("vector '%s.weight': %s", used, e.message.c_str());
     return e;
   }
-  Result<std::vector<float>> bias = weights->vector(strf("%s.bias", stem));
+  Result<std::vector<float>> bias = weights->vector(strf("%s.bias", used));
   if (!bias) {
     Error e = std::move(bias).take_error();
-    e.message = strf("vector '%s.bias': %s", stem, e.message.c_str());
+    e.message = strf("vector '%s.bias': %s", used, e.message.c_str());
     return e;
   }
-  Result<PddHead> head = make_pdd_head(weight.value(), bias.value(), dims.pdd_steps, out, dims.block.hidden);
+  const bool relative = (fallback != nullptr && used == fallback);
+  Result<PddHead> head = make_pdd_head(weight.value(), bias.value(), dims.pdd_steps, out, dims.block.hidden, relative);
   if (!head) {
     Error e = std::move(head).take_error();
     e.message = strf("heads '%s': %s", stem, e.message.c_str());
@@ -672,11 +681,11 @@ Status H3Transformer::Impl::load_resident() {
   };
   std::vector<Item> items = {
       {&video_patch, &ops32, kVideoPatch, D, kVideoTokenWidth},
-      {&audio_patch, &ops32, kAudioPatch, D, kAudioLatentChannels},
   };
+  if (dims.has_audio) items.push_back({&audio_patch, &ops32, kAudioPatch, D, kAudioLatentChannels});
   if (dims.pdd_steps == 0) {
     items.push_back({&video_head, &ops32, kVideoHead, kVideoTokenWidth, D});
-    items.push_back({&audio_head, &ops32, kAudioHead, kAudioLatentChannels, D});
+    if (dims.has_audio) items.push_back({&audio_head, &ops32, kAudioHead, kAudioLatentChannels, D});
   }
   if (dims.adaln_curve_grid == 0) {
     items.push_back({&time_in, &ops32, kTimeIn, dims.time_hidden, dims.time_freq});
@@ -713,16 +722,22 @@ Status H3Transformer::Impl::load_resident() {
     final_curve.emplace(std::move(layer).value());
   }
   if (dims.pdd_steps > 0) {
-    Result<PddHead> video = load_pdd_head(kPddVideo, kVideoTokenWidth);
+    Result<PddHead> video = load_pdd_head(kPddVideo, kVideoTokenWidth, kVideoHead);
     if (!video) return std::move(video).take_error();
-    Result<PddHead> audio = load_pdd_head(kPddAudio, kAudioLatentChannels);
-    if (!audio) return std::move(audio).take_error();
+    std::optional<PddHead> audio;
+    if (dims.has_audio) {
+      Result<PddHead> audio_head_result = load_pdd_head(kPddAudio, kAudioLatentChannels, kAudioHead);
+      if (!audio_head_result) return std::move(audio_head_result).take_error();
+      audio.emplace(std::move(audio_head_result).value());
+    }
     // head 0 is the base Linear, resident like the plain head it replaces; the deltas stay on the host until a step's plan fuses them
-    const struct {
+    struct Stack {
       PddHead* head;
       std::optional<LinearDevice>* slot;
       const char* stem;
-    } stacks[] = {{&video.value(), &video_head, kPddVideo}, {&audio.value(), &audio_head, kPddAudio}};
+    };
+    std::vector<Stack> stacks = {{&video.value(), &video_head, kPddVideo}};
+    if (audio) stacks.push_back({&audio.value(), &audio_head, kPddAudio});
     for (const auto& stack : stacks) {
       LinearWeights base;
       base.out_features = stack.head->out_features;
@@ -734,7 +749,7 @@ Status H3Transformer::Impl::load_resident() {
       stack.slot->emplace(std::move(device).value());
     }
     video_pdd.emplace(std::move(video).value());
-    audio_pdd.emplace(std::move(audio).value());
+    if (audio) audio_pdd.emplace(std::move(audio).value());
   }
 
   Result<std::vector<float>> norm = weights->vector(kFinalNorm);
@@ -1424,6 +1439,7 @@ Status H3Transformer::Impl::final_layer(Job& j, std::span<const float> temb, std
   std::vector<float> outputs[2];
   for (int h = 0; h < 2; ++h) {
     const Head& head = heads[h];
+    if (head.rows == 0) continue;  // an image-only model has no audio rows and no audio head
     if (Status s = cancel_point(h == 0 ? "before the audio head" : "before the video head"); !s.ok()) return s;
     const LinearDevice& base_head = h == 0 ? *audio_head : *video_head;
     std::optional<LinearDevice> pdd_device;

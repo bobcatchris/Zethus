@@ -1,0 +1,94 @@
+{
+  "schema": "zethus.native.manifest/1",
+  "family": "minimax_h3_image",
+  "note": "Measured from the files present when the manifest was generated. It records structure (names, types, shapes, sizes), the key binding the loader applies, and the embedded config; it is not a licence or a provenance statement.",
+  "scheduler": "manual_6_steps_pdd_euler",
+  "sigmas": {
+    "stage_1": [
+      1,
+      0.9675236940383911,
+      0.8875485062599182,
+      0.75,
+      0.5327739119529724,
+      0.23200887441635132,
+      0
+    ]
+  },
+  "shift": 1,
+  "audio_shift": 1,
+  "fps": 24,
+  "size_snap": 32,
+  "frame_formula": [
+    1,
+    0
+  ],
+  "frame_min": 1,
+  "audio_sample_rate": 32000,
+  "quant": {
+    "transformer": "convrot_w4a4",
+    "text_encoder": "int8_convrot",
+    "video_vae": "fp16"
+  },
+  "min_abi": "1.20",
+  "backend_capabilities": [
+    "gemm",
+    "gemm.int8",
+    "op.row_norm",
+    "op.bias_add",
+    "op.softmax_rows",
+    "op.heads_split",
+    "op.heads_merge",
+    "op.add",
+    "op.conv",
+    "op.dequant_w4a8"
+  ],
+  "golden_workloads": [],
+  "attention_modes": [
+    "sdpa",
+    "flash"
+  ],
+  "cache_modes": [
+    "none"
+  ],
+  "components": [
+    {
+      "id": "transformer",
+      "path": "ph3_image_w4a4/minimax_h3_image_pruned_convrot_w4a4.safetensors",
+      "rule": "H3_STRIP_WRAPPERS_IMAGE_PDD",
+      "file_size": 11345527142,
+      "tensor_count": 978,
+      "tensor_table_sha256": "5900a76f348a2e3b015eb82d6f632666584e18e1c9be0b7cc9ccd11b0ed4b4c7",
+      "binding_count": 978,
+      "binding_table_sha256": "4bba01b049ea21b8f26752e97521e163e806afb1808ac0e434088b4d75621f5f",
+      "skipped": 0,
+      "passthrough": false,
+      "config_sha256": "a2334bc72eb04d63e0547ab0295087d4c1002d0c5cc6efdada740ea1bf4d87c7"
+    },
+    {
+      "id": "text_encoder",
+      "path": "ph3_image/p-h3-image_text_encoder_int8_convrot.safetensors",
+      "rule": "H3_STRIP_TEXT_ENCODER_WRAPPER",
+      "file_size": 5120870504,
+      "tensor_count": 1225,
+      "tensor_table_sha256": "d657b927826663751521965bd4bcae5741dc5b01818406cbde50227e01714a9e",
+      "binding_count": 1225,
+      "binding_table_sha256": "59020a35390c106d58759395d2dfe2bd623bd23ca5e91650ac84b05b851ee899",
+      "skipped": 0,
+      "passthrough": false,
+      "config_sha256": ""
+    },
+    {
+      "id": "video_vae",
+      "path": "minimax_h3_image/minimax_h3_image_vae_fp16.safetensors",
+      "rule": "H3_VIDEO_VAE_PREPROCESS",
+      "file_size": 1168505312,
+      "tensor_count": 416,
+      "tensor_table_sha256": "65b7a5663497096ffe77bebaed5d134055c56090d777b11564a3b53f8be090c0",
+      "binding_count": 416,
+      "binding_table_sha256": "1c11f4aab69ade447b12d772ea521c71b74c1947f15c2c2a53e4acc388c2a1d8",
+      "skipped": 0,
+      "passthrough": false,
+      "config_sha256": ""
+    }
+  ]
+}

@@ -235,6 +235,9 @@ class BlockWeightSource {
 
 struct ConvRotConfig {
   std::uint32_t group_size{0};
+  // convrot_w4a4 stores two signed 4-bit indices to a byte (low nibble = even input column, high nibble = odd),
+  // one float32 scale per output row; int8_tensorwise stores one int8 per input column.
+  bool nibble_int4{false};
 };
 
 // Reads the JSON stored beside a quantized weight. Only the layout this port implements is accepted:

@@ -20,6 +20,7 @@ struct Ph3VaeConfig {
   std::uint32_t heads{32};
   std::uint32_t head_dim{64};
   std::uint32_t rotary_dim{48};
+  std::uint32_t rope_dims{3};  // 3 = P-H3 (t,h,w at a fixed time); 2 = MiniMax-H3-Image (h,w)
   std::uint32_t layers{36};
   std::uint32_t ffn_inner{8192};
   std::uint32_t register_tokens{4};

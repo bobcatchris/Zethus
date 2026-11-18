@@ -80,4 +80,11 @@ std::span<const FileSpec> ph3_files() noexcept;
 std::span<const ComponentSpec> ph3_components() noexcept;
 const ComponentSpec* find_ph3_component(std::string_view id) noexcept;
 
+// MiniMax-H3-Image (Comfy-Org / PotatoForge W4A4): the image-only H3 DiT with six PDD heads, the P-H3 4B text
+// encoder, and the 2D-rope image VAE. The transformer rule renames the stacked output head to the PDD loader's name.
+std::span<const FileSpec> minimax_h3_image_files() noexcept;
+std::span<const ComponentSpec> minimax_h3_image_components() noexcept;
+const ComponentSpec* find_minimax_h3_image_component(std::string_view id) noexcept;
+const KeyRule& minimax_h3_image_rule_for(Component c);
+
 }  // namespace zethus::models::h3

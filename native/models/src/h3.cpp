@@ -320,6 +320,49 @@ constexpr std::array<ComponentSpec, 6> kPh3Components{{
     {Component::LatentUpscaler, "latent_upscaler", "IDENTITY", false},
 }};
 
+// MiniMax-H3-Image: the stacked output head "final_layer.video_out.{weight,bias}" ([6*96, hidden]) is the PDD
+// head stack the loader reads as "pdd_heads.video_out.*" (make_pdd_head splits head 0 as the base, the rest as
+// deltas). The image model has no audio head. Every other key keeps its name (the file has no wrapper prefix).
+MappedNames strip_wrappers_image_pdd(std::span<const std::string_view> names) {
+  MappedNames out;
+  out.mappings.reserve(names.size());
+  for (std::uint32_t i = 0; i < names.size(); ++i) {
+    std::string key = strip_wrappers_key(names[i]);
+    if (starts_with(key, "final_layer.audio_out")) { ++out.skipped; continue; }
+    if (key == "final_layer.video_out.weight") key = "pdd_heads.video_out.weight";
+    else if (key == "final_layer.video_out.bias") key = "pdd_heads.video_out.bias";
+    out.mappings.push_back({i, std::move(key)});
+  }
+  return out;
+}
+
+constexpr std::array<FileSpec, 3> kMinimaxH3ImageFiles{{
+    {"transformer", "ph3_image_w4a4/minimax_h3_image_pruned_convrot_w4a4.safetensors"},
+    {"text_encoder", "ph3_image/p-h3-image_text_encoder_int8_convrot.safetensors"},
+    {"video_vae", "minimax_h3_image/minimax_h3_image_vae_fp16.safetensors"},
+}};
+
+constexpr std::array<ComponentSpec, 3> kMinimaxH3ImageComponents{{
+    {Component::Transformer, "transformer", "_strip_wrappers (image PDD head rename)", true},
+    {Component::TextEncoder, "text_encoder", "_strip_text_encoder_wrapper", true},
+    {Component::VideoVae, "video_vae", "_load_video_vae preprocess", true},
+}};
+
+std::span<const FileSpec> minimax_h3_image_files() noexcept { return kMinimaxH3ImageFiles; }
+std::span<const ComponentSpec> minimax_h3_image_components() noexcept { return kMinimaxH3ImageComponents; }
+
+const ComponentSpec* find_minimax_h3_image_component(std::string_view id) noexcept {
+  for (const ComponentSpec& c : kMinimaxH3ImageComponents) {
+    if (c.id == id) return &c;
+  }
+  return nullptr;
+}
+
+const KeyRule& minimax_h3_image_rule_for(Component c) {
+  static const KeyRule image_pdd = KeyRule::function("H3_STRIP_WRAPPERS_IMAGE_PDD", &strip_wrappers_image_pdd);
+  return c == Component::Transformer ? image_pdd : rule_for(c);
+}
+
 std::span<const FileSpec> ph3_files() noexcept { return kPh3Files; }
 
 std::span<const ComponentSpec> ph3_components() noexcept { return kPh3Components; }

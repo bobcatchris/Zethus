@@ -76,6 +76,9 @@ struct TransformerDims {
   // want it) neither computes it nor streams the layer's weights through the card. The token refiner's blocks have none. The base model has
   // no such layer: false.
   bool attention_gate{false};
+  // has_audio false: the checkpoint is image-only (no audio_patch_proj, no audio output head). The audio rows are
+  // always zero, the audio layers are neither loaded nor run. P-H3-Image and MiniMax-H3-Image are image-only.
+  bool has_audio{true};
 };
 
 // FastH3 Omni's transformer (Z-148): the base model's block and counts (hidden 5376, 56 heads of 128, ffn 14336, 48 rotated pairs, 50 blocks,

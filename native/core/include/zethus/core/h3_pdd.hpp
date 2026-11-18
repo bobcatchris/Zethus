@@ -57,7 +57,7 @@ struct PddHead {
 
 // Splits the stacked heads (Errc::InvalidArgument for sizes that do not match).
 Result<PddHead> make_pdd_head(std::span<const float> stacked_weight, std::span<const float> stacked_bias, std::uint32_t num_steps,
-                              std::uint32_t out_features, std::uint32_t in_features);
+                              std::uint32_t out_features, std::uint32_t in_features, bool relative_heads = false);
 
 // The delta of a step: weight [out, in] and bias [out] float32, sum over n >= 1 of float32(plan[n]) * delta_n, as the engine's einsum over the
 // plan's float32 copy. `plan` has num_steps entries (its first is not used). Errc::InvalidArgument for a plan of another length.
