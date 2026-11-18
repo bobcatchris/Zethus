@@ -1213,6 +1213,16 @@ def _load_wan22(load_note, loras=None) -> dict:
 
 
 def _load_h3(family: str, load_note, loras=None) -> dict:
+    # The three MiniMax-H3-Image families are native-only: their routes render 100% in zethus-core and
+    # their checkpoints have no legacy Python pipeline (the legacy H3 handler needs an audio VAE and a
+    # latent upscaler that these still-image models do not ship). A dispatch that lands here means the
+    # native core was not reachable when the route was decided - refuse by name instead of crashing on
+    # a missing file key.
+    if family in ("ph3_image", "minimax_h3_image", "minimax_h3_image_hybrid"):
+        raise RuntimeError(
+            f"{family} is a native-only family: it renders on the zethus-core native route and has no "
+            "legacy Python pipeline. The native core was not reachable when the route was decided; "
+            "start the core (tools/ops/start_zethus.ps1) and generate again.")
     import torch
     from models.minimax_h3 import pdd as h3_pdd
     from models.minimax_h3.minimax_h3_main import model_factory
@@ -4649,6 +4659,14 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
         from .ipc import force_route, production_route_for, connected_core_capabilities
         if force_route() is None and production_route_for(family, hardware) is not None:
             core_capabilities = connected_core_capabilities()
+            if core_capabilities is None:
+                # The family is natively qualified, so a failed capability read is a core that is momentarily
+                # busy (a job that has just finished is still unwinding on the control pipe), not proof that
+                # no core exists: the 0.5 s handshake can land inside that window and its 5 s negative cache
+                # would then send the job to a legacy route the family may not even have. One patient retry,
+                # past the negative cache.
+                time.sleep(0.75)
+                core_capabilities = connected_core_capabilities(timeout_s=2.0, refresh=True)
     decision = route_for(job.get("model_id") or "", family, hardware=hardware,
                          core_capabilities=core_capabilities, shape=_job_shape(job, family),
                          inputs=_job_inputs(job))
