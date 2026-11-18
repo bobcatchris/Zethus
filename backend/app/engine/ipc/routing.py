@@ -201,6 +201,10 @@ def _refused_input(entry: dict, inputs: dict) -> tuple[str, str, str] | None:
         if name in _CONDITIONING:
             if not value:
                 continue
+            # img2img: the native still-image routes take a start image (the core encodes it with its own VAE
+            # and runs the ladder's tail); every other conditioning input stays refused.
+            if name == "image_start" and kind in IMAGE_IMG2IMG_KINDS:
+                continue
             if name == "base_image" and takes_base_image:
                 continue
             core = ("conditioning inputs (guides, mask, base image, LoRAs) are not defined by this route" if kind == "h3_staged"
