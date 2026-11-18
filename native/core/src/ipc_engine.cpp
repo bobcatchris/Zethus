@@ -2579,7 +2579,16 @@ void JobEngine::run_ph3_image(const std::shared_ptr<Job>& job, const std::functi
       if (spec.image_start->inline_bytes.has_value() && !spec.image_start->inline_bytes->empty()) {
         raw = *spec.image_start->inline_bytes;
       } else if (!spec.image_start->path.empty()) {
-        auto read = read_file_bytes(spec.image_start->path);
+        // the Studio names a picture it serves itself ("/outputs/images/<job>.png"): resolve that against the
+        // core's own outputs directory; anything else is a plain filesystem path
+        std::filesystem::path image_path(spec.image_start->path);
+        const std::string& named = spec.image_start->path;
+        if (named.rfind("/outputs/", 0) == 0) {
+          image_path = config_.output_dir / std::filesystem::path(named.substr(std::string_view("/outputs/").size()));
+        } else if (named.rfind("outputs/", 0) == 0) {
+          image_path = config_.output_dir / std::filesystem::path(named.substr(std::string_view("outputs/").size()));
+        }
+        auto read = read_file_bytes(image_path);
         if (!read) return std::move(read).take_error();
         bytes_buf = std::move(read).value();
         raw = bytes_buf;
