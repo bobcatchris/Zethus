@@ -718,10 +718,10 @@ ZT_TEST(cli, models_and_list_models_discovery) {
   ZT_CHECK_EQ(json_run.code, 0);
   const Result<json::Value> doc = json::parse(json_run.out);
   ZT_REQUIRE_OK(doc);
-  ZT_CHECK_EQ(doc->find("count")->as_number().u64, 18ull);
+  ZT_CHECK_EQ(doc->find("count")->as_number().u64, 19ull);
   const json::Value* fams = doc->find("families");
   ZT_REQUIRE(fams != nullptr && fams->is_array());
-  ZT_CHECK_EQ(fams->as_array().size(), 18u);
+  ZT_CHECK_EQ(fams->as_array().size(), 19u);
 
   // Check known families present in JSON
   std::set<std::string> seen_fams;
@@ -742,6 +742,7 @@ ZT_TEST(cli, models_and_list_models_discovery) {
   ZT_CHECK(seen_fams.count("krea2_raw") == 1);
   ZT_CHECK(seen_fams.count("ph3_image") == 1);
   ZT_CHECK(seen_fams.count("minimax_h3_image") == 1);
+  ZT_CHECK(seen_fams.count("minimax_h3_image_hybrid") == 1);
 
   // Test list-models alias
   const Run alias = run_cli({"list-models"});

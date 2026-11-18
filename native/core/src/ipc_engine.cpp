@@ -128,7 +128,7 @@ bool is_h3_family(std::string_view family) {
 // P-H3 Image is an H3-shaped transformer, but not a staged H3 job: this family has its own 100% in-core route.
 bool is_ph3_family(std::string_view family) {
   const std::string_view canonical = models::canonical_family(family);
-  return canonical == "ph3_image" || canonical == "minimax_h3_image";
+  return canonical == "ph3_image" || canonical == "minimax_h3_image" || canonical == "minimax_h3_image_hybrid";
 }
 
 bool is_wan22_family(std::string_view family) { return models::canonical_family(family) == "wan22"; }

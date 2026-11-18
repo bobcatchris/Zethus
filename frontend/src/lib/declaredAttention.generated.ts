@@ -15,6 +15,7 @@ export const CORE_DECLARED_ATTENTION: Readonly<Record<string, readonly string[]>
   ltx25_distilled: ["sdpa", "flash"],
   ltx25_uncensored: ["sdpa", "flash"],
   minimax_h3_image: ["sdpa", "flash"],
+  minimax_h3_image_hybrid: ["sdpa", "flash"],
   ph3_image: ["sdpa", "flash"],
   qwen21_base: ["sdpa"],
   qwen21_noctq: ["sdpa"],

@@ -87,4 +87,9 @@ std::span<const ComponentSpec> minimax_h3_image_components() noexcept;
 const ComponentSpec* find_minimax_h3_image_component(std::string_view id) noexcept;
 const KeyRule& minimax_h3_image_rule_for(Component c);
 
+std::span<const FileSpec> minimax_h3_image_hybrid_files() noexcept;
+std::span<const ComponentSpec> minimax_h3_image_hybrid_components() noexcept;
+const ComponentSpec* find_minimax_h3_image_hybrid_component(std::string_view id) noexcept;
+const KeyRule& minimax_h3_image_hybrid_rule_for(Component c);
+
 }  // namespace zethus::models::h3

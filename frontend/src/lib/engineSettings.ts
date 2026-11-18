@@ -243,6 +243,8 @@ export const ATTENTION_FAMILY_AUTO: Readonly<Record<string, string>> = {
   h3_fasth3_omni: "vsa",
   h3_fasth3_omni_w4a8: "vsa",
   ph3_image: "flash",
+  minimax_h3_image: "flash",
+  minimax_h3_image_hybrid: "flash",
 };
 
 /**

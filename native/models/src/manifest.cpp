@@ -1001,6 +1001,19 @@ ManifestFamilyFields minimax_h3_image_family_fields() {
   return f;
 }
 
+// speedyrulz/minimax-h3-image-int8-w4a8-hybrid: the same MiniMax-H3-Image architecture and distilled PDD grid as
+// minimax_h3_image, with a mixed-precision transformer. Blocks 0-29 carry asym_w4a8_int8 weights (decoded with
+// DEQUANT_W4A8), blocks 30-49 and the remaining tensors int8_tensorwise ConvRot; the loader reads each weight's own
+// record, so the schedule, the no-audio image grid and the fp16 image VAE are identical. The quant label names the
+// mix rather than one format.
+ManifestFamilyFields minimax_h3_image_hybrid_family_fields() {
+  ManifestFamilyFields f = minimax_h3_image_family_fields();
+  f.quant = {{"transformer", "asym_w4a8_int8+int8_tensorwise"},
+             {"text_encoder", "int8_convrot"},
+             {"video_vae", "fp16"}};
+  return f;
+}
+
 // Wan 2.2's section 7.3 declarations, from the engine's family table (backend/app/engine/engine_bridge.py
 // FAMILY_SPECS["wan22"]: 16 fps, snap 16, frames 4 k + 1, 16 steps, shift 5, the UniPC solver, two guide phases
 // with the expert switch at timestep 900) and the files' own quantization (quanto int8, weight-only). The schedule
@@ -1168,6 +1181,24 @@ std::vector<FamilyComponent> minimax_h3_image_component_list() {
   return out;
 }
 
+FileList minimax_h3_image_hybrid_file_list() {
+  FileList out;
+  for (const h3::FileSpec& f : h3::minimax_h3_image_hybrid_files()) out.emplace_back(f.id, f.path);
+  return out;
+}
+
+const KeyRule* minimax_h3_image_hybrid_rule(std::string_view id) {
+  const h3::ComponentSpec* c = h3::find_minimax_h3_image_hybrid_component(id);
+  if (c == nullptr || !c->shipped) return nullptr;
+  return &h3::minimax_h3_image_hybrid_rule_for(c->component);
+}
+
+std::vector<FamilyComponent> minimax_h3_image_hybrid_component_list() {
+  std::vector<FamilyComponent> out;
+  for (const h3::ComponentSpec& c : h3::minimax_h3_image_hybrid_components()) out.push_back({c.id, c.rule, c.shipped});
+  return out;
+}
+
 FileList wan22_file_list() {
   FileList out;
   for (const wan22::FileSpec& f : wan22::files()) out.emplace_back(f.id, f.path);
@@ -1260,14 +1291,15 @@ FileList krea2_raw_file_list() {
           {"text_encoder", "Qwen3-VL-4B-Instruct/Qwen3-VL-4B-Instruct_quanto_bf16_int8.safetensors"}};
 }
 
-constexpr std::array<std::string_view, 18> kKnownFamilies = {
+constexpr std::array<std::string_view, 19> kKnownFamilies = {
     "ltx25_distilled", "h3_fl2va", "h3_fasth3_omni", "ltx25_uncensored",
     "wan22", "h3_eros", "ltx23_distilled", "ltx23_uncensored", "sulphur",
     "qwen21_base", "qwen21_turbo", "qwen21_noctq",
-    "krea_noct", "krea2_turbo", "krea2_raw", "h3_fasth3_omni_w4a8", "ph3_image", "minimax_h3_image"};
+    "krea_noct", "krea2_turbo", "krea2_raw", "h3_fasth3_omni_w4a8", "ph3_image", "minimax_h3_image",
+    "minimax_h3_image_hybrid"};
 
 const FamilyKit* kit_for(std::string_view family) {
-  static const std::array<FamilyKit, 18> kits{{
+  static const std::array<FamilyKit, 19> kits{{
       {kKnownFamilies[0], &ltx25_distilled_family_fields, &ltx25_file_list, &ltx25_rule, &ltx25_component_list},
       {kKnownFamilies[1], &h3_fl2va_family_fields, &h3_file_list, &h3_rule, &h3_component_list},
       {kKnownFamilies[2], &h3_fasth3_omni_family_fields, &h3_fasth3_file_list, &h3_fasth3_rule, &h3_fasth3_component_list},
@@ -1290,6 +1322,8 @@ const FamilyKit* kit_for(std::string_view family) {
       {kKnownFamilies[16], &ph3_image_family_fields, &ph3_file_list, &ph3_rule, &ph3_component_list},
       {kKnownFamilies[17], &minimax_h3_image_family_fields, &minimax_h3_image_file_list, &minimax_h3_image_rule,
        &minimax_h3_image_component_list},
+      {kKnownFamilies[18], &minimax_h3_image_hybrid_family_fields, &minimax_h3_image_hybrid_file_list,
+       &minimax_h3_image_hybrid_rule, &minimax_h3_image_hybrid_component_list},
   }};
   const std::string_view key = canonical_family(family);
   for (const FamilyKit& kit : kits) {

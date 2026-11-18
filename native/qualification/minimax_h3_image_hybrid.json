@@ -1,0 +1,11 @@
+{
+  "schema": "zethus.qualification/1",
+  "family": "minimax_h3_image_hybrid",
+  "state": "e2e_verified",
+  "backend": "hip",
+  "cell": "windows+gfx1100",
+  "receipts": [
+    "outputs/receipts/20261118-045547_minimax_h3_image_hybrid_native_e2e.json"
+  ],
+  "note": "speedyrulz/minimax-h3-image-int8-w4a8-hybrid: 100% in-core text encoder, 50-block no-audio transformer (blocks 0-29 asym_w4a8_int8, blocks 30-49 int8_tensorwise ConvRot, both ConvRot group 256), 2D-RoPE fp16 VAE decode and native PNG export. Verified end to end on the GPU: a red cube on a white table at 1024x1024, 6 steps, 95.7 s, 7782 MB peak dedicated, resident W8A8 device path."
+}

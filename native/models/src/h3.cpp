@@ -363,6 +363,37 @@ const KeyRule& minimax_h3_image_rule_for(Component c) {
   return c == Component::Transformer ? image_pdd : rule_for(c);
 }
 
+// speedyrulz/minimax-h3-image-int8-w4a8-hybrid: the same MiniMax-H3-Image architecture as above, with a
+// mixed-precision transformer (blocks 0-29 asym_w4a8_int8, blocks 30-49 and the rest int8_tensorwise ConvRot).
+// The loader reads each weight's own quantization record, so the mix needs no new key rule: the image PDD head
+// rename and the shared text encoder / fp16 image VAE are identical to minimax_h3_image.
+constexpr std::array<FileSpec, 3> kMinimaxH3ImageHybridFiles{{
+    {"transformer", "minimax_h3_image_hybrid/minimax_h3_image_pruned_int8_w4a8_hybrid.safetensors"},
+    {"text_encoder", "ph3_image/p-h3-image_text_encoder_int8_convrot.safetensors"},
+    {"video_vae", "minimax_h3_image/minimax_h3_image_vae_fp16.safetensors"},
+}};
+
+constexpr std::array<ComponentSpec, 3> kMinimaxH3ImageHybridComponents{{
+    {Component::Transformer, "transformer", "_strip_wrappers (image PDD head rename)", true},
+    {Component::TextEncoder, "text_encoder", "_strip_text_encoder_wrapper", true},
+    {Component::VideoVae, "video_vae", "_load_video_vae preprocess", true},
+}};
+
+std::span<const FileSpec> minimax_h3_image_hybrid_files() noexcept { return kMinimaxH3ImageHybridFiles; }
+std::span<const ComponentSpec> minimax_h3_image_hybrid_components() noexcept { return kMinimaxH3ImageHybridComponents; }
+
+const ComponentSpec* find_minimax_h3_image_hybrid_component(std::string_view id) noexcept {
+  for (const ComponentSpec& c : kMinimaxH3ImageHybridComponents) {
+    if (c.id == id) return &c;
+  }
+  return nullptr;
+}
+
+const KeyRule& minimax_h3_image_hybrid_rule_for(Component c) {
+  static const KeyRule image_pdd = KeyRule::function("H3_STRIP_WRAPPERS_IMAGE_PDD", &strip_wrappers_image_pdd);
+  return c == Component::Transformer ? image_pdd : rule_for(c);
+}
+
 std::span<const FileSpec> ph3_files() noexcept { return kPh3Files; }
 
 std::span<const ComponentSpec> ph3_components() noexcept { return kPh3Components; }

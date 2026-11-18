@@ -1494,9 +1494,10 @@ check(
 const imageFamilies = [...bridgeSrc.matchAll(/\n    "([a-z0-9_]+)": \{\n([\s\S]*?)\n    \},/g)]
   .filter((m) => /"kind": "image"/.test(m[2]) && /"matches":/.test(m[2]))
   .map((m) => m[1]);
-// ph3_image is native-routed: its reference conditioning is the native core's concern (validate_ph3_image_job),
-// not the legacy Krea/Qwen engine branches this check pins, so it is covered by its own native path.
-const covered = imageFamilies.filter((f) => f === "krea_noct" || f === "krea2_turbo" || f === "krea2_raw" || f === "ph3_image" || f.startsWith("qwen21"));
+// ph3_image and the MiniMax-H3-Image families are native-routed: their reference conditioning is the native
+// core's concern (validate_ph3_image_job), not the legacy Krea/Qwen engine branches this check pins, so they
+// are covered by their own native path.
+const covered = imageFamilies.filter((f) => f === "krea_noct" || f === "krea2_turbo" || f === "krea2_raw" || f === "ph3_image" || f === "minimax_h3_image" || f === "minimax_h3_image_hybrid" || f.startsWith("qwen21"));
 check(
   "every runnable image family is one the reference photo reaches",
   imageFamilies.length > 0 && covered.length === imageFamilies.length,

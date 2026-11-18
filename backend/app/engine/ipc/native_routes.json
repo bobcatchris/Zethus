@@ -185,6 +185,14 @@
       "accepts": {"kind": "minimax_h3_image"},
       "qualification": "e2e_verified",
       "reason": "PotatoForge/MiniMax-H3-Image W4A4 (convrot_w4a4) 100% native pipeline (in-core int8 ConvRot text encoder, 50-block no-audio transformer with PDD relative heads and one-hot 6-step plans, 2D-RoPE fp16 VAE decode, native PNG export); verified end to end on the GPU against the ComfyUI ground truth, mean RGB within ~1 (receipt 20261118-033954_minimax_h3_image_native_e2e.json; claim native/qualification/minimax_h3_image.json)"
+    },
+    {
+      "family": "minimax_h3_image_hybrid",
+      "capability_cell": "windows+gfx1100",
+      "mode": "native",
+      "accepts": {"kind": "minimax_h3_image_hybrid"},
+      "qualification": "e2e_verified",
+      "reason": "speedyrulz/minimax-h3-image-int8-w4a8-hybrid 100% native pipeline (in-core int8 ConvRot text encoder, 50-block no-audio transformer mixing asym_w4a8_int8 blocks 0-29 with int8_tensorwise ConvRot blocks 30-49, both ConvRot group 256, 2D-RoPE fp16 VAE decode, native PNG export); verified end to end on the GPU, a red cube at 1024x1024 6 steps in 95.7 s with 7782 MB peak dedicated on the resident W8A8 device path (receipt 20261118-045547_minimax_h3_image_hybrid_native_e2e.json; claim native/qualification/minimax_h3_image_hybrid.json)"
     }
   ],
   "diagnostic_routes": [

@@ -568,7 +568,8 @@ std::optional<W4a8Record> find_w4a8_record(const Reader& reader, const Safetenso
   return W4a8Record{*entry, "the entry " + quoted(stem) + " of " + quoted("_quantization_metadata")};
 }
 
-// The ConvRot group of a W4A8 record, after the checks of its other fields: the format's group is 16 (zethus/formats/w4a8.hpp) and the input is rotated.
+// The ConvRot group of a W4A8 record, after the checks of its other fields: the format's group is 16 (zethus/formats/w4a8.hpp). A record that
+// carries convrot rotates the input (group 256); one without it is a plain W4A8 layer (group 0) whose decoded rows are the weights as stored.
 Result<std::uint32_t> w4a8_record_rotation(const W4a8Record& record) {
   if (const json::Value* group = record.value.find("group_size")) {
     if (!group->is_number() || !group->as_number().integral || !group->as_number().fits_u64) {
@@ -579,7 +580,11 @@ Result<std::uint32_t> w4a8_record_rotation(const W4a8Record& record) {
                                                 static_cast<unsigned long long>(group->as_number().u64), w4a8::kGroup));
     }
   }
-  Result<ConvRotConfig> config = convrot_fields(record.value, false);
+  // asym_w4a8_int8 is a ConvRot format by design (zethus/formats/w4a8.hpp: the product reads the rows after the activation is rotated and
+  // quantized). P-H3's record states convrot=true redundantly; the MiniMax-H3-Image W4A8 export (the hybrid's blocks 0-29) omits the flag
+  // because the rotation is implied, exactly as convrot_w4a4 omits it. allow_absent=true defaults the group to 256 so those layers rotate
+  // their input like every other W4A8 layer; a present convrot still goes through the same fields check.
+  Result<ConvRotConfig> config = convrot_fields(record.value, true);
   if (!config) {
     Error e = std::move(config).take_error();
     e.message = record.where + ": " + e.message;
@@ -699,7 +704,7 @@ Status read_layer(const SafetensorsFile& file, const std::string& stem, std::opt
       return make_error(Errc::InvalidArgument,
                         strf("%s unpacks to %u input features, not a multiple of %u", quoted(weight_key).c_str(), out.in_features, w4a8::kGroup));
     }
-    if (out.in_features % out.rotation_group != 0) {
+    if (out.rotation_group != 0 && out.in_features % out.rotation_group != 0) {
       return make_error(Errc::InvalidArgument, strf("%s has %u input features, not a multiple of its ConvRot group %u",
                                                     quoted(weight_key).c_str(), out.in_features, out.rotation_group));
     }
