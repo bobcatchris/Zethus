@@ -112,6 +112,8 @@ ROUTE_INPUT_ORDER = {
 # M458 Z-642: step_cache is not in the core's wire message at all (a first-block cache runs on the legacy H3 path only),
 # so a native or hybrid route would send nothing and drop it without a trace; the route refuses it.
 GATEWAY_ONLY_INPUTS = frozenset({"teacache", "step_cache", "continue_video", "continue_truncate", "image_refs"})
+# The accepts.kind values whose route takes a start image with a denoise fraction (native img2img).
+IMAGE_IMG2IMG_KINDS = frozenset({"ph3_image", "minimax_h3_image", "minimax_h3_image_hybrid"})
 # Argon msg-602 (b): the core takes Prompt+ on the wire and runs none of it on the hybrid route; its result reports
 # prompt_enhancer_applied false with no note. So the route names it as skipped, not as dropped or refused.
 SILENT_SKIP_INPUTS = frozenset({"prompt_enhancer"})
@@ -217,7 +219,10 @@ def _refused_input(entry: dict, inputs: dict) -> tuple[str, str, str] | None:
             elif value is not None and value < 0.0:
                 return name, f"a cfg of {value:g}", "cfg cannot be negative"
         elif name == "denoising_strength":
-            if not takes_denoise:
+            # img2img: the native still-image routes take a strength in (0, 1] when the job carries a start
+            # image (the fraction of the ladder to run); without one, only 0 (unset) or 1 (the full ladder).
+            image_img2img = kind in IMAGE_IMG2IMG_KINDS and inputs.get("image_start")
+            if not takes_denoise and not image_img2img:
                 if value is not None and value != 0.0 and abs(value - 1.0) > 1e-9:
                     core = ("denoising_strength is not defined by this route" if staged_frames
                             else "denoising_strength is not defined by the text-to-video route")
