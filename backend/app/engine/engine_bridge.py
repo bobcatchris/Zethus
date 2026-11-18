@@ -4635,6 +4635,12 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
         job["_attached_loras"] = []
         if pending_loras():
             set_pending_loras([])
+    # An image family produces a still: the Studio sends no export format and GenerateRequest defaults to h264, a video
+    # codec the still route refuses (validate_ph3_image_job: PNG stills only). Default the format to the still the family
+    # produces - rgba when the alpha channel was asked for, else png - before the route decision, so both the route's input
+    # check and the core spec carry a format the image route runs. A video family keeps its h264 (or the caller's choice).
+    if FAMILY_SPECS.get(family, {}).get("kind") == "image":
+        job["format"] = "rgba" if job.get("rgba") else "png"
     # Z-102 priority 2: when the manifest qualifies this family on this machine, ask a
     # connected core for its capabilities (TTL-cached) so the grant can happen without
     # the caller passing them. FORCE_ROUTE still wins inside route_for (priority 1);

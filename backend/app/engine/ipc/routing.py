@@ -229,7 +229,7 @@ def _refused_input(entry: dict, inputs: dict) -> tuple[str, str, str] | None:
             if move and move != "static":
                 return name, f"the camera move '{move}'", f"the camera move '{move}' is not defined by this route"
         elif name == "format":
-            allowed = ("png", "rgba") if kind in ("dit2d", "ph3_image") else ("mp4", "h264")
+            allowed = ("png", "rgba") if kind in ("dit2d", "ph3_image", "minimax_h3_image", "minimax_h3_image_hybrid") else ("mp4", "h264")
             if value and value not in allowed:
                 return name, f"the export format '{value}'", f"the route produces {allowed[0]} only, not '{value}'"
         elif name == "teacache":
