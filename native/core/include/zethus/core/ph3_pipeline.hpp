@@ -36,6 +36,11 @@ struct Ph3ImageJob {
   DType activation{DType::BF16};
   bool engine_call_casts{true};
   std::filesystem::path output_file;
+  // img2img: the start image's RGB planes [3, height, width] in [0, 1], channel-major (empty for text-to-image), and
+  // the fraction of the ladder to run (1 = the full ladder from pure noise, as always; 0.5 = the last half of it,
+  // from the start image's latent mixed with that much noise). The image is encoded with the in-core VAE encoder.
+  std::vector<float> start_rgb;
+  float denoise{1.0F};
 };
 
 struct Ph3Callbacks {

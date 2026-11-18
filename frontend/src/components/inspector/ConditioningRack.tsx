@@ -45,6 +45,9 @@ import { h3ControlSampleRefusal } from "@/lib/h3ControlClip";
 
 /** Families whose pipeline takes the rack's payload (mirrors CONDITIONING_* in backend/app/main.py). */
 const END_FAMILIES = new Set(["wan22", "h3_eros", "h3_fl2va", "ltx25_distilled", "ltx23_distilled", "sulphur", "ltx25_uncensored", "ltx23_uncensored"]);
+// img2img: the native still-image families take a first frame (the core encodes it with its own VAE and runs the
+// ladder's tail) but no last frame, so they join the start slot without the end one.
+const START_ONLY_FAMILIES = new Set(["ph3_image", "minimax_h3_image", "minimax_h3_image_hybrid"]);
 // Families whose pipeline reads a control clip or image (mirrors CONDITIONING_GUIDE in backend/app/main.py). Its own
 // list, not END_FAMILIES: FastH3 Omni (reference-to-video, no end frame) takes a control clip without a last frame
 // (M458 Z-641, Z-643). The uncensored LTX pair takes both kinds of frame (Z-673), so it is in END_FAMILIES.
@@ -144,7 +147,8 @@ export function ConditioningRack({
   // says so. The uncensored pair is in END_FAMILIES too (Z-673): its worker takes a first and a last frame.
   const imagesRefused = routeRefusesImages(route, family);
   const takesFrames = takesEnd && !imagesRefused;
-  const takesStart = takesEnd && !imagesRefused;
+  // The start slot: the frame families, plus the img2img ones (a first frame alone).
+  const takesStart = ((takesEnd || (family !== null && START_ONLY_FAMILIES.has(family))) && !imagesRefused) as boolean;
   // The family says which pipeline reads a guide. The route does not refuse one for a named family (Z-411): a clip on
   // a core route goes to the Python worker, and the note below says so.
   const guidesRefused = routeRefusesGuides(route, family);

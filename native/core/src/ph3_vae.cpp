@@ -3,8 +3,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <string>
+#include <system_error>
 #include <vector>
 
 #include "ltx25_device.hpp"
@@ -1285,7 +1288,8 @@ struct Ph3VideoVaeImpl final : Ph3VideoVae {
         if (auto status = load_conv(prefix + ".conv1", block.conv1); !status) return std::move(status).take_error();
         if (auto status = load_norm(prefix + ".norm2", block.norm2_weight, block.norm2_bias); !status) return std::move(status).take_error();
         if (auto status = load_conv(prefix + ".conv2", block.conv2); !status) return std::move(status).take_error();
-        if (in_channels != channels[level]) {
+        if (block_index == 0 && in_channels != channels[level]) {
+          // the level's first block carries the channel change (128->256 and friends); the second one's channels match
           block.has_shortcut = true;
           if (auto status = load_conv(prefix + ".nin_shortcut", block.shortcut); !status) return std::move(status).take_error();
         }
@@ -1352,7 +1356,451 @@ struct Ph3VideoVaeImpl final : Ph3VideoVae {
   std::vector<DownBlock> down_;
 };
 
+  // ----------------------------------------------------------------------------------------------- the device encoder
+  //
+  // The host encode's arithmetic on the GPU. Every convolution is the ABI CONV over channels-last rows with the
+  // truncated temporal tap (kernel axis 0 is 1; the weight slice is the checkpoint's last frame tap), the 3x3
+  // spatial ones carrying the REFLECT pad the reference asks for. A group norm becomes its statistics - two GEMMs
+  // of a ones vector against the activation and its square, read back as one row - followed by the per-channel
+  // offset through BIAS_ADD and the SiLU through ROW_NORM; the per-channel gain is linear, so it folds into the
+  // following convolution's input channels (the weights are scaled per encode and uploaded then). The shortcut,
+  // the downsamplers and the quant conv read un-normalized activations and stay raw.
+  struct Ph3ImageVaeEncoderImpl final : Ph3ImageVaeEncoder {
+    explicit Ph3ImageVaeEncoderImpl(std::shared_ptr<const SafetensorsFile> file, host::Context* context)
+        : file_(std::move(file)), ctx_(context) {}
+
+    struct Conv {
+      std::vector<float> weight;  // ABI layout [cout, k0, k1, k2, cin], the truncated temporal tap
+      std::vector<float> bias;
+      std::uint32_t out{0};
+      std::uint32_t in{0};
+      std::uint32_t k1{3};
+      std::uint32_t k2{3};
+      bool point{false};  // 1x1x1: the nin shortcut and the quant conv
+      bool scaled{false};  // the input passes a group norm: the gain folds into the input channels per encode
+    };
+
+    Result<void> load_conv_torch(const std::string& stem, Conv& target, bool point) {
+      auto weight = read_float_tensor(*file_, stem + ".weight");
+      auto bias = read_float_tensor(*file_, stem + ".bias");
+      if (!weight || !bias) return make_error(Errc::NotFound, "encoder tensor missing: " + stem);
+      const std::vector<float>& w = weight.value();
+      target.bias = std::move(bias).value();
+      target.out = static_cast<std::uint32_t>(target.bias.size());
+      target.point = point;
+      // torch [cout, cin, kt, kh, kw]; the one-frame tap is the last of three, the only one of a pointwise conv
+      std::uint32_t cin = 0, kt = 0, kh = 0, kw = 0;
+      if (point) {
+        cin = static_cast<std::uint32_t>(w.size() / target.out);
+        kt = 1;
+        kh = 1;
+        kw = 1;
+      } else {
+        const std::uint64_t per_out = w.size() / target.out;
+        kt = 3;
+        // per_out = cin * kt * kh * kw with kh = kw = kt = 3
+        cin = static_cast<std::uint32_t>(per_out / (kt * 9));
+        kh = 3;
+        kw = 3;
+      }
+      target.in = cin;
+      target.k1 = kh;
+      target.k2 = kw;
+      target.weight.assign(static_cast<std::size_t>(target.out) * kh * kw * cin, 0.0F);
+      const std::size_t tap = point ? 0 : 2;
+      for (std::uint32_t o = 0; o < target.out; ++o) {
+        for (std::uint32_t i = 0; i < cin; ++i) {
+          for (std::uint32_t y = 0; y < kh; ++y) {
+            for (std::uint32_t x = 0; x < kw; ++x) {
+              const std::size_t src = (((static_cast<std::size_t>(o) * cin + i) * kt + tap) * kh + y) * kw + x;
+              const std::size_t dst = (((static_cast<std::size_t>(o) * kh + y) * kw + x) * cin) + i;
+              target.weight[dst] = w[src];
+            }
+          }
+        }
+      }
+      return {};
+    }
+
+    Result<void> load(const std::function<bool()>& cancel) {
+      const std::uint32_t channels[6] = {128, 256, 256, 512, 512, 1024};
+      if (auto status = load_conv_torch("encoder.conv_in", conv_in_, false); !status) return status;
+      conv_in_.in = 3;
+      if (auto status = load_conv_torch("encoder.conv_out", conv_out_, false); !status) return status;
+      conv_out_.scaled = true;
+      if (auto status = load_conv_torch("quant_conv", quant_conv_, true); !status) return status;
+      auto load_norm = [&](const std::string& stem, std::vector<float>& w, std::vector<float>& b) -> Result<void> {
+        auto weight = read_float_tensor(*file_, stem + ".weight");
+        auto bias = read_float_tensor(*file_, stem + ".bias");
+        if (!weight || !bias) return make_error(Errc::NotFound, "encoder norm missing: " + stem);
+        w = std::move(weight).value();
+        b = std::move(bias).value();
+        return {};
+      };
+      if (auto status = load_norm("encoder.norm_out", norm_out_weight_, norm_out_bias_); !status) return status;
+      for (std::uint32_t level = 0; level < 6; ++level) {
+        if (cancel && cancel()) return make_error(Errc::Cancelled, "encoder load cancelled");
+        const std::uint32_t in_channels = level == 0 ? 128 : channels[level - 1];
+        for (std::uint32_t block_index = 0; block_index < 2; ++block_index) {
+          const std::string prefix = "encoder.down." + std::to_string(level) + ".block." + std::to_string(block_index);
+          auto& block = levels_[level].blocks[block_index];
+          if (auto status = load_norm(prefix + ".norm1", block.norm1_weight, block.norm1_bias); !status) return status;
+          if (auto status = load_conv_torch(prefix + ".conv1", block.conv1, false); !status) return status;
+          block.conv1.scaled = true;
+          if (auto status = load_norm(prefix + ".norm2", block.norm2_weight, block.norm2_bias); !status) return status;
+          if (auto status = load_conv_torch(prefix + ".conv2", block.conv2, false); !status) return status;
+          block.conv2.scaled = true;
+          if (block_index == 0 && in_channels != channels[level]) {
+            if (auto status = load_conv_torch(prefix + ".nin_shortcut", block.shortcut, true); !status) return status;
+            block.has_shortcut = true;
+          }
+        }
+        if (level < 4) {
+          levels_[level].has_ds = true;
+          if (auto status = load_conv_torch("encoder.down." + std::to_string(level) + ".downsample.conv", levels_[level].ds, false);
+              !status) {
+            return status;
+          }
+        }
+      }
+      auto mean = ltx25::read_vector(*file_, "latents_mean");
+      auto stddev = ltx25::read_vector(*file_, "latents_std");
+      if (mean && stddev) {
+        latent_mean_ = std::move(mean).value();
+        latent_std_ = std::move(stddev).value();
+      } else {
+        // the image VAE file omits them; the H3 latent normalization is the same shared constant
+        latent_mean_ = {0.858090341091156f, -0.9606591463088989f, 1.0661640167236328f, -0.5090325474739075f,
+                        -0.2727581858634949f, -1.3675414323806763f, -0.2553254961967468f, -0.26907554268836975f,
+                        -0.5376840829849243f, -0.0464097298681736f, 0.6657370328903198f, 0.19690127670764923f,
+                        -0.5460608005523682f, -0.4035342037677765f, -0.23683024942874908f, 0.25928452610969543f,
+                        -0.30133944749832153f, 0.211341992020607f, -1.1206848621368408f, 0.3581933379173279f,
+                        -0.04225143790245056f, 0.2604829967021942f, 0.22864092886447906f, 0.7056031823158264f};
+        latent_std_ = {1.222377419471741f, 1.276726365089417f, 1.683177471160889f, 1.754945516586304f,
+                       1.563621640205383f, 2.194143533706665f, 0.965313792228699f, 1.056988596916199f,
+                       0.841948926448822f, 0.772995293140411f, 1.895593762397766f, 0.946841835975647f,
+                       0.799680948257446f, 0.449889004230499f, 0.719739973545075f, 0.693629324436188f,
+                       2.961095094680786f, 2.769419908523560f, 3.049618482589722f, 2.108805418014527f,
+                       3.276226282119751f, 3.162735700607300f, 2.281681299209595f, 2.612784385681153f};
+      }
+      return {};
+    }
+
+    zethus_op_desc conv_desc(std::uint32_t cin, std::uint32_t cout, std::uint32_t h, std::uint32_t w, std::uint32_t stride,
+                             bool reflect, bool point, bool ds_pad) const {
+      auto d = host::make_op_desc();
+      d.kind = ZETHUS_OP_CONV;
+      d.dtype = ZETHUS_DTYPE_F32;
+      d.aux_dtype = ZETHUS_DTYPE_F32;
+      d.flags = ZETHUS_CONV_BIAS | (!point && reflect ? (ZETHUS_CONV_REFLECT_AXIS1 | ZETHUS_CONV_REFLECT_AXIS2) : 0u);
+      d.extent[0] = 1;
+      d.extent[1] = h;
+      d.extent[2] = w;
+      d.channels_in = cin;
+      d.channels_out = cout;
+      d.groups = 1;
+      d.kernel[0] = 1;
+      d.kernel[1] = point ? 1 : 3;
+      d.kernel[2] = point ? 1 : 3;
+      d.stride[0] = 1;
+      d.stride[1] = stride;
+      d.stride[2] = stride;
+      d.dilation[0] = d.dilation[1] = d.dilation[2] = 1;
+      d.pad_before[0] = 0;
+      d.pad_after[0] = 0;
+      // the downsample pads only right and bottom (one column/row, reflect); the other 3x3 convs pad both sides
+      d.pad_before[1] = !point && reflect && !ds_pad ? 1 : 0;
+      d.pad_after[1] = !point && reflect ? 1 : 0;
+      d.pad_before[2] = !point && reflect && !ds_pad ? 1 : 0;
+      d.pad_after[2] = !point && reflect ? 1 : 0;
+      return d;
+    }
+
+    // The statistics of one 32-group norm over the activation's rows, answered as the per-channel gain and offset
+    // the affine applies: x_norm[c, p] = a[c] * x[c, p] + b[c]. The sums run through two GEMMs of a ones vector;
+    // the read-back is one row of 2C floats.
+    struct Gain {
+      std::vector<float> a;
+      std::vector<float> b;
+    };
+
+    Result<Gain> group_gain(const host::Buffer& x, const host::Buffer& x2, std::uint64_t rows, std::uint32_t channels,
+                            const std::vector<float>& gamma, const std::vector<float>& beta, const host::Buffer& ones) {
+      auto mul = ops_->op_desc(ZETHUS_OP_MUL, kAct, rows, channels);
+      if (Status s = ops_->run_op(mul, {{&x, 0}, {&x, 0}, {&x2, 0}}); !s.ok()) {
+        return make_error(Errc::Internal, "encoder stats square: " + s.error().message);
+      }
+      ltx25::detail::GemmShape g;
+      g.m = 1;
+      g.n = channels;
+      g.k = rows;
+      g.a = g.b = g.c = DType::F32;
+      g.compute = DType::F32;
+      g.lda = rows;
+      g.ldb = channels;
+      g.ldc = channels;
+      auto sums = ops_->upload_new(DType::F32, std::vector<float>(channels, 0.0F));
+      auto sums_sq = ops_->upload_new(DType::F32, std::vector<float>(channels, 0.0F));
+      if (Status s = ops_->gemm(g, {&ones, 0}, {&x, 0}, {&*sums, 0}); !s.ok()) {
+        return make_error(Errc::Internal, "encoder stats sum: " + s.error().message);
+      }
+      if (Status s = ops_->gemm(g, {&ones, 0}, {&x2, 0}, {&*sums_sq, 0}); !s.ok()) {
+        return make_error(Errc::Internal, "encoder stats square sum: " + s.error().message);
+      }
+      std::vector<float> host_sums(channels), host_sq(channels);
+      if (Status s = ctx_->download(*sums, 0, std::span<std::byte>(reinterpret_cast<std::byte*>(host_sums.data()),
+                                                                 host_sums.size() * sizeof(float)));
+          !s.ok()) {
+        return make_error(Errc::Internal, "encoder stats read back: " + s.error().message);
+      }
+      if (Status s = ctx_->download(*sums_sq, 0, std::span<std::byte>(reinterpret_cast<std::byte*>(host_sq.data()),
+                                                                 host_sq.size() * sizeof(float)));
+          !s.ok()) {
+        return make_error(Errc::Internal, "encoder stats read back: " + s.error().message);
+      }
+      Gain out;
+      out.a.resize(channels);
+      out.b.resize(channels);
+      const std::uint32_t per_group = channels / 32;
+      const double n = static_cast<double>(per_group) * static_cast<double>(rows);
+      for (std::uint32_t g_i = 0; g_i < 32; ++g_i) {
+        double sum = 0.0, sum_sq = 0.0;
+        for (std::uint32_t c = 0; c < per_group; ++c) {
+          sum += host_sums[g_i * per_group + c];
+          sum_sq += host_sq[g_i * per_group + c];
+        }
+        const double mean = sum / n;
+        const double var = sum_sq / n - mean * mean;
+        const float inv = static_cast<float>(1.0 / std::sqrt(var + 1e-6));
+        for (std::uint32_t c = 0; c < per_group; ++c) {
+          const std::uint32_t cc = g_i * per_group + c;
+          out.a[cc] = gamma[cc] * inv;
+          out.b[cc] = beta[cc] - out.a[cc] * static_cast<float>(mean);
+        }
+      }
+      return out;
+    }
+
+    // One conv through the stage operations (the weights go up as they are; the norm's gain rides in the ROW_NORM).
+    Result<host::Buffer> convolve(const host::Buffer& x, std::uint32_t h, std::uint32_t w, const Conv& conv, std::uint32_t stride,
+                                  bool reflect, bool ds_pad, const std::function<bool()>& cancel) {
+      const std::uint32_t out_h = stride == 1 ? h : (h + 1) / 2;
+      const std::uint32_t out_w = stride == 1 ? w : (w + 1) / 2;
+      const std::vector<float>& weight = conv.weight;
+      auto weight_buffer = ops_->upload_new(DType::F32, weight);
+      auto bias_buffer = ops_->upload_new(DType::F32, conv.bias);
+      auto y = ops_->upload_new(kAct, std::vector<float>(static_cast<std::size_t>(out_h) * out_w * conv.out, 0.0F));
+      const zethus_op_desc d = conv_desc(conv.in, conv.out, h, w, stride, reflect, conv.point, ds_pad);
+      if (Status s = ops_->run_op(d, {{&x, 0}, {&*y, 0}, {&*weight_buffer, 0}, {&*bias_buffer, 0}}); !s.ok()) {
+        return make_error(Errc::Internal, "encoder conv: " + s.error().message);
+      }
+      (void)cancel;
+      return y;
+    }
+
+    // norm -> silu, out of place: the block's input survives as the residual. The affine and the SiLU are one
+    // ROW_NORM: its weight and shift are per-channel vectors and, without the RMS flag, it normalizes by nothing
+    // - so weight = the group gain, shift = the group offset, and the op answers silu(x[c] * a[c] + b[c]) exactly
+    // into `dst`. The gain must multiply BEFORE the nonlinearity, so folding it into the following convolution's
+    // weights is not an option here.
+    Result<Gain> norm_silu(const host::Buffer& src, host::Buffer& dst, std::uint64_t rows, std::uint32_t channels,
+                           const std::vector<float>& gamma, const std::vector<float>& beta, const host::Buffer& ones,
+                           const host::Buffer& x2) {
+      auto gain = group_gain(src, x2, rows, channels, gamma, beta, ones);
+      if (!gain) return std::move(gain).take_error();
+      auto weight_buf = ops_->upload_new(DType::F32, gain.value().a);
+      auto shift_buf = ops_->upload_new(DType::F32, gain.value().b);
+      auto d = ops_->op_desc(ZETHUS_OP_ROW_NORM, kAct, rows, channels);
+      d.aux_dtype = ZETHUS_DTYPE_F32;
+      d.flags = ZETHUS_ROWNORM_WEIGHT | ZETHUS_ROWNORM_SHIFT | ZETHUS_ROWNORM_SILU;
+      if (Status s = ops_->run_op(d, {{&src, 0}, {&dst, 0}, {&*weight_buf, 0}, {&*shift_buf, 0}}); !s.ok()) {
+        return make_error(Errc::Internal, "encoder norm affine: " + s.error().message);
+      }
+      (void)download_stage(dst, rows * channels, ("enc_act_" + std::to_string(norm_index_) + "_f32.bin").c_str());
+      ++norm_index_;
+      return gain;
+    }
+    std::uint32_t norm_index_{0};
+
+    Result<std::vector<float>> encode(std::span<const float> rgb, std::uint32_t height, std::uint32_t width,
+                                      const std::function<bool()>& cancel) override {
+      try {
+        return encode_inner(rgb, height, width, cancel);
+      } catch (const std::exception& e) {
+        return make_error(Errc::Internal, std::string("ph3 vae encoder exception: ") + e.what());
+      }
+    }
+
+    static void dump_stage(const char* name, const std::vector<float>& values) {
+      const char* dir = std::getenv("ZETHUS_PH3_DEBUG_DIR");
+      if (dir == nullptr || *dir == 0) return;
+      std::error_code ec;
+      std::filesystem::create_directories(dir, ec);
+      std::ofstream out(std::filesystem::path(dir) / name, std::ios::binary | std::ios::trunc);
+      out.write(reinterpret_cast<const char*>(values.data()), static_cast<std::streamsize>(values.size() * sizeof(float)));
+    }
+
+    Result<std::vector<float>> download_stage(const host::Buffer& buffer, std::uint64_t elements, const char* name) {
+      const char* dir = std::getenv("ZETHUS_PH3_DEBUG_DIR");
+      if (dir == nullptr || *dir == 0) return std::vector<float>{};
+      std::vector<float> values(elements, 0.0F);
+      if (Status s = ctx_->download(buffer, 0, std::span<std::byte>(reinterpret_cast<std::byte*>(values.data()),
+                                                               values.size() * sizeof(float)));
+          !s.ok()) {
+        return make_error(Errc::Internal, "encoder stage read back: " + s.error().message);
+      }
+      dump_stage(name, values);
+      return values;
+    }
+
+    Result<std::vector<float>> encode_inner(std::span<const float> rgb, std::uint32_t height, std::uint32_t width,
+                                            const std::function<bool()>& cancel) {
+      if (height == 0 || width == 0 || height % 16 != 0 || width % 16 != 0) {
+        return make_error(Errc::InvalidArgument, "ph3 vae encoder needs sides in multiples of 16");
+      }
+      if (rgb.size() != static_cast<std::size_t>(height) * width * 3) {
+        return make_error(Errc::InvalidArgument, "ph3 vae encoder rgb buffer has the wrong size");
+      }
+      if (!ops_) {
+        ops_ = std::make_unique<ltx25::detail::StageOps>(*ctx_, kAct, ltx25::BlockOptions{}, 1, 1, 1e-6F, "PH3 VAE encoder");
+      }
+      // the input rows: [H*W, 3], imagenet-normalized
+      std::vector<float> input(static_cast<std::size_t>(height) * width * 3, 0.0F);
+      for (std::uint32_t y = 0; y < height; ++y) {
+        for (std::uint32_t x = 0; x < width; ++x) {
+          for (std::uint32_t c = 0; c < 3; ++c) {
+            const float pixel = (rgb[(static_cast<std::size_t>(y) * width + x) * 3 + c] + 1.0F) * 0.5F;
+            input[(static_cast<std::size_t>(y) * width + x) * 3 + c] = (pixel - kImageMean[c]) / kImageStd[c];
+          }
+        }
+      }
+      dump_stage("enc_input_f32.bin", input);
+      auto x = std::move(ops_->upload_new(kAct, input)).value();
+      std::uint32_t h = height;
+      std::uint32_t w = width;
+      const std::uint32_t channels[6] = {128, 256, 256, 512, 512, 1024};
+      auto ones_for = [&](std::uint64_t rows) {
+        return ops_->upload_new(DType::F32, std::vector<float>(rows, 1.0F));
+      };
+      {
+        auto conv = convolve(x, h, w, conv_in_, 1, true, false, cancel);
+        if (!conv) return std::move(conv).take_error();
+        x = std::move(conv).value();
+        (void)download_stage(x, static_cast<std::uint64_t>(h) * w * 128, "enc_conv_in_f32.bin");
+      }
+      for (std::uint32_t level = 0; level < 6; ++level) {
+        const std::uint64_t rows = static_cast<std::uint64_t>(h) * w;
+        // the level's first norm reads the incoming channels (128 at level 0, the level before's channels after
+        // that); its own blocks then run at the level's width
+        const std::uint32_t in_channels = level == 0 ? 128 : channels[level - 1];
+        auto ones = ones_for(rows);
+        auto x2 = ops_->upload_new(kAct, std::vector<float>(static_cast<std::size_t>(rows) * channels[level], 0.0F));
+        for (std::uint32_t block_index = 0; block_index < 2; ++block_index) {
+          if (cancel && cancel()) return make_error(Errc::Cancelled, "ph3 vae encode cancelled");
+          auto& block = levels_[level].blocks[block_index];
+          std::optional<host::Buffer> sc_storage;
+          const std::uint32_t norm1_channels = block_index == 0 ? in_channels : channels[level];
+          auto normed1 = ops_->upload_new(kAct, std::vector<float>(static_cast<std::size_t>(rows) * norm1_channels, 0.0F));
+          auto gain1 = norm_silu(x, *normed1, rows, norm1_channels, block.norm1_weight, block.norm1_bias, *ones, *x2);
+          if (!gain1) return std::move(gain1).take_error();
+          auto h1 = convolve(*normed1, h, w, block.conv1, 1, true, false, cancel);
+          if (!h1) return std::move(h1).take_error();
+          auto normed2 = ops_->upload_new(kAct, std::vector<float>(static_cast<std::size_t>(rows) * channels[level], 0.0F));
+          auto gain2 = norm_silu(*h1, *normed2, rows, channels[level], block.norm2_weight, block.norm2_bias, *ones, *x2);
+          if (!gain2) return std::move(gain2).take_error();
+          auto h2 = convolve(*normed2, h, w, block.conv2, 1, true, false, cancel);
+          if (!h2) return std::move(h2).take_error();
+          (void)download_stage(*h2, rows * channels[level], ("enc_conv2_" + std::to_string(norm_index_) + "_f32.bin").c_str());
+          // the residual joins every block: the shortcut conv only projects it when the level changes channels
+          const host::Buffer* residual = &x;
+          if (block.has_shortcut) {
+            auto sc = convolve(x, h, w, block.shortcut, 1, false, false, cancel);
+            if (!sc) return std::move(sc).take_error();
+            sc_storage.emplace(std::move(sc).value());
+            residual = &sc_storage.value();
+          }
+          auto add = ops_->op_desc(ZETHUS_OP_ADD, kAct, rows, channels[level]);
+          if (Status s = ops_->run_op(add, {{&*h2, 0}, {residual, 0}, {&*h2, 0}}); !s.ok()) {
+            return make_error(Errc::Internal, "encoder residual: " + s.error().message);
+          }
+          (void)download_stage(*h2, rows * channels[level], ("enc_block_out_" + std::to_string(norm_index_) + "_f32.bin").c_str());
+          x = std::move(h2).value();
+        }
+        (void)download_stage(x, static_cast<std::uint64_t>(h) * w * channels[level], ("enc_level_" + std::to_string(level) + "_f32.bin").c_str());
+        if (levels_[level].has_ds) {
+          auto ds = convolve(x, h, w, levels_[level].ds, 2, true, true, cancel);
+          if (!ds) return std::move(ds).take_error();
+          x = std::move(ds).value();
+          h = (h + 1) / 2;
+          w = (w + 1) / 2;
+        }
+      }
+      {
+        const std::uint64_t rows = static_cast<std::uint64_t>(h) * w;
+        auto ones = ones_for(rows);
+        auto x2 = ops_->upload_new(kAct, std::vector<float>(static_cast<std::size_t>(rows) * 1024, 0.0F));
+        auto normed_out = ops_->upload_new(kAct, std::vector<float>(static_cast<std::size_t>(rows) * 1024, 0.0F));
+        auto gain = norm_silu(x, *normed_out, rows, 1024, norm_out_weight_, norm_out_bias_, *ones, *x2);
+        if (!gain) return std::move(gain).take_error();
+        auto out = convolve(*normed_out, h, w, conv_out_, 1, true, false, cancel);
+        if (!out) return std::move(out).take_error();
+        x = std::move(out).value();
+      }
+      {
+        auto out = convolve(x, h, w, quant_conv_, 1, false, false, cancel);
+        if (!out) return std::move(out).take_error();
+        x = std::move(out).value();
+      }
+      const std::uint64_t rows = static_cast<std::uint64_t>(h) * w;
+      std::vector<float> moments(static_cast<std::size_t>(rows) * 48, 0.0F);
+      if (Status s = ctx_->download(x, 0, std::span<std::byte>(reinterpret_cast<std::byte*>(moments.data()),
+                                                           moments.size() * sizeof(float)));
+          !s.ok()) {
+        return make_error(Errc::Internal, "encoder moments read back: " + s.error().message);
+      }
+      dump_stage("enc_moments_f32.bin", moments);
+      // the mean half of the moments, normalized: [1, H/16, W/16, 24], the host encode's layout
+      std::vector<float> latent(static_cast<std::size_t>(rows) * 24, 0.0F);
+      for (std::uint64_t p = 0; p < rows; ++p) {
+        for (std::uint32_t c = 0; c < 24; ++c) {
+          latent[p * 24 + c] = (moments[p * 48 + c] - latent_mean_[c]) / latent_std_[c];
+        }
+      }
+      return latent;
+    }
+
+    host::Context* ctx_{nullptr};
+    std::shared_ptr<const SafetensorsFile> file_;
+    std::unique_ptr<ltx25::detail::StageOps> ops_;
+    struct Block {
+      std::vector<float> norm1_weight, norm1_bias, norm2_weight, norm2_bias;
+      Conv conv1, conv2, shortcut;
+      bool has_shortcut{false};
+    };
+    struct Level {
+      std::array<Block, 2> blocks;
+      bool has_ds{false};
+      Conv ds;
+    };
+    std::array<Level, 6> levels_;
+    Conv conv_in_, conv_out_, quant_conv_;
+    std::vector<float> norm_out_weight_, norm_out_bias_;
+    std::vector<float> latent_mean_, latent_std_;
+    static constexpr DType kAct = DType::F32;
+  };
+
 }  // namespace
+
+Result<std::unique_ptr<Ph3ImageVaeEncoder>> Ph3ImageVaeEncoder::load(const std::filesystem::path& checkpoint_path,
+                                                                     host::Context& context,
+                                                                     const std::function<bool()>& cancel) {
+  auto opened = SafetensorsFile::open(checkpoint_path);
+  if (!opened) return make_error(Errc::NotFound, "cannot open " + checkpoint_path.string());
+  auto file = std::make_shared<SafetensorsFile>(std::move(opened).value());
+  auto impl = std::make_unique<Ph3ImageVaeEncoderImpl>(file, &context);
+  if (auto status = impl->load(cancel); !status) return std::move(status).take_error();
+  return std::unique_ptr<Ph3ImageVaeEncoder>(std::move(impl));
+}
 
 Result<std::unique_ptr<Ph3VideoVae>> Ph3VideoVae::load(const std::filesystem::path& checkpoint_path,
                                                        const std::function<bool()>& cancel, host::Context* context) {

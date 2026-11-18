@@ -23,6 +23,8 @@ struct ZethusConvArgs {
   uint32_t dilation[3];
   uint32_t pad_before[3];
   uint32_t replicate;  // bit a set: axis a repeats its edge element outside the input (otherwise zeros)
+  uint32_t reflect;    // ABI 1.19: bit a set: axis a mirrors about its edge outside the input (-1 reads 1, E reads E-2);
+                       // refused together with the replicate bit of the same axis (ABI 1.19 conv flags)
   uint32_t cin;
   uint32_t cout;
   uint32_t groups;
@@ -31,7 +33,6 @@ struct ZethusConvArgs {
   uint32_t positions;   // O0 * O1 * O2
   uint32_t tiles_m;     // ceil(positions / tile rows)
   uint32_t tiles_n;     // ceil(cout_group / tile columns)
-  uint32_t reserved;
 };
 static_assert(sizeof(ZethusConvArgs) == 144, "ZethusConvArgs is part of the host/device launch contract");
 

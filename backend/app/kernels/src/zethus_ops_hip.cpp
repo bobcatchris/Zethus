@@ -280,6 +280,9 @@ class HipOpRunner final : public backend::OpRunner {
         }
         args.replicate = (p.has(ZETHUS_CONV_REPLICATE_AXIS0) ? 1u : 0u) | (p.has(ZETHUS_CONV_REPLICATE_AXIS1) ? 2u : 0u) |
                          (p.has(ZETHUS_CONV_REPLICATE_AXIS2) ? 4u : 0u);
+        // ABI 1.19: the reflect bits sit beside the replicate ones; the shared validation refuses both on one axis
+        args.reflect = (p.has(ZETHUS_CONV_REFLECT_AXIS0) ? 1u : 0u) | (p.has(ZETHUS_CONV_REFLECT_AXIS1) ? 2u : 0u) |
+                       (p.has(ZETHUS_CONV_REFLECT_AXIS2) ? 4u : 0u);
         args.cin = u32(g.channels_in);
         args.cout = u32(g.channels_out);
         args.groups = u32(g.groups);

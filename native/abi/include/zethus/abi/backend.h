@@ -140,7 +140,7 @@ extern "C" {
 #endif
 
 #define ZETHUS_ABI_VERSION_MAJOR 1u
-#define ZETHUS_ABI_VERSION_MINOR 18u
+#define ZETHUS_ABI_VERSION_MINOR 19u
 
 #if defined(_WIN32)
 #define ZETHUS_EXPORT __declspec(dllexport)
@@ -454,11 +454,13 @@ typedef struct zethus_gemm_report {
  *                (integer division; every O_a must be at least 1). With p = (p0, p1, p2) an output position, k a tap, ci
  *                an input channel of the group of co (the group is co / (Cout / groups)):
  *                  y[p, co] = bias[co] + sum over k and ci of weight[co, k, ci] * xp[p_a * stride_a + k_a * dilation_a - pad_before_a, ..., ci]
- *                where xp is x extended past its edges along each axis: with zeros, or with REPLICATE_AXIS<a> with the
+ *                where xp is x extended past its edges along each axis: with zeros, with REPLICATE_AXIS<a> with the
  *                nearest element of that axis (a temporal convolution that repeats the first and the last frame, a
- *                spatial one that pads with zeros). Products are float32 and so is the sum, or wider (the order of
- *                accumulation is the backend's); the bias joins the sum before the one rounding. y may overlap no
- *                other buffer.
+ *                spatial one that pads with zeros), or, from ABI 1.19, with REFLECT_AXIS<a> mirrored about that axis's
+ *                edge (-1 reads 1, -2 reads 2, E reads E-2, E+1 reads E-3; a pad that reaches past the mirrored half is
+ *                refused). REPLICATE and REFLECT are refused together on one axis. Products are float32 and so is the
+ *                sum, or wider (the order of accumulation is the backend's); the bias joins the sum before the one
+ *                rounding. y may overlap no other buffer.
  *
  * ABI 1.3. Six operations for the vocoder family of graphs (a transposed convolution, the Snake activation and the
  * pointwise steps of a mel spectrogram). CONV_TRANSPOSE carries its geometry in the 1.2 fields like CONV; the rest
@@ -1009,6 +1011,11 @@ enum {
   ZETHUS_CONV_REPLICATE_AXIS0 = 1u << 1,
   ZETHUS_CONV_REPLICATE_AXIS1 = 1u << 2,
   ZETHUS_CONV_REPLICATE_AXIS2 = 1u << 3,
+  /* ABI 1.19: the mirror-at-the-edge padding a VAE encoder's reflect pad asks for; refused together with the
+     REPLICATE bit of the same axis. */
+  ZETHUS_CONV_REFLECT_AXIS0 = 1u << 4,
+  ZETHUS_CONV_REFLECT_AXIS1 = 1u << 5,
+  ZETHUS_CONV_REFLECT_AXIS2 = 1u << 6,
   ZETHUS_DEPTH_TO_SPACE_DROP_FIRST = 1u << 0,
   ZETHUS_DEPTH_TO_SPACE_WIDTH_FIRST = 1u << 1,
   /* ABI 1.3 */

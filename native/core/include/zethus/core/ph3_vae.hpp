@@ -51,4 +51,23 @@ class Ph3VideoVae {
                                                    const std::function<bool()>& cancel = {}) = 0;
 };
 
+// The image VAE's encoder, run on the device: an img2img job loads it, encodes the start image once, and drops
+// it before the transformer maps its weights. The arithmetic is the host encode's (the reference EncoderFCN3D:
+// 3x3 spatial convs with a reflect pad, the truncated temporal tap of a one-frame clip, 32-group norms) with the
+// group statistics made from the activation through two GEMMs against a ones vector and each norm's per-channel
+// gain folded into the following convolution's input channels.
+class Ph3ImageVaeEncoder {
+ public:
+  static Result<std::unique_ptr<Ph3ImageVaeEncoder>> load(const std::filesystem::path& checkpoint_path,
+                                                          host::Context& context,
+                                                          const std::function<bool()>& cancel = {});
+
+  virtual ~Ph3ImageVaeEncoder() = default;
+
+  // rgb interleaved [1, height, width, 3] in [-1, 1] (the host encode's convention); the answer is the same
+  // layout the host encode returns: [1, height/16, width/16, 24] normalized latent values.
+  virtual Result<std::vector<float>> encode(std::span<const float> rgb, std::uint32_t height, std::uint32_t width,
+                                            const std::function<bool()>& cancel = {}) = 0;
+};
+
 }  // namespace zethus::core::ph3

@@ -358,6 +358,7 @@ Status run_conv(const OpProblem& p, const OpOperands& o) {
   std::vector<float> bias;
   if (p.has(ZETHUS_CONV_BIAS)) bias = load_all(p.aux_dtype, o.ptr[3], static_cast<std::uint64_t>(cout));
   const bool replicate[3] = {p.has(ZETHUS_CONV_REPLICATE_AXIS0), p.has(ZETHUS_CONV_REPLICATE_AXIS1), p.has(ZETHUS_CONV_REPLICATE_AXIS2)};
+  const bool reflect[3] = {p.has(ZETHUS_CONV_REFLECT_AXIS0), p.has(ZETHUS_CONV_REFLECT_AXIS1), p.has(ZETHUS_CONV_REFLECT_AXIS2)};
 
   const double work = static_cast<double>(positions_out) * static_cast<double>(cout) * static_cast<double>(taps) * static_cast<double>(cin_group);
   parallel_pieces(positions_out, work, [&](std::int64_t first, std::int64_t last) {
@@ -380,11 +381,15 @@ Status run_conv(const OpProblem& p, const OpOperands& o) {
             for (int a = 0; a < 3; ++a) {
               index[a] = at[a];
               if (index[a] < 0 || index[a] >= g.extent[a]) {
-                if (!replicate[a]) {
+                if (reflect[a]) {
+                  // one mirror lands inside: the runner refuses a reflect pad of extent or more
+                  index[a] = index[a] < 0 ? -index[a] : 2 * g.extent[a] - 2 - index[a];
+                } else if (!replicate[a]) {
                   inside = false;
                   break;
+                } else {
+                  index[a] = std::clamp<std::int64_t>(index[a], 0, g.extent[a] - 1);
                 }
-                index[a] = std::clamp<std::int64_t>(index[a], 0, g.extent[a] - 1);
               }
             }
             if (!inside) continue;  // zero padding: the tap contributes nothing

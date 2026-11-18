@@ -846,12 +846,15 @@ Result<PipelineResult> H3PipelineRunner::run(const PipelineJob& job, const Pipel
     return bad(strf("grid_max_t must be a number above 0 and at most 1, not %g", job.grid_max_t));
   }
   // A model with PDD heads (FastH3) runs the trained contract: its heads were distilled for one number of sampler steps, and the engine
-  // refuses every other count rather than run the heads on a grid they were not trained on.
+  // refuses every other count rather than run the heads on a grid they were not trained on. An explicit plan table the caller brings
+  // owns the contract instead: it names the head every one of ITS steps fuses (an img2img run of the ladder's tail), so the count
+  // check applies only to a job without one.
   if (dims_.pdd_steps > 0) {
     if (dims_.pdd_sampler_steps == 0) {
       return make_error(Errc::Internal, "the model has PDD heads but its dimensions do not say how many sampler steps they were distilled for");
     }
-    if (job.steps != dims_.pdd_sampler_steps) {
+    const bool caller_plans = job.native_pdd_plans.has_value() && job.native_pdd_plans->size() == job.steps;
+    if (job.steps != dims_.pdd_sampler_steps && !caller_plans) {
       return bad(strf("this model's PDD heads were distilled for exactly %u sampler steps with the Euler solver; the job asks for %u",
                       dims_.pdd_sampler_steps, job.steps));
     }
@@ -946,15 +949,16 @@ Result<PipelineResult> H3PipelineRunner::run(const PipelineJob& job, const Pipel
   // from the schedule the sampler holds (scaled to grid_max_t), as the engine's pipeline makes them for the model's set_plan.
   std::vector<std::vector<double>> plans_video, plans_audio;
   if (dims_.pdd_steps > 0) {
-    if (steps != dims_.pdd_sampler_steps) {
-      return bad(strf("the shift pair collapses the schedule to %u steps; this model's PDD heads were distilled for exactly %u", steps,
-                      dims_.pdd_sampler_steps));
-    }
     if (job.native_pdd_plans) {
-      if (job.native_pdd_plans->size() != steps) return bad("the explicit PDD plans do not match the schedule's step count");
+      // the caller's plan table owns the PDD contract for the steps it runs (an img2img run of the ladder's tail)
+      if (job.native_pdd_plans->size() != steps) return bad(strf("the explicit PDD plans do not match the schedule's step count (%zu plans, %u steps)", job.native_pdd_plans->size(), steps));
       plans_video = *job.native_pdd_plans;
       if (dims_.has_audio) plans_audio = *job.native_pdd_plans;
     } else {
+      if (steps != dims_.pdd_sampler_steps) {
+        return bad(strf("the shift pair collapses the schedule to %u steps; this model's PDD heads were distilled for exactly %u", steps,
+                        dims_.pdd_sampler_steps));
+      }
       Result<std::vector<std::vector<double>>> video_plans =
           pdd_sampling_plans_for_sigmas(schedule->video, job.shift, dims_.pdd_steps, job.grid_max_t);
       if (!video_plans) return with_context(std::move(video_plans).take_error(), "the video PDD plans");

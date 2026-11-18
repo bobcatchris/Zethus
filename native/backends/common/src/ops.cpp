@@ -24,7 +24,8 @@ Result<DType> dtype_from_code(const char* field, std::int32_t code) {
 constexpr std::uint32_t kRowNormFlags = ZETHUS_ROWNORM_RMS | ZETHUS_ROWNORM_WEIGHT | ZETHUS_ROWNORM_SCALE |
                                         ZETHUS_ROWNORM_SHIFT | ZETHUS_ROWNORM_SCALE_PLUS_ONE | ZETHUS_ROWNORM_SILU | ZETHUS_ROWNORM_L2_CLAMP;
 constexpr std::uint32_t kConvFlags = ZETHUS_CONV_BIAS | ZETHUS_CONV_REPLICATE_AXIS0 | ZETHUS_CONV_REPLICATE_AXIS1 |
-                                     ZETHUS_CONV_REPLICATE_AXIS2;
+                                     ZETHUS_CONV_REPLICATE_AXIS2 |
+                                     ZETHUS_CONV_REFLECT_AXIS0 | ZETHUS_CONV_REFLECT_AXIS1 | ZETHUS_CONV_REFLECT_AXIS2;
 constexpr std::uint32_t kConvTransposeFlags = ZETHUS_CONV_TRANSPOSE_BIAS | ZETHUS_CONV_TRANSPOSE_REPLICATE_AXIS0 |
                                               ZETHUS_CONV_TRANSPOSE_REPLICATE_AXIS1 | ZETHUS_CONV_TRANSPOSE_REPLICATE_AXIS2;
 constexpr std::uint32_t kDepthToSpaceFlags = ZETHUS_DEPTH_TO_SPACE_DROP_FIRST | ZETHUS_DEPTH_TO_SPACE_WIDTH_FIRST;
@@ -294,6 +295,21 @@ Status read_geometry(const zethus_op_desc& d, OpProblem& p) {
     g.dilation[a] = d.dilation[a];
     g.pad_before[a] = d.pad_before[a];
     g.pad_after[a] = d.pad_after[a];
+    if (p.kind == OpKind::Conv) {
+      // ABI 1.19: a reflect axis mirrors about its edge, so a pad that reaches past the mirrored half (extent or
+      // more) would fold twice; and one axis carries one mode.
+      const bool reflect = p.has(ZETHUS_CONV_REFLECT_AXIS0 << a);
+      const bool replicate = p.has(ZETHUS_CONV_REPLICATE_AXIS0 << a);
+      if (reflect && replicate) {
+        return invalid(strf("op: CONV flag axis %d carries both a reflect and a replicate pad mode", a));
+      }
+      if (reflect && (d.pad_before[a] >= d.extent[a] || d.pad_after[a] >= d.extent[a] || d.extent[a] < 2)) {
+        return invalid(strf("op: CONV flag axis %d: a reflect pad (%lld, %lld) needs the extent to be at least 2 and over it the "
+                            "pad stays under %lld (got %lld)",
+                            a, static_cast<long long>(d.pad_before[a]), static_cast<long long>(d.pad_after[a]),
+                            static_cast<long long>(d.extent[a]), static_cast<long long>(d.extent[a])));
+      }
+    }
 
     // O = (pad_before + E + pad_after - dilation * (K - 1) - 1) / stride + 1, every step checked.
     const auto padded = checked::add(static_cast<std::uint64_t>(d.pad_before[a]), static_cast<std::uint64_t>(d.extent[a]));
@@ -1184,6 +1200,9 @@ std::string describe_op(const OpProblem& p) {
       note(p.has(ZETHUS_CONV_REPLICATE_AXIS0), "REPLICATE_AXIS0");
       note(p.has(ZETHUS_CONV_REPLICATE_AXIS1), "REPLICATE_AXIS1");
       note(p.has(ZETHUS_CONV_REPLICATE_AXIS2), "REPLICATE_AXIS2");
+      note(p.has(ZETHUS_CONV_REFLECT_AXIS0), "REFLECT_AXIS0");
+      note(p.has(ZETHUS_CONV_REFLECT_AXIS1), "REFLECT_AXIS1");
+      note(p.has(ZETHUS_CONV_REFLECT_AXIS2), "REFLECT_AXIS2");
       break;
     case OpKind::ConvTranspose:
       note(p.has(ZETHUS_CONV_TRANSPOSE_BIAS), "BIAS");

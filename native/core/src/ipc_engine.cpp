@@ -737,8 +737,8 @@ std::string validate_ph3_image_job(const GenerateSpec& spec, const models::Manif
   if (!spec.image_refs.empty()) {
     return "reference images are not yet defined by the native ph3_image route (the in-core text encoder does not take Qwen vision items)";
   }
-  if (spec.image_start || spec.image_end || spec.mask || spec.base_image || !spec.guide_frames.empty() || !spec.loras.empty()) {
-    return "conditioning inputs (images, guides, mask, base image, LoRAs) are not defined by this route";
+  if (spec.image_end || spec.mask || spec.base_image || !spec.guide_frames.empty() || !spec.loras.empty()) {
+    return "conditioning inputs (guides, mask, base image, LoRAs) are not defined by this route; a start image is (img2img)";
   }
   // A negative prompt is a no-op on this route: the image model is CFG-free (guide 1.0, one model call per step), so there is
   // no unconditional pass to condition. It is accepted and ignored rather than refused, because the Studio always sends its
@@ -752,8 +752,15 @@ std::string validate_ph3_image_job(const GenerateSpec& spec, const models::Manif
   if (!spec.format.empty() && spec.format != "png") return "the ph3_image route produces PNG stills only, not '" + spec.format + "'";
   if (spec.frames != 0 && spec.frames != 1) return "frames must be 1 (or 0 for the family default) on a still-image route";
   if (spec.cfg != 0.0 && std::fabs(spec.cfg - 1.0) > 1e-9) return "cfg must be 1.0 for this route (no classifier-free guidance); 0 takes it";
-  if (!std::isfinite(spec.denoising_strength) || (spec.denoising_strength != 0.0 && std::fabs(spec.denoising_strength - 1.0) > 1e-9)) {
-    return "denoising_strength must be 0 (unset) or 1 on this route";
+  // A start image makes the run img2img: its denoise is the fraction of the pinned ladder the sampler runs. Without
+  // one the strength is 0 (unset) or 1 (the full ladder), as it has always been here.
+  if (spec.image_start) {
+    if (!std::isfinite(spec.denoising_strength) || spec.denoising_strength <= 0.0 || spec.denoising_strength > 1.0) {
+      return "img2img needs a denoising strength above 0 and at most 1 (the fraction of the ladder to run)";
+    }
+  } else if (!std::isfinite(spec.denoising_strength) ||
+             (spec.denoising_strength != 0.0 && std::fabs(spec.denoising_strength - 1.0) > 1e-9)) {
+    return "denoising_strength must be 0 (unset) or 1 on this route (a denoise below 1 needs a start image)";
   }
   const models::ManifestFamilyFields* fields = manifest != nullptr && manifest->family_fields ? &*manifest->family_fields : nullptr;
   if (fields == nullptr) return "the ph3_image manifest declares no family fields";
@@ -2561,6 +2568,51 @@ void JobEngine::run_ph3_image(const std::shared_ptr<Job>& job, const std::functi
     }
   }
   job_spec.output_file = config_.output_dir / "images" / (job->id + ".png");
+  job_spec.denoise = static_cast<float>(spec.denoising_strength > 0.0 && spec.denoising_strength <= 1.0 ? spec.denoising_strength : 1.0);
+  std::uint32_t start_run_steps = 0;  // img2img runs the ladder's tail; 0 = text-to-image (the full ladder)
+  if (spec.image_start) {
+    // img2img: the start image rides the spec as inline bytes or a path, is decoded and resized to the job's own
+    // sides here, and goes to the pipeline as [3, height, width] float planes in [0, 1] for the in-core VAE encoder.
+    const auto decode_start = [&]() -> Result<media::RgbaImage> {
+      std::vector<std::uint8_t> bytes_buf;
+      std::span<const std::uint8_t> raw;
+      if (spec.image_start->inline_bytes.has_value() && !spec.image_start->inline_bytes->empty()) {
+        raw = *spec.image_start->inline_bytes;
+      } else if (!spec.image_start->path.empty()) {
+        auto read = read_file_bytes(spec.image_start->path);
+        if (!read) return std::move(read).take_error();
+        bytes_buf = std::move(read).value();
+        raw = bytes_buf;
+      } else {
+        return make_error(Errc::InvalidArgument, "the start image carries neither bytes nor a path");
+      }
+      auto decoded = media::decode_image_bytes(raw, /*keep_alpha=*/false);
+      if (!decoded) return make_error(Errc::InvalidArgument, "the start image could not be decoded: " + decoded.error().message);
+      if (decoded->image.width != static_cast<int>(spec.width) || decoded->image.height != static_cast<int>(spec.height)) {
+        auto resized = media::resize_rgba_pil_bicubic(decoded->image, static_cast<int>(spec.width), static_cast<int>(spec.height));
+        if (!resized) return std::move(resized).take_error();
+        return std::move(resized).value();
+      }
+      return std::move(decoded->image);
+    }();
+    if (!decode_start) {
+      fail("the start image could not be used: " + decode_start.error().message);
+      return;
+    }
+    job_spec.start_rgb.resize(static_cast<std::size_t>(3) * spec.width * spec.height);
+    const std::size_t plane = static_cast<std::size_t>(spec.width) * spec.height;
+    for (std::uint32_t y = 0; y < spec.height; ++y) {
+      for (std::uint32_t x = 0; x < spec.width; ++x) {
+        const std::size_t src = (static_cast<std::size_t>(y) * spec.width + x) * 4;
+        for (int c = 0; c < 3; ++c) {
+          job_spec.start_rgb[static_cast<std::size_t>(c) * plane + static_cast<std::size_t>(y) * spec.width + x] =
+              static_cast<float>(decode_start->pixels[src + static_cast<std::size_t>(c)]) / 255.0F;
+        }
+      }
+    }
+    start_run_steps = static_cast<std::uint32_t>(std::lround(job_spec.denoise * static_cast<double>(job_spec.sigmas.size() - 1)));
+    if (start_run_steps < 1) start_run_steps = 1;
+  }
 
   Result<host::Context> context = plugin_->create_context(0);
   if (!context) {
@@ -2586,9 +2638,15 @@ void JobEngine::run_ph3_image(const std::shared_ptr<Job>& job, const std::functi
     publish(job->owner, std::move(event));
   };
   std::uint32_t current_step = 0;
-  std::uint32_t current_total = job_spec.sigmas.size() > 1 ? static_cast<std::uint32_t>(job_spec.sigmas.size()) - 1u : 0u;
+  std::uint32_t current_total = start_run_steps != 0
+                                    ? start_run_steps
+                                    : (job_spec.sigmas.size() > 1 ? static_cast<std::uint32_t>(job_spec.sigmas.size()) - 1u : 0u);
+  std::string last_phase = "start";
   core::ph3::Ph3Callbacks callbacks;
-  callbacks.phase = [&](const char* name) { publish_progress(current_step, current_total, 1, name, std::nullopt); };
+  callbacks.phase = [&](const char* name) {
+    last_phase = name;
+    publish_progress(current_step, current_total, 1, name, std::nullopt);
+  };
   callbacks.step = [&](std::uint32_t step, std::uint32_t total, std::uint32_t pass_no, double seconds) {
     current_step = step;
     current_total = total;
@@ -2608,16 +2666,22 @@ void JobEngine::run_ph3_image(const std::shared_ptr<Job>& job, const std::functi
   };
   callbacks.cancelled = [&cancelled_at] { return cancelled_at().has_value(); };
 
-  Result<core::ph3::Ph3ImageResult> done = core::ph3::generate_image(*context, files, job_spec, callbacks);
-  if (!done) {
-    if (done.error().code == Errc::Cancelled) {
+  std::optional<Result<core::ph3::Ph3ImageResult>> done;
+  try {
+    done = core::ph3::generate_image(*context, files, job_spec, callbacks);
+  } catch (const std::exception& e) {
+    fail("ph3 pipeline threw in phase '" + last_phase + "': " + e.what());
+    return;
+  }
+  if (!*done) {
+    if ((*done).error().code == Errc::Cancelled) {
       finish_cancelled(cancelled_at().value_or(Clock::now()));
       return;
     }
-    fail("the native ph3_image pipeline failed: " + done.error().message);
+    fail("the native ph3_image pipeline failed: " + (*done).error().message);
     return;
   }
-  const core::ph3::Ph3ImageResult& result = *done;
+  const core::ph3::Ph3ImageResult& result = **done;
 
   json::Writer w(false);
   w.begin_object();

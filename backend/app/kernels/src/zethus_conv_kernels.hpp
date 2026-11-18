@@ -59,7 +59,8 @@ constexpr uint32_t kConvTileK = 16;  // input channels per step
 constexpr uint32_t kConvLdsPad = 4;  // keeps the rows of a tile 16-byte aligned and staggers them over the banks
 
 // The element offset (position * cin) of the input row that output position (o0, o1, o2) reads at tap (k0, k1, k2), or -1 when
-// the tap lands in zero padding. Outside the input an axis either repeats its edge element (replicate) or contributes zeros.
+// the tap lands in zero padding. Outside the input an axis repeats its edge element (replicate), mirrors about it (reflect,
+// ABI 1.19: -1 reads 1 and E reads E-2), or contributes zeros.
 __device__ __forceinline__ int32_t conv_input_row(const ZethusConvArgs& a, int32_t o0, int32_t o1, int32_t o2, int32_t k0, int32_t k1,
                                                   int32_t k2) {
   const int32_t o[3] = {o0, o1, o2};
@@ -70,8 +71,14 @@ __device__ __forceinline__ int32_t conv_input_row(const ZethusConvArgs& a, int32
                 k[axis] * static_cast<int32_t>(a.dilation[axis]);
     const int32_t extent = static_cast<int32_t>(a.extent[axis]);
     if (p < 0 || p >= extent) {
-      if (((a.replicate >> axis) & 1u) == 0u) return -1;
-      p = p < 0 ? 0 : extent - 1;
+      if ((a.reflect >> axis) & 1u) {
+        // the runner refuses a reflect pad of extent or more, so one mirror always lands inside
+        p = p < 0 ? -p : 2 * extent - 2 - p;
+      } else if (((a.replicate >> axis) & 1u) == 0u) {
+        return -1;
+      } else {
+        p = p < 0 ? 0 : extent - 1;
+      }
     }
     at[axis] = p;
   }

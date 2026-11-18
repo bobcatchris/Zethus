@@ -142,11 +142,70 @@ Result<Ph3ImageResult> generate_image(host::Context& context, const Ph3ImageFile
   if (cancelled()) return make_error(Errc::Cancelled, "ph3_image noise draw cancelled");
   if (debug_dir != nullptr) dump_f32(debug_dir, "ph3_noise_f32.bin", input.video_noise.data(), input.video_noise.size());
 
+  // ---- img2img: the start image is encoded with the in-core VAE encoder (the host arithmetic, exact and once per
+  // job; nothing of it is mapped on the device, so the transformer maps freely after this). The ladder is cut to
+  // the denoise fraction and the initial latent mixes the image's own latent with that much noise:
+  // x = sigma_k * noise + (1 - sigma_k) * latent_image, the flow interpolation this route's Euler update assumes
+  // (x += (sigma - sigma_next) * v). The sampler then runs the ladder's tail.
+  std::uint32_t start_step = 0;  // the ladder index the sampler begins at (0 = text-to-image, the full ladder)
+  if (!job.start_rgb.empty()) {
+    const std::size_t wanted = static_cast<std::size_t>(3) * job.width * job.height;
+    if (job.start_rgb.size() != wanted) {
+      return make_error(Errc::InvalidArgument,
+                        strf("ph3_image's start image must be [3, %u, %u] float planes (got %zu values)", job.width, job.height,
+                             job.start_rgb.size()));
+    }
+    if (!(job.denoise > 0.0F) || job.denoise > 1.0F) {
+      return make_error(Errc::InvalidArgument, "ph3_image's denoise must be a number above 0 and at most 1");
+    }
+    const std::size_t steps_total = sigmas.size() - 1;
+    start_step = static_cast<std::uint32_t>(std::lround((1.0F - job.denoise) * static_cast<double>(steps_total)));
+    if (start_step >= steps_total) start_step = static_cast<std::uint32_t>(steps_total - 1u);  // a tiny strength still runs one step
+    phase("ph3_vae_encode");
+    std::vector<float> start_latent_values;
+    {
+      // the device encoder: the start image is on the GPU for the ~2 TFLOP of the 6-level conv stack; its buffers
+      // die with this scope, before the transformer maps.
+      auto image_encoder = Ph3ImageVaeEncoder::load(files.video_vae, context, cancelled);
+      if (!image_encoder) return std::move(image_encoder).take_error();
+      // the encoder takes rgb in [-1, 1], interleaved [height, width, 3]; the job's planes are [3, height, width]
+      std::vector<float> rgb_pm1(job.start_rgb.size());
+      const std::size_t plane_size = static_cast<std::size_t>(job.width) * job.height;
+      for (std::uint32_t y = 0; y < job.height; ++y) {
+        for (std::uint32_t x = 0; x < job.width; ++x) {
+          for (std::uint32_t c = 0; c < 3; ++c) {
+            rgb_pm1[(static_cast<std::size_t>(y) * job.width + x) * 3 + c] =
+                job.start_rgb[static_cast<std::size_t>(c) * plane_size + static_cast<std::size_t>(y) * job.width + x] * 2.0F - 1.0F;
+          }
+        }
+      }
+      auto start_encoded = (*image_encoder)->encode(rgb_pm1, job.height, job.width, cancelled);
+      if (!start_encoded) return std::move(start_encoded).take_error();
+      if (cancelled()) return make_error(Errc::Cancelled, "ph3_image start-image encode cancelled");
+      start_latent_values = std::move(start_encoded).value();  // [1, latent_h, latent_w, 24], channels last
+    }  // the encoder's device buffers go out of scope here
+    // the noise tape is [24, frames, h, w]; the encoder's answer permutes into it
+    std::vector<float> image_latent(input.video_noise.size(), 0.0F);
+    for (std::uint32_t c = 0; c < 24; ++c) {
+      for (std::uint32_t y = 0; y < latent_h; ++y) {
+        for (std::uint32_t x = 0; x < latent_w; ++x) {
+          image_latent[(static_cast<std::size_t>(c) * latent_h + y) * latent_w + x] =
+              start_latent_values[(static_cast<std::size_t>(y) * latent_w + x) * 24 + c];
+        }
+      }
+    }
+    const float sigma_start = static_cast<float>(sigmas[start_step]);
+    for (std::size_t i = 0; i < input.video_noise.size(); ++i) {
+      input.video_noise[i] = sigma_start * input.video_noise[i] + (1.0F - sigma_start) * image_latent[i];
+    }
+    if (debug_dir != nullptr) dump_f32(debug_dir, "ph3_img2img_init_f32.bin", input.video_noise.data(), input.video_noise.size());
+  }
+
   h3::Schedule schedule;
-  schedule.video.reserve(sigmas.size());
-  for (const double sigma : sigmas) {
-    if (!std::isfinite(sigma)) return make_error(Errc::InvalidArgument, "ph3_image's sigma ladder holds a non-finite value");
-    schedule.video.push_back(static_cast<float>(sigma));
+  schedule.video.reserve(sigmas.size() - start_step);
+  for (std::size_t i = start_step; i < sigmas.size(); ++i) {
+    if (!std::isfinite(sigmas[i])) return make_error(Errc::InvalidArgument, "ph3_image's sigma ladder holds a non-finite value");
+    schedule.video.push_back(static_cast<float>(sigmas[i]));
   }
   schedule.audio = schedule.video;
 
@@ -169,16 +228,19 @@ Result<Ph3ImageResult> generate_image(host::Context& context, const Ph3ImageFile
   pjob.native_schedule = std::move(schedule);
   pjob.export_latents = false;
   if (is_w4a4) {
-    // the ladder is the checkpoint's PDD grid, so step i fuses head i alone (a one-hot plan)
-    const std::size_t n_steps = sigmas.size() - 1;
+    // the ladder is the checkpoint's PDD grid, so step i fuses head i alone (a one-hot plan). An img2img run
+    // starts part way along it: the plans the run carries are the tail's, still one-hot on their own heads.
+    // (sigmas, not schedule: the schedule vector was moved into the job two lines up.) The tail's step count:
+    // the ladder holds N+1 points, the run runs its last N - start_step of them.
+    const std::size_t n_steps = sigmas.size() - 1 - start_step;
     std::vector<std::vector<double>> plans(n_steps, std::vector<double>(dims.pdd_steps, 0.0));
-    for (std::size_t i = 0; i < n_steps && i < dims.pdd_steps; ++i) plans[i][i] = 1.0;
+    for (std::size_t i = 0; i < n_steps && start_step + i < dims.pdd_steps; ++i) plans[i][start_step + i] = 1.0;
     pjob.native_pdd_plans = std::move(plans);
   }
   // The WanGP head's velocity and the Euler update already match ComfyUI's sampler: ComfyUI negates the head
   // output and steps x += (sigma_next - sigma) * v, which equals this route's x += (sigma - sigma_next) * v_ours
   // (measured against ComfyUI's own model calls: cos -0.99992, the negation). The default +1 sign is correct.
-  pjob.steps = static_cast<std::uint32_t>(sigmas.size()) - 1u;
+  pjob.steps = static_cast<std::uint32_t>(sigmas.size() - start_step) - 1u;
   pjob.shift = 1.0;
   pjob.audio_shift = 1.0;
   pjob.fps = 24.0;

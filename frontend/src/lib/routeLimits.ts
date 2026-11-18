@@ -247,6 +247,10 @@ export const GUIDES_REFUSAL =
  * it back out of the source so a third H3 family cannot be added without this list being updated.
  */
 export const H3_VALIDATOR_FAMILIES: ReadonlySet<string> = new Set(["h3_fl2va", "h3_fasth3_omni", "h3_fasth3_omni_w4a8"]);
+// The native still-image families: the core takes a start image on their route (img2img, its own VAE encoder) and,
+// unlike the H3 staged routes, a negative prompt and the CFG pin too. Kept apart from H3_VALIDATOR_FAMILIES so the
+// negative and CFG gates above do not change with it.
+export const IMAGE_START_FAMILIES: ReadonlySet<string> = new Set(["ph3_image", "minimax_h3_image", "minimax_h3_image_hybrid"]);
 
 /**
  * True when a first or last frame (`image_start` / `image_end`) would fail the job.
@@ -288,7 +292,10 @@ export function workerRouteNote(
   carries: { still: boolean; guide: boolean }
 ): string | null {
   if (!routeIsCore(route) || family === null || family === undefined || family === "") return null;
-  const stillRefused = carries.still && !H3_VALIDATOR_FAMILIES.has(family);
+  // A start image stays on the core for the H3 families and the img2img ones; the img2img families take no end
+  // frame, but the rack's own gates keep one from ever being set on them.
+  const stillAccepted = H3_VALIDATOR_FAMILIES.has(family) || IMAGE_START_FAMILIES.has(family);
+  const stillRefused = carries.still && !stillAccepted;
   // One clause for a still and a clip together (Z-669, the Z-667 wording nit): the guide sentence adds "base image" to the
   // still's list and always names LoRAs, so their union is the one sentence this run needs, in the core's spelling.
   let reason: string | null = null;

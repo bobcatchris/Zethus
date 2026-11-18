@@ -47,6 +47,9 @@ inline constexpr std::uint32_t kConvBias = ZETHUS_CONV_BIAS;
 inline constexpr std::uint32_t kConvReplicate0 = ZETHUS_CONV_REPLICATE_AXIS0;
 inline constexpr std::uint32_t kConvReplicate1 = ZETHUS_CONV_REPLICATE_AXIS1;
 inline constexpr std::uint32_t kConvReplicate2 = ZETHUS_CONV_REPLICATE_AXIS2;
+inline constexpr std::uint32_t kConvReflect0 = ZETHUS_CONV_REFLECT_AXIS0;
+inline constexpr std::uint32_t kConvReflect1 = ZETHUS_CONV_REFLECT_AXIS1;
+inline constexpr std::uint32_t kConvReflect2 = ZETHUS_CONV_REFLECT_AXIS2;
 inline constexpr std::uint32_t kShuffleDropFirst = ZETHUS_DEPTH_TO_SPACE_DROP_FIRST;
 inline constexpr std::uint32_t kShuffleWidthFirst = ZETHUS_DEPTH_TO_SPACE_WIDTH_FIRST;
 inline constexpr std::uint32_t kTransposeBias = ZETHUS_CONV_TRANSPOSE_BIAS;
@@ -472,6 +475,7 @@ inline std::vector<double> op_oracle(const OpSpec& s, const std::vector<std::vec
       const std::int64_t out[3] = {spec_out_extent(s, 0), spec_out_extent(s, 1), spec_out_extent(s, 2)};
       const std::int64_t cin_group = s.cin / s.groups, cout_group = s.cout / s.groups;
       const bool replicate[3] = {(s.flags & kConvReplicate0) != 0, (s.flags & kConvReplicate1) != 0, (s.flags & kConvReplicate2) != 0};
+      const bool reflect[3] = {(s.flags & kConvReflect0) != 0, (s.flags & kConvReflect1) != 0, (s.flags & kConvReflect2) != 0};
       const bool has_bias = (s.flags & kConvBias) != 0;
       y.resize(as_size(as_u64(out[0] * out[1] * out[2] * s.cout)));
       for (std::int64_t o0 = 0; o0 < out[0]; ++o0) {
@@ -491,7 +495,10 @@ inline std::vector<double> op_oracle(const OpSpec& s, const std::vector<std::vec
                     for (int a = 0; a < 3; ++a) {
                       at_axis[a] = position[a];
                       if (position[a] < 0 || position[a] >= s.extent[a]) {
-                        if (replicate[a]) {
+                        if (reflect[a]) {
+                          // one mirror lands inside: the runner refuses a reflect pad of extent or more
+                          at_axis[a] = position[a] < 0 ? -position[a] : 2 * s.extent[a] - 2 - position[a];
+                        } else if (replicate[a]) {
                           at_axis[a] = position[a] < 0 ? 0 : s.extent[a] - 1;
                         } else {
                           zero = true;
@@ -1254,6 +1261,28 @@ inline void op_conv_geometry(Fixture& f) {
       emit(s);
       s = conv_spec(types.act, types.aux, {{9, 2, 2}}, 2, 3, {{5, 1, 1}}, kConvBias | kConvReplicate0, 0);
       pad_all(s, {{2, 0, 0}});
+      emit(s);
+    }
+    {  // ABI 1.19 reflect: the mirror-at-the-edge padding a VAE encoder asks for - one still frame described with the
+       // truncated temporal tap (kernel[0]=1), a plain spatial one, asymmetric pads, and a temporal-kernel one with
+       // replicate on the frame axis
+      OpSpec s = conv_spec(types.act, types.aux, {{1, 6, 5}}, 4, 3, {{1, 3, 3}}, kConvBias | kConvReflect1 | kConvReflect2, 0);
+      pad_all(s, {{0, 1, 1}});
+      emit(s);
+      s = conv_spec(types.act, types.aux, {{2, 4, 4}}, 3, 3, {{2, 3, 1}}, kConvBias | kConvReflect0 | kConvReflect1 | kConvReflect2, 0);
+      s.pad_before[0] = 1;
+      s.pad_after[0] = 0;
+      s.pad_before[1] = 0;
+      s.pad_after[1] = 2;
+      s.pad_before[2] = 2;
+      s.pad_after[2] = 1;
+      emit(s);
+      s = conv_spec(types.act, types.aux, {{1, 3, 4}}, 2, 5, {{3, 3, 3}},
+                    kConvBias | kConvReflect1 | kConvReflect2 | kConvReplicate0, 0);
+      pad_all(s, {{2, 1, 1}});
+      emit(s);
+      s = conv_spec(types.act, types.aux, {{1, 4, 4}}, 3, 8, {{1, 3, 3}}, kConvBias | kConvReflect1 | kConvReflect2, ++seed);
+      pad_all(s, {{0, 1, 1}});
       emit(s);
     }
     {  // padding wider than the input, with and without replication
@@ -2437,7 +2466,20 @@ inline void op_check_rules(Fixture& f) {
   bad(ZETHUS_OP_CONV, "CONV with a descriptor that ends inside the geometry", "1.2",
       [](zethus_op_desc& d) { d.struct_size = ZETHUS_OP_DESC_SIZE_1_1 + 16; });
 
-  bad(ZETHUS_OP_CONV, "CONV flag bit 4", "flag", [](zethus_op_desc& d) { d.flags |= 1u << 4; });
+  // ABI 1.19 moved bit 4 into the defined set (REFLECT_AXIS0), so the first undefined bit is 7. The reflect rules:
+  // a reflect flag alone is fine, both modes on one axis are refused, and a reflect pad of extent or more is refused.
+  bad(ZETHUS_OP_CONV, "CONV flag bit 7", "flag", [](zethus_op_desc& d) { d.flags |= 1u << 7; });
+  bad(ZETHUS_OP_CONV, "CONV reflect and replicate on one axis", "flag",
+      [](zethus_op_desc& d) { d.flags |= ZETHUS_CONV_REFLECT_AXIS1 | ZETHUS_CONV_REPLICATE_AXIS1; });
+  bad(ZETHUS_OP_CONV, "CONV reflect pad of extent", "flag", [](zethus_op_desc& d) {
+    d.flags |= ZETHUS_CONV_REFLECT_AXIS1;
+    d.pad_before[1] = d.extent[1];
+  });
+  bad(ZETHUS_OP_CONV, "CONV reflect on an axis of extent 1", "flag", [](zethus_op_desc& d) {
+    d.flags |= ZETHUS_CONV_REFLECT_AXIS1;
+    d.extent[1] = 1;
+    d.pad_before[1] = 1;
+  });
   bad(ZETHUS_OP_CONV, "CONV with no aux_dtype", "aux_dtype", [](zethus_op_desc& d) { d.aux_dtype = 0; });
   bad(ZETHUS_OP_CONV, "CONV with aux_dtype 99", "aux_dtype", [](zethus_op_desc& d) { d.aux_dtype = 99; });
   bad(ZETHUS_OP_CONV, "rows set on CONV", "rows", [](zethus_op_desc& d) { d.rows = 1; });
