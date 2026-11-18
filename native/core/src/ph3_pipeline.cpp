@@ -138,10 +138,10 @@ Result<Ph3ImageResult> generate_image(host::Context& context, const Ph3ImageFile
   }
   schedule.audio = schedule.video;
 
-  // ---- transformer: PH3 uses the Eros-shaped H3 transformer (50 blocks, 4097x16 AdaLN curve, dense heads), with no sparse module.
-  // The image checkpoint's token refiner is its final norm alone: no refiner blocks exist to read, so none may run.
-  h3::TransformerDims dims = h3::eros_transformer_dims();
-  dims.refiner_blocks = 0;
+  // ---- transformer: PH3 uses the Eros-shaped H3 transformer (50 blocks, 4097x16 AdaLN curve, dense heads), with
+  // no sparse module. The checkpoint carries the token refiner's two blocks (token_refiner.blocks.0/.1, beside the
+  // blocks.N.* tensors the header listings usually fold away), and the reference runs them over the text rows.
+  const h3::TransformerDims dims = h3::eros_transformer_dims();
   Result<h3::H3PipelineRunner> runner = h3::H3PipelineRunner::from_checkpoint(context, dims, files.transformer, {}, {});
   if (!runner) return std::move(runner).take_error();
 
@@ -149,6 +149,9 @@ Result<Ph3ImageResult> generate_image(host::Context& context, const Ph3ImageFile
   pjob.native_input = std::move(input);
   pjob.native_schedule = std::move(schedule);
   pjob.export_latents = false;
+  // The WanGP head's velocity and the Euler update already match ComfyUI's sampler: ComfyUI negates the head
+  // output and steps x += (sigma_next - sigma) * v, which equals this route's x += (sigma - sigma_next) * v_ours
+  // (measured against ComfyUI's own model calls: cos -0.99992, the negation). The default +1 sign is correct.
   pjob.steps = static_cast<std::uint32_t>(sigmas.size()) - 1u;
   pjob.shift = 1.0;
   pjob.audio_shift = 1.0;
@@ -240,12 +243,13 @@ Result<Ph3ImageResult> generate_image(host::Context& context, const Ph3ImageFile
   image.width = static_cast<int>(out_w);
   image.height = static_cast<int>(out_h);
   image.pixels.resize(static_cast<std::size_t>(out_w) * out_h * 4);
-  for (std::size_t pixel = 0; pixel < static_cast<std::size_t>(out_w) * out_h; ++pixel) {
-    const std::size_t src = pixel * 3;
+  // the VAE returns channel-major planes [3, out_h, out_w]; the RGBA image is pixel-interleaved
+  const std::size_t plane = static_cast<std::size_t>(out_w) * out_h;
+  for (std::size_t pixel = 0; pixel < plane; ++pixel) {
     const std::size_t dst = pixel * 4;
-    image.pixels[dst] = (*rgb)[src];
-    image.pixels[dst + 1] = (*rgb)[src + 1];
-    image.pixels[dst + 2] = (*rgb)[src + 2];
+    image.pixels[dst] = (*rgb)[pixel];
+    image.pixels[dst + 1] = (*rgb)[plane + pixel];
+    image.pixels[dst + 2] = (*rgb)[2 * plane + pixel];
     image.pixels[dst + 3] = 255;
   }
 

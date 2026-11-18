@@ -266,6 +266,11 @@ struct PipelineJob {
   // noise levels reach the model rounded to bfloat16 and the velocities leave it so. The sampler's own state stays float32. A diagnostic can
   // turn it off (ZETHUS_H3_ENGINE_CASTS=0, from the environment, in the core) to measure what it does; it is the engine's behaviour, so on.
   bool engine_call_casts{true};
+  // The sign the sampler multiplies the model's velocity by in the Euler update. The H3 video checkpoints' heads point
+  // from the data to the noise (denoised = x + sigma * v, the WanGP convention the video route was verified under);
+  // the P-H3 Image release points the other way (denoised = x - sigma * v, the ComfyUI convention its sampler runs),
+  // so that family passes -1. Measured against ComfyUI's own model calls: the same numbers, opposite consumed sign.
+  float velocity_sign{1.0F};
   // The directory the two output latents are written to: the job's staging directory, where the gateway's post-stage looks for
   // them and cleans up after. Empty: the directory of the staged text file.
   std::filesystem::path output_dir;

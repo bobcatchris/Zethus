@@ -1194,6 +1194,10 @@ Result<PipelineResult> H3PipelineRunner::run(const PipelineJob& job, const Pipel
       return make_error(Errc::Internal, strf("step %u of %u: the model returned %llu value(s) that are not finite", step + 1, steps,
                                              static_cast<unsigned long long>(non_finite)));
     }
+    if (job.velocity_sign < 0.0F) {
+      for (float& value : out->video) value = -value;
+      for (float& value : out->audio) value = -value;
+    }
     euler_update(video, out->video, schedule->video[step], schedule->video[step + 1]);
     euler_update(audio, out->audio, schedule->audio[step], schedule->audio[step + 1]);
     host::trace_mark("pipe_euler", step);

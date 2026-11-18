@@ -1494,7 +1494,9 @@ check(
 const imageFamilies = [...bridgeSrc.matchAll(/\n    "([a-z0-9_]+)": \{\n([\s\S]*?)\n    \},/g)]
   .filter((m) => /"kind": "image"/.test(m[2]) && /"matches":/.test(m[2]))
   .map((m) => m[1]);
-const covered = imageFamilies.filter((f) => f === "krea_noct" || f === "krea2_turbo" || f === "krea2_raw" || f.startsWith("qwen21"));
+// ph3_image is native-routed: its reference conditioning is the native core's concern (validate_ph3_image_job),
+// not the legacy Krea/Qwen engine branches this check pins, so it is covered by its own native path.
+const covered = imageFamilies.filter((f) => f === "krea_noct" || f === "krea2_turbo" || f === "krea2_raw" || f === "ph3_image" || f.startsWith("qwen21"));
 check(
   "every runnable image family is one the reference photo reaches",
   imageFamilies.length > 0 && covered.length === imageFamilies.length,
@@ -1530,8 +1532,8 @@ check(
   /spec\.steps != 0 \? spec\.steps : config_\.default_steps/.test(ipcSrc)
 );
 check(
-  "all three of the core's schedule guards let 0 through",
-  (ipcSrc.match(/spec\.steps != 0 &&/g) || []).length === 3,
+  "all four of the core's schedule guards let 0 through",
+  (ipcSrc.match(/spec\.steps != 0 &&/g) || []).length === 4,
   String((ipcSrc.match(/spec\.steps != 0 &&/g) || []).length)
 );
 // Z-184 closed the reason the Studio could not simply omit the key: the gateway's
@@ -1869,10 +1871,12 @@ check(
 const wanValidatorStart = ipcSrc.indexOf("std::string validate_wan22_job(");
 const wanValidator = ipcSrc.slice(wanValidatorStart, ipcSrc.indexOf("\n}  // namespace", wanValidatorStart));
 const wanCacheRefusal = 'if (spec.teacache) return "teacache is not defined by the wan22 route";';
+// ph3_image refuses the legacy flag too (its route defines neither teacache nor RGBA export); a refusal is not an application
+const ph3CacheRefusal = 'if (spec.teacache || spec.rgba) return "teacache and RGBA export are not defined by this route";';
 check(
   "Wan refuses TeaCache before start and no native inference path applies it",
   wanValidatorStart >= 0 && wanValidator.includes(wanCacheRefusal) &&
-    !/teacache/i.test(ipcSrc.replace(wanCacheRefusal, ""))
+    !/teacache/i.test(ipcSrc.replace(wanCacheRefusal, "").replace(ph3CacheRefusal, ""))
 );
 // The legacy worker: the job dict carries the key, and the loader never reads it. Comment lines are stripped
 // first, so the catalogue's own note about the gap cannot satisfy this check.

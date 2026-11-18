@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <atomic>
+#include <fstream>
 #include <functional>
 #include <string>
 #include <vector>
@@ -433,6 +435,7 @@ struct Ph3VideoVaeImpl final : Ph3VideoVae {
       const std::uint32_t d = config_.head_dim, pairs = config_.rotary_dim / 2;
       std::vector<float> swap(static_cast<std::size_t>(d) * d, 0.0F);
       for (std::uint32_t i = 0; i < pairs; ++i) {
+        // split-half exchange: ch(i) receives -ch(i+half), ch(i+half) receives ch(i)
         swap[static_cast<std::size_t>(i + pairs) * d + i] = -1.0F;
         swap[static_cast<std::size_t>(i) * d + (i + pairs)] = 1.0F;
       }
@@ -695,6 +698,23 @@ struct Ph3VideoVaeImpl final : Ph3VideoVae {
     const std::uint32_t in = config_.heads * config_.head_dim;
     const std::uint32_t F = config_.ffn_inner;
     const std::uint64_t suffix_rows = config_.register_tokens + 1;
+    // the VAE bisection harness: ZETHUS_PH3_VAE_DEBUG=<dir> leaves the tile's stages behind as float32
+    static std::atomic<std::uint32_t> dump_calls{0};
+    const std::uint32_t dump_call = dump_calls.fetch_add(1);
+    const char* debug_dir = (std::getenv("ZETHUS_PH3_VAE_DEBUG") != nullptr && dump_call == 0) ? "first" : nullptr;
+    auto dump = [&](const char* name, const host::Buffer& buffer, std::uint64_t rows, std::uint32_t cols, DType type) {
+      if (debug_dir == nullptr) return;
+      const char* debug_env = std::getenv("ZETHUS_PH3_VAE_DEBUG");
+      debug_dir = debug_env;
+      const std::uint64_t elements = rows * cols;
+      std::vector<std::byte> bytes(elements * dtype_size(type));
+      if (!ctx_->download(buffer, 0, std::span<std::byte>(bytes.data(), bytes.size())).ok()) return;
+      std::vector<float> values = ltx25::detail::decode(type, bytes);
+      std::error_code ec;
+      std::filesystem::create_directories(debug_dir, ec);
+      std::ofstream out(std::filesystem::path(debug_dir) / (std::string(name) + ".bin"), std::ios::binary | std::ios::trunc);
+      out.write(reinterpret_cast<const char*>(values.data()), static_cast<std::streamsize>(values.size() * sizeof(float)));
+    };
     if (Status s = ensure_scratch(tokens); !s.ok()) return s;
     if (Status s = ops_->upload_into(*scratch_.cells, kVaeAct, tile_cells); !s.ok()) return s;
     if (Status s = ops_->linear(*device_->embedder, *scratch_.cells, tokens, *scratch_.hidden, kVaeAct); !s.ok()) return s;
@@ -703,13 +723,19 @@ struct Ph3VideoVaeImpl final : Ph3VideoVae {
     if (Status s = ops_->run_op(place, {{&*device_->suffix, 0}, {&*scratch_.suffix_ones, 0},
                                         {&*scratch_.hidden, (tokens - suffix_rows) * D * kActBytes}}); !s.ok()) return s;
     {
+      const std::uint32_t half = config_.rotary_dim / 2;
+      const std::uint64_t seq_rows = tokens - suffix_rows;
       std::vector<float> cos_e(static_cast<std::size_t>(tokens) * in, 1.0F), sin_e(static_cast<std::size_t>(tokens) * in, 0.0F);
-      for (std::uint64_t t = 0; t < tokens; ++t) {
+      for (std::uint64_t t = 0; t < seq_rows; ++t) {
         for (std::uint32_t h = 0; h < config_.heads; ++h) {
           const std::uint64_t base = t * in + h * config_.head_dim;
-          for (std::uint32_t i = 0; i < config_.rotary_dim; ++i) {
-            cos_e[static_cast<std::size_t>(base + i)] = rope_cos[static_cast<std::size_t>(t) * config_.rotary_dim * 2 + i];
-            sin_e[static_cast<std::size_t>(base + i)] = rope_sin[static_cast<std::size_t>(t) * config_.rotary_dim * 2 + i];
+          for (std::uint32_t d = 0; d < half; ++d) {
+            const float cv = rope_cos[static_cast<std::size_t>(t) * half + d];
+            const float sv = rope_sin[static_cast<std::size_t>(t) * half + d];
+            cos_e[static_cast<std::size_t>(base + d)] = cv;
+            cos_e[static_cast<std::size_t>(base + d + half)] = cv;
+            sin_e[static_cast<std::size_t>(base + d)] = sv;
+            sin_e[static_cast<std::size_t>(base + d + half)] = sv;
           }
         }
       }
@@ -717,6 +743,7 @@ struct Ph3VideoVaeImpl final : Ph3VideoVae {
       if (Status s = ops_->upload_into(*scratch_.sin_ext, kVaeAct, sin_e); !s.ok()) return s;
     }
 
+    dump("vae_embed", *scratch_.hidden, tokens, D, kVaeAct);
     for (std::size_t layer = 0; layer < decoder_.size(); ++layer) {
       if (Status s = norm_into(*scratch_.hidden, *scratch_.normed, tokens, D, &device_->norm1[layer]); !s.ok()) return s;
       if (Status s = rotate_into(*scratch_.normed, *scratch_.rot, tokens, D); !s.ok()) return s;
@@ -745,6 +772,7 @@ struct Ph3VideoVaeImpl final : Ph3VideoVae {
       if (Status s = rotate_into(*scratch_.g, *scratch_.rot, tokens, F); !s.ok()) return s;
       if (Status s = linear_part(device_->w2[layer], *scratch_.rot, tokens, D, 0, *scratch_.out); !s.ok()) return s;
       if (Status s = ops_->run_op(add, {{&*scratch_.hidden, 0}, {&*scratch_.out, 0}, {&*scratch_.hidden, 0}}); !s.ok()) return s;
+      if (layer == 0) dump("vae_block0", *scratch_.hidden, tokens, D, kVaeAct);
     }
 
     // the final LayerNorm: centred = hidden . (I - 1/dim), then the RMS norm with the weight, then proj_out
@@ -758,9 +786,11 @@ struct Ph3VideoVaeImpl final : Ph3VideoVae {
       g.lda = g.ldb = g.ldc = D;
       if (Status s = ops_->gemm(g, {&*scratch_.hidden, 0}, {&*device_->center, 0}, {&*scratch_.normed, 0}); !s.ok()) return s;
       if (Status s = norm_into(*scratch_.normed, *scratch_.normed, tokens, D, &*device_->norm_out_weight); !s.ok()) return s;
-      if (Status s = rotate_into(*scratch_.normed, *scratch_.rot, tokens, D); !s.ok()) return s;
-      if (Status s = ops_->linear(*device_->proj_out, *scratch_.rot, tokens, *scratch_.out, DType::F32); !s.ok()) return s;
+      // proj_out is a plain (non-ConvRot) layer: its input is the normed rows, not a rotated copy
+      if (Status s = ops_->linear(*device_->proj_out, *scratch_.normed, tokens, *scratch_.out, DType::F32); !s.ok()) return s;
     }
+    dump("vae_normout", *scratch_.normed, tokens, D, kVaeAct);
+    dump("vae_proj", *scratch_.out, tokens, 3 * config_.patch_size * config_.patch_size, DType::F32);
     return ctx_->synchronize();
   }
 
@@ -798,27 +828,25 @@ struct Ph3VideoVaeImpl final : Ph3VideoVae {
         if (cancel && cancel()) return make_error(Errc::Cancelled, "ph3 vae decode cancelled");
         const std::uint32_t th = std::min(kTile, latent_height - y0);
         const std::uint32_t tw = std::min(kTile, latent_width - x0);
-        const std::uint64_t tokens = static_cast<std::uint64_t>(17) * th * tw + config_.register_tokens + 1;
+        const std::uint64_t tokens = static_cast<std::uint64_t>(th) * tw + config_.register_tokens + 1;
         std::vector<float> cells(static_cast<std::size_t>(tokens) * C);
-        for (std::uint32_t t = 0; t < 17; ++t) {
-          for (std::uint32_t y = 0; y < th; ++y) {
-            for (std::uint32_t x = 0; x < tw; ++x) {
-              const std::size_t cell = (static_cast<std::size_t>(t) * th + y) * tw + x;
-              for (std::uint32_t c = 0; c < C; ++c) {
-                const float value = latent[(static_cast<std::size_t>(c) * latent_height + y0 + y) * latent_width + x0 + x];
-                cells[cell * C + c] = value * latent_std_[c] + latent_mean_[c];
-              }
+        for (std::uint32_t y = 0; y < th; ++y) {
+          for (std::uint32_t x = 0; x < tw; ++x) {
+            const std::size_t cell = static_cast<std::size_t>(y) * tw + x;
+            for (std::uint32_t c = 0; c < C; ++c) {
+              const float value = latent[(static_cast<std::size_t>(c) * latent_height + y0 + y) * latent_width + x0 + x];
+              cells[cell * C + c] = value * latent_std_[c] + latent_mean_[c];
             }
           }
         }
         std::vector<float> rope_cos, rope_sin;
-        build_rotary(17, th, tw, config_.register_tokens + 1, rope_cos, rope_sin);
+        build_rotary_ph3(th, tw, rope_cos, rope_sin);
         if (Status s = decode_tile(tokens, rope_cos, rope_sin, cells); !s.ok()) return std::move(s).take_error();
         std::vector<float> projected(static_cast<std::size_t>(tokens) * 3 * patch * patch);
         if (Status s = ctx_->download(*scratch_.out, 0, std::span<std::byte>(reinterpret_cast<std::byte*>(projected.data()),
                                                                               projected.size() * sizeof(float)));
             !s.ok()) return std::move(s).take_error();
-        // temporal frame 0 of the tile, cross-faded into the canvas
+        // the tile's pixels, cross-faded into the canvas
         const std::uint32_t pixel_rows = th * patch, pixel_cols = tw * patch;
         std::vector<float> tile(static_cast<std::size_t>(3) * pixel_rows * pixel_cols);
         for (std::uint32_t y = 0; y < th; ++y) {
@@ -893,7 +921,9 @@ struct Ph3VideoVaeImpl final : Ph3VideoVae {
       return decode_device(latent, latent_height, latent_width, cancel);
     }
 
-    const std::uint32_t out_t = latent_frames == 1 ? 17 : latent_frames;
+    // The still is one latent frame decoded to one image (the ComfyUI PH3ImageDecoder's geometry); the WanGP
+    // seventeen-repeat recipe this file once ran is not this checkpoint's.
+    const std::uint32_t out_t = latent_frames;
     Volume encoded;
     encoded.c = config_.latent_channels;
     encoded.t = out_t;
@@ -903,9 +933,8 @@ struct Ph3VideoVaeImpl final : Ph3VideoVae {
     for (std::uint32_t repeat = 0; repeat < out_t; ++repeat) {
       for (std::uint32_t y = 0; y < latent_height; ++y) {
         for (std::uint32_t x = 0; x < latent_width; ++x) {
-          const std::size_t i = static_cast<std::size_t>(y) * latent_width + x;
           for (std::uint32_t c = 0; c < config_.latent_channels; ++c) {
-            const float value = latent[i * config_.latent_channels + c];
+            const float value = latent[(static_cast<std::size_t>(c) * latent_height + y) * latent_width + x];
             encoded.at(c, repeat, y, x) = value * latent_std_[c] + latent_mean_[c];
           }
         }
@@ -938,7 +967,23 @@ struct Ph3VideoVaeImpl final : Ph3VideoVae {
 
     std::vector<float> cos;
     std::vector<float> sin;
-    build_rotary(out_t, latent_height, latent_width, config_.register_tokens + 1, cos, sin);
+    build_rotary_ph3(latent_height, latent_width, cos, sin);
+    // the rope tables the block loop reads are per channel pair in the first rotary_dim/2 of every head's channels,
+    // duplicated over the heads; the suffix rows (registers and the zero row) sit at position zero.
+    {
+      const std::uint32_t pairs = config_.rotary_dim / 2;
+      const std::size_t seq_tables = static_cast<std::size_t>(seq) * pairs;
+      cos.resize(seq_tables * 2, 1.0F);
+      sin.resize(seq_tables * 2, 0.0F);
+      for (std::uint32_t s = 0; s < seq; ++s) {
+        for (std::uint32_t p = 0; p < pairs; ++p) {
+          const float cv = cos[s * pairs + p];
+          const float sv = sin[s * pairs + p];
+          cos[seq_tables + static_cast<std::size_t>(s) * pairs + p] = cv;
+          sin[seq_tables + static_cast<std::size_t>(s) * pairs + p] = sv;
+        }
+      }
+    }
 
     const std::uint32_t inner = config_.heads * config_.head_dim;
     // The transformer decode is compute-bound, not the memory-bound decode the helper's one-thread-per-megabyte rule
@@ -975,18 +1020,19 @@ struct Ph3VideoVaeImpl final : Ph3VideoVae {
           rms_norm(std::span<const float>(k.data() + row_offset + base, config_.head_dim), {}, config_.norm_eps,
                    std::span<float>(k.data() + row_offset + base, config_.head_dim));
           const std::uint32_t half = config_.rotary_dim / 2;
-          const std::size_t rotary_offset = s * (config_.rotary_dim * 2);
+          const std::size_t rotary_offset = s * half;
           for (std::uint32_t d = 0; d < half; ++d) {
+            // split-half rope (sdcpp rope_interleaved=false): pair (d, d+half), one angle per pair
+            const float cv = cos[rotary_offset + d];
+            const float sv = sin[rotary_offset + d];
             const float a = q[row_offset + base + d];
             const float b = q[row_offset + base + d + half];
-            q[row_offset + base + d] = a * cos[rotary_offset + d] - b * sin[rotary_offset + d];
-            q[row_offset + base + d + half] =
-                b * cos[rotary_offset + d + half] + a * sin[rotary_offset + d + half];
+            q[row_offset + base + d] = a * cv - b * sv;
+            q[row_offset + base + d + half] = b * cv + a * sv;
             const float ka = k[row_offset + base + d];
             const float kb = k[row_offset + base + d + half];
-            k[row_offset + base + d] = ka * cos[rotary_offset + d] - kb * sin[rotary_offset + d];
-            k[row_offset + base + d + half] =
-                kb * cos[rotary_offset + d + half] + ka * sin[rotary_offset + d + half];
+            k[row_offset + base + d] = ka * cv - kb * sv;
+            k[row_offset + base + d + half] = kb * cv + ka * sv;
           }
         }
         }
@@ -1229,35 +1275,29 @@ struct Ph3VideoVaeImpl final : Ph3VideoVae {
     return {};
   }
 
-  void build_rotary(std::uint32_t frames, std::uint32_t height, std::uint32_t width, std::uint32_t suffix,
-                    std::vector<float>& cos, std::vector<float>& sin) {
-    const std::uint32_t seq = frames * height * width;
-    const std::uint32_t total = seq + suffix;
-    const std::uint32_t dim = config_.rotary_dim * 2;
-    cos.assign(static_cast<std::size_t>(total) * dim, 0.0F);
-    sin.assign(static_cast<std::size_t>(total) * dim, 0.0F);
+  // The PH3 still's rope, the ComfyUI PH3ImageDecoder's geometry exactly: every latent cell is one token at a fixed
+  // time coordinate (2*(0.5/7) - 1), the spatial axes run (cell + 0.5) / size * 2 - 1, and the 24 rotation pairs are
+  // axis-major (pair p: axis p/8 over (t, h, w), frequency exponent (p mod 8)/8 at theta 100). One angle per pair.
+  static constexpr float kPh3FramePosition = 2.0F * (0.5F / 7.0F) - 1.0F;
+
+  void build_rotary_ph3(std::uint32_t height, std::uint32_t width, std::vector<float>& cos, std::vector<float>& sin) {
+    const std::uint32_t seq = height * width;
+    const std::uint32_t pairs = config_.rotary_dim / 2;  // 24
+    cos.assign(static_cast<std::size_t>(seq) * pairs, 0.0F);
+    sin.assign(static_cast<std::size_t>(seq) * pairs, 0.0F);
     for (std::uint32_t s = 0; s < seq; ++s) {
-      const double s_f = static_cast<double>(s);
-      const double p[3] = {
-          2.0 * ((s_f / static_cast<double>(height * width) + 0.5) / frames) - 1.0,
-          2.0 * ((std::fmod(s_f / width, static_cast<double>(height)) + 0.5) / height) - 1.0,
-          2.0 * ((std::fmod(s_f, static_cast<double>(width)) + 0.5) / width) - 1.0,
+      const float position[3] = {
+          kPh3FramePosition,
+          2.0F * ((static_cast<float>(s / width) + 0.5F) / height) - 1.0F,
+          2.0F * ((static_cast<float>(s % width) + 0.5F) / width) - 1.0F,
       };
-      for (std::uint32_t i = 0; i < config_.rotary_dim; ++i) {
-        const double inv = 1.0 / std::pow(config_.rope_theta, static_cast<double>(2 * i) / config_.rotary_dim);
-        const double angle = 2.0 * 3.14159265358979323846 * p[i % 3] * inv;
-        const std::size_t base = static_cast<std::size_t>(s) * dim + i;
-        cos[base] = static_cast<float>(std::cos(angle));
-        sin[base] = static_cast<float>(std::sin(angle));
-        cos[base + config_.rotary_dim] = cos[base];
-        sin[base + config_.rotary_dim] = sin[base];
+      for (std::uint32_t p = 0; p < pairs; ++p) {
+        const std::uint32_t axis = p / 8;
+        const double inv = 1.0 / std::pow(config_.rope_theta, static_cast<double>(p % 8) / 8.0);
+        const double angle = 2.0 * 3.14159265358979323846 * static_cast<double>(position[axis]) * inv;
+        cos[static_cast<std::size_t>(s) * pairs + p] = static_cast<float>(std::cos(angle));
+        sin[static_cast<std::size_t>(s) * pairs + p] = static_cast<float>(std::sin(angle));
       }
-      for (std::uint32_t i = config_.rotary_dim * 2; i < dim; ++i) {
-        cos[static_cast<std::size_t>(s) * dim + i] = 1.0F;
-      }
-    }
-    for (std::uint32_t s = seq; s < total; ++s) {
-      for (std::uint32_t i = 0; i < dim; ++i) cos[static_cast<std::size_t>(s) * dim + i] = 1.0F;
     }
   }
 
