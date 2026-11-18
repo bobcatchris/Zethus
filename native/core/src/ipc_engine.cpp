@@ -740,9 +740,10 @@ std::string validate_ph3_image_job(const GenerateSpec& spec, const models::Manif
   if (spec.image_start || spec.image_end || spec.mask || spec.base_image || !spec.guide_frames.empty() || !spec.loras.empty()) {
     return "conditioning inputs (images, guides, mask, base image, LoRAs) are not defined by this route";
   }
-  if (!spec.negative_prompt.empty() || spec.negative_text_hidden_states) {
-    return "negative conditioning is not defined by this route (the image model has one 8-step guide phase)";
-  }
+  // A negative prompt is a no-op on this route: the image model is CFG-free (guide 1.0, one model call per step), so there is
+  // no unconditional pass to condition. It is accepted and ignored rather than refused, because the Studio always sends its
+  // default negative text and these native-only families have no legacy route to fall back to; the result notes it was not
+  // applied. (A pre-staged negative_text_hidden_states is still refused above with the other staged tensors.)
   if (spec.prompt.empty()) return "a prompt is required";
   if (spec.teacache || spec.rgba) return "teacache and RGBA export are not defined by this route";
   if (const std::string move = folded_move_id(spec.camera_motion); !move.empty() && move != "static") {
@@ -2695,6 +2696,8 @@ void JobEngine::run_ph3_image(const std::shared_ptr<Job>& job, const std::functi
   w.value("100% in-core: the Qwen3-VL-4B PH3 text encoder, the seeded noise draw, the H3 transformer, the PH3 VAE and the PNG writer all "
           "ran in zethus-core; no gateway pre-stage or post-stage took part");
   w.value("the eight model calls used the checkpoint's pinned manual sigma ladder, not the H3 shift-based schedule");
+  if (!spec.negative_prompt.empty())
+    w.value("the negative prompt was not applied: this is a CFG-free route (guide 1.0, one model call per step), so the negative has no effect");
   w.end_array();
   w.end_object();
   w.end_object();
