@@ -4671,6 +4671,10 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
                          core_capabilities=core_capabilities, shape=_job_shape(job, family),
                          inputs=_job_inputs(job))
     emit({"event": "route_selected", "job_id": job.get("job_id"), "route": decision.as_dict()})
+    if decision.mode == "legacy" and decision.reason:
+        # A qualified-native family that lands on the worker is the one failure mode that hides (the event
+        # only reaches the WS hub, and a native-only family then dies inside a loader). One stdout line.
+        print(f"[zethus.engine] {job.get('job_id')}: routed to the Python worker - {decision.reason}", flush=True)
     if decision.mode == "legacy":
         return None
     if job.get("solver"):
