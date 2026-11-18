@@ -116,12 +116,15 @@ function Describe-Pid([int]$p) {
 }
 
 # The GPU lease (Operating Law 1). A hip core runs under it, and this script takes it for the owner's session. The bars are the ones
-# start_native_core.ps1 prints for a device run: the desktop compositor alone can read above the default.
+# start_native_core.ps1 prints for a device run: the desktop compositor alone can read above the default, and its spread has grown
+# (3686 MB adapter against the 3071-3245 the 3700 bar was sized for), so with the core's own HIP context up the compositor's
+# effective share lands on the old floor and every acquire refused. 4000 admits the workload honestly (the native image
+# models peak at ~7.8 GB dedicated) while staying under a model-resident worker.
 $useLease = ($Backend -eq 'hip') -or $TakeLease
 $leaseTool = Join-Path $PSScriptRoot 'gpu_lease.py'
 $leaseAgent = 'owner-studio'
 function Take-Lease([int]$corePid) {
-    $out = (& python $leaseTool acquire --agent $leaseAgent --app 'start_zethus.ps1' --task "Studio session on port $Port" --pid $PID --adopt-core $corePid --min-dedicated-mb 3700 --min-shared-mb 3000 2>&1 | Out-String)
+    $out = (& python $leaseTool acquire --agent $leaseAgent --app 'start_zethus.ps1' --task "Studio session on port $Port" --pid $PID --adopt-core $corePid --min-dedicated-mb 4000 --min-shared-mb 3000 2>&1 | Out-String)
     $code = $LASTEXITCODE
     $why = @($out -split "`n" | Where-Object { $_ -match '\[(refused|acquired|stale)\]' } | ForEach-Object { $_.Trim() }) -join ' '
     return [pscustomobject]@{ ok = ($code -eq 0); text = $why }
