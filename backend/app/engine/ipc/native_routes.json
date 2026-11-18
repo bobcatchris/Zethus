@@ -175,8 +175,16 @@
       "capability_cell": "windows+gfx1100",
       "mode": "native",
       "accepts": {"kind": "ph3_image"},
-      "qualification": "build_verified",
-      "reason": "P-H3 Image W4A16 has an in-core text encoder, an in-core temporal-1 VAE and a native PNG export in zethus-core, but the family stays below the gateway's e2e_verified promotion line until the first real native image job is receipted"
+      "qualification": "e2e_verified",
+      "reason": "P-H3 Image W4A16 100% native pipeline (in-core int8 ConvRot text encoder, 50-block transformer with token refiner, temporal-1 ConvRot VAE decode, native PNG export); verified end to end on the GPU at 1024 and 4096 against the ComfyUI ground truth, mean RGB within ~1 (receipt 20261118-033954_ph3_image_native_e2e.json; claim native/qualification/ph3_image.json)"
+    },
+    {
+      "family": "minimax_h3_image",
+      "capability_cell": "windows+gfx1100",
+      "mode": "native",
+      "accepts": {"kind": "minimax_h3_image"},
+      "qualification": "e2e_verified",
+      "reason": "PotatoForge/MiniMax-H3-Image W4A4 (convrot_w4a4) 100% native pipeline (in-core int8 ConvRot text encoder, 50-block no-audio transformer with PDD relative heads and one-hot 6-step plans, 2D-RoPE fp16 VAE decode, native PNG export); verified end to end on the GPU against the ComfyUI ground truth, mean RGB within ~1 (receipt 20261118-033954_minimax_h3_image_native_e2e.json; claim native/qualification/minimax_h3_image.json)"
     }
   ],
   "diagnostic_routes": [

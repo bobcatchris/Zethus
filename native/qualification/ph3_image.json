@@ -1,0 +1,11 @@
+{
+  "schema": "zethus.qualification/1",
+  "family": "ph3_image",
+  "state": "e2e_verified",
+  "backend": "hip",
+  "cell": "windows+gfx1100",
+  "receipts": [
+    "outputs/receipts/20261118-033954_ph3_image_native_e2e.json"
+  ],
+  "note": "P-H3 Image W4A16: 100% in-core text encoder, 50-block transformer with token refiner, temporal-1 ConvRot VAE decode and native PNG export. Verified end to end on the GPU at 1024 and 4096 against the ComfyUI ground truth (mean RGB within ~1); native suite 19/19."
+}
