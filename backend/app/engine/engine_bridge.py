@@ -6029,7 +6029,8 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
     native_only = family in ("ph3_image", "minimax_h3_image", "minimax_h3_image_hybrid")
     if core_capabilities is None or native_only:
         from .ipc import force_route, production_route_for, connected_core_capabilities
-        should_probe = force_route() is None and (production_route_for(family, hardware) is not None or native_only)
+        production_entry = production_route_for(family, hardware)
+        should_probe = force_route() is None and (production_entry is not None or native_only)
         if should_probe:
             live = connected_core_capabilities(timeout_s=2.0, refresh=True) if native_only else connected_core_capabilities()
             if native_only and live is None:
@@ -6037,6 +6038,13 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
                 live = connected_core_capabilities(timeout_s=2.0, refresh=True)
             if live is not None:
                 core_capabilities = live
+            elif native_only and production_entry is not None:
+                # The manifest IS the standing qualification (e2e_verified on this cell) and the family has
+                # no legacy Python pipeline to fall back to - a legacy decision here can only end as the
+                # loader's RuntimeError. Route native on the manifest's own word: the core still refuses by
+                # name at submit if it truly does not carry the family, and a core that is genuinely gone
+                # fails loudly at the dispatch connection instead of as a worker crash.
+                core_capabilities = {f"model.{family}": production_entry.get("qualification") or "e2e_verified"}
     decision = route_for(job.get("model_id") or "", family, hardware=hardware,
                          core_capabilities=core_capabilities, shape=_job_shape(job, family),
                          inputs=_job_inputs(job))
