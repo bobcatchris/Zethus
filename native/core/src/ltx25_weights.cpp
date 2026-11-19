@@ -742,7 +742,7 @@ Status read_layer(const SafetensorsFile& file, const std::string& stem, std::opt
       Result<std::vector<float>> scales = reader.floats(scale_key, *scale);
       if (!scales) return std::move(scales).take_error();
       view->out_features = out.out_features;
-      view->in_features = out.in_features;
+      view->in_features = static_cast<std::uint32_t>(winfo.dims[1] * 2);  // packed int4: the stored extent is half of it
       view->rotation_group = out.rotation_group;
       view->q = std::span<const std::int8_t>(reinterpret_cast<const std::int8_t*>(quantized.value().data()),
                                              static_cast<std::size_t>(winfo.element_count));
