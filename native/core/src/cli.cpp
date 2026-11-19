@@ -1512,8 +1512,12 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
         carries_picture_stage = carries_picture_stage || ipc::has_core_picture_stage(family);
       }
       for (models::Qualification& q : models::claims_for_platform(std::move(staged).value(), models::host_platform())) {
-        if (q.family != ipc::kTextStageName && q.family != ipc::kH3TextStageName && q.family != ipc::kH3DecodeStageName && q.family != ipc::kFirstFrameStageName &&
-            q.family != ipc::kLastFrameStageName && q.family != ipc::kPictureStageName) {
+        // A pre-registration (Z-690's shape: build_verified, no receipts yet, a stage this build does not carry) is a
+        // reservation of a name for work in flight, not a claim of an ability: the core advertises nothing for it and
+        // the route qualification still governs what runs, so the start is not refused over it.
+        const bool pre_registered = q.state == "build_verified" && q.receipts.empty();
+        if (!pre_registered && q.family != ipc::kTextStageName && q.family != ipc::kH3TextStageName && q.family != ipc::kH3DecodeStageName &&
+            q.family != ipc::kFirstFrameStageName && q.family != ipc::kLastFrameStageName && q.family != ipc::kPictureStageName) {
           return fail(err, make_error(Errc::InvalidArgument, "the stage claim '" + q.family + "' in '" + path_to_utf8(stages_dir) +
                                                                  "' names a stage this core does not have (it has '" + std::string(ipc::kTextStageName) + "', '" +
                                                                  std::string(ipc::kH3TextStageName) + "', '" + std::string(ipc::kH3DecodeStageName) + "', '" +
