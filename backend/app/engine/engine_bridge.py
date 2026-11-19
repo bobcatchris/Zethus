@@ -3723,6 +3723,12 @@ def normalize_native_only_cfg(job: dict) -> None:
     # set it here too so the two readers of the job cannot disagree
     if FAMILY_SPECS.get(family, {}).get("kind") == "image":
         job["format"] = "rgba" if job.get("rgba") else "png"
+        # A denoise below 1 means something only with a start image (img2img). Without one, the run is
+        # text-to-image and always crosses the full ladder - a stale slider value from an earlier img2img
+        # session would otherwise refuse the request (the route reads 0.5 as an input the t2i route does
+        # not define) instead of just running from noise.
+        if not (job.get("image_b64") or job.get("image_path") or job.get("image_start")):
+            job["denoising_strength"] = 1.0
 
 
 def _job_inputs(job: dict) -> dict | None:
@@ -6018,6 +6024,12 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
     # check and the core spec carry a format the image route runs. A video family keeps its h264 (or the caller's choice).
     if FAMILY_SPECS.get(family, {}).get("kind") == "image":
         job["format"] = "rgba" if job.get("rgba") else "png"
+        # A denoise below 1 means something only with a start image (img2img). Without one, the run is
+        # text-to-image and always crosses the full ladder - a stale slider value from an earlier img2img
+        # session would otherwise refuse the request (the route reads 0.5 as an input the t2i route does
+        # not define) instead of just running from noise.
+        if not (job.get("image_b64") or job.get("image_path") or job.get("image_start")):
+            job["denoising_strength"] = 1.0
     # Z-102 priority 2: when the manifest qualifies this family on this machine, ask a
     # connected core for its capabilities (TTL-cached) so the grant can happen without
     # the caller passing them. FORCE_ROUTE still wins inside route_for (priority 1);
