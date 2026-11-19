@@ -142,9 +142,26 @@ const char* vector_slot_name(VectorSlot slot) noexcept {
 namespace {
 
 // The ConvRot fields of a quantization record (the int8 one and the W4A8 one carry the same two): `convrot` must be true, `convrot_groupsize` defaults to 256.
-Result<ConvRotConfig> convrot_fields(const json::Value& root) {
+Result<ConvRotConfig> convrot_fields(const json::Value& root, bool allow_absent_convrot = false) {
   const json::Value* convrot = root.find("convrot");
   if (convrot == nullptr) {
+    // convrot_w4a4 records omit the flag (the format is ConvRot by definition), as do some W4A8 exports.
+    if (allow_absent_convrot) {
+      ConvRotConfig config;
+      config.group_size = 256;
+      if (const json::Value* group = root.find("convrot_groupsize")) {
+        if (!group->is_number() || !group->as_number().integral || !group->as_number().fits_u64) {
+          return make_error(Errc::Corrupt, "the field 'convrot_groupsize' is not a non-negative integer");
+        }
+        const std::uint64_t value = group->as_number().u64;
+        if (!is_power_of_four(value) || value > kMaxRotationGroup) {
+          return make_error(Errc::Unsupported, strf("ConvRot group size %llu is not supported (a power of four from 4 to %u)",
+                                                    static_cast<unsigned long long>(value), kMaxRotationGroup));
+        }
+        config.group_size = static_cast<std::uint32_t>(value);
+      }
+      return config;
+    }
     return make_error(Errc::Unsupported, "a quantized weight without a ConvRot rotation is not supported ('convrot' is absent)");
   }
   if (!convrot->is_bool()) return make_error(Errc::Corrupt, "the field 'convrot' is not a boolean");
@@ -182,12 +199,18 @@ Result<ConvRotConfig> parse_convrot_config(std::string_view json_text) {
   if (format == nullptr || !format->is_string()) {
     return make_error(Errc::Corrupt, "the quantization record has no string field 'format'");
   }
-  if (format->as_string() != "int8_tensorwise") {
+  ConvRotConfig fmt;
+  if (format->as_string() == "convrot_w4a4") {
+    fmt.nibble_int4 = true;
+  } else if (format->as_string() != "int8_tensorwise") {
     return make_error(Errc::Unsupported,
-                      strf("quantization format '%s' is not supported (only int8_tensorwise)", format->as_string().c_str()));
+                      strf("quantization format '%s' is not supported (int8_tensorwise or convrot_w4a4)", format->as_string().c_str()));
   }
 
-  return convrot_fields(root);
+  Result<ConvRotConfig> fields = convrot_fields(root, fmt.nibble_int4);
+  if (!fields) return fields;
+  fields.value().nibble_int4 = fmt.nibble_int4;
+  return fields;
 }
 
 Result<std::vector<float>> regular_hadamard(std::uint32_t group_size) {
@@ -511,7 +534,7 @@ Result<std::uint32_t> w4a8_record_rotation(const W4a8Record& record) {
                                                 static_cast<unsigned long long>(group->as_number().u64), w4a8::kGroup));
     }
   }
-  Result<ConvRotConfig> config = convrot_fields(record.value);
+  Result<ConvRotConfig> config = convrot_fields(record.value, true);  // W4A8 is ConvRot by design; P-H3 states it, the hybrid omits it
   if (!config) {
     Error e = std::move(config).take_error();
     e.message = record.where + ": " + e.message;
@@ -709,6 +732,19 @@ Status read_layer(const SafetensorsFile& file, const std::string& stem, std::opt
       return e;
     }
     out.rotation_group = config.value().group_size;
+    const bool nibble = config.value().nibble_int4;
+    if (nibble && view != nullptr) {
+      // an int8 device view borrows rows from the mapped file; packed int4 must be unpacked first
+      return make_error(Errc::Unsupported, strf("the weight %s is convrot_w4a4 (packed int4): it is host-dequantized, not an int8 device view",
+                                                quoted(weight_key).c_str()));
+    }
+    if (nibble) {
+      // convrot_w4a4: the stored matrix is [out, in/2]; each byte holds two signed 4-bit indices.
+      if (winfo.dims[1] > std::numeric_limits<std::uint32_t>::max() / 2) {
+        return make_error(Errc::LimitExceeded, strf("tensor %s has an extent outside what a block layer may have", quoted(weight_key).c_str()));
+      }
+      out.in_features = static_cast<std::uint32_t>(winfo.dims[1] * 2);
+    }
     if (out.in_features % out.rotation_group != 0) {
       return make_error(Errc::InvalidArgument, strf("%s has %u input features, not a multiple of its ConvRot group %u",
                                                     quoted(weight_key).c_str(), out.in_features, out.rotation_group));
@@ -720,8 +756,25 @@ Status read_layer(const SafetensorsFile& file, const std::string& stem, std::opt
     if (!scales) return std::move(scales).take_error();
 
     // The dequantized weight is  float32(int8) * float32(scale): one float32 product, as the engine forms it.
-    const auto* q = reinterpret_cast<const std::int8_t*>(quantized.value().data());
-    if (Status s = emit_int8_rows(q, winfo.element_count, std::move(scales).value(), view, storage, out, encoded); !s.ok()) return s;
+    if (nibble) {
+      const std::size_t rows = out.out_features, cols = out.in_features;
+      std::unique_ptr<std::int8_t[]> unpacked(new std::int8_t[rows * cols]);
+      const auto* packed = reinterpret_cast<const std::uint8_t*>(quantized.value().data());
+      for (std::size_t r = 0; r < rows; ++r) {
+        for (std::size_t c2 = 0; c2 < cols / 2; ++c2) {
+          const std::uint8_t byte = packed[r * (cols / 2) + c2];
+          int lo = byte & 0x0F, hi = (byte >> 4) & 0x0F;
+          if (lo >= 8) lo -= 16;
+          if (hi >= 8) hi -= 16;
+          unpacked[r * cols + 2 * c2] = static_cast<std::int8_t>(lo);
+          unpacked[r * cols + 2 * c2 + 1] = static_cast<std::int8_t>(hi);
+        }
+      }
+      if (Status s = emit_int8_rows(unpacked.get(), rows * cols, std::move(scales).value(), view, storage, out, encoded); !s.ok()) return s;
+    } else {
+      const auto* q = reinterpret_cast<const std::int8_t*>(quantized.value().data());
+      if (Status s = emit_int8_rows(q, winfo.element_count, std::move(scales).value(), view, storage, out, encoded); !s.ok()) return s;
+    }
   } else if (winfo.dtype == DType::U8) {
     // NVFP4 (ComfyUI `comfy_quant` {"format": "nvfp4"}): two E2M1 codes per byte, an E4M3 scale per 16 values in swizzled tiles, one tensor scale.
     const std::string scale2_key = stem + ".weight_scale_2";
