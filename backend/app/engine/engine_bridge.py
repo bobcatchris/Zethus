@@ -6033,6 +6033,7 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
     # down core fails loudly at the dispatch connection instead of as a worker crash.
     native_only = family in ("ph3_image", "minimax_h3_image", "minimax_h3_image_hybrid")
     if native_only:
+        from .ipc import production_route_for
         production_entry = production_route_for(family, hardware)
         core_capabilities = {f"model.{family}": (production_entry or {}).get("qualification") or "e2e_verified"}
     elif core_capabilities is None:
