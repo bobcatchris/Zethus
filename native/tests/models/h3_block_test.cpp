@@ -531,6 +531,19 @@ ZT_TEST(h3_block, refuses_malformed_inputs) {
   ZT_CHECK_OK(block.value().run(inputs(), false));  // still usable after every refusal
 }
 
+// Whether a backend runs the fused attention is asked of it by descriptor, per head width: the DiT's 128, the video VAE's 64 (ABI 1.17), nothing else. The mock
+// does the two (the shared validation), so this holds the question and the widths it names; a backend that answers Unsupported for 64 makes the VAE's Auto
+// attention the dense one (h3_video_vae_decoder_test).
+ZT_TEST(h3_block, the_fused_attention_is_asked_for_by_head_width) {
+  host::Context ctx = mock_context();
+  ZT_CHECK(H3Block::flash_supported(ctx, 128));
+  ZT_CHECK(H3Block::flash_supported(ctx, 64));
+  ZT_CHECK(!H3Block::flash_supported(ctx, 96));
+  ZT_CHECK(!H3Block::flash_supported(ctx, 32));
+  ZT_CHECK(!H3Block::flash_supported(ctx, 256));
+  ZT_CHECK(!H3Block::flash_supported(ctx, 0));
+}
+
 ZT_TEST(h3_block, refuses_what_it_cannot_build) {
   const BlockDims d = small_dims();
   SyntheticWeights weights(d, 18);
@@ -797,6 +810,55 @@ ZT_TEST(h3_block, a_resident_run_over_new_lengths_replaces_its_scratch_and_match
     const double rel = rel_l2(read_hidden(ctx, DType::F32, hidden, static_cast<std::size_t>(tokens) * d.hidden), want.by_name.at("out"));
     std::printf("  resident, %u tokens: rel_l2 %.3e\n", tokens, rel);
     ZT_CHECK(rel <= 2e-5);
+  }
+}
+
+ZT_TEST(h3_block, a_scratch_made_again_for_another_row_count_is_not_held_beside_the_old_one) {
+  // A job's first step runs the blocks on the time embedding of the rows its noise levels make and the later steps on the modulation tables, and the two
+  // do not always have as many rows. The scratch is keyed on the token count and on that row count, so it is made once again at the second step, and it
+  // was made with the whole old set still alive: one set on top of the plateau for the length of the replacement (+3.5 GB at the FastH3 clip, which the
+  // 9070 XT's board read for about 60 ms and a once-a-second VRAM guard can catch). The old set goes first; the most the context ever held is then
+  // the larger of the two sets, which the wrapper's peak shows: the same tokens, one row more, and the peak does not move by a set.
+  const BlockDims d = small_dims();
+  SyntheticWeights weights(d, 34);
+  for (DType act : {DType::F32, DType::BF16}) {
+    host::Context ctx = mock_context();
+    Result<H3Block> block = H3Block::create(ctx, d, act, weights);
+    ZT_REQUIRE_OK(block);
+    const Sequence few = make_sequence(d, 10, 2, three_segments(), 410);
+    const Sequence many = make_sequence(d, 10, 3, three_segments(), 411);
+    Result<RopeTables> rope_few = RopeTables::create(ctx, d, act, few.tokens, few.cos, few.sin);
+    Result<RopeTables> rope_many = RopeTables::create(ctx, d, act, many.tokens, many.cos, many.sin);
+    ZT_REQUIRE_OK(rope_few);
+    ZT_REQUIRE_OK(rope_many);
+    host::Buffer hidden = upload_hidden(ctx, act, few.x);
+
+    BlockInputs in;
+    in.tokens = few.tokens;
+    in.hidden = &hidden;
+    in.segments = few.segments;
+
+    const host::AllocationStats before = ctx.allocation_stats();
+    in.time_embedding = few.temb;
+    in.rope = &rope_few.value();
+    ZT_REQUIRE_OK(block.value().run(in, false));
+    const host::AllocationStats first = ctx.allocation_stats();
+
+    in.time_embedding = many.temb;  // the same sequence length, another row count: the scratch is made again
+    in.segments = many.segments;
+    in.rope = &rope_many.value();
+    ZT_REQUIRE_OK(block.value().run(in, false));
+    const host::AllocationStats second = ctx.allocation_stats();
+
+    const std::uint64_t set = first.live_bytes - before.live_bytes;  // what the first run's scratch holds
+    std::printf("  %s: scratch %llu B; live %llu -> %llu B, peak %llu -> %llu B\n", dtype_name(act), static_cast<unsigned long long>(set),
+                static_cast<unsigned long long>(first.live_bytes), static_cast<unsigned long long>(second.live_bytes),
+                static_cast<unsigned long long>(first.peak_live_bytes), static_cast<unsigned long long>(second.peak_live_bytes));
+    ZT_CHECK(set > 0);
+    ZT_CHECK(second.allocations > first.allocations);               // the set was made again (the test is about that path)
+    ZT_CHECK(second.frees > first.frees);                           // and the old one given back
+    ZT_CHECK(second.live_bytes <= first.live_bytes + set / 4);      // a set about the size of the old one (the two row counts differ in two small buffers)
+    ZT_CHECK(second.peak_live_bytes <= first.peak_live_bytes + set / 2);  // never both: a whole set more would be `set`
   }
 }
 

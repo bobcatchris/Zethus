@@ -42,6 +42,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -49,6 +50,9 @@
 
 #include "zethus/core/backend_host.hpp"
 #include "zethus/core/h3_pipeline.hpp"
+#include "zethus/core/h3_clip_decode.hpp"
+#include "zethus/core/h3_pictures.hpp"
+#include "zethus/core/h3_text.hpp"
 #include "zethus/core/ipc/messages.hpp"
 #include "zethus/core/ipc/os_gpu_memory.hpp"
 #include "zethus/models/adapters.hpp"
@@ -136,6 +140,23 @@ struct EngineConfig {
   // tests (a tiny synthetic model on the mock backend); empty in production. It is called with the checkpoint's path when the manifest's
   // file was found, so the file must exist whatever the factory does with it.
   std::function<Result<h3::H3PipelineRunner>(host::Context& context, const std::filesystem::path& transformer)> h3_runner;
+  // Encodes an H3 job's prompt (its `text_token_ids`) in place of opening the family's text_encoder checkpoint (h3::encode_text_from_ids, the Qwen3-VL layers).
+  // A seam for tests (a tiny synthetic encoder on the mock backend); empty in production. It is called with the checkpoint's path when the manifest's file was
+  // found, so the file must exist whatever the factory does with it; `cancelled` is asked between layers.
+  std::function<Result<h3::EncodedPrompt>(host::Context& context, const std::filesystem::path& checkpoint, std::span<const std::int32_t> ids,
+                                          const std::function<bool()>& cancelled)>
+      h3_text;
+  // Decodes an H3 job's two final latents into the clip's frames and waveform (h3::decode_clip: the video VAE and the audio VAE) when the job asked for it
+  // (`decode_outputs`). A seam for tests (the mock backend has no real decoder checkpoints); empty in production. It is called with the two checkpoints' paths
+  // in the job it is given (found in the manifest), so the files must exist whatever the function does with them; `cancelled` is asked between units.
+  std::function<Result<h3::DecodedClip>(host::Context& context, const h3::ClipDecodeJob& job, const std::function<bool()>& cancelled)> h3_decode;
+  // Makes an H3 job's picture stage (h3::run_picture_stage: the noise tape, the pictures' latents, the vision tower and the prompt's states) in place of opening the
+  // text encoder's and the video VAE's checkpoints, when the job carries its pictures as pixels (`first_picture_rgb`, `last_picture_rgb`). A seam for tests (the
+  // mock backend has no real checkpoints); empty in production. It is called with the two checkpoints' paths (found in the manifest), so the files must exist
+  // whatever the function does with them; the callbacks name the phases and ask for a cancel between layers.
+  std::function<Result<h3::PictureStage>(host::Context& context, const h3::PictureFiles& files, const h3::PictureStageJob& job,
+                                         const h3::PictureStageCallbacks& callbacks)>
+      h3_pictures;
   std::uint32_t default_steps{8};  // when the request names none
   std::uint32_t max_steps{2048};
   std::uint32_t max_frames{4096};
@@ -155,6 +176,84 @@ struct SettingsRequest {
   std::string attention;
   std::uint32_t resident_budget_mb{0};  // the resident block bank's budget for the next job (SettingsCmd::resident_budget_mb); 0 = no bank
 };
+
+// IPC 1.4: the name of the core's own text stage, as the capability it advertises and as the name a claim for it carries. That claim is a file of the claims
+// directory's `stages` directory (native/qualification/stages/), not of the claims directory itself: the claim loader lists the regular files of a directory
+// only, so a core built before the stage existed never sees it and never refuses it, and a family-claim file is never a stage's.
+inline constexpr std::string_view kTextStageName = "text.gemma4";
+
+// IPC 1.4: whether the core runs the text encoder of `family` itself, from the prompt's token ids (the LTX families' Gemma 4, ltx25_gemma.hpp). A core that
+// carries such a family advertises the capability kTextStageName, at the state its claim for that name on its backend gives (qualification_for), and says
+// the same state in its ready line.
+bool has_core_text_stage(std::string_view family);
+
+// IPC 1.4, for the MiniMax H3 families: the name of the core's own Qwen3-VL text encoder (h3_text.hpp), as the capability it advertises and as the name a claim for
+// it carries (a file of the claims directory's `stages` directory, like kTextStageName's). A job of a family that has it may carry `text_token_ids` (the prompt's
+// ids, inline int32 little endian) instead of `text_hidden_states` and `text_token_tags`: the core runs the 50 layers over the ids, every tag is text, and the rest
+// of the job is the staged route's (the noise tape, the sampler). A prompt that shows the encoder pictures (a first or last frame) needs the vision tower, which the
+// core does not have, so such a job keeps staging its text. A core that does not advertise it refuses the ids by name, which is why the gateway sends them only to
+// a core that advertised the capability, and by default only to one whose claim reaches the route's minimum.
+inline constexpr std::string_view kH3TextStageName = "text.qwen3vl";
+
+// Whether the core runs the text encoder of `family` itself from the prompt's token ids (the H3 families: FL2VA, Eros and FastH3 Omni share one encoder).
+bool has_core_h3_text_stage(std::string_view family);
+
+// IPC 1.5, for the MiniMax H3 families: the name of the core's own clip decode (h3_clip_decode.hpp: the video VAE and the audio VAE), as the capability it advertises
+// and as the name a claim for it carries (a file of the claims directory's `stages` directory, like the text stages'). A job of a family that has it may set
+// `decode_outputs`: once the denoise is done the core decodes the two latents on the job's own context and the receipt names the clip's frames (raw RGB24) and its
+// waveform (float32, interleaved stereo) in place of leaving that to the gateway's worker. A core that does not advertise it ignores the flag (1.4) or refuses it
+// by name, which is why the gateway asks only a core that advertised the capability, and by default only one whose claim reaches the route's minimum.
+inline constexpr std::string_view kH3DecodeStageName = "decode.h3";
+
+// Whether the core decodes the clip of `family` itself (the H3 families whose manifests name a video_vae and an audio_vae).
+bool has_core_h3_decode_stage(std::string_view family);
+
+// IPC 1.6, for the MiniMax H3 families: the name of the core's own picture stage (h3_pictures.hpp), as the capability it advertises and as the name a claim for it
+// carries (a file of the claims directory's `stages` directory, like the text stages'). A job of a family that has it may carry its first and last pictures as
+// 8-bit pixels at the job's size (`first_picture_rgb`, `last_picture_rgb`) together with `text_token_ids` (one placeholder per picture): the core draws the
+// noise tape from the job's seed, encodes the pictures into latents with the video VAE's encoder, shows them to its own text encoder through the vision tower and
+// runs the rest of the job as the staged route does, with no Python process for any of it. A core that does not advertise it refuses the fields by name (a 1.5
+// core skips them and then finds no staged text), which is why the gateway sends them only to a core that advertised the capability, and by default only to one
+// whose claim reaches the route's minimum.
+inline constexpr std::string_view kH3PicturesStageName = "pictures.h3";
+
+// Whether the core runs the picture stage of `family` itself (the H3 families: the text stage and the decode share their checkpoints).
+bool has_core_h3_pictures_stage(std::string_view family);
+
+// The name of the core's own image conditioning for a first frame, as the capability it advertises and as the name a claim for it carries (a file
+// of the claims directory's `stages` directory, as the text stage's is). A job of a family that has it may carry `image_start` together with its staged latent
+// (`first_frame_latent`, ltx25::read_staged_picture): the core holds the clip's first frame at that picture (ltx25::PipelineJob::conditions) instead of the
+// route refusing the picture, and the job's `denoising_strength` is the strength it is held at (1.0: held through the whole denoise). A core that does not
+// advertise it refuses the picture by name, which is why the gateway sends one only to a core that advertised the capability.
+inline constexpr std::string_view kFirstFrameStageName = "ltx.first_frame";
+
+// Whether the core holds the first frame of `family`'s clips at a staged picture (the LTX families' joint pass with tokens held at a clean latent).
+bool has_core_first_frame_stage(std::string_view family);
+
+// The name of the core's own conditioning on a last frame, as the capability it advertises and as the name a claim for it carries (a file of the claims
+// directory's `stages` directory). A job of a family that has it may carry `image_end` together with its staged latent (`end_frame_latent`,
+// ltx25::read_staged_picture): the core guides the clip's last frame with that picture (ltx25::PipelineJob::keyframes: one latent frame's tokens appended to
+// the video stream after the clip's own, in both stages, and cut away from each stage's result) instead of the route refusing the picture, and the job's
+// `denoising_strength` is the strength it is held at (1.0: held through the whole denoise), as for the first frame. It is a stage of its own, not a part of
+// kFirstFrameStageName, because it is another conditioning (a guide, not a replaced frame) with a judgement of its own: a gateway sends `image_end` only
+// to a core that advertised it, and by default only to one whose claim for it reaches the route's minimum.
+inline constexpr std::string_view kLastFrameStageName = "ltx.last_frame";
+
+// Whether the core guides the last frame of `family`'s clips with a staged picture (the same families as the first frame's).
+bool has_core_last_frame_stage(std::string_view family);
+
+// IPC 1.7: the name of the core's own picture encoder, as the capability it advertises and as the name a claim for it carries (a file of the claims
+// directory's `stages` directory). A job of a family that has it may carry a picture (`image_start`, `image_end`) as prepared pixels (`first_frame_pixels`,
+// `end_frame_pixels`: the path of a file of float32 pixels at each stage's size, ltx25::read_staged_pixels) instead of its staged latent: the core encodes them
+// with its own video VAE encoder (ltx25::encode_job_pictures) under the phase "core_pictures", before the text stage, and then holds the clip at them exactly
+// as it holds a staged latent (kFirstFrameStageName, kLastFrameStageName). It is a stage of its own because it is another judgement: the picture's quality
+// through this encoder and this encoder's padding, where the staged latents' is the gateway's torch encoder's. A picture is pixels or a staged latent, never
+// both, and a core that does not advertise the capability refuses pixels by name, which is why a gateway sends them only to a core that advertised it, and by
+// default only to one whose claim for it reaches the route's minimum.
+inline constexpr std::string_view kPictureStageName = "ltx.picture_encode";
+
+// Whether the core encodes the pictures of `family`'s clips itself (the LTX 2.5 families, whose video VAE encoder it carries: ltx25_video_encoder.hpp).
+bool has_core_picture_stage(std::string_view family);
 
 class JobEngine {
  public:

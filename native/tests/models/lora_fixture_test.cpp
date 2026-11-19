@@ -88,7 +88,6 @@ Storage storage_of(const std::string& name) {
   if (name == "fp8_e4m3") return Storage::Fp8E4M3;
   if (name == "f32") return Storage::F32;
   zt::fatal(__FILE__, __LINE__, "a fixture case names a storage this test does not know: " + name);
-  return Storage::F32;
 }
 
 }  // namespace

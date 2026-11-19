@@ -1,9 +1,11 @@
 // hipBLAS GEMM runner for the zethus-core HIP backend plugin (native/backends/hip).
 //
-// The same row-major product as the rocBLAS runner, through hipBLAS 2.x's hipDataType /
-// hipblasComputeType_t interface (the *_v2 entry points): hipblasGemmEx_v2 for batch == 1 and
-// hipblasGemmStridedBatchedEx_v2 for batch > 1, on the column-major interface with the operands swapped
-// by backend::to_column_major. hipBLAS has no separate D operand; C is read and written in place.
+// The same row-major product as the rocBLAS runner, through hipBLAS's hipDataType / hipblasComputeType_t
+// interface: hipblasGemmEx for batch == 1 and hipblasGemmStridedBatchedEx for batch > 1, on the column-major
+// interface with the operands swapped by backend::to_column_major. hipBLAS 2.x (ROCm 6.x) names those entry
+// points *_v2 (hipblasGemmEx_v2, hipblasGemmStridedBatchedEx_v2); hipBLAS 3.x (ROCm 7.x) dropped the suffix
+// (zethus/hip/vendor.hpp picks the names by the header's major version). hipBLAS has no separate D operand;
+// C is read and written in place.
 //
 // The combinations are the ones hipBLAS documents for GemmEx on its rocBLAS backend. Anything else is
 // reported as unsupported by name and never rerouted. Half-precision products accumulate in float32.
@@ -109,13 +111,13 @@ class HipblasGemmRunner final : public backend::GemmRunner {
     const int ldc = static_cast<int>(g.ldc);
 
     hipblasStatus_t status = HIPBLAS_STATUS_SUCCESS;
-    const char* entry_point = "hipblasGemmEx_v2";
+    const char* entry_point = kHipblasGemmExSymbol;
     if (g.batch == 1) {
       status = api.gemm_ex(handle, to_hipblas_op(g.trans_first), to_hipblas_op(g.trans_second), m, n, k, alpha.value().data(),
                            o.first, *first_type, ld_first, o.second, *second_type, ld_second, beta.value().data(), o.c,
                            *c_type, ldc, *compute_type, HIPBLAS_GEMM_DEFAULT);
     } else {
-      entry_point = "hipblasGemmStridedBatchedEx_v2";
+      entry_point = kHipblasGemmStridedBatchedExSymbol;
       status = api.gemm_strided_batched_ex(
           handle, to_hipblas_op(g.trans_first), to_hipblas_op(g.trans_second), m, n, k, alpha.value().data(), o.first,
           *first_type, ld_first, static_cast<hipblasStride>(g.stride_first), o.second, *second_type, ld_second,

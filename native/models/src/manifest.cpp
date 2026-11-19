@@ -920,6 +920,34 @@ std::vector<std::pair<std::string_view, std::string_view>> h3_eros_file_list() {
 // gathers and pools with, the sparse attention it ends the fine branch in and the gated scatter that ends the
 // coarse one. Convolution is not named: the VAEs run on the Python side of the hybrid route. golden_workloads is
 // empty for the reason FL2VA's is: none exists yet, and the manifest does not name goldens that do not.
+// The W4A8 export of the pruned FL2VA: FL2VA's declarations with the transformer carried as W4A8 indices.
+ManifestFamilyFields h3_fl2va_w4a8_family_fields() {
+  ManifestFamilyFields f = h3_fl2va_family_fields();
+  f.quant = {{"transformer", "w4a8"}, {"veda_predictor", "int8_convrot"}, {"text_encoder", "nvfp4_awq"},
+             {"video_vae", "int8_convrot"}, {"audio_vae", "fp32"},          {"latent_upscaler", "bf16"}};
+  f.min_abi = "1.20";  // the DEQUANT_W4A8 operation (a backend without it forms the rows on the host)
+  return f;
+}
+
+// Ref2VA, pruned, W4A8: FL2VA W4A8's declarations (the same architecture, schedule, grid and rates: the reference handler's defaults for the two are the same, 20 steps,
+// shift 12, Euler, no guidance) without the Veda predictor. The quant map has the five components the family loads; the attention modes are the two dense ones and
+
+// Ref2VA, pruned, W4A8: FL2VA W4A8's declarations (the same architecture, schedule, grid and rates: the reference handler's defaults for the two are the same, 20 steps,
+// shift 12, Euler, no guidance) without the Veda predictor. The quant map has the five components the family loads; the attention modes are the two dense ones and
+// the sparse operator is not named, because nothing in the family runs on it (the model's own predictor is not a file the engine carries).
+ManifestFamilyFields h3_ref2va_w4a8_family_fields() {
+  ManifestFamilyFields f = h3_fl2va_w4a8_family_fields();
+  f.quant = {{"transformer", "w4a8"},
+             {"text_encoder", "nvfp4_awq"},
+             {"video_vae", "int8_convrot"},
+             {"audio_vae", "fp32"},
+             {"latent_upscaler", "bf16"}};
+  f.attention_modes = {"sdpa", "flash"};
+  f.backend_capabilities.erase(std::remove(f.backend_capabilities.begin(), f.backend_capabilities.end(), std::string("op.veda_sparse_attn")),
+                               f.backend_capabilities.end());
+  return f;
+}
+
 ManifestFamilyFields h3_fasth3_omni_family_fields() {
   ManifestFamilyFields f;
   f.scheduler = "pdd_shifted_flow_8_steps_euler";
@@ -1121,6 +1149,18 @@ std::vector<FamilyComponent> h3_component_list() {
   return out;
 }
 
+FileList h3_eros_file_list() {
+  FileList out;
+  for (const h3::FileSpec& f : h3::eros_files()) out.emplace_back(f.id, f.path);
+  return out;
+}
+
+FileList h3_fl2va_w4a8_file_list() {
+  FileList out;
+  for (const h3::FileSpec& f : h3::fl2va_w4a8_files()) out.emplace_back(f.id, f.path);
+  return out;
+}
+
 FileList h3_fasth3_file_list() {
   FileList out;
   for (const h3::FileSpec& f : h3::fasth3_omni_files()) out.emplace_back(f.id, f.path);
@@ -1130,6 +1170,24 @@ FileList h3_fasth3_file_list() {
 FileList h3_fasth3_w4a8_file_list() {
   FileList out;
   for (const h3::FileSpec& f : h3::fasth3_omni_w4a8_files()) out.emplace_back(f.id, f.path);
+  return out;
+}
+
+FileList h3_ref2va_w4a8_file_list() {
+  FileList out;
+  for (const h3::FileSpec& f : h3::ref2va_w4a8_files()) out.emplace_back(f.id, f.path);
+  return out;
+}
+
+// A component Ref2VA does not ship (the predictor) has no rule, as FastH3's has none; the ones it ships are bound by FL2VA's own rule objects.
+const KeyRule* h3_ref2va_rule(std::string_view id) {
+  const h3::ComponentSpec* c = h3::find_ref2va_component(id);
+  return c != nullptr && c->shipped ? &h3::rule_for(c->component) : nullptr;
+}
+
+std::vector<FamilyComponent> h3_ref2va_component_list() {
+  std::vector<FamilyComponent> out;
+  for (const h3::ComponentSpec& c : h3::ref2va_components()) out.push_back({c.id, c.rule, c.shipped});
   return out;
 }
 
@@ -1291,15 +1349,15 @@ FileList krea2_raw_file_list() {
           {"text_encoder", "Qwen3-VL-4B-Instruct/Qwen3-VL-4B-Instruct_quanto_bf16_int8.safetensors"}};
 }
 
-constexpr std::array<std::string_view, 19> kKnownFamilies = {
+constexpr std::array<std::string_view, 21> kKnownFamilies = {
     "ltx25_distilled", "h3_fl2va", "h3_fasth3_omni", "ltx25_uncensored",
     "wan22", "h3_eros", "ltx23_distilled", "ltx23_uncensored", "sulphur",
     "qwen21_base", "qwen21_turbo", "qwen21_noctq",
     "krea_noct", "krea2_turbo", "krea2_raw", "h3_fasth3_omni_w4a8", "ph3_image", "minimax_h3_image",
-    "minimax_h3_image_hybrid"};
+    "minimax_h3_image_hybrid", "h3_fl2va_w4a8", "h3_ref2va_w4a8"};
 
 const FamilyKit* kit_for(std::string_view family) {
-  static const std::array<FamilyKit, 19> kits{{
+  static const std::array<FamilyKit, 21> kits{{
       {kKnownFamilies[0], &ltx25_distilled_family_fields, &ltx25_file_list, &ltx25_rule, &ltx25_component_list},
       {kKnownFamilies[1], &h3_fl2va_family_fields, &h3_file_list, &h3_rule, &h3_component_list},
       {kKnownFamilies[2], &h3_fasth3_omni_family_fields, &h3_fasth3_file_list, &h3_fasth3_rule, &h3_fasth3_component_list},
@@ -1324,6 +1382,9 @@ const FamilyKit* kit_for(std::string_view family) {
        &minimax_h3_image_component_list},
       {kKnownFamilies[18], &minimax_h3_image_hybrid_family_fields, &minimax_h3_image_hybrid_file_list,
        &minimax_h3_image_hybrid_rule, &minimax_h3_image_hybrid_component_list},
+      {kKnownFamilies[19], &h3_fl2va_w4a8_family_fields, &h3_fl2va_w4a8_file_list, &h3_rule, &h3_component_list},
+      {kKnownFamilies[20], &h3_ref2va_w4a8_family_fields, &h3_ref2va_w4a8_file_list, &h3_ref2va_rule,
+       &h3_ref2va_component_list},
   }};
   const std::string_view key = canonical_family(family);
   for (const FamilyKit& kit : kits) {
@@ -1398,6 +1459,14 @@ Result<Manifest> seed_h3_fasth3_omni(const fs::path& root, bool with_file_digest
   return seed_manifest("h3_fasth3_omni", root, with_file_digest, progress);
 }
 
+Result<Manifest> seed_h3_eros(const fs::path& root, bool with_file_digest, const ProgressFn& progress) {
+  return seed_manifest("h3_eros", root, with_file_digest, progress);
+}
+
+Result<Manifest> seed_h3_fl2va_w4a8(const fs::path& root, bool with_file_digest, const ProgressFn& progress) {
+  return seed_manifest("h3_fl2va_w4a8", root, with_file_digest, progress);
+}
+
 Result<Manifest> seed_h3_fasth3_omni_w4a8(const fs::path& root, bool with_file_digest, const ProgressFn& progress) {
   return seed_manifest("h3_fasth3_omni_w4a8", root, with_file_digest, progress);
 }
@@ -1440,6 +1509,10 @@ Result<Manifest> seed_krea2_turbo(const fs::path& root, bool with_file_digest, c
 
 Result<Manifest> seed_krea2_raw(const fs::path& root, bool with_file_digest, const ProgressFn& progress) {
   return seed_manifest("krea2_raw", root, with_file_digest, progress);
+}
+
+Result<Manifest> seed_h3_ref2va_w4a8(const fs::path& root, bool with_file_digest, const ProgressFn& progress) {
+  return seed_manifest("h3_ref2va_w4a8", root, with_file_digest, progress);
 }
 
 std::vector<ComponentVerdict> verify_manifest(const Manifest& manifest, const fs::path& root, bool with_file_digest,

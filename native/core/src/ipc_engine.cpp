@@ -5,7 +5,9 @@
 #include <cctype>
 #include <charconv>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <fstream>
 #include <new>
@@ -15,8 +17,11 @@
 #include <system_error>
 
 #include "zethus/core/ipc/adapters.hpp"
+#include "zethus/core/h3_pictures.hpp"
 #include "zethus/core/ipc/trace.hpp"
 #include "zethus/core/gemma_text.hpp"
+#include "zethus/core/ltx25_gemma.hpp"
+#include "zethus/core/ltx25_picture_stage.hpp"
 #include "zethus/core/ltx25_pipeline.hpp"
 #include "zethus/core/wan22_pipeline.hpp"
 #include "zethus/core/dit2d_pipeline.hpp"
@@ -120,9 +125,17 @@ bool is_fasth3_family(std::string_view family) {
   return canonical == "h3_fasth3_omni" || canonical == "h3_fasth3_omni_w4a8";
 }
 
+// FL2VA's architecture and sampler on a transformer whose AdaLN is a curve table: the 10Eros NVFP4-HQ export (rank 16, grid 4097),
+// the W4A8 export of the pruned FL2VA (rank 8, grid 1025) and the W4A8 export of the pruned Ref2VA (the same curve table: it has every
+// tensor name of the FL2VA W4A8 file). The table's own shape says the grid and the rank of the file (h3::curve_transformer_dims).
+bool is_curve_family(std::string_view family) {
+  const std::string_view canonical = models::canonical_family(family);
+  return canonical == "h3_eros" || canonical == "h3_fl2va_w4a8" || canonical == "h3_ref2va_w4a8";
+}
+
 bool is_h3_family(std::string_view family) {
   const std::string_view canonical = models::canonical_family(family);
-  return canonical == "h3_fl2va" || canonical == "h3_eros" || is_fasth3_family(family);
+  return canonical == "h3_fl2va" || is_curve_family(family) || is_fasth3_family(family);
 }
 
 // P-H3 Image is an H3-shaped transformer, but not a staged H3 job: this family has its own 100% in-core route.
@@ -158,10 +171,24 @@ h3::AttentionChoice auto_for_family(const models::ManifestFamilyFields& fields) 
   const auto declares = [&fields](const char* mode) {
     return std::find(fields.attention_modes.begin(), fields.attention_modes.end(), mode) != fields.attention_modes.end();
   };
+  // A family that declares dense modes and no sparse one (the Ref2VA W4A8 export: its own predictor is not a file the engine carries) runs the fused dense kernel:
+  // `auto` for it never reaches the Veda module, whose predictor was made for another model.
+  if (!fields.attention_modes.empty() && !declares("veda") && !declares("vsa") && (declares("flash") || declares("sdpa"))) return h3::AttentionChoice::Flash;
   if (fields.attention_modes.empty() || declares("flash") || declares("sdpa")) return h3::AttentionChoice::Auto;
   if (declares("vsa")) return h3::AttentionChoice::Vsa;
   if (declares("veda")) return h3::AttentionChoice::Veda;
   return h3::AttentionChoice::Auto;
+}
+
+// Whether a family may use the Veda module at all: its manifest declares "veda" (a manifest that declares no modes places no limit, as the validator reads it).
+// The module is built from the predictor bundle of the FL2VA-class families; a family whose manifest names only dense modes gets none, so no `auto` and no
+// request reaches a predictor made for another model.
+bool family_may_use_veda(const models::ManifestFamilyFields* fields) {
+  if (fields == nullptr || fields->attention_modes.empty()) return true;
+  return std::find(fields->attention_modes.begin(), fields->attention_modes.end(), "veda") != fields->attention_modes.end();
+}
+bool family_may_use_veda(const models::Manifest* manifest) {
+  return family_may_use_veda(manifest != nullptr && manifest->family_fields ? &*manifest->family_fields : nullptr);
 }
 
 // ------------------------------------------------------------------------------------------ workload
@@ -271,6 +298,41 @@ std::int64_t pick_seed() {
 }
 
 }  // namespace
+
+// The families whose text encoder (the manifest's text_encoder component, Gemma 4) the core runs itself when a job sends token ids (IPC 1.4).
+bool has_core_text_stage(std::string_view family) {
+  const std::string_view canonical = models::canonical_family(family);
+  return canonical == "ltx25_distilled" || canonical == "ltx25_uncensored";
+}
+
+// The families whose text encoder (the manifest's text_encoder component, Qwen3-VL) the core runs itself when a job sends token ids: the H3 families, which share
+// the one encoder (the same checkpoint file under every manifest).
+bool has_core_h3_text_stage(std::string_view family) { return is_h3_family(family); }
+
+// The families whose clip the core decodes itself when a job asks (IPC 1.5): the H3 families, which share the two VAE checkpoints (the manifests' video_vae and audio_vae).
+bool has_core_h3_decode_stage(std::string_view family) { return is_h3_family(family); }
+
+// The families whose first and last pictures the core turns into the job's latents, prompt states and noise tape itself when a job sends them as pixels (IPC 1.6):
+// the H3 families, which share the Qwen3-VL checkpoint (its vision tower and its language model) and the video VAE's encoder.
+bool has_core_h3_pictures_stage(std::string_view family) { return is_h3_family(family); }
+
+// The families whose first frame the core holds at a staged picture: the LTX families, whose joint pass takes tokens held at a clean latent.
+bool has_core_first_frame_stage(std::string_view family) {
+  const std::string_view canonical = models::canonical_family(family);
+  return canonical == "ltx25_distilled" || canonical == "ltx25_uncensored";
+}
+
+// The families whose last frame the core guides with a staged picture: the same, for the same reason (one more conditioning of the same joint pass).
+bool has_core_last_frame_stage(std::string_view family) {
+  const std::string_view canonical = models::canonical_family(family);
+  return canonical == "ltx25_distilled" || canonical == "ltx25_uncensored";
+}
+
+// The families whose pictures the core encodes itself (IPC 1.7): the LTX 2.5 families, whose video VAE encoder is ltx25::VideoEncoder.
+bool has_core_picture_stage(std::string_view family) {
+  const std::string_view canonical = models::canonical_family(family);
+  return canonical == "ltx25_distilled" || canonical == "ltx25_uncensored";
+}
 
 // ------------------------------------------------------------------------------------------- helpers
 
@@ -412,6 +474,13 @@ Capabilities JobEngine::capabilities() const {
   add("commands", "generate,cancel,settings,enhance_prompt,ping,shutdown");
   add("unsupported_commands", "upscale,benchmark");
   add("conformance_model_ids", "mock,conformance");
+  bool core_text_advertised = false;
+  bool core_h3_text_advertised = false;
+  bool core_h3_decode_advertised = false;
+  bool core_h3_pictures_advertised = false;
+  bool core_first_frame_advertised = false;
+  bool core_last_frame_advertised = false;
+  bool core_picture_advertised = false;
   for (const models::Manifest& manifest : config_.manifests) {
     const std::string family(models::canonical_family(manifest.family));
     // Only a family the core can run is a model it advertises: the gateway routes on this key. FastH3 Omni runs on its VSA attention and
@@ -419,6 +488,51 @@ Capabilities JobEngine::capabilities() const {
     if (!has_native_pipeline(family)) continue;
     if (is_fasth3_family(family) && !config_.h3_vsa_attention) continue;
     add("model." + family, qualification_for(family));
+    if (has_core_text_stage(family) && !core_text_advertised) {
+      // IPC 1.4: this core can encode the prompt itself from its token ids (ltx25_gemma.hpp). The gateway sends ids only to a core that says so, and by
+      // default only to one whose claim for it reaches the route's minimum: the state is the claim named kTextStageName ("text.gemma4", a file of the claims
+      // directory's `stages` directory) on this backend, else build_verified.
+      add(std::string(kTextStageName), qualification_for(kTextStageName));
+      core_text_advertised = true;
+    }
+    if (has_core_h3_text_stage(family) && !core_h3_text_advertised) {
+      // This core can encode an H3 prompt itself from its token ids (h3_text.hpp, the Qwen3-VL layers): the same rule, the claim named kH3TextStageName
+      // ("text.qwen3vl", a file of the claims directory's `stages` directory) on this backend, else build_verified.
+      add(std::string(kH3TextStageName), qualification_for(kH3TextStageName));
+      core_h3_text_advertised = true;
+    }
+    if (has_core_h3_decode_stage(family) && !core_h3_decode_advertised) {
+      // This core can decode an H3 clip itself (h3_clip_decode.hpp: the video VAE and the audio VAE over the job's two latents): the same rule, the claim named
+      // kH3DecodeStageName ("decode.h3", a file of the claims directory's `stages` directory) on this backend, else build_verified.
+      add(std::string(kH3DecodeStageName), qualification_for(kH3DecodeStageName));
+      core_h3_decode_advertised = true;
+    }
+    if (has_core_h3_pictures_stage(family) && !core_h3_pictures_advertised) {
+      // This core can take an H3 job's pictures as pixels and make their latents, the prompt's states with the vision tower and the noise tape itself (h3_pictures.hpp):
+      // the same rule, the claim named kH3PicturesStageName ("pictures.h3", a file of the claims directory's `stages` directory) on this backend, else build_verified.
+      add(std::string(kH3PicturesStageName), qualification_for(kH3PicturesStageName));
+      core_h3_pictures_advertised = true;
+    }
+    if (has_core_first_frame_stage(family) && !core_first_frame_advertised) {
+      // This core holds a clip's first frame at a staged picture (ltx25::PipelineJob::conditions). The gateway stages the picture's latents and
+      // sends image_start only to a core that says so, and by default only to one whose claim reaches the route's minimum: the state is the claim named
+      // kFirstFrameStageName ("ltx.first_frame", a file of the claims directory's `stages` directory) on this backend, else build_verified.
+      add(std::string(kFirstFrameStageName), qualification_for(kFirstFrameStageName));
+      core_first_frame_advertised = true;
+    }
+    if (has_core_last_frame_stage(family) && !core_last_frame_advertised) {
+      // This core guides a clip's last frame with a staged picture (ltx25::PipelineJob::keyframes), by the same rule: the gateway stages the latents and
+      // sends image_end only to a core that says so, at the state the claim named kLastFrameStageName ("ltx.last_frame") gives on this backend, else build_verified.
+      add(std::string(kLastFrameStageName), qualification_for(kLastFrameStageName));
+      core_last_frame_advertised = true;
+    }
+    if (has_core_picture_stage(family) && !core_picture_advertised) {
+      // IPC 1.7: this core encodes a job's pictures itself (ltx25::encode_job_pictures), from the prepared pixels of image_start and image_end, with its own video
+      // VAE encoder. The gateway prepares and sends pixels only to a core that says so, and by default only to one whose claim reaches the route's minimum: the state
+      // is the claim named kPictureStageName ("ltx.picture_encode", a file of the claims directory's `stages` directory) on this backend, else build_verified.
+      add(std::string(kPictureStageName), qualification_for(kPictureStageName));
+      core_picture_advertised = true;
+    }
     // The attention modes an H3 job may ask for here, so that the gateway can pick one this core runs (a mode that is not listed is
     // refused by name). "veda" is listed only when this build carries the sparse module; "auto" is that module when it is there and its
     // advice serves the job, and flash when it is not (the Veda module's advice is flash until a quality gate approves it). FastH3 Omni's
@@ -426,7 +540,8 @@ Capabilities JobEngine::capabilities() const {
     if (is_fasth3_family(family)) {
       add("attention." + family, "auto,vsa");
     } else if (is_h3_family(family)) {
-      add("attention." + family, config_.h3_sparse_attention ? "auto,flash,sdpa,veda" : "auto,flash,sdpa");
+      // "veda" is a mode of the families whose manifest declares it (a family of dense modes only, the Ref2VA W4A8 export, is never offered the module)
+      add("attention." + family, config_.h3_sparse_attention && family_may_use_veda(&manifest) ? "auto,flash,sdpa,veda" : "auto,flash,sdpa");
     }
   }
   return caps;
@@ -467,6 +582,32 @@ Result<std::vector<std::uint8_t>> read_file_bytes(const std::filesystem::path& p
     return make_error(Errc::Io, "read failed on '" + path.string() + "'");
   }
   return bytes;
+}
+
+// The token ids of a job's text_token_ids (IPC 1.4): inline int32 little endian, 1 to the encoder's window of them, none negative. The first thing
+// wrong with the reference, or "".
+std::string check_text_token_ids(const PayloadRef& ref, std::size_t window = ltx25::kGemmaMaxTokens) {
+  if (!ref.inline_bytes || !ref.path.empty() || ref.region) return "text_token_ids must carry its ids inline (int32 little endian), not as a file or a shared window";
+  const std::size_t bytes = ref.inline_bytes->size();
+  if (bytes == 0 || bytes % 4 != 0) return strf("text_token_ids holds %zu bytes: whole int32 ids are four bytes each, and a prompt has at least one", bytes);
+  const std::size_t count = bytes / 4;
+  if (count > window) return strf("text_token_ids holds %zu ids but the encoder's window is %zu tokens", count, window);
+  for (std::size_t i = 0; i < count; ++i) {
+    std::int32_t id = 0;
+    std::memcpy(&id, ref.inline_bytes->data() + 4 * i, 4);
+    if (id < 0) return strf("text_token_ids holds a negative id (%d) at position %zu", id, i);
+  }
+  return {};
+}
+
+// A picture's prepared pixels (IPC 1.7), judged to be what the field says before anything else is asked of the job: a file named by a path. The pixels of a
+// clip's picture are megabytes (float32, both stages), so they are never inline and never in a shared window; the file's own contents are judged when the job
+// reads it (ltx25::read_staged_pixels). The first thing wrong with the reference, or "".
+std::string check_picture_pixels(const PayloadRef& ref, const char* field) {
+  if (ref.path.empty() || ref.inline_bytes || ref.region) {
+    return strf("%s must name its pixel file (a path): the pixels are too large to travel inline or in a shared window", field);
+  }
+  return {};
 }
 
 // Text from a request as it may appear in a refusal: at most 64 bytes, cut at a character boundary (an event's JSON must stay valid UTF-8).
@@ -518,8 +659,14 @@ std::string check_family_adapters(const EngineConfig& config, const std::string&
 
 // The two-stage LTX route.
 std::string validate_two_stage_job(const GenerateSpec& spec, const std::string& family, const models::Manifest* manifest,
-                                   std::uint64_t device_total_bytes) {
-  if (!spec.text_hidden_states || spec.text_hidden_states->path.empty()) {
+                                       std::uint64_t device_total_bytes) {
+  if (spec.text_token_ids) {
+    // The text is the core's own (IPC 1.4): the prompt's ids, encoded here. It is one source or the other, never both.
+    if (!has_core_text_stage(family)) return "the family '" + family + "' has no text encoder in this core: text_token_ids is not defined for it";
+    if (spec.text_hidden_states) return "a job names its text once: text_token_ids (the core encodes it) and text_hidden_states (the gateway staged it) were both sent";
+    if (std::string problem = check_text_token_ids(*spec.text_token_ids); !problem.empty()) return problem;
+    if (manifest != nullptr && manifest->find("text_encoder") == nullptr) return "the manifest of family '" + family + "' names no text_encoder component to run";
+  } else if (!spec.text_hidden_states || spec.text_hidden_states->path.empty()) {
     return "a " + family + " job runs the native pipeline from staged text: text_hidden_states must name the staged file";
   }
   if (spec.width == 0 || spec.height == 0 || spec.width % 64 != 0 || spec.height % 64 != 0) {
@@ -548,28 +695,80 @@ std::string validate_two_stage_job(const GenerateSpec& spec, const std::string& 
   } else if (spec.cfg != 0.0 && std::fabs(spec.cfg - 1.0) > 1e-9) {
     return "cfg must be 1.0 for the distilled route (its guide is fixed); 0 takes the route's guide";
   }
-  // This route generates from noise. The gateway sends denoising_strength 1.0 on every job (a full denoise,
-  // its request default) and 0 means unset: both are that. A partial strength would start from an input
-  // clip, which the route does not define.
-  if (!std::isfinite(spec.denoising_strength) || spec.denoising_strength < 0.0 || spec.denoising_strength > 1.0) {
-    return "denoising_strength must be a number from 0 to 1";
+  // The first frame: a picture is conditioned through its staged latents (the gateway's video encoder made them, ltx25::read_staged_picture) or, since IPC 1.7,
+  // through its prepared pixels (first_frame_pixels), which the core encodes itself (ltx25::encode_job_pictures): one or the other, never both. The picture alone,
+  // with neither, is refused by name; and latents or pixels with no picture are a job that says two things.
+  const bool picture_stage = has_core_picture_stage(family);
+  const auto judge_pixels = [&](const std::optional<PayloadRef>& pixels, const char* pixels_field, const std::optional<PayloadRef>& latent, const char* latent_field,
+                                const std::optional<PayloadRef>& image, const char* image_field) -> std::string {
+    if (!pixels) return {};
+    if (!picture_stage) return "the family '" + family + "' has no picture encoder in this core: " + pixels_field + " is not defined for it";
+    if (latent) {
+      return strf("a job conditions %s once: %s (the core encodes it) and %s (the gateway staged it) were both sent", image_field, pixels_field, latent_field);
+    }
+    if (std::string problem = check_picture_pixels(*pixels, pixels_field); !problem.empty()) return problem;
+    if (!image) return strf("%s is the prepared pixels of %s, which this job does not carry", pixels_field, image_field);
+    return {};
+  };
+  if (std::string problem = judge_pixels(spec.first_frame_pixels, "first_frame_pixels", spec.first_frame_latent, "first_frame_latent", spec.image_start, "image_start");
+      !problem.empty()) {
+    return problem;
   }
-  if (!spec.base_image && spec.denoising_strength != 0.0 && std::fabs(spec.denoising_strength - 1.0) > 1e-9) {
+  if (std::string problem = judge_pixels(spec.end_frame_pixels, "end_frame_pixels", spec.end_frame_latent, "end_frame_latent", spec.image_end, "image_end");
+      !problem.empty()) {
+    return problem;
+  }
+  // The core encodes either every picture of a job or none of them: one picture's prepared pixels beside the other's staged latent would be two routes through
+  // one job's pictures, which the receipt could only describe as both.
+  if (spec.first_frame_pixels || spec.end_frame_pixels) {
+    if (spec.image_start && !spec.first_frame_pixels) {
+      return "a job's pictures are encoded together by one route: image_end carries prepared pixels, so image_start must carry first_frame_pixels as well";
+    }
+    if (spec.image_end && !spec.end_frame_pixels) {
+      return "a job's pictures are encoded together by one route: image_start carries prepared pixels, so image_end must carry end_frame_pixels as well";
+    }
+  }
+  const char* const pixels_instead = "; a core with the picture stage (ltx.picture_encode) takes the prepared pixels instead";
+  const bool first_frame = static_cast<bool>(spec.image_start) && has_core_first_frame_stage(family);
+  if (first_frame && !spec.first_frame_pixels && !staged_by_path(spec.first_frame_latent)) {
+    return std::string("image_start is conditioned through its staged latent (first_frame_latent), which this job does not carry") +
+           (picture_stage ? std::string(pixels_instead) + " (first_frame_pixels)" : std::string());
+  }
+  if (!spec.image_start && staged_by_path(spec.first_frame_latent)) {
+    return "first_frame_latent is the staged latent of image_start, which this job does not carry";
+  }
+  // The last frame, the same way: the picture's staged latents (the gateway's video encoder made them, with no resampling filter named for this picture), its
+  // prepared pixels, or the job says two things.
+  const bool last_frame = static_cast<bool>(spec.image_end) && has_core_last_frame_stage(family);
+  if (last_frame && !spec.end_frame_pixels && !staged_by_path(spec.end_frame_latent)) {
+    return std::string("image_end is conditioned through its staged latent (end_frame_latent), which this job does not carry") +
+           (picture_stage ? std::string(pixels_instead) + " (end_frame_pixels)" : std::string());
+  }
+  if (!spec.image_end && staged_by_path(spec.end_frame_latent)) {
+    return "end_frame_latent is the staged latent of image_end, which this job does not carry";
+  }
+  // This route generates from noise, or from noise around a first frame it holds and/or a last frame it guides with. The gateway sends denoising_strength
+  // 1.0 on every job (a full denoise, its request default) and 0 means unset: both are that, and for a picture that is the picture held through the whole
+  // denoise. A partial strength is the strength the pictures are held at (the first frame follows the denoise part of the way; the last frame's mask is
+  // 1 - strength as well); with no picture it would start from an input clip, which the route does not define.
+  if (!first_frame && !last_frame && spec.denoising_strength != 0.0 && std::fabs(spec.denoising_strength - 1.0) > 1e-9) {
     return "denoising_strength is not defined by the text-to-video route (it generates from noise: 1.0, or 0 for unset)";
+  }
+  // A family whose adapter naming is ported applies the adapters a job names (JobEngine::validate judges them against the family's
+  // declaration and binds them to its transformer); every other family refuses them here, as it refuses the rest of what it does not define.
+  // (This refusal runs before the base-image emptiness guard below: on a route that does not take a base image at all, the honest
+  // answer is that the route does not define it, whatever the reference carries.)
+  const bool takes_adapters = models::adapter_naming_known(family);
+  if ((spec.image_start && !first_frame) || (spec.image_end && !last_frame) || spec.mask || spec.base_image || !spec.guide_frames.empty() ||
+      (!spec.loras.empty() && !takes_adapters)) {
+    return takes_adapters ? "conditioning inputs (images, guides, mask) are not defined by this route"
+                          : "conditioning inputs (images, guides, mask, LoRAs) are not defined by this route";
   }
   if (spec.base_image) {
     const bool has_bytes = spec.base_image->inline_bytes.has_value() && !spec.base_image->inline_bytes->empty();
     if (spec.base_image->path.empty() && !has_bytes) {
       return "base_image was provided but carries no path or inline bytes";
     }
-  }
-  // A family whose adapter naming is ported applies the adapters a job names (JobEngine::validate judges them against the family's
-  // declaration and binds them to its transformer); every other family refuses them here, as it refuses the rest of what it does not define.
-  const bool takes_adapters = models::adapter_naming_known(family);
-  if (spec.image_start || spec.image_end || spec.mask || !spec.guide_frames.empty() ||
-      (!spec.loras.empty() && !takes_adapters)) {
-    return takes_adapters ? "conditioning inputs (images, guides, mask) are not defined by this route"
-                          : "conditioning inputs (images, guides, mask, LoRAs) are not defined by this route";
   }
   // The Director's camera move. The gateway puts camera_motion "static" (no move) on every job, so the field is
   // always present. A move is conditioning the video families read out of the prompt; under the hybrid route the
@@ -616,9 +815,56 @@ std::string validate_h3_job(const GenerateSpec& spec, const models::Manifest* ma
     const std::optional<PayloadRef>* ref;
     const char* field;
   };
+  // The text is one of two things: the states the gateway's encoder staged (with their tags), or the prompt's token ids (IPC 1.4) which the core encodes itself.
+  const bool core_text = spec.text_token_ids.has_value();
+  const bool core_pictures = spec.first_picture_rgb.has_value() || spec.last_picture_rgb.has_value();
+  if (core_text) {
+    if (!has_core_h3_text_stage(family)) return "the family '" + std::string(family) + "' has no text encoder in this core: text_token_ids is not defined for it";
+    if (spec.text_hidden_states || spec.text_token_tags) {
+      return "a job names its text once: text_token_ids (the core encodes it) and the staged text (text_hidden_states, text_token_tags) were both sent";
+    }
+    if (std::string problem = check_text_token_ids(*spec.text_token_ids, h3::kTextMaxTokens); !problem.empty()) return problem;
+    if (manifest != nullptr && manifest->find("text_encoder") == nullptr) return "the manifest of family '" + std::string(family) + "' names no text_encoder component to run";
+    // A first or last frame is shown to the encoder with the prompt (its presentation has the picture), which needs the vision tower: a job with a picture sends
+    // it as pixels (first_picture_rgb, last_picture_rgb: the core's picture stage, IPC 1.6) or stages its text.
+    if ((spec.image_start || spec.image_end) && !core_pictures) {
+      return "a job with a first or last frame shows its pictures to the text encoder, which needs the vision tower: send the pictures as pixels (first_picture_rgb "
+             "and last_picture_rgb, the core's picture stage) or stage its text (text_hidden_states and text_token_tags) instead of sending text_token_ids";
+    }
+  }
+  // IPC 1.6: the core's picture stage. The pictures are raw pixel files; the core draws the tape and encodes them, so nothing else of the job's inputs is staged.
+  if (core_pictures) {
+    if (!has_core_h3_pictures_stage(family)) {
+      return "the family '" + std::string(family) + "' has no picture stage in this core: first_picture_rgb and last_picture_rgb are not defined for it";
+    }
+    if (!core_text) return "first_picture_rgb and last_picture_rgb need text_token_ids: the core shows the pictures to its own text encoder, with the prompt";
+    for (const auto& [ref, field] : {std::pair{&spec.first_picture_rgb, "first_picture_rgb"}, std::pair{&spec.last_picture_rgb, "last_picture_rgb"}}) {
+      if (ref->has_value() && (!staged_by_path(*ref) || (*ref)->inline_bytes || (*ref)->region)) {
+        return strf("%s must name the raw pixel file by path (8-bit RGB, rows from the top): the core writes the job's latents beside it", field);
+      }
+    }
+    for (const auto& [ref, field] : {std::pair{&spec.initial_video_noise, "initial_video_noise"}, std::pair{&spec.initial_audio_noise, "initial_audio_noise"},
+                                     std::pair{&spec.first_frame_latent, "first_frame_latent"}, std::pair{&spec.end_frame_latent, "end_frame_latent"}}) {
+      if (ref->has_value()) {
+        return strf("a job with its pictures as pixels stages no noise or keyframe latents (the core draws the tape and encodes the pictures itself); %s was sent", field);
+      }
+    }
+    // An original picture rides along as a record, but one without its pixels would be silently dropped.
+    if (spec.image_start && !spec.first_picture_rgb) return "image_start has no first_picture_rgb: the picture would be dropped";
+    if (spec.image_end && !spec.last_picture_rgb) return "image_end has no last_picture_rgb: the picture would be dropped";
+  }
+  // IPC 1.5: the core decodes the clip itself. The two decoders are the manifest's video_vae and audio_vae components.
+  if (spec.decode_outputs) {
+    if (!has_core_h3_decode_stage(family)) return "the family '" + std::string(family) + "' has no clip decode in this core: decode_outputs is not defined for it";
+    if (manifest != nullptr && (manifest->find("video_vae") == nullptr || manifest->find("audio_vae") == nullptr)) {
+      return "the manifest of family '" + std::string(family) + "' names no video_vae and audio_vae components to run";
+    }
+  }
   for (const Required& need : {Required{&spec.text_hidden_states, "text_hidden_states"}, Required{&spec.text_token_tags, "text_token_tags"},
                                Required{&spec.initial_video_noise, "initial_video_noise"},
                                Required{&spec.initial_audio_noise, "initial_audio_noise"}}) {
+    if (core_text && (need.ref == &spec.text_hidden_states || need.ref == &spec.text_token_tags)) continue;  // the core makes them
+    if (core_pictures && (need.ref == &spec.initial_video_noise || need.ref == &spec.initial_audio_noise)) continue;  // the core draws them
     if (!staged_by_path(*need.ref)) {
       return strf("an %s job runs the native pipeline from its staged inputs: %s must name the staged file",
                   std::string(models::canonical_family(family)).c_str(), need.field);
@@ -627,10 +873,10 @@ std::string validate_h3_job(const GenerateSpec& spec, const models::Manifest* ma
   // A job with a first frame, a last frame, both or neither (text to video: the reference's own h3-short anchor has none) is one job; what
   // it carries is what it is conditioned on. The gateway forwards the raw keyframe images next to their staged latents. The core
   // conditions from the latents; an image without one would be silently dropped, so it is refused.
-  if (spec.image_start && !staged_by_path(spec.first_frame_latent)) {
+  if (spec.image_start && !staged_by_path(spec.first_frame_latent) && !spec.first_picture_rgb) {
     return "image_start is conditioned through its staged latent (first_frame_latent), which this job does not carry";
   }
-  if (spec.image_end && !staged_by_path(spec.end_frame_latent)) {
+  if (spec.image_end && !staged_by_path(spec.end_frame_latent) && !spec.last_picture_rgb) {
     return "image_end is conditioned through its staged latent (end_frame_latent), which this job does not carry";
   }
   if (spec.image_refs.size() > 9) {
@@ -644,7 +890,11 @@ std::string validate_h3_job(const GenerateSpec& spec, const models::Manifest* ma
   if (spec.negative_text_hidden_states) {
     return "negative conditioning is not defined by this route (its guide is fixed at 1.0: one model call per step)";
   }
-  if (spec.mask || !spec.guide_frames.empty() || !spec.loras.empty()) {
+  if (spec.first_frame_pixels || spec.end_frame_pixels) {
+    return "first_frame_pixels and end_frame_pixels are not defined by this route (the gateway encodes the keyframes and stages them as first_frame_latent and "
+           "end_frame_latent): this core runs no picture encoder for the family";
+  }
+  if (spec.mask || spec.base_image || !spec.guide_frames.empty() || !spec.loras.empty()) {
     return "conditioning inputs (guides, mask, base image, LoRAs) are not defined by this route";
   }
   if (spec.base_image) {
@@ -663,6 +913,20 @@ std::string validate_h3_job(const GenerateSpec& spec, const models::Manifest* ma
   const std::uint32_t grid_h = (spec.height + snap - 1) / snap;
   if (grid_w % 2 != 0 || grid_h % 2 != 0) {
     return strf("%ux%u is a %ux%u latent grid; both extents must be even (the transformer's patch is 2x2)", spec.width, spec.height, grid_w, grid_h);
+  }
+  if (core_pictures) {
+    // The pictures are encoded at the job's size, one latent cell for every 16 x 16 pixels, and the prompt holds a placeholder for each of them.
+    if (snap != 16 || spec.width % 16 != 0 || spec.height % 16 != 0) {
+      return strf("%ux%u: a job with its pictures as pixels is a multiple of 16 on each side (one latent cell is 16 x 16 pixels)", spec.width, spec.height);
+    }
+    const Result<h3::vision::PictureGrid> grid = h3::vision::picture_grid(spec.height, spec.width);
+    if (!grid) return grid.error().message;
+    const std::size_t pictures = (spec.first_picture_rgb ? 1u : 0u) + (spec.last_picture_rgb ? 1u : 0u);
+    const std::vector<h3::vision::PictureGrid> grids(pictures, grid.value());
+    std::vector<std::int32_t> ids(spec.text_token_ids->inline_bytes->size() / 4);
+    std::memcpy(ids.data(), spec.text_token_ids->inline_bytes->data(), ids.size() * 4);
+    const Result<std::vector<std::int32_t>> expanded = h3::expand_picture_ids(ids, grids, h3::vision::kImagePadToken);
+    if (!expanded) return "the prompt does not fit its pictures: " + expanded.error().message;
   }
   if (const std::uint32_t frame_min = fields != nullptr ? fields->frame_min : 0; spec.frames != 0 && spec.frames < frame_min) {
     return strf("frames %u is below this family's shortest clip (%u; 0 takes it)", spec.frames, frame_min);
@@ -928,7 +1192,9 @@ std::string JobEngine::validate(const GenerateSpec& spec) const {
         is_ph3_family(found->family) ? validate_ph3_image_job(spec, manifest)
         : is_h3_family(found->family)
             ? validate_h3_job(spec, manifest, found->family,
-                              static_cast<bool>(is_fasth3_family(found->family) ? config_.h3_vsa_attention : config_.h3_sparse_attention))
+                              static_cast<bool>(is_fasth3_family(found->family)
+                                                    ? config_.h3_vsa_attention
+                                                    : (family_may_use_veda(manifest) ? config_.h3_sparse_attention : h3::SparseAttentionFactory{})))
             : is_wan22_family(found->family) ? validate_wan22_job(spec, manifest)
             : is_dit2d_family(found->family) ? validate_dit2d_job(spec, manifest, found->family)
                                              : validate_two_stage_job(spec, found->family, manifest, device_total_bytes());
@@ -1628,6 +1894,61 @@ void JobEngine::run(const std::shared_ptr<Job>& job) {
 
 // ------------------------------------------------------------------------------------------------ family
 
+namespace {
+
+// What the core's own text stage did, for the receipt and the log.
+struct CoreTextFacts {
+  std::uint32_t tokens{0};          // the prompt's tokens that ran (the encoder runs the real rows only)
+  double seconds{0.0};              // wall time of the whole stage
+  double made_seconds{0.0};         // of which: opening the checkpoint and making the encoder
+  double layer_load_seconds{0.0};   // of which: reading and uploading the layers' weights
+  double layer_run_seconds{0.0};    // of which: running the layers
+  std::string token_ids_sha256;     // of the ids as they came (int32 little endian): what a receipt names the prompt by
+};
+
+// What the core's picture stage did for an H3 job whose pictures came as pixels (IPC 1.6), for the receipt.
+struct CorePictureFacts {
+  std::uint32_t pictures{0};
+  std::vector<std::uint32_t> picture_tokens;  // each picture's rows in the prompt
+  std::uint32_t expanded_tokens{0};           // the prompt as the language model read it
+  std::string expanded_ids_sha256;            // of those ids (int32 little endian)
+  double tape_seconds{0.0};
+  double latent_seconds{0.0};
+  std::uint32_t latent_cache_hits{0};         // pictures whose latent an earlier job had made (PictureLatentCache)
+  double tower_seconds{0.0};
+  double text_seconds{0.0};
+  double seconds{0.0};                        // the whole stage
+};
+
+struct CoreText {
+  ltx25::StagedText staged;
+  CoreTextFacts facts;
+};
+
+// The text the core makes itself (IPC 1.4): the Gemma 4 encoder of the family's text_encoder component over the prompt's token ids (already judged
+// by check_text_token_ids), on the job's context, in the engine's activation type (bfloat16). What it hands back is the staged form a gateway-staged
+// file would have been read into. ltx25::encode_text_from_ids is the whole stage (the encoder's device memory is given back before it returns, on every
+// way out, so the transformer that follows finds the card as it was); `cancelled` is asked between layers and ends the run with Errc::Cancelled.
+Result<CoreText> encode_core_text(host::Context& context, const std::filesystem::path& encoder_file, const PayloadRef& token_ids,
+                                  const std::function<bool()>& cancelled) {
+  std::vector<std::int32_t> ids(token_ids.inline_bytes->size() / 4);
+  std::memcpy(ids.data(), token_ids.inline_bytes->data(), ids.size() * 4);
+
+  Result<ltx25::EncodedText> encoded = ltx25::encode_text_from_ids(context, encoder_file, ids, cancelled);
+  if (!encoded) return std::move(encoded).take_error();
+  CoreText out;
+  out.staged = std::move(encoded->staged);
+  out.facts.tokens = encoded->run.tokens;
+  out.facts.seconds = encoded->seconds;
+  out.facts.made_seconds = encoded->made_seconds;
+  out.facts.layer_load_seconds = encoded->run.layer_load_seconds;
+  out.facts.layer_run_seconds = encoded->run.layer_run_seconds;
+  out.facts.token_ids_sha256 = ltx25::text_token_ids_digest(ids);
+  return out;
+}
+
+}  // namespace
+
 void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<void(Event)>& finish,
                            const std::function<void(const std::string&)>& fail,
                            const std::function<std::optional<Clock::time_point>()>& cancelled_at,
@@ -1714,6 +2035,71 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
     return;
   }
 
+  // The job's text is one of two things (validate_two_stage_job: exactly one): the states the gateway's encoder staged, read now so that a file
+  // that is refused is refused before the device is touched, or the prompt's token ids (IPC 1.4), which the core encodes itself below, once the
+  // job's context and its progress and cancel hooks exist.
+  const bool core_text = spec.text_token_ids.has_value();
+  std::optional<ltx25::StagedText> text;
+  std::filesystem::path text_encoder_file;
+  if (core_text) {
+    const std::optional<std::filesystem::path> encoder = component_file("text_encoder");
+    if (!encoder) {
+      fail("the checkpoint of component 'text_encoder' was not found under '" + config_.checkpoint_root.string() + "'");
+      return;
+    }
+    text_encoder_file = *encoder;
+  } else if (spec.text_hidden_states->path != "in_memory" && spec.text_hidden_states->path != "native") {
+    // (the two sentinel names are our own in-core routes: the shared staged-text fallback below encodes the prompt on the device)
+    Result<ltx25::StagedText> staged = ltx25::read_staged_text(spec.text_hidden_states->path);
+    if (!staged) {
+      fail("the staged text: " + staged.error().message);
+      return;
+    }
+    text = std::move(staged).value();
+  }
+
+  // The pictures: the staged latents of the first frame the clip is held at and of the last frame it is guided by, read now like the staged text, so that a
+  // file that is refused is refused before the device is touched. The job's denoising_strength is the strength both are held at (the engine's
+  // input_video_strength, one for the first picture and the last): 1.0, or 0 for unset, holds them through the whole denoise.
+  //
+  // A picture may also come as prepared pixels (IPC 1.7: first_frame_pixels, end_frame_pixels, the door judged that they come for every picture of the job or for
+  // none): those are read now, too, and encoded by the core's own video VAE encoder below, once the job's context and its hooks exist.
+  ltx25::JobPictures pictures;
+  std::optional<ltx25::PicturePixels> first_pixels;
+  std::optional<ltx25::PicturePixels> last_pixels;
+  const bool core_pictures = spec.first_frame_pixels.has_value() || spec.end_frame_pixels.has_value();
+  const std::uint32_t clip_frames = spec.frames != 0 ? spec.frames : fields.frame_min;
+  const std::uint32_t picture_channels = ltx25::PipelineDims{}.joint.video.in_channels;
+  if (core_pictures) {
+    if (spec.first_frame_pixels) {
+      Result<ltx25::PicturePixels> read = ltx25::read_staged_pixels(spec.first_frame_pixels->path, spec.height, spec.width);
+      if (!read) {
+        fail("image_start: " + read.error().message);
+        return;
+      }
+      first_pixels = std::move(read).value();
+    }
+    if (spec.end_frame_pixels) {
+      Result<ltx25::PicturePixels> read = ltx25::read_staged_pixels(spec.end_frame_pixels->path, spec.height, spec.width);
+      if (!read) {
+        fail("image_end: " + read.error().message);
+        return;
+      }
+      last_pixels = std::move(read).value();
+    }
+  } else if (spec.image_start || spec.image_end) {
+    const std::uint32_t channels = picture_channels;
+    Result<ltx25::JobPictures> read = ltx25::read_job_pictures(
+        spec.image_start ? std::optional<std::filesystem::path>(spec.first_frame_latent->path) : std::nullopt,
+        spec.image_end ? std::optional<std::filesystem::path>(spec.end_frame_latent->path) : std::nullopt, spec.width, spec.height, clip_frames, channels,
+        spec.denoising_strength);
+    if (!read) {
+      fail(read.error().message);
+      return;
+    }
+    pictures = std::move(read).value();
+  }
+
   Result<host::Context> context = plugin_->create_context(0);
   if (!context) {
     fail("the backend could not create a context: " + context.error().message);
@@ -1725,13 +2111,12 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
   const ltx25::StagedText* text_ptr = nullptr;
 
   bool text_loaded = false;
-  if (spec.text_hidden_states->path != "in_memory" && spec.text_hidden_states->path != "native") {
-    Result<ltx25::StagedText> text = ltx25::read_staged_text(spec.text_hidden_states->path);
-    if (text) {
-      staged_text_holder = std::move(text).value();
-      text_ptr = &staged_text_holder;
-      text_loaded = true;
-    }
+  if (core_text) {
+    text_loaded = true;  // the core's own text stage (below, at the context) encodes the token ids; nothing is staged
+  } else if (text.has_value()) {
+    staged_text_holder = std::move(*text);
+    text_ptr = &staged_text_holder;
+    text_loaded = true;
   }
 
   if (!text_loaded) {
@@ -1836,6 +2221,7 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
   if (negative_text) pjob.negative_text = &*negative_text;
   pjob.cfg = spec.cfg > 0.0 ? static_cast<float>(spec.cfg) : (job->model.family == "sulphur" ? 4.0f : 1.0f);
   pjob.denoising_strength = spec.denoising_strength > 0.0 ? static_cast<float>(spec.denoising_strength) : 1.0f;
+  pjob.activation = DType::BF16;
   pjob.work_dir = config_.output_dir / "jobs" / job->id;
   if (spec.base_image) {
     if (!spec.base_image->path.empty()) {
@@ -1856,6 +2242,9 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
   pjob.resident_budget_mb = applied.resident_budget_mb;
   // The attention the gateway declared for the family (validated against the manifest's attention_modes in validate_two_stage_job).
   pjob.attention = spec.attention_mode.empty() ? std::string("auto") : spec.attention_mode;
+
+  pjob.conditions = pictures.conditions;
+  pjob.keyframes = pictures.keyframes;
   {
     std::error_code ec;
     std::filesystem::create_directories(pjob.output_file.parent_path(), ec);
@@ -1929,7 +2318,55 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
     return raised;
   };
 
+  // The core's own picture stage (IPC 1.7): the prepared pixels of image_start and image_end through the core's video VAE encoder, to the conditions the pipeline
+  // holds the clip at, its device memory given back before anything else is read. It reports itself as the phase "core_pictures", and a cancel raised while it
+  // runs stops it at the encoder's next operation. The pictures it makes are held exactly as the staged latents' are.
+  ltx25::PictureStageFacts picture_facts;
+  if (core_pictures) {
+    callbacks.phase("core_pictures");
+    Result<ltx25::JobPictures> made =
+        ltx25::encode_job_pictures(*context, files.video_vae, DType::BF16, first_pixels, last_pixels, spec.width, spec.height, clip_frames, picture_channels,
+                                   spec.denoising_strength, callbacks.cancelled, &picture_facts);
+    if (!made) {
+      if (made.error().code == Errc::Cancelled) {
+        finish_cancelled(cancelled_at().value_or(Clock::now()));
+        return;
+      }
+      fail("the picture encoder (the core's own) failed: " + made.error().message);
+      return;
+    }
+    pictures = std::move(made).value();
+    pjob.conditions = pictures.conditions;
+    pjob.keyframes = pictures.keyframes;
+    note(strf("job %s core_pictures pictures=%u activation=%s weight_bytes=%llu made_s=%.3f total_s=%.3f", job->id.c_str(), picture_facts.pictures,
+              picture_facts.activation == DType::F32 ? "f32" : "bf16", static_cast<unsigned long long>(picture_facts.weight_bytes), picture_facts.made_seconds,
+              picture_facts.seconds));
+  }
+
+  // The core's own text stage (IPC 1.4): the Gemma 4 encoder over the prompt's ids, its device memory given back before the transformer is read. It
+  // reports itself as the phase "core_text", and a cancel raised while it runs stops it between layers.
+  CoreTextFacts core_text_facts;
+  if (core_text) {
+    callbacks.phase("core_text");
+    Result<CoreText> made = encode_core_text(*context, text_encoder_file, *spec.text_token_ids, callbacks.cancelled);
+    if (!made) {
+      if (made.error().code == Errc::Cancelled) {
+        finish_cancelled(cancelled_at().value_or(Clock::now()));
+        return;
+      }
+      fail("the text encoder (the core's own) failed: " + made.error().message);
+      return;
+    }
+    text = std::move(made->staged);
+    core_text_facts = made->facts;
+    note(strf("job %s core_text tokens=%u ids_sha256=%s layers_s=%.3f load_s=%.3f total_s=%.3f", job->id.c_str(), core_text_facts.tokens,
+              core_text_facts.token_ids_sha256.c_str(), core_text_facts.layer_run_seconds, core_text_facts.layer_load_seconds, core_text_facts.seconds));
+  }
+  pjob.text = text.has_value() ? &text.value() : text_ptr;
+
+  const ltx25::StageLayerCounts layers_before = ltx25::stage_layer_counts();
   Result<ltx25::PipelineResult> done = runner->run(pjob, callbacks);
+  const ltx25::StageLayerCounts layers_after = ltx25::stage_layer_counts();
   {
     // Before anything else is done with the outcome: run() has returned, so the transformer is already freed and the clock below is the exit's.
     const Clock::time_point returned = Clock::now();
@@ -1988,6 +2425,47 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
   w.key("workload").value(fields.scheduler);
   w.key("qualification").value(qualification_for(job->model.family));
   w.key("produced_media").value(true);
+  // What the clip was held at: the first latent frame is the picture's latent at the strength the job named, through both stages; the last frame
+  // is guided by the picture's latent at the pixel frame it sits at, at the same strength. Where the latents came from is the picture's "source": the gateway's
+  // staged file, or (IPC 1.7) the core's own video VAE encoder from the prepared pixels, whose facts follow.
+  if (!pictures.conditions.empty() || !pictures.keyframes.empty()) {
+    const char* const picture_source = core_pictures ? "core_ltx_vae" : "staged_latent";
+    w.key("conditioning").begin_object();
+    if (!pictures.conditions.empty()) {
+      w.key("first_frame").begin_object();
+      w.key("held_at_latent_frame").value(pictures.conditions.front().latent_frame);
+      w.key("strength").raw(json_number(pictures.conditions.front().strength));
+      w.key("source").value(picture_source);
+      w.end_object();
+    }
+    if (!pictures.keyframes.empty()) {
+      w.key("last_frame").begin_object();
+      w.key("guided_at_pixel_frame").value(pictures.keyframes.front().pixel_frame);
+      w.key("strength").raw(json_number(pictures.keyframes.front().strength));
+      w.key("source").value(picture_source);
+      w.end_object();
+    }
+    if (core_pictures) {
+      // what the core's own encoder did (no latent was staged): which pictures, in which type and at what weight, and where its time went
+      w.key("encoder").begin_object();
+      w.key("pictures").value(picture_facts.pictures);
+      w.key("activation").value(picture_facts.activation == DType::F32 ? "f32" : "bf16");
+      w.key("weight_bytes").value(picture_facts.weight_bytes);
+      w.key("encoder_ms").raw(json_number(rounded(picture_facts.seconds * 1000.0, 1000.0)));
+      w.key("encoder_made_ms").raw(json_number(rounded(picture_facts.made_seconds * 1000.0, 1000.0)));
+      const auto write_encoded = [&](const char* name, const std::optional<ltx25::PictureStageFacts::Encoded>& encoded) {
+        if (!encoded) return;
+        w.key(name).begin_object();
+        w.key("stage_1_ms").raw(json_number(rounded(encoded->stage_1_seconds * 1000.0, 1000.0)));
+        w.key("stage_2_ms").raw(json_number(rounded(encoded->stage_2_seconds * 1000.0, 1000.0)));
+        w.end_object();
+      };
+      write_encoded("first_frame", picture_facts.first);
+      write_encoded("last_frame", picture_facts.last);
+      w.end_object();
+    }
+    w.end_object();
+  }
   w.key("output_file").value(done->output_file.string());
   w.key("video_url").null();
   w.key("image_url").null();
@@ -2009,13 +2487,24 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
   w.key("device").value(description_.device);
   w.end_object();
   w.key("kernel_ids").begin_array().value(config_.backend + ".gemm").value(config_.backend + ".ops").end_array();
+  // The form the transformer's linears were held in for this job: the checkpoint's int8 rows (W8A8) or decoded to the activations' type (W8A16). A record of what the
+  // job did, from the stages' own count of the layers they put on the device while it ran, not of what the environment said.
+  w.key("ltx_layers").begin_object();
+  w.key("int8_rows").value(layers_after.int8_rows - layers_before.int8_rows);
+  w.key("decoded").value(layers_after.decoded - layers_before.decoded);
+  w.end_object();
   w.key("component_routes").begin_object();
   const std::array<const char*, 8> routed{"transformer", "text_embedding_projection", "video_connector",
                                           "audio_connector", "spatial_upscaler", "video_vae", "audio_vae", "vocoder"};
   for (const char* id : routed) w.key(id).value("native");
+  if (core_text) w.key("text_encoder").value("native");  // IPC 1.4: the core encoded the prompt itself; a staged job has no such entry
+  if (core_pictures) w.key("video_vae_encoder").value("native");  // IPC 1.7: the core encoded the pictures itself; a job with staged latents has no such entry
   w.end_object();
   w.key("timing").begin_object();
-  w.key("prestage_ms").raw(json_number(rounded(t.prestage_ms(), 1000.0)));
+  // IPC 1.4, 1.5: the core's own text stage and picture stage are prestage (everything before the first denoise step) though the pipeline's clock, total_ms
+  // below, does not hold them.
+  w.key("prestage_ms").raw(json_number(rounded(
+      t.prestage_ms() + (core_text ? core_text_facts.seconds * 1000.0 : 0.0) + (core_pictures ? picture_facts.seconds * 1000.0 : 0.0), 1000.0)));
   w.key("denoise_ms").raw(json_number(rounded(t.denoise_ms, 1000.0)));
   w.key("vae_decode_ms").raw(json_number(rounded(t.vae_decode_ms, 1000.0)));
   w.key("audio_vae_ms").raw(json_number(rounded(t.audio_vocoder_ms, 1000.0)));
@@ -2028,6 +2517,10 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
   }
   w.end_array();
   w.key("phase_ms").begin_object();
+  // IPC 1.4: the core's own Gemma 4 stage ran before the pipeline, so end_to_end (the pipeline's clock) does not hold it; "text_encode" below is the pipeline's
+  // own conditioning stage (the staged states through the projection and the connector), which both routes run. Its seconds, so the phases add up for a reader.
+  if (core_pictures) w.key("core_pictures").raw(json_number(rounded(picture_facts.seconds * 1000.0, 1000.0)));  // IPC 1.7: likewise, before the text stage
+  if (core_text) w.key("core_text").raw(json_number(rounded(core_text_facts.seconds * 1000.0, 1000.0)));
   w.key("cold_load").raw(json_number(rounded(t.cold_load_ms, 1000.0)));
   w.key("text_encode").raw(json_number(rounded(t.text_encode_ms, 1000.0)));
   w.key("denoise").raw(json_number(rounded(t.denoise_ms, 1000.0)));
@@ -2063,6 +2556,18 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
   }
   w.end_object();
   w.key("staged_text").begin_object();
+  if (core_text) {
+    // what the core's own encoder did (no file was staged): the prompt's tokens, and where its time went
+    w.key("source").value("core_gemma4");
+    w.key("encoder_tokens").value(core_text_facts.tokens);
+    w.key("token_ids_sha256").value(core_text_facts.token_ids_sha256);
+    w.key("encoder_ms").raw(json_number(rounded(core_text_facts.seconds * 1000.0, 1000.0)));
+    w.key("encoder_made_ms").raw(json_number(rounded(core_text_facts.made_seconds * 1000.0, 1000.0)));
+    w.key("encoder_load_ms").raw(json_number(rounded(core_text_facts.layer_load_seconds * 1000.0, 1000.0)));
+    w.key("encoder_run_ms").raw(json_number(rounded(core_text_facts.layer_run_seconds * 1000.0, 1000.0)));
+  } else {
+    w.key("source").value("staged_file");
+  }
   w.key("hidden_states").begin_object();
   w.key("shape").begin_array().value(text_ptr->tokens).value(ltx25::kTextSourceDim).value(ltx25::kTextLayers).end_array();
   w.key("staged_rows").value(text_ptr->real_tokens);
@@ -2081,7 +2586,9 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
   w.key("inpaint_applied").value(false);
   write_loras_applied(w, spec.loras, adapters ? &adapters->stack() : nullptr);
   w.key("notes").begin_array();
-  w.value("the text encoder ran gateway-side and its states were staged; every downstream component ran natively");
+  w.value(core_text ? "the text encoder ran in the core from the prompt's token ids; every downstream component ran natively"
+                    : "the text encoder ran gateway-side and its states were staged; every downstream component ran natively");
+  if (core_pictures) w.value("the pictures were encoded in the core, by its own video VAE encoder, from the gateway's prepared pixels");
   w.value("noise is drawn from the core's own seeded generator; it does not reproduce the engine's device stream");
   if (adapters) {
     w.value(strf("%zu of %zu adapter%s applied as low-rank branches beside the transformer's layers (the checkpoint's weights are unchanged)",
@@ -2142,10 +2649,43 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
     return;
   }
   const models::ManifestFamilyFields& fields = *manifest->family_fields;
-  if (!staged_by_path(spec.text_hidden_states) || !staged_by_path(spec.text_token_tags) || !staged_by_path(spec.initial_video_noise) ||
-      !staged_by_path(spec.initial_audio_noise)) {
+  // The text is the staged pair or the prompt's ids the core encodes below (validate_h3_job: one of the two).
+  const bool core_text = spec.text_token_ids.has_value();
+  // IPC 1.6: the pictures as pixels. The core then makes the text, the tape and the keyframes itself, so none of them is staged.
+  const bool core_pictures = spec.first_picture_rgb.has_value() || spec.last_picture_rgb.has_value();
+  if ((!core_text && (!staged_by_path(spec.text_hidden_states) || !staged_by_path(spec.text_token_tags))) ||
+      (!core_pictures && (!staged_by_path(spec.initial_video_noise) || !staged_by_path(spec.initial_audio_noise))) ||
+      (core_pictures && (!core_text || (spec.first_picture_rgb && !staged_by_path(spec.first_picture_rgb)) || (spec.last_picture_rgb && !staged_by_path(spec.last_picture_rgb))))) {
     fail("the job's staged inputs are not all named by path");  // validate() refuses this first; a job that got here has a defect
     return;
+  }
+  std::filesystem::path text_encoder_file;
+  if (core_text) {
+    const models::ManifestComponent* encoder_component = manifest->find("text_encoder");
+    std::optional<std::filesystem::path> encoder;
+    if (encoder_component != nullptr) encoder = models::locate_checkpoint(config_.checkpoint_root, encoder_component->path);
+    if (!encoder) {
+      fail("the checkpoint of component 'text_encoder' was not found under '" + config_.checkpoint_root.string() + "'");
+      return;
+    }
+    text_encoder_file = *encoder;
+  }
+
+  // IPC 1.5: the clip's two decoders, found before anything is loaded so that a missing file fails the job at its start and not after the denoise.
+  std::filesystem::path video_vae_file, audio_vae_file;
+  if (spec.decode_outputs || core_pictures) {
+    // the pictures' encoder is the video VAE's other half (one file); the audio VAE is the decode's alone
+    for (const char* id : {"video_vae", "audio_vae"}) {
+      if (std::string_view(id) == "audio_vae" && !spec.decode_outputs) continue;
+      const models::ManifestComponent* vae_component = manifest->find(id);
+      std::optional<std::filesystem::path> vae;
+      if (vae_component != nullptr) vae = models::locate_checkpoint(config_.checkpoint_root, vae_component->path);
+      if (!vae) {
+        fail(std::string("the checkpoint of component '") + id + "' was not found under '" + config_.checkpoint_root.string() + "'");
+        return;
+      }
+      (std::string_view(id) == "video_vae" ? video_vae_file : audio_vae_file) = *vae;
+    }
   }
 
   const models::ManifestComponent* component = manifest->find("transformer");
@@ -2187,31 +2727,46 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
   // The family decides the transformer's dimensions and which sparse attention it has: FastH3 Omni's is the VSA module and takes no file,
   // FL2VA's and Eros's is the Veda module behind its predictor bundle.
   const bool fasth3 = is_fasth3_family(job->model.family);
-  const bool eros = models::canonical_family(job->model.family) == "h3_eros";
-  const h3::TransformerDims dims = fasth3 ? h3::fasth3_transformer_dims()
-                                          : eros ? h3::eros_transformer_dims()
-                                                 : h3::TransformerDims{};
+  h3::TransformerDims transformer_dims = fasth3 ? h3::fasth3_transformer_dims() : h3::TransformerDims{};
+  if (is_curve_family(job->model.family)) {
+    // the curve table's own shape says the grid and the rank of this export; the file is opened for its header only
+    Result<SafetensorsFile> header = SafetensorsFile::open(*transformer);
+    if (!header) {
+      fail("the checkpoint of component 'transformer' could not be opened: " + header.error().message);
+      return;
+    }
+    Result<h3::TransformerDims> curve = h3::curve_transformer_dims(header.value());
+    if (!curve) {
+      fail("the checkpoint of component 'transformer' is not a curve-table transformer: " + curve.error().message);
+      return;
+    }
+    transformer_dims = std::move(curve).value();
+  }
   Result<h3::H3PipelineRunner> runner =
       config_.h3_runner ? config_.h3_runner(*context, *transformer)
-                        : h3::H3PipelineRunner::from_checkpoint(*context, dims, *transformer,
-                                                                fasth3 ? config_.h3_vsa_attention : config_.h3_sparse_attention,
-                                                                std::move(block_options));
+                        : h3::H3PipelineRunner::from_checkpoint(
+                              *context, transformer_dims, *transformer,
+                              fasth3 ? config_.h3_vsa_attention : (family_may_use_veda(&fields) ? config_.h3_sparse_attention : h3::SparseAttentionFactory{}));
   if (!runner) {
     fail("the native pipeline could not be built: " + runner.error().message);
     return;
   }
 
   h3::PipelineJob pjob;
-  pjob.staged.text_hidden_states = spec.text_hidden_states->path;
-  pjob.staged.text_token_tags = spec.text_token_tags->path;
-  pjob.staged.video_noise = spec.initial_video_noise->path;
-  pjob.staged.audio_noise = spec.initial_audio_noise->path;
-  if (staged_by_path(spec.first_frame_latent)) {
-    pjob.staged.first_frame_latent = spec.first_frame_latent->path;
-  } else if (staged_by_path(spec.base_image)) {
-    pjob.staged.first_frame_latent = spec.base_image->path;
+  if (!core_text) {
+    pjob.staged.text_hidden_states = spec.text_hidden_states->path;
+    pjob.staged.text_token_tags = spec.text_token_tags->path;
   }
-  if (staged_by_path(spec.end_frame_latent)) pjob.staged.end_frame_latent = spec.end_frame_latent->path;
+  if (!core_pictures) {  // with pixels the core's own tape (below) is the noise and the keyframes
+    pjob.staged.video_noise = spec.initial_video_noise->path;
+    pjob.staged.audio_noise = spec.initial_audio_noise->path;
+    if (staged_by_path(spec.first_frame_latent)) {
+      pjob.staged.first_frame_latent = spec.first_frame_latent->path;
+    } else if (staged_by_path(spec.base_image)) {
+      pjob.staged.first_frame_latent = spec.base_image->path;
+    }
+    if (staged_by_path(spec.end_frame_latent)) pjob.staged.end_frame_latent = spec.end_frame_latent->path;
+  }
   for (const PayloadRef& ref : spec.image_refs) {
     if (staged_by_path(ref)) pjob.staged.image_refs.push_back(ref.path);
   }
@@ -2329,6 +2884,129 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
   };
   callbacks.cancelled = [&] { return cancelled_at().has_value(); };
 
+  // The core's own text stage (IPC 1.4): the Qwen3-VL layers over the prompt's ids, on the job's context, with the card handed back before the transformer's
+  // weights are read (h3::encode_text_from_ids releases the encoder on every way out). It reports itself as the phase "text_encode", and a cancel raised
+  // while it runs stops it between layers. Every tag is text: a prompt with a picture would have needed the vision tower and is not sent here.
+  CoreTextFacts core_text_facts;
+  CorePictureFacts picture_facts;
+  if (core_pictures) {
+    // The core's own picture stage (IPC 1.6): the job's pictures arrive as raw pixel files at the job's size; the stage draws the noise tape from the job's seed,
+    // encodes each picture with the video VAE's encoder, shows the pictures to the Qwen3-VL encoder through its vision tower with the prompt and hands back the
+    // states, the tags and the tape. It names its own phases ("picture_encode", then "text_encode") and gives the card back between its models and on every way out.
+    std::vector<std::int32_t> ids(spec.text_token_ids->inline_bytes->size() / 4);
+    std::memcpy(ids.data(), spec.text_token_ids->inline_bytes->data(), ids.size() * 4);
+    std::vector<h3::JobPicture> pictures;
+    std::filesystem::path picture_dir;
+    const std::uint64_t picture_bytes = std::uint64_t{spec.width} * spec.height * 3;
+    struct Source {
+      const std::optional<PayloadRef>* ref;
+      h3::Anchor anchor;
+      const char* field;
+    };
+    for (const Source& source : {Source{&spec.first_picture_rgb, h3::Anchor::First, "first_picture_rgb"}, Source{&spec.last_picture_rgb, h3::Anchor::Last, "last_picture_rgb"}}) {
+      if (!source.ref->has_value()) continue;
+      const std::filesystem::path file = path_from_utf8((*source.ref)->path);
+      std::error_code ec;
+      const std::uintmax_t size = std::filesystem::file_size(file, ec);
+      if (ec || size != picture_bytes) {
+        fail(strf("%s '%s' %s: a %ux%u picture is %llu bytes of 8-bit RGB", source.field, path_to_utf8(file).c_str(), ec ? ("cannot be read: " + ec.message()).c_str() : "has the wrong size",
+                  spec.width, spec.height, static_cast<unsigned long long>(picture_bytes)));
+        return;
+      }
+      h3::JobPicture picture;
+      picture.anchor = source.anchor;
+      picture.rgb.resize(static_cast<std::size_t>(picture_bytes));
+      std::ifstream in(file, std::ios::binary);
+      in.read(reinterpret_cast<char*>(picture.rgb.data()), static_cast<std::streamsize>(picture.rgb.size()));
+      if (!in) {
+        fail(strf("%s '%s' could not be read", source.field, path_to_utf8(file).c_str()));
+        return;
+      }
+      if (picture_dir.empty()) picture_dir = std::filesystem::absolute(file, ec).parent_path();
+      pictures.push_back(std::move(picture));
+    }
+    h3::PictureStageJob stage_job;
+    stage_job.ids = ids;
+    stage_job.pictures = pictures;
+    stage_job.width = spec.width;
+    stage_job.height = spec.height;
+    stage_job.seed = static_cast<std::uint64_t>(seed);
+    stage_job.latent_frames = h3::video_latent_frames(pjob.frames, pjob.frame_step, pjob.frame_offset);
+    stage_job.audio_latents = h3::audio_latent_count(h3::video_frames_aligned(pjob.frames, pjob.frame_step, pjob.frame_offset), pjob.fps);
+    h3::PictureStageCallbacks stage_callbacks;
+    stage_callbacks.phase = callbacks.phase;
+    stage_callbacks.cancelled = callbacks.cancelled;
+    h3::PictureFiles stage_files;
+    stage_files.text_encoder = text_encoder_file;
+    stage_files.video_vae = video_vae_file;
+    Result<h3::PictureStage> made = config_.h3_pictures ? config_.h3_pictures(*context, stage_files, stage_job, stage_callbacks)
+                                                        : h3::run_picture_stage(*context, stage_files, stage_job, stage_callbacks);
+    if (!made) {
+      if (made.error().code == Errc::Cancelled) {
+        finish_cancelled(cancelled_at().value_or(Clock::now()));
+        return;
+      }
+      fail("the picture stage (the core's own) failed: " + made.error().message);
+      return;
+    }
+    const h3::PictureStageFacts& f = made->facts;
+    picture_facts.pictures = static_cast<std::uint32_t>(pictures.size());
+    picture_facts.picture_tokens = f.picture_tokens;
+    picture_facts.expanded_tokens = f.tokens;
+    picture_facts.expanded_ids_sha256 = ltx25::text_token_ids_digest(made->expanded_ids);
+    picture_facts.tape_seconds = f.tape_seconds;
+    picture_facts.latent_seconds = f.latent_seconds;
+    picture_facts.latent_cache_hits = f.latent_cache_hits;
+    picture_facts.tower_seconds = f.tower_seconds;
+    picture_facts.text_seconds = f.text_seconds;
+    picture_facts.seconds = f.seconds;
+    // the receipt's text figures: the prompt as the gateway sent it (its digest), the rows the encoder ran and where the language model's time went; the stage's
+    // whole wall is the job's set-up time
+    core_text_facts.tokens = f.tokens;
+    core_text_facts.seconds = f.seconds;
+    core_text_facts.made_seconds = f.text_seconds - f.text_layer_load_seconds - f.text_layer_run_seconds;
+    core_text_facts.layer_load_seconds = f.text_layer_load_seconds;
+    core_text_facts.layer_run_seconds = f.text_layer_run_seconds;
+    core_text_facts.token_ids_sha256 = ltx25::text_token_ids_digest(ids);
+    pjob.text = std::move(made->text);
+    pjob.tape = std::move(made->tape);
+    pjob.output_dir = picture_dir;
+    if (config_.log) {
+      config_.log(strf("job %s core_pictures pictures=%u tokens=%u ids_sha256=%s tape_s=%.3f latents_s=%.3f tower_s=%.3f text_s=%.3f total_s=%.3f", job->id.c_str(),
+                       picture_facts.pictures, picture_facts.expanded_tokens, core_text_facts.token_ids_sha256.c_str(), picture_facts.tape_seconds,
+                       picture_facts.latent_seconds, picture_facts.tower_seconds, picture_facts.text_seconds, picture_facts.seconds));
+    }
+  } else if (core_text) {
+    callbacks.phase("text_encode");
+    std::vector<std::int32_t> ids(spec.text_token_ids->inline_bytes->size() / 4);
+    std::memcpy(ids.data(), spec.text_token_ids->inline_bytes->data(), ids.size() * 4);
+    const std::function<bool()> asked = callbacks.cancelled;
+    Result<h3::EncodedPrompt> encoded = config_.h3_text ? config_.h3_text(*context, text_encoder_file, ids, asked)
+                                                          : h3::encode_text_from_ids(*context, text_encoder_file, ids, asked);
+    if (!encoded) {
+      if (encoded.error().code == Errc::Cancelled) {
+        finish_cancelled(cancelled_at().value_or(Clock::now()));
+        return;
+      }
+      fail("the text encoder (the core's own) failed: " + encoded.error().message);
+      return;
+    }
+    core_text_facts.tokens = encoded->run.tokens;
+    core_text_facts.seconds = encoded->seconds;
+    core_text_facts.made_seconds = encoded->seconds - encoded->run.seconds;
+    core_text_facts.layer_load_seconds = encoded->run.layer_load_seconds;
+    core_text_facts.layer_run_seconds = encoded->run.layer_run_seconds;
+    core_text_facts.token_ids_sha256 = ltx25::text_token_ids_digest(ids);
+    h3::NativeText made;
+    made.tokens = encoded->run.tokens;
+    made.states = std::move(encoded->run.states);
+    pjob.text = std::move(made);
+    if (config_.log) {
+      config_.log(strf("job %s core_text tokens=%u ids_sha256=%s layers_s=%.3f load_s=%.3f total_s=%.3f", job->id.c_str(), core_text_facts.tokens,
+                       core_text_facts.token_ids_sha256.c_str(), core_text_facts.layer_run_seconds, core_text_facts.layer_load_seconds, core_text_facts.seconds));
+    }
+  }
+
   Result<h3::PipelineResult> done = runner->run(pjob, callbacks);
   if (!done) {
     if (done.error().code == Errc::Cancelled) {
@@ -2340,7 +3018,45 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
     return;
   }
 
+  // IPC 1.5: the clip's decode, on the job's own context. The transformer's weights, its resident bank and its buffers are given back first (the runner dies
+  // here: the decoders want the card to themselves), then the video VAE and the audio VAE run over the two latents the denoise just wrote, and the frames and the
+  // waveform are two files beside them. A cancel raised while it runs stops it between windows and layers and leaves no file.
+  std::optional<h3::DecodedClip> decoded_clip;
+  if (spec.decode_outputs) {
+    callbacks.phase("decode");
+    { Result<h3::H3PipelineRunner> released = std::move(runner); }
+    h3::ClipDecodeJob decode_job;
+    decode_job.video_latent = done->video.path;
+    decode_job.audio_latent = done->audio.path;
+    decode_job.video_vae = video_vae_file;
+    decode_job.audio_vae = audio_vae_file;
+    decode_job.out_dir = done->video.path.parent_path();
+    decode_job.frames = pjob.frames;
+    decode_job.fps = pjob.fps;
+    const std::function<bool()> asked = callbacks.cancelled;
+    Result<h3::DecodedClip> clip = config_.h3_decode ? config_.h3_decode(*context, decode_job, asked) : h3::decode_clip(*context, decode_job, &asked);
+    if (!clip) {
+      if (clip.error().code == Errc::Cancelled) {
+        finish_cancelled(cancelled_at().value_or(Clock::now()));
+        return;
+      }
+      fail("the clip decode (the core's own) failed: " + clip.error().message);
+      return;
+    }
+    decoded_clip = std::move(clip).value();
+    done->timings.total_ms += decoded_clip->total_ms;
+    if (config_.log) {
+      config_.log(strf("job %s core_decode frames=%u %ux%u audio_samples=%u video_s=%.3f audio_s=%.3f", job->id.c_str(), decoded_clip->frames, decoded_clip->width,
+                       decoded_clip->height, decoded_clip->audio_samples, decoded_clip->video_ms / 1000.0, decoded_clip->audio_ms / 1000.0));
+    }
+  }
+
   const double wall_s = wall();
+  // The core's own text stage is part of the job's set-up and of its pipeline clock's span though the runner's clock began after it.
+  if (core_text) {
+    done->timings.text_encode_ms += core_text_facts.seconds * 1000.0;
+    done->timings.total_ms += core_text_facts.seconds * 1000.0;
+  }
   const h3::PipelineTimings& t = done->timings;
   const bool veda = done->attention == h3::AttentionChoice::Veda;
   const bool vsa = done->attention == h3::AttentionChoice::Vsa;
@@ -2363,8 +3079,8 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
   w.key("grid_max_t").raw(json_number(done->grid_max_t));
   if (done->pdd_plans != 0) w.key("pdd_plans").value(done->pdd_plans);
   w.key("qualification").value(qualification_for(job->model.family));
-  // The core's product is the two latents; the gateway's post-stage decodes and muxes them into the media that job_completed finally
-  // reports, so this half of the route produced none.
+  // The core's product is the two latents (and, when the job asked, the clip's frames and waveform decoded from them, IPC 1.5); the gateway's post-stage
+  // muxes them into the media that job_completed finally reports, so this half of the route produced none.
   w.key("produced_media").value(false);
   w.key("backend").begin_object();
   w.key("name").value(config_.backend);
@@ -2376,6 +3092,12 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
   w.key("component_routes").begin_object();
   w.key("transformer").value("native");
   w.key("veda_predictor").value(veda ? "native" : "not_used");
+  if (core_text) w.key("text_encoder").value("native");  // IPC 1.4: the core encoded the prompt itself; a staged job has no such entry
+  if (core_pictures) w.key("picture_encode").value("native");  // IPC 1.6: the core drew the tape and encoded the pictures itself
+  if (decoded_clip) {  // IPC 1.5: the core decoded the clip itself; a job that left that to the gateway has no such entries
+    w.key("video_vae").value("native");
+    w.key("audio_vae").value("native");
+  }
   w.end_object();
   w.key("activation").value(pjob.activation == DType::F32 ? "f32" : "bf16");
   w.key("engine_call_casts").value(pjob.engine_call_casts && pjob.activation == DType::BF16);
@@ -2409,6 +3131,11 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
   w.key("step_times_s").begin_array();
   for (const double seconds : done->step_seconds) w.raw(json_number(rounded(seconds, 1e6)));
   w.end_array();
+  if (decoded_clip) {
+    w.key("decode_ms").raw(json_number(rounded(decoded_clip->total_ms, 1000.0)));
+    w.key("video_decode_ms").raw(json_number(rounded(decoded_clip->video_ms, 1000.0)));
+    w.key("audio_decode_ms").raw(json_number(rounded(decoded_clip->audio_ms, 1000.0)));
+  }
   w.key("embed_s").raw(json_number(rounded(t.embed_s, 1e6)));
   w.key("decode_s").raw(json_number(rounded(t.decode_s, 1e6)));
   w.key("compute_s").raw(json_number(rounded(t.compute_s, 1e6)));
@@ -2423,12 +3150,14 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
   w.end_object();
   w.key("phases").begin_array();
   for (const char* name : {"cold_load", "text_encode", "denoise", "export", "end_to_end"}) w.value(name);
+  if (decoded_clip) w.value("decode");
   w.end_array();
   w.key("phase_ms").begin_object();
   w.key("cold_load").raw(json_number(rounded(t.cold_load_ms, 1000.0)));
   w.key("text_encode").raw(json_number(rounded(t.text_encode_ms, 1000.0)));
   w.key("denoise").raw(json_number(rounded(t.denoise_ms, 1000.0)));
   w.key("export").raw(json_number(rounded(t.export_ms, 1000.0)));
+  if (decoded_clip) w.key("decode").raw(json_number(rounded(decoded_clip->total_ms, 1000.0)));
   w.key("end_to_end").raw(json_number(rounded(t.total_ms, 1000.0)));
   w.end_object();
   w.key("vram_dedicated_peak_mb").raw(json_number(rounded(done->vram_dedicated_peak_mb, 10.0)));
@@ -2439,12 +3168,70 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
   write_latent_ref(w, done->video);
   w.key("output_audio_latent");
   write_latent_ref(w, done->audio);
+  if (decoded_clip) {
+    // IPC 1.5: the clip the core decoded. The gateway's post-stage reads the two files and muxes them (nothing of the decode is left to do there).
+    w.key("output_video_frames").begin_object();
+    w.key("path").value(path_to_utf8(decoded_clip->frames_file));
+    w.key("format").value("rgb24");
+    w.key("frames").value(decoded_clip->frames);
+    w.key("width").value(decoded_clip->width);
+    w.key("height").value(decoded_clip->height);
+    w.key("bytes").value(decoded_clip->frames_bytes);
+    w.end_object();
+    w.key("output_audio_wave").begin_object();
+    w.key("path").value(path_to_utf8(decoded_clip->audio_file));
+    w.key("format").value("f32le");
+    w.key("channels").value(2);
+    w.key("samples").value(decoded_clip->audio_samples);
+    w.key("sample_rate").value(decoded_clip->audio_sample_rate);
+    w.key("bytes").value(static_cast<std::uint64_t>(decoded_clip->audio_samples) * 2u * sizeof(float));
+    w.end_object();
+    w.key("core_decode").begin_object();
+    w.key("video_decode_ms").raw(json_number(rounded(decoded_clip->video_ms, 1000.0)));
+    w.key("audio_decode_ms").raw(json_number(rounded(decoded_clip->audio_ms, 1000.0)));
+    w.key("video_read_ms").raw(json_number(rounded(decoded_clip->video_report.read_ms, 1000.0)));
+    w.key("video_create_ms").raw(json_number(rounded(decoded_clip->video_report.create_ms, 1000.0)));
+    w.key("video_blocks_ms").raw(json_number(rounded(decoded_clip->video_report.decode_ms, 1000.0)));
+    w.key("latent_frames").value(decoded_clip->video_report.latent_frames);
+    w.key("video_linear").value(decoded_clip->video_linear);
+    w.key("video_attention").value(decoded_clip->video_attention);
+    w.end_object();
+  }
   w.key("latents").begin_object();
   w.key("video");
   write_latent_ref(w, done->video);
   w.key("audio");
   write_latent_ref(w, done->audio);
   w.end_object();
+  if (core_text) {
+    // what the core's own encoder did (no file was staged): the prompt's tokens, and where its time went
+    w.key("staged_text").begin_object();
+    w.key("source").value("core_qwen3vl");
+    w.key("encoder_tokens").value(core_text_facts.tokens);
+    w.key("token_ids_sha256").value(core_text_facts.token_ids_sha256);
+    w.key("encoder_ms").raw(json_number(rounded(core_text_facts.seconds * 1000.0, 1000.0)));
+    w.key("encoder_made_ms").raw(json_number(rounded(core_text_facts.made_seconds * 1000.0, 1000.0)));
+    w.key("encoder_load_ms").raw(json_number(rounded(core_text_facts.layer_load_seconds * 1000.0, 1000.0)));
+    w.key("encoder_run_ms").raw(json_number(rounded(core_text_facts.layer_run_seconds * 1000.0, 1000.0)));
+    w.end_object();
+  }
+  if (core_pictures) {
+    // what the core's picture stage did (no file was staged): the pictures and the rows each took in the prompt, the prompt as the encoder read it, where the time went
+    w.key("core_pictures").begin_object();
+    w.key("pictures").value(picture_facts.pictures);
+    w.key("picture_tokens").begin_array();
+    for (const std::uint32_t rows : picture_facts.picture_tokens) w.value(rows);
+    w.end_array();
+    w.key("expanded_tokens").value(picture_facts.expanded_tokens);
+    w.key("expanded_ids_sha256").value(picture_facts.expanded_ids_sha256);
+    w.key("tape_ms").raw(json_number(rounded(picture_facts.tape_seconds * 1000.0, 1000.0)));
+    w.key("latent_ms").raw(json_number(rounded(picture_facts.latent_seconds * 1000.0, 1000.0)));
+    w.key("latent_cache_hits").value(picture_facts.latent_cache_hits);
+    w.key("tower_ms").raw(json_number(rounded(picture_facts.tower_seconds * 1000.0, 1000.0)));
+    w.key("text_ms").raw(json_number(rounded(picture_facts.text_seconds * 1000.0, 1000.0)));
+    w.key("total_ms").raw(json_number(rounded(picture_facts.seconds * 1000.0, 1000.0)));
+    w.end_object();
+  }
   w.key("staged").begin_object();
   w.key("text_tokens").value(done->text_tokens);
   w.key("packed_tokens").value(done->packed_tokens);
@@ -2459,9 +3246,15 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
   w.key("rgba_applied").value(false);
   w.key("inpaint_applied").value(false);
   w.key("notes").begin_array();
-  w.value("the text encoder, the noise tape and the keyframe latents were staged by the gateway and the two VAEs are its post-stage; "
-          "the core ran the token refiner, the transformer and the Euler sampler");
-  w.value("the core draws no random numbers in this route: the noise is the gateway's tape, drawn with the job's seed");
+  w.value(core_pictures ? "the core drew the noise tape from the job's seed, encoded the first and last pictures into latents and showed them to its own text encoder with the "
+                          "prompt (the vision tower and the language model); nothing of the job's inputs was staged; the core ran the token refiner, the transformer and the "
+                          "Euler sampler"
+          : core_text ? "the core encoded the prompt itself from its token ids; the noise tape was staged by the gateway and the two VAEs are its post-stage; "
+                        "the core ran the text encoder, the token refiner, the transformer and the Euler sampler"
+                      : "the text encoder, the noise tape and the keyframe latents were staged by the gateway and the two VAEs are its post-stage; "
+                        "the core ran the token refiner, the transformer and the Euler sampler");
+  w.value(core_pictures ? "the noise is the engine's own tape, drawn by the core with the job's seed (the pictures' noises first, then the video's, then the audio's)"
+                        : "the core draws no random numbers in this route: the noise is the gateway's tape, drawn with the job's seed");
   if (veda) {
     w.value("attention: the learned sparse module (veda): each query tile attended to the key tiles its predictor scored highest, the budget the "
             "predictor bundle carries; the Sol-Attn tau schedule is not Veda's and was not applied");

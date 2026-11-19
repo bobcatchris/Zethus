@@ -233,6 +233,13 @@ Result<ConvWeights> CheckpointAudioVaeSource::conv_polled(const std::string& ste
   return detail::read_conv_tensors(file_, decoder_prefix_ + stem + ".conv.weight", decoder_prefix_ + stem + ".conv.bias", 2, "audio decoder", cancel, site);
 }
 
+Result<std::optional<StoredConv>> CheckpointAudioVaeSource::stored_conv(const std::string& stem) {
+  Result<StoredConv> located =
+      detail::locate_conv(file_, decoder_prefix_ + stem + ".conv.weight", decoder_prefix_ + stem + ".conv.bias", 2, "audio decoder");
+  if (!located) return std::move(located).take_error();
+  return std::optional<StoredConv>{std::move(located).value()};
+}
+
 Result<std::vector<float>> CheckpointAudioVaeSource::statistic(VaeStatistic which) {
   const char* name = which == VaeStatistic::StdOfMeans ? "std-of-means" : "mean-of-means";
   return read_vector(file_, statistics_prefix_ + name);
@@ -573,6 +580,23 @@ Result<AudioDecoder> AudioDecoder::create(host::Context& context, const AudioDec
   for (std::size_t i = 0; i < plan.convs.size(); ++i) {
     const VaeConvSpec& spec = plan.convs[i];
     if (Status s = detail::ask_weights(cancel, kLoadSite); !s.ok()) return std::move(s).take_error();
+    // A source that holds the convolution as a mapped file does (CheckpointAudioVaeSource): the device's weights are made from the stored bytes a block
+    // of output channels at a time, with no float32 copy of the tensor in between. The same checks, the same bytes on the device.
+    Result<std::optional<StoredConv>> held = weights.stored_conv(spec.stem);
+    if (!held) return detail::with_context(std::move(held).take_error(), strf("LTX 2.5 audio decoder, convolution '%s': ", spec.stem.c_str()));
+    if (held.value().has_value()) {
+      const StoredConv& c = *held.value();
+      if (c.out_channels != spec.out_channels || c.in_channels != spec.in_channels || c.kernel != spec.kernel) {
+        return make_error(Errc::InvalidArgument,
+                          strf("LTX 2.5 audio decoder, convolution '%s': the weight is [%u out, %u in, %u x %u], the plan needs [%u, %u, %u x %u]",
+                               spec.stem.c_str(), c.out_channels, c.in_channels, c.kernel[0], c.kernel[1], spec.out_channels, spec.in_channels,
+                               spec.kernel[0], spec.kernel[1]));
+      }
+      if (Status s = impl->kit.upload_stored_conv(c, impl->convs[i], cancel, kLoadSite); !s.ok()) {
+        return detail::with_context(std::move(s).take_error(), strf("LTX 2.5 audio decoder, convolution '%s': upload: ", spec.stem.c_str()));
+      }
+      continue;
+    }
     Result<ConvWeights> w = weights.conv_polled(spec.stem, cancel, kLoadSite);
     if (!w) return detail::with_context(std::move(w).take_error(), strf("LTX 2.5 audio decoder, convolution '%s': ", spec.stem.c_str()));
     const ConvWeights& c = w.value();

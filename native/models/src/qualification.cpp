@@ -175,7 +175,7 @@ Result<std::vector<Qualification>> load_qualifications(const fs::path& directory
     Result<Qualification> loaded = load_qualification(file);
     if (!loaded) return std::move(loaded).take_error();
     for (std::size_t i = 0; i < entries.size(); ++i) {
-      if (entries[i].backend == loaded->backend &&
+      if (entries[i].backend == loaded->backend && cell_platform(entries[i].cell) == cell_platform(loaded->cell) &&
           canonical_family(entries[i].family) == canonical_family(loaded->family)) {
         return make_error(Errc::InvalidArgument,
                           "qualification: '" + path_to_utf8(from[i].filename()) + "' and '" +
@@ -186,6 +186,32 @@ Result<std::vector<Qualification>> load_qualifications(const fs::path& directory
     from.push_back(file);
     entries.push_back(std::move(loaded).value());
   }
+  return entries;
+}
+
+std::string_view cell_platform(std::string_view cell) noexcept {
+  const std::string_view first = cell.substr(0, cell.find('+'));
+  return first == "windows" || first == "linux" ? first : std::string_view();
+}
+
+std::string_view host_platform() noexcept {
+#if defined(_WIN32)
+  return "windows";
+#elif defined(__linux__)
+  return "linux";
+#else
+  return std::string_view();
+#endif
+}
+
+std::vector<Qualification> claims_for_platform(std::vector<Qualification> entries, std::string_view platform) {
+  if (platform.empty()) return entries;
+  entries.erase(std::remove_if(entries.begin(), entries.end(),
+                               [platform](const Qualification& q) {
+                                 const std::string_view named = cell_platform(q.cell);
+                                 return !named.empty() && named != platform;
+                               }),
+                entries.end());
   return entries;
 }
 

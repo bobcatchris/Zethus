@@ -139,3 +139,28 @@ export function elapsedLabel(clock: JobClock, nowMs: number): string | null {
   if (seconds === null) return null;
   return `${clock.restarted ? WATCHED_WORD : ELAPSED_WORD} ${formatSeconds(seconds)}`;
 }
+
+/**
+ * How long a finished job took, for the shot to keep (owner msg-35: the time vanished with the pill the moment the clip landed).
+ *
+ * Only a job this page SUBMITTED has one: the clock started at the click, so the queue wait and the cold load count, which is what
+ * the owner waited through. A job the page met in flight (`restarted`) has only time watched, and a shot must not keep that as the
+ * time it took, so the answer is null. A clock about another job is null too. `nowMs` stands in for a terminal that has not
+ * stopped the clock yet (the terminal event records the outcome just before it stops the clock).
+ */
+export function tookSeconds(clock: JobClock, jobId: string, nowMs: number): number | null {
+  if (clock.restarted) return null;
+  if (clock.jobId !== null && jobId !== "" && clock.jobId !== jobId) return null;
+  const seconds = elapsedSeconds(stopClock(clock, nowMs), nowMs);
+  return seconds === null ? null : Math.round(seconds * 10) / 10;
+}
+
+/** "47 s", "2 min 05 s", "1 h 02 min": the time a shot took, in words rather than a clock face. */
+export function formatTook(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return "";
+  const whole = Math.round(seconds);
+  if (whole < 60) return `${whole} s`;
+  const minutes = Math.floor(whole / 60);
+  if (minutes < 60) return `${minutes} min ${String(whole % 60).padStart(2, "0")} s`;
+  return `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, "0")} min`;
+}

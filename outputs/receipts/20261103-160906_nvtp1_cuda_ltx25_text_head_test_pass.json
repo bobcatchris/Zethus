@@ -1,0 +1,106 @@
+{
+  "schema": "zethus.gpu-check/1",
+  "stamp": "20261103-160906",
+  "agent": "Agent-Nvidia-TP1",
+  "task": "nvtp1_ltx25_text_head_test",
+  "verdict": "PASS",
+  "dry_run": false,
+  "what_ran": {
+    "test": "cuda_ltx25_text_head_test",
+    "filter": null,
+    "command": [
+      "/home/chris/wt-zethus-nvidia-tp1/Temp/build/linux-gcc-cuda-release/bin/cuda_ltx25_text_head_test"
+    ],
+    "exit_code": 0,
+    "timed_out": false,
+    "tests_run": 1,
+    "failed": 0,
+    "skipped": 0,
+    "duration_s": 18.201,
+    "started": "2026-11-03T16:09:07-05:00"
+  },
+  "code": {
+    "commit": "18dc16114be91dd8d04f53508cfac142e21f4ac1",
+    "branch": "swarm/nvidia-tp1/cuda-bringup",
+    "tree_dirty": false,
+    "test_binary_sha256": "1dd124e2ffeb3dd275a3c3c73b5c366c1a2d5a89d6087c063ec18a9b2ebd4d2f",
+    "cuda_plugin_sha256": "855c2e7f32b77838bd192d38dec9b61825e78dd04553cbdd67b730d378954c9f"
+  },
+  "device": {
+    "index": "0",
+    "name": "NVIDIA GeForce RTX 5070 Ti",
+    "uuid": "GPU-8f74b7ef-8b70-3881-1e98-4cef030be7ef",
+    "compute_capability": "12.0",
+    "memory_total_mib": 16303,
+    "driver": "595.99.02",
+    "pcie": "gen5 x4"
+  },
+  "toolchain": {
+    "cuda_toolkit": "Cuda compilation tools, release 13.2, V13.2.86 | Build cuda_13.2.r13.2/compiler.37953736_0",
+    "host": "Linux-7.0.0-38-generic-x86_64-with-glibc2.39",
+    "python": "3.12.3"
+  },
+  "preconditions": {
+    "free_mib_before": 15654,
+    "used_mib_before": 181,
+    "compute_contexts_before": [],
+    "allowed_processes": [
+      "moonlight"
+    ],
+    "min_free_mib": 2048,
+    "memory_cap": "16G",
+    "visible": {
+      "CUDA_VISIBLE_DEVICES": "0",
+      "HIP_VISIBLE_DEVICES": "-1",
+      "ROCR_VISIBLE_DEVICES": "-1"
+    }
+  },
+  "memory": {
+    "board_used_baseline_mib": 181,
+    "board_used_peak_mib": 3433,
+    "board_peak_over_baseline_mib": 3252,
+    "board_free_min_mib": 12401,
+    "peak_at_s_after_start": 6.425,
+    "board_samples_during_run": 185,
+    "sample_interval_ms": 100,
+    "child_process_peak_mib": 3244,
+    "child_samples": 90,
+    "board_used_after_mib": 181,
+    "compute_contexts_after": [],
+    "host_paged_allocation_scan": {
+      "calls_searched": [
+        "cudaMallocManaged",
+        "cudaHostAlloc",
+        "cudaMallocHost",
+        "cudaHostRegister",
+        "cuMemAllocManaged",
+        "cuMemHostAlloc",
+        "cuMemAllocHost"
+      ],
+      "scope": [
+        "native/backends/cuda",
+        "backend/app/kernels/src"
+      ],
+      "found": [
+        "native/backends/cuda/src/cuda_context.cpp: cudaHostAlloc",
+        "native/backends/cuda/src/vendor.cpp: cudaHostAlloc"
+      ]
+    }
+  },
+  "log": {
+    "path": "Temp/gpu_check/20261103-160906/cuda_ltx25_text_head_test.log",
+    "timeline": "Temp/gpu_check/20261103-160906/gpu_memory_timeline.csv",
+    "tail": [
+      "[ RUN    ] cuda_ltx25_text_head.the_pipelines_head_on_the_real_files_gives_the_references_bits_and_costs_less",
+      "LTX 2.5 text head, bfloat16, real files, 1024 tokens (40 real): prompt made in 0.59 s",
+      "  reference (fresh mapping)            7.258 s | projections: made  4.687, run  1.143 (normalise 0.488) | connectors: load  1.246, run  0.113",
+      "  reference, again                     5.114 s | projections: made  3.176, run  1.021 (normalise 0.492) | connectors: load  0.794, run  0.063",
+      "  pipeline, read ahead (fresh mapping)   1.629 s | projections: made  0.163, run  1.031 (normalise 0.497) | connectors: load  0.322, run  0.063",
+      "  pipeline, read ahead, again          1.525 s | projections: made  0.164, run  1.015 (normalise 0.491) | connectors: load  0.235, run  0.063",
+      "  pipeline, no read ahead (fresh)      1.555 s | projections: made  0.162, run  1.034 (normalise 0.498) | connectors: load  0.243, run  0.063",
+      "  speed-up over the reference (fresh mapping): 4.46x; warm: 3.35x",
+      "[     OK ] cuda_ltx25_text_head.the_pipelines_head_on_the_real_files_gives_the_references_bits_and_costs_less",
+      "1 test run, 0 failed, 0 skipped (18.04 s)"
+    ]
+  }
+}

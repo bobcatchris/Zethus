@@ -9,12 +9,14 @@
 //   2. the host reference (native/backends/common/src/host_attn.cpp) against the golden's own reference output --
 //      two implementations of the same model in different languages, so the tolerance is the reference's;
 //   3. the code object itself, read as a file and never loaded: the four entry points and their kernel
-//      descriptors, the target architecture, and the register budget the Veda forward was measured with (220
-//      VGPRs, no spill). No GPU and no lease needed for any of that;
+//      descriptors, the target architecture, and the register budget the Veda forward was measured with (gfx1100:
+//      220 VGPRs; gfx1201: 167, the RDNA4 source's own build; no spill on either). No GPU and no lease needed for
+//      any of that;
 //   4. on the device, under the lease: the kernel against the Triton capture bit for bit (0 differing bf16
-//      elements is the requirement, not a tolerance), against the host reference to bf16 resolution, the dense
-//      flash forward against the same reference over a dense case, and the production shape's time against the
-//      3.85 ms budget.
+//      elements is the requirement, not a tolerance; the capture belongs to one architecture, gfx1100, and on any
+//      other device those cases skip), against the host reference to bf16 resolution (every architecture), the
+//      dense flash forward against the same reference over a dense case, and the production shape's time against
+//      the 3.85 ms budget (gfx1100's; skipped elsewhere).
 //
 // The GPU cases skip themselves (and the binary reports a skip, never a pass) when no lease is held
 // (ZETHUS_GPU_LEASE_HELD != 1) or when the capture is absent; the CPU cases run on every machine.
@@ -150,6 +152,7 @@ struct Summary {
   bool capture_present{false};
   std::string capture_file;
   std::string capture_sha256;
+  std::string capture_architecture;  // the architecture the Triton capture was taken on ("gfx1100")
   std::string cases_file;
   std::map<std::string, std::string> capture_tensors;  // "<case>/out" -> sha256
   std::int64_t timing_heads{0};
@@ -204,6 +207,7 @@ Summary load_summary() {
   if (out.capture_present) {
     out.capture_file = text_of(capture, "file", "capture");
     out.capture_sha256 = text_of(capture, "file_sha256", "capture");
+    out.capture_architecture = text_of(capture, "architecture", "capture");
     for (const zethus::json::Value& t : member(capture, "tensors", "capture").as_array()) {
       out.capture_tensors.emplace(text_of(t, "name", "capture tensor"), text_of(t, "sha256", "capture tensor"));
     }
@@ -384,7 +388,8 @@ std::vector<std::uint8_t> file_bytes(const fs::path& path) {
 class DeviceMemory {
  public:
   DeviceMemory(HipContext& ctx, std::uint64_t bytes) : ctx_(&ctx), bytes_(bytes) {
-    zethus::Result<void*> allocated = ctx.allocate(bytes);
+    // A dense case has no tile lists: hipMalloc(0) answers a null pointer, which allocate() reports as out of memory, so an empty buffer is a 16 byte one that nothing reads.
+    zethus::Result<void*> allocated = ctx.allocate(bytes == 0 ? 16 : bytes);
     ZT_REQUIRE_OK(allocated);
     pointer_ = allocated.value();
   }
@@ -396,10 +401,12 @@ class DeviceMemory {
 
   void* get() const noexcept { return pointer_; }
   void upload(const void* source) {
+    if (bytes_ == 0) return;
     zethus::Status status = ctx_->upload(pointer_, source, bytes_);
     ZT_REQUIRE_OK(status);
   }
   void download(void* destination) const {
+    if (bytes_ == 0) return;
     zethus::Status status = ctx_->download(destination, pointer_, bytes_);
     ZT_REQUIRE_OK(status);
   }
@@ -626,9 +633,9 @@ std::vector<std::uint16_t> run_veda_abi(zethus::host::Context& ctx, const zethus
 
 // A dense case with a batch and different query/key rows: what FLASH_ATTN may be asked for and the Veda operation not.
 CaseData make_dense_case(std::int64_t heads, std::int64_t query_rows, std::int64_t key_rows, std::int64_t batch,
-                         std::uint32_t seed) {
+                         std::uint32_t seed, std::int64_t head_dim = kHeadDim) {
   CaseData data;
-  const std::int64_t row_elements = heads * kHeadDim;
+  const std::int64_t row_elements = heads * head_dim;
   data.meta.name = "dense";
   data.meta.heads = heads;
   data.meta.slots = query_rows;
@@ -638,7 +645,8 @@ CaseData make_dense_case(std::int64_t heads, std::int64_t query_rows, std::int64
   data.geometry.key_rows = key_rows;
   data.geometry.batch = batch;
   data.geometry.slot_stride = row_elements;
-  data.geometry.scale_log2e = zethus::backend::attn_default_scale_log2e();
+  data.geometry.head_dim = head_dim;
+  data.geometry.scale_log2e = zethus::backend::attn_scale_log2e(head_dim);
   data.geometry.head_group = 1;
   const auto fill = [&](std::int64_t rows, std::vector<std::uint16_t>& out) {
     out.resize(static_cast<std::size_t>(rows * row_elements));
@@ -662,7 +670,7 @@ zethus_op_desc flash_desc(const CaseData& data) {
   const zethus::backend::AttnGeometry& g = data.geometry;
   d.rows = g.query_rows;
   d.heads = g.heads;
-  d.head_dim = zethus::backend::kAttnHeadDim;
+  d.head_dim = g.head_dim;
   d.scalar = static_cast<double>(g.scale_log2e);
   d.attn_batch = g.batch;
   d.attn_key_rows = g.key_rows;
@@ -767,12 +775,43 @@ ZT_TEST(hip_veda_golden, the_host_reference_reproduces_the_goldens_reference_out
   ZT_CHECK_EQ(verified, cases.size());
 }
 
+// ------------------------------------------------------------------------------------------------ what belongs to which architecture
+// The Triton capture, the throughput floor and the register band are measurements of one architecture each. Bit identity with a capture is a
+// statement about the architecture it was taken on (the order a matrix instruction sums its products in is the hardware's), a TFLOP/s floor is a
+// statement about the card, and a register budget is a statement about the source and the compiler. On another architecture the tests that need
+// the capture or the card's clock skip with that reason, and what is judged there is the agreement with the host reference, which is the model and
+// does not depend on the architecture (the_veda_kernel_agrees_with_the_host_reference, the dense flash forward).
+constexpr const char* kTimingArchitecture = "gfx1100";  // the RX 7900 XTX the 3.75 ms / 80 TFLOP/s reference was measured on
+
+void skip_unless_architecture(const std::string& device, const std::string& measured, const char* what) {
+  if (device != measured) ZT_SKIP(std::string(what) + " was measured on " + measured + "; this device is " + (device.empty() ? "unknown" : device));
+}
+
+// The VGPR band the Veda forward's code object is held to, per architecture: the measured count with a margin that catches a lost launch bound.
+struct RegisterBand {
+  std::int64_t low;
+  std::int64_t high;
+};
+RegisterBand veda_vgpr_band(const std::string& architecture) {
+  if (architecture == "gfx1100") return {200, 232};  // measured 220 (ROCm 6.4)
+  if (architecture == "gfx1201") return {150, 185};  // 167 (ROCm 7.2.4 clang): the RDNA4 source needs half the fragment registers of the RDNA3 one
+  return {0, 0};
+}
+
 // ------------------------------------------------------------------------------------------------ CPU: the image
 ZT_TEST(hip_veda_image, the_code_object_defines_the_four_entry_points_for_its_architecture) {
   const std::vector<Image> images = attn_images();
-  ZT_REQUIRE(!images.empty());
+  // A build for an architecture nobody has written the attention kernels for (ZETHUS_HIP_ATTN_ARCH names none of the
+  // architectures built) has no attention code object to read: a skip, never a pass.
+  if (images.empty()) ZT_SKIP("no attention code object was built: ZETHUS_HIP_ATTN_ARCH lists none of ZETHUS_HIP_OFFLOAD_ARCH");
   const char* const entries[] = {"zethus_veda_v_transpose_bf16", "zethus_veda_fwd_bf16", "zethus_flash_v_transpose_bf16",
-                                 "zethus_flash_fwd_bf16"};
+                                 "zethus_flash_fwd_bf16"
+#if defined(ZETHUS_HIP_FLASH_NARROW)
+                                 ,
+                                 // Heads of 64 (ABI 1.17): in every image of a build that advertises the width (all of them are gfx12 ones).
+                                 "zethus_flash_v_transpose_d64_bf16", "zethus_flash_fwd_d64_bf16"
+#endif
+  };
   for (const Image& image : images) {
     const std::vector<std::uint8_t> bytes = file_bytes(image.path);
     ZT_REQUIRE(bytes.size() > 1024);
@@ -785,21 +824,71 @@ ZT_TEST(hip_veda_image, the_code_object_defines_the_four_entry_points_for_its_ar
       ZT_CHECK(find_bytes(bytes, entry, 0) != std::string::npos);
       ZT_CHECK(find_bytes(bytes, std::string(entry) + ".kd", 0) != std::string::npos);
     }
-    // The Veda forward is the measured 220-VGPR kernel: a build that lost its launch bounds (or its inline) shows
-    // up here as a different register budget or as spills, which is what makes this kernel fast (or not).
+    // The Veda forward is the measured kernel (gfx1100: 220 VGPRs): a build that lost its launch bounds (or its inline) shows
+    // up here as a different register budget or as spills, which is what makes this kernel fast (or not). An architecture
+    // has a band only once someone has measured its build: a new one is a failure here until its figure is written down.
     const std::optional<std::int64_t> vgpr = metadata_integer(bytes, "zethus_veda_fwd_bf16.kd", ".vgpr_count");
     const std::optional<std::int64_t> spills = metadata_integer(bytes, "zethus_veda_fwd_bf16.kd", ".vgpr_spill_count");
     ZT_REQUIRE(vgpr.has_value());
     ZT_REQUIRE(spills.has_value());
     std::printf("    [image] %s %s: veda fwd %lld VGPRs, %lld spills\n", image.architecture.c_str(), image.path.c_str(),
                 static_cast<long long>(*vgpr), static_cast<long long>(*spills));
-    ZT_CHECK(*vgpr >= 200 && *vgpr <= 232);  // measured 220; the band catches a lost launch bound
+    const RegisterBand band = veda_vgpr_band(image.architecture);
+    ZT_REQUIRE(band.high != 0);  // no measured register budget for this architecture
+    ZT_CHECK(*vgpr >= band.low && *vgpr <= band.high);
     ZT_CHECK_EQ(*spills, std::int64_t{0});
-    // The LDS the forward asks for: two K tiles, two V^T tiles and the descriptor list. ABI 1.8's FastH3 envelope needed
-    // the list at 512 kept tiles instead of 256, which is four more bytes a tile and so 45 KB here instead of 41; the
-    // kernel's registers and time did not move with it (220 VGPRs, 3.756 ms at the reference clock).
+    // The LDS the forward asks for: two K tiles, two V^T tiles and the descriptor list (the same layout on both
+    // architectures). ABI 1.8's FastH3 envelope needed the list at 512 kept tiles instead of 256, which is four more
+    // bytes a tile and so 45 KB here instead of 41; the kernel's registers and time did not move with it (gfx1100: 220
+    // VGPRs, 3.756 ms at the reference clock).
     ZT_CHECK_EQ(zethus::attn::veda_shared_bytes() / 1024, 45u);
+#if defined(ZETHUS_HIP_FLASH_NARROW)
+    // The heads-of-64 forward is the same source at half the width: fewer registers (90 on the gfx1201 build, 161 for heads of 128), no spills, and the LDS
+    // its two layouts need (2 K tiles of 32 rows of 144 bytes and 2 V^T tiles of 64 rows of 80 bytes).
+    const std::optional<std::int64_t> narrow_vgpr = metadata_integer(bytes, "zethus_flash_fwd_d64_bf16.kd", ".vgpr_count");
+    const std::optional<std::int64_t> narrow_spills = metadata_integer(bytes, "zethus_flash_fwd_d64_bf16.kd", ".vgpr_spill_count");
+    ZT_REQUIRE(narrow_vgpr.has_value());
+    ZT_REQUIRE(narrow_spills.has_value());
+    std::printf("    [image] %s: flash fwd heads of 64 %lld VGPRs, %lld spills\n", image.architecture.c_str(), static_cast<long long>(*narrow_vgpr),
+                static_cast<long long>(*narrow_spills));
+    ZT_CHECK(*narrow_vgpr >= 40 && *narrow_vgpr <= 130);
+    ZT_CHECK_EQ(*narrow_spills, std::int64_t{0});
+    ZT_CHECK_EQ(zethus::attn::flash_narrow_shared_bytes(), 19456u);
+    ZT_CHECK_EQ(zethus::attn::flash_shared_bytes(), 37888u);
+#endif
   }
+}
+
+// ------------------------------------------------------------------------------------------------ CPU: what the plugin advertises
+// Heads of 64 for the dense forward (ABI 1.17) are answered only by a plugin whose every attention image has the kernel (a gfx12-only build); the Veda
+// operation never takes them. The operation check is static: it needs the plugin loaded, not a card.
+ZT_TEST(hip_veda_abi, heads_of_64_are_advertised_for_the_dense_forward_only_where_the_kernel_is_built) {
+  const zethus::host::Plugin plugin = load_plugin("hip");
+  zethus_op_desc flash = zethus::host::make_op_desc();
+  flash.kind = ZETHUS_OP_FLASH_ATTN;
+  flash.dtype = ZETHUS_DTYPE_BF16;
+  flash.rows = 256;
+  flash.heads = 4;
+  flash.head_dim = 64;
+  flash.scalar = static_cast<double>(zethus::backend::attn_scale_log2e(64));
+  flash.attn_batch = 2;
+  flash.attn_key_rows = 320;
+  flash.attn_row_stride = 4 * 64;
+  const zethus::Status narrow = plugin.op_check(flash);
+#if defined(ZETHUS_HIP_FLASH_NARROW)
+  ZT_CHECK(narrow.ok());
+#else
+  ZT_CHECK(!narrow.ok());
+#endif
+  // Heads of 128 are answered either way (when the plugin has any attention image at all; a build with none answers neither).
+  flash.head_dim = 128;
+  flash.scalar = static_cast<double>(zethus::backend::attn_default_scale_log2e());
+  flash.attn_row_stride = 4 * 128;
+  if (!attn_images().empty()) ZT_CHECK(plugin.op_check(flash).ok());
+  // Another width is refused by both operations, narrow build or not.
+  flash.head_dim = 96;
+  flash.attn_row_stride = 4 * 96;
+  ZT_CHECK(!plugin.op_check(flash).ok());
 }
 
 // ------------------------------------------------------------------------------------------------ GPU: bit identity
@@ -818,6 +907,11 @@ ZT_TEST(hip_veda_device, the_veda_kernel_matches_the_triton_capture_bit_for_bit)
   zethus::Result<std::unique_ptr<HipContext>> created = HipContext::create(0);
   ZT_REQUIRE_OK(created);
   HipContext& ctx = *created.value();
+  {
+    zethus::Result<zethus::backend::ContextInfo> info = ctx.info();
+    ZT_REQUIRE_OK(info);
+    skip_unless_architecture(info.value().architecture, summary.capture_architecture, "the Triton capture");
+  }
 
   for (const CaseData& data : cases) {
     const std::string name = data.meta.name + "/out";
@@ -899,6 +993,43 @@ ZT_TEST(hip_veda_device, the_dense_flash_forward_agrees_with_the_reference) {
   ZT_CHECK(c.rel_l2 <= kFlashRelL2);
 }
 
+// Heads of 64 (ABI 1.17), the shapes the LTX audio stream and the cross attentions ask for: ragged query rows, a key count that is no multiple of the
+// 32-key tile, a batch of two, a key side much longer than the query side. Against the same host reference, with the dense bound.
+#if defined(ZETHUS_HIP_FLASH_NARROW)
+ZT_TEST(hip_veda_device, the_dense_flash_forward_takes_heads_of_64) {
+  if (!lease_held()) ZT_SKIP("no GPU lease is held (ZETHUS_GPU_LEASE_HELD != 1)");
+  struct Shape {
+    std::int64_t heads, query_rows, key_rows, batch;
+    std::uint32_t seed;
+  };
+  const Shape shapes[] = {{2, 128, 128, 1, 31001}, {3, 200, 75, 2, 31002}, {5, 97, 1000, 1, 31003}, {32, 640, 640, 1, 31004}, {1, 17, 1, 1, 31005}};
+  zethus::Result<std::unique_ptr<HipContext>> created = HipContext::create(0);
+  ZT_REQUIRE_OK(created);
+  HipContext& ctx = *created.value();
+  for (const Shape& s : shapes) {
+    const CaseData data = make_dense_case(s.heads, s.query_rows, s.key_rows, s.batch, s.seed, 64);
+    std::vector<std::uint16_t> reference(data.reference.size(), 0);
+    AttnTensors host;
+    host.q = data.q.data();
+    host.k = data.k.data();
+    host.v = data.v.data();
+    host.out = reference.data();
+    ZT_REQUIRE_OK(zethus::backend::host_flash_attn(data.geometry, host, zethus::backend::attn_extents(data.geometry)));
+    DeviceCase device(ctx, data, static_cast<std::uint64_t>(HipAttnRunner::flash_scratch_elements(data.geometry)));
+    HipAttnRunner runner;
+    ZT_REQUIRE_OK(runner.flash(ctx, data.geometry, device.tensors(), device.scratch()));
+    ZT_REQUIRE_OK(ctx.synchronize());
+    const std::vector<std::uint16_t> got = download_out(ctx, device, data.reference.size());
+    const AttnComparison c = zethus::backend::compare_bf16(got.data(), reference.data(), nullptr, got.size());
+    const std::string line = describe(zethus::strf("dense flash, heads of 64 (%lld heads, Sq %lld, Sk %lld, B %lld)", static_cast<long long>(s.heads),
+                                                   static_cast<long long>(s.query_rows), static_cast<long long>(s.key_rows),
+                                                   static_cast<long long>(s.batch)).c_str(), c, kFlashRelL2);
+    std::printf("    %s\n", line.c_str());
+    ZT_CHECK(c.rel_l2 <= kFlashRelL2);
+  }
+}
+#endif
+
 // ------------------------------------------------------------------------------------------------ GPU: the budget
 // The effective work of a call: four floating point operations per (query row, key row, head dimension) over every
 // key row the selection lists -- the figure the kernel's 3.75 ms was quoted against (80 TFLOP/s effective), and the
@@ -927,6 +1058,11 @@ ZT_TEST(hip_veda_device, the_production_shape_runs_at_the_kernels_measured_throu
   zethus::Result<std::unique_ptr<HipContext>> created = HipContext::create(0);
   ZT_REQUIRE_OK(created);
   HipContext& ctx = *created.value();
+  {
+    zethus::Result<zethus::backend::ContextInfo> info = ctx.info();
+    ZT_REQUIRE_OK(info);
+    skip_unless_architecture(info.value().architecture, kTimingArchitecture, "the throughput floor");
+  }
   DeviceCase device(ctx, data, static_cast<std::uint64_t>(HipAttnRunner::veda_scratch_elements(data.geometry)));
   HipAttnRunner runner;
   AttnGeometry geometry = data.geometry;
@@ -1046,6 +1182,11 @@ ZT_TEST(hip_veda_device, the_veda_operation_is_bit_identical_through_the_c_abi) 
   zethus::Result<zethus::host::Context> created = plugin.create_context(0);
   ZT_REQUIRE_OK(created);
   zethus::host::Context& ctx = created.value();
+  {
+    zethus::Result<zethus::host::DeviceInfo> device = ctx.info();
+    ZT_REQUIRE_OK(device);
+    skip_unless_architecture(device.value().architecture, summary.capture_architecture, "the Triton capture");
+  }
   for (const CaseData& data : cases) {
     const std::string name = data.meta.name + "/out";
     const zethus::TensorInfo* info = capture.index().find(name);
@@ -1091,6 +1232,32 @@ ZT_TEST(hip_veda_device, the_dense_operation_runs_through_the_c_abi_with_a_batch
   std::printf("    [abi] %s\n", line.c_str());
   ZT_CHECK(c.rel_l2 <= kFlashRelL2);
 }
+
+#if defined(ZETHUS_HIP_FLASH_NARROW)
+// The same through the C ABI, the way the LTX stages ask: the operation check first, then op_run with the five buffers.
+ZT_TEST(hip_veda_device, the_dense_operation_takes_heads_of_64_through_the_c_abi) {
+  if (!lease_held()) ZT_SKIP("no GPU lease is held (ZETHUS_GPU_LEASE_HELD != 1)");
+  const CaseData data = make_dense_case(8, 300, 410, 2, 9101, 64);
+  std::vector<std::uint16_t> expected(data.reference.size(), 0);
+  AttnTensors host;
+  host.q = data.q.data();
+  host.k = data.k.data();
+  host.v = data.v.data();
+  host.out = expected.data();
+  ZT_REQUIRE_OK(zethus::backend::host_flash_attn(data.geometry, host, zethus::backend::attn_extents(data.geometry)));
+  const zethus::host::Plugin plugin = load_plugin("hip");
+  zethus::Result<zethus::host::Context> created = plugin.create_context(0);
+  ZT_REQUIRE_OK(created);
+  zethus::host::Context& ctx = created.value();
+  const zethus_op_desc desc = flash_desc(data);
+  ZT_REQUIRE_OK(plugin.op_check(desc));
+  const std::vector<std::uint16_t> got = run_flash_abi(ctx, desc, data);
+  const AttnComparison c = zethus::backend::compare_bf16(got.data(), expected.data(), nullptr, got.size());
+  const std::string line = describe("dense flash, heads of 64 (B=2, Sq=300, Sk=410, 8 heads)", c, kFlashRelL2);
+  std::printf("    [abi] %s\n", line.c_str());
+  ZT_CHECK(c.rel_l2 <= kFlashRelL2);
+}
+#endif
 
 // ------------------------------------------------------------------------------------------------ CPU: the layout
 // The permutation the Veda kernels walk, against the engine's own `tiling.build_tile_layout` on the layer golden's

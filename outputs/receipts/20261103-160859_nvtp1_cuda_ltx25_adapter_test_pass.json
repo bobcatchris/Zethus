@@ -1,0 +1,108 @@
+{
+  "schema": "zethus.gpu-check/1",
+  "stamp": "20261103-160859",
+  "agent": "Agent-Nvidia-TP1",
+  "task": "nvtp1_ltx25_adapter_test",
+  "verdict": "PASS",
+  "dry_run": false,
+  "what_ran": {
+    "test": "cuda_ltx25_adapter_test",
+    "filter": null,
+    "command": [
+      "/home/chris/wt-zethus-nvidia-tp1/Temp/build/linux-gcc-cuda-release/bin/cuda_ltx25_adapter_test"
+    ],
+    "exit_code": 0,
+    "timed_out": false,
+    "tests_run": 9,
+    "failed": 0,
+    "skipped": 0,
+    "duration_s": 1.367,
+    "started": "2026-11-03T16:09:00-05:00"
+  },
+  "code": {
+    "commit": "18dc16114be91dd8d04f53508cfac142e21f4ac1",
+    "branch": "swarm/nvidia-tp1/cuda-bringup",
+    "tree_dirty": false,
+    "test_binary_sha256": "474ac2a357ae8e6ec7ca3d81ac1b53bcb5bc6cc6bf74477aeb6b05d8b36a2439",
+    "cuda_plugin_sha256": "855c2e7f32b77838bd192d38dec9b61825e78dd04553cbdd67b730d378954c9f"
+  },
+  "device": {
+    "index": "0",
+    "name": "NVIDIA GeForce RTX 5070 Ti",
+    "uuid": "GPU-8f74b7ef-8b70-3881-1e98-4cef030be7ef",
+    "compute_capability": "12.0",
+    "memory_total_mib": 16303,
+    "driver": "595.99.02",
+    "pcie": "gen5 x4"
+  },
+  "toolchain": {
+    "cuda_toolkit": "Cuda compilation tools, release 13.2, V13.2.86 | Build cuda_13.2.r13.2/compiler.37953736_0",
+    "host": "Linux-7.0.0-38-generic-x86_64-with-glibc2.39",
+    "python": "3.12.3"
+  },
+  "preconditions": {
+    "free_mib_before": 15654,
+    "used_mib_before": 181,
+    "compute_contexts_before": [],
+    "allowed_processes": [
+      "moonlight"
+    ],
+    "min_free_mib": 2048,
+    "memory_cap": "16G",
+    "visible": {
+      "CUDA_VISIBLE_DEVICES": "0",
+      "HIP_VISIBLE_DEVICES": "-1",
+      "ROCR_VISIBLE_DEVICES": "-1"
+    }
+  },
+  "memory": {
+    "board_used_baseline_mib": 181,
+    "board_used_peak_mib": 479,
+    "board_peak_over_baseline_mib": 298,
+    "board_free_min_mib": 15355,
+    "peak_at_s_after_start": 0.725,
+    "board_samples_during_run": 17,
+    "sample_interval_ms": 100,
+    "child_process_peak_mib": 290,
+    "child_samples": 6,
+    "board_used_after_mib": 181,
+    "compute_contexts_after": [],
+    "host_paged_allocation_scan": {
+      "calls_searched": [
+        "cudaMallocManaged",
+        "cudaHostAlloc",
+        "cudaMallocHost",
+        "cudaHostRegister",
+        "cuMemAllocManaged",
+        "cuMemHostAlloc",
+        "cuMemAllocHost"
+      ],
+      "scope": [
+        "native/backends/cuda",
+        "backend/app/kernels/src"
+      ],
+      "found": [
+        "native/backends/cuda/src/cuda_context.cpp: cudaHostAlloc",
+        "native/backends/cuda/src/vendor.cpp: cudaHostAlloc"
+      ]
+    }
+  },
+  "log": {
+    "path": "Temp/gpu_check/20261103-160859/cuda_ltx25_adapter_test.log",
+    "timeline": "Temp/gpu_check/20261103-160859/gpu_memory_timeline.csv",
+    "tail": [
+      "[ RUN    ] ltx25_adapter.bfloat16_activations_and_factors_stay_close_to_the_merged_block",
+      "  bfloat16 block: branch against merged 2.853e-03, the adapters move the output by 4.992e-02",
+      "[     OK ] ltx25_adapter.bfloat16_activations_and_factors_stay_close_to_the_merged_block",
+      "[ RUN    ] ltx25_adapter.factors_that_do_not_fit_the_layer_are_refused_by_layer_and_adapter",
+      "[     OK ] ltx25_adapter.factors_that_do_not_fit_the_layer_are_refused_by_layer_and_adapter",
+      "[ RUN    ] ltx25_adapter.a_reload_that_refuses_the_adapters_says_why",
+      "[     OK ] ltx25_adapter.a_reload_that_refuses_the_adapters_says_why",
+      "[ RUN    ] ltx25_adapter.the_wrapping_sources_ask_for_each_layer_by_the_checkpoints_own_name_and_pass_every_weight_through",
+      "[     OK ] ltx25_adapter.the_wrapping_sources_ask_for_each_layer_by_the_checkpoints_own_name_and_pass_every_weight_through",
+      "[ RUN    ] ltx25_adapter.the_modules_the_joint_model_can_apply_an_adapter_to_are_the_22b_models_1660",
+      "[     OK ] ltx25_adapter.the_modules_the_joint_model_can_apply_an_adapter_to_are_the_22b_models_1660",
+      "9 tests run, 0 failed, 0 skipped (1.00 s)"
+    ]
+  }
+}

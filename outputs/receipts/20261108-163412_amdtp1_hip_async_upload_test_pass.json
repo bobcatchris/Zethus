@@ -1,0 +1,163 @@
+{
+  "schema": "zethus.gpu-check/1",
+  "stamp": "20261108-163412",
+  "agent": "Agent-Amd-TP1",
+  "task": "M1-026",
+  "verdict": "PASS",
+  "dry_run": false,
+  "release": "go 9070 -- the owner, msg-23 of ZETHUS NVIDIA TP1 AGENT.md (read 2026-11-05 17:53 EST): \"no you work autonomously, when u think ur done with the 5070 ti you can turn off your server and use the 9070 xt\"",
+  "what_ran": {
+    "test": "hip_async_upload_test",
+    "filter": null,
+    "arguments": [],
+    "arguments_from": null,
+    "command": [
+      "/home/chris/wt-zethus-amd-tp1-scratch/wt-comb/Temp/build/linux-gcc-hip-release/bin/hip_async_upload_test"
+    ],
+    "exit_code": 0,
+    "timed_out": false,
+    "hung": false,
+    "tests_run": 7,
+    "failed": 0,
+    "skipped": 0,
+    "duration_s": 10.28,
+    "started": "2026-11-08T16:34:12-05:00"
+  },
+  "code": {
+    "commit": "850a63556be916d2dfeac541bf0df79062092cee",
+    "branch": "swarm/amd-tp1/combined",
+    "tree_dirty": false,
+    "test_binary_sha256": "d9b302eb280a63173df9e65bbc65e06d36976fca83d9f24bd5ae8324cc0145c2",
+    "hip_plugin_sha256": "ac12b30dbe60f0ff6095d317a7491f02ea25eb694246c781f86c0e6a9f3eee3f"
+  },
+  "device": {
+    "pdev": "0000:03:00.0",
+    "vendor": "0x1002",
+    "device": "0x7550",
+    "gfx": "gfx1201",
+    "rocr_index": 0,
+    "unique_id": "17742879612956082104",
+    "vram_total_mib": 16304,
+    "link": "32.0 GT/s PCIe x16",
+    "runtime_pm_before": "suspended"
+  },
+  "toolchain": {
+    "rocm_root": "/opt/rocm7-manual/opt/rocm-7.2.4",
+    "rocm_version": "7.2.4",
+    "host": "Linux-7.0.0-42-generic-x86_64-with-glibc2.39",
+    "python": "3.12.3"
+  },
+  "preconditions": {
+    "vram_free_mib_before": 15785,
+    "vram_used_mib_before": 519,
+    "holders_before": [
+      {
+        "pid": 3807,
+        "name": "gnome-shell",
+        "vram_mib": 0.0
+      },
+      {
+        "pid": 181694,
+        "name": "cursor",
+        "vram_mib": 0.0
+      },
+      {
+        "pid": 1095957,
+        "name": "obsidian",
+        "vram_mib": 0.0
+      },
+      {
+        "pid": 1098090,
+        "name": "obsidian",
+        "vram_mib": 0.0
+      }
+    ],
+    "unreadable_processes": 341,
+    "unattributed_vram_mib_before": 519.0,
+    "removed_from_the_childs_environment": {},
+    "allowed_processes": [
+      "gnome-shell",
+      "cursor",
+      "obsidian",
+      "ZCode"
+    ],
+    "allowed_pids": [],
+    "min_free_mib": 12000,
+    "memory_cap": "30G",
+    "visible": {
+      "CUDA_VISIBLE_DEVICES": "",
+      "HIP_VISIBLE_DEVICES": "0",
+      "ROCR_VISIBLE_DEVICES": "0"
+    }
+  },
+  "memory": {
+    "board_vram_baseline_mib": 519,
+    "board_vram_peak_mib": 2002,
+    "board_peak_over_baseline_mib": 1483,
+    "board_vram_free_min_mib": 14301,
+    "board_gtt_peak_mib": 20,
+    "peak_at_s_after_start": 6.229,
+    "board_samples_during_run": 105,
+    "sample_interval_ms": 100,
+    "child_vram_peak_mib": 1366.5,
+    "child_gtt_peak_mib": 8.1,
+    "child_evicted_vram_peak_mib": 0.0,
+    "child_samples": 98,
+    "child_figures_judged": false,
+    "board_vram_used_after_mib": 519,
+    "holders_after": [
+      {
+        "pid": 3807,
+        "name": "gnome-shell"
+      },
+      {
+        "pid": 181694,
+        "name": "cursor"
+      },
+      {
+        "pid": 1095957,
+        "name": "obsidian"
+      },
+      {
+        "pid": 1098090,
+        "name": "obsidian"
+      }
+    ],
+    "host_paged_allocation_scan": {
+      "calls_searched": [
+        "hipMallocManaged",
+        "hipHostMalloc",
+        "hipMallocHost",
+        "hipHostRegister",
+        "hipMemAllocHost",
+        "hipExtMallocWithFlags"
+      ],
+      "scope": [
+        "native/backends/hip",
+        "backend/app/kernels/src"
+      ],
+      "found": [
+        "native/backends/hip/src/hip_context.cpp: hipHostMalloc",
+        "native/backends/hip/src/vendor.cpp: hipHostMalloc"
+      ]
+    }
+  },
+  "log": {
+    "path": "Temp/gpu_check_amd/20261108-163412/hip_async_upload_test.log",
+    "timeline": "Temp/gpu_check_amd/20261108-163412/gpu_memory_timeline.csv",
+    "tail": [
+      "[ RUN    ] hip_async_upload.what_a_copy_adds_to_the_products_it_runs_beside_by_size_and_spread",
+      "    [hip_async_upload] the largest copy alone takes 58.6 ms and 80 products 49.3 ms, so the chain is 143 products",
+      "    [hip_async_upload] 143 products alone: 109.7 ms",
+      "    [hip_async_upload]   64 MiB: copy alone 4.4 ms (15.2 GB/s); beside the products 106.7 ms, i.e. -3.0 ms over the products",
+      "    [hip_async_upload]  256 MiB: copy alone 14.6 ms (18.4 GB/s); beside the products 104.3 ms, i.e. -5.4 ms over the products",
+      "    [hip_async_upload]  512 MiB: copy alone 30.8 ms (17.4 GB/s); beside the products 102.4 ms, i.e. -7.3 ms over the products",
+      "    [hip_async_upload] 1024 MiB: copy alone 64.6 ms (16.6 GB/s); beside the products 100.0 ms, i.e. -9.7 ms over the products",
+      "    [hip_async_upload] 256 MiB in pieces of 32 MiB, 0 ms apart: 111.4 ms, +1.6 ms over the products",
+      "    [hip_async_upload] 256 MiB in pieces of 32 MiB, 5 ms apart: 111.3 ms, +1.6 ms over the products",
+      "    [hip_async_upload] 256 MiB in pieces of 32 MiB, 12 ms apart: 111.8 ms, +2.0 ms over the products",
+      "[     OK ] hip_async_upload.what_a_copy_adds_to_the_products_it_runs_beside_by_size_and_spread",
+      "7 tests run, 0 failed, 0 skipped (10.19 s)"
+    ]
+  }
+}

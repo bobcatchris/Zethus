@@ -75,7 +75,7 @@ def check(name: str, ok: bool, detail: str = "") -> bool:
 # ---------------------------------------------------------------------------------------- the gateway
 MUTANTS: dict[str, tuple[list[tuple[str, str]], list[str], str]] = {
     "hardware key": (
-        [('hardware=state.hub.state.get("worker"),', 'hardware=(state.hub.state.get("worker") or {}).get("hardware"),')],
+        [('worker_block = state.hub.state.get("worker")', 'worker_block = (state.hub.state.get("worker") or {}).get("hardware")')],
         ["1", "9"], "the hardware block read from a key the worker does not publish"),
     "stale reading": (
         [("reading_mb = await state.read_worker_vram_live()",
@@ -406,8 +406,12 @@ def case_9(h: Harness, client) -> None:
     jobs = h.jobs()
     call = h.route_calls[-1] if h.route_calls else {}
     queued = jobs[0][1] if jobs else {}
+    # owner msg-55: on a Linux host the gate lays the card's reading on a COPY of the worker block (``engine_bridge.with_live_card``); on any other host,
+    # and wherever the card cannot be read, it is the block itself. Either way it is the worker's block and not a sub-key of it
+    worker_block = h.state.hub.state.get("worker")
+    given = call.get("hardware") or {}
     check("9. route_for was handed the worker block itself, not a sub-key of it",
-          call.get("hardware") is h.state.hub.state.get("worker") and call.get("hardware", {}).get("gpu"),
+          (given is worker_block or {k: v for k, v in given.items() if k not in ("vram_budget_mb", "vram_live")} == worker_block) and given.get("gpu"),
           f"hardware keys={sorted((call.get('hardware') or {}).keys())}")
     check("9. ...the snapped shape the dispatch uses (18 frames snap to 25) and the job's own inputs",
           call.get("shape") == engine_bridge._job_shape(queued, FAMILY) == {"width": 640, "height": 384, "frames": 25}

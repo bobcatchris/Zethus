@@ -177,6 +177,8 @@ class CheckpointVideoVaeSource final : public VideoVaeWeightSource {
   Result<ConvWeights> conv(const std::string& stem) override;
   // The same read, in blocks of output channels with an ask of `cancel` between them (a convolution of the 22B decoder is up to 113 million weights).
   Result<ConvWeights> conv_polled(const std::string& stem, const std::function<bool()>* cancel, const char* site) override;
+  // The convolution as the file stores it (the mapping's bytes): a decoder made from this source uploads from them, block by block.
+  Result<std::optional<StoredConv>> stored_conv(const std::string& stem) override;
   Result<std::vector<float>> statistic(VaeStatistic which) override;
 
  private:
@@ -214,7 +216,7 @@ struct VideoTiling {
   // The halo each tile is fed (Z-319). Unset, which is what every caller in the product leaves it and what plan_tiled_decode returns: the plan's own
   // (VideoDecoderPlan::halo). A probe sets another to measure what a missing halo costs (the wide fixture's control arm) or what a smaller one buys; the
   // gateway never does, and a tiling that sets less than the plan's halo decodes tile regions that differ from the whole decode's at their edges.
-  std::optional<VideoHalo> halo;
+  std::optional<VideoHalo> halo{};
 };
 
 // ---------------------------------------------------------------------------------------------------------------- the tiling choice (Z-319)
@@ -238,8 +240,12 @@ struct DecodeChoice {
 // against `peak_limit_bytes` as well (0: no bound), 4 bytes to an element as the decoder's activations are f32. `halo` is for a probe that asks what
 // the chooser said before the halo existed (VideoHalo{} feeds nothing beyond a tile): unset, the plan's own halo is used and the tiling returned
 // leaves VideoTiling::halo unset; given, the search and the tiling it returns both use it.
+//
+// `best_effort` (M1-044): when nothing passes the bound (the card has less room than even the finest tiling is judged to need), the choice still names the tiling with
+// the smallest worst tile (`tiling` engaged, `fits` false) instead of none, for the caller that would rather try the finest cut than the whole decode, which
+// cannot do better. The whole decode that fits, and every tiling that passes, are chosen exactly as without it.
 DecodeChoice plan_tiled_decode(const VideoDecoderPlan& plan, VideoExtent latent, std::uint32_t overlap = 2,
-                               std::uint64_t peak_limit_bytes = 0, std::optional<VideoHalo> halo = std::nullopt);
+                               std::uint64_t peak_limit_bytes = 0, std::optional<VideoHalo> halo = std::nullopt, bool best_effort = false);
 
 struct VideoDecodeResult {
   VideoExtent extent;                // the video: frames, height, width

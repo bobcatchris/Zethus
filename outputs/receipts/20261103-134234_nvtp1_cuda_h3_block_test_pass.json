@@ -1,0 +1,108 @@
+{
+  "schema": "zethus.gpu-check/1",
+  "stamp": "20261103-134234",
+  "agent": "Agent-Nvidia-TP1",
+  "task": "nvtp1_h3_block_test",
+  "verdict": "PASS",
+  "dry_run": false,
+  "what_ran": {
+    "test": "cuda_h3_block_test",
+    "filter": null,
+    "command": [
+      "/home/chris/wt-zethus-nvidia-tp1/Temp/build/linux-gcc-cuda-release/bin/cuda_h3_block_test"
+    ],
+    "exit_code": 0,
+    "timed_out": false,
+    "tests_run": 11,
+    "failed": 0,
+    "skipped": 0,
+    "duration_s": 15.162,
+    "started": "2026-11-03T13:42:34-05:00"
+  },
+  "code": {
+    "commit": "9ef563e80b0da5d4cbc0ed12577840b3ec470d67",
+    "branch": "swarm/nvidia-tp1/cuda-bringup",
+    "tree_dirty": false,
+    "test_binary_sha256": "87f7e806cec84d08ba3dc61d85352e1e70de029fff0aa2e2c1a1a60876d94201",
+    "cuda_plugin_sha256": "855c2e7f32b77838bd192d38dec9b61825e78dd04553cbdd67b730d378954c9f"
+  },
+  "device": {
+    "index": "0",
+    "name": "NVIDIA GeForce RTX 5070 Ti",
+    "uuid": "GPU-8f74b7ef-8b70-3881-1e98-4cef030be7ef",
+    "compute_capability": "12.0",
+    "memory_total_mib": 16303,
+    "driver": "595.99.02",
+    "pcie": "gen5 x4"
+  },
+  "toolchain": {
+    "cuda_toolkit": "Cuda compilation tools, release 13.2, V13.2.86 | Build cuda_13.2.r13.2/compiler.37953736_0",
+    "host": "Linux-7.0.0-38-generic-x86_64-with-glibc2.39",
+    "python": "3.12.3"
+  },
+  "preconditions": {
+    "free_mib_before": 15574,
+    "used_mib_before": 260,
+    "compute_contexts_before": [],
+    "allowed_processes": [
+      "moonlight"
+    ],
+    "min_free_mib": 2048,
+    "memory_cap": "16G",
+    "visible": {
+      "CUDA_VISIBLE_DEVICES": "0",
+      "HIP_VISIBLE_DEVICES": "-1",
+      "ROCR_VISIBLE_DEVICES": "-1"
+    }
+  },
+  "memory": {
+    "board_used_baseline_mib": 260,
+    "board_used_peak_mib": 3104,
+    "board_peak_over_baseline_mib": 2844,
+    "board_free_min_mib": 12730,
+    "peak_at_s_after_start": 7.662,
+    "board_samples_during_run": 154,
+    "sample_interval_ms": 100,
+    "child_process_peak_mib": 2836,
+    "child_samples": 75,
+    "board_used_after_mib": 260,
+    "compute_contexts_after": [],
+    "host_paged_allocation_scan": {
+      "calls_searched": [
+        "cudaMallocManaged",
+        "cudaHostAlloc",
+        "cudaMallocHost",
+        "cudaHostRegister",
+        "cuMemAllocManaged",
+        "cuMemHostAlloc",
+        "cuMemAllocHost"
+      ],
+      "scope": [
+        "native/backends/cuda",
+        "backend/app/kernels/src"
+      ],
+      "found": [
+        "native/backends/cuda/src/cuda_context.cpp: cudaHostAlloc",
+        "native/backends/cuda/src/vendor.cpp: cudaHostAlloc"
+      ]
+    }
+  },
+  "log": {
+    "path": "Temp/gpu_check/20261103-134234/cuda_h3_block_test.log",
+    "timeline": "Temp/gpu_check/20261103-134234/gpu_memory_timeline.csv",
+    "tail": [
+      "  mlp_out   rel_l2 1.632e-02  max_abs 5.942e+04  peak 1.064e+06  bound 2.744e-02 ok",
+      "  out       rel_l2 1.643e-02  max_abs 4.435e+04  peak 9.599e+05  bound 3.213e-02 ok",
+      "[     OK ] h3_cuda.block_49_bfloat16_flash",
+      "[ RUN    ] h3_cuda.block_timing_flash_3840_rows",
+      "h3 block 24, 3840 rows, bf16, FLASH attention:",
+      "  load (decode + upload): 0.250 s",
+      "  run: first 0.151 s, steady mean 0.148 s, best 0.147 s",
+      "  => 50 blocks: 7.42 s compute per step if the weights were resident; +12.52 s per step to load every block once",
+      "[     OK ] h3_cuda.block_timing_flash_3840_rows",
+      "[ RUN    ] h3_cuda.the_adaln_tables_of_real_blocks_are_the_adaln_a_run_makes_itself_bit_for_bit",
+      "[     OK ] h3_cuda.the_adaln_tables_of_real_blocks_are_the_adaln_a_run_makes_itself_bit_for_bit",
+      "11 tests run, 0 failed, 0 skipped (14.92 s)"
+    ]
+  }
+}

@@ -653,6 +653,8 @@ ZT_TEST(h3_family, fasth3_omni_declares_the_checkpoints_own_contract) {
 ZT_TEST(h3_family, the_registry_names_what_the_manifest_tools_can_measure) {
   const std::span<const std::string_view> known = known_families();
   ZT_REQUIRE_EQ(known.size(), 16u);
+
+  ZT_REQUIRE_EQ(known.size(), 8u);
   ZT_CHECK_EQ(std::string(known[0]), std::string("ltx25_distilled"));
   ZT_CHECK_EQ(std::string(known[1]), std::string("h3_fl2va"));
   ZT_CHECK_EQ(std::string(known[2]), std::string("h3_fasth3_omni"));
@@ -660,6 +662,11 @@ ZT_TEST(h3_family, the_registry_names_what_the_manifest_tools_can_measure) {
   ZT_CHECK_EQ(std::string(known[4]), std::string("wan22"));
   ZT_CHECK_EQ(std::string(known[5]), std::string("h3_eros"));
   ZT_CHECK_EQ(std::string(known[15]), std::string("h3_fasth3_omni_w4a8"));
+
+  ZT_CHECK_EQ(std::string(known[4]), std::string("h3_eros"));
+  ZT_CHECK_EQ(std::string(known[5]), std::string("h3_fl2va_w4a8"));
+  ZT_CHECK_EQ(std::string(known[6]), std::string("h3_fasth3_omni_w4a8"));
+  ZT_CHECK_EQ(std::string(known[7]), std::string("h3_ref2va_w4a8"));
   for (const std::string_view key : known) ZT_CHECK(!family_components(key).empty());
 
   ZT_CHECK_EQ(family_components("wan22").size(), 3u);  // the two experts and the text encoder (Z-832)
@@ -753,7 +760,25 @@ void write_fasth3_transformer(const std::filesystem::path& root, bool with_dense
 
 }  // namespace
 
-ZT_TEST(h3_family, fasth3_omni_w4a8_is_its_own_family_with_its_w4a8_transformer) {
+ZT_TEST(h3_family, the_w4a8_exports_are_two_more_families_with_their_own_transformer_file) {
+  // FL2VA's export: FL2VA's six components with the W4A8 transformer, the curve table's quantization named, FL2VA's rules
+  const std::span<const h3::FileSpec> fl2va = h3::fl2va_w4a8_files();
+  ZT_REQUIRE_EQ(fl2va.size(), 6u);
+  ZT_CHECK_EQ(std::string(fl2va[0].id), std::string("transformer"));
+  ZT_CHECK_EQ(std::string(fl2va[0].path), std::string("minimax_h3_fl2va_pruned_w4a8_mixed.safetensors"));
+  for (std::size_t i = 1; i < fl2va.size(); ++i) {
+    ZT_CHECK_EQ(std::string(fl2va[i].id), std::string(h3::fl2va_files()[i].id));
+    ZT_CHECK_EQ(std::string(fl2va[i].path), std::string(h3::eros_files()[i].path));  // the Eros pairing: one encoder serves both
+  }
+  const ManifestFamilyFields fl2va_fields = h3_fl2va_w4a8_family_fields();
+  ZT_CHECK(fl2va_fields.attention_modes == h3_fl2va_family_fields().attention_modes);
+  ZT_CHECK(fl2va_fields.shift == h3_fl2va_family_fields().shift);
+  ZT_REQUIRE(!fl2va_fields.quant.empty());
+  ZT_CHECK_EQ(fl2va_fields.quant.front().second, std::string("w4a8"));
+  ZT_CHECK(component_rule("h3_fl2va_w4a8", "transformer") == component_rule("h3_fl2va", "transformer"));
+  ZT_CHECK_EQ(family_components("h3_fl2va_w4a8").size(), 6u);
+
+  // FastH3 Omni's export: the five files, the predictor not shipped, the PDD rule
   const std::span<const h3::FileSpec> fast = h3::fasth3_omni_w4a8_files();
   ZT_REQUIRE_EQ(fast.size(), 5u);
   ZT_CHECK_EQ(std::string(fast[0].path), std::string("FastH3-Omni-8-Step-V1-pruned_rank8_w4a8_mixed.safetensors"));
@@ -769,6 +794,48 @@ ZT_TEST(h3_family, fasth3_omni_w4a8_is_its_own_family_with_its_w4a8_transformer)
   ZT_REQUIRE_EQ(fast_list.size(), 6u);
   for (std::size_t i = 0; i < fast_list.size(); ++i) ZT_CHECK_EQ(fast_list[i].shipped, i != 1);
   ZT_CHECK_EQ(std::string(canonical_family("h3_fasth3_omni_w4a8")), std::string("h3_fasth3_omni_w4a8"));
+}
+
+ZT_TEST(h3_family, the_ref2va_w4a8_export_is_a_third_family_of_five_files_and_no_predictor) {
+  // the Ref2VA (pruned) W4A8 export: FastH3's five-file shape (no predictor) with FL2VA's key rules (it is not a PDD file) and FL2VA W4A8's declarations but for the dense-only attention
+  const std::span<const h3::ComponentSpec> comps = h3::ref2va_components();
+  ZT_REQUIRE_EQ(comps.size(), 6u);  // the same six ids as FL2VA's, so one enum indexes every table
+  for (std::size_t i = 0; i < comps.size(); ++i) {
+    ZT_CHECK_EQ(std::string(comps[i].id), std::string(h3::components()[i].id));
+    ZT_CHECK(comps[i].component == h3::components()[i].component);
+    ZT_CHECK(h3::find_ref2va_component(comps[i].id) == &comps[i]);
+    ZT_CHECK_EQ(comps[i].shipped, comps[i].component != h3::Component::VedaPredictor);  // its own predictor is not a file the engine carries
+  }
+  ZT_CHECK(h3::find_ref2va_component("vocoder") == nullptr);
+  ZT_CHECK(h3::find_ref2va_component("") == nullptr);
+
+  const std::span<const h3::FileSpec> files = h3::ref2va_w4a8_files();
+  ZT_REQUIRE_EQ(files.size(), 5u);
+  ZT_CHECK_EQ(std::string(files[0].id), std::string("transformer"));
+  ZT_CHECK_EQ(std::string(files[0].path), std::string("minimax_h3_ref2va_pruned_w4a8_mixed.safetensors"));
+  for (std::size_t i = 1; i < files.size(); ++i) ZT_CHECK_EQ(std::string(files[i].path), std::string(h3::fasth3_omni_files()[i].path));  // the four files every H3 family shares
+
+  const ManifestFamilyFields fields = h3_ref2va_w4a8_family_fields();
+  ZT_REQUIRE(!fields.quant.empty());
+  ZT_CHECK_EQ(fields.quant.front().second, std::string("w4a8"));
+  ZT_CHECK_EQ(fields.quant.size(), 5u);  // no predictor entry
+  ZT_CHECK_EQ(fields.min_abi, h3_fl2va_w4a8_family_fields().min_abi);
+  ZT_CHECK(fields.shift == h3_fl2va_family_fields().shift && fields.audio_shift == h3_fl2va_family_fields().audio_shift);
+  ZT_CHECK(fields.scheduler == h3_fl2va_family_fields().scheduler && fields.stage_1_sigmas == h3_fl2va_family_fields().stage_1_sigmas);
+  ZT_CHECK((fields.attention_modes == std::vector<std::string>{"sdpa", "flash"}));  // dense only: no predictor, so no Veda
+  for (const std::string& op : fields.backend_capabilities) ZT_CHECK(op != "op.veda_sparse_attn");
+  ZT_CHECK(fields.backend_capabilities.size() + 1u == h3_fl2va_family_fields().backend_capabilities.size());
+
+  // bound by FL2VA's own rule objects, and the predictor has none (a manifest that names it fails verification by "no key rule")
+  ZT_CHECK(component_rule("h3_ref2va_w4a8", "transformer") == component_rule("h3_fl2va", "transformer"));
+  ZT_CHECK(component_rule("h3_ref2va_w4a8", "text_encoder") == component_rule("h3_fl2va", "text_encoder"));
+  ZT_CHECK(component_rule("h3_ref2va_w4a8", "veda_predictor") == nullptr);
+  ZT_CHECK(component_rule("h3_ref2va_w4a8", "transformer") != component_rule("h3_fasth3_omni", "transformer"));  // not the PDD rule
+  const std::vector<FamilyComponent> list = family_components("h3_ref2va_w4a8");
+  ZT_REQUIRE_EQ(list.size(), 6u);
+  for (std::size_t i = 0; i < list.size(); ++i) ZT_CHECK_EQ(list[i].shipped, i != 1);
+
+  ZT_CHECK_EQ(std::string(canonical_family("h3_ref2va_w4a8")), std::string("h3_ref2va_w4a8"));
 }
 
 ZT_TEST(h3_family, a_synthetic_file_set_seeds_and_verifies) {

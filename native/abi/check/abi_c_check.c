@@ -10,7 +10,7 @@
 #define ZT_ABI_ASSERT(cond) _Static_assert(cond, #cond)
 
 ZT_ABI_ASSERT(sizeof(void*) == 8);
-ZT_ABI_ASSERT(ZETHUS_ABI_VERSION_MAJOR == 1u && ZETHUS_ABI_VERSION_MINOR == 18u);
+ZT_ABI_ASSERT(ZETHUS_ABI_VERSION_MAJOR == 1u && ZETHUS_ABI_VERSION_MINOR == 23u);
 
 ZT_ABI_ASSERT(sizeof(zethus_error) == 320);
 ZT_ABI_ASSERT(offsetof(zethus_error, status) == 4);
@@ -204,13 +204,29 @@ ZT_ABI_ASSERT(offsetof(zethus_context_memory, allocations) == 24);
 ZT_ABI_ASSERT(offsetof(zethus_context_memory, frees) == 32);
 ZT_ABI_ASSERT(sizeof(zethus_backend_description) == 280); /* describe did not grow: the flag lives in the bits it already had */
 
+/* ---- 1.18 additions: DEQUANT_NVFP4 takes the kind after DEQUANT_Q6_K and no flag; it reads the 1.1 fields (rows, cols, dtype, scalar), so no
+   field, no layout and no table entry moved ---- */
+ZT_ABI_ASSERT(ZETHUS_OP_DEQUANT_NVFP4 == 32 && ZETHUS_OP_DEQUANT_NVFP4 == ZETHUS_OP_DEQUANT_Q6_K + 1);
+ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 19 * 8); /* the table did not grow */
+
+/* ---- 1.19 additions: QUANT_NVFP4 and GEMM_NVFP4 take the two kinds after DEQUANT_NVFP4 and no flag; they read the 1.1 fields only (GEMM_NVFP4
+   keeps its output width in heads), so no field, no layout and no table entry moved ---- */
+ZT_ABI_ASSERT(ZETHUS_OP_QUANT_NVFP4 == 33 && ZETHUS_OP_QUANT_NVFP4 == ZETHUS_OP_DEQUANT_NVFP4 + 1);
+ZT_ABI_ASSERT(ZETHUS_OP_GEMM_NVFP4 == 34 && ZETHUS_OP_GEMM_NVFP4 == ZETHUS_OP_QUANT_NVFP4 + 1);
+
+/* ---- 1.20 additions: DEQUANT_W4A8 takes the kind after GEMM_NVFP4 and no flag; it reads the 1.1 fields (rows, cols, dtype, aux_dtype), so no field,
+   no layout and no table entry moved ---- */
+ZT_ABI_ASSERT(ZETHUS_OP_DEQUANT_W4A8 == 35 && ZETHUS_OP_DEQUANT_W4A8 == ZETHUS_OP_GEMM_NVFP4 + 1);
+
+/* ---- 1.21 additions: ROW_NORM L2_CLAMP is one flag bit; no kind, field, layout or table change ---- */
 ZT_ABI_ASSERT(ZETHUS_ROWNORM_L2_CLAMP == (1u << 6));
 ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 19 * 8);
 ZT_ABI_ASSERT(sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
 
-/* ---- 1.18: two kinds in the existing descriptor, no table append or layout change ---- */
-ZT_ABI_ASSERT(ZETHUS_OP_DIV_ROWS == 32 && ZETHUS_OP_DIV_ROWS == ZETHUS_OP_DEQUANT_Q6_K + 1);
-ZT_ABI_ASSERT(ZETHUS_OP_FINITE_ROWS == 33 && ZETHUS_OP_FINITE_ROWS == ZETHUS_OP_DIV_ROWS + 1);
+/* ---- 1.22 additions: DIV_ROWS and FINITE_ROWS take the two kinds after DEQUANT_W4A8 (renumbered from 32/33, which the NVFP4/W4A8 series
+   above took); no table append or layout change ---- */
+ZT_ABI_ASSERT(ZETHUS_OP_DIV_ROWS == 36 && ZETHUS_OP_DIV_ROWS == ZETHUS_OP_DEQUANT_W4A8 + 1);
+ZT_ABI_ASSERT(ZETHUS_OP_FINITE_ROWS == 37 && ZETHUS_OP_FINITE_ROWS == ZETHUS_OP_DIV_ROWS + 1);
 ZT_ABI_ASSERT(ZETHUS_DTYPE_F32 == 1 && ZETHUS_DTYPE_I32 == 9);
 ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 19 * 8);
 ZT_ABI_ASSERT(sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);

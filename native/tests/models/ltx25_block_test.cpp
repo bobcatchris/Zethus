@@ -757,7 +757,8 @@ ZT_TEST(ltx25_weights, a_layer_the_loader_does_not_understand_is_refused_by_name
   // an FP8 weight without its per-tensor scale, a rank that is not a matrix, a bias of the wrong length
   {
     std::vector<TensorSpec> t = {{std::string(kPrefix) + "attn1.to_q.weight", "F8_E4M3", {4, 16}, std::vector<std::uint8_t>(64, 0)}};
-    ZT_CHECK_ERR_MSG(read_layer(t, LinearSlot::Attn1Q, "source_fp8_no_scale.safetensors"), Errc::Corrupt, "weight_scale");
+    // (the merged loader reads FP8 through its quantization record; with none it refuses the dtype itself)
+    ZT_CHECK_ERR_MSG(read_layer(t, LinearSlot::Attn1Q, "source_fp8_no_scale.safetensors"), Errc::Unsupported, "F8_E4M3");
   }
   {
     std::vector<TensorSpec> t = {{std::string(kPrefix) + "attn1.to_q.weight", "F32", {64}, f32_bytes(std::vector<float>(64, 1.0F))}};
@@ -1136,6 +1137,195 @@ ZT_TEST(ltx25_block, the_score_budget_changes_nothing) {
         zt::record_failure(__FILE__, __LINE__, strf("budget %llu: stage %s differs from the unchunked run", static_cast<unsigned long long>(budget), a.name.c_str()));
       }
     }
+  }
+}
+
+namespace {
+
+// ZETHUS_LTX_ATTENTION for the length of a scope.
+class AttentionVariable {
+ public:
+  explicit AttentionVariable(const std::string& value) { set(value); }
+  ~AttentionVariable() { set(""); }
+  AttentionVariable(const AttentionVariable&) = delete;
+  AttentionVariable& operator=(const AttentionVariable&) = delete;
+
+ private:
+  static void set(const std::string& value) {
+#if defined(_WIN32)
+    (void)_putenv_s("ZETHUS_LTX_ATTENTION", value.c_str());  // an empty value removes the variable
+#else
+    if (value.empty()) {
+      (void)unsetenv("ZETHUS_LTX_ATTENTION");
+    } else {
+      (void)setenv("ZETHUS_LTX_ATTENTION", value.c_str(), 1);
+    }
+#endif
+  }
+};
+
+// The block's dimensions with heads of 64 channels, the narrowest the fused attention takes (the checkpoint's video heads are 128 wide, the audio's 64).
+BlockDims fused_dims() {
+  BlockDims d;
+  d.heads = 2;
+  d.head_dim = 64;
+  d.dim = d.heads * d.head_dim;
+  d.ff_dim = 256;
+  d.context_dim = 128;
+  d.norm_eps = 1e-6F;
+  return d;
+}
+
+BlockOptions with_kernel(BlockOptions::AttentionKernel kernel) {
+  BlockOptions options;
+  options.attention_kernel = kernel;
+  return options;
+}
+
+bool same_bits(const std::vector<float>& a, const std::vector<float>& b) {
+  return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0;
+}
+
+}  // namespace
+
+ZT_TEST(ltx25_block, the_fused_attention_follows_the_dense_one_to_bf16_resolution) {
+  // 70 tokens: a second tile of 64 keys with a ragged end, and two tiles of query rows' worth of work for the dense pieces; 9 context tokens: the text
+  // cross-attention's short keys, which the fused operation takes as `attn_key_rows` different from the query rows.
+  const BlockDims dims = fused_dims();
+  SyntheticWeights weights(dims, 16, 211);
+  const Inputs inputs = make_inputs(dims, 70, 9, 213);
+  host::Context ctx = mock_context();
+  using Kernel = BlockOptions::AttentionKernel;
+
+  const StageMap reference = block_ref(weights, dims, inputs);
+  Result<Ltx25Block> dense = Ltx25Block::create(ctx, dims, DType::BF16, weights, with_kernel(Kernel::Dense));
+  ZT_REQUIRE_OK(dense);
+  Result<Ltx25Block> fused = Ltx25Block::create(ctx, dims, DType::BF16, weights, with_kernel(Kernel::Flash));
+  ZT_REQUIRE_OK(fused);
+  Result<BlockResult> dense_run = dense.value().run(inputs.view(), false);
+  ZT_REQUIRE_OK(dense_run);
+  Result<BlockResult> fused_run = fused.value().run(inputs.view(), false);
+  ZT_REQUIRE_OK(fused_run);
+
+  const double dense_error = rel_l2(dense_run.value().x, reference.at("out"));
+  const double fused_error = rel_l2(fused_run.value().x, reference.at("out"));
+  const double drift = rel_l2(fused_run.value().x, widen(dense_run.value().x));
+  std::printf("  fused attention against the float64 reference: relative L2 error %.3e (dense form: %.3e); fused against dense: %.3e\n", fused_error,
+              dense_error, drift);
+  ZT_CHECK(fused_error <= 6e-2);                          // the bound the dense bfloat16 block is held to
+  ZT_CHECK(fused_error <= 1.5 * dense_error + 1e-3);      // as close to the exact block as the dense form is
+  ZT_CHECK(drift <= 3e-2);
+  ZT_CHECK(!same_bits(fused_run.value().x, dense_run.value().x));  // the fused kernel really ran: its rounding points are not the dense form's
+
+  // the second run of the same block reuses its scratch and gives the same bits (the fused scratch is not left half used)
+  Result<BlockResult> again = fused.value().run(inputs.view(), false);
+  ZT_REQUIRE_OK(again);
+  ZT_CHECK(same_bits(again.value().x, fused_run.value().x));
+
+  // a run that captures its stages reads the probabilities, which only the dense form has: it runs that form on the very block that otherwise runs the fused one
+  Result<BlockResult> captured = fused.value().run(inputs.view(), true);
+  ZT_REQUIRE_OK(captured);
+  ZT_CHECK(same_bits(captured.value().x, dense_run.value().x));
+  bool has_probabilities = false;
+  for (const BlockStage& stage : captured.value().stages) has_probabilities = has_probabilities || stage.name == "probs1";
+  ZT_CHECK(has_probabilities);
+  // and back to the fused form, with the dense scratch the capture made left alone
+  Result<BlockResult> after = fused.value().run(inputs.view(), false);
+  ZT_REQUIRE_OK(after);
+  ZT_CHECK(same_bits(after.value().x, fused_run.value().x));
+}
+
+ZT_TEST(ltx25_block, the_attention_kernel_is_chosen_by_option_environment_and_what_the_backend_takes) {
+  const BlockDims dims = fused_dims();
+  SyntheticWeights weights(dims, 16, 221);
+  const Inputs inputs = make_inputs(dims, 20, 5, 223);
+  host::Context ctx = mock_context();
+  using Kernel = BlockOptions::AttentionKernel;
+
+  const auto run_with = [&](DType type, const BlockOptions& options) -> Result<BlockResult> {
+    Result<Ltx25Block> block = Ltx25Block::create(ctx, dims, type, weights, options);
+    if (!block) return std::move(block).take_error();
+    return block.value().run(inputs.view(), false);
+  };
+
+  Result<BlockResult> dense = run_with(DType::BF16, with_kernel(Kernel::Dense));
+  ZT_REQUIRE_OK(dense);
+  Result<BlockResult> flash = run_with(DType::BF16, with_kernel(Kernel::Flash));
+  ZT_REQUIRE_OK(flash);
+  ZT_REQUIRE(!same_bits(dense.value().x, flash.value().x));
+
+  // Auto is the dense form on a device that is not an NVIDIA one (this is the host reference, whose architecture is "host"): another backend's qualified
+  // numerics change only when it is asked for the fused form ...
+  Result<BlockResult> automatic = run_with(DType::BF16, with_kernel(Kernel::Auto));
+  ZT_REQUIRE_OK(automatic);
+  ZT_CHECK(same_bits(automatic.value().x, dense.value().x));
+  // ... and the environment asks for it (a diagnostic knob, read at every attention) where the option says Auto; the option wins over the environment
+  {
+    const AttentionVariable variable("flash");
+    Result<BlockResult> forced_flash = run_with(DType::BF16, with_kernel(Kernel::Auto));
+    ZT_REQUIRE_OK(forced_flash);
+    ZT_CHECK(same_bits(forced_flash.value().x, flash.value().x));
+    Result<BlockResult> option_wins = run_with(DType::BF16, with_kernel(Kernel::Dense));
+    ZT_REQUIRE_OK(option_wins);
+    ZT_CHECK(same_bits(option_wins.value().x, dense.value().x));
+  }
+  // "flash_if_able" is the fused form where the backend takes the stage's heads, and the option still wins over it
+  {
+    const AttentionVariable variable("flash_if_able");
+    Result<BlockResult> able = run_with(DType::BF16, with_kernel(Kernel::Auto));
+    ZT_REQUIRE_OK(able);
+    ZT_CHECK(same_bits(able.value().x, flash.value().x));
+    Result<BlockResult> option_wins = run_with(DType::BF16, with_kernel(Kernel::Dense));
+    ZT_REQUIRE_OK(option_wins);
+    ZT_CHECK(same_bits(option_wins.value().x, dense.value().x));
+  }
+  {
+    const AttentionVariable variable("dense");
+    Result<BlockResult> forced_dense = run_with(DType::BF16, with_kernel(Kernel::Auto));
+    ZT_REQUIRE_OK(forced_dense);
+    ZT_CHECK(same_bits(forced_dense.value().x, dense.value().x));
+    Result<BlockResult> option_wins = run_with(DType::BF16, with_kernel(Kernel::Flash));
+    ZT_REQUIRE_OK(option_wins);
+    ZT_CHECK(same_bits(option_wins.value().x, flash.value().x));
+  }
+
+  // float32 activations have no fused form: Auto and Dense are the dense form, and insisting on the fused one fails, naming the operation
+  Result<BlockResult> f32_auto = run_with(DType::F32, with_kernel(Kernel::Auto));
+  ZT_REQUIRE_OK(f32_auto);
+  Result<BlockResult> f32_dense = run_with(DType::F32, with_kernel(Kernel::Dense));
+  ZT_REQUIRE_OK(f32_dense);
+  ZT_CHECK(same_bits(f32_auto.value().x, f32_dense.value().x));
+  ZT_CHECK_ERR_MSG(run_with(DType::F32, with_kernel(Kernel::Flash)), Errc::Unsupported, "FLASH_ATTN");
+  {
+    // "flash_if_able" on a stage with no fused form is the dense form, quietly
+    const AttentionVariable variable("flash_if_able");
+    Result<BlockResult> f32_able = run_with(DType::F32, with_kernel(Kernel::Auto));
+    ZT_REQUIRE_OK(f32_able);
+    ZT_CHECK(same_bits(f32_able.value().x, f32_dense.value().x));
+  }
+
+  // heads of 16 channels are not a width the operation takes: Auto is the dense form, Flash is refused
+  {
+    const BlockDims narrow = small_dims();
+    SyntheticWeights narrow_weights(narrow, 16, 227);
+    const Inputs narrow_inputs = make_inputs(narrow, 12, 5, 229);
+    Result<Ltx25Block> narrow_auto = Ltx25Block::create(ctx, narrow, DType::BF16, narrow_weights, with_kernel(Kernel::Auto));
+    ZT_REQUIRE_OK(narrow_auto);
+    Result<Ltx25Block> narrow_dense = Ltx25Block::create(ctx, narrow, DType::BF16, narrow_weights, with_kernel(Kernel::Dense));
+    ZT_REQUIRE_OK(narrow_dense);
+    Result<BlockResult> a = narrow_auto.value().run(narrow_inputs.view(), false);
+    ZT_REQUIRE_OK(a);
+    Result<BlockResult> d = narrow_dense.value().run(narrow_inputs.view(), false);
+    ZT_REQUIRE_OK(d);
+    ZT_CHECK(same_bits(a.value().x, d.value().x));
+    Result<Ltx25Block> narrow_flash = Ltx25Block::create(ctx, narrow, DType::BF16, narrow_weights, with_kernel(Kernel::Flash));
+    ZT_REQUIRE_OK(narrow_flash);
+    ZT_CHECK_ERR_MSG(narrow_flash.value().run(narrow_inputs.view(), false), Errc::Unsupported, "heads of 16 channels");
+    // "flash_if_able" on heads the backend does not take is the dense form, where "flash" is the error above
+    const AttentionVariable variable("flash_if_able");
+    Result<BlockResult> able = narrow_auto.value().run(narrow_inputs.view(), false);
+    ZT_REQUIRE_OK(able);
+    ZT_CHECK(same_bits(able.value().x, d.value().x));
   }
 }
 

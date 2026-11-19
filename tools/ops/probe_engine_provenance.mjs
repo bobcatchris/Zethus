@@ -45,6 +45,7 @@ await esbuild.build({
   stdin: {
     contents: [
       'export * from "@/lib/engineKind";',
+      'export * from "@/lib/cardFree";',
       'export * from "@/lib/engineProvenance";',
       'export { useStudioStore, newStudioItemId } from "@/store/useStudioStore";',
       'export { readStored, toStored } from "@/lib/sessions";',
@@ -274,6 +275,83 @@ check(
   "every pill label and detail is brand-pure",
   labelsAndDetails.every((text) => BANNED.every((term) => !text.toLowerCase().includes(term))),
   show(labelsAndDetails)
+);
+
+// -- the pill says what the card has free (owner msg-61: "5070 Ti - 13.8 GB free" in place of the engine's name) ------------------
+console.log("\n# the top bar's pill reads the card, not the engine");
+const card = m.parseCard({ total_mb: 15900, used_mb: 1800, free_mb: 14100, engine_mb: 1200, others_mb: 600, budget_mb: 15300, source: "nvidia-smi" });
+const hw5070 = { vendor: "NVIDIA", backend: "cuda", device: "NVIDIA GeForce RTX 5070 Ti", total_vram_mb: 15900 };
+const hw9070 = { vendor: "AMD", backend: "rocm", device: "AMD Radeon RX 9070 XT", total_vram_mb: 16304 };
+const hybridId = m.engineIdentity({ kind: "hybrid", declared: true, field: "engine_kind" });
+check(
+  "the gateway's card block is read into megabytes",
+  card !== null && card.freeMb === 14100 && card.totalMb === 15900 && card.usedMb === 1800 && card.engineMb === 1200 && card.othersMb === 600 && card.budgetMb === 15300,
+  show(card)
+);
+check(
+  "a missing, empty or unreadable card block is no reading",
+  m.parseCard(null) === null && m.parseCard(undefined) === null && m.parseCard({}) === null && m.parseCard("x") === null &&
+    m.parseCard({ total_mb: 0, free_mb: 0 }) === null && m.parseCard({ total_mb: "15900", free_mb: 14100 }) === null && m.parseCard({ total_mb: 15900, free_mb: -1 }) === null
+);
+check(
+  "the figures the gateway leaves out are worked out from the ones it sent, never invented",
+  (() => {
+    const c = m.parseCard({ total_mb: 16000, free_mb: 10000 });
+    return c !== null && c.usedMb === 6000 && c.engineMb === 0 && c.othersMb === 6000 && c.budgetMb === 10000;
+  })()
+);
+check(
+  "the card's name loses the vendor, the family word and the series prefix",
+  m.topCardName(hw5070) === "5070 Ti" && m.topCardName(hw9070) === "9070 XT" && m.topCardName(null) === "" && m.topCardName({ device: "" }) === ""
+);
+check("a figure is gigabytes with one decimal, the unit the rest of the Studio uses", m.gb(14100) === "13.8" && m.gb(21280) === "20.8" && m.gb(0) === "0.0");
+const view = m.pillView(hybridId, hw5070, card);
+check("with a reading the pill says the card and what is free", view.label === "5070 Ti - 13.8 GB free" && view.tone === "ok", show(view));
+check(
+  "the engine's name is no longer the label; it is in the hover",
+  !/Hybrid|Native|Worker/.test(view.label) && /Engine: Hybrid Core/.test(view.title),
+  show(view)
+);
+check(
+  "the hover says what holds the rest of the card and what one run can take",
+  /This engine holds 1\.2 GB/.test(view.title) && /everything else \(the desktop, other programs\) holds 0\.6 GB/.test(view.title) && /A run can take up to 14\.9 GB/.test(view.title),
+  view.title
+);
+check(
+  "without a reading the pill names the card alone, and is not amber",
+  m.pillView(hybridId, hw5070, null).label === "5070 Ti" && m.pillView(hybridId, hw5070, null).tone === "ok"
+);
+check(
+  "with nothing answering at all it says so, dashed",
+  (() => {
+    const v = m.pillView(m.UNKNOWN_ENGINE, null, null);
+    return v.label === "Engine unknown" && v.tone === "unknown";
+  })()
+);
+check(
+  "amber only when one run could take less than 2 GB",
+  m.pillView(hybridId, hw5070, m.parseCard({ total_mb: 15900, free_mb: 1500, engine_mb: 0, budget_mb: 1500 })).tone === "low" &&
+    m.pillView(hybridId, hw5070, m.parseCard({ total_mb: 15900, free_mb: 2100, engine_mb: 0, budget_mb: 2100 })).tone === "ok" &&
+    view.tone === "ok"
+);
+check("the same card on the other vendor reads the same way", m.pillView(hybridId, hw9070, card).label === "9070 XT - 13.8 GB free");
+
+const pillSrc = fs.readFileSync(path.join(frontend, "src", "components", "shell", "EngineStatusPill.tsx"), "utf8");
+check(
+  "the pill keeps its hooks (data-engine-pill, data-kind, role=status) and prints the view's label",
+  /data-engine-pill/.test(pillSrc) && /data-kind=\{engine\.kind\}/.test(pillSrc) && /role="status"/.test(pillSrc) && /\{view\.label\}/.test(pillSrc) && /pillView\(engine, hardware, card\)/.test(pillSrc)
+);
+const engineStoreSrc = fs.readFileSync(path.join(frontend, "src", "store", "useEngineStore.ts"), "utf8");
+check(
+  "the store asks for the card only while the tab is in view, and keeps the last reading while it is not",
+  /document\.visibilityState !== "hidden"/.test(engineStoreSrc) && /"\/api\/v1\/system\/health\?card=1"/.test(engineStoreSrc) &&
+    /card: inView \? parseCard\(health\.card\) : state\.card/.test(engineStoreSrc)
+);
+const gatewayMain = fs.readFileSync(path.join(root, "backend", "app", "main.py"), "utf8");
+check(
+  "the gateway reads the card only when asked (?card=1), off the event loop, through the engine's own reader (the one a job's start uses)",
+  /async def system_health\(card: bool = False\)/.test(gatewayMain) && /if card:\s*\n\s*health\["card"\] = await _card_now\(\)/.test(gatewayMain) &&
+    /await asyncio\.to_thread\(engine_bridge\.with_live_card, worker_block, worker_pid=getattr\(state\.proc, "pid", None\)\)/.test(gatewayMain)
 );
 
 // =============================================================================================================

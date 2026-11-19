@@ -111,7 +111,7 @@ export interface ModelInfo {
   relative_path: string;
   /** Raw family key: first path segment under ckpts/ ("wan_2_2", "ltx_video", ...). */
   family: string;
-  /** Quantization tag: NVFP4-HQ | int8_convrot | Q6_K | Q8_0 | Q4_K_M | bf16. */
+  /** Quantization tag: NVFP4-HQ | W4A8 | int8_convrot | Q6_K | Q8_0 | Q4_K_M | bf16. */
   quant: string;
   size_gb: number;
   /** Render target: a still image model or a video model (null when the engine does not know it). */
@@ -158,6 +158,26 @@ export interface ModelRoute {
   qualification?: string;
   /** True when an environment override decided the route, not the manifest. */
   forced?: boolean;
+  /**
+   * True when the route's core holds the clip's first frame itself (the gateway's `routing.first_frame_stage`): the
+   * worker's video encoder turns the start picture into latents once and the C++ engine renders the clip, so a first
+   * frame does not move the job to the Python worker. Published only when true; a last frame moves it unless
+   * `last_frame` says the core takes that too.
+   */
+  first_frame?: boolean;
+  /**
+   * True when the route's core guides the clip with its last frame itself (the gateway's `routing.last_frame_stage`):
+   * the worker's video encoder turns the end picture into latents once, the C++ engine appends them to the clip as a
+   * guide and renders it, so a last frame does not move the job to the Python worker. A stage of its own, claimed and
+   * judged apart from `first_frame`; published only when true.
+   */
+  last_frame?: boolean;
+  /**
+   * True when the route takes a camera move (the entry's `accepts.camera_motion`, M1-048): the gateway puts the move into the words of the prompt
+   * before the text is read, as the old worker always did, and never tells the core of it, so a move does not fail the job here. Published only
+   * when true; every other core route refuses a move other than "static", and so does a forced native route (it skips the gateway's step).
+   */
+  camera_motion?: boolean;
 }
 
 /**

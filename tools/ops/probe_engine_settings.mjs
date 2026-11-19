@@ -60,6 +60,42 @@ check("the backend line reads 'AMD · ROCm'", lib.describeBackend(hw) === "AMD �
 check("a CUDA machine reads 'NVIDIA · CUDA'", lib.describeBackend({ ...hw, vendor: "NVIDIA", backend: "cuda" }) === "NVIDIA · CUDA");
 check("a machine with no worker yet says so instead of printing zeros",
   /not reported/.test(lib.describeVram(null)) && /not reported/.test(lib.describeBackend(null)));
+
+// ---- the status pill names the card the worker found, and measures it against that card's cap (NVIDIA Linux cell) ------
+const rtx = { vendor: "NVIDIA", backend: "cuda", device: "NVIDIA GeForce RTX 5070 Ti", total_vram_mb: 15833.4, vram_cap_mb: 13458, attention_modes: ["auto", "sdpa"] };
+check("the pill names the RX 7900 XTX until a worker has reported, and when it reports one",
+  lib.cardShortName(null) === "RX 7900 XTX" && lib.cardShortName(hw) === "RX 7900 XTX", `${lib.cardShortName(null)} / ${lib.cardShortName(hw)}`);
+check("the pill names an RTX 5070 Ti as such, without the vendor and the family word",
+  lib.cardShortName(rtx) === "RTX 5070 Ti", lib.cardShortName(rtx));
+check("the pill's budget is the studio's 20.8 GB until a worker has reported, and for an AMD card whatever cap it reports",
+  lib.vramBudgetMb(null) === 21280 && lib.vramBudgetMb(hw) === 21280 && lib.budgetGb(lib.vramBudgetMb(hw)) === "20.8",
+  `${lib.vramBudgetMb(null)} / ${lib.vramBudgetMb(hw)}`);
+check("an RTX 5070 Ti is measured against the cap its worker reports, 13.1 GB, not against 20.8",
+  lib.vramBudgetMb(rtx) === 13458 && lib.budgetGb(lib.vramBudgetMb(rtx)) === "13.1", `${lib.vramBudgetMb(rtx)} ${lib.budgetGb(lib.vramBudgetMb(rtx))}`);
+check("a card that reports no cap falls back to the studio's budget, not to zero",
+  lib.vramBudgetMb({ ...rtx, vram_cap_mb: null }) === 21280 && lib.vramBudgetMb({ ...rtx, vram_cap_mb: 0 }) === 21280);
+// owner msg-55, msg-57: on a Linux host the guard cancels a job only when the card is out of room (less than 256 MB free), and the pill, on any vendor, is measured against that line
+const rtxLive = { ...rtx, vram_guard_limit_mb: 15449, vram_guard_live: true };
+check("on a host whose guard judges the card's free memory the pill is measured against that line: 15.1 GB, not the old 13.1",
+  lib.vramBudgetMb(rtxLive) === 15449 && lib.budgetGb(lib.vramBudgetMb(rtxLive)) === "15.1" && lib.liveGuardLimitMb(rtxLive) === 15449,
+  `${lib.vramBudgetMb(rtxLive)} ${lib.budgetGb(lib.vramBudgetMb(rtxLive))}`);
+check("an AMD card on such a host is measured against it too: a 16 GB card is not measured against 20.8 GB",
+  lib.vramBudgetMb({ ...hw, total_vram_mb: 16304, vram_guard_limit_mb: 15920, vram_guard_live: true }) === 15920);
+check("a guard line that is not the free-memory one (a Windows host) is not read: the old budgets stand",
+  lib.vramBudgetMb({ ...rtx, vram_guard_limit_mb: 14809, vram_guard_live: false }) === 13458
+    && lib.vramBudgetMb({ ...hw, vram_guard_limit_mb: 20876, vram_guard_live: false }) === 21280
+    && lib.liveGuardLimitMb({ ...rtx, vram_guard_limit_mb: 14809, vram_guard_live: false }) === null && lib.liveGuardLimitMb(null) === null);
+check("a live flag with no usable line falls back to what the page did before",
+  lib.vramBudgetMb({ ...rtx, vram_guard_live: true, vram_guard_limit_mb: 0 }) === 13458
+    && lib.vramBudgetMb({ ...rtx, vram_guard_live: true, vram_guard_limit_mb: null }) === 13458
+    && lib.vramBudgetMb({ ...rtx, vram_guard_live: true }) === 13458);
+check("the card line names the line the guard holds: 15.5 GB · cap 15.1 GB",
+  lib.describeVram(rtxLive) === "15.5 GB · cap 15.1 GB" && lib.describeVram(rtx) === "15.5 GB · cap 13.1 GB",
+  `${lib.describeVram(rtxLive)} / ${lib.describeVram(rtx)}`);
+check("the flyout and the settings tag keep 'Navi 31 - gfx1100' for the 7900 XTX and say what was found for any other card",
+  lib.cardArchLabels(null).flyout === "Navi 31 - gfx1100" && lib.cardArchLabels(hw).tag === "gfx1100"
+    && lib.cardArchLabels(rtx).flyout === "NVIDIA GeForce RTX 5070 Ti - cuda" && lib.cardArchLabels(rtx).tag === "cuda",
+  JSON.stringify([lib.cardArchLabels(null), lib.cardArchLabels(hw), lib.cardArchLabels(rtx)]));
 check("only the attention backends this card reports are offered, auto first",
   JSON.stringify(lib.attentionOptions({ ...base, hardware: hw }).map((o) => o.id)) === JSON.stringify(["auto", "veda", "flash", "sdpa"]),
   JSON.stringify(lib.attentionOptions({ ...base, hardware: hw }).map((o) => o.id)));

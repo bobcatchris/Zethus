@@ -1140,9 +1140,13 @@ def _maybe_cast_bias(bias, target_dtype):
     return bias.to(target_dtype)
 
 
-def _q4k_triton_weight(weight_tensor, device_tensor):
-    """(q4k_triton, raw, n_rows, n_cols) when `weight_tensor` is a Q4_K weight the HIP Triton path can serve for `device_tensor`, else None."""
-    if torch.version.hip is None or not torch.is_tensor(device_tensor) or not device_tensor.is_cuda:
+def _q4k_triton_weight(weight_tensor, device_tensor, flagged=False):
+    """(q4k_triton, raw, n_rows, n_cols) when `weight_tensor` is a Q4_K/Q6_K weight the Triton path can serve for `device_tensor`, else None.
+    A HIP build serves every such weight (as it always has). A CUDA build serves only the weights of modules the prompt enhancer flagged
+    (`flagged`, i.e. `_q4k_fast`) and only when `q4k_triton.vendor_enabled()` says so, so no other GGUF consumer changes behaviour."""
+    if not torch.is_tensor(device_tensor) or not device_tensor.is_cuda:
+        return None
+    if torch.version.hip is None and not flagged:
         return None
     qtype = _gguf_qtype_name(getattr(weight_tensor, "_tensor_type", None))
     if qtype not in ("Q4_K", "Q6_K"):
@@ -1164,11 +1168,12 @@ def _q4k_triton_weight(weight_tensor, device_tensor):
     return q4k_triton, raw, n_rows, n_cols
 
 
-def _q4k_triton_linear(weight_tensor, input_tensor, bias):
-    """Opt-in HIP path for a Q4_K weight (modules flagged `_q4k_fast` by the prompt enhancer): decode-size inputs run a Triton GEMV
-    straight on the packed blocks, with every weight rounded to the layer dtype exactly like the dense copy it replaces; larger inputs
-    dequantise transiently and use the regular GEMM. No dense copy of the model is kept resident. None -> caller uses the standard path."""
-    found = _q4k_triton_weight(weight_tensor, input_tensor)
+def _q4k_triton_linear(weight_tensor, input_tensor, bias, flagged=False):
+    """Triton path for a Q4_K/Q6_K weight (every weight on HIP; on CUDA the modules the prompt enhancer flagged `_q4k_fast`, unless
+    `WGP_Q4K_TRITON=0`): decode-size inputs run a Triton GEMV straight on the packed blocks, with every weight rounded to the layer dtype
+    exactly like the dense copy it replaces; larger inputs dequantise transiently and use the regular GEMM. No dense copy of the model is
+    kept resident. None -> caller uses the standard path."""
+    found = _q4k_triton_weight(weight_tensor, input_tensor, flagged)
     if found is None:
         return None
     q4k_triton, raw, n_rows, n_cols = found
@@ -1181,12 +1186,13 @@ def _q4k_triton_linear(weight_tensor, input_tensor, bias):
     except Exception as exc:
         q4k_triton.disable(f"{type(exc).__name__}: {exc}")
         return None
-    _gguf_log_once("q4k_triton_linear", "[GGUF] linear backend=Triton Q4_K/Q6_K on HIP (decode GEMV on the packed blocks, transient dequantisation for prefill, no dense weight copies).")
+    vendor = "HIP" if torch.version.hip is not None else "CUDA"
+    _gguf_log_once(f"q4k_triton_linear_{vendor}", f"[GGUF] linear backend=Triton Q4_K/Q6_K on {vendor} (decode GEMV on the packed blocks, transient dequantisation for prefill, no dense weight copies).")
     return out
 
 
-def _q4k_triton_embedding(weight_tensor, input_ids, dtype):
-    found = _q4k_triton_weight(weight_tensor, input_ids)
+def _q4k_triton_embedding(weight_tensor, input_ids, dtype, flagged=False):
+    found = _q4k_triton_weight(weight_tensor, input_ids, flagged)
     if found is None:
         return None
     q4k_triton, raw, n_rows, n_cols = found
@@ -1944,7 +1950,7 @@ class QLinearGGUF(QModuleMixin, torch.nn.Linear):
             input = apply_silu_mul(input, use_triton=optimized)
         if isinstance(qweight, GGUFWeightTensor):
             if getattr(self, "_q4k_fast", False):      # `self` may be a quanto router that borrows this forward
-                fast = _q4k_triton_linear(qweight, input, self.bias)
+                fast = _q4k_triton_linear(qweight, input, self.bias, flagged=True)
                 if fast is not None:
                     return fast
             return qweight.linear(input, bias=self.bias)
@@ -2240,7 +2246,7 @@ class QEmbedding(BaseQEmbedding):
             target_dtype = _resolve_default_dtype(self._gguf_default_dtype, fallback=torch.float16)
             if self.max_norm is None and not self.scale_grad_by_freq and not self.sparse:
                 if getattr(self, "_q4k_fast", False):
-                    fast_out = _q4k_triton_embedding(qweight, input, target_dtype)
+                    fast_out = _q4k_triton_embedding(qweight, input, target_dtype, flagged=True)
                     if fast_out is not None:
                         return self._apply_embed_scale(fast_out)
                 if _may_try_llamacpp_cuda_embedding(qweight, input):

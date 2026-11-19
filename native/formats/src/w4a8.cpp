@@ -51,14 +51,7 @@ Status decode_rows(const Layer& layer, std::uint32_t row_begin, std::uint32_t ro
     const std::uint8_t* scales = layer.scales.data() + static_cast<std::size_t>(row) * groups;
     std::int8_t* out = dst + static_cast<std::size_t>(row - row_begin) * layer.in_features;
     for (std::uint32_t group = 0; group < groups; ++group) {
-      const std::uint8_t scale_byte = scales[group];
-      if (scale_byte == 0x7F || scale_byte == 0xFF) {
-        // Z-809: A NaN E4M3 scale byte zeroes its group of 16 values
-        std::memset(out, 0, kGroup);
-        out += kGroup;
-        continue;
-      }
-      const float scale = nvfp4::e4m3_value(scale_byte);
+      const float scale = nvfp4::e4m3_value(scales[group]);
       const std::uint8_t* bytes = packed + static_cast<std::size_t>(group) * (kGroup / 2);
       for (std::uint32_t i = 0; i < kGroup / 2; ++i) {
         const unsigned byte = bytes[i];

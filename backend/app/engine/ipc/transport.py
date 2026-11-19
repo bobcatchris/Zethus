@@ -44,6 +44,10 @@ class _Stream:
         view = memoryview(data)
         while view:
             written = self._write(view)
+            if written is None:
+                # socket.sendall (the unix-domain endpoints): returns None, and has already written the whole buffer or raised. Reading None
+                # as "zero bytes written" re-sent the same frame until the peer gave up, so on POSIX no handshake ever completed.
+                return
             view = view[written:]
 
     def close(self) -> None:
@@ -71,13 +75,34 @@ def connect(endpoint: str, timeout_s: float = 10.0, write_timeout_ms: int = 5000
     return _connect_uds(endpoint, timeout_s)
 
 
+def _uds_closer(sock):
+    """The close of a unix-domain stream: shutdown first, then close.
+
+    ``close()`` alone does not end a connection another thread is blocked reading. The client's two pump threads sit in
+    ``recv`` for the life of the session; on Linux an in-flight ``recv`` keeps the file description alive after ``close(fd)``,
+    so the peer never saw an EOF and the core counted the session as open until this whole process died. A health probe that
+    connects and closes (it does, per TTL) therefore left a session behind every time, and the ninth probe found the core
+    "full" (control connection refused: 8 sessions are already open): the gateway then reported no core and routed to the
+    Python worker. A Windows handle closed under a pending overlapped read is cancelled by the system; a socket is not.
+    ``shutdown`` wakes the blocked reader (``recv`` returns b"") and sends the FIN the core is waiting for."""
+    import socket
+
+    def close() -> None:
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass                              # already closed by the peer: nothing to wake
+        sock.close()
+    return close
+
+
 def _connect_uds(endpoint: str, timeout_s: float) -> _Stream:
     import socket
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     sock.settimeout(timeout_s)
     sock.connect(endpoint)                    # FileNotFoundError when nothing listens
     sock.settimeout(None)                     # blocking afterwards; pumps own their threads
-    return _Stream(sock, sock.recv, sock.sendall, sock.close)
+    return _Stream(sock, sock.recv, sock.sendall, _uds_closer(sock))
 
 
 # --- Windows overlapped plumbing (stdlib ctypes, no pywin32) ------------------------------
@@ -252,7 +277,7 @@ def _serve_uds(endpoint: str, should_continue, timeout_s: float):
             except OSError:
                 return                                    # listener closed under us
             sock.settimeout(None)
-            yield _Stream(sock, sock.recv, sock.sendall, sock.close)
+            yield _Stream(sock, sock.recv, sock.sendall, _uds_closer(sock))
     finally:
         try:
             server.close()

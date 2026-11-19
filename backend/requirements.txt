@@ -39,3 +39,7 @@ Pillow>=10.0
 psutil>=5.9
 accelerate>=0.30
 optimum-quanto>=0.2.0
+# GGUF checkpoints (the Prompt+ language model, Q4_K/Q6_K weights: shared/qtypes/gguf.py) and the language model's decode-cache block hashes
+# (llm_engines/lmgp block_manager.py); the engine imports both, and Prompt+ cannot load its language model without them
+gguf>=0.10
+xxhash>=3.0

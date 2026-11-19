@@ -26,11 +26,12 @@
 // sampler's. Each stream has its own layout, optional mask and clean latent: the streams have different token counts (video 64 and
 // audio 67 in the golden pass) and may have different widths.
 //
-// The joint transformer takes every token of a stream at the stream's own noise level (Ltx25JointModel refuses a token_scale), which
-// is the pass without conditioning: masks of ones (the arguments may be omitted). A lane with a mask is the arithmetic of
-// conditioned passes, judged against the engine's loop with a velocity that is a plain tensor; around the joint model it needs a
-// transformer that takes per-token timesteps, which the joint model does not yet. joint_model_velocity() hands a token scale to the
-// model unchanged, so such a pass is refused by the model (Errc::Unsupported) rather than run wrongly.
+// A lane with a mask is the arithmetic of a conditioned pass (tokens held at a clean latent: image conditioning), judged against the
+// engine's loop with a velocity that is a plain tensor. Around the joint model such a pass needs the transformer to take per-token
+// timesteps: the VIDEO stream's does (Ltx25JointModel forms its AdaLN and cross conditioning once for each run of tokens with an equal
+// share of sigma, see ltx25_joint.hpp), the audio stream's does not (a token scale on it is refused with Errc::Unsupported, never run
+// wrongly). joint_model_velocity() hands each stream's token scale to the model unchanged; a pass without conditioning has masks of ones
+// (the arguments may be omitted) and no token scale.
 //
 // Layout and error handling are the single-stream sampler's: latents are [tokens, channels] float32, row-major; errors come back as
 // Result and Status; a schedule that is not descending, a velocity or a state with a non-finite value, an ancestral step whose
@@ -122,8 +123,8 @@ struct JointStepContext {
   std::span<const float> audio_positions;
   std::span<const float> audio_context;
   bool capture_stages{false};  // ask the model for its intermediate tensors on every call
-  // Each stream's share of sigma per token ([tokens], or empty for every token at sigma): handed to the model as it is; the joint
-  // model refuses a non-empty one (see the top of this file).
+  // Each stream's share of sigma per token ([tokens], or empty for every token at sigma): handed to the model as it is (token_scale_from_mask
+  // makes the video's from its mask); the joint model takes one for the video stream and refuses one for the audio stream (see the top of this file).
   std::span<const float> video_token_scale;
   std::span<const float> audio_token_scale;
   bool has_negative{false};

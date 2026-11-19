@@ -1,0 +1,121 @@
+{
+  "schema": "zethus.gpu-check/1",
+  "stamp": "20261109-062707",
+  "agent": "Agent-Nvidia-TP1",
+  "task": "nvfinal_cuda_h3_video_vae_encoder_test",
+  "verdict": "PASS",
+  "dry_run": false,
+  "what_ran": {
+    "test": "cuda_h3_video_vae_encoder_test",
+    "filter": null,
+    "command": [
+      "/home/chris/wt-zethus-amd-tp1-scratch/wt-cuda/Temp/build/linux-gcc-cuda-release/bin/cuda_h3_video_vae_encoder_test"
+    ],
+    "exit_code": 0,
+    "timed_out": false,
+    "tests_run": 16,
+    "failed": 0,
+    "skipped": 0,
+    "duration_s": 29.159,
+    "started": "2026-11-09T06:27:08-05:00"
+  },
+  "code": {
+    "commit": "f8088373538f2b34fe18195b9fde09e060f05d57",
+    "branch": "HEAD",
+    "tree_dirty": false,
+    "test_binary_sha256": "3614eb7f0fa6fa4c5683bd23bb0cfb372d2f37358793caf66d93a58ca8641275",
+    "cuda_plugin_sha256": "bc904a6cac3b137ae04d4b4efb96842e5aedc8fec369b755c5d1f0613f8bfbe6"
+  },
+  "device": {
+    "index": "0",
+    "name": "NVIDIA GeForce RTX 5070 Ti",
+    "uuid": "GPU-8f74b7ef-8b70-3881-1e98-4cef030be7ef",
+    "compute_capability": "12.0",
+    "memory_total_mib": 16303,
+    "driver": "595.99.02",
+    "pcie": "gen5 x4"
+  },
+  "toolchain": {
+    "cuda_toolkit": "Cuda compilation tools, release 13.2, V13.2.86 | Build cuda_13.2.r13.2/compiler.37953736_0",
+    "host": "Linux-7.0.0-42-generic-x86_64-with-glibc2.39",
+    "python": "3.12.3"
+  },
+  "preconditions": {
+    "free_mib_before": 15348,
+    "used_mib_before": 486,
+    "compute_contexts_before": [
+      {
+        "pid": 1098090,
+        "name": "/snap/obsidian/72/app/obsidian --type=gpu-process --no-sandbox --ozone-platform=wayland --render-node-override=/dev/dri/renderD128 --enable-crash-reporter=9b73facf-ae78-4bd2-87ac-ac3d9ff6c1f8?no_channel --user-data-dir=/home/chris/.config/obsidian --gpu-preferences=WAAAAAAAAAAgAQAEAAAAAAAAAAAAAGAAQAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAgAAAAAAAAAAAAAAAAAAACAAAAAAAAAAIAAAAAAAAAAAAAAAAAAAAAgAAAAAAAAACAAAAAAAAAAIAAAAAAAAAA== --shared-files --field-trial-handle=3?i?3870285559447713980?5143884100853935247?262144 --enable-features=GlobalShortcutsPortalPreferredTrigger?PdfUseShowSaveFilePicker?SharedArrayBuffer --disable-features=DropInputEventsWhilePaintHolding?LocalNetworkAccessChecks?ScreenAIOCREnabled?SpareRendererForSitePerProcess?TraceSiteInstanceGetProcessCreation --variations-seed-version --pseudonymization-salt-handle=7?i?12465946940705942736?1180238600898369879?4 --trace-process-track-uuid=3190708988185955192 --log-level=3",
+        "used_mib": 41
+      }
+    ],
+    "allowed_processes": [
+      "obsidian",
+      "moonlight"
+    ],
+    "min_free_mib": 2048,
+    "memory_cap": "8G",
+    "visible": {
+      "CUDA_VISIBLE_DEVICES": "0",
+      "HIP_VISIBLE_DEVICES": "-1",
+      "ROCR_VISIBLE_DEVICES": "-1"
+    }
+  },
+  "memory": {
+    "board_used_baseline_mib": 486,
+    "board_used_peak_mib": 1242,
+    "board_peak_over_baseline_mib": 756,
+    "board_free_min_mib": 14593,
+    "peak_at_s_after_start": 3.018,
+    "board_samples_during_run": 295,
+    "sample_interval_ms": 100,
+    "child_process_peak_mib": 750,
+    "child_samples": 145,
+    "board_used_after_mib": 486,
+    "compute_contexts_after": [
+      {
+        "pid": 1098090,
+        "name": "/snap/obsidian/72/app/obsidian --type=gpu-process --no-sandbox --ozone-platform=wayland --render-node-override=/dev/dri/renderD128 --enable-crash-reporter=9b73facf-ae78-4bd2-87ac-ac3d9ff6c1f8?no_channel --user-data-dir=/home/chris/.config/obsidian --gpu-preferences=WAAAAAAAAAAgAQAEAAAAAAAAAAAAAGAAQAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAgAAAAAAAAAAAAAAAAAAACAAAAAAAAAAIAAAAAAAAAAAAAAAAAAAAAgAAAAAAAAACAAAAAAAAAAIAAAAAAAAAA== --shared-files --field-trial-handle=3?i?3870285559447713980?5143884100853935247?262144 --enable-features=GlobalShortcutsPortalPreferredTrigger?PdfUseShowSaveFilePicker?SharedArrayBuffer --disable-features=DropInputEventsWhilePaintHolding?LocalNetworkAccessChecks?ScreenAIOCREnabled?SpareRendererForSitePerProcess?TraceSiteInstanceGetProcessCreation --variations-seed-version --pseudonymization-salt-handle=7?i?12465946940705942736?1180238600898369879?4 --trace-process-track-uuid=3190708988185955192 --log-level=3",
+        "used_mib": 41
+      }
+    ],
+    "host_paged_allocation_scan": {
+      "calls_searched": [
+        "cudaMallocManaged",
+        "cudaHostAlloc",
+        "cudaMallocHost",
+        "cudaHostRegister",
+        "cuMemAllocManaged",
+        "cuMemHostAlloc",
+        "cuMemAllocHost"
+      ],
+      "scope": [
+        "native/backends/cuda",
+        "backend/app/kernels/src"
+      ],
+      "found": [
+        "native/backends/cuda/src/cuda_context.cpp: cudaHostAlloc",
+        "native/backends/cuda/src/vendor.cpp: cudaHostAlloc"
+      ]
+    }
+  },
+  "log": {
+    "path": "Temp/gpu_check/20261109-062707/cuda_h3_video_vae_encoder_test.log",
+    "timeline": "Temp/gpu_check/20261109-062707/gpu_memory_timeline.csv",
+    "tail": [
+      "[ RUN    ] h3_video_vae_encoder_golden.a_picture_of_six_tiles_is_the_engines_encode",
+      "  48 x 64 picture in 6 tiles on the real checkpoint: rel_l2 1.416e-06 (limit 2.0e-03), max |err| 2.432e-05 of peak 1.005e+01; 103 ms (tiles 103, stitch 0.0)",
+      "[     OK ] h3_video_vae_encoder_golden.a_picture_of_six_tiles_is_the_engines_encode",
+      "[ RUN    ] h3_video_vae_encoder_golden.a_tile_that_does_not_fit_is_refused_and_a_cancel_ends_the_encode",
+      "[     OK ] h3_video_vae_encoder_golden.a_tile_that_does_not_fit_is_refused_and_a_cancel_ends_the_encode",
+      "[ RUN    ] h3_video_vae_encoder_golden.a_whole_832x480_picture_on_the_card",
+      "  encoder created in 428 ms",
+      "  run 0: 480 x 832 picture -> 30 x 52 cells in 8977 ms (12 tiles, tiles 8977 ms, stitch 0.1 ms); 0 non-finite, peak |moment| 11.46",
+      "  run 1: 480 x 832 picture -> 30 x 52 cells in 8935 ms (12 tiles, tiles 8935 ms, stitch 0.1 ms); 0 non-finite, peak |moment| 11.46",
+      "  run 2: 480 x 832 picture -> 30 x 52 cells in 8935 ms (12 tiles, tiles 8934 ms, stitch 0.1 ms); 0 non-finite, peak |moment| 11.46",
+      "[     OK ] h3_video_vae_encoder_golden.a_whole_832x480_picture_on_the_card",
+      "16 tests run, 0 failed, 0 skipped (29.07 s)"
+    ]
+  }
+}

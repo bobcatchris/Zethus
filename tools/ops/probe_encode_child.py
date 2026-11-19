@@ -163,7 +163,7 @@ def main() -> int:
     import types
     import app.engine as engine_pkg
     fake_pacing = types.SimpleNamespace(last_process_shared_mb=0.0, last_process_dedicated_mb=123.0, _gpu_memory_counters=lambda: None,
-                                        pinned_registered_mb=lambda: 0.0, pinned_allocator_mb=lambda: 0.0)
+                                        pinned_registered_mb=lambda: 0.0, pinned_allocator_mb=lambda: 0.0, spill_is_evicted_vram=lambda: False)
     fake_accounting = types.SimpleNamespace(spill_mb=lambda shared, registered, allocator: 0.0)
     saved = {name: (sys.modules.get(f"app.engine.{name}"), getattr(engine_pkg, name, None)) for name in ("rocm_pacing", "shared_accounting")}
 
@@ -251,10 +251,18 @@ def main() -> int:
         except encode_child.EncodeChildFailed as exc:
             check("Q4. an array file that will not read is a named failure, not a bare ValueError", "did not leave readable" in str(exc), str(exc)[:110])
         try:
-            encode_child.restore_arrays({"arrays": {"text_hidden_states": "..\\..\\escape.npy"}}, hand)
+            encode_child.restore_arrays({"arrays": {"text_hidden_states": "../../escape.npy"}}, hand)
             check("Q5. an array name outside the result's directory is refused", False, "no exception")
         except encode_child.EncodeChildFailed as exc:
             check("Q5. an array name outside the result's directory is refused", "outside its own directory" in str(exc), str(exc)[:110])
+        # the backslash spelling is a separator only where the OS says so: on Windows it is the same refusal, on
+        # POSIX it is one odd file name that does not exist in the directory - still a named failure, never a read outside
+        try:
+            encode_child.restore_arrays({"arrays": {"text_hidden_states": "..\\..\\escape.npy"}}, hand)
+            check("Q5b. the backslash spelling of that name is a named failure too", False, "no exception")
+        except encode_child.EncodeChildFailed as exc:
+            check("Q5b. the backslash spelling of that name is a named failure too",
+                  "outside its own directory" in str(exc) or "did not leave readable" in str(exc), str(exc)[:110])
 
         request_file = TMP / "child_request.json"
         child_dir = TMP / "child_run"
@@ -320,7 +328,7 @@ def main() -> int:
                 "import app.engine as engine_pkg",
                 "from app.engine import encode_child, engine_bridge",
                 "pacing = types.SimpleNamespace(last_process_shared_mb=0.0, last_process_dedicated_mb=123.0, _gpu_memory_counters=lambda: None,",
-                "                               pinned_registered_mb=lambda: 0.0, pinned_allocator_mb=lambda: 0.0)",
+                "                               pinned_registered_mb=lambda: 0.0, pinned_allocator_mb=lambda: 0.0, spill_is_evicted_vram=lambda: False)",
                 "accounting = types.SimpleNamespace(spill_mb=lambda shared, registered, allocator: 0.0)",
                 "for stand_name, stand_in in (('rocm_pacing', pacing), ('shared_accounting', accounting)):",
                 "    sys.modules['app.engine.' + stand_name] = stand_in",
@@ -420,6 +428,66 @@ def main() -> int:
           encode_child.judged_peak_of({"peak_judged_mb": 120.0, "peak_shared_process_mb": 900.0}) == 120.0
           and encode_child.judged_peak_of({"peak_shared_process_mb": 900.0}) == 900.0
           and encode_child.judged_peak_of(None) == 0.0)
+
+    # P. the profile the user chose in Settings reaches the child: the choice is process-local to the
+    # worker (config._USER_MEMORY_PROFILE), a child is a fresh interpreter, so the request has to carry it
+    import inspect
+    import shutil
+    from app import config as _config
+    from app.engine import engine_bridge as _bridge
+
+    saved_profile = (_config._USER_MEMORY_PROFILE, _config.MEMORY_PROFILE)
+    real_run_child = encode_child.run_child
+    seen: dict = {}
+
+    def _record_run_child(request, **kwargs):
+        seen["request"] = dict(request)
+        seen["dir"] = Path(kwargs["result_path"]).parent
+        return {"arrays": {}, "spill": {}}
+
+    def _request_for(chosen):
+        _config.set_memory_profile(chosen)
+        encode_child.run_child = _record_run_child
+        try:
+            _bridge._encode_text_via_child("ltx25_distilled", "a prompt", "")
+        finally:
+            encode_child.run_child = real_run_child
+            staging_dir = seen.pop("dir", None)                    # the parent's own staging dir (it never removes it)
+            if staging_dir is not None:
+                shutil.rmtree(staging_dir, ignore_errors=True)
+        return seen["request"]
+
+    try:
+        check("P. the parent's request carries the profile the user chose",
+              _request_for(2).get("memory_profile") == 2 and _request_for(1).get("memory_profile") == 1,
+              str(seen.get("request"))[:140])
+        check("P2. while the split default decides the request says null, so nothing changes",
+              "memory_profile" in _request_for(None) and _request_for(None)["memory_profile"] is None)
+
+        _config.set_memory_profile(None)
+        check("P3. a null, a zero and a missing key apply nothing",
+              encode_child.apply_request_profile({"memory_profile": None}) is None
+              and encode_child.apply_request_profile({"memory_profile": 0}) is None
+              and encode_child.apply_request_profile({}) is None
+              and _config.memory_profile_override() is None and _config.set_profile_for_kind("video") == 4
+              and _config.set_profile_for_kind("image") == 1)
+        applied = encode_child.apply_request_profile({"memory_profile": 2})
+        check("P4. a chosen profile is applied in the child and wins over the video default",
+              applied == 2 and _config.memory_profile_override() == 2 and _config.set_profile_for_kind("video") == 2,
+              f"applied {applied}, video kind now {_config.set_profile_for_kind('video')}")
+        try:
+            encode_child.apply_request_profile({"memory_profile": 3})
+            refused = False
+        except ValueError:
+            refused = True
+        check("P5. a profile the memory manager does not have is refused by name, not applied", refused)
+        source_text = inspect.getsource(encode_child.child_main)
+        check("P6. the child applies it before it builds the encoder",
+              "apply_request_profile(request)" in source_text
+              and source_text.index("apply_request_profile(request)") < source_text.index("_encode_text_only"))
+    finally:
+        _config._USER_MEMORY_PROFILE, _config.MEMORY_PROFILE = saved_profile
+        encode_child.run_child = real_run_child
 
     # F. stop_child actually ends a live process
     sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -184,26 +185,72 @@ def kill_tree(proc: subprocess.Popen) -> None:
         proc.kill()
 
 
-def run_capture(cmd: list[str], cwd: Path, timeout_s: float) -> tuple[str, bool]:
-    """(stdout + stderr, timed_out). On the limit the whole process tree is killed and what it had printed is kept."""
-    proc = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+def run_capture_rc(cmd: list[str], cwd: Path, timeout_s: float, env: dict | None = None) -> tuple[str, bool, int | None]:
+    """(stdout + stderr, timed_out, exit code). On the limit the whole process tree is killed and what it had printed is kept; the exit code is None then."""
+    proc = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", env=env)
     try:
         text, _ = proc.communicate(timeout=timeout_s)
-        return text or "", False
+        return text or "", False, proc.returncode
     except subprocess.TimeoutExpired:
         kill_tree(proc)
         try:
             text, _ = proc.communicate(timeout=30)
         except subprocess.TimeoutExpired:
             text = ""
-        return (text or "") + "\n[native_suite] timed out\n", True
+        return (text or "") + "\n[native_suite] timed out\n", True, None
+
+
+def run_capture(cmd: list[str], cwd: Path, timeout_s: float, env: dict | None = None) -> tuple[str, bool]:
+    """(stdout + stderr, timed_out). On the limit the whole process tree is killed and what it had printed is kept."""
+    text, timed_out, _ = run_capture_rc(cmd, cwd, timeout_s, env)
+    return text, timed_out
+
+
+POSIX_PRESET = "linux-gcc-release"
+
+
+def has_powershell() -> bool:
+    return any(shutil.which(exe) for exe in ("pwsh", "powershell"))
+
+
+def posix_build_and_run(repo: Path, preset: str, pattern: str, timeout_s: int) -> tuple[str, bool]:
+    """The same two steps without PowerShell, for a Linux checkout (the AMD and NVIDIA lanes' hosts; build.ps1 is the Windows driver): configure and build the
+    preset (the Windows default name maps to the host preset, linux-gcc-release: host libraries, mock backend, the CPU tests, GPU-labelled tests excluded), then
+    `ctest --preset P -R pattern`. It prints "[build] ctest" between the two, the marker the Windows driver prints, so one judge reads both. Temp is the repo's own
+    (AGENTS.md rule 2) and the build takes ZETHUS_NATIVE_JOBS jobs (default 3: this host is also somebody's desktop; run the suite under `nice` to be gentler still)."""
+    preset = POSIX_PRESET if preset == DEFAULT_PRESET else preset
+    scratch = repo / "Temp" / "tmp"
+    scratch.mkdir(parents=True, exist_ok=True)
+    env = {**os.environ, "TMPDIR": str(scratch)}
+    jobs = os.environ.get("ZETHUS_NATIVE_JOBS", "3")
+    begun = time.monotonic()
+    text = ""
+    for cmd in (["cmake", "--preset", preset], ["cmake", "--build", "--preset", preset, "-j", jobs]):
+        if not shutil.which(cmd[0]):
+            return text + f"\n[native_suite] build failed: {cmd[0]} is not on PATH\n", False
+        left = max(1.0, timeout_s - (time.monotonic() - begun))
+        out, timed_out, code = run_capture_rc(cmd, repo, left, env)
+        text += out
+        if timed_out:
+            return text, True
+        if code != 0:
+            return text + f"\n[native_suite] build failed: {' '.join(cmd[:2])} exited {code}\n", False
+    text += "\n[build] ctest\n"
+    left = max(1.0, timeout_s - (time.monotonic() - begun))
+    out, timed_out = run_capture(["ctest", "--preset", preset, "-R", pattern], repo, left, env)
+    return text + out, timed_out
 
 
 def build_and_run(repo: Path, preset: str, targets: tuple[str, ...], timeout_s: int) -> tuple[str, bool, float, bool]:
-    """build.ps1 -Preset P -Test -Filter '^(a|b|...)$': builds everything (ctest needs the exes), then runs only the named tests. Returns (output, build_ok, seconds, timed_out)."""
+    """build.ps1 -Preset P -Test -Filter '^(a|b|...)$': builds everything (ctest needs the exes), then runs only the named tests. Returns (output, build_ok, seconds, timed_out).
+
+    With no PowerShell on a non-Windows host the same steps run through cmake and ctest (posix_build_and_run)."""
     pattern = "^(" + "|".join(re.escape(t) for t in targets) + ")$"
-    cmd = shell() + [str(repo / "native" / "tools" / "build.ps1"), "-Preset", preset, "-Test", "-Filter", pattern]
     begun = time.monotonic()
+    if sys.platform != "win32" and not has_powershell():
+        text, timed_out = posix_build_and_run(repo, preset, pattern, timeout_s)
+        return text, "[build] ctest" in text, time.monotonic() - begun, timed_out
+    cmd = shell() + [str(repo / "native" / "tools" / "build.ps1"), "-Preset", preset, "-Test", "-Filter", pattern]
     text, timed_out = run_capture(cmd, repo, timeout_s)
     # The build ended well when its driver printed that it started ctest: the driver prints "[build] ctest" only after the build step passed.
     build_ok = "[build] ctest" in text

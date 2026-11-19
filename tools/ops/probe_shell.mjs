@@ -1,7 +1,7 @@
 // CPU-only probe for the three-panel studio shell (BOARD Z-040):
 //   frontend/src/lib/shellLayout.ts      where the sidebar and the inspector go at a window width
 //   frontend/src/store/useShellStore.ts  what the user chose, the open drawer, the width; what is kept in the browser
-//   frontend/src/lib/precision.ts        the BF16 / FP8 / INT8 / NVFP4-HQ badges of a checkpoint's family
+//   frontend/src/lib/precision.ts        the BF16 / FP8 / INT8 / W4A8 / NVFP4-HQ badges of a checkpoint's model line
 //   frontend/src/lib/stageView.ts        zoom and pan of a still on the stage
 //   frontend/src/lib/projectList.ts      the rows of the sidebar's project list
 // Nothing here draws: the panels, the drawers, the sheet and the zoom controls need a browser and are checked in
@@ -95,7 +95,7 @@ const {
   canDock, shellMode, toggleKind, nextDrawer, drawerAfterResize,
   STAGE_MAX_ZOOM, STAGE_ZOOM_STEP, STAGE_DOUBLE_CLICK_ZOOM,
   restView, isZoomed, actualScale, zoomPercent, stepZoom, zoomBy, zoomToActual, toggleZoom, dragView, pinchStage, keepView,
-  PRECISIONS, precisionOf, precisionBadges,
+  PRECISIONS, precisionOf, precisionBadges, PRECISION_MEANING, PRECISION_NOTE,
   shotCount, thumbOf, projectRows, relativeAge, toContent,
 } = base;
 
@@ -313,44 +313,84 @@ const ltxBf16 = model("ltx_bf16", "ltx_video", "bf16", { relative_path: "ltx_vid
 const catalogue = [wan, eros, fl2va, qwen, qwenTurbo, gguf, ltxBf16];
 const states = (r) => r.badges.map((b) => `${b.precision}:${b.state}${b.model ? "=" + b.model.model_id : ""}`);
 
-check("the four badges, in order", same([...PRECISIONS], ["BF16", "FP8", "INT8", "NVFP4-HQ"]));
+check("the five badges, in order", same([...PRECISIONS], ["BF16", "FP8", "INT8", "W4A8", "NVFP4-HQ"]));
 check("bf16 in any case is BF16", precisionOf("bf16") === "BF16" && precisionOf("BF16") === "BF16" && precisionOf("  bf16  ") === "BF16");
 check("fp8 and its variants are FP8", precisionOf("fp8") === "FP8" && precisionOf("FP8mixed") === "FP8" && precisionOf("fp8_e4m3") === "FP8");
 check("int8 and int8_convrot are INT8", precisionOf("int8") === "INT8" && precisionOf("int8_convrot") === "INT8" && precisionOf("INT8_ConvRot") === "INT8");
 check("NVFP4-HQ and nvfp4 are NVFP4-HQ", precisionOf("NVFP4-HQ") === "NVFP4-HQ" && precisionOf("nvfp4") === "NVFP4-HQ");
+check("W4A8 in any case is W4A8, and is not read as BF16 or INT8", precisionOf("W4A8") === "W4A8" && precisionOf("w4a8") === "W4A8" && precisionOf("w4a8_mixed") === "W4A8" && precisionOf("  W4A8 ") === "W4A8");
 check("a GGUF quant, an unknown format, nothing: no badge", precisionOf("Q6_K") === null && precisionOf("Q8_0") === null && precisionOf("fp16") === null && precisionOf("bf16x") === null && precisionOf("int4") === null && precisionOf("") === null && precisionOf(null) === null && precisionOf(undefined) === null);
 
 const onEros = precisionBadges(catalogue, eros);
 check("Eros picked: NVFP4-HQ is active, INT8 switches to the FL2VA checkpoint, BF16 and FP8 are absent",
-  same(states(onEros), ["BF16:absent", "FP8:absent", "INT8:available=h3_fl2va", "NVFP4-HQ:active=h3_eros"]), show(states(onEros)));
+  same(states(onEros), ["BF16:absent", "FP8:absent", "INT8:available=h3_fl2va", "W4A8:absent", "NVFP4-HQ:active=h3_eros"]), show(states(onEros)));
 const onFl2va = precisionBadges(catalogue, fl2va);
 check("FL2VA picked: INT8 is active, NVFP4-HQ switches to Eros",
-  same(states(onFl2va), ["BF16:absent", "FP8:absent", "INT8:active=h3_fl2va", "NVFP4-HQ:available=h3_eros"]), show(states(onFl2va)));
-check("Wan 2.2 alone: BF16 active, the others absent", same(states(precisionBadges(catalogue, wan)), ["BF16:active=wan_bf16", "FP8:absent", "INT8:absent", "NVFP4-HQ:absent"]));
+  same(states(onFl2va), ["BF16:absent", "FP8:absent", "INT8:active=h3_fl2va", "W4A8:absent", "NVFP4-HQ:available=h3_eros"]), show(states(onFl2va)));
+check("Wan 2.2 alone: BF16 active, the others absent", same(states(precisionBadges(catalogue, wan)), ["BF16:active=wan_bf16", "FP8:absent", "INT8:absent", "W4A8:absent", "NVFP4-HQ:absent"]));
 const onQwen = precisionBadges(catalogue, qwen);
 check("an image checkpoint is not offered the video checkpoints' precisions (the H3 INT8 is not its sibling)",
-  same(states(onQwen), ["BF16:absent", "FP8:absent", "INT8:active=qwen_int8", "NVFP4-HQ:absent"]), show(states(onQwen)));
+  same(states(onQwen), ["BF16:absent", "FP8:absent", "INT8:active=qwen_int8", "W4A8:absent", "NVFP4-HQ:absent"]), show(states(onQwen)));
 check("the active badge is the picked checkpoint itself, not a twin of the same precision", onQwen.badges[2].model === qwen && precisionBadges(catalogue, qwenTurbo).badges[2].model === qwenTurbo);
 const onGguf = precisionBadges(catalogue, gguf);
 check("a GGUF checkpoint: no active badge, its own format is named, BF16 of the family is offered",
-  same(states(onGguf), ["BF16:available=ltx_bf16", "FP8:absent", "INT8:absent", "NVFP4-HQ:absent"]) && onGguf.other === "Q6_K", show([states(onGguf), onGguf.other]));
-check("a checkpoint in one of the four precisions has no `other`", onEros.other === null && onFl2va.other === null && precisionBadges(catalogue, wan).other === null);
+  same(states(onGguf), ["BF16:available=ltx_bf16", "FP8:absent", "INT8:absent", "W4A8:absent", "NVFP4-HQ:absent"]) && onGguf.other === "Q6_K", show([states(onGguf), onGguf.other]));
+check("a checkpoint in one of the five precisions has no `other`", onEros.other === null && onFl2va.other === null && precisionBadges(catalogue, wan).other === null);
 const none = precisionBadges(catalogue, null);
-check("nothing picked: every badge absent, no other", same(states(none), ["BF16:absent", "FP8:absent", "INT8:absent", "NVFP4-HQ:absent"]) && none.other === null);
+check("nothing picked: every badge absent, no other", same(states(none), ["BF16:absent", "FP8:absent", "INT8:absent", "W4A8:absent", "NVFP4-HQ:absent"]) && none.other === null);
 const raw = model("h3_raw", "minimax_h3", "bf16", { role: "raw" });
 const notRunnable = model("h3_stub", "minimax_h3", "bf16", { runnable: false });
-check("a raw file or a checkpoint with no pipeline is not offered", same(states(precisionBadges([eros, raw, notRunnable], eros)), ["BF16:absent", "FP8:absent", "INT8:absent", "NVFP4-HQ:active=h3_eros"]));
+check("a raw file or a checkpoint with no pipeline is not offered", same(states(precisionBadges([eros, raw, notRunnable], eros)), ["BF16:absent", "FP8:absent", "INT8:absent", "W4A8:absent", "NVFP4-HQ:active=h3_eros"]));
 const intA = model("h3_int8_a", "minimax_h3", "int8_convrot");
 const intB = model("h3_int8_b", "minimax_h3", "int8");
 check("two checkpoints of one precision: the first in the catalogue is the one offered", precisionBadges([eros, intA, intB], eros).badges[2].model === intA && precisionBadges([eros, intB, intA], eros).badges[2].model === intB);
 const famVideo = model("fam_video", "wan_2_2", "bf16");
 const famImage = model("fam_image", "wan_2_2", "int8_convrot", { kind: "image" });
 check("a checkpoint of the same family but another kind is not a sibling",
-  same(states(precisionBadges([famVideo, famImage], famVideo)), ["BF16:active=fam_video", "FP8:absent", "INT8:absent", "NVFP4-HQ:absent"]) &&
-  same(states(precisionBadges([famVideo, famImage], famImage)), ["BF16:absent", "FP8:absent", "INT8:active=fam_image", "NVFP4-HQ:absent"]));
-check("a catalogue that lacks the picked checkpoint still shows it active", same(states(precisionBadges([wan], eros)), ["BF16:absent", "FP8:absent", "INT8:absent", "NVFP4-HQ:active=h3_eros"]));
+  same(states(precisionBadges([famVideo, famImage], famVideo)), ["BF16:active=fam_video", "FP8:absent", "INT8:absent", "W4A8:absent", "NVFP4-HQ:absent"]) &&
+  same(states(precisionBadges([famVideo, famImage], famImage)), ["BF16:absent", "FP8:absent", "INT8:active=fam_image", "W4A8:absent", "NVFP4-HQ:absent"]));
+check("a catalogue that lacks the picked checkpoint still shows it active", same(states(precisionBadges([wan], eros)), ["BF16:absent", "FP8:absent", "INT8:absent", "W4A8:absent", "NVFP4-HQ:active=h3_eros"]));
 check("a checkpoint with no kind is a video checkpoint; one of the other family is not a sibling",
-  same(states(precisionBadges([model("a", "wan_2_1", "bf16", { kind: null }), model("b", "wan_2_1", "int8", { kind: null }), wan], model("a", "wan_2_1", "bf16", { kind: null }))), ["BF16:active=a", "FP8:absent", "INT8:available=b", "NVFP4-HQ:absent"]));
+  same(states(precisionBadges([model("a", "wan_2_1", "bf16", { kind: null }), model("b", "wan_2_1", "int8", { kind: null }), wan], model("a", "wan_2_1", "bf16", { kind: null }))), ["BF16:active=a", "FP8:absent", "INT8:available=b", "W4A8:absent", "NVFP4-HQ:absent"]));
+
+// The catalogue as the gateway publishes it now (owner msg-54, 2026-11-09): the three W4A8 exports carry the quant tag W4A8 (they used to read bf16, so the page lit BF16 on
+// a 4-bit model) and every checkpoint names its engine family. A badge only switches inside one model line: the FastH3 and Ref2VA files are other models than FL2VA although
+// all of them sit under the display family "MiniMax H3", and Eros is FL2VA's NVFP4-HQ checkpoint.
+{
+  const h3 = (id, engine, quant) => model(id, "minimax_h3", quant, { engine_family: engine });
+  const eros4 = h3("10Eros_Max_H3_FL2VA-NVFP4-HQ", "h3_eros", "NVFP4-HQ");
+  const omni8 = h3("FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot", "h3_fasth3_omni", "int8_convrot");
+  const omni4 = h3("FastH3-Omni-8-Step-V1-pruned_rank8_w4a8_mixed", "h3_fasth3_omni_w4a8", "W4A8");
+  const fl8 = h3("MiniMax-H3-FL2VA_int8_convrot", "h3_fl2va", "int8_convrot");
+  const ref8 = h3("minimax_h3_ref2va_pruned_int8_convrot", "h3_ref2va", "int8_convrot");
+  const fl4 = h3("minimax_h3_fl2va_pruned_w4a8_mixed", "h3_fl2va_w4a8", "W4A8");
+  const ref4 = h3("minimax_h3_ref2va_pruned_w4a8_mixed", "h3_ref2va_w4a8", "W4A8");
+  const real = [eros4, omni8, omni4, fl8, ref8, fl4, ref4];            // the gateway's own order: FastH3 files sort before FL2VA's
+  const onFl4 = precisionBadges(real, fl4);
+  check("FL2VA W4A8 picked: W4A8 is lit (not BF16), INT8 and NVFP4-HQ switch to FL2VA's own 8-bit file and to Eros",
+    same(states(onFl4), ["BF16:absent", "FP8:absent", "INT8:available=MiniMax-H3-FL2VA_int8_convrot", "W4A8:active=minimax_h3_fl2va_pruned_w4a8_mixed", "NVFP4-HQ:available=10Eros_Max_H3_FL2VA-NVFP4-HQ"]), show(states(onFl4)));
+  const onOmni4 = precisionBadges(real, omni4);
+  check("FastH3 W4A8 picked: INT8 is FastH3's own 8-bit file, and nothing of FL2VA is offered",
+    same(states(onOmni4), ["BF16:absent", "FP8:absent", "INT8:available=FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot", "W4A8:active=FastH3-Omni-8-Step-V1-pruned_rank8_w4a8_mixed", "NVFP4-HQ:absent"]), show(states(onOmni4)));
+  const onRef4 = precisionBadges(real, ref4);
+  check("Ref2VA W4A8 picked: INT8 is Ref2VA's own 8-bit file",
+    same(states(onRef4), ["BF16:absent", "FP8:absent", "INT8:available=minimax_h3_ref2va_pruned_int8_convrot", "W4A8:active=minimax_h3_ref2va_pruned_w4a8_mixed", "NVFP4-HQ:absent"]), show(states(onRef4)));
+  const onEros4 = precisionBadges(real, eros4);
+  check("Eros picked: W4A8 switches to FL2VA's own W4A8 file, not to FastH3's or Ref2VA's, which sort earlier or later in the list",
+    same(states(onEros4), ["BF16:absent", "FP8:absent", "INT8:available=MiniMax-H3-FL2VA_int8_convrot", "W4A8:available=minimax_h3_fl2va_pruned_w4a8_mixed", "NVFP4-HQ:active=10Eros_Max_H3_FL2VA-NVFP4-HQ"]), show(states(onEros4)));
+  const onFl8 = precisionBadges(real, fl8);
+  check("FL2VA 8-bit picked: W4A8 switches to FL2VA's W4A8 file (the FastH3 one is first in the list and is not its sibling)",
+    onFl8.badges[3].model === fl4 && onFl8.badges[4].model === eros4, show(states(onFl8)));
+  check("a W4A8 checkpoint lights W4A8 only: no BF16 lit, no `other`", onFl4.badges[0].state === "absent" && onFl4.other === null && onOmni4.other === null && onRef4.other === null);
+  // two LTX models share the display family but are different models: the uncensored GGUF is not offered the distilled model's INT8
+  const ltxDistilled = model("ltx-2.5-22b-distilled_diffusion_model_int8_convrot", "ltx_video", "int8_convrot", { engine_family: "ltx25_distilled", relative_path: "ltx_video/ltx_2_5/a.safetensors" });
+  const ltxUncensored = model("ltx25_uncensored_v1.1-Q6_K", "ltx_video", "Q6_K", { engine_family: "ltx25_uncensored", relative_path: "ltx_video/ltx_2_5/b.gguf" });
+  const onUnc = precisionBadges([ltxDistilled, ltxUncensored], ltxUncensored);
+  check("LTX uncensored (Q6_K) is not offered the distilled model's INT8: another model, not another precision of this one",
+    same(states(onUnc), ["BF16:absent", "FP8:absent", "INT8:absent", "W4A8:absent", "NVFP4-HQ:absent"]) && onUnc.other === "Q6_K", show(states(onUnc)));
+  check("every badge has a plain-words meaning, and the note says the row is about the weights", PRECISIONS.every((p) => typeof PRECISION_MEANING[p] === "string" && PRECISION_MEANING[p].length > 10)
+    && /weights/.test(PRECISION_NOTE) && /not the attention cache/.test(PRECISION_NOTE));
+}
 
 // -- 7. zoom and pan ----------------------------------------------------------------------------------------------------
 console.log("\n# stage zoom and pan");

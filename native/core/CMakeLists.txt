@@ -15,6 +15,7 @@
 #                        gather / pool / score / select / sparse attention / scatter sequence of one layer
 #   zethus_ipc           the gateway <-> core protocol: the wire codec, the message set, the framed channel,
 #                        the job engine, the server and the named-pipe transport
+#   zethus_h3_vae_cli    the video VAE's decode as a command, and zethus-h3-vae-decode, the program that fronts it
 #   zethus_cli           the command-line front end (static, so the tests can drive it)
 #   zethus-core          the executable
 find_package(Threads REQUIRED)
@@ -33,8 +34,11 @@ add_library(zethus_ltx25 STATIC
     src/ltx25_block.cpp
     src/ltx25_conditioning.cpp
     src/ltx25_text.cpp
+    src/ltx25_gemma.cpp
     src/ltx25_vae_kit.cpp
     src/ltx25_video_vae.cpp
+    src/ltx25_video_encoder.cpp
+    src/ltx25_picture_stage.cpp
     src/ltx25_audio_vae.cpp
     src/ltx25_vocoder.cpp
     src/ltx25_upscaler.cpp
@@ -79,6 +83,9 @@ add_library(zethus_h3 STATIC
     src/vsa_layout.cpp
     src/h3_pdd.cpp
     src/h3_block.cpp
+    src/h3_text.cpp
+    src/h3_vision.cpp
+    src/h3_audio_vae.cpp
     src/h3_transformer.cpp
     src/h3_pipeline.cpp
     src/h3_vae.cpp
@@ -89,6 +96,35 @@ target_include_directories(zethus_h3 PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include
 target_link_libraries(zethus_h3 PUBLIC zethus_ltx25 zethus_backend_host zethus_formats zethus_runtime zethus_tokenizers zethus_qwen_vl
                                        zethus_media)
 zethus_target_defaults(zethus_h3)
+
+# zethus_h3_vae_plan: the geometry of the MiniMax H3 video VAE's decode, host only: the tile layout of a window and how its tiles are stitched,
+# the latent windows of a clip and how consecutive ones are cross-faded, the ViT decoder's RoPE angles and the qkv row regrouping. It is the
+# part of the decode that decides where every output pixel comes from, held against the engine's own run before any of it runs on a card.
+add_library(zethus_h3_vae_plan STATIC src/h3_video_vae_plan.cpp src/h3_torch_rng.cpp)
+target_include_directories(zethus_h3_vae_plan PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(zethus_h3_vae_plan PUBLIC zethus_runtime)
+zethus_target_defaults(zethus_h3_vae_plan)
+
+# zethus_h3_vae: the MiniMax H3 video VAE's ViT decoder on the core. Its weights as the H3 block takes them (the fused qkv rows regrouped, the
+# embedder with the post_quant_conv and the latents' denormalization folded in), and the decode on top of them: the tiles of every window through the
+# blocks layer by layer, the head, the stitching and the cross-fade, and the 8-bit conversion. It also holds the encoder's twin and the picture stage built on it
+# (h3_pictures.hpp: a job's first and last pictures into latents, the prompt's states with the vision tower and the noise tape, with no Python process).
+add_library(zethus_h3_vae STATIC src/h3_video_vae_weights.cpp src/h3_video_vae_decoder.cpp src/h3_video_vae_encoder.cpp src/h3_pictures.cpp)
+target_include_directories(zethus_h3_vae PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include" PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(zethus_h3_vae PUBLIC zethus_h3 zethus_h3_vae_plan zethus_formats zethus_runtime)
+zethus_target_defaults(zethus_h3_vae)
+
+# zethus_h3_vae_cli, zethus-h3-vae-decode: the video VAE's decode as a command (a staged video latent in, the clip's frames out as raw RGB24, a JSON report).
+# A hybrid H3 job that opts in runs it in place of the worker's video VAE; the library is static so the tests can drive the same code. It also holds the whole
+# clip decode of a job on the core (h3_clip_decode.hpp: the video VAE and the audio VAE over the two latents the denoise leaves, to a frames file and a waveform file).
+add_library(zethus_h3_vae_cli STATIC src/h3_vae_cli.cpp src/h3_clip_decode.cpp)
+target_include_directories(zethus_h3_vae_cli PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(zethus_h3_vae_cli PUBLIC zethus_h3_vae zethus_h3 zethus_backend_host zethus_formats zethus_runtime)
+zethus_target_defaults(zethus_h3_vae_cli)
+
+add_executable(zethus-h3-vae-decode src/h3_vae_main.cpp)
+target_link_libraries(zethus-h3-vae-decode PRIVATE zethus_h3_vae_cli)
+zethus_target_defaults(zethus-h3-vae-decode)
 
 # zethus_h3_veda: the Veda sparse attention behind the H3 transformer's attention seam (Z-126). It drives the device operations of ABI 1.4 to 1.7
 # through the plugin and takes the module's host half (tile layout, plans, predictor, selection) from the backend kit, which carries it
@@ -129,18 +165,22 @@ add_library(zethus_ipc STATIC
     src/ipc_trace.cpp
     src/os_gpu_memory.cpp
     src/ipc_server.cpp)
-# The transport is the one platform-specific part: named pipes on Windows, a stub that says so elsewhere. Every
-# rule of the protocol above it is portable and is tested on every platform against in-memory streams.
+# The transport is the one platform-specific part: named pipes on Windows, unix-domain sockets on POSIX (Linux, macOS),
+# a stub that says so on anything else. Every rule of the protocol above it is portable and is tested on every
+# platform against in-memory streams; the byte transports are tested against the same pipe contract.
 # The same split holds for the operating system's account of the process's GPU memory (os_gpu_memory.hpp): DXGI's
-# per-process accounting on Windows, no reader elsewhere.
+# per-process accounting on Windows, no reader elsewhere (the shared-GPU-memory figure it reports does not exist off
+# Windows).
 if(WIN32)
   target_sources(zethus_ipc PRIVATE src/ipc_pipe_win32.cpp src/os_gpu_memory_win32.cpp)
   target_link_libraries(zethus_ipc PUBLIC dxgi)
+elseif(UNIX)
+  target_sources(zethus_ipc PRIVATE src/ipc_pipe_posix.cpp src/os_gpu_memory_stub.cpp)
 else()
   target_sources(zethus_ipc PRIVATE src/ipc_pipe_stub.cpp src/os_gpu_memory_stub.cpp)
 endif()
 target_include_directories(zethus_ipc PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(zethus_ipc PUBLIC zethus_backend_host zethus_ltx25 zethus_wan22_block zethus_h3 zethus_h3_veda zethus_h3_vsa zethus_dit2d zethus_qwen9b zethus_qwen_vl zethus_models zethus_formats
+target_link_libraries(zethus_ipc PUBLIC zethus_backend_host zethus_ltx25 zethus_wan22_block zethus_h3 zethus_h3_vae_cli zethus_h3_veda zethus_h3_vsa zethus_dit2d zethus_qwen9b zethus_qwen_vl zethus_models zethus_formats
                                         zethus_tokenizers zethus_media zethus_runtime zethus_build_info Threads::Threads)
 zethus_target_defaults(zethus_ipc)
 

@@ -20,11 +20,12 @@ from __future__ import annotations
 
 import logging
 import queue as _queue
+import struct
 import threading
 import time
 from typing import Callable
 
-from . import framing, messages, protocol as P, transport, wire
+from . import export_format, framing, messages, protocol as P, transport, wire
 
 logger = logging.getLogger(__name__)
 
@@ -449,7 +450,7 @@ class ZethusCoreClient:
             "negative_prompt": job.get("negative_prompt", ""),
             "steps": int(job.get("steps") or 0),
             "seed": int(job.get("seed") if job.get("seed") is not None else -1),
-            "format": job.get("format") or "h264",
+            "format": export_format.core_format(job),     # M1-051: the core writes H.264; the gateway makes any other format from that clip
             "teacache": bool(job.get("teacache")),
             "prompt_enhancer": job.get("prompt_enhancer") or "",
             "rgba": bool(job.get("rgba")),
@@ -487,6 +488,16 @@ class ZethusCoreClient:
             spec["image_end"] = {"inline_bytes": _b64_to_bytes(job["image_end_b64"])}
         elif job.get("image_end_path"):
             spec["image_end"] = {"path": job["image_end_path"]}
+        if job.get("first_picture_rgb_path") or job.get("last_picture_rgb_path"):
+            # IPC 1.6: the pictures as raw pixels at the job's size, for a core that advertises pictures.h3 (it encodes them itself). The pictures' originals still
+            # ride as image_start / image_end records (here the same raw files: the core reads the pixels, not the records, and needs the records to see which
+            # pictures the job has), so the originals' bytes are not sent a second time.
+            if job.get("first_picture_rgb_path"):
+                spec["first_picture_rgb"] = {"path": job["first_picture_rgb_path"]}
+                spec["image_start"] = {"path": job["first_picture_rgb_path"]}
+            if job.get("last_picture_rgb_path"):
+                spec["last_picture_rgb"] = {"path": job["last_picture_rgb_path"]}
+                spec["image_end"] = {"path": job["last_picture_rgb_path"]}
         if job.get("guide_frames"):
             spec["guide_frames"] = [{"inline_bytes": _b64_to_bytes(frame)}
                                     for frame in job["guide_frames"]]
@@ -496,6 +507,13 @@ class ZethusCoreClient:
             spec["text_hidden_states"] = {"path": job["text_hidden_states_path"]}
         if job.get("negative_text_hidden_states_path"):
             spec["negative_text_hidden_states"] = {"path": job["negative_text_hidden_states_path"]}
+        if job.get("text_token_ids"):
+            # IPC 1.4: the prompt's token ids for a core that runs the text encoder itself, inline as int32 little endian
+            ids = [int(i) for i in job["text_token_ids"]]
+            spec["text_token_ids"] = {"inline_bytes": struct.pack(f"<{len(ids)}i", *ids)}
+        if job.get("decode_outputs"):
+            # IPC 1.5: the core decodes the H3 clip itself (capability decode.h3) and answers with its frames and waveform as files
+            spec["decode_outputs"] = True
         if job.get("camera_motion"):
             # M1-060: when text hidden states are staged, the prompt has already folded the move tokens;
             # the core expects "static" (or empty) so validate_h3_job / validate_two_stage_job accepts the spec.
@@ -537,6 +555,13 @@ class ZethusCoreClient:
         ]
         if ref_paths:
             spec["image_refs"] = [{"path": p} for p in ref_paths]
+
+        # v1.5: the core's own picture stage: the pictures as files of prepared pixels (a core that advertised ltx.picture_encode encodes them itself);
+        # a picture goes either as these or as its staged latent above, not both
+        if job.get("first_frame_pixels_path"):
+            spec["first_frame_pixels"] = {"path": job["first_frame_pixels_path"]}
+        if job.get("end_frame_pixels_path"):
+            spec["end_frame_pixels"] = {"path": job["end_frame_pixels_path"]}
         if job.get("attention_mode"):
             spec["attention_mode"] = str(job["attention_mode"])
         if job.get("attention_sparsity") is not None:

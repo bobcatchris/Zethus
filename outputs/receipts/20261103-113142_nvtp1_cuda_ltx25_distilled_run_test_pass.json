@@ -1,0 +1,108 @@
+{
+  "schema": "zethus.gpu-check/1",
+  "stamp": "20261103-113142",
+  "agent": "Agent-Nvidia-TP1",
+  "task": "nv-tp1-p4-ltx25-832x480-x2",
+  "verdict": "PASS",
+  "dry_run": false,
+  "what_ran": {
+    "test": "cuda_ltx25_distilled_run_test",
+    "filter": null,
+    "command": [
+      "/home/chris/wt-zethus-nvidia-tp1/Temp/build/linux-gcc-cuda-release/bin/cuda_ltx25_distilled_run_test"
+    ],
+    "exit_code": 0,
+    "timed_out": false,
+    "tests_run": 1,
+    "failed": 0,
+    "skipped": 0,
+    "duration_s": 59.553,
+    "started": "2026-11-03T11:31:43-05:00"
+  },
+  "code": {
+    "commit": "277bb0523a6da3e0c66e8378d1e91373255195d1",
+    "branch": "swarm/nvidia-tp1/cuda-bringup",
+    "tree_dirty": true,
+    "test_binary_sha256": "a5366e8a8928a6077f994d5c5d296e7db4d784178e118d0004e16421e0356855",
+    "cuda_plugin_sha256": "4787b5c91fbf6044aa55cdfd55a75edee8b0cad871caedbd1b1dc4bdb63bbedb"
+  },
+  "device": {
+    "index": "0",
+    "name": "NVIDIA GeForce RTX 5070 Ti",
+    "uuid": "GPU-8f74b7ef-8b70-3881-1e98-4cef030be7ef",
+    "compute_capability": "12.0",
+    "memory_total_mib": 16303,
+    "driver": "595.99.02",
+    "pcie": "gen1 x4"
+  },
+  "toolchain": {
+    "cuda_toolkit": "Cuda compilation tools, release 13.2, V13.2.86 | Build cuda_13.2.r13.2/compiler.37953736_0",
+    "host": "Linux-7.0.0-38-generic-x86_64-with-glibc2.39",
+    "python": "3.12.3"
+  },
+  "preconditions": {
+    "free_mib_before": 15576,
+    "used_mib_before": 259,
+    "compute_contexts_before": [],
+    "allowed_processes": [
+      "moonlight"
+    ],
+    "min_free_mib": 2048,
+    "memory_cap": "24G",
+    "visible": {
+      "CUDA_VISIBLE_DEVICES": "0",
+      "HIP_VISIBLE_DEVICES": "-1",
+      "ROCR_VISIBLE_DEVICES": "-1"
+    }
+  },
+  "memory": {
+    "board_used_baseline_mib": 259,
+    "board_used_peak_mib": 5537,
+    "board_peak_over_baseline_mib": 5278,
+    "board_free_min_mib": 10298,
+    "peak_at_s_after_start": 34.407,
+    "board_samples_during_run": 597,
+    "sample_interval_ms": 100,
+    "child_process_peak_mib": 5270,
+    "child_samples": 295,
+    "board_used_after_mib": 259,
+    "compute_contexts_after": [],
+    "host_paged_allocation_scan": {
+      "calls_searched": [
+        "cudaMallocManaged",
+        "cudaHostAlloc",
+        "cudaMallocHost",
+        "cudaHostRegister",
+        "cuMemAllocManaged",
+        "cuMemHostAlloc",
+        "cuMemAllocHost"
+      ],
+      "scope": [
+        "native/backends/cuda",
+        "backend/app/kernels/src"
+      ],
+      "found": [
+        "native/backends/cuda/src/cuda_context.cpp: cudaHostAlloc",
+        "native/backends/cuda/src/vendor.cpp: cudaHostAlloc"
+      ]
+    }
+  },
+  "log": {
+    "path": "Temp/gpu_check/20261103-113142/cuda_ltx25_distilled_run_test.log",
+    "timeline": "Temp/gpu_check/20261103-113142/gpu_memory_timeline.csv",
+    "tail": [
+      "    [   25.2 s] phase vae_decode",
+      "    [   27.6 s] phase audio_vocoder",
+      "    [   28.5 s] phase export",
+      "    [   28.8 s] phase end_to_end",
+      "  run 2: 832x512, 17 frames, 49464 bytes of clip, 33120 audio samples; wall 28.9 s (cold 2.0, text 2.5, denoise 20.7, vae 2.4, audio 0.9, export 0.4)",
+      "  run 2: 11 steps, 1.54 s each on average (min 1.49, max 1.87); resident blocks 0 (0 MB)",
+      "  run 2: device memory: the plugin counted a peak of 4981 MB (live at most 2559 MB in the samples); the board's own reading peaked at 3154 MB",
+      "  run 2: stage1: 159832 bytes, sha256 f91eeb93375beaa5080820d03ca00f372a1e67769a11310a46a5b811c2605865",
+      "  run 2: stage2: 639064 bytes, sha256 a9848306e29037a4e860ede3fbc852f25772dab321d5b70de381df14ba1fa2e3",
+      "  latents identical across run 1 and run 2",
+      "[     OK ] cuda_ltx25_distilled.the_distilled_route_runs_on_the_card_and_repeats_bit_for_bit",
+      "1 test run, 0 failed, 0 skipped (59.31 s)"
+    ]
+  }
+}

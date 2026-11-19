@@ -70,7 +70,7 @@ static_assert(ZETHUS_ROWNORM_RMS == (1u << 0) && ZETHUS_ROWNORM_WEIGHT == (1u <<
                   ZETHUS_ROWNORM_SHIFT == (1u << 3) && ZETHUS_ROWNORM_SCALE_PLUS_ONE == (1u << 4) && ZETHUS_ROWNORM_SILU == (1u << 5) &&
                   ZETHUS_ROWNORM_L2_CLAMP == (1u << 6) && ZETHUS_HEAD_ROPE_NORM == (1u << 0) && ZETHUS_CONVERT_AFFINE == (1u << 0),
               "zethus_ops_kernels.hip mirrors these flag values");
-static_assert(ZETHUS_OP_DIV_ROWS == 32 && ZETHUS_OP_FINITE_ROWS == 33, "ABI 1.18 sampler operation codes");
+static_assert(ZETHUS_OP_DIV_ROWS == 36 && ZETHUS_OP_FINITE_ROWS == 37, "ABI 1.22 sampler operation codes (renumbered in the merge: 32-35 went to the NVFP4/W4A8 series)");
 
 // ... and VSA_SELECT's limits (kSelectMaxRegions and kSelectMaxTiles there: the regions of its table and the tiles whose keys fit its LDS).
 static_assert(ZETHUS_VSA_SELECT_MAX_REGIONS == 8u && ZETHUS_VSA_SELECT_MAX_TILES == 1024u, "zethus_ops_kernels.hip mirrors these limits");
@@ -127,6 +127,8 @@ std::string kernel_name(const OpProblem& p) {
     case OpKind::Log: return strf("zethus_log_%s_f32", activation);
     case OpKind::DequantInt8: return strf("zethus_dequant_int8_%s_f32", activation);  // the scales are F32, the result `activation`
     case OpKind::DequantQ6K: return strf("zethus_dequant_q6_k_%s_f32", activation);    // ABI 1.15: the scales are inside the blocks, the result `activation`
+    case OpKind::DequantNvfp4: return strf("zethus_dequant_nvfp4_%s_f32", activation);  // ABI 1.18: bytes in, the result `activation`
+    case OpKind::DequantW4a8: return "zethus_dequant_w4a8";  // ABI 1.20: bytes and floats in, int8 out: no activation type in the name
     case OpKind::DequantAcc: return strf("zethus_dequant_acc_%s_f32", activation);    // ABI 1.9: the scales are F32, the result `activation`
     case OpKind::SwigluAcc: return strf("zethus_swiglu_acc_%s_f32", activation);      // ABI 1.12: the same
     case OpKind::DivRows: return "zethus_div_rows_f32_f32";
@@ -144,7 +146,9 @@ std::string kernel_name(const OpProblem& p) {
     case OpKind::ScatterTiles:
     case OpKind::ScatterGated:
     case OpKind::TripPool:
-    case OpKind::TileScores: break;  // the attention and Veda code objects name their own kernels
+    case OpKind::TileScores:
+    case OpKind::QuantNvfp4:  // ABI 1.19: the FP4 matrix units are NVIDIA's; plan() answers Unsupported before a kernel is asked for
+    case OpKind::GemmNvfp4: break;  // the attention and Veda code objects name their own kernels
   }
   return {};
 }
@@ -345,6 +349,16 @@ class HipOpRunner final : public backend::OpRunner {
         // kernel's grid-stride loop covers the rest either way)
         return enqueue(ctx, function.value(), blocks_for(ceil_div(elements, 4)), static_cast<const void*>(o.ptr[0]), o.ptr[1], rows,
                        cols);
+      case OpKind::DequantNvfp4:
+        // packed, scales, out, and the tensor scale: a thread takes four outputs when the result's address allows a quad store, one otherwise (the
+        // kernel's grid-stride loop covers the rest either way)
+        return enqueue(ctx, function.value(), blocks_for(ceil_div(elements, 4)), static_cast<const void*>(o.ptr[0]),
+                       static_cast<const void*>(o.ptr[1]), o.ptr[2], rows, cols, p.scalar);
+      case OpKind::DequantW4a8:
+        // packed, scales, codebook, out: a thread takes a group of 16 values (its 8 bytes of indices, its scale byte and its 16 outputs); the kernel's
+        // grid-stride loop covers the rest
+        return enqueue(ctx, function.value(), blocks_for(ceil_div(elements, 16)), static_cast<const void*>(o.ptr[0]),
+                       static_cast<const void*>(o.ptr[1]), static_cast<const void*>(o.ptr[2]), o.ptr[3], rows, cols);
       case OpKind::DequantAcc:
         // acc, row_scale, col_scale, out: one block per row, as DEQUANT_INT8
         return enqueue(ctx, function.value(), static_cast<std::uint32_t>(std::min<std::uint64_t>(rows, kMaxBlocks)),
@@ -396,7 +410,9 @@ class HipOpRunner final : public backend::OpRunner {
       case OpKind::TripPool:
       case OpKind::TileScores:
       case OpKind::ScatterGated:
-        break;  // the attention and Veda code objects' runners take these before this one is asked
+      case OpKind::QuantNvfp4:
+      case OpKind::GemmNvfp4:
+        break;  // the attention and Veda code objects' runners take these before this one is asked; the FP4 kinds never get here (plan())
     }
     return make_error(Errc::Unsupported, strf("the HIP plugin has no kernel for %s", describe_op_text(p).c_str()));
   }
@@ -413,7 +429,13 @@ class HipOpRunner final : public backend::OpRunner {
         return make_error(Errc::Unsupported, "DIV_ROWS and FINITE_ROWS require F32 activations and their declared auxiliary type");
       }
     }
-    if (storage_name(p.dtype) == nullptr) {
+
+    if (p.kind == OpKind::QuantNvfp4 || p.kind == OpKind::GemmNvfp4) {
+      return make_error(Errc::Unsupported, strf("the HIP plugin has no FP4 matrix units to run %s on: a host decodes the weight with DEQUANT_NVFP4 and uses "
+                                                "the bfloat16 GEMM",
+                                                describe_op_text(p).c_str()));
+    }
+    if (p.kind != OpKind::DequantW4a8 && storage_name(p.dtype) == nullptr) {  // (DEQUANT_W4A8 writes int8: no activation type)
       return make_error(Errc::Unsupported, strf("the HIP operation kernels store tensors as F32 or BF16; %s is not one of them (%s). "
                                                 "Nothing is converted behind the caller's back.",
                                                 dtype_name(p.dtype), describe_op_text(p).c_str()));

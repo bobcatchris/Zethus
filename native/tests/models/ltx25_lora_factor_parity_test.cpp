@@ -35,7 +35,7 @@ std::vector<float> values(std::size_t rows, std::size_t cols, int seed) {
   return out;
 }
 
-std::vector<std::byte> as_f32(const std::vector<float>& input) {
+[[maybe_unused]] std::vector<std::byte> as_f32(const std::vector<float>& input) {
   std::vector<std::byte> bytes(input.size() * sizeof(float));
   std::memcpy(bytes.data(), input.data(), bytes.size());
   return bytes;
@@ -68,7 +68,6 @@ std::vector<float> decode_factors(const std::span<const std::byte>& bytes, DType
     return out;
   }
   zt::fatal(__FILE__, __LINE__, "this test decodes F32 and BF16 factors only");
-  return {};
 }
 
 // The adapter as the LTX path hands it, plus the float32 base it is applied to.

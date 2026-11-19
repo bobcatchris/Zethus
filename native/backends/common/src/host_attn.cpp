@@ -19,7 +19,7 @@ constexpr float kNegInf = -std::numeric_limits<float>::infinity();
 constexpr float kInitialMax = -1e30f;
 
 inline std::uint64_t row_base(const AttnGeometry& g, std::int64_t row, std::int64_t head) noexcept {
-  return static_cast<std::uint64_t>(row * g.slot_stride + head * kAttnHeadDim);
+  return static_cast<std::uint64_t>(row * g.slot_stride + head * g.head_dim);
 }
 
 // 2^x rounded to float32. The value is computed in double and rounded once, which is what the golden tool does
@@ -79,7 +79,8 @@ void attend_query_tile(const AttnGeometry& g, const AttnTensors& t, const std::v
   auto* out = static_cast<std::uint16_t*>(t.out);
 
   const std::int64_t first_query = batch * g.query_rows + query_tile * kAttnTile;
-  std::vector<float> acc(static_cast<std::size_t>(kAttnTile * kAttnHeadDim), 0.0f);
+  const std::int64_t head_dim = g.head_dim;
+  std::vector<float> acc(static_cast<std::size_t>(kAttnTile * head_dim), 0.0f);
   std::vector<float> running_max(static_cast<std::size_t>(kAttnTile), kInitialMax);
   std::vector<float> running_sum(static_cast<std::size_t>(kAttnTile), 0.0f);
 
@@ -94,7 +95,7 @@ void attend_query_tile(const AttnGeometry& g, const AttnTensors& t, const std::v
       for (std::int64_t j = 0; j < rows; ++j) {
         const std::uint64_t kj = row_base(g, chunk.key0 + j, head);
         double dot = 0.0;
-        for (std::int64_t d = 0; d < kAttnHeadDim; ++d) {
+        for (std::int64_t d = 0; d < head_dim; ++d) {
           dot += static_cast<double>(bf16_to_f32(q[qi + static_cast<std::uint64_t>(d)])) *
                  static_cast<double>(bf16_to_f32(k[kj + static_cast<std::uint64_t>(d)]));
         }
@@ -114,17 +115,17 @@ void attend_query_tile(const AttnGeometry& g, const AttnTensors& t, const std::v
       }
       running_sum[static_cast<std::size_t>(i)] =
           static_cast<float>(static_cast<double>(running_sum[static_cast<std::size_t>(i)]) * static_cast<double>(alpha) + psum);
-      float* row = acc.data() + static_cast<std::size_t>(i * kAttnHeadDim);
-      double value[kAttnHeadDim];
-      for (std::int64_t d = 0; d < kAttnHeadDim; ++d) value[d] = static_cast<double>(row[d]) * static_cast<double>(alpha);
+      float* row = acc.data() + static_cast<std::size_t>(i * head_dim);
+      double value[kAttnHeadDim];  // the widest head; a narrower one uses the first head_dim
+      for (std::int64_t d = 0; d < head_dim; ++d) value[d] = static_cast<double>(row[d]) * static_cast<double>(alpha);
       for (std::int64_t j = 0; j < rows; ++j) {
         const std::uint64_t vj = row_base(g, chunk.key0 + j, head);
         const double pj = static_cast<double>(p_bf[j]);
-        for (std::int64_t d = 0; d < kAttnHeadDim; ++d) {
+        for (std::int64_t d = 0; d < head_dim; ++d) {
           value[d] += pj * static_cast<double>(bf16_to_f32(v[vj + static_cast<std::uint64_t>(d)]));
         }
       }
-      for (std::int64_t d = 0; d < kAttnHeadDim; ++d) row[d] = static_cast<float>(value[d]);
+      for (std::int64_t d = 0; d < head_dim; ++d) row[d] = static_cast<float>(value[d]);
       running_max[static_cast<std::size_t>(i)] = m_new;
     }
   }
@@ -132,17 +133,17 @@ void attend_query_tile(const AttnGeometry& g, const AttnTensors& t, const std::v
   for (std::int64_t i = 0; i < kAttnTile; ++i) {
     const float l = running_sum[static_cast<std::size_t>(i)];
     const float divisor = l > 0.0f ? l : 1.0f;
-    const float* row = acc.data() + static_cast<std::size_t>(i * kAttnHeadDim);
+    const float* row = acc.data() + static_cast<std::size_t>(i * head_dim);
     const std::uint64_t oi = row_base(g, first_query + i, head);
     if (first_query + i >= batch * g.query_rows + g.query_rows) continue;  // past the sequence: not an output row
-    for (std::int64_t d = 0; d < kAttnHeadDim; ++d) {
+    for (std::int64_t d = 0; d < head_dim; ++d) {
       out[oi + static_cast<std::uint64_t>(d)] = f32_to_bf16(row[d] / divisor);  // IEEE division, then bf16 RNE
     }
   }
 }
 
 Status run(const AttnGeometry& g, const AttnTensors& t, const AttnExtents& e, bool dense) {
-  if (Status checked = attn_geometry_check(g); !checked.ok()) return checked;
+  if (Status checked = attn_geometry_check(g, dense); !checked.ok()) return checked;
   if (!dense && (g.batch != 1 || attn_key_rows(g) != g.query_rows)) {
     return make_error(Errc::Unsupported,
                       strf("attention: the Veda forward is self attention over one sequence; batch %lld with %lld query rows and %lld key rows "
@@ -231,8 +232,8 @@ std::vector<std::uint8_t> attn_output_rows(const AttnGeometry& g, const std::int
       if (row % g.query_rows % kAttnTile >= real) continue;
     }
     for (std::int64_t h = 0; h < g.heads; ++h) {
-      std::memset(keep.data() + static_cast<std::size_t>(row * g.slot_stride + h * kAttnHeadDim), 1,
-                  static_cast<std::size_t>(kAttnHeadDim));
+      std::memset(keep.data() + static_cast<std::size_t>(row * g.slot_stride + h * g.head_dim), 1,
+                  static_cast<std::size_t>(g.head_dim));
     }
   }
   return keep;

@@ -1,0 +1,324 @@
+{
+  "schema": "zethus.linux_cell_baseline/1",
+  "version": 6,
+  "family": "ltx25_distilled",
+  "cell": "linux+sm120+single",
+  "backend": "cuda",
+  "text_route": "core",
+  "what": "Version 6 of the frozen workload of the distilled LTX 2.5 family on the Linux / NVIDIA Blackwell cell (RTX 5070 Ti, GB203, compute capability 12.0): the fourteen jobs of version 5 (c1 to c14, unchanged: text to video at 65, 121 and 361 frames, a cancel at denoise step 3, and the official distilled LoRA named at weight 0 and weight 1) and two more at the next clip length the Studio offers, 20 s: c15, 481 frames (25,376 stage-2 tokens) against its own direct-drive reference, and c16, the same clip with the LoRA at weight 1 (it must complete natively under the card's cap). The route's ceiling in this version is 25,376 stage-2 tokens (version 5's was 19,136, 361 frames), so the job at the ceiling is c15, and c16 is the adapter's job at the ceiling. Everything else is version 5's: the same prompt, seed, size, text route (the core's own Gemma 4 stage), W8A8 numerics and bounds. The judged record of version 5 stays as it was (its receipts name it by digest). A LoRA together with a first or last picture is not in this plan: the router sends that combination to the Python worker (routing._refused_input), and a last picture costs the guide's tokens, which over this ceiling is the worker's too. native/tools/gateway_session/linux_cell_session.py runs it, linux_cell_check.py judges it.",
+  "workloads": {
+    "short": {
+      "model_id": "ltx-2.5-22b-distilled_diffusion_model_int8_convrot",
+      "prompt": "A golden retriever runs along a sandy beach at sunset, waves rolling in behind it, warm golden light, the sound of the surf and distant seagulls",
+      "negative_prompt": "",
+      "resolution": "832x480",
+      "frames": 65,
+      "seed": 1234,
+      "steps": null,
+      "served": {
+        "width": 832,
+        "height": 512,
+        "frames_out": 65,
+        "audio_sample_rate": 48000,
+        "codec": "h264+aac",
+        "stage2_tokens": 3744
+      }
+    },
+    "long": {
+      "model_id": "ltx-2.5-22b-distilled_diffusion_model_int8_convrot",
+      "prompt": "A golden retriever runs along a sandy beach at sunset, waves rolling in behind it, warm golden light, the sound of the surf and distant seagulls",
+      "negative_prompt": "",
+      "resolution": "832x480",
+      "frames": 121,
+      "seed": 1234,
+      "steps": null,
+      "served": {
+        "width": 832,
+        "height": 512,
+        "frames_out": 121,
+        "audio_sample_rate": 48000,
+        "codec": "h264+aac",
+        "stage2_tokens": 6656
+      }
+    },
+    "xl": {
+      "model_id": "ltx-2.5-22b-distilled_diffusion_model_int8_convrot",
+      "prompt": "A golden retriever runs along a sandy beach at sunset, waves rolling in behind it, warm golden light, the sound of the surf and distant seagulls",
+      "negative_prompt": "",
+      "resolution": "832x480",
+      "frames": 361,
+      "seed": 1234,
+      "steps": null,
+      "served": {
+        "width": 832,
+        "height": 512,
+        "frames_out": 361,
+        "audio_sample_rate": 48000,
+        "codec": "h264+aac",
+        "stage2_tokens": 19136
+      }
+    },
+    "short_w0": {
+      "model_id": "ltx-2.5-22b-distilled_diffusion_model_int8_convrot",
+      "prompt": "A golden retriever runs along a sandy beach at sunset, waves rolling in behind it, warm golden light, the sound of the surf and distant seagulls",
+      "negative_prompt": "",
+      "resolution": "832x480",
+      "frames": 65,
+      "seed": 1234,
+      "steps": null,
+      "served": {
+        "width": 832,
+        "height": 512,
+        "frames_out": 65,
+        "audio_sample_rate": 48000,
+        "codec": "h264+aac",
+        "stage2_tokens": 3744
+      },
+      "loras": [
+        {
+          "id": "ltx-2.3-22b-distilled-lora-384.safetensors",
+          "weight": 0.0
+        }
+      ],
+      "adapter_role": "control",
+      "against": "short"
+    },
+    "short_w1": {
+      "model_id": "ltx-2.5-22b-distilled_diffusion_model_int8_convrot",
+      "prompt": "A golden retriever runs along a sandy beach at sunset, waves rolling in behind it, warm golden light, the sound of the surf and distant seagulls",
+      "negative_prompt": "",
+      "resolution": "832x480",
+      "frames": 65,
+      "seed": 1234,
+      "steps": null,
+      "served": {
+        "width": 832,
+        "height": 512,
+        "frames_out": 65,
+        "audio_sample_rate": 48000,
+        "codec": "h264+aac",
+        "stage2_tokens": 3744
+      },
+      "loras": [
+        {
+          "id": "ltx-2.3-22b-distilled-lora-384.safetensors",
+          "weight": 1.0
+        }
+      ],
+      "adapter_role": "effect",
+      "against": "short"
+    },
+    "long_w1": {
+      "model_id": "ltx-2.5-22b-distilled_diffusion_model_int8_convrot",
+      "prompt": "A golden retriever runs along a sandy beach at sunset, waves rolling in behind it, warm golden light, the sound of the surf and distant seagulls",
+      "negative_prompt": "",
+      "resolution": "832x480",
+      "frames": 121,
+      "seed": 1234,
+      "steps": null,
+      "served": {
+        "width": 832,
+        "height": 512,
+        "frames_out": 121,
+        "audio_sample_rate": 48000,
+        "codec": "h264+aac",
+        "stage2_tokens": 6656
+      },
+      "loras": [
+        {
+          "id": "ltx-2.3-22b-distilled-lora-384.safetensors",
+          "weight": 1.0
+        }
+      ],
+      "adapter_role": "effect",
+      "against": "long"
+    },
+    "xl_w1": {
+      "model_id": "ltx-2.5-22b-distilled_diffusion_model_int8_convrot",
+      "prompt": "A golden retriever runs along a sandy beach at sunset, waves rolling in behind it, warm golden light, the sound of the surf and distant seagulls",
+      "negative_prompt": "",
+      "resolution": "832x480",
+      "frames": 361,
+      "seed": 1234,
+      "steps": null,
+      "served": {
+        "width": 832,
+        "height": 512,
+        "frames_out": 361,
+        "audio_sample_rate": 48000,
+        "codec": "h264+aac",
+        "stage2_tokens": 19136
+      },
+      "loras": [
+        {
+          "id": "ltx-2.3-22b-distilled-lora-384.safetensors",
+          "weight": 1.0
+        }
+      ],
+      "adapter_role": "effect",
+      "against": "xl"
+    },
+    "xxl": {
+      "model_id": "ltx-2.5-22b-distilled_diffusion_model_int8_convrot",
+      "prompt": "A golden retriever runs along a sandy beach at sunset, waves rolling in behind it, warm golden light, the sound of the surf and distant seagulls",
+      "negative_prompt": "",
+      "resolution": "832x480",
+      "frames": 481,
+      "seed": 1234,
+      "steps": null,
+      "served": {
+        "width": 832,
+        "height": 512,
+        "frames_out": 481,
+        "audio_sample_rate": 48000,
+        "codec": "h264+aac",
+        "stage2_tokens": 25376
+      }
+    },
+    "xxl_w1": {
+      "model_id": "ltx-2.5-22b-distilled_diffusion_model_int8_convrot",
+      "prompt": "A golden retriever runs along a sandy beach at sunset, waves rolling in behind it, warm golden light, the sound of the surf and distant seagulls",
+      "negative_prompt": "",
+      "resolution": "832x480",
+      "frames": 481,
+      "seed": 1234,
+      "steps": null,
+      "served": {
+        "width": 832,
+        "height": 512,
+        "frames_out": 481,
+        "audio_sample_rate": 48000,
+        "codec": "h264+aac",
+        "stage2_tokens": 25376
+      },
+      "loras": [
+        {
+          "id": "ltx-2.3-22b-distilled-lora-384.safetensors",
+          "weight": 1.0
+        }
+      ],
+      "adapter_role": "effect",
+      "against": "xxl"
+    }
+  },
+  "plan": [
+    {
+      "id": "c1",
+      "kind": "complete",
+      "workload": "short",
+      "note": "the first job of a cold gateway: the core's Gemma 4 stage encodes the prompt (no cache: the core keeps no text between jobs) and the job carries no Python component"
+    },
+    {
+      "id": "c2",
+      "kind": "complete",
+      "workload": "short",
+      "note": "the same prompt again: the core encodes it again and stages the same bytes as c1 (the text stage is deterministic)"
+    },
+    {
+      "id": "c3",
+      "kind": "complete",
+      "workload": "long",
+      "note": "the studio's default length: 5 s, 121 frames (6,656 stage-2 tokens), against the direct-drive reference"
+    },
+    {
+      "id": "c4",
+      "kind": "cancel",
+      "workload": "short",
+      "cancel_at_step": 3,
+      "note": "the sub-250 ms cancel, on the core, at denoise step 3"
+    },
+    {
+      "id": "c5",
+      "kind": "complete",
+      "workload": "short",
+      "note": "the core still serves after a cancel: identical to c1"
+    },
+    {
+      "id": "c6",
+      "kind": "complete",
+      "workload": "xl",
+      "note": "a long clip: 15 s, 361 frames, 19,136 stage-2 tokens, against the direct-drive reference"
+    },
+    {
+      "id": "c7",
+      "kind": "complete",
+      "workload": "short_w0",
+      "note": "the control: the adapter named at weight 0 (opened and checked, contributing nothing): the adapter-less job's bytes, stage latents and clip"
+    },
+    {
+      "id": "c8",
+      "kind": "complete",
+      "workload": "short_w1",
+      "note": "the adapter at weight 1: the engine merges 1,660 layers as low-rank branches beside the transformer's, and the stage latents and the clip are not the adapter-less job's"
+    },
+    {
+      "id": "c9",
+      "kind": "complete",
+      "workload": "short_w1",
+      "note": "the same adapter job again: byte-identical to c8 (the merge is deterministic)"
+    },
+    {
+      "id": "c10",
+      "kind": "cancel",
+      "workload": "short_w1",
+      "cancel_at_step": 3,
+      "note": "the sub-250 ms cancel at denoise step 3 of an adapter job"
+    },
+    {
+      "id": "c11",
+      "kind": "complete",
+      "workload": "short_w1",
+      "note": "the core still serves an adapter job after a cancel: identical to c8"
+    },
+    {
+      "id": "c12",
+      "kind": "complete",
+      "workload": "short",
+      "note": "the adapter-less job after every adapter job: still the direct-drive reference's bytes (the adapter left no mark on the weights)"
+    },
+    {
+      "id": "c13",
+      "kind": "complete",
+      "workload": "long_w1",
+      "note": "the studio's default length (5 s, 121 frames, 6,656 stage-2 tokens) with the adapter"
+    },
+    {
+      "id": "c14",
+      "kind": "complete",
+      "workload": "xl_w1",
+      "note": "15 s, 361 frames, 19,136 stage-2 tokens, with the adapter: the adapter's low-rank branches inside the card's cap at a long clip"
+    },
+    {
+      "id": "c15",
+      "kind": "complete",
+      "workload": "xxl",
+      "note": "the longest clip the route will claim: 20 s, 481 frames, 25,376 stage-2 tokens, against the direct-drive reference"
+    },
+    {
+      "id": "c16",
+      "kind": "complete",
+      "workload": "xxl_w1",
+      "note": "the ceiling clip (20 s, 481 frames, 25,376 stage-2 tokens) with the adapter: the adapter's low-rank branches inside the card's cap at the longest claimed clip"
+    }
+  ],
+  "bounds": {
+    "cancel_ms": 250,
+    "stage2_tokens_ceiling": 25376,
+    "cap_source": "the worker's probe of the card: min(total - 2048 MB, 0.85 * total)",
+    "adapters": true,
+    "adapter_files": {
+      "ltx-2.3-22b-distilled-lora-384.safetensors": {
+        "bytes": 7605507256,
+        "sha256": "2943ab994f3c9d88052e5a2a34cca14e4a2dfc36b1d8c407931d52d5c25dd72b",
+        "source": "the model makers' repository (DeepBeepMeep/LTX-2, the file at its root), fetched by the session's agent with the repository's own downloader"
+      }
+    },
+    "adapter_layers": 1660
+  },
+  "reference": {
+    "what": "the direct-drive reference of each workload: cuda_ltx25_distilled_run_test (the core's own harness, no gateway) conditioned on the core's own Gemma 4 encode of the token ids of the same prompt (ZETHUS_TEST_LTX_GEMMA_IDS, the ids the gateway's tokenizer makes), RUNS=2, seed 1234, the core's default numerics (W8A8: the harness is not told a form, and its log's 'stage layers' line says the int8 rows it ran). The gateway's job must give the core the same ids (digest and count) and leave byte-identical stage latents. Version 6 reuses version 4's three references (the adapter-less workloads' direct drives) and adds a fourth, the 481-frame workload's (xxl); an adapter workload is given the receipt of the adapter-less workload it is compared against, for the token ids."
+  },
+  "numerics": {
+    "ltx_linear": "w8a8"
+  }
+}

@@ -497,6 +497,11 @@ zethus_context* Context::raw() const noexcept { return state_ != nullptr ? state
 
 const zethus_backend_api& Context::api() const noexcept { return *state_->plugin->api; }
 
+Status Context::op_check(const zethus_op_desc& desc) const {
+  if (raw() == nullptr) return moved_from("the context");
+  return call_abi("op_check", [&](zethus_error* err) { return api().op_check(&desc, err); });
+}
+
 Result<DeviceInfo> Context::info() const {
   if (raw() == nullptr) return moved_from("the context").take_error();
   zethus_context_info raw_info;

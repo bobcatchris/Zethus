@@ -149,6 +149,44 @@ def main() -> int:
                                     "rank": 32, "alpha": 16.0},
                                    {"name": "plain.safetensors", "strength": -0.25}]},
         }, sequence=2, job_id="zethus_job_adapters_example"),
+        # --- v1.4: the core's own text stage: the prompt's token ids (<bos> = 2, then the prompt's) as inline
+        #     int32 little endian instead of staged hidden states ------------------------------------------
+        "command_generate_core_text": frame(P.MESSAGE_KIND_COMMAND, "Command", {
+            "generate": {"model_id": "ltx25_distilled", "prompt": "a lighthouse in fog",
+                         "steps": 8, "width": 640, "height": 384, "seed": 1234,
+                         "text_token_ids": {"inline_bytes": struct.pack("<4i", 2, 1000, 258884, 7)}},
+        }, sequence=2, job_id="zethus_job_core_text_example"),
+        # --- v1.5: the core decodes an H3 clip itself: GenerateSpec.decode_outputs (tag 34), beside the staged noise tape ---
+        "command_generate_core_decode": frame(P.MESSAGE_KIND_COMMAND, "Command", {
+            "generate": {"model_id": "h3_eros", "prompt": "a calm beach at sunrise",
+                         "steps": 20, "width": 832, "height": 480, "seed": 1234, "frames": 22,
+                         "initial_video_noise": {"path": "S:/Temp/ipc_staging/zethus_job_core_decode_example/video_noise.safetensors"},
+                         "initial_audio_noise": {"path": "S:/Temp/ipc_staging/zethus_job_core_decode_example/audio_noise.safetensors"},
+                         "text_token_ids": {"inline_bytes": struct.pack("<4i", 32, 19300, 11321, 518)},
+                         "decode_outputs": True},
+        }, sequence=2, job_id="zethus_job_core_decode_example"),
+        # --- v1.6: the core's picture stage: the first and last pictures as raw 8-bit RGB files (tags 36 and 37), beside the prompt's ids and the pictures'
+        #     records (image_start / image_end); no noise tape, no keyframe latent, no staged text ----------------------------------------------------------
+        "command_generate_core_pictures": frame(P.MESSAGE_KIND_COMMAND, "Command", {
+            "generate": {"model_id": "h3_eros", "prompt": "a calm beach at sunrise",
+                         "steps": 20, "width": 832, "height": 480, "seed": 1234, "frames": 22,
+                         "image_start": {"path": "S:/Temp/ipc_staging/zethus_job_core_pictures_example/first_picture.rgb"},
+                         "image_end": {"path": "S:/Temp/ipc_staging/zethus_job_core_pictures_example/last_picture.rgb"},
+                         "text_token_ids": {"inline_bytes": struct.pack("<8i", 27, 28, 151652, 151655, 151653, 32, 19300, 11321)},
+                         "decode_outputs": True,
+                         "first_picture_rgb": {"path": "S:/Temp/ipc_staging/zethus_job_core_pictures_example/first_picture.rgb"},
+                         "last_picture_rgb": {"path": "S:/Temp/ipc_staging/zethus_job_core_pictures_example/last_picture.rgb"}},
+        }, sequence=2, job_id="zethus_job_core_pictures_example"),
+        # --- v1.7: the LTX core's own picture stage: the start and the end picture (image_start, image_end) as the
+        #     path of a file of prepared float32 pixels each (tags 38 and 39), instead of the encoder's staged latents ------------
+        "command_generate_core_ltx_pictures": frame(P.MESSAGE_KIND_COMMAND, "Command", {
+            "generate": {"model_id": "ltx25_distilled", "prompt": "a lighthouse in fog",
+                         "steps": 8, "width": 640, "height": 384, "seed": 1234, "denoising_strength": 0.75,
+                         "image_start": {"path": "/outputs/lighthouse_start.png"},
+                         "image_end": {"path": "/outputs/lighthouse_end.png"},
+                         "first_frame_pixels": {"path": "S:/Zethus/Temp/ipc_staging/job/first_frame_pixels.safetensors"},
+                         "end_frame_pixels": {"path": "S:/Zethus/Temp/ipc_staging/job/end_frame_pixels.safetensors"}},
+        }, sequence=2, job_id="zethus_job_core_ltx_pictures_example"),
         # --- either side: REJECT of a replayed sequence --------------------------
         "reject_sequence_replayed": frame(P.MESSAGE_KIND_REJECT, "Reject", {
             "code": P.REJECT_CODE_SEQUENCE_REPLAYED,

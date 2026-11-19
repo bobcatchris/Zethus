@@ -33,7 +33,9 @@
 // rounded to bfloat16, the softmax runs on them and only the probabilities it produces are stored in the
 // activation type for the product with the values (a narrow activation type costs the probabilities as a
 // second buffer of the same element count). A layer with a bias stores its product in the activation type
-// after the bias has been summed in, so the sum is rounded once.
+// after the bias has been summed in, so the sum is rounded once. That is the dense form of the attention; on an
+// NVIDIA device whose plugin has the fused FLASH_ATTN operation at the head width, bfloat16 activations run the
+// fused form (BlockOptions::attention_kernel), which holds no score matrix at all.
 //
 // Not thread safe. The context must outlive the block.
 #pragma once
@@ -42,6 +44,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "zethus/core/backend_host.hpp"
@@ -50,6 +53,28 @@
 #include "zethus/runtime/result.hpp"
 
 namespace zethus::ltx25 {
+
+// Whether the LTX stages take the fast form when the choice is Auto, on a device whose plugin reports `architecture` (host::DeviceInfo::architecture): an NVIDIA
+// device (sm_<major><minor>) and the Radeon RX 9070 XT (gfx1201, since M1-021 and M1-022), and no other, so that the numerics another backend was qualified with
+// (W8A16, the decoded weights', and the dense attention) change only when that backend is asked for the fast form by name. The fast form is two choices that were
+// judged together on each of these devices: the linears (see architecture_takes_w8a8_by_default) and the attention (BlockOptions::AttentionKernel Auto).
+bool architecture_takes_fast_ltx_by_default(std::string_view architecture) noexcept;
+
+// Whether the LTX stages' linears (BlockOptions::int8_linear) run W8A8 when neither the option nor ZETHUS_LTX_LINEAR names the form, on a device whose plugin
+// reports `architecture`: the devices of architecture_takes_fast_ltx_by_default, so that the numerics another backend was qualified with (W8A16, the decoded
+// weights') change only when that backend is asked for W8A8. A stage that cannot run it (an activation type other than bfloat16, a backend without the int8
+// operations or GEMM) takes W8A16 quietly under Auto; only an explicit W8A8 is an error there.
+bool architecture_takes_w8a8_by_default(std::string_view architecture) noexcept;
+
+// The linears of the LTX stages that this process has put on the device so far, by the form they were first held in: as the checkpoint's own int8 rows (what W8A8 runs
+// on), or decoded to the activation type (W8A16, and any layer of a W8A8 stage whose source or backend could not take it as rows). The job engine reads the difference
+// across a job and says it in the job's result, so that a receipt names the form its clip was made in (and a W8A8 session can be told from a W8A16 one by what the
+// job did, not by what the environment says); the direct-drive harness prints the same. A count is a record, nothing reads it to decide anything.
+struct StageLayerCounts {
+  std::uint64_t int8_rows{0};
+  std::uint64_t decoded{0};
+};
+StageLayerCounts stage_layer_counts() noexcept;
 
 namespace detail {
 struct BlockAccess;  // the one way into a block's implementation, for the code that composes blocks (ltx25_joint.cpp)
@@ -107,6 +132,22 @@ struct BlockOptions {
         : kBaseReserveBytes + static_cast<std::uint64_t>(tokens - kReserveBaseTokens) * kReserveBytesPerToken;
     return base + desktop_bytes;
   }
+
+  // How the attention itself, softmax(q k^T / sqrt(head_dim)) v over every head, is computed in the LTX stages (the video block, the audio/video
+  // cross attention and the text connectors). Dense: the scores of a piece of query rows as a batched GEMM, a softmax over them, and the product with
+  // the values; any activation type, and the form that can report the probabilities. Flash: the fused FLASH_ATTN operation (ABI 1.4) over the head-major
+  // q, k and v the stage already holds, as one batch of sequences (one per head): one launch per attention and no score matrix in device memory (the
+  // pieces and `score_budget_elements` do not apply). It needs bfloat16 activations, heads of 128 channels (64 on a backend that takes them) and a
+  // backend that takes the operation at this head width (a probe at the stage's first attention says). Auto is Flash where all of that holds, the device
+  // is one of architecture_takes_fast_ltx_by_default (an NVIDIA one, whose architecture is sm_<major><minor>, or the Radeon RX 9070 XT, gfx1201) and the call
+  // captures no stages (a capture reads the probabilities), and Dense everywhere else (and on those devices for a stage whose head width the backend does not
+  // take, quietly): another backend's qualified numerics are the dense form's, and it gets the fused one only by being asked. Flash insists (a stage that cannot run it
+  // fails at its first attention, naming why). When this is Auto the environment variable ZETHUS_LTX_ATTENTION ("dense" or "flash") decides, a diagnostic knob and
+  // not a setting; "flash_if_able" is Auto on any device with the fused form wherever the backend takes it at the stage's head width and the dense form
+  // where it does not (where "flash" fails). The two forms agree to bfloat16 resolution and not to the bit: the fused kernel rounds each block's probabilities to bfloat16 before
+  // they are divided by their sum, the dense form rounds the divided ones.
+  enum class AttentionKernel : std::uint8_t { Auto, Dense, Flash };
+  AttentionKernel attention_kernel{AttentionKernel::Auto};
   // GEMM implementation by name, from the backend's list; empty takes the backend's first that fits.
   std::string gemm_implementation;
   // Where a streaming block's int8 weights are decoded when it is reloaded (H3Block::reload, Ltx25Block::reload): on the device with ABI 1.6's DEQUANT_INT8
@@ -120,11 +161,26 @@ struct BlockOptions {
   // gfx1100 card: the weights stay int8 on the device (a quarter of the bytes of float32, half of bfloat16, so a streamed block moves half
   // the data), the activation is rotated and quantized to int8 by ROTATE_QUANT_INT8, the product is an int8 GEMM with exact int32 sums, and
   // DEQUANT_ACC scales it back to the activation type. Auto takes W8A8 for bfloat16 activations when the source can supply the quantized
-  // rows (BlockWeightSource::linear_quantized), the layer has no bias and a ConvRot group of 256, and the backend has both operations and an
+  // rows (BlockWeightSource::linear_quantized), the layer has no bias (or int8_bias is set) and a ConvRot group of 256, and the backend has both operations and an
   // I8 x I8 -> I32 GEMM (it asks with a probe at create); anything else runs W8A16. W8A8 insists on it (create fails when it cannot). When
   // this is Auto the environment variable ZETHUS_H3_LINEAR ("w8a8" or "w8a16") decides, a diagnostic knob and not a setting.
+  //
+  // The same option runs the LTX stages' int8 ConvRot layers (the video and audio blocks, the audio/video cross attention), with two differences. Auto is
+  // W8A8 there on an NVIDIA device or the Radeon RX 9070 XT (architecture_takes_w8a8_by_default: the plugin's architecture is sm_<major><minor> or gfx1201) when the
+  // stage can run it, and W8A16, the reference path whose numerics every other backend was qualified with, everywhere else and wherever the stage cannot (activations other than
+  // bfloat16, no int8 operations); either form can be asked for by name (this option, or the variable ZETHUS_LTX_LINEAR, "w8a8" or "w8a16"), and an explicit
+  // W8A8 that cannot be done is an error; and every LTX layer has a bias, which is added to the dequantized rows after DEQUANT_ACC (a second rounding in
+  // bfloat16, where the W8A16 product rounds once). A layer the checkpoint does not store as int8 rows with ConvRot group 256 (the gates) is held as it
+  // always was. A W8A8 layer keeps the checkpoint's int8 rows and their scales on the device, so a streamed or banked block is swapped in, not decoded
+  // (ZETHUS_WEIGHT_DECODE does not apply to it). The products are cut into chunks of ZETHUS_LTX_INT8_CHUNK_ROWS rows (1024 unless the variable says
+  // otherwise, 0 is one chunk), a diagnostic knob that bounds the int32 sums' scratch.
   enum class Int8Linear : std::uint8_t { Auto, W8A16, W8A8 };
   Int8Linear int8_linear{Int8Linear::Auto};
+  // Whether a layer with a bias may run W8A8 (the H3 block's: the LTX block runs its layers as they are): the bias (float32, on the device) is added to the
+  // dequantized rows after DEQUANT_ACC, so the activation type is rounded twice where a W8A16 product rounds once, and fc1 takes the unfused SwiGLU
+  // (SWIGLU_ACC has no place for a bias). Off, a layer with a bias runs W8A16 whatever int8_linear says, as every block did before the video VAE's
+  // layers (all of which have one); the DiT's have none, so this changes nothing for them. A layer with a bias is reloaded in place, never streamed ahead.
+  bool int8_bias{false};
   // GEMM implementation of the int8 products by name; empty tries "hipblas_gemm_ex" and "rocblas_gemm_ex" (the two that run int8 into int32
   // on the card, 104 to 128 and 102 to 123 TOPS at FastH3's shapes) and then the backend's first that fits. When it is empty the
   // environment variable ZETHUS_H3_INT8_GEMM names one.
@@ -149,6 +205,15 @@ struct BlockOptions {
   // variable ZETHUS_H3_SWIGLU_ACC ("off" or "on") decides, a diagnostic knob and not a setting.
   enum class SwigluAcc : std::uint8_t { Auto, Off, On };
   SwigluAcc swiglu_acc{SwigluAcc::Auto};
+
+  // How an H3 block multiplies a layer its checkpoint stores as NVFP4 (ABI 1.19). Dequant: DEQUANT_NVFP4 forms the 16-bit weight on the device (ABI 1.18) and the
+  // product is the GEMM of the activation type, 4-bit weights against 16-bit activations. Fp4: the layer stays as it is stored, packed E2M1 codes and block
+  // scales, and the product runs on the card's 4-bit matrix units: QUANT_NVFP4 rounds the activation to the same format once per layer input, GEMM_NVFP4 forms
+  // the product (ComfyUI's own recipe for these files). A layer that cannot run that way (a bias, a width the units do not take, a backend without them) is
+  // multiplied as in Dequant, layer by layer. Fp4 insists (create fails when the backend has no 4-bit units); Auto takes it where the backend has them and the
+  // environment variable ZETHUS_NVFP4_COMPUTE ("fp4" or "dequant") does not say otherwise, a diagnostic knob and not a setting.
+  enum class Nvfp4Compute : std::uint8_t { Auto, Dequant, Fp4 };
+  Nvfp4Compute nvfp4_compute{Nvfp4Compute::Auto};
 
   // How the LTX joint model (Ltx25JointModel) holds a block between its uses. Resident: the model keeps one joint block, made with the first
   // block of its first forward, and every later block's weights are written into that block's device buffers (Ltx25JointBlock::reload): a
@@ -260,6 +325,9 @@ struct BlockResult {
 struct WeightDecodeCounts {
   std::uint64_t device_layers{0};
   std::uint64_t host_layers{0};
+  // NVFP4 layers kept as codes for the 4-bit product (BlockOptions::nvfp4_compute): nothing was decoded for them on the host or on the device. Each is counted
+  // in device_layers as well (it had no host decode), so this is the part of that count that needed no DEQUANT_NVFP4 either.
+  std::uint64_t fp4_layers{0};
 };
 
 class Ltx25Block {

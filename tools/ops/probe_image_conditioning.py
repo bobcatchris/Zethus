@@ -67,9 +67,13 @@ check("handleGenerate in video mode passes startImage",
       ("...(startImage ? { imageStartUrl: startImage } : {})" in deck_src or
        "...(startImage ? { imageStartUrl: startImage.url } : {})" in deck_src))
 
-check("conditioning banner distinguishes reference photo vs start frame",
-      "Reference photo - the next run is conditioned on this image" in deck_src and
-      "Conditioning still - the next run starts from this frame" in deck_src)
+# owner msg-59: the stage-still card, the photo row and the rack became one Images block (ConditioningRack); it still tells a
+# reference photo (a still checkpoint repaints it) from a start frame (a clip starts from it)
+rack_src = (REPO_ROOT / "frontend" / "src" / "components" / "inspector" / "ConditioningRack.tsx").read_text(encoding="utf-8")
+check("the images block distinguishes a reference photo (a still checkpoint) from a start frame (a clip)",
+      "The picture the next image is drawn from." in rack_src and "Drop a picture here to repaint it" in rack_src and
+      "First image comes from the stage's still" in rack_src and "The first image comes from the stage's still" in rack_src and
+      "<ConditioningRack" in deck_src and "imageMode={imageMode}" in deck_src)
 
 # 5. Inspect Krea 2 image conditioning (img2img without Edit LoRA vs reference tokens with Edit LoRA) and vision tower loading
 krea_path = REPO_ROOT / "backend" / "engine" / "models" / "krea2" / "krea2_main.py"

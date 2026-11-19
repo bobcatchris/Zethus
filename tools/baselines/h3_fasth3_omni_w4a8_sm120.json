@@ -1,0 +1,150 @@
+{
+  "schema": "zethus.linux_cell_baseline/1",
+  "family": "h3_fasth3_omni_w4a8",
+  "cell": "linux+sm120+single",
+  "backend": "cuda",
+  "judge": "linux_h3_check.py",
+  "what": "The frozen workload of the first gateway session of FastH3 Omni W4A8 (the 4-bit weight, 8-bit activation file of the same network) on the Linux / NVIDIA Blackwell cell (RTX 5070 Ti): the same clip as the int8 baseline (192 frames, 8.0 s, 832x480; both held 175 frames until 2026-11-08, M1-038), run as the core's own whole job (its text stage, the transformer and the clip decode), so the receipts say native.",
+  "workloads": {
+    "frozen": {
+      "model_id": "FastH3-Omni-8-Step-V1-pruned_rank8_w4a8_mixed",
+      "prompt": "a red bicycle rolling down a cobbled street at sunset, brass bell ringing twice, camera tracking alongside, warm rim light, fine dust in the air",
+      "negative_prompt": "",
+      "resolution": "832x480",
+      "frames": 192,
+      "seed": 1234,
+      "steps": null,
+      "served": {
+        "width": 832,
+        "height": 480,
+        "frames_out": 192,
+        "fps": 24.0,
+        "duration_s": 8.0,
+        "audio_sample_rate": 32000,
+        "codec": "h264+aac",
+        "video_latent_shape": [
+          1,
+          24,
+          57,
+          30,
+          52
+        ],
+        "audio_latent_shape": [
+          1,
+          32,
+          2,
+          325
+        ],
+        "text_tokens": 30,
+        "packed_tokens": 22910
+      }
+    }
+  },
+  "plan": [
+    {
+      "id": "c1",
+      "kind": "complete",
+      "workload": "frozen",
+      "note": "the first job of a cold gateway: the core's own text stage encodes the prompt and the core runs every step and the decode"
+    },
+    {
+      "id": "c2",
+      "kind": "cancel",
+      "workload": "frozen",
+      "cancel_at_step": 3,
+      "note": "the sub-250 ms cancel, on the core, at denoise step 3 of 8"
+    },
+    {
+      "id": "c3",
+      "kind": "complete",
+      "workload": "frozen",
+      "note": "the core still serves after a cancel: the same token ids, the same noise tape and the same latents as c1"
+    }
+  ],
+  "frozen_route": {
+    "execution_mode": "native",
+    "engine": "zethus-core",
+    "hybrid_components": [],
+    "component_routes": {
+      "transformer": "native",
+      "veda_predictor": "not_used",
+      "text_encoder": "native",
+      "video_vae": "native",
+      "audio_vae": "native"
+    },
+    "kernel_ids": [
+      "cuda.gemm",
+      "cuda.ops",
+      "cuda.vsa"
+    ],
+    "attention": "vsa",
+    "steps": 8,
+    "workload": "pdd_shifted_flow_8_steps_euler",
+    "grid_max_t": 0.999,
+    "memory_profile": 4,
+    "note": "the route table's entry keeps the three components on the worker as a fallback (a core without the two stages); the owner's word of 2026-11-07 makes the core's text stage and decode the default of this family, so each receipt says native, with nothing kept on the worker. The family's one attention mode is vsa, as the int8 sibling's.",
+    "entry_hybrid_components": [
+      "text_encoder",
+      "video_vae",
+      "audio_vae"
+    ],
+    "text_stage": "core",
+    "poststage_source": "core",
+    "core_startup": [
+      "H3 sparse attention (h3_fasth3_omni): VSA",
+      "no file; the family's one mode, so 'auto' runs it"
+    ]
+  },
+  "bounds": {
+    "cancel_ms": 250,
+    "h3_tokens_ceiling": 22880,
+    "h3_tokens_ceiling_source": "the frozen workload's own video and audio tokens (routing.h3_tokens(832, 480, 192): 57 latent frames x 15 x 26 patched cells + 2 x 325 audio latents; the core's staged packed_tokens, 22,910, is that plus the prompt's 30). It is the one clip this baseline qualifies, so the route entry's max_h3_tokens is exactly it and a longer or larger clip runs on the Python worker until a baseline leg qualifies it. 192 frames is the longest clip the route's memory rule grants on this card for this file: the measured peak of the core job times the 1.08 margin stays under the card's 13,458 MB cap (the core ran 226 frames in the card's 13.4 to 13.5 GB, which the margin puts over the cap, and 209 frames in 12.6 to 12.7 GB, which it also puts over). The baseline held 175 frames until 2026-11-08 (M1-038)",
+    "duration_tolerance_s": 0.05,
+    "cap_source": "the worker's probe of the card: min(total - 2048 MB, 0.85 * total)",
+    "shared_gpu_memory": "not measured: this platform has no counter for it; a pass here is not memory_verified",
+    "latent_envelope": {
+      "status": "ratified",
+      "applies_to": "the sibling int8 model's own latents: the legacy engine's final latents for the same frozen job on this card, from the int8 file (the legacy engine cannot read the W4A8 file). It bounds how far the 4-bit weights move the picture from the 8-bit ones; it is not a W4A8 reference run.",
+      "provenance": "measured on this card on 2026-11-08 09:08 (the first session of this family, c1 and c3 byte-identical): the core's W4A8 run against the int8 sibling's own VSA anchor: video cosine 0.7020, audio cosine 0.9645, standard deviation 2.52%, abs_max deviation 2.31%. FastH3's own populations (tools/baselines/h3_fasth3_omni_short.json tolerances.latent_envelope, Lead ruling msg-069, derived from native/tests/data/h3_fasth3_noise_floor.json at commit 8c2e134): one-ulp bf16 noise on the same job gives video cosine >= 0.7254, audio >= 0.9937, standard deviation <= 0.85%, and the same job on the wrong attention path gives video cosine <= 0.4066, audio <= 0.8097, standard deviation >= 6.33%. The 4-bit weights move the picture further than one-ulp noise does and far less than a wrong attention path, so the three bounds are the midpoints between this reading and the wrong-path population, rounded: video cosine 0.55, audio cosine 0.89, standard deviation 4.5%. What they judge is a drift guard on the W4A8 route and how far 4-bit weights move the picture from the 8-bit ones; they are not a W4A8 numerics reference, because the legacy engine cannot read the W4A8 file (the kernels' own numerics are checked against a float reference by their card tests). Ratified 2026-11-08 09:14 EST by the NVIDIA TP1 agent on its own yes (the owner's msg-05: the yes comes from the agent); the three numbers are the study's, none was moved to make a session pass. The owner can overrule it by setting the status back to 'proposed', which makes the judge refuse a PASS again.",
+      "video_cosine_min": 0.55,
+      "audio_cosine_min": 0.89,
+      "std_rel_dev_max": 0.045,
+      "abs_max_rel_dev_max": null,
+      "abs_max_note": "deliberately absent, as on the AMD cell: its noise population reaches above the wrong-attention-path draws, so a bound on it could not separate the two. It stays in the receipt as evidence and is not judged."
+    }
+  },
+  "anchor": {
+    "kind": "the sibling int8 model's own latents: the legacy engine's final latents for the same frozen job on this card, from the int8 file (the legacy engine cannot read the W4A8 file). It bounds how far the 4-bit weights move the picture from the 8-bit ones; it is not a W4A8 reference run.",
+    "recipe": "ZETHUS_GPU_LEASE_HELD=1 under the lease, the product's gateway with no route entry for the family on this cell (so the Python worker runs it), WGP_H3_DUMP_LATENTS=<file> in the gateway's environment, the frozen request above; run twice (a1, a2). The dump is the final denoised video and audio latents exactly as the two VAEs receive them (backend/engine/models/minimax_h3/pipeline.py).",
+    "files": [
+      {
+        "id": "a1",
+        "path": "Temp/golden/h3_fasth3_omni_sm120_legacy_192_a1.pt",
+        "video_sha256": "e77402e87ac4472679007cb525faf0d6436c0bd57a1e718c06adfe4e02a75574",
+        "audio_sha256": "2cb726c0c53a8c0b2d4cd34a8ee99cf9591b2196f9b83ac6ab8348fd9d7c814d"
+      }
+    ],
+    "digest_note": "sha256 over the C-order float32 bytes of each latent (native/tools/h3_latent_compare.py sha256_of), not over the torch file. One run of the worker at 192 frames (a1; 112.7 s for the job, the board's peak 4,612 MiB with the desktop's share). The worker's two runs of the 175 frame clip were bit-identical on this card (their mp4 files were byte-identical too), so this anchor is held to be as stable and is one run.",
+    "shapes": {
+      "video": [
+        1,
+        24,
+        57,
+        30,
+        52
+      ],
+      "audio": [
+        1,
+        32,
+        2,
+        325
+      ]
+    },
+    "legacy_reading": {
+      "wall_s": 113,
+      "peak_dedicated_mb": 4612,
+      "note": "a reading beside the claim, not a bound: the worker's whole run of the 192 frame job (its weight load and the decode included; the board's peak with the desktop's share). The 175 frame clip took 96 s and 4,087 MiB"
+    }
+  },
+  "note": "Written before the first judged session of this family on the cell. The envelope was read from the first session's measurement of the core's latents against the anchor and ratified in a commit of its own (bounds.latent_envelope.provenance has the figures and the reasoning). the route table's entry keeps the three components on the worker as a fallback (a core without the two stages); the owner's word of 2026-11-07 makes the core's text stage and decode the default of this family, so each receipt says native, with nothing kept on the worker. The family's one attention mode is vsa, as the int8 sibling's. The frozen clip was lengthened from 175 to 192 frames on 2026-11-08 (M1-038): the envelope's three numbers were read at 175 frames, and the first session at 192 frames judges them against the int8 sibling's anchor at 192."
+}

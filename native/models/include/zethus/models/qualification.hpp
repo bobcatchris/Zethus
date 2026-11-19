@@ -16,6 +16,12 @@
 //
 // The ladder is the plan's; passing one state does not imply a later one, so a file states exactly the
 // state its receipts earn.
+//
+// A claim's cell begins with the platform the evidence was earned on ("windows+gfx1100", "linux+sm120+single",
+// "linux+gfx1201"). The same family can be claimed on the same backend on two platforms (the HIP backend on a
+// Windows card and on a Linux card are two sets of evidence), so the files are told apart by platform: both load,
+// and a core takes the claims of its own platform (claims_for_platform) and no others. Within one platform one
+// claim per family and backend remains the rule.
 #pragma once
 
 #include <array>
@@ -63,8 +69,21 @@ Result<Qualification> parse_qualification(std::string_view json_text);
 Result<Qualification> load_qualification(const std::filesystem::path& path);
 
 // Every *.json in `directory`, in name order. Two files that claim the same family on the same backend
-// are refused (the canonical family key decides, so the older spelling and the settled one collide).
+// on the same platform are refused (the canonical family key decides, so the older spelling and the settled
+// one collide; a claim for a Windows cell and one for a Linux cell are not the same platform).
 Result<std::vector<Qualification>> load_qualifications(const std::filesystem::path& directory);
+
+// The platform a capability cell names: its first token when that is "windows" or "linux"; "" for an empty
+// cell and for one whose first token is neither (a cell a test makes up), which holds everywhere.
+std::string_view cell_platform(std::string_view cell) noexcept;
+
+// The platform this build runs on: "windows", "linux", or "" on another system (which then takes every claim).
+std::string_view host_platform() noexcept;
+
+// The claims that speak for a core running on `platform`: those whose cell names the other platform are
+// evidence earned elsewhere and are left out. A claim that names no platform, and every claim when `platform`
+// is empty, stays. The order is kept.
+std::vector<Qualification> claims_for_platform(std::vector<Qualification> entries, std::string_view platform);
 
 // The state a core running `backend` claims for `family`: the matching entry's state, else
 // build_verified. The view points into `entries` (or at a constant) and lasts as long as they do.

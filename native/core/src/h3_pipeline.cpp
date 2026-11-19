@@ -558,28 +558,139 @@ void generate_h3_latent_noise(std::uint64_t seed,
   fill_gaussian(audio_noise);
 }
 
-Result<StagedJob> read_staged_job(const StagedFiles& files, std::uint32_t text_dim) {
+
+
+std::uint64_t count_not_finite(std::span<const float> values) {
+  std::uint64_t count = 0;
+  for (const float v : values) {
+    if (!(std::fabs(v) <= kFloatMax)) ++count;
+  }
+  return count;
+}
+
+// The tape the core made, held to the rules of the staged one (read_staged_job's noise and keyframe section, said of what it made): the grid is a whole number of
+// patches, every tensor is as long as the grid says and is finite, and the keyframes are the first picture's and then the last's, each at most once.
+Status take_native_tape(const NativeTape& made, StagedJob& job) {
+  if (made.latent_frames == 0 || made.latent_frames > 4096 || made.latent_height < kPatchHeight || made.latent_width < kPatchWidth || made.latent_height > 65536 ||
+      made.latent_width > 65536) {
+    return bad(strf("the core's noise tape grid [%u, %u, %u] is outside what a job can carry", made.latent_frames, made.latent_height, made.latent_width));
+  }
+  if (made.latent_height % kPatchHeight != 0 || made.latent_width % kPatchWidth != 0) {
+    return bad(strf("the core's noise tape is %u x %u latent cells; both extents must be multiples of the patch (%u x %u)", made.latent_height, made.latent_width,
+                    kPatchHeight, kPatchWidth));
+  }
+  const std::uint64_t video_values = std::uint64_t{kVideoLatentChannels} * made.latent_frames * made.latent_height * made.latent_width;
+  if (made.video_noise.size() != video_values) {
+    return bad(strf("the core's video noise holds %zu values; a [%u, %u, %u, %u] grid has %llu", made.video_noise.size(), kVideoLatentChannels, made.latent_frames,
+                    made.latent_height, made.latent_width, static_cast<unsigned long long>(video_values)));
+  }
+  if (made.audio_latents == 0 || made.audio_latents > (std::uint32_t{1} << 24)) {
+    return bad(strf("the core's audio noise names %u latents", made.audio_latents));
+  }
+  const std::uint64_t audio_values = std::uint64_t{kAudioLatentChannels} * kAudioChannels * made.audio_latents;
+  if (made.audio_noise.size() != audio_values) {
+    return bad(strf("the core's audio noise holds %zu values; [%u, %u, %u] has %llu", made.audio_noise.size(), kAudioLatentChannels, kAudioChannels, made.audio_latents,
+                    static_cast<unsigned long long>(audio_values)));
+  }
+  if (const std::uint64_t broken = count_not_finite(made.video_noise); broken != 0) {
+    return bad(strf("the core's video noise holds %llu value(s) that are not finite (NaN or an infinity)", static_cast<unsigned long long>(broken)));
+  }
+  if (const std::uint64_t broken = count_not_finite(made.audio_noise); broken != 0) {
+    return bad(strf("the core's audio noise holds %llu value(s) that are not finite (NaN or an infinity)", static_cast<unsigned long long>(broken)));
+  }
+  job.latent_frames = made.latent_frames;
+  job.latent_height = made.latent_height;
+  job.latent_width = made.latent_width;
+  job.audio_latents = made.audio_latents;
+  job.video_noise = made.video_noise;
+  job.audio_noise = made.audio_noise;
+
+  if (made.keyframes.size() > 2) return bad(strf("the core's tape has %zu keyframes; a job has a first and a last at most", made.keyframes.size()));
+  const std::uint64_t frame_values = std::uint64_t{kVideoLatentChannels} * made.latent_height * made.latent_width;
+  for (std::size_t i = 0; i < made.keyframes.size(); ++i) {
+    const NativeTape::Keyframe& frame = made.keyframes[i];
+    const char* role = frame.anchor == Anchor::First ? "first frame" : "end frame";
+    if (frame.anchor != Anchor::First && frame.anchor != Anchor::Last) {
+      return bad("the core's tape has a keyframe that is neither the first nor the last (this route holds those two)");
+    }
+    if (i > 0 && !(made.keyframes[0].anchor == Anchor::First && frame.anchor == Anchor::Last)) {
+      return bad("the core's tape lists its keyframes first and then last, each at most once");
+    }
+    if (frame.latent.size() != frame_values || frame.noise.size() != frame_values) {
+      return bad(strf("the core's %s holds %zu latent and %zu noise values; the target's grid is [%u, 1, %u, %u], %llu each", role, frame.latent.size(), frame.noise.size(),
+                      kVideoLatentChannels, made.latent_height, made.latent_width, static_cast<unsigned long long>(frame_values)));
+    }
+    if (const std::uint64_t broken = count_not_finite(frame.latent) + count_not_finite(frame.noise); broken != 0) {
+      return bad(strf("the core's %s holds %llu value(s) that are not finite (NaN or an infinity)", role, static_cast<unsigned long long>(broken)));
+    }
+    Result<std::vector<float>> rows = keyframe_rows(frame.latent, frame.noise, made.latent_height, made.latent_width);
+    if (!rows) return std::move(rows).take_error();
+    StagedJob::Keyframe keyframe;
+    keyframe.anchor = frame.anchor;
+    keyframe.rows = std::move(rows).value();
+    job.keyframes.push_back(std::move(keyframe));
+  }
+  return {};
+}
+
+
+Result<StagedJob> read_staged_job(const StagedFiles& files, std::uint32_t text_dim, const NativeText* native_text, const NativeTape* native_tape) {
   StagedJob job;
   job.text_dim = text_dim;
 
   // ---- text
-  Result<FloatTensor> text = read_float_tensor(files.text_hidden_states, kTextTensor, "text hidden states");
-  if (!text) return std::move(text).take_error();
-  Result<std::vector<std::uint64_t>> text_dims = unbatched(*text, 2, "text hidden states");
-  if (!text_dims) return std::move(text_dims).take_error();
-  if ((*text_dims)[1] != text_dim) {
-    return bad(strf("the staged text hidden states are %llu wide; the model's condition projection takes %u",
-                    static_cast<unsigned long long>((*text_dims)[1]), text_dim));
-  }
-  if ((*text_dims)[0] == 0 || (*text_dims)[0] > kMaxTextTokens) {
-    return bad(strf("the staged text names %llu tokens", static_cast<unsigned long long>((*text_dims)[0])));
-  }
-  job.text_tokens = static_cast<std::uint32_t>((*text_dims)[0]);
-  job.text_states = std::move(text->values);
+  if (native_text != nullptr) {
+    // the core's own encoder made it: the same rules as the staged pair, said of what it made
+    const NativeText& made = *native_text;
+    if (made.tokens == 0 || made.tokens > kMaxTextTokens) {
+      return bad(strf("the core's text names %u tokens (a job has 1 to %llu)", made.tokens, static_cast<unsigned long long>(kMaxTextTokens)));
+    }
+    if (made.states.size() != static_cast<std::size_t>(made.tokens) * text_dim) {
+      return bad(strf("the core's text holds %zu values for %u tokens; the model's condition projection takes %u per token", made.states.size(),
+                      made.tokens, text_dim));
+    }
+    std::uint64_t non_finite = 0;
+    for (const float v : made.states) {
+      if (!(std::fabs(v) <= kFloatMax)) ++non_finite;
+    }
+    if (non_finite != 0) {
+      return bad(strf("the core's text holds %llu value(s) that are not finite (NaN or an infinity)", static_cast<unsigned long long>(non_finite)));
+    }
+    if (!made.tags.empty() && made.tags.size() != made.tokens) {
+      return bad(strf("the core's text has %zu tags for %u tokens", made.tags.size(), made.tokens));
+    }
+    for (const std::uint8_t tag : made.tags) {
+      if (tag > 2) return bad(strf("the core's text has a tag %u; the tags are 0 (video), 1 (text) or 2 (audio)", static_cast<unsigned>(tag)));
+    }
+    job.text_tokens = made.tokens;
+    job.text_states = made.states;
+    job.text_tags = made.tags.empty() ? std::vector<std::uint8_t>(made.tokens, 1) : made.tags;
+  } else {
+    Result<FloatTensor> text = read_float_tensor(files.text_hidden_states, kTextTensor, "text hidden states");
+    if (!text) return std::move(text).take_error();
+    Result<std::vector<std::uint64_t>> text_dims = unbatched(*text, 2, "text hidden states");
+    if (!text_dims) return std::move(text_dims).take_error();
+    if ((*text_dims)[1] != text_dim) {
+      return bad(strf("the staged text hidden states are %llu wide; the model's condition projection takes %u",
+                      static_cast<unsigned long long>((*text_dims)[1]), text_dim));
+    }
+    if ((*text_dims)[0] == 0 || (*text_dims)[0] > kMaxTextTokens) {
+      return bad(strf("the staged text names %llu tokens", static_cast<unsigned long long>((*text_dims)[0])));
+    }
+    job.text_tokens = static_cast<std::uint32_t>((*text_dims)[0]);
+    job.text_states = std::move(text->values);
 
-  Result<std::vector<std::uint8_t>> tags = read_tags(files.text_token_tags, job.text_tokens);
-  if (!tags) return std::move(tags).take_error();
-  job.text_tags = std::move(tags).value();
+    Result<std::vector<std::uint8_t>> tags = read_tags(files.text_token_tags, job.text_tokens);
+    if (!tags) return std::move(tags).take_error();
+    job.text_tags = std::move(tags).value();
+  }
+
+  // ---- the noise tape and the keyframes, when the core made them (the picture stage): the same rules, said of what it made, and no file is read
+  if (native_tape != nullptr) {
+    Status taken = take_native_tape(*native_tape, job);
+    if (!taken.ok()) return std::move(taken).take_error();
+    return job;
+  }
 
   // ---- the noise tape (staged files if provided, otherwise left for native core generator)
   if (!files.video_noise.empty()) {
@@ -900,7 +1011,8 @@ Result<PipelineResult> H3PipelineRunner::run(const PipelineJob& job, const Pipel
   // ---- the staged inputs, all of them, before the first byte reaches a device
   const Clock::time_point staged_begun = Clock::now();
   Result<StagedJob> staged = job.native_input ? check_native_job(*job.native_input, dims_.text_dim)
-                                              : read_staged_job(job.staged, dims_.text_dim);
+                                               : read_staged_job(job.staged, dims_.text_dim, job.text ? &*job.text : nullptr,
+                                                                 job.tape ? &*job.tape : nullptr);
   if (!staged) return std::move(staged).take_error();
   StagedJob& input = *staged;
   if (job.height != 0 || job.width != 0) {
@@ -1002,7 +1114,8 @@ Result<PipelineResult> H3PipelineRunner::run(const PipelineJob& job, const Pipel
   const double staged_read_ms = ms_between(staged_begun, Clock::now());
 
   std::filesystem::path out_dir = job.output_dir;
-  if (out_dir.empty()) out_dir = job.staged.text_hidden_states.parent_path();
+  if (out_dir.empty() && job.tape) return bad("a job whose noise tape the core made has no staged file to name a place for its latents: name the output directory");
+  if (out_dir.empty()) out_dir = job.text ? job.staged.video_noise.parent_path() : job.staged.text_hidden_states.parent_path();
   if (out_dir.empty()) out_dir = ".";
   if (job.export_latents) {
     std::error_code ec;

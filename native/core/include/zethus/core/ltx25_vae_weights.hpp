@@ -7,11 +7,15 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
+#include "zethus/formats/dtype.hpp"
 #include "zethus/runtime/result.hpp"
 
 namespace zethus::ltx25 {
@@ -34,6 +38,18 @@ struct ConvWeights {
   std::vector<float> bias;
 };
 
+// One convolution as its source stores it: [out, in, k...] in `weight_type` and [out] in `bias_type` (F32, BF16 or F16), the bytes in memory the source keeps
+// for as long as it lives (a mapped checkpoint). The kernel is the operation's three axes, as in ConvWeights.
+struct StoredConv {
+  std::uint32_t out_channels{0};
+  std::uint32_t in_channels{0};
+  std::array<std::uint32_t, 3> kernel{3, 3, 3};
+  DType weight_type{DType::F32};
+  std::span<const std::byte> weight;
+  DType bias_type{DType::F32};
+  std::span<const std::byte> bias;
+};
+
 // The per-channel statistics of a latent: the latent is stored normalised, `x * std-of-means + mean-of-means` undoes it.
 enum class VaeStatistic : std::uint8_t { StdOfMeans, MeanOfMeans };
 
@@ -49,6 +65,14 @@ class VaeWeightSource {
     (void)cancel;
     (void)site;
     return conv(stem);
+  }
+  // The same convolution as the source stores it, for a source that holds its tensors in memory that a read costs nothing of (a mapped checkpoint): the
+  // refusals are conv()'s, and the decoder makes the device's weights from the stored bytes a block of output channels at a time, with no float32 copy of the
+  // tensor in between (ltx25_weight_load.hpp: upload_permuted_conv). What is on the device is what conv() would have put there, bit for bit. A source that
+  // makes its values on the call returns no value (the default), and the decoder asks conv_polled().
+  virtual Result<std::optional<StoredConv>> stored_conv(const std::string& stem) {
+    (void)stem;
+    return std::optional<StoredConv>{};
   }
   // The latent's per-channel statistics, one value per latent channel (per token channel for the audio decoder).
   virtual Result<std::vector<float>> statistic(VaeStatistic which) = 0;

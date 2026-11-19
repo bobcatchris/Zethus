@@ -718,10 +718,10 @@ ZT_TEST(cli, models_and_list_models_discovery) {
   ZT_CHECK_EQ(json_run.code, 0);
   const Result<json::Value> doc = json::parse(json_run.out);
   ZT_REQUIRE_OK(doc);
-  ZT_CHECK_EQ(doc->find("count")->as_number().u64, 19ull);
+  ZT_CHECK_EQ(doc->find("count")->as_number().u64, 21ull);  // 19 + the FL2VA W4A8 and Ref2VA W4A8 families of the merge
   const json::Value* fams = doc->find("families");
   ZT_REQUIRE(fams != nullptr && fams->is_array());
-  ZT_CHECK_EQ(fams->as_array().size(), 19u);
+  ZT_CHECK_EQ(fams->as_array().size(), 21u);
 
   // Check known families present in JSON
   std::set<std::string> seen_fams;

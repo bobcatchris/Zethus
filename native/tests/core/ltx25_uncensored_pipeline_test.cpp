@@ -4,7 +4,7 @@
 // is promoted on: both runs succeed, the stage latents are byte-identical between them (the device
 // decode is deterministic and the resident Q6_K cache changes no bytes), the muxed clip exists, and
 // the sampled device memory stays under the worker cap. Skipped without the checkpoint files or a
-// HIP plugin; the lease-gated runner holds the GPU lease.
+// device plugin (HIP, or CUDA on the NVIDIA cell); the lease-gated runner holds the GPU lease.
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -75,13 +75,29 @@ std::filesystem::path staged_text_file() {
        {"attention_mask", "I64", {tokens}, mask_bytes}});
 }
 
+// The device plugin this build carries: HIP on the Radeon cells, CUDA on the NVIDIA cell (a build carries one; the mock is never a device).
+std::string device_backend() {
+  for (const std::string& name : host::discover_plugins(ZETHUS_BIN_DIR)) {
+    if (name == "hip" || name == "cuda") return name;
+  }
+  return "hip";
+}
+
+// The dedicated memory the run must stay under: the gateway's worker cap of the card. 20,876 MB is the 7900 XTX's; the RTX 5070 Ti's is the
+// 13,458 MB of its cell's claim. ZETHUS_TEST_VRAM_CAP_MB overrides either (another card).
+double dedicated_cap_mb(const std::string& backend) {
+  if (const char* v = std::getenv("ZETHUS_TEST_VRAM_CAP_MB"); v != nullptr && *v != '\0') return std::atof(v);
+  return backend == "cuda" ? 13458.0 : 20876.0;
+}
+
 }  // namespace
 
 ZT_TEST(ltx25_uncensored_pipeline, the_gguf_family_runs_twice_with_identical_latents) {
   need_uncensored_files();
 
-  const Result<host::Plugin> plugin = host::Plugin::load(host::plugin_path(ZETHUS_BIN_DIR, "hip"));
-  if (!plugin) ZT_SKIP("no HIP plugin in " + std::string(ZETHUS_BIN_DIR));
+  const std::string backend = device_backend();
+  const Result<host::Plugin> plugin = host::Plugin::load(host::plugin_path(ZETHUS_BIN_DIR, backend));
+  if (!plugin) ZT_SKIP("no " + backend + " plugin in " + std::string(ZETHUS_BIN_DIR));
   Result<host::Context> ctx = plugin.value().create_context(0);
   ZT_REQUIRE_OK(ctx);
 
@@ -135,8 +151,8 @@ ZT_TEST(ltx25_uncensored_pipeline, the_gguf_family_runs_twice_with_identical_lat
                 run_no + 1, wall_ms / 1000.0, result->timings.cold_load_ms / 1000.0, result->timings.denoise_ms / 1000.0,
                 result->timings.vae_decode_ms / 1000.0, result->timings.audio_vocoder_ms / 1000.0,
                 result->timings.export_ms / 1000.0, std::max(vram_peak, result->vram_dedicated_peak_mb));
-    // The worker cap of the gateway (config's 20,876 MB dedicated budget): the run must stay under it.
-    ZT_CHECK(std::max(vram_peak, result->vram_dedicated_peak_mb) < 20876.0);
+    // The worker cap of the gateway for this card (config's dedicated budget): the run must stay under it.
+    ZT_CHECK(std::max(vram_peak, result->vram_dedicated_peak_mb) < dedicated_cap_mb(backend));
 
     std::vector<LatentFileFacts> facts;
     for (const std::filesystem::path& latent : result->latent_frames) {
@@ -163,6 +179,8 @@ ZT_TEST(ltx25_uncensored_pipeline, the_gguf_family_runs_twice_with_identical_lat
 ZT_TEST(ltx25_uncensored_pipeline, the_gguf_family_perf_qualification) {
   need_uncensored_files();
 
+  // The legacy warm denoise this test is held to (46.9 s) was measured on the 7900 XTX, so it judges a HIP build only.
+  if (device_backend() != "hip") ZT_SKIP("the perf qualification compares against the 7900 XTX's legacy reading; a " + device_backend() + " build skips it");
   const Result<host::Plugin> plugin = host::Plugin::load(host::plugin_path(ZETHUS_BIN_DIR, "hip"));
   if (!plugin) ZT_SKIP("no HIP plugin in " + std::string(ZETHUS_BIN_DIR));
   Result<host::Context> ctx = plugin.value().create_context(0);

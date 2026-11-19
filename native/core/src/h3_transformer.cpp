@@ -152,10 +152,17 @@ class PollingSource final : public BlockWeightSource {
   // The block asks for the rows first and, where the source or the backend cannot take them, for the decoded layer after: one layer is
   // one poll either way (the cancel callback is the host's and it is asked once per layer, not once per attempt).
   Result<ltx25::QuantizedLinear> linear_quantized(LinearSlot slot) override {
-    if (Status s = poll(); !s.ok()) return std::move(s).take_error();
+    if (Status s = poll_layer(slot); !s.ok()) return std::move(s).take_error();
     polled_ = slot;
     return inner_.linear_quantized(slot);
   }
+  // The block asks for the NVFP4 codes before the int8 rows: that poll stands for the layer's whole round of asks.
+  Result<ltx25::Nvfp4Linear> linear_nvfp4(LinearSlot slot) override {
+    if (Status s = poll_layer(slot); !s.ok()) return std::move(s).take_error();
+    polled_ = slot;
+    return inner_.linear_nvfp4(slot);
+  }
+  // and the W4A8 indices before either: the same one poll stands for the layer
   Result<ltx25::W4a8Linear> linear_w4a8(LinearSlot slot) override {
     if (Status s = poll_layer(slot); !s.ok()) return std::move(s).take_error();
     polled_ = slot;
@@ -1569,6 +1576,19 @@ TransformerDims eros_transformer_dims() {
   dims.pdd_steps = 0;
   dims.pdd_sampler_steps = 0;
   dims.attention_gate = false;
+  return dims;
+}
+
+Result<TransformerDims> curve_transformer_dims(const SafetensorsFile& file) {
+  const TensorInfo* table = file.index().find("adaln_t_table");
+  if (table == nullptr) return make_error(Errc::NotFound, "the checkpoint has no tensor \"adaln_t_table\": it is not a curve-table transformer");
+  if (table->dtype != DType::F32 || table->rank != 2 || table->dims[0] < 2 || table->dims[1] == 0 || table->dims[0] > 65536 || table->dims[1] > 4096) {
+    return make_error(Errc::InvalidArgument, strf("\"adaln_t_table\" must be a float32 matrix of 2 to 65536 rows and 1 to 4096 columns (it is %s, rank %u)",
+                                                  dtype_name(table->dtype), table->rank));
+  }
+  TransformerDims dims;  // the base model's block and counts
+  dims.adaln_curve_grid = static_cast<std::uint32_t>(table->dims[0]);
+  dims.block.time_dim = static_cast<std::uint32_t>(table->dims[1]);
   return dims;
 }
 

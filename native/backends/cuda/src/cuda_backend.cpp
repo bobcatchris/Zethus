@@ -1,7 +1,8 @@
-// zethus_backend_cuda: the NVIDIA backend plugin (CUDA runtime, cuBLAS).
+// zethus_backend_cuda: the NVIDIA backend plugin (CUDA runtime and driver API, cuBLAS).
 //
-// Static queries (describe, the implementation list, gemm_check) never load a vendor library. The first
-// context_create loads the CUDA runtime; the first GEMM on a context loads cuBLAS.
+// Static queries (describe, the implementation list, gemm_check, op_check) never load a vendor library. The first
+// context_create loads the CUDA runtime; the first GEMM on a context loads cuBLAS; the first operation on a context
+// loads the plugin's own device image into it.
 //
 // A build against the in-tree stub headers (ZETHUS_CUDA_STUB_HEADERS) is a compile and static-surface check
 // only. It answers every static query, and it refuses to create a context: its vendor declarations were
@@ -24,6 +25,7 @@ class CudaBackend final : public backend::Backend {
   CudaBackend() {
     runners_.push_back(make_cublas_gemm_runner());
     for (const auto& runner : runners_) runner_ptrs_.push_back(runner.get());
+    ops_ = make_cuda_op_runner_all();  // static: a device image is read the first time a context runs an operation
   }
 
   backend::BackendInfo describe() const override {
@@ -45,6 +47,11 @@ class CudaBackend final : public backend::Backend {
     return std::span<backend::GemmRunner* const>(runner_ptrs_);
   }
 
+  backend::OpRunner* op_runner() noexcept override { return ops_.get(); }
+
+  // ABI 1.16: every context counts the device memory it holds (CudaContext::memory_stats), and the description says so.
+  bool counts_device_memory() const noexcept override { return true; }
+
   Result<std::unique_ptr<backend::DeviceContext>> create_context(const backend::ContextOptions& options) override {
 #if defined(ZETHUS_CUDA_STUB_HEADERS)
     (void)options;
@@ -62,6 +69,7 @@ class CudaBackend final : public backend::Backend {
  private:
   std::vector<std::unique_ptr<backend::GemmRunner>> runners_;
   std::vector<backend::GemmRunner*> runner_ptrs_;
+  std::unique_ptr<backend::OpRunner> ops_;
 };
 
 }  // namespace

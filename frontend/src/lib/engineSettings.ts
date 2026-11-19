@@ -19,7 +19,17 @@ export interface HardwareInfo {
   device: string | null;
   total_vram_mb: number | null;
   vram_cap_mb: number | null;
+  /** Where the memory guard cancels a job (owner msg-55, msg-57): on a Linux host the line where the card has almost nothing free (less than 256 MB), not a share kept for the desktop. */
+  vram_guard_limit_mb?: number | null;
+  /** True when that limit is the free-memory one, so the pill measures against it on any vendor. */
+  vram_guard_live?: boolean;
   attention_modes: string[];
+}
+
+/** The limit the guard holds the card to when it is the free-memory one (a Linux host), else null. */
+export function liveGuardLimitMb(hardware: HardwareInfo | null): number | null {
+  const limit = hardware?.vram_guard_limit_mb ?? null;
+  return hardware?.vram_guard_live === true && limit !== null && limit > 0 ? limit : null;
 }
 
 export interface EngineSettings {
@@ -101,7 +111,7 @@ export function attentionOptions(settings: EngineSettings): AttentionOption[] {
 /** "24.0 GB · cap 20.4 GB", or a plain word when the worker has not reported yet. */
 export function describeVram(hardware: HardwareInfo | null): string {
   const total = hardware?.total_vram_mb ?? null;
-  const cap = hardware?.vram_cap_mb ?? null;
+  const cap = liveGuardLimitMb(hardware) ?? hardware?.vram_cap_mb ?? null;
   if (total === null || total <= 0) return "VRAM not reported yet";
   const gb = (mb: number) => `${(mb / 1024).toFixed(1)} GB`;
   return cap !== null && cap > 0 ? `${gb(total)} · cap ${gb(cap)}` : gb(total);
@@ -115,6 +125,57 @@ export function describeBackend(hardware: HardwareInfo | null): string {
   if (backend === "cpu") return "CPU";
   const name = backend === "rocm" ? "ROCm" : backend === "cuda" ? "CUDA" : backend;
   return `${vendor} · ${name}`;
+}
+
+/**
+ * The card the status pill names until the worker has said which one it found: the RX 7900 XTX this studio was
+ * first drawn for, and the 20.8 GB (21,280 MB) the memory guard holds that card to.
+ */
+export const DEFAULT_CARD_NAME = "RX 7900 XTX";
+export const DEFAULT_VRAM_BUDGET_MB = 21280;
+
+/** "NVIDIA GeForce RTX 5070 Ti" -> "RTX 5070 Ti", "AMD Radeon RX 7900 XTX" -> "RX 7900 XTX": the vendor and the family word are the pill's noise. */
+export function cardShortName(hardware: HardwareInfo | null): string {
+  const device = (hardware?.device ?? "").trim();
+  if (!device) return DEFAULT_CARD_NAME;
+  const short = device.replace(/^(NVIDIA|AMD)\s+/i, "").replace(/^(GeForce|Radeon)\s+/i, "").trim();
+  return short || DEFAULT_CARD_NAME;
+}
+
+/**
+ * The dedicated memory the pill measures against, in MB. On a Linux host the guard cancels a job only when the card is out of room, almost
+ * nothing free (owner msg-55, msg-57: the card's free memory, not an assumed cap), and the pill reads that limit on any vendor. Elsewhere a
+ * card that is not an AMD one is measured against the cap the
+ * worker reports for it (an RTX 5070 Ti is held to 13.1 GB, not to 20.8). An AMD card keeps the studio's own 20.8 GB, and
+ * so does a machine whose worker has not reported yet: that figure is the one the AMD documents quote, and reading the
+ * worker's cap there would move a number nobody asked to move.
+ */
+export function vramBudgetMb(hardware: HardwareInfo | null): number {
+  const live = liveGuardLimitMb(hardware);
+  if (live !== null) return live;
+  const cap = hardware?.vram_cap_mb ?? null;
+  const vendor = (hardware?.vendor ?? "").toUpperCase();
+  return vendor !== "" && vendor !== "AMD" && cap !== null && cap > 0 ? cap : DEFAULT_VRAM_BUDGET_MB;
+}
+
+/** "20.8", "13.1": a budget in GB with one decimal, the way the pill prints it. */
+export function budgetGb(budgetMb: number): string {
+  return (budgetMb / 1024).toFixed(1);
+}
+
+/** How far above the budget the pill's gauge turns amber (the 7900 XTX's 20.8 GB -> 21.8 GB tight margin, 1,040 MB). */
+export const VRAM_TIGHT_MARGIN_MB = 1040;
+
+/**
+ * The architecture the diagnostics flyout and the settings popover name. The RX 7900 XTX keeps the names the studio
+ * was drawn with; any other card says what the worker found (device and driver backend), because "Navi 31 - gfx1100"
+ * on an RTX 5070 Ti is a label that lies.
+ */
+export function cardArchLabels(hardware: HardwareInfo | null): { flyout: string; tag: string } {
+  const device = hardware?.device ?? "";
+  if (!hardware || !device || device.includes("7900 XTX")) return { flyout: "Navi 31 - gfx1100", tag: "gfx1100" };
+  const backend = hardware.backend ?? "";
+  return { flyout: backend ? `${device} - ${backend}` : device, tag: backend || "gpu" };
 }
 
 /** The label the settings button shows for the active profile ("Profile 4"). */
@@ -241,10 +302,13 @@ export const ATTENTION_FAMILY_AUTO: Readonly<Record<string, string>> = {
   h3_eros: "veda",
   h3_fl2va: "veda",
   h3_fasth3_omni: "vsa",
-  h3_fasth3_omni_w4a8: "vsa",
   ph3_image: "flash",
   minimax_h3_image: "flash",
   minimax_h3_image_hybrid: "flash",
+  h3_fl2va_w4a8: "veda",
+  h3_fasth3_omni_w4a8: "vsa",
+  // no predictor file, so its own automatic attention is dense flash (named here, or Auto would read as the platform's word)
+  h3_ref2va_w4a8: "flash",
 };
 
 /**
@@ -301,7 +365,7 @@ export const ATTENTION_CHOICE_FORCED: Readonly<Record<string, string>> = {
 };
 
 /** Families whose legacy loader takes the sparse path only when the choice is exactly Veda (see above). */
-export const H3_SPARSE_ONLY_BY_VEDA: readonly string[] = ["h3_eros", "h3_fl2va"];
+export const H3_SPARSE_ONLY_BY_VEDA: readonly string[] = ["h3_eros", "h3_fl2va", "h3_fl2va_w4a8"];
 
 /**
  * The attention modes each family's native manifest declares (`attention_modes` in
@@ -336,7 +400,14 @@ export const HYBRID_CLAMPED_ATTENTION: readonly string[] = ["veda", "vsa"];
  * chips an LTX family cannot run, which is the defect the row was filed for. The probe pins this set against
  * `H3_VALIDATOR_FAMILIES` so a family that gains the clamp has to be added here.
  */
-export const HYBRID_CLAMP_FAMILIES: ReadonlySet<string> = new Set(["h3_fl2va", "h3_fasth3_omni", "h3_fasth3_omni_w4a8"]);
+export const HYBRID_CLAMP_FAMILIES: ReadonlySet<string> = new Set([
+  "h3_fl2va",
+  "h3_fasth3_omni",
+  "h3_eros",
+  "h3_fl2va_w4a8",
+  "h3_fasth3_omni_w4a8",
+  "h3_ref2va_w4a8",
+]);
 
 /**
  * True when this family's core declares no such mode and nothing clamps the choice before it, so picking it

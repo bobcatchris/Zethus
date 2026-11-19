@@ -262,7 +262,7 @@ check(
 check(
   "the loader takes the sparse wiring only for veda, which the panel's list mirrors",
   /veda = config\.attention_for\(family\) == "veda"/.test(bridgePy) &&
-    JSON.stringify(lib.H3_SPARSE_ONLY_BY_VEDA) === JSON.stringify(["h3_eros", "h3_fl2va"]),
+    JSON.stringify(lib.H3_SPARSE_ONLY_BY_VEDA) === JSON.stringify(["h3_eros", "h3_fl2va", "h3_fl2va_w4a8"]),
   JSON.stringify(lib.H3_SPARSE_ONLY_BY_VEDA)
 );
 check(
@@ -1727,7 +1727,7 @@ check(
   /Quality is \$\{[^}]*\}'s base recipe: its own step count and no recipe adapters\./.test(deckSrc187)
 );
 
-check("the request sends the sentinel, not the store's raw value", /steps: stepsForRequest\(settings\.steps\)/.test(gwSrc));
+check("the request sends the sentinel, not the store's raw value", /steps: stepsForRequest\(stepsFixed \? null : settings\.steps\)/.test(gwSrc));
 check("the request sends the route-pinned guidance", /cfg: cfgForRequest\(call\.cfg \?\? settings\.cfgScale\)/.test(gwSrc));
 const topBarSrc = readSrc(path.join(frontend, "src", "components", "shell", "TopBar.tsx"));
 check("the popover's sliders print the readout, not a raw number", /format=\{\(\) => stepsShown\.text\}/.test(topBarSrc) && /format=\{\(\) => cfgShown\.text\}/.test(topBarSrc));

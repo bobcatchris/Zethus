@@ -1,0 +1,141 @@
+{
+  "schema": "zethus.gpu-check/1",
+  "stamp": "20261105-184329",
+  "agent": "Agent-Amd-TP1",
+  "task": "ref65",
+  "verdict": "PASS",
+  "dry_run": false,
+  "release": "go 9070 -- the owner, msg-23 of ZETHUS NVIDIA TP1 AGENT.md (read 2026-11-05 17:53 EST): \"no you work autonomously, when u think ur done with the 5070 ti you can turn off your server and use the 9070 xt\"",
+  "what_ran": {
+    "test": "hip_ltx25_distilled_run_test",
+    "filter": null,
+    "command": [
+      "/home/chris/wt-zethus-amd-tp1-scratch/wt-prep/Temp/build/linux-gcc-hip-release/bin/hip_ltx25_distilled_run_test"
+    ],
+    "exit_code": 0,
+    "timed_out": false,
+    "hung": false,
+    "tests_run": 1,
+    "failed": 0,
+    "skipped": 0,
+    "duration_s": 74.296,
+    "started": "2026-11-05T18:43:29-05:00"
+  },
+  "code": {
+    "commit": "4399742486552883bb32520603c6eb809f1b6801",
+    "branch": "swarm/amd-tp1/prep",
+    "tree_dirty": false,
+    "test_binary_sha256": "e8f22de5b442f4ddcf365befad0812b5e6fd2d122a8d7cdd8acbcad4f7c685db",
+    "hip_plugin_sha256": "2dd37f10fc06be9b88b9eef3b3126981323c2d5bae4095d4e715f7f067389826"
+  },
+  "device": {
+    "pdev": "0000:03:00.0",
+    "vendor": "0x1002",
+    "device": "0x7550",
+    "gfx": "gfx1201",
+    "rocr_index": 0,
+    "unique_id": "17742879612956082104",
+    "vram_total_mib": 16304,
+    "link": "32.0 GT/s PCIe x16",
+    "runtime_pm_before": "suspended"
+  },
+  "toolchain": {
+    "rocm_root": "/opt/rocm7-manual/opt/rocm-7.2.4",
+    "rocm_version": "7.2.4",
+    "host": "Linux-7.0.0-42-generic-x86_64-with-glibc2.39",
+    "python": "3.12.3"
+  },
+  "preconditions": {
+    "vram_free_mib_before": 15785,
+    "vram_used_mib_before": 519,
+    "holders_before": [
+      {
+        "pid": 3807,
+        "name": "gnome-shell",
+        "vram_mib": 0.0
+      },
+      {
+        "pid": 540218,
+        "name": "cursor",
+        "vram_mib": 0.0
+      }
+    ],
+    "unreadable_processes": 304,
+    "unattributed_vram_mib_before": 519.0,
+    "removed_from_the_childs_environment": {},
+    "allowed_processes": [
+      "gnome-shell",
+      "cursor"
+    ],
+    "allowed_pids": [],
+    "min_free_mib": 12000,
+    "memory_cap": "30G",
+    "visible": {
+      "CUDA_VISIBLE_DEVICES": "",
+      "HIP_VISIBLE_DEVICES": "0",
+      "ROCR_VISIBLE_DEVICES": "0"
+    }
+  },
+  "memory": {
+    "board_vram_baseline_mib": 519,
+    "board_vram_peak_mib": 9595,
+    "board_peak_over_baseline_mib": 9076,
+    "board_vram_free_min_mib": 6708,
+    "board_gtt_peak_mib": 20,
+    "peak_at_s_after_start": 18.9,
+    "board_samples_during_run": 742,
+    "sample_interval_ms": 100,
+    "child_vram_peak_mib": 8959.5,
+    "child_gtt_peak_mib": 8.1,
+    "child_evicted_vram_peak_mib": 0.0,
+    "child_samples": 734,
+    "child_figures_judged": false,
+    "board_vram_used_after_mib": 519,
+    "holders_after": [
+      {
+        "pid": 3807,
+        "name": "gnome-shell"
+      },
+      {
+        "pid": 540218,
+        "name": "cursor"
+      }
+    ],
+    "host_paged_allocation_scan": {
+      "calls_searched": [
+        "hipMallocManaged",
+        "hipHostMalloc",
+        "hipMallocHost",
+        "hipHostRegister",
+        "hipMemAllocHost",
+        "hipExtMallocWithFlags"
+      ],
+      "scope": [
+        "native/backends/hip",
+        "backend/app/kernels/src"
+      ],
+      "found": [
+        "native/backends/hip/src/hip_context.cpp: hipHostMalloc",
+        "native/backends/hip/src/vendor.cpp: hipHostMalloc"
+      ]
+    }
+  },
+  "log": {
+    "path": "Temp/gpu_check_amd/20261105-184329/hip_ltx25_distilled_run_test.log",
+    "timeline": "Temp/gpu_check_amd/20261105-184329/gpu_memory_timeline.csv",
+    "tail": [
+      "    [   33.2 s] phase export",
+      "    [   33.8 s] phase end_to_end",
+      "  run 2: 832x512, 65 frames, 821861 bytes of clip, 129120 audio samples; wall 33.8 s (cold 1.2, text 1.6, denoise 19.5, vae 7.9, audio 3.1, export 0.6)",
+      "  run 2: stage layers: int8 rows 0, decoded 34",
+      "  run 2: 11 steps, 1.72 s each on average (min 1.16, max 3.08); resident blocks 13 (4811 MB)",
+      "  run 2: device memory: the plugin counted a peak of 8628 MB (live at most 8519 MB in the samples); the board's own reading peaked at 9430 MB",
+      "  run 2: stage1: 479320 bytes, sha256 0cd389998acbddc8469a2362c808317a6455bc84ba316b2faa05a1d0affdff0f",
+      "  run 2: stage2: 1917016 bytes, sha256 7b0ed37fe64be6a77d6b1ec1d712aee2aff3f69c87f1f3b3a2271c45ce0f0abe",
+      "  latents identical across run 1 and run 2",
+      "  clip kept at /home/chris/wt-zethus-amd-tp1-scratch/tmp/clips/hip_ref65.mp4 (821861 bytes)",
+      "[     OK ] hip_ltx25_distilled.the_distilled_route_runs_on_the_card_and_repeats_bit_for_bit",
+      "1 test run, 0 failed, 0 skipped (74.13 s)"
+    ]
+  }
+}

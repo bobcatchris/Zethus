@@ -137,6 +137,13 @@ ManifestFamilyFields krea_noct_family_fields();
 ManifestFamilyFields krea2_turbo_family_fields();
 ManifestFamilyFields krea2_raw_family_fields();
 
+// The W4A8 exports of the two MiniMax H3 families: FL2VA's declarations and FastH3 Omni's with the transformer's quantization named w4a8 (the files and the key
+// rules are those of the int8 family but for the transformer's file; see h3.hpp, fl2va_w4a8_files() and fasth3_omni_w4a8_files()).
+ManifestFamilyFields h3_fl2va_w4a8_family_fields();
+
+// MiniMax H3 Ref2VA (pruned) in its W4A8 export: FL2VA W4A8's declarations without the Veda predictor (the five files and the two dense attention modes; see h3.hpp, ref2va_w4a8_files()).
+ManifestFamilyFields h3_ref2va_w4a8_family_fields();
+
 struct Manifest {
   std::string schema = kManifestSchema;
   std::string family;
@@ -254,6 +261,14 @@ Result<Manifest> seed_krea2_turbo(const std::filesystem::path& root, bool with_f
 // Measures the two Krea 2 Raw files under root (Z-833).
 Result<Manifest> seed_krea2_raw(const std::filesystem::path& root, bool with_file_digest,
                                 const ProgressFn& progress = {});
+
+// Measures the six MiniMax H3 Eros files under root (see h3.hpp): FL2VA's set with the NVFP4-HQ transformer.
+Result<Manifest> seed_h3_eros(const std::filesystem::path& root, bool with_file_digest, const ProgressFn& progress = {});
+
+// Measures the six (FL2VA) or five (FastH3 Omni) files of a W4A8 export under root (see h3.hpp).
+Result<Manifest> seed_h3_fl2va_w4a8(const std::filesystem::path& root, bool with_file_digest, const ProgressFn& progress = {});
+// Measures the five files of the Ref2VA W4A8 export under root (see h3.hpp).
+Result<Manifest> seed_h3_ref2va_w4a8(const std::filesystem::path& root, bool with_file_digest, const ProgressFn& progress = {});
 
 enum class Verdict { Match, Mismatch, Missing, Failed };
 

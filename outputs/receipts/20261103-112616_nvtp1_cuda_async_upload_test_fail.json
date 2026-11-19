@@ -1,0 +1,108 @@
+{
+  "schema": "zethus.gpu-check/1",
+  "stamp": "20261103-112616",
+  "agent": "Agent-Nvidia-TP1",
+  "task": "nv-tp1-p3-async-upload-dev",
+  "verdict": "FAIL",
+  "dry_run": false,
+  "what_ran": {
+    "test": "cuda_async_upload_test",
+    "filter": null,
+    "command": [
+      "/home/chris/wt-zethus-nvidia-tp1/Temp/build/linux-gcc-cuda-release/bin/cuda_async_upload_test"
+    ],
+    "exit_code": 1,
+    "timed_out": false,
+    "tests_run": 7,
+    "failed": 1,
+    "skipped": 0,
+    "duration_s": 12.536,
+    "started": "2026-11-03T11:26:16-05:00"
+  },
+  "code": {
+    "commit": "a1c7108be4a074ca4552ad0bf9f0a51b57bf1c34",
+    "branch": "swarm/nvidia-tp1/cuda-bringup",
+    "tree_dirty": true,
+    "test_binary_sha256": "4d60f592edf7c2ec527ff51c009fb142d6e5db656e091d9daee165b56d391eab",
+    "cuda_plugin_sha256": "4787b5c91fbf6044aa55cdfd55a75edee8b0cad871caedbd1b1dc4bdb63bbedb"
+  },
+  "device": {
+    "index": "0",
+    "name": "NVIDIA GeForce RTX 5070 Ti",
+    "uuid": "GPU-8f74b7ef-8b70-3881-1e98-4cef030be7ef",
+    "compute_capability": "12.0",
+    "memory_total_mib": 16303,
+    "driver": "595.99.02",
+    "pcie": "gen5 x4"
+  },
+  "toolchain": {
+    "cuda_toolkit": "Cuda compilation tools, release 13.2, V13.2.86 | Build cuda_13.2.r13.2/compiler.37953736_0",
+    "host": "Linux-7.0.0-38-generic-x86_64-with-glibc2.39",
+    "python": "3.12.3"
+  },
+  "preconditions": {
+    "free_mib_before": 15571,
+    "used_mib_before": 264,
+    "compute_contexts_before": [],
+    "allowed_processes": [
+      "moonlight"
+    ],
+    "min_free_mib": 2048,
+    "memory_cap": "8G",
+    "visible": {
+      "CUDA_VISIBLE_DEVICES": "0",
+      "HIP_VISIBLE_DEVICES": "-1",
+      "ROCR_VISIBLE_DEVICES": "-1"
+    }
+  },
+  "memory": {
+    "board_used_baseline_mib": 264,
+    "board_used_peak_mib": 1684,
+    "board_peak_over_baseline_mib": 1420,
+    "board_free_min_mib": 14151,
+    "peak_at_s_after_start": 9.035,
+    "board_samples_during_run": 128,
+    "sample_interval_ms": 100,
+    "child_process_peak_mib": 1412,
+    "child_samples": 62,
+    "board_used_after_mib": 264,
+    "compute_contexts_after": [],
+    "host_paged_allocation_scan": {
+      "calls_searched": [
+        "cudaMallocManaged",
+        "cudaHostAlloc",
+        "cudaMallocHost",
+        "cudaHostRegister",
+        "cuMemAllocManaged",
+        "cuMemHostAlloc",
+        "cuMemAllocHost"
+      ],
+      "scope": [
+        "native/backends/cuda",
+        "backend/app/kernels/src"
+      ],
+      "found": [
+        "native/backends/cuda/src/cuda_context.cpp: cudaHostAlloc",
+        "native/backends/cuda/src/vendor.cpp: cudaHostAlloc"
+      ]
+    }
+  },
+  "log": {
+    "path": "Temp/gpu_check/20261103-112616/cuda_async_upload_test.log",
+    "timeline": "Temp/gpu_check/20261103-112616/gpu_memory_timeline.csv",
+    "tail": [
+      "[ RUN    ] cuda_async_upload.what_a_copy_adds_to_the_products_it_runs_beside_by_size_and_spread",
+      "    /home/chris/wt-zethus-nvidia-tp1/native/tests/backends/cuda_async_upload_test.cpp:618: CHECK failed: worst_added_s <= compute_s * 0.10",
+      "    [cuda_async_upload] 80 products alone: 32.9 ms",
+      "    [cuda_async_upload]   64 MiB: copy alone 6.6 ms (10.1 GB/s); beside the products 33.3 ms, i.e. +0.5 ms over the products",
+      "    [cuda_async_upload]  256 MiB: copy alone 22.4 ms (12.0 GB/s); beside the products 33.2 ms, i.e. +0.3 ms over the products",
+      "    [cuda_async_upload]  512 MiB: copy alone 44.3 ms (12.1 GB/s); beside the products 44.6 ms, i.e. +11.7 ms over the products",
+      "    [cuda_async_upload] 1024 MiB: copy alone 88.5 ms (12.1 GB/s); beside the products 88.3 ms, i.e. +55.4 ms over the products",
+      "    [cuda_async_upload] 256 MiB in pieces of 32 MiB, 0 ms apart: 32.9 ms, +0.0 ms over the products",
+      "    [cuda_async_upload] 256 MiB in pieces of 32 MiB, 5 ms apart: 61.8 ms, +28.9 ms over the products",
+      "    [cuda_async_upload] 256 MiB in pieces of 32 MiB, 12 ms apart: 118.0 ms, +85.2 ms over the products",
+      "[ FAILED ] cuda_async_upload.what_a_copy_adds_to_the_products_it_runs_beside_by_size_and_spread (1 failed check)",
+      "7 tests run, 1 failed, 0 skipped (12.33 s)"
+    ]
+  }
+}

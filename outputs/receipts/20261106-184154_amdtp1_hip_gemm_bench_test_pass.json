@@ -1,0 +1,172 @@
+{
+  "schema": "zethus.gpu-check/1",
+  "stamp": "20261106-184154",
+  "agent": "Agent-Amd-TP1",
+  "task": "first-day",
+  "verdict": "PASS",
+  "dry_run": false,
+  "release": "go 9070 -- the owner, msg-23 of ZETHUS NVIDIA TP1 AGENT.md (read 2026-11-05 17:53 EST): \"no you work autonomously, when u think ur done with the 5070 ti you can turn off your server and use the 9070 xt\"",
+  "what_ran": {
+    "test": "hip_gemm_bench_test",
+    "filter": null,
+    "arguments": [],
+    "arguments_from": null,
+    "command": [
+      "/home/chris/wt-zethus-amd-tp1-scratch/wt-prep/Temp/build/linux-gcc-hip-release/bin/hip_gemm_bench_test"
+    ],
+    "exit_code": 0,
+    "timed_out": false,
+    "hung": false,
+    "tests_run": 1,
+    "failed": 0,
+    "skipped": 0,
+    "duration_s": 50.789,
+    "started": "2026-11-06T18:41:54-05:00"
+  },
+  "code": {
+    "commit": "0052f2ca26f6a6e3781b9ac9355697b10da10ca5",
+    "branch": "swarm/amd-tp1/prep",
+    "tree_dirty": false,
+    "test_binary_sha256": "861ab4596a365fd9d973ef35a9552b86e8d44af3533e958f475d26b28ef7bbf3",
+    "hip_plugin_sha256": "2dd37f10fc06be9b88b9eef3b3126981323c2d5bae4095d4e715f7f067389826"
+  },
+  "device": {
+    "pdev": "0000:03:00.0",
+    "vendor": "0x1002",
+    "device": "0x7550",
+    "gfx": "gfx1201",
+    "rocr_index": 0,
+    "unique_id": "17742879612956082104",
+    "vram_total_mib": 16304,
+    "link": "32.0 GT/s PCIe x16",
+    "runtime_pm_before": "suspended"
+  },
+  "toolchain": {
+    "rocm_root": "/opt/rocm7-manual/opt/rocm-7.2.4",
+    "rocm_version": "7.2.4",
+    "host": "Linux-7.0.0-42-generic-x86_64-with-glibc2.39",
+    "python": "3.12.3"
+  },
+  "preconditions": {
+    "vram_free_mib_before": 15785,
+    "vram_used_mib_before": 519,
+    "holders_before": [
+      {
+        "pid": 3807,
+        "name": "gnome-shell",
+        "vram_mib": 0.0
+      },
+      {
+        "pid": 1095957,
+        "name": "obsidian",
+        "vram_mib": 0.0
+      },
+      {
+        "pid": 1098090,
+        "name": "obsidian",
+        "vram_mib": 0.0
+      },
+      {
+        "pid": 1166915,
+        "name": "cursor",
+        "vram_mib": 0.0
+      },
+      {
+        "pid": 1206977,
+        "name": "ZCode",
+        "vram_mib": 0.0
+      }
+    ],
+    "unreadable_processes": 314,
+    "unattributed_vram_mib_before": 519.0,
+    "removed_from_the_childs_environment": {},
+    "allowed_processes": [
+      "gnome-shell",
+      "cursor",
+      "obsidian",
+      "ZCode"
+    ],
+    "allowed_pids": [],
+    "min_free_mib": 4096,
+    "memory_cap": "8G",
+    "visible": {
+      "CUDA_VISIBLE_DEVICES": "",
+      "HIP_VISIBLE_DEVICES": "0",
+      "ROCR_VISIBLE_DEVICES": "0"
+    }
+  },
+  "memory": {
+    "board_vram_baseline_mib": 519,
+    "board_vram_peak_mib": 3211,
+    "board_peak_over_baseline_mib": 2692,
+    "board_vram_free_min_mib": 13092,
+    "board_gtt_peak_mib": 20,
+    "peak_at_s_after_start": 13.557,
+    "board_samples_during_run": 508,
+    "sample_interval_ms": 100,
+    "child_vram_peak_mib": 1901.6,
+    "child_gtt_peak_mib": 8.1,
+    "child_evicted_vram_peak_mib": 0.0,
+    "child_samples": 502,
+    "child_figures_judged": false,
+    "board_vram_used_after_mib": 519,
+    "holders_after": [
+      {
+        "pid": 3807,
+        "name": "gnome-shell"
+      },
+      {
+        "pid": 1095957,
+        "name": "obsidian"
+      },
+      {
+        "pid": 1098090,
+        "name": "obsidian"
+      },
+      {
+        "pid": 1166915,
+        "name": "cursor"
+      },
+      {
+        "pid": 1206977,
+        "name": "ZCode"
+      }
+    ],
+    "host_paged_allocation_scan": {
+      "calls_searched": [
+        "hipMallocManaged",
+        "hipHostMalloc",
+        "hipMallocHost",
+        "hipHostRegister",
+        "hipMemAllocHost",
+        "hipExtMallocWithFlags"
+      ],
+      "scope": [
+        "native/backends/hip",
+        "backend/app/kernels/src"
+      ],
+      "found": [
+        "native/backends/hip/src/hip_context.cpp: hipHostMalloc",
+        "native/backends/hip/src/vendor.cpp: hipHostMalloc"
+      ]
+    }
+  },
+  "log": {
+    "path": "Temp/gpu_check_amd/20261106-184154/hip_gemm_bench_test.log",
+    "timeline": "Temp/gpu_check_amd/20261106-184154/gpu_memory_timeline.csv",
+    "tail": [
+      "    hipblas_gemm_ex    bf16 -> f32  (f32 accumulate)  qkv+gate  n=7168  k=5376      18.23 ms    88.4 T",
+      "    hipblas_gemm_ex    bf16 -> f32  (f32 accumulate)  fc1 half  n=14336 k=5376      36.70 ms    87.8 T",
+      "    hipblas_gemm_ex    bf16 -> f32  (f32 accumulate)  out       n=5376  k=7168      17.83 ms    90.3 T",
+      "    hipblas_gemm_ex    bf16 -> f32  (f32 accumulate)  fc2       n=5376  k=14336     36.39 ms    88.5 T",
+      "    hipblas_gemm_ex    bf16 -> f32  (f32 accumulate)  (sum over a step)             10.03 s per FastH3 step",
+      "    hipblas_gemm_ex    int8 -> int32                  qkv+gate  n=7168  k=5376       9.39 ms   171.7 T",
+      "    hipblas_gemm_ex    int8 -> int32                  fc1 half  n=14336 k=5376      19.31 ms   166.9 T",
+      "    hipblas_gemm_ex    int8 -> int32                  out       n=5376  k=7168       9.18 ms   175.5 T",
+      "    hipblas_gemm_ex    int8 -> int32                  fc2       n=5376  k=14336     19.36 ms   166.4 T",
+      "    hipblas_gemm_ex    int8 -> int32                  (sum over a step)              5.24 s per FastH3 step",
+      "[     OK ] hip_gemm_bench.the_gemm_implementations_at_the_shapes_fasth3_runs",
+      "1 test run, 0 failed, 0 skipped (50.65 s)"
+    ]
+  }
+}

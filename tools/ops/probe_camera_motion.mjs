@@ -181,20 +181,39 @@ check("a legacy route takes a move", routeRefusesCameraMove({ mode: "legacy" }) 
 check("a route the gateway did not publish makes no claim", routeRefusesCameraMove(null) === false && routeRefusesCameraMove(undefined) === false);
 check("the same predicate answers for LoRAs and for moves", routeIsCore({ mode: "hybrid" }) === routeRefusesCameraMove({ mode: "hybrid" }));
 
+// M1-048: a route that publishes `camera_motion` takes the move as words in the prompt (the gateway folds it in and the core is never told of it)
+console.log("\n# a route that takes the move itself (M1-048)");
+check("a hybrid or native route that publishes camera_motion takes a move",
+  routeRefusesCameraMove({ mode: "hybrid", camera_motion: true }) === false && routeRefusesCameraMove({ mode: "native", camera_motion: true }) === false);
+check("a flag that is not true takes nothing",
+  routeRefusesCameraMove({ mode: "hybrid", camera_motion: false }) === true && routeRefusesCameraMove({ mode: "hybrid", camera_motion: undefined }) === true);
+check("a forced native route skips the gateway's step, so it still refuses", routeRefusesCameraMove({ mode: "native", forced: true, camera_motion: true }) === true);
+check("a legacy route takes a move with or without the flag", routeRefusesCameraMove({ mode: "legacy", camera_motion: true }) === false);
+const typesSrc = fs.readFileSync(path.join(frontend, "src", "types", "zethus.ts"), "utf8");
+check("ModelRoute carries the published flag", /camera_motion\?: boolean;/.test(typesSrc));
+
 const deckSrc = fs.readFileSync(path.join(frontend, "src", "components", "inspector", "InspectorDeck.tsx"), "utf8");
 check(
   "the run sends a still camera when the route refuses a move",
-  /cameraMotion: moveInEffect/.test(deckSrc) && /moveInEffect = moveRefused \? "static" : cameraMotion/.test(deckSrc),
+  /cameraMotion: moveInEffect/.test(deckSrc) && /const moveInEffect = cameraShown \? cameraMotion : "static"/.test(deckSrc) &&
+    /const cameraShown = !imageMode && !moveRefused && firstImageUrl !== null/.test(deckSrc),
 );
 check(
   "an animate run follows the checkpoint it really lands on",
   /runMoveRefused \? "static" : cameraMotion/.test(deckSrc) && /const runMoveRefused = routeRefusesCameraMove\(runModel\?\.route/.test(deckSrc),
 );
 check(
-  "the pills are disabled rather than silently inert",
-  /disabled=\{moveRefused\}/.test(deckSrc) && /not on this route/.test(deckSrc),
+  "the camera row is not drawn where the route refuses a move or no picture starts the clip, and its tip says what the move does (owner msg-59/60, M1-048)",
+  /\{cameraShown && \(\s*<div className="deck-row pair" data-camera-row>/.test(deckSrc) &&
+    /Models the native engine cannot take a move for do not show this row/.test(deckSrc) && !/disabled=\{moveRefused\}/.test(deckSrc) &&
+    /added to your prompt as words/.test(deckSrc),
 );
-check("the note quotes the core's own sentence", /cameraMoveRefusal\(cameraMotion\)/.test(deckSrc));
+check("the tip quotes the core's own sentence", /cameraMoveRefusal\(cameraMotion === "static" \? "pan_left" : cameraMotion\)/.test(deckSrc));
+check(
+  "the engine tip lists the move as fixed, and quotes the core's sentence, only where the route refuses it",
+  /\{moveRefused \? "camera move, " : ""\}/.test(deckSrc) &&
+    /\{moveRefused \? `\$\{cameraMoveRefusal\(cameraMotion === "static" \? "pan_left" : cameraMotion\)\}\. ` : ""\}/.test(deckSrc),
+);
 
 // -- M1-060: H3 families take camera moves natively on core routes ----------------------------
 console.log("\n# native H3 camera motion (M1-060)");

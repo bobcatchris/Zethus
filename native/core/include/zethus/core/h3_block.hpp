@@ -59,6 +59,7 @@ using ltx25::BlockResult;
 using ltx25::BlockStage;
 using ltx25::EncodedLinear;
 using ltx25::LinearWeights;
+using ltx25::Nvfp4Linear;
 using ltx25::QuantizedLinear;
 using ltx25::W4a8Linear;
 
@@ -124,6 +125,15 @@ class BlockWeightSource {
   // The layer as a W4A8 checkpoint stores it (two 4-bit indices to a byte, E4M3 group scales, a 16-entry codebook, one float32 scale per row),
   // for a device that forms the int8 rows itself: zethus_backend_w4a8_decode gives the bytes the host decode of formats/w4a8 gives, from about
   // 0.56 of the upload of the int8 rows. The arrays are views into the source's file. The default says Errc::Unsupported.
+
+  // The layer as an NVFP4 checkpoint stores it (packed E2M1 codes, swizzled E4M3 block scales, one tensor scale), for a device that decodes it
+  // itself: ABI 1.18's DEQUANT_NVFP4 forms the same bytes linear_encoded decodes on the host, from about a quarter of the upload and without the
+  // host's decode. The codes are a view into the source's file. The default has nothing of the kind and says Errc::Unsupported, as does a layer
+  // the checkpoint stores in another way; the block then takes the next way (the int8 rows, the host decode).
+  virtual Result<ltx25::Nvfp4Linear> linear_nvfp4(LinearSlot slot);
+  // The layer as a W4A8 checkpoint stores it (two 4-bit indices to a byte, E4M3 group scales, a 16-entry codebook, one float32 scale per row), for a device that
+  // forms the int8 rows itself: ABI 1.20's DEQUANT_W4A8 gives the bytes the host decode of formats/w4a8 gives, from about 0.56 of the upload of the int8 rows. The
+  // arrays are views into the source's file. The default has nothing of the kind and says Errc::Unsupported, as does a layer the checkpoint stores in another way.
   virtual Result<ltx25::W4a8Linear> linear_w4a8(LinearSlot slot);
   virtual Result<std::vector<float>> vector(VectorSlot slot) = 0;
 };
@@ -137,6 +147,7 @@ class CheckpointBlockSource final : public BlockWeightSource {
   Result<ltx25::LinearWeights> linear(LinearSlot slot) override;
   Result<ltx25::EncodedLinear> linear_encoded(LinearSlot slot, DType storage) override;
   Result<ltx25::QuantizedLinear> linear_quantized(LinearSlot slot) override;
+  Result<ltx25::Nvfp4Linear> linear_nvfp4(LinearSlot slot) override;
   Result<ltx25::W4a8Linear> linear_w4a8(LinearSlot slot) override;
   Result<std::vector<float>> vector(VectorSlot slot) override;
 
@@ -215,7 +226,7 @@ class AttentionProvider {
 
 enum class Attention : std::uint8_t {
   Dense,     // scores, softmax and values as separate operations: any activation type, the float32 reference
-  Flash,     // the fused FLASH_ATTN operation: bfloat16 activations only
+  Flash,     // the fused FLASH_ATTN operation: bfloat16 activations only, heads of 128 channels (64 on a backend that has them: flash_supported)
   Provided,  // BlockInputs::provider decides (what it needs of the activation type is its own to check)
 };
 
@@ -267,6 +278,11 @@ class H3Block {
   const BlockDims& dims() const noexcept;
   DType activation() const noexcept;
 
+  // Whether the backend behind `context` runs the fused attention (Attention::Flash: FLASH_ATTN on bfloat16) for heads of `head_dim` channels: the
+  // DiT's are 128, the video VAE's 64 (ABI 1.17). Asked of the plugin by descriptor: no buffer, no device work. A block of another activation type
+  // never runs Flash whatever this says; the caller asks for the type it will use.
+  static bool flash_supported(const host::Context& context, std::uint32_t head_dim);
+
   // Replaces the weights of this block with another block's, in place: the device buffers are the ones create made, so a forward
   // streams its fifty blocks through one set of buffers and one set of scratch. Same checks as create (shapes, storage, whether a
   // layer has a bias); on a failure part of the new weights may already be in place, and the block must be reloaded before it runs
@@ -286,6 +302,9 @@ class H3Block {
     // the device. Each is counted in device_layers too (it had no host decode), so int8_layers is the part of that count that needed no
     // DEQUANT_INT8 either.
     std::uint64_t int8_layers{0};
+    // NVFP4 layers kept as codes for the 4-bit product (BlockOptions::nvfp4_compute): counted in device_layers too, and the part of that count that needed no
+    // DEQUANT_NVFP4.
+    std::uint64_t fp4_layers{0};
   };
   WeightDecodeCounts weight_decode_counts() const noexcept;
 

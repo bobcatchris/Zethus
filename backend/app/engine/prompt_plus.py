@@ -12,6 +12,8 @@ VRAM or in host RAM, and a job that does not ask for Prompt+ never pays for it.
   develop "background" into a full frame, which is the opposite of what a transparent cut-out needs, so a
   cut-out job (RGBA) gets :data:`CUTOUT_TARGET` in place of the generation paragraph.
 * Memory: Profile 4 through ``engine_bridge._profile_pipe``, the same single profile call every family uses.
+  On a CUDA card the engine's dense-weight cache for GGUF weights is switched off for the stage's lifetime
+  (:func:`_bound_dense_weight_cache`): left on, it fills the card past the cap.
 * Seed: the job seed, so a job that is run again with the same seed and prompt gets the same rewrite.
 
 Torch-free to import; everything heavy loads inside :func:`rewrite`.
@@ -49,6 +51,43 @@ class PromptPlusUnavailable(RuntimeError):
     """The language-model stage could not run; the caller renders with the original prompt and says so."""
 
 
+_DENSE_CACHE_WAS = None      # the engine's own setting, while this stage has the dense-weight cache switched off
+
+
+def _bound_dense_weight_cache(gguf_qtypes, hip, environ=None) -> bool:
+    """Keep the GGUF fallback from filling the card: True when the engine's dense-weight cache was switched off.
+
+    A GGUF weight the engine has no fast kernel for is dequantised to a dense copy per call, and the engine keeps
+    every copy it has room for: it asks the card for 4 GB of headroom, not for this project's cap. A 9 GB Q4_K_M
+    model is 18 GB dense, so on the CUDA cell (no llama.cpp kernels; the Triton Q4_K/Q6_K kernels now serve the
+    prompt enhancer's modules there by default and keep no dense copy, but ``WGP_Q4K_TRITON=0``, a kernel that fails and
+    the weights it does not take all end on this fallback) the first forward pass took the card from 1.1 GB to 14.2 GB in two
+    seconds and the VRAM guard cancelled the job at 13,586 MB. With the cache off the same rewrite peaks at 9.3 GB. Untouched on HIP (the
+    ROCm cell serves these weights with its own Triton kernels), when llama.cpp's kernels are present (they take
+    the linear before the fallback), and when ``WGP_GGUF_DENSE_CACHE`` is set (that is the owner's choice)."""
+    global _DENSE_CACHE_WAS
+    environ = os.environ if environ is None else environ
+    if hip is not None or "WGP_GGUF_DENSE_CACHE" in environ or _DENSE_CACHE_WAS is not None:
+        return False
+    if gguf_qtypes._gguf_cuda_kernels_enabled():
+        return False
+    _DENSE_CACHE_WAS = bool(gguf_qtypes._GGUF_DENSE_CACHE)
+    gguf_qtypes._GGUF_DENSE_CACHE = False
+    return True
+
+
+def _restore_dense_weight_cache() -> None:
+    """Give the engine its own cache setting back once the stage has released its model (or failed to load it)."""
+    global _DENSE_CACHE_WAS
+    if _DENSE_CACHE_WAS is None:
+        return
+    try:
+        from shared.qtypes import gguf as gguf_qtypes
+        gguf_qtypes._GGUF_DENSE_CACHE = _DENSE_CACHE_WAS
+    finally:
+        _DENSE_CACHE_WAS = None
+
+
 def _load(with_vision: bool = False):
     """Language model + its own Profile 4 manager, loaded under the CPU default device like every family."""
     import torch
@@ -57,10 +96,12 @@ def _load(with_vision: bool = False):
                                                   get_qwen35_assets_dir_name, get_qwen35_prompt_enhancer_variant,
                                                   get_qwen35_text_gguf_path, alias_qwen35_text_embedding_for_mmgp,
                                                   load_qwen35_vl_prompt_enhancer)
+    from shared.qtypes import gguf as gguf_qtypes
     from shared.qtypes.gguf import get_gguf_compute_dtype
     from shared.utils import files_locator as fl
     from . import engine_bridge
     engine_bridge.prepare_environment()
+    _bound_dense_weight_cache(gguf_qtypes, torch.version.hip)
     variant = get_qwen35_prompt_enhancer_variant(MODEL_NO)
     assets_dir = fl.locate_folder(get_qwen35_assets_dir_name(variant), error_if_none=False)
     if not assets_dir:
@@ -146,6 +187,7 @@ def _release(model, manager, image_caption_model=None) -> None:
             step()
         except Exception:
             pass
+    _restore_dense_weight_cache()
     gc.collect()
     if torch.cuda.is_available():
         try:
@@ -309,9 +351,11 @@ def rewrite(prompt: str, seed: int, cancel_flag=None, on_progress=None, note=Non
         notify("Prompt+: loading the language model")
         model, manager, image_caption_model = _load(with_vision=has_image)
     except PromptPlusUnavailable:
+        _restore_dense_weight_cache()
         raise
     except Exception as exc:                                    # noqa: BLE001 - detail goes to the log, not the UI
         print(f"[prompt+] load failed: {type(exc).__name__}: {exc}")
+        _restore_dense_weight_cache()
         raise PromptPlusUnavailable("the Prompt+ language model could not be loaded") from exc
     load_s = time.perf_counter() - started
     try:

@@ -98,6 +98,11 @@ except Exception:
     pass
 
 from app.engine.ipc import messages, protocol as P, staging, wire     # noqa: E402
+from app.engine.ipc import routing as _routing                         # noqa: E402
+
+# The cell of the 7900 XTX hardware block every section below hands the router: "windows+gfx1100" on the Windows host these probes were written on, and the same GPU's
+# cell on any other host (capability_cell reads sys.platform), so the probe's own manifests name the cell the router will compute instead of a literal that only one OS has.
+HOST_CELL = _routing.capability_cell({"vendor": "AMD", "backend": "rocm", "device": "AMD Radeon RX 7900 XTX"})
 
 RECEIPTS = ROOT / "outputs" / "receipts"
 results: list[dict] = []
@@ -400,7 +405,7 @@ def section_order_and_dispatch() -> None:
         manifest = ROOT / "Temp" / "hybrid_routes.json"
         manifest.write_text(json.dumps({"version": 1, "minimum_qualification": "e2e_verified",
                                         "routes": [{"family": "ltx25_distilled",
-                                                    "capability_cell": "windows+gfx1100",
+                                                    "capability_cell": HOST_CELL,
                                                     "mode": "hybrid",
                                                     "hybrid_components": ["text_encoder"],
                                                     "accepts": {"kind": "two_stage", "adapters": True},   # Z-411: an entry without it takes no input
@@ -752,7 +757,8 @@ def section_prestage_timing() -> None:
     check("the flush phase measures the injected flush's own wall",
           phases.get("flush_ms", 0.0) >= 20.0, f"flush_ms {phases.get('flush_ms')}")
     check("the breakdown total covers every named phase (subshares are refinements, not additions)",
-          breakdown.get("total_ms", 0.0) >= sum(phases.values()) - 0.05,
+          # each phase is rounded to 0.1 ms on its own, so the named sum can pass the total by up to half a step per phase
+          breakdown.get("total_ms", 0.0) >= sum(phases.values()) - 0.05 * (len(phases) + 1),
           f"total {breakdown.get('total_ms')} vs named sum {round(sum(phases.values()), 1)}")
     # an encoder that does not report its own split (a mock) must not break the breakdown
     staged_quiet = h3_hybrid.h3_prestage(job, encode=quiet_encode, **base)
@@ -1089,7 +1095,7 @@ def section_h3_dispatch() -> None:
     manifest = ROOT / "Temp" / "h3_hybrid_routes.json"
     manifest.write_text(json.dumps({"version": 1, "minimum_qualification": "e2e_verified",
                                     "routes": [{"family": "h3_fl2va",
-                                                "capability_cell": "windows+gfx1100",
+                                                "capability_cell": HOST_CELL,
                                                 "mode": "hybrid",
                                                 "hybrid_components": ["text_encoder"],
                                                 "qualification": "e2e_verified",
@@ -1179,7 +1185,7 @@ def section_h3_route_components() -> None:
     manifest = ROOT / "Temp" / "h3_route_components_routes.json"
     manifest.write_text(json.dumps({"version": 1, "minimum_qualification": "e2e_verified",
                                     "routes": [{"family": "h3_fl2va",
-                                                "capability_cell": "windows+gfx1100",
+                                                "capability_cell": HOST_CELL,
                                                 "mode": "hybrid",
                                                 "hybrid_components": ["text_encoder", "video_vae",
                                                                       "audio_vae"],
@@ -1388,11 +1394,11 @@ def section_z241_staging_release() -> None:
         hardware = {"vendor": "AMD", "backend": "rocm", "device": "AMD Radeon RX 7900 XTX"}
         manifest = ROOT / "Temp" / "z241_routes.json"
         manifest.write_text(json.dumps({"version": 1, "minimum_qualification": "e2e_verified",
-            "routes": [{"family": "ltx25_distilled", "capability_cell": "windows+gfx1100",
+            "routes": [{"family": "ltx25_distilled", "capability_cell": HOST_CELL,
                         "mode": "hybrid", "hybrid_components": ["text_encoder"],
                         "accepts": {"kind": "two_stage", "adapters": True},
                         "qualification": "e2e_verified", "reason": "probe z241 ltx"},
-                       {"family": "h3_fl2va", "capability_cell": "windows+gfx1100",
+                       {"family": "h3_fl2va", "capability_cell": HOST_CELL,
                         "mode": "hybrid",
                         "hybrid_components": ["text_encoder", "video_vae", "audio_vae"],
                         "accepts": {"kind": "h3_staged"},
@@ -1808,6 +1814,80 @@ def section_z197_c1() -> None:
           _json.dumps([r.get('evicted') for r in receipts]))
     shutil.rmtree(sweep_root, ignore_errors=True)
 
+def section_w4a8_families() -> None:
+    """N, the W4A8 exports: two more families, each its own, resolved by its own file and never taken for the int8 family it exports.
+
+    ``resolve_family`` answers with the first family that has a token in the id, and "fasth3_omni" is inside "h3_fasth3_omni_w4a8", so the W4A8 specs
+    come first in the table; the hybrid list in ``h3_hybrid`` (which engine_bridge imports, so it cannot read engine_bridge's at import time) is the
+    list engine_bridge names; both W4A8 families have the attention their int8 twins have.
+    """
+    from app import config
+    from app.engine import engine_bridge as eb, h3_hybrid
+
+    stems = {
+        "minimax_h3_fl2va_pruned_w4a8_mixed": "h3_fl2va_w4a8",
+        "FastH3-Omni-8-Step-V1-pruned_rank8_w4a8_mixed": "h3_fasth3_omni_w4a8",
+        "h3_fl2va_w4a8": "h3_fl2va_w4a8",
+        "h3_fasth3_omni_w4a8": "h3_fasth3_omni_w4a8",
+        "minimax_h3_ref2va_pruned_w4a8_mixed": "h3_ref2va_w4a8",
+        "minimax_h3_ref2va_pruned_int8_convrot": "h3_ref2va",
+        "h3_ref2va_w4a8": "h3_ref2va_w4a8",
+        "h3_ref2va": "h3_ref2va",
+        "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot": "h3_fasth3_omni",
+        "h3_fasth3_omni": "h3_fasth3_omni",
+        "MiniMax-H3-FL2VA_int8_convrot": "h3_fl2va",
+        "10Eros_Max_H3_FL2VA-NVFP4-HQ": "h3_eros",
+    }
+    for stem, family in stems.items():
+        got = eb.resolve_family(stem)
+        check(f"{stem} is {family}", got == family, str(got))
+    check("the two W4A8 specs name the transformer files the manifests name",
+          eb.FAMILY_SPECS["h3_fl2va_w4a8"]["files"]["transformer"] == "minimax_h3_fl2va_pruned_w4a8_mixed.safetensors"
+          and eb.FAMILY_SPECS["h3_fasth3_omni_w4a8"]["files"]["transformer"] == "FastH3-Omni-8-Step-V1-pruned_rank8_w4a8_mixed.safetensors")
+    check("the hybrid handoff list of h3_hybrid is the one engine_bridge names",
+          tuple(h3_hybrid.H3_HYBRID_FAMILIES) == tuple(eb.H3_HYBRID_STAGE_FAMILIES),
+          f"{h3_hybrid.H3_HYBRID_FAMILIES} vs {eb.H3_HYBRID_STAGE_FAMILIES}")
+    check("every family that takes the core's text stage takes the hybrid handoff",
+          set(eb.H3_CORE_TEXT_FAMILIES) <= set(eb.H3_HYBRID_STAGE_FAMILIES))
+    check("FastH3 Omni in either file is the FastH3 student", eb.FASTH3_FAMILIES == ("h3_fasth3_omni", "h3_fasth3_omni_w4a8"))
+    check("the Ref2VA model in either file is the Ref2VA model, which the loader builds in reference mode (and neither is a FastH3 student)",
+          eb.REF2VA_FAMILIES == ("h3_ref2va", "h3_ref2va_w4a8") and not set(eb.REF2VA_FAMILIES) & set(eb.FASTH3_FAMILIES))
+    check("the two Ref2VA specs name the transformer files the manifest and the checkpoint folder have, and carry no predictor",
+          eb.FAMILY_SPECS["h3_ref2va_w4a8"]["files"]["transformer"] == "minimax_h3_ref2va_pruned_w4a8_mixed.safetensors"
+          and eb.FAMILY_SPECS["h3_ref2va"]["files"]["transformer"] == "minimax_h3_ref2va_pruned_int8_convrot.safetensors"
+          and all("veda_predictor" not in eb.FAMILY_SPECS[f]["files"] for f in eb.REF2VA_FAMILIES))
+    check("only the W4A8 Ref2VA file is a family the core runs: the int8 one is the worker's (the anchor)",
+          "h3_ref2va_w4a8" in eb.H3_HYBRID_STAGE_FAMILIES and "h3_ref2va" not in eb.H3_HYBRID_STAGE_FAMILIES
+          and "h3_ref2va_w4a8" in eb.H3_CORE_TEXT_FAMILIES and "h3_ref2va" not in eb.H3_CORE_TEXT_FAMILIES)
+    check("Ref2VA W4A8 declares the two dense modes and has no sparse default; a pick of veda or vsa rides as auto, and the core's auto for it is dense",
+          tuple(config.ATTENTION_FAMILY_MODES["h3_ref2va_w4a8"]) == ("sdpa", "flash")
+          and h3_hybrid.wire_attention_mode("h3_ref2va_w4a8", "veda") == "auto" and h3_hybrid.wire_attention_mode("h3_ref2va_w4a8", "vsa") == "auto"
+          and h3_hybrid.wire_attention_mode("h3_ref2va_w4a8", "flash") == "flash" and h3_hybrid.wire_attention_mode("h3_ref2va_w4a8", "sdpa") == "sdpa")
+    # the Studio on automatic must put the family's own mode on the wire, whatever the worker's platform word is: the first judged session of this family sent 'sdpa' (the 5070 Ti worker's
+    # platform word) because the family had no entry, and the core ran its SDPA path
+    saved_platform, saved_studio = config._PLATFORM_ATTENTION, config._ATTENTION
+    try:
+        config.set_attention_mode("auto")
+        wired = {}
+        for platform in ("sdpa", "flash"):
+            config.set_platform_attention(platform)
+            wired[platform] = h3_hybrid.wire_attention_mode("h3_ref2va_w4a8", config.attention_for("h3_ref2va_w4a8"))
+        automatic = config.ATTENTION_FAMILY_AUTO.get("h3_ref2va_w4a8")
+    finally:
+        config._PLATFORM_ATTENTION, config._ATTENTION = saved_platform, saved_studio
+    check("Ref2VA W4A8 on the Studio's automatic puts flash on the wire on a card whose worker has no fused kernel and on one that has (the family's own mode is named, not the platform's)",
+          automatic == "flash" and wired == {"sdpa": "flash", "flash": "flash"}, f"automatic={automatic!r} wired={wired!r}")
+    check("the Studio's Auto chip for Ref2VA W4A8 reads flash, and an explicit SDPA pick still rides as sdpa",
+          config.attention_ran("h3_ref2va_w4a8") == "flash" and h3_hybrid.wire_attention_mode("h3_ref2va_w4a8", "sdpa") == "sdpa")
+    check("each W4A8 family has the attention of its int8 twin",
+          config.ATTENTION_FAMILY_AUTO["h3_fl2va_w4a8"] == config.ATTENTION_FAMILY_AUTO["h3_fl2va"]
+          and config.ATTENTION_FAMILY_AUTO["h3_fasth3_omni_w4a8"] == config.ATTENTION_FAMILY_AUTO["h3_fasth3_omni"]
+          and config.ATTENTION_FAMILY_MODES["h3_fl2va_w4a8"] == config.ATTENTION_FAMILY_MODES["h3_fl2va"]
+          and config.ATTENTION_FAMILY_MODES["h3_fasth3_omni_w4a8"] == config.ATTENTION_FAMILY_MODES["h3_fasth3_omni"])
+    check("the FastH3 W4A8 student's attention is VSA whatever is picked, like its int8 twin",
+          config.attention_ran("h3_fasth3_omni_w4a8") == config.attention_ran("h3_fasth3_omni") == "vsa")
+
+
 def section_z290_attention() -> None:
     """M, Z-290: an explicit attention mode the family does not declare never reaches the core.
 
@@ -1873,6 +1953,7 @@ def main() -> int:
     section_z241_staging_release()
     section_z197_c1()
     section_z290_attention()
+    section_w4a8_families()
     failed = [r for r in results if not r["pass"]]
     RECEIPTS.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")

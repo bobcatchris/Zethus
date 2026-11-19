@@ -354,7 +354,7 @@ class Loader {
 };
 
 Status check_dims(const BigVganDims& d, const char* who) {
-  if (d.in_channels == 0 || d.initial_channel == 0) return make_error(Errc::InvalidArgument, strf("%s: channels must be at least 1", who));
+  if (d.in_channels == 0 || d.initial_channel == 0 || d.out_channels == 0) return make_error(Errc::InvalidArgument, strf("%s: channels must be at least 1", who));
   if (d.upsample_rates.empty() || d.upsample_rates.size() != d.upsample_kernels.size()) {
     return make_error(Errc::InvalidArgument, strf("%s: upsample rates and kernels disagree", who));
   }
@@ -419,11 +419,11 @@ Result<GeneratorDev> load_generator(Loader& loader, const std::string& prefix, c
   if (!post_act) return std::move(post_act).take_error();
   g.act_post = std::move(post_act).value();
   if (d.bias_at_final) {
-    Result<ConvDev> post = loader.conv(prefix + ".conv_post", d.final_channel(), 2, 7);
+    Result<ConvDev> post = loader.conv(prefix + ".conv_post", d.final_channel(), d.out_channels, 7);
     if (!post) return std::move(post).take_error();
     g.post = std::move(post).value();
   } else {
-    Result<ConvDev> post = loader.conv_no_bias(prefix + ".conv_post", d.final_channel(), 2, 7);
+    Result<ConvDev> post = loader.conv_no_bias(prefix + ".conv_post", d.final_channel(), d.out_channels, 7);
     if (!post) return std::move(post).take_error();
     g.post = std::move(post).value();
   }
@@ -567,7 +567,7 @@ Result<std::size_t> run_generator(Kit& kit, const GeneratorDev& g, const BigVgan
   Kit::Conv1d post;
   post.length = len;
   post.in_channels = ch;
-  post.out_channels = 2;
+  post.out_channels = dims.out_channels;
   post.kernel = 7;
   post.pad_before = post.pad_after = 3;
   post.weight = &*g.post.weight;
@@ -579,7 +579,7 @@ Result<std::size_t> run_generator(Kit& kit, const GeneratorDev& g, const BigVgan
     if (dims.tanh_at_final) {
       return make_error(Errc::Unsupported, strf("%s: a tanh final activation is not implemented (this family's vocoder clamps)", kit.label().c_str()));
     }
-    if (Status s = kit.clamp_op(len, 2, -1.0F, 1.0F, kit.slot(cur), kit.slot(cur)); !s.ok()) return std::move(s).take_error();
+    if (Status s = kit.clamp_op(len, dims.out_channels, -1.0F, 1.0F, kit.slot(cur), kit.slot(cur)); !s.ok()) return std::move(s).take_error();
   }
   return cur;
 }
@@ -597,7 +597,7 @@ std::uint64_t peak_elements(const VocoderDims& dims, std::uint32_t frames) {
       ch /= 2;
       peak = std::max(peak, sat_mul(2, sat_mul(len, ch)));  // the anti-aliased activations double the length
     }
-    peak = std::max(peak, sat_mul(len, 2));
+    peak = std::max(peak, sat_mul(len, d.out_channels));
     return len;
   };
   const std::uint64_t base_len = gen(dims.base, frames);
@@ -660,7 +660,7 @@ Result<std::vector<float>> CheckpointVocoderSource::tensor(const std::string& na
   }
   Result<std::span<const std::byte>> bytes = file_.tensor_bytes(*info);
   if (!bytes) return std::move(bytes).take_error();
-  return decode(info->dtype, bytes.value());
+  return detail::decode_split(info->dtype, bytes.value());
 }
 
 // ------------------------------------------------------------------------------------------------------------- vocoder
@@ -693,6 +693,9 @@ Result<Ltx25Vocoder> Ltx25Vocoder::create(host::Context& context, const VocoderD
                                           const std::function<bool()>* cancel) {
   if (activation != DType::F32 && activation != DType::BF16) {
     return make_error(Errc::Unsupported, strf("the LTX 2.5 vocoder runs in F32 or BF16, not %s", dtype_name(activation)));
+  }
+  if (dims.base.out_channels != 2 || dims.bwe.out_channels != 2) {
+    return make_error(Errc::InvalidArgument, "the LTX 2.5 vocoder's generators make the two stereo channels");
   }
   if (Status s = check_dims(dims.base, "the base vocoder"); !s.ok()) return std::move(s).take_error();
   if (Status s = check_dims(dims.bwe, "the bandwidth-extension generator"); !s.ok()) return std::move(s).take_error();
@@ -888,6 +891,79 @@ Result<VocoderResult> Ltx25Vocoder::run(std::span<const float> mel, std::uint32_
   result.waveform.assign(wave.value().begin(), wave.value().begin() + static_cast<std::ptrdiff_t>(static_cast<std::size_t>(result.samples) * 2));
   result.seconds = seconds_since(begun);
   return result;
+}
+
+// ------------------------------------------------------------------------------------------------------- one generator
+
+struct BigVganGenerator::Impl {
+  BigVganDims dims;
+  std::string site;
+  Kit kit;
+  GeneratorDev generator;
+
+  Impl(host::Context& context, DType act, std::string label, std::string where) : site(std::move(where)), kit(context, act, std::move(label)) {}
+};
+
+BigVganGenerator::BigVganGenerator(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+BigVganGenerator::BigVganGenerator(BigVganGenerator&&) noexcept = default;
+BigVganGenerator& BigVganGenerator::operator=(BigVganGenerator&&) noexcept = default;
+BigVganGenerator::~BigVganGenerator() = default;
+
+const BigVganDims& BigVganGenerator::dims() const noexcept { return impl_->dims; }
+
+Result<BigVganGenerator> BigVganGenerator::create(host::Context& context, const BigVganDims& dims, DType activation, VocoderWeightSource& weights,
+                                                  const std::string& prefix, std::string label, std::string site, const std::function<bool()>* cancel) {
+  if (activation != DType::F32 && activation != DType::BF16) {
+    return make_error(Errc::Unsupported, strf("%s runs in F32 or BF16, not %s", label.c_str(), dtype_name(activation)));
+  }
+  if (Status s = check_dims(dims, label.c_str()); !s.ok()) return std::move(s).take_error();
+  if (dims.tanh_at_final) {
+    return make_error(Errc::Unsupported, strf("%s: a tanh final activation is not implemented (this stack clamps)", label.c_str()));
+  }
+  constexpr std::uint32_t kAntialiasKernel = 12;
+  auto impl = std::make_unique<Impl>(context, activation, std::move(label), std::move(site));
+  impl->dims = dims;
+  Loader loader(impl->kit, weights, cancel);
+  Result<GeneratorDev> made = load_generator(loader, prefix, dims, kAntialiasKernel);
+  if (!made) return std::move(made).take_error();
+  impl->generator = std::move(made).value();
+  return BigVganGenerator(std::move(impl));
+}
+
+Result<std::vector<float>> BigVganGenerator::run(std::span<const float> input, std::uint32_t length, const std::function<bool()>* cancel, double run_ahead_ms) {
+  Impl& m = *impl_;
+  const BigVganDims& dims = m.dims;
+  if (length == 0) return make_error(Errc::InvalidArgument, strf("%s needs at least one input frame", m.kit.label().c_str()));
+  if (input.size() != static_cast<std::size_t>(length) * dims.in_channels) {
+    return make_error(Errc::InvalidArgument, strf("%s: the input has %zu values; %u frames of %u channels are %llu", m.kit.label().c_str(), input.size(), length,
+                                                  dims.in_channels, static_cast<unsigned long long>(static_cast<std::uint64_t>(length) * dims.in_channels)));
+  }
+  std::uint64_t peak = sat_mul(length, dims.in_channels);
+  {
+    std::uint64_t len = length;
+    std::uint64_t ch = dims.initial_channel;
+    peak = std::max(peak, sat_mul(len, ch));
+    for (std::size_t i = 0; i < dims.upsample_rates.size(); ++i) {
+      len *= dims.upsample_rates[i];
+      ch /= 2;
+      peak = std::max(peak, sat_mul(2, sat_mul(len, ch)));  // the anti-aliased activations double the length
+    }
+    peak = std::max(peak, sat_mul(len, dims.out_channels));
+  }
+  if (peak > kMaxElements) {
+    return make_error(Errc::LimitExceeded, strf("%s: a peak tensor of %llu elements exceeds the operations' 32-bit indexing (%llu); decode in pieces",
+                                                m.kit.label().c_str(), static_cast<unsigned long long>(peak), static_cast<unsigned long long>(kMaxElements)));
+  }
+  if (Status s = m.kit.ensure_slots(peak); !s.ok()) return std::move(s).take_error();
+  if (Status s = m.kit.upload(m.kit.slot(0), input); !s.ok()) return std::move(s).take_error();
+  host::PacedOps paced(m.kit.context(), cancel, run_ahead_ms, m.site.c_str());
+  Result<std::size_t> slot = run_generator(m.kit, m.generator, dims, 0, length);
+  if (!slot) return std::move(slot).take_error();
+  const std::uint64_t samples = static_cast<std::uint64_t>(length) * dims.upsample_factor();
+  Result<std::vector<float>> wave = m.kit.fetch(m.kit.slot(*slot), samples * dims.out_channels);
+  if (!wave) return std::move(wave).take_error();
+  paced.finish();
+  return std::move(wave).value();
 }
 
 }  // namespace zethus::ltx25

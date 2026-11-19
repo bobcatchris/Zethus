@@ -10,7 +10,8 @@
 //   float32  every block given the engine's own input, and the output head given the engine's last stream, within the strict
 //            rule (2e-5 relative L2, 1e-4 of the stage's peak); the free-running chain within the same strict rule for the
 //            stages that do not depend on the chain and within three times the chain's own measured sensitivity for the ones
-//            that do (the sensitivity is measured here, on this device);
+//            that do (the sensitivity is measured here, on this device, with this device's own largest local block error as the noise:
+//            2.9e-6 on the RX 9070 XT against the 2.5e-7 of the host reference and CUDA);
 //   bfloat16 the free-running chain, every stage within three times the engine's own bfloat16 error for that stage (floor
 //            2e-3): the policy the native backend is judged by.
 //
@@ -53,7 +54,16 @@ ZT_TEST(ltx25_transformer_hip, float32_output_head_given_the_engines_stream_matc
 ZT_TEST(ltx25_transformer_hip, float32_forward_matches_the_engines_golden_within_the_chains_own_sensitivity) {
   require_files();
   zethus::host::Context ctx = hip_context();
-  const golden::transformer::Drift drift = golden::transformer::measure_chain_sensitivity(ctx);
+  // The noise the chain is shaken with is the rule's own, "the largest local error of the blocks below block 46", read on THIS device: rocBLAS's float32
+  // GEMM on gfx1201 is 2 to 5 times further from the golden than the 5070 Ti's on the same block (ltx25_transformer_golden.hpp), so the constant that is
+  // right for the host reference and CUDA (2.5e-7) is not the noise a chain on this card carries. A block that is wrong fails the strict local rule above.
+  const golden::transformer::Report blocks =
+      golden::transformer::verify_blocks_given_the_engines_inputs(ctx, zethus::DType::F32, golden::Mode::F32);
+  const double amplitude = golden::transformer::noise_amplitude_for(blocks.block_noise);
+  std::printf("this device's largest local block error below block 46: %.3e (the host reference and CUDA: 2.5e-7), noise amplitude %.3e (the constant %.3e)\n",
+              blocks.block_noise, amplitude, golden::transformer::kNoiseAmplitude);
+  const golden::transformer::Drift drift =
+      golden::transformer::measure_chain_sensitivity(ctx, {}, golden::video_spec(), amplitude);
   golden::transformer::verify(ctx, zethus::DType::F32, golden::Mode::F32, {}, &drift);
 }
 

@@ -140,18 +140,41 @@ struct BlockQuantLinear {
   std::vector<float> bias;            // float32; empty when the layer has none
 };
 
-// One W4A8 layer as a ComfyUI checkpoint stores it (quantization format "asym_w4a8_int8", group 16): two 4-bit indices per byte
-// (`packed`), E4M3 group scales (`scales`), a 16-entry float32 codebook, and one float32 scale per output row (`channel_scale`).
-// Decoding forms an int8 ConvRot weight (zethus/formats/w4a8.hpp). `packed` and `scales` must not outlive the file they were read from.
+// One NVFP4 layer as the checkpoint stores it, for a device that forms the weights itself (ABI 1.18's DEQUANT_NVFP4): the packed E2M1 codes
+// ([out_features, in_features / 2]) and the swizzled E4M3 block scales (scale_storage_bytes(out_features, in_features)) are views into the
+// memory-mapped file, the tensor scale is the file's weight_scale_2, and the bias is float32, so reading a layer costs nothing for the weights
+// (a quarter of the bytes of a bf16 layer cross the bus). The weight is (value(code) * block scale) * tensor scale in float32, rounded once to
+// the stage's type, which is what the host decode (zethus/formats/nvfp4.hpp) forms: a device decode and a host decode are the same bytes.
+// There is no rotation. `packed` and `scales` must not outlive the file they were read from.
+struct Nvfp4Linear {
+  std::uint32_t out_features{0};
+  std::uint32_t in_features{0};
+  std::uint32_t rotation_group{0};         // always 0: an NVFP4 layer is not rotated
+  std::span<const std::uint8_t> packed;    // [out_features, in_features / 2], row-major, the first value in the high nibble
+  std::span<const std::uint8_t> scales;    // the E4M3 bytes in cuBLAS's 128 x 4 tiles
+  float tensor_scale{1.0f};
+  std::vector<float> bias;                 // float32; empty when the layer has none
+  // AWQ's `pre_quant_scale`: one factor per input feature (float32, the file's bfloat16 values), empty when the layer has none. The input is multiplied by it,
+  // column by column and in the activation type, before the product (before the 4-bit rounding of the input as well); the weight is not touched.
+  std::vector<float> pre_scale;
+};
+
+// One W4A8 layer as the checkpoint stores it (`comfy_quant` {"format": "asym_w4a8_int8"}), for a device that forms the int8 rows itself (ABI 1.20's
+// DEQUANT_W4A8): the packed 4-bit indices ([out_features, in_features / 2], two to a byte, the even column in the low nibble) and the E4M3 scales
+// ([out_features, in_features / 16], row-major, one per 16 values) are views into the memory-mapped file; the 16-entry codebook, the per-row `channel_scale`
+// and the bias are float32. The rows the decode forms, clamp(rint(float32(codebook[index] * scale)), -127, 127), are an int8 ConvRot layer's: the input is
+// rotated by the Hadamard matrix of `rotation_group` and quantized to int8, the int8 product is read as q * channel_scale (a QuantizedLinear's `scale`), so
+// everything after the decode is the W8A8 path (zethus/formats/w4a8.hpp has the format). A layer with a `weight_correction` tensor is refused by name: the
+// product's per-group correction term is not applied anywhere. `packed` and `scales` must not outlive the file they were read from.
 struct W4a8Linear {
   std::uint32_t out_features{0};
   std::uint32_t in_features{0};
-  std::uint32_t rotation_group{0};          // ConvRot group size
-  std::span<const std::uint8_t> packed;     // [out_features, in_features / 2], two 4-bit indices per byte (low nibble first)
-  std::span<const std::uint8_t> scales;     // [out_features, in_features / 16], F8_E4M3 group scales
-  std::vector<float> codebook;              // [16] float32 codebook entries
-  std::vector<float> channel_scale;         // [out_features] float32 row scales
-  std::vector<float> bias;                  // float32; empty when the layer has none
+  std::uint32_t rotation_group{0};         // the ConvRot group of the input's rotation (256 in the Ref2VA file)
+  std::span<const std::uint8_t> packed;    // [out_features, in_features / 2]
+  std::span<const std::uint8_t> scales;    // [out_features, in_features / 16], E4M3 bytes
+  std::vector<float> codebook;             // 16 entries, one per index
+  std::vector<float> channel_scale;        // [out_features]
+  std::vector<float> bias;                 // float32; empty when the layer has none
 };
 
 // One low-rank adapter's factors for one linear layer (Z-179): the layer's output gets `factor * B (A x)` added, A being [rank, in_features] and B
@@ -223,6 +246,14 @@ class BlockWeightSource {
   virtual Result<BlockQuantLinear> linear_blockquant(LinearSlot slot);
   // The layer as a ComfyUI W4A8 checkpoint stores it (W4a8Linear), for a device that forms the int8 rows itself; Errc::Unsupported
   // where the source or layer is not W4A8.
+
+  // The layer as an NVFP4 checkpoint stores it (Nvfp4Linear), for a device that forms the weights itself (ABI 1.18's DEQUANT_NVFP4): the packed
+  // codes and block scales as views into the mapped file, the tensor scale, the bias. The default is Errc::Unsupported, because a source of
+  // decoded values has no NVFP4 codes; so is a layer that is not an NVFP4 one. The caller then reads linear_encoded, which decodes on the host.
+  virtual Result<Nvfp4Linear> linear_nvfp4(LinearSlot slot);
+  // The layer as a W4A8 checkpoint stores it (W4A8Linear), for a device that forms the int8 rows itself (ABI 1.20's DEQUANT_W4A8): the indices and scales as views
+  // into the mapped file, the codebook, the row scales, the bias. The default is Errc::Unsupported, because a source of decoded values has no 4-bit indices; so is a
+  // layer that is not a W4A8 one. The caller then reads linear_encoded, which decodes on the host.
   virtual Result<W4a8Linear> linear_w4a8(LinearSlot slot);
   virtual Result<std::vector<float>> vector(VectorSlot slot) = 0;
   // The low-rank adapters that ride beside the layer, in stack order (empty: none, which is what a source that knows nothing of adapters
@@ -274,6 +305,12 @@ Result<EncodedLinear> read_linear_encoded(const SafetensorsFile& file, const std
 Result<QuantizedLinear> read_linear_quantized(const SafetensorsFile& file, const std::string& stem);
 // The same layer left as a W4A8 checkpoint stores it (W4a8Linear): two 4-bit indices to a byte, E4M3 group scales, a 16-entry
 // codebook and one float32 scale per row. Errc::Unsupported where the layer is not W4A8.
+
+// The same layer left as an NVFP4 checkpoint stores it (Nvfp4Linear), under the same checks. A layer that is not an NVFP4 one has nothing to
+// decode with DEQUANT_NVFP4: that is Errc::Unsupported, and the caller reads it with read_linear_encoded as before.
+Result<Nvfp4Linear> read_linear_nvfp4(const SafetensorsFile& file, const std::string& stem);
+// The same layer left as a W4A8 checkpoint stores it (W4a8Linear), under the same checks. A layer that is not a W4A8 one has nothing to decode with DEQUANT_W4A8:
+// that is Errc::Unsupported, and the caller reads it with read_linear_encoded as before (which decodes a W4A8 layer on the host, to the same int8 rows).
 Result<W4a8Linear> read_linear_w4a8(const SafetensorsFile& file, const std::string& stem);
 Result<std::vector<float>> read_vector(const SafetensorsFile& file, const std::string& key);
 // The GGUF forms of the same reads, by the same stem rules (a Q6_K layer decoded ggml-exactly, a float layer read as it
@@ -297,6 +334,7 @@ class CheckpointBlockSource final : public BlockWeightSource {
   Result<LinearWeights> linear(LinearSlot slot) override;
   Result<EncodedLinear> linear_encoded(LinearSlot slot, DType storage) override;
   Result<QuantizedLinear> linear_quantized(LinearSlot slot) override;
+  Result<Nvfp4Linear> linear_nvfp4(LinearSlot slot) override;
   Result<W4a8Linear> linear_w4a8(LinearSlot slot) override;
   Result<std::vector<float>> vector(VectorSlot slot) override;
 

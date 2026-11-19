@@ -113,7 +113,7 @@ ZT_TEST(lora_math, a_zero_strength_or_a_zero_factor_is_the_base_untouched) {
 
 ZT_TEST(lora_math, the_update_matches_peft_arithmetic_written_again_in_double) {
   Rng rng(23);
-  for (const auto [out, in, rank, alpha, strength] :
+  for (const auto& [out, in, rank, alpha, strength] :
        {std::tuple<std::int64_t, std::int64_t, std::int64_t, double, double>{7, 5, 3, 4.0, 1.0},
         std::tuple<std::int64_t, std::int64_t, std::int64_t, double, double>{33, 129, 8, 16.0, 0.75},
         std::tuple<std::int64_t, std::int64_t, std::int64_t, double, double>{4, 4, 1, 2.0, -0.5},

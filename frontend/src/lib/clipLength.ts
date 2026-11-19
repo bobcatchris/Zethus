@@ -110,7 +110,7 @@ export const H3_FPS = 24;
  * would offer a lattice the run would round. `h3_fasth3_omni` joined with the Lead's 2026-10-29 19:30
  * dual-model directive (the 8-step VSA student): same grid, same 24 fps, no Veda predictor.
  */
-export const H3_FAMILIES: readonly string[] = ["h3_eros", "h3_fl2va", "h3_fasth3_omni", "h3_fasth3_omni_w4a8"];
+export const H3_FAMILIES: readonly string[] = ["h3_eros", "h3_fl2va", "h3_fasth3_omni", "h3_fl2va_w4a8", "h3_fasth3_omni_w4a8", "h3_ref2va", "h3_ref2va_w4a8"];
 
 /** True when `family` is one of the H3 families. */
 export function isH3Family(family: string | null | undefined): boolean {
@@ -253,8 +253,13 @@ export interface LengthEnvelope {
   span: string;
   /** Durations the chips ask for, in seconds; each becomes the count nearest on the checkpoint's own grid. */
   targets: readonly number[];
-  /** The family's rated ceiling, in seconds. */
+  /** The family's rated ceiling, in seconds; the engine's own longest clip on this card when `extendedTo` is set. */
   maxSeconds: number;
+  /**
+   * Set by `extendEnvelope` when the engine takes a longer clip of this model on this card than the family is rated for: the longest
+   * clip it takes, in seconds. `span` still says the rating; `targets` and `maxSeconds` reach this length.
+   */
+  extendedTo?: number;
 }
 
 export const H3_ENVELOPE: LengthEnvelope = {
@@ -286,12 +291,44 @@ export const DEFAULT_ENVELOPE: LengthEnvelope = {
   maxSeconds: CLIP_MAX_SECONDS,
 };
 
-/** The envelope a family is rated for. Unknown and still families get the default. */
-export function lengthEnvelopeFor(family: string | null | undefined): LengthEnvelope {
+/** The envelope a family is rated for. Unknown and still families get the default. (Their line's name for this was `ratedEnvelopeFor`; ours' components call `lengthEnvelopeFor`, so both names answer.) */
+export function ratedEnvelopeFor(family: string | null | undefined): LengthEnvelope {
   if (family === "h3_fasth3_omni" || family === "h3_fasth3_omni_w4a8") return H3_FAST_ENVELOPE;
-  if (family === "h3_fl2va" || family === "h3_eros") return H3_ENVELOPE;
+  if (family === "h3_fl2va" || family === "h3_eros" || family === "h3_fl2va_w4a8" || family === "h3_ref2va" || family === "h3_ref2va_w4a8") return H3_ENVELOPE;
   if (typeof family === "string" && family.startsWith("ltx")) return LTX_ENVELOPE;
   return DEFAULT_ENVELOPE;
+}
+
+/** Lengths offered past a family's rating when the engine takes them (the longest clip the engine takes is always offered too). */
+export const EXTENDED_TARGET_SECONDS = [7, 10, 15, 20, 25, 30] as const;
+
+/**
+ * The envelope as this card makes it. The chips and the box follow the family's RATING (what the model was trained for), and a card's engine can take a
+ * longer clip than that: the W4A8 and NVFP4 MiniMax H3 checkpoints are rated "up to 5 s" and the engine takes 9 to 13 s of them on a 16 GB card (owner
+ * msg-54: "Length says 5s for h3 models even with w4a8"). `limitSeconds` is the longest clip the engine takes of this model at this size
+ * (`nativeLimitSeconds`: the gateway's own rule, the one that routes a job). When it is above the rating the envelope reaches it, with the usual lengths
+ * in between and the limit itself as the last chip; a limit at or below the rating changes nothing, and neither does no answer (the rating stands).
+ */
+export function extendEnvelope(envelope: LengthEnvelope, limitSeconds: number | null | undefined): LengthEnvelope {
+  if (typeof limitSeconds !== "number" || !Number.isFinite(limitSeconds)) return envelope;
+  // four decimals, as the composer stores a duration, so the ceiling the box checks is the value a chip stores
+  const ceiling = Math.round(limitSeconds * 10000) / 10000;
+  if (ceiling <= envelope.maxSeconds + 1e-9) return envelope;
+  const between = EXTENDED_TARGET_SECONDS.filter((seconds) => seconds > envelope.maxSeconds + 1e-9 && seconds < ceiling - 0.5);
+  return { ...envelope, targets: [...envelope.targets, ...between, ceiling], maxSeconds: ceiling, extendedTo: ceiling };
+}
+
+/**
+ * The envelope the chips and the box use for a family: its rating, reaching as far as the engine takes a clip on this card when that is longer
+ * (`limitSeconds`, see `extendEnvelope`).
+ */
+export function lengthEnvelopeFor(family: string | null | undefined, limitSeconds?: number | null): LengthEnvelope {
+  return extendEnvelope(ratedEnvelopeFor(family), limitSeconds);
+}
+
+/** A length for a chip or a range: "5", "9.4", "11.5", "13" - one decimal at most, and no ".0". */
+export function lengthLabel(seconds: number): string {
+  return String(Number(seconds.toFixed(1)));
 }
 
 /** True when `frames` is a count this clip grid will render as-is (the engine would not round it). */
@@ -350,8 +387,8 @@ export function normalizeClipSeconds(seconds: number): number {
  * checkpoint's own grid - so the H3 row reads 22 / 56 / 73 / 124 (17n + 5) and never a count the engine would
  * round. Two durations that land on the same count collapse into one row, keeping the shorter duration.
  */
-export function clipOptions(clip: ClipSpec, family?: string | null): ClipOption[] {
-  const envelope = lengthEnvelopeFor(family);
+export function clipOptions(clip: ClipSpec, family?: string | null, limitSeconds?: number | null): ClipOption[] {
+  const envelope = lengthEnvelopeFor(family, limitSeconds);
   const rows = new Map<number, ClipOption>();
   for (const target of envelope.targets) {
     // the count this checkpoint will really render for that duration: nearest on its own grid, never rounded
@@ -369,12 +406,63 @@ export function clipOptions(clip: ClipSpec, family?: string | null): ClipOption[
  * over from a Wan run to an LTX one, whose shortest clip is 5 s) lands on the closest length it can actually
  * render instead of being rounded into something the chip never named.
  */
-export function clipChoice(clip: ClipSpec, seconds: number, family?: string | null): ClipOption {
-  const rows = clipOptions(clip, family);
+export function clipChoice(clip: ClipSpec, seconds: number, family?: string | null, limitSeconds?: number | null): ClipOption {
+  const rows = clipOptions(clip, family, limitSeconds);
   const wanted = Number.isFinite(seconds) ? seconds : DEFAULT_CLIP_SECONDS;
+  // A length inside the family's envelope is honoured as asked, on the family's own grid: the chips are only the common
+  // lengths, and the Length box (owner msg-35) asks for any other. Outside the envelope (a stale value from another
+  // family) it falls to the nearest row, as it always did.
+  const custom = customChoice(clip, wanted, family, limitSeconds);
+  if (custom !== null) return custom;
   let best = rows[0];
   for (const row of rows) {
     if (Math.abs(row.seconds - wanted) < Math.abs(best.seconds - wanted)) best = row;
   }
   return best;
+}
+
+// -----------------------------------------------------------------------------------------------------------
+// The Length box (owner msg-35: "only presets available in 5 second increments")
+//
+// The chips name the common lengths of a family's envelope (LTX: 5, 10, 15 ... 30 s). The box takes any length inside the same
+// envelope, from the shortest chip to the rated ceiling, and runs the count nearest to it on the checkpoint's own grid - the same
+// rule the chips use, so a typed 7 s on LTX is 169 frames (7.04 s) and the page says so before the run.
+// -----------------------------------------------------------------------------------------------------------
+
+/** The span the Length box accepts for a family: its envelope, from the shortest chip to the rated ceiling. */
+export function lengthRange(family?: string | null, limitSeconds?: number | null): { min: number; max: number } {
+  const envelope = lengthEnvelopeFor(family, limitSeconds);
+  return { min: envelope.targets[0], max: envelope.maxSeconds };
+}
+
+/**
+ * The length `seconds` asks for when it lies inside the family's envelope, else null. The count is the grid's nearest to the
+ * duration (never past the one the ceiling itself names), and `preset` is the duration as asked so it survives a round trip
+ * through the composer.
+ */
+export function customChoice(clip: ClipSpec, seconds: number, family?: string | null, limitSeconds?: number | null): ClipOption | null {
+  if (!Number.isFinite(seconds)) return null;
+  const range = lengthRange(family, limitSeconds);
+  if (seconds < range.min - 1e-9 || seconds > range.max + 1e-9) return null;
+  const frames = framesForSeconds(clip, seconds);
+  return { frames, preset: storedSeconds(seconds), seconds: clipSeconds(clip, frames) };
+}
+
+/** Seconds from what the box holds: "7", "7.5", "7,5" and "7 s" all read; anything else is null. */
+export function parseTypedSeconds(text: string): number | null {
+  const cleaned = text.trim().toLowerCase().replace(/\s*s(ec(onds?)?)?$/, "").replace(",", ".");
+  if (!/^\d+(\.\d+)?$/.test(cleaned) && !/^\.\d+$/.test(cleaned)) return null;
+  const value = Number(cleaned);
+  return Number.isFinite(value) ? value : null;
+}
+
+/**
+ * What the box commits: the typed length held inside the family's envelope (a 40 s ask on LTX is the 30 s ceiling, a 1 s ask the
+ * 5 s floor), as a count on the grid. Null for text that is not a number, so the box can put the old value back.
+ */
+export function typedChoice(clip: ClipSpec, text: string, family?: string | null, limitSeconds?: number | null): ClipOption | null {
+  const typed = parseTypedSeconds(text);
+  if (typed === null) return null;
+  const range = lengthRange(family, limitSeconds);
+  return customChoice(clip, Math.min(range.max, Math.max(range.min, typed)), family, limitSeconds);
 }

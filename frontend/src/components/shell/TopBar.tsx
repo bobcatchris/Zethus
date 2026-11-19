@@ -9,10 +9,12 @@ import { ThemeToggle } from "@/components/common/ThemeToggle";
 import { EngineStatusPill } from "@/components/shell/EngineStatusPill";
 import { HardwareSettings } from "@/components/shell/HardwareSettings";
 import { PhoneAccess } from "@/components/shell/PhoneAccess";
+import { cardArchLabels } from "@/lib/engineSettings";
 import { cfgReadout, stepsReadout } from "@/lib/samplingChoice";
 import { sessionTitle } from "@/lib/sessions";
 import { SKIP_STEPS_STRENGTHS, stepCacheControl } from "@/lib/stepCache";
 import { useShellMode } from "@/lib/useShell";
+import { useEngineStore } from "@/store/useEngineStore";
 import { useModelStore } from "@/store/useModelStore";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import { useShellStore } from "@/store/useShellStore";
@@ -83,6 +85,11 @@ export function TopBar() {
   // so it is shown only once a family publishes one, and the note takes its place until then.
   const familyDefaults = useModelStore((s) => s.familyDefaults);
   const cacheControl = stepCacheControl(Object.values(familyDefaults).map((d) => d.stepCache));
+
+  // The tag beside the popover's title names the card's architecture: gfx1100 for the RX 7900 XTX this studio was drawn
+  // for (and until the worker reports a card), the driver backend of any other card (lib/engineSettings cardArchLabels).
+  const hardware = useEngineStore((s) => s.hardware);
+  const archTag = cardArchLabels(hardware).tag;
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const settingsRef = useRef<HTMLDivElement>(null);
@@ -174,7 +181,7 @@ export function TopBar() {
                   Studio Settings
                 </span>
                 <span className="font-mono text-[9px] text-muted-foreground">
-                  gfx1100
+                  {archTag}
                 </span>
               </div>
 

@@ -1,4 +1,6 @@
 """Q6_K (GGUF) kernels for ROCm / RDNA3 in Triton: decode GEMV, dequantisation, embedding rows. No dense copy of the weights ever exists.
+Plain Triton, so a CUDA build runs them too (on by default since an RTX 5070 Ti measured them, `q4k_triton.vendor_enabled`); the HIP launch shapes below were
+chosen on RDNA3, the CUDA one (`_GEMV_CUDA`) on that card.
 
 Why: In GGUF Q4_K_M, sensitive layers (LM Head, FFN down projections, attention projections) are quantized as Q6_K.
 Without a Q6_K Triton kernel, HIP execution fell back to PyTorch dense weight materialization (`_materialized_weight`),
@@ -161,7 +163,7 @@ if triton is not None:
         sb = tl.program_id(1)
         row = tl.load(ids + t)
         row_ok = (tl.arange(0, BN) == 0) & (row >= 0) & (row < num_rows)
-        row_base = raw + row.to(tl.int64) * (KB * 210)
+        row_base = raw + row.to(tl.int64) * (KB * 210) + tl.zeros([BN], dtype=tl.int64)   # a block of pointers: the mask below is a block
         blk = row_base + sb * 210
         d = tl.load((blk + 208).to(tl.pointer_type(tl.float16)), mask=row_ok, other=0.0).to(tl.float32)
         scales_ptr = (blk + 192).to(tl.pointer_type(tl.int8))
@@ -183,11 +185,11 @@ if triton is not None:
         q2 = ((ql0 >> 4) | (((qh0 >> 4) & 3) << 4)) - 32
         q3 = ((ql1 >> 4) | (((qh0 >> 6) & 3) << 4)) - 32
 
-        base_out = out + t.to(tl.int64) * (KB * 256) + sb * 256
-        tl.store(base_out + 0 + l, (q0.to(tl.float32) * sc0)[0, :].to(out.dtype.element_ty))
-        tl.store(base_out + 32 + l, (q1.to(tl.float32) * sc1)[0, :].to(out.dtype.element_ty))
-        tl.store(base_out + 64 + l, (q2.to(tl.float32) * sc2)[0, :].to(out.dtype.element_ty))
-        tl.store(base_out + 96 + l, (q3.to(tl.float32) * sc3)[0, :].to(out.dtype.element_ty))
+        base_out = out + t.to(tl.int64) * (KB * 256) + sb * 256 + l[None, :] + tl.zeros([BN, 32], dtype=tl.int64)
+        tl.store(base_out + 0, (q0.to(tl.float32) * sc0).to(out.dtype.element_ty), mask=row_ok[:, None])
+        tl.store(base_out + 32, (q1.to(tl.float32) * sc1).to(out.dtype.element_ty), mask=row_ok[:, None])
+        tl.store(base_out + 64, (q2.to(tl.float32) * sc2).to(out.dtype.element_ty), mask=row_ok[:, None])
+        tl.store(base_out + 96, (q3.to(tl.float32) * sc3).to(out.dtype.element_ty), mask=row_ok[:, None])
 
         # Second 128
         ql2 = tl.load(blk[:, None] + 64 + l[None, :], mask=row_ok[:, None], other=0).to(tl.int32)
@@ -204,16 +206,22 @@ if triton is not None:
         q6 = ((ql2 >> 4) | (((qh1 >> 4) & 3) << 4)) - 32
         q7 = ((ql3 >> 4) | (((qh1 >> 6) & 3) << 4)) - 32
 
-        tl.store(base_out + 128 + l, (q4.to(tl.float32) * sc4)[0, :].to(out.dtype.element_ty))
-        tl.store(base_out + 160 + l, (q5.to(tl.float32) * sc5)[0, :].to(out.dtype.element_ty))
-        tl.store(base_out + 192 + l, (q6.to(tl.float32) * sc6)[0, :].to(out.dtype.element_ty))
-        tl.store(base_out + 224 + l, (q7.to(tl.float32) * sc7)[0, :].to(out.dtype.element_ty))
+        tl.store(base_out + 128, (q4.to(tl.float32) * sc4).to(out.dtype.element_ty), mask=row_ok[:, None])
+        tl.store(base_out + 160, (q5.to(tl.float32) * sc5).to(out.dtype.element_ty), mask=row_ok[:, None])
+        tl.store(base_out + 192, (q6.to(tl.float32) * sc6).to(out.dtype.element_ty), mask=row_ok[:, None])
+        tl.store(base_out + 224, (q7.to(tl.float32) * sc7).to(out.dtype.element_ty), mask=row_ok[:, None])
 
 
 def supported(raw, n_rows, n_cols):
     if _disabled or triton is None or os.environ.get("WGP_Q6K_TRITON", "1") == "0":
         return False
-    return (torch.version.hip is not None and raw.is_cuda and raw.dtype == torch.uint8 and raw.is_contiguous() and n_cols % QK_K == 0
+    if torch.version.hip is None:
+        # Not a HIP build: the Q4_K module's vendor decision (a CUDA build runs these kernels only with WGP_Q4K_TRITON=1). A HIP build is as it always
+        # was: on, and WGP_Q6K_TRITON=0 turns off Q6_K alone.
+        from shared.kernels import q4k_triton
+        if not q4k_triton.vendor_enabled():
+            return False
+    return (raw.is_cuda and raw.dtype == torch.uint8 and raw.is_contiguous() and n_cols % QK_K == 0
             and raw.numel() == n_rows * (n_cols // QK_K) * BLOCK_BYTES)
 
 
@@ -224,12 +232,30 @@ def disable(reason):
         print(f"[Q6_K] Triton kernels disabled for this process ({reason}); the dense-weight fallback is used.")
 
 
+# CUDA launch shape of the decode GEMV (rows per program, warps), MEASURED on the RTX 5070 Ti (sm_120) by tools/ops/bench_gguf_triton_cuda.py (receipt
+# outputs/receipts/20261105-160654_nvtp1_gguf_triton_cuda_bench.json): the geometric mean over the model's real shapes of the device time is 26.5 us for
+# 4 x 2, 26.7 for 16 x 4, 28.4 for 8 x 2, 29.4 for 8 x 4 (the shape this module had on CUDA before the sweep) and 35.8 for 4 x 4.
+_GEMV_CUDA = (4, 2)
+
+
+def _gemv_rows(n_rows):
+    """Rows per program of the decode GEMV. A HIP build: 16 for a wide output (the LM head, the RDNA3 choice), else 8. A CUDA build: the measured row above."""
+    if torch.version.hip is None:
+        return _GEMV_CUDA[0]
+    return 16 if n_rows >= 65536 else 8
+
+
+def _gemv_warps():
+    """Warps per program of the decode GEMV: 4 on a HIP build (as always), the measured row's on a CUDA build."""
+    return _GEMV_CUDA[1] if torch.version.hip is None else 4
+
+
 def gemv(x, raw, n_rows, bias=None, out_dtype=None, weight_dtype=None, bn=None, num_warps=None, num_stages=1):
     m, k = x.shape
     kb = k // QK_K
     out = torch.empty((m, n_rows), device=x.device, dtype=out_dtype or x.dtype)
-    bn = bn or (16 if n_rows >= 65536 else 8)
-    nw = num_warps or 4
+    bn = bn or _gemv_rows(n_rows)
+    nw = num_warps or _gemv_warps()
     grid = (triton.cdiv(n_rows, bn), m)
     _gemv_q6k_kernel[grid](
         x, raw, bias if bias is not None else out, out,

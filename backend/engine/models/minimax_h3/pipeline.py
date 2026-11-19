@@ -6,6 +6,7 @@ import hashlib
 import math
 import os
 from collections import OrderedDict
+import sys
 
 import numpy as np
 import torch
@@ -421,7 +422,16 @@ class MiniMaxH3Pipeline:
         if torch.cuda.is_available() and torch.cuda.get_device_properties(None).total_memory >= 10 * 1024**3:
             self.video_decoder._budget = 0
             if self.text_encoder is not None:
-                if hasattr(self.text_encoder, "language_model"):
+                # A budget of 0 asks for every layer of the 13.8 GB language model to sit in VRAM. A 16 GB NVIDIA card cannot do that
+                # inside the Zethus cap: the memory manager clips the request to 85% of the card and the first forward then peaks
+                # above the cap (measured on a 5070 Ti: 14,395 MB against 13,458 MB, and the guard cancels the job). On a CUDA
+                # card under 22 GB (the memory manager's own "24 GB card" line) the profile's budget for a text encoder applies
+                # instead and the layers stream. A ROCm card on Linux under 22 GB (the Radeon RX 9070 XT, 16 GB: every H3 job of the
+                # 2026-11-06 family smoke was cancelled by the guard at 14.7 to 15.6 GB, before the denoise, with the encoder resident)
+                # streams the same way. 24 GB cards and the Windows ROCm cell keep the setting they had.
+                streams_language_model = ((torch.version.hip is None or sys.platform.startswith("linux"))
+                                          and torch.cuda.get_device_properties(None).total_memory < 22 * 1024**3)
+                if hasattr(self.text_encoder, "language_model") and not streams_language_model:
                     self.text_encoder.language_model._budget = 0
                 if hasattr(self.text_encoder, "visual"):
                     self.text_encoder.visual._budget = 0

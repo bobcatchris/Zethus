@@ -327,9 +327,11 @@ ZT_TEST(ltx25_upscaler, grids_of_other_sizes_run_against_the_reference_too) {
   }
 }
 
-ZT_TEST(ltx25_upscaler, the_checkpoint_reader_reads_unprefixed_keys_of_every_float_type) {
-  const LatentUpscalerDims dims = tiny_dims(false);
-  SynthSource source = make_source(dims);
+namespace {
+
+// The checkpoint file of a synthetic source, written as the real ones are stored: unprefixed keys, one weight in bfloat16, one bias in float16 and everything
+// else in float32.
+std::filesystem::path write_synth_checkpoint(const LatentUpscalerDims& dims, const SynthSource& source, const std::string& file_name) {
   std::vector<TensorSpec> tensors;
   const auto add = [&](const std::string& name, std::vector<std::uint64_t> shape) {
     const std::vector<float>& values = source.store.at(name);
@@ -366,12 +368,36 @@ ZT_TEST(ltx25_upscaler, the_checkpoint_reader_reads_unprefixed_keys_of_every_flo
       add(stem + ".norm2.bias", {mid});
     }
   }
-  add("upsampler.0.weight", {2ull * mid, mid, 3, 3, 3});
-  add("upsampler.0.bias", {2 * mid});
+  if (dims.spatial) {  // the per-frame 2D convolution of the spatial model: a weight of rank four
+    add("upsampler.0.weight", {4ull * mid, mid, 3, 3});
+    add("upsampler.0.bias", {4 * mid});
+  } else {
+    add("upsampler.0.weight", {2ull * mid, mid, 3, 3, 3});
+    add("upsampler.0.bias", {2 * mid});
+  }
   add("final_conv.weight", {in, mid, 3, 3, 3});
   add("final_conv.bias", {in});
 
-  const std::filesystem::path path = write_safetensors("ltx25_upscaler_synth.safetensors", tensors);
+  return write_safetensors(file_name, tensors);
+}
+
+// A source that gives what another gives, except its stored bytes: the upscaler reads every tensor to float32 and makes the device's weights from that, as it
+// did before a source could offer its tensors as they are stored.
+class UpscalerReadsToFloat final : public UpscalerWeightSource {
+ public:
+  explicit UpscalerReadsToFloat(UpscalerWeightSource& inner) : inner_(inner) {}
+  Result<std::vector<float>> tensor(const std::string& name, std::span<const std::uint64_t> shape) override { return inner_.tensor(name, shape); }
+
+ private:
+  UpscalerWeightSource& inner_;
+};
+
+}  // namespace
+
+ZT_TEST(ltx25_upscaler, the_checkpoint_reader_reads_unprefixed_keys_of_every_float_type) {
+  const LatentUpscalerDims dims = tiny_dims(false);
+  SynthSource source = make_source(dims);
+  const std::filesystem::path path = write_synth_checkpoint(dims, source, "ltx25_upscaler_synth.safetensors");
   Result<SafetensorsFile> file = SafetensorsFile::open(path);
   ZT_REQUIRE_OK(file);
   CheckpointUpscalerSource from_file(file.value());
@@ -603,6 +629,80 @@ ZT_TEST(ltx25_upscaler, a_create_given_a_cancel_asks_before_what_it_loads_and_a_
       check_create_cancel(
           ctx, "while the latent upscaler's weights load", expected,
           [&](const std::function<bool()>* cancel) { return LatentUpscaler::create(ctx, dims, act, source, cancel); },
+          [&](LatentUpscaler& upscaler) {
+            Result<std::vector<float>> run = upscaler.run(latent, kGateGrid);
+            ZT_CHECK_OK(run);
+            return run.ok() ? run.value() : std::vector<float>{};
+          });
+    }
+  }
+}
+
+// The device's weights made from the checkpoint's stored bytes (CheckpointUpscalerSource::stored) are the weights made from the float32 reads, bit for bit: a
+// file with a bfloat16 weight, a float16 bias and float32 for the rest, both upscalers, both activation types, the same run on both.
+ZT_TEST(ltx25_upscaler, an_upscaler_made_from_the_stored_bytes_is_the_one_made_from_the_float32_reads_to_the_bit) {
+  for (const bool spatial : {true, false}) {
+    for (const DType act : {DType::F32, DType::BF16}) {
+      const LatentUpscalerDims dims = tiny_dims(spatial);
+      SynthSource source = make_source(dims);
+      Result<SafetensorsFile> file = SafetensorsFile::open(write_synth_checkpoint(
+          dims, source, std::string("ltx25_upscaler_stored_") + (spatial ? "spatial_" : "temporal_") + dtype_name(act) + ".safetensors"));
+      ZT_REQUIRE_OK(file);
+      CheckpointUpscalerSource checkpoint(file.value());
+      UpscalerReadsToFloat to_float(checkpoint);
+      host::Context ctx = mock_context();
+      Result<LatentUpscaler> from_stored = LatentUpscaler::create(ctx, dims, act, checkpoint);
+      Result<LatentUpscaler> from_floats = LatentUpscaler::create(ctx, dims, act, to_float);
+      ZT_REQUIRE_OK(from_stored);
+      ZT_REQUIRE_OK(from_floats);
+      const UpscalerGrid grid{3, 4, 5};
+      const std::vector<float> latent = make_latent(grid, dims.in_channels, 98);
+      Result<std::vector<float>> a = from_stored.value().run(latent, grid);
+      Result<std::vector<float>> b = from_floats.value().run(latent, grid);
+      ZT_REQUIRE_OK(a);
+      ZT_REQUIRE_OK(b);
+      ZT_CHECK(identical(a.value(), b.value()));
+    }
+  }
+}
+
+// The same create asks as many times as the definition says when it makes the weights from the stored bytes: one before each convolution and between the blocks of
+// the one pass that permutes, rounds and copies its weight, and of the copy of its bias; and a yes at any ask ends it with nothing kept.
+ZT_TEST(ltx25_upscaler, a_create_from_the_stored_bytes_asks_between_the_blocks_of_one_pass_and_a_yes_ends_it_with_nothing_kept) {
+  for (const bool spatial : {true, false}) {
+    for (const DType act : {DType::F32, DType::BF16}) {
+      const LatentUpscalerDims dims = tiny_dims(spatial);
+      SynthSource source = make_source(dims);
+      Result<SafetensorsFile> file = SafetensorsFile::open(write_synth_checkpoint(
+          dims, source, std::string("ltx25_upscaler_stored_cancel_") + (spatial ? "spatial_" : "temporal_") + dtype_name(act) + ".safetensors"));
+      ZT_REQUIRE_OK(file);
+      CheckpointUpscalerSource checkpoint(file.value());
+      host::Context ctx = mock_context();
+      const std::vector<float> latent = make_latent(kGateGrid, dims.in_channels, 411);
+      struct Conv {
+        std::uint64_t out, in, taps;
+      };
+      std::vector<Conv> convs;
+      {
+        RecordingSource recorder(source);
+        Result<LatentUpscaler> once = LatentUpscaler::create(ctx, dims, act, recorder);
+        ZT_REQUIRE_OK(once);
+        for (const RecordingSource::Request& r : recorder.requests) {
+          if (!r.name.ends_with(".weight") || r.shape.size() < 3) continue;
+          std::uint64_t taps = 1;
+          for (std::size_t a = 2; a < r.shape.size(); ++a) taps *= r.shape[a];
+          convs.push_back({r.shape[0], r.shape[1], taps});
+        }
+      }
+      ZT_REQUIRE(convs.size() >= 4U);
+      const std::function<std::uint32_t(std::uint64_t)> expected = [&convs](std::uint64_t block) {
+        std::uint32_t asks = 0;
+        for (const Conv& c : convs) asks += stored_conv_load_asks(c.out, c.in, c.taps, block);
+        return asks;
+      };
+      check_create_cancel(
+          ctx, "while the latent upscaler's weights load", expected,
+          [&](const std::function<bool()>* cancel) { return LatentUpscaler::create(ctx, dims, act, checkpoint, cancel); },
           [&](LatentUpscaler& upscaler) {
             Result<std::vector<float>> run = upscaler.run(latent, kGateGrid);
             ZT_CHECK_OK(run);

@@ -238,10 +238,12 @@ struct Ltx25JointModel::Impl {
     return choice;
   }
 
-  // What a stream hands the cross attention of every block for the pass.
+  // What a stream hands the cross attention of every block for the pass. The two AdaLN outputs are formed once for each run of the stream's tokens
+  // that share a timestep (partition_token_scale; one run, the stream at its own sigma, unless token_scale cuts it), run r's at r * 4 * width and
+  // r * width.
   struct CrossConditioning {
-    std::vector<float> scale_shift;  // [4 * width]
-    std::vector<float> gate;         // [width]
+    std::vector<float> scale_shift;  // [runs, 4 * width]
+    std::vector<float> gate;         // [runs, width]
     std::vector<float> cos, sin;     // [cross heads, tokens, cross head_dim / 2]
   };
 
@@ -254,13 +256,17 @@ struct Ltx25JointModel::Impl {
 
   // The stream's cross AdaLN heads, each fed the stream's own noise level (a sinusoid, two layers with a SiLU between, a
   // modulation layer after another SiLU: the main AdaLN's shape), and the cross position tables from the time axis of the stream's
-  // positions.
+  // positions. A token that follows a share of the noise level (ModelInputs::token_scale: a token held at a clean latent has 0) gets the heads' output for its
+  // own timestep, (share * sigma) * the head's scale in float32 in that order, as the main AdaLN does (Ltx25Model::start): one evaluation for each run
+  // of tokens with an equal share. The stages a capture names hold the runs' values one after the other (one run: the single vector).
   Result<CrossConditioning> condition(Stream which, const ModelInputs& in, std::vector<ModelStage>* stages, const char* prefix) {
     const ModelDims& sd = stream_dims(which);
     const auto keep = [&](const char* name, const std::vector<float>& values) {
       if (stages != nullptr) stages->push_back({std::string(prefix) + name, values});
     };
     CrossConditioning out;
+    Result<std::vector<TokenRun>> runs = partition_token_scale(in.token_scale, in.tokens);
+    if (!runs) return stage_error("cross conditioning", std::move(runs).take_error());
 
     struct Head {
       CrossHeadLinear first, second, third;
@@ -274,22 +280,29 @@ struct Ltx25JointModel::Impl {
          "cg_h1", "cg_emb", "cg_mod", "cross gate conditioning"},
     };
     for (const Head& head : heads) {
-      Result<std::vector<float>> projection = timestep_sinusoid(in.sigma * head.timestep_scale, sd.timestep_channels);
-      if (!projection) return stage_error(head.what, std::move(projection).take_error());
-      keep(head.proj_name, projection.value());
-      Result<std::vector<float>> h1 = dense(which, head.first, projection.value());
-      if (!h1) return stage_error(head.what, std::move(h1).take_error());
-      keep(head.h1_name, h1.value());
-      detail::silu(h1.value());
-      Result<std::vector<float>> emb = dense(which, head.second, h1.value());
-      if (!emb) return stage_error(head.what, std::move(emb).take_error());
-      keep(head.emb_name, emb.value());
-      std::vector<float> activated = emb.value();
-      detail::silu(activated);
-      Result<std::vector<float>> modulation = dense(which, head.third, activated);
-      if (!modulation) return stage_error(head.what, std::move(modulation).take_error());
-      keep(head.mod_name, modulation.value());
-      (head.first == CrossHeadLinear::ScaleShiftEmbed1 ? out.scale_shift : out.gate) = std::move(modulation).value();
+      std::vector<float> projections, firsts, embeddings, modulations;  // the runs' values, one run after the other
+      for (const TokenRun& run : runs.value()) {
+        Result<std::vector<float>> projection = timestep_sinusoid((run.scale * in.sigma) * head.timestep_scale, sd.timestep_channels);
+        if (!projection) return stage_error(head.what, std::move(projection).take_error());
+        projections.insert(projections.end(), projection.value().begin(), projection.value().end());
+        Result<std::vector<float>> h1 = dense(which, head.first, projection.value());
+        if (!h1) return stage_error(head.what, std::move(h1).take_error());
+        firsts.insert(firsts.end(), h1.value().begin(), h1.value().end());
+        detail::silu(h1.value());
+        Result<std::vector<float>> emb = dense(which, head.second, h1.value());
+        if (!emb) return stage_error(head.what, std::move(emb).take_error());
+        embeddings.insert(embeddings.end(), emb.value().begin(), emb.value().end());
+        std::vector<float> activated = emb.value();
+        detail::silu(activated);
+        Result<std::vector<float>> modulation = dense(which, head.third, activated);
+        if (!modulation) return stage_error(head.what, std::move(modulation).take_error());
+        modulations.insert(modulations.end(), modulation.value().begin(), modulation.value().end());
+      }
+      keep(head.proj_name, projections);
+      keep(head.h1_name, firsts);
+      keep(head.emb_name, embeddings);
+      keep(head.mod_name, modulations);
+      (head.first == CrossHeadLinear::ScaleShiftEmbed1 ? out.scale_shift : out.gate) = std::move(modulations);
     }
 
     RopeSpec rope;
@@ -555,9 +568,11 @@ Result<JointResult> Ltx25JointModel::Impl::run_forward(const JointInputs& in, bo
   const auto since = [](std::chrono::steady_clock::time_point from) {
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count();
   };
-  if (!in.video.token_scale.empty() || !in.audio.token_scale.empty()) {
-    return make_error(Errc::Unsupported, "LTX 2.5 joint model: one run of tokens per stream (ModelInputs::token_scale must be empty); a stream's tokens "
-                                         "that follow different shares of its noise level are not run jointly yet");
+  // The video stream's tokens may follow different shares of its noise level (image conditioning: held tokens at 0); the audio stream is never
+  // conditioned by the route, and a token_scale on it is refused rather than run on a table the cross attention does not form for it.
+  if (!in.audio.token_scale.empty()) {
+    return make_error(Errc::Unsupported, "LTX 2.5 joint model: one run of tokens for the audio stream (its ModelInputs::token_scale must be empty); an audio "
+                                         "stream whose tokens follow different shares of its noise level is not run jointly");
   }
 
   JointResult result;

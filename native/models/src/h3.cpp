@@ -28,8 +28,19 @@ constexpr std::array<FileSpec, 6> kFl2vaFiles{{
     {"latent_upscaler", "minimax_h3/minimax_h3_latent_upscaler_3d_bf16.safetensors"},
 }};
 
+// engine_bridge.py FAMILY_SPECS["h3_eros"]["files"], in its order: FL2VA's list with the NVFP4-HQ transformer in the first place.
 constexpr std::array<FileSpec, 6> kErosFiles{{
     {"transformer", "10Eros_Max_H3_FL2VA-NVFP4-HQ.safetensors"},
+    {"veda_predictor", "minimax_h3/minimax_h3_t2va_veda_predictor_int8_convrot.safetensors"},
+    {"text_encoder", "Qwen3-VL-32B-Instruct/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"},
+    {"video_vae", "minimax_h3/minimax_h3_video_vae_int8_convrot.safetensors"},
+    {"audio_vae", "MiniMax-H3-audio_vae_fp32.safetensors"},
+    {"latent_upscaler", "minimax_h3/minimax_h3_latent_upscaler_3d_bf16.safetensors"},
+}};
+
+// engine_bridge.py FAMILY_SPECS["h3_fl2va_w4a8"]["files"], in its order: FL2VA's list with the W4A8 transformer in the first place.
+constexpr std::array<FileSpec, 6> kFl2vaW4a8Files{{
+    {"transformer", "minimax_h3_fl2va_pruned_w4a8_mixed.safetensors"},
     {"veda_predictor", "minimax_h3/minimax_h3_t2va_veda_predictor_int8_convrot.safetensors"},
     {"text_encoder", "Qwen3-VL-32B-Instruct/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"},
     {"video_vae", "minimax_h3/minimax_h3_video_vae_int8_convrot.safetensors"},
@@ -58,8 +69,29 @@ constexpr std::array<FileSpec, 5> kFasth3Files{{
     {"latent_upscaler", "minimax_h3/minimax_h3_latent_upscaler_3d_bf16.safetensors"},
 }};
 
+// engine_bridge.py FAMILY_SPECS["h3_fasth3_omni_w4a8"]["files"]: kFasth3Files with the W4A8 transformer.
 constexpr std::array<FileSpec, 5> kFasth3W4a8Files{{
     {"transformer", "FastH3-Omni-8-Step-V1-pruned_rank8_w4a8_mixed.safetensors"},
+    {"text_encoder", "Qwen3-VL-32B-Instruct/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"},
+    {"video_vae", "minimax_h3/minimax_h3_video_vae_int8_convrot.safetensors"},
+    {"audio_vae", "MiniMax-H3-audio_vae_fp32.safetensors"},
+    {"latent_upscaler", "minimax_h3/minimax_h3_latent_upscaler_3d_bf16.safetensors"},
+}};
+
+// Ref2VA, pruned: the same six ids, the predictor not shipped (its own predictor, minimax_h3_r2va_veda_predictor, is not a file the engine carries, and the
+// t2va one belongs to FL2VA: a lookup would be a wrong-model load), and the transformer bound by the plain `_strip_wrappers` branch: it is not a PDD file.
+constexpr std::array<ComponentSpec, 6> kRef2vaComponents{{
+    {Component::Transformer, "transformer", "_strip_wrappers", true},
+    {Component::VedaPredictor, "veda_predictor", "_strip_wrappers", false},
+    {Component::TextEncoder, "text_encoder", "_strip_text_encoder_wrapper", true},
+    {Component::VideoVae, "video_vae", "_load_video_vae preprocess", true},
+    {Component::AudioVae, "audio_vae", "_load_audio_vae preprocess", true},
+    {Component::LatentUpscaler, "latent_upscaler", "no key rule (names are the model's own)", true},
+}};
+
+// engine_bridge.py FAMILY_SPECS["h3_ref2va_w4a8"]["files"], in its order: the pruned Ref2VA W4A8 transformer, then the FastH3 five's other four (no predictor).
+constexpr std::array<FileSpec, 5> kRef2vaW4a8Files{{
+    {"transformer", "minimax_h3_ref2va_pruned_w4a8_mixed.safetensors"},
     {"text_encoder", "Qwen3-VL-32B-Instruct/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"},
     {"video_vae", "minimax_h3/minimax_h3_video_vae_int8_convrot.safetensors"},
     {"audio_vae", "MiniMax-H3-audio_vae_fp32.safetensors"},
@@ -272,6 +304,8 @@ std::span<const FileSpec> fl2va_files() noexcept { return kFl2vaFiles; }
 
 std::span<const FileSpec> eros_files() noexcept { return kErosFiles; }
 
+std::span<const FileSpec> fl2va_w4a8_files() noexcept { return kFl2vaW4a8Files; }
+
 const ComponentSpec* find_component(std::string_view id) noexcept {
   for (const ComponentSpec& c : kComponents) {
     if (c.id == id) return &c;
@@ -358,6 +392,15 @@ const ComponentSpec* find_minimax_h3_image_component(std::string_view id) noexce
   return nullptr;
 }
 
+std::span<const ComponentSpec> ref2va_components() noexcept { return kRef2vaComponents; }
+
+const ComponentSpec* find_ref2va_component(std::string_view id) noexcept {
+  for (const ComponentSpec& c : kRef2vaComponents) {
+    if (c.id == id) return &c;
+  }
+  return nullptr;
+}
+
 const KeyRule& minimax_h3_image_rule_for(Component c) {
   static const KeyRule image_pdd = KeyRule::function("H3_STRIP_WRAPPERS_IMAGE_PDD", &strip_wrappers_image_pdd);
   return c == Component::Transformer ? image_pdd : rule_for(c);
@@ -404,5 +447,7 @@ const ComponentSpec* find_ph3_component(std::string_view id) noexcept {
   }
   return nullptr;
 }
+
+std::span<const FileSpec> ref2va_w4a8_files() noexcept { return kRef2vaW4a8Files; }
 
 }  // namespace zethus::models::h3

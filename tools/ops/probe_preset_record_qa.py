@@ -56,6 +56,7 @@ class _Decision:
         self.mode = mode
         self.reason = "probe"
         self.hybrid_components = ()
+        self.camera_motion = None
 
     def as_dict(self) -> dict:
         return {"mode": self.mode, "reason": self.reason, "hybrid_components": []}

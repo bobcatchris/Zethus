@@ -631,11 +631,6 @@ ZT_TEST(ipc_messages, the_new_h3_fields_refuse_a_wrong_wire_type_instead_of_gues
 
 // ------------------------------------------------------------------------------------- protocol 1.3
 
-ZT_TEST(ipc_messages, the_core_speaks_protocol_1_3) {
-  ZT_CHECK_EQ(kProtocolMajor, 1u);
-  ZT_CHECK_EQ(kProtocolMinor, 3u);
-}
-
 ZT_TEST(ipc_messages, the_adapter_descriptor_of_protocol_1_3_round_trips_with_every_field) {
   GenerateSpec spec;
   spec.model_id = "conformance";
@@ -736,6 +731,274 @@ ZT_TEST(ipc_messages, the_adapter_descriptor_skips_unknown_fields_and_refuses_a_
   wire::Writer path_not_text;
   path_not_text.put_string(3, std::string("\xC3\x28", 2));
   ZT_CHECK_ERR_MSG(decode_command(command_with(path_not_text).bytes()), Errc::Corrupt, "UTF-8");
+}
+
+// ------------------------------------------------------------------------------------- protocol 1.4 and 1.5
+
+ZT_TEST(ipc_messages, the_core_speaks_protocol_1_7) {
+  ZT_CHECK_EQ(kProtocolMajor, 1u);
+  ZT_CHECK_EQ(kProtocolMinor, 7u);
+}
+
+// 1.6: GenerateSpec.first_picture_rgb and last_picture_rgb (tags 36 and 37, PayloadRefs naming raw pixel files) hand an H3 job's pictures to the core's own picture
+// stage. Absent reads unset, the two ride independently, tag 35 stays unassigned, and a 1.5 frame decodes with both unset.
+ZT_TEST(ipc_messages, the_pictures_of_protocol_1_6_ride_tags_36_and_37_as_paths) {
+  GenerateSpec spec;
+  spec.model_id = "h3_eros";
+  spec.first_picture_rgb = PayloadRef{std::nullopt, std::nullopt, "S:/Temp/ipc_staging/job/first_picture.rgb"};
+  spec.last_picture_rgb = PayloadRef{std::nullopt, std::nullopt, "S:/Temp/ipc_staging/job/last_picture.rgb"};
+  const Result<Command> back = decode_command(encode_command(Command{spec}));
+  ZT_REQUIRE_OK(back);
+  const auto* g = std::get_if<GenerateSpec>(&back->body);
+  ZT_REQUIRE(g != nullptr);
+  ZT_REQUIRE(g->first_picture_rgb.has_value() && g->last_picture_rgb.has_value());
+  ZT_CHECK_EQ(g->first_picture_rgb->path, std::string("S:/Temp/ipc_staging/job/first_picture.rgb"));
+  ZT_CHECK_EQ(g->last_picture_rgb->path, std::string("S:/Temp/ipc_staging/job/last_picture.rgb"));
+  ZT_CHECK(!g->first_picture_rgb->inline_bytes.has_value() && !g->last_picture_rgb->region.has_value());
+
+  GenerateSpec only_first;
+  only_first.model_id = "h3_eros";
+  only_first.first_picture_rgb = PayloadRef{std::nullopt, std::nullopt, "first.rgb"};
+  const Result<Command> one = decode_command(encode_command(Command{only_first}));
+  ZT_REQUIRE_OK(one);
+  const auto* f = std::get_if<GenerateSpec>(&one->body);
+  ZT_REQUIRE(f != nullptr);
+  ZT_CHECK(f->first_picture_rgb.has_value() && !f->last_picture_rgb.has_value());
+
+  GenerateSpec plain;
+  plain.model_id = "h3_eros";
+  const Result<Command> unset = decode_command(encode_command(Command{plain}));
+  ZT_REQUIRE_OK(unset);
+  const auto* u = std::get_if<GenerateSpec>(&unset->body);
+  ZT_REQUIRE(u != nullptr);
+  ZT_CHECK(!u->first_picture_rgb.has_value() && !u->last_picture_rgb.has_value());
+
+  wire::Writer old_frame;  // a 1.5 sender never wrote the fields
+  old_frame.put_string(1, "h3_eros").put_uint(4, 20).put_bool(34, true);
+  wire::Writer cmd;
+  cmd.put_message(1, old_frame);
+  const Result<Command> from_old = decode_command(cmd.bytes());
+  ZT_REQUIRE_OK(from_old);
+  const auto* o = std::get_if<GenerateSpec>(&from_old->body);
+  ZT_REQUIRE(o != nullptr);
+  ZT_CHECK(!o->first_picture_rgb.has_value() && !o->last_picture_rgb.has_value() && o->decode_outputs);
+}
+
+ZT_TEST(ipc_messages, a_picture_reference_that_is_not_a_message_is_refused_by_field) {
+  wire::Writer spec;
+  spec.put_string(1, "h3_eros").put_uint(36, 7);  // a varint where the PayloadRef message belongs
+  wire::Writer cmd;
+  cmd.put_message(1, spec);
+  ZT_CHECK_ERR_MSG(decode_command(cmd.bytes()), Errc::Corrupt, "field 36");
+}
+
+// 1.5: GenerateSpec.decode_outputs (tag 34, a bool) asks the core to decode an H3 clip itself. Absent reads false, and a 1.4 frame decodes with it unset.
+ZT_TEST(ipc_messages, the_decode_request_of_protocol_1_5_rides_tag_34) {
+  GenerateSpec spec;
+  spec.model_id = "minimax_h3_eros";
+  spec.decode_outputs = true;
+  const Result<Command> back = decode_command(encode_command(Command{spec}));
+  ZT_REQUIRE_OK(back);
+  const auto* g = std::get_if<GenerateSpec>(&back->body);
+  ZT_REQUIRE(g != nullptr);
+  ZT_CHECK(g->decode_outputs);
+  GenerateSpec plain;
+  plain.model_id = "minimax_h3_eros";
+  const Result<Command> unset = decode_command(encode_command(Command{plain}));
+  ZT_REQUIRE_OK(unset);
+  const auto* u = std::get_if<GenerateSpec>(&unset->body);
+  ZT_REQUIRE(u != nullptr);
+  ZT_CHECK(!u->decode_outputs);
+  wire::Writer old_frame;  // a 1.4 sender never wrote the field
+  old_frame.put_string(1, "minimax_h3_eros").put_uint(4, 20);
+  wire::Writer cmd;
+  cmd.put_message(1, old_frame);
+  const Result<Command> from_old = decode_command(cmd.bytes());
+  ZT_REQUIRE_OK(from_old);
+  const auto* o = std::get_if<GenerateSpec>(&from_old->body);
+  ZT_REQUIRE(o != nullptr);
+  ZT_CHECK(!o->decode_outputs);
+  ZT_CHECK_EQ(o->steps, 20u);
+}
+
+// 1.4: GenerateSpec.text_token_ids (tag 33, a PayloadRef carrying int32 little endian ids inline) in place of the staged text states; tag 32
+// stays unassigned.
+ZT_TEST(ipc_messages, the_prompt_token_ids_of_protocol_1_4_ride_tag_33_as_an_inline_payload) {
+  const std::vector<std::int32_t> ids = {2, 1000, 258884, 7};
+  Bytes packed(ids.size() * 4);
+  std::memcpy(packed.data(), ids.data(), packed.size());
+  GenerateSpec spec;
+  spec.model_id = "ltx25_distilled";
+  spec.steps = 8;
+  PayloadRef ref;
+  ref.inline_bytes = packed;
+  spec.text_token_ids = ref;
+  Command command;
+  command.body = spec;
+  const Bytes encoded = encode_command(command);
+  const Result<Command> back = decode_command(encoded);
+  ZT_REQUIRE_OK(back);
+  const auto* got = std::get_if<GenerateSpec>(&back->body);
+  ZT_REQUIRE(got != nullptr);
+  ZT_REQUIRE(got->text_token_ids.has_value());
+  ZT_REQUIRE(got->text_token_ids->inline_bytes.has_value());
+  ZT_CHECK(*got->text_token_ids->inline_bytes == packed);
+  ZT_CHECK(got->text_token_ids->path.empty() && !got->text_token_ids->region.has_value());
+  ZT_CHECK(!got->text_hidden_states.has_value());  // the staged states are another field entirely
+  ZT_CHECK_EQ(got->model_id, std::string("ltx25_distilled"));
+  ZT_CHECK_EQ(got->steps, 8u);
+  ZT_CHECK(encode_command(*back) == encoded);
+
+  // The field laid out the way the schema says, spelled byte by byte and not through the Writer under test: key (33 << 3 | 2) = 266 = 8a 02,
+  // then PayloadRef { inline_bytes (1): the 16 bytes }, 18 bytes in all.
+  const Bytes field = from_hex("8a0212" "0a10" + hex_encode(packed));
+  ZT_CHECK(std::search(encoded.begin(), encoded.end(), field.begin(), field.end()) != encoded.end());
+
+  // A spec that names none decodes with none, and writes nothing at tag 33.
+  GenerateSpec plain;
+  plain.model_id = "ltx25_distilled";
+  Command plain_command;
+  plain_command.body = plain;
+  const Bytes plain_bytes = encode_command(plain_command);
+  const Result<Command> plain_back = decode_command(plain_bytes);
+  ZT_REQUIRE_OK(plain_back);
+  ZT_CHECK(!std::get<GenerateSpec>(plain_back->body).text_token_ids.has_value());
+  const Bytes key = from_hex("8a02");
+  ZT_CHECK(std::search(plain_bytes.begin(), plain_bytes.end(), key.begin(), key.end()) == plain_bytes.end());
+}
+
+ZT_TEST(ipc_messages, the_prompt_token_ids_refuse_a_wrong_wire_type_and_a_file_path_survives_the_codec) {
+  const auto command_with = [](const wire::Writer& generate) {
+    wire::Writer command;
+    command.put_message(1, generate);
+    return command;
+  };
+  wire::Writer as_varint;
+  as_varint.put_uint(33, 5);
+  ZT_CHECK_ERR_MSG(decode_command(command_with(as_varint).bytes()), Errc::Corrupt, "field 33");
+  wire::Writer as_string;
+  as_string.put_string(33, "ids");  // the right wire type, but the bytes are not a PayloadRef: cut short inside a field
+  ZT_CHECK_ERR(decode_command(command_with(as_string).bytes()), Errc::Corrupt);
+
+  // A path in place of the inline bytes is a payload the door refuses by name (ipc_engine_test); the codec carries it as it carries any other.
+  GenerateSpec spec;
+  PayloadRef ref;
+  ref.path = "ids.bin";
+  spec.text_token_ids = ref;
+  Command command;
+  command.body = spec;
+  const Result<Command> back = decode_command(encode_command(command));
+  ZT_REQUIRE_OK(back);
+  const auto* got = std::get_if<GenerateSpec>(&back->body);
+  ZT_REQUIRE(got != nullptr && got->text_token_ids.has_value());
+  ZT_CHECK_EQ(got->text_token_ids->path, std::string("ids.bin"));
+  ZT_CHECK(!got->text_token_ids->inline_bytes.has_value());
+}
+
+// ------------------------------------------------------------------------------------- protocol 1.7
+
+// 1.7: GenerateSpec.first_frame_pixels (tag 38) and end_frame_pixels (tag 39), each a PayloadRef whose path names a file of prepared float32 pixels (the
+// core's own picture stage, in place of the encoder's staged latents at tags 30 and 31).
+ZT_TEST(ipc_messages, the_picture_pixels_of_protocol_1_7_ride_tags_38_and_39_as_file_paths) {
+  GenerateSpec spec;
+  spec.model_id = "ltx25_distilled";
+  spec.steps = 8;
+  spec.denoising_strength = 0.75;
+  PayloadRef start_ref;
+  start_ref.path = "/s/first.safetensors";
+  PayloadRef end_ref;
+  end_ref.path = "/s/end.safetensors";
+  spec.first_frame_pixels = start_ref;
+  spec.end_frame_pixels = end_ref;
+  Command command;
+  command.body = spec;
+  const Bytes encoded = encode_command(command);
+  const Result<Command> back = decode_command(encoded);
+  ZT_REQUIRE_OK(back);
+  const auto* got = std::get_if<GenerateSpec>(&back->body);
+  ZT_REQUIRE(got != nullptr);
+  ZT_REQUIRE(got->first_frame_pixels.has_value() && got->end_frame_pixels.has_value());
+  ZT_CHECK_EQ(got->first_frame_pixels->path, std::string("/s/first.safetensors"));
+  ZT_CHECK_EQ(got->end_frame_pixels->path, std::string("/s/end.safetensors"));
+  ZT_CHECK(!got->first_frame_pixels->inline_bytes.has_value() && !got->first_frame_pixels->region.has_value());
+  ZT_CHECK(!got->first_frame_latent.has_value() && !got->end_frame_latent.has_value());  // the staged latents are other fields entirely
+  ZT_CHECK(!got->image_start.has_value() && !got->image_end.has_value());                  // and the pictures' own refs are not implied
+  ZT_CHECK_EQ(got->model_id, std::string("ltx25_distilled"));
+  ZT_CHECK_EQ(got->steps, 8u);
+  ZT_CHECK_EQ(got->denoising_strength, 0.75);
+  ZT_CHECK(encode_command(*back) == encoded);
+
+  // The fields laid out the way the schema says, spelled byte by byte and not through the Writer under test: key (38 << 3 | 2) = 306 = b2 02 and
+  // (39 << 3 | 2) = 314 = ba 02, then PayloadRef { path (3): the string }: 22 bytes for the 20 of the first path (key 1a, length 14), 20 for the 18 of the second.
+  ZT_CHECK_EQ(start_ref.path.size(), std::size_t{20});
+  ZT_CHECK_EQ(end_ref.path.size(), std::size_t{18});
+  const Bytes first_field = from_hex("b202" "16" "1a14" + hex_encode(Bytes(start_ref.path.begin(), start_ref.path.end())));
+  const Bytes end_field = from_hex("ba02" "14" "1a12" + hex_encode(Bytes(end_ref.path.begin(), end_ref.path.end())));
+  ZT_CHECK(std::search(encoded.begin(), encoded.end(), first_field.begin(), first_field.end()) != encoded.end());
+  ZT_CHECK(std::search(encoded.begin(), encoded.end(), end_field.begin(), end_field.end()) != encoded.end());
+
+  // One picture alone: only its own tag is written, and the other decodes as none.
+  GenerateSpec only_start = spec;
+  only_start.end_frame_pixels.reset();
+  Command only_start_command;
+  only_start_command.body = only_start;
+  const Bytes only_start_bytes = encode_command(only_start_command);
+  const Result<Command> only_start_back = decode_command(only_start_bytes);
+  ZT_REQUIRE_OK(only_start_back);
+  ZT_CHECK(std::get<GenerateSpec>(only_start_back->body).first_frame_pixels.has_value());
+  ZT_CHECK(!std::get<GenerateSpec>(only_start_back->body).end_frame_pixels.has_value());
+  ZT_CHECK(std::search(only_start_bytes.begin(), only_start_bytes.end(), first_field.begin(), first_field.end()) != only_start_bytes.end());
+  const Bytes end_key = from_hex("ba02");
+  ZT_CHECK(std::search(only_start_bytes.begin(), only_start_bytes.end(), end_key.begin(), end_key.end()) == only_start_bytes.end());
+
+  // A spec that names none (the shape of every 1.4 frame) decodes with none, and writes nothing at tags 38 and 39.
+  GenerateSpec plain;
+  plain.model_id = "ltx25_distilled";
+  Command plain_command;
+  plain_command.body = plain;
+  const Bytes plain_bytes = encode_command(plain_command);
+  const Result<Command> plain_back = decode_command(plain_bytes);
+  ZT_REQUIRE_OK(plain_back);
+  ZT_CHECK(!std::get<GenerateSpec>(plain_back->body).first_frame_pixels.has_value());
+  ZT_CHECK(!std::get<GenerateSpec>(plain_back->body).end_frame_pixels.has_value());
+  const Bytes first_key = from_hex("b202");
+  ZT_CHECK(std::search(plain_bytes.begin(), plain_bytes.end(), first_key.begin(), first_key.end()) == plain_bytes.end());
+  ZT_CHECK(std::search(plain_bytes.begin(), plain_bytes.end(), end_key.begin(), end_key.end()) == plain_bytes.end());
+}
+
+ZT_TEST(ipc_messages, the_picture_pixels_refuse_a_wrong_wire_type_and_keep_the_staged_latent_fields_apart) {
+  const auto command_with = [](const wire::Writer& generate) {
+    wire::Writer command;
+    command.put_message(1, generate);
+    return command;
+  };
+  for (const std::uint32_t tag : {38u, 39u}) {
+    wire::Writer as_varint;
+    as_varint.put_uint(tag, 5);
+    ZT_CHECK_ERR_MSG(decode_command(command_with(as_varint).bytes()), Errc::Corrupt, "field " + std::to_string(tag));
+    wire::Writer as_string;
+    as_string.put_string(tag, "pixels");  // the right wire type, but the bytes are not a PayloadRef: cut short inside a field
+    ZT_CHECK_ERR(decode_command(command_with(as_string).bytes()), Errc::Corrupt);
+  }
+
+  // A 1.4 frame with a staged latent for each picture (tags 30 and 31) and a 1.7 frame with pixels for each (38 and 39) decode into their own fields,
+  // and a frame that names both keeps both: the door, not the codec, refuses a picture given twice (ipc_engine_test).
+  GenerateSpec spec;
+  PayloadRef latent;
+  latent.path = "first_frame_latent.safetensors";
+  PayloadRef pixels;
+  pixels.path = "first_frame_pixels.safetensors";
+  spec.first_frame_latent = latent;
+  spec.first_frame_pixels = pixels;
+  Command command;
+  command.body = spec;
+  const Result<Command> back = decode_command(encode_command(command));
+  ZT_REQUIRE_OK(back);
+  const auto* got = std::get_if<GenerateSpec>(&back->body);
+  ZT_REQUIRE(got != nullptr && got->first_frame_latent.has_value() && got->first_frame_pixels.has_value());
+  ZT_CHECK_EQ(got->first_frame_latent->path, std::string("first_frame_latent.safetensors"));
+  ZT_CHECK_EQ(got->first_frame_pixels->path, std::string("first_frame_pixels.safetensors"));
+  ZT_CHECK(!got->end_frame_latent.has_value() && !got->end_frame_pixels.has_value());
 }
 
 ZT_TEST(ipc_messages, the_other_commands_round_trip_and_unimplemented_ones_keep_only_their_identity) {
@@ -1163,6 +1426,74 @@ ZT_TEST(ipc_golden, the_decoded_fields_are_the_ones_the_gateway_meant) {
   ZT_CHECK_EQ(adapter_spec->loras[1].name, std::string("plain.safetensors"));
   ZT_CHECK(adapter_spec->loras[1].strength == -0.25);
   ZT_CHECK(adapter_spec->loras[1].path.empty() && adapter_spec->loras[1].rank == 0u && adapter_spec->loras[1].alpha == 0.0);
+
+  // The 1.4 core text stage: the prompt's token ids travel inline as int32 little endian and nothing is staged.
+  const Result<Command> core_text = decode_command(golden(entries, "command_generate_core_text").payload);
+  ZT_REQUIRE_OK(core_text);
+  const auto* text_spec = std::get_if<GenerateSpec>(&core_text->body);
+  ZT_REQUIRE(text_spec != nullptr);
+  ZT_CHECK_EQ(text_spec->model_id, std::string("ltx25_distilled"));
+  ZT_CHECK_EQ(text_spec->steps, 8u);
+  ZT_REQUIRE(text_spec->text_token_ids.has_value());
+  ZT_CHECK(text_spec->text_token_ids->path.empty() && !text_spec->text_token_ids->region.has_value());
+  ZT_REQUIRE(text_spec->text_token_ids->inline_bytes.has_value());
+  const std::int32_t token_ids[4] = {2, 1000, 258884, 7};
+  Bytes expected_ids(sizeof(token_ids));
+  std::memcpy(expected_ids.data(), token_ids, sizeof(token_ids));
+  ZT_CHECK(*text_spec->text_token_ids->inline_bytes == expected_ids);
+  ZT_CHECK(!text_spec->text_hidden_states.has_value() && !text_spec->negative_text_hidden_states.has_value());
+  ZT_CHECK(!text_spec->decode_outputs);  // a 1.4 frame: absent reads false
+  ZT_CHECK(!text_spec->first_frame_pixels.has_value() && !text_spec->end_frame_pixels.has_value());  // a 1.4 frame decodes with the 1.7 fields unset
+
+  // The 1.5 clip decode: the request is one varint beside the staged noise tape and the ids, and the core reads it back.
+  const Result<Command> core_decode = decode_command(golden(entries, "command_generate_core_decode").payload);
+  ZT_REQUIRE_OK(core_decode);
+  const auto* decode_spec = std::get_if<GenerateSpec>(&core_decode->body);
+  ZT_REQUIRE(decode_spec != nullptr);
+  ZT_CHECK_EQ(decode_spec->model_id, std::string("h3_eros"));
+  ZT_CHECK_EQ(decode_spec->steps, 20u);
+  ZT_CHECK_EQ(decode_spec->frames, 22u);
+  ZT_CHECK(decode_spec->decode_outputs);
+  ZT_CHECK(decode_spec->text_token_ids.has_value() && decode_spec->initial_video_noise.has_value() && decode_spec->initial_audio_noise.has_value());
+}
+
+// What the gateway's own frame of the 1.6 picture stage reads as: the two pixel files by path, the records beside them, the ids inline and nothing staged.
+ZT_TEST(ipc_golden, the_core_pictures_frame_reads_back_as_the_pictures_job_it_is) {
+  const std::vector<GoldenEntry> entries = load_golden();
+  const Result<Command> command = decode_command(golden(entries, "command_generate_core_pictures").payload);
+  ZT_REQUIRE_OK(command);
+  const auto* spec = std::get_if<GenerateSpec>(&command->body);
+  ZT_REQUIRE(spec != nullptr);
+  ZT_CHECK_EQ(spec->model_id, std::string("h3_eros"));
+  ZT_CHECK_EQ(spec->frames, 22u);
+  ZT_CHECK(spec->decode_outputs);
+  ZT_REQUIRE(spec->first_picture_rgb.has_value() && spec->last_picture_rgb.has_value());
+  ZT_CHECK_EQ(spec->first_picture_rgb->path, std::string("S:/Temp/ipc_staging/zethus_job_core_pictures_example/first_picture.rgb"));
+  ZT_CHECK_EQ(spec->last_picture_rgb->path, std::string("S:/Temp/ipc_staging/zethus_job_core_pictures_example/last_picture.rgb"));
+  ZT_CHECK(spec->image_start.has_value() && spec->image_end.has_value());
+  ZT_REQUIRE(spec->text_token_ids.has_value() && spec->text_token_ids->inline_bytes.has_value());
+  ZT_CHECK_EQ(spec->text_token_ids->inline_bytes->size(), 32u);
+  ZT_CHECK(!spec->initial_video_noise.has_value() && !spec->initial_audio_noise.has_value() && !spec->first_frame_latent.has_value() &&
+           !spec->end_frame_latent.has_value() && !spec->text_hidden_states.has_value());
+}
+
+// What the gateway's own frame of the 1.7 LTX picture stage reads as: both pictures as prepared-pixel files by path, the records beside them and the job's strength.
+ZT_TEST(ipc_golden, the_core_ltx_pictures_frame_reads_back_as_the_pictures_job_it_is) {
+  const std::vector<GoldenEntry> entries = load_golden();
+  // The 1.7 LTX core picture stage: both pictures as the paths of prepared-pixel files, beside the pictures' own refs and the job's strength.
+  const Result<Command> core_pictures = decode_command(golden(entries, "command_generate_core_ltx_pictures").payload);
+  ZT_REQUIRE_OK(core_pictures);
+  const auto* picture_spec = std::get_if<GenerateSpec>(&core_pictures->body);
+  ZT_REQUIRE(picture_spec != nullptr);
+  ZT_CHECK_EQ(picture_spec->model_id, std::string("ltx25_distilled"));
+  ZT_CHECK_EQ(picture_spec->denoising_strength, 0.75);
+  ZT_REQUIRE(picture_spec->image_start.has_value() && picture_spec->image_end.has_value());
+  ZT_CHECK_EQ(picture_spec->image_start->path, std::string("/outputs/lighthouse_start.png"));
+  ZT_CHECK_EQ(picture_spec->image_end->path, std::string("/outputs/lighthouse_end.png"));
+  ZT_REQUIRE(picture_spec->first_frame_pixels.has_value() && picture_spec->end_frame_pixels.has_value());
+  ZT_CHECK_EQ(picture_spec->first_frame_pixels->path, std::string("S:/Zethus/Temp/ipc_staging/job/first_frame_pixels.safetensors"));
+  ZT_CHECK_EQ(picture_spec->end_frame_pixels->path, std::string("S:/Zethus/Temp/ipc_staging/job/end_frame_pixels.safetensors"));
+  ZT_CHECK(!picture_spec->first_frame_latent.has_value() && !picture_spec->end_frame_latent.has_value() && !picture_spec->text_token_ids.has_value());
 }
 
 ZT_TEST(ipc_golden, messages_built_from_fields_encode_to_the_gateways_bytes) {
@@ -1254,6 +1585,95 @@ ZT_TEST(ipc_golden, messages_built_from_fields_encode_to_the_gateways_bytes) {
   Command adapters;
   adapters.body = adapter_spec;
   ZT_CHECK(encode_command(adapters) == golden(entries, "command_generate_adapters").payload);
+
+  // The 1.4 core text stage generate: the token ids inline, byte for byte the gateway's frame.
+  GenerateSpec text_spec;
+  text_spec.model_id = "ltx25_distilled";
+  text_spec.prompt = "a lighthouse in fog";
+  text_spec.steps = 8;
+  text_spec.width = 640;
+  text_spec.height = 384;
+  text_spec.seed = 1234;
+  const std::int32_t token_ids[4] = {2, 1000, 258884, 7};
+  PayloadRef ids;
+  ids.inline_bytes = Bytes(sizeof(token_ids));
+  std::memcpy(ids.inline_bytes->data(), token_ids, sizeof(token_ids));
+  text_spec.text_token_ids = ids;
+  Command core_text;
+  core_text.body = text_spec;
+  ZT_CHECK(encode_command(core_text) == golden(entries, "command_generate_core_text").payload);
+
+  GenerateSpec decode_spec;
+  decode_spec.model_id = "h3_eros";
+  decode_spec.prompt = "a calm beach at sunrise";
+  decode_spec.steps = 20;
+  decode_spec.width = 832;
+  decode_spec.height = 480;
+  decode_spec.seed = 1234;
+  decode_spec.frames = 22;
+  const char* const noise_dir = "S:/Temp/ipc_staging/zethus_job_core_decode_example/";
+  decode_spec.initial_video_noise = PayloadRef{std::nullopt, std::nullopt, std::string(noise_dir) + "video_noise.safetensors"};
+  decode_spec.initial_audio_noise = PayloadRef{std::nullopt, std::nullopt, std::string(noise_dir) + "audio_noise.safetensors"};
+  const std::int32_t decode_ids[4] = {32, 19300, 11321, 518};
+  PayloadRef decode_ids_ref;
+  decode_ids_ref.inline_bytes = Bytes(sizeof(decode_ids));
+  std::memcpy(decode_ids_ref.inline_bytes->data(), decode_ids, sizeof(decode_ids));
+  decode_spec.text_token_ids = decode_ids_ref;
+  decode_spec.decode_outputs = true;
+  Command core_decode;
+  core_decode.body = decode_spec;
+  ZT_CHECK(encode_command(core_decode) == golden(entries, "command_generate_core_decode").payload);
+
+  // 1.6: the pictures as pixel files beside the records, the ids inline and nothing staged.
+  GenerateSpec pictures_spec;
+  pictures_spec.model_id = "h3_eros";
+  pictures_spec.prompt = "a calm beach at sunrise";
+  pictures_spec.steps = 20;
+  pictures_spec.width = 832;
+  pictures_spec.height = 480;
+  pictures_spec.seed = 1234;
+  pictures_spec.frames = 22;
+  const char* const picture_dir = "S:/Temp/ipc_staging/zethus_job_core_pictures_example/";
+  const PayloadRef first_picture{std::nullopt, std::nullopt, std::string(picture_dir) + "first_picture.rgb"};
+  const PayloadRef last_picture{std::nullopt, std::nullopt, std::string(picture_dir) + "last_picture.rgb"};
+  pictures_spec.image_start = first_picture;
+  pictures_spec.image_end = last_picture;
+  const std::int32_t picture_ids[8] = {27, 28, 151652, 151655, 151653, 32, 19300, 11321};
+  PayloadRef picture_ids_ref;
+  picture_ids_ref.inline_bytes = Bytes(sizeof(picture_ids));
+  std::memcpy(picture_ids_ref.inline_bytes->data(), picture_ids, sizeof(picture_ids));
+  pictures_spec.text_token_ids = picture_ids_ref;
+  pictures_spec.decode_outputs = true;
+  pictures_spec.first_picture_rgb = first_picture;
+  pictures_spec.last_picture_rgb = last_picture;
+  Command core_pictures;
+  core_pictures.body = pictures_spec;
+  ZT_CHECK(encode_command(core_pictures) == golden(entries, "command_generate_core_pictures").payload);
+
+  // The 1.7 LTX core picture stage generate: both pictures' refs and the paths of their pixel files, byte for byte the gateway's frame.
+  GenerateSpec picture_spec;
+  picture_spec.model_id = "ltx25_distilled";
+  picture_spec.prompt = "a lighthouse in fog";
+  picture_spec.steps = 8;
+  picture_spec.width = 640;
+  picture_spec.height = 384;
+  picture_spec.seed = 1234;
+  picture_spec.denoising_strength = 0.75;
+  PayloadRef start_still;
+  start_still.path = "/outputs/lighthouse_start.png";
+  PayloadRef end_still;
+  end_still.path = "/outputs/lighthouse_end.png";
+  PayloadRef first_pixels;
+  first_pixels.path = "S:/Zethus/Temp/ipc_staging/job/first_frame_pixels.safetensors";
+  PayloadRef end_pixels;
+  end_pixels.path = "S:/Zethus/Temp/ipc_staging/job/end_frame_pixels.safetensors";
+  picture_spec.image_start = start_still;
+  picture_spec.image_end = end_still;
+  picture_spec.first_frame_pixels = first_pixels;
+  picture_spec.end_frame_pixels = end_pixels;
+  Command core_ltx_pictures;
+  core_ltx_pictures.body = picture_spec;
+  ZT_CHECK(encode_command(core_ltx_pictures) == golden(entries, "command_generate_core_ltx_pictures").payload);
 }
 
 // ============================================================================================ hostility

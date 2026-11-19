@@ -47,6 +47,12 @@ export interface FamilyDefaults {
    */
   stepCache: StepCacheState;
   /**
+   * The step count Fast applies where the request carries none (`fast_steps` on the same row, from the gateway's own recipe table:
+   * Wan 2.2 4, Sulphur 8, Eros 8), so the Steps row can print the number a Fast run really uses and not the base recipe's. Null where
+   * the family has no Fast recipe, where the recipe leaves the count alone, and on a gateway that predates the field.
+   */
+  fastSteps: number | null;
+  /**
    * The Studio's mode choices this family publishes (`presets` on the same row, Z-187/D4): "quality" always, and
    * "fast" only where the gateway defines a server-side recipe for the family. Empty on a gateway that predates
    * the field, which is why the mode control is hidden rather than shown with one choice.
@@ -115,6 +121,11 @@ export function parseFamilyDefaults(row: unknown): FamilyDefaults | null {
     stepCache: parseStepCache(features.step_cache),
     presets,
     solvers,
+
+    fastSteps: (() => {
+      const fast = num(top.fast_steps);
+      return fast === null ? null : Math.round(fast);
+    })(),
   };
   // `attention` always answers, so it does not decide whether the row published a recipe; the four sampling
   // knobs do. A row that names none of them leaves the controls on a bare "auto" (the pre-Z-184 state).
@@ -124,6 +135,21 @@ export function parseFamilyDefaults(row: unknown): FamilyDefaults | null {
   const published =
     defaults.steps !== null || defaults.cfg !== null || defaults.solver !== null || defaults.shift !== null;
   return published ? defaults : null;
+}
+
+/**
+ * The count a run takes when the Studio carries none of its own: the Fast recipe's when Fast is on and the family publishes one
+ * (`fastSteps`), else the family's own. Null when the catalogue has not answered - the row then says "auto" and invents no number.
+ */
+export function recipeStepCount(
+  familySteps: number | null | undefined,
+  fastSteps: number | null | undefined,
+  mode: StudioPreset | null | undefined
+): number | null {
+  if (mode === "fast" && typeof fastSteps === "number" && Number.isFinite(fastSteps) && fastSteps > 0) {
+    return Math.round(fastSteps);
+  }
+  return typeof familySteps === "number" && Number.isFinite(familySteps) && familySteps > 0 ? Math.round(familySteps) : null;
 }
 
 /** The steps a request carries: the user's own count, or 0 (= the family's recipe). */

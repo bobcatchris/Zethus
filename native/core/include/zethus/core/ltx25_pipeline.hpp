@@ -34,13 +34,16 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "zethus/core/backend_host.hpp"
 #include "zethus/core/ltx25_adapters.hpp"
 #include "zethus/core/ltx25_audio_vae.hpp"
+#include "zethus/core/ltx25_gemma.hpp"
 #include "zethus/core/ltx25_joint.hpp"
 #include "zethus/core/ltx25_joint_sampler.hpp"
 #include "zethus/core/ltx25_text.hpp"
@@ -123,10 +126,46 @@ Result<StagedText> read_staged_text(const std::filesystem::path& path, std::uint
                                     std::uint32_t layers = kTextLayers, std::uint32_t register_period = 128,
                                     std::uint32_t padded_tokens = kTextFixedTokens);
 
+// The same canonical form, made from the hidden states the core's own text encoder (ltx25_gemma.hpp) produced instead of from a
+// staged file: `states` is [tokens, source_dim, layers] with the layer index fastest, as Ltx25Gemma::run returns it, and every one
+// of its rows is a real token (the encoder ran the prompt's rows only). The result is what read_staged_text makes of a file that
+// holds the same rows without a mask: padded at the front to the fixed length with zero rows, mask 0 there and 1 on the prompt's
+// rows. A state that is not finite is refused here as well (it names the count): an encoder that produced one is wrong, and one bad
+// value would reach every token through attention.
+Result<StagedText> staged_text_from_states(std::span<const float> states, std::uint32_t tokens, std::uint32_t source_dim = kTextSourceDim,
+                                           std::uint32_t layers = kTextLayers, std::uint32_t register_period = 128,
+                                           std::uint32_t padded_tokens = kTextFixedTokens);
+
+// The text stage of a job the core encodes itself (IPC 1.4), as one call: the Gemma 4 encoder of `encoder_file` (the family's text_encoder
+// component) is opened and made on `context` in bfloat16, run over the prompt's token ids (<bos> and the prompt's tokens, 1 to kGemmaMaxTokens of
+// them), and its 49 states are put in the staged form. The encoder's device memory is given back before this returns, on every way out, so the
+// transformer that follows finds the device as it was. `cancelled` is asked between layers (a true ends the call with Errc::Cancelled). This is the
+// function the core's job engine runs, the real-checkpoint test judges and the direct-drive harness conditions its references on: one code path.
+// `keep_states` keeps the encoder's own [tokens, hidden, states] floats in `run` (a test reads them per state); otherwise they are dropped as soon
+// as the staged form holds them (a full prompt's are 0.8 GB).
+struct EncodedText {
+  StagedText staged;
+  GemmaResult run;             // the encoder's timings and, with keep_states, its states; the stages list is empty
+  double made_seconds{0.0};    // opening the checkpoint and making the encoder
+  double seconds{0.0};         // the whole call
+};
+Result<EncodedText> encode_text_from_ids(host::Context& context, const std::filesystem::path& encoder_file, std::span<const std::int32_t> ids,
+                                         const std::function<bool()>& cancelled = {}, bool keep_states = false);
+
+// SHA-256 (lower-case hex) of the ids as the IPC carries them, int32 little endian, so that a gateway's receipt, the core's and a direct-drive run's
+// can say they were given the same prompt without carrying it.
+std::string text_token_ids_digest(std::span<const std::int32_t> ids);
+
 // The token positions of one stage, as the engine's patchifiers form them (patch size 1):
 // video [3, tokens, 2] over the latent grid (frames, height, width of the latent), audio [1, tokens,
 // 2]. fps divides the video time axis; the audio timings are seconds.
 std::vector<float> video_token_positions(std::uint32_t frames, std::uint32_t height, std::uint32_t width, double fps);
+// The same for a video stream that carries keyframes (KeyframeCondition): after the clip's own tokens, each keyframe's one latent frame of height * width
+// tokens, in the order given, at the pixel frame it names. A keyframe's time axis is its pixel frame plus the latent frame's 8 pixel frames, with no causal
+// shortening (the engine's VideoConditionByKeyframeIndex: get_pixel_coords with causal_fix off for any frame but 0, the pixel frame added, then / fps); its
+// height and width axes are the grid's as the clip's own. With no keyframe this is the function above, bit for bit.
+std::vector<float> video_token_positions(std::uint32_t frames, std::uint32_t height, std::uint32_t width, double fps,
+                                         std::span<const std::uint32_t> keyframe_pixel_frames);
 std::vector<float> audio_token_positions(std::uint32_t frames);
 
 // The runner's noise source: splitmix64 with a Box-Muller transform, float32. One stream per
@@ -143,6 +182,116 @@ class PipelineRng {
   float spare_{0.0F};
   bool has_spare_{false};
 };
+
+// A picture the clip is held at (image conditioning: the engine's VideoConditionByLatentIndex). The encoder's latent of the picture REPLACES the
+// video tokens of one latent frame in each stage, at that stage's size, and those tokens are held at it: their denoise mask is 1 - strength, so
+// strength 1 holds them at the picture through the whole denoise (their timestep in the transformer is 0 and the sampler puts the picture back after
+// every step, bit for bit), and a smaller strength lets them follow the denoise part of the way. Stage 2 conditions the upsampled stage-1 latent
+// afresh with the picture at the full size (the engine does the same: the held frame is the picture, not an upsample of stage 1's).
+//
+// The latents are the video encoder's, normalised the way the engine's load_image_conditioning leaves them, made by the caller: the core reads no
+// pictures. Each is the tokens of ONE latent frame, token-major, [grid height * grid width, channels] row-major (token (y * width + x), channel
+// fastest), which is the encoder's [channels, 1, height, width] as the patchifier orders it. The spans must outlive the run.
+struct FrameCondition {
+  std::uint32_t latent_frame{0};   // the latent frame the picture replaces; 0 is the first frame of the clip
+  double strength{1.0};            // in [0, 1]; the denoise mask is the float32 of 1.0 - strength, as the engine's (a Python float into a float32 tensor)
+  std::span<const float> stage_1;  // the picture at the stage-1 grid (the job's latent grid halved in height and width)
+  std::span<const float> stage_2;  // the picture at the stage-2 grid (the job's latent grid, job_latent_extent)
+};
+
+// The latents of a picture as the gateway stages them for a job (GenerateSpec::first_frame_latent): a safetensors file of two float32 tensors, the video
+// encoder's latent of the picture as the engine's load_image_conditioning leaves it (the picture resized and centre-cropped to the stage's pixel size,
+// scaled to [-1, 1], encoded and normalised by the encoder's statistics), one for each stage's grid:
+//   "stage_1"  [1, channels, 1, height / 2, width / 2]
+//   "stage_2"  [1, channels, 1, height, width]
+// where height x width is the job's latent grid (job_latent_extent) and the leading axis of 1 may be left out. They are read into the token-major
+// [grid height * grid width, channels] a FrameCondition takes. Whatever does not fit is refused by name.
+struct StagedPicture {
+  std::vector<float> stage_1;
+  std::vector<float> stage_2;
+};
+Result<StagedPicture> read_staged_picture(const std::filesystem::path& path, std::uint32_t channels, std::uint32_t height, std::uint32_t width);
+
+// The condition that holds the first frame of the clip at a staged picture, at the strength the job names: a denoising_strength of 0 is the generate spec's
+// "not set", which is the engine's default of 1 (held through the whole denoise). The spans point into `picture`, which must outlive the run.
+FrameCondition first_frame_condition(const StagedPicture& picture, double denoising_strength);
+
+// Whether the pictures fit a job: the frames named exist and each is named once, the strengths are in [0, 1], and each picture's latent has the
+// values of its stage's grid (`height` x `width` is the stage-2 grid, the job's latent grid; the stage-1 grid is half of it), all finite. The pipeline
+// asks it before anything is made; the IPC layer asks it at the door. An empty list is a job with no picture.
+Status check_frame_conditions(std::span<const FrameCondition> conditions, std::uint32_t latent_frames, std::uint32_t height, std::uint32_t width,
+                              std::uint32_t channels);
+
+// A picture the clip is GUIDED by at one pixel frame (the engine's VideoConditionByKeyframeIndex, which is how it takes the last picture of a clip; the first
+// picture is a FrameCondition, which replaces a frame of the clip, and this does not). The picture's latent is not put in place of anything: it is EXTRA
+// tokens, one latent frame's worth (grid height * grid width) appended to the video stream after the clip's own, in each stage at that stage's size, and
+// the stage cuts them away from its result, so what a stage hands on is the clip's own tokens. The extra tokens carry the picture's latent, their rope
+// positions say where in the clip's time they sit (video_token_positions with keyframes), their denoise mask is 1 - strength, rounded to bfloat16 as the engine's is (strength 1 holds them at the
+// picture through the whole denoise: their timestep in the transformer is 0 and the sampler puts the picture back after every step), and every other token
+// can attend to them and they to every other, which is what makes the clip lead to the picture. Stage 2 appends them afresh at the full size, as the engine
+// applies its guiding images to both stages.
+//
+// The latents are the same as a FrameCondition's, made by the caller: the encoder's, normalised the way load_image_conditioning leaves them (for the end
+// picture with no resampling filter named, where the first picture's is lanczos), one latent frame each, token-major [grid height * grid width, channels].
+struct KeyframeCondition {
+  std::uint32_t pixel_frame{0};    // the pixel frame the guide sits at: the clip's last frame is frames - 1
+  double strength{1.0};            // in [0, 1]; the denoise mask is 1.0 - strength rounded to bfloat16, the dtype of the engine's guide latents (a replaced frame's is float32)
+  std::span<const float> stage_1;  // the picture at the stage-1 grid (the job's latent grid halved in height and width)
+  std::span<const float> stage_2;  // the picture at the stage-2 grid (the job's latent grid, job_latent_extent)
+};
+
+// The guide that holds the last frame of the clip (pixel frame `frames` - 1, the engine's output_frame_num - 1) at a staged picture, at the strength the job
+// names: a denoising_strength of 0 is the generate spec's "not set", which is the engine's default of 1. The spans point into `picture`, which must outlive
+// the run.
+KeyframeCondition last_frame_condition(const StagedPicture& picture, std::uint32_t frames, double denoising_strength);
+
+// Whether the guides fit a job of `frames` output frames: each sits at a frame the clip has, no two at one frame, the strengths are in [0, 1], and each
+// picture's latent has the values of its stage's grid (as check_frame_conditions), all finite. An empty list is a job with none.
+Status check_keyframe_conditions(std::span<const KeyframeCondition> keyframes, std::uint32_t frames, std::uint32_t height, std::uint32_t width,
+                                 std::uint32_t channels);
+
+// A stage's video stream under the job's pictures and guides, as the engine forms it (state_with_conditionings): `clean` is the stage's clean latent (`base`,
+// the clip's own tokens: none for the first stage, which is zeros) with each picture's tokens put in place of its latent frame's, followed by each guide's
+// tokens, and `mask` is 1 for every token of the clip but 1 - strength at a picture's and a guide's. `tokens` is the stream's length: the clip's own, then the
+// guides'. Both vectors are empty for a job with no picture and no guide, so that the stage is what it was before pictures existed: the caller then passes
+// no mask, no clean latent and no token scale to the sampler and the model.
+struct ConditionedVideo {
+  std::vector<float> clean;  // [tokens, channels]
+  std::vector<float> mask;   // [tokens]
+  std::uint32_t tokens{0};
+  bool held() const noexcept { return !mask.empty(); }
+};
+// `own_tokens` are the clip's (latent frames * grid), `frame_tokens` one latent frame's (grid height * grid width at this stage).
+ConditionedVideo condition_video(std::span<const FrameCondition> pictures, std::span<const KeyframeCondition> keyframes, bool second_stage,
+                                 std::span<const float> base, std::uint32_t own_tokens, std::uint32_t frame_tokens, std::uint32_t channels);
+
+// The pictures a job carries, read from the staged files the gateway's video encoder wrote and made into the conditions the pipeline takes: the first frame's
+// (a FrameCondition, held at latent frame 0) and the last frame's (a KeyframeCondition, a guide at pixel frame frames - 1), each at the job's
+// denoising_strength (0 is "not set": 1), each judged against the job's grid before anything is made. The conditions' spans point into `first` and `last`,
+// so this is moved, never copied (a copy would leave the spans pointing into the original), and it must outlive the run.
+struct JobPictures {
+  JobPictures() = default;
+  JobPictures(JobPictures&&) noexcept = default;
+  JobPictures& operator=(JobPictures&&) noexcept = default;
+  JobPictures(const JobPictures&) = delete;
+  JobPictures& operator=(const JobPictures&) = delete;
+  std::optional<StagedPicture> first;
+  std::optional<StagedPicture> last;
+  std::vector<FrameCondition> conditions;
+  std::vector<KeyframeCondition> keyframes;
+};
+// `width` x `height` are the job's output pixels and `frames` its output frames (the grid is job_latent_extent of them); a picture's path is nullopt for a job
+// without it. What is wrong with a file or a picture comes back as "the staged first frame: ..." or "the staged last frame: ..." with the reason after it.
+Result<JobPictures> read_job_pictures(const std::optional<std::filesystem::path>& first_frame_latent, const std::optional<std::filesystem::path>& end_frame_latent,
+                                      std::uint32_t width, std::uint32_t height, std::uint32_t frames, std::uint32_t channels, double denoising_strength);
+
+// The same conditions made from pictures a caller already holds as latents (the core's own picture stage encodes them, ltx25_picture_stage.hpp, instead of reading a
+// file the gateway's encoder wrote): the pictures are judged and made into the first frame's FrameCondition and the last frame's KeyframeCondition exactly as
+// read_job_pictures does after its reads. `first_label` and `last_label` head the reason of a refusal ("the staged first frame" for a file, "the first frame's
+// picture" for an encode).
+Result<JobPictures> make_job_pictures(std::optional<StagedPicture> first, std::optional<StagedPicture> last, std::uint32_t width, std::uint32_t height, std::uint32_t frames,
+                                      std::uint32_t channels, double denoising_strength, std::string_view first_label = "the first frame's picture",
+                                      std::string_view last_label = "the last frame's picture");
 
 // One job of the family, resolved by the caller (the IPC layer fills it from the generate spec and
 // the manifest; it is validated there). The sigma spans are the manifest's locked schedules.
@@ -177,6 +326,13 @@ struct PipelineJob {
   // the fused kernel (an F32 activation or a backend the probe refuses makes the block, and so the job, an error). The family's stage latents
   // are anchored byte-identical to the composition, so only an explicit "flash" runs it.
   std::string attention{"auto"};
+
+  // The pictures the clip is held at (FrameCondition), or none: no picture is the run it was before this field, bit for bit. The video stream
+  // only; the audio is never conditioned. Must outlive the run.
+  std::vector<FrameCondition> conditions;
+  // The guides the clip is given (KeyframeCondition): extra video tokens after the clip's own, in both stages, cut away from each stage's result. Video stream
+  // only. Must outlive the run. No guide is the run it was before this field, bit for bit.
+  std::vector<KeyframeCondition> keyframes;
 };
 
 // What the plugin holds on the device at one moment of a run (Z-268): the plugin's own count of the device memory it was asked for (ABI 1.16,
@@ -247,6 +403,8 @@ struct DecodeTilingFacts {
   std::uint32_t tiles{0};                   // how many tiles (1 for a decode in one piece)
   std::uint64_t whole_peak_elements{0};     // the decoder plan's peak for the whole extent (0: not computed, the tiling gate was off)
   std::uint64_t tile_peak_elements{0};      // the largest tile's peak (0 for a decode in one piece)
+  std::uint64_t free_bytes{0};              // M1-044: what the card had free when the decode was planned, the decoder's weights on it (0: not read)
+  std::uint64_t limit_bytes{0};             // M1-044: the bound the plan was held to (decode_peak_limit_bytes of that reading; 0: the tiling gate was off)
 };
 
 // The facts of the choice the decode acted on, for this latent extent.
@@ -308,6 +466,11 @@ VideoExtent job_latent_extent(std::uint32_t width, std::uint32_t height, std::ui
 // nothing is read and no device is touched. `frames` is the frame count the job runs with (not 0).
 Status check_decode_fits(std::uint32_t width, std::uint32_t height, std::uint32_t frames,
                          std::uint64_t tile_peak_bytes = kDecodeTilePeakStandingBytes);
+
+// M1-044: the bound (the chooser's unit: bytes of the largest tensor at four bytes an element) a decode is planned against when the card has `free_bytes`
+// free with the decoder's weights already on it: the room the card has for the decode's working set (about three of the largest tensors, two bytes an
+// element, less a reserve), never above the ceiling the plan was drawn on. 0 free bytes means the card could not be read and gives that ceiling.
+std::uint64_t decode_peak_limit_bytes(std::uint64_t free_bytes);
 
 // Z-350: how long the mux of two raw streams of this many bytes may run before it counts as wedged, not slow: 30 s and the streams at 5 MiB/s, held between
 // 60 s and 30 min. The 721-frame clips measured 8 to 14 s for 0.7 to 0.9 GB over 398 receipts (about 65 MB/s), so the bound is about fifteen times the slowest.

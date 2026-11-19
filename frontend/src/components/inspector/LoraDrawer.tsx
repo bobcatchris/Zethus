@@ -47,7 +47,7 @@ import { useEngineStore } from "@/store/useEngineStore";
  */
 const ASK_READS_MAX = 24;
 
-export function LoraDrawer({ className }: { className?: string }) {
+export function LoraDrawer({ className, headless = false }: { className?: string; headless?: boolean }) {
   const stack = useLoraStore((s) => s.stack);
   const add = useLoraStore((s) => s.add);
   const remove = useLoraStore((s) => s.remove);
@@ -161,13 +161,19 @@ export function LoraDrawer({ className }: { className?: string }) {
   // would call a refused adapter "made for another family", which is a different and false statement (Z-216).
   const hiddenByScope = matchingSearch.length - byFolder.length - refusedByDoor.length;
 
+  // `headless`: the inspector wraps the drawer in a fold whose own row carries the title and the summary, so the
+  // drawer draws just its body (the deck's own section label would say "LoRA stack" twice).
+  const Frame = headless ? "div" : "section";
+
   return (
-    <section className={cn("deck-sec", className)} aria-label="LoRA stack">
-      <div className="deck-label">
-        <span>LoRA stack</span>
-        <span className="spacer" />
-        <span className="lora-summary">{describeLoraStack(stack)}</span>
-      </div>
+    <Frame className={cn(headless ? "lora-body" : "deck-sec", className)} aria-label="LoRA stack">
+      {!headless && (
+        <div className="deck-label">
+          <span>LoRA stack</span>
+          <span className="spacer" />
+          <span className="lora-summary">{describeLoraStack(stack)}</span>
+        </div>
+      )}
 
       {all.length > 0 && (
         <>
@@ -444,7 +450,7 @@ export function LoraDrawer({ className }: { className?: string }) {
           </span>
         </div>
       )}
-    </section>
+    </Frame>
   );
 }
 

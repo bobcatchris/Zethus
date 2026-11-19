@@ -1,0 +1,121 @@
+{
+  "schema": "zethus.gpu-check/1",
+  "stamp": "20261109-062738",
+  "agent": "Agent-Nvidia-TP1",
+  "task": "nvfinal_cuda_h3_vision_test",
+  "verdict": "PASS",
+  "dry_run": false,
+  "what_ran": {
+    "test": "cuda_h3_vision_test",
+    "filter": null,
+    "command": [
+      "/home/chris/wt-zethus-amd-tp1-scratch/wt-cuda/Temp/build/linux-gcc-cuda-release/bin/cuda_h3_vision_test"
+    ],
+    "exit_code": 0,
+    "timed_out": false,
+    "tests_run": 15,
+    "failed": 0,
+    "skipped": 1,
+    "duration_s": 0.615,
+    "started": "2026-11-09T06:27:38-05:00"
+  },
+  "code": {
+    "commit": "f8088373538f2b34fe18195b9fde09e060f05d57",
+    "branch": "HEAD",
+    "tree_dirty": false,
+    "test_binary_sha256": "9cf029b73a2309485ecd38a1be1bef02ef127a89ffcb0e427343ccc71b6c0f04",
+    "cuda_plugin_sha256": "bc904a6cac3b137ae04d4b4efb96842e5aedc8fec369b755c5d1f0613f8bfbe6"
+  },
+  "device": {
+    "index": "0",
+    "name": "NVIDIA GeForce RTX 5070 Ti",
+    "uuid": "GPU-8f74b7ef-8b70-3881-1e98-4cef030be7ef",
+    "compute_capability": "12.0",
+    "memory_total_mib": 16303,
+    "driver": "595.99.02",
+    "pcie": "gen5 x4"
+  },
+  "toolchain": {
+    "cuda_toolkit": "Cuda compilation tools, release 13.2, V13.2.86 | Build cuda_13.2.r13.2/compiler.37953736_0",
+    "host": "Linux-7.0.0-42-generic-x86_64-with-glibc2.39",
+    "python": "3.12.3"
+  },
+  "preconditions": {
+    "free_mib_before": 15348,
+    "used_mib_before": 486,
+    "compute_contexts_before": [
+      {
+        "pid": 1098090,
+        "name": "/snap/obsidian/72/app/obsidian --type=gpu-process --no-sandbox --ozone-platform=wayland --render-node-override=/dev/dri/renderD128 --enable-crash-reporter=9b73facf-ae78-4bd2-87ac-ac3d9ff6c1f8?no_channel --user-data-dir=/home/chris/.config/obsidian --gpu-preferences=WAAAAAAAAAAgAQAEAAAAAAAAAAAAAGAAQAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAgAAAAAAAAAAAAAAAAAAACAAAAAAAAAAIAAAAAAAAAAAAAAAAAAAAAgAAAAAAAAACAAAAAAAAAAIAAAAAAAAAA== --shared-files --field-trial-handle=3?i?3870285559447713980?5143884100853935247?262144 --enable-features=GlobalShortcutsPortalPreferredTrigger?PdfUseShowSaveFilePicker?SharedArrayBuffer --disable-features=DropInputEventsWhilePaintHolding?LocalNetworkAccessChecks?ScreenAIOCREnabled?SpareRendererForSitePerProcess?TraceSiteInstanceGetProcessCreation --variations-seed-version --pseudonymization-salt-handle=7?i?12465946940705942736?1180238600898369879?4 --trace-process-track-uuid=3190708988185955192 --log-level=3",
+        "used_mib": 41
+      }
+    ],
+    "allowed_processes": [
+      "obsidian",
+      "moonlight"
+    ],
+    "min_free_mib": 2048,
+    "memory_cap": "8G",
+    "visible": {
+      "CUDA_VISIBLE_DEVICES": "0",
+      "HIP_VISIBLE_DEVICES": "-1",
+      "ROCR_VISIBLE_DEVICES": "-1"
+    }
+  },
+  "memory": {
+    "board_used_baseline_mib": 486,
+    "board_used_peak_mib": 782,
+    "board_peak_over_baseline_mib": 296,
+    "board_free_min_mib": 15053,
+    "peak_at_s_after_start": 0.315,
+    "board_samples_during_run": 9,
+    "sample_interval_ms": 100,
+    "child_process_peak_mib": 290,
+    "child_samples": 2,
+    "board_used_after_mib": 486,
+    "compute_contexts_after": [
+      {
+        "pid": 1098090,
+        "name": "/snap/obsidian/72/app/obsidian --type=gpu-process --no-sandbox --ozone-platform=wayland --render-node-override=/dev/dri/renderD128 --enable-crash-reporter=9b73facf-ae78-4bd2-87ac-ac3d9ff6c1f8?no_channel --user-data-dir=/home/chris/.config/obsidian --gpu-preferences=WAAAAAAAAAAgAQAEAAAAAAAAAAAAAGAAQAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAgAAAAAAAAAAAAAAAAAAACAAAAAAAAAAIAAAAAAAAAAAAAAAAAAAAAgAAAAAAAAACAAAAAAAAAAIAAAAAAAAAA== --shared-files --field-trial-handle=3?i?3870285559447713980?5143884100853935247?262144 --enable-features=GlobalShortcutsPortalPreferredTrigger?PdfUseShowSaveFilePicker?SharedArrayBuffer --disable-features=DropInputEventsWhilePaintHolding?LocalNetworkAccessChecks?ScreenAIOCREnabled?SpareRendererForSitePerProcess?TraceSiteInstanceGetProcessCreation --variations-seed-version --pseudonymization-salt-handle=7?i?12465946940705942736?1180238600898369879?4 --trace-process-track-uuid=3190708988185955192 --log-level=3",
+        "used_mib": 41
+      }
+    ],
+    "host_paged_allocation_scan": {
+      "calls_searched": [
+        "cudaMallocManaged",
+        "cudaHostAlloc",
+        "cudaMallocHost",
+        "cudaHostRegister",
+        "cuMemAllocManaged",
+        "cuMemHostAlloc",
+        "cuMemAllocHost"
+      ],
+      "scope": [
+        "native/backends/cuda",
+        "backend/app/kernels/src"
+      ],
+      "found": [
+        "native/backends/cuda/src/cuda_context.cpp: cudaHostAlloc",
+        "native/backends/cuda/src/vendor.cpp: cudaHostAlloc"
+      ]
+    }
+  },
+  "log": {
+    "path": "Temp/gpu_check/20261109-062738/cuda_h3_vision_test.log",
+    "timeline": "Temp/gpu_check/20261109-062738/gpu_memory_timeline.csv",
+    "tail": [
+      "[bfloat16 grid 4 x 6] deepstack2 rel L2 7.292e-03  max |diff| 3.068e-02  (peak 3.74)",
+      "[tiny tower, bfloat16] worst stage rel L2 7.292e-03 (limit 2.0e-02)",
+      "[     OK ] h3_vision_tower.the_tiny_tower_in_bfloat16_is_within_the_rounding_of_the_engines_numbers",
+      "[ RUN    ] h3_vision_tower.a_run_repeats_and_a_second_grid_follows_the_first",
+      "[     OK ] h3_vision_tower.a_run_repeats_and_a_second_grid_follows_the_first",
+      "[ RUN    ] h3_vision_tower.a_run_that_is_not_asked_properly_is_refused",
+      "[     OK ] h3_vision_tower.a_run_that_is_not_asked_properly_is_refused",
+      "[ RUN    ] h3_vision_tower.an_activation_or_a_checkpoint_the_tower_does_not_take_is_refused",
+      "[     OK ] h3_vision_tower.an_activation_or_a_checkpoint_the_tower_does_not_take_is_refused",
+      "[ RUN    ] h3_vision_real.the_real_tower_on_a_picture_in_bfloat16_against_the_engines_float32_run",
+      "[ SKIPPED] h3_vision_real.the_real_tower_on_a_picture_in_bfloat16_against_the_engines_float32_run (ZETHUS_VISION_GOLDEN names no golden (native/tools/h3_vision_golden.py --real OUT))",
+      "15 tests run, 0 failed, 1 skipped (0.46 s)"
+    ]
+  }
+}

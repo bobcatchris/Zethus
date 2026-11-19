@@ -283,6 +283,25 @@ class Loader {
   // and of its copy to the device (the read of one tensor is the longest stretch left, 0.1 s at the biggest of the 22B model's).
   Result<ConvDev> conv(const std::string& stem, std::uint32_t in, std::uint32_t out, std::span<const std::uint64_t> shape) {
     if (Status s = detail::ask_weights(cancel_, kLoadSite); !s.ok()) return std::move(s).take_error();
+    // A source that holds the tensor in memory as a file does (CheckpointUpscalerSource): the weight goes to the device from the stored bytes, a block of
+    // rows at a time, with no tensor-sized copy to float32 and no tensor-sized permuted copy between them (ltx25_weight_load.hpp: upload_permuted_conv).
+    Result<std::optional<UpscalerWeightSource::Stored>> held = source_.stored(stem + ".weight", shape);
+    if (!held) return std::move(held).take_error();
+    if (held.value().has_value()) {
+      std::uint64_t held_taps = 1;
+      for (std::size_t a = 2; a < shape.size(); ++a) held_taps *= shape[a];
+      ConvDev dev;
+      Result<host::Buffer> wb = detail::upload_permuted_conv(kit_.context(), kit_.act(), held.value()->dtype, held.value()->bytes, out, in, held_taps,
+                                                             cancel_, kLoadSite, 1, detail::weight_block_elements(), &scratch_);
+      if (!wb) return std::move(wb).take_error();
+      dev.weight.emplace(std::move(wb).value());
+      Result<std::vector<float>> bias = source_.tensor(stem + ".bias", std::array<std::uint64_t, 1>{out});
+      if (!bias) return std::move(bias).take_error();
+      Result<host::Buffer> bb = kit_.upload_weights(std::move(bias).value(), cancel_, kLoadSite);
+      if (!bb) return std::move(bb).take_error();
+      dev.bias.emplace(std::move(bb).value());
+      return dev;
+    }
     Result<std::vector<float>> w = source_.tensor(stem + ".weight", shape);
     if (!w) return std::move(w).take_error();
     Result<std::vector<float>> b = source_.tensor(stem + ".bias", std::array<std::uint64_t, 1>{out});
@@ -313,6 +332,7 @@ class Loader {
   Kit& kit_;
   UpscalerWeightSource& source_;
   const std::function<bool()>* cancel_;
+  detail::ConvScratch scratch_;  // the two blocks of a convolution's upload, kept from one convolution to the next
 };
 
 Status check_dims(const LatentUpscalerDims& d) {
@@ -344,8 +364,11 @@ LatentUpscalerDims ltx25_temporal_upscaler_dims() {
 
 // ------------------------------------------------------------------------------------------------------------- source
 
-Result<std::vector<float>> CheckpointUpscalerSource::tensor(const std::string& name, std::span<const std::uint64_t> shape) {
-  const TensorInfo* info = file_.index().find(name);
+namespace {
+
+// The bytes of the checkpoint's tensor `name` when it has exactly `shape` and a type the upscaler reads; the refusals are the source's own.
+Result<UpscalerWeightSource::Stored> locate(const SafetensorsFile& file, const std::string& name, std::span<const std::uint64_t> shape) {
+  const TensorInfo* info = file.index().find(name);
   if (info == nullptr) return make_error(Errc::NotFound, strf("the upscaler checkpoint has no tensor '%s'", name.c_str()));
   if (info->rank != shape.size()) {
     return make_error(Errc::InvalidArgument, strf("tensor '%s' has rank %u, expected %zu", name.c_str(), info->rank, shape.size()));
@@ -359,9 +382,23 @@ Result<std::vector<float>> CheckpointUpscalerSource::tensor(const std::string& n
   if (info->dtype != DType::F32 && info->dtype != DType::BF16 && info->dtype != DType::F16) {
     return make_error(Errc::Unsupported, strf("tensor '%s' is %s; the upscaler reads F32, BF16 and F16", name.c_str(), dtype_name(info->dtype)));
   }
-  Result<std::span<const std::byte>> bytes = file_.tensor_bytes(*info);
+  Result<std::span<const std::byte>> bytes = file.tensor_bytes(*info);
   if (!bytes) return std::move(bytes).take_error();
-  return decode(info->dtype, bytes.value());
+  return UpscalerWeightSource::Stored{info->dtype, bytes.value()};
+}
+
+}  // namespace
+
+Result<std::vector<float>> CheckpointUpscalerSource::tensor(const std::string& name, std::span<const std::uint64_t> shape) {
+  Result<Stored> found = locate(file_, name, shape);
+  if (!found) return std::move(found).take_error();
+  return detail::decode_split(found.value().dtype, found.value().bytes);
+}
+
+Result<std::optional<UpscalerWeightSource::Stored>> CheckpointUpscalerSource::stored(const std::string& name, std::span<const std::uint64_t> shape) {
+  Result<Stored> found = locate(file_, name, shape);
+  if (!found) return std::move(found).take_error();
+  return std::optional<Stored>{found.value()};
 }
 
 // ------------------------------------------------------------------------------------------------------------- upscaler

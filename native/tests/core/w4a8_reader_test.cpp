@@ -1,8 +1,8 @@
 // W4A8 layers through the shared safetensors layer reader (ltx25::read_linear_w4a8 / read_linear_encoded / read_linear): a file with the tensors a ComfyUI
 // W4A8 checkpoint has per layer, built from the layers cut from a real file (native/tests/data/w4a8_golden.json), must read back as the Python reference's
 // int8 rows in every form (the indices left as they are for a device, the rows as a ConvRot layer's weight in float32, bfloat16 and float16), and every form
-// of a layer the reader does not handle must be refused by name, never decoded wrongly. The last cases read whole layers of real W4A8 checkpoints when
-// present (skipped without them).
+// of a layer the reader does not handle must be refused by name, never decoded wrongly. The last cases read whole layers of the real Ref2VA checkpoint when it
+// is present (skipped without it).
 // Host only.
 
 #include <chrono>
@@ -306,6 +306,7 @@ ZT_TEST(w4a8_reader, forms_the_reader_does_not_handle_are_refused_by_name) {
     Result<SafetensorsFile> file = SafetensorsFile::open(write_safetensors("w4a8_other_readers.safetensors", layer_tensors("w", g)));
     ZT_REQUIRE_OK(file);
     ZT_CHECK_ERR_MSG(ltx25::read_linear_quantized(file.value(), "w"), Errc::Unsupported, "W4A8");
+    ZT_CHECK_ERR_MSG(ltx25::read_linear_nvfp4(file.value(), "w"), Errc::Unsupported, "packed nvfp4");
   }
   {  // an int8 ConvRot layer is not a W4A8 one
     const std::string record = R"({"format": "int8_tensorwise", "convrot": true, "convrot_groupsize": 64})";
@@ -330,7 +331,7 @@ ZT_TEST(w4a8_reader, forms_the_reader_does_not_handle_are_refused_by_name) {
 
 ZT_TEST(w4a8_reader, a_layer_with_no_record_of_its_own_is_named_by_the_files_quantization_metadata) {
   const Golden g = golden_case("random");
-  // the header metadata form: layers have no comfy_quant tensor, the header says what each is
+  // the FL2VA export: the layers have no comfy_quant tensor, the header says what each is
   std::vector<TensorSpec> tensors = layer_tensors("w", g);
   tensors.pop_back();  // the layer's own record
   const std::string metadata = strf(R"({"layers": {"other": {"format": "int8_tensorwise", "convrot": true}, "w": {"format": "asym_w4a8_int8", "group_size": 16, "convrot": true, "convrot_groupsize": %u}}})",
@@ -379,7 +380,8 @@ ZT_TEST(w4a8_reader, a_layer_with_no_record_of_its_own_is_named_by_the_files_qua
   }
 }
 
-// The 200 layers of a real W4A8 export (50 blocks of qkv, out, fc1, fc2) read, and a sample of them decoded and held to the host decode.
+// The 200 layers of a real W4A8 export (50 blocks of qkv, out, fc1, fc2) read, and a sample of them decoded and held to the host decode. `refiner_int8`: the token refiner's layers are
+// int8 ConvRot ones (the Ref2VA file); otherwise they are bfloat16 (the FL2VA file).
 void check_real_w4a8_file(const std::filesystem::path& path, bool refiner_int8) {
   Result<SafetensorsFile> file = SafetensorsFile::open(path);
   ZT_REQUIRE_OK(file);
@@ -458,10 +460,27 @@ void check_real_w4a8_file(const std::filesystem::path& path, bool refiner_int8) 
   ZT_REQUIRE_OK(ltx25::read_vector(file.value(), "blocks.0.adaln_proj.linear.bias"));
 }
 
-ZT_TEST(w4a8_reader, whole_layers_of_the_real_fasth3_omni_w4a8_checkpoint_read_and_decode_to_sane_weights) {
+constexpr const char* kUnetDir = "/home/chris/wan22/ComfyUI_windows_portable/ComfyUI/models/unet/";
+
+ZT_TEST(w4a8_reader, whole_layers_of_the_real_ref2va_checkpoint_read_and_decode_to_sane_weights) {
   const char* env = std::getenv("ZETHUS_W4A8_REAL_FILE");
-  if (env == nullptr || *env == '\0') ZT_SKIP("ZETHUS_W4A8_REAL_FILE is not set");
-  const std::filesystem::path path(env);
-  if (!std::filesystem::exists(path)) ZT_SKIP("the W4A8 checkpoint is not here");
+  const std::filesystem::path path = env != nullptr ? std::filesystem::path(env) : std::filesystem::path(kUnetDir) / "minimax_h3_ref2va_pruned_w4a8_mixed.safetensors";
+  if (!std::filesystem::exists(path)) ZT_SKIP("the Ref2VA W4A8 checkpoint is not here");
+  check_real_w4a8_file(path, /*refiner_int8=*/true);
+}
+
+// The FL2VA export names its layers in the header's _quantization_metadata (no comfy_quant tensor in the file), and keeps its token refiner in bfloat16.
+ZT_TEST(w4a8_reader, whole_layers_of_the_real_fl2va_checkpoint_read_and_decode_to_sane_weights) {
+  const char* env = std::getenv("ZETHUS_W4A8_FL2VA_FILE");
+  const std::filesystem::path path = env != nullptr ? std::filesystem::path(env) : std::filesystem::path(kUnetDir) / "minimax_h3_fl2va_pruned_w4a8_mixed.safetensors";
+  if (!std::filesystem::exists(path)) ZT_SKIP("the FL2VA W4A8 checkpoint is not here");
+  check_real_w4a8_file(path, /*refiner_int8=*/false);
+}
+
+// The FastH3 Omni export (the AMD line's W4A8 family): the same reader, the token refiner in bfloat16.
+ZT_TEST(w4a8_reader, whole_layers_of_the_real_fasth3_omni_w4a8_checkpoint_read_and_decode_to_sane_weights) {
+  const char* env = std::getenv("ZETHUS_W4A8_FASTH3_FILE");
+  const std::filesystem::path path = env != nullptr ? std::filesystem::path(env) : std::filesystem::path(kUnetDir) / "FastH3-Omni-8-Step-V1-pruned_rank8_w4a8_mixed.safetensors";
+  if (!std::filesystem::exists(path)) ZT_SKIP("the FastH3 Omni W4A8 checkpoint is not here");
   check_real_w4a8_file(path, /*refiner_int8=*/false);
 }

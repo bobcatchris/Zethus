@@ -7,6 +7,8 @@ export const CORE_DECLARED_ATTENTION: Readonly<Record<string, readonly string[]>
   h3_fasth3_omni: ["vsa"],
   h3_fasth3_omni_w4a8: ["vsa"],
   h3_fl2va: ["sdpa", "flash", "veda"],
+  h3_fl2va_w4a8: ["sdpa", "flash", "veda"],
+  h3_ref2va_w4a8: ["sdpa", "flash"],
   krea2_raw: ["sdpa"],
   krea2_turbo: ["sdpa"],
   krea_noct: ["sdpa"],

@@ -253,5 +253,265 @@ check("CUT-OUT" in prompt_plus.CUTOUT_TARGET and "no room" in prompt_plus.CUTOUT
       and eb.RGBA_LEAD in prompt_plus.CUTOUT_TARGET and eb.RGBA_TAIL in prompt_plus.CUTOUT_TARGET,
       "Prompt+: the cut-out paragraph forbids an invented setting and asks for the trained opening and closing lines")
 
+# -- 7. a cancelled pipeline is a cancelled job (the legacy route) -----------------------------------------------------
+# A Cancel on an FL2VA job at step 5 of 20 ended in "TypeError: float() argument must be a string or a real number, not
+# 'NoneType'" out of _to_frame_list: the H3 pipeline answers None when it stops at the flag, and only the Wan and Qwen
+# branches of _generate_family turned that into GenerationCancelled. The LTX pipeline and Krea answer None the same way.
+import ast  # noqa: E402
+
+
+def raises(exc_type, fn, *args) -> bool:
+    try:
+        fn(*args)
+    except exc_type:
+        return True
+    except Exception:
+        return False
+    return False
+
+
+check(raises(eb.GenerationCancelled, eb.pipeline_output, None), "pipeline_output: a pipeline that answered None is a cancelled job")
+check(raises(eb.GenerationCancelled, eb.pipeline_output, None, True), "pipeline_output: ...whether or not the flag is read")
+check(eb.pipeline_output({"x": "video", "audio": "sound"}) == ("video", "sound"), "pipeline_output: a dict gives its video and its soundtrack")
+check(eb.pipeline_output({"x": "video"}) == ("video", None), "pipeline_output: a dict without a soundtrack gives None for it")
+check(eb.pipeline_output("a bare array") == ("a bare array", None), "pipeline_output: an answer that is not a dict is the video itself")
+check(raises(eb.GenerationCancelled, eb.pipeline_output, {"x": None, "audio": None}, True),
+      "pipeline_output: a dict with no video is a cancel when the cancel flag is set")
+check(raises(RuntimeError, eb.pipeline_output, {"x": None}, False),
+      "pipeline_output: a dict with no video and no cancel is an error that says so (not a TypeError out of the frame conversion)")
+check(not raises(eb.GenerationCancelled, eb.pipeline_output, {"x": 0}, True), "pipeline_output: a video that is falsy but present is not mistaken for a cancel")
+
+
+def unguarded_generate_calls(source: str) -> tuple[int, list[int]]:
+    """(calls of ``pipeline.generate`` in ``_generate_family``, line numbers of those whose answer is used unguarded).
+
+    Guarded: the next statement of the same block is ``if result is None: raise GenerationCancelled()`` or one that calls
+    ``pipeline_output`` on it."""
+    tree = ast.parse(source)
+    func = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_generate_family")
+    calls, bad = 0, []
+
+    def is_generate(node: ast.stmt) -> bool:
+        return (isinstance(node, ast.Assign) and isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Attribute)
+                and node.value.func.attr == "generate" and isinstance(node.value.func.value, ast.Name)
+                and node.value.func.value.id == "pipeline")
+
+    def guards(stmt: ast.stmt) -> bool:
+        if isinstance(stmt, ast.If) and isinstance(stmt.test, ast.Compare) and isinstance(stmt.test.left, ast.Name) \
+                and stmt.test.left.id == "result" and isinstance(stmt.test.ops[0], ast.Is) \
+                and isinstance(stmt.test.comparators[0], ast.Constant) and stmt.test.comparators[0].value is None:
+            return any(isinstance(s, ast.Raise) and "GenerationCancelled" in ast.dump(s) for s in stmt.body)
+        return any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "pipeline_output" for n in ast.walk(stmt))
+
+    for block_owner in ast.walk(func):
+        for field in ("body", "orelse", "finalbody"):
+            block = getattr(block_owner, field, None)
+            if not isinstance(block, list):
+                continue
+            for i, stmt in enumerate(block):
+                if is_generate(stmt):
+                    calls += 1
+                    if not (i + 1 < len(block) and guards(block[i + 1])):
+                        bad.append(stmt.lineno)
+    return calls, bad
+
+
+bridge_source = (ROOT / "backend" / "app" / "engine" / "engine_bridge.py").read_text(encoding="utf-8")
+calls, bad = unguarded_generate_calls(bridge_source)
+check(calls >= 5 and not bad, "_generate_family: every family's pipeline.generate answer goes through a cancel guard",
+      f"{calls} calls, unguarded at lines {bad}")
+mutant = bridge_source.replace("x, audio = pipeline_output(result, cancel_flag is not None and cancel_flag.is_set())",
+                               'x = result.get("x") if isinstance(result, dict) else result\n            audio = None', 1)
+m_calls, m_bad = unguarded_generate_calls(mutant)
+check(mutant != bridge_source and len(m_bad) == 1, "the guard check catches a family branch that uses the answer unguarded (planted: the H3 branch)",
+      str(m_bad))
+
+# -- 8. the attention label names what ran, not the chip that was lit ---------------------------------------------------
+saved_mode, saved_platform = config.attention_mode(), config._PLATFORM_ATTENTION
+LABELS = [   # (chip, family, what the job runs)
+    ("auto", "ltx25_distilled", "sdpa"), ("sage", "ltx25_distilled", "sdpa"), ("veda", "ltx25_distilled", "sdpa"),
+    ("vsa", "ltx25_distilled", "sdpa"), ("sdpa", "ltx25_distilled", "sdpa"), ("flash", "ltx25_distilled", "flash"),
+    ("auto", "wan22", "sdpa"), ("sage", "wan22", "sdpa"),
+    ("auto", "h3_fl2va", "veda"), ("veda", "h3_fl2va", "veda"), ("sage", "h3_fl2va", "sdpa"), ("vsa", "h3_fl2va", "sdpa"),
+    ("flash", "h3_fl2va", "flash"), ("sdpa", "h3_fl2va", "sdpa"),
+    ("auto", "h3_eros", "veda"), ("sage", "h3_eros", "sdpa"),
+    ("auto", "h3_fasth3_omni", "vsa"), ("vsa", "h3_fasth3_omni", "vsa"), ("sage", "h3_fasth3_omni", "vsa"),
+    ("flash", "h3_fasth3_omni", "vsa"), ("sdpa", "h3_fasth3_omni", "vsa"), ("veda", "h3_fasth3_omni", "vsa"),
+]
+
+
+def label_table(fn) -> list[str]:
+    wrong = []
+    try:
+        config.set_platform_attention("sdpa")
+        for chip, family, want in LABELS:
+            config.set_attention_mode(chip)
+            got = fn(family)
+            if got != want:
+                wrong.append(f"{chip}/{family}: {got} (wanted {want})")
+    finally:
+        config.set_attention_mode(saved_mode)
+        config.set_platform_attention(saved_platform)
+    return wrong
+
+
+wrong = label_table(config.attention_ran)
+check(not wrong, f"attention_ran: {len(LABELS)} (chip, family) pairs name what runs", "; ".join(wrong[:4]))
+check(label_table(config.attention_for) != [], "the old label (the pick itself) is wrong for them: the table has teeth")
+check(label_table(lambda family: "sdpa") != [], "a label that always says the platform is caught (Veda and VSA do run on H3)")
+check(label_table(lambda family: "vsa" if family == "h3_fasth3_omni" else config.attention_for(family)) != [],
+      "a label that only fixes FastH3 Omni is caught (Sage on LTX)")
+config.set_platform_attention("sdpa")
+config.set_attention_mode("auto")
+check(config.attention_ran("h3_fl2va", frames=24) == config.attention_for("h3_fl2va", frames=24),
+      "attention_ran keeps the job-time resolution of Auto for an H3 family (the D3 gate is attention_for's)")
+config.set_attention_mode(saved_mode)
+config.set_platform_attention(saved_platform)
+
+# -- 9. the size a worker-route job is served (the H3 even latent grid) ------------------------------
+# The owner's Studio, H3 with a start picture at 1280x720: "shape '[1, 24, 1, 1, 22, 2, 40, 2]' is invalid for input of size 86400". 720 / 16 = 45
+# latent rows, and the transformer packs 2x2 patches, so the grid must be even. The worker route floored sizes to the spec's 16 px size_snap and
+# 720 passed; the core route rounds the same families UP to 32 (CORE_SIZE_SNAP). One rule now: served_size.
+import importlib.util  # noqa: E402
+import inspect         # noqa: E402
+import math            # noqa: E402
+import os              # noqa: E402
+import subprocess      # noqa: E402
+import textwrap        # noqa: E402
+
+H3_FAMILIES = ("h3_eros", "h3_fl2va", "h3_fasth3_omni", "h3_fl2va_w4a8", "h3_fasth3_omni_w4a8", "h3_ref2va", "h3_ref2va_w4a8")
+check(all(eb.FAMILY_SPECS[f].get("size_grid") == 32 for f in H3_FAMILIES), "the seven H3 families declare the 32 px size grid")
+check(not [f for f, s in eb.FAMILY_SPECS.items() if "size_grid" in s and f not in H3_FAMILIES],
+      "no other family declares one: their served sizes are the old floor to size_snap")
+SERVED = {("h3_eros", (1280, 720)): (1280, 736), ("h3_fl2va", (1280, 720)): (1280, 736), ("h3_fasth3_omni", (1280, 720)): (1280, 736),
+          ("h3_fl2va", (832, 480)): (832, 480), ("h3_fl2va", (1344, 768)): (1344, 768), ("h3_eros", (480, 832)): (480, 832),
+          ("h3_fasth3_omni", (1920, 1080)): (1920, 1088), ("h3_eros", (1000, 700)): (1024, 704), ("h3_eros", (100, 100)): (128, 128),
+          ("h3_eros", (16, 16)): (32, 32)}
+bad = {k: (eb.served_size(k[0], *k[1]), want) for k, want in SERVED.items() if eb.served_size(k[0], *k[1]) != want}
+check(not bad, f"served sizes of {len(SERVED)} H3 requests (1280x720 -> 1280x736, a size already on the grid unchanged, up not down)", str(bad))
+
+def old_floor(spec, w, h):
+    return max(spec["size_snap"], w // spec["size_snap"] * spec["size_snap"]), max(spec["size_snap"], h // spec["size_snap"] * spec["size_snap"])
+
+SWEEP = [(w, h) for w in (33, 64, 100, 480, 640, 720, 832, 1000, 1080, 1280, 1344, 1920) for h in (33, 64, 100, 480, 704, 720, 768, 1000, 1080, 1280)]
+# The LTX families are the one other rule (Z-433: rounded UP to a multiple of 64 after the floor, probe_ltx_stage_grid); every other family is unmoved.
+moved = [(f, size) for f, spec in eb.FAMILY_SPECS.items() if "size_grid" not in spec and f not in eb._LTX_VARIANTS
+         for size in SWEEP if eb.served_size(f, *size) != old_floor(spec, *size)]
+check(not moved, f"every family that is neither H3 nor LTX serves {len(SWEEP)} sizes exactly as before (the floor to size_snap)", str(moved[:3]))
+dense = [(w, h) for w in range(33, 2049, 7) for h in range(33, 2049, 11)]
+uneven = [(f, size) for f in H3_FAMILIES for size in dense
+          if (lambda w, h: w < size[0] or h < size[1] or math.ceil(w / 16) % 2 or math.ceil(h / 16) % 2)(*eb.served_size(f, *size))]
+check(not uneven, f"every H3 served size ({len(dense)} requests x 3 families) has an even latent grid and is no smaller than asked", str(uneven[:3]))
+differ = [(f, size) for f in ("h3_fl2va", "h3_fasth3_omni") for size in dense
+          if "%dx%d" % eb.served_size(f, *size) != eb.core_geometry("%dx%d" % size, eb.CORE_SIZE_SNAP[f])["served"]]
+check(not differ, "the worker route and the core route serve the same H3 request the same size (core_geometry, Z-272)", str(differ[:3]))
+old_rule_rows = math.ceil(old_floor(eb.FAMILY_SPECS["h3_eros"], 1280, 720)[1] / 16)
+check(old_rule_rows == 45, "the property has teeth: the old rule (no size_grid) serves 1280x720 as 720, which is 45 latent rows")
+source = inspect.getsource(eb._generate_family)
+check('served_size(handle["family"], width, height)' in source and '_snap(width, spec["size_snap"]' not in source,
+      "_generate_family sizes every worker-route job through served_size")
+
+def pack_error(rows: int, cols: int) -> str | None:
+    """What packing a 1-frame H3 latent of that grid says (a child process, so this probe stays torch-free): None when it packs."""
+    code = textwrap.dedent(f'''
+        import importlib.util, sys, torch
+        spec = importlib.util.spec_from_file_location("packing", r"{ROOT / 'backend' / 'engine' / 'models' / 'minimax_h3' / 'components' / 'packing.py'}")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["packing"] = module
+        spec.loader.exec_module(module)
+        try:
+            module.patchify_video_latents(torch.zeros(1, 24, 1, {rows}, {cols}), (1, 2, 2))
+        except RuntimeError as err:
+            print("ERR " + str(err))
+        else:
+            print("OK")
+    ''')
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=180, env={**os.environ, "CUDA_VISIBLE_DEVICES": ""})
+    return None if done.stdout.strip() == "OK" else done.stdout.strip() + done.stderr.strip()[-200:]
+
+if importlib.util.find_spec("torch") is None:
+    check(True, "root cause reproduced on CPU: skipped, this interpreter has no torch (run the probe with the engine's python to see it)")
+else:
+    unserved = pack_error(math.ceil(720 / 16), math.ceil(1280 / 16))
+    check(unserved == "ERR shape '[1, 24, 1, 1, 22, 2, 40, 2]' is invalid for input of size 86400",
+          "root cause reproduced on CPU: the 1280x720 start picture's 45 x 80 latent cannot be packed, with the owner's exact message", str(unserved))
+    served_w, served_h = eb.served_size("h3_eros", 1280, 720)
+    check(pack_error(math.ceil(served_h / 16), math.ceil(served_w / 16)) is None, f"and the served size {served_w}x{served_h} packs")
+
+# -- 10. the two defects behind the LTX latent upscalers (the Studio's post-process), found on the 9070 XT 2026-11-06 ----------------------
+# Both stop every upscale job on every card, because the code is shared: (a) _load_ltx_vae_upscalers passed mmgp's load_model_data a `postprocess=` the loader
+# does not take (the engine's own call, ltx2.py _load_component, and the picture stage's use `postprocess_sd`); (b) upscale() handed the engine's encode_video a
+# uint8 clip with no dtype, and _encoder_input turns a uint8 video into floats with an in-place divide, which on a uint8 tensor is "result type Float can't be
+# cast to Byte". Checked on the source (no torch), planted mutants of both, and the cause of (b) on the CPU in a child process.
+def call_keywords(source: str, matches) -> list[tuple[int, list[str]]]:
+    """(line, keyword names) of every call whose callee ``matches`` says it is the one asked about."""
+    return [(n.lineno, [k.arg for k in n.keywords if k.arg]) for n in ast.walk(ast.parse(source)) if isinstance(n, ast.Call) and matches(n.func)]
+
+
+def is_load_model_data(func) -> bool:
+    return isinstance(func, ast.Attribute) and func.attr == "load_model_data"
+
+
+def is_encode_video_in_modules(func) -> bool:
+    return (isinstance(func, ast.Subscript) and isinstance(func.value, ast.Name) and func.value.id == "modules"
+            and isinstance(func.slice, ast.Constant) and func.slice.value == "encode_video")
+
+
+def upscaler_defects(source: str) -> list[str]:
+    """What is wrong with the bridge's two calls, in words (empty when both are right)."""
+    wrong = [f"line {line}: load_model_data takes no `postprocess` (the engine's keyword is postprocess_sd)"
+             for line, names in call_keywords(source, is_load_model_data) if "postprocess" in names]
+    encode_calls = call_keywords(source, is_encode_video_in_modules)
+    wrong += [f"line {line}: encode_video gets a uint8 clip and no dtype" for line, names in encode_calls if "dtype" not in names]
+    if not encode_calls:
+        wrong.append("the upscaler's encode_video call was not found (the check needs updating)")
+    return wrong
+
+
+engine_ltx2 = (ROOT / "backend" / "engine" / "models" / "ltx2" / "ltx2.py").read_text(encoding="utf-8")
+engine_keywords = {name for _, names in call_keywords(engine_ltx2, is_load_model_data) for name in names if name.startswith("postprocess")}
+check(engine_keywords == {"postprocess_sd"}, "the engine's own load_model_data calls (ltx2.py) pass a post-processor as postprocess_sd and as nothing else", str(engine_keywords))
+check(not upscaler_defects(bridge_source), "the bridge's load_model_data calls use no `postprocess`, and the upscaler's encode_video call passes a dtype", "; ".join(upscaler_defects(bridge_source)))
+planted_keyword = bridge_source.replace('postprocess_sd=_make_vae_postprocess("vae."),   # the engine', 'postprocess=_make_vae_postprocess("vae."),   # the engine', 1)
+planted_dtype = bridge_source.replace('device=torch.device("cuda"), dtype=torch.bfloat16)', 'device=torch.device("cuda"))', 1)
+check(planted_keyword != bridge_source and any("postprocess" in w for w in upscaler_defects(planted_keyword)), "the check catches the keyword defect planted back (the upscaler's load call)")
+check(planted_dtype != bridge_source and any("no dtype" in w for w in upscaler_defects(planted_dtype)), "the check catches the missing dtype planted back (the upscaler's encode call)")
+
+
+def encoder_input_says(dtype_expr: str) -> str:
+    """What the engine's _encoder_input says for a uint8 tile with that dtype (a child process, so this probe stays torch-free): the exception, or OK and the value range."""
+    code = textwrap.dedent(f'''
+        import ast, torch
+        # the function's own source out of the engine file: importing the package asks for a GPU (shared/attention.py reads the device capability at import)
+        source = open(r"{ROOT / 'backend' / 'engine' / 'models' / 'ltx2' / 'ltx_core' / 'model' / 'video_vae' / 'video_vae.py'}", encoding="utf-8").read()
+        node = next(n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef) and n.name == "_encoder_input")
+        namespace = {{"torch": torch}}
+        exec(compile(ast.Module(body=[node], type_ignores=[]), "video_vae.py", "exec"), namespace)
+        _encoder_input = namespace["_encoder_input"]
+        tile = torch.tensor([0, 255, 128], dtype=torch.uint8).reshape(1, 1, 1, 1, 3)
+        try:
+            out = _encoder_input(tile, None, {dtype_expr})
+        except RuntimeError as err:
+            print("ERR " + str(err))
+        else:
+            print("OK", out.dtype, round(float(out.min()), 3), round(float(out.max()), 3))
+    ''')
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=300, env={**os.environ, "CUDA_VISIBLE_DEVICES": "", "HIP_VISIBLE_DEVICES": ""})
+    lines = [line for line in done.stdout.splitlines() if line.startswith(("OK", "ERR"))]       # mmgp prints a banner on import: only the child's own line counts
+    return lines[-1] if lines else "child failed: " + (done.stderr.strip() or done.stdout.strip())[-200:]
+
+
+if importlib.util.find_spec("torch") is None:
+    check(True, "cause of the dtype defect reproduced on CPU: skipped, this interpreter has no torch (run the probe with the engine's python to see it)")
+else:
+    said_none, said_bf16 = encoder_input_says("None"), encoder_input_says("torch.bfloat16")
+    if said_none.startswith("child failed"):
+        check(False, "cause of the dtype defect reproduced on CPU: the child process failed", said_none)
+    else:
+        check("can't be cast" in said_none, "cause reproduced on CPU: a uint8 tile with dtype=None is the in-place divide that cannot be cast to Byte", said_none)
+        check(said_bf16 == "OK torch.bfloat16 -1.0 1.0", "and with dtype=bfloat16 it is a bfloat16 tile in [-1, 1]", said_bf16)
+
+assert "torch" not in sys.modules, "config and the bridge's catalogue half must stay torch-free"
+
 print("\nALL PASS" if failures == 0 else f"\n{failures} FAILED")
 sys.exit(1 if failures else 0)

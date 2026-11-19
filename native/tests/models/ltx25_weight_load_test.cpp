@@ -1,7 +1,8 @@
 // The weight loaders' blocks (Z-267, B3; ltx25_weight_load.hpp): a tensor read, permuted and copied to the device in blocks of its rows is the tensor read,
 // permuted and copied whole, whatever the block, and the loader asks its cancel between the blocks and ends on a yes with nothing kept. On the mock plugin,
 // with synthetic tensors and blocks of a few elements, so that every boundary is crossed many times. What the four creates do with them (the asks before each
-// tensor, the sites, the pipeline's cancel) is judged by the component tests.
+// tensor, the sites, the pipeline's cancel) is judged by the component tests. The last tests are about the cores: a block cut across them (ltx25_parallel.hpp) is
+// the block one thread makes, byte for byte, for every kind of float a file can hold.
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -313,7 +314,9 @@ ZT_TEST(ltx25_weight_load, a_convolution_read_in_blocks_is_the_convolution_read_
   int n = 0;
   for (const std::string dtype : {"F32", "BF16", "F16"}) {
     for (const std::uint32_t axes : {2U, 3U}) {
-      const OneConv c = make_conv("weight_load_conv_" + std::to_string(n++) + ".safetensors", dtype, axes, 7, 5, {3, 2, 2}, 53 + n);
+      const int index = n++;
+      const OneConv c = make_conv("weight_load_conv_" + std::to_string(index) + ".safetensors", dtype, axes, 7, 5, {3, 2, 2},
+                                  static_cast<std::uint64_t>(53 + n));
       Result<SafetensorsFile> file = SafetensorsFile::open(c.file);
       ZT_REQUIRE_OK(file);
       const std::uint64_t taps = axes == 2 ? 6 : 12;
@@ -387,4 +390,348 @@ ZT_TEST(ltx25_weight_load, a_source_that_does_not_read_in_pieces_is_asked_nothin
   ZT_CHECK_EQ(plain.last, std::string("a.b"));
   ZT_CHECK_EQ(w.value().weight.front(), 2.0F);
   ZT_CHECK_EQ(asker.asked, 0U);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------- across the cores
+
+namespace {
+
+std::uint32_t draw_bits(Lcg& rng) {
+  const auto half = [&rng] { return static_cast<std::uint32_t>((rng.next() + 1.0) * 32767.5) & 0xFFFFU; };
+  const std::uint32_t high = half();
+  return (high << 16) | half();
+}
+
+// Float32 values of every kind a file can hold: the bits of the values are drawn whole, so there are normals of every exponent, subnormals, zeros of both
+// signs, infinities and NaNs of every payload, and (in the rounding to bfloat16 and float16) every kind of tie.
+std::vector<float> every_kind_of_float(std::size_t count, std::uint64_t seed) {
+  Lcg rng(seed);
+  std::vector<float> values(count);
+  for (float& v : values) {
+    const std::uint32_t bits = draw_bits(rng);
+    std::memcpy(&v, &bits, sizeof v);
+  }
+  return values;
+}
+
+bool same_bits(const std::vector<float>& a, const std::vector<float>& b) {
+  return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0;
+}
+
+}  // namespace
+
+ZT_TEST(ltx25_weight_load, a_piece_converted_across_the_cores_is_the_piece_one_thread_converts_bit_for_bit) {
+  // 5 Mi + 3 values: enough for several threads (about 2 Mi values to one), and a count no thread count divides
+  const std::size_t count = 5U * 1024U * 1024U + 3U;
+  const std::vector<float> values = every_kind_of_float(count, 101);
+  for (const DType type : {DType::F32, DType::BF16, DType::F16}) {
+    std::vector<std::byte> serial(count * dtype_size(type));
+    std::vector<std::byte> split(serial.size(), std::byte{0x5A});
+    detail::encode_into(type, values, serial);
+    detail::encode_into_split(type, values, split);
+    ZT_CHECK(serial == split);
+    std::vector<float> back_serial(count, -7.0F);
+    std::vector<float> back_split(count, -7.0F);
+    detail::decode_into(type, serial, back_serial);
+    detail::decode_into_split(type, serial, back_split);
+    ZT_CHECK(same_bits(back_serial, back_split));
+    ZT_CHECK(same_bits(detail::decode(type, serial), detail::decode_split(type, serial)));
+  }
+  // small and empty pieces are the serial loop's own
+  for (const std::size_t few : {std::size_t{0}, std::size_t{1}, std::size_t{7}, std::size_t{1000}}) {
+    const std::vector<float> little = every_kind_of_float(few, 103);
+    for (const DType type : {DType::BF16, DType::F16}) {
+      std::vector<std::byte> serial(few * dtype_size(type));
+      std::vector<std::byte> split(serial.size());
+      detail::encode_into(type, little, serial);
+      detail::encode_into_split(type, little, split);
+      ZT_CHECK(serial == split);
+      ZT_CHECK(same_bits(detail::decode(type, serial), detail::decode_split(type, serial)));
+    }
+  }
+}
+
+ZT_TEST(ltx25_weight_load, a_permute_cut_across_the_cores_is_the_one_threads_for_every_split_of_the_rows) {
+  struct Shape {
+    std::uint64_t rows, a, b;
+  };
+  // 3,000 rows of 64 x 27 are one block of 5.2 Mi elements: the rows are cut across the cores. Then a block of three rows of 1 Mi (fewer rows than a split
+  // wants), a block of 300,007 rows of 3 x 5 (a count no split divides), and the 22B decoder's own geometry, 1024 channels of 27 taps, a few rows of it.
+  const std::array<Shape, 4> shapes{{{3000, 64, 27}, {3, 1024, 1024}, {300007, 3, 5}, {40, 1024, 27}}};
+  Lcg rng(107);
+  for (const Shape& s : shapes) {
+    const std::vector<float> src = random_floats(rng, s.rows * s.a * s.b, 4.0);
+    const std::vector<float> want = naive_swap(src, s.rows, s.a, s.b);
+    for (const std::uint64_t block : {detail::kWeightBlockElements, std::uint64_t{1} << 24}) {
+      std::vector<float> got(src.size(), -1.0F);
+      ZT_CHECK_OK(detail::swap_last_two_axes(src, s.rows, s.a, s.b, got, nullptr, kSite, block));
+      ZT_CHECK(same_bits(got, want));
+    }
+  }
+}
+
+ZT_TEST(ltx25_weight_load, a_copy_to_the_device_of_a_big_piece_is_the_encoding_the_one_thread_makes) {
+  host::Context ctx = mock_context();
+  const std::size_t count = 5U * 1024U * 1024U + 3U;  // a block of 4 Mi (cut across the cores) and a short one after it
+  const std::vector<float> values = every_kind_of_float(count, 109);
+  for (const DType act : {DType::BF16, DType::F16}) {
+    const std::vector<std::byte> want = detail::encode(act, values);
+    Result<host::Buffer> buffer = detail::upload_in_blocks(ctx, act, values, 16, nullptr, kSite);
+    ZT_REQUIRE_OK(buffer);
+    std::vector<std::byte> got(want.size());
+    ZT_REQUIRE_OK(ctx.download(buffer.value(), 0, got));
+    ZT_CHECK(got == want);
+  }
+}
+
+ZT_TEST(ltx25_weight_load, a_convolution_read_across_the_cores_is_the_convolution_read_by_one_thread) {
+  // 1,500 output channels of 64 x 27: one block of 2.6 Mi elements, cut across the cores; and the same with blocks of a few rows
+  for (const std::string dtype : {"BF16", "F16", "F32"}) {
+    const OneConv c = make_conv("weight_load_conv_big_" + dtype + ".safetensors", dtype, 3, 1500, 64, {3, 3, 3}, 113);
+    Result<SafetensorsFile> file = SafetensorsFile::open(c.file);
+    ZT_REQUIRE_OK(file);
+    for (const std::uint64_t block : {detail::kWeightBlockElements, std::uint64_t{64} * 27 * 100}) {
+      Result<ConvWeights> read = detail::read_conv_tensors(file.value(), "w.weight", "w.bias", 3, "test decoder", nullptr, "", block);
+      ZT_REQUIRE_OK(read);
+      ZT_CHECK(identical(read.value().weight, c.want_weight));
+      ZT_CHECK(identical(read.value().bias, c.want_bias));
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------- the stored bytes to the device
+
+namespace {
+
+std::vector<std::byte> downloaded(host::Context& ctx, const host::Buffer& buffer, std::size_t bytes) {
+  std::vector<std::byte> got(bytes);
+  ZT_REQUIRE_OK(ctx.download(buffer, 0, got));
+  return got;
+}
+
+// The blocks of the one pass that permutes, rounds and copies a weight of `out` rows of `row` elements, and of the copy of a bias of `out` values: the asks of
+// an upload from the stored bytes, between the blocks (the caller asks before the first).
+std::uint64_t stored_upload_asks(std::uint64_t out, std::uint64_t row, std::uint64_t block) {
+  return (blocks_of(out, row, block) - 1) + ((out + block - 1) / block - 1);
+}
+
+}  // namespace
+
+ZT_TEST(ltx25_weight_load, the_stored_bytes_of_a_convolution_reach_the_device_as_the_float_read_rounded_for_every_type_block_and_kernel_rank) {
+  host::Context ctx = mock_context();
+  int n = 0;
+  for (const std::string dtype : {"F32", "BF16", "F16"}) {
+    for (const std::uint32_t axes : {2U, 3U}) {
+      const OneConv c = make_conv("weight_stored_" + std::to_string(n) + ".safetensors", dtype, axes, 7, 5, {3, 2, 2}, static_cast<std::uint64_t>(400 + n));
+      ++n;
+      Result<SafetensorsFile> file = SafetensorsFile::open(c.file);
+      ZT_REQUIRE_OK(file);
+      Result<StoredConv> located = detail::locate_conv(file.value(), "w.weight", "w.bias", axes, "test decoder");
+      ZT_REQUIRE_OK(located);
+      const std::uint64_t taps = axes == 2 ? 6 : 12;
+      const std::uint64_t row = 5 * taps;
+      ZT_CHECK_EQ(located.value().out_channels, 7U);
+      ZT_CHECK_EQ(located.value().in_channels, 5U);
+      ZT_CHECK_EQ(located.value().kernel[0], c.kernel[0]);
+      ZT_CHECK_EQ(located.value().kernel[1], c.kernel[1]);
+      ZT_CHECK_EQ(located.value().kernel[2], axes == 2 ? 1U : c.kernel[2]);
+      ZT_CHECK_EQ(static_cast<std::uint64_t>(located.value().weight.size()), 7 * row * (dtype == "F32" ? 4U : 2U));
+      ZT_CHECK_EQ(static_cast<std::uint64_t>(located.value().bias.size()), 7 * (dtype == "F32" ? 4U : 2U));
+      for (const DType act : {DType::F32, DType::BF16, DType::F16}) {
+        const std::vector<std::byte> want_weight = detail::encode(act, c.want_weight);
+        const std::vector<std::byte> want_bias = detail::encode(act, c.want_bias);
+        for (const std::uint64_t block : {std::uint64_t{1}, row - 1, row, row + 1, 3 * row, 100 * row, detail::kWeightBlockElements}) {
+          detail::VaeKit kit(ctx, act, "LTX 2.5 test decoder");
+          detail::ConvDevice dev;
+          Asker asker;
+          const std::function<bool()> cancel = asker.predicate();
+          ZT_REQUIRE_OK(kit.upload_stored_conv(located.value(), dev, &cancel, kSite, block));
+          ZT_REQUIRE(dev.weight.has_value());
+          ZT_REQUIRE(dev.bias.has_value());
+          ZT_CHECK(downloaded(ctx, *dev.weight, want_weight.size()) == want_weight);
+          ZT_CHECK(downloaded(ctx, *dev.bias, want_bias.size()) == want_bias);
+          ZT_CHECK_EQ(kit.weight_bytes(), static_cast<std::uint64_t>(want_weight.size() + want_bias.size()));
+          ZT_CHECK_EQ(static_cast<std::uint64_t>(asker.asked), stored_upload_asks(7, row, block));
+          for (const std::string& site : asker.sites) ZT_CHECK_EQ(site, std::string(kSite));
+
+          // the float32 read of the same convolution, uploaded the way the decoders did before: the same bytes on the device
+          Result<ConvWeights> read = detail::read_conv_tensors(file.value(), "w.weight", "w.bias", axes, "test decoder", nullptr, "", block);
+          ZT_REQUIRE_OK(read);
+          detail::VaeKit old_kit(ctx, act, "LTX 2.5 test decoder");
+          Result<host::Buffer> old_weight = old_kit.upload_weights(read.value().weight, nullptr, "", block);
+          ZT_REQUIRE_OK(old_weight);
+          ZT_CHECK(downloaded(ctx, old_weight.value(), want_weight.size()) == downloaded(ctx, *dev.weight, want_weight.size()));
+        }
+      }
+    }
+  }
+}
+
+ZT_TEST(ltx25_weight_load, a_yes_during_the_upload_of_a_stored_convolution_ends_it_and_nothing_is_kept_or_counted) {
+  host::Context ctx = mock_context();
+  // Two convolutions: one whose weight is cut into four blocks and whose bias is one block (every ask is in the weight), and one of 40 rows of one element,
+  // in blocks of four, whose bias is cut as often as its weight (ten blocks each: nine asks in the weight, then nine in the bias, where the weight is already
+  // on the device and the upload is still not kept, and not counted).
+  struct Case {
+    std::uint32_t out, in;
+    std::array<std::uint32_t, 3> kernel;
+    std::uint64_t block;
+    std::uint64_t asks;
+  };
+  int n = 0;
+  for (const Case& k : {Case{7, 5, {3, 2, 2}, 2 * 5 * 12, 3}, Case{40, 1, {1, 1, 1}, 4, 18}}) {
+    const OneConv c = make_conv("weight_stored_cancel_" + std::to_string(n) + ".safetensors", "BF16", 3, k.out, k.in, k.kernel, static_cast<std::uint64_t>(421 + n));
+    ++n;
+    Result<SafetensorsFile> file = SafetensorsFile::open(c.file);
+    ZT_REQUIRE_OK(file);
+    Result<StoredConv> located = detail::locate_conv(file.value(), "w.weight", "w.bias", 3, "test decoder");
+    ZT_REQUIRE_OK(located);
+    const std::uint64_t row = std::uint64_t{k.in} * k.kernel[0] * k.kernel[1] * k.kernel[2];
+    ZT_REQUIRE_EQ(stored_upload_asks(k.out, row, k.block), k.asks);
+    const host::AllocationStats before = ctx.allocation_stats();
+    for (std::uint32_t yes_at = 1; yes_at <= k.asks; ++yes_at) {
+      detail::VaeKit kit(ctx, DType::BF16, "LTX 2.5 test decoder");
+      detail::ConvDevice dev;
+      Asker asker;
+      asker.yes_at = yes_at;
+      const std::function<bool()> cancel = asker.predicate();
+      const Status status = kit.upload_stored_conv(located.value(), dev, &cancel, kSite, k.block);
+      ZT_REQUIRE(!status.ok());
+      ZT_CHECK(status.error().code == Errc::Cancelled);
+      ZT_CHECK_EQ(status.error().message, std::string("the job was cancelled ") + kSite);
+      ZT_CHECK_EQ(asker.asked, yes_at);  // nothing was read, permuted or copied after the yes
+      ZT_CHECK(!dev.weight.has_value());
+      ZT_CHECK(!dev.bias.has_value());
+      ZT_CHECK_EQ(kit.weight_bytes(), std::uint64_t{0});
+      const host::AllocationStats after = ctx.allocation_stats();
+      ZT_CHECK_EQ(after.live_buffers, before.live_buffers);
+      ZT_CHECK_EQ(after.live_bytes, before.live_bytes);
+    }
+  }
+}
+
+ZT_TEST(ltx25_weight_load, a_kit_keeps_its_two_blocks_from_one_stored_convolution_to_the_next_whatever_the_sizes) {
+  host::Context ctx = mock_context();
+  detail::VaeKit kit(ctx, DType::BF16, "LTX 2.5 test decoder");
+  // big, small, bigger, tiny: the blocks the first made are enough for the second, grow for the third and are not shrunk for the fourth
+  struct Case {
+    std::uint32_t out, in;
+    std::array<std::uint32_t, 3> kernel;
+  };
+  std::uint64_t counted = 0;
+  int n = 0;
+  for (const Case& k : {Case{9, 8, {3, 3, 3}}, Case{2, 3, {1, 1, 1}}, Case{20, 8, {3, 3, 3}}, Case{1, 1, {1, 1, 1}}}) {
+    const OneConv c = make_conv("weight_stored_scratch_" + std::to_string(n) + ".safetensors", "F16", 3, k.out, k.in, k.kernel, static_cast<std::uint64_t>(430 + n));
+    ++n;
+    Result<SafetensorsFile> file = SafetensorsFile::open(c.file);
+    ZT_REQUIRE_OK(file);
+    Result<StoredConv> located = detail::locate_conv(file.value(), "w.weight", "w.bias", 3, "test decoder");
+    ZT_REQUIRE_OK(located);
+    const std::uint64_t row = std::uint64_t{k.in} * k.kernel[0] * k.kernel[1] * k.kernel[2];
+    detail::ConvDevice dev;
+    ZT_REQUIRE_OK(kit.upload_stored_conv(located.value(), dev, nullptr, "", 3 * row));
+    const std::vector<std::byte> want_weight = detail::encode(DType::BF16, c.want_weight);
+    const std::vector<std::byte> want_bias = detail::encode(DType::BF16, c.want_bias);
+    ZT_REQUIRE(dev.weight.has_value());
+    ZT_REQUIRE(dev.bias.has_value());
+    ZT_CHECK(downloaded(ctx, *dev.weight, want_weight.size()) == want_weight);
+    ZT_CHECK(downloaded(ctx, *dev.bias, want_bias.size()) == want_bias);
+    counted += want_weight.size() + want_bias.size();
+    ZT_CHECK_EQ(kit.weight_bytes(), counted);
+  }
+}
+
+ZT_TEST(ltx25_weight_load, upload_permuted_conv_refuses_bytes_that_are_not_the_shape_and_gives_the_least_size_to_a_weight_of_nothing) {
+  host::Context ctx = mock_context();
+  const host::AllocationStats before = ctx.allocation_stats();
+  Asker asker;
+  const std::function<bool()> cancel = asker.predicate();
+  // 3 x 2 x 4 elements of two bytes are 48 bytes: one byte more or less is not the weight
+  for (const std::size_t size : {std::size_t{47}, std::size_t{49}, std::size_t{0}}) {
+    const std::vector<std::byte> bytes(size);
+    Result<host::Buffer> refused = detail::upload_permuted_conv(ctx, DType::BF16, DType::BF16, bytes, 3, 2, 4, &cancel, kSite);
+    ZT_REQUIRE(!refused.ok());
+    ZT_CHECK(refused.error().code == Errc::InvalidArgument);
+  }
+  ZT_CHECK_EQ(asker.asked, 0U);
+  ZT_CHECK_EQ(ctx.allocation_stats().live_buffers, before.live_buffers);  // nothing was allocated for a refusal
+
+  // a weight of no output channels: no bytes, no block, no ask, and the buffer the operations can be given
+  const std::vector<std::byte> none;
+  Result<host::Buffer> nothing = detail::upload_permuted_conv(ctx, DType::F32, DType::F32, none, 0, 5, 3, &cancel, kSite, 16);
+  ZT_REQUIRE_OK(nothing);
+  ZT_CHECK_EQ(nothing.value().size_bytes(), std::uint64_t{16});
+  ZT_CHECK_EQ(asker.asked, 0U);
+
+  // a weight smaller than the least size is a buffer of the least size, and the values are in its first bytes
+  const std::vector<float> one_value{1.5F};
+  const std::vector<std::byte> stored = detail::encode(DType::F16, one_value);
+  Result<host::Buffer> small = detail::upload_permuted_conv(ctx, DType::BF16, DType::F16, stored, 1, 1, 1, nullptr, "", 16);
+  ZT_REQUIRE_OK(small);
+  ZT_CHECK_EQ(small.value().size_bytes(), std::uint64_t{16});
+  const std::vector<std::byte> want = detail::encode(DType::BF16, one_value);
+  ZT_CHECK(downloaded(ctx, small.value(), want.size()) == want);
+}
+
+ZT_TEST(ltx25_weight_load, a_bias_stored_in_another_type_than_its_weight_is_read_in_its_own_type) {
+  host::Context ctx = mock_context();
+  const std::uint32_t out = 6, in = 4;
+  const std::uint64_t taps = 27;
+  int n = 0;
+  for (const std::array<const char*, 2> types : {std::array<const char*, 2>{"BF16", "F32"}, std::array<const char*, 2>{"F32", "F16"},
+                                                std::array<const char*, 2>{"F16", "BF16"}}) {
+    const std::string weight_type = types[0];
+    const std::string bias_type = types[1];
+    Lcg rng(static_cast<std::uint64_t>(440 + n));
+    const std::vector<float> weight = random_floats(rng, std::size_t{out} * in * taps, 2.0);
+    const std::vector<float> bias = random_floats(rng, out, 1.0);
+    const auto bytes_of = [](const std::string& type, const std::vector<float>& v) {
+      return type == "F32" ? f32_bytes(v) : type == "BF16" ? bf16_bytes(v) : f16_bytes(v);
+    };
+    const std::filesystem::path path =
+        write_safetensors("weight_stored_mixed_" + std::to_string(n++) + ".safetensors",
+                          {{"w.weight", weight_type, {out, in, 3, 3, 3}, bytes_of(weight_type, weight)}, {"w.bias", bias_type, {out}, bytes_of(bias_type, bias)}});
+    Result<SafetensorsFile> file = SafetensorsFile::open(path);
+    ZT_REQUIRE_OK(file);
+    Result<StoredConv> located = detail::locate_conv(file.value(), "w.weight", "w.bias", 3, "test decoder");
+    ZT_REQUIRE_OK(located);
+    ZT_CHECK(located.value().weight_type == (weight_type == "F32" ? DType::F32 : weight_type == "BF16" ? DType::BF16 : DType::F16));
+    ZT_CHECK(located.value().bias_type == (bias_type == "F32" ? DType::F32 : bias_type == "BF16" ? DType::BF16 : DType::F16));
+    Result<ConvWeights> read = detail::read_conv_tensors(file.value(), "w.weight", "w.bias", 3, "test decoder");
+    ZT_REQUIRE_OK(read);
+    for (const DType act : {DType::F32, DType::BF16}) {
+      detail::VaeKit kit(ctx, act, "LTX 2.5 test decoder");
+      detail::ConvDevice dev;
+      ZT_REQUIRE_OK(kit.upload_stored_conv(located.value(), dev, nullptr, "", 2 * in * taps));
+      const std::vector<std::byte> want_weight = detail::encode(act, read.value().weight);
+      const std::vector<std::byte> want_bias = detail::encode(act, read.value().bias);
+      ZT_REQUIRE(dev.weight.has_value());
+      ZT_REQUIRE(dev.bias.has_value());
+      ZT_CHECK(downloaded(ctx, *dev.weight, want_weight.size()) == want_weight);
+      ZT_CHECK(downloaded(ctx, *dev.bias, want_bias.size()) == want_bias);
+    }
+  }
+}
+
+ZT_TEST(ltx25_weight_load, a_stored_convolution_uploaded_across_the_cores_is_the_one_threads_for_every_type_and_block) {
+  // 1,500 output channels of 64 x 27: one block of 2.6 Mi elements, cut across the cores; and the same with blocks of a few rows, and of one row
+  host::Context ctx = mock_context();
+  int n = 0;
+  for (const std::string dtype : {"BF16", "F16", "F32"}) {
+    const OneConv c = make_conv("weight_stored_big_" + dtype + ".safetensors", dtype, 3, 1500, 64, {3, 3, 3}, static_cast<std::uint64_t>(450 + n++));
+    Result<SafetensorsFile> file = SafetensorsFile::open(c.file);
+    ZT_REQUIRE_OK(file);
+    Result<StoredConv> located = detail::locate_conv(file.value(), "w.weight", "w.bias", 3, "test decoder");
+    ZT_REQUIRE_OK(located);
+    for (const DType act : {DType::BF16, DType::F32}) {
+      const std::vector<std::byte> want = detail::encode(act, c.want_weight);
+      for (const std::uint64_t block : {detail::kWeightBlockElements, std::uint64_t{64} * 27 * 100, std::uint64_t{64} * 27}) {
+        detail::ConvScratch scratch;
+        Result<host::Buffer> buffer =
+            detail::upload_permuted_conv(ctx, act, located.value().weight_type, located.value().weight, 1500, 64, 27, nullptr, "", 16, block, &scratch);
+        ZT_REQUIRE_OK(buffer);
+        ZT_CHECK(downloaded(ctx, buffer.value(), want.size()) == want);
+      }
+    }
+  }
 }

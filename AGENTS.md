@@ -97,3 +97,48 @@ Agents working on this machine must **only** claim, move, or modify Kanboard car
   `frontend/src/lib/declaredAttention.generated.ts` (`CORE_DECLARED_ATTENTION`) via
   `npm run codegen` (`frontend/scripts/generate_declared_attention.mjs`, verified with `--check`
   and `probe_attention_telemetry_ui.mjs`). Never hand-edit `declaredAttention.generated.ts`.
+
+The engine runs every family on the memory manager's own profiles, never a re-tuned layout. Owner
+msg-010 opened the choice that msg-004 had locked and msg-011 set the split defaults: still-image
+pipelines load under **Profile 1** (`HighRAM_HighVRAM`, weights resident) and video pipelines under
+**Profile 4** (`LowRAM_LowVRAM`, block streaming). Profile 2 is selectable, and a user override chosen in
+Studio Settings wins over the split default and is applied at the next job start. `config.MEMORY_PROFILES`,
+`MEMORY_PROFILE_IMAGE_DEFAULT` and `MEMORY_PROFILE_VIDEO_DEFAULT` hold the policy, `config.set_profile_for_kind`
+picks the default per job and `engine_bridge._profile_pipe` is the only place that applies it. The single
+permitted override is `pinnedMemory=False`, because Windows books pinned host RAM as shared GPU memory
+(rule 4). `python tools/ops/ci_check.py` enforces this statically (stage 4).
+
+## 7. Native-Only Focus & Red-Light/Green-Light QA Protocol
+
+- **Native Core Only:** We no longer support or build for the legacy PyTorch worker backend or hybrid routes. All active routes, models, adapters, quantizations, and pipelines run natively on `zethus-core`.
+- **Red-Light / Green-Light TDD for all bug fixes:** For every defect or regression, write an automated test first that fails (RED LIGHT). Only then apply the fix and verify it passes (GREEN LIGHT). The owner must NEVER encounter the same bug twice.
+- **CI-Linked Coverage:** Every new feature must land with automated assertions linked to the CI suites.
+- **Running CI:** Run `python tools/ops/ci_check.py` (all 15 stages), frontend build (`npm run build`), and native tests before declaring any task ready. Full details: [`docs/STANDARDS_QA.md`](docs/STANDARDS_QA.md).
+
+## 8. Board & Task Etiquette (Kanboard)
+
+- **Detailed Tasks:** Every card must contain enough detail (goal, hardware, reproduction steps, key files) for any agent to take over at any time. Title format: `topic - what is done - for which machine or gpu` (<= 70 chars).
+- **Worktree & Branch:** When starting a card, create a dedicated git branch and isolated worktree. Never work directly on `main`.
+- **Progress Comments:** As progress is made, post updates with `Now:`, `Number:`, `Next:`.
+- **Lifecycle & Invariants:** `todo` -> `doing` (only the single active task) -> `landing` (Ready to Land) -> `done` (**OWNER ONLY**; an agent NEVER self-promotes a card to Done). Parked tasks go to `parked`. Blocked tasks go to `wait`.
+- **Tooling:** Interfaced via `python tools/kb/kb.py --project Zethus`. Full details: [`docs/STANDARDS_BOARD.md`](docs/STANDARDS_BOARD.md) and [`docs/KANBOARD_ON_RAMP.md`](docs/KANBOARD_ON_RAMP.md).
+
+## 9. Optimization Work & Benchmark Metric Logging
+
+- All optimization and performance benchmarking must record metrics in the standard markdown table:
+  ```markdown
+  | GPU/SKU | Quant | Family | Steps | Lora(s) | Attention | Resolution | Seconds | Elapsed Time |
+  ```
+- Logs and receipts are stored in the repository under `benchmarks/#{GPU NAME}/` (e.g. `benchmarks/5070 Ti/`, `benchmarks/9070 XT/`).
+- Full specification: [`docs/STANDARDS_BENCHMARKS.md`](docs/STANDARDS_BENCHMARKS.md).
+
+## 10. Ready to Land Owner Review & Launch Wiring Protocol
+
+- Before moving a card to `landing`, the local launcher working tree (`wt-merge`) must be wired to the branch: merge branch, rebuild native core if C++ changed (`cmake --build Temp/build/...`), rebuild frontend (`npm run build`), rsync assets, and restart the cell session launcher (`linux_cell_session.py`).
+- Card stays in `landing` until the owner tests and approves it.
+- Full operating procedure: [`docs/STANDARDS_REVIEW_AND_TESTING.md`](docs/STANDARDS_REVIEW_AND_TESTING.md).
+
+## 11. Immediate Bug Triage Precedence
+
+- If a bug or defect is found during review or testing, **all new card work stops immediately**.
+- The bug must be reported and fixed with a Red-Light / Green-Light test immediately before any other work proceeds.

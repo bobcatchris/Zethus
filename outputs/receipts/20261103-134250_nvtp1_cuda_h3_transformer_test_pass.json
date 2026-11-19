@@ -1,0 +1,108 @@
+{
+  "schema": "zethus.gpu-check/1",
+  "stamp": "20261103-134250",
+  "agent": "Agent-Nvidia-TP1",
+  "task": "nvtp1_h3_transformer_test",
+  "verdict": "PASS",
+  "dry_run": false,
+  "what_ran": {
+    "test": "cuda_h3_transformer_test",
+    "filter": null,
+    "command": [
+      "/home/chris/wt-zethus-nvidia-tp1/Temp/build/linux-gcc-cuda-release/bin/cuda_h3_transformer_test"
+    ],
+    "exit_code": 0,
+    "timed_out": false,
+    "tests_run": 4,
+    "failed": 0,
+    "skipped": 0,
+    "duration_s": 76.036,
+    "started": "2026-11-03T13:42:51-05:00"
+  },
+  "code": {
+    "commit": "9ef563e80b0da5d4cbc0ed12577840b3ec470d67",
+    "branch": "swarm/nvidia-tp1/cuda-bringup",
+    "tree_dirty": false,
+    "test_binary_sha256": "258e780bf7623d4878160d8ff8c9ab4480a6bdfbc8a4d7695bde2cb1d1fe7c77",
+    "cuda_plugin_sha256": "855c2e7f32b77838bd192d38dec9b61825e78dd04553cbdd67b730d378954c9f"
+  },
+  "device": {
+    "index": "0",
+    "name": "NVIDIA GeForce RTX 5070 Ti",
+    "uuid": "GPU-8f74b7ef-8b70-3881-1e98-4cef030be7ef",
+    "compute_capability": "12.0",
+    "memory_total_mib": 16303,
+    "driver": "595.99.02",
+    "pcie": "gen5 x4"
+  },
+  "toolchain": {
+    "cuda_toolkit": "Cuda compilation tools, release 13.2, V13.2.86 | Build cuda_13.2.r13.2/compiler.37953736_0",
+    "host": "Linux-7.0.0-38-generic-x86_64-with-glibc2.39",
+    "python": "3.12.3"
+  },
+  "preconditions": {
+    "free_mib_before": 15574,
+    "used_mib_before": 260,
+    "compute_contexts_before": [],
+    "allowed_processes": [
+      "moonlight"
+    ],
+    "min_free_mib": 2048,
+    "memory_cap": "16G",
+    "visible": {
+      "CUDA_VISIBLE_DEVICES": "0",
+      "HIP_VISIBLE_DEVICES": "-1",
+      "ROCR_VISIBLE_DEVICES": "-1"
+    }
+  },
+  "memory": {
+    "board_used_baseline_mib": 260,
+    "board_used_peak_mib": 4702,
+    "board_peak_over_baseline_mib": 4442,
+    "board_free_min_mib": 11132,
+    "peak_at_s_after_start": 6.544,
+    "board_samples_during_run": 761,
+    "sample_interval_ms": 100,
+    "child_process_peak_mib": 4434,
+    "child_samples": 378,
+    "board_used_after_mib": 260,
+    "compute_contexts_after": [],
+    "host_paged_allocation_scan": {
+      "calls_searched": [
+        "cudaMallocManaged",
+        "cudaHostAlloc",
+        "cudaMallocHost",
+        "cudaHostRegister",
+        "cuMemAllocManaged",
+        "cuMemHostAlloc",
+        "cuMemAllocHost"
+      ],
+      "scope": [
+        "native/backends/cuda",
+        "backend/app/kernels/src"
+      ],
+      "found": [
+        "native/backends/cuda/src/cuda_context.cpp: cudaHostAlloc",
+        "native/backends/cuda/src/vendor.cpp: cudaHostAlloc"
+      ]
+    }
+  },
+  "log": {
+    "path": "Temp/gpu_check/20261103-134250/cuda_h3_transformer_test.log",
+    "timeline": "Temp/gpu_check/20261103-134250/gpu_memory_timeline.csv",
+    "tail": [
+      "  against the engine's own bfloat16 outputs: video_out 6.326e-02, audio_out 1.014e-01 (information, not judged)",
+      "[     OK ] h3_transformer_cuda.the_whole_call_in_bfloat16_with_the_fused_attention",
+      "[ RUN    ] h3_transformer_cuda.step_timing_flash_at_the_832x480_22_frame_size",
+      "h3 transformer, 3850 rows, bf16, FLASH attention, real checkpoint (create 0.67 s, job 1.61 s):",
+      "  step 0: 10.37 s  (embed 0.00, decode+upload 9.49, device wait 0.85, head 0.00; layers decoded on the device 245, on the host 0)",
+      "  step 1: 8.04 s  (embed 0.00, decode+upload 7.16, device wait 0.85, head 0.00; layers decoded on the device 250, on the host 0)",
+      "    against step 0: 0 of 262080 video values and 0 of 2688 audio values differ",
+      "  step 2: 3.93 s  (embed 0.00, decode+upload 3.06, device wait 0.85, head 0.00; layers decoded on the device 250, on the host 0)",
+      "    against step 0: 0 of 262080 video values and 0 of 2688 audio values differ",
+      "  => steady 5.98 s per step (best 3.93 s); the Phase 3 gate: dense-flash ceiling 10.54 s, converged target 7.47 s",
+      "[     OK ] h3_transformer_cuda.step_timing_flash_at_the_832x480_22_frame_size",
+      "4 tests run, 0 failed, 0 skipped (75.71 s)"
+    ]
+  }
+}

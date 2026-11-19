@@ -1,5 +1,5 @@
 /*
- * Zethus backend plugin ABI, version 1.18.
+ * Zethus backend plugin ABI, version 1.23.
  *
  * A backend plugin is a shared library (zethus_backend_<name>.dll or libzethus_backend_<name>.so)
  * that exports exactly one symbol, zethus_backend_get_api. The host calls it with the ABI revision it
@@ -124,10 +124,46 @@
  *        entry appended to the function table and one bit on describe's flags (ZETHUS_BACKEND_FLAG_MEMORY_COUNTERS), so a host reads
  *        whether a backend counts without making a context. A backend that does not count answers ZETHUS_ERROR_UNSUPPORTED and
  *        writes nothing: a zero is never how it says so. The rules are in the block above the function table.
- *   1.17 ROW_NORM L2_CLAMP, the Wan causal VAE's normalization: eps floors the L2 denominator, not an additive
- *        epsilon in the mean of squares. No descriptor layout or function table change.
- *   1.18 DIV_ROWS (kind 32), literal float32 per-column division, and FINITE_ROWS (kind 33), device row-finite
- *        metadata. No descriptor layout or function table change.
+ *   1.17 FLASH_ATTN takes heads of 64 channels as well as 128 (the video VAE's: 32 heads of 64): head_dim 64, with the scale
+ *        log2(e) / sqrt(64), and q, k, v and out as [rows, heads, 64] at the row stride. Nothing else about the operation changed (the
+ *        same bf16 products, float32 sums, exp2 and one rounding of the output), and VEDA_SPARSE_ATTN stays on heads of 128. It uses the
+ *        fields it always did, so the descriptor and the function table did not change. A backend that predates 1.17, or one whose
+ *        kernels are written for 128 only, answers UNSUPPORTED to head_dim 64 as it always has (the descriptor is well formed), which a
+ *        host reads as "run the unfused attention", never as a wrong result.
+ *   1.18 DEQUANT_NVFP4 (kind 32), the decode of an NVFP4 weight on the device (ComfyUI's `comfy_quant` {"format": "nvfp4"}): two 4-bit E2M1
+ *        codes to a byte, one E4M3 scale to every 16 values of a row stored in cuBLAS's swizzled 128 x 4 tiles, and the tensor's own scale
+ *        in the descriptor's scalar, become the dense weight the GEMMs read, without the weight ever being expanded on the host and
+ *        uploaded (a quarter of the bytes cross the bus). It is DEQUANT_Q6_K's sibling for the NVFP4 format: every product is formed in
+ *        float32 in the order the specification gives and rounded once to the output type, so every backend returns the same bits and a
+ *        layer decoded on a device is the layer a host decode would have uploaded. It uses the 1.1 fields of zethus_op_desc (rows, cols,
+ *        dtype and scalar), so the descriptor and the function table did not change. A host that finds the kind Unsupported decodes on
+ *        its own (zethus/formats/nvfp4.hpp is that computation).
+ *   1.19 QUANT_NVFP4 (kind 33) and GEMM_NVFP4 (kind 34), the product of an NVFP4 layer on the card's 4-bit matrix units without the weight ever
+ *        being decoded: QUANT_NVFP4 rounds an activation to NVFP4 (ComfyUI's quantize_nvfp4: a per-tensor scale from the largest magnitude,
+ *        one E4M3 scale per 16 values in cuBLAS's swizzled tiles, E2M1 codes) and GEMM_NVFP4 multiplies two such operands (the activation and
+ *        the layer's own codes and scales, as the checkpoint stores them), accumulating in float32 and applying one alpha, the product of the
+ *        two tensor scales, which QUANT_NVFP4 leaves on the device. The two operations use the 1.1 fields of zethus_op_desc only (GEMM_NVFP4
+ *        keeps its output width in `heads`), so the descriptor and the function table did not change. QUANT_NVFP4 is held to the bit like the
+ *        decodes; GEMM_NVFP4 is not (the sums of a matrix unit differ from a host's in their order). A backend without the 4-bit units answers
+ *        Unsupported to both, which a host reads as "decode the weight with DEQUANT_NVFP4 and use the GEMM": the result is the same product of
+ *        the 4-bit weight with a bfloat16 activation instead of a 4-bit one.
+ *   1.20 DEQUANT_W4A8 (kind 35), the decode of a W4A8 weight on the device (`comfy_quant` {"format": "asym_w4a8_int8"}): two 4-bit indices to a
+ *        byte, the layer's own sixteen-entry codebook and one E4M3 scale to every 16 values of a row become the layer's int8 rows, the operand
+ *        of the integer matrix units, without the rows ever being expanded on the host and uploaded (half the bytes of an int8 layer cross the
+ *        bus). Every product is one float32 multiplication rounded once, to the nearest integer with ties to even, and clamped to +-127, so
+ *        every backend returns the same bytes and a layer decoded on a device is the layer a host decode would have uploaded. What follows the
+ *        decode is the W8A8 layer's own path (ROTATE_QUANT_INT8, the integer product and DEQUANT_ACC, the per-channel scale being the column
+ *        scale). It uses the 1.1 fields of zethus_op_desc (rows, cols, dtype and aux_dtype), so the descriptor and the function table did not
+ *        change. A host that finds the kind Unsupported decodes on its own (zethus/formats/w4a8.hpp is that computation).
+ *   1.21 ROW_NORM L2_CLAMP, the Wan causal VAE's normalization: eps floors the L2 denominator, not an additive
+ *        epsilon in the mean of squares. No descriptor layout or function table change. (Numbered 1.17 on the
+ *        AMD line before the CUDA line's 1.17-1.20 above; renumbered in the merge, flag bit unchanged.)
+ *   1.22 DIV_ROWS (kind 36), literal float32 per-column division, and FINITE_ROWS (kind 37), device row-finite
+ *        metadata. No descriptor layout or function table change. (Numbered 1.18 with kinds 32/33 on the AMD
+ *        line; renumbered in the merge because kinds 32-35 went to the NVFP4/W4A8 series above.)
+ *   1.23 CONV REFLECT_AXIS0/1/2, the mirror-at-the-edge padding a VAE encoder's reflect pad asks for; refused
+ *        together with the REPLICATE bit of the same axis. No descriptor layout or function table change.
+ *        (Numbered 1.19 on the AMD line; renumbered in the merge, flag bits unchanged.)
  */
 #ifndef ZETHUS_ABI_BACKEND_H
 #define ZETHUS_ABI_BACKEND_H
@@ -140,7 +176,7 @@ extern "C" {
 #endif
 
 #define ZETHUS_ABI_VERSION_MAJOR 1u
-#define ZETHUS_ABI_VERSION_MINOR 19u
+#define ZETHUS_ABI_VERSION_MINOR 23u
 
 #if defined(_WIN32)
 #define ZETHUS_EXPORT __declspec(dllexport)
@@ -393,7 +429,7 @@ typedef struct zethus_gemm_report {
  *                only when its flag is set. x and y are [rows, cols]; weight, scale, shift are [cols].
  *                  v = x
  *                  RMS:     v = v * (1 / sqrt(mean over the row of x^2 + eps)), eps >= 0
- *                  L2_CLAMP: v = (x / max(sqrt(sum over the row of x*x), eps)) * sqrt(cols)     (ABI 1.17)
+ *                  L2_CLAMP: v = (x / max(sqrt(sum over the row of x*x), eps)) * sqrt(cols)     (ABI 1.21)
  *                            eps > 0 after rounding to float32; mutually exclusive with RMS.
  *                            eps floors the denominator, not its square, and is never added. The quotient,
  *                            sqrt(cols) multiplication and WEIGHT multiplication round separately in float32.
@@ -456,7 +492,7 @@ typedef struct zethus_gemm_report {
  *                  y[p, co] = bias[co] + sum over k and ci of weight[co, k, ci] * xp[p_a * stride_a + k_a * dilation_a - pad_before_a, ..., ci]
  *                where xp is x extended past its edges along each axis: with zeros, with REPLICATE_AXIS<a> with the
  *                nearest element of that axis (a temporal convolution that repeats the first and the last frame, a
- *                spatial one that pads with zeros), or, from ABI 1.19, with REFLECT_AXIS<a> mirrored about that axis's
+ *                spatial one that pads with zeros), or, from ABI 1.23, with REFLECT_AXIS<a> mirrored about that axis's
  *                edge (-1 reads 1, -2 reads 2, E reads E-2, E+1 reads E-3; a pad that reaches past the mirrored half is
  *                refused). REPLICATE and REFLECT are refused together on one axis. Products are float32 and so is the
  *                sum, or wider (the order of accumulation is the backend's); the bias joins the sum before the one
@@ -504,14 +540,14 @@ typedef struct zethus_gemm_report {
  * attn_index_query_stride, attn_head_group); cols and eps are 0, and so is every 1.2 geometry field. A descriptor whose
  * struct_size ends before the 1.4 fields is rejected for them: a host that does not send the geometry cannot ask for
  * these operations. A backend that predates 1.4 answers Unsupported for both, which the caller reads as "this backend
- * cannot run that graph", never as a wrong result. They are bf16 operations on heads of 128: any other dtype or head_dim
- * is answered with Unsupported (well formed, but not what the kernels are written for), not as an invalid descriptor.
+ * cannot run that graph", never as a wrong result. They are bf16 operations on heads of 128 (FLASH_ATTN also on heads of 64 since 1.17): any
+ * other dtype or head_dim is answered with Unsupported (well formed, but not what the kernels are written for), not as an invalid descriptor.
  *
  * Two things differ from the operations above, and both are the point of them. First, rows of q, k, v and out are not
  * packed: attn_row_stride is the distance, in elements, between two consecutive rows of each of the four (0 means
  * heads * head_dim, which is the dense layout), and otherwise at least heads * head_dim, so a projection that leaves q,
  * k and v side by side in one wider row is read where it lies. A row holds the heads one after the other, 128 elements
- * each: element (row r, head h, channel d) of a tensor is at r * stride + h * 128 + d. Second, `scalar` is not the scale
+ * each (head_dim each, 128 or, for FLASH_ATTN since 1.17, 64): element (row r, head h, channel d) of a tensor is at r * stride + h * head_dim + d. Second, `scalar` is not the scale
  * of the scores but the factor a raw q.k product is multiplied by before the base-2 exponential, log2(e) / sqrt(head_dim)
  * for an ordinary softmax attention (0.12751743082459868 for head_dim 128, which is LOG2E / 128 ** 0.5 as the reference
  * computes it in double); it is finite and above 0, and it is rounded to float32 once. The caller computes it, so that
@@ -522,12 +558,13 @@ typedef struct zethus_gemm_report {
  * caller's to allocate so that the memory is accounted for where the weights and activations are).
  *
  * FLASH_ATTN     Dense attention over whole sequences. rows = Sq (the query rows of one sequence), attn_key_rows = Sk
- *                (its key and value rows), attn_batch = B (the sequences), heads = H, head_dim = 128; all >= 1.
+ *                (its key and value rows), attn_batch = B (the sequences), heads = H, head_dim = 128, or 64 (ABI 1.17; the
+ *                scale is then log2(e) / 8, and the rows of q, k, v and out are H heads of 64); all >= 1.
  *                attn_index_head_stride and attn_index_query_stride are 0 (it has no tables); attn_head_group is as below.
  *                aux_dtype is 0. Buffers: q, k, v, out, vt_scratch.
  *                  q, out       B sequences of Sq rows, sequence b starting at row b * Sq
  *                  k, v         B sequences of Sk rows, sequence b starting at row b * Sk
- *                  vt_scratch   [B, H, 128, Sk rounded up to a multiple of 64], bf16
+ *                  vt_scratch   [B, H, head_dim, Sk rounded up to a multiple of 64], bf16
  *                With s[i, j] = the sum over d of q[i, d] * k[j, d] (bf16 products, float32 sum), m[i] the maximum over j of
  *                scale * s[i, j], and p[i, j] = exp2(scale * s[i, j] - m[i]) / the sum over j of exp2(scale * s[i, j] - m[i]):
  *                  out[i, :] = the sum over j of p[i, j] * v[j, :]            (per sequence and head)
@@ -915,9 +952,107 @@ typedef struct zethus_gemm_report {
  *                some of the rows of a weight (blocks and out offset by whole rows, rows the number of them) gives
  *                exactly the rows a call over all of them gives. For a scale that is not finite the bits of the result
  *                are the backend's. out may overlap no other buffer; blocks is not written.
+ *
+ * ABI 1.18. DEQUANT_NVFP4 uses rows, cols, dtype and scalar of the 1.1 layout; aux_dtype, heads, head_dim, eps and flags are 0, and so is
+ * every 1.2, 1.4 and 1.5 field. A backend that predates 1.18 answers Unsupported ("not an operation this backend knows"), which a host
+ * reads as "decode the weight on the host": the result is the product below and a rounding to the output type, the same bits on every
+ * backend, so it does not matter where it is formed.
+ *
+ * DEQUANT_NVFP4 rows x cols, cols a multiple of 16. dtype is the type of the result: F32, BF16 or F16 (any other type is Unsupported: well
+ *                formed, but not what the kernels are written for). scalar is the tensor scale (the checkpoint's weight_scale_2), a float32.
+ *                Buffers: packed, scales, out.
+ *                  packed U8 [rows, cols / 2], row-major: the weight's E2M1 codes as the checkpoint stores them, two to a byte, the FIRST
+ *                         value of a byte in its HIGH nibble. A code is a sign bit (bit 3) and three bits of magnitude indexing
+ *                         {0, 0.5, 1, 1.5, 2, 3, 4, 6}; the code 8 (a negative zero in the format) is +0.
+ *                  scales U8 [ceil(rows / 128) * ceil(cols / 64) * 512]: the E4M3 block scales (bias 7, subnormals below the first
+ *                         exponent, a NaN at S.1111.111, no infinity) in cuBLAS's tiles, one tile per 128 rows by 4 groups (64 values),
+ *                         512 bytes, the tiles in row-tile-major order. The scale of (row r, group g = c / 16) is the byte at
+ *                           ((r / 128 * k_tiles + g / 4) * 32 + r % 32) * 16 + (r % 128 / 32) * 4 + g % 4,   k_tiles = ceil(cols / 64).
+ *                  out    dtype [rows, cols]
+ *                For a weight at (r, c), with code the 4-bit code of its nibble, s the E4M3 byte of its group widened to float32 and t the
+ *                scalar:
+ *                  out[r, c] = rnd(float32(float32(value(code) * s) * t))
+ *                The first product is exact in float32 (a 3-bit magnitude over a 4-bit mantissa); the second is one float32 multiplication
+ *                (to nearest even, nothing fused), and rnd stores it as dtype (rounded again, to nearest even, when dtype is BF16 or
+ *                F16). This is held to the bit, like DEQUANT_INT8 and DEQUANT_Q6_K: every backend returns the same bytes for finite scales,
+ *                so a layer decoded on a device is the layer a host decode would have uploaded. A call over some of the rows of a weight
+ *                (packed and out offset by whole rows, rows the number of them) gives exactly the rows a call over all of them gives
+ *                when the first row is a multiple of 128 and scales is offset by that many whole tile rows (ceil(cols / 64) * 512 bytes
+ *                each); the scales of a call are always counted from its own first row, which then sits at the start of a tile row. For a
+ *                scale that is not finite the bits of the result are the backend's. out may overlap no other buffer; packed and scales
+ *                are not written.
+ *
+ * ABI 1.19. QUANT_NVFP4 uses rows, cols, dtype and scalar of the 1.1 layout, GEMM_NVFP4 rows, cols, heads and dtype; the other 1.1 fields
+ * (aux_dtype, eps, flags, and heads and head_dim where a kind does not name them) are 0, and so is every 1.2, 1.4 and 1.5 field. A backend
+ * that predates 1.19, or has no 4-bit matrix units, answers Unsupported to either kind ("not an operation this backend knows", or by name),
+ * which a host reads as "form the weight with DEQUANT_NVFP4 and use the GEMM".
+ *
+ * QUANT_NVFP4 rows x cols, cols a multiple of 16. dtype is the type of the input: F32 or BF16 (any other type is Unsupported). scalar is the
+ *                layer's tensor scale (the checkpoint's weight_scale_2), a float32. Buffers: in, packed, scales, alpha.
+ *                  in     dtype [rows, cols]
+ *                  packed U8 [rows, cols / 2], row-major, the first value of a byte in its HIGH nibble (DEQUANT_NVFP4's layout); written
+ *                  scales U8 [ceil(rows / 128) * ceil(cols / 64) * 512], DEQUANT_NVFP4's tiles; written. The bytes of a tile that belong
+ *                         to no row of the call or to no group of it (a tile's padding) are written 0.
+ *                  alpha  F32 [1]; written. Its contents are the backend's scratch until the operation finishes, and alpha afterwards.
+ *                The input is widened to float32 and quantized as ComfyUI's comfy_kitchen quantize_nvfp4 does it:
+ *                  amax = the largest |in| of the whole tensor; t = amax / 2688 (float32, to nearest even; 2688 = 448 * 6), and t = 1
+ *                  when amax is 0.
+ *                  for each group of 16 values of a row, b = the largest |x| of the group; v = (b / 6) / t (two float32 divisions),
+ *                  clamped to at most 448; the scale byte is the E4M3 value nearest to v, ties to the even code (the largest finite
+ *                  value saturates, a v below half the smallest subnormal is 0); s = the byte's value widened to float32;
+ *                  u = t * s (one float32 multiplication). A group with u == 0 has all its codes 0; otherwise each code is the E2M1 value
+ *                  nearest to clamp(x / u, -6, 6) (one float32 division), ties to the even code: the magnitude index is the number
+ *                  of the thresholds 0.25 (>), 0.75 (>=), 1.25 (>), 1.75 (>=), 2.5 (>), 3.5 (>=), 5 (>) the magnitude passes, with the sign
+ *                  in bit 3 (a negative value that rounds to zero is code 8, not 0).
+ *                  alpha[0] = t * scalar (one float32 multiplication).
+ *                Held to the bit: every backend returns the same bytes for finite input. The tensor of a call is the tensor the scale is
+ *                taken over, so a caller that splits one activation across calls gets one scale per call. A non-finite input leaves the
+ *                bits of all outputs the backend's. in is not written; the outputs may overlap no other buffer.
+ *
+ * GEMM_NVFP4 rows x cols x heads, rows = M (the activation's rows), cols = K (its width and the layer's input width) and heads = N (the layer's
+ *                output width); K a multiple of 64 and N a multiple of 16 (any other is Unsupported: well formed, but not a shape the
+ *                library behind it takes). dtype is the type of the result: F32 or BF16. Buffers: x, x_scales, w, w_scales, alpha, out.
+ *                  x        U8 [M, K / 2]       an activation as QUANT_NVFP4 wrote it
+ *                  x_scales U8 [ceil(M / 128) * ceil(K / 64) * 512]
+ *                  w        U8 [N, K / 2]       the layer's codes as the checkpoint stores them
+ *                  w_scales U8 [ceil(N / 128) * ceil(K / 64) * 512]
+ *                  alpha    F32 [1]             t_x * t_w, as QUANT_NVFP4 left it
+ *                  out      dtype [M, N]        row-major; written
+ *                With xv(m, k) = value(code) * s over x's and wv(n, k) over w's (a code's value and its E4M3 scale as in DEQUANT_NVFP4,
+ *                no tensor scale):
+ *                  out[m, n] = rnd(alpha * sum over k of xv(m, k) * wv(n, k))
+ *                The products are exact in float32 and the sum is formed in float32 in an order the backend chooses (a matrix unit's), so a
+ *                backend's result is within float32 summation error of the exact one before the one rounding to dtype, and it is not held
+ *                to the bit. A call over some of the rows of a layer (w and w_scales offset by whole rows, N the number of them) gives the
+ *                rows a call over all of them gives, up to that summation order, when the first row is a multiple of 128 and w_scales is
+ *                offset by that many whole tile rows (ceil(K / 64) * 512 bytes each). out may overlap no other buffer; nothing else is written.
+ *
+ * ABI 1.20. DEQUANT_W4A8 uses rows, cols, dtype and aux_dtype of the 1.1 layout; scalar, heads, head_dim, eps and flags are 0, and so is every 1.2,
+ * 1.4 and 1.5 field. A backend that predates 1.20 answers Unsupported ("not an operation this backend knows"), which a host reads as "decode the
+ * rows on the host": the result is the definition below, the same bytes on every backend, so it does not matter where it is formed.
+ *
+ * DEQUANT_W4A8 rows x cols, cols a multiple of 16 (the group of the files that exist). dtype is the type of the result and is I8 (any other type
+ * is Unsupported: well formed, but not what the kernels are written for); aux_dtype is the type of the codebook and is F32 (any other is
+ *                Unsupported). Buffers: packed, scales, codebook, out.
+ *                  packed   U8 [rows, cols / 2], row-major: the layer's 4-bit indices as the checkpoint stores them, two to a byte, the FIRST
+ *                           value of a byte (the even column) in its LOW nibble (the opposite of DEQUANT_NVFP4's).
+ *                  scales   U8 [rows, cols / 16]: the E4M3 group scales (bias 7, subnormals below the first exponent, a NaN at S.1111.111, no
+ *                           infinity), row-major, one per 16 consecutive values of a row (no tiles: the checkpoint stores them plainly).
+ *                  codebook F32 [16]: the value index i stands for.
+ *                  out      I8 [rows, cols]
+ *                For a weight at (r, c), with i the 4-bit index of its nibble and s the E4M3 byte of its group widened to float32:
+ *                  p = float32(codebook[i] * s)                 one float32 multiplication, to nearest even, nothing fused
+ *                  out[r, c] = 0                                if p is NaN
+ *                            = clamp(rint(p), -127, 127)        otherwise, rint rounding to the nearest integer with ties to even; -128 is
+ *                                                               never written, and an infinity saturates
+ *                This is held to the bit, like DEQUANT_INT8 and DEQUANT_NVFP4: every backend returns the same bytes, so a layer decoded on a
+ *                device is the layer a host decode would have uploaded. A call over some of the rows of a layer (packed, scales and out offset
+ *                by whole rows, rows the number of them) gives exactly the rows a call over all of them gives. out may overlap no other
+ *                buffer; packed, scales and codebook are not written. The layer's per-channel scale (`weight_s_channel`) is not part of the
+ *                decode: it is the column scale of the DEQUANT_ACC that ends the layer's integer product.
  */
 /*
- * ABI 1.18. Both operations use rows and cols of at least 1, dtype and aux_dtype of the existing 1.1 descriptor.
+ * ABI 1.22. Both operations use rows and cols of at least 1, dtype and aux_dtype of the existing 1.1 descriptor.
  * flags, eps, scalar, heads, head_dim, reserved and every unused geometry, attention and Veda field are 0.
  * Recognized but unsupported types are well formed and answer UNSUPPORTED; unknown dtype codes are malformed.
  * Buffer extents and the existing 32-bit element-index limit are checked before execution. No host fallback.
@@ -985,8 +1120,16 @@ enum {
   /* ABI 1.15 */
   ZETHUS_OP_DEQUANT_Q6_K = 31,
   /* ABI 1.18 */
-  ZETHUS_OP_DIV_ROWS = 32,
-  ZETHUS_OP_FINITE_ROWS = 33
+  /* ABI 1.18 */
+  ZETHUS_OP_DEQUANT_NVFP4 = 32,
+  /* ABI 1.19 */
+  ZETHUS_OP_QUANT_NVFP4 = 33,
+  ZETHUS_OP_GEMM_NVFP4 = 34,
+  /* ABI 1.20 */
+  ZETHUS_OP_DEQUANT_W4A8 = 35,
+  /* ABI 1.22 (renumbered from 1.18: kinds 32/33 went to the NVFP4/W4A8 series) */
+  ZETHUS_OP_DIV_ROWS = 36,
+  ZETHUS_OP_FINITE_ROWS = 37
 };
 
 /* VSA_SELECT's limits: the regions its table holds and the tiles of one call (the sparse attention runs at most 512, so this is not the
@@ -1002,7 +1145,7 @@ enum {
   ZETHUS_ROWNORM_SHIFT = 1u << 3,
   ZETHUS_ROWNORM_SCALE_PLUS_ONE = 1u << 4,
   ZETHUS_ROWNORM_SILU = 1u << 5, /* ABI 1.2 */
-  ZETHUS_ROWNORM_L2_CLAMP = 1u << 6, /* ABI 1.17: eps is an L2 denominator floor, incompatible with RMS */
+  ZETHUS_ROWNORM_L2_CLAMP = 1u << 6, /* ABI 1.21: eps is an L2 denominator floor, incompatible with RMS */
   ZETHUS_SOFTMAX_OUTPUT_AUX = 1u << 0,
   ZETHUS_HEADS_SPLIT_ROPE = 1u << 0,
   ZETHUS_HEADS_MERGE_GATE = 1u << 0,
@@ -1011,7 +1154,7 @@ enum {
   ZETHUS_CONV_REPLICATE_AXIS0 = 1u << 1,
   ZETHUS_CONV_REPLICATE_AXIS1 = 1u << 2,
   ZETHUS_CONV_REPLICATE_AXIS2 = 1u << 3,
-  /* ABI 1.19: the mirror-at-the-edge padding a VAE encoder's reflect pad asks for; refused together with the
+  /* ABI 1.23: the mirror-at-the-edge padding a VAE encoder's reflect pad asks for; refused together with the
      REPLICATE bit of the same axis. */
   ZETHUS_CONV_REFLECT_AXIS0 = 1u << 4,
   ZETHUS_CONV_REFLECT_AXIS1 = 1u << 5,

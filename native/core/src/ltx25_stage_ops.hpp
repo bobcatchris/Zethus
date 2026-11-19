@@ -41,13 +41,13 @@ struct LinearDevice {
   std::uint32_t in{0};
   std::uint32_t group{0};            // ConvRot group size; 0: the layer takes its input as it is
   // A W8A8 layer (ABI 1.9, StageOps::upload_int8_layer): `weight` then holds the int8 rows as the checkpoint stores them (already rotated by
-  // the ConvRot matrix), [out, in], and `wscale` their float32 scales, [out]. Such a layer has no bias and a group of 256, and is applied by
+  // the ConvRot matrix), [out, in], and `wscale` their float32 scales, [out]. Such a layer has a group of 256 and a bias only where int8_bias_allowed says so, and is applied by
   // int8_product instead of the GEMM of the activation type.
   std::optional<host::Buffer> wscale{};  // `{}` so that the layers built from a weight alone, `LinearDevice{weight, ..., group}`, are complete
   bool int8{false};                      // aggregates under GCC's -Wmissing-field-initializers
-  // A W8A8 layer whose int8 rows are formed on the device from 4-bit indices (StageOps::refill_w4a8_layer, zethus_backend_w4a8_decode) rather
-  // than copied: it waits for its block in the layer's own standby (Standby::Kind::W4a8: the indices, the group scales, the codebook and the
-  // row scales, decoded into `weight` at the activation), not in a second set of int8 layers.
+  // ABI 1.20: a W8A8 layer whose int8 rows are formed on the device from 4-bit indices (StageOps::refill_w4a8_layer, DEQUANT_W4A8) rather than copied: it waits for its
+  // block in the layer's own standby (Standby::Kind::W4a8: the indices, the group scales, the codebook and the row scales, decoded into `weight` at the activation), not in
+  // a second set of int8 layers.
   bool w4a8{false};
 
   // A low-rank adapter beside the layer (Z-179, StageOps::add_branches): the layer's output gets `factor * B (A x)` added, A being [rank, in] and B
@@ -58,18 +58,26 @@ struct LinearDevice {
   // Streaming ahead (StageOps::prefetch_layer, ABI 1.10): what the layer is to hold next, on its way to the device while the layer is in use.
   // The buffers are made by the first prefetch and kept. A layer that is int8 in the checkpoint waits as its rows and scales (Quantized) and
   // DEQUANT_INT8 forms the weight in `weight` from them when the layer is activated; any other layer waits as the weight itself (Encoded), in
-  // the activation type, and the buffer is swapped with `weight`. Either way the biases are swapped with the layer's.
+  // the activation type, and the buffer is swapped with `weight`. A W8A8 layer (`int8`) waits as its rows and scales too, but they are what the
+  // layer's product reads, so nothing is decoded: `weight` (the rows) and `wscale` are swapped with the standby's `weight` and `scale` (Int8).
+  // Either way the biases are swapped with the layer's.
   struct Standby {
-    enum class Kind : std::uint8_t { None, Quantized, Encoded, BlockQuant, W4a8 };
+    // Nvfp4 (ABI 1.18): the layer's packed codes and swizzled block scales wait (in these buffers, or named in the resident cache), and
+    // DEQUANT_NVFP4 forms the weight in `weight` from them when the layer is activated.
+    enum class Kind : std::uint8_t { None, Quantized, Encoded, BlockQuant, Int8, Nvfp4, W4a8 };
     Kind kind{Kind::None};
-    // W4a8: the layer's packed 4-bit indices ([out, in / 2] bytes), group scales ([out, in / 16] E4M3 bytes) and 16-entry codebook wait (in
-    // these buffers, or named in the resident cache), with the row scales in `scale`; w4a8_decode forms the int8 rows in `weight` from them
-    // when the layer is activated, and `scale` is swapped with `wscale`.
+    std::optional<host::Buffer> nvfp4_codes;   // Nvfp4: the packed E2M1 codes, [out, in / 2] bytes
+    std::optional<host::Buffer> nvfp4_scales;  // Nvfp4: the swizzled E4M3 block scales, scale_storage_bytes(out, in)
+    std::optional<std::size_t> nvfp4_codes_cache, nvfp4_scales_cache;  // Nvfp4: the cache entries, for the part that already sits in the resident cache
+    double nvfp4_scalar{0.0};                  // Nvfp4: the tensor scale
+    bool nvfp4_fp4{false};                     // Nvfp4: the layer is activated as codes for the 4-bit product (LinearDevice::Fp4) and nothing is decoded
+    // W4a8 (ABI 1.20): the layer's packed 4-bit indices ([out, in / 2] bytes), group scales ([out, in / 16] E4M3 bytes) and 16-entry codebook wait (in these buffers, or named in
+    // the resident cache), with the row scales in `scale`; DEQUANT_W4A8 forms the int8 rows in `weight` from them when the layer is activated, and `scale` is swapped with `wscale`.
     std::optional<host::Buffer> w4a8_codes, w4a8_scales, w4a8_book;
     std::optional<std::size_t> w4a8_codes_cache, w4a8_scales_cache;
     std::optional<host::Buffer> q;       // Quantized: the int8 rows, [out, in]
-    std::optional<host::Buffer> scale;   // Quantized: their float32 scales, [out]
-    std::optional<host::Buffer> weight;  // Encoded: the weight in the activation type, as `weight` holds it
+    std::optional<host::Buffer> scale;   // Quantized and Int8: the rows' float32 scales, [out]
+    std::optional<host::Buffer> weight;  // Encoded: the weight in the activation type, as `weight` holds it; Int8: the int8 rows, as `weight` holds them
     std::optional<host::Buffer> blocks;  // BlockQuant (ABI 1.15): the Q6_K blocks, [out, (in / 256) * 210] as bytes
     std::optional<std::size_t> blocks_cache;  // BlockQuant, when the blocks already sit in the resident cache: its index there
     std::optional<host::Buffer> bias;    // float32, when the layer has a bias
@@ -80,6 +88,18 @@ struct LinearDevice {
 
   // The adapters beside the layer now, in stack order; none for a layer no adapter addresses.
   std::vector<Branch> branches{};
+
+  // ABI 1.19 (BlockOptions::nvfp4_compute): a layer an NVFP4 checkpoint stores, kept as it is stored for the card's 4-bit product (StageOps::fp4_product). While
+  // `active` the layer's product reads these, not `weight`: the packed E2M1 codes, [out, in / 2] bytes, and the swizzled E4M3 block scales (the layer's own
+  // buffers, which streaming swaps with the standby's, or entries of the resident cache), and `scalar`, the tensor scale that joins the product's alpha. `weight`
+  // keeps its size beside them, because the next block may bring this layer in 16 bits, and a layer that is not active is multiplied through `weight` as it always
+  // was. Every function that writes the layer another way clears `active`.
+  struct Fp4 {
+    bool active{false};
+    std::optional<host::Buffer> codes, scales;
+    std::optional<std::size_t> codes_cache, scales_cache;  // StageOps::q6k_cache indices, when the bytes sit in the resident cache instead
+    double scalar{0.0};
+  } fp4{};
 };
 
 class StageOps {
@@ -163,19 +183,11 @@ class StageOps {
   enum class HeadRopeSupport : std::uint8_t { Unknown, Yes, No };
   HeadRopeSupport head_rope_support{HeadRopeSupport::Unknown};
   Status probe_head_rope(std::uint32_t pairs);
-  // Whether the backend has FLASH_ATTN (ABI 1.4) for bf16 heads of this stage's width: unknown until probe_flash_attn has asked. It asks
-  // with one small operation (one query row against one key row) on scratch buffers whose contents it does not set, and never fails because
-  // the operation is missing, only when the scratch cannot be allocated. An F32 stage never asks: the operation is a bf16 one.
-  enum class FlashSupport : std::uint8_t { Unknown, Yes, No };
-  FlashSupport flash_support{FlashSupport::Unknown};
-  Status probe_flash_attn();
   Status bias_add(const host::Buffer& x, DType type, std::uint64_t rows, std::uint64_t cols, const host::Buffer& bias);
   Status gelu(const host::Buffer& x, std::uint64_t rows, std::uint64_t cols);
   // [tokens, heads * head_dim] to head-major [heads, tokens, head_dim], with split RoPE when `cos` and `sin` (float32, [heads, tokens,
   // head_dim / 2]) are given.
   Status heads_split(const host::Buffer& x, const host::Buffer& y, std::uint64_t tokens, const host::Buffer* cos, const host::Buffer* sin);
-  // y[t, h*d + i] = x[h, t, i]: the plain transpose, without the gate.
-  Status heads_merge(const host::Buffer& x, const host::Buffer& y, std::uint64_t tokens);
   // y[t, h*d + i] = x[h, t, i] * 2 * sigmoid(gate[t, h])
   Status heads_merge_gated(const host::Buffer& x, const host::Buffer& y, std::uint64_t tokens, const host::Buffer& gate);
   // x = x + a * gate over `rows` rows of `cols` from row `row0`, the gate being row `gate_row` (`cols` wide) of the float32 table `vec`.
@@ -245,13 +257,35 @@ class StageOps {
                       const std::function<Result<BlockQuantLinear>()>& blockquant,
                       const std::function<Result<QuantizedLinear>()>& quantized, const std::function<Result<EncodedLinear>()>& encoded,
                       WeightDecodeCounts& counts);
+  // The twin of refill_quantized_layer for a layer left as an NVFP4 checkpoint stores it (Nvfp4Linear): the packed E2M1 codes and the swizzled
+  // E4M3 block scales go to the device as they are (about 0.53 bytes per weight against 2 for bfloat16, no host decode) and one DEQUANT_NVFP4
+  // (ABI 1.18) forms the weight in the activation type, in the weight buffer of the layer it replaces: the same bytes the host decode would have
+  // uploaded. The checks are refill_quantized_layer's. Errc::Unsupported, with nothing written, means the backend has no such operation for this
+  // activation type (it is remembered: the next calls answer at once); the caller decodes that layer on the host.
+  // `as_fp4` keeps the codes for the 4-bit product instead (LinearDevice::Fp4: no decode, the layer's product reads the codes); Errc::Unsupported, with nothing
+  // written, when the backend has no 4-bit units (fp4_support) or the layer has a bias.
+  Status refill_nvfp4_layer(LinearDevice& device, const std::string& what, const Nvfp4Linear& w, std::uint32_t want_out, std::uint32_t want_in,
+                            bool as_fp4 = false);
   // Whether refill_quantized_layer has found the backend able to decode on the device: unknown until the first layer has tried.
   enum class DeviceDecode : std::uint8_t { Unknown, Yes, No };
   DeviceDecode device_decode{DeviceDecode::Unknown};
   // The same question for DEQUANT_Q6_K (refill_blockquant_layer, probe_q6k_decode).
   DeviceDecode q6k_decode{DeviceDecode::Unknown};
-  // And for zethus_backend_w4a8_decode (form_w4a8_rows, prefetch_w4a8_layer).
+  // And for DEQUANT_NVFP4 (refill_nvfp4_layer).
+  DeviceDecode nvfp4_decode{DeviceDecode::Unknown};
+  // ABI 1.20: a layer a W4A8 checkpoint stores (W4a8Linear). The indices and group scales go to the device as they are (about 0.56 bytes per weight against 1 for the int8
+  // rows, 2 for bfloat16) and one DEQUANT_W4A8 forms the int8 rows of a W8A8 layer in its `weight` buffer, the row scales going into `wscale`; the layer is applied exactly as
+  // a W8A8 layer is (int8_product), so the rows are the ones the host decode would have uploaded. The first form makes the layer (LinearDevice::int8 and ::w4a8), the second
+  // writes into the buffers of one that exists. A backend without DEQUANT_W4A8 (or one that declines it) has the rows decoded on the host and uploaded: the same bytes, and
+  // the layer is the same layer. The checks are check_int8_layer's, and the layer has a bias only where int8_bias_allowed says so.
+  Result<LinearDevice> upload_w4a8_layer(const std::string& what, const W4a8Linear& w, std::uint32_t want_out, std::uint32_t want_in);
+  Status refill_w4a8_layer(LinearDevice& device, const std::string& what, const W4a8Linear& w, std::uint32_t want_out, std::uint32_t want_in);
+  // The same question as nvfp4_decode, for DEQUANT_W4A8 (form_w4a8_rows).
   DeviceDecode w4a8_decode{DeviceDecode::Unknown};
+  Status check_w4a8_layer(const std::string& what, const W4a8Linear& w, std::uint32_t want_out, std::uint32_t want_in) const;
+  // The int8 rows of `w` into `rows` (out * in bytes): DEQUANT_W4A8 from the indices staged through the resident cache or the shared scratches, else the host decode.
+  Status form_w4a8_rows(const W4a8Linear& w, const host::Buffer& rows);
+  std::optional<host::Buffer> w4a8_book;  // the codebook of the layer being formed (16 float32), read by the DEQUANT_W4A8 queued right behind its upload
 
   // The resident Q6_K cache: the blocks of the layers this stage has decoded, kept on the device as they are (210 bytes
   // per 256 weights) so a later forward of the same checkpoint decodes them again without the upload. An entry is
@@ -295,6 +329,7 @@ class StageOps {
   } q6k_stats;
   std::uint64_t q6k_cache_used{0};
   std::optional<std::uint64_t> q6k_cache_budget;
+  bool q6k_cache_budget_named = false;  // the budget came from ZETHUS_Q6K_CACHE_MB (settled with it): the card's ceiling then does not apply
   // The cache index of these blocks, when they are already resident.
   std::optional<std::size_t> q6k_cache_find(std::span<const std::byte> blocks) const;
   // Where cache entry `index` sits on the device.
@@ -305,6 +340,14 @@ class StageOps {
   // is recorded by this: the caller records it once its bytes are on their way. An allocation failure is the caller's
   // error and consumes nothing.
   Result<std::pair<std::size_t, std::uint64_t>> q6k_cache_place(std::uint64_t bytes);
+  // What q6k_cache_place answers (as the arena) when the card has no room left for the entry: the device's own ceiling on the cache, below. Nothing
+  // is allocated or consumed, and the caller stages the entry's blocks through the scratch, as for a budget with no room.
+  static constexpr std::size_t kQ6kNoRoom = ~std::size_t{0};
+  // The most memory the card may hold in use (everything on it, this process's and the desktop's alike) before the cache stops growing, on a card too small
+  // to hold the whole model beside a job's working set: the gateway's own cap of the card (the smaller of the card's total less 2 GiB and 85% of it) less
+  // the room the job's working set grows into after the cache has filled (kQ6kJobGrowth; ZETHUS_Q6K_JOB_GROWTH_MB names another, a diagnostic knob and not
+  // a setting). Nothing on a card of 20 GiB or more, which holds the model and the working set and keeps the free-memory rule its claims were measured under.
+  std::optional<std::uint64_t> q6k_device_ceiling_bytes(std::uint64_t total_bytes) const;
   // The plan of the cache (Z-299): the entries of one block of `blocks` alike have been staged, so the stage expects
   // that many times what it holds, and sizes the arenas it opens from here on by it. Called once by whoever knows the
   // block count, after the first block's layers and before the second's; a later call, or one before any entry, does nothing.
@@ -361,10 +404,24 @@ class StageOps {
                         const std::function<Result<BlockQuantLinear>()>& blockquant,
                         const std::function<Result<QuantizedLinear>()>& quantized, const std::function<Result<EncodedLinear>()>& encoded,
                         std::uint64_t after_mark);
-  // The indices and group scales of a W4A8 layer queued into the standby buffers (or the resident cache) after `after_mark`, to be decoded by
-  // zethus_backend_w4a8_decode when activate_layer runs.
-  Status prefetch_w4a8_layer(LinearDevice& device, const std::string& what, const W4a8Linear& w, std::uint32_t want_out, std::uint32_t want_in,
-                             std::uint64_t after_mark);
+  // The NVFP4 way of prefetch_layer (ABI 1.18): the packed codes and the block scales go up as the checkpoint stores them (the resident cache takes
+  // them where it has room, as for refill_nvfp4_layer), and DEQUANT_NVFP4 forms the weight at the activation, on the compute stream, after the block
+  // before and before the block that follows. The standby buffers are read by that operation, so the caller's `after_mark` for them must be a mark
+  // taken after the activation was queued (H3Block::prefetch takes the later of its caller's and its own). Unsupported where the backend has no
+  // DEQUANT_NVFP4 for this stage's activation type, or for a layer with a bias.
+  // `as_fp4`: the activation keeps the codes for the 4-bit product instead of decoding them, by swapping the standby's buffers with the layer's
+  // (LinearDevice::Fp4), so the standby buffers the next prefetch fills are the ones the block before last read: the caller's `after_mark` is then the mark
+  // taken after that block's run, as for a W8A8 layer, and no activation mark is needed. The resident cache's arenas are different: one buffer holds many layers,
+  // and a run reads them for as long as it lasts (not for the length of a decode), so a copy that places a new entry in an arena has to wait for the latest run
+  // that read it: `arena_mark` (default: `after_mark`) is a mark taken after that run was queued. An entry already in the cache costs no copy, so the wait is
+  // paid by the pass that fills the cache and by no other.
+  Status prefetch_nvfp4_layer(LinearDevice& device, const std::string& what, const Nvfp4Linear& w, std::uint32_t want_out, std::uint32_t want_in,
+                              std::uint64_t after_mark, bool as_fp4 = false, std::optional<std::uint64_t> arena_mark = std::nullopt);
+  // The W4A8 way of prefetch_layer (ABI 1.20): the indices, the group scales, the codebook and the row scales go up as the checkpoint stores them (the resident cache takes the
+  // two large runs where it has room), and DEQUANT_W4A8 forms the int8 rows in the layer's own buffer when the layer is activated, on the compute stream, after the block before
+  // and before the block that follows, the row scales taking the place of the layer's by a swap. The standby buffers are read by that operation, so `after_mark` is the later of
+  // the caller's and the activation's, as for prefetch_nvfp4_layer. Unsupported where the backend has no DEQUANT_W4A8, or for a layer with a bias.
+  Status prefetch_w4a8_layer(LinearDevice& device, const std::string& what, const W4a8Linear& w, std::uint32_t want_out, std::uint32_t want_in, std::uint64_t after_mark);
   // `keep`: the activation of a set the resident bank holds (Z-188). The set stays what it is, ready to be activated again: the DEQUANT_INT8 reads
   // its rows and scales and leaves them (the weight is formed in the layer's own buffer, as always), the buffers that are swapped in (an encoded
   // weight, the biases, the adapters' factors) are swapped, not consumed, and `deactivate_layer` swaps them back. A layer waiting as Q6_K blocks
@@ -392,6 +449,51 @@ class StageOps {
   Status check_target(const LinearDevice& device, const std::string& what, std::uint32_t out, std::uint32_t in, std::uint32_t group,
                       bool has_bias) const;
 
+  // ------------------------------------------------------------------------------------------ the 4-bit product (ABI 1.19)
+  // A layer kept as NVFP4 codes (LinearDevice::Fp4) is applied the way ComfyUI applies these files on a card with 4-bit matrix units: QUANT_NVFP4 rounds the
+  // activation to the same format (one tensor scale, a block scale per 16 values, E2M1 codes; the alpha it writes holds the layer's tensor scale too), and
+  // GEMM_NVFP4 forms `dst = alpha * (activation codes . weight codes)` for rows part_row0 .. part_row0 + part_rows of the layer, in float32 sums and one
+  // rounding to `dst_type`. A layer that is applied in parts (qkv, fc1) quantizes its input once.
+  //
+  // Whether the backend has the two operations for this activation type: unknown until probe_fp4 has asked. It runs one small product on scratch buffers and
+  // never fails because something is missing, only when the scratch cannot be allocated.
+  enum class Fp4Support : std::uint8_t { Unknown, Yes, No };
+  Fp4Support fp4_support{Fp4Support::Unknown};
+  Status probe_fp4();
+  // The quantized activation [rows, cols]: its packed codes, its swizzled block scales and its alpha (float32, one); grown to the largest asked for.
+  std::optional<host::Buffer> fp4_x_codes, fp4_x_scales, fp4_alpha;
+  std::uint64_t fp4_x_codes_bytes{0}, fp4_x_scales_bytes{0};
+  Status ensure_fp4_act(std::uint64_t rows, std::uint64_t cols);
+  static std::uint64_t fp4_scale_bytes(std::uint64_t rows, std::uint64_t cols) noexcept {
+    return ((rows + 127) / 128) * ((cols + 63) / 64) * 512;
+  }
+  // Whether a layer of `out` rows and `in` columns, applied in parts of `part_rows` rows (out for a layer applied whole), is one the 4-bit product takes: the
+  // columns a multiple of 64, the rows of a part a multiple of 16 and, when the layer is cut into parts, of 128 (a part after the first is a run of whole scale
+  // tiles of the layer).
+  static bool fp4_shape_ok(std::uint64_t out, std::uint64_t in, std::uint64_t part_rows) noexcept {
+    return in != 0 && in % 64 == 0 && part_rows != 0 && part_rows % 16 == 0 && out % part_rows == 0 && (part_rows == out || part_rows % 128 == 0);
+  }
+  bool fp4_x_ok{false};  // the scratch above holds the last fp4_quantize's result (false: the backend refused the quantization, and the parts go the other way)
+  // The activation `input` ([rows, layer.in], the layer's own input) rounded to NVFP4 in the scratch above, with the layer's tensor scale in the alpha.
+  Status fp4_quantize(const LinearDevice& layer, const BufferRef& input, std::uint64_t rows);
+  // One part of the layer against the activation fp4_quantize just rounded. Where the backend refuses the product for this shape (Errc::Unsupported) the
+  // part is formed the other way instead (DEQUANT_NVFP4 of those rows into a scratch, then the GEMM of the activation type on `input`), once said on stderr,
+  // so a shape the units do not take costs time and not the job.
+  Status fp4_part(const LinearDevice& layer, const BufferRef& input, std::uint64_t rows, std::uint64_t part_row0, std::uint64_t part_rows,
+                  const BufferRef& dst, DType dst_type);
+  // fp4_quantize and fp4_part for the layer whole: what linear_product does for an active layer.
+  Status fp4_product(const LinearDevice& layer, const BufferRef& input, std::uint64_t rows, const BufferRef& dst, DType dst_type);
+  // The codes or the block scales of an active layer, wherever they are (the layer's own buffer or the resident cache).
+  Result<BufferRef> fp4_bytes(const LinearDevice& layer, bool scales) const;
+  std::uint64_t fp4_fallbacks{0};  // the parts that took the DEQUANT_NVFP4 and GEMM way because the 4-bit product was refused
+  std::optional<host::Buffer> fp4_dense;  // the scratch of that way: [part rows, in] in the activation type, grown to the largest part
+  std::uint64_t fp4_dense_bytes{0};
+  Status fp4_part_dense(const LinearDevice& layer, const BufferRef& input, std::uint64_t rows, std::uint64_t part_row0, std::uint64_t part_rows,
+                        const BufferRef& dst, DType dst_type);
+  // refill_nvfp4_layer's way for `as_fp4`: the codes and the block scales go into the layer's own buffers (or the resident cache's entries) as they are, and
+  // the layer is active.
+  Status refill_nvfp4_fp4(LinearDevice& device, const std::string& what, const Nvfp4Linear& w, std::uint32_t want_out, std::uint32_t want_in);
+
   // ------------------------------------------------------------------------------------------ W8A8 (ABI 1.9)
   // A linear layer the way the engine's int8 layers run it: the weight stays int8 on the device, ROTATE_QUANT_INT8 rotates and quantizes the
   // activation (once per source: input_for), an I8 x I8 -> I32 GEMM forms exact sums and DEQUANT_ACC scales them to the activation type.
@@ -401,6 +503,9 @@ class StageOps {
   // scratch cannot be allocated.
   enum class Int8Support : std::uint8_t { Unknown, Yes, No };
   Int8Support int8_support{Int8Support::Unknown};
+  // Whether a W8A8 layer may carry a bias (BlockOptions::int8_bias): the bias is added to the dequantized rows after DEQUANT_ACC. Off, such a layer is refused
+  // as Unsupported and runs W8A16, which is what every block did before the video VAE's (all biased) layers.
+  bool int8_bias_allowed{false};
   std::string int8_gemm;  // the implementation the probe found for I8 x I8 -> I32 (empty: the backend's first that fits)
   Status probe_int8();
   // The rows a product is split into: the int32 sums of one chunk are what `acc` holds, so a chunk of few rows keeps them in the GPU's cache
@@ -423,13 +528,27 @@ class StageOps {
   Result<LinearDevice> upload_int8_layer(const std::string& what, const QuantizedLinear& w, std::uint32_t want_out, std::uint32_t want_in);
   // The same bytes written into the buffers of a W8A8 layer of the same shape (streaming blocks through one set of buffers).
   Status refill_int8_layer(LinearDevice& device, const std::string& what, const QuantizedLinear& w, std::uint32_t want_out, std::uint32_t want_in);
-  // W4A8 (ABI 1.20): two 4-bit indices to a byte, E4M3 group scales, a 16-entry codebook and one float32 scale per row, decoded into the layer's
-  // int8 weight buffer on the device (or on the host when the backend declines zethus_backend_w4a8_decode).
-  std::optional<host::Buffer> w4a8_book;
-  Status check_w4a8_layer(const std::string& what, const W4a8Linear& w, std::uint32_t want_out, std::uint32_t want_in) const;
-  Status form_w4a8_rows(const W4a8Linear& w, const host::Buffer& rows);
-  Result<LinearDevice> upload_w4a8_layer(const std::string& what, const W4a8Linear& w, std::uint32_t want_out, std::uint32_t want_in);
-  Status refill_w4a8_layer(LinearDevice& device, const std::string& what, const W4a8Linear& w, std::uint32_t want_out, std::uint32_t want_in);
+  // The LTX stages (the video and audio blocks, the audio/video cross attention) and W8A8. Whether the stage runs the layers its checkpoint stores as int8
+  // ConvRot rows W8A8, with a bias added after DEQUANT_ACC (the LTX layers have biases; `int8_bias_allowed` is set), instead of decoding them to the
+  // activation type and rotating by GEMM (W8A16, the reference path): the option (BlockOptions::int8_linear), else the diagnostic environment variable
+  // ZETHUS_LTX_LINEAR ("w8a8" or "w8a16"), else Auto: W8A8 on an NVIDIA device or a Radeon RX 9070 XT when the stage can run it (architecture_takes_w8a8_by_default, bfloat16
+  // activations, the int8 operations and GEMM), W8A16 everywhere else, so that the numerics another backend was qualified with change only when W8A8 is
+  // asked for. Decided once, when the stage is made, because the two keep different bytes on
+  // the device: the weights of a W8A8 layer are the checkpoint's int8 rows (half of bfloat16's bytes), a layer the checkpoint does not store as int8
+  // ConvRot rows (the gates) is held as it always was, and W8A8 asked for where it cannot be done (activations that are not bfloat16, a backend without
+  // the operations or an int8 GEMM) is an error that says so. Also reads ZETHUS_LTX_INT8_CHUNK_ROWS (a diagnostic) into `int8_chunk_rows`.
+  Result<bool> decide_ltx_int8_layers();
+  // The first upload of a layer of such a stage: the int8 rows as they are (upload_int8_layer) where `int8_layers` and the source has rows this stage can
+  // run W8A8 (Errc::Unsupported from either, a layer stored as floats or a group other than 256, falls on to the next), else the layer encoded to the
+  // activation type (upload_encoded_layer). `what` names the layer in messages.
+  Result<LinearDevice> upload_stage_layer(const std::string& what, bool int8_layers, std::uint32_t want_out, std::uint32_t want_in,
+                                          const std::function<Result<QuantizedLinear>()>& quantized,
+                                          const std::function<Result<EncodedLinear>()>& encoded);
+  // The scratch the stage's W8A8 layers need for a run: the quantized activation (`input_elements`, the largest source of any W8A8 layer, with
+  // `input_rows` rows, the most any source has: that many row scales) and the int32 sums of one chunk of `product_rows` rows by `product_cols` (the widest
+  // product), which int8_chunk_rows cuts down. Grown, never shrunk (ensure_quant, ensure_acc).
+  Status ensure_int8_scratch(std::uint64_t input_elements, std::uint64_t input_rows, std::uint64_t product_rows, std::uint64_t product_cols);
+
   // ABI 1.10, weights that stream while the stage computes: the buffers of a W8A8 layer shaped like `like` and nothing in them yet, and the
   // refill queued on the plugin's copy stream (the call returns before the copy is done, and the source is free at once). The copy begins
   // after the work `after_mark` stands for; the layer is not used until the context's fence_uploads (or a synchronize).
@@ -486,14 +605,48 @@ class StageOps {
   // attentions that run one after another, each with that many keys or fewer (the scores buffer holds the largest piece of any of them: see
   // ensure_attention). The scores are always float32 (the engine's attention never rounds them); `probs` holds the
   // probabilities in the activation type when that is narrower than float32, and is empty otherwise (the softmax then runs in place).
+  // `scores` and `probs` are the dense form's and are made only when an attention runs that form (a stage that runs the fused one never holds them);
+  // `vt` is the fused form's transposed-values buffer (the ABI's vt_scratch), made only when an attention runs that one. `score_elements` is what the
+  // dense form's pieces need, worked out with the buffers.
   struct AttentionScratch {
     std::uint64_t q_tokens{0};
     std::uint64_t key_tokens{0};
-    std::optional<host::Buffer> qlin, klin, vlin, qh, kh, vh, gate, scores, probs, ctxh, core;
-    // FLASH_ATTN's transposed copy of v ([heads, 128, keys rounded up to 64], bf16): made only when the stage runs the kernel, empty otherwise.
-    std::optional<host::Buffer> vt;
+    std::uint64_t score_elements{0};
+    std::optional<host::Buffer> qlin, klin, vlin, qh, kh, vh, gate, scores, probs, ctxh, core, vt;
   };
   Status ensure_attention(AttentionScratch& scratch, std::uint64_t q_tokens, std::uint64_t key_tokens);
+
+  // The fused attention (BlockOptions::AttentionKernel). The choice: the option, else the diagnostic environment variable (read at every attention,
+  // so a test can change it between two), else Auto.
+  BlockOptions::AttentionKernel attention_kernel_choice() const;
+  // Whether the backend takes FLASH_ATTN over this stage's heads for the activation type: unknown until probe_flash has asked, with the plugin's own
+  // check of a descriptor (no buffer, no queued work).
+  enum class FlashSupport : std::uint8_t { Unknown, Yes, No };
+  FlashSupport flash_support{FlashSupport::Unknown};
+  bool probe_flash();
+  // The Wan 2.2 block's name for the probe (the AMD line's): Status-shaped, fail-closed. The caller reads
+  // flash_support afterwards - a backend without the kernel answers No, never an error.
+  Status probe_flash_attn() {
+    probe_flash();
+    return {};
+  }
+  // Whether an Auto choice takes the fused form on this device: on an NVIDIA device (the architecture its plugin reports is sm_<major><minor>) or a Radeon
+  // RX 9070 XT (gfx1201), architecture_takes_fast_ltx_by_default, and nowhere else, so that the numerics another backend was qualified with (the dense form's)
+  // change only when that backend is asked for the fused one. Unknown
+  // until probe_auto_device has asked the device.
+  FlashSupport flash_auto_device{FlashSupport::Unknown};
+  bool auto_takes_flash();
+  bool flash_if_able_requested() const;
+  // The same question for an Auto choice of the stages' linears (architecture_takes_w8a8_by_default), asked of the device once.
+  FlashSupport w8a8_auto_device{FlashSupport::Unknown};
+  bool auto_takes_w8a8();
+  // Whether an attention that captures its stages (`capture`) or not runs the fused form: false for Dense, for a capture and for an Auto choice the
+  // device or the backend cannot honour; an error for a Flash choice that cannot be honoured (the message says why).
+  Result<bool> use_flash(bool capture);
+  // The dense form's buffers (scores, and probabilities for a narrow activation type), made once for the scratch's sizes.
+  Status ensure_dense_scores(AttentionScratch& scratch);
+  // The fused form's transposed-values buffer, made once for the scratch's sizes.
+  Status ensure_flash_scratch(AttentionScratch& scratch);
 
   struct AttentionPlan {
     const LinearDevice* q{nullptr};
@@ -518,10 +671,14 @@ class StageOps {
   // q, k, v = projections; q and k normalised over every head with a learned weight and rotated; softmax(q k^T / sqrt(head_dim)) v,
   // each head scaled by 2 * sigmoid(gate logit); the output projection into plan.result. With `capture` the stages come back
   // ("q_proj<tag>", "k_proj<tag>", "v_proj<tag>", "gate_logits<tag>", "qn<tag>", "kn<tag>", "qr<tag>" and "kr<tag>" when the queries are
-  // rotated, "probs<tag>", "core<tag>", "a<tag>"). With BlockOptions::flash_attn the composition's middle (scores, softmax, values, merge)
-  // is one FLASH_ATTN over the token-major projections instead; the capture path always runs the composition (and flash with a capture is
-  // an error, named, never silently dense).
+  // rotated, "probs<tag>", "core<tag>", "a<tag>").
   Status attention(const AttentionPlan& plan, AttentionScratch& scratch, std::vector<BlockStage>* capture);
+
+ private:
+  // The part of attention() between the head-major q, k, v and the head-major context: the dense form (scores, softmax and values a piece of query rows at a time),
+  // and the fused one (one FLASH_ATTN over `heads` sequences of one head each, which is what a head-major tensor is).
+  Status dense_attention(const AttentionPlan& plan, AttentionScratch& scratch, std::vector<BlockStage>* capture);
+  Status flash_attention(AttentionScratch& scratch, std::uint64_t q_tokens, std::uint64_t key_tokens);
 };
 
 }  // namespace zethus::ltx25::detail

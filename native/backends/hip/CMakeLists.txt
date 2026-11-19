@@ -52,17 +52,33 @@ if(NOT ZETHUS_HIP_CLANG)
 endif()
 message(STATUS "HIP operation kernels: ${ZETHUS_HIP_CLANG} for ${ZETHUS_HIP_OFFLOAD_ARCH}")
 
+# The code object version of the gfx12 (RDNA4) images. A ROCm 7 clang writes version 6 by default; the ROCm 6.3 stack (the one
+# /opt/rocm is on the RX 9070 XT machine) treats version 6 as "still in development" (its clang 18 says so when asked for it)
+# and its loader names unsupported versions, so an image the runtime refuses would only show on the first load on the card.
+# Version 5 is read by every runtime from ROCm 5.5 on, and these kernels use nothing that version 6 adds. "default" leaves the
+# compiler's own choice. The gfx11 images take no flag at all, so they are the bytes they always were.
+set(ZETHUS_HIP_GFX12_CODE_OBJECT_VERSION "5" CACHE STRING
+    "Code object version of the gfx12 images (5 loads on ROCm 6.x and 7.x; 'default' = the compiler's own choice)")
+function(zethus_hip_code_object_flags arch out)
+  if(arch MATCHES "^gfx12" AND NOT ZETHUS_HIP_GFX12_CODE_OBJECT_VERSION STREQUAL "default")
+    set(${out} "-mcode-object-version=${ZETHUS_HIP_GFX12_CODE_OBJECT_VERSION}" PARENT_SCOPE)
+  else()
+    set(${out} "" PARENT_SCOPE)
+  endif()
+endfunction()
+
 set(_zethus_ops_source "${_zethus_kernels_src}/zethus_ops_kernels.hip")
 set(_zethus_ops_images "")
 set(_zethus_ops_image_files "")
 foreach(_zethus_arch IN LISTS ZETHUS_HIP_OFFLOAD_ARCH)
   set(_zethus_image "${CMAKE_CURRENT_BINARY_DIR}/zethus_ops_${_zethus_arch}.co")
+  zethus_hip_code_object_flags("${_zethus_arch}" _zethus_cov)
   # --no-gpu-bundle-output: the raw ELF code object, which hipModuleLoadData takes directly (the default is a
   # clang offload bundle wrapping it).
   add_custom_command(
       OUTPUT "${_zethus_image}"
       COMMAND "${ZETHUS_HIP_CLANG}" -x hip "--offload-arch=${_zethus_arch}" --offload-device-only --no-gpu-bundle-output
-              -O3 -std=c++17 "--rocm-path=${_zethus_hip_sdk}" -Wall -Wextra -Werror
+              ${_zethus_cov} -O3 -std=c++17 "--rocm-path=${_zethus_hip_sdk}" -Wall -Wextra -Werror
               "${_zethus_ops_source}" -o "${_zethus_image}"
       DEPENDS "${_zethus_ops_source}" "${_zethus_kernels_src}/zethus_conv_kernels.hpp" "${_zethus_kernels_src}/zethus_conv_args.h"
       COMMENT "Compiling the HIP operation kernels for ${_zethus_arch}"
@@ -86,28 +102,68 @@ add_custom_command(
 set_property(GLOBAL PROPERTY ZETHUS_HIP_OPS_IMAGES "${_zethus_ops_images_arg}")
 
 # ---- the attention kernels -------------------------------------------------------------------------------------
-# veda_sparse_rdna3.hip and flash_rdna3.hip are wrapped by zethus_attn_entry.hip and compiled into their OWN device
-# code object, zethus_attn_<arch>.co, with -ffp-contract=off. The flag is not a tuning knob: with the default
+# veda_sparse_rdna3.hip and flash_rdna3.hip (gfx11) or veda_sparse_rdna4.hip and flash_rdna4.hip (gfx12) are wrapped
+# by zethus_attn_entry.hip and compiled into their OWN device code object, zethus_attn_<arch>.co, with
+# -ffp-contract=off. The flag is not a tuning knob: with the default
 # contraction the backend fuses the score's scale multiply and the softmax's subtraction into one fma wherever that
 # helps register allocation, and the bits change. Veda selects the tiles of the next layer and step by a discrete
 # top-k of this kernel's output, so a kernel that was 5e-5 off in relative L2 drifted the final latents to cosine
 # 0.95-0.98 on a 20-step run. The file must never be #included into zethus_ops_kernels.hip: one code object per
 # source is what keeps these flags their own.
+#
+# The attention kernels are written for one matrix instruction at a time, so an architecture only gets them when
+# someone has written them for it. ZETHUS_HIP_ATTN_ARCH names the architectures that have them (the subset of
+# ZETHUS_HIP_OFFLOAD_ARCH that is built); a device whose architecture is not listed gets the operation kernels and
+# answers FLASH_ATTN and VEDA_SPARSE_ATTN as Unsupported at run time, with the reason, instead of failing the build
+# of everything else. flash_rdna3.hip and veda_sparse_rdna3.hip use RDNA3's WMMA (16-element operands, the
+# accumulator row map 2*i + half), which the gfx12 compiler cannot select ("Cannot select: intrinsic
+# llvm.amdgcn.wmma.f32.16x16x16.bf16"); gfx1201 has its own pair, flash_rdna4.hip and veda_sparse_rdna4.hip (8-element
+# operands, the accumulator row map i + 8*half, no P exchange between lane halves). zethus_attn_entry.hip picks the pair
+# from the compiler's architecture macro, so the same entry file builds both images. The gfx1201 pair has been checked
+# on the CPU (native/tools/rdna_emu) and compiled; no card has run it, so a gfx1201 image existing is build_verified and
+# nothing more -- no route names it (native_routes.json has no linux+gfx1201 entry).
+set(ZETHUS_HIP_ATTN_ARCH "gfx1100;gfx1201" CACHE STRING
+    "Architectures in ZETHUS_HIP_OFFLOAD_ARCH that the attention kernels (dense flash, Veda sparse) are built for (a ;-separated list)")
+set(_zethus_attn_archs "")
+foreach(_zethus_arch IN LISTS ZETHUS_HIP_OFFLOAD_ARCH)
+  if(_zethus_arch IN_LIST ZETHUS_HIP_ATTN_ARCH)
+    list(APPEND _zethus_attn_archs "${_zethus_arch}")
+  endif()
+endforeach()
+message(STATUS "HIP attention kernels: built for '${_zethus_attn_archs}' (of ${ZETHUS_HIP_OFFLOAD_ARCH})")
+
+# Heads of 64 for the dense forward (ABI 1.17) exist in the gfx12 pair only (flash_rdna4.hip: the head width is a template parameter there; flash_rdna3.hip
+# has no such kernel and nobody has a gfx11 card to run one on). The operation check has no device, so it can only tell the truth when every attention image
+# this plugin embeds has the kernel: ZETHUS_HIP_FLASH_NARROW is defined for the runner then, and only then. A plugin built for gfx1100 (or for both) answers
+# heads of 64 as unsupported, exactly as before, and the stages that ask fall back to the dense form.
+set(_zethus_attn_narrow ON)
+if(NOT _zethus_attn_archs)
+  set(_zethus_attn_narrow OFF)
+endif()
+foreach(_zethus_arch IN LISTS _zethus_attn_archs)
+  if(NOT _zethus_arch MATCHES "^gfx12")
+    set(_zethus_attn_narrow OFF)
+  endif()
+endforeach()
+message(STATUS "HIP attention kernels: heads of 64 for the dense forward: ${_zethus_attn_narrow}")
+
 set(_zethus_attn_source "${_zethus_kernels_src}/zethus_attn_entry.hip")
 set(_zethus_attn_images "")
 set(_zethus_attn_image_files "")
-foreach(_zethus_arch IN LISTS ZETHUS_HIP_OFFLOAD_ARCH)
+foreach(_zethus_arch IN LISTS _zethus_attn_archs)
   set(_zethus_attn_image "${CMAKE_CURRENT_BINARY_DIR}/zethus_attn_${_zethus_arch}.co")
+  zethus_hip_code_object_flags("${_zethus_arch}" _zethus_cov)
   add_custom_command(
       OUTPUT "${_zethus_attn_image}"
       COMMAND "${ZETHUS_HIP_CLANG}" -x hip "--offload-arch=${_zethus_arch}" --offload-device-only --no-gpu-bundle-output
-              -O3 -std=c++17 -ffp-contract=off "--rocm-path=${_zethus_hip_sdk}" -Wall -Wextra -Werror
+              ${_zethus_cov} -O3 -std=c++17 -ffp-contract=off "--rocm-path=${_zethus_hip_sdk}" -Wall -Wextra -Werror
               -Wno-unused-parameter -Wno-unused-variable
               -I${_zethus_kernels_src} -I${ZETHUS_REPO_ROOT}/native/runtime/include
               -I${ZETHUS_REPO_ROOT}/native/backends/common/include
               "${_zethus_attn_source}" -o "${_zethus_attn_image}"
       DEPENDS "${_zethus_attn_source}" "${_zethus_kernels_src}/zethus_attn_args.h"
               "${_zethus_kernels_src}/veda_sparse_rdna3.hip" "${_zethus_kernels_src}/flash_rdna3.hip"
+              "${_zethus_kernels_src}/veda_sparse_rdna4.hip" "${_zethus_kernels_src}/flash_rdna4.hip"
               "${ZETHUS_REPO_ROOT}/native/backends/common/include/zethus/backend/attn.hpp"
       COMMENT "Compiling the HIP attention kernels for ${_zethus_arch} (-ffp-contract=off)"
       VERBATIM)
@@ -138,10 +194,11 @@ set(_zethus_veda_images "")
 set(_zethus_veda_image_files "")
 foreach(_zethus_arch IN LISTS ZETHUS_HIP_OFFLOAD_ARCH)
   set(_zethus_veda_image "${CMAKE_CURRENT_BINARY_DIR}/zethus_veda_${_zethus_arch}.co")
+  zethus_hip_code_object_flags("${_zethus_arch}" _zethus_cov)
   add_custom_command(
       OUTPUT "${_zethus_veda_image}"
       COMMAND "${ZETHUS_HIP_CLANG}" -x hip "--offload-arch=${_zethus_arch}" --offload-device-only --no-gpu-bundle-output
-              -O3 -std=c++17 -ffp-contract=off "--rocm-path=${_zethus_hip_sdk}" -Wall -Wextra -Werror
+              ${_zethus_cov} -O3 -std=c++17 -ffp-contract=off "--rocm-path=${_zethus_hip_sdk}" -Wall -Wextra -Werror
               -Wno-unused-parameter -Wno-unused-variable
               -I${_zethus_kernels_src}
               "${_zethus_veda_source}" -o "${_zethus_veda_image}"
@@ -260,6 +317,9 @@ target_include_directories(zethus_hip_impl PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/i
 target_include_directories(zethus_hip_impl PRIVATE "${_zethus_kernels_src}")
 zethus_vendor_include(zethus_hip_impl "${ZETHUS_HIP_INCLUDE_DIR}")
 target_compile_definitions(zethus_hip_impl PRIVATE __HIP_PLATFORM_AMD__=1)
+if(_zethus_attn_narrow)
+  target_compile_definitions(zethus_hip_impl PRIVATE ZETHUS_HIP_FLASH_NARROW=1)
+endif()
 target_link_libraries(zethus_hip_impl PUBLIC zethus_backend_kit zethus_build_info)
 zethus_target_defaults(zethus_hip_impl)
 
@@ -284,6 +344,9 @@ zethus_vendor_include(hip_veda_test "${ZETHUS_HIP_INCLUDE_DIR}")
 target_compile_definitions(hip_veda_test PRIVATE
     ZETHUS_HIP_ATTN_IMAGES="${_zethus_attn_images_arg}"
     ZETHUS_HIP_OPS_IMAGES="${_zethus_ops_images_arg}")
+if(_zethus_attn_narrow)
+  target_compile_definitions(hip_veda_test PRIVATE ZETHUS_HIP_FLASH_NARROW=1)
+endif()
 
 # The W4A8 device decode on the card (Z-823 build half, native/tests/backends/hip_w4a8_device_test.cpp). The kernel is
 # reached through the dispatch table (zethus/hip/dispatch.hpp) and its code object is this plugin's own, so the test

@@ -1,0 +1,105 @@
+{
+  "schema": "zethus.gpu-check/1",
+  "stamp": "20261103-104108",
+  "agent": "Agent-Nvidia-TP1",
+  "task": "nv-tp1-p2-probe",
+  "verdict": "PASS",
+  "dry_run": false,
+  "what_ran": {
+    "test": "probe_int8_batched",
+    "filter": null,
+    "command": [
+      "/home/chris/wt-zethus-nvidia-tp1/Temp/build/linux-gcc-cuda-release/bin/probe_int8_batched"
+    ],
+    "exit_code": 0,
+    "timed_out": false,
+    "tests_run": 1,
+    "failed": 0,
+    "skipped": 0,
+    "duration_s": 0.315,
+    "started": "2026-11-03T10:41:09-05:00"
+  },
+  "code": {
+    "commit": "d6dd89fccab70b7b804f9993786f784cd58339cd",
+    "branch": "swarm/nvidia-tp1/cuda-bringup",
+    "tree_dirty": false,
+    "test_binary_sha256": "5dc93adf0125cafe88f78efb85ae7b788954aef0616e01c7bc80592eb928205d",
+    "cuda_plugin_sha256": "97c575863f6f1181c1315a5548f0bd1a3a0d7a6e948842be77b74790506d42b7"
+  },
+  "device": {
+    "index": "0",
+    "name": "NVIDIA GeForce RTX 5070 Ti",
+    "uuid": "GPU-8f74b7ef-8b70-3881-1e98-4cef030be7ef",
+    "compute_capability": "12.0",
+    "memory_total_mib": 16303,
+    "driver": "595.99.02",
+    "pcie": "gen1 x4"
+  },
+  "toolchain": {
+    "cuda_toolkit": "Build cuda_13.2.r13.2/compiler.37953736_0",
+    "host": "Linux-7.0.0-38-generic-x86_64-with-glibc2.39",
+    "python": "3.12.3"
+  },
+  "preconditions": {
+    "free_mib_before": 15396,
+    "used_mib_before": 438,
+    "compute_contexts_before": [],
+    "allowed_processes": [
+      "moonlight"
+    ],
+    "min_free_mib": 2048,
+    "memory_cap": "4G",
+    "visible": {
+      "CUDA_VISIBLE_DEVICES": "0",
+      "HIP_VISIBLE_DEVICES": "-1",
+      "ROCR_VISIBLE_DEVICES": "-1"
+    }
+  },
+  "memory": {
+    "board_used_baseline_mib": 438,
+    "board_used_peak_mib": 668,
+    "board_peak_over_baseline_mib": 230,
+    "board_free_min_mib": 15167,
+    "peak_at_s_after_start": 0.223,
+    "board_samples_during_run": 6,
+    "sample_interval_ms": 100,
+    "child_process_peak_mib": 10,
+    "child_samples": 1,
+    "board_used_after_mib": 438,
+    "compute_contexts_after": [],
+    "host_paged_allocation_scan": {
+      "calls_searched": [
+        "cudaMallocManaged",
+        "cudaHostAlloc",
+        "cudaMallocHost",
+        "cudaHostRegister",
+        "cuMemAllocManaged",
+        "cuMemHostAlloc",
+        "cuMemAllocHost"
+      ],
+      "scope": [
+        "native/backends/cuda",
+        "backend/app/kernels/src"
+      ],
+      "found": []
+    }
+  },
+  "log": {
+    "path": "Temp/gpu_check/20261103-104108/probe_int8_batched.log",
+    "timeline": "Temp/gpu_check/20261103-104108/gpu_memory_timeline.csv",
+    "tail": [
+      "A/B byte offset=8                                          batch=3 ta=T tb=N  ->  ok",
+      "A/B byte offset=16                                         batch=3 ta=T tb=N  ->  ok",
+      "C element offset=1 (bytes 4)                               batch=3 ta=T tb=N  ->  ok",
+      "C element offset=2 (bytes 8)                               batch=3 ta=T tb=N  ->  ok",
+      "C element offset=3 (bytes 12)                              batch=3 ta=T tb=N  ->  ok",
+      "C element offset=4 (bytes 16)                              batch=3 ta=T tb=N  ->  ok",
+      "== the failing case, exactly: TN batch=3 stride pad=2 offsets A=4 B=8 C=3",
+      "exact failing parameters                                   batch=3 ta=T tb=N  ->  NOT_SUPPORTED",
+      "== ... and the same with each ingredient removed",
+      "pad_stride removed (tight)                                 batch=3 ta=T tb=N  ->  ok",
+      "offsets removed                                            batch=3 ta=T tb=N  ->  NOT_SUPPORTED",
+      "1 tests run, 0 failed, 0 skipped (probe)"
+    ]
+  }
+}

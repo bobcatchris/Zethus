@@ -65,6 +65,13 @@ std::string process_env(const char* name) {
 #endif
 }
 
+// The architecture the mock reports in its device info: "host", unless the process sets ZETHUS_MOCK_ARCHITECTURE (read at each info(), so a test can have the
+// code under test meet a device of another family for the length of a scope: an NVIDIA architecture such as sm_120 for the choices an Auto makes by architecture).
+std::string mock_architecture() {
+  const std::string text = process_env("ZETHUS_MOCK_ARCHITECTURE");
+  return text.empty() ? std::string("host") : text;
+}
+
 // 4 GiB, unless the process sets ZETHUS_MOCK_MEMORY_MB, which is read as each context is made (so that a test can give the contexts it makes a size of
 // their own for the length of a scope): the whole-model tests of the families whose blocks hold a gigabyte or more each (MiniMax H3 in float32 keeps the
 // streaming block, the token refiner's block and the resident layers at once, about 4.2 GB) need a larger pretend device, and the host that runs them has
@@ -149,7 +156,7 @@ class MockContext final : public DeviceContext {
   Result<ContextInfo> info() override {
     ContextInfo out;
     out.device_name = "Zethus host reference (no device)";
-    out.architecture = "host";
+    out.architecture = mock_architecture();
     out.total_memory_bytes = capacity_;
     out.free_memory_bytes = capacity_ - used_;
     out.runtime_version = "none";

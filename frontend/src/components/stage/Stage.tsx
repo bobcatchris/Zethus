@@ -9,8 +9,10 @@ import {
 import {
   AlertTriangle,
   Brush,
+  Check,
   Clapperboard,
   ClipboardPaste,
+  Copy,
   Download,
   Film,
   ImagePlus,
@@ -20,6 +22,7 @@ import {
   Plus,
   RefreshCw,
   Square,
+  TextCursorInput,
 } from "lucide-react";
 import { requestInpaintEditor } from "@/components/inpaint/InpaintEditor";
 import { AddPhotoButton } from "./AddPhotoButton";
@@ -40,6 +43,8 @@ import { failureFaceOf } from "@/lib/failureFace";
 import { counterLabel, type DevelopSample } from "@/lib/develop";
 import { barFraction, phaseLine, type JobSample } from "@/lib/longJob";
 import { useElapsedClock, useJobProgress, useStallReading } from "@/lib/useLongJob";
+import { formatTook } from "@/lib/jobClock";
+import { copyText, promptToReuse } from "@/lib/reusePrompt";
 import {
   provenanceDetail,
   provenanceLabel,
@@ -507,6 +512,29 @@ export function Stage({ className }: { className?: string }) {
     },
     [selectVideoModel, setConditioning]
   );
+
+  /** "Use prompt": the selected shot's prompt goes into the prompt box (owner msg-35), and the cursor goes there. */
+  const handleUsePrompt = useCallback((item: StudioItem) => {
+    const reuse = promptToReuse(item);
+    if (reuse === null) return;
+    useComposerStore.getState().setPrompt(reuse.prompt);
+    if (reuse.negativePrompt !== null) useSettingsStore.getState().setNegativePrompt(reuse.negativePrompt);
+    useShellStore.getState().open("inspector");
+    focusPrompt();
+  }, []);
+
+  /** "Copy": the selected shot's prompt on the clipboard; the label says Copied for a moment. */
+  const [copyOutcome, setCopyOutcome] = useState<{ id: string; ok: boolean } | null>(null);
+  const handleCopyPrompt = useCallback((item: StudioItem) => {
+    const reuse = promptToReuse(item);
+    if (reuse === null) return;
+    void copyText(reuse.prompt).then((ok) => {
+      // a refused copy says so (the browser may refuse a page that has no focus), instead of looking like nothing happened
+      setCopyOutcome({ id: item.id, ok });
+      window.setTimeout(() => setCopyOutcome((state) => (state?.id === item.id ? null : state)), 2000);
+    });
+  }, []);
+  const copyState = copyOutcome !== null && activeItem && copyOutcome.id === activeItem.id ? copyOutcome : null;
 
   /** Enlarge `source` into the item `itemId` with the fast sharp upscaler (`scale` times for a still, 2x for a
    *  clip). The picture itself is enlarged, not redrawn, so skin texture and lettering carry over. The item
@@ -1159,6 +1187,11 @@ export function Stage({ className }: { className?: string }) {
             <span className="dims">
               {media ? `${media.width}×${media.height}` : activeItem.aspectRatio}
             </span>
+            {activeItem.status === "completed" && typeof activeItem.tookS === "number" && (
+              <span className="dims" data-took-s={activeItem.tookS} title="How long this render took, from the click to the finished clip">
+                took {formatTook(activeItem.tookS)}
+              </span>
+            )}
           </div>
           <div className="actions">
             <button
@@ -1225,6 +1258,35 @@ export function Stage({ className }: { className?: string }) {
             >
               <RefreshCw className="size-4" />
               <span className="act-label">Regenerate</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleUsePrompt(activeItem)}
+              disabled={promptToReuse(activeItem) === null}
+              title="Use prompt: put this shot's prompt in the prompt box"
+              aria-label="Use this shot's prompt"
+              className="act"
+              data-use-prompt="true"
+            >
+              <TextCursorInput className="size-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => handleCopyPrompt(activeItem)}
+              disabled={promptToReuse(activeItem) === null}
+              title={
+                copyState === null
+                  ? "Copy this shot's prompt to the clipboard"
+                  : copyState.ok
+                    ? "Copied"
+                    : "The browser refused the copy - use Use prompt, then copy from the prompt box"
+              }
+              aria-label={copyState === null ? "Copy this shot's prompt" : copyState.ok ? "Prompt copied" : "Copy refused"}
+              className="act"
+              data-copy-prompt="true"
+              data-copy-state={copyState === null ? "idle" : copyState.ok ? "copied" : "refused"}
+            >
+              {copyState === null ? <Copy className="size-4" /> : copyState.ok ? <Check className="size-4" /> : <AlertTriangle className="size-4" />}
             </button>
             <button
               type="button"

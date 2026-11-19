@@ -106,6 +106,17 @@ REGISTRY: dict[str, dict[int, tuple[str, str]]] = {
         30: ("first_frame_latent", "m:PayloadRef"),
         31: ("end_frame_latent", "m:PayloadRef"),
         32: ("image_refs", "*m:PayloadRef"),
+        # v1.4: the core's own text stage: <bos> and the prompt's token ids as inline int32 little endian (inline_bytes)
+        33: ("text_token_ids", "m:PayloadRef"),
+        # v1.5: the core decodes the clip itself (H3 families, capability decode.h3): frames and waveform files beside the latents
+        34: ("decode_outputs", "B"),
+        # v1.6: the core's picture stage (H3 families, capability pictures.h3): the job's first and last pictures as raw 8-bit RGB files at the job's size
+        36: ("first_picture_rgb", "m:PayloadRef"),
+        37: ("last_picture_rgb", "m:PayloadRef"),
+        # v1.7: the LTX core's own picture stage (capability ltx.picture_encode): the start and the end picture as the path of a file of prepared float32
+        # pixels (both stages' sizes)
+        38: ("first_frame_pixels", "m:PayloadRef"),
+        39: ("end_frame_pixels", "m:PayloadRef"),
     },
     "LoraSpec": {
         1: ("name", "s"),

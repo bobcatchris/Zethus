@@ -33,9 +33,16 @@
 // block's boundaries, as Ltx25Block's do. Ltx25JointModel runs the two streams as wholes: each stream's input projection, timestep
 // conditioning and position tables (Ltx25Model::start()), the cross conditioning, the blocks, each stream's output head.
 //
-// Limits, stated rather than approximated: one run of tokens per stream (every token of a stream at the stream's own noise level;
-// no ModelInputs::token_scale), which the joint model checks, and one text context per stream. Not thread safe. The context and the
-// weight sources must outlive what is made from them.
+// Tokens held at a clean latent (image conditioning): the VIDEO stream may carry runs of consecutive tokens that follow different shares of
+// its noise level (ModelInputs::token_scale; a held token's timestep is 0, a free token's is sigma). Everything the stream's timestep
+// reaches is then formed once per run and applied to that run's rows: the main AdaLN of the single-stream phases (Ltx25Block's runs), the
+// output head, and here the cross AdaLN heads' output, so the video side of both directions (its modulated norm and its gate) differs between
+// runs while the audio side, the keys and values that the other stream reads, stay one table each. With no token_scale there is one run and
+// the arithmetic is the one of a single timestep, bit for bit.
+//
+// Limits, stated rather than approximated: one run of tokens for the AUDIO stream (every audio token at the stream's own noise level; the
+// route never conditions the audio, and a token_scale on it is refused), at most kMaxModulationRuns runs for the video stream, and one text
+// context per stream. Not thread safe. The context and the weight sources must outlive what is made from them.
 #pragma once
 
 #include <array>
@@ -166,8 +173,10 @@ class GgufCrossSource final : public CrossWeightSource {
 // What one stream gives the cross attention of a block: the output of its two cross AdaLN heads for the pass (the block adds its
 // own tables) and its cross position tables.
 struct CrossStreamInputs {
-  std::span<const float> scale_shift;  // [4, width]: scale a2v, shift a2v, scale v2a, shift v2a (the cross scale/shift AdaLN's output, the "cs_mod" stage)
-  std::span<const float> gate;         // [width]: the gate (the cross gate AdaLN's output, the "cg_mod" stage)
+  // Both are given once for each run of the stream's tokens (BlockInputs::run_rows of that stream; one run when it is empty), run r's at
+  // r * 4 * width and r * width: the stream's cross AdaLN heads fed that run's own timestep.
+  std::span<const float> scale_shift;  // [runs, 4, width]: scale a2v, shift a2v, scale v2a, shift v2a (the cross scale/shift AdaLN's output, the "cs_mod" stage)
+  std::span<const float> gate;         // [runs, width]: the gate (the cross gate AdaLN's output, the "cg_mod" stage)
   std::span<const float> cos;          // [cross heads, tokens, cross head_dim / 2]: the stream's cross RoPE tables, float32
   std::span<const float> sin;
   // The tables are already on the device, put there by a block before this one in the same forward (see BlockInputs::x_on_device): `cos` and `sin`
@@ -176,8 +185,8 @@ struct CrossStreamInputs {
 };
 
 struct JointBlockInputs {
-  BlockInputs video;  // at most one run (BlockInputs::run_rows empty or of one entry)
-  BlockInputs audio;
+  BlockInputs video;  // any number of runs the block takes (BlockInputs::run_rows); video_cross then holds a row for each run
+  BlockInputs audio;  // one run (BlockInputs::run_rows empty or of one entry)
   CrossStreamInputs video_cross;
   CrossStreamInputs audio_cross;
 };
@@ -446,7 +455,7 @@ class GgufJointSource final : public JointModelWeightSource {
 };
 
 // What each stream is given for a pass: the single-stream inputs (the stream's own tokens, positions, text context and noise
-// level), with ModelInputs::token_scale empty.
+// level). ModelInputs::token_scale may be set on the video stream (tokens held at a clean latent) and must be empty on the audio's.
 struct JointInputs {
   ModelInputs video;
   ModelInputs audio;

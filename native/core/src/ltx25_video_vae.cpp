@@ -153,7 +153,7 @@ FedTile fed_tile(const AxisIntervals& frames, std::size_t fi, const AxisInterval
 // convolutions reach (VideoDecoderPlan::halo) on every side that has a neighbour, so an axis not much longer than twice the halo gains little from
 // a cut and the search goes on to the next. Nothing here touches a device or the weights.
 DecodeChoice plan_tiled_decode(const VideoDecoderPlan& plan, VideoExtent latent, std::uint32_t overlap, std::uint64_t peak_limit_bytes,
-                               std::optional<VideoHalo> halo_override) {
+                               std::optional<VideoHalo> halo_override, bool best_effort) {
   DecodeChoice choice;
   choice.whole_peak = plan.peak_elements(latent);
   const auto under = [peak_limit_bytes](std::uint64_t peak) {
@@ -167,7 +167,8 @@ DecodeChoice plan_tiled_decode(const VideoDecoderPlan& plan, VideoExtent latent,
   const bool time_tiles = plan.output_extent(VideoExtent{1, 1, 1}).frames == 1;
   const VideoHalo halo = halo_override.value_or(plan.halo());
 
-  const auto worst_tile = [&](const VideoTiling& tiling) -> std::optional<std::pair<std::uint64_t, std::uint32_t>> {
+  // `enforce` false: the worst tile's peak whatever the bound says (the best-effort search below).
+  const auto worst_tile = [&](const VideoTiling& tiling, bool enforce = true) -> std::optional<std::pair<std::uint64_t, std::uint32_t>> {
     const AxisIntervals frames = tiling.tile_frames != 0 ? split_temporal(latent.frames, tiling.tile_frames, tiling.overlap_frames)
                                                          : one_interval(latent.frames);
     const AxisIntervals rows = tiling.tile_rows != 0 ? split_spatial(latent.height, tiling.tile_rows, tiling.overlap_rows)
@@ -180,7 +181,7 @@ DecodeChoice plan_tiled_decode(const VideoDecoderPlan& plan, VideoExtent latent,
         for (std::size_t ci = 0; ci < cols.size(); ++ci) {
           const VideoExtent tile = fed_tile(frames, fi, rows, ri, cols, ci, latent, halo).extent();
           const std::uint64_t peak = plan.peak_elements(tile);
-          if (!under(peak)) return std::nullopt;
+          if (enforce && !under(peak)) return std::nullopt;
           worst = std::max(worst, peak);
         }
       }
@@ -189,28 +190,34 @@ DecodeChoice plan_tiled_decode(const VideoDecoderPlan& plan, VideoExtent latent,
   };
 
   const auto ceil_div = [](std::uint32_t value, std::uint32_t by) { return value / by + (value % by != 0 ? 1u : 0u); };
+  // The candidate of a split on an axis, or none when the axis is not worth cutting.
+  const auto candidate = [&](std::uint32_t split, int axis) -> std::optional<VideoTiling> {
+    const std::uint32_t length = axis == 0 ? latent.width : (axis == 1 ? latent.height : latent.frames);
+    if (axis == 2 && !time_tiles) return std::nullopt;
+    if (length < 2) return std::nullopt;
+    const std::uint32_t size = ceil_div(length, split);
+    if (size >= length) return std::nullopt;
+    VideoTiling tiling;
+    tiling.halo = halo_override;  // unset in the product: the decode then reads the plan's own halo, the one this search used
+    const std::uint32_t seam = std::min(overlap, size - 1);
+    if (axis == 0) {
+      tiling.tile_cols = size;
+      tiling.overlap_cols = seam;
+    } else if (axis == 1) {
+      tiling.tile_rows = size;
+      tiling.overlap_rows = seam;
+    } else {
+      tiling.tile_frames = size;
+      tiling.overlap_frames = seam;
+    }
+    return tiling;
+  };
   for (std::uint32_t split = 2; split <= 8; ++split) {
     for (int axis = 0; axis < 3; ++axis) {
-      const std::uint32_t length = axis == 0 ? latent.width : (axis == 1 ? latent.height : latent.frames);
-      if (axis == 2 && !time_tiles) continue;
-      if (length < 2) continue;
-      const std::uint32_t size = ceil_div(length, split);
-      if (size >= length) continue;
-      VideoTiling tiling;
-      tiling.halo = halo_override;  // unset in the product: the decode then reads the plan's own halo, the one this search used
-      const std::uint32_t seam = std::min(overlap, size - 1);
-      if (axis == 0) {
-        tiling.tile_cols = size;
-        tiling.overlap_cols = seam;
-      } else if (axis == 1) {
-        tiling.tile_rows = size;
-        tiling.overlap_rows = seam;
-      } else {
-        tiling.tile_frames = size;
-        tiling.overlap_frames = seam;
-      }
-      if (const std::optional<std::pair<std::uint64_t, std::uint32_t>> worst = worst_tile(tiling)) {
-        choice.tiling = tiling;
+      const std::optional<VideoTiling> tiling = candidate(split, axis);
+      if (!tiling) continue;
+      if (const std::optional<std::pair<std::uint64_t, std::uint32_t>> worst = worst_tile(*tiling)) {
+        choice.tiling = *tiling;
         choice.tile_peak = worst->first;
         choice.tiles = worst->second;
         return choice;
@@ -218,6 +225,23 @@ DecodeChoice plan_tiled_decode(const VideoDecoderPlan& plan, VideoExtent latent,
     }
   }
   choice.fits = false;
+  if (best_effort) {
+    // nothing passes the bound: name the candidate whose worst tile is smallest (the first of equals), judged against the element limit the operations index.
+    // A cut that leaves the worst tile as large as the whole decode (the halo each tile is fed is as long as the axis) saves nothing and costs the seams: not named.
+    for (std::uint32_t split = 2; split <= 8; ++split) {
+      for (int axis = 0; axis < 3; ++axis) {
+        const std::optional<VideoTiling> tiling = candidate(split, axis);
+        if (!tiling) continue;
+        const std::optional<std::pair<std::uint64_t, std::uint32_t>> worst = worst_tile(*tiling, false);
+        if (!worst || worst->first > kVaeMaxElements || worst->first >= choice.whole_peak) continue;
+        if (!choice.tiling || worst->first < choice.tile_peak) {
+          choice.tiling = *tiling;
+          choice.tile_peak = worst->first;
+          choice.tiles = worst->second;
+        }
+      }
+    }
+  }
   return choice;
 }
 
@@ -437,6 +461,13 @@ Result<ConvWeights> CheckpointVideoVaeSource::conv(const std::string& stem) {
 
 Result<ConvWeights> CheckpointVideoVaeSource::conv_polled(const std::string& stem, const std::function<bool()>* cancel, const char* site) {
   return detail::read_conv_tensors(file_, decoder_prefix_ + stem + ".conv.weight", decoder_prefix_ + stem + ".conv.bias", 3, "video decoder", cancel, site);
+}
+
+Result<std::optional<StoredConv>> CheckpointVideoVaeSource::stored_conv(const std::string& stem) {
+  Result<StoredConv> located =
+      detail::locate_conv(file_, decoder_prefix_ + stem + ".conv.weight", decoder_prefix_ + stem + ".conv.bias", 3, "video decoder");
+  if (!located) return std::move(located).take_error();
+  return std::optional<StoredConv>{std::move(located).value()};
 }
 
 Result<std::vector<float>> CheckpointVideoVaeSource::statistic(VaeStatistic which) {
@@ -826,6 +857,23 @@ Result<VideoDecoder> VideoDecoder::create(host::Context& context, const VideoDec
   for (std::size_t i = 0; i < plan.convs.size(); ++i) {
     const VaeConvSpec& spec = plan.convs[i];
     if (Status s = detail::ask_weights(cancel, kLoadSite); !s.ok()) return std::move(s).take_error();
+    // A source that holds the convolution as a mapped file does (CheckpointVideoVaeSource): the device's weights are made from the stored bytes a block
+    // of output channels at a time, with no float32 copy of the tensor in between. The same checks, the same bytes on the device.
+    Result<std::optional<StoredConv>> held = weights.stored_conv(spec.stem);
+    if (!held) return detail::with_context(std::move(held).take_error(), strf("LTX 2.5 video decoder, convolution '%s': ", spec.stem.c_str()));
+    if (held.value().has_value()) {
+      const StoredConv& c = *held.value();
+      if (c.out_channels != spec.out_channels || c.in_channels != spec.in_channels || c.kernel != spec.kernel) {
+        return make_error(Errc::InvalidArgument,
+                          strf("LTX 2.5 video decoder, convolution '%s': the weight is [%u out, %u in, %u x %u x %u], the plan needs [%u, %u, %u x %u x %u]",
+                               spec.stem.c_str(), c.out_channels, c.in_channels, c.kernel[0], c.kernel[1], c.kernel[2], spec.out_channels,
+                               spec.in_channels, spec.kernel[0], spec.kernel[1], spec.kernel[2]));
+      }
+      if (Status s = impl->kit.upload_stored_conv(c, impl->convs[i], cancel, kLoadSite); !s.ok()) {
+        return detail::with_context(std::move(s).take_error(), strf("LTX 2.5 video decoder, convolution '%s': upload: ", spec.stem.c_str()));
+      }
+      continue;
+    }
     Result<ConvWeights> w = weights.conv_polled(spec.stem, cancel, kLoadSite);
     if (!w) return detail::with_context(std::move(w).take_error(), strf("LTX 2.5 video decoder, convolution '%s': ", spec.stem.c_str()));
     const ConvWeights& c = w.value();

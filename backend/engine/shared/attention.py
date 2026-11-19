@@ -344,6 +344,17 @@ def sdpa_wrapper(
     return o
 
 
+def _sage_version():
+    """The installed sageattention version, or "" when the package is not installed (the CUDA cell on Linux
+    ships without it; the ROCm cell carries the pure-Triton wheel). Without the guard the mode probe raised
+    PackageNotFoundError, which took out every caller of get_supported_attention_modes (the Prompt+ vision
+    tower was the first to hit it); with the package present the answer is the same string as before."""
+    try:
+        return version("sageattention")
+    except ImportError:
+        return ""
+
+
 @functools.lru_cache(maxsize=None)
 def _attention_modes():
     # Installed packages do not change while the server runs; the package
@@ -358,10 +369,11 @@ def _attention_modes():
     # sage2 normally requires a version-2 sageattention build. On ROCm the
     # kernels are served by the pure-Triton 1.0.6 wheel (see shared/sage2_core.py),
     # so SAGE_ROCM=sage2 opts into the shimmed path explicitly.
-    sage2_version_ok = version("sageattention").startswith("2") or (_is_rocm and _SAGE_ROCM == "sage2")
+    sage_version = _sage_version()
+    sage2_version_ok = sage_version.startswith("2") or (_is_rocm and _SAGE_ROCM == "sage2")
     if sageattn2 != None and sage2_version_ok:
         ret.append("sage2")
-    if block_sparse_sage2_attn_cuda != None and version("sageattention").startswith("2") :
+    if block_sparse_sage2_attn_cuda != None and sage_version.startswith("2") :
         ret.append("radial")
 
     if sageattn3 != None: # and version("sageattention").startswith("3") :

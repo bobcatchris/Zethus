@@ -13,6 +13,7 @@ import {
   UNKNOWN_ENGINE,
   type EngineIdentity,
 } from "@/lib/engineKind";
+import { parseCard, type CardLive } from "@/lib/cardFree";
 import { useZethusStore } from "@/store/useZethusStore";
 
 // Decline HMR so store edits reload cleanly (see useLayoutStore.ts).
@@ -49,6 +50,11 @@ interface EngineStoreState {
   engine: EngineIdentity;
   /** What is resident in the engine right now (Z-125): loaded, idle-unloaded, or the worker gone. */
   model: EngineModelState;
+  /**
+   * What the card has free, as the gateway read it at the last poll while this tab was in view (owner msg-61: the top bar says
+   * "5070 Ti - 14.1 GB free"). Null until the first answer, and where the gateway cannot read the card.
+   */
+  card: CardLive | null;
   fetchSettings: () => Promise<void>;
   /** Re-read the health alone (the pill's poll): hardware, engine and, if the socket is silent, the memory. */
   refreshHealth: () => Promise<void>;
@@ -361,8 +367,9 @@ function readHardware(health: Record<string, unknown>): HardwareInfo | null {
  * the bounded read makes the second one arrive at all: an unbounded `fetch` leaves a hung socket pending
  * forever, so the poll's `await` never returned and the pill kept its last claim on screen (Z-292 c6).
  */
-async function readHealth(): Promise<Record<string, unknown>> {
-  const read = await boundedFetch("/api/v1/system/health", {}, HEALTH_TIMEOUT_MS);
+async function readHealth(withCard = false): Promise<Record<string, unknown>> {
+  // `?card=1` asks the gateway to read the card (nvidia-smi / sysfs), which only the page's own poll while its tab is in view does
+  const read = await boundedFetch(withCard ? "/api/v1/system/health?card=1" : "/api/v1/system/health", {}, HEALTH_TIMEOUT_MS);
   if (read.kind !== "ok" || !read.res.ok) return {};
   try {
     return (await read.res.json()) as Record<string, unknown>;
@@ -416,6 +423,7 @@ export const useEngineStore = create<EngineStoreState>()((set, get) => ({
   metrics: EMPTY_ENGINE_METRICS,
   engine: UNKNOWN_ENGINE,
   model: UNKNOWN_MODEL_STATE,
+  card: null,
 
   fetchSettings: async () => {
     set({ status: get().status === "ready" ? "ready" : "loading", error: null });
@@ -441,16 +449,19 @@ export const useEngineStore = create<EngineStoreState>()((set, get) => ({
     if (healthInFlight) return;
     healthInFlight = true;
     try {
-      const health = await readHealth();
+      // the card is read only while this tab is in view: a page nobody is looking at never starts the driver's tool
+      const inView = typeof document === "undefined" || document.visibilityState !== "hidden";
+      const health = await readHealth(inView);
       if (Object.keys(health).length === 0) {
         // the gateway did not answer: say so rather than keep a stale engine claim
-        set({ engine: engineIdentity(resolveEngineKind(null)) });
+        set({ engine: engineIdentity(resolveEngineKind(null)), card: null });
         return;
       }
       set((state) => ({
         hardware: readHardware(health) ?? state.hardware,
         engine: engineIdentity(resolveEngineKind(health)),
         metrics: readHealthMetrics(health, state.metrics),
+        card: inView ? parseCard(health.card) : state.card,
       }));
     } finally {
       healthInFlight = false;

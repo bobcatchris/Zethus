@@ -1,0 +1,195 @@
+// The weights of the MiniMax H3 video VAE's ViT decoder (native/core/h3_video_vae_weights), on a synthetic checkpoint with the real one's names, types and
+// layout at a size a test can hold: the fused qkv layer's rows regrouped head-interleaved to (q|k|v) in every form a block reads it (float32, as the
+// checkpoint stores it, encoded), the other layers left as they are, the vectors and the modulation table, the embedder with the post_quant_conv and the
+// latents' denormalization folded into it (against the three maps run one after another in double), and each way the file can be wrong. No checkpoint, no backend.
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "h3_video_vae_synthetic.hpp"
+#include "zethus/core/h3_video_vae_weights.hpp"
+#include "zethus/core/ltx25_weights.hpp"
+#include "zethus/formats/safetensors.hpp"
+#include "zethus/runtime/float_convert.hpp"
+#include "zethus/runtime/strutil.hpp"
+#include "zt_test.hpp"
+
+namespace {
+
+using namespace zethus;
+using namespace zethus::h3;
+using namespace zethus::h3::vae;
+using namespace zethus::h3::vae::synth;
+
+ZT_TEST(h3_video_vae_weights, the_qkv_rows_are_regrouped_in_every_form_a_block_reads_them) {
+  const VaeDims d = small_dims();
+  const std::size_t rows = 3U * d.heads * d.head_dim;
+  SafetensorsFile file = open_file("vae_block.safetensors", block_tensors(d, 0, rows));
+  VaeBlockSource source(file, 0, d);
+  ZT_CHECK_EQ(source.key_prefix(), std::string("decoder.transformer_blocks.0."));
+
+  // as the checkpoint stores it: int8 rows, scales, bias
+  Result<ltx25::QuantizedLinear> q = source.linear_quantized(LinearSlot::Qkv);
+  ZT_REQUIRE_OK(q);
+  ZT_REQUIRE_EQ(q.value().out_features, rows);
+  ZT_REQUIRE_EQ(q.value().in_features, d.hidden);
+  ZT_CHECK_EQ(q.value().rotation_group, 16U);
+  ZT_REQUIRE_EQ(q.value().q.size(), rows * d.hidden);
+  ZT_REQUIRE_EQ(q.value().bias.size(), rows);
+  // as a float32 matrix
+  Result<ltx25::LinearWeights> w = source.linear(LinearSlot::Qkv);
+  ZT_REQUIRE_OK(w);
+  ZT_REQUIRE_EQ(w.value().weight.size(), rows * d.hidden);
+  // and encoded as the block would upload it (float32 here, so the bytes are the values)
+  Result<ltx25::EncodedLinear> e = source.linear_encoded(LinearSlot::Qkv, DType::F32);
+  ZT_REQUIRE_OK(e);
+  ZT_REQUIRE_EQ(e.value().weight_bytes, rows * d.hidden * 4U);
+  std::vector<float> encoded(rows * d.hidden);
+  std::memcpy(encoded.data(), e.value().weight_data().data(), rows * d.hidden * 4U);
+
+  for (std::size_t r = 0; r < rows; ++r) {
+    const std::size_t from = original_row(d, r);
+    ZT_CHECK_EQ(q.value().scale[r], scale_at(1, from));
+    ZT_CHECK_EQ(q.value().bias[r], bias_at(1, from));
+    ZT_CHECK_EQ(w.value().bias[r], bias_at(1, from));
+    ZT_CHECK_EQ(e.value().bias[r], bias_at(1, from));
+    for (std::size_t c = 0; c < d.hidden; ++c) {
+      ZT_CHECK_EQ(static_cast<int>(q.value().q[r * d.hidden + c]), q_at(1, from, c));
+      // the float32 weight is the int8 value times its row's scale, rounded once
+      const float want = static_cast<float>(q_at(1, from, c)) * scale_at(1, from);
+      ZT_CHECK_EQ(w.value().weight[r * d.hidden + c], want);
+      ZT_CHECK_EQ(encoded[r * d.hidden + c], want);
+    }
+  }
+}
+
+ZT_TEST(h3_video_vae_weights, the_other_layers_the_vectors_and_the_modulation_are_the_checkpoints) {
+  const VaeDims d = small_dims();
+  SafetensorsFile file = open_file("vae_block_plain.safetensors", block_tensors(d, 1, 3U * d.heads * d.head_dim));
+  VaeBlockSource source(file, 1, d);
+  const struct {
+    LinearSlot slot;
+    int seed;
+    std::size_t rows, cols;
+  } layers[] = {{LinearSlot::Out, 2, d.hidden, d.heads * d.head_dim}, {LinearSlot::Fc1, 3, 2U * d.ffn, d.hidden}, {LinearSlot::Fc2, 4, d.hidden, d.ffn}};
+  for (const auto& layer : layers) {
+    Result<ltx25::QuantizedLinear> q = source.linear_quantized(layer.slot);
+    ZT_REQUIRE_OK(q);
+    ZT_REQUIRE_EQ(q.value().q.size(), layer.rows * layer.cols);
+    for (std::size_t r = 0; r < layer.rows; ++r) {
+      ZT_CHECK_EQ(q.value().scale[r], scale_at(layer.seed, r));
+      ZT_CHECK_EQ(q.value().bias[r], bias_at(layer.seed, r));
+      for (std::size_t c = 0; c < layer.cols; ++c) ZT_CHECK_EQ(static_cast<int>(q.value().q[r * layer.cols + c]), q_at(layer.seed, r, c));
+    }
+    Result<ltx25::LinearWeights> w = source.linear(layer.slot);
+    ZT_REQUIRE_OK(w);
+    ZT_CHECK_EQ(w.value().weight.size(), layer.rows * layer.cols);
+  }
+  // the block's norm weights, and ones for the q and k norms the decoder has no weight for
+  Result<std::vector<float>> n1 = source.vector(VectorSlot::Norm1);
+  Result<std::vector<float>> n2 = source.vector(VectorSlot::Norm2);
+  ZT_REQUIRE_OK(n1);
+  ZT_REQUIRE_OK(n2);
+  ZT_CHECK(n1.value() == ramp(d.hidden, 0.4F, 0.01F));
+  ZT_CHECK(n2.value() == ramp(d.hidden, 0.6F, -0.01F));
+  for (const VectorSlot slot : {VectorSlot::QNorm, VectorSlot::KNorm}) {
+    Result<std::vector<float>> ones = source.vector(slot);
+    ZT_REQUIRE_OK(ones);
+    ZT_CHECK(ones.value() == std::vector<float>(d.head_dim, 1.0F));
+  }
+  // a block of this decoder has no AdaLN layer and no gate
+  ZT_CHECK_ERR_MSG(source.linear(LinearSlot::Adaln), Errc::Unsupported, "no adaln_proj");
+  ZT_CHECK_ERR(source.linear_quantized(LinearSlot::Gate), Errc::Unsupported);
+  ZT_CHECK_ERR(source.linear_encoded(LinearSlot::Adaln, DType::F32), Errc::Unsupported);
+  // modulation: one row of [shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp], zeros but the two gates
+  Result<std::vector<float>> m = source.modulation();
+  ZT_REQUIRE_OK(m);
+  ZT_REQUIRE_EQ(m.value().size(), 6U * d.hidden);
+  for (std::size_t chunk = 0; chunk < 6; ++chunk) {
+    for (std::size_t i = 0; i < d.hidden; ++i) {
+      const float want = chunk == 2 ? ramp(d.hidden, -0.02F, 0.003F)[i] : chunk == 5 ? ramp(d.hidden, 0.01F, -0.002F)[i] : 0.0F;
+      ZT_CHECK_EQ(m.value()[chunk * d.hidden + i], want);
+    }
+  }
+}
+
+ZT_TEST(h3_video_vae_weights, a_block_that_is_not_the_size_the_dims_say_is_refused_by_name) {
+  const VaeDims d = small_dims();
+  SafetensorsFile file = open_file("vae_block_short.safetensors", block_tensors(d, 0, 3U * d.heads * d.head_dim - 8U));
+  VaeBlockSource source(file, 0, d);
+  ZT_CHECK_ERR_MSG(source.linear_quantized(LinearSlot::Qkv), Errc::Corrupt, "attn.to_qkv");
+  ZT_CHECK_ERR(source.linear(LinearSlot::Qkv), Errc::Corrupt);
+  ZT_CHECK_ERR(source.linear_encoded(LinearSlot::Qkv, DType::F32), Errc::Corrupt);
+  VaeBlockSource missing(file, 5, d);  // no such block in the file
+  ZT_CHECK(!missing.linear(LinearSlot::Out).ok());
+  ZT_CHECK(!missing.modulation().ok());
+}
+
+// ------------------------------------------------------------------------------------------------------------------ the edges
+
+ZT_TEST(h3_video_vae_weights, the_embedder_folds_the_denormalization_and_the_post_quant_conv_exactly) {
+  const VaeDims d = small_dims();
+  const std::vector<TensorSpec> tensors = edge_tensors(d);
+  SafetensorsFile file = open_file("vae_edges.safetensors", tensors);
+  Result<VaeEdgeWeights> edges = read_edge_weights(file, d);
+  ZT_REQUIRE_OK(edges);
+  const VaeEdgeWeights& w = edges.value();
+  ZT_REQUIRE_EQ(w.hidden, d.hidden);
+  ZT_REQUIRE_EQ(w.embed_weight.size(), static_cast<std::size_t>(d.hidden) * 24U);
+  ZT_REQUIRE_EQ(w.embed_bias.size(), static_cast<std::size_t>(d.hidden));
+
+  // the three maps one after another in double, from the values as the file stores them
+  const auto floats_of = [&](const char* name) {
+    Result<std::vector<float>> v = ltx25::read_vector(file, name);
+    ZT_REQUIRE_OK(v);
+    return std::move(v).value();
+  };
+  const std::vector<float> embed_w = floats_of("decoder.x_embedder.weight"), embed_b = floats_of("decoder.x_embedder.bias"), post_w = floats_of("post_quant_conv.weight"),
+                           post_b = floats_of("post_quant_conv.bias"), mean = floats_of("latents_mean"), stdev = floats_of("latents_std");
+  for (int trial = 0; trial < 4; ++trial) {
+    std::vector<double> z(24);
+    for (std::size_t c = 0; c < 24; ++c) z[c] = std::sin(static_cast<double>(c * (static_cast<std::size_t>(trial) + 2U))) * 1.5;
+    std::vector<double> denorm(24), conv(24);
+    for (std::size_t c = 0; c < 24; ++c) denorm[c] = z[c] * static_cast<double>(stdev[c]) + static_cast<double>(mean[c]);
+    for (std::size_t k = 0; k < 24; ++k) {
+      conv[k] = static_cast<double>(post_b[k]);
+      for (std::size_t c = 0; c < 24; ++c) conv[k] += static_cast<double>(post_w[k * 24 + c]) * denorm[c];
+    }
+    for (std::size_t o = 0; o < d.hidden; ++o) {
+      double want = static_cast<double>(embed_b[o]), got = static_cast<double>(w.embed_bias[o]);
+      for (std::size_t k = 0; k < 24; ++k) want += static_cast<double>(embed_w[o * 24 + k]) * conv[k];
+      for (std::size_t c = 0; c < 24; ++c) got += static_cast<double>(w.embed_weight[o * 24 + c]) * z[c];
+      ZT_CHECK_NEAR(got, want, 1e-5 * std::max(1.0, std::fabs(want)));
+    }
+  }
+  // the rest is read as stored
+  ZT_CHECK(w.registers == ramp(4U * d.hidden, -0.1F, 0.002F));
+  ZT_CHECK(w.norm_weight == ramp(d.hidden, 0.9F, 0.01F));
+  ZT_CHECK(w.norm_bias == ramp(d.hidden, -0.05F, 0.004F));
+  ZT_CHECK_EQ(w.proj_weight.size(), static_cast<std::size_t>(d.patch_values()) * d.hidden);
+  ZT_CHECK_EQ(w.proj_bias.size(), static_cast<std::size_t>(d.patch_values()));
+  ZT_CHECK(w.latents_mean == mean);
+  ZT_CHECK(w.latents_std == stdev);
+}
+
+ZT_TEST(h3_video_vae_weights, an_edge_tensor_of_the_wrong_size_is_refused_by_name) {
+  const VaeDims d = small_dims();
+  std::vector<TensorSpec> tensors = edge_tensors(d);
+  for (TensorSpec& t : tensors) {
+    if (t.name == "decoder.register_tokens") {
+      t.shape = {1, 3, d.hidden};
+      t.bytes = f32_bytes(ramp(3U * d.hidden, 0.0F, 0.1F));
+    }
+  }
+  SafetensorsFile file = open_file("vae_edges_bad.safetensors", tensors);
+  ZT_CHECK_ERR_MSG(read_edge_weights(file, d), Errc::Corrupt, "decoder.register_tokens");
+  std::vector<TensorSpec> without = edge_tensors(d);
+  without.erase(std::remove_if(without.begin(), without.end(), [](const TensorSpec& t) { return t.name == "post_quant_conv.bias"; }), without.end());
+  SafetensorsFile missing = open_file("vae_edges_missing.safetensors", without);
+  ZT_CHECK(!read_edge_weights(missing, d).ok());
+}
+
+}  // namespace

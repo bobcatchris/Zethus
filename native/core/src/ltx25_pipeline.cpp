@@ -1,4 +1,5 @@
 #include "zethus/core/ltx25_pipeline.hpp"
+#include "zethus/runtime/float_convert.hpp"
 
 #include "zethus/core/vram_tier.hpp"  // Z-820 O4
 
@@ -1558,4 +1559,370 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
   return result;
 }
 
-}  // namespace zethus::ltx25
+Status check_picture_latents(const char* what, std::size_t index, double strength, std::span<const float> stage_1, std::span<const float> stage_2,
+                             std::uint64_t stage_1_values, std::uint64_t stage_2_values) {
+  if (!std::isfinite(strength) || strength < 0.0 || strength > 1.0) {
+    return make_error(Errc::InvalidArgument, strf("%s %zu has strength %g, which is not in [0, 1]", what, index, strength));
+  }
+  const struct {
+    const char* name;
+    std::span<const float> values;
+    std::uint64_t want;
+  } stages[] = {{"stage-1", stage_1, stage_1_values}, {"stage-2", stage_2, stage_2_values}};
+  for (const auto& stage : stages) {
+    if (stage.values.size() != stage.want) {
+      return make_error(Errc::InvalidArgument, strf("%s %zu's %s latent has %zu values, and its grid holds %llu", what, index, stage.name, stage.values.size(),
+                                                    static_cast<unsigned long long>(stage.want)));
+    }
+    for (const float v : stage.values) {
+      if (!std::isfinite(v)) return make_error(Errc::InvalidArgument, strf("%s %zu's %s latent holds a value that is not finite", what, index, stage.name));
+    }
+  }
+  return {};
+}
+
+
+Result<StagedPicture> read_staged_picture(const std::filesystem::path& path, std::uint32_t channels, std::uint32_t height, std::uint32_t width) {
+  Result<SafetensorsFile> opened = SafetensorsFile::open(path);
+  if (!opened) return std::move(opened).take_error();
+  const SafetensorsFile& file = *opened;
+  const auto read_stage = [&](const char* name, std::uint32_t h, std::uint32_t w) -> Result<std::vector<float>> {
+    const TensorInfo* tensor = file.index().find(name);
+    if (tensor == nullptr) return make_error(Errc::NotFound, strf("the staged picture '%s' holds no '%s' tensor", path.string().c_str(), name));
+    if (tensor->dtype != DType::F32) {
+      return make_error(Errc::Unsupported, strf("the staged picture's '%s' must be float32, not %s", name, std::string(dtype_name(tensor->dtype)).c_str()));
+    }
+    // [1, channels, 1, h, w], or the same without the batch axis
+    const bool batched = tensor->rank == 5 && tensor->dims[0] == 1;
+    if (tensor->rank != 4 && !batched) {
+      return make_error(Errc::InvalidArgument, strf("the staged picture's '%s' must be [1, %u, 1, %u, %u] (the batch axis may be left out), not a tensor of %u axes",
+                                                    name, channels, h, w, static_cast<unsigned>(tensor->rank)));
+    }
+    const std::size_t first = batched ? 1 : 0;
+    if (tensor->dims[first] != channels || tensor->dims[first + 1] != 1 || tensor->dims[first + 2] != h || tensor->dims[first + 3] != w) {
+      return make_error(Errc::InvalidArgument, strf("the staged picture's '%s' is [%llu, %llu, %llu, %llu] (channels, frames, height, width) and this job's grid is [%u, 1, %u, %u]",
+                                                    name, static_cast<unsigned long long>(tensor->dims[first]), static_cast<unsigned long long>(tensor->dims[first + 1]),
+                                                    static_cast<unsigned long long>(tensor->dims[first + 2]), static_cast<unsigned long long>(tensor->dims[first + 3]),
+                                                    channels, h, w));
+    }
+    Result<std::span<const std::byte>> raw = file.tensor_bytes(*tensor);
+    if (!raw) return std::move(raw).take_error();
+    const std::size_t grid = static_cast<std::size_t>(h) * w;
+    if (raw->size() != grid * channels * sizeof(float)) return make_error(Errc::InvalidArgument, strf("the staged picture's '%s' is not the size its shape says", name));
+    std::vector<float> tokens(grid * channels);
+    std::vector<float> channel_first(grid * channels);
+    std::memcpy(channel_first.data(), raw->data(), raw->size());
+    for (std::size_t c = 0; c < channels; ++c) {
+      for (std::size_t p = 0; p < grid; ++p) {
+        const float v = channel_first[c * grid + p];
+        if (!std::isfinite(v)) return make_error(Errc::InvalidArgument, strf("the staged picture's '%s' holds a value that is not finite", name));
+        tokens[p * channels + c] = v;
+      }
+    }
+    return tokens;
+  };
+  StagedPicture out;
+  Result<std::vector<float>> first = read_stage("stage_1", height / 2, width / 2);
+  if (!first) return std::move(first).take_error();
+  out.stage_1 = std::move(first).value();
+  Result<std::vector<float>> second = read_stage("stage_2", height, width);
+  if (!second) return std::move(second).take_error();
+  out.stage_2 = std::move(second).value();
+  return out;
+}
+
+
+FrameCondition first_frame_condition(const StagedPicture& picture, double denoising_strength) {
+  FrameCondition condition;
+  condition.latent_frame = 0;
+  condition.strength = denoising_strength == 0.0 ? 1.0 : denoising_strength;
+  condition.stage_1 = picture.stage_1;
+  condition.stage_2 = picture.stage_2;
+  return condition;
+}
+
+
+KeyframeCondition last_frame_condition(const StagedPicture& picture, std::uint32_t frames, double denoising_strength) {
+  KeyframeCondition guide;
+  guide.pixel_frame = frames == 0 ? 0 : frames - 1;
+  guide.strength = denoising_strength == 0.0 ? 1.0 : denoising_strength;
+  guide.stage_1 = picture.stage_1;
+  guide.stage_2 = picture.stage_2;
+  return guide;
+}
+
+
+Status check_frame_conditions(std::span<const FrameCondition> conditions, std::uint32_t latent_frames, std::uint32_t height, std::uint32_t width,
+                              std::uint32_t channels) {
+  const std::uint64_t stage_2_values = static_cast<std::uint64_t>(height) * width * channels;
+  const std::uint64_t stage_1_values = static_cast<std::uint64_t>(height / 2) * (width / 2) * channels;
+  for (std::size_t i = 0; i < conditions.size(); ++i) {
+    const FrameCondition& c = conditions[i];
+    if (c.latent_frame >= latent_frames) {
+      return make_error(Errc::InvalidArgument, strf("picture %zu is held at latent frame %u, and the clip has %u latent frames", i, c.latent_frame, latent_frames));
+    }
+    for (std::size_t j = 0; j < i; ++j) {
+      if (conditions[j].latent_frame == c.latent_frame) {
+        return make_error(Errc::InvalidArgument, strf("pictures %zu and %zu are both held at latent frame %u", j, i, c.latent_frame));
+      }
+    }
+    if (Status fits = check_picture_latents("picture", i, c.strength, c.stage_1, c.stage_2, stage_1_values, stage_2_values); !fits.ok()) return fits;
+  }
+  return {};
+}
+
+
+Status check_keyframe_conditions(std::span<const KeyframeCondition> keyframes, std::uint32_t frames, std::uint32_t height, std::uint32_t width,
+                                 std::uint32_t channels) {
+  const std::uint64_t stage_2_values = static_cast<std::uint64_t>(height) * width * channels;
+  const std::uint64_t stage_1_values = static_cast<std::uint64_t>(height / 2) * (width / 2) * channels;
+  for (std::size_t i = 0; i < keyframes.size(); ++i) {
+    const KeyframeCondition& k = keyframes[i];
+    if (k.pixel_frame >= frames) {
+      return make_error(Errc::InvalidArgument, strf("keyframe %zu sits at pixel frame %u, and the clip has %u frames", i, k.pixel_frame, frames));
+    }
+    for (std::size_t j = 0; j < i; ++j) {
+      if (keyframes[j].pixel_frame == k.pixel_frame) {
+        return make_error(Errc::InvalidArgument, strf("keyframes %zu and %zu both sit at pixel frame %u", j, i, k.pixel_frame));
+      }
+    }
+    if (Status fits = check_picture_latents("keyframe", i, k.strength, k.stage_1, k.stage_2, stage_1_values, stage_2_values); !fits.ok()) return fits;
+  }
+  return {};
+}
+
+std::vector<float> video_token_positions(std::uint32_t frames, std::uint32_t height, std::uint32_t width, double fps,
+                                         std::span<const std::uint32_t> keyframe_pixel_frames) {
+  const std::size_t grid = static_cast<std::size_t>(height) * width;
+  const std::size_t own = static_cast<std::size_t>(frames) * grid;
+  const std::size_t tokens = own + keyframe_pixel_frames.size() * grid;
+  std::vector<float> out(3 * tokens * 2);
+  const auto at = [&out, tokens](std::uint32_t axis, std::size_t token, std::uint32_t bound) -> float& {
+    return out[(static_cast<std::size_t>(axis) * tokens + token) * 2 + bound];
+  };
+  // One latent frame's tokens with the time bounds given in pixel frames (the grid's own bounds on the other axes, in pixels).
+  const auto frame_tokens = [&](std::size_t& token, std::int64_t t_lo, std::int64_t t_hi) {
+    for (std::uint32_t h = 0; h < height; ++h) {
+      for (std::uint32_t w = 0; w < width; ++w, ++token) {
+        at(0, token, 0) = static_cast<float>(t_lo) / static_cast<float>(fps);
+        at(0, token, 1) = static_cast<float>(t_hi) / static_cast<float>(fps);
+        at(1, token, 0) = static_cast<float>(h * kSpaceScale);
+        at(1, token, 1) = static_cast<float>((h + 1) * kSpaceScale);
+        at(2, token, 0) = static_cast<float>(w * kSpaceScale);
+        at(2, token, 1) = static_cast<float>((w + 1) * kSpaceScale);
+      }
+    }
+  };
+  std::size_t token = 0;
+  for (std::uint32_t f = 0; f < frames; ++f) {
+    // Pixel time bounds: latent bounds scaled by 8, shifted by 1 - 8 and clamped at 0 (the causal
+    // fix), then divided by the frame rate.
+    const std::int64_t t_lo = std::max<std::int64_t>(static_cast<std::int64_t>(f) * kTimeScale + 1 - kTimeScale, 0);
+    const std::int64_t t_hi = std::max<std::int64_t>(static_cast<std::int64_t>(f + 1) * kTimeScale + 1 - kTimeScale, 0);
+    frame_tokens(token, t_lo, t_hi);
+  }
+  // A keyframe is one latent frame of its own (latent bounds [0, 1)), put at its pixel frame: the causal shortening of the first latent frame applies
+  // to a guide at pixel frame 0 only (the engine's `causal_fix=... if frame_idx == 0 else False`), and the pixel frame is added to both time bounds.
+  for (const std::uint32_t pixel_frame : keyframe_pixel_frames) {
+    const std::int64_t shortened_hi = std::max<std::int64_t>(static_cast<std::int64_t>(kTimeScale) + 1 - kTimeScale, 0);  // [0, 8) -> [0, 1)
+    const std::int64_t t_lo = pixel_frame == 0 ? 0 : static_cast<std::int64_t>(pixel_frame);
+    const std::int64_t t_hi = pixel_frame == 0 ? shortened_hi : static_cast<std::int64_t>(pixel_frame) + kTimeScale;
+    frame_tokens(token, t_lo, t_hi);
+  }
+  return out;
+}
+
+
+ConditionedVideo condition_video(std::span<const FrameCondition> pictures, std::span<const KeyframeCondition> keyframes, bool second_stage,
+                                 std::span<const float> base, std::uint32_t own_tokens, std::uint32_t frame_tokens, std::uint32_t channels) {
+  ConditionedVideo out;
+  out.tokens = own_tokens + static_cast<std::uint32_t>(keyframes.size()) * frame_tokens;
+  if (pictures.empty() && keyframes.empty()) return out;
+  out.clean.assign(static_cast<std::size_t>(out.tokens) * channels, 0.0F);
+  if (!base.empty()) std::copy(base.begin(), base.end(), out.clean.begin());
+  out.mask.assign(out.tokens, 1.0F);
+  for (const FrameCondition& c : pictures) {
+    const std::span<const float> picture = second_stage ? c.stage_2 : c.stage_1;
+    const std::size_t first_token = static_cast<std::size_t>(c.latent_frame) * frame_tokens;
+    std::copy(picture.begin(), picture.end(), out.clean.begin() + static_cast<std::ptrdiff_t>(first_token * channels));
+    std::fill_n(out.mask.begin() + static_cast<std::ptrdiff_t>(first_token), frame_tokens, static_cast<float>(1.0 - c.strength));
+  }
+  // The guides follow the clip's own tokens, in the order given: the engine appends each to the state after every replacement has been made. Its
+  // mask for them is torch.full(..., 1.0 - strength, dtype=keyframes.dtype): the latents are bfloat16, so that is 1 - strength rounded to bfloat16
+  // (0.2001953125 for a strength of 0.8, where a replaced frame's float32 mask is 0.2); torch.cat then widens it to float32. The engine's golden
+  // (native/tests/data/ltx25_keyframe_golden.json) holds both forms.
+  std::size_t first_token = own_tokens;
+  for (const KeyframeCondition& k : keyframes) {
+    const std::span<const float> picture = second_stage ? k.stage_2 : k.stage_1;
+    std::copy(picture.begin(), picture.end(), out.clean.begin() + static_cast<std::ptrdiff_t>(first_token * channels));
+    std::fill_n(out.mask.begin() + static_cast<std::ptrdiff_t>(first_token), frame_tokens, bf16_to_f32(f32_to_bf16(static_cast<float>(1.0 - k.strength))));
+    first_token += frame_tokens;
+  }
+  return out;
+}
+
+
+constexpr double kDecodeLiveTensors = 3.25;   // the decoder's own tensors live on the card when the decode runs
+constexpr std::uint64_t kDecodeLiveReserveBytes = 768ull * 1024ull * 1024ull;
+std::uint64_t decode_peak_limit_bytes(std::uint64_t free_bytes) {
+  if (free_bytes == 0) return kDecodeTilePeakLimitBytes;  // the card could not be read: the plan's own ceiling stands
+  const std::uint64_t room = free_bytes > kDecodeLiveReserveBytes ? free_bytes - kDecodeLiveReserveBytes : 0;
+  // elements of the largest tensor the room holds (three of them at two bytes), in the chooser's unit: four bytes an element. At least one element, since
+  // the chooser reads 0 as no bound at all; a card with no room at all gets a limit nothing fits under, and the decode that follows says so by failing.
+  const double elements = static_cast<double>(room) / (2.0 * kDecodeLiveTensors);
+  const std::uint64_t live = std::max<std::uint64_t>(4, static_cast<std::uint64_t>(elements * 4.0));
+  return std::min(live, kDecodeTilePeakLimitBytes);
+}
+
+
+Status place_first_frame(JobPictures& out, StagedPicture staged, const VideoExtent& grid, std::uint32_t channels, double denoising_strength, std::string_view label) {
+  out.first = std::move(staged);
+  out.conditions.push_back(first_frame_condition(*out.first, denoising_strength));
+  if (const Status fits = check_frame_conditions(out.conditions, grid.frames, grid.height, grid.width, channels); !fits.ok()) {
+    return make_error(fits.error().code, std::string(label) + ": " + fits.error().message);
+  }
+  return {};
+}
+
+
+Status place_last_frame(JobPictures& out, StagedPicture staged, std::uint32_t frames, const VideoExtent& grid, std::uint32_t channels, double denoising_strength,
+                        std::string_view label) {
+  out.last = std::move(staged);
+  out.keyframes.push_back(last_frame_condition(*out.last, frames, denoising_strength));
+  if (const Status fits = check_keyframe_conditions(out.keyframes, frames, grid.height, grid.width, channels); !fits.ok()) {
+    return make_error(fits.error().code, std::string(label) + ": " + fits.error().message);
+  }
+  return {};
+}
+
+Result<StagedText> staged_text_from_states(std::span<const float> states, std::uint32_t tokens, std::uint32_t source_dim,
+                                           std::uint32_t layers, std::uint32_t register_period, std::uint32_t padded_tokens) {
+  if (tokens == 0 || source_dim == 0 || layers == 0) {
+    return make_error(Errc::InvalidArgument, "the text states of " + std::to_string(tokens) + " tokens, " + std::to_string(source_dim) +
+                                                 " wide, " + std::to_string(layers) + " layers are not a text to stage");
+  }
+  const std::uint64_t expected = static_cast<std::uint64_t>(tokens) * source_dim * layers;
+  if (states.size() != expected) {
+    return make_error(Errc::InvalidArgument, "the text states hold " + std::to_string(states.size()) + " values, but " + std::to_string(tokens) +
+                                                 " tokens of " + std::to_string(source_dim) + " x " + std::to_string(layers) + " are " +
+                                                 std::to_string(expected));
+  }
+  // The padding rule is read_staged_text's: the fixed length (a multiple of the connector's register period) when the engine has one,
+  // else the next multiple of the period.
+  const std::uint32_t period = register_period == 0 ? 1 : register_period;
+  const std::uint32_t fixed = padded_tokens == 0 ? 0 : (padded_tokens + period - 1) / period * period;
+  if (fixed != 0 && tokens > fixed) {
+    return make_error(Errc::InvalidArgument, "the text states hold " + std::to_string(tokens) +
+                                                 " tokens but the engine's tokenizer truncates a prompt at " + std::to_string(fixed));
+  }
+  const std::uint32_t target = fixed != 0 ? fixed : (tokens + period - 1) / period * period;
+  const std::uint32_t pad = target - tokens;
+
+  StagedText out;
+  out.real_tokens = tokens;
+  out.tokens = target;
+  out.hidden.assign(static_cast<std::size_t>(target) * source_dim * layers, 0.0F);
+  out.mask.assign(target, 0);
+  std::fill(out.mask.begin() + pad, out.mask.end(), std::uint8_t{1});
+  // `a <= max` is false for NaN and for either infinity (the check read_staged_text makes of a file's values).
+  constexpr float kFloatMax = std::numeric_limits<float>::max();
+  std::uint64_t non_finite = 0;
+  float abs_max = 0.0F;
+  for (const float v : states) {
+    const float a = std::fabs(v);
+    if (!(a <= kFloatMax)) {
+      ++non_finite;
+    } else if (a > abs_max) {
+      abs_max = a;
+    }
+  }
+  if (non_finite != 0) {
+    return make_error(Errc::InvalidArgument, "the text encoder produced " + std::to_string(non_finite) +
+                                                 " value(s) that are not finite (NaN or an infinity); the conditioning would be wrong");
+  }
+  std::copy(states.begin(), states.end(), out.hidden.begin() + static_cast<std::ptrdiff_t>(static_cast<std::size_t>(pad) * source_dim * layers));
+  out.abs_max = abs_max;
+  return out;
+}
+
+Result<EncodedText> encode_text_from_ids(host::Context& context, const std::filesystem::path& encoder_file, std::span<const std::int32_t> ids,
+                                         const std::function<bool()>& cancelled, bool keep_states) {
+  const auto begun = Clock::now();
+  const auto since = [](Clock::time_point t) { return std::chrono::duration<double>(Clock::now() - t).count(); };
+  if (ids.empty()) return make_error(Errc::InvalidArgument, "the text stage was given no token ids");
+
+  Result<SafetensorsFile> file = SafetensorsFile::open(encoder_file);
+  if (!file) return std::move(file).take_error();
+  Result<GemmaDims> dims = read_gemma_dims(*file);
+  if (!dims) return std::move(dims).take_error();
+  CheckpointGemmaSource source(*file);
+  Result<Ltx25Gemma> encoder = Ltx25Gemma::create(context, *dims, DType::BF16, source);
+  if (!encoder) return std::move(encoder).take_error();
+  const double made = since(begun);
+
+  GemmaInputs inputs;
+  inputs.ids = ids;
+  inputs.window = kGemmaMaxTokens;
+  inputs.cancelled = cancelled;
+  Result<GemmaResult> ran = encoder->run(inputs);
+  Status given_back = encoder->release();  // on every way out: the transformer after this finds the device as it was
+  if (!ran) return std::move(ran).take_error();
+  if (!given_back.ok()) return std::move(given_back).take_error();
+
+  Result<StagedText> staged = staged_text_from_states(ran->states, ran->tokens);
+  if (!staged) return std::move(staged).take_error();
+  EncodedText out;
+  out.staged = std::move(staged).value();
+  out.run = std::move(ran).value();
+  if (!keep_states) {
+    out.run.states.clear();
+    out.run.states.shrink_to_fit();  // a full prompt's states are 0.8 GB; the staged form holds them now
+  }
+  out.made_seconds = made;
+  out.seconds = since(begun);
+  return out;
+}
+
+std::string text_token_ids_digest(std::span<const std::int32_t> ids) {
+  Sha256 hash;
+  for (const std::int32_t id : ids) hash.update_u32_le(static_cast<std::uint32_t>(id));
+  return digest_hex(hash.finish());
+}
+
+Result<JobPictures> read_job_pictures(const std::optional<std::filesystem::path>& first_frame_latent, const std::optional<std::filesystem::path>& end_frame_latent,
+                                      std::uint32_t width, std::uint32_t height, std::uint32_t frames, std::uint32_t channels, double denoising_strength) {
+  JobPictures out;
+  if (!first_frame_latent && !end_frame_latent) return out;
+  const VideoExtent grid = job_latent_extent(width, height, frames);
+  if (first_frame_latent) {
+    Result<StagedPicture> staged = read_staged_picture(*first_frame_latent, channels, grid.height, grid.width);
+    if (!staged) return make_error(staged.error().code, "the staged first frame: " + staged.error().message);
+    if (const Status placed = place_first_frame(out, std::move(staged).value(), grid, channels, denoising_strength, "the staged first frame"); !placed.ok()) {
+      return placed.error();
+    }
+  }
+  if (end_frame_latent) {
+    Result<StagedPicture> staged = read_staged_picture(*end_frame_latent, channels, grid.height, grid.width);
+    if (!staged) return make_error(staged.error().code, "the staged last frame: " + staged.error().message);
+    if (const Status placed = place_last_frame(out, std::move(staged).value(), frames, grid, channels, denoising_strength, "the staged last frame"); !placed.ok()) {
+      return placed.error();
+    }
+  }
+  return out;
+}
+
+Result<JobPictures> make_job_pictures(std::optional<StagedPicture> first, std::optional<StagedPicture> last, std::uint32_t width, std::uint32_t height, std::uint32_t frames,
+                                      std::uint32_t channels, double denoising_strength, std::string_view first_label, std::string_view last_label) {
+  JobPictures out;
+  if (!first && !last) return out;
+  const VideoExtent grid = job_latent_extent(width, height, frames);
+  if (first) {
+    if (const Status placed = place_first_frame(out, std::move(*first), grid, channels, denoising_strength, first_label); !placed.ok()) return placed.error();
+  }
+  if (last) {
+    if (const Status placed = place_last_frame(out, std::move(*last), frames, grid, channels, denoising_strength, last_label); !placed.ok()) return placed.error();
+  }
+  return out;
+}
+
+}  // namespace

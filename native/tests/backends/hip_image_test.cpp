@@ -10,6 +10,7 @@
 // (zethus_<operation>_<activation>_<vector type>, an operation without a vector uses f32 in the last position); this
 // list is the contract they have to meet, and it shares no code with the runner.
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <set>
 #include <string>
@@ -35,9 +36,9 @@ struct Image {
   std::string path;
 };
 
-std::vector<Image> images() {
+// A list as the build writes it: "gfx1100=<path>|gfx1201=<path>".
+std::vector<Image> parse_images(std::string rest) {
   std::vector<Image> out;
-  std::string rest = ZETHUS_HIP_OPS_IMAGES;  // "gfx1100=<path>|gfx1201=<path>"
   while (!rest.empty()) {
     const std::size_t cut = rest.find('|');
     const std::string entry = rest.substr(0, cut);
@@ -46,6 +47,17 @@ std::vector<Image> images() {
     if (cut == std::string::npos) break;
     rest.erase(0, cut + 1);
   }
+  return out;
+}
+
+// The operation kernels, which every architecture the plugin is built for has.
+std::vector<Image> images() { return parse_images(ZETHUS_HIP_OPS_IMAGES); }
+
+// All three families of code objects the build makes (operation kernels, attention kernels, Veda tile-order kernels).
+std::vector<Image> every_family_of_image() {
+  std::vector<Image> out = parse_images(ZETHUS_HIP_OPS_IMAGES);
+  for (const Image& image : parse_images(ZETHUS_HIP_ATTN_IMAGES)) out.push_back(image);
+  for (const Image& image : parse_images(ZETHUS_HIP_VEDA_IMAGES)) out.push_back(image);
   return out;
 }
 
@@ -168,6 +180,29 @@ ZT_TEST(hip_image, every_image_is_an_amd_gpu_code_object_for_its_architecture) {
     // The code object records the target it was built for in its metadata note.
     IMAGE_CHECK(file.contains("amdgcn-amd-amdhsa--" + image.architecture), image.architecture + ": the metadata does not name this target");
   }
+}
+
+// The code object version is the one thing in an image that the card's runtime can refuse without a word about the kernels in it,
+// and it only shows on the first load on the card. A ROCm 7 clang writes version 6 by default; the ROCm 6.3 stack on the RX 9070 XT
+// machine calls version 6 "still in development", so the gfx12 images are built as version 5 (ZETHUS_HIP_GFX12_CODE_OBJECT_VERSION in
+// native/backends/hip/CMakeLists.txt), which every runtime from ROCm 5.5 on reads. The version is e_ident[EI_ABIVERSION]: 2 is v4,
+// 3 is v5, 4 is v6. The gfx11 images are not looked at: they take no flag, so they are whatever the compiler writes, as they always were.
+ZT_TEST(hip_image, every_gfx12_image_has_the_code_object_version_the_build_asked_for) {
+  const std::string asked = ZETHUS_HIP_GFX12_CODE_OBJECT_VERSION;
+  if (asked == "default") return;   // the compiler's own choice: nothing to hold the images to
+  const int version = std::stoi(asked);
+  ZT_REQUIRE(version >= 4 && version <= 6);
+  constexpr std::uint8_t kOsAbiAmdgpuHsa = 64;   // e_ident[EI_OSABI]
+  std::size_t seen = 0;
+  for (const Image& image : every_family_of_image()) {
+    if (image.architecture.rfind("gfx12", 0) != 0) continue;
+    ++seen;
+    const Bytes file = load(image);
+    IMAGE_CHECK(file.byte(7) == kOsAbiAmdgpuHsa, image.path + ": the OS ABI is not AMDGPU HSA");
+    IMAGE_CHECK(file.byte(8) == static_cast<std::uint8_t>(version - 2),
+                image.path + ": code object version " + std::to_string(static_cast<int>(file.byte(8)) + 2) + ", the build asked for " + asked);
+  }
+  std::fprintf(stderr, "[hip_image] %zu gfx12 image(s) held to code object version %d\n", seen, version);
 }
 
 ZT_TEST(hip_image, every_image_defines_every_kernel_the_runner_launches) {

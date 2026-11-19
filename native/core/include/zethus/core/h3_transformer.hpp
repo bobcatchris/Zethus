@@ -91,6 +91,12 @@ TransformerDims fasth3_transformer_dims();
 // in place of the time embedder (grid 4097, time_dim 16), dense output heads (no PDD stacks), and standard attention.
 TransformerDims eros_transformer_dims();
 
+// A transformer of the base model's architecture whose AdaLN is a curve table and whose output heads are the plain ones (10Eros NVFP4-HQ: grid
+// 4097, rank 16): the dimensions the file itself states, read from the shape of its "adaln_t_table" [grid, rank] (the Python reader does the
+// same, probe_h3_checkpoint). No PDD heads and no VSA gate layer; a file without the table, or whose table is not a float32 matrix of at
+// least two rows, is refused by name.
+Result<TransformerDims> curve_transformer_dims(const SafetensorsFile& file);
+
 // The weights of the transformer by the checkpoint's names. A layer outside the blocks is read by its stem ("video_patch_proj",
 // "audio_patch_proj", "condition_proj", "time_embedder.proj_in", "time_embedder.proj_out", "final_layer.adaln_proj.linear",
 // "final_layer.video_out", "final_layer.audio_out") and decoded to float32 with its bias; a vector by its key

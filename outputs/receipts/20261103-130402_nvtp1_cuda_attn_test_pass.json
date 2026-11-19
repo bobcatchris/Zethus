@@ -1,0 +1,108 @@
+{
+  "schema": "zethus.gpu-check/1",
+  "stamp": "20261103-130402",
+  "agent": "Agent-Nvidia-TP1",
+  "task": "nvtp1_clean_attn_test",
+  "verdict": "PASS",
+  "dry_run": false,
+  "what_ran": {
+    "test": "cuda_attn_test",
+    "filter": null,
+    "command": [
+      "/home/chris/wt-zethus-nvidia-tp1/Temp/build/linux-gcc-cuda-release/bin/cuda_attn_test"
+    ],
+    "exit_code": 0,
+    "timed_out": false,
+    "tests_run": 6,
+    "failed": 0,
+    "skipped": 1,
+    "duration_s": 1.566,
+    "started": "2026-11-03T13:04:02-05:00"
+  },
+  "code": {
+    "commit": "4f7eac16d47eb2be16efc45d4e8872ebd2096eea",
+    "branch": "swarm/nvidia-tp1/cuda-bringup",
+    "tree_dirty": false,
+    "test_binary_sha256": "0bb581982a1c4f3385a1ff2c61938bb5915b4043eab02ce10374a6fe8fa565a6",
+    "cuda_plugin_sha256": "8e442a8a907a864933abeee3dfb077310e7ee6c7ffe94a5fb49fe04e501c3fce"
+  },
+  "device": {
+    "index": "0",
+    "name": "NVIDIA GeForce RTX 5070 Ti",
+    "uuid": "GPU-8f74b7ef-8b70-3881-1e98-4cef030be7ef",
+    "compute_capability": "12.0",
+    "memory_total_mib": 16303,
+    "driver": "595.99.02",
+    "pcie": "gen5 x4"
+  },
+  "toolchain": {
+    "cuda_toolkit": "Cuda compilation tools, release 13.2, V13.2.86 | Build cuda_13.2.r13.2/compiler.37953736_0",
+    "host": "Linux-7.0.0-38-generic-x86_64-with-glibc2.39",
+    "python": "3.12.3"
+  },
+  "preconditions": {
+    "free_mib_before": 15573,
+    "used_mib_before": 261,
+    "compute_contexts_before": [],
+    "allowed_processes": [
+      "moonlight"
+    ],
+    "min_free_mib": 2048,
+    "memory_cap": "16G",
+    "visible": {
+      "CUDA_VISIBLE_DEVICES": "0",
+      "HIP_VISIBLE_DEVICES": "-1",
+      "ROCR_VISIBLE_DEVICES": "-1"
+    }
+  },
+  "memory": {
+    "board_used_baseline_mib": 261,
+    "board_used_peak_mib": 491,
+    "board_peak_over_baseline_mib": 230,
+    "board_free_min_mib": 15343,
+    "peak_at_s_after_start": 0.222,
+    "board_samples_during_run": 19,
+    "sample_interval_ms": 100,
+    "child_process_peak_mib": 222,
+    "child_samples": 7,
+    "board_used_after_mib": 261,
+    "compute_contexts_after": [],
+    "host_paged_allocation_scan": {
+      "calls_searched": [
+        "cudaMallocManaged",
+        "cudaHostAlloc",
+        "cudaMallocHost",
+        "cudaHostRegister",
+        "cuMemAllocManaged",
+        "cuMemHostAlloc",
+        "cuMemAllocHost"
+      ],
+      "scope": [
+        "native/backends/cuda",
+        "backend/app/kernels/src"
+      ],
+      "found": [
+        "native/backends/cuda/src/cuda_context.cpp: cudaHostAlloc",
+        "native/backends/cuda/src/vendor.cpp: cudaHostAlloc"
+      ]
+    }
+  },
+  "log": {
+    "path": "Temp/gpu_check/20261103-130402/cuda_attn_test.log",
+    "timeline": "Temp/gpu_check/20261103-130402/gpu_memory_timeline.csv",
+    "tail": [
+      "[ RUN    ] cuda_attn_device.a_row_wider_than_its_heads_is_read_and_written_only_where_the_heads_are",
+      "    [flash stride + 8                        ] 2 head(s) x 150 q x 200 k x batch 1, stride +8, amplitude 1.0: 38400 outputs, vs host rel L2 1.56e-03 (7792 bf16 differ), vs exact rel L2 2.34e-03, max |d| 5.08e-04 of peak 1.46e-01, 0 gap elements disturbed, 0 non-finite",
+      "    [flash stride + 128 (a head's worth), batch 2] 2 head(s) x 96 q x 130 k x batch 2, stride +128, amplitude 1.0: 49152 outputs, vs host rel L2 1.65e-03 (10531 bf16 differ), vs exact rel L2 2.24e-03, max |d| 6.56e-04 of peak 1.94e-01, 0 gap elements disturbed, 0 non-finite",
+      "    [flash stride + 2048                     ] 1 head(s) x 129 q x 65 k x batch 1, stride +2048, amplitude 1.0: 16512 outputs, vs host rel L2 1.74e-03 (3290 bf16 differ), vs exact rel L2 2.30e-03, max |d| 1.03e-03 of peak 2.98e-01, 0 gap elements disturbed, 0 non-finite",
+      "[     OK ] cuda_attn_device.a_row_wider_than_its_heads_is_read_and_written_only_where_the_heads_are",
+      "[ RUN    ] cuda_attn_device.buffers_at_a_16_byte_offset_are_computed_and_a_2_byte_offset_is_refused_by_name",
+      "    [flash every buffer 16 bytes in          ] 2 head(s) x 140 q x 190 k x batch 1, stride +8, amplitude 1.0: 35840 outputs, vs host rel L2 1.65e-03 (8024 bf16 differ), vs exact rel L2 2.32e-03, max |d| 6.42e-04 of peak 1.77e-01, 0 gap elements disturbed, 0 non-finite",
+      "    [flash 2-byte offset] refused: unsupported: op_run: attention: the CUDA flash kernel moves 16-byte pieces, so q, k, v and out must be 16-byte aligned",
+      "[     OK ] cuda_attn_device.buffers_at_a_16_byte_offset_are_computed_and_a_2_byte_offset_is_refused_by_name",
+      "[ RUN    ] cuda_attn_bench.the_dense_forward_at_a_124_frame_step",
+      "[ SKIPPED] cuda_attn_bench.the_dense_forward_at_a_124_frame_step (ZETHUS_FLASH_BENCH is not set: this is a benchmark, not a test)",
+      "6 tests run, 0 failed, 1 skipped (1.42 s)"
+    ]
+  }
+}

@@ -17,38 +17,9 @@ constexpr std::uint64_t kMaxWeightElements = std::uint64_t{1} << 31;
 
 bool is_float_type(DType t) { return t == DType::F32 || t == DType::BF16 || t == DType::F16; }
 
-// One element of a float tensor stored as `type`, as float32.
-template <DType T>
-inline float load_element(const std::byte* base, std::size_t index) {
-  if constexpr (T == DType::F32) {
-    float v;
-    std::memcpy(&v, base + index * sizeof(float), sizeof v);
-    return v;
-  } else {
-    std::uint16_t h;
-    std::memcpy(&h, base + index * sizeof(std::uint16_t), sizeof h);
-    if constexpr (T == DType::BF16) return bf16_to_f32(h);
-    else return f16_to_f32(h);
-  }
-}
-
-// The output channels [first, last) of a weight [out, in, k] as [out, k, in] (the position of the kernel tap before the input channel), converting to
-// float32 on the way. `dst` is the whole destination, written from the row `first`. The loops run along the destination: the other way round, the 27 stores
-// of a step at 1024 input channels are 4 KiB apart and land on one set of the cache, and the permute costs ten times as much.
-template <DType T>
-void permute_weight_rows(const std::byte* src, std::size_t first, std::size_t last, std::size_t in, std::size_t taps, float* dst) {
-  for (std::size_t co = first; co < last; ++co) {
-    const std::size_t from = co * in * taps;
-    float* to = dst + co * taps * in;
-    for (std::size_t k = 0; k < taps; ++k) {
-      for (std::size_t ci = 0; ci < in; ++ci) to[k * in + ci] = load_element<T>(src, from + ci * taps + k);
-    }
-  }
-}
-
 template <DType T>
 void convert_all(const std::byte* src, std::size_t count, float* dst) {
-  for (std::size_t i = 0; i < count; ++i) dst[i] = load_element<T>(src, i);
+  for (std::size_t i = 0; i < count; ++i) dst[i] = load_stored_element<T>(src, i);
 }
 
 }  // namespace
@@ -67,9 +38,8 @@ std::string quote_key(const std::string& key) { return "'" + key + "'"; }
 
 // ------------------------------------------------------------------------------------------------------------------------ reading
 
-Result<ConvWeights> read_conv_tensors(const SafetensorsFile& file, const std::string& weight_key, const std::string& bias_key,
-                                      std::uint32_t kernel_axes, const char* reader, const std::function<bool()>* cancel, const char* site,
-                                      std::uint64_t block_elements) {
+Result<StoredConv> locate_conv(const SafetensorsFile& file, const std::string& weight_key, const std::string& bias_key, std::uint32_t kernel_axes,
+                               const char* reader) {
   if (kernel_axes < 1 || kernel_axes > 3) {
     return make_error(Errc::InvalidArgument, strf("the %s reads convolutions of one to three kernel axes, not %u", reader, kernel_axes));
   }
@@ -109,35 +79,55 @@ Result<ConvWeights> read_conv_tensors(const SafetensorsFile& file, const std::st
   Result<std::span<const std::byte>> bias_bytes = file.tensor_bytes(*b);
   if (!bias_bytes) return std::move(bias_bytes).take_error();
 
-  ConvWeights out;
+  StoredConv out;
   out.out_channels = static_cast<std::uint32_t>(w->dims[0]);
   out.in_channels = static_cast<std::uint32_t>(w->dims[1]);
   out.kernel = {1, 1, 1};
   for (std::uint32_t a = 0; a < kernel_axes; ++a) out.kernel[a] = static_cast<std::uint32_t>(w->dims[2 + a]);
+  out.weight_type = w->dtype;
+  out.weight = weight_bytes.value();
+  out.bias_type = b->dtype;
+  out.bias = bias_bytes.value();
+  return out;
+}
+
+Result<ConvWeights> read_conv_tensors(const SafetensorsFile& file, const std::string& weight_key, const std::string& bias_key,
+                                      std::uint32_t kernel_axes, const char* reader, const std::function<bool()>* cancel, const char* site,
+                                      std::uint64_t block_elements) {
+  Result<StoredConv> located = locate_conv(file, weight_key, bias_key, kernel_axes, reader);
+  if (!located) return std::move(located).take_error();
+  const StoredConv& stored = located.value();
+
+  ConvWeights out;
+  out.out_channels = stored.out_channels;
+  out.in_channels = stored.in_channels;
+  out.kernel = stored.kernel;
   const std::size_t taps = std::size_t{out.kernel[0]} * out.kernel[1] * out.kernel[2];
   // The weight is made a block of output channels at a time: reserved whole (an allocation of address space, nothing touched), grown by a block (the
   // block's zeros are the only memory written before the permute writes it), so that no stretch between two asks is a whole tensor's, not even the fill.
   const std::size_t row_elements = static_cast<std::size_t>(out.in_channels) * taps;
   const std::size_t step = static_cast<std::size_t>(rows_per_block(row_elements, block_elements));
-  out.weight.reserve(static_cast<std::size_t>(w->element_count));
+  out.weight.reserve(static_cast<std::size_t>(out.out_channels) * row_elements);
   for (std::size_t first = 0; first < out.out_channels; first += step) {
     if (first != 0) {
       if (Status s = ask_weights(cancel, site); !s.ok()) return std::move(s).take_error();
     }
     const std::size_t last = std::min<std::size_t>(out.out_channels, first + step);
     out.weight.resize(last * row_elements);
-    const std::byte* src = weight_bytes.value().data();
-    switch (w->dtype) {
-      case DType::F32: permute_weight_rows<DType::F32>(src, first, last, out.in_channels, taps, out.weight.data()); break;
-      case DType::BF16: permute_weight_rows<DType::BF16>(src, first, last, out.in_channels, taps, out.weight.data()); break;
-      default: permute_weight_rows<DType::F16>(src, first, last, out.in_channels, taps, out.weight.data()); break;
-    }
+    const std::byte* src = stored.weight.data();
+    float* dst = out.weight.data();
+    const std::uint32_t in_channels = out.in_channels;
+    const DType weight_type = stored.weight_type;
+    // The rows of a block are independent (ltx25_parallel.hpp): each is permuted, whole, by one thread, so the bytes do not depend on how many there are.
+    parallel_ranges(last - first, worker_count(static_cast<std::uint64_t>(last - first) * row_elements), [&](std::size_t begin, std::size_t end) {
+      permute_stored_rows(weight_type, src, first + begin, first + end, in_channels, taps, dst + (first + begin) * row_elements);
+    });
   }
-  out.bias.resize(static_cast<std::size_t>(b->element_count));
-  switch (b->dtype) {
-    case DType::F32: convert_all<DType::F32>(bias_bytes.value().data(), out.bias.size(), out.bias.data()); break;
-    case DType::BF16: convert_all<DType::BF16>(bias_bytes.value().data(), out.bias.size(), out.bias.data()); break;
-    default: convert_all<DType::F16>(bias_bytes.value().data(), out.bias.size(), out.bias.data()); break;
+  out.bias.resize(stored.bias.size() / dtype_size(stored.bias_type));
+  switch (stored.bias_type) {
+    case DType::F32: convert_all<DType::F32>(stored.bias.data(), out.bias.size(), out.bias.data()); break;
+    case DType::BF16: convert_all<DType::BF16>(stored.bias.data(), out.bias.size(), out.bias.data()); break;
+    default: convert_all<DType::F16>(stored.bias.data(), out.bias.size(), out.bias.data()); break;
   }
   return out;
 }
@@ -152,6 +142,21 @@ Result<host::Buffer> VaeKit::upload_weights(std::span<const float> values, const
   if (!buffer) return std::move(buffer).take_error();
   weight_bytes_ += values.size() * act_bytes();
   return buffer;
+}
+
+Status VaeKit::upload_stored_conv(const StoredConv& conv, ConvDevice& dev, const std::function<bool()>* cancel, const char* site,
+                                  std::uint64_t block_elements) {
+  const std::uint64_t taps = std::uint64_t{conv.kernel[0]} * conv.kernel[1] * conv.kernel[2];
+  Result<host::Buffer> weight = upload_permuted_conv(*ctx_, act_, conv.weight_type, conv.weight, conv.out_channels, conv.in_channels, taps, cancel, site, 16,
+                                                     block_elements, &scratch_);
+  if (!weight) return std::move(weight).take_error();
+  const std::vector<float> bias = decode_split(conv.bias_type, conv.bias);
+  Result<host::Buffer> bias_buffer = upload_weights(bias, cancel, site, block_elements);
+  if (!bias_buffer) return std::move(bias_buffer).take_error();  // the weight's buffer is given back with the result that holds it, and is not counted
+  weight_bytes_ += std::uint64_t{conv.out_channels} * conv.in_channels * taps * act_bytes();
+  dev.weight.emplace(std::move(weight).value());
+  dev.bias.emplace(std::move(bias_buffer).value());
+  return {};
 }
 
 Status VaeKit::ensure_slots(std::uint64_t elements) {
@@ -195,6 +200,8 @@ zethus_op_desc VaeKit::base_desc(zethus_op_kind kind) const {
 
 std::vector<ConvSlab> cut_conv(const ConvCall& call, std::uint32_t wanted) {
   if (wanted < 2) return {};
+  // The piece boundaries below are exact for a stride of 1 and one group (the decoders' convolutions); a strided or grouped call is left whole.
+  if (call.groups != 1 || call.stride != std::array<std::uint32_t, 3>{1, 1, 1}) return {};
   std::array<std::int64_t, 3> out{};
   for (std::size_t a = 0; a < 3; ++a) {
     if (call.kernel[a] == 0) return {};
@@ -258,11 +265,11 @@ zethus_op_desc VaeKit::conv_desc(const ConvCall& call) const {
   d.flags = call.flags;
   d.channels_in = call.in_channels;
   d.channels_out = call.out_channels;
-  d.groups = 1;
+  d.groups = call.groups;
   for (std::size_t a = 0; a < 3; ++a) {
     d.extent[a] = call.extent[a];
     d.kernel[a] = call.kernel[a];
-    d.stride[a] = 1;
+    d.stride[a] = call.stride[a];
     d.dilation[a] = 1;
     d.pad_before[a] = call.pad_before[a];
     d.pad_after[a] = call.pad_after[a];

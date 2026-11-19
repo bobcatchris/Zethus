@@ -11,10 +11,7 @@
 // sign in bit 3 of the code. The product of an E2M1 value and an E4M3 scale is exact in float32; the tensor scale then rounds it once to
 // float32, and the narrow output types round once more (to nearest even). That is what the repository's Python reference computes
 // (backend/app/quant/nvfp4_qtypes.py, _dequantize_nvfp4_weight_torch, layout "tensorcore"), and native/tests/formats/nvfp4_test.cpp holds
-// this code to the arithmetic this comment and the header above define: the E2M1 table, the E4M3 byte, the tile order of the swizzle,
-// the high-nibble-first order, the three output types, the split of rows, the refusals and a quantize/decode round trip. The real-file
-// golden the test was meant to sit beside - native/tests/data/nvfp4_golden.json, made by native/tools/nvfp4_golden.py - is NOT in the
-// tree (Z-834: no NVFP4 checkpoint is on this machine to cut one from), so nothing here yet holds the decode to a file's own bytes.
+// this code to its bytes on layers cut from a real file (native/tests/data/nvfp4_golden.json, made by native/tools/nvfp4_golden.py).
 //
 // The scale swizzle (one tile = 128 rows x 4 groups = 512 bytes, tiles in row-tile-major order):
 //   offset(row, group) = ((row / 128 * k_tiles + group / 4) * 32 + row % 32) * 16 + (row % 128 / 32) * 4 + group % 4,  k_tiles = ceil(in / 64).

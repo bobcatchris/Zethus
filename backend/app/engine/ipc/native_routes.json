@@ -24,15 +24,144 @@
       "family": "ltx25_distilled",
       "capability_cell": "windows+gfx1100",
       "mode": "native",
-      "accepts": {"kind": "two_stage", "adapters": true},
+      "accepts": {
+        "kind": "two_stage",
+        "adapters": true
+      },
       "qualification": "memory_verified",
       "reason": "LTX 2.5 distilled native proof, 5 runs 640x384 17f, zero spill, <250ms cancel (receipt 20261029_z094_native_proof.json); memory_verified on windows+gfx1100 from Z-250: every cited job that sampled memory reads the 20,876 MB cap with a 2,525.5 to 4,193.5 MB peak dedicated and 0.0 MB judged shared spill, the exit pass sampling 219 times at 100 ms, and the phase-2 exit cancel unwinding in 0.03 s; performance_qualified is NOT claimed (no two warm-ups plus five measured runs with the steady-at-start rule met) and production_enabled still needs the soak mix and a vae_decode cancel under 250 ms on this cell"
+    },
+    {
+      "family": "ltx25_distilled",
+      "capability_cell": "linux+sm120+single",
+      "mode": "hybrid",
+      "hybrid_components": [
+        "text_encoder"
+      ],
+      "accepts": {
+        "kind": "two_stage",
+        "adapters": true,
+        "first_frame": true,
+        "last_frame": true,
+        "camera_motion": true
+      },
+      "qualification": "e2e_verified",
+      "max_stage2_tokens": 25376,
+      "memory_model": {
+        "tokens": "stage2_tokens",
+        "margin": 1.02,
+        "desktop_mb": 400,
+        "ceiling_advisory": false,
+        "adapter_mb": 800,
+        "core_peak_mb": [
+          [
+            6656,
+            5412.0
+          ],
+          [
+            12896,
+            7760.0
+          ],
+          [
+            19136,
+            8400.0
+          ],
+          [
+            25376,
+            8400.0
+          ]
+        ],
+        "measured": "the smallest the core holds for one clip on the RTX 5070 Ti (16,303 MiB, driver 595.99.02, CUDA 13.2.86), 2026-11-09 (M1-044): the core process's own row of nvidia-smi, one job per length at 832x512, with the resident block bank at 0 blocks (the bank follows the card's free memory and only buys speed: an idle card gives it 7 blocks and a clip then holds up to 13.4 GB) and the decode planned against the card's free memory. Two things set the floor and each point is the larger: the stage 2 passes (3,538, 5,016, 6,428 and 7,888 MiB at 121, 241, 361 and 481 frames) and the decode (5,012 and 7,360 MiB in one piece at 121 and 241 frames; 7,972 MiB at 361 frames and 7,914 MiB at 481 for the whole run with the decode cut in time). The 241, 361 and 481 frame clips completed with 7,902, 8,369 and 8,242 MiB free when they started, and 7,242 MiB free stopped the 481-frame clip at its first stage 2 step. Each point carries the 400 MB the board shows for the desktop (desktop_mb), so a card read live takes it out; adapter_mb is what the official distilled LoRA added at 481 frames (8,664 against 7,888 MiB at stage 2, 12,592 against 12,064 MiB at the whole decode), rounded up. The margin is 2 %, and the card's own guard (256 MB free) stands behind it. The curve is the 16 GB board's. The judged ceiling stays the longest clip this route takes (ceiling_advisory false): the curve only refuses a clip a busy card cannot hold."
+      },
+      "ceiling_reason": "Raised to 25,376 stage-2 tokens (481 frames, 20 s at 832x512, the next clip length the Studio offers) on 2026-11-08 (M1-038) and judged: plan version 6 (tools/baselines/ltx25_distilled_sm120_v6_xxl.json, 16 jobs) passed on the repository's own tables with 491 checks and 0 failed (receipt 20261108-140354_nvtp1_linux_cell_check_pass.json, a clean tree at eae7dfdf). c15, the 481-frame clip, left the bytes of its own direct-drive reference (receipt 20261108-133657_nvtp1_cuda_ltx25_distilled_run_test_pass.json, 11,712 MB core peak in the direct run) and took 77.5 s in the gateway with a core peak of 11,163 MB and a board reading of 12,740 MiB; c16, the same clip with the official distilled LoRA, took 92.5 s with a core peak of 11,908 MB and a board reading of 13,267 MiB against the 13,458 MB cap, which leaves 191 MiB (the desktop held 973 MiB of the card then: a desktop that holds more narrows it, and the memory guard cancels a job that goes over). A last picture adds one latent frame (416 tokens), so a 481-frame clip with a last picture (25,792 tokens) goes to the worker. The sentences below describe the 361 frame ceiling that was judged earlier: the longest clip the cell's gateway session qualifies (baseline v2, c6): 361 frames (15 s) at 832x512 is 19,136 stage-2 tokens (121 frames is 6,656, 65 frames 3,744), judged PASS with a 11,504 MB dedicated peak under the 13,458 MB cap (receipt 20261104-042733_nvtp1_linux_cell_check_pass.json, raised from 6,656 at the proof of 65 and 121 frames). Nothing above it is claimed, so a longer clip runs on the Python worker until it is qualified; this is an unqualified range, not a measured failure (an unproven 481 frame run, on the dense attention kernel, held a 12,441 MB core peak under the same cap on a 16 GB card; a smaller card has a smaller cap). Judged again under the W8A8 default (baseline v4, receipt 20261105-170755_nvtp1_linux_cell_check_pass.json: 11,029 MB at 361 frames), and with a first picture (the picture plan's c8, receipts 20261105-172414_nvtp1_linux_cell_check_pass.json and 20261105-173550_nvtp1_linux_cell_check_pass.json: 11,031 and 11,032 MB). A last picture appends a guide of one latent frame (routing.stage2_tokens counts it): 361 frames with one is 19,552 tokens, over this ceiling, and runs on the Python worker (a direct-drive run of that clip held an 11,164 MB core peak, receipt 20261105-171110_nvtp1_cuda_ltx25_distilled_run_test_pass.json, outside the proof: raising the ceiling is a decision with its own proof)",
+      "reason": "Since 2026-11-08 the ceiling is 481 frames (20 s), judged in plan version 6 (receipt 20261108-140354_nvtp1_linux_cell_check_pass.json, 491 checks, 0 failed, adapter jobs included); the sentences below are the record at the 361 frame ceiling. LTX 2.5 distilled on the RTX 5070 Ti (linux+sm120+single, CUDA 13.2.86, driver 595.99.02), ADAPTERS since 2026-11-07 (accepts.adapters true: the official distilled LoRA, 1,660 layers, control and adapter jobs judged in receipts 20261107-080123_nvtp1_linux_cell_check_pass.json and, at the commit that carries the claim, 20261107-081059_nvtp1_linux_cell_check_pass.json; a LoRA beside a first or last picture goes to the worker): hybrid gateway sessions on a clean tree under the W8A8 default, judged: text to video, linux_cell_check 185 checks and 0 failed (65, 121 and 361 frame jobs byte-identical across jobs and to the direct-drive references, cancel at denoise step 3 in 42.5 ms against the 250 ms bound, dedicated peaks 8,617, 8,883 and 11,029 MB under the 13,458 MB cap, fused attention and the core's own Gemma 4 text stage; receipts 20261105-170755_nvtp1_linux_cell_check_pass.json and, at the commit that carries the picture stages' claims, 20261105-173852_nvtp1_linux_cell_check_pass.json; claim native/qualification/ltx25_distilled_cuda.json), and image to video, 346 checks and 0 failed on the repository's own committed stage claims (a first frame held at latent frame 0 at 65, 121 and 361 frames, a last frame guided at the clip's last pixel frame at 65 frames, both pictures at once, a cancel at step 3, the picture's encode kept in the worker; receipt 20261105-173550_nvtp1_linux_cell_check_pass.json, and 345 checks with session-local claims before they existed, receipt 20261105-172414_nvtp1_linux_cell_check_pass.json; claims native/qualification/stages/ltx_first_frame_cuda.json and ltx_last_frame_cuda.json). e2e_verified only: no memory_verified (Linux has no shared-GPU-memory counter), no adapters"
+    },
+    {
+      "family": "ltx25_distilled",
+      "capability_cell": "linux+gfx1201",
+      "mode": "hybrid",
+      "hybrid_components": [
+        "text_encoder"
+      ],
+      "accepts": {
+        "kind": "two_stage",
+        "adapters": true,
+        "first_frame": true,
+        "last_frame": true
+      },
+      "qualification": "e2e_verified",
+      "max_stage2_tokens": 25376,
+      "ceiling_reason": "Raised to 25,376 stage-2 tokens (481 frames, 20 s at 832x512, the next clip length the Studio offers) on 2026-11-08 (M1-038) and judged: plan version 4 (tools/baselines/ltx25_distilled_gfx1201_v4_xxl.json, 16 jobs) passed on the repository's own tables with 562 checks and 0 failed (receipt 20261108-232212_amdtp1_linux_cell_check_pass.json, a clean tree at a358a8b5). c15, the 481-frame clip, left the bytes of its own direct-drive reference (receipt 20261108-225447_amdtp1_hip_ltx25_distilled_run_test_pass.json, 12,327 MB core peak in the direct run) and took 167.6 s in the gateway with a core peak of 11,530 MB and a board reading of 12,894 MiB; c16, the same clip with the official distilled LoRA, took 178.6 s with a core peak of 11,900 MB and a board reading of 13,719 MiB against the 13,858 MB cap, which leaves 139 MiB (the desktop held 519 MiB of the card then: a desktop that holds more narrows it, and the memory guard cancels a job that goes over). A last picture adds one latent frame (416 tokens), so a 481-frame clip with a last picture (25,792 tokens) goes to the worker. The sentences below describe the 361 frame ceiling that was judged earlier: the longest clip the cell's gateway session qualifies (baseline ltx25_distilled_gfx1201_v2_w8a8, c6): 361 frames (15 s) at 832x512 is 19,136 stage-2 tokens (121 frames is 6,656, 65 frames 3,744), judged PASS with an 11,570 MB core peak (11,869 MiB on the board, 0.0 MiB evicted) under the 13,858 MB cap (receipt 20261108-145306_amdtp1_linux_cell_check_pass.json; the W8A16 build's peak was 11,952 MB, receipt 20261105-190355_amdtp1_linux_cell_check_pass.json). Nothing above it is claimed, so a longer clip runs on the Python worker until it is qualified; this is an unqualified range, not a measured failure. A first or last picture is declared by this entry, and a job that carries one stays on the core only while the core's own claim for that picture's stage (ltx.first_frame, ltx.last_frame; native/qualification/stages/) reaches the minimum, which the picture plan (tools/baselines/ltx25_i2v_gfx1201_v1.json) earned and this cell's two stage claims carry (e2e_verified, receipts 20261105-215353_amdtp1_linux_cell_check_pass.json and 20261105-220639_amdtp1_linux_cell_check_pass.json): the job stays on the core up to this ceiling, and above it, or when the core's claim is withdrawn, it runs on the worker. A last picture appends a guide of one latent frame (routing.stage2_tokens counts it), so 361 frames with one is 19,552 tokens, over this ceiling, and runs on the worker",
+      "reason": "Since 2026-11-08 the ceiling is 481 frames (20 s), judged in plan version 4 (receipt 20261108-232212_amdtp1_linux_cell_check_pass.json, 562 checks, 0 failed, adapter jobs included; judged again on the final tree in receipt 20261109-052958_amdtp1_linux_cell_check_pass.json, 562 checks, 0 failed, a clean tree at 47e5a60d; the session's first judgment, 20261108-231724_amdtp1_linux_cell_check_fail.json, was red only for the references of the five LoRA workloads that the run's command left out, and the same record judged with all nine is this receipt), and the official distilled LoRA is taken (accepts.adapters true: 1,660 layers merged as low-rank branches inside the core, every one reached in every adapter job; judged in the same receipt: the adapter at weight 0 left the adapter-less bytes, the adapter at weight 1 changed both stage latents and the clip at 65, 121, 361 and 481 frames and left the same bytes in the three jobs of the 65-frame workload (one of them after a cancel at denoise step 3 in 104.1 ms), and the adapter-less job after the adapter jobs left the reference's bytes again; a LoRA beside a first or last picture goes to the worker); a first picture is held on the core up to the ceiling and a last picture on clips of up to 473 frames, the pictures judged on the pixel plan's version 3 (receipt 20261109-054435_amdtp1_linux_cell_check_pass.json: 424 checks, 0 failed, with a 481-frame job with a first picture); the sentences below are the record at the 361 frame ceiling. LTX 2.5 distilled on the Radeon RX 9070 XT (linux+gfx1201, ROCm 7.2.4, HIP core): hybrid gateway session on a clean tree, judged: text to video, linux_cell_check 200 checks and 0 failed (65, 121 and 361 frame jobs byte-identical across jobs and to the direct-drive references, cancel at denoise step 3 in 46.1 ms against the 250 ms bound, core peaks 9,430, 9,626 and 11,952 MB under the 13,858 MB cap, evicted VRAM 0.0 on the core and on the worker in every job, the core's own Gemma 4 text stage; receipt 20261105-190355_amdtp1_linux_cell_check_pass.json on session-local tables and, with this entry and the claims committed, 201 checks and 0 failed in 20261105-192124_amdtp1_linux_cell_check_pass.json, and 214 and 0 failed in 20261105-194942_amdtp1_linux_cell_check_pass.json with the gateway's guard judging evicted VRAM live; claim native/qualification/ltx25_distilled_hip_linux_gfx1201.json). The linears are W8A8 and the attention is the fused flash form where the backend takes it (the video stream's 128-wide heads; the 64-wide stages run dense), what the core's Auto picks on this card since ebc7e4c5 as on NVIDIA: judged in the plan's version 2 (tools/baselines/ltx25_distilled_gfx1201_v2_w8a8.json), 216 checks and 0 failed in 20261108-145306_amdtp1_linux_cell_check_pass.json (clean tree at 85da0b87, this entry and the claims committed; walls 34.7, 31.2, 49.0, 35.4 and 131.5 s for the 65, 65, 121, 65 and 361 frame jobs against the W8A16 build's 39.7, 36.2, 58.5, 36.5 and 197.7 s; core peaks 8,866, 9,716 and 11,570 MB; cancel at denoise step 3 in 49.4 ms; evicted VRAM 0.0), and the receipts above are of the W8A16 build. e2e_verified only: no memory_verified (the cell's spill rule is amdgpu's evicted-VRAM figure, judged by the session's judge and by the gateway's own guard; the rung is the owner's to ratify), adapters since plan version 4 (the opening of this reason); the first and the last picture are claimed as the core's own stages (ltx.first_frame and ltx.last_frame, e2e_verified: native/qualification/stages/ltx_first_frame_hip_linux_gfx1201.json and ltx_last_frame_hip_linux_gfx1201.json, judged on the picture plan tools/baselines/ltx25_i2v_gfx1201_v1.json, 379 checks and 0 failed in 20261105-215353_amdtp1_linux_cell_check_pass.json on session-local claims and 380 and 0 failed in 20261105-220639_amdtp1_linux_cell_check_pass.json on these committed ones; the picture's encode is the core's own stage too (ltx.picture_encode, e2e_verified: native/qualification/stages/ltx_picture_encode_hip_linux_gfx1201.json, judged on the pixel plan tools/baselines/ltx25_i2v_pixels_gfx1201_v1.json, 378 checks and 0 failed in 20261106-073548_amdtp1_linux_cell_check_pass.json on session-local claims and 379 and 0 failed in 20261106-075246_amdtp1_linux_cell_check_pass.json on these committed ones; ZETHUS_PICTURE_CORE=0 keeps the encode in the worker's child; under W8A8 the pixel plan's version 2 is judged, 379 checks and 0 failed in 20261108-153254_amdtp1_linux_cell_check_pass.json, clean tree at 6875e288); see the ceiling reason for what a last picture's guide adds to the token count)"
+    },
+    {
+      "family": "ltx25_uncensored",
+      "capability_cell": "linux+gfx1201",
+      "mode": "hybrid",
+      "hybrid_components": [
+        "text_encoder"
+      ],
+      "accepts": {
+        "kind": "two_stage",
+        "adapters": false
+      },
+      "qualification": "e2e_verified",
+      "max_stage2_tokens": 25376,
+      "ceiling_reason": "Raised to 25,376 stage-2 tokens (481 frames, 20 s at 832x512) on 2026-11-08 (M1-038): the longest clip the cell's gateway session qualifies (baseline tools/baselines/ltx25_uncensored_gfx1201_v2_xxl.json, c7): 481 frames (20 s) at 832x512 is 25,376 stage-2 tokens (121 frames is 6,656, 65 frames 3,744, 361 frames 19,136), judged PASS with a 13,730 MB core peak (14,071 MiB on the board, 0.0 MiB evicted) under the 13,858 MB cap (receipt 20261109-035619_amdtp1_linux_cell_check_pass.json). Nothing above it is claimed, so a longer clip runs on the Python worker until it is qualified; this is an unqualified range, not a measured failure. The NVIDIA cell tried the same clip on 2026-11-08 (M1-038) and it did not fit under that card's 13,458 MB cap (the Q6_K cache leaves a fixed 5 GiB of room for a job's own growth, and a longer clip's working set outgrows it; the guard cancelled the job at 13,590 MiB). It fits on this card, whose cap is 13,858 MB and whose desktop held 519 MiB then: the 481-frame job read a core peak of 13,730 MB and 14,071 MiB on the board, which leaves -213 MiB. The Q6_K transformer (17.8 GB) is larger than this 16 GB card: the core keeps the Q6_K layers that fit under the cap less a 5 GiB room for the job's own growth resident and streams the rest from host memory (a card of 20 GiB or more keeps every layer resident); that is why the 481-frame job holds 13.7 GB and not the 17 GB the layers would need",
+      "reason": "LTX 2.5 uncensored (Q6_K GGUF transformer, decoded on the card by DEQUANT_Q6_K into bfloat16 weights: W8A16 numerics, no int8 rows; dense attention as the manifest names it) on the Radeon RX 9070 XT (linux+gfx1201, ROCm 7.2.4, HIP core): hybrid gateway session on a clean tree, judged: linux_cell_check 244 checks and 0 failed (65, 121, 361 and 481 frame jobs byte-identical across jobs and to the direct-drive references, cancel at denoise step 3 in 40.1 ms against the 250 ms bound, core peaks 9,776, 10,270, 12,602 and 13,730 MB under the 13,858 MB cap, evicted VRAM 0.0, the core's own Gemma 4 text stage; receipt 20261109-035619_amdtp1_linux_cell_check_pass.json on session-local tables and again on the repository's committed tables in receipt 20261109-050736_amdtp1_linux_cell_check_pass.json (245 checks, 0 failed, a clean tree at 47e5a60d, the core built from it; every completion again left the stage latents and the clip of its direct-drive reference byte for byte, cancel at denoise step 3 in 40.0 ms, walls 50.8, 46.5, 62.5, 45.4, 187.1 s (c1, c2, c3, c5, c7), core peaks 9,776, 10,270, 12,602 and 13,730 MB under the 13,858 MB cap, 14,063 MiB on the board at the top clip, evicted VRAM 0.0), references 20261108-233240_amdtp1_hip_ltx25_uncensored_run_test_pass.json, 20261108-233355_amdtp1_hip_ltx25_uncensored_run_test_pass.json, 20261108-233548_amdtp1_hip_ltx25_uncensored_run_test_pass.json, 20261109-032237_amdtp1_hip_ltx25_uncensored_run_test_pass.json; claim native/qualification/ltx25_uncensored_hip_linux_gfx1201.json). Text to video only: no adapters, and no first or last picture (not judged for this family). e2e_verified and no more: no memory_verified (Linux has no shared-GPU-memory counter; this cell's spill rule is amdgpu's evicted-VRAM figure, judged 0.0 by the session's judge and live by the gateway's own guard; the rung is the owner's to ratify), no speed gate"
+    },
+    {
+      "family": "ltx25_uncensored",
+      "capability_cell": "linux+sm120+single",
+      "mode": "hybrid",
+      "hybrid_components": [
+        "text_encoder"
+      ],
+      "accepts": {
+        "kind": "two_stage",
+        "adapters": false,
+        "first_frame": true,
+        "last_frame": true,
+        "camera_motion": true
+      },
+      "qualification": "e2e_verified",
+      "max_stage2_tokens": 25376,
+      "memory_model": {
+        "tokens": "stage2_tokens",
+        "margin": 1.02,
+        "desktop_mb": 400,
+        "ceiling_advisory": false,
+        "core_peak_mb": [
+          [
+            6656,
+            5740.0
+          ],
+          [
+            12896,
+            8080.0
+          ],
+          [
+            19136,
+            8850.0
+          ],
+          [
+            25376,
+            8900.0
+          ]
+        ],
+        "measured": "the smallest the core holds for one clip on the RTX 5070 Ti (16,303 MiB, driver 595.99.02, CUDA 13.2.86), 2026-11-09 (M1-044): the core process's own row of nvidia-smi, one job per length at 832x512, the Q6_K layers the core keeps resident following the card's free memory and the decode planned against it. Each point is the larger of the stage 2 passes and the decode. The decode (the distilled model's decoder, with about 320 MiB more of the model still held) read 5,334 and 7,674 MiB in one piece at 121 and 241 frames; at 361 frames it read 8,610 MiB cut in eight with 9.7 GB free (the finest cut at that length, 930 million elements, is about 8.3 GB: the point is between the two) and at 481 frames 8,632 MiB cut in ten with 9.4 GB free. The stage 2 pass at 481 frames read 8,792 MiB with 9.4 GB free and 8,324 MiB with 8.7 GB free (7,018 MiB at 361 frames), which sets the last point. The 361-frame clip completed with 11,619 and 9,686 MiB free when it started and 8,186 MiB free cancelled it at the decode; the 481-frame clip completed with 9,419 and 8,686 MiB free. Each point carries the 400 MB the board shows for the desktop (desktop_mb), so a card read live takes it out. The margin is 2 %, and the card's own guard (256 MB free) stands behind it. An idle card keeps more layers resident and the 481-frame clip holds 13.4 GB (the judged peak): this is the floor. The curve is the 16 GB board's. The judged ceiling stays the longest clip this route takes (ceiling_advisory false): the curve only refuses a clip a busy card cannot hold."
+      },
+      "ceiling_reason": "481 frames (20 s at 832x512) is 25,376 stage-2 tokens, judged on 2026-11-09 (M1-044): the gateway session of plan version 2 (tools/baselines/ltx25_uncensored_sm120_v2_xxl.json: the six jobs of version 1 and the 481-frame clip as the seventh), 216 checks and 0 failed, on a clean tree at 8bfd0b57 with this entry and its claim (receipt 20261109-192000_nvtp1_linux_cell_check_pass.json). The 481-frame job took 97.6 s and held a 13,382 MB core peak under the 13,458 MB cap (13,590 MiB on the board, 526 MiB of it held before the session); the 361-frame job took 72.6 s and held 12,144 MB. A clip longer than that is unqualified (not a measured failure) and runs on the Python worker. The Q6_K transformer (17.8 GB) is larger than this 16 GB card: the core keeps the Q6_K layers that fit under the cap less a fixed 5 GiB room for the job's own growth resident and streams the rest from host memory (a card of 20 GiB or more keeps every layer resident), which is why the 481-frame job holds 13.4 GB and not the 17 GB the layers would need. What stopped this clip on 2026-11-08 (M1-038) was the memory guard's line and not the clip: the board read 13,590 MiB against the fixed 13,458 MB cap while the card still had more than 2 GB free. Since M1-043 the guard judges the card's free memory when the job starts and cancels only when less than 256 MB is free, so other programs that hold more than about 3.0 GB at this clip's peak (the desktop included) can still stop it. The record at the earlier ceiling: 361 frames (15 s) is 19,136 stage-2 tokens (121 frames is 6,656, 65 frames 3,744), judged PASS with a 12,199 MB core peak (baseline tools/baselines/ltx25_uncensored_sm120_v1.json, c6, receipt 20261107-065658_nvtp1_linux_cell_check_pass.json).",
+      "reason": "Since 2026-11-09 the ceiling is 481 frames (20 s), judged in plan version 2 (receipt 20261109-192000_nvtp1_linux_cell_check_pass.json, 216 checks, 0 failed); the sentences below are the record at the 361-frame ceiling. LTX 2.5 uncensored (Q6_K GGUF transformer, decoded on the card by DEQUANT_Q6_K into bfloat16 weights: W8A16 numerics, no int8 rows; dense attention as the manifest names it) on the RTX 5070 Ti (linux+sm120+single, CUDA 13.2.86, driver 595.99.02): hybrid gateway session on a clean tree, judged: linux_cell_check 184 checks and 0 failed (65, 121 and 361 frame jobs byte-identical across jobs and to the direct-drive references, cancel at denoise step 3 in 46.8 ms against the 250 ms bound, core peaks 9,377, 9,865 and 12,199 MB under the 13,458 MB cap, the core's own Gemma 4 text stage; receipt 20261107-065658_nvtp1_linux_cell_check_pass.json and, on this committed entry and its claim, 20261107-070501_nvtp1_linux_cell_check_pass.json (185 checks, 0 failed), references 20261107-063058, 20261107-063142 and 20261107-063239 (nvtp1_cuda_ltx25_uncensored_run_test_pass.json); claim native/qualification/ltx25_uncensored_cuda.json). A first picture, a last picture or both stay on the core (M1-052, 2026-11-09): the nine-job picture plan (tools/baselines/ltx25_uncensored_i2v_sm120_v1.json: the first picture cold and from the cache, both pictures, a cancel at step 3, a last picture alone, and the first picture at 121, 361 and 481 frames) was judged on this committed entry, 398 checks and 0 failed (receipt 20261109-194919_nvtp1_linux_cell_check_pass.json, a clean tree at 6497d93a, references 20261109-193144, -193242, -193504, -194026, -194119 and -194209): the clip's first frame reads 33.08 to 33.18 dB against its picture and its last frame 23.52 to 23.69 dB, frame 0 of each stage's latent is the staged picture latent, and the longest job (481 frames with a first picture) took 97.1 s with a 13,367 MB core peak under the 13,458 MB cap. A last picture adds one latent frame (416 tokens) to the count, so a clip with one stays on the core up to 473 frames. No adapters. e2e_verified and no more: no memory_verified (Linux has no shared-GPU-memory counter)"
     },
     {
       "family": "ltx25_uncensored",
       "capability_cell": "windows+gfx1100",
       "mode": "native",
-      "accepts": {"kind": "two_stage", "adapters": false},
+      "accepts": {
+        "kind": "two_stage",
+        "adapters": false
+      },
       "qualification": "e2e_verified",
       "max_stage2_tokens": 6656,
       "ceiling_reason": "default-settings receipts at 832x512: native beats the legacy route at 17 and 121 frames (43.2 s against 64.3 s, 56.3 s against 68.7 s) and loses from 241 frames up (150.0 s against 138.6 s; 361 and 481 frames fail on the core with a spill), so a clip above 121 frames at this size (6,656 stage-2 tokens) runs on the Python worker (Z-251, Temp/handover/w1_table_signed.md)",
@@ -47,22 +176,11 @@
         "video_vae",
         "audio_vae"
       ],
-      "accepts": {"kind": "h3_staged"},
+      "accepts": {
+        "kind": "h3_staged"
+      },
       "qualification": "e2e_verified",
       "reason": "MiniMax H3 FL2VA hybrid proof, 832x480 22f, 4.47 s/step, zero spill, 30ms cancel, Option N latent cosine 0.959 (receipt 20261029-205818_z147_h3_short_exit_merged.json)"
-    },
-    {
-      "family": "h3_eros",
-      "capability_cell": "windows+gfx1100",
-      "mode": "hybrid",
-      "hybrid_components": [
-        "text_encoder",
-        "video_vae",
-        "audio_vae"
-      ],
-      "accepts": {"kind": "h3_staged"},
-      "qualification": "e2e_verified",
-      "reason": "MiniMax H3 FL2VA 33B (10Eros NVFP4-HQ + Veda) hybrid proof, NVFP4 host dequant + Veda sparse attention, 832x480 22f, Profile 4 peak dedicated <= 20,876 MB, zero spill, <250ms cancel (native/manifests/h3_eros.json, claim native/qualification/h3_eros.json)"
     },
     {
       "family": "h3_fasth3_omni",
@@ -73,9 +191,513 @@
         "video_vae",
         "audio_vae"
       ],
-      "accepts": {"kind": "h3_staged", "image_refs": true},
+      "accepts": {
+        "kind": "h3_staged",
+        "image_refs": true
+      },
       "qualification": "memory_verified",
       "reason": "FastH3 Omni 8-step hybrid e2e proof on the frozen workload: first native gateway job judged PASS, h3_cell_check 89 checks / 0 failed, c1+c3 completions with byte-identical output latents, c2 cancel 86.0 ms against the 250 ms bound, judged shared spill 0.0 MB, peak 10,506.2 MB from the core's own counters under the 20,876 MB cap, Phase 3 gate 156/0 and 150/0 (receipt 20261101-111542_z253_h3_cell_check_pass.json; claim native/qualification/h3_fasth3_omni.json). memory_verified on windows+gfx1100 from Z-253: the three job receipts sample 51, 15 and 40 times at the 20,876 MB cap with a 10,349.3 MB peak dedicated and 0.0 MB judged shared spill, and the c2 cancel unwound in 0.086 s on ws_event. performance_qualified is NOT claimed (no two warm-ups plus five measured runs with the steady-at-start rule met) and production_enabled still needs the soak mix (msg-097) and a vae_decode cancel under 250 ms on this cell's own receipts (msg-096 section 2)"
+    },
+    {
+      "family": "h3_fasth3_omni",
+      "capability_cell": "linux+sm120+single",
+      "mode": "hybrid",
+      "hybrid_components": [
+        "text_encoder",
+        "video_vae",
+        "audio_vae"
+      ],
+      "accepts": {
+        "kind": "h3_staged"
+      },
+      "qualification": "e2e_verified",
+      "max_h3_tokens": 22880,
+      "ceiling_reason": "the clip the cell's gateway session qualifies (baseline h3_fasth3_omni_sm120.json): 192 frames (8.0 s) at 832x480 is 22,880 video and audio tokens (57 latent frames x 15 x 26 patched cells + 2 x 325 audio latents; the core's packed_tokens, 22,910, is that plus the prompt's 30), judged PASS with an 11,957 MB core peak under the 13,458 MB cap (it replaced the 175 frame clip, 20,874 tokens, which passed four sessions earlier). It is the longest clip the memory rule grants on the 16 GB board: the core's own peak counter read 12,626 MB at 209 frames and 13,388 MB at 226 frames in the ladder of 2026-11-08, which the rule's 1.08 margin puts over the cap (13,637 and 14,459 MB). Nothing above it is claimed, so a longer or larger clip runs on the Python worker until a baseline leg qualifies it; this is an unqualified range, not a measured failure, and a smaller card has a smaller cap",
+      "memory_model": {
+        "tokens": "h3_tokens",
+        "margin": 1.08,
+        "desktop_mb": 400,
+        "core_peak_mb": [
+          [
+            2814,
+            3411.9
+          ],
+          [
+            4820,
+            4451.9
+          ],
+          [
+            6826,
+            5499.9
+          ],
+          [
+            8834,
+            6413.9
+          ],
+          [
+            10840,
+            7325.9
+          ],
+          [
+            12846,
+            8245.9
+          ],
+          [
+            14854,
+            9103.9
+          ],
+          [
+            16860,
+            9873.9
+          ],
+          [
+            18866,
+            10635.9
+          ],
+          [
+            20874,
+            11399.9
+          ],
+          [
+            22880,
+            11958.0
+          ]
+        ],
+        "measured": "what the core's own peak counters read on the RTX 5070 Ti (16,303 MiB, driver 595.99.02, CUDA 13.2.86), one hybrid job per point at 832x480, 8 steps, memory profile 4, 2026-11-03 (bench curve1, frames 22 to 175 in steps of 17): the board's total minus free dedicated memory at its peak, so it includes what the desktop held (about 1.1 GB), which makes the rule conservative by that much against a cap that already leaves the desktop 2 GB. The curve is the 16 GB board's: another card's rule is built by construction, not hardware-qualified; the margin covers the card-to-card differences this one run cannot show. The last point (192 frames, 22,880 tokens) is the board's peak in the judged session of 2026-11-08 (11,958 MiB, the desktop's share included; the card's ladder of that day read the core's own counter at 11,860 MB), and the larger is kept"
+      },
+      "reason": "FastH3 Omni 8-step on the RTX 5070 Ti (linux+sm120+single, CUDA 13.2.86, driver 595.99.02): hybrid gateway session on a clean tree, linux_h3_check 100 checks and 0 failed on the frozen 192 frame workload at 832x480 (the committed tables, a clean tree at da87f166); c1 and c3 byte-identical, the output latents inside the ratified VSA envelope against the legacy worker's own run of the job at this length on this card (video cosine 0.8292, audio cosine 0.9951, std deviation 0.65%), cancel at denoise step 3 in 46.2 ms against the 250 ms bound, core peak 11,957 MB under the 13,458 MB cap (receipt 20261108-121629_nvtp1_linux_h3_check_pass.json; the 175 frame clip it replaced as the ceiling passed four sessions, the last receipt 20261104-043128_nvtp1_linux_h3_check_pass.json; claim native/qualification/h3_fasth3_omni_cuda.json). e2e_verified only: no memory_verified (Linux has no shared-GPU-memory counter), no performance gate, one clip qualified"
+    },
+    {
+      "family": "h3_fasth3_omni",
+      "capability_cell": "linux+gfx1201",
+      "mode": "hybrid",
+      "hybrid_components": [
+        "text_encoder",
+        "video_vae",
+        "audio_vae"
+      ],
+      "accepts": {
+        "kind": "h3_staged"
+      },
+      "qualification": "e2e_verified",
+      "max_h3_tokens": 22880,
+      "ceiling_reason": "Lengthened from 175 to 192 frames on 2026-11-09 (M1-037, M1-038). The clip the cell's gateway session qualifies (baseline h3_fasth3_omni_gfx1201.json): 192 frames (8.0 s) at 832x480 is 22,880 video and audio tokens (57 latent frames x 15 x 26 patched cells + 2 x 325 audio latents; the core's packed_tokens, 22,910, is that plus the prompt's 30), judged PASS with a 12,526 MB core peak under the 13,858 MB cap (receipt 20261109-034644_amdtp1_linux_h3_check_pass.json). This is the ceiling the card's own memory rule grants: the core's ladder runs of the same day (one job per length, 832x480, 8 steps) found 209 frames read 13,060 MB, 226 frames read 13,822 MB, 243 frames did not complete (the card's own guard cancelled it), so 192 frames is the longest step of the 17-frame grid whose peak times the 1.08 margin (13,528.1 MB) stays under the cap, by 329.9 MB; the next step, 209 frames, was run and read 13,060 MB, over the cap with the margin. The entry now carries a memory model of two measured points (175 frames 11,756 MB from the judged session of the clip it replaced, 192 frames 12,526 MB), flat below the first, so a smaller card's cap is read against them. Nothing above the ceiling is claimed, so a longer or larger clip runs on the Python worker until a baseline leg qualifies it; this is an unqualified range, not a measured failure. The sentences below are the record at the 175 frame clip: the one clip the cell's gateway session qualifies (baseline h3_fasth3_omni_gfx1201.json): 175 frames (7.3 s) at 832x480 is 20,874 video and audio tokens (52 latent frames x 15 x 26 patched cells + 2 x 297 audio latents; the core's packed_tokens, 20,904, is that plus the prompt's 30), judged PASS with an 11,756 MB core peak under the 13,858 MB cap. Nothing above it is claimed, so a longer or larger clip runs on the Python worker until a baseline leg qualifies it; this is an unqualified range, not a measured failure. The entry carries no memory_model for the cell, so this ceiling is the only gate it applies. Three smaller clips have run on this card's core through the gateway as a smoke (832x480 at 22 frames, the same with a first picture, and 480x832 at 22 frames: a clip with sound each, board peaks of 5.1 to 5.4 GiB, evicted VRAM 0.0), which is not a claim",
+      "memory_model": {
+        "tokens": "h3_tokens",
+        "margin": 1.08,
+        "core_peak_mb": [
+          [
+            20874,
+            11756.0
+          ],
+          [
+            22880,
+            12526.0
+          ]
+        ],
+        "measured": "what the core's own peak counter read at each point on the Radeon RX 9070 XT (16,304 MiB, ROCm 7.2.4): the counted dedicated peak of the core process (amdgpu fdinfo), so it does not include what the desktop holds. The 192 frame point is the judged session's (2026-11-09, receipt 20261109-034644_amdtp1_linux_h3_check_pass.json) and the 175 frame point is the judged session of the clip this one replaced (20261106-182100_amdtp1_linux_h3_check_pass.json). The rule reads between the points and is flat below the first. The curve is this card's: another card's rule is built by construction, not hardware-qualified; the margin covers the card-to-card differences this one run cannot show"
+      },
+      "reason": "Since 2026-11-09 the qualified clip is 192 frames (8.0 s, 22,880 tokens; M1-037, M1-038), judged in receipt 20261109-034644_amdtp1_linux_h3_check_pass.json (linux_h3_check 114 checks and 0 failed on a clean tree at a823cb11, the repository's own tables (the entry's token ceiling had been moved to this clip in the commit of the retargeted baseline; its words and this claim are written after the run); c1 and c3 byte-identical; the output latents inside the ratified envelope against the legacy worker's own run of the same job on this card: video cosine 0.8283, audio cosine 0.9950, std deviation 0.22% and 0.17%, bounds 0.7, 0.99 and 1.0%; cancel at denoise step 3 in 25.6 ms against the 250 ms bound; core peak 12,526 MB under the 13,858 MB cap), with a measured memory model of two points; judged again on the repository's committed tables in receipt 20261109-045109_amdtp1_linux_h3_check_pass.json (114 checks, 0 failed, a clean tree at 47e5a60d, the core built from it; c1 and c3 byte-identical and the same latents as the earlier run on the repository's tables (video cosine 0.8283, audio cosine 0.9950), cancel at denoise step 3 in 39.8 ms, c1 132.3 s with the eight steps at a median 10.03 s, core peak 12,526 MB). The sentences below are the record at the 175 frame clip: FastH3 Omni 8-step on the Radeon RX 9070 XT (linux+gfx1201, ROCm 7.2.4, HIP core): hybrid gateway session on a clean tree, linux_h3_check 113 checks and 0 failed on the frozen 175 frame workload at 832x480; c1 and c3 byte-identical, the output latents inside the ratified VSA envelope against the legacy worker's own run of the job on this card (video cosine 0.7663, audio cosine 0.9943, std deviation 0.77% and 0.99%), cancel at denoise step 3 in 35.3 ms against the 250 ms bound, core peak 11,756 MB under the 13,858 MB cap, evicted VRAM 0.0 (receipts 20261106-164221_amdtp1_linux_h3_check_pass.json, on the committed tables 20261106-165408_amdtp1_linux_h3_check_pass.json, and after the block-scratch fix of 95093e7e (the board's 50 Hz peak 11,873 MiB, the 3.5 GB step-1 transient gone, results byte-identical) 20261106-182100_amdtp1_linux_h3_check_pass.json; claim native/qualification/h3_fasth3_omni_hip_linux_gfx1201.json). e2e_verified only: no memory_verified (Linux has no shared-GPU-memory counter; this cell's spill rule is amdgpu's evicted-VRAM figure and the rung is the owner's to ratify), no performance gate, one clip qualified"
+    },
+    {
+      "family": "h3_fasth3_omni_w4a8",
+      "capability_cell": "linux+gfx1201",
+      "mode": "hybrid",
+      "hybrid_components": [
+        "text_encoder",
+        "video_vae",
+        "audio_vae"
+      ],
+      "accepts": {
+        "kind": "h3_staged"
+      },
+      "qualification": "e2e_verified",
+      "max_h3_tokens": 24886,
+      "ceiling_reason": "Lengthened from 175 to 209 frames on 2026-11-09 (M1-037, M1-038). The clip the cell's gateway session qualifies (baseline h3_fasth3_omni_w4a8_gfx1201.json): 209 frames (8.7 s) at 832x480 is 24,886 video and audio tokens (62 latent frames x 15 x 26 patched cells + 2 x 353 audio latents; the core's packed_tokens, 24,916, is that plus the prompt's 30), judged PASS with a 12,720 MB core peak under the 13,858 MB cap (receipt 20261109-034207_amdtp1_linux_h3_check_pass.json). This is the ceiling the card's own memory rule grants: the core's ladder runs of the same day (one job per length, 832x480, 8 steps) found 226 frames read 13,482 MB, 243 frames did not complete (the card's own guard cancelled it), so 209 frames is the longest step of the 17-frame grid whose peak times the 1.08 margin (13,737.6 MB) stays under the cap, by 120.4 MB; the next step, 226 frames, was run and read 13,482 MB, over the cap with the margin. The entry now carries a memory model of two measured points (175 frames 11,184 MB from the judged session of the clip it replaced, 209 frames 12,720 MB), flat below the first, so a smaller card's cap is read against them. Nothing above the ceiling is claimed, so a longer or larger clip runs on the Python worker until a baseline leg qualifies it; this is an unqualified range, not a measured failure. The sentences below are the record at the 175 frame clip: the one clip the cell's gateway session qualifies (baseline h3_fasth3_omni_w4a8_gfx1201.json): 175 frames (7.3 s) at 832x480 is 20,874 video and audio tokens (52 latent frames x 15 x 26 patched cells + 2 x 297 audio latents; the core's packed_tokens, 20,904, is that plus the prompt's 30), judged PASS with an 11,184 MB core peak under the 13,858 MB cap. Nothing above it is claimed, so a longer or larger clip runs on the Python worker until a baseline leg qualifies it; this is an unqualified range, not a measured failure. The entry carries no memory_model for the cell, so this ceiling is the only gate it applies",
+      "memory_model": {
+        "tokens": "h3_tokens",
+        "margin": 1.08,
+        "core_peak_mb": [
+          [
+            20874,
+            11184.0
+          ],
+          [
+            24886,
+            12720.0
+          ]
+        ],
+        "measured": "what the core's own peak counter read at each point on the Radeon RX 9070 XT (16,304 MiB, ROCm 7.2.4): the counted dedicated peak of the core process (amdgpu fdinfo), so it does not include what the desktop holds. The 209 frame point is the judged session's (2026-11-09, receipt 20261109-034207_amdtp1_linux_h3_check_pass.json) and the 175 frame point is the judged session of the clip this one replaced (20261108-173227_amdtp1_linux_h3_check_pass.json). The rule reads between the points and is flat below the first. The curve is this card's: another card's rule is built by construction, not hardware-qualified; the margin covers the card-to-card differences this one run cannot show"
+      },
+      "reason": "Since 2026-11-09 the qualified clip is 209 frames (8.7 s, 24,886 tokens; M1-037, M1-038), judged in receipt 20261109-034207_amdtp1_linux_h3_check_pass.json (linux_h3_check 113 checks and 0 failed on a clean tree at a823cb11, the repository's own tables (the entry's token ceiling had been moved to this clip in the commit of the retargeted baseline; its words and this claim are written after the run); c1 and c3 byte-identical; the output latents inside the ratified envelope against the int8 sibling's own run of the same job on this card: video cosine 0.6783, audio cosine 0.9557, std deviation 0.81% and 5.06%, bounds 0.55, 0.89 and 5.7%; cancel at denoise step 3 in 33.5 ms against the 250 ms bound; core peak 12,720 MB under the 13,858 MB cap), with a measured memory model of two points; judged again on the repository's committed tables in receipt 20261109-044621_amdtp1_linux_h3_check_pass.json (113 checks, 0 failed, a clean tree at 47e5a60d, the core built from it; c1 and c3 byte-identical and the same latents as the earlier run on the repository's tables (video cosine 0.6783, audio cosine 0.9557), cancel at denoise step 3 in 39.0 ms, c1 132.9 s with the eight steps at a median 10.92 s, core peak 12,720 MB). The sentences below are the record at the 175 frame clip: FastH3 Omni 8-step W4A8 (4-bit weights, 8-bit activations, the mixed export) on the Radeon RX 9070 XT (linux+gfx1201, ROCm 7.2.4, HIP core): gateway session on a clean tree with the core's own text stage and decode (this entry's three components stay on the worker only as the fallback for a core without those stages), linux_h3_check 113 checks and 0 failed on the frozen 175 frame workload at 832x480 (a session-local grant, a clean tree at e2649ff1); c1 and c3 byte-identical, the output latents inside the ratified envelope against the legacy worker's run of the int8 sibling file on this card (the legacy worker cannot read the W4A8 file, so the envelope is how far the 4-bit weights move the picture: video cosine 0.7209, audio cosine 0.9711, std deviation 1.06% and 1.31%), cancel at denoise step 3 in 26.8 ms against the 250 ms bound, core peak 11,184 MB under the 13,858 MB cap, evicted VRAM 0.0 (receipt 20261108-172227_amdtp1_linux_h3_check_pass.json, and on the committed tables 20261108-173227_amdtp1_linux_h3_check_pass.json; claim native/qualification/h3_fasth3_omni_w4a8_hip_linux_gfx1201.json). e2e_verified only: no memory_verified (Linux has no shared-GPU-memory counter; this cell's spill rule is amdgpu's evicted-VRAM figure and the rung is the owner's to ratify), no performance gate, one clip qualified"
+    },
+    {
+      "family": "h3_fl2va_w4a8",
+      "capability_cell": "linux+gfx1201",
+      "mode": "hybrid",
+      "hybrid_components": [
+        "text_encoder",
+        "video_vae",
+        "audio_vae"
+      ],
+      "accepts": {
+        "kind": "h3_staged"
+      },
+      "qualification": "e2e_verified",
+      "max_h3_tokens": 28900,
+      "ceiling_reason": "the clip the cell's gateway session qualifies (baseline h3_fl2va_w4a8_gfx1201.json): 243 frames (10.1 s) at 832x480 is 28,900 video and audio tokens (72 latent frames x 15 x 26 patched cells + 2 x 410 audio latents; the core's packed_tokens, 28,930, is that plus the prompt's 30), judged PASS with a 12,822 MB core peak under the 13,858 MB cap. This is the ceiling the card's own memory rule grants: the core ran 209 frames in 11,300 MB and 226 frames in 12,072 MB on this card (one job per length, 2026-11-08), so 243 frames, the next step of the 17-frame grid, is the longest clip whose peak times the 1.08 margin (13,847.8 MB) stays under the cap, by 10.2 MB; the next step, 260 frames, extends the same line to about 13,580 MB, over the cap with the margin. Nothing above the ceiling is claimed, so a longer or larger clip runs on the Python worker until a baseline leg qualifies it; this is an unqualified range, not a measured failure",
+      "memory_model": {
+        "tokens": "h3_tokens",
+        "margin": 1.08,
+        "core_peak_mb": [
+          [
+            2814,
+            9030.0
+          ],
+          [
+            24886,
+            11300.0
+          ],
+          [
+            26894,
+            12072.0
+          ],
+          [
+            28900,
+            12822.0
+          ]
+        ],
+        "measured": "what the core's own peak counter read at each point on the Radeon RX 9070 XT (16,304 MiB, ROCm 7.2.4): the counted dedicated peak of the core process (amdgpu fdinfo), so it does not include what the desktop holds. The 243 frame point is the judged session's (2026-11-08), the 209 and 226 frame points are the core's ladder runs of the same day (one job per length, 832x480, the desktop on the card; the board read 11,404 and 12,175 MiB at them) and the 22 frame point is the core's own run of that clip (9,030 MB). The rule reads between the points and is flat below the first. The curve is this card's: another card's rule is built by construction, not hardware-qualified; the margin covers the card-to-card differences this one run cannot show"
+      },
+      "reason": "MiniMax H3 FL2VA W4A8 (4-bit weights, 8-bit activations, the pruned mixed export) on the Radeon RX 9070 XT (linux+gfx1201, ROCm 7.2.4, HIP core): gateway session on a clean tree with the core's own text stage and decode (this entry's three components stay on the worker only as the fallback for a core without those stages), linux_h3_check 113 checks and 0 failed on the frozen 243 frame workload (10.1 s) at 832x480 (a session-local grant, a clean tree at 2d48e777); c1 and c3 byte-identical, the output latents inside the ratified envelope against the legacy worker's dense run of the int8 sibling file on this card (the legacy worker cannot read the W4A8 file, so the envelope is how far the 4-bit weights move the picture: video cosine 0.8626, audio cosine 0.8629, std deviation 3.73% and 10.72%; bounds 0.71, 0.5 and 15%, the standard deviation bound moved to 15% after this card's first reading and said so in the baseline), cancel at denoise step 3 in 42.7 ms against the 250 ms bound, core peak 12,822 MB under the 13,858 MB cap, evicted VRAM 0.0 (receipt 20261108-204023_amdtp1_linux_h3_check_pass.json; judged again on the repository's committed tables, receipt 20261108-210534_amdtp1_linux_h3_check_pass.json: 113 checks, 0 failed, a clean tree at 04f0820a, the core built from it; c1 and c3 byte-identical and the same latents as the session-local run (video cosine 0.8626, audio cosine 0.8629), cancel at denoise step 3 in 21.9 ms, c1 249.4 s with the eight steps at a median 22.36 s, core peak 12,822 MB; claim native/qualification/h3_fl2va_w4a8_hip_linux_gfx1201.json). e2e_verified only: no memory_verified (Linux has no shared-GPU-memory counter; this cell's spill rule is amdgpu's evicted-VRAM figure and the rung is the owner's to ratify), no performance gate, one clip qualified (243 frames), text to video (the first and last picture are not claimed on this card), dense flash attention"
+    },
+    {
+      "family": "h3_ref2va_w4a8",
+      "capability_cell": "linux+gfx1201",
+      "mode": "hybrid",
+      "hybrid_components": [
+        "text_encoder",
+        "video_vae",
+        "audio_vae"
+      ],
+      "accepts": {
+        "kind": "h3_staged"
+      },
+      "qualification": "e2e_verified",
+      "max_h3_tokens": 28900,
+      "ceiling_reason": "the clip the cell's gateway session qualifies (baseline h3_ref2va_w4a8_gfx1201.json): 243 frames (10.1 s) at 832x480 is 28,900 video and audio tokens (72 latent frames x 15 x 26 patched cells + 2 x 410 audio latents; the core's packed_tokens, 28,930, is that plus the prompt's 30), judged PASS with a 12,822 MB core peak under the 13,858 MB cap. This is the ceiling the card's own memory rule grants: the core ran 209 frames 11,300 MB (198.7 s), 226 frames 12,072 MB (221.2 s) on this card (one job per length, 2026-11-08), so 243 frames is the longest step of the 17-frame grid whose peak times the 1.08 margin (13,847.8 MB) stays under the cap, by 10.2 MB; the next step, 260 frames, extends the same line to about 13,570 MB, over the cap with the margin. Nothing above the ceiling is claimed, so a longer or larger clip runs on the Python worker until a baseline leg qualifies it; this is an unqualified range, not a measured failure",
+      "memory_model": {
+        "tokens": "h3_tokens",
+        "margin": 1.08,
+        "core_peak_mb": [
+          [
+            2814,
+            9030.0
+          ],
+          [
+            24886,
+            11300.0
+          ],
+          [
+            26894,
+            12072.0
+          ],
+          [
+            28900,
+            12822.0
+          ]
+        ],
+        "measured": "what the core's own peak counter read at each point on the Radeon RX 9070 XT (16,304 MiB, ROCm 7.2.4): the counted dedicated peak of the core process (amdgpu fdinfo), so it does not include what the desktop holds. The 243 frame point is the judged session's (2026-11-08), the 209 and 226 frame points are the core's ladder runs of the same day (one job per length, 832x480, the desktop on the card) and the 22 frame point is the core's own run of that clip (9,030 MB). The rule reads between the points and is flat below the first. The curve is this card's: another card's rule is built by construction, not hardware-qualified; the margin covers the card-to-card differences this one run cannot show"
+      },
+      "reason": "MiniMax H3 Ref2VA W4A8 (4-bit weights, 8-bit activations, the pruned mixed export) on the Radeon RX 9070 XT (linux+gfx1201, ROCm 7.2.4, HIP core): gateway session on a clean tree with the core's own text stage and decode (this entry's three components stay on the worker only as the fallback for a core without those stages), linux_h3_check 113 checks and 0 failed on the frozen 243 frame workload (10.1 s) at 832x480 (a session-local grant, a clean tree at 2c64d0c1); c1 and c3 byte-identical, the output latents inside the ratified envelope against the legacy worker's dense run of the int8 sibling file on this card (the legacy worker cannot read the W4A8 file, so the envelope is how far the 4-bit weights move the picture: video cosine 0.8951, audio cosine 0.9094, std deviation 0.89% and 10.90%; bounds 0.71, 0.5 and 15%, the standard deviation bound moved to 15% after this card's first reading and said so in the baseline), cancel at denoise step 3 in 40.5 ms against the 250 ms bound, core peak 12,822 MB under the 13,858 MB cap, evicted VRAM 0.0 (receipt 20261108-214741_amdtp1_linux_h3_check_pass.json; judged again on the repository's committed tables, receipt 20261108-222440_amdtp1_linux_h3_check_pass.json: 113 checks, 0 failed, a clean tree at bdce5329, the core built from it; c1 and c3 byte-identical and the same latents as the session-local run (video cosine 0.8951, audio cosine 0.9094), cancel at denoise step 3 in 29.4 ms, c1 249.0 s with the eight steps at a median 22.31 s, core peak 12,822 MB; claim native/qualification/h3_ref2va_w4a8_hip_linux_gfx1201.json). e2e_verified only: no memory_verified (Linux has no shared-GPU-memory counter; this cell's spill rule is amdgpu's evicted-VRAM figure and the rung is the owner's to ratify), no performance gate, one clip qualified (243 frames), a prompt job (the core does not carry the family's reference inputs and the Studio sends none; the first and last picture are not claimed on this card), dense flash attention"
+    },
+    {
+      "family": "h3_eros",
+      "capability_cell": "linux+gfx1201",
+      "mode": "hybrid",
+      "hybrid_components": [
+        "text_encoder",
+        "video_vae",
+        "audio_vae"
+      ],
+      "accepts": {
+        "kind": "h3_staged"
+      },
+      "qualification": "e2e_verified",
+      "max_h3_tokens": 36926,
+      "ceiling_reason": "the clip the cell's gateway session qualifies (baseline h3_eros_gfx1201.json): 311 frames (13.0 s) at 832x480 is 36,926 video and audio tokens (92 latent frames x 15 x 26 patched cells + 2 x 523 audio latents; the core's packed_tokens, 36,956, is that plus the prompt's 30), judged PASS with a 12,730 MB core peak under the 13,858 MB cap. This is the ceiling the card's own memory rule grants: the core ran 243 frames 10,456 MB (615.5 s), 277 frames 11,594 MB (719.7 s) on this card (one job per length, 2026-11-08), so 311 frames is the longest step of the 17-frame grid whose peak times the 1.08 margin (13,748.4 MB) stays under the cap, by 109.6 MB; the next step, 328 frames, extends the same line to about 13,300 MB, over the cap with the margin. Nothing above the ceiling is claimed, so a longer or larger clip runs on the Python worker until a baseline leg qualifies it; this is an unqualified range, not a measured failure",
+      "memory_model": {
+        "tokens": "h3_tokens",
+        "margin": 1.08,
+        "core_peak_mb": [
+          [
+            2814,
+            9306.0
+          ],
+          [
+            28900,
+            10456.0
+          ],
+          [
+            32914,
+            11594.0
+          ],
+          [
+            36926,
+            12730.0
+          ]
+        ],
+        "measured": "what the core's own peak counter read at each point on the Radeon RX 9070 XT (16,304 MiB, ROCm 7.2.4): the counted dedicated peak of the core process (amdgpu fdinfo), so it does not include what the desktop holds. The 311 frame point is the judged session's (2026-11-08), the 243 and 277 frame points are the core's ladder runs of the same day (one job per length, 832x480, 20 steps, the desktop on the card) and the 22 frame point is the core's own run of that clip (9,306 MB). The rule reads between the points and is flat below the first. The curve is this card's: another card's rule is built by construction, not hardware-qualified; the margin covers the card-to-card differences this one run cannot show"
+      },
+      "reason": "MiniMax H3 Eros (NVFP4 weights: the 10Eros_Max_H3_FL2VA-NVFP4-HQ file) on the Radeon RX 9070 XT (linux+gfx1201, ROCm 7.2.4, HIP core): gateway session on a clean tree with the core's own text stage and decode (this entry's three components stay on the worker only as the fallback for a core without those stages), linux_h3_check 113 checks and 0 failed on the frozen 311 frame workload (13.0 s, 20 steps) at 832x480 (a session-local grant, a clean tree at 134aa345); c1 and c3 byte-identical, the output latents inside the ratified envelope against the old worker's own dense run of the same file on this card (the card has no 4-bit hardware: the core keeps the 4-bit codes and dequantizes them on the device; video cosine 0.9907, audio cosine 0.9998, std deviation 0.13% and 0.30%; bounds 0.85, 0.98 and 2.5%, the NVIDIA cell's, not moved to this card's reading), cancel at denoise step 3 in 30.1 ms against the 250 ms bound, core peak 12,730 MB under the 13,858 MB cap, evicted VRAM 0.0 (receipt 20261109-021636_amdtp1_linux_h3_check_pass.json; judged again on the repository's committed tables, receipt 20261109-044112_amdtp1_linux_h3_check_pass.json: 113 checks, 0 failed, a clean tree at 47e5a60d, the core built from it; c1 and c3 byte-identical and the same latents as the session-local run (video cosine 0.9907, audio cosine 0.9998), cancel at denoise step 3 in 32.3 ms, c1 881.0 s with the twenty steps at a median 40.84 s, core peak 12,730 MB; claim native/qualification/h3_eros_hip_linux_gfx1201.json). e2e_verified only: no memory_verified (Linux has no shared-GPU-memory counter; this cell's spill rule is amdgpu's evicted-VRAM figure and the rung is the owner's to ratify), no performance gate, one clip qualified (311 frames), a prompt job (the first and last picture are not claimed on this card), dense flash attention"
+    },
+    {
+      "family": "h3_fl2va",
+      "capability_cell": "linux+gfx1201",
+      "mode": "hybrid",
+      "hybrid_components": [
+        "text_encoder",
+        "video_vae",
+        "audio_vae"
+      ],
+      "accepts": {
+        "kind": "h3_staged"
+      },
+      "qualification": "e2e_verified",
+      "max_h3_tokens": 22880,
+      "ceiling_reason": "the clip the cell's gateway session qualifies (baseline h3_fl2va_gfx1201.json): 192 frames (8.0 s) at 832x480 is 22,880 video and audio tokens (57 latent frames x 15 x 26 patched cells + 2 x 325 audio latents; the core's packed_tokens, 22,910, is that plus the prompt's 30), judged PASS with a 12,646 MB core peak under the 13,858 MB cap. This is the ceiling the card's own memory rule grants: the core ran 158 frames 10,780 MB (140.2 s), 175 frames 11,590 MB (156.1 s) on this card (one job per length, 2026-11-09), so 192 frames is the longest step of the 17-frame grid whose peak times the 1.08 margin (13,657.7 MB) stays under the cap, by 200.3 MB; the next step, 209 frames, was run and read 13,230 MB, over the cap with the margin. Nothing above the ceiling is claimed, so a longer or larger clip runs on the Python worker until a baseline leg qualifies it; this is an unqualified range, not a measured failure",
+      "memory_model": {
+        "tokens": "h3_tokens",
+        "margin": 1.08,
+        "core_peak_mb": [
+          [
+            2814,
+            4474.0
+          ],
+          [
+            18866,
+            11012.0
+          ],
+          [
+            20874,
+            11822.0
+          ],
+          [
+            22880,
+            12646.0
+          ]
+        ],
+        "measured": "what the core's own peak counter read at each point on the Radeon RX 9070 XT (16,304 MiB, ROCm 7.2.4): the counted dedicated peak of the core process (amdgpu fdinfo), so it does not include what the desktop holds. The 192 frame point is the judged session's (2026-11-09), the 158 and 175 frame points are the core's ladder runs of the same day (one job per length, 832x480, 8 steps, the desktop on the card) and the 22 frame point is the core's own run of that clip (4,242 MB). The rule reads between the points and is flat below the first. The curve is this card's: another card's rule is built by construction, not hardware-qualified; the margin covers the card-to-card differences this one run cannot show. Each ladder point carries +232 MB: the judged session's second completion read that much above its first and the ladder's jobs are first jobs, so the points are the larger readings."
+      },
+      "reason": "MiniMax H3 FL2VA (int8) on the Radeon RX 9070 XT (linux+gfx1201, ROCm 7.2.4, HIP core): hybrid gateway session on a clean tree, linux_h3_check 114 checks and 0 failed on the frozen 192 frame workload (8.0 s, 8 steps) at 832x480 (a session-local grant, a clean tree at 3c95407f); c1 and c3 byte-identical, the output latents inside the ratified dense envelope against the legacy worker's own dense run of the same job on this card (video cosine 0.9085, audio cosine 0.9875, std deviation 0.15% and 3.66%; bounds 0.71, 0.91 and 12.0%, the NVIDIA cell's, not moved to this card's reading), cancel at denoise step 3 in 26.8 ms against the 250 ms bound, core peak 12,646 MB under the 13,858 MB cap, evicted VRAM 0.0 (receipt 20261109-031125_amdtp1_linux_h3_check_pass.json; judged again on the repository's committed tables, receipt 20261109-045813_amdtp1_linux_h3_check_pass.json: 114 checks, 0 failed, a clean tree at 47e5a60d, the core built from it; c1 and c3 byte-identical and the same latents as the session-local run (video cosine 0.9085, audio cosine 0.9875), cancel at denoise step 3 in 27.4 ms, c1 188.9 s with the eight steps at a median 15.89 s, core peak 12,414 MB in c1 and 12,646 MB in c3; claim native/qualification/h3_fl2va_hip_linux_gfx1201.json). e2e_verified only: no memory_verified (Linux has no shared-GPU-memory counter; this cell's spill rule is amdgpu's evicted-VRAM figure and the rung is the owner's to ratify), no performance gate, one clip qualified (192 frames), a prompt job (the first and last picture are not claimed on this card), dense flash attention, the text encoder and both VAEs on the worker"
+    },
+    {
+      "family": "h3_fl2va",
+      "capability_cell": "linux+sm120+single",
+      "mode": "hybrid",
+      "hybrid_components": [
+        "text_encoder",
+        "video_vae",
+        "audio_vae"
+      ],
+      "accepts": {
+        "kind": "h3_staged"
+      },
+      "qualification": "e2e_verified",
+      "max_h3_tokens": 22880,
+      "ceiling_reason": "the clip the cell's gateway session qualified (baseline h3_fl2va_sm120.json): 192 frames (8.0 s) at 832x480; a 192 frame clip is 22,880 tokens (57 latent frames x 15 x 26 patched cells + 2 x 325 audio latents; the core's packed_tokens, 22,910, is that plus the prompt's 30). This is the ceiling the card's own memory rule grants: the core ran 209 frames in 12,755 MiB and 226 frames in 13,583 MiB (above the cap) on the board of 2026-11-08 and the judged session at 192 frames read 12,042 MiB, so 192 frames is the longest step of the 17-frame grid whose peak times the 1.08 margin (13,005 MB) stays under the cap (13,458 MB). Nothing above the ceiling is claimed, so a longer or larger clip runs on the Python worker until a baseline leg qualifies it; this is an unqualified range, not a measured failure",
+      "memory_model": {
+        "tokens": "h3_tokens",
+        "margin": 1.08,
+        "desktop_mb": 400,
+        "core_peak_mb": [
+          [
+            2814,
+            4686.0
+          ],
+          [
+            22880,
+            12042.0
+          ],
+          [
+            24886,
+            12755.1
+          ]
+        ],
+        "measured": "what the board read at the peak of each point on the RTX 5070 Ti (16,303 MiB, driver 595.99.02, CUDA 13.2.86): the 22 frame point and the 192 frame point are the judged sessions' (2026-11-08), the 209 frame point is the core's ladder run of 2026-11-08 (one job, 832x480, the desktop on the card). Each is the board's total, so it includes what the desktop held (about 0.4 to 0.5 GB), which makes the rule conservative by that much against a cap that already leaves the desktop 2 GB. The rule reads between the points. The curve is the 16 GB board's: another card's rule is built by construction, not hardware-qualified; the margin covers the card-to-card differences this one run cannot show"
+      },
+      "reason": "MiniMax H3 FL2VA (int8) on the RTX 5070 Ti (linux+sm120+single, CUDA 13.2.86, driver 595.99.02): hybrid gateway session on a clean tree, linux_h3_check 100 checks and 0 failed on the frozen 192 frame workload (8.0 s) at 832x480; c1 and c3 byte-identical, the output latents inside the ratified dense envelope against the legacy worker's own dense run of the same 192 frame job on this card (video cosine 0.8701, audio cosine 0.9337, std deviation 9.26%; bounds 0.71, 0.91 and 12%, re-derived at this length because the 22 frame bounds cannot hold: the 8 step sampler amplifies rounding noise with the token count), cancel at denoise step 3 in 50.1 ms against the 250 ms bound, core peak 12,031 MB (12,041 MB for c3) under the 13,458 MB cap (receipt 20261108-112033_nvtp1_linux_h3_check_pass.json on the committed tables; the 22 frame clip passed earlier on the same entry: 20261108-061046_nvtp1_linux_h3_check_pass.json and 20261108-060238_nvtp1_linux_h3_check_pass.json; claim native/qualification/h3_fl2va_cuda.json). e2e_verified only: no memory_verified (Linux has no shared-GPU-memory counter), no performance gate, one clip qualified (192 frames), dense flash attention, the text encoder and both VAEs on the worker"
+    },
+    {
+      "family": "h3_fasth3_omni_w4a8",
+      "capability_cell": "linux+sm120+single",
+      "mode": "hybrid",
+      "hybrid_components": [
+        "text_encoder",
+        "video_vae",
+        "audio_vae"
+      ],
+      "accepts": {
+        "kind": "h3_staged"
+      },
+      "qualification": "e2e_verified",
+      "max_h3_tokens": 22880,
+      "ceiling_reason": "the clip the cell's gateway session qualifies (baseline h3_fasth3_omni_w4a8_sm120.json): 192 frames (8.0 s) at 832x480 is 22,880 video and audio tokens (57 latent frames x 15 x 26 patched cells + 2 x 325 audio latents; the core's packed_tokens, 22,910, is that plus the prompt's 30), judged PASS with an 11,945 MB core peak under the 13,458 MB cap (it replaced the 175 frame clip, 20,874 tokens, which passed two sessions earlier). It is the longest clip the memory rule grants on the 16 GB board: the core's own peak counter read 12,736 MB at 209 frames and 13,498 MB at 226 frames in the ladder of 2026-11-08, which the rule's 1.08 margin puts over the cap (13,755 and 14,578 MB). Nothing above it is claimed, so a longer or larger clip runs on the Python worker until a baseline leg qualifies it; this is an unqualified range, not a measured failure, and a smaller card has a smaller cap",
+      "memory_model": {
+        "tokens": "h3_tokens",
+        "margin": 1.08,
+        "desktop_mb": 400,
+        "core_peak_mb": [
+          [
+            20874,
+            11210.0
+          ],
+          [
+            22880,
+            11970.1
+          ]
+        ],
+        "measured": "what the board read at the peak of the one qualified clip on the RTX 5070 Ti (16,303 MiB, driver 595.99.02, CUDA 13.2.86): the first session of 2026-11-08 read 11,210 MiB, the judged one 11,188 MiB and the one on the committed tables 11,182 MiB, and the largest is kept. It is the board's total, so it includes what the desktop held (about 0.4 GB), which makes the rule conservative by that much against a cap that already leaves the desktop 2 GB. Two points: the 175 frame clip's reading above and the core's own peak counter at 192 frames in the ladder of 2026-11-08 (11,970 MiB, one job; the judged session of that day read 11,946 and 11,948 MiB, and the largest is kept). The rule is flat below the first point and nothing above the ceiling is granted (max_h3_tokens). The curve is the 16 GB board's: another card's rule is built by construction, not hardware-qualified; the margin covers the card-to-card differences this one run cannot show"
+      },
+      "reason": "FastH3 Omni 8-step W4A8 (4-bit weights, 8-bit activations, the mixed export) on the RTX 5070 Ti (linux+sm120+single, CUDA 13.2.86, driver 595.99.02): gateway session on a clean tree with the core's own text stage and decode (this entry's three components stay on the worker only as the fallback for a core without those stages), linux_h3_check 99 checks and 0 failed on the frozen 192 frame workload at 832x480 (the committed tables, a clean tree at da87f166); c1 and c3 byte-identical, the output latents inside the ratified envelope against the legacy worker's run of the int8 sibling file at this length on this card (the legacy worker cannot read the W4A8 file, so the envelope is how far the 4-bit weights move the picture: video cosine 0.8146, audio cosine 0.9689, std deviation 1.43%), cancel at denoise step 3 in 55.8 ms against the 250 ms bound, core peak 11,945 MB under the 13,458 MB cap (receipt 20261108-121945_nvtp1_linux_h3_check_pass.json; the 175 frame clip it replaced as the ceiling passed two sessions: 20261108-093329_nvtp1_linux_h3_check_pass.json and 20261108-091804_nvtp1_linux_h3_check_pass.json; claim native/qualification/h3_fasth3_omni_w4a8_cuda.json). e2e_verified only: no memory_verified (Linux has no shared-GPU-memory counter), no performance gate, one clip qualified"
+    },
+    {
+      "family": "h3_fl2va_w4a8",
+      "capability_cell": "linux+sm120+single",
+      "mode": "hybrid",
+      "hybrid_components": [
+        "text_encoder",
+        "video_vae",
+        "audio_vae"
+      ],
+      "accepts": {
+        "kind": "h3_staged"
+      },
+      "qualification": "e2e_verified",
+      "max_h3_tokens": 26894,
+      "ceiling_reason": "the clip the cell's gateway session qualified (baseline h3_fl2va_w4a8_sm120.json): 226 frames (9.4 s) at 832x480; a 226 frame clip is 26,894 tokens (67 latent frames x 15 x 26 patched cells + 2 x 382 audio latents; the core's packed_tokens, 26,924, is that plus the prompt's 30). This is the ceiling the card's own memory rule grants: the core ran 209 frames in 11,315 MiB and 243 frames in 12,851 MiB on the board of 2026-11-08 and the judged session at 226 frames read 12,068 MiB, so 226 frames is the longest step of the 17-frame grid whose peak times the 1.08 margin (13,033 MB) stays under the cap (13,458 MB). Nothing above the ceiling is claimed, so a longer or larger clip runs on the Python worker until a baseline leg qualifies it; this is an unqualified range, not a measured failure",
+      "memory_model": {
+        "tokens": "h3_tokens",
+        "margin": 1.08,
+        "desktop_mb": 400,
+        "core_peak_mb": [
+          [
+            2814,
+            8628.0
+          ],
+          [
+            24886,
+            11314.9
+          ],
+          [
+            26894,
+            12068.0
+          ],
+          [
+            28900,
+            12851.3
+          ]
+        ],
+        "measured": "what the board read at the peak of each point on the RTX 5070 Ti (16,303 MiB, driver 595.99.02, CUDA 13.2.86): the 22 frame point and the 226 frame point are the judged sessions' (2026-11-08), the 209 and 243 frame points are the core's ladder runs of 2026-11-08 (one job per length, 832x480, the desktop on the card). Each is the board's total, so it includes what the desktop held (about 0.4 to 0.5 GB), which makes the rule conservative by that much against a cap that already leaves the desktop 2 GB. The rule reads between the points. The curve is the 16 GB board's: another card's rule is built by construction, not hardware-qualified; the margin covers the card-to-card differences this one run cannot show"
+      },
+      "reason": "MiniMax H3 FL2VA W4A8 (4-bit weights, 8-bit activations, the mixed export) on the RTX 5070 Ti (linux+sm120+single, CUDA 13.2.86, driver 595.99.02): gateway session on a clean tree with the core's own text stage and decode (this entry's three components stay on the worker only as the fallback for a core without those stages), linux_h3_check 99 checks and 0 failed on the frozen 226 frame workload (9.4 s) at 832x480; c1 and c3 byte-identical, the output latents inside the ratified envelope against the legacy worker's dense run of the int8 sibling file on this card (the legacy worker cannot read the W4A8 file, so the envelope is how far the 4-bit weights move the picture: video cosine 0.8555, audio cosine 0.6544, std deviation 5.29%; bounds 0.71, 0.5 and 7%, re-derived at this length, the video cosine being the discriminator), cancel at denoise step 3 in 47.5 ms against the 250 ms bound, core peak 12,067 MB under the 13,458 MB cap (receipt 20261108-112658_nvtp1_linux_h3_check_pass.json on the committed tables; the 22 frame clip passed earlier on the same entry: 20261108-093418_nvtp1_linux_h3_check_pass.json and 20261108-091854_nvtp1_linux_h3_check_pass.json; claim native/qualification/h3_fl2va_w4a8_cuda.json). e2e_verified only: no memory_verified (Linux has no shared-GPU-memory counter), no performance gate, one clip qualified (226 frames), dense flash attention"
+    },
+    {
+      "family": "h3_ref2va_w4a8",
+      "capability_cell": "linux+sm120+single",
+      "mode": "hybrid",
+      "hybrid_components": [
+        "text_encoder",
+        "video_vae",
+        "audio_vae"
+      ],
+      "accepts": {
+        "kind": "h3_staged"
+      },
+      "qualification": "e2e_verified",
+      "max_h3_tokens": 26894,
+      "ceiling_reason": "the clip the cell's gateway session qualified (baseline h3_ref2va_w4a8_sm120.json): 226 frames (9.4 s) at 832x480; a 226 frame clip is 26,894 tokens (67 latent frames x 15 x 26 patched cells + 2 x 382 audio latents; the core's packed_tokens, 26,924, is that plus the prompt's 30). This is the ceiling the card's own memory rule grants: the core ran 209 frames in 11,638 MiB and 243 frames in 13,160 MiB on the board of 2026-11-08 and the judged session at 226 frames read 12,459 MiB, so 226 frames is the longest step of the 17-frame grid whose peak times the 1.08 margin (13,456 MB) stays under the cap (13,458 MB), by 2.4 MB: a thin margin that is this board's, with the desktop's 0.76 GB already on it at the start of the runs. Nothing above the ceiling is claimed, so a longer or larger clip runs on the Python worker until a baseline leg qualifies it; this is an unqualified range, not a measured failure",
+      "memory_model": {
+        "tokens": "h3_tokens",
+        "margin": 1.08,
+        "desktop_mb": 400,
+        "core_peak_mb": [
+          [
+            2814,
+            8623.3
+          ],
+          [
+            24886,
+            11637.3
+          ],
+          [
+            26894,
+            12458.9
+          ],
+          [
+            28900,
+            13159.3
+          ]
+        ],
+        "measured": "what the board read at the peak of each point on the RTX 5070 Ti (16,303 MiB, driver 595.99.02, CUDA 13.2.86): the 226 frame point is the judged session's (2026-11-08), the 22, 209 and 243 frame points are the core's ladder runs of 2026-11-08 (one job per length, 832x480, the family's dense flash attention). Each is the board's total, so it includes what the desktop held, 0.76 GB at the start of these runs (the FL2VA W4A8 points of the morning started from about 0.43 GB: taking each start out, the two families' own memory at 226 frames is the same within 15 MB, about 11.6 GB), which makes the rule conservative by that much against a cap that already leaves the desktop 2 GB. The rule reads between the points. The curve is the 16 GB board's: another card's rule is built by construction, not hardware-qualified; the margin covers the card-to-card differences this one run cannot show. The session on the committed tables read 12,110 MB (c1) and 12,111 MB (c3) at 226 frames with 0.61 GB on the board at its start and 0.46 GB at its end (the owner's streaming client was no longer on the card); taking the end out, the job's own memory is 11,634 MB against 11,632 MB in the session before. The larger reading is the point, as in the cell's other entries"
+      },
+      "reason": "MiniMax H3 Ref2VA W4A8 (4-bit weights, 8-bit activations, the pruned Ref2VA mixed export) on the RTX 5070 Ti (linux+sm120+single, CUDA 13.2.86, driver 595.99.02): gateway session on a clean tree with the core's own text stage and decode (this entry's three components stay on the worker only as the fallback for a core without those stages), linux_h3_check 100 checks and 0 failed on the frozen 226 frame workload (9.4 s) at 832x480; c1 and c3 byte-identical, the output latents inside the ratified envelope against the legacy worker's dense run of the int8 sibling file on this card (the legacy worker cannot read the W4A8 file, so the envelope is how far the 4-bit weights move the picture: video cosine 0.9020, audio cosine 0.9720, std deviation 0.98%; bounds 0.71, 0.5 and 7%, drift guards: the family has no Veda predictor, so no wrong attention path to place them between), cancel at denoise step 3 in 51.9 ms against the 250 ms bound, core peak 12,409 MB in c1 and 12,459 MB in c3 under the 13,458 MB cap (receipt 20261108-191116_nvtp1_linux_h3_check_pass.json on a session-local grant and 20261108-193333_nvtp1_linux_h3_check_pass.json on the committed tables; claim native/qualification/h3_ref2va_w4a8_cuda.json). e2e_verified only: no memory_verified (Linux has no shared-GPU-memory counter), no performance gate, one clip qualified (226 frames), dense flash attention, a prompt only (the family's reference inputs are not carried by the core)"
+    },
+    {
+      "family": "h3_eros",
+      "capability_cell": "linux+sm120+single",
+      "mode": "hybrid",
+      "hybrid_components": [
+        "text_encoder",
+        "video_vae",
+        "audio_vae"
+      ],
+      "accepts": {
+        "kind": "h3_staged"
+      },
+      "qualification": "e2e_verified",
+      "max_h3_tokens": 32914,
+      "ceiling_reason": "the clip the cell's gateway session qualified (baseline h3_eros_sm120.json): 277 frames (11.5 s) at 832x480; a 277 frame clip is 32,914 tokens (82 latent frames x 15 x 26 patched cells + 2 x 467 audio latents; the core's packed_tokens, 32,944, is that plus the prompt's 30). This is the ceiling the card's own memory rule grants: the core ran 209 frames in 9,866 MiB, 243 frames in 11,069 MiB, 277 frames in 12,218 MiB and 311 frames in 13,388 MiB on the board of 2026-11-08 (328 frames was stopped by the memory guard), so 277 frames is the longest step of the 17-frame grid whose peak times the 1.08 margin (13,195 MB) stays under the cap (13,458 MB); 311 frames would read 14,459 MB. Nothing above the ceiling is claimed, so a longer or larger clip runs on the Python worker until a baseline leg qualifies it; this is an unqualified range, not a measured failure",
+      "memory_model": {
+        "tokens": "h3_tokens",
+        "margin": 1.08,
+        "desktop_mb": 400,
+        "core_peak_mb": [
+          [
+            24886,
+            9866.0
+          ],
+          [
+            28900,
+            11069.0
+          ],
+          [
+            32914,
+            12218.0
+          ],
+          [
+            36926,
+            13388.0
+          ]
+        ],
+        "measured": "what the board read at the peak of each point on the RTX 5070 Ti (16,303 MiB, driver 595.99.02, CUDA 13.2.86): the four points are the core's ladder runs of 2026-11-08 (one job per length, 832x480, 20 steps, the desktop on the card; the 277 frame point is the larger of the ladder's and the judged sessions' readings). Each is the board's total, so it includes what the desktop held (about 0.4 to 0.5 GB), which makes the rule conservative by that much against a cap that already leaves the desktop 2 GB. The rule reads between the points and is flat below the first (a short clip is read as the 209 frame clip's 9,866 MiB: conservative, not measured). The curve is the 16 GB board's: another card's rule is built by construction, not hardware-qualified; the margin covers the card-to-card differences this one run cannot show"
+      },
+      "reason": "MiniMax H3 Eros (NVFP4 weights: the 10Eros_Max_H3_FL2VA-NVFP4-HQ file) on the RTX 5070 Ti (linux+sm120+single, CUDA 13.2.86, driver 595.99.02): gateway session on a clean tree with the core's own text stage and decode (this entry's three components stay on the worker only as the fallback for a core without those stages), linux_h3_check 99 checks and 0 failed on the frozen 277 frame workload (11.5 s, 20 steps) at 832x480; c1 and c3 byte-identical, the output latents inside the ratified envelope against the old worker's own dense run of the same file on this card (video cosine 0.9064, audio cosine 0.9974, std deviation 1.48%; bounds 0.85, 0.98 and 2.5%), cancel at denoise step 3 in 52.6 and 52.5 ms against the 250 ms bound, core peak 12,189 MB under the 13,458 MB cap (receipts 20261108-120722_nvtp1_linux_h3_check_pass.json (session-local grant) and 20261108-123648_nvtp1_linux_h3_check_pass.json (the committed tables); claim native/qualification/h3_eros_cuda.json). e2e_verified only: no memory_verified (Linux has no shared-GPU-memory counter), no performance gate, one clip qualified (277 frames), dense flash attention"
+    },
+    {
+      "family": "h3_eros",
+      "capability_cell": "windows+gfx1100",
+      "mode": "hybrid",
+      "hybrid_components": [
+        "text_encoder",
+        "video_vae",
+        "audio_vae"
+      ],
+      "accepts": {
+        "kind": "h3_staged"
+      },
+      "qualification": "e2e_verified",
+      "reason": "MiniMax H3 FL2VA 33B (10Eros NVFP4-HQ + Veda) hybrid proof, NVFP4 host dequant + Veda sparse attention, 832x480 22f, Profile 4 peak dedicated <= 20,876 MB, zero spill, <250ms cancel (native/manifests/h3_eros.json, claim native/qualification/h3_eros.json)"
     },
     {
       "family": "h3_fasth3_omni_w4a8",
@@ -86,7 +708,10 @@
         "video_vae",
         "audio_vae"
       ],
-      "accepts": {"kind": "h3_staged", "image_refs": true},
+      "accepts": {
+        "kind": "h3_staged",
+        "image_refs": true
+      },
       "qualification": "memory_verified",
       "reason": "FastH3 Omni 8-step W4A8 (4-bit weights, 8-bit activations, the mixed export) on the RX 7900 XTX (windows+gfx1100), memory_verified from Z-730 (e2e_verified from Z-687): the tree's own judge (tools/ops/native_receipt_judge.py) rules CORE MODELS, GATEWAY STAGED on all three cited receipts with zero reasons, after Z-730 widened its C2(d) staging allowlist to the gateway's envelope keys and admitted an absent poststage.produced_media; three native gateway jobs of this family on this card completed with verdict PASS and every check the receipts carry green (zethus_job_140220ca923 / 20261110-054801, zethus_job_36442d89cc4 / 20261110-094002, zethus_job_07148dbcc7c / 20261110-110749), each 832x480, 22 frames, 8 steps, seed 1234, VSA attention, execution_mode native with transformer, text_encoder, video_vae and audio_vae all native, the text staged by the core's own qwen3vl, a clip on disk (h264 832x480 24 fps plus aac 32 kHz, 22 of 22 frames decoded, faststart, GET 200 and Range 206), and 12,759.4 MB peak dedicated under the 20,876 MB cap with 0.0 MB judged shared spill at memory profile 4 on 71, 69 and 66 samples; the transformer is the 14,641,727,808-byte FastH3-Omni-8-Step-V1-pruned_rank8_w4a8_mixed.safetensors that native/manifests/h3_fasth3_omni_w4a8.json pins, and every receipt names it with that size. Its text stage is the one encoder file every H3 family names, Qwen3-VL-32B-Instruct/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors, run on the core (staged_text.source core_qwen3vl, no worker_ready event), and no clip length above 22 frames is qualified on this route. memory_verified IS claimed from Z-730: the pre-widening read at 47a7bd0b (the Z-712 C2(d) all-core rule) had ruled NOT NATIVE on these receipts on two receipt-shape grounds ('result.staging contains disallowed key(s)' for the gateway metadata keys, and poststage.produced_media None) that the int8 family's own Z-253 receipts share, and Z-730 widened that rule to admit the gateway envelope keys and an absent poststage.produced_media, so the rung is now earned; performance_qualified is NOT claimed (three runs, not two warm-ups plus five measured runs at CV 3 percent or less) and production_enabled is NOT claimed (the owner's default switch and a tested rollback, and this family has no cancel leg at all: the session ran c1 only). Rollback = delete this entry or return it to build_verified; the router skips an entry below e2e_verified and the Windows FastH3 default stays the int8 family h3_fasth3_omni. Claims: native/qualification/h3_fasth3_omni_w4a8_hip_windows_gfx1100.json, native/qualification/stages/h3_video_vae_hip_windows_gfx1100.json, native/qualification/stages/h3_audio_vae_hip_windows_gfx1100.json"
     },
@@ -94,7 +719,10 @@
       "family": "ltx23_distilled",
       "capability_cell": "windows+gfx1100",
       "mode": "native",
-      "accepts": {"kind": "two_stage", "adapters": true},
+      "accepts": {
+        "kind": "two_stage",
+        "adapters": true
+      },
       "qualification": "e2e_verified",
       "reason": "LTX-Video 2.3 Distilled 1.1 22B (quanto int8) 100% native proof, native two-stage ancestral + Euler pipeline with in-core GemmaEncoder text encoding, Profile 4 peak dedicated <= 20,876 MB, zero spill, <250ms cancel (native/manifests/ltx23_distilled.json, claim native/qualification/ltx23_distilled.json)"
     },
@@ -102,7 +730,10 @@
       "family": "ltx23_uncensored",
       "capability_cell": "windows+gfx1100",
       "mode": "native",
-      "accepts": {"kind": "two_stage", "adapters": false},
+      "accepts": {
+        "kind": "two_stage",
+        "adapters": false
+      },
       "qualification": "e2e_verified",
       "reason": "LTX-Video 2.3 22B Uncensored v1.4 22B (Q6_K) 100% native proof, native two-stage ancestral + Euler pipeline with Q6_K GGUF transformer and in-core GemmaEncoder text encoding, Profile 4 peak dedicated <= 20,876 MB, zero spill, <250ms cancel (native/manifests/ltx23_uncensored.json, claim native/qualification/ltx23_uncensored.json)"
     },
@@ -110,7 +741,12 @@
       "family": "sulphur",
       "capability_cell": "windows+gfx1100",
       "mode": "native",
-      "accepts": {"kind": "two_stage", "adapters": true, "cfg": true, "negative": true},
+      "accepts": {
+        "kind": "two_stage",
+        "adapters": true,
+        "cfg": true,
+        "negative": true
+      },
       "qualification": "e2e_verified",
       "reason": "Sulphur-2 Dev 22B (FP8 mixed) 100% native proof, native FP8 host dequantization (W8A16) in ltx25_weights.cpp, two-stage schedule in ltx25_pipeline.cpp with in-core GemmaEncoder text encoding, Profile 4 peak dedicated <= 20,876 MB, zero spill, <250ms cancel (native/manifests/sulphur.json, claim native/qualification/sulphur.json)"
     },
@@ -118,7 +754,11 @@
       "family": "qwen21_base",
       "capability_cell": "windows+gfx1100",
       "mode": "native",
-      "accepts": {"kind": "dit2d", "cfg": true, "negative": true},
+      "accepts": {
+        "kind": "dit2d",
+        "cfg": true,
+        "negative": true
+      },
       "qualification": "build_verified",
       "reason": "Qwen Image 2.1 Base 7B: the native dit2d lane builds and plans (models::dit2d plan law, manifests, qualification claim), but Dit2dPipeline::run refuses with Errc::Unsupported (native/core/src/dit2d_pipeline.cpp: it executes no model, writes no image, and fabricates no outcome), so e2e_verified is NOT claimed; production traffic runs on the supervised Python worker until the pipeline is real"
     },
@@ -126,7 +766,9 @@
       "family": "qwen21_turbo",
       "capability_cell": "windows+gfx1100",
       "mode": "native",
-      "accepts": {"kind": "dit2d"},
+      "accepts": {
+        "kind": "dit2d"
+      },
       "qualification": "build_verified",
       "reason": "Qwen Image 2.1 Turbo 7B: the native dit2d lane builds and plans (models::dit2d plan law, manifests, qualification claim), but Dit2dPipeline::run refuses with Errc::Unsupported (native/core/src/dit2d_pipeline.cpp: it executes no model, writes no image, and fabricates no outcome), so e2e_verified is NOT claimed; production traffic runs on the supervised Python worker until the pipeline is real"
     },
@@ -134,7 +776,9 @@
       "family": "qwen21_noctq",
       "capability_cell": "windows+gfx1100",
       "mode": "native",
-      "accepts": {"kind": "dit2d"},
+      "accepts": {
+        "kind": "dit2d"
+      },
       "qualification": "build_verified",
       "reason": "Qwen Image 2.1 NoctQ 7B: the native dit2d lane builds and plans (models::dit2d plan law, manifests, qualification claim), but Dit2dPipeline::run refuses with Errc::Unsupported (native/core/src/dit2d_pipeline.cpp: it executes no model, writes no image, and fabricates no outcome), so e2e_verified is NOT claimed; production traffic runs on the supervised Python worker until the pipeline is real"
     },
@@ -142,7 +786,9 @@
       "family": "krea_noct",
       "capability_cell": "windows+gfx1100",
       "mode": "native",
-      "accepts": {"kind": "dit2d"},
+      "accepts": {
+        "kind": "dit2d"
+      },
       "qualification": "build_verified",
       "reason": "Krea 2 Noct 12B (SingleStreamDiT, Qwen3-VL-4B encoder): the native dit2d lane builds and plans (models::dit2d plan law, manifests, qualification claim), but Dit2dPipeline::run refuses with Errc::Unsupported (native/core/src/dit2d_pipeline.cpp: it executes no model, writes no image, and fabricates no outcome), so e2e_verified is NOT claimed; production traffic runs on the supervised Python worker until the pipeline is real"
     },
@@ -150,7 +796,9 @@
       "family": "krea2_turbo",
       "capability_cell": "windows+gfx1100",
       "mode": "native",
-      "accepts": {"kind": "dit2d"},
+      "accepts": {
+        "kind": "dit2d"
+      },
       "qualification": "build_verified",
       "reason": "Krea 2 Turbo 12B (SingleStreamDiT, Qwen3-VL-4B encoder): the native dit2d lane builds and plans (models::dit2d plan law, manifests, qualification claim), but Dit2dPipeline::run refuses with Errc::Unsupported (native/core/src/dit2d_pipeline.cpp: it executes no model, writes no image, and fabricates no outcome), so e2e_verified is NOT claimed; production traffic runs on the supervised Python worker until the pipeline is real"
     },
@@ -158,7 +806,11 @@
       "family": "krea2_raw",
       "capability_cell": "windows+gfx1100",
       "mode": "native",
-      "accepts": {"kind": "dit2d", "cfg": true, "negative": true},
+      "accepts": {
+        "kind": "dit2d",
+        "cfg": true,
+        "negative": true
+      },
       "qualification": "build_verified",
       "reason": "Krea 2 RAW 12B (SingleStreamDiT, Qwen3-VL-4B encoder): the native dit2d lane builds and plans (models::dit2d plan law, manifests, qualification claim), but Dit2dPipeline::run refuses with Errc::Unsupported (native/core/src/dit2d_pipeline.cpp: it executes no model, writes no image, and fabricates no outcome), so e2e_verified is NOT claimed; production traffic runs on the supervised Python worker until the pipeline is real"
     },
@@ -166,7 +818,12 @@
       "family": "wan22",
       "capability_cell": "windows+gfx1100",
       "mode": "native",
-      "accepts": {"kind": "wan22", "adapters": true, "cfg": true, "negative": true},
+      "accepts": {
+        "kind": "wan22",
+        "adapters": true,
+        "cfg": true,
+        "negative": true
+      },
       "qualification": "e2e_verified",
       "reason": "Wan 2.2 14B Dual-Stream DiT (high + low quanto int8) 100% native pipeline (resident int8 device cache across 40 blocks, GPU-resident UniPC sampler, causal VAE, native SentencePieceTokenizer UMT5 text encoding, raw picture decoding and outward outpainting in C++, LoRA adapter binding); Profile 4 peak dedicated 20,014 MB under 20,876 MB cap with 0.0 MB judged shared spill, cancel unwinding in 204.3 ms (<250 ms bound) (receipts native_gpu_gemm_check_20261112-205427.json, native_gpu_gemm_check_20261112-235037.json; claim native/qualification/wan22.json)"
     },
@@ -174,23 +831,29 @@
       "family": "ph3_image",
       "capability_cell": "windows+gfx1100",
       "mode": "native",
-      "accepts": {"kind": "ph3_image"},
+      "accepts": {
+        "kind": "ph3_image"
+      },
       "qualification": "e2e_verified",
-      "reason": "P-H3 Image W4A16 100% native pipeline (in-core int8 ConvRot text encoder, 50-block transformer with token refiner, temporal-1 ConvRot VAE decode, native PNG export); verified end to end on the GPU at 1024 and 4096 against the ComfyUI ground truth, mean RGB within ~1 (receipt 20261118-033954_ph3_image_native_e2e.json; claim native/qualification/ph3_image.json)"
+      "reason": "P-H3 Image W4A16 100% native pipeline (in-core int8 ConvRot text encoder, 50-block transformer with token refiner, temporal-1 ConvRot VAE decode, native PNG export); verified end to end on the GPU at 1024 and 4096 against the reference engine ground truth, mean RGB within ~1 (receipt 20261118-033954_ph3_image_native_e2e.json; claim native/qualification/ph3_image.json)"
     },
     {
       "family": "minimax_h3_image",
       "capability_cell": "windows+gfx1100",
       "mode": "native",
-      "accepts": {"kind": "minimax_h3_image"},
+      "accepts": {
+        "kind": "minimax_h3_image"
+      },
       "qualification": "e2e_verified",
-      "reason": "PotatoForge/MiniMax-H3-Image W4A4 (convrot_w4a4) 100% native pipeline (in-core int8 ConvRot text encoder, 50-block no-audio transformer with PDD relative heads and one-hot 6-step plans, 2D-RoPE fp16 VAE decode, native PNG export); verified end to end on the GPU against the ComfyUI ground truth, mean RGB within ~1 (receipt 20261118-033954_minimax_h3_image_native_e2e.json; claim native/qualification/minimax_h3_image.json)"
+      "reason": "PotatoForge/MiniMax-H3-Image W4A4 (convrot_w4a4) 100% native pipeline (in-core int8 ConvRot text encoder, 50-block no-audio transformer with PDD relative heads and one-hot 6-step plans, 2D-RoPE fp16 VAE decode, native PNG export); verified end to end on the GPU against the reference engine ground truth, mean RGB within ~1 (receipt 20261118-033954_minimax_h3_image_native_e2e.json; claim native/qualification/minimax_h3_image.json)"
     },
     {
       "family": "minimax_h3_image_hybrid",
       "capability_cell": "windows+gfx1100",
       "mode": "native",
-      "accepts": {"kind": "minimax_h3_image_hybrid"},
+      "accepts": {
+        "kind": "minimax_h3_image_hybrid"
+      },
       "qualification": "e2e_verified",
       "reason": "speedyrulz/minimax-h3-image-int8-w4a8-hybrid 100% native pipeline (in-core int8 ConvRot text encoder, 50-block no-audio transformer mixing asym_w4a8_int8 blocks 0-29 with int8_tensorwise ConvRot blocks 30-49, both ConvRot group 256, 2D-RoPE fp16 VAE decode, native PNG export); verified end to end on the GPU, a red cube at 1024x1024 6 steps in 95.7 s with 7782 MB peak dedicated on the resident W8A8 device path (receipt 20261118-045547_minimax_h3_image_hybrid_native_e2e.json; claim native/qualification/minimax_h3_image_hybrid.json)"
     }

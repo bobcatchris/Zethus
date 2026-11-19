@@ -1,25 +1,20 @@
-// Which engine is running the models, as a pill in the top bar (Z-055, hybrid added by Z-119).
+// The card's own state as a pill in the top bar: "5070 Ti - 14.1 GB free" (owner msg-61, in place of "Hybrid Core").
 //
-// The native backend plan replaces the Python inference worker with `zethus-core` one capability cell at a
-// time, and while that migration is in flight two different processes can be behind the same gateway. The
-// pill is the Studio's answer to "what am I actually talking to": `Native Core` when the gateway declares a
-// native engine, `Hybrid Core` when a core reports connected alongside the Python worker (amber: both are
-// there, the route manifest decides per job), `Python Worker` when it declares or demonstrably runs the Python
-// worker, and a hollow `Engine Unknown` when the gateway said nothing at all. `lib/engineKind.ts` holds the
-// rule and the exact field the native core has to publish; this file only draws it.
+// The pill used to name the engine behind the gateway (Z-055, hybrid added by Z-119: `Native Core`, `Hybrid Core`, `Python Worker`).
+// Both engines will be one native engine once every model is native (M1-057), and the Model block of the inspector carries the
+// engine tag until then, so the top bar says the thing a person looks at it for: how much of the card is free right now. The
+// number is the gateway's own reading of the card (`lib/cardFree.ts`, the same one a job's start uses). The engine's name and what
+// it holds of the card are in the hover. Amber only when something is wrong: a run could take less than 2 GB, or nothing answered.
+import { pillView } from "@/lib/cardFree";
 import { useEngineStore } from "@/store/useEngineStore";
 import { cn } from "@/lib/utils";
 
 const TONE: Record<string, { pill: string; dot: string }> = {
-  python: {
+  ok: {
     pill: "border-border bg-secondary/60 text-muted-foreground",
     dot: "bg-telemetry-emerald",
   },
-  native: {
-    pill: "border-telemetry-cyan/45 bg-telemetry-cyan/10 text-telemetry-cyan",
-    dot: "bg-telemetry-cyan",
-  },
-  hybrid: {
+  low: {
     pill: "border-telemetry-amber/45 bg-telemetry-amber/10 text-telemetry-amber",
     dot: "bg-telemetry-amber",
   },
@@ -31,16 +26,20 @@ const TONE: Record<string, { pill: string; dot: string }> = {
 
 export function EngineStatusPill({ className }: { className?: string }) {
   const engine = useEngineStore((s) => s.engine);
-  const tone = TONE[engine.kind] ?? TONE.unknown;
+  const hardware = useEngineStore((s) => s.hardware);
+  const card = useEngineStore((s) => s.card);
+  const view = pillView(engine, hardware, card);
+  const tone = TONE[view.tone] ?? TONE.unknown;
 
   return (
     <span
       data-engine-pill
       data-kind={engine.kind}
       data-declared={engine.declared ? "true" : "false"}
+      data-card-free={card ? String(Math.round(card.freeMb)) : ""}
       role="status"
-      aria-label={`Engine: ${engine.label}`}
-      title={`${engine.label} - ${engine.detail}`}
+      aria-label={view.label}
+      title={view.title}
       className={cn(
         "flex h-6 shrink-0 items-center gap-1.5 rounded-full border px-2 font-mono text-[10px] font-semibold tracking-wider transition-colors",
         tone.pill,
@@ -48,8 +47,8 @@ export function EngineStatusPill({ className }: { className?: string }) {
       )}
     >
       <span className={cn("size-1.5 shrink-0 rounded-full", tone.dot)} aria-hidden="true" />
-      {/* a phone has no room for the word: the dot and the title carry it there */}
-      <span className="max-[720px]:hidden">{engine.label}</span>
+      {/* a phone has no room for the words: the dot and the title carry them there */}
+      <span className="max-[720px]:hidden">{view.label}</span>
     </span>
   );
 }

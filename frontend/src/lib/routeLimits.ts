@@ -1,7 +1,8 @@
 // What a route refuses, in the core's own words (Z-177, Z-178; the LoRA gate is Z-179 item 4).
 //
 // The native and hybrid routes share one validator pair - `validate_two_stage_job` (the LTX and generic
-// two-stage path) and `validate_h3_job` (the MiniMax H3 path). Both refuse any camera move other than "static";
+// two-stage path) and `validate_h3_job` (the MiniMax H3 path). Both refuse any camera move other than "static"
+// (a route that publishes `camera_motion` never lets one reach them: the gateway has put the move into the prompt's words, M1-048);
 // only the two-stage path refuses a LoRA list *conditionally*, because Z-179 item 4 taught it to apply the
 // adapters a job names on the one family whose adapter naming is ported. The refusals are *failures*, not silent
 // drops: the job stops at the core, after the queue wait, with the sentence as its error.
@@ -192,6 +193,73 @@ export function workerSamplingNote(
   return `This run goes to the Python worker, not the native core: ${refused.map((s) => `${s}.`).join(" ")} The worker takes it, so nothing is pinned (Z-411).`;
 }
 
+/**
+ * True when this checkpoint's run reads a guidance scale (owner msg-59/60: a control the model cannot use is not drawn).
+ *
+ * A core route has none (`coreFixedSampling`: one model call per step, the guide pinned at 1.0). On the worker the
+ * answer is the family's own recipe: `family_catalog` publishes `defaults.cfg` (`gen_defaults.guide_scale`) and a
+ * family whose recipe runs at 1.0 - the distilled and few-step models - takes no real guidance whatever the slider says
+ * (Wan 2.2 3.5, Sulphur 4.0, Qwen Image Base 4.0, Krea 2 RAW 3.5 do). A catalogue that has not named the family's
+ * guidance makes no claim, so the control stays.
+ */
+export function takesGuidance(
+  route: Pick<ModelRoute, "mode"> | null | undefined,
+  familyCfg: number | null | undefined
+): boolean {
+  if (routeIsCore(route)) return false;
+  if (typeof familyCfg !== "number" || !Number.isFinite(familyCfg) || familyCfg <= 0) return true;
+  return familyCfg > 1;
+}
+
+/**
+ * True when this checkpoint reads a negative prompt: the negative is the unconditional half of classifier-free guidance,
+ * so it does something exactly where `takesGuidance` is true. Where it is not the page draws no negative box, and the
+ * run sends none - a text left in the store by another model, and the avoidance clause a style would add, stay behind
+ * (`negativeInEffect` in the deck).
+ */
+export function takesNegativePrompt(
+  route: Pick<ModelRoute, "mode"> | null | undefined,
+  familyCfg: number | null | undefined
+): boolean {
+  return takesGuidance(route, familyCfg);
+}
+
+/** Why a step count is not a setting: the model was built for one schedule, or the native engine has not been shown to take another. */
+export type StepsFixedReason = "model" | "engine";
+
+/**
+ * Why the step count is the model's own and no other is taken, or null when the page may offer a count (owner msg-60/61: the Steps
+ * row is locked where the count is fixed).
+ *
+ * "model": a distilled or turbo family was trained for one schedule. The catalogue's solver name says so for some
+ * (`distilled_8_steps_ancestral`, `qwen21_turbo`) and the family's own name for the rest (FastH3 Omni, whose PDD heads were distilled
+ * for exactly 8 steps; the Qwen and Krea turbo and noct builds). The native core's LTX routes hold locked sigma schedules and refuse any
+ * other count too (`ipc_engine.cpp`: "steps N contradicts the family's locked schedules"; "its PDD heads were distilled for exactly N steps").
+ *
+ * "engine": every other model on a native or hybrid route. The core's H3 loop reads `spec.steps` (`pjob.steps = spec.steps != 0 ? ... `), but
+ * no run on this card has shown a count other than the recipe's being honoured, so the row stays locked on every core route until one has (the
+ * promise made to the owner with his msg-61 picks). The old worker takes a count of its own: Wan 2.2, and a base family routed there.
+ */
+export function stepsFixedReason(
+  route: Pick<ModelRoute, "mode"> | null | undefined,
+  family: string | null | undefined,
+  solver: string | null | undefined
+): StepsFixedReason | null {
+  if (typeof solver === "string" && /distilled|turbo|pdd/i.test(solver)) return "model";
+  if (typeof family === "string" && /(^|_)(distilled|turbo|omni|noct\w*)(_|$)/i.test(family)) return "model";
+  if (!routeIsCore(route)) return null;
+  return typeof family === "string" && family.startsWith("ltx") ? "model" : "engine";
+}
+
+/** True when the step count is not a setting for this model on this route (`stepsFixedReason` says why). */
+export function stepsFixedByModel(
+  route: Pick<ModelRoute, "mode"> | null | undefined,
+  family: string | null | undefined,
+  solver: string | null | undefined
+): boolean {
+  return stepsFixedReason(route, family, solver) !== null;
+}
+
 /** The core's sentence for a guide it will not take. */
 export const CFG_REFUSAL =
   "cfg must be 1.0 for this route (no classifier-free guidance: one model call per step); 0 takes the route's guide";
@@ -246,14 +314,21 @@ export const GUIDES_REFUSAL =
  * `is_fasth3_family`'s own family (`:99`); this is that set, written down, and `probe_route_limits.mjs` derives
  * it back out of the source so a third H3 family cannot be added without this list being updated.
  */
-export const H3_VALIDATOR_FAMILIES: ReadonlySet<string> = new Set(["h3_fl2va", "h3_fasth3_omni", "h3_fasth3_omni_w4a8"]);
-// The native still-image families: the core takes a start image on their route (img2img, its own VAE encoder) and,
-// unlike the H3 staged routes, a negative prompt and the CFG pin too. Kept apart from H3_VALIDATOR_FAMILIES so the
-// negative and CFG gates above do not change with it.
 export const IMAGE_START_FAMILIES: ReadonlySet<string> = new Set(["ph3_image", "minimax_h3_image", "minimax_h3_image_hybrid"]);
 
+export const H3_VALIDATOR_FAMILIES: ReadonlySet<string> = new Set([
+  "h3_fl2va",
+  "h3_fasth3_omni",
+  "h3_eros",
+  "h3_fl2va_w4a8",
+  "h3_fasth3_omni_w4a8",
+  "h3_ref2va_w4a8",
+]);
+
 /**
- * True when a first or last frame (`image_start` / `image_end`) would fail the job.
+ * True when the core's validator refuses a first or last frame (`image_start` / `image_end`) on this route. What
+ * then happens to the job is `routeFailsOnImages` (a forced native route: it fails) and `routeMovesImagesToWorker`
+ * (every other route: the gateway sends it to the Python worker, Z-411).
  *
  * This is the one refusal that depends on *which* core validator runs, not on the route alone. The two-stage
  * validator refuses both frames with the guides: `spec.image_start || spec.image_end || spec.mask ||
@@ -530,3 +605,147 @@ export function serializeQualityPayload(
   return payload;
 }
 
+/**
+ * True when a first or last frame ENDS the job: the core refuses it on this route and nothing moves the job off the core.
+ *
+ * `routeRefusesImages` is what the core's validator does with a frame. It is the whole answer only when nothing sits
+ * between the request and the core. Since Z-411 something does: the gateway's route decision reads what the request
+ * carries (`backend/app/engine/ipc/routing.py`, `job_inputs` and `_refused_input`) and answers "the Python worker runs
+ * it" for a job whose first or last frame the native route does not define, so a frame is a job that runs on the worker,
+ * not a job that dies at the core after the queue wait. The one route that skips that decision is a forced one
+ * (`ZETHUS_FORCE_ROUTE=native`, `route.forced`): there the core gets the job as it is and refuses it, so the rack keeps
+ * the slots off (Z-275's reason, which now holds for that route alone). Before this predicate the rack switched the
+ * slots off on every core route and the run left the picture out, so an image-to-video request on LTX ran as
+ * text-to-video without a word (the NVIDIA cell's first Studio session, 2026-11-04 07:46).
+ */
+export function routeFailsOnImages(
+  route: Pick<ModelRoute, "mode" | "forced"> | null | undefined,
+  family?: string | null
+): boolean {
+  return routeRefusesImages(route, family) && route?.forced === true;
+}
+
+/**
+ * True when a first or last frame moves the job from the native core to the Python worker (Z-411): the core would
+ * refuse it on this route and the gateway, not being forced, sends the job to the worker with the reason. The rack
+ * offers the slots and says so; the run sends the picture.
+ *
+ * The core can take either picture itself, each through a stage of its own that the gateway publishes on the route:
+ * `first_frame` (the picture replaces the clip's first frame) and `last_frame` (the picture is appended to the clip as a
+ * guide). A picture the core takes does not move the job; the other one still does. A caller that does not say which
+ * frame it asks about gets the answer for either of them: the job moves when ANY picture it could carry would move it.
+ */
+export function routeMovesImagesToWorker(
+  route: Pick<ModelRoute, "mode" | "forced" | "first_frame" | "last_frame"> | null | undefined,
+  family?: string | null,
+  frame?: "start" | "end"
+): boolean {
+  if (!(routeRefusesImages(route, family) && route?.forced !== true)) return false;
+  if (frame === "start") return route?.first_frame !== true;
+  if (frame === "end") return route?.last_frame !== true;
+  return route?.first_frame !== true || route?.last_frame !== true;
+}
+
+/**
+ * True when this route's core holds the clip's first frame itself (`first_frame` on the route, the gateway's
+ * `routing.first_frame_stage`): a first frame is a job that stays on the core, with the picture turned into latents by
+ * the worker's video encoder first. It is a statement about the core route, so a forced native route (which skips the
+ * gateway's decision, and whose core is handed the job as it is) and a legacy route make none.
+ */
+export function routeHoldsFirstFrame(
+  route: Pick<ModelRoute, "mode" | "forced" | "first_frame"> | null | undefined,
+  family?: string | null
+): boolean {
+  return route?.first_frame === true && routeRefusesImages(route, family) && route?.forced !== true;
+}
+
+/**
+ * True when this route's core guides the clip with the last frame itself (`last_frame` on the route, the gateway's
+ * `routing.last_frame_stage`), on the same terms as `routeHoldsFirstFrame` and independent of it: the two stages are
+ * judged and claimed apart, so a core can hold either, both or neither.
+ */
+export function routeHoldsLastFrame(
+  route: Pick<ModelRoute, "mode" | "forced" | "last_frame"> | null | undefined,
+  family?: string | null
+): boolean {
+  return route?.last_frame === true && routeRefusesImages(route, family) && route?.forced !== true;
+}
+
+/** What the rack says under its slots when a frame moves the job to the worker and the core takes neither frame. */
+export const IMAGES_TO_WORKER_NOTE =
+  "A first or last frame sends this job to the Python worker: this checkpoint's native route takes none, so the job runs " +
+  "there, which is slower than a native clip and does not use the C++ engine.";
+
+/** What the rack says when only a last frame moves the job, because the core holds a first one. */
+export const LAST_FRAME_TO_WORKER_NOTE =
+  "A last frame sends this job to the Python worker: the C++ engine holds a first frame but takes no last one, so the job " +
+  "runs there, which is slower than a native clip and does not use the C++ engine.";
+
+/** What the rack says when only a first frame moves the job, because the core guides the clip with a last one. */
+export const FIRST_FRAME_TO_WORKER_NOTE =
+  "A first frame sends this job to the Python worker: the C++ engine takes a last frame but no first one, so the job " +
+  "runs there, which is slower than a native clip and does not use the C++ engine.";
+
+/** What the rack says under a first frame the core holds, when the core takes a last frame too. */
+export const FIRST_FRAME_ON_CORE_BASE =
+  "The C++ engine holds this clip's first frame at your picture: the worker's video encoder turns it into latents once " +
+  "(a few seconds, kept for the same picture at the same size) and the clip is rendered on the core.";
+
+/** What the rack says under a first frame the core holds, when a last frame would still move the job. */
+export const FIRST_FRAME_ON_CORE_NOTE = `${FIRST_FRAME_ON_CORE_BASE} A last frame would send the job to the Python worker.`;
+
+/** What the rack says under a last frame the core takes, when the core takes a first frame too. */
+export const LAST_FRAME_ON_CORE_BASE =
+  "The C++ engine guides this clip with your last frame (one more frame of work in both passes): the worker's video " +
+  "encoder turns it into latents once (a few seconds, kept for the same picture at the same size) and the clip is " +
+  "rendered on the core.";
+
+/** What the rack says under a last frame the core takes, when a first frame would still move the job. */
+export const LAST_FRAME_ON_CORE_NOTE = `${LAST_FRAME_ON_CORE_BASE} A first frame would send the job to the Python worker.`;
+
+/** What the rack says when the core takes both pictures of the clip. */
+export const BOTH_FRAMES_ON_CORE_NOTE =
+  "The C++ engine holds this clip's first frame at your first picture and guides it with your last one: the worker's " +
+  "video encoder turns each into latents once (a few seconds each, kept for the same picture at the same size) and the " +
+  "clip is rendered on the core.";
+
+/** Which pictures sit in the rack's two frame slots (the first frame's can be the composer's own still). */
+export interface RackPictures {
+  start: boolean;
+  end: boolean;
+}
+
+/** What the rack says under its slots about where the clip with these pictures runs: where, and the sentence. */
+export interface RackFrameNote {
+  where: "worker" | "core";
+  text: string;
+}
+
+/**
+ * The one note the rack shows about the pictures in its frame slots, or null when there is nothing to say.
+ *
+ * A picture the route does not take moves the job to the worker, and the note says which: neither frame taken (every
+ * route but the NVIDIA cell's), only the first (a last frame moves it), only the last (a first frame moves it). A job
+ * whose pictures the core takes all stays on the core, and the note says what the core does with them (and, with one
+ * stage taken, which picture would still move the job). Only the pictures in the slots count: an empty slot says nothing.
+ */
+export function rackFrameNote(
+  route: Pick<ModelRoute, "mode" | "forced" | "first_frame" | "last_frame"> | null | undefined,
+  family: string | null | undefined,
+  pictures: RackPictures
+): RackFrameNote | null {
+  const startHeld = routeHoldsFirstFrame(route, family);
+  const endHeld = routeHoldsLastFrame(route, family);
+  const moves =
+    (pictures.start && routeMovesImagesToWorker(route, family, "start")) ||
+    (pictures.end && routeMovesImagesToWorker(route, family, "end"));
+  if (moves) {
+    return { where: "worker", text: startHeld ? LAST_FRAME_TO_WORKER_NOTE : endHeld ? FIRST_FRAME_TO_WORKER_NOTE : IMAGES_TO_WORKER_NOTE };
+  }
+  const startOnCore = pictures.start && startHeld;
+  const endOnCore = pictures.end && endHeld;
+  if (startOnCore && endOnCore) return { where: "core", text: BOTH_FRAMES_ON_CORE_NOTE };
+  if (startOnCore) return { where: "core", text: endHeld ? FIRST_FRAME_ON_CORE_BASE : FIRST_FRAME_ON_CORE_NOTE };
+  if (endOnCore) return { where: "core", text: startHeld ? LAST_FRAME_ON_CORE_BASE : LAST_FRAME_ON_CORE_NOTE };
+  return null;
+}

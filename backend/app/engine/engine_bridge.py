@@ -73,7 +73,7 @@ class GenerationCancelled(Exception):
 # Environment (torch-free part runs at worker import, before ROCm initializes)
 # ---------------------------------------------------------------------------
 _ROCM_ENV_DEFAULTS = {
-    "HSA_OVERRIDE_GFX_VERSION": "11.0.0",             # gfx1100 (RX 7900 XTX)
+    "HSA_OVERRIDE_GFX_VERSION": "11.0.0",             # gfx1100 (RX 7900 XTX); left out on a host whose GPUs are not gfx11 (rocm_environment_defaults)
     "TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL": "0",   # AOTriton flash SDPA hangs gfx1100
     "TORCH_ROCM_AOTRITON": "1",
     "MIOPEN_FIND_MODE": "FAST",
@@ -91,7 +91,7 @@ _ROCM_ENV_DEFAULTS = {
     "MIOPEN_DEBUG_3D_CONV_IMPLICIT_GEMM_HIP_FWD_XDLOPS_AI_HEUR": "0",
     "FLASH_ATTENTION_TRITON_AMD_ENABLE": "TRUE",
     "WGP_SYNC_TRANSFERS": "1",        # WDDM/ROCm flip race: synchronous staging waves
-    "WGP_HIP_FLASH": "1",             # the RDNA3 WMMA flash kernel (app/kernels/hip_flash.py)
+    "WGP_HIP_FLASH": "1",             # the RDNA3 WMMA flash kernel (app/kernels/hip_flash.py); "0" on a host whose GPUs are not gfx11 (rocm_environment_defaults)
     "WGP_ROWNORM_KERNELS": "1",       # fused q/k RMSNorm + fp32-affine LayerNorm Triton kernels
     "WGP_ARGON_EPILOGUE": "1",        # bias + GELU fused into the int8 GEMM epilogue
     "WGP_WAN_LIGHT_VAE": "1",         # decode-only LightVAE swap for the Wan 2.1 VAE
@@ -111,6 +111,66 @@ _ROCM_ENV_DEFAULTS = {
     "OPENBLAS_NUM_THREADS": "8",
 }
 
+_KFD_NODES = Path("/sys/class/kfd/kfd/topology/nodes")
+
+
+def amd_gpu_targets(nodes: Path | None = None) -> list[int]:
+    """``gfx_target_version`` of every GPU the Linux amdgpu/KFD driver lists (major * 10000 + minor * 100 + stepping: gfx1100 reads
+    110000, gfx1201 reads 120001), from sysfs, so before ROCm initializes and without torch. Empty where the host does not say: Windows,
+    no AMD driver, no AMD GPU (the CPU nodes read 0). ``nodes`` is a topology folder other than the host's (the probe's fixtures)."""
+    targets: list[int] = []
+    try:
+        entries = sorted((_KFD_NODES if nodes is None else nodes).iterdir())
+    except OSError:
+        return targets
+    for entry in entries:
+        try:
+            lines = (entry / "properties").read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            key, _, value = line.partition(" ")
+            if key == "gfx_target_version":
+                if value.strip().isdigit() and int(value) > 0:
+                    targets.append(int(value))
+                break
+    return targets
+
+
+def gfx_override_applies(targets: list[int] | None = None) -> bool:
+    """Whether the start-up default ``HSA_OVERRIDE_GFX_VERSION=11.0.0`` suits this host.
+
+    The override makes ROCm treat the GPU as gfx1100: right for the RDNA3 cards the engine was tuned on (gfx11), wrong for any other family.
+    On gfx1201 (RX 9070 XT) it loads gfx1100 code objects, the runtime's own copy kernels included, and the first kernel of a library module
+    the process had not touched yet never came back (the first picture encode, 120 s and killed; the native stack sat in ``hipLaunchKernel`` ->
+    ``hsa_executable_freeze`` -> the blit copy's signal wait). So it is applied when every GPU the host lists is gfx11, and where the host lists
+    none (Windows, a host with no AMD GPU) it stays as it always was. A value the operator sets is never touched (``setdefault``)."""
+    found = amd_gpu_targets() if targets is None else targets
+    return all(target // 10000 == 11 for target in found)
+
+
+def rocm_flash_supported(arch_name: str) -> bool:
+    """Whether the from-scratch WMMA flash-attention kernel (``app/kernels/hip_flash.py``) can run on a GPU of this architecture.
+
+    It is written with gfx11's matrix instructions (RDNA3 and RDNA3.5, gfx1100 to gfx1151); a gfx12 card (RX 9070 XT, gfx1201) has other ones and
+    every other family none of them. ``gcnArchName`` reads like ``gfx1100`` or ``gfx1201:sramecc+:xnack-``. Owner msg-010: a card the kernel does
+    not suit falls back to the portable SDPA. One rule for what the page offers (``Worker.describe_gpu``) and for the attention the engine's shared
+    state starts from (``_dense_attention_mode``)."""
+    return str(arch_name).strip().lower().startswith("gfx11")
+
+
+def rocm_environment_defaults(targets: list[int] | None = None) -> dict[str, str]:
+    """``_ROCM_ENV_DEFAULTS`` for this host: without the gfx override where it would mislabel the GPU (``gfx_override_applies``), and with the RDNA3
+    WMMA flash kernel switched off there too (``WGP_HIP_FLASH=0``: its matrix instructions are gfx11's, so on a gfx12 card the legacy route runs the
+    Triton or SDPA attention instead of asking for code that card cannot run). Both follow the one host test, and an operator's value still wins
+    (``set_environment_defaults`` uses ``setdefault``)."""
+    defaults = dict(_ROCM_ENV_DEFAULTS)
+    if not gfx_override_applies(targets):
+        defaults.pop("HSA_OVERRIDE_GFX_VERSION", None)
+        defaults["WGP_HIP_FLASH"] = "0"
+    return defaults
+
+
 _env_done = False
 
 
@@ -125,7 +185,7 @@ def set_environment_defaults() -> None:
     global _env_done
     if _env_done:
         return
-    for key, value in _ROCM_ENV_DEFAULTS.items():
+    for key, value in rocm_environment_defaults().items():
         os.environ.setdefault(key, value)
     os.environ.setdefault("WAN2GP_FP8_TRITON_CACHE", fp8_triton_cache_default())  # REFERENCE_ENGINE: the kernel's own variable name
     root = str(config.REFERENCE_ENGINE_ROOT)
@@ -137,6 +197,29 @@ def set_environment_defaults() -> None:
 _prepared = False
 _prepare_lock = threading.Lock()
 _modules: dict = {}
+
+
+def _dense_attention_mode() -> str:
+    """The attention the legacy engine's shared state starts from, and returns to after a job.
+
+    "flash" on a ROCm build whose card the WMMA kernel suits (gfx11: ``rocm_flash_supported``), else the portable SDPA (owner msg-010): a gfx12 card
+    (RX 9070 XT) used to be sent to the RDNA3 kernel, and a ROCm card that cannot be read gets the SDPA, the path that cannot crash. On a CUDA build
+    "flash" only where the flash_attn package is installed, else the portable SDPA: an NVIDIA board on a venv without flash_attn used to die in the
+    first attention call with "'NoneType' object has no attribute 'flash_attn_varlen_func'". Where the probe itself fails (no torch) the answer
+    stays "flash", the old behaviour.
+    """
+    try:
+        import torch
+        if getattr(torch.version, "hip", None):
+            try:
+                arch = str(torch.cuda.get_device_properties(0).gcnArchName)
+            except Exception:
+                return "sdpa"
+            return "flash" if rocm_flash_supported(arch) else "sdpa"
+        from shared import attention as engine_attention
+        return "flash" if engine_attention.flash_attn is not None else "sdpa"
+    except Exception:
+        return "flash"
 
 
 def prepare_environment() -> dict:
@@ -173,8 +256,8 @@ def prepare_environment() -> dict:
         except Exception:
             pass                          # without the 'gguf' package a GGUF family fails at load with its own message
         # "flash" on ROCm resolves to the WMMA HIP kernel through triton_attention / rocm_tuning
-        offload.shared_state["_attention"] = "flash"
-        offload.shared_state["_attention_fallback"] = "flash"
+        offload.shared_state["_attention"] = _dense_attention_mode()
+        offload.shared_state["_attention_fallback"] = _dense_attention_mode()
         _configure_file_locator()
         _configure_kernels()
         _modules.update({"offload": offload, "quant_router": quant_router})
@@ -322,6 +405,102 @@ FAMILY_SPECS: dict[str, dict] = {
                          "guide2_scale": 3.5, "guide_phases": 2, "switch_threshold": 900},
         "features": {"prompt_enhancer": "ready", "rgba": "none", "inpaint": "none"},
     },
+    # The W4A8 exports of the two MiniMax H3 families (4-bit indices, E4M3 group scales, a codebook and row scales for the four big layers of every
+    # block; the 8-bit activations run on the card's int8 units). They come before the families whose tokens they contain ("fasth3_omni" is in
+    # "h3_fasth3_omni_w4a8"): resolve_family answers with the first family that has a token in the id.
+    "h3_fasth3_omni_w4a8": {
+        "label": "MiniMax H3 FastH3 Omni 8-Step 20B (W4A8 mixed)",
+        "matches": ("fasth3-omni-8-step-v1-pruned_rank8_w4a8_mixed", "h3_fasth3_omni_w4a8"),
+        "kind": "video",
+        "fps": 24.0,
+        "steps": 8,
+        "size_snap": 16,
+        "size_grid": 32,          # an even latent grid (16x VAE, 2x2 patches): sizes are served ROUNDED UP to multiples of 32, as the core route does (CORE_SIZE_SNAP); see served_size
+        "frame_formula": (17, 5),
+        "files": {
+            "transformer": "FastH3-Omni-8-Step-V1-pruned_rank8_w4a8_mixed.safetensors",
+            # as the int8 FastH3 Omni: a VSA student that ships no veda predictor bundle
+            "text_encoder": "Qwen3-VL-32B-Instruct/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+            "video_vae": "minimax_h3/minimax_h3_video_vae_int8_convrot.safetensors",
+            "audio_vae": "MiniMax-H3-audio_vae_fp32.safetensors",
+            "latent_upscaler": "minimax_h3/minimax_h3_latent_upscaler_3d_bf16.safetensors",
+        },
+        "gen_defaults": {"shift": 12.0, "audio_shift": 3.0, "solver": "euler",
+                         "guide_scale": 1.0, "guide_phases": 1},
+        "model_type": "minimax_h3_ref2va_pruned",
+        "audio_sample_rate": 32000,
+        "features": {"prompt_enhancer": "ready", "rgba": "none", "inpaint": "none"},
+    },
+    "h3_fl2va_w4a8": {
+        "label": "MiniMax H3 FL2VA 33B (W4A8 mixed + Veda)",
+        "matches": ("minimax_h3_fl2va_pruned_w4a8_mixed", "h3_fl2va_w4a8"),
+        "kind": "video",
+        "fps": 24.0,
+        "steps": 20,
+        "size_snap": 16,
+        "size_grid": 32,          # an even latent grid (16x VAE, 2x2 patches): sizes are served ROUNDED UP to multiples of 32, as the core route does (CORE_SIZE_SNAP); see served_size
+        "frame_formula": (17, 5),  # frames = 17n + 5
+        "files": {
+            "transformer": "minimax_h3_fl2va_pruned_w4a8_mixed.safetensors",
+            "veda_predictor": "minimax_h3/minimax_h3_t2va_veda_predictor_int8_convrot.safetensors",
+            "text_encoder": "Qwen3-VL-32B-Instruct/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+            "video_vae": "minimax_h3/minimax_h3_video_vae_int8_convrot.safetensors",
+            "audio_vae": "MiniMax-H3-audio_vae_fp32.safetensors",
+            "latent_upscaler": "minimax_h3/minimax_h3_latent_upscaler_3d_bf16.safetensors",
+        },
+        "gen_defaults": {"shift": 12.0, "solver": "euler", "guide_scale": 1.0, "guide_phases": 1},
+        "model_type": "minimax_h3_fl2va_pruned",
+        "audio_sample_rate": 32000,
+        "features": {"prompt_enhancer": "ready", "rgba": "none", "inpaint": "none"},
+    },
+    # MiniMax H3 Ref2VA (pruned): the reference-to-video-and-audio model of FL2VA's own architecture, in its W4A8 export (the one the core runs) and its int8 ConvRot one (the
+    # worker's: the legacy anchor the W4A8 run is judged against). The Studio sends a prompt and a first and a last picture, as it does for FL2VA: no request of it carries a
+    # reference image, video or audio clip, so the Ref2VA branch of the transformer (the packed sequence a reference makes) is never asked for. Both are dense-attention
+    # models here: the model's own Veda predictor (minimax_h3_r2va_veda_predictor) is not a file the engine carries, and FL2VA's would be a wrong-model load. The W4A8 spec comes
+    # first: "h3_ref2va" is a token of "h3_ref2va_w4a8", and resolve_family answers with the first family that has a token in the id.
+    "h3_ref2va_w4a8": {
+        "label": "MiniMax H3 Ref2VA 20B (W4A8 mixed)",
+        "matches": ("minimax_h3_ref2va_pruned_w4a8_mixed", "h3_ref2va_w4a8"),
+        "kind": "video",
+        "fps": 24.0,
+        "steps": 20,
+        "size_snap": 16,
+        "size_grid": 32,          # an even latent grid (16x VAE, 2x2 patches): sizes are served ROUNDED UP to multiples of 32, as the core route does (CORE_SIZE_SNAP); see served_size
+        "frame_formula": (17, 5),  # frames = 17n + 5
+        "files": {
+            "transformer": "minimax_h3_ref2va_pruned_w4a8_mixed.safetensors",
+            # no veda predictor: dense attention only (see above)
+            "text_encoder": "Qwen3-VL-32B-Instruct/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+            "video_vae": "minimax_h3/minimax_h3_video_vae_int8_convrot.safetensors",
+            "audio_vae": "MiniMax-H3-audio_vae_fp32.safetensors",
+            "latent_upscaler": "minimax_h3/minimax_h3_latent_upscaler_3d_bf16.safetensors",
+        },
+        "gen_defaults": {"shift": 12.0, "solver": "euler", "guide_scale": 1.0, "guide_phases": 1},
+        "model_type": "minimax_h3_ref2va_pruned",
+        "audio_sample_rate": 32000,
+        "features": {"prompt_enhancer": "ready", "rgba": "none", "inpaint": "none"},
+    },
+    "h3_ref2va": {
+        "label": "MiniMax H3 Ref2VA 20B (int8 ConvRot)",
+        "matches": ("minimax_h3_ref2va_pruned_int8_convrot", "h3_ref2va"),
+        "kind": "video",
+        "fps": 24.0,
+        "steps": 20,
+        "size_snap": 16,
+        "size_grid": 32,          # an even latent grid (16x VAE, 2x2 patches): sizes are served ROUNDED UP to multiples of 32, as the core route does (CORE_SIZE_SNAP); see served_size
+        "frame_formula": (17, 5),  # frames = 17n + 5
+        "files": {
+            "transformer": "minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+            "text_encoder": "Qwen3-VL-32B-Instruct/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+            "video_vae": "minimax_h3/minimax_h3_video_vae_int8_convrot.safetensors",
+            "audio_vae": "MiniMax-H3-audio_vae_fp32.safetensors",
+            "latent_upscaler": "minimax_h3/minimax_h3_latent_upscaler_3d_bf16.safetensors",
+        },
+        "gen_defaults": {"shift": 12.0, "solver": "euler", "guide_scale": 1.0, "guide_phases": 1},
+        "model_type": "minimax_h3_ref2va_pruned",
+        "audio_sample_rate": 32000,
+        "features": {"prompt_enhancer": "ready", "rgba": "none", "inpaint": "none"},
+    },
     "h3_eros": {
         "label": "MiniMax H3 FL2VA 33B (10Eros NVFP4-HQ + Veda)",
         "matches": ("10eros_max_h3_fl2va-nvfp4-hq",),
@@ -329,6 +508,7 @@ FAMILY_SPECS: dict[str, dict] = {
         "fps": 24.0,
         "steps": 20,
         "size_snap": 16,
+        "size_grid": 32,          # an even latent grid (16x VAE, 2x2 patches): sizes are served ROUNDED UP to multiples of 32, as the core route does (CORE_SIZE_SNAP); see served_size
         "frame_formula": (17, 5),  # frames = 17n + 5
         "files": {
             "transformer": "10Eros_Max_H3_FL2VA-NVFP4-HQ.safetensors",
@@ -350,6 +530,7 @@ FAMILY_SPECS: dict[str, dict] = {
         "fps": 24.0,
         "steps": 20,
         "size_snap": 16,
+        "size_grid": 32,          # an even latent grid (16x VAE, 2x2 patches): sizes are served ROUNDED UP to multiples of 32, as the core route does (CORE_SIZE_SNAP); see served_size
         "frame_formula": (17, 5),
         "files": {
             "transformer": "MiniMax-H3-FL2VA_int8_convrot.safetensors",
@@ -429,6 +610,7 @@ FAMILY_SPECS: dict[str, dict] = {
         "fps": 24.0,
         "steps": 8,
         "size_snap": 16,
+        "size_grid": 32,          # an even latent grid (16x VAE, 2x2 patches): sizes are served ROUNDED UP to multiples of 32, as the core route does (CORE_SIZE_SNAP); see served_size
         "frame_formula": (17, 5),
         "files": {
             "transformer": "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot.safetensors",
@@ -768,6 +950,15 @@ def family_features(family: str) -> dict:
     return {**_FEATURES_NONE, **FAMILY_SPECS[family].get("features", {})}
 
 
+# The FastH3 Omni student in each of its files: the int8 ConvRot one and the W4A8 one (same architecture, same PDD heads, same VSA attention, same sampler).
+FASTH3_FAMILIES = ("h3_fasth3_omni", "h3_fasth3_omni_w4a8")
+# The Ref2VA model (pruned) in each of its files: the int8 ConvRot one and the W4A8 one. The reference handler builds it reference_mode=True (not PDD, not VSA).
+REF2VA_FAMILIES = ("h3_ref2va", "h3_ref2va_w4a8")
+# The families whose hybrid handoff (the Qwen3-VL text encoder, the token tags, the noise tape, the post-stage) h3_hybrid stages: every MiniMax H3 family the core runs
+# (the int8 Ref2VA file is the worker's only: it is the legacy anchor of the W4A8 one, and has no native pipeline).
+H3_HYBRID_STAGE_FAMILIES = ("h3_fl2va", "h3_eros", "h3_fasth3_omni", "h3_fl2va_w4a8", "h3_fasth3_omni_w4a8", "h3_ref2va_w4a8")
+
+
 def resolve_family(model_id: str) -> str | None:
     # Order-independent (Z-698): a family's token can sit inside another family's key (the int8 bare token "fasth3_omni" is inside
     # "h3_fasth3_omni_w4a8"), so the answer is the family whose matching token is the LONGEST one the id contains; a tie goes to the
@@ -790,6 +981,14 @@ def _family_presets(family: str) -> list[str]:
     return studio_presets.presets_for(family)
 
 
+def _family_fast_steps(family: str) -> int | None:
+    """The step count Fast applies where a request carries none (``studio_presets.FAMILY_PRESETS``), or None where the family has
+    no Fast recipe or the recipe leaves the count alone. The Studio's Steps row prints it, so a Fast run reads the number it uses."""
+    from . import studio_presets
+    steps = (studio_presets.FAMILY_PRESETS.get(family) or {}).get("fast", {}).get("steps")
+    return int(steps) if steps else None
+
+
 def family_catalog() -> list[dict]:
     return [{"family": key, "label": spec["label"], "kind": spec["kind"],
              "fps": spec["fps"], "steps": spec["steps"], "files": spec["files"],
@@ -799,6 +998,8 @@ def family_catalog() -> list[dict]:
              # does not have stays absent; attention always answers (the family auto or
              # the platform's). Torch-free: the gateway serves this directly.
              "presets": _family_presets(key),
+             # the count Fast applies where the request has none, beside the list of modes it belongs to (absent recipe: null)
+             "fast_steps": _family_fast_steps(key),
              "defaults": {"steps": spec["steps"],
                           **({"cfg": gen["guide_scale"]} if gen.get("guide_scale") is not None else {}),
                           **({"solver": gen["solver"]} if gen.get("solver") else {}),
@@ -968,7 +1169,69 @@ def _route_summary(family: str) -> dict:
                       "arch": "gfx1100" if "7900" in gpu_name else ("gfx1201" if "9070" in gpu_name else "")}
     except Exception:
         pass
-    return route_for(family, family, hardware=hw, core_capabilities=caps).as_dict()
+    return effective_route(route_for(family, family, hardware=hw, core_capabilities=caps).as_dict(), family, caps)
+
+
+# What the catalogue says about a route is what a job really leaves on the Python worker on the core that is connected now, not what the route table's
+# entry was written with. Every H3 and LTX entry was written as "hybrid" (the text encoder, and for H3 the two VAEs, stay on the worker) before the core carried
+# those stages; the dispatch drops each component whose stage the core takes (core_h3_text_wanted and the rest below), so a default family runs whole in the core
+# and its receipt says "native" - while the page, which read the entry, showed HYBRID on every model (owner msg-54, 2026-11-09). The decision a JOB gets
+# (route_for in dispatch_generate) is untouched: it still names the entry's components and the dispatch is what drops them. This reads the same rules.
+_HYBRID_PICTURE_ENCODE = "picture_encode"     # display only: the worker's own encode of a first or last picture, for an LTX family whose core has no picture stage
+
+
+def _hybrid_stage_label(component: str) -> str:
+    return f"{component} ({'post' if component in ('video_vae', 'audio_vae') else 'pre'}-stage)"
+
+
+def effective_route(summary: dict, family: str, core_capabilities: dict | None) -> dict:
+    """``summary`` (a route decision as a dict) as the catalogue should tell it: ``native`` when every part of a job of this family runs in the connected
+    core, ``hybrid`` with only what still stays on the worker, the entry's own words otherwise.
+
+    An H3 family: the text stage takes a job without a picture and the pictures stage one with a picture (which makes the text as well), so the text
+    encoder is off the worker only when both are taken; the decode stage takes the two VAEs. An LTX 2.5 family: the text stage takes the text encoder, and
+    a route that takes a first or last picture keeps that picture's encode on the worker unless the core's picture stage is taken. Each stage is asked
+    the rule the dispatch asks (default families, ``ZETHUS_*`` words, the core's advertised state), so the badge cannot say what a job will not do. With
+    no core connected, or on a route that is not hybrid, the summary comes back as it is."""
+    if summary.get("mode") != "hybrid" or not core_capabilities:
+        return summary
+    left = list(summary.get("hybrid_components") or [HYBRID_TEXT_ENCODER])
+    taken: list[str] = []
+    if family in H3_CORE_TEXT_FAMILIES:
+        text = core_h3_text_wanted(family, None, core_capabilities)
+        pictures = core_h3_pictures_wanted(family, {"image_path": "first_frame"}, core_capabilities)
+        if text and pictures:
+            left = [c for c in left if c != HYBRID_TEXT_ENCODER]
+            taken += ["the text", "the pictures"]
+        if core_h3_decode_wanted(family, None, core_capabilities):
+            left = [c for c in left if c not in ("video_vae", "audio_vae")]
+            taken.append("the clip decode")
+    elif family.startswith("ltx25"):
+        if core_text_wanted(family, tuple(left), core_capabilities):
+            left = [c for c in left if c != HYBRID_TEXT_ENCODER]
+            taken.append("the text")
+            from .ipc import routing
+            if summary.get("first_frame") or summary.get("last_frame"):
+                if routing.picture_encode_stage(core_capabilities)[0]:
+                    taken.append("the pictures")
+                else:
+                    left.append(_HYBRID_PICTURE_ENCODE)
+    if not taken or left == list(summary.get("hybrid_components") or [HYBRID_TEXT_ENCODER]):
+        return summary
+    reason = str(summary.get("reason") or "")
+    cut = reason.rfind(" (hybrid:")
+    if cut >= 0 and reason.endswith("on the Python worker)"):
+        reason = reason[:cut]
+    out = dict(summary)
+    if left:
+        out["hybrid_components"] = left
+        out["reason"] = f"{reason} (hybrid: {', '.join(_hybrid_stage_label(c) for c in left)} stays on the Python worker)"
+    else:
+        out["mode"] = "native"
+        out.pop("hybrid_components", None)
+        said = taken[0] if len(taken) == 1 else f"{', '.join(taken[:-1])} and {taken[-1]}"
+        out["reason"] = f"{reason} (native: the core runs {said} itself, so no part of a job stays on the Python worker)"
+    return out
 
 
 def _stage_route_record(result) -> dict:
@@ -1241,12 +1504,14 @@ def _load_h3(family: str, load_note, loras=None) -> dict:
         # the Veda profile the RDNA3 fast paths are keyed on (rocm_tuning): same transformer weights,
         # sparse attention and the predictor it needs
         model_type = "minimax_h3_fl2va_veda"
+    elif veda and family == "h3_fl2va_w4a8":
+        model_type = "minimax_h3_fl2va_pruned_veda"  # the pruned FL2VA's Veda profile
     # the FastH3 Omni student is a Ref2VA PDD pruned model: the reference handler
     # (minimax_h3_handler.load_model) builds it reference_mode=True with pdd=True, the
     # distillation schedule PDD_NUM_STEPS/PDD_BLOCK_SIZE (32/4 - the "8" of the 8-step
     # student is the Euler SAMPLING step count, which gen_defaults carries), and
     # vsa=True from the model_def's fasth3 flag
-    fasth3 = family in ("h3_fasth3_omni", "h3_fasth3_omni_w4a8")
+    fasth3 = family in FASTH3_FAMILIES
     # Argon / ZCode-1: set offload.shared_state["_attention"] to match the loaded sparse wiring
     # so the Python worker actually runs the sparse Triton kernels (vsa/veda) rather than falling back to flash
     offload = prepare_environment()["offload"]
@@ -1255,10 +1520,10 @@ def _load_h3(family: str, load_note, loras=None) -> dict:
     elif veda:
         offload.shared_state["_attention"] = "veda"
     else:
-        offload.shared_state["_attention"] = "flash"
+        offload.shared_state["_attention"] = _dense_attention_mode()
     load_note(f"{family}: transformer" + (" + veda predictor" if veda else "")
               + (" (attention vsa, pdd schedule)" if fasth3
-                 else f" (attention {'veda' if veda else 'flash'})"))
+                 else f" (attention {'veda' if veda else offload.shared_state['_attention']})"))
     pipeline = model_factory(
         transformer_files,
         _ck(spec["files"]["text_encoder"]),
@@ -1272,7 +1537,7 @@ def _load_h3(family: str, load_note, loras=None) -> dict:
         veda=veda,
         **(dict(reference_mode=True, pdd=True,
                 pdd_num_steps=h3_pdd.PDD_NUM_STEPS, pdd_block_size=h3_pdd.PDD_BLOCK_SIZE,
-                vsa=True) if fasth3 else {}),
+                vsa=True) if fasth3 else dict(reference_mode=True) if family in REF2VA_FAMILIES else {}),
     )
     load_note(f"{family}: video/audio VAE + latent upscaler + Qwen3-VL text encoder")
     pipe = {"transformer": pipeline.transformer, "vae": pipeline.video_decoder,
@@ -1493,6 +1758,10 @@ def _load_qwen21(family: str, load_note, loras=None) -> dict:
 _LOADERS = {
     "wan22": _load_wan22,
     "h3_eros": lambda note, *a, **kw: _load_h3("h3_eros", note, *a, **kw),
+    "h3_fl2va_w4a8": lambda note, *a, **kw: _load_h3("h3_fl2va_w4a8", note, *a, **kw),
+    "h3_fasth3_omni_w4a8": lambda note, *a, **kw: _load_h3("h3_fasth3_omni_w4a8", note, *a, **kw),
+    "h3_ref2va_w4a8": lambda note, *a, **kw: _load_h3("h3_ref2va_w4a8", note, *a, **kw),
+    "h3_ref2va": lambda note, *a, **kw: _load_h3("h3_ref2va", note, *a, **kw),
     "h3_fl2va": lambda note, *a, **kw: _load_h3("h3_fl2va", note, *a, **kw),
     "ltx25_uncensored": lambda note, *a, **kw: _load_ltx("ltx25_uncensored", note, *a, **kw),
     "ltx23_uncensored": lambda note, *a, **kw: _load_ltx("ltx23_uncensored", note, *a, **kw),
@@ -1627,6 +1896,7 @@ class PipelineCache:
         if self.key == key and self.handle is not None:
             return self.handle
         self.release()
+        release_warm_encoders()                 # a pipeline brings its own text encoder: never two of them in one worker
         prepare_environment()
         import torch
         note = load_note or (lambda _msg: None)
@@ -1701,9 +1971,17 @@ LTX_STAGE_GRID = 64
 
 
 def served_size(family: str, width: int, height: int) -> tuple[int, int]:
-    """The (width, height) the legacy worker renders a job at: the family's own ``size_snap`` (down), then, for an LTX
-    family, up to a multiple of 64 (``LTX_STAGE_GRID``)."""
+    """The (width, height) the legacy worker renders a job at.
+
+    A family that declares a ``size_grid`` (the three MiniMax H3 families: a 16x-compressed latent packed in 2x2 patches, so the latent grid must be
+    EVEN) is ROUNDED UP to multiples of it, the rule the core route applies to the same families (``CORE_SIZE_SNAP``, Z-272): one family, one served
+    size on either route. 1280x720 is served 1280x736; left at 720 the latent has 45 rows and the start picture cannot be packed (the Studio showed
+    ``shape '[1, 24, 1, 1, 22, 2, 40, 2]' is invalid for input of size 86400``). Every other family is floored to its own ``size_snap`` (never below
+    one step) and, for an LTX family, then rounded up to a multiple of 64 (``LTX_STAGE_GRID``, Z-433)."""
     spec = FAMILY_SPECS[family]
+    grid = spec.get("size_grid")
+    if grid:
+        return max(grid, -(-int(width) // grid) * grid), max(grid, -(-int(height) // grid) * grid)
     width = _snap(width, spec["size_snap"], spec["size_snap"])
     height = _snap(height, spec["size_snap"], spec["size_snap"])
     if family in _LTX_VARIANTS:
@@ -2275,6 +2553,8 @@ def image_planes_to_frames(result) -> list:
 _PREVIEW_TABLES = {
     "wan22": ("wan", "i2v_2_2"),
     "h3_eros": ("minimax_h3", None), "h3_fl2va": ("minimax_h3", None),
+    "h3_fl2va_w4a8": ("minimax_h3", None), "h3_fasth3_omni_w4a8": ("minimax_h3", None),
+    "h3_ref2va_w4a8": ("minimax_h3", None), "h3_ref2va": ("minimax_h3", None),
     "ltx25_uncensored": ("ltx2", "ltx2_22B"), "ltx23_uncensored": ("ltx2", "ltx2_22B"),
     "h3_fasth3_omni": ("minimax_h3", None), "h3_fasth3_omni_w4a8": ("minimax_h3", None),
     "ltx25_distilled": ("ltx2", "ltx2_22B"), "ltx23_distilled": ("ltx2", "ltx2_22B"), "sulphur": ("ltx2", "ltx2_22B"),
@@ -2354,6 +2634,29 @@ def _preview_webp(preview, factors=None) -> bytes | None:
         image.save(buf, format="WEBP", quality=config.LATENT_PREVIEW_QUALITY, method=4)
         return buf.getvalue()
     return encode_latent_webp(arr)
+
+
+def pipeline_output(result, cancelled: bool = False):
+    """``(x, audio)`` of what a family's ``pipeline.generate`` answered.
+
+    A pipeline that stopped at the cancel flag answers ``None`` (H3's ``_return_none_on_interrupt``, the LTX pipeline's
+    ``if self._interrupt: return None``, Krea's interrupt returns, Wan's and Qwen's own paths): that is a cancelled job,
+    not a clip, and it is mapped to :class:`GenerationCancelled` here so that ``_to_frame_list`` never sees it. A Cancel
+    on an H3 job used to end in ``TypeError: float() argument must be a string or a real number, not 'NoneType'`` out of
+    ``_to_frame_list``, and the job was reported as failed where it should have said cancelled. An answer that is a dict
+    carries the video in ``x`` and the soundtrack in ``audio``; anything else is the video itself. A dict that holds no
+    ``x`` is a cancel when the flag is set (``cancelled``) and an error otherwise.
+    """
+    if result is None:
+        raise GenerationCancelled()
+    if not isinstance(result, dict):
+        return result, None
+    x = result.get("x")
+    if x is None:
+        if cancelled:
+            raise GenerationCancelled()
+        raise RuntimeError("the pipeline answered without a video (its result holds no 'x')")
+    return x, result.get("audio")
 
 
 def _to_frame_list(result_x) -> list:
@@ -2446,6 +2749,32 @@ def prompt_video_seconds(family: str, job: dict) -> float | None:
     if spec.get("kind") != "video" or fps <= 0:
         return None
     return round(snap_frames(family, job.get("frames")) / fps, 3)
+
+def fold_camera_move(job: dict) -> dict:
+    """The job with its camera move folded into its prompt, for a native route that takes the move (``RouteDecision.camera_motion``, M1-048).
+
+    The move is conditioning, not a parameter (``camera_motion_prompt``): the old worker appends its words to the prompt before the text encoder reads it, and the
+    core has no camera input (``validate_two_stage_job`` and ``validate_h3_job`` refuse every move but static). A native route that takes the move does what the
+    worker does, at the one place every text stage reads from: the prompt the pre-stage tokenises or encodes (the core's own text stage, the worker's encoder,
+    the H3 encoders) already has the words in it, and the field the core would refuse is cleared, so the core is not told of a move it has no input for. An id
+    this build does not know is dropped, as the worker drops it (and cleared, so the core is not sent a word it would refuse). ``_camera_record`` keeps what was
+    typed, what was encoded and the words used, for the receipt (``stamp_camera_record``). A job with no move, or the still camera, is returned as it came."""
+    move = str(job.get("camera_motion") or "").strip().lower()
+    if not move or move == "static":
+        return job
+    typed = job.get("prompt") or ""
+    encoded = camera_motion_prompt(typed, move)
+    record = {"move": move, "words": CAMERA_MOTION_TOKENS.get(move), "applied": move in CAMERA_MOTION_TOKENS,
+              "prompt_typed": typed, "prompt_encoded": encoded, "already_in_prompt": move in CAMERA_MOTION_TOKENS and encoded == typed.strip() and bool(typed.strip())}
+    return {**job, "prompt": encoded, "camera_motion": "", "_camera_record": record}
+
+
+def stamp_camera_record(result, job: dict):
+    """M1-048: put the job's camera-move record on its result as ``camera_move`` when a native route folded one into the prompt. A job with no move leaves the
+    result as it was (the key is absent), and a result that is not a dict is returned untouched."""
+    if isinstance(result, dict) and job.get("_camera_record"):
+        result["camera_move"] = job["_camera_record"]
+    return result
 
 
 def _prompt_plus_stage(family: str, job: dict, prompt: str, seed: int, cancel_flag, emit, vram_sample,
@@ -2578,8 +2907,9 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
 
     Emits ``step_progress`` / ``latent_frame`` events through ``emit`` and returns
     ``{"frames": [(H, W, 3) uint8], "fps", "audio", "audio_sample_rate", ...}``.
-    Raises :class:`GenerationCancelled` when the cancel flag is observed (Wan also
-    returns ``None`` from its interrupt path, mapped to the same exception here).
+    Raises :class:`GenerationCancelled` when the cancel flag is observed (a pipeline that
+    stops at the flag returns ``None`` from its interrupt path, H3, LTX, Krea, Wan and Qwen
+    alike; :func:`pipeline_output` and the two ``is None`` guards map that to the same exception).
     """
     import torch
     spec = FAMILY_SPECS[handle["family"]]
@@ -2821,8 +3151,7 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
                 input_video=cont, prefix_frames_count=(cont_record or {}).get("continue_prefix_frames", 0),
                 callback=callback,
             )
-            x = result.get("x") if isinstance(result, dict) else result
-            audio = result.get("audio") if isinstance(result, dict) else None
+            x, audio = pipeline_output(result, cancel_flag is not None and cancel_flag.is_set())
             step_record = step_cache_record(getattr(pipeline.transformer, "cache", None))   # M458 Z-642 read-back
             return _with_raw_steps({"frames": _to_frame_list(x), "fps": spec["fps"], "audio": audio,
                     "audio_sample_rate": spec.get("audio_sample_rate"), "family": family,
@@ -2877,8 +3206,7 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
                 callback=callback,
                 **({"outpainting_dims": placement["dims"]} if placement is not None else {}),     # Z-670: the margins; no kwarg = no expansion
             )
-            x = result.get("x") if isinstance(result, dict) else result
-            audio = result.get("audio") if isinstance(result, dict) else None
+            x, audio = pipeline_output(result, cancel_flag is not None and cancel_flag.is_set())
             return _with_raw_steps({"frames": _to_frame_list(x), "fps": spec["fps"], "audio": audio,
                     "audio_sample_rate": spec.get("audio_sample_rate"), "family": family,
                     "seed": seed, "width": width, "height": height,
@@ -2955,7 +3283,7 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
             )
             if result is None:
                 raise GenerationCancelled()
-            x = result.get("x") if isinstance(result, dict) else result
+            x, _audio = pipeline_output(result, cancel_flag is not None and cancel_flag.is_set())
             return _with_raw_steps({"frames": _to_frame_list(x), "fps": 0.0, "audio": None,
                     "audio_sample_rate": None, "family": family, "seed": seed,
                     "width": width, "height": height,
@@ -3046,7 +3374,7 @@ def _release_upscale_cache():
         handle.clear()
         try:
             offload = prepare_environment()["offload"]
-            offload.shared_state["_attention"] = "flash"
+            offload.shared_state["_attention"] = _dense_attention_mode()
         except Exception:
             pass
         gc.collect()
@@ -3077,7 +3405,7 @@ def _load_ltx_vae_upscalers(load_note) -> dict:
     with init_empty_weights():
         vae = _VAEContainer(VideoEncoderConfigurator.from_config(video_config),
                             VideoDecoderConfigurator.from_config(video_config))
-    mmgp_offload.load_model_data(vae, _ck(files["video_vae"]), postprocess=_make_vae_postprocess("vae."),
+    mmgp_offload.load_model_data(vae, _ck(files["video_vae"]), postprocess_sd=_make_vae_postprocess("vae."),   # the engine's own keyword (ltx2.py _load_component); `postprocess=` is not one
                                  default_dtype=torch.bfloat16, writable_tensors=False,
                                  ignore_unused_weights=True)
     vae.eval().requires_grad_(False)
@@ -3281,7 +3609,9 @@ def upscale(job: dict, cancel_flag, emit, vram_sample, decode_frames) -> dict:
 
     progress(1)
     with torch.no_grad():
-        latent = modules["encode_video"](video, pipe["video_encoder"], device=torch.device("cuda"))
+        # the clip is uint8 (0-255): encode_video normalises it per tile to `dtype` in [-1, 1], and with no dtype that is an in-place divide of a uint8 tensor
+        # ("result type Float can't be cast to Byte"); the encoder's weights are bfloat16 (loaded above)
+        latent = modules["encode_video"](video, pipe["video_encoder"], device=torch.device("cuda"), dtype=torch.bfloat16)
         if cancelled():
             raise GenerationCancelled()
         progress(2)
@@ -3329,6 +3659,38 @@ def step_cache_record(cache) -> dict:
         return {"step_cache_applied": "none", "step_cache_threshold": None, "step_cache_skipped_steps": 0}
     return {"step_cache_applied": "first_block", "step_cache_threshold": float(cache.threshold),
             "step_cache_skipped_steps": int(cache.skipped_steps)}
+
+def with_live_card(hardware: dict | None, *, fresh: bool = False, worker_pid: int | None = None) -> dict | None:
+    """The worker's hardware block with the card's free memory laid over it (owner msg-55), or the block itself when there is nothing to lay.
+
+    A run used to be judged against a RULE (``config.vram_cap_for``: 13,458 MB on a 15.8 GB card, whatever the desktop holds). On a Linux host the
+    card is read instead (``card_memory``: nvidia-smi, or amdgpu's sysfs; torch-free, cached for two seconds, ``fresh`` for a job's start), and
+    the block carries ``vram_budget_mb`` (the free memory, which has the desktop's use out of it, plus what the engine's own core already holds, less
+    ``config.VRAM_HEADROOM_MB`` (0: nothing is set aside for the desktop on top of what it is seen to hold); ``routing.card_cap_mb`` reads it in place of the rule) and ``vram_live`` (the figures behind it, for a refusal's sentence and
+    a limits answer). ``worker_pid`` is the Python worker: when it holds more than ``config.NATIVE_PREJOB_WORKER_RECYCLE_MB`` it is replaced before a native
+    or hybrid run and the replacement holds only its own context, so the rest of what it held is given back and a still image's resident pipeline does not
+    shrink a clip's length. A copy: the worker's own block is never changed. Unchanged where the reading is off (Windows, a hand-pinned cap,
+    ``ZETHUS_LIVE_VRAM=0``) and where the card cannot be read (no tool, two cards of one name, a core whose own figure is unreadable): the
+    rule decides there, exactly as it did."""
+    if not hardware:
+        return hardware
+    # a block that already carries a reading (one a caller laid earlier) never carries it on: the reading is as old as the minute it was taken
+    stale = [key for key in ("vram_budget_mb", "vram_live") if key in hardware]
+    bare = {k: v for k, v in hardware.items() if k not in ("vram_budget_mb", "vram_live")} if stale else hardware
+    if not config.live_vram_enabled():
+        return bare
+    try:
+        from . import card_memory
+        reading = card_memory.read(bare, fresh=fresh, worker_pid=worker_pid)
+        if reading is None:
+            return bare
+        live = card_memory.describe(reading, config.VRAM_HEADROOM_MB, config.VRAM_BUDGET_STEP_MB, config.NATIVE_PREJOB_WORKER_RECYCLE_MB)
+    except Exception:                      # noqa: BLE001 - a reading that fails is the rule, never a failed request
+        return bare
+    out = dict(bare)
+    out["vram_budget_mb"] = float(live["budget_mb"])
+    out["vram_live"] = live
+    return out
 
 
 def _job_inputs(job: dict) -> dict | None:
@@ -3914,9 +4276,10 @@ def stack_text_states(raw) -> tuple:
     return stacked, mask
 
 
-def _encode_text_only(family: str, prompt: str, negative: str, note=None) -> dict:
-    """Standalone text encoder builder and encoder for hybrid pre-stage on fresh workers (Z-136)."""
-    import gc                                                       # noqa: PLC0415
+def _build_text_only_encoder(family: str, note=None):
+    """Build the family's text encoder on its own (no DiT, no VAE) and hand it to the memory manager.
+
+    Returns ``(encoder, offload, encoder_load_ms)``; the caller owns the encoder and releases it."""
     import torch                                                    # noqa: PLC0415
     from pathlib import Path                                        # noqa: PLC0415
 
@@ -3941,15 +4304,33 @@ def _encode_text_only(family: str, prompt: str, negative: str, note=None) -> dic
         torch.set_default_device(previous_device)
     encoder.eval().requires_grad_(False)
     offload = _profile_pipe({"text_encoder": encoder}, None)
-    encoder_load_ms = round((time.perf_counter() - load_started) * 1000.0, 1)
+    return encoder, offload, round((time.perf_counter() - load_started) * 1000.0, 1)
 
+
+def _encode_raw_states(encoder, prompt: str, negative: str, family: str, encoder_load_ms: float) -> dict:
+    """Run a built encoder over the prompt (and the negative, when there is one) and shape what the staging writes."""
+    import torch                                                    # noqa: PLC0415
+
+    with torch.no_grad():
+        positive, mask = stack_text_states(encoder.encode_raw(prompt, padding_side="left"))
+        negative_pair = (stack_text_states(encoder.encode_raw(negative, padding_side="left"))
+                         if negative else (None, None))
+    if torch.cuda.is_available():
+        torch.cuda.synchronize()
+    return {"text_hidden_states": positive, "text_attention_mask": mask,
+            "negative_text_hidden_states": negative_pair[0],
+            "negative_text_attention_mask": negative_pair[1],
+            "prompt": prompt, "negative_prompt": negative, "family": family,
+            "encoder_load_ms": encoder_load_ms}
+
+
+def _encode_text_only(family: str, prompt: str, negative: str, note=None) -> dict:
+    """Standalone text encoder builder and encoder for hybrid pre-stage on fresh workers (Z-136)."""
+    import torch                                                    # noqa: PLC0415
+
+    encoder, offload, encoder_load_ms = _build_text_only_encoder(family, note)
     try:
-        with torch.no_grad():
-            positive, mask = stack_text_states(encoder.encode_raw(prompt, padding_side="left"))
-            negative_pair = (stack_text_states(encoder.encode_raw(negative, padding_side="left"))
-                             if negative else (None, None))
-        if torch.cuda.is_available():
-            torch.cuda.synchronize()
+        return _encode_raw_states(encoder, prompt, negative, family, encoder_load_ms)
     finally:
         try:
             offload.release()
@@ -3960,11 +4341,183 @@ def _encode_text_only(family: str, prompt: str, negative: str, note=None) -> dic
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
 
-    return {"text_hidden_states": positive, "text_attention_mask": mask,
-            "negative_text_hidden_states": negative_pair[0],
-            "negative_text_attention_mask": negative_pair[1],
-            "prompt": prompt, "negative_prompt": negative, "family": family,
-            "encoder_load_ms": encoder_load_ms}
+
+# ---------------------------------------------------------------------------
+# The warm text encoder (CUDA only; on by default on Linux, `ZETHUS_WARM_ENCODER=0` turns it off): a cold text encode on a
+# worker with no resident pipeline keeps its encoder between jobs instead of building it again in a child process
+# ---------------------------------------------------------------------------
+# The child exists because the HIP runtime keeps the segments it committed for an encoder until the process exits
+# (Z-343, `rocm_pacing.py:296-302`). The CUDA runtime does not: the memory manager's release and the allocator's
+# `empty_cache` return the card. So on a CUDA worker the encoder can stay in the worker's host memory (Gemma 4 int8 is
+# 12 GiB there) and a new prompt costs its forward pass (about 2 s) instead of a process start, the imports, the weight
+# read and the forward (8.6 to 10.3 s measured on the 5070 Ti cell, `docs/NVIDIA_LINUX_CELL.md` section 2.5).
+#
+# What it costs, and the three things that bound it: the host memory of the encoder (so it is only kept while the host
+# has room: `ZETHUS_WARM_ENCODER_MIN_AVAILABLE_GIB`, default 16, and a host that has less uses the child as before);
+# the time it is kept (`ZETHUS_WARM_ENCODER_IDLE_S`, default 900 s, 0 = until the process ends or a pipeline loads); and
+# the card, which gets everything but the CUDA context back after every encode (`unload_all` + `empty_cache`). A resident
+# pipeline loading in the same worker releases it first (`PipelineCache.ensure`), so the encoder never exists twice.
+_WARM_ENCODERS: dict[str, dict] = {}
+_WARM_LOCK = threading.RLock()
+WARM_ENCODER_IDLE_S_DEFAULT = 900.0
+WARM_ENCODER_MIN_AVAILABLE_GIB_DEFAULT = 16.0
+
+
+def warm_encoder_wanted() -> bool:
+    """Off unless asked for: ``ZETHUS_WARM_ENCODER=1`` (or on / true / yes) keeps the cold encode's encoder in the worker between jobs.
+
+    Opt-in on every host since the owner's call (msg-16): it holds the encoder's ~12 GiB of host RAM for up to 15 minutes and the worker's
+    CUDA context (332 MiB on the card) between jobs, which is a machine-wide cost to pay only on request. Anything else, including a value
+    that is neither on nor off, is off and the cold encode takes the child (Z-343). It is never taken on a HIP runtime or without a CUDA
+    device, whatever the variable says."""
+    setting = os.environ.get("ZETHUS_WARM_ENCODER", "").strip().lower()
+    if setting not in ("1", "on", "true", "yes"):
+        return False
+    try:
+        import torch                                                # noqa: PLC0415
+    except ImportError:
+        return False
+    return bool(torch.cuda.is_available()) and not getattr(torch.version, "hip", None)
+
+
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.environ.get(name, "").strip() or default)
+    except ValueError:
+        return default
+
+
+def _host_available_gib() -> float | None:
+    """MemAvailable from /proc/meminfo in GiB; None where the host does not say (the brake then does not apply)."""
+    try:
+        with open("/proc/meminfo", encoding="ascii") as handle:
+            for line in handle:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) / (1024.0 * 1024.0)
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
+def warm_encoder_state() -> dict:
+    """What is warm right now (for the job's notes and the probes): family -> profile, encodes served and seconds idle."""
+    with _WARM_LOCK:
+        return {family: {"profile": entry["profile"], "encodes": entry["encodes"],
+                         "idle_s": round(time.monotonic() - entry["last_used"], 1), "busy": entry["busy"]}
+                for family, entry in _WARM_ENCODERS.items()}
+
+
+def release_warm_encoders(*, only_idle: bool = False) -> int:
+    """Drop the warm encoders (the memory manager's hold, the host weights, the allocator's cache). Returns how many went.
+
+    A busy entry is never dropped from under its encode. ``only_idle`` is the timer's call: it also leaves an entry
+    alone that was used again after the timer was set."""
+    gone = []
+    with _WARM_LOCK:
+        for family, entry in list(_WARM_ENCODERS.items()):
+            if entry["busy"]:
+                continue
+            if only_idle and entry["idle_limit"] > 0 and time.monotonic() - entry["last_used"] < entry["idle_limit"] - 0.5:
+                continue
+            gone.append(_WARM_ENCODERS.pop(family))
+    for entry in gone:
+        timer = entry.get("timer")
+        if timer is not None:
+            timer.cancel()
+        try:
+            entry["offload"].release()
+        except Exception:
+            pass
+        entry["encoder"] = None
+    if gone:
+        gc.collect()
+        try:
+            import torch                                            # noqa: PLC0415
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except ImportError:
+            pass
+    return len(gone)
+
+
+def _arm_warm_timer(entry: dict) -> None:
+    """(Re)start the idle timer of an entry; a limit of 0 or less means no timer."""
+    timer = entry.get("timer")
+    if timer is not None:
+        timer.cancel()
+        entry["timer"] = None
+    limit = entry["idle_limit"]
+    if limit <= 0:
+        return
+    timer = threading.Timer(limit, release_warm_encoders, kwargs={"only_idle": True})
+    timer.daemon = True
+    entry["timer"] = timer
+    timer.start()
+
+
+def _encode_text_warm(family: str, prompt: str, negative: str, note=None) -> dict | None:
+    """The cold text encode on a warm encoder: build it once, keep it, encode every prompt on it.
+
+    Returns the same dict as ``_encode_text_only``, or None when the host has less than the floor of memory available and
+    the encoder is not already kept (the caller then takes the child). The card is handed back after every encode."""
+    import torch                                                    # noqa: PLC0415
+
+    note = note or (lambda _message: None)
+    spec = FAMILY_SPECS[family]
+    config.set_profile_for_kind(spec.get("kind", "video"))
+    profile = config.MEMORY_PROFILE
+    with _WARM_LOCK:
+        entry = _WARM_ENCODERS.get(family)
+        if entry is not None and entry["busy"]:
+            return None                                             # a second encode at once: the caller takes the child
+    if entry is not None and entry["profile"] != profile:
+        note(f"{family}: the memory profile changed ({entry['profile']} -> {profile}); the warm text encoder is built again")
+        release_warm_encoders()
+        entry = None
+    encoder_load_ms = 0.0
+    if entry is None:
+        release_warm_encoders()                                     # one warm encoder at a time: another family's goes first
+        floor = _env_float("ZETHUS_WARM_ENCODER_MIN_AVAILABLE_GIB", WARM_ENCODER_MIN_AVAILABLE_GIB_DEFAULT)
+        available = _host_available_gib()
+        if available is not None and available < floor:
+            note(f"{family}: host memory {available:.1f} GiB available is under the {floor:.1f} GiB the warm text encoder needs; "
+                 "this encode takes the child")
+            return None
+        encoder, offload, encoder_load_ms = _build_text_only_encoder(family, note)
+        entry = {"encoder": encoder, "offload": offload, "profile": profile, "encodes": 0, "busy": False,
+                 "last_used": time.monotonic(), "timer": None,
+                 "idle_limit": _env_float("ZETHUS_WARM_ENCODER_IDLE_S", WARM_ENCODER_IDLE_S_DEFAULT)}
+        with _WARM_LOCK:
+            _WARM_ENCODERS[family] = entry
+    else:
+        note(f"{family}: warm text encoder (encode {entry['encodes'] + 1}, idle {time.monotonic() - entry['last_used']:.0f} s)")
+    timer = entry.get("timer")
+    if timer is not None:
+        timer.cancel()                                              # no release while this encode runs
+        entry["timer"] = None
+    entry["busy"] = True
+    try:
+        result = _encode_raw_states(entry["encoder"], prompt, negative, family, encoder_load_ms)
+        entry["encodes"] += 1
+    except BaseException:
+        entry["busy"] = False
+        release_warm_encoders()                                      # an encoder that failed mid-pass is not kept
+        raise
+    finally:
+        # the card goes back to the job that follows: the manager's blocks first, then the allocator's cache
+        try:
+            unload = getattr(entry["offload"], "unload_all", None)
+            if unload is not None:
+                unload()
+        except Exception:
+            pass
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    entry["busy"] = False
+    entry["last_used"] = time.monotonic()
+    _arm_warm_timer(entry)
+    return result
 
 
 from . import encode_child as encode_child          # noqa: E402  (torch-free; Z-343's child side)
@@ -4018,7 +4571,10 @@ def _encode_text_via_child(family: str, prompt: str, negative: str, note=None, j
 
     staging = _tempfile.mkdtemp(prefix="z343_encode_")
     work = Path(staging)
-    request = {"family": family, "prompt": prompt, "negative": negative}
+    # the user's Settings choice (1, 2 or 4; null while the split default decides) is process-local to this
+    # worker, so it has to travel in the request or the child encodes under the default whatever was chosen
+    request = {"family": family, "prompt": prompt, "negative": negative,
+               "memory_profile": config.memory_profile_override()}
     try:
         result = _child.run_child(
             request, python=_sys.executable, cwd=Path(__file__).resolve().parents[2],
@@ -4061,6 +4617,15 @@ def _encode_text_hidden_states_worker(job: dict, note=None) -> dict:
         # consequence: an in-process release, a counter that did not move, 3,543 MB held after a new
         # prompt. The child dies and returns the commit. There is no in-process fallback: one would
         # recreate the residue and make the acceptance unmeasurable.
+        #
+        # The one exception is a CUDA worker that takes a warm encoder (the default on Linux, ZETHUS_WARM_ENCODER=0 refuses
+        # it): the CUDA runtime gives its memory back without the process ending, so the encoder stays in this worker
+        # between jobs and a new prompt costs its forward pass. A host short of memory, or an encode already running,
+        # takes the child.
+        if warm_encoder_wanted():
+            warm = _encode_text_warm(family, prompt, negative, note)
+            if warm is not None:
+                return warm
         return _encode_text_via_child(family, prompt, negative, note, job_id=job.get("job_id"))
 
     handle = cache.ensure(family, note)
@@ -4083,7 +4648,9 @@ def _encode_text_hidden_states_worker(job: dict, note=None) -> dict:
 
 
 def hybrid_prestage(job: dict, *, emit, encode=None, flush=None, staging_root=None,
-                    conditions=None, hybrid_components=None, flush_policy: str = "full") -> dict:
+                    conditions=None, hybrid_components=None, flush_policy: str = "full",
+                    core_text: bool = False, core_decode: bool = False,
+                    core_pictures: bool = False) -> dict:
     """The explicit hybrid pre-stage (Z-110; the H3 family has its own, Z-141).
 
     1. encode the prompt (and the negative prompt) with the Python-resident text encoder;
@@ -4106,12 +4673,13 @@ def hybrid_prestage(job: dict, *, emit, encode=None, flush=None, staging_root=No
     # the same Qwen3-VL text encoder, token tags and CPU noise tape, staged by
     # h3_hybrid for the FL2VA route and the FastH3 Omni route alike. A fasth3 job
     # falling through to the Z-110 text-only path would stage the wrong material.
-    if family in ("h3_fl2va", "h3_fasth3_omni", "h3_fasth3_omni_w4a8", "h3_eros", "ph3_image") or (family and family.startswith("h3_")):
+    if family in H3_HYBRID_STAGE_FAMILIES or family == "ph3_image" or family == "minimax_h3_image" or family == "minimax_h3_image_hybrid" or (family and family.startswith("h3_")):
         from . import h3_hybrid
         return h3_hybrid.h3_prestage(job, emit=emit, encode=encode, flush=flush,
                                      conditions=conditions, staging_root=staging_root,
                                      hybrid_components=hybrid_components,
-                                     flush_policy=flush_policy)
+                                     flush_policy=flush_policy, core_text=core_text,
+                                     core_decode=core_decode, core_pictures=core_pictures)
     job_id = job.get("job_id") or "unnamed"
     if job.get("benchmark") or job.get("strict_backend"):
         raise HybridStagingRefused(
@@ -4240,6 +4808,691 @@ def hybrid_prestage(job: dict, *, emit, encode=None, flush=None, staging_root=No
     return result
 
 
+CORE_TEXT_CAPABILITY = "text.gemma4"        # IPC 1.4: the core advertises it when it can encode a prompt itself
+
+
+def core_text_setting() -> str | None:
+    """The owner's word in ``ZETHUS_GEMMA_CORE``: ``"on"`` (1, true, yes, on), ``"off"`` (0, false, no, off), or None when it says nothing and the
+    product's default decides (see ``core_text_wanted``)."""
+    raw = os.environ.get("ZETHUS_GEMMA_CORE", "").strip().lower()
+    if raw in ("1", "true", "yes", "on"):
+        return "on"
+    if raw in ("0", "false", "no", "off"):
+        return "off"
+    return None
+
+
+def core_text_requested() -> bool:
+    """``ZETHUS_GEMMA_CORE=1`` asks for the core's own Gemma 4 text encoder by name, whatever state the core claims it at."""
+    return core_text_setting() == "on"
+
+
+def core_text_wanted(family: str, hybrid_components, core_capabilities: dict | None = None) -> bool:
+    """Whether this job's text is encoded by the core (IPC 1.4) in place of the staged states of the worker's encoder: an LTX family whose route keeps
+    nothing but the text encoder here, and a connected core that advertised ``text.gemma4`` (a core that did not would refuse the ids by name, so none are
+    sent to it). Then ``ZETHUS_GEMMA_CORE`` decides: ``0`` keeps the worker's encoder, ``1`` uses the core's whatever it claims, and when it says nothing the
+    core's is used only if the core's own claim for ``text.gemma4`` reaches the route table's minimum (``e2e_verified``): a judged stage is the default, an
+    unjudged one (a build that carries it and no claim, like the AMD cell's) stays opt-in."""
+    setting = core_text_setting()
+    if setting == "off" or not family.startswith("ltx25"):
+        return False
+    if tuple(hybrid_components or ()) != (HYBRID_TEXT_ENCODER,):
+        return False
+    capabilities = core_capabilities
+    if capabilities is None:
+        from .ipc import connected_core_capabilities
+        capabilities = connected_core_capabilities()
+    state = (capabilities or {}).get(CORE_TEXT_CAPABILITY)
+    if not state:
+        return False
+    if setting == "on":
+        return True
+    from .ipc import routing
+    return routing.qualification_at_least(state)
+
+
+CORE_H3_TEXT_CAPABILITY = "text.qwen3vl"    # IPC 1.4: the core advertises it when it can encode an H3 prompt itself (the Qwen3-VL layers)
+H3_CORE_TEXT_FAMILIES = ("h3_fl2va", "h3_eros", "h3_fasth3_omni", "h3_fl2va_w4a8", "h3_fasth3_omni_w4a8", "h3_ref2va_w4a8")
+# The owner's word of 2026-11-07 (msg-46, "default now"): for these families the core's own text encoder and clip decode are the default of a job that goes
+# to the core at all, whatever state the core's claim for the two stages is at (neither has a claim yet: both are measured, 26.4 s a clip, not judged). The
+# word covers the two stages; it does not promote a family to the core (that is the route table's entry and the judged run behind it), and ``=0`` still
+# keeps the worker's. Every other H3 family keeps the rule that an unjudged stage is an opt-in.
+H3_CORE_STAGE_DEFAULT_FAMILIES = ("h3_eros", "h3_fl2va_w4a8", "h3_fasth3_omni_w4a8", "h3_ref2va_w4a8")
+
+
+def core_h3_text_setting() -> str | None:
+    """The owner's word in ``ZETHUS_QWEN_CORE``: ``"on"`` (1, true, yes, on), ``"off"`` (0, false, no, off), or None when it says nothing and the
+    product's default decides (see ``core_h3_text_wanted``)."""
+    raw = os.environ.get("ZETHUS_QWEN_CORE", "").strip().lower()
+    if raw in ("1", "true", "yes", "on"):
+        return "on"
+    if raw in ("0", "false", "no", "off"):
+        return "off"
+    return None
+
+
+def core_h3_text_wanted(family: str, job: dict | None = None, core_capabilities: dict | None = None) -> bool:
+    """Whether this H3 job's text is encoded by the core (IPC 1.4, the capability ``text.qwen3vl``) in place of the worker's Qwen3-VL: an H3 family, a
+    prompt with no first/last picture (a picture is shown to the encoder, which needs the vision tower the core does not have: those jobs keep staging
+    their text), and a connected core that advertised the capability (a core that did not would refuse the ids by name, so none are sent to it). Then
+    ``ZETHUS_QWEN_CORE`` decides: ``0`` keeps the worker's encoder, ``1`` uses the core's whatever it claims, and when it says nothing the core's is used
+    for the families the owner made the stage's default (``H3_CORE_STAGE_DEFAULT_FAMILIES``, Eros) and, for the others, only if the core's own claim for
+    ``text.qwen3vl`` reaches the route table's minimum (``e2e_verified``): a judged stage is the default, an unjudged one stays opt-in."""
+    setting = core_h3_text_setting()
+    if setting == "off" or family not in H3_CORE_TEXT_FAMILIES:
+        return False
+    job = job or {}
+    if job.get("benchmark") or job.get("strict_backend"):
+        return False
+    if any(job.get(key) is not None for key in ("image_b64", "image_path", "image_end_b64", "image_end_path")):
+        return False
+    capabilities = core_capabilities
+    if capabilities is None:
+        from .ipc import connected_core_capabilities
+        capabilities = connected_core_capabilities()
+    state = (capabilities or {}).get(CORE_H3_TEXT_CAPABILITY)
+    if not state:
+        return False
+    if setting == "on" or family in H3_CORE_STAGE_DEFAULT_FAMILIES:
+        return True
+    from .ipc import routing
+    return routing.qualification_at_least(state)
+
+
+CORE_H3_DECODE_CAPABILITY = "decode.h3"    # IPC 1.5: the core advertises it when it can decode an H3 clip itself (the two VAEs on the job's own context)
+
+
+def core_h3_decode_setting() -> str | None:
+    """The owner's word in ``ZETHUS_H3_CORE_DECODE``: ``"on"`` (1, true, yes, on), ``"off"`` (0, false, no, off), or None when it says nothing and the
+    product's default decides (see ``core_h3_decode_wanted``)."""
+    raw = os.environ.get("ZETHUS_H3_CORE_DECODE", "").strip().lower()
+    if raw in ("1", "true", "yes", "on"):
+        return "on"
+    if raw in ("0", "false", "no", "off"):
+        return "off"
+    return None
+
+
+def core_h3_decode_wanted(family: str, job: dict | None = None, core_capabilities: dict | None = None) -> bool:
+    """Whether the core decodes this H3 job's clip itself (IPC 1.5, the capability ``decode.h3``) in place of the worker's two VAEs: an H3 family and a
+    connected core that advertised the capability (a core that did not would answer with the latents alone, and the job would be left with nothing to
+    mux). Then ``ZETHUS_H3_CORE_DECODE`` decides: ``0`` keeps the worker's VAEs, ``1`` uses the core's whatever it claims, and when it says nothing the
+    core's are used for the families the owner made the stage's default (``H3_CORE_STAGE_DEFAULT_FAMILIES``, Eros) and, for the others, only if the core's own
+    claim for ``decode.h3`` reaches the route table's minimum (``e2e_verified``): a judged stage is the default, an unjudged one stays opt-in. The opt-in native video decode of the worker's post-stage (``ZETHUS_NATIVE_VAE``) is superseded when this is on."""
+    setting = core_h3_decode_setting()
+    if setting == "off" or family not in H3_CORE_TEXT_FAMILIES:
+        return False
+    job = job or {}
+    if job.get("benchmark") or job.get("strict_backend"):
+        return False
+    capabilities = core_capabilities
+    if capabilities is None:
+        from .ipc import connected_core_capabilities
+        capabilities = connected_core_capabilities()
+    state = (capabilities or {}).get(CORE_H3_DECODE_CAPABILITY)
+    if not state:
+        return False
+    if setting == "on" or family in H3_CORE_STAGE_DEFAULT_FAMILIES:
+        return True
+    from .ipc import routing
+    return routing.qualification_at_least(state)
+
+
+CORE_H3_PICTURES_CAPABILITY = "pictures.h3"    # IPC 1.6: the core advertises it when it can take an H3 job's first and last pictures as pixels (encoder, vision tower, tape)
+# The families whose pictures the core makes by default: the same as the text stage's and the decode's (H3_CORE_STAGE_DEFAULT_FAMILIES), by the owner's word of
+# 2026-11-07 (msg-41: only native implementations). The stage was checked on the card against the worker's own picture stage on 2026-11-08, the same job run twice
+# on the core's transformer, once with the worker's pictures and once with the core's: FL2VA W4A8 with a first and a last picture (video cosine 0.9974, audio 0.9632),
+# with a first picture only (0.9930, 0.9985), FastH3 Omni W4A8 with both (0.9667, 0.9993) and Eros with both (0.9568, 0.9811). It has no claim of its own, so any
+# other family stays an opt-in (ZETHUS_H3_CORE_PICTURES=1) until one exists; ZETHUS_H3_CORE_PICTURES=0 gives the worker's pictures back to these.
+H3_CORE_PICTURES_DEFAULT_FAMILIES: tuple[str, ...] = H3_CORE_STAGE_DEFAULT_FAMILIES
+
+
+def core_h3_pictures_setting() -> str | None:
+    """The owner's word in ``ZETHUS_H3_CORE_PICTURES``: ``"on"`` (1, true, yes, on), ``"off"`` (0, false, no, off), or None when it says nothing and the
+    product's default decides (see ``core_h3_pictures_wanted``)."""
+    raw = os.environ.get("ZETHUS_H3_CORE_PICTURES", "").strip().lower()
+    if raw in ("1", "true", "yes", "on"):
+        return "on"
+    if raw in ("0", "false", "no", "off"):
+        return "off"
+    return None
+
+
+def core_h3_pictures_wanted(family: str, job: dict | None = None, core_capabilities: dict | None = None) -> bool:
+    """Whether the core makes this H3 job's pictures itself (IPC 1.6, the capability ``pictures.h3``) in place of the worker's video VAE encoder and Qwen3-VL:
+    an H3 family, a job with a first and/or last picture, and a connected core that advertised the capability (a core that did not would refuse the pixel
+    fields by name, so none are sent to it). Then ``ZETHUS_H3_CORE_PICTURES`` decides: ``0`` keeps the worker's, ``1`` uses the core's whatever it claims, and
+    when it says nothing the core's is used for the families in ``H3_CORE_PICTURES_DEFAULT_FAMILIES`` and, for the others, only if the core's own claim for
+    ``pictures.h3`` reaches the route table's minimum (``e2e_verified``): a judged stage is the default, an unjudged one stays opt-in."""
+    setting = core_h3_pictures_setting()
+    if setting == "off" or family not in H3_CORE_TEXT_FAMILIES:
+        return False
+    job = job or {}
+    if job.get("benchmark") or job.get("strict_backend"):
+        return False
+    if not any(job.get(key) is not None for key in ("image_b64", "image_path", "image_end_b64", "image_end_path")):
+        return False
+    capabilities = core_capabilities
+    if capabilities is None:
+        from .ipc import connected_core_capabilities
+        capabilities = connected_core_capabilities()
+    state = (capabilities or {}).get(CORE_H3_PICTURES_CAPABILITY)
+    if not state:
+        return False
+    if setting == "on" or family in H3_CORE_PICTURES_DEFAULT_FAMILIES:
+        return True
+    from .ipc import routing
+    return routing.qualification_at_least(state)
+
+
+def text_token_ids_digest(ids) -> str:
+    """SHA-256 (lower-case hex) of the ids as the IPC carries them, int32 little endian: the same figure the core's receipt (``staged_text.token_ids_sha256``) and a
+    direct-drive run (``text conditioning ids: N ids, sha256 H``) give for the prompt, so that the three can say they were given the same one without carrying it."""
+    import hashlib
+    import struct
+    return hashlib.sha256(struct.pack(f"<{len(ids)}i", *ids)).hexdigest()
+
+
+def core_text_prestage(job: dict, *, emit, flush=None, encoder_file=None) -> dict:
+    """The pre-stage of a job whose text the core encodes itself (IPC 1.4): the prompt becomes its token ids (the engine's own
+    tokenizer through :mod:`app.engine.gemma_tokens`, no torch), the worker's warm text encoder and resident pipelines are released so
+    the card is the core's, and the ids ride the job to the core, which runs the Gemma 4 encoder, the text head and everything after it.
+    Nothing is staged, so there is no text cache either: the core's encode is a few seconds of streamed weights and no host copy. The
+    route keeps no component here (``hybrid_components`` is empty), so the receipt's ``component_routes`` are the core's own words.
+    ``flush`` and ``encoder_file`` are injectable so a probe runs it with no worker and no checkpoint."""
+    from . import gemma_tokens
+
+    family = resolve_family(job.get("model_id") or "")
+    job_id = job.get("job_id") or "unnamed"
+    if job.get("benchmark") or job.get("strict_backend"):
+        raise HybridStagingRefused(
+            "a benchmark/strict run refuses the hybrid route: its text stage would run on a "
+            "different backend than the part being measured")
+    note = None if emit is None else (lambda message: emit({"event": "model_load", "job_id": job_id, "phase": message}))
+    clock = _PrestageClock()
+    with clock.span("tokenize"):
+        if encoder_file is None:
+            named = ((FAMILY_SPECS.get(family) or {}).get("files") or {}).get("text_encoder")
+            if not named:
+                raise HybridStagingRefused(f"no text encoder is known for the model {job.get('model_id')!r}: the core's own text stage has nothing to tokenise for")
+            encoder_file = _ck(named)
+        # the prompt the worker's encoder would be given: a video family's job has its camera move appended (_encode_text_hidden_states_worker),
+        # so the core's ids are the same words' ids and a camera move chosen in the Studio is not lost on this route
+        prompt = job.get("prompt") or ""
+        if ((FAMILY_SPECS.get(family) or {}).get("kind", "image")) == "video":
+            prompt = camera_motion_prompt(prompt, job.get("camera_motion"))
+        ids = gemma_tokens.prompt_token_ids(encoder_file, prompt)
+    with clock.span("flush"):
+        release_warm_encoders()                       # the core's encoder replaces the worker's: its host copy and card memory go back
+        facts = flush(note) if flush is not None else _flush_worker_vram(note, policy="full")
+    _hybrid_last_family["family"] = family
+    result = {"text_token_ids": ids, "hybrid_components": [], "flush": facts,
+              "staging": {"family": family, "text_stage": "core_gemma4", "prompt": job.get("prompt"), "tokens": len(ids),
+                          "camera_motion": job.get("camera_motion") or None, "encoded_prompt": prompt,
+                          "token_ids_sha256": text_token_ids_digest(ids),
+                          "encoder_checkpoint": Path(str(encoder_file)).name},
+              "prestage_breakdown": clock.breakdown()}
+    if note is not None:
+        phases = result["prestage_breakdown"]["phases_ms"]
+        note(f"core text: {len(ids)} tokens for the core's own encoder; prestage "
+             + ", ".join(f"{name} {value:g} ms" for name, value in phases.items()))
+    return result
+
+
+# ---------------------------------------------------------------------------
+# The first frame of an LTX clip: the core holds it at a picture the worker's video VAE encoder staged (capability ltx.first_frame)
+# ---------------------------------------------------------------------------
+# The engine conditions a start image by encoding it with the video VAE encoder at each stage's size and replacing the first latent frame (stage 1 at half
+# the pixels of stage 2, stage 2 at the full size, the same picture in both: `image_conditionings_by_replacing_latent`). The core holds the frame at those
+# latents (`ltx25::FrameCondition`) and reads no pictures, so the worker does the one thing the core has no encoder for: the encode, in a child process that
+# loads the video VAE and nothing else (a second or two of weights and one convolutional pass), and writes both latents to one staged file
+# (`first_frame_latent.safetensors`: "stage_1" and "stage_2", float32, [1, 128, 1, h, w]). The gateway sends it as the spec's `first_frame_latent`, the field the H3
+# route's keyframe latents travel in. The same picture at the same size is the same file, so a seed sweep over one picture pays the encode once (the staged-text cache).
+#
+# The last frame is the same stage with the engine's other conditioning (capability ltx.last_frame): the engine takes a clip's end picture as a guide
+# (`image_conditionings_by_adding_guiding_latent`), appended to the video stream after the clip's own tokens, and loads it with no resample (its entry is a
+# three-tuple; the start picture's names "lanczos"). Everything else about the encode is the first frame's: the picture prepared as the worker's route prepares
+# it, the encoder at the two stage sizes, both latents in one staged file (`last_frame_latent.safetensors`, the spec's `end_frame_latent`), the same child
+# and the same cache (its own entry: the key names the role, so one picture used as both a first and a last frame is two encodes and two entries).
+FIRST_FRAME_CACHE_VERSION = 1
+FIRST_FRAME_LATENT_FILE = "first_frame_latent.safetensors"
+LAST_FRAME_CACHE_VERSION = 1
+LAST_FRAME_LATENT_FILE = "last_frame_latent.safetensors"
+
+
+def first_frame_wanted(job: dict, family: str, core_capabilities: dict | None = None) -> bool:
+    """Whether this job's start picture goes to the core as a staged latent: an LTX family's job that carries a start picture, on a core that advertised
+    ``ltx.first_frame`` (a core that did not would refuse the picture by name). The ROUTE decided the rest: it keeps a first frame native only when its entry
+    declares ``accepts.first_frame`` and the core's state (or the owner's ``ZETHUS_FIRST_FRAME_CORE=1``) takes it, so a job that reaches here with a picture
+    on a native route is one the route took."""
+    if not family.startswith("ltx25"):
+        return False
+    if not (job.get("image_b64") or job.get("image_path")):
+        return False
+    from .ipc import routing
+    capabilities = core_capabilities
+    if capabilities is None:
+        from .ipc import connected_core_capabilities
+        capabilities = connected_core_capabilities()
+    return bool((capabilities or {}).get(routing.FIRST_FRAME_CAPABILITY))
+
+
+def last_frame_wanted(job: dict, family: str, core_capabilities: dict | None = None) -> bool:
+    """Whether this job's end picture goes to the core as a staged latent: an LTX family's job that carries one, on a core that advertised
+    ``ltx.last_frame`` (a core that did not would refuse the picture by name). As for the first frame, the ROUTE decided the rest: it keeps a last frame native
+    only when its entry declares ``accepts.last_frame`` and the core's state (or the owner's ``ZETHUS_LAST_FRAME_CORE=1``) takes it."""
+    if not family.startswith("ltx25"):
+        return False
+    if not (job.get("image_end_b64") or job.get("image_end_path")):
+        return False
+    from .ipc import routing
+    capabilities = core_capabilities
+    if capabilities is None:
+        from .ipc import connected_core_capabilities
+        capabilities = connected_core_capabilities()
+    return bool((capabilities or {}).get(routing.LAST_FRAME_CAPABILITY))
+
+
+def _start_picture_bytes(job: dict) -> bytes | None:
+    """The bytes of the job's start picture, read where ``_load_image_bytes`` reads it: the request's base64 (plain or a ``data:`` URL), or its stored path
+    (``/outputs/...`` resolved against the outputs root)."""
+    return _picture_bytes(job.get("image_b64"), job.get("image_path"))
+
+
+def _end_picture_bytes(job: dict) -> bytes | None:
+    """The bytes of the job's end picture, read where the start picture's are (the request's ``image_end_b64`` / ``image_end_path``)."""
+    return _picture_bytes(job.get("image_end_b64"), job.get("image_end_path"))
+
+
+def _picture_bytes(image_b64, image_path) -> bytes | None:
+    """The bytes of a request's picture: its base64 (plain or a ``data:`` URL), or its stored path (``/outputs/...`` resolved against the outputs root)."""
+    if image_b64:
+        payload = image_b64.split(",", 1)[1] if image_b64.startswith("data:") else image_b64
+        return base64.b64decode(payload)
+    if image_path:
+        source = image_path
+        if source.startswith("/outputs/"):
+            source = str(config.OUTPUTS_ROOT / source[len("/outputs/"):])
+        return Path(source).read_bytes()
+    return None
+
+
+def _decode_start_picture(data: bytes):
+    """The picture as ``_load_image_bytes`` hands it to the pipeline: upright by its orientation tag, RGB."""
+    from PIL import Image, ImageOps
+    image = ImageOps.exif_transpose(Image.open(io.BytesIO(data)))
+    return image.convert("RGB")
+
+
+def _picture_cache_key(role: str, version: int, family: str, picture_sha256: str, width: int, height: int, vae_file: str) -> str:
+    """Everything the staged latents depend on and nothing else: the picture's role (the recipe each role encodes with), the picture's bytes, the size the clip
+    is served at, the encoder's weights file, and the recipe's version. Canonical JSON, as the text cache's key is, so no two parts can run together."""
+    import hashlib
+    payload = json.dumps([role, version, family, picture_sha256, int(width), int(height), vae_file], separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def _first_frame_cache_key(family: str, picture_sha256: str, width: int, height: int, vae_file: str) -> str:
+    """The key of a staged first frame (see :func:`_picture_cache_key`)."""
+    return _picture_cache_key("first_frame", FIRST_FRAME_CACHE_VERSION, family, picture_sha256, width, height, vae_file)
+
+
+def _last_frame_cache_key(family: str, picture_sha256: str, width: int, height: int, vae_file: str) -> str:
+    """The key of a staged last frame (see :func:`_picture_cache_key`): the same picture as a first frame is another key."""
+    return _picture_cache_key("last_frame", LAST_FRAME_CACHE_VERSION, family, picture_sha256, width, height, vae_file)
+
+
+def _encode_first_frame_only(request: dict, note=None) -> dict:
+    """The child's half for a clip's first frame: the start picture through the family's video VAE encoder (see :func:`_encode_picture_only`)."""
+    return _encode_picture_only(request, note, last=False)
+
+
+def _encode_last_frame_only(request: dict, note=None) -> dict:
+    """The child's half for a clip's last frame: the end picture through the same encoder, loaded as the engine loads a guide (see :func:`_encode_picture_only`)."""
+    return _encode_picture_only(request, note, last=True)
+
+
+def _encode_picture_only(request: dict, note=None, *, last: bool = False) -> dict:
+    """The child's half: a clip's start picture (or its end picture, ``last``) through the family's video VAE encoder, at both stage sizes, with no transformer
+    and no text encoder built.
+
+    ``request`` names the family, the served size (``width`` x ``height``, the multiples of 64 the core renders) and ``picture_file`` (the picture's bytes).
+    Its ``device`` is "cuda" and only a test says otherwise: the same body then runs on the CPU with the real weights, minus the memory manager's placement.
+    The picture is prepared as the worker's own LTX route prepares it: upright and RGB (``_load_image_bytes``), resized to the served size (``_image_tensor``),
+    then each stage's size is the engine's ``load_image_conditioning`` ([-1, 1], bfloat16; lanczos for the start picture, whose entry names it, and none for the
+    end picture, whose entry is a guide's three-tuple) and the encoder is the engine's ``encode_video``. Stage 1
+    is half the served size, which is what ``distilled_pipeline`` conditions its first pass at. Returns ``stage_1`` and ``stage_2`` as float32 arrays
+    [1, 128, 1, h / 32, w / 32] and the facts the receipt carries; the encoder is released and the allocator emptied before it returns."""
+    import numpy as np                                              # noqa: PLC0415
+    import torch                                                    # noqa: PLC0415
+
+    note = note or (lambda _message: None)
+    noun = "last frame" if last else "first frame"
+    resample = None if last else "lanczos"
+    family = request["family"]
+    width, height = int(request["width"]), int(request["height"])
+    if width <= 0 or height <= 0 or width % 64 or height % 64:
+        raise ValueError(f"the {noun.replace(' ', '-')} encode takes the served size, a multiple of 64 on both sides; got {width}x{height}")
+    device_name = str(request.get("device") or "cuda")
+    on_card = device_name == "cuda"
+    spec = FAMILY_SPECS[family]
+    vae_file = spec["files"]["video_vae"]
+    load_started = time.perf_counter()
+    prepare_environment()
+    config.set_profile_for_kind(spec.get("kind", "video"))
+    from accelerate import init_empty_weights                        # noqa: PLC0415
+    from mmgp import offload as mmgp_offload                         # noqa: PLC0415
+    from models.ltx2.ltx2 import (_VAEContainer, _build_tiling_config,                  # noqa: PLC0415
+                                  _load_config_from_checkpoint, _make_vae_postprocess)
+    from models.ltx2.ltx_core.model.video_vae import (VideoDecoderConfigurator,         # noqa: PLC0415
+                                                      VideoEncoderConfigurator, encode_video)
+    from models.ltx2.ltx_pipelines.utils.media_io import load_image_conditioning        # noqa: PLC0415
+
+    picture = _decode_start_picture(Path(request["picture_file"]).read_bytes())
+    note(f"{family}: video VAE encoder for the {noun} ({picture.size[0]}x{picture.size[1]} picture, served {width}x{height})")
+    video_config = dict(_load_config_from_checkpoint(_ck(vae_file), fallback_config_path=_ltx_fallback_config("ltx2_25_22B")))
+    vae_config = video_config.setdefault("vae", {})
+    vae_config["spatial_padding_mode"] = "reflect"
+    vae_config["encoder_spatial_padding_mode"] = "reflect"
+    vae_config["decoder_spatial_padding_mode"] = "reflect"
+    with init_empty_weights():
+        vae = _VAEContainer(VideoEncoderConfigurator.from_config(video_config), VideoDecoderConfigurator.from_config(video_config))
+    # the engine's own call (ltx2.py `_load_component`): the state-dict hook is `postprocess_sd`, there is no `postprocess`
+    mmgp_offload.load_model_data(vae, _ck(vae_file), postprocess_sd=_make_vae_postprocess("vae."), default_dtype=torch.bfloat16,
+                                 writable_tensors=False, ignore_missing_keys=False, ignore_unused_weights=True)
+    vae.eval().requires_grad_(False)
+    encoder = vae.encoder
+    vae.decoder = None                      # the clip's decode is the core's; only the encoder is wanted here
+    offload = _profile_pipe({"video_encoder": encoder}, None) if on_card else None
+    load_ms = round((time.perf_counter() - load_started) * 1000.0, 1)
+    previous_device = torch.get_default_device()
+    torch.set_default_device(device_name)   # the reference pipelines run under a CUDA default
+    # the tiling the worker's own call builds (its LTX `generate` gets fps=spec["fps"] and no VAE_tile_size, and builds _build_tiling_config(VAE_tile_size, fps)):
+    # no spatial tiles, and a temporal config that a single frame still takes through the streamed encoder, so the staged latents are the ones the worker's
+    # route holds the picture at
+    tiling = _build_tiling_config(None, spec["fps"])
+    encode_ms: dict[str, float] = {}
+    out: dict = {}
+    try:
+        start = _image_tensor(picture, width, height, frame=False)
+        with torch.no_grad():
+            for stage, (h, w) in (("stage_1", (height // 2, width // 2)), ("stage_2", (height, width))):
+                began = time.perf_counter()
+                tensor = load_image_conditioning(start, h, w, dtype=torch.bfloat16, device=torch.device(device_name), resample=resample)
+                latent = encode_video(tensor, encoder, tiling)
+                if on_card:
+                    torch.cuda.synchronize()
+                out[stage] = latent.detach().float().cpu().numpy().astype(np.float32, copy=False)
+                encode_ms[stage] = round((time.perf_counter() - began) * 1000.0, 1)
+                note(f"{noun} {stage}: {w}x{h} pixels -> latent {tuple(out[stage].shape)} in {encode_ms[stage]:g} ms")
+    finally:
+        torch.set_default_device(previous_device)
+        try:
+            if offload is not None:
+                offload.release()
+        except Exception:
+            pass
+        del encoder, vae, offload
+        gc.collect()
+        if on_card and torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    return {**out, "family": family, "video_vae": vae_file, "picture_size": [picture.size[0], picture.size[1]],
+            "served_size": [width, height], "encoder_load_ms": load_ms, "encode_ms": encode_ms, "dtype": "bfloat16"}
+
+
+def _encode_first_frame_via_child(request: dict, work: Path, note=None, job_id: str | None = None) -> dict:
+    """Run the first-frame encode in a short-lived child (see :func:`_encode_picture_via_child`)."""
+    return _encode_picture_via_child(request, work, note, job_id, last=False)
+
+
+def _encode_last_frame_via_child(request: dict, work: Path, note=None, job_id: str | None = None) -> dict:
+    """Run the last-frame encode in a short-lived child (see :func:`_encode_picture_via_child`)."""
+    return _encode_picture_via_child(request, work, note, job_id, last=True)
+
+
+def _encode_picture_via_child(request: dict, work: Path, note=None, job_id: str | None = None, *, last: bool = False) -> dict:
+    """Run a picture's encode in a short-lived child (the cold text encode's way: a CUDA context that ends with the process, the spill sampled at 1 Hz and judged
+    by the job's guard, every way it can end badly a named sentence, no in-process fallback). Returns what the child staged, the arrays read back."""
+    import sys as _sys                                 # noqa: PLC0415
+    from . import encode_child as _child                # noqa: PLC0415
+
+    noun = "last frame" if last else "first frame"
+    work.mkdir(parents=True, exist_ok=True)
+    request = {**request, "kind": "last_frame" if last else "first_frame", "memory_profile": config.memory_profile_override()}
+    try:
+        result = _child.run_child(
+            request, python=_sys.executable, cwd=Path(__file__).resolve().parents[2],
+            env=dict(os.environ), request_path=work / "request.json",
+            result_path=work / "result.json", log_path=work / "child.log", what=_child.LAST_FRAME_WHAT if last else _child.FIRST_FRAME_WHAT)
+    except _child.EncodeChildFailed as exc:
+        if job_id and getattr(exc, "spill", None):
+            _child.record_child_spill(job_id, exc.spill)
+        raise HybridStagingRefused(str(exc)) from exc
+    spill = result.get("spill") or {}
+    if job_id:
+        _child.record_child_spill(job_id, spill)
+    if note is not None:
+        if spill.get("samples"):
+            note(f"{noun}: encode in a child, peak shared {spill.get('peak_shared_process_mb')} MB over {spill.get('samples')} samples")
+        else:
+            note(f"{noun}: the encode child reported NO spill samples - the guard cannot see this encode (Z-343 condition 5)")
+    return result
+
+
+def first_frame_prestage(job: dict, *, emit, encode=None, staging_root=None) -> dict:
+    """The pre-stage of a job whose first frame the core holds at a staged picture: encode the start picture (or take the cached latents of the same picture at the
+    same size), stage ``first_frame_latent.safetensors`` under the job's directory, and return what the spec needs (``first_frame_latent_path``) with the facts a
+    receipt carries (``first_frame``) and the stage's own clock (``first_frame_breakdown``).
+
+    The card is the encode child's alone while it runs and the core's after: nothing stays resident here. ``encode`` is injectable so a probe runs this with no
+    torch and no checkpoint; it takes ``(request, work_dir, note)`` and returns the arrays as :func:`_encode_first_frame_only` does."""
+    return _picture_prestage(job, emit=emit, encode=encode, staging_root=staging_root, last=False,
+                             via_child=lambda *args, **kwargs: _encode_first_frame_via_child(*args, **kwargs))
+
+
+def last_frame_prestage(job: dict, *, emit, encode=None, staging_root=None) -> dict:
+    """The pre-stage of a job whose last frame the core guides the clip with: the same as :func:`first_frame_prestage` for the job's end picture
+    (``image_end_b64`` / ``image_end_path``), staged as ``last_frame_latent.safetensors``. It returns what the spec needs (``last_frame_latent_path``, which the
+    dispatch sends as the spec's ``end_frame_latent``), the facts a receipt carries (``last_frame``) and the stage's own clock (``last_frame_breakdown``).
+    ``encode`` takes ``(request, work_dir, note)`` and returns the arrays as :func:`_encode_last_frame_only` does."""
+    return _picture_prestage(job, emit=emit, encode=encode, staging_root=staging_root, last=True,
+                             via_child=lambda *args, **kwargs: _encode_last_frame_via_child(*args, **kwargs))
+
+
+def _picture_prestage(job: dict, *, emit, encode, staging_root, last: bool, via_child) -> dict:
+    """The one pre-stage both pictures go through; the role (``last``) decides which picture of the job, which recipe the child encodes it with, and every name the
+    stage's files, cache entry, clock phases and receipt keys carry."""
+    from .ipc import staging
+
+    name = "last_frame" if last else "first_frame"          # the receipt's, the clock's, the cache entry's and the staged file's name for this picture
+    noun = "last frame" if last else "first frame"
+    dashed = "last-frame" if last else "first-frame"
+    family = resolve_family(job.get("model_id") or "")
+    job_id = job.get("job_id") or "unnamed"
+    if not family or not family.startswith("ltx25"):
+        raise HybridStagingRefused(
+            f"the {dashed} stage has no video encoder for {job.get('model_id')!r}: it stages the {noun} of the LTX 2.5 families' clips")
+    if job.get("benchmark") or job.get("strict_backend"):
+        raise HybridStagingRefused(
+            f"a benchmark/strict run refuses the {dashed} stage: its picture encode would run in a worker process, not on the part being measured")
+    width, height = _resolution_pair(job.get("resolution"))
+    if not width or not height:
+        raise HybridStagingRefused(f"the {dashed} stage needs the job's size (resolution as WxH), and this job has none")
+    try:
+        picture = (_end_picture_bytes if last else _start_picture_bytes)(job)
+    except (OSError, ValueError) as exc:               # a stored path that is not there, a base64 that is not base64 (binascii.Error is a ValueError)
+        raise HybridStagingRefused(f"the job's {noun} could not be read: {exc}") from exc
+    if not picture:
+        raise HybridStagingRefused(f"the job names a {noun} that could not be read")
+    import hashlib
+    picture_sha256 = hashlib.sha256(picture).hexdigest()
+    root = staging_root if staging_root is not None else config.WORKSPACE_ROOT
+    directory = staging.stage_dir(root, job_id)
+    note = None if emit is None else (lambda message: emit({"event": "model_load", "job_id": job_id, "phase": message}))
+    clock = _PrestageClock()
+    vae_file = ((FAMILY_SPECS.get(family) or {}).get("files") or {}).get("video_vae") or ""
+    cache_on = _text_cache_enabled()
+    key = (_last_frame_cache_key if last else _first_frame_cache_key)(family, picture_sha256, width, height, vae_file)
+    cache_dir = _text_cache_dir(root, family, key)
+    cached = _text_cache_load(cache_dir, directory, (f"{name}_latent",)) if cache_on else None
+    facts: dict = {"picture_sha256": picture_sha256, "picture_bytes": len(picture), "served_size": [width, height],
+                   "stage_sizes": {"stage_1": [width // 2, height // 2], "stage_2": [width, height]}, "video_vae": vae_file,
+                   "cache": {"hit": cached is not None, "key": key}}
+    if cached is not None:
+        entry = cached[f"{name}_latent"]
+        facts.update(path=entry["path"], sha256=entry.get("sha256"), bytes=entry.get("bytes"), shapes=entry.get("shapes"))
+        if note is not None:
+            note(f"{noun}: staged latents cache HIT {key} (encoder skipped)")
+    else:
+        work = directory / f"{name}_child"
+        with clock.span(f"{name}_encode"):
+            directory.mkdir(parents=True, exist_ok=True)
+            source = directory / f"{name}_source.bin"
+            source.write_bytes(picture)
+            request = {"family": family, "width": width, "height": height, "picture_file": str(source)}
+            if encode is not None:
+                staged = encode(request, work, note)
+            else:
+                staged = via_child(request, work, note, job_id=job_id)
+        if staged.get("encoder_load_ms") is not None:
+            clock.subshare(f"{name}_encoder_load", staged["encoder_load_ms"])
+        with clock.span(f"{name}_write"):
+            import numpy as np                                            # noqa: PLC0415
+            stage_1 = np.asarray(staged["stage_1"], dtype="<f4")
+            stage_2 = np.asarray(staged["stage_2"], dtype="<f4")
+            write = staging.write_safetensors(directory / (LAST_FRAME_LATENT_FILE if last else FIRST_FRAME_LATENT_FILE), {"stage_1": stage_1, "stage_2": stage_2})
+        shapes = {"stage_1": list(stage_1.shape), "stage_2": list(stage_2.shape)}
+        facts.update(path=write["path"], sha256=write["sha256"], bytes=write["bytes"], shapes=shapes,
+                     encode_ms=staged.get("encode_ms"), encoder_load_ms=staged.get("encoder_load_ms"), dtype=staged.get("dtype"))
+        if cache_on:
+            facts["cache"].update(_text_cache_receipt(_text_cache_commit(
+                cache_dir, directory, {f"{name}_latent": {"shapes": shapes, "sha256": write["sha256"], "bytes": write["bytes"]}})))
+        try:
+            (directory / f"{name}_source.bin").unlink()      # the picture is the job's, and it already travels in the request; the stage keeps its latents
+        except OSError:
+            pass
+    breakdown = clock.breakdown()
+    if note is not None:
+        phases = breakdown["phases_ms"]
+        note(f"{noun}: " + (", ".join(f"{phase} {value:g} ms" for phase, value in phases.items()) or "no phase (cache)") + f" (total {breakdown['total_ms']:g} ms)")
+    return {f"{name}_latent_path": facts["path"], name: facts, f"{name}_breakdown": breakdown}
+
+
+def _with_first_frame_stage(staged: dict, first: dict) -> dict:
+    """The job's staging after the first-frame stage: its facts under ``first_frame`` and its phases in the one pre-stage breakdown (the text stage's, when the route
+    has one), so ``total_ms`` is every wall second between ``route_selected`` and the core's handoff, not the text stage's alone."""
+    return _with_picture_stage(staged, first, "first_frame")
+
+
+def _with_last_frame_stage(staged: dict, last: dict) -> dict:
+    """The job's staging after the last-frame stage: its facts under ``last_frame`` and its phases in the same one pre-stage breakdown (the first-frame stage's
+    and the text stage's, when the job has them), see :func:`_with_first_frame_stage`."""
+    return _with_picture_stage(staged, last, "last_frame")
+
+
+def _with_picture_stage(staged: dict, stage: dict, name: str) -> dict:
+    own = stage[f"{name}_breakdown"]
+    breakdown = dict(staged.get("prestage_breakdown") or {})
+    if breakdown:
+        breakdown = {**breakdown, "total_ms": round(float(breakdown.get("total_ms") or 0.0) + float(own.get("total_ms") or 0.0), 1),
+                     "phases_ms": dict(sorted({**(breakdown.get("phases_ms") or {}), **(own.get("phases_ms") or {})}.items())),
+                     "subshares_ms": dict(sorted({**(breakdown.get("subshares_ms") or {}), **(own.get("subshares_ms") or {})}.items()))}
+    else:
+        breakdown = own
+    return {**staged, name: stage[name], "prestage_breakdown": breakdown}
+
+
+# ---------------------------------------------------------------------------
+# The pictures as pixels: the core encodes them itself (IPC 1.7, capability ltx.picture_encode)
+# ---------------------------------------------------------------------------
+# The staged-latent stages above need a process that holds the video VAE encoder (the encode child). The core has its own encoder now, so on a core that advertises
+# ``ltx.picture_encode`` the gateway does only the image work that precedes it (``picture_pixels.py``: upright, RGB, resized as the engine resizes, normalised; Pillow
+# and numpy, no torch, no card, no child) and stages the pixels, ``first_frame_pixels.safetensors`` for the start picture and ``end_frame_pixels.safetensors`` for the end one.
+# The core encodes every picture of a job or none, so when this route is taken both pictures of a job go this way and no staged latent is made for either.
+CORE_PICTURE_CAPABILITY = "ltx.picture_encode"      # = routing.PICTURE_ENCODE_CAPABILITY; the core advertises it when it can encode a picture itself
+
+
+def core_pictures_wanted(job: dict, family: str, core_capabilities: dict | None = None) -> bool:
+    """Whether this job's pictures go to the core as prepared pixels (IPC 1.7) in place of staged latents: an LTX 2.5 family's job that carries a picture, on a core that
+    advertised ``ltx.picture_encode`` (a core that did not would refuse the pixels by name, so none are sent to it). Then ``ZETHUS_PICTURE_CORE`` decides, as the route table
+    does for the same stage (:func:`routing.picture_encode_stage`, the one rule): ``0`` keeps the staged-latent route, ``1`` takes the stage whatever it claims, and when it
+    says nothing the stage's own claim must reach the manifest's minimum. The ROUTE decided the rest (it took the picture natively), so this only says how the picture travels."""
+    if not family.startswith("ltx25"):
+        return False
+    if not (job.get("image_b64") or job.get("image_path") or job.get("image_end_b64") or job.get("image_end_path")):
+        return False
+    from .ipc import routing
+    capabilities = core_capabilities
+    if capabilities is None:
+        from .ipc import connected_core_capabilities
+        capabilities = connected_core_capabilities()
+    return routing.picture_encode_stage(capabilities)[0]
+
+
+def first_frame_pixels_prestage(job: dict, *, emit, staging_root=None) -> dict:
+    """The pre-stage of a job whose first frame goes to the core as pixels: prepare the start picture (:mod:`app.engine.picture_pixels`) and stage
+    ``first_frame_pixels.safetensors`` under the job's directory. Returns what the spec needs (``first_frame_pixels_path``), the facts a receipt carries (``first_frame``, with
+    ``source: "core_pixels"``) and the stage's own clock (``first_frame_breakdown``), the keys the staged-latent stage returns, so the dispatch merges both the same way."""
+    return _picture_pixels_prestage(job, emit=emit, staging_root=staging_root, last=False)
+
+
+def last_frame_pixels_prestage(job: dict, *, emit, staging_root=None) -> dict:
+    """The same for the end picture (``image_end_b64`` / ``image_end_path``), staged as ``end_frame_pixels.safetensors``; it returns ``last_frame_pixels_path`` (which the dispatch
+    sends as the spec's ``end_frame_pixels``), ``last_frame`` and ``last_frame_breakdown``."""
+    return _picture_pixels_prestage(job, emit=emit, staging_root=staging_root, last=True)
+
+
+def _picture_pixels_prestage(job: dict, *, emit, staging_root, last: bool) -> dict:
+    """The one pre-stage both pictures go through (see :func:`first_frame_pixels_prestage`); the role decides which picture of the job, which half-size resize the engine applies
+    to it, and every name the file, the clock and the receipt carry. A picture that cannot be read or prepared ends the job here with a sentence of its own, as the child's did."""
+    from . import picture_pixels
+    from .ipc import staging
+
+    name = "last_frame" if last else "first_frame"
+    noun = "last frame" if last else "first frame"
+    family = resolve_family(job.get("model_id") or "")
+    job_id = job.get("job_id") or "unnamed"
+    if not family or not family.startswith("ltx25"):
+        raise HybridStagingRefused(
+            f"the picture stage has no video encoder for {job.get('model_id')!r}: it prepares the pictures of the LTX 2.5 families' clips")
+    width, height = _resolution_pair(job.get("resolution"))
+    if not width or not height:
+        raise HybridStagingRefused("the picture stage needs the job's size (resolution as WxH), and this job has none")
+    try:
+        picture = (_end_picture_bytes if last else _start_picture_bytes)(job)
+    except (OSError, ValueError) as exc:               # a stored path that is not there, a base64 that is not base64 (binascii.Error is a ValueError)
+        raise HybridStagingRefused(f"the job's {noun} could not be read: {exc}") from exc
+    if not picture:
+        raise HybridStagingRefused(f"the job names a {noun} that could not be read")
+    import hashlib
+    picture_sha256 = hashlib.sha256(picture).hexdigest()
+    root = staging_root if staging_root is not None else config.WORKSPACE_ROOT
+    directory = staging.stage_dir(root, job_id)
+    note = None if emit is None else (lambda message: emit({"event": "model_load", "job_id": job_id, "phase": message}))
+    clock = _PrestageClock()
+    with clock.span(f"{name}_pixels"):
+        try:
+            prepared = picture_pixels.prepare_picture_pixels(picture, width, height, last=last)
+        except Exception as exc:                        # noqa: BLE001  (Pillow's own errors for a file that is not a picture, a size the stage does not take)
+            raise HybridStagingRefused(f"the job's {noun} could not be prepared for the core's picture stage: {type(exc).__name__}: {exc}") from exc
+    for part, value in prepared["prepare_ms"].items():
+        clock.subshare(f"{name}_{part}", value)
+    with clock.span(f"{name}_write"):
+        write = picture_pixels.write_picture_pixels(
+            directory / (picture_pixels.END_FRAME_PIXELS_FILE if last else picture_pixels.FIRST_FRAME_PIXELS_FILE), prepared)
+    facts = {"source": "core_pixels", "recipe": picture_pixels.RECIPE_VERSION, "picture_sha256": picture_sha256, "picture_bytes": len(picture),
+             "picture_size": prepared["picture_size"], "served_size": [width, height], "stage_sizes": picture_pixels.stage_sizes(width, height),
+             "path": write["path"], "sha256": write["sha256"], "bytes": write["bytes"],
+             "shapes": {stage: write["header"][stage]["shape"] for stage in picture_pixels.STAGES},
+             "dtype": "float32", "prepare_ms": prepared["prepare_ms"]}
+    breakdown = clock.breakdown()
+    if note is not None:
+        phases = breakdown["phases_ms"]
+        note(f"{noun}: prepared as pixels for the core's encoder, " + ", ".join(f"{phase} {value:g} ms" for phase, value in phases.items())
+             + f" (total {breakdown['total_ms']:g} ms)")
+    return {f"{name}_pixels_path": write["path"], name: facts, f"{name}_breakdown": breakdown}
+
+
 STAGING_JANITOR_MAX_AGE_S = 24 * 3600.0     # Z-241: a gateway job directory untouched for a day is an orphan
 
 
@@ -4309,7 +5562,7 @@ def stamp_preset_record(result, job: dict):
 # route without an entry here is left to the core's own refusal.
 CORE_SIZE_SNAP = {
     "ltx25_distilled": 64, "ltx25_uncensored": 64,
-    "h3_fl2va": 32, "h3_fasth3_omni": 32, "h3_fasth3_omni_w4a8": 32, "ph3_image": 32,
+    "h3_fl2va": 32, "h3_eros": 32, "h3_fasth3_omni": 32, "h3_fl2va_w4a8": 32, "h3_fasth3_omni_w4a8": 32, "h3_ref2va_w4a8": 32, "ph3_image": 32,
 }
 
 
@@ -4443,6 +5696,67 @@ def normalise_clip_duration(result, family: str | None, job: dict | None = None)
     return result
 
 
+def written_clip(out):
+    """The file a core's ``output_file`` names, found: as written when it is there, else (a core started with a relative output
+    directory) under the workspace, else by its name in the videos folder. A path that is nowhere comes back as written, so the
+    caller's message names what the core said."""
+    from pathlib import Path
+    path = Path(str(out))
+    if path.is_file():
+        return path
+    for guess in (config.WORKSPACE_ROOT / path, config.OUTPUTS_DIR / path.name):
+        if guess.is_file():
+            return guess
+    return path
+
+
+def convert_export(job: dict | None, result):
+    """M1-051: the export format of a native job, made here from the clip the core wrote.
+
+    The core writes H.264 (mp4) and is asked for nothing else (``ipc.export_format.core_format``). A request for a format the gateway
+    makes itself (ProRes) is answered from that file once the job is done, so the format no longer decides the route and a model with no
+    old-worker path (the 4-bit H3 families) can still export it. A result that already is in the wanted container is left alone: the H3
+    post-stage encodes the job's own format as it muxes. A conversion that fails ends the job by name and leaves the finished mp4 where it
+    is (its path is in the message): a clip is never handed back as another format than the one asked for."""
+    from pathlib import Path
+    from . import exporter
+    from .ipc import export_format
+    if not isinstance(result, dict) or not result:
+        return result
+    wanted = export_format.wanted(job)
+    out = result.get("output_file")
+    if wanted not in export_format.GATEWAY_FORMATS or not out:
+        return result
+    if Path(out).suffix.lower() == (".mov" if wanted == "prores" else ".mp4"):
+        return result
+    if not export_format.gateway_can_make(wanted):
+        raise RuntimeError(f"the clip is finished as {Path(out).name}, but this machine cannot make {wanted}: no ffmpeg was found")
+    started = time.perf_counter()
+    try:
+        info = exporter.transcode_clip(written_clip(out), wanted)
+    except BaseException as exc:
+        raise RuntimeError(f"the clip is finished as {out}, but making {wanted} from it failed: {exc}") from exc
+    done = Path(info["file"])
+    result.update({"output_file": info["file"], "file_size_bytes": info["bytes"], "codec": wanted,
+                   "video_url": f"/outputs/{done.parent.name}/{done.name}" if done.parent.name else f"/outputs/{done.name}",
+                   # the receipt says where the format came from: the engine wrote H.264 and this gateway made the other one from it
+                   "export_conversion": {"from": "h264", "to": wanted, "by": "gateway", "encode_s": info["encode_s"],
+                                         "wall_s": round(time.perf_counter() - started, 3)}})
+    return result
+
+
+def hybrid_component_routes(result, components, *, kept=()) -> dict:
+    """The receipt's ``component_routes`` after a hybrid job: the core's own words, with every
+    hybrid component on the worker's ``python_compatibility`` route, except a component the
+    post-stage ran elsewhere and said so with one of the route words in ``kept`` (the opt-in
+    native video VAE, ``h3_hybrid.NATIVE_VAE_ROUTE``): that word is the receipt's."""
+    routes = dict((result or {}).get("component_routes") or {})
+    for component in components:
+        if routes.get(component) not in kept:
+            routes[component] = "python_compatibility"
+    return routes
+
+
 def engine_attention_state() -> str | None:
     """What the legacy engine itself holds as its attention backend (``offload.shared_state["_attention"]``), or None.
 
@@ -4563,6 +5877,26 @@ def _bank_desktop_reading(family: str, *, cold_since: float | None = None, cance
             break                                       # fell, and has stopped falling
     return last, series
 
+def _bank_plan_on_live_card(plan: dict, family: str, job: dict, hardware: dict | None) -> dict:
+    """The bank's plan, made again against the card's own free memory when the card was read before this job and has LESS for the engine than the rule's cap
+    assumed (owner msg-55 and msg-57, M1-043; the same reading the route and the guard use, ``with_live_card``). The rule's cap stays the ceiling: a card with
+    more free than the rule assumed plans exactly as before (the judged sessions' memory bar is that cap), and only a busy desktop shrinks the bank, so a job
+    started beside a heavy desktop holds fewer resident blocks and streams the rest instead of running into the guard's line. Nothing changes for a plan that
+    is not a geometry plan (a pinned or flat figure, a family with no demand curve), for a host that took no reading (Windows, an unreadable card) or for a
+    card with room."""
+    if plan.get("rule") != "geometry" or not isinstance(hardware, dict) or not hardware.get("vram_live"):
+        return plan
+    try:
+        budget = float(hardware.get("vram_budget_mb"))
+        rule = float(plan.get("card_cap_mb"))
+    except (TypeError, ValueError):
+        return plan
+    if not 0.0 <= budget < rule:
+        return plan
+    again = config.native_resident_budget_plan(family, frames=job.get("frames"), resolution=job.get("resolution"), adapters=bool(job.get("loras")), cap_mb=budget, desktop_mb=_bank_desktop_mb(family))
+    again["why"] = f"{again.get('why', '')}; the card had {budget:,.0f} MB for the engine when the job started, under the rule's {rule:,.0f} MB".lstrip("; ")
+    return again
+
 
 def dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | None = None,
                       core_capabilities: dict[str, str] | None = None) -> dict | None:
@@ -4670,13 +6004,18 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
     decision = route_for(job.get("model_id") or "", family, hardware=hardware,
                          core_capabilities=core_capabilities, shape=_job_shape(job, family),
                          inputs=_job_inputs(job))
-    emit({"event": "route_selected", "job_id": job.get("job_id"), "route": decision.as_dict()})
+    emit({"event": "route_selected", "job_id": job.get("job_id"), "route": decision.as_dict(),
+          # owner msg-55: what the card had free when this route was decided (absent where the rule decided: Windows, a pinned cap, no reading)
+          **({"vram_budget": dict(hardware["vram_live"])} if isinstance(hardware, dict) and isinstance(hardware.get("vram_live"), dict) else {})})
     if decision.mode == "legacy" and decision.reason:
         # A qualified-native family that lands on the worker is the one failure mode that hides (the event
         # only reaches the WS hub, and a native-only family then dies inside a loader). One stdout line.
         print(f"[zethus.engine] {job.get('job_id')}: routed to the Python worker - {decision.reason}", flush=True)
     if decision.mode == "legacy":
         return None
+    # M1-048: a route that takes the camera move folds its words into the prompt here, before any text stage reads it, and the core is not told of it
+    if decision.camera_motion:
+        job = fold_camera_move(job)
     if job.get("solver"):
         # Z-380: a sampler choice is the legacy pipelines' (sample_solver); the core runs the family's own sampler and would drop it without
         # a trace. Refused here, before anything is staged, never run as if applied: the Studio offers the control on a legacy route only.
@@ -4715,15 +6054,51 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
         # the flush policy is the Z-185 commit-1 rule: a same-family consecutive hybrid
         # job with host room and no post-stage pending demotes (host weights stay, the
         # next encode skips the reload); anything else releases
-        policy = _hybrid_flush_policy(family, tuple(decision.hybrid_components) or (),
-                                      _hybrid_last_family["family"], _free_host_ram_gb())
-        staged = hybrid_prestage(job, emit=emit,
-                                 hybrid_components=tuple(decision.hybrid_components) or None,
-                                 flush_policy=policy)
+        if core_text_wanted(family, tuple(decision.hybrid_components) or (), core_capabilities):
+            # IPC 1.4 (ZETHUS_GEMMA_CORE=1, a core that advertises text.gemma4): the prompt goes to the core as token ids and the
+            # core runs the Gemma 4 text encoder itself: no worker encoder, no staged states, nothing kept here
+            staged = core_text_prestage(job, emit=emit)
+        else:
+            policy = _hybrid_flush_policy(family, tuple(decision.hybrid_components) or (),
+                                          _hybrid_last_family["family"], _free_host_ram_gb())
+            # IPC 1.4 for the H3 families (ZETHUS_QWEN_CORE=1, a core that advertises text.qwen3vl, a prompt with no picture): the prompt goes to the core as
+            # token ids and the core runs the Qwen3-VL encoder itself; the noise tape is still drawn here and the VAEs are still this side's post-stage
+            staged = hybrid_prestage(job, emit=emit,
+                                     hybrid_components=tuple(decision.hybrid_components) or None,
+                                     flush_policy=policy,
+                                     core_text=core_h3_text_wanted(family, job, core_capabilities),
+                                     core_decode=core_h3_decode_wanted(family, job, core_capabilities),
+                                     core_pictures=core_h3_pictures_wanted(family, job, core_capabilities))
         job = {**job, **staged}
     # Z-546: a job whose pre-stage ran a cold encode child has its desktop read after the counter has let the child go; any other job reads once
     cold_child_ended = _CHILD_EXITED_AT.pop(job.get("job_id") or "", None) if decision.mode == "hybrid" else None
     cold_since = time.monotonic() if cold_child_ended is not None else None
+
+    # The first frame: when the core advertises the stage and the route kept the picture native, the worker's video VAE encoder stages the picture's latents
+    # (a child that loads the encoder and nothing else) and the core is sent them beside the picture. After the text stage, so the card is free when the
+    # child loads; before the core, so a picture that cannot be encoded ends the job here and not at the core.
+    if core_pictures_wanted(job, family, core_capabilities):
+        # IPC 1.7 (a core that advertises ltx.picture_encode, taken by its claim or by ZETHUS_PICTURE_CORE=1): the pictures go to the core as prepared pixels and the core's own
+        # video VAE encoder makes their latents, so no child is started and no latents are staged. The core encodes every picture of a job or none: both pictures take this way.
+        if job.get("image_b64") or job.get("image_path"):
+            first = first_frame_pixels_prestage(job, emit=emit)
+            job = {**job, "first_frame_pixels_path": first["first_frame_pixels_path"]}
+            staged = _with_first_frame_stage(staged, first)
+        if job.get("image_end_b64") or job.get("image_end_path"):
+            last = last_frame_pixels_prestage(job, emit=emit)
+            job = {**job, "end_frame_pixels_path": last["last_frame_pixels_path"]}
+            staged = _with_last_frame_stage(staged, last)
+    else:
+        if first_frame_wanted(job, family, core_capabilities):
+            first = first_frame_prestage(job, emit=emit)
+            job = {**job, "first_frame_latent_path": first["first_frame_latent_path"]}
+            staged = _with_first_frame_stage(staged, first)
+        # The last frame, the same way (its own child, its own latents file, its own cache entry): the core guides the clip with it. The spec field is the one the H3
+        # route's end-frame latent travels in (`end_frame_latent`); an H3 family never gets here (last_frame_wanted is for the LTX 2.5 families).
+        if last_frame_wanted(job, family, core_capabilities):
+            last = last_frame_prestage(job, emit=emit)
+            job = {**job, "end_frame_latent_path": last["last_frame_latent_path"]}
+            staged = _with_last_frame_stage(staged, last)
     # Z-330: the resident block bank's budget follows the job's geometry (config owns the rule and the flat figure it falls back to)
     # Z-478: against the desktop's live share of the card at this job's start, for the families that have a demand curve (a reading is one PowerShell round trip)
     plan_started_at = time.monotonic()                       # Z-547: a stash older than this belongs to an earlier job
@@ -4770,6 +6145,10 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
     bank_plan["desktop_rows_over_adapter"] = [dict(h) for h in (_reading.get("rows_over_adapter") or [])] if _reading else []
     # Z-819 (Ruling 921/922): complete teardown of Python pre-stage worker host RAM before core runs
     unstack_facts = unstack_host_ram_before_core()
+
+    # M1-043: on a host whose card was read before this job (Linux, vram_live on the hardware block), a card with
+    # less free than the rule assumed gets a smaller bank; unchanged elsewhere (Windows reads the desktop share instead).
+    bank_plan = _bank_plan_on_live_card(bank_plan, family, job, hardware)
     from .ipc import ZethusCoreClient
     connect_started = time.perf_counter()
     client = ZethusCoreClient.connect()
@@ -4790,6 +6169,7 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
         result["job_is_first_since_worker_start"] = job_is_first
     if decision.mode == "hybrid":
         components = staged.get("hybrid_components", [HYBRID_TEXT_ENCODER])
+        post_stage_routes: tuple[str, ...] = ()
         if any(component in ("video_vae", "audio_vae") for component in components):
             # the route keeps the VAE decode + mux here (Z-129 multi-component hybrid):
             # the core returns its final latents as output refs and the Python post-stage
@@ -4797,6 +6177,7 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
             # the route promised a post-stage, so a latent-less result is never returned
             # as if it were a video.
             from . import h3_hybrid
+            post_stage_routes = (h3_hybrid.NATIVE_VAE_ROUTE,)
             try:
                 result = h3_hybrid.h3_poststage(job, result or {}, emit=emit)
             except BaseException as exc:
@@ -4805,10 +6186,19 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
                 # receipt: tell dispatch_generate's release to spare the directory
                 exc.keep_job_staging = True
                 raise
-        routes = dict((result or {}).get("component_routes") or {})
-        for component in components:
-            routes[component] = "python_compatibility"
-        result = {**result, "execution_mode": "hybrid",
+        elif staged.get("decode_outputs"):
+            # IPC 1.5: the core decoded the clip itself (it ran the two VAEs on its own context): this side reads the two files it wrote and muxes them.
+            # A core that answered with latents alone was not the one that advertised the capability, and the job fails by name instead of returning
+            # a latent as if it were a video.
+            from . import h3_hybrid
+            try:
+                result = h3_hybrid.h3_poststage_core(job, result or {}, emit=emit)
+            except BaseException as exc:
+                exc.keep_job_staging = True
+                raise
+        routes = hybrid_component_routes(result, components, kept=post_stage_routes)
+        # a route that kept a component here is hybrid; the core's own text stage keeps none, and then every component ran in the core
+        result = {**result, "execution_mode": "hybrid" if components else "native",
                   "hybrid_components": components, "component_routes": routes,
                   "staging": staged.get("staging"),
                   "staging_flush": staged.get("flush"),
@@ -4831,6 +6221,20 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
             result["image_url"] = url
         else:
             result["video_url"] = url
+
+    if isinstance(result, dict) and staged.get("first_frame"):
+        # what the picture's stage did (the picture's digest, both latents' shapes, the cache entry, the encode's own milliseconds), beside what the core says
+        # it held (result["conditioning"]["first_frame"]): a receipt can show the one picture was staged, and the core held that file
+        result["first_frame_stage"] = {**staged["first_frame"], "breakdown": (staged.get("prestage_breakdown") or {})}
+    if isinstance(result, dict) and staged.get("last_frame"):
+        # the same for the last frame (result["conditioning"]["last_frame"] is what the core says it guided the clip with)
+        result["last_frame_stage"] = {**staged["last_frame"], "breakdown": (staged.get("prestage_breakdown") or {})}
+    if result and not result.get("video_url") and result.get("output_file"):
+        from pathlib import Path
+        out = Path(result["output_file"])
+        # same URL shape the legacy path serves (/outputs/videos/<name>); the core writes under outputs/videos
+        result["video_url"] = f"/outputs/{out.parent.name}/{out.name}" if out.parent.name else f"/outputs/{out.name}"
+    result = convert_export(job, result)     # M1-051: a format other than the core's H.264, made from the clip it wrote
     if result:
         # the attention that actually ran, on the terminal payload (Agent-UI 19:25):
         # job_started carries attention_resolved only while the session lives, so a
@@ -4843,4 +6247,4 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
         # Z-426 / Z-436 (option A): attention_that_ran names the report it took; the Studio's pick is the last resort and a family whose
         # manifest declares its modes never gets a mode outside them.
         stamp_attention_record(result, family, staged)
-    return stamp_geometry_record(stamp_preset_record(result, job), job)
+    return stamp_camera_record(stamp_geometry_record(stamp_preset_record(result, job), job), job)

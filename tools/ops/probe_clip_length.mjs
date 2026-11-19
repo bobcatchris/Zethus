@@ -83,9 +83,62 @@ check("one second is 17 frames on Wan 2.2 and 25 on LTX, so the same choice runs
   lib.clipChoice(wan, 1).frames === 17 && lib.clipChoice(ltx, 1).frames === 25);
 check("five seconds is 81 frames on Wan, 121 on LTX and 124 on MiniMax H3 (17k + 5 cannot land on a whole second)",
   lib.clipChoice(wan, 5).frames === 81 && lib.clipChoice(ltx, 5).frames === 121 && lib.clipChoice(h3, 5).frames === 124);
-check("a stored duration outside the presets lands on the nearest one",
-  lib.clipChoice(wan, 2.4).preset === 2 && lib.clipChoice(wan, 2.6).preset === 3
-    && lib.clipChoice(wan, 99).preset === lib.CLIP_MAX_SECONDS && lib.clipChoice(wan, -4).preset === 1);
+// owner msg-35: a length between the chips is honoured as asked (the Length box), on the family's grid; outside the envelope it
+// still lands on the nearest row. (2.4 s used to snap to the 2 s chip; it is now 2.4 s = 37 frames on Wan 2.2.)
+check("a stored duration inside the envelope is honoured on the family's grid, not snapped to a chip",
+  lib.clipChoice(wan, 2.4).frames === lib.framesForSeconds(wan, 2.4) && lib.clipChoice(wan, 2.4).frames === 37
+    && lib.clipChoice(wan, 2.4).preset === 2.4 && lib.clipChoice(wan, 2.6).preset === 2.6);
+check("a stored duration outside the envelope lands on the nearest row",
+  lib.clipChoice(wan, 99).preset === lib.CLIP_MAX_SECONDS && lib.clipChoice(wan, -4).preset === 1);
+// --- the Length box (owner msg-35) -----------------------------------------------------------------------------
+{
+  const fam = "ltx25_distilled";
+  check("the box accepts the family's envelope: LTX 5 to 30 s, FastH3 5 to 10 s, H3 1 to 5 s, the rest 1 to 5 s",
+    JSON.stringify(lib.lengthRange(fam)) === '{"min":5,"max":30}'
+      && JSON.stringify(lib.lengthRange("h3_fasth3_omni")) === '{"min":5,"max":10}'
+      && JSON.stringify(lib.lengthRange("h3_fl2va")) === '{"min":1,"max":5}'
+      && JSON.stringify(lib.lengthRange("wan22")) === '{"min":1,"max":5}');
+  check("a typed 7 s on LTX runs 169 frames (7.04 s), 7,5 runs 177, 12 s runs 289",
+    lib.typedChoice(ltx, "7", fam).frames === 169 && lib.typedChoice(ltx, "7,5", fam).frames === 177
+      && lib.typedChoice(ltx, "12 s", fam).frames === 289,
+    [lib.typedChoice(ltx, "7", fam).frames, lib.typedChoice(ltx, "7,5", fam).frames, lib.typedChoice(ltx, "12 s", fam).frames].join("/"));
+  check("a typed length past the ceiling is the ceiling (40 s on LTX is the 30 s chip's 721 frames), under the floor is the floor (121)",
+    lib.typedChoice(ltx, "40", fam).frames === 721 && lib.typedChoice(ltx, "1", fam).frames === 121);
+  check("text that is not a number is refused, so the box can put the old value back",
+    ["", "abc", "7 seconds x", "-3", "1e3", "5..5"].every((t) => lib.typedChoice(ltx, t, fam) === null));
+  const chipFrames = lib.clipOptions(ltx, fam).map((r) => r.frames);
+  check("typing a chip's own length gives that chip's count",
+    [5, 10, 15, 20, 25, 30].every((sec) => chipFrames.includes(lib.typedChoice(ltx, String(sec), fam).frames)));
+  let sweepOk = true;
+  let sweepBad = "";
+  for (const [family, clip] of [[fam, ltx], ["wan22", wan], ["h3_fl2va", h3], ["h3_fasth3_omni", h3]]) {
+    const range = lib.lengthRange(family);
+    const floor = lib.framesForSeconds(clip, range.min);
+    const ceil = lib.framesForSeconds(clip, range.max);
+    for (let t = 0; t <= 99; t += 0.25) {
+      const o = lib.typedChoice(clip, String(t), family);
+      const onGrid = o !== null && lib.snapFrames(clip, o.frames) === o.frames;
+      // the stored duration comes back to the same count through the composer's own resolution
+      const back = o !== null && lib.clipChoice(clip, lib.normalizeClipSeconds(o.preset), family).frames === o.frames;
+      if (!(onGrid && back && o.frames >= floor && o.frames <= ceil)) {
+        sweepOk = false;
+        sweepBad = `${family} ${t}: ${JSON.stringify(o)}`;
+        break;
+      }
+    }
+  }
+  check("every typed length 0 to 99 s on every family lands on the grid, inside the floor and the ceiling, and survives the composer", sweepOk, sweepBad);
+}
+{
+  // the wiring of the box, pinned by source (it needs a browser to click; this holds what the click does)
+  const deck = fs.readFileSync(path.join(root, "frontend", "src", "components", "inspector", "InspectorDeck.tsx"), "utf8");
+  const box = fs.readFileSync(path.join(root, "frontend", "src", "components", "inspector", "LengthBox.tsx"), "utf8");
+  check("the deck shows the Length box beside the chips and a pick sets the composer's seconds and the rack's frames, as a chip does",
+    /<LengthBox\s+clip=\{clip\}\s+family=\{family\}\s+frames=\{snappedFrames\}\s+limitSeconds=\{limitSeconds\}\s+onPick=\{\(option\) => \{\s+setClipSeconds\(option\.preset\);[\s\S]*?setRackFrames\(option\.frames\);/.test(deck));
+  check("the box commits on Enter and on leaving it, Escape and non-numeric text put the old value back",
+    /onBlur=\{commit\}/.test(box) && /event\.key === "Enter"/.test(box) && /event\.key === "Escape"/.test(box)
+      && /const option = typedChoice\(clip, typed, family, limitSeconds\);\s+setTyped\(null\);\s+if \(option !== null\) onPick\(option\);/.test(box));
+}
 check("below the minimum, zero and negative requests give the shortest clip",
   [1, 0, -9].every((r) => lib.snapFrames(wan, r) === wan.min_frames && lib.snapFrames(h3, r) === h3.min_frames));
 check("a non-number request (NaN, Infinity) falls back to the default length instead of poisoning the request",

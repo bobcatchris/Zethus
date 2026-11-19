@@ -80,8 +80,8 @@ std::vector<std::uint8_t> q6k_data(std::uint32_t out_features, std::uint32_t in_
   std::vector<std::uint8_t> data(static_cast<std::size_t>(out_features) * (in_features / 256) * 210);
   XorShift rng{seed};
   for (std::size_t i = 0; i < data.size(); i += 210) {
-    for (int k = 0; k < 192; ++k) data[i + k] = static_cast<std::uint8_t>(rng.next());
-    for (int k = 0; k < 16; ++k) data[i + 192 + k] = static_cast<std::uint8_t>(static_cast<std::int8_t>(k * 3 - 20));
+    for (std::size_t k = 0; k < 192; ++k) data[i + k] = static_cast<std::uint8_t>(rng.next());
+    for (int k = 0; k < 16; ++k) data[i + 192 + static_cast<std::size_t>(k)] = static_cast<std::uint8_t>(static_cast<std::int8_t>(k * 3 - 20));
     const std::uint16_t d = f32_to_f16(0.5f);
     data[i + 208] = static_cast<std::uint8_t>(d & 0xff);
     data[i + 209] = static_cast<std::uint8_t>(d >> 8);

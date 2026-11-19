@@ -68,6 +68,8 @@ export interface StudioItem {
   promptUsed?: string;
   /** How long that rewrite took, in seconds, as the engine timed it (absent when the job did not say). */
   promptEnhancerSeconds?: number;
+  /** Seconds the render took, from the click to the finished clip (kept on the shot so it stays readable; absent on older shots and on a re-attached job). */
+  tookS?: number;
   /** What the job had to say about the optional features it was asked for. */
   notes?: string[];
   /**

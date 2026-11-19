@@ -18,6 +18,12 @@ Proves, on the CPU with mock VAE decoders and a real ffmpeg (no GPU, no model):
      dispatch_generate, the post-stage receives the core's result and its
      component_routes merge lands in the receipt; the staging directory is
      cleaned after the artifact exists
+  F. the opt-in native video VAE (ZETHUS_NATIVE_VAE, default off) - against a stand-in
+     for the zethus-h3-vae-decode program: the arguments it is run with, the frames it
+     writes arriving at the muxer, the worker loading only the audio VAE, the receipt
+     naming the route native_opt_in and carrying the program's report, and every way
+     the program can fail (exit status, too few frames, a short file, no program)
+     failing the job loudly with the staging kept
 
 Run:  python tools/ops/probe_h3_poststage.py
 """
@@ -373,6 +379,186 @@ def section_latent_digests() -> None:
     shutil.rmtree(directory, ignore_errors=True)
 
 
+def _fake_vae_program(directory: Path, behaviour: str) -> Path:
+    """A stand-in for zethus-h3-vae-decode: the same arguments, the same two outputs (raw RGB24
+    frames and a JSON report), its argv recorded, and one of four behaviours."""
+    directory.mkdir(parents=True, exist_ok=True)
+    script = directory / f"fake-zethus-h3-vae-decode-{behaviour}"
+    script.write_text(
+        f"#!{sys.executable}\n"
+        "import json, sys\n"
+        "args = sys.argv[1:]\n"
+        "opts = dict(zip(args[::2], args[1::2]))\n"
+        f"open({str(directory / 'argv.json')!r}, 'w').write(json.dumps(args))\n"
+        f"mode = {behaviour!r}\n"
+        f"H, W = {HEIGHT}, {WIDTH}\n"
+        "n = int(opts['--frames'])\n"
+        "if mode == 'fail':\n"
+        "    open(opts['--report'], 'w').write(json.dumps({'ok': False, 'error': {'code': 'device', 'message': 'the card said no'}}))\n"
+        "    sys.stderr.write('zethus-h3-vae-decode: device: the card said no\\n')\n"
+        "    sys.exit(1)\n"
+        "count = n - 3 if mode == 'few' else n\n"
+        "data = b''.join(bytes([f % 251]) * (H * W * 3) for f in range(count))\n"
+        "if mode == 'short_file':\n"
+        "    data = data[:-5]\n"
+        "open(opts['--out'], 'wb').write(data)\n"
+        "open(opts['--report'], 'w').write(json.dumps({'tool': 'zethus-h3-vae-decode', 'ok': True, 'frames_written': count, 'height': H, 'width': W,\n"
+        "    'linear': 'w8a16', 'attention': 'flash', 'activation': 'bf16', 'ms': {'decode': 12.0}}))\n",
+        encoding="utf-8")
+    script.chmod(0o755)
+    return script
+
+
+def section_native_vae_opt_in() -> None:
+    import shutil
+    import tempfile
+
+    from app.engine import engine_bridge, h3_hybrid
+
+    work = Path(tempfile.mkdtemp(prefix="zt_native_vae_", dir=str(ROOT / "Temp")))
+    saved_ck = engine_bridge._ck
+    saved_env = {key: os.environ.get(key) for key in ("ZETHUS_NATIVE_VAE", "ZETHUS_NATIVE_VAE_BIN")}
+    engine_bridge._ck = lambda name: f"/ckpts/{Path(name).name}"      # the program is a stand-in: nothing reads the file
+
+    class ForbiddenVideoVAE:
+        _model_dtype = torch.bfloat16
+
+        def decode(self, latents, uint8_rounding=None):
+            raise AssertionError("the torch video VAE ran although the native one was asked for")
+
+    seen_components: list = []
+
+    def audio_only_vaes(note=None, components=None):
+        seen_components.append(components)
+        return {"video_vae": ForbiddenVideoVAE(), "audio_vae": MockAudioVAE(), "encode_device": None,
+                "release": lambda: None}
+
+    captured: dict = {}
+
+    def finalize(job_id, frames_list, fps, codec, audio=None, sample_rate=None):
+        captured["frames"] = frames_list
+        return {"url": f"/outputs/videos/{job_id}.mp4", "file": str(work / f"{job_id}.mp4"), "bytes": 1,
+                "frames": len(frames_list), "duration_s": len(frames_list) / fps, "codec": codec}
+
+    def run(job_id: str, behaviour: str, backend: dict | None = None):
+        video_path, audio_path = stage_core_latents(job_id)
+        job = {"job_id": job_id, "model_id": "MiniMax-H3-FL2VA_int8_convrot", "resolution": "832x480",
+               "frames": FRAMES, "geometry": GEOMETRY}
+        result = {"job_id": job_id, "output_video_latent": {"path": video_path},
+                  "output_audio_latent": {"path": audio_path}, "component_routes": {"transformer": "native"}}
+        if backend is not None:
+            result["backend"] = backend
+        program = _fake_vae_program(work / behaviour, behaviour)
+        os.environ["ZETHUS_NATIVE_VAE"] = "1"
+        os.environ["ZETHUS_NATIVE_VAE_BIN"] = str(program)
+        return video_path, h3_hybrid.h3_poststage(job, result, emit=lambda e: None, load_vaes=audio_only_vaes,
+                                                  finalize=finalize, staging_root=ROOT), work / behaviour / "argv.json"
+
+    try:
+        os.environ.pop("ZETHUS_NATIVE_VAE", None)
+        check("the native video VAE is off unless asked for", h3_hybrid.native_vae_requested() is False)
+        for word, want in (("1", True), ("true", True), ("ON", True), ("yes", True), ("0", False), ("", False), ("off", False)):
+            os.environ["ZETHUS_NATIVE_VAE"] = word
+            if h3_hybrid.native_vae_requested() is not want:
+                check("ZETHUS_NATIVE_VAE reads its words", False, f"{word!r} -> {not want}")
+                break
+        else:
+            check("ZETHUS_NATIVE_VAE reads its words", True)
+        os.environ["ZETHUS_NATIVE_VAE_BIN"] = str(work / "no_such_program")
+        check("a program that is not a file is not found, and nothing else is searched for",
+              h3_hybrid.find_native_vae_program() is None)
+
+        # the way it should go
+        video_path, out, argv_path = run("h3_post_nv1", "ok", backend={"name": "hip"})
+        argv = json.loads(argv_path.read_text())
+        opts = dict(zip(argv[::2], argv[1::2]))
+        directory = staging.stage_dir(ROOT, "h3_post_nv1")
+        check("the program is run with the checkpoint, the staged latent, the frame count and the core's backend",
+              opts.get("--vae") == "/ckpts/minimax_h3_video_vae_int8_convrot.safetensors" and opts.get("--latent") == video_path
+              and opts.get("--frames") == str(FRAMES) and opts.get("--backend") == "hip"
+              and opts.get("--out") == str(Path(video_path).resolve().parent / "native_vae_frames.rgb")
+              and opts.get("--report") == str(Path(video_path).resolve().parent / "native_vae_report.json"), json.dumps(opts))
+        check("the worker loads only the audio VAE and the torch video VAE never runs",
+              seen_components == [("audio_vae",)], str(seen_components))
+        frames_list = captured.get("frames") or []
+        check("the program's frames reach the muxer as (H, W, 3) uint8 arrays, in order",
+              len(frames_list) == FRAMES and all(f.shape == (HEIGHT, WIDTH, 3) and f.dtype == np.uint8 for f in frames_list)
+              and all(int(f[0, 0, 0]) == i % 251 and int(f[-1, -1, 2]) == i % 251 for i, f in enumerate(frames_list)),
+              f"{len(frames_list)} frames")
+        check("the receipt names the route native_opt_in for the video VAE and keeps the audio VAE on Python",
+              (out.get("component_routes") or {}).get("video_vae") == h3_hybrid.NATIVE_VAE_ROUTE == "native_opt_in"
+              and (out.get("component_routes") or {}).get("audio_vae") == "python_compatibility"
+              and (out.get("component_routes") or {}).get("transformer") == "native", json.dumps(out.get("component_routes")))
+        native = out.get("native_vae") or {}
+        check("the receipt carries the program's report and wall time",
+              native.get("report", {}).get("linear") == "w8a16" and native.get("report", {}).get("attention") == "flash"
+              and native.get("wall_ms", -1) >= 0.0 and native.get("backend") == "hip" and native.get("program", "").endswith("-ok"),
+              json.dumps({k: v for k, v in native.items() if k != "report"}))
+        check("vae_decode_ms is the native decode's and the audio VAE still ran",
+              out.get("vae_decode_ms", -1) >= 0.0 and out.get("audio_vae_ms", -1) >= 0.0)
+        # the bridge writes the receipt's final routes after the post-stage (it once rewrote native_opt_in back to
+        # python_compatibility: the first real stack run caught it)
+        kept = engine_bridge.hybrid_component_routes(
+            out, ["text_encoder", "video_vae", "audio_vae"], kept=(h3_hybrid.NATIVE_VAE_ROUTE,))
+        check("the bridge leaves the post-stage's native_opt_in word for the video VAE and puts the other hybrid components on the worker",
+              kept.get("video_vae") == "native_opt_in" and kept.get("audio_vae") == "python_compatibility"
+              and kept.get("text_encoder") == "python_compatibility" and kept.get("transformer") == "native", json.dumps(kept))
+        check("without the allowance every hybrid component is the worker's, whatever the result says",
+              engine_bridge.hybrid_component_routes({"component_routes": {"video_vae": "native_opt_in"}}, ["video_vae"])
+              == {"video_vae": "python_compatibility"})
+        check("a result with no routes, or none at all, gets only the hybrid components",
+              engine_bridge.hybrid_component_routes(None, ["text_encoder"]) == {"text_encoder": "python_compatibility"}
+              and engine_bridge.hybrid_component_routes({}, []) == {})
+        check("the raw frame file does not outlive the job", not (directory / "native_vae_frames.rgb").exists())
+        check("the staging is cleaned as before once the artifact exists", out.get("staging_cleaned") is True)
+
+        # without a backend in the result the program's own default (cuda) is asked for
+        _, _, argv_path = run("h3_post_nv2", "ok")
+        argv = json.loads(argv_path.read_text())
+        check("a result that names no backend gets the cuda default", dict(zip(argv[::2], argv[1::2])).get("--backend") == "cuda")
+
+        # every way it can go wrong fails the job, with the staging kept
+        for behaviour, needle in (("fail", "the card said no"), ("few", "the job asked for"), ("short_file", "frame file is")):
+            job_id = f"h3_post_nv_{behaviour}"
+            try:
+                run(job_id, behaviour)
+                check(f"a program that {behaviour} fails the job", False, "no error raised")
+            except RuntimeError as exc:
+                check(f"a program that {behaviour} fails the job and says why", needle in str(exc), str(exc)[:160])
+                latent_dir = staging.stage_dir(ROOT, job_id)
+                check(f"...with the staging kept for the receipt ({behaviour})",
+                      (latent_dir / "video_latent.safetensors").is_file()
+                      and not (latent_dir / "native_vae_frames.rgb").exists()
+                      and not (latent_dir / "native_vae_frames.rgb.part").exists())
+            finally:
+                shutil.rmtree(staging.stage_dir(ROOT, job_id), ignore_errors=True)
+        os.environ["ZETHUS_NATIVE_VAE_BIN"] = str(work / "no_such_program")
+        job_id = "h3_post_nv_missing"
+        video_path, audio_path = stage_core_latents(job_id)
+        try:
+            h3_hybrid.h3_poststage({"job_id": job_id, "frames": FRAMES, "geometry": GEOMETRY},
+                                   {"job_id": job_id, "output_video_latent": {"path": video_path},
+                                    "output_audio_latent": {"path": audio_path}},
+                                   emit=lambda e: None, load_vaes=audio_only_vaes, finalize=finalize, staging_root=ROOT)
+            check("a named program that is not there fails the job", False, "no error raised")
+        except RuntimeError as exc:
+            check("a named program that is not there fails the job and names the variable",
+                  "ZETHUS_NATIVE_VAE_BIN" in str(exc), str(exc)[:160])
+        finally:
+            shutil.rmtree(staging.stage_dir(ROOT, job_id), ignore_errors=True)
+    finally:
+        engine_bridge._ck = saved_ck
+        for key, value in saved_env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        for job_id in ("h3_post_nv1", "h3_post_nv2"):
+            shutil.rmtree(staging.stage_dir(ROOT, job_id), ignore_errors=True)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+
 def main() -> int:
     started = time.time()
     print("== Z-142 H3 hybrid post-stage probe ==")
@@ -381,6 +567,7 @@ def main() -> int:
     section_refusals()
     section_staging_retention()
     section_latent_digests()
+    section_native_vae_opt_in()
     section_dispatch_hook()
     failed = [r for r in results if not r["pass"]]
     RECEIPTS.mkdir(parents=True, exist_ok=True)

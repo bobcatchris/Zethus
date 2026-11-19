@@ -51,6 +51,26 @@ zethus_add_test(models_test
 # What a core claims for a family (models/qualification.hpp): the file format and its refusals, the binding to
 # the backend the evidence was earned on, the directory loader, and the repository's own claims checked against
 # the manifests they name and the receipts they cite.
+# NVFP4 layers through the shared safetensors layer reader: a file built from the real-file layers reads back as the reference's bytes in each
+# stored type, the forms not handled yet (AWQ pre_quant_scale, other formats, missing scales, a device view) are refused by name, and whole
+# layers of the real Eros checkpoint decode to sane weights when it is present.
+zethus_add_test(nvfp4_reader_test
+    SOURCES core/nvfp4_reader_test.cpp
+    LIBS zethus_formats zethus_ltx25
+    LABELS real-files
+    SKIPPABLE
+    TIMEOUT 900)
+
+# W4A8 layers (ABI 1.20's format) through the layer reader: the golden layers cut from the real Ref2VA file read back as the Python reference's int8 rows in every form (indices
+# left as they are, a ConvRot weight in float32, bfloat16 and float16), a correction term, another group, no rotation, missing or misshapen tensors and the other readers' forms
+# are refused by name, and whole layers of the real checkpoint read and decode to sane weights when it is present.
+zethus_add_test(w4a8_reader_test
+    SOURCES core/w4a8_reader_test.cpp
+    LIBS zethus_formats zethus_ltx25
+    LABELS real-files
+    SKIPPABLE
+    TIMEOUT 900)
+
 # The LoRA adapter math (Z-174): PEFT's factor and update against the same arithmetic in double, on bf16, int8 and fp8
 # bases, and the two write-back forms. Host code only.
 zethus_add_test(lora_math_test
@@ -76,13 +96,6 @@ zethus_add_test(ltx25_lora_factor_parity_test
 # present (skipped without it). Host code only: no HIP, no GPU.
 zethus_add_test(ltx25_fp8_weights_test
     SOURCES models/ltx25_fp8_weights_test.cpp
-    LIBS zethus_ltx25 zethus_formats
-    LABELS real-files
-    SKIPPABLE
-    TIMEOUT 600)
-
-zethus_add_test(w4a8_reader_test
-    SOURCES core/w4a8_reader_test.cpp
     LIBS zethus_ltx25 zethus_formats
     LABELS real-files
     SKIPPABLE
@@ -224,6 +237,9 @@ zethus_add_test(wan22_vae_checkpoint_test
 set(Z153_UNCENSORED_DEPS zethus_ltx25 zethus_models)
 if(TARGET zethus_backend_hip)
   list(APPEND Z153_UNCENSORED_DEPS zethus_backend_hip)
+endif()
+if(TARGET zethus_backend_cuda)
+  list(APPEND Z153_UNCENSORED_DEPS zethus_backend_cuda)
 endif()
 zethus_add_test(ltx25_uncensored_pipeline_test
     SOURCES core/ltx25_uncensored_pipeline_test.cpp
@@ -377,6 +393,13 @@ zethus_add_test(swiglu_acc_test
     SOURCES backends/swiglu_acc_test.cpp
     LIBS zethus_backend_kit)
 
+# FLASH_ATTN on the host (ABI 1.17: heads of 128 and of 64): the descriptor rules for both widths, the geometry they bind, the shared geometry check's
+# strictness (64 only where a runner asks for it), the value scratch, and the host reference held to an exact double-precision softmax over ragged
+# shapes, a wider row stride and a peaked softmax, with a mutation check on the scale. CPU only, no plugin, no lease.
+zethus_add_test(flash_attn_test
+    SOURCES backends/flash_attn_test.cpp
+    LIBS zethus_backend_kit)
+
 # VSA_SELECT (ABI 1.13), the tile selection of FastH3 Omni's VSA attention as one operation over the float32 tile scores: the descriptor rules, the
 # buffer list, and the host reference held to the definition of the header written again as a different algorithm (counting the tiles that beat each
 # one where the reference sorts), over scores with ties, NaNs, infinities and zeros of both signs and over tables of every shape the layouts and the
@@ -406,6 +429,26 @@ zethus_add_test(host_ops_parallel_throw_test
 # plugin, no lease.
 zethus_add_test(dequant_q6_k_test
     SOURCES backends/dequant_q6_k_test.cpp
+    LIBS zethus_backend_kit)
+
+# DEQUANT_NVFP4 (ABI 1.18), the decode of an NVFP4 weight: the descriptor rules, the buffer list, and the host reference held to the
+# definition written again per element, to layers cut from a real ComfyUI file and to a run of rows. CPU only, no plugin, no lease.
+zethus_add_test(dequant_nvfp4_test
+    SOURCES backends/dequant_nvfp4_test.cpp
+    LIBS zethus_backend_kit)
+
+# DEQUANT_W4A8 (ABI 1.20), the decode of a W4A8 weight to int8 rows: the descriptor rules, the buffer list, and the host reference held to the
+# definition written again per element, to the ties and bounds of the rounding, to layers cut from a real file and to a run of rows. CPU only,
+# no plugin, no lease.
+zethus_add_test(dequant_w4a8_test
+    SOURCES backends/dequant_w4a8_test.cpp
+    LIBS zethus_backend_kit)
+
+# QUANT_NVFP4 and GEMM_NVFP4 (ABI 1.19), the product of an NVFP4 layer on the card's 4-bit units: the descriptor rules, the buffer lists, the
+# quantizer's two roundings held to a brute-force search, the quantized activation held to the definition written again and the product to the
+# dequantized operands multiplied. CPU only, no plugin, no lease.
+zethus_add_test(quant_gemm_nvfp4_test
+    SOURCES backends/quant_gemm_nvfp4_test.cpp
     LIBS zethus_backend_kit)
 
 # The conformance suite against the host-only mock plugin, on every build and every machine.
@@ -480,6 +523,15 @@ if(ZETHUS_ENABLE_HIP)
       TIMEOUT 1800)
   target_compile_definitions(wan22_hip_real_pipeline_test PRIVATE ZETHUS_WAN22_HIP_REAL=1)
 
+  # What one linear layer costs in NVFP4 and in W4A8 on this card, at the Ref2VA layers' sizes: the table that says which 4-bit format a card without
+  # FP4 units multiplies faster. A benchmark: asserts nothing about speed, skipped without the lease.
+  zethus_add_test(hip_quant_layer_bench_test
+      SOURCES backends/quant_layer_bench_test.cpp
+      LIBS zethus_backend_host zethus_formats
+      DEPENDS zethus_backend_hip
+      GPU
+      TIMEOUT 900)
+
   # Z-279 (plan A.3 H-3): what a bank block's decode costs on this card with nothing else running - the traffic-only
   # component of H-1's `d`, so a larger measured figure names contention rather than the kernel. A benchmark: skipped
   # unless ZETHUS_DECODE_BENCH=1, like the flash and VSA benches.
@@ -509,10 +561,16 @@ if(ZETHUS_ENABLE_HIP)
 
   # The plugin's compiled operation kernels, read as files (ELF, target, entry points). No GPU and no vendor library.
   get_property(_zethus_hip_ops_images GLOBAL PROPERTY ZETHUS_HIP_OPS_IMAGES)
+  get_property(_zethus_hip_attn_images GLOBAL PROPERTY ZETHUS_HIP_ATTN_IMAGES)
+  get_property(_zethus_hip_veda_images GLOBAL PROPERTY ZETHUS_HIP_VEDA_IMAGES)
   zethus_add_test(hip_image_test
       SOURCES backends/hip_image_test.cpp
       DEPENDS zethus_backend_hip)
-  target_compile_definitions(hip_image_test PRIVATE ZETHUS_HIP_OPS_IMAGES="${_zethus_hip_ops_images}")
+  target_compile_definitions(hip_image_test PRIVATE
+      ZETHUS_HIP_OPS_IMAGES="${_zethus_hip_ops_images}"
+      ZETHUS_HIP_ATTN_IMAGES="${_zethus_hip_attn_images}"
+      ZETHUS_HIP_VEDA_IMAGES="${_zethus_hip_veda_images}"
+      ZETHUS_HIP_GFX12_CODE_OBJECT_VERSION="${ZETHUS_HIP_GFX12_CODE_OBJECT_VERSION}")
 
   # The device half, on the real GPU. Skipped (exit 77) unless the lease-gated runner holds the lease.
   zethus_add_test(hip_gpu_test
@@ -610,6 +668,22 @@ if(ZETHUS_ENABLE_HIP)
       GPU
       TIMEOUT 900)
 
+  # DEQUANT_NVFP4 (ABI 1.18) and DEQUANT_W4A8 (ABI 1.20) on the card, held to the host references to the bit (the CUDA files' cases, against the HIP plugin).
+  # Skipped (exit 77) unless the lease-gated runner holds the lease.
+  zethus_add_test(hip_dequant_nvfp4_test
+      SOURCES backends/hip_dequant_nvfp4_test.cpp
+      LIBS zethus_backend_host zethus_formats zethus_ltx25
+      DEPENDS zethus_backend_hip
+      GPU
+      TIMEOUT 900)
+
+  zethus_add_test(hip_dequant_w4a8_test
+      SOURCES backends/hip_dequant_w4a8_test.cpp
+      LIBS zethus_backend_host zethus_formats
+      DEPENDS zethus_backend_hip
+      GPU
+      TIMEOUT 900)
+
   # What the bf16 GEMM reaches at the LTX 2.5 block's shapes (312 and 1,248 tokens) and what one
   # block of Q6_K weights costs to upload: a table, no assertions. Skipped (exit 77) unless the
   # lease-gated runner holds the lease.
@@ -627,6 +701,15 @@ if(ZETHUS_ENABLE_HIP)
   zethus_add_test(hip_async_upload_test
       SOURCES backends/hip_async_upload_test.cpp
       LIBS zethus_backend_host zethus_backend_kit
+      DEPENDS zethus_backend_hip
+      GPU
+      TIMEOUT 900)
+
+  # How the card's bfloat16 GEMM rounds: every output of a float32-accumulated bfloat16 product against the exact value rounded to nearest even and by truncation, for each
+  # implementation the plugin lists. Skipped (exit 77) unless the lease-gated runner holds the lease; needs no checkpoint.
+  zethus_add_test(hip_bf16_rounding_test
+      SOURCES backends/hip_bf16_rounding_test.cpp
+      LIBS zethus_backend_host
       DEPENDS zethus_backend_hip
       GPU
       TIMEOUT 900)
@@ -675,6 +758,17 @@ if(ZETHUS_ENABLE_HIP)
       SKIPPABLE
       TIMEOUT 7200)
 
+  # The same W4A8 cases of h3_w8a8_block_test on the HIP plugin (see cuda_h3_w4a8_block_test): the card's own DEQUANT_W4A8 and its streaming. No checkpoint; skipped
+  # without the lease. native/tools/run_gpu_check_amd.py takes the test's name and `--filter h3_w4a8`.
+  zethus_add_test(hip_h3_w4a8_block_test
+      SOURCES models/h3_w8a8_block_test.cpp
+      LIBS zethus_h3
+      DEPENDS zethus_backend_hip zethus_backend_mock
+      GPU
+      ARGS h3_w4a8
+      TIMEOUT 900)
+  target_compile_definitions(hip_h3_w4a8_block_test PRIVATE ZETHUS_W4A8_BLOCK_HIP=1)
+
   # The Veda sparse attention (Z-126) on the card: the layer of h3_veda_test's synthetic bundle through the plugin's TILE_SCORES,
   # GATHER_TILES, TRIP_POOL, VEDA_SPARSE_ATTN and SCATTER_TILES (heads that do not start at the first, chunks of one head, the scores on
   # the host), against the host reference's answer to the same job and the float64 oracle. The same source as h3_veda_test with
@@ -686,6 +780,51 @@ if(ZETHUS_ENABLE_HIP)
       GPU
       TIMEOUT 900)
   target_compile_definitions(h3_veda_hip_test PRIVATE ZETHUS_H3_VEDA_HIP=1)
+
+  # The core's own H3 stages on the AMD card, the twins of the CUDA lane's tests (the same sources; ZETHUS_H3_TEST_HIP or ZETHUS_*_HIP chooses the plugin): the text
+  # encoder (the real NVFP4 checkpoint through the card's decoded-weight route, against the engine's states; the 4-bit product is not run, the plugin has none), the
+  # audio decoder, the video VAE's decode and encode, and the vision tower. Skipped (exit 77) without the lease, the checkpoint or the golden files (native/tools/h3_*_golden.py).
+  foreach(hip_h3 text audio)
+    zethus_add_test(hip_h3_${hip_h3}_test
+        SOURCES models/cuda_h3_${hip_h3}_test.cpp
+        LIBS zethus_h3 zethus_models
+        DEPENDS zethus_backend_hip zethus_backend_mock
+        GPU
+        LABELS real-files
+        SKIPPABLE
+        TIMEOUT 7200)
+    target_compile_definitions(hip_h3_${hip_h3}_test PRIVATE ZETHUS_H3_TEST_HIP=1)
+  endforeach()
+
+  zethus_add_test(hip_h3_video_vae_golden_test
+      SOURCES models/h3_video_vae_golden_test.cpp
+      LIBS zethus_h3_vae zethus_models zethus_formats
+      DEPENDS zethus_backend_hip zethus_backend_mock
+      GPU
+      LABELS real-files
+      SKIPPABLE
+      TIMEOUT 3600)
+  target_compile_definitions(hip_h3_video_vae_golden_test PRIVATE ZETHUS_VAE_GOLDEN_HIP=1)
+
+  zethus_add_test(hip_h3_video_vae_encoder_test
+      SOURCES models/h3_video_vae_encoder_test.cpp
+      LIBS zethus_h3_vae zethus_models zethus_formats
+      DEPENDS zethus_backend_hip zethus_backend_mock
+      GPU
+      LABELS real-files
+      SKIPPABLE
+      TIMEOUT 3600)
+  target_compile_definitions(hip_h3_video_vae_encoder_test PRIVATE ZETHUS_VAE_ENCODER_HIP=1)
+
+  zethus_add_test(hip_h3_vision_test
+      SOURCES models/h3_vision_test.cpp
+      LIBS zethus_h3 zethus_models zethus_formats
+      DEPENDS zethus_backend_hip zethus_backend_mock
+      GPU
+      LABELS real-files
+      SKIPPABLE
+      TIMEOUT 3600)
+  target_compile_definitions(hip_h3_vision_test PRIVATE ZETHUS_VISION_HIP=1)
 
   # Z-179: the unmerged adapter branch on the card (t = x A^T, then dst += factor * (t B^T) with beta = 1) against
   # `zethus::lora::branch()` on the host, plus a factor of zero leaving the finished product bit-identical. No checkpoint,
@@ -813,6 +952,21 @@ if(ZETHUS_ENABLE_HIP)
       TIMEOUT 900)
   target_compile_definitions(ltx25_joint_adapter_hip_test PRIVATE ZETHUS_JOINT_TEST_HIP=1)
 
+  # W8A8 for the LTX stages on the AMD card: the twin of cuda_ltx25_w8a8_test (the "w8a8" cases of ltx25_joint_test, the suite ltx25_w8a8) on the HIP plugin.
+  # A block run W8A8 against the W8A16 block (the activation rounding, in numbers), the option and the variable, the refusals, and every way the model holds
+  # its blocks (reloaded, streamed ahead, kept in the bank) giving the same bits through the rocBLAS int8 GEMM and the ROTATE_QUANT_INT8 / DEQUANT_ACC
+  # kernels. No checkpoint; skipped (exit 77) without the lease. Auto does not pick W8A8 on gfx1201 (the case that says so runs here too); the form is asked
+  # for with BlockOptions::int8_linear or ZETHUS_LTX_LINEAR=w8a8. native/tools/run_gpu_check_amd.py forwards the ARGS registered here to the binary
+  # (`--test ltx25_w8a8_hip_test`; --filter chooses another subset).
+  zethus_add_test(ltx25_w8a8_hip_test
+      SOURCES models/ltx25_joint_test.cpp
+      LIBS zethus_ltx25
+      DEPENDS zethus_backend_hip zethus_backend_mock
+      GPU
+      ARGS w8a8
+      TIMEOUT 900)
+  target_compile_definitions(ltx25_w8a8_hip_test PRIVATE ZETHUS_JOINT_TEST_HIP=1)
+
   # The official adapters through a real block on the card: ltx25_adapter_real_test's cases on the AMD plugin. Skipped without the lease, the
   # checkpoint, the goldens or the adapter files.
   zethus_add_test(ltx25_adapter_real_hip_test
@@ -873,6 +1027,17 @@ if(ZETHUS_ENABLE_HIP)
       SKIPPABLE
       TIMEOUT 7200)
 
+  # The video encoder with the real checkpoint on the HIP plugin, every one of its 14 steps against the engine's own golden (a picture and a clip):
+  # float32 teacher-forced and free-running, and the bfloat16 production path. Skipped without the lease, the file or the goldens.
+  zethus_add_test(ltx25_video_encoder_hip_test
+      SOURCES models/ltx25_video_encoder_hip_test.cpp
+      LIBS zethus_ltx25 zethus_models
+      DEPENDS zethus_backend_hip zethus_backend_mock
+      GPU
+      LABELS real-files
+      SKIPPABLE
+      TIMEOUT 7200)
+
   # The audio decoder (Z-092) with the real checkpoint on the HIP plugin, every one of its 16 steps against the engine's own golden:
   # float32 teacher-forced and free-running, and the bfloat16 production path. Skipped without the lease, the file or the golden.
   zethus_add_test(ltx25_audio_vae_hip_test
@@ -905,6 +1070,34 @@ if(ZETHUS_ENABLE_HIP)
       LABELS real-files
       SKIPPABLE
       TIMEOUT 3600)
+
+  # The distilled LTX 2.5 route end to end on the AMD card: cuda_ltx25_distilled_run_test's source, built a second time for the HIP plugin (it defines
+  # the plugin's name, the label and the suite). The real int8 checkpoints, synthetic staged text unless ZETHUS_TEST_LTX_TEXT / _GEMMA_IDS name a real
+  # prompt's, the transformer streamed block by block through the copy stream; a bring-up run and the determinism gate (a second run gives byte-identical
+  # latents), not a quality claim. The size is ZETHUS_TEST_LTX_WIDTH / _HEIGHT / _FRAMES; skipped without the checkpoints under ZETHUS_CKPTS_DIR.
+  zethus_add_test(hip_ltx25_distilled_run_test
+      SOURCES core/cuda_ltx25_distilled_run_test.cpp
+      LIBS zethus_ltx25 zethus_models
+      DEPENDS zethus_backend_hip
+      GPU
+      LABELS real-files
+      SKIPPABLE
+      TIMEOUT 3600)
+  target_compile_definitions(hip_ltx25_distilled_run_test PRIVATE ZETHUS_RUN_BACKEND="hip" ZETHUS_RUN_LABEL="HIP" ZETHUS_RUN_SUITE=hip_ltx25_distilled)
+
+  # The uncensored twin of the HIP distilled run (M1-024: the uncensored family on the 9070 XT): the same harness source driving the Q6_K GGUF family
+  # (ZETHUS_RUN_TEST_UNCENSORED), with the same size, text, picture and repeat knobs, so that a gateway session on the AMD cell holds the uncensored
+  # jobs against receipts of the same kind. The Q6_K layers are decoded on the card (DEQUANT_Q6_K) and the cache keeps what fits resident. Skipped
+  # without the files under ZETHUS_CKPTS_DIR.
+  zethus_add_test(hip_ltx25_uncensored_run_test
+      SOURCES core/cuda_ltx25_distilled_run_test.cpp
+      LIBS zethus_ltx25 zethus_models
+      DEPENDS zethus_backend_hip
+      GPU
+      LABELS real-files
+      SKIPPABLE
+      TIMEOUT 3600)
+  target_compile_definitions(hip_ltx25_uncensored_run_test PRIVATE ZETHUS_RUN_BACKEND="hip" ZETHUS_RUN_LABEL="HIP" ZETHUS_RUN_SUITE=hip_ltx25_uncensored ZETHUS_RUN_TEST_UNCENSORED=1)
 endif()
 
 if(ZETHUS_ENABLE_CUDA)
@@ -919,6 +1112,20 @@ if(ZETHUS_ENABLE_CUDA)
     target_compile_definitions(cuda_static_test PRIVATE ZETHUS_CUDA_STUB_HEADERS=1)
   endif()
 
+  # The plugin's compiled operation kernels, read as files (ELF, SM version, entry points). No GPU and no vendor library. Not registered in
+  # the stub-header configuration, which has no compiler for device code and so no image.
+  get_property(_zethus_cuda_ops_images GLOBAL PROPERTY ZETHUS_CUDA_OPS_IMAGES)
+  get_property(_zethus_cuda_veda_images GLOBAL PROPERTY ZETHUS_CUDA_VEDA_IMAGES)
+  get_property(_zethus_cuda_attn_images GLOBAL PROPERTY ZETHUS_CUDA_ATTN_IMAGES)
+  if(_zethus_cuda_ops_images)
+    zethus_add_test(cuda_image_test
+        SOURCES backends/cuda_image_test.cpp
+        DEPENDS zethus_backend_cuda)
+    target_compile_definitions(cuda_image_test PRIVATE ZETHUS_CUDA_OPS_IMAGES="${_zethus_cuda_ops_images}"
+                                                       ZETHUS_CUDA_VEDA_IMAGES="${_zethus_cuda_veda_images}"
+                                                       ZETHUS_CUDA_ATTN_IMAGES="${_zethus_cuda_attn_images}")
+  endif()
+
   # The device half needs a real toolkit and an NVIDIA GPU; skipped (exit 77) without the lease. It is built
   # in the stub configuration too so its source is compiled on every build, but it can only pass against a
   # plugin that was built with NVIDIA's headers (the stub plugin refuses to create a context).
@@ -928,6 +1135,404 @@ if(ZETHUS_ENABLE_CUDA)
       DEPENDS zethus_backend_cuda
       GPU
       TIMEOUT 900)
+
+  # The per-operation device tests of ABI 1.9 to 1.15, ported from the HIP ones (cuda_<name>_test.cpp is hip_<name>_test.cpp with the plugin it
+  # loads and the names changed; they drive the plugin through the C ABI only). Each holds one operation to the definition the host test holds
+  # its reference to, to the bit, at the shapes of the models. All skipped (exit 77) unless the lease-gated runner holds the lease.
+  #   ROW_NORM          the 256-thread fixed tree, every width 1..5376 (the wave-a-row kernel and the block-a-row kernel are the same operation)
+  #   HEAD_ROPE         the chain it replaces (ROW_NORM, exchange GEMM, MUL, MUL, ADD) on the same card
+  #   SWIGLU_ACC        the chain it replaces (DEQUANT_ACC x2, ROW_NORM with SILU, MUL) on the same card
+  #   VSA_SELECT        the host reference, to the word, incl. the most tiles the kernel's shared memory holds
+  #   CONVERT_ROWS      the definition, incl. the case where a fused multiply-add would give another answer
+  #   W8A8              ROTATE_QUANT_INT8 (narrow and the wide, dynamic-shared-memory kernel) and DEQUANT_ACC, host reference and engine goldens
+  #   DEQUANT_Q6_K      the host reference (formats/gguf's dequantizer), to the bit
+  zethus_add_test(cuda_row_norm_test
+      SOURCES backends/cuda_row_norm_test.cpp
+      LIBS zethus_backend_host
+      DEPENDS zethus_backend_cuda
+      GPU
+      TIMEOUT 900)
+  zethus_add_test(cuda_head_rope_test
+      SOURCES backends/cuda_head_rope_test.cpp
+      LIBS zethus_backend_host
+      DEPENDS zethus_backend_cuda
+      GPU
+      TIMEOUT 900)
+  zethus_add_test(cuda_swiglu_acc_test
+      SOURCES backends/cuda_swiglu_acc_test.cpp
+      LIBS zethus_backend_host
+      DEPENDS zethus_backend_cuda
+      GPU
+      TIMEOUT 900)
+  zethus_add_test(cuda_vsa_select_test
+      SOURCES backends/cuda_vsa_select_test.cpp
+      LIBS zethus_backend_host zethus_backend_kit zethus_formats
+      DEPENDS zethus_backend_cuda
+      GPU
+      TIMEOUT 900)
+  zethus_add_test(cuda_convert_rows_test
+      SOURCES backends/cuda_convert_rows_test.cpp
+      LIBS zethus_backend_host zethus_formats
+      DEPENDS zethus_backend_cuda
+      GPU
+      TIMEOUT 900)
+  zethus_add_test(cuda_w8a8_test
+      SOURCES backends/cuda_w8a8_test.cpp
+      LIBS zethus_backend_host zethus_backend_kit zethus_formats
+      DEPENDS zethus_backend_cuda
+      GPU
+      TIMEOUT 900)
+  zethus_add_test(cuda_dequant_q6_k_test
+      SOURCES backends/cuda_dequant_q6_k_test.cpp
+      LIBS zethus_backend_host zethus_formats
+      DEPENDS zethus_backend_cuda
+      GPU
+      TIMEOUT 900)
+
+  # DEQUANT_NVFP4 (ABI 1.18) on the card: the NVFP4 decode held to the host reference bit for bit, to the golden layers' Python bytes and to three
+  # whole real Eros layers read by the core's own reader. Skipped (exit 77) unless the lease-gated runner holds the lease.
+  zethus_add_test(cuda_dequant_nvfp4_test
+      SOURCES backends/cuda_dequant_nvfp4_test.cpp
+      LIBS zethus_backend_host zethus_formats zethus_ltx25
+      DEPENDS zethus_backend_cuda
+      GPU
+      TIMEOUT 900)
+
+  # What one linear layer costs in NVFP4 (decoded, and the FP4 matrix unit's own product) and in W4A8, on this card, at the Ref2VA layers' sizes. A
+  # benchmark: asserts nothing about speed, skipped without the lease.
+  zethus_add_test(cuda_quant_layer_bench_test
+      SOURCES backends/quant_layer_bench_test.cpp
+      LIBS zethus_backend_host zethus_formats
+      DEPENDS zethus_backend_cuda
+      GPU
+      TIMEOUT 900)
+
+  # DEQUANT_W4A8 (ABI 1.20) on the card: the W4A8 decode (4-bit indices, E4M3 group scales, a 16-entry codebook, int8 rows out) held to the host reference
+  # bit for bit and to the golden layers' Python bytes, at odd offsets with guard bytes, and timed at the layers of a Ref2VA block. Skipped (exit 77)
+  # unless the lease-gated runner holds the lease.
+  zethus_add_test(cuda_dequant_w4a8_test
+      SOURCES backends/cuda_dequant_w4a8_test.cpp
+      LIBS zethus_backend_host zethus_formats
+      DEPENDS zethus_backend_cuda
+      GPU
+      TIMEOUT 900)
+
+  # QUANT_NVFP4 and GEMM_NVFP4 (ABI 1.19) on the card: the activation's rounding to NVFP4 held to the host reference bit for bit (including on every tie of
+  # its two roundings), the 4-bit matrix product held to the decoded operands multiplied, the two as the W4A4 chain, alignment, a tile row of the layer, and
+  # what they cost at an Eros block. Skipped (exit 77) unless the lease-gated runner holds the lease.
+  zethus_add_test(cuda_gemm_nvfp4_test
+      SOURCES backends/cuda_gemm_nvfp4_test.cpp
+      LIBS zethus_backend_host zethus_formats
+      DEPENDS zethus_backend_cuda
+      GPU
+      TIMEOUT 900)
+
+  # ABI 1.16 on the card: the plugin's own count of the device memory it holds, held to the shared conformance cases (the ones the mock runs) and
+  # to the property that a chain of operation runs leaves the live total where it started with the peak settling. Port of
+  # hip_memory_counter_test.cpp, the chain made of the operations the CUDA plugin has. Skipped (exit 77) unless the lease-gated runner holds the lease.
+  zethus_add_test(cuda_memory_counter_test
+      SOURCES backends/cuda_memory_counter_test.cpp
+      LIBS zethus_backend_host zethus_formats zethus_backend_kit
+      DEPENDS zethus_backend_cuda zethus_backend_mock
+      GPU
+      TIMEOUT 300)
+
+  # ABI 1.10 on the card: the copy stream's ordering against the compute (the copy waits for the mark's work, bit for bit), the staging ring's
+  # turnover, and what the overlap buys. Port of hip_async_upload_test.cpp; the product it overlaps with is cuBLAS's int8 GemmEx.
+  zethus_add_test(cuda_async_upload_test
+      SOURCES backends/cuda_async_upload_test.cpp
+      LIBS zethus_backend_host zethus_backend_kit
+      DEPENDS zethus_backend_cuda
+      GPU
+      TIMEOUT 900)
+
+  # What the cuBLAS runner reaches on the card by element type and shape (printed, not a gate): the linear layers of the LTX route, the batched
+  # products of composed attention, and the peaks. A kernel written beside the library (the convolution, the attention) is set against it.
+  zethus_add_test(cuda_gemm_bench_test
+      SOURCES backends/cuda_gemm_bench_test.cpp
+      LIBS zethus_backend_host
+      DEPENDS zethus_backend_cuda
+      GPU
+      TIMEOUT 600)
+
+  # Z-179 / Z-243 on the card: the unmerged adapter branch (t = x A^T, then dst += factor * (t B^T) with beta = 1; the LTX path's own
+  # `fill_device_branches` and `add_device_branches`) against `zethus::lora::branch()` on the host, in a bf16 and in an f32 destination, and a
+  # factor of zero leaving the finished product bit-identical. Port of hip_lora_branch_test.cpp. No checkpoint, no model: buffers and factors
+  # only. Skipped (exit 77) unless the lease-gated runner holds the lease.
+  zethus_add_test(cuda_lora_branch_test
+      SOURCES backends/cuda_lora_branch_test.cpp
+      LIBS zethus_ltx25 zethus_lora zethus_backend_host
+      DEPENDS zethus_backend_cuda
+      GPU
+      TIMEOUT 300)
+
+  # The matrix-core CONV and CONV_TRANSPOSE (bf16, channels in multiples of 8): the geometries the kernel has to carry against the shared
+  # operation oracle (tile edges, strides, dilations, groups, padding, the transposed layers, unaligned and guarded operands), and a printed
+  # comparison with the float32 kernels on the layers of the video decoder (speed, and how far apart the two results are).
+  zethus_add_test(cuda_conv_mma_test
+      SOURCES backends/cuda_conv_mma_test.cpp
+      LIBS zethus_backend_host zethus_formats
+      DEPENDS zethus_backend_cuda
+      GPU
+      TIMEOUT 900)
+
+  # The depthwise CONV and CONV_TRANSPOSE (one channel to a group: a vocoder's anti-aliasing filters): every geometry the ABI allows a depthwise layer,
+  # four type pairs, judged by the operation oracle with guard elements AND compared byte for byte with the tiled kernels' result of the same request
+  # (ZETHUS_CONV_DEPTHWISE=off), plus the speed on the shapes a vocoder sends (a request that stayed on the tiled kernels would still be correct).
+  zethus_add_test(cuda_conv_depthwise_test
+      SOURCES backends/cuda_conv_depthwise_test.cpp
+      LIBS zethus_backend_host zethus_formats
+      DEPENDS zethus_backend_cuda
+      GPU
+      TIMEOUT 900)
+
+  # The Veda tile-order operations (GATHER_TILES, SCATTER_TILES, TRIP_POOL, TILE_SCORES, SCATTER_GATED) on the card, through the C ABI, against the
+  # host reference: movement exact at every alignment the ABI allows, the pool and the gated return to the bit, the predictor's scores to a tolerance
+  # with the same kept tiles. Synthetic data (nothing depends on the committed H3 goldens). Routing cases run without a GPU.
+  zethus_add_test(cuda_veda_test
+      SOURCES backends/cuda_veda_test.cpp
+      LIBS zethus_backend_host zethus_backend_kit
+      DEPENDS zethus_backend_cuda
+      GPU
+      TIMEOUT 900)
+
+  # FLASH_ATTN and VEDA_SPARSE_ATTN of the CUDA plugin (zethus_attn_kernels.cu) through the C ABI, judged against the host reference and an exact
+  # double-precision softmax; the routing half needs no GPU. The sparse operation's bit-for-bit claim is cuda_veda_oracle_test's, below.
+  zethus_add_test(cuda_attn_test
+      SOURCES backends/cuda_attn_test.cpp
+      LIBS zethus_backend_host zethus_backend_kit
+      DEPENDS zethus_backend_cuda
+      GPU
+      TIMEOUT 900)
+
+  # VEDA_SPARSE_ATTN against the kernel the ABI defines it by, byte for byte: the reference (veda/sparse_bf16.py) compiled for sm_120 by Triton on
+  # the CPU (native/tools/h3_veda_oracle_sm120.py writes Temp/golden/veda_sparse_bf16_sm120.cubin, not committed), loaded by the test through the
+  # driver API and launched next to the plugin's own kernel on the same inputs. The test drives the vendor stack itself (zethus/cuda/vendor.hpp), so it
+  # compiles the plugin's loader in and needs the toolkit's headers: not in the stub-header configuration. Skipped (exit 77) without the lease or the
+  # cubin.
+  if(ZETHUS_CUDA_TOOLKIT_INCLUDE_DIR)
+    zethus_add_test(cuda_veda_oracle_test
+        SOURCES backends/cuda_veda_oracle_test.cpp "${ZETHUS_REPO_ROOT}/native/backends/cuda/src/vendor.cpp"
+        LIBS zethus_backend_host zethus_backend_kit
+        DEPENDS zethus_backend_cuda
+        GPU SKIPPABLE
+        TIMEOUT 900)
+    target_include_directories(cuda_veda_oracle_test PRIVATE "${ZETHUS_REPO_ROOT}/native/backends/cuda/include")
+    zethus_vendor_include(cuda_veda_oracle_test "${ZETHUS_CUDA_TOOLKIT_INCLUDE_DIR}")
+  endif()
+
+  # The graph-level device tests of the LTX 2.5 components, ported from the HIP lane's ltx25_<name>_hip_test.cpp (the plugin they load and the
+  # names changed; the shared golden harnesses and their stated tolerances are the same files): the real checkpoint on the CUDA plugin, judged
+  # against the engine's own golden tensors (regenerated on the CPU: native/tools/ltx_<name>_golden.py writes them under Temp/golden/, not
+  # committed). Skipped (exit 77) without the lease, the checkpoint or the golden file.
+  foreach(cuda_golden vocoder audio_vae video_vae upscaler)
+    zethus_add_test(cuda_ltx25_${cuda_golden}_test
+        SOURCES models/cuda_ltx25_${cuda_golden}_test.cpp
+        LIBS zethus_ltx25 zethus_models
+        DEPENDS zethus_backend_cuda zethus_backend_mock
+        GPU
+        LABELS real-files
+        SKIPPABLE
+        TIMEOUT 3600)
+  endforeach()
+
+  # The graphs above the components, same arrangement (ported from ltx25_<name>_hip_test.cpp): one real transformer block (0, 24, 47), the whole video
+  # transformer, the text conditioning head (feature projection + embeddings connector), the audio stream, the distilled sampler, the passes with held
+  # tokens and the second pass, and the joint audio/video forward with its two chains. Each is judged against the engine's own tensors with the
+  # shared harness's stated tolerances; skipped (exit 77) without the lease, the checkpoint or the golden files (native/tools/ltx_<name>_golden.py,
+  # regenerated on the CPU).
+  foreach(cuda_golden block transformer connector audio sampler pass joint joint_chain joint_second_pass)
+    zethus_add_test(cuda_ltx25_${cuda_golden}_test
+        SOURCES models/cuda_ltx25_${cuda_golden}_test.cpp
+        LIBS zethus_ltx25 zethus_models
+        DEPENDS zethus_backend_cuda zethus_backend_mock
+        GPU
+        LABELS real-files
+        SKIPPABLE
+        TIMEOUT 7200)
+  endforeach()
+
+  # The LTX 2.5 tests that judge one way of holding the weights against another on the real files, not against goldens (ported from
+  # ltx25_<name>_hip_test.cpp): the joint forward of the real checkpoint with the model holding its blocks made-anew, resident, streamed ahead and
+  # host-fed (the velocities must be the same bits, a cancel must come back within a block), and the text conditioning head's four ways of holding
+  # its weights (the same bits, and what the pipeline's "text_encode" phase costs). Skipped (exit 77) without the lease or the files.
+  # gemma_real is the core's own Gemma 4 text encoder (the real 12.9 GB int8 checkpoint) on a real prompt's token ids against the states the engine's
+  # encoder staged for it: ZETHUS_TEST_GEMMA_IDS and ZETHUS_TEST_GEMMA_STATES (see the file's header); without the ids it is skipped.
+  foreach(cuda_stream joint_stream text_head gemma_real)
+    zethus_add_test(cuda_ltx25_${cuda_stream}_test
+        SOURCES models/cuda_ltx25_${cuda_stream}_test.cpp
+        LIBS zethus_ltx25 zethus_models
+        DEPENDS zethus_backend_cuda zethus_backend_mock
+        GPU
+        LABELS real-files
+        SKIPPABLE
+        TIMEOUT 3600)
+  endforeach()
+
+  # Low-rank adapters on the NVIDIA card (the CUDA half of Z-179 item 4): the synthetic block suite of ltx25_adapter_test (the branch behind every layer
+  # of a block against the same block with the adapter merged into its weights) and the adapter cases of ltx25_joint_test (filter "adapters": the model
+  # with adapters on each kind of layer against the same model merged, and every way the model holds its blocks giving the same bits, so the factors
+  # really queued on the copy stream and swapped at the activation). The same sources and tolerances as the HIP builds, a CUDA macro choosing the
+  # plugin. No checkpoint; skipped (exit 77) without the lease. The official adapters' tests (ltx25_adapter_real, ltx25_adapter_stream) need the LTX
+  # 2.3 LoRA files, which are not on this machine. CTest passes ARGS adapters; native/tools/run_gpu_check.py does not pass ARGS, so give it
+  # `--test cuda_ltx25_joint_adapter_test --filter adapters` (without the filter the mock-oriented cases of the joint binary run on the device too).
+  zethus_add_test(cuda_ltx25_adapter_test
+      SOURCES models/ltx25_adapter_test.cpp
+      LIBS zethus_ltx25
+      DEPENDS zethus_backend_cuda zethus_backend_mock
+      GPU
+      TIMEOUT 900)
+  target_compile_definitions(cuda_ltx25_adapter_test PRIVATE ZETHUS_ADAPTER_TEST_CUDA=1)
+
+  zethus_add_test(cuda_ltx25_joint_adapter_test
+      SOURCES models/ltx25_joint_test.cpp
+      LIBS zethus_ltx25
+      DEPENDS zethus_backend_cuda zethus_backend_mock
+      GPU
+      ARGS adapters
+      TIMEOUT 900)
+  target_compile_definitions(cuda_ltx25_joint_adapter_test PRIVATE ZETHUS_JOINT_TEST_CUDA=1)
+
+  # The W4A8 layers of the H3 block on the NVIDIA card: the "h3_w4a8" cases of h3_w8a8_block_test on the CUDA plugin (ABI 1.20's DEQUANT_W4A8 forming the int8 rows of a
+  # W8A8 layer: the block equals the W8A8 block of the rows it decodes to, to the bit, made, reloaded and streamed ahead, with the resident cache off and on). No
+  # checkpoint; skipped (exit 77) without the lease. native/tools/run_gpu_check.py does not pass ARGS, so give it `--test cuda_h3_w4a8_block_test --filter h3_w4a8`.
+  zethus_add_test(cuda_h3_w4a8_block_test
+      SOURCES models/h3_w8a8_block_test.cpp
+      LIBS zethus_h3
+      DEPENDS zethus_backend_cuda zethus_backend_mock
+      GPU
+      ARGS h3_w4a8
+      TIMEOUT 900)
+  target_compile_definitions(cuda_h3_w4a8_block_test PRIVATE ZETHUS_W4A8_BLOCK_CUDA=1)
+
+  # W8A8 for the LTX stages on the NVIDIA card: the "w8a8" cases of ltx25_joint_test (the suite ltx25_w8a8) on the CUDA plugin, with widths that are
+  # multiples of the ConvRot group 256. A block run W8A8 against the W8A16 block (the activation rounding, in numbers), the option and the variable, the
+  # refusals, and every way the model holds its blocks (reloaded, streamed ahead, kept in the bank) giving the same bits through the cuBLAS int8 GEMM and
+  # the ROTATE_QUANT_INT8 / DEQUANT_ACC kernels. No checkpoint; skipped (exit 77) without the lease. native/tools/run_gpu_check.py does not pass ARGS, so
+  # give it `--test cuda_ltx25_w8a8_test --filter w8a8`.
+  zethus_add_test(cuda_ltx25_w8a8_test
+      SOURCES models/ltx25_joint_test.cpp
+      LIBS zethus_ltx25
+      DEPENDS zethus_backend_cuda zethus_backend_mock
+      GPU
+      ARGS w8a8
+      TIMEOUT 900)
+  target_compile_definitions(cuda_ltx25_w8a8_test PRIVATE ZETHUS_JOINT_TEST_CUDA=1)
+
+  # Tokens held at a clean latent (image conditioning) in the joint pass on the NVIDIA card: the "ltx25_held" cases of ltx25_joint_test on the CUDA plugin.
+  # The video stream's tokens in runs of their own timestep (the cross phase's scale, shift and gate formed and applied run by run, against a float64
+  # reference), the runs a stream's inputs may not have refused by name, and the model's main and cross conditioning at (share * sigma) for each run
+  # with the pass running. No checkpoint; skipped (exit 77) without the lease. native/tools/run_gpu_check.py does not pass ARGS, so give it
+  # `--test cuda_ltx25_held_test --filter ltx25_held`.
+  zethus_add_test(cuda_ltx25_held_test
+      SOURCES models/ltx25_joint_test.cpp
+      LIBS zethus_ltx25
+      DEPENDS zethus_backend_cuda zethus_backend_mock
+      GPU
+      ARGS ltx25_held
+      TIMEOUT 900)
+  target_compile_definitions(cuda_ltx25_held_test PRIVATE ZETHUS_JOINT_TEST_CUDA=1)
+
+  # The MiniMax-H3 DiT on the CUDA plugin, ported from the HIP lane's h3_block_hip_test.cpp and h3_transformer_hip_test.cpp (the plugin they load and
+  # the names changed; the harness headers, the goldens and the stated tolerances are the same): real blocks 0, 24 and 49, and then the whole
+  # fifty-block call of the FL2VA checkpoint, every stage against the engine's own golden tensors, with the dense attention and with the plugin's own
+  # FLASH_ATTN kernel. Skipped (exit 77) without the lease, the checkpoint or the golden files (regenerated on the CPU: native/tools/h3_*_golden.py).
+  foreach(cuda_h3 block transformer text audio)
+    zethus_add_test(cuda_h3_${cuda_h3}_test
+        SOURCES models/cuda_h3_${cuda_h3}_test.cpp
+        LIBS zethus_h3 zethus_models
+        DEPENDS zethus_backend_cuda zethus_backend_mock
+        GPU
+        LABELS real-files
+        SKIPPABLE
+        TIMEOUT 7200)
+  endforeach()
+
+  # The video VAE's decode on the card: h3_video_vae_golden_test's source built with the CUDA plugin for its context (ZETHUS_VAE_GOLDEN_CUDA): one
+  # window of the real checkpoint's golden in float32 and bfloat16 against the engine's pixels, and a full 256 x 256 tile of a seven-latent window
+  # timed. Skipped (exit 77) without the lease or the checkpoint.
+  zethus_add_test(cuda_h3_video_vae_golden_test
+      SOURCES models/h3_video_vae_golden_test.cpp
+      LIBS zethus_h3_vae zethus_models zethus_formats
+      DEPENDS zethus_backend_cuda zethus_backend_mock
+      GPU
+      LABELS real-files
+      SKIPPABLE
+      TIMEOUT 3600)
+  target_compile_definitions(cuda_h3_video_vae_golden_test PRIVATE ZETHUS_VAE_GOLDEN_CUDA=1)
+
+  # The video VAE's encode on the card: h3_video_vae_encoder_test's source built with the CUDA plugin for its context (ZETHUS_VAE_ENCODER_CUDA): the golden's tile and
+  # six-tile picture against the engine's moments, and a whole 832 x 480 picture timed. Skipped (exit 77) without the lease or the checkpoint.
+  zethus_add_test(cuda_h3_video_vae_encoder_test
+      SOURCES models/h3_video_vae_encoder_test.cpp
+      LIBS zethus_h3_vae zethus_models zethus_formats
+      DEPENDS zethus_backend_cuda zethus_backend_mock
+      GPU
+      LABELS real-files
+      SKIPPABLE
+      TIMEOUT 3600)
+  target_compile_definitions(cuda_h3_video_vae_encoder_test PRIVATE ZETHUS_VAE_ENCODER_CUDA=1)
+
+  # The vision tower on the card: h3_vision_test's source built with the CUDA plugin for its context (ZETHUS_VISION_CUDA): the tiny tower in float32 and bfloat16 against
+  # the engine's run, and the REAL tower (checkpoint, and the golden ZETHUS_VISION_GOLDEN names) on a real-size picture in bfloat16 against the engine's float32 run,
+  # timed. Skipped (exit 77) without the lease; the real case also without the checkpoint or the golden.
+  zethus_add_test(cuda_h3_vision_test
+      SOURCES models/h3_vision_test.cpp
+      LIBS zethus_h3 zethus_models zethus_formats
+      DEPENDS zethus_backend_cuda zethus_backend_mock
+      GPU
+      LABELS real-files
+      SKIPPABLE
+      TIMEOUT 3600)
+  target_compile_definitions(cuda_h3_vision_test PRIVATE ZETHUS_VISION_CUDA=1)
+
+  # The Veda sparse-attention layer on the NVIDIA card: h3_veda_hip_test's source, built a third time with ZETHUS_H3_VEDA_CUDA set, so the cases are the
+  # same and only the plugin they load changes (synthetic bundle, no checkpoint): the plugin's TILE_SCORES, GATHER_TILES, TRIP_POOL, VEDA_SPARSE_ATTN
+  # and SCATTER_TILES in the glue's order against the host reference's answer to the same job and the float64 oracle. Skipped without the lease.
+  zethus_add_test(h3_veda_cuda_test
+      SOURCES core/h3_veda_test.cpp
+      LIBS zethus_h3_veda
+      DEPENDS zethus_backend_cuda zethus_backend_mock
+      GPU
+      TIMEOUT 900)
+  target_compile_definitions(h3_veda_cuda_test PRIVATE ZETHUS_H3_VEDA_HIP=1 ZETHUS_H3_VEDA_CUDA=1)
+
+  # The distilled LTX 2.5 route end to end on the card: real int8 checkpoints, synthetic staged text (the encoder runs outside the core), the
+  # transformer streamed through the copy stream. A bring-up run, not a quality claim: no reference exists for synthetic conditioning. The size
+  # is ZETHUS_TEST_LTX_WIDTH / _HEIGHT / _FRAMES; skipped without the checkpoints under ZETHUS_CKPTS_DIR.
+  zethus_add_test(cuda_ltx25_distilled_run_test
+      SOURCES core/cuda_ltx25_distilled_run_test.cpp
+      LIBS zethus_ltx25 zethus_models
+      DEPENDS zethus_backend_cuda
+      GPU
+      LABELS real-files
+      SKIPPABLE
+      TIMEOUT 3600)
+
+  # The uncensored twin of the distilled run: the same harness source driving the Q6_K GGUF family (ZETHUS_RUN_TEST_UNCENSORED), with the same size,
+  # text, picture and repeat knobs, so that a gateway session holds the uncensored jobs against receipts of the same kind. Skipped without the files.
+  zethus_add_test(cuda_ltx25_uncensored_run_test
+      SOURCES core/cuda_ltx25_distilled_run_test.cpp
+      LIBS zethus_ltx25 zethus_models
+      DEPENDS zethus_backend_cuda
+      GPU
+      LABELS real-files
+      SKIPPABLE
+      TIMEOUT 3600)
+  target_compile_definitions(cuda_ltx25_uncensored_run_test PRIVATE ZETHUS_RUN_TEST_UNCENSORED=1)
+
+  # The H3 twin of the distilled run: a FL2VA job through H3PipelineRunner on the card (real int8 transformer streamed and decoded on the device,
+  # synthetic staged text, keyframes and noise tape), once with the fused FLASH_ATTN and once with the Veda sparse attention over the real predictor
+  # bundle, each repeated and held byte for byte. A bring-up run, not a quality claim. The size is ZETHUS_TEST_H3_WIDTH / _HEIGHT / _FRAMES / _STEPS /
+  # _RUNS; skipped without the checkpoint (and the predictor) under ZETHUS_CKPTS_DIR.
+  zethus_add_test(cuda_h3_pipeline_run_test
+      SOURCES core/cuda_h3_pipeline_run_test.cpp
+      LIBS zethus_h3 zethus_h3_veda zethus_models
+      DEPENDS zethus_backend_cuda
+      GPU
+      LABELS real-files
+      SKIPPABLE
+      TIMEOUT 3600)
 endif()
 
 # ---- the LTX 2.5 block ---------------------------------------------------------------------------
@@ -1004,12 +1609,41 @@ zethus_add_test(ltx25_text_test
     LIBS zethus_ltx25
     DEPENDS zethus_backend_mock)
 
+# The text encoder's Gemma 4 model (the language model that makes the 49 hidden states per token the head above projects) on the mock plugin, against
+# the tensors of the engine's own Gemma4UnifiedTextModel for a small model of the real one's shape (sliding and full layers, grouped-query attention,
+# the proportional partial RoPE, the layer scalar, int8 ConvRot layers): every stage in float32 and bfloat16, the window and the causal prefix, the
+# device and the host decode of the int8 layers, the configuration reader and every refusal (native/tools/gemma_text_golden.py;
+# native/tests/data/gemma4_tiny_*). No checkpoint, no GPU.
+zethus_add_test(ltx25_gemma_test
+    SOURCES models/ltx25_gemma_test.cpp
+    LIBS zethus_ltx25
+    DEPENDS zethus_backend_mock)
+
 # The video decoder (Z-092) on the mock plugin with synthetic weights: the plan of the 22B model, the checkpoint reader, a small
 # decoder stage by stage in float32 and bfloat16 against a float64 reference written in the test (convolution with the frame axis
 # replicated, PixelNorm + SiLU, the residual block, both pixel shuffles, the unpatchify), a step on its own against the chain, reuse
 # over extents, and every refusal. No checkpoint.
 zethus_add_test(ltx25_video_vae_test
     SOURCES models/ltx25_video_vae_test.cpp
+    LIBS zethus_ltx25
+    DEPENDS zethus_backend_mock)
+
+# The video encoder on the mock plugin with synthetic weights: the plan of the 22B model and of a small one, the geometry rules (1 + 8 k frames, multiples of 32),
+# a small encoder stage by stage in float32 and bfloat16 against a float64 reference written in the test (patchify, the causal convolution, PixelNorm + SiLU, the
+# residual block, the space-to-depth downsample with its averaged skip connection and its repeated first frame, the per-channel statistics; the encoder's own
+# unshuffle and skip are depthwise strided convolutions, the reference's are index arithmetic), the host's steps on their own, a step against the chain, reuse over
+# extents, every refusal, the convolutions cut into pieces, a cancel asked before every operation, and the create path. No checkpoint.
+zethus_add_test(ltx25_video_encoder_test
+    SOURCES models/ltx25_video_encoder_test.cpp
+    LIBS zethus_ltx25
+    DEPENDS zethus_backend_mock)
+
+# The core's own picture stage (IPC 1.7) on the mock plugin: the staged pixels file's reader and every refusal, a picture encoded into the token order of a frame
+# condition (where a change of the picture shows in the latent), the conditions a job's pictures are made into (equal to the ones read from a staged latent file of the
+# same latents), the stage from a checkpoint file, and what a cancel or a failure leaves on the device. An encoder with the 22B model's topology and narrow channels from a
+# synthetic file; the encoder itself is the two tests above's. No checkpoint.
+zethus_add_test(ltx25_picture_stage_test
+    SOURCES models/ltx25_picture_stage_test.cpp
     LIBS zethus_ltx25
     DEPENDS zethus_backend_mock)
 
@@ -1099,6 +1733,66 @@ zethus_add_test(h3_layout_test
     SOURCES models/h3_layout_test.cpp
     LIBS zethus_h3)
 
+# The geometry of the MiniMax H3 video VAE's decode: the tile layouts, the latent windows and frames the engine's `_decode` keeps and cross-fades,
+# the stitched tiles of `_decode_clip`, the ViT decoder's RoPE angles and the qkv row regrouping, against what the engine's own code produced
+# (native/tests/data/h3_video_vae_plan_golden.json). No checkpoint, no backend.
+zethus_add_test(h3_video_vae_plan_test
+    SOURCES models/h3_video_vae_plan_test.cpp
+    LIBS zethus_h3_vae_plan zethus_formats)
+
+# The weights of the MiniMax H3 video VAE's ViT decoder as the H3 block takes them, on a synthetic checkpoint with the real one's names and layout:
+# the fused qkv rows regrouped in every form a block reads them, the other layers, the vectors and the modulation table, the embedder with the
+# post_quant_conv and the denormalization folded in, and each way the file can be wrong. No checkpoint, no backend.
+zethus_add_test(h3_video_vae_weights_test
+    SOURCES models/h3_video_vae_weights_test.cpp
+    LIBS zethus_h3_vae)
+
+# The host's parts of the video VAE's decode (the conversions to and from the activation type, the final LayerNorm, the unpatchify, the 8-bit conversion)
+# against single-threaded definitions on arrays big enough to be split across threads, with awkward sizes. No checkpoint, no backend.
+zethus_add_test(h3_video_vae_host_test
+    SOURCES models/h3_video_vae_host_test.cpp
+    LIBS zethus_h3_vae)
+
+# The video VAE's decode on the core, on the mock plugin with a synthetic checkpoint of the real one's layout, against a float64 definition of the
+# decoder written in the test: a window (float32 and bfloat16 activations, dense and fused attention), a window of several tiles stitched, a clip
+# cross-faded however its windows share a sweep, the 8-bit conversion's two roundings, every refusal and a cancel. No checkpoint.
+zethus_add_test(h3_video_vae_decoder_test
+    SOURCES models/h3_video_vae_decoder_test.cpp
+    LIBS zethus_h3_vae
+    DEPENDS zethus_backend_mock)
+
+# zethus-h3-vae-decode, the command around that decode, on the mock plugin and the same kind of synthetic checkpoint: the command line, the staged latent (read
+# channel-last in each element type, found by name, refused by name), the frames in the file against the library's own decode byte for byte, `--frames`, what a
+# refused job leaves behind (nothing), the report, the plugin directory and the GPU lease gate. No checkpoint.
+zethus_add_test(h3_vae_cli_test
+    SOURCES models/h3_vae_cli_test.cpp
+    LIBS zethus_h3_vae_cli
+    DEPENDS zethus_backend_mock)
+
+# The video VAE's decode on the REAL checkpoint (native/tests/data/h3_video_vae_decode_golden.json, made by native/tools/h3_video_vae_decode_golden.py
+# from the engine's own modules on the CPU): one window of seeded latents through the 36 int8 ConvRot blocks, the final LayerNorm and the head, on the
+# mock plugin with float32 and with bfloat16 activations, against the engine's pixels. The golden's staleness against the manifest needs no
+# checkpoint; the decode is skipped without it.
+zethus_add_test(h3_video_vae_golden_test
+    SOURCES models/h3_video_vae_golden_test.cpp
+    LIBS zethus_h3_vae zethus_models zethus_formats
+    DEPENDS zethus_backend_mock
+    LABELS real-files
+    SKIPPABLE
+    TIMEOUT 3600)
+
+# The video VAE's ENCODE of a picture on the core (native/core/h3_video_vae_encoder: tiles, the 2D reading of the causal 3D encoder, reflect pads, GroupNorm
+# through grouped convolutions, the latent-space stitch, the posterior sample under torch's generator) against native/tests/data/h3_video_vae_encode_golden.json
+# (made by native/tools/h3_video_vae_encode_golden.py from the engine's own modules on the CPU). The generator, the stitch and the posterior need no checkpoint
+# and no backend; the encode of a tile and of a six-tile picture runs the REAL checkpoint on the mock plugin and is skipped without it.
+zethus_add_test(h3_video_vae_encoder_test
+    SOURCES models/h3_video_vae_encoder_test.cpp
+    LIBS zethus_h3_vae zethus_models zethus_formats
+    DEPENDS zethus_backend_mock
+    LABELS real-files
+    SKIPPABLE
+    TIMEOUT 3600)
+
 # The tile layout of FastH3's VSA attention (Z-148): the permutation of the packed rows into 64- or 128-row tiles, the real rows of every
 # tile and block, the regions and their keep budgets, the refusals, and the layouts of the first/last-frame jobs, against what the
 # engine's vsa/tiling.py produced (native/tests/data/vsa_layout_golden.json). No checkpoint, no backend.
@@ -1141,6 +1835,38 @@ zethus_add_test(h3_w8a8_block_test
     LIBS zethus_h3
     DEPENDS zethus_backend_mock)
 
+# The H3 text encoder (the Qwen3-VL language model, NVFP4 layers with AWQ's input factors, an int8 token table) on the mock plugin, for a small model of
+# the same architecture against a float64 definition written in the test, in float32 and bfloat16 and on the 4-bit product; the default compute, causality
+# and repeatability, the stages asked for, the configuration reader, a file source against the memory source, and every refusal. No checkpoint, no GPU.
+zethus_add_test(h3_text_test
+    SOURCES models/h3_text_test.cpp
+    LIBS zethus_h3
+    DEPENDS zethus_backend_mock)
+
+# The Qwen3-VL vision tower of the H3 text encoder (what a first or last picture turns into when the language model is shown it) on the mock plugin: the picture's
+# size, resize and patches, the position and rotary tables, the three position axes and the tags against the engine's own arithmetic (native/tools/h3_vision_golden.py
+# recorded them on the CPU), and a tiny tower (4 blocks of width 32, a committed bfloat16 file) in float32 and bfloat16 against the engine's run of it; the
+# configuration reader and every refusal. No checkpoint, no GPU.
+zethus_add_test(h3_vision_test
+    SOURCES models/h3_vision_test.cpp
+    LIBS zethus_h3 zethus_models zethus_formats
+    DEPENDS zethus_backend_mock)
+
+# The H3 audio VAE's decoder (the BigVGAN generator of the LTX vocoder behind the H3 checkpoint's names and weight norm) on the mock plugin with a synthetic
+# checkpoint written in the H3 layout: the names and the weight norm against float64, the decode against a generator made from the merged weights, the two stereo
+# channels, the trim, the refusals and the cancel. No checkpoint, no GPU.
+zethus_add_test(h3_audio_vae_test
+    SOURCES models/h3_audio_vae_test.cpp
+    LIBS zethus_h3
+    DEPENDS zethus_backend_mock)
+
+# The H3 clip decode (the two VAEs over the two latents a job leaves, to a frames file and a waveform file) on the mock plugin with two small synthetic decoders:
+# the files against the video and the audio decode of the same latents, the trim, the refusals, the audio latent's names and shapes, the cancel. No checkpoint, no GPU.
+zethus_add_test(h3_clip_decode_test
+    SOURCES models/h3_clip_decode_test.cpp
+    LIBS zethus_h3_vae_cli
+    DEPENDS zethus_backend_mock)
+
 # The whole H3 model call with synthetic weights on the mock plugin, against a float64 definition of it written in the test: the time
 # embedder, the patch projections, the condition projection and token refiner, the packed sequence, a streamed chain of blocks and the
 # final layer, tensor by tensor in float32 and bfloat16; job and step lifecycle, the attention seam, the cancel hook and the refusals.
@@ -1181,6 +1907,15 @@ zethus_add_test(cancel_matrix_export_test
     LIBS zethus_ltx25 zethus_h3 zethus_models
     DEPENDS zethus_backend_mock
     TIMEOUT 900)
+
+# The H3 picture stage (a job's first and last pictures into latents, the prompt's states with the vision tower, and the noise tape; no Python process) on the mock
+# plugin with stand-in models: the prompt's placeholders expanded and tagged as the engine does, the tape against the engine's draw and read back by the pipeline's
+# reader, the models used one after the other and ended on every way out, a cancel and a failure passed on, and every refusal before a model is touched. The three
+# real models have their own tests. No checkpoint, no GPU.
+zethus_add_test(h3_pictures_test
+    SOURCES core/h3_pictures_test.cpp
+    LIBS zethus_h3_vae zethus_models
+    DEPENDS zethus_backend_mock)
 
 # The Veda sparse attention of the H3 transformer (Z-126) on the mock plugin with a small synthetic predictor bundle: the bundle's
 # format and each way it can be wrong, the projections decoded as DEQUANT_INT8 does, one layer against a float64 oracle (dense with every
@@ -1383,6 +2118,17 @@ zethus_add_test(ltx25_connector_golden_test
 # 49 billion multiply-adds per pass), so the matrix scripts leave it out. Skipped without the file or the golden.
 zethus_add_test(ltx25_video_vae_golden_test
     SOURCES models/ltx25_video_vae_golden_test.cpp
+    LIBS zethus_ltx25 zethus_models
+    DEPENDS zethus_backend_mock
+    LABELS real-files
+    SKIPPABLE
+    TIMEOUT 7200)
+
+# The video encoder with the real checkpoint on the host reference, against the golden tensors of the engine's own encoder (native/tools/ltx_video_encoder_golden.py):
+# a picture (1 x 96 x 64) and a clip (9 x 64 x 96), each with the 14 steps float32 teacher-forced, the float32 encode and the bfloat16 encode. Slow (the host
+# reference is a plain loop over about 70 and 8 billion multiply-adds per pass), so the matrix scripts leave it out. Skipped without the file or the goldens.
+zethus_add_test(ltx25_video_encoder_golden_test
+    SOURCES models/ltx25_video_encoder_golden_test.cpp
     LIBS zethus_ltx25 zethus_models
     DEPENDS zethus_backend_mock
     LABELS real-files

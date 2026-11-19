@@ -35,10 +35,15 @@ from __future__ import annotations
 import gc
 import json
 import math
+import os
 import shutil
+import subprocess
 import time
 
 H3_FAMILY = "h3_fl2va"
+# the families whose hybrid handoff this module stages: FL2VA, the 10Eros NVFP4 export of it, the FastH3 Omni student and the W4A8 exports of FL2VA, FastH3 and Ref2VA
+# (engine_bridge.H3_HYBRID_STAGE_FAMILIES says the same: this module is imported by engine_bridge, so it cannot read it at import time)
+H3_HYBRID_FAMILIES = (H3_FAMILY, "h3_eros", "h3_fasth3_omni", "h3_fl2va_w4a8", "h3_fasth3_omni_w4a8", "h3_ref2va_w4a8")
 
 # --- the reference engine's constants (models/minimax_h3/pipeline.py L36-L44) -----------
 AUDIO_SAMPLE_RATE = 32000
@@ -535,10 +540,24 @@ def encode_conditioning_latents(job: dict, *, height: int, width: int, note=None
     return conditions
 
 
+def picture_pixels(image_b64, image_path, *, width: int, height: int):
+    """A conditioning picture as the engine hands it to the video VAE's encoder and to the prompt encoder, with no torch: loaded upright and as RGB
+    (:func:`engine_bridge._load_image_bytes`, the EXIF turn included) and resized to the job's size with PIL's ``resize((width, height))`` (the engine's
+    ``_image_tensor`` does the same call before it makes the tensor). Returns the raw 8-bit RGB bytes, rows from the top, ``height * width * 3`` of them,
+    or None when the job has no such picture. The core (IPC 1.6) reads exactly these bytes."""
+    from . import engine_bridge
+
+    image = engine_bridge._load_image_bytes(image_b64, image_path)
+    if image is None:
+        return None
+    return image.resize((int(width), int(height))).tobytes()
+
+
 # --- the pre-stage -------------------------------------------------------------------------
 def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
                 conditions=None, staging_root=None, hybrid_components=None,
-                flush_policy: str = "full") -> dict:
+                flush_policy: str = "full", core_text: bool = False,
+                encoder_file=None, core_decode: bool = False, core_pictures: bool = False) -> dict:
     """The explicit H3 hybrid pre-stage (Z-141 + Z-128).
 
     1. encode the first/last frame conditioning latents when the job carries them
@@ -550,6 +569,30 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
        as safetensors under ``Temp/ipc_staging/<job>/`` with a manifest;
     5. release the resident pipeline and flush VRAM, in that order, BEFORE the
        handoff (same contract as the Z-110 text pre-stage).
+
+    ``core_text`` (IPC 1.4, the capability ``text.qwen3vl``): the core runs the Qwen3-VL
+    encoder itself, so the prompt becomes its token ids (:mod:`app.engine.qwen_tokens`, no
+    torch) and nothing is encoded or staged here: no worker encoder, no text files, no text
+    cache; the ids ride the job as ``text_token_ids`` and ``text_encoder`` leaves the
+    components this side keeps. Only for a prompt with no first/last picture (a picture is
+    shown to the encoder and needs the vision tower, which the core does not have) and one
+    the core's window takes (``qwen_tokens.MAX_TOKENS``); either way the staged route runs
+    instead, with a note. ``encoder_file`` is injectable so a probe needs no checkpoint.
+
+    ``core_decode`` (IPC 1.5, the capability ``decode.h3``): the core decodes the clip itself
+    once the denoise is done (the video VAE and the audio VAE on the job's own context), so the
+    job asks for it (``decode_outputs``) and ``video_vae`` and ``audio_vae`` leave the components
+    this side keeps; the post-stage is then :func:`h3_poststage_core`, which only muxes.
+
+    ``core_pictures`` (IPC 1.6, the capability ``pictures.h3``): for a job with a first and/or last
+    picture the core does what this function otherwise does in the worker: it draws the noise tape,
+    encodes the pictures into the keyframe latents and shows them to its own Qwen3-VL encoder with
+    the prompt. This side only loads each picture as the engine does (upright, RGB), resizes it to
+    the job's size and writes the raw 8-bit pixels (``first_picture_rgb`` / ``last_picture_rgb``),
+    and sends the prompt as ids with one placeholder per picture (:mod:`app.engine.qwen_tokens`).
+    No worker model runs and nothing but the two pixel files is staged. A job the core's window
+    does not take (the prompt with its pictures' rows is over ``qwen_tokens.MAX_TOKENS``) or whose
+    size is not a multiple of 16 keeps the worker's route, with a note.
 
     ``hybrid_components`` is the route decision's own split (Cursor 17:50 item A):
     the staged list must be the manifest entry's - the dispatch runs the post-stage
@@ -576,11 +619,13 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
     directory = staging.stage_dir(root, job_id)
     note = None if emit is None else (lambda message: emit({"event": "model_load",
                                                             "job_id": job_id, "phase": message}))
-    # the job's own family (h3_fl2va or h3_fasth3_omni): it decides the attention
+    # the job's own family (any of H3_HYBRID_FAMILIES): it decides the attention
     # default and the manifest's family field; the staged components themselves are
-    # the same checkpoints for both (Qwen3-VL encoder, the two VAEs), so the fl2va
-    # spec's file names serve both
+    # the same checkpoints for all of them (Qwen3-VL encoder, the two VAEs), so the fl2va
+    # spec's file names serve all of them
     family = _job_family(job)
+    if family not in H3_HYBRID_FAMILIES and family not in ("ph3_image", "minimax_h3_image", "minimax_h3_image_hybrid"):
+        family = H3_FAMILY
     spec = engine_bridge.FAMILY_SPECS.get(family) or engine_bridge.FAMILY_SPECS[H3_FAMILY]
     width, height = resolution_of(job, spec)
     fps = float(spec.get("fps") or 24.0)
@@ -588,8 +633,61 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
     seed = int(job.get("seed") if job.get("seed") is not None else 0)
 
     clock = engine_bridge._PrestageClock()
+    # the core's own text stage: the prompt's token ids, when the job has no picture and the core's window takes them
+    core_ids = None
+    picture_items: list[tuple[str, str, str]] = []                 # the job's pictures the core makes latents of (IPC 1.6)
+    has_picture = any(job.get(key) is not None for key in
+                      ("image_b64", "image_path", "image_end_b64", "image_end_path"))
+    if core_pictures and has_picture and conditions is None:
+        wanted = [(anchor, b64_key, path_key) for anchor, b64_key, path_key in
+                  (("first", "image_b64", "image_path"), ("end", "image_end_b64", "image_end_path"))
+                  if job.get(b64_key) is not None or job.get(path_key) is not None]
+        if width % 16 or height % 16:
+            if note is not None:
+                note(f"{family}: the core's picture stage takes a size that is a multiple of 16 "
+                     f"({width}x{height} is not); the worker makes this job's pictures")
+        else:
+            from . import qwen_tokens
+            with clock.span("tokenize"):
+                if encoder_file is None:
+                    named = (spec.get("files") or {}).get("text_encoder")
+                    if not named:
+                        raise engine_bridge.HybridStagingRefused(
+                            f"no text encoder is known for the model {job.get('model_id')!r}: "
+                            "the core's own picture stage has nothing to tokenise for")
+                    encoder_file = engine_bridge._ck(named)
+                ids = qwen_tokens.prompt_token_ids_with_pictures(encoder_file, job.get("prompt") or "", len(wanted))
+            expanded = qwen_tokens.expanded_size(ids, len(wanted), height, width)
+            if expanded <= qwen_tokens.MAX_TOKENS:
+                core_ids, picture_items = ids, wanted
+            elif note is not None:
+                note(f"{family}: the prompt with its pictures is {expanded} tokens, more than the core's window "
+                     f"({qwen_tokens.MAX_TOKENS}); the worker makes this job's pictures")
+    if core_ids is not None:
+        pass                                                       # the core's picture stage makes the text, the tape and the keyframes
+    elif core_text and (has_picture or conditions):
+        if note is not None:
+            note(f"{family}: the core's text stage is for a prompt with no picture; the worker encodes this one")
+    elif core_text:
+        from . import qwen_tokens
+        with clock.span("tokenize"):
+            if encoder_file is None:
+                named = (spec.get("files") or {}).get("text_encoder")
+                if not named:
+                    raise engine_bridge.HybridStagingRefused(
+                        f"no text encoder is known for the model {job.get('model_id')!r}: "
+                        "the core's own text stage has nothing to tokenise for")
+                encoder_file = engine_bridge._ck(named)
+            ids = qwen_tokens.prompt_token_ids(encoder_file, job.get("prompt") or "")
+        if qwen_tokens.fits(ids):
+            core_ids = ids
+        elif note is not None:
+            note(f"{family}: the prompt is {len(ids)} tokens, more than the core's window "
+                 f"({qwen_tokens.MAX_TOKENS}); the worker encodes this one")
     if conditions is not None:
         staged_conditions = conditions
+    elif core_ids is not None:
+        staged_conditions = []
     else:
         with clock.span("conditioning"):
             staged_conditions = _encode_conditioning_via_child(
@@ -609,7 +707,7 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
     # depend on the prompt and the conditioning presentation shown to the encoder - never
     # on the seed, steps or resolution - so a seed sweep over one prompt skips the
     # encoder entirely. The noise tapes are drawn per seed as before; only this pair caches.
-    cache_on = engine_bridge._text_cache_enabled()
+    cache_on = engine_bridge._text_cache_enabled() and core_ids is None
     cache_key = engine_bridge._text_cache_key(
         family, job.get("prompt") or "", "",
         camera_motion=job.get("camera_motion") or "",
@@ -619,7 +717,10 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
     cached = (engine_bridge._text_cache_load(cache_dir, directory,
                                              ("text_hidden_states", "text_token_tags"))
               if cache_on else None)
-    if cached is not None:
+    if core_ids is not None:
+        states = None                               # the core encodes: nothing to encode or stage here
+        context_bits = tags_array = None
+    elif cached is not None:
         if note is not None:
             note(f"{family}: staged text cache HIT {cache_key} (encoder skipped)")
         states = None                               # no encode ran; prompt rides the job
@@ -657,13 +758,15 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
             raise RuntimeError(f"{H3_FAMILY}: {tags_array.shape[-1]} token tags for "
                                f"{context_bits.shape[-2]} context tokens; the tape is misaligned")
 
-    with clock.span("noise_draw"):
-        noises = (draw or draw_initial_noise)(seed, geometry,
-                                              [tuple(entry["shape"]) for entry in staged_conditions])
-    expected_video = (1, 24, geometry["latent_t"], geometry["latent_h"], geometry["latent_w"])
-    if tuple(noises["video_noise"].shape) != expected_video:
-        raise RuntimeError(f"{H3_FAMILY}: the drawn video noise has shape "
-                           f"{noises['video_noise'].shape}, the geometry says {expected_video}")
+    noises = None
+    if not picture_items:                                           # the core's picture stage draws its own tape
+        with clock.span("noise_draw"):
+            noises = (draw or draw_initial_noise)(seed, geometry,
+                                                  [tuple(entry["shape"]) for entry in staged_conditions])
+        expected_video = (1, 24, geometry["latent_t"], geometry["latent_h"], geometry["latent_w"])
+        if tuple(noises["video_noise"].shape) != expected_video:
+            raise RuntimeError(f"{H3_FAMILY}: the drawn video noise has shape "
+                               f"{noises['video_noise'].shape}, the geometry says {expected_video}")
 
     # what the job (or the family default) asks for, recorded for the receipt...
     attention_requested = str(job.get("attention") or config.attention_for(family))
@@ -678,11 +781,20 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
                                 "attention_mode": attention_mode,
                                 "attention_requested": attention_requested,
                                 "text_cache": {"hit": cached is not None, "key": cache_key}}}
+    if core_ids is not None:
+        staged["staging"]["text_cache"] = {"hit": False, "key": None, "off": "the core encodes the prompt"}
     # top-level: the dispatch merges staged into the job, and the spec builder reads
     # attention_mode from there; the manifest copies ride for the receipt
     staged["attention_mode"] = attention_mode
     staged["attention_requested"] = attention_requested
-    if cached is not None:
+    if core_ids is not None:
+        # IPC 1.4: the ids ride the job and the core makes the states and the tags itself (every tag is text)
+        staged["text_token_ids"] = core_ids
+        staged["staging"]["text_stage"] = "core_qwen3vl"
+        staged["staging"]["tokens"] = len(core_ids)
+        staged["staging"]["token_ids_sha256"] = engine_bridge.text_token_ids_digest(core_ids)
+        staged["staging"]["encoder_checkpoint"] = os.path.basename(str(encoder_file))
+    elif cached is not None:
         # Z-185 commit 2: the pair is already linked into the staging dir with its
         # recorded receipts - no encoder, no write
         staged["text_hidden_states_path"] = cached["text_hidden_states"]["path"]
@@ -702,8 +814,26 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
         staged["text_token_tags_path"] = write["path"]
         staged["staging"]["text_token_tags"] = {"shape": list(tags_array.shape),
                                                 "sha256": write["sha256"], "bytes": write["bytes"]}
-    for key, name in (("initial_video_noise_path", "video_noise"),
-                      ("initial_audio_noise_path", "audio_noise")):
+    if picture_items:
+        # IPC 1.6: the pictures as the engine shows and encodes them (upright, RGB, resized to the job's size), as raw 8-bit pixels in the job's directory; the
+        # core draws the tape, encodes the pictures and shows them to its encoder, and writes the job's latents beside these files
+        import hashlib
+
+        staged["staging"]["picture_stage"] = "core"
+        staged["staging"]["pictures"] = []
+        directory.mkdir(parents=True, exist_ok=True)
+        with clock.span("pictures"):
+            for anchor, b64_key, path_key in picture_items:
+                pixels = picture_pixels(job.get(b64_key), job.get(path_key), width=width, height=height)
+                if pixels is None:
+                    raise engine_bridge.HybridStagingRefused(f"{family}: the {anchor} picture could not be read")
+                name = "first_picture.rgb" if anchor == "first" else "last_picture.rgb"
+                (directory / name).write_bytes(pixels)
+                staged["first_picture_rgb_path" if anchor == "first" else "last_picture_rgb_path"] = str(directory / name)
+                staged["staging"]["pictures"].append({"anchor": anchor, "file": name, "width": width, "height": height,
+                                                      "bytes": len(pixels), "sha256": hashlib.sha256(pixels).hexdigest()})
+    for key, name in ((("initial_video_noise_path", "video_noise"), ("initial_audio_noise_path", "audio_noise"))
+                      if noises is not None else ()):
         write = staging.write_safetensors(directory / f"{name}.safetensors",
                                           {name: np.ascontiguousarray(noises[name], dtype="<f4")})
         staged[key] = write["path"]
@@ -753,11 +883,23 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
     # dispatch runs the VAE post-stage only for the components this list names
     staged["hybrid_components"] = (list(hybrid_components) if hybrid_components
                                    else ["text_encoder"])
+    if core_ids is not None:
+        # the core's encoder replaces the worker's: this side keeps only what the route leaves it besides the text
+        staged["hybrid_components"] = [c for c in staged["hybrid_components"] if c != "text_encoder"]
+    if core_decode:
+        # IPC 1.5: the core's VAEs replace the worker's: nothing of the decode is left on this side but the mux
+        staged["decode_outputs"] = True
+        staged["staging"]["decode_stage"] = "core"
+        staged["hybrid_components"] = [c for c in staged["hybrid_components"] if c not in ("video_vae", "audio_vae")]
     staged["geometry"] = geometry
     # stage first, then free: the core is handed the job only after the VRAM is back.
     # policy comes from the dispatch's decision (Z-185 commit 1); an injected flush
     # (the probes) keeps its own signature and takes no policy
     with clock.span("flush"):
+        if core_ids is not None:
+            # the core's encoder takes the card (and its host copy of the weights): the worker's warm encoders go back first
+            engine_bridge.release_warm_encoders()
+            flush_policy = "full"
         if flush is not None:
             staged["flush"] = flush(note)
         else:
@@ -783,12 +925,17 @@ def _checked_states(states: dict) -> dict:
 
 
 # --- the standalone VAEs (post-stage) ------------------------------------------------------
-def load_standalone_vaes(note=None, family: str = H3_FAMILY):
+def load_standalone_vaes(note=None, family: str = H3_FAMILY, components=None):
     """The H3 video VAE (bf16 compute, int8 ConvRot checkpoint) and audio VAE (fp32)
     loaded standalone under the video profile (Profile 4 split default, rule 6) -
     only these two models, never the 34 GB transformer. Returns them with a
     ``release()`` that lets the memory manager go and flushes VRAM. ``ph3_image``
-    loads its single-frame video VAE (no temporal compression)."""
+    loads its single-frame video VAE (no temporal compression).
+
+    ``components`` (default: both) names what to load. ``("audio_vae",)`` leaves the
+    video VAE out - the post-stage whose video decode runs on the core's own VAE
+    (``ZETHUS_NATIVE_VAE``, below) - and the returned dict then holds only the
+    models asked for."""
     import torch
 
     from .. import config
@@ -808,13 +955,21 @@ def load_standalone_vaes(note=None, family: str = H3_FAMILY):
         split_candidates += (minimax_h3_main.VIDEO_VAE_INT8_FILE,
                              minimax_h3_main.VIDEO_VAE_LIGHT_INT8_FILE,
                              minimax_h3_main.X2_VAE_INT8_FILE)
-    note(f"{family}: standalone video VAE + audio VAE (post-stage, "
+    wanted = tuple(components) if components else ("video_vae", "audio_vae")
+    unknown = [name for name in wanted if name not in ("video_vae", "audio_vae")]
+    if unknown:
+        raise ValueError(f"{family}: no standalone component named {unknown}")
+    labels = {"video_vae": "video VAE", "audio_vae": "audio VAE"}
+    note(f"{family}: standalone {' + '.join(labels[name] for name in wanted)} (post-stage, "
          f"profile {config.MEMORY_PROFILE_VIDEO_DEFAULT})")
-    video_vae = minimax_h3_main._load_video_vae(engine_bridge._ck(video_name),
-                                                video_name in split_candidates,
-                                                ph3_image=family == "ph3_image")
-    audio_vae = minimax_h3_main._load_audio_vae(engine_bridge._ck(spec["files"]["audio_vae"]))
-    offload = engine_bridge._profile_pipe({"video_vae": video_vae, "audio_vae": audio_vae}, None)
+    loaded = {}
+    if "video_vae" in wanted:
+        loaded["video_vae"] = minimax_h3_main._load_video_vae(engine_bridge._ck(video_name),
+                                                              video_name in split_candidates,
+                                                              ph3_image=family == "ph3_image")
+    if "audio_vae" in wanted:
+        loaded["audio_vae"] = minimax_h3_main._load_audio_vae(engine_bridge._ck(spec["files"]["audio_vae"]))
+    offload = engine_bridge._profile_pipe(dict(loaded), None)
 
     def release():
         try:
@@ -826,8 +981,121 @@ def load_standalone_vaes(note=None, family: str = H3_FAMILY):
             torch.cuda.empty_cache()
 
     device = torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu")
-    return {"video_vae": video_vae, "audio_vae": audio_vae, "encode_device": device,
-            "release": release}
+    return {**loaded, "encode_device": device, "release": release}
+
+
+# --- the core's own video VAE (opt-in, default off) -----------------------------------------
+NATIVE_VAE_ENV = "ZETHUS_NATIVE_VAE"
+NATIVE_VAE_BIN_ENV = "ZETHUS_NATIVE_VAE_BIN"
+NATIVE_VAE_PROGRAM = "zethus-h3-vae-decode"
+NATIVE_VAE_ROUTE = "native_opt_in"
+NATIVE_VAE_TIMEOUT_S = 600.0
+
+
+def native_vae_requested() -> bool:
+    """ZETHUS_NATIVE_VAE=1 (diagnostic, opt-in, default off): the post-stage decodes the
+    video latent with the core's own VAE - the ``zethus-h3-vae-decode`` program, the C++
+    ``VideoVaeDecoder`` behind a file interface - instead of the worker's torch decoder.
+    Not a route and not a qualification claim: the receipt names the component's route
+    ``native_opt_in`` and carries what ran. ZETHUS_VAE_LINEAR (w8a16 | w8a8) and
+    ZETHUS_VAE_ATTENTION (auto | dense | flash) reach the program through the
+    environment; its own defaults are the engine's linear (W8A16) and the fused attention
+    where the backend has it."""
+    return os.environ.get(NATIVE_VAE_ENV, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def find_native_vae_program() -> str | None:
+    """The program: ZETHUS_NATIVE_VAE_BIN when set (and then only that - a path that is
+    not a file is an error, never a search), else the newest build under the workspace's
+    ``Temp/build/<preset>/bin``."""
+    from pathlib import Path
+
+    named = os.environ.get(NATIVE_VAE_BIN_ENV, "").strip()
+    if named:
+        return named if Path(named).is_file() else None
+    from .. import config
+
+    found = []
+    for name in (NATIVE_VAE_PROGRAM, NATIVE_VAE_PROGRAM + ".exe"):
+        found.extend(Path(config.WORKSPACE_ROOT).glob(f"Temp/build/*/bin/{name}"))
+    found = [path for path in found if path.is_file()]
+    return str(max(found, key=lambda path: path.stat().st_mtime)) if found else None
+
+
+def native_video_decode(video_path: str, frames: int, *, checkpoint: str, backend: str | None = None,
+                        program: str | None = None, runner=None,
+                        timeout_s: float = NATIVE_VAE_TIMEOUT_S) -> tuple[list, dict]:
+    """Decode a staged video latent with ``zethus-h3-vae-decode`` and read the frames back.
+
+    The program writes raw RGB24 frames next to the latent (the job's staging directory,
+    removed with it) and a JSON report; this reads both, checks the count and the size
+    against what the job asked for, removes the raw file and returns ``(frames, info)``
+    - a list of (H, W, 3) uint8 arrays, the shape ``engine_bridge._to_frame_list`` gives
+    - with ``info`` carrying the program, its wall time and its report. Any failure is a
+    RuntimeError naming it: the opt-in never falls back to the torch decoder in silence.
+    ``runner`` replaces ``subprocess.run`` for the CPU probe."""
+    from pathlib import Path
+
+    import numpy as np
+
+    exe = program or find_native_vae_program()
+    if not exe:
+        named = os.environ.get(NATIVE_VAE_BIN_ENV, "").strip()
+        raise RuntimeError(
+            f"{H3_FAMILY}: {NATIVE_VAE_ENV} is set but " +
+            (f"{NATIVE_VAE_BIN_ENV}={named} is not a file" if named else
+             f"there is no {NATIVE_VAE_PROGRAM} under Temp/build/*/bin (cmake --build --preset <preset> --target "
+             f"zethus-h3-vae-decode, or name it with {NATIVE_VAE_BIN_ENV})"))
+    work = Path(str(video_path)).resolve().parent
+    raw_path = work / "native_vae_frames.rgb"
+    report_path = work / "native_vae_report.json"
+    for stale in (raw_path, Path(str(raw_path) + ".part"), report_path):
+        stale.unlink(missing_ok=True)
+    command = [exe, "--vae", str(checkpoint), "--latent", str(video_path), "--out", str(raw_path),
+               "--report", str(report_path), "--frames", str(int(frames)), "--backend", backend or "cuda"]
+
+    def cleanup() -> None:
+        raw_path.unlink(missing_ok=True)
+        Path(str(raw_path) + ".part").unlink(missing_ok=True)
+
+    started = time.perf_counter()
+    try:
+        proc = (runner or subprocess.run)(command, capture_output=True, text=True, timeout=timeout_s, check=False)
+    except subprocess.TimeoutExpired as exc:
+        cleanup()
+        raise RuntimeError(f"{H3_FAMILY}: the native video VAE ({Path(exe).name}) did not finish in "
+                           f"{timeout_s:.0f} s") from exc
+    wall_ms = round((time.perf_counter() - started) * 1000.0, 1)
+    report: dict = {}
+    try:
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        report = {}
+    if proc.returncode != 0 or not report.get("ok"):
+        cleanup()
+        tail = (proc.stderr or "").strip().splitlines()
+        reason = ((report.get("error") or {}).get("message") if isinstance(report.get("error"), dict) else None) \
+            or (tail[-1] if tail else "no message")
+        raise RuntimeError(f"{H3_FAMILY}: the native video VAE ({Path(exe).name}) failed "
+                           f"(exit {proc.returncode}): {reason}")
+    written, height, width = (int(report.get(key) or 0) for key in ("frames_written", "height", "width"))
+    if written != int(frames) or height <= 0 or width <= 0:
+        cleanup()
+        raise RuntimeError(f"{H3_FAMILY}: the native video VAE wrote {written} frames of {width}x{height}; "
+                           f"the job asked for {int(frames)}")
+    expected_bytes = written * height * width * 3
+    try:
+        size = raw_path.stat().st_size
+    except OSError:
+        size = -1
+    if size != expected_bytes:
+        cleanup()
+        raise RuntimeError(f"{H3_FAMILY}: the native video VAE's frame file is {size} bytes; "
+                           f"{written} frames of {width}x{height} are {expected_bytes}")
+    array = np.fromfile(raw_path, dtype=np.uint8).reshape(written, height, width, 3)
+    cleanup()
+    info = {"program": str(exe), "wall_ms": wall_ms, "backend": backend or "cuda", "report": report}
+    return [array[index] for index in range(written)], info
 
 
 def _read_latent(path: str, names: tuple[str, ...]):
@@ -911,7 +1179,7 @@ def _flush_device_after_poststage() -> None:
 
 
 def h3_poststage(job: dict, result: dict, *, emit=None, load_vaes=None, finalize=None,
-                 staging_root=None) -> dict:
+                 staging_root=None, native_decode=None) -> dict:
     """The H3 hybrid post-stage (Z-142): decode the core's final latents and mux the clip.
 
     1. validate the ``output_video_latent`` / ``output_audio_latent`` refs and load both
@@ -924,19 +1192,20 @@ def h3_poststage(job: dict, result: dict, *, emit=None, load_vaes=None, finalize
     4. merge ``vae_decode_ms`` / ``audio_vae_ms`` / ``mux_ms`` and the post-stage
        component routes into the receipt, and clean ``Temp/ipc_staging/<job_id>/``.
 
-    ``load_vaes`` and ``finalize`` are injectable so the CPU probe runs the flow
-    with mock decoders and a real ffmpeg mux. The staging directory is only
-    removed after the artifact exists; a failed decode leaves it for the receipt.
+    ``load_vaes``, ``finalize`` and ``native_decode`` are injectable so the CPU probe
+    runs the flow with mock decoders and a real ffmpeg mux. The staging directory is
+    only removed after the artifact exists; a failed decode leaves it for the receipt.
+
+    With ZETHUS_NATIVE_VAE=1 (``native_vae_requested``; default off) step 2's video
+    decode is the core's own VAE run as a program (``native_video_decode``) before the
+    audio VAE is loaded, the worker loads only the audio VAE, and the receipt names the
+    video VAE's route ``native_opt_in`` and carries a ``native_vae`` block.
     ZETHUS_KEEP_H3_STAGING (diagnostic, opt-in) retains it instead so the offline
     latent comparison against the Z-143 anchor can run after the job."""
-    from pathlib import Path
-
     import numpy as np
     import torch
 
-    from .. import config
     from . import engine_bridge, exporter
-    from .ipc import staging
 
     job_id = job.get("job_id") or result.get("job_id") or "unnamed"
     family = _job_family(job)
@@ -965,17 +1234,32 @@ def h3_poststage(job: dict, result: dict, *, emit=None, load_vaes=None, finalize
         raise RuntimeError(f"{family}: the core's audio latent has shape {tuple(audio.shape)}, "
                            f"the staged geometry says {expected_audio}")
 
-    vaes = (load_vaes(note) if load_vaes is not None else load_standalone_vaes(note, family=family))
-    try:
+    native_vae = native_vae_requested()
+    native_info = None
+    frames_list = None
+    if native_vae:
+        # the core's own VAE decodes the clip before the worker loads anything else onto the card
+        core_backend = result.get("backend")
         started = time.perf_counter()
-        decoded_video = vaes["video_vae"].decode(
-            torch.from_numpy(np.array(video)).to(vaes["video_vae"]._model_dtype),
-            "truncate")[0, :, :frames]
+        frames_list, native_info = (native_decode or native_video_decode)(
+            video_path, frames, checkpoint=engine_bridge._ck(spec["files"]["video_vae"]),
+            backend=core_backend.get("name") if isinstance(core_backend, dict) else None)
         vae_decode_ms = round((time.perf_counter() - started) * 1000.0, 1)
+        vaes = load_vaes(note) if load_vaes is not None else load_standalone_vaes(note, family=family, components=("audio_vae",))
+    else:
+        vaes = load_vaes(note) if load_vaes is not None else load_standalone_vaes(note, family=family)
+    try:
+        decoded_video = None
+        if not native_vae:
+            started = time.perf_counter()
+            decoded_video = vaes["video_vae"].decode(
+                torch.from_numpy(np.array(video)).to(vaes["video_vae"]._model_dtype),
+                "truncate")[0, :, :frames]
+            vae_decode_ms = round((time.perf_counter() - started) * 1000.0, 1)
+        started = time.perf_counter()
         decoded_audio = None
         audio_vae_ms = None
         if audio is not None:
-            started = time.perf_counter()
             decoded_audio = vaes["audio_vae"].decode(torch.from_numpy(np.array(audio)))[0]  # (2, samples)
             audio_vae_ms = round((time.perf_counter() - started) * 1000.0, 1)
     finally:
@@ -991,7 +1275,8 @@ def h3_poststage(job: dict, result: dict, *, emit=None, load_vaes=None, finalize
         audio_np = None
 
     started = time.perf_counter()
-    frames_list = engine_bridge._to_frame_list(decoded_video)
+    if frames_list is None:
+        frames_list = engine_bridge._to_frame_list(decoded_video)
     # Z-444: the VAEs were released above while this frame still held them and both decoded tensors, so the manager's gc.collect() and
     # empty_cache() could not return their blocks (the worker held 3,512.9 MB flat for 120 s after the job, Temp/proof/z444_diag_read.md).
     # The decoded video is now frames_list and the audio is audio_np: drop the device references, then flush once more, gc before empty_cache.
@@ -1018,9 +1303,11 @@ def h3_poststage(job: dict, result: dict, *, emit=None, load_vaes=None, finalize
     out.pop("output_video_latent", None)
     out.pop("output_audio_latent", None)
     routes = dict(out.get("component_routes") or {})
-    routes["video_vae"] = "python_compatibility"
+    routes["video_vae"] = NATIVE_VAE_ROUTE if native_vae else "python_compatibility"
     if audio is not None:
         routes["audio_vae"] = "python_compatibility"
+    if native_vae:
+        out["native_vae"] = native_info
     if image_family:
         out.update({"image_url": info["url"], "output_file": info["file"],
                     "file_size_bytes": info["bytes"], "frames": info["frames"],
@@ -1039,19 +1326,117 @@ def h3_poststage(job: dict, result: dict, *, emit=None, load_vaes=None, finalize
                     "poststage": {"frames_decoded": info["frames"],
                                   "audio_samples": int(audio_np.shape[0]),
                                   "audio_sample_rate": AUDIO_SAMPLE_RATE}})
+    _clean_job_staging(out, job_id, video_path, staging_root)
+    return out
+
+
+def _clean_job_staging(out: dict, job_id: str, video_path, staging_root) -> None:
+    """Default: clean the job staging once the artifact exists (the Z-142 row's
+    acceptance). ZETHUS_KEEP_H3_STAGING is a diagnostic override, not a setting:
+    it retains the core's staged output latents so an offline comparison
+    (native/tools/h3_latent_compare.py vs the Z-143 dump, proposed 2026-10-29
+    12:10) can measure the cosine after the run. The retention is named in the
+    receipt and the paths stay on latents.video.source / latents.audio.source."""
+    from pathlib import Path
+
+    from .. import config
+    from .ipc import staging
+
     root = staging_root if staging_root is not None else config.WORKSPACE_ROOT
     directory = staging.stage_dir(root, job_id)
     if Path(str(video_path)).resolve().parent == directory.resolve():
-        # Default: clean the job staging once the artifact exists (the Z-142 row's
-        # acceptance). ZETHUS_KEEP_H3_STAGING is a diagnostic override, not a setting:
-        # it retains the core's staged output latents so an offline comparison
-        # (native/tools/h3_latent_compare.py vs the Z-143 dump, proposed 2026-10-29
-        # 12:10) can measure the cosine after the run. The retention is named in the
-        # receipt and the paths stay on latents.video.source / latents.audio.source.
         if staging.keep_requested():
             out["staging_retained"] = {"reason": "ZETHUS_KEEP_H3_STAGING",
                                        "dir": str(directory)}
         else:
             shutil.rmtree(directory, ignore_errors=True)
             out["staging_cleaned"] = True
+
+
+def h3_poststage_core(job: dict, result: dict, *, emit=None, finalize=None, staging_root=None) -> dict:
+    """The H3 post-stage of a job whose clip the core decoded itself (IPC 1.5, ``decode.h3``): read the
+    two files the core wrote and mux the clip. Nothing is decoded here and no torch model is loaded.
+
+    The receipt names ``output_video_frames`` (raw RGB24, ``frames`` x ``height`` x ``width`` x 3 bytes) and
+    ``output_audio_wave`` (float32 little endian, interleaved stereo, ``samples`` per channel at ``sample_rate``);
+    each is checked against the file on disk and against the geometry the job staged, so a short or foreign
+    file fails the job here instead of reaching the mux. The two latents stay in the staging directory for the
+    receipt's digests, as :func:`h3_poststage` leaves them. ``finalize`` is injectable for the probe."""
+    from pathlib import Path
+
+    import numpy as np
+
+    from . import engine_bridge, exporter
+
+    job_id = job.get("job_id") or result.get("job_id") or "unnamed"
+    frames_ref = result.get("output_video_frames") or {}
+    wave_ref = result.get("output_audio_wave") or {}
+    video_ref = result.get("output_video_latent") or {}
+    audio_ref = result.get("output_audio_latent") or {}
+    if not (frames_ref.get("path") and wave_ref.get("path")):
+        raise RuntimeError(f"{H3_FAMILY}: the job asked the core to decode the clip but the core returned "
+                           f"output_video_frames={frames_ref} output_audio_wave={wave_ref}")
+    spec = engine_bridge.FAMILY_SPECS[H3_FAMILY]
+    geometry = _geometry_of(job, result, spec)
+    frames = int(geometry["frames"])
+    fps = float(geometry["fps"])
+    count, height, width = (int(frames_ref.get(key) or 0) for key in ("frames", "height", "width"))
+    # The core cuts the clip at the frame count the job asked for; the staged tape is cut on the 5 + 17k ladder (``geometry["frames"]``,
+    # the count the worker's own decode writes). A count off the ladder (65 asks for 73 tape frames) is a clip of exactly what was
+    # asked for, so the file is judged against the asked count when it lies within the ladder step, and against the ladder otherwise.
+    asked = int(job.get("frames") or 0)
+    expected = asked if 0 < asked <= frames else frames
+    if count != expected or height <= 0 or width <= 0:
+        raise RuntimeError(f"{H3_FAMILY}: the core decoded {count} frames of {width}x{height}; the job asked for {expected}")
+    frames_path = Path(str(frames_ref["path"]))
+    try:
+        size = frames_path.stat().st_size
+    except OSError:
+        size = -1
+    if size != count * height * width * 3:
+        raise RuntimeError(f"{H3_FAMILY}: the core's frame file is {size} bytes; {count} frames of {width}x{height} are "
+                           f"{count * height * width * 3}")
+    samples = int(wave_ref.get("samples") or 0)
+    rate = int(wave_ref.get("sample_rate") or 0)
+    wave_path = Path(str(wave_ref["path"]))
+    try:
+        wave_size = wave_path.stat().st_size
+    except OSError:
+        wave_size = -1
+    if samples <= 0 or rate != AUDIO_SAMPLE_RATE or int(wave_ref.get("channels") or 0) != 2 or wave_size != samples * 2 * 4:
+        raise RuntimeError(f"{H3_FAMILY}: the core's waveform file is {wave_size} bytes for {samples} samples of "
+                           f"{wave_ref.get('channels')} channels at {rate} Hz; expected {samples * 8} bytes of stereo at {AUDIO_SAMPLE_RATE}")
+    started = time.perf_counter()
+    array = np.fromfile(frames_path, dtype=np.uint8).reshape(count, height, width, 3)
+    frames_list = [array[index] for index in range(count)]
+    audio_np = np.fromfile(wave_path, dtype="<f4").reshape(samples, 2)
+    read_ms = round((time.perf_counter() - started) * 1000.0, 1)
+
+    started = time.perf_counter()
+    codec = job.get("format") if job.get("format") in ("h264", "prores") else "h264"
+    info = (finalize or exporter.finalize)(job_id, frames_list, fps, codec, audio=audio_np, sample_rate=AUDIO_SAMPLE_RATE)
+    mux_ms = round((time.perf_counter() - started) * 1000.0, 1)
+
+    out = {**result}
+    video_path, audio_path = video_ref.get("path"), audio_ref.get("path")
+    if video_path and audio_path:
+        out["latents"] = {"video": _latent_digest_block(_read_latent(video_path, ("video_latent", "latent", "video")), video_path),
+                          "audio": _latent_digest_block(_read_latent(audio_path, ("audio_latent", "latent", "audio")), audio_path)}
+    for key in ("output_video_latent", "output_audio_latent", "output_video_frames", "output_audio_wave"):
+        out.pop(key, None)
+    decode = result.get("core_decode") or {}
+    routes = dict(out.get("component_routes") or {})
+    routes["video_vae"] = "native"
+    routes["audio_vae"] = "native"
+    out.update({"video_url": info["url"], "output_file": info["file"],
+                "file_size_bytes": info["bytes"], "frames": info["frames"],
+                "duration_s": info["duration_s"], "codec": info.get("codec", codec),
+                "vae_decode_ms": decode.get("video_decode_ms"), "audio_vae_ms": decode.get("audio_decode_ms"),
+                "mux_ms": mux_ms, "component_routes": routes,
+                "poststage": {"source": "core", "frames_decoded": info["frames"], "audio_samples": samples,
+                              "audio_sample_rate": rate, "read_ms": read_ms}})
+    if emit is not None:
+        emit({"event": "model_load", "job_id": job_id,
+              "phase": f"{H3_FAMILY}: the core decoded the clip; muxed in {mux_ms / 1000.0:.1f} s"})
+    _clean_job_staging(out, job_id, video_path or frames_path, staging_root)
     return out

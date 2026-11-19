@@ -1,6 +1,7 @@
 #include "ltx25_stage_ops.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -11,10 +12,17 @@
 #include <string_view>
 #include <utility>
 
+#include "zethus/formats/nvfp4.hpp"
 #include "zethus/formats/w4a8.hpp"
 #include "zethus/runtime/strutil.hpp"
 
 namespace zethus::ltx25::detail {
+
+namespace {
+// The layers put on the device by upload_stage_layer, by the form they were held in (stage_layer_counts, the public reading of them). A record, never an input.
+std::atomic<std::uint64_t> g_stage_layers_int8_rows{0};
+std::atomic<std::uint64_t> g_stage_layers_decoded{0};
+}  // namespace
 
 #define ZB_TRY(stage, expr)                                                         \
   do {                                                                              \
@@ -86,6 +94,12 @@ void StageOps::release_activation_scratch() {
   acc.reset();
   acc2.reset();
   qact_bytes = qscale_bytes = acc_bytes = acc2_bytes = 0;
+  fp4_x_codes.reset();
+  fp4_x_scales.reset();
+  fp4_alpha.reset();
+  fp4_dense.reset();
+  fp4_x_codes_bytes = fp4_x_scales_bytes = fp4_dense_bytes = 0;
+  fp4_x_ok = false;
   branch_t.reset();
 }
 
@@ -159,31 +173,6 @@ Status StageOps::probe_head_rope(std::uint32_t pairs) {
   return ctx->synchronize();
 }
 
-Status StageOps::probe_flash_attn() {
-  if (flash_support != FlashSupport::Unknown) return {};
-  flash_support = FlashSupport::No;
-  if (act != DType::BF16) return {};  // the operation is a bf16 one; an F32 stage keeps the dense composition
-  // One query row against one key row over this stage's heads: what the backend limits is the type and the head width, the rows are a loop.
-  const auto make = [this](std::uint64_t bytes) { return ctx->allocate(std::max<std::uint64_t>(bytes, 16)); };
-  const std::uint64_t row = static_cast<std::uint64_t>(heads) * head_dim * sizeof(std::uint16_t);
-  const std::uint64_t vt = static_cast<std::uint64_t>(heads) * head_dim * 64 * sizeof(std::uint16_t);
-  std::array<Result<host::Buffer>, 5> scratch = {make(row), make(row), make(row), make(row), make(vt)};
-  for (const Result<host::Buffer>& buffer : scratch) {
-    if (!buffer) return Status(Error(buffer.error()));
-  }
-  zethus_op_desc d = op_desc(ZETHUS_OP_FLASH_ATTN, DType::BF16, 1, 0);
-  d.heads = heads;
-  d.head_dim = head_dim;
-  // exp2 instead of exp: the scale carries log2(e), computed in double and rounded to float32 once (the ABI's rule)
-  d.scalar = static_cast<float>(std::numbers::log2e / std::sqrt(static_cast<double>(head_dim)));
-  d.attn_batch = 1;
-  d.attn_key_rows = 1;
-  if (run_op(d, {{&*scratch[0], 0}, {&*scratch[1], 0}, {&*scratch[2], 0}, {&*scratch[3], 0}, {&*scratch[4], 0}}).ok())
-    flash_support = FlashSupport::Yes;
-  // the probe's work is queued on the stream and reads the scratch about to go
-  return ctx->synchronize();
-}
-
 Status StageOps::bias_add(const host::Buffer& x, DType type, std::uint64_t rows, std::uint64_t cols, const host::Buffer& bias) {
   zethus_op_desc d = op_desc(ZETHUS_OP_BIAS_ADD, type, rows, cols);
   d.aux_dtype = code(kAux);
@@ -206,13 +195,6 @@ Status StageOps::heads_split(const host::Buffer& x, const host::Buffer& y, std::
     d.aux_dtype = code(kAux);
     return run_op(d, {{&x, 0}, {&y, 0}, {cos, 0}, {sin, 0}});
   }
-  return run_op(d, {{&x, 0}, {&y, 0}});
-}
-
-Status StageOps::heads_merge(const host::Buffer& x, const host::Buffer& y, std::uint64_t tokens) {
-  zethus_op_desc d = op_desc(ZETHUS_OP_HEADS_MERGE, act, tokens, 0);
-  d.heads = heads;
-  d.head_dim = head_dim;
   return run_op(d, {{&x, 0}, {&y, 0}});
 }
 
@@ -293,6 +275,8 @@ Status StageOps::prefetch_branches(LinearDevice& device, const std::string& what
 }
 
 Status StageOps::linear_product(const LinearDevice& layer, const host::Buffer& src, std::uint64_t rows, const host::Buffer& dst, DType dst_type) {
+  // A layer kept as NVFP4 codes (it has no rotation and no bias): the 4-bit product, the activation read as it is
+  if (layer.fp4.active) return fp4_product(layer, BufferRef{&src, 0}, rows, BufferRef{&dst, 0}, dst_type);
   Result<BufferRef> input = input_for(layer, src, rows);
   if (!input) return std::move(input).take_error();
   if (layer.int8) return int8_product(layer, input.value(), rows, 0, layer.out, {&dst, 0}, dst_type);
@@ -411,6 +395,7 @@ Status StageOps::refill_encoded_layer(LinearDevice& device, const std::string& w
                                       std::uint32_t want_in) {
   if (Status s = check_encoded_layer(what, w, want_out, want_in); !s.ok()) return s;
   if (Status s = check_target(device, what, w.out_features, w.in_features, w.rotation_group, !w.bias.empty()); !s.ok()) return s;
+  device.fp4.active = false;  // written another way: the layer's product reads `weight` (ABI 1.19)
   const auto fail = [&what](Status s) {
     Error e = std::move(s).take_error();
     e.message = what + ": " + e.message;
@@ -459,6 +444,7 @@ Status StageOps::refill_quantized_layer(LinearDevice& device, const std::string&
   const std::uint64_t elements = static_cast<std::uint64_t>(w.out_features) * w.in_features;
   if (Status s = check_quantized_shape(what, w, want_out, want_in); !s.ok()) return s;
   if (Status s = check_target(device, what, w.out_features, w.in_features, w.rotation_group, !w.bias.empty()); !s.ok()) return s;
+  device.fp4.active = false;  // written another way: the layer's product reads `weight` (ABI 1.19)
   const auto fail = [&what](Status s) {
     Error e = std::move(s).take_error();
     e.message = what + ": " + e.message;
@@ -533,17 +519,10 @@ std::uint64_t StageOps::q6k_cache_budget_bytes() {
     std::uint64_t budget = 0;
     if (const char* text = std::getenv("ZETHUS_Q6K_CACHE_MB"); text != nullptr && *text != '\0') {
       budget = std::strtoull(text, nullptr, 10) << 20;
+      q6k_cache_budget_named = true;
     } else if (Result<host::DeviceInfo> info = ctx->info(); info && info.value().free_memory_bytes > 0) {
-      std::uint64_t desktop_bytes = options.desktop_bytes;
-      if (desktop_bytes == 0) {
-        if (const char* dt = std::getenv("ZETHUS_DESKTOP_MB"); dt != nullptr && *dt != '\0') {
-          desktop_bytes = std::strtoull(dt, nullptr, 10) << 20;
-        }
-      }
-      const std::uint64_t reserve = options.q6k_cache_reserve_bytes > 0
-                                        ? options.q6k_cache_reserve_bytes
-                                        : BlockOptions::cache_reserve_for_tokens(options.stage2_tokens, desktop_bytes);
-      if (info.value().free_memory_bytes > reserve) budget = info.value().free_memory_bytes - reserve;
+      constexpr std::uint64_t kReserveBytes = 3ull << 30;  // the dense weight workspace, activations, standby and heads
+      if (info.value().free_memory_bytes > kReserveBytes) budget = info.value().free_memory_bytes - kReserveBytes;
     }
     q6k_cache_budget = budget;
   }
@@ -589,11 +568,23 @@ Result<std::pair<std::size_t, std::uint64_t>> StageOps::q6k_cache_place(std::uin
   }
   if (const std::optional<Q6kPacker::Spot> spot = q6k_packer.place_open(bytes)) return std::pair{spot->arena, spot->offset};
 
-  // No open arena has room: a new one, as large as the packer says but no larger than the budget has left to reserve. A card too full (or too
-  // broken up) for an arena this large gives a smaller one, halved down to the entry's own size; any other refusal is the caller's.
+  // No open arena has room: a new one, as large as the packer says but no larger than the budget has left to reserve, nor than the card's own ceiling
+  // leaves (a card too small for the whole model: q6k_device_ceiling_bytes). A card with no room under that ceiling for the entry gives none, and the
+  // entry is staged through the scratch. A card too full (or too broken up) for an arena this large gives a smaller one, halved down to the entry's own
+  // size; any other refusal is the caller's.
   const std::uint64_t budget = q6k_cache_budget_bytes();
   const std::uint64_t reserved = q6k_packer.reserved_bytes();
-  const std::uint64_t asked = q6k_packer.next_arena_bytes(bytes, budget > reserved ? budget - reserved : 0);
+  std::uint64_t room = budget > reserved ? budget - reserved : 0;
+  // A budget named by ZETHUS_Q6K_CACHE_MB (settled with the budget, above) is the caller's own and stands as it is: the card's ceiling is part of the automatic budget.
+  if (Result<host::DeviceInfo> info = ctx->info(); !q6k_cache_budget_named && info && info.value().total_memory_bytes > 0) {
+    if (const std::optional<std::uint64_t> ceiling = q6k_device_ceiling_bytes(info.value().total_memory_bytes)) {
+      const std::uint64_t in_use = info.value().total_memory_bytes > info.value().free_memory_bytes ? info.value().total_memory_bytes - info.value().free_memory_bytes : 0;
+      const std::uint64_t device_room = *ceiling > in_use ? *ceiling - in_use : 0;
+      if (device_room < bytes) return std::pair{kQ6kNoRoom, std::uint64_t{0}};
+      room = std::min(room, device_room);
+    }
+  }
+  const std::uint64_t asked = q6k_packer.next_arena_bytes(bytes, room);
   std::uint64_t size = asked;
   std::uint32_t halved = 0;    // the refusals on the way to this arena, each of which halved the ask (Z-299: what the window reads)
   std::uint64_t spent_ns = 0;  // the time this arena's asks took, the refused ones included
@@ -632,6 +623,18 @@ Result<std::pair<std::size_t, std::uint64_t>> StageOps::q6k_cache_place(std::uin
   }
 }
 
+std::optional<std::uint64_t> StageOps::q6k_device_ceiling_bytes(std::uint64_t total_bytes) const {
+  constexpr std::uint64_t kGiB = 1ull << 30;
+  if (total_bytes == 0 || total_bytes >= 20 * kGiB) return std::nullopt;
+  // What the job's working set grows by after the cache has filled. The working set alone (no cache at all) peaked on the RTX 5070 Ti at 2.9 GB at 17 frames, 4.6 GB at
+  // 65, 5.0 GB at 121; with this reserve the job peaked at 8.7 GB at 17 frames and 11.6 GB at 361 (19,136 stage-2 tokens; the board read 12.2 GB), under the card's
+  // 13.4 GB cap.
+  std::uint64_t growth = 5 * kGiB;  // kQ6kJobGrowth
+  if (const char* text = std::getenv("ZETHUS_Q6K_JOB_GROWTH_MB"); text != nullptr && *text != '\0') growth = std::strtoull(text, nullptr, 10) << 20;
+  const std::uint64_t cap = std::min(total_bytes > 2 * kGiB ? total_bytes - 2 * kGiB : 0, static_cast<std::uint64_t>(0.85 * static_cast<double>(total_bytes)));
+  return cap > growth ? cap - growth : 0;
+}
+
 void StageOps::q6k_cache_project(std::uint32_t blocks) { q6k_packer.project(blocks); }
 
 void StageOps::q6k_cache_report(const char* stage) {
@@ -664,6 +667,7 @@ Result<BufferRef> StageOps::q6k_cache_stage(std::span<const std::byte> blocks) {
   Result<std::pair<std::size_t, std::uint64_t>> place = q6k_cache_place(blocks.size());
   if (!place) return std::move(place).take_error();
   const auto [slab, offset] = place.value();
+  if (slab == kQ6kNoRoom) return BufferRef{};  // the card's own ceiling: staged through the scratch
   if (Status s = ctx->upload(q6k_slabs[slab], offset, blocks); !s.ok()) return std::move(s).take_error();
   q6k_cache.push_back(Q6kCacheEntry{blocks.data(), blocks.size(), slab, offset});
   q6k_cache_used += blocks.size();
@@ -677,6 +681,7 @@ Result<std::optional<std::size_t>> StageOps::q6k_cache_stage_async(std::span<con
   Result<std::pair<std::size_t, std::uint64_t>> place = q6k_cache_place(blocks.size());
   if (!place) return std::move(place).take_error();
   const auto [slab, offset] = place.value();
+  if (slab == kQ6kNoRoom) return std::optional<std::size_t>{};  // the card's own ceiling: staged through the scratch
   if (Status s = ctx->upload_async(q6k_slabs[slab], offset, blocks, after_mark); !s.ok()) return std::move(s).take_error();
   q6k_cache.push_back(Q6kCacheEntry{blocks.data(), blocks.size(), slab, offset});
   q6k_cache_used += blocks.size();
@@ -690,6 +695,7 @@ Status StageOps::refill_blockquant_layer(LinearDevice& device, const std::string
   }
   if (Status s = check_blockquant_shape(what, w, want_out, want_in); !s.ok()) return s;
   if (Status s = check_target(device, what, w.out_features, w.in_features, 0, !w.bias.empty()); !s.ok()) return s;
+  device.fp4.active = false;  // written another way: the layer's product reads `weight` (ABI 1.19)
   const auto fail = [&what](Status s) {
     Error e = std::move(s).take_error();
     e.message = what + ": " + e.message;
@@ -728,6 +734,420 @@ Status StageOps::refill_blockquant_layer(LinearDevice& device, const std::string
   return {};
 }
 
+// The checks an NVFP4 layer passes before it goes to the device: the shape the stage needs, the byte counts of the codes and the block scales, the
+// bias. An NVFP4 layer has no rotation, so the group is 0.
+static Status check_nvfp4_shape(const std::string& what, const Nvfp4Linear& w, std::uint32_t want_out, std::uint32_t want_in) {
+  if (w.out_features != want_out || w.in_features != want_in) {
+    return make_error(Errc::InvalidArgument, strf("%s is [%u, %u], the block's dimensions need [%u, %u]", what.c_str(), w.out_features,
+                                                  w.in_features, want_out, want_in));
+  }
+  const std::uint64_t packed_bytes = static_cast<std::uint64_t>(w.out_features) * (w.in_features / 2);
+  const std::uint64_t scale_bytes = nvfp4::scale_storage_bytes(w.out_features, w.in_features);
+  if (w.in_features % nvfp4::kGroup != 0 || w.packed.size() != packed_bytes || w.scales.size() != scale_bytes) {
+    return make_error(Errc::InvalidArgument, strf("%s holds %llu packed bytes and %llu block-scale bytes for [%u, %u], expected %llu and %llu",
+                                                  what.c_str(), static_cast<unsigned long long>(w.packed.size()),
+                                                  static_cast<unsigned long long>(w.scales.size()), w.out_features, w.in_features,
+                                                  static_cast<unsigned long long>(packed_bytes), static_cast<unsigned long long>(scale_bytes)));
+  }
+  if (!w.bias.empty() && w.bias.size() != w.out_features) {
+    return make_error(Errc::InvalidArgument, strf("%s has %llu bias values, expected %u", what.c_str(),
+                                                  static_cast<unsigned long long>(w.bias.size()), w.out_features));
+  }
+  return {};
+}
+
+Status StageOps::refill_nvfp4_layer(LinearDevice& device, const std::string& what, const Nvfp4Linear& w, std::uint32_t want_out,
+                                    std::uint32_t want_in, bool as_fp4) {
+  if (as_fp4) return refill_nvfp4_fp4(device, what, w, want_out, want_in);
+  if (nvfp4_decode == DeviceDecode::No) {
+    return make_error(Errc::Unsupported, "the backend has no DEQUANT_NVFP4 for this stage's activation type");
+  }
+  if (Status s = check_nvfp4_shape(what, w, want_out, want_in); !s.ok()) return s;
+  if (Status s = check_target(device, what, w.out_features, w.in_features, 0, !w.bias.empty()); !s.ok()) return s;
+  device.fp4.active = false;  // written another way: the layer's product reads `weight` (ABI 1.19)
+  const auto fail = [&what](Status s) {
+    Error e = std::move(s).take_error();
+    e.message = what + ": " + e.message;
+    return e;
+  };
+
+  // The codes and the block scales decode from the resident cache where they sit in it (or fit into it now: the cache is the one the Q6_K path
+  // introduced, with the same budget, the same ceiling for a card too small to hold the model beside a job's working set, and the same
+  // ZETHUS_Q6K_CACHE_MB=0 to turn it off), so a layer that stays resident is not copied over the bus again at the next step. What does not fit goes
+  // through the two scratches, which hold the largest layer so far (the int8 path's, shared: a byte is a byte): a bigger layer replaces them.
+  const auto stage = [&](std::span<const std::byte> bytes, std::optional<host::Buffer>& scratch, std::uint64_t& scratch_bytes) -> Result<BufferRef> {
+    Result<BufferRef> resident = q6k_cache_stage(bytes);
+    if (!resident) return std::move(resident).take_error();
+    if (resident.value().buffer != nullptr) return resident.value();
+    if (!scratch || scratch_bytes < bytes.size()) {
+      Result<host::Buffer> grown = ctx->allocate(std::max<std::uint64_t>(bytes.size(), 16));
+      if (!grown) return std::move(grown).take_error();
+      scratch.emplace(std::move(grown).value());
+      scratch_bytes = bytes.size();
+    }
+    if (Status s = ctx->upload(*scratch, 0, bytes); !s.ok()) return std::move(s).take_error();
+    return BufferRef{&*scratch, 0};
+  };
+  Result<BufferRef> codes = stage(std::as_bytes(w.packed), dequant_q, dequant_q_bytes);
+  if (!codes) return fail(Status(std::move(codes).take_error()));
+  Result<BufferRef> block_scales = stage(std::as_bytes(w.scales), dequant_scale, dequant_scale_bytes);
+  if (!block_scales) return fail(Status(std::move(block_scales).take_error()));
+
+  zethus_op_desc d = op_desc(ZETHUS_OP_DEQUANT_NVFP4, act, w.out_features, w.in_features);
+  d.scalar = static_cast<double>(w.tensor_scale);
+  if (Status ran = run_op(d, {codes.value(), block_scales.value(), {&device.weight, 0}}); !ran.ok()) {
+    if (nvfp4_decode == DeviceDecode::Unknown && ran.error().code == Errc::Unsupported) nvfp4_decode = DeviceDecode::No;
+    return fail(std::move(ran));
+  }
+  nvfp4_decode = DeviceDecode::Yes;
+
+  if (device.bias) {
+    if (Status s = upload_into(*device.bias, kAux, w.bias); !s.ok()) return fail(std::move(s));
+    if (device.bias_act) {
+      if (Status s = upload_into(*device.bias_act, act, w.bias); !s.ok()) return fail(std::move(s));
+    }
+  }
+  return {};
+}
+
+// ------------------------------------------------------------------------------------------------------ W4A8 layers (ABI 1.20)
+
+Status StageOps::check_w4a8_layer(const std::string& what, const W4a8Linear& w, std::uint32_t want_out, std::uint32_t want_in) const {
+  if (w.out_features != want_out || w.in_features != want_in) {
+    return make_error(Errc::InvalidArgument, strf("%s is [%u, %u], the block's dimensions need [%u, %u]", what.c_str(), w.out_features, w.in_features, want_out, want_in));
+  }
+  const std::uint64_t packed_bytes = static_cast<std::uint64_t>(w.out_features) * (w.in_features / 2);
+  const std::uint64_t scale_bytes = static_cast<std::uint64_t>(w.out_features) * (w.in_features / w4a8::kGroup);
+  if (w.in_features % w4a8::kGroup != 0 || w.packed.size() != packed_bytes || w.scales.size() != scale_bytes) {
+    return make_error(Errc::InvalidArgument, strf("%s holds %llu index bytes and %llu group-scale bytes for [%u, %u], expected %llu and %llu", what.c_str(),
+                                                  static_cast<unsigned long long>(w.packed.size()), static_cast<unsigned long long>(w.scales.size()), w.out_features,
+                                                  w.in_features, static_cast<unsigned long long>(packed_bytes), static_cast<unsigned long long>(scale_bytes)));
+  }
+  if (w.codebook.size() != w4a8::kCodebookSize || w.channel_scale.size() != w.out_features) {
+    return make_error(Errc::InvalidArgument, strf("%s holds %llu codebook entries and %llu row scales, expected %u and %u", what.c_str(),
+                                                  static_cast<unsigned long long>(w.codebook.size()), static_cast<unsigned long long>(w.channel_scale.size()),
+                                                  w4a8::kCodebookSize, w.out_features));
+  }
+  if (!w.bias.empty()) {
+    if (!int8_bias_allowed) {
+      return make_error(Errc::Unsupported, strf("%s has a bias, and a W8A8 layer has none unless the block was made to add it (BlockOptions::int8_bias)", what.c_str()));
+    }
+    if (w.bias.size() != w.out_features) {
+      return make_error(Errc::InvalidArgument, strf("%s has %llu bias values, expected %u", what.c_str(), static_cast<unsigned long long>(w.bias.size()), w.out_features));
+    }
+  }
+  if (w.rotation_group != 256) {
+    return make_error(Errc::Unsupported, strf("%s has ConvRot group %u, the W8A8 operations are for 256", what.c_str(), w.rotation_group));
+  }
+  if (w.in_features % w.rotation_group != 0) {
+    return make_error(Errc::InvalidArgument, strf("%s has %u input features, not a multiple of its ConvRot group %u", what.c_str(), w.in_features, w.rotation_group));
+  }
+  return {};
+}
+
+Status StageOps::form_w4a8_rows(const W4a8Linear& w, const host::Buffer& rows) {
+  if (w4a8_decode != DeviceDecode::No) {
+    // The indices and the group scales decode from the resident cache where they sit in it (or fit into it now: the cache of the Q6_K and NVFP4 paths, with the same budget);
+    // what does not fit goes through the two scratches, which hold the largest layer so far.
+    const auto stage = [&](std::span<const std::byte> bytes, std::optional<host::Buffer>& scratch, std::uint64_t& scratch_bytes) -> Result<BufferRef> {
+      Result<BufferRef> resident = q6k_cache_stage(bytes);
+      if (!resident) return std::move(resident).take_error();
+      if (resident.value().buffer != nullptr) return resident.value();
+      if (!scratch || scratch_bytes < bytes.size()) {
+        Result<host::Buffer> grown = ctx->allocate(std::max<std::uint64_t>(bytes.size(), 16));
+        if (!grown) return std::move(grown).take_error();
+        scratch.emplace(std::move(grown).value());
+        scratch_bytes = bytes.size();
+      }
+      if (Status s = ctx->upload(*scratch, 0, bytes); !s.ok()) return std::move(s).take_error();
+      return BufferRef{&*scratch, 0};
+    };
+    Result<BufferRef> codes = stage(std::as_bytes(w.packed), dequant_q, dequant_q_bytes);
+    if (!codes) return Status(std::move(codes).take_error());
+    Result<BufferRef> group_scales = stage(std::as_bytes(w.scales), dequant_scale, dequant_scale_bytes);
+    if (!group_scales) return Status(std::move(group_scales).take_error());
+    if (!w4a8_book) {
+      Result<host::Buffer> made = ctx->allocate(std::max<std::uint64_t>(w4a8::kCodebookSize * kAuxBytes, 16));
+      if (!made) return Status(std::move(made).take_error());
+      w4a8_book.emplace(std::move(made).value());
+    }
+    if (Status s = ctx->upload(*w4a8_book, 0, std::as_bytes(std::span<const float>(w.codebook))); !s.ok()) return s;
+    zethus_op_desc d = op_desc(ZETHUS_OP_DEQUANT_W4A8, DType::I8, w.out_features, w.in_features);
+    d.aux_dtype = code(kAux);
+    Status ran = run_op(d, {codes.value(), group_scales.value(), {&*w4a8_book, 0}, {&rows, 0}});
+    if (ran.ok()) {
+      w4a8_decode = DeviceDecode::Yes;
+      return {};
+    }
+    if (ran.error().code != Errc::Unsupported) return ran;
+    // declined (nothing written): the host decode below forms the same bytes
+    if (w4a8_decode == DeviceDecode::Unknown) w4a8_decode = DeviceDecode::No;
+  }
+  w4a8::Layer layer;
+  layer.out_features = w.out_features;
+  layer.in_features = w.in_features;
+  layer.packed = w.packed;
+  layer.scales = w.scales;
+  layer.codebook = w.codebook;
+  std::vector<std::int8_t> decoded(static_cast<std::size_t>(w.out_features) * w.in_features);
+  if (Status s = w4a8::decode_rows(layer, 0, w.out_features, decoded.data()); !s.ok()) return s;
+  return ctx->upload(rows, 0, std::as_bytes(std::span<const std::int8_t>(decoded)));
+}
+
+Result<LinearDevice> StageOps::upload_w4a8_layer(const std::string& what, const W4a8Linear& w, std::uint32_t want_out, std::uint32_t want_in) {
+  if (Status s = check_w4a8_layer(what, w, want_out, want_in); !s.ok()) return std::move(s).take_error();
+  const auto fail = [&what](Error e) {
+    e.message = what + ": " + e.message;
+    return e;
+  };
+  Result<host::Buffer> weight = ctx->allocate(std::max<std::uint64_t>(static_cast<std::uint64_t>(w.out_features) * w.in_features, 16));
+  if (!weight) return fail(std::move(weight).take_error());
+  Result<host::Buffer> scales = ctx->allocate(std::max<std::uint64_t>(static_cast<std::uint64_t>(w.out_features) * kAuxBytes, 16));
+  if (!scales) return fail(std::move(scales).take_error());
+  if (Status s = ctx->upload(scales.value(), 0, std::as_bytes(std::span<const float>(w.channel_scale))); !s.ok()) return fail(std::move(s).take_error());
+  LinearDevice device{std::move(weight).value(), std::nullopt, std::nullopt, w.out_features, w.in_features, w.rotation_group};
+  device.wscale.emplace(std::move(scales).value());
+  device.int8 = true;
+  device.w4a8 = true;
+  if (Status s = attach_bias(device, what, w.bias); !s.ok()) return std::move(s).take_error();
+  if (Status s = form_w4a8_rows(w, device.weight); !s.ok()) return fail(std::move(s).take_error());
+  return device;
+}
+
+Status StageOps::refill_w4a8_layer(LinearDevice& device, const std::string& what, const W4a8Linear& w, std::uint32_t want_out, std::uint32_t want_in) {
+  if (Status s = check_w4a8_layer(what, w, want_out, want_in); !s.ok()) return s;
+  if (!device.int8 || !device.wscale || device.out != w.out_features || device.in != w.in_features || device.group != w.rotation_group) {
+    return make_error(Errc::InvalidArgument, strf("%s is [%u, %u] with ConvRot group %u, the W8A8 buffers it replaces hold [%u, %u] with group %u%s", what.c_str(),
+                                                  w.out_features, w.in_features, w.rotation_group, device.out, device.in, device.group,
+                                                  device.int8 ? "" : " (the layer is not a W8A8 layer)"));
+  }
+  if (w.bias.empty() == device.bias.has_value()) {
+    return make_error(Errc::InvalidArgument, strf("%s %s, the layer it replaces %s", what.c_str(), w.bias.empty() ? "has no bias" : "has a bias",
+                                                  device.bias.has_value() ? "has one" : "has none"));
+  }
+  const auto fail = [&what](Status s) {
+    Error e = std::move(s).take_error();
+    e.message = what + ": " + e.message;
+    return e;
+  };
+  if (Status s = ctx->upload(*device.wscale, 0, std::as_bytes(std::span<const float>(w.channel_scale))); !s.ok()) return fail(std::move(s));
+  if (Status s = form_w4a8_rows(w, device.weight); !s.ok()) return fail(std::move(s));
+  device.w4a8 = true;
+  if (device.bias) {
+    if (Status s = upload_into(*device.bias, kAux, w.bias); !s.ok()) return fail(std::move(s));
+    if (device.bias_act) {
+      if (Status s = upload_into(*device.bias_act, act, w.bias); !s.ok()) return fail(std::move(s));
+    }
+  }
+  return {};
+}
+
+// ------------------------------------------------------------------------------------------------------ the 4-bit product (ABI 1.19)
+
+Status StageOps::probe_fp4() {
+  if (fp4_support != Fp4Support::Unknown) return {};
+  fp4_support = Fp4Support::No;
+  if (act != DType::BF16 && act != DType::F32) return {};
+
+  // A product of 16 x 64 x 16, the smallest shape the units take, on zeroed scratch (an all-zero activation and weight quantize and multiply to zeros, and
+  // no scale byte is a NaN). What is asked is what the backend accepts; the conformance suites hold what it computes.
+  constexpr std::uint64_t kRows = 16, kIn = 64, kOut = 16;
+  const auto make = [this](std::uint64_t bytes) -> Result<host::Buffer> {
+    Result<host::Buffer> buffer = ctx->allocate(std::max<std::uint64_t>(bytes, 16));
+    if (!buffer) return buffer;
+    const std::vector<std::byte> zeros(static_cast<std::size_t>(std::max<std::uint64_t>(bytes, 16)));
+    if (Status s = ctx->upload(buffer.value(), 0, zeros); !s.ok()) return std::move(s).take_error();
+    return buffer;
+  };
+  Result<host::Buffer> x = make(kRows * kIn * act_bytes()), xq = make(kRows * kIn / 2), xs = make(fp4_scale_bytes(kRows, kIn)), alpha = make(16),
+                       w = make(kOut * kIn / 2), ws = make(fp4_scale_bytes(kOut, kIn)), out = make(kRows * kOut * act_bytes());
+  for (const Result<host::Buffer>* buffer : {&x, &xq, &xs, &alpha, &w, &ws, &out}) {
+    if (!*buffer) return Status(Error(buffer->error()));
+  }
+  zethus_op_desc quant = op_desc(ZETHUS_OP_QUANT_NVFP4, act, kRows, kIn);
+  quant.scalar = 1.0;
+  if (run_op(quant, {{&x.value(), 0}, {&xq.value(), 0}, {&xs.value(), 0}, {&alpha.value(), 0}}).ok()) {
+    zethus_op_desc product = op_desc(ZETHUS_OP_GEMM_NVFP4, act, kRows, kIn);
+    product.heads = static_cast<std::uint32_t>(kOut);
+    if (run_op(product, {{&xq.value(), 0}, {&xs.value(), 0}, {&w.value(), 0}, {&ws.value(), 0}, {&alpha.value(), 0}, {&out.value(), 0}}).ok()) {
+      fp4_support = Fp4Support::Yes;
+    }
+  }
+  // the probe's work is queued on the stream and reads the scratch about to go
+  return ctx->synchronize();
+}
+
+Status StageOps::ensure_fp4_act(std::uint64_t rows, std::uint64_t cols) {
+  const std::uint64_t codes_need = std::max<std::uint64_t>(rows * cols / 2, 16);
+  const std::uint64_t scales_need = std::max<std::uint64_t>(fp4_scale_bytes(rows, cols), 16);
+  if (fp4_x_codes && fp4_x_scales && fp4_alpha && fp4_x_codes_bytes >= codes_need && fp4_x_scales_bytes >= scales_need) return {};
+  // queued work may still read the buffers about to go (a run that keeps the residual stream on the device ends without a wait)
+  if (fp4_x_codes || fp4_x_scales) {
+    if (Status s = ctx->synchronize(); !s.ok()) return s;
+  }
+  fp4_x_ok = false;
+  if (!fp4_x_codes || fp4_x_codes_bytes < codes_need) {
+    Result<host::Buffer> buffer = ctx->allocate(codes_need);
+    if (!buffer) return std::move(buffer).take_error();
+    fp4_x_codes.emplace(std::move(buffer).value());
+    fp4_x_codes_bytes = codes_need;
+  }
+  if (!fp4_x_scales || fp4_x_scales_bytes < scales_need) {
+    Result<host::Buffer> buffer = ctx->allocate(scales_need);
+    if (!buffer) return std::move(buffer).take_error();
+    fp4_x_scales.emplace(std::move(buffer).value());
+    fp4_x_scales_bytes = scales_need;
+  }
+  if (!fp4_alpha) {
+    Result<host::Buffer> buffer = ctx->allocate(16);
+    if (!buffer) return std::move(buffer).take_error();
+    fp4_alpha.emplace(std::move(buffer).value());
+  }
+  return {};
+}
+
+Result<BufferRef> StageOps::fp4_bytes(const LinearDevice& layer, bool scales) const {
+  const std::optional<std::size_t>& cached = scales ? layer.fp4.scales_cache : layer.fp4.codes_cache;
+  const std::optional<host::Buffer>& own = scales ? layer.fp4.scales : layer.fp4.codes;
+  if (cached) {
+    if (*cached >= q6k_cache.size()) return make_error(Errc::Internal, strf("%s: an NVFP4 layer names a resident cache entry that is gone", label));
+    return q6k_cache_ref(*cached);
+  }
+  if (own) return BufferRef{&*own, 0};
+  return make_error(Errc::Internal, strf("%s: an NVFP4 layer is active and holds no %s", label, scales ? "block scales" : "codes"));
+}
+
+Status StageOps::fp4_quantize(const LinearDevice& layer, const BufferRef& input, std::uint64_t rows) {
+  if (!layer.fp4.active) return make_error(Errc::Internal, strf("%s: fp4_quantize was asked of a layer that is not kept as NVFP4 codes", label));
+  if (Status s = ensure_fp4_act(rows, layer.in); !s.ok()) return s;
+  zethus_op_desc d = op_desc(ZETHUS_OP_QUANT_NVFP4, act, rows, layer.in);
+  d.scalar = layer.fp4.scalar;
+  const Status ran = run_op(d, {input, {&*fp4_x_codes, 0}, {&*fp4_x_scales, 0}, {&*fp4_alpha, 0}});
+  fp4_x_ok = ran.ok();
+  // a shape the backend refuses sends the parts the other way (fp4_part); any other failure is the run's
+  if (!ran.ok() && ran.error().code != Errc::Unsupported) return ran;
+  return {};
+}
+
+Status StageOps::fp4_part(const LinearDevice& layer, const BufferRef& input, std::uint64_t rows, std::uint64_t part_row0, std::uint64_t part_rows,
+                          const BufferRef& dst, DType dst_type) {
+  if (!layer.fp4.active) return make_error(Errc::Internal, strf("%s: fp4_part was asked of a layer that is not kept as NVFP4 codes", label));
+  if (part_row0 + part_rows > layer.out || part_rows % 16 != 0 || (part_row0 != 0 && part_row0 % 128 != 0) || layer.in % 64 != 0) {
+    return make_error(Errc::Internal, strf("%s: rows %llu to %llu of an NVFP4 layer of [%u, %u] are not a part the 4-bit product takes", label,
+                                           static_cast<unsigned long long>(part_row0), static_cast<unsigned long long>(part_row0 + part_rows), layer.out,
+                                           layer.in));
+  }
+  if (fp4_x_ok) {
+    Result<BufferRef> codes = fp4_bytes(layer, false);
+    if (!codes) return std::move(codes).take_error();
+    Result<BufferRef> block_scales = fp4_bytes(layer, true);
+    if (!block_scales) return std::move(block_scales).take_error();
+    const std::uint64_t k = layer.in;
+    zethus_op_desc d = op_desc(ZETHUS_OP_GEMM_NVFP4, dst_type, rows, k);
+    d.heads = static_cast<std::uint32_t>(part_rows);
+    const Status ran = run_op(d, {{&*fp4_x_codes, 0},
+                                  {&*fp4_x_scales, 0},
+                                  {codes.value().buffer, codes.value().offset_bytes + part_row0 * (k / 2)},
+                                  {block_scales.value().buffer, block_scales.value().offset_bytes + (part_row0 / 128) * ((k + 63) / 64) * 512},
+                                  {&*fp4_alpha, 0},
+                                  {dst.buffer, dst.offset_bytes}});
+    if (ran.ok() || ran.error().code != Errc::Unsupported) return ran;
+  }
+  return fp4_part_dense(layer, input, rows, part_row0, part_rows, dst, dst_type);
+}
+
+Status StageOps::fp4_part_dense(const LinearDevice& layer, const BufferRef& input, std::uint64_t rows, std::uint64_t part_row0, std::uint64_t part_rows,
+                                const BufferRef& dst, DType dst_type) {
+  if (fp4_fallbacks++ == 0) {
+    std::fprintf(stderr, "[nvfp4] %s: the backend refused the 4-bit product for a part of [%llu, %u] over %llu rows; those parts take DEQUANT_NVFP4 and the GEMM of the activation type\n",
+                 label, static_cast<unsigned long long>(part_rows), layer.in, static_cast<unsigned long long>(rows));
+    std::fflush(stderr);
+  }
+  Result<BufferRef> codes = fp4_bytes(layer, false);
+  if (!codes) return std::move(codes).take_error();
+  Result<BufferRef> block_scales = fp4_bytes(layer, true);
+  if (!block_scales) return std::move(block_scales).take_error();
+  const std::uint64_t k = layer.in;
+  const std::uint64_t need = std::max<std::uint64_t>(part_rows * k * act_bytes(), 16);
+  if (!fp4_dense || fp4_dense_bytes < need) {
+    if (fp4_dense) {
+      if (Status s = ctx->synchronize(); !s.ok()) return s;  // queued work may still read it
+    }
+    Result<host::Buffer> buffer = ctx->allocate(need);
+    if (!buffer) return std::move(buffer).take_error();
+    fp4_dense.emplace(std::move(buffer).value());
+    fp4_dense_bytes = need;
+  }
+  zethus_op_desc d = op_desc(ZETHUS_OP_DEQUANT_NVFP4, act, part_rows, k);
+  d.scalar = layer.fp4.scalar;
+  if (Status s = run_op(d, {{codes.value().buffer, codes.value().offset_bytes + part_row0 * (k / 2)},
+                            {block_scales.value().buffer, block_scales.value().offset_bytes + (part_row0 / 128) * ((k + 63) / 64) * 512},
+                            {&*fp4_dense, 0}});
+      !s.ok()) {
+    return s;
+  }
+  GemmShape g;
+  g.m = static_cast<std::int64_t>(rows);
+  g.n = static_cast<std::int64_t>(part_rows);
+  g.k = static_cast<std::int64_t>(k);
+  g.trans_b = true;
+  g.a = g.b = act;
+  g.c = dst_type;
+  g.lda = g.ldb = static_cast<std::int64_t>(k);
+  g.ldc = static_cast<std::int64_t>(part_rows);
+  return gemm(g, input, {&*fp4_dense, 0}, dst);
+}
+
+Status StageOps::fp4_product(const LinearDevice& layer, const BufferRef& input, std::uint64_t rows, const BufferRef& dst, DType dst_type) {
+  if (Status s = fp4_quantize(layer, input, rows); !s.ok()) return s;
+  return fp4_part(layer, input, rows, 0, layer.out, dst, dst_type);
+}
+
+Status StageOps::refill_nvfp4_fp4(LinearDevice& device, const std::string& what, const Nvfp4Linear& w, std::uint32_t want_out, std::uint32_t want_in) {
+  if (fp4_support != Fp4Support::Yes) {
+    return make_error(Errc::Unsupported, "the backend has no QUANT_NVFP4 and GEMM_NVFP4 for this stage's activation type");
+  }
+  if (!w.bias.empty() || device.bias) {
+    return make_error(Errc::Unsupported, what + ": an NVFP4 layer with a bias is multiplied as a decoded weight; the 4-bit product has no place for it");
+  }
+  if (Status s = check_nvfp4_shape(what, w, want_out, want_in); !s.ok()) return s;
+  if (!fp4_shape_ok(w.out_features, w.in_features, w.out_features)) {
+    return make_error(Errc::Unsupported, strf("%s is [%u, %u], which the 4-bit product does not take (columns a multiple of 64, rows a multiple of 16)",
+                                              what.c_str(), w.out_features, w.in_features));
+  }
+  if (Status s = check_target(device, what, w.out_features, w.in_features, 0, false); !s.ok()) return s;
+  const auto fail = [&what](Status s) {
+    Error e = std::move(s).take_error();
+    e.message = what + ": " + e.message;
+    return e;
+  };
+  // Each run of bytes lies in the resident cache where it is there (or fits in now: the cache the Q6_K path introduced, with its budget and its ceiling), so a
+  // layer that stays resident is not copied over the bus at the next step; what does not fit goes into a buffer of the layer's own, which the product reads
+  // and no later layer's staging overwrites (the layers of a block are applied after all of them were written).
+  const auto stage = [&](std::span<const std::byte> bytes, std::optional<host::Buffer>& own, std::optional<std::size_t>& cached) -> Status {
+    Result<BufferRef> resident = q6k_cache_stage(bytes);
+    if (!resident) return Status(std::move(resident).take_error());
+    if (resident.value().buffer != nullptr) {
+      cached = q6k_cache_find(bytes);
+      return {};
+    }
+    cached.reset();
+    if (!own || own->size_bytes() < bytes.size()) {
+      Result<host::Buffer> made = ctx->allocate(std::max<std::uint64_t>(bytes.size(), 16));
+      if (!made) return Status(std::move(made).take_error());
+      own.emplace(std::move(made).value());
+    }
+    return ctx->upload(*own, 0, bytes);
+  };
+  LinearDevice::Fp4& fp4 = device.fp4;
+  fp4.active = false;  // not usable until both runs are in place
+  if (Status s = stage(std::as_bytes(w.packed), fp4.codes, fp4.codes_cache); !s.ok()) return fail(std::move(s));
+  if (Status s = stage(std::as_bytes(w.scales), fp4.scales, fp4.scales_cache); !s.ok()) return fail(std::move(s));
+  fp4.scalar = static_cast<double>(w.tensor_scale);
+  fp4.active = true;
+  return {};
+}
+
 BlockOptions::WeightDecode StageOps::weight_decode_choice() const {
   // Where a layer is decoded: the option, else the diagnostic environment variable, else the device where it can be (read again at every
   // reload, so a test can change it between two).
@@ -748,6 +1168,20 @@ Status StageOps::reload_layer(LinearDevice& device, const std::string& what, std
                               const std::function<Result<EncodedLinear>()>& encoded, WeightDecodeCounts& counts) {
   using Choice = BlockOptions::WeightDecode;
   const Choice choice = weight_decode_choice();
+
+  if (device.int8) {
+    // A W8A8 layer is the checkpoint's int8 rows as they are: nothing is decoded, wherever the weight decode says the layers are decoded, and a source
+    // that has no rows for it now is an error (the layer was made from rows, and its buffers hold nothing a decoded weight could replace).
+    Result<QuantizedLinear> rows = quantized();
+    if (!rows) {
+      Error e = std::move(rows).take_error();
+      e.message = what + ": the layer runs W8A8 and its source gives no int8 rows for it: " + e.message;
+      return e;
+    }
+    if (Status s = refill_int8_layer(device, what, rows.value(), want_out, want_in); !s.ok()) return s;
+    ++counts.device_layers;
+    return {};
+  }
 
   if (choice != Choice::Host) {
     // The int8 rows as the checkpoint stores them go up and DEQUANT_INT8 forms the weight on the device. Unsupported (a layer that is not
@@ -986,6 +1420,36 @@ Status StageOps::prefetch_layer(LinearDevice& device, const std::string& what, s
     return {};
   };
 
+  if (device.int8) {
+    // A W8A8 layer waits as the int8 rows and the scales its product reads: the activation swaps them in, nothing is decoded (so the rows are a private
+    // piece of a bank slot, read by the block's own work after the mark, not shared pieces read once by a DEQUANT). The source must still have rows.
+    Result<QuantizedLinear> rows = quantized();
+    if (!rows) {
+      Error e = std::move(rows).take_error();
+      e.message = what + ": the layer runs W8A8 and its source gives no int8 rows for it: " + e.message;
+      return e;
+    }
+    const QuantizedLinear& w = rows.value();
+    if (Status s = check_int8_layer(what, w, want_out, want_in); !s.ok()) return s;
+    if (Status s = check_target(device, what, w.out_features, w.in_features, w.rotation_group, !w.bias.empty()); !s.ok()) return s;
+    LinearDevice::Standby& standby = device.standby;
+    if (!standby.weight) {
+      Result<host::Buffer> made = allocate_standby(w.q.size(), BankUse::Private);
+      if (!made) return fail(Status(std::move(made).take_error()));
+      standby.weight.emplace(std::move(made).value());
+    }
+    if (!standby.scale) {
+      Result<host::Buffer> made = allocate_standby(static_cast<std::uint64_t>(w.out_features) * kAuxBytes, BankUse::Private);
+      if (!made) return fail(Status(std::move(made).take_error()));
+      standby.scale.emplace(std::move(made).value());
+    }
+    if (Status s = ctx->upload_async(*standby.weight, 0, std::as_bytes(w.q), after_mark); !s.ok()) return fail(std::move(s));
+    if (Status s = ctx->upload_async(*standby.scale, 0, std::as_bytes(std::span<const float>(w.scale)), after_mark); !s.ok()) return fail(std::move(s));
+    if (Status s = queue_biases(w.bias); !s.ok()) return fail(std::move(s));
+    standby.kind = LinearDevice::Standby::Kind::Int8;
+    return {};
+  }
+
   if (choice != Choice::Host && device_decode != DeviceDecode::No) {
     // The int8 rows as the checkpoint stores them: they go up as they are and the activation forms the weight on the device. Unsupported (a layer
     // that is not int8, a source with nothing but decoded values) falls through to the weight itself below.
@@ -1051,6 +1515,57 @@ Status StageOps::prefetch_layer(LinearDevice& device, const std::string& what, s
   return {};
 }
 
+Status StageOps::prefetch_nvfp4_layer(LinearDevice& device, const std::string& what, const Nvfp4Linear& w, std::uint32_t want_out,
+                                      std::uint32_t want_in, std::uint64_t after_mark, bool as_fp4, std::optional<std::uint64_t> arena_mark) {
+  if (as_fp4) {
+    if (fp4_support != Fp4Support::Yes) {
+      return make_error(Errc::Unsupported, "the backend has no QUANT_NVFP4 and GEMM_NVFP4 for this stage's activation type");
+    }
+    if (!fp4_shape_ok(w.out_features, w.in_features, w.out_features)) {
+      return make_error(Errc::Unsupported, strf("%s is [%u, %u], which the 4-bit product does not take (columns a multiple of 64, rows a multiple of 16)",
+                                                what.c_str(), w.out_features, w.in_features));
+    }
+  } else if (nvfp4_decode == DeviceDecode::No) {
+    return make_error(Errc::Unsupported, "the backend has no DEQUANT_NVFP4 for this stage's activation type");
+  }
+  if (!w.bias.empty() || device.bias) {
+    return make_error(Errc::Unsupported, what + ": an NVFP4 layer with a bias is reloaded in place; it is not streamed ahead");
+  }
+  if (Status s = check_nvfp4_shape(what, w, want_out, want_in); !s.ok()) return s;
+  if (Status s = check_target(device, what, w.out_features, w.in_features, 0, false); !s.ok()) return s;
+  const auto fail = [&what](Status s) {
+    Error e = std::move(s).take_error();
+    e.message = what + ": " + e.message;
+    return e;
+  };
+  LinearDevice::Standby& standby = device.standby;
+
+  // One of the two byte runs: into the resident cache where it fits (the upload rides behind the same mark, and a run already there costs nothing),
+  // else into the standby buffer of the layer, which the first prefetch makes and a larger layer replaces. The buffer is read by the DEQUANT_NVFP4
+  // of the activation, so the mark the caller gives is the one taken after that activation (see the declaration).
+  const auto stage = [&](std::span<const std::byte> bytes, std::optional<host::Buffer>& buffer, std::optional<std::size_t>& cached) -> Status {
+    Result<std::optional<std::size_t>> resident = q6k_cache_stage_async(bytes, arena_mark.value_or(after_mark));
+    if (!resident) return Status(std::move(resident).take_error());
+    if (resident.value().has_value()) {
+      cached = resident.value();
+      return {};
+    }
+    cached.reset();
+    if (!buffer || buffer->size_bytes() < bytes.size()) {
+      Result<host::Buffer> made = allocate_standby(bytes.size(), BankUse::Private);
+      if (!made) return Status(std::move(made).take_error());
+      buffer.emplace(std::move(made).value());
+    }
+    return ctx->upload_async(*buffer, 0, bytes, after_mark);
+  };
+  if (Status s = stage(std::as_bytes(w.packed), standby.nvfp4_codes, standby.nvfp4_codes_cache); !s.ok()) return fail(std::move(s));
+  if (Status s = stage(std::as_bytes(w.scales), standby.nvfp4_scales, standby.nvfp4_scales_cache); !s.ok()) return fail(std::move(s));
+  standby.nvfp4_scalar = static_cast<double>(w.tensor_scale);
+  standby.nvfp4_fp4 = as_fp4;
+  standby.kind = LinearDevice::Standby::Kind::Nvfp4;
+  return {};
+}
+
 Status StageOps::prefetch_w4a8_layer(LinearDevice& device, const std::string& what, const W4a8Linear& w, std::uint32_t want_out, std::uint32_t want_in,
                                      std::uint64_t after_mark) {
   if (w4a8_decode == DeviceDecode::No) {
@@ -1072,7 +1587,7 @@ Status StageOps::prefetch_w4a8_layer(LinearDevice& device, const std::string& wh
   LinearDevice::Standby& standby = device.standby;
 
   // The two large byte runs: into the resident cache where they fit (a run already there costs nothing), else into the layer's standby buffers, which the first prefetch makes and
-  // a larger layer replaces. They are read by the decode of the activation, so the mark the caller gives is the one taken after that activation.
+  // a larger layer replaces. They are read by the DEQUANT_W4A8 of the activation, so the mark the caller gives is the one taken after that activation.
   const auto stage = [&](std::span<const std::byte> bytes, std::optional<host::Buffer>& buffer, std::optional<std::size_t>& cached) -> Status {
     Result<std::optional<std::size_t>> resident = q6k_cache_stage_async(bytes, after_mark);
     if (!resident) return Status(std::move(resident).take_error());
@@ -1116,9 +1631,13 @@ Status StageOps::activate_layer(LinearDevice& device, const std::string& what, W
   if (keep && standby.kind == LinearDevice::Standby::Kind::BlockQuant) {
     return make_error(Errc::Internal, what + ": a layer waiting as Q6_K blocks cannot be kept by the resident bank");
   }
+  if (keep && standby.kind == LinearDevice::Standby::Kind::Nvfp4) {
+    return make_error(Errc::Internal, what + ": a layer waiting as NVFP4 codes cannot be kept by the resident bank");
+  }
   if (keep && standby.kind == LinearDevice::Standby::Kind::W4a8) {
     return make_error(Errc::Internal, what + ": a layer waiting as W4A8 indices cannot be kept by the resident bank");
   }
+  device.fp4.active = false;  // whatever the layer was, the set that follows is applied through `weight` unless it is NVFP4 codes kept for the 4-bit product
   switch (standby.kind) {
     case LinearDevice::Standby::Kind::None:
       return make_error(Errc::Internal, what + ": the layer was activated and nothing had been prefetched into it");
@@ -1149,6 +1668,46 @@ Status StageOps::activate_layer(LinearDevice& device, const std::string& what, W
       ++counts.device_layers;
       break;
     }
+    case LinearDevice::Standby::Kind::Nvfp4: {
+      if (standby.nvfp4_fp4) {
+        // Kept as codes for the 4-bit product: nothing is decoded, the standby's buffers (or the cache entries that name them) become the layer's, and the
+        // layer's own go to the standby, to be filled by the prefetch after next once the run that reads them is over (the caller's mark).
+        if ((!standby.nvfp4_codes && !standby.nvfp4_codes_cache) || (!standby.nvfp4_scales && !standby.nvfp4_scales_cache)) {
+          return make_error(Errc::Internal, what + ": the layer was activated and its standby holds no NVFP4 codes or scales");
+        }
+        std::swap(device.fp4.codes, standby.nvfp4_codes);
+        std::swap(device.fp4.scales, standby.nvfp4_scales);
+        device.fp4.codes_cache = standby.nvfp4_codes_cache;
+        device.fp4.scales_cache = standby.nvfp4_scales_cache;
+        standby.nvfp4_codes_cache.reset();
+        standby.nvfp4_scales_cache.reset();
+        device.fp4.scalar = standby.nvfp4_scalar;
+        device.fp4.active = true;
+        standby.nvfp4_fp4 = false;
+        ++counts.device_layers;
+        ++counts.fp4_layers;
+        break;
+      }
+      // The codes and the block scales sit in the standby buffers or in the resident cache; the weight is formed in the layer's own buffer.
+      const auto place = [](const std::optional<host::Buffer>& buffer, const std::optional<std::size_t>& cached, const StageOps& ops) {
+        if (cached) return ops.q6k_cache_ref(*cached);
+        if (buffer) return BufferRef{&*buffer, 0};
+        return BufferRef{nullptr, 0};
+      };
+      const BufferRef codes = place(standby.nvfp4_codes, standby.nvfp4_codes_cache, *this);
+      const BufferRef block_scales = place(standby.nvfp4_scales, standby.nvfp4_scales_cache, *this);
+      if (codes.buffer == nullptr || block_scales.buffer == nullptr) {
+        return make_error(Errc::Internal, what + ": the layer was activated and its standby holds no NVFP4 codes or scales");
+      }
+      zethus_op_desc d = op_desc(ZETHUS_OP_DEQUANT_NVFP4, act, device.out, device.in);
+      d.scalar = standby.nvfp4_scalar;
+      if (Status ran = run_op(d, {codes, block_scales, {&device.weight, 0}}); !ran.ok()) return fail(std::move(ran));
+      standby.nvfp4_codes_cache.reset();
+      standby.nvfp4_scales_cache.reset();
+      nvfp4_decode = DeviceDecode::Yes;
+      ++counts.device_layers;
+      break;
+    }
     case LinearDevice::Standby::Kind::W4a8: {
       // The indices and the group scales sit in the standby buffers or in the resident cache; the int8 rows are formed in the layer's own buffer, and the row scales the product
       // reads are swapped in (the layer's own become the standby's, to be filled by the prefetch after next).
@@ -1165,10 +1724,9 @@ Status StageOps::activate_layer(LinearDevice& device, const std::string& what, W
       if (codes.buffer == nullptr || group_scales.buffer == nullptr) {
         return make_error(Errc::Internal, what + ": the layer was activated and its standby holds no W4A8 indices or scales");
       }
-      if (Status ran = ctx->w4a8_decode(codes, group_scales, {&*standby.w4a8_book, 0}, {&device.weight, 0}, device.out, device.in);
-          !ran.ok()) {
-        return fail(std::move(ran));
-      }
+      zethus_op_desc d = op_desc(ZETHUS_OP_DEQUANT_W4A8, DType::I8, device.out, device.in);
+      d.aux_dtype = code(kAux);
+      if (Status ran = run_op(d, {codes, group_scales, {&*standby.w4a8_book, 0}, {&device.weight, 0}}); !ran.ok()) return fail(std::move(ran));
       std::swap(*device.wscale, *standby.scale);
       standby.w4a8_codes_cache.reset();
       standby.w4a8_scales_cache.reset();
@@ -1179,6 +1737,15 @@ Status StageOps::activate_layer(LinearDevice& device, const std::string& what, W
     case LinearDevice::Standby::Kind::Encoded:
       std::swap(device.weight, *standby.weight);
       ++counts.host_layers;
+      break;
+    case LinearDevice::Standby::Kind::Int8:
+      // The rows and their scales are what the layer's product reads: they are swapped in, and no operation is queued (nothing is decoded).
+      if (!device.int8 || !device.wscale || !standby.weight || !standby.scale) {
+        return make_error(Errc::Internal, what + ": a W8A8 standby was activated on a layer that is not a W8A8 layer, or one of its buffers is missing");
+      }
+      std::swap(device.weight, *standby.weight);
+      std::swap(*device.wscale, *standby.scale);
+      ++counts.device_layers;
       break;
   }
   if (device.bias) device.bias.swap(standby.bias);
@@ -1193,6 +1760,10 @@ void StageOps::deactivate_layer(LinearDevice& device) {
   LinearDevice::Standby& standby = device.standby;
   // the swaps of a kept activation, in the other direction: the set's buffers come back, the layer's own go where they were
   if (standby.kind == LinearDevice::Standby::Kind::Encoded) std::swap(device.weight, *standby.weight);
+  if (standby.kind == LinearDevice::Standby::Kind::Int8 && device.wscale && standby.weight && standby.scale) {
+    std::swap(device.weight, *standby.weight);
+    std::swap(*device.wscale, *standby.scale);
+  }
   if (device.bias) device.bias.swap(standby.bias);
   if (device.bias_act) device.bias_act.swap(standby.bias_act);
   device.branches.swap(standby.branches);
@@ -1200,9 +1771,9 @@ void StageOps::deactivate_layer(LinearDevice& device) {
 
 std::uint64_t StageOps::standby_bytes(const LinearDevice::Standby& standby) noexcept {
   std::uint64_t bytes = 0;
-  for (const std::optional<host::Buffer>* buffer :
-       {&standby.q, &standby.scale, &standby.weight, &standby.blocks, &standby.w4a8_codes, &standby.w4a8_scales, &standby.w4a8_book,
-        &standby.bias, &standby.bias_act}) {
+  for (const std::optional<host::Buffer>* buffer : {&standby.q, &standby.scale, &standby.weight, &standby.blocks, &standby.nvfp4_codes,
+                                                         &standby.nvfp4_scales, &standby.w4a8_codes, &standby.w4a8_scales, &standby.w4a8_book, &standby.bias,
+                                                         &standby.bias_act}) {
     if (*buffer) bytes += (*buffer)->size_bytes();
   }
   for (const LinearDevice::Branch& branch : standby.branches) {
@@ -1213,7 +1784,8 @@ std::uint64_t StageOps::standby_bytes(const LinearDevice::Standby& standby) noex
 }
 
 bool StageOps::standby_keepable(const LinearDevice::Standby& standby) noexcept {
-  return standby.kind == LinearDevice::Standby::Kind::Quantized || standby.kind == LinearDevice::Standby::Kind::Encoded;
+  return standby.kind == LinearDevice::Standby::Kind::Quantized || standby.kind == LinearDevice::Standby::Kind::Encoded ||
+         standby.kind == LinearDevice::Standby::Kind::Int8;
 }
 
 Result<LinearDevice> StageOps::upload_encoded_layer(const std::string& what, const EncodedLinear& w, std::uint32_t want_out,
@@ -1330,124 +1902,78 @@ Status StageOps::ensure_acc2(std::uint64_t elements) {
   return {};
 }
 
-// ------------------------------------------------------------------------------------------------------ W4A8 layers (ABI 1.20)
-
-Status StageOps::check_w4a8_layer(const std::string& what, const W4a8Linear& w, std::uint32_t want_out, std::uint32_t want_in) const {
-  if (w.out_features != want_out || w.in_features != want_in) {
-    return make_error(Errc::InvalidArgument, strf("%s is [%u, %u], the block's dimensions need [%u, %u]", what.c_str(), w.out_features,
-                                                  w.in_features, want_out, want_in));
+Result<bool> StageOps::decide_ltx_int8_layers() {
+  using Mode = BlockOptions::Int8Linear;
+  Mode mode = options.int8_linear;
+  if (mode == Mode::Auto) {
+    if (const char* text = std::getenv("ZETHUS_LTX_LINEAR"); text != nullptr) {
+      const std::string_view named(text);
+      if (named == "w8a8") mode = Mode::W8A8;
+      if (named == "w8a16") mode = Mode::W8A16;
+    }
   }
-  const std::uint64_t packed_bytes = static_cast<std::uint64_t>(w.out_features) * (w.in_features / 2);
-  const std::uint64_t scale_bytes = static_cast<std::uint64_t>(w.out_features) * (w.in_features / w4a8::kGroup);
-  if (w.in_features % w4a8::kGroup != 0 || w.packed.size() != packed_bytes || w.scales.size() != scale_bytes) {
-    return make_error(Errc::InvalidArgument, strf("%s holds %llu index bytes and %llu group-scale bytes for [%u, %u], expected %llu and %llu", what.c_str(),
-                                                  static_cast<unsigned long long>(w.packed.size()),
-                                                  static_cast<unsigned long long>(w.scales.size()), w.out_features, w.in_features,
-                                                  static_cast<unsigned long long>(packed_bytes), static_cast<unsigned long long>(scale_bytes)));
+  // Auto is W8A8 on an NVIDIA device and the reference path (W8A16, the decoded weight's numerics the other backends were qualified with) everywhere else.
+  // What Auto picks it quietly gives up where the stage cannot do it; what was asked for by name is an error there.
+  bool from_auto = false;
+  if (mode == Mode::Auto && auto_takes_w8a8()) {
+    mode = Mode::W8A8;
+    from_auto = true;
   }
-  if (w.codebook.size() != w4a8::kCodebookSize || w.channel_scale.size() != w.out_features) {
-    return make_error(Errc::InvalidArgument, strf("%s holds %llu codebook entries and %llu row scales, expected %u and %u", what.c_str(),
-                                                  static_cast<unsigned long long>(w.codebook.size()),
-                                                  static_cast<unsigned long long>(w.channel_scale.size()), w4a8::kCodebookSize, w.out_features));
+  if (mode != Mode::W8A8) return false;
+  if (act != DType::BF16) {
+    if (from_auto) return false;
+    return make_error(Errc::Unsupported, strf("%s: W8A8 layers need bfloat16 activations, not %s", label, dtype_name(act)));
   }
-  if (!w.bias.empty()) {
-    return make_error(Errc::Unsupported, strf("%s has a bias, and a W8A8 layer has none", what.c_str()));
+  if (Status s = probe_int8(); !s.ok()) return std::move(s).take_error();
+  if (int8_support != Int8Support::Yes) {
+    if (from_auto) return false;
+    return make_error(Errc::Unsupported, strf("%s: W8A8 layers were asked for, and the backend has no ROTATE_QUANT_INT8, DEQUANT_ACC or I8 x I8 -> I32 GEMM "
+                                              "for this device", label));
   }
-  if (w.rotation_group != 256) {
-    return make_error(Errc::Unsupported, strf("%s has ConvRot group %u, the W8A8 operations are for 256", what.c_str(), w.rotation_group));
-  }
-  if (w.in_features % w.rotation_group != 0) {
-    return make_error(Errc::InvalidArgument, strf("%s has %u input features, not a multiple of its ConvRot group %u", what.c_str(),
-                                                  w.in_features, w.rotation_group));
-  }
-  return {};
+  int8_bias_allowed = true;  // the LTX layers have biases: each is added to the dequantized rows after DEQUANT_ACC
+  // Rows per product chunk: the int32 sums of one chunk are what the GEMM leaves for DEQUANT_ACC, so a chunk that the cache holds saves the trip to memory
+  // and the scratch is a chunk, not the sequence (a feed-forward layer of a 6656-token run is 436 MB of sums whole, 64 MB in chunks of 1024 rows).
+  int8_chunk_rows = 1024;
+  if (const char* text = std::getenv("ZETHUS_LTX_INT8_CHUNK_ROWS"); text != nullptr && *text != '\0') int8_chunk_rows = std::strtoull(text, nullptr, 10);
+  return true;
 }
 
-Status StageOps::form_w4a8_rows(const W4a8Linear& w, const host::Buffer& rows) {
-  if (w4a8_decode != DeviceDecode::No) {
-    // The indices and the group scales decode from the resident cache where they sit in it (or fit into it now: the cache of the Q6_K path, with the same budget);
-    // what does not fit goes through the two scratches, which hold the largest layer so far.
-    const auto stage = [&](std::span<const std::byte> bytes, std::optional<host::Buffer>& scratch, std::uint64_t& scratch_bytes) -> Result<BufferRef> {
-      Result<BufferRef> resident = q6k_cache_stage(bytes);
-      if (!resident) return std::move(resident).take_error();
-      if (resident.value().buffer != nullptr) return resident.value();
-      if (!scratch || scratch_bytes < bytes.size()) {
-        Result<host::Buffer> grown = ctx->allocate(std::max<std::uint64_t>(bytes.size(), 16));
-        if (!grown) return std::move(grown).take_error();
-        scratch.emplace(std::move(grown).value());
-        scratch_bytes = bytes.size();
+Result<LinearDevice> StageOps::upload_stage_layer(const std::string& what, bool int8_layers, std::uint32_t want_out, std::uint32_t want_in,
+                                                  const std::function<Result<QuantizedLinear>()>& quantized,
+                                                  const std::function<Result<EncodedLinear>()>& encoded) {
+  if (int8_layers) {
+    // the int8 rows as the checkpoint stores them, uploaded as they are; a layer the source or the operations cannot take is held as it always was
+    Result<QuantizedLinear> rows = quantized();
+    if (rows) {
+      Result<LinearDevice> made = upload_int8_layer(what, rows.value(), want_out, want_in);
+      if (made) {
+        g_stage_layers_int8_rows.fetch_add(1, std::memory_order_relaxed);
+        return made;
       }
-      if (Status s = ctx->upload(*scratch, 0, bytes); !s.ok()) return std::move(s).take_error();
-      return BufferRef{&*scratch, 0};
-    };
-    Result<BufferRef> codes = stage(std::as_bytes(w.packed), dequant_q, dequant_q_bytes);
-    if (!codes) return Status(std::move(codes).take_error());
-    Result<BufferRef> group_scales = stage(std::as_bytes(w.scales), dequant_scale, dequant_scale_bytes);
-    if (!group_scales) return Status(std::move(group_scales).take_error());
-    if (!w4a8_book) {
-      Result<host::Buffer> made = ctx->allocate(std::max<std::uint64_t>(w4a8::kCodebookSize * kAuxBytes, 16));
-      if (!made) return Status(std::move(made).take_error());
-      w4a8_book.emplace(std::move(made).value());
+      Error why = std::move(made).take_error();  // upload_int8_layer names the layer
+      if (why.code != Errc::Unsupported) return why;
+    } else if (rows.error().code != Errc::Unsupported) {
+      Error e = std::move(rows).take_error();
+      e.message = what + ": " + e.message;
+      return e;
     }
-    if (Status s = ctx->upload(*w4a8_book, 0, std::as_bytes(std::span<const float>(w.codebook))); !s.ok()) return s;
-    Status ran = ctx->w4a8_decode(codes.value(), group_scales.value(), {&*w4a8_book, 0}, {&rows, 0}, w.out_features, w.in_features);
-    if (ran.ok()) {
-      w4a8_decode = DeviceDecode::Yes;
-      return {};
-    }
-    if (ran.error().code != Errc::Unsupported) return ran;
-    // declined (nothing written): the host decode below forms the same bytes
-    if (w4a8_decode == DeviceDecode::Unknown) w4a8_decode = DeviceDecode::No;
   }
-  w4a8::Layer layer;
-  layer.out_features = w.out_features;
-  layer.in_features = w.in_features;
-  layer.packed = w.packed;
-  layer.scales = w.scales;
-  layer.codebook = w.codebook;
-  std::vector<std::int8_t> decoded(static_cast<std::size_t>(w.out_features) * w.in_features);
-  if (Status s = w4a8::decode_rows(layer, 0, w.out_features, decoded.data()); !s.ok()) return s;
-  return ctx->upload(rows, 0, std::as_bytes(std::span<const std::int8_t>(decoded)));
-}
-
-Result<LinearDevice> StageOps::upload_w4a8_layer(const std::string& what, const W4a8Linear& w, std::uint32_t want_out, std::uint32_t want_in) {
-  if (Status s = check_w4a8_layer(what, w, want_out, want_in); !s.ok()) return std::move(s).take_error();
-  const auto fail = [&what](Error e) {
+  Result<EncodedLinear> layer = encoded();
+  if (!layer) {
+    Error e = std::move(layer).take_error();
     e.message = what + ": " + e.message;
     return e;
-  };
-  Result<host::Buffer> weight = ctx->allocate(std::max<std::uint64_t>(static_cast<std::uint64_t>(w.out_features) * w.in_features, 16));
-  if (!weight) return fail(std::move(weight).take_error());
-  Result<host::Buffer> scales = ctx->allocate(std::max<std::uint64_t>(static_cast<std::uint64_t>(w.out_features) * kAuxBytes, 16));
-  if (!scales) return fail(std::move(scales).take_error());
-  if (Status s = ctx->upload(scales.value(), 0, std::as_bytes(std::span<const float>(w.channel_scale))); !s.ok()) return fail(std::move(s).take_error());
-  LinearDevice device{std::move(weight).value(), std::nullopt, std::nullopt, w.out_features, w.in_features, w.rotation_group};
-  device.wscale.emplace(std::move(scales).value());
-  device.int8 = true;
-  device.w4a8 = true;
-  if (Status s = form_w4a8_rows(w, device.weight); !s.ok()) return fail(std::move(s).take_error());
-  return device;
+  }
+  Result<LinearDevice> held = upload_encoded_layer(what, layer.value(), want_out, want_in);
+  if (held) g_stage_layers_decoded.fetch_add(1, std::memory_order_relaxed);
+  return held;
 }
 
-Status StageOps::refill_w4a8_layer(LinearDevice& device, const std::string& what, const W4a8Linear& w, std::uint32_t want_out, std::uint32_t want_in) {
-  if (Status s = check_w4a8_layer(what, w, want_out, want_in); !s.ok()) return s;
-  if (!device.int8 || !device.wscale || device.out != w.out_features || device.in != w.in_features || device.group != w.rotation_group) {
-    return make_error(Errc::InvalidArgument, strf("%s is [%u, %u] with ConvRot group %u, the W8A8 buffers it replaces hold [%u, %u] with group %u%s", what.c_str(),
-                                                  w.out_features, w.in_features, w.rotation_group, device.out, device.in, device.group,
-                                                  device.int8 ? "" : " (the layer is not a W8A8 layer)"));
-  }
-  if (device.bias) {
-    return make_error(Errc::InvalidArgument, strf("%s has no bias, the layer it replaces has one", what.c_str()));
-  }
-  const auto fail = [&what](Status s) {
-    Error e = std::move(s).take_error();
-    e.message = what + ": " + e.message;
-    return e;
-  };
-  if (Status s = ctx->upload(*device.wscale, 0, std::as_bytes(std::span<const float>(w.channel_scale))); !s.ok()) return fail(std::move(s));
-  if (Status s = form_w4a8_rows(w, device.weight); !s.ok()) return fail(std::move(s));
-  device.w4a8 = true;
-  return {};
+Status StageOps::ensure_int8_scratch(std::uint64_t input_elements, std::uint64_t input_rows, std::uint64_t product_rows, std::uint64_t product_cols) {
+  const std::uint64_t rows = std::max<std::uint64_t>(input_rows, 1);
+  if (Status s = ensure_quant(rows, (input_elements + rows - 1) / rows); !s.ok()) return s;
+  const std::uint64_t chunk = int8_chunk_rows == 0 ? product_rows : std::min(product_rows, int8_chunk_rows);
+  return ensure_acc(chunk * product_cols);
 }
 
 Status StageOps::check_int8_layer(const std::string& what, const QuantizedLinear& w, std::uint32_t want_out, std::uint32_t want_in) const {
@@ -1463,7 +1989,12 @@ Status StageOps::check_int8_layer(const std::string& what, const QuantizedLinear
                                                   static_cast<unsigned long long>(elements), w.out_features));
   }
   if (!w.bias.empty()) {
-    return make_error(Errc::Unsupported, strf("%s has a bias, and a W8A8 layer has none", what.c_str()));
+    if (!int8_bias_allowed) {
+      return make_error(Errc::Unsupported, strf("%s has a bias, and a W8A8 layer has none unless the block was made to add it (BlockOptions::int8_bias)", what.c_str()));
+    }
+    if (w.bias.size() != w.out_features) {
+      return make_error(Errc::InvalidArgument, strf("%s has %llu bias values, expected %u", what.c_str(), static_cast<unsigned long long>(w.bias.size()), w.out_features));
+    }
   }
   if (w.rotation_group != 256) {
     return make_error(Errc::Unsupported, strf("%s has ConvRot group %u, the W8A8 operations are for 256", what.c_str(), w.rotation_group));
@@ -1491,6 +2022,7 @@ Result<LinearDevice> StageOps::upload_int8_layer(const std::string& what, const 
   LinearDevice device{std::move(weight).value(), std::nullopt, std::nullopt, w.out_features, w.in_features, w.rotation_group};
   device.wscale.emplace(std::move(scales).value());
   device.int8 = true;
+  if (Status s = attach_bias(device, what, w.bias); !s.ok()) return std::move(s).take_error();
   return device;
 }
 
@@ -1507,13 +2039,24 @@ Status StageOps::refill_int8_layer(LinearDevice& device, const std::string& what
     e.message = what + ": " + e.message;
     return e;
   };
+  if (w.bias.empty() == device.bias.has_value()) {
+    return make_error(Errc::InvalidArgument, strf("%s %s, the layer it replaces %s", what.c_str(), w.bias.empty() ? "has no bias" : "has a bias",
+                                                  device.bias.has_value() ? "has one" : "has none"));
+  }
   if (Status s = ctx->upload(device.weight, 0, std::as_bytes(w.q)); !s.ok()) return fail(std::move(s));
   if (Status s = ctx->upload(*device.wscale, 0, std::as_bytes(std::span<const float>(w.scale))); !s.ok()) return fail(std::move(s));
+  if (device.bias) {
+    if (Status s = upload_into(*device.bias, kAux, w.bias); !s.ok()) return fail(std::move(s));
+    if (device.bias_act) {
+      if (Status s = upload_into(*device.bias_act, act, w.bias); !s.ok()) return fail(std::move(s));
+    }
+  }
   return {};
 }
 
 Result<LinearDevice> StageOps::allocate_int8_like(const LinearDevice& like, const std::string& what) {
   if (!like.int8 || !like.wscale) return make_error(Errc::Internal, what + ": allocate_int8_like was asked for the shape of a layer that is not a W8A8 layer");
+  if (like.bias) return make_error(Errc::Unsupported, what + ": a W8A8 layer with a bias is reloaded in place; it has no standby set to stream ahead into");
   const auto fail = [&what](Error e) {
     e.message = what + ": " + e.message;
     return e;
@@ -1531,6 +2074,9 @@ Result<LinearDevice> StageOps::allocate_int8_like(const LinearDevice& like, cons
 Status StageOps::refill_int8_layer_async(LinearDevice& device, const std::string& what, const QuantizedLinear& w, std::uint32_t want_out,
                                          std::uint32_t want_in, std::uint64_t after_mark) {
   if (Status s = check_int8_layer(what, w, want_out, want_in); !s.ok()) return s;
+  if (!w.bias.empty() || device.bias) {
+    return make_error(Errc::Unsupported, what + ": a W8A8 layer with a bias is reloaded in place; it is not streamed ahead");
+  }
   if (!device.int8 || !device.wscale || device.out != w.out_features || device.in != w.in_features || device.group != w.rotation_group) {
     return make_error(Errc::InvalidArgument, strf("%s is [%u, %u] with ConvRot group %u, the W8A8 buffers it replaces hold [%u, %u] with group %u%s", what.c_str(),
                                                   w.out_features, w.in_features, w.rotation_group, device.out, device.in, device.group,
@@ -1577,6 +2123,14 @@ Status StageOps::int8_product(const LinearDevice& layer, const BufferRef& input,
                               {dst.buffer, dst.offset_bytes + r0 * part_rows * out_bytes}});
         !s.ok()) {
       return s;
+    }
+    if (layer.bias) {
+      // The layer's bias (the slice of this part's rows) joins the dequantized rows in place: a second rounding in a narrow type, where the
+      // fused dequantization has one. A layer without a bias skips this: the DiT's layers have none, the LTX stages' have (int8_bias_allowed).
+      const BufferRef rows_out{dst.buffer, dst.offset_bytes + r0 * part_rows * out_bytes};
+      zethus_op_desc add = op_desc(ZETHUS_OP_BIAS_ADD, dst_type, n, part_rows);
+      add.aux_dtype = code(kAux);
+      if (Status s = run_op(add, {rows_out, rows_out, {&*layer.bias, part_row0 * kAuxBytes}}); !s.ok()) return s;
     }
   }
   return {};
@@ -1668,6 +2222,7 @@ Status StageOps::probe_convert_rows() {
 
 Status StageOps::int8_swiglu(const LinearDevice& layer, const BufferRef& input, std::uint64_t rows, std::uint64_t ffn, const BufferRef& dst) {
   if (!layer.int8 || !layer.wscale) return make_error(Errc::Internal, "int8_swiglu was asked of a layer that is not a W8A8 layer");
+  if (layer.bias) return make_error(Errc::Internal, "int8_swiglu was asked of a layer with a bias: SWIGLU_ACC has none to add before the activation");
   if (!acc || !acc2 || !qscale) return make_error(Errc::Internal, "the W8A8 scratch (the two int32 sums, the row scales) does not exist");
   if (layer.out != 2 * ffn) {
     return make_error(Errc::Internal, strf("int8_swiglu: a layer of %u rows is not a gate and a value half of %llu", layer.out,
@@ -1737,7 +2292,7 @@ Status StageOps::ensure_attention(AttentionScratch& scratch, std::uint64_t q_tok
   // piece of the shorter attention is the larger once T is past what the budget holds (3500 video tokens against 1024 text tokens: 2048 rows
   // of 1024 scores, not the 599 rows of 3500 the longer attention takes). Every piece is the budget or less, or one row where a row alone is
   // more; and when all T rows fit in one piece the buffer is those T rows of key_max keys.
-  const std::uint64_t score_elements = std::min(H * T * key_max, std::max<std::uint64_t>(options.score_budget_elements, H * key_max));
+  fresh.score_elements = std::min(H * T * key_max, std::max<std::uint64_t>(options.score_budget_elements, H * key_max));
   struct Item {
     std::optional<host::Buffer>* slot;
     std::uint64_t bytes;
@@ -1750,7 +2305,6 @@ Status StageOps::ensure_attention(AttentionScratch& scratch, std::uint64_t q_tok
       {&fresh.kh, H * key_max * d * a},
       {&fresh.vh, H * key_max * d * a},
       {&fresh.gate, T * H * kAuxBytes},
-      {&fresh.scores, score_elements * sizeof(float)},
       {&fresh.ctxh, H * T * d * a},
       {&fresh.core, T * in * a},
   };
@@ -1759,82 +2313,134 @@ Status StageOps::ensure_attention(AttentionScratch& scratch, std::uint64_t q_tok
     if (!buffer) return std::move(buffer).take_error();
     item.slot->emplace(std::move(buffer).value());
   }
-  if (act != DType::F32) {
-    // The probabilities, in the type the product with the values reads.
-    Result<host::Buffer> probs = ctx->allocate(std::max<std::uint64_t>(score_elements * a, 16));
-    if (!probs) return std::move(probs).take_error();
-    fresh.probs.emplace(std::move(probs).value());
-  }
-  if (options.flash_attn && d == 128 && act == DType::BF16) {
-    // FLASH_ATTN's transposed copy of the values: [heads, head_dim, keys rounded up to 64], bf16.
-    Result<host::Buffer> vt = ctx->allocate(std::max<std::uint64_t>(H * d * ((key_max + 63) / 64 * 64) * sizeof(std::uint16_t), 16));
-    if (!vt) return std::move(vt).take_error();
-    fresh.vt.emplace(std::move(vt).value());
-  }
+  // The buffers of the form the stage runs: the fused one's (a transposed copy of the values for the operation's ABI) or the dense one's (the score matrix of
+  // the largest piece and, for a narrow activation type, the probabilities). A call that takes the other form makes its own on first use, once (a capture
+  // reads the probabilities: it runs the dense form on a stage that otherwise runs the fused one).
+  Result<bool> fused = use_flash(false);
+  if (!fused) return std::move(fused).take_error();
+  if (Status s = fused.value() ? ensure_flash_scratch(fresh) : ensure_dense_scores(fresh); !s.ok()) return s;
   scratch = std::move(fresh);
   return {};
 }
 
-Status StageOps::attention(const AttentionPlan& p, AttentionScratch& s, std::vector<BlockStage>* capture) {
-  const std::uint64_t T = p.q_tokens, Tk = p.key_tokens;
-  const std::uint64_t in = inner(), H = heads, d = head_dim;
-  const std::uint64_t a = act_bytes();
-  const bool rotated = p.q_cos != nullptr && p.q_sin != nullptr;
-  const auto named = [&](const char* base) { return std::string(base) + p.tag; };
-  const LinearDevice& lq = *p.q;
-  const LinearDevice& lk = *p.k;
-  const LinearDevice& lv = *p.v;
-  const LinearDevice& lo = *p.out;
-  const LinearDevice& lg = *p.gate;
-
-  // projections
-  ZB_TRY("query projection", linear(lq, *p.q_input, T, *s.qlin, act));
-  if (capture) ZB_TRY("capture query projection", take(*capture, named("q_proj"), *s.qlin, T * in, act));
-  ZB_TRY("key projection", linear(lk, *p.kv_input, Tk, *s.klin, act));
-  if (capture) ZB_TRY("capture key projection", take(*capture, named("k_proj"), *s.klin, Tk * in, act));
-  ZB_TRY("value projection", linear(lv, *p.kv_input, Tk, *s.vlin, act));
-  if (capture) ZB_TRY("capture value projection", take(*capture, named("v_proj"), *s.vlin, Tk * in, act));
-  ZB_TRY("gate projection", linear(lg, *p.q_input, T, *s.gate, kAux));
-  if (capture) ZB_TRY("capture gate logits", take(*capture, named("gate_logits"), *s.gate, T * H, kAux));
-
-  // q and k: RMS over every head with a learned weight, then RoPE (where the plan has tables)
-  ZB_TRY("query norm", rms_weighted(*s.qlin, T, in, *p.q_norm));
-  if (capture) ZB_TRY("capture query norm", take(*capture, named("qn"), *s.qlin, T * in, act));
-  ZB_TRY("key norm", rms_weighted(*s.klin, Tk, in, *p.k_norm));
-  if (capture) ZB_TRY("capture key norm", take(*capture, named("kn"), *s.klin, Tk * in, act));
-
-  if (options.flash_attn && head_dim == 128 && act == DType::BF16 && capture == nullptr) {
-    if (flash_support == FlashSupport::Unknown) ZB_TRY("flash support probe", probe_flash_attn());
-    if (flash_support == FlashSupport::Yes) {
-      if (p.q_cos != nullptr && p.q_sin != nullptr) {
-        ZB_TRY("query rope round trip", heads_split(*s.qlin, *s.qh, T, p.q_cos, p.q_sin));
-        ZB_TRY("query rope round trip", heads_merge(*s.qh, *s.qlin, T));
-      }
-      if (p.k_cos != nullptr && p.k_sin != nullptr) {
-        ZB_TRY("key rope round trip", heads_split(*s.klin, *s.kh, Tk, p.k_cos, p.k_sin));
-        ZB_TRY("key rope round trip", heads_merge(*s.kh, *s.klin, Tk));
-      }
-      zethus_op_desc flash = op_desc(ZETHUS_OP_FLASH_ATTN, act, T, 0);
-      flash.heads = heads;
-      flash.head_dim = head_dim;
-      // exp2 instead of exp: the scale carries log2(e), computed in double and rounded to float32 once (the ABI's rule)
-      flash.scalar = static_cast<float>(std::numbers::log2e / std::sqrt(static_cast<double>(d)));
-      flash.attn_batch = 1;
-      flash.attn_key_rows = Tk;
-      ZB_TRY("flash attention", run_op(flash, {{&*s.qlin, 0}, {&*s.klin, 0}, {&*s.vlin, 0}, {&*s.core, 0}, {&*s.vt, 0}}));
-      ZB_TRY("attention gate", heads_split(*s.core, *s.ctxh, T, nullptr, nullptr));
-      ZB_TRY("heads merge", heads_merge_gated(*s.ctxh, *s.core, T, *s.gate));
-      ZB_TRY("output projection", linear(lo, *s.core, T, *p.result, act));
-      return {};
+BlockOptions::AttentionKernel StageOps::attention_kernel_choice() const {
+  using Choice = BlockOptions::AttentionKernel;
+  Choice choice = options.attention_kernel;
+  if (choice == Choice::Auto) {
+    if (const char* text = std::getenv("ZETHUS_LTX_ATTENTION"); text != nullptr) {
+      const std::string_view named(text);
+      if (named == "dense") choice = Choice::Dense;
+      if (named == "flash") choice = Choice::Flash;
     }
   }
-  ZB_TRY("query heads", heads_split(*s.qlin, *s.qh, T, p.q_cos, p.q_sin));
-  ZB_TRY("key heads", heads_split(*s.klin, *s.kh, Tk, p.k_cos, p.k_sin));
-  ZB_TRY("value heads", heads_split(*s.vlin, *s.vh, Tk, nullptr, nullptr));
-  if (capture && rotated) {
-    ZB_TRY("capture rotated query", take_heads_as_tokens(*capture, named("qr"), *s.qh, T));
-    ZB_TRY("capture rotated key", take_heads_as_tokens(*capture, named("kr"), *s.kh, Tk));
+  return choice;
+}
+
+bool StageOps::probe_flash() {
+  if (flash_support != FlashSupport::Unknown) return flash_support == FlashSupport::Yes;
+  flash_support = FlashSupport::No;
+  if (act != DType::BF16 || (head_dim != 128 && head_dim != 64)) return false;
+  // Two sequences of one head each of a few rows: what the plugin limits is the head's width and the geometry's form, and the number of rows is a loop.
+  zethus_op_desc d = op_desc(ZETHUS_OP_FLASH_ATTN, DType::BF16, 16, 0);
+  d.heads = 1;
+  d.head_dim = head_dim;
+  d.scalar = std::numbers::log2e / std::sqrt(static_cast<double>(head_dim));
+  d.attn_batch = 2;
+  d.attn_key_rows = 16;
+  if (ctx->op_check(d).ok()) flash_support = FlashSupport::Yes;
+  return flash_support == FlashSupport::Yes;
+}
+
+bool StageOps::auto_takes_flash() {
+  if (flash_auto_device == FlashSupport::Unknown) {
+    flash_auto_device = FlashSupport::No;
+    const Result<host::DeviceInfo> info = ctx->info();
+    if (info && architecture_takes_fast_ltx_by_default(info->architecture)) flash_auto_device = FlashSupport::Yes;
   }
+  return flash_auto_device == FlashSupport::Yes;
+}
+
+// ZETHUS_LTX_ATTENTION=flash_if_able: the fused form on a device whose Auto is the dense form, for the stages whose head width the backend takes (the
+// video stream's 128), and the dense form for the stages it does not (heads of 64 on a plugin that has no such kernel) instead of the error that
+// "flash" gives. The option wins over the variable, as it does for the other two names. A diagnostic knob, read at every attention, like the others.
+bool StageOps::flash_if_able_requested() const {
+  if (options.attention_kernel != BlockOptions::AttentionKernel::Auto) return false;
+  const char* text = std::getenv("ZETHUS_LTX_ATTENTION");
+  return text != nullptr && std::string_view(text) == "flash_if_able";
+}
+
+bool StageOps::auto_takes_w8a8() {
+  if (w8a8_auto_device == FlashSupport::Unknown) {
+    w8a8_auto_device = FlashSupport::No;
+    const Result<host::DeviceInfo> info = ctx->info();
+    if (info && architecture_takes_w8a8_by_default(info->architecture)) w8a8_auto_device = FlashSupport::Yes;
+  }
+  return w8a8_auto_device == FlashSupport::Yes;
+}
+
+Result<bool> StageOps::use_flash(bool capture) {
+  const BlockOptions::AttentionKernel choice = attention_kernel_choice();
+  if (choice == BlockOptions::AttentionKernel::Dense) return false;
+  if (capture) return false;  // the capture reads the probabilities: only the dense form has them
+  if (choice == BlockOptions::AttentionKernel::Auto && !auto_takes_flash() && !flash_if_able_requested()) return false;
+  if (probe_flash()) return true;
+  if (choice == BlockOptions::AttentionKernel::Flash) {
+    return make_error(Errc::Unsupported,
+                      strf("%s: the fused attention was asked for, and the backend has no FLASH_ATTN for %s activations and heads of %u channels", label,
+                           dtype_name(act), head_dim));
+  }
+  return false;
+}
+
+Status StageOps::ensure_dense_scores(AttentionScratch& scratch) {
+  if (scratch.scores && (act == DType::F32 || scratch.probs)) return {};
+  Result<host::Buffer> scores = ctx->allocate(std::max<std::uint64_t>(scratch.score_elements * sizeof(float), 16));
+  if (!scores) return std::move(scores).take_error();
+  std::optional<host::Buffer> probs;
+  if (act != DType::F32) {
+    // The probabilities, in the type the product with the values reads.
+    Result<host::Buffer> narrow = ctx->allocate(std::max<std::uint64_t>(scratch.score_elements * act_bytes(), 16));
+    if (!narrow) return std::move(narrow).take_error();
+    probs.emplace(std::move(narrow).value());
+  }
+  scratch.scores.emplace(std::move(scores).value());
+  scratch.probs = std::move(probs);
+  return {};
+}
+
+Status StageOps::ensure_flash_scratch(AttentionScratch& scratch) {
+  if (scratch.vt) return {};
+  // vt_scratch of the ABI: [sequences, heads of a sequence, head_dim, keys rounded up to 64], bfloat16. A head-major tensor is `heads` sequences of one
+  // head each. (The CUDA plugin reads V where it lies and never touches this buffer; the ABI asks every caller for one that is large enough.)
+  const std::uint64_t keys = (scratch.key_tokens + 63) / 64 * 64;
+  Result<host::Buffer> vt = ctx->allocate(std::max<std::uint64_t>(std::uint64_t{heads} * head_dim * keys * sizeof(std::uint16_t), 16));
+  if (!vt) return std::move(vt).take_error();
+  scratch.vt.emplace(std::move(vt).value());
+  return {};
+}
+
+// softmax(q k^T / sqrt(d)) v for every head at once: FLASH_ATTN over `heads` sequences of one head of `head_dim` channels each, which is the layout the head-major
+// q, k and v are already in ([heads, tokens, head_dim], sequence h starting at row h * tokens). The context comes out head-major too.
+Status StageOps::flash_attention(AttentionScratch& s, std::uint64_t T, std::uint64_t Tk) {
+  if (Status made = ensure_flash_scratch(s); !made.ok()) return made;
+  zethus_op_desc d = op_desc(ZETHUS_OP_FLASH_ATTN, DType::BF16, T, 0);
+  d.heads = 1;
+  d.head_dim = head_dim;
+  // exp2 instead of exp: the scale carries log2(e), computed in double and rounded to float32 once by the ABI
+  d.scalar = std::numbers::log2e / std::sqrt(static_cast<double>(head_dim));
+  d.attn_batch = heads;
+  d.attn_key_rows = static_cast<std::int64_t>(Tk);
+  return run_op(d, {{&*s.qh, 0}, {&*s.kh, 0}, {&*s.vh, 0}, {&*s.ctxh, 0}, {&*s.vt, 0}});
+}
+
+// The dense form of the attention: scores, softmax and values a piece of query rows at a time, from the head-major q, k and v into the head-major
+// context. The only form that can report the probabilities (`capture`).
+Status StageOps::dense_attention(const AttentionPlan& p, AttentionScratch& s, std::vector<BlockStage>* capture) {
+  const std::uint64_t T = p.q_tokens, Tk = p.key_tokens;
+  const std::uint64_t H = heads, d = head_dim;
+  const std::uint64_t a = act_bytes();
+  const auto named = [&](const char* base) { return std::string(base) + p.tag; };
+  ZB_TRY("attention scratch", ensure_dense_scores(s));
 
   // scores, softmax and values, a block of query rows at a time. The scores are float32 and are never rounded to the activation type: the
   // engine's attention (a fused kernel, or its reference form) accumulates q.k in float32 and runs the softmax on those; only the
@@ -1899,6 +2505,51 @@ Status StageOps::attention(const AttentionPlan& p, AttentionScratch& s, std::vec
     ZB_TRY("attention values", gemm(values, {&probability_buffer, 0}, {&*s.vh, 0}, {&*s.ctxh, q0 * d * a}));
   }
   if (capture) capture->push_back({named("probs"), std::move(probs)});
+  return {};
+}
+
+Status StageOps::attention(const AttentionPlan& p, AttentionScratch& s, std::vector<BlockStage>* capture) {
+  const std::uint64_t T = p.q_tokens, Tk = p.key_tokens;
+  const std::uint64_t in = inner(), H = heads;
+  const bool rotated = p.q_cos != nullptr && p.q_sin != nullptr;
+  const auto named = [&](const char* base) { return std::string(base) + p.tag; };
+  const LinearDevice& lq = *p.q;
+  const LinearDevice& lk = *p.k;
+  const LinearDevice& lv = *p.v;
+  const LinearDevice& lo = *p.out;
+  const LinearDevice& lg = *p.gate;
+
+  // projections
+  ZB_TRY("query projection", linear(lq, *p.q_input, T, *s.qlin, act));
+  if (capture) ZB_TRY("capture query projection", take(*capture, named("q_proj"), *s.qlin, T * in, act));
+  ZB_TRY("key projection", linear(lk, *p.kv_input, Tk, *s.klin, act));
+  if (capture) ZB_TRY("capture key projection", take(*capture, named("k_proj"), *s.klin, Tk * in, act));
+  ZB_TRY("value projection", linear(lv, *p.kv_input, Tk, *s.vlin, act));
+  if (capture) ZB_TRY("capture value projection", take(*capture, named("v_proj"), *s.vlin, Tk * in, act));
+  ZB_TRY("gate projection", linear(lg, *p.q_input, T, *s.gate, kAux));
+  if (capture) ZB_TRY("capture gate logits", take(*capture, named("gate_logits"), *s.gate, T * H, kAux));
+
+  // q and k: RMS over every head with a learned weight, then RoPE (where the plan has tables)
+  ZB_TRY("query norm", rms_weighted(*s.qlin, T, in, *p.q_norm));
+  if (capture) ZB_TRY("capture query norm", take(*capture, named("qn"), *s.qlin, T * in, act));
+  ZB_TRY("key norm", rms_weighted(*s.klin, Tk, in, *p.k_norm));
+  if (capture) ZB_TRY("capture key norm", take(*capture, named("kn"), *s.klin, Tk * in, act));
+  ZB_TRY("query heads", heads_split(*s.qlin, *s.qh, T, p.q_cos, p.q_sin));
+  ZB_TRY("key heads", heads_split(*s.klin, *s.kh, Tk, p.k_cos, p.k_sin));
+  ZB_TRY("value heads", heads_split(*s.vlin, *s.vh, Tk, nullptr, nullptr));
+  if (capture && rotated) {
+    ZB_TRY("capture rotated query", take_heads_as_tokens(*capture, named("qr"), *s.qh, T));
+    ZB_TRY("capture rotated key", take_heads_as_tokens(*capture, named("kr"), *s.kh, Tk));
+  }
+
+  // softmax(q k^T / sqrt(d)) v for every head, into the head-major context: the fused operation where the stage runs it, else the dense form
+  Result<bool> fused = use_flash(capture != nullptr);
+  if (!fused) return stage_error("attention", std::move(fused).take_error());
+  if (fused.value()) {
+    ZB_TRY("attention", flash_attention(s, T, Tk));
+  } else {
+    ZB_TRY("attention", dense_attention(p, s, capture));
+  }
 
   // heads side by side, each scaled by 2 * sigmoid(gate logit), then the output projection
   ZB_TRY("heads merge", heads_merge_gated(*s.ctxh, *s.core, T, *s.gate));
@@ -1911,3 +2562,23 @@ Status StageOps::attention(const AttentionPlan& p, AttentionScratch& s, std::vec
 #undef ZB_TRY
 
 }  // namespace zethus::ltx25::detail
+
+namespace zethus::ltx25 {
+
+// The devices whose Auto is the fast form of the LTX stages (W8A8 linears here, the fused attention in StageOps::auto_takes_flash): an NVIDIA part (sm_<major><minor>)
+// and the Radeon RX 9070 XT (gfx1201, whose RDNA4 kernels the owner asked to be the default: M1-021, M1-022). One list for both choices, because both were judged on a
+// device together. The 7900 XTX (gfx1100) and every other backend keep the reference numerics they were qualified with.
+bool architecture_takes_fast_ltx_by_default(std::string_view architecture) noexcept {
+  return architecture.starts_with("sm_") || architecture == "gfx1201";
+}
+
+bool architecture_takes_w8a8_by_default(std::string_view architecture) noexcept { return architecture_takes_fast_ltx_by_default(architecture); }
+
+StageLayerCounts stage_layer_counts() noexcept {
+  StageLayerCounts counts;
+  counts.int8_rows = detail::g_stage_layers_int8_rows.load(std::memory_order_relaxed);
+  counts.decoded = detail::g_stage_layers_decoded.load(std::memory_order_relaxed);
+  return counts;
+}
+
+}  // namespace zethus::ltx25

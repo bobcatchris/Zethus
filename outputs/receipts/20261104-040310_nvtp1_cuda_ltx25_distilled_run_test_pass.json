@@ -1,0 +1,121 @@
+{
+  "schema": "zethus.gpu-check/1",
+  "stamp": "20261104-040310",
+  "agent": "Agent-Nvidia-TP1",
+  "task": "ref65_452c2793",
+  "verdict": "PASS",
+  "dry_run": false,
+  "what_ran": {
+    "test": "cuda_ltx25_distilled_run_test",
+    "filter": null,
+    "command": [
+      "/home/chris/wt-zethus-nvidia-tp1-scratch/wt-prep/Temp/build/linux-gcc-cuda-release/bin/cuda_ltx25_distilled_run_test"
+    ],
+    "exit_code": 0,
+    "timed_out": false,
+    "tests_run": 1,
+    "failed": 0,
+    "skipped": 0,
+    "duration_s": 47.765,
+    "started": "2026-11-04T04:03:10-05:00"
+  },
+  "code": {
+    "commit": "452c2793dc00566a15c190138ead2655377f80c9",
+    "branch": "swarm/nvidia-tp1/prep",
+    "tree_dirty": false,
+    "test_binary_sha256": "843a44175ead32667c1714b99c130660273715a98ab5b60196c065fba03e51ff",
+    "cuda_plugin_sha256": "e1d9b70b7f0e8448bac254ac0db418c4b552111581ea4bcd1f1e5be7ad939a62"
+  },
+  "device": {
+    "index": "0",
+    "name": "NVIDIA GeForce RTX 5070 Ti",
+    "uuid": "GPU-8f74b7ef-8b70-3881-1e98-4cef030be7ef",
+    "compute_capability": "12.0",
+    "memory_total_mib": 16303,
+    "driver": "595.99.02",
+    "pcie": "gen1 x4"
+  },
+  "toolchain": {
+    "cuda_toolkit": "Cuda compilation tools, release 13.2, V13.2.86 | Build cuda_13.2.r13.2/compiler.37953736_0",
+    "host": "Linux-7.0.0-38-generic-x86_64-with-glibc2.39",
+    "python": "3.12.3"
+  },
+  "preconditions": {
+    "free_mib_before": 15353,
+    "used_mib_before": 481,
+    "compute_contexts_before": [
+      {
+        "pid": 396127,
+        "name": "/snap/obsidian/72/app/obsidian --type=gpu-process --no-sandbox --ozone-platform=wayland --render-node-override=/dev/dri/renderD128 --enable-crash-reporter=9b73facf-ae78-4bd2-87ac-ac3d9ff6c1f8?no_channel --user-data-dir=/home/chris/.config/obsidian --gpu-preferences=WAAAAAAAAAAgAQAEAAAAAAAAAAAAAGAAQAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAgAAAAAAAAAAAAAAAAAAACAAAAAAAAAAIAAAAAAAAAAAAAAAAAAAAAgAAAAAAAAACAAAAAAAAAAIAAAAAAAAAA== --shared-files --field-trial-handle=3?i?14007248156479405296?6500885560319194251?262144 --enable-features=GlobalShortcutsPortalPreferredTrigger?PdfUseShowSaveFilePicker?SharedArrayBuffer --disable-features=DropInputEventsWhilePaintHolding?LocalNetworkAccessChecks?ScreenAIOCREnabled?SpareRendererForSitePerProcess?TraceSiteInstanceGetProcessCreation --variations-seed-version --pseudonymization-salt-handle=7?i?6666924567798041546?12314074195573604083?4 --trace-process-track-uuid=3190708988185955192 --log-level=3",
+        "used_mib": 39
+      }
+    ],
+    "allowed_processes": [
+      "obsidian",
+      "moonlight"
+    ],
+    "min_free_mib": 13000,
+    "memory_cap": "20G",
+    "visible": {
+      "CUDA_VISIBLE_DEVICES": "0",
+      "HIP_VISIBLE_DEVICES": "-1",
+      "ROCR_VISIBLE_DEVICES": "-1"
+    }
+  },
+  "memory": {
+    "board_used_baseline_mib": 481,
+    "board_used_peak_mib": 9017,
+    "board_peak_over_baseline_mib": 8536,
+    "board_free_min_mib": 6818,
+    "peak_at_s_after_start": 15.555,
+    "board_samples_during_run": 480,
+    "sample_interval_ms": 100,
+    "child_process_peak_mib": 8530,
+    "child_samples": 238,
+    "board_used_after_mib": 481,
+    "compute_contexts_after": [
+      {
+        "pid": 396127,
+        "name": "/snap/obsidian/72/app/obsidian --type=gpu-process --no-sandbox --ozone-platform=wayland --render-node-override=/dev/dri/renderD128 --enable-crash-reporter=9b73facf-ae78-4bd2-87ac-ac3d9ff6c1f8?no_channel --user-data-dir=/home/chris/.config/obsidian --gpu-preferences=WAAAAAAAAAAgAQAEAAAAAAAAAAAAAGAAQAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAgAAAAAAAAAAAAAAAAAAACAAAAAAAAAAIAAAAAAAAAAAAAAAAAAAAAgAAAAAAAAACAAAAAAAAAAIAAAAAAAAAA== --shared-files --field-trial-handle=3?i?14007248156479405296?6500885560319194251?262144 --enable-features=GlobalShortcutsPortalPreferredTrigger?PdfUseShowSaveFilePicker?SharedArrayBuffer --disable-features=DropInputEventsWhilePaintHolding?LocalNetworkAccessChecks?ScreenAIOCREnabled?SpareRendererForSitePerProcess?TraceSiteInstanceGetProcessCreation --variations-seed-version --pseudonymization-salt-handle=7?i?6666924567798041546?12314074195573604083?4 --trace-process-track-uuid=3190708988185955192 --log-level=3",
+        "used_mib": 39
+      }
+    ],
+    "host_paged_allocation_scan": {
+      "calls_searched": [
+        "cudaMallocManaged",
+        "cudaHostAlloc",
+        "cudaMallocHost",
+        "cudaHostRegister",
+        "cuMemAllocManaged",
+        "cuMemHostAlloc",
+        "cuMemAllocHost"
+      ],
+      "scope": [
+        "native/backends/cuda",
+        "backend/app/kernels/src"
+      ],
+      "found": [
+        "native/backends/cuda/src/cuda_context.cpp: cudaHostAlloc",
+        "native/backends/cuda/src/vendor.cpp: cudaHostAlloc"
+      ]
+    }
+  },
+  "log": {
+    "path": "Temp/gpu_check/20261104-040310/cuda_ltx25_distilled_run_test.log",
+    "timeline": "Temp/gpu_check/20261104-040310/gpu_memory_timeline.csv",
+    "tail": [
+      "    [   20.3 s] phase vae_decode",
+      "    [   22.2 s] phase audio_vocoder",
+      "    [   22.5 s] phase export",
+      "    [   23.1 s] phase end_to_end",
+      "  run 2: 832x512, 65 frames, 824930 bytes of clip, 129120 audio samples; wall 23.1 s (cold 1.1, text 1.5, denoise 17.7, vae 2.0, audio 0.3, export 0.5)",
+      "  run 2: 11 steps, 1.40 s each on average (min 1.18, max 1.83); resident blocks 13 (4811 MB)",
+      "  run 2: device memory: the plugin counted a peak of 8217 MB (live at most 7901 MB in the samples); the board's own reading peaked at 8716 MB",
+      "  run 2: stage1: 479320 bytes, sha256 d0f9fca1e6beedf80c7ab5b6c54231d1ed72cc1dfcc5ab68ae9c453b5e0064dd",
+      "  run 2: stage2: 1917016 bytes, sha256 49751d9c8b39473605351ff02437acf33fb37db2656da63da001291537f3ac0b",
+      "  latents identical across run 1 and run 2",
+      "[     OK ] cuda_ltx25_distilled.the_distilled_route_runs_on_the_card_and_repeats_bit_for_bit",
+      "1 test run, 0 failed, 0 skipped (47.64 s)"
+    ]
+  }
+}

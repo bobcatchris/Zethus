@@ -7,8 +7,10 @@
 # as an array initialiser, 32 to a line, so the result is portable to every compiler the plugin builds with and
 # diffs sensibly when it is looked at. The plugin embeds two images: the operation kernels (ops_device_images) and
 # the attention kernels (attn_device_images, compiled with -ffp-contract=off into their own code object).
-if(NOT IMAGES OR NOT OUTPUT)
-  message(FATAL_ERROR "embed_device_images.cmake needs -DIMAGES=<arch=path|arch=path> and -DOUTPUT=<file>")
+# IMAGES may be empty (-DIMAGES=): no architecture has this set of kernels (ZETHUS_HIP_ATTN_ARCH names none of the architectures
+# being built), and the table the plugin links is then an empty span.
+if(NOT DEFINED IMAGES OR NOT OUTPUT)
+  message(FATAL_ERROR "embed_device_images.cmake needs -DIMAGES=<arch=path|arch=path> (empty is allowed) and -DOUTPUT=<file>")
 endif()
 if(NOT FUNCTION)
   set(FUNCTION ops_device_images)
@@ -60,8 +62,13 @@ endforeach()
 
 string(APPEND _text "}  // namespace\n\n")
 string(APPEND _text "std::span<const DeviceImage> ${FUNCTION}() noexcept {\n")
-string(APPEND _text "  static const DeviceImage images[] = {\n${_table}  };\n")
-string(APPEND _text "  return std::span<const DeviceImage>(images);\n}\n\n}  // namespace zethus::hip\n")
+if(_table STREQUAL "")
+  # A zero-length array is not C++: the empty table is an empty span.
+  string(APPEND _text "  return std::span<const DeviceImage>();\n}\n\n}  // namespace zethus::hip\n")
+else()
+  string(APPEND _text "  static const DeviceImage images[] = {\n${_table}  };\n")
+  string(APPEND _text "  return std::span<const DeviceImage>(images);\n}\n\n}  // namespace zethus::hip\n")
+endif()
 
 # Written only when the content changes, so an unchanged image does not recompile the plugin.
 set(_previous "")

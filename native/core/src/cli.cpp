@@ -188,9 +188,12 @@ void print_help(std::ostream& out) {
          "  serve [--pipe-base NAME] [--backend NAME] [--gemm-impl NAME] [--plugin-dir DIR] [--manifests DIR]\n"
          "        [--qualifications DIR] [--ckpts DIR] [--outputs DIR] [--step-delay-ms N] [--max-frame-mb N]\n"
          "        [--max-sessions N] [--quiet]\n"
-         "                                                 speak the gateway protocol v1.3 on two named pipes,\n"
-         "                                                 \\\\.\\pipe\\<base>-control and \\\\.\\pipe\\<base>-events\n"
-         "                                                 (base: $ZETHUS_CORE_PIPE_BASE, else zethus-core).\n"
+         "                                                 speak the gateway protocol v1.3 on two endpoints: on\n"
+         "                                                 Windows the named pipes \\\\.\\pipe\\<base>-control and\n"
+         "                                                 \\\\.\\pipe\\<base>-events, elsewhere the unix-domain\n"
+         "                                                 sockets <dir>/<base>-control.sock and -events.sock\n"
+         "                                                 (dir: $ZETHUS_CORE_SOCK_DIR, else the temp directory;\n"
+         "                                                 base: $ZETHUS_CORE_PIPE_BASE, else zethus-core).\n"
          "                                                 GENERATE for a family this core carries runs that\n"
          "                                                 family's native pipeline (ltx25_distilled: the clip;\n"
          "                                                 h3_fl2va and h3_fasth3_omni: their two latents, from\n"
@@ -1429,8 +1432,8 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
 
   // The command line is right; whether this platform can serve it is the next question.
   if (!ipc::pipes_supported()) {
-    return fail(err, make_error(Errc::Unsupported, "the core serves the gateway on named pipes, which exist only on Windows; "
-                                                   "it has no other transport yet"));
+    return fail(err, make_error(Errc::Unsupported, "the core serves the gateway on named pipes (Windows) or unix-domain sockets "
+                                                   "(Linux, macOS); this platform has neither transport yet"));
   }
 
   const std::string plugin_given = p.value("plugin-dir");
@@ -1475,13 +1478,73 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
   if (qualification_dir) {
     Result<std::vector<models::Qualification>> loaded = models::load_qualifications(*qualification_dir);
     if (!loaded) return fail(err, loaded.error());
-    qualifications = std::move(loaded).value();
+    // The claims of this platform only: a claim earned on a Windows card (windows+gfx1100) says nothing about a Linux one (linux+gfx1201), and the other way round.
+    // Every file is read and checked as before; those whose cell names the other platform are then not this core's.
+    qualifications = models::claims_for_platform(std::move(loaded).value(), models::host_platform());
     for (const models::Qualification& q : qualifications) {
       const std::string_view claimed = models::canonical_family(q.family);
       if (std::find(families.begin(), families.end(), claimed) == families.end()) {
         return fail(err, make_error(Errc::InvalidArgument,
                                     "the claim for the family '" + q.family + "' in '" + path_to_utf8(*qualification_dir) +
                                         "' names a family that no manifest here carries"));
+      }
+    }
+    // IPC 1.4: the claims for the core's own stages (the Gemma 4 text encoder, kTextStageName) are the files of the `stages` directory inside the claims
+    // directory (native/qualification/stages). The claim loader lists regular files only, so a core built before the stages never sees the directory and is
+    // not refused by it: a stage's claim can be committed beside a family's without stopping a core that does not know it. A stage claim that does not load
+    // stops this core like any other, and so does one for a stage it does not have, or for the text stage when no family carried here has it.
+    const fs::path stages_dir = *qualification_dir / "stages";
+    if (fs::is_directory(stages_dir, ec)) {
+      Result<std::vector<models::Qualification>> staged = models::load_qualifications(stages_dir);
+      if (!staged) return fail(err, staged.error());
+      bool carries_text_stage = false;
+      bool carries_h3_text_stage = false;
+      bool carries_h3_decode_stage = false;
+      bool carries_first_frame_stage = false;
+      bool carries_last_frame_stage = false;
+      bool carries_picture_stage = false;
+      for (const std::string& family : families) {
+        carries_text_stage = carries_text_stage || ipc::has_core_text_stage(family);
+        carries_h3_text_stage = carries_h3_text_stage || ipc::has_core_h3_text_stage(family);
+        carries_h3_decode_stage = carries_h3_decode_stage || ipc::has_core_h3_decode_stage(family);
+        carries_first_frame_stage = carries_first_frame_stage || ipc::has_core_first_frame_stage(family);
+        carries_last_frame_stage = carries_last_frame_stage || ipc::has_core_last_frame_stage(family);
+        carries_picture_stage = carries_picture_stage || ipc::has_core_picture_stage(family);
+      }
+      for (models::Qualification& q : models::claims_for_platform(std::move(staged).value(), models::host_platform())) {
+        if (q.family != ipc::kTextStageName && q.family != ipc::kH3TextStageName && q.family != ipc::kH3DecodeStageName && q.family != ipc::kFirstFrameStageName &&
+            q.family != ipc::kLastFrameStageName && q.family != ipc::kPictureStageName) {
+          return fail(err, make_error(Errc::InvalidArgument, "the stage claim '" + q.family + "' in '" + path_to_utf8(stages_dir) +
+                                                                 "' names a stage this core does not have (it has '" + std::string(ipc::kTextStageName) + "', '" +
+                                                                 std::string(ipc::kH3TextStageName) + "', '" + std::string(ipc::kH3DecodeStageName) + "', '" +
+                                                                 std::string(ipc::kFirstFrameStageName) + "', '" + std::string(ipc::kLastFrameStageName) + "' and '" +
+                                                                 std::string(ipc::kPictureStageName) + "')"));
+        }
+        if (q.family == ipc::kTextStageName && !carries_text_stage) {
+          return fail(err, make_error(Errc::InvalidArgument, "the claim for the stage '" + q.family + "' in '" + path_to_utf8(stages_dir) +
+                                                                 "' names a text stage that no family carried here has"));
+        }
+        if (q.family == ipc::kH3TextStageName && !carries_h3_text_stage) {
+          return fail(err, make_error(Errc::InvalidArgument, "the claim for the stage '" + q.family + "' in '" + path_to_utf8(stages_dir) +
+                                                                 "' names an H3 text stage that no family carried here has"));
+        }
+        if (q.family == ipc::kH3DecodeStageName && !carries_h3_decode_stage) {
+          return fail(err, make_error(Errc::InvalidArgument, "the claim for the stage '" + q.family + "' in '" + path_to_utf8(stages_dir) +
+                                                                 "' names an H3 clip decode stage that no family carried here has"));
+        }
+        if (q.family == ipc::kFirstFrameStageName && !carries_first_frame_stage) {
+          return fail(err, make_error(Errc::InvalidArgument, "the claim for the stage '" + q.family + "' in '" + path_to_utf8(stages_dir) +
+                                                                 "' names a first-frame stage that no family carried here has"));
+        }
+        if (q.family == ipc::kLastFrameStageName && !carries_last_frame_stage) {
+          return fail(err, make_error(Errc::InvalidArgument, "the claim for the stage '" + q.family + "' in '" + path_to_utf8(stages_dir) +
+                                                                 "' names a last-frame stage that no family carried here has"));
+        }
+        if (q.family == ipc::kPictureStageName && !carries_picture_stage) {
+          return fail(err, make_error(Errc::InvalidArgument, "the claim for the stage '" + q.family + "' in '" + path_to_utf8(stages_dir) +
+                                                                 "' names a picture-encoder stage that no family carried here has"));
+        }
+        qualifications.push_back(std::move(q));
       }
     }
   }
@@ -1604,7 +1667,8 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
     }
   }
   for (const models::Manifest& m : engine.manifests) {
-    if (models::canonical_family(m.family) != "h3_fl2va") continue;
+    const std::string_view veda_family = models::canonical_family(m.family);
+    if (veda_family != "h3_fl2va" && veda_family != "h3_eros" && veda_family != "h3_fl2va_w4a8") continue;
     const models::ManifestComponent* predictor = m.find("veda_predictor");
     if (predictor == nullptr) continue;
     if (const std::optional<fs::path> bundle = models::locate_checkpoint(engine.checkpoint_root, predictor->path)) {
@@ -1638,6 +1702,15 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
     engine.h3_vsa_attention = h3::make_vsa_factory(h3::VsaOptions{});
     if (!quiet) {
       err << "[core] H3 sparse attention (h3_fasth3_omni): VSA, no file; the family's one mode, so 'auto' runs it\n";
+    }
+  }
+  // Ref2VA W4A8 declares dense attention only (sdpa and flash): the Veda predictor on disk was made for another model, so the family is never offered it, and `auto`
+  // for it is the fused dense kernel (auto_for_family in ipc_engine.cpp). There is no module to build, so this line is where the core says so at its start, and it is
+  // what the judge's startup-line check looks for in a Ref2VA W4A8 session.
+  for (const models::Manifest& m : engine.manifests) {
+    if (models::canonical_family(m.family) != "h3_ref2va_w4a8") continue;
+    if (!quiet) {
+      err << "[core] H3 sparse attention (h3_ref2va_w4a8): none, dense flash only; the family names no sparse mode, so 'auto' runs flash and the modes offered are auto, flash and sdpa\n";
     }
   }
   engine.output_dir = roots.outputs_from.empty() ? fs::path("outputs") : roots.outputs;
@@ -1722,9 +1795,33 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
   ready.end_array();
   // The state each carried family is advertised at on this backend, so a log shows what the core claims.
   ready.key("qualifications").begin_object();
+  bool carries_core_text = false;
+  bool carries_core_h3_text = false;
+  bool carries_core_h3_decode = false;
+  bool carries_core_first_frame = false;
+  bool carries_core_last_frame = false;
+  bool carries_core_picture = false;
   for (const std::string& family : families) {
     ready.key(family).value(std::string(models::claimed_state(qualifications, family, backend)));
+    carries_core_text = carries_core_text || ipc::has_core_text_stage(family);
+    carries_core_h3_text = carries_core_h3_text || ipc::has_core_h3_text_stage(family);
+    carries_core_h3_decode = carries_core_h3_decode || ipc::has_core_h3_decode_stage(family);
+    carries_core_first_frame = carries_core_first_frame || ipc::has_core_first_frame_stage(family);
+    carries_core_last_frame = carries_core_last_frame || ipc::has_core_last_frame_stage(family);
+    carries_core_picture = carries_core_picture || ipc::has_core_picture_stage(family);
   }
+  // IPC 1.4: the state of the core's own text stage (the capability text.gemma4), beside the families', when a carried family has one.
+  if (carries_core_text) ready.key(std::string(ipc::kTextStageName)).value(std::string(models::claimed_state(qualifications, ipc::kTextStageName, backend)));
+  // And of the H3 families' own text stage (text.qwen3vl, the Qwen3-VL encoder).
+  if (carries_core_h3_text) ready.key(std::string(ipc::kH3TextStageName)).value(std::string(models::claimed_state(qualifications, ipc::kH3TextStageName, backend)));
+  // And of the H3 families' own clip decode (decode.h3, the two VAEs).
+  if (carries_core_h3_decode) ready.key(std::string(ipc::kH3DecodeStageName)).value(std::string(models::claimed_state(qualifications, ipc::kH3DecodeStageName, backend)));
+  // And of its first-frame conditioning (ltx.first_frame).
+  if (carries_core_first_frame) ready.key(std::string(ipc::kFirstFrameStageName)).value(std::string(models::claimed_state(qualifications, ipc::kFirstFrameStageName, backend)));
+  // And of its last-frame conditioning (ltx.last_frame).
+  if (carries_core_last_frame) ready.key(std::string(ipc::kLastFrameStageName)).value(std::string(models::claimed_state(qualifications, ipc::kLastFrameStageName, backend)));
+  // And of its own picture encoder (ltx.picture_encode, IPC 1.7).
+  if (carries_core_picture) ready.key(std::string(ipc::kPictureStageName)).value(std::string(models::claimed_state(qualifications, ipc::kPictureStageName, backend)));
   ready.end_object();
   // The families that declare they can take adapters (native/manifests/adapters). A declaration, not a claim that this core applies them.
   ready.key("adapter_families").begin_array();

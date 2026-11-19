@@ -44,6 +44,19 @@
 
 namespace golden {
 
+// These tests judge the reference path of the LTX stages' linears (W8A16: the int8 rows decoded to the activation type): the engine's tensors are that path's
+// and the bars above are made for it. The stages' Auto is W8A8 on an NVIDIA device (BlockOptions::int8_linear), so the binary pins the reference unless the
+// environment already names a form (ZETHUS_LTX_LINEAR=w8a8 runs the same bars under W8A8, which they are not made for). On any other backend Auto is the
+// reference already and this changes nothing.
+inline const bool kReferenceLinear = [] {
+#if defined(_WIN32)
+  if (std::getenv("ZETHUS_LTX_LINEAR") == nullptr) (void)_putenv_s("ZETHUS_LTX_LINEAR", "w8a16");
+#else
+  (void)setenv("ZETHUS_LTX_LINEAR", "w8a16", 0);
+#endif
+  return true;
+}();
+
 inline constexpr std::uint32_t kTokens = 64;
 inline constexpr std::uint32_t kContext = 32;
 inline constexpr double kF32RelL2 = 2e-5;
@@ -297,6 +310,58 @@ inline double verify(zethus::host::Context& ctx, std::uint32_t block_index, zeth
     }
   }
   return result.seconds;
+}
+
+// The block as the pipeline runs it: bfloat16 activations, no capture, and the attention kernel the options name (the fused one for the check below). A capture
+// reads the probabilities, which only the dense form has, so `verify` above always runs dense; this is the check that the fused form lands where the engine's
+// block does. Only the block's output is visible without a capture, so it is judged against the golden "out" under the bfloat16 policy (three times the
+// engine's own error for that stage, floor kBf16Floor), and printed beside how far the dense form's output is from the same golden and from the fused one.
+inline void verify_fused(zethus::host::Context& ctx, std::uint32_t block_index) {
+  const std::filesystem::path checkpoint_path = need_checkpoint();
+  const GoldenFile gold(block_index);
+  const std::map<std::string, double> noise = engine_noise(block_index);
+
+  zethus::Result<zethus::SafetensorsFile> checkpoint = zethus::SafetensorsFile::open(checkpoint_path);
+  ZT_REQUIRE_OK(checkpoint);
+  zethus::ltx25::CheckpointBlockSource source(checkpoint.value(), block_index);
+  const zethus::ltx25::BlockDims dims{};  // the 22B model's
+
+  const std::vector<float> x = gold.get("x"), context = gold.get("context"), mod = gold.get("mod"), prompt_mod = gold.get("prompt_mod"),
+                           cos = gold.get("cos"), sin = gold.get("sin"), want = gold.get("out");
+  zethus::ltx25::BlockInputs inputs;
+  inputs.tokens = kTokens;
+  inputs.context_tokens = kContext;
+  inputs.x = x;
+  inputs.context = context;
+  inputs.mod = mod;
+  inputs.prompt_mod = prompt_mod;
+  inputs.cos = cos;
+  inputs.sin = sin;
+
+  const auto run_with = [&](zethus::ltx25::BlockOptions::AttentionKernel kernel) {
+    zethus::ltx25::BlockOptions options;
+    options.attention_kernel = kernel;
+    zethus::Result<zethus::ltx25::Ltx25Block> block = zethus::ltx25::Ltx25Block::create(ctx, dims, zethus::DType::BF16, source, options);
+    ZT_REQUIRE_OK(block);
+    zethus::Result<zethus::ltx25::BlockResult> run = block.value().run(inputs, false);
+    ZT_REQUIRE_OK(run);
+    return run.value();
+  };
+  const zethus::ltx25::BlockResult dense = run_with(zethus::ltx25::BlockOptions::AttentionKernel::Dense);
+  const zethus::ltx25::BlockResult fused = run_with(zethus::ltx25::BlockOptions::AttentionKernel::Flash);
+  ZT_REQUIRE_EQ(fused.x.size(), want.size());
+  ZT_REQUIRE_EQ(dense.x.size(), want.size());
+
+  const auto found = noise.find("out");
+  const double engine = found != noise.end() ? found->second : 0.0;
+  const double bound = std::max(kBf16Multiple * engine, kBf16Floor);
+  const Distance fused_vs_golden = distance(fused.x, want);
+  const Distance dense_vs_golden = distance(dense.x, want);
+  const Distance fused_vs_dense = distance(fused.x, dense.x);
+  std::printf("block %u (bf16, fused attention, no capture): out rel_l2 against the golden %.3e (dense form %.3e), fused against dense %.3e, bound %.3e, run %.3fs (dense %.3fs)\n",
+              block_index, fused_vs_golden.rel_l2, dense_vs_golden.rel_l2, fused_vs_dense.rel_l2, bound, fused.seconds, dense.seconds);
+  ZT_CHECK(fused_vs_golden.rel_l2 <= bound);
+  ZT_CHECK(dense_vs_golden.rel_l2 <= bound);
 }
 
 }  // namespace golden

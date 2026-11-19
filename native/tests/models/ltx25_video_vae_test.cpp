@@ -1559,8 +1559,10 @@ using vae_test::Asker;
 using vae_test::check_create_cancel;
 using vae_test::check_pieces;
 using vae_test::conv_load_asks;
+using vae_test::ReadsToFloat;
 using vae_test::SliceGate;
 using vae_test::step_of;
+using vae_test::stored_conv_load_asks;
 
 // A small decoder with synthetic weights on the mock plugin, kept together with everything it needs to stay alive.
 struct GateRig {
@@ -1860,33 +1862,40 @@ ZT_TEST(ltx25_video_vae, a_decode_with_no_cancel_is_not_paced_and_leaves_the_gat
 // ltx25_vae_test_util.hpp); what is the video decoder's own is the site, the one ask a convolution, and what the pipeline does with the cancel.
 
 ZT_TEST(ltx25_video_vae, a_create_given_a_cancel_asks_before_every_convolution_and_a_yes_ends_it_with_nothing_kept) {
-  for (const DType act : {DType::F32, DType::BF16}) {
-    const VideoDecoderPlan plan = small_plan();
-    const Synthetic model = make_synthetic(plan, act, 220);
-    Result<SafetensorsFile> file =
-        SafetensorsFile::open(write_safetensors(std::string("vae_create_") + dtype_name(act) + ".safetensors", model.tensors));
-    ZT_REQUIRE_OK(file);
-    CheckpointVideoVaeSource source(file.value());
-    host::Context ctx = mock_context();
-    const VideoExtent extent = kSmallLatent;
-    Lcg rng(221);
-    const std::vector<float> latent = random_floats(rng, extent.positions() * plan.latent_channels, 1.0);
-    // one ask before each convolution, and between the blocks of its read and permute, of the copy of its weight and of the copy of its bias
-    const std::function<std::uint32_t(std::uint64_t)> expected = [&plan](std::uint64_t block) {
-      std::uint32_t asks = 0;
-      for (const VaeConvSpec& c : plan.convs) {
-        asks += conv_load_asks(c.out_channels, c.in_channels, std::uint64_t{c.kernel[0]} * c.kernel[1] * c.kernel[2], block);
-      }
-      return asks;
-    };
-    check_create_cancel(
-        ctx, "while the video VAE's weights load", expected,
-        [&](const std::function<bool()>* cancel) { return VideoDecoder::create(ctx, plan, act, source, cancel); },
-        [&](VideoDecoder& decoder) {
-          Result<VideoDecodeResult> run = decoder.decode(latent, extent);
-          ZT_CHECK_OK(run);
-          return run.ok() ? run.value().pixels : std::vector<float>{};
-        });
+  for (const bool from_stored : {true, false}) {  // the weights made from the stored bytes (the checkpoint's own way), and from the float32 reads
+    for (const DType act : {DType::F32, DType::BF16}) {
+      const VideoDecoderPlan plan = small_plan();
+      const Synthetic model = make_synthetic(plan, act, 220);
+      Result<SafetensorsFile> file =
+          SafetensorsFile::open(write_safetensors(std::string("vae_create_") + dtype_name(act) + ".safetensors", model.tensors));
+      ZT_REQUIRE_OK(file);
+      CheckpointVideoVaeSource checkpoint(file.value());
+      ReadsToFloat to_float(checkpoint);
+      VideoVaeWeightSource& source = from_stored ? static_cast<VideoVaeWeightSource&>(checkpoint) : to_float;
+      host::Context ctx = mock_context();
+      const VideoExtent extent = kSmallLatent;
+      Lcg rng(221);
+      const std::vector<float> latent = random_floats(rng, extent.positions() * plan.latent_channels, 1.0);
+      // one ask before each convolution, and between the blocks of its read and permute, of the copy of its weight and of the copy of its bias (from the
+      // stored bytes: between the blocks of the one pass that permutes, converts and copies the weight, and of the copy of its bias)
+      const std::function<std::uint32_t(std::uint64_t)> expected = [&plan, from_stored](std::uint64_t block) {
+        std::uint32_t asks = 0;
+        for (const VaeConvSpec& c : plan.convs) {
+          const std::uint64_t taps = std::uint64_t{c.kernel[0]} * c.kernel[1] * c.kernel[2];
+          asks += from_stored ? stored_conv_load_asks(c.out_channels, c.in_channels, taps, block)
+                              : conv_load_asks(c.out_channels, c.in_channels, taps, block);
+        }
+        return asks;
+      };
+      check_create_cancel(
+          ctx, "while the video VAE's weights load", expected,
+          [&](const std::function<bool()>* cancel) { return VideoDecoder::create(ctx, plan, act, source, cancel); },
+          [&](VideoDecoder& decoder) {
+            Result<VideoDecodeResult> run = decoder.decode(latent, extent);
+            ZT_CHECK_OK(run);
+            return run.ok() ? run.value().pixels : std::vector<float>{};
+          });
+    }
   }
 }
 
@@ -1895,37 +1904,115 @@ ZT_TEST(ltx25_video_vae, a_create_asks_once_a_convolution_when_the_block_holds_t
   const Synthetic model = make_synthetic(plan, DType::F32, 225);
   Result<SafetensorsFile> file = SafetensorsFile::open(write_safetensors("vae_create_once.safetensors", model.tensors));
   ZT_REQUIRE_OK(file);
-  CheckpointVideoVaeSource source(file.value());
+  CheckpointVideoVaeSource checkpoint(file.value());
+  ReadsToFloat to_float(checkpoint);
   host::Context ctx = mock_context();
-  Asker never;
-  const std::function<bool()> says_no = never.predicate();
-  Result<VideoDecoder> decoder = VideoDecoder::create(ctx, plan, DType::F32, source, &says_no);
-  ZT_REQUIRE_OK(decoder);
-  ZT_CHECK_EQ(static_cast<std::size_t>(never.asked), plan.convs.size());  // before each, and nowhere else: a tensor is a block
-  // no cancel at all asks nothing, and an empty predicate is no cancel
-  const std::function<bool()> empty;
-  Result<VideoDecoder> quiet = VideoDecoder::create(ctx, plan, DType::F32, source, &empty);
-  ZT_REQUIRE_OK(quiet);
+  for (VideoVaeWeightSource* source : {static_cast<VideoVaeWeightSource*>(&checkpoint), static_cast<VideoVaeWeightSource*>(&to_float)}) {
+    Asker never;
+    const std::function<bool()> says_no = never.predicate();
+    Result<VideoDecoder> decoder = VideoDecoder::create(ctx, plan, DType::F32, *source, &says_no);
+    ZT_REQUIRE_OK(decoder);
+    ZT_CHECK_EQ(static_cast<std::size_t>(never.asked), plan.convs.size());  // before each, and nowhere else: a tensor is a block
+    // no cancel at all asks nothing, and an empty predicate is no cancel
+    const std::function<bool()> empty;
+    Result<VideoDecoder> quiet = VideoDecoder::create(ctx, plan, DType::F32, *source, &empty);
+    ZT_REQUIRE_OK(quiet);
+  }
 }
 
 // A device that runs out of memory while the weights go up fails the create at the weight or the bias that did not fit, and the message says which convolution it
 // was, in the decoder's words in front of the device's. The walk fails each of the decoder's allocations once, in order (ltx25_vae_test_util.hpp).
 ZT_TEST(ltx25_video_vae, a_create_that_runs_out_of_device_memory_names_the_convolution_it_was_uploading) {
-  for (const DType act : {DType::F32, DType::BF16}) {
-    const VideoDecoderPlan plan = small_plan();
-    const Synthetic model = make_synthetic(plan, act, 232);
-    Result<SafetensorsFile> file =
-        SafetensorsFile::open(write_safetensors(std::string("vae_create_full_") + dtype_name(act) + ".safetensors", model.tensors));
-    ZT_REQUIRE_OK(file);
-    CheckpointVideoVaeSource source(file.value());
-    const std::vector<std::string> failures =
-        vae_test::walk_create_out_of_memory([&](host::Context& ctx) { return VideoDecoder::create(ctx, plan, act, source, nullptr); });
-    // a weight and then a bias for each convolution, in the plan's order, and nothing else is allocated
-    ZT_REQUIRE_EQ(failures.size(), 2 * plan.convs.size());
-    for (std::size_t i = 0; i < failures.size(); ++i) {
-      const std::string said = strf("LTX 2.5 video decoder, convolution '%s': upload: ", plan.convs[i / 2].stem.c_str());
-      ZT_CHECK(failures[i].starts_with(said));  // the decoder's words come first ...
-      ZT_CHECK(failures[i].find("the mock device has ") != std::string::npos);  // ... and the device's follow
+  for (const bool from_stored : {true, false}) {  // from the stored bytes and from the float32 reads: the same allocations in the same order
+    for (const DType act : {DType::F32, DType::BF16}) {
+      const VideoDecoderPlan plan = small_plan();
+      const Synthetic model = make_synthetic(plan, act, 232);
+      Result<SafetensorsFile> file =
+          SafetensorsFile::open(write_safetensors(std::string("vae_create_full_") + dtype_name(act) + ".safetensors", model.tensors));
+      ZT_REQUIRE_OK(file);
+      CheckpointVideoVaeSource checkpoint(file.value());
+      ReadsToFloat to_float(checkpoint);
+      VideoVaeWeightSource& source = from_stored ? static_cast<VideoVaeWeightSource&>(checkpoint) : to_float;
+      const std::vector<std::string> failures =
+          vae_test::walk_create_out_of_memory([&](host::Context& ctx) { return VideoDecoder::create(ctx, plan, act, source, nullptr); });
+      // a weight and then a bias for each convolution, in the plan's order, and nothing else is allocated
+      ZT_REQUIRE_EQ(failures.size(), 2 * plan.convs.size());
+      for (std::size_t i = 0; i < failures.size(); ++i) {
+        const std::string said = strf("LTX 2.5 video decoder, convolution '%s': upload: ", plan.convs[i / 2].stem.c_str());
+        ZT_CHECK(failures[i].starts_with(said));  // the decoder's words come first ...
+        ZT_CHECK(failures[i].find("the mock device has ") != std::string::npos);  // ... and the device's follow
+      }
     }
   }
+}
+
+// The weights a decoder makes from the stored bytes are the weights it makes from the float32 reads, bit for bit: a file stored in float32 or bfloat16, a
+// decoder in float32 or bfloat16, one latent decoded by both with every stage kept, and the same bytes on the device. The decode of a tiny model reaches
+// every convolution, so a weight put in the wrong place by one element in one convolution is a different pixel somewhere.
+ZT_TEST(ltx25_video_vae, a_decoder_made_from_the_stored_bytes_is_the_decoder_made_from_the_float32_reads_to_the_bit) {
+  for (const DType storage : {DType::F32, DType::BF16}) {
+    for (const DType act : {DType::F32, DType::BF16}) {
+      const VideoDecoderPlan plan = small_plan();
+      const Synthetic model = make_synthetic(plan, storage, 330);
+      Result<SafetensorsFile> file = SafetensorsFile::open(
+          write_safetensors(std::string("vae_stored_") + dtype_name(storage) + "_" + dtype_name(act) + ".safetensors", model.tensors));
+      ZT_REQUIRE_OK(file);
+      CheckpointVideoVaeSource checkpoint(file.value());
+      ReadsToFloat to_float(checkpoint);
+      host::Context ctx = mock_context();
+      Result<VideoDecoder> from_stored = VideoDecoder::create(ctx, plan, act, checkpoint);
+      Result<VideoDecoder> from_floats = VideoDecoder::create(ctx, plan, act, to_float);
+      ZT_REQUIRE_OK(from_stored);
+      ZT_REQUIRE_OK(from_floats);
+      ZT_CHECK_EQ(from_stored.value().weight_bytes(), from_floats.value().weight_bytes());
+      const VideoExtent extent = kSmallLatent;
+      Lcg rng(331);
+      const std::vector<float> latent = random_floats(rng, extent.positions() * plan.latent_channels, 1.0);
+      VideoDecodeOptions options;
+      options.capture_stages = true;
+      Result<VideoDecodeResult> a = from_stored.value().decode(latent, extent, options);
+      Result<VideoDecodeResult> b = from_floats.value().decode(latent, extent, options);
+      ZT_REQUIRE_OK(a);
+      ZT_REQUIRE_OK(b);
+      ZT_CHECK(identical(a.value().pixels, b.value().pixels));
+      ZT_REQUIRE_EQ(a.value().stages.size(), b.value().stages.size());
+      ZT_CHECK(a.value().stages.size() >= plan.steps.size());  // the whole chain was kept, not its last stage
+      for (std::size_t i = 0; i < a.value().stages.size(); ++i) {
+        ZT_CHECK_EQ(a.value().stages[i].name, b.value().stages[i].name);
+        ZT_CHECK(identical(a.value().stages[i].values, b.value().stages[i].values));
+      }
+    }
+  }
+}
+
+// A checkpoint whose convolution is not what the plan says is refused from the stored bytes as it is from the float32 reads, in the same words: the stored path
+// is only another way to the same weights, and the file that is wrong is wrong the same way on both.
+ZT_TEST(ltx25_video_vae, a_convolution_the_plan_does_not_match_is_refused_in_the_same_words_from_the_stored_bytes_and_from_the_float32_reads) {
+  const VideoDecoderPlan plan = small_plan();
+  Synthetic model = make_synthetic(plan, DType::F32, 340);
+  // the second convolution of the plan with one more output channel than the plan has: a weight and a bias that are consistent with each other and not with the plan
+  const VaeConvSpec& wrong = plan.convs[1];
+  const std::string weight_key = "decoder." + wrong.stem + ".conv.weight";
+  const std::string bias_key = "decoder." + wrong.stem + ".conv.bias";
+  for (TensorSpec& t : model.tensors) {
+    if (t.name == weight_key) {
+      t.shape = {wrong.out_channels + 1, wrong.in_channels, 3, 3, 3};
+      t.bytes.resize(std::size_t{wrong.out_channels + 1} * wrong.in_channels * 27 * 4);
+    } else if (t.name == bias_key) {
+      t.shape = {wrong.out_channels + 1};
+      t.bytes.resize(std::size_t{wrong.out_channels + 1} * 4);
+    }
+  }
+  Result<SafetensorsFile> file = SafetensorsFile::open(write_safetensors("vae_stored_mismatch.safetensors", model.tensors));
+  ZT_REQUIRE_OK(file);
+  CheckpointVideoVaeSource checkpoint(file.value());
+  ReadsToFloat to_float(checkpoint);
+  host::Context ctx = mock_context();
+  Result<VideoDecoder> from_stored = VideoDecoder::create(ctx, plan, DType::F32, checkpoint);
+  Result<VideoDecoder> from_floats = VideoDecoder::create(ctx, plan, DType::F32, to_float);
+  ZT_REQUIRE(!from_stored.ok());
+  ZT_REQUIRE(!from_floats.ok());
+  ZT_CHECK(from_stored.error().code == from_floats.error().code);
+  ZT_CHECK_EQ(from_stored.error().message, from_floats.error().message);
+  ZT_CHECK(from_stored.error().message.find(wrong.stem) != std::string::npos);
 }

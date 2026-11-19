@@ -109,7 +109,8 @@ def main() -> int:
     print(f"       reported: {len(set(off))} of the sizes off the 32 grid (on the door's 16 grid) are served differently by the two routes, e.g. {sorted(set(off))[:3]}; each still has agreeing stages on the legacy side")
 
     print("D. a family that is not LTX is served as before")
-    others = [f for f in eb.FAMILY_SPECS if f not in LTX and eb.FAMILY_SPECS[f].get("size_snap")]
+    # the three H3 families are the other rule (a 32 px size_grid, rounded up: probe_engine_helpers section 9); every remaining family is unmoved
+    others = [f for f in eb.FAMILY_SPECS if f not in LTX and eb.FAMILY_SPECS[f].get("size_snap") and not eb.FAMILY_SPECS[f].get("size_grid")]
     moved = [f for f in others for (w, h) in ((832, 480), (1024, 1024), (1280, 720)) if eb.served_size(f, w, h) != old_rule(f, w, h)]
     check(f"{len(others)} other families unchanged", not moved, moved[0] if moved else "")
 

@@ -10,12 +10,19 @@
 #include <cstring>
 #include <filesystem>
 #include <functional>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <memory>
 #include <new>
 #include <optional>
 #include <set>
 #include <stdexcept>
+
+#include <mutex>
+#include <optional>
+#include <set>
+#include <span>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -133,6 +140,15 @@ ZT_TEST(ipc_engine, it_says_what_it_is_and_which_families_it_carries) {
   ZT_CHECK_EQ(std::string(*value("conformance_model_ids")), std::string("mock,conformance"));
   ZT_REQUIRE(value("model.ltx25_distilled").has_value());
   ZT_CHECK_EQ(std::string(*value("model.ltx25_distilled")), std::string("build_verified"));
+  // IPC 1.4: a core that carries an LTX family says it can encode the prompt itself, which is what lets a gateway send token ids to it.
+  ZT_REQUIRE(value("text.gemma4").has_value());
+  ZT_CHECK_EQ(std::string(*value("text.gemma4")), std::string("build_verified"));
+  // And that it holds the first frame of a clip at a staged picture, which is what lets a gateway send image_start to it; and guides the last frame with
+  // one, which is what lets it send image_end.
+  ZT_REQUIRE(value("ltx.first_frame").has_value());
+  ZT_CHECK_EQ(std::string(*value("ltx.first_frame")), std::string("build_verified"));
+  ZT_REQUIRE(value("ltx.last_frame").has_value());
+  ZT_CHECK_EQ(std::string(*value("ltx.last_frame")), std::string("build_verified"));
   // The settled key only: the older spelling of the same family is accepted in a request, never advertised.
   ZT_CHECK(!value("model.ltx2_5_distilled").has_value());
   // Nothing is advertised above what was verified.
@@ -177,6 +193,46 @@ ZT_TEST(ipc_engine, a_family_is_advertised_at_the_state_its_claim_names_on_the_b
     ZT_REQUIRE(result != nullptr);
     ZT_CHECK_EQ(zt::rig::string_at(*result, {"qualification"}), std::string("build_verified"));
   }
+}
+
+ZT_TEST(ipc_engine, the_text_stage_is_advertised_at_the_state_its_own_claim_names_on_the_backend_the_claim_names) {
+  // IPC 1.4: the capability text.gemma4 is the core's own Gemma 4 stage, claimed under that name the way a family is. Without a claim it is build_verified
+  // (a gateway uses it only when asked to), with one for this backend it is the claim's state (which is what lets a gateway use it by default), and a claim
+  // earned on another backend does not hold here. The family keeps its own claim: the stage's does not lift it.
+  EngineConfig config = zt::rig::engine_config();
+  {
+    Fixture f(config);
+    ZT_REQUIRE(find_capability(f.engine.capabilities(), "text.gemma4").has_value());
+    ZT_CHECK_EQ(std::string(*find_capability(f.engine.capabilities(), "text.gemma4")), std::string("build_verified"));
+    ZT_CHECK_EQ(f.engine.qualification_for("text.gemma4"), std::string("build_verified"));
+  }
+  models::Qualification claim;
+  claim.family = "text.gemma4";
+  claim.state = "e2e_verified";
+  claim.backend = "mock";
+  claim.cell = "test+cell";
+  claim.receipts = {"outputs/receipts/example.json"};
+  config.qualifications.push_back(claim);
+  {
+    Fixture f(config);
+    const Capabilities caps = f.engine.capabilities();
+    ZT_REQUIRE(find_capability(caps, "text.gemma4").has_value());
+    ZT_CHECK_EQ(std::string(*find_capability(caps, "text.gemma4")), std::string("e2e_verified"));
+    ZT_CHECK_EQ(std::string(*find_capability(caps, "model.ltx25_distilled")), std::string("build_verified"));
+  }
+  config.qualifications[0].backend = "hip";
+  {
+    Fixture f(config);
+    ZT_CHECK_EQ(std::string(*find_capability(f.engine.capabilities(), "text.gemma4")), std::string("build_verified"));
+  }
+  // Which families have the stage: the LTX ones, under either spelling of the key; not the H3 families (their text is the gateway's), not the conformance workload.
+  ZT_CHECK(has_core_text_stage("ltx25_distilled"));
+  ZT_CHECK(has_core_text_stage("ltx2_5_distilled"));
+  ZT_CHECK(has_core_text_stage("ltx25_uncensored"));
+  ZT_CHECK(!has_core_text_stage("h3_fasth3_omni"));
+  ZT_CHECK(!has_core_text_stage("h3_fl2va"));
+  ZT_CHECK(!has_core_text_stage("conformance"));
+  ZT_CHECK(!has_core_text_stage(""));
 }
 
 ZT_TEST(ipc_engine, a_model_id_resolves_by_family_by_file_or_by_a_reserved_name) {
@@ -610,9 +666,9 @@ ZT_TEST(ipc_engine, a_family_jobs_adapters_are_judged_and_bound_to_the_transform
   ZT_CHECK(contains(beyond, "adapter 1 (block_48.safetensors)") && contains(beyond, "transformer_blocks.48.attn1.to_q") &&
            contains(beyond, "does not apply adapters to"));
 
-  // the conditioning the route still does not define is refused by its own words, which no longer name LoRAs
+  // the conditioning the route still does not define (a mask) is refused by its own words, which no longer name LoRAs
   GenerateSpec conditioned = family_job_with({adapter_of("one.safetensors", 1.0, one)});
-  conditioned.image_start = PayloadRef{};
+  conditioned.mask = PayloadRef{};
   const std::vector<std::string> names = run_to_release(f, "job-fa-cond", std::move(conditioned));
   ZT_CHECK_EQ(names, (std::vector<std::string>{"job_rejected", "job_released"}));
   const std::optional<Event> refused = f.sink.find("job_rejected", "job-fa-cond");
@@ -678,11 +734,521 @@ ZT_TEST(ipc_engine, a_family_job_is_refused_for_what_the_route_does_not_define) 
   bad_strength.denoising_strength = 0.5;
   refused(bad_strength, "denoising_strength");
   GenerateSpec conditioned = family_spec();
-  conditioned.image_start = PayloadRef{};
+  conditioned.mask = PayloadRef{};
   refused(conditioned, "not defined by this route");
+  // a last frame is conditioned through its staged latent, like a first frame: the picture alone is refused by what it lacks, not as undefined
+  GenerateSpec last_alone = family_spec();
+  last_alone.image_end = PayloadRef{};
+  refused(last_alone, "image_end is conditioned through its staged latent (end_frame_latent)");
   GenerateSpec bad_format = family_spec();
   bad_format.format = "webm";
   refused(bad_format, "mp4 (h264) only");
+}
+
+// The first frame of a clip is held at a picture the gateway's video encoder staged. The picture alone (the core encodes no pictures) is refused by name,
+// so is a staged latent of no picture, the last frame alone (without its latent) is refused by name too, and a first frame passes the door at any strength
+// from 0 to 1 (the strength it is held at; 0 is unset, which holds it through the whole denoise), where a job with no picture takes 1 or 0 only.
+ZT_TEST(ipc_engine, a_first_frame_is_conditioned_through_its_staged_latent_and_judged_at_the_door) {
+  Fixture f(zt::rig::engine_config());
+  int case_no = 0;
+  const auto family_spec = [] {
+    GenerateSpec spec = zt::rig::generate_spec("ltx25_distilled", 0, 5);
+    spec.text_hidden_states = PayloadRef{};
+    spec.text_hidden_states->path = "nowhere/text.safetensors";
+    return spec;
+  };
+  const auto with_picture = [&] {
+    GenerateSpec spec = family_spec();
+    spec.image_start = PayloadRef{};
+    spec.first_frame_latent = PayloadRef{};
+    spec.first_frame_latent->path = "nowhere/first_frame.safetensors";
+    return spec;
+  };
+  const auto refusal = [&](GenerateSpec spec) {
+    const std::string id = "job-ff" + std::to_string(++case_no);
+    const std::vector<std::string> names = run_to_release(f, id, std::move(spec));
+    ZT_CHECK_EQ(names, (std::vector<std::string>{"job_rejected", "job_released"}));
+    const std::optional<Event> rejected = f.sink.find("job_rejected", id);
+    ZT_REQUIRE(rejected.has_value());
+    return rejected->reason;
+  };
+  // passes the door: the job starts, and stops at the first thing this rig's manifest lacks (its family fields), which is not the picture's
+  const auto passes = [&](GenerateSpec spec) {
+    const std::string id = "job-ff" + std::to_string(++case_no);
+    const std::vector<std::string> names = run_to_release(f, id, std::move(spec));
+    ZT_CHECK_EQ(names, (std::vector<std::string>{"job_started", "job_failed", "job_released"}));
+    ZT_CHECK(contains(zt::rig::string_at(outcome_of(f.sink, "job_failed", id), {"error"}), "declares no family fields"));
+  };
+
+  // the picture alone, and a latent of no picture
+  GenerateSpec alone = family_spec();
+  alone.image_start = PayloadRef{};
+  ZT_CHECK(contains(refusal(alone), "image_start is conditioned through its staged latent (first_frame_latent), which this job does not carry"));
+  GenerateSpec inline_only = family_spec();
+  inline_only.image_start = PayloadRef{};
+  inline_only.first_frame_latent = PayloadRef{};  // neither a path nor bytes the core could read as a file
+  ZT_CHECK(contains(refusal(inline_only), "image_start is conditioned through its staged latent"));
+  GenerateSpec latent_only = family_spec();
+  latent_only.first_frame_latent = PayloadRef{};
+  latent_only.first_frame_latent->path = "nowhere/first_frame.safetensors";
+  ZT_CHECK(contains(refusal(latent_only), "first_frame_latent is the staged latent of image_start, which this job does not carry"));
+
+  // a first frame passes the door, at the strengths it may be held at
+  passes(with_picture());
+  for (const double strength : {0.0, 1.0, 0.8, 0.25, 1e-3}) {
+    GenerateSpec spec = with_picture();
+    spec.denoising_strength = strength;
+    passes(spec);
+  }
+  // and not outside 0 to 1, or with the last frame's picture but not its latent, or with a mask, a guide or a base image (still not defined), or with no
+  // picture at a partial strength
+  GenerateSpec loud = with_picture();
+  loud.denoising_strength = 1.5;
+  ZT_CHECK(contains(refusal(loud), "denoising_strength must be a number from 0 to 1"));
+  GenerateSpec last = with_picture();
+  last.image_end = PayloadRef{};
+  ZT_CHECK(contains(refusal(last), "image_end is conditioned through its staged latent (end_frame_latent), which this job does not carry"));
+  GenerateSpec masked = with_picture();
+  masked.mask = PayloadRef{};
+  ZT_CHECK(contains(refusal(masked), "conditioning inputs (images, guides, mask) are not defined by this route"));
+  GenerateSpec plain_partial = family_spec();
+  plain_partial.denoising_strength = 0.5;
+  ZT_CHECK(contains(refusal(plain_partial), "denoising_strength is not defined by the text-to-video route"));
+}
+
+ZT_TEST(ipc_engine, the_first_frame_stage_is_advertised_at_the_state_its_own_claim_names_on_the_backend_the_claim_names) {
+  // The capability ltx.first_frame is claimed under that name the way the text stage is: build_verified without a claim (a gateway uses the stage only
+  // when asked to), the claim's state with one for this backend, and a claim earned on another backend does not hold here. The text stage's claim and the family's
+  // are not it.
+  EngineConfig config = zt::rig::engine_config();
+  {
+    Fixture f(config);
+    ZT_CHECK_EQ(f.engine.qualification_for("ltx.first_frame"), std::string("build_verified"));
+  }
+  models::Qualification claim;
+  claim.family = "ltx.first_frame";
+  claim.state = "e2e_verified";
+  claim.backend = "mock";
+  claim.cell = "test+cell";
+  claim.receipts = {"outputs/receipts/example.json"};
+  config.qualifications.push_back(claim);
+  {
+    Fixture f(config);
+    const Capabilities caps = f.engine.capabilities();
+    ZT_REQUIRE(find_capability(caps, "ltx.first_frame").has_value());
+    ZT_CHECK_EQ(std::string(*find_capability(caps, "ltx.first_frame")), std::string("e2e_verified"));
+    ZT_CHECK_EQ(std::string(*find_capability(caps, "text.gemma4")), std::string("build_verified"));
+    ZT_CHECK_EQ(std::string(*find_capability(caps, "model.ltx25_distilled")), std::string("build_verified"));
+  }
+  config.qualifications[0].backend = "hip";
+  {
+    Fixture f(config);
+    ZT_CHECK_EQ(std::string(*find_capability(f.engine.capabilities(), "ltx.first_frame")), std::string("build_verified"));
+  }
+  // the families that have it: the LTX ones under either spelling, not the H3 families (their keyframes are the staged latents of their own route)
+  ZT_CHECK(has_core_first_frame_stage("ltx25_distilled"));
+  ZT_CHECK(has_core_first_frame_stage("ltx2_5_distilled"));
+  ZT_CHECK(has_core_first_frame_stage("ltx25_uncensored"));
+  ZT_CHECK(!has_core_first_frame_stage("h3_fasth3_omni"));
+  ZT_CHECK(!has_core_first_frame_stage("h3_fl2va"));
+  ZT_CHECK(!has_core_first_frame_stage("conformance"));
+}
+
+// The last frame of a clip is guided by a picture the gateway's video encoder staged, by the same rules as the first frame's: the picture alone is refused by
+// name, so is a staged latent of no picture, it passes the door at any strength from 0 to 1 (a partial strength is the strength the pictures are held at),
+// alone or beside the first frame, and what the route does not define (a mask, a guide, a base image) is refused beside it.
+ZT_TEST(ipc_engine, a_last_frame_is_conditioned_through_its_staged_latent_and_judged_at_the_door) {
+  Fixture f(zt::rig::engine_config());
+  int case_no = 0;
+  const auto family_spec = [] {
+    GenerateSpec spec = zt::rig::generate_spec("ltx25_distilled", 0, 5);
+    spec.text_hidden_states = PayloadRef{};
+    spec.text_hidden_states->path = "nowhere/text.safetensors";
+    return spec;
+  };
+  const auto with_last = [&] {
+    GenerateSpec spec = family_spec();
+    spec.image_end = PayloadRef{};
+    spec.end_frame_latent = PayloadRef{};
+    spec.end_frame_latent->path = "nowhere/last_frame.safetensors";
+    return spec;
+  };
+  const auto refusal = [&](GenerateSpec spec) {
+    const std::string id = "job-lf" + std::to_string(++case_no);
+    const std::vector<std::string> names = run_to_release(f, id, std::move(spec));
+    ZT_CHECK_EQ(names, (std::vector<std::string>{"job_rejected", "job_released"}));
+    const std::optional<Event> rejected = f.sink.find("job_rejected", id);
+    ZT_REQUIRE(rejected.has_value());
+    return rejected->reason;
+  };
+  // passes the door: the job starts, and stops at the first thing this rig's manifest lacks (its family fields), which is not the picture's
+  const auto passes = [&](GenerateSpec spec) {
+    const std::string id = "job-lf" + std::to_string(++case_no);
+    const std::vector<std::string> names = run_to_release(f, id, std::move(spec));
+    ZT_CHECK_EQ(names, (std::vector<std::string>{"job_started", "job_failed", "job_released"}));
+    ZT_CHECK(contains(zt::rig::string_at(outcome_of(f.sink, "job_failed", id), {"error"}), "declares no family fields"));
+  };
+
+  // the picture alone, and a latent of no picture
+  GenerateSpec alone = family_spec();
+  alone.image_end = PayloadRef{};
+  ZT_CHECK(contains(refusal(alone), "image_end is conditioned through its staged latent (end_frame_latent), which this job does not carry"));
+  GenerateSpec inline_only = family_spec();
+  inline_only.image_end = PayloadRef{};
+  inline_only.end_frame_latent = PayloadRef{};  // neither a path nor bytes the core could read as a file
+  ZT_CHECK(contains(refusal(inline_only), "image_end is conditioned through its staged latent"));
+  GenerateSpec latent_only = family_spec();
+  latent_only.end_frame_latent = PayloadRef{};
+  latent_only.end_frame_latent->path = "nowhere/last_frame.safetensors";
+  ZT_CHECK(contains(refusal(latent_only), "end_frame_latent is the staged latent of image_end, which this job does not carry"));
+  // the first frame's latent is not the last frame's, and neither stands for the other
+  GenerateSpec first_latent_for_last = family_spec();
+  first_latent_for_last.image_end = PayloadRef{};
+  first_latent_for_last.first_frame_latent = PayloadRef{};
+  first_latent_for_last.first_frame_latent->path = "nowhere/first_frame.safetensors";
+  ZT_CHECK(contains(refusal(first_latent_for_last), "first_frame_latent is the staged latent of image_start, which this job does not carry"));
+
+  // a last frame passes the door, alone and with the first frame, at the strengths it may be held at
+  passes(with_last());
+  for (const double strength : {0.0, 1.0, 0.8, 0.25, 1e-3}) {
+    GenerateSpec spec = with_last();
+    spec.denoising_strength = strength;
+    passes(spec);
+  }
+  GenerateSpec both = with_last();
+  both.image_start = PayloadRef{};
+  both.first_frame_latent = PayloadRef{};
+  both.first_frame_latent->path = "nowhere/first_frame.safetensors";
+  passes(both);
+  both.denoising_strength = 0.6;
+  passes(both);
+  // and not outside 0 to 1, or with a mask, a guide or a base image (still not defined), or with no picture at a partial strength
+  GenerateSpec loud = with_last();
+  loud.denoising_strength = 1.5;
+  ZT_CHECK(contains(refusal(loud), "denoising_strength must be a number from 0 to 1"));
+  GenerateSpec masked = with_last();
+  masked.mask = PayloadRef{};
+  ZT_CHECK(contains(refusal(masked), "conditioning inputs (images, guides, mask) are not defined by this route"));
+  GenerateSpec based = with_last();
+  based.base_image = PayloadRef{};
+  ZT_CHECK(contains(refusal(based), "conditioning inputs (images, guides, mask) are not defined by this route"));
+  GenerateSpec plain_partial = family_spec();
+  plain_partial.denoising_strength = 0.5;
+  ZT_CHECK(contains(refusal(plain_partial), "denoising_strength is not defined by the text-to-video route"));
+}
+
+ZT_TEST(ipc_engine, the_last_frame_stage_is_advertised_at_the_state_its_own_claim_names_and_no_other_claim_lifts_it) {
+  // The capability ltx.last_frame is claimed under that name the way the first frame's is: build_verified without a claim, the claim's state with one for this
+  // backend, and a claim earned on another backend does not hold here. The first frame's claim, the text stage's and the family's are not it, and it is none of
+  // theirs.
+  EngineConfig config = zt::rig::engine_config();
+  {
+    Fixture f(config);
+    ZT_CHECK_EQ(f.engine.qualification_for("ltx.last_frame"), std::string("build_verified"));
+  }
+  models::Qualification first_claim;
+  first_claim.family = "ltx.first_frame";
+  first_claim.state = "e2e_verified";
+  first_claim.backend = "mock";
+  first_claim.cell = "test+cell";
+  first_claim.receipts = {"outputs/receipts/example.json"};
+  config.qualifications.push_back(first_claim);
+  {
+    Fixture f(config);
+    const Capabilities caps = f.engine.capabilities();
+    ZT_CHECK_EQ(std::string(*find_capability(caps, "ltx.first_frame")), std::string("e2e_verified"));
+    ZT_CHECK_EQ(std::string(*find_capability(caps, "ltx.last_frame")), std::string("build_verified"));  // the first frame's claim does not lift the last frame's
+  }
+  models::Qualification claim = first_claim;
+  claim.family = "ltx.last_frame";
+  claim.state = "operator_verified";
+  config.qualifications.push_back(claim);
+  {
+    Fixture f(config);
+    const Capabilities caps = f.engine.capabilities();
+    ZT_REQUIRE(find_capability(caps, "ltx.last_frame").has_value());
+    ZT_CHECK_EQ(std::string(*find_capability(caps, "ltx.last_frame")), std::string("operator_verified"));
+    ZT_CHECK_EQ(std::string(*find_capability(caps, "ltx.first_frame")), std::string("e2e_verified"));  // and the last frame's does not lift the first's
+    ZT_CHECK_EQ(std::string(*find_capability(caps, "text.gemma4")), std::string("build_verified"));
+    ZT_CHECK_EQ(std::string(*find_capability(caps, "model.ltx25_distilled")), std::string("build_verified"));
+  }
+  config.qualifications[1].backend = "hip";
+  {
+    Fixture f(config);
+    ZT_CHECK_EQ(std::string(*find_capability(f.engine.capabilities(), "ltx.last_frame")), std::string("build_verified"));
+  }
+  // the families that have it: the LTX ones under either spelling, not the H3 families (their keyframes are the staged latents of their own route)
+  ZT_CHECK(has_core_last_frame_stage("ltx25_distilled"));
+  ZT_CHECK(has_core_last_frame_stage("ltx2_5_distilled"));
+  ZT_CHECK(has_core_last_frame_stage("ltx25_uncensored"));
+  ZT_CHECK(!has_core_last_frame_stage("h3_fasth3_omni"));
+  ZT_CHECK(!has_core_last_frame_stage("h3_fl2va"));
+  ZT_CHECK(!has_core_last_frame_stage("conformance"));
+}
+
+// IPC 1.7: a picture may come as prepared pixels (first_frame_pixels, end_frame_pixels), which the core encodes itself, in place of the latents the gateway's
+// encoder staged. The door judges them as it judges the staged latents: the picture's own ref must be there, the pixels must be a file named by a path, a picture
+// is pixels or a staged latent and never both, and the core encodes every picture of a job or none (one picture by pixels beside another's latent is two routes).
+ZT_TEST(ipc_engine, prepared_pixels_in_place_of_a_staged_latent_are_judged_at_the_door) {
+  Fixture f(zt::rig::engine_config());
+  int case_no = 0;
+  const auto family_spec = [] {
+    GenerateSpec spec = zt::rig::generate_spec("ltx25_distilled", 0, 5);
+    spec.text_hidden_states = PayloadRef{};
+    spec.text_hidden_states->path = "nowhere/text.safetensors";
+    return spec;
+  };
+  const auto pixels_file = [](const char* name) {
+    PayloadRef ref;
+    ref.path = std::string("nowhere/") + name + ".safetensors";
+    return ref;
+  };
+  const auto with_start = [&] {
+    GenerateSpec spec = family_spec();
+    spec.image_start = PayloadRef{};
+    spec.first_frame_pixels = pixels_file("first_frame_pixels");
+    return spec;
+  };
+  const auto with_end = [&] {
+    GenerateSpec spec = family_spec();
+    spec.image_end = PayloadRef{};
+    spec.end_frame_pixels = pixels_file("end_frame_pixels");
+    return spec;
+  };
+  const auto with_both = [&] {
+    GenerateSpec spec = with_start();
+    spec.image_end = PayloadRef{};
+    spec.end_frame_pixels = pixels_file("end_frame_pixels");
+    return spec;
+  };
+  const auto refusal = [&](GenerateSpec spec) {
+    const std::string id = "job-px" + std::to_string(++case_no);
+    const std::vector<std::string> names = run_to_release(f, id, std::move(spec));
+    ZT_CHECK_EQ(names, (std::vector<std::string>{"job_rejected", "job_released"}));
+    const std::optional<Event> rejected = f.sink.find("job_rejected", id);
+    ZT_REQUIRE(rejected.has_value());
+    return rejected->reason;
+  };
+  // passes the door: the job starts, and stops at the first thing this rig's manifest lacks (its family fields), which is not the picture's
+  const auto passes = [&](GenerateSpec spec) {
+    const std::string id = "job-px" + std::to_string(++case_no);
+    const std::vector<std::string> names = run_to_release(f, id, std::move(spec));
+    ZT_CHECK_EQ(names, (std::vector<std::string>{"job_started", "job_failed", "job_released"}));
+    ZT_CHECK(contains(zt::rig::string_at(outcome_of(f.sink, "job_failed", id), {"error"}), "declares no family fields"));
+  };
+
+  // each picture passes the door by its pixels: the start alone, the end alone, both, at the strengths a picture may be held at
+  passes(with_start());
+  passes(with_end());
+  passes(with_both());
+  for (const double strength : {0.0, 1.0, 0.8, 0.25, 1e-3}) {
+    GenerateSpec spec = with_both();
+    spec.denoising_strength = strength;
+    passes(spec);
+  }
+
+  // pixels of no picture: each says which picture is missing
+  GenerateSpec start_pixels_alone = family_spec();
+  start_pixels_alone.first_frame_pixels = pixels_file("first_frame_pixels");
+  ZT_CHECK(contains(refusal(start_pixels_alone), "first_frame_pixels is the prepared pixels of image_start, which this job does not carry"));
+  GenerateSpec end_pixels_alone = family_spec();
+  end_pixels_alone.end_frame_pixels = pixels_file("end_frame_pixels");
+  ZT_CHECK(contains(refusal(end_pixels_alone), "end_frame_pixels is the prepared pixels of image_end, which this job does not carry"));
+  // the other picture's ref does not stand for it
+  GenerateSpec end_image_for_start_pixels = family_spec();
+  end_image_for_start_pixels.image_end = PayloadRef{};
+  end_image_for_start_pixels.first_frame_pixels = pixels_file("first_frame_pixels");
+  ZT_CHECK(contains(refusal(end_image_for_start_pixels), "first_frame_pixels is the prepared pixels of image_start, which this job does not carry"));
+
+  // a picture is pixels or a staged latent: both for one picture is a job that says two things, whichever order the fields were set in
+  GenerateSpec start_twice = with_start();
+  start_twice.first_frame_latent = PayloadRef{};
+  start_twice.first_frame_latent->path = "nowhere/first_frame.safetensors";
+  ZT_CHECK(contains(refusal(start_twice), "a job conditions image_start once: first_frame_pixels (the core encodes it) and first_frame_latent (the gateway staged it) were both sent"));
+  GenerateSpec end_twice = with_end();
+  end_twice.end_frame_latent = PayloadRef{};
+  end_twice.end_frame_latent->path = "nowhere/last_frame.safetensors";
+  ZT_CHECK(contains(refusal(end_twice), "a job conditions image_end once: end_frame_pixels (the core encodes it) and end_frame_latent (the gateway staged it) were both sent"));
+  GenerateSpec start_twice_empty_latent = with_start();
+  start_twice_empty_latent.first_frame_latent = PayloadRef{};  // a latent ref that names nothing is still a second source
+  ZT_CHECK(contains(refusal(start_twice_empty_latent), "were both sent"));
+
+  // the pixels are a file named by a path, not bytes or a window
+  GenerateSpec inline_pixels = with_start();
+  inline_pixels.first_frame_pixels = PayloadRef{std::vector<std::uint8_t>{1, 2, 3, 4}, std::nullopt, {}};
+  ZT_CHECK(contains(refusal(inline_pixels), "first_frame_pixels must name its pixel file (a path)"));
+  GenerateSpec no_path = with_end();
+  no_path.end_frame_pixels = PayloadRef{};
+  ZT_CHECK(contains(refusal(no_path), "end_frame_pixels must name its pixel file (a path)"));
+  GenerateSpec path_and_bytes = with_start();
+  path_and_bytes.first_frame_pixels->inline_bytes = std::vector<std::uint8_t>{1};
+  ZT_CHECK(contains(refusal(path_and_bytes), "first_frame_pixels must name its pixel file (a path)"));
+
+  // the core encodes every picture of a job or none: one picture's pixels beside the other's staged latent is refused, naming the picture that lacks them
+  GenerateSpec pixels_then_latent = with_start();
+  pixels_then_latent.image_end = PayloadRef{};
+  pixels_then_latent.end_frame_latent = PayloadRef{};
+  pixels_then_latent.end_frame_latent->path = "nowhere/last_frame.safetensors";
+  ZT_CHECK(contains(refusal(pixels_then_latent), "a job's pictures are encoded together by one route: image_start carries prepared pixels, so image_end must carry end_frame_pixels as well"));
+  GenerateSpec latent_then_pixels = with_end();
+  latent_then_pixels.image_start = PayloadRef{};
+  latent_then_pixels.first_frame_latent = PayloadRef{};
+  latent_then_pixels.first_frame_latent->path = "nowhere/first_frame.safetensors";
+  ZT_CHECK(contains(refusal(latent_then_pixels), "a job's pictures are encoded together by one route: image_end carries prepared pixels, so image_start must carry first_frame_pixels as well"));
+  GenerateSpec pixels_and_bare_end = with_start();
+  pixels_and_bare_end.image_end = PayloadRef{};  // an end picture with neither pixels nor latent
+  ZT_CHECK(contains(refusal(pixels_and_bare_end), "a job's pictures are encoded together by one route"));
+
+  // the picture alone, with neither pixels nor latent, is refused by what it lacks, and the refusal says where the pixels would go
+  GenerateSpec alone = family_spec();
+  alone.image_start = PayloadRef{};
+  const std::string alone_reason = refusal(alone);
+  ZT_CHECK(contains(alone_reason, "image_start is conditioned through its staged latent (first_frame_latent), which this job does not carry"));
+  ZT_CHECK(contains(alone_reason, "takes the prepared pixels instead (first_frame_pixels)"));
+  GenerateSpec end_alone = family_spec();
+  end_alone.image_end = PayloadRef{};
+  const std::string end_alone_reason = refusal(end_alone);
+  ZT_CHECK(contains(end_alone_reason, "image_end is conditioned through its staged latent (end_frame_latent), which this job does not carry"));
+  ZT_CHECK(contains(end_alone_reason, "takes the prepared pixels instead (end_frame_pixels)"));
+
+  // what the route does not define is refused beside pixels as beside latents, and a partial strength with no picture still is
+  GenerateSpec masked = with_start();
+  masked.mask = PayloadRef{};
+  ZT_CHECK(contains(refusal(masked), "conditioning inputs (images, guides, mask) are not defined by this route"));
+  GenerateSpec loud = with_start();
+  loud.denoising_strength = 1.5;
+  ZT_CHECK(contains(refusal(loud), "denoising_strength must be a number from 0 to 1"));
+  GenerateSpec partial_without_picture = family_spec();
+  partial_without_picture.denoising_strength = 0.5;
+  ZT_CHECK(contains(refusal(partial_without_picture), "denoising_strength is not defined by the text-to-video route"));
+}
+
+ZT_TEST(ipc_engine, the_picture_stage_is_advertised_at_the_state_its_own_claim_names_and_no_other_claim_lifts_it) {
+  // The capability ltx.picture_encode is claimed under that name the way the frame stages' are: build_verified without a claim (a gateway sends pixels only when
+  // asked to), the claim's state with one for this backend, and a claim earned on another backend does not hold here. The first frame's, the last frame's and the
+  // text stage's claims and the family's are not it, and it is none of theirs.
+  EngineConfig config = zt::rig::engine_config();
+  {
+    Fixture f(config);
+    ZT_CHECK_EQ(f.engine.qualification_for("ltx.picture_encode"), std::string("build_verified"));
+    const Capabilities caps = f.engine.capabilities();
+    ZT_REQUIRE(find_capability(caps, "ltx.picture_encode").has_value());
+    ZT_CHECK_EQ(std::string(*find_capability(caps, "ltx.picture_encode")), std::string("build_verified"));
+  }
+  models::Qualification frames_claim;
+  frames_claim.family = "ltx.first_frame";
+  frames_claim.state = "e2e_verified";
+  frames_claim.backend = "mock";
+  frames_claim.cell = "test+cell";
+  frames_claim.receipts = {"outputs/receipts/example.json"};
+  config.qualifications.push_back(frames_claim);
+  frames_claim.family = "ltx.last_frame";
+  config.qualifications.push_back(frames_claim);
+  {
+    Fixture f(config);
+    const Capabilities caps = f.engine.capabilities();
+    ZT_CHECK_EQ(std::string(*find_capability(caps, "ltx.first_frame")), std::string("e2e_verified"));
+    ZT_CHECK_EQ(std::string(*find_capability(caps, "ltx.last_frame")), std::string("e2e_verified"));
+    ZT_CHECK_EQ(std::string(*find_capability(caps, "ltx.picture_encode")), std::string("build_verified"));  // the frame stages' claims do not lift the encoder's
+  }
+  models::Qualification claim = frames_claim;
+  claim.family = "ltx.picture_encode";
+  claim.state = "operator_verified";
+  config.qualifications.push_back(claim);
+  {
+    Fixture f(config);
+    const Capabilities caps = f.engine.capabilities();
+    ZT_REQUIRE(find_capability(caps, "ltx.picture_encode").has_value());
+    ZT_CHECK_EQ(std::string(*find_capability(caps, "ltx.picture_encode")), std::string("operator_verified"));
+    ZT_CHECK_EQ(std::string(*find_capability(caps, "ltx.first_frame")), std::string("e2e_verified"));  // and the encoder's does not lift theirs
+    ZT_CHECK_EQ(std::string(*find_capability(caps, "ltx.last_frame")), std::string("e2e_verified"));
+    ZT_CHECK_EQ(std::string(*find_capability(caps, "text.gemma4")), std::string("build_verified"));
+    ZT_CHECK_EQ(std::string(*find_capability(caps, "model.ltx25_distilled")), std::string("build_verified"));
+  }
+  config.qualifications[2].backend = "hip";
+  {
+    Fixture f(config);
+    ZT_CHECK_EQ(std::string(*find_capability(f.engine.capabilities(), "ltx.picture_encode")), std::string("build_verified"));
+  }
+  // the families that have it: the LTX ones under either spelling, not the H3 families (their keyframes are the staged latents of their own route)
+  ZT_CHECK(has_core_picture_stage("ltx25_distilled"));
+  ZT_CHECK(has_core_picture_stage("ltx2_5_distilled"));
+  ZT_CHECK(has_core_picture_stage("ltx25_uncensored"));
+  ZT_CHECK(!has_core_picture_stage("h3_fasth3_omni"));
+  ZT_CHECK(!has_core_picture_stage("h3_fl2va"));
+  ZT_CHECK(!has_core_picture_stage("conformance"));
+  ZT_CHECK(!has_core_picture_stage(""));
+}
+
+// IPC 1.4: a job may send the prompt's token ids in place of the states the gateway's encoder staged; the core then runs the text encoder itself.
+// The door judges the ids as it judges the staged file: they must be there, inline, whole int32 values, at most one window of them, none negative,
+// and the only text the job names.
+ZT_TEST(ipc_engine, token_ids_in_place_of_staged_text_are_judged_at_the_door) {
+  // The rig's manifest has no text_encoder component; the same family's manifest with one is what a job with ids needs.
+  EngineConfig config = zt::rig::engine_config();
+  models::ManifestComponent encoder;
+  encoder.id = "text_encoder";
+  encoder.path = "encoders/gemma4-12b-ltx-v1/gemma4-12b-ltx-v1_int8_convrot.safetensors";
+  encoder.rule = "test";
+  encoder.tensor_table_sha256 = std::string(64, 'e');
+  encoder.binding_table_sha256 = std::string(64, 'f');
+  config.manifests.front().components.push_back(encoder);
+  Fixture f(config);
+  int case_no = 0;
+  const auto ids_spec = [](const std::vector<std::int32_t>& ids) {
+    GenerateSpec spec = zt::rig::generate_spec("ltx25_distilled", 0, 5);
+    PayloadRef ref;
+    ref.inline_bytes = std::vector<std::uint8_t>(ids.size() * 4);
+    if (!ids.empty()) std::memcpy(ref.inline_bytes->data(), ids.data(), ids.size() * 4);
+    spec.text_token_ids = ref;
+    return spec;
+  };
+  const auto refused = [&](GenerateSpec spec, const char* reason_part) {
+    const std::string id = "job-ids" + std::to_string(++case_no);
+    const std::vector<std::string> names = run_to_release(f, id, std::move(spec));
+    ZT_CHECK_EQ(names, (std::vector<std::string>{"job_rejected", "job_released"}));
+    const std::optional<Event> rejected = f.sink.find("job_rejected", id);
+    ZT_REQUIRE(rejected.has_value());
+    if (!contains(rejected->reason, reason_part)) {
+      zt::record_failure(__FILE__, __LINE__, std::string("expected a refusal containing \"") + reason_part + "\"; got \"" + rejected->reason + "\"");
+    }
+  };
+  refused(ids_spec({}), "a prompt has at least one");
+  refused(ids_spec(std::vector<std::int32_t>(1025, 7)), "window is 1024");
+  refused(ids_spec({2, -1}), "negative id (-1) at position 1");
+  GenerateSpec odd = ids_spec({2, 5});
+  odd.text_token_ids->inline_bytes->push_back(0);
+  refused(odd, "whole int32 ids");
+  GenerateSpec as_file = ids_spec({2, 5});
+  as_file.text_token_ids->inline_bytes.reset();
+  as_file.text_token_ids->path = "ids.bin";
+  refused(as_file, "carry its ids inline");
+  GenerateSpec both = ids_spec({2, 5});
+  both.text_hidden_states = PayloadRef{};
+  both.text_hidden_states->path = "nowhere/text.safetensors";
+  refused(both, "names its text once");
+  GenerateSpec bad_size = ids_spec({2, 5});
+  bad_size.width = 100;
+  refused(bad_size, "multiples of 64");  // the rest of the route's rules still apply
+
+  // A manifest that names no text encoder has nothing for the core to run: refused by name, whatever the ids are.
+  {
+    Fixture bare(zt::rig::engine_config());
+    const std::vector<std::string> bare_names = run_to_release(bare, "job-ids-bare", ids_spec({2, 5}));
+    ZT_CHECK_EQ(bare_names, (std::vector<std::string>{"job_rejected", "job_released"}));
+    const std::optional<Event> bare_rejected = bare.sink.find("job_rejected", "job-ids-bare");
+    ZT_REQUIRE(bare_rejected.has_value());
+    ZT_CHECK(contains(bare_rejected->reason, "names no text_encoder component"));
+  }
+
+  // Ids that fit are let in: the rig's manifest carries no family fields, so the run stops at the first thing it lacks, which is not the ids'.
+  const std::vector<std::string> names = run_to_release(f, "job-ids-ok", ids_spec({2, 1000, 258884}));
+  ZT_CHECK_EQ(names, (std::vector<std::string>{"job_started", "job_failed", "job_released"}));
+  const json::Value failed = outcome_of(f.sink, "job_failed", "job-ids-ok");
+  ZT_CHECK(contains(zt::rig::string_at(failed, {"error"}), "declares no family fields"));
+  // A whole window of ids is the most there is and is let in too.
+  const std::vector<std::string> window = run_to_release(f, "job-ids-window", ids_spec(std::vector<std::int32_t>(1024, 7)));
+  ZT_CHECK_EQ(window, (std::vector<std::string>{"job_started", "job_failed", "job_released"}));
 }
 
 ZT_TEST(ipc_engine, a_family_job_the_decoder_cannot_hold_is_refused_at_the_door_not_after_its_denoise) {
@@ -1349,8 +1915,25 @@ H3Rig h3_rig(const std::string& name) {
   transformer.id = "transformer";
   transformer.path = "MiniMax-H3-FL2VA_int8_convrot.safetensors";
   manifest.components.push_back(transformer);
+  // the text encoder's checkpoint (a placeholder: EngineConfig::h3_text never opens it, and a job that sends token ids finds it where the manifest says)
+  models::ManifestComponent encoder;
+  encoder.id = "text_encoder";
+  encoder.path = "Qwen3-VL-32B-Instruct/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors";
+  manifest.components.push_back(encoder);
   rig.config.manifests.push_back(manifest);
   zt::write_file(rig.root / "checkpoints" / transformer.path, std::vector<std::uint8_t>(16, 0));
+  std::filesystem::create_directories((rig.root / "checkpoints" / encoder.path).parent_path());
+  zt::write_file(rig.root / "checkpoints" / encoder.path, std::vector<std::uint8_t>(16, 0));
+  // the clip's two decoders (placeholders: EngineConfig::h3_decode never opens them, and a job that asks for the decode finds them where the manifest says)
+  for (const auto& [vae_id, vae_file] : {std::pair<const char*, const char*>{"video_vae", "minimax_h3/minimax_h3_video_vae_int8_convrot.safetensors"},
+                                         std::pair<const char*, const char*>{"audio_vae", "MiniMax-H3-audio_vae_fp32.safetensors"}}) {
+    models::ManifestComponent vae;
+    vae.id = vae_id;
+    vae.path = vae_file;
+    rig.config.manifests.back().components.push_back(vae);
+    std::filesystem::create_directories((rig.root / "checkpoints" / vae_file).parent_path());
+    zt::write_file(rig.root / "checkpoints" / vae_file, std::vector<std::uint8_t>(16, 0));
+  }
   rig.config.checkpoint_root = rig.root / "checkpoints";
 
   rig.model = std::make_shared<h3::ref::SyntheticModel>(h3::ref::small_model());
@@ -1665,6 +2248,13 @@ ZT_TEST(ipc_engine, an_h3_job_is_refused_for_what_the_route_does_not_define) {
           "image_end is conditioned through its staged latent");
   refused("negative conditioning", [](GenerateSpec& s) { s.negative_text_hidden_states = PayloadRef{std::nullopt, std::nullopt, "negative.safetensors"}; },
           "negative conditioning is not defined");
+  refused("token ids next to the staged text", [](GenerateSpec& s) { s.text_token_ids = PayloadRef{std::vector<std::uint8_t>{2, 0, 0, 0}, std::nullopt, {}}; },
+          "a job names its text once");
+  refused("prepared pixels for the start picture (the H3 keyframes are the gateway's latents)",
+          [](GenerateSpec& s) { s.first_frame_pixels = PayloadRef{std::nullopt, std::nullopt, "first_frame_pixels.safetensors"}; },
+          "first_frame_pixels and end_frame_pixels are not defined by this route");
+  refused("prepared pixels for the end picture", [](GenerateSpec& s) { s.end_frame_pixels = PayloadRef{std::nullopt, std::nullopt, "end_frame_pixels.safetensors"}; },
+          "first_frame_pixels and end_frame_pixels are not defined by this route");
   refused("a mask", [](GenerateSpec& s) { s.mask = PayloadRef{std::nullopt, std::nullopt, "mask.png"}; }, "conditioning inputs");
   refused("a LoRA", [](GenerateSpec& s) { s.loras.push_back(LoraSpec{"style", 0.8}); }, "conditioning inputs");
   refused("no width", [](GenerateSpec& s) { s.width = 0; }, "width and height are required");
@@ -1696,7 +2286,1049 @@ ZT_TEST(ipc_engine, an_h3_job_is_refused_for_what_the_route_does_not_define) {
   ZT_CHECK_EQ(names.back(), std::string("job_released"));
 }
 
+// ------------------------------------------------------------------------------------------ the H3 text stage in the core (IPC 1.4)
+
+namespace {
+
+// The ids as the IPC carries them: int32 little endian, inline.
+PayloadRef ids_ref(const std::vector<std::int32_t>& ids) {
+  PayloadRef ref;
+  std::vector<std::uint8_t> bytes(ids.size() * 4);
+  if (!ids.empty()) std::memcpy(bytes.data(), ids.data(), bytes.size());
+  ref.inline_bytes = std::move(bytes);
+  return ref;
+}
+
+// The seam of EngineConfig::h3_text over a scene's own text: what a real encoder makes of the ids is, here, the states the scene staged (bfloat16 values), so that a
+// job that sends ids and one that stages those states are one job and must come out bit for bit alike. It records what it was asked.
+struct H3TextSeam {
+  std::vector<float> states;  // [tokens, text_dim]
+  std::mutex mutex;
+  std::vector<std::int32_t> ids_seen;
+  std::filesystem::path checkpoint_seen;
+  int calls{0};
+  bool fail{false};
+  bool wait_for_cancel{false};  // stand for a long run: spin on the cancel hook, as the layers' loop asks it
+};
+
+void use_text_seam(H3Rig& rig, const std::shared_ptr<H3TextSeam>& seam) {
+  rig.config.h3_text = [seam](host::Context&, const std::filesystem::path& checkpoint, std::span<const std::int32_t> ids,
+                              const std::function<bool()>& cancelled) -> Result<h3::EncodedPrompt> {
+    {
+      std::lock_guard<std::mutex> lock(seam->mutex);
+      ++seam->calls;
+      seam->ids_seen.assign(ids.begin(), ids.end());
+      seam->checkpoint_seen = checkpoint;
+    }
+    if (seam->fail) return make_error(Errc::Corrupt, "layer 3 'mlp.gate_proj' is not what the model needs");
+    if (seam->wait_for_cancel) {
+      const auto limit = std::chrono::steady_clock::now() + kLong;
+      while (cancelled && !cancelled() && std::chrono::steady_clock::now() < limit) std::this_thread::sleep_for(2ms);
+      if (cancelled && cancelled()) return make_error(Errc::Cancelled, "cancelled before layer 4 of 50");
+    }
+    h3::EncodedPrompt out;
+    out.run.states = seam->states;
+    out.run.tokens = static_cast<std::uint32_t>(ids.size());
+    out.run.seconds = 0.004;
+    out.run.layer_load_seconds = 0.003;
+    out.run.layer_run_seconds = 0.001;
+    out.seconds = 0.005;
+    return out;
+  };
+}
+
+// A scene whose tokens are all text (a prompt with no picture), staged under `dir`, and the seam that makes the same states from `ids`.
+struct TextOnlyScene {
+  h3::StagedFiles files;
+  std::shared_ptr<H3TextSeam> seam;
+  std::vector<std::int32_t> ids;
+};
+
+TextOnlyScene text_only_scene(H3Rig& rig, std::uint64_t seed) {
+  const h3::ref::Scene scene = h3::ref::make_scene(h3::ref::small_model(), seed, false, false, 7, 2, 2, 42, std::vector<std::uint8_t>(6, 1));
+  TextOnlyScene out;
+  out.files = h3::ref::stage_scene(rig.root / "staging", scene);
+  out.seam = std::make_shared<H3TextSeam>();
+  out.seam->states = scene.text;
+  out.ids = {32, 19300, 11321, 518, 63819, 11};
+  use_text_seam(rig, out.seam);
+  return out;
+}
+
+// The job that sends the ids: the staged inputs without the text pair.
+GenerateSpec h3_ids_spec(const TextOnlyScene& scene, std::uint32_t steps, const std::string& family = "h3_fl2va") {
+  GenerateSpec spec = h3_spec(scene.files, steps, "sdpa", family);
+  spec.text_hidden_states.reset();
+  spec.text_token_tags.reset();
+  spec.text_token_ids = ids_ref(scene.ids);
+  return spec;
+}
+
+std::vector<std::uint8_t> read_all(const std::filesystem::path& path) {
+  std::ifstream in(path, std::ios::binary);
+  return std::vector<std::uint8_t>((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+}  // namespace
+
+ZT_TEST(ipc_engine, the_h3_text_stage_is_advertised_by_a_core_that_carries_an_h3_family_at_the_state_its_claim_gives) {
+  H3Rig rig = h3_rig("h3_text_caps");
+  EngineConfig config = rig.config;
+  {
+    Fixture f(config);
+    const Capabilities caps = f.engine.capabilities();
+    ZT_REQUIRE(find_capability(caps, "text.qwen3vl").has_value());
+    ZT_CHECK_EQ(std::string(*find_capability(caps, "text.qwen3vl")), std::string("build_verified"));  // no claim: unjudged, opt in
+    ZT_CHECK(find_capability(caps, "text.gemma4").has_value());                                       // the LTX stage is another stage, for its own families
+    ZT_CHECK_EQ(f.engine.qualification_for("text.qwen3vl"), std::string("build_verified"));
+  }
+  models::Qualification claim;
+  claim.family = "text.qwen3vl";
+  claim.state = "e2e_verified";
+  claim.backend = "mock";
+  claim.cell = "test+cell";
+  claim.receipts = {"outputs/receipts/example.json"};
+  config.qualifications.push_back(claim);
+  {
+    Fixture f(config);
+    ZT_CHECK_EQ(std::string(*find_capability(f.engine.capabilities(), "text.qwen3vl")), std::string("e2e_verified"));
+    ZT_CHECK_EQ(std::string(*find_capability(f.engine.capabilities(), "model.h3_fl2va")), std::string("build_verified"));
+  }
+  config.qualifications[0].backend = "hip";  // a claim for another backend is not this core's
+  {
+    Fixture f(config);
+    ZT_CHECK_EQ(std::string(*find_capability(f.engine.capabilities(), "text.qwen3vl")), std::string("build_verified"));
+  }
+  // a core that carries no H3 family does not advertise it
+  {
+    Fixture f(zt::rig::engine_config());
+    ZT_CHECK(!find_capability(f.engine.capabilities(), "text.qwen3vl").has_value());
+  }
+  // which families have it: the three H3 families, not the LTX ones or the conformance workload
+  ZT_CHECK(has_core_h3_text_stage("h3_fl2va"));
+  ZT_CHECK(has_core_h3_text_stage("h3_eros"));
+  ZT_CHECK(has_core_h3_text_stage("h3_fasth3_omni"));
+  ZT_CHECK(has_core_h3_text_stage("h3_fl2va_w4a8"));  // and the W4A8 exports of FL2VA and FastH3 Omni
+  ZT_CHECK(has_core_h3_text_stage("h3_fasth3_omni_w4a8"));
+  ZT_CHECK(has_core_h3_text_stage("h3_ref2va_w4a8"));  // the Ref2VA W4A8 export too (the int8 Ref2VA file has no native pipeline)
+  ZT_CHECK(!has_core_h3_text_stage("h3_ref2va"));
+  ZT_CHECK(!has_core_h3_text_stage("ltx25_distilled"));
+  ZT_CHECK(!has_core_h3_text_stage("conformance"));
+  ZT_CHECK(!has_core_h3_text_stage(""));
+  ZT_CHECK(!has_core_text_stage("h3_fl2va"));  // the LTX stage's own predicate is unchanged
+}
+
+ZT_TEST(ipc_engine, an_h3_job_from_token_ids_is_the_job_whose_text_was_staged) {
+  // the same scene run twice: once with its text staged, once with the ids the core encodes (the seam makes the staged states from them)
+  std::vector<std::vector<std::uint8_t>> latents[2];
+  for (const bool core : {false, true}) {
+    H3Rig rig = h3_rig(core ? "h3_text_core" : "h3_text_staged");
+    TextOnlyScene scene = text_only_scene(rig, 21);
+    Fixture f(rig.config);
+    const GenerateSpec spec = core ? h3_ids_spec(scene, 3) : h3_spec(scene.files, 3);
+    ZT_CHECK_EQ(spec.text_token_ids.has_value(), core);
+    ZT_CHECK_EQ(spec.text_hidden_states.has_value(), !core);
+    const std::vector<std::string> names = run_to_release(f, "job-t", spec);
+    ZT_CHECK_EQ(f.sink.count("job_rejected", "job-t"), 0u);
+    ZT_CHECK_EQ(f.sink.count("job_failed", "job-t"), 0u);
+    ZT_REQUIRE_EQ(f.sink.count("job_completed", "job-t"), 1u);
+    ZT_CHECK_EQ(names.back(), std::string("job_released"));
+    latents[core ? 1 : 0] = {read_all(rig.root / "staging" / "video_latent.safetensors"), read_all(rig.root / "staging" / "audio_latent.safetensors")};
+
+    const json::Value done = outcome_of(f.sink, "job_completed", "job-t");
+    const auto text = [&](std::initializer_list<std::string_view> keys) { return zt::rig::string_at(done, keys); };
+    ZT_CHECK_EQ(whole_number(done, {"result", "staged", "text_tokens"}), 6u);
+    if (!core) {
+      ZT_CHECK(zt::rig::at_path(done, {"result", "staged_text"}) == nullptr);  // a staged job has no such entry
+      ZT_CHECK(zt::rig::at_path(done, {"result", "component_routes", "text_encoder"}) == nullptr);
+      ZT_CHECK_EQ(scene.seam->calls, 0);
+      continue;
+    }
+    // what the seam was asked, and what the receipt says the core did
+    ZT_CHECK_EQ(scene.seam->calls, 1);
+    ZT_CHECK(scene.seam->ids_seen == scene.ids);
+    ZT_CHECK(scene.seam->checkpoint_seen == rig.root / "checkpoints" / "Qwen3-VL-32B-Instruct" / "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors");
+    ZT_CHECK_EQ(text({"result", "component_routes", "text_encoder"}), std::string("native"));
+    ZT_CHECK_EQ(text({"result", "component_routes", "transformer"}), std::string("native"));
+    ZT_CHECK_EQ(text({"result", "staged_text", "source"}), std::string("core_qwen3vl"));
+    ZT_CHECK_EQ(whole_number(done, {"result", "staged_text", "encoder_tokens"}), 6u);
+    ZT_CHECK_EQ(text({"result", "staged_text", "token_ids_sha256"}).size(), 64u);
+    for (const char* key : {"encoder_ms", "encoder_made_ms", "encoder_load_ms", "encoder_run_ms"}) {
+      const json::Value* v = zt::rig::at_path(done, {"result", "staged_text", key});
+      ZT_CHECK(v != nullptr && v->is_number());
+    }
+    // the core's text is part of the job's set-up time and of its end to end
+    const json::Value* setup = zt::rig::at_path(done, {"result", "timing", "prestage_ms"});
+    ZT_REQUIRE(setup != nullptr && setup->is_number());
+    ZT_CHECK(setup->as_number().f64 >= 5.0);
+    // the phases the gateway shows: the core's text first, then the pipeline's own
+    std::vector<std::string> phases;
+    for (const Collector::Item& item : f.sink.snapshot()) {
+      if (item.event.job_id != "job-t") continue;
+      if (const auto* progress = std::get_if<StepProgress>(&item.event.body)) {
+        if (phases.empty() || phases.back() != progress->phase) phases.push_back(progress->phase);
+      }
+    }
+    ZT_REQUIRE(!phases.empty());
+    ZT_CHECK_EQ(phases.front(), std::string("text_encode"));
+    ZT_CHECK(std::find(phases.begin(), phases.end(), "denoise") != phases.end());
+  }
+  ZT_REQUIRE(latents[0].size() == 2 && latents[1].size() == 2);
+  ZT_CHECK(!latents[0][0].empty() && !latents[0][1].empty());
+  ZT_CHECK(latents[0][0] == latents[1][0]);  // the video latent, bit for bit
+  ZT_CHECK(latents[0][1] == latents[1][1]);  // the audio latent
+}
+
+ZT_TEST(ipc_engine, an_h3_job_from_token_ids_runs_for_each_h3_family_and_the_ids_digest_names_the_prompt) {
+  H3Rig rig = h3_rig("h3_text_digest");
+  TextOnlyScene scene = text_only_scene(rig, 22);
+  Fixture f(rig.config);
+  (void)run_to_release(f, "job-a", h3_ids_spec(scene, 2));
+  ZT_REQUIRE_EQ(f.sink.count("job_completed", "job-a"), 1u);
+  const std::string first = zt::rig::string_at(outcome_of(f.sink, "job_completed", "job-a"), {"result", "staged_text", "token_ids_sha256"});
+  // the same ids give the same digest, other ids another
+  (void)run_to_release(f, "job-b", h3_ids_spec(scene, 2));
+  const std::string again = zt::rig::string_at(outcome_of(f.sink, "job_completed", "job-b"), {"result", "staged_text", "token_ids_sha256"});
+  ZT_CHECK_EQ(first, again);
+  TextOnlyScene other = scene;
+  other.ids = {32, 19300, 11321, 518, 63819, 12};
+  (void)run_to_release(f, "job-c", h3_ids_spec(other, 2));
+  const std::string different = zt::rig::string_at(outcome_of(f.sink, "job_completed", "job-c"), {"result", "staged_text", "token_ids_sha256"});
+  ZT_CHECK(first != different);
+  ZT_CHECK_EQ(first.size(), 64u);
+}
+
+ZT_TEST(ipc_engine, an_h3_job_from_token_ids_is_refused_for_what_the_core_text_does_not_define) {
+  H3Rig rig = h3_rig("h3_text_refusals");
+  TextOnlyScene scene = text_only_scene(rig, 23);
+  Fixture f(rig.config);
+  int case_no = 0;
+  const auto refused = [&](const char* what, const std::function<void(GenerateSpec&)>& edit, const char* reason_part) {
+    GenerateSpec spec = h3_ids_spec(scene, 2);
+    edit(spec);
+    const std::string id = "job-r" + std::to_string(++case_no);
+    const std::vector<std::string> names = run_to_release(f, id, std::move(spec));
+    const std::optional<Event> rejected = f.sink.find("job_rejected", id);
+    if (names != std::vector<std::string>{"job_rejected", "job_released"} || !rejected || !contains(rejected->reason, reason_part)) {
+      zt::record_failure(__FILE__, __LINE__, std::string("case '") + what + "': expected a refusal containing \"" + reason_part + "\"; got events " + std::to_string(names.size()) +
+                                                 " and reason \"" + (rejected ? rejected->reason : std::string("<none>")) + "\"");
+    }
+  };
+  refused("the staged states beside the ids", [&](GenerateSpec& s) { s.text_hidden_states = PayloadRef{std::nullopt, std::nullopt, scene.files.text_hidden_states.string()}; },
+          "a job names its text once");
+  refused("the staged tags beside the ids", [&](GenerateSpec& s) { s.text_token_tags = PayloadRef{std::nullopt, std::nullopt, scene.files.text_token_tags.string()}; },
+          "a job names its text once");
+  refused("no ids at all (an empty reference)", [](GenerateSpec& s) { s.text_token_ids = ids_ref({}); }, "whole int32 ids");
+  refused("a byte count that is not whole ids", [](GenerateSpec& s) { s.text_token_ids = PayloadRef{std::vector<std::uint8_t>{1, 0, 0, 0, 2, 0}, std::nullopt, {}}; },
+          "whole int32 ids");
+  refused("ids as a file", [&](GenerateSpec& s) { s.text_token_ids = PayloadRef{std::nullopt, std::nullopt, scene.files.text_hidden_states.string()}; }, "must carry its ids inline");
+  refused("a negative id", [](GenerateSpec& s) { s.text_token_ids = ids_ref({5, -1, 7}); }, "negative id (-1) at position 1");
+  refused("more ids than the encoder's window", [](GenerateSpec& s) { s.text_token_ids = ids_ref(std::vector<std::int32_t>(h3::kTextMaxTokens + 1, 7)); },
+          "the encoder's window is 2048 tokens");
+  refused("a first frame (its picture is shown to the encoder)",
+          [&](GenerateSpec& s) { s.first_frame_latent = PayloadRef{std::nullopt, std::nullopt, "first.safetensors"}; s.image_start = PayloadRef{std::nullopt, std::nullopt, "start.png"}; },
+          "needs the vision tower");
+  refused("a last frame (likewise)",
+          [&](GenerateSpec& s) { s.end_frame_latent = PayloadRef{std::nullopt, std::nullopt, "end.safetensors"}; s.image_end = PayloadRef{std::nullopt, std::nullopt, "end.png"}; },
+          "needs the vision tower");
+  refused("the noise tape is still the gateway's", [](GenerateSpec& s) { s.initial_video_noise.reset(); }, "initial_video_noise must name the staged file");
+  ZT_CHECK_EQ(scene.seam->calls, 0);  // every refusal was at the door: the encoder was never asked
+  ZT_CHECK(!f.engine.busy());
+
+  // other ids of the same count are let in
+  TextOnlyScene exact = scene;
+  exact.ids = std::vector<std::int32_t>(6, 9);
+  (void)run_to_release(f, "job-ok", h3_ids_spec(exact, 2));
+  ZT_CHECK_EQ(f.sink.count("job_rejected", "job-ok"), 0u);
+  ZT_CHECK_EQ(f.sink.count("job_completed", "job-ok"), 1u);
+}
+
+ZT_TEST(ipc_engine, an_h3_job_from_token_ids_fails_by_name_when_the_encoder_does_and_the_engine_carries_on) {
+  H3Rig rig = h3_rig("h3_text_fail");
+  TextOnlyScene scene = text_only_scene(rig, 24);
+  Fixture f(rig.config);
+  scene.seam->fail = true;
+  (void)run_to_release(f, "job-f", h3_ids_spec(scene, 2));
+  ZT_CHECK_EQ(f.sink.count("job_completed", "job-f"), 0u);
+  ZT_REQUIRE_EQ(f.sink.count("job_failed", "job-f"), 1u);
+  const std::optional<Event> failed = f.sink.find("job_failed", "job-f");
+  ZT_REQUIRE(failed.has_value());
+  ZT_REQUIRE(outcome_body(*failed) != nullptr);
+  const std::string& why = outcome_body(*failed)->error;
+  ZT_CHECK(contains(why, "the text encoder (the core's own) failed"));
+  ZT_CHECK(contains(why, "layer 3 'mlp.gate_proj'"));  // the layer is named, as the encoder names it
+  ZT_CHECK(!std::filesystem::exists(rig.root / "staging" / "video_latent.safetensors"));
+  // the engine is as good as new, and a missing checkpoint of the encoder is refused by name before the encoder is asked
+  scene.seam->fail = false;
+  (void)run_to_release(f, "job-after", h3_ids_spec(scene, 2));
+  ZT_CHECK_EQ(f.sink.count("job_completed", "job-after"), 1u);
+  std::error_code ignored;
+  std::filesystem::remove(rig.root / "checkpoints" / "Qwen3-VL-32B-Instruct" / "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors", ignored);
+  const int calls_before = scene.seam->calls;
+  (void)run_to_release(f, "job-missing", h3_ids_spec(scene, 2));
+  ZT_CHECK_EQ(f.sink.count("job_completed", "job-missing"), 0u);
+  const std::optional<Event> missing = f.sink.find("job_failed", "job-missing");
+  ZT_REQUIRE(missing.has_value());
+  ZT_CHECK(contains(outcome_body(*missing)->error, "text_encoder"));
+  ZT_CHECK_EQ(scene.seam->calls, calls_before);
+}
+
+ZT_TEST(ipc_engine, an_h3_job_is_cancelled_while_the_core_encodes_its_text_and_leaves_no_latent_behind) {
+  H3Rig rig = h3_rig("h3_text_cancel");
+  TextOnlyScene scene = text_only_scene(rig, 25);
+  scene.seam->wait_for_cancel = true;
+  Fixture f(rig.config);
+  f.engine.submit(1, "job-c", h3_ids_spec(scene, 400));
+  ZT_REQUIRE(f.sink.wait_for("step_progress", "job-c", kLong));  // the phase "text_encode" is out: the encoder is running
+  const auto limit = std::chrono::steady_clock::now() + kLong;
+  while (true) {
+    {
+      std::lock_guard<std::mutex> lock(scene.seam->mutex);
+      if (scene.seam->calls > 0) break;
+    }
+    if (std::chrono::steady_clock::now() > limit) break;
+    std::this_thread::sleep_for(2ms);
+  }
+  f.engine.cancel(1, "job-c", "operator");
+  ZT_REQUIRE(f.sink.wait_for("job_released", "job-c", kLong));
+  ZT_CHECK_EQ(f.sink.count("job_cancelled", "job-c"), 1u);
+  ZT_CHECK_EQ(f.sink.count("job_completed", "job-c"), 0u);
+  ZT_CHECK_EQ(f.sink.count("job_failed", "job-c"), 0u);
+  const std::optional<Event> cancelled = f.sink.find("job_cancelled", "job-c");
+  ZT_REQUIRE(cancelled.has_value());
+  ZT_REQUIRE(outcome_body(*cancelled) != nullptr);
+  ZT_CHECK(!outcome_body(*cancelled)->output_video_latent.has_value());
+  ZT_CHECK(!std::filesystem::exists(rig.root / "staging" / "video_latent.safetensors"));
+  ZT_CHECK(f.engine.wait_idle(kLong));
+  // not one denoise step ran: the cancel was seen inside the text stage
+  bool denoised = false;
+  for (const Collector::Item& item : f.sink.snapshot()) {
+    if (item.event.job_id != "job-c") continue;
+    if (const auto* progress = std::get_if<StepProgress>(&item.event.body)) denoised = denoised || progress->step_time_s.has_value();
+  }
+  ZT_CHECK(!denoised);
+}
+
+// ------------------------------------------------------------------------------------------ the core's own clip decode (IPC 1.5)
+
+namespace {
+
+// The seam of EngineConfig::h3_decode: stands for the two VAEs by writing a frames file and a waveform file of the shapes the job's geometry gives, and records
+// what it was asked.
+struct H3DecodeSeam {
+  std::mutex mutex;
+  h3::ClipDecodeJob seen;
+  int calls{0};
+  bool fail{false};
+  bool wait_for_cancel{false};
+  std::uint32_t width{32};
+  std::uint32_t height{32};
+  std::uint32_t samples{1000};
+};
+
+void use_decode_seam(H3Rig& rig, const std::shared_ptr<H3DecodeSeam>& seam) {
+  rig.config.h3_decode = [seam](host::Context&, const h3::ClipDecodeJob& job, const std::function<bool()>& cancelled) -> Result<h3::DecodedClip> {
+    {
+      std::lock_guard<std::mutex> lock(seam->mutex);
+      ++seam->calls;
+      seam->seen = job;
+    }
+    if (seam->fail) return make_error(Errc::Corrupt, "the video VAE's block 7 is not what the decoder needs");
+    if (seam->wait_for_cancel) {
+      const auto limit = std::chrono::steady_clock::now() + kLong;
+      while (cancelled && !cancelled() && std::chrono::steady_clock::now() < limit) std::this_thread::sleep_for(2ms);
+      if (cancelled && cancelled()) return make_error(Errc::Cancelled, "cancelled in window 1 of 3");
+    }
+    h3::DecodedClip clip;
+    clip.frames_file = job.out_dir / "frames.rgb";
+    clip.audio_file = job.out_dir / "audio.f32";
+    clip.frames = job.frames;
+    clip.width = seam->width;
+    clip.height = seam->height;
+    clip.frames_bytes = static_cast<std::uint64_t>(job.frames) * seam->width * seam->height * 3u;
+    clip.audio_samples = seam->samples;
+    zt::write_file(clip.frames_file, std::vector<std::uint8_t>(static_cast<std::size_t>(clip.frames_bytes), 7));
+    zt::write_file(clip.audio_file, std::vector<std::uint8_t>(static_cast<std::size_t>(seam->samples) * 8u, 1));
+    clip.video_ms = 12.0;
+    clip.audio_ms = 3.0;
+    clip.total_ms = 15.0;
+    clip.video_linear = "w8a16";
+    clip.video_attention = "flash";
+    clip.video_report.latent_frames = 6;
+    return clip;
+  };
+}
+
+}  // namespace
+
+ZT_TEST(ipc_engine, the_h3_decode_stage_is_advertised_by_a_core_that_carries_an_h3_family_at_the_state_its_claim_gives) {
+  H3Rig rig = h3_rig("h3_decode_caps");
+  EngineConfig config = rig.config;
+  {
+    Fixture f(config);
+    ZT_REQUIRE(find_capability(f.engine.capabilities(), "decode.h3").has_value());
+    ZT_CHECK_EQ(std::string(*find_capability(f.engine.capabilities(), "decode.h3")), std::string("build_verified"));  // no claim: unjudged, opt in
+  }
+  models::Qualification claim;
+  claim.family = "decode.h3";
+  claim.state = "e2e_verified";
+  claim.backend = "mock";
+  claim.cell = "test+cell";
+  claim.receipts = {"outputs/receipts/example.json"};
+  config.qualifications.push_back(claim);
+  {
+    Fixture f(config);
+    ZT_CHECK_EQ(std::string(*find_capability(f.engine.capabilities(), "decode.h3")), std::string("e2e_verified"));
+    ZT_CHECK_EQ(std::string(*find_capability(f.engine.capabilities(), "text.qwen3vl")), std::string("build_verified"));  // another stage, its own claim
+  }
+  {
+    Fixture f(zt::rig::engine_config());  // a core with no H3 family has no such stage
+    ZT_CHECK(!find_capability(f.engine.capabilities(), "decode.h3").has_value());
+  }
+  ZT_CHECK(has_core_h3_decode_stage("h3_fl2va"));
+  ZT_CHECK(has_core_h3_decode_stage("h3_eros"));
+  ZT_CHECK(has_core_h3_decode_stage("h3_fasth3_omni"));
+  ZT_CHECK(has_core_h3_decode_stage("h3_fl2va_w4a8"));
+  ZT_CHECK(has_core_h3_decode_stage("h3_fasth3_omni_w4a8"));
+  ZT_CHECK(has_core_h3_decode_stage("h3_ref2va_w4a8"));
+  ZT_CHECK(!has_core_h3_decode_stage("h3_ref2va"));
+  ZT_CHECK(!has_core_h3_decode_stage("ltx25_distilled"));
+  ZT_CHECK(!has_core_h3_decode_stage("conformance"));
+  ZT_CHECK(!has_core_h3_decode_stage(""));
+}
+
+ZT_TEST(ipc_engine, an_h3_job_that_asks_for_the_decode_is_answered_with_the_clip_and_the_job_that_does_not_is_not) {
+  H3Rig rig = h3_rig("h3_decode_run");
+  const h3::StagedFiles files = h3_stage(rig, 31);
+  auto seam = std::make_shared<H3DecodeSeam>();
+  use_decode_seam(rig, seam);
+  Fixture f(rig.config);
+
+  // without the flag the product is the latents alone, and the seam is never asked
+  (void)run_to_release(f, "job-plain", h3_spec(files, 3));
+  ZT_REQUIRE_EQ(f.sink.count("job_completed", "job-plain"), 1u);
+  const json::Value plain = outcome_of(f.sink, "job_completed", "job-plain");
+  ZT_CHECK(zt::rig::at_path(plain, {"result", "output_video_frames"}) == nullptr);
+  ZT_CHECK(zt::rig::at_path(plain, {"result", "output_audio_wave"}) == nullptr);
+  ZT_CHECK(zt::rig::at_path(plain, {"result", "component_routes", "video_vae"}) == nullptr);
+  ZT_CHECK_EQ(seam->calls, 0);
+
+  GenerateSpec spec = h3_spec(files, 3);
+  spec.decode_outputs = true;
+  const std::vector<std::string> names = run_to_release(f, "job-d", spec);
+  ZT_CHECK_EQ(f.sink.count("job_failed", "job-d"), 0u);
+  ZT_REQUIRE_EQ(f.sink.count("job_completed", "job-d"), 1u);
+  ZT_CHECK_EQ(names.back(), std::string("job_released"));
+  ZT_REQUIRE_EQ(seam->calls, 1);
+
+  const json::Value done = outcome_of(f.sink, "job_completed", "job-d");
+  const auto text = [&](std::initializer_list<std::string_view> keys) { return zt::rig::string_at(done, keys); };
+  // what the seam was asked: the two latents this very job left, the two checkpoints the manifest names, the clip's own frame count and rate
+  ZT_CHECK(seam->seen.video_latent == rig.root / "staging" / "video_latent.safetensors");
+  ZT_CHECK(seam->seen.audio_latent == rig.root / "staging" / "audio_latent.safetensors");
+  ZT_CHECK(seam->seen.video_vae == rig.root / "checkpoints" / "minimax_h3" / "minimax_h3_video_vae_int8_convrot.safetensors");
+  ZT_CHECK(seam->seen.audio_vae == rig.root / "checkpoints" / "MiniMax-H3-audio_vae_fp32.safetensors");
+  ZT_CHECK(seam->seen.out_dir == rig.root / "staging");
+  ZT_CHECK_EQ(seam->seen.frames, 22u);
+  ZT_CHECK(seam->seen.fps > 0.0);
+  // what the receipt says: the two files, their shapes, the routes, the time
+  ZT_CHECK_EQ(whole_number(done, {"result", "output_video_frames", "frames"}), 22u);
+  ZT_CHECK_EQ(whole_number(done, {"result", "output_video_frames", "width"}), 32u);
+  ZT_CHECK_EQ(whole_number(done, {"result", "output_video_frames", "height"}), 32u);
+  ZT_CHECK_EQ(whole_number(done, {"result", "output_video_frames", "bytes"}), 22u * 32u * 32u * 3u);
+  ZT_CHECK_EQ(text({"result", "output_video_frames", "format"}), std::string("rgb24"));
+  ZT_CHECK_EQ(text({"result", "output_video_frames", "path"}), (rig.root / "staging" / "frames.rgb").string());
+  ZT_CHECK_EQ(whole_number(done, {"result", "output_audio_wave", "samples"}), 1000u);
+  ZT_CHECK_EQ(whole_number(done, {"result", "output_audio_wave", "sample_rate"}), 32000u);
+  ZT_CHECK_EQ(whole_number(done, {"result", "output_audio_wave", "channels"}), 2u);
+  ZT_CHECK_EQ(whole_number(done, {"result", "output_audio_wave", "bytes"}), 8000u);
+  ZT_CHECK_EQ(text({"result", "output_audio_wave", "format"}), std::string("f32le"));
+  ZT_CHECK_EQ(text({"result", "component_routes", "video_vae"}), std::string("native"));
+  ZT_CHECK_EQ(text({"result", "component_routes", "audio_vae"}), std::string("native"));
+  ZT_CHECK_EQ(text({"result", "core_decode", "video_linear"}), std::string("w8a16"));
+  ZT_CHECK_EQ(whole_number(done, {"result", "core_decode", "latent_frames"}), 6u);
+  ZT_CHECK(zt::rig::at_path(done, {"result", "timing", "decode_ms"}) != nullptr);
+  ZT_CHECK(zt::rig::at_path(done, {"result", "phase_ms", "decode"}) != nullptr);
+  // the latents are still where they were (the receipt's digests are made from them), and the decode is part of the job's clock
+  ZT_CHECK(std::filesystem::exists(rig.root / "staging" / "video_latent.safetensors"));
+  ZT_CHECK(std::filesystem::exists(rig.root / "staging" / "audio_latent.safetensors"));
+  ZT_CHECK(zt::rig::at_path(done, {"result", "output_video_latent", "path"}) != nullptr);
+  ZT_CHECK(zt::rig::at_path(done, {"result", "output_audio_latent", "path"}) != nullptr);
+  const json::Value* end_to_end = zt::rig::at_path(done, {"result", "phase_ms", "end_to_end"});
+  ZT_REQUIRE(end_to_end != nullptr && end_to_end->is_number());
+  ZT_CHECK(end_to_end->as_number().f64 >= 15.0);
+  // the phase the gateway shows comes after the last denoise step
+  std::vector<std::string> phases;
+  for (const Collector::Item& item : f.sink.snapshot()) {
+    if (item.event.job_id != "job-d") continue;
+    if (const auto* progress = std::get_if<StepProgress>(&item.event.body)) {
+      if (phases.empty() || phases.back() != progress->phase) phases.push_back(progress->phase);
+    }
+  }
+  ZT_REQUIRE(!phases.empty());
+  ZT_CHECK_EQ(phases.back(), std::string("decode"));
+  ZT_CHECK(std::find(phases.begin(), phases.end(), "denoise") != phases.end());
+  // the latents are the same either way: asking for the decode changes nothing the denoise made
+  ZT_CHECK(read_all(rig.root / "staging" / "video_latent.safetensors").size() > 0);
+}
+
+ZT_TEST(ipc_engine, an_h3_job_that_asks_for_the_decode_is_refused_for_what_the_core_does_not_have) {
+  H3Rig rig = h3_rig("h3_decode_refusals");
+  const h3::StagedFiles files = h3_stage(rig, 32);
+  auto seam = std::make_shared<H3DecodeSeam>();
+  use_decode_seam(rig, seam);
+  {
+    // a manifest that names no decoders: refused at the door, by name
+    EngineConfig config = rig.config;
+    auto& components = config.manifests.back().components;
+    components.erase(std::remove_if(components.begin(), components.end(), [](const models::ManifestComponent& c) { return c.id == "audio_vae"; }), components.end());
+    Fixture f(config);
+    GenerateSpec spec = h3_spec(files, 2);
+    spec.decode_outputs = true;
+    const std::vector<std::string> names = run_to_release(f, "job-nm", std::move(spec));
+    ZT_CHECK_EQ(names, (std::vector<std::string>{"job_rejected", "job_released"}));
+    const std::optional<Event> rejected = f.sink.find("job_rejected", "job-nm");
+    ZT_REQUIRE(rejected.has_value());
+    ZT_CHECK(contains(rejected->reason, "names no video_vae and audio_vae components"));
+  }
+  {
+    // a decoder's file that is not there fails the job at its start (before the card is touched), and the seam is never asked
+    Fixture f(rig.config);
+    std::error_code ignored;
+    std::filesystem::remove(rig.root / "checkpoints" / "MiniMax-H3-audio_vae_fp32.safetensors", ignored);
+    GenerateSpec spec = h3_spec(files, 2);
+    spec.decode_outputs = true;
+    (void)run_to_release(f, "job-nf", std::move(spec));
+    ZT_CHECK_EQ(f.sink.count("job_completed", "job-nf"), 0u);
+    const std::optional<Event> failed = f.sink.find("job_failed", "job-nf");
+    ZT_REQUIRE(failed.has_value());
+    ZT_CHECK(contains(outcome_body(*failed)->error, "audio_vae"));
+    ZT_CHECK_EQ(seam->calls, 0);
+    bool denoised = false;
+    for (const Collector::Item& item : f.sink.snapshot()) {
+      if (item.event.job_id != "job-nf") continue;
+      if (const auto* progress = std::get_if<StepProgress>(&item.event.body)) denoised = denoised || progress->step_time_s.has_value();
+    }
+    ZT_CHECK(!denoised);
+  }
+}
+
+ZT_TEST(ipc_engine, an_h3_job_fails_by_name_when_the_decode_does_and_is_cancelled_while_it_runs) {
+  H3Rig rig = h3_rig("h3_decode_fail");
+  const h3::StagedFiles files = h3_stage(rig, 33);
+  auto seam = std::make_shared<H3DecodeSeam>();
+  use_decode_seam(rig, seam);
+  Fixture f(rig.config);
+  seam->fail = true;
+  GenerateSpec failing = h3_spec(files, 2);
+  failing.decode_outputs = true;
+  (void)run_to_release(f, "job-f", failing);
+  ZT_CHECK_EQ(f.sink.count("job_completed", "job-f"), 0u);
+  const std::optional<Event> failed = f.sink.find("job_failed", "job-f");
+  ZT_REQUIRE(failed.has_value());
+  ZT_CHECK(contains(outcome_body(*failed)->error, "the clip decode (the core's own) failed"));
+  ZT_CHECK(contains(outcome_body(*failed)->error, "block 7"));  // the layer is named, as the decoder names it
+  // the engine is as good as new
+  seam->fail = false;
+  GenerateSpec again = h3_spec(files, 2);
+  again.decode_outputs = true;
+  (void)run_to_release(f, "job-after", again);
+  ZT_CHECK_EQ(f.sink.count("job_completed", "job-after"), 1u);
+  // a cancel raised while the decoders run ends the job as cancelled: no outcome latents, nothing completed
+  seam->wait_for_cancel = true;
+  const int calls_before = seam->calls;
+  GenerateSpec cancelled = h3_spec(files, 2);
+  cancelled.decode_outputs = true;
+  f.engine.submit(1, "job-c", cancelled);
+  const auto limit = std::chrono::steady_clock::now() + kLong;
+  while (std::chrono::steady_clock::now() < limit) {
+    {
+      std::lock_guard<std::mutex> lock(seam->mutex);
+      if (seam->calls > calls_before) break;
+    }
+    std::this_thread::sleep_for(2ms);
+  }
+  f.engine.cancel(1, "job-c", "operator");
+  ZT_REQUIRE(f.sink.wait_for("job_released", "job-c", kLong));
+  ZT_CHECK_EQ(f.sink.count("job_cancelled", "job-c"), 1u);
+  ZT_CHECK_EQ(f.sink.count("job_completed", "job-c"), 0u);
+  ZT_CHECK_EQ(f.sink.count("job_failed", "job-c"), 0u);
+  ZT_CHECK(f.engine.wait_idle(kLong));
+}
+
 // ------------------------------------------------------------------------------------------ FastH3 Omni on the H3 route
+
+// ------------------------------------------------------------------------------------------ the core's own picture stage (IPC 1.6)
+
+namespace {
+
+// The tape and keyframes of a scene as the picture stage hands them back: what the staged noise and keyframe files held, in memory.
+h3::NativeTape native_tape_of(const h3::ref::Scene& scene) {
+  h3::NativeTape tape;
+  tape.latent_frames = scene.frames;
+  tape.latent_height = scene.height;
+  tape.latent_width = scene.width;
+  tape.audio_latents = scene.audio_latents;
+  tape.video_noise = scene.video_noise;
+  tape.audio_noise = scene.audio_noise;
+  const std::pair<const h3::ref::Scene::Frame*, h3::Anchor> frames[] = {{&scene.first, h3::Anchor::First}, {&scene.last, h3::Anchor::Last}};
+  for (const auto& [frame, anchor] : frames) {
+    if (!frame->present) continue;
+    h3::NativeTape::Keyframe keyframe;
+    keyframe.anchor = anchor;
+    keyframe.latent = frame->latent;
+    keyframe.noise = frame->noise;
+    tape.keyframes.push_back(std::move(keyframe));
+  }
+  return tape;
+}
+
+// The seam of EngineConfig::h3_pictures: stands for the picture stage by handing back a scene's own text, tape and keyframes (what the gateway's pre-stage staged for
+// it), and records what it was asked: the ids, each picture's pixels, the size, the seed, the tape's grid and the two checkpoint files.
+struct H3PictureSeam {
+  h3::ref::Scene scene;
+  std::mutex mutex;
+  int calls{0};
+  bool fail{false};
+  bool wait_for_cancel{false};  // stand for a long run: spin on the cancel hook, as the models' layer loops ask it
+  std::vector<std::int32_t> ids_seen;
+  std::vector<h3::Anchor> anchors_seen;
+  std::vector<std::vector<std::uint8_t>> rgb_seen;
+  std::uint32_t width_seen{0}, height_seen{0}, latent_frames_seen{0}, audio_latents_seen{0};
+  std::uint64_t seed_seen{0};
+  std::filesystem::path text_encoder_seen, video_vae_seen;
+};
+
+void use_picture_seam(H3Rig& rig, const std::shared_ptr<H3PictureSeam>& seam) {
+  rig.config.h3_pictures = [seam](host::Context&, const h3::PictureFiles& files, const h3::PictureStageJob& job,
+                                  const h3::PictureStageCallbacks& callbacks) -> Result<h3::PictureStage> {
+    {
+      std::lock_guard<std::mutex> lock(seam->mutex);
+      ++seam->calls;
+      seam->ids_seen.assign(job.ids.begin(), job.ids.end());
+      seam->anchors_seen.clear();
+      seam->rgb_seen.clear();
+      for (const h3::JobPicture& picture : job.pictures) {
+        seam->anchors_seen.push_back(picture.anchor);
+        seam->rgb_seen.push_back(picture.rgb);
+      }
+      seam->width_seen = job.width;
+      seam->height_seen = job.height;
+      seam->seed_seen = job.seed;
+      seam->latent_frames_seen = job.latent_frames;
+      seam->audio_latents_seen = job.audio_latents;
+      seam->text_encoder_seen = files.text_encoder;
+      seam->video_vae_seen = files.video_vae;
+    }
+    if (callbacks.phase) callbacks.phase("picture_encode");
+    if (seam->fail) return make_error(Errc::Corrupt, "the vision tower's layer 5 'attn.qkv' is not what the model needs");
+    if (seam->wait_for_cancel) {
+      const auto limit = std::chrono::steady_clock::now() + kLong;
+      while (callbacks.cancelled && !callbacks.cancelled() && std::chrono::steady_clock::now() < limit) std::this_thread::sleep_for(2ms);
+      if (callbacks.cancelled && callbacks.cancelled()) return make_error(Errc::Cancelled, "cancelled before layer 4 of 27 of the vision tower");
+    }
+    if (callbacks.phase) callbacks.phase("text_encode");
+    h3::PictureStage out;
+    out.text.tokens = static_cast<std::uint32_t>(seam->scene.tags.size());
+    out.text.states = seam->scene.text;
+    out.text.tags = seam->scene.tags;
+    out.tape = native_tape_of(seam->scene);
+    out.expanded_ids.assign(out.text.tokens, 7);
+    out.facts.tokens = out.text.tokens;
+    out.facts.picture_tokens.assign(job.pictures.size(), 64);
+    out.facts.tape_seconds = 0.001;
+    out.facts.latent_seconds = 0.002;
+    out.facts.tower_seconds = 0.003;
+    out.facts.text_seconds = 0.005;
+    out.facts.text_layer_load_seconds = 0.003;
+    out.facts.text_layer_run_seconds = 0.001;
+    out.facts.seconds = 0.012;
+    return out;
+  };
+}
+
+constexpr std::int32_t kPictureStart = 151652;
+constexpr std::int32_t kPicturePad = 151655;
+constexpr std::int32_t kPictureEnd = 151653;
+
+// A job whose pictures are raw pixel files beside the case's staging directory, its prompt's ids with one placeholder per picture, and the seam that stands for the
+// stage over the same scene the staged route would have read.
+struct PictureScene {
+  std::shared_ptr<H3PictureSeam> seam;
+  std::vector<std::int32_t> ids;
+  std::filesystem::path first, last;  // the pixel files; empty = the job has no such picture
+};
+
+PictureScene picture_scene(H3Rig& rig, std::uint64_t seed, bool with_first, bool with_last) {
+  PictureScene out;
+  out.seam = std::make_shared<H3PictureSeam>();
+  out.seam->scene = h3::ref::make_scene(h3::ref::small_model(), seed, with_first, with_last, 7, 2, 2, 42);
+  std::filesystem::create_directories(rig.root / "staging");
+  const std::size_t bytes = 32u * 32u * 3u;
+  const auto write_picture = [&](const char* name, std::uint8_t salt) {
+    std::vector<std::uint8_t> rgb(bytes);
+    for (std::size_t i = 0; i < rgb.size(); ++i) rgb[i] = static_cast<std::uint8_t>((i * 7 + salt) % 251);
+    const std::filesystem::path file = rig.root / "staging" / name;
+    zt::write_file(file, rgb);
+    return file;
+  };
+  std::int32_t picture_no = 0;
+  for (const bool present : {with_first, with_last}) {
+    if (!present) continue;
+    ++picture_no;
+    out.ids.insert(out.ids.end(), {27, 28 + picture_no, kPictureStart, kPicturePad, kPictureEnd});  // "<Picture N>: ", then the picture's markers and placeholder
+  }
+  out.ids.insert(out.ids.end(), {32, 19300, 11321});
+  if (with_first) out.first = write_picture("first_picture.rgb", 11);
+  if (with_last) out.last = write_picture("last_picture.rgb", 29);
+  use_picture_seam(rig, out.seam);
+  return out;
+}
+
+// The GENERATE the gateway sends for them (protocol 1.6): pixel files, the pictures' records, the ids, nothing staged.
+GenerateSpec h3_pictures_spec(const PictureScene& scene, std::uint32_t steps, const std::string& family = "h3_fl2va") {
+  const auto named = [](const std::filesystem::path& path) {
+    PayloadRef ref;
+    ref.path = path.string();
+    return std::optional<PayloadRef>(std::move(ref));
+  };
+  GenerateSpec spec = zt::rig::generate_spec(family, steps, 1234);
+  spec.width = 32;
+  spec.height = 32;
+  spec.frames = 22;
+  spec.attention_mode = "sdpa";
+  spec.text_token_ids = ids_ref(scene.ids);
+  if (!scene.first.empty()) {
+    spec.first_picture_rgb = named(scene.first);
+    spec.image_start = named(scene.first);
+  }
+  if (!scene.last.empty()) {
+    spec.last_picture_rgb = named(scene.last);
+    spec.image_end = named(scene.last);
+  }
+  return spec;
+}
+
+}  // namespace
+
+ZT_TEST(ipc_engine, the_h3_picture_stage_is_advertised_by_a_core_that_carries_an_h3_family_at_the_state_its_claim_gives) {
+  H3Rig rig = h3_rig("h3_pictures_caps");
+  EngineConfig config = rig.config;
+  {
+    Fixture f(config);
+    ZT_REQUIRE(find_capability(f.engine.capabilities(), "pictures.h3").has_value());
+    ZT_CHECK_EQ(std::string(*find_capability(f.engine.capabilities(), "pictures.h3")), std::string("build_verified"));  // no claim: unjudged, opt in
+    ZT_CHECK_EQ(f.engine.qualification_for("pictures.h3"), std::string("build_verified"));
+  }
+  models::Qualification claim;
+  claim.family = "pictures.h3";
+  claim.state = "e2e_verified";
+  claim.backend = "mock";
+  claim.cell = "test+cell";
+  claim.receipts = {"outputs/receipts/example.json"};
+  config.qualifications.push_back(claim);
+  {
+    Fixture f(config);
+    ZT_CHECK_EQ(std::string(*find_capability(f.engine.capabilities(), "pictures.h3")), std::string("e2e_verified"));
+    ZT_CHECK_EQ(std::string(*find_capability(f.engine.capabilities(), "text.qwen3vl")), std::string("build_verified"));  // another stage, its own claim
+    ZT_CHECK_EQ(std::string(*find_capability(f.engine.capabilities(), "decode.h3")), std::string("build_verified"));
+  }
+  {
+    Fixture f(zt::rig::engine_config());  // a core with no H3 family has no such stage
+    ZT_CHECK(!find_capability(f.engine.capabilities(), "pictures.h3").has_value());
+  }
+  ZT_CHECK(has_core_h3_pictures_stage("h3_fl2va"));
+  ZT_CHECK(has_core_h3_pictures_stage("h3_eros"));
+  ZT_CHECK(has_core_h3_pictures_stage("h3_fasth3_omni"));
+  ZT_CHECK(has_core_h3_pictures_stage("h3_fl2va_w4a8"));
+  ZT_CHECK(has_core_h3_pictures_stage("h3_fasth3_omni_w4a8"));
+  ZT_CHECK(has_core_h3_pictures_stage("h3_ref2va_w4a8"));
+  ZT_CHECK(!has_core_h3_pictures_stage("h3_ref2va"));
+  ZT_CHECK(!has_core_h3_pictures_stage("ltx25_distilled"));
+  ZT_CHECK(!has_core_h3_pictures_stage("conformance"));
+  ZT_CHECK(!has_core_h3_pictures_stage(""));
+}
+
+ZT_TEST(ipc_engine, an_h3_job_from_pictures_is_the_job_whose_keyframes_were_staged) {
+  // the same scene run twice: once with its text, tape and keyframes staged, once with the pictures as pixels (the seam makes the staged inputs from them)
+  struct Case {
+    const char* name;
+    bool first;
+    bool last;
+  };
+  for (const Case& c : {Case{"both", true, true}, Case{"first_only", true, false}, Case{"last_only", false, true}}) {
+    std::vector<std::vector<std::uint8_t>> latents[2];
+    for (const bool core : {false, true}) {
+      H3Rig rig = h3_rig(std::string("h3_pictures_") + c.name + (core ? "_core" : "_staged"));
+      std::optional<PictureScene> scene;
+      GenerateSpec spec;
+      if (core) {
+        scene = picture_scene(rig, 61, c.first, c.last);
+        spec = h3_pictures_spec(*scene, 3);
+      } else {
+        spec = h3_spec(h3_stage(rig, 61, c.first, c.last), 3);
+      }
+      Fixture f(rig.config);
+      const std::vector<std::string> names = run_to_release(f, "job-p", spec);
+      ZT_CHECK_EQ(f.sink.count("job_rejected", "job-p"), 0u);
+      ZT_CHECK_EQ(f.sink.count("job_failed", "job-p"), 0u);
+      ZT_REQUIRE_EQ(f.sink.count("job_completed", "job-p"), 1u);
+      ZT_CHECK_EQ(names.back(), std::string("job_released"));
+      latents[core ? 1 : 0] = {read_all(rig.root / "staging" / "video_latent.safetensors"), read_all(rig.root / "staging" / "audio_latent.safetensors")};
+      if (!core) continue;
+
+      // what the seam was asked: the ids as sent, the pictures in order with their pixels, the job's size and seed, the tape's grid, the two checkpoint files
+      const H3PictureSeam& seam = *scene->seam;
+      ZT_CHECK_EQ(seam.calls, 1);
+      ZT_CHECK(seam.ids_seen == scene->ids);
+      std::vector<h3::Anchor> anchors;
+      if (c.first) anchors.push_back(h3::Anchor::First);
+      if (c.last) anchors.push_back(h3::Anchor::Last);
+      ZT_CHECK(seam.anchors_seen == anchors);
+      ZT_REQUIRE_EQ(seam.rgb_seen.size(), anchors.size());
+      for (const std::vector<std::uint8_t>& rgb : seam.rgb_seen) ZT_CHECK_EQ(rgb.size(), std::size_t{32 * 32 * 3});
+      if (c.first) ZT_CHECK(seam.rgb_seen.front() == read_all(scene->first));
+      if (c.last) ZT_CHECK(seam.rgb_seen.back() == read_all(scene->last));
+      ZT_CHECK_EQ(seam.width_seen, 32u);
+      ZT_CHECK_EQ(seam.height_seen, 32u);
+      ZT_CHECK_EQ(seam.seed_seen, std::uint64_t{1234});
+      ZT_CHECK_EQ(seam.latent_frames_seen, 7u);
+      ZT_CHECK_EQ(seam.audio_latents_seen, 42u);
+      ZT_CHECK(seam.text_encoder_seen == rig.root / "checkpoints" / "Qwen3-VL-32B-Instruct" / "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors");
+      ZT_CHECK(seam.video_vae_seen == rig.root / "checkpoints" / "minimax_h3" / "minimax_h3_video_vae_int8_convrot.safetensors");
+
+      // what the receipt says the core did
+      const json::Value done = outcome_of(f.sink, "job_completed", "job-p");
+      const auto text = [&](std::initializer_list<std::string_view> keys) { return zt::rig::string_at(done, keys); };
+      ZT_CHECK_EQ(text({"result", "component_routes", "picture_encode"}), std::string("native"));
+      ZT_CHECK_EQ(text({"result", "component_routes", "text_encoder"}), std::string("native"));
+      ZT_CHECK_EQ(text({"result", "component_routes", "transformer"}), std::string("native"));
+      ZT_CHECK_EQ(text({"result", "staged_text", "source"}), std::string("core_qwen3vl"));
+      ZT_CHECK_EQ(text({"result", "staged_text", "token_ids_sha256"}).size(), 64u);
+      ZT_CHECK_EQ(whole_number(done, {"result", "core_pictures", "pictures"}), static_cast<std::uint64_t>(anchors.size()));
+      ZT_CHECK_EQ(whole_number(done, {"result", "core_pictures", "expanded_tokens"}), 6u);
+      ZT_CHECK_EQ(text({"result", "core_pictures", "expanded_ids_sha256"}).size(), 64u);
+      const json::Value* rows = zt::rig::at_path(done, {"result", "core_pictures", "picture_tokens"});
+      ZT_REQUIRE(rows != nullptr && rows->is_array());
+      ZT_CHECK_EQ(rows->as_array().size(), anchors.size());
+      for (const char* key : {"tape_ms", "latent_ms", "tower_ms", "text_ms", "total_ms"}) {
+        const json::Value* v = zt::rig::at_path(done, {"result", "core_pictures", key});
+        ZT_CHECK(v != nullptr && v->is_number());
+      }
+      // the stage's whole wall is part of the job's set-up time
+      const json::Value* setup = zt::rig::at_path(done, {"result", "timing", "prestage_ms"});
+      ZT_REQUIRE(setup != nullptr && setup->is_number());
+      ZT_CHECK(setup->as_number().f64 >= 12.0);
+      // the phases the gateway shows: the stage's own, then the pipeline's
+      std::vector<std::string> phases;
+      for (const Collector::Item& item : f.sink.snapshot()) {
+        if (item.event.job_id != "job-p") continue;
+        if (const auto* progress = std::get_if<StepProgress>(&item.event.body)) {
+          if (phases.empty() || phases.back() != progress->phase) phases.push_back(progress->phase);
+        }
+      }
+      ZT_REQUIRE(phases.size() >= 3u);
+      ZT_CHECK_EQ(phases[0], std::string("picture_encode"));
+      ZT_CHECK_EQ(phases[1], std::string("text_encode"));
+      ZT_CHECK(std::find(phases.begin(), phases.end(), "denoise") != phases.end());
+    }
+    ZT_REQUIRE(latents[0].size() == 2 && latents[1].size() == 2);
+    ZT_CHECK(!latents[0][0].empty() && !latents[0][1].empty());
+    ZT_CHECK(latents[0][0] == latents[1][0]);  // the video latent, bit for bit
+    ZT_CHECK(latents[0][1] == latents[1][1]);  // the audio latent
+  }
+}
+
+ZT_TEST(ipc_engine, a_fasth3_job_from_pictures_runs_vsa_and_says_the_core_made_its_pictures) {
+  H3Rig rig = fasth3_rig("h3_pictures_fasth3");
+  // the rig also carries the W4A8 export's manifest, so the fasth3 one is found by family, not as the last pushed
+  models::Manifest& fasth3_manifest = *std::find_if(rig.config.manifests.begin(), rig.config.manifests.end(),
+                                                    [](const models::Manifest& m) { return m.family == "h3_fasth3_omni"; });
+  // the checkpoints the picture stage reads, found where the manifest says (placeholders: EngineConfig::h3_pictures never opens them)
+  for (const auto& [id, file] : {std::pair<const char*, const char*>{"text_encoder", "Qwen3-VL-32B-Instruct/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"},
+                                 std::pair<const char*, const char*>{"video_vae", "minimax_h3/minimax_h3_video_vae_int8_convrot.safetensors"}}) {
+    models::ManifestComponent component;
+    component.id = id;
+    component.path = file;
+    fasth3_manifest.components.push_back(component);
+    std::filesystem::create_directories((rig.root / "checkpoints" / file).parent_path());
+    zt::write_file(rig.root / "checkpoints" / file, std::vector<std::uint8_t>(16, 0));
+  }
+  PictureScene scene = picture_scene(rig, 67, true, true);
+  Fixture f(rig.config);
+  GenerateSpec spec = h3_pictures_spec(scene, 8, "h3_fasth3_omni");
+  spec.attention_mode = "vsa";
+  (void)run_to_release(f, "job-fh3", spec);
+  if (const std::optional<Event> rejected = f.sink.find("job_rejected", "job-fh3")) zt::record_failure(__FILE__, __LINE__, "FastH3 was refused: " + rejected->reason);
+  if (const std::optional<Event> failed = f.sink.find("job_failed", "job-fh3"); failed && outcome_body(*failed) != nullptr) {
+    zt::record_failure(__FILE__, __LINE__, "FastH3 failed: " + outcome_body(*failed)->error);
+  }
+  ZT_REQUIRE_EQ(f.sink.count("job_completed", "job-fh3"), 1u);
+  ZT_CHECK_EQ(scene.seam->calls, 1);
+  const json::Value done = outcome_of(f.sink, "job_completed", "job-fh3");
+  const auto text = [&](std::initializer_list<std::string_view> keys) { return zt::rig::string_at(done, keys); };
+  ZT_CHECK_EQ(text({"result", "family"}), std::string("h3_fasth3_omni"));
+  ZT_CHECK_EQ(text({"result", "attention", "ran"}), std::string("vsa"));
+  ZT_CHECK_EQ(text({"result", "component_routes", "picture_encode"}), std::string("native"));
+  ZT_CHECK_EQ(whole_number(done, {"result", "core_pictures", "pictures"}), 2u);
+}
+
+ZT_TEST(ipc_engine, an_h3_job_from_pictures_is_refused_for_what_the_picture_stage_does_not_define) {
+  H3Rig rig = h3_rig("h3_pictures_refusals");
+  PictureScene scene = picture_scene(rig, 63, true, true);
+  const h3::StagedFiles staged = h3_stage(rig, 63);
+  Fixture f(rig.config);
+  int case_no = 0;
+  const auto refused = [&](const char* what, const std::function<void(GenerateSpec&)>& edit, const char* reason_part) {
+    GenerateSpec spec = h3_pictures_spec(scene, 2);
+    edit(spec);
+    const std::string id = "job-r" + std::to_string(++case_no);
+    const std::vector<std::string> names = run_to_release(f, id, std::move(spec));
+    const std::optional<Event> rejected = f.sink.find("job_rejected", id);
+    if (names != std::vector<std::string>{"job_rejected", "job_released"} || !rejected || !contains(rejected->reason, reason_part)) {
+      zt::record_failure(__FILE__, __LINE__, std::string("case '") + what + "': expected a refusal containing \"" + reason_part + "\"; got events " + std::to_string(names.size()) +
+                                                 " and reason \"" + (rejected ? rejected->reason : std::string("<none>")) + "\"");
+    }
+  };
+  refused("pictures with no ids", [](GenerateSpec& s) { s.text_token_ids.reset(); }, "need text_token_ids");
+  refused("a picture as inline bytes", [](GenerateSpec& s) { s.first_picture_rgb = PayloadRef{std::vector<std::uint8_t>(32 * 32 * 3, 1), std::nullopt, {}}; },
+          "must name the raw pixel file by path");
+  refused("a picture as a path and bytes", [&](GenerateSpec& s) {
+            s.last_picture_rgb = PayloadRef{std::vector<std::uint8_t>(4, 1), std::nullopt, scene.last.string()};
+          },
+          "must name the raw pixel file by path");
+  refused("the staged noise tape beside the pixels", [&](GenerateSpec& s) { s.initial_video_noise = PayloadRef{std::nullopt, std::nullopt, staged.video_noise.string()}; },
+          "stages no noise or keyframe latents");
+  refused("the staged audio noise beside the pixels", [&](GenerateSpec& s) { s.initial_audio_noise = PayloadRef{std::nullopt, std::nullopt, staged.audio_noise.string()}; },
+          "stages no noise or keyframe latents");
+  refused("a staged keyframe latent beside the pixels", [&](GenerateSpec& s) { s.first_frame_latent = PayloadRef{std::nullopt, std::nullopt, staged.first_frame_latent.string()}; },
+          "stages no noise or keyframe latents");
+  refused("the staged text beside the ids", [&](GenerateSpec& s) { s.text_hidden_states = PayloadRef{std::nullopt, std::nullopt, staged.text_hidden_states.string()}; },
+          "a job names its text once");
+  refused("a last picture record without its pixels", [](GenerateSpec& s) { s.last_picture_rgb.reset(); }, "image_end has no last_picture_rgb");
+  refused("a first picture record without its pixels", [](GenerateSpec& s) { s.first_picture_rgb.reset(); }, "image_start has no first_picture_rgb");
+  refused("a size that is not a multiple of 16", [](GenerateSpec& s) { s.width = 56; }, "multiple of 16");
+  refused("a prompt that has a placeholder fewer than its pictures", [&](GenerateSpec& s) {
+            std::vector<std::int32_t> ids = scene.ids;
+            ids.erase(std::find(ids.begin(), ids.end(), kPicturePad));
+            s.text_token_ids = ids_ref(ids);
+          },
+          "does not fit its pictures");
+  refused("a placeholder outside its markers", [&](GenerateSpec& s) {
+            std::vector<std::int32_t> ids = scene.ids;
+            std::replace(ids.begin(), ids.end(), kPictureStart, std::int32_t{5});
+            s.text_token_ids = ids_ref(ids);
+          },
+          "does not fit its pictures");
+  ZT_CHECK_EQ(scene.seam->calls, 0);  // every refusal was at the door: the stage was never asked
+  ZT_CHECK(!f.engine.busy());
+
+  // the job itself, unedited, is let in
+  (void)run_to_release(f, "job-ok", h3_pictures_spec(scene, 2));
+  ZT_CHECK_EQ(f.sink.count("job_rejected", "job-ok"), 0u);
+  ZT_CHECK_EQ(f.sink.count("job_completed", "job-ok"), 1u);
+  ZT_CHECK_EQ(scene.seam->calls, 1);
+}
+
+ZT_TEST(ipc_engine, an_h3_job_from_pictures_fails_by_name_when_a_file_or_the_stage_does_and_the_engine_carries_on) {
+  H3Rig rig = h3_rig("h3_pictures_fail");
+  PictureScene scene = picture_scene(rig, 65, true, true);
+  Fixture f(rig.config);
+  const std::vector<std::uint8_t> good_picture(32 * 32 * 3, 5);
+  const auto put_right = [&] {
+    zt::write_file(scene.first, good_picture);
+    zt::write_file(scene.last, good_picture);
+  };
+  // a pixel file of the wrong size is named, with the size it should have, before the stage is asked
+  zt::write_file(scene.first, std::vector<std::uint8_t>(100, 3));
+  (void)run_to_release(f, "job-size", h3_pictures_spec(scene, 2));
+  ZT_CHECK_EQ(f.sink.count("job_completed", "job-size"), 0u);
+  {
+    const std::optional<Event> failed = f.sink.find("job_failed", "job-size");
+    ZT_REQUIRE(failed.has_value());
+    ZT_REQUIRE(outcome_body(*failed) != nullptr);
+    ZT_CHECK(contains(outcome_body(*failed)->error, "first_picture_rgb"));
+    ZT_CHECK(contains(outcome_body(*failed)->error, "has the wrong size"));
+    ZT_CHECK(contains(outcome_body(*failed)->error, "3072 bytes"));
+  }
+  ZT_CHECK_EQ(scene.seam->calls, 0);
+  // a missing one likewise
+  put_right();
+  std::error_code ignored;
+  std::filesystem::remove(scene.last, ignored);
+  (void)run_to_release(f, "job-missing", h3_pictures_spec(scene, 2));
+  {
+    const std::optional<Event> failed = f.sink.find("job_failed", "job-missing");
+    ZT_REQUIRE(failed.has_value());
+    ZT_CHECK(contains(outcome_body(*failed)->error, "last_picture_rgb"));
+    ZT_CHECK(contains(outcome_body(*failed)->error, "cannot be read"));
+  }
+  ZT_CHECK_EQ(scene.seam->calls, 0);
+
+  // the stage failing is named as the stage's own, whatever model it was in, and leaves no latent behind
+  put_right();
+  scene.seam->fail = true;
+  (void)run_to_release(f, "job-f", h3_pictures_spec(scene, 2));
+  ZT_CHECK_EQ(f.sink.count("job_completed", "job-f"), 0u);
+  {
+    const std::optional<Event> failed = f.sink.find("job_failed", "job-f");
+    ZT_REQUIRE(failed.has_value());
+    ZT_CHECK(contains(outcome_body(*failed)->error, "the picture stage (the core's own) failed"));
+    ZT_CHECK(contains(outcome_body(*failed)->error, "layer 5 'attn.qkv'"));
+  }
+  ZT_CHECK(!std::filesystem::exists(rig.root / "staging" / "video_latent.safetensors"));
+  // the engine is as good as new
+  scene.seam->fail = false;
+  (void)run_to_release(f, "job-after", h3_pictures_spec(scene, 2));
+  ZT_CHECK_EQ(f.sink.count("job_completed", "job-after"), 1u);
+  // and a video VAE the manifest names but the store lacks is refused by name before the stage is asked
+  std::filesystem::remove(rig.root / "checkpoints" / "minimax_h3" / "minimax_h3_video_vae_int8_convrot.safetensors", ignored);
+  const int calls_before = scene.seam->calls;
+  (void)run_to_release(f, "job-novae", h3_pictures_spec(scene, 2));
+  ZT_CHECK_EQ(f.sink.count("job_completed", "job-novae"), 0u);
+  {
+    const std::optional<Event> failed = f.sink.find("job_failed", "job-novae");
+    ZT_REQUIRE(failed.has_value());
+    ZT_CHECK(contains(outcome_body(*failed)->error, "video_vae"));
+  }
+  ZT_CHECK_EQ(scene.seam->calls, calls_before);
+}
+
+ZT_TEST(ipc_engine, an_h3_job_is_cancelled_while_the_core_makes_its_pictures_and_leaves_no_latent_behind) {
+  H3Rig rig = h3_rig("h3_pictures_cancel");
+  PictureScene scene = picture_scene(rig, 66, true, true);
+  scene.seam->wait_for_cancel = true;
+  Fixture f(rig.config);
+  f.engine.submit(1, "job-c", h3_pictures_spec(scene, 400));
+  ZT_REQUIRE(f.sink.wait_for("step_progress", "job-c", kLong));  // the phase "picture_encode" is out: the stage is running
+  const auto limit = std::chrono::steady_clock::now() + kLong;
+  while (true) {
+    {
+      std::lock_guard<std::mutex> lock(scene.seam->mutex);
+      if (scene.seam->calls > 0) break;
+    }
+    if (std::chrono::steady_clock::now() > limit) break;
+    std::this_thread::sleep_for(2ms);
+  }
+  f.engine.cancel(1, "job-c", "operator");
+  ZT_REQUIRE(f.sink.wait_for("job_released", "job-c", kLong));
+  ZT_CHECK_EQ(f.sink.count("job_cancelled", "job-c"), 1u);
+  ZT_CHECK_EQ(f.sink.count("job_completed", "job-c"), 0u);
+  ZT_CHECK_EQ(f.sink.count("job_failed", "job-c"), 0u);
+  const std::optional<Event> cancelled = f.sink.find("job_cancelled", "job-c");
+  ZT_REQUIRE(cancelled.has_value());
+  ZT_REQUIRE(outcome_body(*cancelled) != nullptr);
+  ZT_CHECK(!outcome_body(*cancelled)->output_video_latent.has_value());
+  ZT_CHECK(!std::filesystem::exists(rig.root / "staging" / "video_latent.safetensors"));
+  ZT_CHECK(f.engine.wait_idle(kLong));
+  // not one denoise step ran: the cancel was seen inside the stage
+  bool denoised = false;
+  for (const Collector::Item& item : f.sink.snapshot()) {
+    if (item.event.job_id != "job-c") continue;
+    if (const auto* progress = std::get_if<StepProgress>(&item.event.body)) denoised = denoised || progress->step_time_s.has_value();
+  }
+  ZT_CHECK(!denoised);
+}
 
 ZT_TEST(ipc_engine, fasth3_is_advertised_with_its_vsa_attention_and_only_with_it) {
   {

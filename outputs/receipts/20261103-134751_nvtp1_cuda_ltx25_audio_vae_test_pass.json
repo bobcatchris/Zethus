@@ -1,0 +1,108 @@
+{
+  "schema": "zethus.gpu-check/1",
+  "stamp": "20261103-134751",
+  "agent": "Agent-Nvidia-TP1",
+  "task": "nvtp1_ltx25_audio_vae_test_f32conv",
+  "verdict": "PASS",
+  "dry_run": false,
+  "what_ran": {
+    "test": "cuda_ltx25_audio_vae_test",
+    "filter": null,
+    "command": [
+      "/home/chris/wt-zethus-nvidia-tp1/Temp/build/linux-gcc-cuda-release/bin/cuda_ltx25_audio_vae_test"
+    ],
+    "exit_code": 0,
+    "timed_out": false,
+    "tests_run": 3,
+    "failed": 0,
+    "skipped": 0,
+    "duration_s": 0.765,
+    "started": "2026-11-03T13:47:52-05:00"
+  },
+  "code": {
+    "commit": "d791dc1b1634f9ffc7640cd4ca79cddffdbb84a8",
+    "branch": "swarm/nvidia-tp1/cuda-bringup",
+    "tree_dirty": false,
+    "test_binary_sha256": "90a61e1831aa5aee1080cbba8f3f9e9f74d10dd2bd88ebf9c09cc7696f43deb8",
+    "cuda_plugin_sha256": "855c2e7f32b77838bd192d38dec9b61825e78dd04553cbdd67b730d378954c9f"
+  },
+  "device": {
+    "index": "0",
+    "name": "NVIDIA GeForce RTX 5070 Ti",
+    "uuid": "GPU-8f74b7ef-8b70-3881-1e98-4cef030be7ef",
+    "compute_capability": "12.0",
+    "memory_total_mib": 16303,
+    "driver": "595.99.02",
+    "pcie": "gen5 x4"
+  },
+  "toolchain": {
+    "cuda_toolkit": "Cuda compilation tools, release 13.2, V13.2.86 | Build cuda_13.2.r13.2/compiler.37953736_0",
+    "host": "Linux-7.0.0-38-generic-x86_64-with-glibc2.39",
+    "python": "3.12.3"
+  },
+  "preconditions": {
+    "free_mib_before": 15575,
+    "used_mib_before": 259,
+    "compute_contexts_before": [],
+    "allowed_processes": [
+      "moonlight"
+    ],
+    "min_free_mib": 2048,
+    "memory_cap": "16G",
+    "visible": {
+      "CUDA_VISIBLE_DEVICES": "0",
+      "HIP_VISIBLE_DEVICES": "-1",
+      "ROCR_VISIBLE_DEVICES": "-1"
+    }
+  },
+  "memory": {
+    "board_used_baseline_mib": 259,
+    "board_used_peak_mib": 581,
+    "board_peak_over_baseline_mib": 322,
+    "board_free_min_mib": 15253,
+    "peak_at_s_after_start": 0.521,
+    "board_samples_during_run": 11,
+    "sample_interval_ms": 100,
+    "child_process_peak_mib": 314,
+    "child_samples": 3,
+    "board_used_after_mib": 259,
+    "compute_contexts_after": [],
+    "host_paged_allocation_scan": {
+      "calls_searched": [
+        "cudaMallocManaged",
+        "cudaHostAlloc",
+        "cudaMallocHost",
+        "cudaHostRegister",
+        "cuMemAllocManaged",
+        "cuMemHostAlloc",
+        "cuMemAllocHost"
+      ],
+      "scope": [
+        "native/backends/cuda",
+        "backend/app/kernels/src"
+      ],
+      "found": [
+        "native/backends/cuda/src/cuda_context.cpp: cudaHostAlloc",
+        "native/backends/cuda/src/vendor.cpp: cudaHostAlloc"
+      ]
+    }
+  },
+  "log": {
+    "path": "Temp/gpu_check/20261103-134751/cuda_ltx25_audio_vae_test.log",
+    "timeline": "Temp/gpu_check/20261103-134751/gpu_memory_timeline.csv",
+    "tail": [
+      "  up1_2      rel_l2 6.381e-03  max_abs 1.542e-01  peak 2.595e+01  bound 2.141e-02 ok",
+      "  up1_up     rel_l2 5.331e-03  max_abs 2.273e-01  peak 3.607e+01  bound 1.799e-02 ok",
+      "  up0_0      rel_l2 4.605e-03  max_abs 1.902e-01  peak 2.792e+01  bound 1.530e-02 ok",
+      "  up0_1      rel_l2 4.473e-03  max_abs 2.614e-01  peak 2.885e+01  bound 1.490e-02 ok",
+      "  up0_2      rel_l2 3.716e-03  max_abs 3.537e-01  peak 3.289e+01  bound 1.215e-02 ok",
+      "  act        rel_l2 4.790e-03  max_abs 4.328e-02  peak 4.614e+00  bound 1.800e-02 ok",
+      "  conv_out   rel_l2 2.026e-03  max_abs 3.712e-02  peak 1.076e+01  bound 6.911e-03 ok",
+      "  final      rel_l2 2.026e-03  max_abs 3.712e-02  peak 1.076e+01  bound 6.911e-03 ok",
+      "  step seconds: conv_in 0.0007 mid_1 0.0005 mid_2 0.0005 up2_0 0.0005 up2_1 0.0005 up2_2 0.0005 up2_up 0.0003 up1_0 0.0004 up1_1 0.0003 up1_2 0.0003 up1_up 0.0002 up0_0 0.0002 up0_1 0.0001 up0_2 0.0001 act 0.0000 conv_out 0.0001",
+      "  spectrogram: native bf16 vs f32 2.026e-03, engine bf16 vs f32 2.304e-03, native bf16 vs engine bf16 2.566e-03",
+      "[     OK ] cuda_ltx25_audio_vae.bfloat16_decode_stays_within_the_engines_own_noise",
+      "3 tests run, 0 failed, 0 skipped (0.63 s)"
+    ]
+  }
+}

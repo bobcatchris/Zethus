@@ -66,6 +66,8 @@ _AUX_MARKERS = ("vae", "wav2vec", "upscale", "align", "clip", "tokenizer", "embe
 # checkpoints as BF16 that are not (Wan 2.2 and LTX 2.3 int8, Sulphur fp8) - Z-035.
 _QUANT_PATTERNS = (
     ("NVFP4-HQ", ("nvfp4",)),
+    # 4-bit weights with 8-bit activations: the H3 exports are named `..._w4a8_mixed` and carry none of the markers below, so they fell through
+    # to the "bf16" default and the page lit BF16 on a 4-bit model (owner msg-54, 2026-11-09)
     ("W4A8", ("w4a8",)),
     ("int8_convrot", ("int8_convrot", "convrot")),
     ("fp8", ("fp8",)),
@@ -1353,9 +1355,41 @@ def _refuse_over_ceiling(model_id: str, entry: dict | None, resolution: str, fra
                         f"({ceiling} frames, {receipt}); no longer clip has a receipt at this size"))
 
 
+def _native_limit(family: str | None, width: int, height: int, adapters: int, last_frame: int) -> dict | None:
+    """What the native core takes of this family at this size on THIS card (M1-038): the longest clip of the family's grid the route's own rule
+    grants (the token ceiling and the memory rule against the cap this machine's worker reported, a job's LoRA included), with what stopped the
+    next one. ``routing.native_clip_limit`` asks the same function ``route_for`` decides a job with, so this readout and the refusal cannot disagree.
+    None when there is no worker reporting a card, no clip grid (a still), or no native entry for this machine's cell: the worker's own
+    limits are the page's rating then. Torch free."""
+    from .engine import engine_bridge
+    from .engine.ipc import routing
+    clip = engine_bridge.clip_spec(family) if family else None
+    hub = getattr(state, "hub", None)
+    hardware = (hub.state.get("worker") if hub is not None else None) or None
+    if clip is None or not hardware:
+        return None
+    hardware = engine_bridge.with_live_card(hardware, worker_pid=state.proc.pid if state.proc is not None else None)   # owner msg-55: what the card has free now; the rule's cap where it cannot be read
+    try:
+        found = routing.native_clip_limit(family, hardware, int(width), int(height), clip, adapters=bool(int(adapters)), last_frame=bool(int(last_frame)))
+    except (KeyError, TypeError, ValueError):
+        return None
+    if found is not None and found.get("limited_by") == "none":
+        # the route sets no limit here: the search's own upper bound is not a measurement, and a number beside a size reads as a ceiling (msg-193)
+        found = {**found, "max_frames": None, "max_seconds": None, "next_refusal": "the route sets no limit on this card, so no number is given"}
+    return found
+
+
 @app.get("/api/v1/limits")
-def api_limits(model_id: str, width: int, height: int):
-    """The largest frame count a family accepts at a size, with the reason and its provenance."""
+def api_limits(model_id: str, width: int, height: int, adapters: int = 0, last_frame: int = 0):
+    """The largest frame count a family accepts at a size, with the reason and its provenance, and under ``native`` what the engine takes of it on this
+    card (``adapters`` is the number of LoRAs the job names, ``last_frame`` 1 for a job with a last picture)."""
+    answer = _limits_answer(model_id, width, height)
+    answer["native"] = _native_limit(answer.get("family"), width, height, adapters, last_frame)
+    return answer
+
+
+def _limits_answer(model_id: str, width: int, height: int) -> dict:
+    """The provenance half of :func:`api_limits`: measured receipts, or no number."""
     from .engine import engine_bridge      # the module-scope name is a function-local import there
 
     # the family table's keys ARE the model ids for the embedded families, so the answer does not
@@ -1436,9 +1470,15 @@ def _current_vram(state) -> dict:
         source = "last_sample"
     return {**stored, "vram_dedicated_os_source": source, "vram_dedicated_os_age_s": age_s}
 
+def _evicted_vram_rule(worker_info: dict) -> bool:
+    """True when the worker runs on a Linux AMD card (a ROCm build of torch, on Linux): the spill rule there is the evicted VRAM, judged with no allowance and
+    no floor (docs/AMD_LINUX_CELL.md section 4), not the shared-memory accounting of the other hosts. Read from what the worker reported; the gateway never
+    imports torch."""
+    return sys.platform.startswith("linux") and bool(worker_info.get("hip"))
+
 
 @app.get("/api/v1/system/health")
-async def system_health():
+async def system_health(card: bool = False):
     """Machine and engine state for the Studio and for agents reading receipts.
 
     **Dedicated VRAM - read `vram_dedicated_used_mb`.** It is the *effective* figure: the
@@ -1466,12 +1506,16 @@ async def system_health():
 
     **Spill.** `vram_shared_mb` remains the guard's reading and its acceptance value is
     exactly `0.0`; the raw and pinned components ride on the `vram` event, not here.
+
+    **The card, on request.** `?card=1` adds a `card` block: what the card has free at this minute and what holds the rest (owner
+    msg-61: the top bar reads "5070 Ti - 14.1 GB free"). It is read from the driver, so only the page's own poll asks for it (while its
+    tab is in view); a tool that reads the health never starts nvidia-smi. `null` where the card cannot be read.
     """
     worker_info = state.hub.state.get("worker") or {}
     vram = _current_vram(state)             # Z-662: judged against the clock now, not at ingest
     applied = worker_info.get("settings") or {}
     execution = worker_info.get("execution") or {}   # native bridge (Z-060): what runs and where
-    return {
+    health = {
         "status": "ok" if state.worker_alive() else "degraded",
         "backend_uptime_s": round(time.time() - state.started_at, 1),
         "gpu": worker_info.get("gpu", "unknown"),
@@ -1508,20 +1552,57 @@ async def system_health():
                      "device": worker_info.get("gpu") or "AMD Radeon RX 7900 XTX",
                      "total_vram_mb": worker_info.get("total_vram_mb") or 24576,
                      "vram_cap_mb": worker_info.get("vram_cap_mb") or config.VRAM_DEDICATED_CAP_MB,
+                     # owner msg-55: where the guard cancels (device-wide used memory). On a Linux host it is the card's own capacity less the headroom
+                     # kept for the desktop, and the studio's pill is measured against it; `vram_cap_mb` stays the rule's cap, the figure the judged
+                     # receipts and the route estimate's fallback read
+                     "vram_guard_limit_mb": worker_info.get("vram_guard_limit_mb") or worker_info.get("vram_cap_mb") or config.VRAM_DEDICATED_CAP_MB,
+                     # True when that limit is the card's free-memory one (a Linux host): the studio's pill reads it on any vendor, where it keeps its
+                     # own figure for an AMD card on Windows
+                     "vram_guard_live": bool(config.live_vram_enabled() and worker_info.get("vram_guard_limit_mb")),
                      "attention_modes": worker_info.get("attention_modes") or ["auto", "veda", "flash", "sage", "sdpa"]},
         "limits": {"vram_dedicated_cap_mb": worker_info.get("vram_cap_mb") or config.VRAM_DEDICATED_CAP_MB,
+                   "vram_guard_limit_mb": worker_info.get("vram_guard_limit_mb") or worker_info.get("vram_cap_mb") or config.VRAM_DEDICATED_CAP_MB,
+                   "vram_headroom_mb": config.VRAM_HEADROOM_MB if config.live_vram_enabled() else None,
+                   "vram_guard_free_mb": config.VRAM_GUARD_FREE_MB if config.live_vram_enabled() and worker_info.get("vram_guard_limit_mb") else None,
+                   "vram_guard_basis": (f"free memory: a job is cancelled when the card has less than {config.VRAM_GUARD_FREE_MB} MB free"
+                                        if config.live_vram_enabled() and worker_info.get("vram_guard_limit_mb") else "the cap"),
                    "vram_cap_source": "card" if worker_info.get("vram_cap_mb") else (
                        "pinned" if config.VRAM_CAP_OVERRIDDEN else "default"),
                    "vram_shared_limit_mb": config.VRAM_SHARED_LIMIT_MB,
-                   "vram_shared_floor_mb": config.VRAM_SHARED_FLOOR_MB,
-                   "vram_shared_accounting": "fixed" if config.VRAM_SHARED_ALLOWANCE_OVERRIDDEN else "pinned",
-                   "vram_shared_allowance_mb": config.VRAM_SHARED_RUNTIME_ALLOWANCE_MB,   # the fixed fallback / override figure
+                   # a Linux AMD host judges the evicted VRAM against 0.0 with no floor and no allowance (docs/AMD_LINUX_CELL.md section 4),
+                   # and says so here instead of reporting the figures of an accounting that does not apply to it
+                   "vram_shared_floor_mb": 0.0 if _evicted_vram_rule(worker_info) else config.VRAM_SHARED_FLOOR_MB,
+                   "vram_shared_accounting": ("evicted" if _evicted_vram_rule(worker_info)
+                                              else "fixed" if config.VRAM_SHARED_ALLOWANCE_OVERRIDDEN else "pinned"),
+                   "vram_shared_allowance_mb": (0.0 if _evicted_vram_rule(worker_info)
+                                                else config.VRAM_SHARED_RUNTIME_ALLOWANCE_MB),   # the fixed fallback / override figure
                    "memory_profile": applied.get("memory_profile", config.MEMORY_PROFILE),
                    "memory_profiles": list(config.MEMORY_PROFILES),
                    "attention": applied.get("attention", config.attention_mode()),
                    "attention_modes": list(config.ATTENTION_MODES),
                    "cancel_latency_budget_ms": config.CANCEL_LATENCY_BUDGET_MS},
     }
+    if card:
+        health["card"] = await _card_now()
+    return health
+
+
+async def _card_now() -> dict | None:
+    """What the card has free right now, for the Studio's top bar (owner msg-61): the engine's own reading (``card_memory``: nvidia-smi on an
+    NVIDIA card, amdgpu's sysfs on an AMD one), the same one a job's start and a limits answer use, so the pill and the run cannot disagree.
+    The tool runs in a thread (it can take seconds) and through card_memory's two-second cache. ``total_mb``, ``used_mb``, ``free_mb``,
+    ``engine_mb`` (what this engine's own core holds), ``others_mb`` (the desktop and anything else) and ``budget_mb`` (what a run can have);
+    None where the card cannot be read (Windows, a hand-pinned cap, ZETHUS_LIVE_VRAM=0, no tool, two cards of one name)."""
+    from .engine import engine_bridge
+    worker_block = state.hub.state.get("worker")
+    if not worker_block:
+        return None
+    try:
+        hardware = await asyncio.to_thread(engine_bridge.with_live_card, worker_block, worker_pid=getattr(state.proc, "pid", None))
+    except Exception:                      # noqa: BLE001 - a reading that fails is no reading, never a failed health answer
+        return None
+    live = (hardware or {}).get("vram_live")
+    return dict(live) if isinstance(live, dict) else None
 
 
 # The worker's manual_unload ack, as the 02:26 letter names it. The click's whole window is built on it (F4): ack 5 s + core exit
@@ -1746,6 +1827,17 @@ CONDITIONING_GUIDE_LETTERS = {
     "ltx25_uncensored": frozenset({"", "VG"}),
     "ltx23_uncensored": frozenset({"", "VG"}),
 }
+
+CONDITIONING_GUIDE = {"wan22", "h3_eros", "h3_fl2va", "h3_fl2va_w4a8", "ltx25_distilled", "ltx23_distilled", "sulphur"}
+# The uncensored LTX checkpoints (2.5 and 2.3) run the same worker LTX pipeline as the distilled ones, which reads `image_end`
+# (engine_bridge: every `ltx*` family is handed the end picture), so they take a last frame too; they were left off the list when
+# it was written (owner msg-35). A control clip stays on the older list: nothing has judged one on them.
+# FastH3 Omni was left off when the list was written, by omission (its commit says it was "in none of the gateway's conditioning sets"), and its
+# slots were then explained as "reference-to-video". Its pipeline conditions on image_end like every H3 model (pipeline.generate), and the core's H3 validator
+# and the H3 hybrid pre-stage take a first and a last frame for it (ipc_engine.cpp, h3_hybrid.py), so it is on the list (owner msg-38); a clip with a last
+# frame on it has not been judged for quality on any card.
+CONDITIONING_IMAGE_END = {"wan22", "h3_eros", "h3_fl2va", "h3_fasth3_omni", "h3_fl2va_w4a8", "h3_fasth3_omni_w4a8", "h3_ref2va", "h3_ref2va_w4a8", "ltx25_distilled", "ltx23_distilled", "sulphur", "ltx25_uncensored", "ltx23_uncensored"}
+CONDITIONING_GUIDE_MASKED = {"h3_eros", "h3_fl2va", "h3_fl2va_w4a8"}      # builds its own masks; the others need a mask path
 MAX_GUIDE_FRAMES = 64
 # Argon msg-602 (a) and msg-604 (FastH3 YES): the H3 families that take a V control clip (pipeline video_references) run it
 # through _add_video_reference, which raises after the model load unless the clip holds 5 + 17n pictures. The gateway refuses
@@ -2010,7 +2102,13 @@ async def _prejob_recycle_gate(job: dict, entry: dict | None) -> None:
     capabilities = _core_probe_now()                   # cached: the request path never waits on the core
     if capabilities is _UNKNOWN:
         return
-    decision = routing.route_for(model_id, family, hardware=state.hub.state.get("worker"),
+    # owner msg-55: the decision is the dispatch's own, and the dispatch will see the card AFTER the recycle below. So the card is read here with the
+    # worker named: when it holds more than the recycle line, what it holds less a fresh worker's own context is added to the free memory (it is what
+    # the recycle gives back), so a job the clean card takes native is still taken native, and still recycles, however much the worker holds now.
+    # The read runs a tool: off the event loop.
+    worker_block = state.hub.state.get("worker")
+    hardware = await asyncio.to_thread(engine_bridge.with_live_card, worker_block, worker_pid=getattr(state.proc, "pid", None))
+    decision = routing.route_for(model_id, family, hardware=hardware,
                                  core_capabilities=capabilities,
                                  shape=engine_bridge._job_shape(job, family),
                                  inputs=engine_bridge._job_inputs(job))
