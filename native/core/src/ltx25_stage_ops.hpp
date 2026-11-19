@@ -341,9 +341,14 @@ class StageOps {
   bool q6k_budget_reported = false;     // the one stderr line the arena-stats flag prints about the settled budget
   bool q8_refill_reported = false;      // and one about the first int8 refill's staging decision
   bool q8_pack_stream_reported = false; // and one, when a packed int4 layer's rows first stream past the budget
+  int q8_verify_count = 0;              // read-backs so far (the arena-stats flag verifies the first six staged entries)
   // The host scratch a packed int4 layer is unpacked into at its refill (grown to the largest layer seen): the bytes go
   // up in the synchronous stage-or-upload that follows, so the next layer reusing the scratch is safe.
   std::vector<std::int8_t> nibble_scratch_;
+  // The unpacked rows of the packed int4 layers whose rows did not fit the resident cache: kept on the host so a later
+  // pass uploads them without unpacking again (a layer past the budget is re-read every pass; the unpack is the dearer
+  // half of that). Bounded by what the budget refused - a couple of GB for a model whose rows just miss the card.
+  std::map<std::pair<const void*, std::uint64_t>, std::shared_ptr<std::vector<std::int8_t>>> nibble_host_;
   // The resident-cache entries of the packed int4 (convrot_w4a4) layers this stage has unpacked, by the packed view the
   // mapped file keeps at one address for the whole run: the unpacked bytes have no stable host identity of their own (the
   // shared scratch they were unpacked into is reused), so the index stands in for the find the other formats use.

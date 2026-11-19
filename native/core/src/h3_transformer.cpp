@@ -280,13 +280,21 @@ struct H3Transformer::Impl {
   std::optional<LinearWeights> final_curve;
   std::optional<PddHead> video_pdd, audio_pdd;
   std::optional<H3Block> block;
+  // Resident blocks (TransformerOptions::resident_blocks): one instance per model index, each loaded once at create
+  // through its own buffers. Empty while the job streams (the fallback, or a video lane): the streaming block serves
+  // every index, reloaded as it always was.
+  std::vector<H3Block> resident;
+  bool resident_mode{false};
+
+  // The block the products run on: the resident instance of `loaded`, or the streaming block.
+  H3Block& blk() { return resident_mode ? resident[static_cast<std::size_t>(loaded)] : *block; }
   std::uint32_t loaded{kNone};  // the index of the model block whose weights the streaming block holds
   H3Block::WeightDecodeCounts counted;  // the block's decode counts already put into a step's timings
   // Weight streaming that overlaps the compute (TransformerOptions::prefetch_blocks): set when a block turned out not to stream ahead, after which
   // every block of every step is reloaded the original way.
   bool prefetch_refused{false};
   bool prefetch_wanted() const {
-    if (!options.prefetch_blocks || prefetch_refused) return false;
+    if (resident_mode || !options.prefetch_blocks || prefetch_refused) return false;
     const char* text = std::getenv("ZETHUS_H3_PREFETCH");  // a diagnostic, read at every step
     return text == nullptr || std::string_view(text) != "0";
   }
@@ -978,6 +986,10 @@ Status H3Transformer::Impl::plan_steps(std::span<const PlannedStep> steps) {
 // ---------------------------------------------------------------------------------------------------- one step
 
 Status H3Transformer::Impl::stream_block(std::uint32_t index, StepTimings& timings) {
+  if (resident_mode) {
+    loaded = index;  // the instance is loaded and stays loaded; nothing streams
+    return {};
+  }
   if (loaded != index) {
     // what the device still has to do with the weights it holds is waited for here, so that the time it costs is its own
     const auto waited = Clock::now();
@@ -1208,8 +1220,8 @@ Result<StepOutputs> H3Transformer::Impl::forward(const StepInputs& step) {
     host::trace_mark("plan_temb");
   }
   if (!curves) {
-    if (block->adaln_skipped() != use_tables) {
-      block->set_adaln_skipped(use_tables);
+    if (blk().adaln_skipped() != use_tables) {
+      blk().set_adaln_skipped(use_tables);
       loaded = kNone;  // what the block holds was loaded under the other setting
     }
     if (!use_tables) run.time_embedding = temb.value();  // with curves, and with the tables, the modulation of each block is brought instead
@@ -1218,7 +1230,7 @@ Result<StepOutputs> H3Transformer::Impl::forward(const StepInputs& step) {
   // Streaming that overlaps the compute: block i + 1's weights are queued as soon as block i's work is, into the set block i - 1 read, so its
   // copies wait for what the mark taken after block i - 1's run stands for. Block 0 is always loaded the original way (the device is idle at
   // the start of a step), and a block that cannot stream ahead turns the rest of the step back to the original sequence.
-  bool ahead = prefetch_wanted() && block->can_prefetch();
+  bool ahead = prefetch_wanted() && blk().can_prefetch();
   std::uint64_t mark_before = 0;
   // The pages of the blocks that come are made ready by the weights' helper threads, a window of blocks ahead of the one streamed
   // (TransformerOptions::prefault_blocks): the first touch of each page of a fresh mapping is a fault the stream would wait out.
@@ -1246,7 +1258,7 @@ Result<StepOutputs> H3Transformer::Impl::forward(const StepInputs& step) {
     }
     if (use_tables) run.modulation = j.tables[planned][i];  // the layer is not read: the modulation this step needs of the block, made in the first
     host::trace_mark("blk_mod", i);
-    if (ahead && i > 0 && block->has_prefetched()) {
+    if (ahead && i > 0 && blk().has_prefetched()) {
       if (Status s = activate_block(i, timings); !s.ok()) return std::move(s).take_error();
     } else if (Status s = stream_block(i, timings); !s.ok()) {
       if (s.error().code == Errc::Cancelled) (void)ctx->synchronize();
@@ -1258,7 +1270,7 @@ Result<StepOutputs> H3Transformer::Impl::forward(const StepInputs& step) {
       std::vector<std::span<const float>> embeddings;
       embeddings.reserve(later_temb.size());
       for (const std::vector<float>& e : later_temb) embeddings.emplace_back(e);
-      Result<std::vector<std::vector<float>>> made = block->adaln_tables(embeddings);
+      Result<std::vector<std::vector<float>>> made = blk().adaln_tables(embeddings);
       if (!made) {
         if (made.error().code == Errc::Cancelled) (void)ctx->synchronize();
         return wrap(strf("block %u AdaLN tables", i).c_str(), std::move(made).take_error());
@@ -1272,7 +1284,7 @@ Result<StepOutputs> H3Transformer::Impl::forward(const StepInputs& step) {
       }
     }
     run.layer = i;
-    Result<BlockResult> done = block->run(run, false);
+    Result<BlockResult> done = blk().run(run, false);
     host::trace_mark("blk_run_end", i);
     if (!done) {
       // a cancel the block answered itself stopped part way through its stages: what they queued is still on the device
@@ -1342,6 +1354,19 @@ Result<StepOutputs> H3Transformer::Impl::forward(const StepInputs& step) {
   }
   timings.head_s = seconds_since(heading);
   timings.total_s = seconds_since(started);
+  {  // the arena-stats flag doubles as this step's split (embed/decode/compute/head), for a run whose speed needs a name
+    static const bool split = [] {
+      const char* gate = std::getenv("ZETHUS_Q6K_ARENA_STATS");
+      return gate != nullptr && *gate != 0 && std::strcmp(gate, "0") != 0;
+    }();
+    if (split) {
+      std::fprintf(stderr, "[h3step] embed %.2f s, decode %.2f s (%llu device, %llu host, %llu prefetched), compute %.2f s, head %.2f s, total %.2f s",
+                   timings.embed_s, timings.decode_s, static_cast<unsigned long long>(timings.device_decoded_layers),
+                   static_cast<unsigned long long>(timings.host_decoded_layers), static_cast<unsigned long long>(timings.prefetched_blocks),
+                   timings.compute_s, timings.head_s, timings.total_s);
+      std::fputc(10, stderr);
+    }
+  }
   host::trace_mark("step_end");
   return result;
 }
@@ -1646,13 +1671,41 @@ Result<H3Transformer> H3Transformer::create(host::Context& context, const Transf
     }
   }
 
+  // with AdaLN curves the blocks carry no AdaLN layer on the device: each step brings the modulation of the block it runs. The VSA gate
+  // layer is the provider's (nothing else computes the product), so a run without a provider that wants it leaves the layer on the disk.
+  const bool with_gate = dims.attention_gate && impl->options.attention == Attention::Provided && impl->options.provider != nullptr &&
+                         impl->options.provider->wants_gate();
+  // Resident blocks (TransformerOptions::resident_blocks): one instance per index, each loaded once through its own
+  // buffers (the birth path - the rows and their scales are the device's for the run's whole life). What the device
+  // cannot hold falls back to the streaming block: an allocation refused for want of memory frees what the instances
+  // hold and the job streams, as every job ran before. Any other refusal is the job's error, not a fallback's cue.
+  if (impl->options.resident_blocks) {
+    bool made_all = true;
+    for (std::uint32_t i = 0; i < dims.blocks && made_all; ++i) {
+      const std::unique_ptr<BlockWeightSource> source = weights.block_source(i);
+      Result<H3Block> made =
+          H3Block::create(context, dims.block, activation, *source, impl->options.block, dims.adaln_curve_grid == 0, with_gate);
+      if (made.ok()) {
+        impl->resident.push_back(std::move(made).value());
+        continue;
+      }
+      if (made.error().code == Errc::OutOfMemory) {
+        made_all = false;
+        break;
+      }
+      return impl->wrap(strf("resident block %u", i).c_str(), std::move(made).take_error());
+    }
+    if (made_all) {
+      impl->resident_mode = true;
+      impl->loaded = 0;
+      return H3Transformer(std::move(impl));
+    }
+    impl->resident.clear();  // the instances' buffers go with them; the streaming block takes over
+        std::fputs("[h3] resident blocks did not fit; the job streams instead\n", stderr);
+  }
   // the streaming block starts as block 0
   {
     const std::unique_ptr<BlockWeightSource> source = weights.block_source(0);
-    // with AdaLN curves the blocks carry no AdaLN layer on the device: each step brings the modulation of the block it runs. The VSA gate
-    // layer is the provider's (nothing else computes the product), so a run without a provider that wants it leaves the layer on the disk.
-    const bool with_gate = dims.attention_gate && impl->options.attention == Attention::Provided && impl->options.provider != nullptr &&
-                           impl->options.provider->wants_gate();
     Result<H3Block> made =
         H3Block::create(context, dims.block, activation, *source, impl->options.block, dims.adaln_curve_grid == 0, with_gate);
     if (!made) return impl->wrap("block 0", std::move(made).take_error());

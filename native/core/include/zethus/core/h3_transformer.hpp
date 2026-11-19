@@ -174,6 +174,11 @@ struct TransformerOptions {
   // layer, false here or ZETHUS_H3_PREFETCH=0 in the environment (a diagnostic) keeps the original sequence. The values are the same either
   // way, bit for bit; only the schedule differs.
   bool prefetch_blocks{true};
+  // Resident blocks (the image families' weight residency): create() makes one block instance per index, each loaded
+  // once through its own buffers, and the forward walks the instances - no reload, no streaming-ahead, no resident
+  // cache. A block whose buffers the device cannot hold (an allocation refused for want of memory) falls back to the
+  // streaming block, as every job ran before.
+  bool resident_blocks{false};
   // The patch embeddings come back from the device, and the heads' inputs go there, a matrix of the sequence's size at a time (a few hundred
   // megabytes of float32): they cross a slice of rows at a time instead, and `cancel` is asked after each slice, so that a cancel does not wait
   // for the whole of a pass over the matrix. 0 = a slice is about 24 MiB of float32 values; a test sets a small one to make a matrix many slices.

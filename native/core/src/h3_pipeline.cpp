@@ -1193,6 +1193,9 @@ Result<PipelineResult> H3PipelineRunner::run(const PipelineJob& job, const Pipel
   // the reserve computed. A video job sends none (0), and its own reserve keeps the cache at its computed size.
   if (job.resident_budget_mb != 0) {
     options.block.q6k_cache_budget_bytes = static_cast<std::uint64_t>(job.resident_budget_mb) << 20;
+    // the image families' word: one block instance per index, loaded once, resident for the run's whole life. What the
+    // device cannot hold falls back to streaming at create().
+    options.resident_blocks = true;
   }
   options.cancel = callbacks.cancelled;
   options.engine_call_casts = job.engine_call_casts;

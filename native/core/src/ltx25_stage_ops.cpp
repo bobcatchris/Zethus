@@ -517,6 +517,27 @@ std::optional<std::size_t> StageOps::q6k_cache_find(std::span<const std::byte> b
 }
 
 static bool q6k_stats_enabled();
+static bool int8_rows_cache_enabled() {
+  static const bool on = [] {
+    const char* gate = std::getenv("ZETHUS_INT8_CACHE");  // diagnostic only: the resident cache's reads are not trusted
+    return gate != nullptr && gate[0] == '1';
+  }();
+  return on;
+}
+static bool int8_scales_cache_enabled() {
+  static const bool on = [] {
+    const char* gate = std::getenv("ZETHUS_INT8_SCALES_CACHE");
+    return gate == nullptr || *gate == 0 || gate[0] != '0';
+  }();
+  return on;
+}
+static bool w4a8_cache_enabled() {
+  static const bool on = [] {
+    const char* gate = std::getenv("ZETHUS_W4A8_CACHE");
+    return gate == nullptr || *gate == 0 || gate[0] != '0';
+  }();
+  return on;
+}
 
 std::uint64_t StageOps::q6k_cache_budget_bytes() {
   if (!q6k_cache_budget) {
@@ -827,7 +848,7 @@ Status StageOps::refill_nvfp4_layer(LinearDevice& device, const std::string& wha
   // ZETHUS_Q6K_CACHE_MB=0 to turn it off), so a layer that stays resident is not copied over the bus again at the next step. What does not fit goes
   // through the two scratches, which hold the largest layer so far (the int8 path's, shared: a byte is a byte): a bigger layer replaces them.
   const auto stage = [&](std::span<const std::byte> bytes, std::optional<host::Buffer>& scratch, std::uint64_t& scratch_bytes) -> Result<BufferRef> {
-    Result<BufferRef> resident = q6k_cache_stage(bytes);
+    Result<BufferRef> resident = w4a8_cache_enabled() ? q6k_cache_stage(bytes) : Result<BufferRef>(BufferRef{});
     if (!resident) return std::move(resident).take_error();
     if (resident.value().buffer != nullptr) return resident.value();
     if (!scratch || scratch_bytes < bytes.size()) {
@@ -1642,7 +1663,8 @@ Status StageOps::prefetch_w4a8_layer(LinearDevice& device, const std::string& wh
   // The two large byte runs: into the resident cache where they fit (a run already there costs nothing), else into the layer's standby buffers, which the first prefetch makes and
   // a larger layer replaces. They are read by the DEQUANT_W4A8 of the activation, so the mark the caller gives is the one taken after that activation.
   const auto stage = [&](std::span<const std::byte> bytes, std::optional<host::Buffer>& buffer, std::optional<std::size_t>& cached) -> Status {
-    Result<std::optional<std::size_t>> resident = q6k_cache_stage_async(bytes, after_mark);
+    Result<std::optional<std::size_t>> resident =
+        w4a8_cache_enabled() ? q6k_cache_stage_async(bytes, after_mark) : Result<std::optional<std::size_t>>(std::optional<std::size_t>{});
     if (!resident) return Status(std::move(resident).take_error());
     if (resident.value().has_value()) {
       cached = resident.value();
@@ -2059,11 +2081,12 @@ Status StageOps::check_int8_layer(const std::string& what, const QuantizedLinear
                                                   w.in_features, want_out, want_in));
   }
   const std::uint64_t elements = static_cast<std::uint64_t>(w.out_features) * w.in_features;
-  if (w.q.size() != elements || w.scale.size() != w.out_features) {
+  const std::uint64_t stored = w.packed_int4 ? elements / 2 : elements;  // convrot_w4a4: two signed 4-bit values a byte
+  if (w.q.size() != stored || w.scale.size() != w.out_features) {
     return make_error(Errc::InvalidArgument, strf("%s holds %llu quantized weights and %llu scales, expected %llu and %u", what.c_str(),
                                                   static_cast<unsigned long long>(w.q.size()),
                                                   static_cast<unsigned long long>(w.scale.size()),
-                                                  static_cast<unsigned long long>(elements), w.out_features));
+                                                  static_cast<unsigned long long>(stored), w.out_features));
   }
   if (!w.bias.empty()) {
     if (!int8_bias_allowed) {
@@ -2179,12 +2202,12 @@ Status StageOps::refill_int8_layer(LinearDevice& device, const std::string& what
   std::span<const std::byte> rows_bytes;
   bool skip_find = false;
   std::pair<const void*, std::uint64_t> nibble_key{nullptr, 0};
+  std::shared_ptr<std::vector<std::int8_t>>* host_keep = nullptr;  // set when a packed layer's rows may need the host copy
   if (w.packed_int4) {
-    if (nibble_scratch_.size() < elements) nibble_scratch_.resize(static_cast<std::size_t>(elements));
-    unpack_int4_rows(reinterpret_cast<const std::int8_t*>(w.q.data()), w.out_features, w.in_features, nibble_scratch_.data());
+    // the index answers first: the unpack costs about a hundred milliseconds a layer, and a resident layer must not
+    // pay it again (the mapped file's view is the key, so the index is the whole identity)
     nibble_key = std::make_pair(reinterpret_cast<const void*>(w.q.data()), static_cast<std::uint64_t>(w.q.size()));
     if (const auto resident = nibble_rows_.find(nibble_key); resident != nibble_rows_.end()) {
-      // resident from the first pass: the entry stands, only the scales are asked of the cache (the find serves them)
       Result<std::optional<std::size_t>> scales = q6k_cache_stage_index(std::as_bytes(std::span<const float>(w.scale)));
       if (!scales) return fail(std::move(scales).take_error());
       device.weight_cache = resident->second;
@@ -2199,15 +2222,39 @@ Status StageOps::refill_int8_layer(LinearDevice& device, const std::string& what
       if (Status s = finish_bias(); !s.ok()) return s;
       return {};
     }
-    rows_bytes = std::as_bytes(std::span<const std::int8_t>(nibble_scratch_.data(), static_cast<std::size_t>(elements)));
-    skip_find = true;
+    if (const auto held = nibble_host_.find(nibble_key); held != nibble_host_.end()) {
+      // unpacked once already, for a pass whose budget had no room: the host copy stands, the bytes go up as they are
+      rows_bytes = std::as_bytes(std::span<const std::int8_t>(held->second->data(), static_cast<std::size_t>(elements)));
+      skip_find = true;
+    } else {
+      if (nibble_scratch_.size() < elements) nibble_scratch_.resize(static_cast<std::size_t>(elements));
+      unpack_int4_rows(reinterpret_cast<const std::int8_t*>(w.q.data()), w.out_features, w.in_features, nibble_scratch_.data());
+      rows_bytes = std::as_bytes(std::span<const std::int8_t>(nibble_scratch_.data(), static_cast<std::size_t>(elements)));
+      skip_find = true;
+      host_keep = &nibble_host_[nibble_key];  // filled below, when the stage leaves the rows nothing to point at
+    }
   } else {
     rows_bytes = std::as_bytes(w.q);
   }
   {
+    if (!int8_rows_cache_enabled()) {
+      // the resident cache's reads are not trusted for the int8 rows until the open read-side question is settled;
+      // the rows stream through the layer's own buffers, as every job ran before the cache reached this path
+      device.weight_cache.reset();
+      device.wscale_cache.reset();
+      if (Status s = ctx->upload(device.weight, 0, rows_bytes); !s.ok()) return fail(std::move(s));
+      if (device.wscale) {
+        if (Status s = ctx->upload(*device.wscale, 0, std::as_bytes(std::span<const float>(w.scale))); !s.ok()) return fail(std::move(s));
+      }
+      if (Status s = finish_bias(); !s.ok()) return s;
+      return {};
+    }
+    if (skip_find && !int8_rows_cache_enabled()) skip_find = false;  // unreachable while the gate above returns
     Result<std::optional<std::size_t>> rows = q6k_cache_stage_index(rows_bytes, !skip_find);
     if (!rows) return fail(std::move(rows).take_error());
-    Result<std::optional<std::size_t>> scales = q6k_cache_stage_index(std::as_bytes(std::span<const float>(w.scale)));
+    Result<std::optional<std::size_t>> scales = int8_scales_cache_enabled()
+                                                    ? q6k_cache_stage_index(std::as_bytes(std::span<const float>(w.scale)))
+                                                    : Result<std::optional<std::size_t>>(std::optional<std::size_t>{});
     if (!scales) return fail(std::move(scales).take_error());
     if (q6k_stats_enabled() && !q8_refill_reported) {
       q8_refill_reported = true;
@@ -2216,10 +2263,46 @@ Status StageOps::refill_int8_layer(LinearDevice& device, const std::string& what
                    scales.value().has_value() ? 1 : 0, static_cast<unsigned long long>(q6k_cache_used >> 20));
     }
     if (rows.value().has_value() && scales.value().has_value()) {
-      if (w.packed_int4) nibble_rows_.emplace(nibble_key, *rows.value());
+      if (w.packed_int4) {
+        nibble_rows_.emplace(nibble_key, *rows.value());
+        if (host_keep != nullptr) host_keep->reset();  // resident: the host copy would only be dead weight
+      }
       device.weight_cache = rows.value();
       device.wscale_cache = scales.value();
+      if (q6k_stats_enabled() && q8_verify_count < 6 && rows_bytes.size() >= 16) {
+        // one read-back: the first staged rows entry is downloaded and compared against the host bytes, so a wrong
+        // product can be pinned to what the slab holds (an upload that wrote nothing) or to what reads it
+        ++q8_verify_count;
+        const BufferRef staged = q6k_cache_ref(*rows.value());
+        const std::uint64_t head = std::min<std::uint64_t>(rows_bytes.size(), 4u << 20);
+        const std::uint64_t tail_at = rows_bytes.size() >= (8u << 20) ? rows_bytes.size() - (4u << 20) : 0;
+        const std::uint64_t tail = rows_bytes.size() - tail_at;
+        std::vector<std::byte> back(static_cast<std::size_t>(std::max(head, tail)));
+        const auto compare = [&](std::uint64_t at, std::uint64_t n) {
+          if (Status s = ctx->download(*staged.buffer, staged.offset_bytes + at, std::span<std::byte>(back.data(), static_cast<std::size_t>(n))); !s.ok()) {
+            std::fprintf(stderr, "[q6k] verify: download refused (%s)\n", s.error().message.c_str());
+            return;
+          }
+          std::size_t mismatches = 0, first_at = 0;
+          const std::byte* a = rows_bytes.data() + at;
+          for (std::uint64_t i = 0; i < n; ++i) {
+            if (back[static_cast<std::size_t>(i)] != a[i]) {
+              if (mismatches == 0) first_at = i;
+              ++mismatches;
+            }
+          }
+          std::fprintf(stderr, "[q6k] verify: slab %.1f MB entry offset %llu +%llu: %zu mismatching bytes (first at %llu)\n",
+                       static_cast<double>(staged.buffer->size_bytes()) / (1024.0 * 1024.0),
+                       static_cast<unsigned long long>(staged.offset_bytes), static_cast<unsigned long long>(at), mismatches,
+                       static_cast<unsigned long long>(first_at));
+        };
+        compare(0, head);
+        if (tail_at != 0) compare(tail_at, tail);
+      }
       return {};  // both resident: the own buffers stay what they were
+    }
+    if (w.packed_int4 && host_keep != nullptr && (host_keep->get() == nullptr || (*host_keep)->size() < elements)) {
+      *host_keep = std::make_shared<std::vector<std::int8_t>>(nibble_scratch_.begin(), nibble_scratch_.end());
     }
     if (w.packed_int4 && q6k_stats_enabled() && !q8_pack_stream_reported) {
       q8_pack_stream_reported = true;
@@ -2280,10 +2363,25 @@ Status StageOps::refill_int8_layer_async(LinearDevice& device, const std::string
   // mark the buffers would have had (the reads of the product come after the activation, which comes after the mark):
   // the standby names the entries, and the activation moves them onto the layer. What does not fit goes into the
   // standby's buffers as before. The fields move together, after both stages have succeeded.
+  const bool rows_cacheable = int8_rows_cache_enabled();  // the diagnostic can keep the rows streaming
   {
-    Result<std::optional<std::size_t>> rows = q6k_cache_stage_async(std::as_bytes(w.q), after_mark);
+    static const bool async_cache = [] {
+      const char* gate = std::getenv("ZETHUS_INT8_ASYNC_CACHE");
+      return gate != nullptr && gate[0] == '1';
+    }();
+    if (!async_cache) {
+      // the streaming-ahead path keeps the proven standby buffers: the resident cache is filled by the sync refills
+      // instead, whose uploads the products of their own block follow directly
+      return make_error(Errc::Unsupported, what + ": the int8 standby streams through its buffers (the resident cache is filled by the sync refill)");
+    }
+  }
+  {
+    Result<std::optional<std::size_t>> rows = rows_cacheable ? q6k_cache_stage_async(std::as_bytes(w.q), after_mark)
+                                                             : Result<std::optional<std::size_t>>(std::optional<std::size_t>{});
     if (!rows) return fail(std::move(rows).take_error());
-    Result<std::optional<std::size_t>> scales = q6k_cache_stage_async(std::as_bytes(std::span<const float>(w.scale)), after_mark);
+    // the scales ride the standby buffers here, whatever the diagnostic says: their host span is a heap vector the
+    // reader made for this refill, and an upload queued on the copy stream must not read it after the refill returns
+    Result<std::optional<std::size_t>> scales = Result<std::optional<std::size_t>>(std::optional<std::size_t>{});
     if (!scales) return fail(std::move(scales).take_error());
     if (q6k_stats_enabled() && !q8_refill_reported) {
       q8_refill_reported = true;
