@@ -2099,6 +2099,7 @@ async def _prejob_recycle_gate(job: dict, entry: dict | None) -> None:
     from .engine.ipc import routing
     model_id = job.get("model_id") or ""
     family = engine_bridge.resolve_family(model_id) or (entry or {}).get("engine_family")
+    engine_bridge.normalize_native_only_cfg(job)   # the dispatch's own normalization, so this gate sees the same route
     capabilities = _core_probe_now()                   # cached: the request path never waits on the core
     if capabilities is _UNKNOWN:
         return

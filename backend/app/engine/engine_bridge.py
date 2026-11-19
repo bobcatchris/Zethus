@@ -3693,6 +3693,32 @@ def with_live_card(hardware: dict | None, *, fresh: bool = False, worker_pid: in
     return out
 
 
+# The still-image H3 family routes run one CFG-free pass per step (the core's validator: cfg 1.0 or 0).
+# The Studio still publishes a guidance slider for them, and its default is 6 - which the route reader
+# treated as an input the native core would refuse, sending the job to a worker that has no pipeline
+# for these families. These families have NO legacy route, so the only honest reading of that slider
+# is 1.0: normalize before the route AND before the spec, and record what was ignored.
+NATIVE_ONLY_IMAGE_FAMILIES = frozenset({"ph3_image", "minimax_h3_image", "minimax_h3_image_hybrid"})
+
+
+def normalize_native_only_cfg(job: dict) -> None:
+    """Make a native-only image job routable: their CFG-free core takes 1.0 whatever the request says."""
+    family = resolve_family(job.get("model_id") or "")
+    if family not in NATIVE_ONLY_IMAGE_FAMILIES:
+        return
+    try:
+        asked = float(job.get("cfg") or 0.0)
+    except (TypeError, ValueError):
+        asked = 0.0
+    if asked != 0.0 and abs(asked - 1.0) > 1e-9:
+        job["cfg"] = 1.0
+        job["_cfg_ignored"] = asked
+    # the same decision is made by the pre-job recycle gate, before dispatch sets the image format:
+    # set it here too so the two readers of the job cannot disagree
+    if FAMILY_SPECS.get(family, {}).get("kind") == "image":
+        job["format"] = "rgba" if job.get("rgba") else "png"
+
+
 def _job_inputs(job: dict) -> dict | None:
     """What the request carries that a native route may not define (Z-411): the route decision's ``inputs``."""
     from .ipc import job_inputs
@@ -5939,6 +5965,7 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
     it never degrades into a legacy run (plan section 1.1: no silent fallback).
     """
     family = resolve_family(job.get("model_id") or "")
+    normalize_native_only_cfg(job)   # CFG-free image families: the core takes 1.0, never the slider's 6
     # Z-187/D4: a Studio fast/quality preset expands server-side into the concrete recipe
     # BEFORE the route decision, so both routes see concrete values and the receipt carries
     # one recorded expansion. The request's own opinions win: a steps/cfg the caller chose
