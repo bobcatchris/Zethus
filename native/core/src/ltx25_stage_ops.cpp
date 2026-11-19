@@ -516,6 +516,8 @@ std::optional<std::size_t> StageOps::q6k_cache_find(std::span<const std::byte> b
   return std::nullopt;
 }
 
+static bool q6k_stats_enabled();
+
 std::uint64_t StageOps::q6k_cache_budget_bytes() {
   if (!q6k_cache_budget) {
     // Settled once, when the cache first fills: what the device had free, less the reserve, unless the diagnostic
@@ -537,6 +539,13 @@ std::uint64_t StageOps::q6k_cache_budget_bytes() {
       if (info.value().free_memory_bytes > reserve) budget = info.value().free_memory_bytes - reserve;
     }
     q6k_cache_budget = budget;
+  }
+  if (q6k_stats_enabled() && !q6k_budget_reported) {
+    q6k_budget_reported = true;
+    std::fprintf(stderr, "[q6k] %s: budget %llu MB (named %llu, env %d, options %llu, free-reserve)\n", label,
+                 static_cast<unsigned long long>(*q6k_cache_budget >> 20), q6k_cache_budget_named ? 1ULL : 0ULL,
+                 std::getenv("ZETHUS_Q6K_CACHE_MB") != nullptr ? 1 : 0,
+                 static_cast<unsigned long long>(options.q6k_cache_budget_bytes >> 20));
   }
   return *q6k_cache_budget;
 }
@@ -696,8 +705,10 @@ Result<BufferRef> StageOps::q6k_cache_stage(std::span<const std::byte> blocks) {
   return q6k_cache_ref(q6k_cache.size() - 1);
 }
 
-Result<std::optional<std::size_t>> StageOps::q6k_cache_stage_index(std::span<const std::byte> blocks) {
-  if (const std::optional<std::size_t> hit = q6k_cache_find(blocks)) return hit;
+Result<std::optional<std::size_t>> StageOps::q6k_cache_stage_index(std::span<const std::byte> blocks, bool allow_find) {
+  if (allow_find) {
+    if (const std::optional<std::size_t> hit = q6k_cache_find(blocks)) return hit;
+  }
   const std::uint64_t budget = q6k_cache_budget_bytes();
   if (blocks.size() > budget - std::min(q6k_cache_used, budget)) return std::optional<std::size_t>{};
   Result<std::pair<std::size_t, std::uint64_t>> place = q6k_cache_place(blocks.size());
@@ -2072,6 +2083,23 @@ Status StageOps::check_int8_layer(const std::string& what, const QuantizedLinear
   return {};
 }
 
+// The signed 4-bit values of a convrot_w4a4 layer's packed rows: two a byte, low nibble first, sign-extended (the same
+// product the reader's host decode forms).
+static void unpack_int4_rows(const std::int8_t* packed, std::uint64_t rows, std::uint64_t cols, std::int8_t* out) {
+  for (std::uint64_t r = 0; r < rows; ++r) {
+    const std::uint8_t* src = reinterpret_cast<const std::uint8_t*>(packed) + r * (cols / 2);
+    std::int8_t* dst = out + r * cols;
+    for (std::uint64_t c = 0; c < cols / 2; ++c) {
+      const std::uint8_t byte = src[c];
+      int lo = byte & 0x0F, hi = (byte >> 4) & 0x0F;
+      if (lo >= 8) lo -= 16;
+      if (hi >= 8) hi -= 16;
+      dst[2 * c] = static_cast<std::int8_t>(lo);
+      dst[2 * c + 1] = static_cast<std::int8_t>(hi);
+    }
+  }
+}
+
 Result<LinearDevice> StageOps::upload_int8_layer(const std::string& what, const QuantizedLinear& w, std::uint32_t want_out,
                                                  std::uint32_t want_in) {
   if (Status s = check_int8_layer(what, w, want_out, want_in); !s.ok()) return std::move(s).take_error();
@@ -2079,6 +2107,26 @@ Result<LinearDevice> StageOps::upload_int8_layer(const std::string& what, const 
     e.message = what + ": " + e.message;
     return e;
   };
+  if (w.packed_int4) {
+    // a convrot_w4a4 layer: the rows are unpacked once here, into the layer's own buffer (the refill stages the later
+    // blocks' rows through the resident cache)
+    const std::uint64_t elements = static_cast<std::uint64_t>(w.out_features) * w.in_features;
+    std::unique_ptr<std::int8_t[]> rows(new std::int8_t[static_cast<std::size_t>(elements)]);
+    unpack_int4_rows(reinterpret_cast<const std::int8_t*>(w.q.data()), w.out_features, w.in_features, rows.get());
+    Result<host::Buffer> weight = ctx->allocate(std::max<std::uint64_t>(elements, 16));
+    if (!weight) return fail(std::move(weight).take_error());
+    if (Status s = ctx->upload(weight.value(), 0, std::as_bytes(std::span<const std::int8_t>(rows.get(), static_cast<std::size_t>(elements)))); !s.ok()) {
+      return fail(std::move(s).take_error());
+    }
+    Result<host::Buffer> scales = ctx->allocate(std::max<std::uint64_t>(static_cast<std::uint64_t>(w.out_features) * kAuxBytes, 16));
+    if (!scales) return fail(std::move(scales).take_error());
+    if (Status s = ctx->upload(scales.value(), 0, std::as_bytes(std::span<const float>(w.scale))); !s.ok()) return fail(std::move(s).take_error());
+    LinearDevice device{std::move(weight).value(), std::nullopt, std::nullopt, w.out_features, w.in_features, w.rotation_group};
+    device.wscale.emplace(std::move(scales).value());
+    device.int8 = true;
+    if (Status s = attach_bias(device, what, w.bias); !s.ok()) return std::move(s).take_error();
+    return device;
+  }
   Result<host::Buffer> weight = ctx->allocate(std::max<std::uint64_t>(w.q.size(), 16));
   if (!weight) return fail(std::move(weight).take_error());
   if (Status s = ctx->upload(weight.value(), 0, std::as_bytes(w.q)); !s.ok()) return fail(std::move(s).take_error());
@@ -2110,31 +2158,83 @@ Status StageOps::refill_int8_layer(LinearDevice& device, const std::string& what
     return make_error(Errc::InvalidArgument, strf("%s %s, the layer it replaces %s", what.c_str(), w.bias.empty() ? "has no bias" : "has a bias",
                                                   device.bias.has_value() ? "has one" : "has none"));
   }
+  // the bias rides every refill the same way, resident rows or streamed ones
+  const auto finish_bias = [&]() -> Status {
+    if (device.bias) {
+      if (Status s = upload_into(*device.bias, kAux, w.bias); !s.ok()) return fail(std::move(s));
+      if (device.bias_act) {
+        if (Status s = upload_into(*device.bias_act, act, w.bias); !s.ok()) return fail(std::move(s));
+      }
+    }
+    return {};
+  };
   // The rows and their scales join the resident cache where the budget holds them: once in, every later pass of the
-  // same block reads them there (an entry is known by the view it came from, and a block's rows are one view of the
-  // mapped checkpoint) and the block is never copied over the bus again. What does not fit goes into the layer's own
-  // buffers as before. The fields move together, after both stages have succeeded, so a refusal leaves the layer whole.
+  // same block reads them there and the block is never copied over the bus again. A packed int4 layer (convrot_w4a4)
+  // has no stable host view to find its rows by - the unpacked copy is indexed instead, by the packed view, which the
+  // mapped file keeps at one address for the whole run - and the first pass unpacks it into a host scratch and stages
+  // without a find (the scratch is reused by the next layer, so its bytes are no identity). What does not fit goes
+  // into the layer's own buffers as before, the unpacked bytes for a packed layer. The fields move together, after
+  // both stages have succeeded, so a refusal leaves the layer whole.
+  const std::uint64_t elements = static_cast<std::uint64_t>(w.out_features) * w.in_features;
+  std::span<const std::byte> rows_bytes;
+  bool skip_find = false;
+  std::pair<const void*, std::uint64_t> nibble_key{nullptr, 0};
+  if (w.packed_int4) {
+    if (nibble_scratch_.size() < elements) nibble_scratch_.resize(static_cast<std::size_t>(elements));
+    unpack_int4_rows(reinterpret_cast<const std::int8_t*>(w.q.data()), w.out_features, w.in_features, nibble_scratch_.data());
+    nibble_key = std::make_pair(reinterpret_cast<const void*>(w.q.data()), static_cast<std::uint64_t>(w.q.size()));
+    if (const auto resident = nibble_rows_.find(nibble_key); resident != nibble_rows_.end()) {
+      // resident from the first pass: the entry stands, only the scales are asked of the cache (the find serves them)
+      Result<std::optional<std::size_t>> scales = q6k_cache_stage_index(std::as_bytes(std::span<const float>(w.scale)));
+      if (!scales) return fail(std::move(scales).take_error());
+      device.weight_cache = resident->second;
+      device.wscale_cache = scales.value();
+      if (scales.value().has_value()) return {};
+      device.weight_cache.reset();
+      device.wscale_cache.reset();
+      // the rows are resident; the scales streamed, and the layer's own scale buffer takes them
+      if (device.wscale) {
+        if (Status s = ctx->upload(*device.wscale, 0, std::as_bytes(std::span<const float>(w.scale))); !s.ok()) return fail(std::move(s));
+      }
+      if (Status s = finish_bias(); !s.ok()) return s;
+      return {};
+    }
+    rows_bytes = std::as_bytes(std::span<const std::int8_t>(nibble_scratch_.data(), static_cast<std::size_t>(elements)));
+    skip_find = true;
+  } else {
+    rows_bytes = std::as_bytes(w.q);
+  }
   {
-    Result<std::optional<std::size_t>> rows = q6k_cache_stage_index(std::as_bytes(w.q));
+    Result<std::optional<std::size_t>> rows = q6k_cache_stage_index(rows_bytes, !skip_find);
     if (!rows) return fail(std::move(rows).take_error());
     Result<std::optional<std::size_t>> scales = q6k_cache_stage_index(std::as_bytes(std::span<const float>(w.scale)));
     if (!scales) return fail(std::move(scales).take_error());
-    device.weight_cache = rows.value();
-    device.wscale_cache = scales.value();
-    if (rows.value().has_value() && scales.value().has_value()) return {};  // both resident: the own buffers stay what they were
+    if (q6k_stats_enabled() && !q8_refill_reported) {
+      q8_refill_reported = true;
+      std::fprintf(stderr, "[q6k] %s: first int8 refill '%s' rows %llu MB -> cache %d, scales -> cache %d, used %llu MB\n", label,
+                   what.c_str(), static_cast<unsigned long long>(rows_bytes.size() >> 20), rows.value().has_value() ? 1 : 0,
+                   scales.value().has_value() ? 1 : 0, static_cast<unsigned long long>(q6k_cache_used >> 20));
+    }
+    if (rows.value().has_value() && scales.value().has_value()) {
+      if (w.packed_int4) nibble_rows_.emplace(nibble_key, *rows.value());
+      device.weight_cache = rows.value();
+      device.wscale_cache = scales.value();
+      return {};  // both resident: the own buffers stay what they were
+    }
+    if (w.packed_int4 && q6k_stats_enabled() && !q8_pack_stream_reported) {
+      q8_pack_stream_reported = true;
+      std::fprintf(stderr, "[q6k] %s: packed int4 rows past the budget stream unpacked from the layer's own buffers\n", label);
+    }
     device.weight_cache.reset();
     device.wscale_cache.reset();
   }
-  if (Status s = ctx->upload(device.weight, 0, std::as_bytes(w.q)); !s.ok()) return fail(std::move(s));
+  // the own buffers: the unpacked rows for a packed layer (the scratch holds them; the upload is synchronous), the
+  // checkpoint's bytes otherwise
+  if (Status s = ctx->upload(device.weight, 0, rows_bytes); !s.ok()) return fail(std::move(s));
   if (device.wscale) {
     if (Status s = ctx->upload(*device.wscale, 0, std::as_bytes(std::span<const float>(w.scale))); !s.ok()) return fail(std::move(s));
   }
-  if (device.bias) {
-    if (Status s = upload_into(*device.bias, kAux, w.bias); !s.ok()) return fail(std::move(s));
-    if (device.bias_act) {
-      if (Status s = upload_into(*device.bias_act, act, w.bias); !s.ok()) return fail(std::move(s));
-    }
-  }
+  if (Status s = finish_bias(); !s.ok()) return s;
   return {};
 }
 
@@ -2157,6 +2257,11 @@ Result<LinearDevice> StageOps::allocate_int8_like(const LinearDevice& like, cons
 
 Status StageOps::refill_int8_layer_async(LinearDevice& device, const std::string& what, const QuantizedLinear& w, std::uint32_t want_out,
                                          std::uint32_t want_in, std::uint64_t after_mark) {
+  if (w.packed_int4) {
+    // a convrot_w4a4 layer: its rows are unpacked into the shared scratch at the refill, and the
+    // scratch does not live until the queued upload runs; the block streams in place instead (the sync refill)
+    return make_error(Errc::Unsupported, what + ": a packed int4 layer streams in place; it is not staged ahead");
+  }
   if (Status s = check_int8_layer(what, w, want_out, want_in); !s.ok()) return s;
   if (!w.bias.empty() || device.bias) {
     return make_error(Errc::Unsupported, what + ": a W8A8 layer with a bias is reloaded in place; it is not streamed ahead");
@@ -2180,6 +2285,12 @@ Status StageOps::refill_int8_layer_async(LinearDevice& device, const std::string
     if (!rows) return fail(std::move(rows).take_error());
     Result<std::optional<std::size_t>> scales = q6k_cache_stage_async(std::as_bytes(std::span<const float>(w.scale)), after_mark);
     if (!scales) return fail(std::move(scales).take_error());
+    if (q6k_stats_enabled() && !q8_refill_reported) {
+      q8_refill_reported = true;
+      std::fprintf(stderr, "[q6k] %s: first int8 prefetch '%s' rows %llu MB -> cache %d, scales -> cache %d, used %llu MB\n", label,
+                   what.c_str(), static_cast<unsigned long long>(w.q.size() >> 20), rows.value().has_value() ? 1 : 0,
+                   scales.value().has_value() ? 1 : 0, static_cast<unsigned long long>(q6k_cache_used >> 20));
+    }
     if (rows.value().has_value() && scales.value().has_value()) {
       device.weight_cache = rows.value();
       device.wscale_cache = scales.value();

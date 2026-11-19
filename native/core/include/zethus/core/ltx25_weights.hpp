@@ -123,9 +123,13 @@ struct QuantizedLinear {
   std::uint32_t out_features{0};
   std::uint32_t in_features{0};
   std::uint32_t rotation_group{0};  // ConvRot group size
-  std::span<const std::int8_t> q;   // [out_features, in_features], row-major
+  std::span<const std::int8_t> q;   // [out_features, in_features], row-major; packed int4 (below) holds [out_features, in_features / 2]
   std::vector<float> scale;         // [out_features]
   std::vector<float> bias;          // float32; empty when the layer has none
+  // convrot_w4a4 (a packed int4 layer): each byte of `q` holds two signed 4-bit values of the row, low nibble first, and
+  // `in_features` is the UNPACKED extent. The rows must be unpacked once, into memory that stays put, before a device
+  // reads them; the mapped file cannot serve them as they are.
+  bool packed_int4{false};
 };
 
 // One Q6_K layer as a GGUF file stores it, for a device that forms the weights itself (ABI 1.15's DEQUANT_Q6_K): the

@@ -734,9 +734,21 @@ Status read_layer(const SafetensorsFile& file, const std::string& stem, std::opt
     out.rotation_group = config.value().group_size;
     const bool nibble = config.value().nibble_int4;
     if (nibble && view != nullptr) {
-      // an int8 device view borrows rows from the mapped file; packed int4 must be unpacked first
-      return make_error(Errc::Unsupported, strf("the weight %s is convrot_w4a4 (packed int4): it is host-dequantized, not an int8 device view",
-                                                quoted(weight_key).c_str()));
+      // A packed int4 layer goes out as it is stored ([out, in / 2], two signed 4-bit values a byte, `in_features` the
+      // unpacked extent) with packed_int4 saying so: the reader cannot unpack into a view (the bytes are the mapped
+      // file's), and the caller unpacks once into memory that stays put before a device reads them.
+      Result<std::span<const std::byte>> quantized = reader.bytes(winfo);
+      if (!quantized) return std::move(quantized).take_error();
+      Result<std::vector<float>> scales = reader.floats(scale_key, *scale);
+      if (!scales) return std::move(scales).take_error();
+      view->out_features = out.out_features;
+      view->in_features = out.in_features;
+      view->rotation_group = out.rotation_group;
+      view->q = std::span<const std::int8_t>(reinterpret_cast<const std::int8_t*>(quantized.value().data()),
+                                             static_cast<std::size_t>(winfo.element_count));
+      view->scale = std::move(scales).value();
+      view->packed_int4 = true;
+      return {};
     }
     if (nibble) {
       // convrot_w4a4: the stored matrix is [out, in/2]; each byte holds two signed 4-bit indices.

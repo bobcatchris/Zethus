@@ -338,6 +338,16 @@ class StageOps {
   std::uint64_t q6k_cache_used{0};
   std::optional<std::uint64_t> q6k_cache_budget;
   bool q6k_cache_budget_named = false;  // the budget came from ZETHUS_Q6K_CACHE_MB (settled with it): the card's ceiling then does not apply
+  bool q6k_budget_reported = false;     // the one stderr line the arena-stats flag prints about the settled budget
+  bool q8_refill_reported = false;      // and one about the first int8 refill's staging decision
+  bool q8_pack_stream_reported = false; // and one, when a packed int4 layer's rows first stream past the budget
+  // The host scratch a packed int4 layer is unpacked into at its refill (grown to the largest layer seen): the bytes go
+  // up in the synchronous stage-or-upload that follows, so the next layer reusing the scratch is safe.
+  std::vector<std::int8_t> nibble_scratch_;
+  // The resident-cache entries of the packed int4 (convrot_w4a4) layers this stage has unpacked, by the packed view the
+  // mapped file keeps at one address for the whole run: the unpacked bytes have no stable host identity of their own (the
+  // shared scratch they were unpacked into is reused), so the index stands in for the find the other formats use.
+  std::map<std::pair<const void*, std::uint64_t>, std::size_t> nibble_rows_;
   // The cache index of these blocks, when they are already resident.
   std::optional<std::size_t> q6k_cache_find(std::span<const std::byte> blocks) const;
   // Where cache entry `index` sits on the device.
@@ -376,7 +386,7 @@ class StageOps {
   // The index-returning twin of q6k_cache_stage, for a caller that keeps the entry (a W8A8 layer's rows read straight
   // out of the cache at every product): the entry's index, or nothing when the budget has no room (the caller stages
   // the bytes through the layer's own buffer instead). An allocation or upload failure is the caller's error.
-  Result<std::optional<std::size_t>> q6k_cache_stage_index(std::span<const std::byte> blocks);
+  Result<std::optional<std::size_t>> q6k_cache_stage_index(std::span<const std::byte> blocks, bool allow_find = true);
   // The streaming twin: the resident copy is made with the upload queued after `after_mark`, and its index comes
   // back (nothing, when the budget has no room). An allocation or upload failure is the caller's error.
   Result<std::optional<std::size_t>> q6k_cache_stage_async(std::span<const std::byte> blocks, std::uint64_t after_mark);
