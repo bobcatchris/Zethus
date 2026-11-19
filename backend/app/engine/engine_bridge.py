@@ -5989,18 +5989,21 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
     # connected core for its capabilities (TTL-cached) so the grant can happen without
     # the caller passing them. FORCE_ROUTE still wins inside route_for (priority 1);
     # no manifest route at all means no negotiation is attempted (priority 3).
-    if core_capabilities is None:
+    # A native-only family has NO legacy Python pipeline (_load_h3 refuses by name). If its route lands on the
+    # worker, the decision was made from a stale 'no core' reading (a negative probe is cached for 5 s, and a
+    # gateway started before the core can carry one across a whole session). Re-probe the core beyond the cache
+    # before accepting that legacy decision - the family cannot run that way at all.
+    native_only = family in ("ph3_image", "minimax_h3_image", "minimax_h3_image_hybrid")
+    if core_capabilities is None or native_only:
         from .ipc import force_route, production_route_for, connected_core_capabilities
-        if force_route() is None and production_route_for(family, hardware) is not None:
-            core_capabilities = connected_core_capabilities()
-            if core_capabilities is None:
-                # The family is natively qualified, so a failed capability read is a core that is momentarily
-                # busy (a job that has just finished is still unwinding on the control pipe), not proof that
-                # no core exists: the 0.5 s handshake can land inside that window and its 5 s negative cache
-                # would then send the job to a legacy route the family may not even have. One patient retry,
-                # past the negative cache.
-                time.sleep(0.75)
-                core_capabilities = connected_core_capabilities(timeout_s=2.0, refresh=True)
+        should_probe = force_route() is None and (production_route_for(family, hardware) is not None or native_only)
+        if should_probe:
+            live = connected_core_capabilities(timeout_s=2.0, refresh=True) if native_only else connected_core_capabilities()
+            if native_only and live is None:
+                time.sleep(0.75)  # a job that just finished can hold the control pipe through a short handshake
+                live = connected_core_capabilities(timeout_s=2.0, refresh=True)
+            if live is not None:
+                core_capabilities = live
     decision = route_for(job.get("model_id") or "", family, hardware=hardware,
                          core_capabilities=core_capabilities, shape=_job_shape(job, family),
                          inputs=_job_inputs(job))
