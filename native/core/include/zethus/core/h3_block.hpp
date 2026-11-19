@@ -269,6 +269,16 @@ class H3Block {
   static Result<H3Block> create(host::Context& context, const BlockDims& dims, DType activation, BlockWeightSource& weights,
                                 BlockOptions options = {}, bool with_adaln = true, bool with_gate = false);
 
+  // Resident weight sets (TransformerOptions::resident_blocks): every model block's layers loaded once into their own
+  // buffers, through the same birth and refill paths the streaming block runs. `use_resident(i)` swaps set i in - a
+  // handle move, nothing queued on the device. What the device cannot hold comes back as the OutOfMemory error that
+  // stopped the load, with the block left on its own born set (the streaming fallback stays whole).
+  Status make_resident(std::uint32_t blocks,
+                       const std::function<std::unique_ptr<BlockWeightSource>(std::uint32_t)>& source_for,
+                       const std::function<bool()>& cancel);
+  Status use_resident(std::uint32_t index);
+  bool resident_ready() const noexcept;
+
   H3Block(H3Block&&) noexcept;
   H3Block& operator=(H3Block&&) noexcept;
   H3Block(const H3Block&) = delete;

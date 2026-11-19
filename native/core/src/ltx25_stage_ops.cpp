@@ -2198,6 +2198,24 @@ Status StageOps::refill_int8_layer(LinearDevice& device, const std::string& what
   // without a find (the scratch is reused by the next layer, so its bytes are no identity). What does not fit goes
   // into the layer's own buffers as before, the unpacked bytes for a packed layer. The fields move together, after
   // both stages have succeeded, so a refusal leaves the layer whole.
+  if (!int8_rows_cache_enabled()) {
+    // the resident cache's reads are not trusted for the W8A8 rows until the open read-side question is settled: the
+    // rows and their scales go into the layer's own buffers, as every job ran before the cache reached this path
+    const std::uint64_t count = static_cast<std::uint64_t>(w.out_features) * w.in_features;
+    std::span<const std::byte> rows_bytes = std::as_bytes(w.q);
+    if (w.packed_int4) {
+      // the packed rows are unpacked here (the scratch holds them; the upload is synchronous)
+      if (nibble_scratch_.size() < count) nibble_scratch_.resize(static_cast<std::size_t>(count));
+      unpack_int4_rows(reinterpret_cast<const std::int8_t*>(w.q.data()), w.out_features, w.in_features, nibble_scratch_.data());
+      rows_bytes = std::as_bytes(std::span<const std::int8_t>(nibble_scratch_.data(), static_cast<std::size_t>(count)));
+    }
+    if (Status s = ctx->upload(device.weight, 0, rows_bytes); !s.ok()) return fail(std::move(s));
+    if (device.wscale) {
+      if (Status s = ctx->upload(*device.wscale, 0, std::as_bytes(std::span<const float>(w.scale))); !s.ok()) return fail(std::move(s));
+    }
+    if (Status s = finish_bias(); !s.ok()) return s;
+    return {};
+  }
   const std::uint64_t elements = static_cast<std::uint64_t>(w.out_features) * w.in_features;
   std::span<const std::byte> rows_bytes;
   bool skip_find = false;

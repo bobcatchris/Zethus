@@ -94,6 +94,8 @@ bool bounded(const BlockInputs& in) noexcept { return in.cancel != nullptr && st
 
 }  // namespace
 
+constexpr std::uint32_t kNoResidentSet = 0xFFFFFFFFu;  // no resident set is swapped into `linears` (h3_transformer.cpp names it kNone)
+
 const char* linear_slot_name(LinearSlot slot) noexcept {
   const auto index = index_of(slot);
   return index < kLinearNames.size() ? kLinearNames[index] : "?";
@@ -320,9 +322,23 @@ struct H3Block::Impl : StageOps {
   Status finish(const BlockInputs& in, bool capture, BlockResult& result);
   Result<BlockResult> run(const BlockInputs& in, bool capture);
   Status reload(BlockWeightSource& weights);
+  Status make_resident(std::uint32_t blocks,
+                       const std::function<std::unique_ptr<BlockWeightSource>(std::uint32_t)>& source_for,
+                       const std::function<bool()>& cancel);
+  Status use_resident(std::uint32_t index);
+  bool resident_ready() const noexcept;
+  Result<LinearDevice> allocate_like(const LinearDevice& like, const std::string& what);
 
   // Weight streaming that overlaps the compute (H3Block::prefetch): a second set of the layers' and vectors' buffers, written on the plugin's
   // copy stream while `linears` and `vectors` are read by the run, and swapped in by activate_prefetched.
+  // Resident weight sets (TransformerOptions::resident_blocks via H3Block::make_resident): every model block's layers
+  // and vectors, loaded once through the same birth and refill paths the streaming block runs. `use_resident` swaps a
+  // set in - a handle move per slot, nothing queued on the device - and the run reads it. The scratch stays the one the
+  // streaming block has: the blocks run one at a time, so fifty scratch sets (some nine gigabytes on the image models)
+  // would only push the card's dedicated reading into the spill guard's verdict.
+  std::vector<std::vector<std::optional<LinearDevice>>> resident_sets_;  // by block index, then LinearSlot
+  std::vector<std::vector<host::Buffer>> resident_vectors_;              // by block index, then VectorSlot
+  std::uint32_t resident_set_{kNoResidentSet};                                    // the set currently swapped into `linears`
   std::vector<std::optional<LinearDevice>> standby_linears;  // by LinearSlot, like `linears`; empty until the first prefetch
   std::vector<host::Buffer> standby_vectors;                  // by VectorSlot
   bool standby_ready{false};                                  // a prefetch's uploads are queued and the set has not been activated
@@ -1515,6 +1531,16 @@ Status H3Block::activate_prefetched() { return impl_->activate_prefetched(); }
 bool H3Block::has_prefetched() const noexcept { return impl_->standby_ready; }
 bool H3Block::can_prefetch() const noexcept { return !impl_->unstreamable_layer().has_value(); }
 
+Status H3Block::make_resident(std::uint32_t blocks,
+                              const std::function<std::unique_ptr<BlockWeightSource>(std::uint32_t)>& source_for,
+                              const std::function<bool()>& cancel) {
+  return impl_->make_resident(blocks, source_for, cancel);
+}
+
+Status H3Block::use_resident(std::uint32_t index) { return impl_->use_resident(index); }
+
+bool H3Block::resident_ready() const noexcept { return impl_->resident_ready(); }
+
 Result<std::vector<std::vector<float>>> H3Block::adaln_tables(std::span<const std::span<const float>> time_embeddings) {
   return impl_->adaln_tables(time_embeddings);
 }
@@ -1539,6 +1565,127 @@ bool H3Block::flash_supported(const host::Context& context, std::uint32_t head_d
   d.attn_key_rows = 16;
   return context.op_check(d).ok();
 }
+
+// The device buffers of a layer shaped like `like`, empty until the refill writes them: the int8 rows and their scales
+// (a W4A8 layer's rows are decoded into the same shape at its birth, so it is int8-shaped here), or the dense weight in
+// the activation type with its bias beside it. Nothing else rides a set: the run's scratch is the streaming block's.
+Result<LinearDevice> H3Block::Impl::allocate_like(const LinearDevice& like, const std::string& what) {
+  const auto fail = [&what](Error e) {
+    e.message = what + ": " + e.message;
+    return e;
+  };
+  if (like.int8) {
+    if (like.bias) return fail(make_error(Errc::Unsupported, what + ": a W8A8 layer with a bias has no resident set"));
+    Result<LinearDevice> made = allocate_int8_like(like, what);
+    return made;
+  }
+  Result<host::Buffer> weight = ctx->allocate(std::max<std::uint64_t>(like.weight.size_bytes(), 16));
+  if (!weight) return fail(std::move(weight).take_error());
+  LinearDevice device{std::move(weight).value(), std::nullopt, std::nullopt, like.out, like.in, like.group};
+  if (like.bias) {
+    Result<host::Buffer> bias = ctx->allocate(std::max<std::uint64_t>(like.bias->size_bytes(), 16));
+    if (!bias) return fail(std::move(bias).take_error());
+    device.bias.emplace(std::move(bias).value());
+    if (like.bias_act) {
+      Result<host::Buffer> bias_act = ctx->allocate(std::max<std::uint64_t>(like.bias_act->size_bytes(), 16));
+      if (!bias_act) return fail(std::move(bias_act).take_error());
+      device.bias_act.emplace(std::move(bias_act).value());
+    }
+  }
+  return device;
+}
+
+Status H3Block::Impl::make_resident(std::uint32_t blocks,
+                                    const std::function<std::unique_ptr<BlockWeightSource>(std::uint32_t)>& source_for,
+                                    const std::function<bool()>& cancel) {
+  // Set 0 is what the block was born with (the reload of block 0 at create): its buffers move into the table, and every
+  // other set is cloned from its shapes and filled by the refills - the same writes the streaming block pays per pass,
+  // paid once here. The working `linears` and `vectors` end empty; `use_resident` swaps a set in before the block runs.
+  const auto what_for = [](std::uint32_t j) { return strf("resident set %u", j); };
+  const auto give_up = [&]() {
+    // the working vectors are empty leftovers; set 0 goes back in and the streaming fallback keeps its born block
+    linears = std::move(resident_sets_[0]);
+    vectors = std::move(resident_vectors_[0]);
+    resident_sets_.clear();
+    resident_vectors_.clear();
+    resident_set_ = kNoResidentSet;
+  };
+  resident_sets_.resize(blocks);
+  resident_vectors_.resize(blocks);
+  resident_sets_[0] = std::move(linears);
+  resident_vectors_[0] = std::move(vectors);
+  for (std::uint32_t j = 1; j < blocks; ++j) {
+    if (cancel && cancel()) {
+      give_up();
+      return make_error(Errc::Cancelled, "cancelled while the resident sets loaded");
+    }
+    // a fresh set shaped like set 0: the layer devices carry empty buffers the refill writes (the same writes the
+    // streaming block pays per pass, paid once here), and the vectors carry buffers the reload uploads into
+    std::vector<std::optional<LinearDevice>> fresh(kLinearSlotCount);
+    for (std::size_t i = 0; i < kLinearSlotCount; ++i) {
+      if (!resident_sets_[0][i]) continue;
+      const std::string layer_what =
+          strf("%s, layer '%s'", what_for(j).c_str(), linear_slot_name(static_cast<LinearSlot>(i)));
+      Result<LinearDevice> made = allocate_like(*resident_sets_[0][i], layer_what);
+      if (!made) {
+        give_up();
+        return std::move(made).take_error();
+      }
+      fresh[i].emplace(std::move(made).value());
+    }
+    std::vector<host::Buffer> fresh_vectors;
+    fresh_vectors.reserve(kVectorSlotCount);
+    for (std::size_t i = 0; i < kVectorSlotCount; ++i) {
+      Result<host::Buffer> made = ctx->allocate(std::max<std::uint64_t>(resident_vectors_[0][i].size_bytes(), 16));
+      if (!made) {
+        give_up();
+        return std::move(made).take_error();
+      }
+      fresh_vectors.push_back(std::move(made).value());
+    }
+    std::swap(linears, fresh);
+    std::swap(vectors, fresh_vectors);
+    const std::unique_ptr<BlockWeightSource> source = source_for(j);
+    if (Status s = reload(*source); !s.ok()) {
+      std::swap(linears, fresh);
+      std::swap(vectors, fresh_vectors);
+      give_up();
+      return s;
+    }
+    std::swap(linears, fresh);
+    std::swap(vectors, fresh_vectors);
+    resident_sets_[j] = std::move(fresh);
+    resident_vectors_[j] = std::move(fresh_vectors);
+  }
+  return {};
+}
+
+Status H3Block::Impl::use_resident(std::uint32_t index) {
+  if (resident_set_ == index) return {};
+  // the set the working vectors hold is the one `resident_set_` names: its content goes back to its own slot first
+  // (a plain swap against the incoming set would walk every set's content one slot per use), then the incoming set
+  // comes to the working vectors
+  if (resident_set_ != kNoResidentSet) {
+    std::swap(linears, resident_sets_[resident_set_]);
+    std::swap(vectors, resident_vectors_[resident_set_]);
+  }
+  std::swap(linears, resident_sets_[index]);
+  std::swap(vectors, resident_vectors_[index]);
+  resident_set_ = index;
+  {  // the arena-stats flag doubles as the resident walk's trace
+    static const bool trace = [] {
+      const char* gate = std::getenv("ZETHUS_Q6K_ARENA_STATS");
+      return gate != nullptr && gate[0] != 0;
+    }();
+    if (trace) {
+      std::fprintf(stderr, "[h3set] use %u: linears %zu slots, vectors %zu buffers", index, linears.size(), vectors.size());
+      std::fputc(10, stderr);
+    }
+  }
+  return {};
+}
+
+bool H3Block::Impl::resident_ready() const noexcept { return !resident_sets_.empty(); }
 
 Result<H3Block> H3Block::create(host::Context& context, const BlockDims& dims, DType activation, BlockWeightSource& weights,
                                 BlockOptions options, bool with_adaln, bool with_gate) {
