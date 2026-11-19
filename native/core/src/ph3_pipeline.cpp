@@ -245,6 +245,7 @@ Result<Ph3ImageResult> generate_image(host::Context& context, const Ph3ImageFile
   pjob.audio_shift = 1.0;
   pjob.fps = 24.0;
   pjob.grid_max_t = 1.0;
+  pjob.resident_budget_mb = job.resident_budget_mb;
   pjob.seed = job.seed;
   pjob.attention = job.attention;
   pjob.activation = job.activation;

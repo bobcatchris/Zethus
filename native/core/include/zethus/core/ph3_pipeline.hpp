@@ -41,6 +41,9 @@ struct Ph3ImageJob {
   // from the start image's latent mixed with that much noise). The image is encoded with the in-core VAE encoder.
   std::vector<float> start_rgb;
   float denoise{1.0F};
+  // The gateway's resident budget (SETTINGS resident_budget_mb): the H3 transformer's weight cache fills to exactly
+  // this many MiB, instead of what was free less the job's computed reserve. 0: the computed budget, as always.
+  std::uint32_t resident_budget_mb{0};
 };
 
 struct Ph3Callbacks {

@@ -396,6 +396,8 @@ Status StageOps::refill_encoded_layer(LinearDevice& device, const std::string& w
   if (Status s = check_encoded_layer(what, w, want_out, want_in); !s.ok()) return s;
   if (Status s = check_target(device, what, w.out_features, w.in_features, w.rotation_group, !w.bias.empty()); !s.ok()) return s;
   device.fp4.active = false;  // written another way: the layer's product reads `weight` (ABI 1.19)
+  device.weight_cache.reset();  // the layer's rows are written into its own buffer from here on
+  device.wscale_cache.reset();
   const auto fail = [&what](Status s) {
     Error e = std::move(s).take_error();
     e.message = what + ": " + e.message;
@@ -445,6 +447,8 @@ Status StageOps::refill_quantized_layer(LinearDevice& device, const std::string&
   if (Status s = check_quantized_shape(what, w, want_out, want_in); !s.ok()) return s;
   if (Status s = check_target(device, what, w.out_features, w.in_features, w.rotation_group, !w.bias.empty()); !s.ok()) return s;
   device.fp4.active = false;  // written another way: the layer's product reads `weight` (ABI 1.19)
+  device.weight_cache.reset();  // the layer's rows are written into its own buffer from here on
+  device.wscale_cache.reset();
   const auto fail = [&what](Status s) {
     Error e = std::move(s).take_error();
     e.message = what + ": " + e.message;
@@ -515,14 +519,22 @@ std::optional<std::size_t> StageOps::q6k_cache_find(std::span<const std::byte> b
 std::uint64_t StageOps::q6k_cache_budget_bytes() {
   if (!q6k_cache_budget) {
     // Settled once, when the cache first fills: what the device had free, less the reserve, unless the diagnostic
-    // variable names a budget of its own. A backend that reports no memory leaves the cache off.
+    // variable names a budget of its own. A backend that reports no memory leaves the cache off. The reserve is the
+    // caller's own (BlockOptions::q6k_cache_reserve_bytes: the H3 pipeline computes the job's working set, streaming
+    // standby included) when it named one; a stage nobody sized keeps the flat floor.
     std::uint64_t budget = 0;
     if (const char* text = std::getenv("ZETHUS_Q6K_CACHE_MB"); text != nullptr && *text != '\0') {
       budget = std::strtoull(text, nullptr, 10) << 20;
       q6k_cache_budget_named = true;
+    } else if (options.q6k_cache_budget_bytes != 0) {
+      // the job's own word (BlockOptions::q6k_cache_budget_bytes, from the gateway's resident_budget_mb): the cache
+      // fills to exactly this, whatever the device reported free
+      budget = options.q6k_cache_budget_bytes;
+      q6k_cache_budget_named = true;
     } else if (Result<host::DeviceInfo> info = ctx->info(); info && info.value().free_memory_bytes > 0) {
-      constexpr std::uint64_t kReserveBytes = 3ull << 30;  // the dense weight workspace, activations, standby and heads
-      if (info.value().free_memory_bytes > kReserveBytes) budget = info.value().free_memory_bytes - kReserveBytes;
+      const std::uint64_t reserve =
+          options.q6k_cache_reserve_bytes != 0 ? options.q6k_cache_reserve_bytes : 3ull << 30;  // the dense weight workspace, activations, standby and heads
+      if (info.value().free_memory_bytes > reserve) budget = info.value().free_memory_bytes - reserve;
     }
     q6k_cache_budget = budget;
   }
@@ -532,6 +544,16 @@ std::uint64_t StageOps::q6k_cache_budget_bytes() {
 BufferRef StageOps::q6k_cache_ref(std::size_t index) const {
   const Q6kCacheEntry& entry = q6k_cache[index];
   return BufferRef{&q6k_slabs[entry.slab], entry.offset};
+}
+
+BufferRef StageOps::int8_rows_ref(const LinearDevice& layer) const {
+  if (layer.weight_cache) return q6k_cache_ref(*layer.weight_cache);
+  return BufferRef{&layer.weight, 0};
+}
+
+BufferRef StageOps::int8_wscale_ref(const LinearDevice& layer) const {
+  if (layer.wscale_cache) return q6k_cache_ref(*layer.wscale_cache);
+  return BufferRef{&*layer.wscale, 0};
 }
 
 // The packer's sizes (Z-299), read when the first entry is placed: the arena of a plan is kQ6kArenaDefaultBytes unless the diagnostic
@@ -674,6 +696,20 @@ Result<BufferRef> StageOps::q6k_cache_stage(std::span<const std::byte> blocks) {
   return q6k_cache_ref(q6k_cache.size() - 1);
 }
 
+Result<std::optional<std::size_t>> StageOps::q6k_cache_stage_index(std::span<const std::byte> blocks) {
+  if (const std::optional<std::size_t> hit = q6k_cache_find(blocks)) return hit;
+  const std::uint64_t budget = q6k_cache_budget_bytes();
+  if (blocks.size() > budget - std::min(q6k_cache_used, budget)) return std::optional<std::size_t>{};
+  Result<std::pair<std::size_t, std::uint64_t>> place = q6k_cache_place(blocks.size());
+  if (!place) return std::move(place).take_error();
+  const auto [slab, offset] = place.value();
+  if (slab == kQ6kNoRoom) return std::optional<std::size_t>{};  // the card's own ceiling: staged through the scratch
+  if (Status s = ctx->upload(q6k_slabs[slab], offset, blocks); !s.ok()) return std::move(s).take_error();
+  q6k_cache.push_back(Q6kCacheEntry{blocks.data(), blocks.size(), slab, offset});
+  q6k_cache_used += blocks.size();
+  return std::optional<std::size_t>{q6k_cache.size() - 1};
+}
+
 Result<std::optional<std::size_t>> StageOps::q6k_cache_stage_async(std::span<const std::byte> blocks, std::uint64_t after_mark) {
   if (const std::optional<std::size_t> hit = q6k_cache_find(blocks)) return hit;
   const std::uint64_t budget = q6k_cache_budget_bytes();
@@ -696,6 +732,8 @@ Status StageOps::refill_blockquant_layer(LinearDevice& device, const std::string
   if (Status s = check_blockquant_shape(what, w, want_out, want_in); !s.ok()) return s;
   if (Status s = check_target(device, what, w.out_features, w.in_features, 0, !w.bias.empty()); !s.ok()) return s;
   device.fp4.active = false;  // written another way: the layer's product reads `weight` (ABI 1.19)
+  device.weight_cache.reset();  // the layer's rows are written into its own buffer from here on
+  device.wscale_cache.reset();
   const auto fail = [&what](Status s) {
     Error e = std::move(s).take_error();
     e.message = what + ": " + e.message;
@@ -765,6 +803,8 @@ Status StageOps::refill_nvfp4_layer(LinearDevice& device, const std::string& wha
   if (Status s = check_nvfp4_shape(what, w, want_out, want_in); !s.ok()) return s;
   if (Status s = check_target(device, what, w.out_features, w.in_features, 0, !w.bias.empty()); !s.ok()) return s;
   device.fp4.active = false;  // written another way: the layer's product reads `weight` (ABI 1.19)
+  device.weight_cache.reset();  // the layer's rows are written into its own buffer from here on
+  device.wscale_cache.reset();
   const auto fail = [&what](Status s) {
     Error e = std::move(s).take_error();
     e.message = what + ": " + e.message;
@@ -916,6 +956,8 @@ Result<LinearDevice> StageOps::upload_w4a8_layer(const std::string& what, const 
 
 Status StageOps::refill_w4a8_layer(LinearDevice& device, const std::string& what, const W4a8Linear& w, std::uint32_t want_out, std::uint32_t want_in) {
   if (Status s = check_w4a8_layer(what, w, want_out, want_in); !s.ok()) return s;
+  device.weight_cache.reset();  // the rows are formed into the layer's own buffer from here on
+  device.wscale_cache.reset();
   if (!device.int8 || !device.wscale || device.out != w.out_features || device.in != w.in_features || device.group != w.rotation_group) {
     return make_error(Errc::InvalidArgument, strf("%s is [%u, %u] with ConvRot group %u, the W8A8 buffers it replaces hold [%u, %u] with group %u%s", what.c_str(),
                                                   w.out_features, w.in_features, w.rotation_group, device.out, device.in, device.group,
@@ -1638,6 +1680,10 @@ Status StageOps::activate_layer(LinearDevice& device, const std::string& what, W
     return make_error(Errc::Internal, what + ": a layer waiting as W4A8 indices cannot be kept by the resident bank");
   }
   device.fp4.active = false;  // whatever the layer was, the set that follows is applied through `weight` unless it is NVFP4 codes kept for the 4-bit product
+  // whatever the layer read before, the set that follows decides anew: only the Int8 standby that names resident-cache
+  // entries (below) leaves the layer reading the cache
+  device.weight_cache.reset();
+  device.wscale_cache.reset();
   switch (standby.kind) {
     case LinearDevice::Standby::Kind::None:
       return make_error(Errc::Internal, what + ": the layer was activated and nothing had been prefetched into it");
@@ -1740,6 +1786,17 @@ Status StageOps::activate_layer(LinearDevice& device, const std::string& what, W
       break;
     case LinearDevice::Standby::Kind::Int8:
       // The rows and their scales are what the layer's product reads: they are swapped in, and no operation is queued (nothing is decoded).
+      // When the standby names resident-cache entries the entries move onto the layer instead (the ones the layer named go back to the
+      // standby, where the next prefetch overwrites them), and the buffers stay what they were.
+      if (standby.weight_cache && standby.wscale_cache) {
+        if (!device.int8) {
+          return make_error(Errc::Internal, what + ": a W8A8 standby was activated on a layer that is not a W8A8 layer");
+        }
+        std::swap(device.weight_cache, standby.weight_cache);
+        std::swap(device.wscale_cache, standby.wscale_cache);
+        ++counts.device_layers;
+        break;
+      }
       if (!device.int8 || !device.wscale || !standby.weight || !standby.scale) {
         return make_error(Errc::Internal, what + ": a W8A8 standby was activated on a layer that is not a W8A8 layer, or one of its buffers is missing");
       }
@@ -1758,7 +1815,16 @@ Status StageOps::activate_layer(LinearDevice& device, const std::string& what, W
 
 void StageOps::deactivate_layer(LinearDevice& device) {
   LinearDevice::Standby& standby = device.standby;
-  // the swaps of a kept activation, in the other direction: the set's buffers come back, the layer's own go where they were
+  // the swaps of a kept activation, in the other direction: the set's buffers come back, the layer's own go where they were. A kept Int8
+  // activation that reads the resident cache moves its entries back instead, and one whose entries are gone (the standby was restaged
+  // through the buffers) leaves the layer on its own buffers.
+  if (standby.kind == LinearDevice::Standby::Kind::Int8 && standby.weight_cache && standby.wscale_cache) {
+    std::swap(device.weight_cache, standby.weight_cache);
+    std::swap(device.wscale_cache, standby.wscale_cache);
+  } else {
+    device.weight_cache.reset();
+    device.wscale_cache.reset();
+  }
   if (standby.kind == LinearDevice::Standby::Kind::Encoded) std::swap(device.weight, *standby.weight);
   if (standby.kind == LinearDevice::Standby::Kind::Int8 && device.wscale && standby.weight && standby.scale) {
     std::swap(device.weight, *standby.weight);
@@ -2029,7 +2095,8 @@ Result<LinearDevice> StageOps::upload_int8_layer(const std::string& what, const 
 Status StageOps::refill_int8_layer(LinearDevice& device, const std::string& what, const QuantizedLinear& w, std::uint32_t want_out,
                                    std::uint32_t want_in) {
   if (Status s = check_int8_layer(what, w, want_out, want_in); !s.ok()) return s;
-  if (!device.int8 || !device.wscale || device.out != w.out_features || device.in != w.in_features || device.group != w.rotation_group) {
+  if (!device.int8 || (!device.wscale && !device.wscale_cache) || device.out != w.out_features || device.in != w.in_features ||
+      device.group != w.rotation_group) {
     return make_error(Errc::InvalidArgument, strf("%s is [%u, %u] with ConvRot group %u, the W8A8 buffers it replaces hold [%u, %u] with group %u%s", what.c_str(),
                                                   w.out_features, w.in_features, w.rotation_group, device.out, device.in, device.group,
                                                   device.int8 ? "" : " (the layer is not a W8A8 layer)"));
@@ -2043,8 +2110,25 @@ Status StageOps::refill_int8_layer(LinearDevice& device, const std::string& what
     return make_error(Errc::InvalidArgument, strf("%s %s, the layer it replaces %s", what.c_str(), w.bias.empty() ? "has no bias" : "has a bias",
                                                   device.bias.has_value() ? "has one" : "has none"));
   }
+  // The rows and their scales join the resident cache where the budget holds them: once in, every later pass of the
+  // same block reads them there (an entry is known by the view it came from, and a block's rows are one view of the
+  // mapped checkpoint) and the block is never copied over the bus again. What does not fit goes into the layer's own
+  // buffers as before. The fields move together, after both stages have succeeded, so a refusal leaves the layer whole.
+  {
+    Result<std::optional<std::size_t>> rows = q6k_cache_stage_index(std::as_bytes(w.q));
+    if (!rows) return fail(std::move(rows).take_error());
+    Result<std::optional<std::size_t>> scales = q6k_cache_stage_index(std::as_bytes(std::span<const float>(w.scale)));
+    if (!scales) return fail(std::move(scales).take_error());
+    device.weight_cache = rows.value();
+    device.wscale_cache = scales.value();
+    if (rows.value().has_value() && scales.value().has_value()) return {};  // both resident: the own buffers stay what they were
+    device.weight_cache.reset();
+    device.wscale_cache.reset();
+  }
   if (Status s = ctx->upload(device.weight, 0, std::as_bytes(w.q)); !s.ok()) return fail(std::move(s));
-  if (Status s = ctx->upload(*device.wscale, 0, std::as_bytes(std::span<const float>(w.scale))); !s.ok()) return fail(std::move(s));
+  if (device.wscale) {
+    if (Status s = ctx->upload(*device.wscale, 0, std::as_bytes(std::span<const float>(w.scale))); !s.ok()) return fail(std::move(s));
+  }
   if (device.bias) {
     if (Status s = upload_into(*device.bias, kAux, w.bias); !s.ok()) return fail(std::move(s));
     if (device.bias_act) {
@@ -2087,6 +2171,21 @@ Status StageOps::refill_int8_layer_async(LinearDevice& device, const std::string
     e.message = what + ": " + e.message;
     return e;
   };
+  // The rows and their scales join the resident cache where the budget holds them, the upload queued after the same
+  // mark the buffers would have had (the reads of the product come after the activation, which comes after the mark):
+  // the standby names the entries, and the activation moves them onto the layer. What does not fit goes into the
+  // standby's buffers as before. The fields move together, after both stages have succeeded.
+  {
+    Result<std::optional<std::size_t>> rows = q6k_cache_stage_async(std::as_bytes(w.q), after_mark);
+    if (!rows) return fail(std::move(rows).take_error());
+    Result<std::optional<std::size_t>> scales = q6k_cache_stage_async(std::as_bytes(std::span<const float>(w.scale)), after_mark);
+    if (!scales) return fail(std::move(scales).take_error());
+    if (rows.value().has_value() && scales.value().has_value()) {
+      device.weight_cache = rows.value();
+      device.wscale_cache = scales.value();
+      return {};
+    }
+  }
   if (Status s = ctx->upload_async(device.weight, 0, std::as_bytes(w.q), after_mark); !s.ok()) return fail(std::move(s));
   if (Status s = ctx->upload_async(*device.wscale, 0, std::as_bytes(std::span<const float>(w.scale)), after_mark); !s.ok()) return fail(std::move(s));
   return {};
@@ -2099,7 +2198,7 @@ Status StageOps::upload_into_async(const host::Buffer& dst, DType type, std::spa
 
 Status StageOps::int8_product(const LinearDevice& layer, const BufferRef& input, std::uint64_t rows, std::uint64_t part_row0,
                               std::uint64_t part_rows, const BufferRef& dst, DType dst_type) {
-  if (!layer.int8 || !layer.wscale) return make_error(Errc::Internal, "int8_product was asked of a layer that is not a W8A8 layer");
+  if (!layer.int8 || (!layer.wscale && !layer.wscale_cache)) return make_error(Errc::Internal, "int8_product was asked of a layer that is not a W8A8 layer");
   if (!acc || !qscale) return make_error(Errc::Internal, "the W8A8 scratch (the int32 sums, the row scales) does not exist");
   if (part_row0 + part_rows > layer.out) {
     return make_error(Errc::Internal, strf("int8_product: rows %llu to %llu of a layer of %u", static_cast<unsigned long long>(part_row0),
@@ -2112,6 +2211,7 @@ Status StageOps::int8_product(const LinearDevice& layer, const BufferRef& input,
                                            static_cast<unsigned long long>(chunk * part_rows)));
   }
   const std::uint64_t out_bytes = dtype_size(dst_type);
+  const BufferRef wscale = int8_wscale_ref(layer);
   for (std::uint64_t r0 = 0; r0 < rows; r0 += chunk) {
     const std::uint64_t n = std::min(chunk, rows - r0);
     if (Status s = int8_sums(layer, input, r0, n, part_row0, part_rows, *acc); !s.ok()) return s;
@@ -2119,7 +2219,7 @@ Status StageOps::int8_product(const LinearDevice& layer, const BufferRef& input,
     d.aux_dtype = code(kAux);
     if (Status s = run_op(d, {{&*acc, 0},
                               {&*qscale, r0 * kAuxBytes},
-                              {&*layer.wscale, part_row0 * kAuxBytes},
+                              {wscale.buffer, wscale.offset_bytes + part_row0 * kAuxBytes},
                               {dst.buffer, dst.offset_bytes + r0 * part_rows * out_bytes}});
         !s.ok()) {
       return s;
@@ -2139,6 +2239,7 @@ Status StageOps::int8_product(const LinearDevice& layer, const BufferRef& input,
 Status StageOps::int8_sums(const LinearDevice& layer, const BufferRef& input, std::uint64_t r0, std::uint64_t n, std::uint64_t part_row0,
                            std::uint64_t part_rows, const host::Buffer& sums) {
   const std::uint64_t in = layer.in;
+  const BufferRef rows = int8_rows_ref(layer);
   GemmShape g;
   g.m = static_cast<std::int64_t>(n);
   g.n = static_cast<std::int64_t>(part_rows);
@@ -2149,7 +2250,7 @@ Status StageOps::int8_sums(const LinearDevice& layer, const BufferRef& input, st
   g.compute = DType::I32;
   g.lda = g.ldb = static_cast<std::int64_t>(in);
   g.ldc = static_cast<std::int64_t>(part_rows);
-  return detail::run_gemm(*ctx, int8_gemm, g, {input.buffer, input.offset_bytes + r0 * in}, {&layer.weight, part_row0 * in}, {&sums, 0});
+  return detail::run_gemm(*ctx, int8_gemm, g, {input.buffer, input.offset_bytes + r0 * in}, {rows.buffer, rows.offset_bytes + part_row0 * in}, {&sums, 0});
 }
 
 Status StageOps::swiglu_acc(const BufferRef& gate_sums, const BufferRef& value_sums, const BufferRef& row_scale, const BufferRef& gate_scale,

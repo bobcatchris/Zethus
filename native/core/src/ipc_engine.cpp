@@ -1955,7 +1955,7 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
                            const std::function<void(Clock::time_point)>& finish_cancelled, std::int64_t seed,
                            const SettingsRequest& applied) {
   if (is_ph3_family(job->model.family)) {
-    run_ph3_image(job, finish, fail, cancelled_at, finish_cancelled, seed);
+    run_ph3_image(job, finish, fail, cancelled_at, finish_cancelled, seed, applied);
     return;
   }
   if (is_h3_family(job->model.family)) {
@@ -3283,7 +3283,8 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
 void JobEngine::run_ph3_image(const std::shared_ptr<Job>& job, const std::function<void(Event)>& finish,
                               const std::function<void(const std::string&)>& fail,
                               const std::function<std::optional<Clock::time_point>()>& cancelled_at,
-                              const std::function<void(Clock::time_point)>& finish_cancelled, std::int64_t seed) {
+                              const std::function<void(Clock::time_point)>& finish_cancelled, std::int64_t seed,
+                              const SettingsRequest& applied) {
   const GenerateSpec& spec = job->spec;
   const auto begun = Clock::now();
   const auto wall = [&] { return rounded(seconds_of(Clock::now() - begun), 1000.0); };
@@ -3360,6 +3361,7 @@ void JobEngine::run_ph3_image(const std::shared_ptr<Job>& job, const std::functi
       return;
     }
   }
+  job_spec.resident_budget_mb = applied.resident_budget_mb;
   job_spec.output_file = config_.output_dir / "images" / (job->id + ".png");
   job_spec.denoise = static_cast<float>(spec.denoising_strength > 0.0 && spec.denoising_strength <= 1.0 ? spec.denoising_strength : 1.0);
   std::uint32_t start_run_steps = 0;  // img2img runs the ladder's tail; 0 = text-to-image (the full ladder)

@@ -1189,6 +1189,11 @@ Result<PipelineResult> H3PipelineRunner::run(const PipelineJob& job, const Pipel
     options.block.q6k_cache_reserve_bytes =
         std::max(ltx25::BlockOptions::kBaseReserveBytes, runtime_reserve) + desktop_bytes;
   }
+  // The gateway's resident budget (PipelineJob::resident_budget_mb): the weight cache fills to exactly this, whatever
+  // the reserve computed. A video job sends none (0), and its own reserve keeps the cache at its computed size.
+  if (job.resident_budget_mb != 0) {
+    options.block.q6k_cache_budget_bytes = static_cast<std::uint64_t>(job.resident_budget_mb) << 20;
+  }
   options.cancel = callbacks.cancelled;
   options.engine_call_casts = job.engine_call_casts;
   if (!job.tap_dir.empty()) {

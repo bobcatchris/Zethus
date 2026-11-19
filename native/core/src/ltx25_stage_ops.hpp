@@ -49,6 +49,11 @@ struct LinearDevice {
   // block in the layer's own standby (Standby::Kind::W4a8: the indices, the group scales, the codebook and the row scales, decoded into `weight` at the activation), not in
   // a second set of int8 layers.
   bool w4a8{false};
+  // ABI 1.21: a W8A8 layer whose int8 rows (and their row scales) sit in the resident cache (StageOps::q6k_cache) instead of in `weight` (and
+  // `wscale`): the product reads the cache entries (StageOps::int8_rows_ref / ::int8_wscale_ref), and the buffers `weight` and `wscale` hold,
+  // stay what the last uncached fill left them (they are read only where the cache field is empty). The entries never expire while the stage
+  // lives, so a block whose rows were once cached is never copied over the bus again.
+  std::optional<std::size_t> weight_cache, wscale_cache;
 
   // A low-rank adapter beside the layer (Z-179, StageOps::add_branches): the layer's output gets `factor * B (A x)` added, A being [rank, in] and B
   // [out, rank] in the activation type, x the layer's input as the layer received it (not its ConvRot rotation, not its int8 quantization). The
@@ -78,6 +83,9 @@ struct LinearDevice {
     std::optional<host::Buffer> q;       // Quantized: the int8 rows, [out, in]
     std::optional<host::Buffer> scale;   // Quantized and Int8: the rows' float32 scales, [out]
     std::optional<host::Buffer> weight;  // Encoded: the weight in the activation type, as `weight` holds it; Int8: the int8 rows, as `weight` holds them
+    // Int8, when the rows (and their scales) were staged into the resident cache (StageOps::refill_int8_layer_async): the entries the
+    // activation moves onto the layer (LinearDevice::weight_cache / ::wscale_cache) instead of the buffers it swaps.
+    std::optional<std::size_t> weight_cache, wscale_cache;
     std::optional<host::Buffer> blocks;  // BlockQuant (ABI 1.15): the Q6_K blocks, [out, (in / 256) * 210] as bytes
     std::optional<std::size_t> blocks_cache;  // BlockQuant, when the blocks already sit in the resident cache: its index there
     std::optional<host::Buffer> bias;    // float32, when the layer has a bias
@@ -365,9 +373,17 @@ class StageOps {
   // buffer (the caller stages the blocks through the scratch instead). An allocation or upload failure is the
   // caller's error.
   Result<BufferRef> q6k_cache_stage(std::span<const std::byte> blocks);
+  // The index-returning twin of q6k_cache_stage, for a caller that keeps the entry (a W8A8 layer's rows read straight
+  // out of the cache at every product): the entry's index, or nothing when the budget has no room (the caller stages
+  // the bytes through the layer's own buffer instead). An allocation or upload failure is the caller's error.
+  Result<std::optional<std::size_t>> q6k_cache_stage_index(std::span<const std::byte> blocks);
   // The streaming twin: the resident copy is made with the upload queued after `after_mark`, and its index comes
   // back (nothing, when the budget has no room). An allocation or upload failure is the caller's error.
   Result<std::optional<std::size_t>> q6k_cache_stage_async(std::span<const std::byte> blocks, std::uint64_t after_mark);
+  // Where a W8A8 layer's int8 rows (or its row scales) are read from: the resident cache's entry when the layer names
+  // one (LinearDevice::weight_cache / ::wscale_cache), else the layer's own buffer.
+  BufferRef int8_rows_ref(const LinearDevice& layer) const;
+  BufferRef int8_wscale_ref(const LinearDevice& layer) const;
   std::uint64_t q6k_cache_budget_bytes();
   // The quantized rows and the scales on their way to DEQUANT_INT8, kept between layers and grown to the largest layer seen.
   std::optional<host::Buffer> dequant_q, dequant_scale;

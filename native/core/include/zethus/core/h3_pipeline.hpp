@@ -280,6 +280,10 @@ struct PipelineJob {
   // overlapping the schedule with the uniform shifted grid - for a checkpoint distilled on its own non-uniform grid
   // (MiniMax-H3-Image), whose sampler ladder is that grid, so step i takes head i (a one-hot plan).
   std::optional<std::vector<std::vector<double>>> native_pdd_plans;
+  // The gateway's resident budget (SETTINGS resident_budget_mb): the transformer's weight cache fills to exactly this
+  // many MiB, instead of what was free less the job's computed reserve. 0: the computed budget, as always (a video
+  // job's reserve dwarfs any cache, so its blocks stream as they always did).
+  std::uint32_t resident_budget_mb{0};
   // False keeps the final latents in PipelineResult::video_latent / audio_latent; true writes the two safetensors files the
   // gateway's H3 post-stage reads. Native-only families decode in-core and leave this false.
   bool export_latents{true};

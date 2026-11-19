@@ -119,6 +119,10 @@ struct BlockOptions {
   std::uint64_t desktop_bytes{0};
   // Explicit reserve override in bytes (0 means compute from stage2_tokens and desktop_bytes).
   std::uint64_t q6k_cache_reserve_bytes{0};
+  // A named budget for the resident cache (the job's resident_budget_mb, the gateway's SETTINGS knob): when nonzero
+  // the cache fills to exactly this many bytes, instead of what was free less q6k_cache_reserve_bytes. ZETHUS_Q6K_CACHE_MB
+  // (the diagnostic) still beats it.
+  std::uint64_t q6k_cache_budget_bytes{0};
 
   static constexpr double predicted_core_peak_mb(std::uint32_t tokens) noexcept {
     return kStage2PeakBaseMb + static_cast<double>(tokens) * kStage2PeakMbPerToken;
