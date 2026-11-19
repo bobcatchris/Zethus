@@ -946,8 +946,14 @@ FOLDER_HINTS = {
 
 
 def family_features(family: str) -> dict:
-    """Composer capability map of a family: every feature of ``_FEATURES_NONE`` with its state."""
-    return {**_FEATURES_NONE, **FAMILY_SPECS[family].get("features", {})}
+    """Composer capability map of a family: every feature of ``_FEATURES_NONE`` with its state.
+
+    Prompt+ is the model-agnostic prompt rewrite (``_prompt_plus_stage`` accepts every family in
+    ``PROMPT_PLUS_FAMILIES``), so it is offered on every render target - including the still-image
+    H3 families, whose per-family spec previously said "none" and hid the control in the Studio."""
+    features = {**_FEATURES_NONE, **FAMILY_SPECS[family].get("features", {})}
+    features["prompt_enhancer"] = "ready"
+    return features
 
 
 # The FastH3 Omni student in each of its files: the int8 ConvRot one and the W4A8 one (same architecture, same PDD heads, same VSA attention, same sampler).

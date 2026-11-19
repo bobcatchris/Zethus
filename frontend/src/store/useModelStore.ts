@@ -89,6 +89,9 @@ export function featureOfModel(
   model: ModelInfo | null | undefined,
   feature: ModelFeature
 ): FeatureState {
+  // Prompt+ rewrites text before any renderer and is offered for every render target; a model row
+  // that predates the feature map still gets the control (the engine accepts it for all families).
+  if (feature === "prompt_enhancer") return model?.features?.prompt_enhancer ?? "ready";
   return model?.features?.[feature] ?? "none";
 }
 
