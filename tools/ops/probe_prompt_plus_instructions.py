@@ -40,6 +40,36 @@ def test_h3_template():
     assert t_fasth3 == prompt_plus.H3_FL2VA_PROMPT_INFOS
 
 
+def test_h3_image_template():
+    """The three H3 image families are STILLS: no video fields, thinking on, output-only answer."""
+    families = ("ph3_image", "minimax_h3_image", "minimax_h3_image_hybrid")
+    assert set(families) <= set(prompt_plus.H3_IMAGE_FAMILIES), "H3 image families are not named as a group"
+    for fam in families:
+        t = prompt_plus.instructions(family=fam, kind="image")
+        assert t == prompt_plus.H3_IMAGE_PROMPT_INSTRUCTIONS, f"{fam} must use the still-image template"
+        assert "NEVER include thinking" in t, f"{fam} must forbid any reasoning in the reply"
+        assert "exactly one paragraph of the final prompt and nothing else" in t, f"{fam} must be output-only"
+        assert "Follow the user's prompt exactly" in t, f"{fam} must adhere to the requested details"
+        for video_only in ("overall_soundscape", "non_diegetic_music", "[Shot", "<d>"):
+            assert video_only not in t, f"{fam} got the FL2VA video template ({video_only})"
+        assert prompt_plus.thinking_enabled_for(fam) is True, f"{fam} must run the enhancer with thinking"
+        params = prompt_plus.gen_params_for(fam)
+        assert params["max_new_tokens"] == prompt_plus.H3_IMAGE_MAX_NEW_TOKENS, f"{fam} token limit"
+        assert params["temperature"] == prompt_plus.H3_IMAGE_TEMPERATURE, f"{fam} temperature"
+        assert params["thinking_max_tokens"] == prompt_plus.H3_IMAGE_THINKING_MAX_TOKENS, f"{fam} thinking cap"
+        assert 0 < params["thinking_max_tokens"] <= 128, "the H3 image thinking cap must stay short"
+
+    # a closed think block and one cut short by the cap both leave only the prompt
+    assert prompt_plus.strip_any_thinking("<think>secret</think>a red cube") == "a red cube"
+    assert prompt_plus.strip_any_thinking("<thinking>half a thought") == ""
+    assert prompt_plus.strip_any_thinking("a red cube") == "a red cube"
+
+    # scope guard: the video H3 families and every other family keep the old behaviour
+    assert prompt_plus.thinking_enabled_for("h3_fl2va") is False
+    assert prompt_plus.gen_params_for("h3_fl2va")["max_new_tokens"] == prompt_plus.MAX_NEW_TOKENS
+    assert prompt_plus.instructions(family="h3_fl2va", kind="video") == prompt_plus.H3_FL2VA_PROMPT_INFOS
+
+
 def test_ltx_template():
     t_t2v = prompt_plus.instructions(family="ltx25_uncensored", kind="video")
     assert "LTX-2" in t_t2v
@@ -84,6 +114,7 @@ def test_krea_template():
 def main() -> int:
     tests = [
         ("H3 FL2VA / FastH3 template", test_h3_template),
+        ("H3 image stills template, thinking, output-only", test_h3_image_template),
         ("LTX-Video 2.5 templates (T2V & I2V)", test_ltx_template),
         ("Wan 2.2 templates (T2V & I2V)", test_wan_template),
         ("Qwen 2.1 templates (standard, cutout, image)", test_qwen_template),

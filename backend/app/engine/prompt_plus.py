@@ -88,8 +88,11 @@ def _restore_dense_weight_cache() -> None:
         _DENSE_CACHE_WAS = None
 
 
-def _load(with_vision: bool = False):
-    """Language model + its own Profile 4 manager, loaded under the CPU default device like every family."""
+def _load(with_vision: bool = False, thinking_max_tokens: int | None = None):
+    """Language model + its own Profile 4 manager, loaded under the CPU default device like every family.
+
+    ``thinking_max_tokens`` is the H3 image families' short hidden-reasoning cap; None leaves the
+    engine's own default untouched for every other family."""
     import torch
     from shared.prompt_enhancer.qwen35_text import load_qwen35_text_prompt_enhancer
     from shared.prompt_enhancer.qwen35_vl import (enhancer_quantization_GGUF, enhancer_quantization_QUANTO_INT8,
@@ -135,6 +138,10 @@ def _load(with_vision: bool = False):
         filtered = {k: v for k, v in call_kwargs.items() if k in sig.parameters}
         model = load_qwen35_text_prompt_enhancer(**filtered)
         model.eval()
+        if thinking_max_tokens is not None:
+            # The text engine's logits processor reads this attribute (qwen35_text.py:585). Setting it
+            # here keeps the cap on the model this stage loaded and released; no global state changes.
+            model._prompt_enhancer_thinking_max_tokens = int(thinking_max_tokens)
         # ROCm HIP optimization: whole-model static graph replay for single-token decode.
         # model._budget = 0 keeps all weights resident in VRAM (~5.4 GB within cap, 0.0 MB spill),
         # so TextEngine captures and replays the whole model in 1 driver call (eliminating 800+ CPU launches).
@@ -198,6 +205,68 @@ def _release(model, manager, image_caption_model=None) -> None:
             pass
 
 
+# The three H3 still-image families. `instructions()` below used to match every family whose name
+# contains "h3", so these still models were handed the FL2VA *video* template - shots, a soundscape
+# and dialogue tags - and Prompt+ wrote an audiovisual scene for a picture. They are scoped here and
+# nowhere else: the H3 video families keep FL2VA, and every other family keeps its own template.
+H3_IMAGE_FAMILIES = frozenset({"ph3_image", "minimax_h3_image", "minimax_h3_image_hybrid"})
+
+# Hidden reasoning helps these short, often underspecified prompts, but it spends the same token
+# budget as the answer: the limit leaves headroom for the thinking block that `clean_enhanced_text`
+# strips before the text reaches the image model. The answer itself is instructed to be one paragraph.
+H3_IMAGE_MAX_NEW_TOKENS = 384
+H3_IMAGE_TEMPERATURE = 0.85
+H3_IMAGE_TOP_P = 0.9
+# The engine's default thinking budget is 2000 tokens (plus 3000 extra headroom). A short prompt
+# does not need that: 128 hidden tokens are enough to check the rewrite, and ~2 s of decode on this
+# card instead of half a minute. The answer token budget is unchanged; thinking is stripped after.
+H3_IMAGE_THINKING_MAX_TOKENS = 128
+
+H3_IMAGE_PROMPT_INSTRUCTIONS = (
+    "You are writing the prompt for a STILL IMAGE. Rewrite the user's idea into a single, present-tense "
+    "description of the finished picture, as an observer looking at it.\n\n"
+    "Preserve the user's subject, intent, setting, language, and every exact word they put in quotes. "
+    "Describe only what can be seen: the subject and its pose, appearance and materials, the composition "
+    "and framing, the light and colour, and fine surface detail. Expand a vague idea with concrete visual "
+    "detail; never replace the user's idea with a different one.\n\n"
+    "Rules:\n"
+    "- Write one natural paragraph of about 60 to 120 words. Start directly with the scene.\n"
+    "- Spell out who is present, their pose and what they hold, and the state of every object. Never rely on "
+    "the model to infer them: an underspecified 'rowing boat' defaults to oars out with nobody aboard.\n"
+    "- No camera moves, cuts, timestamps, shots, motion over time, sound, dialogue, music or soundscape.\n"
+    "- Do not invent proper names, brands, or backstory for unnamed subjects.\n"
+    "- Follow the user's prompt exactly: keep every named subject, count, colour, material, pose and "
+    "quoted word. Do not drop, soften or replace a requested detail.\n"
+    "- Think privately and briefly, then discard it. NEVER include thinking, reasoning, analysis, "
+    "<think> blocks or any trace of them in your reply - not even one short line. Your entire reply must "
+    "be exactly one paragraph of the final prompt and nothing else: no headings, labels, bullet points, "
+    "code fences, explanations, notes, apologies, or commentary about the task."
+)
+
+
+def strip_any_thinking(text: str) -> str:
+    """Defence in depth for the H3 image families: drop a think block, closed or cut off by the cap."""
+    import re
+    cleaned = re.sub(r"^\s*<think(?:ing)?>.*?(?:</think(?:ing)?>|\Z)", "", str(text or ""),
+                     flags=re.IGNORECASE | re.DOTALL).strip()
+    return cleaned
+
+
+def thinking_enabled_for(family: str) -> bool:
+    """Private reasoning is on for the three H3 still-image families only; every other family is unchanged."""
+    return (family or "").lower() in H3_IMAGE_FAMILIES
+
+
+def gen_params_for(family: str) -> dict:
+    """The decode limits for one family: tuned only for the H3 image families, global defaults otherwise."""
+    if (family or "").lower() in H3_IMAGE_FAMILIES:
+        return {"max_new_tokens": H3_IMAGE_MAX_NEW_TOKENS,
+                "temperature": H3_IMAGE_TEMPERATURE, "top_p": H3_IMAGE_TOP_P,
+                "thinking_max_tokens": H3_IMAGE_THINKING_MAX_TOKENS}
+    return {"max_new_tokens": MAX_NEW_TOKENS, "temperature": TEMPERATURE, "top_p": TOP_P,
+            "thinking_max_tokens": None}
+
+
 # MiniMax H3 FL2VA instruction template
 H3_FL2VA_PROMPT_INFOS = (
     "Describe the resulting audiovisual scene chronologically in English: subjects, actions, camera, light and sound. "
@@ -255,7 +324,12 @@ def instructions(family: str = "qwen21_turbo", kind: str = "image", is_i2v: bool
 
     fam = (family or "").lower()
 
-    # MiniMax H3 FL2VA / FastH3
+    # MiniMax H3 STILL images: these models draw one picture, not an audiovisual scene. Checked before
+    # the broad "h3" match below, which used to hand them the FL2VA video template.
+    if fam in H3_IMAGE_FAMILIES:
+        return H3_IMAGE_PROMPT_INSTRUCTIONS
+
+    # MiniMax H3 FL2VA / FastH3 (video)
     if fam.startswith("h3_") or "h3" in fam:
         return H3_FL2VA_PROMPT_INFOS
 
@@ -297,7 +371,9 @@ def duration_sentence(seconds) -> str:
 
 
 def _write(model, prompt: str, seed: int, instruction_text: str, cancel_flag=None, on_progress=None,
-           video_prompt: bool = False, image_caption_model=None, image=None, duration_seconds=None) -> str:
+           video_prompt: bool = False, image_caption_model=None, image=None, duration_seconds=None,
+           max_new_tokens: int | None = None, temperature: float | None = None, top_p: float | None = None,
+           thinking_enabled: bool | None = None) -> str:
     """One rewrite on a loaded language model; returns the cleaned text.
 
     Raises :class:`PromptPlusUnavailable` for an empty answer and the engine's cancel exception when the
@@ -315,10 +391,14 @@ def _write(model, prompt: str, seed: int, instruction_text: str, cancel_flag=Non
     processor = getattr(image_caption_model, "_prompt_enhancer_processor", None) if image_caption_model else None
     images_list = [image] if image is not None else None
 
+    tokens = MAX_NEW_TOKENS if max_new_tokens is None else max_new_tokens
+    temp = TEMPERATURE if temperature is None else temperature
+    nucleus = TOP_P if top_p is None else top_p
+    think = False if thinking_enabled is None else thinking_enabled
     texts = generate_cinematic_prompt(
         image_caption_model, processor, model, model._prompt_enhancer_tokenizer, [prompt], images_list,
-        video_prompt=video_prompt, max_new_tokens=MAX_NEW_TOKENS, prompt_enhancer_instructions=instruction_text,
-        do_sample=True, temperature=TEMPERATURE, top_p=TOP_P, seed=int(seed), thinking_enabled=False,
+        video_prompt=video_prompt, max_new_tokens=tokens, prompt_enhancer_instructions=instruction_text,
+        do_sample=True, temperature=temp, top_p=nucleus, seed=int(seed), thinking_enabled=think,
         duration_instructions=duration_sentence(duration_seconds),
         generation_callbacks={"stop_requested": stop_requested,
                               "enhancement_progress": EnhancementProgress(callback=report)})
@@ -348,8 +428,11 @@ def rewrite(prompt: str, seed: int, cancel_flag=None, on_progress=None, note=Non
     model, manager, image_caption_model = None, None, None
     try:
         instruction_text = instructions(family=family, kind=kind, is_i2v=is_i2v, cutout=cutout, has_image=has_image)
+        params = gen_params_for(family)
+        thinking = thinking_enabled_for(family)
         notify("Prompt+: loading the language model")
-        model, manager, image_caption_model = _load(with_vision=has_image)
+        model, manager, image_caption_model = _load(with_vision=has_image,
+                                                    thinking_max_tokens=params["thinking_max_tokens"])
     except PromptPlusUnavailable:
         _restore_dense_weight_cache()
         raise
@@ -362,7 +445,14 @@ def rewrite(prompt: str, seed: int, cancel_flag=None, on_progress=None, note=Non
         notify("Prompt+: writing the prompt")
         text = _write(model, prompt, seed, instruction_text, cancel_flag, on_progress,
                       video_prompt=(kind == "video" or is_i2v),
-                      image_caption_model=image_caption_model, image=image, duration_seconds=duration_seconds)
+                      image_caption_model=image_caption_model, image=image, duration_seconds=duration_seconds,
+                      max_new_tokens=params["max_new_tokens"], temperature=params["temperature"],
+                      top_p=params["top_p"], thinking_enabled=thinking)
+        if thinking:
+            # The engine strips a closed think block; this also catches one cut off at the 128-token cap.
+            text = strip_any_thinking(text)
+            if not text:
+                raise PromptPlusUnavailable("the Prompt+ language model returned no prompt after thinking")
         return {"text": text, "seconds": round(time.perf_counter() - started, 2), "load_s": round(load_s, 2)}
     except (PromptPlusUnavailable, KeyboardInterrupt):
         raise
