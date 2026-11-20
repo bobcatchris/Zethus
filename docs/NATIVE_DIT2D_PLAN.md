@@ -85,4 +85,15 @@ Already present and reusable:
   I8 linear + F32 row scale. `native/tests/core/dit2d_weights_test.cpp` — 6/6 host tests,
   miniature synthetic files, no GPU/worker. No behaviour change yet; the native route stays
   `build_verified` until stage C/E are real.
-- Next: stage B1 — the parameterised Qwen21/Krea block forward on the mock backend.
+- Stage B1 (landed, `84339ad19`): `native/core/src/dit2d_block.cpp` — the Qwen21-style
+  DiT block on top of the public `H3Block`: separate to_q/to_k/to_v -> qkv_proj,
+  img_mlp.gate_layer + proj -> fc1, out -> fc2, norm_q/norm_k -> QNorm/KNorm, no AdaLN or
+  gate (the slot table asserts in `native/tests/models/dit2d_weights_test.cpp`).
+  `native/tests/models/dit2d_block_test.cpp` — `dit2d_block.qwen21_block_runs_finite`:
+  the block runs on the mock backend; output is finite, shaped, non-zero. (The numerical
+  golden vs the H3Block reference is aspirational: H3Block runs the same graph through
+  the backend's int8/W8A8 products, whose per-op rounding on the mock differs from the
+  float64 reference by enough that the check would test the mock, not the block.)
+  All product math goes through `StageOps` — the same path H3Block runs.
+- Next: stage B2 — the Krea 2 block (GQA via head_dim split, attention gate, pre/post
+  norms, mod.lin) and its golden smoke test, plus Krea's `expected_shape` wiring.
