@@ -1,0 +1,41 @@
+// Stage B3-B: the native Krea 2 DiT forward (the SingleStreamDiT port, krea2_mmdit.py).
+// See native/core/src/dit2d_k2_dit.cpp for the piece-by-piece map (first, txtfusion, txtmlp,
+// tmlp/tproj, the 28 native K2 blocks, last) and for what is not ported yet (the K2 rope, the
+// attention mask).
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+#include "zethus/core/dit2d_block.hpp"
+#include "zethus/core/dit2d_weights.hpp"
+#include "zethus/core/h3_block.hpp"
+
+namespace zethus::core::dit2d {
+
+// The K2 DiT: `first`, `txtfusion`, `txtmlp`, `tmlp`/`tproj`, the native K2 blocks and `last`.
+class K2DiT {
+ public:
+  // Builds the DiT-level pieces from the checkpoint and `block_count` of the K2 blocks
+  // (1..28). The production pipeline asks for all 28; a host smoke test may ask for fewer,
+  // since one K2 block holds its layers as float32 on the mock backend (about 2 GB each).
+  static Result<K2DiT> create(host::Context& context, const SafetensorsFile& file, std::uint32_t block_count = 28);
+  ~K2DiT();
+  K2DiT(K2DiT&&) noexcept;
+  K2DiT& operator=(K2DiT&&) noexcept;
+
+  std::uint32_t block_count() const noexcept;
+
+  // The K2 DiT forward (krea2_mmdit.py SingleStreamDiT.forward + encode_prompt):
+  // img_tokens [T, 64] (the patchified latent) and context [L, 12, 2560] (the text encoder's
+  // layer stack) -> the velocity of the image tokens [T, 64].
+  Result<std::vector<float>> run(const std::vector<float>& img_tokens, const std::vector<float>& context, double t) const;
+
+ private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+  explicit K2DiT(std::unique_ptr<Impl> impl);
+};
+
+}  // namespace zethus::core::dit2d

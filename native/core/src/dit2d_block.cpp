@@ -206,17 +206,32 @@ Result<DitBlockResult> DitBlock::run(const DitBlockIO& io) const {
   // Qwen21 block runs Dense.
   in.attention = impl_->provider ? Attention::Provided : Attention::Dense;
   if (impl_->provider) in.provider = impl_->provider.get();
-  // No AdaLN: the modulation every run must bring is shift 0, scale 0, gate 1
-  // (kAdaChunks order: [shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp]).
-  const std::uint64_t D6 = D * 6;
-  std::vector<float> modulation(static_cast<std::size_t>(T) * D6, 0.0F);
-  for (std::uint32_t t = 0; t < T; ++t) {
-    for (std::uint32_t j = 0; j < D; ++j) {
-      modulation[static_cast<std::size_t>(t) * D6 + 2 * D + j] = 1.0F;  // gate_msa = 1
-      modulation[static_cast<std::size_t>(t) * D6 + 5 * D + j] = 1.0F;  // gate_mlp = 1
+  std::vector<float> krea_modulation, no_adaln_modulation;  // the run's modulation
+  if (io.modulation_row != nullptr) {
+    // The native Krea 2 modulation: the worker's DoubleSharedModulation row ([6 * hidden],
+    // mapped by the caller to the H3Block chunk order), broadcast over the sequence.
+    const std::uint64_t row = io.modulation_row->size();
+    if (row == 0 || row % D != 0 || row / D != 6) {
+      return make_error(Errc::InvalidArgument, "dit2d: a modulation row must be 6 * hidden values");
     }
+    krea_modulation.assign(static_cast<std::size_t>(T) * row, 0.0F);
+    for (std::uint32_t t = 0; t < T; ++t) {
+      std::memcpy(krea_modulation.data() + static_cast<std::size_t>(t) * row, io.modulation_row->data(), row * 4);
+    }
+    in.modulation = std::span<const float>(krea_modulation);
+  } else {
+    // No AdaLN: the modulation every run must bring is shift 0, scale 0, gate 1
+    // (kAdaChunks order: [shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp]).
+    const std::uint64_t D6 = D * 6;
+    no_adaln_modulation.assign(static_cast<std::size_t>(T) * D6, 0.0F);
+    for (std::uint32_t t = 0; t < T; ++t) {
+      for (std::uint32_t j = 0; j < D; ++j) {
+        no_adaln_modulation[static_cast<std::size_t>(t) * D6 + 2 * D + j] = 1.0F;  // gate_msa = 1
+        no_adaln_modulation[static_cast<std::size_t>(t) * D6 + 5 * D + j] = 1.0F;  // gate_mlp = 1
+      }
+    }
+    in.modulation = std::span<const float>(no_adaln_modulation);
   }
-  in.modulation = std::span<const float>(modulation.data(), modulation.size());
   const std::vector<float> zero_angles(T, 0.0F), one_cos(T, 1.0F);
   Result<RopeTables> rope = RopeTables::create(impl_->ctx, impl_->block.dims(), impl_->block.activation(), T,
                                                std::span<const float>(one_cos.data(), one_cos.size()),

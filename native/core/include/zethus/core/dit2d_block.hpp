@@ -19,6 +19,9 @@ namespace zethus::core::dit2d {
 struct DitBlockIO {
   const std::vector<float>* src{nullptr};  // the residual stream in, [tokens * hidden]
   std::uint64_t tokens{0};
+  // The native Krea block's DoubleSharedModulation row ([6 * hidden]); broadcast over the
+  // sequence. When null, the run uses the no-AdaLN shift-0/scale-0/gate-1 pattern.
+  const std::vector<float>* modulation_row{nullptr};
 };
 
 struct DitBlockResult {

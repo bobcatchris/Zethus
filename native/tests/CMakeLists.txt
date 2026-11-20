@@ -58,6 +58,10 @@ zethus_add_test(dit2d_ladder_test
     SOURCES models/dit2d_ladder_test.cpp
     LIBS zethus_models zethus_test_support)
 
+zethus_add_test(dit2d_k2_dit_test
+    SOURCES models/dit2d_k2_dit_test.cpp
+    LIBS zethus_dit2d zethus_test_support)
+
 # Stage B0 of the native still-image DiT lane: the weight map names the real int8 ConvRot tensors
 # and refuses a missing/misshapen layer before any device memory. Host only, miniature files.
 zethus_add_test(dit2d_weights_test

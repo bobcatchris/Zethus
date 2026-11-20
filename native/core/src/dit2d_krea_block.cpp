@@ -216,9 +216,10 @@ class KreaSource final : public BlockWeightSource {
 // ----------------------------------------------------------------------------- the attention gate
 
 // The Krea 2 attention gate: `attn.gate` is the LinearSlot::Gate layer; the product a run reads
-// (AttentionCall::gate) is the attention output times the per-channel multiplier
-// 2 * sigmoid of the gate logit. The product runs here on the provider's host (the run is
-// Attention::Provided); the attention itself is the dense definition H3Block's Dense mode runs.
+// (AttentionCall::gate) is the attention output times the per-channel multiplier sigmoid of the
+// gate logit (krea2_mmdit.py Attention.forward: ops.sigmoid_gate_ is `out *= sigmoid(gate)`).
+// The product runs here on the provider's host (the run is Attention::Provided); the attention
+// itself is the dense definition H3Block's Dense mode runs.
 class KreaAttentionProvider : public AttentionProvider {
  public:
   bool wants_gate() const override { return true; }
@@ -269,8 +270,7 @@ class KreaAttentionProvider : public AttentionProvider {
       }
     }
     for (std::size_t i = 0; i < attn.size(); ++i) {
-      const double mult = 2.0 / (1.0 + std::exp(-static_cast<double>(g[i])));
-      attn[i] = static_cast<float>(static_cast<double>(attn[i]) * mult);
+      attn[i] = static_cast<float>(static_cast<double>(attn[i]) * static_cast<double>(krea_gate_multiplier(g[i])));
     }
     return call.context->upload(*call.out, 0,
                                 std::span<const std::byte>(reinterpret_cast<const std::byte*>(attn.data()), attn.size() * 4));
@@ -297,6 +297,11 @@ class KreaAttentionProvider : public AttentionProvider {
 };
 
 }  // namespace
+
+float krea_gate_multiplier(float logit) noexcept {
+  // sigmoid, evaluated in double then rounded once (the worker's sigmoid_(gate) on BF16/F32).
+  return static_cast<float>(1.0 / (1.0 + std::exp(-static_cast<double>(logit))));
+}
 
 Result<DitBlock> krea2_turbo_block(host::Context& context, const SafetensorsFile& file, std::uint32_t block_index, DType activation) {
   const BlockDims* d = block_dims("krea");

@@ -79,6 +79,18 @@ std::vector<Tensor> fixture_tensors() {
 
 }  // namespace
 
+// The worker's gate (krea2_mmdit.py, ops.sigmoid_gate_): no factor of two. A red-light pin:
+// with the first native cut's 2 * sigmoid these checks fail.
+ZT_TEST(dit2d_krea, gate_is_sigmoid) {
+  ZT_CHECK(std::abs(krea_gate_multiplier(0.0F) - 0.5F) < 1e-7F);
+  const float g = 1.25F;
+  const float want = static_cast<float>(1.0 / (1.0 + std::exp(-static_cast<double>(g))));
+  ZT_CHECK(std::abs(krea_gate_multiplier(g) - want) < 1e-7F);
+  ZT_CHECK(krea_gate_multiplier(12.0F) < 1.0F);
+  ZT_CHECK(krea_gate_multiplier(12.0F) > 0.99F);
+  ZT_CHECK(krea_gate_multiplier(-12.0F) > 0.0F);
+}
+
 ZT_TEST(dit2d_krea, block_runs_finite) {
   const std::vector<Tensor> tensors = fixture_tensors();
   const std::filesystem::path path = write_safetensors(zt::scratch_dir() / "dit2d_krea_block_fixture.safetensors", tensors);
