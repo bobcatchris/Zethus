@@ -1193,9 +1193,14 @@ Result<PipelineResult> H3PipelineRunner::run(const PipelineJob& job, const Pipel
   // the reserve computed. A video job sends none (0), and its own reserve keeps the cache at its computed size.
   if (job.resident_budget_mb != 0) {
     options.block.q6k_cache_budget_bytes = static_cast<std::uint64_t>(job.resident_budget_mb) << 20;
-    // the image families' word: one block instance per index, loaded once, resident for the run's whole life. What the
-    // device cannot hold falls back to streaming at create().
-    options.resident_blocks = true;
+    // The budgeted weight cache above is what keeps the image families' weights resident: it fills to exactly the
+    // gateway's resident_budget_mb and streams what does not fit. The per-block weight sets are a SECOND copy of the
+    // checkpoint: make_resident() gives all fifty blocks their own device rows beside the cache, which put the card
+    // at 21.9 GB dedicated and pushed 6.3 GB into shared memory at 1024x1024, and the rule-4 guard cancelled the job.
+    // A single streaming block reading the budgeted cache is the layout that qualified these families end to end.
+    // The sets stay available behind a diagnostic env for a measured attempt to size them; they are never a default.
+    const char* sets = std::getenv("ZETHUS_H3_RESIDENT_SETS");
+    options.resident_blocks = sets != nullptr && sets[0] == '1';
   }
   options.cancel = callbacks.cancelled;
   options.engine_call_casts = job.engine_call_casts;
