@@ -76,5 +76,13 @@ Already present and reusable:
 - Native-only: a job never silently routes to the worker; a missing capability is a loud refusal.
 - Work on a dedicated branch/worktree; host tests first, GPU windows under the lease.
 
-## Progress this turn
-See the commit that references this document for the slice actually landed (stage A groundwork).
+## Progress
+
+- Stage A (landed): `docs/native_dit2d_tensor_map.md` and
+  `tools/ops/probe_native_dit2d_shapes.py` — real checkpoint header facts, 3 checked / 0 failed.
+- Stage B0 (landed): `native/core/src/dit2d_weights.cpp` + `dit2d_weights.hpp` — the family
+  dimension table, the checkpoint tensor-name builder, and pre-allocation validation of every
+  I8 linear + F32 row scale. `native/tests/core/dit2d_weights_test.cpp` — 6/6 host tests,
+  miniature synthetic files, no GPU/worker. No behaviour change yet; the native route stays
+  `build_verified` until stage C/E are real.
+- Next: stage B1 — the parameterised Qwen21/Krea block forward on the mock backend.

@@ -46,6 +46,12 @@ zethus_add_test(models_test
     SOURCES models/models_test.cpp
     LIBS zethus_models)
 
+# Stage B0 of the native still-image DiT lane: the weight map names the real int8 ConvRot tensors
+# and refuses a missing/misshapen layer before any device memory. Host only, miniature files.
+zethus_add_test(dit2d_weights_test
+    SOURCES core/dit2d_weights_test.cpp
+    LIBS zethus_dit2d zethus_test_support)
+
 # Per-family host tests are drop-in fragments under families/*.cmake (Z-835), included at the foot of this file.
 
 # What a core claims for a family (models/qualification.hpp): the file format and its refusals, the binding to
