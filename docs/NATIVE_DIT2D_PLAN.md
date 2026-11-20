@@ -143,11 +143,38 @@ Already present and reusable:
   `[headdim - 12, 6, 6]` at headdim 128, theta 1e3) and the attention mask / pad to 256
   are not ported yet, so the native K2 blocks still run the identity rope and the values are
   not the worker's.
+- Stage B3-C (landed): `native/core/src/dit2d_qwen21_block.cpp` +
+  `native/core/include/zethus/core/dit2d_qwen21_block.hpp` and
+  `native/core/src/dit2d_qwen21_dit.cpp` + `dit2d_qwen21_dit.hpp` — the native Qwen-Image-2.1
+  DiT forward, `Qwen21DiT`. Two pieces H3Block cannot express are providers: the block's
+  `img_norm1/img_norm2` are mean-centred `LayerNorm(elementwise_affine=False, eps=1e-6)` (the
+  plugin ABI's ROW_NORM is RMS or none, as in `ltx25_model.cpp`, so `Qwen21NormProvider` does
+  them on the host in float32 with the run's per-segment modulation), and the joint attention
+  (`Qwen21AttentionProvider`) applies the real interleaved 3-axis complex rope (axes 16/56/56,
+  theta 1e4, 8192 positive + 1024 negative table slots) with the prefix causal and the target
+  full. `H3Block` gained a `NormProvider` hook (`BlockInputs::norm_provider`) that replaces
+  only its two modulated norms; every other model keeps the RMS path untouched. B1's Qwen21
+  block now runs `Attention::Provided` through the new provider.
+  The DiT-level pieces are host math on the real checkpoint: `img_in`, `txt_in` (zero-centre
+  RMSNorm + two linears + GELU), `time_text_embed` + `modulation`, `norm_out`, `proj_out`.
+  The worker appends a t=0 modulation row: prefix tokens `[0, L)` use it, target tokens
+  `[L, L+T)` the step row, as two `Segment`s; the row is mapped to H3Block's chunk order
+  `[shift=0, scale, gate, shift=0, scale, gate]` with the worker's `tanh` folded into each
+  gate. `native/tests/models/dit2d_qwen21_dit_test.cpp` pins the rope table and the
+  mean-centred norm with host cases and runs one block of the real turbo checkpoint on the
+  mock backend — the velocity is shaped, finite and non-zero (`native_suite.py`:
+  `dit2d_qwen21_dit_test`). `create(..., block_count)` exists so the host test can load a
+  prefix; the pipeline will ask for all 32.
+  Also fixed: the family `BlockDims` table now carries `norm_eps` (Qwen21 1e-6, Krea 1e-5),
+  and both block factories use it — B1 had hardcoded 1e-5 for Qwen21's per-head QK RMS.
+  The red-light test is `dit2d_weights.the_family_table_matches_the_real_checkpoint_headers`.
+  Honesty note: this is a wiring/shape smoke test, not a numerical golden. The providers run
+  dense attention and the rope on the host in float32 (the device path and the BF16 rounding
+  points of the worker's `complex_norm_rope` are not bit-matched); the pipeline stage must
+  decide whether to keep that round-trip or move the mask/rope onto the device. The DiT's
+  host pieces also work in float32 rather than the worker's BF16-cast stream. No worker,
+  route promotion or GPU verification is implied.
 - Next (the depth of B3 — the native pipelines themselves):
-  * **B3-C, the Qwen21 DiT forward** (qwen21/transformer.py): joint text+image sequence,
-    `img_in` patchify, `txt_in`, 32 H3Block-based blocks with the real partial rope
-    (axes (16, 56, 56)), the AdaLN `modulation` layer, `norm_out` + `proj_out`. A redesign
-    of the B1 block (joint attention + real rope + AdaLN + timestep embed), not a patch.
   * **The VAE decodes**: the Wan-style `qwen_vae.safetensors` decoder for Qwen21 and the
     Krea VAE — native Wan-VAE-class ports of their own.
   * Then the pipelines (`dit2d_pipeline.cpp`: text encode via the native

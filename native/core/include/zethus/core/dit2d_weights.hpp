@@ -26,6 +26,7 @@ struct BlockDims {
   std::uint32_t kv_heads{0};  // == heads except in Krea's GQA
   std::uint32_t head_dim{128};
   std::uint32_t ffn{0};
+  float norm_eps{1e-5F};  // the block's QK RMSNorm and (where it has them) its pre/post norms
 };
 
 // The dimension table for the six still-image families dit2d.cpp plans for. Unknown family -> nullptr.

@@ -315,7 +315,7 @@ Result<DitBlock> krea2_turbo_block(host::Context& context, const SafetensorsFile
   h3_dims.head_dim = d->head_dim;
   h3_dims.ffn = d->ffn;
   h3_dims.rope_pairs = 1;
-  h3_dims.norm_eps = 1e-5F;
+  h3_dims.norm_eps = d->norm_eps;
   KreaSource source(file, *d, block_index);
   BlockWeightSource& src = source;
   Result<H3Block> block = H3Block::create(context, h3_dims, activation, src, BlockOptions{}, /*with_adaln=*/false, /*with_gate=*/true);

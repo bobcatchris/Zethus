@@ -230,6 +230,34 @@ enum class Attention : std::uint8_t {
   Provided,  // BlockInputs::provider decides (what it needs of the activation type is its own to check)
 };
 
+// The plugin ABI's row norm is RMS or none (see the LTX and Wan model ports), so a block whose
+// modulated norm is a mean-centred LayerNorm cannot express it with ROW_NORM. Such a caller hands
+// the block a NormProvider: for each of the two norms the block calls it with the two activation
+// buffers, the run's modulation rows and its segments, and the provider writes every segment's
+// rows itself (the host's float32 LayerNorm, as ltx25_model.cpp forms its output head). The rest
+// of the block - projections, per-head QK norm, attention, gated residuals, SwiGLU - stays on the
+// device path. A null provider keeps this block's RMS norm, which is what every other model uses.
+struct NormCall {
+  host::Context* context{nullptr};
+  DType activation{DType::F32};
+  std::uint32_t tokens{0};
+  std::uint32_t hidden{0};
+  const host::Buffer* src{nullptr};  // [tokens, hidden], rows in the activation type
+  const host::Buffer* dst{nullptr};  // [tokens, hidden], the provider writes every segment's rows
+  std::span<const float> modulation;  // [rows, kAdaChunks, hidden] float32, the run's rows
+  std::span<const Segment> segments;  // in order, covering [0, tokens)
+  std::uint32_t scale_chunk{0};       // the chunk of the row that scales the normed values
+  std::uint32_t shift_chunk{0};       // the chunk that shifts them
+  float eps{0.0F};
+};
+
+class NormProvider {
+ public:
+  virtual ~NormProvider() = default;
+  // Writes dst rows [seg.first, seg.first + seg.rows) from src, for every segment of the call.
+  virtual Status modulate(const NormCall& call) = 0;
+};
+
 struct BlockInputs {
   std::uint32_t tokens{0};                // T
   std::span<const float> x;               // [T, hidden]; not read when `hidden` is set
@@ -248,6 +276,9 @@ struct BlockInputs {
   Attention attention{Attention::Dense};
   // Attention::Provided: the provider (not owned; must outlive the call) and the block's index in the transformer, which it is told.
   AttentionProvider* provider{nullptr};
+  // Non-null for a block whose two modulated norms are mean-centred LayerNorm instead of RMS: the
+  // provider replaces only those two operations (see NormProvider). Not owned; must outlive the run.
+  NormProvider* norm_provider{nullptr};
   std::uint32_t layer{0};
   // The caller's cancel (not owned; must outlive the call). A block's whole queue is hundreds of milliseconds of device work that a cancel
   // can only wait for, so a run that was given one keeps its queue short and asks it where the queue is shortest: handed to the provider

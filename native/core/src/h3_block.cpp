@@ -290,6 +290,10 @@ struct H3Block::Impl : StageOps {
   // ---- operations the plugin ABI has no name for, and the ones with a flag the shared StageOps does not carry
   // dst = rms_norm(src) * norm * (1 + scale) + shift for every Segment, with the AdaLN row's chunks `scale_chunk` and `shift_chunk`.
   Status modulate_segments(const host::Buffer& src, const host::Buffer& dst, VectorSlot norm, std::uint32_t scale_chunk, std::uint32_t shift_chunk);
+  // The run's norm: the block's own RMS norm, or the caller's provider when one was supplied (a
+  // mean-centred LayerNorm the plugin ABI cannot form, e.g. Qwen-Image-2.1's img_norm1/img_norm2).
+  Status modulate_or_delegate(const BlockInputs& in, const host::Buffer& src, const host::Buffer& dst, VectorSlot norm,
+                              std::uint32_t scale_chunk, std::uint32_t shift_chunk);
   // x = x + a * gate for every Segment, with the AdaLN row's chunk `gate_chunk`.
   Status gated_residual_segments(const host::Buffer& x, const host::Buffer& a, std::uint32_t gate_chunk);
   Status silu(const host::Buffer& x, std::uint64_t rows, std::uint64_t cols);
@@ -418,6 +422,24 @@ Status H3Block::Impl::modulate_segments(const host::Buffer& src, const host::Buf
     }
   }
   return {};
+}
+
+Status H3Block::Impl::modulate_or_delegate(const BlockInputs& in, const host::Buffer& src, const host::Buffer& dst, VectorSlot norm,
+                                            std::uint32_t scale_chunk, std::uint32_t shift_chunk) {
+  if (in.norm_provider == nullptr) return modulate_segments(src, dst, norm, scale_chunk, shift_chunk);
+  NormCall call;
+  call.context = ctx;
+  call.activation = act;
+  call.tokens = static_cast<std::uint32_t>(in.tokens);
+  call.hidden = dims.hidden;
+  call.src = &src;
+  call.dst = &dst;
+  call.modulation = in.modulation;
+  call.segments = in.segments;
+  call.scale_chunk = scale_chunk;
+  call.shift_chunk = shift_chunk;
+  call.eps = norm_eps;
+  return in.norm_provider->modulate(call);
 }
 
 Status H3Block::Impl::gated_residual_segments(const host::Buffer& x, const host::Buffer& a, std::uint32_t gate_chunk) {
@@ -1029,7 +1051,7 @@ Status H3Block::Impl::attention_phase(const BlockInputs& in, bool capture, Block
     result.stages.push_back({"adaln", std::move(chunked)});
   }
 
-  ZB_TRY("attention norm", modulate_segments(*stream, *s.n, VectorSlot::Norm1, kScaleMsa, kShiftMsa));
+  ZB_TRY("attention norm", modulate_or_delegate(in, *stream, *s.n, VectorSlot::Norm1, kScaleMsa, kShiftMsa));
   if (capture) ZB_TRY("capture n1", take(result.stages, "n1", *s.n, T * D, act));
 
   Result<BufferRef> input = input_for(layer(LinearSlot::Qkv), *s.n, T);
@@ -1101,7 +1123,7 @@ Status H3Block::Impl::feed_forward_phase(const BlockInputs& in, bool capture, Bl
   const std::uint64_t T = in.tokens;
   const std::uint64_t D = dims.hidden, F = dims.ffn;
 
-  ZB_TRY("feed-forward norm", modulate_segments(*stream, *s.n, VectorSlot::Norm2, kScaleMlp, kShiftMlp));
+  ZB_TRY("feed-forward norm", modulate_or_delegate(in, *stream, *s.n, VectorSlot::Norm2, kScaleMlp, kShiftMlp));
   if (capture) ZB_TRY("capture n2", take(result.stages, "n2", *s.n, T * D, act));
 
   Result<BufferRef> input = input_for(layer(LinearSlot::Fc1), *s.n, T);

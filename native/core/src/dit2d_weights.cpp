@@ -11,8 +11,10 @@
 namespace zethus::core::dit2d {
 namespace {
 
-const BlockDims kQwen21{"qwen21", "transformer_blocks", 32, 4096, 32, 32, 128, 12288};
-const BlockDims kKrea{"krea", "blocks", 28, 6144, 48, 12, 128, 16384};
+// transformer.py's QwenImage21TransformerBlock is made with eps=1e-6 (its LayerNorms and its
+// per-head RMSNorm alike); krea2_mmdit.py's RMSNorm defaults to eps=1e-5.
+const BlockDims kQwen21{"qwen21", "transformer_blocks", 32, 4096, 32, 32, 128, 12288, 1e-6F};
+const BlockDims kKrea{"krea", "blocks", 28, 6144, 48, 12, 128, 16384, 1e-5F};
 
 struct Required {
   std::string_view module;

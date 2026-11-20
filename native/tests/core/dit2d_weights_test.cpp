@@ -63,6 +63,9 @@ ZT_TEST(dit2d_weights, the_family_table_matches_the_real_checkpoint_headers) {
   ZT_CHECK_EQ(q->hidden, 4096u);
   ZT_CHECK_EQ(q->ffn, 12288u);
   ZT_CHECK_EQ(q->prefix, std::string("transformer_blocks"));
+  // The Qwen21 block's LayerNorm and per-head QK RMSNorm both use eps 1e-6 (the worker's
+  // transformer.py); Krea 2's zero-center RMSNorm defaults to 1e-5 (krea2_mmdit.py).
+  ZT_CHECK(q->norm_eps > 0.0F && q->norm_eps <= 1e-6F);
   for (const char* f : {"qwen21_base", "qwen21_noctq"}) {
     ZT_CHECK_EQ(core::dit2d::block_dims(f)->hidden, 4096u);
   }
@@ -72,6 +75,7 @@ ZT_TEST(dit2d_weights, the_family_table_matches_the_real_checkpoint_headers) {
   ZT_CHECK_EQ(k->hidden, 6144u);
   ZT_CHECK_EQ(k->kv_heads, 12u);
   ZT_CHECK_EQ(k->ffn, 16384u);
+  ZT_CHECK(k->norm_eps > 1e-6F && k->norm_eps <= 1e-5F);
   ZT_CHECK(core::dit2d::block_dims("h3_fl2va") == nullptr);
   ZT_CHECK(core::dit2d::block_dims("") == nullptr);
 }

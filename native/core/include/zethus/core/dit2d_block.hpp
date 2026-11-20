@@ -1,14 +1,16 @@
 // The native still-image DiT block for the int8 ConvRot image models (docs/NATIVE_DIT2D_PLAN.md).
-// Qwen21-style arithmetic lives in the shared H3Block (per-head QK norm, dense attention, output
-// projection, SwiGLU img MLP, both residuals, Attention::Dense); this class is the adapter that
-// maps the Qwen21 checkpoint tensors onto H3Block's slots (Qwen21 has separate to_q/to_k/to_v,
-// fuses into qkv_proj and into fc1's gate+value halves, and has no AdaLN or attention gate).
-// Krea 2 is the same skeleton plus GQA + an attention gate + pre/post norms (stage B2,
+// The shared H3Block supplies the per-head QK norm, output projection, SwiGLU img MLP and both
+// residuals; this class maps the Qwen21 checkpoint tensors onto H3Block's slots (separate
+// to_q/to_k/to_v fused into qkv_proj, gate_layer + proj fused into fc1's gate/value halves, no
+// AdaLN or attention gate). Without a provider it runs Attention::Dense; stage B3-C installs
+// the Qwen21 LayerNorm + rope/mask providers (native/core/dit2d_qwen21_block.cpp). Krea 2 is
+// the same skeleton plus GQA + an attention gate + pre/post norms (stage B2,
 // native/core/dit2d_krea_block.cpp).
 #pragma once
 
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <vector>
 
 #include "zethus/core/h3_block.hpp"
@@ -22,6 +24,11 @@ struct DitBlockIO {
   // The native Krea block's DoubleSharedModulation row ([6 * hidden]); broadcast over the
   // sequence. When null, the run uses the no-AdaLN shift-0/scale-0/gate-1 pattern.
   const std::vector<float>* modulation_row{nullptr};
+  // A Qwen21 run brings the whole table [rows, 6 * hidden] and the segments that index its rows
+  // (the prefix tokens use the appended t=0 row, the target tokens the step's row). When set,
+  // `modulation_row` is ignored and the segments must cover [0, tokens) exactly.
+  std::span<const float> modulation;
+  std::span<const zethus::h3::Segment> segments;
 };
 
 struct DitBlockResult {
@@ -46,6 +53,9 @@ class DitBlock {
   // Installs the attention provider: a block with one runs Attention::Provided; without one
   // runs Attention::Dense.
   void set_attention_provider(std::unique_ptr<zethus::h3::AttentionProvider> provider) noexcept;
+  // Installs a mean-centred LayerNorm provider for the block's two modulated norms (Qwen21);
+  // without one the block runs H3Block's RMS norm.
+  void set_norm_provider(std::unique_ptr<zethus::h3::NormProvider> provider) noexcept;
 
  private:
   struct Impl;

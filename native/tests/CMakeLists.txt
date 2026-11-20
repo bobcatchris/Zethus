@@ -62,6 +62,11 @@ zethus_add_test(dit2d_k2_dit_test
     SOURCES models/dit2d_k2_dit_test.cpp
     LIBS zethus_dit2d zethus_test_support)
 
+# Stage B3-C: the Qwen21 rope/norm host cases and the one-block DiT forward on the real checkpoint.
+zethus_add_test(dit2d_qwen21_dit_test
+    SOURCES models/dit2d_qwen21_dit_test.cpp
+    LIBS zethus_dit2d zethus_test_support)
+
 # Stage B0 of the native still-image DiT lane: the weight map names the real int8 ConvRot tensors
 # and refuses a missing/misshapen layer before any device memory. Host only, miniature files.
 zethus_add_test(dit2d_weights_test

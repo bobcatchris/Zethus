@@ -24,7 +24,7 @@
 //
 // Not yet ported (documented as the next stages): the real interleaved 3-axis rope of the K2
 // blocks (the native K2 blocks run the identity rope), and the attention mask / the pad to a
-// multiple of 256 (the smoke run feeds all-valid tokens). The Wan VAE decode is B3-C.
+// multiple of 256 (the smoke run feeds all-valid tokens). The VAE decodes are the next stage.
 #include "zethus/core/dit2d_k2_dit.hpp"
 
 #include <algorithm>
