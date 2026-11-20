@@ -141,7 +141,7 @@ target_include_directories(zethus_h3_vsa PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/inc
 target_link_libraries(zethus_h3_vsa PUBLIC zethus_h3 zethus_backend_host zethus_formats zethus_runtime Threads::Threads)
 zethus_target_defaults(zethus_h3_vsa)
 
-add_library(zethus_dit2d STATIC src/dit2d_pipeline.cpp src/dit2d_weights.cpp src/dit2d_block.cpp)
+add_library(zethus_dit2d STATIC src/dit2d_pipeline.cpp src/dit2d_weights.cpp src/dit2d_block.cpp src/dit2d_krea_block.cpp)
 target_include_directories(zethus_dit2d PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(zethus_dit2d PUBLIC zethus_h3 zethus_models zethus_media zethus_runtime)
 zethus_target_defaults(zethus_dit2d)

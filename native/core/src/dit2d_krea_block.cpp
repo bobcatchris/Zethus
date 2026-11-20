@@ -1,0 +1,324 @@
+// Stage B2: the native DiT block for Krea 2 (docs/NATIVE_DIT2D_PLAN.md).
+//
+// Krea 2 is the same skeleton as the Qwen21 block's H3Block (per-head QK RMS, output
+// projection, SwiGLU img MLP, both residuals, zero-angle rope for the identity) plus what
+// H3Block needs a source and a provider for:
+//   * GQA: wk/wv are [kv_heads * head_dim, hidden] (Krea: 12 KV heads of 128 for 48 query
+//     heads). KreaSource expands each KV head across its query heads, so H3Block's fused
+//     Qkv slot holds the full-width q|k|v.
+//   * the attention gate: "attn.gate" is a LinearSlot::Gate layer; a run in Provided mode
+//     reads AttentionCall::gate and the KreaAttentionProvider applies the product
+//     (2 * sigmoid of the gate, per element of the head channels) to the attention output.
+//   * pre/post norms: "prenorm.scale"/"postnorm.scale" are H3Block's Norm1/Norm2 vectors.
+//     "mod.lin" [6 * hidden] is the per-token modulation row the no-AdaLN path brings
+//     (shift 0, scale 0, gate 1); Krea's blocks run through no AdaLN.
+//
+// Every product is the backend's W8A8 int8 path (H3Block's own layers).
+#include "zethus/core/dit2d_krea_block.hpp"
+
+#include <cmath>
+#include <cstring>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "zethus/runtime/float_convert.hpp"
+#include "zethus/runtime/strutil.hpp"
+
+namespace zethus::core::dit2d {
+using zethus::h3::Attention;
+using zethus::h3::AttentionCall;
+using zethus::h3::AttentionProvider;
+using zethus::h3::BlockOptions;
+using zethus::h3::BlockWeightSource;
+using zethus::h3::H3Block;
+using zethus::h3::LinearSlot;
+using zethus::h3::VectorSlot;
+namespace {
+
+// --------------------------------------------------------------------------------------------- the source
+
+// One I8 linear as the checkpoint stores it (`read_layer` without its comfy_quant record: the
+// record carries the rotation group only, which is the constant the H3Block layers use).
+Result<ltx25::QuantizedLinear> read_krea_linear(const SafetensorsFile& file, const std::string& stem,
+                                                std::uint32_t rows, std::uint32_t cols) {
+  const TensorInfo* w = file.index().find(stem + ".weight");
+  if (w == nullptr || w->dtype != DType::I8 || w->rank != 2 || w->dims[0] != rows || w->dims[1] != cols) {
+    return make_error(Errc::NotFound, strf("dit2d(Krea): %s is not an I8 [%u, %u] linear", (stem + ".weight").c_str(), rows, cols));
+  }
+  Result<std::span<const std::byte>> wb = file.tensor_bytes(*w);
+  if (!wb) return std::move(wb).take_error();
+  ltx25::QuantizedLinear v;
+  v.out_features = rows;
+  v.in_features = cols;
+  v.rotation_group = 256;
+  v.q = std::span<const std::int8_t>(reinterpret_cast<const std::int8_t*>(wb.value().data()),
+                                     static_cast<std::size_t>(rows) * cols);
+  const TensorInfo* s = file.index().find(stem + ".weight_scale");
+  if (s == nullptr || s->dtype != DType::F32 || s->element_count != rows) {
+    return make_error(Errc::NotFound, strf("dit2d(Krea): %s is not an F32 row scale of %u rows", (stem + ".weight_scale").c_str(), rows));
+  }
+  Result<std::span<const std::byte>> sb = file.tensor_bytes(*s);
+  if (!sb) return std::move(sb).take_error();
+  const float* p = reinterpret_cast<const float*>(sb.value().data());
+  v.scale.assign(p, p + rows);
+  return v;
+}
+
+// A host float vector from a F32 or BF16 tensor.
+Result<std::vector<float>> read_vec(const SafetensorsFile& file, const std::string& name) {
+  const TensorInfo* t = file.index().find(name);
+  if (t == nullptr) return make_error(Errc::NotFound, strf("dit2d(Krea): %s is not a tensor", name.c_str()));
+  Result<std::span<const std::byte>> bytes = file.tensor_bytes(*t);
+  if (!bytes) return std::move(bytes).take_error();
+  std::vector<float> out(t->dims[0]);
+  if (t->dtype == DType::F32) {
+    std::memcpy(out.data(), bytes.value().data(), out.size() * 4);
+  } else if (t->dtype == DType::BF16) {
+    const auto* p = reinterpret_cast<const std::uint16_t*>(bytes.value().data());
+    for (std::uint64_t i = 0; i < out.size(); ++i) out[i] = bf16_to_f32(p[i]);
+  } else {
+    return make_error(Errc::InvalidArgument, strf("dit2d(Krea): %s is not F32 or BF16", name.c_str()));
+  }
+  return out;
+}
+
+// The GQA expansion of one KV linear [kv_heads * head_dim, hidden] to [heads * head_dim, hidden]:
+// expanded row r is the source row of the KV head that query head r / head_dim reads.
+struct ExpandedKV {
+  std::vector<std::int8_t> q;   // [heads * head_dim, hidden]
+  std::vector<float> scale;     // [heads * head_dim]
+};
+
+Result<ExpandedKV> expand_kv(const ltx25::QuantizedLinear& kv, std::uint32_t heads, std::uint32_t kv_heads, std::uint32_t head_dim) {
+  if (kv.out_features != kv_heads * head_dim || kv.scale.size() != kv_heads * head_dim) {
+    return make_error(Errc::InvalidArgument, "dit2d(Krea): the KV shape does not match the block's");
+  }
+  if (kv_heads == 0 || heads % kv_heads != 0) {
+    return make_error(Errc::InvalidArgument, "dit2d(Krea): the heads do not divide into KV heads");
+  }
+  const std::uint32_t repeat = heads / kv_heads;
+  ExpandedKV out;
+  out.q.resize(static_cast<std::size_t>(heads) * head_dim * kv.in_features);
+  out.scale.resize(static_cast<std::size_t>(heads) * head_dim);
+  for (std::uint32_t r = 0; r < heads * head_dim; ++r) {
+    const std::uint32_t src = (r / head_dim / repeat) * head_dim + (r % head_dim);
+    std::memcpy(out.q.data() + static_cast<std::size_t>(r) * kv.in_features, kv.q.data() + src * kv.in_features, kv.in_features);
+    out.scale[r] = kv.scale[src];
+  }
+  return out;
+}
+
+// Maps every H3Block slot to the Krea checkpoint tensors it draws from (docs/native_dit2d_tensor_map.md).
+// The two fused layers (qkv, fc1's gate+up) are built in the source's storage, so the QuantizedLinear
+// spans they return stay valid during create()'s single pass.
+class KreaSource final : public BlockWeightSource {
+ public:
+  KreaSource(const SafetensorsFile& file, const BlockDims& dims, std::uint32_t block_index)
+      : file_(file), dims_(dims), block_(block_index) {}
+
+  Result<ltx25::QuantizedLinear> linear_quantized(LinearSlot slot) override {
+    switch (slot) {
+      case LinearSlot::Qkv: return fused_qkv();
+      case LinearSlot::Out: return read_krea_linear(file_, t("attn.wo"), dims_.hidden, dims_.hidden);
+      case LinearSlot::Fc1: return fused_fc1();
+      case LinearSlot::Fc2: return read_krea_linear(file_, t("mlp.down"), dims_.hidden, dims_.ffn);
+      case LinearSlot::Gate: return read_krea_linear(file_, t("attn.gate"), dims_.hidden, dims_.hidden);
+      default:
+        return make_error(Errc::Unsupported, "dit2d(Krea): the Krea block has no other slot");
+    }
+  }
+
+  // The host decode of a slot (H3Block uses it when a layer is not a W8A8 int8 layer): the
+  // dequantized weight is float32(int8) * scale, the same product the device path forms.
+  Result<ltx25::LinearWeights> linear(LinearSlot slot) override {
+    ltx25::QuantizedLinear q = linear_quantized(slot).value();
+    ltx25::LinearWeights w;
+    w.out_features = q.out_features;
+    w.in_features = q.in_features;
+    w.rotation_group = q.rotation_group;
+    w.weight.resize(static_cast<std::size_t>(q.out_features) * q.in_features);
+    for (std::uint64_t i = 0; i < q.q.size(); ++i) w.weight[i] = static_cast<float>(q.q[i]) * q.scale[i / q.in_features];
+    return w;
+  }
+
+  Result<std::vector<float>> vector(VectorSlot slot) override {
+    switch (slot) {
+      case VectorSlot::QNorm: return read_vec(file_, t("attn.qknorm.qnorm.scale"));
+      case VectorSlot::KNorm: return read_vec(file_, t("attn.qknorm.knorm.scale"));
+      case VectorSlot::Norm1: return read_vec(file_, t("prenorm.scale"));
+      case VectorSlot::Norm2: return read_vec(file_, t("postnorm.scale"));
+      default:
+        return make_error(Errc::Unsupported, "dit2d(Krea): the Krea block has no other vector");
+    }
+  }
+
+ private:
+  std::string t(const std::string& name) const { return block_tensor("krea", block_, name); }
+
+  // The H3Block Qkv slot: [3 * inner, hidden], laid out q, then k, then v.
+  Result<ltx25::QuantizedLinear> fused_qkv() {
+    if (fused_qkv_.empty()) {
+      Result<ltx25::QuantizedLinear> q = read_krea_linear(file_, t("attn.wq"), dims_.hidden, dims_.hidden);
+      if (!q) return std::move(q).take_error();
+      Result<ltx25::QuantizedLinear> k = read_krea_linear(file_, t("attn.wk"), dims_.kv_heads * dims_.head_dim, dims_.hidden);
+      if (!k) return std::move(k).take_error();
+      Result<ltx25::QuantizedLinear> v = read_krea_linear(file_, t("attn.wv"), dims_.kv_heads * dims_.head_dim, dims_.hidden);
+      if (!v) return std::move(v).take_error();
+      Result<ExpandedKV> ke = expand_kv(k.value(), dims_.heads, dims_.kv_heads, dims_.head_dim);
+      if (!ke) return std::move(ke).take_error();
+      Result<ExpandedKV> ve = expand_kv(v.value(), dims_.heads, dims_.kv_heads, dims_.head_dim);
+      if (!ve) return std::move(ve).take_error();
+      fused_qkv_.assign(q.value().q.begin(), q.value().q.end());
+      fused_qkv_.insert(fused_qkv_.end(), ke.value().q.begin(), ke.value().q.end());
+      fused_qkv_.insert(fused_qkv_.end(), ve.value().q.begin(), ve.value().q.end());
+      fused_qkv_scale_.insert(fused_qkv_scale_.end(), q.value().scale.begin(), q.value().scale.end());
+      fused_qkv_scale_.insert(fused_qkv_scale_.end(), ke.value().scale.begin(), ke.value().scale.end());
+      fused_qkv_scale_.insert(fused_qkv_scale_.end(), ve.value().scale.begin(), ve.value().scale.end());
+    }
+    ltx25::QuantizedLinear fused;
+    fused.out_features = 3 * dims_.hidden;
+    fused.in_features = dims_.hidden;
+    fused.rotation_group = 256;
+    fused.q = std::span<const std::int8_t>(fused_qkv_);
+    fused.scale = fused_qkv_scale_;
+    return fused;
+  }
+
+  // The H3Block Fc1 slot: [2 * ffn, hidden] - the gate half, then the value half of the SwiGLU.
+  Result<ltx25::QuantizedLinear> fused_fc1() {
+    if (fused_fc1_.empty()) {
+      Result<ltx25::QuantizedLinear> gate = read_krea_linear(file_, t("mlp.gate"), dims_.ffn, dims_.hidden);
+      if (!gate) return std::move(gate).take_error();
+      Result<ltx25::QuantizedLinear> up = read_krea_linear(file_, t("mlp.up"), dims_.ffn, dims_.hidden);
+      if (!up) return std::move(up).take_error();
+      fused_fc1_.insert(fused_fc1_.end(), gate.value().q.begin(), gate.value().q.end());
+      fused_fc1_.insert(fused_fc1_.end(), up.value().q.begin(), up.value().q.end());
+      fused_fc1_scale_.insert(fused_fc1_scale_.end(), gate.value().scale.begin(), gate.value().scale.end());
+      fused_fc1_scale_.insert(fused_fc1_scale_.end(), up.value().scale.begin(), up.value().scale.end());
+    }
+    ltx25::QuantizedLinear fused;
+    fused.out_features = 2 * dims_.ffn;
+    fused.in_features = dims_.hidden;
+    fused.rotation_group = 256;
+    fused.q = std::span<const std::int8_t>(fused_fc1_);
+    fused.scale = fused_fc1_scale_;
+    return fused;
+  }
+
+  const SafetensorsFile& file_;
+  BlockDims dims_;
+  std::uint32_t block_;
+  mutable std::vector<std::int8_t> fused_qkv_, fused_fc1_;
+  mutable std::vector<float> fused_qkv_scale_, fused_fc1_scale_;
+};
+
+// ----------------------------------------------------------------------------- the attention gate
+
+// The Krea 2 attention gate: `attn.gate` is the LinearSlot::Gate layer; the product a run reads
+// (AttentionCall::gate) is the attention output times the per-channel multiplier
+// 2 * sigmoid of the gate logit. The product runs here on the provider's host (the run is
+// Attention::Provided); the attention itself is the dense definition H3Block's Dense mode runs.
+class KreaAttentionProvider : public AttentionProvider {
+ public:
+  bool wants_gate() const override { return true; }
+
+  Status attend(const AttentionCall& call) override {
+    const std::uint32_t T = call.tokens, H = call.heads, d = call.head_dim;
+    const std::uint64_t inn = static_cast<std::uint64_t>(H) * d;
+    Result<std::vector<float>> qv = fetch(*call.context, *call.q, call.activation, T, inn);
+    if (!qv) return std::move(qv).take_error();
+    Result<std::vector<float>> kv = fetch(*call.context, *call.k, call.activation, T, inn);
+    if (!kv) return std::move(kv).take_error();
+    Result<std::vector<float>> vv = fetch(*call.context, *call.v, call.activation, T, inn);
+    if (!vv) return std::move(vv).take_error();
+    Result<std::vector<float>> gate = fetch(*call.context, *call.gate, call.activation, T, inn);
+    if (!gate) return std::move(gate).take_error();
+
+    const std::vector<float>& q = qv.value();
+    const std::vector<float>& k = kv.value();
+    const std::vector<float>& v = vv.value();
+    const std::vector<float>& g = gate.value();
+    std::vector<float> attn(static_cast<std::size_t>(T) * inn, 0.0F);
+    const double inv_sqrt_d = 1.0 / std::sqrt(static_cast<double>(d));
+    std::vector<double> probs(T);
+    for (std::uint32_t h = 0; h < H; ++h) {
+      for (std::uint32_t t = 0; t < T; ++t) {
+        double mx = -1e300;
+        for (std::uint32_t s = 0; s < T; ++s) {
+          double acc = 0.0;
+          for (std::uint32_t j = 0; j < d; ++j) {
+            acc += static_cast<double>(q[(static_cast<std::size_t>(t) * H + h) * d + j]) *
+                   static_cast<double>(k[(static_cast<std::size_t>(s) * H + h) * d + j]);
+          }
+          probs[s] = acc * inv_sqrt_d;
+          mx = std::max(mx, probs[s]);
+        }
+        double sum = 0.0;
+        for (std::uint32_t s = 0; s < T; ++s) {
+          probs[s] = std::exp(probs[s] - mx);
+          sum += probs[s];
+        }
+        for (std::uint32_t s = 0; s < T; ++s) {
+          const double p = probs[s] / sum;
+          for (std::uint32_t j = 0; j < d; ++j) {
+            const std::size_t oi = (static_cast<std::size_t>(t) * H + h) * d + j;
+            attn[oi] += static_cast<float>(p * v[(static_cast<std::size_t>(s) * H + h) * d + j]);
+          }
+        }
+      }
+    }
+    for (std::size_t i = 0; i < attn.size(); ++i) {
+      const double mult = 2.0 / (1.0 + std::exp(-static_cast<double>(g[i])));
+      attn[i] = static_cast<float>(static_cast<double>(attn[i]) * mult);
+    }
+    return call.context->upload(*call.out, 0,
+                                std::span<const std::byte>(reinterpret_cast<const std::byte*>(attn.data()), attn.size() * 4));
+  }
+
+  Result<std::vector<float>> fetch(host::Context& ctx, const host::Buffer& buffer, DType type,
+                                   std::uint64_t tokens, std::uint64_t inn) {
+    std::vector<float> out(static_cast<std::size_t>(tokens) * inn);
+    if (type == DType::F32) {
+      if (Status s = ctx.download(buffer, 0, std::span<std::byte>(reinterpret_cast<std::byte*>(out.data()), out.size() * 4)); !s.ok()) {
+        return std::move(s).take_error();
+      }
+    } else if (type == DType::BF16) {
+      std::vector<std::uint16_t> bf(out.size());
+      if (Status s = ctx.download(buffer, 0, std::span<std::byte>(reinterpret_cast<std::byte*>(bf.data()), bf.size() * 2)); !s.ok()) {
+        return std::move(s).take_error();
+      }
+      for (std::size_t i = 0; i < out.size(); ++i) out[i] = bf16_to_f32(bf[i]);
+    } else {
+      return make_error(Errc::Unsupported, "the Krea attention provider runs F32 and BF16 activations");
+    }
+    return out;
+  }
+};
+
+}  // namespace
+
+Result<DitBlock> krea2_turbo_block(host::Context& context, const SafetensorsFile& file, std::uint32_t block_index, DType activation) {
+  const BlockDims* d = block_dims("krea");
+  if (d == nullptr) return make_error(Errc::InvalidArgument, "dit2d: family 'krea' has no native weight map");
+  // H3Block's dims; a zero-angle rope pair stands in for the checkpoint's missing rope tensors
+  // (apply_rope is then identity). No AdaLN (Krea uses pre/post norms + mod.lin), and the gate
+  // slot is filled from "attn.gate".
+  zethus::h3::BlockDims h3_dims;
+  h3_dims.hidden = d->hidden;
+  h3_dims.heads = d->heads;
+  h3_dims.head_dim = d->head_dim;
+  h3_dims.ffn = d->ffn;
+  h3_dims.rope_pairs = 1;
+  h3_dims.norm_eps = 1e-5F;
+  KreaSource source(file, *d, block_index);
+  BlockWeightSource& src = source;
+  Result<H3Block> block = H3Block::create(context, h3_dims, activation, src, BlockOptions{}, /*with_adaln=*/false, /*with_gate=*/true);
+  if (!block) return std::move(block).take_error();
+  Result<DitBlock> result = DitBlock::adopt(context, std::move(block).value(), *d);
+  if (!result) return std::move(result).take_error();
+  result.value().set_attention_provider(std::make_unique<KreaAttentionProvider>());
+  return result;
+}
+
+}  // namespace zethus::core::dit2d

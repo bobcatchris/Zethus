@@ -25,7 +25,7 @@ bool is_qwen(std::string_view family) noexcept {
 }
 
 bool is_krea(std::string_view family) noexcept {
-  return family == "krea_noct" || family == "krea2_turbo" || family == "krea2_raw";
+  return family == "krea" || family == "krea_noct" || family == "krea2_turbo" || family == "krea2_raw";
 }
 
 std::vector<Required> qwen_required(const BlockDims& d) {

@@ -15,6 +15,7 @@
 
 namespace zethus::core::dit2d {
 using zethus::h3::Attention;
+using zethus::h3::AttentionProvider;
 using zethus::h3::BlockInputs;
 using zethus::h3::BlockOptions;
 using zethus::h3::BlockResult;
@@ -152,6 +153,9 @@ struct DitBlock::Impl {
   host::Context& ctx;
   H3Block block;
   BlockDims dims;
+  // The Krea block's (2 * sigmoid gate) attention provider; null for the Qwen21 block, which
+  // runs Attention::Dense.
+  std::unique_ptr<AttentionProvider> provider;
 };
 // (using-declarations for H3Block itself are above the anonymous namespace)
 
@@ -179,6 +183,15 @@ DitBlock::DitBlock(DitBlock&&) noexcept = default;
 DitBlock& DitBlock::operator=(DitBlock&&) noexcept = default;
 DitBlock::DitBlock(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 
+Result<DitBlock> DitBlock::adopt(host::Context& context, H3Block block, const BlockDims& dims) {
+  std::unique_ptr<Impl> impl(new Impl(context, std::move(block), dims));
+  return DitBlock(std::move(impl));
+}
+
+void DitBlock::set_attention_provider(std::unique_ptr<AttentionProvider> provider) noexcept {
+  impl_->provider = std::move(provider);
+}
+
 const BlockDims& DitBlock::dims() const noexcept { return impl_->dims; }
 
 Result<DitBlockResult> DitBlock::run(const DitBlockIO& io) const {
@@ -189,7 +202,10 @@ Result<DitBlockResult> DitBlock::run(const DitBlockIO& io) const {
   BlockInputs in;
   in.tokens = T;
   in.x = std::span<const float>(io.src->data(), static_cast<std::size_t>(T) * D);
-  in.attention = Attention::Dense;
+  // The Krea block runs Provided (its provider applies the 2 * sigmoid attention gate); the
+  // Qwen21 block runs Dense.
+  in.attention = impl_->provider ? Attention::Provided : Attention::Dense;
+  if (impl_->provider) in.provider = impl_->provider.get();
   // No AdaLN: the modulation every run must bring is shift 0, scale 0, gate 1
   // (kAdaChunks order: [shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp]).
   const std::uint64_t D6 = D * 6;

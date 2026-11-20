@@ -95,5 +95,22 @@ Already present and reusable:
   the backend's int8/W8A8 products, whose per-op rounding on the mock differs from the
   float64 reference by enough that the check would test the mock, not the block.)
   All product math goes through `StageOps` — the same path H3Block runs.
-- Next: stage B2 — the Krea 2 block (GQA via head_dim split, attention gate, pre/post
-  norms, mod.lin) and its golden smoke test, plus Krea's `expected_shape` wiring.
+- Stage B2 (landed): `native/core/src/dit2d_krea_block.cpp` + `native/core/src/dit2d_krea_block.hpp` —
+  the native DiT block for Krea 2 on top of the public `H3Block`: GQA expansion of
+  wk/wv ([1536, 6144] -> [48 heads, 6144]) in `KreaSource`, the attention gate
+  (`attn.gate` -> `LinearSlot::Gate`, applied by a `KreaAttentionProvider` as the
+  per-channel `2 * sigmoid(gate)` product in `Attention::Provided` mode), pre/post norms
+  (`prenorm.scale`/`postnorm.scale` -> H3Block's Norm1/Norm2), wq -> Qkv, mlp.gate+mlp.up ->
+  Fc1, mlp.down -> Fc2, attn.wo -> Out, norm_q/norm_k -> QNorm/KNorm; no AdaLN
+  (`mod.lin` is the per-token modulation row the no-AdaLN path brings).
+  `native/tests/models/dit2d_krea_block_test.cpp` — `dit2d_krea.block_runs_finite`: the
+  block runs on the mock backend; output is shaped, finite and non-zero. (Same honesty
+  note as B1: the gate product and the GQA expansion are documented, not numerically
+  verified, this turn — no golden for them yet.) `is_krea` in `dit2d_weights.cpp` now
+  accepts the table's family `"krea"` (it listed the product names before).
+- Next: stage B3-for-Qwen21 — the pipeline (text encode via `qwen_vl.cpp`: Qwen3-VL 8B,
+  flow-match Euler with the family sigma ladders, VAE decode via `qwen_vae.safetensors`
+  + the Krea VAE), wiring `DitBlock` into `dit2d_pipeline.cpp`; and/or the native LoRA fold
+  (H3Block's `add_branches`/`refill_branches`: ΔW = B·A·α/r; key rules + manifests for
+  `qwen21_base/turbo/noctq`, `krea2_turbo/raw`; adapter_naming_known for the six DiT
+  families).

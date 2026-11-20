@@ -3,7 +3,8 @@
 // projection, SwiGLU img MLP, both residuals, Attention::Dense); this class is the adapter that
 // maps the Qwen21 checkpoint tensors onto H3Block's slots (Qwen21 has separate to_q/to_k/to_v,
 // fuses into qkv_proj and into fc1's gate+value halves, and has no AdaLN or attention gate).
-// Krea 2 is the same skeleton plus GQA + an attention gate + pre/post norms (stage B2).
+// Krea 2 is the same skeleton plus GQA + an attention gate + pre/post norms (stage B2,
+// native/core/dit2d_krea_block.cpp).
 #pragma once
 
 #include <cstdint>
@@ -36,10 +37,22 @@ class DitBlock {
   const BlockDims& dims() const noexcept;
   Result<DitBlockResult> run(const DitBlockIO& io) const;
 
+  // Adopts an already-created H3Block as the block (the Krea factory uses this; `dims` must
+  // match the H3Block's).
+  static Result<DitBlock> adopt(host::Context& context, zethus::h3::H3Block block, const BlockDims& dims);
+  // Installs the attention provider: a block with one runs Attention::Provided; without one
+  // runs Attention::Dense.
+  void set_attention_provider(std::unique_ptr<zethus::h3::AttentionProvider> provider) noexcept;
+
  private:
   struct Impl;
   std::unique_ptr<Impl> impl_;
   explicit DitBlock(std::unique_ptr<Impl> impl);
 };
+
+// The native Krea 2 block (GQA + attention gate + pre/post norms): an H3Block whose runs are
+// Attention::Provided through a KreaAttentionProvider.
+Result<DitBlock> krea2_turbo_block(host::Context& context, const SafetensorsFile& file,
+                                   std::uint32_t block_index, DType activation);
 
 }  // namespace zethus::core::dit2d
