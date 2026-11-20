@@ -174,9 +174,21 @@ Already present and reusable:
   decide whether to keep that round-trip or move the mask/rope onto the device. The DiT's
   host pieces also work in float32 rather than the worker's BF16-cast stream. No worker,
   route promotion or GPU verification is implied.
+- Stage B3-D (landed): `native/core/src/dit2d_qwen_vae.cpp` +
+  `native/core/include/zethus/core/dit2d_qwen_vae.hpp` — the native Qwen-Image-2.1 image VAE
+  decoder. The 242 MB BF16 `qwen_vae.safetensors` is the Wan 2.1 causal 3D VAE under diffusers
+  names: `load_qwen_vae_decoder` maps `post_quant_conv`, `decoder.conv_in`, the four up stages,
+  the mid Res/Attention/Res and `norm_out`/`conv_out` onto the native `VaeDecoderWeights`, and
+  `QwenVaeDecoder` drives the existing `Wan22VaeDecoder` with Qwen's 16-channel latents_mean/std.
+  The DiT's `[tokens, 64]` output is the 16 latent channels in a 2x2 pixel patch; the wrapper
+  unpatchifies it to `[16, 1, 2 * grid_h, 2 * grid_w]` before the bottleneck convolution.
+  `native/tests/models/dit2d_qwen_vae_test.cpp` loads the real checkpoint, pins the mapped
+  shapes and decodes one 2x2 grid on the mock backend — finite, shaped RGB
+  (`native_suite.py`: `dit2d_qwen_vae_test`). `zethus_dit2d` now links `zethus_wan22_block`.
+  Honesty note: a wire/shape test, not a pixel golden; the Krea 2 handler uses a Qwen VAE 1.5
+  variant and the repo has no separate Krea VAE checkpoint, so that variant's decode stays
+  unverified until a checkpoint is present.
 - Next (the depth of B3 — the native pipelines themselves):
-  * **The VAE decodes**: the Wan-style `qwen_vae.safetensors` decoder for Qwen21 and the
-    Krea VAE — native Wan-VAE-class ports of their own.
   * Then the pipelines (`dit2d_pipeline.cpp`: text encode via the native
     `Qwen3VLRunner`, the ladder, the denoise loop, the decode, PNG write), C, D and E
     (route promotion to `native`, worker retirements, loader deletions).

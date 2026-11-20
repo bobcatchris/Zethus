@@ -67,6 +67,11 @@ zethus_add_test(dit2d_qwen21_dit_test
     SOURCES models/dit2d_qwen21_dit_test.cpp
     LIBS zethus_dit2d zethus_test_support)
 
+# Stage B3-D: the Qwen21 VAE decoder on the real checkpoint, one small latent grid on the mock.
+zethus_add_test(dit2d_qwen_vae_test
+    SOURCES models/dit2d_qwen_vae_test.cpp
+    LIBS zethus_dit2d zethus_test_support)
+
 # Stage B0 of the native still-image DiT lane: the weight map names the real int8 ConvRot tensors
 # and refuses a missing/misshapen layer before any device memory. Host only, miniature files.
 zethus_add_test(dit2d_weights_test
