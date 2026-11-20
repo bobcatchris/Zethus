@@ -42,6 +42,11 @@ class Qwen21NormProvider final : public zethus::h3::NormProvider {
   Status modulate(const zethus::h3::NormCall& call) override;
 };
 
+// The joint attention as a provider: causal prefix on the host (a few hundred tokens), target rows
+// on the card through the same GEMM/softmax composition as the block's Dense attention. Exposed so
+// a host test can pin the target path against a small float64 reference.
+std::unique_ptr<zethus::h3::AttentionProvider> make_qwen21_attention_provider(const Qwen21AttentionState& state);
+
 // The native Qwen21 block: B1's H3Block with the Qwen21 providers installed.
 Result<DitBlock> qwen21_turbo_block(host::Context& context, const SafetensorsFile& file, std::uint32_t block_index, DType activation,
                                     const Qwen21AttentionState& attention);

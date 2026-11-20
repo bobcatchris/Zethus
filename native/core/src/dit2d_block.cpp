@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "zethus/runtime/float_convert.hpp"
@@ -254,12 +255,17 @@ Result<DitBlockResult> DitBlock::run(const DitBlockIO& io) const {
     in.segments = std::span<const Segment>(own_segments);
   }
   if (impl_->norm_provider != nullptr) in.norm_provider = impl_->norm_provider.get();
-  const std::vector<float> zero_angles(T, 0.0F), one_cos(T, 1.0F);
-  Result<RopeTables> rope = RopeTables::create(impl_->ctx, impl_->block.dims(), impl_->block.activation(), T,
-                                               std::span<const float>(one_cos.data(), one_cos.size()),
-                                               std::span<const float>(zero_angles.data(), zero_angles.size()));
-  if (!rope) return std::move(rope).take_error();
-  in.rope = &rope.value();
+  std::optional<Result<RopeTables>> zero_rope;
+  if (io.rope != nullptr) {
+    in.rope = io.rope;
+  } else {
+    const std::vector<float> zero_angles(T, 0.0F), one_cos(T, 1.0F);
+    zero_rope = RopeTables::create(impl_->ctx, impl_->block.dims(), impl_->block.activation(), T,
+                                   std::span<const float>(one_cos.data(), one_cos.size()),
+                                   std::span<const float>(zero_angles.data(), zero_angles.size()));
+    if (!zero_rope.value()) return std::move(zero_rope.value()).take_error();
+    in.rope = &zero_rope.value().value();
+  }
   Result<BlockResult> r = impl_->block.run(in);
   if (!r) return std::move(r).take_error();
   DitBlockResult out;

@@ -163,6 +163,7 @@ struct RopeTables::Impl {
   std::uint32_t pairs{0};
   std::uint32_t inner{0};
   DType act{DType::F32};
+  bool interleaved{false};  // adjacent channel pairs (Qwen21/Krea) rather than the split halves of H3
   std::optional<host::Buffer> cos_ext;  // [tokens, inner]: the token's cos of angle i at channels i and i + pairs of every head, 1 elsewhere
   std::optional<host::Buffer> sin_ext;  // the same for sin, 0 elsewhere
   std::optional<host::Buffer> swap;     // [head_dim, head_dim]: x . swap puts -x[i + pairs] at channel i and x[i] at channel i + pairs, 0 elsewhere
@@ -180,11 +181,8 @@ std::uint32_t RopeTables::tokens() const noexcept { return impl_->tokens; }
 DType RopeTables::activation() const noexcept { return impl_->act; }
 const RopeTables::Impl& RopeTables::state() const noexcept { return *impl_; }
 
-Result<RopeTables> RopeTables::create(host::Context& context, const BlockDims& dims, DType activation, std::uint32_t tokens,
-                                      std::span<const float> cos, std::span<const float> sin) {
-  if (activation != DType::F32 && activation != DType::BF16) {
-    return make_error(Errc::Unsupported, strf("H3 RoPE tables: activations of type %s are not supported (F32 or BF16)", dtype_name(activation)));
-  }
+Result<RopeLayout> build_rope_layout(const BlockDims& dims, std::uint32_t tokens, std::span<const float> cos,
+                                     std::span<const float> sin, RopeMode mode) {
   if (tokens == 0 || dims.rope_pairs == 0 || dims.head_dim == 0 || dims.heads == 0) {
     return make_error(Errc::InvalidArgument, "H3 RoPE tables: tokens, rope_pairs, heads and head_dim must be non-zero");
   }
@@ -195,41 +193,60 @@ Result<RopeTables> RopeTables::create(host::Context& context, const BlockDims& d
   const std::uint64_t angles = static_cast<std::uint64_t>(tokens) * dims.rope_pairs;
   if (cos.size() != angles || sin.size() != angles) {
     return make_error(Errc::InvalidArgument, strf("H3 RoPE tables: cos and sin need %llu values each (got %zu and %zu)",
-                                                  static_cast<unsigned long long>(angles), cos.size(), sin.size()));
+                                                   static_cast<unsigned long long>(angles), cos.size(), sin.size()));
   }
-
   const std::uint64_t inner = dims.inner();
   const std::uint64_t d = dims.head_dim, p = dims.rope_pairs;
-  std::vector<float> c(static_cast<std::size_t>(tokens * inner), 1.0F), s(static_cast<std::size_t>(tokens * inner), 0.0F);
+  RopeLayout layout;
+  layout.cos_ext.assign(static_cast<std::size_t>(tokens * inner), 1.0F);
+  layout.sin_ext.assign(static_cast<std::size_t>(tokens * inner), 0.0F);
+  // x * swap puts the partner of every rotated channel at that channel, with the sign the complex
+  // product needs: (a + bi)(c + si) = (a c - b s) + i (a s + b c). Only the partner's index changes
+  // between the two conventions; the three operations consuming the tables are identical.
+  layout.swap.assign(static_cast<std::size_t>(d * d), 0.0F);
   for (std::uint64_t t = 0; t < tokens; ++t) {
     for (std::uint64_t h = 0; h < dims.heads; ++h) {
       const std::uint64_t base = t * inner + h * d;
       for (std::uint64_t i = 0; i < p; ++i) {
         const float cv = cos[static_cast<std::size_t>(t * p + i)], sv = sin[static_cast<std::size_t>(t * p + i)];
-        c[static_cast<std::size_t>(base + i)] = cv;
-        c[static_cast<std::size_t>(base + p + i)] = cv;
-        s[static_cast<std::size_t>(base + i)] = sv;
-        s[static_cast<std::size_t>(base + p + i)] = sv;
+        const std::uint64_t a = mode == RopeMode::Interleaved ? 2 * i : i;
+        const std::uint64_t b = mode == RopeMode::Interleaved ? 2 * i + 1 : i + p;
+        layout.cos_ext[static_cast<std::size_t>(base + a)] = cv;
+        layout.cos_ext[static_cast<std::size_t>(base + b)] = cv;
+        layout.sin_ext[static_cast<std::size_t>(base + a)] = sv;
+        layout.sin_ext[static_cast<std::size_t>(base + b)] = sv;
       }
     }
   }
-  std::vector<float> swap(static_cast<std::size_t>(d * d), 0.0F);
   for (std::uint64_t i = 0; i < p; ++i) {
-    swap[static_cast<std::size_t>((i + p) * d + i)] = -1.0F;  // channel i receives -x[i + pairs]
-    swap[static_cast<std::size_t>(i * d + (i + p))] = 1.0F;   // channel i + pairs receives x[i]
+    const std::uint64_t a = mode == RopeMode::Interleaved ? 2 * i : i;
+    const std::uint64_t b = mode == RopeMode::Interleaved ? 2 * i + 1 : i + p;
+    layout.swap[static_cast<std::size_t>(b * d + a)] = -1.0F;  // channel b receives -x[a]
+    layout.swap[static_cast<std::size_t>(a * d + b)] = 1.0F;   // channel a receives x[b]
   }
+  return layout;
+}
+
+Result<RopeTables> RopeTables::create(host::Context& context, const BlockDims& dims, DType activation, std::uint32_t tokens,
+                                      std::span<const float> cos, std::span<const float> sin, RopeMode mode) {
+  if (activation != DType::F32 && activation != DType::BF16) {
+    return make_error(Errc::Unsupported, strf("H3 RoPE tables: activations of type %s are not supported (F32 or BF16)", dtype_name(activation)));
+  }
+  Result<RopeLayout> layout = build_rope_layout(dims, tokens, cos, sin, mode);
+  if (!layout) return std::move(layout).take_error();
 
   auto impl = std::make_unique<Impl>();
   impl->tokens = tokens;
   impl->pairs = dims.rope_pairs;
   impl->inner = dims.inner();
   impl->act = activation;
+  impl->interleaved = mode == RopeMode::Interleaved;
   struct Item {
     std::optional<host::Buffer>* slot;
     const std::vector<float>* values;
   };
   const std::vector<float> compact_cos(cos.begin(), cos.end()), compact_sin(sin.begin(), sin.end());
-  const Item items[] = {{&impl->cos_ext, &c}, {&impl->sin_ext, &s}, {&impl->swap, &swap}, {&impl->cos_compact, &compact_cos}, {&impl->sin_compact, &compact_sin}};
+  const Item items[] = {{&impl->cos_ext, &layout->cos_ext}, {&impl->sin_ext, &layout->sin_ext}, {&impl->swap, &layout->swap}, {&impl->cos_compact, &compact_cos}, {&impl->sin_compact, &compact_sin}};
   for (const Item& item : items) {
     Result<host::Buffer> buffer = upload_values(context, activation, *item.values);
     if (!buffer) {
@@ -1082,7 +1099,7 @@ Status H3Block::Impl::attention_phase(const BlockInputs& in, bool capture, Block
 
   // q and k: RMS over each head's channels with a learned weight [head_dim], then the partial RoPE
   const RopeTables::Impl& rope = in.rope->state();
-  if (fused_head_rope && !capture) {
+  if (fused_head_rope && !capture && !rope.interleaved) {
     // ABI 1.11: both of them in one pass over each tensor, rounding where the five operations below round (the capture needs the tensor
     // between the two, so a capturing run takes them)
     ZB_TRY("query norm and rope", head_rope(*s.q, vec(VectorSlot::QNorm), *rope.cos_compact, *rope.sin_compact, T, rope.pairs));

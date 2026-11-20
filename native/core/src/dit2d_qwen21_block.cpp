@@ -2,10 +2,13 @@
 // See native/core/include/zethus/core/dit2d_qwen21_block.hpp for the arithmetic contract.
 #include "zethus/core/dit2d_qwen21_block.hpp"
 
+#include "ltx25_device.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <initializer_list>
 #include <memory>
 #include <vector>
 
@@ -20,6 +23,11 @@ using zethus::h3::NormProvider;
 namespace {
 
 std::uint64_t activation_bytes(DType type) { return type == DType::F32 ? 4u : 2u; }
+
+// Context::op takes a span; the blocks' call sites pass brace lists.
+inline Status run_op(host::Context& ctx, const zethus_op_desc& desc, std::initializer_list<host::BufferRef> refs) {
+  return ctx.op(desc, std::span<const host::BufferRef>(refs.begin(), refs.size()));
+}
 
 // A device activation buffer as host float32. The mock and the production backend both use
 // F32 or BF16; the caller of a run that uses BF16 has already rounded the projections to BF16.
@@ -179,85 +187,178 @@ Result<std::vector<float>> rope_table(std::uint32_t text_tokens, std::uint32_t h
 
 // -------------------------------------------------------------------------------------- attention
 
-// The worker's joint attention: the prefix tokens are causal within the prefix, the target tokens
-// attend all keys. The interleaved complex rope runs here in float32 (kernels.complex_norm_rope),
-// after H3Block's RMS norm of every head; H3Block's own split-half rope stays at zero angle.
+// The worker's joint attention: the prefix (text) rows are causal and the target rows attend
+// every key. Only the prefix - a few hundred tokens at most - is handled on the host, with its
+// small causal mask; the target tokens never leave the card: their scores, softmax and values are
+// the same batched GEMM/ROW_NEXT operations H3Block's Dense attention queues. q and k already carry
+// the real interleaved 3-axis rope, applied by RopeTables on the device.
 class Qwen21AttentionProvider final : public AttentionProvider {
  public:
   explicit Qwen21AttentionProvider(const Qwen21AttentionState& state) : state_(state) {}
 
   Status attend(const AttentionCall& call) override {
+    using zethus::ltx25::detail::GemmShape;
+    using zethus::ltx25::detail::op_desc;
+    using zethus::ltx25::detail::run_gemm;
     const std::uint32_t T = call.tokens, H = call.heads, d = call.head_dim;
-    const std::uint64_t inn = static_cast<std::uint64_t>(H) * d, pairs = d / 2;
-    if (state_.rope == nullptr || state_.tokens != T || state_.prefix > T) {
-      return make_error(Errc::InvalidArgument, "dit2d(Qwen21): the attention provider has no rope for this sequence");
+    const std::uint64_t inn = static_cast<std::uint64_t>(H) * d, a = activation_bytes(call.activation);
+    const std::uint32_t prefix = std::min(state_.prefix, T), target = T - prefix;
+    if (state_.tokens != T) {
+      return make_error(Errc::InvalidArgument, "dit2d(Qwen21): the attention provider has no layout for this sequence");
     }
-    if (state_.rope->size() != static_cast<std::size_t>(T) * pairs * 2) {
-      return make_error(Errc::InvalidArgument, "dit2d(Qwen21): the rope table has the wrong shape");
-    }
-    Result<std::vector<float>> q = fetch(*call.context, *call.q, call.activation, T * inn, 0);
-    if (!q) return std::move(q).take_error();
-    Result<std::vector<float>> k = fetch(*call.context, *call.k, call.activation, T * inn, 0);
-    if (!k) return std::move(k).take_error();
-    Result<std::vector<float>> v = fetch(*call.context, *call.v, call.activation, T * inn, 0);
-    if (!v) return std::move(v).take_error();
+    if (Status s = ensure_scratch(*call.context, T, target, call.activation, H, d); !s.ok()) return s;
 
-    // Interleaved (real, imag) pairs: rotate q and k by the per-token complex frequencies.
-    for (int which = 0; which < 2; ++which) {
-      std::vector<float>& x = which == 0 ? *q : *k;
-      for (std::uint32_t t = 0; t < T; ++t) {
-        for (std::uint32_t h = 0; h < H; ++h) {
-          for (std::uint32_t p = 0; p < pairs; ++p) {
-            const std::size_t at = (static_cast<std::size_t>(t) * H + h) * d + 2 * p;
-            const std::size_t ri = (static_cast<std::size_t>(t) * pairs + p) * 2;
-            const double c = (*state_.rope)[ri], s = (*state_.rope)[ri + 1];
-            const double re = x[at], im = x[at + 1];
-            x[at] = static_cast<float>(re * c - im * s);
-            x[at + 1] = static_cast<float>(re * s + im * c);
+    if (prefix != 0) {
+      // The causal prefix, on the host: O(prefix^2) in the few hundred text tokens, not in the
+      // thousands of image tokens. q/k/v arrive already rotated, in [token, head, dim] order.
+      Result<std::vector<float>> q = fetch(*call.context, *call.q, call.activation, prefix * inn, 0);
+      if (!q) return std::move(q).take_error();
+      Result<std::vector<float>> k = fetch(*call.context, *call.k, call.activation, prefix * inn, 0);
+      if (!k) return std::move(k).take_error();
+      Result<std::vector<float>> v = fetch(*call.context, *call.v, call.activation, prefix * inn, 0);
+      if (!v) return std::move(v).take_error();
+      std::vector<float> out(static_cast<std::size_t>(prefix) * inn, 0.0F);
+      const double inv_sqrt_d = 1.0 / std::sqrt(static_cast<double>(d));
+      std::vector<double> probs(prefix);
+      for (std::uint32_t h = 0; h < H; ++h) {
+        for (std::uint32_t t = 0; t < prefix; ++t) {
+          double mx = -1e300;
+          for (std::uint32_t s = 0; s <= t; ++s) {
+            double acc = 0.0;
+            for (std::uint32_t j = 0; j < d; ++j) {
+              acc += static_cast<double>(q.value()[(static_cast<std::size_t>(t) * H + h) * d + j]) *
+                     static_cast<double>(k.value()[(static_cast<std::size_t>(s) * H + h) * d + j]);
+            }
+            probs[s] = acc * inv_sqrt_d;
+            if (probs[s] > mx) mx = probs[s];
+          }
+          double sum = 0.0;
+          for (std::uint32_t s = 0; s <= t; ++s) sum += (probs[s] = std::exp(probs[s] - mx));
+          for (std::uint32_t s = 0; s <= t; ++s) {
+            const double p = probs[s] / sum;
+            for (std::uint32_t j = 0; j < d; ++j) {
+              out[(static_cast<std::size_t>(t) * H + h) * d + j] +=
+                  static_cast<float>(p * static_cast<double>(v.value()[(static_cast<std::size_t>(s) * H + h) * d + j]));
+            }
           }
         }
       }
+      if (Status s = store(*call.context, *call.out, call.activation, 0, out); !s.ok()) return s;
     }
+    if (target == 0) return {};
 
-    std::vector<float> out(static_cast<std::size_t>(T) * inn, 0.0F);
-    const double inv_sqrt_d = 1.0 / std::sqrt(static_cast<double>(d));
-    std::vector<double> probs(T);
-    for (std::uint32_t h = 0; h < H; ++h) {
-      for (std::uint32_t t = 0; t < T; ++t) {
-        // Prefix (text) queries see the keys up to and including themselves; target queries see
-        // the whole joint sequence. That is the worker's prefix segments + full target attention.
-        const std::uint32_t keys = t < state_.prefix ? t + 1 : T;
-        double mx = -1e300;
-        for (std::uint32_t s = 0; s < keys; ++s) {
-          double acc = 0.0;
-          for (std::uint32_t j = 0; j < d; ++j) {
-            acc += static_cast<double>(q.value()[(static_cast<std::size_t>(t) * H + h) * d + j]) *
-                   static_cast<double>(k.value()[(static_cast<std::size_t>(s) * H + h) * d + j]);
-          }
-          probs[s] = acc * inv_sqrt_d;
-          if (probs[s] > mx) mx = probs[s];
-        }
-        double sum = 0.0;
-        for (std::uint32_t s = 0; s < keys; ++s) sum += (probs[s] = std::exp(probs[s] - mx));
-        for (std::uint32_t s = 0; s < keys; ++s) {
-          const double p = probs[s] / sum;
-          for (std::uint32_t j = 0; j < d; ++j) {
-            out[(static_cast<std::size_t>(t) * H + h) * d + j] +=
-                static_cast<float>(p * static_cast<double>(v.value()[(static_cast<std::size_t>(s) * H + h) * d + j]));
-          }
-        }
+    Scratch& sc = scratch_;
+    zethus_op_desc split = op_desc(ZETHUS_OP_HEADS_SPLIT, call.activation, T, 0);
+    split.heads = H;
+    split.head_dim = d;
+    if (Status s = run_op(*call.context, split, {{call.q, 0}, {&*sc.qh, 0}}); !s.ok()) return s;
+    if (Status s = run_op(*call.context, split, {{call.k, 0}, {&*sc.kh, 0}}); !s.ok()) return s;
+    if (Status s = run_op(*call.context, split, {{call.v, 0}, {&*sc.vh, 0}}); !s.ok()) return s;
+
+    const bool narrow = call.activation != DType::F32;
+    const host::Buffer& prob_buffer = narrow ? *sc.probs : *sc.scores;
+    constexpr std::uint64_t kRows = 64;  // bounded score scratch: H * 64 * T float32
+    for (std::uint64_t q0 = 0; q0 < target; q0 += kRows) {
+      const std::uint64_t rows = std::min<std::uint64_t>(kRows, target - q0);
+      GemmShape scores;
+      scores.m = static_cast<std::int64_t>(rows);
+      scores.n = static_cast<std::int64_t>(T);
+      scores.k = static_cast<std::int64_t>(d);
+      scores.batch = H;
+      scores.trans_b = true;
+      scores.a = scores.b = call.activation;
+      scores.c = DType::F32;
+      scores.lda = scores.ldb = static_cast<std::int64_t>(d);
+      scores.ldc = static_cast<std::int64_t>(T);
+      scores.stride_a = scores.stride_b = static_cast<std::int64_t>(T) * d;
+      scores.stride_c = static_cast<std::int64_t>(rows * T);
+      scores.alpha = 1.0 / std::sqrt(static_cast<double>(d));
+      if (Status s = run_gemm(*call.context, "", scores, {&*sc.qh, (prefix + q0) * d * a}, {&*sc.kh, 0},
+                              {&*sc.scores, 0});
+          !s.ok()) {
+        return s;
+      }
+      zethus_op_desc softmax = op_desc(ZETHUS_OP_SOFTMAX_ROWS, DType::F32, H * rows, T);
+      if (narrow) {
+        softmax.flags = ZETHUS_SOFTMAX_OUTPUT_AUX;
+        softmax.aux_dtype = zethus::ltx25::detail::code(call.activation);
+        if (Status s = run_op(*call.context, softmax, {{&*sc.scores, 0}, {&prob_buffer, 0}}); !s.ok()) return s;
+      } else {
+        if (Status s = run_op(*call.context, softmax, {{&*sc.scores, 0}, {&*sc.scores, 0}}); !s.ok()) return s;
+      }
+      GemmShape values;
+      values.m = static_cast<std::int64_t>(rows);
+      values.n = static_cast<std::int64_t>(d);
+      values.k = static_cast<std::int64_t>(T);
+      values.batch = H;
+      values.a = values.b = values.c = call.activation;
+      values.lda = static_cast<std::int64_t>(T);
+      values.ldb = values.ldc = static_cast<std::int64_t>(d);
+      values.stride_a = static_cast<std::int64_t>(rows * T);
+      values.stride_b = static_cast<std::int64_t>(T * d);
+      values.stride_c = static_cast<std::int64_t>(target * d);
+      if (Status s = run_gemm(*call.context, "", values, {&prob_buffer, 0}, {&*sc.vh, 0},
+                              {&*sc.ctxh, q0 * d * a});
+          !s.ok()) {
+        return s;
       }
     }
-    return store(*call.context, *call.out, call.activation, 0, out);
+    zethus_op_desc merge = op_desc(ZETHUS_OP_HEADS_MERGE, call.activation, target, 0);
+    merge.heads = H;
+    merge.head_dim = d;
+    return run_op(*call.context, merge, {{&*sc.ctxh, 0}, {call.out, static_cast<std::uint64_t>(prefix) * inn * a}});
   }
 
  private:
+  struct Scratch {
+    std::uint32_t tokens{0}, target{0};
+    std::optional<host::Buffer> qh, kh, vh, scores, probs, ctxh;
+  };
+
+  Status ensure_scratch(host::Context& ctx, std::uint32_t tokens, std::uint32_t target, DType act, std::uint32_t heads, std::uint32_t dim) {
+    if (scratch_.tokens == tokens && scratch_.target == target && heads_ == heads && head_dim_ == dim) return {};
+    if (scratch_.qh) {
+      if (Status s = ctx.synchronize(); !s.ok()) return s;
+    }
+    Scratch fresh;
+    fresh.tokens = tokens;
+    fresh.target = target;
+    heads_ = heads;
+    head_dim_ = dim;
+    const std::uint64_t H = heads, d = dim, a = activation_bytes(act);
+    const std::uint64_t rows = std::min<std::uint64_t>(64, target ? target : 1);
+    struct Item {
+      std::optional<host::Buffer>* slot;
+      std::uint64_t bytes;
+    };
+    const Item items[] = {{&fresh.qh, H * tokens * d * a},
+                          {&fresh.kh, H * tokens * d * a},
+                          {&fresh.vh, H * tokens * d * a},
+                          {&fresh.scores, H * rows * tokens * 4},
+                          {&fresh.probs, act == DType::F32 ? 0 : H * rows * tokens * a},
+                          {&fresh.ctxh, H * target * d * a}};
+    for (const Item& item : items) {
+      if (item.bytes == 0) continue;
+      Result<host::Buffer> buffer = ctx.allocate(std::max<std::uint64_t>(item.bytes, 16));
+      if (!buffer) return std::move(buffer).take_error();
+      item.slot->emplace(std::move(buffer).value());
+    }
+    scratch_ = std::move(fresh);
+    return {};
+  }
+
   const Qwen21AttentionState& state_;
+  Scratch scratch_;
+  std::uint32_t heads_{32}, head_dim_{128};
 };
 
 }  // namespace
 
 Status Qwen21NormProvider::modulate(const zethus::h3::NormCall& call) { return Qwen21NormProviderImpl().modulate(call); }
+
+std::unique_ptr<AttentionProvider> make_qwen21_attention_provider(const Qwen21AttentionState& state) {
+  return std::make_unique<Qwen21AttentionProvider>(state);
+}
 
 Result<std::vector<float>> qwen21_rope_table(std::uint32_t text_tokens, std::uint32_t height, std::uint32_t width, double theta) {
   return rope_table(text_tokens, height, width, theta);

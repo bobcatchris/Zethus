@@ -251,24 +251,40 @@ Result<std::vector<float>> Qwen21DiT::run(const std::vector<float>& latent, cons
   std::memcpy(modulation.data() + step_row.size(), zero_row.data(), zero_row.size() * 4);
   const h3::Segment segments[2] = {{0, L, 1}, {L, T, 0}};
 
-  // The 3-axis rope frequencies of the joint sequence, shared by every block's provider.
-  Result<std::vector<float>> rope = qwen21_rope_table(L, height, width);
+  // The real 3-axis rope is built once per forward and applied by H3Block on the device, through
+  // the same GEMM/MUL/ADD composition as every other model (RopeMode::Interleaved changes only
+  // the swap matrix and the channels the cos/sin are written to). No q/k ever come to the host.
+  Result<std::vector<float>> freqs = qwen21_rope_table(L, height, width);
+  if (!freqs) return std::move(freqs).take_error();
+  constexpr std::uint32_t kPairs = 64;
+  const std::uint32_t total = L + T;
+  std::vector<float> cos(static_cast<std::size_t>(total) * kPairs), sin(cos.size());
+  for (std::uint32_t i = 0; i < total * kPairs; ++i) {
+    cos[i] = freqs.value()[static_cast<std::size_t>(i) * 2];
+    sin[i] = freqs.value()[static_cast<std::size_t>(i) * 2 + 1];
+  }
+  h3::BlockDims rope_dims;
+  rope_dims.hidden = kHidden;
+  rope_dims.heads = 32;
+  rope_dims.head_dim = 128;
+  rope_dims.ffn = 12288;
+  rope_dims.rope_pairs = kPairs;
+  Result<h3::RopeTables> rope = h3::RopeTables::create(im.ctx, rope_dims, DType::F32, total, cos, sin, h3::RopeMode::Interleaved);
   if (!rope) return std::move(rope).take_error();
-  im.attention.rope = &rope.value();
   im.attention.prefix = L;
-  im.attention.tokens = L + T;
+  im.attention.tokens = total;
 
   DitBlockIO io;
   io.src = &stream;
-  io.tokens = L + T;
+  io.tokens = total;
   io.modulation = std::span<const float>(modulation);
   io.segments = std::span<const h3::Segment>(segments, 2);
+  io.rope = &rope.value();
   for (DitBlock& block : im.blocks) {
     Result<DitBlockResult> r = block.run(io);
     if (!r) return std::move(r).take_error();
     stream = std::move(r.value().x);
   }
-  im.attention.rope = nullptr;
 
   // norm_out + proj_out on the target tokens only: LayerNorm(eps 1e-6) then x * (1 + scale),
   // scale = norm_out.linear(silu(temb_step)).

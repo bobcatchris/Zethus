@@ -156,14 +156,29 @@ class CheckpointBlockSource final : public BlockWeightSource {
   std::string prefix_;
 };
 
+// Which two channels of a head form one complex pair. SplitHalf is the H3/FL2VA convention (channel i against channel i + pairs);
+// Interleaved is the Qwen-Image-2.1 / Krea 2 convention (adjacent channels 2i and 2i + 1). Both are the same composition of an ABI
+// matrix product with element-wise tables: only the +-1 swap matrix and the channel the table is written to change, so the interleaved
+// rotation runs on the device through the very same operations as the split-half one.
+enum class RopeMode : std::uint8_t { SplitHalf, Interleaved };
+
+// The expanded tables and swap matrix RopeTables builds, exposed so a host test can pin both pair
+// conventions without a device. [tokens, inner] cos/sin and [head_dim, head_dim] swap.
+struct RopeLayout {
+  std::vector<float> cos_ext, sin_ext, swap;
+};
+Result<RopeLayout> build_rope_layout(const BlockDims& dims, std::uint32_t tokens, std::span<const float> cos,
+                                     std::span<const float> sin, RopeMode mode);
+
 // The RoPE of one packed sequence, as the block applies it: the (cos, sin) of every token expanded over the heads and the channels of a
-// head (1 and 0 where a channel is not rotated), and the +-1 matrix that swaps the two rotated halves of a head. Built once per forward
+// head (1 and 0 where a channel is not rotated), and the +-1 matrix that swaps the two rotated channels of a head. Built once per forward
 // and shared by the blocks; it lives on the device in the activation type of the blocks that use it.
 class RopeTables {
  public:
   // `cos` and `sin`: [tokens, rope_pairs] float32, angle i of token t at t * rope_pairs + i.
   static Result<RopeTables> create(host::Context& context, const BlockDims& dims, DType activation, std::uint32_t tokens,
-                                   std::span<const float> cos, std::span<const float> sin);
+                                   std::span<const float> cos, std::span<const float> sin,
+                                   RopeMode mode = RopeMode::SplitHalf);
 
   RopeTables(RopeTables&&) noexcept;
   RopeTables& operator=(RopeTables&&) noexcept;

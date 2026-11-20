@@ -29,6 +29,9 @@ struct DitBlockIO {
   // `modulation_row` is ignored and the segments must cover [0, tokens) exactly.
   std::span<const float> modulation;
   std::span<const zethus::h3::Segment> segments;
+  // A caller-built rope table (Qwen21's real interleaved 3-axis frequencies). Null builds the
+  // zero-angle table the Krea blocks use.
+  const zethus::h3::RopeTables* rope{nullptr};
 };
 
 struct DitBlockResult {

@@ -168,12 +168,21 @@ Already present and reusable:
   Also fixed: the family `BlockDims` table now carries `norm_eps` (Qwen21 1e-6, Krea 1e-5),
   and both block factories use it — B1 had hardcoded 1e-5 for Qwen21's per-head QK RMS.
   The red-light test is `dit2d_weights.the_family_table_matches_the_real_checkpoint_headers`.
-  Honesty note: this is a wiring/shape smoke test, not a numerical golden. The providers run
-  dense attention and the rope on the host in float32 (the device path and the BF16 rounding
-  points of the worker's `complex_norm_rope` are not bit-matched); the pipeline stage must
-  decide whether to keep that round-trip or move the mask/rope onto the device. The DiT's
-  host pieces also work in float32 rather than the worker's BF16-cast stream. No worker,
-  route promotion or GPU verification is implied.
+  Device attention (follow-up on the same stage): the real interleaved rope is no longer formed
+  on the host. `RopeMode::Interleaved` in `RopeTables` changes only the +-1 swap matrix and
+  the channels the expanded cos/sin are written to, so `H3Block` applies Qwen21's complex rope
+  with the device's existing GEMM/MUL/ADD composition (the ABI 1.11 fused `HEAD_ROPE` is split
+  half and is skipped for interleaved tables). The target tokens' attention also runs entirely on
+  the card now: `Qwen21AttentionProvider` uses batched score GEMMs, `SOFTMAX_ROWS`, value GEMMs
+  and `HEADS_MERGE`, with chunked query rows; only the few-hundred-token causal prefix is handled
+  on the host. `dit2d_qwen21_dit.target_attention_matches_a_float64_reference` pins both regions
+  against the attention definition (F32 mock), and
+  `rope_layout_rotates_adjacent_channels_on_the_device_path` pins the two rope conventions.
+  No q/k/v download for the target tokens; no ABI change.
+  Honesty note: the DiT-level host pieces still work in float32 rather than the worker's
+  BF16-cast stream, and the provider split (host prefix / device target) follows the worker's
+  KV-cache split but is not bit-matched to its Triton kernels. No worker, route promotion or GPU
+  verification is implied.
 - Stage B3-D (landed): `native/core/src/dit2d_qwen_vae.cpp` +
   `native/core/include/zethus/core/dit2d_qwen_vae.hpp` — the native Qwen-Image-2.1 image VAE
   decoder. The 242 MB BF16 `qwen_vae.safetensors` is the Wan 2.1 causal 3D VAE under diffusers
