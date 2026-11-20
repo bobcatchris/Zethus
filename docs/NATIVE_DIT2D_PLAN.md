@@ -200,6 +200,21 @@ Already present and reusable:
   Honesty note: a wire/shape test, not a pixel golden; the Krea 2 handler uses a Qwen VAE 1.5
   variant and the repo has no separate Krea VAE checkpoint, so that variant's decode stays
   unverified until a checkpoint is present.
+- Stage C (landed, honest scope): `native/core/src/dit2d_pipeline.cpp` no longer fabricates a
+  random gradient PNG. It now refuses by name when it has no staged text states, no backend plugin
+  or no VAE checkpoint, and for the Krea families whose native pipeline is not wired yet. For
+  Qwen21 with staged `[text_tokens, 4096]` states it runs the real path on the configured plugin:
+  `torch_randn_f32` latent, the family's flow-match ladder, the native `Qwen21DiT`, `euler_update`,
+  the native `QwenVaeDecoder` and a real PNG; `steps_executed` and the peak device bytes are the
+  run's own numbers. `PipelineFiles` carries the plugin directory/backend and the VAE path (the
+  IPC route fills them from its config); `PipelineJob` carries the staged states and a
+  `block_count` hook for host-sized tests. `dit2d_pipeline.a_job_without_text_states_refuses_and_writes_nothing`
+  is the red-light pin against the old stub, and `renders_a_real_image_from_staged_text_on_the_mock`
+  drives the whole path with a 32x32 latent, 1 block and 2 steps on the mock.
+  Honesty note: the gateway/IPC route does not yet turn a prompt string into Qwen21 text states,
+  so a real IPC job is still refused until that seam is wired; no embedding or image is invented.
+  The Krea pipeline and CFG/negative branch are not wired. No GPU verification or route promotion.
+
 - Next (the depth of B3 — the native pipelines themselves):
   * Then the pipelines (`dit2d_pipeline.cpp`: text encode via the native
     `Qwen3VLRunner`, the ladder, the denoise loop, the decode, PNG write), C, D and E

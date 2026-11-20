@@ -3983,6 +3983,9 @@ void JobEngine::run_dit2d(const std::shared_ptr<Job>& job, const std::function<v
   core::dit2d::PipelineFiles files;
   if (const auto tf = component_file("transformer")) files.transformer = *tf;
   if (const auto te = component_file("text_encoder")) files.text_encoder = *te;
+  if (const auto va = component_file("vae")) files.vae = *va;
+  files.plugin_dir = config_.plugin_dir;
+  files.backend = config_.backend;
 
   core::dit2d::Dit2dPipeline pipe(files, *fam_spec);
   core::dit2d::PipelineJob pjob;

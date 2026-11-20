@@ -143,7 +143,7 @@ zethus_target_defaults(zethus_h3_vsa)
 
 add_library(zethus_dit2d STATIC src/dit2d_pipeline.cpp src/dit2d_weights.cpp src/dit2d_block.cpp src/dit2d_krea_block.cpp src/dit2d_k2_dit.cpp src/dit2d_qwen21_block.cpp src/dit2d_qwen21_dit.cpp src/dit2d_qwen_vae.cpp)
 target_include_directories(zethus_dit2d PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(zethus_dit2d PUBLIC zethus_h3 zethus_wan22_block zethus_models zethus_media zethus_runtime)
+target_link_libraries(zethus_dit2d PUBLIC zethus_h3 zethus_h3_vae_plan zethus_wan22_block zethus_models zethus_media zethus_runtime)
 zethus_target_defaults(zethus_dit2d)
 
 add_library(zethus_qwen9b STATIC src/qwen9b_text.cpp)

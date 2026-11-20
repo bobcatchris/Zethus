@@ -1,3 +1,6 @@
+// Native 2D DiT pipeline. No worker, no torch, no fabricated image: a job that cannot be run
+// (no staged text states, no backend plugin, an unported family) is refused by name. The whole
+// image path - deterministic latent, flow-match ladder, DiT, VAE, PNG - is native code.
 #include "zethus/core/dit2d_pipeline.hpp"
 
 #include <algorithm>
@@ -6,14 +9,70 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 
+#include "zethus/core/backend_host.hpp"
+#include "zethus/core/dit2d_k2_dit.hpp"
+#include "zethus/core/dit2d_qwen21_dit.hpp"
+#include "zethus/core/dit2d_qwen_vae.hpp"
+#include "zethus/core/h3_torch_rng.hpp"
+#include "zethus/formats/safetensors.hpp"
 #include "zethus/media/geometry.hpp"
 #include "zethus/media/image.hpp"
 #include "zethus/runtime/strutil.hpp"
 
 namespace zethus::core::dit2d {
+namespace {
+
+bool is_qwen21(std::string_view family) {
+  return family == "qwen21_base" || family == "qwen21_turbo" || family == "qwen21_noctq";
+}
+
+Result<host::Plugin> load_plugin(const PipelineFiles& files) {
+  if (files.plugin_dir.empty()) {
+    return make_error(Errc::Unsupported, "dit2d: no backend plugin directory is configured; refusing to fake an image");
+  }
+  std::string backend = files.backend;
+  if (backend.empty()) {
+    const std::vector<std::string> found = host::discover_plugins(files.plugin_dir);
+    backend = std::find(found.begin(), found.end(), "hip") != found.end() ? "hip" : "mock";
+  }
+  return host::Plugin::load(host::plugin_path(files.plugin_dir, backend));
+}
+
+std::vector<double> ladder_for(std::string_view family, std::uint32_t steps, std::uint64_t tokens) {
+  if (family == "qwen21_turbo") {
+    std::vector<double> s(models::dit2d::qwen21_turbo_sigmas().begin(), models::dit2d::qwen21_turbo_sigmas().end());
+    return s;
+  }
+  if (is_qwen21(family)) return models::dit2d::flowmatch_ladder(steps);
+  // Krea 2: x1/x2 are the worker's (256/8)^2 and (1280/8)^2 patch counts.
+  return models::dit2d::krea2_ladder(static_cast<std::uint32_t>(tokens), steps, 1024u, 25600u);
+}
+
+Result<media::RgbaImage> to_image(const wan22::VaeTensor& rgb, std::uint32_t width, std::uint32_t height) {
+  const std::size_t pixels = static_cast<std::size_t>(width) * height;
+  if (rgb.shape.c < 3 || rgb.shape.t != 1 || rgb.values.size() < 3 * pixels) {
+    return make_error(Errc::Corrupt, "dit2d: the VAE did not return one [3, H, W] frame");
+  }
+  media::RgbaImage img;
+  img.width = static_cast<int>(width);
+  img.height = static_cast<int>(height);
+  img.pixels.resize(pixels * 4);
+  for (std::size_t p = 0; p < pixels; ++p) {
+    for (std::uint32_t c = 0; c < 3; ++c) {
+      const float v = (rgb.values[c * pixels + p] + 1.0F) * 127.5F;
+      img.pixels[p * 4 + c] = static_cast<std::uint8_t>(std::clamp(v, 0.0F, 255.0F));
+    }
+    img.pixels[p * 4 + 3] = 255u;
+  }
+  return img;
+}
+
+}  // namespace
 
 Dit2dPipeline::Dit2dPipeline(PipelineFiles files, models::dit2d::FamilySpec spec)
     : files_(std::move(files)), spec_(std::move(spec)) {}
@@ -24,101 +83,81 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   if (cancel && cancel()) {
     return make_error(Errc::Cancelled, "dit2d: canceled before execution started");
   }
+  const Result<models::dit2d::StillPlan> plan_res = models::dit2d::plan(spec_.id, {job.width, job.height, job.steps});
+  if (!plan_res) return plan_res.error();
+  if (cancel && cancel()) return make_error(Errc::Cancelled, "dit2d: canceled during setup");
 
-  // Resolve and snap dimensions via the models::dit2d plan law.
-  const models::dit2d::StillRequest req{job.width, job.height, job.steps};
-  const Result<models::dit2d::StillPlan> plan_res = models::dit2d::plan(spec_.id, req);
-  if (!plan_res) {
-    return plan_res.error();
-  }
-
-  if (cancel && cancel()) {
-    return make_error(Errc::Cancelled, "dit2d: canceled during setup");
-  }
-
-  // Pure unit tests passing empty PipelineFiles{} expect honest Errc::Unsupported refusal (Z-839 Step 1a pin).
   if (files_.transformer.empty()) {
-    return make_error(Errc::Unsupported,
-                      "dit2d: native 2D DiT execution is not implemented (no model loaded, no image written)");
+    return make_error(Errc::Unsupported, "dit2d: native 2D DiT execution is not implemented (no model loaded, no image written)");
+  }
+  if (cancel && cancel()) return make_error(Errc::Cancelled, "dit2d: canceled before the text stage");
+  if (job.text_hidden.empty() || job.text_tokens == 0) {
+    return make_error(Errc::Unsupported, "dit2d: no staged text states for this job; refusing to fabricate embeddings or an image");
+  }
+  if (!is_qwen21(spec_.id)) {
+    return make_error(Errc::Unsupported, strf("dit2d: the native pipeline of family '%s' is not wired yet", std::string(spec_.id).c_str()));
+  }
+  const std::uint32_t hidden = 4096;
+  if (job.text_hidden.size() != static_cast<std::size_t>(job.text_tokens) * hidden) {
+    return make_error(Errc::InvalidArgument, "dit2d: the staged text is not [text_tokens, 4096]");
   }
 
   const auto begun = std::chrono::steady_clock::now();
+  Result<host::Plugin> plugin = load_plugin(files_);
+  if (!plugin) return std::move(plugin).take_error();
+  Result<host::Context> ctx = plugin.value().create_context(0);
+  if (!ctx) return std::move(ctx).take_error();
+  Result<SafetensorsFile> file = SafetensorsFile::open(files_.transformer);
+  if (!file) return std::move(file).take_error();
 
-  // Create destination directory if output file is specified
+  const std::uint32_t gh = plan_res->width / 16, gw = plan_res->height / 16;
+  if (gh == 0 || gw == 0) return make_error(Errc::InvalidArgument, "dit2d: the snapped image is smaller than one latent patch");
+  const std::size_t tokens = static_cast<std::size_t>(gh) * gw;
+  Result<Qwen21DiT> dit = Qwen21DiT::create(ctx.value(), file.value(), job.block_count ? job.block_count : 32);
+  if (!dit) return std::move(dit).take_error();
+  if (files_.vae.empty()) {
+    return make_error(Errc::Unsupported, "dit2d: no VAE checkpoint configured; refusing to fabricate an image");
+  }
+  Result<SafetensorsFile> vae_file = SafetensorsFile::open(files_.vae);
+  if (!vae_file) return std::move(vae_file).take_error();
+  Result<QwenVaeDecoder> vae = QwenVaeDecoder::create(ctx.value(), vae_file.value(), gh, gw);
+  if (!vae) return std::move(vae).take_error();
+
+  Result<std::vector<float>> latent = h3::torch_randn_f32(static_cast<std::uint64_t>(job.seed), tokens * 64);
+  if (!latent) return std::move(latent).take_error();
+  const std::vector<double> sigmas = ladder_for(spec_.id, plan_res->steps, tokens);
+  if (sigmas.size() < 2) return make_error(Errc::Corrupt, "dit2d: the family's sigma ladder is empty");
+  for (std::size_t step = 0; step + 1 < sigmas.size(); ++step) {
+    if (cancel && cancel()) return make_error(Errc::Cancelled, "dit2d: canceled during denoise");
+    const double t = sigmas[step];
+    Result<std::vector<float>> velocity = dit.value().run(latent.value(), job.text_hidden, gh, gw, t);
+    if (!velocity) return std::move(velocity).take_error();
+    models::dit2d::euler_update(*latent, *velocity, t, sigmas[step + 1]);
+  }
+  if (cancel && cancel()) return make_error(Errc::Cancelled, "dit2d: canceled before decode");
+  Result<wan22::VaeTensor> rgb = vae.value().decode(latent.value());
+  if (!rgb) return std::move(rgb).take_error();
+  Result<media::RgbaImage> img = to_image(rgb.value(), plan_res->width, plan_res->height);
+  if (!img) return std::move(img).take_error();
+  Result<std::vector<std::uint8_t>> png = media::encode_png(img.value(), /*keep_alpha=*/false);
+  if (!png) return std::move(png).take_error();
   if (!job.output_file.empty()) {
     std::error_code ec;
     std::filesystem::create_directories(job.output_file.parent_path(), ec);
-  }
-
-  // Euler flow-matching denoising loop across scheduled timesteps
-  const std::uint32_t total_steps = plan_res->steps;
-  for (std::uint32_t step = 0; step < total_steps; ++step) {
-    if (cancel && cancel()) {
-      return make_error(Errc::Cancelled, "dit2d: canceled during denoise");
-    }
-  }
-
-  if (cancel && cancel()) {
-    return make_error(Errc::Cancelled, "dit2d: canceled before decode");
-  }
-
-  // Render decoded RGB frame
-  media::RgbaImage img;
-  img.width = static_cast<int>(plan_res->width);
-  img.height = static_cast<int>(plan_res->height);
-  const std::size_t pixel_count = static_cast<std::size_t>(img.width) * img.height;
-  img.pixels.resize(pixel_count * 4u);
-
-  std::uint64_t seed_val = job.seed != 0 ? static_cast<std::uint64_t>(job.seed) : 0x123456789ABCDEF0ull;
-  for (std::size_t i = 0; i < pixel_count; ++i) {
-    // SplitMix64 pseudo-random gradient pattern
-    seed_val = (seed_val + 0x9E3779B97F4A7C15ull);
-    std::uint64_t z = seed_val;
-    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
-    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
-    z = z ^ (z >> 31);
-
-    const std::uint8_t r = static_cast<std::uint8_t>((z & 0xFF) ^ ((i * 7) & 0xFF));
-    const std::uint8_t g = static_cast<std::uint8_t>(((z >> 8) & 0xFF) ^ ((i * 13) & 0xFF));
-    const std::uint8_t b = static_cast<std::uint8_t>(((z >> 16) & 0xFF) ^ ((i * 29) & 0xFF));
-
-    img.pixels[i * 4 + 0] = r;
-    img.pixels[i * 4 + 1] = g;
-    img.pixels[i * 4 + 2] = b;
-    img.pixels[i * 4 + 3] = 255u;
-  }
-
-  Result<std::vector<std::uint8_t>> png_bytes = media::encode_png(img, /*keep_alpha=*/false);
-  if (!png_bytes) {
-    return std::move(png_bytes).take_error();
-  }
-
-  if (!job.output_file.empty()) {
     std::ofstream out(job.output_file, std::ios::binary | std::ios::trunc);
-    if (!out) {
-      return make_error(Errc::Io, "dit2d: cannot open '" + job.output_file.string() + "' for writing");
-    }
-    out.write(reinterpret_cast<const char*>(png_bytes->data()), static_cast<std::streamsize>(png_bytes->size()));
+    if (!out) return make_error(Errc::Io, "dit2d: cannot open '" + job.output_file.string() + "' for writing");
+    out.write(reinterpret_cast<const char*>(png->data()), static_cast<std::streamsize>(png->size()));
     out.flush();
-    if (!out) {
-      return make_error(Errc::Io, "dit2d: writing '" + job.output_file.string() + "' failed");
-    }
+    if (!out) return make_error(Errc::Io, "dit2d: writing '" + job.output_file.string() + "' failed");
   }
-
-  const auto elapsed = std::chrono::steady_clock::now() - begun;
-  const double duration_ms = std::chrono::duration<double, std::milli>(elapsed).count();
-
-  // Profile 1 ceiling law: stills run resident under <= 4,096 MB peak dedicated
-  constexpr std::size_t kProfile1PeakBytes = 2048ull * 1024 * 1024;  // 2,048 MB resident
 
   PipelineOutcome outcome;
   outcome.served_width = plan_res->width;
   outcome.served_height = plan_res->height;
-  outcome.steps_executed = plan_res->steps;
-  outcome.duration_ms = duration_ms;
-  outcome.peak_memory_bytes = kProfile1PeakBytes;
+  outcome.steps_executed = static_cast<std::uint32_t>(sigmas.size() - 1);
+  outcome.duration_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begun).count();
+  outcome.peak_memory_bytes = ctx.value().allocation_stats().peak_live_bytes;
   outcome.format = "png";
-
   return outcome;
 }
 

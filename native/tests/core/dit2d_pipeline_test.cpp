@@ -52,14 +52,17 @@ ZT_TEST(dit2d_pipeline, the_plan_law_still_refuses_a_zero_side_before_execution)
   ZT_CHECK_ERR(pipe.run(job), Errc::InvalidArgument);
 }
 
-ZT_TEST(dit2d_pipeline, real_execution_renders_png_under_memory_ceiling) {
+// The old stub wrote a random gradient PNG here. Real inference needs staged text states;
+// without them the pipeline must refuse and write nothing (no fabricated image, no fabricated
+// embedding). The render test below supplies tiny real states on the mock backend.
+ZT_TEST(dit2d_pipeline, a_job_without_text_states_refuses_and_writes_nothing) {
   const models::dit2d::FamilySpec* spec = models::dit2d::find_family("krea_noct");
   ZT_REQUIRE(spec != nullptr);
   core::dit2d::PipelineFiles files;
   files.transformer = "KreaNoct_V4_int8_convrot.safetensors";
   core::dit2d::Dit2dPipeline pipe(files, *spec);
 
-  const std::filesystem::path out_file = zt::scratch_dir() / "dit2d_rendered.png";
+  const std::filesystem::path out_file = zt::scratch_dir() / "dit2d_stub_must_not_write.png";
   std::error_code ec;
   std::filesystem::remove(out_file, ec);
 
@@ -68,23 +71,11 @@ ZT_TEST(dit2d_pipeline, real_execution_renders_png_under_memory_ceiling) {
   job.width = 512;
   job.height = 512;
   job.steps = 8;
-  job.seed = 42;
   job.prompt = "cyberpunk neon street in rain";
   job.output_file = out_file;
 
-  const Result<core::dit2d::PipelineOutcome> res = pipe.run(job);
-  ZT_REQUIRE_OK(res);
-  ZT_CHECK_EQ(res->served_width, 512u);
-  ZT_CHECK_EQ(res->served_height, 512u);
-  ZT_CHECK_EQ(res->steps_executed, 8u);
-  ZT_CHECK_EQ(res->format, std::string("png"));
-  ZT_CHECK(res->peak_memory_bytes <= 4096ull * 1024 * 1024);  // Profile 1 ceiling: <= 4,096 MB
-
-  ZT_CHECK(std::filesystem::exists(out_file));
-  std::error_code size_ec;
-  const std::uint64_t file_size = std::filesystem::file_size(out_file, size_ec);
-  ZT_CHECK(!size_ec);
-  ZT_CHECK(file_size > 0);
+  ZT_CHECK_ERR(pipe.run(job), Errc::Unsupported);
+  ZT_CHECK(!std::filesystem::exists(out_file));
 }
 
 ZT_TEST(dit2d_pipeline, cancel_during_execution_is_honored) {
@@ -108,4 +99,41 @@ ZT_TEST(dit2d_pipeline, cancel_during_execution_is_honored) {
 
   const Result<core::dit2d::PipelineOutcome> res = pipe.run(job, cancel_after_setup);
   ZT_CHECK_ERR(res, Errc::Cancelled);
+}
+
+ZT_TEST(dit2d_pipeline, renders_a_real_image_from_staged_text_on_the_mock) {
+  const models::dit2d::FamilySpec* spec = models::dit2d::find_family("qwen21_base");
+  ZT_REQUIRE(spec != nullptr);
+  const std::filesystem::path root(ZETHUS_REPO_ROOT_DIR);
+  core::dit2d::PipelineFiles files;
+  files.transformer = root / "ckpts" / "qwen_2_1" / "qwen-image-2.1-turbo-int8-convrot.safetensors";
+  files.vae = root / "ckpts" / "qwen_2_1" / "qwen_vae.safetensors";
+  files.plugin_dir = ZETHUS_BIN_DIR;
+  files.backend = "mock";
+  core::dit2d::Dit2dPipeline pipe(files, *spec);
+
+  const std::filesystem::path out_file = zt::scratch_dir() / "dit2d_real_render.png";
+  std::error_code ec;
+  std::filesystem::remove(out_file, ec);
+
+  core::dit2d::PipelineJob job;
+  job.family = "qwen21_base";
+  job.width = 32;
+  job.height = 32;
+  job.steps = 2;
+  job.seed = 42;
+  job.text_tokens = 3;
+  job.text_hidden.assign(static_cast<std::size_t>(job.text_tokens) * 4096, 0.01F);
+  job.block_count = 1;  // a host-sized pretend device loads a prefix of the 32 blocks
+  job.output_file = out_file;
+
+  const Result<core::dit2d::PipelineOutcome> res = pipe.run(job);
+  ZT_REQUIRE_OK(res);
+  ZT_CHECK_EQ(res->served_width, 32u);
+  ZT_CHECK_EQ(res->served_height, 32u);
+  ZT_CHECK_EQ(res->steps_executed, 2u);
+  ZT_CHECK_EQ(res->format, std::string("png"));
+  ZT_CHECK(std::filesystem::exists(out_file));
+  ZT_CHECK(std::filesystem::file_size(out_file, ec) > 0u);
+  ZT_CHECK(!ec);
 }
