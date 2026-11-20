@@ -37,6 +37,9 @@ struct PipelineJob {
   // Staged text states [text_tokens, hidden] for this family. The core does not invent them from
   // a prompt string: a job without them is refused rather than given fabricated embeddings.
   std::vector<float> text_hidden;
+  // When the staged states are absent, these prompt token ids are encoded with the native
+  // Qwen3-VL text encoder (the gateway sends them in IPC 1.4). Both may not be empty.
+  std::vector<std::int32_t> token_ids;
   std::uint32_t text_tokens{0};
   std::uint32_t block_count{0};  // 0 = the family's full stack; a block prefix is for host tests
   std::filesystem::path output_file;

@@ -137,3 +137,25 @@ ZT_TEST(dit2d_pipeline, renders_a_real_image_from_staged_text_on_the_mock) {
   ZT_CHECK(std::filesystem::file_size(out_file, ec) > 0u);
   ZT_CHECK(!ec);
 }
+
+ZT_TEST(dit2d_pipeline, token_ids_without_an_encoder_are_refused_not_fabricated) {
+  const models::dit2d::FamilySpec* spec = models::dit2d::find_family("qwen21_turbo");
+  ZT_REQUIRE(spec != nullptr);
+  const std::filesystem::path root(ZETHUS_REPO_ROOT_DIR);
+  core::dit2d::PipelineFiles files;
+  files.transformer = root / "ckpts" / "qwen_2_1" / "qwen-image-2.1-turbo-int8-convrot.safetensors";
+  files.vae = root / "ckpts" / "qwen_2_1" / "qwen_vae.safetensors";
+  files.plugin_dir = ZETHUS_BIN_DIR;
+  files.backend = "mock";
+  core::dit2d::Dit2dPipeline pipe(files, *spec);
+
+  core::dit2d::PipelineJob job;
+  job.family = "qwen21_turbo";
+  job.width = 32;
+  job.height = 32;
+  job.steps = 2;
+  job.token_ids = {1, 2, 3};
+  const Result<core::dit2d::PipelineOutcome> res = pipe.run(job);
+  ZT_REQUIRE(!res);
+  ZT_CHECK(res.error().message.find("text encoder checkpoint") != std::string::npos);
+}

@@ -3997,6 +3997,11 @@ void JobEngine::run_dit2d(const std::shared_ptr<Job>& job, const std::function<v
   pjob.seed = seed;
   pjob.prompt = spec.prompt;
   pjob.negative_prompt = spec.negative_prompt;
+  if (spec.text_token_ids && spec.text_token_ids->inline_bytes) {
+    const std::vector<std::uint8_t>& bytes = *spec.text_token_ids->inline_bytes;
+    pjob.token_ids.resize(bytes.size() / 4);
+    if (!pjob.token_ids.empty()) std::memcpy(pjob.token_ids.data(), bytes.data(), pjob.token_ids.size() * 4);
+  }
   pjob.output_file = config_.output_dir / "images" / (job->id + ".png");
 
   const auto cancel_fn = [&cancelled_at]() {

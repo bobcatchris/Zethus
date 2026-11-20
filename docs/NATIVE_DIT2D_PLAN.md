@@ -211,9 +211,14 @@ Already present and reusable:
   `block_count` hook for host-sized tests. `dit2d_pipeline.a_job_without_text_states_refuses_and_writes_nothing`
   is the red-light pin against the old stub, and `renders_a_real_image_from_staged_text_on_the_mock`
   drives the whole path with a 32x32 latent, 1 block and 2 steps on the mock.
-  Honesty note: the gateway/IPC route does not yet turn a prompt string into Qwen21 text states,
-  so a real IPC job is still refused until that seam is wired; no embedding or image is invented.
-  The Krea pipeline and CFG/negative branch are not wired. No GPU verification or route promotion.
+  Text seam: `PipelineJob` also accepts the gateway's `text_token_ids`; when staged states are
+  absent the pipeline runs them through `h3::encode_text_from_ids` over the family's Qwen3-VL
+  checkpoint (the IPC route fills the ids from the job's inline payload). With neither states nor
+  ids, or ids without a configured encoder checkpoint, it refuses by name. The red-light pin is
+  `dit2d_pipeline.token_ids_without_an_encoder_are_refused_not_fabricated`.
+  Honesty note: the encoder path is wired but a real 8B encode is not exercised on the host (too
+  large a checkpoint for the mock); GPU-window verification remains outstanding. The Krea
+  pipeline and CFG/negative branch are not wired. No route promotion.
 
 - Next (the depth of B3 — the native pipelines themselves):
   * Then the pipelines (`dit2d_pipeline.cpp`: text encode via the native

@@ -18,6 +18,7 @@
 #include "zethus/core/dit2d_k2_dit.hpp"
 #include "zethus/core/dit2d_qwen21_dit.hpp"
 #include "zethus/core/dit2d_qwen_vae.hpp"
+#include "zethus/core/h3_text.hpp"
 #include "zethus/core/h3_torch_rng.hpp"
 #include "zethus/formats/safetensors.hpp"
 #include "zethus/media/geometry.hpp"
@@ -91,15 +92,8 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
     return make_error(Errc::Unsupported, "dit2d: native 2D DiT execution is not implemented (no model loaded, no image written)");
   }
   if (cancel && cancel()) return make_error(Errc::Cancelled, "dit2d: canceled before the text stage");
-  if (job.text_hidden.empty() || job.text_tokens == 0) {
-    return make_error(Errc::Unsupported, "dit2d: no staged text states for this job; refusing to fabricate embeddings or an image");
-  }
   if (!is_qwen21(spec_.id)) {
     return make_error(Errc::Unsupported, strf("dit2d: the native pipeline of family '%s' is not wired yet", std::string(spec_.id).c_str()));
-  }
-  const std::uint32_t hidden = 4096;
-  if (job.text_hidden.size() != static_cast<std::size_t>(job.text_tokens) * hidden) {
-    return make_error(Errc::InvalidArgument, "dit2d: the staged text is not [text_tokens, 4096]");
   }
 
   const auto begun = std::chrono::steady_clock::now();
@@ -109,6 +103,27 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   if (!ctx) return std::move(ctx).take_error();
   Result<SafetensorsFile> file = SafetensorsFile::open(files_.transformer);
   if (!file) return std::move(file).take_error();
+
+  // The text stage is either staged states, or the job's token ids through the native Qwen3-VL
+  // encoder. There is no third route: without one of them the job is refused, never fabricated.
+  std::vector<float> text = job.text_hidden;
+  std::uint32_t text_tokens = job.text_tokens;
+  if (text.empty()) {
+    if (job.token_ids.empty()) {
+      return make_error(Errc::Unsupported, "dit2d: no staged text states and no token ids; refusing to fabricate an embedding");
+    }
+    if (files_.text_encoder.empty()) {
+      return make_error(Errc::Unsupported, "dit2d: token ids present but no text encoder checkpoint is configured");
+    }
+    Result<h3::EncodedPrompt> encoded = h3::encode_text_from_ids(ctx.value(), files_.text_encoder, job.token_ids, cancel);
+    if (!encoded) return std::move(encoded).take_error();
+    text = std::move(encoded.value().run.states);
+    text_tokens = encoded.value().run.tokens;
+  }
+  constexpr std::uint32_t hidden = 4096;
+  if (text_tokens == 0 || text.size() != static_cast<std::size_t>(text_tokens) * hidden) {
+    return make_error(Errc::InvalidArgument, "dit2d: the text states are not [tokens, 4096]");
+  }
 
   const std::uint32_t gh = plan_res->width / 16, gw = plan_res->height / 16;
   if (gh == 0 || gw == 0) return make_error(Errc::InvalidArgument, "dit2d: the snapped image is smaller than one latent patch");
@@ -130,7 +145,7 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   for (std::size_t step = 0; step + 1 < sigmas.size(); ++step) {
     if (cancel && cancel()) return make_error(Errc::Cancelled, "dit2d: canceled during denoise");
     const double t = sigmas[step];
-    Result<std::vector<float>> velocity = dit.value().run(latent.value(), job.text_hidden, gh, gw, t);
+    Result<std::vector<float>> velocity = dit.value().run(latent.value(), text, gh, gw, t);
     if (!velocity) return std::move(velocity).take_error();
     models::dit2d::euler_update(*latent, *velocity, t, sigmas[step + 1]);
   }
