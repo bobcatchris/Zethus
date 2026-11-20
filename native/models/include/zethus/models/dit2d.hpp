@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <span>
 #include <string_view>
+#include <vector>
 
 #include "zethus/runtime/result.hpp"
 
@@ -55,5 +56,28 @@ struct StillPlan {
 //
 // Refused: a family this table does not carry (Errc::Unsupported), and a side of zero (Errc::InvalidArgument).
 Result<StillPlan> plan(std::string_view id, const StillRequest& request);
+
+// ----------------------------------------------------------------------------------------------- the flow-match ladders (B3)
+
+// The Qwen Image 2.1 Turbo ladder: the eight sigmas the worker ships
+// (models/qwen21/schedulers.py QwenImage21TurboScheduler), plus the trailing 0 the flow-match
+// Euler update steps down to. Entry 0 is 1; the last is 0.
+std::span<const double> qwen21_turbo_sigmas() noexcept;
+
+// The ladder the diffusers FlowMatchEulerDiscreteScheduler ships for the Qwen21 base/noctq
+// schedules: sigmas of linspace(1, 1/steps, steps), with shift 1.0 (the base has no dynamic
+// shift) plus the trailing 0.
+std::vector<double> flowmatch_ladder(std::uint32_t steps) noexcept;
+
+// The ladder the Krea 2 worker ships (_timesteps, krea2_main.py): linspace(1, 0, steps + 1)
+// bent by the piecewise line mu = slope * seq_len + (y1 - slope * x1) into
+// ts = exp(mu) / (exp(mu) + (1/ts - 1)^sigma). `x1`/`x2` are the worker's
+// (256 // align)^2 / (1280 // align)^2 with align = 8 * patch (see the pipeline's `_prepare`
+// call: x1 = (256 // align)^2, x2 = (1280 // align)^2). Entry 0 is 1; the last is 0.
+std::vector<double> krea2_ladder(std::uint32_t seq_len, std::uint32_t steps, std::uint32_t x1, std::uint32_t x2,
+                                 double y1 = 0.5, double y2 = 1.15, double sigma = 1.0) noexcept;
+
+// One flow-match Euler step: x += (sigma_next - sigma) * velocity (the worker's denoise loop).
+void euler_update(std::span<float> x, std::span<const float> velocity, double sigma, double sigma_next) noexcept;
 
 }  // namespace zethus::models::dit2d

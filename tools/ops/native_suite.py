@@ -65,6 +65,7 @@ DEFAULT_TARGETS = (
     # DiT blocks, smoke tests on the mock backend.
     "dit2d_block_test",
     "dit2d_krea_block_test",
+    "dit2d_ladder_test",
     # Z-839 Step 1b: the native tokenizer's HF parity gate. Pure-host unit cases always run; hf_parity holds
     # every token ID bit-for-bit against the committed golden on the real Qwen tokenizer.json files (skipped
     # without ckpts). Host code only (zethus_tokenizers), a second to run.

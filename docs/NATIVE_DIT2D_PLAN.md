@@ -108,9 +108,33 @@ Already present and reusable:
   note as B1: the gate product and the GQA expansion are documented, not numerically
   verified, this turn — no golden for them yet.) `is_krea` in `dit2d_weights.cpp` now
   accepts the table's family `"krea"` (it listed the product names before).
-- Next: stage B3-for-Qwen21 — the pipeline (text encode via `qwen_vl.cpp`: Qwen3-VL 8B,
-  flow-match Euler with the family sigma ladders, VAE decode via `qwen_vae.safetensors`
-  + the Krea VAE), wiring `DitBlock` into `dit2d_pipeline.cpp`; and/or the native LoRA fold
-  (H3Block's `add_branches`/`refill_branches`: ΔW = B·A·α/r; key rules + manifests for
-  `qwen21_base/turbo/noctq`, `krea2_turbo/raw`; adapter_naming_known for the six DiT
-  families).
+- Stage B3-A (landed): `native/models/src/dit2d.cpp` — the flow-match ladders + the Euler
+  update, ported from the workers: `qwen21_turbo_sigmas()` (schedulers.py's 8 hardcoded
+  sigmas + the trailing 0), `flowmatch_ladder(steps)` (the diffusers
+  FlowMatchEulerDiscreteScheduler formula the Qwen21 base/noctq run, shift 1.0),
+  `krea2_ladder(seq_len, steps, x1, x2, ...)` (the worker's `_timesteps`: linspace(1, 0,
+  steps + 1) bent by the piecewise line into ts = exp(mu)/(exp(mu) + (1/ts - 1)^sigma)),
+  and `euler_update(x, v, sigma, sigma_next)` (the worker's step: x += (tprev - tcurr) * v).
+  `native/tests/models/dit2d_ladder_test.cpp` — the turbo ladder is the shipped table;
+  the flowmatch ladder starts at 1 and ends at 0; the K2 ladder (seq_len 4096, steps 8,
+  x1 = 256, x2 = 6400) is monotone and ends at 0. `native_suite.py`: `dit2d_ladder_test`.
+- Next (the depth of B3 — the native pipelines themselves):
+  * **B3-B, the K2 DiT forward** (`SingleStreamDiT`, krea2_mmdit.py): the native port —
+    `first` (Linear(channels*patch² -> 6144)), `tmlp`/`tproj` (the time embed + modulation),
+    `txtfusion` + `txtmlp` (the text context), the 28 native K2 blocks, `last`. The native
+    K2 block currently runs AdaLN-off; the worker's blocks carry `mod.lin`
+    (DoubleSharedModulation: 6 * dim, `out = vec + lin; chunk(6)`) — so the port extends
+    `krea2_turbo_block` to AdaLN and wires `mod.lin` (the plan-doc honesty note: no golden
+    for the gate/GQA expansion yet).
+  * **B3-C, the Qwen21 DiT forward** (qwen21/transformer.py): joint text+image sequence,
+    `img_in` patchify, `txt_in`, 32 H3Block-based blocks with the real partial rope
+    (axes (16, 56, 56)), the AdaLN `modulation` layer, `norm_out` + `proj_out`. A redesign
+    of the B1 block (joint attention + real rope + AdaLN + timestep embed), not a patch.
+  * **The VAE decodes**: the Wan-style `qwen_vae.safetensors` decoder for Qwen21 and the
+    Krea VAE — native Wan-VAE-class ports of their own.
+  * Then the pipelines (`dit2d_pipeline.cpp`: text encode via the native
+    `Qwen3VLRunner`, the ladder, the denoise loop, the decode, PNG write), C, D and E
+    (route promotion to `native`, worker retirements, loader deletions).
+  * And honest end-to-end verification: the pipelines need GPU-window runs against the
+    real checkpoints to prove the pieces (the H3 goldens verified the blocks, not a full
+    generate).

@@ -2,11 +2,62 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <string>
+#include <vector>
 
 #include "zethus/runtime/strutil.hpp"
 
 namespace zethus::models::dit2d {
+
+namespace {
+
+// The Qwen Image 2.1 Turbo ladder, from the worker's models/qwen21/schedulers.py
+// (QwenImage21TurboScheduler.sample_sigmas): the eight shipped sigmas, then the terminal
+// 0 the flow-match step appends (the step pairs the ladder with its own tail).
+constexpr double kTurboLadder[] = {1.0, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568, 0.0};
+}  // namespace
+
+std::span<const double> qwen21_turbo_sigmas() noexcept { return std::span<const double>(kTurboLadder); }
+
+std::vector<double> flowmatch_ladder(std::uint32_t steps) noexcept {
+  // The diffusers FlowMatchEulerDiscreteScheduler ladder the Qwen21 base/noctq run:
+  // `timesteps = linspace(sigma_to_t(sigma_max), sigma_to_t(sigma_min), steps)` with the
+  // default sigma_max = 1.0 / sigma_min = 0.0 and shift 1.0, i.e. linspace(1, 0, steps),
+  // plus the terminal sigma the step appends (torch.cat([sigmas, torch.zeros(1)])).
+  std::vector<double> out(static_cast<std::size_t>(steps) + 1);
+  const double span = steps > 1 ? static_cast<double>(steps - 1) : 1.0;
+  for (std::uint32_t i = 0; i < steps; ++i) out[i] = 1.0 - static_cast<double>(i) / span;
+  out[steps] = 0.0;
+  return out;
+}
+
+std::vector<double> krea2_ladder(std::uint32_t seq_len, std::uint32_t steps, std::uint32_t x1, std::uint32_t x2,
+                                 double y1, double y2, double sigma) noexcept {
+  // The worker's _timesteps (krea2_main.py): ts = linspace(1, 0, steps + 1), bent by the
+  // piecewise line mu = slope * seq_len + (y1 - slope * x1) into ts = exp(mu)/(exp(mu) +
+  // (1/ts - 1)^sigma). x1 = (256 // align)^2 and x2 = (1280 // align)^2 are the worker's
+  // pipeline values (the pipeline calls _timesteps(x.shape[1], steps, x1, x2, ...) with
+  // align = compression(8) * patch(2)).
+  std::vector<double> ts(static_cast<std::size_t>(steps) + 1);
+  for (std::uint32_t i = 0; i <= steps; ++i) ts[i] = 1.0 - static_cast<double>(i) / static_cast<double>(steps);
+  const double slope = (y2 - y1) / static_cast<double>(x2 - x1);
+  const double mu = slope * static_cast<double>(seq_len) + (y1 - slope * static_cast<double>(x1));
+  for (std::uint32_t i = 0; i <= steps; ++i) {
+    ts[i] = std::exp(mu) / (std::exp(mu) + std::pow(1.0 / ts[i] - 1.0, sigma));
+  }
+  return ts;
+}
+
+void euler_update(std::span<float> x, std::span<const float> velocity, double sigma, double sigma_next) noexcept {
+  // The worker's denoise loop (krea2_main.py): img = img + (tprev - tcurr) * v — the
+  // FlowMatchEulerDiscreteScheduler step: prev_sample = sample + dt * model_output, dt =
+  // sigma_next - sigma.
+  const double dt = sigma_next - sigma;
+  for (std::size_t i = 0; i < x.size(); ++i) {
+    x[i] += static_cast<float>(dt * static_cast<double>(velocity[i]));
+  }
+}
 
 namespace {
 
