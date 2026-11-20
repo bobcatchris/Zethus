@@ -21,7 +21,7 @@ struct Required {
 };
 
 bool is_qwen(std::string_view family) noexcept {
-  return family == "qwen21_base" || family == "qwen21_turbo" || family == "qwen21_noctq";
+  return family == "qwen21" || family == "qwen21_base" || family == "qwen21_turbo" || family == "qwen21_noctq";
 }
 
 bool is_krea(std::string_view family) noexcept {
