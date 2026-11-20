@@ -10,6 +10,7 @@
 #pragma once
 
 #include "zethus/core/dit2d_block.hpp"
+#include <vector>
 #include "zethus/core/dit2d_weights.hpp"
 
 namespace zethus::core::dit2d {
@@ -17,6 +18,16 @@ namespace zethus::core::dit2d {
 // The Krea 2 spec, mirroring kKrea in dit2d_weights.cpp: 28 blocks, hidden 6144, 48
 // heads, 12 KV heads of 128, ffn 16384.
 inline const BlockDims kKrea2{ "krea", "blocks", 28, 6144, 48, 12, 128, 16384 };
+
+// The interleaved 3-axis rope of krea2_mmdit.py: axes (116, 6, 6) at head_dim 128, theta from
+// the checkpoint config (1e3). Text positions are all zero; image tokens use (frame 0, row, col)
+// on the target grid. Returns [tokens, 64, 2] interleaved (cos, sin) float32.
+Result<std::vector<float>> krea2_rope_table(std::uint32_t text_tokens, std::uint32_t grid_h, std::uint32_t grid_w,
+                                            double theta = 1e3);
+
+// The Krea 2 attention provider: full dense attention on the card, with the per-channel sigmoid
+// gate applied on the host to the merged output. Exposed so a host test can pin it.
+std::unique_ptr<zethus::h3::AttentionProvider> make_krea_attention_provider();
 
 // The native Krea 2 block: an H3Block (AdaLN off, gate on) whose runs are
 // Attention::Provided through a KreaAttentionProvider.

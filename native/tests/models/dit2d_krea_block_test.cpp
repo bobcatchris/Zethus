@@ -91,6 +91,90 @@ ZT_TEST(dit2d_krea, gate_is_sigmoid) {
   ZT_CHECK(krea_gate_multiplier(-12.0F) > 0.0F);
 }
 
+ZT_TEST(dit2d_krea, rope_table_is_interleaved_and_centered) {
+  constexpr std::uint32_t L = 2, GH = 2, GW = 3, T = L + GH * GW;
+  Result<std::vector<float>> rope = krea2_rope_table(L, GH, GW);
+  ZT_REQUIRE_OK(rope);
+  ZT_REQUIRE_EQ(rope.value().size(), static_cast<std::size_t>(T) * 64 * 2);
+  for (std::uint32_t t = 0; t < L + 1; ++t) {  // text and the first image token: position (0,0,0)
+    for (std::size_t p = 0; p < 128; ++p) {
+      ZT_CHECK(std::fabs(rope.value()[(static_cast<std::size_t>(t) * 64) * 2 + p] - (p % 2 == 0 ? 1.0F : 0.0F)) < 1e-6F);
+    }
+  }
+  for (const float v : rope.value()) ZT_CHECK(std::isfinite(v));
+}
+
+ZT_TEST(dit2d_krea, device_attention_matches_a_float64_reference) {
+  // Full (unmasked) dense attention plus the per-channel sigmoid gate, pinned on the F32 mock.
+  host::Context ctx = mock_context();
+  constexpr std::uint32_t T = 5, H = 3, d = 4;
+  constexpr std::size_t kInner = H * d, kCount = T * kInner;
+  std::vector<float> q(kCount), k(kCount), v(kCount), gate(kCount);
+  for (std::size_t i = 0; i < kCount; ++i) {
+    q[i] = static_cast<float>((i % 11) - 5) * 0.11F;
+    k[i] = static_cast<float>((i % 7) - 3) * 0.13F;
+    v[i] = static_cast<float>((i % 5) - 2) * 0.17F;
+    gate[i] = static_cast<float>((i % 9) - 4) * 0.19F;
+  }
+  Result<host::Buffer> qb = ctx.allocate(kCount * 4), kb = ctx.allocate(kCount * 4), vb = ctx.allocate(kCount * 4);
+  Result<host::Buffer> gb = ctx.allocate(kCount * 4), out = ctx.allocate((static_cast<std::size_t>(T) + 1) * kInner * 4);
+  ZT_REQUIRE_OK(qb);
+  ZT_REQUIRE_OK(kb);
+  ZT_REQUIRE_OK(vb);
+  ZT_REQUIRE_OK(gb);
+  ZT_REQUIRE_OK(out);
+  auto put = [&](const host::Buffer& b, const std::vector<float>& src) {
+    return ctx.upload(b, 0, std::span<const std::byte>(reinterpret_cast<const std::byte*>(src.data()), src.size() * 4));
+  };
+  ZT_REQUIRE_OK(put(qb.value(), q));
+  ZT_REQUIRE_OK(put(kb.value(), k));
+  ZT_REQUIRE_OK(put(vb.value(), v));
+  ZT_REQUIRE_OK(put(gb.value(), gate));
+  h3::AttentionCall call;
+  call.context = &ctx;
+  call.tokens = T;
+  call.heads = H;
+  call.head_dim = d;
+  call.activation = DType::F32;
+  call.q = &qb.value();
+  call.k = &kb.value();
+  call.v = &vb.value();
+  call.gate = &gb.value();
+  call.out = &out.value();
+  auto provider = make_krea_attention_provider();
+  ZT_REQUIRE(provider != nullptr);
+  ZT_REQUIRE_OK(provider->attend(call));
+  std::vector<float> got(kCount, 0.0F);
+  ZT_REQUIRE_OK(ctx.download(out.value(), 0, std::span<std::byte>(reinterpret_cast<std::byte*>(got.data()), got.size() * 4)));
+  const double inv = 1.0 / std::sqrt(static_cast<double>(d));
+  for (std::uint32_t h = 0; h < H; ++h) {
+    for (std::uint32_t t = 0; t < T; ++t) {
+      std::vector<double> score(T);
+      double mx = -1e300;
+      for (std::uint32_t s = 0; s < T; ++s) {
+        double acc = 0.0;
+        for (std::uint32_t j = 0; j < d; ++j) {
+          acc += static_cast<double>(q[(static_cast<std::size_t>(t) * H + h) * d + j]) *
+                 static_cast<double>(k[(static_cast<std::size_t>(s) * H + h) * d + j]);
+        }
+        score[s] = acc * inv;
+        mx = std::max(mx, score[s]);
+      }
+      double sum = 0.0;
+      for (double& s : score) sum += (s = std::exp(s - mx));
+      for (std::uint32_t j = 0; j < d; ++j) {
+        double acc = 0.0;
+        for (std::uint32_t s = 0; s < T; ++s) {
+          acc += (score[s] / sum) * static_cast<double>(v[(static_cast<std::size_t>(s) * H + h) * d + j]);
+        }
+        const std::size_t oi = (static_cast<std::size_t>(t) * H + h) * d + j;
+        const float want = static_cast<float>(acc * static_cast<double>(krea_gate_multiplier(gate[oi])));
+        ZT_CHECK(std::fabs(got[oi] - want) < 2e-4F);
+      }
+    }
+  }
+}
+
 ZT_TEST(dit2d_krea, block_runs_finite) {
   const std::vector<Tensor> tensors = fixture_tensors();
   const std::filesystem::path path = write_safetensors(zt::scratch_dir() / "dit2d_krea_block_fixture.safetensors", tensors);

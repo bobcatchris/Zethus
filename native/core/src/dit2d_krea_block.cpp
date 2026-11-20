@@ -16,8 +16,11 @@
 // Every product is the backend's W8A8 int8 path (H3Block's own layers).
 #include "zethus/core/dit2d_krea_block.hpp"
 
+#include "ltx25_device.hpp"
+
 #include <cmath>
 #include <cstring>
+#include <initializer_list>
 #include <memory>
 #include <string>
 #include <vector>
@@ -215,88 +218,208 @@ class KreaSource final : public BlockWeightSource {
 
 // ----------------------------------------------------------------------------- the attention gate
 
-// The Krea 2 attention gate: `attn.gate` is the LinearSlot::Gate layer; the product a run reads
-// (AttentionCall::gate) is the attention output times the per-channel multiplier sigmoid of the
-// gate logit (krea2_mmdit.py Attention.forward: ops.sigmoid_gate_ is `out *= sigmoid(gate)`).
-// The product runs here on the provider's host (the run is Attention::Provided); the attention
-// itself is the dense definition H3Block's Dense mode runs.
+std::uint64_t activation_bytes(DType type) { return type == DType::F32 ? 4u : 2u; }
+
+inline Status run_op(host::Context& ctx, const zethus_op_desc& desc, std::initializer_list<host::BufferRef> refs) {
+  return ctx.op(desc, std::span<const host::BufferRef>(refs.begin(), refs.size()));
+}
+
+Result<std::vector<float>> fetch(host::Context& ctx, const host::Buffer& buffer, DType type, std::uint64_t count,
+                                 std::uint64_t offset_values) {
+  std::vector<float> out(static_cast<std::size_t>(count));
+  const std::uint64_t offset = offset_values * activation_bytes(type);
+  if (type == DType::F32) {
+    if (Status s = ctx.download(buffer, offset,
+                                std::span<std::byte>(reinterpret_cast<std::byte*>(out.data()), out.size() * 4));
+        !s.ok()) {
+      return std::move(s).take_error();
+    }
+  } else if (type == DType::BF16) {
+    std::vector<std::uint16_t> half(out.size());
+    if (Status s = ctx.download(buffer, offset,
+                                std::span<std::byte>(reinterpret_cast<std::byte*>(half.data()), half.size() * 2));
+        !s.ok()) {
+      return std::move(s).take_error();
+    }
+    for (std::size_t i = 0; i < out.size(); ++i) out[i] = bf16_to_f32(half[i]);
+  } else {
+    return make_error(Errc::Unsupported, "the Krea attention provider runs F32 and BF16 activations");
+  }
+  return out;
+}
+
+Status store(host::Context& ctx, const host::Buffer& buffer, DType type, std::uint64_t offset_values,
+             const std::vector<float>& values) {
+  if (type == DType::F32) {
+    return ctx.upload(buffer, offset_values * 4,
+                      std::span<const std::byte>(reinterpret_cast<const std::byte*>(values.data()), values.size() * 4));
+  }
+  std::vector<std::uint16_t> half(values.size());
+  for (std::size_t i = 0; i < values.size(); ++i) half[i] = f32_to_bf16(values[i]);
+  return ctx.upload(buffer, offset_values * 2,
+                    std::span<const std::byte>(reinterpret_cast<const std::byte*>(half.data()), half.size() * 2));
+}
+
+// Krea 2's attention is full (no mask) but gated per head channel. The scores, softmax, values and
+// heads merge all run on the card through the same batched GEMMs SOFTMAX_ROWS as H3Block's Dense
+// attention; only the final [tokens, heads * head_dim] product by sigmoid(gate) is formed on the
+// host, where the gate's per-channel layout is a single multiply. No q/k/v download.
 class KreaAttentionProvider : public AttentionProvider {
  public:
   bool wants_gate() const override { return true; }
 
   Status attend(const AttentionCall& call) override {
+    using zethus::ltx25::detail::GemmShape;
+    using zethus::ltx25::detail::op_desc;
+    using zethus::ltx25::detail::run_gemm;
     const std::uint32_t T = call.tokens, H = call.heads, d = call.head_dim;
-    const std::uint64_t inn = static_cast<std::uint64_t>(H) * d;
-    Result<std::vector<float>> qv = fetch(*call.context, *call.q, call.activation, T, inn);
-    if (!qv) return std::move(qv).take_error();
-    Result<std::vector<float>> kv = fetch(*call.context, *call.k, call.activation, T, inn);
-    if (!kv) return std::move(kv).take_error();
-    Result<std::vector<float>> vv = fetch(*call.context, *call.v, call.activation, T, inn);
-    if (!vv) return std::move(vv).take_error();
-    Result<std::vector<float>> gate = fetch(*call.context, *call.gate, call.activation, T, inn);
+    const std::uint64_t inn = static_cast<std::uint64_t>(H) * d, a = activation_bytes(call.activation);
+    if (call.gate == nullptr) return make_error(Errc::InvalidArgument, "dit2d(Krea): the attention provider needs the gate");
+    if (Status s = ensure_scratch(*call.context, T, call.activation); !s.ok()) return s;
+    Scratch& sc = scratch_;
+
+    zethus_op_desc split = op_desc(ZETHUS_OP_HEADS_SPLIT, call.activation, T, 0);
+    split.heads = H;
+    split.head_dim = d;
+    if (Status s = run_op(*call.context, split, {{call.q, 0}, {&*sc.qh, 0}}); !s.ok()) return s;
+    if (Status s = run_op(*call.context, split, {{call.k, 0}, {&*sc.kh, 0}}); !s.ok()) return s;
+    if (Status s = run_op(*call.context, split, {{call.v, 0}, {&*sc.vh, 0}}); !s.ok()) return s;
+
+    const bool narrow = call.activation != DType::F32;
+    const host::Buffer& prob_buffer = narrow ? *sc.probs : *sc.scores;
+    constexpr std::uint64_t kRows = 64;
+    for (std::uint64_t q0 = 0; q0 < T; q0 += kRows) {
+      const std::uint64_t rows = std::min<std::uint64_t>(kRows, T - q0);
+      GemmShape scores;
+      scores.m = static_cast<std::int64_t>(rows);
+      scores.n = static_cast<std::int64_t>(T);
+      scores.k = static_cast<std::int64_t>(d);
+      scores.batch = H;
+      scores.trans_b = true;
+      scores.a = scores.b = call.activation;
+      scores.c = DType::F32;
+      scores.lda = scores.ldb = static_cast<std::int64_t>(d);
+      scores.ldc = static_cast<std::int64_t>(T);
+      scores.stride_a = scores.stride_b = static_cast<std::int64_t>(T) * d;
+      scores.stride_c = static_cast<std::int64_t>(rows * T);
+      scores.alpha = 1.0 / std::sqrt(static_cast<double>(d));
+      if (Status s = run_gemm(*call.context, "", scores, {&*sc.qh, q0 * d * a}, {&*sc.kh, 0}, {&*sc.scores, 0}); !s.ok()) {
+        return s;
+      }
+      zethus_op_desc softmax = op_desc(ZETHUS_OP_SOFTMAX_ROWS, DType::F32, H * rows, T);
+      if (narrow) {
+        softmax.flags = ZETHUS_SOFTMAX_OUTPUT_AUX;
+        softmax.aux_dtype = zethus::ltx25::detail::code(call.activation);
+        if (Status s = run_op(*call.context, softmax, {{&*sc.scores, 0}, {&prob_buffer, 0}}); !s.ok()) return s;
+      } else {
+        if (Status s = run_op(*call.context, softmax, {{&*sc.scores, 0}, {&*sc.scores, 0}}); !s.ok()) return s;
+      }
+      GemmShape values;
+      values.m = static_cast<std::int64_t>(rows);
+      values.n = static_cast<std::int64_t>(d);
+      values.k = static_cast<std::int64_t>(T);
+      values.batch = H;
+      values.a = values.b = values.c = call.activation;
+      values.lda = static_cast<std::int64_t>(T);
+      values.ldb = values.ldc = static_cast<std::int64_t>(d);
+      values.stride_a = static_cast<std::int64_t>(rows * T);
+      values.stride_b = static_cast<std::int64_t>(T * d);
+      values.stride_c = static_cast<std::int64_t>(T * d);
+      if (Status s = run_gemm(*call.context, "", values, {&prob_buffer, 0}, {&*sc.vh, 0}, {&*sc.ctxh, q0 * d * a}); !s.ok()) {
+        return s;
+      }
+    }
+    zethus_op_desc merge = op_desc(ZETHUS_OP_HEADS_MERGE, call.activation, T, 0);
+    merge.heads = H;
+    merge.head_dim = d;
+    if (Status s = run_op(*call.context, merge, {{&*sc.ctxh, 0}, {&*sc.merged, 0}}); !s.ok()) return s;
+
+    // The gate is per (token, head channel), so the final sigmoid product has no ABI op. It is one
+    // download of the merged attention output and the gate, both [tokens, inner], not of q/k/v.
+    Result<std::vector<float>> attn = fetch(*call.context, *sc.merged, call.activation, T * inn, 0);
+    if (!attn) return std::move(attn).take_error();
+    Result<std::vector<float>> gate = fetch(*call.context, *call.gate, call.activation, T * inn, 0);
     if (!gate) return std::move(gate).take_error();
-
-    const std::vector<float>& q = qv.value();
-    const std::vector<float>& k = kv.value();
-    const std::vector<float>& v = vv.value();
-    const std::vector<float>& g = gate.value();
-    std::vector<float> attn(static_cast<std::size_t>(T) * inn, 0.0F);
-    const double inv_sqrt_d = 1.0 / std::sqrt(static_cast<double>(d));
-    std::vector<double> probs(T);
-    for (std::uint32_t h = 0; h < H; ++h) {
-      for (std::uint32_t t = 0; t < T; ++t) {
-        double mx = -1e300;
-        for (std::uint32_t s = 0; s < T; ++s) {
-          double acc = 0.0;
-          for (std::uint32_t j = 0; j < d; ++j) {
-            acc += static_cast<double>(q[(static_cast<std::size_t>(t) * H + h) * d + j]) *
-                   static_cast<double>(k[(static_cast<std::size_t>(s) * H + h) * d + j]);
-          }
-          probs[s] = acc * inv_sqrt_d;
-          mx = std::max(mx, probs[s]);
-        }
-        double sum = 0.0;
-        for (std::uint32_t s = 0; s < T; ++s) {
-          probs[s] = std::exp(probs[s] - mx);
-          sum += probs[s];
-        }
-        for (std::uint32_t s = 0; s < T; ++s) {
-          const double p = probs[s] / sum;
-          for (std::uint32_t j = 0; j < d; ++j) {
-            const std::size_t oi = (static_cast<std::size_t>(t) * H + h) * d + j;
-            attn[oi] += static_cast<float>(p * v[(static_cast<std::size_t>(s) * H + h) * d + j]);
-          }
-        }
-      }
+    for (std::size_t i = 0; i < attn.value().size(); ++i) {
+      attn.value()[i] = static_cast<float>(static_cast<double>(attn.value()[i]) * ::zethus::core::dit2d::krea_gate_multiplier(gate.value()[i]));
     }
-    for (std::size_t i = 0; i < attn.size(); ++i) {
-      attn[i] = static_cast<float>(static_cast<double>(attn[i]) * static_cast<double>(krea_gate_multiplier(g[i])));
-    }
-    return call.context->upload(*call.out, 0,
-                                std::span<const std::byte>(reinterpret_cast<const std::byte*>(attn.data()), attn.size() * 4));
+    return store(*call.context, *call.out, call.activation, 0, attn.value());
   }
 
-  Result<std::vector<float>> fetch(host::Context& ctx, const host::Buffer& buffer, DType type,
-                                   std::uint64_t tokens, std::uint64_t inn) {
-    std::vector<float> out(static_cast<std::size_t>(tokens) * inn);
-    if (type == DType::F32) {
-      if (Status s = ctx.download(buffer, 0, std::span<std::byte>(reinterpret_cast<std::byte*>(out.data()), out.size() * 4)); !s.ok()) {
-        return std::move(s).take_error();
-      }
-    } else if (type == DType::BF16) {
-      std::vector<std::uint16_t> bf(out.size());
-      if (Status s = ctx.download(buffer, 0, std::span<std::byte>(reinterpret_cast<std::byte*>(bf.data()), bf.size() * 2)); !s.ok()) {
-        return std::move(s).take_error();
-      }
-      for (std::size_t i = 0; i < out.size(); ++i) out[i] = bf16_to_f32(bf[i]);
-    } else {
-      return make_error(Errc::Unsupported, "the Krea attention provider runs F32 and BF16 activations");
+ private:
+  struct Scratch {
+    std::uint32_t tokens{0};
+    std::optional<host::Buffer> qh, kh, vh, scores, probs, ctxh, merged;
+  };
+
+  Status ensure_scratch(host::Context& ctx, std::uint32_t tokens, DType act) {
+    if (scratch_.tokens == tokens) return {};
+    if (scratch_.qh) {
+      if (Status s = ctx.synchronize(); !s.ok()) return s;
     }
-    return out;
+    Scratch fresh;
+    fresh.tokens = tokens;
+    const std::uint64_t H = heads_, d = head_dim_, a = activation_bytes(act);
+    const std::uint64_t rows = std::min<std::uint64_t>(64, tokens ? tokens : 1);
+    struct Item {
+      std::optional<host::Buffer>* slot;
+      std::uint64_t bytes;
+    };
+    const Item items[] = {{&fresh.qh, H * tokens * d * a},
+                          {&fresh.kh, H * tokens * d * a},
+                          {&fresh.vh, H * tokens * d * a},
+                          {&fresh.scores, H * rows * tokens * 4},
+                          {&fresh.probs, act == DType::F32 ? 0 : H * rows * tokens * a},
+                          {&fresh.ctxh, H * tokens * d * a},
+                          {&fresh.merged, tokens * H * d * a}};
+    for (const Item& item : items) {
+      if (item.bytes == 0) continue;
+      Result<host::Buffer> buffer = ctx.allocate(std::max<std::uint64_t>(item.bytes, 16));
+      if (!buffer) return std::move(buffer).take_error();
+      item.slot->emplace(std::move(buffer).value());
+    }
+    scratch_ = std::move(fresh);
+    return {};
   }
+
+  Scratch scratch_;
+  std::uint32_t heads_{48}, head_dim_{128};
 };
 
 }  // namespace
+
+Result<std::vector<float>> krea2_rope_table(std::uint32_t text_tokens, std::uint32_t grid_h, std::uint32_t grid_w,
+                                            double theta) {
+  constexpr std::array<std::uint32_t, 3> kAxes{116, 6, 6};
+  constexpr std::uint32_t kPairs = 64;
+  if (grid_h == 0 || grid_w == 0) {
+    return make_error(Errc::InvalidArgument, "dit2d(Krea): an empty image grid");
+  }
+  const std::uint64_t tokens = static_cast<std::uint64_t>(text_tokens) + grid_h * grid_w;
+  std::vector<float> freqs(static_cast<std::size_t>(tokens) * kPairs * 2);
+  for (std::uint64_t t = 0; t < tokens; ++t) {
+    std::int64_t pos[3] = {0, 0, 0};
+    if (t >= text_tokens) {
+      const std::uint64_t r = t - text_tokens;
+      pos[0] = 0;
+      pos[1] = static_cast<std::int64_t>(r / grid_w);
+      pos[2] = static_cast<std::int64_t>(r % grid_w);
+    }
+    std::uint32_t pair = 0;
+    for (std::size_t axis = 0; axis < 3; ++axis) {
+      const std::uint32_t dim = kAxes[axis];
+      for (std::uint32_t i = 0; i < dim / 2; ++i, ++pair) {
+        const double omega = 1.0 / std::pow(theta, static_cast<double>(2 * i) / dim);
+        const double angle = static_cast<double>(pos[axis]) * omega;
+        freqs[(static_cast<std::size_t>(t) * kPairs + pair) * 2] = static_cast<float>(std::cos(angle));
+        freqs[(static_cast<std::size_t>(t) * kPairs + pair) * 2 + 1] = static_cast<float>(std::sin(angle));
+      }
+    }
+  }
+  return freqs;
+}
+
+std::unique_ptr<AttentionProvider> make_krea_attention_provider() { return std::make_unique<KreaAttentionProvider>(); }
 
 float krea_gate_multiplier(float logit) noexcept {
   // sigmoid, evaluated in double then rounded once (the worker's sigmoid_(gate) on BF16/F32).

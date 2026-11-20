@@ -32,6 +32,7 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -400,7 +401,8 @@ K2DiT& K2DiT::operator=(K2DiT&&) noexcept = default;
 
 std::uint32_t K2DiT::block_count() const noexcept { return static_cast<std::uint32_t>(impl_->blocks.size()); }
 
-Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, const std::vector<float>& context, double t) const {
+Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, const std::vector<float>& context, double t,
+                                          std::uint32_t grid_h, std::uint32_t grid_w) const {
   const Impl& im = *impl_;
   if (img_tokens.size() % 64 != 0 || img_tokens.empty()) {
     return make_error(Errc::InvalidArgument, "dit2d(K2): the patchified latent is not a multiple of 64 values");
@@ -455,6 +457,33 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
   std::memcpy(stream.data(), ctx.data(), ctx.size() * 4);
   std::memcpy(stream.data() + static_cast<std::size_t>(L) * kFeatures, img.data(), img.size() * 4);
 
+  // The real interleaved 3-axis rope, built once and shared by the blocks. Without a grid the
+  // host smoke test keeps the identity rope it always used.
+  std::optional<h3::RopeTables> rope;
+  if (grid_h != 0 && grid_w != 0) {
+    if (static_cast<std::uint64_t>(grid_h) * grid_w != T) {
+      return make_error(Errc::InvalidArgument, "dit2d(K2): the image grid is not the latent's token count");
+    }
+    Result<std::vector<float>> freqs = krea2_rope_table(L, grid_h, grid_w);
+    if (!freqs) return std::move(freqs).take_error();
+    constexpr std::uint32_t kPairs = 64;
+    std::vector<float> cos(static_cast<std::size_t>(T_total) * kPairs), sin(cos.size());
+    for (std::uint32_t i = 0; i < T_total * kPairs; ++i) {
+      cos[i] = freqs.value()[static_cast<std::size_t>(i) * 2];
+      sin[i] = freqs.value()[static_cast<std::size_t>(i) * 2 + 1];
+    }
+    h3::BlockDims rd;
+    rd.hidden = kFeatures;
+    rd.heads = 48;
+    rd.head_dim = 128;
+    rd.ffn = kTxtFfn;
+    rd.rope_pairs = kPairs;
+    Result<h3::RopeTables> made =
+        h3::RopeTables::create(im.ctx, rd, DType::F32, T_total, cos, sin, h3::RopeMode::Interleaved);
+    if (!made) return std::move(made).take_error();
+    rope.emplace(std::move(made).value());
+  }
+
   // 5. The native K2 blocks with the worker's DoubleSharedModulation (out = tvec + blocks.N.mod.lin).
   for (std::size_t i = 0; i < im.blocks.size(); ++i) {
     std::vector<float> mod(tvec.size());
@@ -462,6 +491,7 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
     const std::vector<float> row = native_mod_row(double_modulation(mod));
     if (row.empty()) return make_error(Errc::Corrupt, "dit2d(K2): a modulation row is not 6 * features");
     DitBlockIO io{&stream, T_total, &row};
+  if (rope) io.rope = &rope.value();
     Result<DitBlockResult> r = im.blocks[i].run(io);
     if (!r) return std::move(r).take_error();
     stream = std::move(r.value().x);

@@ -139,8 +139,11 @@ Already present and reusable:
   native K2 block (a host-sized pretend device; one block is about 2 GB as float32 on the
   mock), the forward is shaped, finite and non-zero. `create(..., block_count)` exists so a
   host test can ask for a block prefix; the pipeline will ask for all 28.
-  Honesty note: this is a wiring/shape test. The K2 interleaved 3-axis rope (axes
-  `[headdim - 12, 6, 6]` at headdim 128, theta 1e3) and the attention mask / pad to 256
+  Honesty note: this is a wiring/shape test, not a pixel golden. The real K2 interleaved 3-axis
+  rope (axes 116/6/6, theta 1e3) is now built by `krea2_rope_table` and applied by H3Block on
+  the device through `RopeMode::Interleaved` when `run` is given the target patch grid; the
+  smoke test still calls the grid-less identity path. The key-padding mask for sequences padded
+  to a multiple of 256 is not ported yet (all-valid tokens in the smoke run).
   are not ported yet, so the native K2 blocks still run the identity rope and the values are
   not the worker's.
 - Stage B3-C (landed): `native/core/src/dit2d_qwen21_block.cpp` +

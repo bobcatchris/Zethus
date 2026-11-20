@@ -30,7 +30,10 @@ class K2DiT {
   // The K2 DiT forward (krea2_mmdit.py SingleStreamDiT.forward + encode_prompt):
   // img_tokens [T, 64] (the patchified latent) and context [L, 12, 2560] (the text encoder's
   // layer stack) -> the velocity of the image tokens [T, 64].
-  Result<std::vector<float>> run(const std::vector<float>& img_tokens, const std::vector<float>& context, double t) const;
+  // grid_h/grid_w: the target image's patch grid, for the real interleaved rope. Passing zero
+  // keeps the old identity-rope path (used by the one-block host smoke test).
+  Result<std::vector<float>> run(const std::vector<float>& img_tokens, const std::vector<float>& context, double t,
+                                std::uint32_t grid_h = 0, std::uint32_t grid_w = 0) const;
 
  private:
   struct Impl;
