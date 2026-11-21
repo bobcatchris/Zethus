@@ -59,6 +59,31 @@ class QwenPromptTokenizer:
         """The tokens of ``prompt`` (``add_special_tokens=False``); an empty prompt is the one pad token, as the engine's presentation makes it."""
         return self.tokens(prompt) or [TEXT_PAD]
 
+    # Krea 2 text conditioning, mirroring backend/engine/models/krea2/krea2_main.py
+    # (Qwen3VLConditioner). The prefix is 34 tokens and the suffix 5 tokens with this tokenizer.
+    KREA_CONDITION_PREFIX = (
+        "<|im_start|>system\nDescribe the image by detailing the color, shape, size, texture, "
+        "quantity, text, spatial relationships of the objects and background:<|im_end|>\n"
+        "<|im_start|>user\n"
+    )
+    KREA_CONDITION_SUFFIX = "<|im_end|>\n<|im_start|>assistant\n"
+    KREA_PREFIX_TOKENS = 34
+    KREA_SUFFIX_TOKENS = 5
+
+    def encode_krea_conditioning(self, prompt: str, max_length: int = 512) -> list[int]:
+        """The token ids the Krea 2 Qwen3-VL 4B conditioner feeds its language model, text-only.
+
+        Mirrors ``Qwen3VLConditioner._tokenize``: the system/user prefix plus the prompt is
+        truncated/padded to ``max_length + 34 - 5`` (= 541) tokens, then the 5 assistant-suffix
+        tokens are appended, for 546 ids. The native core captures layers 1,4,...,34 and drops the
+        34 prefix rows, yielding the [512, 12, 2560] stack the Krea DiT consumes.
+        """
+        width = max(1, int(max_length)) + self.KREA_PREFIX_TOKENS - self.KREA_SUFFIX_TOKENS
+        prefix_ids = self.tokens(self.KREA_CONDITION_PREFIX + str(prompt))[:width]
+        ids = prefix_ids + [TEXT_PAD] * (width - len(prefix_ids))
+        suffix_ids = self.tokens(self.KREA_CONDITION_SUFFIX)[: self.KREA_SUFFIX_TOKENS]
+        return ids + suffix_ids
+
     def encode_with_pictures(self, prompt: str, pictures: int) -> list[int]:
         """The engine's presentation of ``prompt`` with ``pictures`` pictures (first, then last): per picture its label, the markers and one placeholder, then the
         prompt. The placeholders are not expanded here: the core repeats each for the rows its picture takes."""

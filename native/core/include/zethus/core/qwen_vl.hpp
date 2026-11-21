@@ -95,6 +95,11 @@ struct Qwen3VLOutput {
   std::vector<std::uint8_t> tags;    // 0: video, 1: text, 2: audio (H3 convention)
   std::uint32_t num_tokens{0};
   std::uint32_t hidden_size{0};
+  // Optional mid-layer states for Krea 2: [tokens, mid_layers, hidden_size] row-major, the state
+  // after each requested (0-indexed) layer in the order requested, before the final RMSNorm.
+  // Empty unless the caller passed capture_layers to encode().
+  std::vector<float> mid_states;
+  std::uint32_t mid_layers{0};
 };
 
 using CancelFn = std::function<bool()>;
@@ -118,7 +123,8 @@ class Qwen3VLRunner {
       std::uint32_t image_grid_thw_t = 0,
       std::uint32_t image_grid_thw_h = 0,
       std::uint32_t image_grid_thw_w = 0,
-      const CancelFn& cancel = {}) = 0;
+      const CancelFn& cancel = {},
+      std::span<const std::uint32_t> capture_layers = {}) = 0;
 };
 
 // MRoPE 3D positional rotary embedding computation helper

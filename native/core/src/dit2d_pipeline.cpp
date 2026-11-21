@@ -116,22 +116,44 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
     }
     const bool krea_family = !is_qwen21(spec_.id);
     if (krea_family) {
-      // Krea 2 expects the Qwen3-VL 4B *mid-layer stack* [tokens, 12, 2560], which the generic
-      // Qwen3VLRunner does not expose; a raw prompt cannot be turned into that stack here. Refuse
-      // rather than fabricate one. Production jobs must supply the staged stack from the gateway.
-      return make_error(Errc::Unsupported,
-                        "dit2d: a Krea job must bring the staged [tokens, 12, 2560] text stack; encoding a raw prompt is not ported");
+      // Krea 2 consumes the Qwen3-VL 4B mid-layer stack [tokens, 12, 2560]. The gateway sends the
+      // prompt's token ids with the family's own system/user/assistant template and padding; the
+      // worker selects 0-indexed layers (2,5,...,35) - 1 = (1,4,...,34), then drops the 34 template
+      // prefix rows. Capture real states from the 4B checkpoint; never invent a stack.
+      static constexpr std::uint32_t kSelect[12] = {1, 4, 7, 10, 13, 16, 19, 22, 25, 28, 31, 34};
+      Result<std::unique_ptr<qwen_vl::Qwen3VLRunner>> krea_runner = qwen_vl::Qwen3VLRunner::load(
+          ctx.value(), files_.text_encoder,
+          qwen_vl::Qwen3VLConfig::for_variant(qwen_vl::Qwen3VLVariant::Qwen3VL_4B), cancel);
+      if (!krea_runner) return std::move(krea_runner).take_error();
+      std::vector<std::int64_t> krea_ids(job.token_ids.begin(), job.token_ids.end());
+      Result<qwen_vl::Qwen3VLOutput> krea_enc = krea_runner.value()->encode(krea_ids, {}, 0, 0, 0, cancel, kSelect);
+      if (!krea_enc) return std::move(krea_enc).take_error();
+      constexpr std::uint32_t kPrefix = 34, kLayers = 12, kHidden = 2560;
+      if (krea_enc.value().num_tokens <= kPrefix || krea_enc.value().mid_layers != kLayers ||
+          krea_enc.value().mid_states.size() !=
+              static_cast<std::size_t>(krea_enc.value().num_tokens) * kLayers * kHidden) {
+        return make_error(Errc::Corrupt, "dit2d: the 4B mid-layer stack has an unexpected shape");
+      }
+      text_tokens = krea_enc.value().num_tokens - kPrefix;
+      text.resize(static_cast<std::size_t>(text_tokens) * kLayers * kHidden);
+      for (std::uint32_t t = 0; t < text_tokens; ++t) {
+        const float* src = krea_enc.value().mid_states.data()
+                         + static_cast<std::size_t>(t + kPrefix) * kLayers * kHidden;
+        float* dst = text.data() + static_cast<std::size_t>(t) * kLayers * kHidden;
+        std::memcpy(dst, src, kLayers * kHidden * sizeof(float));
+      }
+    } else {
+      // Qwen21 uses the Qwen3-VL 8B final hidden state [tokens, 4096]. The raw HF checkpoint stores
+      // language_model.layers.*, which the H3 text encoder cannot read; use the Qwen3-VL runner.
+      Result<std::unique_ptr<qwen_vl::Qwen3VLRunner>> runner = qwen_vl::Qwen3VLRunner::load(
+          ctx.value(), files_.text_encoder, qwen_vl::Qwen3VLConfig::for_variant(qwen_vl::Qwen3VLVariant::Qwen3VL_8B), cancel);
+      if (!runner) return std::move(runner).take_error();
+      std::vector<std::int64_t> ids(job.token_ids.begin(), job.token_ids.end());
+      Result<qwen_vl::Qwen3VLOutput> encoded = runner.value()->encode(ids, {}, 0, 0, 0, cancel);
+      if (!encoded) return std::move(encoded).take_error();
+      text = std::move(encoded.value().hidden_states);
+      text_tokens = encoded.value().num_tokens;
     }
-    // Qwen21 uses the Qwen3-VL 8B final hidden state [tokens, 4096]. The raw HF checkpoint stores
-    // language_model.layers.*, which the H3 text encoder cannot read; use the Qwen3-VL runner.
-    Result<std::unique_ptr<qwen_vl::Qwen3VLRunner>> runner = qwen_vl::Qwen3VLRunner::load(
-        ctx.value(), files_.text_encoder, qwen_vl::Qwen3VLConfig::for_variant(qwen_vl::Qwen3VLVariant::Qwen3VL_8B), cancel);
-    if (!runner) return std::move(runner).take_error();
-    std::vector<std::int64_t> ids(job.token_ids.begin(), job.token_ids.end());
-    Result<qwen_vl::Qwen3VLOutput> encoded = runner.value()->encode(ids, {}, 0, 0, 0, cancel);
-    if (!encoded) return std::move(encoded).take_error();
-    text = std::move(encoded.value().hidden_states);
-    text_tokens = encoded.value().num_tokens;
   }
   const bool krea = !is_qwen21(spec_.id);
   // Qwen21 wants the final hidden states [tokens, 4096]; Krea wants the Qwen3-VL mid-layer stack

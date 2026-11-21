@@ -5085,6 +5085,7 @@ def core_text_prestage(job: dict, *, emit, flush=None, encoder_file=None) -> dic
 # ---------------------------------------------------------------------------
 NATIVE_DIT2D_FAMILIES = frozenset({"qwen21_turbo", "qwen21_base", "qwen21_noctq",
                                   "krea_noct", "krea2_turbo", "krea2_raw"})
+NATIVE_DIT2D_KREA_FAMILIES = frozenset({"krea_noct", "krea2_turbo", "krea2_raw"})
 NATIVE_DIT2D_TOKENIZERS = {
     "qwen21_turbo": QWEN21_ENCODER, "qwen21_base": QWEN21_ENCODER, "qwen21_noctq": QWEN21_ENCODER,
     "krea_noct": "Qwen3-VL-4B-Instruct/Qwen3-VL-4B-Instruct_text_bf16.safetensors",
@@ -5105,17 +5106,25 @@ def native_dit2d_prestage(job: dict, *, emit=None) -> dict:
     if family not in NATIVE_DIT2D_FAMILIES:
         raise HybridStagingRefused(f"family {family!r} has no native DiT text prestage")
     named = NATIVE_DIT2D_TOKENIZERS.get(family)
-    folder = str(Path(named).parent) if named else ""
-    tokenizer_file = _ck(str(Path(folder) / "tokenizer_legacy.json")) if folder else ""
-    if not tokenizer_file or not Path(tokenizer_file).is_file():
+    encoder = _ck(named) if named else ""
+    krea = family in NATIVE_DIT2D_KREA_FAMILIES
+    # Resolve the tokenizer beside this encoder's own checkpoint: the 8B folder ships
+    # tokenizer_legacy.json, the 4B folder ships tokenizer.json. Resolving by bare filename
+    # through _ck could pick a different model's tokenizer.
+    tokenizer_name = "tokenizer.json" if krea else "tokenizer_legacy.json"
+    tokenizer_file = Path(encoder).parent / tokenizer_name if encoder else Path()
+    if not tokenizer_file.is_file():
         raise HybridStagingRefused(f"no Qwen3-VL tokenizer for family {family!r}: {tokenizer_file!r}")
-    ids = qwen_tokens.QwenPromptTokenizer(tokenizer_file).encode(job.get("prompt") or "")
+    tok = qwen_tokens.QwenPromptTokenizer(str(tokenizer_file))
+    prompt = job.get("prompt") or ""
+    ids = tok.encode_krea_conditioning(prompt) if krea else tok.encode(prompt)
     if not ids:
         raise HybridStagingRefused(f"the tokenizer produced no ids for family {family!r}")
     return {"text_token_ids": ids, "hybrid_components": [],
-            "staging": {"family": family, "text_stage": "core_qwen3vl", "prompt": job.get("prompt"),
+            "staging": {"family": family, "text_stage": "core_qwen3vl", "prompt": prompt,
                         "tokens": len(ids), "token_ids_sha256": text_token_ids_digest(ids),
-                        "tokenizer": Path(tokenizer_file).name}}
+                        "tokenizer": tokenizer_file.name,
+                        "conditioning": "krea_cond" if krea else "raw"}}
 
 
 # ---------------------------------------------------------------------------

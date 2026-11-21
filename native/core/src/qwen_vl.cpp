@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "zethus/formats/nvfp4.hpp"
+#include "zethus/runtime/float_convert.hpp"
 #include "zethus/runtime/strutil.hpp"
 
 namespace zethus::core::qwen_vl {
@@ -66,6 +67,31 @@ Result<WeightTensor> read_weight_or_dequant(
   WeightTensor wt;
   wt.rows = rows;
   wt.cols = cols;
+
+  // Quanto int8 representation used by the Qwen3-VL 4B text encoder: <base>.weight._data is
+  // I8 [rows, cols] and <base>.weight._scale is BF16 [rows], one scale per row. The dequantized
+  // weight is float32(int8) * scale[row] — the same product the native DiT Krea loader forms.
+  const std::string quanto_data = std::string(base_name) + ".weight._data";
+  const std::string quanto_scale = std::string(base_name) + ".weight._scale";
+  if (const TensorInfo* q8 = file.index().find(quanto_data); q8 != nullptr) {
+    const TensorInfo* s = file.index().find(quanto_scale);
+    if (s == nullptr || q8->dtype != DType::I8 || s->dtype != DType::BF16 ||
+        q8->rank != 2 || q8->dims[0] != rows || q8->dims[1] != cols || s->element_count != rows) {
+      return make_error(Errc::Corrupt, "malformed quanto tensor for " + std::string(base_name));
+    }
+    auto bq = file.tensor_bytes(*q8);
+    auto bs = file.tensor_bytes(*s);
+    if (!bq || !bs) return make_error(Errc::InvalidArgument, "failed to read quanto tensor bytes for " + std::string(base_name));
+    const auto* q = reinterpret_cast<const std::int8_t*>(bq->data());
+    const auto* half = reinterpret_cast<const std::uint16_t*>(bs->data());
+    wt.data.resize(static_cast<std::size_t>(rows) * cols);
+    for (std::uint32_t r = 0; r < rows; ++r) {
+      const float scale = bf16_to_f32(half[r]);
+      const std::size_t off = static_cast<std::size_t>(r) * cols;
+      for (std::uint32_t c = 0; c < cols; ++c) wt.data[off + c] = static_cast<float>(q[off + c]) * scale;
+    }
+    return wt;
+  }
 
   // Check for NVFP4 AWQ representation: <base_name>.weight (U8), .weight_scale (F8_E4M3), .weight_scale_2 (F32)
   const std::string name_packed = std::string(base_name) + ".weight";
@@ -212,7 +238,8 @@ class Qwen3VLRunnerImpl : public Qwen3VLRunner {
       std::uint32_t image_grid_thw_t,
       std::uint32_t image_grid_thw_h,
       std::uint32_t image_grid_thw_w,
-      const CancelFn& cancel) override {
+      const CancelFn& cancel,
+      std::span<const std::uint32_t> capture_layers) override {
     (void)image_grid_thw_t;
     if (cancel && cancel()) return make_error(Errc::Cancelled, "encode cancelled before start");
 
@@ -224,6 +251,19 @@ class Qwen3VLRunnerImpl : public Qwen3VLRunner {
     output.hidden_size = config_.hidden_size;
     output.tags.assign(num_tokens, 1);  // 1: text default
     output.hidden_states.resize(static_cast<std::size_t>(num_tokens) * config_.hidden_size);
+
+    // Krea 2 consumes the Qwen3-VL 4B *mid-layer stack*: the hidden state after each requested
+    // (0-indexed) layer, in the order requested, before the final RMSNorm. Map a layer index to
+    // its slot in capture_layers; -1 means "not requested". The layout is [token, layer, hidden],
+    // matching torch.stack(mid_results, dim=2).
+    std::vector<int> capture_slot(config_.num_layers, -1);
+    for (std::size_t i = 0; i < capture_layers.size(); ++i) {
+      if (capture_layers[i] < config_.num_layers) capture_slot[capture_layers[i]] = static_cast<int>(i);
+    }
+    output.mid_layers = static_cast<std::uint32_t>(capture_layers.size());
+    if (output.mid_layers) {
+      output.mid_states.resize(static_cast<std::size_t>(num_tokens) * output.mid_layers * config_.hidden_size);
+    }
 
     // Initial token embeddings lookup
     for (std::uint32_t t = 0; t < num_tokens; ++t) {
@@ -358,6 +398,17 @@ class Qwen3VLRunnerImpl : public Qwen3VLRunner {
 
         for (std::uint32_t d = 0; d < config_.hidden_size; ++d) {
           h_ptr[d] += mlp_out[d];
+        }
+      }
+
+      // Capture this layer's post-block hidden state for a Krea-style mid-layer stack.
+      if (capture_slot[l] >= 0) {
+        const std::size_t slot = static_cast<std::size_t>(capture_slot[l]);
+        for (std::uint32_t t = 0; t < num_tokens; ++t) {
+          const float* src = hidden.data() + static_cast<std::size_t>(t) * config_.hidden_size;
+          float* dst = output.mid_states.data()
+                     + (static_cast<std::size_t>(t) * output.mid_layers + slot) * config_.hidden_size;
+          std::memcpy(dst, src, config_.hidden_size * sizeof(float));
         }
       }
     }
