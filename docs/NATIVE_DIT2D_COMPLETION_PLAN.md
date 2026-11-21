@@ -98,6 +98,43 @@ fails with the field present, passes with it removed); fix committed. The origin
 - Krea's key-padding mask / pad-to-256 and the Qwen21 host-prefix/device-target split still need a
   device-side tolerance check against the worker's own output on the same prompt and seed.
 
+### 3.3b End-to-end gateway verification — Qwen21 PASS, Krea GAP (2026-11-21)
+All earlier receipts called the C++ pipeline directly. This session exercised the **real**
+`/api/v1/generate` gateway path with the promoted native routes for the first time, and it exposed
+two production-path defects that the direct tests could not:
+
+1. **No text prestage for native DiT jobs.** Native-mode jobs skipped the hybrid prestage entirely,
+   so the core got neither staged states nor token ids and refused with *"no staged text states and
+   no token ids"*. Fixed with `native_dit2d_prestage()` in `engine_bridge.py`: it tokenises the
+   prompt with the family's own Qwen3-VL `tokenizer_legacy.json` (torch-free `qwen_tokens`) and rides
+   the ids on the job; `native_client` sends them inline to the core, which runs the 8B encoder.
+   Red-light probe `tools/ops/probe_dit2d_prestage.py` (fails before, passes after).
+2. **No VAE path for DiT jobs.** The six DiT manifests have no `vae` component, so `PipelineFiles::vae`
+   was empty and the core refused with *"no VAE checkpoint configured; refusing to fabricate an
+   image"*. Fixed in `native/core/src/ipc_engine.cpp`: when no `vae` component is present it falls
+   back to the shared, real `ckpts/qwen_2_1/qwen_vae.safetensors`. Red-light probe
+   `tools/ops/probe_dit2d_vae.py` (fails before, passes after).
+
+Both probes are wired into `ci_check.py`. After the fix, a real gateway job for `qwen21_turbo`
+(`qwen-image-2.1-turbo-int8-convrot`, 256x256, 8 steps, CFG 1.0) **completed**: job
+`zethus_job_7791827394b`, real PNG 176,864 bytes with a valid signature, dedicated peak 2.04 GB,
+native route, memory profile 1. Receipt `outputs/receipts/zethus_gateway_native_dit2d_20261121.json`.
+Committed as `0b342f53a`; HIP core rebuilt fresh from that commit; `ci_check.py` GREEN,
+`native_suite.py` 27 passed / 0 failed. The two Qwen21 sibling families (`base`, `noctq`) share this
+token-id + VAE path; only `turbo` was run through the gateway in this session.
+
+**Krea GAP (all three families).** A real gateway job for `krea2_turbo`
+(`Krea2Turbo_quanto_bf16_int8`, job `zethus_job_92906a7e400`) fails fast:
+*"dit2d: a Krea job must bring the staged [tokens, 12, 2560] text stack; encoding a raw prompt is
+not ported"*. The GPU receipts prove the Krea DiT itself is native and real, but a native-mode
+gateway job never stages Krea text: unlike Qwen21, Krea needs the Qwen3-VL **4B mid-layer stack**
+(layers 2,5,…,35, the worker's prompt template, 512-token padding), which `Qwen3VLRunner` does not
+expose. Making the gateway produce that stack natively needs a new C++ mid-layer encoder path and
+cannot be fidelity-verified while §3.4 is blocked — implementing it unverified risks a fabricated
+embedding. This is a genuine open functional gap for three of six families, not a documentation
+issue. It needs either a native mid-layer encoder plus a trustworthy reference, or an owner decision
+on how Krea text should be staged. Do not claim Krea gateway-native generation works until closed.
+
 ### 3.4 Fidelity, not just "a PNG came out" — BLOCKED (2026-11-21)
 Attempted and honestly stopped: a worker reference needs the supervised worker's own pipeline, but
 this host lacks the worker's `scheduler_config.json` and its standalone path hits a device-placement
@@ -114,6 +151,9 @@ Per this plan's own ordering, §3.5 is last and only after §3.4 is green. With 
 the owner's Studio just brought up on the promoted native routes, deleting the six `_load_qwen21` /
 `_load_krea` loader entries would break live probes (`probe_qwen21_encoder.py` reads the loader
 table) and remove the fallback before the owner's review session. No worker entry was removed.
+The §3.3b Krea gateway gap is an additional hard blocker: retiring the Krea worker before a native
+mid-layer text stage exists would leave all three Krea families with no way to encode a prompt at
+all. Worker retirement stays last.
 
 ### 3.6 Process / landing hygiene
 Launcher fixed 2026-11-21: stale core + plugin rebuilt from clean head into `Temp\cores\hip-main`;
@@ -147,8 +187,9 @@ unverified" in every claim; do not upgrade to `production_enabled`.
 
 ## 4. Gates and stop conditions
 
-- Every change: `python tools/ops/native_suite.py` (currently 26 passed / 0 failed) and
-  `python tools/ops/ci_check.py` (currently GREEN) before it lands.
+- Every change: `python tools/ops/native_suite.py` (currently 27 passed / 0 failed) and
+  `python tools/ops/ci_check.py` (currently GREEN, now including the native DiT text-prestage and
+  VAE-fallback probes) before it lands.
 - Every GPU claim: one lease per family, `run_gpu_gemm_check.ps1` receipt with PASS + `within_floor`.
   A shared-memory regression is a bug to fix (streaming/residency), not a threshold to raise
   (rule 4).
