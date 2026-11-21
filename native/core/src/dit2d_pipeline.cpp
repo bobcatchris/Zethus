@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -128,7 +129,14 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   const std::uint32_t gh = plan_res->width / 16, gw = plan_res->height / 16;
   if (gh == 0 || gw == 0) return make_error(Errc::InvalidArgument, "dit2d: the snapped image is smaller than one latent patch");
   const std::size_t tokens = static_cast<std::size_t>(gh) * gw;
-  Result<Qwen21DiT> dit = Qwen21DiT::create(ctx.value(), file.value(), job.block_count ? job.block_count : 32);
+  std::optional<models::AdapterStack> stack;
+  if (!job.adapters.empty()) {
+    Result<models::AdapterStack> opened = models::AdapterStack::open(spec_.id, files_.checkpoint_root, job.adapters);
+    if (!opened) return std::move(opened).take_error();
+    stack.emplace(std::move(opened).value());
+  }
+  Result<Qwen21DiT> dit = Qwen21DiT::create(ctx.value(), file.value(), job.block_count ? job.block_count : 32,
+                                            stack ? &stack.value() : nullptr);
   if (!dit) return std::move(dit).take_error();
   if (files_.vae.empty()) {
     return make_error(Errc::Unsupported, "dit2d: no VAE checkpoint configured; refusing to fabricate an image");

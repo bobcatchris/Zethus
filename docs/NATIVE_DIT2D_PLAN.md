@@ -234,6 +234,15 @@ Already present and reusable:
   refused rather than half-applied), and the IPC door does not yet pass `job.adapters` into the
   pipeline - that is stage E. No GPU verification or route promotion.
 
+- Stage E (wiring done, promotion deliberately not done): the IPC route now passes the family's
+  `loras`, checkpoint root, backend/plugin dir and VAE path into the pipeline, and the pipeline
+  opens an `AdapterStack` against the family and hands it to the DiT factory. The six
+  `native/qualification/qwen21_*.json` / `krea*.json` notes were corrected: the native path is real
+  and host/mock-tested, but their `state` stays `build_verified` and `receipts` stays empty.
+  Promotion to `native` and retirement of the worker loader entries are **blocked on a
+  GPU-window run on cell windows+gfx1100** for each family; flipping them now would claim a
+  hardware verification that has not happened. No worker entry has been deleted.
+
 - Next (the depth of B3 — the native pipelines themselves):
   * Then the pipelines (`dit2d_pipeline.cpp`: text encode via the native
     `Qwen3VLRunner`, the ladder, the denoise loop, the decode, PNG write), C, D and E

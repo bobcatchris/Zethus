@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "zethus/core/poll_site.hpp"
+#include "zethus/models/adapter_stack.hpp"
 #include "zethus/models/dit2d.hpp"
 #include "zethus/runtime/result.hpp"
 
@@ -23,6 +24,7 @@ struct PipelineFiles {
   // then mock); the IPC route's config fills these when it is wired.
   std::filesystem::path plugin_dir;
   std::string backend;
+  std::filesystem::path checkpoint_root;  // where the family's transformer and the adapters live
 };
 
 struct PipelineJob {
@@ -42,6 +44,7 @@ struct PipelineJob {
   std::vector<std::int32_t> token_ids;
   std::uint32_t text_tokens{0};
   std::uint32_t block_count{0};  // 0 = the family's full stack; a block prefix is for host tests
+  std::vector<models::AdapterRequest> adapters;  // bound to the family's transformer at the core door
   std::filesystem::path output_file;
 };
 

@@ -3986,6 +3986,7 @@ void JobEngine::run_dit2d(const std::shared_ptr<Job>& job, const std::function<v
   if (const auto va = component_file("vae")) files.vae = *va;
   files.plugin_dir = config_.plugin_dir;
   files.backend = config_.backend;
+  files.checkpoint_root = config_.checkpoint_root;
 
   core::dit2d::Dit2dPipeline pipe(files, *fam_spec);
   core::dit2d::PipelineJob pjob;
@@ -3997,6 +3998,9 @@ void JobEngine::run_dit2d(const std::shared_ptr<Job>& job, const std::function<v
   pjob.seed = seed;
   pjob.prompt = spec.prompt;
   pjob.negative_prompt = spec.negative_prompt;
+  for (const auto& lora : spec.loras) {
+    pjob.adapters.push_back({lora.name, lora.path, lora.strength, lora.rank, lora.alpha});
+  }
   if (spec.text_token_ids && spec.text_token_ids->inline_bytes) {
     const std::vector<std::uint8_t>& bytes = *spec.text_token_ids->inline_bytes;
     pjob.token_ids.resize(bytes.size() / 4);

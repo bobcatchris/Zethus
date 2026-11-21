@@ -5,5 +5,5 @@
   "backend": "hip",
   "cell": "windows+gfx1100",
   "receipts": [],
-  "note": "Qwen Image 2.1 7B Turbo (int8 ConvRot, 8 steps): the native dit2d lane builds and plans (models::dit2d plan law, manifest, this claim), but Dit2dPipeline::run executes no model and writes no image - it returns Errc::Unsupported rather than fabricating an outcome. build_verified only; production traffic runs on the supervised Python worker until the native 2D DiT path is real (Z-839 Step 1a truth repair)."
+  "note": "Native 2D DiT lane (stages A-D): the checkpoint tensor map, block weight loader, DiT forward, device attention, VAE decode and flow-match pipeline are implemented and host/mock-tested, including native low-rank branches. The pipeline no longer fabricates an image. This claim stays build_verified: no GPU-window run on cell windows+gfx1100 has verified the family end to end yet, so production traffic still runs on the supervised Python worker. Promotion to native requires that hardware receipt; no fake receipt is recorded here."
 }
