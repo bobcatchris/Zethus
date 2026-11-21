@@ -64,7 +64,7 @@ Then set `state: e2e_verified` and cite the receipts in each of the four
 `backend/app/engine/ipc/native_routes.json` from `build_verified`, replacing the stale
 "supervised Python worker" reason. **Never** promote a family whose own receipt is missing.
 
-### 3.2 Text-encode seam on hardware — DONE for Qwen21 2026-11-21
+### 3.2 Text-encode seam on hardware - DONE 2026-11-21 (Qwen21 raw ids; Krea native 4B mid-layer, see §3.3b)
 The pipeline now uses `Qwen3VLRunner` for raw token ids on Qwen21 (the H3 text encoder could not
 read the raw HF checkpoint's `language_model.*` prefix); `qwen_vl.cpp` accepts both `model.*` and
 `language_model.*` tensor names. A lease-gated `dit2d_gpu.qwen21_encodes_a_real_prompt_on_the_device`
@@ -98,7 +98,7 @@ fails with the field present, passes with it removed); fix committed. The origin
 - Krea's key-padding mask / pad-to-256 and the Qwen21 host-prefix/device-target split still need a
   device-side tolerance check against the worker's own output on the same prompt and seed.
 
-### 3.3b End-to-end gateway verification — Qwen21 PASS, Krea GAP (2026-11-21)
+### 3.3b End-to-end gateway verification - Qwen21 + Krea PASS (2026-11-21)
 All earlier receipts called the C++ pipeline directly. This session exercised the **real**
 `/api/v1/generate` gateway path with the promoted native routes for the first time, and it exposed
 two production-path defects that the direct tests could not:
@@ -177,8 +177,13 @@ families.
 Launcher fixed 2026-11-21: stale core + plugin rebuilt from clean head into `Temp\cores\hip-main`;
 a defect I introduced (an unparsed `adapters` field in the six manifests, which made the core exit
 immediately) was fixed and pinned by a red-light test `dit2d_manifest_test`. The live Studio was
-healthy on port 31100. The only matching board card is M1's (`M1-055`), which an M4 agent must not
-touch (rule 8); the lead creates/moves an M4 card. No agent self-promotes a card to `done`.
+healthy on port 31100. Final hygiene 2026-11-21: HIP core rebuilt from the current head
+`f293cd804` into `Temp\cores\hip-main` and reported fresh by `core_freshness.py`; the launcher
+passed a health check with `native_core.connected=True` and fresh ABI-1.23 plugins, then was stopped
+cleanly (GPU lease released). No frontend change landed, so no frontend rebuild was needed. This
+checkout has no `wt-merge` worktree — the main tree is the launcher tree. The only matching board
+card is M1's (`M1-055`), which an M4 agent must not touch (rule 8); the lead creates/moves an M4 card
+to `landing` for owner review. No agent self-promotes a card to `done`.
 
 The original text of items 3.4-3.6 follows for the record.
 All current receipts prove finiteness, shape and no spill — not that the image is the worker's.
