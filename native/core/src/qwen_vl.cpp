@@ -175,9 +175,14 @@ class Qwen3VLRunnerImpl : public Qwen3VLRunner {
     if (cancel && cancel()) return make_error(Errc::Cancelled, "cancelled during init");
 
     // Load embeddings table
-    const TensorInfo* emb_info = file_->index().find("model.embed_tokens.weight");
+    // The Qwen-Image-2.1 encoder ships the raw HF checkpoint with a `language_model.` prefix;
+  // the H3-style exports use `model.`. Accept both.
+  const std::string emb_key = file_->index().find("model.embed_tokens.weight") != nullptr
+                                  ? "model.embed_tokens.weight"
+                                  : "language_model.embed_tokens.weight";
+  const TensorInfo* emb_info = file_->index().find(emb_key);
     if (!emb_info) {
-      return make_error(Errc::NotFound, "model.embed_tokens.weight not found in checkpoint");
+      return make_error(Errc::NotFound, emb_key + " not found in checkpoint");
     }
     auto emb_bytes = file_->tensor_bytes(*emb_info);
     if (!emb_bytes) return std::move(emb_bytes).take_error();
@@ -193,7 +198,8 @@ class Qwen3VLRunnerImpl : public Qwen3VLRunner {
     }
 
     // Load final norm
-    auto norm = read_norm_weight(*file_, "model.norm.weight", config_.hidden_size);
+    const std::string norm_key = file_->index().find("model.norm.weight") != nullptr ? "model.norm.weight" : "language_model.norm.weight";
+  auto norm = read_norm_weight(*file_, norm_key, config_.hidden_size);
     if (!norm) return std::move(norm).take_error();
     final_norm_ = std::move(norm).value();
 
@@ -285,7 +291,8 @@ class Qwen3VLRunnerImpl : public Qwen3VLRunner {
       if (cancel && cancel()) return make_error(Errc::Cancelled, "encode cancelled during layer execution");
 
       // Load layer weights (streamed to maintain strict peak memory <= 20,876 MB)
-      const std::string prefix = "model.layers." + std::to_string(l);
+      const std::string base = file_->index().find("model.layers.0.input_layernorm.weight") != nullptr ? "model" : "language_model";
+  const std::string prefix = base + ".layers." + std::to_string(l);
       auto in_norm = read_norm_weight(*file_, prefix + ".input_layernorm.weight", config_.hidden_size);
       auto post_norm = read_norm_weight(*file_, prefix + ".post_attention_layernorm.weight", config_.hidden_size);
       if (!in_norm || !post_norm) {

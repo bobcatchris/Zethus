@@ -84,3 +84,34 @@ ZT_TEST(dit2d_gpu, krea2_turbo_generates_a_real_png_on_the_device) {
 ZT_TEST(dit2d_gpu, krea2_raw_generates_a_real_png_on_the_device) {
   run_family("ckpts/krea/Krea2Raw_quanto_bf16_int8.safetensors", 12 * 2560, "krea2_raw", "krea2_raw");
 }
+
+ZT_TEST(dit2d_gpu, qwen21_encodes_a_real_prompt_on_the_device) {
+  const models::dit2d::FamilySpec* spec = models::dit2d::find_family("qwen21_turbo");
+  ZT_REQUIRE(spec != nullptr);
+  (void)hip_context();
+
+  core::dit2d::PipelineFiles files;
+  files.transformer = kRoot / "ckpts" / "qwen_2_1" / "qwen-image-2.1-turbo-int8-convrot.safetensors";
+  files.vae = kRoot / "ckpts" / "qwen_2_1" / "qwen_vae.safetensors";
+  files.text_encoder = kRoot / "ckpts" / "encoders" / "Qwen3-VL-8B-Instruct" / "Qwen3-VL-8B-Instruct_bf16.safetensors";
+  files.plugin_dir = ZETHUS_BIN_DIR;
+  files.backend = "hip";
+  core::dit2d::Dit2dPipeline pipe(files, *spec);
+
+  const std::filesystem::path out = zt::scratch_dir() / "dit2d_gpu_qwen21_prompt.png";
+  std::error_code ec;
+  std::filesystem::remove(out, ec);
+  core::dit2d::PipelineJob job;
+  job.family = "qwen21_turbo";
+  job.width = 64;
+  job.height = 64;
+  job.steps = 2;
+  job.seed = 7;
+  // Token ids of a short prompt (the gateway normally tokenises; here we pin a fixed sequence).
+  job.token_ids = {151644, 872, 151645};
+  job.output_file = out;
+
+  const Result<core::dit2d::PipelineOutcome> res = pipe.run(job);
+  ZT_REQUIRE_OK(res);
+  check_png(out);
+}

@@ -64,7 +64,14 @@ Then set `state: e2e_verified` and cite the receipts in each of the four
 `backend/app/engine/ipc/native_routes.json` from `build_verified`, replacing the stale
 "supervised Python worker" reason. **Never** promote a family whose own receipt is missing.
 
-### 3.2 Text-encode seam on hardware (all six)
+### 3.2 Text-encode seam on hardware — DONE for Qwen21 2026-11-21
+The pipeline now uses `Qwen3VLRunner` for raw token ids on Qwen21 (the H3 text encoder could not
+read the raw HF checkpoint's `language_model.*` prefix); `qwen_vl.cpp` accepts both `model.*` and
+`language_model.*` tensor names. A lease-gated `dit2d_gpu.qwen21_encodes_a_real_prompt_on_the_device`
+runs real token ids through the 8B encoder → DiT → PNG, PASS with shared 40.5 MB
+(receipt `native_gpu_gemm_check_20261121-014750.json`). Krea still requires the gateway's staged
+`[tokens, 12, 2560]` mid-layer stack; the generic runner does not expose mid layers, so a raw-prompt
+Krea job is refused rather than given a fabricated stack. The original item text follows.
 The current GPU tests hand staged text states to the pipeline; a real gateway job sends token ids.
 Add a lease-gated case that takes a real prompt through `spec.text_token_ids` → native Qwen3‑VL
 encoder (`h3::encode_text_from_ids` / the 4B encoder) → the DiT → PNG, for one Qwen and one Krea

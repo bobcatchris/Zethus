@@ -20,6 +20,7 @@
 #include "zethus/core/dit2d_qwen21_dit.hpp"
 #include "zethus/core/dit2d_qwen_vae.hpp"
 #include "zethus/core/h3_text.hpp"
+#include "zethus/core/qwen_vl.hpp"
 #include "zethus/core/h3_torch_rng.hpp"
 #include "zethus/formats/safetensors.hpp"
 #include "zethus/media/geometry.hpp"
@@ -113,10 +114,24 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
     if (files_.text_encoder.empty()) {
       return make_error(Errc::Unsupported, "dit2d: token ids present but no text encoder checkpoint is configured");
     }
-    Result<h3::EncodedPrompt> encoded = h3::encode_text_from_ids(ctx.value(), files_.text_encoder, job.token_ids, cancel);
+    const bool krea_family = !is_qwen21(spec_.id);
+    if (krea_family) {
+      // Krea 2 expects the Qwen3-VL 4B *mid-layer stack* [tokens, 12, 2560], which the generic
+      // Qwen3VLRunner does not expose; a raw prompt cannot be turned into that stack here. Refuse
+      // rather than fabricate one. Production jobs must supply the staged stack from the gateway.
+      return make_error(Errc::Unsupported,
+                        "dit2d: a Krea job must bring the staged [tokens, 12, 2560] text stack; encoding a raw prompt is not ported");
+    }
+    // Qwen21 uses the Qwen3-VL 8B final hidden state [tokens, 4096]. The raw HF checkpoint stores
+    // language_model.layers.*, which the H3 text encoder cannot read; use the Qwen3-VL runner.
+    Result<std::unique_ptr<qwen_vl::Qwen3VLRunner>> runner = qwen_vl::Qwen3VLRunner::load(
+        ctx.value(), files_.text_encoder, qwen_vl::Qwen3VLConfig::for_variant(qwen_vl::Qwen3VLVariant::Qwen3VL_8B), cancel);
+    if (!runner) return std::move(runner).take_error();
+    std::vector<std::int64_t> ids(job.token_ids.begin(), job.token_ids.end());
+    Result<qwen_vl::Qwen3VLOutput> encoded = runner.value()->encode(ids, {}, 0, 0, 0, cancel);
     if (!encoded) return std::move(encoded).take_error();
-    text = std::move(encoded.value().run.states);
-    text_tokens = encoded.value().run.tokens;
+    text = std::move(encoded.value().hidden_states);
+    text_tokens = encoded.value().num_tokens;
   }
   const bool krea = !is_qwen21(spec_.id);
   // Qwen21 wants the final hidden states [tokens, 4096]; Krea wants the Qwen3-VL mid-layer stack
