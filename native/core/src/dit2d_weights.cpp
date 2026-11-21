@@ -92,24 +92,31 @@ Result<void> validate_block_weights(const SafetensorsIndex& index, const BlockDi
   const std::vector<Required> required = qwen ? qwen_required(d) : krea_required(d);
   for (const Required& want : required) {
     const std::string name = strf("%s.%u.%s", d.prefix.c_str(), block, std::string(want.module).c_str());
-    const TensorInfo* rows = index.find(name);
+    // Two quantizer layouts are in the wild: comfy_quant writes <name> (I8) plus <name>_scale (F32),
+    // and the quanto/Krea2 exports write <name>._data (I8) plus <name>._scale (BF16) and a pair of
+    // scalar input/output scales. Accept either; both decode to the same int8 rows + row scales.
+    const bool quanto = index.find(name + "._data") != nullptr;
+    const std::string rows_name = quanto ? name + "._data" : name;
+    const std::string scale_name = quanto ? name + "._scale" : name + "_scale";
+    const TensorInfo* rows = index.find(rows_name);
     if (rows == nullptr) {
-      return make_error(Errc::NotFound, strf("dit2d: %s is missing", name.c_str()));
+      return make_error(Errc::NotFound, strf("dit2d: %s is missing", rows_name.c_str()));
     }
     if (rows->dtype != DType::I8 || !shape_is(*rows, want.rows, want.cols)) {
       return make_error(Errc::InvalidArgument,
-                        strf("dit2d: %s must be I8 [%llu, %llu], not %s", name.c_str(),
+                        strf("dit2d: %s must be I8 [%llu, %llu], not %s", rows_name.c_str(),
                              static_cast<unsigned long long>(want.rows), static_cast<unsigned long long>(want.cols),
                              dtype_name(rows->dtype)));
     }
-    const std::string scale_name = name + "_scale";
     const TensorInfo* scale = index.find(scale_name);
     if (scale == nullptr) {
       return make_error(Errc::NotFound, strf("dit2d: %s is missing", scale_name.c_str()));
     }
-    if (scale->dtype != DType::F32 || scale->rank != 2 || scale->dims[0] != want.rows || scale->dims[1] != 1) {
+    const bool scale_ok = scale->element_count == want.rows &&
+                          ((quanto && scale->dtype == DType::BF16) || (!quanto && scale->dtype == DType::F32));
+    if (!scale_ok) {
       return make_error(Errc::InvalidArgument,
-                        strf("dit2d: %s must be F32 [%llu, 1]", scale_name.c_str(),
+                        strf("dit2d: %s must be %s [%llu]", scale_name.c_str(), quanto ? "BF16" : "F32",
                              static_cast<unsigned long long>(want.rows)));
     }
   }

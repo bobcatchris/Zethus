@@ -84,13 +84,18 @@ def main() -> int:
             problems.append(f"block ids {min(ids) if ids else None}..{max(ids) if ids else None} != 0..{want['blocks'] - 1}")
         for module, shape in want["modules"].items():
             name = f"{want['prefix']}.0.{module}"
-            if name not in h:
-                problems.append(f"missing {name}")
-            elif h[name]["shape"] != shape:
-                problems.append(f"{name} shape {h[name]['shape']} != {shape}")
-            scale = name.replace(".weight", ".weight_scale")
-            if scale in h and h[scale]["shape"] != [shape[0], 1]:
-                problems.append(f"{scale} shape {h[scale]['shape']} != [{shape[0]}, 1]")
+            if want.get("quanto"):
+                wname, sname = name + "._data", name + "._scale"
+            else:
+                wname, sname = name, name + "_scale"
+            if wname not in h:
+                problems.append(f"missing {wname}")
+            elif h[wname]["shape"] != shape:
+                problems.append(f"{wname} shape {h[wname]['shape']} != {shape}")
+            if sname not in h:
+                problems.append(f"missing {sname}")
+            elif h[sname]["shape"] != [shape[0], 1]:
+                problems.append(f"{sname} shape {h[sname]['shape']} != [{shape[0]}, 1]")
         dtypes = {v.get("dtype") for v in h.values()}
         if not want["dtypes"] <= dtypes:
             problems.append(f"dtypes {sorted(dtypes)} missing {sorted(want['dtypes'] - dtypes)}")

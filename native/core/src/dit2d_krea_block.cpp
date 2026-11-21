@@ -45,9 +45,11 @@ namespace {
 // record carries the rotation group only, which is the constant the H3Block layers use).
 Result<ltx25::QuantizedLinear> read_krea_linear(const SafetensorsFile& file, const std::string& stem,
                                                 std::uint32_t rows, std::uint32_t cols) {
-  const TensorInfo* w = file.index().find(stem + ".weight");
+  const bool quanto = file.index().find(stem + ".weight._data") != nullptr;
+  const std::string rows_name = quanto ? stem + ".weight._data" : stem + ".weight";
+  const TensorInfo* w = file.index().find(rows_name);
   if (w == nullptr || w->dtype != DType::I8 || w->rank != 2 || w->dims[0] != rows || w->dims[1] != cols) {
-    return make_error(Errc::NotFound, strf("dit2d(Krea): %s is not an I8 [%u, %u] linear", (stem + ".weight").c_str(), rows, cols));
+    return make_error(Errc::NotFound, strf("dit2d(Krea): %s is not an I8 [%u, %u] linear", rows_name.c_str(), rows, cols));
   }
   Result<std::span<const std::byte>> wb = file.tensor_bytes(*w);
   if (!wb) return std::move(wb).take_error();
@@ -57,14 +59,23 @@ Result<ltx25::QuantizedLinear> read_krea_linear(const SafetensorsFile& file, con
   v.rotation_group = 256;
   v.q = std::span<const std::int8_t>(reinterpret_cast<const std::int8_t*>(wb.value().data()),
                                      static_cast<std::size_t>(rows) * cols);
-  const TensorInfo* s = file.index().find(stem + ".weight_scale");
-  if (s == nullptr || s->dtype != DType::F32 || s->element_count != rows) {
-    return make_error(Errc::NotFound, strf("dit2d(Krea): %s is not an F32 row scale of %u rows", (stem + ".weight_scale").c_str(), rows));
+  const std::string scale_name = quanto ? stem + ".weight._scale" : stem + ".weight_scale";
+  const TensorInfo* s = file.index().find(scale_name);
+  if (s == nullptr || s->element_count != rows ||
+      (quanto ? s->dtype != DType::BF16 : s->dtype != DType::F32)) {
+    return make_error(Errc::NotFound, strf("dit2d(Krea): %s is not a %s row scale of %u rows", scale_name.c_str(),
+                                           quanto ? "BF16" : "F32", rows));
   }
   Result<std::span<const std::byte>> sb = file.tensor_bytes(*s);
   if (!sb) return std::move(sb).take_error();
-  const float* p = reinterpret_cast<const float*>(sb.value().data());
-  v.scale.assign(p, p + rows);
+  if (quanto) {
+    const auto* half = reinterpret_cast<const std::uint16_t*>(sb.value().data());
+    v.scale.resize(rows);
+    for (std::uint32_t i = 0; i < rows; ++i) v.scale[i] = bf16_to_f32(half[i]);
+  } else {
+    const float* p = reinterpret_cast<const float*>(sb.value().data());
+    v.scale.assign(p, p + rows);
+  }
   return v;
 }
 

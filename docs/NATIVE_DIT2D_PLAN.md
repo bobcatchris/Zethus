@@ -1,5 +1,9 @@
 # Plan: native Krea 2 and Qwen-Image-2.1 (and their LoRAs)
 
+> Closing work is tracked in [`NATIVE_DIT2D_COMPLETION_PLAN.md`](NATIVE_DIT2D_COMPLETION_PLAN.md):
+> the remaining four family checkpoints, their GPU receipts, text-encode/CFG/LoRA/fidelity
+> verification, and worker retirement. This document keeps the stage-by-stage history.
+
 Owner direction (2026-11-19): **native only**, no Python worker, no hybrid route, and no
 qualification ceremony blocking the work. The ChatR/Qwen2.1 LoRAs are only useful once the
 Qwen2.1 native lane exists. This is the tracked feature plan; each stage is independently

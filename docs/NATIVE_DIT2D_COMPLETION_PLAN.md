@@ -1,0 +1,127 @@
+# Native 2D DiT — completion plan (2026-11-21)
+
+Scope: make all six still-image families (`qwen21_base/turbo/noctq`, `krea_noct`, `krea2_turbo/raw`)
+genuinely native on cell `windows+gfx1100`, retire the Python worker route, and keep every claim
+backed by a real receipt. This is the closing plan for the work tracked in
+[`NATIVE_DIT2D_PLAN.md`](NATIVE_DIT2D_PLAN.md), whose stages A–E are code-complete.
+
+## 1. State of play (evidence, not intent)
+
+- Native code exists for all six: tensor map, weight loader, DiT blocks, device attention/rope,
+  VAE decode, flow-match ladder, text-state seam, CFG, fused + one-to-one LoRA, streaming residency.
+- Cell `windows+gfx1100`, HIP plugin, streaming one-block-resident path:
+  - `qwen21_turbo`: `e2e_verified`, real PNG, 64×64 / 2 steps, dedicated 1.55 GB, shared 40.5 MB
+    (`within_floor`), receipt `outputs/receipts/native_gpu_gemm_check_20261121-001146.json`.
+  - `krea_noct`: `e2e_verified`, real PNG, 64×64 / 2 steps, dedicated 2.69 GB, shared 40.5 MB
+    (`within_floor`), receipt `...-001236.json`.
+- Ratified W8A16 numerics on gfx1100 (M1-021/022) are **unchanged**; the VRAM cliff was removed by
+  residency, not a numerics tradeoff. Do not change them without an explicit owner decision.
+- `native_routes.json` promotes only the two provable families; `minimum_qualification` is
+  `e2e_verified`. Everything else still routes to the supervised Python worker, honestly.
+
+## 2. Checkpoint acquisition (started in background 2026-11-21)
+
+Four files are absent or stubs on this host, which is the only reason four families have no receipt.
+A background downloader (`Temp/download_missing_checkpoints.ps1`) is fetching them with
+`curl.exe -L -C -` into the paths the manifests name:
+
+| Family | File | Source |
+|---|---|---|
+| `qwen21_base` | `ckpts/qwen_2_1/qwen_image_21_7B_int8_convrot.safetensors` | DeepBeepMeep/Qwen_image_2 |
+| `qwen21_noctq` | `ckpts/qwen_2_1/NoctQ_V4_int8_convrot.safetensors` (0-byte stub removed) | Noctaluna/Noct-Q-Uncensored-Qwen-Image-2.1 |
+| `krea2_turbo` | `ckpts/krea/Krea2Turbo_quanto_bf16_int8.safetensors` | DeepBeepMeep/krea-2 |
+| `krea2_raw` | `ckpts/krea/Krea2Raw_quanto_bf16_int8.safetensors` | DeepBeepMeep/krea-2 |
+
+Both text encoders are already present (`ckpts/encoders/Qwen3-VL-8B-Instruct/..._bf16.safetensors`,
+`Qwen3-VL-4B-Instruct/..._quanto_bf16_int8.safetensors`), as is `qwen_vae.safetensors`.
+Acceptance: each destination exists with a plausible size, opens as safetensors, and its header
+tensor table matches `native/manifests/<family>.json` (the same probe stage A used). A truncated or
+HTML-instead-of-safetensors file is a failed download, not a failed model — re-run with resume.
+
+## 3. Work items, in order
+
+### 3.1 Complete per-family GPU receipts (blocked on §2)
+Extend `native/tests/models/dit2d_gpu_test.cpp` with one case per remaining family, each feeding
+its own mid-layer/final-hidden stack and using its own transformer + VAE from the manifest. Run each
+under `native/tools/run_gpu_gemm_check.ps1` (one family per lease), with:
+- real PNG written and > 1 KB;
+- `tests_failed == 0`;
+- `memory_verdict == within_floor` (shared peak ≤ 256 MB) and dedicated peak below the card;
+- `steps_executed` equal to the family's shipped schedule (8 for turbo families, 40 base, 25 noctq,
+  52 raw) — the current test only used 2 steps and must be raised to the real ladder once timing
+  allows; if a full ladder is too slow for one lease, split it into a ladder-length receipt plus a
+  shorter image receipt and say so in the claim.
+
+Then set `state: e2e_verified` and cite the receipts in each of the four
+`native/qualification/<family>.json`, and flip the matching entries in
+`backend/app/engine/ipc/native_routes.json` from `build_verified`, replacing the stale
+"supervised Python worker" reason. **Never** promote a family whose own receipt is missing.
+
+### 3.2 Text-encode seam on hardware (all six)
+The current GPU tests hand staged text states to the pipeline; a real gateway job sends token ids.
+Add a lease-gated case that takes a real prompt through `spec.text_token_ids` → native Qwen3‑VL
+encoder (`h3::encode_text_from_ids` / the 4B encoder) → the DiT → PNG, for one Qwen and one Krea
+family first. Acceptance: a real prompt (not a constant tensor) produces a PNG, the receipt says
+which encoder, and the event stream shows a `text_encode` phase. This closes the largest remaining
+"works in test, unproven in production" gap.
+
+### 3.3 Production geometry, CFG and LoRA on hardware
+- Raise the image to the family's served grid (32 px snap; at least 256×256, then 512×512) and keep
+  the shared-memory floor at full size — streaming must scale, not just fit at 64×64.
+- Exercise `guide_scale > 1` with a real negative prompt on GPU (CFG is mock-tested today) and check
+  the two legs' memory peaks.
+- Exercise a real PEFT adapter file on GPU (fused `to_q` and one-to-one `mlp.out` factors), strength
+  0 vs 1, with the streamed block reload re-binding branches each swap. Mock tests cover this; the
+  device branch path needs a receipt.
+- Krea's key-padding mask / pad-to-256 and the Qwen21 host-prefix/device-target split still need a
+  device-side tolerance check against the worker's own output on the same prompt and seed.
+
+### 3.4 Fidelity, not just "a PNG came out"
+All current receipts prove finiteness, shape and no spill — not that the image is the worker's.
+Add a comparison harness (host, no new ABI) that runs the worker's reference for one fixed
+prompt/seed at a small size and records cosine similarity / mean abs delta per family into the
+receipt, with an agreed tolerance per family. Until that exists, say "functional, fidelity
+unverified" in every claim; do not upgrade to `production_enabled`.
+
+### 3.5 Worker retirement (last, only after §3.1–3.4 are green for all six)
+- Remove the six `qwen21_*` / `krea*` loader entries and their "supervised Python worker" fallbacks
+  from `backend/app/engine/engine_bridge.py`, `backend/app/engine/worker.py` and any model catalogues
+  that still resolve them.
+- Keep `diagnostic_routes` for A/B only; they can never promote production traffic.
+- Update `native/qualification` notes and `docs/NATIVE_BACKEND_ARCHITECTURE_PLAN.md` to say the
+  worker is retired for these families, and run the full 16-stage `ci_check.py` plus the gateway
+  route probes after each removal. A family that loses its worker before it has an `e2e_verified`
+  receipt is a regression — order matters.
+
+### 3.6 Process / landing hygiene
+- Wire `wt-merge`, rebuild the HIP plugin and frontend, restart the cell session launcher, then put
+  a card in `landing` (AGENTS.md rule 10). The only matching board card today is `M1-055` in the
+  M1 lane, which an M4 agent must **not** touch (rule 8); the lead must create an M4 card or move it.
+- Never self-promote a card to `done`; that is owner-only (rule 8).
+
+## 4. Gates and stop conditions
+
+- Every change: `python tools/ops/native_suite.py` (currently 26 passed / 0 failed) and
+  `python tools/ops/ci_check.py` (currently GREEN) before it lands.
+- Every GPU claim: one lease per family, `run_gpu_gemm_check.ps1` receipt with PASS + `within_floor`.
+  A shared-memory regression is a bug to fix (streaming/residency), not a threshold to raise
+  (rule 4).
+- A missing or truncated checkpoint is a download problem, not a code defect. Do not weaken a test
+  or a claim to make it pass.
+- No fake receipts, no fabricated embeddings/images, no silent worker routing. A capability that is
+  not there must refuse loudly (`Errc::Unsupported`), as the pipeline does today.
+
+## 5. What is explicitly *not* planned here
+
+- Changing the owner-ratified gfx1100 W8A16 numerics. Streaming already removed the spill; a
+  numerics change would need its own owner decision and a new fidelity envelope.
+- Porting the worker's Triton kernels bit-for-bit. The device GEMM/softmax path is the ratified
+  native numerics; §3.4 measures its fidelity, it does not replace it.
+- Touching M1/M2/M3 lane cards or workers that serve other families.
+
+## 6. Download status
+
+The four downloads were launched in the background on 2026-11-21; progress logs are under
+`Temp/downloads/<family>.log`. If a job dies, re-run `Temp/download_missing_checkpoints.ps1` —
+`curl -C -` resumes. The completion plan above is unaffected by their finish time: §3.1 is the only
+item that waits on them, while §3.2–§3.4 can be prepared and tested on the two verified families now.
