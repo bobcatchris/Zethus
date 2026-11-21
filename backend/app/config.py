@@ -144,11 +144,11 @@ PROFILE_MODEL_LAYER = os.environ.get("ZETHUS_PROFILE_MODEL_LAYER", "1").strip().
 # reference's own statement and this table only points at it. Moving a model's stated value, or changing
 # where stated values come from, is an edit in this table, never a code change.
 MODEL_STATED_PROFILE_SOURCES = {
-    # image: the Krea loaders open these files (engine_bridge._load_krea reads spec["defaults"])
+    # image: these families' vendored defaults files state the profile
     "krea_noct": ("krea2_noct_uncensored_v4", "override_profile"),
     "krea2_turbo": ("krea2_turbo", "override_profile"),
     "krea2_raw": ("krea2_raw", "override_profile"),
-    # image, states 4 in the vendored file, but the Qwen loader opens no defaults file: None until it does
+    # image, states 4 in the vendored file, but this family states no profile here: None until it does
     "qwen21_noctq": None,
     "qwen21_turbo": None,
     "qwen21_base": None,      # qwen_image_21_7B.json states no profile

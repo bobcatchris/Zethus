@@ -158,12 +158,20 @@ probing; the worker harness and the unused native latent-dump hook were removed 
 broken code. This is the one substantive item still open; it needs a gateway-driven reference run
 under a lease, or an owner decision that functional receipts are sufficient.
 
-### 3.5 Worker retirement — IN PROGRESS (owner approved 2026-11-21)
-§3.4 is now resolved by owner decision and §3.3b closed the Krea gateway gap, so the ordering
-permitting retirement is met. Retire the six `_load_qwen21` / `_load_krea` worker loader entries,
-keep `diagnostic_routes` for A/B only, update the probes that read the loader table
-(`probe_qwen21_encoder.py`), and re-run the full CI plus gateway route probes. No family loses its
-worker before it has an `e2e_verified` receipt and a real gateway PNG.
+### 3.5 Worker retirement — DONE (owner approved 2026-11-21)
+§3.4 was resolved by owner decision and §3.3b closed the Krea gateway gap, so the ordering
+permitting retirement was met. Removed the six `_load_qwen21` / `_load_krea` worker loader entries
+and their two function definitions from `engine_bridge.py`; `describe_model` now counts a family
+runnable when it has a native route in the static manifest (so a retired family still shows as
+runnable while no core is connected). `probe_qwen21_encoder.py` now sources families from
+`FAMILY_SPECS` instead of the retired loader table, and the red-light probe
+`tools/ops/probe_dit2d_worker_retired.py` pins the retirement + native-route presence (registered in
+`ci_check.py`). `diagnostic_routes` are untouched: they are native-only A/B routes and never send
+production traffic to a worker. There is no silent fallback to a legacy run.
+Post-retirement smoke test: a real gateway `qwen21_turbo` job (`zethus_job_304840ff84a`) still
+completed — real PNG 177,044 bytes, valid signature, 256x256, 8 steps, dedicated peak 2.04 GB.
+`ci_check.py` GREEN, `native_suite.py` 27 passed / 0 failed. No worker entry remains for these six
+families.
 
 ### 3.6 Process / landing hygiene
 Launcher fixed 2026-11-21: stale core + plugin rebuilt from clean head into `Temp\cores\hip-main`;

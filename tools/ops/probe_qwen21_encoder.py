@@ -46,8 +46,9 @@ def handler_encoder_folder() -> str:
 
 
 def qwen21_families() -> list[str]:
-    """The families whose loader is _load_qwen21, read from the _LOADERS table text."""
-    return re.findall(r'^\s+"(\w+)": lambda note, \*a, \*\*kw: _load_qwen21\(', BRIDGE.read_text(encoding="utf-8"), re.M)
+    """The qwen21 families, from FAMILY_SPECS. The worker loader was retired, so the old
+    `_LOADERS` table no longer names them; the family specs still carry their text encoder."""
+    return [f for f in engine_bridge.FAMILY_SPECS if f.startswith("qwen21_")]
 
 
 def encoder_problems(specs: dict, families: list[str], folder: str) -> list[str]:

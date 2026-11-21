@@ -1080,7 +1080,14 @@ def describe_model(model_id: str, folder: str) -> dict:
     key = resolve_family(model_id)
     if key is not None:
         spec = FAMILY_SPECS[key]
-        runnable = key in _LOADERS
+        route = _route_summary(key)
+        # Worker-retired families have no loader; they are still runnable on a native route.
+        # Read the manifest statically: the effective route above is "legacy" while no core is
+        # connected, which must not make a promoted family look unrunnable in the catalogue.
+        from .ipc import routing as _routing
+        native_route = any(r.get("family") == key and r.get("mode") == "native"
+                           for r in _routing.load_manifest().get("routes", []))
+        runnable = key in _LOADERS or native_route
         # a family claims several files (both Wan experts, an older LTX distil), but its loader reads
         # one set of weights whichever is picked, so only that file is a checkpoint of its own
         main = runnable and model_id.lower() == _main_checkpoint(key)
@@ -1711,56 +1718,6 @@ def _load_ltx(family: str, load_note, loras=None) -> dict:
             "interrupt": lambda: setattr(pipeline, "_interrupt", True)}
 
 
-def _load_krea(family: str, load_note, loras=None) -> dict:
-    """One loader for the three Krea 2 checkpoints: a SingleStreamDiT with a Qwen3-VL-4B encoder and the
-    Qwen VAE. What the checkpoint is (turbo, raw, or the Noct merge) travels in its own defaults file and
-    the base model type, which the reference pipeline reads for its schedule and its CFG."""
-    import torch
-    from models.krea2.krea2_main import model_factory
-    spec = FAMILY_SPECS[family]
-    model_def = _defaults_json(spec["defaults"])
-    # the text encoder lives in its own folder in the engine's weight store, with the tokenizer beside it
-    model_def.update({"text_encoder_folder": "Qwen3-VL-4B-Instruct"})
-    load_note(f"{family}: SingleStreamDiT + Qwen3-VL-4B + Qwen VAE")
-    pipeline = model_factory(
-        checkpoint_dir=str(config.CKPTS_DIR),
-        model_filename=[_ck(spec["files"]["transformer"])],
-        model_type=spec["model_type"],
-        base_model_type=spec["base_model_type"],
-        model_def=model_def,
-        text_encoder_filename=_ck(spec["files"]["text_encoder"]),
-        dtype=torch.bfloat16,
-        VAE_dtype=torch.float16,
-    )
-    pipe = {"transformer": pipeline.transformer,
-            "text_encoder": pipeline.text_encoder.language_model,
-            "vae": pipeline.vae}
-    if getattr(pipeline.text_encoder, "visual", None) is not None:
-        pipe["vision_encoder"] = pipeline.text_encoder.visual
-    offloadobj = _profile_pipe(pipe, loras, model_type=spec["model_type"])
-    return {"family": family, "pipeline": pipeline, "pipe": pipe, "offloadobj": offloadobj,
-            "interrupt": lambda: setattr(pipeline.pipeline, "_interrupt", True)}
-
-
-def _load_qwen21(family: str, load_note, loras=None) -> dict:
-    """Qwen Image 2.1: transformer + Qwen3-VL-8B encoder (language stack and vision tower) + BF16 VAE.
-
-    The VAE runs in BF16 (the validated 16-bit mode; FP16 overflows on real image latents). The pipeline
-    object stays reachable for the interrupt flag; the profile sees the four modules only."""
-    import torch
-    from models.qwen21.qwen21_handler import family_handler
-    spec = FAMILY_SPECS[family]
-    load_note(f"{family}: Qwen3-VL-8B text encoder + Qwen Image 2.1 VAE")
-    pipeline, components = family_handler.load_model(
-        [_ck(spec["files"]["transformer"])], "qwen_image_21_7B", "qwen_image_21_7B", {},
-        text_encoder_filename=_ck(spec["files"]["text_encoder"]),
-        quantizeTransformer=False, VAE_dtype=torch.bfloat16)
-    pipe = {name: part for name, part in components.items() if isinstance(part, torch.nn.Module)}
-    offloadobj = _profile_pipe(pipe, loras, model_type="qwen_image_21_7B")
-    return {"family": family, "pipeline": pipeline, "pipe": pipe, "offloadobj": offloadobj,
-            "interrupt": lambda: setattr(pipeline, "_interrupt", True)}
-
-
 _LOADERS = {
     "wan22": _load_wan22,
     "h3_eros": lambda note, *a, **kw: _load_h3("h3_eros", note, *a, **kw),
@@ -1776,15 +1733,9 @@ _LOADERS = {
     "ph3_image": lambda note, *a, **kw: _load_h3("ph3_image", note, *a, **kw),
     "minimax_h3_image": lambda note, *a, **kw: _load_h3("minimax_h3_image", note, *a, **kw),
     "minimax_h3_image_hybrid": lambda note, *a, **kw: _load_h3("minimax_h3_image_hybrid", note, *a, **kw),
-    "qwen21_noctq": lambda note, *a, **kw: _load_qwen21("qwen21_noctq", note, *a, **kw),
     "ltx25_distilled": lambda note, *a, **kw: _load_ltx("ltx25_distilled", note, *a, **kw),
     "ltx23_distilled": lambda note, *a, **kw: _load_ltx("ltx23_distilled", note, *a, **kw),
     "sulphur": lambda note, *a, **kw: _load_ltx("sulphur", note, *a, **kw),
-    "krea_noct": lambda note, *a, **kw: _load_krea("krea_noct", note, *a, **kw),
-    "krea2_turbo": lambda note, *a, **kw: _load_krea("krea2_turbo", note, *a, **kw),
-    "krea2_raw": lambda note, *a, **kw: _load_krea("krea2_raw", note, *a, **kw),
-    "qwen21_turbo": lambda note, *a, **kw: _load_qwen21("qwen21_turbo", note, *a, **kw),
-    "qwen21_base": lambda note, *a, **kw: _load_qwen21("qwen21_base", note, *a, **kw),
 }
 
 
