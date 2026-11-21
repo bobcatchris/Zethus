@@ -31,6 +31,9 @@ std::unique_ptr<zethus::h3::AttentionProvider> make_krea_attention_provider();
 
 // The native Krea 2 block: an H3Block (AdaLN off, gate on) whose runs are
 // Attention::Provided through a KreaAttentionProvider.
+// Streams another Krea block's weights into a resident block, in place.
+Status krea2_reload_block(DitBlock& block, const SafetensorsFile& file, std::uint32_t block_index);
+
 Result<DitBlock> krea2_turbo_block(host::Context& context, const SafetensorsFile& file,
                                    std::uint32_t block_index, DType activation);
 

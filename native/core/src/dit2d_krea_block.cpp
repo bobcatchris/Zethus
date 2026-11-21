@@ -426,6 +426,11 @@ float krea_gate_multiplier(float logit) noexcept {
   return static_cast<float>(1.0 / (1.0 + std::exp(-static_cast<double>(logit))));
 }
 
+Status krea2_reload_block(DitBlock& block, const SafetensorsFile& file, std::uint32_t block_index) {
+  KreaSource source(file, kKrea2, block_index);
+  return block.reload_with(source);
+}
+
 Result<DitBlock> krea2_turbo_block(host::Context& context, const SafetensorsFile& file, std::uint32_t block_index, DType activation) {
   const BlockDims* d = block_dims("krea");
   if (d == nullptr) return make_error(Errc::InvalidArgument, "dit2d: family 'krea' has no native weight map");

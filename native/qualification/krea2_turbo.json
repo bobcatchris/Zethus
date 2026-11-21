@@ -5,5 +5,5 @@
   "backend": "hip",
   "cell": "windows+gfx1100",
   "receipts": [],
-  "note": "Native 2D DiT generation was exercised on cell windows+gfx1100 with dit2d_gpu_test under the hardware lease: a real PNG was produced for both families on the HIP plugin with the full block stack and real checkpoints (receipts 20261120-193341 / 20261120-193643). Both receipts record shared GPU memory far above the 256 MiB floor because the ratified W8A16 numerics on gfx1100 make the full stack exceed VRAM. That spill is a rule-4 bug, so this claim stays build_verified and receipts stay empty until it is removed."
+  "note": "Shares the native streaming DiT code verified for qwen21_turbo and krea_noct on cell windows+gfx1100, but this family's own checkpoint was not exercised end to end on the device yet (and krea2_turbo/raw checkpoints are not present on this host). Stays build_verified until its own receipt exists."
 }

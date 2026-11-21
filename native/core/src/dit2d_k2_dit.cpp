@@ -324,7 +324,10 @@ struct K2DiT::Impl {
   std::vector<TextFusionBlockW> layerwise, refiner;
   std::vector<float> projector;  // Linear(12, 1), no bias
 
-  std::vector<DitBlock> blocks;          // the native K2 blocks (B2)
+  const SafetensorsFile* file{nullptr};
+  std::uint32_t block_total{0};
+  std::unique_ptr<DitBlock> block;  // one resident K2 block, streamed across the family
+  const models::AdapterStack* adapters{nullptr};
   std::vector<std::vector<float>> block_mod_lin;  // each blocks.N.mod.lin [6 * features]
 
   host::Context& ctx;
@@ -382,13 +385,16 @@ Result<K2DiT> K2DiT::create(host::Context& context, const SafetensorsFile& file,
   }
   impl->projector = std::move(proj.value().v);
 
+  impl->file = &file;
+  impl->block_total = block_count;
+  impl->adapters = adapters;
+  Result<DitBlock> b = krea2_turbo_block(context, file, 0, DType::F32);
+  if (!b) return std::move(b).take_error();
+  if (adapters != nullptr) {
+    if (Status s = b.value().set_adapters(*adapters, 0); !s.ok()) return std::move(s).take_error();
+  }
+  impl->block = std::make_unique<DitBlock>(std::move(b).value());
   for (std::uint32_t i = 0; i < block_count; ++i) {
-    Result<DitBlock> b = krea2_turbo_block(context, file, i, DType::F32);
-    if (!b) return std::move(b).take_error();
-    if (adapters != nullptr) {
-      if (Status s = b.value().set_adapters(*adapters, i); !s.ok()) return std::move(s).take_error();
-    }
-    impl->blocks.push_back(std::move(b).value());
     Result<std::vector<float>> ml = read_f32(file, strf("blocks.%u.mod.lin", i));
     if (!ml) return std::move(ml).take_error();
     if (ml.value().size() != 6 * kFeatures) return make_error(Errc::Corrupt, strf("dit2d(K2): blocks.%u.mod.lin is not [36864]", i));
@@ -403,7 +409,7 @@ K2DiT::~K2DiT() = default;
 K2DiT::K2DiT(K2DiT&&) noexcept = default;
 K2DiT& K2DiT::operator=(K2DiT&&) noexcept = default;
 
-std::uint32_t K2DiT::block_count() const noexcept { return static_cast<std::uint32_t>(impl_->blocks.size()); }
+std::uint32_t K2DiT::block_count() const noexcept { return impl_->block_total; }
 
 Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, const std::vector<float>& context, double t,
                                           std::uint32_t grid_h, std::uint32_t grid_w) const {
@@ -489,14 +495,20 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
   }
 
   // 5. The native K2 blocks with the worker's DoubleSharedModulation (out = tvec + blocks.N.mod.lin).
-  for (std::size_t i = 0; i < im.blocks.size(); ++i) {
+  for (std::size_t i = 0; i < im.block_total; ++i) {
+    if (i != 0) {
+      if (Status s = krea2_reload_block(*im.block, *im.file, static_cast<std::uint32_t>(i)); !s.ok()) return std::move(s).take_error();
+      if (im.adapters != nullptr) {
+        if (Status s = im.block->set_adapters(*im.adapters, static_cast<std::uint32_t>(i)); !s.ok()) return std::move(s).take_error();
+      }
+    }
     std::vector<float> mod(tvec.size());
     for (std::size_t j = 0; j < mod.size(); ++j) mod[j] = tvec[j] + im.block_mod_lin[i][j];
     const std::vector<float> row = native_mod_row(double_modulation(mod));
     if (row.empty()) return make_error(Errc::Corrupt, "dit2d(K2): a modulation row is not 6 * features");
     DitBlockIO io{&stream, T_total, &row};
-  if (rope) io.rope = &rope.value();
-    Result<DitBlockResult> r = im.blocks[i].run(io);
+    if (rope) io.rope = &rope.value();
+    Result<DitBlockResult> r = im.block->run(io);
     if (!r) return std::move(r).take_error();
     stream = std::move(r.value().x);
   }

@@ -201,6 +201,22 @@ void DitBlock::set_attention_provider(std::unique_ptr<AttentionProvider> provide
 void DitBlock::set_norm_provider(std::unique_ptr<NormProvider> provider) noexcept {
   impl_->norm_provider = std::move(provider);
 }
+Status DitBlock::reload_with(BlockWeightSource& source) {
+  return impl_->block.reload(source);
+}
+
+Status DitBlock::reload(const SafetensorsFile& file, std::uint32_t block_index) {
+  const BlockDims& d = impl_->dims;
+  if (block_index >= d.blocks) {
+    return make_error(Errc::InvalidArgument, "dit2d: block index outside the family's block count");
+  }
+  if (d.prefix == "transformer_blocks") {
+    Qwen21Source source(file, d, block_index);
+    return reload_with(source);
+  }
+  return make_error(Errc::Unsupported, "dit2d: use the family's streaming reload helper for this block");
+}
+
 Status DitBlock::set_adapters(std::string_view module, std::span<const LowRankFactors> factors) {
   const BlockDims& d = impl_->dims;
   const bool qwen = d.prefix == "transformer_blocks";

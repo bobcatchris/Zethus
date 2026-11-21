@@ -157,7 +157,10 @@ struct Qwen21DiT::Impl {
 
   Mat img_in, txt_in_layer, txt_in_out, time_linear1, time_linear2, modulation, norm_out, proj_out;
   std::vector<float> txt_norm;
-  std::vector<DitBlock> blocks;
+  const SafetensorsFile* file{nullptr};
+  std::uint32_t block_total{0};
+  std::unique_ptr<DitBlock> block;  // one resident block, streamed across the family
+  const models::AdapterStack* adapters{nullptr};
 
   Qwen21AttentionState attention;
   host::Context& ctx;
@@ -196,14 +199,15 @@ Result<Qwen21DiT> Qwen21DiT::create(host::Context& context, const SafetensorsFil
   if (tn.value().size() != kHidden) return make_error(Errc::Corrupt, "dit2d(Qwen21): txt_in.text_norm.weight is not [4096]");
   impl->txt_norm = std::move(tn).value();
 
-  for (std::uint32_t i = 0; i < block_count; ++i) {
-    Result<DitBlock> b = qwen21_turbo_block(context, file, i, DType::F32, impl->attention);
-    if (!b) return std::move(b).take_error();
-    if (adapters != nullptr) {
-      if (Status s = b.value().set_adapters(*adapters, i); !s.ok()) return std::move(s).take_error();
-    }
-    impl->blocks.push_back(std::move(b).value());
+  impl->file = &file;
+  impl->block_total = block_count;
+  impl->adapters = adapters;
+  Result<DitBlock> b = qwen21_turbo_block(context, file, 0, DType::F32, impl->attention);
+  if (!b) return std::move(b).take_error();
+  if (adapters != nullptr) {
+    if (Status s = b.value().set_adapters(*adapters, 0); !s.ok()) return std::move(s).take_error();
   }
+  impl->block = std::make_unique<DitBlock>(std::move(b).value());
   return Qwen21DiT(std::move(impl));
 }
 
@@ -212,7 +216,7 @@ Qwen21DiT::~Qwen21DiT() = default;
 Qwen21DiT::Qwen21DiT(Qwen21DiT&&) noexcept = default;
 Qwen21DiT& Qwen21DiT::operator=(Qwen21DiT&&) noexcept = default;
 
-std::uint32_t Qwen21DiT::block_count() const noexcept { return static_cast<std::uint32_t>(impl_->blocks.size()); }
+std::uint32_t Qwen21DiT::block_count() const noexcept { return impl_->block_total; }
 
 Result<std::vector<float>> Qwen21DiT::run(const std::vector<float>& latent, const std::vector<float>& text, std::uint32_t height,
                                           std::uint32_t width, double t) const {
@@ -284,8 +288,14 @@ Result<std::vector<float>> Qwen21DiT::run(const std::vector<float>& latent, cons
   io.modulation = std::span<const float>(modulation);
   io.segments = std::span<const h3::Segment>(segments, 2);
   io.rope = &rope.value();
-  for (DitBlock& block : im.blocks) {
-    Result<DitBlockResult> r = block.run(io);
+  for (std::uint32_t i = 0; i < im.block_total; ++i) {
+    if (i != 0) {
+      if (Status s = im.block->reload(*im.file, i); !s.ok()) return std::move(s).take_error();
+      if (im.adapters != nullptr) {
+        if (Status s = im.block->set_adapters(*im.adapters, i); !s.ok()) return std::move(s).take_error();
+      }
+    }
+    Result<DitBlockResult> r = im.block->run(io);
     if (!r) return std::move(r).take_error();
     stream = std::move(r.value().x);
   }

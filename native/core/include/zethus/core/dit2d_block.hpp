@@ -71,6 +71,11 @@ class DitBlock {
   // GQA-expanded K/V. Anything that cannot be represented is refused by name.
   Status set_adapters(const zethus::models::AdapterStack& stack, std::uint32_t block_index);
 
+  // Streams another checkpoint block's weights into this block in place (one block resident at a
+  // time). The sources hold spans valid only for the call. Refuses a block outside the family.
+  Status reload_with(zethus::h3::BlockWeightSource& source);
+  Status reload(const SafetensorsFile& file, std::uint32_t block_index);
+
 
  private:
   struct Impl;

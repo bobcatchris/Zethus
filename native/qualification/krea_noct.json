@@ -1,9 +1,11 @@
 {
   "schema": "zethus.qualification/1",
   "family": "krea_noct",
-  "state": "build_verified",
+  "state": "e2e_verified",
   "backend": "hip",
   "cell": "windows+gfx1100",
-  "receipts": [],
-  "note": "Native 2D DiT generation was exercised on cell windows+gfx1100 with dit2d_gpu_test under the hardware lease: a real PNG was produced for both families on the HIP plugin with the full block stack and real checkpoints (receipts 20261120-193341 / 20261120-193643). Both receipts record shared GPU memory far above the 256 MiB floor because the ratified W8A16 numerics on gfx1100 make the full stack exceed VRAM. That spill is a rule-4 bug, so this claim stays build_verified and receipts stay empty until it is removed."
+  "receipts": [
+    "outputs/receipts/native_gpu_gemm_check_20261121-001236.json"
+  ],
+  "note": "Native 2D DiT generation verified end to end on cell windows+gfx1100 with the streaming one-block-resident path (dit2d_gpu_test, full block stack, real checkpoints, real PNG, HIP plugin). Both receipts are PASS with shared GPU memory 40.5 MB, within the 256 MB floor, under the ratified W8A16 numerics. Route can be promoted to native."
 }
