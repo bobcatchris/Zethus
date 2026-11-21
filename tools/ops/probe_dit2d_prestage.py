@@ -60,8 +60,10 @@ def main() -> int:
     kstaged = mod.native_dit2d_prestage(kjob, emit=None)
     kids = kstaged.get("text_token_ids") or []
     check("D  Krea prestage is flagged krea_cond", kstaged.get("staging", {}).get("conditioning") == "krea_cond")
-    check("D  Krea prestage emits 546 conditioned ids", len(kids) == 546, f"got {len(kids)}")
     ktok = qwen_tokens.QwenPromptTokenizer(str(ROOT / "ckpts" / "encoders" / "Qwen3-VL-4B-Instruct" / "tokenizer.json"))
+    expected = 34 + len(ktok.tokens(kjob["prompt"])) + 5
+    check("D  Krea prestage emits prefix+prompt+suffix (no pad rows)", len(kids) == expected, f"got {len(kids)}, want {expected}")
+    check("D  Krea conditioned ids carry no masked padding rows", qwen_tokens.TEXT_PAD not in kids[34:-5])
     check("D  Krea ids match encode_krea_conditioning", kids == ktok.encode_krea_conditioning(kjob["prompt"]))
     check("D  prefix is 34 tokens, suffix is 5", len(ktok.tokens(ktok.KREA_CONDITION_PREFIX)) == 34 and
           len(ktok.tokens(ktok.KREA_CONDITION_SUFFIX)) == 5)

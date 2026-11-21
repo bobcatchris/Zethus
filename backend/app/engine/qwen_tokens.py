@@ -73,16 +73,17 @@ class QwenPromptTokenizer:
     def encode_krea_conditioning(self, prompt: str, max_length: int = 512) -> list[int]:
         """The token ids the Krea 2 Qwen3-VL 4B conditioner feeds its language model, text-only.
 
-        Mirrors ``Qwen3VLConditioner._tokenize``: the system/user prefix plus the prompt is
-        truncated/padded to ``max_length + 34 - 5`` (= 541) tokens, then the 5 assistant-suffix
-        tokens are appended, for 546 ids. The native core captures layers 1,4,...,34 and drops the
-        34 prefix rows, yielding the [512, 12, 2560] stack the Krea DiT consumes.
+        Mirrors ``Qwen3VLConditioner._tokenize``'s *content*: the 34-token system/user prefix, the
+        prompt, then the 5-token assistant suffix. The worker pads the middle to a fixed 541 rows
+        because it batches several prompts at once; the native core runs one prompt at a time, so
+        those masked padding rows are omitted (they carry no signal in the worker either). The
+        native core captures layers 1,4,...,34 and drops the 34 prefix rows, so the result is the
+        real [tokens, 12, 2560] mid-layer stack for the Krea DiT.
         """
-        width = max(1, int(max_length)) + self.KREA_PREFIX_TOKENS - self.KREA_SUFFIX_TOKENS
-        prefix_ids = self.tokens(self.KREA_CONDITION_PREFIX + str(prompt))[:width]
-        ids = prefix_ids + [TEXT_PAD] * (width - len(prefix_ids))
+        prefix_ids = self.tokens(self.KREA_CONDITION_PREFIX)
+        prompt_ids = self.tokens(str(prompt))[: max(1, int(max_length))]
         suffix_ids = self.tokens(self.KREA_CONDITION_SUFFIX)[: self.KREA_SUFFIX_TOKENS]
-        return ids + suffix_ids
+        return prefix_ids + prompt_ids + suffix_ids
 
     def encode_with_pictures(self, prompt: str, pictures: int) -> list[int]:
         """The engine's presentation of ``prompt`` with ``pictures`` pictures (first, then last): per picture its label, the markers and one placeholder, then the
