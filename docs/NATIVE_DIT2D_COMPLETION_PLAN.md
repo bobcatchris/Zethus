@@ -98,7 +98,31 @@ fails with the field present, passes with it removed); fix committed. The origin
 - Krea's key-padding mask / pad-to-256 and the Qwen21 host-prefix/device-target split still need a
   device-side tolerance check against the worker's own output on the same prompt and seed.
 
-### 3.4 Fidelity, not just "a PNG came out"
+### 3.4 Fidelity, not just "a PNG came out" — BLOCKED (2026-11-21)
+Attempted and honestly stopped: a worker reference needs the supervised worker's own pipeline, but
+this host lacks the worker's `scheduler_config.json` and its standalone path hits a device-placement
+fault (`embed_tokens` kept on CPU by `runtime.lookup_on_cpu` while ids land on cuda:0) that the
+gateway normally orchestrates. Deriving a scheduler config from diffusers defaults and forcing the
+worker path would produce a reference that is not the worker's own output — a fabrication. No
+fidelity numbers are claimed. The vision file for the 8B encoder was downloaded (1.15 GB) while
+probing; the worker harness and the unused native latent-dump hook were removed rather than left as
+broken code. This is the one substantive item still open; it needs a gateway-driven reference run
+under a lease, or an owner decision that functional receipts are sufficient.
+
+### 3.5 Worker retirement — NOT DONE (deliberately)
+Per this plan's own ordering, §3.5 is last and only after §3.4 is green. With fidelity blocked and
+the owner's Studio just brought up on the promoted native routes, deleting the six `_load_qwen21` /
+`_load_krea` loader entries would break live probes (`probe_qwen21_encoder.py` reads the loader
+table) and remove the fallback before the owner's review session. No worker entry was removed.
+
+### 3.6 Process / landing hygiene
+Launcher fixed 2026-11-21: stale core + plugin rebuilt from clean head into `Temp\cores\hip-main`;
+a defect I introduced (an unparsed `adapters` field in the six manifests, which made the core exit
+immediately) was fixed and pinned by a red-light test `dit2d_manifest_test`. The live Studio was
+healthy on port 31100. The only matching board card is M1's (`M1-055`), which an M4 agent must not
+touch (rule 8); the lead creates/moves an M4 card. No agent self-promotes a card to `done`.
+
+The original text of items 3.4-3.6 follows for the record.
 All current receipts prove finiteness, shape and no spill — not that the image is the worker's.
 Add a comparison harness (host, no new ABI) that runs the worker's reference for one fixed
 prompt/seed at a small size and records cosine similarity / mean abs delta per family into the
