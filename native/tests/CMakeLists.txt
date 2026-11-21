@@ -67,6 +67,11 @@ zethus_add_test(dit2d_qwen21_dit_test
     SOURCES models/dit2d_qwen21_dit_test.cpp
     LIBS zethus_dit2d zethus_test_support)
 
+# Stage D: native LoRA - adapter naming for the six DiT families and a bound low-rank branch.
+zethus_add_test(dit2d_adapter_test
+    SOURCES models/dit2d_adapter_test.cpp
+    LIBS zethus_dit2d zethus_test_support)
+
 # Stage B3-D: the Qwen21 VAE decoder on the real checkpoint, one small latent grid on the mock.
 zethus_add_test(dit2d_qwen_vae_test
     SOURCES models/dit2d_qwen_vae_test.cpp

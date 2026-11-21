@@ -11,6 +11,7 @@
 
 #include "zethus/core/backend_host.hpp"
 #include "zethus/formats/safetensors.hpp"
+#include "zethus/models/adapter_stack.hpp"
 #include "zethus/runtime/result.hpp"
 
 namespace zethus::core::dit2d {
@@ -19,7 +20,8 @@ class Qwen21DiT {
  public:
   // `block_count` lets a host test load a prefix of the 32 blocks (a whole model is far too large
   // for the mock's host memory); the pipeline asks for all of them.
-  static Result<Qwen21DiT> create(host::Context& context, const SafetensorsFile& file, std::uint32_t block_count = 32);
+  static Result<Qwen21DiT> create(host::Context& context, const SafetensorsFile& file, std::uint32_t block_count = 32,
+                                  const models::AdapterStack* adapters = nullptr);
   ~Qwen21DiT();
   Qwen21DiT(Qwen21DiT&&) noexcept;
   Qwen21DiT& operator=(Qwen21DiT&&) noexcept;

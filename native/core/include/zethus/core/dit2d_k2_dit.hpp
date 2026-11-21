@@ -11,6 +11,7 @@
 #include "zethus/core/dit2d_block.hpp"
 #include "zethus/core/dit2d_weights.hpp"
 #include "zethus/core/h3_block.hpp"
+#include "zethus/models/adapter_stack.hpp"
 
 namespace zethus::core::dit2d {
 
@@ -20,7 +21,8 @@ class K2DiT {
   // Builds the DiT-level pieces from the checkpoint and `block_count` of the K2 blocks
   // (1..28). The production pipeline asks for all 28; a host smoke test may ask for fewer,
   // since one K2 block holds its layers as float32 on the mock backend (about 2 GB each).
-  static Result<K2DiT> create(host::Context& context, const SafetensorsFile& file, std::uint32_t block_count = 28);
+  static Result<K2DiT> create(host::Context& context, const SafetensorsFile& file, std::uint32_t block_count = 28,
+                              const models::AdapterStack* adapters = nullptr);
   ~K2DiT();
   K2DiT(K2DiT&&) noexcept;
   K2DiT& operator=(K2DiT&&) noexcept;

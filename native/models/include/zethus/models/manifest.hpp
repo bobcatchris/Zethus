@@ -189,6 +189,9 @@ struct FamilyComponent {
   bool shipped = false;
 };
 std::vector<FamilyComponent> family_components(std::string_view family);
+// The checkpoint path under the root for one component of a known family, " when it has none.
+std::string_view family_component_path(std::string_view family, std::string_view component_id);
+
 
 // The key rule a family binds a component with; nullptr when the family or the component is not known. The
 // family is compared by its canonical key.

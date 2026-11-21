@@ -330,7 +330,8 @@ struct K2DiT::Impl {
   host::Context& ctx;
 };
 
-Result<K2DiT> K2DiT::create(host::Context& context, const SafetensorsFile& file, std::uint32_t block_count) {
+Result<K2DiT> K2DiT::create(host::Context& context, const SafetensorsFile& file, std::uint32_t block_count,
+                                const models::AdapterStack* adapters) {
   if (block_count == 0 || block_count > 28) {
     return make_error(Errc::InvalidArgument, strf("dit2d(K2): %u blocks asked, the family has 28", block_count));
   }
@@ -384,6 +385,17 @@ Result<K2DiT> K2DiT::create(host::Context& context, const SafetensorsFile& file,
   for (std::uint32_t i = 0; i < block_count; ++i) {
     Result<DitBlock> b = krea2_turbo_block(context, file, i, DType::F32);
     if (!b) return std::move(b).take_error();
+    if (adapters != nullptr) {
+      const std::string prefix = strf("blocks.%u.", i);
+      for (const std::string& module : adapters->modules()) {
+        if (module.rfind(prefix, 0) != 0) continue;
+        std::vector<h3::LowRankFactors> fs;
+        for (const models::AdapterFactors& f : adapters->layers(module)) {
+          fs.push_back({f.rank, f.in_features, f.out_features, f.storage, f.factor, f.a, f.b});
+        }
+        if (Status s = b.value().set_adapters(module.substr(prefix.size()), fs); !s.ok()) return std::move(s).take_error();
+      }
+    }
     impl->blocks.push_back(std::move(b).value());
     Result<std::vector<float>> ml = read_f32(file, strf("blocks.%u.mod.lin", i));
     if (!ml) return std::move(ml).take_error();

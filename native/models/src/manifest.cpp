@@ -1408,6 +1408,15 @@ std::vector<FamilyComponent> family_components(std::string_view family) {
   return kit != nullptr ? kit->components() : std::vector<FamilyComponent>{};
 }
 
+std::string_view family_component_path(std::string_view family, std::string_view component_id) {
+  const FamilyKit* kit = kit_for(family);
+  if (kit == nullptr) return {};
+  for (const auto& [id, path] : kit->files()) {
+    if (id == component_id) return path;
+  }
+  return {};
+}
+
 const KeyRule* component_rule(std::string_view family, std::string_view component_id) {
   const FamilyKit* kit = kit_for(family);
   return kit != nullptr ? kit->rule(component_id) : nullptr;

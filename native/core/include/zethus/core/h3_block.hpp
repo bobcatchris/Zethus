@@ -59,6 +59,7 @@ using ltx25::BlockResult;
 using ltx25::BlockStage;
 using ltx25::EncodedLinear;
 using ltx25::LinearWeights;
+using ltx25::LowRankFactors;
 using ltx25::Nvfp4Linear;
 using ltx25::QuantizedLinear;
 using ltx25::W4a8Linear;
@@ -346,6 +347,11 @@ class H3Block {
   // must not overtake it. The decode of the new weights comes after that wait, so it is not yet overlapped with the previous
   // block's compute (a source that decodes ahead on another thread would be the way to hide it).
   Status reload(BlockWeightSource& weights);
+  // Attaches low-rank branches beside one layer (the unmerged LoRA path: the layer's product plus
+  // factor * B (A x)). Empty factors clear them. The views stay valid only for the call; the
+  // factors are copied to the device. Refuses a slot the block does not carry.
+  Status set_adapters(LinearSlot slot, std::span<const LowRankFactors> factors);
+
 
   // Where the layers of the reloads so far were decoded: on the device (DEQUANT_INT8, the source's linear_quantized) or on the host
   // (linear_encoded). A reload takes the device path for every layer the source and the backend allow, unless ZETHUS_WEIGHT_DECODE=host

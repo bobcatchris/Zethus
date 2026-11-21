@@ -187,6 +187,19 @@ WanName wan_name(std::string_view raw) {
   return out;
 }
 
+// The DiT families spell an adapter's module exactly as the checkpoint does
+// ("transformer_blocks.0.attn.to_q"). Only container prefixes and PEFT's ".default." are removed;
+// in particular to_q/to_k/to_v/to_out are NOT rewritten to q/k/v/o as the LTX spelling is.
+std::string dit_name(std::string_view raw) {
+  std::string_view view = strip_once(raw, "model.");
+  view = strip_once(view, "diffusion_model.");
+  view = strip_once(view, "transformer.");
+  std::string name(view);
+  if (name.find(".default.") != std::string::npos) name = replace_all(std::move(name), ".default.", ".");
+  if (ends_with(name, ".default")) name.erase(name.size() - 8);
+  return name;
+}
+
 using ModuleIndex = std::map<std::string_view, const FamilyModule*>;
 
 const FamilyModule* find_module(const ModuleIndex& index, const std::string& name) {
@@ -231,12 +244,18 @@ std::string_view adapter_component(std::string_view family) noexcept {
   if (key == "wan22") {
     return "high";
   }
+  if (key == "qwen21_base" || key == "qwen21_turbo" || key == "qwen21_noctq" || key == "krea_noct" ||
+      key == "krea2_turbo" || key == "krea2_raw") {
+    return "transformer";
+  }
   return {};
 }
 
 bool adapter_naming_known(std::string_view family) noexcept {
   const std::string_view key = canonical_family(family);
-  return key == "ltx25_distilled" || key == "wan22";
+  if (key == "ltx25_distilled" || key == "wan22") return true;
+  return key == "qwen21_base" || key == "qwen21_turbo" || key == "qwen21_noctq" || key == "krea_noct" ||
+         key == "krea2_turbo" || key == "krea2_raw";
 }
 
 Result<std::vector<FamilyModule>> component_modules(std::string_view family, std::string_view component_id,
@@ -317,6 +336,9 @@ Result<std::vector<FamilyModule>> family_adapter_modules(std::string_view family
       if (f.id == component) path = f.path;
     }
   }
+  if (path.empty() && !adapter_component(key).empty()) {
+    path = family_component_path(key, component);
+  }
   if (path.empty()) {
     return make_error(Errc::Internal, "family '" + std::string(key) + "' lists no file for its component '" + std::string(component) + "'");
   }
@@ -360,6 +382,7 @@ Result<AdapterBinding> bind_adapter(const AdapterFileInfo& info, std::string_vie
   };
 
   const bool is_wan = (key == "wan22");
+  const bool is_dit = !is_wan && !adapter_component(key).empty() && key != "ltx25_distilled";
   for (const AdapterModuleInfo& module : info.modules) {
     ModuleBinding bound;
     bound.kind = BindKind::LowRank;
@@ -370,6 +393,8 @@ Result<AdapterBinding> bind_adapter(const AdapterFileInfo& info, std::string_vie
       const WanName normal = wan_name(module.name);
       normal_name = normal.name;
       skip = normal.skipped;
+    } else if (is_dit) {
+      normal_name = dit_name(module.name);
     } else {
       const LtxName normal = ltx_name(module.name);
       normal_name = normal.name;
@@ -410,6 +435,8 @@ Result<AdapterBinding> bind_adapter(const AdapterFileInfo& info, std::string_vie
       const WanName normal = wan_name(delta.module);
       normal_name = normal.name;
       skip = normal.skipped;
+    } else if (is_dit) {
+      normal_name = dit_name(delta.module);
     } else {
       const LtxName normal = ltx_name(delta.module);
       normal_name = normal.name;

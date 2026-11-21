@@ -163,7 +163,8 @@ struct Qwen21DiT::Impl {
   host::Context& ctx;
 };
 
-Result<Qwen21DiT> Qwen21DiT::create(host::Context& context, const SafetensorsFile& file, std::uint32_t block_count) {
+Result<Qwen21DiT> Qwen21DiT::create(host::Context& context, const SafetensorsFile& file, std::uint32_t block_count,
+                                        const models::AdapterStack* adapters) {
   if (block_count == 0 || block_count > 32) {
     return make_error(Errc::InvalidArgument, strf("dit2d(Qwen21): %u blocks asked, the family has 32", block_count));
   }
@@ -198,6 +199,17 @@ Result<Qwen21DiT> Qwen21DiT::create(host::Context& context, const SafetensorsFil
   for (std::uint32_t i = 0; i < block_count; ++i) {
     Result<DitBlock> b = qwen21_turbo_block(context, file, i, DType::F32, impl->attention);
     if (!b) return std::move(b).take_error();
+    if (adapters != nullptr) {
+      const std::string prefix = strf("transformer_blocks.%u.", i);
+      for (const std::string& module : adapters->modules()) {
+        if (module.rfind(prefix, 0) != 0) continue;
+        std::vector<h3::LowRankFactors> fs;
+        for (const models::AdapterFactors& f : adapters->layers(module)) {
+          fs.push_back({f.rank, f.in_features, f.out_features, f.storage, f.factor, f.a, f.b});
+        }
+        if (Status s = b.value().set_adapters(module.substr(prefix.size()), fs); !s.ok()) return std::move(s).take_error();
+      }
+    }
     impl->blocks.push_back(std::move(b).value());
   }
   return Qwen21DiT(std::move(impl));

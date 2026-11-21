@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <memory>
 #include <span>
+#include <string_view>
 #include <vector>
 
 #include "zethus/core/h3_block.hpp"
@@ -59,6 +60,11 @@ class DitBlock {
   // Installs a mean-centred LayerNorm provider for the block's two modulated norms (Qwen21);
   // without one the block runs H3Block's RMS norm.
   void set_norm_provider(std::unique_ptr<zethus::h3::NormProvider> provider) noexcept;
+  // Attaches the unmerged low-rank branches of one checkpoint module to the H3Block slot that
+  // module maps to. Only slots that are a one-to-one map are accepted; a fused slot (Qwen21's
+  // qkv/fc1, Krea's qkv/fc1) is refused by name rather than half-applied.
+  Status set_adapters(std::string_view module, std::span<const zethus::h3::LowRankFactors> factors);
+
 
  private:
   struct Impl;

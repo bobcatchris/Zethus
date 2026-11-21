@@ -24,6 +24,7 @@ using zethus::h3::BlockWeightSource;
 using zethus::h3::H3Block;
 using zethus::h3::LinearSlot;
 using zethus::h3::NormProvider;
+using zethus::h3::LowRankFactors;
 using zethus::h3::RopeTables;
 using zethus::h3::VectorSlot;
 using zethus::h3::Segment;
@@ -199,6 +200,27 @@ void DitBlock::set_attention_provider(std::unique_ptr<AttentionProvider> provide
 void DitBlock::set_norm_provider(std::unique_ptr<NormProvider> provider) noexcept {
   impl_->norm_provider = std::move(provider);
 }
+Status DitBlock::set_adapters(std::string_view module, std::span<const LowRankFactors> factors) {
+  const BlockDims& d = impl_->dims;
+  const bool qwen = d.prefix == "transformer_blocks";
+  std::string slot_name;
+  std::optional<LinearSlot> slot;
+  if (qwen) {
+    if (module == "attn.to_out.0") slot = LinearSlot::Out;
+    else if (module == "img_mlp.out") slot = LinearSlot::Fc2;
+  } else {
+    if (module == "attn.wo") slot = LinearSlot::Out;
+    else if (module == "mlp.down") slot = LinearSlot::Fc2;
+    else if (module == "attn.gate") slot = LinearSlot::Gate;
+  }
+  if (!slot) {
+    return make_error(Errc::Unsupported,
+                      strf("dit2d: checkpoint module '%s' has no one-to-one native adapter slot (fused qkv/ffn slots are not bound yet)",
+                           std::string(module).c_str()));
+  }
+  return impl_->block.set_adapters(*slot, factors);
+}
+
 
 const BlockDims& DitBlock::dims() const noexcept { return impl_->dims; }
 

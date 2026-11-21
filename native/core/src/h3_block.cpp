@@ -309,6 +309,7 @@ struct H3Block::Impl : StageOps {
   Status modulate_segments(const host::Buffer& src, const host::Buffer& dst, VectorSlot norm, std::uint32_t scale_chunk, std::uint32_t shift_chunk);
   // The run's norm: the block's own RMS norm, or the caller's provider when one was supplied (a
   // mean-centred LayerNorm the plugin ABI cannot form, e.g. Qwen-Image-2.1's img_norm1/img_norm2).
+  Status set_adapters(LinearSlot slot, std::span<const LowRankFactors> factors);
   Status modulate_or_delegate(const BlockInputs& in, const host::Buffer& src, const host::Buffer& dst, VectorSlot norm,
                               std::uint32_t scale_chunk, std::uint32_t shift_chunk);
   // x = x + a * gate for every Segment, with the AdaLN row's chunk `gate_chunk`.
@@ -1564,6 +1565,18 @@ DType H3Block::activation() const noexcept { return impl_->act; }
 Result<BlockResult> H3Block::run(const BlockInputs& inputs, bool capture_stages) { return impl_->run(inputs, capture_stages); }
 
 Status H3Block::reload(BlockWeightSource& weights) { return impl_->reload(weights); }
+Status H3Block::set_adapters(LinearSlot slot, std::span<const LowRankFactors> factors) {
+  return impl_->set_adapters(slot, factors);
+}
+
+Status H3Block::Impl::set_adapters(LinearSlot slot, std::span<const LowRankFactors> factors) {
+  const std::size_t i = index_of(slot);
+  if (!linears[i]) {
+    return make_error(Errc::Unsupported, strf("H3 block: layer '%s' is not present", linear_slot_name(slot)));
+  }
+  return refill_branches(*linears[i], strf("layer '%s'", linear_slot_name(slot)), factors);
+}
+
 
 Status H3Block::prefetch(BlockWeightSource& weights, std::uint64_t after_mark) { return impl_->prefetch(weights, after_mark); }
 Status H3Block::activate_prefetched() { return impl_->activate_prefetched(); }

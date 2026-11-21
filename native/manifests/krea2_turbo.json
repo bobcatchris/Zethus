@@ -54,5 +54,11 @@
       "config_sha256": ""
     }
   ],
-  "frame_min": 0
+  "frame_min": 0,
+  "adapters": {
+    "lora_compatible": true,
+    "supported_ranks": [],
+    "component": "transformer",
+    "note": "Native unmerged low-rank branches on one-to-one DiT slots (out, mlp.down, Krea attn.gate); fused qkv/ffn slots are refused by name."
+  }
 }
