@@ -266,6 +266,10 @@ Status StageOps::add_branches(const LinearDevice& layer, const host::Buffer& src
   return add_device_branches(*ctx, options.gemm_implementation, act, layer.branches, layer.in, layer.out, src, rows, dst, dst_type, branch_t);
 }
 
+Status StageOps::add_branches_written(const LinearDevice& layer, const host::Buffer& src, std::uint64_t rows, const host::Buffer& dst, DType dst_type) {
+  return add_device_branches(*ctx, options.gemm_implementation, act, layer.branches, layer.in, layer.out, src, rows, dst, dst_type, branch_t, 0.0);
+}
+
 Status StageOps::refill_branches(LinearDevice& device, const std::string& what, std::span<const LowRankFactors> factors) {
   return fill_device_branches(*ctx, act, device.branches, what, device.out, device.in, factors, false, 0);
 }

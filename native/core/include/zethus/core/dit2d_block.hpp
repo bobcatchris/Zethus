@@ -16,6 +16,7 @@
 
 #include "zethus/core/h3_block.hpp"
 #include "zethus/core/dit2d_weights.hpp"
+#include "zethus/models/adapter_stack.hpp"
 
 namespace zethus::core::dit2d {
 
@@ -64,6 +65,11 @@ class DitBlock {
   // module maps to. Only slots that are a one-to-one map are accepted; a fused slot (Qwen21's
   // qkv/fc1, Krea's qkv/fc1) is refused by name rather than half-applied.
   Status set_adapters(std::string_view module, std::span<const zethus::h3::LowRankFactors> factors);
+
+  // Binds every module of one block's adapter stack to its native slot, including the fused
+  // qkv/fc1 slots (the per-module factors are stacked into their block-diagonal form) and Krea's
+  // GQA-expanded K/V. Anything that cannot be represented is refused by name.
+  Status set_adapters(const zethus::models::AdapterStack& stack, std::uint32_t block_index);
 
 
  private:

@@ -44,6 +44,6 @@ Status fill_device_branches(host::Context& ctx, DType act, std::vector<DeviceBra
 // choice of the caller's options (empty: the first that fits).
 Status add_device_branches(host::Context& ctx, const std::string& gemm_implementation, DType act, std::span<const DeviceBranch> branches,
                            std::uint32_t in, std::uint32_t out, const host::Buffer& src, std::uint64_t rows, const host::Buffer& dst,
-                           DType dst_type, std::optional<host::Buffer>& scratch);
+                           DType dst_type, std::optional<host::Buffer>& scratch, double beta = 1.0);
 
 }  // namespace zethus::ltx25::detail

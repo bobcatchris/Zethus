@@ -129,18 +129,51 @@ ZT_TEST(dit2d_adapter, strength_zero_matches_no_adapter_and_strength_one_differs
   ZT_CHECK(diff > 0.0);
 }
 
-ZT_TEST(dit2d_adapter, a_fused_slot_is_refused_by_name) {
+ZT_TEST(dit2d_adapter, a_fused_qkv_adapter_applies_and_strength_zero_is_a_noop) {
   const MockDevice device;
   Result<SafetensorsFile> file = SafetensorsFile::open(kQwen21);
   ZT_REQUIRE_OK(file);
   host::Context ctx = mock_context();
-  Tensor a{"transformer_blocks.0.attn.to_q.lora_A.weight", "F32", {2, 4096}, {}};
-  Tensor b{"transformer_blocks.0.attn.to_q.lora_B.weight", "F32", {4096, 2}, {}};
-  const std::filesystem::path path = write_safetensors(zt::scratch_dir() / "dit2d_lora_fused.safetensors", {a, b});
-  models::AdapterRequest req{"fused", path, 1.0, 2, 0.0};
-  Result<models::AdapterStack> stack = models::AdapterStack::open("qwen21_turbo", kQwen21.parent_path(), {&req, 1});
-  ZT_REQUIRE_OK(stack);
-  Result<Qwen21DiT> dit = Qwen21DiT::create(ctx, file.value(), 1, &stack.value());
-  ZT_REQUIRE(!dit);
-  ZT_CHECK(dit.error().message.find("fused") != std::string::npos);
+  std::vector<float> latent(4 * 64, 0.01F), text(3 * 4096, 0.01F);
+
+  auto fused_file = [](float strength) {
+    Tensor a{"transformer_blocks.0.attn.to_q.lora_A.weight", "F32", {2, 4096},
+             std::vector<std::uint8_t>(2 * 4096 * 4)};
+    Tensor b{"transformer_blocks.0.attn.to_q.lora_B.weight", "F32", {4096, 2},
+             std::vector<std::uint8_t>(4096 * 2 * 4)};
+    for (std::size_t i = 0; i < a.bytes.size() / 4; ++i) {
+      const float v = 0.01F * static_cast<float>((i % 13) - 6) * strength;
+      std::memcpy(a.bytes.data() + i * 4, &v, 4);
+    }
+    for (std::size_t i = 0; i < b.bytes.size() / 4; ++i) {
+      const float v = 0.01F * static_cast<float>((i % 11) - 5) * strength;
+      std::memcpy(b.bytes.data() + i * 4, &v, 4);
+    }
+    return write_safetensors(zt::scratch_dir() / ("dit2d_lora_q_" + std::to_string(static_cast<int>(strength * 100)) + ".safetensors"), {a, b});
+  };
+  auto run = [&](const models::AdapterStack* stack) {
+    Result<Qwen21DiT> dit = Qwen21DiT::create(ctx, file.value(), 1, stack);
+    ZT_REQUIRE_OK(dit);
+    Result<std::vector<float>> out = dit.value().run(latent, text, 2, 2, 0.5);
+    ZT_REQUIRE_OK(out);
+    return std::move(out).value();
+  };
+
+  const std::vector<float> plain = run(nullptr);
+  models::AdapterRequest zero{"fused-zero", fused_file(0.0F), 1.0, 2, 0.0};
+  Result<models::AdapterStack> z = models::AdapterStack::open("qwen21_turbo", kQwen21.parent_path(), {&zero, 1});
+  ZT_REQUIRE_OK(z);
+  const std::vector<float> with_zero = run(&z.value());
+  for (std::size_t i = 0; i < plain.size(); ++i) ZT_CHECK(with_zero[i] == plain[i]);
+
+  models::AdapterRequest one{"fused-one", fused_file(1.0F), 1.0, 2, 0.0};
+  Result<models::AdapterStack> o = models::AdapterStack::open("qwen21_turbo", kQwen21.parent_path(), {&one, 1});
+  ZT_REQUIRE_OK(o);
+  const std::vector<float> with_one = run(&o.value());
+  double diff = 0.0;
+  for (std::size_t i = 0; i < plain.size(); ++i) {
+    diff += static_cast<double>(with_one[i] - plain[i]) * static_cast<double>(with_one[i] - plain[i]);
+    ZT_CHECK(std::isfinite(with_one[i]));
+  }
+  ZT_CHECK(diff > 0.0);
 }

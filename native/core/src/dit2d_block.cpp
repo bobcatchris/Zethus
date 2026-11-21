@@ -7,6 +7,7 @@
 #include "zethus/core/dit2d_block.hpp"
 
 #include <algorithm>
+#include <cstring>
 #include <memory>
 #include <optional>
 #include <string>
@@ -220,6 +221,150 @@ Status DitBlock::set_adapters(std::string_view module, std::span<const LowRankFa
   }
   return impl_->block.set_adapters(*slot, factors);
 }
+namespace {
+
+// Decodes a factor's storage bytes to float32. The combined fused factors are always handed to
+// the block as F32; the branch path converts them to the activation type when it uploads them.
+std::vector<float> decode_factors(std::span<const std::byte> bytes, std::uint64_t count, DType storage) {
+  std::vector<float> out(static_cast<std::size_t>(count));
+  if (storage == DType::F32) {
+    std::memcpy(out.data(), bytes.data(), count * 4);
+  } else {
+    const auto* half = reinterpret_cast<const std::uint16_t*>(bytes.data());
+    for (std::uint64_t i = 0; i < count; ++i) {
+      out[i] = storage == DType::BF16 ? bf16_to_f32(half[i]) : f16_to_f32(half[i]);
+    }
+  }
+  return out;
+}
+
+// One module's contribution to a fused slot: its factors, the output row offset and how many
+// times each KV head's rows repeat (1 except for Krea's GQA k/v).
+struct FusedPart {
+  std::string module;
+  std::uint32_t offset{0};
+  std::uint32_t repeat{1};
+};
+
+// Builds the block-diagonal A [sum ranks, in] and B [total out, sum ranks] of a fused slot. The
+// factor of each source adapter is folded into its B rows so the whole combined branch carries
+// factor 1. `rows_per_part` is the unfused width of one part (q/k/v or gate/up).
+Status build_fused(const models::AdapterStack& stack, const std::vector<FusedPart>& parts, std::uint32_t in,
+                   std::uint32_t rows_per_part, std::vector<float>& a_all, std::vector<float>& b_all,
+                   std::uint32_t& rank_all, std::uint32_t total_out) {
+  rank_all = 0;
+  std::vector<std::vector<float>> as, bs;
+  std::vector<double> factors;
+  std::vector<std::size_t> part_of;
+  std::uint32_t total_rank = 0;
+  for (std::size_t pi = 0; pi < parts.size(); ++pi) {
+    const FusedPart& p = parts[pi];
+    for (const models::AdapterFactors& f : stack.layers(p.module)) {
+      if (f.in_features != in || f.out_features * p.repeat != rows_per_part) {
+        return make_error(Errc::InvalidArgument, "dit2d: a fused adapter's factors have the wrong shape for slot '" + p.module + "'");
+      }
+      as.push_back(decode_factors(f.a, static_cast<std::uint64_t>(f.rank) * in, f.storage));
+      bs.push_back(decode_factors(f.b, static_cast<std::uint64_t>(f.out_features) * f.rank, f.storage));
+      factors.push_back(f.factor);
+      part_of.push_back(pi);
+      total_rank += f.rank;
+    }
+  }
+  if (total_rank == 0) return {};
+  a_all.assign(static_cast<std::size_t>(total_rank) * in, 0.0F);
+  b_all.assign(static_cast<std::size_t>(total_out) * total_rank, 0.0F);
+  rank_all = total_rank;
+  std::uint32_t r0 = 0;
+  for (std::size_t i = 0; i < as.size(); ++i) {
+    const FusedPart& p = parts[part_of[i]];
+    const std::uint32_t rank = static_cast<std::uint32_t>(as[i].size() / in);
+    std::memcpy(a_all.data() + static_cast<std::size_t>(r0) * in, as[i].data(), as[i].size() * 4);
+    const float factor = static_cast<float>(factors[i]);
+    for (std::uint32_t row = 0; row < rows_per_part; ++row) {
+      const std::uint32_t source_row = row / p.repeat;
+      for (std::uint32_t j = 0; j < rank; ++j) {
+        b_all[(static_cast<std::size_t>(p.offset + row) * total_rank) + r0 + j] =
+            bs[i][static_cast<std::size_t>(source_row) * rank + j] * factor;
+      }
+    }
+    r0 += rank;
+  }
+  return {};
+}
+
+}  // namespace
+
+Status DitBlock::set_adapters(const models::AdapterStack& stack, std::uint32_t block_index) {
+  const BlockDims& d = impl_->dims;
+  const bool qwen = d.prefix == "transformer_blocks";
+  const std::string prefix = strf("%s.%u.", d.prefix.c_str(), block_index);
+  std::vector<std::string> modules;
+  for (const std::string& m : stack.modules()) {
+    if (m.rfind(prefix, 0) == 0) modules.push_back(m.substr(prefix.size()));
+  }
+  if (modules.empty()) return {};
+
+  // One-to-one slots first.
+  const auto one_to_one = [&](std::string_view module, LinearSlot slot) -> Status {
+    for (const std::string& m : modules) {
+      if (m != module) continue;
+      std::vector<h3::LowRankFactors> fs;
+      for (const models::AdapterFactors& f : stack.layers(prefix + m)) {
+        fs.push_back({f.rank, f.in_features, f.out_features, f.storage, f.factor, f.a, f.b});
+      }
+      return impl_->block.set_adapters(slot, fs);
+    }
+    return {};
+  };
+  if (Status s = one_to_one(qwen ? "attn.to_out.0" : "attn.wo", LinearSlot::Out); !s.ok()) return s;
+  if (Status s = one_to_one(qwen ? "img_mlp.out" : "mlp.down", LinearSlot::Fc2); !s.ok()) return s;
+  if (!qwen) {
+    if (Status s = one_to_one("attn.gate", LinearSlot::Gate); !s.ok()) return s;
+  }
+
+  // Fused slots.
+  struct SlotPlan {
+    LinearSlot slot;
+    std::vector<FusedPart> parts;
+    std::uint32_t in, rows_per_part, total_out;
+  };
+  std::vector<SlotPlan> plans;
+  if (qwen) {
+    plans.push_back({LinearSlot::Qkv,
+                     {{prefix + "attn.to_q", 0, 1}, {prefix + "attn.to_k", d.hidden, 1}, {prefix + "attn.to_v", 2 * d.hidden, 1}},
+                     d.hidden, d.hidden, 3 * d.hidden});
+    plans.push_back({LinearSlot::Fc1,
+                     {{prefix + "img_mlp.gate_layer", 0, 1}, {prefix + "img_mlp.proj", d.ffn, 1}},
+                     d.hidden, d.ffn, 2 * d.ffn});
+  } else {
+    const std::uint32_t kv = d.kv_heads * d.head_dim;
+    const std::uint32_t repeat = d.heads / d.kv_heads;
+    plans.push_back({LinearSlot::Qkv,
+                     {{prefix + "attn.wq", 0, 1}, {prefix + "attn.wk", d.hidden, repeat}, {prefix + "attn.wv", d.hidden + d.heads * d.head_dim, repeat}},
+                     d.hidden, d.heads * d.head_dim, 3 * d.heads * d.head_dim});
+    plans.push_back({LinearSlot::Fc1,
+                     {{prefix + "mlp.gate", 0, 1}, {prefix + "mlp.up", d.ffn, 1}},
+                     d.hidden, d.ffn, 2 * d.ffn});
+    (void)kv;
+  }
+  for (const SlotPlan& plan : plans) {
+    bool any = false;
+    for (const FusedPart& p : plan.parts) any = any || !stack.layers(p.module).empty();
+    if (!any) continue;
+    std::vector<float> a_all, b_all;
+    std::uint32_t rank_all = 0;
+    if (Status s = build_fused(stack, plan.parts, plan.in, plan.rows_per_part, a_all, b_all, rank_all, plan.total_out); !s.ok()) {
+      return s;
+    }
+    if (rank_all == 0) continue;
+    const std::span<const std::byte> a_bytes(reinterpret_cast<const std::byte*>(a_all.data()), a_all.size() * 4);
+    const std::span<const std::byte> b_bytes(reinterpret_cast<const std::byte*>(b_all.data()), b_all.size() * 4);
+    h3::LowRankFactors combined{rank_all, plan.in, plan.total_out, DType::F32, 1.0, a_bytes, b_bytes};
+    if (Status s = impl_->block.set_adapters(plan.slot, {&combined, 1}); !s.ok()) return s;
+  }
+  return {};
+}
+
 
 
 const BlockDims& DitBlock::dims() const noexcept { return impl_->dims; }

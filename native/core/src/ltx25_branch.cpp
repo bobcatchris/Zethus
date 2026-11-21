@@ -73,7 +73,7 @@ Status fill_device_branches(host::Context& ctx, DType act, std::vector<DeviceBra
 
 Status add_device_branches(host::Context& ctx, const std::string& gemm_implementation, DType act, std::span<const DeviceBranch> branches,
                            std::uint32_t in, std::uint32_t out, const host::Buffer& src, std::uint64_t rows, const host::Buffer& dst,
-                           DType dst_type, std::optional<host::Buffer>& scratch) {
+                           DType dst_type, std::optional<host::Buffer>& scratch, double beta) {
   if (branches.empty()) return {};
   std::uint32_t widest = 0;
   for (const DeviceBranch& branch : branches) widest = std::max(widest, branch.rank);
@@ -106,7 +106,7 @@ Status add_device_branches(host::Context& ctx, const std::string& gemm_implement
     up.lda = up.ldb = branch.rank;
     up.ldc = out;
     up.alpha = branch.factor;
-    up.beta = 1.0;
+    up.beta = beta;
     if (Status s = run_gemm(ctx, gemm_implementation, up, {&*scratch, 0}, {&*branch.b, 0}, {&dst, 0}); !s.ok()) return s;
   }
   return {};

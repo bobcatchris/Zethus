@@ -292,7 +292,7 @@ struct H3Block::Impl : StageOps {
   } scratch;
   struct DenseScratch {
     std::uint32_t tokens{0};
-    std::optional<host::Buffer> qh, kh, vh, ctxh, scores, probs;
+    std::optional<host::Buffer> qh, kh, vh, ctxh, scores, probs, fused_branch;
   } dense;
   struct FlashScratch {
     std::uint32_t tokens{0};
@@ -325,6 +325,8 @@ struct H3Block::Impl : StageOps {
   // (q, k, v) and of fc1 (gate, value) are separate GEMMs over the layer's row blocks, which `linear` cannot make for them.
   Status part_product(const LinearDevice& layer, const GemmShape& g, const BufferRef& input, std::uint64_t first_row, const host::Buffer& out);
   Status project_qkv(const BufferRef& input, std::uint64_t tokens);
+  Status apply_fused_branches(const LinearDevice& layer, const host::Buffer& src, std::uint64_t rows,
+                              const host::Buffer* outputs[], std::uint32_t parts, std::uint32_t width);
   // gate and value halves of fc1 applied to the rotated `input`.
   Status project_fc1(const BufferRef& input, std::uint64_t tokens);
 
@@ -541,6 +543,29 @@ Status H3Block::Impl::part_product(const LinearDevice& layer, const GemmShape& g
   return run_op(d, {{&out, 0}, {&out, 0}, {&*layer.bias, first_row * sizeof(float)}});
 }
 
+Status H3Block::Impl::apply_fused_branches(const LinearDevice& layer, const host::Buffer& src, std::uint64_t rows,
+                                            const host::Buffer* outputs[], std::uint32_t parts, std::uint32_t width) {
+  if (layer.branches.empty()) return {};
+  const std::uint64_t total = static_cast<std::uint64_t>(parts) * width;
+  const std::uint64_t bytes = rows * total * act_bytes();
+  if (!dense.fused_branch || dense.fused_branch->size_bytes() < bytes) {
+    if (Status s = ctx->synchronize(); !s.ok()) return s;
+    Result<host::Buffer> made = ctx->allocate(std::max<std::uint64_t>(bytes, 16));
+    if (!made) return std::move(made).take_error();
+    dense.fused_branch.emplace(std::move(made).value());
+  }
+  host::Buffer& fused = *dense.fused_branch;
+  if (Status s = add_branches_written(layer, src, rows, fused, act); !s.ok()) return s;
+  for (std::uint32_t part = 0; part < parts; ++part) {
+    const zethus_op_desc add = op_desc(ZETHUS_OP_ADD, act, rows, width);
+    if (Status s = run_op(add, {{outputs[part], 0}, {&fused, static_cast<std::uint64_t>(part) * width * act_bytes()}, {outputs[part], 0}});
+        !s.ok()) {
+      return s;
+    }
+  }
+  return {};
+}
+
 Status H3Block::Impl::project_qkv(const BufferRef& input, std::uint64_t tokens) {
   const std::uint64_t in = inner(), D = dims.hidden;
   const LinearDevice& qkv = layer(LinearSlot::Qkv);
@@ -550,7 +575,7 @@ Status H3Block::Impl::project_qkv(const BufferRef& input, std::uint64_t tokens) 
     for (std::uint64_t part = 0; part < 3; ++part) {
       if (Status s = int8_product(qkv, input, tokens, part * in, in, {outputs[part], 0}, act); !s.ok()) return s;
     }
-    return {};
+    return apply_fused_branches(qkv, *input.buffer, tokens, outputs, 3, static_cast<std::uint32_t>(in));
   }
   if (qkv.fp4.active) {
     // NVFP4 codes: the normalised input is rounded to NVFP4 once and the three row blocks of the layer are one 4-bit product each
@@ -558,7 +583,7 @@ Status H3Block::Impl::project_qkv(const BufferRef& input, std::uint64_t tokens) 
     for (std::uint64_t part = 0; part < 3; ++part) {
       if (Status s = fp4_part(qkv, input, tokens, part * in, in, {outputs[part], 0}, act); !s.ok()) return s;
     }
-    return {};
+    return apply_fused_branches(qkv, *input.buffer, tokens, outputs, 3, static_cast<std::uint32_t>(in));
   }
   GemmShape g;
   g.m = static_cast<std::int64_t>(tokens);
@@ -571,7 +596,7 @@ Status H3Block::Impl::project_qkv(const BufferRef& input, std::uint64_t tokens) 
   for (std::uint64_t part = 0; part < 3; ++part) {
     if (Status s = part_product(qkv, g, input, part * in, *outputs[part]); !s.ok()) return s;
   }
-  return {};
+  return apply_fused_branches(qkv, *input.buffer, tokens, outputs, 3, static_cast<std::uint32_t>(in));
 }
 
 Status H3Block::Impl::project_fc1(const BufferRef& input, std::uint64_t tokens) {
@@ -582,14 +607,14 @@ Status H3Block::Impl::project_fc1(const BufferRef& input, std::uint64_t tokens) 
     for (std::uint64_t part = 0; part < 2; ++part) {
       if (Status s = int8_product(fc1, input, tokens, part * F, F, {outputs[part], 0}, act); !s.ok()) return s;
     }
-    return {};
+    return apply_fused_branches(fc1, *input.buffer, tokens, outputs, 2, static_cast<std::uint32_t>(F));
   }
   if (fc1.fp4.active) {
     if (Status s = fp4_quantize(fc1, input, tokens); !s.ok()) return s;
     for (std::uint64_t part = 0; part < 2; ++part) {
       if (Status s = fp4_part(fc1, input, tokens, part * F, F, {outputs[part], 0}, act); !s.ok()) return s;
     }
-    return {};
+    return apply_fused_branches(fc1, *input.buffer, tokens, outputs, 2, static_cast<std::uint32_t>(F));
   }
   GemmShape g;
   g.m = static_cast<std::int64_t>(tokens);
@@ -602,7 +627,7 @@ Status H3Block::Impl::project_fc1(const BufferRef& input, std::uint64_t tokens) 
   for (std::uint64_t part = 0; part < 2; ++part) {
     if (Status s = part_product(fc1, g, input, part * F, *outputs[part]); !s.ok()) return s;
   }
-  return {};
+  return apply_fused_branches(fc1, *input.buffer, tokens, outputs, 2, static_cast<std::uint32_t>(F));
 }
 
 Result<std::vector<float>> H3Block::Impl::fetch(const host::Buffer& buffer, std::uint64_t elements, DType type) {
