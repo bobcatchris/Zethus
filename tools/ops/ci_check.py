@@ -769,6 +769,46 @@ def check_cmdq_reader_exit():
         return False
     return True
 
+def check_native_dit_vae():
+    """A native DiT job must resolve the shared Qwen-Image VAE even with no vae manifest component."""
+    print("\n--- Native DiT VAE fallback ---")
+    probe = ROOT / "tools" / "ops" / "probe_dit2d_vae.py"
+    if not probe.is_file():
+        log("probe_dit2d_vae.py: probe file missing (a renamed probe is a failure, not a skip)", ok=False)
+        return False
+    try:
+        res = subprocess.run([sys.executable, str(probe)], cwd=str(ROOT),
+                             capture_output=True, text=True, timeout=120)
+    except subprocess.TimeoutExpired:
+        log("probe_dit2d_vae.py: exceeded 120 s and was killed", ok=False)
+        return False
+    ok = res.returncode == 0 and "ALL PASSED" in res.stdout
+    log(f"probe_dit2d_vae.py: exit {res.returncode}", ok=ok)
+    if not ok:
+        print((res.stdout + res.stderr)[-2000:])
+    return ok
+
+
+def check_native_dit_prestage():
+    """A native-mode DiT job must get Qwen3-VL token ids so the core can run its text encoder."""
+    print("\n--- Native DiT text prestage ---")
+    probe = ROOT / "tools" / "ops" / "probe_dit2d_prestage.py"
+    if not probe.is_file():
+        log("probe_dit2d_prestage.py: probe file missing (a renamed probe is a failure, not a skip)", ok=False)
+        return False
+    try:
+        res = subprocess.run([sys.executable, str(probe)], cwd=str(ROOT),
+                             capture_output=True, text=True, timeout=120)
+    except subprocess.TimeoutExpired:
+        log("probe_dit2d_prestage.py: exceeded 120 s and was killed", ok=False)
+        return False
+    ok = res.returncode == 0 and "ALL PASSED" in res.stdout
+    log(f"probe_dit2d_prestage.py: exit {res.returncode}", ok=ok)
+    if not ok:
+        print((res.stdout + res.stderr)[-2000:])
+    return ok
+
+
 def check_hybrid_prestage():
     """Z-458: probe_hybrid_prestage.py checks hybrid pre-staging, memory eviction, and gateway routing."""
     print("\n--- [13/16] Hybrid Pre-stage (Z-458) ---")
@@ -1433,11 +1473,13 @@ def main():
     ti_ok = check_thread_internal_names()
     cq_ok = check_cmdq_reader_exit()
     hp_ok = check_hybrid_prestage()
+    dp_ok = check_native_dit_prestage()
+    vae_ok = check_native_dit_vae()
     nv_ok = check_native_suite()
     gw_ok = check_gateway_pins()
     cp_ok = check_cheap_cpu_probes()
     print("\n==========================================")
-    if f_ok and b_ok and p_ok and m_ok and d_ok and n_ok and u_ok and r_ok and ps_ok and ti_ok and lp_ok and cq_ok and hp_ok and nv_ok and gw_ok and cp_ok:
+    if f_ok and b_ok and p_ok and m_ok and d_ok and n_ok and u_ok and r_ok and ps_ok and ti_ok and lp_ok and cq_ok and hp_ok and dp_ok and vae_ok and nv_ok and gw_ok and cp_ok:
         print("[VERDICT: GREEN] All local CI checks passed." + (" (stage 1 skipped by --skip-frontend)" if skip_frontend else ""))
         sys.exit(0)
     else:

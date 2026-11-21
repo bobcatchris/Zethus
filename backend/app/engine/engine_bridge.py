@@ -5078,6 +5078,47 @@ def core_text_prestage(job: dict, *, emit, flush=None, encoder_file=None) -> dic
 
 
 # ---------------------------------------------------------------------------
+# Native DiT (Qwen-Image-2.1 / Krea 2) text prestage. These families are native-mode, so the
+# hybrid prestage above never runs for a job; the core needs the prompt's token ids to run its own
+# Qwen3-VL 4B/8B encoder (stage C, native/core/src/dit2d_pipeline.cpp). Tokenise with the family's
+# own Qwen3-VL tokenizer, torch-free, and ride the ids on the job (native_client sends them inline).
+# ---------------------------------------------------------------------------
+NATIVE_DIT2D_FAMILIES = frozenset({"qwen21_turbo", "qwen21_base", "qwen21_noctq",
+                                  "krea_noct", "krea2_turbo", "krea2_raw"})
+NATIVE_DIT2D_TOKENIZERS = {
+    "qwen21_turbo": QWEN21_ENCODER, "qwen21_base": QWEN21_ENCODER, "qwen21_noctq": QWEN21_ENCODER,
+    "krea_noct": "Qwen3-VL-4B-Instruct/Qwen3-VL-4B-Instruct_text_bf16.safetensors",
+    "krea2_turbo": "Qwen3-VL-4B-Instruct/Qwen3-VL-4B-Instruct_text_bf16.safetensors",
+    "krea2_raw": "Qwen3-VL-4B-Instruct/Qwen3-VL-4B-Instruct_text_bf16.safetensors",
+}
+
+
+def native_dit2d_prestage(job: dict, *, emit=None) -> dict:
+    """Return the prompt's token ids for a native DiT job, tokenised with the family's encoder.
+
+    No torch, no worker, no staged states: the core runs the text encoder itself. Refuses by name
+    when a family has no known tokenizer, so a job never reaches the core with an empty text stage.
+    """
+    from . import qwen_tokens
+
+    family = resolve_family(job.get("model_id") or "")
+    if family not in NATIVE_DIT2D_FAMILIES:
+        raise HybridStagingRefused(f"family {family!r} has no native DiT text prestage")
+    named = NATIVE_DIT2D_TOKENIZERS.get(family)
+    folder = str(Path(named).parent) if named else ""
+    tokenizer_file = _ck(str(Path(folder) / "tokenizer_legacy.json")) if folder else ""
+    if not tokenizer_file or not Path(tokenizer_file).is_file():
+        raise HybridStagingRefused(f"no Qwen3-VL tokenizer for family {family!r}: {tokenizer_file!r}")
+    ids = qwen_tokens.QwenPromptTokenizer(tokenizer_file).encode(job.get("prompt") or "")
+    if not ids:
+        raise HybridStagingRefused(f"the tokenizer produced no ids for family {family!r}")
+    return {"text_token_ids": ids, "hybrid_components": [],
+            "staging": {"family": family, "text_stage": "core_qwen3vl", "prompt": job.get("prompt"),
+                        "tokens": len(ids), "token_ids_sha256": text_token_ids_digest(ids),
+                        "tokenizer": Path(tokenizer_file).name}}
+
+
+# ---------------------------------------------------------------------------
 # The first frame of an LTX clip: the core holds it at a picture the worker's video VAE encoder staged (capability ltx.first_frame)
 # ---------------------------------------------------------------------------
 # The engine conditions a start image by encoding it with the video VAE encoder at each stage's size and replacing the first latent frame (stage 1 at half
@@ -6096,6 +6137,9 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
     staged = {}
     if decision.mode == "native" and family == "wan22":
         staged = _native_wan22_prestage(job, cancel_flag)
+        job = {**job, **staged}
+    if decision.mode == "native" and family in NATIVE_DIT2D_FAMILIES:
+        staged = native_dit2d_prestage(job, emit=emit)
         job = {**job, **staged}
     if decision.mode == "hybrid":
         # the text encoder stays here; everything downstream runs on the core. The staged

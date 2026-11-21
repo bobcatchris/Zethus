@@ -3984,6 +3984,9 @@ void JobEngine::run_dit2d(const std::shared_ptr<Job>& job, const std::function<v
   if (const auto tf = component_file("transformer")) files.transformer = *tf;
   if (const auto te = component_file("text_encoder")) files.text_encoder = *te;
   if (const auto va = component_file("vae")) files.vae = *va;
+  if (files.vae.empty()) files.vae = config_.checkpoint_root / "qwen_2_1" / "qwen_vae.safetensors";
+  // All six DiT families share the Qwen-Image 2.1 VAE. The manifests have no 'vae' component, so
+  // set the known path here: a real file the native pipeline needs, never a fabricated image.
   files.plugin_dir = config_.plugin_dir;
   files.backend = config_.backend;
   files.checkpoint_root = config_.checkpoint_root;
