@@ -220,6 +220,20 @@ Already present and reusable:
   large a checkpoint for the mock); GPU-window verification remains outstanding. The Krea
   pipeline and CFG/negative branch are not wired. No route promotion.
 
+- Stage D (landed, first increment): the six DiT families now have a ported adapter naming
+  (`adapter_naming_known`, `adapter_component`, a DiT name normaliser that keeps to_q/to_k/to_v,
+  and the family's transformer path), an `adapters` declaration in each of their manifests, and
+  the matching UI allow-list. `H3Block::set_adapters` attaches unmerged low-rank branches beside a
+  layer through the existing StageOps branch path; `DitBlock::set_adapters` maps the checkpoint
+  module names of a one-to-one slot (`attn.to_out.0`/`mlp.down`, plus Krea's `attn.gate`) and
+  refuses a fused slot by name. `Qwen21DiT::create` and `K2DiT::create` take an optional
+  `models::AdapterStack` and bind each block's modules. The red-light/green-light test is
+  `dit2d_adapter`: strength 0 matches the adapter-less forward bit for bit, strength 1 differs and
+  stays finite, and a fused `attn.to_q` adapter is refused.
+  Honesty note: only one-to-one slots are folded (fused qkv/ffn adapters, common in real LoRAs, are
+  refused rather than half-applied), and the IPC door does not yet pass `job.adapters` into the
+  pipeline - that is stage E. No GPU verification or route promotion.
+
 - Next (the depth of B3 — the native pipelines themselves):
   * Then the pipelines (`dit2d_pipeline.cpp`: text encode via the native
     `Qwen3VLRunner`, the ladder, the denoise loop, the decode, PNG write), C, D and E
