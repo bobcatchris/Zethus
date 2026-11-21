@@ -39,6 +39,38 @@ EXPECT = {
         },
         "dtypes": {"I8", "F32", "BF16", "U8"},
     },
+    "qwen21_noctq": {
+        "path": "ckpts/qwen_2_1/NoctQ_V4_int8_convrot.safetensors",
+        "blocks": 32,
+        "prefix": "transformer_blocks",
+        "modules": {
+            "attn.to_q.weight": [4096, 4096],
+            "img_mlp.out.weight": [4096, 12288],
+        },
+        "dtypes": {"I8", "F32", "BF16", "U8"},
+    },
+    "krea2_turbo": {
+        "path": "ckpts/krea/Krea2Turbo_quanto_bf16_int8.safetensors",
+        "blocks": 28,
+        "prefix": "blocks",
+        "modules": {
+            "attn.wq.weight": [6144, 6144],
+            "mlp.down.weight": [6144, 16384],
+        },
+        "dtypes": {"I8", "BF16"},
+        "quanto": True,
+    },
+    "krea2_raw": {
+        "path": "ckpts/krea/Krea2Raw_quanto_bf16_int8.safetensors",
+        "blocks": 28,
+        "prefix": "blocks",
+        "modules": {
+            "attn.wq.weight": [6144, 6144],
+            "mlp.down.weight": [6144, 16384],
+        },
+        "dtypes": {"I8", "BF16"},
+        "quanto": True,
+    },
     "krea_noct": {
         "path": "ckpts/krea/KreaNoct_V4_int8_convrot.safetensors",
         "blocks": 28,

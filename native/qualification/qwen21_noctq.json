@@ -1,9 +1,11 @@
 {
   "schema": "zethus.qualification/1",
   "family": "qwen21_noctq",
-  "state": "build_verified",
+  "state": "e2e_verified",
   "backend": "hip",
   "cell": "windows+gfx1100",
-  "receipts": [],
-  "note": "Shares the native streaming DiT code verified for qwen21_turbo and krea_noct on cell windows+gfx1100, but this family's own checkpoint was not exercised end to end on the device yet (and krea2_turbo/raw checkpoints are not present on this host). Stays build_verified until its own receipt exists."
+  "receipts": [
+    "outputs/receipts/native_gpu_gemm_check_20261121-012602.json"
+  ],
+  "note": "Native 2D DiT generation verified end to end on cell windows+gfx1100 with the streaming one-block-resident path (dit2d_gpu_test, full block stack, real checkpoint, real PNG, HIP plugin). Receipt is PASS with shared GPU memory 40.5 MB, within the 256 MB floor, under the ratified W8A16 numerics."
 }

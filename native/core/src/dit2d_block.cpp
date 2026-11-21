@@ -135,6 +135,14 @@ class Qwen21Source final : public BlockWeightSource {
     }
   }
   void fuse_f1() const {
+    // NoctQ stores gate_layer+proj as one `gate_up` linear [2 * ffn, hidden] (first half gate,
+    // second half up/proj, the worker's split_linear_modules_map). Turbo/base store them separate.
+    if (file_.index().find(t("img_mlp.gate_up") + ".weight") != nullptr) {
+      ltx25::QuantizedLinear v = read_q8(file_, t("img_mlp.gate_up")).value();
+      fused_f1_.assign(v.q.begin(), v.q.end());
+      fused_f1_scale_.assign(v.scale.begin(), v.scale.end());
+      return;
+    }
     for (const std::string& name : {t("img_mlp.gate_layer"), t("img_mlp.proj")}) {
       ltx25::QuantizedLinear v = read_q8(file_, name).value();
       fused_f1_.insert(fused_f1_.end(), v.q.begin(), v.q.end());

@@ -40,7 +40,14 @@ HTML-instead-of-safetensors file is a failed download, not a failed model — re
 
 ## 3. Work items, in order
 
-### 3.1 Complete per-family GPU receipts (blocked on §2)
+### 3.1 Complete per-family GPU receipts — DONE 2026-11-21
+All four missing checkpoints downloaded and header-validated (6 checked / 0 failed). The two
+Krea 2 checkpoints use a different quantizer layout (`weight._data`/`weight._scale` BF16) and NoctQ
+a fused `img_mlp.gate_up`; the native loader now accepts both. `dit2d_gpu_test` covers all six
+families with a real PNG each; all six PASS under the lease with shared 40.5 MB (`within_floor`):
+receipts `20261121-001146` (turbo), `-012252` (base), `-012602` (noctq), `-001236` (krea_noct),
+`-012637` (krea2_turbo), `-012811` (krea2_raw). All six qualification claims and native routes are
+`e2e_verified`. The original text of this item is kept below for the record.
 Extend `native/tests/models/dit2d_gpu_test.cpp` with one case per remaining family, each feeding
 its own mid-layer/final-hidden stack and using its own transformer + VAE from the manifest. Run each
 under `native/tools/run_gpu_gemm_check.ps1` (one family per lease), with:

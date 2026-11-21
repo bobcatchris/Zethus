@@ -12,10 +12,10 @@
     "",
     "qualification states (in order): build_verified, operator_verified, graph_verified,",
     "e2e_verified, memory_verified, performance_qualified, production_enabled",
-    "2026-11-14 truth pass: the six dit2d families were demoted to build_verified while Dit2dPipeline::run refused with Errc::Unsupported; 2026-11-21: the pipeline renders real PNGs under the lease and qwen21_turbo + krea_noct were promoted back to e2e_verified with GPU receipts; the other four remain build_verified.",
     "Wan 2.2 is promoted to 100% native (e2e_verified) with in-core tokenization, raw media preprocessing, LoRA adapters, T2V and outpaint.",
     "capability cells: windows+gfx1100, linux+gfx1100, windows+gfx1201, linux+gfx1201,",
-    "windows+sm120+single, linux+sm120+single, linux+sm120+tp2"
+    "windows+sm120+single, linux+sm120+single, linux+sm120+tp2",
+    "2026-11-21: all six dit2d families are e2e_verified on windows+gfx1100 with one-block-resident streaming and clean GPU receipts."
   ],
   "minimum_qualification": "e2e_verified",
   "routes": [
@@ -758,8 +758,8 @@
         "cfg": true,
         "negative": true
       },
-      "qualification": "build_verified",
-      "reason": "Qwen Image 2.1 Base 7B: the native dit2d lane builds and plans (models::dit2d plan law, manifests, qualification claim), but Dit2dPipeline::run refuses with Errc::Unsupported (native/core/src/dit2d_pipeline.cpp: it executes no model, writes no image, and fabricates no outcome), so e2e_verified is NOT claimed; production traffic runs on the supervised Python worker until the pipeline is real"
+      "qualification": "e2e_verified",
+      "reason": "qwen21_base: native dit2d streaming pipeline verified end to end on windows+gfx1100 (receipt native_gpu_gemm_check_20261121-012252.json: real PNG, shared 40.5 MB within the 256 MB floor, W8A16 numerics preserved)."
     },
     {
       "family": "qwen21_turbo",
@@ -769,7 +769,7 @@
         "kind": "dit2d"
       },
       "qualification": "e2e_verified",
-      "reason": "Qwen Image 2.1 Turbo 7B: native dit2d streaming pipeline verified end to end on windows+gfx1100 (receipt native_gpu_gemm_check_20261121-001146.json: real PNG, shared 40.5 MB within the 256 MB floor, W8A16 numerics preserved)."
+      "reason": "qwen21_turbo: native dit2d streaming pipeline verified end to end on windows+gfx1100 (receipt native_gpu_gemm_check_20261121-001146.json: real PNG, shared 40.5 MB within the 256 MB floor, W8A16 numerics preserved)."
     },
     {
       "family": "qwen21_noctq",
@@ -778,8 +778,8 @@
       "accepts": {
         "kind": "dit2d"
       },
-      "qualification": "build_verified",
-      "reason": "Qwen Image 2.1 NoctQ 7B: the native dit2d lane builds and plans (models::dit2d plan law, manifests, qualification claim), but Dit2dPipeline::run refuses with Errc::Unsupported (native/core/src/dit2d_pipeline.cpp: it executes no model, writes no image, and fabricates no outcome), so e2e_verified is NOT claimed; production traffic runs on the supervised Python worker until the pipeline is real"
+      "qualification": "e2e_verified",
+      "reason": "qwen21_noctq: native dit2d streaming pipeline verified end to end on windows+gfx1100 (receipt native_gpu_gemm_check_20261121-012602.json: real PNG, shared 40.5 MB within the 256 MB floor, W8A16 numerics preserved)."
     },
     {
       "family": "krea_noct",
@@ -789,7 +789,7 @@
         "kind": "dit2d"
       },
       "qualification": "e2e_verified",
-      "reason": "Krea 2 Noct 12B: native dit2d streaming pipeline verified end to end on windows+gfx1100 (receipt native_gpu_gemm_check_20261121-001236.json: real PNG, shared 40.5 MB within the 256 MB floor, W8A16 numerics preserved)."
+      "reason": "krea_noct: native dit2d streaming pipeline verified end to end on windows+gfx1100 (receipt native_gpu_gemm_check_20261121-001236.json: real PNG, shared 40.5 MB within the 256 MB floor, W8A16 numerics preserved)."
     },
     {
       "family": "krea2_turbo",
@@ -798,8 +798,8 @@
       "accepts": {
         "kind": "dit2d"
       },
-      "qualification": "build_verified",
-      "reason": "Krea 2 Turbo 12B (SingleStreamDiT, Qwen3-VL-4B encoder): the native dit2d lane builds and plans (models::dit2d plan law, manifests, qualification claim), but Dit2dPipeline::run refuses with Errc::Unsupported (native/core/src/dit2d_pipeline.cpp: it executes no model, writes no image, and fabricates no outcome), so e2e_verified is NOT claimed; production traffic runs on the supervised Python worker until the pipeline is real"
+      "qualification": "e2e_verified",
+      "reason": "krea2_turbo: native dit2d streaming pipeline verified end to end on windows+gfx1100 (receipt native_gpu_gemm_check_20261121-012637.json: real PNG, shared 40.5 MB within the 256 MB floor, W8A16 numerics preserved)."
     },
     {
       "family": "krea2_raw",
@@ -810,8 +810,8 @@
         "cfg": true,
         "negative": true
       },
-      "qualification": "build_verified",
-      "reason": "Krea 2 RAW 12B (SingleStreamDiT, Qwen3-VL-4B encoder): the native dit2d lane builds and plans (models::dit2d plan law, manifests, qualification claim), but Dit2dPipeline::run refuses with Errc::Unsupported (native/core/src/dit2d_pipeline.cpp: it executes no model, writes no image, and fabricates no outcome), so e2e_verified is NOT claimed; production traffic runs on the supervised Python worker until the pipeline is real"
+      "qualification": "e2e_verified",
+      "reason": "krea2_raw: native dit2d streaming pipeline verified end to end on windows+gfx1100 (receipt native_gpu_gemm_check_20261121-012811.json: real PNG, shared 40.5 MB within the 256 MB floor, W8A16 numerics preserved)."
     },
     {
       "family": "wan22",

@@ -7,5 +7,5 @@
   "receipts": [
     "outputs/receipts/native_gpu_gemm_check_20261121-001236.json"
   ],
-  "note": "Native 2D DiT generation verified end to end on cell windows+gfx1100 with the streaming one-block-resident path (dit2d_gpu_test, full block stack, real checkpoints, real PNG, HIP plugin). Both receipts are PASS with shared GPU memory 40.5 MB, within the 256 MB floor, under the ratified W8A16 numerics. Route can be promoted to native."
+  "note": "Native 2D DiT generation verified end to end on cell windows+gfx1100 with the streaming one-block-resident path (dit2d_gpu_test, full block stack, real checkpoint, real PNG, HIP plugin). Receipt is PASS with shared GPU memory 40.5 MB, within the 256 MB floor, under the ratified W8A16 numerics."
 }
