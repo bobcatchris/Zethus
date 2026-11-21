@@ -79,7 +79,15 @@ family first. Acceptance: a real prompt (not a constant tensor) produces a PNG, 
 which encoder, and the event stream shows a `text_encode` phase. This closes the largest remaining
 "works in test, unproven in production" gap.
 
-### 3.3 Production geometry, CFG and LoRA on hardware
+### 3.3 Production geometry, CFG and LoRA on hardware — DONE 2026-11-21
+`dit2d_gpu.qwen21_production_geometry_with_cfg_and_lora` runs 256x256, the full 8-step turbo ladder,
+CFG (guide_scale 2.0 with a negative hidden-state leg) and a synthetic PEFT adapter on both a fused
+`attn.to_q` and a one-to-one `img_mlp.out` slot, with the full 32-block streamed stack on HIP.
+PASS, real PNG, dedicated 2.30 GB, shared 40.5 MB (`within_floor`), receipt
+`native_gpu_gemm_check_20261121-050034.json`. Also 2026-11-21: a defect in my own earlier work was
+fixed — an `adapters` documentation field added to the six manifests broke the core's strict parser
+and the owner's Studio would not start. Red-light test `dit2d_manifest_test` added and proven (it
+fails with the field present, passes with it removed); fix committed. The original item text follows.
 - Raise the image to the family's served grid (32 px snap; at least 256×256, then 512×512) and keep
   the shared-memory floor at full size — streaming must scale, not just fit at 64×64.
 - Exercise `guide_scale > 1` with a real negative prompt on GPU (CFG is mock-tested today) and check
