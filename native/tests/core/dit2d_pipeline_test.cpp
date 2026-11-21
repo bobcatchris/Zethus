@@ -159,3 +159,60 @@ ZT_TEST(dit2d_pipeline, token_ids_without_an_encoder_are_refused_not_fabricated)
   ZT_REQUIRE(!res);
   ZT_CHECK(res.error().message.find("text encoder checkpoint") != std::string::npos);
 }
+
+ZT_TEST(dit2d_pipeline, krea_renders_a_real_image_from_a_mid_layer_stack) {
+  const models::dit2d::FamilySpec* spec = models::dit2d::find_family("krea_noct");
+  ZT_REQUIRE(spec != nullptr);
+  const std::filesystem::path root(ZETHUS_REPO_ROOT_DIR);
+  core::dit2d::PipelineFiles files;
+  files.transformer = root / "ckpts" / "krea" / "KreaNoct_V4_int8_convrot.safetensors";
+  files.vae = root / "ckpts" / "qwen_2_1" / "qwen_vae.safetensors";
+  files.plugin_dir = ZETHUS_BIN_DIR;
+  files.backend = "mock";
+  core::dit2d::Dit2dPipeline pipe(files, *spec);
+
+  const std::filesystem::path out_file = zt::scratch_dir() / "dit2d_krea_render.png";
+  std::error_code ec;
+  std::filesystem::remove(out_file, ec);
+  core::dit2d::PipelineJob job;
+  job.family = "krea_noct";
+  job.width = 32;
+  job.height = 32;
+  job.steps = 2;
+  job.seed = 42;
+  job.text_tokens = 3;
+  job.text_hidden.assign(static_cast<std::size_t>(job.text_tokens) * 12 * 2560, 0.01F);
+  job.block_count = 1;
+  job.output_file = out_file;
+  const Result<core::dit2d::PipelineOutcome> res = pipe.run(job);
+  ZT_REQUIRE_OK(res);
+  ZT_CHECK_EQ(res->served_width, 32u);
+  ZT_CHECK(std::filesystem::exists(out_file));
+}
+
+ZT_TEST(dit2d_pipeline, cfg_runs_both_guidance_legs) {
+  const models::dit2d::FamilySpec* spec = models::dit2d::find_family("qwen21_base");
+  ZT_REQUIRE(spec != nullptr);
+  const std::filesystem::path root(ZETHUS_REPO_ROOT_DIR);
+  core::dit2d::PipelineFiles files;
+  files.transformer = root / "ckpts" / "qwen_2_1" / "qwen-image-2.1-turbo-int8-convrot.safetensors";
+  files.vae = root / "ckpts" / "qwen_2_1" / "qwen_vae.safetensors";
+  files.plugin_dir = ZETHUS_BIN_DIR;
+  files.backend = "mock";
+  core::dit2d::Dit2dPipeline pipe(files, *spec);
+
+  core::dit2d::PipelineJob job;
+  job.family = "qwen21_base";
+  job.width = 32;
+  job.height = 32;
+  job.steps = 2;
+  job.seed = 7;
+  job.guide_scale = 2.0F;
+  job.text_tokens = 3;
+  job.text_hidden.assign(static_cast<std::size_t>(job.text_tokens) * 4096, 0.02F);
+  job.negative_text_hidden.assign(static_cast<std::size_t>(job.text_tokens) * 4096, -0.01F);
+  job.block_count = 1;
+  const Result<core::dit2d::PipelineOutcome> res = pipe.run(job);
+  ZT_REQUIRE_OK(res);
+  ZT_CHECK_EQ(res->steps_executed, 2u);
+}

@@ -93,9 +93,6 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
     return make_error(Errc::Unsupported, "dit2d: native 2D DiT execution is not implemented (no model loaded, no image written)");
   }
   if (cancel && cancel()) return make_error(Errc::Cancelled, "dit2d: canceled before the text stage");
-  if (!is_qwen21(spec_.id)) {
-    return make_error(Errc::Unsupported, strf("dit2d: the native pipeline of family '%s' is not wired yet", std::string(spec_.id).c_str()));
-  }
 
   const auto begun = std::chrono::steady_clock::now();
   Result<host::Plugin> plugin = load_plugin(files_);
@@ -121,10 +118,21 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
     text = std::move(encoded.value().run.states);
     text_tokens = encoded.value().run.tokens;
   }
-  constexpr std::uint32_t hidden = 4096;
-  if (text_tokens == 0 || text.size() != static_cast<std::size_t>(text_tokens) * hidden) {
-    return make_error(Errc::InvalidArgument, "dit2d: the text states are not [tokens, 4096]");
+  const bool krea = !is_qwen21(spec_.id);
+  // Qwen21 wants the final hidden states [tokens, 4096]; Krea wants the Qwen3-VL mid-layer stack
+  // [tokens, 12, 2560]. Neither is invented from a prompt string.
+  constexpr std::uint32_t kQwenHidden = 4096, kKreaLayers = 12, kKreaHidden = 2560;
+  const std::uint32_t per_token = krea ? kKreaLayers * kKreaHidden : kQwenHidden;
+  if (text_tokens == 0 || text.size() != static_cast<std::size_t>(text_tokens) * per_token) {
+    return make_error(Errc::InvalidArgument,
+                      krea ? "dit2d: Krea text must be the [tokens, 12, 2560] mid-layer stack"
+                           : "dit2d: the text states are not [tokens, 4096]");
   }
+  if (!job.negative_text_hidden.empty() &&
+      job.negative_text_hidden.size() != text.size()) {
+    return make_error(Errc::InvalidArgument, "dit2d: the negative text states have a different shape");
+  }
+  const bool cfg = !job.negative_text_hidden.empty() && job.guide_scale > 1.0F;
 
   const std::uint32_t gh = plan_res->width / 16, gw = plan_res->height / 16;
   if (gh == 0 || gw == 0) return make_error(Errc::InvalidArgument, "dit2d: the snapped image is smaller than one latent patch");
@@ -135,9 +143,18 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
     if (!opened) return std::move(opened).take_error();
     stack.emplace(std::move(opened).value());
   }
-  Result<Qwen21DiT> dit = Qwen21DiT::create(ctx.value(), file.value(), job.block_count ? job.block_count : 32,
-                                            stack ? &stack.value() : nullptr);
-  if (!dit) return std::move(dit).take_error();
+  const std::uint32_t blocks = job.block_count ? job.block_count : (krea ? 28u : 32u);
+  std::optional<Qwen21DiT> qwen_dit;
+  std::optional<K2DiT> krea_dit;
+  if (krea) {
+    Result<K2DiT> made = K2DiT::create(ctx.value(), file.value(), blocks, stack ? &stack.value() : nullptr);
+    if (!made) return std::move(made).take_error();
+    krea_dit.emplace(std::move(made).value());
+  } else {
+    Result<Qwen21DiT> made = Qwen21DiT::create(ctx.value(), file.value(), blocks, stack ? &stack.value() : nullptr);
+    if (!made) return std::move(made).take_error();
+    qwen_dit.emplace(std::move(made).value());
+  }
   if (files_.vae.empty()) {
     return make_error(Errc::Unsupported, "dit2d: no VAE checkpoint configured; refusing to fabricate an image");
   }
@@ -153,8 +170,19 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   for (std::size_t step = 0; step + 1 < sigmas.size(); ++step) {
     if (cancel && cancel()) return make_error(Errc::Cancelled, "dit2d: canceled during denoise");
     const double t = sigmas[step];
-    Result<std::vector<float>> velocity = dit.value().run(latent.value(), text, gh, gw, t);
+    auto predict = [&](const std::vector<float>& states) -> Result<std::vector<float>> {
+      if (krea) return krea_dit.value().run(latent.value(), states, t, gh, gw);
+      return qwen_dit.value().run(latent.value(), states, gh, gw, t);
+    };
+    Result<std::vector<float>> velocity = predict(text);
     if (!velocity) return std::move(velocity).take_error();
+    if (cfg) {
+      Result<std::vector<float>> negative = predict(job.negative_text_hidden);
+      if (!negative) return std::move(negative).take_error();
+      for (std::size_t i = 0; i < velocity->size(); ++i) {
+        (*velocity)[i] = negative.value()[i] + job.guide_scale * ((*velocity)[i] - negative.value()[i]);
+      }
+    }
     models::dit2d::euler_update(*latent, *velocity, t, sigmas[step + 1]);
   }
   if (cancel && cancel()) return make_error(Errc::Cancelled, "dit2d: canceled before decode");
