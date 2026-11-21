@@ -234,6 +234,18 @@ Already present and reusable:
   refused rather than half-applied), and the IPC door does not yet pass `job.adapters` into the
   pipeline - that is stage E. No GPU verification or route promotion.
 
+- Stage E device receipts (2026-11-20, cell windows+gfx1100): `dit2d_gpu_test` runs a real
+  generate for both families on the HIP plugin with the full block stack and the real checkpoints;
+  both produced a PNG and the lease runner recorded PASS for each (`qwen21` and `krea` run in
+  separate processes, receipts `native_gpu_gemm_check_20261120-193341.json` and
+  `...-193643.json`). Both receipts also record shared GPU memory far above the 256 MiB floor
+  (6.8 GB for Qwen21, 32.8 GB for Krea) while dedicated is near the card's capacity. On this cell
+  the owner's ratified numerics keep the int8 ConvRot weights as decoded W8A16 (M1-021/M1-022),
+  so the full 32/28-block stack does not fit in VRAM and Windows places the overflow in system
+  memory - the exact cliff AGENTS.md rule 4 calls a bug. Promotion therefore stays blocked until
+  a resident/streaming DiT path or an owner-approved numerics change removes the spill. The
+  functional generation itself is real: no worker, no fabricated image, no fake receipt.
+
 - Stage E (wiring done, promotion deliberately not done): the IPC route now passes the family's
   `loras`, checkpoint root, backend/plugin dir and VAE path into the pipeline, and the pipeline
   opens an `AdapterStack` against the family and hands it to the DiT factory. The six

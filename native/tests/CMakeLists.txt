@@ -610,6 +610,14 @@ if(ZETHUS_ENABLE_HIP)
       ZETHUS_HIP_GFX12_CODE_OBJECT_VERSION="${ZETHUS_HIP_GFX12_CODE_OBJECT_VERSION}")
 
   # The device half, on the real GPU. Skipped (exit 77) unless the lease-gated runner holds the lease.
+  # Native 2D DiT generation on the device (stage E receipt): both families, real checkpoints.
+  zethus_add_test(dit2d_gpu_test
+      SOURCES models/dit2d_gpu_test.cpp
+      LIBS zethus_dit2d zethus_test_support
+      DEPENDS zethus_backend_hip
+      GPU
+      TIMEOUT 900)
+
   zethus_add_test(hip_gpu_test
       SOURCES backends/hip_gpu_test.cpp
       LIBS zethus_backend_host zethus_formats
