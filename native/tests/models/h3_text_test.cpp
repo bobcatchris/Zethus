@@ -191,17 +191,17 @@ class MemorySource final : public TextWeightSource {
  public:
   explicit MemorySource(const TinyModel& model) : model_(model) {}
 
-  Result<ltx25::Nvfp4Linear> linear(std::uint32_t layer, TextLinear slot) override {
+  Result<TextLinearWeights> linear(std::uint32_t layer, TextLinear slot) override {
     ++linear_reads;
     if (layer >= model_.layers.size()) return make_error(Errc::NotFound, "no such layer");
     const StoredLinear& s = model_.layers[layer].linears[static_cast<std::size_t>(slot)];
-    ltx25::Nvfp4Linear w;
-    w.out_features = s.out;
-    w.in_features = s.in;
-    w.packed = s.packed;
-    w.scales = s.scales;
-    w.tensor_scale = s.tensor_scale;
-    w.pre_scale = s.pre_scale;
+    TextLinearWeights w;
+    w.fp4.out_features = s.out;
+    w.fp4.in_features = s.in;
+    w.fp4.packed = s.packed;
+    w.fp4.scales = s.scales;
+    w.fp4.tensor_scale = s.tensor_scale;
+    w.fp4.pre_scale = s.pre_scale;
     return w;
   }
   Result<std::vector<float>> vector(std::uint32_t layer, TextVector slot) override {
@@ -926,17 +926,17 @@ class Wrong final : public TextWeightSource {
  public:
   enum class Fault { WrongShape, ShortFactors, Bias, ShortVector, Missing };
   Wrong(const TinyModel& model, Fault fault) : inner_(model), fault_(fault) {}
-  Result<ltx25::Nvfp4Linear> linear(std::uint32_t layer, TextLinear slot) override {
-    Result<ltx25::Nvfp4Linear> w = inner_.linear(layer, slot);
+  Result<TextLinearWeights> linear(std::uint32_t layer, TextLinear slot) override {
+    Result<TextLinearWeights> w = inner_.linear(layer, slot);
     if (!w) return w;
     if (layer == 1 && slot == TextLinear::Gate) {
-      if (fault_ == Fault::WrongShape) w.value().out_features -= 16;
+      if (fault_ == Fault::WrongShape) w.value().fp4.out_features -= 16;
       if (fault_ == Fault::Missing) return make_error(Errc::NotFound, "gone");
     }
-    if (layer == 1 && slot == TextLinear::Out && fault_ == Fault::ShortFactors) w.value().pre_scale.pop_back();
+    if (layer == 1 && slot == TextLinear::Out && fault_ == Fault::ShortFactors) w.value().fp4.pre_scale.pop_back();
     if (layer == 1 && slot == TextLinear::Up && fault_ == Fault::Bias) {
-      bias_ = std::vector<float>(w.value().out_features, 0.5F);
-      w.value().bias = bias_;
+      bias_ = std::vector<float>(w.value().fp4.out_features, 0.5F);
+      w.value().fp4.bias = bias_;
     }
     return w;
   }
@@ -1167,17 +1167,18 @@ ZT_TEST(h3_text, a_file_source_reads_what_the_memory_source_holds) {
   ZT_CHECK_ERR_MSG(source.embedding_rows(outside), Errc::InvalidArgument, "vocabulary");
 
   // a layer: the codes, the block scales, the tensor scale and the AWQ factors
-  Result<ltx25::Nvfp4Linear> down = source.linear(1, TextLinear::Down);
+  Result<TextLinearWeights> down = source.linear(1, TextLinear::Down);
   ZT_REQUIRE_OK(down);
   const StoredLinear& stored = m.layers[1].linears[static_cast<std::size_t>(TextLinear::Down)];
-  ZT_CHECK_EQ(down->out_features, stored.out);
-  ZT_CHECK_EQ(down->in_features, stored.in);
-  ZT_CHECK(down->tensor_scale == stored.tensor_scale);
-  ZT_CHECK(down->pre_scale == stored.pre_scale);
-  ZT_CHECK(std::equal(down->packed.begin(), down->packed.end(), stored.packed.begin(), stored.packed.end()));
-  Result<ltx25::Nvfp4Linear> q = source.linear(0, TextLinear::Q);
+  ZT_CHECK(down->kind == TextLinearWeights::Kind::Fp4);
+  ZT_CHECK_EQ(down->fp4.out_features, stored.out);
+  ZT_CHECK_EQ(down->fp4.in_features, stored.in);
+  ZT_CHECK(down->fp4.tensor_scale == stored.tensor_scale);
+  ZT_CHECK(down->fp4.pre_scale == stored.pre_scale);
+  ZT_CHECK(std::equal(down->fp4.packed.begin(), down->fp4.packed.end(), stored.packed.begin(), stored.packed.end()));
+  Result<TextLinearWeights> q = source.linear(0, TextLinear::Q);
   ZT_REQUIRE_OK(q);
-  ZT_CHECK(q->pre_scale.empty());
+  ZT_CHECK(q->fp4.pre_scale.empty());
   ZT_CHECK_ERR(source.linear(3, TextLinear::Q), Errc::NotFound);
   Result<std::vector<float>> norm = source.vector(2, TextVector::QNorm);
   ZT_REQUIRE_OK(norm);
@@ -1254,4 +1255,271 @@ ZT_TEST(h3_text, the_whole_stage_from_a_checkpoint_file_is_the_run_of_the_memory
   ZT_CHECK_ERR_MSG(encode_text_from_ids(ctx, path, outside, {}, dequant_options()), Errc::InvalidArgument, "vocabulary");
   ZT_CHECK_ERR(encode_text_from_ids(ctx, path, std::span<const std::int32_t>{}, {}, dequant_options()), Errc::InvalidArgument);
   ZT_CHECK_ERR_MSG(encode_text_from_ids(ctx, folder / "gone.safetensors", kPrompt, {}, dequant_options()), Errc::NotFound, "checkpoint");
+}
+
+// ==================================================================================================== the plain HF-style exports (Z-843)
+// The 4B/8B encoders of the DiT families ship as raw HF exports: "language_model.*" tensor names,
+// plain bf16 weights (the 8B) or quanto int8 ("weight._data" + "weight._scale", the 4B), the config
+// as config_legacy.json with rope_theta left to its default. These tests hold the reader and the
+// seam against the same float64 definition the NVFP4 path is held to, and the captured layers
+// against the definition's post-block states - the exact stack the Krea 2 pipeline consumes.
+
+namespace {
+
+std::vector<std::uint8_t> bf16_bytes(std::span<const float> values) {
+  std::vector<std::uint8_t> bytes(values.size() * 2);
+  for (std::size_t i = 0; i < values.size(); ++i) {
+    const std::uint16_t h = f32_to_bf16(values[i]);
+    std::memcpy(bytes.data() + 2 * i, &h, 2);
+  }
+  return bytes;
+}
+
+std::filesystem::path write_safetensors_at(const std::filesystem::path& path, const std::vector<TensorSpec>& tensors) {
+  std::string header = "{";
+  std::uint64_t offset = 0;
+  for (std::size_t i = 0; i < tensors.size(); ++i) {
+    const TensorSpec& t = tensors[i];
+    std::string shape;
+    for (std::size_t d = 0; d < t.shape.size(); ++d) shape += (d ? "," : "") + std::to_string(t.shape[d]);
+    header += strf("%s\"%s\":{\"dtype\":\"%s\",\"shape\":[%s],\"data_offsets\":[%llu,%llu]}", i ? "," : "", t.name.c_str(), t.dtype.c_str(), shape.c_str(),
+                   static_cast<unsigned long long>(offset), static_cast<unsigned long long>(offset + t.bytes.size()));
+    offset += t.bytes.size();
+  }
+  header += "}";
+  while (header.size() % 8 != 0) header += ' ';
+  std::vector<std::uint8_t> file(8);
+  const std::uint64_t length = header.size();
+  for (int i = 0; i < 8; ++i) file[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>((length >> (8 * i)) & 0xFF);
+  file.insert(file.end(), header.begin(), header.end());
+  for (const TensorSpec& t : tensors) file.insert(file.end(), t.bytes.begin(), t.bytes.end());
+  zt::write_file(path, file);
+  return path;
+}
+
+// The model with every weight the plain writers store, rounded once to bfloat16: what the device
+// multiplies is exactly these values, so the definition of the plain runs is the reference of this.
+TinyModel bf16_rounded(const TinyModel& m) {
+  TinyModel r = m;
+  for (StoredLayer& layer : r.layers) {
+    for (StoredLinear& s : layer.linears) {
+      for (float& v : s.decoded) v = bf16_to_f32(f32_to_bf16(v));
+      s.packed.clear();
+      s.scales.clear();
+      s.tensor_scale = 1.0F;
+      s.pre_scale.clear();  // a plain export carries no AWQ factors
+    }
+    for (std::vector<float>& v : layer.vectors) {
+      for (float& value : v) value = bf16_to_f32(f32_to_bf16(value));
+    }
+  }
+  return r;
+}
+
+// The bf16 table of the plain export: the values the engine's int8 embedding forms, as bfloat16's.
+std::vector<std::uint8_t> plain_table_bytes(const TinyModel& m) {
+  std::vector<float> rows(static_cast<std::size_t>(m.dims.vocab) * m.dims.hidden);
+  for (std::uint32_t id = 0; id < m.dims.vocab; ++id) {
+    const std::vector<float> row = embedding_row(m, static_cast<std::int32_t>(id));
+    std::copy(row.begin(), row.end(), rows.begin() + static_cast<std::ptrdiff_t>(static_cast<std::size_t>(id) * m.dims.hidden));
+  }
+  return bf16_bytes(rows);
+}
+
+std::filesystem::path write_plain_model(const TinyModel& m, const std::filesystem::path& path, std::string_view prefix) {
+  std::vector<TensorSpec> t;
+  t.push_back({std::string(prefix) + ".embed_tokens.weight", "BF16", {m.dims.vocab, m.dims.hidden}, plain_table_bytes(m)});
+  for (std::uint32_t l = 0; l < static_cast<std::uint32_t>(m.layers.size()); ++l) {
+    for (std::size_t i = 0; i < kTextLinearCount; ++i) {
+      const StoredLinear& s = m.layers[l].linears[i];
+      t.push_back({strf("%s.layers.%u.%s.weight", std::string(prefix).c_str(), l, text_linear_name(static_cast<TextLinear>(i))), "BF16", {s.out, s.in},
+                   bf16_bytes(s.decoded)});
+    }
+    for (std::size_t i = 0; i < kTextVectorCount; ++i) {
+      t.push_back({strf("%s.layers.%u.%s", std::string(prefix).c_str(), l, text_vector_name(static_cast<TextVector>(i))), "BF16",
+                   {static_cast<std::uint64_t>(m.layers[l].vectors[i].size())}, bf16_bytes(m.layers[l].vectors[i])});
+    }
+  }
+  return write_safetensors_at(path, t);
+}
+
+struct QuantoModel {
+  TinyModel model;  // decoded holds exactly what the reader returns; the table holds the int8 codes
+};
+
+float quanto_row_scale(std::uint32_t r) { return bf16_to_f32(f32_to_bf16(0.015F + 0.004F * (r % 5))); }
+
+QuantoModel make_quanto(const TinyModel& m) {
+  QuantoModel q;
+  q.model = m;
+  for (std::uint32_t l = 0; l < static_cast<std::uint32_t>(m.layers.size()); ++l) {
+    for (std::size_t i = 0; i < kTextLinearCount; ++i) {
+      StoredLinear& s = q.model.layers[l].linears[i];
+      s.packed.assign(static_cast<std::size_t>(s.out) * s.in, 0);
+      s.pre_scale.clear();  // a quanto export carries no AWQ factors
+      for (std::uint32_t r = 0; r < s.out; ++r) {
+        const float scale = quanto_row_scale(r);
+        for (std::uint32_t c = 0; c < s.in; ++c) {
+          const float want = m.layers[l].linears[i].decoded[static_cast<std::size_t>(r) * s.in + c];
+          const std::int8_t code = static_cast<std::int8_t>(std::clamp(std::lround(want / scale), -127L, 127L));
+          s.packed[static_cast<std::size_t>(r) * s.in + c] = static_cast<std::uint8_t>(code);
+          s.decoded[static_cast<std::size_t>(r) * s.in + c] = static_cast<float>(code) * scale;
+        }
+      }
+      s.scales.clear();
+      s.tensor_scale = 1.0F;
+    }
+  }
+  // the table: int8 rows whose bfloat16-rounded products are what the reader returns
+  for (std::uint32_t id = 0; id < m.dims.vocab; ++id) {
+    q.model.table_scales[static_cast<std::size_t>(id)] = quanto_row_scale(id);
+    const std::vector<float> row = embedding_row(m, static_cast<std::int32_t>(id));
+    for (std::uint32_t c = 0; c < m.dims.hidden; ++c) {
+      const std::int8_t code = static_cast<std::int8_t>(std::clamp(std::lround(row[c] / q.model.table_scales[static_cast<std::size_t>(id)]), -127L, 127L));
+      q.model.table[static_cast<std::size_t>(id) * m.dims.hidden + c] = code;
+    }
+  }
+  return q;
+}
+
+std::vector<float> quanto_embedding_row(const QuantoModel& q, std::int32_t id) {
+  std::vector<float> row(q.model.dims.hidden);
+  const float scale = q.model.table_scales[static_cast<std::size_t>(id)];
+  for (std::uint32_t c = 0; c < q.model.dims.hidden; ++c) {
+    const float v = static_cast<float>(q.model.table[static_cast<std::size_t>(id) * q.model.dims.hidden + c]) * scale;
+    row[c] = bf16_to_f32(f32_to_bf16(v));
+  }
+  return row;
+}
+
+std::filesystem::path write_quanto_model(const QuantoModel& q, const std::filesystem::path& path) {
+  const TinyModel& m = q.model;
+  std::vector<TensorSpec> t;
+  t.push_back({"language_model.embed_tokens.weight._data", "I8", {m.dims.vocab, m.dims.hidden}, raw_bytes(m.table.data(), m.table.size())});
+  {
+    std::vector<std::uint8_t> scales(static_cast<std::size_t>(m.dims.vocab) * 2);
+    for (std::uint32_t id = 0; id < m.dims.vocab; ++id) {
+      const std::uint16_t h = f32_to_bf16(m.table_scales[static_cast<std::size_t>(id)]);
+      std::memcpy(scales.data() + 2 * id, &h, 2);
+    }
+    t.push_back({"language_model.embed_tokens.weight._scale", "BF16", {m.dims.vocab, 1}, std::move(scales)});
+  }
+  for (std::uint32_t l = 0; l < static_cast<std::uint32_t>(m.layers.size()); ++l) {
+    for (std::size_t i = 0; i < kTextLinearCount; ++i) {
+      const StoredLinear& s = m.layers[l].linears[i];
+      const std::string stem = strf("language_model.layers.%u.%s", l, text_linear_name(static_cast<TextLinear>(i)));
+      t.push_back({stem + ".weight._data", "I8", {s.out, s.in}, s.packed});
+      std::vector<std::uint8_t> scales(static_cast<std::size_t>(s.out) * 2);
+      for (std::uint32_t r = 0; r < s.out; ++r) {
+        const std::uint16_t h = f32_to_bf16(quanto_row_scale(r));
+        std::memcpy(scales.data() + 2 * r, &h, 2);
+      }
+      t.push_back({stem + ".weight._scale", "BF16", {s.out, 1}, std::move(scales)});
+    }
+    for (std::size_t i = 0; i < kTextVectorCount; ++i) {
+      t.push_back({strf("language_model.layers.%u.%s", l, text_vector_name(static_cast<TextVector>(i))), "BF16",
+                   {static_cast<std::uint64_t>(m.layers[l].vectors[i].size())}, bf16_bytes(m.layers[l].vectors[i])});
+    }
+  }
+  return write_safetensors_at(path, t);
+}
+
+}  // namespace
+
+ZT_TEST(h3_text, a_plain_bf16_export_with_the_language_model_prefix_runs_and_the_config_legacy_fallback_is_read) {
+  const TinyModel m = make_model(11);
+  const TinyModel rounded = bf16_rounded(m);
+  const std::filesystem::path folder = zt::scratch_dir() / "h3_text_plain";
+  std::error_code ignored;
+  std::filesystem::remove_all(folder, ignored);
+  std::filesystem::create_directories(folder);
+  const std::filesystem::path path = write_plain_model(rounded, folder / "plain.safetensors", "language_model");
+  // the 8B layout: no config.json, the config as config_legacy.json, rope_theta left to its default (5e6)
+  const std::string config = R"({"text_config": {"attention_bias": false, "head_dim": 32, "hidden_act": "silu", "hidden_size": 128, "intermediate_size": 192,
+    "num_attention_heads": 4, "num_hidden_layers": 64, "num_key_value_heads": 2, "rms_norm_eps": 1e-06, "vocab_size": 50,
+    "rope_scaling": {"mrope_interleaved": true, "mrope_section": [8, 4, 4], "rope_type": "default"}}})";
+  zt::write_file(folder / "config_legacy.json", std::vector<std::uint8_t>(config.begin(), config.end()));
+
+  host::Context ctx = mock_context();
+  const Reference ref = reference(rounded, kPrompt);
+  Result<EncodedPrompt> staged = encode_text_from_ids(ctx, path, kPrompt, {});
+  ZT_REQUIRE_OK(staged);
+  ZT_CHECK_EQ(staged->run.tokens, kPrompt.size());
+  ZT_CHECK_EQ(staged->decoded.fp4_layers, 0u);
+  ZT_CHECK(std::fabs(staged->run.seconds) >= 0.0);
+  const double err = rel_l2(staged->run.states, ref.out.back());
+  std::printf("[h3_text] plain bf16 export vs the definition: relative L2 %.3g\n", err);
+  ZT_CHECK(err <= kBf16RelL2);
+
+  // the captured layers are the definition's post-block states, and only those asked for come back
+  // (the tiny model has three layers; capture the first and the last of them)
+  const std::vector<std::uint32_t> capture{0, 2};
+  Result<EncodedPrompt> with_capture = encode_text_from_ids(ctx, path, kPrompt, {}, {}, capture);
+  ZT_REQUIRE_OK(with_capture);
+  std::size_t outs = 0;
+  for (const ltx25::BlockStage& s : with_capture->run.stages) {
+    if (s.name.size() > 4 && s.name[0] == 'L' && s.name.rfind(".out") == s.name.size() - 4) ++outs;
+  }
+  ZT_CHECK_EQ(outs, static_cast<std::size_t>(capture.size()));
+  for (std::uint32_t layer : capture) {
+    const std::string want = "L" + std::to_string(layer) + ".out";
+    const auto found = std::find_if(with_capture->run.stages.begin(), with_capture->run.stages.end(),
+                                    [&](const ltx25::BlockStage& s) { return s.name == want; });
+    if (found == with_capture->run.stages.end()) {
+      ZT_CHECK(false);
+      continue;
+    }
+    const double cerr = rel_l2(found->values, ref.out[layer]);
+    std::printf("[h3_text] captured %s vs the definition: relative L2 %.3g\n", want.c_str(), cerr);
+    ZT_CHECK(cerr <= kBf16RelL2);
+  }
+}
+
+ZT_TEST(h3_text, a_quanto_int8_export_is_decoded_and_runs) {
+  const TinyModel m = make_model(13);
+  const QuantoModel q = make_quanto(m);
+  const std::filesystem::path folder = zt::scratch_dir() / "h3_text_quanto";
+  std::error_code ignored;
+  std::filesystem::remove_all(folder, ignored);
+  std::filesystem::create_directories(folder);
+  const std::filesystem::path path = write_quanto_model(q, folder / "quanto.safetensors");
+  const std::string config = R"({"text_config": {"attention_bias": false, "head_dim": 32, "hidden_act": "silu", "hidden_size": 128, "intermediate_size": 192,
+    "num_attention_heads": 4, "num_hidden_layers": 64, "num_key_value_heads": 2, "rms_norm_eps": 1e-06, "vocab_size": 50,
+    "rope_scaling": {"mrope_interleaved": true, "mrope_section": [8, 4, 4], "rope_type": "default"}, "rope_theta": 5000000}})";
+  zt::write_file(folder / "config.json", std::vector<std::uint8_t>(config.begin(), config.end()));
+
+  // the source reads the split tensors: the dense rows are int8 * scale, the table's rows the bfloat16-rounded products
+  {
+    Result<SafetensorsFile> file = SafetensorsFile::open(path);
+    ZT_REQUIRE_OK(file);
+    CheckpointTextSource source(file.value());
+    Result<std::vector<float>> rows = source.embedding_rows(kPrompt);
+    ZT_REQUIRE_OK(rows);
+    for (std::size_t i = 0; i < kPrompt.size(); ++i) {
+      const std::vector<float> want = quanto_embedding_row(q, kPrompt[i]);
+      const float* got = rows.value().data() + i * q.model.dims.hidden;
+      ZT_CHECK(std::equal(got, got + q.model.dims.hidden, want.begin(), want.end()));
+    }
+    Result<TextLinearWeights> gate = source.linear(2, TextLinear::Gate);
+    ZT_REQUIRE_OK(gate);
+    ZT_CHECK(gate->kind == TextLinearWeights::Kind::DenseInt8);
+    const StoredLinear& want = q.model.layers[2].linears[static_cast<std::size_t>(TextLinear::Gate)];
+    ZT_CHECK_EQ(gate->quanto.out_features, want.out);
+    ZT_CHECK_EQ(gate->quanto.in_features, want.in);
+    ZT_CHECK(gate->quanto.q.size() == static_cast<std::size_t>(want.out) * want.in);
+    ZT_CHECK(std::equal(gate->quanto.q.begin(), gate->quanto.q.end(),
+                        reinterpret_cast<const std::int8_t*>(want.packed.data())));
+    for (std::size_t r = 0; r < want.out; ++r) {
+      ZT_CHECK(gate->quanto.scale[r] == quanto_row_scale(static_cast<std::uint32_t>(r)));
+    }
+  }
+
+  // the run against the reference of the decoded model, its table's rows as they are read
+  const Reference ref = reference(q.model, kPrompt);
+  host::Context ctx = mock_context();
+  Result<EncodedPrompt> staged = encode_text_from_ids(ctx, path, kPrompt, {});
+  ZT_REQUIRE_OK(staged);
+  const double err = rel_l2(staged->run.states, ref.out.back());
+  std::printf("[h3_text] quanto int8 export vs the definition: relative L2 %.3g\n", err);
+  ZT_CHECK(err <= kBf16RelL2);
 }

@@ -94,11 +94,28 @@ inline constexpr std::size_t kTextVectorCount = 4;
 const char* text_linear_name(TextLinear slot) noexcept;
 const char* text_vector_name(TextVector slot) noexcept;
 
+// A layer's weights as its source holds them, one of four kinds:
+// * Fp4 - the NVFP4 codes of the H3 export (views into the mapped file; the AWQ vector in Nvfp4Linear::pre_scale);
+// * DenseBf16 - a plain export's bf16 rows, as the file's bytes [out, in] (uploaded as they are when the run is bfloat16);
+// * DenseInt8 - a quanto export's int8 rows as a view and its bfloat16 row scales decoded to float32 (DEQUANT_INT8 forms
+//   the weight on the device, the same bytes the host decode would have uploaded);
+// * Dense - a plain export's float32 rows [out, in] (an f32 file, or a bf16 one under an f32 run).
+struct TextLinearWeights {
+  enum class Kind : std::uint8_t { Fp4, Dense, DenseBf16, DenseInt8 };
+  Kind kind{Kind::Fp4};
+  std::uint32_t out_features{0};           // every kind but Fp4 (which carries its own)
+  std::uint32_t in_features{0};
+  ltx25::Nvfp4Linear fp4;                 // Fp4
+  std::span<const std::byte> dense_bf16;  // DenseBf16: [out * in] bf16 values, the file's bytes
+  ltx25::QuantizedLinear quanto;          // DenseInt8: the rows and their scales
+  std::vector<float> dense;               // Dense
+};
+
 class TextWeightSource {
  public:
   virtual ~TextWeightSource() = default;
-  // The layer as the checkpoint stores it (views into the mapped file; the AWQ vector, when the layer has one, in Nvfp4Linear::pre_scale).
-  virtual Result<ltx25::Nvfp4Linear> linear(std::uint32_t layer, TextLinear slot) = 0;
+  // The layer as the checkpoint stores it, in the kind the source holds it in.
+  virtual Result<TextLinearWeights> linear(std::uint32_t layer, TextLinear slot) = 0;
   // A layer's norm vector as float32: [hidden] for the two layer norms, [head_dim] for the q and k norms.
   virtual Result<std::vector<float>> vector(std::uint32_t layer, TextVector slot) = 0;
   // The rows of the token table for `ids`, [ids.size(), hidden] float32 (the values are bfloat16's, exactly).
@@ -107,19 +124,30 @@ class TextWeightSource {
   virtual void will_need() {}
 };
 
-// Reads the encoder from its checkpoint file ("model.layers.<i>.<stem>", "model.embed_tokens.weight" and ".weight_scale"). `file` must outlive the source.
+// Reads the encoder from its checkpoint file. Two export kinds, told apart by the weights' dtype:
+// * the H3 NVFP4 export - "<prefix>.layers.<i>.<stem>.weight" packed U8 codes with ".weight_scale", read as views;
+// * a plain HF-style export - "<prefix>.layers.<i>.<stem>.weight" in bf16/f32, or quanto int8 "<stem>.weight._data" + "<stem>.weight._scale",
+//   decoded on the host to dense float32 (the values the product takes, exactly the file's).
+// `<prefix>` is "model" or "language_model", picked by what the file holds. `file` must outlive the source.
 class CheckpointTextSource final : public TextWeightSource {
  public:
   explicit CheckpointTextSource(const SafetensorsFile& file);
 
-  Result<ltx25::Nvfp4Linear> linear(std::uint32_t layer, TextLinear slot) override;
+  Result<TextLinearWeights> linear(std::uint32_t layer, TextLinear slot) override;
   Result<std::vector<float>> vector(std::uint32_t layer, TextVector slot) override;
   Result<std::vector<float>> embedding_rows(std::span<const std::int32_t> ids) override;
   // Queues the layers' tensors on helper threads (ZETHUS_H3_TEXT_PREFAULT: "0" has no hints, a number names the threads).
   void will_need() override;
 
  private:
+  // The dense float32 copy of a plain f32/bf16 layer (".weight"), as read_linear forms it.
+  Result<std::vector<float>> dense_linear(const std::string& stem, std::uint32_t want_out, std::uint32_t want_in);
+  // The rows of a quanto int8 token table ("<prefix>.embed_tokens.weight._data" + "._scale"): float32(int8) * float32(scale), rounded once to bfloat16
+  // exactly as the reference's quanto dequantization does.
+  Result<std::vector<float>> embedding_rows_quanto(const TensorInfo& data, const TensorInfo& scales, std::span<const std::int32_t> ids);
+
   const SafetensorsFile& file_;
+  std::string prefix_;                     // "model" or "language_model", picked at construction
   std::unique_ptr<Prefaulter> prefaulter_;
   bool prefaulter_made_{false};
 };
@@ -185,15 +213,20 @@ class H3TextEncoder {
 };
 
 // The whole stage for a job (the IPC route's seam, as ltx25::encode_text_from_ids is for the LTX families): opens the checkpoint file, reads the dimensions from the
-// config.json beside it (read_text_dims), runs the prompt's token ids through the 50 layers in the activation type the engine encodes in (bfloat16) and gives the
-// device memory back on every way out, so that the transformer that follows finds the card as it was. `cancelled` is asked before every layer; a stop is Errc::Cancelled.
-// `options` is how the layers are multiplied (nvfp4_compute: the decoded weights by default, ZETHUS_H3_TEXT_COMPUTE can ask for the 4-bit product).
+// config.json beside it (read_text_dims; the 8B folder ships it as config_legacy.json, read as the fallback), runs the prompt's token ids through every layer the file
+// holds in the activation type the engine encodes in (bfloat16) and gives the device memory back on every way out, so that the transformer that follows finds the card
+// as it was. `cancelled` is asked before every layer; a stop is Errc::Cancelled. `options` is how the layers are multiplied (nvfp4_compute: the decoded weights by
+// default, ZETHUS_H3_TEXT_COMPUTE can ask for the 4-bit product; a plain dense export is always multiplied as the decoded weight).
+//
+// `capture_layers`: the 0-indexed layers whose post-block hidden states come back beside the final ones (Krea 2's mid-layer stack), as TextResult::stages entries
+// named "L<i>.out" in the order asked for, [tokens, hidden] each, before any final norm (there is none here: the states are the last layer's output as-is).
 struct EncodedPrompt {
   TextResult run;                          // the states [tokens, hidden] float32 (bfloat16 values) and the run's own times
   ltx25::WeightDecodeCounts decoded;       // where the layers' weights were decoded and whether they were multiplied as codes
   double seconds{0.0};                     // the stage's wall time: the file opened, the run, the memory given back
 };
 Result<EncodedPrompt> encode_text_from_ids(host::Context& context, const std::filesystem::path& checkpoint, std::span<const std::int32_t> ids,
-                                           const std::function<bool()>& cancelled = {}, ltx25::BlockOptions options = {});
+                                           const std::function<bool()>& cancelled = {}, ltx25::BlockOptions options = {},
+                                           std::span<const std::uint32_t> capture_layers = {});
 
 }  // namespace zethus::h3

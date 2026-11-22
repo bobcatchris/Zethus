@@ -5068,14 +5068,18 @@ def native_dit2d_prestage(job: dict, *, emit=None) -> dict:
         raise HybridStagingRefused(f"no Qwen3-VL tokenizer for family {family!r}: {tokenizer_file!r}")
     tok = qwen_tokens.QwenPromptTokenizer(str(tokenizer_file))
     prompt = job.get("prompt") or ""
-    ids = tok.encode_krea_conditioning(prompt) if krea else tok.encode(prompt)
+    if krea:
+        ids = tok.encode_krea_conditioning(prompt)
+    else:
+        # the reference's t2i template (system + user + assistant); the core drops the 14 system rows
+        ids = tok.encode_qwen21_conditioning(prompt)
     if not ids:
         raise HybridStagingRefused(f"the tokenizer produced no ids for family {family!r}")
     return {"text_token_ids": ids, "hybrid_components": [],
             "staging": {"family": family, "text_stage": "core_qwen3vl", "prompt": prompt,
                         "tokens": len(ids), "token_ids_sha256": text_token_ids_digest(ids),
                         "tokenizer": tokenizer_file.name,
-                        "conditioning": "krea_cond" if krea else "raw"}}
+                        "conditioning": "krea_cond" if krea else "qwen21_cond"}}
 
 
 # ---------------------------------------------------------------------------

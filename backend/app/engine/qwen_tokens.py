@@ -85,6 +85,31 @@ class QwenPromptTokenizer:
         suffix_ids = self.tokens(self.KREA_CONDITION_SUFFIX)[: self.KREA_SUFFIX_TOKENS]
         return prefix_ids + prompt_ids + suffix_ids
 
+    # Qwen-Image 2.1 text conditioning, mirroring backend/engine/models/qwen21/pipeline.py
+    # (QwenImage21Pipeline): the t2i template is the system prompt, the user prompt, the assistant
+    # turn; the states the DiT takes are the encoder's last-layer output with the 14 system rows
+    # dropped (the native core drops them - dit2d_pipeline.cpp kQwen21Prefix).
+    QWEN21_SYS_PROMPT = "Comprehend and analyze the provided prompt."
+    QWEN21_CONDITION_PREFIX = "<|im_start|>system\n" + QWEN21_SYS_PROMPT + "<|im_end|>\n"
+    QWEN21_CONDITION_USER = "<|im_start|>user\n"
+    QWEN21_CONDITION_SUFFIX = "<|im_end|>\n<|im_start|>assistant\n"
+    QWEN21_PREFIX_TOKENS = 14
+
+    def encode_qwen21_conditioning(self, prompt: str, max_length: int = 512) -> list[int]:
+        """The token ids the Qwen-Image 2.1 8B encoder is fed, text-only (the reference's t2i template).
+
+        The system prefix is exactly the reference's 14 tokens (asserted at construction by
+        ``test_qwen_tokens``); the native core drops those rows before the states reach the DiT,
+        exactly as the reference's ``_drop_idx`` slice does.
+        """
+        prefix_ids = self.tokens(self.QWEN21_CONDITION_PREFIX)
+        if len(prefix_ids) != self.QWEN21_PREFIX_TOKENS:
+            raise RuntimeError(f"the Qwen21 template prefix is {len(prefix_ids)} tokens, not {self.QWEN21_PREFIX_TOKENS}: "
+                               f"{self.path} is not the tokenizer the engine uses")
+        user_ids = self.tokens(self.QWEN21_CONDITION_USER + str(prompt))[: max(1, int(max_length))]
+        suffix_ids = self.tokens(self.QWEN21_CONDITION_SUFFIX)
+        return prefix_ids + user_ids + suffix_ids
+
     def encode_with_pictures(self, prompt: str, pictures: int) -> list[int]:
         """The engine's presentation of ``prompt`` with ``pictures`` pictures (first, then last): per picture its label, the markers and one placeholder, then the
         prompt. The placeholders are not expanded here: the core repeats each for the rows its picture takes."""

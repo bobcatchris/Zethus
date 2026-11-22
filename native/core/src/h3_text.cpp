@@ -125,7 +125,10 @@ Result<TextDims> parse_text_config(std::string_view config_json) {
   double eps = 0.0;
   if (Status s = read_double(text, "rms_norm_eps", eps); !s.ok()) return std::move(s).take_error();
   d.norm_eps = static_cast<float>(eps);
-  if (Status s = read_double(text, "rope_theta", d.rope_theta); !s.ok()) return std::move(s).take_error();
+  // rope_theta is optional: the reference's Qwen3VLTextConfig defaults it to 5000000.0, and the 4B's config.json leaves it out.
+  if (const json::Value* theta = text.find("rope_theta"); theta != nullptr && !theta->is_null()) {
+    if (Status s = read_double(text, "rope_theta", d.rope_theta); !s.ok()) return std::move(s).take_error();
+  }
 
   // what the port does not implement is refused by name
   if (const json::Value* bias = text.find("attention_bias"); bias != nullptr && bias->is_bool() && bias->as_bool()) {
@@ -166,23 +169,44 @@ Result<TextDims> parse_text_config(std::string_view config_json) {
 
 namespace {
 
-std::string layer_key(std::uint32_t layer, const char* name) { return "model.layers." + std::to_string(layer) + "." + name; }
+// The tensor prefix of a Qwen3-VL text export: the H3-style exports and the raw HF checkpoints of the 4B/8B differ in it.
+Result<std::string> text_tensor_prefix(const SafetensorsFile& file) {
+  if (file.index().find("model.layers.0.input_layernorm.weight") != nullptr) return std::string("model");
+  if (file.index().find("language_model.layers.0.input_layernorm.weight") != nullptr) return std::string("language_model");
+  return make_error(Errc::NotFound, "the checkpoint has neither 'model.layers.0.input_layernorm.weight' nor 'language_model.layers.0.input_layernorm.weight'");
+}
 
-constexpr const char* kEmbeddingKey = "model.embed_tokens.weight";
-constexpr const char* kEmbeddingScaleKey = "model.embed_tokens.weight_scale";
+std::string layer_key(std::string_view prefix, std::uint32_t layer, const char* name) {
+  return std::string(prefix) + ".layers." + std::to_string(layer) + "." + name;
+}
+
+std::string embedding_key(std::string_view prefix) { return std::string(prefix) + ".embed_tokens.weight"; }
+std::string embedding_scale_key(std::string_view prefix) { return std::string(prefix) + ".embed_tokens.weight_scale"; }
 
 }  // namespace
 
 Result<TextDims> read_text_dims(const std::filesystem::path& config_json, const SafetensorsFile& file) {
   std::ifstream in(config_json, std::ios::binary);
-  if (!in) return make_error(Errc::NotFound, strf("cannot open the Qwen3-VL config '%s'", path_to_utf8(config_json).c_str()));
+  if (!in) {
+    // the 8B folder ships its config as config_legacy.json (beside tokenizer_legacy.json); read it as the fallback
+    const std::filesystem::path legacy = config_json.parent_path() / "config_legacy.json";
+    std::ifstream fallback(legacy, std::ios::binary);
+    if (!fallback) {
+      return make_error(Errc::NotFound, strf("cannot open the Qwen3-VL config '%s' (or its config_legacy.json beside it)", path_to_utf8(config_json).c_str()));
+    }
+    in = std::move(fallback);
+  }
   std::ostringstream text;
   text << in.rdbuf();
   Result<TextDims> dims = parse_text_config(text.str());
   if (!dims) return dims;
+  Result<std::string> prefix = text_tensor_prefix(file);
+  if (!prefix) return std::move(prefix).take_error();
   std::uint32_t present = 0;
-  while (present < dims.value().layers && file.index().find(layer_key(present, "input_layernorm.weight")) != nullptr) ++present;
-  if (present == 0) return make_error(Errc::NotFound, strf("the checkpoint has no tensor '%s'", layer_key(0, "input_layernorm.weight").c_str()));
+  while (present < dims.value().layers && file.index().find(layer_key(prefix.value(), present, "input_layernorm.weight")) != nullptr) ++present;
+  if (present == 0) {
+    return make_error(Errc::NotFound, strf("the checkpoint has no tensor '%s'", layer_key(prefix.value(), 0, "input_layernorm.weight").c_str()));
+  }
   dims.value().layers = present;
   return dims;
 }
@@ -212,29 +236,157 @@ const char* text_vector_name(TextVector slot) noexcept {
 
 // ------------------------------------------------------------------------------------------------------------------------ the source
 
-CheckpointTextSource::CheckpointTextSource(const SafetensorsFile& file) : file_(file) {}
+CheckpointTextSource::CheckpointTextSource(const SafetensorsFile& file) : file_(file) {
+  prefix_ = "model";  // the constructor must not throw; a file that holds neither prefix fails at the first read, naming the tensor
+  if (file_.index().find("model.layers.0.input_layernorm.weight") == nullptr &&
+      file_.index().find("language_model.layers.0.input_layernorm.weight") != nullptr) {
+    prefix_ = "language_model";
+  }
+}
 
-Result<Nvfp4Linear> CheckpointTextSource::linear(std::uint32_t layer, TextLinear slot) {
-  return ltx25::read_linear_nvfp4(file_, layer_key(layer, text_linear_name(slot)));
+Result<std::vector<float>> CheckpointTextSource::dense_linear(const std::string& stem, std::uint32_t want_out, std::uint32_t want_in) {
+  // a plain f32 (or bf16, under an f32 run) layer: read_linear forms the float32 copy
+  Result<ltx25::LinearWeights> plain = ltx25::read_linear(file_, stem);
+  if (!plain) return std::move(plain).take_error();
+  if (plain.value().out_features != want_out || plain.value().in_features != want_in || plain.value().rotation_group != 0 || !plain.value().bias.empty()) {
+    return make_error(Errc::InvalidArgument, strf("'%s.weight' is [%u, %u]%s, the encoder's layer is [%u, %u] with no bias",
+                                                  stem.c_str(), plain.value().out_features, plain.value().in_features,
+                                                  plain.value().rotation_group != 0 ? " (rotated)" : "", want_out, want_in));
+  }
+  return std::move(plain.value().weight);
+}
+
+Result<TextLinearWeights> CheckpointTextSource::linear(std::uint32_t layer, TextLinear slot) {
+  const std::string stem = layer_key(prefix_, layer, text_linear_name(slot));
+  // the export kind, told apart by the weights themselves: a quanto int8 layer splits as
+  // "<stem>.weight._data" + "._scale"; the H3 export packs U8 nvfp4 codes into "<stem>.weight";
+  // a plain export holds bf16/f32 there
+  const TensorInfo* data = file_.index().find(stem + ".weight._data");
+  const TensorInfo* weight = file_.index().find(stem + ".weight");
+  if (data == nullptr && weight != nullptr && weight->dtype == DType::U8) {
+    Result<ltx25::Nvfp4Linear> fp4 = ltx25::read_linear_nvfp4(file_, stem);
+    if (!fp4) return std::move(fp4).take_error();
+    TextLinearWeights out;
+    out.fp4 = std::move(fp4).value();
+    return out;
+  }
+  if (data == nullptr && weight == nullptr) {
+    return make_error(Errc::NotFound, strf("the checkpoint has no tensor '%s.weight'", stem.c_str()));
+  }
+  if (data != nullptr) {
+    // quanto int8: the rows go up as they are and DEQUANT_INT8 forms the weight on the device
+    if (data->rank != 2 || data->dtype != DType::I8) {
+      return make_error(Errc::Unsupported, strf("'%s.weight._data' is not an int8 matrix", stem.c_str()));
+    }
+    const std::uint64_t out_rows = data->dims[0], in = data->dims[1];
+    const TensorInfo* scale_info = file_.index().find(stem + ".weight._scale");
+    if (scale_info == nullptr) return make_error(Errc::NotFound, strf("the checkpoint has no tensor '%s.weight._scale'", stem.c_str()));
+    if (scale_info->rank != 2 || scale_info->dims[0] != out_rows || scale_info->dims[1] != 1 ||
+        (scale_info->dtype != DType::BF16 && scale_info->dtype != DType::F32)) {
+      return make_error(Errc::InvalidArgument, strf("'%s.weight._scale' must be [%llu, 1] bfloat16 or float32, one scale per row",
+                                                    stem.c_str(), static_cast<unsigned long long>(out_rows)));
+    }
+    auto data_bytes = file_.tensor_bytes(*data);
+    if (!data_bytes) return std::move(data_bytes).take_error();
+    auto scale_bytes = file_.tensor_bytes(*scale_info);
+    if (!scale_bytes) return std::move(scale_bytes).take_error();
+    TextLinearWeights w;
+    w.kind = TextLinearWeights::Kind::DenseInt8;
+    w.out_features = static_cast<std::uint32_t>(out_rows);
+    w.in_features = static_cast<std::uint32_t>(in);
+    w.quanto.out_features = static_cast<std::uint32_t>(out_rows);
+    w.quanto.in_features = static_cast<std::uint32_t>(in);
+    w.quanto.q = std::span<const std::int8_t>(reinterpret_cast<const std::int8_t*>(data_bytes->data()), data_bytes->size());
+    w.quanto.scale.resize(static_cast<std::size_t>(out_rows));
+    if (scale_info->dtype == DType::BF16) {
+      const auto* s16 = reinterpret_cast<const std::uint16_t*>(scale_bytes->data());
+      for (std::uint64_t r = 0; r < out_rows; ++r) w.quanto.scale[static_cast<std::size_t>(r)] = bf16_to_f32(s16[r]);
+    } else {
+      std::memcpy(w.quanto.scale.data(), scale_bytes->data(), w.quanto.scale.size() * sizeof(float));
+    }
+    return w;
+  }
+  if (weight->dtype == DType::BF16 && weight->rank == 2) {
+    // a plain bf16 layer: the file's bytes ARE the values; they go up as they are under a bfloat16 run
+    auto bytes = file_.tensor_bytes(*weight);
+    if (!bytes) return std::move(bytes).take_error();
+    TextLinearWeights w;
+    w.kind = TextLinearWeights::Kind::DenseBf16;
+    w.dense_bf16 = std::as_bytes(std::span<const std::byte>{bytes->data(), bytes->size()});
+    w.out_features = static_cast<std::uint32_t>(weight->dims[0]);
+    w.in_features = static_cast<std::uint32_t>(weight->dims[1]);
+    return w;
+  }
+  Result<std::vector<float>> dense = dense_linear(stem, static_cast<std::uint32_t>(weight->dims[0]), static_cast<std::uint32_t>(weight->dims[1]));
+  if (!dense) return std::move(dense).take_error();
+  TextLinearWeights out;
+  out.kind = TextLinearWeights::Kind::Dense;
+  out.out_features = static_cast<std::uint32_t>(weight->dims[0]);
+  out.in_features = static_cast<std::uint32_t>(weight->dims[1]);
+  out.dense = std::move(dense).value();
+  return out;
+}
+
+Result<std::vector<float>> CheckpointTextSource::embedding_rows_quanto(const TensorInfo& data, const TensorInfo& scales, std::span<const std::int32_t> ids) {
+  if (data.rank != 2 || data.dtype != DType::I8) {
+    return make_error(Errc::Unsupported, "the quanto token table 'weight._data' is not an int8 matrix");
+  }
+  const std::uint64_t vocab = data.dims[0], width = data.dims[1];
+  if (scales.rank != 2 || scales.dims[0] != vocab || scales.dims[1] != 1 || (scales.dtype != DType::BF16 && scales.dtype != DType::F32)) {
+    return make_error(Errc::InvalidArgument, strf("'weight._scale' must be [%llu, 1] bfloat16 or float32, one scale per row", static_cast<unsigned long long>(vocab)));
+  }
+  auto scale_bytes = file_.tensor_bytes(scales);
+  if (!scale_bytes) return std::move(scale_bytes).take_error();
+  std::vector<float> row_scale(static_cast<std::size_t>(vocab));
+  if (scales.dtype == DType::BF16) {
+    const auto* s16 = reinterpret_cast<const std::uint16_t*>(scale_bytes->data());
+    for (std::uint64_t r = 0; r < vocab; ++r) row_scale[static_cast<std::size_t>(r)] = bf16_to_f32(s16[r]);
+  } else {
+    std::memcpy(row_scale.data(), scale_bytes->data(), row_scale.size() * sizeof(float));
+  }
+  std::vector<float> out(ids.size() * static_cast<std::size_t>(width));
+  std::vector<std::byte> row(static_cast<std::size_t>(width));
+  for (std::size_t i = 0; i < ids.size(); ++i) {
+    if (ids[i] < 0 || static_cast<std::uint64_t>(ids[i]) >= vocab) {
+      return make_error(Errc::InvalidArgument, strf("token id %d is outside the vocabulary (%llu)", ids[i], static_cast<unsigned long long>(vocab)));
+    }
+    const std::uint64_t id = static_cast<std::uint64_t>(ids[i]);
+    if (Status s = file_.copy_tensor_range(data, id * width, row); !s.ok()) return std::move(s).take_error();
+    float* to = out.data() + i * static_cast<std::size_t>(width);
+    const float scale = row_scale[static_cast<std::size_t>(id)];
+    for (std::size_t c = 0; c < width; ++c) {
+      const float q = static_cast<float>(static_cast<std::int8_t>(row[c]));
+      to[c] = bf16_to_f32(f32_to_bf16(q * scale));
+    }
+  }
+  return out;
 }
 
 Result<std::vector<float>> CheckpointTextSource::vector(std::uint32_t layer, TextVector slot) {
-  return ltx25::read_vector(file_, layer_key(layer, text_vector_name(slot)));
+  return ltx25::read_vector(file_, layer_key(prefix_, layer, text_vector_name(slot)));
 }
 
 Result<std::vector<float>> CheckpointTextSource::embedding_rows(std::span<const std::int32_t> ids) {
-  const TensorInfo* table = file_.index().find(kEmbeddingKey);
-  if (table == nullptr) return make_error(Errc::NotFound, strf("the checkpoint has no tensor '%s'", kEmbeddingKey));
+  const std::string embed_key = embedding_key(prefix_);
+  const std::string embed_scale_key = embedding_scale_key(prefix_);
+  const TensorInfo* table = file_.index().find(embed_key);
+  // a quanto int8 export splits the table as "<key>._data" + "._scale" (one bfloat16 scale per row); the H3 export keeps one int8 matrix with a float32 scale
+  const TensorInfo* data = file_.index().find(embed_key + "._data");
+  const TensorInfo* row_scales = file_.index().find(embed_key + "._scale");
+  if (table == nullptr && data != nullptr && row_scales != nullptr) {
+    return embedding_rows_quanto(*data, *row_scales, ids);
+  }
+  if (table == nullptr) return make_error(Errc::NotFound, strf("the checkpoint has no tensor '%s'", embed_key.c_str()));
   if (table->rank != 2 || (table->dtype != DType::I8 && table->dtype != DType::BF16)) {
-    return make_error(Errc::Unsupported, strf("'%s' is not an int8 or bfloat16 matrix", kEmbeddingKey));
+    return make_error(Errc::Unsupported, strf("'%s' is not an int8 or bfloat16 matrix", embed_key.c_str()));
   }
   const std::uint64_t vocab = table->dims[0], width = table->dims[1];
   const bool quantized = table->dtype == DType::I8;
-  const TensorInfo* scales = quantized ? file_.index().find(kEmbeddingScaleKey) : nullptr;
+  const TensorInfo* scales = quantized ? file_.index().find(embed_scale_key) : nullptr;
   if (quantized) {
-    if (scales == nullptr) return make_error(Errc::NotFound, strf("the checkpoint has no tensor '%s'", kEmbeddingScaleKey));
+    if (scales == nullptr) return make_error(Errc::NotFound, strf("the checkpoint has no tensor '%s'", embed_scale_key.c_str()));
     if (scales->dtype != DType::F32 || scales->element_count != vocab) {
-      return make_error(Errc::InvalidArgument, strf("'%s' must be %llu float32 values, one per row", kEmbeddingScaleKey, static_cast<unsigned long long>(vocab)));
+      return make_error(Errc::InvalidArgument, strf("'%s' must be %llu float32 values, one per row", embed_scale_key.c_str(), static_cast<unsigned long long>(vocab)));
     }
   }
   std::vector<float> out(ids.size() * static_cast<std::size_t>(width));
@@ -274,7 +426,7 @@ void CheckpointTextSource::will_need() {
       prefaulter_made_ = true;
       prefaulter_ = ltx25::make_prefaulter("ZETHUS_H3_TEXT_PREFAULT");
     }
-    if (prefaulter_) ltx25::prefault_tensors(*prefaulter_, file_, "model.layers.");
+    if (prefaulter_) ltx25::prefault_tensors(*prefaulter_, file_, prefix_ + ".layers.");
   } catch (...) {
     // a hint: the reader faults the pages in itself
   }
@@ -571,24 +723,59 @@ struct H3TextEncoder::Impl : ltx25::detail::StageOps {
       const auto slot = static_cast<TextLinear>(i);
       const std::string what = strf("layer %u '%s'", index, text_linear_name(slot));
       const LayerShape want = expected_shape(slot);
-      Result<Nvfp4Linear> w = weights->linear(index, slot);
+      Result<TextLinearWeights> w = weights->linear(index, slot);
       if (!w) {
         Error e = std::move(w).take_error();
         e.message = what + ": " + e.message;
         return e;
       }
-      if (!w.value().bias.empty()) return make_error(Errc::Unsupported, what + ": a bias; the encoder's projections have none");
-      Status placed = refill_nvfp4_layer(set.linears[i], what, w.value(), want.out, want.in, set.as_fp4[i]);
+      if (w.value().kind != TextLinearWeights::Kind::Fp4) {
+        // a plain export's layer: no bias, no AWQ factors, and the bytes the product takes reach the
+        // card as the file holds them (bf16) or as int8 rows the device decodes (quanto)
+        const std::uint32_t have_out = w.value().out_features, have_in = w.value().in_features;
+        if (have_out != want.out || have_in != want.in) {
+          return make_error(Errc::InvalidArgument, strf("%s is [%u, %u], the encoder's layer is [%u, %u]", what.c_str(), have_out, have_in, want.out, want.in));
+        }
+        if (Status s = check_target(set.linears[i], what, want.out, want.in, 0, false); !s.ok()) return s;
+        set.linears[i].fp4.active = false;
+        set.linears[i].weight_cache.reset();
+        set.linears[i].wscale_cache.reset();
+        set.as_fp4[i] = false;
+        set.has_pre[i] = false;
+        if (w.value().kind == TextLinearWeights::Kind::DenseInt8) {
+          if (Status s = refill_quantized_layer(set.linears[i], what, w.value().quanto, want.out, want.in); !s.ok()) return s;
+        } else if (w.value().kind == TextLinearWeights::Kind::DenseBf16 && act == DType::BF16 &&
+                   w.value().dense_bf16.size() == static_cast<std::size_t>(want.out) * want.in * 2) {
+          // the file's bytes are the bfloat16 rows: no host pass at all
+          if (Status s = ctx->upload(set.linears[i].weight, 0, w.value().dense_bf16); !s.ok()) return s;
+        } else if (w.value().kind == TextLinearWeights::Kind::DenseBf16) {
+          // an f32 run of a bf16 file: decode the rows here (exact; a bfloat16's float32 value)
+          const auto* src = reinterpret_cast<const std::uint16_t*>(w.value().dense_bf16.data());
+          std::vector<float> rows(static_cast<std::size_t>(want.out) * want.in);
+          for (std::size_t k = 0; k < rows.size(); ++k) rows[k] = bf16_to_f32(src[k]);
+          if (Status s = upload_into(set.linears[i].weight, act, rows); !s.ok()) return s;
+        } else {
+          const std::vector<float>& dense = w.value().dense;
+          if (dense.size() != static_cast<std::size_t>(want.out) * want.in) {
+            return make_error(Errc::InvalidArgument, strf("%s: %zu values for [%u, %u]", what.c_str(), dense.size(), want.out, want.in));
+          }
+          if (Status s = upload_into(set.linears[i].weight, act, dense); !s.ok()) return s;
+        }
+        ++decoded.device_layers;
+        continue;
+      }
+      if (!w.value().fp4.bias.empty()) return make_error(Errc::Unsupported, what + ": a bias; the encoder's projections have none");
+      Status placed = refill_nvfp4_layer(set.linears[i], what, w.value().fp4, want.out, want.in, set.as_fp4[i]);
       if (!placed.ok() && set.as_fp4[i] && placed.error().code == Errc::Unsupported) {
         // the layer is not one the 4-bit product takes after all: it is decoded, as the layers of that kind will be from here on
         set.as_fp4[i] = false;
-        placed = refill_nvfp4_layer(set.linears[i], what, w.value(), want.out, want.in, false);
+        placed = refill_nvfp4_layer(set.linears[i], what, w.value().fp4, want.out, want.in, false);
       }
       if (!placed.ok()) return placed;
       ++decoded.device_layers;
       if (set.as_fp4[i]) ++decoded.fp4_layers;
       // AWQ: the factors multiply the layer's input
-      const std::vector<float>& factors = w.value().pre_scale;
+      const std::vector<float>& factors = w.value().fp4.pre_scale;
       set.has_pre[i] = !factors.empty();
       if (!factors.empty()) {
         if (factors.size() != want.in) return make_error(Errc::InvalidArgument, strf("%s: %zu AWQ factors, expected %u", what.c_str(), factors.size(), want.in));
@@ -890,7 +1077,7 @@ Result<H3TextEncoder> H3TextEncoder::create(host::Context& context, const TextDi
 }
 
 Result<EncodedPrompt> encode_text_from_ids(host::Context& context, const std::filesystem::path& checkpoint, std::span<const std::int32_t> ids,
-                                           const std::function<bool()>& cancelled, BlockOptions options) {
+                                           const std::function<bool()>& cancelled, BlockOptions options, std::span<const std::uint32_t> capture_layers) {
   const auto begun = std::chrono::steady_clock::now();
   Result<SafetensorsFile> file = SafetensorsFile::open(checkpoint);
   if (!file) return with_context(std::move(file).take_error(), strf("%s checkpoint '%s'", kLabel, path_to_utf8(checkpoint).c_str()));
@@ -903,7 +1090,7 @@ Result<EncodedPrompt> encode_text_from_ids(host::Context& context, const std::fi
   TextInputs inputs;
   inputs.ids = ids;
   inputs.cancelled = cancelled;
-  Result<TextResult> run = encoder->run(inputs);
+  Result<TextResult> run = encoder->run(inputs, !capture_layers.empty(), capture_layers);
   // the card is given back whatever the run did (the encoder's resident layers and scratch), before the file or the encoder go
   Status released = encoder->release();
   if (!run) return std::move(run).take_error();

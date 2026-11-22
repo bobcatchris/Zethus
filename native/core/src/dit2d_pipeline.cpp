@@ -20,7 +20,6 @@
 #include "zethus/core/dit2d_qwen21_dit.hpp"
 #include "zethus/core/dit2d_qwen_vae.hpp"
 #include "zethus/core/h3_text.hpp"
-#include "zethus/core/qwen_vl.hpp"
 #include "zethus/core/h3_torch_rng.hpp"
 #include "zethus/formats/safetensors.hpp"
 #include "zethus/media/geometry.hpp"
@@ -114,45 +113,58 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
     if (files_.text_encoder.empty()) {
       return make_error(Errc::Unsupported, "dit2d: token ids present but no text encoder checkpoint is configured");
     }
+    const std::span<const std::int32_t> ids(job.token_ids.data(), job.token_ids.size());
     const bool krea_family = !is_qwen21(spec_.id);
     if (krea_family) {
-      // Krea 2 consumes the Qwen3-VL 4B mid-layer stack [tokens, 12, 2560]. The gateway sends the
-      // prompt's token ids with the family's own system/user/assistant template and padding; the
-      // worker selects 0-indexed layers (2,5,...,35) - 1 = (1,4,...,34), then drops the 34 template
-      // prefix rows. Capture real states from the 4B checkpoint; never invent a stack.
+      // Krea 2 consumes the Qwen3-VL 4B mid-layer stack [tokens, 12, 2560]: the gateway's conditioning
+      // template (34-token system/user prefix, the prompt, a 5-token assistant suffix), the worker's
+      // selected layers (2, 5, ..., 35 as hidden-state indices, i.e. 1, 4, ..., 34 zero-indexed) captured
+      // after each block, the 34 template prefix rows dropped - backend/engine/models/krea2/krea2_main.py
+      // (Qwen3VLConditioner.forward stacks torch.stack(mid_results, dim=2) and slices off the prefix).
       static constexpr std::uint32_t kSelect[12] = {1, 4, 7, 10, 13, 16, 19, 22, 25, 28, 31, 34};
-      Result<std::unique_ptr<qwen_vl::Qwen3VLRunner>> krea_runner = qwen_vl::Qwen3VLRunner::load(
-          ctx.value(), files_.text_encoder,
-          qwen_vl::Qwen3VLConfig::for_variant(qwen_vl::Qwen3VLVariant::Qwen3VL_4B), cancel);
-      if (!krea_runner) return std::move(krea_runner).take_error();
-      std::vector<std::int64_t> krea_ids(job.token_ids.begin(), job.token_ids.end());
-      Result<qwen_vl::Qwen3VLOutput> krea_enc = krea_runner.value()->encode(krea_ids, {}, 0, 0, 0, cancel, kSelect);
-      if (!krea_enc) return std::move(krea_enc).take_error();
       constexpr std::uint32_t kPrefix = 34, kLayers = 12, kHidden = 2560;
-      if (krea_enc.value().num_tokens <= kPrefix || krea_enc.value().mid_layers != kLayers ||
-          krea_enc.value().mid_states.size() !=
-              static_cast<std::size_t>(krea_enc.value().num_tokens) * kLayers * kHidden) {
-        return make_error(Errc::Corrupt, "dit2d: the 4B mid-layer stack has an unexpected shape");
+      const std::vector<std::uint32_t> capture(std::begin(kSelect), std::end(kSelect));
+      Result<h3::EncodedPrompt> encoded = h3::encode_text_from_ids(ctx.value(), files_.text_encoder, ids, cancel, {}, capture);
+      if (!encoded) return std::move(encoded).take_error();
+      if (encoded.value().run.tokens <= kPrefix) {
+        return make_error(Errc::InvalidArgument, "dit2d: the Krea conditioning is shorter than its 34-token template prefix");
       }
-      text_tokens = krea_enc.value().num_tokens - kPrefix;
-      text.resize(static_cast<std::size_t>(text_tokens) * kLayers * kHidden);
-      for (std::uint32_t t = 0; t < text_tokens; ++t) {
-        const float* src = krea_enc.value().mid_states.data()
-                         + static_cast<std::size_t>(t + kPrefix) * kLayers * kHidden;
-        float* dst = text.data() + static_cast<std::size_t>(t) * kLayers * kHidden;
-        std::memcpy(dst, src, kLayers * kHidden * sizeof(float));
+      text_tokens = encoded.value().run.tokens - kPrefix;
+      text.assign(static_cast<std::size_t>(text_tokens) * kLayers * kHidden, 0.0F);
+      for (std::uint32_t s = 0; s < kLayers; ++s) {
+        const std::string want = "L" + std::to_string(kSelect[s]) + ".out";
+        const auto found = std::find_if(encoded.value().run.stages.begin(), encoded.value().run.stages.end(),
+                                        [&](const ltx25::BlockStage& stage) { return stage.name == want; });
+        if (found == encoded.value().run.stages.end()) {
+          return make_error(Errc::Corrupt, "dit2d: the encoder returned no '" + want + "' capture for the Krea mid-layer stack");
+        }
+        if (found->values.size() != static_cast<std::size_t>(encoded.value().run.tokens) * kHidden) {
+          return make_error(Errc::Corrupt, "dit2d: the '" + want + "' capture is not [tokens, 2560]");
+        }
+        for (std::uint32_t t = 0; t < text_tokens; ++t) {
+          const float* src = found->values.data() + static_cast<std::size_t>(t + kPrefix) * kHidden;
+          float* dst = text.data() + (static_cast<std::size_t>(t) * kLayers + s) * kHidden;
+          std::memcpy(dst, src, kHidden * sizeof(float));
+        }
       }
     } else {
-      // Qwen21 uses the Qwen3-VL 8B final hidden state [tokens, 4096]. The raw HF checkpoint stores
-      // language_model.layers.*, which the H3 text encoder cannot read; use the Qwen3-VL runner.
-      Result<std::unique_ptr<qwen_vl::Qwen3VLRunner>> runner = qwen_vl::Qwen3VLRunner::load(
-          ctx.value(), files_.text_encoder, qwen_vl::Qwen3VLConfig::for_variant(qwen_vl::Qwen3VLVariant::Qwen3VL_8B), cancel);
-      if (!runner) return std::move(runner).take_error();
-      std::vector<std::int64_t> ids(job.token_ids.begin(), job.token_ids.end());
-      Result<qwen_vl::Qwen3VLOutput> encoded = runner.value()->encode(ids, {}, 0, 0, 0, cancel);
+      // Qwen21 consumes the Qwen3-VL 8B final states [tokens, 4096]: the last layer's output with NO
+      // final norm (the reference disables the model's norm with a forward hook and reads
+      // hidden_states[-1], backend/engine/models/qwen21/prompt.py), the 14-token system template prefix
+      // rows dropped (the gateway sends the reference's t2i template: system prefix, user prompt,
+      // assistant suffix - backend/engine/models/qwen21/pipeline.py prompt_template_t2i).
+      constexpr std::uint32_t kPrefix = 14, kHidden = 4096;
+      Result<h3::EncodedPrompt> encoded = h3::encode_text_from_ids(ctx.value(), files_.text_encoder, ids, cancel);
       if (!encoded) return std::move(encoded).take_error();
-      text = std::move(encoded.value().hidden_states);
-      text_tokens = encoded.value().num_tokens;
+      if (encoded.value().run.tokens <= kPrefix) {
+        return make_error(Errc::InvalidArgument, "dit2d: the Qwen21 conditioning is shorter than its 14-token template prefix");
+      }
+      text_tokens = encoded.value().run.tokens - kPrefix;
+      const std::vector<float>& states = encoded.value().run.states;
+      if (states.size() != static_cast<std::size_t>(encoded.value().run.tokens) * kHidden) {
+        return make_error(Errc::Corrupt, "dit2d: the 8B encoder's states are not [tokens, 4096]");
+      }
+      text.assign(states.begin() + static_cast<std::ptrdiff_t>(kPrefix) * kHidden, states.end());
     }
   }
   const bool krea = !is_qwen21(spec_.id);
