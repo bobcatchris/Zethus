@@ -756,7 +756,8 @@
       "accepts": {
         "kind": "dit2d",
         "cfg": true,
-        "negative": true
+        "negative": true,
+        "adapters": true
       },
       "qualification": "e2e_verified",
       "reason": "qwen21_base: native dit2d streaming pipeline verified end to end on windows+gfx1100 (receipt native_gpu_gemm_check_20261121-012252.json: real PNG, shared 40.5 MB within the 256 MB floor, W8A16 numerics preserved)."
@@ -766,7 +767,8 @@
       "capability_cell": "windows+gfx1100",
       "mode": "native",
       "accepts": {
-        "kind": "dit2d"
+        "kind": "dit2d",
+        "adapters": true
       },
       "qualification": "e2e_verified",
       "reason": "qwen21_turbo: native dit2d streaming pipeline verified end to end on windows+gfx1100 (receipt native_gpu_gemm_check_20261121-001146.json: real PNG, shared 40.5 MB within the 256 MB floor, W8A16 numerics preserved)."
@@ -776,7 +778,8 @@
       "capability_cell": "windows+gfx1100",
       "mode": "native",
       "accepts": {
-        "kind": "dit2d"
+        "kind": "dit2d",
+        "adapters": true
       },
       "qualification": "e2e_verified",
       "reason": "qwen21_noctq: native dit2d streaming pipeline verified end to end on windows+gfx1100 (receipt native_gpu_gemm_check_20261121-012602.json: real PNG, shared 40.5 MB within the 256 MB floor, W8A16 numerics preserved)."
