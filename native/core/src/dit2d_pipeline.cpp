@@ -150,21 +150,27 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
     } else {
       // Qwen21 consumes the Qwen3-VL 8B final states [tokens, 4096]: the last layer's output with NO
       // final norm (the reference disables the model's norm with a forward hook and reads
-      // hidden_states[-1], backend/engine/models/qwen21/prompt.py), the 14-token system template prefix
-      // rows dropped (the gateway sends the reference's t2i template: system prefix, user prompt,
-      // assistant suffix - backend/engine/models/qwen21/pipeline.py prompt_template_t2i).
+      // hidden_states[-1], backend/engine/models/qwen21/prompt.py). The reference's t2i template starts
+      // with a fixed 14-token system turn the gateway's prestage sends and the reference drops
+      // (_drop_idx); the core drops exactly those rows - but only when they are really there, so a
+      // caller that sends bare prompt tokens (an older gateway, a probe) keeps every row it sent.
+      static constexpr std::int32_t kQwen21System[14] = {151644, 8948, 198, 1092, 30782, 408, 323, 23643,
+                                                        279, 3897, 9934, 13, 151645, 198};
       constexpr std::uint32_t kPrefix = 14, kHidden = 4096;
       Result<h3::EncodedPrompt> encoded = h3::encode_text_from_ids(ctx.value(), files_.text_encoder, ids, cancel);
       if (!encoded) return std::move(encoded).take_error();
-      if (encoded.value().run.tokens <= kPrefix) {
-        return make_error(Errc::InvalidArgument, "dit2d: the Qwen21 conditioning is shorter than its 14-token template prefix");
+      const bool has_system_prefix = encoded.value().run.tokens >= kPrefix &&
+          std::equal(kQwen21System, kQwen21System + kPrefix, job.token_ids.data());
+      const std::uint32_t drop = has_system_prefix ? kPrefix : 0;
+      if (encoded.value().run.tokens <= drop) {
+        return make_error(Errc::InvalidArgument, "dit2d: the Qwen21 conditioning is empty once its template prefix is dropped");
       }
-      text_tokens = encoded.value().run.tokens - kPrefix;
+      text_tokens = encoded.value().run.tokens - drop;
       const std::vector<float>& states = encoded.value().run.states;
       if (states.size() != static_cast<std::size_t>(encoded.value().run.tokens) * kHidden) {
         return make_error(Errc::Corrupt, "dit2d: the 8B encoder's states are not [tokens, 4096]");
       }
-      text.assign(states.begin() + static_cast<std::ptrdiff_t>(kPrefix) * kHidden, states.end());
+      text.assign(states.begin() + static_cast<std::ptrdiff_t>(drop) * kHidden, states.end());
     }
   }
   const bool krea = !is_qwen21(spec_.id);

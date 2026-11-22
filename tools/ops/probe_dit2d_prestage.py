@@ -60,6 +60,14 @@ def main() -> int:
           f"got {ids[:8]}, want {tok.encode_qwen21_conditioning(job['prompt'])[:8]}")
     check("C  the qwen21 system prefix is exactly the reference's 14 tokens",
           len(tok.tokens(tok.QWEN21_CONDITION_PREFIX)) == qwen_tokens.QwenPromptTokenizer.QWEN21_PREFIX_TOKENS)
+    # the core drops that prefix BY VALUE (a caller that sends bare tokens keeps every row); the
+    # constant it matches against must be these very ids, or the two sides drift apart silently
+    pipe_src = (ROOT / "native" / "core" / "src" / "dit2d_pipeline.cpp").read_text(encoding="utf-8")
+    want_ids = ", ".join(str(i) for i in tok.tokens(tok.QWEN21_CONDITION_PREFIX))
+    import re
+    pipe_flat = re.sub(r"\s+", " ", pipe_src)
+    check("C  the core's pinned system prefix is the tokenizer's own ids",
+          want_ids in pipe_flat, f"want [{want_ids}] in dit2d_pipeline.cpp's kQwen21System")
     # D: a Krea job must carry the full conditioned sequence: 541 padded prefix+prompt rows plus
     # the 5 assistant suffix rows (546 ids); the core drops the 34 template-prefix rows.
     kjob = {"model_id": "Krea2Turbo_quanto_bf16_int8", "prompt": "a red ceramic teapot", "job_id": "probe"}
