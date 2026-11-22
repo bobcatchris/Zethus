@@ -461,6 +461,22 @@ Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bC
       if (!qn || !kn) return make_error(Errc::Corrupt, "qwen9b: QK norms missing");
       q9b_rms_norm({qg.data(), 4096}, qn.value(), cfg.eps, {qg.data(), 4096});
       q9b_rms_norm({k.data(), 1024}, kn.value(), cfg.eps, {k.data(), 1024});
+      // Partial RoPE: the first 64 of 256 head dims, theta 1e7 (config.rope_parameters).
+      {
+        constexpr std::uint32_t rotary_dim = 64, half = rotary_dim / 2;
+        const double pos = impl.position;
+        for (std::uint32_t h = 0; h < kQHeads + kKVHeads; ++h) {
+          float* vec = (h < kQHeads) ? qg.data() + static_cast<std::size_t>(h) * kHeadDim
+                                     : k.data() + static_cast<std::size_t>(h - kQHeads) * kHeadDim;
+          for (std::uint32_t i = 0; i < half; ++i) {
+            const double freq = pos / std::pow(1.0e7, static_cast<double>(2 * i) / rotary_dim);
+            const float c = static_cast<float>(std::cos(freq)), sn = static_cast<float>(std::sin(freq));
+            const float a = vec[i], b = vec[i + half];
+            vec[i] = a * c - b * sn;
+            vec[i + half] = b * c + a * sn;
+          }
+        }
+      }
 
       // Append to the per-head KV cache, then attend causally.
       const std::uint32_t pos = impl.position;
@@ -637,7 +653,11 @@ Result<EnhanceOutcome> Qwen9bEngine::enhance_prompt(std::string_view prompt,
     return make_error(Errc::Unsupported, "qwen9b: the native decoder needs the GGUF checkpoint");
   }
 
-  const std::uint32_t max_new_tokens = 320;
+  std::uint32_t max_new_tokens = 320;
+  if (const char* env = std::getenv("ZETHUS_QWEN9B_MAX_TOKENS")) {
+    const int limit = std::atoi(env);
+    if (limit > 0 && limit < 320) max_new_tokens = static_cast<std::uint32_t>(limit);
+  }
   const std::int64_t eos = 248044;
   std::mt19937_64 rng(static_cast<std::uint64_t>(seed));
   std::vector<float> logits;

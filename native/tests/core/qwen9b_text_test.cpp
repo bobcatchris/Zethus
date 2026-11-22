@@ -119,3 +119,20 @@ ZT_TEST(qwen9b_text, real_decoder_runs_the_hybrid_layers_not_a_prng) {
   ZT_CHECK_ERR(result, Errc::Cancelled);
   ZT_CHECK(calls > 4);
 }
+
+ZT_TEST(qwen9b_text, GENERATE_check_short_output) {
+  if (std::getenv("ZETHUS_QWEN9B_GENERATE_CHECK") == nullptr) {
+    ZT_SKIP("set ZETHUS_QWEN9B_GENERATE_CHECK=1 and ZETHUS_QWEN9B_MAX_TOKENS to run");
+  }
+  std::filesystem::path dir;
+  if (const char* env = std::getenv("ZETHUS_QWEN9B_DIR")) dir = env;
+  else dir = std::filesystem::path(ZETHUS_REPO_ROOT_DIR) / "ckpts/encoders/Qwen3_5_9B_Abliterated";
+  auto loaded = core::qwen9b::Qwen9bEngine::load(dir);
+  ZT_REQUIRE_OK(loaded);
+  auto engine = std::move(loaded).value();
+  auto out = engine->enhance_prompt("a blue ceramic mug on a wooden table", "enhance", "qwen21_turbo", "image");
+  ZT_REQUIRE_OK(out);
+  std::printf("qwen9b native output (%u tokens, %.1fs): %s\n", out.value().tokens_generated,
+              out.value().duration_seconds, out.value().text.c_str());
+  ZT_CHECK(!out.value().text.empty());
+}
