@@ -17,11 +17,22 @@ H3/LTX/Wan/Krea/Qwen video models.
   `native/tests/core/qwen9b_text_test.cpp` proves the layers execute (cancel-after-4 test), not a PRNG.
 
 ## Bugs found and fixed during the port
-1. Qwen3.5 RMSNorm applies `(1 + weight)`; the code used the raw (≈0) weight, collapsing the signal.
-2. Full attention was missing partial RoPE (first 64 of 256 head dims, theta 1e7).
-3. The GDN conv1d state was a 3-tap kernel instead of 4.
-4. The gated value norm uses `silu(z)`, not `sigmoid(z)`.
-5. The hand-built chat prompt omitted the `<think>\n\n</think>\n` block the tokenizer template emits.
+1. Full attention was missing partial RoPE (first 64 of 256 head dims, theta 1e7).
+2. The GDN conv1d state was a 3-tap kernel instead of 4.
+3. The gated value norm uses `silu(z)`, not `sigmoid(z)`.
+4. The hand-built chat prompt omitted the `<think>\n\n</think>\n` block the tokenizer template emits.
+5. The GGUF stores **final norm scales** (~1), not HF's zero-init `(1 + weight)` deltas. An
+   earlier `(1+weight)` change doubled every scale and was reverted.
+6. `Qwen3_5RMSNormGated` normalizes **each 128-dim head separately**; the code normalized all 4096
+   values at once, collapsing the recurrent output ~158x. Layer-0 comparison then matched Python
+   to 0.009 max diff.
+7. GGUF value heads and SSM params are stored **tiled** (`[v0,v16,v1,v17,...]`). The recurrent
+   kernel needs them grouped, then the output converted back to tiled before `ssm_out`.
+8. A comparison mistake: `model(...)` returns hidden states, not logits — `compute_logits()` is
+   required. Corrected Python logits give top token `A`, matching the real enhancer.
+
+Diagnostic env hooks (`ZETHUS_QWEN9B_DUMP_TOKENS`, `_DUMP_LOGITS`, `_DUMP_LAYERS`, `_DUMP_L0`,
+`_DUMP_EMBED`, `GENERATE_CHECK`, `MAX_TOKENS`) are gated and inert unless set.
 
 ## Why it is still not done
 A 4-token generation takes ~19 minutes on host float loops, and the output remains incoherent.
