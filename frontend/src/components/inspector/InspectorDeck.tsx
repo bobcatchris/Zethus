@@ -141,6 +141,7 @@ import { useLoraStore } from "@/store/useLoraStore";
 import { useRackStore } from "@/store/useRackStore";
 import { H3_CONTROL_PICTURE_COUNTS, h3ControlChipCapped, h3ControlCountProblem, h3ControlLengthNote, h3ControlVideoActive } from "@/lib/h3ControlClip";
 import { useSettingsStore } from "@/store/useSettingsStore";
+import { parseSeedInput, seedClampSentence, SEED_MAX } from "@/lib/seedInput";
 import { useEngineStore } from "@/store/useEngineStore";
 import { useShellStore } from "@/store/useShellStore";
 import {
@@ -295,6 +296,8 @@ export function InspectorDeck({
   const setDenoisingStrength = useSettingsStore((s) => s.setDenoisingStrength);
   const seed = useSettingsStore((s) => s.seed);
   const setSeed = useSettingsStore((s) => s.setSeed);
+  // Z-844 (NW-5): the sentence a clamped seed edit leaves on the row, cleared by the next clean edit
+  const [seedClampNote, setSeedClampNote] = useState<string | null>(null);
   const seedLocked = useSettingsStore((s) => s.seedLocked);
   const setSeedLocked = useSettingsStore((s) => s.setSeedLocked);
   // The Studio mode (Z-187/D4): the gateway expands it server-side, so the Studio holds the name, never the recipe
@@ -1161,16 +1164,23 @@ export function InspectorDeck({
     ? h3ControlCountProblem(rackGuide.filter((f) => typeof f === "string" && f.length > 0).length, clip ? clipOptions(clip, family) : null)
     : null;
   const sendDisabled = animating ? !canAnimate : !prompt.trim() || !runnable || controlProblem !== null;
+  // Z-844 (NW-4/S-5): an empty prompt is refused where the owner can read WHY, not only by a
+  // button that will not fire - the tooltip says it and the hint line above the button says it
+  const emptyPrompt = !animating && prompt.trim() === "";
   const sendTitle = animating
     ? "Animate this still into a video (Enter)"
     : !runnable
       ? "This checkpoint has no runnable pipeline yet"
-      : (controlProblem ?? (imageMode ? "Generate image (Enter)" : "Generate (Enter)"));
+      : emptyPrompt
+        ? "Type a prompt first - an empty prompt starts nothing"
+        : (controlProblem ?? (imageMode ? "Generate image (Enter)" : "Generate (Enter)"));
   const sendLabel = animating ? "Animate to Video" : imageMode ? "Generate image" : "Generate";
 
   // What will run (or why nothing can), above the button.
   const hint = !runnable
     ? "No pipeline for this checkpoint yet"
+    : emptyPrompt
+      ? "Type a prompt first"
     : controlProblem !== null
       ? controlProblem
     : !stageEmpty
@@ -1925,14 +1935,23 @@ export function InspectorDeck({
               <span className="spacer" />
               <span className="deck-meta">{seedLocked ? "Locked" : "Randomize"}</span>
             </div>
+            {seedClampNote !== null && (
+              <p className="deck-note" role="status">{seedClampNote}</p>
+            )}
             <div className="flex items-center gap-1.5">
               <input
                 type="number"
                 min={0}
-                max={2147483647}
+                max={SEED_MAX}
                 placeholder="Random seed"
                 value={seed ?? ""}
-                onChange={(e) => setSeed(e.target.value === "" ? null : Math.max(0, parseInt(e.target.value, 10) || 0))}
+                onChange={(e) => {
+                  // Z-844 (NW-5): a seed outside 0..2^31-1 is clamped to the range it runs in, and the
+                  // row SAYS so - the field used to rewrite -5 as 0 in silence
+                  const parsed = parseSeedInput(e.target.value);
+                  setSeed(parsed.value);
+                  setSeedClampNote(seedClampSentence(parsed.clampedFrom));
+                }}
                 className="field flex-1 font-mono text-xs"
                 aria-label="Seed"
               />

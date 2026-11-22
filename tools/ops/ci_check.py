@@ -505,6 +505,9 @@ NODE_PROBES = (
     # lib/batchManifest.ts and lib/batchRunner.ts - order, the 24-shot cap, and the stop / guard / failure sentence
     # that ends the queue - and reads the store, the deck and the strip for the wiring.
     "probe_z381_batch_queue.mjs",
+    # Z-844: the 2026-11-22 browser QA fixes - the seed row's clamp sentence (NW-5), the empty prompt's
+    # written refusal (NW-4/S-5), and a preset Save that can no longer fail silently (NW-3/S-4)
+    "probe_studio_qa_fixes.mjs",
 )
 NODE_PROBE_TIMEOUT_S = 240
 
@@ -864,6 +867,26 @@ def check_native_dit_prestage():
         return False
     ok = res.returncode == 0 and "ALL PASSED" in res.stdout
     log(f"probe_dit2d_prestage.py: exit {res.returncode}", ok=ok)
+    if not ok:
+        print((res.stdout + res.stderr)[-2000:])
+    return ok
+
+
+def check_nw2_roster():
+    """The catalogue must not lie about what a model is (Z-844, NW-2): the Wan low expert is a
+    checkpoint of its family, and a fetcher's failure placeholder is not a selectable model."""
+    print("\n--- Catalogue roster honesty (Z-844) ---")
+    probe = ROOT / "tools" / "ops" / "probe_nw2_roster.py"
+    if not probe.is_file():
+        log("probe_nw2_roster.py: probe file missing (a renamed probe is a failure, not a skip)", ok=False)
+        return False
+    try:
+        res = subprocess.run([sys.executable, str(probe)], cwd=str(ROOT), capture_output=True, text=True, timeout=180)
+    except subprocess.TimeoutExpired:
+        log("probe_nw2_roster.py: exceeded 180 s and was killed", ok=False)
+        return False
+    ok = res.returncode == 0 and "ALL PASSED" in res.stdout
+    log(f"probe_nw2_roster.py: exit {res.returncode}", ok=ok)
     if not ok:
         print((res.stdout + res.stderr)[-2000:])
     return ok
@@ -1534,6 +1557,7 @@ def main():
     cq_ok = check_cmdq_reader_exit()
     hp_ok = check_hybrid_prestage()
     dp_ok = check_native_dit_prestage()
+    nw2_ok = check_nw2_roster()
     vae_ok = check_native_dit_vae()
     retired_ok = check_native_dit_worker_retired()
     pe_ok = check_prompt_enhancer_native()
@@ -1542,7 +1566,7 @@ def main():
     gw_ok = check_gateway_pins()
     cp_ok = check_cheap_cpu_probes()
     print("\n==========================================")
-    if f_ok and b_ok and p_ok and m_ok and d_ok and n_ok and u_ok and r_ok and ps_ok and ti_ok and lp_ok and cq_ok and hp_ok and dp_ok and vae_ok and retired_ok and pe_ok and lora_ok and nv_ok and gw_ok and cp_ok:
+    if f_ok and b_ok and p_ok and m_ok and d_ok and n_ok and u_ok and r_ok and ps_ok and ti_ok and lp_ok and cq_ok and hp_ok and dp_ok and nw2_ok and vae_ok and retired_ok and pe_ok and lora_ok and nv_ok and gw_ok and cp_ok:
         print("[VERDICT: GREEN] All local CI checks passed." + (" (stage 1 skipped by --skip-frontend)" if skip_frontend else ""))
         sys.exit(0)
     else:

@@ -40,15 +40,22 @@ export function PresetManager({
   const fileInput = useRef<HTMLInputElement>(null);
 
   const onSave = () => {
-    const result = save(name, current);
-    if (!result.ok) {
-      setError(result.reason);
+    // Z-844 (NW-3/S-4): whatever the save path throws, the panel says it - a handler that dies
+    // uncaught leaves no note, no error and no storage write, which read as Save doing nothing
+    try {
+      const result = save(name, current);
+      if (!result.ok) {
+        setError(result.reason);
+        setNote(null);
+        return;
+      }
+      setError(null);
+      setNote(`Saved "${result.preset.name}".`);
+      setName("");
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "The preset could not be saved.");
       setNote(null);
-      return;
     }
-    setError(null);
-    setNote(`Saved "${result.preset.name}".`);
-    setName("");
   };
 
   const onExport = () => {

@@ -1057,6 +1057,15 @@ def _main_checkpoint(key: str) -> str:
     return Path(files.get("transformer") or files.get("high") or "").stem.lower()
 
 
+def _family_checkpoint_stems(key: str) -> set[str]:
+    """Lower-cased stems of EVERY weights file the family loads as its transformer (Z-844, NW-2):
+    Wan 2.2's low-noise expert loads on every job beside the high one - it is a checkpoint of the
+    family, not a raw file - and a family whose files name one transformer has the one-member set
+    _main_checkpoint always answered."""
+    files = FAMILY_SPECS[key]["files"]
+    return {Path(files[which]).stem.lower() for which in ("transformer", "high", "low") if files.get(which)}
+
+
 def main_checkpoint_file(key: str) -> str:
     """File name of the weights a family loads as its transformer (Wan 2.2: its high-noise expert): what the catalogue needs
     on disk before the family can render."""
@@ -1089,8 +1098,11 @@ def describe_model(model_id: str, folder: str) -> dict:
                            for r in _routing.load_manifest().get("routes", []))
         runnable = key in _LOADERS or native_route
         # a family claims several files (both Wan experts, an older LTX distil), but its loader reads
-        # one set of weights whichever is picked, so only that file is a checkpoint of its own
-        main = runnable and model_id.lower() == _main_checkpoint(key)
+        # one set of weights whichever is picked: every transformer-side file of the family is a
+        # checkpoint of it (Z-844: the Wan low expert is not a raw file), and a variant the family's
+        # own files do not name (ph3's bf16 / pruna exports beside its w4a16) stays raw - honest,
+        # because no loader reads those bytes
+        main = runnable and model_id.lower() in _family_checkpoint_stems(key)
         return {"kind": spec["kind"], "engine_family": key, "runnable": runnable,
                 "role": ROLE_CHECKPOINT if main else ROLE_RAW,
                 "features": family_features(key), "clip": clip_spec(key),

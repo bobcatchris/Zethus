@@ -87,6 +87,17 @@ export function HardwareStatusPill({
     return () => window.removeEventListener("pointerdown", onDown);
   }, [isOpen]);
 
+  // Close it on Escape too (S-2, Z-844): a popover a keyboard cannot leave is a trap, and the
+  // sweep had to click elsewhere to be rid of it.
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setIsOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [isOpen]);
+
   const tone = isPagingViolated ? "alert" : isGenerating ? "busy" : "idle";
 
   return (

@@ -121,6 +121,16 @@ def _discover_models() -> list[dict]:
         if path.suffix.lower() not in (".safetensors", ".gguf") or any(m in low for m in _AUX_MARKERS):
             continue
         try:
+            size = path.stat().st_size
+        except OSError:
+            continue
+        if size < 64:
+            # a fetcher's failure placeholder ("Entry not found" as 15 bytes of .safetensors) is not a
+            # checkpoint: listing it as a 0.0 GB model is how the QA sweep met a phantom p-h3-image_bf16
+            # (Z-844, NW-2). A real weights file's own header is larger than this bound on its own.
+            print(f"[catalogue] refusing unreadable weights file '{path.name}' ({size} bytes is no checkpoint)", flush=True)
+            continue
+        try:
             rel_parent = str(path.parent.relative_to(root)).replace("\\", "/")
             family = rel_parent.split("/")[0] if rel_parent != "." else "general"
         except ValueError:
