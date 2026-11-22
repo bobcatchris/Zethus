@@ -633,9 +633,16 @@ Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bC
   ++impl.position;
   auto final_norm = gguf_vector(file, "output_norm.weight");
   if (!final_norm) return std::move(final_norm).take_error();
+  if (std::getenv("ZETHUS_QWEN9B_DUMP_FINAL")) {
+    std::FILE* f = std::fopen("Temp/q9b_final_hidden.bin", "wb");
+    if (f != nullptr) { std::fwrite(x.data(), sizeof(float), x.size(), f); std::fclose(f); }
+  }
   q9b_rms_norm(x, final_norm.value(), cfg.eps, x);
-  const GgufTensorInfo* head = W("output.weight");
-  if (!head) return make_error(Errc::Corrupt, "qwen9b: output.weight missing");
+  // The GGUF stores a separate Q6_K output.weight, but the reference runtime ties the LM head
+  // to token_embd.weight (verified: output.weight.data_ptr() == token_embd.weight.data_ptr()).
+  // Use the same tensor so logits match the Python enhancer.
+  const GgufTensorInfo* head = W("token_embd.weight");
+  if (!head) return make_error(Errc::Corrupt, "qwen9b: token_embd.weight missing");
   std::vector<float> logits(cfg.vocab_size);
   auto r = gguf_matmul(file, *head, x, logits);
   if (!r) return std::move(r).take_error();
@@ -792,6 +799,8 @@ Result<EnhanceOutcome> Qwen9bEngine::enhance_prompt(std::string_view prompt,
       std::fprintf(stderr, "[qwen9b logits]");
       for (int i = 0; i < 10; ++i) std::fprintf(stderr, " %lld:%.3f", static_cast<long long>(top[i].second), top[i].first);
       std::fprintf(stderr, "\n");
+      std::FILE* f = std::fopen("Temp/q9b_logits.bin", "wb");
+      if (f != nullptr) { std::fwrite(logits.data(), sizeof(float), logits.size(), f); std::fclose(f); }
     }
 
     // Temperature 1.0 with top-p 0.9, matching the reference decoder's sampling.
