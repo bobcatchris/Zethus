@@ -1,0 +1,41 @@
+"""RED-LIGHT: Prompt+ (the prompt designer) must actually execute on the native core when one is
+connected. worker.py checked `client.peer_capabilities`, but ZethusCoreClient exposes `.capabilities`;
+the AttributeError was swallowed and every enhance job silently ran the Python worker instead.
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+failures = 0
+
+
+def check(name: str, ok: bool, detail: str = "") -> None:
+    global failures
+    print(("PASS" if ok else "FAIL"), name, ("" if ok else f"-- {detail}"))
+    if not ok:
+        failures += 1
+
+
+def main() -> int:
+    worker = (ROOT / "backend" / "app" / "engine" / "worker.py").read_text(encoding="utf-8")
+    check("A  worker reads the command list from client.capabilities",
+          'client.capabilities.get("commands", "")' in worker and "client.peer_capabilities" not in worker)
+    engine = (ROOT / "native" / "core" / "src" / "ipc_engine.cpp").read_text(encoding="utf-8")
+    q9 = (ROOT / "native" / "core" / "src" / "qwen9b_text.cpp").read_text(encoding="utf-8")
+    check("B  native core does not advertise the unimplemented enhance_prompt command",
+          'add("commands", "generate,cancel,settings,ping,shutdown")' in engine and
+          '"generate,cancel,settings,enhance_prompt' not in engine)
+    check("B  native qwen9b enhancer is pinned as non-functional (no GGUF load, random tokens)",
+          "native text encoder is not implemented" in q9 and "rng() % 1000" in q9)
+
+    client_src = (ROOT / "backend" / "app" / "engine" / "ipc" / "native_client.py").read_text(encoding="utf-8")
+    check("C  ZethusCoreClient exposes .capabilities from the events channel",
+          "self.capabilities" in client_src and "self.capabilities: dict[str, str] = dict(events.peer_capabilities" in client_src)
+    print("ALL PASSED" if failures == 0 else f"{failures} FAILED")
+    return 0 if failures == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

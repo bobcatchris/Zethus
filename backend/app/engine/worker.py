@@ -774,7 +774,7 @@ class EngineWorker:
         try:
             from .ipc import ZethusCoreClient
             client = ZethusCoreClient.connect(timeout_s=0.5)
-            commands = client.peer_capabilities.get("commands", "").split(",")
+            commands = client.capabilities.get("commands", "").split(",")
             if "enhance_prompt" in commands:
                 try:
                     res = client.run_enhance_prompt(job, emit=self.emit, cancel_flag=flag)

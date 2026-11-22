@@ -471,7 +471,10 @@ Capabilities JobEngine::capabilities() const {
   add("backend.version", description_.version);
   add("workload", "protocol_conformance");
   add("produces_media", "false");
-  add("commands", "generate,cancel,settings,enhance_prompt,ping,shutdown");
+  // enhance_prompt is deliberately NOT advertised: the native qwen9b enhancer is a stub that
+  // cannot load the GGUF checkpoint and would emit random tokens (a fabricated prompt). The
+  // gateway's Prompt+ path must keep using the real Python implementation until this is built.
+  add("commands", "generate,cancel,settings,ping,shutdown");
   add("unsupported_commands", "upscale,benchmark");
   add("conformance_model_ids", "mock,conformance");
   bool core_text_advertised = false;
