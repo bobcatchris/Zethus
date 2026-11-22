@@ -533,8 +533,15 @@ Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bC
       auto qn = gguf_vector(file, p + "attn_q_norm.weight");
       auto kn = gguf_vector(file, p + "attn_k_norm.weight");
       if (!qn || !kn) return make_error(Errc::Corrupt, "qwen9b: QK norms missing");
-      q9b_rms_norm({qg.data(), 4096}, qn.value(), cfg.eps, {qg.data(), 4096});
-      q9b_rms_norm({k.data(), 1024}, kn.value(), cfg.eps, {k.data(), 1024});
+      // QK norm is per head over head_dim (256), not over the whole projection.
+      for (std::uint32_t h = 0; h < kQHeads; ++h) {
+        float* row = qg.data() + static_cast<std::size_t>(h) * kHeadDim * 2;
+        q9b_rms_norm({row, kHeadDim}, qn.value(), cfg.eps, {row, kHeadDim});
+      }
+      for (std::uint32_t h = 0; h < kKVHeads; ++h) {
+        float* row = k.data() + static_cast<std::size_t>(h) * kHeadDim;
+        q9b_rms_norm({row, kHeadDim}, kn.value(), cfg.eps, {row, kHeadDim});
+      }
       // Partial RoPE: the first 64 of 256 head dims, theta 1e7 (config.rope_parameters).
       {
         constexpr std::uint32_t rotary_dim = 64, half = rotary_dim / 2;
@@ -564,8 +571,9 @@ Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bC
       }
       for (std::uint32_t h = 0; h < kQHeads; ++h) {
         const std::uint32_t kh = h / (kQHeads / kKVHeads);
-        const float* qh = qg.data() + static_cast<std::size_t>(h) * kHeadDim;
-        const float* gate = qg.data() + 4096 + static_cast<std::size_t>(h) * kHeadDim;
+        // attn_q emits [q0,g0,q1,g1,...] with each half head_dim (256) wide.
+        const float* qh = qg.data() + static_cast<std::size_t>(h) * kHeadDim * 2;
+        const float* gate = qh + kHeadDim;
         const float scale = 1.0f / std::sqrt(static_cast<float>(kHeadDim));
         std::vector<float> scores(pos + 1);
         for (std::uint32_t t = 0; t <= pos; ++t) {
