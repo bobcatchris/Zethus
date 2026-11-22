@@ -46,6 +46,25 @@ Moving matmuls to the GPU additionally needs a Q4_K device-dequant op: the ABI h
 but no Q4_K equivalent, and the Prompt+ GGUF is mostly Q4_K. That is a separate
 ABI + validation + HIP-kernel change.
 
+## Final numeric status (2026-11-22)
+Despite the fixes above, the decoder is **still not numerically equivalent** to the Python
+enhancer. With the identical 95-token prompt:
+- final hidden state correlation ~0.04 (Python vs native)
+- logits correlation ~0.02; argmax 32 (`A`) in Python vs an unrelated token in native
+- generated text remains incoherent
+
+Additional bugs found and fixed during this pass:
+9. `attn_q` emits interleaved `[q0,g0,q1,g1,...]` per head; the code split it into two flat halves.
+10. QK-norm (like the gated norm) is per 256-dim head, not over the whole projection.
+11. The reference runtime ties the LM head to `token_embd.weight` despite a separate Q6_K
+    `output.weight` in the GGUF.
+
+The Python reference that matters is the vLLM-style engine (`llm.step()`) used by
+`prompt_plus.rewrite`; the raw `model(...)` path with a `DynamicCache` is a different execution
+path (chunked GDN, no tiled layout), so it is not a valid oracle for the real kernel layout.
+Building a comparison harness against the actual engine runtime is a separate large task.
+
 ## Decision
 Keep Prompt+ on the Python worker until native output is validated against the real engine.
 Do not advertise `enhance_prompt`. The guard probe `probe_prompt_enhancer_native.py` pins that.
+`native_suite.py` 27/0 and `ci_check.py` GREEN at commit `0cc8a089f`.
