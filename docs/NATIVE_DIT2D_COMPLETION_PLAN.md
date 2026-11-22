@@ -185,6 +185,20 @@ checkout has no `wt-merge` worktree — the main tree is the launcher tree. The 
 card is M1's (`M1-055`), which an M4 agent must not touch (rule 8); the lead creates/moves an M4 card
 to `landing` for owner review. No agent self-promotes a card to `done`.
 
+**Prompt+ (prompt designer) is NOT native — separate scope (2026-11-21).** A real
+`POST /api/v1/prompt/enhance` was tested. The native core advertises an `enhance_prompt` command,
+but its `qwen9b` implementation is a stub: `Qwen9bEngine::load` only looks for safetensors while the
+real Prompt+ checkpoint is a GGUF (`Qwen3_5_9B_Abliterated/*.gguf`), and when it does run it emits
+**random tokens**, not a rewrite. Routing Prompt+ to it would fabricate output. Also found a real
+bug: `worker.py` read `client.peer_capabilities` but `ZethusCoreClient` exposes `.capabilities`, so
+the native check always raised and was swallowed (this had accidentally kept Prompt+ on the working
+Python path). Fixed the attribute, then removed `enhance_prompt` from the core's advertised commands
+so Prompt+ deliberately uses the real Python implementation. Red-light probe
+`tools/ops/probe_prompt_enhancer_native.py` pins both facts (registered in `ci_check.py`). A real
+enhance request after the fix completed with a genuine rewrite in 9.6 s. Making the prompt designer
+genuinely native is a separate, substantial project (GGUF Qwen3.5 9B + linear-attention inference in
+C++), **not** part of the six-family native generation work declared complete here.
+
 The original text of items 3.4-3.6 follows for the record.
 All current receipts prove finiteness, shape and no spill — not that the image is the worker's.
 Add a comparison harness (host, no new ABI) that runs the worker's reference for one fixed
