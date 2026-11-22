@@ -769,6 +769,26 @@ def check_cmdq_reader_exit():
         return False
     return True
 
+def check_qwen21_loras():
+    """Qwen 2.1 native LoRAs: verified files, adapter-accepting routes, DiT reachable layers."""
+    print("\n--- Qwen 2.1 native LoRAs ---")
+    probe = ROOT / "tools" / "ops" / "probe_qwen21_loras.py"
+    if not probe.is_file():
+        log("probe_qwen21_loras.py: probe file missing (a renamed probe is a failure, not a skip)", ok=False)
+        return False
+    try:
+        res = subprocess.run([sys.executable, str(probe)], cwd=str(ROOT),
+                             capture_output=True, text=True, timeout=120)
+    except subprocess.TimeoutExpired:
+        log("probe_qwen21_loras.py: exceeded 120 s and was killed", ok=False)
+        return False
+    ok = res.returncode == 0 and "ALL PASSED" in res.stdout
+    log(f"probe_qwen21_loras.py: exit {res.returncode}", ok=ok)
+    if not ok:
+        print((res.stdout + res.stderr)[-2000:])
+    return ok
+
+
 def check_prompt_enhancer_native():
     """Prompt+ must not be routed to the non-functional native qwen9b stub."""
     print("\n--- Prompt+ native routing guard ---")
@@ -1517,11 +1537,12 @@ def main():
     vae_ok = check_native_dit_vae()
     retired_ok = check_native_dit_worker_retired()
     pe_ok = check_prompt_enhancer_native()
+    lora_ok = check_qwen21_loras()
     nv_ok = check_native_suite()
     gw_ok = check_gateway_pins()
     cp_ok = check_cheap_cpu_probes()
     print("\n==========================================")
-    if f_ok and b_ok and p_ok and m_ok and d_ok and n_ok and u_ok and r_ok and ps_ok and ti_ok and lp_ok and cq_ok and hp_ok and dp_ok and vae_ok and retired_ok and pe_ok and nv_ok and gw_ok and cp_ok:
+    if f_ok and b_ok and p_ok and m_ok and d_ok and n_ok and u_ok and r_ok and ps_ok and ti_ok and lp_ok and cq_ok and hp_ok and dp_ok and vae_ok and retired_ok and pe_ok and lora_ok and nv_ok and gw_ok and cp_ok:
         print("[VERDICT: GREEN] All local CI checks passed." + (" (stage 1 skipped by --skip-frontend)" if skip_frontend else ""))
         sys.exit(0)
     else:
