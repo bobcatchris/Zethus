@@ -176,14 +176,33 @@ Result<std::vector<float>> gguf_vector(const GgufFile& file, const std::string& 
 }
 
 // --------------------------------------------------------------------------- host math
+// The Prompt+ GGUF stores the 32 value heads and the 32 SSM params in tiled order
+// [v0,v16,v1,v17,...] (v_head_reordered / ssm_param_reordered). Convert a grouped head index to
+// its tiled checkpoint index: tiled = (grouped % 2) * 16 + grouped / 2.
+inline std::uint32_t v_head_tiled(std::uint32_t grouped) {
+  return (grouped % 2) * 16u + grouped / 2u;
+}
+
 inline float sigmoid_f(float x) { return 1.0f / (1.0f + std::exp(-x)); }
 inline float softplus_f(float x) { return x > 20.0f ? x : std::log1p(std::exp(x)); }
 
-void q9b_rms_norm(std::span<const float> in, std::span<const float> weight, float eps, std::span<float> out) {
+void q9b_rms_norm_impl(std::span<const float> in, std::span<const float> weight, float eps,
+                       std::span<float> out, bool plus_one) {
   double ss = 0.0;
   for (std::size_t i = 0; i < in.size(); ++i) ss += static_cast<double>(in[i]) * in[i];
   const float inv = static_cast<float>(1.0 / std::sqrt(ss / static_cast<double>(in.size()) + eps));
-  for (std::size_t i = 0; i < in.size(); ++i) out[i] = in[i] * inv * (i < weight.size() ? weight[i] : 1.0f);
+  for (std::size_t i = 0; i < in.size(); ++i) {
+    const float w = i < weight.size() ? weight[i] : 0.0f;
+    out[i] = in[i] * inv * (plus_one ? (1.0f + w) : w);
+  }
+}
+// Qwen3_5RMSNorm (input, post-attention, QK, final) is zero-initialized and applied as 1 + weight.
+inline void q9b_rms_norm(std::span<const float> in, std::span<const float> weight, float eps, std::span<float> out) {
+  q9b_rms_norm_impl(in, weight, eps, out, true);
+}
+// Qwen3_5RMSNormGated (the recurrent value-head norm) uses the raw weight before the silu gate.
+inline void q9b_rms_norm_gated(std::span<const float> in, std::span<const float> weight, float eps, std::span<float> out) {
+  q9b_rms_norm_impl(in, weight, eps, out, false);
 }
 
 // y = W * x, W stored row-major [rows, cols].
@@ -350,7 +369,7 @@ Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bC
     const std::string p = "blk." + std::to_string(l) + ".";
     auto& st = impl.layers[l];
     if (!st.initialized) {
-      st.conv.assign(8192 * 4, 0.0f);
+      st.conv.assign(8192 * 3, 0.0f);
       st.rec.assign(static_cast<std::size_t>(kVHeads) * kVDim * kVDim, 0.0f);
       st.k_cache.resize(kKVHeads);
       st.v_cache.resize(kKVHeads);
@@ -375,23 +394,21 @@ Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bC
       std::vector<float> a(kVHeads), b(kVHeads);
       { auto r = gguf_matmul(file, *wa, xn, a); if (!r) return std::move(r).take_error(); }
       { auto r = gguf_matmul(file, *wb, xn, b); if (!r) return std::move(r).take_error(); }
-
       // Depthwise causal conv1d (kernel 4), silu, over the concatenated q/k/v channels.
       auto conv_w = gguf_vector(file, p + "ssm_conv1d.weight");
       if (!conv_w || conv_w.value().size() < 8192 * 4) return make_error(Errc::Corrupt, "qwen9b: conv1d missing");
       const auto& cw = conv_w.value();
       for (int c = 0; c < 8192; ++c) {
-        float acc = 0.0f;
-        float hist[4] = {st.conv[static_cast<std::size_t>(c) * 4], st.conv[static_cast<std::size_t>(c) * 4 + 1],
-                         st.conv[static_cast<std::size_t>(c) * 4 + 2], st.conv[static_cast<std::size_t>(c) * 4 + 3]};
-        for (int k = 0; k < 4; ++k) {
-          const float xv = (k == 3) ? qkv[static_cast<std::size_t>(c)] : hist[k + 1];
-          acc += cw[static_cast<std::size_t>(c) * 4 + k] * xv;
-        }
-        st.conv[static_cast<std::size_t>(c) * 4 + 0] = hist[1];
-        st.conv[static_cast<std::size_t>(c) * 4 + 1] = hist[2];
-        st.conv[static_cast<std::size_t>(c) * 4 + 2] = hist[3];
-        st.conv[static_cast<std::size_t>(c) * 4 + 3] = qkv[static_cast<std::size_t>(c)];
+        // conv holds the three previous inputs [x(t-3), x(t-2), x(t-1)] for this channel.
+        float* state = st.conv.data() + static_cast<std::size_t>(c) * 3;
+        const float xt = qkv[static_cast<std::size_t>(c)];
+        float acc = cw[static_cast<std::size_t>(c) * 4 + 0] * state[0]
+                  + cw[static_cast<std::size_t>(c) * 4 + 1] * state[1]
+                  + cw[static_cast<std::size_t>(c) * 4 + 2] * state[2]
+                  + cw[static_cast<std::size_t>(c) * 4 + 3] * xt;
+        state[0] = state[1];
+        state[1] = state[2];
+        state[2] = xt;
         qkv[static_cast<std::size_t>(c)] = acc / (1.0f + std::exp(-acc));
       }
 
@@ -438,10 +455,13 @@ Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bC
 
       auto ssn = gguf_vector(file, p + "ssm_norm.weight");
       if (!ssn) return std::move(ssn).take_error();
-      q9b_rms_norm(out, ssn.value(), cfg.eps, out);
+      q9b_rms_norm_gated(out, ssn.value(), cfg.eps, out);
       for (std::uint32_t h = 0; h < kVHeads; ++h) {
         float* row = out.data() + static_cast<std::size_t>(h) * kVDim;
-        for (std::uint32_t j = 0; j < kVDim; ++j) row[j] *= sigmoid_f(z[static_cast<std::size_t>(h) * kVDim + j]);
+        for (std::uint32_t j = 0; j < kVDim; ++j) {
+          const float gz = z[static_cast<std::size_t>(h) * kVDim + j];
+          row[j] *= gz / (1.0f + std::exp(-gz));  // Qwen3_5RMSNormGated uses silu(z)
+        }
       }
       const GgufTensorInfo* wo = W(p + "ssm_out.weight");
       if (!wo) return make_error(Errc::Corrupt, "qwen9b: ssm_out missing");
@@ -645,9 +665,20 @@ Result<EnhanceOutcome> Qwen9bEngine::enhance_prompt(std::string_view prompt,
   const auto start = std::chrono::steady_clock::now();
   const std::string instructions = format_instructions(family, generation_kind);
 
-  std::string full_prompt = "<|im_start|>system\n" + instructions + "<|im_end|>\n<|im_start|>user\n" + std::string(prompt) + "<|im_end|>\n<|im_start|>assistant\n";
+  // The tokenizer chat template (enable_thinking=False) ends the assistant turn with the
+  // empty think block. Without it the model is in an unexpected state and emits garbage.
+  std::string full_prompt = "<|im_start|>system\n" + instructions + "<|im_end|>\n<|im_start|>user\n"
+      + std::string(prompt) + "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n";
   auto enc = impl_->tokenizer->encode(full_prompt, true);
   if (!enc) return std::move(enc).take_error();
+  if (std::getenv("ZETHUS_QWEN9B_DUMP_TOKENS")) {
+    std::FILE* f = std::fopen("Temp/qwen9b_tokens.txt", "w");
+    if (f != nullptr) {
+      for (std::size_t i = 0; i < enc->ids.size(); ++i)
+        std::fprintf(f, "%lld\n", static_cast<long long>(enc->ids[i]));
+      std::fclose(f);
+    }
+  }
 
   if (!impl_->from_gguf) {
     return make_error(Errc::Unsupported, "qwen9b: the native decoder needs the GGUF checkpoint");
@@ -677,6 +708,16 @@ Result<EnhanceOutcome> Qwen9bEngine::enhance_prompt(std::string_view prompt,
   for (std::uint32_t step_i = 0; step_i < max_new_tokens; ++step_i) {
     if (cancel && cancel()) return make_error(Errc::Cancelled, "qwen9b: prompt enhancement cancelled");
     if (on_progress) on_progress(step_i + 1, max_new_tokens, "enhancing");
+    if (step_i == 0 && std::getenv("ZETHUS_QWEN9B_DUMP_LOGITS")) {
+      std::vector<std::pair<float, std::int64_t>> top;
+      for (std::size_t i = 0; i < logits.size(); ++i) top.emplace_back(logits[i], static_cast<std::int64_t>(i));
+      std::nth_element(top.begin(), top.begin() + 10, top.end(),
+                       [](const auto& a, const auto& b) { return a.first > b.first; });
+      std::sort(top.begin(), top.begin() + 10, [](const auto& a, const auto& b) { return a.first > b.first; });
+      std::fprintf(stderr, "[qwen9b logits]");
+      for (int i = 0; i < 10; ++i) std::fprintf(stderr, " %lld:%.3f", static_cast<long long>(top[i].second), top[i].first);
+      std::fprintf(stderr, "\n");
+    }
 
     // Temperature 1.0 with top-p 0.9, matching the reference decoder's sampling.
     std::vector<std::pair<float, std::int64_t>> ranked;

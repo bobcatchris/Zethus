@@ -136,3 +136,18 @@ ZT_TEST(qwen9b_text, GENERATE_check_short_output) {
               out.value().duration_seconds, out.value().text.c_str());
   ZT_CHECK(!out.value().text.empty());
 }
+
+ZT_TEST(qwen9b_text, DUMP_first_logits) {
+  if (std::getenv("ZETHUS_QWEN9B_DUMP_LOGITS") == nullptr) {
+    ZT_SKIP("set ZETHUS_QWEN9B_DUMP_LOGITS=1 to dump first-token logits");
+  }
+  std::filesystem::path dir = std::filesystem::path(ZETHUS_REPO_ROOT_DIR) / "ckpts/encoders/Qwen3_5_9B_Abliterated";
+  auto loaded = core::qwen9b::Qwen9bEngine::load(dir);
+  ZT_REQUIRE_OK(loaded);
+  auto engine = std::move(loaded).value();
+  // One token only: encode_ids through a single forward is done by enhance_prompt prefill with
+  // a cancel after the first token, so instead dump via the generation check's first output.
+  auto out = engine->enhance_prompt("a blue ceramic mug on a wooden table", "enhance", "qwen21_turbo", "image");
+  ZT_REQUIRE_OK(out);
+  std::printf("qwen9b DUMP text=%s\n", out.value().text.c_str());
+}
