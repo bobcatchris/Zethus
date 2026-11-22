@@ -76,8 +76,10 @@ class Qwen9bEngine {
 
   const Qwen9bConfig& config() const noexcept { return config_; }
 
- private:
+  // The decoder's host state is exposed so the forward helpers in qwen9b_text.cpp can drive it.
   struct Impl;
+
+ private:
   Qwen9bConfig config_;
   std::filesystem::path checkpoint_dir_;
   host::Context* context_{nullptr};

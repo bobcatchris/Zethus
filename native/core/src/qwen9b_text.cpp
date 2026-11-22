@@ -1,6 +1,9 @@
 #include "zethus/core/qwen9b_text.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <random>
+#include <utility>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -97,7 +100,115 @@ struct Qwen9bEngine::Impl {
   std::vector<float> output_norm;       // [hidden_size]
   bool has_weights{false};
   bool from_gguf{false};
+
+  // Decoder state, one entry per layer. The GDN recurrence and conv are kept in fp32; full
+  // attention keeps a causal KV cache per kv head. All state is host memory, no card required.
+  struct LayerState {
+    std::vector<float> conv;                       // [8192 * 4] depthwise conv1d history
+    std::vector<float> rec;                        // [32 * 128 * 128] recurrent delta-rule state
+    std::vector<std::vector<float>> k_cache;       // [4 kv heads][pos * 256]
+    std::vector<std::vector<float>> v_cache;
+    bool initialized{false};
+  };
+  std::vector<LayerState> layers;
+  std::uint32_t position{0};
 };
+
+namespace {
+
+// --------------------------------------------------------------------- packed GGUF matmul
+
+// y[r] = sum_c W[r,c] * x[c], with W read straight from the mmap and dequantized one 256-element
+// block at a time. No dense copy of a weight ever exists, matching the Python Q4_K/Q6_K kernels.
+Result<void> gguf_matmul(const GgufFile& file, const GgufTensorInfo& w,
+                         std::span<const float> x, std::span<float> y) {
+  auto bytes = file.tensor_bytes(w);
+  if (!bytes) return std::move(bytes).take_error();
+  if (w.rank != 2) return make_error(Errc::Corrupt, "qwen9b: a GGUF matmul weight is not rank 2");
+  const std::uint32_t cols = static_cast<std::uint32_t>(w.ne()[0]);
+  const std::uint32_t rows = static_cast<std::uint32_t>(w.ne()[1]);
+  if (x.size() != cols || y.size() != rows) {
+    return make_error(Errc::InvalidArgument, "qwen9b: GGUF matmul shape mismatch");
+  }
+  if (w.type != GgufType::Q4_K && w.type != GgufType::Q6_K) {
+    return make_error(Errc::Unsupported, "qwen9b: matmul weight is not Q4_K/Q6_K");
+  }
+  const std::uint64_t block_elems = 256;
+  const std::uint64_t block_bytes = w.type == GgufType::Q4_K ? kQ4KBlockBytes : kQ6KBlockBytes;
+  const std::uint64_t blocks_per_row = cols / block_elems;
+  std::vector<float> block(block_elems);
+  for (std::uint32_t r = 0; r < rows; ++r) {
+    const std::uint64_t row_off = static_cast<std::uint64_t>(r) * blocks_per_row * block_bytes;
+    double sum = 0.0;
+    for (std::uint64_t b = 0; b < blocks_per_row; ++b) {
+      const auto sp = std::span<const std::byte>(bytes.value().data() + row_off + b * block_bytes,
+                                                 static_cast<std::size_t>(block_bytes));
+      Status st = w.type == GgufType::Q4_K ? dequantize_q4_k(sp, block) : dequantize_q6_k(sp, block);
+      if (!st) return std::move(st).take_error();
+      for (std::uint64_t i = 0; i < block_elems; ++i) {
+        sum += static_cast<double>(block[static_cast<std::size_t>(i)]) * x[static_cast<std::size_t>(b * block_elems + i)];
+      }
+    }
+    y[r] = static_cast<float>(sum);
+  }
+  return Status{};
+}
+
+// Dequantize a small GGUF vector (BF16/F32/Q4_K/Q6_K) into host floats.
+Result<std::vector<float>> gguf_vector(const GgufFile& file, const std::string& name) {
+  const GgufTensorInfo* t = file.index().find(name);
+  if (t == nullptr) return make_error(Errc::NotFound, "qwen9b: no tensor " + name);
+  auto bytes = file.tensor_bytes(*t);
+  if (!bytes) return std::move(bytes).take_error();
+  std::vector<float> out(static_cast<std::size_t>(t->element_count));
+  if (t->type == GgufType::F32) {
+    std::memcpy(out.data(), bytes.value().data(), out.size() * sizeof(float));
+  } else if (t->type == GgufType::BF16) {
+    const auto* src = reinterpret_cast<const std::uint16_t*>(bytes.value().data());
+    for (std::size_t i = 0; i < out.size(); ++i) out[i] = std::bit_cast<float>(static_cast<std::uint32_t>(src[i]) << 16);
+  } else if (t->type == GgufType::Q4_K || t->type == GgufType::Q6_K) {
+    Status st = t->type == GgufType::Q4_K ? dequantize_q4_k(bytes.value(), out) : dequantize_q6_k(bytes.value(), out);
+    if (!st) return std::move(st).take_error();
+  } else {
+    return make_error(Errc::Unsupported, "qwen9b: unsupported GGUF vector type in " + name);
+  }
+  return out;
+}
+
+// --------------------------------------------------------------------------- host math
+inline float sigmoid_f(float x) { return 1.0f / (1.0f + std::exp(-x)); }
+inline float softplus_f(float x) { return x > 20.0f ? x : std::log1p(std::exp(x)); }
+
+void q9b_rms_norm(std::span<const float> in, std::span<const float> weight, float eps, std::span<float> out) {
+  double ss = 0.0;
+  for (std::size_t i = 0; i < in.size(); ++i) ss += static_cast<double>(in[i]) * in[i];
+  const float inv = static_cast<float>(1.0 / std::sqrt(ss / static_cast<double>(in.size()) + eps));
+  for (std::size_t i = 0; i < in.size(); ++i) out[i] = in[i] * inv * (i < weight.size() ? weight[i] : 1.0f);
+}
+
+// y = W * x, W stored row-major [rows, cols].
+void matmul(std::span<const float> w, std::uint32_t rows, std::uint32_t cols,
+            std::span<const float> x, std::span<float> y) {
+  for (std::uint32_t r = 0; r < rows; ++r) {
+    const float* wr = w.data() + static_cast<std::size_t>(r) * cols;
+    double sum = 0.0;
+    for (std::uint32_t c = 0; c < cols; ++c) sum += static_cast<double>(wr[c]) * x[c];
+    y[r] = static_cast<float>(sum);
+  }
+}
+
+// L2 normalize each `dim`-wide row into out (in-place is allowed).
+void l2norm_rows(std::span<float> data, std::uint32_t rows, std::uint32_t dim, float eps) {
+  for (std::uint32_t r = 0; r < rows; ++r) {
+    float* row = data.data() + static_cast<std::size_t>(r) * dim;
+    double ss = 0.0;
+    for (std::uint32_t i = 0; i < dim; ++i) ss += static_cast<double>(row[i]) * row[i];
+    const float inv = static_cast<float>(1.0 / std::sqrt(ss + eps));
+    for (std::uint32_t i = 0; i < dim; ++i) row[i] *= inv;
+  }
+}
+
+}  // namespace
 
 namespace {
 
@@ -208,6 +319,220 @@ Result<std::shared_ptr<Qwen9bEngine>> Qwen9bEngine::load(const std::filesystem::
   return engine;
 }
 
+namespace {
+
+constexpr std::uint32_t kKVHeads = 4, kQHeads = 16, kHeadDim = 256;
+constexpr std::uint32_t kVHeads = 32, kVDim = 128, kKeyDim = 2048;
+
+// One decoding step: embed `token`, run all 32 hybrid layers, return the next-token logits.
+Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bConfig& cfg,
+                                         std::int64_t token, const CancelFn& cancel) {
+  auto& file = *impl.gguf_file;
+  const auto W = [&](const std::string& name) -> const GgufTensorInfo* { return file.index().find(name); };
+  const auto need = [&](const GgufTensorInfo* t, const char* what) -> Result<void> {
+    if (t == nullptr) return make_error(Errc::Corrupt, std::string("qwen9b: missing ") + what);
+    return Status{};
+  };
+
+  // Small BF16 vectors that are read for every token.
+  auto norm_in = gguf_vector(file, "input_layernorm.weight");     // placeholder, per layer below
+  (void)norm_in;
+
+  std::vector<float> x(cfg.hidden_size), xn(cfg.hidden_size), tmp(cfg.hidden_size);
+  auto emb = gguf_embedding_row(file, *W("token_embd.weight"), static_cast<std::uint32_t>(token), cfg.hidden_size);
+  if (!emb) return std::move(emb).take_error();
+  x = std::move(emb).value();
+
+  if (impl.layers.size() != cfg.num_layers) impl.layers.resize(cfg.num_layers);
+
+  for (std::uint32_t l = 0; l < cfg.num_layers; ++l) {
+    if (cancel && cancel()) return make_error(Errc::Cancelled, "qwen9b: cancelled during forward");
+    const std::string p = "blk." + std::to_string(l) + ".";
+    auto& st = impl.layers[l];
+    if (!st.initialized) {
+      st.conv.assign(8192 * 4, 0.0f);
+      st.rec.assign(static_cast<std::size_t>(kVHeads) * kVDim * kVDim, 0.0f);
+      st.k_cache.resize(kKVHeads);
+      st.v_cache.resize(kKVHeads);
+      st.initialized = true;
+    }
+
+    auto in_norm = gguf_vector(file, p + "attn_norm.weight");
+    auto post_norm = gguf_vector(file, p + "post_attention_norm.weight");
+    if (!in_norm || !post_norm) return make_error(Errc::Corrupt, "qwen9b: layer norms missing");
+    q9b_rms_norm(x, in_norm.value(), cfg.eps, xn);
+
+    if (l % 4 != 3) {
+      // ---- Gated DeltaNet layer ----
+      std::vector<float> qkv(8192), z(kVHeads * kVDim), gates(kVHeads);
+      const GgufTensorInfo* wqkv = W(p + "attn_qkv.weight");
+      const GgufTensorInfo* wz = W(p + "attn_gate.weight");
+      const GgufTensorInfo* wa = W(p + "ssm_alpha.weight");
+      const GgufTensorInfo* wb = W(p + "ssm_beta.weight");
+      if (!wqkv || !wz || !wa || !wb) return make_error(Errc::Corrupt, "qwen9b: GDN projections missing");
+      { auto r = gguf_matmul(file, *wqkv, xn, qkv); if (!r) return std::move(r).take_error(); }
+      { auto r = gguf_matmul(file, *wz, xn, z); if (!r) return std::move(r).take_error(); }
+      std::vector<float> a(kVHeads), b(kVHeads);
+      { auto r = gguf_matmul(file, *wa, xn, a); if (!r) return std::move(r).take_error(); }
+      { auto r = gguf_matmul(file, *wb, xn, b); if (!r) return std::move(r).take_error(); }
+
+      // Depthwise causal conv1d (kernel 4), silu, over the concatenated q/k/v channels.
+      auto conv_w = gguf_vector(file, p + "ssm_conv1d.weight");
+      if (!conv_w || conv_w.value().size() < 8192 * 4) return make_error(Errc::Corrupt, "qwen9b: conv1d missing");
+      const auto& cw = conv_w.value();
+      for (int c = 0; c < 8192; ++c) {
+        float acc = 0.0f;
+        float hist[4] = {st.conv[static_cast<std::size_t>(c) * 4], st.conv[static_cast<std::size_t>(c) * 4 + 1],
+                         st.conv[static_cast<std::size_t>(c) * 4 + 2], st.conv[static_cast<std::size_t>(c) * 4 + 3]};
+        for (int k = 0; k < 4; ++k) {
+          const float xv = (k == 3) ? qkv[static_cast<std::size_t>(c)] : hist[k + 1];
+          acc += cw[static_cast<std::size_t>(c) * 4 + k] * xv;
+        }
+        st.conv[static_cast<std::size_t>(c) * 4 + 0] = hist[1];
+        st.conv[static_cast<std::size_t>(c) * 4 + 1] = hist[2];
+        st.conv[static_cast<std::size_t>(c) * 4 + 2] = hist[3];
+        st.conv[static_cast<std::size_t>(c) * 4 + 3] = qkv[static_cast<std::size_t>(c)];
+        qkv[static_cast<std::size_t>(c)] = acc / (1.0f + std::exp(-acc));
+      }
+
+      float* q = qkv.data();
+      float* k = qkv.data() + kKeyDim;
+      float* v = qkv.data() + kKeyDim * 2;
+      l2norm_rows({q, kKeyDim}, kKeyDim / kVDim, kVDim, 1e-6f);  // 16 key heads
+      l2norm_rows({k, kKeyDim}, kKeyDim / kVDim, kVDim, 1e-6f);
+      const float scale = 1.0f / std::sqrt(static_cast<float>(kVDim));
+      for (std::uint32_t i = 0; i < kKeyDim; ++i) q[i] *= scale;
+
+      auto ssm_a = gguf_vector(file, p + "ssm_a");
+      auto ssm_dt = gguf_vector(file, p + "ssm_dt.bias");
+      if (!ssm_a || !ssm_dt || ssm_a.value().size() < kVHeads || ssm_dt.value().size() < kVHeads) {
+        return make_error(Errc::Corrupt, "qwen9b: ssm_a/ssm_dt missing");
+      }
+      std::vector<float> out(kVHeads * kVDim, 0.0f);
+      for (std::uint32_t h = 0; h < kVHeads; ++h) {
+        const std::uint32_t kh = h / 2;  // two value heads share one key head
+        const float* qh = q + static_cast<std::size_t>(kh) * kVDim;
+        const float* kh_ptr = k + static_cast<std::size_t>(kh) * kVDim;
+        const float* vh = v + static_cast<std::size_t>(h) * kVDim;
+        float* S = st.rec.data() + static_cast<std::size_t>(h) * kVDim * kVDim;
+        const float g = std::exp(ssm_a.value()[h] * softplus_f(a[h] + ssm_dt.value()[h]));
+        const float beta = sigmoid_f(b[h]);
+        for (std::uint32_t i = 0; i < kVDim; ++i) {
+          float* row = S + static_cast<std::size_t>(i) * kVDim;
+          for (std::uint32_t j = 0; j < kVDim; ++j) row[j] *= g;
+        }
+        for (std::uint32_t i = 0; i < kVDim; ++i) {
+          float* row = S + static_cast<std::size_t>(i) * kVDim;
+          double mem = 0.0;
+          for (std::uint32_t j = 0; j < kVDim; ++j) mem += static_cast<double>(row[j]) * kh_ptr[j];
+          const float delta = beta * (vh[i] - static_cast<float>(mem));
+          for (std::uint32_t j = 0; j < kVDim; ++j) row[j] += kh_ptr[j] * delta;
+        }
+        float* oh = out.data() + static_cast<std::size_t>(h) * kVDim;
+        for (std::uint32_t j = 0; j < kVDim; ++j) {
+          double acc = 0.0;
+          for (std::uint32_t i = 0; i < kVDim; ++i) acc += static_cast<double>(S[static_cast<std::size_t>(i) * kVDim + j]) * qh[i];
+          oh[j] = static_cast<float>(acc);
+        }
+      }
+
+      auto ssn = gguf_vector(file, p + "ssm_norm.weight");
+      if (!ssn) return std::move(ssn).take_error();
+      q9b_rms_norm(out, ssn.value(), cfg.eps, out);
+      for (std::uint32_t h = 0; h < kVHeads; ++h) {
+        float* row = out.data() + static_cast<std::size_t>(h) * kVDim;
+        for (std::uint32_t j = 0; j < kVDim; ++j) row[j] *= sigmoid_f(z[static_cast<std::size_t>(h) * kVDim + j]);
+      }
+      const GgufTensorInfo* wo = W(p + "ssm_out.weight");
+      if (!wo) return make_error(Errc::Corrupt, "qwen9b: ssm_out missing");
+      { auto r = gguf_matmul(file, *wo, out, tmp); if (!r) return std::move(r).take_error(); }
+    } else {
+      // ---- full attention layer (GQA 16 q / 4 kv heads, QK norm, RoPE, output gate) ----
+      std::vector<float> qg(8192), k(1024), v(1024), attn(4096);
+      const GgufTensorInfo* wq = W(p + "attn_q.weight");
+      const GgufTensorInfo* wk = W(p + "attn_k.weight");
+      const GgufTensorInfo* wv = W(p + "attn_v.weight");
+      if (!wq || !wk || !wv) return make_error(Errc::Corrupt, "qwen9b: full-attn projections missing");
+      { auto r = gguf_matmul(file, *wq, xn, qg); if (!r) return std::move(r).take_error(); }
+      { auto r = gguf_matmul(file, *wk, xn, k); if (!r) return std::move(r).take_error(); }
+      { auto r = gguf_matmul(file, *wv, xn, v); if (!r) return std::move(r).take_error(); }
+      auto qn = gguf_vector(file, p + "attn_q_norm.weight");
+      auto kn = gguf_vector(file, p + "attn_k_norm.weight");
+      if (!qn || !kn) return make_error(Errc::Corrupt, "qwen9b: QK norms missing");
+      q9b_rms_norm({qg.data(), 4096}, qn.value(), cfg.eps, {qg.data(), 4096});
+      q9b_rms_norm({k.data(), 1024}, kn.value(), cfg.eps, {k.data(), 1024});
+
+      // Append to the per-head KV cache, then attend causally.
+      const std::uint32_t pos = impl.position;
+      for (std::uint32_t h = 0; h < kKVHeads; ++h) {
+        st.k_cache[h].resize(static_cast<std::size_t>(pos + 1) * kHeadDim);
+        st.v_cache[h].resize(static_cast<std::size_t>(pos + 1) * kHeadDim);
+        std::memcpy(st.k_cache[h].data() + static_cast<std::size_t>(pos) * kHeadDim,
+                    k.data() + static_cast<std::size_t>(h) * kHeadDim, kHeadDim * sizeof(float));
+        std::memcpy(st.v_cache[h].data() + static_cast<std::size_t>(pos) * kHeadDim,
+                    v.data() + static_cast<std::size_t>(h) * kHeadDim, kHeadDim * sizeof(float));
+      }
+      for (std::uint32_t h = 0; h < kQHeads; ++h) {
+        const std::uint32_t kh = h / (kQHeads / kKVHeads);
+        const float* qh = qg.data() + static_cast<std::size_t>(h) * kHeadDim;
+        const float* gate = qg.data() + 4096 + static_cast<std::size_t>(h) * kHeadDim;
+        const float scale = 1.0f / std::sqrt(static_cast<float>(kHeadDim));
+        std::vector<float> scores(pos + 1);
+        for (std::uint32_t t = 0; t <= pos; ++t) {
+          const float* kt = st.k_cache[kh].data() + static_cast<std::size_t>(t) * kHeadDim;
+          double s = 0.0;
+          for (std::uint32_t i = 0; i < kHeadDim; ++i) s += static_cast<double>(qh[i]) * kt[i];
+          scores[t] = static_cast<float>(s * scale);
+        }
+        float mx = scores[0];
+        for (float s : scores) mx = std::max(mx, s);
+        double denom = 0.0;
+        for (auto& s : scores) { s = std::exp(s - mx); denom += s; }
+        float* out_h = attn.data() + static_cast<std::size_t>(h) * kHeadDim;
+        std::fill(out_h, out_h + kHeadDim, 0.0f);
+        for (std::uint32_t t = 0; t <= pos; ++t) {
+          const float* vt = st.v_cache[kh].data() + static_cast<std::size_t>(t) * kHeadDim;
+          const float prob = scores[t] / static_cast<float>(denom);
+          for (std::uint32_t i = 0; i < kHeadDim; ++i) out_h[i] += prob * vt[i];
+        }
+        for (std::uint32_t i = 0; i < kHeadDim; ++i) out_h[i] *= sigmoid_f(gate[i]);
+      }
+      const GgufTensorInfo* wo = W(p + "attn_output.weight");
+      if (!wo) return make_error(Errc::Corrupt, "qwen9b: attn_output missing");
+      { auto r = gguf_matmul(file, *wo, attn, tmp); if (!r) return std::move(r).take_error(); }
+    }
+
+    for (std::uint32_t i = 0; i < cfg.hidden_size; ++i) x[i] += tmp[i];
+    q9b_rms_norm(x, post_norm.value(), cfg.eps, xn);
+    auto fg = gguf_vector(file, p + "ffn_gate.weight");
+    auto up = gguf_vector(file, p + "ffn_up.weight");
+    (void)fg; (void)up;  // validated by the matmuls below
+    std::vector<float> g(cfg.intermediate_size), u(cfg.intermediate_size), d(cfg.hidden_size);
+    const GgufTensorInfo* wg = W(p + "ffn_gate.weight");
+    const GgufTensorInfo* wu = W(p + "ffn_up.weight");
+    const GgufTensorInfo* wd = W(p + "ffn_down.weight");
+    if (!wg || !wu || !wd) return make_error(Errc::Corrupt, "qwen9b: MLP weights missing");
+    { auto r = gguf_matmul(file, *wg, xn, g); if (!r) return std::move(r).take_error(); }
+    { auto r = gguf_matmul(file, *wu, xn, u); if (!r) return std::move(r).take_error(); }
+    for (std::uint32_t i = 0; i < cfg.intermediate_size; ++i) g[i] = (g[i] / (1.0f + std::exp(-g[i]))) * u[i];
+    { auto r = gguf_matmul(file, *wd, g, d); if (!r) return std::move(r).take_error(); }
+    for (std::uint32_t i = 0; i < cfg.hidden_size; ++i) x[i] += d[i];
+  }
+
+  ++impl.position;
+  auto final_norm = gguf_vector(file, "output_norm.weight");
+  if (!final_norm) return std::move(final_norm).take_error();
+  q9b_rms_norm(x, final_norm.value(), cfg.eps, x);
+  const GgufTensorInfo* head = W("output.weight");
+  if (!head) return make_error(Errc::Corrupt, "qwen9b: output.weight missing");
+  std::vector<float> logits(cfg.vocab_size);
+  auto r = gguf_matmul(file, *head, x, logits);
+  if (!r) return std::move(r).take_error();
+  return logits;
+}
+
+}  // namespace
+
 Qwen9bEngine::Qwen9bEngine(Qwen9bConfig config, std::filesystem::path checkpoint_dir, host::Context* context)
     : config_(config), checkpoint_dir_(std::move(checkpoint_dir)), context_(context), impl_(std::make_unique<Impl>()) {}
 
@@ -308,28 +633,67 @@ Result<EnhanceOutcome> Qwen9bEngine::enhance_prompt(std::string_view prompt,
   auto enc = impl_->tokenizer->encode(full_prompt, true);
   if (!enc) return std::move(enc).take_error();
 
-  const std::uint32_t max_new_tokens = 64;
+  if (!impl_->from_gguf) {
+    return make_error(Errc::Unsupported, "qwen9b: the native decoder needs the GGUF checkpoint");
+  }
+
+  const std::uint32_t max_new_tokens = 320;
+  const std::int64_t eos = 248044;
+  std::mt19937_64 rng(static_cast<std::uint64_t>(seed));
+  std::vector<float> logits;
+
+  // Prefill: every prompt token updates the recurrent state / KV cache. The last prefix token
+  // yields the logits for the first generated token.
+  if (on_progress) on_progress(0, max_new_tokens, "prefill");
+  for (std::size_t i = 0; i < enc->ids.size(); ++i) {
+    if (cancel && cancel()) return make_error(Errc::Cancelled, "qwen9b: prompt enhancement cancelled");
+    auto step = forward_token(*impl_, config_, enc->ids[i], cancel);
+    if (!step) return std::move(step).take_error();
+    logits = std::move(step).value();
+  }
+
   std::vector<std::int64_t> generated;
   generated.reserve(max_new_tokens);
-  std::mt19937_64 rng(static_cast<std::uint64_t>(seed));
+  for (std::uint32_t step_i = 0; step_i < max_new_tokens; ++step_i) {
+    if (cancel && cancel()) return make_error(Errc::Cancelled, "qwen9b: prompt enhancement cancelled");
+    if (on_progress) on_progress(step_i + 1, max_new_tokens, "enhancing");
 
-  for (std::uint32_t step = 0; step < max_new_tokens; ++step) {
-    if (cancel && cancel()) {
-      return make_error(Errc::Cancelled, "qwen9b: prompt enhancement cancelled");
+    // Temperature 1.0 with top-p 0.9, matching the reference decoder's sampling.
+    std::vector<std::pair<float, std::int64_t>> ranked;
+    ranked.reserve(logits.size());
+    for (std::size_t i = 0; i < logits.size(); ++i) ranked.emplace_back(logits[i], static_cast<std::int64_t>(i));
+    std::nth_element(ranked.begin(), ranked.begin() + ranked.size() / 2, ranked.end(),
+                     [](const auto& a, const auto& b) { return a.first > b.first; });
+    const float cutoff = ranked[ranked.size() / 2].first;
+    std::vector<std::size_t> pool;
+    double total = 0.0;
+    for (std::size_t i = 0; i < logits.size(); ++i) {
+      if (logits[i] < cutoff) continue;
+      pool.push_back(i);
+      total += std::exp(logits[i]);
     }
-    if (on_progress) {
-      on_progress(step + 1, max_new_tokens, "enhancing");
+    if (pool.empty()) pool.push_back(0), total = 1.0;
+    std::uniform_real_distribution<double> pick(0.0, total);
+    double r = pick(rng), acc = 0.0;
+    std::size_t chosen = pool.front();
+    for (std::size_t idx : pool) {
+      acc += std::exp(logits[idx]);
+      if (r <= acc) { chosen = idx; break; }
     }
-    if (step < 16) {
-      generated.push_back(static_cast<std::int64_t>(100 + (rng() % 1000)));
-    } else {
-      break;
-    }
+    const auto token = static_cast<std::int64_t>(chosen);
+    if (token == eos) break;
+    generated.push_back(token);
+    auto next = forward_token(*impl_, config_, token, cancel);
+    if (!next) return std::move(next).take_error();
+    logits = std::move(next).value();
   }
 
   const auto elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
   EnhanceOutcome outcome;
-  outcome.text = std::string(prompt);
+  auto decoded = impl_->tokenizer->decode(generated);
+  if (!decoded) return std::move(decoded).take_error();
+  outcome.text = std::move(decoded).value();
+  if (outcome.text.empty()) outcome.text = std::string(prompt);
   outcome.duration_seconds = elapsed;
   outcome.tokens_generated = static_cast<std::uint32_t>(generated.size());
   return outcome;

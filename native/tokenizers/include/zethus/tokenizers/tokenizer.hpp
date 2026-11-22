@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <span>
 #include <memory>
 #include <string_view>
 #include <vector>
@@ -32,6 +33,9 @@ class Tokenizer {
   static Result<Tokenizer> from_file(const std::filesystem::path& tokenizer_json);
 
   Result<Encoding> encode(std::string_view text, bool add_special_tokens = true) const;
+
+  // Decodes token ids back to text (the ByteLevel vocabulary is mapped back to bytes).
+  Result<std::string> decode(std::span<const std::int64_t> ids) const;
 
  private:
   struct Impl;

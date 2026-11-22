@@ -7,6 +7,14 @@
 #include "zethus/tokenizers/unicode.hpp"
 
 namespace zethus::tokenizers {
+
+std::string BpeModel::token_for(std::int64_t id) const {
+  for (const auto& [token, value] : vocab_) {
+    if (value == id) return token;
+  }
+  return {};
+}
+
 namespace {
 
 std::string merge_key(std::string_view a, std::string_view b) {

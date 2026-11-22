@@ -520,4 +520,41 @@ Result<Encoding> Tokenizer::encode(std::string_view text, bool add_special_token
   return enc;
 }
 
+Result<std::string> Tokenizer::decode(std::span<const std::int64_t> ids) const {
+  const Impl& impl = *impl_;
+  std::string out;
+  std::u32string pending;
+  auto flush = [&]() {
+    if (pending.empty()) return;
+    if (impl.pretok == Impl::PreTok::Qwen) {
+      out += from_byte_level(pending);
+    } else {
+      out += unicode::encode_utf8(pending);
+    }
+    pending.clear();
+  };
+  for (std::int64_t id : ids) {
+    std::string token;
+    if (impl.model_kind == Impl::ModelKind::Bpe) {
+      token = impl.bpe.token_for(id);
+    }
+    if (token.empty()) {
+      // Added tokens are stored as UTF-8 text; special tokens decode to their literal form.
+      for (const auto& t : impl.added) {
+        if (t.id == id) { token = unicode::encode_utf8(t.content); break; }
+      }
+    }
+    if (token.empty()) continue;
+    if (impl.pretok == Impl::PreTok::Qwen && impl.model_kind == Impl::ModelKind::Bpe) {
+      const auto cps = unicode::decode_utf8(token);
+      pending.insert(pending.end(), cps.begin(), cps.end());
+    } else {
+      flush();
+      out += token;
+    }
+  }
+  flush();
+  return out;
+}
+
 }  // namespace zethus::tokenizers

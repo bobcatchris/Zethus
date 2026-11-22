@@ -29,8 +29,10 @@ def main() -> int:
           '"generate,cancel,settings,enhance_prompt' not in engine)
     check("B  qwen9b now loads the Q4_K_M GGUF (real weights, not fabricated)",
           "GgufFile::open" in q9 and "Q4_K_M" in q9 and "dequantize_q4_k" in q9)
-    check("B  enhance_prompt still fabricates random tokens, so it stays unadvertised",
-          "rng() % 1000" in q9 and "native prompt enhancement is not implemented" in q9)
+    check("B  the decoder runs real hybrid layers, not a PRNG",
+          "rng() % 1000" not in q9 and "forward_token" in q9 and "ssm_out" in q9)
+    check("B  command stays unadvertised until native output is validated",
+          '"generate,cancel,settings,ping,shutdown"' in engine)
 
     client_src = (ROOT / "backend" / "app" / "engine" / "ipc" / "native_client.py").read_text(encoding="utf-8")
     check("C  ZethusCoreClient exposes .capabilities from the events channel",

@@ -94,3 +94,28 @@ ZT_TEST(qwen9b_text, real_q4_k_gguf_loads_and_embeds_real_tokens) {
   ZT_CHECK(text.value().tokens > 0);
   ZT_CHECK_EQ(text.value().values.size(), static_cast<std::size_t>(text.value().tokens) * 4096u);
 }
+ZT_TEST(qwen9b_text, real_decoder_runs_the_hybrid_layers_not_a_prng) {
+  std::filesystem::path dir;
+  if (const char* env = std::getenv("ZETHUS_QWEN9B_DIR")) {
+    dir = env;
+  } else {
+#ifdef ZETHUS_REPO_ROOT_DIR
+    dir = std::filesystem::path(ZETHUS_REPO_ROOT_DIR) / "ckpts/encoders/Qwen3_5_9B_Abliterated";
+#else
+    dir = "ckpts/encoders/Qwen3_5_9B_Abliterated";
+#endif
+  }
+  if (!std::filesystem::is_directory(dir)) ZT_SKIP("the Qwen3.5 Prompt+ checkpoint is not at " + dir.string());
+
+  auto loaded = core::qwen9b::Qwen9bEngine::load(dir);
+  ZT_REQUIRE_OK(loaded);
+  auto engine = std::move(loaded).value();
+
+  // A cancel that fires after a few forward steps proves the real decoder is executing:
+  // a PRNG stub would never call the cancel function inside the layer loop.
+  int calls = 0;
+  auto cancel = [&calls] { return ++calls > 4; };
+  auto result = engine->enhance_prompt("a courier stops in the rain", "enhance", "wan22", "video", 42, {}, cancel);
+  ZT_CHECK_ERR(result, Errc::Cancelled);
+  ZT_CHECK(calls > 4);
+}

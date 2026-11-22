@@ -34,6 +34,9 @@ class BpeModel {
 
   std::size_t vocab_size() const noexcept { return vocab_.size(); }
 
+  // The vocab symbol (byte-level UTF-8 for Qwen) for a token id, or empty when unknown.
+  std::string token_for(std::int64_t id) const;
+
  private:
   std::unordered_map<std::string, std::int64_t> vocab_;
   std::unordered_map<std::string, std::int64_t> merges_;  // key: a + '\0' + b
