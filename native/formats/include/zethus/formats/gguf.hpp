@@ -14,7 +14,7 @@
 // tensor's byte size follows from its shape and type, and that the tensors lie inside the data
 // region without overlapping (alignment gaps between tensors are legal in GGUF).
 //
-// Only the types this build reads are accepted: F32, F16, BF16 and Q6_K. Any other ggml type is
+// Only the types this build reads are accepted: F32, F16, BF16, Q4_K and Q6_K. Any other ggml type is
 // rejected as Errc::Unsupported naming the tensor and the type, so a future type is a deliberate
 // addition (one type-table entry plus its decoder), never a silent misread.
 //
@@ -48,6 +48,7 @@ namespace zethus {
 enum class GgufType : std::uint32_t {
   F32 = 0,
   F16 = 1,
+  Q4_K = 12,
   Q6_K = 14,
   BF16 = 30,
   Invalid = 0xffffffffu,
@@ -60,6 +61,11 @@ bool gguf_type_supported(std::uint32_t code) noexcept;
 // int8 scales[16], one fp16 super-block scale d).
 inline constexpr std::uint64_t kQ6KBlockElements = 256;
 inline constexpr std::uint64_t kQ6KBlockBytes = 210;
+
+// Q4_K: blocks of 256 weights in 144 bytes (fp16 d, fp16 dmin, 12 packed 6-bit scale/min bytes,
+// 128 quantized nibbles). Q4_K_M files mix these with Q6_K blocks for the sensitive tensors.
+inline constexpr std::uint64_t kQ4KBlockElements = 256;
+inline constexpr std::uint64_t kQ4KBlockBytes = 144;
 
 struct GgufLimits {
   std::uint32_t max_tensors = 200'000;
@@ -146,6 +152,14 @@ Status dequantize_q6_k(std::span<const std::byte> blocks, std::span<float> out);
 // As above, with the single permitted rounding: float32 -> bf16 / f16, round-to-nearest-even.
 Status dequantize_q6_k_bf16(std::span<const std::byte> blocks, std::span<std::uint16_t> out);
 Status dequantize_q6_k_f16(std::span<const std::byte> blocks, std::span<std::uint16_t> out);
+
+// ggml-exact Q4_K dequantization: for each of the four 64-weight super-blocks the 6-bit
+// (scale, min) pair is unpacked from the 12 packed bytes, and each weight is
+//   w = d * sc * q - dmin * mn   (q = nibble 0..15), in float32 with one rounding at the end.
+// `blocks` must be a whole number of 144-byte blocks and `out` exactly 256 values per block.
+Status dequantize_q4_k(std::span<const std::byte> blocks, std::span<float> out);
+Status dequantize_q4_k_bf16(std::span<const std::byte> blocks, std::span<std::uint16_t> out);
+Status dequantize_q4_k_f16(std::span<const std::byte> blocks, std::span<std::uint16_t> out);
 
 class GgufFile {
  public:

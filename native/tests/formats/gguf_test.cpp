@@ -270,9 +270,16 @@ ZT_TEST(gguf, rejects_duplicate_overlap_and_bad_shapes) {
 }
 
 ZT_TEST(gguf, unsupported_ggml_types_are_named) {
-  const auto r = parse(build_gguf({}, {{"q.weight", 12, {256}, std::vector<std::uint8_t>(210, 0)}}));  // Q4_K
-  ZT_CHECK_ERR_MSG(r, Errc::Unsupported, "Q4_K");
+  const auto r = parse(build_gguf({}, {{"q.weight", 13, {256}, std::vector<std::uint8_t>(512, 0)}}));  // Q5_K
+  ZT_CHECK_ERR_MSG(r, Errc::Unsupported, "Q5_K");
   ZT_CHECK_ERR_MSG(r, Errc::Unsupported, "q.weight");
+}
+
+ZT_TEST(gguf, q4_k_is_now_a_supported_tensor_type) {
+  const auto r = parse(build_gguf({}, {{"q.weight", 12, {256}, std::vector<std::uint8_t>(144, 0)}}));
+  ZT_REQUIRE_OK(r);
+  ZT_CHECK_EQ(r.value().tensors[0].type, GgufType::Q4_K);
+  ZT_CHECK_EQ(r.value().tensors[0].nbytes, std::uint64_t{144});
 }
 
 ZT_TEST(gguf, opening_a_file_maps_it_and_checks_foreign_tensors) {
@@ -364,6 +371,101 @@ ZT_TEST(q6_k, rejects_misshapen_inputs) {
   ZT_CHECK_OK(dequantize_q6_k(std::span<const std::byte>{}, std::span<float>{}));
 }
 
+// ---------------------------------------------------------------------------------------- Q4_K
+
+// A Q4_K block with caller-chosen scale words and a deterministic pseudo-random payload.
+std::array<std::uint8_t, 144> make_q4_block(std::uint16_t d_bits, std::uint16_t min_bits,
+                                             std::uint32_t seed) {
+  std::array<std::uint8_t, 144> block{};
+  fixtures::XorShift rng{seed};
+  for (int i = 0; i < 144; ++i) block[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(rng.next());
+  block[0] = static_cast<std::uint8_t>(d_bits & 0xff);
+  block[1] = static_cast<std::uint8_t>(d_bits >> 8);
+  block[2] = static_cast<std::uint8_t>(min_bits & 0xff);
+  block[3] = static_cast<std::uint8_t>(min_bits >> 8);
+  return block;
+}
+
+// Independent per-position oracle, written straight from ggml's block_q4_K layout.
+float q4_oracle_at(const std::uint8_t* block, int position) {
+  std::uint16_t d_bits, min_bits;
+  std::memcpy(&d_bits, block, 2);
+  std::memcpy(&min_bits, block + 2, 2);
+  const float d = f16_to_f32(d_bits);
+  const float mn = f16_to_f32(min_bits);
+  const std::uint8_t* scales = block + 4;
+  const int super_block = position / 64;       // 0..3
+  const int l = position % 64;                 // 0..63
+  const int sub = (super_block * 2) + (l / 32); // 0..7
+  const std::uint8_t s0 = scales[static_cast<std::size_t>(sub)];
+  const std::uint8_t s4 = scales[static_cast<std::size_t>(sub + 4)];
+  std::uint8_t sc, m;
+  if (sub < 4) {
+    sc = s0 & 63;
+    m = s4 & 63;
+  } else {
+    sc = (s4 & 0x0f) | ((scales[static_cast<std::size_t>(sub - 4)] >> 6) << 4);
+    m = (s4 >> 4) | ((s0 >> 6) << 4);
+  }
+  const std::uint8_t q_byte = block[16 + static_cast<std::size_t>(super_block) * 32 + static_cast<std::size_t>(l % 32)];
+  const std::uint8_t nibble = (l < 32) ? (q_byte & 0x0f) : (q_byte >> 4);
+  return (d * static_cast<float>(sc)) * static_cast<float>(nibble) - (mn * static_cast<float>(m));
+}
+
+ZT_TEST(q4_k, matches_the_per_position_oracle) {
+  for (const std::uint32_t seed : {1u, 7u, 12345u}) {
+    const auto block = make_q4_block(f32_to_f16(1.5f), f32_to_f16(0.25f), seed);
+    std::vector<float> out(256, -999.0f);
+    const auto bytes = std::span<const std::byte>(reinterpret_cast<const std::byte*>(block.data()), block.size());
+    ZT_REQUIRE_OK(dequantize_q4_k(bytes, out));
+    for (int i = 0; i < 256; ++i) ZT_CHECK_EQ(out[static_cast<std::size_t>(i)], q4_oracle_at(block.data(), i));
+  }
+}
+
+ZT_TEST(q4_k, hand_computed_values) {
+  auto block = make_q4_block(f32_to_f16(2.0f), f32_to_f16(0.5f), 3);
+  const std::uint16_t d_bits = f32_to_f16(2.0f), min_bits = f32_to_f16(0.5f);
+  block.fill(0);
+  block[0] = static_cast<std::uint8_t>(d_bits & 0xff);      // restore d = 2.0 after the fill
+  block[1] = static_cast<std::uint8_t>(d_bits >> 8);
+  block[2] = static_cast<std::uint8_t>(min_bits & 0xff);    // restore dmin = 0.5
+  block[3] = static_cast<std::uint8_t>(min_bits >> 8);
+  block[4] = 1;                 // sub-block 0 scale = 1
+  block[8] = 2;                 // sub-block 0 min = 2
+  block[16] = 0x05;             // nibble 5 at position 0
+  std::vector<float> out(256);
+  const auto bytes = std::span<const std::byte>(reinterpret_cast<const std::byte*>(block.data()), block.size());
+  ZT_REQUIRE_OK(dequantize_q4_k(bytes, out));
+  ZT_CHECK_EQ(out[0], 2.0f * 1.0f * 5.0f - 0.5f * 2.0f);  // 9.0
+  ZT_CHECK_EQ(out[1], 0.0f - 1.0f);                        // nibble 0 -> -1.0
+}
+
+ZT_TEST(q4_k, bf16_and_f16_outputs_are_the_single_rounding_of_the_f32_result) {
+  const auto block = make_q4_block(f32_to_f16(0.1f), f32_to_f16(0.01f), 99);
+  const auto bytes = std::span<const std::byte>(reinterpret_cast<const std::byte*>(block.data()), block.size());
+  std::vector<float> f32(256);
+  std::vector<std::uint16_t> bf16(256), f16(256);
+  ZT_REQUIRE_OK(dequantize_q4_k(bytes, f32));
+  ZT_REQUIRE_OK(dequantize_q4_k_bf16(bytes, bf16));
+  ZT_REQUIRE_OK(dequantize_q4_k_f16(bytes, f16));
+  for (int i = 0; i < 256; ++i) {
+    ZT_CHECK_EQ(bf16[static_cast<std::size_t>(i)], f32_to_bf16(f32[static_cast<std::size_t>(i)]));
+    ZT_CHECK_EQ(f16[static_cast<std::size_t>(i)], f32_to_f16(f32[static_cast<std::size_t>(i)]));
+  }
+}
+
+ZT_TEST(q4_k, rejects_misshapen_inputs) {
+  std::vector<std::byte> odd(100);
+  std::vector<float> out(256);
+  ZT_CHECK_ERR(dequantize_q4_k(odd, out), Errc::InvalidArgument);
+  std::vector<std::byte> one_block(144);
+  std::vector<float> short_out(255);
+  ZT_CHECK_ERR(dequantize_q4_k(one_block, short_out), Errc::InvalidArgument);
+  std::vector<float> exact(256);
+  ZT_CHECK_OK(dequantize_q4_k(one_block, exact));
+  ZT_CHECK_OK(dequantize_q4_k(std::span<const std::byte>{}, std::span<float>{}));
+}
+
 // ------------------------------------------------------------------------------------- real file
 
 ZT_TEST(gguf_real, uncensored_checkpoint_parses_and_decodes) {
@@ -396,6 +498,7 @@ ZT_TEST(gguf_real, uncensored_checkpoint_parses_and_decodes) {
       case GgufType::F16: ++f16_tensors; break;
       case GgufType::F32: ++f32_tensors; break;
       case GgufType::BF16: break;
+      case GgufType::Q4_K: break;  // this Q6_K file has none; the Qwen3.5 test below covers them
       case GgufType::Invalid: ZT_REQUIRE(false); break;
     }
   }
@@ -424,5 +527,51 @@ ZT_TEST(gguf_real, uncensored_checkpoint_parses_and_decodes) {
       ZT_CHECK_EQ(out[static_cast<std::size_t>(i)], want[static_cast<std::size_t>(i)]);
       ZT_CHECK(std::isfinite(out[static_cast<std::size_t>(i)]));
     }
+  }
+}
+
+ZT_TEST(gguf_real, qwen35_q4_k_m_prompt_enhancer_parses_and_decodes) {
+  std::filesystem::path path;
+  if (const char* env = std::getenv("ZETHUS_GGUF_QWEN35")) {
+    path = env;
+  } else {
+#ifdef ZETHUS_REPO_ROOT_DIR
+    path = std::filesystem::path(ZETHUS_REPO_ROOT_DIR) /
+           "ckpts/encoders/Qwen3_5_9B_Abliterated/Qwen3.8-9B-Uncensored-Heretic-Q4_K_M.gguf";
+#else
+    path = "ckpts/encoders/Qwen3_5_9B_Abliterated/Qwen3.8-9B-Uncensored-Heretic-Q4_K_M.gguf";
+#endif
+  }
+  if (!std::filesystem::exists(path)) ZT_SKIP("the Qwen3.5 Q4_K_M GGUF is not at " + path_to_utf8(path));
+
+  auto opened = GgufFile::open(path);
+  ZT_REQUIRE_OK(opened);
+  const GgufIndex& ix = opened.value().index();
+  std::uint64_t q4k = 0, q6k = 0;
+  const GgufTensorInfo* first_q4 = nullptr;
+  for (const GgufTensorInfo& t : ix.tensors) {
+    if (t.type == GgufType::Q4_K) {
+      ++q4k;
+      if (first_q4 == nullptr) first_q4 = &t;
+    } else if (t.type == GgufType::Q6_K) {
+      ++q6k;
+    }
+  }
+  std::printf("gguf_qwen35: %zu tensors (Q4_K %llu, Q6_K %llu)\n", ix.tensors.size(),
+              static_cast<unsigned long long>(q4k), static_cast<unsigned long long>(q6k));
+  ZT_REQUIRE(q4k > 0);
+  ZT_REQUIRE(first_q4 != nullptr);
+  ZT_REQUIRE(q6k > 0);  // Q4_K_M stores the sensitive tensors as Q6_K; both readers stay live
+
+  auto bytes = opened.value().tensor_bytes(*first_q4);
+  ZT_REQUIRE_OK(bytes);
+  ZT_REQUIRE(first_q4->nbytes >= kQ4KBlockBytes);
+  const auto block_span = std::span<const std::byte>(bytes.value().data(), static_cast<std::size_t>(kQ4KBlockBytes));
+  std::vector<float> out(kQ4KBlockElements);
+  ZT_REQUIRE_OK(dequantize_q4_k(block_span, out));
+  const auto* raw = reinterpret_cast<const std::uint8_t*>(block_span.data());
+  for (int i = 0; i < 256; ++i) {
+    ZT_CHECK_EQ(out[static_cast<std::size_t>(i)], q4_oracle_at(raw, i));
+    ZT_CHECK(std::isfinite(out[static_cast<std::size_t>(i)]));
   }
 }

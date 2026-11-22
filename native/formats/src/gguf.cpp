@@ -39,7 +39,8 @@ const char* gguf_type_name(std::uint32_t code) noexcept {
 
 bool gguf_type_supported(std::uint32_t code) noexcept {
   return code == static_cast<std::uint32_t>(GgufType::F32) || code == static_cast<std::uint32_t>(GgufType::F16) ||
-         code == static_cast<std::uint32_t>(GgufType::BF16) || code == static_cast<std::uint32_t>(GgufType::Q6_K);
+         code == static_cast<std::uint32_t>(GgufType::BF16) || code == static_cast<std::uint32_t>(GgufType::Q4_K) ||
+         code == static_cast<std::uint32_t>(GgufType::Q6_K);
 }
 
 namespace {
@@ -402,12 +403,16 @@ Result<GgufIndex> parse_gguf_header(std::span<const std::byte> prefix, std::uint
     const auto count = checked::product(t.ne());
     if (!count) return corrupt(strf("tensor '%s': the shape overflows 64 bits", shown(t.name).c_str()));
     t.element_count = *count;
-    if (t.type == GgufType::Q6_K) {
-      if (t.element_count % kQ6KBlockElements != 0) {
-        return corrupt(strf("tensor '%s': %llu elements is not a whole number of 256-element Q6_K blocks",
-                            shown(t.name).c_str(), ull(t.element_count)));
+    if (t.type == GgufType::Q4_K || t.type == GgufType::Q6_K) {
+      const bool q4 = t.type == GgufType::Q4_K;
+      const std::uint64_t block_elems = q4 ? kQ4KBlockElements : kQ6KBlockElements;
+      const std::uint64_t block_bytes = q4 ? kQ4KBlockBytes : kQ6KBlockBytes;
+      const char* block_name = q4 ? "Q4_K" : "Q6_K";
+      if (t.element_count % block_elems != 0) {
+        return corrupt(strf("tensor '%s': %llu elements is not a whole number of 256-element %s blocks",
+                            shown(t.name).c_str(), ull(t.element_count), block_name));
       }
-      const auto bytes = checked::mul(t.element_count / kQ6KBlockElements, kQ6KBlockBytes);
+      const auto bytes = checked::mul(t.element_count / block_elems, block_bytes);
       if (!bytes) return corrupt(strf("tensor '%s': the byte size overflows 64 bits", shown(t.name).c_str()));
       t.nbytes = *bytes;
     } else {
@@ -530,6 +535,80 @@ Status dequantize_q6_k_bf16(std::span<const std::byte> blocks, std::span<std::ui
 
 Status dequantize_q6_k_f16(std::span<const std::byte> blocks, std::span<std::uint16_t> out) {
   return dequantize_q6_k_impl(blocks, out, [](float v) { return f32_to_f16(v); });
+}
+
+// ----------------------------------------------------------------------------------------- Q4_K
+
+namespace {
+
+// ggml's get_scale_min_k4: the 12 packed bytes hold eight 6-bit (scale, min) pairs. This is the
+// same unpack the reference dequantize_row_q4_K uses; the bit positions below are its exact ones.
+void get_scale_min_k4(int j, const std::uint8_t* q, std::uint8_t& d, std::uint8_t& m) noexcept {
+  if (j < 4) {
+    d = q[j] & 63;
+    m = q[j + 4] & 63;
+  } else {
+    d = (q[j + 4] & 0x0f) | ((q[j - 4] >> 6) << 4);
+    m = (q[j + 4] >> 4) | ((q[j] >> 6) << 4);
+  }
+}
+
+// One 144-byte block: fp16 d (offset 0), fp16 dmin (offset 2), scales[12] (offset 4), qs[128]
+// (offset 16). Four 64-weight super-blocks, each using two unpacked (scale, min) pairs:
+//   w[l] = d * sc * nibble - dmin * mn, computed in float32 with no intermediate rounding.
+template <class Out, class Convert>
+Status dequantize_q4_k_impl(std::span<const std::byte> blocks, std::span<Out> out, Convert convert) {
+  if (blocks.size() % kQ4KBlockBytes != 0) {
+    return make_error(Errc::InvalidArgument,
+                      strf("dequantize_q4_k: %zu bytes is not a whole number of 144-byte blocks", blocks.size()));
+  }
+  const std::uint64_t block_count = blocks.size() / kQ4KBlockBytes;
+  if (out.size() != block_count * kQ4KBlockElements) {
+    return make_error(Errc::InvalidArgument,
+                      strf("dequantize_q4_k: %llu blocks need %llu outputs, got %zu", ull(block_count),
+                           ull(block_count * kQ4KBlockElements), out.size()));
+  }
+  const auto* base = reinterpret_cast<const std::uint8_t*>(blocks.data());
+  for (std::uint64_t b = 0; b < block_count; ++b) {
+    const std::uint8_t* block = base + b * kQ4KBlockBytes;
+    std::uint16_t d_bits, min_bits;
+    std::memcpy(&d_bits, block, sizeof(d_bits));
+    std::memcpy(&min_bits, block + 2, sizeof(min_bits));
+    const float d = f16_to_f32(d_bits);
+    const float min = f16_to_f32(min_bits);
+    const std::uint8_t* scales = block + 4;
+    const std::uint8_t* q = block + 16;
+    Out* y = out.data() + b * kQ4KBlockElements;
+    int is = 0;
+    for (int j = 0; j < 256; j += 64) {
+      std::uint8_t sc, m;
+      get_scale_min_k4(is + 0, scales, sc, m);
+      const float d1 = d * static_cast<float>(sc);
+      const float m1 = min * static_cast<float>(m);
+      get_scale_min_k4(is + 1, scales, sc, m);
+      const float d2 = d * static_cast<float>(sc);
+      const float m2 = min * static_cast<float>(m);
+      for (int l = 0; l < 32; ++l) y[j + l] = convert(d1 * static_cast<float>(q[l] & 0x0f) - m1);
+      for (int l = 0; l < 32; ++l) y[j + 32 + l] = convert(d2 * static_cast<float>(q[l] >> 4) - m2);
+      q += 32;
+      is += 2;
+    }
+  }
+  return Status{};
+}
+
+}  // namespace
+
+Status dequantize_q4_k(std::span<const std::byte> blocks, std::span<float> out) {
+  return dequantize_q4_k_impl(blocks, out, [](float v) { return v; });
+}
+
+Status dequantize_q4_k_bf16(std::span<const std::byte> blocks, std::span<std::uint16_t> out) {
+  return dequantize_q4_k_impl(blocks, out, [](float v) { return f32_to_bf16(v); });
+}
+
+Status dequantize_q4_k_f16(std::span<const std::byte> blocks, std::span<std::uint16_t> out) {
+  return dequantize_q4_k_impl(blocks, out, [](float v) { return f32_to_f16(v); });
 }
 
 // ------------------------------------------------------------------------------------------- file
