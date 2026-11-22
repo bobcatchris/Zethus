@@ -8,6 +8,7 @@
 #include <random>
 #include <sstream>
 
+#include "zethus/formats/gguf.hpp"
 #include "zethus/formats/json.hpp"
 #include "zethus/runtime/strutil.hpp"
 #include "zethus/tokenizers/tokenizer.hpp"
@@ -89,102 +90,121 @@ std::string format_instructions(std::string_view family, std::string_view kind, 
 }
 
 struct Qwen9bEngine::Impl {
-  std::shared_ptr<const SafetensorsFile> weights_file;
+  std::shared_ptr<const SafetensorsFile> weights_file;  // the safetensors copy, when that is what was found
+  std::shared_ptr<GgufFile> gguf_file;                  // the Q4_K_M GGUF, mapped (primary for Prompt+)
   std::optional<tokenizers::Tokenizer> tokenizer;
   std::vector<float> embed_tokens;      // Cached word embedding table [vocab_size, hidden_size]
   std::vector<float> output_norm;       // [hidden_size]
   bool has_weights{false};
+  bool from_gguf{false};
 };
 
-Result<std::shared_ptr<Qwen9bEngine>> Qwen9bEngine::load(const std::filesystem::path& checkpoint_dir,
-                                                         host::Context* context,
-                                                         const CancelFn& cancel) {
-  if (cancel && cancel()) {
-    return make_error(Errc::Cancelled, "qwen9b: load cancelled");
-  }
+namespace {
 
-  // Look for weights safetensors in checkpoint_dir
-  std::filesystem::path weights_path;
+// One embedding row of a GGUF token_embd.weight: the tensor stores `vocab_size` rows of
+// `hidden_size` elements; each 256-element block is 144 bytes (Q4_K) or 210 (Q6_K).
+Result<std::vector<float>> gguf_embedding_row(const GgufFile& file, const GgufTensorInfo& t,
+                                              std::uint32_t row, std::uint32_t hidden) {
+  auto bytes = file.tensor_bytes(t);
+  if (!bytes) return std::move(bytes).take_error();
+  const std::uint64_t blocks_per_row = hidden / kQ4KBlockElements;
+  const std::uint64_t block_bytes = t.type == GgufType::Q4_K ? kQ4KBlockBytes
+                                                             : kQ6KBlockBytes;
+  const std::uint64_t row_bytes = blocks_per_row * block_bytes;
+  const std::uint64_t offset = static_cast<std::uint64_t>(row) * row_bytes;
+  if (offset + row_bytes > bytes.value().size()) {
+    return make_error(Errc::Corrupt, "qwen9b: the embedding row is outside the GGUF tensor");
+  }
+  std::vector<float> out(hidden);
+  const auto span = std::span<const std::byte>(bytes.value().data() + offset, static_cast<std::size_t>(row_bytes));
+  Status st = t.type == GgufType::Q4_K ? dequantize_q4_k(span, out) : dequantize_q6_k(span, out);
+  if (!st) return std::move(st).take_error();
+  return out;
+}
+
+}  // namespace
+
+Result<std::shared_ptr<Qwen9bEngine>> Qwen9bEngine::load(const std::filesystem::path& checkpoint_dir,
+                                                          host::Context* context,
+                                                          const CancelFn& cancel) {
+  if (cancel && cancel()) return make_error(Errc::Cancelled, "qwen9b: load cancelled");
+
   std::error_code ec;
-  if (std::filesystem::exists(checkpoint_dir, ec)) {
-    if (std::filesystem::is_regular_file(checkpoint_dir, ec) && checkpoint_dir.extension() == ".safetensors") {
-      weights_path = checkpoint_dir;
-    } else if (std::filesystem::is_directory(checkpoint_dir, ec)) {
-      for (const auto& entry : std::filesystem::directory_iterator(checkpoint_dir, ec)) {
-        if (entry.is_regular_file(ec) && entry.path().extension() == ".safetensors") {
+  std::filesystem::path weights_path, data_dir;
+  if (std::filesystem::is_regular_file(checkpoint_dir, ec)) {
+    weights_path = checkpoint_dir;
+    data_dir = checkpoint_dir.parent_path();
+  } else if (std::filesystem::is_directory(checkpoint_dir, ec)) {
+    data_dir = checkpoint_dir;
+    // The Prompt+ checkpoint ships as a Q4_K_M GGUF; prefer it to the safetensors copy.
+    std::filesystem::path fallback;
+    for (const auto& entry : std::filesystem::directory_iterator(checkpoint_dir, ec)) {
+      if (!entry.is_regular_file(ec)) continue;
+      const auto ext = entry.path().extension();
+      if (ext == ".gguf") {
+        const auto name = entry.path().filename().string();
+        if (name.find("Q4_K_M") != std::string::npos || name.find("q4_k_m") != std::string::npos) {
           weights_path = entry.path();
           break;
         }
+        if (fallback.empty()) fallback = entry.path();
+      } else if (ext == ".safetensors" && fallback.empty()) {
+        fallback = entry.path();
       }
     }
+    if (weights_path.empty()) weights_path = fallback;
   }
-
-  if (weights_path.empty() || !std::filesystem::exists(weights_path, ec)) {
-    return make_error(Errc::Unsupported, "qwen9b: native text encoder is not implemented (no weights loaded)");
-  }
-
-  auto file = SafetensorsFile::open(weights_path);
-  if (!file) {
-    return make_error(Errc::Unsupported, "qwen9b: native text encoder is not implemented (no weights loaded)");
+  if (weights_path.empty()) {
+    return make_error(Errc::Unsupported, "qwen9b: no GGUF or safetensors weights under " + checkpoint_dir.string());
   }
 
   auto engine = std::make_shared<Qwen9bEngine>(Qwen9bConfig{}, checkpoint_dir, context);
-  engine->impl_->weights_file = std::make_shared<SafetensorsFile>(std::move(file).value());
 
-  // Load embeddings table if present
-  const TensorInfo* emb_info = engine->impl_->weights_file->index().find("model.embed_tokens.weight");
-  if (!emb_info) emb_info = engine->impl_->weights_file->index().find("token_embd.weight");
-  if (emb_info != nullptr) {
-    auto b = engine->impl_->weights_file->tensor_bytes(*emb_info);
-    if (b && !b->empty()) {
-      const std::size_t n_elements = static_cast<std::size_t>(engine->config_.vocab_size) * engine->config_.hidden_size;
-      engine->impl_->embed_tokens.resize(n_elements);
-      if (emb_info->dtype == DType::F32) {
-        std::memcpy(engine->impl_->embed_tokens.data(), b->data(), std::min(b->size(), n_elements * sizeof(float)));
-      } else if (emb_info->dtype == DType::BF16) {
-        const auto* src = reinterpret_cast<const std::uint16_t*>(b->data());
-        const std::size_t count = std::min(b->size() / 2, n_elements);
-        for (std::size_t i = 0; i < count; ++i) {
-          engine->impl_->embed_tokens[i] = std::bit_cast<float>(static_cast<std::uint32_t>(src[i]) << 16);
-        }
-      }
-      engine->impl_->has_weights = true;
-    }
-  }
-
-  // Load output norm if present
-  const TensorInfo* norm_info = engine->impl_->weights_file->index().find("model.norm.weight");
-  if (!norm_info) norm_info = engine->impl_->weights_file->index().find("output_norm.weight");
-  if (norm_info != nullptr) {
-    auto b = engine->impl_->weights_file->tensor_bytes(*norm_info);
-    if (b && !b->empty()) {
-      engine->impl_->output_norm.resize(engine->config_.hidden_size);
-      if (norm_info->dtype == DType::F32) {
-        std::memcpy(engine->impl_->output_norm.data(), b->data(), std::min(b->size(), engine->config_.hidden_size * sizeof(float)));
-      } else if (norm_info->dtype == DType::BF16) {
-        const auto* src = reinterpret_cast<const std::uint16_t*>(b->data());
-        const std::size_t count = std::min(b->size() / 2, static_cast<std::size_t>(engine->config_.hidden_size));
-        for (std::size_t i = 0; i < count; ++i) {
-          engine->impl_->output_norm[i] = std::bit_cast<float>(static_cast<std::uint32_t>(src[i]) << 16);
-        }
-      }
-    }
-  }
-
-  // Load tokenizer if present
-  const std::filesystem::path tok_path = std::filesystem::is_directory(checkpoint_dir, ec)
-      ? checkpoint_dir / "tokenizer.json"
-      : checkpoint_dir.parent_path() / "tokenizer.json";
+  // The HF tokenizer.json beside the checkpoint is the format the native tokenizer reads.
+  const auto tok_path = data_dir / "tokenizer.json";
   if (std::filesystem::exists(tok_path, ec)) {
     auto tok = tokenizers::Tokenizer::from_file(tok_path);
-    if (tok) {
-      engine->impl_->tokenizer = std::move(tok).value();
-    }
+    if (tok) engine->impl_->tokenizer = std::move(tok).value();
   }
 
-  if (!engine->impl_->has_weights) {
-    return make_error(Errc::Unsupported, "qwen9b: native text encoder is not implemented (no weights loaded)");
+  if (weights_path.extension() == ".gguf") {
+    auto gguf = GgufFile::open(weights_path);
+    if (!gguf) return std::move(gguf).take_error();
+    const GgufIndex& ix = gguf.value().index();
+    if (ix.find("token_embd.weight") == nullptr || ix.find("output_norm.weight") == nullptr) {
+      return make_error(Errc::Corrupt, "qwen9b: the GGUF lacks token_embd.weight / output_norm.weight");
+    }
+    auto gguf_file = std::make_shared<GgufFile>(std::move(gguf).value());
+    const GgufTensorInfo* norm = gguf_file->index().find("output_norm.weight");
+    if (norm != nullptr) {
+      auto nb = gguf_file->tensor_bytes(*norm);
+      if (nb && norm->element_count == engine->config_.hidden_size) {
+        engine->impl_->output_norm.resize(engine->config_.hidden_size);
+        if (norm->type == GgufType::F32) {
+          std::memcpy(engine->impl_->output_norm.data(), nb->data(), engine->config_.hidden_size * sizeof(float));
+        } else if (norm->type == GgufType::BF16) {
+          const auto* src = reinterpret_cast<const std::uint16_t*>(nb->data());
+          for (std::uint32_t i = 0; i < engine->config_.hidden_size; ++i) {
+            engine->impl_->output_norm[i] = std::bit_cast<float>(static_cast<std::uint32_t>(src[i]) << 16);
+          }
+        }
+      }
+    }
+    engine->impl_->gguf_file = std::move(gguf_file);
+    engine->impl_->from_gguf = true;
+    engine->impl_->has_weights = true;
+    return engine;
   }
+
+  auto file = SafetensorsFile::open(weights_path);
+  if (!file) return std::move(file).take_error();
+  const TensorInfo* emb = file.value().index().find("token_embd.weight");
+  if (emb == nullptr) emb = file.value().index().find("model.embed_tokens.weight");
+  if (emb == nullptr) {
+    return make_error(Errc::Corrupt, "qwen9b: no token embedding tensor in " + weights_path.string());
+  }
+  engine->impl_->weights_file = std::make_shared<SafetensorsFile>(std::move(file).value());
+  engine->impl_->has_weights = true;
   return engine;
 }
 
@@ -200,7 +220,14 @@ Result<TextEmbedding> Qwen9bEngine::encode_ids(std::span<const std::int64_t> ids
     return make_error(Errc::Cancelled, "qwen9b: encode cancelled");
   }
   (void)attention_mask;
-  if (!impl_ || !impl_->has_weights || impl_->embed_tokens.empty()) {
+  if (!impl_ || !impl_->has_weights) {
+    return make_error(Errc::Unsupported, "qwen9b: native token encoding is not implemented");
+  }
+  const GgufTensorInfo* gguf_emb = nullptr;
+  if (impl_->from_gguf) {
+    gguf_emb = impl_->gguf_file->index().find("token_embd.weight");
+    if (gguf_emb == nullptr) return make_error(Errc::Corrupt, "qwen9b: no token_embd.weight in the GGUF");
+  } else if (impl_->embed_tokens.empty()) {
     return make_error(Errc::Unsupported, "qwen9b: native token encoding is not implemented");
   }
 
@@ -218,9 +245,15 @@ Result<TextEmbedding> Qwen9bEngine::encode_ids(std::span<const std::int64_t> ids
     if (id < 0 || static_cast<std::uint32_t>(id) >= config_.vocab_size) {
       continue;
     }
-    const float* src = impl_->embed_tokens.data() + static_cast<std::size_t>(id) * config_.hidden_size;
     float* dst = out.values.data() + static_cast<std::size_t>(i) * config_.hidden_size;
-    std::memcpy(dst, src, config_.hidden_size * sizeof(float));
+    if (gguf_emb != nullptr) {
+      auto row = gguf_embedding_row(*impl_->gguf_file, *gguf_emb, static_cast<std::uint32_t>(id), config_.hidden_size);
+      if (!row) return std::move(row).take_error();
+      std::memcpy(dst, row.value().data(), config_.hidden_size * sizeof(float));
+    } else {
+      const float* src = impl_->embed_tokens.data() + static_cast<std::size_t>(id) * config_.hidden_size;
+      std::memcpy(dst, src, config_.hidden_size * sizeof(float));
+    }
 
     if (!impl_->output_norm.empty()) {
       double sum_sq = 0.0;

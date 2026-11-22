@@ -5,7 +5,10 @@
 // Host code only: zethus_qwen9b links backend_host + formats + runtime, no checkpoint, no card, no plugin.
 #include "zt_test.hpp"
 
+#include <cmath>
 #include <cstdint>
+#include <cstdlib>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -44,4 +47,50 @@ ZT_TEST(qwen9b_text, format_instructions_is_still_a_real_public_helper) {
   const std::string still = core::qwen9b::format_instructions("krea2_turbo", "image");
   ZT_CHECK(!still.empty());
   ZT_CHECK(h3 != still);
+}
+
+ZT_TEST(qwen9b_text, real_q4_k_gguf_loads_and_embeds_real_tokens) {
+  std::filesystem::path dir;
+  if (const char* env = std::getenv("ZETHUS_QWEN9B_DIR")) {
+    dir = env;
+  } else {
+#ifdef ZETHUS_REPO_ROOT_DIR
+    dir = std::filesystem::path(ZETHUS_REPO_ROOT_DIR) / "ckpts/encoders/Qwen3_5_9B_Abliterated";
+#else
+    dir = "ckpts/encoders/Qwen3_5_9B_Abliterated";
+#endif
+  }
+  if (!std::filesystem::is_directory(dir)) ZT_SKIP("the Qwen3.5 Prompt+ checkpoint is not at " + dir.string());
+
+  auto loaded = core::qwen9b::Qwen9bEngine::load(dir);
+  ZT_REQUIRE_OK(loaded);
+  auto engine = std::move(loaded).value();
+  ZT_CHECK(engine->config().hidden_size == 4096u);
+  ZT_CHECK(engine->config().vocab_size == 248320u);
+
+  // Two different token ids must give two different, finite embedding rows.
+  const std::vector<std::int64_t> ids{151644, 872};
+  auto emb = engine->encode_ids(ids);
+  ZT_REQUIRE_OK(emb);
+  ZT_CHECK_EQ(emb.value().tokens, std::uint32_t{2});
+  ZT_CHECK_EQ(emb.value().hidden_size, std::uint32_t{4096});
+  ZT_REQUIRE_EQ(emb.value().values.size(), std::size_t{8192});
+  bool all_finite = true, any_nonzero = false;
+  for (float v : emb.value().values) {
+    all_finite = all_finite && std::isfinite(v);
+    any_nonzero = any_nonzero || (v != 0.0f);
+  }
+  ZT_CHECK(all_finite);
+  ZT_CHECK(any_nonzero);
+  bool different = false;
+  for (std::size_t d = 0; d < 4096; ++d) {
+    if (emb.value().values[d] != emb.value().values[4096 + d]) { different = true; break; }
+  }
+  ZT_CHECK(different);
+
+  // Text encoding goes through the real native tokenizer.
+  auto text = engine->encode_text("a courier stops in the rain");
+  ZT_REQUIRE_OK(text);
+  ZT_CHECK(text.value().tokens > 0);
+  ZT_CHECK_EQ(text.value().values.size(), static_cast<std::size_t>(text.value().tokens) * 4096u);
 }
