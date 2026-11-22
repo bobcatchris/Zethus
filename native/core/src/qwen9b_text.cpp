@@ -193,7 +193,9 @@ void q9b_rms_norm_impl(std::span<const float> in, std::span<const float> weight,
   const float inv = static_cast<float>(1.0 / std::sqrt(ss / static_cast<double>(in.size()) + eps));
   for (std::size_t i = 0; i < in.size(); ++i) {
     const float w = i < weight.size() ? weight[i] : 0.0f;
-    out[i] = in[i] * inv * (plus_one ? (1.0f + w) : w);
+    // The GGUF stores final scales (lmgp style, ~1), not HF's zero-init (1 + w) deltas.
+    (void)plus_one;
+    out[i] = in[i] * inv * w;
   }
 }
 // Qwen3_5RMSNorm (input, post-attention, QK, final) is zero-initialized and applied as 1 + weight.
@@ -361,6 +363,13 @@ Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bC
   auto emb = gguf_embedding_row(file, *W("token_embd.weight"), static_cast<std::uint32_t>(token), cfg.hidden_size);
   if (!emb) return std::move(emb).take_error();
   x = std::move(emb).value();
+  if (impl.position == 0 && std::getenv("ZETHUS_QWEN9B_DUMP_EMBED")) {
+    std::FILE* f = std::fopen("Temp/qwen9b_embed.bin", "wb");
+    if (f != nullptr) {
+      std::fwrite(x.data(), sizeof(float), x.size(), f);
+      std::fclose(f);
+    }
+  }
 
   if (impl.layers.size() != cfg.num_layers) impl.layers.resize(cfg.num_layers);
 
@@ -380,6 +389,10 @@ Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bC
     auto post_norm = gguf_vector(file, p + "post_attention_norm.weight");
     if (!in_norm || !post_norm) return make_error(Errc::Corrupt, "qwen9b: layer norms missing");
     q9b_rms_norm(x, in_norm.value(), cfg.eps, xn);
+    if (l == 0 && impl.position == 0 && std::getenv("ZETHUS_QWEN9B_DUMP_L0")) {
+      std::FILE* f = std::fopen("Temp/q9b_l0_norm.bin", "wb");
+      if (f != nullptr) { std::fwrite(xn.data(), sizeof(float), xn.size(), f); std::fclose(f); }
+    }
 
     if (l % 4 != 3) {
       // ---- Gated DeltaNet layer ----
@@ -390,10 +403,26 @@ Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bC
       const GgufTensorInfo* wb = W(p + "ssm_beta.weight");
       if (!wqkv || !wz || !wa || !wb) return make_error(Errc::Corrupt, "qwen9b: GDN projections missing");
       { auto r = gguf_matmul(file, *wqkv, xn, qkv); if (!r) return std::move(r).take_error(); }
+      if (l == 0 && impl.position == 0 && std::getenv("ZETHUS_QWEN9B_DUMP_L0")) {
+        std::FILE* f = std::fopen("Temp/q9b_l0_qkv.bin", "wb");
+        if (f != nullptr) { std::fwrite(qkv.data(), sizeof(float), qkv.size(), f); std::fclose(f); }
+      }
       { auto r = gguf_matmul(file, *wz, xn, z); if (!r) return std::move(r).take_error(); }
       std::vector<float> a(kVHeads), b(kVHeads);
       { auto r = gguf_matmul(file, *wa, xn, a); if (!r) return std::move(r).take_error(); }
       { auto r = gguf_matmul(file, *wb, xn, b); if (!r) return std::move(r).take_error(); }
+      { // GGUF value heads are tiled [v0,v16,v1,v17,...]; convert to grouped [v0,v1,...].
+        std::vector<float> tmpv(a.size());
+        for (std::uint32_t h = 0; h < kVHeads; ++h) tmpv[h] = a[v_head_tiled(h)];
+        a = tmpv;
+        for (std::uint32_t h = 0; h < kVHeads; ++h) tmpv[h] = b[v_head_tiled(h)];
+        b = tmpv;
+        std::vector<float> tmpz(z.size());
+        for (std::uint32_t h = 0; h < kVHeads; ++h)
+          for (std::uint32_t j = 0; j < kVDim; ++j)
+            tmpz[static_cast<std::size_t>(h) * kVDim + j] = z[static_cast<std::size_t>(v_head_tiled(h)) * kVDim + j];
+        z = std::move(tmpz);
+      }
       // Depthwise causal conv1d (kernel 4), silu, over the concatenated q/k/v channels.
       auto conv_w = gguf_vector(file, p + "ssm_conv1d.weight");
       if (!conv_w || conv_w.value().size() < 8192 * 4) return make_error(Errc::Corrupt, "qwen9b: conv1d missing");
@@ -430,9 +459,9 @@ Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bC
         const std::uint32_t kh = h / 2;  // two value heads share one key head
         const float* qh = q + static_cast<std::size_t>(kh) * kVDim;
         const float* kh_ptr = k + static_cast<std::size_t>(kh) * kVDim;
-        const float* vh = v + static_cast<std::size_t>(h) * kVDim;
+        const float* vh = v + static_cast<std::size_t>(v_head_tiled(h)) * kVDim;
         float* S = st.rec.data() + static_cast<std::size_t>(h) * kVDim * kVDim;
-        const float g = std::exp(ssm_a.value()[h] * softplus_f(a[h] + ssm_dt.value()[h]));
+        const float g = std::exp(ssm_a.value()[v_head_tiled(h)] * softplus_f(a[h] + ssm_dt.value()[v_head_tiled(h)]));
         const float beta = sigmoid_f(b[h]);
         for (std::uint32_t i = 0; i < kVDim; ++i) {
           float* row = S + static_cast<std::size_t>(i) * kVDim;
@@ -453,19 +482,44 @@ Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bC
         }
       }
 
+      if (l == 0 && impl.position == 0 && std::getenv("ZETHUS_QWEN9B_DUMP_L0")) {
+        std::FILE* f = std::fopen("Temp/q9b_l0_gdn.bin", "wb");
+        if (f != nullptr) { std::fwrite(out.data(), sizeof(float), out.size(), f); std::fclose(f); }
+      }
       auto ssn = gguf_vector(file, p + "ssm_norm.weight");
       if (!ssn) return std::move(ssn).take_error();
-      q9b_rms_norm_gated(out, ssn.value(), cfg.eps, out);
+      // Qwen3_5RMSNormGated normalizes each head_v_dim (128) row separately.
       for (std::uint32_t h = 0; h < kVHeads; ++h) {
         float* row = out.data() + static_cast<std::size_t>(h) * kVDim;
+        q9b_rms_norm_gated({row, kVDim}, ssn.value(), cfg.eps, {row, kVDim});
         for (std::uint32_t j = 0; j < kVDim; ++j) {
           const float gz = z[static_cast<std::size_t>(h) * kVDim + j];
-          row[j] *= gz / (1.0f + std::exp(-gz));  // Qwen3_5RMSNormGated uses silu(z)
+          row[j] *= gz / (1.0f + std::exp(-gz));  // silu(z)
         }
+      }
+      if (l == 0 && impl.position == 0 && std::getenv("ZETHUS_QWEN9B_DUMP_L0")) {
+        std::FILE* f = std::fopen("Temp/q9b_l0_gated.bin", "wb");
+        if (f != nullptr) { std::fwrite(out.data(), sizeof(float), out.size(), f); std::fclose(f); }
+      }
+      // The recurrent kernel returns value heads in tiled order; our recurrence ran in grouped
+      // order, so convert back before the output projection (whose columns follow the GGUF order).
+      {
+        std::vector<float> tiled(out.size());
+        for (std::uint32_t h = 0; h < kVHeads; ++h) {
+          const std::uint32_t t = v_head_tiled(h);
+          for (std::uint32_t j = 0; j < kVDim; ++j) {
+            tiled[static_cast<std::size_t>(t) * kVDim + j] = out[static_cast<std::size_t>(h) * kVDim + j];
+          }
+        }
+        out = std::move(tiled);
       }
       const GgufTensorInfo* wo = W(p + "ssm_out.weight");
       if (!wo) return make_error(Errc::Corrupt, "qwen9b: ssm_out missing");
       { auto r = gguf_matmul(file, *wo, out, tmp); if (!r) return std::move(r).take_error(); }
+      if (l == 0 && impl.position == 0 && std::getenv("ZETHUS_QWEN9B_DUMP_L0")) {
+        std::FILE* f = std::fopen("Temp/q9b_l0_ssmout.bin", "wb");
+        if (f != nullptr) { std::fwrite(tmp.data(), sizeof(float), tmp.size(), f); std::fclose(f); }
+      }
     } else {
       // ---- full attention layer (GQA 16 q / 4 kv heads, QK norm, RoPE, output gate) ----
       std::vector<float> qg(8192), k(1024), v(1024), attn(4096);
@@ -540,6 +594,10 @@ Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bC
 
     for (std::uint32_t i = 0; i < cfg.hidden_size; ++i) x[i] += tmp[i];
     q9b_rms_norm(x, post_norm.value(), cfg.eps, xn);
+    if (l == 0 && impl.position == 0 && std::getenv("ZETHUS_QWEN9B_DUMP_L0")) {
+      std::FILE* f = std::fopen("Temp/q9b_l0_xn.bin", "wb");
+      if (f != nullptr) { std::fwrite(xn.data(), sizeof(float), xn.size(), f); std::fclose(f); }
+    }
     auto fg = gguf_vector(file, p + "ffn_gate.weight");
     auto up = gguf_vector(file, p + "ffn_up.weight");
     (void)fg; (void)up;  // validated by the matmuls below
@@ -552,7 +610,16 @@ Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bC
     { auto r = gguf_matmul(file, *wu, xn, u); if (!r) return std::move(r).take_error(); }
     for (std::uint32_t i = 0; i < cfg.intermediate_size; ++i) g[i] = (g[i] / (1.0f + std::exp(-g[i]))) * u[i];
     { auto r = gguf_matmul(file, *wd, g, d); if (!r) return std::move(r).take_error(); }
+    if (l == 0 && impl.position == 0 && std::getenv("ZETHUS_QWEN9B_DUMP_L0")) {
+      std::FILE* f = std::fopen("Temp/q9b_l0_mlp.bin", "wb");
+      if (f != nullptr) { std::fwrite(d.data(), sizeof(float), d.size(), f); std::fclose(f); }
+    }
     for (std::uint32_t i = 0; i < cfg.hidden_size; ++i) x[i] += d[i];
+    if (impl.position == 0 && std::getenv("ZETHUS_QWEN9B_DUMP_LAYERS")) {
+      const std::string fn = "Temp/q9b_layer_" + std::to_string(l) + ".bin";
+      std::FILE* f = std::fopen(fn.c_str(), "wb");
+      if (f != nullptr) { std::fwrite(x.data(), sizeof(float), x.size(), f); std::fclose(f); }
+    }
   }
 
   ++impl.position;

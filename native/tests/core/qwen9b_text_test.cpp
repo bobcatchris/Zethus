@@ -151,3 +151,31 @@ ZT_TEST(qwen9b_text, DUMP_first_logits) {
   ZT_REQUIRE_OK(out);
   std::printf("qwen9b DUMP text=%s\n", out.value().text.c_str());
 }
+
+ZT_TEST(qwen9b_text, DUMP_tokens_only) {
+  if (std::getenv("ZETHUS_QWEN9B_DUMP_TOKENS_ONLY") == nullptr) {
+    ZT_SKIP("set ZETHUS_QWEN9B_DUMP_TOKENS_ONLY=1");
+  }
+  std::filesystem::path dir = std::filesystem::path(ZETHUS_REPO_ROOT_DIR) / "ckpts/encoders/Qwen3_5_9B_Abliterated";
+  auto loaded = core::qwen9b::Qwen9bEngine::load(dir);
+  ZT_REQUIRE_OK(loaded);
+  auto engine = std::move(loaded).value();
+  // Cancel immediately after the token dump inside enhance_prompt: the dump happens before
+  // the prefill loop, so the first cancel check returns Cancelled right away.
+  bool first = true;
+  auto cancel = [&first] { bool c = first; first = false; return c; };
+  (void)engine->enhance_prompt("a blue ceramic mug on a wooden table", "enhance", "qwen21_turbo", "image",
+                               42, {}, cancel);
+}
+
+ZT_TEST(qwen9b_text, DUMP_layers_fast) {
+  if (std::getenv("ZETHUS_QWEN9B_DUMP_LAYERS") == nullptr) ZT_SKIP("set ZETHUS_QWEN9B_DUMP_LAYERS=1");
+  std::filesystem::path dir = std::filesystem::path(ZETHUS_REPO_ROOT_DIR) / "ckpts/encoders/Qwen3_5_9B_Abliterated";
+  auto loaded = core::qwen9b::Qwen9bEngine::load(dir);
+  ZT_REQUIRE_OK(loaded);
+  auto engine = std::move(loaded).value();
+  int n = 0;
+  auto cancel = [&n] { return ++n > 40; };
+  (void)engine->enhance_prompt("a blue ceramic mug on a wooden table", "enhance", "qwen21_turbo", "image",
+                               42, {}, cancel);
+}
