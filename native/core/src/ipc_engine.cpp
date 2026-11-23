@@ -3040,6 +3040,8 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
     if (core_tape) {
       // IPC 1.8 (Z-845): the tape the gateway did not stage - the same draw its draw_initial_noise makes (h3_torch_rng.hpp's generator is
       // the torch CPU RNG's port: zero conditioning draws, then the video, then the packed audio), so the same seed is the same clip.
+      // The pipeline wants the output directory named when the tape is the core's (no staged file names a place for the latents).
+      pjob.output_dir = config_.output_dir / "jobs" / job->id;
       callbacks.phase("noise_tape");
       const std::uint32_t latent_frames = h3::video_latent_frames(pjob.frames, pjob.frame_step, pjob.frame_offset);
       const std::uint32_t aligned_frames = h3::video_frames_aligned(pjob.frames, pjob.frame_step, pjob.frame_offset);

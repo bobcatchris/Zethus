@@ -773,9 +773,12 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
             if tuple(noises["video_noise"].shape) != expected_video:
                 raise RuntimeError(f"{H3_FAMILY}: the drawn video noise has shape "
                                    f"{noises['video_noise'].shape}, the geometry says {expected_video}")
-        else:
-            if note is not None:
-                note("the core draws this job's noise tape (tape.h3)")
+    if core_tape:
+        # IPC 1.8 (Z-845): nothing of the tape is staged - but the directory itself still is, so the
+        # manifest (and the core's output latents beside it) have their place
+        directory.mkdir(parents=True, exist_ok=True)
+        if note is not None:
+            note("the core draws this job's noise tape (tape.h3)")
 
     # what the job (or the family default) asks for, recorded for the receipt...
     attention_requested = str(job.get("attention") or config.attention_for(family))
