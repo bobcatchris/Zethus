@@ -229,6 +229,15 @@ bool has_core_h3_pictures_stage(std::string_view family);
 // claim reaches the route's minimum.
 inline constexpr std::string_view kH3TapeStageName = "tape.h3";
 
+// IPC 1.9 (Z-845 item 5): the name of the core's own Prompt+ enhancer (qwen9b_text.hpp, the Qwen3.5 9B decoder
+// over the Q4_K_M GGUF, host scalar), as the capability it advertises and as the name a claim for it carries (a
+// file of the claims directory's `stages` directory, like the tape's). A core that carries the checkpoint and
+// advertises the `enhance_prompt` command answers the worker's enhance jobs itself - the worker routes on the
+// command list - and the claim's state is the receipts ladder for that path. Parity is measured, not assumed:
+// the ORACLE_prefill_matches_the_real_engine test pins the decoder to the real Python engine's capture
+// (hidden/logits cosine >= 0.9998, same next-token decision) before the claim may rise above build_verified.
+inline constexpr std::string_view kPromptEnhancerStageName = "prompt.enhancer";
+
 // The name of the core's own image conditioning for a first frame, as the capability it advertises and as the name a claim for it carries (a file
 // of the claims directory's `stages` directory, as the text stage's is). A job of a family that has it may carry `image_start` together with its staged latent
 // (`first_frame_latent`, ltx25::read_staged_picture): the core holds the clip's first frame at that picture (ltx25::PipelineJob::conditions) instead of the

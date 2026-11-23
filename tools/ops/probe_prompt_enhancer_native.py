@@ -24,15 +24,20 @@ def main() -> int:
           'client.capabilities.get("commands", "")' in worker and "client.peer_capabilities" not in worker)
     engine = (ROOT / "native" / "core" / "src" / "ipc_engine.cpp").read_text(encoding="utf-8")
     q9 = (ROOT / "native" / "core" / "src" / "qwen9b_text.cpp").read_text(encoding="utf-8")
-    check("B  native core does not advertise the unimplemented enhance_prompt command",
-          'add("commands", "generate,cancel,settings,ping,shutdown")' in engine and
-          '"generate,cancel,settings,enhance_prompt' not in engine)
+    q9_test = (ROOT / "native" / "tests" / "core" / "qwen9b_text_test.cpp").read_text(encoding="utf-8")
+    check("B  native core advertises enhance_prompt only with the checkpoint, pinned by the oracle test",
+          'add("commands", prompt_enhancer_carried' in engine
+          and '"generate,cancel,settings,ping,shutdown,enhance_prompt"' in engine
+          and '"generate,cancel,settings,ping,shutdown"' in engine)
+    check("B  the advertisement rides the prompt.enhancer claim (receipts ladder)",
+          "qualification_for(kPromptEnhancerStageName)" in engine)
     check("B  qwen9b now loads the Q4_K_M GGUF (real weights, not fabricated)",
           "GgufFile::open" in q9 and "Q4_K_M" in q9 and "dequantize_q4_k" in q9)
     check("B  the decoder runs real hybrid layers, not a PRNG",
           "rng() % 1000" not in q9 and "forward_token" in q9 and "ssm_out" in q9)
-    check("B  command stays unadvertised until native output is validated",
-          '"generate,cancel,settings,ping,shutdown"' in engine)
+    check("B  parity with the real engine is pinned: the ORACLE prefill test exists and gates",
+          "ORACLE_prefill_matches_the_real_engine" in q9_test and "cos_hidden > 0.99" in q9_test
+          and "nat_top.front().second == ref_top.front().second" in q9_test)
 
     client_src = (ROOT / "backend" / "app" / "engine" / "ipc" / "native_client.py").read_text(encoding="utf-8")
     check("C  ZethusCoreClient exposes .capabilities from the events channel",

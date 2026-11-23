@@ -1,8 +1,12 @@
 #include "zethus/core/qwen9b_text.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <mutex>
 #include <random>
+#include <thread>
+#include <unordered_map>
 #include <utility>
 #include <chrono>
 #include <cmath>
@@ -70,6 +74,28 @@ constexpr const char* kDit2dGenerationInstructions =
     "color palette, texture details, subject pose, and atmospheric rendering. "
     "Maintain complete focus on observable details. Output only the enhanced description.";
 
+// The three H3 still-image families think privately before the answer (prompt_plus.py's
+// H3_IMAGE_PROMPT_INSTRUCTIONS, kept verbatim so the rewrites read the same).
+constexpr const char* kH3ImageInstructions =
+    "You are writing the prompt for a STILL IMAGE. Rewrite the user's idea into a single, present-tense "
+    "description of the finished picture, as an observer looking at it.\n\n"
+    "Preserve the user's subject, intent, setting, language, and every exact word they put in quotes. "
+    "Describe only what can be seen: the subject and its pose, appearance and materials, the composition "
+    "and framing, the light and colour, and fine surface detail. Expand a vague idea with concrete visual "
+    "detail; never replace the user's idea with a different one.\n\n"
+    "Rules:\n"
+    "- Write one natural paragraph of about 60 to 120 words. Start directly with the scene.\n"
+    "- Spell out who is present, their pose and what they hold, and the state of every object. Never rely on "
+    "the model to infer them: an underspecified 'rowing boat' defaults to oars out with nobody aboard.\n"
+    "- No camera moves, cuts, timestamps, shots, motion over time, sound, dialogue, music or soundscape.\n"
+    "- Do not invent proper names, brands, or backstory for unnamed subjects.\n"
+    "- Follow the user's prompt exactly: keep every named subject, count, colour, material, pose and "
+    "quoted word. Do not drop, soften or replace a requested detail.\n"
+    "- Think privately and briefly, then discard it. NEVER include thinking, reasoning, analysis, "
+    "<think> blocks or any trace of them in your reply - not even one short line. Your entire reply must "
+    "be exactly one paragraph of the final prompt and nothing else: no headings, labels, bullet points, "
+    "code fences, explanations, notes, apologies, or commentary about the task.";
+
 std::string to_lower_str(std::string_view sv) {
   std::string s(sv);
   for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -80,6 +106,11 @@ std::string to_lower_str(std::string_view sv) {
 
 std::string format_instructions(std::string_view family, std::string_view kind, bool is_i2v, bool has_image) {
   std::string fam = to_lower_str(family);
+  // The three H3 still-image families have their own instructions and think privately
+  // (prompt_plus.py: H3_IMAGE_FAMILIES); the H3 video families keep the FL2VA template.
+  if (fam == "ph3_image" || fam == "minimax_h3_image" || fam == "minimax_h3_image_hybrid") {
+    return kH3ImageInstructions;
+  }
   if (fam.starts_with("h3_") || fam.find("h3") != std::string::npos) {
     return kH3Instructions;
   }
@@ -112,6 +143,14 @@ struct Qwen9bEngine::Impl {
   };
   std::vector<LayerState> layers;
   std::uint32_t position{0};
+
+  // The dequantized weight cache (Z-845 item 5): one bf16 copy of every tensor the decoder
+  // multiplies, built once, so a token stops re-dequantizing the whole 5.2 GB GGUF per forward
+  // (the mmap path stays as the fallback and the ZETHUS_QWEN9B_WEIGHT_CACHE=0 escape).
+  bool weight_cache_enabled{true};
+  bool weight_cache_built{false};
+  std::unordered_map<std::string, std::vector<std::uint16_t>> weight_bf16;  // big tensors, bf16 bits
+  std::unordered_map<std::string, std::vector<float>> weight_f32;           // small vectors (norms, biases)
 };
 
 namespace {
@@ -173,6 +212,137 @@ Result<std::vector<float>> gguf_vector(const GgufFile& file, const std::string& 
     return make_error(Errc::Unsupported, "qwen9b: unsupported GGUF vector type in " + name);
   }
   return out;
+}
+
+// --------------------------------------------------------------------------- weight cache
+// Z-845 item 5: the decoder multiplies ~9B parameters per token; re-dequantizing the GGUF for
+// every row of every forward costs ~13 s/token. The cache dequantizes once into bf16 - the same
+// precision the reference engine's weights live in on the card - and the parallel row matmul
+// then costs ~a second per token. Row sums are computed sequentially inside each row, so the
+// result is deterministic whatever the thread count.
+inline std::uint16_t f32_to_bf16(float v) {
+  const std::uint32_t bits = std::bit_cast<std::uint32_t>(v);
+  const std::uint32_t lsb = (bits >> 16) & 1u;
+  return static_cast<std::uint16_t>((bits + 0x7FFFu + lsb) >> 16);  // round to nearest even
+}
+
+inline float bf16_to_f32(std::uint16_t v) {
+  return std::bit_cast<float>(static_cast<std::uint32_t>(v) << 16);
+}
+
+// y[r] = sum_c W[r,c] * x[c] over a cached bf16 [rows, cols] tensor, rows split across threads.
+void bf16_matmul(const std::vector<std::uint16_t>& w, std::span<const float> x, std::span<float> y) {
+  const std::uint32_t cols = static_cast<std::uint32_t>(x.size());
+  const std::uint32_t rows = static_cast<std::uint32_t>(y.size());
+  unsigned hw = std::thread::hardware_concurrency();
+  const unsigned nthreads = std::max(1u, std::min(hw == 0 ? 1u : hw, 16u));
+  if (nthreads <= 1 || rows < 64) {
+    for (std::uint32_t r = 0; r < rows; ++r) {
+      const std::uint16_t* wr = w.data() + static_cast<std::size_t>(r) * cols;
+      float sum = 0.0f;
+      for (std::uint32_t c = 0; c < cols; ++c) sum += bf16_to_f32(wr[c]) * x[c];
+      y[r] = sum;
+    }
+    return;
+  }
+  std::atomic<std::uint32_t> next{0};
+  const std::uint32_t block = 16;
+  std::vector<std::thread> pool;
+  pool.reserve(nthreads);
+  for (unsigned t = 0; t < nthreads; ++t) {
+    pool.emplace_back([&] {
+      for (;;) {
+        const std::uint32_t r0 = next.fetch_add(block);
+        if (r0 >= rows) break;
+        const std::uint32_t r1 = std::min(r0 + block, rows);
+        for (std::uint32_t r = r0; r < r1; ++r) {
+          const std::uint16_t* wr = w.data() + static_cast<std::size_t>(r) * cols;
+          float sum = 0.0f;
+          for (std::uint32_t c = 0; c < cols; ++c) sum += bf16_to_f32(wr[c]) * x[c];
+          y[r] = sum;
+        }
+      }
+    });
+  }
+  for (auto& th : pool) th.join();
+}
+
+// Build the cache once: every tensor except the embedding table (whose rows are read one at a
+// time) and the tokenizer pieces, dequantized and rounded to bf16 (big) or kept fp32 (small).
+Status build_weight_cache(Qwen9bEngine::Impl& impl, const GgufFile& file,
+                          const ProgressCallback& on_progress = {}) {
+  if (impl.weight_cache_built || !impl.weight_cache_enabled) return Status{};
+  impl.weight_cache_built = true;
+  const auto t0 = std::chrono::steady_clock::now();
+  std::vector<const GgufTensorInfo*> big;
+  std::size_t small_count = 0;
+  for (const GgufTensorInfo& t : file.index().tensors) {
+    if (t.name == "token_embd.weight" || t.name.rfind("tokenizer.", 0) == 0) continue;
+    if (t.element_count > (1u << 20)) {
+      big.push_back(&t);
+    } else {
+      auto v = gguf_vector(file, t.name);
+      if (v) {
+        impl.weight_f32[t.name] = std::move(v).value();
+        ++small_count;
+      }
+    }
+  }
+  std::atomic<std::size_t> done{0};
+  std::mutex err_mutex;
+  std::optional<std::string> error;
+  std::vector<std::thread> pool;
+  const unsigned nthreads = std::max(1u, std::min(std::thread::hardware_concurrency(), 16u));
+  std::atomic<std::size_t> next{0};
+  for (unsigned t = 0; t < nthreads; ++t) {
+    pool.emplace_back([&] {
+      for (;;) {
+        const std::size_t i = next.fetch_add(1);
+        if (i >= big.size()) break;
+        const GgufTensorInfo& t = *big[i];
+        auto v = gguf_vector(file, t.name);
+        if (!v) {
+          std::lock_guard<std::mutex> lock(err_mutex);
+          if (!error) error = "qwen9b: weight cache failed on " + t.name + ": " + v.error().message;
+          continue;
+        }
+        std::vector<std::uint16_t> bf(v->size());
+        for (std::size_t e = 0; e < v->size(); ++e) bf[e] = f32_to_bf16((*v)[e]);
+        std::lock_guard<std::mutex> lock(err_mutex);
+        impl.weight_bf16[t.name] = std::move(bf);
+        ++done;
+      }
+    });
+  }
+  for (auto& th : pool) th.join();
+  if (error) {
+    impl.weight_bf16.clear();
+    impl.weight_f32.clear();
+    return make_error(Errc::Corrupt, *error);
+  }
+  const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  std::fprintf(stderr, "[qwen9b] weight cache: %zu big tensors + %zu small in %.1fs\n",
+               done.load(), small_count, secs);
+  (void)on_progress;
+  return Status{};
+}
+
+// A cache-aware matmul/vector pair: the cached copy when it is there, the mmap path otherwise.
+Result<void> q9b_matmul(Qwen9bEngine::Impl& impl, const GgufFile& file, const std::string& name,
+                        std::span<const float> x, std::span<float> y) {
+  if (auto it = impl.weight_bf16.find(name); it != impl.weight_bf16.end()) {
+    bf16_matmul(it->second, x, y);
+    return Status{};
+  }
+  const GgufTensorInfo* t = file.index().find(name);
+  if (t == nullptr) return make_error(Errc::Corrupt, "qwen9b: missing " + name);
+  return gguf_matmul(file, *t, x, y);
+}
+
+Result<std::vector<float>> q9b_vector(Qwen9bEngine::Impl& impl, const GgufFile& file,
+                                       const std::string& name) {
+  if (auto it = impl.weight_f32.find(name); it != impl.weight_f32.end()) return it->second;
+  return gguf_vector(file, name);
 }
 
 // --------------------------------------------------------------------------- host math
@@ -420,8 +590,8 @@ Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bC
       st.initialized = true;
     }
 
-    auto in_norm = gguf_vector(file, p + "attn_norm.weight");
-    auto post_norm = gguf_vector(file, p + "post_attention_norm.weight");
+    auto in_norm = q9b_vector(impl, file, p + "attn_norm.weight");
+    auto post_norm = q9b_vector(impl, file, p + "post_attention_norm.weight");
     if (!in_norm || !post_norm) return make_error(Errc::Corrupt, "qwen9b: layer norms missing");
     q9b_rms_norm(x, in_norm.value(), cfg.eps, xn);
     trace_append("x", x);
@@ -439,17 +609,17 @@ Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bC
       const GgufTensorInfo* wa = W(p + "ssm_alpha.weight");
       const GgufTensorInfo* wb = W(p + "ssm_beta.weight");
       if (!wqkv || !wz || !wa || !wb) return make_error(Errc::Corrupt, "qwen9b: GDN projections missing");
-      { auto r = gguf_matmul(file, *wqkv, xn, qkv); if (!r) return std::move(r).take_error(); }
+      { auto r = q9b_matmul(impl, file, p + "attn_qkv.weight", xn, qkv); if (!r) return std::move(r).take_error(); }
       trace_append("qkv", qkv);
       if (l == 0 && impl.position == 0 && std::getenv("ZETHUS_QWEN9B_DUMP_L0")) {
         std::FILE* f = std::fopen("Temp/q9b_l0_qkv.bin", "wb");
         if (f != nullptr) { std::fwrite(qkv.data(), sizeof(float), qkv.size(), f); std::fclose(f); }
       }
-      { auto r = gguf_matmul(file, *wz, xn, z); if (!r) return std::move(r).take_error(); }
+      { auto r = q9b_matmul(impl, file, p + "attn_gate.weight", xn, z); if (!r) return std::move(r).take_error(); }
       trace_append("z_raw", z);
       std::vector<float> a(kVHeads), b(kVHeads);
-      { auto r = gguf_matmul(file, *wa, xn, a); if (!r) return std::move(r).take_error(); }
-      { auto r = gguf_matmul(file, *wb, xn, b); if (!r) return std::move(r).take_error(); }
+      { auto r = q9b_matmul(impl, file, p + "ssm_alpha.weight", xn, a); if (!r) return std::move(r).take_error(); }
+      { auto r = q9b_matmul(impl, file, p + "ssm_beta.weight", xn, b); if (!r) return std::move(r).take_error(); }
       { // GGUF value heads are tiled [v0,v16,v1,v17,...]; convert to grouped [v0,v1,...].
         std::vector<float> tmpv(a.size());
         for (std::uint32_t h = 0; h < kVHeads; ++h) tmpv[h] = a[v_head_tiled(h)];
@@ -466,7 +636,7 @@ Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bC
       trace_append("a", a);
       trace_append("b", b);
       // Depthwise causal conv1d (kernel 4), silu, over the concatenated q/k/v channels.
-      auto conv_w = gguf_vector(file, p + "ssm_conv1d.weight");
+      auto conv_w = q9b_vector(impl, file, p + "ssm_conv1d.weight");
       if (!conv_w || conv_w.value().size() < 8192 * 4) return make_error(Errc::Corrupt, "qwen9b: conv1d missing");
       const auto& cw = conv_w.value();
       for (int c = 0; c < 8192; ++c) {
@@ -494,8 +664,8 @@ Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bC
       const float scale = 1.0f / std::sqrt(static_cast<float>(kVDim));
       for (std::uint32_t i = 0; i < kKeyDim; ++i) q[i] *= scale;
 
-      auto ssm_a = gguf_vector(file, p + "ssm_a");
-      auto ssm_dt = gguf_vector(file, p + "ssm_dt.bias");
+      auto ssm_a = q9b_vector(impl, file, p + "ssm_a");
+      auto ssm_dt = q9b_vector(impl, file, p + "ssm_dt.bias");
       if (!ssm_a || !ssm_dt || ssm_a.value().size() < kVHeads || ssm_dt.value().size() < kVHeads) {
         return make_error(Errc::Corrupt, "qwen9b: ssm_a/ssm_dt missing");
       }
@@ -538,7 +708,7 @@ Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bC
         std::FILE* f = std::fopen("Temp/q9b_l0_gdn.bin", "wb");
         if (f != nullptr) { std::fwrite(out.data(), sizeof(float), out.size(), f); std::fclose(f); }
       }
-      auto ssn = gguf_vector(file, p + "ssm_norm.weight");
+      auto ssn = q9b_vector(impl, file, p + "ssm_norm.weight");
       if (!ssn) return std::move(ssn).take_error();
       // Qwen3_5RMSNormGated normalizes each head_v_dim (128) row separately.
       for (std::uint32_t h = 0; h < kVHeads; ++h) {
@@ -568,7 +738,7 @@ Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bC
       }
       const GgufTensorInfo* wo = W(p + "ssm_out.weight");
       if (!wo) return make_error(Errc::Corrupt, "qwen9b: ssm_out missing");
-      { auto r = gguf_matmul(file, *wo, out, tmp); if (!r) return std::move(r).take_error(); }
+      { auto r = q9b_matmul(impl, file, p + "ssm_out.weight", out, tmp); if (!r) return std::move(r).take_error(); }
       trace_append("ssmout", tmp);
       if (l == 0 && impl.position == 0 && std::getenv("ZETHUS_QWEN9B_DUMP_L0")) {
         std::FILE* f = std::fopen("Temp/q9b_l0_ssmout.bin", "wb");
@@ -581,14 +751,14 @@ Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bC
       const GgufTensorInfo* wk = W(p + "attn_k.weight");
       const GgufTensorInfo* wv = W(p + "attn_v.weight");
       if (!wq || !wk || !wv) return make_error(Errc::Corrupt, "qwen9b: full-attn projections missing");
-      { auto r = gguf_matmul(file, *wq, xn, qg); if (!r) return std::move(r).take_error(); }
-      { auto r = gguf_matmul(file, *wk, xn, k); if (!r) return std::move(r).take_error(); }
-      { auto r = gguf_matmul(file, *wv, xn, v); if (!r) return std::move(r).take_error(); }
+      { auto r = q9b_matmul(impl, file, p + "attn_q.weight", xn, qg); if (!r) return std::move(r).take_error(); }
+      { auto r = q9b_matmul(impl, file, p + "attn_k.weight", xn, k); if (!r) return std::move(r).take_error(); }
+      { auto r = q9b_matmul(impl, file, p + "attn_v.weight", xn, v); if (!r) return std::move(r).take_error(); }
       trace_append("qg", qg);
       trace_append("k_raw", k);
       trace_append("v_raw", v);
-      auto qn = gguf_vector(file, p + "attn_q_norm.weight");
-      auto kn = gguf_vector(file, p + "attn_k_norm.weight");
+      auto qn = q9b_vector(impl, file, p + "attn_q_norm.weight");
+      auto kn = q9b_vector(impl, file, p + "attn_k_norm.weight");
       if (!qn || !kn) return make_error(Errc::Corrupt, "qwen9b: QK norms missing");
       // QK norm is per head over head_dim (256), not over the whole projection.
       for (std::uint32_t h = 0; h < kQHeads; ++h) {
@@ -659,7 +829,7 @@ Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bC
       trace_append("attngated", attn);
       const GgufTensorInfo* wo = W(p + "attn_output.weight");
       if (!wo) return make_error(Errc::Corrupt, "qwen9b: attn_output missing");
-      { auto r = gguf_matmul(file, *wo, attn, tmp); if (!r) return std::move(r).take_error(); }
+      { auto r = q9b_matmul(impl, file, p + "attn_output.weight", attn, tmp); if (!r) return std::move(r).take_error(); }
       trace_append("ssmout", tmp);
     }
 
@@ -669,18 +839,18 @@ Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bC
       std::FILE* f = std::fopen("Temp/q9b_l0_xn.bin", "wb");
       if (f != nullptr) { std::fwrite(xn.data(), sizeof(float), xn.size(), f); std::fclose(f); }
     }
-    auto fg = gguf_vector(file, p + "ffn_gate.weight");
-    auto up = gguf_vector(file, p + "ffn_up.weight");
+    auto fg = q9b_vector(impl, file, p + "ffn_gate.weight");
+    auto up = q9b_vector(impl, file, p + "ffn_up.weight");
     (void)fg; (void)up;  // validated by the matmuls below
     std::vector<float> g(cfg.intermediate_size), u(cfg.intermediate_size), d(cfg.hidden_size);
     const GgufTensorInfo* wg = W(p + "ffn_gate.weight");
     const GgufTensorInfo* wu = W(p + "ffn_up.weight");
     const GgufTensorInfo* wd = W(p + "ffn_down.weight");
     if (!wg || !wu || !wd) return make_error(Errc::Corrupt, "qwen9b: MLP weights missing");
-    { auto r = gguf_matmul(file, *wg, xn, g); if (!r) return std::move(r).take_error(); }
-    { auto r = gguf_matmul(file, *wu, xn, u); if (!r) return std::move(r).take_error(); }
+    { auto r = q9b_matmul(impl, file, p + "ffn_gate.weight", xn, g); if (!r) return std::move(r).take_error(); }
+    { auto r = q9b_matmul(impl, file, p + "ffn_up.weight", xn, u); if (!r) return std::move(r).take_error(); }
     for (std::uint32_t i = 0; i < cfg.intermediate_size; ++i) g[i] = (g[i] / (1.0f + std::exp(-g[i]))) * u[i];
-    { auto r = gguf_matmul(file, *wd, g, d); if (!r) return std::move(r).take_error(); }
+    { auto r = q9b_matmul(impl, file, p + "ffn_down.weight", g, d); if (!r) return std::move(r).take_error(); }
     if (l == 0 && impl.position == 0 && std::getenv("ZETHUS_QWEN9B_DUMP_L0")) {
       std::FILE* f = std::fopen("Temp/q9b_l0_mlp.bin", "wb");
       if (f != nullptr) { std::fwrite(d.data(), sizeof(float), d.size(), f); std::fclose(f); }
@@ -694,7 +864,7 @@ Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bC
   }
 
   ++impl.position;
-  auto final_norm = gguf_vector(file, "output_norm.weight");
+  auto final_norm = q9b_vector(impl, file, "output_norm.weight");
   if (!final_norm) return std::move(final_norm).take_error();
   if (std::getenv("ZETHUS_QWEN9B_DUMP_FINAL")) {
     std::FILE* f = std::fopen("Temp/q9b_final_hidden.bin", "wb");
@@ -712,7 +882,7 @@ Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bC
   if (head == nullptr) head = W("token_embd.weight");
   if (!head) return make_error(Errc::Corrupt, "qwen9b: output.weight / token_embd.weight missing");
   std::vector<float> logits(cfg.vocab_size);
-  auto r = gguf_matmul(file, *head, x, logits);
+  auto r = q9b_matmul(impl, file, head->name, x, logits);
   if (!r) return std::move(r).take_error();
   if (dump_prefill) {
     std::FILE* fh = std::fopen("Temp/q9b_prefill_hidden.bin", "wb");
@@ -821,10 +991,17 @@ Result<EnhanceOutcome> Qwen9bEngine::enhance_prompt(std::string_view prompt,
   const auto start = std::chrono::steady_clock::now();
   const std::string instructions = format_instructions(family, generation_kind);
 
+  // The three H3 still-image families think privately (a live <think> block the decode strips);
+  // every other family runs with the empty think block, like the reference's thinking=False path.
+  const std::string fam = to_lower_str(family);
+  const bool h3_image = fam == "ph3_image" || fam == "minimax_h3_image" || fam == "minimax_h3_image_hybrid";
+
   // The tokenizer chat template (enable_thinking=False) ends the assistant turn with the
   // empty think block. Without it the model is in an unexpected state and emits garbage.
+  const std::string assistant_open = h3_image ? "<|im_start|>assistant\n<think>\n"
+                                              : "<|im_start|>assistant\n<think>\n\n</think>\n";
   std::string full_prompt = "<|im_start|>system\n" + instructions + "<|im_end|>\n<|im_start|>user\n"
-      + std::string(prompt) + "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n";
+      + std::string(prompt) + "<|im_end|>\n" + assistant_open;
   // The oracle seam (Z-845 item 5): ZETHUS_QWEN9B_RAW_IDS pins the exact prefill id sequence
   // from disk (one id per line), bypassing the chat template, so the native decoder runs the
   // identical tokens the real Python engine ran for Temp/prompt_enhancer_oracle.npz.
@@ -858,13 +1035,35 @@ Result<EnhanceOutcome> Qwen9bEngine::enhance_prompt(std::string_view prompt,
     return make_error(Errc::Unsupported, "qwen9b: the native decoder needs the GGUF checkpoint");
   }
 
-  std::uint32_t max_new_tokens = 320;
+  // The dequantized weight cache: one bf16 pass over the GGUF instead of re-dequantizing every
+  // forward (ZETHUS_QWEN9B_WEIGHT_CACHE=0 keeps the pure-mmap path for differential runs).
+  if (const char* env = std::getenv("ZETHUS_QWEN9B_WEIGHT_CACHE")) {
+    if (std::string_view(env) == "0") impl_->weight_cache_enabled = false;
+  }
+  auto cache_built = build_weight_cache(*impl_, *impl_->gguf_file, on_progress);
+  if (!cache_built) return std::move(cache_built).take_error();
+
+  // The reference budgets and sampler (prompt_plus.py): 320 answer tokens at temperature 1.0 /
+  // top-p 0.9 for every family; the H3 image families 128 thinking + 384 answer tokens at 0.85.
+  std::uint32_t max_new_tokens = h3_image ? (128u + 384u) : 320u;
   if (const char* env = std::getenv("ZETHUS_QWEN9B_MAX_TOKENS")) {
     const int limit = std::atoi(env);
     // 0 = prefill only (the oracle prefill run): no sampling step is taken at all.
-    if (limit >= 0 && limit < 320) max_new_tokens = static_cast<std::uint32_t>(limit);
+    if (limit >= 0 && limit < 3200) max_new_tokens = static_cast<std::uint32_t>(limit);
   }
-  const std::int64_t eos = 248044;
+  float sample_temp = h3_image ? 0.85f : 1.0f;
+  float sample_top_p = 0.9f;
+  if (const char* env = std::getenv("ZETHUS_QWEN9B_TEMP")) {
+    const float v = static_cast<float>(std::atof(env));
+    if (v > 0.0f) sample_temp = v;
+  }
+  if (const char* env = std::getenv("ZETHUS_QWEN9B_TOP_P")) {
+    const float v = static_cast<float>(std::atof(env));
+    if (v > 0.0f && v <= 1.0f) sample_top_p = v;
+  }
+  // eos / im_end end the answer for every family; the think close token is generated through
+  // and stripped after the decode (248044 <|endoftext|>, 248046 <|im_end|>, 248069 </think>).
+  const std::int64_t eos_text = 248044, eos_im_end = 248046;
   std::mt19937_64 rng(static_cast<std::uint64_t>(seed));
   std::vector<float> logits;
 
@@ -896,30 +1095,37 @@ Result<EnhanceOutcome> Qwen9bEngine::enhance_prompt(std::string_view prompt,
       if (f != nullptr) { std::fwrite(logits.data(), sizeof(float), logits.size(), f); std::fclose(f); }
     }
 
-    // Temperature 1.0 with top-p 0.9, matching the reference decoder's sampling.
-    std::vector<std::pair<float, std::int64_t>> ranked;
+    // Nucleus sampling at the reference temperature: sort by temperature-scaled logit, take the
+    // smallest prefix whose probability mass reaches top-p, draw from it (prompt_plus.py's
+    // temperature/top-p pairs; the exact RNG stream differs from the engine's, the support matches).
+    std::vector<std::pair<float, std::size_t>> ranked;
     ranked.reserve(logits.size());
-    for (std::size_t i = 0; i < logits.size(); ++i) ranked.emplace_back(logits[i], static_cast<std::int64_t>(i));
-    std::nth_element(ranked.begin(), ranked.begin() + ranked.size() / 2, ranked.end(),
-                     [](const auto& a, const auto& b) { return a.first > b.first; });
-    const float cutoff = ranked[ranked.size() / 2].first;
-    std::vector<std::size_t> pool;
+    for (std::size_t i = 0; i < logits.size(); ++i)
+      ranked.emplace_back(logits[i] / sample_temp, i);
+    std::sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    const float mx = ranked.front().first;
+    std::vector<double> prob(ranked.size());
     double total = 0.0;
-    for (std::size_t i = 0; i < logits.size(); ++i) {
-      if (logits[i] < cutoff) continue;
-      pool.push_back(i);
-      total += std::exp(logits[i]);
+    for (std::size_t i = 0; i < ranked.size(); ++i) {
+      prob[i] = std::exp(static_cast<double>(ranked[i].first) - mx);
+      total += prob[i];
     }
-    if (pool.empty()) pool.push_back(0), total = 1.0;
-    std::uniform_real_distribution<double> pick(0.0, total);
+    double mass = 0.0;
+    std::size_t cut = ranked.size();
+    for (std::size_t i = 0; i < ranked.size(); ++i) {
+      mass += prob[i];
+      if (mass / total >= sample_top_p) { cut = i + 1; break; }
+    }
+    if (cut < 1) cut = 1;
+    std::uniform_real_distribution<double> pick(0.0, mass);
     double r = pick(rng), acc = 0.0;
-    std::size_t chosen = pool.front();
-    for (std::size_t idx : pool) {
-      acc += std::exp(logits[idx]);
-      if (r <= acc) { chosen = idx; break; }
+    std::size_t chosen = ranked.front().second;
+    for (std::size_t i = 0; i < cut; ++i) {
+      acc += prob[i];
+      if (r <= acc) { chosen = ranked[i].second; break; }
     }
     const auto token = static_cast<std::int64_t>(chosen);
-    if (token == eos) break;
+    if (token == eos_text || token == eos_im_end) break;
     generated.push_back(token);
     auto next = forward_token(*impl_, config_, token, cancel);
     if (!next) return std::move(next).take_error();
@@ -931,6 +1137,20 @@ Result<EnhanceOutcome> Qwen9bEngine::enhance_prompt(std::string_view prompt,
   auto decoded = impl_->tokenizer->decode(generated);
   if (!decoded) return std::move(decoded).take_error();
   outcome.text = std::move(decoded).value();
+  // The thinking families answer after </think>; a cut-off or unclosed think block means the
+  // budget ran out mid-reasoning - fall back to the user's prompt rather than leak reasoning.
+  if (h3_image) {
+    const std::size_t close = outcome.text.find("</think>");
+    if (close == std::string::npos) {
+      outcome.text.clear();
+    } else {
+      outcome.text = outcome.text.substr(close + 8);
+    }
+  }
+  // Trim the artifacts the reference strips: think tags and surrounding whitespace.
+  const std::size_t first = outcome.text.find_first_not_of(" \t\r\n");
+  const std::size_t last = outcome.text.find_last_not_of(" \t\r\n");
+  outcome.text = first == std::string::npos ? std::string() : outcome.text.substr(first, last - first + 1);
   if (outcome.text.empty()) outcome.text = std::string(prompt);
   outcome.duration_seconds = elapsed;
   outcome.tokens_generated = static_cast<std::uint32_t>(generated.size());

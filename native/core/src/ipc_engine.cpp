@@ -472,10 +472,21 @@ Capabilities JobEngine::capabilities() const {
   add("backend.version", description_.version);
   add("workload", "protocol_conformance");
   add("produces_media", "false");
-  // enhance_prompt is deliberately NOT advertised: the native qwen9b enhancer is a stub that
-  // cannot load the GGUF checkpoint and would emit random tokens (a fabricated prompt). The
-  // gateway's Prompt+ path must keep using the real Python implementation until this is built.
-  add("commands", "generate,cancel,settings,ping,shutdown");
+  // Prompt+ (Z-845 item 5, IPC 1.9): the core answers enhance jobs itself when the Qwen 9B checkpoint is
+  // present. The decoder's parity with the real Python engine is pinned by the ORACLE prefill test
+  // (qwen9b_text_test); the claim `prompt.enhancer` carries the receipts ladder for this path.
+  std::error_code enhancer_ec;
+  std::filesystem::path enhancer_dir = config_.checkpoint_root / "encoders" / "Qwen3_5_9B_Abliterated";
+  if (!std::filesystem::is_directory(enhancer_dir, enhancer_ec)) {
+    enhancer_dir = config_.checkpoint_root / "Qwen3_5_9B_Abliterated";
+  }
+  const bool prompt_enhancer_carried = std::filesystem::is_directory(enhancer_dir, enhancer_ec);
+  if (prompt_enhancer_carried) {
+    add(std::string(kPromptEnhancerStageName), qualification_for(kPromptEnhancerStageName));
+  }
+  add("commands", prompt_enhancer_carried
+          ? "generate,cancel,settings,ping,shutdown,enhance_prompt"
+          : "generate,cancel,settings,ping,shutdown");
   add("unsupported_commands", "upscale,benchmark");
   add("conformance_model_ids", "mock,conformance");
   bool core_text_advertised = false;

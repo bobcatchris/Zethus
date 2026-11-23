@@ -385,7 +385,12 @@ class ZethusCoreClient:
 
     def run_enhance_prompt(self, job: dict, *, emit=None, cancel_flag=None,
                            timeout_s: float | None = None) -> dict:
-        """Send ``enhance_prompt`` and relay events until the job terminates."""
+        """Send ``enhance_prompt`` and relay events until the job terminates.
+
+        The default window is an hour (Z-845 item 5): the core's host-scalar Qwen 9B decoder
+        runs a few seconds per token, so a full-budget rewrite takes minutes - not the 15
+        minutes a generate job gets. The job's heartbeat keeps the websocket live meanwhile.
+        """
         job_id = job.get("job_id") or messages.new_request_id()
         spec = {
             "prompt": str(job.get("prompt") or ""),
@@ -418,7 +423,7 @@ class ZethusCoreClient:
                 outcome.update(evt)
             return evt.get("job_id") == job_id and evt.get("event") == "job_released"
 
-        self.pump_until(terminal, emit=relay, timeout_s=timeout_s or 900.0,
+        self.pump_until(terminal, emit=relay, timeout_s=timeout_s or 3600.0,
                         timeout_message=f"core enhance_prompt job {job_id}")
         last = outcome or {"event": "job_failed", "job_id": job_id,
                            "error": "core released the job without a terminal event"}
