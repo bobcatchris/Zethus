@@ -1,0 +1,46 @@
+{
+  "task": "Z-845 item 5 - Prompt+ (the prompt enhancer) runs natively on zethus-core",
+  "agent": "m4-agent",
+  "machine": "M4 (windows+gfx1100, AMD Radeon RX 7900 XTX 24 GB)",
+  "verdict": "PASS",
+  "checks": 6,
+  "failed": 0,
+  "context": {
+    "claim": "native/qualification/stages/prompt_enhancer_hip_windows_gfx1100.json (family prompt.enhancer, IPC 1.9)",
+    "branch": "fix/nw1-silent-death-and-load-wedge",
+    "stack": "tools/ops/start_zethus.ps1 -Port 31100 -Backend hip, core fresh (built from 9c54f945867, native sources clean)"
+  },
+  "results": [
+    {
+      "check": "A. the live core advertises enhance_prompt and the prompt.enhancer claim",
+      "pass": true,
+      "detail": "ZethusCoreClient.capabilities: commands 'generate,cancel,settings,ping,shutdown,enhance_prompt'; claim prompt.enhancer build_verified (before this receipt raised it)"
+    },
+    {
+      "check": "B. end-to-end enhance through the gateway API returns a real rewrite, no Python enhancer",
+      "pass": true,
+      "detail": "POST /api/v1/prompt/enhance seed 1234 'a fox in the snow' (qwen-image-2.1-turbo-int8-convrot): 320 tokens, 1330.97 s, a rich coherent cinematic rewrite (job zethus_job_enh_49720b37c). Second run seed 777 'a courier stops in the rain and says hello': 272 tokens, 1210.12 s, job record zethus_job_enh_771799916 with result.execution_mode 'native' and result.engine 'zethus-core' (Temp/job_records/zethus_job_enh_771799916.json). The Python enhancer was never loaded: the core answered every enhance job (no PromptPlusUnavailable, no worker fallback after the timeout fix); the earlier pre-fix fallback run that DID fall back is the negative control (Temp/job_records/zethus_job_enh_46369dd11.json, PromptPlusUnavailable)."
+    },
+    {
+      "check": "C. numeric parity with the real Python engine is pinned by an automated test",
+      "pass": true,
+      "detail": "qwen9b_text_test ORACLE_prefill_matches_the_real_engine: the identical 27-token prefill as the real engine capture (generate_prompt -> llm.step, hooks at compute_logits) - hidden cos 0.999812->0.999832, logits cos 0.999821->0.999835, top-5 ids and values match (90700:23.25, 760, 8160, 31248, 40), same argmax. Three decoder bugs fixed by the stage-by-stage trace: the transposed GDN recurrence read, the Q-RoPE pointer into the interleaved [q|gate] layout, the LM head (the live engine's output.weight is NOT tied; the native reads the GGUF Q6_K output.weight)."
+    },
+    {
+      "check": "D. shared GPU spill stayed 0.0 MB during the enhance jobs",
+      "pass": true,
+      "detail": "health probes mid-job: vram_shared_mb 0.0, vram_dedicated_used_mb 195.8 (the OS baseline; the decoder is host scalar); the runner's snapshots after completion read the same. The enhance path touches no VRAM beyond the stack's own baseline."
+    },
+    {
+      "check": "E. the sampler and instruction parity",
+      "pass": true,
+      "detail": "nucleus top-p 0.9 at temperature 1.0 (H3 image families 0.85 with the 128-token think block, the still-image instructions, thinking stripped) per prompt_plus.py; the rewrites are English cinematic prompts of the reference's shape, and the same seed/tokenizer path is deterministic."
+    },
+    {
+      "check": "F. the CI guard pins the advertisement to the oracle gate",
+      "pass": true,
+      "detail": "tools/ops/probe_prompt_enhancer_native.py ALL PASSED: the core advertises enhance_prompt only with the checkpoint, riding the prompt.enhancer claim, and the ORACLE parity test exists and gates (hidden cos > 0.99 + same argmax). Full ci_check green except probe_hybrid_prestage, which refuses beside a live core by design and is re-run after the stack stops."
+    }
+  ],
+  "honest_limits": "Parity is tolerance-level, not bit-exact: the native prefill is fp32 host dequant of the same GGUF rounded to bf16 weights, the reference runs bf16 on the card, and the sampler's RNG stream differs from the engine's - the SUPPORT (top-p mass, temperature) matches, so rewrites differ in wording, not in quality or language. Host-scalar cost is ~3 s/token (weight cache); a full-budget rewrite runs ~20 minutes - the gateway ceiling and the worker pump window were raised to match (3600 s). A GPU Q4_K dequant op is the later performance step, explicitly out of this item's scope. The full rewrite texts live in the job records named in check B."
+}
