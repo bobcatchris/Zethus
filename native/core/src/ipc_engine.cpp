@@ -520,7 +520,7 @@ Capabilities JobEngine::capabilities() const {
     }
     if (has_core_h3_text_stage(family) && !core_h3_tape_advertised) {
       // IPC 1.8 (Z-845): this core draws a text-only job's noise tape itself (h3_torch_rng.hpp, the torch-compatible generator - the same
-      // tape the gateway's draw_initial_noise draws, so the same seed is the same clip): the same rule, the claim named kH3TapeStageName
+      // tape the gateway's draw_initial_noise draws, within the port's parity tolerance): the same rule, the claim named kH3TapeStageName
       // ("tape.h3", a file of the claims directory's `stages` directory) on this backend, else build_verified.
       add(std::string(kH3TapeStageName), qualification_for(kH3TapeStageName));
       core_h3_tape_advertised = true;
@@ -3039,7 +3039,7 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
     }
     if (core_tape) {
       // IPC 1.8 (Z-845): the tape the gateway did not stage - the same draw its draw_initial_noise makes (h3_torch_rng.hpp's generator is
-      // the torch CPU RNG's port: zero conditioning draws, then the video, then the packed audio), so the same seed is the same clip.
+      // the torch CPU RNG's port: zero conditioning draws, then the video, then the packed audio - parity to the golden's tolerance, not bit-exact).
       // The pipeline wants the output directory named when the tape is the core's (no staged file names a place for the latents).
       pjob.output_dir = config_.output_dir / "jobs" / job->id;
       callbacks.phase("noise_tape");

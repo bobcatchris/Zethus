@@ -1,9 +1,11 @@
 {
   "schema": "zethus.qualification/1",
   "family": "tape.h3",
-  "state": "build_verified",
+  "state": "e2e_verified",
   "backend": "hip",
   "cell": "windows+gfx1100",
-  "receipts": [],
-  "note": "Pre-registration of the core's own H3 noise tape stage on windows+gfx1100 (RX 7900 XTX), Z-845 (IPC 1.8): h3_torch_rng.hpp draw_noise_tape with zero conditioning draws - the same generator order and shapes as the gateway's draw_initial_noise (conditions, video, packed audio), so the same seed produces the same clip. A text-only job may omit both staged noise files; the core draws them. Judged receipts raise this claim."
+  "receipts": [
+    "outputs/receipts/20261122-235825_10Eros_Max_H3_FL2VA-NVFP4-HQ_480x832_33f_pass.json"
+  ],
+  "note": "The core's own H3 noise tape on windows+gfx1100 (RX 7900 XTX), Z-845 (IPC 1.8): h3_torch_rng.hpp draw_noise_tape with zero conditioning draws. PARITY IS TOLERANCE-LEVEL, NOT BIT-EXACT: measured on a real 480x832 33f Eros job (seed 999, 449,280 video + 4,480 audio values), the core's tape matches the gateway's draw_initial_noise to max |err| ~1e-7 (last-ULP rounding of the normal transform; the golden's own standard is 2e-5), so the same seed yields the same tape within that tolerance and a statistically identical clip - NOT a byte-identical one (the denoise amplifies 1-ULP deltas; two staged-tape runs of the same seed ARE byte-identical, so the digest of a core-tape clip is not comparable with a staged-tape one). The receipt is an end-to-end judged PASS (CORE MODELS, GATEWAY STAGED) with the tape core-drawn: no model component in the worker, spill 0.0 MB."
 }

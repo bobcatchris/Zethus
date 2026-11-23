@@ -762,7 +762,7 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
     core_tape = False
     if not picture_items:                                           # the core's picture stage draws its own tape
         # IPC 1.8 (Z-845): a core that advertised tape.h3 draws a text-only job's tape itself - the
-        # same draw (the torch generator's port), so the same seed is the same clip; the two files
+        # same draw within the port's parity tolerance; the two files
         # are simply not staged. A job with staged conditioning keeps its tape (the draws ride it).
         core_tape = engine_bridge.core_h3_tape_wanted(family, job) and not staged_conditions
         if not core_tape:

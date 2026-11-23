@@ -223,7 +223,7 @@ bool has_core_h3_pictures_stage(std::string_view family);
 // IPC 1.8, for the MiniMax H3 families (Z-845): the name of the core's own noise tape (h3_torch_rng.hpp draw_noise_tape, the torch-compatible generator), as the
 // capability it advertises and as the name a claim for it carries (a file of the claims directory's `stages` directory, like the text stages'). A text-only job of
 // a family that has it may omit both `initial_video_noise` and `initial_audio_noise`: the core draws the same tape the gateway's draw_initial_noise draws (the
-// same generator order - conditions, video, packed audio; zero conditions for a job with no picture - so the same seed is the same clip), from the job's seed and
+// same generator order - conditions, video, packed audio; zero conditions for a job with no picture - so the same seed is the same tape within the port's parity tolerance), from the job's seed and
 // its own geometry. A job with staged keyframe latents keeps staging its tape (a keyframe rides the tape it was drawn with), and a core that does not advertise
 // the capability refuses the omission by name, which is why the gateway omits the two files only for a core that advertised it, and by default only for one whose
 // claim reaches the route's minimum.

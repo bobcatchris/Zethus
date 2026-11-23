@@ -4994,9 +4994,10 @@ def core_h3_tape_wanted(family: str, job: dict | None = None, core_capabilities:
     Then ``ZETHUS_H3_CORE_TAPE`` decides: ``0`` keeps drawing it here, ``1`` omits the two files
     whatever the core claims, and when it says nothing the core's is used only if its own claim
     for ``tape.h3`` reaches the route table's minimum (``e2e_verified``): a judged stage is the
-    default, an unjudged one stays opt-in. The core's draw is the same tape (h3_torch_rng.hpp is
-    the torch CPU generator's port; zero conditioning draws, the video, the packed audio), so the
-    same seed is the same clip - only the draw moves."""
+    default, an unjudged one stays opt-in. The core's draw is the same tape within the generator
+    port's parity tolerance (h3_torch_rng.hpp is the torch CPU generator's port; observed max
+    |err| ~1e-7, the golden's 2e-5 standard - not bit-exact), so the same seed is the same tape
+    for every purpose but a byte-identical clip digest; only the draw moves."""
     setting = core_h3_tape_setting()
     if setting == "off" or family not in H3_CORE_TEXT_FAMILIES:
         return False
