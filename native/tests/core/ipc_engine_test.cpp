@@ -2240,8 +2240,12 @@ ZT_TEST(ipc_engine, an_h3_job_is_refused_for_what_the_route_does_not_define) {
   };
   refused("no staged text", [](GenerateSpec& s) { s.text_hidden_states.reset(); }, "text_hidden_states must name the staged file");
   refused("no staged tags", [](GenerateSpec& s) { s.text_token_tags.reset(); }, "text_token_tags must name the staged file");
-  refused("no video noise", [](GenerateSpec& s) { s.initial_video_noise.reset(); }, "initial_video_noise must name the staged file");
-  refused("no audio noise", [](GenerateSpec& s) { s.initial_audio_noise.reset(); }, "initial_audio_noise must name the staged file");
+  // IPC 1.8 (Z-845): one of the two noise files is now the envelope's own refusal - both files or
+  // neither (a text-only job that sends neither draws its tape in the core)
+  refused("no video noise", [](GenerateSpec& s) { s.initial_video_noise.reset(); },
+          "the noise tape is both files or neither");
+  refused("no audio noise", [](GenerateSpec& s) { s.initial_audio_noise.reset(); },
+          "the noise tape is both files or neither");
   refused("a staged input that is not a path", [](GenerateSpec& s) { s.text_hidden_states = PayloadRef{std::vector<std::uint8_t>{1, 2, 3}, std::nullopt, {}}; },
           "text_hidden_states must name the staged file");
   refused("a start image without its latent", [](GenerateSpec& s) { s.first_frame_latent.reset(); s.image_start = PayloadRef{std::nullopt, std::nullopt, "start.png"}; },
@@ -2533,7 +2537,10 @@ ZT_TEST(ipc_engine, an_h3_job_from_token_ids_is_refused_for_what_the_core_text_d
   refused("a last frame (likewise)",
           [&](GenerateSpec& s) { s.end_frame_latent = PayloadRef{std::nullopt, std::nullopt, "end.safetensors"}; s.image_end = PayloadRef{std::nullopt, std::nullopt, "end.png"}; },
           "needs the vision tower");
-  refused("the noise tape is still the gateway's", [](GenerateSpec& s) { s.initial_video_noise.reset(); }, "initial_video_noise must name the staged file");
+  // IPC 1.8 (Z-845): dropping ONE noise file from a text-only job makes it the envelope's own
+  // refusal (both files or neither; neither is now a valid job - the core draws the tape)
+  refused("half a noise tape", [](GenerateSpec& s) { s.initial_video_noise.reset(); },
+          "the noise tape is both files or neither");
   ZT_CHECK_EQ(scene.seam->calls, 0);  // every refusal was at the door: the encoder was never asked
   ZT_CHECK(!f.engine.busy());
 
@@ -2543,6 +2550,17 @@ ZT_TEST(ipc_engine, an_h3_job_from_token_ids_is_refused_for_what_the_core_text_d
   (void)run_to_release(f, "job-ok", h3_ids_spec(exact, 2));
   ZT_CHECK_EQ(f.sink.count("job_rejected", "job-ok"), 0u);
   ZT_CHECK_EQ(f.sink.count("job_completed", "job-ok"), 1u);
+
+  // IPC 1.8 (Z-845): a text-only job that sends NEITHER noise file is valid - the core draws the tape
+  // itself (draw_noise_tape, zero conditioning draws) and the pipeline consumes it as staged material
+  {
+    GenerateSpec spec = h3_ids_spec(scene, 2);
+    spec.initial_video_noise.reset();
+    spec.initial_audio_noise.reset();
+    (void)run_to_release(f, "job-tape", std::move(spec));
+    ZT_CHECK_EQ(f.sink.count("job_rejected", "job-tape"), 0u);
+    ZT_REQUIRE_EQ(f.sink.count("job_completed", "job-tape"), 1u);
+  }
 }
 
 ZT_TEST(ipc_engine, an_h3_job_from_token_ids_fails_by_name_when_the_encoder_does_and_the_engine_carries_on) {
