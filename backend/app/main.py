@@ -2215,9 +2215,13 @@ async def generate(req: GenerateRequest):
     return {"job_id": job_id, "status": "queued"}
 
 
-# Z-387 (settled 00:41): 90 s without an event for the job, under a 900 s ceiling
+# Z-387 (settled 00-41): 90 s without an event for the job, under a ceiling. The ceiling was 900 s
+# while Prompt+ ran in Python (a couple of minutes); the native core's host-scalar Qwen 9B decoder
+# (Z-845 item 5) takes ~3 s a token, so a full-budget rewrite runs 10-15 minutes - the same window
+# the worker's IPC pump gives it (native_client.run_enhance_prompt). The idle bound stays the
+# guard against a stuck job; the ceiling is the backstop.
 ENHANCE_IDLE_S = 90.0
-ENHANCE_CEILING_S = 900.0
+ENHANCE_CEILING_S = 3600.0
 
 
 @app.post("/api/v1/prompt/enhance")

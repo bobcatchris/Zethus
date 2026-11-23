@@ -1521,9 +1521,15 @@ void JobEngine::run_enhance_prompt(const std::shared_ptr<Job>& job, EnhancePromp
     const double wall_s = wall();
     json::Writer result_w(false);
     result_w.begin_object();
+    // The worker reads the terminal event's "result" object (the generate path's convention:
+    // the payload nests under "result" inside result_json, which _outcome_dict spreads).
+    result_w.key("result").begin_object();
     result_w.key("text").value(enhance_res->text);
     result_w.key("seconds").raw(json_number(enhance_res->duration_seconds));
     result_w.key("tokens_generated").value(enhance_res->tokens_generated);
+    result_w.key("execution_mode").value("native");
+    result_w.key("engine").value("zethus-core");
+    result_w.end_object();
     result_w.end_object();
 
     finish(make_outcome_event("job_completed", job->id, result_w.str(), {}, 0.0, 0.0, wall_s));
