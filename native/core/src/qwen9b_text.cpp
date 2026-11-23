@@ -348,6 +348,21 @@ constexpr std::uint32_t kVHeads = 32, kVDim = 128, kKeyDim = 2048;
 // One decoding step: embed `token`, run all 32 hybrid layers, return the next-token logits.
 Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bConfig& cfg,
                                          std::int64_t token, const CancelFn& cancel) {
+  // Z-845 item 5, the oracle seam: when the caller pins the 1-based prefill position, dump the
+  // pre-norm hidden, the post-final-norm hidden (the exact tensor the lm head multiplies) and
+  // the logits, so the native prefill can be compared against the real Python engine's capture
+  // (Temp/prompt_enhancer_oracle.npz, hooks at compute_logits).
+  std::uint32_t dump_at = 0;
+  if (const char* env = std::getenv("ZETHUS_QWEN9B_DUMP_PREFILL_AT")) {
+    const int at = std::atoi(env);
+    if (at > 0) dump_at = static_cast<std::uint32_t>(at);
+  }
+  const bool dump_prefill = dump_at > 0 && impl.position + 1 == dump_at;
+  std::uint32_t layers_at = 1;
+  if (const char* env = std::getenv("ZETHUS_QWEN9B_DUMP_LAYERS_AT")) {
+    const int at = std::atoi(env);
+    if (at > 0) layers_at = static_cast<std::uint32_t>(at);
+  }
   auto& file = *impl.gguf_file;
   const auto W = [&](const std::string& name) -> const GgufTensorInfo* { return file.index().find(name); };
   const auto need = [&](const GgufTensorInfo* t, const char* what) -> Result<void> {
@@ -363,6 +378,10 @@ Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bC
   auto emb = gguf_embedding_row(file, *W("token_embd.weight"), static_cast<std::uint32_t>(token), cfg.hidden_size);
   if (!emb) return std::move(emb).take_error();
   x = std::move(emb).value();
+  if (dump_prefill) {
+    std::FILE* f = std::fopen("Temp/q9b_prefill_embed.bin", "wb");
+    if (f != nullptr) { std::fwrite(x.data(), sizeof(float), x.size(), f); std::fclose(f); }
+  }
   if (impl.position == 0 && std::getenv("ZETHUS_QWEN9B_DUMP_EMBED")) {
     std::FILE* f = std::fopen("Temp/qwen9b_embed.bin", "wb");
     if (f != nullptr) {
@@ -623,7 +642,7 @@ Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bC
       if (f != nullptr) { std::fwrite(d.data(), sizeof(float), d.size(), f); std::fclose(f); }
     }
     for (std::uint32_t i = 0; i < cfg.hidden_size; ++i) x[i] += d[i];
-    if (impl.position == 0 && std::getenv("ZETHUS_QWEN9B_DUMP_LAYERS")) {
+    if (impl.position + 1 == layers_at && std::getenv("ZETHUS_QWEN9B_DUMP_LAYERS")) {
       const std::string fn = "Temp/q9b_layer_" + std::to_string(l) + ".bin";
       std::FILE* f = std::fopen(fn.c_str(), "wb");
       if (f != nullptr) { std::fwrite(x.data(), sizeof(float), x.size(), f); std::fclose(f); }
@@ -637,6 +656,10 @@ Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bC
     std::FILE* f = std::fopen("Temp/q9b_final_hidden.bin", "wb");
     if (f != nullptr) { std::fwrite(x.data(), sizeof(float), x.size(), f); std::fclose(f); }
   }
+  if (dump_prefill) {
+    std::FILE* f = std::fopen("Temp/q9b_prefill_hidden_prenorm.bin", "wb");
+    if (f != nullptr) { std::fwrite(x.data(), sizeof(float), x.size(), f); std::fclose(f); }
+  }
   q9b_rms_norm(x, final_norm.value(), cfg.eps, x);
   // The GGUF stores a separate Q6_K output.weight, but the reference runtime ties the LM head
   // to token_embd.weight (verified: output.weight.data_ptr() == token_embd.weight.data_ptr()).
@@ -646,6 +669,12 @@ Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bC
   std::vector<float> logits(cfg.vocab_size);
   auto r = gguf_matmul(file, *head, x, logits);
   if (!r) return std::move(r).take_error();
+  if (dump_prefill) {
+    std::FILE* fh = std::fopen("Temp/q9b_prefill_hidden.bin", "wb");
+    if (fh != nullptr) { std::fwrite(x.data(), sizeof(float), x.size(), fh); std::fclose(fh); }
+    std::FILE* fl = std::fopen("Temp/q9b_prefill_logits.bin", "wb");
+    if (fl != nullptr) { std::fwrite(logits.data(), sizeof(float), logits.size(), fl); std::fclose(fl); }
+  }
   return logits;
 }
 
@@ -751,13 +780,31 @@ Result<EnhanceOutcome> Qwen9bEngine::enhance_prompt(std::string_view prompt,
   // empty think block. Without it the model is in an unexpected state and emits garbage.
   std::string full_prompt = "<|im_start|>system\n" + instructions + "<|im_end|>\n<|im_start|>user\n"
       + std::string(prompt) + "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n";
-  auto enc = impl_->tokenizer->encode(full_prompt, true);
-  if (!enc) return std::move(enc).take_error();
+  // The oracle seam (Z-845 item 5): ZETHUS_QWEN9B_RAW_IDS pins the exact prefill id sequence
+  // from disk (one id per line), bypassing the chat template, so the native decoder runs the
+  // identical tokens the real Python engine ran for Temp/prompt_enhancer_oracle.npz.
+  std::vector<std::int64_t> prefill_ids;
+  if (const char* raw_path = std::getenv("ZETHUS_QWEN9B_RAW_IDS")) {
+    std::FILE* rf = std::fopen(raw_path, "r");
+    if (rf == nullptr) {
+      return make_error(Errc::InvalidArgument, std::string("qwen9b: ZETHUS_QWEN9B_RAW_IDS unreadable: ") + raw_path);
+    }
+    long long raw_id = 0;
+    while (std::fscanf(rf, "%lld", &raw_id) == 1) prefill_ids.push_back(raw_id);
+    std::fclose(rf);
+    if (prefill_ids.empty()) {
+      return make_error(Errc::InvalidArgument, "qwen9b: ZETHUS_QWEN9B_RAW_IDS has no ids");
+    }
+  } else {
+    auto enc = impl_->tokenizer->encode(full_prompt, true);
+    if (!enc) return std::move(enc).take_error();
+    prefill_ids = std::move(enc->ids);
+  }
   if (std::getenv("ZETHUS_QWEN9B_DUMP_TOKENS")) {
     std::FILE* f = std::fopen("Temp/qwen9b_tokens.txt", "w");
     if (f != nullptr) {
-      for (std::size_t i = 0; i < enc->ids.size(); ++i)
-        std::fprintf(f, "%lld\n", static_cast<long long>(enc->ids[i]));
+      for (std::size_t i = 0; i < prefill_ids.size(); ++i)
+        std::fprintf(f, "%lld\n", static_cast<long long>(prefill_ids[i]));
       std::fclose(f);
     }
   }
@@ -769,7 +816,8 @@ Result<EnhanceOutcome> Qwen9bEngine::enhance_prompt(std::string_view prompt,
   std::uint32_t max_new_tokens = 320;
   if (const char* env = std::getenv("ZETHUS_QWEN9B_MAX_TOKENS")) {
     const int limit = std::atoi(env);
-    if (limit > 0 && limit < 320) max_new_tokens = static_cast<std::uint32_t>(limit);
+    // 0 = prefill only (the oracle prefill run): no sampling step is taken at all.
+    if (limit >= 0 && limit < 320) max_new_tokens = static_cast<std::uint32_t>(limit);
   }
   const std::int64_t eos = 248044;
   std::mt19937_64 rng(static_cast<std::uint64_t>(seed));
@@ -778,9 +826,9 @@ Result<EnhanceOutcome> Qwen9bEngine::enhance_prompt(std::string_view prompt,
   // Prefill: every prompt token updates the recurrent state / KV cache. The last prefix token
   // yields the logits for the first generated token.
   if (on_progress) on_progress(0, max_new_tokens, "prefill");
-  for (std::size_t i = 0; i < enc->ids.size(); ++i) {
+  for (std::size_t i = 0; i < prefill_ids.size(); ++i) {
     if (cancel && cancel()) return make_error(Errc::Cancelled, "qwen9b: prompt enhancement cancelled");
-    auto step = forward_token(*impl_, config_, enc->ids[i], cancel);
+    auto step = forward_token(*impl_, config_, prefill_ids[i], cancel);
     if (!step) return std::move(step).take_error();
     logits = std::move(step).value();
   }

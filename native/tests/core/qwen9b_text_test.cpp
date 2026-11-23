@@ -5,11 +5,14 @@
 // Host code only: zethus_qwen9b links backend_host + formats + runtime, no checkpoint, no card, no plugin.
 #include "zt_test.hpp"
 
+#include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "zethus/core/qwen9b_text.hpp"
@@ -178,4 +181,120 @@ ZT_TEST(qwen9b_text, DUMP_layers_fast) {
   auto cancel = [&n] { return ++n > 40; };
   (void)engine->enhance_prompt("a blue ceramic mug on a wooden table", "enhance", "qwen21_turbo", "image",
                                42, {}, cancel);
+}
+
+namespace {
+void set_env_for_oracle(const char* name, const std::string& value) {
+#ifdef _WIN32
+  _putenv_s(name, value.c_str());
+#else
+  setenv(name, value.c_str(), 1);
+#endif
+}
+
+std::vector<float> read_f32(const std::filesystem::path& path, std::size_t expected) {
+  std::FILE* f = std::fopen(path.string().c_str(), "rb");
+  if (f == nullptr) return {};
+  std::vector<float> out(expected);
+  const std::size_t got = std::fread(out.data(), sizeof(float), expected, f);
+  std::fclose(f);
+  if (got != expected) return {};
+  return out;
+}
+
+double cosine(const std::vector<float>& a, const std::vector<float>& b) {
+  double dot = 0.0, na = 0.0, nb = 0.0;
+  for (std::size_t i = 0; i < a.size(); ++i) {
+    dot += static_cast<double>(a[i]) * b[i];
+    na += static_cast<double>(a[i]) * a[i];
+    nb += static_cast<double>(b[i]) * b[i];
+  }
+  return dot / (std::sqrt(na) * std::sqrt(nb) + 1e-30);
+}
+
+std::vector<std::pair<float, std::uint32_t>> top_k(const std::vector<float>& v, std::uint32_t k) {
+  std::vector<std::pair<float, std::uint32_t>> ranked(v.size());
+  for (std::size_t i = 0; i < v.size(); ++i) ranked[i] = {v[i], static_cast<std::uint32_t>(i)};
+  std::partial_sort(ranked.begin(), ranked.begin() + k, ranked.end(),
+                    [](const auto& a, const auto& b) { return a.first > b.first; });
+  ranked.resize(k);
+  return ranked;
+}
+}  // namespace
+
+// Z-845 item 5, the parity gate: the native prefill must reproduce the REAL Python engine's
+// capture (Temp/prompt_enhancer_oracle.npz, taken at compute_logits on the llm.step path) on the
+// identical 27-token id sequence. Red light until the native decoder is numerically right.
+// Setup: python tools/ops/compare_prompt_enhancer_oracle.py --extract   (writes the ref bins)
+// Run:    ZETHUS_QWEN9B_ORACLE=1 ctest -R qwen9b   (host scalar: ~1-2 min per prefill token)
+ZT_TEST(qwen9b_text, ORACLE_prefill_matches_the_real_engine) {
+  if (std::getenv("ZETHUS_QWEN9B_ORACLE") == nullptr) {
+    ZT_SKIP("set ZETHUS_QWEN9B_ORACLE=1 (needs the checkpoint and the extracted oracle refs)");
+  }
+  std::filesystem::path root;
+#ifdef ZETHUS_REPO_ROOT_DIR
+  root = std::filesystem::path(ZETHUS_REPO_ROOT_DIR);
+#else
+  root = std::filesystem::current_path();
+#endif
+  std::filesystem::path dir;
+  if (const char* env = std::getenv("ZETHUS_QWEN9B_DIR")) dir = env;
+  else dir = root / "ckpts/encoders/Qwen3_5_9B_Abliterated";
+  const std::filesystem::path ids_path = root / "Temp/q9b_oracle_ids.txt";
+  const std::filesystem::path hidden_ref_path = root / "Temp/q9b_oracle_hidden_ref.f32";
+  const std::filesystem::path logits_ref_path = root / "Temp/q9b_oracle_logits_ref.f32";
+  if (!std::filesystem::is_directory(dir)) ZT_SKIP("the Qwen3.5 Prompt+ checkpoint is not at " + dir.string());
+  if (!std::filesystem::is_regular_file(ids_path) || !std::filesystem::is_regular_file(hidden_ref_path)
+      || !std::filesystem::is_regular_file(logits_ref_path)) {
+    ZT_SKIP("no extracted oracle refs; run: python tools/ops/compare_prompt_enhancer_oracle.py --extract");
+  }
+
+  std::int64_t ids_count = 0;
+  {
+    std::FILE* f = std::fopen(ids_path.string().c_str(), "r");
+    ZT_REQUIRE(f != nullptr);
+    long long id = 0;
+    while (std::fscanf(f, "%lld", &id) == 1) ++ids_count;
+    std::fclose(f);
+  }
+  ZT_REQUIRE(ids_count > 0);
+  const auto ref_hidden = read_f32(hidden_ref_path, 4096);
+  const auto ref_logits = read_f32(logits_ref_path, 248320);
+  ZT_REQUIRE(!ref_hidden.empty());
+  ZT_REQUIRE(!ref_logits.empty());
+
+  auto loaded = core::qwen9b::Qwen9bEngine::load(dir);
+  ZT_REQUIRE_OK(loaded);
+  auto engine = std::move(loaded).value();
+
+  set_env_for_oracle("ZETHUS_QWEN9B_RAW_IDS", ids_path.string());
+  set_env_for_oracle("ZETHUS_QWEN9B_DUMP_PREFILL_AT", std::to_string(ids_count));
+  set_env_for_oracle("ZETHUS_QWEN9B_MAX_TOKENS", "0");
+  const auto started = std::chrono::steady_clock::now();
+  auto out = engine->enhance_prompt("oracle prefill", "enhance", "wan22", "video");
+  ZT_REQUIRE_OK(out);
+  const auto elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+
+  const auto hidden = read_f32(root / "Temp/q9b_prefill_hidden.bin", 4096);
+  const auto logits = read_f32(root / "Temp/q9b_prefill_logits.bin", 248320);
+  ZT_REQUIRE(!hidden.empty());
+  ZT_REQUIRE(!logits.empty());
+
+  const double cos_hidden = cosine(hidden, ref_hidden);
+  const double cos_logits = cosine(logits, ref_logits);
+  const auto ref_top = top_k(ref_logits, 5);
+  const auto nat_top = top_k(logits, 5);
+  std::printf("oracle prefill (%lld tokens, %.0fs host scalar): hidden cos=%.6f logits cos=%.6f\n",
+              static_cast<long long>(ids_count), elapsed, cos_hidden, cos_logits);
+  std::printf("  ref  top5:");
+  for (auto& [v, i] : ref_top) std::printf(" %u:%.2f", i, v);
+  std::printf("\n  native top5:");
+  for (auto& [v, i] : nat_top) std::printf(" %u:%.2f", i, v);
+  std::printf("\n");
+
+  // Green light: near-unity hidden correlation (the real engine runs bf16 on the card, the
+  // native prefill is fp32 host dequant of the same GGUF, so ~0.99+ is the honest bar) and the
+  // same next-token decision.
+  ZT_CHECK(cos_hidden > 0.99);
+  ZT_CHECK(nat_top.front().second == ref_top.front().second);
 }
