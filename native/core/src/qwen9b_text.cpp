@@ -395,6 +395,22 @@ Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bC
   for (std::uint32_t l = 0; l < cfg.num_layers; ++l) {
     if (cancel && cancel()) return make_error(Errc::Cancelled, "qwen9b: cancelled during forward");
     const std::string p = "blk." + std::to_string(l) + ".";
+    // Z-845 item 5: append one layer's GDN/full-attn intermediates for each traced token, so the
+    // native math can be diffed stage by stage against the reference trace (oracle trace npz).
+    std::uint32_t trace_layer = 32;
+    if (const char* env = std::getenv("ZETHUS_QWEN9B_TRACE_LAYER")) {
+      const int t = std::atoi(env);
+      if (t >= 0 && t < 32) trace_layer = static_cast<std::uint32_t>(t);
+    } else if (std::getenv("ZETHUS_QWEN9B_TRACE_L0")) {
+      trace_layer = 0;
+    }
+    const bool trace_this = l == trace_layer;
+    const auto trace_append = [trace_this, &impl](const char* name, std::span<const float> v) {
+      if (!trace_this) return;
+      const std::string fn = std::string("Temp/q9b_t0_") + name + ".bin";
+      std::FILE* f = std::fopen(fn.c_str(), impl.position == 0 ? "wb" : "ab");
+      if (f != nullptr) { std::fwrite(v.data(), sizeof(float), v.size(), f); std::fclose(f); }
+    };
     auto& st = impl.layers[l];
     if (!st.initialized) {
       st.conv.assign(8192 * 3, 0.0f);
@@ -408,6 +424,8 @@ Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bC
     auto post_norm = gguf_vector(file, p + "post_attention_norm.weight");
     if (!in_norm || !post_norm) return make_error(Errc::Corrupt, "qwen9b: layer norms missing");
     q9b_rms_norm(x, in_norm.value(), cfg.eps, xn);
+    trace_append("x", x);
+    trace_append("xn", xn);
     if (l == 0 && impl.position == 0 && std::getenv("ZETHUS_QWEN9B_DUMP_L0")) {
       std::FILE* f = std::fopen("Temp/q9b_l0_norm.bin", "wb");
       if (f != nullptr) { std::fwrite(xn.data(), sizeof(float), xn.size(), f); std::fclose(f); }
@@ -422,11 +440,13 @@ Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bC
       const GgufTensorInfo* wb = W(p + "ssm_beta.weight");
       if (!wqkv || !wz || !wa || !wb) return make_error(Errc::Corrupt, "qwen9b: GDN projections missing");
       { auto r = gguf_matmul(file, *wqkv, xn, qkv); if (!r) return std::move(r).take_error(); }
+      trace_append("qkv", qkv);
       if (l == 0 && impl.position == 0 && std::getenv("ZETHUS_QWEN9B_DUMP_L0")) {
         std::FILE* f = std::fopen("Temp/q9b_l0_qkv.bin", "wb");
         if (f != nullptr) { std::fwrite(qkv.data(), sizeof(float), qkv.size(), f); std::fclose(f); }
       }
       { auto r = gguf_matmul(file, *wz, xn, z); if (!r) return std::move(r).take_error(); }
+      trace_append("z_raw", z);
       std::vector<float> a(kVHeads), b(kVHeads);
       { auto r = gguf_matmul(file, *wa, xn, a); if (!r) return std::move(r).take_error(); }
       { auto r = gguf_matmul(file, *wb, xn, b); if (!r) return std::move(r).take_error(); }
@@ -442,6 +462,9 @@ Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bC
             tmpz[static_cast<std::size_t>(h) * kVDim + j] = z[static_cast<std::size_t>(v_head_tiled(h)) * kVDim + j];
         z = std::move(tmpz);
       }
+      trace_append("z", z);
+      trace_append("a", a);
+      trace_append("b", b);
       // Depthwise causal conv1d (kernel 4), silu, over the concatenated q/k/v channels.
       auto conv_w = gguf_vector(file, p + "ssm_conv1d.weight");
       if (!conv_w || conv_w.value().size() < 8192 * 4) return make_error(Errc::Corrupt, "qwen9b: conv1d missing");
@@ -459,12 +482,15 @@ Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bC
         state[2] = xt;
         qkv[static_cast<std::size_t>(c)] = acc / (1.0f + std::exp(-acc));
       }
+      trace_append("qkvc", qkv);
 
       float* q = qkv.data();
       float* k = qkv.data() + kKeyDim;
       float* v = qkv.data() + kKeyDim * 2;
       l2norm_rows({q, kKeyDim}, kKeyDim / kVDim, kVDim, 1e-6f);  // 16 key heads
       l2norm_rows({k, kKeyDim}, kKeyDim / kVDim, kVDim, 1e-6f);
+      trace_append("ql2", {q, kKeyDim});
+      trace_append("kl2", {k, kKeyDim});
       const float scale = 1.0f / std::sqrt(static_cast<float>(kVDim));
       for (std::uint32_t i = 0; i < kKeyDim; ++i) q[i] *= scale;
 
@@ -473,7 +499,7 @@ Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bC
       if (!ssm_a || !ssm_dt || ssm_a.value().size() < kVHeads || ssm_dt.value().size() < kVHeads) {
         return make_error(Errc::Corrupt, "qwen9b: ssm_a/ssm_dt missing");
       }
-      std::vector<float> out(kVHeads * kVDim, 0.0f);
+      std::vector<float> out(kVHeads * kVDim, 0.0f), g_dump(kVHeads), beta_dump(kVHeads);
       for (std::uint32_t h = 0; h < kVHeads; ++h) {
         const std::uint32_t kh = h / 2;  // two value heads share one key head
         const float* qh = q + static_cast<std::size_t>(kh) * kVDim;
@@ -482,6 +508,8 @@ Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bC
         float* S = st.rec.data() + static_cast<std::size_t>(h) * kVDim * kVDim;
         const float g = std::exp(ssm_a.value()[v_head_tiled(h)] * softplus_f(a[h] + ssm_dt.value()[v_head_tiled(h)]));
         const float beta = sigmoid_f(b[h]);
+        g_dump[h] = g;
+        beta_dump[h] = beta;
         for (std::uint32_t i = 0; i < kVDim; ++i) {
           float* row = S + static_cast<std::size_t>(i) * kVDim;
           for (std::uint32_t j = 0; j < kVDim; ++j) row[j] *= g;
@@ -494,12 +522,17 @@ Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bC
           for (std::uint32_t j = 0; j < kVDim; ++j) row[j] += kh_ptr[j] * delta;
         }
         float* oh = out.data() + static_cast<std::size_t>(h) * kVDim;
-        for (std::uint32_t j = 0; j < kVDim; ++j) {
+        // The state is S[v][k] (mem and the outer-product update agree); the read is o[v] = S·q
+        // on the value axis, matching the reference h[k,v] with o = q @ h (Z-845 item 5).
+        for (std::uint32_t i = 0; i < kVDim; ++i) {
           double acc = 0.0;
-          for (std::uint32_t i = 0; i < kVDim; ++i) acc += static_cast<double>(S[static_cast<std::size_t>(i) * kVDim + j]) * qh[i];
-          oh[j] = static_cast<float>(acc);
+          for (std::uint32_t j = 0; j < kVDim; ++j) acc += static_cast<double>(S[static_cast<std::size_t>(i) * kVDim + j]) * qh[j];
+          oh[i] = static_cast<float>(acc);
         }
       }
+      trace_append("out", out);
+      trace_append("g", g_dump);
+      trace_append("beta", beta_dump);
 
       if (l == 0 && impl.position == 0 && std::getenv("ZETHUS_QWEN9B_DUMP_L0")) {
         std::FILE* f = std::fopen("Temp/q9b_l0_gdn.bin", "wb");
@@ -516,6 +549,7 @@ Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bC
           row[j] *= gz / (1.0f + std::exp(-gz));  // silu(z)
         }
       }
+      trace_append("gated", out);
       if (l == 0 && impl.position == 0 && std::getenv("ZETHUS_QWEN9B_DUMP_L0")) {
         std::FILE* f = std::fopen("Temp/q9b_l0_gated.bin", "wb");
         if (f != nullptr) { std::fwrite(out.data(), sizeof(float), out.size(), f); std::fclose(f); }
@@ -535,6 +569,7 @@ Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bC
       const GgufTensorInfo* wo = W(p + "ssm_out.weight");
       if (!wo) return make_error(Errc::Corrupt, "qwen9b: ssm_out missing");
       { auto r = gguf_matmul(file, *wo, out, tmp); if (!r) return std::move(r).take_error(); }
+      trace_append("ssmout", tmp);
       if (l == 0 && impl.position == 0 && std::getenv("ZETHUS_QWEN9B_DUMP_L0")) {
         std::FILE* f = std::fopen("Temp/q9b_l0_ssmout.bin", "wb");
         if (f != nullptr) { std::fwrite(tmp.data(), sizeof(float), tmp.size(), f); std::fclose(f); }
@@ -549,6 +584,9 @@ Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bC
       { auto r = gguf_matmul(file, *wq, xn, qg); if (!r) return std::move(r).take_error(); }
       { auto r = gguf_matmul(file, *wk, xn, k); if (!r) return std::move(r).take_error(); }
       { auto r = gguf_matmul(file, *wv, xn, v); if (!r) return std::move(r).take_error(); }
+      trace_append("qg", qg);
+      trace_append("k_raw", k);
+      trace_append("v_raw", v);
       auto qn = gguf_vector(file, p + "attn_q_norm.weight");
       auto kn = gguf_vector(file, p + "attn_k_norm.weight");
       if (!qn || !kn) return make_error(Errc::Corrupt, "qwen9b: QK norms missing");
@@ -561,12 +599,14 @@ Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bC
         float* row = k.data() + static_cast<std::size_t>(h) * kHeadDim;
         q9b_rms_norm({row, kHeadDim}, kn.value(), cfg.eps, {row, kHeadDim});
       }
+      trace_append("qn", qg);
+      trace_append("kn", k);
       // Partial RoPE: the first 64 of 256 head dims, theta 1e7 (config.rope_parameters).
       {
         constexpr std::uint32_t rotary_dim = 64, half = rotary_dim / 2;
         const double pos = impl.position;
         for (std::uint32_t h = 0; h < kQHeads + kKVHeads; ++h) {
-          float* vec = (h < kQHeads) ? qg.data() + static_cast<std::size_t>(h) * kHeadDim
+          float* vec = (h < kQHeads) ? qg.data() + static_cast<std::size_t>(h) * kHeadDim * 2  // [q|gate] interleaved per head
                                      : k.data() + static_cast<std::size_t>(h - kQHeads) * kHeadDim;
           for (std::uint32_t i = 0; i < half; ++i) {
             const double freq = pos / std::pow(1.0e7, static_cast<double>(2 * i) / rotary_dim);
@@ -577,6 +617,8 @@ Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bC
           }
         }
       }
+      trace_append("qroped", qg);
+      trace_append("kroped", k);
 
       // Append to the per-head KV cache, then attend causally.
       const std::uint32_t pos = impl.position;
@@ -614,9 +656,11 @@ Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bC
         }
         for (std::uint32_t i = 0; i < kHeadDim; ++i) out_h[i] *= sigmoid_f(gate[i]);
       }
+      trace_append("attngated", attn);
       const GgufTensorInfo* wo = W(p + "attn_output.weight");
       if (!wo) return make_error(Errc::Corrupt, "qwen9b: attn_output missing");
       { auto r = gguf_matmul(file, *wo, attn, tmp); if (!r) return std::move(r).take_error(); }
+      trace_append("ssmout", tmp);
     }
 
     for (std::uint32_t i = 0; i < cfg.hidden_size; ++i) x[i] += tmp[i];
@@ -661,11 +705,12 @@ Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bC
     if (f != nullptr) { std::fwrite(x.data(), sizeof(float), x.size(), f); std::fclose(f); }
   }
   q9b_rms_norm(x, final_norm.value(), cfg.eps, x);
-  // The GGUF stores a separate Q6_K output.weight, but the reference runtime ties the LM head
-  // to token_embd.weight (verified: output.weight.data_ptr() == token_embd.weight.data_ptr()).
-  // Use the same tensor so logits match the Python enhancer.
-  const GgufTensorInfo* head = W("token_embd.weight");
-  if (!head) return make_error(Errc::Corrupt, "qwen9b: token_embd.weight missing");
+  // The GGUF ships a separate Q6_K output.weight; the live reference engine's output.weight is
+  // NOT tied to token_embd (probed on the real engine: different tensors, different values), so
+  // the head must use output.weight (Z-845 item 5). Fall back to the embedding only if absent.
+  const GgufTensorInfo* head = W("output.weight");
+  if (head == nullptr) head = W("token_embd.weight");
+  if (!head) return make_error(Errc::Corrupt, "qwen9b: output.weight / token_embd.weight missing");
   std::vector<float> logits(cfg.vocab_size);
   auto r = gguf_matmul(file, *head, x, logits);
   if (!r) return std::move(r).take_error();

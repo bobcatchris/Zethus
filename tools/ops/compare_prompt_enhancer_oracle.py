@@ -24,6 +24,8 @@ import argparse
 import sys
 from pathlib import Path
 
+import numpy as np
+
 ROOT = Path(__file__).resolve().parents[2]
 TEMP = ROOT / "Temp"
 
@@ -132,11 +134,113 @@ def compare() -> int:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--extract", action="store_true", help="only extract the npz into ref files")
+    ap.add_argument("--trace", action="store_true",
+                    help="diff the native layer-0 GDN trace (Temp/q9b_t0_*.bin) against the oracle "
+                         "trace npz stage by stage, token by token; prints the first divergence")
     args = ap.parse_args()
+    if args.trace:
+        return trace()
     if args.extract:
         return extract()
     rc = extract()
     return compare() if rc == 0 else rc
+
+
+TRACE_NPZ = TEMP / "prompt_enhancer_oracle_trace.npz"
+
+
+def _l2norm_rows(x):
+    n = np.linalg.norm(x, axis=-1, keepdims=True)
+    return x / (n + 1e-30)
+
+
+def _tiled_to_grouped(x, heads=32, dim=128):
+    # GGUF tiled order (i*16+j, i=even/odd halves) -> grouped (j*2+i)
+    r = x.reshape(x.shape[0], 2, 16, dim)
+    return np.transpose(r, (0, 2, 1, 3)).reshape(x.shape[0], heads * dim)
+
+
+def _report(stage, nat, ref) -> None:
+    if nat is None or ref is None:
+        print(f"[trace] {stage:12s}: MISSING (native {'no' if nat is None else 'yes'}, ref {'no' if ref is None else 'yes'})")
+        return
+    if nat.shape != ref.shape:
+        print(f"[trace] {stage:12s}: SHAPE {nat.shape} vs {ref.shape}")
+        return
+    nt = nat.shape[0]
+    nat2, ref2 = nat.reshape(nt, -1), ref.reshape(nt, -1)
+    dots = (nat2 * ref2).sum(1)
+    cos = dots / (np.linalg.norm(nat2, axis=1) * np.linalg.norm(ref2, axis=1) + 1e-30)
+    bad = np.where(cos < 0.99)[0]
+    msg = f"[trace] {stage:12s}: mean cos {cos.mean():.6f}  min {cos.min():.6f} @token {int(np.argmin(cos))}"
+    if len(bad):
+        msg += f"  first<0.99 @token {int(bad[0])}"
+    print(msg)
+
+
+def trace() -> int:
+    if not TRACE_NPZ.exists():
+        print(f"[trace] FAIL: {TRACE_NPZ.name} is missing (run the capture with --trace)")
+        return 1
+    z = np.load(TRACE_NPZ)
+    seq = int(z["input_ids"].shape[0])
+
+    def native(name, per_token):
+        p = TEMP / f"q9b_t0_{name}.bin"
+        if not p.exists():
+            return None
+        v = np.fromfile(p, dtype=np.float32)
+        return v.reshape(seq, per_token) if v.size == seq * per_token else v
+
+    _report("xn", native("xn", 4096), z["xn"].reshape(seq, -1) if "xn" in z else None)
+    _report("qkv", native("qkv", 8192), z["qkv"].reshape(seq, -1) if "qkv" in z else None)
+    _report("z_raw", native("z_raw", 4096), z["z_raw"].reshape(seq, -1) if "z_raw" in z else None)
+    if "a_raw" in z:
+        a_ref = _tiled_to_grouped(z["a_raw"].reshape(seq, 32, 1), dim=1).reshape(seq, 32)
+        b_ref = _tiled_to_grouped(z["b_raw"].reshape(seq, 32, 1), dim=1).reshape(seq, 32)
+        _report("a", native("a", 32), a_ref)
+        _report("b", native("b", 32), b_ref)
+    if "gate_ab" in z:  # the fused projection: [z 4096 | a 32 | b 32], all in tiled GGUF order
+        ga = z["gate_ab"].reshape(seq, -1)
+        _report("z_raw", native("z_raw", 4096), ga[:, :4096])
+        _report("a", native("a", 32), _tiled_to_grouped(ga[:, 4096:4128].reshape(seq, 32, 1), dim=1).reshape(seq, 32))
+        _report("b", native("b", 32), _tiled_to_grouped(ga[:, 4128:4160].reshape(seq, 32, 1), dim=1).reshape(seq, 32))
+    for kernel in ("chunk", "rec", "tchunk", "trec"):
+        if f"{kernel}_q" not in z:
+            continue
+        q_ref = z[f"{kernel}_q"].reshape(seq, 32, 128)[:, 0::2, :]  # repeat_interleave: v-head h uses k-head h//2
+        k_ref = z[f"{kernel}_k"].reshape(seq, 32, 128)[:, 0::2, :]
+        _report("ql2", native("ql2", 2048), _l2norm_rows(q_ref).reshape(seq, -1))
+        _report("kl2", native("kl2", 2048), _l2norm_rows(k_ref).reshape(seq, -1))
+        qkvc = native("qkvc", 8192)
+        ref_v = z[f"{kernel}_v"].reshape(seq, -1)  # already grouped (the reorder runs before the kernel)
+        _report("v", None if qkvc is None else _tiled_to_grouped(qkvc[:, 4096:]), ref_v)
+        if f"{kernel}_g" in z and z[f"{kernel}_g"] is not None:
+            _report("g", native("g", 32), np.exp(z[f"{kernel}_g"].reshape(seq, 32)))
+            _report("beta", native("beta", 32), z[f"{kernel}_beta"].reshape(seq, 32))
+        _report("out", native("out", 4096), z[f"{kernel}_out"].reshape(seq, -1))
+    _report("gated", native("gated", 4096), z["gated"].reshape(seq, -1) if "gated" in z else None)
+    _report("ssmout", native("ssmout", 4096), z["ssmout"].reshape(seq, -1) if "ssmout" in z else None)
+
+    # ---- the full-attention trace (layer 3): q|gate interleaved per head [16 x (q256|g256)]
+    if "qg" in z:
+        ref_qg = z["qg"].reshape(seq, 16, 512)
+        gate = ref_qg[:, :, 256:]
+        _report("qg", native("qg", 8192), ref_qg.reshape(seq, -1))
+        _report("k_raw", native("k_raw", 1024), z["k_raw"].reshape(seq, -1) if "k_raw" in z else None)
+        _report("v_raw", native("v_raw", 1024), z["v_raw"].reshape(seq, -1) if "v_raw" in z else None)
+        if "qn" in z:
+            qn_ref = np.concatenate([z["qn"].reshape(seq, 16, 256), gate], axis=2).reshape(seq, -1)
+            _report("qn", native("qn", 8192), qn_ref)
+        _report("kn", native("kn", 1024), z["kn"].reshape(seq, -1) if "kn" in z else None)
+        if "qroped" in z:
+            qr_ref = np.concatenate([z["qroped"].reshape(seq, 16, 256), gate], axis=2).reshape(seq, -1)
+            _report("qroped", native("qroped", 8192), qr_ref)
+            _report("kroped", native("kroped", 1024), z["kroped"].reshape(seq, -1))
+        if "attncore" in z:
+            gated_ref = (z["attncore"].reshape(seq, 16, 256) / (1.0 + np.exp(-gate))).reshape(seq, -1)
+            _report("attngated", native("attngated", 4096), gated_ref)
+    return 0
 
 
 if __name__ == "__main__":
