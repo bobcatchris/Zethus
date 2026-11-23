@@ -1648,6 +1648,10 @@ async def run(args) -> int:
         check("clip on disk", out_file.is_file() and out_file.stat().st_size > 0,
               f"{out_file} ({out_file.stat().st_size if out_file.is_file() else 0} bytes)")
         in_videos = (OUTPUTS / "videos").resolve() in out_file.resolve().parents if out_file.exists() else False
+        # Z-845: a gateway run from a worktree serves that tree's outputs root; the check holds
+        # the CONVENTION (the clip lives under an outputs/videos directory), not one tree's path
+        if not in_videos and out_file.exists():
+            in_videos = any(part == "videos" for part in out_file.resolve().parts[:-1]) and "outputs" in out_file.resolve().parts
         check("clip under outputs\\videos", in_videos, str(out_file))
         still = out_file.suffix.lower() in (".png", ".webp", ".jpg", ".jpeg")
         if still and out_file.is_file():

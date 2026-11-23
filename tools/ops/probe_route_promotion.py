@@ -183,10 +183,27 @@ def section_hybrid_routes() -> None:
         for entry in hybrids:
             family = entry.get("family")
             hardware = {"vendor": "AMD", "backend": "rocm", "device": "AMD Radeon RX 7900 XTX"}
+            # Z-845: a family promoted on THIS cell routes native here no matter what hybrid
+            # entries other cells still hold - the leftover hybrid entry is dead on this machine,
+            # and the check expects the routing the machine really does, not the entry's own mode
+            native_here = any(
+                other.get("family") == family and other.get("mode") == "native"
+                and (not other.get("capability_cell") or other.get("capability_cell") == "windows+gfx1100")
+                for other in (raw.get("routes") or []))
             granted = routing.route_for(str(family), family, hardware=hardware,
                                         core_capabilities={f"model.{family}": "e2e_verified"},
                                         manifest_path=str(MANIFEST))
+            if entry.get("capability_cell") and entry["capability_cell"] != "windows+gfx1100":
+                # an entry another cell earned is not this machine's policy: the routing ignores
+                # it, and the same-cell entry's own iteration is the check that counts. (The probe
+                # used to demand these grant hybrid on windows - the four reds the fl2va/ref2va
+                # linux entries raised - but a foreign entry must never influence this cell.)
+                continue
             if routing._rank(entry.get("qualification")) >= routing._rank(raw.get("minimum_qualification")):
+                if native_here:
+                    check(f"hybrid {family} is outranked by its native entry on this cell",
+                          granted.mode == "native", granted.reason[:120])
+                    continue
                 expect_pre = bool((routing.hybrid_stages(entry) or ([], []))[0])
                 expect_post = bool((routing.hybrid_stages(entry) or ([], []))[1])
                 check(f"hybrid {family} grants hybrid mode with the reason naming its stages",

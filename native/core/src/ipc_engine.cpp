@@ -18,6 +18,7 @@
 
 #include "zethus/core/ipc/adapters.hpp"
 #include "zethus/core/h3_pictures.hpp"
+#include "zethus/core/h3_torch_rng.hpp"
 #include "zethus/core/ipc/trace.hpp"
 #include "zethus/core/gemma_text.hpp"
 #include "zethus/core/ltx25_gemma.hpp"
@@ -481,6 +482,7 @@ Capabilities JobEngine::capabilities() const {
   bool core_h3_text_advertised = false;
   bool core_h3_decode_advertised = false;
   bool core_h3_pictures_advertised = false;
+  bool core_h3_tape_advertised = false;
   bool core_first_frame_advertised = false;
   bool core_last_frame_advertised = false;
   bool core_picture_advertised = false;
@@ -515,6 +517,13 @@ Capabilities JobEngine::capabilities() const {
       // the same rule, the claim named kH3PicturesStageName ("pictures.h3", a file of the claims directory's `stages` directory) on this backend, else build_verified.
       add(std::string(kH3PicturesStageName), qualification_for(kH3PicturesStageName));
       core_h3_pictures_advertised = true;
+    }
+    if (has_core_h3_text_stage(family) && !core_h3_tape_advertised) {
+      // IPC 1.8 (Z-845): this core draws a text-only job's noise tape itself (h3_torch_rng.hpp, the torch-compatible generator - the same
+      // tape the gateway's draw_initial_noise draws, so the same seed is the same clip): the same rule, the claim named kH3TapeStageName
+      // ("tape.h3", a file of the claims directory's `stages` directory) on this backend, else build_verified.
+      add(std::string(kH3TapeStageName), qualification_for(kH3TapeStageName));
+      core_h3_tape_advertised = true;
     }
     if (has_core_first_frame_stage(family) && !core_first_frame_advertised) {
       // This core holds a clip's first frame at a staged picture (ltx25::PipelineJob::conditions). The gateway stages the picture's latents and
@@ -863,11 +872,26 @@ std::string validate_h3_job(const GenerateSpec& spec, const models::Manifest* ma
       return "the manifest of family '" + std::string(family) + "' names no video_vae and audio_vae components to run";
     }
   }
+  // Z-845 (IPC 1.8): the core's own tape. Both noise files absent on a text-only job means the core draws the tape (the family must have the
+  // stage); ONE of the two is a malformed envelope and is refused by name. A job with staged keyframe latents keeps its staged tape.
+  const bool tape_absent = !spec.initial_video_noise.has_value() && !spec.initial_audio_noise.has_value();
+  const bool core_tape = core_text && !core_pictures && tape_absent
+      && !spec.first_frame_latent.has_value() && !spec.end_frame_latent.has_value() && !spec.base_image.has_value();
+  if (spec.initial_video_noise.has_value() != spec.initial_audio_noise.has_value()) {
+    return "the noise tape is both files or neither: initial_video_noise and initial_audio_noise are sent together";
+  }
+  if (!tape_absent && !core_pictures && (!staged_by_path(spec.initial_video_noise) || !staged_by_path(spec.initial_audio_noise))) {
+    return "an " + std::string(models::canonical_family(family)) + " job's noise tape must name its two staged files by path";
+  }
+  if (core_tape && !has_core_h3_text_stage(family)) {
+    return "the family '" + std::string(family) + "' has no core tape in this core: stage initial_video_noise and initial_audio_noise";
+  }
   for (const Required& need : {Required{&spec.text_hidden_states, "text_hidden_states"}, Required{&spec.text_token_tags, "text_token_tags"},
                                Required{&spec.initial_video_noise, "initial_video_noise"},
                                Required{&spec.initial_audio_noise, "initial_audio_noise"}}) {
     if (core_text && (need.ref == &spec.text_hidden_states || need.ref == &spec.text_token_tags)) continue;  // the core makes them
     if (core_pictures && (need.ref == &spec.initial_video_noise || need.ref == &spec.initial_audio_noise)) continue;  // the core draws them
+    if (core_tape && (need.ref == &spec.initial_video_noise || need.ref == &spec.initial_audio_noise)) continue;  // the core draws it (IPC 1.8)
     if (!staged_by_path(*need.ref)) {
       return strf("an %s job runs the native pipeline from its staged inputs: %s must name the staged file",
                   std::string(models::canonical_family(family)).c_str(), need.field);
@@ -2656,8 +2680,11 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
   const bool core_text = spec.text_token_ids.has_value();
   // IPC 1.6: the pictures as pixels. The core then makes the text, the tape and the keyframes itself, so none of them is staged.
   const bool core_pictures = spec.first_picture_rgb.has_value() || spec.last_picture_rgb.has_value();
+  // IPC 1.8 (Z-845): a text-only job whose two noise files were not sent - the core draws the tape (validate_h3_job checked the envelope).
+  const bool core_tape = core_text && !core_pictures && !spec.initial_video_noise.has_value() && !spec.initial_audio_noise.has_value()
+      && !spec.first_frame_latent.has_value() && !spec.end_frame_latent.has_value() && !spec.base_image.has_value();
   if ((!core_text && (!staged_by_path(spec.text_hidden_states) || !staged_by_path(spec.text_token_tags))) ||
-      (!core_pictures && (!staged_by_path(spec.initial_video_noise) || !staged_by_path(spec.initial_audio_noise))) ||
+      (!core_pictures && !core_tape && (!staged_by_path(spec.initial_video_noise) || !staged_by_path(spec.initial_audio_noise))) ||
       (core_pictures && (!core_text || (spec.first_picture_rgb && !staged_by_path(spec.first_picture_rgb)) || (spec.last_picture_rgb && !staged_by_path(spec.last_picture_rgb))))) {
     fail("the job's staged inputs are not all named by path");  // validate() refuses this first; a job that got here has a defect
     return;
@@ -2761,8 +2788,10 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
     pjob.staged.text_token_tags = spec.text_token_tags->path;
   }
   if (!core_pictures) {  // with pixels the core's own tape (below) is the noise and the keyframes
-    pjob.staged.video_noise = spec.initial_video_noise->path;
-    pjob.staged.audio_noise = spec.initial_audio_noise->path;
+    if (!core_tape) {  // IPC 1.8: a job the gateway sent without its tape draws it below
+      pjob.staged.video_noise = spec.initial_video_noise->path;
+      pjob.staged.audio_noise = spec.initial_audio_noise->path;
+    }
     if (staged_by_path(spec.first_frame_latent)) {
       pjob.staged.first_frame_latent = spec.first_frame_latent->path;
     } else if (staged_by_path(spec.base_image)) {
@@ -3007,6 +3036,34 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
     if (config_.log) {
       config_.log(strf("job %s core_text tokens=%u ids_sha256=%s layers_s=%.3f load_s=%.3f total_s=%.3f", job->id.c_str(), core_text_facts.tokens,
                        core_text_facts.token_ids_sha256.c_str(), core_text_facts.layer_run_seconds, core_text_facts.layer_load_seconds, core_text_facts.seconds));
+    }
+    if (core_tape) {
+      // IPC 1.8 (Z-845): the tape the gateway did not stage - the same draw its draw_initial_noise makes (h3_torch_rng.hpp's generator is
+      // the torch CPU RNG's port: zero conditioning draws, then the video, then the packed audio), so the same seed is the same clip.
+      callbacks.phase("noise_tape");
+      const std::uint32_t latent_frames = h3::video_latent_frames(pjob.frames, pjob.frame_step, pjob.frame_offset);
+      const std::uint32_t aligned_frames = h3::video_frames_aligned(pjob.frames, pjob.frame_step, pjob.frame_offset);
+      const std::uint32_t audio_latents = h3::audio_latent_count(aligned_frames, pjob.fps);
+      // the same grid arithmetic validate_h3_job uses (the manifest's own snap, else 16: one latent cell)
+      const std::uint32_t snap = fields.size_snap != 0 ? fields.size_snap : 16;
+      const std::uint32_t tape_grid_h = (pjob.height + snap - 1) / snap;
+      const std::uint32_t tape_grid_w = (pjob.width + snap - 1) / snap;
+      Result<h3::NoiseTape> drawn = h3::draw_noise_tape(static_cast<std::uint64_t>(seed), latent_frames, tape_grid_h, tape_grid_w, audio_latents, 0);
+      if (!drawn) {
+        fail("the noise tape (the core's own) failed: " + drawn.error().message);
+        return;
+      }
+      h3::NativeTape tape;
+      tape.latent_frames = latent_frames;
+      tape.latent_height = tape_grid_h;
+      tape.latent_width = tape_grid_w;
+      tape.audio_latents = audio_latents;
+      tape.video_noise = std::move(drawn->video);
+      tape.audio_noise = std::move(drawn->audio);
+      pjob.tape = std::move(tape);
+      if (config_.log) {
+        config_.log(strf("job %s core_tape frames=%u grid=%ux%u audio=%u", job->id.c_str(), latent_frames, tape_grid_h, tape_grid_w, audio_latents));
+      }
     }
   }
 

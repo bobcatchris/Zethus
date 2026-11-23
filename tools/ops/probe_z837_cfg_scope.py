@@ -83,7 +83,9 @@ def check_p6(src: str | None = None) -> bool:
 
 def check_p7(src: str | None = None) -> bool:
     content = src if src is not None else read_file("backend/app/engine/ipc/routing.py")
-    return 'allowed = ("png", "rgba") if kind == "dit2d" else ("mp4", "h264")' in content
+    # the still-format families grew from dit2d to the ph3/minimax image families; the pin holds
+    # the RULE (still families take png/rgba, everything else mp4/h264), not one day's spelling
+    return 'allowed = ("png", "rgba") if kind in (' in content and ' else ("mp4", "h264")' in content
 
 
 def check_p8(src: str | None = None) -> bool:

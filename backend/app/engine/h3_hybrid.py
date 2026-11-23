@@ -759,14 +759,23 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
                                f"{context_bits.shape[-2]} context tokens; the tape is misaligned")
 
     noises = None
+    core_tape = False
     if not picture_items:                                           # the core's picture stage draws its own tape
-        with clock.span("noise_draw"):
-            noises = (draw or draw_initial_noise)(seed, geometry,
-                                                  [tuple(entry["shape"]) for entry in staged_conditions])
-        expected_video = (1, 24, geometry["latent_t"], geometry["latent_h"], geometry["latent_w"])
-        if tuple(noises["video_noise"].shape) != expected_video:
-            raise RuntimeError(f"{H3_FAMILY}: the drawn video noise has shape "
-                               f"{noises['video_noise'].shape}, the geometry says {expected_video}")
+        # IPC 1.8 (Z-845): a core that advertised tape.h3 draws a text-only job's tape itself - the
+        # same draw (the torch generator's port), so the same seed is the same clip; the two files
+        # are simply not staged. A job with staged conditioning keeps its tape (the draws ride it).
+        core_tape = engine_bridge.core_h3_tape_wanted(family, job) and not staged_conditions
+        if not core_tape:
+            with clock.span("noise_draw"):
+                noises = (draw or draw_initial_noise)(seed, geometry,
+                                                      [tuple(entry["shape"]) for entry in staged_conditions])
+            expected_video = (1, 24, geometry["latent_t"], geometry["latent_h"], geometry["latent_w"])
+            if tuple(noises["video_noise"].shape) != expected_video:
+                raise RuntimeError(f"{H3_FAMILY}: the drawn video noise has shape "
+                                   f"{noises['video_noise'].shape}, the geometry says {expected_video}")
+        else:
+            if note is not None:
+                note("the core draws this job's noise tape (tape.h3)")
 
     # what the job (or the family default) asks for, recorded for the receipt...
     attention_requested = str(job.get("attention") or config.attention_for(family))
@@ -783,6 +792,9 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
                                 "text_cache": {"hit": cached is not None, "key": cache_key}}}
     if core_ids is not None:
         staged["staging"]["text_cache"] = {"hit": False, "key": None, "off": "the core encodes the prompt"}
+    if core_tape:
+        # IPC 1.8 (Z-845): the two noise files are not staged - the core draws the tape (the receipt names it)
+        staged["staging"]["noise_tape"] = "core"
     # top-level: the dispatch merges staged into the job, and the spec builder reads
     # attention_mode from there; the manifest copies ride for the receipt
     staged["attention_mode"] = attention_mode

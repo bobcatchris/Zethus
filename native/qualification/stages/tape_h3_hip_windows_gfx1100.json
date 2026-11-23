@@ -1,0 +1,9 @@
+{
+  "schema": "zethus.qualification/1",
+  "family": "tape.h3",
+  "state": "build_verified",
+  "backend": "hip",
+  "cell": "windows+gfx1100",
+  "receipts": [],
+  "note": "Pre-registration of the core's own H3 noise tape stage on windows+gfx1100 (RX 7900 XTX), Z-845 (IPC 1.8): h3_torch_rng.hpp draw_noise_tape with zero conditioning draws - the same generator order and shapes as the gateway's draw_initial_noise (conditions, video, packed audio), so the same seed produces the same clip. A text-only job may omit both staged noise files; the core draws them. Judged receipts raise this claim."
+}

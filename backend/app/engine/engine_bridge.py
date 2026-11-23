@@ -4986,6 +4986,50 @@ def core_h3_pictures_wanted(family: str, job: dict | None = None, core_capabilit
     return routing.qualification_at_least(state)
 
 
+def core_h3_tape_wanted(family: str, job: dict | None = None, core_capabilities: dict | None = None) -> bool:
+    """Whether the core draws this H3 job's noise tape itself (IPC 1.8, the capability ``tape.h3``)
+    in place of the gateway's ``draw_initial_noise``: an H3 family, a text-only job (a job with
+    pictures draws its tape in the core's picture stage already), and a connected core that
+    advertised the capability (a core that did not would refuse the two omitted files by name).
+    Then ``ZETHUS_H3_CORE_TAPE`` decides: ``0`` keeps drawing it here, ``1`` omits the two files
+    whatever the core claims, and when it says nothing the core's is used only if its own claim
+    for ``tape.h3`` reaches the route table's minimum (``e2e_verified``): a judged stage is the
+    default, an unjudged one stays opt-in. The core's draw is the same tape (h3_torch_rng.hpp is
+    the torch CPU generator's port; zero conditioning draws, the video, the packed audio), so the
+    same seed is the same clip - only the draw moves."""
+    setting = core_h3_tape_setting()
+    if setting == "off" or family not in H3_CORE_TEXT_FAMILIES:
+        return False
+    job = job or {}
+    if job.get("benchmark") or job.get("strict_backend"):
+        return False
+    if any(job.get(key) is not None for key in ("image_b64", "image_path", "image_end_b64", "image_end_path")):
+        return False
+    if job.get("image_refs"):  # a reference latent rides its own noise draw from the tape's generator: the tape stays here
+        return False
+    capabilities = core_capabilities
+    if capabilities is None:
+        from .ipc import connected_core_capabilities
+        capabilities = connected_core_capabilities()
+    state = (capabilities or {}).get("tape.h3")
+    if not state:
+        return False
+    if setting == "on":
+        return True
+    from .ipc import routing
+    return routing.qualification_at_least(state)
+
+
+def core_h3_tape_setting() -> str | None:
+    """The owner's word in ``ZETHUS_H3_CORE_TAPE``: ``"on"`` (1, true, yes, on), ``"off"`` (0, false, no, off), or None when it says nothing and the claim decides."""
+    raw = os.environ.get("ZETHUS_H3_CORE_TAPE", "").strip().lower()
+    if raw in ("1", "true", "yes", "on"):
+        return "on"
+    if raw in ("0", "false", "no", "off"):
+        return "off"
+    return None
+
+
 def text_token_ids_digest(ids) -> str:
     """SHA-256 (lower-case hex) of the ids as the IPC carries them, int32 little endian: the same figure the core's receipt (``staged_text.token_ids_sha256``) and a
     direct-drive run (``text conditioning ids: N ids, sha256 H``) give for the prompt, so that the three can say they were given the same one without carrying it."""
@@ -6117,7 +6161,8 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
     if decision.mode == "native" and family in NATIVE_DIT2D_FAMILIES:
         staged = native_dit2d_prestage(job, emit=emit)
         job = {**job, **staged}
-    if decision.mode == "hybrid":
+    h3_seam = decision.mode == "hybrid" or (decision.mode == "native" and family in H3_CORE_TEXT_FAMILIES)
+    if h3_seam:
         # the text encoder stays here; everything downstream runs on the core. The staged
         # states and the VRAM flush happen BEFORE the handoff (Z-110).
         # the route decision is the single source of truth for the component split
@@ -6126,7 +6171,17 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
         # the flush policy is the Z-185 commit-1 rule: a same-family consecutive hybrid
         # job with host room and no post-stage pending demotes (host weights stay, the
         # next encode skips the reload); anything else releases
-        if core_text_wanted(family, tuple(decision.hybrid_components) or (), core_capabilities):
+        # Z-845: a PROMOTED native H3 entry rides the same seam - the core's h3 pipeline is
+        # input-staged by design (kind h3_staged: token ids and the noise tape envelope), and
+        # the capability negotiation takes the models; only the Python stages are gone
+        if decision.mode == "native":
+            staged = hybrid_prestage(job, emit=emit,
+                                     hybrid_components=(),
+                                     flush_policy="full",
+                                     core_text=core_h3_text_wanted(family, job, core_capabilities),
+                                     core_decode=core_h3_decode_wanted(family, job, core_capabilities),
+                                     core_pictures=core_h3_pictures_wanted(family, job, core_capabilities))
+        elif core_text_wanted(family, tuple(decision.hybrid_components) or (), core_capabilities):
             # IPC 1.4 (ZETHUS_GEMMA_CORE=1, a core that advertises text.gemma4): the prompt goes to the core as token ids and the
             # core runs the Gemma 4 text encoder itself: no worker encoder, no staged states, nothing kept here
             staged = core_text_prestage(job, emit=emit)
@@ -6239,8 +6294,9 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
         # arithmetic on a 48 s first step. `worker_started_at` is this process's start; the flag counts bank plans.
         result["worker_started_at"] = _WORKER_STARTED_AT
         result["job_is_first_since_worker_start"] = job_is_first
-    if decision.mode == "hybrid":
-        components = staged.get("hybrid_components", [HYBRID_TEXT_ENCODER])
+    if h3_seam:
+        components = staged.get("hybrid_components") or ([HYBRID_TEXT_ENCODER] if decision.mode == "hybrid" else [])
+        post_stage_routes: tuple[str, ...] = ()
         post_stage_routes: tuple[str, ...] = ()
         if any(component in ("video_vae", "audio_vae") for component in components):
             # the route keeps the VAE decode + mux here (Z-129 multi-component hybrid):

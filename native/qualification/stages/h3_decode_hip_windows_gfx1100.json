@@ -1,9 +1,12 @@
 {
   "schema": "zethus.qualification/1",
   "family": "decode.h3",
-  "state": "build_verified",
+  "state": "e2e_verified",
   "backend": "hip",
   "cell": "windows+gfx1100",
-  "receipts": [],
-  "note": "Pre-registration of the MiniMax H3 video/audio VAE decode stage on Windows+gfx1100 (RX 7900 XTX). Kept distinct from Linux gfx1201 definitions."
+  "receipts": [
+    "outputs/receipts/20261122-222953_10Eros_Max_H3_FL2VA-NVFP4-HQ_480x832_33f_pass.json",
+    "outputs/receipts/20261122-223447_MiniMax-H3-FL2VA_int8_convrot_480x832_33f_pass.json"
+  ],
+  "note": "In-core H3 video+audio VAE decode judged on windows+gfx1100 (RX 7900 XTX), Z-845. Both receipts are end-to-end clips whose judge verdict is CORE MODELS, GATEWAY STAGED with the video_vae and audio_vae component routes native (the core decoded both latents and wrote the clip): h3_eros (the family's own default) and h3_fl2va (ZETHUS_H3_CORE_DECODE=1). 480x832 33-frame h264/aac clips verified on disk, spill 0.0 MB, Profile 4."
 }
