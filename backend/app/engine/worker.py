@@ -782,6 +782,9 @@ class EngineWorker:
                         "text": res.get("text", prompt),
                         "seconds": res.get("seconds", 0.0),
                         "tokens": res.get("tokens_generated", 0),
+                        # the core's own proof fields, so a job record is a receipt by itself
+                        "execution_mode": res.get("execution_mode", "native"),
+                        "engine": res.get("engine", "zethus-core"),
                     }
                 finally:
                     client.close()
