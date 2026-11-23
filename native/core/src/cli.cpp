@@ -1500,6 +1500,7 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
       bool carries_text_stage = false;
       bool carries_h3_text_stage = false;
       bool carries_h3_decode_stage = false;
+      bool carries_h3_tape_stage = false;
       bool carries_first_frame_stage = false;
       bool carries_last_frame_stage = false;
       bool carries_picture_stage = false;
@@ -1507,6 +1508,7 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
         carries_text_stage = carries_text_stage || ipc::has_core_text_stage(family);
         carries_h3_text_stage = carries_h3_text_stage || ipc::has_core_h3_text_stage(family);
         carries_h3_decode_stage = carries_h3_decode_stage || ipc::has_core_h3_decode_stage(family);
+        carries_h3_tape_stage = carries_h3_tape_stage || ipc::has_core_h3_text_stage(family);  // the tape rides the text stage (IPC 1.8)
         carries_first_frame_stage = carries_first_frame_stage || ipc::has_core_first_frame_stage(family);
         carries_last_frame_stage = carries_last_frame_stage || ipc::has_core_last_frame_stage(family);
         carries_picture_stage = carries_picture_stage || ipc::has_core_picture_stage(family);
@@ -1517,10 +1519,12 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
         // the route qualification still governs what runs, so the start is not refused over it.
         const bool pre_registered = q.state == "build_verified" && q.receipts.empty();
         if (!pre_registered && q.family != ipc::kTextStageName && q.family != ipc::kH3TextStageName && q.family != ipc::kH3DecodeStageName &&
-            q.family != ipc::kFirstFrameStageName && q.family != ipc::kLastFrameStageName && q.family != ipc::kPictureStageName) {
+            q.family != ipc::kH3TapeStageName && q.family != ipc::kFirstFrameStageName && q.family != ipc::kLastFrameStageName &&
+            q.family != ipc::kPictureStageName) {
           return fail(err, make_error(Errc::InvalidArgument, "the stage claim '" + q.family + "' in '" + path_to_utf8(stages_dir) +
                                                                  "' names a stage this core does not have (it has '" + std::string(ipc::kTextStageName) + "', '" +
                                                                  std::string(ipc::kH3TextStageName) + "', '" + std::string(ipc::kH3DecodeStageName) + "', '" +
+                                                                 std::string(ipc::kH3TapeStageName) + "', '" +
                                                                  std::string(ipc::kFirstFrameStageName) + "', '" + std::string(ipc::kLastFrameStageName) + "' and '" +
                                                                  std::string(ipc::kPictureStageName) + "')"));
         }
@@ -1535,6 +1539,10 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
         if (q.family == ipc::kH3DecodeStageName && !carries_h3_decode_stage) {
           return fail(err, make_error(Errc::InvalidArgument, "the claim for the stage '" + q.family + "' in '" + path_to_utf8(stages_dir) +
                                                                  "' names an H3 clip decode stage that no family carried here has"));
+        }
+        if (q.family == ipc::kH3TapeStageName && !carries_h3_tape_stage) {
+          return fail(err, make_error(Errc::InvalidArgument, "the claim for the stage '" + q.family + "' in '" + path_to_utf8(stages_dir) +
+                                                                 "' names an H3 noise tape stage that no family carried here has"));
         }
         if (q.family == ipc::kFirstFrameStageName && !carries_first_frame_stage) {
           return fail(err, make_error(Errc::InvalidArgument, "the claim for the stage '" + q.family + "' in '" + path_to_utf8(stages_dir) +
