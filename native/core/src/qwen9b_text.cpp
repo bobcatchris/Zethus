@@ -569,7 +569,16 @@ Result<std::shared_ptr<Qwen9bEngine>> Qwen9bEngine::load(const std::filesystem::
         Status ub = context->upload(*blocks, 0, packed);
         if (up.ok() && ub.ok()) {
           const host::BufferRef refs[3] = {host::BufferRef(*blocks), host::BufferRef(*b), host::BufferRef(*out)};
-          engine->impl_->device_enabled = context->op(probe, refs).ok();
+          Status probed = context->op(probe, refs);
+          engine->impl_->device_enabled = probed.ok();
+          if (!engine->impl_->device_enabled) {
+            std::fprintf(stderr, "[qwen9b] Q4_K_GEMV unavailable, host cache: %s\n", probed.error().message.c_str());
+          } else {
+            std::fprintf(stderr, "[qwen9b] Q4_K_GEMV device path ON\n");
+          }
+        } else {
+          std::fprintf(stderr, "[qwen9b] Q4_K_GEMV probe upload failed, host cache: %s | %s\n",
+                       up.ok() ? "" : up.error().message.c_str(), ub.ok() ? "" : ub.error().message.c_str());
         }
       }
       (void)context->synchronize();
