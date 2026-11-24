@@ -4887,6 +4887,11 @@ def core_h3_text_wanted(family: str, job: dict | None = None, core_capabilities:
         return False
     if any(job.get(key) is not None for key in ("image_b64", "image_path", "image_end_b64", "image_end_path")):
         return False
+    # Z-845: reference pictures (FastH3 Omni) are shown to the encoder by the worker's vision tower
+    # until pictures.h3 carries them as pixels too. core_ids would make h3_prestage drop the staged
+    # conditions, silently dropping every reference - keep these jobs on the staged text path.
+    if job.get("image_refs"):
+        return False
     capabilities = core_capabilities
     if capabilities is None:
         from .ipc import connected_core_capabilities

@@ -125,6 +125,8 @@ def section_who() -> None:
         for key in ("image_b64", "image_path", "image_end_b64", "image_end_path"):
             check(f"on: a job with {key} keeps staging its text (the picture is shown to the encoder, which needs the vision tower)",
                   not bridge.core_h3_text_wanted("h3_eros", {**plain, key: "x"}, caps))
+        check("on: a job with image_refs keeps staging its text (the references need the worker's vision tower until pictures.h3 carries them)",
+              not bridge.core_h3_text_wanted("h3_fasth3_omni_w4a8", {**plain, "image_refs": ["data:image/png;base64,AAAA"]}, caps))
         check("on: a job whose picture fields are empty (None) is a plain prompt", bridge.core_h3_text_wanted("h3_eros", {**plain, "image_b64": None, "image_path": None}, caps))
         check("on: a benchmark or strict-backend run is not sent ids (the hybrid pre-stage refuses those)",
               not bridge.core_h3_text_wanted("h3_eros", {**plain, "benchmark": True}, caps) and not bridge.core_h3_text_wanted("h3_eros", {**plain, "strict_backend": True}, caps))
@@ -152,6 +154,10 @@ def section_prestage() -> None:
 
     order: list[str] = []
     state = {"ids": [32, 19300, 11321, 518, 63819, 11]}
+    # Z-845: tape.h3 is e2e_verified on this cell, so a core that advertises it now draws the
+    # tape by default. This section pins the TEXT/pre-stage contract; keep the drawing here so
+    # it still checks that the two noise files are staged (the core-tape branch has its own probe).
+    os.environ["ZETHUS_H3_CORE_TAPE"] = "0"
 
     def fake_encode(job, note=None, items=()):
         order.append("encode")
