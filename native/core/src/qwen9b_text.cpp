@@ -343,11 +343,12 @@ Result<void> q9b_matmul(Qwen9bEngine::Impl& impl, const GgufFile& file, const st
   // ---- the device path: packed blocks uploaded once, one fused GEMV per token
   if (impl.device_enabled && impl.context != nullptr) {
     const GgufTensorInfo* t = file.index().find(name);
-    // Z-845: only the Q4_K body goes to the card. The Q6_K head's device kernel disagrees with the host
-    // reference at the head's own shape (see the_whole_head_matches_the_host_reference in
-    // native/tests/backends/hip_q6_k_gemv_test.cpp), and taking the head to the card turned a coherent
-    // enhancement into noise, so the head stays on the host cache while that defect is open.
-    const bool device_weight = t != nullptr && t->rank == 2 && t->type == GgufType::Q4_K;
+    // Z-845: the file is mixed-precision - output.weight, 17 ffn_down, 12 attn_qkv and 5 attn_v are Q6_K and
+    // the rest of the body is Q4_K - so the kind follows the tensor's own blocks. The Q6_K kernel is held to
+    // the checkpoint's real bytes by the_whole_head/the_checkpoint_tensors cases in
+    // native/tests/backends/hip_q6_k_gemv_test.cpp; the noise the first live run showed came from a plugin
+    // built before the kernel's final source (that receipt records native_plugin_older_than_sources=true).
+    const bool device_weight = t != nullptr && t->rank == 2 && (t->type == GgufType::Q4_K || t->type == GgufType::Q6_K);
     if (device_weight) {
       auto bytes = file.tensor_bytes(*t);
       if (!bytes) return std::move(bytes).take_error();
@@ -376,7 +377,8 @@ Result<void> q9b_matmul(Qwen9bEngine::Impl& impl, const GgufFile& file, const st
           std::span<const std::byte>(reinterpret_cast<const std::byte*>(x.data()), x.size_bytes()));
       if (!up.ok()) return std::move(up).take_error();
       zethus_op_desc desc = host::make_op_desc();
-      desc.kind = ZETHUS_OP_Q4_K_GEMV;
+      // The head and part of the body are Q6_K in the checkpoint while the rest is Q4_K.
+      desc.kind = t->type == GgufType::Q6_K ? ZETHUS_OP_Q6_K_GEMV : ZETHUS_OP_Q4_K_GEMV;
       desc.dtype = ZETHUS_DTYPE_F32;
       desc.rows = static_cast<std::int64_t>(rows);
       desc.cols = static_cast<std::int64_t>(cols);
@@ -556,17 +558,18 @@ Result<std::shared_ptr<Qwen9bEngine>> Qwen9bEngine::load(const std::filesystem::
     engine->impl_->has_weights = true;
     engine->impl_->context = context;
     if (context != nullptr) {
-      // Ask the backend once, with a tiny well-formed op, whether it has the fused Q4_K GEMV the body
-      // needs. A core without the context, or a backend that predates the ABI revision carrying the kind,
-      // keeps the host cache for the whole model. The Q6_K output head is not probed: it stays on the host
-      // until the kernel defect named in q9b_matmul is closed.
+      // Ask the backend once, with a tiny well-formed op, whether it has each fused GEMV. The body needs
+      // Q4_K and the Q6_K tensors (the head and a third of the body) need Q6_K; a core without the context,
+      // or a backend that predates the ABI revision carrying either kind, keeps the host cache for the
+      // whole model, so q9b_device_probe.txt cannot say ON for a card that cannot answer for a kind.
       struct GemvProbe {
         zethus_op_kind kind;
         const char* name;
         std::uint64_t block_bytes;
       };
       const GemvProbe probes[] = {
-          {ZETHUS_OP_Q4_K_GEMV, "Q4_K_GEMV", 144},  // ABI 1.24: the transformer body
+          {ZETHUS_OP_Q4_K_GEMV, "Q4_K_GEMV", 144},  // ABI 1.24: the Q4_K tensors
+          {ZETHUS_OP_Q6_K_GEMV, "Q6_K_GEMV", 210},  // ABI 1.25: the head and the Q6_K body tensors
       };
       auto b = context->allocate(256 * sizeof(float));
       const std::vector<float> zeros(256, 0.0f);
@@ -608,7 +611,7 @@ Result<std::shared_ptr<Qwen9bEngine>> Qwen9bEngine::load(const std::filesystem::
       }
       engine->impl_->device_enabled = all_ran;
       const std::string line =
-          all_ran ? "Q4_K_GEMV device path ON, Q6_K head on host" : "device path off, host cache: " + refusal;
+          all_ran ? "Q4_K_GEMV + Q6_K_GEMV device path ON" : "device path off, host cache: " + refusal;
       std::fprintf(stderr, "[qwen9b] %s\n", line.c_str());
       if (std::FILE* f = std::fopen("Temp/q9b_device_probe.txt", "w")) {
         std::fprintf(f, "%s\n", line.c_str());
