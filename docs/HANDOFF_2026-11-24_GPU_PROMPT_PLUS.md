@@ -162,9 +162,9 @@ One fixture was corrected on the way, per the owner's standing rule (fix the fix
 gate): `the_whole_head_matches_the_host_reference` compared against an absolute bound while the synthetic
 210-byte blocks are random bytes whose logits range from a cancelled 0.15 to 1305. `gguf_matmul`
 (`qwen9b_text.cpp:171-203`) accumulates in **double**, so the card's float32 accumulator legitimately
-drifts by ~5e-06 of a row's magnitude. The bound is now scale-aware (9. `bound = 1e-5 * max(1, row range)`)
-and still catches the failure it was written for — a single mis-read scale byte moves an output by ~1.0,
-three orders above it.
+drifts by ~5e-06 of a row's magnitude. The bound is now scale-aware
+(`bound = 1e-5 * max(1, row range)`) and still catches the failure it was written for — a single mis-read
+scale byte moves an output by ~1.0, three orders above it.
 
 **§0's instruction ("do not claim the GPU path works") is discharged.** `tools/ops/ci_check.py` is
 **[VERDICT: GREEN]** on HEAD, all 15 stages, including the new `probe_enhance_payload_integrity.py`.
